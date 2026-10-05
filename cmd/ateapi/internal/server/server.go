@@ -48,6 +48,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/cache"
 )
 
 // maxRPCDeadline is the max deadline for all RPC methods exposed by this server.
@@ -102,9 +103,9 @@ type Server struct {
 }
 
 // New builds the server. It starts the worker cache and the informers, which
-// run until ctx ends, and waits for them to sync.
+// run until ctx ends. startupCtx bounds how long startup may wait for sync.
 // Caller must start the reconcilers with StartReconcilers and serve with GRPC.
-func New(ctx context.Context, cfg Config) (*Server, error) {
+func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	if err := apiauthn.ValidateServerConfig(cfg.Authn); err != nil {
 		return nil, fmt.Errorf("invalid auth config: %w", err)
 	}
@@ -125,9 +126,13 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	ateFactory.Start(ctx.Done())
 	scInformerFactory.Start(ctx.Done())
 
-	ateletPodInformerFactory.WaitForCacheSync(ctx.Done())
-	ateFactory.WaitForCacheSync(ctx.Done())
-	scInformerFactory.WaitForCacheSync(ctx.Done())
+	if err := waitForCacheSync(startupCtx, cacheSyncTimeout, map[string]cache.InformerSynced{
+		"atelet Pods":      ateletPodInformer.HasSynced,
+		"CSIDriverConfigs": ateFactory.Ate().V1().CSIDriverConfigs().Informer().HasSynced,
+		"StorageClasses":   scInformerFactory.Storage().V1().StorageClasses().Informer().HasSynced,
+	}); err != nil {
+		return nil, fmt.Errorf("syncing required Kubernetes caches: %w", err)
+	}
 
 	if err := controlapi.RegisterWorkerCount(cfg.Meter, workerCache.Workers); err != nil {
 		return nil, fmt.Errorf("registering the worker-count metric: %w", err)

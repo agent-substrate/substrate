@@ -294,7 +294,7 @@ func main() {
 
 	cacheCtx, stopCaches := context.WithCancel(ctx)
 	defer stopCaches()
-	srv, err := server.New(cacheCtx, server.Config{
+	srv, err := server.New(cacheCtx, shutdownCtx, server.Config{
 		Store:                       persistence,
 		KubeClient:                  clientset,
 		SubstrateCRDClient:          ateClient,

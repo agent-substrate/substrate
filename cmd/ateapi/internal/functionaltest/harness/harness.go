@@ -168,7 +168,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 		t.Fatal(err)
 	}
 
-	srv, err := server.New(ctx, server.Config{
+	srv, err := server.New(ctx, ctx, server.Config{
 		Store:              persistence,
 		KubeClient:         h.k8s,
 		SubstrateCRDClient: ac,
