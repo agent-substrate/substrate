@@ -49,9 +49,6 @@ import (
 	"k8s.io/client-go/tools/cache"
 )
 
-// maxRPCDeadline is the max deadline for all RPC methods exposed by this server.
-const maxRPCDeadline = 10 * time.Minute
-
 // cacheSyncTimeout bounds the startup wait for required Kubernetes caches.
 const cacheSyncTimeout = time.Minute
 
@@ -168,7 +165,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 
 	unaryInterceptors := []grpc.UnaryServerInterceptor{
 		apiauthn.UnaryServerInterceptor(cfg.Authn),
-		ateinterceptors.MaxDeadlineUnaryInterceptor(maxRPCDeadline),
+		ateinterceptors.MaxDeadlineUnaryInterceptor(controlapi.MaxRPCDeadline),
 		ateinterceptors.NewServerUnaryInterceptor(cfg.IncludeErrorDebugInfo),
 		authz.UnaryServerInterceptor(cfg.Authorizer),
 		ateinterceptors.RejectUnknownFieldsUnaryInterceptor,
@@ -183,7 +180,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		// to eventually reobtain backend IPs. https://github.com/grpc/grpc/issues/12295
 		grpc.KeepaliveParams(keepalive.ServerParameters{
 			MaxConnectionAge:      1 * time.Hour,
-			MaxConnectionAgeGrace: maxRPCDeadline + time.Minute,
+			MaxConnectionAgeGrace: controlapi.MaxRPCDeadline + time.Minute,
 		}),
 		// Clients ping every minute while an RPC waits. The default
 		// MinTime of 5 minutes would close their connections during long RPCs.
