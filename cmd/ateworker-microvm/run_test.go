@@ -35,6 +35,7 @@ import (
 
 	"github.com/containerd/ttrpc"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/ch"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/kata"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/third_party/kata/agentpb"
 	"go.ate.dev/substrate/internal/actorlog"
@@ -154,6 +155,7 @@ func TestInitParams(t *testing.T) {
 	if got := initParams(true); got != "init=/usr/bin/kata-agent" {
 		t.Errorf("initParams(true) = %q", got)
 	}
+
 	// Without the agent as PID 1, systemd needs kata's target — it powers the guest
 	// off within seconds otherwise — and networkd must stay masked, the agent owns eth0.
 	systemd := initParams(false)
@@ -171,6 +173,16 @@ func TestInitParams(t *testing.T) {
 	}
 }
 
+func TestAgentInitRequiresKVMClockRepair(t *testing.T) {
+	info := ch.VMMInfo{Version: "53.0.0"}
+	if !agentInit(t.Context(), info, hypervisorKVM) {
+		t.Error("agentInit = false for KVM with a VMM that repairs the guest clock")
+	}
+	if agentInit(t.Context(), info, hypervisorMSHV) {
+		t.Error("agentInit = true for MSHV without verified restore clock repair")
+	}
+}
+
 // The guest must log over virtio-console, not the emulated UART: the UART traps to
 // the VMM per byte, which costs ~800ms of cold boot on the kata guest's boot log.
 // Debug mode adds the UART back (with earlycon) to capture the early messages hvc0
@@ -179,7 +191,7 @@ func TestBuildVMConfigConsole(t *testing.T) {
 	const id = "actor-1"
 	consoleLog := kata.ConsoleLogPath(id)
 
-	cfg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true, false)
+	cfg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true, false, hypervisorKVM)
 	if cfg.Console == nil || cfg.Console.Mode != "File" || cfg.Console.File != consoleLog {
 		t.Errorf("Console = %+v, want File %q", cfg.Console, consoleLog)
 	}
@@ -196,12 +208,17 @@ func TestBuildVMConfigConsole(t *testing.T) {
 		t.Errorf("cmdline = %q, must not pay for earlycon outside debug mode", cfg.Payload.Cmdline)
 	}
 
-	dbg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true, true)
+	dbg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true, true, hypervisorKVM)
 	if dbg.Serial == nil || dbg.Serial.Mode != "File" || dbg.Serial.File != kata.SerialLogPath(id) {
 		t.Errorf("debug Serial = %+v, want File %q", dbg.Serial, kata.SerialLogPath(id))
 	}
 	if !strings.Contains(dbg.Payload.Cmdline, "earlycon=") {
 		t.Errorf("debug cmdline = %q, want an earlycon", dbg.Payload.Cmdline)
+	}
+
+	mshv := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, false, false, hypervisorMSHV)
+	if strings.Contains(mshv.Payload.Cmdline, "clocksource=kvm-clock") {
+		t.Errorf("MSHV cmdline = %q, must not select the KVM clocksource", mshv.Payload.Cmdline)
 	}
 }
 
@@ -244,12 +261,22 @@ func TestKernelParamsDebugConsole(t *testing.T) {
 }
 
 func TestBuildVMConfigBalloon(t *testing.T) {
-	cfg := buildVMConfig("actor-1", "/vmlinux", "/rootfs.img", "", "/console.log", 256, 1, true, false)
-	if cfg.Balloon == nil || !cfg.Balloon.FreePageReporting || cfg.Balloon.Size != 0 {
-		t.Fatalf("cfg.Balloon = %+v, want size 0 with free page reporting", cfg.Balloon)
-	}
-	if b, err := json.Marshal(cfg); err != nil || !strings.Contains(string(b), `"balloon":{"size":0,"free_page_reporting":true}`) {
-		t.Errorf("VmConfig JSON = %s, %v; want the balloon section cloud-hypervisor expects", b, err)
+	for _, tc := range []struct {
+		hypervisor hypervisor
+		agentInit  bool
+	}{
+		{hypervisorKVM, true},
+		{hypervisorMSHV, false},
+	} {
+		t.Run(string(tc.hypervisor), func(t *testing.T) {
+			cfg := buildVMConfig("actor-1", "/vmlinux", "/rootfs.img", "", "/console.log", 256, 1, tc.agentInit, false, tc.hypervisor)
+			if cfg.Balloon == nil || !cfg.Balloon.FreePageReporting || cfg.Balloon.Size != 0 {
+				t.Fatalf("cfg.Balloon = %+v, want size 0 with free page reporting", cfg.Balloon)
+			}
+			if b, err := json.Marshal(cfg); err != nil || !strings.Contains(string(b), `"balloon":{"size":0,"free_page_reporting":true}`) {
+				t.Errorf("VmConfig JSON = %s, %v; want the balloon section cloud-hypervisor expects", b, err)
+			}
+		})
 	}
 }
 
@@ -431,7 +458,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 		})
 
 		var buf bytes.Buffer
-		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
+		svc := NewService("pod-1", "cloud-hypervisor", hypervisorKVM, false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
 		ctrs := []actorContainer{
 			{name: "first", id: "c_first", spec: &specs.Spec{Hostname: "actor"}},
 			{name: "second", id: "c_second", spec: &specs.Spec{Hostname: "actor"}},
@@ -509,7 +536,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 		})
 
 		var buf bytes.Buffer
-		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
+		svc := NewService("pod-1", "cloud-hypervisor", hypervisorKVM, false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
 		ctr := actorContainer{name: "app", id: "c_app", spec: &specs.Spec{Hostname: "actor"}}
 
 		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctr); err != nil {
@@ -571,7 +598,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 			unblockWrite:  clientClosed,
 			closeReturned: closeReturned,
 		}
-		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(w, false), "boot-1", actornet.IPv4)
+		svc := NewService("pod-1", "cloud-hypervisor", hypervisorKVM, false, 10, nil, actorlog.NewActorLogger(w, false), "boot-1", actornet.IPv4)
 		ctr := actorContainer{name: "app", id: "c_app", spec: &specs.Spec{Hostname: "actor"}}
 
 		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctr); err != nil {

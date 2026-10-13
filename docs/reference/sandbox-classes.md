@@ -17,7 +17,7 @@ An [`ActorTemplate`](api-guide.md#2-actortemplate-the-workload-blueprint) select
 | Area | `gvisor` (`ateworker-gvisor`) | `microvm` (`ateworker-microvm`) |
 | :--- | :--- | :--- |
 | Isolation | User-space kernel (`runsc`) | KVM guest ([Kata Containers](https://katacontainers.io/) on [Cloud Hypervisor](https://www.cloudhypervisor.org/)) |
-| Node requirements | Standard Linux node | Linux node with `/dev/kvm`, requested as the `ate.dev/kvm` device resource |
+| Node requirements | Standard Linux node | Linux node with `/dev/kvm` or `/dev/mshv`, requested as the `ate.dev/hypervisor` device resource |
 | Reported CPU count | `max(2, ceil(cpuMillicores / 1000))`, at most the CPUs the sandbox can use | `max(1, ceil(cpuMillicores / 1000))` |
 | CPU limit enforcement | Host cgroup v2 `cpu.max` on the sandbox | Guest vCPU count, plus host cgroup v2 `cpu.max` on the VMM and `virtiofsd` |
 | Minimum `limits.memoryBytes` | None enforced by worker | `128 MiB` (`134217728` bytes) |

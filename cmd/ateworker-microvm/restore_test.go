@@ -349,6 +349,38 @@ func TestRestoreWorkloadRejectsEmptyRestoreDir(t *testing.T) {
 	}
 }
 
+func TestRestoreWorkloadRejectsHypervisorMismatch(t *testing.T) {
+	root := t.TempDir()
+	restoreDir := filepath.Join(root, "restore")
+	if err := os.MkdirAll(restoreDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeSnapshotHypervisor(restoreDir, hypervisorMSHV); err != nil {
+		t.Fatal(err)
+	}
+
+	s := &AteWorkerService{hypervisor: hypervisorKVM}
+	s.epoch.Store(1)
+	req := validRestoreRequest()
+	req.ActorDirs = &ateworkerpb.ActorDirs{
+		RootDir:                   root,
+		OciBundleDir:              filepath.Join(root, "bundle"),
+		CheckpointDir:             filepath.Join(root, "checkpoint"),
+		RestoreDir:                restoreDir,
+		DurableDirVolumeMountsDir: filepath.Join(root, "durable"),
+		SystemInfoVolumeRootsDir:  filepath.Join(root, "system-info"),
+		ExternalVolumeMountsDir:   filepath.Join(root, "volumes"),
+		SandboxAssetsDir:          nodepath.ActorSandboxAssetsDir(testActor.UID),
+	}
+	_, err := s.RestoreWorkload(t.Context(), req)
+	if apierror.Code(err) != codes.FailedPrecondition {
+		t.Fatalf("RestoreWorkload() code = %v, want %v (err: %v)", apierror.Code(err), codes.FailedPrecondition, err)
+	}
+	if !strings.Contains(err.Error(), "taken on hypervisor mshv") {
+		t.Errorf("RestoreWorkload() error = %v, want hypervisor mismatch", err)
+	}
+}
+
 func TestMaybeDropStagedMemoryImage(t *testing.T) {
 	for _, tc := range []struct {
 		name               string
@@ -639,6 +671,16 @@ func TestRestoreVMMError(t *testing.T) {
 	}{
 		{"VMM api-socket not ready after launch", "launching VMM for restore",
 			func(t *testing.T) error { return fmt.Errorf("while waiting for VMM api-socket: %w", notReadyErr(t)) }, true},
+		{"cloud-hypervisor exits before its api-socket", "launching VMM for restore",
+			func(t *testing.T) error {
+				dir := t.TempDir()
+				bin := filepath.Join(dir, "cloud-hypervisor")
+				if err := os.WriteFile(bin, []byte("#!/bin/sh\nexit 3\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				_, _, err := ch.LaunchVMM(t.Context(), ch.LaunchVMMOptions{Binary: bin, APISocket: filepath.Join(dir, "api.sock")})
+				return err
+			}, true},
 		{"nobody on the socket", "restoring VM with net FDs",
 			func(t *testing.T) error { return restoreErrFrom(t, nil) }, true},
 		{"VMM closes the connection", "restoring VM with net FDs",

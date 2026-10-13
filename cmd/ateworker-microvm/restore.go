@@ -133,6 +133,11 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	if err := validateRuntimeAssetPaths(req.GetActorUid(), req.GetActorDirs(), req.GetRuntimeAssetPaths()); err != nil {
 		return nil, err
 	}
+	if includesMemory(req.GetFidelity()) {
+		if err := validateSnapshotHypervisor(req.GetActorDirs().GetRestoreDir(), s.hypervisor); err != nil {
+			return nil, err
+		}
+	}
 	if !s.locks.Lock(ctx, req.GetActorUid()) {
 		return nil, fmt.Errorf("gave up waiting for the actor's lock: %w", ctx.Err())
 	}
@@ -479,6 +484,9 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 		return err
 	}
 	tReseeded := time.Now()
+	if err := syncGuestClock(ctx, s.hypervisor, guestAC, time.Now, guestClockTimeout); err != nil {
+		return err
+	}
 
 	// Re-attach stdout/stderr forwarding and the exit watch after CRNG reseed
 	// (the last retryable step) and before the wakeup probe so pre-probe logs
