@@ -152,17 +152,20 @@ func TestResolveGuestMemMiB(t *testing.T) {
 func TestRequireGuestClockAdvance(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
+		h       hypervisor
 		info    ch.VMMInfo
 		wantErr bool
 	}{
-		{name: "v53.0 allowed", info: ch.VMMInfo{Version: "53.0.0", BuildVersion: "v53.0"}},
-		{name: "v53.1 allowed", info: ch.VMMInfo{Version: "53.1.0", BuildVersion: "v53.1"}},
-		{name: "v52 rejected", info: ch.VMMInfo{Version: "52.0.0", BuildVersion: "v52.0"}, wantErr: true},
-		{name: "empty rejected", info: ch.VMMInfo{}, wantErr: true},
-		{name: "unparseable rejected", info: ch.VMMInfo{Version: "not-a-version"}, wantErr: true},
+		{name: "v53.0 allowed", h: hypervisorKVM, info: ch.VMMInfo{Version: "53.0.0", BuildVersion: "v53.0"}},
+		{name: "v53.1 allowed", h: hypervisorKVM, info: ch.VMMInfo{Version: "53.1.0", BuildVersion: "v53.1"}},
+		{name: "v52 rejected", h: hypervisorKVM, info: ch.VMMInfo{Version: "52.0.0", BuildVersion: "v52.0"}, wantErr: true},
+		{name: "empty rejected", h: hypervisorKVM, info: ch.VMMInfo{}, wantErr: true},
+		{name: "unparseable rejected", h: hypervisorKVM, info: ch.VMMInfo{Version: "not-a-version"}, wantErr: true},
+		{name: "MSHV v52 allowed", h: hypervisorMSHV, info: ch.VMMInfo{Version: "52.0.0", BuildVersion: "v52.0"}},
+		{name: "MSHV unparseable allowed", h: hypervisorMSHV, info: ch.VMMInfo{Version: "not-a-version"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			err := requireGuestClockAdvance(tc.info)
+			err := requireGuestClockAdvance(tc.info, tc.h)
 			if tc.wantErr && err == nil {
 				t.Fatalf("requireGuestClockAdvance(%+v) = nil, want error", tc.info)
 			}
@@ -181,7 +184,7 @@ func TestBuildVMConfigConsole(t *testing.T) {
 	const id = "actor-1"
 	consoleLog := kata.ConsoleLogPath(id)
 
-	cfg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, false)
+	cfg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, false, hypervisorKVM)
 	if cfg.Console == nil || cfg.Console.Mode != "File" || cfg.Console.File != consoleLog {
 		t.Errorf("Console = %+v, want File %q", cfg.Console, consoleLog)
 	}
@@ -204,12 +207,20 @@ func TestBuildVMConfigConsole(t *testing.T) {
 		t.Errorf("cmdline = %q, must not pay for earlycon outside debug mode", cfg.Payload.Cmdline)
 	}
 
-	dbg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true)
+	dbg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true, hypervisorKVM)
 	if dbg.Serial == nil || dbg.Serial.Mode != "File" || dbg.Serial.File != kata.SerialLogPath(id) {
 		t.Errorf("debug Serial = %+v, want File %q", dbg.Serial, kata.SerialLogPath(id))
 	}
 	if !strings.Contains(dbg.Payload.Cmdline, "earlycon=") {
 		t.Errorf("debug cmdline = %q, want an earlycon", dbg.Payload.Cmdline)
+	}
+
+	mshv := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, false, hypervisorMSHV)
+	if !strings.Contains(mshv.Payload.Cmdline, "init=/usr/bin/kata-agent") {
+		t.Errorf("MSHV cmdline = %q, want init=/usr/bin/kata-agent", mshv.Payload.Cmdline)
+	}
+	if strings.Contains(mshv.Payload.Cmdline, "clocksource=kvm-clock") {
+		t.Errorf("MSHV cmdline = %q, must not select the KVM clocksource", mshv.Payload.Cmdline)
 	}
 }
 
@@ -252,12 +263,21 @@ func TestKernelParamsDebugConsole(t *testing.T) {
 }
 
 func TestBuildVMConfigBalloon(t *testing.T) {
-	cfg := buildVMConfig("actor-1", "/vmlinux", "/rootfs.img", "", "/console.log", 256, 1, false)
-	if cfg.Balloon == nil || !cfg.Balloon.FreePageReporting || cfg.Balloon.Size != 0 {
-		t.Fatalf("cfg.Balloon = %+v, want size 0 with free page reporting", cfg.Balloon)
-	}
-	if b, err := json.Marshal(cfg); err != nil || !strings.Contains(string(b), `"balloon":{"size":0,"free_page_reporting":true}`) {
-		t.Errorf("VmConfig JSON = %s, %v; want the balloon section cloud-hypervisor expects", b, err)
+	for _, tc := range []struct {
+		hypervisor hypervisor
+	}{
+		{hypervisorKVM},
+		{hypervisorMSHV},
+	} {
+		t.Run(string(tc.hypervisor), func(t *testing.T) {
+			cfg := buildVMConfig("actor-1", "/vmlinux", "/rootfs.img", "", "/console.log", 256, 1, false, tc.hypervisor)
+			if cfg.Balloon == nil || !cfg.Balloon.FreePageReporting || cfg.Balloon.Size != 0 {
+				t.Fatalf("cfg.Balloon = %+v, want size 0 with free page reporting", cfg.Balloon)
+			}
+			if b, err := json.Marshal(cfg); err != nil || !strings.Contains(string(b), `"balloon":{"size":0,"free_page_reporting":true}`) {
+				t.Errorf("VmConfig JSON = %s, %v; want the balloon section cloud-hypervisor expects", b, err)
+			}
+		})
 	}
 }
 
@@ -439,7 +459,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 		})
 
 		var buf bytes.Buffer
-		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
+		svc := NewService("pod-1", "cloud-hypervisor", hypervisorKVM, false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
 		ctrs := []actorContainer{
 			{name: "first", id: "c_first", spec: &specs.Spec{Hostname: "actor"}},
 			{name: "second", id: "c_second", spec: &specs.Spec{Hostname: "actor"}},
@@ -517,7 +537,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 		})
 
 		var buf bytes.Buffer
-		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
+		svc := NewService("pod-1", "cloud-hypervisor", hypervisorKVM, false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
 		ctr := actorContainer{name: "app", id: "c_app", spec: &specs.Spec{Hostname: "actor"}}
 
 		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctr); err != nil {
@@ -579,7 +599,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 			unblockWrite:  clientClosed,
 			closeReturned: closeReturned,
 		}
-		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(w, false), "boot-1", actornet.IPv4)
+		svc := NewService("pod-1", "cloud-hypervisor", hypervisorKVM, false, 10, nil, actorlog.NewActorLogger(w, false), "boot-1", actornet.IPv4)
 		ctr := actorContainer{name: "app", id: "c_app", spec: &specs.Spec{Hostname: "actor"}}
 
 		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctr); err != nil {

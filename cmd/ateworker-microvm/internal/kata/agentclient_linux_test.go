@@ -244,3 +244,26 @@ func TestStreamReaderEmptyDataReturnsEOF(t *testing.T) {
 		})
 	}
 }
+
+func TestSetGuestDateTime(t *testing.T) {
+	got := make(chan *agentpb.SetGuestDateTimeRequest, 1)
+	ac := serveFakeAgent(t, map[string]ttrpc.Method{
+		"SetGuestDateTime": func(_ context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+			var req agentpb.SetGuestDateTimeRequest
+			if err := unmarshal(&req); err != nil {
+				return nil, err
+			}
+			got <- &req
+			return &emptypb.Empty{}, nil
+		},
+	})
+
+	want := time.Unix(123, 456789000)
+	if err := ac.SetGuestDateTime(t.Context(), want); err != nil {
+		t.Fatalf("SetGuestDateTime: %v", err)
+	}
+	req := <-got
+	if req.GetSec() != want.Unix() || req.GetUsec() != 456789 {
+		t.Errorf("SetGuestDateTime request = {%d, %d}, want {%d, 456789}", req.GetSec(), req.GetUsec(), want.Unix())
+	}
+}
