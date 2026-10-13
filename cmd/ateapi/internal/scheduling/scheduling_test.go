@@ -863,10 +863,13 @@ func TestHasRoomBooksRuntimeOverhead(t *testing.T) {
 }
 
 // microVMRuntime is the runtime an ateworker-microvm worker reports: its host
-// hardware plus the hypervisor backend it drives.
+// hardware plus the hypervisor backend it drives, which a KVM worker leaves
+// out.
 func microVMRuntime(hypervisor string) *ateapi.ActorSandboxRuntime {
 	rt := sandboxRuntime("microvm", "amd64")
-	rt.Version.Attributes = append(rt.Version.Attributes, &ateapi.AttributeEntry{Key: hardware.AttrHypervisor, Value: hypervisor})
+	if hypervisor != hardware.HypervisorKVM {
+		rt.Version.Attributes = append(rt.Version.Attributes, &ateapi.AttributeEntry{Key: hardware.AttrHypervisor, Value: hypervisor})
+	}
 	return rt
 }
 
