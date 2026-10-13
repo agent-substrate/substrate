@@ -539,7 +539,7 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 		}
 	}()
 
-	if err := requireGuestClockAdvance(client.Info()); err != nil {
+	if err := requireGuestClockAdvance(client.Info(), s.hypervisor); err != nil {
 		return err
 	}
 
@@ -548,7 +548,7 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 	// host-side overlay upper through the shared mount). The console log is also read
 	// on a failed agent dial below, so keep it here.
 	consoleLog := kata.ConsoleLogPath(actorUID)
-	vmCfg := buildVMConfig(actorUID, kernel, image, kparams, consoleLog, memMiB, vcpus, s.guestDebug)
+	vmCfg := buildVMConfig(actorUID, kernel, image, kparams, consoleLog, memMiB, vcpus, s.guestDebug, s.hypervisor)
 	if err := client.CreateVM(ctx, vmCfg); err != nil {
 		return fmt.Errorf("while creating VM: %w", err)
 	}
@@ -603,6 +603,11 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 			_ = ac.Close()
 		}
 	}()
+
+	// Correct the guest clock before any workload starts.
+	if err := syncGuestClock(ctx, s.hypervisor, ac, time.Now, guestClockTimeout); err != nil {
+		return err
+	}
 
 	attribution := p.actorAttribution()
 	// Post-boot kata-agent setup: sandbox, guest networking, start each container.
@@ -763,12 +768,13 @@ func resolveGuestMemMiB(declaredBytes int64) (int, error) {
 	return m, nil
 }
 
-// requireGuestClockAdvance rejects a VMM that does not advance the guest clock
-// across a restore. The guest image boots kata-agent as PID 1 without systemd
-// or chronyd, so an older or unparseable VMM would leave restored guests with a
-// stale wall clock.
-func requireGuestClockAdvance(info ch.VMMInfo) error {
-	if info.AdvancesGuestClockOnRestore() {
+// requireGuestClockAdvance rejects a VMM that does not advance a KVM guest's
+// clock across a restore. The guest image boots kata-agent as PID 1 without
+// systemd or chronyd, so an older or unparseable VMM would leave restored KVM
+// guests with a stale wall clock. On MSHV the VMM does not advance the clock at
+// any version, and syncGuestClock sets it instead.
+func requireGuestClockAdvance(info ch.VMMInfo, h hypervisor) error {
+	if h != hypervisorKVM || info.AdvancesGuestClockOnRestore() {
 		return nil
 	}
 	return fmt.Errorf("VMM %q (build %q) does not advance the guest clock on restore: Cloud Hypervisor v53.0 or later is required",
@@ -789,14 +795,14 @@ func requireGuestClockAdvance(info ch.VMMInfo) error {
 // with earlycon (and pays the ~800ms) for diagnosing a guest that dies before then.
 //
 // swiotlb=noforce skips the software bounce buffer.
-func buildVMConfig(id, kernel, image, kparams, consoleLog string, memMiB, vcpus int, debug bool) ch.VmConfig {
+func buildVMConfig(id, kernel, image, kparams, consoleLog string, memMiB, vcpus int, debug bool, hypervisor hypervisor) ch.VmConfig {
 	cmdline := "root=/dev/pmem0p1 rootflags=dax,data=ordered,errors=remount-ro ro rootfstype=ext4 " +
 		"panic=1 no_timer_check noreplace-smp console=hvc0 swiotlb=noforce " +
 		"init=" + kataAgentPath
 	if kparams != "" {
 		cmdline += " " + kparams
 	}
-	if runtime.GOARCH == "amd64" {
+	if runtime.GOARCH == "amd64" && hypervisor == hypervisorKVM {
 		cmdline += " clocksource=kvm-clock"
 	}
 	serial := &ch.ConsoleConfig{Mode: "Off"}

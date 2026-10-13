@@ -30,10 +30,11 @@ import (
 // exist; workers are handed the real host paths, which kubelet resolves.
 const hostDevRoot = "/host/dev"
 
-// startDevicePlugins advertises the sandbox host devices present on this node to
-// kubelet as extended resources, in the background for the lifetime of ctx. This
-// is what lets a worker be granted /dev/kvm without running privileged. atelet
-// already runs per node, so it hosts this rather than adding a second DaemonSet.
+// startDevicePlugins advertises this node's hypervisor device to kubelet as
+// extended resources (see deviceplugin.HypervisorDevices), in the background
+// for the lifetime of ctx. This is what lets a worker be granted its
+// hypervisor device without running privileged. atelet already runs per node,
+// so it hosts this rather than adding a second DaemonSet.
 //
 // Failures are logged, never fatal: a node that cannot advertise devices still
 // runs every sandbox class that needs none.
@@ -46,9 +47,9 @@ func startDevicePlugins(ctx context.Context) {
 		return
 	}
 
-	devices := deviceplugin.Available(deviceplugin.SandboxDevices, hostDevRoot)
+	devices := deviceplugin.HypervisorDevices(hostDevRoot)
 	if len(devices) == 0 {
-		slog.InfoContext(ctx, "No sandbox host devices present on this node; not advertising any",
+		slog.InfoContext(ctx, "No hypervisor device present on this node; not advertising any",
 			slog.String("devRoot", hostDevRoot))
 		return
 	}
