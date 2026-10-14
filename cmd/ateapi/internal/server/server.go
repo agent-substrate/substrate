@@ -33,6 +33,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/workercache"
 	"go.ate.dev/substrate/cmd/ateapi/internal/workerservice"
 	"go.ate.dev/substrate/internal/ateinterceptors"
+	"go.ate.dev/substrate/internal/cachesync"
 	"go.ate.dev/substrate/internal/localca"
 	"go.ate.dev/substrate/internal/localjwtauthority"
 	"go.ate.dev/substrate/internal/preview"
@@ -53,6 +54,9 @@ import (
 
 // maxRPCDeadline is the max deadline for all RPC methods exposed by this server.
 const maxRPCDeadline = 10 * time.Minute
+
+// cacheSyncTimeout bounds the startup wait for required Kubernetes caches.
+const cacheSyncTimeout = time.Minute
 
 // Config is what the server takes from its environment.
 type Config struct {
@@ -126,7 +130,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	ateFactory.Start(ctx.Done())
 	scInformerFactory.Start(ctx.Done())
 
-	if err := waitForCacheSync(startupCtx, cacheSyncTimeout, map[string]cache.InformerSynced{
+	if err := cachesync.WaitForCacheSync(startupCtx, cacheSyncTimeout, map[string]cache.InformerSynced{
 		"atelet Pods":      ateletPodInformer.HasSynced,
 		"CSIDriverConfigs": ateFactory.Ate().V1().CSIDriverConfigs().Informer().HasSynced,
 		"StorageClasses":   scInformerFactory.Storage().V1().StorageClasses().Informer().HasSynced,
