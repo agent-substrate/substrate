@@ -253,7 +253,7 @@ func TestCloseEndsAWaitInProgress(t *testing.T) {
 	log := &lockedBuffer{}
 	svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(log, false), "boot-1", actornet.IPv4)
 	ctr := actorContainer{name: "app", id: "c_app", spec: &specs.Spec{Hostname: "actor"}}
-	if err := svc.startRootfsContainer(t.Context(), ac, testActor, vsockPath, ctr); err != nil {
+	if err := svc.startRootfsContainer(t.Context(), ac, testActor, vsockPath, ctr, nil); err != nil {
 		t.Fatal(err)
 	}
 	<-waitEntered

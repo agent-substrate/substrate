@@ -658,6 +658,8 @@ A `microvm` `SandboxConfig` supplies the [Kata Containers](https://katacontainer
 
 `go run ./cmd/ate-setup deploy ate-system` (and `deploy sandboxconfig`) assembles and stages these assets automatically; see [`docs/dev/microvm-local.md`](../dev/microvm-local.md) for local bring-up and a worked counter demo (`demos/counter/counter-microvm.yaml.tmpl`) that suspends and resumes an in-RAM counter across worker pods.
 
+With the `RootfsErofs` preview gate enabled, a microVM container's rootfs is an overlay of the image's cached EROFS layer images and a writable upper on the worker's disk. The image cache builds an EROFS image for each layer, the worker attaches each one as a read-only `virtio-pmem` device with DAX, and the guest mounts the overlay with its upper on the virtio-fs share. Every actor on the node shares the image's pages in the node's page cache. An actor whose containers use more than 1,302 distinct layers is refused. A node that also runs gVisor actors stores both forms of any layer the two classes share. Snapshots record the layer digests, and a restore checks them before resuming.
+
 ---
 
 ## 4. Operational Workflow

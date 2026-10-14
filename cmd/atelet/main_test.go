@@ -44,6 +44,7 @@ import (
 	"go.ate.dev/substrate/internal/ateinterceptors"
 	"go.ate.dev/substrate/internal/atelet"
 	"go.ate.dev/substrate/internal/imagecache"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
@@ -258,7 +259,7 @@ func TestPrepareOCIBundlesFillsContainerSpec(t *testing.T) {
 	}
 
 	s := &Atelet{imageCache: newImageVolumeStore(t)}
-	got, err := s.prepareOCIBundles(t.Context(), "actor-uid-1", spec)
+	got, err := s.prepareOCIBundles(t.Context(), "actor-uid-1", spec, imagecache.Form{})
 	if err != nil {
 		t.Fatalf("prepareOCIBundles: %v", err)
 	}
@@ -288,18 +289,20 @@ func TestPrepareOCIBundlesResolvesUsers(t *testing.T) {
 	s := &Atelet{imageCache: newImageVolumeStore(t)}
 
 	spec := &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{Name: "app", Image: app}}}
-	got, err := s.prepareOCIBundles(t.Context(), "actor-uid-1", spec)
-	if err != nil {
-		t.Fatalf("prepareOCIBundles: %v", err)
-	}
-	want := &ateworkerpb.ProcessUser{Uid: 65532, Gid: 65532, AdditionalGids: []uint32{44}}
-	if diff := cmp.Diff(want, got[0].GetUser(), protocmp.Transform()); diff != "" {
-		t.Errorf("app user mismatch (-want +got):\n%s", diff)
+	for _, form := range []imagecache.Form{{}, {EROFS: true}} {
+		got, err := s.prepareOCIBundles(t.Context(), "actor-uid-1", spec, form)
+		if err != nil {
+			t.Fatalf("prepareOCIBundles(form=%+v): %v", form, err)
+		}
+		want := &ateworkerpb.ProcessUser{Uid: 65532, Gid: 65532, AdditionalGids: []uint32{44}}
+		if diff := cmp.Diff(want, got[0].GetUser(), protocmp.Transform()); diff != "" {
+			t.Errorf("app user mismatch (form=%+v) (-want +got):\n%s", form, diff)
+		}
 	}
 
 	unresolvable := pushTestImageWithConfig(t, host+"/nobody:v1", v1.Config{User: "nobody", Cmd: []string{"/bin/app"}})
 	spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{Name: "app", Image: unresolvable}}}
-	if _, err := s.prepareOCIBundles(t.Context(), "actor-uid-2", spec); err == nil {
+	if _, err := s.prepareOCIBundles(t.Context(), "actor-uid-2", spec, imagecache.Form{}); err == nil {
 		t.Error("prepareOCIBundles succeeded with a USER the image has no passwd entry for, want an error")
 	}
 }
@@ -314,7 +317,7 @@ func TestPrepareOCIBundlesStartsInTheImageWorkdir(t *testing.T) {
 
 	const actorUID = "actor-uid-1"
 	s := &Atelet{imageCache: newImageVolumeStore(t)}
-	got, err := s.prepareOCIBundles(t.Context(), actorUID, spec)
+	got, err := s.prepareOCIBundles(t.Context(), actorUID, spec, imagecache.Form{})
 	if err != nil {
 		t.Fatalf("prepareOCIBundles: %v", err)
 	}
@@ -1733,6 +1736,66 @@ func TestWorkerCallError(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := apierror.Code(workerCallError("RestoreWorkload", tc.err)); got != tc.want {
 				t.Errorf("workerCallError() code = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// rootfsForm picks EROFS layer images only for microVM actors when the
+// RootfsErofs preview gate is enabled.
+func TestRootfsForm(t *testing.T) {
+	off := &Atelet{previewGates: preview.NewForTest(t)}
+	on := &Atelet{previewGates: preview.NewForTest(t, string(preview.GateRootfsErofs))}
+	nilGates := &Atelet{}
+
+	for _, tc := range []struct {
+		name  string
+		s     *Atelet
+		class string
+		want  imagecache.Form
+	}{
+		{name: "gate off microvm", s: off, class: "microvm", want: imagecache.Form{}},
+		{name: "nil gates microvm", s: nilGates, class: "microvm", want: imagecache.Form{}},
+		{name: "gate on microvm", s: on, class: "microvm", want: imagecache.Form{EROFS: true}},
+		{name: "gate on gvisor", s: on, class: "gvisor", want: imagecache.Form{}},
+		{name: "gate on empty", s: on, class: "", want: imagecache.Form{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.s.rootfsForm(tc.class); got != tc.want {
+				t.Errorf("rootfsForm(%q) = %+v, want %+v", tc.class, got, tc.want)
+			}
+		})
+	}
+}
+
+// restoreRootfsForm matches MEMORY and ROOTFS snapshots to their recorded
+// layer format regardless of the preview gate, while VOLUMES cold-boots using
+// the current gate.
+func TestRestoreRootfsForm(t *testing.T) {
+	off := &Atelet{previewGates: preview.NewForTest(t)}
+	on := &Atelet{previewGates: preview.NewForTest(t, string(preview.GateRootfsErofs))}
+	erofsFiles := []string{"config.json", erofsLayersSnapshotFile}
+	plainFiles := []string{"config.json", "rootfs-upper-app.tar"}
+
+	for _, tc := range []struct {
+		name     string
+		s        *Atelet
+		class    string
+		fidelity ateletpb.SnapshotFidelity
+		files    []string
+		want     imagecache.Form
+	}{
+		{name: "memory erofs snapshot with gate off", s: off, class: "microvm", fidelity: ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, files: erofsFiles, want: imagecache.Form{EROFS: true}},
+		{name: "memory plain snapshot with gate on", s: on, class: "microvm", fidelity: ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, files: plainFiles, want: imagecache.Form{}},
+		{name: "rootfs erofs snapshot with gate off", s: off, class: "microvm", fidelity: ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS, files: erofsFiles, want: imagecache.Form{EROFS: true}},
+		{name: "rootfs plain snapshot with gate on", s: on, class: "microvm", fidelity: ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS, files: plainFiles, want: imagecache.Form{}},
+		{name: "volumes with gate on ignores snapshot files", s: on, class: "microvm", fidelity: ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES, files: plainFiles, want: imagecache.Form{EROFS: true}},
+		{name: "volumes with gate off ignores snapshot files", s: off, class: "microvm", fidelity: ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES, files: erofsFiles, want: imagecache.Form{}},
+		{name: "gvisor always fs", s: on, class: "gvisor", fidelity: ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, files: erofsFiles, want: imagecache.Form{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.s.restoreRootfsForm(tc.class, tc.fidelity, tc.files); got != tc.want {
+				t.Errorf("restoreRootfsForm() = %+v, want %+v", got, tc.want)
 			}
 		})
 	}

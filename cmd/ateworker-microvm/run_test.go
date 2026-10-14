@@ -179,7 +179,7 @@ func TestBuildVMConfigConsole(t *testing.T) {
 	const id = "actor-1"
 	consoleLog := kata.ConsoleLogPath(id)
 
-	cfg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true, false)
+	cfg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true, false, nil, 2)
 	if cfg.Console == nil || cfg.Console.Mode != "File" || cfg.Console.File != consoleLog {
 		t.Errorf("Console = %+v, want File %q", cfg.Console, consoleLog)
 	}
@@ -196,7 +196,7 @@ func TestBuildVMConfigConsole(t *testing.T) {
 		t.Errorf("cmdline = %q, must not pay for earlycon outside debug mode", cfg.Payload.Cmdline)
 	}
 
-	dbg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true, true)
+	dbg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true, true, nil, 2)
 	if dbg.Serial == nil || dbg.Serial.Mode != "File" || dbg.Serial.File != kata.SerialLogPath(id) {
 		t.Errorf("debug Serial = %+v, want File %q", dbg.Serial, kata.SerialLogPath(id))
 	}
@@ -217,7 +217,7 @@ func TestWorkloadIDs(t *testing.T) {
 		}
 		containers = append(containers, &ateworkerpb.Container{Name: name, ContainerSpec: &ateworkerpb.ContainerSpec{Args: []string{"/app"}}})
 	}
-	ctrs, err := (&AteWorkerService{}).buildActorContainers("uid", dirs, containers)
+	ctrs, err := (&AteWorkerService{}).buildActorContainers("uid", dirs, containers, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -244,7 +244,7 @@ func TestKernelParamsDebugConsole(t *testing.T) {
 }
 
 func TestBuildVMConfigBalloon(t *testing.T) {
-	cfg := buildVMConfig("actor-1", "/vmlinux", "/rootfs.img", "", "/console.log", 256, 1, true, false)
+	cfg := buildVMConfig("actor-1", "/vmlinux", "/rootfs.img", "", "/console.log", 256, 1, true, false, nil, 2)
 	if cfg.Balloon == nil || !cfg.Balloon.FreePageReporting || cfg.Balloon.Size != 0 {
 		t.Fatalf("cfg.Balloon = %+v, want size 0 with free page reporting", cfg.Balloon)
 	}
@@ -437,10 +437,10 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 			{name: "second", id: "c_second", spec: &specs.Spec{Hostname: "actor"}},
 		}
 
-		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctrs[0]); err != nil {
+		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctrs[0], nil); err != nil {
 			t.Fatalf("startRootfsContainer(first): %v", err)
 		}
-		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctrs[1]); err == nil {
+		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctrs[1], nil); err == nil {
 			t.Fatal("startRootfsContainer(second) succeeded, want error")
 		}
 		// Both streams return empty data after their first chunk, so the
@@ -512,7 +512,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
 		ctr := actorContainer{name: "app", id: "c_app", spec: &specs.Spec{Hostname: "actor"}}
 
-		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctr); err != nil {
+		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctr, nil); err != nil {
 			t.Fatalf("startRootfsContainer: %v", err)
 		}
 
@@ -574,7 +574,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(w, false), "boot-1", actornet.IPv4)
 		ctr := actorContainer{name: "app", id: "c_app", spec: &specs.Spec{Hostname: "actor"}}
 
-		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctr); err != nil {
+		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctr, nil); err != nil {
 			t.Fatalf("startRootfsContainer: %v", err)
 		}
 

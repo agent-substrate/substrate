@@ -58,6 +58,10 @@ const (
 	// GateIngressCache controls whether the ingress router caches actor to
 	// worker bindings and routes cache hits around ext_proc.
 	GateIngressCache Gate = "IngressCache"
+
+	// GateRootfsErofs controls whether atelet caches container image layers as
+	// EROFS images for runtimes that mount them (microVM over virtio-pmem DAX).
+	GateRootfsErofs Gate = "RootfsErofs"
 )
 
 // All is the pseudo-gate name that enables every known gate.
@@ -71,6 +75,7 @@ var realKnownGates = []Gate{
 	GateGoldenEgressPolicy,
 	GateIngressCache,
 	GatePerTemplateSnapshotLocation,
+	GateRootfsErofs,
 }
 
 // Gates holds the state of each known preview gate. Build one with New. It is

@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"sync"
 	"syscall"
@@ -155,7 +156,8 @@ func main() {
 	if err := serverboot.SetLogLevel(*logLevelFlag); err != nil {
 		serverboot.Fatal(ctx, "Invalid --log-level", err)
 	}
-	if _, err := preview.New(*previewFlags...); err != nil {
+	previewGates, err := preview.New(*previewFlags...)
+	if err != nil {
 		serverboot.Fatal(ctx, "Invalid --preview", err)
 	}
 	slog.InfoContext(ctx, "atelet starting", slog.String("version", version.Version))
@@ -450,6 +452,7 @@ func main() {
 		snapshots,
 		workerService,
 		bootID,
+		previewGates,
 	)
 	store.s = wmService
 	snapshots.Start()
@@ -764,6 +767,8 @@ type Atelet struct {
 	bootID string
 	// checkpointTimeout is defaultCheckpointTimeout. Shortened in tests.
 	checkpointTimeout time.Duration
+	// previewGates holds the server-side preview gates passed via --preview.
+	previewGates *preview.Gates
 }
 
 // defaultCheckpointTimeout bounds a Checkpoint once it detaches from the
@@ -801,6 +806,7 @@ func NewService(
 	snapshots *snapshottracker.Tracker,
 	workers ateapi.WorkerServiceClient,
 	bootID string,
+	previewGates *preview.Gates,
 ) *Atelet {
 	wms := &Atelet{
 		workerDialer:          workerDialer,
@@ -821,6 +827,7 @@ func NewService(
 		workerActorJWTs:       newWorkerActorJWTs(workers),
 		bootID:                bootID,
 		checkpointTimeout:     defaultCheckpointTimeout,
+		previewGates:          previewGates,
 	}
 	return wms
 }
@@ -908,7 +915,9 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 	if registration, err = s.systemInfoVolumes.Register(actorUID, actorRef, systemInfoVolumesFor(actorUID, req.GetSpec())); err != nil {
 		return nil, err
 	}
-	containerSpecs, err := s.prepareOCIBundles(ctx, actorUID, req.GetSpec())
+	containerSpecs, err := s.prepareOCIBundles(ctx, actorUID,
+		req.GetSpec(), s.rootfsForm(sandboxRec.SandboxClass),
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1259,6 +1268,34 @@ func (s *Atelet) cleanUpAfterCheckpoint(ctx context.Context, req *ateletpb.Check
 		}
 	}
 	return nil
+}
+
+// rootfsForm returns the form to cache a cold-booted actor's image layers in:
+// EROFS images for microVM actors when the RootfsErofs preview gate is on, and
+// fs/ trees otherwise.
+func (s *Atelet) rootfsForm(class string) imagecache.Form {
+	return imagecache.Form{
+		EROFS: class == string(atev1.SandboxClassMicroVM) &&
+			s.previewGates != nil && s.previewGates.IsEnabled(preview.GateRootfsErofs),
+	}
+}
+
+// erofsLayersSnapshotFile matches cmd/ateworker-microvm's erofsLayersSnapshotFile.
+// Its presence in a snapshot's SnapshotFiles marks an EROFS snapshot.
+const erofsLayersSnapshotFile = "erofs-layers.json"
+
+// restoreRootfsForm returns the layer cache form for a restore. VOLUMES
+// restores cold-boot a fresh rootfs and follow the preview gate; MEMORY and
+// ROOTFS restores match the snapshot's recorded format so toggling RootfsErofs
+// does not break existing snapshots.
+func (s *Atelet) restoreRootfsForm(class string, fidelity ateletpb.SnapshotFidelity, snapshotFiles []string) imagecache.Form {
+	if class != string(atev1.SandboxClassMicroVM) {
+		return imagecache.Form{}
+	}
+	if fidelity == ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES {
+		return s.rootfsForm(class)
+	}
+	return imagecache.Form{EROFS: slices.Contains(snapshotFiles, erofsLayersSnapshotFile)}
 }
 
 func checkpointSnapshotFiles(resp *ateworkerpb.CheckpointWorkloadResponse, required bool) (files, dataFiles []string, err error) {
@@ -1830,7 +1867,8 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 			return err
 		}
 		t := time.Now()
-		containerSpecs, err = s.prepareOCIBundles(gctx, actorUID, req.GetSpec())
+		containerSpecs, err = s.prepareOCIBundles(gctx, actorUID, req.GetSpec(),
+			s.restoreRootfsForm(runtimeRec.SandboxClass, req.GetSnapshot().GetFidelity(), sandboxRec.SnapshotFiles))
 		dBundles = time.Since(t)
 		if err != nil {
 			prepFailedPhase = ateattr.SnapshotPhaseOCIUnpack
@@ -2242,6 +2280,7 @@ func (s *Atelet) prepareOCIBundles(
 	ctx context.Context,
 	actorUID string,
 	spec *ateletpb.WorkloadSpec,
+	form imagecache.Form,
 ) ([]*ateworkerpb.ContainerSpec, error) {
 	// Prepare host folders for volume types that need them.
 	for _, vol := range spec.GetVolumes() {
@@ -2262,7 +2301,7 @@ func (s *Atelet) prepareOCIBundles(
 			envs = append(envs, fmt.Sprintf("%s=%s", env.GetName(), env.GetValue()))
 		}
 		g.Go(func() error {
-			img, cwd, err := prepareOCIDirectory(gCtx, s.imageCache, actorUID, ctr.GetName(), ctr.GetImage(), imagecache.Form{}, spec.GetVolumes(), ctr.GetVolumeMounts())
+			img, cwd, err := prepareOCIDirectory(gCtx, s.imageCache, actorUID, ctr.GetName(), ctr.GetImage(), form, spec.GetVolumes(), ctr.GetVolumeMounts())
 			if err != nil {
 				return wrapFileSystemErr(fmt.Sprintf("while creating %q OCI bundle", ctr.GetName()), err)
 			}
