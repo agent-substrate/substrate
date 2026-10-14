@@ -15,6 +15,7 @@
 package functionaltest
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -2228,6 +2229,68 @@ func TestResumeActor_Concurrent(t *testing.T) {
 	}}
 	if diff := cmp.Diff(wantSandboxes, node.Atelet.Sandboxes()); diff != "" {
 		t.Errorf("sandboxes after both resumes (-want +got):\n%s", diff)
+	}
+}
+
+// Resumes a new actor with a caller that cancels its request while the
+// atelet's Restore is held. The request fails with CANCELED. A second resume
+// while the Restore is still held fails with ABORTED. Once the Restore is
+// released, the actor eventually becomes RUNNING with a worker assignment to
+// the worker and is otherwise unchanged, without another resume. The atelet
+// received exactly one Restore and runs exactly this actor's sandbox. The
+// first resume retries while ate-api catches up.
+func TestResumeActor_CallerCancels(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	w := h.AddWorker(pool, node)
+	actor := h.NewActor(as, h.NewTemplate(as, pool))
+	ref := harness.ActorRef(actor)
+
+	actorBefore := h.GetActor(ref)
+	rec := node.Atelet.RecordCalls()
+	gate := node.Atelet.On(harness.AteletRestore).Block()
+	callerCtx, cancelCaller := context.WithCancel(t.Context())
+	defer cancelCaller()
+	first := make(chan error, 1)
+	go func() {
+		_, err := h.ResumeActorWithRetries(callerCtx, &ateapi.ResumeActorRequest{Actor: ref})
+		first <- err
+	}()
+	gate.Wait(t)
+	cancelCaller()
+	if err := <-first; status.Code(err) != codes.Canceled {
+		t.Fatalf("ResumeActor of a caller that cancelled = %v, want Canceled", err)
+	}
+	_, err := h.Control.ResumeActor(t.Context(), &ateapi.ResumeActorRequest{Actor: ref})
+	if status.Code(err) != codes.Aborted {
+		t.Errorf("second ResumeActor while the first is held = %v, want Aborted", err)
+	}
+	gate.Release()
+
+	h.Eventually("the actor to become RUNNING", func() bool {
+		return h.GetActor(ref).GetStatus().GetState() == ateapi.ActorState_ACTOR_STATE_RUNNING
+	})
+	restore := onlyCall[*ateletpb.RestoreRequest](t, rec)
+	wantActor := mutated(actorBefore, func(a *ateapi.Actor) {
+		a.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
+		a.Status.WorkerAssignment = workerAssignment(w)
+		a.Status.WorkerAssignment.ActorActivationUid = restore.GetActivationUid()
+		a.Status.AssignedNode = w.Node.Name
+	})
+	if diff := cmp.Diff(wantActor, h.GetActor(ref), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("actor after the caller cancelled (-want +got):\n%s", diff)
+	}
+	wantSandboxes := []harness.Sandbox{{
+		ActorUID:  actor.GetMetadata().GetUid(),
+		Atespace:  as,
+		ActorName: actor.GetMetadata().GetName(),
+		WorkerUID: w.Name,
+	}}
+	if diff := cmp.Diff(wantSandboxes, node.Atelet.Sandboxes()); diff != "" {
+		t.Errorf("sandboxes after the caller cancelled (-want +got):\n%s", diff)
 	}
 }
 
