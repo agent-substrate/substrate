@@ -21,6 +21,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -149,4 +150,41 @@ func TestWaitReadyTimesOut(t *testing.T) {
 	if !errors.Is(err, ErrNotReady) {
 		t.Errorf("WaitReady error = %v, want it to match ErrNotReady", err)
 	}
+}
+
+// A VMM that accepts the connection but never answers vmm.ping must not hold
+// WaitReady past its deadline.
+func TestWaitReadyBoundsAnUnansweredPing(t *testing.T) {
+	client := startSilentCH(t)
+	start := time.Now()
+	_, err := client.WaitReady(context.Background(), 100*time.Millisecond)
+	if err == nil {
+		t.Fatal("WaitReady returned nil for a VMM that never answers, want timeout error")
+	}
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
+		t.Errorf("WaitReady returned after %s, want about its 100ms deadline", elapsed)
+	}
+}
+
+// startSilentCH serves an api-socket whose handler never answers a request,
+// and returns a client for it.
+func startSilentCH(t *testing.T) *Client {
+	t.Helper()
+	// t.TempDir() can exceed sun_path on macOS, so use a short prefix.
+	dir, err := os.MkdirTemp("", "ch-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	sockPath := filepath.Join(dir, "ch.sock")
+	lis, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix: %v", err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		<-r.Context().Done()
+	})}
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	return NewClient(sockPath)
 }

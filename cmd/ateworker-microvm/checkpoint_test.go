@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -109,6 +110,49 @@ func TestCheckpointWaitReadyError(t *testing.T) {
 				t.Errorf("err = %v, want it to wrap %v", err, tc.err)
 			}
 		})
+	}
+}
+
+func TestCheckpointFreezeError(t *testing.T) {
+	unchanged := fmt.Errorf("%w: while freezing guest container %q: %w", errFreezeUnchanged, "a", errors.New("injected"))
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	exitedVM := func(t *testing.T) *runningActor {
+		ra := fakeVM(t)
+		<-ra.chProc.Done()
+		return ra
+	}
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		ra   func(*testing.T) *runningActor
+		err  error
+		want codes.Code
+	}{
+		{"containers left running on a live VMM", t.Context(), liveVM, unchanged, codes.Unavailable},
+		{"VMM exited", t.Context(), exitedVM, unchanged, codes.Internal},
+		{"no tracked VMM", t.Context(), func(*testing.T) *runningActor { return nil }, unchanged, codes.Internal},
+		{"checkpoint deadline passed", expired, liveVM, fmt.Errorf("%w: %w", errFreezeUnchanged, context.DeadlineExceeded), codes.DeadlineExceeded},
+		{"a container may still be frozen", t.Context(), liveVM, fmt.Errorf("while freezing: %w", errThawFailed), codes.Internal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkpointFreezeError(tc.ctx, tc.ra(t), tc.err)
+			if got := apierror.Code(err); got != tc.want {
+				t.Errorf("apierror.Code(err) = %v, want %v (err: %v)", got, tc.want, err)
+			}
+			if !errors.Is(err, tc.err) {
+				t.Errorf("err = %v, want it to wrap %v", err, tc.err)
+			}
+		})
+	}
+
+	// A live VMM whose freeze keeps failing gives up on the third, then
+	// starts counting again.
+	ra := liveVM(t)
+	for i, want := range []codes.Code{codes.Unavailable, codes.Unavailable, codes.Internal, codes.Unavailable} {
+		if got := apierror.Code(checkpointFreezeError(t.Context(), ra, unchanged)); got != want {
+			t.Errorf("failure %d: code = %v, want %v", i+1, got, want)
+		}
 	}
 }
 
