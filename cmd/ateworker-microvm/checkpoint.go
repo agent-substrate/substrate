@@ -66,7 +66,8 @@ import (
 //
 // Whatever the fidelity the guest is paused first, which is what makes the tar coherent: the
 // durable share is served write-through, so every completed guest write is already on
-// the host and no further ones can arrive.
+// the host and no further ones can arrive. On MSHV a MEMORY snapshot first freezes the
+// actor's containers (guestQuiesce), before the actor's tunnel is deactivated.
 //
 // Allow checkpointing even if the pod is shutting down. This will allow actors
 // (or the harness) to suspend on shutdown.
@@ -154,13 +155,30 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 		chSocket = ra.apiSocket
 	}
 	client := ch.NewClient(chSocket)
-	// Reach the VMM before deactivating the actor's networking, so a failed
-	// wait leaves the actor serving and the checkpoint can be retried.
+	// Reach the VMM and freeze the guest's containers before deactivating the
+	// actor's networking, so a failure that leaves the actor serving can be
+	// retried.
 	if _, err := client.WaitReady(ctx, 10*time.Second); err != nil {
 		return nil, checkpointWaitReadyError(ctx, ra, err)
 	}
 	if ra != nil {
 		ra.checkpointWaitReadyFailures = 0
+	}
+	// The containers RunWorkload or RestoreWorkload started, the same list the
+	// restore thaws.
+	quiesce := &guestQuiesce{h: s.hypervisor, scope: scope, ac: s.guestAgentOf(ra), containersFrozen: new(bool)}
+	if ra != nil {
+		quiesce.ids = ra.workloadIDs
+		quiesce.containersFrozen = &ra.checkpointFrozeContainers
+	}
+	if err := quiesce.freeze(ctx, func(ctx context.Context) (bool, error) {
+		state, err := client.State(ctx)
+		return state == "Paused", err
+	}); err != nil {
+		return nil, checkpointFreezeError(ctx, ra, err)
+	}
+	if ra != nil {
+		ra.checkpointFreezeFailures = 0
 	}
 	if err := s.tunnel.Deactivate(ctx, attribution); err != nil {
 		return nil, err
@@ -305,6 +323,30 @@ func checkpointWaitReadyError(ctx context.Context, ra *runningActor, err error) 
 		return apierror.Internal("CH api-socket did not answer %d times in a row, giving up: %w", n, err)
 	}
 	return fmt.Errorf("while waiting for CH api-socket: %w", err)
+}
+
+// maxConsecutiveCheckpointFreezeFailures is the number of consecutive failed
+// freezes on a live VMM at which CheckpointWorkload gives up and returns
+// Internal so the control plane crashes the actor.
+const maxConsecutiveCheckpointFreezeFailures = 3
+
+// checkpointFreezeError reports CheckpointWorkload's failure to freeze the
+// guest's containers (guestQuiesce.freeze). A freeze that left the containers
+// running (errFreezeUnchanged) on a live VMM returns Unavailable, like
+// checkpointWaitReadyError, until maxConsecutiveCheckpointFreezeFailures in a
+// row, then resets the count and returns Internal. Any other failure stays
+// Internal.
+func checkpointFreezeError(ctx context.Context, ra *runningActor, err error) error {
+	if ctx.Err() == nil && errors.Is(err, errFreezeUnchanged) && vmmRunning(ra) {
+		ra.checkpointFreezeFailures++
+		if ra.checkpointFreezeFailures < maxConsecutiveCheckpointFreezeFailures {
+			return apierror.Unavailable("%w", err)
+		}
+		n := ra.checkpointFreezeFailures
+		ra.checkpointFreezeFailures = 0
+		return apierror.Internal("guest containers failed to freeze %d times in a row, giving up: %w", n, err)
+	}
+	return err
 }
 
 // vmmRunning reports whether ra's cloud-hypervisor process is still running.

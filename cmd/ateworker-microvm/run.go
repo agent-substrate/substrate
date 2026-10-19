@@ -119,6 +119,16 @@ type runningActor struct {
 	// where the VMM stayed alive and its api-socket did not answer. Guarded by
 	// AteWorkerService.locks for this actor.
 	checkpointWaitReadyFailures int
+	// checkpointFreezeFailures counts consecutive CheckpointWorkload calls
+	// whose guest container freeze failed and left the containers running
+	// (errFreezeUnchanged). Guarded by AteWorkerService.locks for this actor.
+	checkpointFreezeFailures int
+
+	// checkpointFrozeContainers is set once a CheckpointWorkload has frozen
+	// every container in workloadIDs. No checkpoint thaws them again (see
+	// guestQuiesce), so a later checkpoint of this VM skips the freeze. Read
+	// and written under the actor's lock.
+	checkpointFrozeContainers bool
 }
 
 // baseIDFile is a tiny snapshot file (under the checkpoint/restore dir) holding
@@ -606,7 +616,7 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 
 	// Correct the guest clock before any workload starts.
 	if err := syncGuestClock(ctx, s.hypervisor, ac, time.Now, guestClockTimeout); err != nil {
-		return err
+		return fmt.Errorf("while setting the guest clock: %w", err)
 	}
 
 	attribution := p.actorAttribution()

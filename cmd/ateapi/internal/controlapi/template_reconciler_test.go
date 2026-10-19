@@ -1357,3 +1357,48 @@ func TestStart_RunsConfiguredWorkers(t *testing.T) {
 		})
 	}
 }
+
+// TestReconcileOne_GoldenSuspendUnavailableRetries covers a golden suspend
+// that fails with UNAVAILABLE, as a checkpoint the worker can retry does. The
+// actor stays SUSPENDING, so the reconciler requeues the template with
+// backoff instead of failing the golden snapshot, and a later pass that
+// suspends it records the golden tag.
+func TestReconcileOne_GoldenSuspendUnavailableRetries(t *testing.T) {
+	goldenSnapshot := "gs://bucket/root/atespaces/ns/actors/" + someActorUID + "/snapshots/snap-1"
+	st := newFakeTemplateStore(testTemplate())
+	control := &fakeGoldenControl{
+		snapshot:   goldenSnapshot,
+		suspendErr: apierror.Unavailable("while calling atelet Checkpoint: guest containers left running"),
+	}
+	r := newTestTemplateReconciler(t, st, control)
+
+	r.queue.Add(testTemplateRef)
+	if !r.processNextWorkItem(t.Context()) {
+		t.Fatal("processNextWorkItem() = false, want the queued template processed")
+	}
+	if got := r.queue.NumRequeues(testTemplateRef); got != 1 {
+		t.Errorf("NumRequeues after the failed suspend = %d, want 1 (requeued with backoff)", got)
+	}
+	if msg := st.storedStatus(t, testTemplateRef).GetGoldenSnapshotStatus().GetErrorMessage(); msg != "" {
+		t.Errorf("stored error message = %q, want empty: the suspend is retried", msg)
+	}
+	if len(control.deleteReqs) != 0 {
+		t.Errorf("DeleteActor calls = %d, want 0", len(control.deleteReqs))
+	}
+
+	// ateapi leaves an actor whose suspend returned UNAVAILABLE in SUSPENDING.
+	control.mu.Lock()
+	control.goldenState = ateapi.ActorState_ACTOR_STATE_SUSPENDING
+	control.suspendErr = nil
+	control.mu.Unlock()
+	if _, err := r.reconcileOne(t.Context(), testTemplateRef); err != nil {
+		t.Fatalf("reconcileOne after the suspend recovers: %v", err)
+	}
+	if _, _, suspends := control.callCounts(); suspends != 2 {
+		t.Errorf("SuspendActor calls = %d, want 2", suspends)
+	}
+	status := st.storedStatus(t, testTemplateRef).GetGoldenSnapshotStatus()
+	if status.GetGoldenTag() == nil || status.GetErrorMessage() != "" {
+		t.Errorf("golden snapshot status = %v, want a golden tag and no error", status)
+	}
+}
