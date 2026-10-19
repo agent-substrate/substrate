@@ -801,6 +801,7 @@ Hibernate a running actor, capturing its current RAM and disk state into a snaps
 *   Called on an actor that is already `ACTOR_STATE_SUSPENDED`, it returns the actor as it is, in either mode, unless an `options.version` or `options.uid` guard does not match. After an asynchronous suspend, atelet uploads the snapshot in the background, so `status.snapshots` may still show a `PENDING` `durableSnapshot`.
 *   A snapshot generation conflict returns `ABORTED` without crashing the actor. The actor can remain `ACTOR_STATE_SUSPENDING`, with its worker assignment and previous completed snapshot kept for recovery. Read the actor's latest state before retrying; repeating a stale request cannot resolve a persistent disagreement with atelet.
 *   A successful suspend releases the actor's previous external snapshot: an actor keeps one, and only tags outlive it. To keep the snapshot a suspend just wrote, tag it with `CreateTag` while the actor is still suspended. After an asynchronous suspend, `CreateTag` first has atelet upload the snapshot if it has not already, so the call can take as long as that upload. If the upload fails, so does `CreateTag`, and the actor is left as it was.
+*   A suspend that fails on a transient worker error returns `UNAVAILABLE` and leaves the actor `ACTOR_STATE_SUSPENDING` with its worker assignment and previous completed snapshot. Call `SuspendActor` again to retry.
 
 #### Snapshot lifetime
 

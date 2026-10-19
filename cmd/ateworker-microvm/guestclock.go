@@ -64,8 +64,10 @@ type guestClockSetter interface {
 // https://github.com/cloud-hypervisor/cloud-hypervisor/blob/86d82310a2dd65d277624166f7ab4f7e14e46b55/hypervisor/src/mshv/mod.rs#L2197-L2204
 // Remove this and the MSHV freeze once it advances the clock like KVM.
 //
-// It is a no-op on KVM. Guest code can still observe the stale clock between
-// vCPU resume and this call. timeout bounds all attempts together.
+// It is a no-op on KVM. Containers do not run on the stale clock: a cold boot
+// sets it before starting them, and a restore sets it before thawing the
+// containers its snapshot holds frozen (guestQuiesce, activateRestoredGuest).
+// timeout bounds all attempts together.
 func syncGuestClock(ctx context.Context, h hypervisor, ac guestClockSetter, now func() time.Time, timeout time.Duration) error {
 	if h != hypervisorMSHV {
 		return nil
@@ -79,7 +81,7 @@ func syncGuestClock(ctx context.Context, h hypervisor, ac guestClockSetter, now 
 		// as a negative lag, the guest ahead of the host.
 		sent := now().Round(0)
 		if err := ac.SetGuestDateTime(ctx, sent); err != nil {
-			return fmt.Errorf("while setting the guest clock: %w", err)
+			return err
 		}
 		// Each set overwrites the last, so only this one's lag counts.
 		lag := now().Round(0).Sub(sent)
@@ -88,7 +90,7 @@ func syncGuestClock(ctx context.Context, h hypervisor, ac guestClockSetter, now 
 		}
 		if attempt == guestClockAttempts {
 			if lag.Abs() > guestClockMaxLateLag {
-				return fmt.Errorf("while setting the guest clock: the last of %d sets left the guest off by %v, more than %v", attempt, lag.Abs(), guestClockMaxLateLag)
+				return fmt.Errorf("the last of %d sets left the guest off by %v, more than %v", attempt, lag.Abs(), guestClockMaxLateLag)
 			}
 			slog.WarnContext(ctx, "Guest clock sets kept replying late; accepting the last one",
 				slog.Duration("lag", lag), slog.Duration("max_late_lag", guestClockMaxLateLag), slog.Int("attempts", attempt))

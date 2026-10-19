@@ -14,6 +14,12 @@ whichever of the two devices the node has, so the worker's resource request
 drives placement without a node label or architecture selector, and
 `ateworker-microvm` detects the backend from the device it was granted.
 
+Cloud Hypervisor does not advance an MSHV guest's clock across a restore. On
+MSHV, `ateworker-microvm` sets the guest clock after cold boot and restore, and
+a memory snapshot freezes the actor's containers until the restore has set the
+clock and reseeded the CRNG. See `syncGuestClock` and `guestQuiesce` in
+[`cmd/ateworker-microvm`](../../cmd/ateworker-microvm).
+
 ## Prerequisites
 
 Complete the
