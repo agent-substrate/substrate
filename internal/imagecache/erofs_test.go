@@ -731,6 +731,12 @@ func TestStoreEROFSBuildConcurrency(t *testing.T) {
 	if err := store.unpackLayerToPool(cancelCtx, ch, cLayer, true); !errors.Is(err, context.Canceled) {
 		t.Errorf("canceled unpackLayerToPool = %v, want context.Canceled", err)
 	}
+	if err := os.MkdirAll(store.layerDir(ch), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.addLayerEROFS(cancelCtx, ch, cLayer); !errors.Is(err, context.Canceled) {
+		t.Errorf("canceled addLayerEROFS = %v, want context.Canceled", err)
+	}
 
 	waitH, waitLayer := newLayer("waiter", nil, closed)
 	waitDone := make(chan error, 1)
