@@ -130,11 +130,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	ateFactory.Start(ctx.Done())
 	scInformerFactory.Start(ctx.Done())
 
-	if err := cachesync.WaitForCacheSync(startupCtx, cacheSyncTimeout, map[string]cache.InformerSynced{
-		"atelet Pods":      ateletPodInformer.HasSynced,
-		"CSIDriverConfigs": ateFactory.Ate().V1().CSIDriverConfigs().Informer().HasSynced,
-		"StorageClasses":   scInformerFactory.Storage().V1().StorageClasses().Informer().HasSynced,
-	}); err != nil {
+	if err := cachesync.WaitForCacheSync(startupCtx, cacheSyncTimeout, requiredKubernetesCaches(ateletPodInformer, ateFactory, scInformerFactory)); err != nil {
 		return nil, fmt.Errorf("syncing required Kubernetes caches: %w", err)
 	}
 
@@ -217,4 +213,12 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 func (s *Server) StartReconcilers(ctx context.Context) {
 	s.templateReconciler.Start(ctx)
 	s.workerAssignmentReconciler.Start(ctx)
+}
+
+func requiredKubernetesCaches(ateletPods cache.SharedIndexInformer, ateFactory externalversions.SharedInformerFactory, scFactory informers.SharedInformerFactory) map[string]cache.InformerSynced {
+	return map[string]cache.InformerSynced{
+		"atelet Pods":      ateletPods.HasSynced,
+		"CSIDriverConfigs": ateFactory.Ate().V1().CSIDriverConfigs().Informer().HasSynced,
+		"StorageClasses":   scFactory.Storage().V1().StorageClasses().Informer().HasSynced,
+	}
 }
