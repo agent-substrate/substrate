@@ -93,12 +93,6 @@ func ValidateMintWorkerActorJwtRequest(ctx context.Context, gates *preview.Gates
 	return Validate_MintWorkerActorJwtRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateActorCreate(ctx context.Context, gates *preview.Gates, fldPath *field.Path, actor *ateapi.Actor) field.ErrorList {
-	// Call the generated validation.
-	op := MakeCreateOp(ctx, gates)
-	return Validate_Actor(ctx, op, fldPath, actor, nil)
-}
-
 func ValidateActorUpdate(ctx context.Context, gates *preview.Gates, fldPath *field.Path, newVal, oldVal *ateapi.Actor, requireStatus bool) field.ErrorList {
 	// Call the generated validation.
 	op := MakeUpdateOp(ctx, gates)
