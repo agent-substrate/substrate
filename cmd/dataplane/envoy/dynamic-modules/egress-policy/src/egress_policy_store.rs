@@ -113,6 +113,7 @@ mod tests {
       rules: vec![SniRule {
         pattern: "api.example.com".to_string(),
         mode: "mitm".to_string(),
+        has_effects: false,
       }],
       hash: 1,
     });
@@ -135,6 +136,7 @@ mod tests {
       rules: vec![SniRule {
         pattern: "unused.example.com".to_string(),
         mode: "mitm".to_string(),
+        has_effects: false,
       }],
       hash: 42,
     });
