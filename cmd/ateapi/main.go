@@ -260,7 +260,6 @@ func main() {
 		ControllerSPIFFEID:       *controllerSPIFFEID,
 		EgressGatewaySPIFFEIDs:   *egressGatewaySPIFFEIDs,
 		IngressRouterSPIFFEIDs:   *ingressRouterSPIFFEIDs,
-		AteletSPIFFEID:           ateletSPIFFEID,
 		APIServerSidecarSPIFFEID: *apiServerSidecarSPIFFEID,
 	})
 	if err != nil {

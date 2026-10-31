@@ -144,7 +144,6 @@ func New(t *testing.T, opts ...Option) *Harness {
 		ControllerSPIFFEID:       installdefaults.ControllerSPIFFEID(ns),
 		EgressGatewaySPIFFEIDs:   []string{installdefaults.EgressSPIFFEID(ns)},
 		IngressRouterSPIFFEIDs:   []string{installdefaults.RouterSPIFFEID(ns)},
-		AteletSPIFFEID:           installdefaults.AteletSPIFFEID(ns),
 		APIServerSidecarSPIFFEID: installdefaults.APIServerSPIFFEID(ns),
 	})
 	if err != nil {
