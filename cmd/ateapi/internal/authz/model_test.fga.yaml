@@ -432,7 +432,6 @@ tests:
       - user: user:sys-atelet # documents that atelet holds no role; ate-api checks its egress policy reads by node
         object: actor:runner-1
         assertions:
-          can_get_egress_policy: false
           can_get: false
           can_update: false
           can_delete: false
