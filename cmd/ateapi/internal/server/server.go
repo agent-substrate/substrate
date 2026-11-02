@@ -161,6 +161,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		cfg.ObjectStorePlugin,
 		cfg.ActorJWTIssuer,
 		cfg.ActorJWTAuthorities,
+		cfg.ActorIDCAs,
 		cfg.SnapshotLocation,
 		cfg.PreviewGates,
 	)

@@ -82,6 +82,12 @@ func ValidateMintActorJWTRequest(ctx context.Context, gates *preview.Gates, req 
 	return Validate_MintActorJwtRequest(ctx, op, nil, req, nil)
 }
 
+func ValidateMintActorCertificateRequest(ctx context.Context, gates *preview.Gates, req *ateapi.MintActorCertificateRequest) field.ErrorList {
+	// Call the generated validation.
+	op := MakeCreateOp(ctx, gates)
+	return Validate_MintActorCertificateRequest(ctx, op, nil, req, nil)
+}
+
 func ValidateMintWorkerActorCertificateRequest(ctx context.Context, gates *preview.Gates, req *ateapi.MintWorkerActorCertificateRequest) field.ErrorList {
 	op := MakeCreateOp(ctx, gates)
 	return Validate_MintWorkerActorCertificateRequest(ctx, op, nil, req, nil)

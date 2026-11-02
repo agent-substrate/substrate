@@ -80,6 +80,7 @@ const (
 	RelationCanUseTag               = "can_use_tag"
 	RelationCanListExternalVolumes  = "can_list_external_volumes"
 	RelationCanMintActorJWT         = "can_mint_actor_jwt"
+	RelationCanMintActorCertificate = "can_mint_actor_certificate"
 
 	RelationCanCreateCSIDriver = "can_create_csi_driver"
 	RelationCanListCSIDrivers  = "can_list_csi_drivers"
