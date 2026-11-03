@@ -1,25 +1,21 @@
 ---
 name: network-triage
-description: Finds which Agent Substrate networking component a customer's network problem comes from. Use when a support engineer has a ticket about Substrate networking, such as requests to an actor failing with an error or timeout, an actor's outbound calls or DNS failing, networking pods not running, or an actor crashing on resume. Sorts the issue into setup, ingress, or egress, walks that path hop by hop, names the component and root cause with evidence, and checks the repo's issues for a known match. Read-only.
+description: Finds which Agent Substrate networking component a network problem comes from. Use after the troubleshoot skill picks the networking area, or directly when requests to an actor fail with an error or timeout, an actor's outbound calls or DNS fail, networking pods aren't running, or an actor crashes on resume with a network error. Sorts the issue into setup, ingress, or egress, walks that path hop by hop, and names the component and root cause with evidence. Read-only.
 ---
 
-# Network Triage
+# Network triage
 
-Name the networking component the customer's problem comes from, its root
-cause, and the evidence, and give next steps.
+Follow the rules, fact collection, known-issue search, and report format in
+the [troubleshoot](../troubleshoot/SKILL.md) skill. This skill names the
+networking component the problem comes from and its root cause.
 
-Rules:
+Networking adds two rules:
 
-1. **Read-only.** Run only the scripts in `scripts/`, `get`, `describe`, `logs`,
-   `top`, admin-port GETs, and `gcloud` `describe` and `list`.
-   Ask before anything that changes state, including Envoy admin POSTs such as
-   `/logging`, restarts, and `kubectl ate` lifecycle commands.
-2. **Cite evidence.** Back each conclusion with the status and body the caller
-   saw, a log line, or a config value. Label guesses as guesses.
-3. **Rule out hops in order.** If the evidence doesn't single out one component,
+1. **Read-only** also allows the scripts in `scripts/` and GETs on admin
+   ports. Ask before an Envoy admin POST, such as `/logging` or
+   `/runtime_modify`.
+2. **Rule out hops in order.** If the evidence doesn't single out one component,
    list the hops you cleared and the data that would decide between the rest.
-4. **Protect customer data.** The upstream repo is public. Replace atespace and
-   actor names, IPs, and hostnames before drafting a GitHub issue.
 
 This skill covers the default Envoy dataplane. The agentgateway dataplane
 (`ate-setup --atenet-dataplane=agentgateway`, `manifests/ate-install/components/agentgateway`)
@@ -41,34 +37,43 @@ registers.
 The **root cause** is why it failed: the component itself, or a cause outside
 networking listed in [references/shared-causes.md](references/shared-causes.md).
 
-## 1. Collect facts
+## 1. Collect networking facts
 
-Ask the user for what's missing:
+On top of the facts in
+[troubleshoot](../troubleshoot/SKILL.md#1-collect-facts) step 1, ask the user
+for:
 
 - Who was calling whom: a caller reaching an actor, or the actor reaching out,
   including DNS.
 - The exact status code and body, or the client error text (curl output, TLS
   error, `Could not resolve host`).
-- Atespace, actor, time window, sandbox class (`gvisor` or `microvm`).
-- Scope: one actor, one WorkerPool, or every actor.
-- What changed just before it started, such as an install or upgrade, a new
-  NetworkPolicy, a CNI change, or an egress policy edit. Recent changes are the
-  most likely cause.
+- The sandbox class (`gvisor` or `microvm`).
+- Networking changes just before it started, such as a new NetworkPolicy, a
+  CNI change, or an egress policy edit.
 
 The scripts in `scripts/` collect the evidence for each step. They only read,
 print each command before its output, and keep going when one command fails.
 `SINCE` sets how far back logs go (default `1h`), and `MAX_LINES` caps each log
-section (default 200). If you can't reach the cluster, send the script to the
-customer and ask for its output.
+section (default 200).
 
-Then record the cluster:
+These scripts call `kubectl ate`: `cluster.sh` for workers, `ingress.sh` and
+`egress.sh` for the actor, its logs, and its egress policy, and `setup.sh` and
+`shared-causes.sh` when given an actor. When a `kubectl ate` call fails, the
+script says so, skips the rest of its `kubectl ate` calls, and still collects
+what `kubectl` can read. The actor's worker logs need `kubectl ate` to find
+the worker. For the full evidence, ask someone with `kubectl ate` access to
+run the script and send its output.
+
+`cluster.sh` runs the cluster checks of troubleshoot step 1 and adds each
+node's machine type, architecture, and zone. On GKE, pass the cluster name and
+location to add the control plane version, the datapath, and the node pools:
 
 ```bash
 scripts/cluster.sh [<gke-cluster> <gke-location>]
 ```
 
-- Substrate version, from the image tags. A from-source install has
-  digest-only images and no tag.
+Networking depends on two of these facts:
+
 - Kubernetes version of the control plane and of each node pool. Pod
   certificates need GKE 1.37, or 1.36 with the beta APIs enabled. On 1.36,
   nodes created before the APIs were enabled fail pod certificate mounts with
@@ -77,8 +82,6 @@ scripts/cluster.sh [<gke-cluster> <gke-location>]
   enforces NetworkPolicy. On the legacy datapath, NetworkPolicy is enforced
   only if `networkPolicy.enabled` is true. Elsewhere, find the CNI pods in
   `kube-system`.
-- Sizing: node count, machine types, architecture, zones, WorkerPools, and
-  worker usage from the `ACTORS` column of `kubectl ate get workers`.
 
 ## 2. Check setup
 
@@ -94,12 +97,13 @@ ate-api-server. If a pod isn't Running and Ready, the router logs health check
 failures, or the actor is `CRASHED` with a network error in
 `status.crash.message`, read [references/setup.md](references/setup.md). The
 category is **setup**. A `CRASHED` actor without a network error isn't a setup
-problem: triage the failing requests in step 3.
+problem: triage the failing requests in step 3. For why it crashed, follow
+[actor-lifecycle-triage](../actor-lifecycle-triage/SKILL.md).
 
 ## 3. Pick the direction
 
 Each piece on the path writes its errors in its own form, so the first error
-the customer saw tells you where to start.
+the user saw tells you where to start.
 
 | First signal | Category | Start at |
 |---|---|---|
@@ -133,11 +137,12 @@ NetworkPolicy and pod certificates break hops in both directions; they are in
 
 ## 4. Check known issues
 
-Search the repo's issues and merged PRs with the exact error text or log
-message, then the component and symptom in plain words. For each phrase, the
-script searches issues labeled `area/network`, then all issues, because not
-every issue has a label, then merged PRs. `--view` prints one issue or PR with
-its comments, and the merge commit of a merged PR.
+Follow [troubleshoot](../troubleshoot/SKILL.md#3-check-known-issues) step 3.
+Search with the exact error text or log message, then the component and
+symptom in plain words. `known-issues.sh` runs that step's searches for each
+phrase: issues labeled `area/network`, then all issues, because not every
+issue has a label, then merged PRs. `--view` prints one issue or PR with its
+comments, and the merge commit of a merged PR.
 
 ```bash
 scripts/known-issues.sh '<error text>' '<log message>' '<symptom in plain words>'
@@ -148,48 +153,43 @@ The script uses `gh` when it is installed and logged in. Otherwise it calls the
 GitHub API with `curl`, which allows 10 searches a minute, about three phrases.
 Set `GITHUB_TOKEN` to raise that.
 
-Sort each candidate:
+## 5. Known gaps
 
-- **Match:** same component, symptom, and root cause. If a merged PR fixes it,
-  find the first release that has the fix with
-  `git tag --list 'v*' --contains <merge-sha> --sort=v:refname | head -1`, after fetching
-  upstream tags. Compare it with the customer's version.
-- **Similar:** same component or symptom, but a different trigger, version, or
-  root cause. Say what differs. It can still give a workaround or the owner.
-- **None:** list the searches you ran.
-
-Don't comment on or open issues without approval.
-
-## 5. Know the gaps
-
-- atunnel and the DNS relay have no metrics. Use logs. The egress gateway's
-  ext_proc denials count in `atenet.router.route.duration` with
-  `ate.router.outcome=denied`. A TLS connection refused at the ClientHello
-  shows only in the `leg: clienthello` access log.
+- atunnel has no metrics. Use logs. The DNS relay counts the actor's queries
+  in `ate.dns.queries` by `ate.dns.decision` (`allowed` or `denied`), but not
+  in v1.0.1 or earlier. A lookup of an allowed name also counts denials, for
+  the search domains tried first, so compare the `denied` rate with its usual
+  level.
+- The egress gateway's ext_proc denials count in
+  `atenet.router.route.duration` with `ate.router.outcome=denied`. A TLS
+  connection refused at the ClientHello shows only in the `leg: clienthello`
+  access log.
 - The DNS relay logs neither a name the policy denies nor an upstream that
   doesn't answer. Compare the name with the egress policy.
 - The worker logs at info. atunnel's stale-assignment reject and "egress not
   active" lines are debug only.
 - The egress gateway's per-request logs (`leg: mitm`, `leg: cleartext`) keep
   only status 400 and above, response flags, non-OK gRPC, and a 1% sample.
-  Envoy `runtime_modify` can't change this: it answers 503
-  `No admin layer specified`. The CONNECT log (`[egress] authority=...`) and
-  `leg: passthrough` record every tunnel. `leg: clienthello` records only
-  connections that matched no filter chain (`NR`).
+  `POST /runtime_modify?access_log.min_status=0` on the `envoy` admin port
+  (15000, loopback only, so port-forward to the pod) logs every request on
+  that replica until the pod restarts. It changes state, so ask first. In
+  v1.0.1 and earlier it answers 503 `No admin layer specified`. The CONNECT
+  log (`[egress] authority=...`) and `leg: passthrough` record every tunnel.
+  `leg: clienthello` records only connections that matched no filter chain
+  (`NR`).
 - The worker image has no shell, so `kubectl exec` into it doesn't work.
 
 ## 6. Report
 
+Use the report format in [troubleshoot](../troubleshoot/SKILL.md#4-report),
+with these lines added or filled in. Category and Component follow Area, and
+Owner comes last:
+
 ```
+Area:        networking
 Category:    setup | ingress | egress
 Component:   Ingress router | atunnel (ingress) | atunnel (egress) | DNS relay | Egress gateway | Credential provider | Sandbox network | none
 Root cause:  the component itself, or a root cause from shared-causes.md
-Caller saw:  <status, body, or error text, or the pod status>
-Cluster:     <platform and version, CNI, nodes and machine types, WorkerPools>, Substrate <tag>
-Evidence:    log lines and config, each with its pod and container
-Ruled out:   hops checked and cleared
-Known issue: #<number> match | similar | none found; fixed in <tag>, customer runs <tag>
-Confidence:  high | medium | low
-Next steps:  for the support engineer; for the customer, with commands or a workaround
+Cluster:     include the CNI, or the datapath on GKE
 Owner:       area/network for any component, or the root cause's owner in shared-causes.md
 ```

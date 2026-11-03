@@ -15,8 +15,12 @@
 # limitations under the License.
 
 # Prints the cluster facts for a triage report: Substrate version, Kubernetes
-# version, nodes, WorkerPools, and workers. On GKE, pass the cluster name and
-# location to also print the control plane version, datapath, and node pools.
+# version, nodes, Substrate pods, WorkerPools, and workers. On GKE, pass the
+# cluster name and location to also print the control plane version, datapath,
+# and node pools.
+#
+# Its kubectl ate calls need access under the installation's access policy.
+# When they fail, it says so and still collects what kubectl can read.
 #
 # Usage: cluster.sh [<gke-cluster> <gke-location>]
 
@@ -41,9 +45,13 @@ section "Nodes"
 run kubectl get nodes -o wide \
   -L node.kubernetes.io/instance-type,kubernetes.io/arch,topology.kubernetes.io/zone
 
+section "Substrate pods"
+run kubectl -n ate-system get pods -o wide
+run kubectl -n podcertificate-controller-system get pods
+
 section "WorkerPools and workers"
 run kubectl get workerpool -A
-run kubectl ate get workers
+run_ate get workers
 
 if [[ "$#" -eq 2 ]]; then
   section "GKE"

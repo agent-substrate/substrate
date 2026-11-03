@@ -15,9 +15,9 @@
 # limitations under the License.
 
 # Runs the network-triage skill evals in cases.yaml. The skill runs in a temp
-# directory that holds only the skill, so it can't read the repo, its git
-# history, or the expected answers. Extra arguments go to promptfoo, such as
-# --repeat 3 or --filter-pattern DNS.
+# directory that holds only the skill and the troubleshoot skill it builds on,
+# so it can't read the repo, its git history, or the expected answers. Extra
+# arguments go to promptfoo, such as --repeat 3 or --filter-pattern DNS.
 #
 # Auth: ANTHROPIC_API_KEY, or a local Claude Code login.
 
@@ -29,7 +29,8 @@ EVALS="${ROOT}/.agents/evals/network-triage"
 EVAL_DIR="$(mktemp -d)"
 trap 'rm -rf "${EVAL_DIR}"' EXIT
 mkdir -p "${EVAL_DIR}/.claude/skills"
-cp -R "${ROOT}/.agents/skills/network-triage" "${EVAL_DIR}/.claude/skills/"
+cp -R "${ROOT}/.agents/skills/network-triage" "${ROOT}/.agents/skills/troubleshoot" \
+  "${EVAL_DIR}/.claude/skills/"
 export EVAL_DIR
 export PROMPTFOO_DISABLE_TELEMETRY=1
 

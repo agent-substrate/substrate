@@ -53,9 +53,10 @@ kubectl ate get workers
 | What the user sees | Skill |
 |---|---|
 | An actor is stuck in a state, CRASHED, refuses a lifecycle call, or is RUNNING but not answering | [actor-lifecycle-triage](../actor-lifecycle-triage/SKILL.md) |
+| Requests to an actor fail with an error or a timeout, an actor's outbound calls or DNS fail, or the networking pods (`atenet-router`, `atenet-egress`) aren't running | [network-triage](../network-triage/SKILL.md) |
 
-There is no dedicated skill yet for other areas (install, upgrade, networking,
-auth, storage, runtimes, or observability). For those, check that the pods in
+There is no dedicated skill yet for other areas (install, upgrade, auth,
+storage, runtimes, or observability). For those, check that the pods in
 `ate-system` are Running and Ready, read their logs for the time window, and
 continue to step 3.
 

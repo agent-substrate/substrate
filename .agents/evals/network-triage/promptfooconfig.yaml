@@ -13,7 +13,8 @@
 # limitations under the License.
 
 # Evals for the network-triage skill. Run them with run.sh, which sets
-# EVAL_DIR to a temp directory that holds only the skill.
+# EVAL_DIR to a temp directory that holds only the skill and the troubleshoot
+# skill it builds on.
 description: network-triage
 
 providers:
