@@ -20,15 +20,16 @@
 # missing/stale config shows on the pool's status.
 #
 # The sandbox binaries (cloud-hypervisor, virtiofsd, guest kernel, guest rootfs)
-# are FETCHED at runtime from the asset bucket ${ASSET_BUCKET_NAME} under
-# microvm-assets/<arch>/<sha256> (the rustfs bucket on kind, its own GCS
-# bucket on GKE), through the node's object-store plugin - NOT baked into the
-# worker image.
-# ${BUCKET_SCHEME} is that store's URL scheme (s3 on kind, gs on GKE): the
-# plugin serves only its own backend's scheme. The assets must stay outside any
-# snapshot location, which the plugin refuses to serve as assets. ateworker
-# boots cloud-hypervisor itself and gives the actor an overlay rootfs
-# (virtio-fs RO lower + guest-tmpfs upper), so it fetches virtiofsd too.
+# are FETCHED at runtime from ${MICROVM_ASSET_LOCATION}/<arch>/<sha256>,
+# through the node's object-store plugin - NOT baked into the worker image.
+# The location is <bucket>/microvm-assets in the asset bucket ate-setup stages
+# them to: s3 in the rustfs bucket on kind, gs in its own GCS bucket on GKE.
+# The plugin serves only its own backend's scheme. Under
+# --storage-backend=external it is the operator's --microvm-asset-location.
+# The assets must stay outside any snapshot location, which the plugin refuses
+# to serve as assets. ateworker boots cloud-hypervisor itself and gives the
+# actor an overlay rootfs (virtio-fs RO lower + guest-tmpfs upper), so it
+# fetches virtiofsd too.
 #
 # cmd/ate-setup/internal/steps/microvm.go reads the per-arch sha256 values
 # below to verify the assembled binaries and stages them at these digest-keyed
@@ -50,28 +51,28 @@ spec:
     assets:
       arm64:
         cloud-hypervisor:
-          url: "${BUCKET_SCHEME}://${ASSET_BUCKET_NAME}/microvm-assets/arm64/2ce78f5cb82ff88c7244be050495fa6b61711ce4787d5d248e7dcd7af3672fca"
+          url: "${MICROVM_ASSET_LOCATION}/arm64/2ce78f5cb82ff88c7244be050495fa6b61711ce4787d5d248e7dcd7af3672fca"
           sha256: "2ce78f5cb82ff88c7244be050495fa6b61711ce4787d5d248e7dcd7af3672fca"
         # virtiofsd serves the overlay RO lower (virtio-fs).
         virtiofsd:
-          url: "${BUCKET_SCHEME}://${ASSET_BUCKET_NAME}/microvm-assets/arm64/4b43f4f6de6500203b01214a790314eea4182f5f110594ddb28ae2805622f06f"
+          url: "${MICROVM_ASSET_LOCATION}/arm64/4b43f4f6de6500203b01214a790314eea4182f5f110594ddb28ae2805622f06f"
           sha256: "4b43f4f6de6500203b01214a790314eea4182f5f110594ddb28ae2805622f06f"
         kata-kernel:
-          url: "${BUCKET_SCHEME}://${ASSET_BUCKET_NAME}/microvm-assets/arm64/daa09cde28472ee6afad203a20c94a6ce1c96c9d8dffafdd4c0e87c59262d64a"
+          url: "${MICROVM_ASSET_LOCATION}/arm64/daa09cde28472ee6afad203a20c94a6ce1c96c9d8dffafdd4c0e87c59262d64a"
           sha256: "daa09cde28472ee6afad203a20c94a6ce1c96c9d8dffafdd4c0e87c59262d64a"
         kata-image:
-          url: "${BUCKET_SCHEME}://${ASSET_BUCKET_NAME}/microvm-assets/arm64/6362419bd8e8a5be77d30d9a7ad520ac0cbe923caf49d39ccbae0d0226a39ab4"
+          url: "${MICROVM_ASSET_LOCATION}/arm64/6362419bd8e8a5be77d30d9a7ad520ac0cbe923caf49d39ccbae0d0226a39ab4"
           sha256: "6362419bd8e8a5be77d30d9a7ad520ac0cbe923caf49d39ccbae0d0226a39ab4"
       amd64:
         cloud-hypervisor:
-          url: "${BUCKET_SCHEME}://${ASSET_BUCKET_NAME}/microvm-assets/amd64/417d50ed34c1b7b7ec064c16f0dacb5e14124237ee235dee4d6e08e95fbd6e22"
+          url: "${MICROVM_ASSET_LOCATION}/amd64/417d50ed34c1b7b7ec064c16f0dacb5e14124237ee235dee4d6e08e95fbd6e22"
           sha256: "417d50ed34c1b7b7ec064c16f0dacb5e14124237ee235dee4d6e08e95fbd6e22"
         virtiofsd:
-          url: "${BUCKET_SCHEME}://${ASSET_BUCKET_NAME}/microvm-assets/amd64/15b2e72a78cc08a9bd8a6943e89fb69c88cb3cbeb63069efceade835342ac7d4"
+          url: "${MICROVM_ASSET_LOCATION}/amd64/15b2e72a78cc08a9bd8a6943e89fb69c88cb3cbeb63069efceade835342ac7d4"
           sha256: "15b2e72a78cc08a9bd8a6943e89fb69c88cb3cbeb63069efceade835342ac7d4"
         kata-kernel:
-          url: "${BUCKET_SCHEME}://${ASSET_BUCKET_NAME}/microvm-assets/amd64/011100a36d401b7eff9c4ab132bd570c9a4f9bd7a70550d32b0aaa6cb1455027"
+          url: "${MICROVM_ASSET_LOCATION}/amd64/011100a36d401b7eff9c4ab132bd570c9a4f9bd7a70550d32b0aaa6cb1455027"
           sha256: "011100a36d401b7eff9c4ab132bd570c9a4f9bd7a70550d32b0aaa6cb1455027"
         kata-image:
-          url: "${BUCKET_SCHEME}://${ASSET_BUCKET_NAME}/microvm-assets/amd64/aa68ad3e59041b00ccaf02a67ad5a40b142eb3c3dec2e1856f73a391b3c8c220"
+          url: "${MICROVM_ASSET_LOCATION}/amd64/aa68ad3e59041b00ccaf02a67ad5a40b142eb3c3dec2e1856f73a391b3c8c220"
           sha256: "aa68ad3e59041b00ccaf02a67ad5a40b142eb3c3dec2e1856f73a391b3c8c220"
