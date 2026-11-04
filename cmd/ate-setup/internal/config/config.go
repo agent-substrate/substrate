@@ -252,6 +252,10 @@ type Config struct {
 	// Pprof selects the opt-in Go pprof kustomize components (ATE_INSTALL_PPROF):
 	// off, on, or contention. Never enable it on a cluster that serves real actors.
 	Pprof string
+	// Components are absolute paths of operator kustomize components,
+	// composed in order into every control plane apply after the
+	// installer's own (ATE_INSTALL_COMPONENTS).
+	Components []string
 
 	// IngressAllowedSPIFFEIDs are the SPIFFE IDs the ingress router lets
 	// reach actors over its TLS listeners (ATE_INGRESS_ALLOWED_SPIFFE_IDS).

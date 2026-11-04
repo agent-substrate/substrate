@@ -72,9 +72,10 @@ const pprofComponent = installDir + "/components/pprof"
 const pprofContentionComponent = installDir + "/components/pprof-contention"
 
 // components lists the kustomize components every control plane apply is
-// composed with. Each patch targets its workloads by name, and kustomize leaves
-// a stream alone when nothing in it matches, so composing a manifest that
-// carries none of them is harmless.
+// composed with: ours, then the operator's --component directories. Each patch
+// targets its workloads by name, and kustomize leaves a stream alone when
+// nothing in it matches, so composing a manifest that carries none of them is
+// harmless.
 func (e *Env) components() []string {
 	var components []string
 	// e2e must come before fake-data-plane: e2e appends to atelet's args,
@@ -97,7 +98,8 @@ func (e *Env) components() []string {
 	if e.Cfg.Pprof == config.PprofContention {
 		components = append(components, e.Cfg.Path(pprofContentionComponent))
 	}
-	return components
+	// Operator components come last, so they patch the result of ours.
+	return append(components, e.Cfg.Components...)
 }
 
 // SystemOverlay picks the kustomization for a full control plane install.
