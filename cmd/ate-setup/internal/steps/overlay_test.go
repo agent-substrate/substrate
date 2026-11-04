@@ -959,6 +959,182 @@ patches:
 	}
 }
 
+// objectStorePluginSidecars returns the objectstore-plugin init container of
+// atelet and of ate-api-server, failing unless each has exactly one.
+func objectStorePluginSidecars(t *testing.T, manifest []byte) (node, control corev1.Container) {
+	t.Helper()
+	daemonSets, deployments := dataPlaneWorkloads(t, manifest)
+	find := func(workload string, spec corev1.PodSpec) corev1.Container {
+		var found []corev1.Container
+		for _, c := range spec.InitContainers {
+			if c.Name == "objectstore-plugin" {
+				found = append(found, c)
+			}
+		}
+		if len(found) != 1 {
+			t.Fatalf("%s has %d objectstore-plugin init containers, want 1", workload, len(found))
+		}
+		return found[0]
+	}
+	return find("atelet", daemonSets["atelet"].Spec.Template.Spec),
+		find("ate-api-server", deployments["ate-api-server"].Spec.Template.Spec)
+}
+
+// providerImageComponent writes a component that sets the objectstore-plugin
+// image of each workload in targets, given as kind and name.
+func providerImageComponent(t *testing.T, targets ...[2]string) string {
+	t.Helper()
+	body := "apiVersion: kustomize.config.k8s.io/v1alpha1\nkind: Component\npatches:\n"
+	for _, target := range targets {
+		body += fmt.Sprintf(`  - target:
+      kind: %s
+      name: %s
+    patch: |-
+      apiVersion: apps/v1
+      kind: %s
+      metadata:
+        name: %s
+      spec:
+        template:
+          spec:
+            initContainers:
+              - name: objectstore-plugin
+                image: example.invalid/objectstore-plugin:v1
+`, target[0], target[1], target[0], target[1])
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+// Under the external backend, rendering fails when a component leaves either
+// objectstore-plugin sidecar on the in-tree image, naming the workload and the
+// component.
+func TestRenderExternalStorageRequiresProviderImages(t *testing.T) {
+	root := repoRoot(t)
+	node := [2]string{"DaemonSet", "atelet"}
+	control := [2]string{"Deployment", "ate-api-server"}
+	for _, tc := range []struct {
+		name    string
+		path    string
+		targets [][2]string
+		wantErr string // empty for success
+	}{
+		{name: "both patched", path: SystemOverlay(&config.Config{}), targets: [][2]string{node, control}},
+		{name: "atelet alone patched", path: installDir + "/atelet.yaml", targets: [][2]string{node}},
+		{name: "no target matches", path: SystemOverlay(&config.Config{}), targets: [][2]string{{"DaemonSet", "atelet-node"}, {"Deployment", "api-server"}}, wantErr: "container objectstore-plugin in"},
+		{name: "atelet not patched", path: SystemOverlay(&config.Config{}), targets: [][2]string{control}, wantErr: "container objectstore-plugin in DaemonSet atelet"},
+		{name: "ate-api-server not patched", path: SystemOverlay(&config.Config{}), targets: [][2]string{node}, wantErr: "container objectstore-plugin in Deployment ate-api-server"},
+		{name: "ate-api-server alone not patched", path: installDir + "/ate-api-server.yaml", targets: [][2]string{node}, wantErr: "container objectstore-plugin in Deployment ate-api-server"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			component := providerImageComponent(t, tc.targets...)
+			e := &Env{Cfg: &config.Config{
+				Root:           root,
+				Router:         config.RouterEnvoy,
+				StorageBackend: config.StorageBackendExternal,
+				Components:     []string{component},
+			}}
+			_, err := e.render(e.Cfg.Path(tc.path))
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("render: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("render = nil error, want an error")
+			}
+			for _, want := range []string{tc.wantErr, images.KoReference("cmd/objectstore-plugin"), "--component " + component} {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("render error %q does not contain %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+// The in-tree backends keep their storage settings and probe on both sidecars.
+// Under the external backend no in-tree object store setting reaches either
+// sidecar, on any overlay, and every other env source stays.
+func TestRenderStorageBackend(t *testing.T) {
+	root := repoRoot(t)
+	sidecars := func(t *testing.T, cfg config.Config) (node, control corev1.Container) {
+		t.Helper()
+		cfg.Root = root
+		e := &Env{Cfg: &cfg}
+		rendered, err := e.render(e.Cfg.Path(SystemOverlay(e.Cfg)))
+		if err != nil {
+			t.Fatalf("render: %v", err)
+		}
+		return objectStorePluginSidecars(t, rendered)
+	}
+	for _, tc := range []struct {
+		name string
+		cfg  config.Config
+	}{
+		{name: "gcs", cfg: config.Config{Router: config.RouterEnvoy, StorageBackend: config.StorageBackendGCS}},
+		{name: "s3 kind", cfg: config.Config{Router: config.RouterEnvoy, Kind: true, StorageBackend: config.StorageBackendS3}},
+		{name: "external", cfg: config.Config{Router: config.RouterEnvoy, StorageBackend: config.StorageBackendExternal}},
+		{name: "external kind", cfg: config.Config{Router: config.RouterEnvoy, Kind: true, StorageBackend: config.StorageBackendExternal}},
+		{name: "external agentgateway", cfg: config.Config{Router: config.RouterAgentgateway, StorageBackend: config.StorageBackendExternal}},
+		{name: "external kind agentgateway", cfg: config.Config{Router: config.RouterAgentgateway, Kind: true, StorageBackend: config.StorageBackendExternal}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			external := tc.cfg.StorageBackend == config.StorageBackendExternal
+			inTree := tc.cfg
+			if external {
+				inTree.StorageBackend = config.StorageBackendGCS
+				if inTree.Kind {
+					inTree.StorageBackend = config.StorageBackendS3
+				}
+				tc.cfg.Components = []string{providerImageComponent(t, [2]string{"DaemonSet", "atelet"}, [2]string{"Deployment", "ate-api-server"})}
+			}
+			node, control := sidecars(t, tc.cfg)
+			inTreeNode, inTreeControl := node, control
+			if external {
+				inTreeNode, inTreeControl = sidecars(t, inTree)
+			}
+			for _, side := range []struct{ got, inTree corev1.Container }{{node, inTreeNode}, {control, inTreeControl}} {
+				c := side.got
+				var want []corev1.EnvFromSource
+				for _, src := range side.inTree.EnvFrom {
+					if !external || !isStorageEnvSource(src) {
+						want = append(want, src)
+					}
+				}
+				if !external && !slices.ContainsFunc(want, isStorageEnvSource) {
+					t.Errorf("objectstore-plugin envFrom = %+v, want the in-tree storage settings", want)
+				}
+				if !reflect.DeepEqual(c.EnvFrom, want) {
+					t.Errorf("objectstore-plugin envFrom = %+v, want %+v", c.EnvFrom, want)
+				}
+				for _, v := range c.Env {
+					if v.Name == "ATE_STORAGE_BACKEND" || strings.HasPrefix(v.Name, "AWS_") {
+						t.Errorf("objectstore-plugin env sets %s inline", v.Name)
+					}
+				}
+				if !slices.ContainsFunc(c.Env, func(v corev1.EnvVar) bool { return v.Name == "POD_NAMESPACE" }) {
+					t.Errorf("objectstore-plugin env = %+v, missing POD_NAMESPACE", c.Env)
+				}
+				if p := c.StartupProbe; p == nil || p.Exec == nil || !slices.Contains(p.Exec.Command, "healthcheck") {
+					t.Errorf("objectstore-plugin startupProbe = %+v, want the in-tree healthcheck", p)
+				}
+			}
+		})
+	}
+}
+
+// isStorageEnvSource reports whether src is one of the in-tree object store
+// settings: the ate-storage-config ConfigMap or the ate-storage-credentials
+// Secret.
+func isStorageEnvSource(src corev1.EnvFromSource) bool {
+	return (src.ConfigMapRef != nil && src.ConfigMapRef.Name == "ate-storage-config") ||
+		(src.SecretRef != nil && src.SecretRef.Name == "ate-storage-credentials")
+}
+
 // Both paths that deliver the Envoy router pass it the install's allowlist,
 // whatever the overlay, and pass none when the install sets none.
 func TestRenderRouterAllowedSPIFFEIDs(t *testing.T) {
