@@ -35,6 +35,9 @@ import (
 // sandboxExitTimeout bounds the wait for a checkpointed sandbox to exit.
 const sandboxExitTimeout = 10 * time.Second
 
+// cleanupSandboxExitTimeout bounds the wait after the cgroups have emptied.
+const cleanupSandboxExitTimeout = time.Second
+
 // sandboxProcess is the runsc sandbox across a checkpoint, which stops it.
 // Since gvisor/gvisor@f80859d424 (release-20260921.0) runsc treats an exited
 // sandbox as stopped, zombie included, so once it exits cleanup can skip
@@ -42,6 +45,8 @@ const sandboxExitTimeout = 10 * time.Second
 type sandboxProcess struct {
 	pid   int
 	pidfd int
+	// exit is initialized under the actor lock and reused by teardown attempts.
+	exit <-chan struct{}
 }
 
 // openSandboxProcess pins the sandbox before it can exit, so a reused pid is
@@ -74,7 +79,14 @@ func sandboxPid(actorDirs *ateworkerpb.ActorDirs) (int, error) {
 
 // exited returns a channel closed once the sandbox exits.
 func (p *sandboxProcess) exited() (<-chan struct{}, error) {
-	return pidfd.ExitedFD(p.pidfd)
+	if p.exit == nil {
+		exited, err := pidfd.ExitedFD(p.pidfd)
+		if err != nil {
+			return nil, err
+		}
+		p.exit = exited
+	}
+	return p.exit, nil
 }
 
 // hasExited reports if the sandbox has exited, and does not block.
