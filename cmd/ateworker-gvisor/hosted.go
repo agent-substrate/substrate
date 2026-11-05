@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -52,6 +53,11 @@ type hostedActor struct {
 	// stopping is set before ateworker itself stops the sandbox, so watchSandbox
 	// can tell that exit from a crash.
 	stopping atomic.Bool
+	// cleanupOnce starts at most one cleanup retry per activation.
+	cleanupOnce sync.Once
+	// checkpointed permits snapshot reuse while cleanup retains the actor.
+	// Protected by the actor's lock.
+	checkpointed bool
 	// sandbox pins the sandbox process from the moment runsc creates it, so
 	// nothing that waits on it later can be fooled by a reused pid. Nil if it
 	// could not be pinned. Set once, under the actor's lock.
@@ -201,7 +207,8 @@ func (s *AteWorkerService) hostedSessions() []*workloadSession {
 	defer s.actorsMu.RUnlock()
 	var out []*workloadSession
 	for _, hosted := range s.actors {
-		if hosted.session != nil {
+		// A retained activation's runsc files may belong to another worker now.
+		if hosted.session != nil && !hosted.stopping.Load() {
 			out = append(out, hosted.session)
 		}
 	}

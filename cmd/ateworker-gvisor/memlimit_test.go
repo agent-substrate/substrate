@@ -23,8 +23,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
+	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/resources"
+	"go.ate.dev/substrate/internal/workerstats"
 )
 
 func writeCgroupFiles(t *testing.T, dir string, files map[string]string) {
@@ -78,21 +81,49 @@ func TestSwapMemoryMaxForHighNoLimit(t *testing.T) {
 	}
 }
 
-func TestRemoveStaleSandboxLeaf(t *testing.T) {
+func TestRemoveStaleSandbox(t *testing.T) {
 	root := t.TempDir()
 	s := &AteWorkerService{cgroupRoot: root}
 	leaf := s.sandboxLeaf("uid-a")
 	if err := os.Mkdir(leaf, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.removeStaleSandboxLeaf(context.Background(), "uid-a"); err != nil {
-		t.Fatalf("removeStaleSandboxLeaf() = %v", err)
+	if err := s.removeStaleSandbox(context.Background(), "uid-a", nil); err != nil {
+		t.Fatalf("removeStaleSandbox() = %v", err)
 	}
 	if _, err := os.Stat(leaf); !os.IsNotExist(err) {
 		t.Errorf("leftover leaf still there (stat err: %v)", err)
 	}
-	if err := s.removeStaleSandboxLeaf(context.Background(), "uid-a"); err != nil {
-		t.Errorf("removeStaleSandboxLeaf() without a leaf = %v", err)
+	if err := s.removeStaleSandbox(context.Background(), "uid-a", nil); err != nil {
+		t.Errorf("removeStaleSandbox() without a leaf = %v", err)
+	}
+}
+
+func TestRemoveStaleSandboxUsesPreviousContainerNames(t *testing.T) {
+	s, hosted, _, _ := terminationFixture(t)
+	hosted.usage = workerstats.NewActivation(time.Now(), false)
+	const oldContainer = "old-app"
+	hosted.session = &workloadSession{containers: []string{oldContainer}}
+	rec := withUsageRecorder(s)
+	uid := hosted.attribution.UID
+	leaf := s.containerLeaf(uid, oldContainer)
+	mustMkdir(t, leaf)
+	blocker := filepath.Join(leaf, "remaining")
+	mustWrite(t, blocker, "remaining")
+	if err := s.removeStaleSandbox(t.Context(), uid, []string{"new-app"}); err == nil {
+		t.Fatal("cleanup skipped the previous container cgroup")
+	}
+	if len(rec.Kinds()) != 0 {
+		t.Error("recorded final usage before verifying termination")
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.removeStaleSandbox(t.Context(), uid, []string{"new-app"}); err != nil {
+		t.Fatalf("startup cleanup retry: %v", err)
+	}
+	if got := rec.Kinds(); len(got) != 1 || got[0] != ateattr.StatsKindFinal {
+		t.Errorf("usage records = %v, want one final record", got)
 	}
 }
 

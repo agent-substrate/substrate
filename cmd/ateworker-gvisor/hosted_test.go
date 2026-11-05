@@ -177,6 +177,17 @@ func TestGracefulShutdownLetsASuspendFinish(t *testing.T) {
 	})
 }
 
+func TestGracefulShutdownSkipsRetainedActor(t *testing.T) {
+	s, hosted, _, _ := terminationFixture(t)
+	s.inFlight = actorlock.NewInFlight()
+	f := newFakeRunsc("app")
+	s.setSession(hosted.attribution.UID, &workloadSession{rcmd: f, containers: []string{"app"}})
+	hosted.stopping.Store(true)
+
+	s.gracefulShutdown(t.Context())
+	assertCalls(t, f)
+}
+
 // TestBeginRPCRegistersBeforeCheckingForADrain checks registration and drain rejection.
 func TestBeginRPCRegistersBeforeCheckingForADrain(t *testing.T) {
 	s := &AteWorkerService{locks: actorlock.New(), inFlight: actorlock.NewInFlight()}

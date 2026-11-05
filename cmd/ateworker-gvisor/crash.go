@@ -80,6 +80,7 @@ func (s *AteWorkerService) watchSandbox(ctx context.Context, hosted *hostedActor
 				return terminate(ctx, attribution.Ref, attribution.UID, runscPath, actorDirs, containers, false)
 			}); err != nil {
 				slog.WarnContext(ctx, "Failed to tear down the dead sandbox", slog.String("actorUID", attribution.UID), slog.Any("err", err))
+				s.retryTermination(hosted, actorDirs, containers)
 			}
 		}
 		s.locks.Unlock(attribution.UID)
