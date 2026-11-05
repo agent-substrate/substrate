@@ -1384,25 +1384,28 @@ func (s *AteWorkerService) terminateWorkload(ctx context.Context, actorRef resou
 }
 
 // teardownContainers deletes the actor's application containers and then its
-// sandbox with one runsc command. If that fails, it kills the sandbox instead.
-// It then releases the containers, unless the kill failed too: the sentry may
-// still run, so runsc's records and the overlays stay for a retried
-// TerminateWorkload to delete it.
+// sandbox with one runsc command, then kills what is left of the sandbox.
+// runsc delete -force succeeds for a sandbox whose records a failed delete
+// erased, so its result does not show the sandbox has stopped. The containers
+// are released unless the kill failed: the sentry may still run, so the
+// overlays stay for a retried TerminateWorkload.
 func (s *AteWorkerService) teardownContainers(ctx context.Context, rcmd containerRuntime, actorUID string, actorDirs *ateworkerpb.ActorDirs, containers []*ateworkerpb.Container) error {
 	names := append(containerNames(containers), ocispec.SandboxID)
-	if err := rcmd.cmdDelete(ctx, names...); err != nil {
+	err := rcmd.cmdDelete(ctx, names...)
+	if err != nil {
 		err = fmt.Errorf("while deleting containers %q: %w", names, err)
 		slog.WarnContext(ctx, "Failed to delete runsc containers, killing the sandbox",
 			slog.String("actorUID", actorUID), slog.Any("err", err))
-		if killErr := s.killSandbox(ctx, actorUID, containerNames(containers)); killErr != nil {
-			return errors.Join(err, killErr)
-		}
+	}
+	if killErr := s.killSandbox(ctx, actorUID, containerNames(containers)); killErr != nil {
+		return errors.Join(err, killErr)
 	}
 	return releaseContainers(actorDirs)
 }
 
 // killSandbox kills the sentry and removes the cgroup leaves of the sandbox
 // and of the application containers, which runsc delete would have removed.
+// It then checks that the pinned sandbox process has exited.
 func (s *AteWorkerService) killSandbox(ctx context.Context, actorUID string, containers []string) error {
 	// A hung delete can use up ctx, and the kills still need to run.
 	ctx = context.WithoutCancel(ctx)
@@ -1418,6 +1421,10 @@ func (s *AteWorkerService) killSandbox(ctx context.Context, actorUID string, con
 		if err := s.removeContainerLeaf(ctx, actorUID, name); err != nil {
 			errs = append(errs, err)
 		}
+	}
+	// A sandbox outside these cgroups is still running after they are gone.
+	if hosted := s.lookupActor(actorUID); len(errs) == 0 && hosted != nil && hosted.sandbox != nil {
+		return hosted.sandbox.waitExited(ctx, cleanupSandboxExitTimeout)
 	}
 	return errors.Join(errs...)
 }

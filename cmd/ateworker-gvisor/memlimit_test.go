@@ -114,11 +114,18 @@ func TestRemoveStaleSandboxLeaf(t *testing.T) {
 	if err := os.Mkdir(leaf, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	// A failed checkpoint can leave the sentry in the checkpoint cgroup.
+	ckpt := checkpointCgroupDir(root, "uid-a")
+	if err := os.Mkdir(ckpt, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.removeStaleSandboxLeaf(context.Background(), "uid-a"); err != nil {
 		t.Fatalf("removeStaleSandboxLeaf() = %v", err)
 	}
-	if _, err := os.Stat(leaf); !os.IsNotExist(err) {
-		t.Errorf("leftover leaf still there (stat err: %v)", err)
+	for _, dir := range []string{leaf, ckpt} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("leftover cgroup %q still there (stat err: %v)", dir, err)
+		}
 	}
 	if err := s.removeStaleSandboxLeaf(context.Background(), "uid-a"); err != nil {
 		t.Errorf("removeStaleSandboxLeaf() without a leaf = %v", err)

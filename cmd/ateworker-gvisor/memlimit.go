@@ -60,14 +60,24 @@ func (s *AteWorkerService) throttleSandboxMemory(ctx context.Context, hosted *ho
 // cgroup as is, so the new sandbox would get no memory.max, a sentry sized to
 // the host's RAM, and no watch.
 // https://github.com/google/gvisor/blob/0068142bdeb9de91fe72bf9794204de6dec92cb4/runsc/cgroup/cgroup_v2.go#L138-L153
+//
+// It also removes the actor's checkpoint cgroup, where a failed checkpoint can
+// leave the sentry.
 func (s *AteWorkerService) removeStaleSandboxLeaf(ctx context.Context, actorUID string) error {
+	if err := s.removeLeaf(ctx, checkpointCgroupDir(s.cgroupRoot, actorUID)); err != nil {
+		return err
+	}
 	return s.removeContainerLeaf(ctx, actorUID, sandboxCgroupContainer)
 }
 
 // removeContainerLeaf kills what is left in the cgroup leaf of one of the
 // actor's runsc containers and removes the leaf.
 func (s *AteWorkerService) removeContainerLeaf(ctx context.Context, actorUID, containerName string) error {
-	dir := s.containerLeaf(actorUID, containerName)
+	return s.removeLeaf(ctx, s.containerLeaf(actorUID, containerName))
+}
+
+// removeLeaf kills what is left in the cgroup dir and removes it.
+func (s *AteWorkerService) removeLeaf(ctx context.Context, dir string) error {
 	killCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	if err := cgroup.KillLeafUnder(killCtx, s.cgroupRoot, filepath.Base(dir)); err != nil {
