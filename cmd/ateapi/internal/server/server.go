@@ -94,6 +94,7 @@ type Config struct {
 	DefaultEgressGatewayAddress string
 	TemplateResyncInterval      time.Duration
 	IncludeErrorDebugInfo       bool
+	PreviewGates                *preview.Gates
 
 	Meter metric.Meter
 }
@@ -163,6 +164,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		cfg.ActorJWTIssuer,
 		cfg.ActorJWTAuthorities,
 		cfg.SnapshotLocation,
+		cfg.PreviewGates,
 	)
 
 	methodGates, err := controlapi.PreviewMethodGates(ateapi.File_api_ateapi_v1_ateapi_proto.Services())
@@ -210,7 +212,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		// Drive stored ActorTemplates through the golden actor flow.
 		templateReconciler: controlapi.NewActorTemplateReconciler(controlImpl, controlSrv, cfg.TemplateResyncInterval),
 		// Crash the Actors lost when a Worker's worker restarts.
-		workerAssignmentReconciler: controlapi.NewWorkerAssignmentReconciler(cfg.Store, workerCache),
+		workerAssignmentReconciler: controlapi.NewWorkerAssignmentReconciler(cfg.Store, workerCache, cfg.PreviewGates),
 	}, nil
 }
 
