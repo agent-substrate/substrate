@@ -83,7 +83,7 @@ func TestCheckpointWaitReadyError(t *testing.T) {
 	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer cancel()
 	exitedVM := func(t *testing.T) *runningActor {
-		ra := fakeVM(t)
+		ra := fakeVM(t, "")
 		<-ra.chProc.Done()
 		return ra
 	}
@@ -253,7 +253,7 @@ func TestCheckpointReachesVMMBeforeDeactivating(t *testing.T) {
 func TestCheckpointWaitReadyCap(t *testing.T) {
 	exitedVM := func(t *testing.T) *runningActor {
 		t.Helper()
-		ra := fakeVM(t)
+		ra := fakeVM(t, "")
 		<-ra.chProc.Done()
 		return ra
 	}
