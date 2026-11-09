@@ -48,6 +48,7 @@ var Components = []string{
 	"cmd/atenet",
 	"cmd/ateworker-gvisor",
 	"cmd/ateworker-microvm",
+	"cmd/ateworker-firecracker",
 	"cmd/benchmarking/isolate/fake-atelet",
 	"cmd/benchmarking/isolate/fake-workersync",
 	"cmd/credential-provider/kubernetes-secrets",
