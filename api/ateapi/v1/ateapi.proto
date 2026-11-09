@@ -580,6 +580,16 @@ message ActorExternalVolumeStatus {
   // +k8s:optional
   // +k8s:customValidation # at most 40 KiB in total, ten times the CSI limit for map fields
   map<string, string> volume_context = 4;
+
+  // external_volume_name names the ExternalVolume, in the actor's atespace,
+  // that records this volume. Set once when the volume is provisioned, then
+  // never changed. The ExternalVolume is deleted with the actor.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-short-name
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  string external_volume_name = 5;
 }
 
 message Actor {
@@ -1277,8 +1287,12 @@ message Tag {
 // creates and deletes it. An atespace cannot be deleted while it holds an
 // ExternalVolume.
 //
-// (-- Nothing creates an ExternalVolume yet. The server-side creation, the
-// actor template reference and an import RPC come in later changes. --)
+// Substrate records one for every volume it provisions for an actor from
+// `volumes[].external.template`, named in the actor's
+// `ActorExternalVolumeStatus.external_volume`, and deletes it with the actor.
+//
+// (-- Actor templates cannot reference an ExternalVolume yet. The template
+// reference and an import RPC come in later changes. --)
 message ExternalVolume {
   option (resource) = {
     scope : SCOPE_ATESPACE
