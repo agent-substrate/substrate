@@ -119,12 +119,10 @@ func (p *Persistence) cleanupExpiredLeases(ctx context.Context) (int64, error) {
 }
 
 func (p *Persistence) acquireLease(ctx context.Context, key, token string, ttl time.Duration) (bool, error) {
-
-	// The INSERT below runs on queryCtx, check ctx done first.
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return false, fmt.Errorf("acquiring lease for %q: %w", key, ctxErr)
 	}
-	// PostgreSQL can still commit the INSERT after a cancel. Wait for it, up
+	// PostgreSQL can still commit the batch after a cancel. Wait for it, up
 	// to leaseQueryTimeout past the cancel, and release the row if the caller
 	// is gone.
 	queryCtx, cancelQuery := context.WithCancel(context.WithoutCancel(ctx))
@@ -132,16 +130,30 @@ func (p *Persistence) acquireLease(ctx context.Context, key, token string, ttl t
 	stop := context.AfterFunc(ctx, func() { time.AfterFunc(leaseQueryTimeout, cancelQuery) })
 	defer stop()
 
-	var returnedKey string
-	err := p.pool.QueryRow(queryCtx, `
+	// SendBatch keeps both statements in one transaction on one connection.
+	// Refresh the TTL after the upsert has finished waiting for a row lock.
+	batch := &pgx.Batch{}
+	batch.Queue(`
 		INSERT INTO leases (key, token, expires_at)
 		VALUES ($1, $2, clock_timestamp() + make_interval(secs => $3))
 		ON CONFLICT (key) DO UPDATE
 		SET token = EXCLUDED.token,
 		    expires_at = EXCLUDED.expires_at
-		WHERE leases.expires_at <= clock_timestamp()
-		RETURNING key`, key, token, ttl.Seconds()).Scan(&returnedKey)
-
+		WHERE leases.expires_at <= clock_timestamp()`, key, token, ttl.Seconds())
+	batch.Queue(`
+		UPDATE leases
+		SET expires_at = clock_timestamp() + make_interval(secs => $3)
+		WHERE key = $1 AND token = $2
+		RETURNING key`, key, token, ttl.Seconds())
+	results := p.pool.SendBatch(queryCtx, batch)
+	_, err := results.Exec()
+	var returnedKey string
+	if err == nil {
+		err = results.QueryRow().Scan(&returnedKey)
+	}
+	if closeErr := results.Close(); closeErr != nil {
+		err = closeErr
+	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		if err == nil {
 			if releaseErr := p.releaseLease(queryCtx, key, token); releaseErr != nil {
