@@ -186,7 +186,9 @@ func setupVethPair(ctx context.Context, cfg SandboxNetworkConfig, actorNS netns.
 		if err := netlink.LinkAdd(veth); err != nil {
 			return fmt.Errorf("while creating the veth pair: %w", err)
 		}
-		// A link-local IPv6 address would make runsc import atside too.
+		// Linux assigns an IPv6 link-local address when an interface comes up,
+		// and runsc imports addressed interfaces into its network stack. Disable
+		// IPv6 on atside so it stays addressless and runsc imports only eth0.
 		// ActivateGateway enables IPv6 again when the actor has it.
 		if err := netns.SetSysctls(netns.Sysctl{Key: "net/ipv6/conf/" + gatewayVethName + "/disable_ipv6", Value: "1"}); err != nil {
 			return err
