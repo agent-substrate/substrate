@@ -51,23 +51,24 @@ func NewCrashReporter(cfg ReportConfig) (*CrashReporter, error) {
 	return &CrashReporter{socketPath: cfg.SocketPath, tlsConfig: tlsConfig}, nil
 }
 
-// ReportCrashed reports that the actor's sandbox died until the control plane
-// answers or ctx ends. Refusals are logged rather than returned.
-func (r *CrashReporter) ReportCrashed(ctx context.Context, actor resources.ActorAttribution, message string) error {
+// ReportCrashed reports that the actor's sandbox died, retrying until the
+// control plane answers or ctx ends. Refusals are logged rather than returned.
+func (r *CrashReporter) ReportCrashed(ctx context.Context, actor resources.ActorAttribution, message string, detail *ateletpb.CrashDetail) error {
 	conn, err := ateletdial.Dial(r.socketPath, r.tlsConfig)
 	if err != nil {
 		return fmt.Errorf("dial atelet: %w", err)
 	}
 	defer conn.Close()
-	return reportCrashedWithRetry(ctx, conn, actor, message, initialReportBackoff)
+	return reportCrashedWithRetry(ctx, conn, actor, message, detail, initialReportBackoff)
 }
 
-func reportCrashedWithRetry(ctx context.Context, conn grpc.ClientConnInterface, actor resources.ActorAttribution, message string, backoff time.Duration) error {
+func reportCrashedWithRetry(ctx context.Context, conn grpc.ClientConnInterface, actor resources.ActorAttribution, message string, detail *ateletpb.CrashDetail, backoff time.Duration) error {
 	req := &ateletpb.ReportActorCrashedRequest{
 		ActorAtespace: actor.Ref.Atespace,
 		ActorName:     actor.Ref.Name,
 		ActorUid:      actor.UID,
 		Message:       truncateMessage(message),
+		Detail:        detail,
 	}
 	for {
 		callCtx, cancel := context.WithTimeout(ctx, reportTimeout)

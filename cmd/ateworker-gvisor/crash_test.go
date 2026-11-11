@@ -30,6 +30,7 @@ import (
 	"go.ate.dev/substrate/internal/actorlock"
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/ocispec"
+	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 )
@@ -38,7 +39,7 @@ type fakeCrashReporter struct {
 	reports chan string
 }
 
-func (f *fakeCrashReporter) ReportCrashed(_ context.Context, _ resources.ActorAttribution, message string) error {
+func (f *fakeCrashReporter) ReportCrashed(_ context.Context, _ resources.ActorAttribution, message string, detail *ateletpb.CrashDetail) error {
 	f.reports <- message
 	return nil
 }
