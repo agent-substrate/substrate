@@ -1929,9 +1929,10 @@ func TestResumeActor_VolumeAttachFails(t *testing.T) {
 
 // Resumes an actor whose template has two external volumes while the volume
 // plugin fails the second CreateVolume. The request fails with INTERNAL, and
-// the actor stays SUSPENDED, recording the volume that was created. Deleting
-// the actor succeeds (OK) and leaves the volume plugin with no volumes. The
-// resume retries while ate-api catches up.
+// the actor stays SUSPENDED, recording the volume that was created. Only that
+// volume has an ExternalVolume. Deleting the actor succeeds (OK) and leaves
+// the volume plugin with no volumes and the atespace with no ExternalVolumes.
+// The resume retries while ate-api catches up.
 func TestResumeActor_VolumeCreateFailsThenDelete(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t, harness.WithPreviewClient())
@@ -1965,6 +1966,10 @@ func TestResumeActor_VolumeCreateFailsThenDelete(t *testing.T) {
 	if diff := cmp.Diff(wantVolumes, h.Volumes.List(), cmpopts.EquateEmpty()); diff != "" {
 		t.Errorf("volumes after a failed CreateVolume (-want +got):\n%s", diff)
 	}
+	wantRecords := []string{h.GetActor(ref).GetStatus().GetExternalVolumes().GetVolumes()[0].GetExternalVolumeName()}
+	if diff := cmp.Diff(wantRecords, externalVolumeNames(t, h, as)); diff != "" {
+		t.Errorf("ExternalVolumes after a failed CreateVolume (-want +got):\n%s", diff)
+	}
 
 	if _, err := h.Control.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref}); err != nil {
 		t.Fatalf("DeleteActor: %v", err)
@@ -1972,6 +1977,23 @@ func TestResumeActor_VolumeCreateFailsThenDelete(t *testing.T) {
 	if diff := cmp.Diff([]harness.Volume{}, h.Volumes.List()); diff != "" {
 		t.Errorf("volumes after delete (-want +got):\n%s", diff)
 	}
+	if diff := cmp.Diff([]string(nil), externalVolumeNames(t, h, as)); diff != "" {
+		t.Errorf("ExternalVolumes after delete (-want +got):\n%s", diff)
+	}
+}
+
+// externalVolumeNames lists the names of the ExternalVolumes in atespace.
+func externalVolumeNames(t *testing.T, h *harness.Harness, atespace string) []string {
+	t.Helper()
+	listed, err := h.Control.ListExternalVolumes(t.Context(), &ateapi.ListExternalVolumesRequest{Atespace: atespace})
+	if err != nil {
+		t.Fatalf("ListExternalVolumes: %v", err)
+	}
+	var names []string
+	for _, v := range listed.GetExternalVolumes() {
+		names = append(names, v.GetMetadata().GetName())
+	}
+	return names
 }
 
 // Resumes an actor whose template has an external volume while the volume
