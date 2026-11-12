@@ -31,7 +31,7 @@ import (
 
 // Creates a tag from a suspended actor, sending output-only metadata and
 // status, and verifies that the whole resource has the expected shape:
-// ate-api ignores what was sent and assigns its own. Object storage holds a
+// ate-api assigns output-only fields and preserves labels. Object storage holds a
 // copy of the snapshot at the tag's URI, next to every object it held before.
 func TestCreateTag(t *testing.T) {
 	t.Parallel()
@@ -43,7 +43,7 @@ func TestCreateTag(t *testing.T) {
 	source := harness.ActorRef(h.SuspendedActor(as, tmpl))
 
 	in := &ateapi.Tag{
-		Metadata:    &ateapi.ResourceMetadata{Atespace: as, Name: "tag-a"},
+		Metadata:    &ateapi.ResourceMetadata{Atespace: as, Name: "tag-a", Labels: map[string]string{"team": "payments"}},
 		Scope:       ateapi.TagScope_TAG_SCOPE_ATESPACE,
 		SourceActor: source,
 	}
@@ -56,7 +56,7 @@ func TestCreateTag(t *testing.T) {
 		t.Fatalf("CreateTag: %v", err)
 	}
 	want := &ateapi.Tag{
-		Metadata:    &ateapi.ResourceMetadata{Atespace: as, Name: "tag-a"},
+		Metadata:    &ateapi.ResourceMetadata{Atespace: as, Name: "tag-a", Labels: map[string]string{"team": "payments"}},
 		Scope:       ateapi.TagScope_TAG_SCOPE_ATESPACE,
 		SourceActor: source,
 		Status: &ateapi.TagStatus{

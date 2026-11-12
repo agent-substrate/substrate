@@ -64,7 +64,7 @@ func SetupTestStore(t *testing.T) (store.Interface, func()) {
 }
 
 // SetupPostgresPersistence returns an isolated atepg persistence instance.
-func SetupPostgresPersistence(t *testing.T) *atepg.Persistence {
+func SetupPostgresPersistence(t testing.TB) *atepg.Persistence {
 	t.Helper()
 	persistence := SetupPostgresPersistenceWithoutAuthz(t)
 	pool := persistence.Pool()
@@ -265,7 +265,7 @@ func Shutdown() {
 	}
 }
 
-func requireAdminPool(t *testing.T) *pgxpool.Pool {
+func requireAdminPool(t testing.TB) *pgxpool.Pool {
 	t.Helper()
 	containerOnce.Do(func() {
 		ctx := context.Background()

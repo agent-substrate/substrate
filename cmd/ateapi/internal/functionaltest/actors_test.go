@@ -122,7 +122,7 @@ func assertRestoreOf(t *testing.T, req *ateletpb.RestoreRequest, snapshot *ateap
 
 // Creates an actor, sending output-only metadata and status, and verifies that
 // the whole resource has the expected shape: ate-api ignores what was sent and
-// assigns its own.
+// assigns its own, while preserving the supplied labels.
 func TestCreateActor(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t)
@@ -140,7 +140,7 @@ func TestCreateActor(t *testing.T) {
 	})
 
 	in := &ateapi.Actor{
-		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-a"},
+		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-a", Labels: map[string]string{"team": "payments"}},
 		ActorTemplate: templateRef,
 	}
 	// The caller sends output-only fields, which ate-api ignores.
@@ -151,7 +151,7 @@ func TestCreateActor(t *testing.T) {
 		t.Fatalf("CreateActor: %v", err)
 	}
 	want := &ateapi.Actor{
-		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-a"},
+		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-a", Labels: map[string]string{"team": "payments"}},
 		ActorTemplate: templateRef,
 		Status: &ateapi.ActorStatus{
 			State:                  ateapi.ActorState_ACTOR_STATE_SUSPENDED,
@@ -488,7 +488,9 @@ func TestUpdateActor(t *testing.T) {
 	as := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
-	actor := h.NewActor(as, h.NewTemplate(as, pool))
+	actor := h.NewActor(as, h.NewTemplate(as, pool), func(actor *ateapi.Actor) {
+		actor.Metadata.Labels = map[string]string{"team": "payments"}
+	})
 	ref := harness.ActorRef(actor)
 
 	before := h.GetActor(ref)
@@ -513,6 +515,52 @@ func TestUpdateActor(t *testing.T) {
 	}
 	if diff := cmp.Diff(updated, h.GetActor(ref), protocmp.Transform()); diff != "" {
 		t.Errorf("GetActor after update (-updated +got):\n%s", diff)
+	}
+}
+
+// Changing an actor's labels fails with INVALID_ARGUMENT and leaves the whole
+// stored resource unchanged.
+func TestUpdateActor_LabelsImmutable(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	atespace := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	actor := h.NewActor(atespace, h.NewTemplate(atespace, pool), func(actor *ateapi.Actor) {
+		actor.Metadata.Labels = map[string]string{"team": "payments"}
+	})
+	before := h.GetActor(harness.ActorRef(actor))
+	changed := mutated(before, func(actor *ateapi.Actor) {
+		actor.Metadata.Labels = map[string]string{"team": "other"}
+	})
+	if _, err := h.Control.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: changed}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("UpdateActor with changed labels = %v, want InvalidArgument", err)
+	}
+	if diff := cmp.Diff(before, h.GetActor(harness.ActorRef(actor)), protocmp.Transform()); diff != "" {
+		t.Errorf("actor after refused update (-want +got):\n%s", diff)
+	}
+}
+
+// Omitting an actor's labels in an update fails with INVALID_ARGUMENT and
+// leaves the whole stored resource unchanged.
+func TestUpdateActor_LabelsRequired(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	atespace := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	actor := h.NewActor(atespace, h.NewTemplate(atespace, pool), func(actor *ateapi.Actor) {
+		actor.Metadata.Labels = map[string]string{"team": "payments"}
+	})
+	before := h.GetActor(harness.ActorRef(actor))
+	changed := mutated(before, func(actor *ateapi.Actor) {
+		actor.Metadata.Labels = nil
+	})
+	if _, err := h.Control.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: changed}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("UpdateActor without labels = %v, want InvalidArgument", err)
+	}
+	if diff := cmp.Diff(before, h.GetActor(harness.ActorRef(actor)), protocmp.Transform()); diff != "" {
+		t.Errorf("actor after refused update (-want +got):\n%s", diff)
 	}
 }
 

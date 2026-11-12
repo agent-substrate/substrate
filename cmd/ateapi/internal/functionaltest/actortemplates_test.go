@@ -58,13 +58,16 @@ func createdTemplate(atespace string) *ateapi.ActorTemplate {
 
 // Creates an actor template, sending output-only metadata and status, and
 // verifies that the whole resource has the expected shape: ate-api ignores what
-// was sent and assigns its own.
+// was sent and assigns its own, while preserving metadata labels and actor
+// label defaults separately.
 func TestCreateActorTemplate(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t)
 	as := h.CreateAtespace("team-a")
 
 	in := templateSpec(as, "tmpl-a")
+	in.Metadata.Labels = map[string]string{"app": "template"}
+	in.ActorLabels = map[string]string{"app": "actor"}
 	// The caller sends output-only fields, which ate-api ignores.
 	setOutputOnlyMetadata(in.Metadata)
 	in.Status = &ateapi.ActorTemplateStatus{GoldenSnapshotStatus: &ateapi.GoldenSnapshotStatus{GoldenTag: &ateapi.ObjectRef{Atespace: as, Name: "tag-a"}}}
@@ -72,7 +75,10 @@ func TestCreateActorTemplate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateActorTemplate: %v", err)
 	}
-	if diff := cmp.Diff(createdTemplate(as), created, protocmp.Transform(), ignoreCreatedMetadata); diff != "" {
+	want := createdTemplate(as)
+	want.Metadata.Labels = map[string]string{"app": "template"}
+	want.ActorLabels = map[string]string{"app": "actor"}
+	if diff := cmp.Diff(want, created, protocmp.Transform(), ignoreCreatedMetadata); diff != "" {
 		t.Errorf("created actor template (-want +got):\n%s", diff)
 	}
 	assertAssignedMetadata(t, created.GetMetadata())
