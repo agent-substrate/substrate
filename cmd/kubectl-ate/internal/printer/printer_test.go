@@ -960,9 +960,9 @@ func TestPrintWorkerTopTo_Table(t *testing.T) {
 	}
 	output := buf.String()
 
-	expected := `NAME                      POOL      CLASS     STATUS     CPU(MILLICORES)   MEMORY(bytes)
-counter-worker-uid-x123   counter   gvisor    ASSIGNED   342m              412Mi
-counter-worker-uid-y456   counter   microvm   FREE       2m                64Mi
+	expected := `NAME                      POOL      CLASS     STATUS     CPU(cores)   MEMORY(bytes)
+counter-worker-uid-x123   counter   gvisor    ASSIGNED   342m         412Mi
+counter-worker-uid-y456   counter   microvm   FREE       2m           64Mi
 `
 	if diff := cmp.Diff(expected, output); diff != "" {
 		t.Errorf("output mismatch (-want +got):\n%s", diff)

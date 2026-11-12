@@ -394,9 +394,9 @@ func TestTopWorkersRunner_Success(t *testing.T) {
 		t.Fatalf("Run() unexpected error: %v", err)
 	}
 
-	expected := `NAME           POOL      CLASS     STATUS          CPU(MILLICORES)   MEMORY(bytes)
-worker-uid-1   counter   gvisor    ASSIGNED(1/1)   342m              412Mi
-worker-uid-2   counter   microvm   FREE            2m                64Mi
+	expected := `NAME           POOL      CLASS     STATUS          CPU(cores)   MEMORY(bytes)
+worker-uid-1   counter   gvisor    ASSIGNED(1/1)   342m         412Mi
+worker-uid-2   counter   microvm   FREE            2m           64Mi
 `
 	if diff := cmp.Diff(expected, buf.String()); diff != "" {
 		t.Errorf("output mismatch (-want +got):\n%s", diff)
@@ -435,7 +435,7 @@ func TestTopWorkersRunner_FilterNamespace(t *testing.T) {
 		t.Fatalf("Run() unexpected error: %v", err)
 	}
 
-	expected := `NAME           POOL     CLASS    STATUS   CPU(MILLICORES)       MEMORY(bytes)
+	expected := `NAME           POOL     CLASS    STATUS   CPU(cores)            MEMORY(bytes)
 worker-uid-1   pool-1   gvisor   FREE     metrics unavailable   metrics unavailable
 `
 	if diff := cmp.Diff(expected, buf.String()); diff != "" {
@@ -482,7 +482,7 @@ func TestTopWorkersRunner_FilterAtespace(t *testing.T) {
 		t.Fatalf("Run() unexpected error: %v", err)
 	}
 
-	expected := `NAME       POOL     CLASS     STATUS          CPU(MILLICORES)       MEMORY(bytes)
+	expected := `NAME       POOL     CLASS     STATUS          CPU(cores)            MEMORY(bytes)
 worker-1   pool-1   microvm   ASSIGNED(1/1)   metrics unavailable   metrics unavailable
 `
 	if diff := cmp.Diff(expected, buf.String()); diff != "" {
@@ -524,7 +524,7 @@ func TestTopWorkersRunner_FilterSelector(t *testing.T) {
 		t.Fatalf("Run() unexpected error: %v", err)
 	}
 
-	expected := `NAME           POOL      CLASS    STATUS   CPU(MILLICORES)       MEMORY(bytes)
+	expected := `NAME           POOL      CLASS    STATUS   CPU(cores)            MEMORY(bytes)
 worker-uid-1   counter   gvisor   FREE     metrics unavailable   metrics unavailable
 `
 	if diff := cmp.Diff(expected, buf.String()); diff != "" {
@@ -554,7 +554,7 @@ func TestTopWorkersRunner_MetricsUnavailable(t *testing.T) {
 		t.Fatalf("Run() unexpected error: %v", err)
 	}
 
-	expected := `NAME           POOL     CLASS   STATUS   CPU(MILLICORES)       MEMORY(bytes)
+	expected := `NAME           POOL     CLASS   STATUS   CPU(cores)            MEMORY(bytes)
 worker-uid-1   pool-1           FREE     metrics unavailable   metrics unavailable
 `
 	if diff := cmp.Diff(expected, buf.String()); diff != "" {
