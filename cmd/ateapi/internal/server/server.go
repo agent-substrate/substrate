@@ -93,6 +93,7 @@ type Config struct {
 
 	DefaultEgressGatewayAddress string
 	TemplateResyncInterval      time.Duration
+	TemplateReconcilerWorkers   int
 	IncludeErrorDebugInfo       bool
 	PreviewGates                *preview.Gates
 
@@ -213,10 +214,15 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	ateapi.RegisterControlServer(mux, controlSrv)
 	ateapi.RegisterWorkerServiceServer(mux, workerservice.New(cfg.Store, controlSrv, cfg.AteletSPIFFEID, cfg.ActorIDCAs, cfg.ActorJWTIssuer, cfg.ActorJWTAuthorities, cfg.PreviewGates))
 
+	// Drive stored ActorTemplates through the golden actor flow.
+	templateReconciler, err := controlapi.NewActorTemplateReconciler(controlImpl, controlSrv, cfg.TemplateResyncInterval, cfg.TemplateReconcilerWorkers)
+	if err != nil {
+		return nil, fmt.Errorf("creating actor template reconciler: %w", err)
+	}
+
 	return &Server{
-		GRPC: mux,
-		// Drive stored ActorTemplates through the golden actor flow.
-		templateReconciler: controlapi.NewActorTemplateReconciler(controlImpl, controlSrv, cfg.TemplateResyncInterval),
+		GRPC:               mux,
+		templateReconciler: templateReconciler,
 		// Crash the Actors lost when a Worker's worker restarts.
 		workerAssignmentReconciler: controlapi.NewWorkerAssignmentReconciler(cfg.Store, workerCache, cfg.PreviewGates),
 	}, nil
