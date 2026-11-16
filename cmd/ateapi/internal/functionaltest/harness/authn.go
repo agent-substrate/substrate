@@ -19,6 +19,8 @@ import (
 	"errors"
 
 	"go.ate.dev/substrate/cmd/ateapi/internal/apiauthn"
+	"go.ate.dev/substrate/internal/oidcjwt"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 const (
@@ -46,11 +48,15 @@ func Member(name string) string {
 // as in-cluster components do, and ate-api requires at least one provider. The
 // bearer-token path is covered by apiauthn's and oidcjwt's own tests.
 func noTokens() apiauthn.ServerConfig {
-	return apiauthn.ServerConfig{JWTProviders: []apiauthn.JWTProvider{{
-		Name:   "none",
-		Issuer: "https://no-tokens." + clientTrustDomain,
-		Verify: func(context.Context, string) (string, error) {
-			return "", errors.New("harness clients authenticate with certificates")
-		},
-	}}}
+	issuer := "https://no-tokens." + clientTrustDomain
+	return apiauthn.ServerConfig{
+		JWTProviders: []apiauthn.JWTProvider{{
+			Name:   "none",
+			Issuer: issuer,
+			Verify: func(context.Context, string) (*oidcjwt.Claims, error) {
+				return nil, errors.New("harness clients authenticate with certificates")
+			},
+		}},
+		TokenReviewer: apiauthn.NewTokenReviewer(fake.NewClientset().AuthenticationV1().TokenReviews(), issuer),
+	}
 }
