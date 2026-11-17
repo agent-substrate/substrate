@@ -24,7 +24,8 @@ as installed.
 The runner gets the whole entry (--test-entry) and judges the run against
 its optional `evaluations:` (benchmarking/evaluate/README.md). This image
 doesn't ship the evaluate package, so validate checks their shape only; the
-runner checks the rest before its run.
+runner checks the rest before its run, and `python -m evaluate
+--check-config` checks a tests file offline.
 
 The test's stub (the /app/tests/ entry in `file`) says which workloads the
 test needs, through a workloads(test) function that returns (name, config)
