@@ -34,48 +34,42 @@ In Kubernetes, volumes are reconciled asynchronously via standard Kubernetes obj
 
 ---
 
-## 2. Dynamic CSI Driver Discovery (`CSIDriverConfig`)
+## 2. Dynamic CSI Driver Discovery (`CsiDriver`)
 
-To discover and communicate with CSI drivers, Substrate uses dynamic discovery driven by the cluster-scoped **`CSIDriverConfig`** Custom Resource Definition (CRD).
+To discover and communicate with CSI drivers, Substrate uses the global-scoped **`CsiDriver`** control-plane resource managed with `kubectl ate` (and stored in PostgreSQL).
 
-### The `CSIDriverConfig` Resource
+### The `CsiDriver` Resource
 
-`CSIDriverConfig` defines the gRPC connection parameters for a specific CSI driver. It bridges the `ExternalVolumeClass` (referenced in the `ActorTemplate`) to the network endpoint of the CSI Controller service and the local socket path of the CSI Node plugin.
+`CsiDriver` defines the gRPC connection parameters for a CSI driver's controller service. `ExternalVolumeClass` references a `CsiDriver` via `csi.csiDriver`, mapping the volume class to the network endpoint and optional mTLS configuration of the CSI Controller service. On worker nodes, `atelet` dials the standard kubelet CSI node socket at `/var/lib/kubelet/plugins/<driverName>/csi.sock` directly.
 
-> [!NOTE]
-> The `csi.csiDriver` reference on an `ExternalVolumeClass` names a `CsiDriver` resource whose `driverName` matches the `CSIDriverConfig` resource's `metadata.name` and `spec.driverName`.
+Create a `CsiDriver` with `kubectl ate --preview create csi-driver -f -`. To update an existing driver, start from `kubectl ate --preview get csi-driver <name> -o yaml` (because `kubectl ate --preview update csi-driver` requires `metadata.uid` and `metadata.version` as preconditions; see [CSI Drivers](../reference/kubectl-ate.md#csi-drivers)):
 
 ```yaml
-apiVersion: ate.dev/v1
-kind: CSIDriverConfig
 metadata:
-  name: nfs.csi.k8s.io
-spec:
-  driverName: nfs.csi.k8s.io
-  controllerEndpoint: tcp://csi-nfs-controller.kube-system.svc.cluster.local:50052
-  nodeSocketOverride: unix:///var/lib/kubelet/plugins/csi-nfsplugin/csi.sock
-  tls:
-    enabled: true
-    usePodIdentity: true
-    serverName: csi-nfs-controller.kube-system.svc
+  name: csi-nfs
+driverName: nfs.csi.k8s.io
+controllerEndpoint:
+  host: csi-nfs-controller.kube-system.svc.cluster.local
+  port: 50052
+tls:
+  serverName: csi-nfs-controller.kube-system.svc
 ```
 
-### Specification (`CSIDriverConfigSpec`)
+### Fields (`ateapi.CsiDriver`)
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `driverName` | `string` | **Required.** The standard CSI driver name (e.g. `nfs.csi.k8s.io`, `hostpath.csi.k8s.io`, `pd.csi.storage.gke.io`). Matches the `driverName` field on the `CsiDriver` resource. |
-| `controllerEndpoint` | `string` | **Required.** The gRPC endpoint for the CSI Controller service. Must be a valid URI starting with `tcp://`, `dns:///`, or `unix://` (e.g., `tcp://csi-controller.kube-system.svc:50051` or `dns:///csi-svc.default.svc:9000`). |
-| `nodeSocketOverride` | `string` | **Optional.** Override for the CSI Node service Unix domain socket on worker nodes. Must begin with `unix://`. If omitted, Substrate defaults to `unix:///var/lib/kubelet/plugins/<driverName>/csi.sock`. |
-| `tls` | `*CSIDriverTLSConfig` | **Optional.** Configures TLS or mTLS for the gRPC connection to the `controllerEndpoint`. |
+| `metadata.name` | `string` | **Required.** DNS-1123 label (`k8s-short-name`, no dots) identifying the `CsiDriver` resource (e.g. `csi-nfs`). Referenced by `ExternalVolumeClass.csi.csiDriver`. |
+| `driverName` | `string` | **Required, immutable.** Standard CSI driver name (DNS-1123 subdomain of at most 63 characters, e.g. `nfs.csi.k8s.io`, `hostpath.csi.k8s.io`, `pd.csi.storage.gke.io`). Unique across all `CsiDriver`s. |
+| `controllerEndpoint.host` | `string` | **Required.** DNS name or IP address (IPv4 or IPv6 without a zone ID) of the CSI Controller service. |
+| `controllerEndpoint.port` | `int32` | **Required.** TCP port (`1`-`65535`) of the CSI Controller service. |
+| `tls` | `CsiDriverTlsConfig` | **Optional.** Enables pod-identity mTLS for connections to `controllerEndpoint`. Omit to connect in plaintext. |
 
-#### TLS / mTLS Configuration (`spec.tls`)
+#### TLS / mTLS Configuration (`tls`)
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `enabled` | `bool` | **Required.** Enables TLS/mTLS for the gRPC connection. |
-| `usePodIdentity` | `bool` | **Optional.** When `true`, reuses Substrate's SPIFFE Pod Identity certificates for mutual TLS (mTLS) with dynamic CA trust bundle verification and rotation. Must be `true` when `enabled` is `true`. |
-| `serverName` | `string` | **Required.** Expected server name (SAN) for TLS certificate verification when TLS is enabled. |
+| `serverName` | `string` | **Required when `tls` is set.** Expected server name (SAN) for TLS certificate verification. `ateapi` authenticates with its SPIFFE Pod Identity certificate and verifies the controller against Substrate's Service DNS CA trust bundle. |
 
 > [!NOTE]
 > For details on exposing CSI controller endpoints over the network and configuring CSI node DaemonSets with required mount propagations, see the [CSI Driver Deployment Guide](csi-deployment.md).
@@ -178,9 +172,24 @@ So when you upgrade from 1.0 with the `ExternalVolumes` preview gate on:
 
 The following example demonstrates setting up an NFS CSI driver with Substrate and deploying an `ActorTemplate` that mounts an external NFS volume.
 
-### Step 1: Create the ExternalVolumeClass
+### Step 1: Register the `CsiDriver`
 
-Register the `CsiDriver` named `csi-nfs` first (for example via `kubectl ate --preview create csi-driver -f hack/csi/csi-driver-nfs.yaml` or `ate-setup setup csi nfs`), because `CreateExternalVolumeClass` requires the referenced `CsiDriver` to exist. Then create the `ExternalVolumeClass` through the Substrate API (`ate-setup setup csi nfs` registers both `CsiDriver` and `ExternalVolumeClass` `csi-nfs` automatically when the `ExternalVolumes` preview gate is enabled):
+Create the `CsiDriver` with `kubectl ate --preview create csi-driver -f -` (`ate-setup setup csi nfs` registers both `CsiDriver` and `ExternalVolumeClass` `csi-nfs` automatically when the `ExternalVolumes` preview gate is enabled):
+
+```yaml
+metadata:
+  name: csi-nfs
+driverName: nfs.csi.k8s.io
+controllerEndpoint:
+  host: csi-nfs-controller.kube-system.svc.cluster.local
+  port: 50052
+tls:
+  serverName: csi-nfs-controller.kube-system.svc
+```
+
+### Step 2: Create the ExternalVolumeClass
+
+Create the `ExternalVolumeClass` referencing the `CsiDriver`:
 
 ```bash
 kubectl ate --preview create external-volume-class -f - <<'EOF'
@@ -195,23 +204,6 @@ csi:
   mountOptions:
     - nfsvers=4.1
 EOF
-```
-
-### Step 2: Register the CSIDriverConfig
-
-```yaml
-apiVersion: ate.dev/v1
-kind: CSIDriverConfig
-metadata:
-  name: nfs.csi.k8s.io
-spec:
-  driverName: nfs.csi.k8s.io
-  controllerEndpoint: tcp://csi-nfs-controller.kube-system.svc.cluster.local:50052
-  nodeSocketOverride: unix:///var/lib/kubelet/plugins/csi-nfsplugin/csi.sock
-  tls:
-    enabled: true
-    usePodIdentity: true
-    serverName: csi-nfs-controller.kube-system.svc
 ```
 
 ### Step 3: Define WorkerPool and ActorTemplate
