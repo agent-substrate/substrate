@@ -18,10 +18,12 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
@@ -84,27 +86,27 @@ func ActorTemplateFromManifest(manifest []byte) (*ateapi.ActorTemplate, error) {
 	return template, nil
 }
 
-// CSIDriverConfigFromManifest parses a single protojson-shaped YAML or JSON
-// document into a CsiDriverConfig, as `kubectl ate create csi-driver-config`
-// does.
-func CSIDriverConfigFromManifest(manifest []byte) (*ateapi.CsiDriverConfig, error) {
-	cfg := &ateapi.CsiDriverConfig{}
-	if err := unmarshalProtoManifest(manifest, cfg); err != nil {
+// CSIDriverFromManifest parses a single protojson-shaped YAML or JSON
+// document into a CsiDriver, as `kubectl ate create csi-driver` does.
+func CSIDriverFromManifest(manifest []byte) (*ateapi.CsiDriver, error) {
+	driver := &ateapi.CsiDriver{}
+	if err := unmarshalProtoManifest(manifest, driver); err != nil {
 		return nil, err
 	}
-	return cfg, nil
+	return driver, nil
 }
 
-type csiDriverConfigClient interface {
-	CreateCsiDriverConfig(ctx context.Context, in *ateapi.CreateCsiDriverConfigRequest, opts ...grpc.CallOption) (*ateapi.CsiDriverConfig, error)
-	GetCsiDriverConfig(ctx context.Context, in *ateapi.GetCsiDriverConfigRequest, opts ...grpc.CallOption) (*ateapi.CsiDriverConfig, error)
-	UpdateCsiDriverConfig(ctx context.Context, in *ateapi.UpdateCsiDriverConfigRequest, opts ...grpc.CallOption) (*ateapi.CsiDriverConfig, error)
+type csiDriverClient interface {
+	CreateCsiDriver(ctx context.Context, in *ateapi.CreateCsiDriverRequest, opts ...grpc.CallOption) (*ateapi.CsiDriver, error)
+	GetCsiDriver(ctx context.Context, in *ateapi.GetCsiDriverRequest, opts ...grpc.CallOption) (*ateapi.CsiDriver, error)
+	UpdateCsiDriver(ctx context.Context, in *ateapi.UpdateCsiDriverRequest, opts ...grpc.CallOption) (*ateapi.CsiDriver, error)
 }
 
-// RegisterCSIDriverConfigs creates or updates the canonical CsiDriverConfig
-// resources for the selected CSI driver when the ExternalVolumes preview gate
-// is enabled and ate-api-server is deployed.
-func (e *Env) RegisterCSIDriverConfigs(ctx context.Context, driver string) error {
+// RegisterCSIDrivers creates or updates the canonical CsiDriver resources for
+// the selected CSI driver when ate-api-server is deployed. If ate-api-server
+// rejects the request because the ExternalVolumes preview gate is disabled,
+// registration is skipped with a warning.
+func (e *Env) RegisterCSIDrivers(ctx context.Context, driver string) error {
 	if err := ValidateCSIDriver(driver); err != nil {
 		return err
 	}
@@ -112,11 +114,7 @@ func (e *Env) RegisterCSIDriverConfigs(ctx context.Context, driver string) error
 	if spec.installsNothing() {
 		return nil
 	}
-	if !previewGateEnabled(e.Cfg.PreviewGates, preview.GateExternalVolumes) {
-		log.Infof("Skipping CsiDriverConfig registration: %s preview gate is disabled.", preview.GateExternalVolumes)
-		return nil
-	}
-	configs, err := csiDriverConfigsForDriver(e.Cfg, spec)
+	drivers, err := csiDriversForDriver(e.Cfg, spec)
 	if err != nil {
 		return err
 	}
@@ -125,7 +123,7 @@ func (e *Env) RegisterCSIDriverConfigs(ctx context.Context, driver string) error
 		return err
 	}
 	if !present {
-		log.Step("ate-api-server not found; skipping CsiDriverConfig registration")
+		log.Step("ate-api-server not found; skipping CsiDriver registration")
 		return nil
 	}
 
@@ -135,81 +133,99 @@ func (e *Env) RegisterCSIDriverConfigs(ctx context.Context, driver string) error
 	}
 	defer client.Close()
 
-	return registerCSIDriverConfigs(ctx, client, configs)
+	return registerCSIDrivers(ctx, client, drivers)
 }
 
-func csiDriverConfigsForDriver(cfg *config.Config, spec csiDriverSpec) ([]*ateapi.CsiDriverConfig, error) {
+func csiDriversForDriver(cfg *config.Config, spec csiDriverSpec) ([]*ateapi.CsiDriver, error) {
 	var paths []string
 	if spec.hostpath {
-		paths = append(paths, cfg.Path("hack", "csi", "csi-driver-config-hostpath.yaml"))
+		paths = append(paths, cfg.Path("hack", "csi", "csi-driver-hostpath.yaml"))
 	}
 	if spec.nfs {
-		paths = append(paths, cfg.Path("hack", "csi", "csi-driver-config-nfs.yaml"))
+		paths = append(paths, cfg.Path("hack", "csi", "csi-driver-nfs.yaml"))
 	}
-	configs := make([]*ateapi.CsiDriverConfig, 0, len(paths))
+	drivers := make([]*ateapi.CsiDriver, 0, len(paths))
 	for _, p := range paths {
 		data, err := os.ReadFile(p)
 		if err != nil {
-			return nil, fmt.Errorf("reading csi driver config manifest %s: %w", p, err)
+			return nil, fmt.Errorf("reading csi driver manifest %s: %w", p, err)
 		}
-		cdc, err := CSIDriverConfigFromManifest(data)
+		d, err := CSIDriverFromManifest(data)
 		if err != nil {
-			return nil, fmt.Errorf("parsing csi driver config manifest %s: %w", p, err)
+			return nil, fmt.Errorf("parsing csi driver manifest %s: %w", p, err)
 		}
-		configs = append(configs, cdc)
+		drivers = append(drivers, d)
 	}
-	return configs, nil
+	return drivers, nil
 }
 
-func registerCSIDriverConfigs(ctx context.Context, client csiDriverConfigClient, configs []*ateapi.CsiDriverConfig) error {
-	for _, cfg := range configs {
-		name := cfg.GetMetadata().GetName()
-		_, err := client.CreateCsiDriverConfig(ctx, &ateapi.CreateCsiDriverConfigRequest{CsiDriverConfig: cfg})
+// isExternalVolumesDisabledError reports whether err is ate-api-server's
+// rejection when the ExternalVolumes preview gate is disabled.
+func isExternalVolumesDisabledError(err error) bool {
+	st, ok := status.FromError(err)
+	return ok && st.Code() == codes.FailedPrecondition &&
+		strings.Contains(st.Message(), fmt.Sprintf("requires the %s preview gate", preview.GateExternalVolumes))
+}
+
+func registerCSIDrivers(ctx context.Context, client csiDriverClient, drivers []*ateapi.CsiDriver) error {
+	// Opt in on the request so ate-setup setup csi works without --preview
+	// against an ate-api-server deployed with --preview=ExternalVolumes.
+	ctx = metadata.AppendToOutgoingContext(ctx, preview.Header, "true")
+	for _, driver := range drivers {
+		name := driver.GetMetadata().GetName()
+		_, err := client.CreateCsiDriver(ctx, &ateapi.CreateCsiDriverRequest{CsiDriver: driver})
 		if err == nil {
-			log.Stepf("registered csi driver config %q", name)
+			log.Stepf("registered csi driver %q", name)
 			continue
+		}
+		if isExternalVolumesDisabledError(err) {
+			log.Warnf("Skipping CsiDriver registration: %s preview gate is disabled on ate-api-server.", preview.GateExternalVolumes)
+			return nil
 		}
 		if status.Code(err) != codes.AlreadyExists {
-			return fmt.Errorf("creating csi driver config %q: %w", name, err)
+			return fmt.Errorf("creating csi driver %q: %w", name, err)
 		}
-		existing, getErr := client.GetCsiDriverConfig(ctx, &ateapi.GetCsiDriverConfigRequest{
-			CsiDriverConfig: &ateapi.ObjectRef{Name: name},
+		existing, getErr := client.GetCsiDriver(ctx, &ateapi.GetCsiDriverRequest{
+			CsiDriver: &ateapi.ObjectRef{Name: name},
 		})
-		if status.Code(getErr) == codes.NotFound {
-			return fmt.Errorf("csi driver config %q could not be created (AlreadyExists) and was not found by name (another CsiDriverConfig may already register driver %q)", name, cfg.GetDriverName())
-		}
 		if getErr != nil {
-			return fmt.Errorf("getting existing csi driver config %q: %w", name, getErr)
+			return fmt.Errorf("getting existing csi driver %q: %w", name, getErr)
 		}
-		if existing.GetDriverName() != cfg.GetDriverName() {
-			return fmt.Errorf("csi driver config %q already exists with a different driverName (got %q, want %q); delete and recreate it",
-				name, existing.GetDriverName(), cfg.GetDriverName())
+		if existing.GetDriverName() != driver.GetDriverName() {
+			return fmt.Errorf("csi driver %q already exists with a different driverName (got %q, want %q); delete and recreate it",
+				name, existing.GetDriverName(), driver.GetDriverName())
 		}
-		if csiDriverConfigSpecEqual(cfg, existing) {
-			log.Stepf("csi driver config %q already exists; keeping it", name)
+		if csiDriverSpecEqual(driver, existing) {
+			log.Stepf("csi driver %q already exists; keeping it", name)
 			continue
 		}
-		updated := proto.CloneOf(cfg)
+		updated := proto.CloneOf(driver)
 		updated.Metadata = &ateapi.ResourceMetadata{
 			Name:    name,
 			Uid:     existing.GetMetadata().GetUid(),
 			Version: existing.GetMetadata().GetVersion(),
 		}
-		if _, err := client.UpdateCsiDriverConfig(ctx, &ateapi.UpdateCsiDriverConfigRequest{CsiDriverConfig: updated}); err != nil {
-			return fmt.Errorf("updating csi driver config %q: %w", name, err)
+		if _, err := client.UpdateCsiDriver(ctx, &ateapi.UpdateCsiDriverRequest{CsiDriver: updated}); err != nil {
+			if isExternalVolumesDisabledError(err) {
+				log.Warnf("Skipping CsiDriver registration: %s preview gate is disabled on ate-api-server.", preview.GateExternalVolumes)
+				return nil
+			}
+			return fmt.Errorf("updating csi driver %q: %w", name, err)
 		}
-		log.Stepf("updated csi driver config %q", name)
+		log.Stepf("updated csi driver %q", name)
 	}
 	return nil
 }
 
-func csiDriverConfigSpecEqual(a, b *ateapi.CsiDriverConfig) bool {
-	return a.GetDriverName() == b.GetDriverName() &&
-		a.GetControllerEndpoint() == b.GetControllerEndpoint() &&
-		a.GetNodeSocketOverride() == b.GetNodeSocketOverride() &&
-		a.GetTls().GetEnabled() == b.GetTls().GetEnabled() &&
-		a.GetTls().GetUsePodIdentity() == b.GetTls().GetUsePodIdentity() &&
-		a.GetTls().GetServerName() == b.GetTls().GetServerName()
+func csiDriverSpecEqual(a, b *ateapi.CsiDriver) bool {
+	ac, bc := proto.CloneOf(a), proto.CloneOf(b)
+	if ac != nil {
+		ac.Metadata = nil
+	}
+	if bc != nil {
+		bc.Metadata = nil
+	}
+	return proto.Equal(ac, bc)
 }
 
 // CreateActorTemplate creates the template through the ate API. Actor

@@ -220,7 +220,7 @@ func (e *Env) DeployAteSystem(ctx context.Context, opts DeployOptions) error {
 			return err
 		}
 	}
-	if err := e.RegisterCSIDriverConfigs(ctx, opts.SetupCSI); err != nil {
+	if err := e.RegisterCSIDrivers(ctx, opts.SetupCSI); err != nil {
 		return err
 	}
 	if err := e.waitFakeWorkersync(ctx); err != nil {

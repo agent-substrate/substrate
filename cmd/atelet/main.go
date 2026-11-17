@@ -70,7 +70,6 @@ import (
 	"go.ate.dev/substrate/internal/substratex509"
 	"go.ate.dev/substrate/internal/version"
 	"go.ate.dev/substrate/internal/volume"
-	"go.ate.dev/substrate/internal/volume/csi"
 	"go.ate.dev/substrate/pkg/client/clientset/versioned"
 	"go.ate.dev/substrate/pkg/objectstorage"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
@@ -352,8 +351,6 @@ func main() {
 		}
 	}
 
-	csiDriverConfigGetter := &directCSIDriverConfigGetter{client: ateClient}
-
 	trustBundles, err := clustertrustbundle.NewClient(k8sClient, func(o *metav1.ListOptions) {
 		o.FieldSelector = fields.OneTermEqualSelector("metadata.name", trustbundle.EgressCTB).String()
 	})
@@ -451,7 +448,6 @@ func main() {
 		runtimes,
 		instruments,
 		volPlugins,
-		csiDriverConfigGetter,
 		systemInfoVolumes,
 		snapshots,
 		workerService,
@@ -705,15 +701,6 @@ func drainOnShutdown(ctx context.Context, srv *grpc.Server, readiness *serverboo
 	return done
 }
 
-// directCSIDriverConfigGetter retrieves CSIDriverConfig via direct API call rather than a cluster-wide watch informer.
-type directCSIDriverConfigGetter struct {
-	client versioned.Interface
-}
-
-func (g *directCSIDriverConfigGetter) Get(name string) (*atev1.CSIDriverConfig, error) {
-	return g.client.AteV1().CSIDriverConfigs().Get(context.Background(), name, metav1.GetOptions{})
-}
-
 // Atelet is a service that allows controlling workloads on individual
 // workers.
 type Atelet struct {
@@ -746,12 +733,11 @@ type Atelet struct {
 	pluginSocket string
 	// snapshotScratchDir holds short-lived manifest directories; it must be
 	// inside the node plugin's root.
-	snapshotScratchDir    string
-	instruments           *Instruments
-	mu                    sync.RWMutex
-	volumePlugins         map[string]volume.VolumePluginWorkerPlane
-	csiDriverConfigGetter csi.CSIDriverConfigGetter
-	systemInfoVolumes     *systemInfoVolumeRefresher
+	snapshotScratchDir string
+	instruments        *Instruments
+	mu                 sync.RWMutex
+	volumePlugins      map[string]volume.VolumePluginWorkerPlane
+	systemInfoVolumes  *systemInfoVolumeRefresher
 
 	// snapshots tracks each actor's snapshots on this node.
 	snapshots *snapshottracker.Tracker
@@ -802,31 +788,29 @@ func NewService(
 	runtimes *runtimeIndex,
 	instruments *Instruments,
 	volumePlugins map[string]volume.VolumePluginWorkerPlane,
-	csiDriverConfigGetter csi.CSIDriverConfigGetter,
 	systemInfoVolumes *systemInfoVolumeRefresher,
 	snapshots *snapshottracker.Tracker,
 	workers ateapi.WorkerServiceClient,
 	bootID string,
 ) *Atelet {
 	wms := &Atelet{
-		workerDialer:          workerDialer,
-		imageCache:            imageCache,
-		sandboxAssetCache:     sandboxAssetCache,
-		snapshotCache:         snapshotCache,
-		runtimes:              runtimes,
-		anonGCSClient:         anonGCSClient,
-		objectStorePlugin:     objectStorePlugin,
-		assetPlugin:           assetPlugin,
-		pluginSocket:          pluginSocket,
-		snapshotScratchDir:    ateletpath.SnapshotScratchDir,
-		instruments:           instruments,
-		volumePlugins:         volumePlugins,
-		csiDriverConfigGetter: csiDriverConfigGetter,
-		systemInfoVolumes:     systemInfoVolumes,
-		snapshots:             snapshots,
-		workerActorJWTs:       newWorkerActorJWTs(workers),
-		bootID:                bootID,
-		checkpointTimeout:     defaultCheckpointTimeout,
+		workerDialer:       workerDialer,
+		imageCache:         imageCache,
+		sandboxAssetCache:  sandboxAssetCache,
+		snapshotCache:      snapshotCache,
+		runtimes:           runtimes,
+		anonGCSClient:      anonGCSClient,
+		objectStorePlugin:  objectStorePlugin,
+		assetPlugin:        assetPlugin,
+		pluginSocket:       pluginSocket,
+		snapshotScratchDir: ateletpath.SnapshotScratchDir,
+		instruments:        instruments,
+		volumePlugins:      volumePlugins,
+		systemInfoVolumes:  systemInfoVolumes,
+		snapshots:          snapshots,
+		workerActorJWTs:    newWorkerActorJWTs(workers),
+		bootID:             bootID,
+		checkpointTimeout:  defaultCheckpointTimeout,
 	}
 	return wms
 }

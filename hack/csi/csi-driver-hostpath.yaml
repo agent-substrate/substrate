@@ -12,13 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Canonical CsiDriverConfig backed by csi-driver-nfs.
+# Canonical CsiDriver backed by the Kind hostpath CSI driver.
 metadata:
-  name: csi-nfs
-driverName: nfs.csi.k8s.io
-controllerEndpoint: tcp://csi-nfs-controller.kube-system.svc.cluster.local:50052
-nodeSocketOverride: unix:///var/lib/kubelet/plugins/csi-nfsplugin/csi.sock
+  name: csi-hostpath
+driverName: hostpath.csi.k8s.io
+controllerEndpoint:
+  host: csi-hostpath-controller.default.svc.cluster.local
+  port: 50051
 tls:
-  enabled: true
-  usePodIdentity: true
-  serverName: csi-nfs-controller.kube-system.svc
+  serverName: csi-hostpath-controller.default.svc

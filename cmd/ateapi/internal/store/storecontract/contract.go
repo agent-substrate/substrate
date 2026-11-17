@@ -3785,8 +3785,15 @@ func runCSIDriverContractTests(t *testing.T, setup func(t *testing.T) store.Inte
 		if err != nil || !proto.Equal(created, got) {
 			t.Fatalf("GetCSIDriver = (%v, %v), want %v", got, err, created)
 		}
+		byDriver, err := s.GetCSIDriverByDriverName(ctx, "nfs.csi.k8s.io")
+		if err != nil || !proto.Equal(created, byDriver) {
+			t.Fatalf("GetCSIDriverByDriverName = (%v, %v), want %v", byDriver, err, created)
+		}
 		if _, err := s.GetCSIDriver(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
 			t.Errorf("GetCSIDriver(missing) = %v, want ErrNotFound", err)
+		}
+		if _, err := s.GetCSIDriverByDriverName(ctx, "nope.csi.k8s.io"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetCSIDriverByDriverName(missing) = %v, want ErrNotFound", err)
 		}
 		if _, err := s.CreateCSIDriver(ctx, newTestCSIDriver("csi-nfs", "other.csi.k8s.io")); !errors.Is(err, store.ErrAlreadyExists) {
 			t.Errorf("duplicate name = %v, want ErrAlreadyExists", err)

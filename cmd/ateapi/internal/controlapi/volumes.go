@@ -115,12 +115,12 @@ func createActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLi
 			return resultVolumes, apierror.FailedPrecondition("volume %q has mismatched type %q (expected %q from StorageClass %q)", volName, vol.GetVolumeType(), sc.Provisioner, scName)
 		}
 
-		plugin, err := registry.GetPlugin(ctx, vol.GetVolumeType())
+		plugin, release, err := registry.GetPlugin(ctx, vol.GetVolumeType())
 		if err != nil {
 			return resultVolumes, apierror.FailedPrecondition("failed to get volume plugin for driver %q (StorageClass %q): %v", sc.Provisioner, scName, err)
 		}
 
-		resp, volErr := plugin.CreateVolume(ctx, volume.CreateVolumeRequest{
+		resp, volErr := callCreateVolume(ctx, plugin, release, volume.CreateVolumeRequest{
 			Name:          actVolID,
 			CapacityBytes: specVol.GetExternal().GetTemplate().GetCapacityBytes(),
 			Parameters:    sc.Parameters,
@@ -160,17 +160,18 @@ func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, acto
 		}
 		// TODO: Standardize volume plugin lookup and error handling across control plane
 		// and worker plane (e.g. via a shared helper).
-		plugin, err := registry.GetPlugin(ctx, vol.GetVolumeType())
+		plugin, release, err := registry.GetPlugin(ctx, vol.GetVolumeType())
 		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to get volume plugin for %q: %w", vol.GetVolumeType(), err))
 			continue
 		}
-		if err := plugin.DeleteVolume(ctx, volID); err != nil {
-			if status.Code(err) == codes.NotFound {
+		delErr := callDeleteVolume(ctx, plugin, release, volID)
+		if delErr != nil {
+			if status.Code(delErr) == codes.NotFound {
 				slog.WarnContext(ctx, "Volume not found during delete, assuming already deleted", slog.String("volume_id", volID))
 				continue
 			}
-			errs = append(errs, fmt.Errorf("failed to delete volume %q: %w", volID, err))
+			errs = append(errs, fmt.Errorf("failed to delete volume %q: %w", volID, delErr))
 		}
 	}
 	return errors.Join(errs...)
@@ -234,18 +235,39 @@ func detachActorVolumes(ctx context.Context, registry VolumePluginRegistry, acto
 			continue
 		}
 		slog.InfoContext(ctx, "Detaching volume from node", slog.String("volume_id", vol.GetStorageVolumeId()), slog.String("node", node))
-		plugin, err := registry.GetPlugin(ctx, vol.GetVolumeType())
+		plugin, release, err := registry.GetPlugin(ctx, vol.GetVolumeType())
 		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to get volume plugin for %q: %w", vol.GetVolumeType(), err))
 			continue
 		}
-		if err := plugin.DetachVolume(ctx, vol.GetStorageVolumeId(), node); err != nil {
-			if status.Code(err) == codes.NotFound {
+		detachErr := callDetachVolume(ctx, plugin, release, vol.GetStorageVolumeId(), node)
+		if detachErr != nil {
+			if status.Code(detachErr) == codes.NotFound {
 				slog.WarnContext(ctx, "Volume not found during detach, assuming already detached", slog.String("volume_id", vol.GetStorageVolumeId()), slog.String("node", node))
 				continue
 			}
-			errs = append(errs, fmt.Errorf("failed to detach volume %q from node %q: %w", vol.GetStorageVolumeId(), node, err))
+			errs = append(errs, fmt.Errorf("failed to detach volume %q from node %q: %w", vol.GetStorageVolumeId(), node, detachErr))
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func callCreateVolume(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), req volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error) {
+	defer release()
+	return plugin.CreateVolume(ctx, req)
+}
+
+func callDeleteVolume(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), volID string) error {
+	defer release()
+	return plugin.DeleteVolume(ctx, volID)
+}
+
+func callDetachVolume(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), volID, node string) error {
+	defer release()
+	return plugin.DetachVolume(ctx, volID, node)
+}
+
+func callAttachVolume(ctx context.Context, plugin volume.VolumePluginControlPlane, release func(), req volume.AttachVolumeRequest) (volume.AttachVolumeResponse, error) {
+	defer release()
+	return plugin.AttachVolume(ctx, req)
 }

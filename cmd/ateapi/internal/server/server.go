@@ -38,8 +38,6 @@ import (
 	"go.ate.dev/substrate/internal/localjwtauthority"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/volume"
-	"go.ate.dev/substrate/pkg/client/clientset/versioned"
-	"go.ate.dev/substrate/pkg/client/informers/externalversions"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/grpc"
@@ -64,9 +62,6 @@ type Config struct {
 	// KubeClient is the clientset for built-in Kubernetes resources, such as
 	// atelet pods and StorageClasses.
 	KubeClient kubernetes.Interface
-	// SubstrateCRDClient is the clientset for Agent Substrate's own CRDs, such
-	// as CSIDriverConfigs.
-	SubstrateCRDClient versioned.Interface
 
 	// AteletNamespace is where the atelet pods run.
 	AteletNamespace string
@@ -104,6 +99,7 @@ type Config struct {
 type Server struct {
 	GRPC *grpc.Server
 
+	controlSrv                 *controlapi.RPCService
 	templateReconciler         *controlapi.ActorTemplateReconciler
 	workerAssignmentReconciler *controlapi.WorkerAssignmentReconciler
 }
@@ -124,18 +120,14 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("seeding the worker cache: %w", err)
 	}
 
-	ateFactory := externalversions.NewSharedInformerFactory(cfg.SubstrateCRDClient, 0)
-	csiDriverConfigLister := ateFactory.Ate().V1().CSIDriverConfigs().Lister()
-
 	ateletPodInformerFactory, ateletPodInformer := controlapi.AteletInformer(cfg.KubeClient, cfg.AteletNamespace)
 	scInformerFactory := informers.NewSharedInformerFactory(cfg.KubeClient, 0)
 	storageClassLister := scInformerFactory.Storage().V1().StorageClasses().Lister()
 
 	ateletPodInformerFactory.Start(ctx.Done())
-	ateFactory.Start(ctx.Done())
 	scInformerFactory.Start(ctx.Done())
 
-	if err := cachesync.WaitForCacheSync(startupCtx, cacheSyncTimeout, requiredKubernetesCaches(ateletPodInformer, ateFactory, scInformerFactory)); err != nil {
+	if err := cachesync.WaitForCacheSync(startupCtx, cacheSyncTimeout, requiredKubernetesCaches(ateletPodInformer, scInformerFactory)); err != nil {
 		return nil, fmt.Errorf("syncing required Kubernetes caches: %w", err)
 	}
 
@@ -161,7 +153,6 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	controlSrv, controlImpl := controlapi.NewRPCService(
 		cfg.Store,
 		workerCache,
-		csiDriverConfigLister,
 		storageClassLister,
 		ateletDialer,
 		instruments,
@@ -222,6 +213,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 
 	return &Server{
 		GRPC:               mux,
+		controlSrv:         controlSrv,
 		templateReconciler: templateReconciler,
 		// Crash the Actors lost when a Worker's worker restarts.
 		workerAssignmentReconciler: controlapi.NewWorkerAssignmentReconciler(cfg.Store, workerCache, cfg.PreviewGates),
@@ -234,10 +226,14 @@ func (s *Server) StartReconcilers(ctx context.Context) {
 	s.workerAssignmentReconciler.Start(ctx)
 }
 
-func requiredKubernetesCaches(ateletPods cache.SharedIndexInformer, ateFactory externalversions.SharedInformerFactory, scFactory informers.SharedInformerFactory) map[string]cache.InformerSynced {
+// Close releases resources held by the server after gRPC serving stops.
+func (s *Server) Close() {
+	s.controlSrv.Close()
+}
+
+func requiredKubernetesCaches(ateletPods cache.SharedIndexInformer, scFactory informers.SharedInformerFactory) map[string]cache.InformerSynced {
 	return map[string]cache.InformerSynced{
-		"atelet Pods":      ateletPods.HasSynced,
-		"CSIDriverConfigs": ateFactory.Ate().V1().CSIDriverConfigs().Informer().HasSynced,
-		"StorageClasses":   scFactory.Storage().V1().StorageClasses().Informer().HasSynced,
+		"atelet Pods":    ateletPods.HasSynced,
+		"StorageClasses": scFactory.Storage().V1().StorageClasses().Informer().HasSynced,
 	}
 }

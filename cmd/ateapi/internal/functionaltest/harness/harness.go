@@ -37,18 +37,16 @@ import (
 	kubefake "k8s.io/client-go/kubernetes/fake"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
-	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
 	objectstorev1 "go.ate.dev/substrate/api/objectstore/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/authz"
 	"go.ate.dev/substrate/cmd/ateapi/internal/controlapi"
 	"go.ate.dev/substrate/cmd/ateapi/internal/server"
+	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store/storetest"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/localca"
 	"go.ate.dev/substrate/internal/localjwtauthority"
 	"go.ate.dev/substrate/internal/preview"
-	"go.ate.dev/substrate/pkg/client/clientset/versioned"
-	atefake "go.ate.dev/substrate/pkg/client/clientset/versioned/fake"
 )
 
 const (
@@ -128,12 +126,11 @@ func New(t *testing.T, opts ...Option) *Harness {
 		t.Fatal(err)
 	}
 	h.k8s = kubefake.NewClientset()
-	ac := atefake.NewSimpleClientset()
-	// Before ate-api starts, so its informers see the driver's config and
-	// StorageClass from the start.
-	h.serveVolumes(ac)
 
 	persistence := storetest.SetupPostgresPersistenceWithoutAuthz(t)
+	// Before ate-api starts, so its informers see the StorageClass and
+	// Postgres holds the driver's CsiDriver from the start.
+	h.serveVolumes(persistence)
 	fgaServer, err := authz.NewOpenFGAServer(persistence.Pool())
 	if err != nil {
 		t.Fatalf("creating the OpenFGA server: %v", err)
@@ -169,11 +166,10 @@ func New(t *testing.T, opts ...Option) *Harness {
 	}
 
 	srv, err := server.New(ctx, ctx, server.Config{
-		Store:              persistence,
-		KubeClient:         h.k8s,
-		SubstrateCRDClient: ac,
-		AteletNamespace:    ns,
-		AteletSPIFFEID:     installdefaults.AteletSPIFFEID(ns),
+		Store:           persistence,
+		KubeClient:      h.k8s,
+		AteletNamespace: ns,
+		AteletSPIFFEID:  installdefaults.AteletSPIFFEID(ns),
 		// Atelets are dialed in memory and without TLS, through the real
 		// lookup, dial and connection-cache path.
 		AteletDialerOptions: []controlapi.DialerOption{
@@ -207,6 +203,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 	srv.StartReconcilers(ctx)
 	h.listener = bufconn.Listen(bufSize)
 	go func() { _ = srv.GRPC.Serve(h.listener) }()
+	t.Cleanup(srv.Close)
 	t.Cleanup(srv.GRPC.Stop)
 
 	h.Control = h.ClientAs(clientName)
@@ -294,9 +291,9 @@ func dialInMemory(t testing.TB, lis *bufconn.Listener) *grpc.ClientConn {
 }
 
 // serveVolumes serves the Volumes as a CSI driver on a loopback TCP port, and
-// creates the CSIDriverConfig through which ate-api dials it, without TLS, and
-// the StorageClass it provisions.
-func (h *Harness) serveVolumes(ac versioned.Interface) {
+// creates the CsiDriver in Postgres through which ate-api dials it,
+// without TLS, and the StorageClass it provisions.
+func (h *Harness) serveVolumes(st store.Interface) {
 	h.t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -307,16 +304,18 @@ func (h *Harness) serveVolumes(ac versioned.Interface) {
 	h.t.Cleanup(srv.Stop)
 
 	driver := h.Volumes.Driver()
-	if _, err := ac.AteV1().CSIDriverConfigs().Create(h.ctx, &atev1.CSIDriverConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: driver},
-		Spec: atev1.CSIDriverConfigSpec{
-			DriverName:         driver,
-			ControllerEndpoint: "tcp://" + lis.Addr().String(),
-		},
-	}, metav1.CreateOptions{}); err != nil {
-		h.t.Fatalf("creating CSIDriverConfig %s: %v", driver, err)
-	}
 	storageClass := h.Volumes.StorageClass()
+	addr := lis.Addr().(*net.TCPAddr)
+	if _, err := st.CreateCSIDriver(h.ctx, &ateapi.CsiDriver{
+		Metadata:   &ateapi.ResourceMetadata{Name: storageClass},
+		DriverName: driver,
+		ControllerEndpoint: &ateapi.CsiDriverEndpoint{
+			Host: addr.IP.String(),
+			Port: int32(addr.Port),
+		},
+	}); err != nil {
+		h.t.Fatalf("creating CsiDriver %s: %v", driver, err)
+	}
 	if _, err := h.k8s.StorageV1().StorageClasses().Create(h.ctx, &storagev1.StorageClass{
 		ObjectMeta:  metav1.ObjectMeta{Name: storageClass},
 		Provisioner: driver,
