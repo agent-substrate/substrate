@@ -21,8 +21,10 @@ Each module implements the TestType hooks, called in lifecycle order:
                         (nighthawk-ingress requires workerCount).
   build_image(commit)   builds + pushes the runner image; called lazily,
                         once per (target cluster, type).
-  pre_test(test)        after deploy_substrate, before deploy_workloads —
-                        the type's chance to shape the cluster.
+  pre_test(test)        after deploy_substrate, before workloads: the
+                        type's chance to shape the cluster.
+  workloads(test)       installs the workloads the test needs (see
+                        workloads/) and waits until they are ready.
   job_tmpl(manifests_dir)
                         path of the type's own Job template.
   job_subs(test)        the type's ${...} substitutions for it. The test
@@ -34,11 +36,10 @@ Each module implements the TestType hooks, called in lifecycle order:
                         before each test calls it for every type.
 
   USES_SHARED_WORKLOADS
-                        True when the type uses benchmarking/workloads
-                        (deploy_workloads runs and the shared delete runs
-                        at teardown). A type with False deploys its own
-                        workloads in pre_test and deletes them in
-                        teardown_workloads().
+                        True when the type's workloads come from
+                        benchmarking/workloads/deploy.sh, so the shared
+                        delete runs at teardown. A type with False deletes
+                        its own workloads in teardown_workloads().
 
 Adding a test type = one new module here + one entry in TYPES.
 """
@@ -57,6 +58,7 @@ class TestType(Protocol):
     def validate(self, test: dict[str, Any]) -> None: ...
     def build_image(self, commit: str) -> str: ...
     def pre_test(self, test: dict[str, Any]) -> None: ...
+    def workloads(self, test: dict[str, Any]) -> None: ...
     def job_tmpl(self, manifests_dir: str) -> str: ...
     def job_subs(self, test: dict[str, Any]) -> dict[str, Any]: ...
     def teardown_workloads(self) -> None: ...
@@ -77,6 +79,7 @@ for _name, _mod in TYPES.items():
         "validate",
         "build_image",
         "pre_test",
+        "workloads",
         "job_tmpl",
         "job_subs",
         "teardown_workloads",
