@@ -438,14 +438,12 @@ func TestCombinedVolumes(t *testing.T) {
 			t.Fatalf("GetActor: %v", err)
 		}
 		volumes := actor.GetStatus().GetExternalVolumes().GetVolumes()
-		if len(volumes) != 1 || volumes[0].GetExternalVolumeName() == "" {
+		if len(volumes) != 1 || volumes[0].GetExternalVolume().GetName() == "" {
 			t.Fatalf("status.externalVolumes.volumes = %v, want one volume naming its ExternalVolume", volumes)
 		}
-		record, err := clients.SubstrateAPI.GetExternalVolume(ctx, &ateapi.GetExternalVolumeRequest{
-			ExternalVolume: &ateapi.ObjectRef{Atespace: actorRef.Atespace, Name: volumes[0].GetExternalVolumeName()},
-		})
+		record, err := clients.SubstrateAPI.GetExternalVolume(ctx, &ateapi.GetExternalVolumeRequest{ExternalVolume: volumes[0].GetExternalVolume()})
 		if err != nil {
-			t.Fatalf("GetExternalVolume(%s): %v", volumes[0].GetExternalVolumeName(), err)
+			t.Fatalf("GetExternalVolume(%s): %v", volumes[0].GetExternalVolume(), err)
 		}
 		if record.GetVolumeId() != volumes[0].GetStorageVolumeId() || record.GetDriverName() != volumes[0].GetVolumeType() {
 			t.Errorf("ExternalVolume names %q of %q, want the actor's %q of %q", record.GetVolumeId(), record.GetDriverName(), volumes[0].GetStorageVolumeId(), volumes[0].GetVolumeType())

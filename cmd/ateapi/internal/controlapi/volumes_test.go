@@ -108,7 +108,7 @@ func TestActorVolumesStorageClassErrors(t *testing.T) {
 				}
 			})
 			t.Run("create", func(t *testing.T) {
-				res, err := createActorVolumes(ctx, &mockPluginRegistry{}, lister, nil, volumeTestActor(), tmpl, volumes)
+				res, err := createActorVolumes(ctx, &mockPluginRegistry{}, lister, nil, testGates, volumeTestActor(), tmpl, volumes)
 				if got := apierror.Code(err); got != tt.wantCode {
 					t.Fatalf("createActorVolumes() code = %v, want %v; error = %v", got, tt.wantCode, err)
 				}
@@ -246,10 +246,10 @@ func TestCreateActorVolumes(t *testing.T) {
 			wantCode: codes.FailedPrecondition,
 			wantRes: []*ateapi.ActorExternalVolumeStatus{
 				{
-					Name:               "vol1",
-					StorageVolumeId:    "mock-vol-substrate-actor-uid-123-vol1",
-					VolumeType:         "mock-standard",
-					ExternalVolumeName: vol1Record,
+					Name:            "vol1",
+					StorageVolumeId: "mock-vol-substrate-actor-uid-123-vol1",
+					VolumeType:      "mock-standard",
+					ExternalVolume:  &ateapi.ObjectRef{Atespace: "team-a", Name: vol1Record},
 				},
 				{Name: "vol2", VolumeType: "mock-fast"},
 				{Name: "vol3", VolumeType: "mock-standard"},
@@ -315,7 +315,7 @@ func TestCreateActorVolumes(t *testing.T) {
 						"type":                      "pd-ssd",
 						"csi.storage.k8s.io/fstype": "ext4",
 					},
-					ExternalVolumeName: dataVolRecord,
+					ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: dataVolRecord},
 				},
 			},
 			wantRecords: []*ateapi.ExternalVolume{{
@@ -343,10 +343,10 @@ func TestCreateActorVolumes(t *testing.T) {
 			},
 			wantRes: []*ateapi.ActorExternalVolumeStatus{
 				{
-					Name:               "data-vol",
-					StorageVolumeId:    "mock-vol-substrate-actor-uid-123-data-vol",
-					VolumeType:         "mock-standard",
-					ExternalVolumeName: dataVolRecord,
+					Name:            "data-vol",
+					StorageVolumeId: "mock-vol-substrate-actor-uid-123-data-vol",
+					VolumeType:      "mock-standard",
+					ExternalVolume:  &ateapi.ObjectRef{Atespace: "team-a", Name: dataVolRecord},
 				},
 			},
 			wantRecords: []*ateapi.ExternalVolume{{
@@ -379,7 +379,7 @@ func TestCreateActorVolumes(t *testing.T) {
 		{
 			name: "record with other mount metadata fails the volume",
 			tmpl: standardTmpl,
-			inputVolumes: []*ateapi.ExternalVolumeStatus{
+			inputVolumes: []*ateapi.ActorExternalVolumeStatus{
 				{Name: "data-vol", VolumeType: "mock-standard"},
 			},
 			existing: &ateapi.ExternalVolume{
@@ -389,7 +389,7 @@ func TestCreateActorVolumes(t *testing.T) {
 				VolumeContext: map[string]string{"server": "elsewhere"},
 			},
 			wantCode: codes.FailedPrecondition,
-			wantRes: []*ateapi.ExternalVolumeStatus{
+			wantRes: []*ateapi.ActorExternalVolumeStatus{
 				{Name: "data-vol", VolumeType: "mock-standard"},
 			},
 			wantRecords: []*ateapi.ExternalVolume{{
@@ -402,7 +402,7 @@ func TestCreateActorVolumes(t *testing.T) {
 		{
 			name: "volume registered under another name fails the volume",
 			tmpl: standardTmpl,
-			inputVolumes: []*ateapi.ExternalVolumeStatus{
+			inputVolumes: []*ateapi.ActorExternalVolumeStatus{
 				{Name: "data-vol", VolumeType: "mock-standard"},
 			},
 			existing: &ateapi.ExternalVolume{
@@ -411,7 +411,7 @@ func TestCreateActorVolumes(t *testing.T) {
 				DriverName: "mock-standard",
 			},
 			wantCode: codes.FailedPrecondition,
-			wantRes: []*ateapi.ExternalVolumeStatus{
+			wantRes: []*ateapi.ActorExternalVolumeStatus{
 				{Name: "data-vol", VolumeType: "mock-standard"},
 			},
 			wantRecords: []*ateapi.ExternalVolume{{
@@ -425,14 +425,14 @@ func TestCreateActorVolumes(t *testing.T) {
 			// name than ExternalVolume.driver_name.
 			name: "record that is not a valid ExternalVolume fails the volume",
 			tmpl: standardTmpl,
-			inputVolumes: []*ateapi.ExternalVolumeStatus{
+			inputVolumes: []*ateapi.ActorExternalVolumeStatus{
 				{Name: "data-vol", VolumeType: longProvisioner},
 			},
 			storageClasses: map[string]*storagev1.StorageClass{
 				"standard": {ObjectMeta: metav1.ObjectMeta{Name: "standard"}, Provisioner: longProvisioner},
 			},
 			wantCode: codes.Internal,
-			wantRes: []*ateapi.ExternalVolumeStatus{
+			wantRes: []*ateapi.ActorExternalVolumeStatus{
 				{Name: "data-vol", VolumeType: longProvisioner},
 			},
 		},
@@ -468,7 +468,7 @@ func TestCreateActorVolumes(t *testing.T) {
 					t.Fatalf("CreateExternalVolume failed: %v", err)
 				}
 			}
-			res, err := createActorVolumes(ctx, registry, scLister, persistence, actor, tt.tmpl, tt.inputVolumes)
+			res, err := createActorVolumes(ctx, registry, scLister, persistence, testGates, actor, tt.tmpl, tt.inputVolumes)
 			if got := apierror.Code(err); got != tt.wantCode {
 				t.Errorf("createActorVolumes() code = %v, want %v; error = %v", got, tt.wantCode, err)
 			}
@@ -538,7 +538,7 @@ func TestCreateActorVolumesRejectsEmptyPluginID(t *testing.T) {
 	}}
 	input := []*ateapi.ActorExternalVolumeStatus{{Name: "data-vol", VolumeType: "mock-standard"}}
 
-	res, err := createActorVolumes(context.Background(), registry, scLister, nil, volumeTestActor(), tmpl, input)
+	res, err := createActorVolumes(context.Background(), registry, scLister, nil, testGates, volumeTestActor(), tmpl, input)
 	if got := apierror.Code(err); got != codes.Internal {
 		t.Fatalf("createActorVolumes() code = %v, want %v; error = %v", got, codes.Internal, err)
 	}
@@ -591,7 +591,7 @@ func TestCreateActorVolumesRecordErrors(t *testing.T) {
 	scLister := &fakeStorageClassLister{storageClasses: map[string]*storagev1.StorageClass{
 		"standard": {ObjectMeta: metav1.ObjectMeta{Name: "standard"}, Provisioner: "mock-standard"},
 	}}
-	input := []*ateapi.ExternalVolumeStatus{{Name: "data-vol", VolumeType: "mock-standard"}}
+	input := []*ateapi.ActorExternalVolumeStatus{{Name: "data-vol", VolumeType: "mock-standard"}}
 	existing := &ateapi.ExternalVolume{
 		Metadata:   &ateapi.ResourceMetadata{Atespace: "team-a", Name: provisionedExternalVolumeName(actor.GetMetadata().GetUid(), "data-vol")},
 		VolumeId:   "mock-vol-substrate-actor-uid-123-data-vol",
@@ -623,7 +623,7 @@ func TestCreateActorVolumesRecordErrors(t *testing.T) {
 				}
 			}
 			tt.store.externalVolumeStore = persistence
-			res, err := createActorVolumes(ctx, registry, scLister, &tt.store, actor, tmpl, input)
+			res, err := createActorVolumes(ctx, registry, scLister, &tt.store, testGates, actor, tmpl, input)
 			if got := apierror.Code(err); got != codes.Internal {
 				t.Fatalf("createActorVolumes() code = %v, want %v; error = %v", got, codes.Internal, err)
 			}
@@ -677,7 +677,7 @@ func TestDeleteActorVolumes(t *testing.T) {
 		{
 			name: "uses storage volume ID when present and deletes the record the status names",
 			volumes: []*ateapi.ActorExternalVolumeStatus{
-				{Name: "vol1", StorageVolumeId: "storage-vol-123", VolumeType: "mock", ExternalVolumeName: "vol1-record"},
+				{Name: "vol1", StorageVolumeId: "storage-vol-123", VolumeType: "mock", ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "vol1-record"}},
 			},
 			records:     []*ateapi.ExternalVolume{record("vol1-record", "storage-vol-123"), record("other", "storage-vol-456")},
 			wantDeleted: []string{"storage-vol-123"},
@@ -697,7 +697,7 @@ func TestDeleteActorVolumes(t *testing.T) {
 			// Actors from before records were kept have none.
 			name: "a missing record is not an error",
 			volumes: []*ateapi.ActorExternalVolumeStatus{
-				{Name: "vol1", StorageVolumeId: "storage-vol-123", VolumeType: "mock", ExternalVolumeName: "vol1-record"},
+				{Name: "vol1", StorageVolumeId: "storage-vol-123", VolumeType: "mock", ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "vol1-record"}},
 			},
 			wantDeleted: []string{"storage-vol-123"},
 		},
@@ -705,8 +705,8 @@ func TestDeleteActorVolumes(t *testing.T) {
 			// A re-entered workflow whose earlier run deleted the storage but
 			// not the record still removes the record.
 			name: "a volume already gone from storage still loses its record",
-			volumes: []*ateapi.ExternalVolumeStatus{
-				{Name: "vol1", StorageVolumeId: "storage-vol-123", VolumeType: "mock", ExternalVolumeName: "vol1-record"},
+			volumes: []*ateapi.ActorExternalVolumeStatus{
+				{Name: "vol1", StorageVolumeId: "storage-vol-123", VolumeType: "mock", ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "vol1-record"}},
 			},
 			records:     []*ateapi.ExternalVolume{record("vol1-record", "storage-vol-123")},
 			storageErr:  status.Error(codes.NotFound, "no such volume"),
@@ -714,8 +714,8 @@ func TestDeleteActorVolumes(t *testing.T) {
 		},
 		{
 			name: "a failed storage delete keeps the record",
-			volumes: []*ateapi.ExternalVolumeStatus{
-				{Name: "vol1", StorageVolumeId: "storage-vol-123", VolumeType: "mock", ExternalVolumeName: "vol1-record"},
+			volumes: []*ateapi.ActorExternalVolumeStatus{
+				{Name: "vol1", StorageVolumeId: "storage-vol-123", VolumeType: "mock", ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "vol1-record"}},
 			},
 			records:     []*ateapi.ExternalVolume{record("vol1-record", "storage-vol-123")},
 			storageErr:  status.Error(codes.Unavailable, "storage down"),
@@ -725,8 +725,8 @@ func TestDeleteActorVolumes(t *testing.T) {
 		},
 		{
 			name: "a failed record delete is reported",
-			volumes: []*ateapi.ExternalVolumeStatus{
-				{Name: "vol1", StorageVolumeId: "storage-vol-123", VolumeType: "mock", ExternalVolumeName: "vol1-record"},
+			volumes: []*ateapi.ActorExternalVolumeStatus{
+				{Name: "vol1", StorageVolumeId: "storage-vol-123", VolumeType: "mock", ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "vol1-record"}},
 			},
 			records:     []*ateapi.ExternalVolume{record("vol1-record", "storage-vol-123")},
 			recordErr:   errors.New("connection reset"),

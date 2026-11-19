@@ -28,6 +28,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/volume"
 	"google.golang.org/grpc/codes"
@@ -87,7 +88,7 @@ func initialExternalVolumes(ctx context.Context, scLister storagev1listers.Stora
 // external volumes (with storage IDs and ExternalVolume names), or an error if
 // any creation fails. Any volumes processed before or during a failure are
 // returned alongside the error so they can be persisted on the actor.
-func createActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLister storagev1listers.StorageClassLister, volumeStore externalVolumeStore, actor *ateapi.Actor, template *ateapi.ActorTemplate, volumesToCreate []*ateapi.ActorExternalVolumeStatus) (resultVolumes []*ateapi.ActorExternalVolumeStatus, err error) {
+func createActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLister storagev1listers.StorageClassLister, volumeStore externalVolumeStore, gates *preview.Gates, actor *ateapi.Actor, template *ateapi.ActorTemplate, volumesToCreate []*ateapi.ActorExternalVolumeStatus) (resultVolumes []*ateapi.ActorExternalVolumeStatus, err error) {
 	actorUID := actor.GetMetadata().GetUid()
 	resultVolumes = make([]*ateapi.ActorExternalVolumeStatus, 0, len(volumesToCreate))
 
@@ -163,16 +164,16 @@ func createActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLi
 			DriverName:    sc.Provisioner,
 			VolumeContext: resp.VolumeContext,
 		}
-		if err := recordExternalVolume(ctx, volumeStore, record); err != nil {
+		if err := recordExternalVolume(ctx, volumeStore, gates, record); err != nil {
 			return resultVolumes, err
 		}
 
 		resultVolumes = append(resultVolumes, &ateapi.ActorExternalVolumeStatus{
-			Name:               volName,
-			StorageVolumeId:    resp.VolumeID,
-			VolumeType:         sc.Provisioner,
-			VolumeContext:      resp.VolumeContext,
-			ExternalVolumeName: record.GetMetadata().GetName(),
+			Name:            volName,
+			StorageVolumeId: resp.VolumeID,
+			VolumeType:      sc.Provisioner,
+			VolumeContext:   resp.VolumeContext,
+			ExternalVolume:  resources.ExternalVolumeRefFromExternalVolume(record).ToObjectRef(),
 		})
 	}
 	return resultVolumes, nil
@@ -198,11 +199,11 @@ func provisionedExternalVolumeName(actorUID, volumeName string) string {
 // is reused when it holds the same handle, so a resume retried after a crash
 // between the CSI call and the actor write converges. CreateVolume is
 // idempotent on the volume's name, so the retry gets the same volume back.
-func recordExternalVolume(ctx context.Context, volumeStore externalVolumeStore, record *ateapi.ExternalVolume) error {
+func recordExternalVolume(ctx context.Context, volumeStore externalVolumeStore, gates *preview.Gates, record *ateapi.ExternalVolume) error {
 	volumeRef := resources.ExternalVolumeRefFromExternalVolume(record)
 	// The StorageClass and the CSI driver fill the record in, so a record that
 	// fails validation is a server-side fault.
-	if errs := apivalidation.Validate_ExternalVolume(ctx, apivalidation.MakeCreateOp(ctx), field.NewPath("external_volume"), record, nil); len(errs) > 0 {
+	if errs := apivalidation.Validate_ExternalVolume(ctx, apivalidation.MakeCreateOp(ctx, gates), field.NewPath("external_volume"), record, nil); len(errs) > 0 {
 		return resources.ToInternalError(errs)
 	}
 	_, err := volumeStore.CreateExternalVolume(ctx, record)
@@ -263,11 +264,10 @@ func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, volu
 		}
 		// The record outlives a failed actor write, so it is looked up by its
 		// derived name when the status does not name it.
-		recordName := vol.GetExternalVolumeName()
-		if recordName == "" {
-			recordName = provisionedExternalVolumeName(actorUID, vol.GetName())
+		volumeRef := resources.ExternalVolumeRef{Atespace: actor.GetMetadata().GetAtespace(), Name: provisionedExternalVolumeName(actorUID, vol.GetName())}
+		if vol.GetExternalVolume() != nil {
+			volumeRef = resources.ExternalVolumeRefFromObjectRef(vol.GetExternalVolume())
 		}
-		volumeRef := resources.ExternalVolumeRef{Atespace: actor.GetMetadata().GetAtespace(), Name: recordName}
 		if _, err := volumeStore.DeleteExternalVolume(ctx, volumeRef, store.Precondition{}); err != nil && !errors.Is(err, store.ErrNotFound) {
 			errs = append(errs, fmt.Errorf("failed to delete ExternalVolume %s: %w", volumeRef, err))
 		}

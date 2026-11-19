@@ -1806,10 +1806,10 @@ func TestResumeActor_RecordsExternalVolume(t *testing.T) {
 		t.Fatalf("ResumeActor = %v, want OK", err)
 	}
 	volumes := resp.GetActor().GetStatus().GetExternalVolumes().GetVolumes()
-	if len(volumes) != 1 || volumes[0].GetExternalVolumeName() == "" {
-		t.Fatalf("resumed actor's volumes = %v, want exactly one that names its ExternalVolume", volumes)
+	if len(volumes) != 1 || volumes[0].GetExternalVolume().GetAtespace() != as || volumes[0].GetExternalVolume().GetName() == "" {
+		t.Fatalf("resumed actor's volumes = %v, want exactly one that names an ExternalVolume in %s", volumes, as)
 	}
-	recordRef := &ateapi.ObjectRef{Atespace: as, Name: volumes[0].GetExternalVolumeName()}
+	recordRef := volumes[0].GetExternalVolume()
 	record, err := h.Control.GetExternalVolume(t.Context(), &ateapi.GetExternalVolumeRequest{ExternalVolume: recordRef})
 	if err != nil {
 		t.Fatalf("GetExternalVolume: %v", err)
@@ -1966,7 +1966,7 @@ func TestResumeActor_VolumeCreateFailsThenDelete(t *testing.T) {
 	if diff := cmp.Diff(wantVolumes, h.Volumes.List(), cmpopts.EquateEmpty()); diff != "" {
 		t.Errorf("volumes after a failed CreateVolume (-want +got):\n%s", diff)
 	}
-	wantRecords := []string{h.GetActor(ref).GetStatus().GetExternalVolumes().GetVolumes()[0].GetExternalVolumeName()}
+	wantRecords := []string{h.GetActor(ref).GetStatus().GetExternalVolumes().GetVolumes()[0].GetExternalVolume().GetName()}
 	if diff := cmp.Diff(wantRecords, externalVolumeNames(t, h, as)); diff != "" {
 		t.Errorf("ExternalVolumes after a failed CreateVolume (-want +got):\n%s", diff)
 	}
