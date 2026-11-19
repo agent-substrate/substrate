@@ -30,6 +30,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"go.opentelemetry.io/otel/metric/noop"
 	"golang.org/x/net/dns/dnsmessage"
+
+	"go.ate.dev/substrate/internal/atunnel/fakeip"
 )
 
 func TestRelayCancelsUDPExchange(t *testing.T) {
@@ -195,6 +197,13 @@ func serveLoopback(t *testing.T, relay *Relay) (*Server, net.Addr, net.Addr) {
 // policy supplies.
 func serveLoopbackWithPolicy(t *testing.T, relay *Relay, policy PolicySource) (*Server, net.Addr, net.Addr) {
 	t.Helper()
+	return serveLoopbackWithFakeIPs(t, relay, policy, nil)
+}
+
+// serveLoopbackWithFakeIPs is serveLoopbackWithPolicy for an actor whose A
+// queries are answered from fakeIPs.
+func serveLoopbackWithFakeIPs(t *testing.T, relay *Relay, policy PolicySource, fakeIPs *fakeip.Table) (*Server, net.Addr, net.Addr) {
+	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -209,7 +218,7 @@ func serveLoopbackWithPolicy(t *testing.T, relay *Relay, policy PolicySource) (*
 		listenPacket: relay.listenPacket,
 		udp:          pc,
 		tcpListener:  lis,
-	}, policy)
+	}, policy, fakeIPs)
 	if err != nil {
 		pc.Close()
 		t.Fatal(err)
