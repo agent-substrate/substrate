@@ -69,6 +69,11 @@ const (
 	// GateActorIPv6 controls whether IPv6 is added to actor networks.
 	GateActorIPv6 Gate = "ActorIPv6"
 
+	// GateDNSCorrelation controls whether an actor's DNS lookups are answered
+	// with fake addresses, so that its connections are tunneled to the egress
+	// gateway by name.
+	GateDNSCorrelation Gate = "DnsCorrelation"
+
 	// GateEgressClientCertificates controls HTTPS egress client authentication.
 	GateEgressClientCertificates Gate = "EgressClientCertificates"
 
@@ -102,6 +107,13 @@ var realGates = map[Gate]GateInfo{
 			"Actor networks retain their private IPv4 link for ingress, DNS, and wakeup probes, so applications must listen on IPv4 or a dual-stack socket.",
 		Docs: []DocLink{
 			{Title: "Egress Traffic", Path: "../guides/egress-traffic.md"},
+		},
+	},
+	GateDNSCorrelation: {
+		IntroducedIn: "v1.1",
+		Description:  "Answers actor DNS lookups with fake addresses so connections are tunneled to the egress gateway by name.",
+		Docs: []DocLink{
+			{Title: "DNS Correlation", Path: "../guides/dns-correlation.md"},
 		},
 	},
 	GateEgressClientCertificates: {

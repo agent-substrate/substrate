@@ -167,6 +167,12 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, p
 	// gates so the arg is stable and avoids needless rollouts.
 	args = append(args, "--preview="+strings.Join(slices.Sorted(slices.Values(previewGates)), ","))
 
+	// Passed only on opt-in: a worker exits on a flag it does not know, and
+	// refuses this one without the gate.
+	if wp.Annotations[atev1.WorkerPoolDNSCorrelationAnnotation] == "true" && preview.IsEnabled(preview.GateDNSCorrelation) {
+		args = append(args, "--dns-correlation")
+	}
+
 	containerAC := corev1ac.Container().
 		WithName("worker").
 		WithImage(wp.Spec.WorkerImage).
