@@ -32,6 +32,7 @@ import (
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/imagecache"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 )
 
@@ -85,6 +86,8 @@ func TestImageSourceEnsure(t *testing.T) {
 		name string
 		// noProvider leaves imageSource.provider nil.
 		noProvider bool
+		// gateOff leaves the ImageProviderPlugin preview gate off.
+		gateOff bool
 		// cached pulls ref into the cache first.
 		cached     bool
 		canProvide func(context.Context, *providerclient.PrepareRequest) (bool, error)
@@ -98,6 +101,10 @@ func TestImageSourceEnsure(t *testing.T) {
 	}{{
 		name:       "no provider",
 		noProvider: true,
+	}, {
+		name:    "gate off",
+		gateOff: true,
+		result:  streamedResult,
 	}, {
 		name:         "provider serves the image",
 		result:       streamedResult,
@@ -146,9 +153,13 @@ func TestImageSourceEnsure(t *testing.T) {
 		wantReleases: 1,
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
+			gates := preview.NewForTest(t, string(preview.GateImageProviderPlugin))
+			if tc.gateOff {
+				gates = preview.NewForTest(t)
+			}
 			ctx := t.Context()
 			inst, reader := newTestInstruments(t)
-			images := imageSource{cache: newImageVolumeStore(t), keychain: keychain, instruments: inst}
+			images := imageSource{cache: newImageVolumeStore(t), keychain: keychain, gates: gates, instruments: inst}
 			if tc.cached {
 				if _, err := images.cache.EnsureImage(ctx, ref); err != nil {
 					t.Fatal(err)
@@ -232,7 +243,7 @@ func TestPrepareOCIDirectoryProviderLeases(t *testing.T) {
 	provider.PrepareImageFunc = func(context.Context, *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
 		return streamedResult(layerDir), nil
 	}
-	images := imageSource{cache: newImageVolumeStore(t), provider: provider}
+	images := imageSource{cache: newImageVolumeStore(t), provider: provider, gates: preview.NewForTest(t, string(preview.GateImageProviderPlugin))}
 
 	// Two containers of one actor take a lease each on the same images.
 	for _, ctr := range []string{"app", "sidecar"} {

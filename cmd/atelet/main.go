@@ -157,7 +157,8 @@ func main() {
 	if err := serverboot.SetLogLevel(*logLevelFlag); err != nil {
 		serverboot.Fatal(ctx, "Invalid --log-level", err)
 	}
-	if _, err := preview.New(*previewFlags...); err != nil {
+	previewGates, err := preview.New(*previewFlags...)
+	if err != nil {
 		serverboot.Fatal(ctx, "Invalid --preview", err)
 	}
 	slog.InfoContext(ctx, "atelet starting", slog.String("version", version.Version))
@@ -305,6 +306,10 @@ func main() {
 		}
 		defer c.Close()
 		imageProvider = c
+		if !previewGates.IsEnabled(preview.GateImageProviderPlugin) {
+			slog.InfoContext(ctx, "The ImageProviderPlugin preview gate is off; atelet takes no new image provider leases",
+				slog.String("socket", *imageProviderSocket))
+		}
 	}
 
 	sandboxAssetCache, err := openSandboxAssetCache(ctx, *sandboxAssetCacheDir, *sandboxAssetCacheMinAge, *sandboxAssetFetchTimeout, nodepath.ActorsDir, nodepath.WorkersDir())
@@ -453,6 +458,7 @@ func main() {
 		imageCache,
 		imageProvider,
 		imageCredsKeychain,
+		previewGates,
 		sandboxAssetCache,
 		snapshotCache,
 		runtimes,
@@ -733,6 +739,8 @@ type Atelet struct {
 	imageProvider providerclient.Client
 	// imageKeychain resolves the registry credentials imageProvider gets.
 	imageKeychain authn.Keychain
+	// previewGates holds the --preview gates.
+	previewGates *preview.Gates
 	// sandboxAssetCache holds every sandbox asset on the node once; actors get hard
 	// links into their own directories (see ensureSandboxAssets).
 	sandboxAssetCache *filecache.Store
@@ -811,6 +819,7 @@ func NewService(
 	imageCache *imagecache.Store,
 	imageProvider providerclient.Client,
 	imageKeychain authn.Keychain,
+	previewGates *preview.Gates,
 	sandboxAssetCache *filecache.Store,
 	snapshotCache *filecache.Store,
 	runtimes *runtimeIndex,
@@ -827,6 +836,7 @@ func NewService(
 		imageCache:            imageCache,
 		imageProvider:         imageProvider,
 		imageKeychain:         imageKeychain,
+		previewGates:          previewGates,
 		sandboxAssetCache:     sandboxAssetCache,
 		snapshotCache:         snapshotCache,
 		runtimes:              runtimes,
@@ -2315,7 +2325,7 @@ func (s *Atelet) prepareOCIBundles(
 }
 
 func (s *Atelet) imageSource() imageSource {
-	return imageSource{cache: s.imageCache, provider: s.imageProvider, keychain: s.imageKeychain, instruments: s.instruments}
+	return imageSource{cache: s.imageCache, provider: s.imageProvider, keychain: s.imageKeychain, gates: s.previewGates, instruments: s.instruments}
 }
 
 // dialWorker opens (or reuses) the gRPC connection to the target worker
