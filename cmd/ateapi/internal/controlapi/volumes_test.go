@@ -220,6 +220,7 @@ func TestCreateActorVolumes(t *testing.T) {
 	actor := volumeTestActor()
 	vol1Record := provisionedExternalVolumeName(actor.GetMetadata().GetUid(), "vol1")
 	dataVolRecord := provisionedExternalVolumeName(actor.GetMetadata().GetUid(), "data-vol")
+	longProvisioner := strings.Repeat("x", 64) + ".csi.example.com"
 
 	tests := []struct {
 		name           string
@@ -375,6 +376,66 @@ func TestCreateActorVolumes(t *testing.T) {
 				DriverName: "mock-standard",
 			}},
 		},
+		{
+			name: "record with other mount metadata fails the volume",
+			tmpl: standardTmpl,
+			inputVolumes: []*ateapi.ExternalVolumeStatus{
+				{Name: "data-vol", VolumeType: "mock-standard"},
+			},
+			existing: &ateapi.ExternalVolume{
+				Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: dataVolRecord},
+				VolumeId:      "mock-vol-substrate-actor-uid-123-data-vol",
+				DriverName:    "mock-standard",
+				VolumeContext: map[string]string{"server": "elsewhere"},
+			},
+			wantCode: codes.FailedPrecondition,
+			wantRes: []*ateapi.ExternalVolumeStatus{
+				{Name: "data-vol", VolumeType: "mock-standard"},
+			},
+			wantRecords: []*ateapi.ExternalVolume{{
+				Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: dataVolRecord},
+				VolumeId:      "mock-vol-substrate-actor-uid-123-data-vol",
+				DriverName:    "mock-standard",
+				VolumeContext: map[string]string{"server": "elsewhere"},
+			}},
+		},
+		{
+			name: "volume registered under another name fails the volume",
+			tmpl: standardTmpl,
+			inputVolumes: []*ateapi.ExternalVolumeStatus{
+				{Name: "data-vol", VolumeType: "mock-standard"},
+			},
+			existing: &ateapi.ExternalVolume{
+				Metadata:   &ateapi.ResourceMetadata{Atespace: "team-a", Name: "imported"},
+				VolumeId:   "mock-vol-substrate-actor-uid-123-data-vol",
+				DriverName: "mock-standard",
+			},
+			wantCode: codes.FailedPrecondition,
+			wantRes: []*ateapi.ExternalVolumeStatus{
+				{Name: "data-vol", VolumeType: "mock-standard"},
+			},
+			wantRecords: []*ateapi.ExternalVolume{{
+				Metadata:   &ateapi.ResourceMetadata{Atespace: "team-a", Name: "imported"},
+				VolumeId:   "mock-vol-substrate-actor-uid-123-data-vol",
+				DriverName: "mock-standard",
+			}},
+		},
+		{
+			// ExternalVolumeStatus.volume_type allows a longer provisioner
+			// name than ExternalVolume.driver_name.
+			name: "record that is not a valid ExternalVolume fails the volume",
+			tmpl: standardTmpl,
+			inputVolumes: []*ateapi.ExternalVolumeStatus{
+				{Name: "data-vol", VolumeType: longProvisioner},
+			},
+			storageClasses: map[string]*storagev1.StorageClass{
+				"standard": {ObjectMeta: metav1.ObjectMeta{Name: "standard"}, Provisioner: longProvisioner},
+			},
+			wantCode: codes.Internal,
+			wantRes: []*ateapi.ExternalVolumeStatus{
+				{Name: "data-vol", VolumeType: longProvisioner},
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -384,6 +445,7 @@ func TestCreateActorVolumes(t *testing.T) {
 				plugins: map[string]volume.VolumePluginControlPlane{
 					"mock-standard": plugin,
 					"mock-fast":     plugin,
+					longProvisioner: plugin,
 				},
 			}
 			scs := tt.storageClasses

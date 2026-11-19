@@ -21,9 +21,11 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/resources"
@@ -31,6 +33,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	storagev1listers "k8s.io/client-go/listers/storage/v1"
 )
 
@@ -192,14 +195,22 @@ func provisionedExternalVolumeName(actorUID, volumeName string) string {
 }
 
 // recordExternalVolume stores record. A record an earlier attempt left behind
-// is reused when it names the same storage, so a resume retried after a crash
+// is reused when it holds the same handle, so a resume retried after a crash
 // between the CSI call and the actor write converges. CreateVolume is
 // idempotent on the volume's name, so the retry gets the same volume back.
 func recordExternalVolume(ctx context.Context, volumeStore externalVolumeStore, record *ateapi.ExternalVolume) error {
 	volumeRef := resources.ExternalVolumeRefFromExternalVolume(record)
+	// The StorageClass and the CSI driver fill the record in, so a record that
+	// fails validation is a server-side fault.
+	if errs := apivalidation.Validate_ExternalVolume(ctx, apivalidation.MakeCreateOp(ctx), field.NewPath("external_volume"), record, nil); len(errs) > 0 {
+		return resources.ToInternalError(errs)
+	}
 	_, err := volumeStore.CreateExternalVolume(ctx, record)
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, store.ErrVolumeRegistered) {
+		return apierror.FailedPrecondition("%s volume %q provisioned for the actor is already registered as another ExternalVolume", record.GetDriverName(), record.GetVolumeId())
 	}
 	if !errors.Is(err, store.ErrAlreadyExists) {
 		return apierror.Internal("while recording ExternalVolume %s: %v", volumeRef, err)
@@ -211,6 +222,10 @@ func recordExternalVolume(ctx context.Context, volumeStore externalVolumeStore, 
 	if stored.GetVolumeId() != record.GetVolumeId() || stored.GetDriverName() != record.GetDriverName() {
 		return apierror.FailedPrecondition("ExternalVolume %s records volume %q of %q, not the volume %q of %q provisioned for the actor",
 			volumeRef, stored.GetVolumeId(), stored.GetDriverName(), record.GetVolumeId(), record.GetDriverName())
+	}
+	if !maps.Equal(stored.GetVolumeContext(), record.GetVolumeContext()) {
+		return apierror.FailedPrecondition("ExternalVolume %s records volume %q of %q with other mount metadata than the driver returned for the actor",
+			volumeRef, stored.GetVolumeId(), stored.GetDriverName())
 	}
 	return nil
 }

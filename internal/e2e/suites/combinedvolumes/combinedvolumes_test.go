@@ -24,6 +24,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -448,6 +449,9 @@ func TestCombinedVolumes(t *testing.T) {
 		}
 		if record.GetVolumeId() != volumes[0].GetStorageVolumeId() || record.GetDriverName() != volumes[0].GetVolumeType() {
 			t.Errorf("ExternalVolume names %q of %q, want the actor's %q of %q", record.GetVolumeId(), record.GetDriverName(), volumes[0].GetStorageVolumeId(), volumes[0].GetVolumeType())
+		}
+		if !maps.Equal(record.GetVolumeContext(), volumes[0].GetVolumeContext()) {
+			t.Errorf("ExternalVolume volume_context = %v, want the actor's %v", record.GetVolumeContext(), volumes[0].GetVolumeContext())
 		}
 	})
 

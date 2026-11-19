@@ -142,8 +142,9 @@ kubectl ate get external-volumes -a ate-demo
 ```
 
 Deleting the actor deletes the volume and its record. Deleting the record
-alone (`kubectl ate delete external-volume`) leaves the volume and the actor as
-they are.
+alone (`kubectl ate delete external-volume`) leaves the storage in place. It is
+not yet rejected while the actor exists; that check comes with actor
+references on the volume.
 
 ---
 
@@ -244,8 +245,10 @@ volumes:
 An `ExternalVolume` is an atespace-scoped record of a storage volume. Its
 `status.csi` names the volume the way the node plugin needs it: the CSI driver
 (`driverName`), the volume ID in the format the driver expects (`volumeId`),
-and the mount metadata passed to the node plugin (`volumeContext`). An
-atespace cannot be deleted while it holds one.
+and the mount metadata passed to the node plugin (`volumeContext`). Substrate
+records one for every volume it provisions for an actor, as described in
+[section 3](#provisioned-volumes-and-externalvolume-records). An atespace
+cannot be deleted while it holds one.
 
 The record is read-only: the server creates and deletes it. Reading one works
 with the `ExternalVolumes` preview gate off and needs no `--preview`:

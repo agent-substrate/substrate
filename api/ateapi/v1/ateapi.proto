@@ -581,9 +581,10 @@ message ActorExternalVolumeStatus {
   // +k8s:customValidation # at most 40 KiB in total, ten times the CSI limit for map fields
   map<string, string> volume_context = 4;
 
-  // external_volume_name names the ExternalVolume, in the actor's atespace,
+  // `external_volume_name` names the ExternalVolume, in the actor's atespace,
   // that records this volume. Set once when the volume is provisioned, then
-  // never changed. The ExternalVolume is deleted with the actor.
+  // never changed. An ExternalVolume that Substrate provisioned for the actor
+  // is deleted with the actor.
   //
   // +k8s:optional
   // +k8s:format=k8s-short-name
