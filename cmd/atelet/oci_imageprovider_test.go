@@ -159,7 +159,7 @@ func TestImageSourceEnsure(t *testing.T) {
 			}
 			ctx := t.Context()
 			inst, reader := newTestInstruments(t)
-			images := imageSource{cache: newImageVolumeStore(t), keychain: keychain, gates: gates, instruments: inst}
+			images := imageSource{cache: newImageVolumeStore(t), keychain: keychain, gates: gates, authModes: &providerAuthModes{}, instruments: inst}
 			if tc.cached {
 				if _, err := images.cache.EnsureImage(ctx, ref); err != nil {
 					t.Fatal(err)
@@ -243,7 +243,7 @@ func TestPrepareOCIDirectoryProviderLeases(t *testing.T) {
 	provider.PrepareImageFunc = func(context.Context, *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
 		return streamedResult(layerDir), nil
 	}
-	images := imageSource{cache: newImageVolumeStore(t), provider: provider, gates: preview.NewForTest(t, string(preview.GateImageProviderPlugin))}
+	images := imageSource{cache: newImageVolumeStore(t), provider: provider, gates: preview.NewForTest(t, string(preview.GateImageProviderPlugin)), authModes: &providerAuthModes{}}
 
 	// Two containers of one actor take a lease each on the same images.
 	for _, ctr := range []string{"app", "sidecar"} {
