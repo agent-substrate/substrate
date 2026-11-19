@@ -119,7 +119,10 @@ unreachable.
 `atunnel` opens an mTLS HTTP/1.1 or HTTP/2 CONNECT tunnel to the PEP, as
 negotiated by ALPN. The CONNECT request target and HTTP/1.1 `Host` header
 (HTTP/2 `:authority`) contain the original destination IP and port derived from
-the actor's TCP connection.
+the actor's TCP connection. With the `DnsCorrelation` preview (see
+[DNS Correlation](dns-correlation.md)), the relay answers with a fake address
+per name, and `atunnel` sets the request target to the name the actor looked up
+and the port it dialed.
 
 ### Refusal responses and policy changes
 
@@ -155,7 +158,9 @@ The PEP MUST NOT trust any decision or attestation from the actor. It MUST trust
 only information carried through Substrate-controlled channels, such as the actor
 certificate and the CONNECT request produced by atunnel. In particular, an
 actor-provided HTTP hostname or TLS SNI does not prove that the original
-destination has that name. When authorization uses that hostname, the PEP MUST
+destination has that name. The CONNECT request target is the actor's choice
+too: the address it dialed, or with DNS correlation the name it looked up. When
+authorization uses that hostname, the PEP MUST
 route to the authorized hostname rather than use it to authorize an arbitrary IP
 address from the CONNECT request.
 
