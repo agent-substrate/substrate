@@ -119,7 +119,7 @@ unreachable.
 `atunnel` opens an mTLS HTTP/1.1 or HTTP/2 CONNECT tunnel to the PEP, as
 negotiated by ALPN. The CONNECT request target and HTTP/1.1 `Host` header
 (HTTP/2 `:authority`) contain the original destination IP and port derived from
-the actor's TCP connection. With the `DnsCorrelation` preview (see
+the actor's TCP connection. With the `DnsCorrelationInWorker` preview (see
 [DNS Correlation](dns-correlation.md)), the relay answers with a fake address
 per name, and `atunnel` sets the request target to the name the actor looked up
 and the port it dialed.
