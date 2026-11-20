@@ -57,9 +57,11 @@ The skew rules above hold only if every release keeps the following.
 
 ### Worker pod template
 
-`ate-controller` upgrades after the workers. So the workers start the `ateworker` N+1 image with the Deployment `ate-controller` N renders.
+`ate-controller` upgrades after the workers and rolls back before them. So `ateworker` N+1 runs with the pod template `ate-controller` N renders. `ateworker` N+1 must accept the flags and environment variables from that template, and work without anything that only the N+1 template adds (such as a new environment variable or volume mount).
 
-Within a major, `ate-controller` renders the same worker pod template for the same WorkerPool. New `ateworker` behavior comes from the image or from a new WorkerPool field, not from the template. So `ateworker` accepts the flags and environment the template passes for the whole major, and no WorkerPool rolls at `ate-controller`'s step, in an upgrade or a rollback.
+A minor release may change the worker pod template `ate-controller` renders for a WorkerPool. When it does, every WorkerPool rolls a second time at `ate-controller`'s step, and rolls there again on rollback. Each roll [evicts](api-guide.md#eviction) the actors on the replaced workers, so the release notes call out the template change.
+
+When a release keeps the template unchanged, no WorkerPool rolls at `ate-controller`'s step in an upgrade or a rollback. Where possible, put new `ateworker` behavior in the image or a new WorkerPool field so the template does not change.
 
 ### API fields
 
