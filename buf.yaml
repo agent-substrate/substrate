@@ -25,9 +25,9 @@ modules:
 breaking:
   use:
     - PACKAGE
-  # Temporary: the preview-gated ExternalVolumeStatus message is renamed to
-  # ActorExternalVolumeStatus. Remove these two entries in the next PR to merge
-  # after this one.
+  # TODO: remove these two entries when the ExternalVolume API lands. They
+  # disable both rules for every message in ateapi.proto, not only the
+  # preview-gated ExternalVolumeStatus renamed to ActorExternalVolumeStatus.
   ignore_only:
     PACKAGE_MESSAGE_NO_DELETE:
       - api/ateapi/v1/ateapi.proto
