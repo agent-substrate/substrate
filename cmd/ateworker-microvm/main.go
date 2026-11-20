@@ -57,6 +57,7 @@ import (
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/sandboxruntimes"
+	"go.ate.dev/substrate/internal/selfseccomp"
 	"go.ate.dev/substrate/internal/serverboot"
 	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 	"go.ate.dev/substrate/internal/version"
@@ -93,12 +94,20 @@ var (
 const minUsageSampleInterval = 50 * time.Second
 
 func main() {
-	pid1.RunIfPID1(pid1.Options{})
 	pflag.Parse()
 	if *showVersion {
 		fmt.Println(version.String())
 		return
 	}
+	// Install before pid1.RunIfPID1 so PID 1 is filtered too; the marker keeps
+	// the re-exec'd child from stacking a second filter and is cleared before
+	// spawning runtimes.
+	if err := selfseccomp.InstallOnce(); err != nil {
+		fmt.Fprintf(os.Stderr, "ateworker-microvm: installing the seccomp filter: %v\n", err)
+		os.Exit(1)
+	}
+	pid1.RunIfPID1(pid1.Options{})
+	selfseccomp.ClearMarker()
 	ctx := context.Background()
 
 	if err := do(ctx); err != nil {
