@@ -62,7 +62,7 @@ RUN python3 -m venv /opt/automation/venv \
  && /opt/automation/venv/bin/pip install --no-cache-dir --require-hashes -r /opt/automation/requirements.txt
 ENV PATH=/opt/automation/venv/bin:$PATH
 
-COPY orchestrator.py util.py workers.py actortemplates.py controlplane.py /opt/automation/
+COPY orchestrator.py util.py workers.py actortemplates.py controlplane.py source-target-env.sh /opt/automation/
 COPY alerts/ /opt/automation/alerts/
 COPY testtypes/ /opt/automation/testtypes/
 COPY workloads/ /opt/automation/workloads/
