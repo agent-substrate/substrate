@@ -909,9 +909,11 @@ message ActorStatus {
   // actor. These volumes only live as long as the actor and are deleted with
   // it.
   //
-  // +ate:preview=ExternalVolumes
   // +k8s:optional
-  ExternalVolumes external_volumes = 3;
+  ExternalVolumes external_volumes = 3 [ (field).preview_gate = {
+    name : "ExternalVolumes"
+    allow_when_disabled : true
+  } ];
 
   // crash records why and when the Actor entered CRASHED. It is set with the
   // CRASHED state and cleared when a revert returns the Actor to SUSPENDED.
@@ -1225,10 +1227,10 @@ message ActorTemplate {
   // If absent, no policy is created. When set, at least one rule is required.
   // May not be set when snapshot_config.golden_snapshot_config.mode is DISABLED.
   //
-  // +ate:preview=GoldenEgressPolicy
   // +k8s:ifDisabled(GoldenEgressPolicy)=+k8s:forbidden
   // +k8s:optional
-  EgressPolicyTemplate golden_egress_policy = 9;
+  EgressPolicyTemplate golden_egress_policy = 9
+      [ (field).preview_gate.name = "GoldenEgressPolicy" ];
 
   // +k8s:optional
   ActorTemplateStatus status = 7;
@@ -1295,12 +1297,12 @@ message SnapshotConfig {
   // <storage_location>/atespaces/..., so no segment may be "atespaces" in any
   // letter case.
   //
-  // +ate:preview=PerTemplateSnapshotLocation
   // +k8s:ifDisabled(PerTemplateSnapshotLocation)=+k8s:forbidden
   // +k8s:optional
   // +k8s:maxLength=1024
   // +k8s:customValidation # Validate URI
-  string storage_location = 1;
+  string storage_location = 1
+      [ (field).preview_gate.name = "PerTemplateSnapshotLocation" ];
 
   // preferred_fidelity is the highest fidelity the system packages when it
   // snapshots the actor.
@@ -1518,11 +1520,11 @@ message Volume {
 
   // external is a CSI volume: provisioned for this actor from a template.
   //
-  // +ate:preview=ExternalVolumes
   // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
   // +k8s:optional
   // +k8s:unionMember
-  ExternalVolumeSource external = 3;
+  ExternalVolumeSource external = 3
+      [ (field).preview_gate.name = "ExternalVolumes" ];
 
   // +k8s:optional
   // +k8s:unionMember
@@ -3265,6 +3267,8 @@ message ResourceAnnotation {
   // The resource's plural name, as List methods and their response fields
   // use it. For example, "AccessPolicies" for AccessPolicy.
   string plural = 4;
+
+  // TODO: add a preview gate to gate a whole resource.
 }
 
 // Scope is whether a top-level resource belongs to an atespace.
@@ -3282,6 +3286,35 @@ message MethodAnnotation {
   // The message name of the resource the method operates on. For example,
   // "Actor" for SuspendActor, or "EgressPolicy" for GetActorEgressPolicy.
   string resource = 1;
+
+  // The preview gate that must be enabled to call the method. Unset if the
+  // method is generally available.
+  MethodPreviewGate preview_gate = 2;
+}
+
+// MethodPreviewGate names the preview feature a method is part of.
+message MethodPreviewGate {
+  // The gate name.
+  string name = 1;
+
+  // TODO: add allow_when_disabled, as FieldPreviewGate has, when a method
+  // must stay callable while its gate is disabled.
+}
+
+// FieldAnnotation describes a field of the API.
+message FieldAnnotation {
+  // The preview feature the field is part of. Unset if the field is
+  // generally available.
+  FieldPreviewGate preview_gate = 1;
+}
+
+// FieldPreviewGate names the preview feature a field is part of.
+message FieldPreviewGate {
+  // The gate name.
+  string name = 1;
+
+  // allow_when_disabled allows setting the field while the gate is disabled.
+  bool allow_when_disabled = 2;
 }
 
 extend google.protobuf.MessageOptions {
@@ -3290,4 +3323,8 @@ extend google.protobuf.MessageOptions {
 
 extend google.protobuf.MethodOptions {
   MethodAnnotation method = 50000;
+}
+
+extend google.protobuf.FieldOptions {
+  FieldAnnotation field = 50000;
 }
