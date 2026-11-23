@@ -1,0 +1,28 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Scenario 3: a coding agent builds the Linux kernel. wakestorm -phase script
+# runs each line in the actor with sh -c. build.sh sets MIRROR and JOBS.
+# After clone, build and edit-commit, the actor suspends, stays idle and
+# resumes, then git status runs on the remounted volume.
+run clone git clone --quiet "$MIRROR/linux-head.git" /data/linux
+cycle
+run git-status-after-resume git -C /data/linux status --porcelain > /dev/null
+run build make -s -C /data/linux O=/data/build defconfig && make -s -C /data/linux O=/data/build -j"$JOBS"
+cycle
+run git-status-after-resume git -C /data/linux status --porcelain > /dev/null
+run edit-commit for f in kernel/fork.c mm/mmap.c fs/namei.c net/core/dev.c drivers/base/core.c block/blk-core.c ipc/msg.c lib/string.c init/main.c security/commoncap.c; do echo '/* bench edit */' >> "/data/linux/$f"; done && git -C /data/linux commit -q -am 'bench edit'
+cycle
+run git-status-after-resume git -C /data/linux status --porcelain > /dev/null
+run incremental-build make -s -C /data/linux O=/data/build -j"$JOBS"
