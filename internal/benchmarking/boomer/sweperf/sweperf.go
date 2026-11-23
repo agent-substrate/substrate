@@ -88,7 +88,9 @@ const (
 	cycleCELMetric           = "CycleCEL"
 	taskCELMetric            = "TaskCEL"
 	taskWallClockMetric      = "TaskWallClock"
-	derivedMetricMethod      = "actor"
+	// coldStartMetric spans CreateActor until the sandbox answers /status.
+	coldStartMetric     = "ColdStart"
+	derivedMetricMethod = "actor"
 )
 
 // init registers the sweperf user class so the boomer worker can select it by
@@ -489,6 +491,7 @@ func (r *sweperfRuntime) startUser(ctx context.Context, onTeardown func()) (_ *s
 		return nil, fmt.Errorf("pollLiveness: %w", err)
 	}
 	u.startupDur = time.Since(startupStart)
+	bmetrics.RecordSuccess(derivedMetricMethod, coldStartMetric, u.userClass, u.startupDur, 0)
 
 	// pollLiveness left the actor running, so cycle 1's resume is a no-op.
 	u.awake = true
@@ -703,8 +706,15 @@ func isCapacityError(err error) bool {
 // capacity refusals are recorded on ResumeActorRefused (grpc); only the final
 // attempt is recorded on ResumeActor and ResumeActor_rtt. Full wall time is
 // recorded on ResumeWithRetry, and capacity errors that stop for lack of
-// remaining budget are recorded on ResumeRetryGiveUp.
+// remaining budget are recorded on ResumeRetryGiveUp. Cycle 2's resume is
+// recorded on ResumeActorAfterFirstSuspend instead of ResumeActor.
 func (u *sweperfUser) resume(ctx context.Context) resumeOutcome {
+	// Cycle 1 resumes the actor CreateActor started, so cycle 2's resume is
+	// the first from the actor's own snapshot.
+	name := "ResumeActor"
+	if u.cycleIndex == 1 {
+		name = "ResumeActorAfterFirstSuspend"
+	}
 	start := time.Now()
 	budget := dynconfig.Get[knobs](u.cfg.Dyn).ResumeRetryBudget.Duration()
 	deadline := start.Add(budget)
@@ -720,7 +730,7 @@ func (u *sweperfUser) resume(ctx context.Context) resumeOutcome {
 			clientLatency time.Duration
 			source        string
 		)
-		latency, clientLatency, source, err = u.timedCall(ctx, "ResumeActor", func(callCtx context.Context, tr *metadata.MD) error {
+		latency, clientLatency, source, err = u.timedCall(ctx, name, func(callCtx context.Context, tr *metadata.MD) error {
 			_, err := u.cfg.APIStub.ResumeActor(callCtx, &ateapi.ResumeActorRequest{
 				Actor: u.ref(),
 			}, grpc.Trailer(tr))
@@ -744,7 +754,7 @@ func (u *sweperfUser) resume(ctx context.Context) resumeOutcome {
 			}
 			gaveUp = true
 		}
-		u.recordRPC("ResumeActor", latency, clientLatency, source, err, !u.awake)
+		u.recordRPC(name, latency, clientLatency, source, err, !u.awake)
 		break
 	}
 
@@ -762,7 +772,7 @@ func (u *sweperfUser) resume(ctx context.Context) resumeOutcome {
 	if gaveUp {
 		bmetrics.RecordFailure(derivedMetricMethod, resumeRetryGiveUpMetric, u.userClass, total, err.Error())
 	}
-	slog.Error("ResumeActor failed",
+	slog.Error(name+" failed",
 		slog.String("actor", u.actorName),
 		slog.Int("retries", retries),
 		slog.Bool("gave_up", gaveUp),
@@ -779,6 +789,9 @@ func (u *sweperfUser) suspend(ctx context.Context) bool {
 	name, mode := "SuspendActorAsync", ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS
 	if dynconfig.Get[knobs](u.cfg.Dyn).LifecycleMode == dynconfig.LifecycleModeSync {
 		name, mode = "SuspendActor", ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS
+	}
+	if u.cycleIndex == 0 {
+		name += "FirstSuspend"
 	}
 	err := u.tracedCall(ctx, name, func(callCtx context.Context, tr *metadata.MD) error {
 		_, err := u.cfg.APIStub.SuspendActor(callCtx, &ateapi.SuspendActorRequest{
