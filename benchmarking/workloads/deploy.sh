@@ -34,6 +34,7 @@ SWEPERF_TEMPLATE_DIR="${MANIFEST_DIR}/sweperf/generated"
 # overrides the default set. The glutton-storage template is added when an
 # ExternalVolumeClass is set, because it needs a CSI driver that not every
 # cluster has; ate-env is added when ATE_ENV_IMAGE is set.
+# glutton-node is deployed only when WORKLOAD_TEMPLATES names it.
 read -r -a TEMPLATES <<<"${WORKLOAD_TEMPLATES:-sleep glutton glutton-durdir-data glutton-durdir-full}"
 
 # template_manifest prints the manifest path for ActorTemplate NAME.
@@ -76,6 +77,10 @@ EXTERNAL_VOLUME_CLASS="${EXTERNAL_VOLUME_CLASS:-}"
 # The image for the ate-env benchmark ActorTemplate. Empty means the
 # template is not deployed.
 ATE_ENV_IMAGE="${ATE_ENV_IMAGE:-}"
+# The image for the glutton-node ActorTemplate. Empty means build_glutton_node
+# builds benchmarking/workloads/glutton-node and pushes it to KO_DOCKER_REPO
+# when the template is deployed.
+GLUTTON_NODE_IMAGE="${GLUTTON_NODE_IMAGE:-}"
 # The address to which an instrumented actor container sends its telemetry.
 # --otlp-endpoint sets it. Without the flag, resolve_otlp_endpoint reads the
 # address that the control plane uses.
@@ -212,6 +217,8 @@ substitute() {
       -e "s|\${WORKER_RESOURCES}|${worker_resources}|g" \
       -e "s|\${WORKER_NODE_AFFINITY}|${worker_node_affinity}|g" \
       -e "s|\${ATE_ENV_IMAGE}|${ATE_ENV_IMAGE:-}|g" \
+      -e "s|\${GLUTTON_NODE_IMAGE}|${GLUTTON_NODE_IMAGE}|g" \
+      -e "s|\${ACTOR_MEMORY_MIB}|${ACTOR_MEMORY_MIB:-}|g" \
       -e "s|\${EXTERNAL_VOLUME_CLASS}|${EXTERNAL_VOLUME_CLASS}|g" \
       "${manifest}"
 }
@@ -299,6 +306,25 @@ tune_fake_atelet() {
   done
 }
 
+# build_glutton_node builds the glutton-node image for the cluster's node
+# architecture, pushes it to KO_DOCKER_REPO tagged by the hash of its
+# sources, and sets GLUTTON_NODE_IMAGE to the pushed digest.
+build_glutton_node() {
+  local dir="benchmarking/workloads/glutton-node"
+  if [[ -z "${KO_DOCKER_REPO:-}" ]]; then
+    echo "Error: the glutton-node template needs KO_DOCKER_REPO or GLUTTON_NODE_IMAGE" >&2
+    exit 1
+  fi
+  local arch tag image
+  arch="$(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.architecture}')"
+  tag="$(cat "${dir}/Dockerfile" "${dir}/server.js" | git hash-object --stdin | cut -c1-12)"
+  image="${KO_DOCKER_REPO}/glutton-node:${tag}"
+  echo "Building ${image} for linux/${arch}..."
+  docker build --platform "linux/${arch}" -t "${image}" "${dir}"
+  docker push "${image}"
+  GLUTTON_NODE_IMAGE="$(docker inspect --format '{{index .RepoDigests 0}}' "${image}")"
+}
+
 deploy() {
   # Check every requested template has a manifest before anything on the
   # cluster is deleted or created.
@@ -322,6 +348,10 @@ deploy() {
   elif ((${#FAKE_ATELET_ENV[@]} > 0)); then
     echo "Error: --fake-atelet-env needs substrate installed with --fake-data-plane" >&2
     exit 1
+  fi
+  ACTOR_MEMORY_MIB=$((ACTOR_MEMORY_BYTES >> 20))
+  if [[ -z "${GLUTTON_NODE_IMAGE}" && " ${TEMPLATES[*]} " == *" glutton-node "* ]]; then
+    build_glutton_node
   fi
   local worker_sizing="worker_memory=${WORKER_MEMORY:-unset}"
   if [[ -n "${WORKER_RESOURCES_JSON}" ]]; then
