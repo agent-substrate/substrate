@@ -357,7 +357,6 @@ deploy() {
     echo "Error: --fake-atelet-env needs substrate installed with --fake-data-plane" >&2
     exit 1
   fi
-  ACTOR_MEMORY_MIB=$((ACTOR_MEMORY_BYTES >> 20))
   if [[ -z "${GLUTTON_NODE_IMAGE}" && " ${TEMPLATES[*]} " == *" glutton-node "* ]]; then
     build_glutton_node
   fi
@@ -591,6 +590,7 @@ done
 # needs them too.
 ACTOR_CPU_MILLICORES="$(cpu_millicores "${ACTOR_CPU}")"
 ACTOR_MEMORY_BYTES="$(memory_bytes "${ACTOR_MEMORY}")"
+ACTOR_MEMORY_MIB=$((ACTOR_MEMORY_BYTES >> 20))
 
 if [[ "${action}" == "deploy" ]]; then
   build_kubectl_ate
