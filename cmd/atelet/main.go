@@ -300,7 +300,10 @@ func main() {
 	}
 	var imageProvider providerclient.Client
 	if *imageProviderSocket != "" {
-		c, err := providerclient.NewGRPCClient(*imageProviderSocket)
+		if err := os.MkdirAll(ateletpath.ImageProviderMountRoot, 0o755); err != nil {
+			serverboot.Fatal(ctx, "Failed to create the image provider mount root", err)
+		}
+		c, err := providerclient.NewGRPCClient(*imageProviderSocket, ateletpath.ImageProviderMountRoot)
 		if err != nil {
 			serverboot.Fatal(ctx, "Failed to create the image provider client", err)
 		}
@@ -744,10 +747,9 @@ type Atelet struct {
 	imageKeychain authn.Keychain
 	// previewGates holds the --preview gates.
 	previewGates *preview.Gates
-	// providerLeaseMu is held for reading while bundles take or return
-	// provider leases, and for writing while atelet reconciles the plugin's
-	// leases with the overlay specs.
-	providerLeaseMu sync.RWMutex
+	// providerLeases orders the provider leases bundles take and return
+	// against reconciles of the plugin's leases.
+	providerLeases providerLeaseTracker
 	// providerAuth is what the plugin reported in auth_refresh for each
 	// provider lease.
 	providerAuth providerAuthModes
@@ -945,12 +947,16 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 	}
 
 	var registration *registeredActor
+	// A failed RunWorkload may still have started the sandbox, so its leases
+	// wait for Terminate or the next reset.
 	defer func() {
 		if err != nil {
 			if registration != nil {
 				s.systemInfoVolumes.DeregisterOwned(registration)
 			}
-			s.releaseProviderLeases(ctx, actorUID)
+			if !workerCalled {
+				s.releaseProviderLeases(ctx, actorUID)
+			}
 		}
 	}()
 	if registration, err = s.systemInfoVolumes.Register(actorUID, actorRef, systemInfoVolumesFor(actorUID, req.GetSpec())); err != nil {
@@ -1830,15 +1836,20 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 	op.kind = restoreSnapshotKind(directLocal, sandboxRec)
 
 	var registration *registeredActor
-	// Undo the Register and return the image provider leases if the restore
-	// fails. Every return below joins the errgroup before this defer can read
-	// registration or the bundles, so the handoff is synchronized.
+	// A failed RestoreWorkload may still have started the sandbox, so its leases
+	// wait for Terminate or the next reset.
+	// Undo the Register, and return the image provider leases if the restore
+	// fails before the worker call. Every return below joins the errgroup
+	// before this defer can read registration or the bundles, so the handoff
+	// is synchronized.
 	defer func() {
 		if err != nil {
 			if registration != nil {
 				s.systemInfoVolumes.DeregisterOwned(registration)
 			}
-			s.releaseProviderLeases(ctx, actorUID)
+			if !workerCalled {
+				s.releaseProviderLeases(ctx, actorUID)
+			}
 		}
 	}()
 
@@ -2310,8 +2321,6 @@ func (s *Atelet) prepareOCIBundles(
 		}
 	}
 
-	s.providerLeaseMu.RLock()
-	defer s.providerLeaseMu.RUnlock()
 	images := s.imageSource()
 	g, gCtx := errgroup.WithContext(ctx)
 
@@ -2353,14 +2362,14 @@ func (s *Atelet) prepareOCIBundles(
 }
 
 // releaseProviderLeases returns the image provider leases that the overlay
-// specs of actorUID's bundles record, and removes the specs so that a second
-// call releases nothing. The actor's workload must no longer use its rootfs.
+// specs of actorUID's bundles record. It removes each such spec before it
+// releases the spec's leases, so a second call releases nothing. Specs without
+// a lease stay, since they root the image cache. The actor's workload must no
+// longer use its rootfs.
 func (s *Atelet) releaseProviderLeases(ctx context.Context, actorUID string) {
 	if s.imageProvider == nil {
 		return
 	}
-	s.providerLeaseMu.RLock()
-	defer s.providerLeaseMu.RUnlock()
 	bundlesDir := ateletpath.OCIBundleDir(actorUID)
 	entries, err := os.ReadDir(bundlesDir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -2386,23 +2395,32 @@ func (s *Atelet) releaseProviderLeases(ctx context.Context, actorUID string) {
 		if spec == nil {
 			continue
 		}
+		type lease struct{ id, digest string }
+		var leases []lease
 		if spec.LeaseID != "" {
-			images.release(ctx, spec.LeaseID, spec.ImageDigest)
+			leases = append(leases, lease{spec.LeaseID, spec.ImageDigest})
 		}
 		for _, v := range spec.ImageVolumes {
 			if v.LeaseID != "" {
-				images.release(ctx, v.LeaseID, v.ImageDigest)
+				leases = append(leases, lease{v.LeaseID, v.ImageDigest})
 			}
 		}
-		if err := os.Remove(filepath.Join(bundle, imagecache.OverlaySpecFileName)); err != nil {
-			slog.WarnContext(ctx, "Failed to remove overlay spec after releasing its leases",
+		if len(leases) == 0 {
+			continue
+		}
+		if err := s.providerLeases.removeSpec(bundle); err != nil {
+			slog.WarnContext(ctx, "Failed to remove overlay spec; not releasing its image provider leases",
 				slog.String("bundle", bundle), slog.Any("err", err))
+			continue
+		}
+		for _, l := range leases {
+			images.release(ctx, l.id, l.digest)
 		}
 	}
 }
 
 func (s *Atelet) imageSource() imageSource {
-	return imageSource{cache: s.imageCache, provider: s.imageProvider, keychain: s.imageKeychain, gates: s.previewGates, authModes: &s.providerAuth, instruments: s.instruments}
+	return imageSource{cache: s.imageCache, provider: s.imageProvider, keychain: s.imageKeychain, gates: s.previewGates, leases: &s.providerLeases, authModes: &s.providerAuth, instruments: s.instruments}
 }
 
 // dialWorker opens (or reuses) the gRPC connection to the target worker
