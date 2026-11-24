@@ -614,11 +614,14 @@ type sweperfUser struct {
 	loopWall   time.Duration
 	loopFailed bool
 	// Facts for the task record (logTaskRecord).
-	userID      int64         // boomer goroutine ID, unique per boomer process
-	taskStart   time.Time     // when startUser began
-	startupDur  time.Duration // CreateActor until the sandbox answered /status
-	loopThink   time.Duration // think time between this task's cycles
-	loopRetries int           // failed resumes, each of which retries its cycle
+	userID     int64         // boomer goroutine ID, unique per boomer process
+	taskStart  time.Time     // when startUser began
+	startupDur time.Duration // CreateActor until the sandbox answered /status
+	// firstSuspended is set by cycle 1's successful suspend and cleared by
+	// the next resume, which gets a row of its own.
+	firstSuspended bool
+	loopThink      time.Duration // think time between this task's cycles
+	loopRetries    int           // failed resumes, each of which retries its cycle
 	// capacityRetries counts ResumeActor attempts refused for capacity and
 	// retried within the budget.
 	capacityRetries int
@@ -706,14 +709,16 @@ func isCapacityError(err error) bool {
 // capacity refusals are recorded on ResumeActorRefused (grpc); only the final
 // attempt is recorded on ResumeActor and ResumeActor_rtt. Full wall time is
 // recorded on ResumeWithRetry, and capacity errors that stop for lack of
-// remaining budget are recorded on ResumeRetryGiveUp. Cycle 2's resume is
-// recorded on ResumeActorAfterFirstSuspend instead of ResumeActor.
+// remaining budget are recorded on ResumeRetryGiveUp. The resume after cycle
+// 1's suspend is recorded on ResumeActorAfterFirstSuspend instead of
+// ResumeActor.
 func (u *sweperfUser) resume(ctx context.Context) resumeOutcome {
-	// Cycle 1 resumes the actor CreateActor started, so cycle 2's resume is
-	// the first from the actor's own snapshot.
+	// Cycle 1 resumes the actor CreateActor started, so the resume after
+	// cycle 1's suspend is the first from the actor's own snapshot.
 	name := "ResumeActor"
-	if u.cycleIndex == 1 {
+	if u.firstSuspended {
 		name = "ResumeActorAfterFirstSuspend"
+		u.firstSuspended = false
 	}
 	start := time.Now()
 	budget := dynconfig.Get[knobs](u.cfg.Dyn).ResumeRetryBudget.Duration()
@@ -804,6 +809,7 @@ func (u *sweperfUser) suspend(ctx context.Context) bool {
 		slog.Error(name+" failed", slog.String("actor", u.actorName), slog.String("err", err.Error()))
 		return false
 	}
+	u.firstSuspended = u.cycleIndex == 0
 	return true
 }
 
