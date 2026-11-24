@@ -53,6 +53,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -275,8 +276,9 @@ func TestPrepareOCIBundlesFillsContainerSpec(t *testing.T) {
 }
 
 // TestPrepareOCIBundlesResolvesUsers pins that a container runs as its image's
-// USER, resolved against the image's own passwd and group files; a USER the
-// image cannot resolve fails the run.
+// USER or runAsUser, resolved against the image's own passwd and group files;
+// a USER the image cannot resolve fails the run, and so does runAsNonRoot on an
+// image without USER.
 func TestPrepareOCIBundlesResolvesUsers(t *testing.T) {
 	useTempNodeDirs(t)
 	host := imageVolumeTestRegistry(t)
@@ -301,6 +303,29 @@ func TestPrepareOCIBundlesResolvesUsers(t *testing.T) {
 	spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{Name: "app", Image: unresolvable}}}
 	if _, err := s.prepareOCIBundles(t.Context(), "actor-uid-2", spec); err == nil {
 		t.Error("prepareOCIBundles succeeded with a USER the image has no passwd entry for, want an error")
+	}
+
+	root := pushTestImageWithConfig(t, host+"/root:v1", v1.Config{Cmd: []string{"/bin/app"}}, etc...)
+	spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{
+		Name:            "app",
+		Image:           root,
+		SecurityContext: &ateletpb.SecurityContext{RunAsUser: proto.Int32(65532)},
+	}}}
+	got, err = s.prepareOCIBundles(t.Context(), "actor-uid-3", spec)
+	if err != nil {
+		t.Fatalf("prepareOCIBundles with runAsUser: %v", err)
+	}
+	if diff := cmp.Diff(want, got[0].GetUser(), protocmp.Transform()); diff != "" {
+		t.Errorf("runAsUser on an image without USER: user mismatch (-want +got):\n%s", diff)
+	}
+
+	spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{
+		Name:            "app",
+		Image:           root,
+		SecurityContext: &ateletpb.SecurityContext{RunAsNonRoot: true},
+	}}}
+	if _, err := s.prepareOCIBundles(t.Context(), "actor-uid-4", spec); err == nil {
+		t.Error("prepareOCIBundles succeeded with runAsNonRoot on an image without USER, want an error")
 	}
 }
 

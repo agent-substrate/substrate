@@ -884,8 +884,9 @@ type ContainerSpec struct {
 	//
 	// +k8s:optional
 	Resources *ResourceRequirements `protobuf:"bytes,4,opt,name=resources,proto3" json:"resources,omitempty"`
-	// user is the process identity, the image's USER resolved against its
-	// /etc/passwd and /etc/group. Unset is root.
+	// user is the process identity, the image's USER and the template's
+	// security_context resolved against the image's /etc/passwd and /etc/group.
+	// Unset is root.
 	User *ProcessUser `protobuf:"bytes,5,opt,name=user,proto3" json:"user,omitempty"`
 	// cwd is the process working directory, the image's WORKDIR. Empty is "/".
 	Cwd           string `protobuf:"bytes,6,opt,name=cwd,proto3" json:"cwd,omitempty"`

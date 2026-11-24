@@ -23,7 +23,9 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -270,22 +272,21 @@ func resolveProcessArgs(imageCfg *v1.Config, command, args []string) ([]string, 
 	return argv, nil
 }
 
-// resolveImageUser resolves the image's USER against the image's own
-// /etc/passwd and /etc/group, either of which may be absent. No USER is root,
-// reported as nil.
-func resolveImageUser(img *imagecache.Image) (*ateworkerpb.ProcessUser, error) {
-	if img.Config.User == "" {
-		return nil, nil
+// resolveImageUser resolves the container's process identity from the image's
+// USER and securityContext, against the image's own /etc/passwd and
+// /etc/group, either of which may be absent.
+func resolveImageUser(img *imagecache.Image, securityContext *ateletpb.SecurityContext) (*ateworkerpb.ProcessUser, error) {
+	var passwd, group io.Reader
+	if userSpec(img.Config.User, securityContext) != "" {
+		var err error
+		if passwd, err = readOptionalImageFile(img, "etc/passwd"); err != nil {
+			return nil, err
+		}
+		if group, err = readOptionalImageFile(img, "etc/group"); err != nil {
+			return nil, err
+		}
 	}
-	passwd, err := readOptionalImageFile(img, "etc/passwd")
-	if err != nil {
-		return nil, err
-	}
-	group, err := readOptionalImageFile(img, "etc/group")
-	if err != nil {
-		return nil, err
-	}
-	return resolveUser(img.Config.User, passwd, group)
+	return resolveUser(img.Config.User, securityContext, passwd, group)
 }
 
 // readOptionalImageFile returns a nil reader for a file the image lacks.
@@ -303,18 +304,65 @@ func readOptionalImageFile(img *imagecache.Image, name string) (io.Reader, error
 // resolveUser follows Docker's rules for USER "user[:group]": numeric ids as
 // is, a bare uid with its login group from passwd (gid 0 without an entry),
 // names looked up or an error, group memberships as supplementary groups.
-// Ids are bounded to int32. A nil reader means the image lacks the file.
-func resolveUser(userSpec string, passwd, group io.Reader) (*ateworkerpb.ProcessUser, error) {
-	if strings.Count(userSpec, ":") > 1 {
-		return nil, fmt.Errorf("image User %q: want user[:group]", userSpec)
+// securityContext's run_as_user and run_as_group replace parts of the image's
+// USER (see userSpec), and its supplemental_groups are added. Ids are bounded
+// to int32. A nil reader means the image lacks the file. No USER and no
+// security settings is root, reported as nil.
+func resolveUser(imageUser string, securityContext *ateletpb.SecurityContext, passwd, group io.Reader) (*ateworkerpb.ProcessUser, error) {
+	// The image's USER must be user[:group] unless run_as_user replaces it.
+	runAsUserSet := securityContext != nil && securityContext.RunAsUser != nil
+	if !runAsUserSet && strings.Count(imageUser, ":") > 1 {
+		return nil, fmt.Errorf("image User %q: want user[:group]", imageUser)
 	}
-	u, err := user.GetExecUser(userSpec, nil, passwd, group)
-	if err != nil {
-		return nil, fmt.Errorf("image User %q: %w", userSpec, err)
+	var identity *ateworkerpb.ProcessUser
+	if spec := userSpec(imageUser, securityContext); spec != "" {
+		u, err := user.GetExecUser(spec, nil, passwd, group)
+		if err != nil {
+			return nil, fmt.Errorf("image User %q: %w", spec, err)
+		}
+		identity = &ateworkerpb.ProcessUser{Uid: uint32(u.Uid), Gid: uint32(u.Gid)}
+		for _, gid := range u.Sgids {
+			identity.AdditionalGids = append(identity.AdditionalGids, uint32(gid))
+		}
 	}
-	identity := &ateworkerpb.ProcessUser{Uid: uint32(u.Uid), Gid: uint32(u.Gid)}
-	for _, gid := range u.Sgids {
-		identity.AdditionalGids = append(identity.AdditionalGids, uint32(gid))
+	if groups := securityContext.GetSupplementalGroups(); len(groups) > 0 {
+		if identity == nil {
+			identity = &ateworkerpb.ProcessUser{}
+		}
+		for _, gid := range groups {
+			if id := uint32(gid); id != identity.Gid && !slices.Contains(identity.AdditionalGids, id) {
+				identity.AdditionalGids = append(identity.AdditionalGids, id)
+			}
+		}
+	}
+	if securityContext.GetRunAsNonRoot() && identity.GetUid() == 0 {
+		switch {
+		case runAsUserSet:
+			return nil, errors.New("runAsNonRoot is set, but runAsUser is 0")
+		case imageUser == "":
+			return nil, errors.New("runAsNonRoot is set, but the image has no USER, so the process would run as root; set runAsUser to a non-zero uid")
+		default:
+			return nil, fmt.Errorf("runAsNonRoot is set, but the image USER %q resolves to uid 0; set runAsUser to a non-zero uid", imageUser)
+		}
 	}
 	return identity, nil
+}
+
+// userSpec is the USER to resolve: run_as_user replaces the image's user and
+// any group it names, and run_as_group replaces the group.
+func userSpec(imageUser string, securityContext *ateletpb.SecurityContext) string {
+	if securityContext == nil || (securityContext.RunAsUser == nil && securityContext.RunAsGroup == nil) {
+		return imageUser
+	}
+	userPart, groupPart, _ := strings.Cut(imageUser, ":")
+	if securityContext.RunAsUser != nil {
+		userPart, groupPart = strconv.Itoa(int(securityContext.GetRunAsUser())), ""
+	}
+	if securityContext.RunAsGroup != nil {
+		groupPart = strconv.Itoa(int(securityContext.GetRunAsGroup()))
+	}
+	if groupPart == "" {
+		return userPart
+	}
+	return userPart + ":" + groupPart
 }
