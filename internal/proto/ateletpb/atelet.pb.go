@@ -3082,7 +3082,26 @@ func (x *Container) GetResources() *ResourceRequirements {
 type SecurityContext struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// +k8s:optional
-	Capabilities  *Capabilities `protobuf:"bytes,1,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	Capabilities *Capabilities `protobuf:"bytes,1,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	// run_as_user replaces the image's USER and the group it names.
+	//
+	// +k8s:optional
+	// +k8s:minimum=0
+	RunAsUser *int32 `protobuf:"varint,2,opt,name=run_as_user,json=runAsUser,proto3,oneof" json:"run_as_user,omitempty"`
+	// run_as_group replaces the group of the image's USER or run_as_user.
+	//
+	// +k8s:optional
+	// +k8s:minimum=0
+	RunAsGroup *int32 `protobuf:"varint,3,opt,name=run_as_group,json=runAsGroup,proto3,oneof" json:"run_as_group,omitempty"`
+	// +k8s:optional
+	// +k8s:maxItems=64 # matches the template's supplemental_groups bound
+	// +k8s:listType=set
+	// +k8s:eachVal=+k8s:minimum=0
+	SupplementalGroups []int32 `protobuf:"varint,4,rep,packed,name=supplemental_groups,json=supplementalGroups,proto3" json:"supplemental_groups,omitempty"`
+	// run_as_non_root fails Run and Restore when the resolved uid is 0.
+	//
+	// +k8s:optional
+	RunAsNonRoot  bool `protobuf:"varint,5,opt,name=run_as_non_root,json=runAsNonRoot,proto3" json:"run_as_non_root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3122,6 +3141,34 @@ func (x *SecurityContext) GetCapabilities() *Capabilities {
 		return x.Capabilities
 	}
 	return nil
+}
+
+func (x *SecurityContext) GetRunAsUser() int32 {
+	if x != nil && x.RunAsUser != nil {
+		return *x.RunAsUser
+	}
+	return 0
+}
+
+func (x *SecurityContext) GetRunAsGroup() int32 {
+	if x != nil && x.RunAsGroup != nil {
+		return *x.RunAsGroup
+	}
+	return 0
+}
+
+func (x *SecurityContext) GetSupplementalGroups() []int32 {
+	if x != nil {
+		return x.SupplementalGroups
+	}
+	return nil
+}
+
+func (x *SecurityContext) GetRunAsNonRoot() bool {
+	if x != nil {
+		return x.RunAsNonRoot
+	}
+	return false
 }
 
 // Capabilities adjusts a container's Linux capabilities relative to the default
@@ -4637,9 +4684,16 @@ const file_internal_proto_ateletpb_atelet_proto_rawDesc = "" +
 	"\fwakeup_probe\x18\x05 \x01(\v2\x13.atelet.WakeupProbeR\vwakeupProbe\x128\n" +
 	"\rvolume_mounts\x18\x06 \x03(\v2\x13.atelet.VolumeMountR\fvolumeMounts\x12B\n" +
 	"\x10security_context\x18\b \x01(\v2\x17.atelet.SecurityContextR\x0fsecurityContext\x12:\n" +
-	"\tresources\x18\t \x01(\v2\x1c.atelet.ResourceRequirementsR\tresources\"K\n" +
+	"\tresources\x18\t \x01(\v2\x1c.atelet.ResourceRequirementsR\tresources\"\x90\x02\n" +
 	"\x0fSecurityContext\x128\n" +
-	"\fcapabilities\x18\x01 \x01(\v2\x14.atelet.CapabilitiesR\fcapabilities\"4\n" +
+	"\fcapabilities\x18\x01 \x01(\v2\x14.atelet.CapabilitiesR\fcapabilities\x12#\n" +
+	"\vrun_as_user\x18\x02 \x01(\x05H\x00R\trunAsUser\x88\x01\x01\x12%\n" +
+	"\frun_as_group\x18\x03 \x01(\x05H\x01R\n" +
+	"runAsGroup\x88\x01\x01\x12/\n" +
+	"\x13supplemental_groups\x18\x04 \x03(\x05R\x12supplementalGroups\x12%\n" +
+	"\x0frun_as_non_root\x18\x05 \x01(\bR\frunAsNonRootB\x0e\n" +
+	"\f_run_as_userB\x0f\n" +
+	"\r_run_as_group\"4\n" +
 	"\fCapabilities\x12\x10\n" +
 	"\x03add\x18\x01 \x03(\tR\x03add\x12\x12\n" +
 	"\x04drop\x18\x02 \x03(\tR\x04drop\"7\n" +
@@ -4949,6 +5003,7 @@ func file_internal_proto_ateletpb_atelet_proto_init() {
 		return
 	}
 	file_internal_proto_ateletpb_atelet_proto_msgTypes[30].OneofWrappers = []any{}
+	file_internal_proto_ateletpb_atelet_proto_msgTypes[44].OneofWrappers = []any{}
 	file_internal_proto_ateletpb_atelet_proto_msgTypes[57].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{

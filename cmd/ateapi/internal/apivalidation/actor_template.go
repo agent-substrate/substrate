@@ -168,3 +168,10 @@ func ValidateCustom_Capabilities_Add(_ context.Context, _ operation.Operation, f
 func ValidateCustom_Capabilities_Drop(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ []string) field.ErrorList {
 	return resources.ValidateDropCapabilities(fldPath, value)
 }
+
+func ValidateCustom_SecurityContext(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ *ateapi.SecurityContext) field.ErrorList {
+	if value.GetRunAsNonRoot() && value.RunAsUser != nil && *value.RunAsUser == 0 {
+		return field.ErrorList{field.Invalid(fldPath.Child("run_as_user"), 0, "must not be 0 when run_as_non_root is true")}
+	}
+	return nil
+}

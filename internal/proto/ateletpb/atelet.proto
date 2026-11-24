@@ -870,6 +870,29 @@ message Container {
 message SecurityContext {
   // +k8s:optional
   Capabilities capabilities = 1;
+
+  // run_as_user replaces the image's USER and the group it names.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  optional int32 run_as_user = 2;
+
+  // run_as_group replaces the group of the image's USER or run_as_user.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  optional int32 run_as_group = 3;
+
+  // +k8s:optional
+  // +k8s:maxItems=64 # matches the template's supplemental_groups bound
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minimum=0
+  repeated int32 supplemental_groups = 4;
+
+  // run_as_non_root fails Run and Restore when the resolved uid is 0.
+  //
+  // +k8s:optional
+  bool run_as_non_root = 5;
 }
 
 // Capabilities adjusts a container's Linux capabilities relative to the default

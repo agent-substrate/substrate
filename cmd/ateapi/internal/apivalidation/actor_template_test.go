@@ -24,6 +24,7 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -773,6 +774,53 @@ func TestValidateActorTemplate(t *testing.T) {
 			tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{Capabilities: &ateapi.Capabilities{Add: caps}}
 		},
 		want: field.ErrorList{field.TooMany(field.NewPath("containers").Index(0).Child("security_context", "capabilities", "add"), 65, 64).WithOrigin("maxItems")},
+	}, {
+		name: "valid security_context user and groups",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{
+				RunAsUser:          proto.Int32(1000),
+				RunAsGroup:         proto.Int32(3000),
+				SupplementalGroups: []int32{3000, 2147483647},
+				RunAsNonRoot:       true,
+			}
+		},
+	}, {
+		name: "run_as_user 0 is root",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{RunAsUser: proto.Int32(0), RunAsGroup: proto.Int32(0), SupplementalGroups: []int32{0}}
+		},
+	}, {
+		name: "negative user and group ids",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{RunAsUser: proto.Int32(-1), RunAsGroup: proto.Int32(-1), SupplementalGroups: []int32{-1}}
+		},
+		want: field.ErrorList{
+			field.Invalid(field.NewPath("containers").Index(0).Child("security_context", "run_as_user"), nil, "").WithOrigin("minimum"),
+			field.Invalid(field.NewPath("containers").Index(0).Child("security_context", "run_as_group"), nil, "").WithOrigin("minimum"),
+			field.Invalid(field.NewPath("containers").Index(0).Child("security_context", "supplemental_groups").Index(0), nil, "").WithOrigin("minimum"),
+		},
+	}, {
+		name: "duplicate supplemental group",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{SupplementalGroups: []int32{100, 100}}
+		},
+		want: field.ErrorList{field.Duplicate(field.NewPath("containers").Index(0).Child("security_context", "supplemental_groups").Index(1), nil)},
+	}, {
+		name: "too many supplemental groups",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			groups := make([]int32, 65)
+			for i := range groups {
+				groups[i] = int32(i)
+			}
+			tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{SupplementalGroups: groups}
+		},
+		want: field.ErrorList{field.TooMany(field.NewPath("containers").Index(0).Child("security_context", "supplemental_groups"), 65, 64).WithOrigin("maxItems")},
+	}, {
+		name: "run_as_non_root with run_as_user 0",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{RunAsUser: proto.Int32(0), RunAsNonRoot: true}
+		},
+		want: field.ErrorList{field.Invalid(field.NewPath("containers").Index(0).Child("security_context", "run_as_user"), nil, "")},
 	}, {
 		name: "valid wakeup probe",
 		mutate: func(tmpl *ateapi.ActorTemplate) {

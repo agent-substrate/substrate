@@ -20,6 +20,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
+	"google.golang.org/protobuf/proto"
 )
 
 // toAteletResources copies declared limits into atelet's form. Returns nil
@@ -219,14 +220,23 @@ func toAteletWakeupProbe(in *ateapi.WakeupProbe) *ateletpb.WakeupProbe {
 // ateletpb wire type. Returns nil when the source is nil or carries nothing,
 // so containers that set no security settings stay unchanged on the wire.
 func toAteletSecurityContext(in *ateapi.SecurityContext) *ateletpb.SecurityContext {
-	caps := in.GetCapabilities()
-	if caps == nil || (len(caps.GetAdd()) == 0 && len(caps.GetDrop()) == 0) {
+	if in == nil {
 		return nil
 	}
-	return &ateletpb.SecurityContext{
-		Capabilities: &ateletpb.Capabilities{
+	out := &ateletpb.SecurityContext{
+		RunAsUser:          in.RunAsUser,
+		RunAsGroup:         in.RunAsGroup,
+		SupplementalGroups: in.GetSupplementalGroups(),
+		RunAsNonRoot:       in.GetRunAsNonRoot(),
+	}
+	if caps := in.GetCapabilities(); len(caps.GetAdd()) > 0 || len(caps.GetDrop()) > 0 {
+		out.Capabilities = &ateletpb.Capabilities{
 			Add:  caps.GetAdd(),
 			Drop: caps.GetDrop(),
-		},
+		}
 	}
+	if proto.Size(out) == 0 {
+		return nil
+	}
+	return out
 }

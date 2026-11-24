@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"go.ate.dev/substrate/internal/proto/ateletpb"
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/operation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -1871,6 +1872,27 @@ func TestValidateContainer(t *testing.T) {
 			name: "capabilities: duplicate rejected by the set",
 			obj:  caps([]string{"SETUID", "SETUID"}, nil),
 			want: field.ErrorList{field.Duplicate(capsPath.Child("add").Index(1), nil)},
+		}, {
+			name: "valid user and groups, including root",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{RunAsUser: proto.Int32(0), RunAsGroup: proto.Int32(3000), SupplementalGroups: []int32{0, 4000}}
+			}),
+		}, {
+			name: "negative user and group ids rejected",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{RunAsUser: proto.Int32(-1), RunAsGroup: proto.Int32(-1), SupplementalGroups: []int32{-1}}
+			}),
+			want: field.ErrorList{
+				field.Invalid(field.NewPath("security_context", "run_as_user"), nil, "").WithOrigin("minimum"),
+				field.Invalid(field.NewPath("security_context", "run_as_group"), nil, "").WithOrigin("minimum"),
+				field.Invalid(field.NewPath("security_context", "supplemental_groups").Index(0), nil, "").WithOrigin("minimum"),
+			},
+		}, {
+			name: "supplemental groups: duplicate rejected by the set",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{SupplementalGroups: []int32{100, 100}}
+			}),
+			want: field.ErrorList{field.Duplicate(field.NewPath("security_context", "supplemental_groups").Index(1), nil)},
 		},
 
 		// Resources.

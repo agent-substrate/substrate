@@ -4095,7 +4095,7 @@ type Container struct {
 	// +k8s:customValidation # mounts must not nest
 	VolumeMounts []*VolumeMount `protobuf:"bytes,7,rep,name=volume_mounts,json=volumeMounts,proto3" json:"volume_mounts,omitempty"`
 	// security_context adjusts the container's security settings. Unset leaves
-	// the default capability set.
+	// the default capability set and the image's `USER`.
 	//
 	// +k8s:optional
 	SecurityContext *SecurityContext `protobuf:"bytes,8,opt,name=security_context,json=securityContext,proto3" json:"security_context,omitempty"`
@@ -4203,12 +4203,47 @@ func (x *Container) GetResources() *ResourceRequirements {
 
 // SecurityContext holds security settings for a container's process,
 // modeling a subset of the Kubernetes container securityContext.
+//
+// +k8s:customValidation # run_as_non_root forbids run_as_user 0
 type SecurityContext struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// capabilities adjusts the Linux capabilities of the container's process.
 	//
 	// +k8s:optional
-	Capabilities  *Capabilities `protobuf:"bytes,1,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	Capabilities *Capabilities `protobuf:"bytes,1,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	// run_as_user is the uid the container's process runs as, in place of the
+	// image's `USER` and any group it names. `0` is root.
+	//
+	// The uid takes its login group from the image's `/etc/passwd` and its
+	// memberships from `/etc/group`, or gid 0 without a passwd entry. A non-zero
+	// uid starts with no effective capabilities.
+	//
+	// +k8s:optional
+	// +k8s:minimum=0
+	RunAsUser *int32 `protobuf:"varint,2,opt,name=run_as_user,json=runAsUser,proto3,oneof" json:"run_as_user,omitempty"`
+	// run_as_group is the primary gid of the container's process, in place of
+	// the group the image's `USER` or `run_as_user` would give it.
+	//
+	// Without `run_as_user`, the uid still comes from the image's `USER`, or is
+	// root when the image sets none. A group set here adds no memberships from
+	// the image's `/etc/group`.
+	//
+	// +k8s:optional
+	// +k8s:minimum=0
+	RunAsGroup *int32 `protobuf:"varint,3,opt,name=run_as_group,json=runAsGroup,proto3,oneof" json:"run_as_group,omitempty"`
+	// supplemental_groups are gids added to the supplementary groups of the
+	// container's process.
+	//
+	// +k8s:optional
+	// +k8s:maxItems=64
+	// +k8s:listType=set
+	// +k8s:eachVal=+k8s:minimum=0
+	SupplementalGroups []int32 `protobuf:"varint,4,rep,packed,name=supplemental_groups,json=supplementalGroups,proto3" json:"supplemental_groups,omitempty"`
+	// run_as_non_root, if true, fails Run and Restore when the container's
+	// process would run as uid 0. It cannot be combined with `run_as_user` 0.
+	//
+	// +k8s:optional
+	RunAsNonRoot  bool `protobuf:"varint,5,opt,name=run_as_non_root,json=runAsNonRoot,proto3" json:"run_as_non_root,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -4248,6 +4283,34 @@ func (x *SecurityContext) GetCapabilities() *Capabilities {
 		return x.Capabilities
 	}
 	return nil
+}
+
+func (x *SecurityContext) GetRunAsUser() int32 {
+	if x != nil && x.RunAsUser != nil {
+		return *x.RunAsUser
+	}
+	return 0
+}
+
+func (x *SecurityContext) GetRunAsGroup() int32 {
+	if x != nil && x.RunAsGroup != nil {
+		return *x.RunAsGroup
+	}
+	return 0
+}
+
+func (x *SecurityContext) GetSupplementalGroups() []int32 {
+	if x != nil {
+		return x.SupplementalGroups
+	}
+	return nil
+}
+
+func (x *SecurityContext) GetRunAsNonRoot() bool {
+	if x != nil {
+		return x.RunAsNonRoot
+	}
+	return false
 }
 
 // Capabilities adjusts a container's Linux capabilities relative to the
@@ -12219,9 +12282,16 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\fwakeup_probe\x18\x06 \x01(\v2 .substrate.ateapi.v1.WakeupProbeR\vwakeupProbe\x12E\n" +
 	"\rvolume_mounts\x18\a \x03(\v2 .substrate.ateapi.v1.VolumeMountR\fvolumeMounts\x12O\n" +
 	"\x10security_context\x18\b \x01(\v2$.substrate.ateapi.v1.SecurityContextR\x0fsecurityContext\x12G\n" +
-	"\tresources\x18\t \x01(\v2).substrate.ateapi.v1.ResourceRequirementsR\tresources\"X\n" +
+	"\tresources\x18\t \x01(\v2).substrate.ateapi.v1.ResourceRequirementsR\tresources\"\x9d\x02\n" +
 	"\x0fSecurityContext\x12E\n" +
-	"\fcapabilities\x18\x01 \x01(\v2!.substrate.ateapi.v1.CapabilitiesR\fcapabilities\"4\n" +
+	"\fcapabilities\x18\x01 \x01(\v2!.substrate.ateapi.v1.CapabilitiesR\fcapabilities\x12#\n" +
+	"\vrun_as_user\x18\x02 \x01(\x05H\x00R\trunAsUser\x88\x01\x01\x12%\n" +
+	"\frun_as_group\x18\x03 \x01(\x05H\x01R\n" +
+	"runAsGroup\x88\x01\x01\x12/\n" +
+	"\x13supplemental_groups\x18\x04 \x03(\x05R\x12supplementalGroups\x12%\n" +
+	"\x0frun_as_non_root\x18\x05 \x01(\bR\frunAsNonRootB\x0e\n" +
+	"\f_run_as_userB\x0f\n" +
+	"\r_run_as_group\"4\n" +
 	"\fCapabilities\x12\x10\n" +
 	"\x03add\x18\x01 \x03(\tR\x03add\x12\x12\n" +
 	"\x04drop\x18\x02 \x03(\tR\x04drop\"7\n" +
@@ -13362,6 +13432,7 @@ func file_api_ateapi_v1_ateapi_proto_init() {
 	if File_api_ateapi_v1_ateapi_proto != nil {
 		return
 	}
+	file_api_ateapi_v1_ateapi_proto_msgTypes[34].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
