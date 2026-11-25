@@ -927,7 +927,7 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 	// runtime uses the full RuntimeAssetPaths set.
 	workerCalled = true
 	workerResp, err := client.RunWorkload(ctx, &ateworkerpb.RunWorkloadRequest{
-		ExecutionUid:          req.GetExecutionUid(),
+		ActivationUid:         req.GetActivationUid(),
 		Atespace:              actorRef.Atespace,
 		ActorName:             actorRef.Name,
 		ActorTemplateAtespace: req.GetActorTemplateAtespace(),
@@ -1875,7 +1875,7 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 	tWorker := time.Now()
 	workerCalled = true
 	workerResp, err := client.RestoreWorkload(ctx, &ateworkerpb.RestoreWorkloadRequest{
-		ExecutionUid:          req.GetExecutionUid(),
+		ActivationUid:         req.GetActivationUid(),
 		Atespace:              actorRef.Atespace,
 		ActorName:             actorRef.Name,
 		ActorTemplateAtespace: req.GetActorTemplateAtespace(),
