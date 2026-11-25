@@ -44,6 +44,14 @@ Adds IPv6 to actor networks on workers whose Pods have an IPv6 address (required
 - Version: introduced in v1.1 (off by default).
 - Docs: [Egress Traffic](../guides/egress-traffic.md)
 
+### `DnsCorrelationInWorker`
+
+Answers actor DNS lookups with fake addresses so connections are tunneled to the egress gateway by name.
+
+- Enable: `--preview=DnsCorrelationInWorker` on the server (no client opt-in required).
+- Version: introduced in v1.1 (off by default).
+- Docs: [DNS Correlation](../guides/dns-correlation.md)
+
 ### `EgressClientCertificates`
 
 Enables HTTPS upstream client certificates and certificate-bound actor JWTs (`tls_effects`, `MintActorCertificate`, and `client_certificate_sha256` on `MintActorJwt`).

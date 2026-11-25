@@ -857,7 +857,7 @@ func valueString(value *string) string {
 // connects to target's TLS port by name. With DNS correlation that is the
 // name, and without it the address the name resolved to.
 func tlsEgressAuthority(target e2e.Server) string {
-	if preview.IsEnabled(preview.GateDNSCorrelationInWorker) {
+	if e2e.PreviewEnabled(preview.GateDNSCorrelationInWorker) {
 		return protocolOriginRequest(target)
 	}
 	return target.TLSAddress()

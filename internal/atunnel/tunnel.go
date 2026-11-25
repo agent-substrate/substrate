@@ -123,7 +123,7 @@ type Tunnel struct {
 // Start builds the DNS relay and starts serving actor ingress, which proxies
 // to upstream inside each sandbox. Egress binds only in sandbox namespaces, so
 // nothing listens for it here. The DNS relay reports its metrics on meter.
-func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter) (*Tunnel, error) {
+func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter, gates *preview.Gates) (*Tunnel, error) {
 	if err := egresspolicy.ValidateDNSEgressPolicy(cfg.DNSEgressPolicy); err != nil {
 		return nil, err
 	}
@@ -177,7 +177,7 @@ func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter)
 			DNSRelay:       dnsRelay,
 			cfg:            cfg,
 			ateletTLS:      ateletTLS,
-			dnsCorrelation: preview.IsEnabled(preview.GateDNSCorrelationInWorker)},
+			dnsCorrelation: gates != nil && gates.IsEnabled(preview.GateDNSCorrelationInWorker)},
 		nil
 }
 
