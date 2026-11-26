@@ -37,7 +37,7 @@ from typing import Any
 
 import controlplane
 from util import build_and_push
-from workloads import install_all
+from workloads import install_all, resolve
 
 TEST_TYPE = "locust"
 USES_SHARED_WORKLOADS = True
@@ -114,8 +114,8 @@ def pre_test(test: dict[str, Any]) -> None:
     controlplane.shape(cfg)
 
 
-def workloads(test: dict[str, Any]) -> None:
-    """Install the workloads the test's stub asks for. Runs from the repo
+def _stub_workloads(test: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """The (name, config) pairs the test's stub returns. Runs from the repo
     root of the branch under test, so the stub comes from that branch."""
     path = stub_path(test)
     spec = importlib.util.spec_from_file_location("locust_stub", path)
@@ -133,7 +133,20 @@ def workloads(test: dict[str, Any]) -> None:
             os.environ[NO_USERS_ENV] = prev
     if not hasattr(stub, "workloads"):
         raise ValueError(f"{path} does not define workloads(test)")
-    install_all(stub.workloads(test))
+    return list(stub.workloads(test))
+
+
+def check_workloads(test: dict[str, Any]) -> None:
+    """Load the test's stub and look up the workloads it names."""
+    try:
+        resolve(_stub_workloads(test))
+    except ValueError as e:
+        raise ValueError(f"locust test {test.get('name')!r}: {e}") from None
+
+
+def workloads(test: dict[str, Any]) -> None:
+    """Install the workloads the test's stub asks for."""
+    install_all(_stub_workloads(test))
 
 
 def job_tmpl(manifests_dir: str) -> str:

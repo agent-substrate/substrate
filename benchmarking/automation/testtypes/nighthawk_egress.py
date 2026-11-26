@@ -151,6 +151,10 @@ def pre_test(test: dict[str, Any]) -> None:
     run(["benchmarking/nighthawk-egress/deploy-traffic-driver.sh", "--deploy"])
 
 
+def check_workloads(test: dict[str, Any]) -> None:
+    """pre_test deploys the nighthawk-egress workloads, so there is nothing to check."""
+
+
 def workloads(test: dict[str, Any]) -> None:
     """pre_test deploys the nighthawk-egress workloads."""
 

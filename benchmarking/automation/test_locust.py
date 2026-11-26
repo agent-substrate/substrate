@@ -172,6 +172,19 @@ class WorkloadsTest(unittest.TestCase):
                 self.assertEqual(self.installed(test), [("deploy_sh", test)])
         self.assertNotIn(locust.NO_USERS_ENV, os.environ)
 
+    def test_check_workloads(self):
+        with open(REPO_ROOT / "benchmarking/automation/tests.yaml") as f:
+            tests = yaml.safe_load(f)["tests"]
+        for test in tests:
+            if test["type"] == "locust":
+                with self.subTest(test=test["name"]):
+                    locust.check_workloads(test)
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "typo.py").write_text('def workloads(test):\n    return [("deploy-sh", test)]\n')
+            with mock.patch.object(locust, "REPO_STUB_DIR", d):
+                with self.assertRaisesRegex(ValueError, "locust test 't': unknown workload 'deploy-sh'"):
+                    locust.check_workloads(entry(file="/app/tests/typo.py"))
+
     def test_stub_that_needs_locust_fails(self):
         with self.assertRaisesRegex(ValueError, "must load without locust"):
             self.installed(entry(file="/app/tests/sleep.py"))

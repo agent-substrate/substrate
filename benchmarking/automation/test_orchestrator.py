@@ -864,5 +864,33 @@ class RunMetadataTest(unittest.TestCase):
         self.assertEqual(job["spec"]["template"]["spec"]["containers"][0]["args"][-1], md)
 
 
+class CheckWorkloadsTest(unittest.TestCase):
+    def test_main_checks_workloads_before_any_cluster_work(self):
+        entry = {"name": "t", "type": "locust", "targetCluster": "dev", "file": "/app/tests/glutton.py",
+                 "duration": "1m", "users": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            tests_path = os.path.join(tmp, "tests.yaml")
+            with open(tests_path, "w") as f:
+                yaml.safe_dump({"tests": [entry]}, f)
+            args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
+                                      dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      junit_output=None)
+            with (
+                mock.patch("orchestrator.parse_args", return_value=args),
+                mock.patch("orchestrator.check_env_files"),
+                mock.patch("orchestrator.wait_for_docker"),
+                mock.patch("orchestrator.run"),
+                mock.patch("orchestrator.os.chdir"),
+                mock.patch.dict(os.environ),
+                mock.patch.dict(orchestrator._ORIG_ENV),
+                mock.patch("orchestrator.deploy_substrate") as deploy_substrate,
+                mock.patch.object(locust, "check_workloads", side_effect=ValueError("bad stub")),
+                self.assertRaises(SystemExit) as exit_,
+            ):
+                orchestrator.main()
+        self.assertEqual(exit_.exception.code, "bad stub")
+        deploy_substrate.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,7 +21,8 @@ contract). The flow, with the type hooks marked:
   1. Pick the tests.yaml entries named by --test-name (default: all) and
      validate them before any other work [hook: validate].
   2. Wait for docker; clone the substrate branch once, or build
-     --substrate-dir as it is.
+     --substrate-dir as it is. Check every test's workloads against the
+     checkout before any cluster work [hook: check_workloads].
   3. Per test entry:
      a. Source the target cluster's env file, or --env-file; gcloud/
         docker/kubectl setup and the runner image build [hook:
@@ -677,6 +678,13 @@ def main() -> None:
             ]
         )
     os.chdir(substrate_dir)
+    # Stubs come from the checkout, so they can only be checked now. A
+    # problem fails every test that uses the stub, so stop before the loop.
+    try:
+        for t in tests:
+            TYPES[test_type(t)].check_workloads(t)
+    except ValueError as e:
+        sys.exit(str(e))
     tag = build_tag(substrate_dir)
     print(f"Building {tag} from {substrate_dir}", flush=True)
 

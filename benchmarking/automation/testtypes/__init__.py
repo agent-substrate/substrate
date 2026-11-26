@@ -19,6 +19,9 @@ Each module implements the TestType hooks, called in lifecycle order:
   validate(test)        preflight, before any cluster work. Raises
                         ValueError on a malformed entry; may normalize it
                         (nighthawk-ingress requires workerCount).
+  check_workloads(test) after the checkout, before any cluster work, for
+                        every test: raises ValueError if the test's
+                        workloads can't be resolved from the checkout.
   build_image(commit)   builds + pushes the runner image; called lazily,
                         once per (target cluster, type).
   pre_test(test)        after deploy_substrate, before workloads: the
@@ -56,6 +59,7 @@ class TestType(Protocol):
     USES_SHARED_WORKLOADS: bool
 
     def validate(self, test: dict[str, Any]) -> None: ...
+    def check_workloads(self, test: dict[str, Any]) -> None: ...
     def build_image(self, commit: str) -> str: ...
     def pre_test(self, test: dict[str, Any]) -> None: ...
     def workloads(self, test: dict[str, Any]) -> None: ...
@@ -77,6 +81,7 @@ TYPES: dict[str, TestType] = {
 for _name, _mod in TYPES.items():
     for _hook in (
         "validate",
+        "check_workloads",
         "build_image",
         "pre_test",
         "workloads",

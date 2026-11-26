@@ -185,6 +185,10 @@ def pre_test(test: dict[str, Any]) -> None:
     )
 
 
+def check_workloads(test: dict[str, Any]) -> None:
+    """Always deploy_sh, so there is nothing to check."""
+
+
 def workloads(test: dict[str, Any]) -> None:
     """Every nighthawk-ingress test uses deploy.sh's default workloads."""
     install_all([("deploy_sh", test)])

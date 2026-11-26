@@ -40,13 +40,18 @@ WORKLOADS: dict[str, Workload] = {
 }
 
 
-def install_all(entries: Iterable[tuple[str, dict[str, Any]]]) -> None:
-    """Install each (name, config) pair in order. Raises ValueError on an
-    unknown name, before anything is installed."""
+def resolve(entries: Iterable[tuple[str, dict[str, Any]]]) -> list[tuple[Workload, dict[str, Any]]]:
+    """Look up each (name, config) pair. Raises ValueError on an unknown name."""
     resolved = []
     for name, config in entries:
         if name not in WORKLOADS:
             raise ValueError(f"unknown workload {name!r} (want one of {list(WORKLOADS)})")
         resolved.append((WORKLOADS[name], config))
-    for module, config in resolved:
+    return resolved
+
+
+def install_all(entries: Iterable[tuple[str, dict[str, Any]]]) -> None:
+    """Install each (name, config) pair in order. Raises ValueError on an
+    unknown name, before anything is installed."""
+    for module, config in resolve(entries):
         module.install(config)
