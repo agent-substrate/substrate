@@ -222,7 +222,6 @@
               "DAC_OVERRIDE",
               "FOWNER",
               "CHOWN",
-              "MKNOD",
               "SETFCAP",
               "FSETID",
               "SETPCAP"
