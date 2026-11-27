@@ -3778,3 +3778,22 @@ func TestAssignWorkerAttempt_RefusesChangedOverhead(t *testing.T) {
 		t.Errorf("assignment.Resources = %v, want %v", got, wantBooking)
 	}
 }
+
+func TestAssignWorkerAttempt_BooksRequests(t *testing.T) {
+	cached := contendedWorker("pod-a")
+	cached.Status.Capacity = &ateapi.WorkerResources{Actors: 4, CpuMillicores: 1000, MemoryBytes: 1 << 30}
+	w, actor, _ := newContendedWorkflow(t, &filledUpScheduler{workers: []*ateapi.Worker{cached}})
+	w.scheduler = scheduling.New(w.workerCache)
+
+	tmpl := &ateapi.ActorTemplate{Resources: &ateapi.ResourceRequirements{
+		Limits:   &ateapi.Resources{CpuMillicores: 2000, MemoryBytes: 2 << 30},
+		Requests: &ateapi.Resources{CpuMillicores: 250, MemoryBytes: 256 << 20},
+	}}
+	if _, _, err := w.assignWorkerAttempt(context.Background(), resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, store.Precondition{}); err != nil {
+		t.Fatalf("assignWorkerAttempt() = %v", err)
+	}
+	got := w.store.(*contentionStore).boundAssignment.GetResources()
+	if got.GetCpuMillicores() != 250 || got.GetMemoryBytes() != 256<<20 {
+		t.Errorf("assignment resources = %v, want 250m, 256Mi", got)
+	}
+}

@@ -4203,6 +4203,85 @@ func TestActorLifecycle_DeleteExternalVolumeClassAfterProvisioning(t *testing.T)
 	}
 }
 
+// TestResumeActor_BooksRequestsAndForwardsLimits verifies that resuming actors
+// whose template sets resource requests below limits books the requested
+// resources against worker capacity while forwarding both limits and requests
+// to atelet, and releases the booked resources when the actors are deleted.
+func TestResumeActor_BooksRequestsAndForwardsLimits(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	// Worker capacity (2000m, 1Gi) is half the template's limits (4000m, 2Gi)
+	// yet fits two actors at their requests (250m, 256Mi).
+	w := h.AddWorker(pool, node, harness.WithActorCapacity(2), harness.WithResourceCapacity("2", "1Gi"))
+
+	tmpl, err := h.Control.CreateActorTemplate(t.Context(), &ateapi.CreateActorTemplateRequest{
+		ActorTemplate: &ateapi.ActorTemplate{
+			Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: "tmpl-req"},
+			SnapshotConfig: &ateapi.SnapshotConfig{
+				GoldenSnapshotConfig: &ateapi.GoldenSnapshotConfig{Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED},
+			},
+			Containers: []*ateapi.Container{{
+				Name:    "main",
+				Image:   harness.Image,
+				Command: []string{"/main"},
+			}},
+			WorkerSelector: &ateapi.Selector{MatchLabels: pool.Labels},
+			Resources: &ateapi.ResourceRequirements{
+				Limits:   resources.CPUMemory(4000, 2<<30),
+				Requests: resources.CPUMemory(250, 256<<20),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateActorTemplate: %v", err)
+	}
+
+	workerBefore := h.GetWorker(w)
+	var actors []*ateapi.Actor
+	for _, name := range []string{"a1", "a2"} {
+		actor, err := h.Control.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: name},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: as, Name: tmpl.GetMetadata().GetName()},
+		}})
+		if err != nil {
+			t.Fatalf("CreateActor %s: %v", name, err)
+		}
+		actors = append(actors, actor)
+
+		rec := node.Atelet.RecordCalls()
+		if _, err := h.ResumeActorWithRetries(t.Context(), &ateapi.ResumeActorRequest{Actor: harness.ActorRef(actor)}); err != nil {
+			t.Fatalf("ResumeActor %s: %v", name, err)
+		}
+		runReq := onlyCall[*ateletpb.RunRequest](t, rec)
+		wantRes := &ateletpb.ResourceRequirements{
+			Limits:   &ateletpb.Resources{CpuMillicores: 4000, MemoryBytes: 2 << 30},
+			Requests: &ateletpb.Resources{CpuMillicores: 250, MemoryBytes: 256 << 20},
+		}
+		if diff := cmp.Diff(wantRes, runReq.GetResources(), protocmp.Transform()); diff != "" {
+			t.Errorf("atelet RunRequest resources for %s (-want +got):\n%s", name, diff)
+		}
+	}
+
+	wantWorker := mutated(workerBefore, func(wk *ateapi.Worker) {
+		wk.Status.Allocated = &ateapi.WorkerResources{Actors: 2, CpuMillicores: 500, MemoryBytes: 512 << 20}
+	})
+	if diff := cmp.Diff(wantWorker, h.GetWorker(w), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("worker after resuming two actors (-want +got):\n%s", diff)
+	}
+
+	for _, actor := range actors {
+		if _, err := h.Control.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: harness.ActorRef(actor)}); err != nil {
+			t.Fatalf("DeleteActor %s: %v", actor.GetMetadata().GetName(), err)
+		}
+	}
+	if diff := cmp.Diff(workerBefore, h.GetWorker(w), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("worker after deleting both actors (-want +got):\n%s", diff)
+	}
+}
+
 // checkCrashMessage fails the test unless the actor's crash message contains
 // each of parts.
 func checkCrashMessage(t *testing.T, actor *ateapi.Actor, parts ...string) {
