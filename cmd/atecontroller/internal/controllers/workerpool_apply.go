@@ -406,7 +406,7 @@ func fieldRefEnv(name, fieldPath string) *corev1ac.EnvVarApplyConfiguration {
 // gofer fails with "cannot create gofer process: fork/exec /proc/self/exe:
 // operation not permitted"), worker mounts need SYS_ADMIN, actor networking
 // needs NET_ADMIN/NET_RAW, and rootfs ownership and modes need
-// DAC_OVERRIDE/FOWNER/CHOWN.
+// DAC_OVERRIDE/FOWNER/CHOWN. NET_BIND_SERVICE lets atunnel bind port 443.
 //
 // IPC_LOCK lets runsc create each sandbox's pin ring, a *disabled* io_uring
 // used to parallelize kernel FD release operations with gVisor's own teardown
@@ -424,7 +424,7 @@ func fieldRefEnv(name, fieldPath string) *corev1ac.EnvVarApplyConfiguration {
 // missing capabilities. Since Linux 5.8, creating the 0:0 overlay whiteouts
 // does not require MKNOD.
 var workerGvisorCapabilities = []corev1.Capability{
-	"NET_ADMIN", "SYS_ADMIN", "SETUID", "SETGID", "DAC_OVERRIDE",
+	"NET_BIND_SERVICE", "NET_ADMIN", "SYS_ADMIN", "SETUID", "SETGID", "DAC_OVERRIDE",
 	"FOWNER", "CHOWN", "NET_RAW", "SETFCAP", "IPC_LOCK",
 }
 
@@ -432,8 +432,8 @@ var workerGvisorCapabilities = []corev1.Capability{
 // (virtiofsdArgs in cmd/ateworker-microvm/internal/kata drops MKNOD with
 // --modcaps=-mknod and turns file handles off so DAC_READ_SEARCH is not
 // requested), plus NET_ADMIN and SYS_ADMIN for worker networking and mounts.
-// FSETID preserves setgid files. MKNOD is not granted: guest containers cannot
-// add MKNOD, the virtio-fs share is mounted nodev, and 0:0 overlay whiteouts
+// NET_BIND_SERVICE lets atunnel bind port 443. FSETID preserves setgid files.
+// MKNOD is not granted: guest containers cannot add MKNOD, the virtio-fs share is mounted nodev, and 0:0 overlay whiteouts
 // have not required CAP_MKNOD since Linux 5.8. Unlike gVisor, this runtime
 // does not need NET_RAW.
 //
@@ -447,7 +447,7 @@ var workerGvisorCapabilities = []corev1.Capability{
 // The hypervisor devices are not capabilities: they come from atelet's device
 // plugin (see maybeApplyMicroVMPodShape).
 var workerMicroVMCapabilities = []corev1.Capability{
-	"NET_ADMIN", "SYS_ADMIN", "SETUID", "SETGID", "DAC_OVERRIDE",
+	"NET_BIND_SERVICE", "NET_ADMIN", "SYS_ADMIN", "SETUID", "SETGID", "DAC_OVERRIDE",
 	"FOWNER", "CHOWN", "SETFCAP", "FSETID", "SETPCAP",
 }
 
