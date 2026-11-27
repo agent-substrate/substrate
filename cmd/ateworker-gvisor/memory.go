@@ -30,8 +30,9 @@ const (
 )
 
 // memoryReservedBytes is what the worker keeps from actors: its own process,
-// and the page cache of the checkpoints it lets write at once, which leaves
-// the actor's cgroup with its sentry (see isolateCheckpointCache).
+// and the page cache of the checkpoints it lets write at once, which may grow
+// checkpointWriteHeadroom past what the actor booked (see
+// checkpointCacheLimit).
 const memoryReservedBytes = 32<<20 + checkpointWriteSlots*checkpointWriteHeadroom
 
 // unbookedMemory is the worker's reported memory capacity less what its
@@ -46,29 +47,41 @@ func (s *AteWorkerService) unbookedMemory(podLimit int64) int64 {
 	return unbooked
 }
 
-// checkpointCacheLimit returns the memory.high for the actor's checkpoint
-// cgroup, 0 for none, and what it borrowed for it.
+// cacheLimit is what checkpointCacheLimit returns.
+type cacheLimit struct {
+	// high is how far the page cache of the actor's checkpoint may grow.
+	// Zero means no limit.
+	high int64
+	// leafUsed is the sandbox leaf's memory.current.
+	// Zero means it couldn't be read.
+	leafUsed int64
+	// borrowed is what checkpointCacheLimit borrowed for the cache.
+	borrowed int64
+}
+
+// checkpointCacheLimit returns how far the page cache of the actor's
+// checkpoint may grow.
 //
 // The checkpoint writes about as much as the sandbox holds through the page
-// cache, charged to the checkpoint cgroup. At the worker pod's memory limit
+// cache, charged to the worker pod. At the worker pod's memory limit
 // that can OOM-kill the whole pod, so the cache may only grow into what the
 // actor booked and the sandbox left untouched, plus what it can borrow. When
 // the pod can lend all of it there is no limit: memory.high also shrinks the
 // cgroup's dirty page limit, which throttles the write to the disk.
-func (s *AteWorkerService) checkpointCacheLimit(hosted *hostedActor, actorUID string) (high, borrowed int64) {
+func (s *AteWorkerService) checkpointCacheLimit(hosted *hostedActor, actorUID string) cacheLimit {
 	used, err := cgroup.ActorLeafMemory(ocispec.GVisorCgroupLeaf(actorUID, ocispec.SandboxID))
 	if err != nil {
-		return checkpointWriteHeadroom, 0
+		return cacheLimit{high: checkpointWriteHeadroom}
 	}
-	borrowed = s.borrow.Take(used)
+	borrowed := s.borrow.Take(used)
 	if borrowed >= used {
-		return 0, borrowed
+		return cacheLimit{leafUsed: used, borrowed: borrowed}
 	}
 	var booked int64
 	if hosted != nil {
 		booked = hosted.memoryBytes
 	}
-	return max(checkpointWriteHeadroom, booked-used) + borrowed, borrowed
+	return cacheLimit{high: max(checkpointWriteHeadroom, booked-used) + borrowed, leafUsed: used, borrowed: borrowed}
 }
 
 // checkpointFlush returns the flush func for a checkpoint's writeback, given
