@@ -72,7 +72,7 @@ func (c *apiClient) getJSON(ctx context.Context, path string, out any) error {
 		return err
 	}
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("GET %s: status %d: %s", path, resp.StatusCode, bytes.TrimSpace(b))
+		return &StatusError{Method: http.MethodGet, Path: path, StatusCode: resp.StatusCode, Body: string(bytes.TrimSpace(b))}
 	}
 	return json.Unmarshal(b, out)
 }
@@ -101,9 +101,23 @@ func (c *apiClient) put(ctx context.Context, path string, body any) error {
 	defer resp.Body.Close()
 	msg, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return fmt.Errorf("PUT %s: status %d: %s", path, resp.StatusCode, bytes.TrimSpace(msg))
+		return &StatusError{Method: http.MethodPut, Path: path, StatusCode: resp.StatusCode, Body: string(bytes.TrimSpace(msg))}
 	}
 	return nil
+}
+
+// StatusError is returned when cloud-hypervisor answers a REST request with a
+// non-2xx HTTP status, so callers can distinguish a VMM-level rejection from a
+// transport or readiness failure.
+type StatusError struct {
+	Method     string
+	Path       string
+	StatusCode int
+	Body       string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("%s %s: status %d: %s", e.Method, e.Path, e.StatusCode, e.Body)
 }
 
 // snapshotConfig is the body of /api/v1/vm.snapshot.
