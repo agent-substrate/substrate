@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"strings"
 	"sync"
 
@@ -382,33 +383,45 @@ func serviceAccountTokenDialOption(ctx context.Context, clientset *kubernetes.Cl
 	return grpc.WithPerRPCCredentials(bearerTokenCreds(token.Status.Token)), nil
 }
 
-// fileBearerTokenCredentials opens and validates path upfront so missing or
-// malformed token files fail before dialing. Regular files (including symlinks
-// to projected tokens) are re-read per RPC for rotation; non-regular files such
-// as pipes or process substitutions are read once.
-func fileBearerTokenCredentials(path string) (credentials.PerRPCCredentials, error) {
-	f, err := os.Open(path)
+// maxBearerTokenBytes bounds token reads above any practical JWT or HTTP/2
+// authorization header so accidental files such as /dev/zero or large binaries
+// fail quickly without exhausting memory.
+const maxBearerTokenBytes = 64 << 10
+
+// fileBearerTokenCredentials opens and validates tokenPath upfront so missing
+// or malformed token files fail before dialing. Regular files (including
+// symlinks to projected tokens) are re-read per RPC for rotation; non-regular
+// files and fd paths (/dev/stdin, /dev/fd/*, /proc/self/fd/*) are read once.
+func fileBearerTokenCredentials(tokenPath string) (credentials.PerRPCCredentials, error) {
+	f, err := os.Open(tokenPath)
 	if err != nil {
-		return nil, fmt.Errorf("read bearer token file %q: %w", path, err)
+		return nil, fmt.Errorf("read bearer token file %q: %w", tokenPath, err)
 	}
 	defer f.Close()
 
 	info, err := f.Stat()
 	if err != nil {
-		return nil, fmt.Errorf("read bearer token file %q: %w", path, err)
+		return nil, fmt.Errorf("read bearer token file %q: %w", tokenPath, err)
 	}
-	b, err := io.ReadAll(f)
+	creds, err := readBearerToken(f)
 	if err != nil {
-		return nil, fmt.Errorf("read bearer token file %q: %w", path, err)
+		return nil, fmt.Errorf("bearer token file %q: %w", tokenPath, err)
 	}
-	token, err := parseBearerToken(b)
-	if err != nil {
-		return nil, fmt.Errorf("bearer token file %q: %w", path, err)
+	if !info.Mode().IsRegular() || isFDPath(tokenPath) {
+		return creds, nil
 	}
-	if !info.Mode().IsRegular() {
-		return bearerTokenCreds(token), nil
-	}
-	return fileBearerTokenCreds(path), nil
+	return fileBearerTokenCreds(tokenPath), nil
+}
+
+// isFDPath reports whether p refers to a process file-descriptor path. Opening
+// these paths on macOS shares the underlying file offset, so they must be read
+// once even when the descriptor points to a regular file.
+func isFDPath(p string) bool {
+	cleaned := path.Clean(p)
+	return cleaned == "/dev/stdin" ||
+		strings.HasPrefix(cleaned, "/dev/fd/") ||
+		strings.HasPrefix(cleaned, "/proc/self/fd/") ||
+		strings.HasPrefix(cleaned, "/proc/thread-self/fd/")
 }
 
 // parseBearerToken trims surrounding whitespace and rejects empty tokens or
@@ -427,9 +440,12 @@ func parseBearerToken(raw []byte) (string, error) {
 }
 
 func readBearerToken(r io.Reader) (bearerTokenCreds, error) {
-	b, err := io.ReadAll(r)
+	b, err := io.ReadAll(io.LimitReader(r, maxBearerTokenBytes+1))
 	if err != nil {
 		return "", err
+	}
+	if len(b) > maxBearerTokenBytes {
+		return "", fmt.Errorf("token exceeds %d bytes", maxBearerTokenBytes)
 	}
 	token, err := parseBearerToken(b)
 	if err != nil {
@@ -452,15 +468,16 @@ func (c bearerTokenCreds) RequireTransportSecurity() bool { return true }
 type fileBearerTokenCreds string
 
 func (c fileBearerTokenCreds) GetRequestMetadata(_ context.Context, _ ...string) (map[string]string, error) {
-	b, err := os.ReadFile(string(c))
+	f, err := os.Open(string(c))
 	if err != nil {
 		return nil, fmt.Errorf("read bearer token file %q: %w", c, err)
 	}
-	token, err := parseBearerToken(b)
+	defer f.Close()
+	creds, err := readBearerToken(f)
 	if err != nil {
 		return nil, fmt.Errorf("bearer token file %q: %w", c, err)
 	}
-	return map[string]string{"authorization": "Bearer " + token}, nil
+	return creds.GetRequestMetadata(context.Background())
 }
 
 func (c fileBearerTokenCreds) RequireTransportSecurity() bool { return true }

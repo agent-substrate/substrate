@@ -100,6 +100,8 @@ func TestReadBearerToken(t *testing.T) {
 		wantErr string
 	}{
 		{name: "valid with surrounding whitespace", input: "  some-token \r\n", want: "some-token"},
+		{name: "max token size", input: strings.Repeat("a", maxBearerTokenBytes), want: bearerTokenCreds(strings.Repeat("a", maxBearerTokenBytes))},
+		{name: "exceeds max token size", input: strings.Repeat("a", maxBearerTokenBytes+1), wantErr: "token exceeds"},
 		{name: "empty", input: " \n", wantErr: "token is empty"},
 		{name: "multiline yaml", input: "bindings:\n- role: owner\n", wantErr: wantASCIIErr},
 		{name: "internal space", input: "Bearer some-token\n", wantErr: wantASCIIErr},
@@ -166,12 +168,14 @@ func TestFileBearerTokenCreds(t *testing.T) {
 
 func TestFileBearerTokenCredentials_SymlinkRotation(t *testing.T) {
 	dir := t.TempDir()
-	target := filepath.Join(dir, "projected-token")
+	target1 := filepath.Join(dir, "projected-token-v1")
+	target2 := filepath.Join(dir, "projected-token-v2")
 	link := filepath.Join(dir, "token")
-	if err := os.WriteFile(target, []byte("v1-token\n"), 0o600); err != nil {
+	tmpLink := filepath.Join(dir, "token.next")
+	if err := os.WriteFile(target1, []byte("v1-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(target, link); err != nil {
+	if err := os.Symlink(target1, link); err != nil {
 		t.Fatal(err)
 	}
 
@@ -179,9 +183,22 @@ func TestFileBearerTokenCredentials_SymlinkRotation(t *testing.T) {
 	if err != nil {
 		t.Fatalf("fileBearerTokenCredentials(symlink) error = %v", err)
 	}
-	if err := os.WriteFile(target, []byte("v2-token\n"), 0o600); err != nil {
+
+	// Atomically retarget the symlink and remove the old target, matching
+	// Kubernetes projected ServiceAccount token rotation.
+	if err := os.WriteFile(target2, []byte("v2-token\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink(target2, tmpLink); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmpLink, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(target1); err != nil {
+		t.Fatal(err)
+	}
+
 	md, err := creds.GetRequestMetadata(context.Background())
 	if err != nil {
 		t.Fatalf("GetRequestMetadata() error = %v", err)
@@ -191,11 +208,36 @@ func TestFileBearerTokenCredentials_SymlinkRotation(t *testing.T) {
 	}
 }
 
+func TestIsFDPath(t *testing.T) {
+	tests := []struct {
+		path string
+		want bool
+	}{
+		{"/dev/stdin", true},
+		{"/dev/fd/3", true},
+		{"/dev/fd/../stdin", true},
+		{"/proc/self/fd/0", true},
+		{"/proc/thread-self/fd/4", true},
+		{"/dev/fd", false},
+		{"/var/run/secrets/kubernetes.io/serviceaccount/token", false},
+	}
+	for _, tc := range tests {
+		if got := isFDPath(tc.path); got != tc.want {
+			t.Errorf("isFDPath(%q) = %t, want %t", tc.path, got, tc.want)
+		}
+	}
+}
+
 func TestLoadKubeConfig(t *testing.T) {
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	t.Setenv("KUBERNETES_SERVICE_PORT", "")
 
 	dir := t.TempDir()
+	emptyHome := filepath.Join(dir, "empty-home")
+	origHomeFile := clientcmd.RecommendedHomeFile
+	clientcmd.RecommendedHomeFile = filepath.Join(emptyHome, ".kube", "config")
+	t.Cleanup(func() { clientcmd.RecommendedHomeFile = origHomeFile })
+
 	emptyFile := filepath.Join(dir, "empty")
 	if err := os.WriteFile(emptyFile, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -216,6 +258,12 @@ func TestLoadKubeConfig(t *testing.T) {
 			name:           "valid kubeconfig",
 			kubeconfigFlag: validFile,
 			wantHost:       "https://127.0.0.1:6443",
+		},
+		{
+			name:         "missing default kubeconfig",
+			wantEmptyErr: true,
+			wantErr:      "kubectl config get-contexts",
+			notWantErr:   "KUBERNETES_MASTER",
 		},
 		{
 			name:          "empty KUBECONFIG env",
@@ -241,7 +289,7 @@ func TestLoadKubeConfig(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("HOME", filepath.Join(dir, "empty-home"))
+			t.Setenv("HOME", emptyHome)
 			t.Setenv("KUBECONFIG", tc.kubeconfigEnv)
 
 			cfg, err := LoadKubeConfig(tc.kubeconfigFlag, "")

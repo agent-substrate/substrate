@@ -18,6 +18,7 @@ package ateclient
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -26,8 +27,8 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func TestFileBearerTokenCredentials_FIFO(t *testing.T) {
-	t.Run("read once and reused on RPCs", func(t *testing.T) {
+func TestFileBearerTokenCredentials_SingleRead(t *testing.T) {
+	t.Run("fifo is read once and reused on RPCs", func(t *testing.T) {
 		fifoPath := filepath.Join(t.TempDir(), "token.fifo")
 		if err := unix.Mkfifo(fifoPath, 0o600); err != nil {
 			t.Fatalf("Mkfifo: %v", err)
@@ -81,6 +82,38 @@ func TestFileBearerTokenCredentials_FIFO(t *testing.T) {
 		_, err := NewClient(context.Background(), emptyKubeconfig, "", "", fifoPath, false)
 		if err == nil || !strings.Contains(err.Error(), "no Kubernetes cluster context configured") {
 			t.Fatalf("NewClient() error = %v, want empty kubeconfig error", err)
+		}
+	})
+
+	t.Run("fd path to regular file is read once and reused on RPCs", func(t *testing.T) {
+		tokenFile := filepath.Join(t.TempDir(), "token")
+		if err := os.WriteFile(tokenFile, []byte("fd-token\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Open(tokenFile)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+
+		fdPath := fmt.Sprintf("/dev/fd/%d", f.Fd())
+		creds, err := fileBearerTokenCredentials(fdPath)
+		if err != nil {
+			t.Fatalf("fileBearerTokenCredentials(%q) error = %v", fdPath, err)
+		}
+		// Close and remove the backing file so re-opening fdPath would fail.
+		if err := f.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(tokenFile); err != nil {
+			t.Fatal(err)
+		}
+		md, err := creds.GetRequestMetadata(context.Background())
+		if err != nil {
+			t.Fatalf("GetRequestMetadata() after fd close error = %v", err)
+		}
+		if got := md["authorization"]; got != "Bearer fd-token" {
+			t.Errorf("authorization = %q, want %q", got, "Bearer fd-token")
 		}
 	})
 }
