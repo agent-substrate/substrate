@@ -608,3 +608,51 @@ func TestCache_AddHandler_SeesRelistChanges(t *testing.T) {
 		t.Errorf("pod3 versions (-want +got):\n%s", diff)
 	}
 }
+
+func TestCache_Relist_NonPositiveIntervalDisablesPeriodicRelist(t *testing.T) {
+	w1 := makeWorker("ns", "pod1", 1)
+	fs := newFakeStore(w1)
+	c := workercache.New(fs, 0)
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// Update store without emitting a watch event; with periodic relist
+	// disabled, the cache must keep serving w1 without relisting or panicking.
+	w2 := makeWorker("ns", "pod2", 1)
+	fs.setWorkers(w1, w2)
+	time.Sleep(40 * time.Millisecond)
+
+	got, err := c.Workers()
+	if err != nil {
+		t.Fatalf("Workers: %v", err)
+	}
+	if diff := cmp.Diff([]*ateapi.Worker{w1}, got, protocmp.Transform(), workerSortOpt); diff != "" {
+		t.Errorf("workers mismatch with disabled relist (-want +got):\n%s", diff)
+	}
+}
+
+func TestCache_Relist_ContinuesAfterDisconnectResync(t *testing.T) {
+	w1 := makeWorker("ns", "pod1", 1)
+	fs := newFakeStore(w1)
+	c := workercache.New(fs, 15*time.Millisecond)
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// Disconnect and resync with w1, then add w2 silently to verify periodic
+	// relists keep firing after the timer is reset on resync.
+	fs.disconnect()
+	eventually(t, func() bool {
+		fs.mu.Lock()
+		defer fs.mu.Unlock()
+		return fs.closes == 1
+	}, 2*time.Second)
+
+	w2 := makeWorker("ns", "pod2", 1)
+	fs.setWorkers(w1, w2)
+	eventually(t, func() bool {
+		ws, err := c.Workers()
+		return err == nil && len(ws) == 2
+	}, 2*time.Second)
+}
