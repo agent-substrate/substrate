@@ -181,6 +181,91 @@ func TestWorkerCountSkipsWhenCacheNotReady(t *testing.T) {
 	}
 }
 
+// newActorCountReader registers ate.actors against a local ManualReader-backed
+// provider so tests stay parallel-safe and never touch the global meter
+// provider.
+func newActorCountReader(t *testing.T, actors func(context.Context) ([]*ateapi.Actor, error)) *sdkmetric.ManualReader {
+	t.Helper()
+	reader := sdkmetric.NewManualReader()
+	mp := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	if err := RegisterActorCount(mp.Meter("ateapi"), actors); err != nil {
+		t.Fatalf("RegisterActorCount: %v", err)
+	}
+	return reader
+}
+
+// actorWithState builds an actor whose status reports state.
+func actorWithState(state ateapi.ActorState) *ateapi.Actor {
+	return &ateapi.Actor{Status: &ateapi.ActorStatus{State: state}}
+}
+
+func actorStateCounts(sum metricdata.Sum[int64]) map[string]int64 {
+	got := make(map[string]int64)
+	for _, dp := range sum.DataPoints {
+		state, _ := dp.Attributes.Value(ateattr.ActorStateKey)
+		got[state.AsString()] = dp.Value
+	}
+	return got
+}
+
+// TestActorCountTally covers the tally across every actor state, including the
+// zero-seeded states no actor currently occupies.
+func TestActorCountTally(t *testing.T) {
+	actors := func(context.Context) ([]*ateapi.Actor, error) {
+		return []*ateapi.Actor{
+			actorWithState(ateapi.ActorState_ACTOR_STATE_RUNNING),
+			actorWithState(ateapi.ActorState_ACTOR_STATE_RUNNING),
+			actorWithState(ateapi.ActorState_ACTOR_STATE_SUSPENDED),
+		}, nil
+	}
+	reader := newActorCountReader(t, actors)
+
+	m := mustMetric(t, reader, actorsMetric)
+	if m.Unit != "{actor}" {
+		t.Errorf("unit = %q, want {actor}", m.Unit)
+	}
+	sum, ok := m.Data.(metricdata.Sum[int64])
+	if !ok {
+		t.Fatalf("data type = %T, want Sum[int64]", m.Data)
+	}
+	if sum.IsMonotonic {
+		t.Errorf("IsMonotonic = true, want false (updowncounter, not counter)")
+	}
+
+	got := actorStateCounts(sum)
+	want := map[string]int64{
+		ateattr.ActorStateResuming:   0,
+		ateattr.ActorStateRunning:    2,
+		ateattr.ActorStateSuspending: 0,
+		ateattr.ActorStateSuspended:  1,
+		ateattr.ActorStateCrashed:    0,
+		ateattr.ActorStateDeleting:   0,
+		ateattr.ActorStateReverting:  0,
+		ateattr.ActorStateUnknown:    0,
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d series, want %d: %v", len(got), len(want), got)
+	}
+	for k, v := range want {
+		if gv, ok := got[k]; !ok || gv != v {
+			t.Errorf("state %q = %d (present=%v), want %d", k, gv, ok, v)
+		}
+	}
+}
+
+// TestActorCountSkipsWhenStoreNotReady asserts the callback emits nothing when
+// the store is unreachable, so we never publish misleading zero-valued points.
+func TestActorCountSkipsWhenStoreNotReady(t *testing.T) {
+	notReady := func(context.Context) ([]*ateapi.Actor, error) {
+		return nil, context.DeadlineExceeded
+	}
+	reader := newActorCountReader(t, notReady)
+
+	if _, ok := collectMetric(t, reader, actorsMetric); ok {
+		t.Errorf("%s was collected, want no datapoints while store not ready", actorsMetric)
+	}
+}
+
 // newTestInstruments builds the lifecycle/scheduler histograms on a local
 // ManualReader-backed provider so tests stay parallel-safe and never touch the
 // global meter provider.

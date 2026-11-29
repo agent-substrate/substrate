@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/hardware"
@@ -32,7 +33,81 @@ const (
 	lifecycleOpDurationMetric = "ate.actor.lifecycle.operation.duration"
 	schedulerAssignmentMetric = "ate.scheduler.assignment.duration"
 	actorCrashesMetric        = "ate.actor.crashes"
+	actorsMetric              = "ate.actors"
 )
+
+var actorStates = []string{
+	ateattr.ActorStateResuming,
+	ateattr.ActorStateRunning,
+	ateattr.ActorStateSuspending,
+	ateattr.ActorStateSuspended,
+	ateattr.ActorStateCrashed,
+	ateattr.ActorStateDeleting,
+	ateattr.ActorStateReverting,
+	ateattr.ActorStateUnknown,
+}
+
+// RegisterActorCount wires the ate.actors observable against actors (a full
+// scan over the actor store in prod; see FetchAllActors). Actor counts are
+// spatially summable over states, which is the UpDownCounter contract; a
+// gauge would be wrong for a value meant to be summed.
+//
+// TODO: this re-reads and unmarshals every actor row on each collection tick
+// because the actors table has no indexed state column. Once one exists, back
+// this with a GROUP BY state aggregate query instead of a full scan.
+func RegisterActorCount(meter metric.Meter, actors func(ctx context.Context) ([]*ateapi.Actor, error)) error {
+	counter, err := meter.Int64ObservableUpDownCounter(
+		actorsMetric,
+		metric.WithUnit("{actor}"),
+		metric.WithDescription("Number of actors by state."),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s updowncounter: %w", actorsMetric, err)
+	}
+
+	_, err = meter.RegisterCallback(func(ctx context.Context, o metric.Observer) error {
+		all, err := actors(ctx)
+		if err != nil {
+			// Store unavailable this cycle: skip the whole observation rather
+			// than observe zero.
+			return nil
+		}
+		tally := make(map[string]int64, len(actorStates))
+		for _, s := range actorStates {
+			tally[s] = 0
+		}
+		for _, a := range all {
+			tally[ateattr.ActorStateValue(a.GetStatus().GetState())]++
+		}
+		for state, n := range tally {
+			o.ObserveInt64(counter, n, metric.WithAttributes(ateattr.ActorStateKey.String(state)))
+		}
+		return nil
+	}, counter)
+	if err != nil {
+		return fmt.Errorf("register %s callback: %w", actorsMetric, err)
+	}
+	return nil
+}
+
+// FetchAllActors pages through every actor in s across all atespaces. It
+// exists to feed RegisterActorCount; see that function's TODO about the cost
+// of doing this on every collection tick.
+func FetchAllActors(ctx context.Context, s store.Interface) ([]*ateapi.Actor, error) {
+	var all []*ateapi.Actor
+	opts := store.ListOptions{PageSize: store.DefaultPageSize}
+	for {
+		page, err := s.ListActors(ctx, "", opts)
+		if err != nil {
+			return nil, fmt.Errorf("listing actors: %w", err)
+		}
+		all = append(all, page.Items...)
+		if page.NextPageToken == "" {
+			return all, nil
+		}
+		opts.PageToken = page.NextPageToken
+	}
+}
 
 var actorCrashesCounter metric.Int64Counter
 

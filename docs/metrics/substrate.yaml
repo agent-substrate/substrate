@@ -215,11 +215,6 @@ blind_spots:
       The code has a TODO for metrics. If the view of the fleet is old, the
       scheduler assigns a worker that is not in operation. This looks like a
       resume failure with no cause in the scheduler data.
-  - area: actor population
-    brief: >
-      Nothing counts the actors by state. These metrics count the operations and
-      not the actors. They can count one actor more than one time. Issue #433
-      has the ate.actors instrument. It does not exist at this time.
   - area: image cache cost and eviction
     code: internal/imagecache
     brief: >

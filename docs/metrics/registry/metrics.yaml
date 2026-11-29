@@ -86,8 +86,10 @@ groups:
         stability: development
         brief: The state the actor is in now.
         note: >
-          Logs only. It is bounded, but it is only ever recorded beside actor
-          identity, which no metric may carry. The values mirror
+          Bounded. Events record it beside actor identity; a metric may carry
+          it only when it does not, by the cardinality rule no-actor-identity in
+          docs/metrics/substrate.yaml. ate.actors is such a metric: it reports a
+          count per state, never a per-actor series. The values mirror
           ateapi.ActorState with the ACTOR_STATE_ prefix dropped, so the log
           vocabulary and the state machine cannot fork.
         type:
@@ -872,6 +874,33 @@ groups:
       - ref: ate.workerpool.name
         requirement_level:
           conditionally_required: The actor has a worker.
+
+  - id: metric.ate.actors
+    type: metric
+    metric_name: ate.actors
+    instrument: updowncounter
+    unit: "{actor}"
+    stability: development
+    brief: The number of actors, by state.
+    note: >
+      ateapi reads this value with a callback that pages through every actor
+      in the store and tallies ate.actor.state, so a sum across the states is
+      the total actor count. deleted carries no series, because a deleted
+      actor's row is gone before the next collection. The default install
+      runs two ateapi replicas; each reports the whole actor population from
+      its own scan, so a sum across the replicas double-counts. Take the
+      average across the replicas first, by state, and add after that. Every
+      known state is seeded at 0 on every collection, so active == 0 and
+      suspended == 0 alerts fire correctly when there truly are none.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [saturation]
+        code_anchor: cmd/ateapi/internal/controlapi/metrics.go
+        cuj: How many actors exist, and how many are running versus suspended?
+    attributes:
+      - ref: ate.actor.state
+        requirement_level: required
 
   - id: metric.ate.workerpool.workers
     type: metric
