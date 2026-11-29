@@ -62,24 +62,15 @@ func localSnapshotBootCheck(bootID string) func(actorUID, snapshotUUID string) b
 // rollback. Missing both markers only records bootID, so a first run does not
 // clear caches live actors use.
 func clearCachesAfterReboot(bootID, markerPath, legacyMarkerPath, actorsDir, workersDir string, cacheDirs ...string) (bool, error) {
-	b, err := os.ReadFile(markerPath)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return false, fmt.Errorf("while reading the cache boot ID: %w", err)
+	recorded, found, err := readCacheBootID(markerPath)
+	if err != nil {
+		return false, err
 	}
-	found, recorded := err == nil, strings.TrimSpace(string(b))
 	legacy, legacyFound := readLegacyCacheBootID(legacyMarkerPath)
 
 	cleared := (found || legacyFound) && recorded != bootID && legacy != bootID
 	if cleared {
-		for _, dir := range cacheDirs {
-			if err := removeChildren(dir, ""); err != nil {
-				return false, err
-			}
-		}
-		if err := removeChildren(actorsDir, "bundles"); err != nil {
-			return false, err
-		}
-		if err := removeChildren(workersDir, defaultRuntimeDirsName); err != nil {
+		if err := clearNodeCaches(actorsDir, workersDir, cacheDirs); err != nil {
 			return false, err
 		}
 	}
@@ -89,11 +80,44 @@ func clearCachesAfterReboot(bootID, markerPath, legacyMarkerPath, actorsDir, wor
 		}
 	}
 	if legacy != bootID {
-		if err := writeCacheBootID(legacyMarkerPath, bootID); err != nil {
-			slog.Warn("Failed to record the cache boot ID for earlier releases", slog.String("path", legacyMarkerPath), slog.Any("err", err))
-		}
+		writeLegacyCacheBootID(legacyMarkerPath, bootID)
 	}
 	return cleared, nil
+}
+
+// readCacheBootID returns the boot ID recorded at path and whether the file
+// exists. A missing file reports no boot ID and no error.
+func readCacheBootID(path string) (string, bool, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("while reading the cache boot ID: %w", err)
+	}
+	return strings.TrimSpace(string(b)), true, nil
+}
+
+// clearNodeCaches empties cacheDirs and removes every actor's bundle dir and
+// every worker's default-runtime dir.
+func clearNodeCaches(actorsDir, workersDir string, cacheDirs []string) error {
+	for _, dir := range cacheDirs {
+		if err := removeChildren(dir, ""); err != nil {
+			return err
+		}
+	}
+	if err := removeChildren(actorsDir, "bundles"); err != nil {
+		return err
+	}
+	return removeChildren(workersDir, defaultRuntimeDirsName)
+}
+
+// writeLegacyCacheBootID updates the legacy marker for earlier releases,
+// logging failures so a worker cannot block startup.
+func writeLegacyCacheBootID(path, bootID string) {
+	if err := writeCacheBootID(path, bootID); err != nil {
+		slog.Warn("Failed to record the cache boot ID for earlier releases", slog.String("path", path), slog.Any("err", err))
+	}
 }
 
 // maxCacheBootIDBytes bounds the legacy cache boot ID file: a boot ID is a

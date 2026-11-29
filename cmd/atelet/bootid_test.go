@@ -89,6 +89,10 @@ func TestClearCachesAfterReboot(t *testing.T) {
 		{name: "no recorded boot", marker: ""},
 		{name: "upgrade on the same boot", legacy: writeLegacy("boot-2\n")},
 		{name: "upgrade across a reboot", legacy: writeLegacy("boot-1\n"), wantCleared: true},
+		// A worker that writes boot-2 to the legacy marker after a reboot leaves
+		// the same two files and skips clearing while all caches stay under
+		// /var/lib/ate. Caches later moved under /var/lib/atelet check only
+		// marker, which turns this case to wantCleared: true.
 		{name: "upgrade again after a rollback and a reboot", marker: "boot-1\n", legacy: writeLegacy("boot-2\n")},
 		{name: "legacy marker forged since this release started", marker: "boot-2\n", legacy: writeLegacy("forged\n")},
 		{name: "oversized legacy marker", legacy: writeLegacy(strings.Repeat("x", maxCacheBootIDBytes+1))},
