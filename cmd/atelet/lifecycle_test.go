@@ -83,6 +83,8 @@ type fakeWorker struct {
 	// restored holds the file contents staged into the restore dir by the
 	// most recent RestoreWorkload.
 	restored map[string]string
+	// runErr, if set, fails every RunWorkload after it recorded the request.
+	runErr error
 	// restoreErr, if set, fails every RestoreWorkload after it recorded the
 	// request, as a worker that could not start the sandbox would.
 	restoreErr error
@@ -96,6 +98,8 @@ type fakeWorker struct {
 	preserveRestoreDir bool
 	// workerEpoch is the epoch RunWorkload and RestoreWorkload report.
 	workerEpoch int64
+	// executionUID is the most recent RunWorkload or RestoreWorkload identity.
+	executionUID string
 	// fidelities records the fidelity each checkpoint or restore arrived
 	// with, by RPC name.
 	fidelities map[string]ateworkerpb.SnapshotFidelity
@@ -156,7 +160,13 @@ func (f *fakeWorker) recordActorDirs(rpc string, actorDirs *ateworkerpb.ActorDir
 
 func (f *fakeWorker) RunWorkload(_ context.Context, req *ateworkerpb.RunWorkloadRequest) (*ateworkerpb.RunWorkloadResponse, error) {
 	f.recordActorDirs("RunWorkload", req.GetActorDirs())
+	if f.runErr != nil {
+		return nil, f.runErr
+	}
 	f.setStoppedBy(nil)
+	f.mu.Lock()
+	f.executionUID = req.GetExecutionUid()
+	f.mu.Unlock()
 	return &ateworkerpb.RunWorkloadResponse{WorkerEpoch: f.workerEpoch}, nil
 }
 
@@ -196,6 +206,9 @@ func (f *fakeWorker) CheckpointWorkload(ctx context.Context, req *ateworkerpb.Ch
 }
 
 func (f *fakeWorker) RestoreWorkload(_ context.Context, req *ateworkerpb.RestoreWorkloadRequest) (*ateworkerpb.RestoreWorkloadResponse, error) {
+	f.mu.Lock()
+	f.executionUID = req.GetExecutionUid()
+	f.mu.Unlock()
 	f.recordActorDirs("RestoreWorkload", req.GetActorDirs())
 	f.recordFidelity("RestoreWorkload", req.GetFidelity())
 	f.preserveRestoreDir = req.GetPreserveRestoreDir()
@@ -298,6 +311,8 @@ func runLocalSnapshotGC(t *testing.T, fidelity ateletpb.SnapshotFidelity, useDir
 	)
 
 	const workerEpoch = 7
+	const executionUID = "9947dd8d-f20a-4708-9fd0-1a00f1903519"
+	const restoreUID = "387adf79-f4de-4bb6-b4cf-c19df3566b3c"
 	worker := &fakeWorker{snapshotFiles: map[string]string{"checkpoint.img": "guest-memory"}, workerEpoch: workerEpoch}
 	serveFakeWorker(t, worker)
 
@@ -322,6 +337,7 @@ func runLocalSnapshotGC(t *testing.T, fidelity ateletpb.SnapshotFidelity, useDir
 
 	advertiseRuntime(t, s, sandboxRec)
 	runResp, err := s.Run(ctx, &ateletpb.RunRequest{
+		ExecutionUid:          executionUID,
 		Atespace:              atespace,
 		ActorName:             actorName,
 		ActorUid:              actorUID,
@@ -338,6 +354,12 @@ func runLocalSnapshotGC(t *testing.T, fidelity ateletpb.SnapshotFidelity, useDir
 	// that started it.
 	if got := runResp.GetWorkerEpoch(); got != workerEpoch {
 		t.Errorf("Run worker_epoch = %d, want %d", got, workerEpoch)
+	}
+	worker.mu.Lock()
+	runUID := worker.executionUID
+	worker.mu.Unlock()
+	if runUID != executionUID {
+		t.Errorf("RunWorkload execution_uid = %q, want %q", runUID, executionUID)
 	}
 
 	// Async suspend: a deferred checkpoint, which leaves the snapshot on this node.
@@ -375,6 +397,7 @@ func runLocalSnapshotGC(t *testing.T, fidelity ateletpb.SnapshotFidelity, useDir
 	// Resume: atelet must restore from that local snapshot, not from
 	// Snapshot.Object.
 	restoreResp, err := s.Restore(ctx, &ateletpb.RestoreRequest{
+		ExecutionUid:          restoreUID,
 		Atespace:              atespace,
 		ActorName:             actorName,
 		ActorUid:              actorUID,
@@ -390,6 +413,12 @@ func runLocalSnapshotGC(t *testing.T, fidelity ateletpb.SnapshotFidelity, useDir
 	}
 	if got := restoreResp.GetWorkerEpoch(); got != workerEpoch {
 		t.Errorf("Restore worker_epoch = %d, want %d", got, workerEpoch)
+	}
+	worker.mu.Lock()
+	restoredUID := worker.executionUID
+	worker.mu.Unlock()
+	if restoredUID != restoreUID {
+		t.Errorf("RestoreWorkload execution_uid = %q, want %q", restoredUID, restoreUID)
 	}
 	if got := worker.restored["checkpoint.img"]; got != "guest-memory" {
 		t.Fatalf("restore staged %q for worker, want the pause snapshot's %q", got, "guest-memory")
@@ -570,13 +599,17 @@ func TestRestoreUsesRequestSandboxRuntime(t *testing.T) {
 
 	// Restore writes the sandbox record before calling RestoreWorkload, so a
 	// Restore that fails or times out after reaching the worker still leaves
-	// the record for a subsequent Terminate to tear the sandbox down.
+	// the record, and the assets it names, for the worker's own cleanup and a
+	// subsequent Terminate to tear the sandbox down.
 	if err := os.Remove(ateletpath.ActorSandboxAssetsFile(actorUID)); err != nil {
 		t.Fatalf("removing sandbox record: %v", err)
 	}
 	worker.restoreErr = status.Error(codes.DeadlineExceeded, "restore timed out")
 	if _, err := s.Restore(ctx, restoreReq); err == nil {
 		t.Fatal("Restore succeeded when RestoreWorkload failed")
+	}
+	if _, err := os.Stat(stagedRunsc(actorUID)); err != nil {
+		t.Errorf("runsc after failed RestoreWorkload: %v, want it kept", err)
 	}
 	got, err := readSandboxRecord(actorUID)
 	if err != nil {
@@ -812,6 +845,42 @@ func TestRunFailureAfterRegistrationRemovesOwnRegistration(t *testing.T) {
 	}
 	if got := refresher.actors[actorUID]; got != nil {
 		t.Fatalf("failed Run left its registration live: %p", got)
+	}
+}
+
+// A Run whose RunWorkload fails, here as a canceled caller, keeps the staged
+// runsc: the worker may still be deleting the containers it started with it.
+func TestRunFailureAtWorkerKeepsSandboxAssets(t *testing.T) {
+	useTempNodeDirs(t)
+	const actorUID = "0f6c2b0e-1b7e-4b3f-9a6a-1d2c3e4f5a64"
+	worker := &fakeWorker{runErr: status.Error(codes.Canceled, "context canceled")}
+	serveFakeWorker(t, worker)
+	host := imageVolumeTestRegistry(t)
+	pinnedImage := pushTestImage(t, host+"/actor:v1", singleFileLayer(t, "bin/app", "app"))
+	release := newGVisorTestRelease(t)
+	s := &Atelet{
+		workerDialer:      newWorkerDialer(1),
+		imageCache:        newImageVolumeStore(t),
+		sandboxAssetCache: newTestAssetCache(t),
+		anonGCSClient:     fakeObjectStorage{data: release.tarball},
+		systemInfoVolumes: newSystemInfoVolumeRefresher(nil, nil),
+		snapshots:         snapshottracker.New(t.Context(), nil, clock.RealClock{}),
+	}
+	rec := testSandboxRecord(release)
+	advertiseRuntime(t, s, rec)
+	_, err := s.Run(t.Context(), &ateletpb.RunRequest{
+		Atespace:       "team-a",
+		ActorName:      "actor-run",
+		ActorUid:       actorUID,
+		WorkerPodUid:   "5f1c0d2e-3a4b-4c5d-8e9f-0a1b2c3d4e5f",
+		SandboxRuntime: runtimeFor(t, rec),
+		Spec:           &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{Name: "app", Image: pinnedImage, Command: []string{"/bin/app"}}}},
+	})
+	if status.Code(err) != codes.Canceled {
+		t.Fatalf("Run = %v, want the worker's Canceled", err)
+	}
+	if _, err := os.Stat(stagedRunsc(actorUID)); err != nil {
+		t.Errorf("runsc after failed RunWorkload: %v, want it kept", err)
 	}
 }
 

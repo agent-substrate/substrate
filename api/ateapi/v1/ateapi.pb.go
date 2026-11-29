@@ -931,7 +931,7 @@ type ResourceMetadata struct {
 	// for update operations.
 	//
 	// +k8s:optional
-	// +k8s:alpha(since: "0.0")=+k8s:monotonic # TODO: get rid of alpha prefix
+	// +k8s:monotonic
 	// +k8s:minimum=1
 	// +k8s:update=NoUnset
 	Version int64 `protobuf:"varint,4,opt,name=version,proto3" json:"version,omitempty"`
@@ -1115,7 +1115,7 @@ type ExternalVolumeStatus struct {
 	// +k8s:maxLength=256
 	// +k8s:update=NoModify
 	// +k8s:update=NoUnset
-	// +k8s:customValidation # no control characters
+	// +k8s:format=ate-volume-storage-id
 	StorageVolumeId string `protobuf:"bytes,2,opt,name=storage_volume_id,json=storageVolumeId,proto3" json:"storage_volume_id,omitempty"`
 	// Internal volume plugin name or CSI driver name, from the StorageClass
 	// provisioner. Must be a DNS subdomain, optionally prefixed with
@@ -1125,7 +1125,7 @@ type ExternalVolumeStatus struct {
 	// +k8s:maxLength=253
 	// +k8s:update=NoModify
 	// +k8s:update=NoUnset # set-once, like name above
-	// +k8s:customValidation
+	// +k8s:format=ate-volume-type-name
 	VolumeType string `protobuf:"bytes,3,opt,name=volume_type,json=volumeType,proto3" json:"volume_type,omitempty"`
 	// volume_context contains metadata returned by the CSI driver during volume
 	// provisioning, needed by the node plugin for mounting (e.g. attachment
@@ -1313,7 +1313,7 @@ type EgressPolicy struct {
 	//
 	// +k8s:required
 	// +k8s:subfield(atespace)=+k8s:required
-	// +k8s:customValidation # name must be "default"
+	// +k8s:subfield(name)=+k8s:format=ate-singleton-name
 	Metadata *ResourceMetadata `protobuf:"bytes,1,opt,name=metadata,proto3" json:"metadata,omitempty"`
 	// Rules are an unordered set of allows. Traffic is denied when no rule
 	// matches.
@@ -1949,13 +1949,13 @@ type CredentialHeader struct {
 	// The case-insensitive HTTP request header to replace when present.
 	//
 	// +k8s:required
-	// +k8s:customValidation # format
+	// +k8s:format=ate-http-header-name
 	Header string `protobuf:"bytes,1,opt,name=header,proto3" json:"header,omitempty"`
 	// Prepended verbatim to the credential value. Include any desired separator;
 	// for example, use "Bearer " (including the space) for Authorization.
 	//
 	// +k8s:optional
-	// +k8s:customValidation # format
+	// +k8s:format=ate-http-header-value
 	Prefix string `protobuf:"bytes,2,opt,name=prefix,proto3" json:"prefix,omitempty"`
 	// Source-agnostic reference interpreted by a registered credential provider:
 	// `ate-secret://<provider-class>/<provider-name>/<provider-specific-tail>`
@@ -2151,7 +2151,7 @@ type ActorStatus struct {
 	// that have become stale and need to be cleaned up.
 	//
 	// +k8s:optional
-	// +k8s:alpha(since: "0.0")=+k8s:monotonic # TODO: get rid of alpha prefix
+	// +k8s:monotonic
 	// +k8s:minimum=0
 	// +k8s:update=NoUnset
 	LastAssignedGeneration int32 `protobuf:"varint,7,opt,name=last_assigned_generation,json=lastAssignedGeneration,proto3" json:"last_assigned_generation,omitempty"`
@@ -2318,7 +2318,7 @@ type WorkerAssignment struct {
 	//
 	// Workers are global-scoped, so this carries no atespace.
 	//
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	// +k8s:required
 	// +k8s:update=NoModify
 	Worker *ObjectRef `protobuf:"bytes,6,opt,name=worker,proto3" json:"worker,omitempty"`
@@ -2381,8 +2381,16 @@ type WorkerAssignment struct {
 	// +k8s:customValidation # a SPIFFE ID
 	// +k8s:update=NoModify
 	WorkerSpiffeId string `protobuf:"bytes,10,opt,name=worker_spiffe_id,json=workerSpiffeId,proto3" json:"worker_spiffe_id,omitempty"`
-	unknownFields  protoimpl.UnknownFields
-	sizeCache      protoimpl.SizeCache
+	// actor_execution_uid identifies the Actor's current execution on this Worker.
+	// Each Run or Restore call starts an execution with a new UUID. The field is
+	// empty until the Actor becomes RUNNING and for executions started by an
+	// older API server.
+	//
+	// +k8s:optional
+	// +k8s:format=k8s-uuid
+	ActorExecutionUid string `protobuf:"bytes,11,opt,name=actor_execution_uid,json=actorExecutionUid,proto3" json:"actor_execution_uid,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *WorkerAssignment) Reset() {
@@ -2481,6 +2489,13 @@ func (x *WorkerAssignment) GetSandboxRuntime() *ActorSandboxRuntime {
 func (x *WorkerAssignment) GetWorkerSpiffeId() string {
 	if x != nil {
 		return x.WorkerSpiffeId
+	}
+	return ""
+}
+
+func (x *WorkerAssignment) GetActorExecutionUid() string {
+	if x != nil {
+		return x.ActorExecutionUid
 	}
 	return ""
 }
@@ -2659,7 +2674,7 @@ type Atespace struct {
 	// Common resource metadata: name, uid, version, timestamps.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Metadata      *ResourceMetadata `protobuf:"bytes,1,opt,name=metadata,proto3" json:"metadata,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -2805,7 +2820,9 @@ type ActorTemplate struct {
 	// micro-VM is booted at that size.
 	//
 	// +k8s:required
-	// +k8s:customValidation # cpu and memory limits are both set
+	// +k8s:subfield(limits)=+k8s:required
+	// +k8s:subfield(limits)=+k8s:subfield(cpu_millicores)=+k8s:required
+	// +k8s:subfield(limits)=+k8s:subfield(memory_bytes)=+k8s:required
 	Resources *ResourceRequirements `protobuf:"bytes,6,opt,name=resources,proto3" json:"resources,omitempty"`
 	// Egress policy for the golden Actor during initialization. The template
 	// controller creates a policy with these rules through CreateActorEgressPolicy
@@ -3568,7 +3585,7 @@ type EnvVar struct {
 	//
 	// +k8s:required
 	// +k8s:maxLength=256 # guardrail;
-	// +k8s:customValidation # printable ASCII except '='
+	// +k8s:format=ate-env-var-name
 	Name string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	// value is the literal value.
 	//
@@ -3697,7 +3714,7 @@ type HttpGetAction struct {
 	//
 	// +k8s:required
 	// +k8s:maxLength=1024
-	// +k8s:customValidation # RFC 3986 path shape; no regex/pattern tag exists
+	// +k8s:format=ate-http-probe-path
 	Path string `protobuf:"bytes,1,opt,name=path,proto3" json:"path,omitempty"`
 	// port is the container port to connect to.
 	//
@@ -4478,7 +4495,7 @@ func (x *CreateAtespaceRequest) GetAtespace() *Atespace {
 type GetAtespaceRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Atespace      *ObjectRef `protobuf:"bytes,1,opt,name=atespace,proto3" json:"atespace,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -4625,7 +4642,7 @@ func (x *ListAtespacesResponse) GetNextPageToken() string {
 type DeleteAtespaceRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Atespace *ObjectRef `protobuf:"bytes,1,opt,name=atespace,proto3" json:"atespace,omitempty"`
 	// Optional per-delete preconditions.
 	//
@@ -5052,8 +5069,9 @@ type UpdateActorRequest struct {
 	//
 	// +k8s:required
 	// +k8s:opaqueType # updates are handled in 2 steps, do not descend
+	// +k8s:customValidation # descend into metadata
 	// +k8s:subfield(metadata)=+k8s:required
-	// +k8s:customValidation # TODO: when we get nested subfields, require metadata.atespace
+	// +k8s:subfield(metadata)=+k8s:subfield(atespace)=+k8s:required
 	Actor         *Actor `protobuf:"bytes,1,opt,name=actor,proto3" json:"actor,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -5511,8 +5529,7 @@ type GetActorEgressPolicyRequest struct {
 	// Name of the singleton egress policy. Must be "default".
 	//
 	// +k8s:required
-	// +k8s:format=k8s-short-name
-	// +k8s:customValidation # must be "default"
+	// +k8s:format=ate-singleton-name
 	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -5699,8 +5716,7 @@ type DeleteActorEgressPolicyRequest struct {
 	// Name of the singleton egress policy. Must be "default".
 	//
 	// +k8s:required
-	// +k8s:format=k8s-short-name
-	// +k8s:customValidation # must be "default"
+	// +k8s:format=ate-singleton-name
 	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	// Optional per-delete preconditions.
 	//
@@ -6143,8 +6159,9 @@ type UpdateTagRequest struct {
 	//
 	// +k8s:required
 	// +k8s:opaqueType # updates are handled in 2 steps, do not descend
+	// +k8s:customValidation # descend into metadata
 	// +k8s:subfield(metadata)=+k8s:required
-	// +k8s:customValidation # TODO: when we get nested subfields, require metadata.atespace
+	// +k8s:subfield(metadata)=+k8s:subfield(atespace)=+k8s:required
 	Tag           *Tag `protobuf:"bytes,1,opt,name=tag,proto3" json:"tag,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6379,7 +6396,7 @@ type ListWorkerActorAssignmentsRequest struct {
 	// The Worker under which to list Actors.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Worker *ObjectRef `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	// Pagination controls.
 	//
@@ -6594,7 +6611,7 @@ type GetWorkerRequest struct {
 	// The Worker to fetch. atespace is always empty; Workers are global-scoped.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Worker        *ObjectRef `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6700,8 +6717,9 @@ type UpdateWorkerRequest struct {
 	//
 	// +k8s:required
 	// +k8s:opaqueType # updates are handled in 2 steps, do not descend
+	// +k8s:customValidation # descend into metadata
 	// +k8s:subfield(metadata)=+k8s:required
-	// +k8s:customValidation # TODO: when we get nested subfields, forbid metadata.atespace
+	// +k8s:subfield(metadata)=+k8s:subfield(atespace)=+k8s:forbidden
 	Worker        *Worker `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6749,7 +6767,7 @@ type DeleteWorkerRequest struct {
 	// The Worker to deregister.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Worker *ObjectRef `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	// Optional per-delete preconditions.
 	//
@@ -6808,7 +6826,7 @@ type DrainWorkerRequest struct {
 	// The Worker to mark as terminating.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Worker        *ObjectRef `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6903,7 +6921,7 @@ type MarkWorkerAvailableRequest struct {
 	// The Worker to mark ACTIVE.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Worker        *ObjectRef `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -6998,7 +7016,7 @@ type MarkWorkerUnavailableRequest struct {
 	// The Worker to mark UNAVAILABLE.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Worker        *ObjectRef `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -7218,7 +7236,7 @@ type Worker struct {
 	// uid and version are echoed back on UpdateWorker as preconditions.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Metadata *ResourceMetadata `protobuf:"bytes,1,opt,name=metadata,proto3" json:"metadata,omitempty"`
 	// Kubernetes coordinates. Immutable, set at creation.
 	//
@@ -8029,7 +8047,7 @@ type ActorAssignment struct {
 	// that caused an assignment is what addresses it.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Metadata *ResourceMetadata `protobuf:"bytes,1,opt,name=metadata,proto3" json:"metadata,omitempty"`
 	// actor is the Actor that is assigned to the Worker.
 	//
@@ -8112,7 +8130,7 @@ type AcquireWorkerEpochRequest struct {
 	// Workers are global-scoped.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Worker        *ObjectRef `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -8206,7 +8224,7 @@ type RegisterWorkerRequest struct {
 	// global-scoped.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Worker *ObjectRef `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	// The epoch the worker process acquired through AcquireWorkerEpoch.
 	//
@@ -8340,7 +8358,7 @@ type SetWorkerSandboxRuntimesRequest struct {
 	// global-scoped.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Worker *ObjectRef `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	// The epoch the worker process registered with.
 	//
@@ -8487,7 +8505,7 @@ type MintWorkerActorCertificateRequest struct {
 	// must be the Worker that the actor is assigned to.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Worker        *ObjectRef `protobuf:"bytes,4,opt,name=worker,proto3" json:"worker,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -8758,7 +8776,7 @@ type RequestActorSuspendRequest struct {
 	// names the Worker that certificate proves the request came from.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Worker *ObjectRef `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	// The Actor to suspend. It must be assigned to worker; a Worker may speak
 	// only for what it hosts.
@@ -8879,7 +8897,7 @@ type ReportActorCrashedRequest struct {
 	// global-scoped. atelet fills this in from its caller's certificate.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Worker *ObjectRef `protobuf:"bytes,1,opt,name=worker,proto3" json:"worker,omitempty"`
 	// The Actor whose sandbox died. It must be assigned to worker.
 	//
@@ -8896,7 +8914,14 @@ type ReportActorCrashedRequest struct {
 	//
 	// +k8s:required
 	// +k8s:maxLength=4096
-	Message       string `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	Message string `protobuf:"bytes,4,opt,name=message,proto3" json:"message,omitempty"`
+	// execution_uid identifies the runtime that exited.
+	// Accepted for protocol compatibility; crash handling uses the Actor and
+	// Worker identities.
+	//
+	// +k8s:optional
+	// +k8s:format=k8s-uuid
+	ExecutionUid  string `protobuf:"bytes,5,opt,name=execution_uid,json=executionUid,proto3" json:"execution_uid,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -8955,6 +8980,13 @@ func (x *ReportActorCrashedRequest) GetActorUid() string {
 func (x *ReportActorCrashedRequest) GetMessage() string {
 	if x != nil {
 		return x.Message
+	}
+	return ""
+}
+
+func (x *ReportActorCrashedRequest) GetExecutionUid() string {
+	if x != nil {
+		return x.ExecutionUid
 	}
 	return ""
 }
@@ -9319,7 +9351,8 @@ type AccessPolicy struct {
 	// create_time, and update_time are server-managed.
 	//
 	// +k8s:required
-	// +k8s:customValidation # name must be "default"
+	// +k8s:subfield(atespace)=+k8s:forbidden
+	// +k8s:subfield(name)=+k8s:format=ate-singleton-name
 	Metadata *ResourceMetadata `protobuf:"bytes,1,opt,name=metadata,proto3" json:"metadata,omitempty"`
 	// Role bindings granting permissions on the parent resource.
 	//
@@ -9448,8 +9481,7 @@ type GetGlobalAccessPolicyRequest struct {
 	// Name of the singleton access policy. Must be "default".
 	//
 	// +k8s:required
-	// +k8s:format=k8s-short-name
-	// +k8s:customValidation # must be "default"
+	// +k8s:format=ate-singleton-name
 	Name          string `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -9596,13 +9628,12 @@ type GetAtespaceAccessPolicyRequest struct {
 	// The parent Atespace of the access policy resource to retrieve.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Atespace *ObjectRef `protobuf:"bytes,1,opt,name=atespace,proto3" json:"atespace,omitempty"`
 	// Name of the singleton access policy. Must be "default".
 	//
 	// +k8s:required
-	// +k8s:format=k8s-short-name
-	// +k8s:customValidation # must be "default"
+	// +k8s:format=ate-singleton-name
 	Name          string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -9658,7 +9689,7 @@ type CreateAtespaceAccessPolicyRequest struct {
 	// Parent Atespace under which to create the policy resource.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Atespace *ObjectRef `protobuf:"bytes,1,opt,name=atespace,proto3" json:"atespace,omitempty"`
 	// The policy to create. metadata.name must be "default" and
 	// metadata.atespace must be empty.
@@ -9719,7 +9750,7 @@ type UpdateAtespaceAccessPolicyRequest struct {
 	// Parent Atespace under which to update the policy resource.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Atespace *ObjectRef `protobuf:"bytes,1,opt,name=atespace,proto3" json:"atespace,omitempty"`
 	// Full replacement. Metadata UID and version are required preconditions;
 	// metadata.name must be "default" and metadata.atespace must be empty.
@@ -9780,13 +9811,12 @@ type DeleteAtespaceAccessPolicyRequest struct {
 	// The parent Atespace of the access policy resource to delete.
 	//
 	// +k8s:required
-	// +k8s:beta(since: "0.0")=+k8s:subfield(atespace)=+k8s:forbidden # TODO: get rid of beta prefix
+	// +k8s:subfield(atespace)=+k8s:forbidden
 	Atespace *ObjectRef `protobuf:"bytes,1,opt,name=atespace,proto3" json:"atespace,omitempty"`
 	// Name of the singleton access policy. Must be "default".
 	//
 	// +k8s:required
-	// +k8s:format=k8s-short-name
-	// +k8s:customValidation # must be "default"
+	// +k8s:format=ate-singleton-name
 	Name string `protobuf:"bytes,2,opt,name=name,proto3" json:"name,omitempty"`
 	// Optional per-delete preconditions.
 	//
@@ -10108,7 +10138,7 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"ActorCrash\x12\x18\n" +
 	"\amessage\x18\x01 \x01(\tR\amessage\x129\n" +
 	"\n" +
-	"crash_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tcrashTime\"\xbe\x03\n" +
+	"crash_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\tcrashTime\"\xee\x03\n" +
 	"\x10WorkerAssignment\x126\n" +
 	"\x06worker\x18\x06 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x06worker\x12)\n" +
 	"\x10worker_namespace\x18\x01 \x01(\tR\x0fworkerNamespace\x12\x1f\n" +
@@ -10122,7 +10152,8 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\fworker_epoch\x18\b \x01(\x03R\vworkerEpoch\x12Q\n" +
 	"\x0fsandbox_runtime\x18\t \x01(\v2(.substrate.ateapi.v1.ActorSandboxRuntimeR\x0esandboxRuntime\x12(\n" +
 	"\x10worker_spiffe_id\x18\n" +
-	" \x01(\tR\x0eworkerSpiffeId\"t\n" +
+	" \x01(\tR\x0eworkerSpiffeId\x12.\n" +
+	"\x13actor_execution_uid\x18\v \x01(\tR\x11actorExecutionUid\"t\n" +
 	"\tTagStatus\x129\n" +
 	"\bsnapshot\x18\x01 \x01(\v2\x1d.substrate.ateapi.v1.SnapshotR\bsnapshot\x12,\n" +
 	"\x12actor_template_uid\x18\x02 \x01(\tR\x10actorTemplateUid\"\x86\x02\n" +
@@ -10445,12 +10476,13 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x05actor\x18\x02 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x05actor\x12\x1b\n" +
 	"\tactor_uid\x18\x03 \x01(\tR\bactorUid\"O\n" +
 	"\x1bRequestActorSuspendResponse\x120\n" +
-	"\x05actor\x18\x01 \x01(\v2\x1a.substrate.ateapi.v1.ActorR\x05actor\"\xc0\x01\n" +
+	"\x05actor\x18\x01 \x01(\v2\x1a.substrate.ateapi.v1.ActorR\x05actor\"\xe5\x01\n" +
 	"\x19ReportActorCrashedRequest\x126\n" +
 	"\x06worker\x18\x01 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x06worker\x124\n" +
 	"\x05actor\x18\x02 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x05actor\x12\x1b\n" +
 	"\tactor_uid\x18\x03 \x01(\tR\bactorUid\x12\x18\n" +
-	"\amessage\x18\x04 \x01(\tR\amessage\"N\n" +
+	"\amessage\x18\x04 \x01(\tR\amessage\x12#\n" +
+	"\rexecution_uid\x18\x05 \x01(\tR\fexecutionUid\"N\n" +
 	"\x1aReportActorCrashedResponse\x120\n" +
 	"\x05actor\x18\x01 \x01(\v2\x1a.substrate.ateapi.v1.ActorR\x05actor\"\xb3\x01\n" +
 	"\x1fReportActorSnapshotStateRequest\x124\n" +
