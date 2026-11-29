@@ -101,6 +101,7 @@ func (h *Handler) handleRequest(ctx context.Context, md *extproc.RequestMetadata
 		connection := connectionDestination(sni, dest.Port)
 		if decision := policy.EvaluateRequest(connection, true); !decision.Allowed {
 			slog.WarnContext(ctx, "egress denied: no https rule covers the connection's SNI", attrs(decision)...)
+			h.metrics.recordDecision(false)
 			return extproc.Result{}, extproc.NewReqError(envoy_type.StatusCode_Forbidden, deniedBody)
 		}
 	}
@@ -109,6 +110,7 @@ func (h *Handler) handleRequest(ctx context.Context, md *extproc.RequestMetadata
 		// TODO(liorlieberman): do we need an audit mode to roll a policy out
 		// against live traffic without denying it first?
 		slog.WarnContext(ctx, "egress denied: no rule allows the destination", attrs(decision)...)
+		h.metrics.recordDecision(false)
 		return extproc.Result{}, extproc.NewReqError(envoy_type.StatusCode_Forbidden, deniedBody)
 	}
 	effectsCtx, cancel := context.WithTimeout(ctx, injectionTimeout)
@@ -133,6 +135,7 @@ func (h *Handler) handleRequest(ctx context.Context, md *extproc.RequestMetadata
 		slog.DebugContext(ctx, "egress allowed", append(attrs(decision),
 			slog.Int("injectedHeaders", len(injected)), slog.String("clientCert", answer[extproc.EgressClientCertKey]))...)
 	}
+	h.metrics.recordDecision(true)
 	res := allow()
 	// ext_proc only honors the clear when the response also carries a header
 	// mutation, on the assumption that nothing else can move a route, so an

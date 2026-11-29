@@ -700,6 +700,31 @@ groups:
                 Thus the actor sees the same error as for a name that does not
                 exist.
 
+  - id: registry.ate.egress
+    type: attribute_group
+    brief: >
+      The labels of atenet-egress. It authorizes each request an actor sends
+      through the egress tunnel against the actor's EgressPolicy.
+    attributes:
+      - id: ate.egress.policy.decision
+        stability: development
+        brief: Whether the actor's egress policy let atenet-egress forward one request.
+        type:
+          members:
+            - id: allowed
+              stability: development
+              value: allowed
+              brief: A rule of the policy allows the request. atenet-egress forwards it.
+            - id: denied
+              stability: development
+              value: denied
+              brief: >
+                No rule allows the request, the actor has no policy, or the
+                policy has no rules. atenet-egress returns 403. A lookup
+                failure that is not the policy's own doing, such as the
+                caller giving up or the control plane being unavailable, is
+                not a decision and is not counted here.
+
   - id: registry.ate.stats
     type: attribute_group
     brief: The labels of the resource measurements of the actors.
@@ -1978,6 +2003,28 @@ groups:
         cuj: Actors cannot resolve external names. Does an egress policy deny them?
     attributes:
       - ref: ate.dns.decision
+        requirement_level: required
+
+  - id: metric.atenet.egress.policy.decisions
+    type: metric
+    metric_name: atenet.egress.policy.decisions
+    instrument: counter
+    unit: "{request}"
+    stability: development
+    brief: The number of egress requests atenet-egress checked against the actor's egress policy, by decision.
+    note: >
+      A lookup failure that is not the policy's own doing, such as the caller
+      giving up or the control plane being unavailable, is not a decision
+      and is not counted here; it shows up as a 5xx in the access log instead
+      of a denied count here.
+    annotations:
+      substrate:
+        emitted_by: [atenet-egress]
+        golden_signals: [traffic, errors]
+        code_anchor: cmd/atenet/internal/router/egress/metrics.go
+        cuj: An actor's egress request fails with a 403. Does its egress policy deny the destination?
+    attributes:
+      - ref: ate.egress.policy.decision
         requirement_level: required
 
   # ---------------------------------------------------------------------------

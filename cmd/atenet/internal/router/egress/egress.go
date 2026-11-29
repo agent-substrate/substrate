@@ -37,6 +37,7 @@ import (
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 	envoy_type "github.com/envoyproxy/go-control-plane/envoy/type/v3"
+	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
@@ -99,6 +100,9 @@ type Handler struct {
 	// over SDS. Nil when nothing serves them, and a request whose rule selects
 	// one is denied.
 	clientCerts *ClientCertificates
+	// metrics records every egress-policy decision. A nil metrics is a valid
+	// no-op.
+	metrics *metrics
 }
 
 // New builds the egress handler. loadActorIdentityRoots yields the egress
@@ -123,11 +127,16 @@ func New(
 	actorJWTs *actorjwt.Minter,
 	tokens *tokenexchange.Broker,
 	clientCerts *ClientCertificates,
-) *Handler {
+	meter metric.Meter,
+) (*Handler, error) {
 	if loadActorIdentityRoots == nil {
 		loadActorIdentityRoots = func() (*x509.CertPool, error) {
 			return nil, errors.New("no actor-identity CA configured")
 		}
+	}
+	m, err := newMetrics(meter)
+	if err != nil {
+		return nil, err
 	}
 	return &Handler{
 		apiClient:              apiClient,
@@ -137,7 +146,8 @@ func New(
 		tokens:                 tokens,
 		providers:              providers,
 		clientCerts:            clientCerts,
-	}
+		metrics:                m,
+	}, nil
 }
 
 func (h *Handler) Direction() extproc.Direction { return extproc.DirectionEgress }
@@ -286,6 +296,7 @@ func (h *Handler) lookupPolicy(ctx context.Context, leg string, ref resources.Ac
 		return nil, extproc.WrapReqError(envoy_type.StatusCode_RequestTimeout, err, "egress request canceled")
 	case errors.Is(err, errNoPolicy):
 		slog.WarnContext(ctx, "egress denied: actor has no egress policy", slog.Any("actor", ref), slog.String("leg", leg))
+		h.metrics.recordDecision(false)
 		return nil, extproc.WrapReqError(envoy_type.StatusCode_Forbidden, err, deniedBody)
 	case err != nil:
 		// The control plane failed, not the actor: 503, and nothing is cached.
@@ -294,6 +305,7 @@ func (h *Handler) lookupPolicy(ctx context.Context, leg string, ref resources.Ac
 	case policy.RuleCount() == 0:
 		// Can authorize nothing, so the same posture as having no policy.
 		slog.WarnContext(ctx, "egress denied: actor's egress policy has no rules", slog.Any("actor", ref), slog.String("leg", leg))
+		h.metrics.recordDecision(false)
 		return nil, extproc.NewReqError(envoy_type.StatusCode_Forbidden, deniedBody)
 	}
 	return policy, nil
