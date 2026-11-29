@@ -1356,6 +1356,15 @@ team-a     c1      1       2         5m
 			wantErr:    "unknown to this kubectl-ate version",
 		},
 		{
+			name:       "stale pinned preconditions include runnable get hint",
+			outputFmt:  "table",
+			policy:     testEgressPolicy(func(p *ateapi.EgressPolicy) { p.Metadata.Uid = uid; p.Metadata.Version = 99 }),
+			applier:    &fakeEgressPolicyApplier{getPolicy: testEgressPolicy(withStoredMeta(1, now.Add(-5*time.Minute)), withDefaultedRules)},
+			wantCalls:  []string{"GetActorEgressPolicy"},
+			wantGetReq: wantGetReq,
+			wantErr:    `run "kubectl ate get egress-policy c1 -a team-a -o yaml" and reapply`,
+		},
+		{
 			name:        "get error wraps gRPC status",
 			outputFmt:   "table",
 			policy:      testEgressPolicy(),

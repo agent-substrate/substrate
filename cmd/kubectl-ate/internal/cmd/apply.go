@@ -39,18 +39,23 @@ const (
 	applyUnchanged applyAction = "unchanged"
 )
 
+// policyMessage is a policy proto message that carries ResourceMetadata.
+type policyMessage interface {
+	proto.Message
+	GetMetadata() *ateapi.ResourceMetadata
+}
+
 // singletonApplier adapts a singleton policy resource (such as AccessPolicy or
 // EgressPolicy) to the shared apply flow.
-type singletonApplier[T proto.Message] interface {
+type singletonApplier[T policyMessage] interface {
 	label() string
-	subcommand() string
+	getTarget() string
 	getPolicy(ctx context.Context) (T, error)
 	createPolicy(ctx context.Context, policy T) (T, error)
 	updatePolicy(ctx context.Context, policy T) (T, error)
 	requireParent(ctx context.Context) error
 	printApplied(policy T, action applyAction) error
-	metadata(policy T) *ateapi.ResourceMetadata
-	setMetadata(policy T, meta *ateapi.ResourceMetadata)
+	clearMetadata(policy T)
 }
 
 // validateApplyPreconditions checks that metadata.uid and metadata.version are
@@ -84,9 +89,6 @@ func requireStoredPreconditions(meta *ateapi.ResourceMetadata) (uid string, vers
 // hasUnknownFields reports whether m or any nested message contains protobuf
 // fields unknown to this binary, such as fields added by a newer server.
 func hasUnknownFields(m protoreflect.Message) bool {
-	if !m.IsValid() {
-		return false
-	}
 	found := false
 	_ = protorange.Range(m, func(p protopath.Values) error {
 		if msg, ok := p.Index(-1).Value.Interface().(protoreflect.Message); ok && len(msg.GetUnknown()) > 0 {
@@ -99,13 +101,17 @@ func hasUnknownFields(m protoreflect.Message) bool {
 }
 
 // policiesEqual compares desired and existing after stripping metadata and
-// applying resource defaults to both clones. It reports hasUnknown when
-// existing carries protobuf fields unknown to this binary.
-func policiesEqual[T proto.Message](a singletonApplier[T], desired, existing T) (equal bool, hasUnknown bool) {
+// applying resource defaults to both clones. Unknown protobuf fields are
+// checked on existing after stripping metadata, so new server-owned
+// ResourceMetadata fields do not break older kubectl-ate binaries while
+// unknown fields on the policy body still report hasUnknown. This assumes
+// ResourceMetadata has no user-mutable fields (revisit if mutable metadata
+// fields such as labels are added).
+func policiesEqual[T policyMessage](a singletonApplier[T], desired, existing T) (equal bool, hasUnknown bool) {
 	d := proto.CloneOf(desired)
 	e := proto.CloneOf(existing)
-	a.setMetadata(d, nil)
-	a.setMetadata(e, nil)
+	a.clearMetadata(d)
+	a.clearMetadata(e)
 	if hasUnknownFields(e.ProtoReflect()) {
 		return false, true
 	}
@@ -127,11 +133,11 @@ func writeAppliedStatus(stderr io.Writer, outputFmt, label string, action applyA
 // applySingleton executes declarative apply for a singleton policy resource:
 // create when missing, leave unchanged when equal after defaulting, or replace
 // via optimistic-concurrency update.
-func applySingleton[T proto.Message](ctx context.Context, a singletonApplier[T], desired T) error {
-	if any(desired) == nil || !desired.ProtoReflect().IsValid() {
-		return fmt.Errorf("cannot apply %s: policy is nil", a.label())
+func applySingleton[T policyMessage](ctx context.Context, a singletonApplier[T], desired T) error {
+	if desired.GetMetadata() == nil {
+		return fmt.Errorf("cannot apply %s: manifest lacks metadata", a.label())
 	}
-	pinned, err := validateApplyPreconditions(a.metadata(desired))
+	pinned, err := validateApplyPreconditions(desired.GetMetadata())
 	if err != nil {
 		return err
 	}
@@ -146,7 +152,7 @@ func applySingleton[T proto.Message](ctx context.Context, a singletonApplier[T],
 		}
 		created, err := a.createPolicy(ctx, desired)
 		if status.Code(err) == codes.AlreadyExists {
-			return fmt.Errorf(`%s was created concurrently; re-run "kubectl ate apply %s": %w`, a.label(), a.subcommand(), err)
+			return fmt.Errorf(`%s was created concurrently; re-run "kubectl ate apply": %w`, a.label(), err)
 		}
 		if err != nil {
 			return fmt.Errorf("failed to create %s: %w", a.label(), err)
@@ -156,23 +162,20 @@ func applySingleton[T proto.Message](ctx context.Context, a singletonApplier[T],
 	if err != nil {
 		return fmt.Errorf("failed to get %s: %w", a.label(), err)
 	}
-	if any(existing) == nil || !existing.ProtoReflect().IsValid() {
-		return fmt.Errorf("cannot apply %s: server returned empty response", a.label())
-	}
 
-	uid, version, err := requireStoredPreconditions(a.metadata(existing))
+	uid, version, err := requireStoredPreconditions(existing.GetMetadata())
 	if err != nil {
 		return fmt.Errorf("cannot apply %s: %w", a.label(), err)
-	}
-	if pinned {
-		meta := a.metadata(desired)
-		if meta.Uid != uid || meta.Version != version {
-			return fmt.Errorf(`preconditions do not match the stored %s; run "kubectl ate get %s -o yaml" and reapply`, a.label(), a.subcommand())
-		}
 	}
 	equal, hasUnknown := policiesEqual(a, desired, existing)
 	if hasUnknown {
 		return fmt.Errorf("stored %s contains fields unknown to this kubectl-ate version; upgrade kubectl-ate before applying", a.label())
+	}
+	if pinned {
+		meta := desired.GetMetadata()
+		if meta.Uid != uid || meta.Version != version {
+			return fmt.Errorf(`preconditions do not match the stored %s; run "kubectl ate get %s -o yaml" and reapply`, a.label(), a.getTarget())
+		}
 	}
 	if equal {
 		return a.printApplied(existing, applyUnchanged)
@@ -180,11 +183,7 @@ func applySingleton[T proto.Message](ctx context.Context, a singletonApplier[T],
 
 	toUpdate := proto.CloneOf(desired)
 	if !pinned {
-		meta := a.metadata(toUpdate)
-		if meta == nil {
-			meta = &ateapi.ResourceMetadata{}
-			a.setMetadata(toUpdate, meta)
-		}
+		meta := toUpdate.GetMetadata()
 		meta.Uid = uid
 		meta.Version = version
 	}
@@ -196,13 +195,13 @@ func applySingleton[T proto.Message](ctx context.Context, a singletonApplier[T],
 		if pinned {
 			return fmt.Errorf("%s was deleted concurrently; remove metadata.uid and metadata.version from the manifest before reapplying to create it: %w", a.label(), err)
 		}
-		return fmt.Errorf(`%s was deleted concurrently; re-run "kubectl ate apply %s": %w`, a.label(), a.subcommand(), err)
+		return fmt.Errorf(`%s was deleted concurrently; re-run "kubectl ate apply": %w`, a.label(), err)
 	}
 	if status.Code(err) == codes.Aborted {
 		if pinned {
-			return fmt.Errorf(`preconditions do not match the stored %s; run "kubectl ate get %s -o yaml" and reapply: %w`, a.label(), a.subcommand(), err)
+			return fmt.Errorf(`preconditions do not match the stored %s; run "kubectl ate get %s -o yaml" and reapply: %w`, a.label(), a.getTarget(), err)
 		}
-		return fmt.Errorf(`%s changed concurrently; re-run "kubectl ate apply %s": %w`, a.label(), a.subcommand(), err)
+		return fmt.Errorf(`%s changed concurrently; re-run "kubectl ate apply": %w`, a.label(), err)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to update %s: %w", a.label(), err)
