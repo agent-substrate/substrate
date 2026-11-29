@@ -112,7 +112,7 @@ The dev entry points are the scripts under `hack/` and the `cmd/ate-setup` insta
 ### Testing and Verification
 - **Run Unit Tests**: `go test -race ./...`
 - **Run E2E Tests**: `hack/run-e2e.sh` (Requires a cluster with Agent Substrate installed; `hack/run-e2e-kind.sh` for kind)
-- **Run Linters and Verifiers**: `hack/verify-all.sh` runs every script in `hack/verify/`: formatting, golangci-lint, shellcheck, boilerplate headers, licenses, go modules, generated code, proto breaking changes, package dependencies, and the metrics registry
+- **Run Linters and Verifiers**: `hack/verify-all.sh` runs every script in `hack/verify/`
 
 ## Code Style Guidelines
 
