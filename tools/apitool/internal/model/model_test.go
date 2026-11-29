@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -21,7 +21,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/reflect/protoreflect"
 
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/tools/apitool/internal/model"
 )
 
@@ -205,8 +205,27 @@ message Widget {
 	}
 }
 
+func TestBuild_DebugRedact(t *testing.T) {
+	got := buildAPI(t, `
+message Widget {
+  string token = 1 [debug_redact = true];
+}
+`)
+
+	want := &model.API{
+		Messages: []model.Message{
+			{FullName: "fixture.Widget", Name: "Widget", Fields: []model.Field{
+				{Name: "token", Number: 1, Kind: protoreflect.StringKind, TypeDisplay: "string", Redacted: true},
+			}},
+		},
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("API mismatch (-want +got):\n%s", diff)
+	}
+}
+
 func TestBuild_Annotations(t *testing.T) {
-	api, err := model.Build(t.Context(), ateapipb.Source)
+	api, err := model.Build(t.Context(), ateapi.Source)
 	if err != nil {
 		t.Fatalf("Build() error = %v", err)
 	}
@@ -218,12 +237,12 @@ func TestBuild_Annotations(t *testing.T) {
 		}
 	}
 	wantResources := map[string]*model.ResourceAnnotation{
-		"Actor":           {Scope: ateapipb.Scope_SCOPE_ATESPACE, Plural: "Actors"},
+		"Actor":           {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Actors"},
 		"EgressPolicy":    {Parents: []string{"Actor"}, Singleton: true, Plural: "EgressPolicies"},
-		"Tag":             {Scope: ateapipb.Scope_SCOPE_ATESPACE, Plural: "Tags"},
-		"Atespace":        {Scope: ateapipb.Scope_SCOPE_GLOBAL, Plural: "Atespaces"},
-		"ActorTemplate":   {Scope: ateapipb.Scope_SCOPE_ATESPACE, Plural: "ActorTemplates"},
-		"Worker":          {Scope: ateapipb.Scope_SCOPE_GLOBAL, Plural: "Workers"},
+		"Tag":             {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Tags"},
+		"Atespace":        {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Atespaces"},
+		"ActorTemplate":   {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "ActorTemplates"},
+		"Worker":          {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Workers"},
 		"ActorAssignment": {Parents: []string{"Worker"}, Plural: "ActorAssignments"},
 		"AccessPolicy":    {Parents: []string{"Global", "Atespace"}, Singleton: true, Plural: "AccessPolicies"},
 	}
@@ -252,6 +271,90 @@ func TestBuild_Annotations(t *testing.T) {
 	}
 }
 
+// Older releases declare the annotations in another package, so Build can't
+// look them up in this binary's descriptors.
+func TestBuild_AnnotationsInOtherPackage(t *testing.T) {
+	got := buildAPI(t, `
+import "google/protobuf/descriptor.proto";
+
+extend google.protobuf.MessageOptions {
+  ResourceAnnotation resource = 50000;
+}
+extend google.protobuf.MethodOptions {
+  MethodAnnotation method = 50000;
+}
+message ResourceAnnotation {
+  repeated string parents = 1;
+  bool singleton = 2;
+  Scope scope = 3;
+  string plural = 4;
+}
+message MethodAnnotation {
+  string resource = 1;
+}
+enum Scope {
+  SCOPE_UNSPECIFIED = 0;
+  SCOPE_ATESPACE = 1;
+}
+
+service Svc {
+  rpc GetWidget(Widget) returns (Widget) {
+    option (method).resource = "Widget";
+  }
+}
+message Widget {
+  option (resource) = {
+    scope: SCOPE_ATESPACE
+    plural: "Widgets"
+  };
+}
+`)
+
+	var gotResource *model.ResourceAnnotation
+	for _, m := range got.Messages {
+		if m.Name == "Widget" {
+			gotResource = m.ResourceAnnotation
+		}
+	}
+	wantResource := &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Widgets"}
+	if diff := cmp.Diff(wantResource, gotResource); diff != "" {
+		t.Errorf("Widget annotation mismatch (-want +got):\n%s", diff)
+	}
+	if got := got.Services[0].Methods[0].Resource; got != "Widget" {
+		t.Errorf("GetWidget resource = %q, want %q", got, "Widget")
+	}
+}
+
+func TestBuild_UnknownAnnotation(t *testing.T) {
+	for _, tc := range []struct {
+		name, extensionNumber, pluralNumber string
+	}{
+		{name: "renumbered extension", extensionNumber: "50001", pluralNumber: "4"},
+		{name: "renumbered annotation field", extensionNumber: "50000", pluralNumber: "5"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := `syntax = "proto3";
+package fixture;
+
+import "google/protobuf/descriptor.proto";
+
+extend google.protobuf.MessageOptions {
+  ResourceAnnotation resource = ` + tc.extensionNumber + `;
+}
+message ResourceAnnotation {
+  string plural = ` + tc.pluralNumber + `;
+}
+message Widget {
+  option (resource).plural = "Widgets";
+}
+`
+			if _, err := model.Build(t.Context(), source); err == nil {
+				t.Error("Build() error = nil, want an error for the annotation this binary can't read")
+			}
+		})
+	}
+}
+
 func TestResources(t *testing.T) {
 	api := &model.API{
 		Services: []model.Service{{
@@ -264,8 +367,8 @@ func TestResources(t *testing.T) {
 		}},
 		Messages: []model.Message{
 			{FullName: "test.GetActorRequest", Name: "GetActorRequest"},
-			{FullName: "test.Worker", Name: "Worker", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapipb.Scope_SCOPE_GLOBAL, Plural: "Workers"}},
-			{FullName: "test.Actor", Name: "Actor", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapipb.Scope_SCOPE_ATESPACE, Plural: "Actors"}},
+			{FullName: "test.Worker", Name: "Worker", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Workers"}},
+			{FullName: "test.Actor", Name: "Actor", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Actors"}},
 			{FullName: "test.EgressPolicy", Name: "EgressPolicy", ResourceAnnotation: &model.ResourceAnnotation{Parents: []string{"Global", "Actor"}, Plural: "EgressPolicies"}},
 		},
 	}
@@ -307,7 +410,7 @@ func TestResources_Invalid(t *testing.T) {
 			name: "method without annotation",
 			api: &model.API{
 				Services: []model.Service{{Name: "Control", Methods: []model.Method{{Name: "GetActor"}}}},
-				Messages: []model.Message{{FullName: "test.Actor", Name: "Actor", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapipb.Scope_SCOPE_ATESPACE, Plural: "Actors"}}},
+				Messages: []model.Message{{FullName: "test.Actor", Name: "Actor", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Actors"}}},
 			},
 			wantErr: "Control.GetActor: no resource annotation",
 		},
@@ -338,7 +441,7 @@ func TestResources_Invalid(t *testing.T) {
 		{
 			name: "resource without plural",
 			api: &model.API{
-				Messages: []model.Message{{FullName: "test.Actor", Name: "Actor", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapipb.Scope_SCOPE_ATESPACE}}},
+				Messages: []model.Message{{FullName: "test.Actor", Name: "Actor", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_ATESPACE}}},
 			},
 			wantErr: "test.Actor: resource has no plural",
 		},
@@ -353,8 +456,8 @@ func TestResources_Invalid(t *testing.T) {
 			name: "subresource with scope",
 			api: &model.API{
 				Messages: []model.Message{
-					{FullName: "test.Actor", Name: "Actor", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapipb.Scope_SCOPE_ATESPACE, Plural: "Actors"}},
-					{FullName: "test.EgressPolicy", Name: "EgressPolicy", ResourceAnnotation: &model.ResourceAnnotation{Parents: []string{"Actor"}, Scope: ateapipb.Scope_SCOPE_ATESPACE, Plural: "EgressPolicies"}},
+					{FullName: "test.Actor", Name: "Actor", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Actors"}},
+					{FullName: "test.EgressPolicy", Name: "EgressPolicy", ResourceAnnotation: &model.ResourceAnnotation{Parents: []string{"Actor"}, Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "EgressPolicies"}},
 				},
 			},
 			wantErr: "test.EgressPolicy: subresource has scope SCOPE_ATESPACE",
@@ -370,11 +473,40 @@ func TestResources_Invalid(t *testing.T) {
 	}
 }
 
+func TestParseStandardMethod(t *testing.T) {
+	actor := model.Message{Name: "Actor", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Actors"}}
+	accessPolicy := model.Message{Name: "AccessPolicy", ResourceAnnotation: &model.ResourceAnnotation{Parents: []string{"Global", "Atespace"}, Plural: "AccessPolicies"}}
+	tests := []struct {
+		name       string
+		methodName protoreflect.Name
+		resource   model.Message
+		wantVerb   model.Verb
+		wantParent string
+		wantOK     bool
+	}{
+		{name: "top-level get", methodName: "GetActor", resource: actor, wantVerb: model.VerbGet, wantOK: true},
+		{name: "top-level list by plural", methodName: "ListActors", resource: actor, wantVerb: model.VerbList, wantOK: true},
+		{name: "list by singular", methodName: "ListActor", resource: actor},
+		{name: "subresource get", methodName: "GetAtespaceAccessPolicy", resource: accessPolicy, wantVerb: model.VerbGet, wantParent: "Atespace", wantOK: true},
+		{name: "subresource list", methodName: "ListGlobalAccessPolicies", resource: accessPolicy, wantVerb: model.VerbList, wantParent: "Global", wantOK: true},
+		{name: "subresource without its parent", methodName: "GetAccessPolicy", resource: accessPolicy},
+		{name: "custom method", methodName: "SuspendActor", resource: actor},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			v, parent, ok := model.ParseStandardMethod(tc.methodName, tc.resource)
+			if v != tc.wantVerb || parent != tc.wantParent || ok != tc.wantOK {
+				t.Errorf("ParseStandardMethod(%q) = (%q, %q, %t), want (%q, %q, %t)", tc.methodName, v, parent, ok, tc.wantVerb, tc.wantParent, tc.wantOK)
+			}
+		})
+	}
+}
+
 func TestScopeToService(t *testing.T) {
 	control := model.Service{Name: "Control", Methods: []model.Method{
 		{Name: "GetActorEgressPolicy", ServiceName: "Control", InputName: "test.GetActorEgressPolicyRequest", OutputName: "test.EgressPolicy", Resource: "EgressPolicy"},
 	}}
-	actor := model.Message{FullName: "test.Actor", Name: "Actor", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapipb.Scope_SCOPE_ATESPACE, Plural: "Actors"}}
+	actor := model.Message{FullName: "test.Actor", Name: "Actor", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Actors"}}
 	egressPolicy := model.Message{FullName: "test.EgressPolicy", Name: "EgressPolicy", ResourceAnnotation: &model.ResourceAnnotation{Parents: []string{"Global", "Actor"}, Plural: "EgressPolicies"}}
 	request := model.Message{FullName: "test.GetActorEgressPolicyRequest", Name: "GetActorEgressPolicyRequest"}
 	unused := model.Message{FullName: "test.Unused", Name: "Unused"}
@@ -391,5 +523,141 @@ func TestScopeToService(t *testing.T) {
 	}
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("ScopeToService() mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestPublicDoc(t *testing.T) {
+	tests := []struct {
+		name    string
+		comment string
+		want    string
+	}{
+		{
+			name:    "no directives",
+			comment: "atespace is the namespace the resource belongs to.",
+			want:    "atespace is the namespace the resource belongs to.",
+		},
+		{
+			name: "trailing directives are removed",
+			comment: "atespace is the namespace the resource belongs to.\n" +
+				"\n" +
+				"+k8s:optional\n" +
+				"+k8s:format=k8s-short-name\n" +
+				"+k8s:immutable",
+			want: "atespace is the namespace the resource belongs to.",
+		},
+		{
+			name: "directive with a trailing comment is removed whole",
+			comment: "content_scope is what the snapshot captured.\n" +
+				"\n" +
+				"+k8s:optional\n" +
+				"+k8s:minimum=1\n" +
+				"+k8s:maximum=2 # keep this in sync with the SnapshotContentScope enum",
+			want: "content_scope is what the snapshot captured.",
+		},
+		{
+			name: "ate directives are removed",
+			comment: "volumes are the actor's volumes.\n" +
+				"\n" +
+				"+ate:preview=ExternalVolumes\n" +
+				"+k8s:optional",
+			want: "volumes are the actor's volumes.",
+		},
+		{
+			name: "prose merely mentioning +k8s: is kept",
+			comment: "Atespaced resources should add `+k8s:subfield(atespace)=+k8s:required`\n" +
+				"Non-atespaced resources should add `+k8s:subfield(atespace)=+k8s:forbidden`\n" +
+				"+k8s:optional",
+			want: "Atespaced resources should add `+k8s:subfield(atespace)=+k8s:required`\n" +
+				"Non-atespaced resources should add `+k8s:subfield(atespace)=+k8s:forbidden`",
+		},
+		{
+			name: "indented directive is still recognized",
+			comment: "field does X.\n" +
+				"  +k8s:optional",
+			want: "field does X.",
+		},
+		{
+			name:    "only directives leaves an empty comment",
+			comment: "+k8s:optional\n+k8s:immutable",
+			want:    "",
+		},
+		{
+			name:    "empty comment stays empty",
+			comment: "",
+			want:    "",
+		},
+		{
+			name: "removed directives collapse surrounding blank lines to one",
+			comment: "First paragraph.\n" +
+				"\n" +
+				"+k8s:optional\n" +
+				"\n" +
+				"Second paragraph.",
+			want: "First paragraph.\n\nSecond paragraph.",
+		},
+		{
+			name:    "internal note on its own lines is removed",
+			comment: "First paragraph.\n\n(-- An internal\nnote. --)\n\nSecond paragraph.",
+			want:    "First paragraph.\n\nSecond paragraph.",
+		},
+		{
+			name:    "internal note inside a paragraph is removed",
+			comment: "Bounded at 64. (-- A guardrail. --)\n\n+k8s:maxProperties=64",
+			want:    "Bounded at 64.",
+		},
+		{
+			name:    "unclosed internal note is kept",
+			comment: "First paragraph. (-- unclosed",
+			want:    "First paragraph. (-- unclosed",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := model.PublicDoc(tt.comment); got != tt.want {
+				t.Errorf("PublicDoc(%q) = %q, want %q", tt.comment, got, tt.want)
+			}
+		})
+	}
+}
+
+func TestSummary(t *testing.T) {
+	tests := []struct {
+		name    string
+		comment string
+		want    string
+	}{
+		{
+			name:    "one paragraph",
+			comment: "Get an Actor.",
+			want:    "Get an Actor.",
+		},
+		{
+			name:    "first paragraph spanning lines",
+			comment: "Suspend an actor\nto a new snapshot.\n\nA running actor is checkpointed.",
+			want:    "Suspend an actor\nto a new snapshot.",
+		},
+		{
+			name:    "paragraphs split by a whitespace-only line",
+			comment: "Summary.\n \nDetails.",
+			want:    "Summary.",
+		},
+		{
+			name:    "internal notes and directives are not part of it",
+			comment: "(-- Internal. --)\nSummary.\n\n+k8s:optional",
+			want:    "Summary.",
+		},
+		{
+			name:    "empty comment",
+			comment: "",
+			want:    "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := model.Summary(tt.comment); got != tt.want {
+				t.Errorf("Summary(%q) = %q, want %q", tt.comment, got, tt.want)
+			}
+		})
 	}
 }

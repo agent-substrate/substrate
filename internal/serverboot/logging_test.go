@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -21,16 +21,16 @@ import (
 	"strings"
 	"testing"
 
+	"go.opentelemetry.io/otel"
 	otellog "go.opentelemetry.io/otel/log"
-	"go.opentelemetry.io/otel/log/global"
 	sdklog "go.opentelemetry.io/otel/sdk/log"
 	"go.opentelemetry.io/otel/sdk/resource"
 	"google.golang.org/grpc"
 
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/actorevent"
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/contextlogging"
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
 )
 
 // TestResolveLogsExporter pins the logs names on top of the shared rules: otlp
@@ -58,10 +58,10 @@ func TestResolveLogsExporter(t *testing.T) {
 }
 
 func TestInitLoggingDisabled(t *testing.T) {
-	// global.SetLoggerProvider has no undo, so assert on the provider this
+	// otel.SetLoggerProvider has no undo, so assert on the provider this
 	// returns rather than on the global. A nil provider is what proves
 	// InitLogging left the global alone.
-	before := global.GetLoggerProvider()
+	before := otel.GetLoggerProvider()
 
 	lp, err := InitLogging(context.Background(), LoggingOptions{
 		ServiceName: "test",
@@ -73,7 +73,7 @@ func TestInitLoggingDisabled(t *testing.T) {
 	if lp != nil {
 		t.Errorf("InitLogging() with the exporter disabled = %v, want nil", lp)
 	}
-	if got := global.GetLoggerProvider(); got != before {
+	if got := otel.GetLoggerProvider(); got != before {
 		t.Errorf("InitLogging() with the exporter disabled replaced the global provider")
 	}
 }
@@ -209,7 +209,7 @@ func TestInitLoggingOTLPAndConsole(t *testing.T) {
 	if lp == nil {
 		t.Fatal("InitLogging() with otlp,console returned no provider")
 	}
-	if global.GetLoggerProvider() != lp {
+	if otel.GetLoggerProvider() != lp {
 		t.Error("InitLogging() with otlp,console did not install its provider as the global")
 	}
 	t.Cleanup(func() {
@@ -284,7 +284,7 @@ func TestInitLoggerInstallsRedactingHandler(t *testing.T) {
 	}
 
 	const token = "eyJhbGciOiJSUzI1NiJ9.secret-token"
-	slog.Info("Handle RPC", slog.Any("resp", &ateapipb.MintActorJwtResponse{ActorJwt: token}))
+	slog.Info("Handle RPC", slog.Any("resp", &ateapi.MintActorJwtResponse{ActorJwt: token}))
 	got := buf.String()
 	if strings.Contains(got, token) {
 		t.Fatalf("default logger wrote a debug_redact field: %s", got)

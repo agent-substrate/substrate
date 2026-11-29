@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -41,6 +41,7 @@ spec:
         app: ate-idp-server
     spec:
       serviceAccountName: ate-idp-server
+      automountServiceAccountToken: false
       containers:
       - name: ate-idp-server
         image: ko://go.ate.dev/substrate/cmd/ate-idp-server
@@ -63,6 +64,8 @@ spec:
             scheme: HTTPS
           periodSeconds: 10
         securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
           capabilities:
             drop:
             - ALL

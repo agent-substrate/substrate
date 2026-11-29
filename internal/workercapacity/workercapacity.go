@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -13,11 +13,11 @@
 // limitations under the License.
 
 // Package workercapacity names the files the atecontroller projects into the
-// worker container from the downward API, in milli-cores and bytes.
+// worker container from the downward API, in millicores and bytes.
 package workercapacity
 
 const (
 	MountPath       = "/run/worker-capacity"
-	CPULimitFile    = "cpu_milli"
+	CPULimitFile    = "cpu_millicores"
 	MemoryLimitFile = "memory_bytes"
 )

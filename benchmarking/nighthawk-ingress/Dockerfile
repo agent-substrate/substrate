@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -52,7 +52,7 @@ RUN git init /src/envoy \
     && git -C /src/envoy fetch --depth 1 https://github.com/envoyproxy/envoy "${ENVOY_COMMIT}" \
     && git -C /src/envoy checkout FETCH_HEAD
 
-COPY benchmarking/nighthawk-ingress/protogen/generate_descriptor.sh /gen.sh
+COPY benchmarking/nighthawk_common/protogen/generate_descriptor.sh /gen.sh
 RUN bash /gen.sh /out/nighthawk.desc
 
 # --- Stage 2: ateapi Python clients ------------------------------------------
@@ -64,8 +64,8 @@ WORKDIR /src
 COPY benchmarking/locust/codegen/requirements.txt benchmarking/locust/codegen/
 RUN pip install --no-cache-dir -r benchmarking/locust/codegen/requirements.txt
 COPY benchmarking/locust/codegen/generate.sh benchmarking/locust/codegen/
-COPY pkg/proto pkg/proto
-RUN PYTHON=python3 OUT_DIR=/out benchmarking/locust/codegen/generate.sh pkg/proto/ateapipb/ateapi.proto
+COPY api api
+RUN PYTHON=python3 OUT_DIR=/out benchmarking/locust/codegen/generate.sh api/ateapi/v1/ateapi.proto
 
 # --- Stage 3: runtime -------------------------------------------------------
 # nighthawk-dev has no stable tags; pinned by digest so the pull is
@@ -91,10 +91,10 @@ COPY --from=protogen /out/nighthawk.desc /app/nighthawk.desc
 COPY benchmarking/locust/common/__init__.py /app/common/__init__.py
 COPY benchmarking/locust/common/ateapi_channel.py /app/common/ateapi_channel.py
 COPY --from=ateprotos /out/ /app/common/
+COPY benchmarking/nighthawk_common /app/nighthawk_common
 
 COPY benchmarking/nighthawk-ingress/runner.py \
      benchmarking/nighthawk-ingress/spec.py \
-     benchmarking/nighthawk-ingress/output.py \
      benchmarking/nighthawk-ingress/actors.py \
      /app/
 COPY benchmarking/nighthawk-ingress/tests /app/tests

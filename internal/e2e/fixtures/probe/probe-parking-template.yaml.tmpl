@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Parking variant of the probe template: a protojson-shaped
-# ateapipb.ActorTemplate whose limits are one whole worker's worth, so two of
+# ateapi.ActorTemplate whose limits are one whole worker's worth, so two of
 # its actors cannot share the fixture's single worker. Reuses the probe image
 # (it serves /whoami, which names the actor that answered).
 
@@ -44,12 +44,7 @@ volumes:
           path: actor-id
 # One actor's worth of CPU, matching the pool's per-worker limit in
 # probe-parking.yaml.tmpl: what makes the worker full after one placement.
-# Quantities are strings in the proto.
 resources:
   limits:
-  - name: cpu
-    quantity: "1"
-  - name: memory
-    quantity: 512Mi
-snapshotConfig:
-  storageLocation: gs://${BUCKET_NAME}/ate-e2e${FIXTURE_SUFFIX}/
+    cpuMillicores: 1000
+    memoryBytes: 536870912 # 512Mi

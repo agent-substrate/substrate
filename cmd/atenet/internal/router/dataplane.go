@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -20,12 +20,12 @@ import (
 	"log/slog"
 	"net"
 	"strconv"
-	"time"
 
 	"golang.org/x/sync/errgroup"
 
 	"go.ate.dev/substrate/cmd/atenet/internal/router/ingress"
 	"go.ate.dev/substrate/internal/credbundle"
+	"go.ate.dev/substrate/internal/preview"
 )
 
 type dataplaneHealthCheck struct {
@@ -33,9 +33,12 @@ type dataplaneHealthCheck struct {
 	expectedBody string
 }
 
-// Both dataplanes resolve the worker address from ext_proc's dynamic
-// metadata (see ingress.OriginalDstMetadataKey). Actor identity is carried in
-// explicit headers, so ingress.New needs no per-dataplane routing mode.
+// ingress.New's Go ext_proc handler resolves the worker address and writes
+// it to ext_proc's dynamic metadata (see ingress.OriginalDstMetadataKey).
+// Only the Envoy dataplane calls it; agentgateway resolves the worker
+// address itself, in-process, via its own substrateIngress policy. Actor
+// identity is carried in explicit headers either way, so ingress.New needs
+// no per-dataplane routing mode.
 
 func (r atenetRouter) healthCheck() dataplaneHealthCheck {
 	switch r {
@@ -88,8 +91,8 @@ func (s *RouterServer) startEnvoyDataplane(ctx context.Context, g *errgroup.Grou
 // builds its snapshot.
 func (s *RouterServer) newEnvoyXdsServer(ctx context.Context, parkCfg ingress.ParkedRequestConfig, traceRootSamplingPercent float64) (*XdsServer, error) {
 	xdsSrv := NewXdsServer(s.cfg.XdsPort)
-	xdsSrv.SetConfig(s.cfg.HttpPort, s.cfg.ExtprocPort, s.cfg.ExtprocAddr)
-	xdsSrv.SetConnectPorts(s.cfg.ConnectPlainTextPort, s.cfg.ConnectTLSPort)
+	xdsSrv.SetConfig(s.cfg.ExtprocPort, s.cfg.ExtprocAddr)
+	xdsSrv.SetConnectTLSPort(s.cfg.ConnectTLSPort)
 	setOtlpCollector(ctx, xdsSrv, s.cfg.OtlpCollectorAddress)
 	xdsSrv.SetTraceRootSamplingPercent(traceRootSamplingPercent)
 
@@ -97,32 +100,35 @@ func (s *RouterServer) newEnvoyXdsServer(ctx context.Context, parkCfg ingress.Pa
 	xdsSrv.SetExtProcMaxRequests(s.cfg.extProcMaxRequests())
 	// Envoy must keep a request open at least as long as the resumer retries
 	// it; add a margin so the router surfaces its own 503 first.
-	xdsSrv.SetExtProcMessageTimeout(parkCfg.ResumeBudget() + 5*time.Second)
+	xdsSrv.SetExtProcMessageTimeout(parkCfg.ResumeBudget() + ingress.ExtProcTimeoutMargin)
 
 	xdsSrv.SetTlsConfig(s.cfg.HttpsPort, s.cfg.EnvoyCertPath)
-	// validateIngressAuth guarantees the client auth settings whenever a TLS
-	// listener is enabled, so every TLS listener validates any certificate a
-	// client presents. Only static-mtls also refuses a client that presents
-	// none; deprecated-insecure lets it through, as the plaintext listeners do.
-	if s.cfg.tlsIngressEnabled() {
-		// Envoy is what reads the bundle, but it would only surface a bad
-		// one as a listener that never warms. Parse it here so the router
-		// fails startup instead.
-		if _, err := credbundle.ParsePool(s.cfg.IngressAuth.ClientCAFile); err != nil {
-			return nil, fmt.Errorf("loading --ingress-client-ca-file: %w", err)
-		}
-		require := s.cfg.IngressAuth.mode() == IngressAuthStaticMTLS
-		xdsSrv.SetDownstreamClientAuth(s.cfg.IngressAuth.ClientCAFile, s.cfg.IngressAuth.AllowedSPIFFEIDs, require)
-		slog.InfoContext(ctx, "TLS ingress listeners validate client certificates",
-			slog.Bool("client_cert_required", require),
+	// Envoy is what reads the bundle, but it would only surface a bad one as
+	// a listener that never warms. Parse it here so the router fails startup
+	// instead.
+	if _, err := credbundle.ParsePool(s.cfg.IngressAuth.ClientCAFile); err != nil {
+		return nil, fmt.Errorf("loading --ingress-client-ca-file: %w", err)
+	}
+	xdsSrv.SetDownstreamClientAuth(s.cfg.IngressAuth.ClientCAFile, s.cfg.IngressAuth.AllowedSPIFFEIDs)
+	if len(s.cfg.IngressAuth.AllowedSPIFFEIDs) == 0 {
+		slog.InfoContext(ctx, "No --ingress-allowed-spiffe-ids, so the router serves no traffic")
+	} else {
+		slog.InfoContext(ctx, "TLS ingress listeners require client certificates",
 			slog.String("client_ca_file", s.cfg.IngressAuth.ClientCAFile),
 			slog.Any("allowed_spiffe_ids", s.cfg.IngressAuth.AllowedSPIFFEIDs))
 	}
-	if s.cfg.IngressAuth.mode() == IngressAuthDeprecatedInsecure {
-		slog.WarnContext(ctx, "Ingress client authentication is optional: any client that presents no certificate, or uses a plaintext listener, can reach any actor. Set --ingress-auth-mode=static-mtls to require mTLS")
-	}
 	xdsSrv.SetUpstreamTls(s.cfg.UpstreamCredentialBundlePath, s.cfg.UpstreamTrustBundlePath)
 	xdsSrv.SetUpstreamConnect(s.cfg.UpstreamConnect)
+	ingressCache := preview.IsEnabled(preview.GateIngressCache)
+	if ingressCache {
+		if err := s.cfg.IngressCache.validate(); err != nil {
+			return nil, err
+		}
+	}
+	xdsSrv.SetIngressCache(ingressCache, s.cfg.IngressCache)
+	slog.InfoContext(ctx, "Ingress cache", slog.Bool("enabled", ingressCache),
+		slog.Duration("ttl", s.cfg.IngressCache.TTL),
+		slog.Int("max_cached_actors", s.cfg.IngressCache.MaxCachedActors))
 
 	// The snapshot is a pure function of the configuration applied above, so it
 	// is built exactly once; an Envoy that connects later is served from the

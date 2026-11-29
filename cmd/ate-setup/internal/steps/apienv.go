@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -29,6 +29,8 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kube"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
 	"go.ate.dev/substrate/internal/installdefaults"
+	"go.ate.dev/substrate/internal/preview"
+	"go.ate.dev/substrate/internal/resources"
 )
 
 // envHashAnnotation carries a digest of the apiserver's environment on the pod
@@ -40,7 +42,7 @@ const envHashAnnotation = "ate.dev/env-hash"
 // store: both DSNs and the schema into the ate-api-server-secret-envvars Secret,
 // stable roles and Cloud SQL settings into the ConfigMap,
 // and an external server CA into postgres-server-ca. The ConfigMap also
-// carries the actor JWT issuer.
+// carries the actor JWT issuer and the snapshot location.
 //
 // ate-api-server.yaml pulls both in through optional envFrom sources and
 // resolves the PostgreSQL connection, role, and schema flags from
@@ -52,6 +54,13 @@ const envHashAnnotation = "ate.dev/env-hash"
 // applies no Deployment.
 func (e *Env) CreateAPIServerEnvVars(ctx context.Context) error {
 	log.Step("create_api_server_env_vars")
+	snapshotLocation, err := clusterSnapshotLocation(e.Cfg.SnapshotLocation, e.Cfg.PreviewGates)
+	if err != nil {
+		return err
+	}
+	if err := e.Cfg.RequireTransferServiceAccount(); err != nil {
+		return err
+	}
 	if err := e.Kube.EnsureNamespace(ctx, e.Namespace()); err != nil {
 		return err
 	}
@@ -129,6 +138,12 @@ func (e *Env) CreateAPIServerEnvVars(ctx context.Context) error {
 		configVars["ATE_API_POSTGRES_POOL_MAX_CONNS"] = poolMaxConns
 	}
 	configVars["ATE_API_ACTOR_JWT_ISSUER"] = e.Cfg.ActorJWTIssuer
+	// Written empty on kind, so the sidecar's argument is never the literal
+	// $(ATE_API_SNAPSHOT_TRANSFER_SERVICE_ACCOUNT).
+	configVars["ATE_API_SNAPSHOT_TRANSFER_SERVICE_ACCOUNT"] = e.Cfg.TransferServiceAccount()
+	if snapshotLocation != "" {
+		configVars["ATE_API_SNAPSHOT_LOCATION"] = snapshotLocation
+	}
 	if err := e.Kube.ApplyConfigMap(ctx, e.Namespace(), ConfigMapAPIEnvVars, configVars); err != nil {
 		return err
 	}
@@ -149,15 +164,12 @@ func (e *Env) UpdateAPIServerEnvVars(ctx context.Context) error {
 	return e.annotateAPIServerEnvHash(ctx)
 }
 
-// sharedBootstrapOwnerWarning returns a warning when enforced authorization
-// makes the shared client ServiceAccount a bootstrap owner, and "" otherwise.
+// sharedBootstrapOwnerWarning returns a warning when the shared client
+// ServiceAccount is a bootstrap owner, and "" otherwise.
 // It is the default so demos, benchmarks and e2e work, but everyone who can
 // mint its token, including every kubectl-ate user without --token-file, is
 // then a global owner.
-func sharedBootstrapOwnerWarning(enabled bool, bootstrapOwners, namespace string) string {
-	if !enabled {
-		return ""
-	}
+func sharedBootstrapOwnerWarning(bootstrapOwners, namespace string) string {
 	shared := installdefaults.ClientPrincipal(namespace)
 	for owner := range strings.SplitSeq(bootstrapOwners, ",") {
 		if strings.TrimSpace(owner) == shared {
@@ -168,6 +180,33 @@ func sharedBootstrapOwnerWarning(enabled bool, bootstrapOwners, namespace string
 		}
 	}
 	return ""
+}
+
+// clusterSnapshotLocation validates location and returns it as ate-api-server's
+// --snapshot-location, the cluster-wide default storage location for actor
+// snapshots. It is used whether or not the PerTemplateSnapshotLocation preview
+// gate is enabled; with the gate, an actor template's
+// snapshotConfig.storageLocation overrides it. It may be empty only when the
+// gate is enabled. CreateActorTemplate then fails with FailedPrecondition for
+// a template without storageLocation, which includes every demo and
+// benchmark.
+func clusterSnapshotLocation(location string, gates []string) (string, error) {
+	if location != "" {
+		if err := resources.ValidateSnapshotLocation(location); err != nil {
+			return "", fmt.Errorf("invalid --snapshot-location: %w", err)
+		}
+		return location, nil
+	}
+	// Snapshot location should always be set by --snapshot-location flag when not using preview mode.
+	if !previewGateEnabled(gates, preview.GatePerTemplateSnapshotLocation) {
+		return "", fmt.Errorf("--snapshot-location (SNAPSHOT_LOCATION) must be set unless --preview=%s is enabled", preview.GatePerTemplateSnapshotLocation)
+	}
+	return "", nil
+}
+
+// previewGateEnabled reports whether gates, a --preview value, enables gate.
+func previewGateEnabled(gates []string, gate preview.Gate) bool {
+	return slices.Contains(gates, preview.All) || slices.Contains(gates, string(gate))
 }
 
 // buildAPIServerEnvVars is the Secret payload. ate-api-server takes both
@@ -275,7 +314,7 @@ func (e *Env) EnsureEnvVarsSafeStandalone(ctx context.Context) error {
 	}
 	return fmt.Errorf("the running ate-api-server Deployment does not reference the %s Secret; "+
 		"rewriting the env vars alone would leave it without a DSN on its next restart. "+
-		"Run `ate-setup deploy ate-apiserver` instead, which also updates the Deployment", SecretAPIEnvVars)
+		"Run `ate-setup deploy apiserver` instead, which also updates the Deployment", SecretAPIEnvVars)
 }
 
 // annotateAPIServerEnvHash stamps the running Deployment's pod template with
@@ -315,26 +354,56 @@ func (e *Env) applyWithAPIServerEnvHash(ctx context.Context, manifest []byte) er
 	if err := stampAPIServerEnvHash(objs, hash); err != nil {
 		return err
 	}
-	if err := setAPIServerAuthzArgs(objs, e.Cfg.APIExperimentalEnableAuthz, e.Cfg.APIAuthzBootstrapOwners); err != nil {
+	if err := setAPIServerAuthzArgs(objs, e.Cfg.APIAuthzBootstrapOwners); err != nil {
 		return err
 	}
-	if msg := sharedBootstrapOwnerWarning(e.Cfg.APIExperimentalEnableAuthz, e.Cfg.APIAuthzBootstrapOwners, e.Namespace()); msg != "" {
+	if err := setAPIServerEgressGatewayArgs(objs, e.Namespace(), e.Cfg.EgressGatewayExtraSPIFFEIDs); err != nil {
+		return err
+	}
+	if msg := sharedBootstrapOwnerWarning(e.Cfg.APIAuthzBootstrapOwners, e.Namespace()); msg != "" {
 		log.Warnf("%s", msg)
 	}
 	return e.Kube.Apply(ctx, objs)
 }
 
-// apiServerAuthzFlags are the ate-api-server flags setAPIServerAuthzArgs owns.
-var apiServerAuthzFlags = []string{"--experimental-enable-authz", "--authz-bootstrap-owners"}
+// apiServerAuthzFlag is the ate-api-server flag setAPIServerAuthzArgs owns.
+const apiServerAuthzFlag = "--authz-bootstrap-owners"
 
-// setAPIServerAuthzArgs sets ate-api-server's authorization flags on its
-// container in objs, replacing any the manifest already carries. A changed
-// flag changes the pod template, so it rolls the Deployment.
-//
-// The bootstrap owners are passed even with enforcement off: access policy
-// RPCs are checked either way, so without them nobody could set up policies
-// before turning enforcement on.
-func setAPIServerAuthzArgs(objs []*unstructured.Unstructured, enabled bool, bootstrapOwners string) error {
+// setAPIServerAuthzArgs sets ate-api-server's bootstrap owners flag on its
+// container in objs, replacing any the manifest already carries.
+func setAPIServerAuthzArgs(objs []*unstructured.Unstructured, bootstrapOwners string) error {
+	var values []string
+	if strings.Trim(bootstrapOwners, " ,") != "" {
+		values = []string{bootstrapOwners}
+	}
+	return setAPIServerFlag(objs, apiServerAuthzFlag, values)
+}
+
+// apiServerEgressGatewayFlag is the ate-api-server flag
+// setAPIServerEgressGatewayArgs owns.
+const apiServerEgressGatewayFlag = "--egress-gateway-spiffe-id"
+
+// setAPIServerEgressGatewayArgs passes atenet-egress's SPIFFE ID and then each
+// of extras, without duplicates, to ate-api-server's egress gateway flag. With
+// no extras it drops the flag, leaving ate-api-server's default.
+func setAPIServerEgressGatewayArgs(objs []*unstructured.Unstructured, namespace string, extras []string) error {
+	var ids []string
+	if len(extras) > 0 {
+		// Passing the flag replaces ate-api-server's default.
+		ids = []string{installdefaults.EgressSPIFFEID(namespace)}
+		for _, id := range extras {
+			if !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return setAPIServerFlag(objs, apiServerEgressGatewayFlag, ids)
+}
+
+// setAPIServerFlag replaces every flag arg on ate-api-server's container in
+// objs with one flag=value arg per value, in order. A changed flag changes the
+// pod template, so it rolls the Deployment.
+func setAPIServerFlag(objs []*unstructured.Unstructured, flag string, values []string) error {
 	var dep *unstructured.Unstructured
 	for _, obj := range objs {
 		if obj.GetKind() == "Deployment" && obj.GetName() == "ate-api-server" {
@@ -343,7 +412,7 @@ func setAPIServerAuthzArgs(objs []*unstructured.Unstructured, enabled bool, boot
 		}
 	}
 	if dep == nil {
-		return fmt.Errorf("the manifest has no deployment/ate-api-server to set authorization flags on")
+		return fmt.Errorf("the manifest has no deployment/ate-api-server to set %s on", flag)
 	}
 	containers, found, err := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "containers")
 	if err != nil || !found {
@@ -359,15 +428,10 @@ func setAPIServerAuthzArgs(objs []*unstructured.Unstructured, enabled bool, boot
 			return fmt.Errorf("%s: %w", kube.Describe(dep), err)
 		}
 		args = slices.DeleteFunc(args, func(arg string) bool {
-			return slices.ContainsFunc(apiServerAuthzFlags, func(flag string) bool {
-				return arg == flag || strings.HasPrefix(arg, flag+"=")
-			})
+			return arg == flag || strings.HasPrefix(arg, flag+"=")
 		})
-		if enabled {
-			args = append(args, "--experimental-enable-authz=true")
-		}
-		if strings.Trim(bootstrapOwners, " ,") != "" {
-			args = append(args, "--authz-bootstrap-owners="+bootstrapOwners)
+		for _, v := range values {
+			args = append(args, flag+"="+v)
 		}
 		if err := unstructured.SetNestedStringSlice(container, args, "args"); err != nil {
 			return fmt.Errorf("%s: %w", kube.Describe(dep), err)
@@ -393,9 +457,17 @@ func stampAPIServerEnvHash(objs []*unstructured.Unstructured, hash string) error
 	return fmt.Errorf("the manifest has no deployment/ate-api-server to stamp with %s", envHashAnnotation)
 }
 
-// apiServerEnvHash digests the apiserver's environment as it is in the cluster.
+// apiServerEnvHash digests the apiserver's environment and configuration sources as they are in the cluster.
 func (e *Env) apiServerEnvHash(ctx context.Context) (string, error) {
 	cm, err := e.Kube.GetConfigMap(ctx, e.Namespace(), ConfigMapAPIEnvVars)
+	if err != nil {
+		return "", err
+	}
+	authn, err := e.Kube.GetConfigMap(ctx, e.Namespace(), ConfigMapAPIAuthn)
+	if err != nil {
+		return "", err
+	}
+	apiConfig, err := e.Kube.GetConfigMap(ctx, e.Namespace(), ConfigMapAPIConfig)
 	if err != nil {
 		return "", err
 	}
@@ -407,23 +479,36 @@ func (e *Env) apiServerEnvHash(ctx context.Context) (string, error) {
 	if cm != nil {
 		cmData = cm.Data
 	}
+	var authnData map[string]string
+	if authn != nil {
+		authnData = authn.Data
+	}
+	var apiConfigData map[string]string
+	if apiConfig != nil {
+		apiConfigData = apiConfig.Data
+	}
 	var secretData map[string][]byte
 	if secret != nil {
 		secretData = secret.Data
 	}
-	return envHash(cmData, secretData), nil
+	return envHash(cmData, authnData, apiConfigData, secretData), nil
 }
 
 // envHash digests the apiserver's environment sources. Only changes matter, so
 // the digest is an opaque value rather than a defined format; it does not
 // agree with the one the shell installer computed, so the first install after
 // the move to ate-setup rolls ate-api-server once.
-func envHash(configMap map[string]string, secret map[string][]byte) string {
+func envHash(configMap, authn, apiConfig map[string]string, secret map[string][]byte) string {
 	h := sha256.New()
-	fmt.Fprint(h, "configmap\n")
-	for _, k := range slices.Sorted(maps.Keys(configMap)) {
-		fmt.Fprintf(h, "%s=%s\n", k, configMap[k])
+	hashConfigMap := func(label string, m map[string]string) {
+		fmt.Fprintf(h, "%s\n", label)
+		for _, k := range slices.Sorted(maps.Keys(m)) {
+			fmt.Fprintf(h, "%s=%s\n", k, m[k])
+		}
 	}
+	hashConfigMap("configmap", configMap)
+	hashConfigMap("authn", authn)
+	hashConfigMap("apiconfig", apiConfig)
 	fmt.Fprint(h, "secret\n")
 	for _, k := range slices.Sorted(maps.Keys(secret)) {
 		fmt.Fprintf(h, "%s=%s\n", k, secret[k])

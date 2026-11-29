@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -20,7 +20,7 @@ import (
 	"go.ate.dev/substrate/tools/apitool/internal/model"
 )
 
-const resourceMetadataTypeFullName protoreflect.FullName = "ateapi.ResourceMetadata"
+const resourceMetadataTypeFullName protoreflect.FullName = "substrate.ateapi.v1.ResourceMetadata"
 
 var ResourceMetadata = Rule{
 	Name:        "resource-metadata",

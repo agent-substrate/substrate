@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -21,10 +21,9 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.ate.dev/substrate/cmd/atenet/internal/router/extproc"
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/resources"
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc/codes"
@@ -36,6 +35,15 @@ import (
 // when request parking is disabled. In that mode only concurrent-update
 // conflicts are retried; capacity errors fail immediately.
 const failFastResumeBudget = 15 * time.Second
+
+// ExtProcTimeoutMargin is how much longer than the park budget Envoy waits for
+// the router's reply.
+const ExtProcTimeoutMargin = 5 * time.Second
+
+// routerExtProcTimeout is how much longer than the park budget the router
+// waits before answering. It must be less than ExtProcTimeoutMargin: if
+// Envoy's timeout fires first, Envoy sends the client an empty 504.
+const routerExtProcTimeout = ExtProcTimeoutMargin - time.Second
 
 // resumeBackoff builds the backoff between resume attempts while a request is
 // parked, from the configured retry parameters.
@@ -77,7 +85,7 @@ const (
 )
 
 type resumeCallResult struct {
-	actor *ateapipb.Actor
+	actor *ateapi.Actor
 	// resumed is true if ResumeActor call executed a cold activation
 	// false if the actor was already running
 	resumed bool
@@ -90,7 +98,7 @@ type resumeCallResult struct {
 
 // ActorResumer coordinates safe, deduplicated resumption of actors.
 type ActorResumer struct {
-	apiClient ateapipb.ControlClient
+	apiClient ateapi.ControlClient
 
 	// mu guards flights, the per-actor registry of in-flight resumes.
 	mu sync.Mutex
@@ -103,9 +111,9 @@ type ActorResumer struct {
 	// never on the fast path (#1081). A nil lot admits everyone.
 	lot *parkingLot
 
-	// parkEnabled makes transient worker-pool saturation (FailedPrecondition)
-	// retryable, so a request is parked and retried until budget rather than
-	// failing immediately.
+	// parkEnabled makes ResourceExhausted and Unavailable retryable, so a
+	// request is parked and retried until budget rather than failing
+	// immediately.
 	parkEnabled bool
 	// budget bounds the total time a single resume operation retries before the
 	// underlying error is returned.
@@ -141,7 +149,7 @@ func withParkingLot(lot *parkingLot) resumerOption {
 	return func(r *ActorResumer) { r.lot = lot }
 }
 
-func NewActorResumer(apiClient ateapipb.ControlClient, opts ...resumerOption) *ActorResumer {
+func NewActorResumer(apiClient ateapi.ControlClient, opts ...resumerOption) *ActorResumer {
 	r := &ActorResumer{
 		apiClient: apiClient,
 		flights:   make(map[string]*resumeActorFlight),
@@ -162,15 +170,15 @@ func NewActorResumer(apiClient ateapipb.ControlClient, opts ...resumerOption) *A
 // ateapi rolling restart) are retried only when parking is enabled, turning a
 // momentary condition into a bounded wait instead of an immediate failure — a
 // parked request should ride out a blip, not fail on it with budget remaining.
-// FailedPrecondition stays retryable too: it no longer carries saturation, but
-// it does cover states a concurrent operation can move the actor out of.
+// FailedPrecondition is not retried: ateapi refuses the resume for the
+// actor's current state, and the router does not wait for that state to change.
 // All other codes (NotFound, DeadlineExceeded, PermissionDenied, ...) are
 // returned to the caller so the HTTP boundary can map them with full fidelity.
 func (r *ActorResumer) retryable(err error) bool {
 	switch status.Code(err) {
 	case codes.Aborted:
 		return true
-	case codes.ResourceExhausted, codes.FailedPrecondition, codes.Unavailable:
+	case codes.ResourceExhausted, codes.Unavailable:
 		return r.parkEnabled
 	default:
 		return false
@@ -179,8 +187,8 @@ func (r *ActorResumer) retryable(err error) bool {
 
 // ResumeActor ensures the actor is running.
 // This method will block until the actor is resumed or error.
-func (r *ActorResumer) ResumeActor(ctx context.Context, actorRef resources.ActorRef) (*ateapipb.Actor, ResumeOutcome, error) {
-	ctx, span := otel.Tracer(extproc.ServiceName).Start(ctx, "ResumeActor",
+func (r *ActorResumer) ResumeActor(ctx context.Context, actorRef resources.ActorRef) (*ateapi.Actor, ResumeOutcome, error) {
+	ctx, span := otel.Tracer(serviceName).Start(ctx, "ResumeActor",
 		trace.WithAttributes(ateattr.ActorRefAttributes(actorRef)...))
 	defer span.End()
 
@@ -219,12 +227,12 @@ func (r *ActorResumer) runFlight(f *resumeActorFlight, key string, actorRef reso
 
 	backoff := r.backoff
 
-	var resumeResp *ateapipb.ResumeActorResponse
+	var resumeResp *ateapi.ResumeActorResponse
 	var lastRetryErr error
 
 	err := wait.ExponentialBackoffWithContext(bgCtx, backoff, func(context.Context) (bool, error) {
 		var err error
-		resumeResp, err = r.apiClient.ResumeActor(attemptCtx, &ateapipb.ResumeActorRequest{
+		resumeResp, err = r.apiClient.ResumeActor(attemptCtx, &ateapi.ResumeActorRequest{
 			Actor: actorRef.ToObjectRef(),
 		})
 		if err == nil {
@@ -248,7 +256,7 @@ func (r *ActorResumer) runFlight(f *resumeActorFlight, key string, actorRef reso
 // flightResult classifies the retry loop's terminal state into the shared
 // result every caller attached to the flight receives. bgCtx is the flight's
 // budget context, consulted only for whether the budget expired.
-func flightResult(bgCtx context.Context, resumeResp *ateapipb.ResumeActorResponse, err, lastRetryErr error, reqID uint64) *resumeCallResult {
+func flightResult(bgCtx context.Context, resumeResp *ateapi.ResumeActorResponse, err, lastRetryErr error, reqID uint64) *resumeCallResult {
 	result := &resumeCallResult{leaderID: reqID}
 	switch {
 	case err == nil:
@@ -269,13 +277,20 @@ func flightResult(bgCtx context.Context, resumeResp *ateapipb.ResumeActorRespons
 // two-phase: while the flight is resolving the caller holds nothing; once the
 // flight is retrying (or already was), the caller must hold a parking-lot slot
 // to keep waiting and is shed with a 503 when the lot is full.
-func (r *ActorResumer) awaitFlight(ctx context.Context, f *resumeActorFlight, actorRef resources.ActorRef, reqID uint64) (*ateapipb.Actor, ResumeOutcome, error) {
+func (r *ActorResumer) awaitFlight(ctx context.Context, f *resumeActorFlight, actorRef resources.ActorRef, reqID uint64) (*ateapi.Actor, ResumeOutcome, error) {
+	// If the flight is still running just before Envoy's ext_proc timeout, the
+	// router ends the wait itself and sends the client a 503. Without this,
+	// Envoy would end the request with a 504 and no useful error message. The flight
+	// keeps going, and later requests join it.
+	maxWait := r.budget + routerExtProcTimeout
+	waitCtx, cancel := context.WithTimeout(ctx, maxWait)
+	defer cancel()
+
 	select {
-	case <-ctx.Done():
-		// The caller's request context was canceled before the shared resume
-		// completed. The flight continues and may still activate the actor, so
-		// the outcome is "unknown", not "none".
-		return nil, ResumeOutcomeUnknown, ctx.Err()
+	case <-waitCtx.Done():
+		// The caller stopped waiting, but the flight may still resume the
+		// actor, so the outcome is "unknown".
+		return nil, ResumeOutcomeUnknown, waitErr(ctx, actorRef)
 	case <-f.done:
 		// Fast path: the flight finished without ever retrying, or before this
 		// caller saw retrying. The lot is never touched.
@@ -302,14 +317,23 @@ func (r *ActorResumer) awaitFlight(ctx context.Context, f *resumeActorFlight, ac
 	defer func() { release(parkOutcomeFor(finalErr)) }()
 
 	select {
-	case <-ctx.Done():
-		finalErr = ctx.Err()
+	case <-waitCtx.Done():
+		finalErr = waitErr(ctx, actorRef)
 		return nil, ResumeOutcomeUnknown, finalErr
 	case <-f.done:
 		actor, outcome, err := f.callerResult(reqID)
 		finalErr = err
 		return actor, outcome, err
 	}
+}
+
+// waitErr returns ctx's error if the request itself ended, or stillResumingErr
+// if the router stopped waiting first.
+func waitErr(ctx context.Context, actorRef resources.ActorRef) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return stillResumingErr(actorRef)
 }
 
 // enterLot admits the caller to the parking lot, treating a nil lot as

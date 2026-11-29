@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -13,13 +13,13 @@
 // limitations under the License.
 
 // Package resumepaused drives ate-api-server's cold resume path: every
-// ResumeActor targets a paused actor, so ateapi takes the actor lease, binds
-// a worker, and waits on an atelet restore. Each resume is followed by a
-// pause that makes the actor cold again. Run on the fake data plane
+// ResumeActor targets a suspended actor, so ateapi takes the actor lease,
+// binds a worker, and waits on an atelet restore. Each resume is followed by a
+// suspend that makes the actor cold again. Run on the fake data plane
 // (benchmarking/workloads/deploy.sh --fake-data-plane), it measures what a
 // cold resume costs ateapi and Postgres without the router or the restore in
-// the way. The pauses run at the resume rate, so a capacity it finds is one
-// of resume and pause cycles, not of resumes alone. It sends the actors
+// the way. The suspends run at the resume rate, so a capacity it finds is one
+// of resume and suspend cycles, not of resumes alone. It sends the actors
 // themselves no requests, since none exist there.
 package resumepaused
 
@@ -36,14 +36,17 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/ateinterceptors"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/boomerutil"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/dynconfig"
 	bmetrics "go.ate.dev/substrate/internal/benchmarking/boomer/metrics"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/userclass"
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
 	"go.opentelemetry.io/otel"
 	"golang.org/x/time/rate"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
@@ -60,18 +63,29 @@ func init() {
 }
 
 // knobs is the ResumePausedUser slice of the runtime config. The master
-// populates target_rps from the --target-rps locust flag
-// (common/rate_config.py) or the ladder step's @rps suffix.
+// populates target_rps and burst_size from the --target-rps and --burst-size
+// locust flags (common/rate_config.py), and a ladder step's @rps suffix
+// updates target_rps.
 type knobs struct {
 	// TargetRPS is the cold resumes per second this worker paces to; zero
 	// means unpaced.
 	TargetRPS float64 `json:"target_rps"`
+	// BurstSize, when positive, releases cold resumes in waves of up to
+	// this many users every BurstSize/TargetRPS seconds instead of spacing
+	// them one by one. Zero paces smoothly.
+	BurstSize int `json:"burst_size"`
 }
 
 var knobsCodec = dynconfig.Typed[knobs]{
 	Validate: func(k knobs) error {
 		if k.TargetRPS < 0 {
 			return fmt.Errorf("target_rps cannot be negative: %v", k.TargetRPS)
+		}
+		if k.BurstSize < 0 {
+			return fmt.Errorf("burst_size cannot be negative: %d", k.BurstSize)
+		}
+		if k.BurstSize > 0 && k.TargetRPS <= 0 {
+			return fmt.Errorf("burst_size (%d) requires target_rps > 0", k.BurstSize)
 		}
 		return nil
 	},
@@ -101,10 +115,14 @@ type runtime struct {
 	// actorsMu guards actors, every actor that may exist, for shutdown.
 	actorsMu sync.Mutex
 	actors   map[string]struct{}
-	// limiter paces the resumes of every user. Its burst of 1 spaces them
-	// evenly: Wait hands each caller the next slot rather than releasing a
-	// second's budget at once.
+	// limiter paces the resumes of every user when burst_size is 0. Its
+	// burst of 1 spaces them evenly: Wait hands each caller the next slot
+	// rather than releasing a second's budget at once.
 	limiter *rate.Limiter
+	// waveMu guards the wave schedule used when burst_size > 0.
+	waveMu    sync.Mutex
+	waveTime  time.Time
+	waveCount int
 	// retryBackoff spaces the retries of a delete.
 	retryBackoff time.Duration
 	// setupRetryWait is how long a user waits after its actor failed to
@@ -143,6 +161,19 @@ func newRuntime(cfg *userclass.Config) *runtime {
 		cancelCycles:   cancelCycles,
 		recordSuccess:  bmetrics.RecordSuccess,
 		recordFailure:  bmetrics.RecordFailure,
+	}
+}
+
+// sleepCtx blocks for d or until ctx is done.
+func sleepCtx(ctx context.Context, d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+	case <-ctx.Done():
 	}
 }
 
@@ -216,13 +247,13 @@ const (
 
 // create creates one actor from the template.
 func (r *runtime) create(ctx context.Context, name string) error {
-	return r.call(ctx, "CreateActor", func(ctx context.Context) error {
-		_, err := r.cfg.APIStub.CreateActor(ctx, &ateapipb.CreateActorRequest{
-			Actor: &ateapipb.Actor{
-				Metadata:      &ateapipb.ResourceMetadata{Atespace: r.cfg.Atespace, Name: name},
-				ActorTemplate: &ateapipb.ObjectRef{Atespace: templateAtespace, Name: templateName},
+	return r.call(ctx, "CreateActor", func(ctx context.Context, trailer grpc.CallOption) error {
+		_, err := r.cfg.APIStub.CreateActor(ctx, &ateapi.CreateActorRequest{
+			Actor: &ateapi.Actor{
+				Metadata:      &ateapi.ResourceMetadata{Atespace: r.cfg.Atespace, Name: name},
+				ActorTemplate: &ateapi.ObjectRef{Atespace: templateAtespace, Name: templateName},
 			},
-		})
+		}, trailer)
 		return err
 	})
 }
@@ -262,11 +293,11 @@ func (r *runtime) cycle(name string) {
 // suspends. An actor already suspended fails it with FailedPrecondition; the
 // actor is cold, which is all recovery wants, so that counts as a success.
 func (r *runtime) recover(ctx context.Context, name string) {
-	_ = r.call(ctx, "SuspendActorAsyncRecovery", func(ctx context.Context) error {
-		_, err := r.cfg.APIStub.SuspendActor(ctx, &ateapipb.SuspendActorRequest{
+	_ = r.call(ctx, "SuspendActorAsyncRecovery", func(ctx context.Context, trailer grpc.CallOption) error {
+		_, err := r.cfg.APIStub.SuspendActor(ctx, &ateapi.SuspendActorRequest{
 			Actor:   r.ref(name),
-			Options: &ateapipb.SuspendOptions{Mode: ateapipb.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS},
-		})
+			Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS},
+		}, trailer)
 		if status.Code(err) == codes.FailedPrecondition {
 			return nil
 		}
@@ -286,17 +317,54 @@ func (r *runtime) startCycle() bool {
 	return true
 }
 
-// pace blocks until the limiter grants the next resume slot, applying the
-// current TargetRPS first. Zero means unpaced.
+// pace blocks until the next resume slot. When BurstSize is 0, the limiter
+// spaces resumes one by one at TargetRPS (zero means unpaced). When BurstSize
+// is positive, up to BurstSize callers sleep until the same wave boundary,
+// spaced by BurstSize/TargetRPS seconds.
 func (r *runtime) pace(ctx context.Context) {
+	k := dynconfig.Get[knobs](r.cfg.Dyn)
+	if k.BurstSize > 0 {
+		r.waveMu.Lock()
+		now := time.Now()
+		r.waveTime, r.waveCount = waveSlot(now, r.waveTime, r.waveCount, k.BurstSize, k.TargetRPS)
+		slot := r.waveTime
+		r.waveMu.Unlock()
+		sleepCtx(ctx, slot.Sub(now))
+		return
+	}
 	want := rate.Inf
-	if target := dynconfig.Get[knobs](r.cfg.Dyn).TargetRPS; target > 0 {
-		want = rate.Limit(target)
+	if k.TargetRPS > 0 {
+		want = rate.Limit(k.TargetRPS)
 	}
 	if r.limiter.Limit() != want {
 		r.limiter.SetLimit(want)
 	}
 	_ = r.limiter.Wait(ctx)
+}
+
+// waveSlot returns the wave boundary at which a caller arriving at now should
+// fire its resume, along with the updated caller count for that boundary. At
+// most burstSize callers share one boundary, and boundaries sit on a grid
+// spaced by burstSize/targetRPS seconds.
+func waveSlot(now, waveTime time.Time, waveCount, burstSize int, targetRPS float64) (slot time.Time, nextCount int) {
+	period := time.Duration(float64(time.Second) * float64(burstSize) / targetRPS)
+	if period <= 0 {
+		return now, waveCount
+	}
+	switch {
+	case waveTime.IsZero():
+		waveTime = now.Add(period)
+		waveCount = 0
+	case !now.Before(waveTime):
+		steps := (now.Sub(waveTime))/period + 1
+		waveTime = waveTime.Add(steps * period)
+		waveCount = 0
+	case waveCount >= burstSize:
+		waveTime = waveTime.Add(period)
+		waveCount = 0
+	}
+	waveCount++
+	return waveTime, waveCount
 }
 
 // errAlreadyRunning marks a ResumeActor that found its actor running, so no
@@ -306,10 +374,10 @@ var errAlreadyRunning = errors.New("actor was already running: not a cold resume
 // resume calls ResumeActor. A response that reports no resume happened fails
 // the sample with errAlreadyRunning.
 func (r *runtime) resume(ctx context.Context, metricName, name string) error {
-	return r.call(ctx, metricName, func(ctx context.Context) error {
-		resp, err := r.cfg.APIStub.ResumeActor(ctx, &ateapipb.ResumeActorRequest{
+	return r.call(ctx, metricName, func(ctx context.Context, trailer grpc.CallOption) error {
+		resp, err := r.cfg.APIStub.ResumeActor(ctx, &ateapi.ResumeActorRequest{
 			Actor: r.ref(name),
-		})
+		}, trailer)
 		if err == nil && !resp.GetResumed() {
 			return errAlreadyRunning
 		}
@@ -320,11 +388,11 @@ func (r *runtime) resume(ctx context.Context, metricName, name string) error {
 // pause suspends an actor asynchronously, keeping its snapshot on the node.
 // suffix keeps warm-up calls apart from the measured ones.
 func (r *runtime) pause(ctx context.Context, suffix, name string) error {
-	return r.call(ctx, "SuspendActorAsync"+suffix, func(ctx context.Context) error {
-		_, err := r.cfg.APIStub.SuspendActor(ctx, &ateapipb.SuspendActorRequest{
+	return r.call(ctx, "SuspendActorAsync"+suffix, func(ctx context.Context, trailer grpc.CallOption) error {
+		_, err := r.cfg.APIStub.SuspendActor(ctx, &ateapi.SuspendActorRequest{
 			Actor:   r.ref(name),
-			Options: &ateapipb.SuspendOptions{Mode: ateapipb.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS},
-		})
+			Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS},
+		}, trailer)
 		return err
 	})
 }
@@ -405,10 +473,10 @@ func (r *runtime) delete(ctx context.Context, name string) error {
 				return ctx.Err()
 			}
 		}
-		err = r.call(ctx, "DeleteActor", func(ctx context.Context) error {
-			_, err := r.cfg.APIStub.DeleteActor(ctx, &ateapipb.DeleteActorRequest{
+		err = r.call(ctx, "DeleteActor", func(ctx context.Context, trailer grpc.CallOption) error {
+			_, err := r.cfg.APIStub.DeleteActor(ctx, &ateapi.DeleteActorRequest{
 				Actor: r.ref(name),
-			})
+			}, trailer)
 			return err
 		})
 		if c := status.Code(err); c != codes.Aborted && c != codes.Unavailable {
@@ -418,17 +486,17 @@ func (r *runtime) delete(ctx context.Context, name string) error {
 	return err
 }
 
-func (r *runtime) ref(name string) *ateapipb.ObjectRef {
-	return &ateapipb.ObjectRef{Atespace: r.cfg.Atespace, Name: name}
+func (r *runtime) ref(name string) *ateapi.ObjectRef {
+	return &ateapi.ObjectRef{Atespace: r.cfg.Atespace, Name: name}
 }
 
 func (r *runtime) ensureAtespace(ctx context.Context) error {
-	return r.call(ctx, "CreateAtespace", func(ctx context.Context) error {
-		_, err := r.cfg.APIStub.CreateAtespace(ctx, &ateapipb.CreateAtespaceRequest{
-			Atespace: &ateapipb.Atespace{
-				Metadata: &ateapipb.ResourceMetadata{Name: r.cfg.Atespace},
+	return r.call(ctx, "CreateAtespace", func(ctx context.Context, trailer grpc.CallOption) error {
+		_, err := r.cfg.APIStub.CreateAtespace(ctx, &ateapi.CreateAtespaceRequest{
+			Atespace: &ateapi.Atespace{
+				Metadata: &ateapi.ResourceMetadata{Name: r.cfg.Atespace},
 			},
-		})
+		}, trailer)
 		if status.Code(err) == codes.AlreadyExists {
 			return nil
 		}
@@ -436,17 +504,29 @@ func (r *runtime) ensureAtespace(ctx context.Context) error {
 	})
 }
 
-// call times one unary RPC and reports its latency to locust and Prometheus.
-func (r *runtime) call(ctx context.Context, name string, do func(context.Context) error) error {
+// call times one unary RPC and reports it. The client latency goes to locust
+// and Prometheus; for a successful call, the server's own elapsed time, from
+// the trailer that ateinterceptors.ServerUnaryInterceptor sets, goes to
+// Prometheus as a second histogram, so the gap between the two is network
+// and client time. Failures stay out of it: the server histogram has no
+// status, and a call cut off by its deadline brings back no trailer. do
+// passes trailer to its RPC so the trailer is captured.
+func (r *runtime) call(ctx context.Context, name string, do func(ctx context.Context, trailer grpc.CallOption) error) error {
 	ctx, span := r.cfg.Tracer.Start(ctx, name)
 	defer span.End()
 
 	start := time.Now()
-	err := do(ctx)
+	var tr metadata.MD
+	err := do(ctx, grpc.Trailer(&tr))
 	latency := time.Since(start)
 
 	boomerutil.LogSampledTrace(span, name, latency, boomerutil.SourceClient, err)
 	r.record(name, latency, err)
+	if err == nil {
+		if serverLatency, source := boomerutil.ElapsedFromMD(tr, ateinterceptors.ServerElapsedTrailer, 0); source == boomerutil.SourceServer {
+			bmetrics.RecordServerLatency("grpc", name, userClass, serverLatency)
+		}
+	}
 	return err
 }
 

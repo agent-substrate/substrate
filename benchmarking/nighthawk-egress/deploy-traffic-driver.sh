@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -25,16 +25,18 @@ if [[ -f "${REPO_ROOT}/.ate-dev-env.sh" ]] && [[ -z "${NO_DEV_ENV:-}" ]]; then
   source "${REPO_ROOT}/.ate-dev-env.sh"
 fi
 
+# shellcheck source=benchmarking/lib/kubectl-ate.sh
+source "${REPO_ROOT}/benchmarking/lib/kubectl-ate.sh"
+
 ATESPACE="nighthawk"
 TEMPLATE_NAME="traffic-driver"
 ACTOR_NAME="tester"
 POOL_MANIFEST="${SCRIPT_DIR}/traffic-driver.yaml.tmpl"
+NAMESPACE_MANIFEST="${SCRIPT_DIR}/namespace.yaml"
 MANIFEST="${SCRIPT_DIR}/traffic-driver-template.yaml.tmpl"
 EGRESS_POLICY_MANIFEST="${SCRIPT_DIR}/egress-policy.yaml"
-KUBECTL_ATE_BIN="kubectl-ate"
 WAIT_TIMEOUT_SECS=300
 CONTEXT="${KUBECTL_CONTEXT:-}"
-BUCKET_NAME="${BUCKET_NAME:-ate-snapshots}"
 KO_DOCKER_REPO="${KO_DOCKER_REPO:-localhost:5001}"
 
 usage() {
@@ -43,7 +45,6 @@ usage() {
   echo "Options:"
   echo "  --deploy                Deploy the ${ATESPACE}/${TEMPLATE_NAME} worker pool, actor template, and ${ACTOR_NAME} actor (default)"
   echo "  --delete                Delete the ${ACTOR_NAME} actor, template, atespace, and worker pool"
-  echo "  --bucket-name BUCKET    GCS bucket name for actor snapshots (default: \$BUCKET_NAME)"
   echo "  --ko-docker-repo REPO   Container registry for ko image builds (default: \$KO_DOCKER_REPO)"
   echo "  --context CONTEXT       kubectl context to use (default: \$KUBECTL_CONTEXT or current context)"
   echo "  --wait-timeout SECONDS  Timeout waiting for worker pool and golden snapshot readiness (default: ${WAIT_TIMEOUT_SECS})"
@@ -58,13 +59,6 @@ while [[ "$#" -gt 0 ]]; do
       ;;
     --delete)
       action="delete"
-      ;;
-    --bucket-name)
-      shift
-      BUCKET_NAME="$1"
-      ;;
-    --bucket-name=*)
-      BUCKET_NAME="${1#*=}"
       ;;
     --ko-docker-repo)
       shift
@@ -105,12 +99,14 @@ if ! [[ "${WAIT_TIMEOUT_SECS}" =~ ^[0-9]+$ ]]; then
   exit 1
 fi
 
+# bash 3.2 treats an empty array as unset under nounset, so args expands
+# only when it has elements.
 run_kubectl() {
   local args=()
   if [[ -n "${CONTEXT}" ]]; then
     args+=(--context "${CONTEXT}")
   fi
-  kubectl "${args[@]}" "$@"
+  kubectl ${args[@]+"${args[@]}"} "$@"
 }
 
 run_kubectl_ate() {
@@ -118,7 +114,7 @@ run_kubectl_ate() {
   if [[ -n "${CONTEXT}" ]]; then
     args+=(--context "${CONTEXT}")
   fi
-  "${KUBECTL_ATE_BIN}" "${args[@]}" "$@"
+  "${KUBECTL_ATE_BIN}" ${args[@]+"${args[@]}"} "$@"
 }
 
 wait_template_ready() {
@@ -149,15 +145,15 @@ wait_template_ready() {
 }
 
 deploy() {
-  if [[ -z "${BUCKET_NAME}" ]]; then
-    echo "Error: BUCKET_NAME is not set. Pass --bucket-name or configure .ate-dev-env.sh." >&2
-    exit 1
-  fi
   if [[ -z "${KO_DOCKER_REPO}" ]]; then
     echo "Error: KO_DOCKER_REPO is not set. Pass --ko-docker-repo or configure .ate-dev-env.sh." >&2
     exit 1
   fi
   export KO_DOCKER_REPO
+  build_kubectl_ate
+
+  echo "Deploying namespace from ${NAMESPACE_MANIFEST}..."
+  run_kubectl apply -f "${NAMESPACE_MANIFEST}"
 
   echo "Deploying worker pool from ${POOL_MANIFEST}..."
   hack/run-tool.sh ko resolve -f "${POOL_MANIFEST}" | run_kubectl apply -f -
@@ -177,8 +173,7 @@ deploy() {
   run_kubectl_ate delete actor-template "${TEMPLATE_NAME}" -a "${ATESPACE}" >/dev/null 2>&1 || true
 
   echo "Creating actor template ${ATESPACE}/${TEMPLATE_NAME} from ${MANIFEST}..."
-  sed "s|\${BUCKET_NAME}|${BUCKET_NAME}|g" "${MANIFEST}" \
-    | run_kubectl_ate create actor-template -f -
+  run_kubectl_ate create actor-template -f "${MANIFEST}"
 
   wait_template_ready
 
@@ -193,6 +188,7 @@ deploy() {
 }
 
 delete() {
+  build_kubectl_ate
   echo "Suspending and deleting actor ${ATESPACE}/${ACTOR_NAME}..."
   run_kubectl_ate suspend actor "${ACTOR_NAME}" -a "${ATESPACE}" >/dev/null 2>&1 || true
   run_kubectl_ate delete actor "${ACTOR_NAME}" -a "${ATESPACE}" >/dev/null 2>&1 || true

@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -26,8 +26,8 @@ import (
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/structpb"
 
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/extproc"
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
 )
 
 // testActorSPIFFEID is the identity filter state the CONNECT chain shares.
@@ -42,31 +42,31 @@ func testDialed(leg string) string {
 	return "93.184.216.34:80"
 }
 
-func sampleEffects() *ateapipb.HttpRuleEffects {
-	return &ateapipb.HttpRuleEffects{ReplaceHeaders: []*ateapipb.CredentialHeader{{
+func sampleEffects() *ateapi.HttpRuleEffects {
+	return &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{{
 		Header: "authorization", Prefix: "Bearer ", CredentialUri: "ate-secret://k8s/default/token",
 	}}}
 }
 
 // credentialInjectionPolicySample is an https rule for pattern that replaces
 // the authorization header, which only the MITM leg can honor.
-func credentialInjectionPolicySample(pattern string) *ateapipb.EgressPolicy {
-	return &ateapipb.EgressPolicy{Rules: []*ateapipb.EgressRule{{
-		Https: &ateapipb.HttpsRule{Hostnames: []string{pattern}, Effects: sampleEffects()},
+func credentialInjectionPolicySample(pattern string) *ateapi.EgressPolicy {
+	return &ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{{
+		Https: &ateapi.HttpsRule{Hostnames: []string{pattern}, Effects: sampleEffects()},
 	}}}
 }
 
 // cleartextInjectionPolicy is the same replacement on an http rule.
-func cleartextInjectionPolicy(pattern string) *ateapipb.EgressPolicy {
-	return &ateapipb.EgressPolicy{Rules: []*ateapipb.EgressRule{{
-		Http: &ateapipb.HttpRule{Hostnames: []string{pattern}, Effects: sampleEffects()},
+func cleartextInjectionPolicy(pattern string) *ateapi.EgressPolicy {
+	return &ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{{
+		Http: &ateapi.HttpRule{Hostnames: []string{pattern}, Effects: sampleEffects()},
 	}}}
 }
 
 // policyHandler builds a Handler for an actor whose policy is policy (nil
 // means none) with the cache disabled, so each callout sees the mock as is.
-func policyHandler(policy *ateapipb.EgressPolicy) *Handler {
-	return New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0, nil, "")
+func policyHandler(policy *ateapi.EgressPolicy) *Handler {
+	return New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0, nil)
 }
 
 // testSNI is the server name the test actor's TLS connection presented, on
@@ -130,8 +130,8 @@ func TestHandleRequestHeadersRefusesUnknownFilterChain(t *testing.T) {
 }
 
 // combined is one policy with the rules of policies, in order.
-func combined(policies ...*ateapipb.EgressPolicy) *ateapipb.EgressPolicy {
-	out := &ateapipb.EgressPolicy{}
+func combined(policies ...*ateapi.EgressPolicy) *ateapi.EgressPolicy {
+	out := &ateapi.EgressPolicy{}
 	for _, p := range policies {
 		out.Rules = append(out.Rules, p.Rules...)
 	}
@@ -205,7 +205,7 @@ func TestRequestLegAnswersTheNameToDial(t *testing.T) {
 func TestRequestLegDecidesHostAndDialedPort(t *testing.T) {
 	tests := []struct {
 		name        string
-		policy      *ateapipb.EgressPolicy
+		policy      *ateapi.EgressPolicy
 		authority   string
 		attrs       map[string]string
 		noAuthority bool                  // a dataplane that does not share the CONNECT authority
@@ -267,7 +267,7 @@ func TestMITMLegDecidesSNIThenAuthority(t *testing.T) {
 	two := combined(httpsPolicy("api.example.com"), httpsPolicy("cdn.example.com"))
 	tests := []struct {
 		name      string
-		policy    *ateapipb.EgressPolicy
+		policy    *ateapi.EgressPolicy
 		sni       string
 		authority string
 		want      envoy_type.StatusCode // 0 means allowed
@@ -309,7 +309,7 @@ func TestRequestLegServesBothDecryptedChains(t *testing.T) {
 // http rules and the MITM chain by the https rules, never the other way.
 func TestRequestLegPicksRulesByLeg(t *testing.T) {
 	for _, tc := range []struct {
-		policy *ateapipb.EgressPolicy
+		policy *ateapi.EgressPolicy
 		leg    string
 		want   envoy_type.StatusCode // 0 means allowed
 	}{
@@ -328,24 +328,57 @@ func TestRequestLegPicksRulesByLeg(t *testing.T) {
 	}
 }
 
-func TestRequestLegDeniesHTTP1WebSocketUpgrade(t *testing.T) {
-	h := policyHandler(allowAllPolicy())
-	for _, leg := range []string{extproc.EgressCleartextFilterChainName, extproc.EgressTLSMITMFilterChainName} {
-		t.Run(leg, func(t *testing.T) {
-			md := innerMetadata(leg, "GET", "api.example.com", nil)
-			md.Headers["connection"] = "keep-alive, UpGrAdE"
-			md.Headers["upgrade"] = "WebSocket"
-			_, err := h.HandleRequestHeaders(context.Background(), md)
+// A WebSocket handshake is decided by the leg's rules like any other request.
+// Every other upgrade is refused, whatever the policy allows.
+func TestRequestLegDecidesUpgrades(t *testing.T) {
+	const (
+		cleartext = extproc.EgressCleartextFilterChainName
+		mitm      = extproc.EgressTLSMITMFilterChainName
+	)
+	all := allowAllPolicy()
+	websocket := map[string]string{"connection": "Upgrade", "upgrade": "websocket"}
+	for _, tc := range []struct {
+		name     string
+		leg      string
+		policy   *ateapi.EgressPolicy
+		method   string
+		headers  map[string]string
+		wantBody string // "" means allowed; otherwise the body of the 403
+	}{
+		{name: "ordinary GET", leg: mitm, policy: all, method: "GET"},
+		{name: "websocket over cleartext", leg: cleartext, policy: all, method: "GET", headers: websocket},
+		{name: "websocket over TLS", leg: mitm, policy: all, method: "GET", headers: websocket},
+		{name: "websocket in mixed case", leg: mitm, policy: all, method: "GET", headers: map[string]string{"connection": "keep-alive, UpGrAdE", "upgrade": "WebSocket"}},
+		{name: "websocket to a host under no rule", leg: cleartext, policy: httpPolicy("other.example"), method: "GET", headers: websocket, wantBody: deniedBody},
+		{name: "websocket over TLS under an http rule", leg: mitm, policy: httpPolicy("api.example.com"), method: "GET", headers: websocket, wantBody: deniedBody},
+		{name: "other protocol", leg: mitm, policy: all, method: "GET", headers: map[string]string{"connection": "Upgrade", "upgrade": "foo"}, wantBody: upgradeDeniedBody},
+		{name: "not a GET", leg: mitm, policy: all, method: "POST", headers: websocket, wantBody: upgradeDeniedBody},
+		{name: "websocket in a list", leg: mitm, policy: all, method: "GET", headers: map[string]string{"connection": "Upgrade", "upgrade": "websocket, foo"}, wantBody: upgradeDeniedBody},
+		// Envoy joins a repeated header with a comma.
+		{name: "repeated upgrade header", leg: mitm, policy: all, method: "GET", headers: map[string]string{"connection": "Upgrade", "upgrade": "websocket,websocket"}, wantBody: upgradeDeniedBody},
+		// Unicode case folding reads U+017F as s; Envoy compares in ASCII.
+		{name: "non-ASCII spelling", leg: mitm, policy: all, method: "GET", headers: map[string]string{"connection": "Upgrade", "upgrade": "webſocket"}, wantBody: upgradeDeniedBody},
+		{name: "connection without the upgrade token", leg: mitm, policy: all, method: "GET", headers: map[string]string{"connection": "keep-alive", "upgrade": "websocket"}, wantBody: upgradeDeniedBody},
+		{name: "empty upgrade", leg: mitm, policy: all, method: "GET", headers: map[string]string{"connection": "Upgrade", "upgrade": ""}, wantBody: upgradeDeniedBody},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			md := innerMetadata(tc.leg, tc.method, "api.example.com", nil)
+			maps.Copy(md.Headers, tc.headers)
+			res, err := policyHandler(tc.policy).HandleRequestHeaders(context.Background(), md)
+			if tc.wantBody == "" {
+				wantDial(t, res, err, extproc.EgressDialName)
+				return
+			}
 			wantStatus(t, err, envoy_type.StatusCode_Forbidden)
-			if err.Error() != websocketDeniedBody {
-				t.Errorf("denial body = %q, want %q", err, websocketDeniedBody)
+			if err.Error() != tc.wantBody {
+				t.Errorf("denial body = %q, want %q", err, tc.wantBody)
 			}
 		})
 	}
 }
 
 func TestRequestLegDeniesConnect(t *testing.T) {
-	for name, policy := range map[string]*ateapipb.EgressPolicy{
+	for name, policy := range map[string]*ateapi.EgressPolicy{
 		"allow-all policy": allowAllPolicy(),
 		"no policy":        nil,
 	} {
@@ -362,29 +395,6 @@ func TestRequestLegDeniesConnect(t *testing.T) {
 				})
 			}
 		}
-	}
-}
-
-func TestRequestLegAllowsOrdinaryHTTPSRequest(t *testing.T) {
-	h := policyHandler(allowAllPolicy())
-	for _, tc := range []struct {
-		name       string
-		method     string
-		connection string
-		upgrade    string
-	}{
-		{name: "ordinary GET", method: "GET"},
-		{name: "other upgrade", method: "GET", connection: "Upgrade", upgrade: "h2c"},
-		{name: "upgrade without connection token", method: "GET", connection: "keep-alive", upgrade: "websocket"},
-		{name: "non-GET", method: "POST", connection: "Upgrade", upgrade: "websocket"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			md := innerMetadata(extproc.EgressTLSMITMFilterChainName, tc.method, "api.example.com", nil)
-			md.Headers["connection"] = tc.connection
-			md.Headers["upgrade"] = tc.upgrade
-			res, err := h.HandleRequestHeaders(context.Background(), md)
-			wantDial(t, res, err, extproc.EgressDialName)
-		})
 	}
 }
 
@@ -414,13 +424,13 @@ func TestRequestLegPolicyLookup(t *testing.T) {
 		want   envoy_type.StatusCode
 	}{
 		{name: "no policy", client: &egressMockClient{}, want: envoy_type.StatusCode_Forbidden},
-		{name: "policy with no rules", client: &egressMockClient{policy: &ateapipb.EgressPolicy{}}, want: envoy_type.StatusCode_Forbidden},
+		{name: "policy with no rules", client: &egressMockClient{policy: &ateapi.EgressPolicy{}}, want: envoy_type.StatusCode_Forbidden},
 		{name: "control plane unavailable", client: &egressMockClient{policyErr: status.Error(codes.Unavailable, "down")}, want: envoy_type.StatusCode_ServiceUnavailable},
 		{name: "control plane refuses", client: &egressMockClient{policyErr: status.Error(codes.PermissionDenied, "no")}, want: envoy_type.StatusCode_ServiceUnavailable},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h := New(tc.client, nil, 0, nil, "")
+			h := New(tc.client, nil, 0, nil)
 			_, err := h.HandleRequestHeaders(context.Background(), requestMetadata("api.example.com"))
 			wantStatus(t, err, tc.want)
 		})
@@ -441,12 +451,12 @@ func TestConnectLegRequiresAPolicy(t *testing.T) {
 		{name: "policy present", client: &egressMockClient{actor: runningActor(), policy: allowAllPolicy()}},
 		{name: "http-only policy still opens the tunnel", client: &egressMockClient{actor: runningActor(), policy: httpPolicy("api.example.com")}},
 		{name: "no policy", client: &egressMockClient{actor: runningActor()}, want: envoy_type.StatusCode_Forbidden},
-		{name: "policy with no rules", client: &egressMockClient{actor: runningActor(), policy: &ateapipb.EgressPolicy{Rules: []*ateapipb.EgressRule{}}}, want: envoy_type.StatusCode_Forbidden},
+		{name: "policy with no rules", client: &egressMockClient{actor: runningActor(), policy: &ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{}}}, want: envoy_type.StatusCode_Forbidden},
 		{name: "control plane unavailable", client: &egressMockClient{actor: runningActor(), policyErr: status.Error(codes.Unavailable, "down")}, want: envoy_type.StatusCode_ServiceUnavailable},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h := New(tc.client, ca.roots(), DefaultPolicyCacheTTL, nil, "")
+			h := New(tc.client, ca.loadRoots, DefaultPolicyCacheTTL, nil)
 			res, err := h.HandleRequestHeaders(context.Background(), egressMetadata(xfccHeader(leaf)))
 			if tc.want == 0 {
 				wantAllowed(t, res, err)
@@ -503,7 +513,7 @@ func TestDenialBodyIsUniform(t *testing.T) {
 // A caller that gives up mid-fetch is neither a denial nor an outage.
 func TestCanceledCallerIsNotAPolicyFailure(t *testing.T) {
 	client := &egressMockClient{policy: allowAllPolicy(), policyGate: make(chan struct{})}
-	h := New(client, nil, 0, nil, "")
+	h := New(client, nil, 0, nil)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {

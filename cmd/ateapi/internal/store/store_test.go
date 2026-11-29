@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,7 +18,7 @@ import (
 	"errors"
 	"testing"
 
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
+	"go.ate.dev/substrate/api/ateapi/v1"
 )
 
 const (
@@ -30,7 +30,7 @@ const (
 
 // storedMetadata is the metadata of the object the transaction reads, which a
 // precondition is checked against.
-var storedMetadata = &ateapipb.ResourceMetadata{
+var storedMetadata = &ateapi.ResourceMetadata{
 	Atespace: "test-atespace",
 	Name:     "actor-1",
 	Uid:      storedUID,
@@ -46,7 +46,6 @@ func TestPreconditionCheck(t *testing.T) {
 		{
 			name:         "the guarded object is still the stored one",
 			precondition: Precondition{UID: storedUID, Version: storedVer},
-			wantErr:      nil,
 		},
 		{
 			name:         "the name now addresses a different incarnation",
@@ -65,6 +64,27 @@ func TestPreconditionCheck(t *testing.T) {
 			precondition: Precondition{UID: staleUID, Version: staleVer},
 			wantErr:      ErrUIDConflict,
 		},
+		{
+			name: "no guards",
+		},
+		{
+			name:         "uid only",
+			precondition: Precondition{UID: storedUID},
+		},
+		{
+			name:         "stale uid only",
+			precondition: Precondition{UID: staleUID},
+			wantErr:      ErrUIDConflict,
+		},
+		{
+			name:         "version only",
+			precondition: Precondition{Version: storedVer},
+		},
+		{
+			name:         "stale version only",
+			precondition: Precondition{Version: staleVer},
+			wantErr:      ErrVersionConflict,
+		},
 	}
 
 	for _, tt := range tests {
@@ -76,7 +96,7 @@ func TestPreconditionCheck(t *testing.T) {
 	}
 }
 
-func TestPreconditionValidate(t *testing.T) {
+func TestPreconditionValidateRequired(t *testing.T) {
 	tests := []struct {
 		name         string
 		precondition Precondition
@@ -106,8 +126,8 @@ func TestPreconditionValidate(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := tt.precondition.Validate(); !errors.Is(err, tt.wantErr) {
-				t.Errorf("Validate() = %v, want one matching %v", err, tt.wantErr)
+			if err := tt.precondition.ValidateRequired(); !errors.Is(err, tt.wantErr) {
+				t.Errorf("ValidateRequired() = %v, want one matching %v", err, tt.wantErr)
 			}
 		})
 	}
@@ -116,31 +136,31 @@ func TestPreconditionValidate(t *testing.T) {
 func TestPreconditionFrom(t *testing.T) {
 	tests := []struct {
 		name            string
-		observed        *ateapipb.Actor
+		observed        *ateapi.Actor
 		want            Precondition
 		wantValidateErr error
 	}{
 		{
 			name:            "the observed object supplies its uid and version as guards",
-			observed:        &ateapipb.Actor{Metadata: storedMetadata},
+			observed:        &ateapi.Actor{Metadata: storedMetadata},
 			want:            Precondition{UID: storedUID, Version: storedVer},
 			wantValidateErr: nil,
 		},
 		{
 			name:            "an unguarded object with no uid or version is rejected",
-			observed:        &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Atespace: "test-atespace", Name: "actor-1"}},
+			observed:        &ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Atespace: "test-atespace", Name: "actor-1"}},
 			want:            Precondition{},
 			wantValidateErr: ErrPreconditionRequired,
 		},
 		{
 			name:            "an object carrying only a uid is rejected",
-			observed:        &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Uid: storedUID}},
+			observed:        &ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Uid: storedUID}},
 			want:            Precondition{UID: storedUID},
 			wantValidateErr: ErrPreconditionRequired,
 		},
 		{
 			name:            "an object carrying only a version is rejected",
-			observed:        &ateapipb.Actor{Metadata: &ateapipb.ResourceMetadata{Version: storedVer}},
+			observed:        &ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Version: storedVer}},
 			want:            Precondition{Version: storedVer},
 			wantValidateErr: ErrPreconditionRequired,
 		},
@@ -152,8 +172,8 @@ func TestPreconditionFrom(t *testing.T) {
 			if got != tt.want {
 				t.Errorf("PreconditionFrom(observed) = %+v, want %+v", got, tt.want)
 			}
-			if err := got.Validate(); !errors.Is(err, tt.wantValidateErr) {
-				t.Errorf("PreconditionFrom(observed).Validate() = %v, want one matching %v", err, tt.wantValidateErr)
+			if err := got.ValidateRequired(); !errors.Is(err, tt.wantValidateErr) {
+				t.Errorf("PreconditionFrom(observed).ValidateRequired() = %v, want one matching %v", err, tt.wantValidateErr)
 			}
 		})
 	}

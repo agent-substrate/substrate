@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,13 +19,14 @@ import (
 	"log/slog"
 	"time"
 
-	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/cmd/atelet/internal/actordirs"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 )
 
 // Background work settings. All but the Default ones, which atelet's
-// --snapshot-upload-delay, --snapshot-detach-delay, --snapshot-upload-workers,
-// and --snapshot-detach-workers override, are fixed until they become flags or
+// --snapshot-upload-delay, --snapshot-detach-delay, --snapshot-upload-timeout,
+// --snapshot-upload-est-throughput-mib, --snapshot-upload-workers, and
+// --snapshot-detach-workers override, are fixed until they become flags or
 // per-request settings on UploadConfig.
 const (
 	// DefaultUploadDelay is how long by default after the oldest
@@ -35,6 +36,20 @@ const (
 	// DefaultDetachDelay is how long an actor stays suspended on this node by
 	// default, its latest snapshot kept locally, before atelet detaches it.
 	DefaultDetachDelay = 30 * time.Minute
+	// DefaultUploadTimeout is how long an upload attempt, background or part
+	// of a detach, may run beyond its estimated upload time before atelet
+	// cancels it, so a wedged object-store call can't hold it forever.
+	DefaultUploadTimeout = 2 * time.Minute
+	// DefaultUploadEstThroughput, in bytes per second of a snapshot's
+	// allocated local size, is how fast atelet expects an upload to run by
+	// default. Each attempt's timeout allows for the snapshot to upload
+	// at this rate, so a large snapshot is not cut off.
+	DefaultUploadEstThroughput = 100 << 20
+	// maxUploadTimeoutDoublings caps how many times consecutive failures of
+	// an actor's background work double its next upload attempt's timeout:
+	// at most 8 times the first attempt's, so an upload slower than the
+	// estimated throughput still finishes.
+	maxUploadTimeoutDoublings = 3
 	// snapshotRetryDelay is how long atelet holds an actor's background work
 	// back after a failure. Each further consecutive failure doubles it, up to
 	// maxSnapshotRetryDelay.
@@ -71,10 +86,9 @@ func (k opKind) String() string {
 	}
 }
 
-// logOp logs how an upload or detach ended. Foreground failures are returned
-// to the RPC caller, so only background failures are logged here: as a
-// warning, or at info level once ctx has ended, as when Terminate or an atelet
-// shutdown cancels the operation.
+// logOp logs how an upload or detach ended. A failure logs as a warning, or at
+// info level once ctx has ended, as when Terminate, an atelet shutdown, or a
+// newer durable snapshot cancels the operation.
 func logOp(ctx context.Context, actorUID string, kind opKind, target SnapshotRef, uploaded, background bool, elapsed time.Duration, err error) {
 	attrs := []any{
 		slog.String("op", kind.String()),
@@ -87,7 +101,6 @@ func logOp(ctx context.Context, actorUID string, kind opKind, target SnapshotRef
 	switch {
 	case err == nil:
 		slog.InfoContext(ctx, "Snapshot operation finished", append(attrs, slog.Bool("uploaded", uploaded))...)
-	case !background:
 	case ctx.Err() != nil:
 		slog.InfoContext(ctx, "Snapshot operation canceled", append(attrs, slog.Any("err", err))...)
 	default:
@@ -98,14 +111,19 @@ func logOp(ctx context.Context, actorUID string, kind opKind, target SnapshotRef
 // actorOp is an actor's operation in progress: an upload or a detach. An
 // actor has at most one, of any kind.
 //
-// A worker runs it in the background once it is due. An atelet RPC such as
-// Detach runs it in the RPC's goroutine instead, without going through the
-// background queue.
+// A worker runs it in the background once it is due. A Detach call begins one
+// directly instead, and it runs on if the caller leaves.
 //
 // The operation holds the actor's lock only while it begins and ends, not
 // while it runs:
-//   - Terminate never waits for it.
-//   - Checkpoint never waits for an upload.
+//   - Forget cancels any operation in progress and waits for it to end before
+//     it drops the actor's state. No operation begins during the Terminate
+//     that calls it.
+//   - CommitDurable and CommitPromoted cancel an upload of a snapshot older
+//     than LatestDurable and wait for it to end; a deferred Checkpoint never
+//     waits for an upload.
+//   - No upload begins during a Checkpoint under UPLOAD_MODE_IMMEDIATE or a
+//     PromoteSnapshot, though one already running goes on.
 //   - Run, Restore, and Checkpoint wait for a detach to end, so it never
 //     deletes the actor's local snapshots underneath them.
 type actorOp struct {
@@ -117,15 +135,20 @@ type actorOp struct {
 	// done is closed once the operation has ended, and has finished any change
 	// it makes to the actor's local snapshots.
 	done chan struct{}
+	// state and err are a detach's result, set before done is closed.
+	state *ateletpb.ActorSnapshotState
+	err   error
 }
 
-// Start reads each actor's snapshot state file on this node, queues the actor
+// Start reads each actor's snapshot state file on this node, deletes any local
+// snapshot from before a node reboot (and, for an actor not started since, its
+// other files on this node except the snapshot state file), queues the actor
 // for when its next background upload or detach is due and for any report due,
 // so its background work resumes after an atelet restart, and starts each
 // queue's workers and the report workers. With instruments, it also adds each
 // actor's undurable local snapshot to their tally before any worker runs.
 func (t *Tracker) Start() {
-	if t.store != nil || t.reporting.reporter != nil || t.undurableActorsTally != nil {
+	if t.store != nil || t.reporting.reporter != nil || t.undurableActorsTally != nil || t.fromCurrentBoot != nil {
 		actorUIDs, err := savedActorUIDs()
 		if err != nil {
 			// Best-effort: each actor's next commit queues it again.
@@ -136,6 +159,7 @@ func (t *Tracker) Start() {
 				break
 			}
 			if a := t.findLocked(actorUID); a != nil {
+				t.prunePreRebootLocalLocked(a)
 				t.undurableActorsTally.observe(a)
 				t.enqueueSavedReportLocked(a)
 				t.requeueLocked(a)
@@ -155,9 +179,78 @@ func (t *Tracker) Start() {
 	}
 }
 
-// Wait blocks until the workers have stopped, which they do once the tracker's
-// context ends, or until ctx ends. It returns ctx's error if ctx ended first.
+// prunePreRebootLocalLocked deletes the actor's local snapshots and stops
+// tracking them when one it tracks was written before the node rebooted, since
+// its files may be torn. When that is LatestLocal and no Run or Restore has
+// started the actor since, it also deletes the actor's other files on this
+// node except its snapshot state file, as a detach does. A LatestLocal written
+// on this boot stays. A LatestLocal already durable is reported as detached,
+// or, for an actor not started since, detached again later if deleting its
+// files fails. One not yet uploaded is lost.
+func (t *Tracker) prunePreRebootLocalLocked(a *actorSnapshots) {
+	if t.fromCurrentBoot == nil {
+		return
+	}
+	localPreReboot := a.LatestLocal != nil && !t.fromCurrentBoot(a.actorUID, a.LatestLocal.uuid())
+	uploadingPreReboot := a.Uploading != nil && !t.fromCurrentBoot(a.actorUID, a.Uploading.uuid())
+	if !localPreReboot && !uploadingPreReboot {
+		return
+	}
+	t.addLocked(a)
+	// When LatestLocal's copy is from an earlier boot or was deleted by an
+	// interrupted detach, and no Run or Restore has started the actor since,
+	// remove the actor's files except its snapshot state file, as finishDetach
+	// does. Uploading is never newer than LatestLocal, and that detach made
+	// LatestLocal durable first, so Uploading's copy can go too. Otherwise
+	// delete every local snapshot except a LatestLocal from this boot.
+	var pruneErr error
+	if localPreReboot && !a.Started {
+		pruneErr = actordirs.RemoveActorFilesExceptState(a.actorUID)
+	} else {
+		var keep []string
+		if a.LatestLocal != nil && !localPreReboot {
+			keep = []string{a.LatestLocal.uuid()}
+		}
+		pruneErr = PruneLocalCheckpoints(t.ctx, a.actorUID, keep...)
+	}
+	if pruneErr != nil {
+		// Restore and uploads refuse what is left, which the actor's next
+		// checkpoint or terminate deletes.
+		slog.WarnContext(t.ctx, "Failed to delete files left by an earlier boot or an interrupted detach",
+			slog.String("actorUID", a.actorUID), slog.Any("err", pruneErr))
+	}
+	if uploadingPreReboot {
+		a.Uploading = nil
+	}
+	if localPreReboot {
+		switch {
+		case a.uploadNeeded(*a.LatestLocal):
+			slog.WarnContext(t.ctx, "Lost a local snapshot that was not uploaded before the node rebooted",
+				slog.String("actorUID", a.actorUID), slog.String("snapshot", a.LatestLocal.uuid()))
+			t.clearLatestLocalLocked(a)
+		case pruneErr != nil && !a.Started:
+			// Detach again later. A detach deletes the actor's other files,
+			// so none may run once the actor has started.
+			a.DetachAt = later(a.DetachAt, t.backOffLocked(a))
+		default:
+			if pruneErr == nil {
+				slog.InfoContext(t.ctx, "Deleted an uploaded local snapshot left by an earlier boot or an interrupted detach",
+					slog.String("actorUID", a.actorUID), slog.String("snapshot", a.LatestLocal.uuid()))
+			}
+			t.clearLatestLocalLocked(a)
+			t.markReportDueLocked(a)
+		}
+	}
+	t.saveLocked(a)
+}
+
+// Wait blocks until the workers and any detach a Detach call started have
+// stopped, which they do once the tracker's context ends. It returns ctx's
+// error if ctx ends first. Detach starts nothing after Wait begins.
 func (t *Tracker) Wait(ctx context.Context) error {
+	t.foregroundMu.Lock()
+	t.waiting = true
+	t.foregroundMu.Unlock()
 	stopped := make(chan struct{})
 	go func() {
 		t.workersDone.Wait()
@@ -196,8 +289,10 @@ func (t *Tracker) syncActor(actorUID string, kind opKind) {
 // beginDueWork begins the actor's background operation of kind if one is due,
 // and returns the func that runs it. Otherwise it returns nil, and queues the
 // actor for when its next operations are due, unless an operation, Run,
-// Restore, Checkpoint, or PromoteSnapshot in progress on the actor queues it
-// again when it ends.
+// Restore, Checkpoint, PromoteSnapshot, or Terminate in progress on the actor
+// queues it again when it ends. An upload worker that finds no upload due
+// clears a superseded Uploading snapshot instead, unless Terminate holds the
+// actor.
 func (t *Tracker) beginDueWork(actorUID string, kind opKind) func() {
 	if !t.locks.Lock(t.ctx, actorUID) {
 		// atelet is shutting down.
@@ -211,32 +306,37 @@ func (t *Tracker) beginDueWork(actorUID string, kind opKind) func() {
 	a := t.findLocked(actorUID)
 	if a == nil || a.op != nil {
 		// Forgotten, or an operation is already in progress on the actor: one
-		// a worker of the other queue began, or one an atelet RPC such as
-		// Detach runs in the RPC's goroutine. When that operation ends,
+		// a worker of the other queue or a Detach call began. When it ends,
 		// requeueLocked queues the actor again.
 		return nil
 	}
+	if a.hold == holdTerminate {
+		// A Terminate of the actor is in progress: Forget drops the actor, or
+		// the terminate's end queues it again if it fails first (see
+		// holdLocked).
+		return nil
+	}
 	now := t.clock.Now()
-	var cleanup func()
 	switch kind {
 	case opDetach:
 		if due, ok := t.detachDueLocked(a); ok && !due.After(now) {
-			if a.holds > 0 {
+			if a.hold != holdNone {
 				// A Run, Restore, Checkpoint, or PromoteSnapshot of the actor
 				// is in progress, and queues the actor again when it ends
 				// (see holdLocked).
 				return nil
 			}
-			if finish, err := t.beginDetachLocked(t.ctx, a, true); err == nil {
+			if _, run, err := t.beginDetachLocked(t.ctx, a, true); err == nil {
 				t.instruments.recordDetachOverdue(t.ctx, now.Sub(due))
-				return func() { _, _ = finish() }
+				return run
 			}
 		}
 	case opUpload:
 		if due, ok := t.uploadDueLocked(a); ok && !due.After(now) {
-			if a.promotes > 0 {
-				// A PromoteSnapshot of the actor is in progress, and queues
-				// the actor again when it ends (see holdLocked).
+			if a.hold.blocksUploads() {
+				// A Checkpoint under UPLOAD_MODE_IMMEDIATE or a PromoteSnapshot
+				// of the actor is in progress, and queues the actor again when
+				// it ends (see holdLocked).
 				return nil
 			}
 			run := t.beginUploadLocked(t.ctx, a)
@@ -247,10 +347,10 @@ func (t *Tracker) beginDueWork(actorUID string, kind opKind) func() {
 		// starting the next upload. When no upload runs (for example after an
 		// immediate checkpoint or promote made a newer snapshot durable,
 		// leaving no upload due), clear a superseded Uploading snapshot here.
-		cleanup = t.cleanupSupersededUploadingLocked(a)
+		t.cleanupSupersededUploadingLocked(a)
 	}
 	t.requeueLocked(a)
-	return cleanup
+	return nil
 }
 
 // nextDueLocked returns when the actor's next background detach or upload is
@@ -266,13 +366,18 @@ func (t *Tracker) nextDueLocked(a *actorSnapshots) (time.Time, bool) {
 // requeueLocked queues the actor on each queue for when its next background
 // operation of that kind is due, if it has one, then drops the actor's entry
 // from memory unless the entry has an operation, or a Run, Restore,
-// Checkpoint, or PromoteSnapshot, in progress, a retry hold, a failed upload
-// kept to retry, or a change that failed to save. An entry whose Uploading is
-// superseded is queued at once on the upload queue and kept in memory until an
-// upload worker cleans it up. A save that finds the actor's directory gone
-// leaves nothing unsaved. requeueLocked runs after a change to the actor is
-// saved, so it must not change what the snapshot state file keeps.
+// Checkpoint, PromoteSnapshot, or Terminate, in progress, a retry hold, a
+// failed upload kept to retry, or a change that failed to save. An entry whose
+// Uploading is superseded is queued at once on the upload queue and kept in
+// memory until an upload worker cleans it up. A save that finds the actor's
+// directory gone leaves nothing unsaved. requeueLocked runs after a change to
+// the actor is saved, so it must not change what the snapshot state file keeps.
 func (t *Tracker) requeueLocked(a *actorSnapshots) {
+	if a.hold == holdTerminate {
+		// Forget drops the actor, or the terminate's end queues it again if it
+		// fails first (see holdLocked).
+		return
+	}
 	now := t.clock.Now()
 	// CommitDurable and CommitPromoted leave a superseded Uploading snapshot
 	// for an upload worker to clear from the state file and delete from disk,
@@ -287,7 +392,7 @@ func (t *Tracker) requeueLocked(a *actorSnapshots) {
 	if due, ok := t.detachDueLocked(a); ok {
 		t.queues[opDetach].AddAfter(a.actorUID, due.Sub(now))
 	}
-	if !supersededUploading && a.op == nil && a.holds == 0 && a.retryAt.IsZero() && !a.uploadingFailed && !a.unsaved {
+	if !supersededUploading && a.op == nil && a.hold == holdNone && a.retryAt.IsZero() && !a.uploadingFailed && !a.unsaved {
 		t.dropLocked(a.actorUID)
 	}
 }
@@ -317,85 +422,34 @@ func (t *Tracker) beginOpLocked(ctx context.Context, a *actorSnapshots, kind opK
 	return ctx, a.op
 }
 
-// opEntryLocked returns the actor's entry while op is still its operation in
-// progress, or nil once Forget has abandoned op.
-func (t *Tracker) opEntryLocked(actorUID string, op *actorOp) *actorSnapshots {
-	a := t.findLocked(actorUID)
-	if a == nil || a.op != op {
-		return nil
-	}
-	return a
-}
-
-// abandonedError returns what an operation on the actor fails with once Forget
-// has abandoned it: opErr if the operation failed already, and otherwise
-// Aborted.
-func abandonedError(actorUID string, opErr error) error {
-	if opErr != nil {
-		return opErr
-	}
-	return apierror.Aborted("actor %s was forgotten during the operation", actorUID)
-}
-
-// updateOp runs fn under the actor's lock and saves the actor's state while op
-// is still the actor's operation in progress. Once Forget has abandoned op, it
-// leaves the actor alone and fails with abandonedError.
-func (t *Tracker) updateOp(actorUID string, op *actorOp, opErr error, fn func(a *actorSnapshots)) error {
+// updateOp runs fn on the actor's entry under the actor's lock, while an
+// operation of the actor runs, and saves the actor's state. The operation keeps
+// the entry in memory (see beginOpLocked).
+func (t *Tracker) updateOp(actorUID string, fn func(a *actorSnapshots)) {
 	t.lock(actorUID)
 	defer t.unlock(actorUID)
-	a := t.opEntryLocked(actorUID, op)
-	if a == nil {
-		return abandonedError(actorUID, opErr)
-	}
+	a := t.findLocked(actorUID)
 	fn(a)
 	t.saveLocked(a)
-	return nil
 }
 
-// endOpLocked ends op and returns the actor's entry, or nil once Forget has
-// abandoned op.
+// endOpLocked ends op, the actor's operation in progress, and returns the
+// actor's entry.
 func (t *Tracker) endOpLocked(actorUID string, op *actorOp) *actorSnapshots {
 	op.cancel()
-	a := t.opEntryLocked(actorUID, op)
-	if a != nil {
-		a.op = nil
-	}
+	a := t.findLocked(actorUID)
+	a.op = nil
 	return a
-}
-
-// endOp ends op, queues the actor for its next background operation and any
-// report due, and returns the actor's state. Once Forget has abandoned op, it
-// leaves the actor alone and fails with abandonedError; otherwise it fails
-// with opErr if non-nil.
-func (t *Tracker) endOp(actorUID string, op *actorOp, opErr error) (*ateletpb.ActorSnapshotState, error) {
-	t.lock(actorUID)
-	defer t.unlock(actorUID)
-	a := t.endOpLocked(actorUID, op)
-	if a == nil {
-		return nil, abandonedError(actorUID, opErr)
-	}
-	t.requeueLocked(a)
-	t.queueReportLocked(a)
-	if opErr != nil {
-		return nil, opErr
-	}
-	return t.stateLocked(a), nil
 }
 
 // waitIdleLocked waits, as long as ctx allows, until the actor has no
 // operation in progress (whether started by a background worker or an atelet
 // RPC), and returns the actor's entry, which may be nil. It releases the
 // actor's lock while it waits, so the actor can change meanwhile, and holds
-// it again when it returns. check, if not nil, vets the entry on every pass:
-// an error from it is returned at once, without waiting further.
-func (t *Tracker) waitIdleLocked(ctx context.Context, actorUID string, check func(*actorSnapshots) error) (*actorSnapshots, error) {
+// it again when it returns.
+func (t *Tracker) waitIdleLocked(ctx context.Context, actorUID string) (*actorSnapshots, error) {
 	for {
 		a := t.findLocked(actorUID)
-		if a != nil && check != nil {
-			if err := check(a); err != nil {
-				return nil, err
-			}
-		}
 		if a == nil || a.op == nil {
 			return a, nil
 		}
@@ -472,19 +526,6 @@ func (t *Tracker) waitOpLocked(ctx context.Context, actorUID string, op *actorOp
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
-	}
-}
-
-// abandonOpLocked cancels the actor's operation in progress, if any, without
-// waiting for it to end.
-func (t *Tracker) abandonOpLocked(actorUID string) {
-	// An entry with an operation in progress is always in memory.
-	t.mu.Lock()
-	a := t.actors[actorUID]
-	t.mu.Unlock()
-	if a != nil && a.op != nil {
-		a.op.cancel()
-		a.op = nil
 	}
 }
 

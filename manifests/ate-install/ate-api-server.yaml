@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -22,11 +22,16 @@ rules:
 - apiGroups: [""]
   resources: ["pods"]
   verbs: ["get", "watch", "list"]
+# Tells a deleted node from a missing atelet, so revert and delete of an actor
+# on a node that is gone do not wait for that atelet forever.
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["get"]
+# ate-api-server no longer reads WorkerPools, but ate-setup deploy apiserver
+# applies this ClusterRole before rolling the Deployment. Keep workerpools
+# until the next minor release so older replicas still start during an upgrade.
 - apiGroups: ["ate.dev"]
-  resources: ["workerpools", "sandboxconfigs", "csidriverconfigs"]
-  verbs: ["get", "watch", "list"]
-- apiGroups: ["ate.dev"]
-  resources: ["workerpools"]
+  resources: ["workerpools", "csidriverconfigs"]
   verbs: ["get", "watch", "list"]
 - apiGroups: ["storage.k8s.io"]
   resources: ["storageclasses"]
@@ -98,12 +103,18 @@ spec:
         # a token scoped to that actor's snapshots. On S3 it answers
         # UNIMPLEMENTED and the node plugins never call it. It serves over TLS
         # on its own port with the pod's service DNS certificate, verifies
-        # JWTs with the public keys mounted below, and reaches ate-api-server
-        # over the loopback with the pod identity certificate. The issuer must
-        # be the one ate-api-server mints with, so both read it from the same
-        # ConfigMap key.
+        # JWTs with the keys it fetches from the issuer through OIDC
+        # discovery, and reaches ate-api-server over the loopback with the pod
+        # identity certificate. The issuer must be the one ate-api-server
+        # mints with, so both read it from the same ConfigMap key. The issuer
+        # certificate is verified against the service DNS trust bundle, and
+        # also the system roots unless the issuer's host ends in .svc. One
+        # that does not verify stops the sidecar at start. On GCS it
+        # downscopes a token for the snapshot transfer service account, which
+        # it impersonates.
         - --exchange-listen=:8445
         - --actor-jwt-issuer=$(ATE_API_ACTOR_JWT_ISSUER)
+        - --transfer-service-account=$(ATE_API_SNAPSHOT_TRANSFER_SERVICE_ACCOUNT)
         ports:
         - name: exchange
           containerPort: 8445
@@ -118,6 +129,8 @@ spec:
           periodSeconds: 2
           failureThreshold: 30
         securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
           capabilities:
             drop:
             - ALL
@@ -136,6 +149,11 @@ spec:
             configMapKeyRef:
               name: ate-api-server-envvars
               key: ATE_API_ACTOR_JWT_ISSUER
+        - name: ATE_API_SNAPSHOT_TRANSFER_SERVICE_ACCOUNT
+          valueFrom:
+            configMapKeyRef:
+              name: ate-api-server-envvars
+              key: ATE_API_SNAPSHOT_TRANSFER_SERVICE_ACCOUNT
         # The exchange verifies ate-api-server's certificate against the API
         # Service name in this namespace.
         - name: POD_NAMESPACE
@@ -148,18 +166,14 @@ spec:
         volumeMounts:
         - name: objectstore-plugin
           mountPath: /run/objectstore-plugin
-        # For the exchange: its serving certificate, the client certificate it
-        # dials ate-api-server with, and the public keys of the actor JWT
-        # pool. Only the jwks item is projected, never the pool itself, so the
-        # sidecar cannot mint JWTs.
+        # For the exchange: its serving certificate, the trust bundle it
+        # verifies ate-api-server and ate-idp-server with, and the client
+        # certificate it dials ate-api-server with.
         - name: "servicedns"
           mountPath: "/run/servicedns.podcert.ate.dev"
           readOnly: true
         - name: "podidentity"
           mountPath: "/run/podidentity.podcert.ate.dev"
-          readOnly: true
-        - name: "actor-id-jwt-jwks"
-          mountPath: "/run/actor-id-jwt-jwks"
           readOnly: true
       containers:
       - name: ate-api-server
@@ -188,6 +202,15 @@ spec:
           - --drain-delay=13s
           - --drain-timeout=15s
           - --objectstore-plugin-socket=/run/objectstore-plugin/control.sock
+          - --snapshot-location=@env
+        securityContext:
+          allowPrivilegeEscalation: false
+          runAsNonRoot: true
+          capabilities:
+            add:
+            - NET_BIND_SERVICE
+            drop:
+            - ALL
         env:
         - name: POD_NAME
           valueFrom:
@@ -348,17 +371,6 @@ spec:
               items:
               - key: "pool"
                 path: "pool.json"
-      # The same Secret's public keys alone, for the objectstore-plugin
-      # sidecar's JWT verification. ate-setup and kubectl ate admin keep the
-      # jwks key in step with pool.
-      - name: "actor-id-jwt-jwks"
-        projected:
-          sources:
-          - secret:
-              name: "actor-id-jwt-pool"
-              items:
-              - key: "jwks"
-                path: "jwks.json"
       - name: "actor-id-ca-pool"
         projected:
           sources:

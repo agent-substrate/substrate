@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -16,7 +16,7 @@
 // versions:
 // - protoc-gen-go-grpc v1.6.2
 // - protoc             v4.25.3
-// source: exchange.proto
+// source: internal/proto/objectstoreexchangepb/exchange.proto
 
 package objectstoreexchangepb
 
@@ -50,13 +50,16 @@ type CredentialExchangeClient interface {
 	//   - INVALID_ARGUMENT: actor_jwt is empty.
 	//   - UNAUTHENTICATED: actor_jwt fails signature, audience or expiry, or
 	//     does not name an actor.
-	//   - PERMISSION_DENIED: actor_jwt is not a worker-for-actor token, or the
-	//     actor has no snapshot location.
+	//   - PERMISSION_DENIED: actor_jwt is not a worker-for-actor token, the
+	//     actor has no snapshot location, the actor has left the node the token
+	//     was minted for, or the actor is in a state with no transfer.
 	//   - NOT_FOUND: the actor is gone or was recreated.
 	//   - FAILED_PRECONDITION: the exchange is not allowed to read actors.
 	//   - INTERNAL: the actor's grants cannot be derived or expressed as an
 	//     access boundary.
-	//   - UNAVAILABLE: ate-api-server or the credential issuer cannot be reached.
+	//   - UNAVAILABLE: ate-api-server or the credential issuer cannot be
+	//     reached, or the actor JWT signing keys cannot be fetched from their
+	//     issuer.
 	//   - CANCELLED, DEADLINE_EXCEEDED: the caller gave up first.
 	ExchangeActorJwt(ctx context.Context, in *ExchangeActorJwtRequest, opts ...grpc.CallOption) (*ExchangeActorJwtResponse, error)
 }
@@ -93,13 +96,16 @@ type CredentialExchangeServer interface {
 	//   - INVALID_ARGUMENT: actor_jwt is empty.
 	//   - UNAUTHENTICATED: actor_jwt fails signature, audience or expiry, or
 	//     does not name an actor.
-	//   - PERMISSION_DENIED: actor_jwt is not a worker-for-actor token, or the
-	//     actor has no snapshot location.
+	//   - PERMISSION_DENIED: actor_jwt is not a worker-for-actor token, the
+	//     actor has no snapshot location, the actor has left the node the token
+	//     was minted for, or the actor is in a state with no transfer.
 	//   - NOT_FOUND: the actor is gone or was recreated.
 	//   - FAILED_PRECONDITION: the exchange is not allowed to read actors.
 	//   - INTERNAL: the actor's grants cannot be derived or expressed as an
 	//     access boundary.
-	//   - UNAVAILABLE: ate-api-server or the credential issuer cannot be reached.
+	//   - UNAVAILABLE: ate-api-server or the credential issuer cannot be
+	//     reached, or the actor JWT signing keys cannot be fetched from their
+	//     issuer.
 	//   - CANCELLED, DEADLINE_EXCEEDED: the caller gave up first.
 	ExchangeActorJwt(context.Context, *ExchangeActorJwtRequest) (*ExchangeActorJwtResponse, error)
 	mustEmbedUnimplementedCredentialExchangeServer()
@@ -167,5 +173,5 @@ var CredentialExchange_ServiceDesc = grpc.ServiceDesc{
 		},
 	},
 	Streams:  []grpc.StreamDesc{},
-	Metadata: "exchange.proto",
+	Metadata: "internal/proto/objectstoreexchangepb/exchange.proto",
 }

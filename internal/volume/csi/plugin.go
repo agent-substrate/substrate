@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,6 +18,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -25,13 +26,12 @@ import (
 	"sync"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
+	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
 	"go.ate.dev/substrate/internal/credbundle"
 	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/volume"
-	v1alpha1 "go.ate.dev/substrate/pkg/api/v1alpha1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-	"k8s.io/apimachinery/pkg/api/resource"
 )
 
 const (
@@ -168,19 +168,27 @@ func (p *Plugin) DriverName(ctx context.Context) (string, error) {
 
 // CreateVolume maps to CSI Controller CreateVolume.
 func (p *Plugin) CreateVolume(ctx context.Context, req volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error) {
-	qty, err := resource.ParseQuantity(req.Capacity)
-	if err != nil {
-		return volume.CreateVolumeResponse{}, fmt.Errorf("failed to parse capacity %q: %w", req.Capacity, err)
-	}
-	capBytes := qty.Value()
-
 	csiReq := &csi.CreateVolumeRequest{
 		Name: req.Name,
 		CapacityRange: &csi.CapacityRange{
-			RequiredBytes: capBytes,
+			RequiredBytes: req.CapacityBytes,
 		},
 		VolumeCapabilities: getStandardCapabilities(),
 		Parameters:         req.Parameters,
+	}
+	if req.SourceSnapshotID != "" {
+		// Like CreateSnapshot, refuse locally rather than ask a driver that
+		// cannot handle snapshots to restore from one.
+		if !p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_CREATE_DELETE_SNAPSHOT) {
+			return volume.CreateVolumeResponse{}, fmt.Errorf("CSI driver does not support restoring from snapshot %q", req.SourceSnapshotID)
+		}
+		csiReq.VolumeContentSource = &csi.VolumeContentSource{
+			Type: &csi.VolumeContentSource_Snapshot{
+				Snapshot: &csi.VolumeContentSource_SnapshotSource{
+					SnapshotId: req.SourceSnapshotID,
+				},
+			},
+		}
 	}
 
 	resp, err := p.client.CreateVolume(ctx, csiReq)
@@ -192,9 +200,32 @@ func (p *Plugin) CreateVolume(ctx context.Context, req volume.CreateVolumeReques
 		return volume.CreateVolumeResponse{}, fmt.Errorf("CSI CreateVolume response returned nil volume")
 	}
 
+	restoredFrom := resp.GetVolume().GetContentSource().GetSnapshot().GetSnapshotId()
+	if req.SourceSnapshotID != "" && restoredFrom == "" {
+		// A driver that ignores the requested source returns an empty volume
+		// and reports success, which for a restore is silent data loss.
+		//
+		// Only the presence of a snapshot ID is checked, not that it
+		// matches the request: drivers may report the source in their own
+		// format. GCE PD, for example, reports the disk's numeric
+		// sourceSnapshotId rather than the projects/.../snapshots/... handle
+		// it was given. Kubernetes' external-provisioner checks the same way.
+		//
+		// The caller only knows the volume by its requested name, not the ID
+		// the driver issued, so delete it here rather than leak it. NotFound
+		// means the volume is already gone.
+		volumeID := resp.GetVolume().GetVolumeId()
+		if delErr := p.DeleteVolume(ctx, volumeID); delErr != nil && status.Code(delErr) != codes.NotFound {
+			// %v keeps DeleteVolume's gRPC code out of the CreateVolume error.
+			return volume.CreateVolumeResponse{}, fmt.Errorf("CSI CreateVolume did not report restoring from requested snapshot %q, and deleting volume %q failed: %v", req.SourceSnapshotID, volumeID, delErr)
+		}
+		return volume.CreateVolumeResponse{}, fmt.Errorf("CSI CreateVolume did not report restoring from requested snapshot %q", req.SourceSnapshotID)
+	}
+
 	return volume.CreateVolumeResponse{
-		VolumeID:      resp.GetVolume().GetVolumeId(),
-		VolumeContext: resp.GetVolume().GetVolumeContext(),
+		VolumeID:                resp.GetVolume().GetVolumeId(),
+		VolumeContext:           resp.GetVolume().GetVolumeContext(),
+		ContentSourceSnapshotID: restoredFrom,
 	}, nil
 }
 
@@ -260,6 +291,105 @@ func (p *Plugin) DetachVolume(ctx context.Context, volumeID string, node string)
 		return fmt.Errorf("CSI ControllerUnpublishVolume failed: %w", err)
 	}
 	return nil
+}
+
+// CreateSnapshot maps to CSI Controller CreateSnapshot.
+func (p *Plugin) CreateSnapshot(ctx context.Context, req volume.CreateSnapshotRequest) (volume.Snapshot, error) {
+	if !p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_CREATE_DELETE_SNAPSHOT) {
+		return volume.Snapshot{}, fmt.Errorf("CSI driver does not support CreateSnapshot")
+	}
+	resp, err := p.client.CreateSnapshot(ctx, &csi.CreateSnapshotRequest{
+		Name:           req.Name,
+		SourceVolumeId: req.SourceVolumeID,
+		Parameters:     req.Parameters,
+	})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			p.disableControllerCap(csi.ControllerServiceCapability_RPC_CREATE_DELETE_SNAPSHOT)
+		}
+		return volume.Snapshot{}, fmt.Errorf("CSI CreateSnapshot failed: %w", err)
+	}
+	if resp.GetSnapshot().GetSnapshotId() == "" {
+		return volume.Snapshot{}, fmt.Errorf("CSI CreateSnapshot response returned no snapshot ID")
+	}
+	return snapshotFromCSI(resp.GetSnapshot()), nil
+}
+
+// GetSnapshot maps to CSI Controller ListSnapshots filtered to one handle.
+// ListSnapshots is used rather than the newer GetSnapshot RPC because far more
+// drivers implement it. A driver without ListSnapshots returns an error
+// wrapping errors.ErrUnsupported.
+func (p *Plugin) GetSnapshot(ctx context.Context, snapshotID string) (volume.Snapshot, bool, error) {
+	if snapshotID == "" {
+		// An empty filter would list every snapshot the driver holds.
+		return volume.Snapshot{}, false, fmt.Errorf("snapshot ID is required")
+	}
+	if !p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS) {
+		return volume.Snapshot{}, false, fmt.Errorf("CSI driver does not support ListSnapshots: %w", errors.ErrUnsupported)
+	}
+	resp, err := p.client.ListSnapshots(ctx, &csi.ListSnapshotsRequest{
+		SnapshotId: snapshotID,
+	})
+	if err != nil {
+		if status.Code(err) == codes.Unimplemented {
+			p.disableControllerCap(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS)
+			return volume.Snapshot{}, false, fmt.Errorf("CSI ListSnapshots is unimplemented by driver: %w", errors.ErrUnsupported)
+		}
+		// Some drivers answer NotFound for an unknown snapshot_id filter
+		// instead of an empty list.
+		if status.Code(err) == codes.NotFound {
+			return volume.Snapshot{}, false, nil
+		}
+		return volume.Snapshot{}, false, fmt.Errorf("CSI ListSnapshots failed: %w", err)
+	}
+	// Filtering by snapshot_id yields at most one entry, and an empty list for
+	// a handle the driver no longer has.
+	for _, entry := range resp.GetEntries() {
+		if snap := entry.GetSnapshot(); snap.GetSnapshotId() == snapshotID {
+			return snapshotFromCSI(snap), true, nil
+		}
+	}
+	return volume.Snapshot{}, false, nil
+}
+
+// DeleteSnapshot maps to CSI Controller DeleteSnapshot.
+//
+// Unlike CreateSnapshot, it is not skipped when the cached capabilities say
+// the driver cannot snapshot: the caller holds a handle the driver issued, and
+// skipping the call would leak it.
+func (p *Plugin) DeleteSnapshot(ctx context.Context, snapshotID string) error {
+	if snapshotID == "" {
+		return fmt.Errorf("snapshot ID is required")
+	}
+	// The CSI spec requires DeleteSnapshot to succeed for a snapshot that does
+	// not exist, but not every driver honors that, and cleanup must stay
+	// retryable either way.
+	_, err := p.client.DeleteSnapshot(ctx, &csi.DeleteSnapshotRequest{
+		SnapshotId: snapshotID,
+	})
+	if err != nil && status.Code(err) != codes.NotFound {
+		return fmt.Errorf("CSI DeleteSnapshot failed: %w", err)
+	}
+	return nil
+}
+
+// ControllerCapabilities reports the snapshot capabilities cached by
+// InitControllerCapabilities, narrowed by any RPC the driver has since
+// returned Unimplemented for. It does not call the driver.
+func (p *Plugin) ControllerCapabilities(context.Context) (volume.Capabilities, error) {
+	return volume.Capabilities{
+		CreateDeleteSnapshot: p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_CREATE_DELETE_SNAPSHOT),
+		ListSnapshots:        p.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_LIST_SNAPSHOTS),
+	}, nil
+}
+
+func snapshotFromCSI(snap *csi.Snapshot) volume.Snapshot {
+	return volume.Snapshot{
+		SnapshotID:     snap.GetSnapshotId(),
+		SourceVolumeID: snap.GetSourceVolumeId(),
+		ReadyToUse:     snap.GetReadyToUse(),
+		SizeBytes:      snap.GetSizeBytes(),
+	}
 }
 
 // MountVolume maps to CSI Node NodePublishVolume.
@@ -383,9 +513,9 @@ func getStandardCapabilities() []*csi.VolumeCapability {
 }
 
 // CSIDriverConfigGetter provides access to retrieve a CSIDriverConfig by name.
-// Both listersv1alpha1.CSIDriverConfigLister and direct client getters implement this interface.
+// Both atelisters.CSIDriverConfigLister and direct client getters implement this interface.
 type CSIDriverConfigGetter interface {
-	Get(name string) (*v1alpha1.CSIDriverConfig, error)
+	Get(name string) (*atev1.CSIDriverConfig, error)
 }
 
 // NewCSIPlugin establishes a CSI client and returns a verified Plugin instance.
@@ -450,7 +580,7 @@ func newCSIPlugin(ctx context.Context, getter CSIDriverConfigGetter, driverName 
 	return csiPlugin, nil
 }
 
-func resolveTLSConfig(cfg *v1alpha1.CSIDriverConfig, paths tlsPaths) (*tls.Config, error) {
+func resolveTLSConfig(cfg *atev1.CSIDriverConfig, paths tlsPaths) (*tls.Config, error) {
 	if cfg == nil || cfg.Spec.TLS == nil || !cfg.Spec.TLS.Enabled {
 		return nil, nil
 	}

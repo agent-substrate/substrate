@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -53,22 +53,21 @@ function codegen::protobuf() {
         | uniq)
     )
 
+    # Compile from the repo root so each file registers under its repo path,
+    # like api/ateapi/v1/ateapi.proto.
     echo "Generating protobuf code"
     for dir in "${proto_dirs[@]}"; do
         local protoc_gen_go
         protoc_gen_go="$(./hack/run-tool.sh --print-bin-path protoc-gen-go)"
         local protoc_gen_go_rpc
         protoc_gen_go_rpc="$(./hack/run-tool.sh --print-bin-path protoc-gen-go-grpc)"
-        (
-            cd "${dir}" || exit 1
-            "${ROOT}"/hack/protoc.sh \
-                -I "${ROOT}" -I . \
-                --plugin=protoc-gen-go="${protoc_gen_go}" \
-                --plugin=protoc-gen-go-grpc="${protoc_gen_go_rpc}" \
-                --go_out=paths=source_relative:. \
-                --go-grpc_out=paths=source_relative:. \
-                ./*.proto
-        )
+        "${ROOT}"/hack/protoc.sh \
+            -I . \
+            --plugin=protoc-gen-go="${protoc_gen_go}" \
+            --plugin=protoc-gen-go-grpc="${protoc_gen_go_rpc}" \
+            --go_out=paths=source_relative:. \
+            --go-grpc_out=paths=source_relative:. \
+            "${dir}"/*.proto
     done
 }
 codegen::protobuf
@@ -99,6 +98,7 @@ function codegen::validation() {
             --readonly-pkg=google.golang.org/protobuf/types/known/timestamppb \
             --readonly-pkg=google.golang.org/protobuf/types/known/fieldmaskpb \
             --readonly-pkg=google.golang.org/protobuf/types/known/emptypb \
+            --validation-extensions-file=./.validation-extensions.yaml \
             "./${dir}"
     done
 }

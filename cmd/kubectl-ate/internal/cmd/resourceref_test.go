@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,7 +18,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/protobuf/testing/protocmp"
 )
 
@@ -27,20 +27,20 @@ func TestParseAtespacedName(t *testing.T) {
 		name            string
 		value           string
 		defaultAtespace string
-		want            *ateapipb.ObjectRef
+		want            *ateapi.ObjectRef
 		wantErr         bool
 	}{
 		{
 			name:            "qualified reference",
 			value:           "team-a/before-upgrade",
 			defaultAtespace: "default-atespace",
-			want:            &ateapipb.ObjectRef{Atespace: "team-a", Name: "before-upgrade"},
+			want:            &ateapi.ObjectRef{Atespace: "team-a", Name: "before-upgrade"},
 		},
 		{
 			name:            "bare name uses the default atespace",
 			value:           "before-upgrade",
 			defaultAtespace: "default-atespace",
-			want:            &ateapipb.ObjectRef{Atespace: "default-atespace", Name: "before-upgrade"},
+			want:            &ateapi.ObjectRef{Atespace: "default-atespace", Name: "before-upgrade"},
 		},
 		{
 			name:            "bare name with no default atespace",

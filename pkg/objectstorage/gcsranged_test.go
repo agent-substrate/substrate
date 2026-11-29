@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -44,8 +44,7 @@ func TestGCSGetObjectCloseCancelsInitialRequest(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	g := &gcsClient{client: client}
-	g.poolOnce.Do(func() {}) // Use the same test client for every range.
+	g := &gcsClient{client: client} // No pool: the test client serves every range.
 	r, err := g.GetObject(t.Context(), "snapshots", "object")
 	if err != nil {
 		t.Fatal(err)

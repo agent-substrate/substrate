@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
 package resources
 
 import (
-	"encoding/hex"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -24,6 +24,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -31,14 +32,14 @@ import (
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
+	"go.ate.dev/substrate/internal/protoredact"
 	"go.ate.dev/substrate/internal/volumepath"
 	"go.ate.dev/substrate/pkg/sandboxclass"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/api/validate/content"
-	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -48,7 +49,7 @@ import (
 // TODO: Delete once atelet's WorkerSupport server returns apierrors, and use
 // ToAPIError instead.
 func ToGRPCStatusError(errs field.ErrorList) error {
-	return status.Error(codes.InvalidArgument, errs.ToAggregate().Error())
+	return status.Error(codes.InvalidArgument, validationMessage(errs))
 }
 
 // ToAPIError turns validation errors into the InvalidArgument error an RPC
@@ -57,7 +58,58 @@ func ToAPIError(errs field.ErrorList) error {
 	if len(errs) == 0 {
 		return nil
 	}
-	return apierror.InvalidArgument("%v", errs.ToAggregate())
+	return apierror.InvalidArgument("%s", validationMessage(errs))
+}
+
+// ToInternalError turns validation errors on an object the server built, such
+// as the final value about to be stored, into an Internal error. Callers check
+// len(errs) > 0 first.
+func ToInternalError(errs field.ErrorList) error {
+	return apierror.Internal("%s", validationMessage(errs))
+}
+
+// validationMessage renders errs as error text, with the debug_redact fields of
+// proto bad values masked and nil entries dropped.
+func validationMessage(errs field.ErrorList) string {
+	agg := redactBadValues(errs).ToAggregate()
+	if agg == nil {
+		return "validation failed"
+	}
+	return agg.Error()
+}
+
+// redactBadValues masks the debug_redact fields of any proto message an error
+// carries as its bad value. A duplicate entry error carries the whole entry
+// (an EnvVar with its value), and the error text renders it as JSON; the RPC
+// interceptors log that text as a string, which the logging handler's proto
+// redaction cannot see into. Nil entries are dropped, as rendering one panics.
+// errs is left unmodified.
+func redactBadValues(errs field.ErrorList) field.ErrorList {
+	var out field.ErrorList
+	copied := false
+	for i, e := range errs {
+		r := e
+		if e != nil {
+			if m, ok := e.BadValue.(proto.Message); ok {
+				if masked, changed := protoredact.Redacted(m); changed {
+					c := *e
+					c.BadValue = masked
+					r = &c
+				}
+			}
+		}
+		if !copied && (e == nil || r != e) {
+			out = slices.Clone(errs[:i])
+			copied = true
+		}
+		if copied && r != nil {
+			out = append(out, r)
+		}
+	}
+	if !copied {
+		return errs
+	}
+	return out
 }
 
 // DeepEqual compares two values of any type, using proto.Equal if both are
@@ -210,58 +262,80 @@ func ValidateSandboxAssetsDir(actorUID, dir string, fldPath *field.Path) field.E
 	return nil
 }
 
-// ValidateAssetHash ensures a sandbox asset's SHA-256 hash is exactly 64 hex
-// characters before it becomes the asset's cache key, so a malformed hash is
-// rejected as the request's fault rather than failing deep inside the cache.
-func ValidateAssetHash(sha256Hash string) error {
-	if len(sha256Hash) != 64 {
-		return fmt.Errorf("invalid asset sha256 hash: want 64 hex chars, got %d", len(sha256Hash))
+// snapshotLocationSegmentRE matches a path segment of a snapshot location.
+// Characters outside it, such as dots, white space and '%', are ones an
+// object-storage backend may trim, fold or decode, which could turn a segment
+// into another name.
+var snapshotLocationSegmentRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+// ValidateSnapshotLocation checks ate-api-server's --snapshot-location, an
+// ActorTemplate's snapshotConfig.storageLocation on create, and the location a
+// tag is created under. The location must be a URI with a bucket, so a bad
+// location fails fast instead of deep inside an object-storage call. It does
+// not restrict the scheme or the bucket: the storage layer uses only the host
+// (bucket) and path, and which schemes are acceptable is a storage-backend
+// policy.
+//
+// Each path segment must match snapshotLocationSegmentRE and must not be
+// "atespaces" in any letter case, so a location cannot sit inside the
+// <location>/atespaces/... prefix another location builds.
+func ValidateSnapshotLocation(location string) error {
+	u, err := parseStorageURI(location)
+	if err != nil {
+		return fmt.Errorf("invalid snapshot location %q: %w", location, err)
 	}
-	// Same decoder atelet's digest comparison uses.
-	if _, err := hex.DecodeString(sha256Hash); err != nil {
-		return fmt.Errorf("invalid asset sha256 hash %q: must be hex", sha256Hash)
+	path := u.EscapedPath()
+	if path == "" || path == "/" {
+		return nil
+	}
+	path = strings.TrimSuffix(strings.TrimPrefix(path, "/"), "/")
+	for segment := range strings.SplitSeq(path, "/") {
+		if segment == "" {
+			return fmt.Errorf("invalid snapshot location %q: must not contain an empty path segment", location)
+		}
+		if !snapshotLocationSegmentRE.MatchString(segment) {
+			return fmt.Errorf("invalid snapshot location %q: path segment %q must contain only ASCII letters, digits, '_' and '-'", location, segment)
+		}
+		if strings.EqualFold(segment, atespacesPathSegment) {
+			return fmt.Errorf("invalid snapshot location %q: must not contain an %q path segment; snapshots are stored under <location>/%s/", location, atespacesPathSegment, atespacesPathSegment)
+		}
 	}
 	return nil
 }
 
-// ValidateSnapshotLocation ensures an ActorTemplate's snapshotConfig.location
-// is a well-formed URI with a bucket, so a bad location fails fast instead of
-// deep inside an object-storage call. It deliberately does not restrict the
-// scheme: the storage layer only uses the host (bucket) and path, and which
-// schemes are acceptable is a storage-backend policy, not a per-RPC one.
-//
-// This validates the base that many snapshots share, not any one snapshot's
-// URI; SnapshotURI is the type for the latter, and it applies this check when
-// it is built.
-func ValidateSnapshotLocation(location string) error {
-	u, err := url.Parse(location)
+// parseStorageURI checks the shape every snapshot location, owner prefix and
+// snapshot URI shares: a host (the bucket) and a path that appending names to
+// cannot redirect. It does not check the scheme, which may be empty
+// ("//bucket/path"). Errors are bare causes for the caller to wrap.
+func parseStorageURI(uri string) (*url.URL, error) {
+	u, err := url.Parse(uri)
 	if err != nil {
-		return fmt.Errorf("invalid snapshot location %q: %v", location, err)
+		return nil, err
 	}
 	if u.Host == "" {
-		return fmt.Errorf("invalid snapshot location %q: missing bucket", location)
+		return nil, errors.New("missing bucket")
 	}
 	// Snapshot and object names are appended to the location by string
 	// concatenation. A query, fragment, or userinfo component would swallow
 	// the appended name when the result is re-parsed (the storage layer uses
 	// only host and path), silently redirecting the upload/download to a
-	// different object.
-	if u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return fmt.Errorf("invalid snapshot location %q: must contain only a scheme, bucket, and path", location)
+	// different object. A trailing '?' sets ForceQuery with an empty RawQuery.
+	if u.Opaque != "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return nil, errors.New("must contain only a scheme, bucket, and path")
 	}
 	// url.JoinPath cleans dot segments, and some backends trim spaces from
 	// segments (or windows, trailing dots) and treat '\' as a separator, so
 	// these could move snapshots outside of the location, e.g. into another
 	// atespace's prefix
 	if strings.Contains(u.Path, `\`) {
-		return fmt.Errorf(`invalid snapshot location %q: must not contain '\'`, location)
+		return nil, errors.New(`must not contain '\'`)
 	}
 	for segment := range strings.SplitSeq(u.Path, "/") {
 		if segment != "" && strings.Trim(segment, ". ") == "" {
-			return fmt.Errorf("invalid snapshot location %q: must not contain path segments of only '.' and ' '", location)
+			return nil, errors.New("must not contain path segments of only '.' and ' '")
 		}
 	}
-	return nil
+	return u, nil
 }
 
 // ValidateIP checks that the given string is a valid IP address, is not an
@@ -313,45 +387,6 @@ func ValidateUUID(uuid string, fldPath *field.Path) field.ErrorList {
 	return nil
 }
 
-// cpuLimitMax bounds cpu limits. The wire carries ceil(cores × 1000)
-// millicores and caps it at 999999 (strictly below 1000 cores), so a limit
-// above 999.999 cores rounds up out of range.
-var cpuLimitMax = resource.MustParse("999.999")
-
-// memoryLimitMax bounds memory limits at what the wire's int64 byte count
-// holds; resource.Quantity.Value wraps silently past it.
-var memoryLimitMax = resource.MustParse("9223372036854775807")
-
-// ValidateLimit validates one resource limit entry at fldPath: only cpu and
-// memory are supported, the quantity must be greater than zero, and it must
-// fit the scalars the control plane converts it to (cpuLimitMax and
-// memoryLimitMax). The bounds compare Quantities rather than the converted
-// integers, which wrap for very large values. An empty quantity is left to
-// the required tag.
-func ValidateLimit(fldPath *field.Path, name, quantity string) field.ErrorList {
-	if name != ResourceCPU && name != ResourceMemory {
-		return field.ErrorList{field.NotSupported(fldPath.Child("name"), name, []string{ResourceCPU, ResourceMemory})}
-	}
-	if quantity == "" {
-		return nil
-	}
-	q, err := resource.ParseQuantity(quantity)
-	if err != nil {
-		return field.ErrorList{field.Invalid(fldPath.Child("quantity"), quantity, fmt.Sprintf("must be a Kubernetes resource quantity: %v", err))}
-	}
-	var errs field.ErrorList
-	if q.Sign() <= 0 {
-		errs = append(errs, field.Invalid(fldPath.Child("quantity"), quantity, "must be greater than zero"))
-	}
-	switch {
-	case name == ResourceCPU && q.Cmp(cpuLimitMax) > 0:
-		errs = append(errs, field.Invalid(fldPath.Child("quantity"), quantity, "cpu limit must be at most 999.999 cores"))
-	case name == ResourceMemory && q.Cmp(memoryLimitMax) > 0:
-		errs = append(errs, field.Invalid(fldPath.Child("quantity"), quantity, "memory limit must be at most 9223372036854775807 bytes"))
-	}
-	return errs
-}
-
 // ValidatePinnedImage requires a well-formed OCI image reference pinned by
 // digest (e.g. "name@sha256:..."): changing the image content under a fixed
 // reference invalidates snapshots. It parses with the same grammar the
@@ -371,30 +406,75 @@ func ValidatePinnedImage(fldPath *field.Path, value string) field.ErrorList {
 	return nil
 }
 
-// capabilityRE constrains Linux capability names: uppercase, without the
-// "CAP_" prefix (which is added when the OCI spec is written; the prefixed
-// spelling would silently grant nothing).
-var capabilityRE = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
+// linuxCapabilities are the Linux capability names, in bit order, without the
+// "CAP_" prefix (which is added when the OCI spec is written). runsc and
+// kata-agent accept exactly these, and kata-agent panics on any other name.
+var linuxCapabilities = sets.New(
+	"CHOWN", "DAC_OVERRIDE", "DAC_READ_SEARCH", "FOWNER", "FSETID",
+	"KILL", "SETGID", "SETUID", "SETPCAP", "LINUX_IMMUTABLE",
+	"NET_BIND_SERVICE", "NET_BROADCAST", "NET_ADMIN", "NET_RAW", "IPC_LOCK",
+	"IPC_OWNER", "SYS_MODULE", "SYS_RAWIO", "SYS_CHROOT", "SYS_PTRACE",
+	"SYS_PACCT", "SYS_ADMIN", "SYS_BOOT", "SYS_NICE", "SYS_RESOURCE",
+	"SYS_TIME", "SYS_TTY_CONFIG", "MKNOD", "LEASE", "AUDIT_WRITE",
+	"AUDIT_CONTROL", "SETFCAP", "MAC_OVERRIDE", "MAC_ADMIN", "SYSLOG",
+	"WAKE_ALARM", "BLOCK_SUSPEND", "AUDIT_READ", "PERFMON", "BPF",
+	"CHECKPOINT_RESTORE",
+)
 
-// ValidateCapabilities checks each capability name. "ALL" is accepted only
-// when allowAll is set, which is the case for drop but not add.
-func ValidateCapabilities(fldPath *field.Path, caps []string, allowAll bool) field.ErrorList {
+// AllowedAddCapabilities are the capabilities a container may add.
+var AllowedAddCapabilities = sets.New(
+	"AUDIT_WRITE", "CHOWN", "DAC_OVERRIDE", "FOWNER", "FSETID", "KILL",
+	"NET_BIND_SERVICE", "SETFCAP", "SETGID", "SETPCAP", "SETUID", "SYS_CHROOT",
+)
+
+// ValidateAddCapabilities accepts only AllowedAddCapabilities.
+func ValidateAddCapabilities(fldPath *field.Path, caps []string) field.ErrorList {
 	var errs field.ErrorList
 	for i, c := range caps {
 		p := fldPath.Index(i)
-		switch {
-		case c == "ALL" && !allowAll:
-			errs = append(errs, field.Invalid(p, c, "add does not accept 'ALL'; name the individual capabilities the container needs"))
-		case c == "ALL":
-		case len(c) > 63:
-			errs = append(errs, field.TooLong(p, nil, 63))
-		case strings.HasPrefix(c, "CAP_"):
-			errs = append(errs, field.Invalid(p, c, "must be named without the 'CAP_' prefix (e.g. 'NET_BIND_SERVICE')"))
-		case !capabilityRE.MatchString(c):
-			errs = append(errs, field.Invalid(p, c, "must be an uppercase capability name like 'NET_BIND_SERVICE'"))
+		if c == "ALL" {
+			errs = append(errs, field.Invalid(p, c, "'ALL' is not accepted; name the individual capabilities the container needs, from: "+strings.Join(sets.List(AllowedAddCapabilities), ", ")))
+			continue
+		}
+		if err := validateCapabilityName(p, c); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !AllowedAddCapabilities.Has(c) {
+			errs = append(errs, field.NotSupported(p, c, sets.List(AllowedAddCapabilities)))
 		}
 	}
 	return errs
+}
+
+// ValidateDropCapabilities accepts "ALL" and any Linux capability name.
+func ValidateDropCapabilities(fldPath *field.Path, caps []string) field.ErrorList {
+	var errs field.ErrorList
+	for i, c := range caps {
+		p := fldPath.Index(i)
+		if c == "ALL" {
+			continue
+		}
+		if err := validateCapabilityName(p, c); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		if !linuxCapabilities.Has(c) {
+			errs = append(errs, field.NotSupported(p, c, append(sets.List(linuxCapabilities), "ALL")))
+		}
+	}
+	return errs
+}
+
+// validateCapabilityName rejects names too long or spelled with "CAP_".
+func validateCapabilityName(p *field.Path, c string) *field.Error {
+	switch {
+	case len(c) > 63:
+		return field.TooLong(p, nil, 63)
+	case strings.HasPrefix(c, "CAP_"):
+		return field.Invalid(p, c, "must be named without the 'CAP_' prefix (e.g. 'NET_BIND_SERVICE')")
+	}
+	return nil
 }
 
 // mountPathBadSegmentRE matches '.' or '..' path segments.
@@ -402,7 +482,8 @@ var mountPathBadSegmentRE = regexp.MustCompile(`(^|/)[.][.]?(/|$)`)
 
 // ValidateMountPath requires a clean absolute Unix path that starts with '/',
 // is not '/', and contains no ':', '.' or '..' segments, '//', trailing '/',
-// or control characters.
+// or control characters. It also rejects /dev, and /dev/pts, /proc, /sys and
+// the paths under them.
 func ValidateMountPath(fldPath *field.Path, p string) field.ErrorList {
 	if p == "" {
 		return nil
@@ -420,6 +501,15 @@ func ValidateMountPath(fldPath *field.Path, p string) field.ErrorList {
 	}
 	if bad {
 		return field.ErrorList{field.Invalid(fldPath, p, "must be a clean absolute Unix path: must start with '/', not be '/', and contain no ':', '..', '.', '//', trailing '/', or control characters")}
+	}
+	// A volume on these paths hides a filesystem the container needs: runsc
+	// replaces /dev and /dev/pts, and kata-agent refuses a bind under /proc.
+	reserved := p == "/dev"
+	for _, dir := range []string{"/dev/pts", "/proc", "/sys"} {
+		reserved = reserved || p == dir || strings.HasPrefix(p, dir+"/")
+	}
+	if reserved {
+		return field.ErrorList{field.Invalid(fldPath, p, "must not be /dev, and must not be /dev/pts, /proc, /sys, or a path under them")}
 	}
 	return nil
 }
@@ -453,37 +543,6 @@ func ValidateNestedMountPathsAt(paths []string, at func(i int) *field.Path) fiel
 	return errs
 }
 
-// httpGetPathRE constrains wakeup probe paths to RFC 3986 path-segment
-// characters only, with well-formed percent-escapes, and no query string
-// or fragment.
-var httpGetPathRE = regexp.MustCompile(`^/([A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*$`)
-
-// ValidateHTTPGetPath checks a wakeup probe's HTTP path.
-func ValidateHTTPGetPath(fldPath *field.Path, p string) field.ErrorList {
-	if p == "" {
-		return nil
-	}
-	if !httpGetPathRE.MatchString(p) {
-		return field.ErrorList{field.Invalid(fldPath, p, "must be a URL path starting with '/', using only RFC 3986 path-segment characters, without query or fragment")}
-	}
-	return nil
-}
-
-// envVarNameRE constrains env var names to any printable ASCII character
-// except '='.
-var envVarNameRE = regexp.MustCompile(`^[ -<>-~]+$`)
-
-// ValidateEnvVarName checks an environment variable name.
-func ValidateEnvVarName(fldPath *field.Path, name string) field.ErrorList {
-	if name == "" {
-		return nil
-	}
-	if !envVarNameRE.MatchString(name) {
-		return field.ErrorList{field.Invalid(fldPath, name, "may contain any printable ASCII character except '='")}
-	}
-	return nil
-}
-
 // ValidateProjectedPath applies volumepath.ValidateProjected to a file path
 // projected into a system-info volume. atelet re-checks it before writing to
 // the host.
@@ -495,34 +554,6 @@ func ValidateProjectedPath(fldPath *field.Path, p string) field.ErrorList {
 		return field.ErrorList{field.Invalid(fldPath, p, err.Error())}
 	}
 	return nil
-}
-
-// ValidateStorageVolumeID rejects control characters (U+0000-U+0008, U+000B,
-// U+000C, U+000E-U+001F, U+007F-U+009F) in an external volume's storage ID.
-func ValidateStorageVolumeID(fldPath *field.Path, id string) field.ErrorList {
-	for _, r := range id {
-		if (r >= 0x0000 && r <= 0x0008) ||
-			r == 0x000B ||
-			r == 0x000C ||
-			(r >= 0x000E && r <= 0x001F) ||
-			(r >= 0x007F && r <= 0x009F) {
-			return field.ErrorList{field.Invalid(fldPath, id, "must not contain control characters (U+0000-U+0008, U+000B, U+000C, U+000E-U+001F, U+007F-U+009F)")}
-		}
-	}
-	return nil
-}
-
-// ValidateVolumeType allows an optional "substrate.io/" prefix, followed by a
-// valid DNS-1123 subdomain.
-func ValidateVolumeType(fldPath *field.Path, volumeType string) field.ErrorList {
-	if volumeType == "" {
-		return nil
-	}
-	var errs field.ErrorList
-	for _, msg := range validation.IsDNS1123Subdomain(strings.TrimPrefix(volumeType, "substrate.io/")) {
-		errs = append(errs, field.Invalid(fldPath, volumeType, msg))
-	}
-	return errs
 }
 
 // csiMapMaxBytes bounds a map a CSI driver produced. The CSI spec caps

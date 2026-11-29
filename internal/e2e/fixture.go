@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -16,11 +16,12 @@ package e2e
 
 import (
 	"context"
+	"maps"
 	"strings"
 	"testing"
 	"time"
 
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -31,11 +32,10 @@ import (
 // ActorTemplate fixture templates carry: the substrate counterpart of
 // fixtureSubstitutions, whose block fragments are CRD-shaped and now serve
 // only the pool manifests. The inline placeholders match the pool manifests'
-// values so one (bucket, name) pair renders both halves of a fixture.
+// values so one name renders both halves of a fixture.
 // trustBundles names the trust bundles projected into one trust-bundle.pem.
-func substrateTemplateSubstitutions(bucket, name string, trustBundles []string) (inline, blocks map[string]string) {
+func substrateTemplateSubstitutions(name string, trustBundles []string) (inline, blocks map[string]string) {
 	inline = map[string]string{
-		"${BUCKET_NAME}":    bucket,
 		"${FIXTURE_SUFFIX}": "-" + name,
 	}
 	blocks = map[string]string{
@@ -64,9 +64,9 @@ func substrateTemplateSubstitutions(bucket, name string, trustBundles []string) 
 // placeholder landing at the wrong depth or a misspelled field fails here
 // rather than applying cleanly and doing nothing — the same contract
 // `kubectl ate create actor-template` enforces.
-func decodeSubstrateTemplates(t *testing.T, rendered []byte) []*ateapipb.ActorTemplate {
+func decodeSubstrateTemplates(t *testing.T, rendered []byte) []*ateapi.ActorTemplate {
 	t.Helper()
-	var templates []*ateapipb.ActorTemplate
+	var templates []*ateapi.ActorTemplate
 	for doc := range strings.SplitSeq(string(rendered), "\n---") {
 		jsonData, err := yaml.YAMLToJSON([]byte(doc))
 		if err != nil {
@@ -75,7 +75,7 @@ func decodeSubstrateTemplates(t *testing.T, rendered []byte) []*ateapipb.ActorTe
 		if string(jsonData) == "null" {
 			continue
 		}
-		tmpl := &ateapipb.ActorTemplate{}
+		tmpl := &ateapi.ActorTemplate{}
 		if err := protojson.Unmarshal(jsonData, tmpl); err != nil {
 			t.Fatalf("decoding protojson ActorTemplate: %v", err)
 		}
@@ -85,6 +85,38 @@ func decodeSubstrateTemplates(t *testing.T, rendered []byte) []*ateapipb.ActorTe
 		t.Fatalf("ActorTemplate manifest holds no documents")
 	}
 	return templates
+}
+
+// FixtureOption adjusts what DeploySubstrateFixture installs.
+type FixtureOption func(*fixtureConfig)
+
+type fixtureConfig struct {
+	templateValues        map[string]string
+	imageUser             string
+	disableGoldenSnapshot bool
+}
+
+// WithTemplateValue replaces the inline placeholder ${name} in the fixture's
+// ActorTemplate manifest with value.
+func WithTemplateValue(name, value string) FixtureOption {
+	return func(c *fixtureConfig) {
+		if c.templateValues == nil {
+			c.templateValues = map[string]string{}
+		}
+		c.templateValues["${"+name+"}"] = value
+	}
+}
+
+// WithImageUser sets user as the USER of the images ko builds for the
+// fixture's ActorTemplates, as a Dockerfile USER line would.
+func WithImageUser(user string) FixtureOption {
+	return func(c *fixtureConfig) { c.imageUser = user }
+}
+
+// WithGoldenSnapshotDisabled disables golden snapshots on the fixture's
+// ActorTemplates, so actors created from them cold-boot.
+func WithGoldenSnapshotDisabled() FixtureOption {
+	return func(c *fixtureConfig) { c.disableGoldenSnapshot = true }
 }
 
 // SubstrateFixtureManifests names the two manifest templates a substrate
@@ -101,7 +133,8 @@ type SubstrateFixtureManifests struct {
 // it ko-applies the pool manifest, creates the fixture's atespace and
 // ActorTemplates through the ate API (ko-resolving the templates' ko:// image
 // references first), and blocks until every template's golden snapshot
-// exists. name distinguishes the caller (by convention its suite name): each
+// exists (unless WithGoldenSnapshotDisabled is passed). name distinguishes the
+// caller (by convention its suite name): each
 // suite gets its own copy of the fixture, so no suite's cleanup can delete it
 // out from under another running concurrently.
 //
@@ -115,13 +148,18 @@ type SubstrateFixtureManifests struct {
 //
 // Returns the fixture's atespace (the same string that names the k8s
 // namespace holding the pool) and the created templates.
-func DeploySubstrateFixture(t *testing.T, ctx context.Context, clients *Clients, manifests SubstrateFixtureManifests, bucket, name string, trustBundles []string) (string, []*ateapipb.ActorTemplate) {
+func DeploySubstrateFixture(t *testing.T, ctx context.Context, clients *Clients, manifests SubstrateFixtureManifests, name string, trustBundles []string, opts ...FixtureOption) (string, []*ateapi.ActorTemplate) {
 	t.Helper()
+
+	var cfg fixtureConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
 
 	// The pool manifest also carries the namespace. Its cleanup is registered
 	// first so it runs last (t.Cleanup is LIFO), after the templates that
 	// select the pool's workers are gone.
-	inline, blocks := fixtureSubstitutions(bucket, name)
+	inline, blocks := fixtureSubstitutions(name)
 	poolManifest := renderManifest(t, manifests.Pool, inline, blocks)
 	koApply(t, poolManifest)
 	t.Cleanup(func() {
@@ -132,8 +170,13 @@ func DeploySubstrateFixture(t *testing.T, ctx context.Context, clients *Clients,
 		RunCmd(t, "kubectl", delArgs...)
 	})
 
-	tmplInline, tmplBlocks := substrateTemplateSubstitutions(bucket, name, trustBundles)
-	rendered := koResolve(t, renderManifest(t, manifests.Template, tmplInline, tmplBlocks))
+	tmplInline, tmplBlocks := substrateTemplateSubstitutions(name, trustBundles)
+	maps.Copy(tmplInline, cfg.templateValues)
+	var resolveArgs []string
+	if cfg.imageUser != "" {
+		resolveArgs = append(resolveArgs, "--image-user", cfg.imageUser)
+	}
+	rendered := koResolve(t, renderManifest(t, manifests.Template, tmplInline, tmplBlocks), resolveArgs...)
 	templates := decodeSubstrateTemplates(t, rendered)
 
 	atespace := templates[0].GetMetadata().GetAtespace()
@@ -141,9 +184,24 @@ func DeploySubstrateFixture(t *testing.T, ctx context.Context, clients *Clients,
 		if got := tmpl.GetMetadata().GetAtespace(); got != atespace {
 			t.Fatalf("fixture %s declares templates in different atespaces (%q and %q)", manifests.Template, atespace, got)
 		}
+		location := SnapshotLocation(t, "ate-e2e-"+tmpl.GetMetadata().GetName()+tmplInline["${FIXTURE_SUFFIX}"])
+		if location != "" {
+			if tmpl.SnapshotConfig == nil {
+				tmpl.SnapshotConfig = &ateapi.SnapshotConfig{}
+			}
+			tmpl.SnapshotConfig.StorageLocation = location
+		}
+		if cfg.disableGoldenSnapshot {
+			if tmpl.SnapshotConfig == nil {
+				tmpl.SnapshotConfig = &ateapi.SnapshotConfig{}
+			}
+			tmpl.SnapshotConfig.GoldenSnapshotConfig = &ateapi.GoldenSnapshotConfig{
+				Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED,
+			}
+		}
 	}
 
-	if _, err := clients.SubstrateAPI.CreateAtespace(ctx, &ateapipb.CreateAtespaceRequest{Atespace: &ateapipb.Atespace{Metadata: &ateapipb.ResourceMetadata{Name: atespace}}}); err != nil && status.Code(err) != codes.AlreadyExists {
+	if _, err := clients.SubstrateAPI.CreateAtespace(ctx, &ateapi.CreateAtespaceRequest{Atespace: &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: atespace}}}); err != nil && status.Code(err) != codes.AlreadyExists {
 		t.Fatalf("failed to create atespace %q: %v", atespace, err)
 	}
 	t.Cleanup(func() {
@@ -151,18 +209,18 @@ func DeploySubstrateFixture(t *testing.T, ctx context.Context, clients *Clients,
 		// next run tolerates AlreadyExists anyway.
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		if _, err := clients.SubstrateAPI.DeleteAtespace(cleanupCtx, &ateapipb.DeleteAtespaceRequest{Atespace: &ateapipb.ObjectRef{Name: atespace}}); err != nil && status.Code(err) != codes.NotFound {
+		if _, err := clients.SubstrateAPI.DeleteAtespace(cleanupCtx, &ateapi.DeleteAtespaceRequest{Atespace: &ateapi.ObjectRef{Name: atespace}}); err != nil && status.Code(err) != codes.NotFound {
 			t.Logf("failed to delete atespace %q: %v", atespace, err)
 		}
 	})
 
-	created := make([]*ateapipb.ActorTemplate, 0, len(templates))
+	created := make([]*ateapi.ActorTemplate, 0, len(templates))
 	for _, tmpl := range templates {
-		ref := &ateapipb.ObjectRef{Atespace: atespace, Name: tmpl.GetMetadata().GetName()}
-		if _, err := clients.SubstrateAPI.DeleteActorTemplate(ctx, &ateapipb.DeleteActorTemplateRequest{ActorTemplate: ref}); err != nil && status.Code(err) != codes.NotFound {
+		ref := &ateapi.ObjectRef{Atespace: atespace, Name: tmpl.GetMetadata().GetName()}
+		if _, err := clients.SubstrateAPI.DeleteActorTemplate(ctx, &ateapi.DeleteActorTemplateRequest{ActorTemplate: ref}); err != nil && status.Code(err) != codes.NotFound {
 			t.Fatalf("failed to clear leaked ActorTemplate %s/%s: %v", atespace, ref.GetName(), err)
 		}
-		c, err := clients.SubstrateAPI.CreateActorTemplate(ctx, &ateapipb.CreateActorTemplateRequest{ActorTemplate: tmpl})
+		c, err := clients.SubstrateAPI.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: tmpl})
 		if err != nil {
 			t.Fatalf("failed to create ActorTemplate %s/%s: %v", atespace, tmpl.GetMetadata().GetName(), err)
 		}
@@ -171,16 +229,18 @@ func DeploySubstrateFixture(t *testing.T, ctx context.Context, clients *Clients,
 		t.Cleanup(func() {
 			cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			defer cancel()
-			if _, err := clients.SubstrateAPI.DeleteActorTemplate(cleanupCtx, &ateapipb.DeleteActorTemplateRequest{ActorTemplate: ref}); err != nil && status.Code(err) != codes.NotFound {
+			if _, err := clients.SubstrateAPI.DeleteActorTemplate(cleanupCtx, &ateapi.DeleteActorTemplateRequest{ActorTemplate: ref}); err != nil && status.Code(err) != codes.NotFound {
 				t.Logf("failed to delete ActorTemplate %s/%s: %v", atespace, ref.GetName(), err)
 			}
 		})
 		created = append(created, c)
 	}
 
-	for _, tmpl := range created {
-		t.Logf("Waiting for ActorTemplate %s/%s golden snapshot...", atespace, tmpl.GetMetadata().GetName())
-		WaitForSubstrateTemplateReady(ctx, t, clients, atespace, tmpl.GetMetadata().GetName())
+	if !cfg.disableGoldenSnapshot {
+		for _, tmpl := range created {
+			t.Logf("Waiting for ActorTemplate %s/%s golden snapshot...", atespace, tmpl.GetMetadata().GetName())
+			WaitForSubstrateTemplateReady(ctx, t, clients, atespace, tmpl.GetMetadata().GetName())
+		}
 	}
 	return atespace, created
 }

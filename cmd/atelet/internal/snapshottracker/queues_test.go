@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
+	"go.ate.dev/substrate/internal/proto/ateletpb"
 )
 
 // Uploads and detaches have queues and workers of their own, so a due detach
@@ -72,8 +73,8 @@ func TestTrackerDetachDoesNotWaitBehindUploads(t *testing.T) {
 
 // When both an upload and a detach are due for the same actor, whichever
 // starts first holds a.op and causes the other queue's worker to skip the
-// actor. When the upload runs first, endOp requeues the detach, which then
-// prunes the now-durable snapshot without uploading again.
+// actor. When the upload runs first, requeueLocked queues the detach, which
+// then prunes the now-durable snapshot without uploading again.
 func TestTrackerSameActorUploadAndDetachDue(t *testing.T) {
 	t.Run("upload first", func(t *testing.T) {
 		store := newFakeSnapshotStore()
@@ -113,7 +114,7 @@ func TestTrackerSameActorUploadAndDetachDue(t *testing.T) {
 			t.Fatalf("state after upload = %v, want s1 both local and durable", st)
 		}
 		if got := tr.queues[opDetach].Len(); got != 1 {
-			t.Fatalf("detach queue len after upload endOp = %d, want 1", got)
+			t.Fatalf("detach queue len after the upload ended = %d, want 1", got)
 		}
 
 		// The requeued detach sees s1 durable and prunes without uploading again.
@@ -173,17 +174,17 @@ func TestTrackerSameActorUploadAndDetachDue(t *testing.T) {
 	})
 }
 
-// A Checkpoint hold (a.holds > 0) keeps opDetach from pruning local snapshots
-// underneath the checkpoint, while opUpload still runs in the background. When
-// the hold ends, opDetach prunes the now-durable snapshot without uploading
-// again.
+// A Checkpoint hold (a.hold != holdNone) keeps opDetach from pruning local
+// snapshots underneath the checkpoint, while opUpload still runs in the
+// background. When the hold ends, opDetach prunes the now-durable snapshot
+// without uploading again.
 func TestTrackerUploadRunsDuringCheckpointHoldWhileDetachWaits(t *testing.T) {
 	store := newFakeSnapshotStore()
 	tr := newIdleTestTracker(t, store)
 	t0 := tr.clock.Now()
 	tr.CommitLocal(trackedActorUID, testRef("s1", 1, t0))
 
-	endCheckpoint, err := tr.BeginCheckpoint(t.Context(), trackedActorUID, testRef("s2", 2, time.Time{}).Snapshot)
+	_, endCheckpoint, err := tr.BeginCheckpoint(t.Context(), trackedActorUID, testRef("s2", 2, time.Time{}).Snapshot, ateletpb.UploadMode_UPLOAD_MODE_DEFERRED)
 	if err != nil {
 		t.Fatalf("BeginCheckpoint: %v", err)
 	}
@@ -209,7 +210,7 @@ func TestTrackerUploadRunsDuringCheckpointHoldWhileDetachWaits(t *testing.T) {
 		t.Fatalf("state after opUpload = %v, want s1 both local and durable", st)
 	}
 
-	// endOp from opUpload requeues opDetach, which still waits while held.
+	// The upload's requeueLocked queues opDetach, which still waits while held.
 	processNext(t, tr, opDetach)
 	if got := uuidOf(tr.State(trackedActorUID).GetLatestLocal()); got != "s1" {
 		t.Fatalf("latest_local while still held = %q, want s1", got)

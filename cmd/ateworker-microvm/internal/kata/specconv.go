@@ -1,6 +1,6 @@
 //go:build linux
 
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -93,9 +93,10 @@ func SpecToAgentPB(s *specs.Spec) *agentpb.Spec {
 			CgroupsPath:   s.Linux.CgroupsPath,
 			MaskedPaths:   s.Linux.MaskedPaths,
 			ReadonlyPaths: s.Linux.ReadonlyPaths,
+			Sysctl:        s.Linux.Sysctl,
 		}
 		// TODO: forward the remaining OCI security knobs the kata-agent supports
-		// for parity with the OCI spec — Linux.Seccomp and Linux.Sysctl here, and
+		// for parity with the OCI spec — Linux.Seccomp here, and
 		// Process.ApparmorProfile / Process.SelinuxLabel above. The MVP runs the
 		// actor with kata's defaults for these.
 		for _, ns := range s.Linux.Namespaces {

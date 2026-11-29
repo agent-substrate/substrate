@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -44,6 +44,10 @@ type Store interface {
 // or PromoteSnapshot does any work, and commits never replace a snapshot with
 // an older generation. It uploads and detaches them in the background.
 //
+// Callers serialize lifecycle RPCs (Run, Restore, Checkpoint, PromoteSnapshot,
+// DetachActor, and Terminate) per actor before calling Tracker, so at most one
+// RPC runs for an actor at a time.
+//
 // Background work runs off two delaying workqueues of actor UIDs, one for
 // uploads and one for detaches, each drained by a fixed pool of workers of its
 // own, so slow uploads cannot hold up a due detach, nor detaches an upload.
@@ -72,37 +76,73 @@ type Store interface {
 //     operation in progress (see actorOp): a worker that finds one leaves the
 //     actor to that operation's end, which queues it again.
 //  5. An upload leaves LatestLocal on disk so a same-node Restore still
-//     reads it. A detach, in the background or via the Detach RPC, makes
-//     LatestLocal durable and then deletes all the actor's local snapshots.
+//     reads it. A detach, in the background or via Detach, makes LatestLocal
+//     durable and then deletes all the actor's local snapshots and its other
+//     files on this node except snapshot-state.json.
 //  6. A Run or Restore unschedules the actor's detach as it begins
 //     (BeginStart), and saves that before the workload can start, so atelet
 //     does not detach an actor whose start has begun, even after a restart or
 //     a failed start; only the actor's next checkpoint schedules a detach
 //     again. A background detach that comes due while a Run, Restore,
-//     Checkpoint, or PromoteSnapshot is in progress (BeginStart,
-//     BeginCheckpoint, or BeginPromote) waits for it to end, which queues the
-//     actor again.
+//     Checkpoint, PromoteSnapshot, or Terminate is in progress (BeginStart,
+//     BeginCheckpoint, BeginPromote, or BeginTerminate) waits for it to end,
+//     which queues the actor again unless Terminate forgot it.
 //  7. A background upload that records a new LatestDurable, or a background
 //     detach that records one or clears LatestLocal, makes a report of the
 //     actor's state due (ReportDueSince), saved with the change so that it
-//     survives a restart. A Checkpoint, a PromoteSnapshot while a local
-//     snapshot is kept, or a Detach call returns the latest state to the
-//     control plane, so it cancels any pending report. Report workers, apart
-//     from the upload and detach workers, spread saved reports across a
+//     survives a restart. A Detach call does too, so the control plane records
+//     the detach even if the caller leaves or fails to. A Checkpoint or a
+//     PromoteSnapshot while a local snapshot is kept returns the latest state
+//     to the control plane, so it cancels any pending report. Report workers,
+//     apart from the upload and detach workers, spread saved reports across a
 //     startup window, send the actor's whole state through the Reporter, and
-//     retry with per-actor and
-//     queue-wide backoff until the control plane acknowledges or refuses it,
-//     a call cancels it, or reporting.giveUpAfter passes. A report waits while
-//     a Run, Restore, Checkpoint, or PromoteSnapshot is in progress, and a
-//     background change made while a report ran is reported again.
+//     retry with per-actor and queue-wide backoff until the control plane
+//     acknowledges or refuses it, a call cancels it, or reporting.giveUpAfter
+//     passes. Once a detach's report is acknowledged or refused with NotFound
+//     (and the actor has not started again), atelet removes the actor's
+//     snapshot state file and directory; on give-up or any other refusal the
+//     state file stays so Detach keeps returning LatestDurable. A report waits
+//     while a Run, Restore, Checkpoint, PromoteSnapshot, or Terminate is in
+//     progress, and a background change made while a report ran is reported
+//     again.
 //
-// The Detach RPC runs in the calling goroutine rather than on a worker, so an
+// Detach runs under the tracker's context rather than on a worker, so an
 // explicit control-plane call does not wait behind other actors' background
-// work. It does wait for the actor's own operation in progress, even an
-// upload of an older snapshot; Run, Restore, and Checkpoint wait for a detach
-// in progress; and PromoteSnapshot waits for a detach or a background upload
-// of the same snapshot. A worker leaves an actor with an operation in
-// progress to that operation's end, which queues the actor again.
+// work, and its detach finishes even if the caller leaves.
+//
+// The first table shows how each RPC on an actor treats the actor's upload or
+// detach in progress, and its report due. The RPC waits for the operation to
+// end as it begins (BeginStart, BeginCheckpoint, BeginPromote, or Detach),
+// cancels it and waits for it to stop, or leaves it alone (-). A Checkpoint or
+// PromoteSnapshot cancels once it commits its snapshot, and Terminate cancels
+// in Forget, once the workload is gone. A canceled report is neither sent nor
+// retried, though an attempt under way finishes.
+//
+//	RPC                   upload in progress  detach in progress  report due
+//	Run, Restore          -                   waits               -
+//	deferred Checkpoint   -                   waits               cancels
+//	immediate Checkpoint  cancels             waits               cancels
+//	PromoteSnapshot       waits if the same   waits               cancels if a
+//	                      snapshot, else                          local snapshot
+//	                      cancels                                 is kept
+//	DetachActor           waits               waits               keeps, and its
+//	                                                              detach makes
+//	                                                              one due
+//	Terminate             cancels             cancels             cancels
+//
+// The second table shows whether an upload, detach, or report of the actor
+// that comes due while an RPC or background work of the actor runs begins, or
+// waits for it to end. An upload or detach is the actor's one operation in
+// progress, whether a worker or DetachActor runs it.
+//
+//	running               upload due          detach due          report due
+//	Run, Restore          begins              waits               waits
+//	deferred Checkpoint   begins              waits               waits
+//	immediate Checkpoint  waits               waits               waits
+//	PromoteSnapshot       waits               waits               waits
+//	Terminate             waits               waits               waits
+//	upload or detach      waits               waits               begins
+//	report                begins              begins              waits
 type Tracker struct {
 	// ctx bounds background work, and shuts the queues down when it ends.
 	ctx context.Context
@@ -111,6 +151,12 @@ type Tracker struct {
 	store Store
 	// clock is what due times are measured on, and the queues wait on.
 	clock clock.WithTicker
+	// fromCurrentBoot reports whether an actor's local snapshot was written
+	// since the node last booted, or is nil without WithBootCheck. When set,
+	// atelet deletes any local snapshot written before the node rebooted, and
+	// the other files of an actor not started since (see
+	// prunePreRebootLocalLocked).
+	fromCurrentBoot func(actorUID, snapshotUUID string) bool
 	// uploadDelay is how long after UndurableSince the actor's latest local
 	// snapshot becomes due for background upload: DefaultUploadDelay unless
 	// WithUploadDelay sets it.
@@ -119,6 +165,21 @@ type Tracker struct {
 	// this node before atelet detaches it: DefaultDetachDelay unless
 	// WithDetachDelay sets it.
 	detachDelay time.Duration
+	// uploadTimeout is how long one upload attempt may run, on
+	// top of the time its snapshot takes at uploadEstThroughput (see
+	// uploadTimeoutFor), before it is canceled and retried:
+	// DefaultUploadTimeout unless WithUploadTimeout sets it. Zero or less
+	// turns the timeout off.
+	uploadTimeout time.Duration
+	// uploadEstThroughput, in bytes per second of a snapshot's allocated
+	// local size, is how fast atelet expects an upload to run (see
+	// uploadTimeoutFor): DefaultUploadEstThroughput unless
+	// WithUploadEstThroughput sets it.
+	uploadEstThroughput int64
+	// withTimeout derives the context an upload attempt runs under:
+	// context.WithTimeout, unless a test on a fake clock replaces it with one
+	// that times out on that clock.
+	withTimeout func(context.Context, time.Duration) (context.Context, context.CancelFunc)
 	// instruments records the background uploads and detaches (how late they
 	// start, how long they take, and how they end) and reports
 	// undurableActorsTally. Nil without WithInstruments.
@@ -128,7 +189,9 @@ type Tracker struct {
 	// instruments.
 	undurableActorsTally *undurableActorsTally
 	// retries says how long an actor's background work is held back after a
-	// failure: longer with each consecutive failure for the actor.
+	// failure: longer with each consecutive failure for the actor. The count
+	// of those failures also lengthens its next upload attempt's timeout (see
+	// uploadTimeoutFor).
 	retries workqueue.TypedRateLimiter[string]
 	// workers is how many workers drain each kind's queue: DefaultUploadWorkers
 	// and DefaultDetachWorkers unless WithUploadWorkers and WithDetachWorkers
@@ -140,12 +203,18 @@ type Tracker struct {
 	// reporting holds the queue and settings for reporting snapshot state
 	// changes to the control plane.
 	reporting reportQueue
-	// workersDone counts the workers still running.
+	// workersDone counts the workers, and the detaches Detach calls started,
+	// still running.
 	workersDone sync.WaitGroup
+	// foregroundMu guards waiting, and Detach holds it while adding to
+	// workersDone.
+	foregroundMu sync.Mutex
+	// waiting reports that Wait has begun.
+	waiting bool
 
-	// locks holds each actor's lock. Work on an actor, including its snapshot
-	// state file I/O, holds that actor's lock, so it never holds up another
-	// actor.
+	// locks holds each actor's state lock. Short critical sections on an
+	// actor, including its snapshot state file I/O, hold that actor's lock, so
+	// they never hold up another actor.
 	locks *actorlock.Locks
 
 	// mu guards the actors map, and is never held during file I/O.
@@ -153,12 +222,23 @@ type Tracker struct {
 	// actors maps actorUID to the entries requeueLocked keeps in memory (see
 	// requeueLocked). requeueLocked drops any other entry, and findLocked then
 	// reads the state from the file. Read and change it through findLocked,
-	// findOrAddLocked, addLocked, dropLocked, tracksLocked, and heldLocked.
+	// findOrAddLocked, addLocked, dropLocked, and localInUseLocked.
 	actors map[string]*actorSnapshots
 }
 
 // Option configures a Tracker.
 type Option func(*Tracker)
+
+// WithBootCheck sets how atelet tells whether an actor's local snapshot was
+// written since the node last booted. A snapshot whose local copy is gone must
+// count as written before. With it, atelet deletes any local snapshot written
+// before the node rebooted, whose files may be torn, and the other files on
+// this node of an actor not started since.
+func WithBootCheck(fromCurrentBoot func(actorUID, snapshotUUID string) bool) Option {
+	return func(t *Tracker) {
+		t.fromCurrentBoot = fromCurrentBoot
+	}
+}
 
 // WithUploadDelay sets how long after the oldest snapshot of an actor not yet
 // durable was taken atelet uploads the actor's latest local snapshot.
@@ -173,6 +253,28 @@ func WithUploadDelay(d time.Duration) Option {
 func WithDetachDelay(d time.Duration) Option {
 	return func(t *Tracker) {
 		t.detachDelay = d
+	}
+}
+
+// WithUploadTimeout sets how long one upload attempt may run, on
+// top of the time its snapshot takes at the estimated upload throughput (see
+// WithUploadEstThroughput), before atelet cancels and retries it. Each
+// consecutive failure doubles the next attempt's timeout, to at most 8 times
+// the first's. Zero or less turns the timeout off, the time for the
+// snapshot's size included.
+func WithUploadTimeout(d time.Duration) Option {
+	return func(t *Tracker) {
+		t.uploadTimeout = d
+	}
+}
+
+// WithUploadEstThroughput sets how fast, in bytes per second of a snapshot's
+// allocated local size, atelet expects a background upload to run. Each
+// attempt's timeout allows for the snapshot to upload at this rate, on top of
+// WithUploadTimeout's. Zero or less adds no time for the snapshot's size.
+func WithUploadEstThroughput(bytesPerSecond int64) Option {
+	return func(t *Tracker) {
+		t.uploadEstThroughput = bytesPerSecond
 	}
 }
 
@@ -209,7 +311,6 @@ func WithReporter(r Reporter) Option {
 }
 
 // WithReportWorkers sets how many background reports run at once on this node.
-// Zero disables background reporting.
 func WithReportWorkers(n int) Option {
 	return func(t *Tracker) {
 		t.reporting.workers = n
@@ -229,25 +330,25 @@ func WithReportGiveUpAfter(d time.Duration) Option {
 // schedules no uploads or detaches.
 func New(ctx context.Context, store Store, clk clock.WithTicker, opts ...Option) *Tracker {
 	t := &Tracker{
-		ctx:         ctx,
-		store:       store,
-		clock:       clk,
-		uploadDelay: DefaultUploadDelay,
-		detachDelay: DefaultDetachDelay,
-		retries:     workqueue.NewTypedItemExponentialFailureRateLimiter[string](snapshotRetryDelay, maxSnapshotRetryDelay),
-		workers:     [numOpKinds]int{opUpload: DefaultUploadWorkers, opDetach: DefaultDetachWorkers},
-		reporting:   newReportQueue(clk),
-		locks:       actorlock.New(),
-		actors:      map[string]*actorSnapshots{},
+		ctx:                 ctx,
+		store:               store,
+		clock:               clk,
+		uploadDelay:         DefaultUploadDelay,
+		detachDelay:         DefaultDetachDelay,
+		uploadTimeout:       DefaultUploadTimeout,
+		uploadEstThroughput: DefaultUploadEstThroughput,
+		withTimeout:         context.WithTimeout,
+		retries:             workqueue.NewTypedItemExponentialFailureRateLimiter[string](snapshotRetryDelay, maxSnapshotRetryDelay),
+		workers:             [numOpKinds]int{opUpload: DefaultUploadWorkers, opDetach: DefaultDetachWorkers},
+		reporting:           newReportQueue(clk),
+		locks:               actorlock.New(),
+		actors:              map[string]*actorSnapshots{},
 	}
 	for k := range t.queues {
 		t.queues[k] = workqueue.NewTypedDelayingQueueWithConfig(workqueue.TypedDelayingQueueConfig[string]{Clock: clk})
 	}
 	for _, opt := range opts {
 		opt(t)
-	}
-	if t.reporting.workers <= 0 {
-		t.reporting.reporter = nil
 	}
 	if t.instruments != nil {
 		t.undurableActorsTally = newUndurableActorsTally(clk, t.uploadDelay, t.store != nil)
@@ -310,22 +411,14 @@ func (t *Tracker) dropLocked(actorUID string) {
 	delete(t.actors, actorUID)
 }
 
-// tracksLocked reports whether a is still its actor's entry in memory: false
-// once Forget has dropped the actor, even if a new entry has been added since.
-func (t *Tracker) tracksLocked(a *actorSnapshots) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.actors[a.actorUID] == a
-}
-
-// heldLocked reports whether a Run, Restore, Checkpoint, or PromoteSnapshot of
-// the actor is in progress. An entry with one stays in memory, so this never
-// reads the snapshot state file.
-func (t *Tracker) heldLocked(actorUID string) bool {
+// localInUseLocked reports whether a Run or Restore of the actor in progress
+// may use a superseded local snapshot (see actorSnapshots.localInUse). An
+// entry with one stays in memory, so this never reads the snapshot state file.
+func (t *Tracker) localInUseLocked(actorUID string) bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	a := t.actors[actorUID]
-	return a != nil && a.holds > 0
+	return a != nil && a.localInUse()
 }
 
 // uploadDueLocked returns when the actor's background upload is due, as

@@ -1,6 +1,6 @@
 //go:build linux
 
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -88,6 +88,11 @@ func TestVirtiofsdArgs(t *testing.T) {
 	if !slices.Contains(args, "--cache=auto") {
 		t.Errorf("args %v do not contain --cache=auto", args)
 	}
+	for _, required := range []string{"--sandbox=namespace", "--seccomp=kill", "--inode-file-handles=never"} {
+		if !slices.Contains(args, required) {
+			t.Errorf("args %v do not contain %s", args, required)
+		}
+	}
 	// The host kernel owns the overlay; the guest needs no xattr passthrough, so
 	// the flag must never be emitted.
 	if slices.Contains(args, "--xattr") {
@@ -98,16 +103,17 @@ func TestVirtiofsdArgs(t *testing.T) {
 	if i := slices.Index(args, "--migration-on-error"); i < 0 || i+1 >= len(args) || args[i+1] != "guest-error" {
 		t.Errorf("args %v do not set --migration-on-error guest-error", args)
 	}
-}
-
-func TestRemountReadOnly_NonExistent(t *testing.T) {
-	dst := filepath.Join(t.TempDir(), "nonexistent")
-	err := RemountReadOnly(dst)
-	if err == nil {
-		t.Fatalf("RemountReadOnly(%q) = nil, want error", dst)
-	}
-	if !strings.Contains(err.Error(), "statfs") {
-		t.Errorf("RemountReadOnly(%q) error = %v, want error from statfs", dst, err)
+	// The worker's capability set is sized to virtiofsd's default child set,
+	// which --inode-file-handles=never keeps free of DAC_READ_SEARCH, so the
+	// arguments must never add a capability back (--modcaps=+...).
+	for _, arg := range args {
+		if value, ok := strings.CutPrefix(arg, "--modcaps="); ok {
+			for _, entry := range strings.Split(value, ":") {
+				if strings.HasPrefix(entry, "+") {
+					t.Errorf("args %v add a capability back to virtiofsd", args)
+				}
+			}
+		}
 	}
 }
 
@@ -117,33 +123,68 @@ func TestUnmount_NonExistent(t *testing.T) {
 	Unmount(dst)
 }
 
+// Image volumes are rbound into the share, so submounts must go read-only too
+// without losing their other flags, and later mounts under the source must not
+// propagate in.
 func TestRemountReadOnlyAndUnmount(t *testing.T) {
 	roottest.Require(t, "bind mounts")
 	dir := t.TempDir()
 	src := filepath.Join(dir, "src")
 	dst := filepath.Join(dir, "dst")
-	if err := os.Mkdir(src, 0o755); err != nil {
-		t.Fatal(err)
+	sub := filepath.Join(src, "sub")
+	later := filepath.Join(src, "later")
+	for _, d := range []string{src, dst, sub, later} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Mkdir(dst, 0o755); err != nil {
-		t.Fatal(err)
+	// a shared source, so mounts under it propagate to binds of it
+	if err := unix.Mount(src, src, "", unix.MS_BIND, ""); err != nil {
+		t.Fatalf("self-binding %q: %v", src, err)
 	}
-	if err := unix.Mount(src, dst, "", unix.MS_BIND, ""); err != nil {
-		t.Fatalf("Mount(%q, %q, BIND) = %v", src, dst, err)
+	t.Cleanup(func() { _ = unix.Unmount(src, unix.MNT_DETACH) })
+	if err := unix.Mount("", src, "", unix.MS_SHARED, ""); err != nil {
+		t.Fatalf("making %q shared: %v", src, err)
+	}
+	if err := unix.Mount("tmpfs", sub, "tmpfs", 0, ""); err != nil {
+		t.Fatalf("mounting nested tmpfs: %v", err)
+	}
+	if err := unix.Mount(src, dst, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
+		t.Fatalf("Mount(%q, %q, BIND|REC) = %v", src, dst, err)
 	}
 	defer Unmount(dst)
+	// as StageImageVolume gets from BindIntoShare
+	if err := setNosuidNodev(dst); err != nil {
+		t.Fatalf("setNosuidNodev: %v", err)
+	}
 
-	testFile := filepath.Join(dst, "test.txt")
-	if err := os.WriteFile(testFile, []byte("write test"), 0o644); err != nil {
-		t.Fatalf("WriteFile before remount = %v", err)
+	testFiles := []string{filepath.Join(dst, "test.txt"), filepath.Join(dst, "sub", "test.txt")}
+	for _, f := range testFiles {
+		if err := os.WriteFile(f, []byte("write test"), 0o644); err != nil {
+			t.Fatalf("WriteFile before remount = %v", err)
+		}
 	}
 
 	if err := RemountReadOnly(dst); err != nil {
 		t.Fatalf("RemountReadOnly(%q) = %v", dst, err)
 	}
+	if err := unix.Mount("tmpfs", later, "tmpfs", 0, ""); err != nil {
+		t.Fatalf("mounting tmpfs after remount: %v", err)
+	}
 
-	if err := os.WriteFile(testFile, []byte("should fail"), 0o644); !errors.Is(err, syscall.EROFS) {
-		t.Fatalf("WriteFile after remount = %v, want EROFS", err)
+	for _, f := range append(testFiles, filepath.Join(dst, "later", "test.txt")) {
+		if err := os.WriteFile(f, []byte("should fail"), 0o644); !errors.Is(err, syscall.EROFS) {
+			t.Errorf("WriteFile(%q) after remount = %v, want EROFS", f, err)
+		}
+	}
+	for _, path := range []string{dst, filepath.Join(dst, "sub")} {
+		var st unix.Statfs_t
+		if err := unix.Statfs(path, &st); err != nil {
+			t.Fatalf("statfs %q: %v", path, err)
+		}
+		if st.Flags&unix.ST_NOSUID == 0 || st.Flags&unix.ST_NODEV == 0 {
+			t.Errorf("%q: flags %#x, want nosuid and nodev kept", path, st.Flags)
+		}
 	}
 
 	Unmount(dst)

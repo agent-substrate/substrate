@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -28,8 +28,10 @@ BENCHMARKING_DIR="${ROOT}/benchmarking"
 WORKER_COUNT=1
 SANDBOX_CLASS=gvisor
 SKIP_BUILD=0
+# Empty keeps the default in locust/deploy.sh (glutton).
+BENCHMARK_USER_CLASS=""
 OTLP_ENDPOINT=""
-# Empty keeps the default in workloads/deploy.sh (256Mi, the microvm minimum).
+# Empty keeps the default in workloads/deploy.sh (256Mi).
 ACTOR_MEMORY=""
 # Empty keeps the default in workloads/deploy.sh (1 CPU).
 ACTOR_CPU=""
@@ -45,12 +47,11 @@ usage() {
   echo "  --deploy                Deploy workloads, build/push locust image, then deploy locust"
   echo "  --delete                Delete locust and then workloads"
   echo "  --worker-count N        Number of WorkerPool replicas (default: 1)"
-  echo "  --sandbox-class CLASS   Sandbox runtime for the WorkerPool: gvisor | microvm (default: gvisor)."
-  echo "                          microvm requires hack/install-microvm-deps.sh --install to have run."
+  echo "  --sandbox-class CLASS   Sandbox runtime for the WorkerPool: gvisor | microvm (default: gvisor)"
   echo "  --otlp-endpoint URL     Forwarded to workloads/deploy.sh. The address to which an"
   echo "                          instrumented actor container sends telemetry."
   echo "  --actor-memory SIZE     Forwarded to workloads/deploy.sh. Memory limit for the"
-  echo "                          benchmark ActorTemplates (default: 256Mi, the microvm minimum)."
+  echo "                          benchmark ActorTemplates (default: 256Mi)."
   echo "  --actor-cpu CPU         Forwarded to workloads/deploy.sh. CPU limit for the benchmark"
   echo "                          ActorTemplates (default: 1)."
   echo "  --worker-memory SIZE    Forwarded to workloads/deploy.sh. Memory request and limit"
@@ -59,11 +60,13 @@ usage() {
   echo "                          external volume; setting it deploys glutton-storage."
   echo "  --wait-timeout SECONDS  Forwarded to workloads/deploy.sh. The timeout in seconds for"
   echo "                          waiting for the workers to be ready (default: 300)"
+  echo "  --user-class NAME       Forwarded to locust/deploy.sh. Locust user class,"
+  echo "                          lowercase; runs locust/tests/NAME.py (default: glutton)."
   echo "  --skip-build            Skip locust image build/push (use the existing :latest image)"
   echo "  -h|--help               Show this help message"
   echo ""
   echo "Environment:"
-  echo "  PROJECT_ID, BUCKET_NAME, etc. are read from .ate-dev-env.sh by the"
+  echo "  PROJECT_ID etc. are read from .ate-dev-env.sh by the"
   echo "  scripts this wrapper invokes."
 }
 
@@ -93,6 +96,8 @@ while [[ "$#" -gt 0 ]]; do
     --storage-class-name=*) STORAGE_CLASS_NAME="${1#*=}" ;;
     --wait-timeout) shift; WAIT_TIMEOUT_SECS="$1" ;;
     --wait-timeout=*) WAIT_TIMEOUT_SECS="${1#*=}" ;;
+    --user-class) shift; BENCHMARK_USER_CLASS="$1" ;;
+    --user-class=*) BENCHMARK_USER_CLASS="${1#*=}" ;;
     --skip-build) SKIP_BUILD=1 ;;
     -h|--help) usage; exit 0 ;;
     *)
@@ -154,7 +159,14 @@ if [[ "${action}" == "deploy" ]]; then
 
   echo
   echo "=== Deploying locust ==="
-  "${BENCHMARKING_DIR}/locust/deploy.sh" --deploy
+  # An empty --user-class must not be forwarded, or it would override the
+  # default in locust/deploy.sh with an empty string and fail the
+  # tests/<name>.py existence check.
+  locust_args=(--deploy)
+  if [[ -n "${BENCHMARK_USER_CLASS}" ]]; then
+    locust_args+=(--user-class "${BENCHMARK_USER_CLASS}")
+  fi
+  "${BENCHMARKING_DIR}/locust/deploy.sh" "${locust_args[@]}"
 elif [[ "${action}" == "delete" ]]; then
   echo "=== Deleting locust ==="
   "${BENCHMARKING_DIR}/locust/deploy.sh" --delete

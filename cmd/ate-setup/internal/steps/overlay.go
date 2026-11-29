@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -17,6 +17,7 @@ package steps
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
+	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kustomize"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
 )
@@ -32,26 +34,24 @@ import (
 const (
 	// installDir is the manifest root, relative to the repository root.
 	installDir = "manifests/ate-install"
-	// Envoy dataplane image name
-	envoyDataplaneImage = "envoy-dataplane"
-	// Envoy dataplane Dockerfile path
-	envoyDataplaneDockefile = "cmd/dataplane/envoy"
 )
 
-// cordonControlPlaneComponent is the kustomize component that pins each
-// control plane workload to its own node, layered over every control plane
-// apply under --cordon-control-plane.
-const cordonControlPlaneComponent = installDir + "/components/cordon-control-plane"
+// cordonSystemInfraComponent is the kustomize component that pins each
+// system infra workload to its own node pool, layered over every system
+// infra apply under --cordon-system-infra-components.
+const cordonSystemInfraComponent = installDir + "/components/cordon-system-infra-components"
+
+// e2eComponent is the kustomize component that tunes the control plane and
+// data plane for end-to-end test runs, layered over every control plane apply
+// under --e2e-tuning.
+const e2eComponent = installDir + "/components/e2e"
 
 // fakeDataPlaneComponent is the kustomize component that puts fake-atelet in
 // atelet's DaemonSet and fake-workersync in place of ate-controller, layered
 // over the atelet and ate-controller applies under --fake-data-plane.
 const fakeDataPlaneComponent = installDir + "/components/fake-data-plane"
 
-// routerStaticMTLSComponent is the kustomize component that switches the
-// ingress router to --ingress-auth-mode=static-mtls, layered over every
-// control plane apply under --ingress-auth-mode=static-mtls.
-const routerStaticMTLSComponent = installDir + "/components/router-static-mtls"
+const agentgatewayStaticMTLSComponent = installDir + "/components/agentgateway-static-mtls"
 
 // components lists the kustomize components every control plane apply is
 // composed with. Each patch targets its workloads by name, and kustomize leaves
@@ -59,14 +59,19 @@ const routerStaticMTLSComponent = installDir + "/components/router-static-mtls"
 // carries none of them is harmless.
 func (e *Env) components() []string {
 	var components []string
+	// e2e must come before fake-data-plane: e2e appends to atelet's args,
+	// and fake-data-plane removes args entirely.
+	if e.Cfg.E2ETuning {
+		components = append(components, e.Cfg.Path(e2eComponent))
+	}
 	if e.Cfg.FakeDataPlane {
 		components = append(components, e.Cfg.Path(fakeDataPlaneComponent))
 	}
-	if e.Cfg.IngressAuthMode == config.IngressAuthStaticMTLS {
-		components = append(components, e.Cfg.Path(routerStaticMTLSComponent))
+	if e.Cfg.Router == config.RouterAgentgateway {
+		components = append(components, e.Cfg.Path(agentgatewayStaticMTLSComponent))
 	}
-	if e.Cfg.CordonControlPlane {
-		components = append(components, e.Cfg.Path(cordonControlPlaneComponent))
+	if e.Cfg.CordonSystemInfraComponents {
+		components = append(components, e.Cfg.Path(cordonSystemInfraComponent))
 	}
 	return components
 }
@@ -150,8 +155,15 @@ func (e *Env) renderSystemManifests(ctx context.Context) ([]byte, error) {
 	if manifest, err = setIDPServerIssuer(manifest, e.Cfg.ActorJWTIssuer); err != nil {
 		return nil, err
 	}
+	if manifest, err = e.setAgentgatewayIngressAllowedSPIFFEIDs(manifest); err != nil {
+		return nil, err
+	}
 	if e.Cfg.Router != config.RouterAgentgateway {
-		imageReference, err := e.dockerfileImage(ctx, envoyDataplaneImage, envoyDataplaneDockefile)
+		manifest, err = e.patchAtenetRouterAllowedSPIFFEIDs(manifest)
+		if err != nil {
+			return nil, err
+		}
+		imageReference, err := e.dockerfileImage(ctx, images.EnvoyDataplane)
 		if err != nil {
 			return nil, err
 		}
@@ -164,18 +176,50 @@ func (e *Env) renderSystemManifests(ctx context.Context) ([]byte, error) {
 // selected dataplane.
 func (e *Env) renderAtenetRouterManifest(ctx context.Context) ([]byte, error) {
 	if e.Cfg.Router == config.RouterAgentgateway {
-		return e.renderResolve(ctx, e.Cfg.Path(installDir+"/agentgateway-router"))
+		manifest, err := e.render(e.Cfg.Path(installDir + "/agentgateway-router"))
+		if err != nil {
+			return nil, err
+		}
+		manifest, err = e.setAgentgatewayIngressAllowedSPIFFEIDs(manifest)
+		if err != nil {
+			return nil, err
+		}
+		return e.ResolveManifestBytes(ctx, manifest)
 	}
 	manifest, err := e.render(e.Cfg.Manifest("atenet-router.yaml"))
 	if err != nil {
 		return nil, err
 	}
-	imageReference, err := e.dockerfileImage(ctx, envoyDataplaneImage, envoyDataplaneDockefile)
+	manifest, err = e.patchAtenetRouterAllowedSPIFFEIDs(manifest)
+	if err != nil {
+		return nil, err
+	}
+	imageReference, err := e.dockerfileImage(ctx, images.EnvoyDataplane)
 	if err != nil {
 		return nil, err
 	}
 	manifest = e.patchEnvoyDataplaneImage(manifest, imageReference)
 	return e.ResolveManifestBytes(ctx, manifest)
+}
+
+func (e *Env) setAgentgatewayIngressAllowedSPIFFEIDs(raw []byte) ([]byte, error) {
+	if e.Cfg.Router != config.RouterAgentgateway {
+		return raw, nil
+	}
+	// nil would marshal as null, which agentgateway's networkAuthorization CEL rule can't evaluate.
+	allowed := e.Cfg.IngressAllowedSPIFFEIDs
+	if allowed == nil {
+		allowed = []string{}
+	}
+	ids, err := json.Marshal(allowed)
+	if err != nil {
+		return nil, fmt.Errorf("encoding AgentGateway ingress SPIFFE IDs: %w", err)
+	}
+	marker := []byte("[ATE_INGRESS_ALLOWED_SPIFFE_IDS]")
+	if count := bytes.Count(raw, marker); count != 1 {
+		return nil, fmt.Errorf("expected 1 AgentGateway ingress SPIFFE IDs placeholder, found %d", count)
+	}
+	return bytes.Replace(raw, marker, ids, 1), nil
 }
 
 // atenetEgressManifestPath returns the envoy egress gateway manifest.
@@ -184,7 +228,7 @@ func (e *Env) atenetEgressManifestPath() string {
 }
 
 // renderAtenetEgressManifest produces the atenet egress manifest.
-func (e *Env) renderAtenetEgressManifest(ctx context.Context, provider config.CredentialProvider) ([]byte, error) {
+func (e *Env) renderAtenetEgressManifest(ctx context.Context, providers []config.CredentialProvider) ([]byte, error) {
 	general := e.Cfg.AdditionalEgressExtprocService != ""
 
 	if e.Cfg.Router == config.RouterAgentgateway {
@@ -198,14 +242,18 @@ func (e *Env) renderAtenetEgressManifest(ctx context.Context, provider config.Cr
 		if err != nil {
 			return nil, err
 		}
-		raw, err = patchAgentgatewayEgressInject(raw, provider)
+		raw, err = e.setAgentgatewayIngressAllowedSPIFFEIDs(raw)
+		if err != nil {
+			return nil, err
+		}
+		raw, err = patchAgentgatewayEgressInject(raw, providers)
 		if err != nil {
 			return nil, err
 		}
 		return e.ResolveManifestBytes(ctx, raw)
 	}
 
-	imageReference, err := e.dockerfileImage(ctx, envoyDataplaneImage, envoyDataplaneDockefile)
+	imageReference, err := e.dockerfileImage(ctx, images.EnvoyDataplane)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +271,7 @@ func (e *Env) renderAtenetEgressManifest(ctx context.Context, provider config.Cr
 	if err != nil {
 		return nil, err
 	}
-	raw, err = e.patchAtenetEgressInject(raw, provider)
+	raw, err = e.patchAtenetEgressInject(raw, providers)
 	if err != nil {
 		return nil, err
 	}
@@ -241,10 +289,29 @@ func (e *Env) renderAtenetEgressManifest(ctx context.Context, provider config.Cr
 	return e.ResolveManifestBytes(ctx, rendered)
 }
 
-// patchAtenetEgressEnvoyConcurrency uses a kustomize JSON6902 patch to append
-// --concurrency <concurrency> to the envoy container's args in the
-// atenet-egress Deployment.
+// patchAtenetEgressEnvoyConcurrency appends --concurrency <concurrency> to the
+// envoy container's args in the atenet-egress Deployment.
 func patchAtenetEgressEnvoyConcurrency(raw []byte, concurrency int) ([]byte, error) {
+	return appendContainerArgs(raw, "atenet-egress", "envoy", "--concurrency", strconv.Itoa(concurrency))
+}
+
+// patchAtenetRouterAllowedSPIFFEIDs appends --ingress-allowed-spiffe-ids to the
+// atenet-router container's args in the Envoy router Deployment. The base
+// manifest carries no allowlist, because which clients may reach actors is the
+// install's to decide. Without one the router serves no traffic.
+func (e *Env) patchAtenetRouterAllowedSPIFFEIDs(raw []byte) ([]byte, error) {
+	if len(e.Cfg.IngressAllowedSPIFFEIDs) == 0 {
+		return raw, nil
+	}
+	return appendContainerArgs(raw, "atenet-router", "atenet-router",
+		"--ingress-allowed-spiffe-ids="+strings.Join(e.Cfg.IngressAllowedSPIFFEIDs, ","))
+}
+
+// appendContainerArgs uses a kustomize JSON6902 patch to append args to the
+// first container of the named Deployment in ate-system. The patch first
+// tests that the first container is the one named, so a reordered manifest
+// fails the render instead of patching the wrong container.
+func appendContainerArgs(raw []byte, deployment, container string, args ...string) ([]byte, error) {
 	dir, err := os.MkdirTemp("", "ate-setup-kustomize-")
 	if err != nil {
 		return nil, fmt.Errorf("while creating a scratch kustomization: %w", err)
@@ -254,7 +321,8 @@ func patchAtenetEgressEnvoyConcurrency(raw []byte, concurrency int) ([]byte, err
 	if err := os.WriteFile(filepath.Join(dir, "manifest.yaml"), raw, 0o600); err != nil {
 		return nil, fmt.Errorf("while staging a manifest for kustomize: %w", err)
 	}
-	kustomization := fmt.Sprintf(`apiVersion: kustomize.config.k8s.io/v1beta1
+	var kustomization strings.Builder
+	fmt.Fprintf(&kustomization, `apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - manifest.yaml
@@ -263,20 +331,20 @@ patches:
       group: apps
       version: v1
       kind: Deployment
-      name: atenet-egress
+      name: %s
       namespace: ate-system
     patch: |-
       - op: test
         path: /spec/template/spec/containers/0/name
-        value: envoy
-      - op: add
-        path: /spec/template/spec/containers/0/args/-
-        value: --concurrency
-      - op: add
+        value: %q
+`, deployment, container)
+	for _, arg := range args {
+		fmt.Fprintf(&kustomization, `      - op: add
         path: /spec/template/spec/containers/0/args/-
         value: %q
-`, strconv.Itoa(concurrency))
-	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(kustomization), 0o600); err != nil {
+`, arg)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(kustomization.String()), 0o600); err != nil {
 		return nil, fmt.Errorf("while writing a scratch kustomization: %w", err)
 	}
 	return kustomize.Build(dir)
@@ -292,19 +360,22 @@ func (e *Env) patchEnvoyDataplaneImage(raw []byte, imageRef string) []byte {
 // egress sidecar's args with the credential-provider flags, or removes it when
 // injection is off, which leaves the gateway with no provider. It takes the
 // manifest bytes so it can run after the general patch.
-func (e *Env) patchAtenetEgressInject(raw []byte, provider config.CredentialProvider) ([]byte, error) {
+func (e *Env) patchAtenetEgressInject(raw []byte, providers []config.CredentialProvider) ([]byte, error) {
 	var flagsBlock string
-	if provider.Enabled() {
-		flagsBlock = emitEgressInjectFlags(provider.Name, provider.Address, provider.ServerName())
+	if len(providers) > 0 {
+		flagsBlock = emitEgressInjectFlags(providers)
 	}
 	return replaceManifestMarker(raw, "#ATE_EGRESS_INJECT_FLAGS", flagsBlock)
 }
 
 // The HTTP and HTTPS listeners share the egress policy and its providers.
-func patchAgentgatewayEgressInject(raw []byte, provider config.CredentialProvider) ([]byte, error) {
+func patchAgentgatewayEgressInject(raw []byte, providers []config.CredentialProvider) ([]byte, error) {
 	var block string
-	if provider.Enabled() {
-		block = fmt.Sprintf(`credentialProviders:
+	for i, p := range providers {
+		if i == 0 {
+			block = "credentialProviders:"
+		}
+		block += fmt.Sprintf(`
 - uriAuthority: %q
   target:
     host: %q
@@ -313,7 +384,7 @@ func patchAgentgatewayEgressInject(raw []byte, provider config.CredentialProvide
         hostname: %q
         cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
         key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-        root: /run/servicedns-ca/trust-bundle.pem`, provider.Name, provider.Address, provider.ServerName())
+        root: /run/servicedns-ca/trust-bundle.pem`, p.Name, p.Address, p.ServerName())
 	}
 	return replaceManifestMarker(raw, "#ATE_AGENTGATEWAY_CREDENTIAL_PROVIDERS", block)
 }
@@ -340,12 +411,18 @@ func replaceManifestMarker(raw []byte, marker, block string) ([]byte, error) {
 	return []byte(strings.Join(out, "\n")), nil
 }
 
-func emitEgressInjectFlags(name, address, serverName string) string {
-	return fmt.Sprintf(`- --credential-provider-name=%s
+// emitEgressInjectFlags writes the name, address and server name flags of each
+// provider in order, then the CA and client certificate every provider shares.
+func emitEgressInjectFlags(providers []config.CredentialProvider) string {
+	var flags string
+	for _, p := range providers {
+		flags += fmt.Sprintf(`- --credential-provider-name=%s
 - --credential-provider-address=%s
-- --credential-provider-ca-file=/run/servicedns.podcert.ate.dev/trust-bundle.pem
-- --credential-provider-client-cert=/run/podidentity.podcert.ate.dev/credential-bundle.pem
-- --credential-provider-server-name=%s`, name, address, serverName)
+- --credential-provider-server-name=%s
+`, p.Name, p.Address, p.ServerName())
+	}
+	return flags + `- --credential-provider-ca-file=/run/servicedns.podcert.ate.dev/trust-bundle.pem
+- --credential-provider-client-cert=/run/podidentity.podcert.ate.dev/credential-bundle.pem`
 }
 
 func (e *Env) patchAtenetEgressManifest() ([]byte, error) {
@@ -483,8 +560,8 @@ func emitAdditionalEgressExtprocCluster(address, port, serverName string) string
               port_value: %s`, additionalEgressExtprocCluster, serverName, serverName, additionalEgressExtprocCluster, address, port)
 }
 
-func (e *Env) applyAtenetEgress(ctx context.Context, provider config.CredentialProvider) error {
-	manifests, err := e.renderAtenetEgressManifest(ctx, provider)
+func (e *Env) applyAtenetEgress(ctx context.Context, providers []config.CredentialProvider) error {
+	manifests, err := e.renderAtenetEgressManifest(ctx, providers)
 	if err != nil {
 		return err
 	}
@@ -498,7 +575,7 @@ func (e *Env) applyAtenetEgress(ctx context.Context, provider config.CredentialP
 		return err
 	}
 
-	if running && (e.Cfg.AdditionalEgressExtprocService != "" || provider.Enabled()) {
+	if running && (e.Cfg.AdditionalEgressExtprocService != "" || len(providers) > 0) {
 		if err := e.Kube.RolloutRestartDeployment(ctx, e.Namespace(), "atenet-egress", time.Now()); err != nil {
 			return err
 		}
@@ -534,8 +611,10 @@ const otelEndpointKey = "OTEL_EXPORTER_OTLP_ENDPOINT"
 
 // otelOverrideDeployments are the control plane Deployments that read
 // ate-otel-config. ate-controller additionally copies the values onto the
-// worker pods it creates, so one patch reaches the whole system.
-var otelOverrideDeployments = []string{"ate-api-server", "ate-controller", "atenet-router"}
+// worker pods it creates, so one patch reaches the whole system. The bundled
+// credential provider is present only when the k8s.io provider is selected;
+// the restart skips a Deployment that does not exist.
+var otelOverrideDeployments = []string{"ate-api-server", "ate-controller", "atenet-router", "atenet-egress", k8sCredentialProviderDeployment}
 
 // applyOtelEndpointOverride points all control plane telemetry at a different
 // collector for the duration of a measurement. See

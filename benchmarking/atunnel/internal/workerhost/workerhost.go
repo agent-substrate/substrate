@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
 //go:build linux
 
 // Package workerhost hosts atunnel the way an ateworker does, with the
-// worker's own code: tunnel.Start once, then per actor the calls
+// worker's own code: atunnel.Start once, then per actor the calls
 // cmd/ateworker-gvisor makes to run one, in its order. Only the sandbox itself
 // is missing: each actor's network namespaces, veth, nftables redirect, egress
 // listener, and DNS relay are real, but no gVisor runs in them.
@@ -29,8 +29,10 @@ import (
 	"strconv"
 	"sync"
 
+	"go.opentelemetry.io/otel/metric/noop"
+
 	"go.ate.dev/substrate/internal/ateworker/actornet"
-	"go.ate.dev/substrate/internal/ateworker/tunnel"
+	"go.ate.dev/substrate/internal/atunnel"
 	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
@@ -62,7 +64,7 @@ type Info struct {
 
 // Host is a running atunnel with its actors.
 type Host struct {
-	tunnel *tunnel.Tunnel
+	tunnel *atunnel.Tunnel
 
 	mu     sync.Mutex
 	actors []*actor
@@ -75,8 +77,8 @@ type actor struct {
 
 // Start starts atunnel from cfg, as a worker's main does, and hosts actors
 // actors whose egress tunnels to gatewayAddress.
-func Start(ctx context.Context, cfg tunnel.Config, actors int, gatewayAddress string) (*Host, error) {
-	t, err := tunnel.Start(ctx, cfg, actornet.ActorHTTPUpstream)
+func Start(ctx context.Context, cfg atunnel.Config, actors int, gatewayAddress string) (*Host, error) {
+	t, err := atunnel.Start(ctx, cfg, actornet.ActorHTTPUpstream, noop.Meter{})
 	if err != nil {
 		return nil, err
 	}
@@ -117,7 +119,10 @@ func (h *Host) host(ctx context.Context, attribution resources.ActorAttribution,
 	h.mu.Lock()
 	h.actors = append(h.actors, &actor{attribution: attribution, session: session})
 	h.mu.Unlock()
-	return h.tunnel.Activate(attribution, session.Dialer(), egress)
+	if err := h.tunnel.ActivateEgress(attribution, egress); err != nil {
+		return err
+	}
+	return h.tunnel.ActivateIngress(attribution, session.Dialer())
 }
 
 // Info returns the hosted actors.

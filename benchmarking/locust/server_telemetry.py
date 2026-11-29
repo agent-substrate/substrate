@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -15,13 +15,15 @@
 """Harvests server-side Prometheus ground-truth timeseries during benchmark trials.
 
 Queries Prometheus over [T_start, T_end] and the steady-state window inside it
-to capture cluster packing, node and pod PSI stalls, snapshot sizes, latencies
-and throughput, running actors, memory working set and OOM kills.
+to capture cluster packing, node and pod PSI stalls, node disk throughput,
+snapshot sizes, latencies and throughput, running actors, memory working set
+and OOM kills.
 """
 
 import csv
 import json
 import math
+import re
 import sys
 import time
 import urllib.parse
@@ -163,6 +165,27 @@ def get_steady_state_window(
     return start_ts, end_ts
 
 
+def start_steady_window_at(
+    window: tuple[int, int],
+    not_before: int | None,
+    log: Callable[[str], None] | None = None,
+) -> tuple[int, int]:
+    """The steady-state window, started at not_before when that falls inside
+    [start, end). A turnover run is measured from the end of its fill
+    (turnover_window.py), which comes after all its users have started."""
+    start, end = window
+    if not_before is None:
+        return start, end
+    if start <= not_before < end:
+        return not_before, end
+    if log is not None:
+        log(
+            f"Turnover start {not_before} lies outside detected steady-state "
+            f"window [{start}, {end}]; keeping [{start}, {end}]"
+        )
+    return start, end
+
+
 def _parse_instant_float(res: list[dict[str, Any]]) -> float | None:
     if res and "value" in res[0]:
         try:
@@ -256,6 +279,19 @@ def _node_psi_query(resource: str) -> str:
     return (
         f"{_psi_query(resource)} and on (instance) "
         f"{_psi_query(resource, POD_PSI_SELECTOR)}"
+    )
+
+
+def _node_disk_query(counter: str) -> str:
+    """Disk MiB/s per node and device, kept to nodes hosting a live worker pod.
+
+    cAdvisor counts the whole node's I/O on its root cgroup. Workers are found
+    by CPU rate, as for the node working set, so this works without PSI.
+    """
+    return (
+        f"sum by (instance, device) (rate(container_fs_{counter}_bytes_total"
+        f'{{container="node"}}[1m])) / {2**20}'
+        f" and on (instance) count by (instance) ({WORKER_PODS})"
     )
 
 
@@ -402,6 +438,31 @@ def _harvest_pod_psi(
             _steady_values(res, steady_start_ts, steady_end_ts)
         )
     out["pods"] = len(pods - {""})
+    return out
+
+
+def _harvest_node_disk(
+    prom_url: str, start_ts: int, end_ts: int, steady_start_ts: int,
+    steady_end_ts: int,
+) -> dict[str, Any]:
+    """Worker node disk MiB/s, every node's steady samples pooled per device."""
+    out: dict[str, Any] = {}
+    nodes: set[str] = set()
+    for key, counter in (("read", "reads"), ("write", "writes")):
+        res = query_prometheus_range(
+            prom_url, _node_disk_query(counter), start_ts, end_ts, step="10s"
+        )
+        nodes.update(s.get("metric", {}).get("instance", "") for s in res)
+        devices: dict[str, list[dict[str, Any]]] = {}
+        for s in res:
+            devices.setdefault(s.get("metric", {}).get("device", ""), []).append(s)
+        out[f"{key}_mb_s"] = {
+            device: compute_percentiles(
+                _steady_values(series, steady_start_ts, steady_end_ts)
+            )
+            for device, series in sorted(devices.items())
+        }
+    out["nodes"] = len(nodes - {""})
     return out
 
 
@@ -762,8 +823,9 @@ def harvest_server_telemetry(
     """Harvests the ground truth metric streams from Prometheus.
 
     Only the atelet-exported snapshot, active actor and actor working set
-    blocks are read late, by `lag_s // 2`; packing, PSI, the cAdvisor working
-    set and OOM counts aren't shifted and are read over the run window as is.
+    blocks are read late, by `lag_s // 2`; packing, PSI, node disk, the
+    cAdvisor working set and OOM counts aren't shifted and are read over the
+    run window as is.
     """
     steady_end = end_ts if steady_end_ts is None else steady_end_ts
     return {
@@ -774,6 +836,9 @@ def harvest_server_telemetry(
             prom_url, start_ts, end_ts, steady_start_ts, steady_end
         ),
         "pod_psi": _harvest_pod_psi(
+            prom_url, start_ts, end_ts, steady_start_ts, steady_end
+        ),
+        "node_disk": _harvest_node_disk(
             prom_url, start_ts, end_ts, steady_start_ts, steady_end
         ),
         "snapshots": _harvest_snapshots(
@@ -802,12 +867,14 @@ def extract_and_record_server_telemetry(
     logs: TextIO | None = None,
     lag_s: int = 70,
     worker_pods: dict[str, int | None] | None = None,
+    steady_not_before: int | None = None,
 ) -> None:
     """Entry point called by runner.py to query Prometheus and persist artifacts.
 
     Waits until `end_ts + lag_s` first, so the atelet's last export of the run
     has been scraped; lag_s must cover its export interval plus one scrape.
     `worker_pods` (WORKER_POD_FIELDS) joins `oom_events`; null when not given.
+    `steady_not_before`, when inside the steady-state window, starts it.
     """
     def log(msg: str) -> None:
         if logs:
@@ -820,8 +887,10 @@ def extract_and_record_server_telemetry(
         time.sleep(wait_s)
 
     log(f"Harvesting Prometheus metrics from {prom_url} over [{start_ts}, {end_ts}]...")
-    steady_start, steady_end = get_steady_state_window(
-        stats_history_csv, start_ts, end_ts
+    steady_start, steady_end = start_steady_window_at(
+        get_steady_state_window(stats_history_csv, start_ts, end_ts),
+        steady_not_before,
+        log=log,
     )
     log(
         f"Detected steady-state window: [{steady_start}, {steady_end}] "
@@ -861,6 +930,7 @@ def extract_and_record_server_telemetry(
     packing_s = telemetry.get("cluster_packing", {}).get("summary", {})
     psi = telemetry.get("node_psi", {})
     pod_psi = telemetry.get("pod_psi", {})
+    disk = telemetry.get("node_disk", {})
     snaps = telemetry.get("snapshots", {})
     ps = ("p50", "p90", "p95", "p99")
 
@@ -875,6 +945,14 @@ def extract_and_record_server_telemetry(
             measurements[f"pod_psi_{res}_stall_{p}"] = (
                 pod_psi.get(f"{res}_stall_pct", {}).get(p)
             )
+    # Keyed by device name, so /dev/nvme0n1 gives node_disk_nvme0n1_*.
+    for key in ("read", "write"):
+        for device, mb_s in disk.get(f"{key}_mb_s", {}).items():
+            name = re.sub(
+                r"[^a-z0-9]+", "_", device.removeprefix("/dev/").lower()
+            ).strip("_")
+            for p in ps:
+                measurements[f"node_disk_{name}_{key}_{p}_mb_s"] = mb_s.get(p)
     for p in ps:
         measurements[f"snapshot_size_{p}_mb"] = snaps.get(f"size_{p}_mb")
     measurements["snapshot_size_avg_mb"] = snaps.get("size_avg_mb")

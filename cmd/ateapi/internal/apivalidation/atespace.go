@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -17,29 +17,29 @@ package apivalidation
 import (
 	"context"
 
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-func ValidateCreateAtespaceRequest(ctx context.Context, req *ateapipb.CreateAtespaceRequest) field.ErrorList {
+func ValidateCreateAtespaceRequest(ctx context.Context, req *ateapi.CreateAtespaceRequest) field.ErrorList {
 	// Call the generated validation.
 	op := MakeCreateOp(ctx)
 	return Validate_CreateAtespaceRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateGetAtespaceRequest(ctx context.Context, req *ateapipb.GetAtespaceRequest) field.ErrorList {
+func ValidateGetAtespaceRequest(ctx context.Context, req *ateapi.GetAtespaceRequest) field.ErrorList {
 	// Call the generated validation.
 	op := MakeCreateOp(ctx)
 	return Validate_GetAtespaceRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateListAtespacesRequest(ctx context.Context, req *ateapipb.ListAtespacesRequest) field.ErrorList {
+func ValidateListAtespacesRequest(ctx context.Context, req *ateapi.ListAtespacesRequest) field.ErrorList {
 	// Call the generated validation.
 	op := MakeCreateOp(ctx)
 	return Validate_ListAtespacesRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateDeleteAtespaceRequest(ctx context.Context, req *ateapipb.DeleteAtespaceRequest) field.ErrorList {
+func ValidateDeleteAtespaceRequest(ctx context.Context, req *ateapi.DeleteAtespaceRequest) field.ErrorList {
 	// Call the generated validation.
 	op := MakeCreateOp(ctx)
 	return Validate_DeleteAtespaceRequest(ctx, op, nil, req, nil)

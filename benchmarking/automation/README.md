@@ -4,9 +4,14 @@ Scheduled, repeatable benchmark runs of a substrate branch. A CronJob on an
 **orchestration cluster** drives the full build/deploy/run/teardown cycle
 against a separate **test cluster**, once per entry in [tests.yaml](tests.yaml).
 Each run uploads results to GCS via `benchmarking/locust/runner.py`
-(`type: locust`) or `benchmarking/nighthawk-ingress/runner.py` (`type: nighthawk-ingress`,
+(`type: locust`), `benchmarking/nighthawk-ingress/runner.py` (`type: nighthawk-ingress`,
 the router capacity benchmark — see
-[benchmarking/nighthawk-ingress/README.md](../nighthawk-ingress/README.md)).
+[benchmarking/nighthawk-ingress/README.md](../nighthawk-ingress/README.md)), or
+`benchmarking/nighthawk-egress/runner.py` (`type: nighthawk-egress`, the egress
+gateway capacity benchmark, see
+[benchmarking/nighthawk-egress/README.md](../nighthawk-egress/README.md)).
+To run the cold resume tests from your workstation instead, see
+[ateapi-cold-resume.md](ateapi-cold-resume.md).
 
 ## How it works
 
@@ -16,19 +21,22 @@ the router capacity benchmark — see
    `gcloud container clusters get-credentials` for the test cluster.
 3. Shallow-clones `--repo` at `--branch`, captures the commit hash.
 4. `docker build && docker push` builds the runner image for each test type
-   in use, tagged with the commit hash: `${KO_DOCKER_REPO}/locust-test:<commit>`
-   and/or `${KO_DOCKER_REPO}/nighthawk-ingress-test:<commit>`.
-5. `hack/install-ate.sh --deploy-ate-system` (with `ATE_CREDENTIAL_PROVIDER`
+   in use, tagged with the commit hash: `${KO_DOCKER_REPO}/locust-test:<commit>`,
+   `${KO_DOCKER_REPO}/nighthawk-ingress-test:<commit>` and/or
+   `${KO_DOCKER_REPO}/nighthawk-egress-test:<commit>`.
+5. `go run ./cmd/ate-setup deploy ate-system` (with `ATE_CREDENTIAL_PROVIDER`
    in `.ate-dev-env.sh`, or `--credential-provider` in the test's
-   `ateArgs`) + `benchmarking/workloads/deploy.sh
+   `ateArgs`; passes `--sandbox-classes=<class>` so `deploy ate-system`
+   installs the test's class and, for `microvm`, stages the microVM guest
+   assets to `<BUCKET_NAME>-assets` and applies the cluster-wide `microvm`
+   `SandboxConfig`) + `benchmarking/workloads/deploy.sh
    --deploy --sandbox-class <class>` (these build & push substrate / workload
    images via `ko` as part of their deploy steps — there's no separate
    image build step). The install sets `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` to
    the `ate-client` and `benchmarking/benchmark-runner` ServiceAccounts so the
-   runner's calls pass [authorization](../../docs/authorization.md). For a `microvm` test the orchestrator also
-   runs `hack/install-microvm-deps.sh --install` between the two, which
-   stages kata + cloud-hypervisor + virtiofsd assets to the cluster's object
-   store bucket and applies the cluster-wide `microvm` SandboxConfig.
+   runner's calls pass [authorization](../../docs/guides/authorization.md), and sets
+   `ATE_INGRESS_ALLOWED_SPIFFE_IDS` to `benchmarking/benchmark-runner` for the
+   Envoy ingress router.
    For a `nighthawk-ingress` test the orchestrator additionally patches the
    `atenet-router` Deployment right after `deploy_substrate`: `envoyCpu`
    is the benchmark's independent variable and the shipped manifest sets
@@ -36,27 +44,39 @@ the router capacity benchmark — see
    requests=limits and Envoy's thread count to its own `envoyCpu`, then
    waits for the rollout before deploying workloads. The teardown after
    each test redeploys substrate, so the pin never outlives its run.
-6. For each test in `tests.yaml`:
+   For a `nighthawk-egress` test `benchmarking/workloads/deploy.sh --deploy`
+   does not run (`USES_SHARED_WORKLOADS = False`). The orchestrator pins
+   `deployment/atenet-egress` to 1 replica with the cpu requests=limits of
+   `envoy` and `ext-proc` and Envoy's thread count at `envoyCpu`, runs
+   `hack/setup-e2e-egress-tls-kind.sh`, and deploys `nighthawk-server` and
+   the `nighthawk/tester` actor. The teardown after each test deletes them.
+6. For each test in `tests.yaml`, or only those named by `--test-name`:
    - Submits a Job using the just-built image for the test's type
      (`runner-job.yaml.tmpl` for locust,
-     `nighthawk-ingress-runner-job.yaml.tmpl` for nighthawk-ingress).
+     `nighthawk-ingress-runner-job.yaml.tmpl` for nighthawk-ingress,
+     `nighthawk-egress-runner-job.yaml.tmpl` for nighthawk-egress).
+     Every Job gets `--run-ts`, one timestamp for the whole invocation,
+     which names where each run is stored, so all runs of an invocation
+     share their `run_ts=` path segment.
      A locust Job also gets `--metadata` with the target cluster's name,
      location and project, merged with the `BENCHMARK_METADATA` environment
      variable (a JSON object) if set. A `--metadata` in the test's own
      `flags` is merged in too, its keys winning on conflict.
    - Polls until complete/failed/timeout; tails logs; deletes the Job.
-   - Tears down workloads + micro-VM deps (if any) + substrate.
+   - Tears down workloads + substrate.
    - If not the last test, redeploys them so the next run starts clean.
 
 ## Choosing a sandbox class
 
 Each entry in `tests.yaml` may set `sandboxClass: gvisor | microvm` (default
 `gvisor`). This controls both `spec.sandboxClasses[0].name` on the benchmark WorkerPool
-and its `workerImage` (`ateworker-gvisor` vs `ateworker-microvm`).
+and its `workerImage` (`ateworker-gvisor` vs `ateworker-microvm`). `nighthawk-egress`
+deploys its own gVisor rig and accepts only `gvisor`.
 
-For `microvm` tests the target cluster must have KVM-capable nodes and the
-object store bucket named in its `.ate-dev-env.sh` must be writable by the
-orchestrator's Workload Identity principal.
+For `microvm` tests the target cluster must have KVM-capable nodes. The
+orchestrator uploads the microVM assets, so its Workload Identity principal
+must be able to write to the bucket they go to. On GKE that is
+`<BUCKET_NAME>-assets`, where `BUCKET_NAME` comes from `.ate-dev-env.sh`.
 
 ## Setup
 
@@ -92,6 +112,51 @@ kubectl --context=<orchestration-cluster> -n substrate-benchmark \
 To change the schedule, edit `spec.schedule` in `scratch/cronjob.yaml` (the
 default is `0 3 * * *`, 3am UTC).
 
+## Running from a workstation
+
+Two flags replace the CronJob's clone and ConfigMap:
+
+- `--substrate-dir DIR` builds that checkout as it is, uncommitted changes
+  included, instead of cloning `--repo` at `--branch`. Passing `--repo` or
+  `--branch` with it is an error. A dirty tree tags its images and results
+  `<commit>-dirty-<random>`.
+- `--env-file FILE` sources that file for every test, whatever its
+  `targetCluster`, instead of `--target-cluster-dir/<targetCluster>.sh`.
+  Passing `--target-cluster-dir` with it is an error. The checkout's own `.ate-dev-env.sh` is sourced where it is and left
+  alone; any other file is copied in as `.ate-dev-env.sh` for each test and
+  removed after it, and the run refuses to start if that would overwrite the
+  checkout's own file.
+
+Every test runs `ate-setup delete ate-system` and
+`benchmarking/workloads/deploy.sh --delete` on the cluster the env file
+names, both before and after it runs. Do not point it at a cluster you
+share. The orchestrator runs `gcloud container clusters get-credentials`
+into a kubeconfig of its own under a temporary directory, so your kubectl
+context is not changed. Scripts that source `.ate-dev-env.sh` themselves,
+such as `benchmarking/workloads/deploy.sh`, still use a `KUBECONFIG` that
+file exports, so leave it out of the env file. Set up docker auth for the
+env file's `KO_DOCKER_REPO` registry before you run it.
+
+You need Python 3.10 or newer, `docker`, `git`, Go, `gcloud` with the
+`gke-gcloud-auth-plugin` component, and `kubectl` on the `PATH`. ko runs
+from `hack/tools/ko` through `go tool`. The orchestrator polls `docker info`
+first and fails if Docker is not running within 2 minutes. Relative paths
+in flags resolve against your current directory.
+
+```bash
+python3 -m venv benchmarking/automation/venv
+benchmarking/automation/venv/bin/pip install -r benchmarking/automation/requirements.txt
+benchmarking/automation/venv/bin/python -u benchmarking/automation/orchestrator.py \
+  --substrate-dir . --env-file .ate-dev-env.sh \
+  --dest gs://<DEST_BUCKET>/<PREFIX> \
+  --tests benchmarking/automation/tests.yaml --test-name <NAME>
+```
+
+[ateapi-cold-resume.md](ateapi-cold-resume.md) walks through a complete run
+of the cold resume tests this way. For a quicker loop that only rebuilds the
+runner against a cluster that already has substrate, see
+[benchmarking/nighthawk-ingress/run-dev.sh](../nighthawk-ingress/run-dev.sh).
+
 ## Test cluster prerequisites
 
 Create the test cluster with the substrate-required beta APIs, Workload
@@ -111,7 +176,7 @@ gcloud container clusters create <CLUSTER_NAME> \
 ```
 
 On GKE 1.37 or higher, omit `--enable-kubernetes-unstable-apis`; the
-required APIs are served by default. See the [cluster setup guide](../../tools/setup-gcp/README.md#2-create-cluster) for details.
+required APIs are served by default. See the [cluster setup guide](https://github.com/ai-on-gke/substrate-gke/blob/main/tools/setup-gcp/README.md#2-create-cluster) in substrate-gke for details.
 
 The orchestration cluster needs Workload Identity but no special APIs. It only
 ever runs one pod (the orchestrator + DIND sidecar), so a single zonal node
@@ -144,7 +209,7 @@ principal://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/worklo
 
 - `roles/container.admin` on the test cluster's project — required to manage
   cluster-scoped resources (CRDs, ClusterRoles, ClusterRoleBindings,
-  Namespaces) that `hack/install-ate.sh --deploy-ate-system` creates.
+  Namespaces) that `ate-setup deploy ate-system` creates.
   `container.developer` is not enough — it intentionally omits the
   `container.clusterRoles.*` and `container.customResourceDefinitions.*`
   permissions.
@@ -160,13 +225,18 @@ gcloud projects add-iam-policy-binding <TEST_PROJECT_ID> \
 ```
 
 **Runner Job pod** (KSA `benchmark-runner` in namespace `benchmarking` on the
-test cluster's project) needs `roles/storage.objectUser` on the destination
-bucket so `runner.py` can upload results:
+test cluster's project) needs `roles/storage.objectCreator` on the destination
+bucket so `runner.py` can upload results, and `roles/storage.objectViewer` so
+that a `cel` input with a `from_test` can find and read that test's run (such as
+the suite's 1-user run) under `--dest` (without it, the variable is
+`invalid` and says why):
 
 ```bash
 RUNNER_PRINCIPAL="principal://iam.googleapis.com/projects/<TEST_PROJECT_NUMBER>/locations/global/workloadIdentityPools/<TEST_PROJECT_ID>.svc.id.goog/subject/ns/benchmarking/sa/benchmark-runner"
 gcloud storage buckets add-iam-policy-binding gs://<DEST_BUCKET> \
   --role=roles/storage.objectCreator --member="${RUNNER_PRINCIPAL}"
+gcloud storage buckets add-iam-policy-binding gs://<DEST_BUCKET> \
+  --role=roles/storage.objectViewer --member="${RUNNER_PRINCIPAL}"
 ```
 
 ## Updating tests

@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -82,6 +82,9 @@ func TestXdsManifestIsLoopbackOnly(t *testing.T) {
 	for _, cl := range b.StaticResources.Clusters {
 		if cl.Name != "xds_cluster" {
 			continue
+		}
+		if cl.Type != "STATIC" {
+			t.Errorf("Envoy xds_cluster has type %q; it dials a loopback IP, so it must be STATIC", cl.Type)
 		}
 		for _, ep := range cl.LoadAssignment.Endpoints {
 			for _, lb := range ep.LbEndpoints {

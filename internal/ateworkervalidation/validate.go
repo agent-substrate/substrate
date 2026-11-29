@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -76,12 +76,6 @@ func ValidateGetWorkloadStatsRequest(ctx context.Context, req *ateworkerpb.GetWo
 // internal/resources, so the two ends of the RPC agree on what is dialable.
 func ValidateCustom_EgressGateway_Address(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ *string) field.ErrorList {
 	return resources.ValidateHostPort(fldPath, *value)
-}
-
-// ValidateCustom_HttpGetAction_Path holds a wakeup probe's path to the RFC
-// 3986 path shape atelet already enforces, shared through internal/resources.
-func ValidateCustom_HttpGetAction_Path(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ *string) field.ErrorList {
-	return resources.ValidateHTTPGetPath(fldPath, *value)
 }
 
 // ValidateCustom_VolumeMount_MountPath holds a mount path to the clean

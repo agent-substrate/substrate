@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -65,12 +65,26 @@ func initPreview() error {
 // previewDialOptions returns the options for the ATE API client to opt in to
 // preview features, if the install under test enabled any.
 func previewDialOptions() []grpc.DialOption {
-	for _, enabled := range preview.AsMap() {
-		if enabled {
-			return preview.DialOptionsWithOptIn()
-		}
+	if len(preview.EnabledGates()) > 0 {
+		return preview.DialOptionsWithOptIn()
 	}
 	return nil
+}
+
+// SnapshotLocation returns gs://$BUCKET_NAME/prefix/ when the install under
+// test enabled the PerTemplateSnapshotLocation gate, and "" otherwise. Tests
+// set it as a template's storageLocation, which the API rejects without the
+// gate, so the gate-off lane stores snapshots under --snapshot-location.
+func SnapshotLocation(t testing.TB, prefix string) string {
+	t.Helper()
+	if !preview.IsEnabled(preview.GatePerTemplateSnapshotLocation) {
+		return ""
+	}
+	env, err := CheckEnv("BUCKET_NAME")
+	if err != nil {
+		t.Fatalf("CheckEnv: %v", err)
+	}
+	return "gs://" + env["BUCKET_NAME"] + "/" + prefix + "/"
 }
 
 // RequirePreview skips t unless the install under test enabled gate. Tests of
@@ -79,5 +93,15 @@ func RequirePreview(t testing.TB, gate preview.Gate) {
 	t.Helper()
 	if !preview.IsEnabled(gate) {
 		t.Skipf("preview gate %q is not enabled (pass --preview)", gate)
+	}
+}
+
+// RequireIngressCache skips t unless the router under test caches ingress
+// routing: the IngressCache preview gate is on and the dataplane implements it.
+func RequireIngressCache(t testing.TB) {
+	t.Helper()
+	RequirePreview(t, preview.GateIngressCache)
+	if !CurrentAtenetDataplane().SupportsIngressCache() {
+		t.Skipf("the %s dataplane does not implement the %q preview gate", os.Getenv(AtenetDataplaneEnv), preview.GateIngressCache)
 	}
 }

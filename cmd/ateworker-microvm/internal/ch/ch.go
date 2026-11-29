@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -123,12 +123,6 @@ func (c *Client) Snapshot(ctx context.Context, destDir string) error {
 		return fmt.Errorf("while creating snapshot dir %q: %w", destDir, err)
 	}
 	return c.api.put(ctx, "/api/v1/vm.snapshot", snapshotConfig{DestinationURL: SnapshotURL(destDir)})
-}
-
-// Shutdown best-effort tears down the VM and the VMM process behind the socket.
-func (c *Client) Shutdown(ctx context.Context) error {
-	_ = c.api.put(ctx, "/api/v1/vm.shutdown", nil)
-	return c.api.put(ctx, "/api/v1/vmm.shutdown", nil)
 }
 
 // SnapshotURL returns the file:// URL cloud-hypervisor expects for a snapshot

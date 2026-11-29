@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
 package controlapi
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -23,7 +24,9 @@ import (
 	"crypto/x509/pkix"
 	"errors"
 	"math/big"
+	"net"
 	"net/url"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -39,7 +42,9 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
 )
@@ -297,6 +302,48 @@ func TestVerifyAteletServerCert(t *testing.T) {
 	})
 }
 
+// nodeGetter answers like the API server: the named nodes exist, others are
+// NotFound, and lookupErr, when set, fails every read.
+func nodeGetter(lookupErr error, names ...string) func(context.Context, string) error {
+	return func(_ context.Context, node string) error {
+		if lookupErr != nil {
+			return lookupErr
+		}
+		if slices.Contains(names, node) {
+			return nil
+		}
+		return apierrors.NewNotFound(schema.GroupResource{Resource: "nodes"}, node)
+	}
+}
+
+func TestNodeGone(t *testing.T) {
+	spiffeID := installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace)
+	atelet := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: "atelet-1"},
+		Spec:       corev1.PodSpec{NodeName: "node1"},
+	}
+	unavailable := apierrors.NewServiceUnavailable("etcd is down")
+	for _, tc := range []struct {
+		name     string
+		dialer   *AteletDialer
+		wantGone bool
+		wantErr  bool
+	}{
+		{name: "node deleted", dialer: NewAteletDialer(newTestAteletIndexer(t), spiffeID, "", "", WithNodeGetter(nodeGetter(nil, "node2"))), wantGone: true},
+		{name: "node exists", dialer: NewAteletDialer(newTestAteletIndexer(t), spiffeID, "", "", WithNodeGetter(nodeGetter(nil, "node1")))},
+		{name: "lookup fails", dialer: NewAteletDialer(newTestAteletIndexer(t), spiffeID, "", "", WithNodeGetter(nodeGetter(unavailable))), wantErr: true},
+		{name: "atelet registered meanwhile", dialer: NewAteletDialer(newTestAteletIndexer(t, atelet), spiffeID, "", "", WithNodeGetter(nodeGetter(nil)))},
+		{name: "no node getter", dialer: NewAteletDialer(newTestAteletIndexer(t), spiffeID, "", "")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gone, err := tc.dialer.NodeGone(context.Background(), "node1")
+			if gone != tc.wantGone || (err != nil) != tc.wantErr {
+				t.Fatalf("NodeGone = %v, %v; want %v, error %v", gone, err, tc.wantGone, tc.wantErr)
+			}
+		})
+	}
+}
+
 // newTestAteletIndexer builds an indexer with the production byNode index
 // shape, holding the given atelet pods.
 func newTestAteletIndexer(t *testing.T, pods ...*corev1.Pod) cache.Indexer {
@@ -445,6 +492,37 @@ func TestDialForAteletOnNode(t *testing.T) {
 		}
 		if d.ateletConns.Len() != 1 {
 			t.Errorf("cache holds %d conns, want 1", d.ateletConns.Len())
+		}
+	})
+
+	t.Run("dials through the context dialer", func(t *testing.T) {
+		dialed := make(chan string, 1)
+		d := NewAteletDialer(newTestAteletIndexer(t,
+			ateletPod("atelet-1", "uid-1", "node1", "10.0.0.1"),
+		), installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "", "", WithDialCredentials(func(string) (credentials.TransportCredentials, error) {
+			return insecure.NewCredentials(), nil
+		}), WithContextDialer(func(_ context.Context, addr string) (net.Conn, error) {
+			select {
+			case dialed <- addr:
+			default:
+			}
+			return nil, errors.New("refused by test")
+		}))
+
+		conn, err := d.DialForAteletOnNode("node1")
+		if err != nil {
+			t.Fatalf("DialForAteletOnNode: %v", err)
+		}
+		t.Cleanup(func() { conn.Close() })
+		conn.Connect()
+
+		select {
+		case got := <-dialed:
+			if want := "10.0.0.1:" + ateletPort; got != want {
+				t.Errorf("context dialer got address %q, want %q", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("context dialer was never called")
 		}
 	})
 

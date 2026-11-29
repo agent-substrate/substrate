@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -93,6 +93,32 @@ func TestIDPServerGetsTheIssuerAndSharesTheAPIServerPool(t *testing.T) {
 		if diff := cmp.Diff(volume(api), volume(idp)); diff != "" {
 			t.Errorf("kind=%t: actor-id-jwt-pool volume (-ate-api-server +ate-idp-server):\n%s", kind, diff)
 		}
+	}
+}
+
+// deploy apiserver applies ate-idp-server on its own, so it has to set the
+// issuer as deploy ate-system does.
+func TestRenderIDPServerSetsTheIssuer(t *testing.T) {
+	const issuer = "https://idp.example.com"
+	e := &Env{Cfg: &config.Config{Root: repoRoot(t), ActorJWTIssuer: issuer}}
+	rendered, err := e.renderIDPServer()
+	if err != nil {
+		t.Fatalf("renderIDPServer: %v", err)
+	}
+	objs, err := kube.DecodeManifestBytes(rendered)
+	if err != nil {
+		t.Fatalf("DecodeManifestBytes: %v", err)
+	}
+	idp := findObject(objs, "Deployment", "ate-idp-server")
+	if idp == nil {
+		t.Fatal("renderIDPServer has no deployment/ate-idp-server")
+	}
+	var dep appsv1.Deployment
+	if err := runtime.DefaultUnstructuredConverter.FromUnstructured(idp.Object, &dep); err != nil {
+		t.Fatal(err)
+	}
+	if args := dep.Spec.Template.Spec.Containers[0].Args; !slices.Contains(args, "--issuer="+issuer) {
+		t.Errorf("ate-idp-server args = %v, want --issuer=%s", args, issuer)
 	}
 }
 

@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -34,7 +34,7 @@ func startTestTCPHandler(t *testing.T, upstreams []string, configure func(*tcpHa
 	}
 
 	lim := newLimiter()
-	dnsH := newDNSHandler(nil, lim, nil)
+	dnsH := newDNSHandler(nil, lim, nil, nil)
 	h := newTCPHandler(upstreams, lis, net.Dialer{Timeout: 5 * time.Second}, dnsH, lim)
 	if configure != nil {
 		configure(h, dnsH)

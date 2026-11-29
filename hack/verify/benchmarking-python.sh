@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -31,7 +31,9 @@ source hack/util/venv.sh
 SUITES=(
   "benchmarking/analysis ."
   "benchmarking/automation ."
+  "benchmarking/evaluate unit_tests"
   "benchmarking/locust unit_tests"
+  "benchmarking/nighthawk-egress tests"
   "benchmarking/nighthawk-ingress tests"
   "benchmarking/workloads/manifests/sweperf ."
 )

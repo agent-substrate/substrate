@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -215,6 +215,7 @@ func TestComponentManifestsMatchSystemBundle(t *testing.T) {
 			kind, name, path string
 		}{
 			{"Deployment", "ate-api-server", e.apiServerManifestPath()},
+			{"Deployment", "ate-idp-server", e.idpServerManifestPath()},
 			{"DaemonSet", "atelet", e.ateletManifestPath()},
 		} {
 			want := findObject(bundle, component.kind, component.name)

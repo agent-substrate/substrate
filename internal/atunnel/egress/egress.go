@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"math/rand/v2"
 	"net"
@@ -49,6 +48,10 @@ type originalDestinationFunc func(net.Conn) (string, error)
 // is assigned to its worker.
 type Proxy struct {
 	originalDestination originalDestinationFunc
+	// configureAcceptedSock is a hook that runs on every socket accepted by
+	// the atunnel egress. This can be used to configure socket-level settings
+	// such as socket buffers.
+	configureAcceptedSock func(net.Conn) error
 	// tunnelOpenTimeout bounds the wait for the gateway's CONNECT answer.
 	tunnelOpenTimeout time.Duration
 
@@ -58,6 +61,7 @@ type Proxy struct {
 }
 
 type activation struct {
+	actorUID          string
 	dialer            tunnelDialer
 	certificateSource actorCertificateSource
 	expiresAt         time.Time
@@ -69,8 +73,17 @@ type activation struct {
 	wg     sync.WaitGroup
 }
 
+// Option customizes a Proxy.
+type Option func(*Proxy)
+
+// WithConfigureAcceptedSock sets the hook that configures every socket the
+// egress accepts, before it is proxied. A socket the hook fails on is closed.
+func WithConfigureAcceptedSock(configure func(net.Conn) error) Option {
+	return func(e *Proxy) { e.configureAcceptedSock = configure }
+}
+
 // New creates an activation-aware egress proxy.
-func New(originalDestination originalDestinationFunc) (*Proxy, error) {
+func New(originalDestination originalDestinationFunc, opts ...Option) (*Proxy, error) {
 	if originalDestination == nil {
 		return nil, fmt.Errorf("egress: original destination resolver is required")
 	}
@@ -78,11 +91,16 @@ func New(originalDestination originalDestinationFunc) (*Proxy, error) {
 	// means it has queued the CONNECT behind its connection cap, and closing
 	// the connection is what frees that queue slot.
 	const tunnelOpenTimeout = 10 * time.Second
-	return &Proxy{
-		originalDestination: originalDestination,
-		tunnelOpenTimeout:   tunnelOpenTimeout,
-		active:              map[string]*activation{},
-	}, nil
+	e := &Proxy{
+		originalDestination:   originalDestination,
+		configureAcceptedSock: func(net.Conn) error { return nil },
+		tunnelOpenTimeout:     tunnelOpenTimeout,
+		active:                map[string]*activation{},
+	}
+	for _, opt := range opts {
+		opt(e)
+	}
+	return e, nil
 }
 
 // Bind captures the actor's activation before its listeners start serving.
@@ -110,7 +128,7 @@ func (e *Proxy) activationLocked(actorUID string) *activation {
 	active := e.active[actorUID]
 	if active == nil {
 		ctx, cancel := context.WithCancel(context.Background())
-		active = &activation{ctx: ctx, cancel: cancel}
+		active = &activation{actorUID: actorUID, ctx: ctx, cancel: cancel}
 		e.active[actorUID] = active
 	}
 	return active
@@ -287,10 +305,23 @@ func (e *Proxy) handle(downstream net.Conn, active *activation) {
 		_ = downstream.Close()
 		return
 	}
+	if active.dialer == nil {
+		e.mu.Unlock()
+		// The actor sees this as a connection that closes right away, like a
+		// network failure. This logs at Debug because an actor without an
+		// egress gateway hits this on every outbound connection.
+		slog.DebugContext(active.ctx, "atunnel dropped an egress connection: actor egress is not active",
+			slog.String("actorUID", active.actorUID))
+		_ = downstream.Close()
+		return
+	}
 	if time.Now().Compare(active.expiresAt) >= 0 {
 		// Expiry blocks only new tunnels. Connections admitted with a valid
 		// certificate have completed mTLS and are allowed to drain normally.
 		e.mu.Unlock()
+		// renew logs the expiry or the denied renewal once at Warn.
+		slog.DebugContext(active.ctx, "atunnel dropped an egress connection: actor has no valid certificate",
+			slog.String("actorUID", active.actorUID))
 		_ = downstream.Close()
 		return
 	}
@@ -301,6 +332,10 @@ func (e *Proxy) handle(downstream net.Conn, active *activation) {
 		defer active.wg.Done()
 		defer downstream.Close()
 
+		if err := e.configureAcceptedSock(downstream); err != nil {
+			slog.ErrorContext(active.ctx, "atunnel configureAcceptedSock failed", slog.Any("err", err))
+			return
+		}
 		destination, err := e.originalDestination(downstream)
 		if err != nil {
 			slog.WarnContext(active.ctx, "atunnel failed to resolve original egress destination", slog.Any("err", err))
@@ -328,17 +363,26 @@ func (e *Proxy) handle(downstream net.Conn, active *activation) {
 func copyBothWays(a, b net.Conn) {
 	done := make(chan struct{}, 2)
 	go func() {
-		_, _ = io.Copy(a, b)
+		_, _ = copyConn(a, b)
 		closeWrite(a)
 		done <- struct{}{}
 	}()
 	go func() {
-		_, _ = io.Copy(b, a)
+		_, _ = copyConn(b, a)
 		closeWrite(b)
 		done <- struct{}{}
 	}()
 	<-done
 	<-done
+}
+
+// copyConn copies src to dst until EOF. Unlike io.Copy, it doesn't hold a 32 KiB
+// buffer per direction while the tunnel is idle.
+func copyConn(dst, src net.Conn) (int64, error) {
+	if stream, ok := src.(*h2StreamConn); ok {
+		return stream.writeTo(dst)
+	}
+	return (&streamCopy{dest: dst, src: src}).do()
 }
 
 func closeWrite(conn net.Conn) {

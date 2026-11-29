@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -17,9 +17,9 @@ package controlapi
 import (
 	"errors"
 
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
 )
 
 const maxPageSize = 1000
@@ -33,16 +33,16 @@ func effectivePageSize(requested int32) int32 {
 	return requested
 }
 
-func toStoreListOptions(opts *ateapipb.ListOptions) store.ListOptions {
+func toStoreListOptions(opts *ateapi.ListOptions) store.ListOptions {
 	return store.ListOptions{PageSize: effectivePageSize(opts.GetPageSize()), PageToken: opts.GetPageToken()}
 }
 
 func mapListError(err error) error {
 	if errors.Is(err, store.ErrInvalidPageToken) {
-		return apierror.InvalidArgument("invalid page_token")
+		return apierror.InvalidArgument("invalid page_token").WithCause(err)
 	}
 	if errors.Is(err, store.ErrInvalidPageSize) {
-		return apierror.InvalidArgument("invalid page_size")
+		return apierror.InvalidArgument("invalid page_size").WithCause(err)
 	}
 	return err
 }

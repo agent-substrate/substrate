@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -12,8 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Request-rate runtime flag, for boomer user classes that pace
-(resumepaused)."""
+"""Request-rate runtime flags, for boomer user classes that pace
+(resumepaused, and agentsession in turnover mode)."""
 
 from locust import events
 from locust.argument_parser import LocustArgumentParser
@@ -27,10 +27,23 @@ def add_rate_arguments(parser: LocustArgumentParser) -> None:
         default=0.0,
         env_var="LOCUST_TARGET_RPS",
         help=(
-            "Requests per second the whole boomer worker paces to, for user "
-            "classes that pace (resumepaused). 0 removes the cap. "
+            "Requests/s cap for resumepaused, or swaps/s for agentsession "
+            "turnover mode (--agentsession-awake). 0 disables both. "
             "A --ladder step with @target_rps changes it while the run "
             "continues"
+        ),
+        include_in_web_ui=True,
+    )
+    parser.add_argument(
+        "--burst-size",
+        type=int,
+        default=0,
+        env_var="LOCUST_BURST_SIZE",
+        help=(
+            "For resumepaused only: release cold resumes in waves of up to "
+            "this many users every burst_size/target_rps seconds instead of "
+            "spacing them one by one. 0 paces smoothly; positive values "
+            "require --target-rps > 0"
         ),
         include_in_web_ui=True,
     )

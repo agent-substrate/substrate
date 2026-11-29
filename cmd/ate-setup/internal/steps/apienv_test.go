@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -29,26 +29,38 @@ import (
 	"go.ate.dev/substrate/pkg/postgressetup"
 )
 
-// The digest exists to turn an envFrom change into a rollout, so what matters
-// is that it moves when a value does and holds still otherwise.
+// The digest exists to turn an environment or configuration change into a
+// rollout, so what matters is that it moves when a value does and holds still
+// otherwise.
 func TestEnvHash(t *testing.T) {
 	cm := map[string]string{"A": "1", "B": "2"}
+	authn := map[string]string{"authentication.yaml": "jwtProviders: []"}
+	apiConfig := map[string]string{"apiconfig.textproto": `logging { level: "info" }`}
 	secret := map[string][]byte{"DSN": []byte("postgresql://h/atepg")}
 
-	base := envHash(cm, secret)
-	if base != envHash(map[string]string{"B": "2", "A": "1"}, secret) {
+	base := envHash(cm, authn, apiConfig, secret)
+	if base != envHash(map[string]string{"B": "2", "A": "1"}, authn, apiConfig, secret) {
 		t.Error("envHash() depends on map iteration order")
 	}
-	if base == envHash(cm, map[string][]byte{"DSN": []byte("postgresql://other/atepg")}) {
+	if base == envHash(cm, authn, apiConfig, map[string][]byte{"DSN": []byte("postgresql://other/atepg")}) {
 		t.Error("envHash() did not change when the DSN did")
 	}
-	if base == envHash(map[string]string{"A": "1"}, secret) {
+	if base == envHash(map[string]string{"A": "1"}, authn, apiConfig, secret) {
 		t.Error("envHash() did not change when a ConfigMap key was removed")
 	}
-	// The two sources are hashed into the same stream, so they need a
-	// separator to stay distinguishable.
-	if envHash(map[string]string{"X": "1"}, nil) == envHash(nil, map[string][]byte{"X": []byte("1")}) {
+	if base == envHash(cm, map[string]string{"authentication.yaml": "jwtProviders: [- name: other]"}, apiConfig, secret) {
+		t.Error("envHash() did not change when authentication.yaml did")
+	}
+	if base == envHash(cm, authn, map[string]string{"apiconfig.textproto": `logging { level: "debug" }`}, secret) {
+		t.Error("envHash() did not change when apiconfig.textproto did")
+	}
+	// The sources are hashed into the same stream, so they need
+	// separators to stay distinguishable.
+	if envHash(map[string]string{"X": "1"}, nil, nil, nil) == envHash(nil, nil, nil, map[string][]byte{"X": []byte("1")}) {
 		t.Error("envHash() does not distinguish the ConfigMap from the Secret")
+	}
+	if envHash(nil, map[string]string{"X": "1"}, nil, nil) == envHash(nil, nil, map[string]string{"X": "1"}, nil) {
+		t.Error("envHash() does not distinguish authn from apiConfig")
 	}
 }
 
@@ -63,7 +75,7 @@ func TestCreateAPIServerEnvVarsPostgresIdentities(t *testing.T) {
 	}{
 		{
 			name:          "bundled identities",
-			cfg:           config.Config{PostgresReadWriteRole: config.DefaultPostgresReadWriteRole, PostgresOwnerRole: config.DefaultPostgresOwnerRole},
+			cfg:           config.Config{TransferGSAName: testTransferGSAName, ProjectID: testProjectID, PostgresReadWriteRole: config.DefaultPostgresReadWriteRole, PostgresOwnerRole: config.DefaultPostgresOwnerRole},
 			readWriteDSN:  bundledPostgresDSN(postgressetup.ReadWriteUser),
 			ownerDSN:      bundledPostgresDSN(postgressetup.OwnerUser),
 			readWriteRole: config.DefaultPostgresReadWriteRole, ownerRole: config.DefaultPostgresOwnerRole,
@@ -71,6 +83,7 @@ func TestCreateAPIServerEnvVarsPostgresIdentities(t *testing.T) {
 		{
 			name: "size10 bundled identities",
 			cfg: config.Config{
+				TransferGSAName: testTransferGSAName, ProjectID: testProjectID,
 				ClusterSize: config.ClusterSizeSize10, PostgresReadWriteRole: config.DefaultPostgresReadWriteRole, PostgresOwnerRole: config.DefaultPostgresOwnerRole,
 			},
 			readWriteDSN:  bundledPostgresDSN(postgressetup.ReadWriteUser) + config.Size10PostgresPoolParams,
@@ -80,6 +93,7 @@ func TestCreateAPIServerEnvVarsPostgresIdentities(t *testing.T) {
 		{
 			name: "external one login",
 			cfg: config.Config{
+				TransferGSAName: testTransferGSAName, ProjectID: testProjectID,
 				PostgresReadWriteConnectionString: "postgres://operator@database/atepg",
 				PostgresReadWriteRole:             "tenant_readwrite", PostgresOwnerRole: "tenant_owner",
 			},
@@ -90,6 +104,7 @@ func TestCreateAPIServerEnvVarsPostgresIdentities(t *testing.T) {
 		{
 			name: "external separate logins",
 			cfg: config.Config{
+				TransferGSAName: testTransferGSAName, ProjectID: testProjectID,
 				PostgresReadWriteConnectionString: "postgres://runtime@database/atepg",
 				PostgresOwnerConnectionString:     "postgres://owner@database/atepg",
 				PostgresReadWriteRole:             "tenant_readwrite", PostgresOwnerRole: "tenant_owner",
@@ -101,6 +116,7 @@ func TestCreateAPIServerEnvVarsPostgresIdentities(t *testing.T) {
 		{
 			name: "Cloud SQL one login",
 			cfg: config.Config{
+				TransferGSAName: testTransferGSAName, ProjectID: testProjectID,
 				PostgresReadWriteRole: "tenant_readwrite", PostgresOwnerRole: "tenant_owner",
 				CloudSQL: config.CloudSQLConfig{Instance: "p:r:i", InstanceSet: true, GSA: "svc@p.iam.gserviceaccount.com"},
 			},
@@ -108,6 +124,7 @@ func TestCreateAPIServerEnvVarsPostgresIdentities(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			tc.cfg.SnapshotLocation = "gs://ate-snapshots/"
 			e := &Env{Cfg: &tc.cfg, Kube: fakeKube(t,
 				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem}},
 				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ConfigMapAPIEnvVars, Namespace: NamespaceAteSystem}},
@@ -141,7 +158,8 @@ func TestCreateAPIServerEnvVarsPostgresIdentities(t *testing.T) {
 }
 
 func TestCreateAPIServerEnvVarsRejectsCustomBundledIdentity(t *testing.T) {
-	cfg := config.Config{PostgresReadWriteRole: "tenant_readwrite", PostgresOwnerRole: "tenant_owner"}
+	cfg := config.Config{TransferGSAName: testTransferGSAName, ProjectID: testProjectID, PostgresReadWriteRole: "tenant_readwrite", PostgresOwnerRole: "tenant_owner"}
+	cfg.SnapshotLocation = "gs://ate-snapshots/"
 	e := &Env{Cfg: &cfg, Kube: fakeKube(t,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ConfigMapAPIEnvVars, Namespace: NamespaceAteSystem}},
@@ -174,8 +192,10 @@ func TestCreateAPIServerEnvVarsKeepsExternalPostgres(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.Config{
+				TransferGSAName: testTransferGSAName, ProjectID: testProjectID,
 				PostgresReadWriteRole: config.DefaultPostgresReadWriteRole, PostgresOwnerRole: config.DefaultPostgresOwnerRole,
-				CloudSQL: tc.cloudSQL,
+				CloudSQL:         tc.cloudSQL,
+				SnapshotLocation: "gs://ate-snapshots/",
 			}
 			e := &Env{Cfg: &cfg, Kube: fakeKube(t,
 				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem}},
@@ -227,7 +247,7 @@ func TestCreateAPIServerEnvVarsKeepsOwnerLogin(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.Config{PostgresReadWriteConnectionString: readWrite, PostgresOwnerConnectionString: tc.owner}
+			cfg := config.Config{TransferGSAName: testTransferGSAName, ProjectID: testProjectID, PostgresReadWriteConnectionString: readWrite, PostgresOwnerConnectionString: tc.owner, SnapshotLocation: "gs://ate-snapshots/"}
 			e := &Env{Cfg: &cfg, Kube: fakeKube(t,
 				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem}},
 				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ConfigMapAPIEnvVars, Namespace: NamespaceAteSystem}},
@@ -262,9 +282,11 @@ func TestCreateAPIServerEnvVarsKeepsOwnerLogin(t *testing.T) {
 
 func TestCreateAPIServerEnvVarsPoolSize(t *testing.T) {
 	cfg := config.Config{
+		TransferGSAName: testTransferGSAName, ProjectID: testProjectID,
 		PostgresReadWriteConnectionString: "postgres://runtime@postgres/atepg",
 		PostgresPoolMaxConns:              "20",
 	}
+	cfg.SnapshotLocation = "gs://ate-snapshots/"
 	e := &Env{Cfg: &cfg, Kube: fakeKube(t,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ConfigMapAPIEnvVars, Namespace: NamespaceAteSystem}},
@@ -290,9 +312,11 @@ func TestCreateAPIServerEnvVarsPoolSize(t *testing.T) {
 
 func TestCreateAPIServerEnvVarsActorJWTIssuer(t *testing.T) {
 	cfg := config.Config{
+		TransferGSAName: testTransferGSAName, ProjectID: testProjectID,
 		PostgresReadWriteConnectionString: "postgres://runtime@postgres/atepg",
 		ActorJWTIssuer:                    "https://idp.example.com/prod",
 	}
+	cfg.SnapshotLocation = "gs://ate-snapshots/"
 	e := &Env{Cfg: &cfg, Kube: fakeKube(t,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ConfigMapAPIEnvVars, Namespace: NamespaceAteSystem}},
@@ -325,6 +349,7 @@ func TestCreateAPIServerEnvVarsAdoptsPostgresIdentity(t *testing.T) {
 		{
 			name: "preserve recorded identity",
 			cfg: config.Config{
+				TransferGSAName: testTransferGSAName, ProjectID: testProjectID,
 				PostgresReadWriteRole: config.DefaultPostgresReadWriteRole,
 				PostgresOwnerRole:     config.DefaultPostgresOwnerRole,
 			},
@@ -337,6 +362,7 @@ func TestCreateAPIServerEnvVarsAdoptsPostgresIdentity(t *testing.T) {
 		{
 			name: "explicit overrides win",
 			cfg: config.Config{
+				TransferGSAName: testTransferGSAName, ProjectID: testProjectID,
 				PostgresReadWriteRole:         config.DefaultPostgresReadWriteRole,
 				PostgresOwnerRole:             config.DefaultPostgresOwnerRole,
 				PostgresReadWriteRoleSet:      true,
@@ -353,6 +379,7 @@ func TestCreateAPIServerEnvVarsAdoptsPostgresIdentity(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			tc.cfg.SnapshotLocation = "gs://ate-snapshots/"
 			e := &Env{Cfg: &tc.cfg, Kube: fakeKube(t,
 				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem}},
 				&corev1.ConfigMap{
@@ -417,7 +444,7 @@ func TestRecordedConnectionStrings(t *testing.T) {
 		{"separate DSNs", map[string][]byte{"ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING": []byte("readwrite"), "ATE_API_POSTGRES_OWNER_CONNECTION_STRING": []byte("owner")}, "owner"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			e := &Env{Cfg: &config.Config{}, Kube: fakeKube(t, &corev1.Secret{
+			e := &Env{Cfg: &config.Config{TransferGSAName: testTransferGSAName, ProjectID: testProjectID}, Kube: fakeKube(t, &corev1.Secret{
 				ObjectMeta: metav1.ObjectMeta{Name: SecretAPIEnvVars, Namespace: NamespaceAteSystem},
 				Data:       tc.data,
 			})}
@@ -476,9 +503,9 @@ func TestEnsureEnvVarsSafeStandalone(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			var e *Env
 			if tc.dep == nil {
-				e = &Env{Cfg: &config.Config{}, Kube: fakeKube(t)}
+				e = &Env{Cfg: &config.Config{TransferGSAName: testTransferGSAName, ProjectID: testProjectID}, Kube: fakeKube(t)}
 			} else {
-				e = &Env{Cfg: &config.Config{}, Kube: fakeKube(t, tc.dep)}
+				e = &Env{Cfg: &config.Config{TransferGSAName: testTransferGSAName, ProjectID: testProjectID}, Kube: fakeKube(t, tc.dep)}
 			}
 			err := e.EnsureEnvVarsSafeStandalone(t.Context())
 			if tc.wantErr {
@@ -496,7 +523,7 @@ func TestEnsureEnvVarsSafeStandalone(t *testing.T) {
 
 func TestAnnotateAPIServerEnvHash(t *testing.T) {
 	t.Run("fresh install is a no-op", func(t *testing.T) {
-		e := &Env{Cfg: &config.Config{}, Kube: fakeKube(t)}
+		e := &Env{Cfg: &config.Config{TransferGSAName: testTransferGSAName, ProjectID: testProjectID}, Kube: fakeKube(t)}
 		if err := e.annotateAPIServerEnvHash(t.Context()); err != nil {
 			t.Errorf("annotateAPIServerEnvHash() error = %v, want nil", err)
 		}
@@ -507,7 +534,7 @@ func TestAnnotateAPIServerEnvHash(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Namespace: NamespaceAteSystem, Name: SecretAPIEnvVars},
 			Data:       map[string][]byte{"ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING": []byte("postgresql://h/atepg")},
 		}
-		e := &Env{Cfg: &config.Config{}, Kube: fakeKube(t, apiServerDeployment(SecretAPIEnvVars), secret)}
+		e := &Env{Cfg: &config.Config{TransferGSAName: testTransferGSAName, ProjectID: testProjectID}, Kube: fakeKube(t, apiServerDeployment(SecretAPIEnvVars), secret)}
 
 		if err := e.annotateAPIServerEnvHash(t.Context()); err != nil {
 			t.Fatalf("annotateAPIServerEnvHash() error = %v", err)
@@ -517,7 +544,7 @@ func TestAnnotateAPIServerEnvHash(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetDeployment() error = %v", err)
 		}
-		want := envHash(nil, secret.Data)
+		want := envHash(nil, nil, nil, secret.Data)
 		if got := dep.Spec.Template.Annotations[envHashAnnotation]; got != want {
 			t.Errorf("%s = %q, want %q", envHashAnnotation, got, want)
 		}
@@ -530,7 +557,7 @@ func TestAnnotateAPIServerEnvHash(t *testing.T) {
 // Deployment, patches the running one.
 func TestOnlyAStandaloneEnvUpdateRollsTheAPIServer(t *testing.T) {
 	newEnv := func(t *testing.T) *Env {
-		return &Env{Cfg: &config.Config{PostgresReadWriteConnectionString: "postgres://runtime@postgres/atepg"},
+		return &Env{Cfg: &config.Config{TransferGSAName: testTransferGSAName, ProjectID: testProjectID, PostgresReadWriteConnectionString: "postgres://runtime@postgres/atepg", SnapshotLocation: "gs://ate-snapshots/"},
 			Kube: fakeKube(t,
 				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem}},
 				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ConfigMapAPIEnvVars, Namespace: NamespaceAteSystem}},
@@ -612,8 +639,8 @@ spec:
 	}
 }
 
-// Authorization reaches ate-api-server as flags on its container, so a change
-// rolls the Deployment, and the envvars ConfigMap carries none of it.
+// The bootstrap owners reach ate-api-server as a flag on its container, so a
+// change rolls the Deployment, and the envvars ConfigMap carries none of it.
 func TestSetAPIServerAuthzArgs(t *testing.T) {
 	const manifest = `apiVersion: apps/v1
 kind: Deployment
@@ -630,35 +657,22 @@ spec:
         args:
         - --config-file=/run/apiconfig.ate.dev/apiconfig.textproto
         - --authz-bootstrap-owners=stale
-        - --experimental-enable-authz
 `
 	for _, tc := range []struct {
-		name    string
-		enabled bool
-		owners  string
-		want    []string
+		name   string
+		owners string
+		want   []string
 	}{
 		{
-			name:    "enforced",
-			enabled: true,
-			owners:  "alice,bob",
+			name:   "replaces the owners",
+			owners: "alice,bob",
 			want: []string{
 				"--config-file=/run/apiconfig.ate.dev/apiconfig.textproto",
-				"--experimental-enable-authz=true",
 				"--authz-bootstrap-owners=alice,bob",
 			},
 		},
 		{
-			// Owners stay, so access policies can be set up before enforcement is on.
-			name:   "off keeps the owners",
-			owners: "alice",
-			want: []string{
-				"--config-file=/run/apiconfig.ate.dev/apiconfig.textproto",
-				"--authz-bootstrap-owners=alice",
-			},
-		},
-		{
-			name: "off with no owners",
+			name: "no owners drops the flag",
 			want: []string{"--config-file=/run/apiconfig.ate.dev/apiconfig.textproto"},
 		},
 	} {
@@ -667,7 +681,7 @@ spec:
 			if err != nil {
 				t.Fatalf("DecodeManifestBytes() error = %v", err)
 			}
-			if err := setAPIServerAuthzArgs(objs, tc.enabled, tc.owners); err != nil {
+			if err := setAPIServerAuthzArgs(objs, tc.owners); err != nil {
 				t.Fatalf("setAPIServerAuthzArgs() error = %v", err)
 			}
 			containers, _, _ := unstructured.NestedSlice(objs[0].Object, "spec", "template", "spec", "containers")
@@ -688,17 +702,75 @@ spec:
 	if err != nil {
 		t.Fatalf("DecodeManifestBytes() error = %v", err)
 	}
-	if err := setAPIServerAuthzArgs(objs, true, "alice"); err == nil {
+	if err := setAPIServerAuthzArgs(objs, "alice"); err == nil {
 		t.Error("setAPIServerAuthzArgs() without deployment/ate-api-server error = nil, want an error")
+	}
+}
+
+func TestSetAPIServerEgressGatewayArgs(t *testing.T) {
+	const manifest = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ate-api-server
+  namespace: ate-system
+spec:
+  template:
+    spec:
+      containers:
+      - name: ate-api-server
+        args:
+        - --config-file=/run/apiconfig.ate.dev/apiconfig.textproto
+        - --egress-gateway-spiffe-id=stale
+`
+	const (
+		egress = "spiffe://cluster.local/ns/ate-system/sa/atenet-egress"
+		a      = "spiffe://cluster.local/ns/ate-system/sa/sts-credential-provider"
+		b      = "spiffe://cluster.local/ns/plugins/sa/other"
+	)
+	for _, tc := range []struct {
+		name   string
+		extras []string
+		want   []string
+	}{
+		{
+			name:   "gateway first, then extras without duplicates",
+			extras: []string{a, egress, b, a},
+			want: []string{
+				"--config-file=/run/apiconfig.ate.dev/apiconfig.textproto",
+				"--egress-gateway-spiffe-id=" + egress,
+				"--egress-gateway-spiffe-id=" + a,
+				"--egress-gateway-spiffe-id=" + b,
+			},
+		},
+		{
+			name: "no extras drops the flag",
+			want: []string{"--config-file=/run/apiconfig.ate.dev/apiconfig.textproto"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			objs, err := kube.DecodeManifestBytes([]byte(manifest))
+			if err != nil {
+				t.Fatalf("DecodeManifestBytes() error = %v", err)
+			}
+			if err := setAPIServerEgressGatewayArgs(objs, "ate-system", tc.extras); err != nil {
+				t.Fatalf("setAPIServerEgressGatewayArgs() error = %v", err)
+			}
+			containers, _, _ := unstructured.NestedSlice(objs[0].Object, "spec", "template", "spec", "containers")
+			args, _, _ := unstructured.NestedStringSlice(containers[0].(map[string]any), "args")
+			if diff := cmp.Diff(tc.want, args); diff != "" {
+				t.Errorf("ate-api-server args (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 
 func TestCreateAPIServerEnvVarsOmitsAuthz(t *testing.T) {
 	e := &Env{Cfg: &config.Config{
-		PostgresReadWriteRole:      config.DefaultPostgresReadWriteRole,
-		PostgresOwnerRole:          config.DefaultPostgresOwnerRole,
-		APIExperimentalEnableAuthz: true,
-		APIAuthzBootstrapOwners:    "system:serviceaccount:ate-system:ate-client",
+		TransferGSAName: testTransferGSAName, ProjectID: testProjectID,
+		PostgresReadWriteRole:   config.DefaultPostgresReadWriteRole,
+		PostgresOwnerRole:       config.DefaultPostgresOwnerRole,
+		APIAuthzBootstrapOwners: "system:serviceaccount:ate-system:ate-client",
+		SnapshotLocation:        "gs://ate-snapshots/",
 	}, Kube: fakeKube(t,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem}},
 		apiServerEnvVarsConfigMap(map[string]string{}),
@@ -711,10 +783,8 @@ func TestCreateAPIServerEnvVarsOmitsAuthz(t *testing.T) {
 	if err != nil || cm == nil {
 		t.Fatalf("GetConfigMap() = %v, %v", cm, err)
 	}
-	for _, key := range []string{"ATE_API_EXPERIMENTAL_ENABLE_AUTHZ", "ATE_API_AUTHZ_BOOTSTRAP_OWNERS"} {
-		if v, ok := cm.Data[key]; ok {
-			t.Errorf("ConfigMap carries %s=%q; authorization is passed as flags", key, v)
-		}
+	if v, ok := cm.Data["ATE_API_AUTHZ_BOOTSTRAP_OWNERS"]; ok {
+		t.Errorf("ConfigMap carries ATE_API_AUTHZ_BOOTSTRAP_OWNERS=%q; the bootstrap owners are passed as a flag", v)
 	}
 }
 
@@ -723,22 +793,20 @@ func TestCreateAPIServerEnvVarsOmitsAuthz(t *testing.T) {
 func TestSharedBootstrapOwnerWarning(t *testing.T) {
 	const shared = "system:serviceaccount:ate-system:ate-client"
 	for _, tc := range []struct {
-		name    string
-		enabled bool
-		owners  string
-		warn    bool
+		name   string
+		owners string
+		warn   bool
 	}{
-		{name: "default owner", enabled: true, owners: shared, warn: true},
-		{name: "listed among others", enabled: true, owners: "alice, " + shared + " ,bob", warn: true},
-		{name: "own principals only", enabled: true, owners: "alice,bob", warn: false},
-		{name: "another namespace's client", enabled: true, owners: "system:serviceaccount:other:ate-client", warn: false},
-		{name: "prefix is not a match", enabled: true, owners: shared + "-x", warn: false},
-		{name: "authorization off", enabled: false, owners: shared, warn: false},
+		{name: "default owner", owners: shared, warn: true},
+		{name: "listed among others", owners: "alice, " + shared + " ,bob", warn: true},
+		{name: "own principals only", owners: "alice,bob", warn: false},
+		{name: "another namespace's client", owners: "system:serviceaccount:other:ate-client", warn: false},
+		{name: "prefix is not a match", owners: shared + "-x", warn: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := sharedBootstrapOwnerWarning(tc.enabled, tc.owners, "ate-system")
+			got := sharedBootstrapOwnerWarning(tc.owners, "ate-system")
 			if (got != "") != tc.warn {
-				t.Fatalf("sharedBootstrapOwnerWarning(%v, %q) = %q, want warning: %v", tc.enabled, tc.owners, got, tc.warn)
+				t.Fatalf("sharedBootstrapOwnerWarning(%q) = %q, want warning: %v", tc.owners, got, tc.warn)
 			}
 			if tc.warn {
 				for _, want := range []string{shared, "--ateapi-authz-bootstrap-owners", "ATE_API_AUTHZ_BOOTSTRAP_OWNERS"} {
@@ -746,6 +814,134 @@ func TestSharedBootstrapOwnerWarning(t *testing.T) {
 						t.Errorf("warning %q does not name %q", got, want)
 					}
 				}
+			}
+		})
+	}
+}
+
+func TestCreateAPIServerEnvVarsSnapshotLocation(t *testing.T) {
+	tests := []struct {
+		name     string
+		location string
+		gates    []string
+		want     string
+		wantErr  string
+	}{{
+		name:     "set",
+		location: "gs://ate-snapshots/prefix/",
+		want:     "gs://ate-snapshots/prefix/",
+	}, {
+		name:     "set with the gate on",
+		location: "gs://ate-snapshots/prefix/",
+		gates:    []string{"PerTemplateSnapshotLocation"},
+		want:     "gs://ate-snapshots/prefix/",
+	}, {
+		name:  "unset when the gate is on",
+		gates: []string{"PerTemplateSnapshotLocation"},
+	}, {
+		name:  "unset when every gate is on",
+		gates: []string{"ALL"},
+	}, {
+		name:    "an error when unset and the gate is off",
+		gates:   []string{"ExternalVolumes"},
+		wantErr: "--snapshot-location (SNAPSHOT_LOCATION) must be set unless --preview=PerTemplateSnapshotLocation is enabled",
+	}, {
+		name:     "an error when invalid",
+		location: "gs:///no-bucket",
+		wantErr:  "invalid --snapshot-location",
+	}}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{
+				TransferGSAName: testTransferGSAName, ProjectID: testProjectID,
+				PostgresReadWriteConnectionString: "postgres://runtime@postgres/atepg",
+				SnapshotLocation:                  tc.location,
+				PreviewGates:                      tc.gates,
+			}
+			e := &Env{Cfg: &cfg, Kube: fakeKube(t,
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem}},
+				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ConfigMapAPIEnvVars, Namespace: NamespaceAteSystem}},
+				&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SecretAPIEnvVars, Namespace: NamespaceAteSystem}},
+			)}
+			err := e.CreateAPIServerEnvVars(t.Context())
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("CreateAPIServerEnvVars() error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			cm, err := e.Kube.GetConfigMap(t.Context(), NamespaceAteSystem, ConfigMapAPIEnvVars)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := cm.Data["ATE_API_SNAPSHOT_LOCATION"]
+			if tc.want == "" && ok {
+				t.Errorf("ATE_API_SNAPSHOT_LOCATION = %q, want it unset", got)
+			} else if got != tc.want {
+				t.Errorf("ATE_API_SNAPSHOT_LOCATION = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The transfer account the test configs name, and the email ate-setup builds
+// from them.
+const (
+	testTransferGSAName = "ate-snapshot-transfer"
+	testProjectID       = "proj"
+	testTransferAccount = "ate-snapshot-transfer@proj.iam.gserviceaccount.com"
+)
+
+// The sidecar reads the transfer account from the ConfigMap. kind writes the
+// key empty, since its S3 backend needs no account. A GKE install without one
+// fails before writing anything.
+func TestCreateAPIServerEnvVarsTransferServiceAccount(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		cfg     config.Config
+		want    string
+		wantErr bool
+	}{
+		{name: "GKE", cfg: config.Config{TransferGSAName: testTransferGSAName, ProjectID: testProjectID}, want: testTransferAccount},
+		{name: "kind", cfg: config.Config{Kind: true}},
+		{name: "GKE without an account", cfg: config.Config{}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.cfg
+			cfg.PostgresReadWriteConnectionString = "postgres://runtime@postgres/atepg"
+			cfg.SnapshotLocation = "gs://ate-snapshots/"
+			e := &Env{Cfg: &cfg, Kube: fakeKube(t,
+				&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem}},
+				&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Name: ConfigMapAPIEnvVars, Namespace: NamespaceAteSystem}},
+				&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: SecretAPIEnvVars, Namespace: NamespaceAteSystem}},
+			)}
+			err := e.CreateAPIServerEnvVars(t.Context())
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "SNAPSHOT_TRANSFER_GSA_NAME") {
+					t.Fatalf("CreateAPIServerEnvVars() = %v, want the missing account named", err)
+				}
+				cm, err := e.Kube.GetConfigMap(t.Context(), NamespaceAteSystem, ConfigMapAPIEnvVars)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(cm.Data) != 0 {
+					t.Fatalf("the ConfigMap was written before the missing account was reported: %v", cm.Data)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			cm, err := e.Kube.GetConfigMap(t.Context(), NamespaceAteSystem, ConfigMapAPIEnvVars)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, ok := cm.Data["ATE_API_SNAPSHOT_TRANSFER_SERVICE_ACCOUNT"]
+			if !ok || got != tc.want {
+				t.Errorf("ATE_API_SNAPSHOT_TRANSFER_SERVICE_ACCOUNT = %q (present %v), want %q", got, ok, tc.want)
 			}
 		})
 	}

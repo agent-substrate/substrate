@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -37,8 +37,12 @@ type AtenetDataplane interface {
 	IsEgressPolicyDenied(status int, body string) bool
 	PlatformMetricPrefixes([]string) []string
 	RouteDurationSeen(context.Context, string) (bool, error)
+	EgressCollectorTelemetrySeen(string) bool
 	ScrapeMetrics(context.Context) (string, error)
 	EgressConnectStats(before, after string) EgressConnectStats
+	// SupportsIngressCache reports whether the dataplane implements the
+	// IngressCache preview gate.
+	SupportsIngressCache() bool
 }
 
 // EgressConnectStats holds the delta of egress CONNECT connections and requests
@@ -77,14 +81,24 @@ func (envoyAtenetDataplane) IsRetryableParkingBudgetExhaustion(status int, body 
 func (envoyAtenetDataplane) ParkingBudgetStatus() int { return http.StatusServiceUnavailable }
 
 func (envoyAtenetDataplane) IsEgressPolicyDenied(status int, body string) bool {
-	return (status == http.StatusForbidden && strings.Contains(body, "egress denied")) ||
+	return isEgressPolicyDenied(status, body)
+}
+
+func isEgressPolicyDenied(status int, body string) bool {
+	return (status == http.StatusForbidden && (strings.Contains(body, "egress denied") || strings.Contains(body, "actor egress policy denied"))) ||
 		(status == http.StatusBadGateway && strings.Contains(body, "request failed"))
 }
 
 func (envoyAtenetDataplane) PlatformMetricPrefixes(prefixes []string) []string { return prefixes }
 
+func (envoyAtenetDataplane) SupportsIngressCache() bool { return true }
+
 func (envoyAtenetDataplane) RouteDurationSeen(_ context.Context, collectorScrape string) (bool, error) {
 	return len(MissingPlatformMetrics(collectorScrape, []string{"atenet_router_route_duration"})) == 0, nil
+}
+
+func (envoyAtenetDataplane) EgressCollectorTelemetrySeen(collectorScrape string) bool {
+	return CollectorHasService(collectorScrape, "atenet-egress")
 }
 
 func (envoyAtenetDataplane) ScrapeMetrics(ctx context.Context) (string, error) {
@@ -136,13 +150,13 @@ func (agentGatewayAtenetDataplane) NewParkingObserver(context.Context) (ParkingO
 }
 
 func (agentGatewayAtenetDataplane) IsRetryableParkingBudgetExhaustion(status int, body string) bool {
-	return status == http.StatusGatewayTimeout && strings.Contains(body, "request timed out")
+	return status == http.StatusServiceUnavailable && strings.Contains(body, "no worker has room for the actor")
 }
 
-func (agentGatewayAtenetDataplane) ParkingBudgetStatus() int { return http.StatusGatewayTimeout }
+func (agentGatewayAtenetDataplane) ParkingBudgetStatus() int { return http.StatusServiceUnavailable }
 
 func (agentGatewayAtenetDataplane) IsEgressPolicyDenied(status int, body string) bool {
-	return status == http.StatusForbidden && strings.Contains(body, "actor egress policy denied")
+	return isEgressPolicyDenied(status, body)
 }
 
 func (agentGatewayAtenetDataplane) PlatformMetricPrefixes(prefixes []string) []string {
@@ -163,6 +177,11 @@ func (agentGatewayAtenetDataplane) RouteDurationSeen(ctx context.Context, _ stri
 	return len(MissingPlatformMetrics(scrape, []string{"agentgateway_atenet_router_route_duration_seconds"})) == 0, nil
 }
 
+// AgentGateway egress does not run the ext-proc container and does not push metrics to the OTLP collector.
+func (agentGatewayAtenetDataplane) EgressCollectorTelemetrySeen(_ string) bool {
+	return true
+}
+
 func (agentGatewayAtenetDataplane) ScrapeMetrics(ctx context.Context) (string, error) {
 	return ScrapeAgentGatewayRouterMetrics(ctx)
 }
@@ -170,6 +189,10 @@ func (agentGatewayAtenetDataplane) ScrapeMetrics(ctx context.Context) (string, e
 func (agentGatewayAtenetDataplane) EgressConnectStats(_, _ string) EgressConnectStats {
 	return EgressConnectStats{Connections: -1, Requests: -1}
 }
+
+// AgentGateway resolves every request through its own routing and has no
+// ingress-cache filter.
+func (agentGatewayAtenetDataplane) SupportsIngressCache() bool { return false }
 
 type agentGatewayParkingObserver struct{}
 

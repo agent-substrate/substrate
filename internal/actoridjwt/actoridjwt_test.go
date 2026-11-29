@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -65,6 +65,26 @@ func TestClaimsToWire_ClaimNamePerKind(t *testing.T) {
 		if want := (WireSubstrateClaims{Atespace: "team-a", ActorName: "my-actor", ActorUID: "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21"}); sub != want {
 			t.Errorf("kind %v: %q = %+v, want %+v", tc.kind, tc.wantClaim, sub, want)
 		}
+	}
+}
+
+func TestClaimsToWire_NodeOnWorkerTokensOnly(t *testing.T) {
+	claims := Claims{
+		Kind:      KindWorkerForActor,
+		Subject:   "x",
+		Audiences: []string{"a"},
+		Substrate: SubstrateClaims{Atespace: "team-a", ActorName: "my-actor", ActorUID: "u", Node: "node-1"},
+	}
+	wire, err := ClaimsToWire(&claims)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := wire.WorkerForActor.Node; got != "node-1" {
+		t.Errorf("worker-for-actor node = %q, want node-1", got)
+	}
+	claims.Kind = KindActor
+	if _, err := ClaimsToWire(&claims); err == nil {
+		t.Error("ClaimsToWire accepted a node on an actor's own token")
 	}
 }
 

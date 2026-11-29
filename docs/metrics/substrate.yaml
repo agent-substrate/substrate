@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -52,7 +52,7 @@ upstream_semconv_version: 1.40.0
 # call of metrics.Registry.MustRegister in the module, and check which of those
 # packages `go list -deps ./cmd/atecontroller` links.
 # -----------------------------------------------------------------------------
-controller_runtime_version: v0.24.1
+controller_runtime_version: v0.25.1-0.20261119155835-be0153ca8953
 
 bridged_metric_families:
   - prefix: controller_runtime_reconcile_
@@ -236,12 +236,8 @@ blind_spots:
       above, gRPC requests with a grpc-status other than OK, any response
       flag, and a 1% sample of the rest. The runtime keys
       access_log.min_status and access_log.sample on the admin port restore
-      full logging while you debug.
-  - area: GCP Secret Manager credential provider
-    code: internal/plugins/gcp-secret-manager
-    brief: >
-      This plugin has no metrics. It does not install the otelgrpc server
-      handler. Thus rpc.server.call.duration has no credprovider series for it.
+      full logging while you debug. An override applies to one replica and
+      lasts until that pod restarts.
   - area: ate-idp-server
     code: cmd/ate-idp-server
     brief: >

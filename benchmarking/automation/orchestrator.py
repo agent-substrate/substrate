@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -18,31 +18,36 @@ Owns the generic benchmark lifecycle; everything specific to a test type
 lives in a testtypes/ module (see that package's docstring for the hook
 contract). The flow, with the type hooks marked:
 
-  1. Clone the substrate branch once; wait for the DIND sidecar.
-  2. Validate every tests.yaml entry before any cluster work
-     [hook: validate].
+  1. Pick the tests.yaml entries named by --test-name (default: all) and
+     validate them before any other work [hook: validate].
+  2. Wait for docker; clone the substrate branch once, or build
+     --substrate-dir as it is.
   3. Per test entry:
-     a. Source the target cluster's env; gcloud/docker/kubectl setup and
-        the runner image build [hook: build_image] are cached per
-        target cluster.
+     a. Source the target cluster's env file, or --env-file; gcloud/
+        docker/kubectl setup and the runner image build [hook:
+        build_image] are cached per env file.
      b. Sweep leftovers, deploy substrate, let the type shape the
-        cluster [hook: pre_test], deploy workloads (+ microvm deps when
-        the sandbox class needs them).
+        cluster [hook: pre_test], deploy the shared workloads when the
+        type uses them [USES_SHARED_WORKLOADS] (+ microvm deps when the
+        sandbox class needs them).
      c. Render the type's Job template [hooks: job_tmpl, job_subs],
         submit it, wait, tail logs, delete the Job.
-     d. Tear substrate + workloads down again so tests don't pollute
-        each other, then drop the env file so the next test can't
-        inherit this one's cluster.
+     d. Tear substrate + workloads down again [hook:
+        teardown_workloads] so tests don't pollute each other, then drop
+        the copied env file so the next test can't inherit this one's
+        cluster.
   4. Exit non-zero if any test didn't complete.
 """
 
 import argparse
+import atexit
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -61,26 +66,34 @@ from util import (
     run,
     run_no_check,
 )
+from workers import SANDBOX_CLASSES
 
 
 SUBSTRATE_DIR = "/workspace/substrate"
 TARGET_CLUSTER_DIR = "/etc/orchestrator/target-clusters"
 ENV_FILE_NAME = ".ate-dev-env.sh"
-MANIFESTS_DIR = "/opt/automation/manifests"
+# The runner Job templates ship next to this script, both in the image and
+# in the checkout.
+MANIFESTS_DIR = str(Path(__file__).resolve().parent / "manifests")
 NAMESPACE = "benchmarking"
 
 TEST_TYPES = tuple(TYPES)
 
-# Snapshot the process's initial env so apply_config can return to a known
-# baseline before sourcing the next config (avoids stale vars carrying over
-# from a prior test if that test's config defined keys the next one doesn't).
+# Snapshot the process's initial env so apply_env_file can return to a known
+# baseline before sourcing the next env file (avoids stale vars carrying over
+# from a prior test if that test's env file defined keys the next one doesn't).
 _ORIG_ENV = dict(os.environ)
 
 
-def parse_args() -> argparse.Namespace:
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--repo", required=True, help="Git URL of substrate repo to clone")
-    p.add_argument("--branch", default="main", help="Branch to benchmark")
+    p.add_argument("--repo", help="Git URL of substrate repo to clone")
+    p.add_argument("--branch", help="Branch to benchmark (default: main)")
+    p.add_argument(
+        "--substrate-dir",
+        help="Build this checkout as it is, uncommitted changes included, "
+        "instead of cloning --repo",
+    )
     p.add_argument(
         "--dest",
         required=True,
@@ -92,9 +105,22 @@ def parse_args() -> argparse.Namespace:
         help="Path to the tests YAML file (mounted from a ConfigMap)",
     )
     p.add_argument(
+        "--test-name",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Run only the named test entry; repeatable. Default: all entries",
+    )
+    p.add_argument(
         "--target-cluster-dir",
-        default=TARGET_CLUSTER_DIR,
-        help="Directory containing target cluster configuration scripts (<cluster>.sh)",
+        help="Directory containing target cluster configuration scripts "
+        f"(<cluster>.sh); default {TARGET_CLUSTER_DIR}",
+    )
+    p.add_argument(
+        "--env-file",
+        help="Source this file for every test, whatever its targetCluster, "
+        "instead of --target-cluster-dir/<targetCluster>.sh; for example a "
+        f"checkout's own {ENV_FILE_NAME}",
     )
     p.add_argument(
         "--manifests-dir",
@@ -105,67 +131,137 @@ def parse_args() -> argparse.Namespace:
         "--junit-output",
         help="Path to write a JUnit XML report summarizing test results and durations",
     )
-    return p.parse_args()
+    args = p.parse_args(argv)
+    # Reject flags the chosen mode would ignore.
+    if args.substrate_dir:
+        if args.repo or args.branch:
+            p.error("--substrate-dir cannot be combined with --repo or --branch")
+        # .git is a file in a worktree, so test for either.
+        if not os.path.exists(os.path.join(args.substrate_dir, ".git")):
+            p.error(f"--substrate-dir {args.substrate_dir} is not a git checkout")
+    elif not args.repo:
+        p.error("one of --repo or --substrate-dir is required")
+    else:
+        args.branch = args.branch or "main"
+    if args.env_file:
+        if args.target_cluster_dir:
+            p.error("--env-file cannot be combined with --target-cluster-dir")
+    else:
+        args.target_cluster_dir = args.target_cluster_dir or TARGET_CLUSTER_DIR
+    # main chdirs into the substrate checkout, so keep paths relative to the
+    # caller's cwd meaning what the caller meant.
+    for name in (
+        "substrate_dir",
+        "tests",
+        "target_cluster_dir",
+        "env_file",
+        "manifests_dir",
+        "junit_output",
+    ):
+        if getattr(args, name):
+            setattr(args, name, os.path.abspath(getattr(args, name)))
+    return args
+
+
+def env_file_for(test: dict[str, Any], args: argparse.Namespace) -> Path:
+    """The env file a test runs with: --env-file, or the test's
+    targetCluster under --target-cluster-dir."""
+    if args.env_file:
+        return Path(args.env_file)
+    return Path(args.target_cluster_dir) / f"{test['targetCluster']}.sh"
+
+
+def check_env_files(
+    tests: list[dict[str, Any]], args: argparse.Namespace, substrate_dir: str
+) -> None:
+    """Fail fast (ValueError) before any docker or cluster work on a missing
+    --env-file, and on a checkout whose own .ate-dev-env.sh a copied env
+    file would overwrite. A missing target cluster file fails only the tests
+    that name it, in main's loop."""
+    if args.env_file and not Path(args.env_file).exists():
+        raise ValueError(f"env file not found: {args.env_file}")
+    files = {env_file_for(t, args) for t in tests}
+    own = Path(substrate_dir) / ENV_FILE_NAME
+    if own.exists() and any(not is_own_env_file(f, substrate_dir) for f in files):
+        raise ValueError(
+            f"{own} exists and a test would overwrite it; pass it as "
+            "--env-file or move it away"
+        )
+
+
+def select_tests(tests: list[dict], names: list[str]) -> list[dict]:
+    """Return the entries of tests named in names, in file order, or all of
+    them when names is empty. Raise ValueError on a name not in tests."""
+    if not names:
+        return tests
+    unknown = sorted(set(names) - {t.get("name") for t in tests})
+    if unknown:
+        raise ValueError(
+            f"--test-name values not in the tests file: {', '.join(unknown)}"
+        )
+    return [t for t in tests if t.get("name") in names]
 
 
 def source_env(path: str) -> None:
+    # env -0: a developer shell exports multi-line bash functions, which
+    # newline splitting would turn into bogus keys.
     result = subprocess.run(
-        ["bash", "-c", f'set -a; source "{path}"; env'],
+        ["bash", "-c", f'set -a; source "{path}"; env -0'],
         check=True,
         capture_output=True,
         text=True,
     )
-    for line in result.stdout.splitlines():
-        if "=" not in line:
+    for entry in result.stdout.split("\0"):
+        if "=" not in entry:
             continue
-        k, _, v = line.partition("=")
+        k, _, v = entry.partition("=")
         os.environ[k] = v
 
 
-def apply_target_cluster(
-    target_cluster: str, target_cluster_dir: str = TARGET_CLUSTER_DIR
-) -> None:
-    """Copy target_cluster_dir/<name>.sh into the cloned
-    substrate repo as .ate-dev-env.sh (so install-ate.sh / deploy.sh source
-    it) and merge it into this process's env (so the orchestrator's own
-    gcloud / docker / kubectl calls see the same values). Resets os.environ
-    to the startup baseline first so vars defined by a previous target
-    cluster don't bleed into the next one."""
-    src = Path(target_cluster_dir) / f"{target_cluster}.sh"
-    if not src.exists():
-        raise FileNotFoundError(
-            f"target cluster {target_cluster!r} not found at {src}"
-        )
+def is_own_env_file(src: Path, substrate_dir: str) -> bool:
+    """Whether src is substrate_dir's own .ate-dev-env.sh. That file is
+    sourced where it is and left alone; any other env file is copied in for
+    the test and removed after it."""
+    return src.resolve() == (Path(substrate_dir) / ENV_FILE_NAME).resolve()
+
+
+def apply_env_file(src: Path, substrate_dir: str = SUBSTRATE_DIR) -> None:
+    """Install src as the substrate checkout's .ate-dev-env.sh (so ate-setup
+    / deploy.sh source it) and merge it into this process's env (so the
+    orchestrator's own gcloud / docker / kubectl calls see the same values).
+    Resets os.environ to the startup baseline first so vars defined by a
+    previous env file don't bleed into the next one."""
     os.environ.clear()
     os.environ.update(_ORIG_ENV)
-    dst = Path(SUBSTRATE_DIR) / ENV_FILE_NAME
-    shutil.copy(src, dst)
+    dst = Path(substrate_dir) / ENV_FILE_NAME
+    if not is_own_env_file(src, substrate_dir):
+        shutil.copy(src, dst)
     source_env(str(dst))
     for k in ("PROJECT_ID", "CLUSTER_NAME", "CLUSTER_LOCATION", "KO_DOCKER_REPO"):
         if not os.environ.get(k):
-            raise RuntimeError(
-                f"{k} not set after sourcing target cluster {target_cluster!r}"
-            )
+            raise RuntimeError(f"{k} not set after sourcing {src}")
 
 
-def clear_target_cluster() -> None:
-    dst = Path(SUBSTRATE_DIR) / ENV_FILE_NAME
-    if dst.exists():
+def clear_env_file(src: Path, substrate_dir: str = SUBSTRATE_DIR) -> None:
+    dst = Path(substrate_dir) / ENV_FILE_NAME
+    if not is_own_env_file(src, substrate_dir) and dst.exists():
         dst.unlink()
 
 
-def gcloud_setup_for_target_cluster() -> None:
-    """Per-target-cluster gcloud setup: configure docker creds for the new
-    registry and switch kubectl to the new cluster."""
-    run(
-        [
-            "gcloud",
-            "auth",
-            "configure-docker",
-            registry_host(os.environ["KO_DOCKER_REPO"]),
-            "--quiet",
-        ]
-    )
+def gcloud_setup_for_target_cluster(configure_docker: bool) -> None:
+    """Per-target-cluster gcloud setup: switch kubectl to the new cluster
+    and, when configure_docker is set, configure docker creds for the new
+    registry."""
+    if configure_docker:
+        run(
+            [
+                "gcloud",
+                "auth",
+                "configure-docker",
+                registry_host(os.environ["KO_DOCKER_REPO"]),
+                "--quiet",
+            ]
+        )
     run(
         [
             "gcloud",
@@ -199,7 +295,7 @@ def _json_object(raw: str, what: str) -> dict[str, Any]:
 def run_metadata() -> dict[str, Any]:
     """Free-form run facts handed to the runner as --metadata.
 
-    Read per test, after apply_target_cluster has reset os.environ;
+    Read per test, after apply_env_file has reset os.environ;
     BENCHMARK_METADATA survives that reset because it is part of the startup
     env (_ORIG_ENV).
     """
@@ -243,15 +339,28 @@ def split_metadata_flag(test: dict[str, Any]) -> tuple[list[Any], dict[str, Any]
 
 
 def wait_for_docker(timeout: int = 120) -> None:
-    print("Waiting for DIND sidecar...", flush=True)
+    """Poll docker info: the CronJob's DIND sidecar starts alongside the
+    orchestrator, and a workstation's Docker may still be starting too."""
+    print("Waiting for docker...", flush=True)
     start = time.time()
     while time.time() - start < timeout:
         r = subprocess.run(["docker", "info"], capture_output=True)
         if r.returncode == 0:
-            print("DIND ready.", flush=True)
+            print("docker ready.", flush=True)
             return
         time.sleep(2)
-    raise RuntimeError("DIND sidecar did not become ready within timeout")
+    raise RuntimeError(f"docker did not become ready within {timeout}s")
+
+
+def build_tag(substrate_dir: str) -> str:
+    """HEAD's commit, labeling the runner image and the results. Uncommitted
+    changes get a unique -dirty suffix: the Job templates pull IfNotPresent,
+    so a tag reused for different content would run a stale image."""
+    git = ["git", "-C", substrate_dir]
+    commit = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+    if subprocess.check_output([*git, "status", "--porcelain"], text=True).strip():
+        commit += f"-dirty-{uuid.uuid4().hex[:6]}"
+    return commit
 
 
 def registry_host(ko_docker_repo: str) -> str:
@@ -354,13 +463,15 @@ def wait_for_job(name: str, timeout_seconds: int) -> str:
     return "timeout"
 
 
-SANDBOX_CLASSES = ("gvisor", "microvm")
-
-
 def validate_and_normalize_tests(tests: list[dict[str, Any]]) -> None:
     """Fail fast (ValueError) on malformed entries, before any cluster
     work: the type-independent fields here, everything else via the
     type's validate hook."""
+    names = [t.get("name") for t in tests]
+    duplicates = sorted({n for n in names if names.count(n) > 1}, key=str)
+    if duplicates:
+        # A run is stored under its test's name and the invocation's run_ts.
+        raise ValueError(f"test names must be unique: {', '.join(map(str, duplicates))}")
     for t in tests:
         name = t.get("name")
         if not t.get("targetCluster"):
@@ -386,22 +497,31 @@ def validate_and_normalize_tests(tests: list[dict[str, Any]]) -> None:
         if ttype == "locust":
             # A malformed --metadata fails here rather than mid-sweep.
             split_metadata_flag(t)
+        elif "evaluations" in t:
+            # Only the locust runner judges evaluations (runner.py --test-entry).
+            raise ValueError(f"test {name!r}: 'evaluations' is supported only for type locust")
         isolate_block(t)
 
 
 def substrate_args(test: dict[str, Any]) -> list[str]:
-    """Return the hack/install-ate.sh --deploy-ate-system arguments for a
-    tests.yaml entry: its ateArgs, then the fake data plane flag its isolate
-    block asks for. The teardown needs no matching flag: --delete-ate-system
-    removes the fake data plane whether or not it was installed."""
-    return [*test.get("ateArgs", []), *isolate_install_args(test)]
+    """Return the ate-setup deploy ate-system arguments for a
+    tests.yaml entry: its ateArgs, the fake data plane flag its isolate block
+    asks for, and --sandbox-classes=<sandboxClass> so gVisor runs do not need
+    write access to <BUCKET_NAME>-assets. The teardown needs no matching flag:
+    delete ate-system removes the fake data plane and any SandboxConfigs
+    whether or not they were installed."""
+    args = [*test.get("ateArgs", []), *isolate_install_args(test)]
+    if not any(a == "--sandbox-classes" or a.startswith("--sandbox-classes=") for a in args):
+        args.append(f"--sandbox-classes={test.get('sandboxClass', 'gvisor')}")
+    return args
 
 
 # ate-api-server enforces authorization, and the runner Job calls it with its
 # pod certificate as BENCHMARK_RUNNER_PRINCIPAL. Each test reinstalls
 # Substrate, so making the runner a bootstrap owner on every install grants it
 # global owner for exactly the life of that install. kubectl-ate's principal
-# stays an owner for the workload and teardown steps.
+# stays an owner for the workload and teardown steps. The Envoy ingress router
+# also requires an allowlist of client SPIFFE IDs on every install.
 BENCHMARK_RUNNER_PRINCIPAL = "spiffe://cluster.local/ns/benchmarking/sa/benchmark-runner"
 CLIENT_PRINCIPAL = "system:serviceaccount:ate-system:ate-client"
 
@@ -410,26 +530,13 @@ def deploy_substrate(ate_args: Iterable[str] = ()) -> None:
     env = {
         **os.environ,
         "ATE_API_AUTHZ_BOOTSTRAP_OWNERS": f"{CLIENT_PRINCIPAL},{BENCHMARK_RUNNER_PRINCIPAL}",
+        "ATE_INGRESS_ALLOWED_SPIFFE_IDS": BENCHMARK_RUNNER_PRINCIPAL,
     }
-    run(["hack/install-ate.sh", "--deploy-ate-system", *(str(a) for a in ate_args)], env=env)
+    run(["go", "run", "./cmd/ate-setup", "deploy", "ate-system", *(str(a) for a in ate_args)], env=env)
 
 
 def teardown_substrate() -> None:
-    run_no_check(["hack/install-ate.sh", "--delete-ate-system"])
-
-
-def install_microvm_deps() -> None:
-    """Stage kata/cloud-hypervisor assets and apply the cluster-wide
-    microvm SandboxConfig. Required before a microvm WorkerPool can run
-    actors; must run after deploy_substrate() (which installs the CRDs)."""
-    run(["hack/install-microvm-deps.sh", "--install"])
-
-
-def teardown_microvm_deps() -> None:
-    """Remove the microvm SandboxConfig. Must run before
-    teardown_substrate(), which deletes the SandboxConfig CRD (and would
-    prevent this from succeeding via kubectl)."""
-    run_no_check(["hack/install-microvm-deps.sh", "--delete"])
+    run_no_check(["go", "run", "./cmd/ate-setup", "delete", "ate-system"])
 
 
 def deploy_workloads(
@@ -449,15 +556,16 @@ def deploy_workloads(
         "--sandbox-class",
         sandbox_class,
     ]
-    # Empty keeps the default in workloads/deploy.sh (256Mi, the microvm
-    # minimum); RAM-consuming suites set actorMemory in tests.yaml.
+    # Empty keeps the default in workloads/deploy.sh (256Mi); RAM-consuming
+    # suites set actorMemory in tests.yaml.
     if actor_memory:
         cmd += ["--actor-memory", actor_memory]
     # Empty keeps the default in workloads/deploy.sh (1 CPU). The scheduler
     # books the limit against worker CPU capacity, so dense suites set
     # actorCPU in tests.yaml to fit more actors per worker.
+    # str() because a whole number of cores (actorCPU: 1) parses as an int.
     if actor_cpu:
-        cmd += ["--actor-cpu", actor_cpu]
+        cmd += ["--actor-cpu", str(actor_cpu)]
     # Empty leaves the worker pods unsized; set workerMemory in tests.yaml to
     # control how many workers the scheduler packs onto a node.
     if worker_memory:
@@ -472,8 +580,12 @@ def deploy_workloads(
     run(cmd)
 
 
-def teardown_workloads() -> None:
-    run_no_check(["benchmarking/workloads/deploy.sh", "--delete"])
+def teardown_test_workloads(test_types: Iterable[str]) -> None:
+    types = list(test_types)
+    if any(TYPES[t].USES_SHARED_WORKLOADS for t in types):
+        run_no_check(["benchmarking/workloads/deploy.sh", "--delete"])
+    for t in types:
+        TYPES[t].teardown_workloads()
 
 
 def run_test(
@@ -481,6 +593,7 @@ def run_test(
     image: str,
     dest: str,
     commit: str,
+    run_ts: int,
     manifests_dir: str = MANIFESTS_DIR,
 ) -> str:
     name = test["name"]
@@ -491,6 +604,7 @@ def run_test(
         "TAG": commit,
         "NAME": name,
         "DEST": dest,
+        "RUN_TS": run_ts,
     }
     mod = TYPES[test_type(test)]
     tmpl = mod.job_tmpl(manifests_dir)
@@ -502,6 +616,9 @@ def run_test(
     if test_type(test) == "locust":
         flags, own = split_metadata_flag(test)
         flags += ["--metadata", json.dumps({**run_metadata(), **own})]
+        # The whole entry, so runner features (such as observers or evaluations)
+        # read what they need without adding a new flag per field.
+        flags += ["--test-entry", json.dumps(test)]
     manifest = render_template(tmpl, subs, flags)
     wait_for_no_active_runners()
     print(f"Submitting Job {job}", flush=True)
@@ -561,79 +678,97 @@ def write_junit_xml(
 
 def main() -> None:
     args = parse_args()
-
-    # Config-independent setup: DIND + clone the substrate branch once.
-    wait_for_docker()
-    run(
-        [
-            "git",
-            "clone",
-            "--depth",
-            "1",
-            "--branch",
-            args.branch,
-            args.repo,
-            SUBSTRATE_DIR,
-        ]
-    )
-    os.chdir(SUBSTRATE_DIR)
-    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    print(f"Building commit {commit}", flush=True)
-
+    substrate_dir = args.substrate_dir or SUBSTRATE_DIR
     tests = yaml.safe_load(Path(args.tests).read_text())["tests"]
-    print(f"Running {len(tests)} test(s)", flush=True)
     try:
+        tests = select_tests(tests, args.test_name)
+        print(f"Running {len(tests)} test(s)", flush=True)
         validate_and_normalize_tests(tests)
         # Checks BENCHMARK_METADATA only; cluster vars may not be set yet.
         run_metadata()
+        check_env_files(tests, args, substrate_dir)
     except ValueError as e:
         sys.exit(str(e))
 
-    # Per-target-cluster caches: re-running setup for the same target
-    # cluster is wasted work, so we track what was last set up and only
-    # redo it when the target cluster name changes (substrate images get
-    # rebuilt by install-ate.sh each test anyway via ko apply). Runner
-    # images are built lazily per test type, so a locust-only tests.yaml
-    # never builds the nighthawk image and vice versa.
-    last_target = None
+    # gcloud get-credentials writes the cluster into KUBECONFIG and makes it
+    # the current context, so give the run its own file rather than the
+    # caller's ~/.kube/config. Set in _ORIG_ENV too, so it survives
+    # apply_env_file's reset.
+    kubeconfig_dir = tempfile.TemporaryDirectory(prefix="orchestrator-")
+    atexit.register(kubeconfig_dir.cleanup)
+    kubeconfig = str(Path(kubeconfig_dir.name) / "kubeconfig")
+    _ORIG_ENV["KUBECONFIG"] = os.environ["KUBECONFIG"] = kubeconfig
+
+    # Every run of this invocation is stored under this timestamp (runner.py
+    # --run-ts), so a run finds another test's run of the invocation by it.
+    run_ts = int(time.time())
+    print(f"Storing runs under run_ts={run_ts}", flush=True)
+
+    # Config-independent setup: docker, then the substrate checkout.
+    wait_for_docker()
+    if not args.substrate_dir:
+        run(
+            [
+                "git",
+                "clone",
+                "--depth",
+                "1",
+                "--branch",
+                args.branch,
+                args.repo,
+                substrate_dir,
+            ]
+        )
+    os.chdir(substrate_dir)
+    tag = build_tag(substrate_dir)
+    print(f"Building {tag} from {substrate_dir}", flush=True)
+
+    # Per-env-file caches: re-running setup for the same env file is
+    # wasted work, so we track what was last set up and only redo it when
+    # the env file changes (substrate images get rebuilt by ate-setup each
+    # test anyway via ko). Runner images are built lazily per test type, so
+    # a locust-only tests.yaml never builds the nighthawk image and vice
+    # versa.
+    last_env_file = None
     images: dict[str, str] = {}
     results = []
 
     for i, test in enumerate(tests):
-        target_cluster = test["targetCluster"]
+        env_file = env_file_for(test, args)
         print(
-            f"\n=== test {i + 1}/{len(tests)}: {test['name']} (targetCluster={target_cluster}) ===",
+            f"\n=== test {i + 1}/{len(tests)}: {test['name']} (env file {env_file}) ===",
             flush=True,
         )
 
         try:
-            apply_target_cluster(target_cluster, args.target_cluster_dir)
+            apply_env_file(env_file, substrate_dir)
         except Exception as e:
-            print(
-                f"Failed to apply target cluster {target_cluster!r}: {e}",
-                flush=True,
-            )
+            print(f"Failed to apply env file {env_file}: {e}", flush=True)
             results.append((test["name"], "config-error", 0.0, str(e)))
+            clear_env_file(env_file, substrate_dir)
             continue
+        # The env file may export a KUBECONFIG of its own.
+        os.environ["KUBECONFIG"] = kubeconfig
 
         try:
-            if target_cluster != last_target:
-                gcloud_setup_for_target_cluster()
+            if env_file != last_env_file:
+                # A --substrate-dir run pushes with the docker auth the
+                # caller already has.
+                gcloud_setup_for_target_cluster(
+                    configure_docker=not args.substrate_dir
+                )
                 images = {}
-                last_target = target_cluster
+                last_env_file = env_file
             ttype = test_type(test)
             if ttype not in images:
-                images[ttype] = TYPES[ttype].build_image(commit)
+                images[ttype] = TYPES[ttype].build_image(tag)
 
             # Idempotent sweep before anything else: a previous CronJob
             # fire that crashed mid-test (or any other process that left
             # state behind) would otherwise leak its substrate + workloads
             # into this run. All teardowns use --ignore-not-found, so
-            # this is cheap on a clean cluster. Order matters:
-            # microvm-deps deletes a SandboxConfig CR, which requires the
-            # SandboxConfig CRD that teardown_substrate removes.
-            teardown_workloads()
-            teardown_microvm_deps()
+            # this is cheap on a clean cluster.
+            teardown_test_workloads(TYPES)
             teardown_substrate()
 
             sandbox_class = test.get("sandboxClass", "gvisor")
@@ -643,25 +778,23 @@ def main() -> None:
             try:
                 deploy_substrate(substrate_args(test))
                 TYPES[ttype].pre_test(test)
-                # install-microvm-deps needs the CRDs from deploy_substrate;
-                # deploy_workloads needs the microvm SandboxConfig.
-                if sandbox_class == "microvm":
-                    install_microvm_deps()
-                deploy_workloads(
-                    test.get("workerCount", 1),
-                    sandbox_class,
-                    test.get("actorMemory", ""),
-                    test.get("workerWaitTimeout", ""),
-                    test.get("workerMemory", ""),
-                    isolate_workload_args(test),
-                    test.get("actorCPU", ""),
-                )
+                if TYPES[ttype].USES_SHARED_WORKLOADS:
+                    deploy_workloads(
+                        test.get("workerCount", 1),
+                        sandbox_class,
+                        test.get("actorMemory", ""),
+                        test.get("workerWaitTimeout", ""),
+                        test.get("workerMemory", ""),
+                        isolate_workload_args(test),
+                        test.get("actorCPU", ""),
+                    )
                 try:
                     status = run_test(
                         test,
                         images[ttype],
                         args.dest,
-                        commit,
+                        tag,
+                        run_ts,
                         args.manifests_dir,
                     )
                     if status != "complete":
@@ -675,18 +808,15 @@ def main() -> None:
             finally:
                 # Always tear down, even if deploy or run failed, so the
                 # next test (and the next CronJob fire) starts clean.
-                # microvm-deps must go before substrate for the same reason
-                # as above.
-                teardown_workloads()
-                teardown_microvm_deps()
+                teardown_test_workloads([ttype])
                 teardown_substrate()
             duration = time.time() - start_time
             results.append((test["name"], status, duration, failure_msg))
         finally:
-            # Drop .ate-dev-env.sh so the next test cannot accidentally
-            # inherit this one's cluster/project if the next
-            # apply_target_cluster fails partway through.
-            clear_target_cluster()
+            # Drop the copied .ate-dev-env.sh so the next test cannot
+            # accidentally inherit this one's cluster/project if the next
+            # apply_env_file fails partway through.
+            clear_env_file(env_file, substrate_dir)
 
     print("\n=== summary ===", flush=True)
     failed = 0

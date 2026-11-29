@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -50,7 +50,7 @@ func startTestUDPHandler(t *testing.T, upstreams []string, configure func(*udpHa
 
 	lim := newLimiter()
 	pending := newPendingRequests(lim)
-	dnsH := newDNSHandler(pending, lim, nil)
+	dnsH := newDNSHandler(pending, lim, nil, nil)
 	h := newUDPHandler(ingress, egress, udpAddrs, dnsH, pending)
 	if configure != nil {
 		configure(h, dnsH)

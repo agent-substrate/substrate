@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -24,12 +24,12 @@ import (
 	"testing"
 	"time"
 
+	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/api/credprovider/v1"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/protoredact"
 	"go.ate.dev/substrate/internal/serverboot"
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
-	"go.ate.dev/substrate/pkg/proto/credproviderpb"
 	epb "google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -396,9 +396,9 @@ func TestServerUnaryInterceptorResponseLogMasksActorJWT(t *testing.T) {
 	log := captureDefaultLog(t)
 
 	const token = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhY3RvciJ9.c2lnbmF0dXJl"
-	resp := &ateapipb.MintActorJwtResponse{ActorJwt: token}
+	resp := &ateapi.MintActorJwtResponse{ActorJwt: token}
 
-	got, err := ServerUnaryInterceptor(context.Background(), &ateapipb.MintActorJwtRequest{}, &grpc.UnaryServerInfo{FullMethod: "/ateapi.Control/MintActorJwt"}, func(ctx context.Context, req interface{}) (interface{}, error) {
+	got, err := ServerUnaryInterceptor(context.Background(), &ateapi.MintActorJwtRequest{}, &grpc.UnaryServerInfo{FullMethod: "/substrate.ateapi.v1.Control/MintActorJwt"}, func(ctx context.Context, req interface{}) (interface{}, error) {
 		return resp, nil
 	})
 	if err != nil {
@@ -412,7 +412,7 @@ func TestServerUnaryInterceptorResponseLogMasksActorJWT(t *testing.T) {
 	if !strings.Contains(gotLog, `"actor_jwt":"`+protoredact.Placeholder+`"`) {
 		t.Fatalf("log does not show the redacted actor_jwt: %s", gotLog)
 	}
-	if got.(*ateapipb.MintActorJwtResponse).GetActorJwt() != token {
+	if got.(*ateapi.MintActorJwtResponse).GetActorJwt() != token {
 		t.Fatalf("interceptor mutated the response returned to the client")
 	}
 }
@@ -420,8 +420,8 @@ func TestServerUnaryInterceptorResponseLogMasksActorJWT(t *testing.T) {
 func TestInternalServerUnaryInterceptorLogMasksBytesFields(t *testing.T) {
 	log := captureDefaultLog(t)
 
-	resp := &credproviderpb.FetchSecretResponse{OpaqueBytes: []byte("hunter2-hunter2")}
-	_, err := InternalServerUnaryInterceptor(context.Background(), &credproviderpb.FetchSecretRequest{Uri: "ate-secret://kubernetes.io/ns/name"}, &grpc.UnaryServerInfo{FullMethod: "/credprovider.CredentialProvider/FetchSecret"}, func(ctx context.Context, req interface{}) (interface{}, error) {
+	resp := &credprovider.FetchSecretResponse{OpaqueBytes: []byte("hunter2-hunter2")}
+	_, err := InternalServerUnaryInterceptor(context.Background(), &credprovider.FetchSecretRequest{Uri: "ate-secret://kubernetes.io/ns/name"}, &grpc.UnaryServerInfo{FullMethod: "/substrate.credprovider.v1.CredentialProvider/FetchSecret"}, func(ctx context.Context, req interface{}) (interface{}, error) {
 		return resp, nil
 	})
 	if err != nil {
@@ -444,14 +444,153 @@ func TestInternalServerUnaryInterceptorLogMasksBytesFields(t *testing.T) {
 }
 
 func TestServerUnaryInterceptorLogsNilResponseOnHandlerError(t *testing.T) {
-	log := captureDefaultLog(t)
-	_, err := ServerUnaryInterceptor(context.Background(), &ateapipb.MintActorJwtRequest{}, &grpc.UnaryServerInfo{FullMethod: "/ateapi.Control/MintActorJwt"}, func(ctx context.Context, req interface{}) (interface{}, error) {
-		return nil, apierror.PermissionDenied("no")
-	})
-	if status.Code(err) != codes.PermissionDenied {
-		t.Fatalf("err = %v", err)
+	tests := []struct {
+		name   string
+		method string
+		resp   any
+	}{
+		{name: "nil", method: "/substrate.ateapi.v1.Control/MintActorJwt", resp: nil},
+		// The generated handlers return a typed nil on error; a List call must
+		// not log it as an elided response.
+		{name: "typed nil List response", method: "/substrate.ateapi.v1.Control/ListActors", resp: (*ateapi.ListActorsResponse)(nil)},
 	}
-	if !strings.Contains(log.String(), `"resp":null`) {
-		t.Errorf("nil response should log as null: %s", log.String())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			log := captureDefaultLog(t)
+			_, err := ServerUnaryInterceptor(context.Background(), "request", &grpc.UnaryServerInfo{FullMethod: tt.method}, func(ctx context.Context, req interface{}) (interface{}, error) {
+				return tt.resp, apierror.PermissionDenied("no")
+			})
+			if status.Code(err) != codes.PermissionDenied {
+				t.Fatalf("err = %v", err)
+			}
+			if !strings.Contains(log.String(), `"resp":null`) {
+				t.Errorf("nil response should log as null: %s", log.String())
+			}
+		})
+	}
+}
+
+func TestServerUnaryInterceptorElidesListResponses(t *testing.T) {
+	log := captureDefaultLog(t)
+
+	resp := &ateapi.ListActorsResponse{Actors: []*ateapi.Actor{{Metadata: &ateapi.ResourceMetadata{Name: "gym-0123456789ab"}}}}
+	got, err := ServerUnaryInterceptor(context.Background(), &ateapi.ListActorsRequest{Atespace: "nemo-gym"}, &grpc.UnaryServerInfo{FullMethod: "/substrate.ateapi.v1.Control/ListActors"}, func(ctx context.Context, req interface{}) (interface{}, error) {
+		return resp, nil
+	})
+	if err != nil {
+		t.Fatalf("ServerUnaryInterceptor failed: %v", err)
+	}
+	if gotLog := log.String(); strings.Contains(gotLog, "gym-0123456789ab") || !strings.Contains(gotLog, "ListActors response elided") {
+		t.Fatalf("list response not elided from the log: %s", gotLog)
+	}
+	if len(got.(*ateapi.ListActorsResponse).GetActors()) != 1 {
+		t.Fatalf("interceptor mutated the response returned to the client")
+	}
+}
+
+func TestServerUnaryInterceptorDebugInfo(t *testing.T) {
+	cause := errors.New("row version 4 != 5")
+
+	tests := []struct {
+		name             string
+		includeDebugInfo bool
+		handlerErr       error
+		wantCode         codes.Code
+		wantMsg          string
+		wantDebugDetail  string
+		wantLogSubstr    string
+	}{
+		{
+			name:             "cause logged but omitted from status when disabled",
+			includeDebugInfo: false,
+			handlerErr:       apierror.Aborted("concurrent update conflict, please retry").WithCause(cause),
+			wantCode:         codes.Aborted,
+			wantMsg:          "concurrent update conflict, please retry",
+			wantDebugDetail:  "",
+			wantLogSubstr:    "row version 4 != 5",
+		},
+		{
+			name:             "cause attached as DebugInfo when enabled",
+			includeDebugInfo: true,
+			handlerErr:       apierror.Aborted("concurrent update conflict, please retry").WithCause(cause),
+			wantCode:         codes.Aborted,
+			wantMsg:          "concurrent update conflict, please retry",
+			wantDebugDetail:  "concurrent update conflict, please retry: row version 4 != 5",
+			wantLogSubstr:    "row version 4 != 5",
+		},
+		{
+			name:             "wrapped apierror attached as DebugInfo when enabled",
+			includeDebugInfo: true,
+			handlerErr:       fmt.Errorf("step Load: %w", apierror.NotFound("actor not found")),
+			wantCode:         codes.NotFound,
+			wantMsg:          "actor not found",
+			wantDebugDetail:  "step Load: actor not found",
+			wantLogSubstr:    "step Load: actor not found",
+		},
+		{
+			name:             "wrapped apierror omitted from DebugInfo when disabled",
+			includeDebugInfo: false,
+			handlerErr:       fmt.Errorf("step Load: %w", apierror.NotFound("actor not found")),
+			wantCode:         codes.NotFound,
+			wantMsg:          "actor not found",
+			wantDebugDetail:  "",
+			wantLogSubstr:    "step Load: actor not found",
+		},
+		{
+			name:             "no redundant DebugInfo when full error equals status message",
+			includeDebugInfo: true,
+			handlerErr:       apierror.NotFound("actor not found"),
+			wantCode:         codes.NotFound,
+			wantMsg:          "actor not found",
+			wantDebugDetail:  "",
+			wantLogSubstr:    "actor not found",
+		},
+		{
+			name:             "no redundant DebugInfo for wrapped context error",
+			includeDebugInfo: true,
+			handlerErr:       fmt.Errorf("while loading actor: %w", context.DeadlineExceeded),
+			wantCode:         codes.DeadlineExceeded,
+			wantMsg:          "while loading actor: context deadline exceeded",
+			wantDebugDetail:  "",
+			wantLogSubstr:    "while loading actor: context deadline exceeded",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			logBuf := captureDefaultLog(t)
+
+			interceptor := NewServerUnaryInterceptor(tt.includeDebugInfo)
+			_, err := interceptor(context.Background(), "request", &grpc.UnaryServerInfo{FullMethod: "/test.Service/Method"}, func(ctx context.Context, req any) (any, error) {
+				return nil, tt.handlerErr
+			})
+			if err == nil {
+				t.Fatal("expected error, got nil")
+			}
+
+			st, ok := status.FromError(err)
+			if !ok {
+				t.Fatalf("expected gRPC status error, got %v", err)
+			}
+			if st.Code() != tt.wantCode {
+				t.Errorf("code = %v, want %v", st.Code(), tt.wantCode)
+			}
+			if st.Message() != tt.wantMsg {
+				t.Errorf("message = %q, want %q", st.Message(), tt.wantMsg)
+			}
+
+			var gotDebugDetail string
+			for _, d := range st.Details() {
+				if info, ok := d.(*epb.DebugInfo); ok {
+					gotDebugDetail = info.GetDetail()
+				}
+			}
+			if gotDebugDetail != tt.wantDebugDetail {
+				t.Errorf("DebugInfo.Detail = %q, want %q", gotDebugDetail, tt.wantDebugDetail)
+			}
+			if !strings.Contains(logBuf.String(), tt.wantLogSubstr) {
+				t.Errorf("RPC log %q does not contain %q", logBuf.String(), tt.wantLogSubstr)
+			}
+		})
 	}
 }

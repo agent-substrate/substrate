@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -39,12 +39,12 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"go.ate.dev/substrate/api/credprovider/v1"
 	"go.ate.dev/substrate/internal/credbundle"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/serverboot"
 	"go.ate.dev/substrate/internal/version"
-	"go.ate.dev/substrate/pkg/proto/credproviderpb"
 )
 
 const serviceName = "credprovider"
@@ -53,7 +53,7 @@ var (
 	listenAddr   = pflag.String("listen-address", ":50051", "gRPC listen address")
 	metricsAddr  = pflag.String("metrics-address", ":9090", "Prometheus /metrics HTTP listen address")
 	healthAddr   = pflag.String("health-address", ":9091", "/readyz and /healthz HTTP listen address")
-	statusAddr   = pflag.String("status-address", ":4040", "/statusz HTTP listen address; empty disables the page")
+	statusAddr   = pflag.String("status-address", "127.0.0.1:4040", "/statusz HTTP listen address; defaults to loopback for port-forward access; empty disables the page")
 	serverBundle = pflag.String("server-cred-bundle", "", "credential bundle (PEM key+chain) presented for serving TLS (required)")
 	clientCAFile = pflag.String("client-ca-file", "", "CA bundle that caller (injector) client certificates must chain to (required)")
 	// The injector is the only caller allowed to fetch secrets. Its identity
@@ -65,6 +65,7 @@ var (
 	drainGrace       = pflag.Duration("drain-grace", 5*time.Second, "how long to wait for in-flight RPCs on shutdown before a hard stop")
 	kubeAPIQPS       = pflag.Float32("kube-api-qps", 50, "Sustained queries per second allowed against the Kubernetes API.")
 	kubeAPIBurst     = pflag.Int("kube-api-burst", 100, "Burst queries allowed against the Kubernetes API.")
+	secretCacheTTL   = pflag.Duration("secret-cache-ttl", 10*time.Second, "How long a Secret read from Kubernetes is reused before reading it again, which bounds how long a rotated or relabeled Secret keeps serving its old value. 0 disables the cache (concurrent fetches of one Secret still share a read)")
 	previewFlags     = pflag.StringSlice("preview", nil, "Preview gates to enable.")
 )
 
@@ -96,6 +97,10 @@ func run(ctx context.Context) error {
 
 	go serverboot.StartMetricsServer(ctx, *metricsAddr)
 
+	if *secretCacheTTL < 0 {
+		return fmt.Errorf("--secret-cache-ttl must not be negative, got %s (0 disables the cache)", *secretCacheTTL)
+	}
+
 	client, err := newKubeClient()
 	if err != nil {
 		return fmt.Errorf("kubernetes client: %w", err)
@@ -122,8 +127,8 @@ func run(ctx context.Context) error {
 		grpc.Creds(creds),
 	)
 	reflection.Register(srv)
-	provider := NewServer(client, nsAuth)
-	credproviderpb.RegisterCredentialProviderServer(srv, provider)
+	provider := NewServer(client, nsAuth, *secretCacheTTL)
+	credprovider.RegisterCredentialProviderServer(srv, provider)
 
 	lis, err := (&net.ListenConfig{}).Listen(ctx, "tcp", *listenAddr)
 	if err != nil {

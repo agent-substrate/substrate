@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # The ActorTemplate of the cross-atespace security fixture: a
-# protojson-shaped ateapipb.ActorTemplate created through the ate API by
+# protojson-shaped ateapi.ActorTemplate created through the ate API by
 # e2e.DeploySubstrateFixture.
 #
 # BOTH atespaces deploy this same file. They differ only in the ${FIXTURE_SUFFIX}
@@ -72,9 +72,5 @@ volumes:
   durableDir: {}
 resources:
   limits:
-  - name: cpu
-    quantity: "1"
-  - name: memory
-    quantity: 512Mi
-snapshotConfig:
-  storageLocation: gs://${BUCKET_NAME}/ate-e2e${FIXTURE_SUFFIX}/
+    cpuMillicores: 1000
+    memoryBytes: 536870912 # 512Mi

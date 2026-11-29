@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -49,14 +49,10 @@ type Demo interface {
 	Settings() []config.Setting
 	// Deploy installs the demo.
 	Deploy(ctx context.Context, e *steps.Env) error
-	// Delete removes the demo. It must succeed on a cluster where the demo was
-	// never installed, because DeleteAll runs every demo's Delete.
-	Delete(ctx context.Context, e *steps.Env) error
-}
-
-// kindOnlyDemo is implemented by demos that cannot run on GKE.
-type kindOnlyDemo interface {
-	KindOnly() bool
+	// Delete removes the demo and returns the namespaces it left terminating,
+	// for the caller to wait on. It must succeed on a cluster where the demo
+	// was never installed, because DeleteAll runs every demo's Delete.
+	Delete(ctx context.Context, e *steps.Env) ([]string, error)
 }
 
 // registry holds every demo, keyed by name.
@@ -97,30 +93,13 @@ func All() []Demo {
 	return list
 }
 
-// For returns the demos that apply to cfg, sorted by name.
-//
-// Kind-only demos are filtered out for non-Kind installs, mirroring how the
-// autoscaled-workerpool demo only registered itself with the shell installer
-// when ATE_INSTALL_KIND was true. DeleteAll iterates this, so a GKE teardown
-// does not try to delete resources that could never have been installed.
-func For(cfg *config.Config) []Demo {
-	var list []Demo
-	for _, d := range All() {
-		if ko, ok := d.(kindOnlyDemo); ok && ko.KindOnly() && !cfg.Kind {
-			continue
-		}
-		list = append(list, d)
-	}
-	return list
-}
-
-// Deleters returns the demos that apply to cfg as the narrower interface
+// Deleters returns every registered demo as the narrower interface
 // [steps.Env.DeleteAll] takes.
 //
 // The conversion lives here because the dependency only runs one way: the demos
 // import steps for Env, so steps cannot name this package's Demo.
-func Deleters(cfg *config.Config) []steps.Deleter {
-	list := For(cfg)
+func Deleters() []steps.Deleter {
+	list := All()
 	deleters := make([]steps.Deleter, 0, len(list))
 	for _, d := range list {
 		deleters = append(deleters, d)

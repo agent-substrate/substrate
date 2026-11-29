@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -12,8 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Build-time dependencies for generate.sh and for the nighthawk-ingress
-# image's descriptor build. Kept apart from the load test's runtime
+# Build-time dependencies for generate.sh and for the descriptor build of the
+# nighthawk-ingress and nighthawk-egress images. Kept apart from the load test's runtime
 # requirements.txt so that generating the protos does not pull in locust, the
 # opentelemetry exporters and google-cloud-storage.
 #
@@ -24,4 +24,4 @@
 # itself. When bumping this pin, keep the floors in ../requirements.txt and
 # ../../nighthawk-ingress/requirements.txt at or above the versions the new
 # gencode reports.
-grpcio-tools==1.81.1
+grpcio-tools==1.84.1

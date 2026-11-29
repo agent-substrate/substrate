@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sync"
 
 	"golang.org/x/sys/unix"
 )
@@ -28,8 +29,10 @@ import (
 // 622 — so the node is nowhere near a ceiling and what limits a snapshot upload is how
 // early the streams can all start.
 const (
-	// sparsePartTarget is the populated source bytes per part. Parts smaller than this
-	// stop amortizing the ~0.25s a part upload costs before it transfers anything.
+	// sparsePartTarget is the populated bytes each part aims for. Every part costs
+	// about 0.25s before it sends anything, so smaller parts waste time. The exception
+	// is a file under twice this size, which still splits into two smaller parts.
+	// Uploading it as one stream would reserve the node's whole upload budget.
 	sparsePartTarget = 64 << 20
 	// sparseMaxParts caps the fan-out: past a dozen streams per-stream throughput falls
 	// faster than the extra parallelism gains.
@@ -101,14 +104,18 @@ func planSparseParts(exts []extentRange, populated int64, n int) [][]extentRange
 	return groups
 }
 
-// sparsePartCount picks how many parts to split a snapshot into.
-func sparsePartCount(populated int64) int {
-	n := int(populated / sparsePartTarget)
-	if n < 1 {
-		n = 1
+// sparsePartCount picks how many parts to split a snapshot into. A snapshot
+// whose encoded stream can reach uploadCompositeMin splits into at least two
+// range parts so it does not fall back to a single-stream composite upload.
+func sparsePartCount(populated int64, extents int) int {
+	if populated < sparsePartTarget && sparseEncodedBound(populated, extents) < uploadCompositeMin {
+		return 1
 	}
-	return min(n, sparseMaxParts)
+	return min(max(int(populated/sparsePartTarget), 2), sparseMaxParts)
 }
+
+// sparseCopyPool holds the 1 MiB buffers parts read the source through.
+var sparseCopyPool = sync.Pool{New: func() any { b := make([]byte, 1<<20); return &b }}
 
 // writeSparsePart writes one part's share of the sparse-extent stream: the header and
 // totalSize when it is the first part, its own extents, and the end sentinel when it is
@@ -122,14 +129,18 @@ func writeSparsePart(dst io.Writer, src *os.File, size int64, ranges []extentRan
 			return err
 		}
 	}
-	zw := newSerialZstd(dst)
+	// Sized frames rather than one streaming frame per part, so a restore can split
+	// the part and decode its frames in parallel.
+	zw := newParZstd(dst, 1)
 	if first {
 		if err := binary.Write(zw, binary.LittleEndian, size); err != nil {
 			zw.Close()
 			return err
 		}
 	}
-	buf := make([]byte, 1<<20)
+	bp := sparseCopyPool.Get().(*[]byte)
+	defer sparseCopyPool.Put(bp)
+	buf := *bp
 	for _, e := range ranges {
 		if err := binary.Write(zw, binary.LittleEndian, e.off); err != nil {
 			zw.Close()

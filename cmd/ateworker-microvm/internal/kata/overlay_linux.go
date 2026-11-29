@@ -1,6 +1,6 @@
 //go:build linux
 
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -39,6 +39,7 @@ import (
 	"time"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/child"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/third_party/kata/agentpb"
 	"go.ate.dev/substrate/internal/ocispec"
 	"golang.org/x/sys/unix"
@@ -126,8 +127,19 @@ func virtiofsdArgs(o VirtiofsdOptions) []string {
 	return []string{
 		"--socket-path=" + o.SocketPath,
 		"--shared-dir=" + o.SharedDir,
+		// Namespace isolation uses pivot_root, not the separate chroot mode.
+		"--sandbox=namespace",
+		"--seccomp=kill",
+		// Track inodes with O_PATH fds. In any other mode virtiofsd adds
+		// DAC_READ_SEARCH to its child set, which the worker does not grant,
+		// and exits at startup. The default (prefer) would use fds here
+		// anyway: the shared directory is on the worker's overlayfs rootfs,
+		// which cannot produce decodable file handles.
+		"--inode-file-handles=never",
 		"--cache=auto",
-		"--thread-pool-size=1",
+		// No thread pool: the queue thread serves each request under the vring
+		// lock, so a snapshot's GET_VRING_BASE waits for the request in flight.
+		"--thread-pool-size=0",
 		"--announce-submounts",
 		"--migration-mode", "find-paths",
 		// The default (abort) makes a snapshot unrestorable if the guest still
@@ -140,7 +152,7 @@ func virtiofsdArgs(o VirtiofsdOptions) []string {
 // StartVirtiofsd launches virtiofsd in find-paths migration mode serving o.SharedDir
 // on o.SocketPath, and waits for the socket to appear. The returned cmd outlives the
 // caller's ctx (CH demand-pages from it under the running VM); the caller owns it.
-func StartVirtiofsd(ctx context.Context, o VirtiofsdOptions) (*exec.Cmd, error) {
+func StartVirtiofsd(ctx context.Context, o VirtiofsdOptions) (*child.Process, error) {
 	bin := o.Binary
 	if bin == "" {
 		bin = "virtiofsd"
@@ -150,15 +162,15 @@ func StartVirtiofsd(ctx context.Context, o VirtiofsdOptions) (*exec.Cmd, error) 
 	cmd.Stdout = o.Log
 	cmd.Stderr = o.Log
 	cmd.SysProcAttr = o.SysProcAttr
-	if err := cmd.Start(); err != nil {
+	proc, err := child.Start(cmd)
+	if err != nil {
 		return nil, fmt.Errorf("starting virtiofsd: %w", err)
 	}
 	if err := waitForSocket(ctx, o.SocketPath, virtiofsdSocketTimeout); err != nil {
-		_ = cmd.Process.Kill()
-		_, _ = cmd.Process.Wait()
+		proc.Stop()
 		return nil, err
 	}
-	return cmd, nil
+	return proc, nil
 }
 
 const (
@@ -205,19 +217,12 @@ func Unmount(dst string) {
 	}
 }
 
-// RemountReadOnly remounts a bind mount at dst as read-only, preserving existing
-// per-mount flags (nosuid, nodev, noexec, etc.) like libmount's remount,bind,ro.
+// RemountReadOnly makes the mount at dst and every mount beneath it read-only,
+// keeping their other flags. They are also made private, otherwise a mount made
+// under the source later would propagate in writable.
 func RemountReadOnly(dst string) error {
-	var st unix.Statfs_t
-	if err := unix.Statfs(dst, &st); err != nil {
-		return fmt.Errorf("statfs %q: %w", dst, err)
-	}
-	flags := unix.MS_BIND | unix.MS_REMOUNT | unix.MS_RDONLY |
-		int(st.Flags&(unix.ST_NOSUID|unix.ST_NODEV|unix.ST_NOEXEC|unix.ST_NOATIME|unix.ST_NODIRATIME))
-	if err := unix.Mount("", dst, "", uintptr(flags), ""); err != nil {
-		return err
-	}
-	return nil
+	attr := &unix.MountAttr{Attr_set: unix.MOUNT_ATTR_RDONLY, Propagation: unix.MS_PRIVATE}
+	return unix.MountSetattr(unix.AT_FDCWD, dst, unix.AT_RECURSIVE, attr)
 }
 
 // StageImageVolume bind-mounts one composed image volume read-only at
@@ -428,9 +433,12 @@ type CreateSandboxOpts struct {
 // volumes every container runs on). Mirrors kata startSandbox.
 func (a *AgentClient) CreateSandboxForActor(ctx context.Context, opts CreateSandboxOpts) error {
 	storages := []*agentpb.Storage{{
-		Driver:     virtioFSDriver,
-		Source:     FsTag,
-		Fstype:     typeVirtioFS,
+		Driver: virtioFSDriver,
+		Source: FsTag,
+		Fstype: typeVirtioFS,
+		// nodev on the share itself also covers its automounted submounts,
+		// which a nodev remount of each container bind does not reach.
+		Options:    []string{"nodev"},
 		MountPoint: guestSharedDir,
 	}}
 	return a.CreateSandbox(ctx, &agentpb.CreateSandboxRequest{
@@ -458,6 +466,12 @@ func (a *AgentClient) StartRootfsContainer(ctx context.Context, cid string, spec
 		OCI:         pbSpec,
 	}); err != nil {
 		return fmt.Errorf("creating rootfs container %q: %w", cid, err)
+	}
+	// The agent gives every non-tty process a stdin pipe and keeps the write end
+	// open, so a read from stdin would block forever. Close it so the workload
+	// reads EOF, as it does from /dev/null on gVisor.
+	if err := a.CloseStdin(ctx, cid, cid); err != nil {
+		return fmt.Errorf("closing stdin of rootfs container %q: %w", cid, err)
 	}
 	if err := a.StartContainer(ctx, cid); err != nil {
 		return fmt.Errorf("starting rootfs container %q: %w", cid, err)

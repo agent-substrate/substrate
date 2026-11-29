@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -21,7 +21,6 @@
 package all
 
 import (
-	_ "go.ate.dev/substrate/cmd/ate-setup/internal/demos/autoscaledworkerpool"
 	_ "go.ate.dev/substrate/cmd/ate-setup/internal/demos/claudemultiplex"
 	_ "go.ate.dev/substrate/cmd/ate-setup/internal/demos/counter"
 	_ "go.ate.dev/substrate/cmd/ate-setup/internal/demos/countermicrovm"

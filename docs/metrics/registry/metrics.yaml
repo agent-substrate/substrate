@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -88,7 +88,7 @@ groups:
         note: >
           Logs only. It is bounded, but it is only ever recorded beside actor
           identity, which no metric may carry. The values mirror
-          ateapipb.ActorState with the ACTOR_STATE_ prefix dropped, so the log
+          ateapi.ActorState with the ACTOR_STATE_ prefix dropped, so the log
           vocabulary and the state machine cannot fork.
         type:
           members:
@@ -104,14 +104,15 @@ groups:
               stability: development
               value: suspending
               brief: >
-                ateapi is writing a snapshot: durable for a suspend,
-                node-local for a pause.
+                ateapi is writing a snapshot: uploaded to object storage before
+                returning for a synchronous suspend, or in the background for
+                an asynchronous suspend.
             - id: suspended
               stability: development
               value: suspended
               brief: >
-                The actor holds no worker. Its latest snapshot is durable, or
-                node-local after a pause.
+                The actor holds no worker. Its latest snapshot is durable,
+                node-local, or both.
             - id: crashed
               stability: development
               value: crashed
@@ -260,16 +261,16 @@ groups:
             - id: microvm
               stability: development
               value: microvm
-              brief: A micro-VM sandbox.
+              brief: A microVM sandbox.
             - id: unknown
               stability: development
               value: unknown
               brief: >
                 The source has no class, or a class that is not in this list.
                 The default is not gvisor. Thus a bad record stays visible.
-                ateapi reports it for a Worker that CreateWorker accepted with
-                no class. atelet reports it for a snapshot manifest with no
-                class.
+                ateapi reports it for a Worker that has not registered a
+                sandbox class. atelet reports it for a snapshot
+                manifest with no class.
       - id: ate.sandbox.oom_kills
         stability: development
         type: int
@@ -298,7 +299,12 @@ groups:
             - id: local
               stability: development
               value: local
-              brief: A snapshot on the node. A pause writes it.
+              brief: >
+                The copy on the node. On checkpoint, an asynchronous suspend
+                writes local (whereas a synchronous suspend writes latest,
+                though it also keeps a copy on the node). On restore, a resume
+                reads local while the node still has the copy, after either
+                kind of suspend and whether or not the upload has finished.
             - id: latest
               stability: development
               value: latest
@@ -428,7 +434,10 @@ groups:
                 not a failure. Thus it has no error.type key. The cause can be
                 full workers, or no worker that meets the constraints, such as a
                 wrong sandbox class or a required node that is gone. Only the
-                first cause needs more workers.
+                first cause needs more workers. An actor that is larger than
+                each worker that meets its constraints gets the error outcome
+                with FailedPrecondition, because more workers of the same size
+                do not help.
             - id: error
               stability: development
               value: error
@@ -520,13 +529,21 @@ groups:
               value: unavailable
               brief: >
                 The request got an Unavailable status, or a 503 without a gRPC
-                cause. For example, a denied egress request, a failed policy or
-                credential lookup, or a full parking lot when the resume did not
-                fail with ResourceExhausted.
+                cause. For example, a failed policy or credential lookup, or a
+                full parking lot when the resume did not fail with
+                ResourceExhausted.
             - id: rate_limited
               stability: development
               value: rate_limited
               brief: The router limited the rate of the request.
+            - id: denied
+              stability: development
+              value: denied
+              brief: >
+                The router refused the request by policy, with a 403 or a
+                PermissionDenied status. For example, an egress request that
+                the actor's egress policy does not allow. It is a policy
+                decision, not a defect.
             - id: resume_error
               stability: development
               value: resume_error
@@ -569,14 +586,34 @@ groups:
               value: timeout
               brief: The time limit of the caller ended.
 
-  - id: registry.ate.sandboxassetcache
+  - id: registry.ate.filecache
     type: attribute_group
     brief: >
-      The labels of the sandbox asset cache on the node: the runsc binaries,
-      the kernels and the guest images the workers run actors with. Each actor
-      on the node links its assets from this one cache.
+      The labels of the node-local file caches: the stores atelet serves
+      hard links from, such as the sandbox asset cache. They run on one
+      store and one eviction loop, so one set of instruments describes them,
+      told apart by name.
     attributes:
-      - id: ate.sandboxassetcache.gc.outcome
+      - id: ate.filecache.name
+        stability: development
+        brief: Which file cache on the node the measurement is of.
+        type:
+          members:
+            - id: sandbox_asset
+              stability: development
+              value: sandbox_asset
+              brief: >
+                The sandbox asset cache: the runsc binaries, the kernels and
+                the guest images the workers run actors with. Each actor on
+                the node links its assets from this one cache.
+            - id: snapshot
+              stability: development
+              value: snapshot
+              brief: >
+                The snapshot cache: the files of snapshots many actors
+                restore from, a tag's or a golden's, served to each restore
+                as hard links or private copies.
+      - id: ate.filecache.gc.outcome
         stability: development
         brief: >
           The result of one eviction pass that had work to do. A pass that
@@ -592,12 +629,37 @@ groups:
               value: shortfall
               brief: >
                 The pass freed less than the budget asked. What remains is
-                linked by an actor or by a worker for its default runtime,
-                younger than the min age, or busy. The cache cannot free it.
+                linked by a consumer, such as an actor or a worker's default
+                runtime, younger than the min age, or busy. The cache cannot
+                free it.
             - id: skipped
               stability: development
               value: skipped
               brief: The pass could not size the cache and removed nothing. It retries on the next tick.
+
+  - id: registry.ate.dns
+    type: attribute_group
+    brief: >
+      The labels of the DNS relay of the sandbox. The relay checks each DNS
+      query of the actor against the egress policy of the actor.
+    attributes:
+      - id: ate.dns.decision
+        stability: development
+        brief: The decision of the egress policy on one DNS query.
+        type:
+          members:
+            - id: allowed
+              stability: development
+              value: allowed
+              brief: A rule of the policy allows the name. The relay sends the query to the resolvers of the worker pod.
+            - id: denied
+              stability: development
+              value: denied
+              brief: >
+                No rule allows the name, or the relay could not fetch the
+                policy and holds no earlier copy. The relay answers NXDOMAIN.
+                Thus the actor sees the same error as for a name that does not
+                exist.
 
   - id: registry.ate.stats
     type: attribute_group
@@ -644,16 +706,22 @@ groups:
               value: final
               brief: >
                 The last sample of an activation, written when a checkpoint, a
-                terminate, a graceful shutdown, or a re-host on ateworker-microvm
-                ends it. When the sandbox is still running, ateworker reads the
-                stats just before the teardown; when no read runs, or the read
-                fails or times out, it repeats the newest measured sample, or
-                writes a pending record when there is none.
+                terminate, a graceful shutdown, a sandbox that dies on its own,
+                or a re-host on ateworker-microvm ends it. When the sandbox is
+                still running, ateworker reads the stats just before the
+                teardown. After a gVisor sandbox dies, it reads the CPU and memory
+                peak, and leaves memory usage and working set out. When no read runs,
+                or the read fails or times out, it repeats the newest measured
+                sample, or writes a pending record when there is none.
       - id: ate.stats.memory.usage
         stability: development
         type: int
         brief: The memory in use, in bytes. Absolute, not per activation.
-        note: Logs only. The log field of the instrument ate.actor.stats.memory.usage.
+        note: >
+          Logs only. The log field of the instrument
+          ate.actor.stats.memory.usage. Absent on a gVisor record read after
+          the sandbox died, as its final record: its cgroup keeps the CPU, but
+          its memory went with its processes, so no one measured it.
         examples: [41943040]
       - id: ate.stats.memory.peak
         stability: development
@@ -667,7 +735,10 @@ groups:
         stability: development
         type: int
         brief: The memory in use less the reclaimable page cache, in bytes.
-        note: Logs only. The log field of the instrument ate.actor.stats.memory.working_set.
+        note: >
+          Logs only. The log field of the instrument
+          ate.actor.stats.memory.working_set. Absent on a gVisor record read
+          after the sandbox died, as ate.stats.memory.usage is.
         examples: [33554432]
       - id: ate.stats.cpu.time
         stability: development
@@ -743,7 +814,7 @@ groups:
         stability: stable
         type: string
         brief: The gRPC method of the request.
-        examples: ["ateapi.Control/ResumeActor"]
+        examples: ["substrate.ateapi.v1.Control/ResumeActor"]
       - id: rpc.response.status_code
         stability: stable
         type: string
@@ -778,9 +849,8 @@ groups:
       Substrate can also lose the data that it did not write. Some moves into
       this state are not a loss of data. They are careful responses to a control
       plane problem.
-      ate.sandbox.class is unknown when ateapi could not read the class of the
-      worker: the worker record is already gone, or its assignment is already
-      clear.
+      ate.sandbox.class is unknown when the actor's worker assignment is already
+      clear or carries no sandbox runtime.
     annotations:
       substrate:
         emitted_by: [ateapi]
@@ -811,19 +881,38 @@ groups:
     stability: development
     brief: The number of workers in each pool, divided by state and by sandbox class.
     note: >
-      ateapi reads this value with a callback. You can add the counts together.
-      The sum across the states is the size of the pool. The sum across the
-      pools is the size of the fleet. Thus this instrument is an UpDownCounter
-      and not a gauge. ateapi sets every state to 0 for each known pool. Thus a
-      full pool or an empty pool reports 0. An absent series would stop an alert
-      on idle == 0.
+      ateapi reads this value with a callback. Each ateapi replica reports the
+      whole fleet from its own worker cache, and the default install runs two
+      replicas. Thus a sum across the replicas counts each worker once for
+      each replica. The caches can disagree for a few seconds, and a worker
+      that changed state then sits under its old state on one replica and
+      under its new state on the other. Take the average across the replicas
+      first, by pool namespace, pool, state and sandbox class, and add after
+      that. A maximum would count that worker twice, once under each state.
+      The average keeps the sum across the states equal to the size of the
+      pool, and the counts can be fractional while the replicas disagree.
+      Within one replica you can add the counts together. The sum across the
+      states is the size of the pool. The sum across the pools is the size of
+      the fleet. Thus this instrument is an UpDownCounter and not a gauge. For
+      each worker with a known class, ateapi sets every state of that pool and
+      class to 0. Thus a full pool reports 0 for idle, and an alert on
+      idle == 0 fires. A pool with no Worker has no series here; atecontroller
+      reports ate.workerpool.desired_workers and ate.workerpool.ready_workers
+      for every WorkerPool, and the idle query in docs/guides/observability.md
+      uses ate.workerpool.desired_workers to take a pool with no Worker as 0
+      idle.
       The states count workers, not actor slots. A worker with 1 of 20 slots
       used and one with 19 of 20 are both partial. Do not read utilization of
       the pool from this instrument.
-      A worker with the class unknown is not capacity of the pool: the scheduler
-      puts no actor on it. Thus a query that asks how much capacity a pool has
-      must keep ate.sandbox.class, because a sum across the classes adds that
-      worker back into the total.
+      A worker counts under the class unknown from its creation, and again from
+      each restart, until its process registers and reports a class. Such a
+      worker is not capacity of the pool: the scheduler puts no actor on it.
+      Thus a query that asks how much capacity a pool has must keep
+      ate.sandbox.class, because a sum across the classes adds that worker back
+      into the total. An unknown worker seeds no series. Thus a pool whose
+      workers all count under unknown has no series for its class, and an alert
+      on idle == 0 alone does not fire for it. The idle query in
+      docs/guides/observability.md takes such a pool as 0 idle too.
     annotations:
       substrate:
         emitted_by: [ateapi]
@@ -905,9 +994,15 @@ groups:
     stability: development
     brief: The time of one attempt of the scheduler to assign a worker during a resume.
     note: >
-      One resume gives one record. ateapi retries an attempt that loses a race
+      One resume gives at most one record. ateapi retries an attempt that loses a race
       for a worker, and records only the last attempt. If the retries run out,
       the outcome is error, and error.type is the code that the caller gets.
+      If a pinned actor has no room on its node, ateapi tries to detach it from
+      that node, and the attempt on that node gives no record. Before the
+      detach, ateapi asks the scheduler for a worker on any node. If there is
+      none, that check gives the record. If the detach fails after the check,
+      the resume gives no record. After a detach that succeeds, the next
+      attempt gives the record.
       The buckets are smaller than the buckets of the lifecycle histogram.
       This step is a read of the cache and some writes to the store. It is not
       a restore of some seconds. But the buckets go to 5 s. Thus you can see a
@@ -1018,7 +1113,7 @@ groups:
     brief: The uncompressed allocated size in bytes of each snapshot image that a checkpoint writes.
     note: >
       atelet records one measurement for each image file from its allocated disk
-      blocks (st_blocks * 512, excluding sparse holes in micro-VM
+      blocks (st_blocks * 512, excluding sparse holes in microVM
       memory-ranges). It does not record one measurement for each checkpoint.
       Use the file.name key to compare the same type of image.
     annotations:
@@ -1046,16 +1141,20 @@ groups:
     note: >
       atelet uploads deferred snapshots in the background once the upload delay
       or the detach delay elapses. A probe that finds the manifest committed
-      already without uploading is not recorded. An upload that Terminate or an
-      atelet shutdown cancels records error.type Canceled. Synchronous uploads
-      from UPLOAD_MODE_IMMEDIATE checkpoints and PromoteSnapshot are recorded
-      on ate.actor.checkpoint.duration instead.
+      already without uploading is not recorded. An upload that Terminate, an
+      atelet shutdown, or a newer durable snapshot cancels records error.type
+      Canceled, and one that runs past its timeout (--snapshot-upload-timeout
+      plus the time the snapshot takes at --snapshot-upload-est-throughput-mib,
+      doubled for each consecutive failure to at most 8 times that) records
+      DeadlineExceeded. Synchronous uploads from UPLOAD_MODE_IMMEDIATE
+      checkpoints and PromoteSnapshot are recorded on
+      ate.actor.checkpoint.duration instead.
     annotations:
       substrate:
         emitted_by: [atelet]
         golden_signals: [latency, errors]
         code_anchor: cmd/atelet/internal/snapshottracker/metrics.go
-        buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60]
+        buckets: [0.01, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 20, 30, 60, 120, 300, 600]
         cuj: Are background snapshot uploads slow or failing on a node?
     attributes:
       - ref: ate.snapshot.fidelity
@@ -1070,17 +1169,18 @@ groups:
     instrument: histogram
     unit: s
     stability: development
-    brief: The time of deleting the local snapshots of an actor during a background detach on atelet, excluding any snapshot upload.
+    brief: The time of deleting the local snapshots and node files of an actor during a background detach on atelet, excluding any snapshot upload.
     note: >
       atelet detaches an actor once it stays suspended on the node for the
       detach delay. If object storage does not hold the latest local snapshot
       yet, the detach uploads it first and records that upload on
       atelet.snapshot.upload.duration; a detach whose upload fails stops there
       and is not recorded here. Once the snapshot is durable, the detach deletes
-      the local snapshots of the actor, which is what this histogram times. A
-      detach that Terminate or an atelet shutdown cancels records error.type
-      Canceled. A failed detach keeps the local snapshots, and atelet tries it
-      again later. A detach that a DetachActor call asks for is not recorded.
+      the local snapshots and other node files of the actor (except
+      snapshot-state.json), which is what this histogram times. A detach that
+      Terminate or an atelet shutdown cancels records error.type Canceled. A
+      failed detach keeps LatestLocal, and atelet tries it again later. A detach
+      that a DetachActor call asks for is not recorded.
     annotations:
       substrate:
         emitted_by: [atelet]
@@ -1213,10 +1313,10 @@ groups:
       It does not count usage twice. It can count less: the end of an
       activation after the last sample atelet read of it, which is up to one
       poll interval plus one ateworker sample interval plus the sweep's own time
-      (up to 45s on a micro-VM), so an activation shorter than that can lose
+      (up to 45s on a microVM), so an activation shorter than that can lose
       most or all of its CPU here, while its usage records keep it; the time
       around an atelet restart; and, in a
-      micro-VM restored from a full snapshot, a container's use before its
+      microVM restored from a full snapshot, a container's use before its
       first successful reading. A node clock that steps back across an atelet
       restart can count one activation in full a second time.
     annotations:
@@ -1327,54 +1427,62 @@ groups:
             The permitted values are 401, 403, 404, 429, 500, 502, 503 and 504.
             Each other status, and each failure with no status, reports _OTHER.
 
-  - id: metric.ate.sandboxassetcache.size
+  - id: metric.ate.filecache.size
     type: metric
-    metric_name: ate.sandboxassetcache.size
+    metric_name: ate.filecache.size
     instrument: updowncounter
     unit: By
     stability: development
-    brief: The bytes of disk that the sandbox asset cache on the node occupies.
+    brief: The bytes of disk that a file cache on the node occupies, by cache.
     note: >
       atelet reads the value on each collection as the sum of the allocated
-      size of each entry in the cache. Compare it with the budget that
-      --sandbox-asset-cache-max-bytes sets. A value that stays over the budget
-      with shortfall passes means that the actors and the workers' default
-      runtimes hold more than the budget. The budget is too small, or the node
-      hosts too many runtimes.
+      size of each entry in the cache. Compare it with the budget that the
+      cache's max-bytes flag sets, --sandbox-asset-cache-max-bytes or
+      --snapshot-cache-max-bytes. A value that stays over the budget with
+      shortfall passes means that the cache's consumers hold more than the
+      budget: for the sandbox asset cache, the actors and the workers'
+      default runtimes; for the snapshot cache, the restores in progress.
+      The budget is too small, or the node hosts too many runtimes.
     annotations:
       substrate:
         emitted_by: [atelet]
         golden_signals: [saturation]
-        code_anchor: cmd/atelet/sandbox_asset_gc.go
-        cuj: The disk of a worker node fills. Is it the sandbox asset cache?
+        code_anchor: cmd/atelet/internal/filecachegc/filecachegc.go
+        cuj: The disk of a worker node fills. Is it one of the file caches?
+    attributes:
+      - ref: ate.filecache.name
+        requirement_level: required
 
-  - id: metric.ate.sandboxassetcache.evictions
+  - id: metric.ate.filecache.evictions
     type: metric
-    metric_name: ate.sandboxassetcache.evictions
+    metric_name: ate.filecache.evictions
     instrument: counter
     unit: "{entry}"
     stability: development
-    brief: The number of entries that the eviction passes removed from the sandbox asset cache on the node.
+    brief: The number of entries that the eviction passes removed from a file cache on the node, by cache.
     note: >
-      An entry is one asset: a file or a tree, such as a runsc binary or a
-      micro-VM kernel. A pass removes only an entry that no actor and no worker
-      links, oldest first. A rate that stays above zero with a size at the
-      budget means that the cache thrashes: a runtime leaves and returns on
-      each pass, and each return pays for a download.
+      An entry is one cached file or tree, such as a runsc binary or a
+      microVM kernel. A pass removes only an entry that nothing links,
+      oldest first, and a dry run removes none. A rate that stays above zero
+      with a size at the budget means that the cache thrashes: an entry
+      leaves and returns on each pass, and each return pays for a download.
     annotations:
       substrate:
         emitted_by: [atelet]
         golden_signals: [saturation]
-        code_anchor: cmd/atelet/sandbox_asset_gc.go
+        code_anchor: cmd/atelet/internal/filecachegc/filecachegc.go
         cuj: Actors download their runtime again and again on one node. Does the cache evict it?
+    attributes:
+      - ref: ate.filecache.name
+        requirement_level: required
 
-  - id: metric.ate.sandboxassetcache.gc.passes
+  - id: metric.ate.filecache.gc.passes
     type: metric
-    metric_name: ate.sandboxassetcache.gc.passes
+    metric_name: ate.filecache.gc.passes
     instrument: counter
     unit: "{pass}"
     stability: development
-    brief: The number of eviction passes over the sandbox asset cache on the node that had work to do, by outcome.
+    brief: The number of eviction passes over a file cache on the node that had work to do, by cache and outcome.
     note: >
       A pass that finds the cache within its budget is not counted. Thus a
       series that grows means that the cache is over its budget. Read the
@@ -1385,10 +1493,12 @@ groups:
       substrate:
         emitted_by: [atelet]
         golden_signals: [saturation, errors]
-        code_anchor: cmd/atelet/sandbox_asset_gc.go
-        cuj: The sandbox asset cache stays over its budget. Does the collector run, and what stops it?
+        code_anchor: cmd/atelet/internal/filecachegc/filecachegc.go
+        cuj: A file cache stays over its budget. Does the collector run, and what stops it?
     attributes:
-      - ref: ate.sandboxassetcache.gc.outcome
+      - ref: ate.filecache.name
+        requirement_level: required
+      - ref: ate.filecache.gc.outcome
         requirement_level: required
 
   # ---------------------------------------------------------------------------
@@ -1464,7 +1574,7 @@ groups:
       an activation time nor a warm route.
     annotations:
       substrate:
-        emitted_by: [atenet-router]
+        emitted_by: [atenet-router, atenet-egress]
         golden_signals: [latency, traffic, errors]
         code_anchor: cmd/atenet/internal/router/extproc/metrics.go
         buckets: [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.15, 0.2, 0.25, 0.5, 1, 2.5, 5, 10, 15, 30]
@@ -1540,6 +1650,35 @@ groups:
         requirement_level: required
 
   # ---------------------------------------------------------------------------
+  # Metrics. ateworker
+  # ---------------------------------------------------------------------------
+
+  - id: metric.ate.dns.queries
+    type: metric
+    metric_name: ate.dns.queries
+    instrument: counter
+    unit: "{query}"
+    stability: development
+    brief: The number of actor DNS queries that the DNS relay of the sandbox checked against the egress policy, by decision.
+    note: >
+      The sandbox keeps the search domains of the worker pod and ndots:5. Thus
+      a stub resolver tries the search domains before most names, and most
+      lookups cause denials, even when a rule allows the name. Compare the
+      denied rate with its usual level. A rise means that egress policies block
+      names that actors look up. The actor sees only "bad address" or "could
+      not resolve host". The relay does not count a query that it drops or
+      rejects before the policy check, such as a malformed query.
+    annotations:
+      substrate:
+        emitted_by: [ateworker-gvisor, ateworker-microvm]
+        golden_signals: [traffic, errors]
+        code_anchor: internal/atunnel/dns/metrics.go
+        cuj: Actors cannot resolve external names. Does an egress policy deny them?
+    attributes:
+      - ref: ate.dns.decision
+        requirement_level: required
+
+  # ---------------------------------------------------------------------------
   # Metrics. Upstream instrumentation
   # ---------------------------------------------------------------------------
 
@@ -1552,13 +1691,12 @@ groups:
     brief: The time, the rate and the errors of each gRPC method on the server.
     note: >
       The otelgrpc interceptor sends this instrument. The code of Substrate does
-      not make it. This instrument is the only metric of ateworker. ateworker has it on
-      the gRPC interface that atelet calls. credprovider is the
-      kubernetes-secrets credential provider in
+      not make it. ateworker has it on the gRPC interface that atelet calls.
+      credprovider is the kubernetes-secrets credential provider in
       cmd/credential-provider/kubernetes-secrets.
     annotations:
       substrate:
-        emitted_by: [ateapi, atelet, atenet-router, ateworker-gvisor, ateworker-microvm, credprovider]
+        emitted_by: [ateapi, atelet, atenet-router, atenet-egress, ateworker-gvisor, ateworker-microvm, credprovider]
         golden_signals: [latency, traffic, errors]
         source: external
         instrumentation: go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc
@@ -1589,7 +1727,7 @@ groups:
       pod.
     annotations:
       substrate:
-        emitted_by: [ateapi, atelet, atecontroller, atenet-router]
+        emitted_by: [ateapi, atelet, atecontroller, atenet-router, atenet-egress]
         golden_signals: [latency, traffic, errors]
         source: external
         instrumentation: go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc

@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -132,5 +132,13 @@ func TestImageNamesAreUnique(t *testing.T) {
 			continue
 		}
 		byName[name] = pkg
+	}
+}
+
+// A nested package publishes under its last path element, which is how a
+// build from source names it and how --image-repo has to find it.
+func TestImageNameOfANestedPackage(t *testing.T) {
+	if got := images.ImageName("demos/multi-template/fspersist"); got != "fspersist" {
+		t.Errorf("ImageName() = %q, want fspersist", got)
 	}
 }

@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -14,7 +14,7 @@
 
 # Per-test Job manifest. Rendered by orchestrator.py at runtime; placeholders
 # (${JOB_NAME}, ${IMAGE}, ${TEST_FILE}, ${DURATION}, ${USERS}, ${TAG},
-# ${NAME}, ${DEST}) are substituted before kubectl apply.
+# ${NAME}, ${DEST}, ${RUN_TS}) are substituted before kubectl apply.
 
 apiVersion: v1
 kind: Namespace
@@ -172,9 +172,16 @@ spec:
         - "${NAME}"
         - "--dest"
         - "${DEST}"
+        - "--run-ts"
+        - "${RUN_TS}"
         env:
         - name: OTEL_EXPORTER_OTLP_ENDPOINT
           value: http://opentelemetry-collector.gke-managed-otel.svc.cluster.local:4317
+        # boomer's /metrics; the boomer-worker job of
+        # benchmarking/monitoring.yaml scrapes it.
+        ports:
+        - name: boomer-metrics
+          containerPort: 8001
         volumeMounts:
         - name: servicedns-ca
           mountPath: /run/servicedns-ca

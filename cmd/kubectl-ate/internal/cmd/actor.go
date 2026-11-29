@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -28,33 +28,39 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/kubectl-ate/internal/printer"
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/ocispec"
 	"go.ate.dev/substrate/internal/resources"
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
+const maxWorkerSelectorLabels = 10
+
 var (
-	getActorAtespaceFlag     string
-	getActorAllAtespacesFlag bool
-	createActorAtespaceFlag  string
-	createActorTemplateFlag  string
-	createActorTagFlag       string
-	deleteActorAtespaceFlag  string
-	resumeActorAtespaceFlag  string
-	suspendActorAtespaceFlag string
-	suspendActorModeFlag     string
-	logsActorAtespaceFlag    string
-	logsActorFollowFlag      bool
-	logsActorContainerFlag   string
-	logsActorSourceFlag      string
+	getActorAtespaceFlag          string
+	getActorAllAtespacesFlag      bool
+	createActorAtespaceFlag       string
+	createActorTemplateFlag       string
+	createActorTagFlag            string
+	updateActorAtespaceFlag       string
+	updateActorTemplateFlag       string
+	updateActorWorkerSelectorFlag string
+	deleteActorAtespaceFlag       string
+	resumeActorAtespaceFlag       string
+	suspendActorAtespaceFlag      string
+	suspendActorModeFlag          string
+	logsActorAtespaceFlag         string
+	logsActorFollowFlag           bool
+	logsActorContainerFlag        string
+	logsActorSourceFlag           string
 )
 
 var getActorsCmd = &cobra.Command{
@@ -75,10 +81,10 @@ var getActorsCmd = &cobra.Command{
 		defer apiClient.Close()
 
 		if len(args) > 0 {
-			actors := make([]*ateapipb.Actor, 0, len(args))
+			actors := make([]*ateapi.Actor, 0, len(args))
 			for _, actorName := range args {
 				actorRef := resources.ActorRef{Atespace: getActorAtespaceFlag, Name: actorName}
-				resp, err := apiClient.GetActor(ctx, &ateapipb.GetActorRequest{Actor: actorRef.ToObjectRef()})
+				resp, err := apiClient.GetActor(ctx, &ateapi.GetActorRequest{Actor: actorRef.ToObjectRef()})
 				if err != nil {
 					return fmt.Errorf("failed to get actor %q: %w", actorName, err)
 				}
@@ -90,11 +96,11 @@ var getActorsCmd = &cobra.Command{
 			return printer.PrintActorsTo(cmd.OutOrStdout(), actors, outputFmt)
 		}
 
-		var allActors []*ateapipb.Actor
+		var allActors []*ateapi.Actor
 		pageToken := ""
 		for {
-			resp, err := apiClient.ListActors(ctx, &ateapipb.ListActorsRequest{
-				Options:  &ateapipb.ListOptions{PageSize: 1000, PageToken: pageToken},
+			resp, err := apiClient.ListActors(ctx, &ateapi.ListActorsRequest{
+				Options:  &ateapi.ListOptions{PageSize: 1000, PageToken: pageToken},
 				Atespace: getActorAtespaceFlag,
 			})
 			if err != nil {
@@ -138,6 +144,59 @@ var createActorCmd = &cobra.Command{
 	},
 }
 
+var updateActorCmd = &cobra.Command{
+	Use:   "actor <actor-name>",
+	Short: "Update an actor",
+	Args:  exactlyOneArg("<actor-name>", "atespace"),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		templateSet := cmd.Flags().Changed("template")
+		workerSelectorSet := cmd.Flags().Changed("worker-selector")
+		if !templateSet && !workerSelectorSet {
+			return usageErrorf("at least one of --template or --worker-selector is required")
+		}
+
+		var templateRef *ateapi.ObjectRef
+		if templateSet {
+			ref, err := parseAtespacedName(updateActorTemplateFlag, updateActorAtespaceFlag)
+			if err != nil {
+				return wrapUsageError(err)
+			}
+			templateRef = ref
+		}
+
+		var selector *ateapi.Selector
+		if workerSelectorSet {
+			s, err := parseWorkerSelector(updateActorWorkerSelectorFlag)
+			if err != nil {
+				return wrapUsageError(err)
+			}
+			selector = s
+		}
+
+		ctx := cmd.Context()
+		apiClient, err := newAPIClient(cmd)
+		if err != nil {
+			return fmt.Errorf("failed to connect to ate-api-server: %w", err)
+		}
+		defer apiClient.Close()
+
+		actorRef := resources.ActorRef{Atespace: updateActorAtespaceFlag, Name: args[0]}
+		resp, err := updateActor(ctx, apiClient, actorRef.ToObjectRef(), func(actor *ateapi.Actor) {
+			if templateSet {
+				actor.ActorTemplate = templateRef
+			}
+			if workerSelectorSet {
+				actor.WorkerSelector = selector // nil clears the selector
+			}
+		})
+		if err != nil {
+			return err
+		}
+
+		return printer.PrintActorTo(cmd.OutOrStdout(), resp, outputFmt)
+	},
+}
+
 var deleteActorCmd = &cobra.Command{
 	Use:   "actor <actor-name>",
 	Short: "Delete an actor",
@@ -151,7 +210,7 @@ var deleteActorCmd = &cobra.Command{
 		defer c.Close()
 
 		actorRef := resources.ActorRef{Atespace: deleteActorAtespaceFlag, Name: args[0]}
-		_, err = c.ControlClient.DeleteActor(ctx, &ateapipb.DeleteActorRequest{
+		_, err = c.ControlClient.DeleteActor(ctx, &ateapi.DeleteActorRequest{
 			Actor: actorRef.ToObjectRef(),
 		})
 		if err != nil {
@@ -176,7 +235,7 @@ var resumeActorCmd = &cobra.Command{
 		defer apiClient.Close()
 
 		actorRef := resources.ActorRef{Atespace: resumeActorAtespaceFlag, Name: args[0]}
-		resp, err := apiClient.ResumeActor(ctx, &ateapipb.ResumeActorRequest{
+		resp, err := apiClient.ResumeActor(ctx, &ateapi.ResumeActorRequest{
 			Actor: actorRef.ToObjectRef(),
 		})
 		if err != nil {
@@ -227,32 +286,32 @@ const (
 )
 
 // parseSuspendMode maps the --mode flag value to a durability mode.
-func parseSuspendMode(mode string) (ateapipb.DurabilityMode, error) {
+func parseSuspendMode(mode string) (ateapi.DurabilityMode, error) {
 	switch mode {
 	case suspendModeAsync:
-		return ateapipb.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS, nil
+		return ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS, nil
 	case suspendModeSync:
-		return ateapipb.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS, nil
+		return ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS, nil
 	default:
-		return ateapipb.DurabilityMode_DURABILITY_MODE_UNSPECIFIED, fmt.Errorf("invalid --mode %q: must be one of %s, %s", mode, suspendModeAsync, suspendModeSync)
+		return ateapi.DurabilityMode_DURABILITY_MODE_UNSPECIFIED, fmt.Errorf("invalid --mode %q: must be one of %s, %s", mode, suspendModeAsync, suspendModeSync)
 	}
 }
 
 // buildSuspendActorRequest builds the SuspendActor request for an actor.
-func buildSuspendActorRequest(actorRef resources.ActorRef, mode ateapipb.DurabilityMode) *ateapipb.SuspendActorRequest {
-	return &ateapipb.SuspendActorRequest{
+func buildSuspendActorRequest(actorRef resources.ActorRef, mode ateapi.DurabilityMode) *ateapi.SuspendActorRequest {
+	return &ateapi.SuspendActorRequest{
 		Actor:   actorRef.ToObjectRef(),
-		Options: &ateapipb.SuspendOptions{Mode: mode},
+		Options: &ateapi.SuspendOptions{Mode: mode},
 	}
 }
 
-func buildCreateActorRequest(actorName, atespace, template, tag string) (*ateapipb.CreateActorRequest, error) {
+func buildCreateActorRequest(actorName, atespace, template, tag string) (*ateapi.CreateActorRequest, error) {
 	templateRef, err := parseAtespacedName(template, atespace)
 	if err != nil {
 		return nil, err
 	}
-	actor := &ateapipb.Actor{
-		Metadata: &ateapipb.ResourceMetadata{
+	actor := &ateapi.Actor{
+		Metadata: &ateapi.ResourceMetadata{
 			Atespace: atespace,
 			Name:     actorName,
 		},
@@ -266,12 +325,61 @@ func buildCreateActorRequest(actorName, atespace, template, tag string) (*ateapi
 		}
 		actor.SourceTag = ref
 	}
-	return &ateapipb.CreateActorRequest{Actor: actor}, nil
+	return &ateapi.CreateActorRequest{Actor: actor}, nil
+}
+
+type actorUpdater interface {
+	GetActor(ctx context.Context, in *ateapi.GetActorRequest, opts ...grpc.CallOption) (*ateapi.Actor, error)
+	UpdateActor(ctx context.Context, in *ateapi.UpdateActorRequest, opts ...grpc.CallOption) (*ateapi.Actor, error)
+}
+
+func updateActor(ctx context.Context, client actorUpdater, ref *ateapi.ObjectRef, mutate func(*ateapi.Actor)) (*ateapi.Actor, error) {
+	actor, err := client.GetActor(ctx, &ateapi.GetActorRequest{Actor: ref})
+	if err != nil {
+		return nil, fmt.Errorf("failed to get actor %q: %w", ref.GetName(), err)
+	}
+	mutate(actor)
+
+	resp, err := client.UpdateActor(ctx, &ateapi.UpdateActorRequest{Actor: actor})
+	if err != nil {
+		return nil, fmt.Errorf("failed to update actor: %w", err)
+	}
+	return resp, nil
+}
+
+// parseWorkerSelector parses a comma-separated key=value label selector into a
+// Selector proto. An empty string returns nil, which clears the actor's
+// worker_selector on update.
+func parseWorkerSelector(raw string) (*ateapi.Selector, error) {
+	if raw == "" {
+		return nil, nil
+	}
+	matchLabels := make(map[string]string)
+	for entry := range strings.SplitSeq(raw, ",") {
+		key, val, ok := strings.Cut(entry, "=")
+		if !ok {
+			return nil, fmt.Errorf("invalid worker selector %q: entry %q must be in key=value format", raw, entry)
+		}
+		if errs := content.IsLabelKey(key); len(errs) > 0 {
+			return nil, fmt.Errorf("invalid worker selector %q: invalid label key %q: %s", raw, key, strings.Join(errs, "; "))
+		}
+		if errs := content.IsLabelValue(val); len(errs) > 0 {
+			return nil, fmt.Errorf("invalid worker selector %q: invalid label value %q for key %q: %s", raw, val, key, strings.Join(errs, "; "))
+		}
+		if _, exists := matchLabels[key]; exists {
+			return nil, fmt.Errorf("invalid worker selector %q: duplicate label key %q", raw, key)
+		}
+		matchLabels[key] = val
+	}
+	if len(matchLabels) > maxWorkerSelectorLabels {
+		return nil, fmt.Errorf("invalid worker selector %q: at most %d labels are allowed, got %d", raw, maxWorkerSelectorLabels, len(matchLabels))
+	}
+	return &ateapi.Selector{MatchLabels: matchLabels}, nil
 }
 
 // AteAPIClient abstracts the gRPC client calls.
 type AteAPIClient interface {
-	GetActor(ctx context.Context, in *ateapipb.GetActorRequest, opts ...grpc.CallOption) (*ateapipb.Actor, error)
+	GetActor(ctx context.Context, in *ateapi.GetActorRequest, opts ...grpc.CallOption) (*ateapi.Actor, error)
 	Close()
 }
 
@@ -325,7 +433,7 @@ func (r *LogsActorRunner) Run(ctx context.Context) error {
 }
 
 func (r *LogsActorRunner) runOneShot(ctx context.Context) error {
-	actor, err := r.apiClient.GetActor(ctx, &ateapipb.GetActorRequest{Actor: r.actorRef.ToObjectRef()})
+	actor, err := r.apiClient.GetActor(ctx, &ateapi.GetActorRequest{Actor: r.actorRef.ToObjectRef()})
 	if err != nil {
 		return fmt.Errorf("failed to get actor: %w", err)
 	}
@@ -333,9 +441,12 @@ func (r *LogsActorRunner) runOneShot(ctx context.Context) error {
 	podName := actor.GetStatus().GetWorkerAssignment().GetWorkerPod()
 	namespace := actor.GetStatus().GetWorkerAssignment().GetWorkerNamespace()
 
-	if podName == "" || namespace == "" || actor.GetStatus().GetState() != ateapipb.ActorState_ACTOR_STATE_RUNNING {
+	if podName == "" || namespace == "" || actor.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_RUNNING {
 		return fmt.Errorf("actor %s is not currently running on any worker pod", r.actorRef)
 	}
+
+	filter := r.filter
+	filter.uid = actor.GetMetadata().GetUid()
 
 	opts := &corev1.PodLogOptions{
 		Follow: false,
@@ -352,7 +463,7 @@ func (r *LogsActorRunner) runOneShot(ctx context.Context) error {
 	scanner.Buffer(buf, 1024*1024) // Support up to 1MB lines
 	for scanner.Scan() {
 		line := scanner.Text()
-		filterAndDisplayLogLine(line, r.filter, r.stdout, r.stderr)
+		filterAndDisplayLogLine(line, filter, r.stdout, r.stderr)
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("error reading log stream: %w", err)
@@ -365,8 +476,10 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 	// lastSeenTime is the kubelet's timestamp on the last line read from
 	// lastWorkerPod, the resume cursor for a reconnect to it.
 	var lastSeenTime time.Time
+	// lastUID is the UID of the actor the last stream was filtered for.
+	var lastUID string
 	var waitingLogged bool
-	var lastWaitingState ateapipb.ActorState
+	var lastWaitingState ateapi.ActorState
 
 	for {
 		select {
@@ -375,7 +488,7 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 		default:
 		}
 
-		actor, err := r.apiClient.GetActor(ctx, &ateapipb.GetActorRequest{Actor: r.actorRef.ToObjectRef()})
+		actor, err := r.apiClient.GetActor(ctx, &ateapi.GetActorRequest{Actor: r.actorRef.ToObjectRef()})
 		if err != nil {
 			if status.Code(err) == codes.NotFound {
 				return fmt.Errorf("actor %s not found: %w", r.actorRef, err)
@@ -393,7 +506,7 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 		namespace := actor.GetStatus().GetWorkerAssignment().GetWorkerNamespace()
 		state := actor.GetStatus().GetState()
 
-		if podName == "" || namespace == "" || state != ateapipb.ActorState_ACTOR_STATE_RUNNING {
+		if podName == "" || namespace == "" || state != ateapi.ActorState_ACTOR_STATE_RUNNING {
 			if !waitingLogged || state != lastWaitingState {
 				vlogf(r.stderr, vBasic, "Actor %s is not running (state=%s); waiting for worker assignment...", r.actorRef, state)
 				waitingLogged = true
@@ -407,6 +520,17 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 			}
 		}
 		waitingLogged = false
+
+		uid := actor.GetMetadata().GetUid()
+		filter := r.filter
+		filter.uid = uid
+		if uid != lastUID {
+			// A new actor took the name. The last stream may have read some
+			// of its lines and skipped them, so read the pod log from the
+			// start.
+			lastSeenTime = time.Time{}
+			lastUID = uid
+		}
 
 		// The actor resumed on another worker.
 		switchedPod := podName != lastWorkerPod
@@ -442,7 +566,7 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 		}
 
 		var wg sync.WaitGroup
-		r.startMigrationMonitor(streamCtx, streamCancel, &wg, podName)
+		r.startMigrationMonitor(streamCtx, streamCancel, &wg, podName, uid)
 
 		scanner := bufio.NewScanner(stream)
 		buf := make([]byte, 0, 64*1024)
@@ -461,7 +585,7 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 			} else {
 				vlogf(r.stderr, vTrace, "Log line had no kubelet timestamp prefix")
 			}
-			filterAndDisplayLogLine(line, r.filter, r.stdout, r.stderr)
+			filterAndDisplayLogLine(line, filter, r.stdout, r.stderr)
 		}
 		scanErr := scanner.Err()
 		stream.Close()
@@ -489,12 +613,14 @@ func (r *LogsActorRunner) runFollow(ctx context.Context) error {
 }
 
 // startMigrationMonitor launches a background goroutine to query the control plane
-// and aborts the stream context if the actor is suspended and then resumed to a different pod.
+// and aborts the stream context if the actor is suspended, resumed to a
+// different pod, or replaced by a new actor with the same name.
 func (r *LogsActorRunner) startMigrationMonitor(
 	ctx context.Context,
 	cancel context.CancelFunc,
 	wg *sync.WaitGroup,
 	currentPod string,
+	currentUID string,
 ) {
 	wg.Add(1)
 	go func() {
@@ -506,7 +632,7 @@ func (r *LogsActorRunner) startMigrationMonitor(
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				resp, err := r.apiClient.GetActor(ctx, &ateapipb.GetActorRequest{Actor: r.actorRef.ToObjectRef()})
+				resp, err := r.apiClient.GetActor(ctx, &ateapi.GetActorRequest{Actor: r.actorRef.ToObjectRef()})
 				if err != nil {
 					if ctx.Err() == nil {
 						vlogf(r.stderr, vBasic, "Migration monitor failed to get actor %s: %v", r.actorRef, err)
@@ -514,10 +640,10 @@ func (r *LogsActorRunner) startMigrationMonitor(
 					continue
 				}
 				act := resp
-				if act.GetStatus().GetState() != ateapipb.ActorState_ACTOR_STATE_RUNNING || act.GetStatus().GetWorkerAssignment().GetWorkerPod() != currentPod {
-					// Actor suspended or migrated! Cancel stream context to reconnect.
-					vlogf(r.stderr, vBasic, "Actor %s left pod %s (state=%s, pod=%s); closing current log stream",
-						r.actorRef, currentPod, act.GetStatus().GetState(), act.GetStatus().GetWorkerAssignment().GetWorkerPod())
+				if act.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_RUNNING || act.GetStatus().GetWorkerAssignment().GetWorkerPod() != currentPod || act.GetMetadata().GetUid() != currentUID {
+					// Actor suspended, migrated or recreated. Cancel stream context to reconnect.
+					vlogf(r.stderr, vBasic, "Actor %s left pod %s or was recreated (state=%s, pod=%s, uid=%s); closing current log stream",
+						r.actorRef, currentPod, act.GetStatus().GetState(), act.GetStatus().GetWorkerAssignment().GetWorkerPod(), act.GetMetadata().GetUid())
 					cancel()
 					return
 				}
@@ -601,7 +727,11 @@ const (
 // them by default, one class of them when source is set, or only the named
 // container's when container is set.
 type logLineFilter struct {
-	target    resources.ActorRef
+	target resources.ActorRef
+	// uid is the target's UID. The runner sets it once it has fetched the
+	// actor. A worker pod can host a deleted actor and a new one with the
+	// same name, and only the UID tells their lines apart.
+	uid       string
 	source    logSource
 	container string
 }
@@ -621,12 +751,15 @@ func newLogLineFilter(target resources.ActorRef, source, container string) (logL
 	return logLineFilter{target: target, source: logSource(source), container: container}, nil
 }
 
-// matches reports whether a line emitted by emitter from containerName (empty
-// for lifecycle events) should be displayed.
-func (f logLineFilter) matches(emitter resources.ActorRef, containerName string) bool {
+// matches reports whether a line emitted by emitter, whose UID is emitterUID,
+// from containerName (empty for lifecycle events) should be displayed.
+func (f logLineFilter) matches(emitter resources.ActorRef, emitterUID, containerName string) bool {
 	// Actor names are only unique within an atespace, and a worker pod can host
 	// actors from different atespaces over time, so match on both.
 	if emitter != f.target || f.target.Atespace == "" || f.target.Name == "" {
+		return false
+	}
+	if emitterUID != f.uid {
 		return false
 	}
 	switch f.source {
@@ -639,7 +772,7 @@ func (f logLineFilter) matches(emitter resources.ActorRef, containerName string)
 		}
 	}
 	if f.container == "" {
-		return containerName != ocispec.PauseContainer
+		return containerName != ocispec.SandboxID
 	}
 	return containerName == f.container
 }
@@ -669,13 +802,14 @@ func filterAndDisplayLogLine(line string, filter logLineFilter, w, stderr io.Wri
 	}
 
 	var emitter resources.ActorRef
-	var emitterContainer string
+	var emitterUID, emitterContainer string
 	for _, labelKey := range []string{"logging.googleapis.com/labels", "labels"} {
 		if labelsAny, ok := m[labelKey]; ok {
 			if labels, ok := labelsAny.(map[string]any); ok {
 				if name, ok := labels[string(ateattr.ActorNameKey)].(string); ok && name != "" {
 					emitter.Name = name
 					emitter.Atespace, _ = labels[string(ateattr.AtespaceKey)].(string)
+					emitterUID, _ = labels[string(ateattr.ActorUIDKey)].(string)
 					emitterContainer, _ = labels[string(ateattr.ActorContainerNameKey)].(string)
 					break
 				}
@@ -683,7 +817,7 @@ func filterAndDisplayLogLine(line string, filter logLineFilter, w, stderr io.Wri
 		}
 	}
 
-	if !filter.matches(emitter, emitterContainer) {
+	if !filter.matches(emitter, emitterUID, emitterContainer) {
 		return false
 	}
 
@@ -744,6 +878,11 @@ func init() {
 	createActorCmd.Flags().StringVar(&createActorTagFlag, "tag", "", "tag to initialize the actor from, as <atespace>/<tag-name>, or just <tag-name> to use the actor's own atespace (see --atespace)")
 	createCmd.AddCommand(createActorCmd)
 
+	updateActorCmd.Flags().StringVarP(&updateActorAtespaceFlag, "atespace", "a", "", "the actor's atespace")
+	updateActorCmd.Flags().StringVar(&updateActorTemplateFlag, "template", "", "actor-template to repoint the actor to, as <atespace>/<template-name>, or just <template-name> to use the actor's own atespace (see --atespace)")
+	updateActorCmd.Flags().StringVar(&updateActorWorkerSelectorFlag, "worker-selector", "", "comma-separated key=value label selector for worker pools, or empty string to clear")
+	updateCmd.AddCommand(updateActorCmd)
+
 	deleteActorCmd.Flags().StringVarP(&deleteActorAtespaceFlag, "atespace", "a", "", "the actor's atespace")
 	deleteCmd.AddCommand(deleteActorCmd)
 
@@ -756,7 +895,7 @@ func init() {
 
 	logsActorsCmd.Flags().BoolVarP(&logsActorFollowFlag, "follow", "f", false, "stream logs continuously")
 	logsActorsCmd.Flags().StringVarP(&logsActorAtespaceFlag, "atespace", "a", "", "the actor's atespace")
-	logsActorsCmd.Flags().StringVarP(&logsActorContainerFlag, "container", "c", "", "show only logs from a named container; use _pause for runsc diagnostics")
+	logsActorsCmd.Flags().StringVarP(&logsActorContainerFlag, "container", "c", "", "show only logs from a named container; use _sandbox for runsc diagnostics")
 	logsActorsCmd.Flags().StringVar(&logsActorSourceFlag, "source", string(logSourceAll), "which lines to show: all, containers (container output, no lifecycle events), or lifecycle (only the actor's lifecycle events)")
 	logsCmd.AddCommand(logsActorsCmd)
 }

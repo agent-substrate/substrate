@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -25,25 +25,29 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/ateinterceptors"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/dynconfig"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/userclass"
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
 	"go.opentelemetry.io/otel"
+	"golang.org/x/time/rate"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 )
 
 // fakeControlClient keeps each actor's state, so a resume of a running actor
 // reports Resumed false the way ateapi does.
 type fakeControlClient struct {
-	ateapipb.ControlClient
+	ateapi.ControlClient
 	mu     sync.Mutex
 	calls  []string // "<RPC> <actor>"
-	states map[string]ateapipb.ActorState
+	states map[string]ateapi.ActorState
 	// resumeErr, when set, fails every ResumeActor without changing state.
 	resumeErr error
 	// resumeFailures is how many ResumeActor calls fail with Unavailable,
@@ -58,6 +62,9 @@ type fakeControlClient struct {
 	// deleteAborts is how many DeleteActor calls fail with Aborted, as when
 	// another operation holds the actor lease, before deletes succeed.
 	deleteAborts int
+	// serverElapsedUS, when set, is returned in the ServerElapsedTrailer of
+	// every ResumeActor and SuspendActor.
+	serverElapsedUS string
 	// resumeEntered and resumeGate, when set, hold every ResumeActor: it
 	// signals resumeEntered and then waits for resumeGate to close or its
 	// context to end.
@@ -66,36 +73,49 @@ type fakeControlClient struct {
 }
 
 func newFake() *fakeControlClient {
-	return &fakeControlClient{states: map[string]ateapipb.ActorState{}}
+	return &fakeControlClient{states: map[string]ateapi.ActorState{}}
+}
+
+// setTrailer fills the trailer a call asked for, as ate-api-server's
+// ateinterceptors.ServerUnaryInterceptor does.
+func (f *fakeControlClient) setTrailer(opts []grpc.CallOption) {
+	if f.serverElapsedUS == "" {
+		return
+	}
+	for _, o := range opts {
+		if t, ok := o.(grpc.TrailerCallOption); ok {
+			*t.TrailerAddr = metadata.Pairs(ateinterceptors.ServerElapsedTrailer, f.serverElapsedUS)
+		}
+	}
 }
 
 func (f *fakeControlClient) record(rpc, actor string) {
 	f.calls = append(f.calls, rpc+" "+actor)
 }
 
-func (f *fakeControlClient) setState(name string, s ateapipb.ActorState) {
+func (f *fakeControlClient) setState(name string, s ateapi.ActorState) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.states[name] = s
 }
 
-func (f *fakeControlClient) state(name string) ateapipb.ActorState {
+func (f *fakeControlClient) state(name string) ateapi.ActorState {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.states[name]
 }
 
-func (f *fakeControlClient) CreateAtespace(ctx context.Context, in *ateapipb.CreateAtespaceRequest, opts ...grpc.CallOption) (*ateapipb.Atespace, error) {
+func (f *fakeControlClient) CreateAtespace(ctx context.Context, in *ateapi.CreateAtespaceRequest, opts ...grpc.CallOption) (*ateapi.Atespace, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.record("CreateAtespace", in.GetAtespace().GetMetadata().GetName())
 	if f.atespaceErr != nil {
 		return nil, f.atespaceErr
 	}
-	return &ateapipb.Atespace{}, nil
+	return &ateapi.Atespace{}, nil
 }
 
-func (f *fakeControlClient) CreateActor(ctx context.Context, in *ateapipb.CreateActorRequest, opts ...grpc.CallOption) (*ateapipb.Actor, error) {
+func (f *fakeControlClient) CreateActor(ctx context.Context, in *ateapi.CreateActorRequest, opts ...grpc.CallOption) (*ateapi.Actor, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	name := in.GetActor().GetMetadata().GetName()
@@ -103,11 +123,11 @@ func (f *fakeControlClient) CreateActor(ctx context.Context, in *ateapipb.Create
 	if f.createErr != nil {
 		return nil, f.createErr
 	}
-	f.states[name] = ateapipb.ActorState_ACTOR_STATE_SUSPENDED
-	return &ateapipb.Actor{}, nil
+	f.states[name] = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+	return &ateapi.Actor{}, nil
 }
 
-func (f *fakeControlClient) GetActor(ctx context.Context, in *ateapipb.GetActorRequest, opts ...grpc.CallOption) (*ateapipb.Actor, error) {
+func (f *fakeControlClient) GetActor(ctx context.Context, in *ateapi.GetActorRequest, opts ...grpc.CallOption) (*ateapi.Actor, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	name := in.GetActor().GetName()
@@ -116,10 +136,10 @@ func (f *fakeControlClient) GetActor(ctx context.Context, in *ateapipb.GetActorR
 	if !ok {
 		return nil, status.Error(codes.NotFound, "no such actor")
 	}
-	return &ateapipb.Actor{Status: &ateapipb.ActorStatus{State: s}}, nil
+	return &ateapi.Actor{Status: &ateapi.ActorStatus{State: s}}, nil
 }
 
-func (f *fakeControlClient) ResumeActor(ctx context.Context, in *ateapipb.ResumeActorRequest, opts ...grpc.CallOption) (*ateapipb.ResumeActorResponse, error) {
+func (f *fakeControlClient) ResumeActor(ctx context.Context, in *ateapi.ResumeActorRequest, opts ...grpc.CallOption) (*ateapi.ResumeActorResponse, error) {
 	if f.resumeGate != nil {
 		f.resumeEntered <- struct{}{}
 		select {
@@ -130,6 +150,7 @@ func (f *fakeControlClient) ResumeActor(ctx context.Context, in *ateapipb.Resume
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.setTrailer(opts)
 	name := in.GetActor().GetName()
 	f.record("ResumeActor", name)
 	if f.resumeErr != nil {
@@ -140,37 +161,38 @@ func (f *fakeControlClient) ResumeActor(ctx context.Context, in *ateapipb.Resume
 		return nil, status.Error(codes.Unavailable, "down")
 	}
 	switch f.states[name] {
-	case ateapipb.ActorState_ACTOR_STATE_RUNNING:
-		return &ateapipb.ResumeActorResponse{Resumed: false}, nil
-	case ateapipb.ActorState_ACTOR_STATE_SUSPENDED:
-		f.states[name] = ateapipb.ActorState_ACTOR_STATE_RUNNING
-		return &ateapipb.ResumeActorResponse{Resumed: true}, nil
+	case ateapi.ActorState_ACTOR_STATE_RUNNING:
+		return &ateapi.ResumeActorResponse{Resumed: false}, nil
+	case ateapi.ActorState_ACTOR_STATE_SUSPENDED:
+		f.states[name] = ateapi.ActorState_ACTOR_STATE_RUNNING
+		return &ateapi.ResumeActorResponse{Resumed: true}, nil
 	}
 	return nil, status.Error(codes.Aborted, "actor crashed")
 }
 
 // SuspendActor fakes only an async suspend, which is how the user pauses.
-func (f *fakeControlClient) SuspendActor(ctx context.Context, in *ateapipb.SuspendActorRequest, opts ...grpc.CallOption) (*ateapipb.SuspendActorResponse, error) {
+func (f *fakeControlClient) SuspendActor(ctx context.Context, in *ateapi.SuspendActorRequest, opts ...grpc.CallOption) (*ateapi.SuspendActorResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.setTrailer(opts)
 	name := in.GetActor().GetName()
 	f.record("SuspendActor(async)", name)
-	if in.GetOptions().GetMode() != ateapipb.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS {
+	if in.GetOptions().GetMode() != ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS {
 		return nil, status.Error(codes.Unimplemented, "only async suspend is faked")
 	}
 	if f.pauseErr != nil {
 		return nil, f.pauseErr
 	}
-	if f.states[name] != ateapipb.ActorState_ACTOR_STATE_RUNNING {
+	if f.states[name] != ateapi.ActorState_ACTOR_STATE_RUNNING {
 		return nil, status.Error(codes.FailedPrecondition, "not running")
 	}
 	// A paused actor is SUSPENDED holding a node-local snapshot; the fake
 	// tracks only the state.
-	f.states[name] = ateapipb.ActorState_ACTOR_STATE_SUSPENDED
-	return &ateapipb.SuspendActorResponse{}, nil
+	f.states[name] = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+	return &ateapi.SuspendActorResponse{}, nil
 }
 
-func (f *fakeControlClient) DeleteActor(ctx context.Context, in *ateapipb.DeleteActorRequest, opts ...grpc.CallOption) (*ateapipb.Actor, error) {
+func (f *fakeControlClient) DeleteActor(ctx context.Context, in *ateapi.DeleteActorRequest, opts ...grpc.CallOption) (*ateapi.Actor, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	name := in.GetActor().GetName()
@@ -180,7 +202,7 @@ func (f *fakeControlClient) DeleteActor(ctx context.Context, in *ateapipb.Delete
 		return nil, status.Error(codes.Aborted, "lease held")
 	}
 	delete(f.states, name)
-	return &ateapipb.Actor{}, nil
+	return &ateapi.Actor{}, nil
 }
 
 // callsTo returns the actors of every recorded call to rpc, in order.
@@ -296,7 +318,7 @@ func TestFirstIterationMakesTheUsersActorCold(t *testing.T) {
 	if !slices.Equal(fake.calls, want) {
 		t.Errorf("calls: got %v, want %v", fake.calls, want)
 	}
-	if got := fake.state(name); got != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+	if got := fake.state(name); got != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
 		t.Errorf("actor is %v, want paused (SUSPENDED)", got)
 	}
 	if got := trackedActors(r); !slices.Equal(got, actors) {
@@ -304,6 +326,39 @@ func TestFirstIterationMakesTheUsersActorCold(t *testing.T) {
 	}
 	if got := requestCount(t, "ResumeActorCold", "success") - cold; got != 0 {
 		t.Errorf("ResumeActorCold successes grew by %v during setup, want 0", got)
+	}
+}
+
+// Each cycle records ate-api-server's own elapsed time beside the client
+// latency, so the gap between them is network and client time.
+func TestIterateRecordsServerLatency(t *testing.T) {
+	fake := newFake()
+	r := newTestRuntime(fake)
+	r.iterate()
+	fake.serverElapsedUS = "1500"
+	resumes, pauses := serverLatencySum(t, "ResumeActorCold"), serverLatencySum(t, "SuspendActorAsync")
+	r.iterate()
+	if got := serverLatencySum(t, "ResumeActorCold") - resumes; got != 1.5 {
+		t.Errorf("ResumeActorCold server latency sum grew by %v ms, want 1.5", got)
+	}
+	if got := serverLatencySum(t, "SuspendActorAsync") - pauses; got != 1.5 {
+		t.Errorf("SuspendActorAsync server latency sum grew by %v ms, want 1.5", got)
+	}
+}
+
+// A failed call stays out of the server histogram, which has no status: its
+// client sample counts as a failure, so the two would describe different
+// requests.
+func TestIterateLeavesFailuresOutOfServerLatency(t *testing.T) {
+	fake := newFake()
+	r := newTestRuntime(fake)
+	r.iterate()
+	fake.serverElapsedUS = "1500"
+	fake.resumeErr = status.Error(codes.Aborted, "lease held")
+	before := serverLatencySum(t, "ResumeActorCold")
+	r.iterate()
+	if got := serverLatencySum(t, "ResumeActorCold") - before; got != 0 {
+		t.Errorf("ResumeActorCold server latency sum grew by %v ms after a failed resume, want 0", got)
 	}
 }
 
@@ -393,7 +448,7 @@ func TestSetupDeletesAnActorThatDoesNotWarmAndRetries(t *testing.T) {
 	if len(actors) != 1 || actors[0] == created[0] {
 		t.Fatalf("got user actors %v, want a new one", actors)
 	}
-	if got := fake.state(actors[0]); got != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+	if got := fake.state(actors[0]); got != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
 		t.Errorf("actor is %v, want paused (SUSPENDED)", got)
 	}
 }
@@ -436,7 +491,7 @@ func TestIterateFailsAResumeOfARunningActor(t *testing.T) {
 	r := newTestRuntime(fake)
 	r.iterate()
 	name := userActors(r)[0]
-	fake.setState(name, ateapipb.ActorState_ACTOR_STATE_RUNNING)
+	fake.setState(name, ateapi.ActorState_ACTOR_STATE_RUNNING)
 	fake.resetCalls()
 	before := requestCount(t, "ResumeActorCold", "failure")
 	recoveries := requestCount(t, "SuspendActorAsyncRecovery", "success")
@@ -453,7 +508,7 @@ func TestIterateFailsAResumeOfARunningActor(t *testing.T) {
 	if !slices.Equal(fake.calls, want) {
 		t.Errorf("calls: got %v, want %v", fake.calls, want)
 	}
-	if got := fake.state(name); got != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+	if got := fake.state(name); got != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
 		t.Errorf("actor is %v, want paused (SUSPENDED)", got)
 	}
 }
@@ -469,7 +524,7 @@ func TestIterateKeepsTheActorAfterAFailedResume(t *testing.T) {
 	if got := userActors(r); !slices.Equal(got, []string{name}) {
 		t.Errorf("user actors: got %v, want [%s]", got, name)
 	}
-	if got := fake.state(name); got != ateapipb.ActorState_ACTOR_STATE_SUSPENDED {
+	if got := fake.state(name); got != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
 		t.Errorf("actor is %v, want paused (SUSPENDED)", got)
 	}
 }
@@ -488,6 +543,135 @@ func TestIteratePacesResumes(t *testing.T) {
 	if elapsed := time.Since(start); elapsed < 95*time.Millisecond {
 		t.Errorf("21 resumes at 200 per second took %v, want >= 100ms", elapsed)
 	}
+}
+
+func TestWaveSlot(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+	// burstSize=3 at targetRPS=30 gives a 100ms wave period.
+	const (
+		burst  = 3
+		rps    = 30.0
+		period = 100 * time.Millisecond
+	)
+	tests := []struct {
+		name      string
+		now       time.Time
+		waveTime  time.Time
+		waveCount int
+		wantSlot  time.Time
+		wantCount int
+	}{
+		{
+			name:      "first caller starts first future boundary",
+			now:       t0,
+			waveTime:  time.Time{},
+			waveCount: 0,
+			wantSlot:  t0.Add(period),
+			wantCount: 1,
+		},
+		{
+			name:      "second caller before boundary shares the wave",
+			now:       t0.Add(10 * time.Millisecond),
+			waveTime:  t0.Add(period),
+			waveCount: 1,
+			wantSlot:  t0.Add(period),
+			wantCount: 2,
+		},
+		{
+			name:      "third caller fills the wave",
+			now:       t0.Add(20 * time.Millisecond),
+			waveTime:  t0.Add(period),
+			waveCount: 2,
+			wantSlot:  t0.Add(period),
+			wantCount: 3,
+		},
+		{
+			name:      "fourth caller before boundary overflows to next wave",
+			now:       t0.Add(25 * time.Millisecond),
+			waveTime:  t0.Add(period),
+			waveCount: 3,
+			wantSlot:  t0.Add(2 * period),
+			wantCount: 1,
+		},
+		{
+			name:      "caller arriving on boundary after a partial wave advances one period",
+			now:       t0.Add(period),
+			waveTime:  t0.Add(period),
+			waveCount: 2,
+			wantSlot:  t0.Add(2 * period),
+			wantCount: 1,
+		},
+		{
+			name:      "caller arriving after several idle periods advances to next grid boundary",
+			now:       t0.Add(350 * time.Millisecond),
+			waveTime:  t0.Add(period),
+			waveCount: 1,
+			wantSlot:  t0.Add(4 * period),
+			wantCount: 1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			slot, nextCount := waveSlot(tc.now, tc.waveTime, tc.waveCount, burst, rps)
+			if !slot.Equal(tc.wantSlot) || nextCount != tc.wantCount {
+				t.Errorf("waveSlot() = (%v, %d), want (%v, %d)",
+					slot.Sub(t0), nextCount,
+					tc.wantSlot.Sub(t0), tc.wantCount)
+			}
+		})
+	}
+}
+
+func TestIteratePacesInWaves(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fake := newFake()
+		r := newTestRuntime(fake)
+		// BurstSize=2 at TargetRPS=10 gives a 200ms wave period. The token-bucket
+		// limiter stays untouched while BurstSize > 0.
+		h := dynconfig.NewHolder(knobsCodec)
+		if _, _, err := h.Apply([]byte(`{"target_rps": 10, "burst_size": 2}`)); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		r.cfg.Dyn = h
+
+		arrivals := []time.Duration{0, 30 * time.Millisecond, 50 * time.Millisecond}
+		elapsed := make([]time.Duration, len(arrivals)+1)
+		var wg sync.WaitGroup
+		for i, delay := range arrivals {
+			wg.Go(func() {
+				r.iterate() // warm up at t0 (unpaced)
+				time.Sleep(delay)
+				start := time.Now()
+				r.iterate()
+				elapsed[i] = time.Since(start)
+			})
+		}
+		wg.Wait()
+
+		// Changing target_rps live advances from the last scheduled boundary using
+		// the new 100ms period (t0+400ms + 100ms = t0+500ms, 40ms from t0+460ms).
+		time.Sleep(60 * time.Millisecond)
+		if _, _, err := h.Apply([]byte(`{"target_rps": 20, "burst_size": 2}`)); err != nil {
+			t.Fatalf("Apply: %v", err)
+		}
+		r.iterate() // warm up this goroutine's actor
+		start := time.Now()
+		r.iterate()
+		elapsed[3] = time.Since(start)
+
+		want := []time.Duration{
+			200 * time.Millisecond,
+			170 * time.Millisecond,
+			350 * time.Millisecond,
+			40 * time.Millisecond,
+		}
+		if !slices.Equal(elapsed, want) {
+			t.Errorf("wave elapsed = %v, want %v", elapsed, want)
+		}
+		if got := r.limiter.Limit(); got != rate.Inf {
+			t.Errorf("limiter.Limit() = %v, want rate.Inf", got)
+		}
+	})
 }
 
 func TestIterateRecordsTheRecoveryPauseOfAPausedActorAsASuccess(t *testing.T) {
@@ -564,7 +748,7 @@ func TestShutdownRetriesAnAbortedDelete(t *testing.T) {
 	if got := fake.callsTo("DeleteActor"); len(got) != 3 {
 		t.Errorf("DeleteActor calls = %v, want 3 calls", got)
 	}
-	if _, err := fake.GetActor(context.Background(), &ateapipb.GetActorRequest{Actor: r.ref(name)}); status.Code(err) != codes.NotFound {
+	if _, err := fake.GetActor(context.Background(), &ateapi.GetActorRequest{Actor: r.ref(name)}); status.Code(err) != codes.NotFound {
 		t.Errorf("actor still exists after shutdown: err = %v", err)
 	}
 }
@@ -719,7 +903,7 @@ func TestShutdownCancelsACycleThatOutlastsItsShare(t *testing.T) {
 	if got := fake.callsTo("DeleteActor"); !slices.Equal(got, []string{name}) {
 		t.Errorf("deleted %v, want [%s]", got, name)
 	}
-	if _, err := fake.GetActor(context.Background(), &ateapipb.GetActorRequest{Actor: r.ref(name)}); status.Code(err) != codes.NotFound {
+	if _, err := fake.GetActor(context.Background(), &ateapi.GetActorRequest{Actor: r.ref(name)}); status.Code(err) != codes.NotFound {
 		t.Errorf("actor still exists after shutdown: err = %v", err)
 	}
 }
@@ -736,6 +920,11 @@ func closing(r *runtime) bool {
 func requestCount(t *testing.T, name, result string) float64 {
 	t.Helper()
 	return scrape(t, `locust_requests_total{method="grpc",name="`+name+`",status="`+result+`",user_class="ResumePausedUser"} `)
+}
+
+func serverLatencySum(t *testing.T, name string) float64 {
+	t.Helper()
+	return scrape(t, `locust_server_duration_milliseconds_sum{method="grpc",name="`+name+`",user_class="ResumePausedUser"} `)
 }
 
 func scrape(t *testing.T, prefix string) float64 {

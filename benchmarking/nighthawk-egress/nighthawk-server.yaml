@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
 # In-cluster Envoy Nighthawk test server used as the origin target for egress
 # benchmarks. Exposes plaintext HTTP on :80 and :8080 and TLS-terminated HTTPS
 # on :443 and :8443 using a serving certificate issued by the cluster's
-# servicedns pod-certificate signer (SAN: nighthawk-server.ate-system.svc).
+# servicedns pod-certificate signer (SAN: nighthawk-server.nighthawk.svc).
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -248,6 +248,12 @@ spec:
         args:
         - -c
         - /etc/nighthawk/nighthawk.yaml
+        - --concurrency
+        - "8"
+        resources:
+          requests:
+            cpu: "6"
+            memory: "2Gi"
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -297,8 +303,8 @@ spec:
                   podcert.ate.dev/canarying: live
               path: trust-bundle.pem
 ---
-# Selecting Service in ate-system required by servicedns.podcert.ate.dev/identity
-# to mint a serving certificate with SAN nighthawk-server.ate-system.svc.
+# Selecting Service in nighthawk required by servicedns.podcert.ate.dev/identity
+# to mint a serving certificate with SAN nighthawk-server.nighthawk.svc.
 apiVersion: v1
 kind: Service
 metadata:

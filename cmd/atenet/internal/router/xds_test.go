@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -27,12 +27,16 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/protobuf/types/known/wrapperspb"
+	"sigs.k8s.io/yaml"
 
 	clusterv3 "github.com/envoyproxy/go-control-plane/envoy/config/cluster/v3"
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
@@ -40,6 +44,8 @@ import (
 	routev3 "github.com/envoyproxy/go-control-plane/envoy/config/route/v3"
 	streamaccesslogv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/access_loggers/stream/v3"
 	setfilterstatecommonv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/common/set_filter_state/v3"
+	httpdynamicmodulesv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_modules/v3"
+	extprocv3filter "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
 	setfilterstatev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/set_filter_state/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
@@ -72,6 +78,7 @@ func TestActorRoutingFilterStateFilter(t *testing.T) {
 			want: map[string]string{
 				extproc.TargetActorFilterStateKey:      "%CEL(request.headers['ate-target-actor'])%",
 				extproc.ConnectAuthorityFilterStateKey: "%REQ(:authority)%",
+				connectPoolFilterStateKey:              "%CEL(request.headers['ate-target-actor'])%|%REQ(:authority)%",
 			},
 		},
 	} {
@@ -91,8 +98,18 @@ func TestActorRoutingFilterStateFilter(t *testing.T) {
 				if format != tc.want[key] {
 					t.Errorf("capture %q = %q, want %q", key, format, tc.want[key])
 				}
-				if key != extproc.ConnectAuthorityFilterStateKey && strings.Contains(strings.ToLower(format), ":authority") {
+				if key != extproc.ConnectAuthorityFilterStateKey && key != connectPoolFilterStateKey && strings.Contains(strings.ToLower(format), ":authority") {
 					t.Errorf("capture %q derives actor routing from authority", key)
+				}
+				// Only the pool key may be hashable: it partitions main_internal's
+				// connections by actor and authority, and a second hashable value
+				// would split the pool.
+				wantFactory := "envoy.string"
+				if key == connectPoolFilterStateKey {
+					wantFactory = "envoy.hashable_string"
+				}
+				if value.GetFactoryKey() != wantFactory {
+					t.Errorf("capture %q uses factory %q, want %q", key, value.GetFactoryKey(), wantFactory)
 				}
 			}
 		})
@@ -161,9 +178,17 @@ func assertHCMWebsocketUpgrade(t *testing.T, l *listenerv3.Listener) {
 	}
 }
 
+// setIngressTLS enables the HTTPS listener with the client authentication
+// every TLS listener requires.
+func setIngressTLS(server *XdsServer) {
+	server.SetTlsConfig(8443, "/run/servicedns.podcert.ate.dev/credential-bundle.pem")
+	server.SetDownstreamClientAuth("/run/podidentity.podcert.ate.dev/trust-bundle.pem", []string{"spiffe://cluster.local/ns/demo/sa/client"})
+}
+
 func TestXdsServer_UpdateSnapshot(t *testing.T) {
 	server := NewXdsServer(18000)
-	server.SetConfig(8081, 50052, "10.0.0.1")
+	server.SetConfig(50052, "10.0.0.1")
+	setIngressTLS(server)
 
 	err := server.UpdateSnapshot()
 	if err != nil {
@@ -260,11 +285,11 @@ func TestXdsServer_UpdateSnapshot(t *testing.T) {
 		t.Fatalf("Expected 1 listener definition, got %d", len(listenersMap))
 	}
 
-	if raw, exists := listenersMap[IngressHTTPListener]; !exists {
-		t.Errorf("Listener name '%s' is missing from snapshot listeners", IngressHTTPListener)
+	if raw, exists := listenersMap[IngressHTTPSListener]; !exists {
+		t.Errorf("Listener name '%s' is missing from snapshot listeners", IngressHTTPSListener)
 	} else {
 		l := raw.(*listenerv3.Listener)
-		assertDualStackIngress(t, l, 8081)
+		assertDualStackIngress(t, l, 8443)
 
 		assertHCMWebsocketUpgrade(t, l)
 	}
@@ -274,8 +299,9 @@ func TestXdsServer_UpdateSnapshot_WithHttps(t *testing.T) {
 	const certPath = "/run/servicedns.podcert.ate.dev/credential-bundle.pem"
 
 	server := NewXdsServer(18000)
-	server.SetConfig(8085, 50053, "127.0.0.1")
+	server.SetConfig(50053, "127.0.0.1")
 	server.SetTlsConfig(8443, certPath)
+	server.SetDownstreamClientAuth("/run/podidentity.podcert.ate.dev/trust-bundle.pem", []string{"spiffe://cluster.local/ns/demo/sa/client"})
 
 	err := server.UpdateSnapshot()
 	if err != nil {
@@ -293,8 +319,8 @@ func TestXdsServer_UpdateSnapshot_WithHttps(t *testing.T) {
 	}
 
 	listenersMap := snap.GetResources(resourcev3.ListenerType)
-	if len(listenersMap) != 2 {
-		t.Fatalf("Expected 2 listener definitions, got %d", len(listenersMap))
+	if len(listenersMap) != 1 {
+		t.Fatalf("Expected 1 listener definition, got %d", len(listenersMap))
 	}
 
 	if raw, exists := listenersMap[IngressHTTPSListener]; !exists {
@@ -334,8 +360,8 @@ func TestXdsServer_UpdateSnapshot_WithHttps(t *testing.T) {
 	// directory, so Envoy re-reads the files when kubelet rotates the
 	// projected volume.
 	secretsMap := snap.GetResources(resourcev3.SecretType)
-	if len(secretsMap) != 1 {
-		t.Fatalf("Expected 1 secret definition, got %d", len(secretsMap))
+	if len(secretsMap) != 2 {
+		t.Fatalf("Expected 2 secret definitions, got %d", len(secretsMap))
 	}
 	raw, exists := secretsMap[HTTPSCertSecretName]
 	if !exists {
@@ -354,47 +380,15 @@ func TestXdsServer_UpdateSnapshot_WithHttps(t *testing.T) {
 	}
 }
 
-func TestXdsServer_UpdateSnapshot_HttpsWithoutCertPath(t *testing.T) {
-	server := NewXdsServer(18000)
-	server.SetConfig(8085, 50053, "127.0.0.1")
-	// This is the default flag combination: --port-https set, no
-	// --envoy-cert-path. An SDS secret with an empty filename would be
-	// NACKed by Envoy, so the HTTPS listener must be skipped entirely.
-	server.SetTlsConfig(8443, "")
-
-	if err := server.UpdateSnapshot(); err != nil {
-		t.Fatalf("UpdateSnapshot failed: %v", err)
-	}
-
-	res, err := server.snapshot.GetSnapshot(NodeID)
-	if err != nil {
-		t.Fatalf("Failed to get snapshot: %v", err)
-	}
-	snap, ok := res.(*cachev3.Snapshot)
-	if !ok {
-		t.Fatalf("Snapshot doesn't conform to type *cachev3.Snapshot, got %T", res)
-	}
-
-	listenersMap := snap.GetResources(resourcev3.ListenerType)
-	if _, exists := listenersMap[IngressHTTPSListener]; exists {
-		t.Error("HTTPS listener must not be built without a cert path")
-	}
-	if len(listenersMap) != 1 {
-		t.Errorf("Expected only the HTTP listener without a cert path, got %d listeners", len(listenersMap))
-	}
-	if got := snap.GetResources(resourcev3.SecretType); len(got) != 0 {
-		t.Errorf("Expected no secrets without a cert path, got %d", len(got))
-	}
-}
-
 // TestXdsServer_UpdateSnapshot_ConnectDisabledByDefault locks in that the
-// CONNECT-terminating listeners/cluster are opt-in: with SetConnectPorts never
-// called (both ports default to 0), UpdateSnapshot must produce exactly the
-// same resources as if CONNECT support didn't exist, matching the HTTPS
-// listener's existing httpsPort>0 gating convention.
+// CONNECT-terminating listener and cluster are opt-in: with SetConnectTLSPort
+// never called, UpdateSnapshot must produce exactly the same resources as if
+// CONNECT support didn't exist, matching the HTTPS listener's existing
+// httpsPort>0 gating convention.
 func TestXdsServer_UpdateSnapshot_ConnectDisabledByDefault(t *testing.T) {
 	server := NewXdsServer(18000)
-	server.SetConfig(8085, 50053, "127.0.0.1")
+	server.SetConfig(50053, "127.0.0.1")
+	setIngressTLS(server)
 
 	if err := server.UpdateSnapshot(); err != nil {
 		t.Fatalf("UpdateSnapshot failed: %v", err)
@@ -414,28 +408,29 @@ func TestXdsServer_UpdateSnapshot_ConnectDisabledByDefault(t *testing.T) {
 	}
 
 	listenersMap := snap.GetResources(resourcev3.ListenerType)
-	for _, name := range []string{"connect_terminate", "connect_terminate_tls", MainInternalName} {
+	for _, name := range []string{"connect_terminate_tls", MainInternalName} {
 		if _, exists := listenersMap[name]; exists {
 			t.Errorf("listener %q must not be built when CONNECT is disabled", name)
 		}
 	}
 	if len(listenersMap) != 1 {
-		t.Errorf("Expected only the HTTP listener with CONNECT disabled, got %d listeners", len(listenersMap))
+		t.Errorf("Expected only the HTTPS listener with CONNECT disabled, got %d listeners", len(listenersMap))
 	}
 }
 
-// TestXdsServer_UpdateSnapshot_WithConnect enables both the plaintext and TLS
-// CONNECT listeners and checks the resources they need are wired up,
-// including that the TLS CONNECT listener triggers the shared cert secret
-// even when the ordinary HTTPS listener (httpsPort) is left disabled.
+// TestXdsServer_UpdateSnapshot_WithConnect enables the CONNECT listener and
+// checks the resources it needs are wired up, including that it triggers the
+// shared cert secret even when the ordinary HTTPS listener (httpsPort) is left
+// disabled.
 func TestXdsServer_UpdateSnapshot_WithConnect(t *testing.T) {
 	const certPath = "/run/servicedns.podcert.ate.dev/credential-bundle.pem"
 
 	server := NewXdsServer(18000)
-	server.SetConfig(8085, 50053, "127.0.0.1")
-	server.SetConnectPorts(8081, 8444)
+	server.SetConfig(50053, "127.0.0.1")
+	server.SetConnectTLSPort(8444)
 	// httpsPort left at 0: only the CONNECT-TLS listener wants the cert here.
 	server.SetTlsConfig(0, certPath)
+	server.SetDownstreamClientAuth("/run/podidentity.podcert.ate.dev/trust-bundle.pem", []string{"spiffe://cluster.local/ns/demo/sa/client"})
 
 	if err := server.UpdateSnapshot(); err != nil {
 		t.Fatalf("UpdateSnapshot failed: %v", err)
@@ -457,13 +452,6 @@ func TestXdsServer_UpdateSnapshot_WithConnect(t *testing.T) {
 	listenersMap := snap.GetResources(resourcev3.ListenerType)
 	if _, exists := listenersMap[IngressHTTPSListener]; exists {
 		t.Error("plain HTTPS listener must not be built when only httpsPort is left disabled")
-	}
-	if raw, exists := listenersMap["connect_terminate"]; !exists {
-		t.Error("connect_terminate listener missing")
-	} else {
-		l := raw.(*listenerv3.Listener)
-		assertDualStackIngress(t, l, 8081)
-		assertHCMWebsocketUpgrade(t, l)
 	}
 	if raw, exists := listenersMap["connect_terminate_tls"]; !exists {
 		t.Error("connect_terminate_tls listener missing")
@@ -491,9 +479,9 @@ func TestXdsServer_UpdateSnapshot_WithConnect(t *testing.T) {
 // the request path with its query.
 func TestXdsServer_AccessLogsOmitQueryString(t *testing.T) {
 	server := NewXdsServer(18000)
-	server.SetConfig(8085, 50053, "127.0.0.1")
-	server.SetConnectPorts(8081, 8444)
-	server.SetTlsConfig(8443, "/run/servicedns.podcert.ate.dev/credential-bundle.pem")
+	server.SetConfig(50053, "127.0.0.1")
+	server.SetConnectTLSPort(8444)
+	setIngressTLS(server)
 
 	if err := server.UpdateSnapshot(); err != nil {
 		t.Fatalf("UpdateSnapshot failed: %v", err)
@@ -538,27 +526,9 @@ func TestXdsServer_AccessLogsOmitQueryString(t *testing.T) {
 	}
 }
 
-func TestXdsServer_UpdateSnapshot_NoHttps_NoSecrets(t *testing.T) {
-	server := NewXdsServer(18000)
-	server.SetConfig(8085, 50053, "127.0.0.1")
-
-	if err := server.UpdateSnapshot(); err != nil {
-		t.Fatalf("UpdateSnapshot failed: %v", err)
-	}
-
-	res, err := server.snapshot.GetSnapshot(NodeID)
-	if err != nil {
-		t.Fatalf("Failed to get snapshot: %v", err)
-	}
-	snap := res.(*cachev3.Snapshot)
-	if got := snap.GetResources(resourcev3.SecretType); len(got) != 0 {
-		t.Errorf("Expected no secrets without TLS config, got %d", len(got))
-	}
-}
-
 func TestXdsServer_Serve_Shutdown(t *testing.T) {
 	server := NewXdsServer(18000)
-	server.SetConfig(8085, 50053, "127.0.0.1")
+	server.SetConfig(50053, "127.0.0.1")
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -592,8 +562,9 @@ func TestXdsServer_ServesSecretOverSds(t *testing.T) {
 	const certPath = "/run/servicedns.podcert.ate.dev/credential-bundle.pem"
 
 	server := NewXdsServer(18000)
-	server.SetConfig(8085, 50053, "127.0.0.1")
+	server.SetConfig(50053, "127.0.0.1")
 	server.SetTlsConfig(8443, certPath)
+	server.SetDownstreamClientAuth("/run/podidentity.podcert.ate.dev/trust-bundle.pem", []string{"spiffe://cluster.local/ns/demo/sa/client"})
 
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -615,10 +586,11 @@ func TestXdsServer_ServesSecretOverSds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Failed to open SDS stream: %v", err)
 	}
+	// The ADS cache answers only a request that names every secret.
 	if err := stream.Send(&discoverygrpc.DiscoveryRequest{
 		Node:          &corev3.Node{Id: NodeID},
 		TypeUrl:       resourcev3.SecretType,
-		ResourceNames: []string{HTTPSCertSecretName},
+		ResourceNames: []string{HTTPSCertSecretName, IngressClientTrustSecretName},
 	}); err != nil {
 		t.Fatalf("Failed to send SDS discovery request: %v", err)
 	}
@@ -627,17 +599,18 @@ func TestXdsServer_ServesSecretOverSds(t *testing.T) {
 		t.Fatalf("Failed to receive SDS discovery response: %v", err)
 	}
 
-	resources := resp.GetResources()
-	if len(resources) != 1 {
-		t.Fatalf("Expected 1 secret resource over SDS, got %d", len(resources))
+	var secret *tlsv3.Secret
+	for _, r := range resp.GetResources() {
+		s := &tlsv3.Secret{}
+		if err := r.UnmarshalTo(s); err != nil {
+			t.Fatalf("Failed to unmarshal SDS resource into Secret: %v", err)
+		}
+		if s.GetName() == HTTPSCertSecretName {
+			secret = s
+		}
 	}
-
-	secret := &tlsv3.Secret{}
-	if err := resources[0].UnmarshalTo(secret); err != nil {
-		t.Fatalf("Failed to unmarshal SDS resource into Secret: %v", err)
-	}
-	if secret.GetName() != HTTPSCertSecretName {
-		t.Errorf("Expected secret name '%s', got '%s'", HTTPSCertSecretName, secret.GetName())
+	if secret == nil {
+		t.Fatalf("Secret '%s' missing from the SDS response", HTTPSCertSecretName)
 	}
 	tlsCert := secret.GetTlsCertificate()
 	if got := tlsCert.GetCertificateChain().GetFilename(); got != certPath {
@@ -648,6 +621,95 @@ func TestXdsServer_ServesSecretOverSds(t *testing.T) {
 	}
 	if got, want := tlsCert.GetWatchedDirectory().GetPath(), filepath.Dir(certPath); got != want {
 		t.Errorf("Expected watched directory '%s', got '%s'", want, got)
+	}
+}
+
+// TestXdsServer_AnswersClusterSecretsBeforeListeners replays Envoy's startup
+// over delta xDS, which the router manifest must configure. While warming
+// clusters, Envoy subscribes only to the secrets the clusters reference, and
+// asks for listeners (and their secrets) only after. The server has to answer
+// that partial secret request, or Envoy stalls until its 15s
+// initial_fetch_timeout.
+func TestXdsServer_AnswersClusterSecretsBeforeListeners(t *testing.T) {
+	var bootstrap struct {
+		DynamicResources struct {
+			AdsConfig struct {
+				APIType string `json:"api_type"`
+			} `json:"ads_config"`
+		} `json:"dynamic_resources"`
+	}
+	if err := yaml.Unmarshal([]byte(envoyConfigFrom(t, routerManifestPath, "atenet-router-envoy-config")), &bootstrap); err != nil {
+		t.Fatalf("parsing envoy.yaml: %v", err)
+	}
+	if got := bootstrap.DynamicResources.AdsConfig.APIType; got != "DELTA_GRPC" {
+		t.Fatalf("Router Envoy ads_config.api_type is %q; it must be DELTA_GRPC, since the state-of-the-world ADS cache ignores a partial secret request", got)
+	}
+
+	server := NewXdsServer(18000)
+	server.SetConfig(50053, "127.0.0.1")
+	server.SetTlsConfig(8443, "/run/servicedns.podcert.ate.dev/credential-bundle.pem")
+	server.SetDownstreamClientAuth("/run/podidentity.podcert.ate.dev/trust-bundle.pem", []string{"spiffe://cluster.local/ns/demo/sa/client"})
+	server.SetUpstreamTls("/run/podidentity.podcert.ate.dev/credential-bundle.pem", "/run/podidentity.podcert.ate.dev/trust-bundle.pem")
+	server.SetUpstreamConnect(true)
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("Failed to create tcp listener: %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	go server.Serve(ctx, lis)
+
+	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatalf("Failed to dial xDS server: %v", err)
+	}
+	t.Cleanup(func() { conn.Close() })
+
+	streamCtx, streamCancel := context.WithTimeout(ctx, 10*time.Second)
+	t.Cleanup(streamCancel)
+	stream, err := discoverygrpc.NewAggregatedDiscoveryServiceClient(conn).DeltaAggregatedResources(streamCtx)
+	if err != nil {
+		t.Fatalf("Failed to open delta ADS stream: %v", err)
+	}
+
+	if err := stream.Send(&discoverygrpc.DeltaDiscoveryRequest{
+		Node:    &corev3.Node{Id: NodeID},
+		TypeUrl: resourcev3.ClusterType,
+	}); err != nil {
+		t.Fatalf("Failed to send CDS request: %v", err)
+	}
+	cds, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("Failed to receive CDS response: %v", err)
+	}
+	if got := cds.GetTypeUrl(); got != resourcev3.ClusterType {
+		t.Fatalf("Expected a CDS response, got %s", got)
+	}
+
+	clusterSecrets := []string{UpstreamCertSecretName, UpstreamTrustSecretName}
+	if err := stream.Send(&discoverygrpc.DeltaDiscoveryRequest{
+		TypeUrl:                resourcev3.SecretType,
+		ResourceNamesSubscribe: clusterSecrets,
+	}); err != nil {
+		t.Fatalf("Failed to send SDS request: %v", err)
+	}
+	// A server that ignores the request leaves Recv blocked until streamCtx
+	// expires.
+	sds, err := stream.Recv()
+	if err != nil {
+		t.Fatalf("No SDS response for the cluster secrets: %v", err)
+	}
+	if got := sds.GetTypeUrl(); got != resourcev3.SecretType {
+		t.Fatalf("Expected an SDS response, got %s", got)
+	}
+	var names []string
+	for _, r := range sds.GetResources() {
+		names = append(names, r.GetName())
+	}
+	slices.Sort(names)
+	if want := slices.Sorted(slices.Values(clusterSecrets)); !slices.Equal(names, want) {
+		t.Errorf("Expected SDS response with secrets %v, got %v", want, names)
 	}
 }
 
@@ -893,12 +955,13 @@ func TestXdsServer_WorkerIdentityFilter(t *testing.T) {
 
 	for _, upstreamConnect := range []bool{false, true} {
 		server := NewXdsServer(18000)
-		server.SetConfig(8085, 50053, "127.0.0.1")
-		server.SetConnectPorts(8081, 0)
+		server.SetConfig(50053, "127.0.0.1")
+		server.SetConnectTLSPort(8444)
+		setIngressTLS(server)
 		server.SetUpstreamTls("/run/bundle.pem", "/run/trust.pem")
 		server.SetUpstreamConnect(upstreamConnect)
 		listeners := snapshotListeners(t, server)
-		for _, name := range []string{IngressHTTPListener, MainInternalName} {
+		for _, name := range []string{IngressHTTPSListener, MainInternalName} {
 			filters := hcmFilters(t, listeners[name])
 			n := len(filters)
 			if n < 2 || filters[n-1].GetName() != "envoy.filters.http.router" {
@@ -926,9 +989,10 @@ func TestXdsServer_WorkerIdentityFilter(t *testing.T) {
 
 	// Without a trust bundle nothing is verified, so there is nothing to narrow.
 	server := NewXdsServer(18000)
-	server.SetConfig(8085, 50053, "127.0.0.1")
+	server.SetConfig(50053, "127.0.0.1")
+	setIngressTLS(server)
 	server.SetUpstreamTls("/run/bundle.pem", "")
-	for _, f := range hcmFilters(t, snapshotListeners(t, server)[IngressHTTPListener]) {
+	for _, f := range hcmFilters(t, snapshotListeners(t, server)[IngressHTTPSListener]) {
 		if setsUpstreamSANs(t, f) != nil {
 			t.Error("upstream SANs set although atunnel's certificate is not verified")
 		}
@@ -947,13 +1011,11 @@ func TestXdsServer_UpdateSnapshot_UpstreamSecrets(t *testing.T) {
 
 	t.Run("PublishedWhenConfigured", func(t *testing.T) {
 		server := NewXdsServer(18000)
-		server.SetConfig(8085, 50053, "127.0.0.1")
+		server.SetConfig(50053, "127.0.0.1")
+		setIngressTLS(server)
 		server.SetUpstreamTls(credPath, trustPath)
 
 		secrets := snapshotSecrets(t, server)
-		if len(secrets) != 2 {
-			t.Fatalf("Expected 2 secrets, got %d", len(secrets))
-		}
 
 		cert, exists := secrets[UpstreamCertSecretName]
 		if !exists {
@@ -985,21 +1047,26 @@ func TestXdsServer_UpdateSnapshot_UpstreamSecrets(t *testing.T) {
 
 	t.Run("AbsentWhenUpstreamMtlsDisabled", func(t *testing.T) {
 		server := NewXdsServer(18000)
-		server.SetConfig(8085, 50053, "127.0.0.1")
+		server.SetConfig(50053, "127.0.0.1")
+		setIngressTLS(server)
 
-		if got := len(snapshotSecrets(t, server)); got != 0 {
-			t.Fatalf("Expected no secrets when upstream mTLS is disabled, got %d", got)
+		secrets := snapshotSecrets(t, server)
+		for _, name := range []string{UpstreamCertSecretName, UpstreamTrustSecretName} {
+			if _, exists := secrets[name]; exists {
+				t.Errorf("Secret '%s' published although upstream mTLS is disabled", name)
+			}
 		}
 	})
 
 	t.Run("TrustSecretOmittedWithoutTrustBundle", func(t *testing.T) {
 		server := NewXdsServer(18000)
-		server.SetConfig(8085, 50053, "127.0.0.1")
+		server.SetConfig(50053, "127.0.0.1")
+		setIngressTLS(server)
 		server.SetUpstreamTls(credPath, "")
 
 		secrets := snapshotSecrets(t, server)
-		if len(secrets) != 1 {
-			t.Fatalf("Expected only the client cert secret, got %d", len(secrets))
+		if _, exists := secrets[UpstreamTrustSecretName]; exists {
+			t.Errorf("Secret '%s' published without a trust bundle", UpstreamTrustSecretName)
 		}
 		if _, exists := secrets[UpstreamCertSecretName]; !exists {
 			t.Errorf("Secret '%s' is missing from snapshot secrets", UpstreamCertSecretName)
@@ -1121,11 +1188,13 @@ func TestXdsServer_RouteTimeout(t *testing.T) {
 		if len(hosts) != 1 || len(hosts[0].GetRoutes()) != 1 {
 			t.Fatalf("buildRoutes() = %d virtual hosts, want exactly 1 with 1 route", len(hosts))
 		}
-		action := hosts[0].GetRoutes()[0].GetRoute()
-		if got := action.GetCluster(); got != OriginalDstClusterName {
-			t.Fatalf("workload route targets cluster %q, want %q", got, OriginalDstClusterName)
+		for i, r := range hosts[0].GetRoutes() {
+			action := r.GetRoute()
+			if got := action.GetCluster(); got != OriginalDstClusterName {
+				t.Fatalf("workload route[%d] targets cluster %q, want %q", i, got, OriginalDstClusterName)
+			}
 		}
-		return action
+		return hosts[0].GetRoutes()[0].GetRoute()
 	}
 	routeTimeout := func(t *testing.T, x *XdsServer) time.Duration {
 		t.Helper()
@@ -1288,25 +1357,212 @@ func TestXdsServer_ActorClusterProtocolOptions(t *testing.T) {
 	}
 }
 
-// TestXdsServer_BuildRoutesWritesTargetPortHeader ensures the route overwrites
-// the target-port header with the value from ext_proc's trusted metadata.
+// TestXdsServer_BuildRoutesWritesTargetPortHeader ensures every workload route,
+// cached or not, overwrites the target-port header with the value from
+// ext_proc's trusted metadata.
 func TestXdsServer_BuildRoutesWritesTargetPortHeader(t *testing.T) {
-	x := NewXdsServer(18000)
-	route := x.buildRoutes().GetVirtualHosts()[0].GetRoutes()[0]
+	for _, ingressCache := range []bool{false, true} {
+		t.Run("ingressCache="+strconv.FormatBool(ingressCache), func(t *testing.T) {
+			x := NewXdsServer(18000)
+			x.SetIngressCache(ingressCache, defaultIngressCacheConfig)
+			routes := x.buildRoutes().GetVirtualHosts()[0].GetRoutes()
+			want := 1
+			if ingressCache {
+				want = 2
+			}
+			if len(routes) != want {
+				t.Fatalf("buildRoutes() = %d routes, want %d", len(routes), want)
+			}
 
-	headers := route.GetRequestHeadersToAdd()
-	if len(headers) != 1 {
-		t.Fatalf("route adds request headers %v, want exactly one", headers)
+			for i, route := range routes {
+				headers := route.GetRequestHeadersToAdd()
+				if len(headers) != 1 {
+					t.Fatalf("route[%d] adds request headers %v, want exactly one", i, headers)
+				}
+				header := headers[0]
+				if got, want := header.GetHeader().GetKey(), atunnelingress.TargetPortHeader; got != want {
+					t.Errorf("route[%d] header key = %q, want %q", i, got, want)
+				}
+				if got, want := header.GetHeader().GetValue(), "%DYNAMIC_METADATA(envoy.filters.listener.original_dst:port)%"; got != want {
+					t.Errorf("route[%d] header value = %q, want %q", i, got, want)
+				}
+				if got, want := header.GetAppendAction(), corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD; got != want {
+					t.Errorf("route[%d] append action = %v, want %v", i, got, want)
+				}
+			}
+		})
 	}
-	header := headers[0]
-	if got, want := header.GetHeader().GetKey(), atunnelingress.TargetPortHeader; got != want {
-		t.Errorf("header key = %q, want %q", got, want)
+}
+
+// TestXdsServer_BuildRoutes_EndpointCachedRoute verifies that, with the ingress
+// cache enabled, the first route matches on the cache-hit dynamic metadata and
+// disables ext_proc via per-route config.
+func TestXdsServer_BuildRoutes_EndpointCachedRoute(t *testing.T) {
+	x := NewXdsServer(18000)
+	x.SetIngressCache(true, defaultIngressCacheConfig)
+	routes := x.buildRoutes().GetVirtualHosts()[0].GetRoutes()
+	if len(routes) != 2 {
+		t.Fatalf("buildRoutes() = %d routes, want 2", len(routes))
 	}
-	if got, want := header.GetHeader().GetValue(), "%DYNAMIC_METADATA(envoy.filters.listener.original_dst:port)%"; got != want {
-		t.Errorf("header value = %q, want %q", got, want)
+
+	cachedRoute := routes[0]
+	if cachedRoute.GetMatch().GetPrefix() != "/" {
+		t.Errorf("cached route match prefix = %q, want '/'", cachedRoute.GetMatch().GetPrefix())
 	}
-	if got, want := header.GetAppendAction(), corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD; got != want {
-		t.Errorf("append action = %v, want %v", got, want)
+	if headers := cachedRoute.GetMatch().GetHeaders(); len(headers) != 0 {
+		t.Errorf("cached route matches headers %v, want none: clients can forge headers", headers)
+	}
+	if !matchesCacheHit(cachedRoute) {
+		t.Errorf("cached route dynamic metadata matchers = %v, want %s.%s = %q",
+			cachedRoute.GetMatch().GetDynamicMetadata(), cacheHitMetadataNamespace, cacheHitMetadataKey, cacheHitMetadataValue)
+	}
+
+	perFilterConfig := cachedRoute.GetTypedPerFilterConfig()
+	anyConfig, exists := perFilterConfig[httpExtProcFilterName]
+	if !exists {
+		t.Fatalf("cached route missing typed per-filter config for %q", httpExtProcFilterName)
+	}
+	extProcPerRoute := &extprocv3filter.ExtProcPerRoute{}
+	if err := anyConfig.UnmarshalTo(extProcPerRoute); err != nil {
+		t.Fatalf("failed to unmarshal ExtProcPerRoute: %v", err)
+	}
+	if !extProcPerRoute.GetDisabled() {
+		t.Errorf("cached route ExtProcPerRoute disabled = false, want true")
+	}
+
+	fallbackRoute := routes[1]
+	if fallbackRoute.GetMatch().GetPrefix() != "/" {
+		t.Errorf("fallback route match prefix = %q, want '/'", fallbackRoute.GetMatch().GetPrefix())
+	}
+	if len(fallbackRoute.GetMatch().GetHeaders()) != 0 {
+		t.Errorf("fallback route headers matchers = %v, want none", fallbackRoute.GetMatch().GetHeaders())
+	}
+	if _, exists := fallbackRoute.GetTypedPerFilterConfig()[httpExtProcFilterName]; exists {
+		t.Errorf("fallback route should not have per-filter config for %q", httpExtProcFilterName)
+	}
+}
+
+// TestXdsServer_BuildHcm_IngressCacheFilter verifies that, with the ingress
+// cache enabled, the dynamic module filter is configured and inserted ahead of
+// ext_proc in HCM.
+func TestXdsServer_BuildHcm_IngressCacheFilter(t *testing.T) {
+	x := NewXdsServer(18000)
+	x.SetIngressCache(true, IngressCacheConfig{TTL: 30 * time.Second, MaxCachedActors: 500})
+	hcmAny := x.buildHcm("test_prefix", false)
+	hcm := &hcmv3.HttpConnectionManager{}
+	if err := hcmAny.UnmarshalTo(hcm); err != nil {
+		t.Fatalf("failed to unmarshal HCM: %v", err)
+	}
+
+	filters := hcm.GetHttpFilters()
+	var dynamicModuleIdx, extProcIdx int = -1, -1
+	var dynamicModuleFilter *hcmv3.HttpFilter
+
+	for i, f := range filters {
+		switch f.GetName() {
+		case httpDynamicModulesFilterName:
+			dynamicModuleIdx = i
+			dynamicModuleFilter = f
+		case httpExtProcFilterName:
+			extProcIdx = i
+		}
+	}
+
+	if dynamicModuleIdx == -1 {
+		t.Fatalf("HCM missing %q filter", httpDynamicModulesFilterName)
+	}
+	if extProcIdx == -1 {
+		t.Fatalf("HCM missing %q filter", httpExtProcFilterName)
+	}
+	if dynamicModuleIdx >= extProcIdx {
+		t.Errorf("dynamic modules filter (idx %d) must precede ext_proc filter (idx %d)", dynamicModuleIdx, extProcIdx)
+	}
+
+	dmConfig := &httpdynamicmodulesv3.DynamicModuleFilter{}
+	if err := dynamicModuleFilter.GetTypedConfig().UnmarshalTo(dmConfig); err != nil {
+		t.Fatalf("failed to unmarshal dynamic module filter config: %v", err)
+	}
+	if dmConfig.GetDynamicModuleConfig().GetName() != ingressCacheDynamicModuleName {
+		t.Errorf("dynamic module name = %q, want %q", dmConfig.GetDynamicModuleConfig().GetName(), ingressCacheDynamicModuleName)
+	}
+	if dmConfig.GetFilterName() != ingressCacheDynamicModuleName {
+		t.Errorf("filter name = %q, want %q", dmConfig.GetFilterName(), ingressCacheDynamicModuleName)
+	}
+	filterConfig := &wrapperspb.StringValue{}
+	if err := dmConfig.GetFilterConfig().UnmarshalTo(filterConfig); err != nil {
+		t.Fatalf("failed to unmarshal filter config: %v", err)
+	}
+	if got, want := filterConfig.GetValue(), `{"cache_ttl_seconds":30,"max_cached_actors":500}`; got != want {
+		t.Errorf("filter config = %s, want %s", got, want)
+	}
+}
+
+func TestIngressCacheConfigValidate(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     IngressCacheConfig
+		wantErr string // substring; empty means valid
+	}{
+		{name: "defaults", cfg: defaultIngressCacheConfig},
+		{name: "zero TTL", cfg: IngressCacheConfig{TTL: 0, MaxCachedActors: 1}, wantErr: "--ingress-cache-ttl"},
+		{name: "fractional TTL", cfg: IngressCacheConfig{TTL: 1500 * time.Millisecond, MaxCachedActors: 1}, wantErr: "--ingress-cache-ttl"},
+		{name: "zero max cached actors", cfg: IngressCacheConfig{TTL: time.Second, MaxCachedActors: 0}, wantErr: "--ingress-cache-max-cached-actors"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := tt.cfg.validate()
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Errorf("validate() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("validate() = %v, want an error containing %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+var defaultIngressCacheConfig = IngressCacheConfig{TTL: DefaultIngressCacheTTL, MaxCachedActors: DefaultIngressCacheMaxCachedActors}
+
+// matchesCacheHit reports whether r matches exactly the cache-hit dynamic metadata.
+func matchesCacheHit(r *routev3.Route) bool {
+	m := r.GetMatch().GetDynamicMetadata()
+	return len(m) == 1 &&
+		m[0].GetFilter() == cacheHitMetadataNamespace &&
+		len(m[0].GetPath()) == 1 && m[0].GetPath()[0].GetKey() == cacheHitMetadataKey &&
+		m[0].GetValue().GetStringMatch().GetExact() == cacheHitMetadataValue
+}
+
+// TestXdsServer_IngressCacheDisabledByDefault verifies that without the
+// IngressCache preview gate the router installs neither the ingress-cache
+// filter nor any route that skips ext_proc, on either upstream transport.
+func TestXdsServer_IngressCacheDisabledByDefault(t *testing.T) {
+	for _, upstreamConnect := range []bool{false, true} {
+		t.Run("upstreamConnect="+strconv.FormatBool(upstreamConnect), func(t *testing.T) {
+			x := NewXdsServer(18000)
+			x.SetUpstreamConnect(upstreamConnect)
+
+			hcm := &hcmv3.HttpConnectionManager{}
+			if err := x.buildHcm("test_prefix", false).UnmarshalTo(hcm); err != nil {
+				t.Fatalf("failed to unmarshal HCM: %v", err)
+			}
+			for _, f := range hcm.GetHttpFilters() {
+				if f.GetName() == httpDynamicModulesFilterName {
+					t.Errorf("HCM has %q filter with the ingress cache disabled", httpDynamicModulesFilterName)
+				}
+			}
+
+			for i, r := range x.buildRoutes().GetVirtualHosts()[0].GetRoutes() {
+				if got := r.GetMatch().GetDynamicMetadata(); len(got) != 0 {
+					t.Errorf("route[%d] matches dynamic metadata %v with the ingress cache disabled", i, got)
+				}
+				if _, ok := r.GetTypedPerFilterConfig()[httpExtProcFilterName]; ok {
+					t.Errorf("route[%d] overrides %q with the ingress cache disabled", i, httpExtProcFilterName)
+				}
+			}
+		})
 	}
 }
 
@@ -1394,6 +1650,7 @@ func TestXdsServer_SetOtlpCollector_EmptyDisablesTracing(t *testing.T) {
 	// Empty has to stay a working off switch: the router's own spans keep
 	// flowing via OTEL_EXPORTER_OTLP_ENDPOINT, but Envoy emits none.
 	x := NewXdsServer(0)
+	setIngressTLS(x)
 	if err := x.SetOtlpCollector(""); err != nil {
 		t.Fatalf("SetOtlpCollector(\"\") failed: %v", err)
 	}
@@ -1491,6 +1748,7 @@ func TestSnapshotVersionsUniqueAcrossRestarts(t *testing.T) {
 
 	seen := map[string]bool{}
 	first := NewXdsServer(0)
+	setIngressTLS(first)
 	for range 3 {
 		v := deployAndGetVersion(t, first)
 		if seen[v] {
@@ -1500,6 +1758,7 @@ func TestSnapshotVersionsUniqueAcrossRestarts(t *testing.T) {
 	}
 
 	restarted := NewXdsServer(0)
+	setIngressTLS(restarted)
 	for range 3 {
 		v := deployAndGetVersion(t, restarted)
 		if seen[v] {
@@ -1531,12 +1790,10 @@ func downstreamTLS(t *testing.T, raw any) *tlsv3.DownstreamTlsContext {
 // and an h2 offer there would move them onto extended CONNECT the tunnel path
 // does not serve.
 func TestXdsServer_ALPN(t *testing.T) {
-	const certPath = "/run/servicedns.podcert.ate.dev/credential-bundle.pem"
-
 	server := NewXdsServer(18000)
-	server.SetConfig(8085, 50053, "127.0.0.1")
-	server.SetTlsConfig(8443, certPath)
-	server.SetConnectPorts(0, 8444)
+	server.SetConfig(50053, "127.0.0.1")
+	setIngressTLS(server)
+	server.SetConnectTLSPort(8444)
 	if err := server.UpdateSnapshot(); err != nil {
 		t.Fatalf("UpdateSnapshot failed: %v", err)
 	}
@@ -1624,96 +1881,95 @@ func TestXdsServer_UpdateSnapshot_DownstreamClientAuth(t *testing.T) {
 	}
 	tlsListeners := []string{IngressHTTPSListener, "connect_terminate_tls"}
 
+	server := NewXdsServer(18000)
+	server.SetConfig(50053, "127.0.0.1")
+	server.SetConnectTLSPort(8444)
+	server.SetTlsConfig(8443, certPath)
+	server.SetDownstreamClientAuth(caPath, allowed)
+
+	listeners := snapshotListeners(t, server)
+	for _, name := range tlsListeners {
+		l, exists := listeners[name]
+		if !exists {
+			t.Fatalf("TLS listener '%s' is missing from snapshot listeners", name)
+		}
+		dtc := downstreamTlsContext(t, l)
+		if !dtc.GetRequireClientCertificate().GetValue() {
+			t.Errorf("Listener '%s': require_client_certificate = false, want true", name)
+		}
+		combined := dtc.GetCommonTlsContext().GetCombinedValidationContext()
+		if combined == nil {
+			t.Fatalf("Listener '%s': expected a combined validation context", name)
+		}
+		if got := combined.GetValidationContextSdsSecretConfig().GetName(); got != IngressClientTrustSecretName {
+			t.Errorf("Listener '%s': validation SDS secret = '%s', want '%s'", name, got, IngressClientTrustSecretName)
+		}
+		if combined.GetValidationContextSdsSecretConfig().GetSdsConfig().GetAds() == nil {
+			t.Errorf("Listener '%s': expected the validation SDS config to use the ADS config source", name)
+		}
+		matchers := combined.GetDefaultValidationContext().GetMatchTypedSubjectAltNames()
+		if len(matchers) != len(allowed) {
+			t.Fatalf("Listener '%s': expected %d SAN matchers, got %d", name, len(allowed), len(matchers))
+		}
+		for i, m := range matchers {
+			if m.GetSanType() != tlsv3.SubjectAltNameMatcher_URI {
+				t.Errorf("Listener '%s': matcher %d SAN type = %v, want URI", name, i, m.GetSanType())
+			}
+			if got := m.GetMatcher().GetExact(); got != allowed[i] {
+				t.Errorf("Listener '%s': matcher %d exact = '%s', want '%s'", name, i, got, allowed[i])
+			}
+		}
+	}
+
+	secrets := snapshotSecrets(t, server)
+	trust, exists := secrets[IngressClientTrustSecretName]
+	if !exists {
+		t.Fatalf("Secret '%s' is missing from snapshot secrets", IngressClientTrustSecretName)
+	}
+	validation := trust.GetValidationContext()
+	if got := validation.GetTrustedCa().GetFilename(); got != caPath {
+		t.Errorf("Expected trusted CA filename '%s', got '%s'", caPath, got)
+	}
+	if got := validation.GetWatchedDirectory().GetPath(); got != bundleDir {
+		t.Errorf("Expected client CA watched directory '%s', got '%s'", bundleDir, got)
+	}
+}
+
+// A TLS listener without client authentication would let any client reach any
+// actor. With no allowlist UpdateSnapshot serves no TLS listener, and with an
+// allowlist but no CA it refuses to build one.
+func TestXdsServer_UpdateSnapshot_TLSListenerWithoutClientAuth(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		require bool
+		name           string
+		httpsPort      int
+		connectTLSPort int
+		caPath         string
+		allowed        []string
+		wantErr        bool
 	}{
-		{name: "Required", require: true},
-		{name: "RequestedNotRequired", require: false},
+		{name: "HTTPS without allowlist", httpsPort: 8443, caPath: "/run/podidentity.podcert.ate.dev/trust-bundle.pem"},
+		{name: "CONNECT-TLS without allowlist", connectTLSPort: 8444, caPath: "/run/podidentity.podcert.ate.dev/trust-bundle.pem"},
+		{name: "HTTPS without CA", httpsPort: 8443, allowed: []string{"spiffe://cluster.local/ns/demo/sa/client"}, wantErr: true},
+		{name: "CONNECT-TLS without CA", connectTLSPort: 8444, allowed: []string{"spiffe://cluster.local/ns/demo/sa/client"}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := NewXdsServer(18000)
-			server.SetConfig(0, 50053, "127.0.0.1")
-			server.SetConnectPorts(0, 8444)
-			server.SetTlsConfig(8443, certPath)
-			server.SetDownstreamClientAuth(caPath, allowed, tc.require)
-
+			server.SetConfig(50053, "127.0.0.1")
+			server.SetConnectTLSPort(tc.connectTLSPort)
+			server.SetTlsConfig(tc.httpsPort, "/run/servicedns.podcert.ate.dev/credential-bundle.pem")
+			server.SetDownstreamClientAuth(tc.caPath, tc.allowed)
+			if tc.wantErr {
+				if err := server.UpdateSnapshot(); err == nil {
+					t.Fatal("UpdateSnapshot succeeded, want an error")
+				}
+				return
+			}
 			listeners := snapshotListeners(t, server)
-			for _, plaintext := range []string{IngressHTTPListener, "connect_terminate"} {
-				if _, exists := listeners[plaintext]; exists {
-					t.Errorf("Plaintext listener '%s' must not be built when its port is 0", plaintext)
+			for _, name := range []string{IngressHTTPSListener, "connect_terminate_tls"} {
+				if _, exists := listeners[name]; exists {
+					t.Errorf("TLS listener '%s' is served without an allowlist", name)
 				}
-			}
-			for _, name := range tlsListeners {
-				l, exists := listeners[name]
-				if !exists {
-					t.Fatalf("TLS listener '%s' is missing from snapshot listeners", name)
-				}
-				dtc := downstreamTlsContext(t, l)
-				if got := dtc.GetRequireClientCertificate().GetValue(); got != tc.require {
-					t.Errorf("Listener '%s': require_client_certificate = %v, want %v", name, got, tc.require)
-				}
-				combined := dtc.GetCommonTlsContext().GetCombinedValidationContext()
-				if combined == nil {
-					t.Fatalf("Listener '%s': expected a combined validation context", name)
-				}
-				if got := combined.GetValidationContextSdsSecretConfig().GetName(); got != IngressClientTrustSecretName {
-					t.Errorf("Listener '%s': validation SDS secret = '%s', want '%s'", name, got, IngressClientTrustSecretName)
-				}
-				if combined.GetValidationContextSdsSecretConfig().GetSdsConfig().GetAds() == nil {
-					t.Errorf("Listener '%s': expected the validation SDS config to use the ADS config source", name)
-				}
-				matchers := combined.GetDefaultValidationContext().GetMatchTypedSubjectAltNames()
-				if len(matchers) != len(allowed) {
-					t.Fatalf("Listener '%s': expected %d SAN matchers, got %d", name, len(allowed), len(matchers))
-				}
-				for i, m := range matchers {
-					if m.GetSanType() != tlsv3.SubjectAltNameMatcher_URI {
-						t.Errorf("Listener '%s': matcher %d SAN type = %v, want URI", name, i, m.GetSanType())
-					}
-					if got := m.GetMatcher().GetExact(); got != allowed[i] {
-						t.Errorf("Listener '%s': matcher %d exact = '%s', want '%s'", name, i, got, allowed[i])
-					}
-				}
-			}
-
-			secrets := snapshotSecrets(t, server)
-			trust, exists := secrets[IngressClientTrustSecretName]
-			if !exists {
-				t.Fatalf("Secret '%s' is missing from snapshot secrets", IngressClientTrustSecretName)
-			}
-			validation := trust.GetValidationContext()
-			if got := validation.GetTrustedCa().GetFilename(); got != caPath {
-				t.Errorf("Expected trusted CA filename '%s', got '%s'", caPath, got)
-			}
-			if got := validation.GetWatchedDirectory().GetPath(); got != bundleDir {
-				t.Errorf("Expected client CA watched directory '%s', got '%s'", bundleDir, got)
 			}
 		})
 	}
-
-	t.Run("NotRequiredByDefault", func(t *testing.T) {
-		server := NewXdsServer(18000)
-		server.SetConfig(8085, 50053, "127.0.0.1")
-		server.SetConnectPorts(8081, 8444)
-		server.SetTlsConfig(8443, certPath)
-
-		listeners := snapshotListeners(t, server)
-		for _, name := range tlsListeners {
-			l, exists := listeners[name]
-			if !exists {
-				t.Fatalf("TLS listener '%s' is missing from snapshot listeners", name)
-			}
-			dtc := downstreamTlsContext(t, l)
-			if dtc.GetRequireClientCertificate().GetValue() {
-				t.Errorf("Listener '%s': client certificate required without client auth configured", name)
-			}
-			if dtc.GetCommonTlsContext().GetValidationContextType() != nil {
-				t.Errorf("Listener '%s': unexpected client validation context", name)
-			}
-		}
-		if _, exists := snapshotSecrets(t, server)[IngressClientTrustSecretName]; exists {
-			t.Errorf("Secret '%s' must not be published without client auth configured", IngressClientTrustSecretName)
-		}
-	})
 }

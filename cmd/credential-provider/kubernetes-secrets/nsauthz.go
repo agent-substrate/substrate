@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -16,10 +16,12 @@ package main
 
 import (
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 
-	"k8s.io/apimachinery/pkg/util/validation"
+	"k8s.io/apimachinery/pkg/api/validate/content"
 
 	"sigs.k8s.io/yaml"
 )
@@ -107,10 +109,10 @@ func newNamespaceAuthorizer(file namespacePolicyFile) (*NamespaceAuthorizer, err
 		// nothing and look like the policy was simply ignored. Fail loading
 		// instead.
 		for k, v := range p.SecretSelector.labels() {
-			if len(validation.IsQualifiedName(k)) != 0 {
+			if len(content.IsLabelKey(k)) != 0 {
 				return nil, fmt.Errorf("namespace policy %d: invalid label key %q", i, k)
 			}
-			if len(validation.IsValidLabelValue(v)) != 0 {
+			if len(content.IsLabelValue(v)) != 0 {
 				return nil, fmt.Errorf("namespace policy %d: invalid label value %q for key %q", i, v, k)
 			}
 		}
@@ -145,6 +147,37 @@ func (a *NamespaceAuthorizer) Grants() map[string][]string {
 			list = append(list, ns)
 		}
 		sort.Strings(list)
+		out[atespace] = list
+	}
+	return out
+}
+
+// NamespaceGrant describes one grant allowing an atespace to resolve Secrets
+// in Namespace. MatchLabels is nil when the grant admits every Secret there.
+type NamespaceGrant struct {
+	Namespace   string            `json:"namespace"`
+	MatchLabels map[string]string `json:"match_labels,omitempty"`
+}
+
+// GrantDetails returns the loaded policy per atespace, sorted by namespace and
+// preserving each grant's secretSelector labels.
+func (a *NamespaceAuthorizer) GrantDetails() map[string][]NamespaceGrant {
+	if a == nil {
+		return nil
+	}
+	out := make(map[string][]NamespaceGrant, len(a.allowed))
+	for atespace, namespaces := range a.allowed {
+		names := slices.Sorted(maps.Keys(namespaces))
+		list := make([]NamespaceGrant, 0, len(names))
+		for _, ns := range names {
+			for _, g := range namespaces[ns] {
+				var labels map[string]string
+				if len(g.labels) > 0 {
+					labels = maps.Clone(g.labels)
+				}
+				list = append(list, NamespaceGrant{Namespace: ns, MatchLabels: labels})
+			}
+		}
 		out[atespace] = list
 	}
 	return out

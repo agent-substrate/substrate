@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -28,9 +28,8 @@ import requests
 
 from common import ateapi_pb2
 from common import ateapi_pb2_grpc
-from common.ateapi_channel import CA_FILE, SERVER_NAME, ateapi_channel
+from common.ateapi_channel import CA_FILE, CRED_BUNDLE, SERVER_NAME, ateapi_channel
 
-import spec as spec_mod
 
 ATEAPI_HOST = "api.ate-system.svc.cluster.local:443"
 TOKEN_FILE = "/run/ateapi-token/token"
@@ -115,6 +114,8 @@ def _warm_actor(
     returns FailedPrecondition/Unavailable until a worker frees up."""
     ref = ateapi_pb2.ObjectRef(atespace=atespace, name=name)
     session = requests.Session()
+    session.verify = CA_FILE
+    session.cert = CRED_BUNDLE
     last_err: str = "not attempted"
     while time.time() < deadline:
         try:

@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -195,12 +195,13 @@ func TestRequestMetadataHeaderIsCaseInsensitive(t *testing.T) {
 }
 
 func TestRequestMetadataAttributeNumber(t *testing.T) {
+	const port = "filter_state['some.object'].port"
 	md := NewRequestMetadata(nil, map[string]*structpb.Struct{
 		"envoy.filters.http.ext_proc": {Fields: map[string]*structpb.Value{
-			OriginalDstPortAttribute: structpb.NewNumberValue(8443),
+			port: structpb.NewNumberValue(8443),
 		}},
 	})
-	if got, want := md.Attribute(OriginalDstPortAttribute), "8443"; got != want {
+	if got, want := md.Attribute(port), "8443"; got != want {
 		t.Errorf("Attribute() for a number = %q, want %q", got, want)
 	}
 }

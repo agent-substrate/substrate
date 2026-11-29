@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -28,7 +28,7 @@ import (
 // whether it's repeated, and names that type in findings.
 type typeMatcher struct {
 	// label names the type in findings. For example, "string" or
-	// "ateapi.ObjectRef".
+	// "substrate.ateapi.v1.ObjectRef".
 	label   string
 	matches func(model.Field) bool
 }
@@ -147,7 +147,7 @@ func wantStrings(want wantFields) []string {
 }
 
 // typeOf describes f's type in findings. For example, "string",
-// "ateapi.ObjectRef", or "repeated ateapi.Actor".
+// "substrate.ateapi.v1.ObjectRef", or "repeated substrate.ateapi.v1.Actor".
 func typeOf(f model.Field) string {
 	if f.TypeFullName == "" {
 		return f.TypeDisplay

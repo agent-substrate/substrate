@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -108,7 +108,9 @@ service Worker {
 // ActorDirs is the set of per-actor directories atelet prepares on the volume
 // it shares with the worker. The worker takes them from the RPC instead of deriving
 // them from the actor UID.
-// Every directory is under root_dir.
+// Every directory except checkpoint_dir and restore_dir is under root_dir.
+// Those two may be on a different filesystem from root_dir, so the worker must
+// not rename or hard-link files between them and root_dir.
 //
 // +k8s:customValidation # each directory is an absolute, clean path
 message ActorDirs {
@@ -224,15 +226,15 @@ message RunWorkloadRequest {
   // the gVisor runtime, which uses runsc_path.
   //
   // +k8s:optional
-  // +k8s:maxProperties=16 # matches atelet.ArchAssets.files
-  // +k8s:eachKey=+k8s:maxLength=64 # matches atelet.ArchAssets.files
+  // +k8s:maxProperties=16
+  // +k8s:eachKey=+k8s:maxLength=64
   // +k8s:eachVal=+k8s:maxLength=4096 # PATH_MAX; a host path, not a contract
   map<string, string> runtime_asset_paths = 8;
 
   // When absent the actor has no egress: its TCP is captured and refused.
   //
   // +k8s:optional
-  optional EgressGateway egress_gateway = 10;
+  optional EgressGateway egress_gateway = 9;
 
   // The actor's declared size, from the ActorTemplate's resource limits. The worker
   // sizes the sandbox to these (cgroup caps via the OCI spec, and for the
@@ -240,14 +242,16 @@ message RunWorkloadRequest {
   // runtime default (unlimited for gVisor, the worker's own default for the micro-VM).
   //
   // +k8s:optional
-  // +k8s:minimum=1
-  // +k8s:maximum=999999 # matches atelet.RunRequest.cpu_milli, the control plane caps cpu limits strictly below 1000 cores
-  int64 cpu_milli = 11; // CPU limit in millicores (1000 = one core).
-  // +k8s:optional
-  // +k8s:minimum=1
-  int64 memory_bytes = 12; // Memory limit in bytes.
+  ResourceRequirements resources = 10;
   // +k8s:required
-  ActorDirs actor_dirs = 13;
+  ActorDirs actor_dirs = 12;
+
+  // The API server-assigned identity of this Run call, bound to its runtime.
+  // Empty when called by an older API server.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  string execution_uid = 13;
 }
 
 // EgressGateway configures tunneled egress for one actor activation.
@@ -278,8 +282,8 @@ message WorkloadSpec {
 //
 // +k8s:customValidation # mount paths are unique and do not nest across the four lists
 message Container {
-  // The sandbox's own container, ocispec.PauseContainer, is not a short
-  // name, so the format keeps a workload container from taking its bundle.
+  // The sandbox ID, ocispec.SandboxID, is not a short name, so the format
+  // keeps a workload container from taking its bundle.
   //
   // +k8s:required
   // +k8s:format=k8s-short-name
@@ -349,15 +353,46 @@ message ContainerSpec {
   repeated string capabilities = 3;
 
   // resources are the container's own declared limits, if any.
-  ResourceLimits resources = 4;
+  //
+  // +k8s:optional
+  ResourceRequirements resources = 4;
+
+  // user is the process identity, the image's USER resolved against its
+  // /etc/passwd and /etc/group. Unset is root.
+  ProcessUser user = 5;
+
+  // cwd is the process working directory, the image's WORKDIR. Empty is "/".
+  string cwd = 6;
+}
+// ProcessUser is a resolved process identity.
+message ProcessUser {
+  uint32 uid = 1;
+  uint32 gid = 2;
+  repeated uint32 additional_gids = 3;
 }
 
-// ResourceLimits are a container's declared limits.
-message ResourceLimits {
-  // memory_bytes is the memory limit in bytes. 0 means unset.
-  int64 memory_bytes = 1;
-  // cpu_millis is the CPU limit in milli-cores (1000 = one core). 0 means unset.
-  int64 cpu_millis = 2;
+// ResourceRequirements mirrors atelet's ResourceRequirements.
+message ResourceRequirements {
+  // limits is the maximum amount of compute resources allowed.
+  //
+  // +k8s:optional
+  Resources limits = 1;
+}
+
+// Resources is an amount of each compute resource.
+message Resources {
+  // cpu_millicores is CPU in millicores (1000 = one core). 0 means none.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:maximum=999999 # less than 1000 cores
+  int64 cpu_millicores = 1;
+
+  // memory_bytes is memory in bytes. 0 means none.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  int64 memory_bytes = 2;
 }
 
 // VolumeMount is one volume mounted into a container.
@@ -369,11 +404,12 @@ message VolumeMount {
   // +k8s:required
   // +k8s:format=k8s-short-name
   string name = 1;
-  // mount_path is where the container sees the volume.
+  // mount_path is where the container sees the volume. Must not be /dev, and
+  // must not be /dev/pts, /proc, /sys, or a path under them.
   //
   // +k8s:required
   // +k8s:maxLength=4096
-  // +k8s:customValidation # clean-absolute-path shape; no regex/pattern tag exists
+  // +k8s:customValidation # clean absolute path, not /dev, outside /dev/pts, /proc and /sys
   string mount_path = 2;
 }
 
@@ -397,7 +433,7 @@ message HttpGetAction {
   //
   // +k8s:required
   // +k8s:maxLength=1024 # matches ateapi.HttpGetAction.path
-  // +k8s:customValidation # RFC 3986 path shape; no regex/pattern tag exists
+  // +k8s:format=ate-http-probe-path
   string path = 1;
 
   // TCP port to connect to (1..65535).
@@ -409,6 +445,8 @@ message HttpGetAction {
 }
 
 message RunWorkloadResponse {
+  // The epoch this worker process registered with.
+  int64 worker_epoch = 1;
 }
 
 // SnapshotFidelity mirrors the public ateapi enum: the state layers a
@@ -459,9 +497,9 @@ message CheckpointWorkloadRequest {
   // +k8s:required
   // +k8s:minimum=1
   // +k8s:maximum=3 # keep this in sync with the SnapshotFidelity enum
-  SnapshotFidelity fidelity = 10;
+  SnapshotFidelity fidelity = 8;
   // +k8s:required
-  ActorDirs actor_dirs = 11;
+  ActorDirs actor_dirs = 9;
 }
 
 message CheckpointWorkloadResponse {
@@ -506,22 +544,22 @@ message RestoreWorkloadRequest {
   // atelet fetched it to (see RunWorkloadRequest). Empty for gVisor.
   //
   // +k8s:optional
-  // +k8s:maxProperties=16 # matches atelet.ArchAssets.files
-  // +k8s:eachKey=+k8s:maxLength=64 # matches atelet.ArchAssets.files
+  // +k8s:maxProperties=16
+  // +k8s:eachKey=+k8s:maxLength=64
   // +k8s:eachVal=+k8s:maxLength=4096 # PATH_MAX; a host path, not a contract
-  map<string, string> runtime_asset_paths = 9;
+  map<string, string> runtime_asset_paths = 8;
 
   // Fidelity to restore from the snapshot.
   //
   // +k8s:required
   // +k8s:minimum=1
   // +k8s:maximum=3 # keep this in sync with the SnapshotFidelity enum
-  SnapshotFidelity fidelity = 10;
+  SnapshotFidelity fidelity = 9;
 
   // When absent the actor has no egress: its TCP is captured and refused.
   //
   // +k8s:optional
-  optional EgressGateway egress_gateway = 12;
+  optional EgressGateway egress_gateway = 10;
 
   // The actor's declared size, from the ActorTemplate's resource limits. Used to
   // (re)size the sandbox on a VOLUMES restore (fresh guest container). On a
@@ -529,23 +567,27 @@ message RestoreWorkloadRequest {
   // these are ignored. Zero means "unset": keep the runtime default.
   //
   // +k8s:optional
-  // +k8s:minimum=1
-  // +k8s:maximum=999999 # matches atelet.RestoreRequest.cpu_milli, the control plane caps cpu limits strictly below 1000 cores
-  int64 cpu_milli = 14; // CPU limit in millicores (1000 = one core).
-  // +k8s:optional
-  // +k8s:minimum=1
-  int64 memory_bytes = 15; // Memory limit in bytes.
+  ResourceRequirements resources = 11;
   // +k8s:required
-  ActorDirs actor_dirs = 16;
+  ActorDirs actor_dirs = 13;
 
   // actor_dirs.restore_dir is a preserved local snapshot, not a scratch copy:
   // the worker must not delete or modify files in it.
   //
   // +k8s:optional
-  bool preserve_restore_dir = 17;
+  bool preserve_restore_dir = 14;
+
+  // The API server-assigned identity of this Restore call, bound to its runtime.
+  // Empty when called by an older API server.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  string execution_uid = 15;
 }
 
 message RestoreWorkloadResponse {
+  // The epoch this worker process registered with.
+  int64 worker_epoch = 1;
 }
 
 message GetWorkloadStatsRequest {
@@ -595,7 +637,7 @@ message WorkloadStatsSample {
   string actor_template_name = 5;
 
   // The sandbox runtime family that produced this sample, in the
-  // ate.dev/v1alpha1 SandboxClass form: "gvisor" (cmd/ateworker-gvisor) or
+  // ate.dev/v1 SandboxClass form: "gvisor" (cmd/ateworker-gvisor) or
   // "microvm" (cmd/ateworker-microvm). A worker binary only ever reports its own.
   string sandbox_class = 6;
 
@@ -605,7 +647,8 @@ message WorkloadStatsSample {
   // Measurements. All four are zero when source is STATS_SOURCE_UNSPECIFIED,
   // which means "not measured" rather than "measured as zero".
   //
-  // memory_current_bytes and memory_working_set_bytes are absolute.
+  // memory_current_bytes and memory_working_set_bytes are absolute. They are
+  // zero and not measured when memory_unmeasured is set.
   uint64 memory_current_bytes = 8;
   // High-water mark of memory_current_bytes, as the source reports it: the
   // cgroup source restarts it on a restore, the guest-agent source brings the
@@ -629,6 +672,12 @@ message WorkloadStatsSample {
   // The activation this sample belongs to, as the unix-nano time it began. A
   // Run or Restore starts one.
   int64 epoch_unix_nano = 13;
+
+  // Set when memory_current_bytes and memory_working_set_bytes were not
+  // measured although source is set: the reading is of a gVisor sandbox with no
+  // process left, as after it died. Its cgroup keeps the CPU counter and the
+  // memory peak, but the memory went with the processes.
+  bool memory_unmeasured = 14;
 }
 
 message GetWorkloadStatsResponse {

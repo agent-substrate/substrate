@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -42,7 +42,7 @@ func (d *demo) externalVolumeValues(e *steps.Env) map[string]string {
 		"EXTERNAL_VOLUMES": "- name: external-data\n" +
 			"  external:\n" +
 			"    template:\n" +
-			"      capacity: 1Gi\n" +
+			"      capacityBytes: 1073741824 # 1Gi\n" +
 			"      storageClassName: " + sc,
 	}
 }

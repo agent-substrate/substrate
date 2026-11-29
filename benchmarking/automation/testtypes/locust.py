@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -16,14 +16,46 @@
 
 The runner Job wraps benchmarking/locust/runner.py, which drives locust
 (and boomer for glutton tests) and uploads its own results.
+
+An optional `controlPlane:` block shapes ate-api-server and Postgres for a
+capacity run (see controlplane.py); without it pre_test leaves the cluster
+as installed.
+
+The runner gets the whole entry (--test-entry) and judges the run against
+its optional `evaluations:` (benchmarking/evaluate/README.md). This image
+doesn't ship the evaluate package, so validate checks their shape only; the
+runner checks the rest before its run.
 """
 
 import os
 from typing import Any
 
+import controlplane
 from util import build_and_push
 
 TEST_TYPE = "locust"
+USES_SHARED_WORKLOADS = True
+
+
+def teardown_workloads() -> None:
+    pass
+
+
+def control_plane_config(test: dict[str, Any]) -> dict[str, Any] | None:
+    """The test's `controlPlane:` block merged over its defaults, or None."""
+    if "controlPlane" not in test:
+        return None
+    return controlplane.config(test["controlPlane"])
+
+
+def validate_evaluations_shape(test: dict[str, Any]) -> None:
+    """Raises ValueError unless evaluations is a list of mappings with a name."""
+    name = test.get("name")
+    evaluations = test.get("evaluations", [])
+    if not isinstance(evaluations, list) or not all(
+        isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"] for e in evaluations
+    ):
+        raise ValueError(f"locust test {name!r}: evaluations must be a list of mappings, each with a name")
 
 
 def validate(test: dict[str, Any]) -> None:
@@ -31,6 +63,13 @@ def validate(test: dict[str, Any]) -> None:
     for field in ("file", "duration", "users"):
         if field not in test:
             raise ValueError(f"locust test {name!r} missing {field!r}")
+    validate_evaluations_shape(test)
+    if "controlPlane" not in test:
+        return
+    try:
+        controlplane.validate(test["controlPlane"])
+    except ValueError as e:
+        raise ValueError(f"locust test {name!r}: {e}") from None
 
 
 def build_image(commit: str) -> str:
@@ -43,7 +82,11 @@ def build_image(commit: str) -> str:
 
 
 def pre_test(test: dict[str, Any]) -> None:
-    """Nothing to shape on the cluster before a locust run."""
+    """With a `controlPlane:` block, shape the control plane for the run."""
+    cfg = control_plane_config(test)
+    if cfg is None:
+        return
+    controlplane.shape(cfg)
 
 
 def job_tmpl(manifests_dir: str) -> str:

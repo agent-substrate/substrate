@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,15 +15,16 @@
 package atepg
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/authz"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
 	"google.golang.org/protobuf/testing/protocmp"
 )
 
@@ -35,9 +36,9 @@ func TestGlobalAccessPolicy_Lifecycle(t *testing.T) {
 		t.Fatalf("GetGlobalAccessPolicy before create = %v, want ErrNotFound", err)
 	}
 
-	policy := &ateapipb.AccessPolicy{
-		Metadata: &ateapipb.ResourceMetadata{Name: "default"},
-		Bindings: []*ateapipb.Binding{
+	policy := &ateapi.AccessPolicy{
+		Metadata: &ateapi.ResourceMetadata{Name: "default"},
+		Bindings: []*ateapi.Binding{
 			{Role: authz.RoleViewer, Members: []string{"user:bob"}},
 			{Role: authz.RoleOwner, Members: []string{"user:alice"}},
 		},
@@ -62,18 +63,18 @@ func TestGlobalAccessPolicy_Lifecycle(t *testing.T) {
 		t.Fatalf("GetGlobalAccessPolicy = %v, %v; want %v", got, err, created)
 	}
 
-	if _, err := p.UpdateGlobalAccessPolicy(ctx, store.Precondition{}, func(*ateapipb.AccessPolicy) error { return nil }); !errors.Is(err, store.ErrPreconditionRequired) {
+	if _, err := p.UpdateGlobalAccessPolicy(ctx, store.Precondition{}, func(*ateapi.AccessPolicy) error { return nil }); !errors.Is(err, store.ErrPreconditionRequired) {
 		t.Fatalf("UpdateGlobalAccessPolicy without precondition = %v, want ErrPreconditionRequired", err)
 	}
-	if _, err := p.UpdateGlobalAccessPolicy(ctx, store.Precondition{UID: created.GetMetadata().GetUid(), Version: 99}, func(*ateapipb.AccessPolicy) error { return nil }); !errors.Is(err, store.ErrVersionConflict) {
+	if _, err := p.UpdateGlobalAccessPolicy(ctx, store.Precondition{UID: created.GetMetadata().GetUid(), Version: 99}, func(*ateapi.AccessPolicy) error { return nil }); !errors.Is(err, store.ErrVersionConflict) {
 		t.Fatalf("UpdateGlobalAccessPolicy wrong version = %v, want ErrVersionConflict", err)
 	}
-	if _, err := p.UpdateGlobalAccessPolicy(ctx, store.Precondition{UID: "wrong-uid", Version: 1}, func(*ateapipb.AccessPolicy) error { return nil }); !errors.Is(err, store.ErrUIDConflict) {
+	if _, err := p.UpdateGlobalAccessPolicy(ctx, store.Precondition{UID: "wrong-uid", Version: 1}, func(*ateapi.AccessPolicy) error { return nil }); !errors.Is(err, store.ErrUIDConflict) {
 		t.Fatalf("UpdateGlobalAccessPolicy wrong uid = %v, want ErrUIDConflict", err)
 	}
 
-	updated, err := p.UpdateGlobalAccessPolicy(ctx, store.PreconditionFrom(created), func(toUpdate *ateapipb.AccessPolicy) error {
-		toUpdate.Bindings = []*ateapipb.Binding{
+	updated, err := p.UpdateGlobalAccessPolicy(ctx, store.PreconditionFrom(created), func(toUpdate *ateapi.AccessPolicy) error {
+		toUpdate.Bindings = []*ateapi.Binding{
 			{Role: authz.RoleOwner, Members: []string{"user:alice", "user:carol"}},
 		}
 		return nil
@@ -87,9 +88,9 @@ func TestAtespaceAccessPolicy_LifecycleAndCascade(t *testing.T) {
 	p := setupPostgresPersistence(t)
 	ctx := t.Context()
 
-	policy := &ateapipb.AccessPolicy{
-		Metadata: &ateapipb.ResourceMetadata{Name: "default"},
-		Bindings: []*ateapipb.Binding{
+	policy := &ateapi.AccessPolicy{
+		Metadata: &ateapi.ResourceMetadata{Name: "default"},
+		Bindings: []*ateapi.Binding{
 			{Role: authz.RoleEditor, Members: []string{"user:bob"}},
 		},
 	}
@@ -112,8 +113,12 @@ func TestAtespaceAccessPolicy_LifecycleAndCascade(t *testing.T) {
 		t.Fatalf("second CreateAtespaceAccessPolicy = %v, want ErrAlreadyExists", err)
 	}
 
-	updated, err := p.UpdateAtespaceAccessPolicy(ctx, "team-a", store.PreconditionFrom(created), func(toUpdate *ateapipb.AccessPolicy) error {
-		toUpdate.Bindings = []*ateapipb.Binding{
+	if _, err := p.UpdateAtespaceAccessPolicy(ctx, "team-a", store.Precondition{UID: created.GetMetadata().GetUid()}, func(*ateapi.AccessPolicy) error { return nil }); !errors.Is(err, store.ErrPreconditionRequired) {
+		t.Fatalf("UpdateAtespaceAccessPolicy without a version = %v, want ErrPreconditionRequired", err)
+	}
+
+	updated, err := p.UpdateAtespaceAccessPolicy(ctx, "team-a", store.PreconditionFrom(created), func(toUpdate *ateapi.AccessPolicy) error {
+		toUpdate.Bindings = []*ateapi.Binding{
 			{Role: authz.RoleViewer, Members: []string{"user:dave"}},
 		}
 		return nil
@@ -122,19 +127,22 @@ func TestAtespaceAccessPolicy_LifecycleAndCascade(t *testing.T) {
 		t.Fatalf("UpdateAtespaceAccessPolicy = %v, %v; want version 2", updated, err)
 	}
 
-	if _, err := p.DeleteAtespaceAccessPolicy(ctx, "team-a", store.DeletePreconditions{Version: 99}); !errors.Is(err, store.ErrVersionConflict) {
+	if _, err := p.DeleteAtespaceAccessPolicy(ctx, "team-a", store.Precondition{Version: 99}); !errors.Is(err, store.ErrVersionConflict) {
 		t.Fatalf("DeleteAtespaceAccessPolicy wrong version = %v, want ErrVersionConflict", err)
 	}
-	if _, err := p.DeleteAtespaceAccessPolicy(ctx, "team-a", store.DeletePreconditions{UID: "wrong-uid"}); !errors.Is(err, store.ErrUIDConflict) {
+	if _, err := p.DeleteAtespaceAccessPolicy(ctx, "team-a", store.Precondition{UID: "wrong-uid"}); !errors.Is(err, store.ErrUIDConflict) {
 		t.Fatalf("DeleteAtespaceAccessPolicy wrong uid = %v, want ErrUIDConflict", err)
 	}
 
-	deleted, err := p.DeleteAtespaceAccessPolicy(ctx, "team-a", store.DeletePreconditions{
+	deleted, err := p.DeleteAtespaceAccessPolicy(ctx, "team-a", store.Precondition{
 		UID:     updated.GetMetadata().GetUid(),
 		Version: updated.GetMetadata().GetVersion(),
 	})
-	if err != nil || !cmp.Equal(deleted, updated, protocmp.Transform()) {
+	if err != nil || !cmp.Equal(deleted, updated, protocmp.Transform(), protocmp.IgnoreFields(&ateapi.ResourceMetadata{}, "delete_time")) {
 		t.Fatalf("DeleteAtespaceAccessPolicy = %v, %v; want %v", deleted, err, updated)
+	}
+	if deleted.GetMetadata().GetDeleteTime() == nil {
+		t.Error("the deleted policy carries no delete_time")
 	}
 	if _, err := p.GetAtespaceAccessPolicy(ctx, "team-a"); !errors.Is(err, store.ErrNotFound) {
 		t.Fatalf("GetAtespaceAccessPolicy after delete = %v, want ErrNotFound", err)
@@ -144,7 +152,7 @@ func TestAtespaceAccessPolicy_LifecycleAndCascade(t *testing.T) {
 	if _, err := p.CreateAtespaceAccessPolicy(ctx, "team-a", policy); err != nil {
 		t.Fatalf("re-creating access policy failed: %v", err)
 	}
-	if _, err := p.DeleteAtespace(ctx, "team-a", store.DeletePreconditions{}); err != nil {
+	if _, err := p.DeleteAtespace(ctx, "team-a", store.Precondition{}); err != nil {
 		t.Fatalf("DeleteAtespace failed: %v", err)
 	}
 	if _, err := p.GetAtespaceAccessPolicy(ctx, "team-a"); !errors.Is(err, store.ErrNotFound) {
@@ -182,9 +190,9 @@ func TestGlobalAccessPolicy_UpdateIsAtomic(t *testing.T) {
 	p := setupPostgresPersistence(t)
 	ctx := t.Context()
 
-	created, err := p.CreateGlobalAccessPolicy(ctx, &ateapipb.AccessPolicy{
-		Metadata: &ateapipb.ResourceMetadata{Name: "default"},
-		Bindings: []*ateapipb.Binding{{Role: authz.RoleOwner, Members: []string{"user:alice"}}},
+	created, err := p.CreateGlobalAccessPolicy(ctx, &ateapi.AccessPolicy{
+		Metadata: &ateapi.ResourceMetadata{Name: "default"},
+		Bindings: []*ateapi.Binding{{Role: authz.RoleOwner, Members: []string{"user:alice"}}},
 	})
 	if err != nil {
 		t.Fatalf("CreateGlobalAccessPolicy failed: %v", err)
@@ -198,8 +206,8 @@ func TestGlobalAccessPolicy_UpdateIsAtomic(t *testing.T) {
 	t.Run("failed tuple write rolls back the row and earlier tuple deletes", func(t *testing.T) {
 		// Reconciling deletes alice's tuple and then fails writing a relation
 		// the model does not define, after the row UPDATE has run.
-		_, err := p.UpdateGlobalAccessPolicy(ctx, pre, func(ap *ateapipb.AccessPolicy) error {
-			ap.Bindings = []*ateapipb.Binding{{Role: "not-a-relation", Members: []string{"user:bob"}}}
+		_, err := p.UpdateGlobalAccessPolicy(ctx, pre, func(ap *ateapi.AccessPolicy) error {
+			ap.Bindings = []*ateapi.Binding{{Role: "not-a-relation", Members: []string{"user:bob"}}}
 			return nil
 		})
 		if err == nil {
@@ -225,8 +233,8 @@ func TestGlobalAccessPolicy_UpdateIsAtomic(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				_, errs[i] = p.UpdateGlobalAccessPolicy(ctx, pre, func(ap *ateapipb.AccessPolicy) error {
-					ap.Bindings = []*ateapipb.Binding{{Role: authz.RoleOwner, Members: []string{member}}}
+				_, errs[i] = p.UpdateGlobalAccessPolicy(ctx, pre, func(ap *ateapi.AccessPolicy) error {
+					ap.Bindings = []*ateapi.Binding{{Role: authz.RoleOwner, Members: []string{member}}}
 					return nil
 				})
 			}()
@@ -257,4 +265,44 @@ func TestGlobalAccessPolicy_UpdateIsAtomic(t *testing.T) {
 			t.Errorf("tuples do not match the committed row (-row +tuples):\n%s", diff)
 		}
 	})
+}
+
+func TestUpdateGlobalAccessPolicy_DiscardsMetadataEdits(t *testing.T) {
+	testUpdateDiscardsMetadataEdits(t,
+		func(t *testing.T, s *Persistence) *ateapi.AccessPolicy {
+			created, err := s.CreateGlobalAccessPolicy(t.Context(), &ateapi.AccessPolicy{
+				Metadata: &ateapi.ResourceMetadata{Name: "default"},
+				Bindings: []*ateapi.Binding{{Role: authz.RoleOwner, Members: []string{"user:alice"}}},
+			})
+			if err != nil {
+				t.Fatalf("CreateGlobalAccessPolicy failed: %v", err)
+			}
+			return created
+		},
+		func(ctx context.Context, s *Persistence, pc store.Precondition, mutate func(*ateapi.AccessPolicy) error) (*ateapi.AccessPolicy, error) {
+			return s.UpdateGlobalAccessPolicy(ctx, pc, mutate)
+		},
+		func(ctx context.Context, s *Persistence) (*ateapi.AccessPolicy, error) {
+			return s.GetGlobalAccessPolicy(ctx)
+		})
+}
+
+func TestUpdateAtespaceAccessPolicy_DiscardsMetadataEdits(t *testing.T) {
+	testUpdateDiscardsMetadataEdits(t,
+		func(t *testing.T, s *Persistence) *ateapi.AccessPolicy {
+			created, err := s.CreateAtespaceAccessPolicy(t.Context(), "team-a", &ateapi.AccessPolicy{
+				Metadata: &ateapi.ResourceMetadata{Name: "default"},
+				Bindings: []*ateapi.Binding{{Role: authz.RoleEditor, Members: []string{"user:bob"}}},
+			})
+			if err != nil {
+				t.Fatalf("CreateAtespaceAccessPolicy failed: %v", err)
+			}
+			return created
+		},
+		func(ctx context.Context, s *Persistence, pc store.Precondition, mutate func(*ateapi.AccessPolicy) error) (*ateapi.AccessPolicy, error) {
+			return s.UpdateAtespaceAccessPolicy(ctx, "team-a", pc, mutate)
+		},
+		func(ctx context.Context, s *Persistence) (*ateapi.AccessPolicy, error) {
+			return s.GetAtespaceAccessPolicy(ctx, "team-a")
+		})
 }

@@ -1,4 +1,4 @@
-# Copyright 2026 Google LLC
+# Copyright 2026 The Agent Substrate Authors
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -30,7 +30,6 @@ import argparse
 import json
 import os
 import re
-import shutil
 import socket
 import subprocess
 import sys
@@ -41,14 +40,15 @@ from pathlib import Path
 from typing import IO, TextIO
 
 import actors
-import output as output_mod
+from nighthawk_common import output as output_mod
 import spec as spec_mod
+from nighthawk_common import spec as common_spec
 
 NIGHTHAWK_SERVICE = "nighthawk_service"
 ADAPTIVE_CLIENT = "nighthawk_adaptive_load_client"
 SERVICE_ADDRESS = "127.0.0.1:8443"
 
-DEFAULT_ROUTER_URL = "http://atenet-router.ate-system.svc.cluster.local:80"
+DEFAULT_ROUTER_URL = "https://atenet-router.ate-system.svc:443"
 DESC_PATH = os.environ.get("NIGHTHAWK_DESC", "/app/nighthawk.desc")
 
 
@@ -68,6 +68,12 @@ def parse_args() -> argparse.Namespace:
         "--dest",
         required=True,
         help="Root destination (gs://bucket/path or local path)",
+    )
+    p.add_argument(
+        "--run-ts",
+        type=int,
+        default=None,
+        help="Unix seconds that name where the run is stored, shared by every run of one invocation. Default: now",
     )
     p.add_argument("--envoy-cpu", required=True, type=int, dest="envoy_cpu")
     p.add_argument("--actors", type=int, default=100)
@@ -179,25 +185,6 @@ def run_adaptive_client(
     return proc.wait()
 
 
-def upload_to_gcs(local_path: Path, gcs_uri: str) -> None:
-    # Imported here so non-GCS use doesn't require google-cloud-storage.
-    from google.cloud import storage
-
-    bucket_name, _, blob_path = gcs_uri[len("gs://"):].partition("/")
-    storage.Client().bucket(bucket_name).blob(blob_path).upload_from_filename(
-        str(local_path)
-    )
-
-
-def upload(src: Path, dest: str) -> None:
-    if dest.startswith("gs://"):
-        upload_to_gcs(src, dest)
-    else:
-        dest_path = Path(dest)
-        dest_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(src, dest_path)
-
-
 def log_run_config(args: argparse.Namespace, prefix: str, logs: TextIO) -> None:
     lines = [
         "==== Run config ====",
@@ -232,9 +219,10 @@ def main() -> None:
     work_dir = Path(f"/tmp/{now.strftime('%Y%m%dT%H%M%SZ')}-nighthawk-runner")
     work_dir.mkdir(parents=True, exist_ok=True)
 
+    stored_at = now if args.run_ts is None else datetime.fromtimestamp(args.run_ts, timezone.utc)
     prefix = (
         f"{args.dest.rstrip('/')}/runs/{args.name}"
-        f"/run_date={now.strftime('%Y-%m-%d')}/run_ts={int(now.timestamp())}"
+        f"/run_date={stored_at.strftime('%Y-%m-%d')}/run_ts={int(stored_at.timestamp())}"
         f"/run_tag={args.tag}"
     )
 
@@ -293,7 +281,7 @@ def main() -> None:
                 ),
             )
             spec_path.write_text(
-                spec_mod.spec_dict_to_textproto(spec_dict, DESC_PATH)
+                common_spec.spec_dict_to_textproto(spec_dict, DESC_PATH)
             )
             tee(logs, f"Wrote spec to {spec_path}")
 
@@ -302,17 +290,11 @@ def main() -> None:
             tee(logs, f"{ADAPTIVE_CLIENT} exited with code {adaptive_exit}")
 
             if output_path.exists():
-                output_dict = output_mod.parse_output_textproto(
-                    output_path.read_text(), DESC_PATH
-                )
-                results_path.write_text(json.dumps(output_dict, indent=2))
-                rows = output_mod.stage_rows(output_dict)
-                output_mod.write_jsonl(
-                    output_mod.stats_records(rows, args.tag, args.name),
-                    stats_path,
-                )
-                summary = output_mod.capacity_summary(
-                    output_dict,
+                summary, testing_stage_parsed = output_mod.write_artifacts(
+                    output_path,
+                    DESC_PATH,
+                    tag=args.tag,
+                    name=args.name,
                     envoy_cpu=args.envoy_cpu,
                     actors=args.actors,
                     client_concurrency=args.client_concurrency,
@@ -321,10 +303,6 @@ def main() -> None:
                         if args.tail_latency_slo_ms > 0
                         else None
                     ),
-                )
-                capacity_path.write_text(json.dumps(summary, indent=2))
-                testing_stage_parsed = any(
-                    r["stage"] == "testing" for r in rows
                 )
                 tee(logs, f"Capacity summary: {json.dumps(summary)}")
             else:
@@ -358,29 +336,20 @@ def main() -> None:
         )
     )
 
-    upload_ok = True
-    files = [
-        (status_path, "status.json"),
-        (logs_path, "logs.txt"),
-        (spec_path, "spec.textproto"),
-        (output_path, "output.textproto"),
-        (results_path, "results.json"),
-        (stats_path, "stats.jsonl"),
-        (capacity_path, "capacity.json"),
-    ]
-    for src, basename in files:
-        if not src.exists():
-            print(f"Skipping {src}: not produced", flush=True)
-            continue
-        dest = f"{prefix}/{basename}"
-        try:
-            upload(src, dest)
-            print(f"Uploaded {src} -> {dest}", flush=True)
-        except Exception as e:
-            print(f"Upload of {src} failed: {e}", flush=True)
-            upload_ok = False
+    upload_failures = output_mod.upload_files(
+        [
+            status_path,
+            logs_path,
+            spec_path,
+            output_path,
+            results_path,
+            stats_path,
+            capacity_path,
+        ],
+        prefix,
+    )
 
-    sys.exit(0 if (converged and upload_ok) else 1)
+    sys.exit(0 if (converged and not upload_failures) else 1)
 
 
 if __name__ == "__main__":

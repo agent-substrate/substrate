@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,6 +15,7 @@
 package resources
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,12 +23,15 @@ import (
 	"strings"
 	"testing"
 
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
-	"go.ate.dev/substrate/pkg/proto/ateapipb"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"k8s.io/apimachinery/pkg/api/operation"
+	"k8s.io/apimachinery/pkg/api/validate"
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -74,8 +78,8 @@ func TestToAPIErrorEmpty(t *testing.T) {
 func TestDeepEqual(t *testing.T) {
 	// Proto messages carry internal state that reflect.DeepEqual would
 	// compare; proto.Equal compares only field values.
-	a := &ateapipb.ObjectRef{Atespace: "a", Name: "x"}
-	b := &ateapipb.ObjectRef{Atespace: "a", Name: "x"}
+	a := &ateapi.ObjectRef{Atespace: "a", Name: "x"}
+	b := &ateapi.ObjectRef{Atespace: "a", Name: "x"}
 	_ = a.String() // populates a's internal state, not b's
 
 	tests := []struct {
@@ -84,8 +88,8 @@ func TestDeepEqual(t *testing.T) {
 		want bool
 	}{
 		{name: "equal protos", got: DeepEqual(a, b), want: true},
-		{name: "different protos", got: DeepEqual(a, &ateapipb.ObjectRef{Atespace: "a", Name: "y"}), want: false},
-		{name: "nil protos", got: DeepEqual[*ateapipb.ObjectRef](nil, nil), want: true},
+		{name: "different protos", got: DeepEqual(a, &ateapi.ObjectRef{Atespace: "a", Name: "y"}), want: false},
+		{name: "nil protos", got: DeepEqual[*ateapi.ObjectRef](nil, nil), want: true},
 		{name: "equal non-protos", got: DeepEqual([]string{"a"}, []string{"a"}), want: true},
 		{name: "different non-protos", got: DeepEqual(1, 2), want: false},
 	}
@@ -145,52 +149,35 @@ func TestValidateWorkerPodUID(t *testing.T) {
 	}
 }
 
-func TestValidateAssetHash(t *testing.T) {
-	const valid = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-
-	tests := []struct {
-		name    string
-		hash    string
-		wantErr bool
-	}{
-		{"valid lowercase", valid, false},
-		{"valid uppercase", strings.ToUpper(valid), false},
-		{"empty", "", true},
-		{"too short", "abc123", true},
-		{"too long", valid + "00", true},
-		{"separator", strings.Repeat("a", 60) + "/../", true},
-		{"non-hex", strings.Repeat("g", 64), true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if err := ValidateAssetHash(tt.hash); (err != nil) != tt.wantErr {
-				t.Errorf("ValidateAssetHash(%q) err = %v, wantErr %v", tt.hash, err, tt.wantErr)
-			}
-		})
-	}
-}
-
 func TestValidateSnapshotLocation(t *testing.T) {
 	tests := []struct {
-		name    string
-		prefix  string
-		wantErr bool
+		name     string
+		location string
+		wantErr  bool
 	}{
 		{"valid with trailing slash", "gs://bucket/actors/1234/snapshots/5678/", false},
 		{"valid without path", "gs://bucket", false},
+		{"valid root path", "gs://bucket/", false},
 		// Scheme is storage-backend policy, not validated here.
 		{"valid alternate scheme", "s3://bucket/path", false},
+		{"valid without scheme", "//bucket/path", false},
+		// Only path segments are restricted.
+		{"dotted bucket", "gs://my.bucket/snaps", false},
+		{"letters, digits, '_' and '-'", "gs://bucket/Team_A-1/snaps_v2", false},
 		{"empty", "", true},
 		{"missing bucket", "gs://", true},
 		{"no scheme or bucket", "bucket/path", true},
 		{"unparseable", "://bucket", true},
 		// Appended object names must not be swallowed by URL components.
 		{"query", "gs://bucket/path?x=1", true},
+		{"empty query", "gs://bucket/path?", true},
 		{"fragment", "gs://bucket/path#frag", true},
 		{"userinfo", "gs://user@bucket/path", true},
 		// Opaque form (no //) parses with an empty host, so it is rejected
 		// on either the bucket or the opaque check.
 		{"opaque", "gs:bucket/path", true},
+
+		{"dot in a segment", "gs://bucket/snaps.v1", true},
 		{"dot dot", "gs://bucket/team-a/../team-b", true},
 		{"trailing dot dot", "gs://bucket/path/..", true},
 		{"escaped dot dot", "gs://bucket/%2e%2e/path", true},
@@ -198,16 +185,38 @@ func TestValidateSnapshotLocation(t *testing.T) {
 		{"triple dot", "gs://bucket/.../path", true},
 		{"space padded dot dot", "gs://bucket/a/%20..%20/b", true},
 		{"trailing space dot dot", "gs://bucket/a/..%20/b", true},
+		{"empty segment", "gs://bucket/a//b", true},
+		{"double root slash", "gs://bucket//", true},
+		{"space", "gs://bucket/a%20b", true},
+		{"no-break space", "gs://bucket/a%C2%A0b", true},
+		{"non-ASCII letter", "gs://bucket/caf%C3%A9", true},
+		{"escaped letter", "gs://bucket/%61bc", true},
 		{"backslash", `gs://bucket/team-a\..\team-b`, true},
 		{"escaped backslash", "gs://bucket/a%5Cb", true},
-		{"dots in a name", "gs://bucket/a..b/.c/d.", false},
+
+		// Every owner's objects are stored under <location>/atespaces/, so
+		// a location must not contain that segment, or it could sit inside
+		// an atespace's or an owner's prefix.
+		{"under another actor's prefix", "gs://snaps/root/atespaces/team-a/actors/0b4e7c4e-2f3a-4d43-9a5e-0f6d1c2b3a4d", true},
+		{"atespaces at the end", "gs://snaps/root/atespaces/", true},
+		{"mixed-case atespaces", "gs://snaps/root/AteSpaces/team-a", true},
+		{"upper-case atespaces", "gs://snaps/root/ATESPACES/team-a", true},
+		{"escaped atespaces", "gs://snaps/root/%61tespaces/team-a", true},
+		{"escaped separators", "gs://snaps/root%2Fatespaces%2Fteam-a", true},
+		{"atespaces as part of a segment", "gs://snaps/root/my-atespaces/atespaces_old", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if err := ValidateSnapshotLocation(tt.prefix); (err != nil) != tt.wantErr {
-				t.Errorf("ValidateSnapshotLocation(%q) err = %v, wantErr %v", tt.prefix, err, tt.wantErr)
+			if err := ValidateSnapshotLocation(tt.location); (err != nil) != tt.wantErr {
+				t.Errorf("ValidateSnapshotLocation(%q) err = %v, wantErr %v", tt.location, err, tt.wantErr)
 			}
 		})
+	}
+
+	// An empty segment gets its own message, not the allowlist's.
+	const emptySegment = "gs://bucket/a//b"
+	if err := ValidateSnapshotLocation(emptySegment); err == nil || !strings.Contains(err.Error(), "must not contain an empty path segment") {
+		t.Errorf("ValidateSnapshotLocation(%q) err = %v, want an empty path segment error", emptySegment, err)
 	}
 }
 
@@ -298,38 +307,6 @@ func TestValidateSandboxClass(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			field.ErrorMatcher{}.ByType().ByField().Test(t, tt.want, ValidateSandboxClass(path, tt.class))
-		})
-	}
-}
-
-func TestValidateLimit(t *testing.T) {
-	path := field.NewPath("limits").Index(0)
-	quantityPath := path.Child("quantity")
-	tests := []struct {
-		name     string
-		limit    string
-		quantity string
-		want     field.ErrorList
-	}{
-		{name: "cpu below the bound", limit: "cpu", quantity: "999"},
-		{name: "cpu at the millicore bound", limit: "cpu", quantity: "999.999"},
-		{name: "memory", limit: "memory", quantity: "1Gi"},
-		{name: "memory at the int64 bound", limit: "memory", quantity: "9223372036854775807"},
-		{name: "missing quantity left to tags", limit: "cpu"},
-		{name: "unsupported name", limit: "gpu", quantity: "1", want: field.ErrorList{field.NotSupported[string](path.Child("name"), nil, nil)}},
-		{name: "malformed quantity", limit: "cpu", quantity: "x", want: field.ErrorList{field.Invalid(quantityPath, nil, "")}},
-		{name: "zero quantity", limit: "memory", quantity: "0", want: field.ErrorList{field.Invalid(quantityPath, nil, "")}},
-		{name: "negative quantity", limit: "memory", quantity: "-1", want: field.ErrorList{field.Invalid(quantityPath, nil, "")}},
-		{name: "cpu at 1000 cores", limit: "cpu", quantity: "1000", want: field.ErrorList{field.Invalid(quantityPath, nil, "")}},
-		{name: "cpu rounds up to 1000 cores in millicores", limit: "cpu", quantity: "999.9995", want: field.ErrorList{field.Invalid(quantityPath, nil, "")}},
-		{name: "cpu far beyond int64 millicores", limit: "cpu", quantity: "1e30", want: field.ErrorList{field.Invalid(quantityPath, nil, "")}},
-		{name: "memory past the int64 bound", limit: "memory", quantity: "9223372036854775808", want: field.ErrorList{field.Invalid(quantityPath, nil, "")}},
-		{name: "memory rounds up past the int64 bound", limit: "memory", quantity: "9223372036854775807.5", want: field.ErrorList{field.Invalid(quantityPath, nil, "")}},
-		{name: "memory far beyond int64 bytes", limit: "memory", quantity: "1e30", want: field.ErrorList{field.Invalid(quantityPath, nil, "")}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			field.ErrorMatcher{}.ByType().ByField().Test(t, tt.want, ValidateLimit(path, tt.limit, tt.quantity))
 		})
 	}
 }
@@ -523,29 +500,15 @@ func TestValidateMountPath(t *testing.T) {
 		{"dot segment", "/data/./x", true},
 		{"dot-dot segment", "/data/../x", true},
 		{"control character", "/data\x01", true},
-	})
-}
-
-func TestValidateHTTPGetPath(t *testing.T) {
-	runStringRule(t, ValidateHTTPGetPath, []stringRuleCase{
-		{"empty is left to tags", "", false},
-		{"simple", "/healthz", false},
-		{"percent escape", "/a%20b", false},
-		{"no leading slash", "healthz", true},
-		{"query", "/healthz?x=1", true},
-		{"fragment", "/healthz#x", true},
-		{"bad percent escape", "/a%2", true},
-	})
-}
-
-func TestValidateEnvVarName(t *testing.T) {
-	runStringRule(t, ValidateEnvVarName, []stringRuleCase{
-		{"empty is left to tags", "", false},
-		{"conventional", "HOME_DIR", false},
-		{"printable punctuation", "a.b-c", false},
-		{"equals sign", "A=B", true},
-		{"control character", "A\tB", true},
-		{"non-ASCII", "é", true},
+		{"dev", "/dev", true},
+		{"devpts", "/dev/pts", true},
+		{"proc", "/proc", true},
+		{"sys", "/sys", true},
+		{"under devpts", "/dev/pts/0", true},
+		{"under proc", "/proc/foo", true},
+		{"under sys", "/sys/fs/cgroup", true},
+		{"under dev", "/dev/shm", false},
+		{"proc prefix", "/procfs", false},
 	})
 }
 
@@ -558,45 +521,35 @@ func TestValidateProjectedPath(t *testing.T) {
 	})
 }
 
-func TestValidateStorageVolumeID(t *testing.T) {
-	runStringRule(t, ValidateStorageVolumeID, []stringRuleCase{
-		{"empty", "", false},
-		{"plain", "projects/p/disks/d-1", false},
-		{"newline is allowed", "a\nb", false},
-		{"NUL", "a\x00b", true},
-		{"DEL", "a\x7fb", true},
-		{"C1 control", "a\u0085b", true},
-	})
-}
-
-func TestValidateVolumeType(t *testing.T) {
-	runStringRule(t, ValidateVolumeType, []stringRuleCase{
-		{"empty", "", false},
-		{"dns subdomain", "pd.csi.storage.gke.io", false},
-		{"substrate prefix", "substrate.io/gcs", false},
-		{"uppercase", "PD", true},
-		{"other prefix", "example.io/gcs", true},
-	})
-}
-
 func TestValidateCapabilities(t *testing.T) {
 	tests := []struct {
 		name     string
 		caps     []string
-		allowAll bool
+		drop     bool
 		wantErrs int
 	}{
-		{"valid names", []string{"NET_BIND_SERVICE", "SYS_PTRACE"}, false, 0},
+		{"valid names", []string{"NET_BIND_SERVICE", "SYS_CHROOT"}, false, 0},
+		{"add outside the allowlist", []string{"MKNOD", "SYS_ADMIN", "NET_RAW", "SYS_PTRACE", "DAC_READ_SEARCH"}, false, 5},
+		{"drop outside the allowlist", []string{"MKNOD", "SYS_ADMIN"}, true, 0},
+		{"CAP_ prefix in drop", []string{"CAP_NET_ADMIN"}, true, 1},
+		{"every allowed name in add", sets.List(AllowedAddCapabilities), false, 0},
 		{"ALL rejected for add", []string{"ALL"}, false, 1},
 		{"ALL accepted for drop", []string{"ALL"}, true, 0},
 		{"CAP_ prefix", []string{"CAP_NET_ADMIN"}, false, 1},
 		{"lowercase", []string{"net_admin"}, false, 1},
 		{"too long", []string{strings.Repeat("A", 64)}, false, 1},
-		{"each bad entry reported", []string{"CAP_X", "ok", "NET_ADMIN"}, false, 2},
+		{"each bad entry reported", []string{"CAP_X", "ok", "CHOWN"}, false, 2},
+		{"unknown name", []string{"NET_ADIMN"}, false, 1},
+		{"unknown name in drop", []string{"NET_ADIMN"}, true, 1},
+		{"every known name in drop", sets.List(linuxCapabilities), true, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if errs := ValidateCapabilities(field.NewPath("add"), tt.caps, tt.allowAll); len(errs) != tt.wantErrs {
+			validate := ValidateAddCapabilities
+			if tt.drop {
+				validate = ValidateDropCapabilities
+			}
+			if errs := validate(field.NewPath("caps"), tt.caps); len(errs) != tt.wantErrs {
 				t.Errorf("errs = %v, want %d", errs, tt.wantErrs)
 			}
 		})
@@ -713,5 +666,48 @@ func TestValidateSandboxAssetsDir(t *testing.T) {
 				t.Errorf("ValidateSandboxAssetsDir(%q, %q) = %v, wantErr %v", tc.actorUID, tc.dir, errs, tc.wantErr)
 			}
 		})
+	}
+}
+
+// A duplicate entry error carries the whole entry as its bad value, and the
+// error text renders it as JSON. The error is logged as a string, past the
+// logging handler's proto redaction, so a debug_redact field in the entry must
+// be masked before the text is built.
+func TestValidationErrorsRedactDebugRedactFields(t *testing.T) {
+	const secret = "sk-do-not-log"
+	env := []*ateapi.EnvVar{
+		{Name: "API_KEY", Value: secret},
+		{Name: "API_KEY", Value: secret},
+	}
+	errs := validate.PtrSliceUnique(context.Background(), operation.Operation{Type: operation.Create},
+		field.NewPath("env"), env, nil,
+		func(a, b *ateapi.EnvVar) bool { return a.Name == b.Name })
+	if len(errs) == 0 {
+		t.Fatal("PtrSliceUnique found no duplicate")
+	}
+
+	// A nil entry renders by panicking, so it is dropped and the rest of the
+	// list still reaches the message.
+	withNil := append(field.ErrorList{nil}, errs...)
+	for name, toErr := range map[string]func(field.ErrorList) error{
+		"ToAPIError":        ToAPIError,
+		"ToGRPCStatusError": ToGRPCStatusError,
+		"ToInternalError":   ToInternalError,
+	} {
+		for _, list := range []field.ErrorList{errs, withNil} {
+			msg := toErr(list).Error()
+			if strings.Contains(msg, secret) {
+				t.Errorf("%s: message %q contains the env value", name, msg)
+			}
+			if !strings.Contains(msg, "API_KEY") {
+				t.Errorf("%s: message %q does not name the duplicate", name, msg)
+			}
+		}
+		if msg := toErr(field.ErrorList{nil}).Error(); !strings.Contains(msg, "validation failed") {
+			t.Errorf("%s: message for a nil-only list = %q", name, msg)
+		}
+	}
+	if got := errs[0].BadValue.(*ateapi.EnvVar).GetValue(); got != secret {
+		t.Errorf("caller's error list was modified: value = %q", got)
 	}
 }

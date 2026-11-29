@@ -1,6 +1,6 @@
 //go:build linux
 
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -142,6 +142,16 @@ func (a *AgentClient) Close() error {
 func (a *AgentClient) CreateContainer(ctx context.Context, req *agentpb.CreateContainerRequest) error {
 	if err := a.client.Call(ctx, "grpc.AgentService", "CreateContainer", req, &emptypb.Empty{}); err != nil {
 		return fmt.Errorf("agent CreateContainer: %w", err)
+	}
+	return nil
+}
+
+// CloseStdin closes the agent's write end of a process's stdin pipe, so the
+// process reads EOF from stdin. Mirrors grpc.AgentService/CloseStdin.
+func (a *AgentClient) CloseStdin(ctx context.Context, containerID, execID string) error {
+	req := &agentpb.CloseStdinRequest{ContainerId: containerID, ExecId: execID}
+	if err := a.client.Call(ctx, "grpc.AgentService", "CloseStdin", req, &emptypb.Empty{}); err != nil {
+		return fmt.Errorf("agent CloseStdin %q: %w", containerID, err)
 	}
 	return nil
 }

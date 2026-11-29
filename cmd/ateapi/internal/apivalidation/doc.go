@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -16,7 +16,7 @@
 // work.
 
 // +k8s:validation-gen=TypesWithSuffix=Request
-// +k8s:validation-gen-input=go.ate.dev/substrate/pkg/proto/ateapipb
+// +k8s:validation-gen-input=go.ate.dev/substrate/api/ateapi/v1
 // +k8s:validation-gen-scheme-registry=nil
 // +k8s:validation-gen-deep-equal-func=ateDeepEqual
 
