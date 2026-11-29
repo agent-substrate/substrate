@@ -97,13 +97,12 @@ kubectl ate logs actor <actor> -a <atespace> --source=lifecycle
 
 - If an application process exits while its sandbox stays up (#2972), or a
   process inside the sandbox or guest is OOM-killed without killing the sandbox
-  (#3615), the actor stays RUNNING (see #2211). A dead sandbox or microVM, or a
-  sandbox killed for exceeding its memory limit, is usually reported as
-  CRASHED, except when reporting fails: on gVisor, `watchSandbox` skips the
-  report if the sandbox was never pinned or `exited()` fails (logging `Cannot
-  watch the sandbox, a crash will go unreported`), and both workers give up
-  retrying `ReportActorCrashed` after 5 minutes (`Failed to report the actor
-  crashed`). In those cases the actor stays RUNNING.
+  (#3615), the actor stays RUNNING (see #2211).
+- A dead sandbox or microVM, or one killed for exceeding its memory limit, is
+  usually reported as CRASHED, but the actor stays RUNNING when reporting
+  fails: on gVisor if the worker could not watch the sandbox (`Cannot watch the
+  sandbox, a crash will go unreported`), or on either runtime if reporting
+  fails for 5 minutes (`Failed to report the actor crashed`).
 - `ate-api-server` does not retry failed lifecycle calls. After a retriable
   error, the actor stays in its transition state until the caller retries.
 - During an `atelet` rollout, a resume or suspend hitting that node fails with
