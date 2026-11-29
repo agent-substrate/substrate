@@ -1964,6 +1964,7 @@ type CredentialHeader struct {
 	//
 	// +k8s:optional
 	// +k8s:unionMember
+	// +k8s:maxLength=2048
 	// +k8s:customValidation # format
 	CredentialUri string `protobuf:"bytes,3,opt,name=credential_uri,json=credentialUri,proto3" json:"credential_uri,omitempty"`
 	// A Substrate-issued JWT asserting the identity of the Actor that sent the

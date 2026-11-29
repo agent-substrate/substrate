@@ -331,10 +331,90 @@ func TestValidateUpdateActorEgressPolicyRequest(t *testing.T) {
 		want: field.ErrorList{
 			field.Required(field.NewPath("egress_policy", "rules").Index(0).Child("http", "hostnames"), ""),
 		},
+	}, {
+		// Checked against the stored policy by ValidateEgressPolicyUpdate.
+		name: "legacy credential URI",
+		req: func() *ateapi.UpdateActorEgressPolicyRequest {
+			r := validReq()
+			r.EgressPolicy.Rules[0].Http.Effects.ReplaceHeaders[0].CredentialUri = "ATE-SECRET://kubernetes.io/provider/ns/name"
+			return r
+		}(),
 	}}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			assertValidateErr(t, ValidateUpdateActorEgressPolicyRequest(context.Background(), tc.req), tc.want)
+		})
+	}
+}
+
+func TestValidateEgressPolicyUpdate(t *testing.T) {
+	root := field.NewPath("egress_policy")
+	uriPath := root.Child("rules").Index(0).Child("http", "effects", "replace_headers").Index(0).Child("credential_uri")
+	withURI := func(uri string) *ateapi.EgressPolicy {
+		p := validEgressPolicy()
+		p.Rules[0].Http.Effects.ReplaceHeaders[0].CredentialUri = uri
+		return p
+	}
+	withHTTPSRule := func(p *ateapi.EgressPolicy, uri string) *ateapi.EgressPolicy {
+		p.Rules = append(p.Rules, &ateapi.EgressRule{Https: &ateapi.HttpsRule{
+			Hostnames: []string{"secure.example.com"},
+			Effects:   &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{{Header: "Authorization", CredentialUri: uri}}},
+		}})
+		return p
+	}
+	withActorJWT := func(p *ateapi.EgressPolicy) *ateapi.EgressPolicy {
+		jwt := actorJWTHeader("https://api.example.com")
+		jwt.Header = "X-Actor-Token"
+		p.Rules[0].Http.Effects.ReplaceHeaders = append(p.Rules[0].Http.Effects.ReplaceHeaders, jwt)
+		return p
+	}
+	withRuleAdded := func(p *ateapi.EgressPolicy) *ateapi.EgressPolicy {
+		p.Rules = append(p.Rules, &ateapi.EgressRule{Http: &ateapi.HttpRule{Hostnames: []string{"other.example.com"}}})
+		return p
+	}
+	const (
+		legacyURI     = "ATE-SECRET://kubernetes.io/provider/ns/name"
+		emptyQueryURI = "ate-secret://kubernetes.io/provider/ns/name?"
+	)
+
+	tests := []struct {
+		name           string
+		oldVal, newVal *ateapi.EgressPolicy
+		want           field.ErrorList
+	}{{
+		name:   "rule added next to a stored legacy URI",
+		oldVal: withURI(legacyURI),
+		newVal: withRuleAdded(withURI(legacyURI)),
+	}, {
+		name:   "rule added next to a stored legacy URI in an https rule",
+		oldVal: withHTTPSRule(validEgressPolicy(), legacyURI),
+		newVal: withRuleAdded(withHTTPSRule(validEgressPolicy(), legacyURI)),
+	}, {
+		// The actor JWT header has no URI, so it is not a legacy one.
+		name:   "legacy URI added to a policy without one",
+		oldVal: withActorJWT(validEgressPolicy()),
+		newVal: withActorJWT(withURI("ate-secret://kubernetes.io/provider/ns/name#")),
+		want: field.ErrorList{
+			field.Invalid(uriPath, nil, ""),
+		},
+	}, {
+		name:   "rule added next to a stored empty query",
+		oldVal: withURI(emptyQueryURI),
+		newVal: withRuleAdded(withURI(emptyQueryURI)),
+		want: field.ErrorList{
+			field.Invalid(uriPath, nil, ""),
+		},
+	}, {
+		name:   "legacy URI added to a policy with a stored empty query",
+		oldVal: withURI(emptyQueryURI),
+		newVal: withHTTPSRule(validEgressPolicy(), legacyURI),
+		want: field.ErrorList{
+			field.Invalid(root.Child("rules").Index(1).Child("https", "effects", "replace_headers").Index(0).Child("credential_uri"), nil, ""),
+		},
+	}}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assertValidateErr(t, ValidateEgressPolicyUpdate(context.Background(), root, tc.newVal, tc.oldVal), tc.want)
 		})
 	}
 }
@@ -871,6 +951,23 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			field.Invalid(staticHeader.Child("credential_uri"), "https://example.com/secret", "must be ate-secret://<provider-class>/<provider-name>/<provider-specific-tail>"),
 		},
 	}, {
+		name: "credential URI with an uppercase scheme",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Effects.ReplaceHeaders[0].CredentialUri = "ATE-SECRET://kubernetes.io/provider/ns/name"
+		},
+		want: field.ErrorList{
+			field.Invalid(staticHeader.Child("credential_uri"), nil, ""),
+		},
+	}, {
+		name: "credential URI too long",
+		mutate: func(p *ateapi.EgressPolicy) {
+			const prefix = "ate-secret://kubernetes.io/provider/"
+			p.Rules[0].Http.Effects.ReplaceHeaders[0].CredentialUri = prefix + strings.Repeat("x", 2049-len(prefix))
+		},
+		want: field.ErrorList{
+			field.TooLong(staticHeader.Child("credential_uri"), nil, 2048).WithOrigin("maxLength"),
+		},
+	}, {
 		name: "actor JWT on an http rule",
 		mutate: func(p *ateapi.EgressPolicy) {
 			p.Rules[0].Http.Effects.ReplaceHeaders[0] = actorJWTHeader("https://api.example.com")
@@ -1011,8 +1108,8 @@ func TestCredentialURIValidation(t *testing.T) {
 		"ate-secret://kubernetes.io/provider/ns/name",
 		"ate-secret://vault.example/provider/secret",
 	} {
-		if !validCredentialURI(uri) {
-			t.Errorf("validCredentialURI(%q) = false", uri)
+		if !validCredentialURI(uri, false) {
+			t.Errorf("validCredentialURI(%q, false) = false", uri)
 		}
 	}
 	for _, uri := range []string{
@@ -1023,9 +1120,26 @@ func TestCredentialURIValidation(t *testing.T) {
 		"ate-secret://kubernetes.io:443/provider/secret",
 		"ate-secret://kubernetes.io/provider/sec%2Fret", // percent-encoded separator
 		"ate-secret://kubernetes.io/provider/sec%2Dret", // percent-encoding of any kind
+		"ate-secret://kubernetes.io/provider/secret?",   // providers refuse an empty query
+		"ate-secret://kubernetes.io/provider/../secret", // dot segments
+		"ate-secret://kubernetes.io/./provider/secret",
+		"ate-secret://kubernetes.io/provider/..",
 	} {
-		if validCredentialURI(uri) {
-			t.Errorf("validCredentialURI(%q) = true", uri)
+		if validCredentialURI(uri, true) {
+			t.Errorf("validCredentialURI(%q, true) = true", uri)
+		}
+	}
+	// Stored policies may hold these, and providers resolve them.
+	for _, uri := range []string{
+		"ATE-SECRET://kubernetes.io/provider/secret",
+		"Ate-Secret://kubernetes.io/provider/secret",
+		"ate-secret://kubernetes.io/provider/secret#",
+	} {
+		if validCredentialURI(uri, false) {
+			t.Errorf("validCredentialURI(%q, false) = true", uri)
+		}
+		if !validCredentialURI(uri, true) {
+			t.Errorf("validCredentialURI(%q, true) = false", uri)
 		}
 	}
 }

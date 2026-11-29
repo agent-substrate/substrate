@@ -39,6 +39,9 @@ func ValidateGetActorEgressPolicyRequest(ctx context.Context, req *ateapi.GetAct
 
 func ValidateUpdateActorEgressPolicyRequest(ctx context.Context, req *ateapi.UpdateActorEgressPolicyRequest) field.ErrorList {
 	op := MakeCreateOp(ctx)
+	// The stored policy isn't known yet. ValidateEgressPolicyUpdate checks the
+	// URIs against it.
+	op.Options = map[string]bool{allowLegacyCredentialURIs: true}
 	return Validate_UpdateActorEgressPolicyRequest(ctx, op, nil, req, nil)
 }
 
@@ -49,6 +52,9 @@ func ValidateDeleteActorEgressPolicyRequest(ctx context.Context, req *ateapi.Del
 
 func ValidateEgressPolicyUpdate(ctx context.Context, p *field.Path, newVal, oldVal *ateapi.EgressPolicy) field.ErrorList {
 	op := MakeUpdateOp(ctx)
+	// Changing any rule revalidates all of them, so a policy that already holds a
+	// legacy URI keeps accepting legacy URIs.
+	op.Options = map[string]bool{allowLegacyCredentialURIs: hasLegacyCredentialURI(oldVal)}
 	return Validate_EgressPolicy(ctx, op, p, newVal, oldVal)
 }
 
@@ -215,8 +221,13 @@ func validateHostnamePattern(raw string, p *field.Path) field.ErrorList {
 	return nil
 }
 
-func ValidateCustom_CredentialHeader_CredentialUri(_ context.Context, _ operation.Operation, p *field.Path, uri, _ *string) field.ErrorList {
-	if !validCredentialURI(*uri) {
+// allowLegacyCredentialURIs also accepts a scheme with uppercase letters or an
+// empty fragment, which stored policies may hold and providers resolve.
+const allowLegacyCredentialURIs = "AllowLegacyCredentialURIs"
+
+func ValidateCustom_CredentialHeader_CredentialUri(_ context.Context, op operation.Operation, p *field.Path, uri, _ *string) field.ErrorList {
+	allowLegacy, _ := op.HasOption(allowLegacyCredentialURIs)
+	if !validCredentialURI(*uri, allowLegacy) {
 		return field.ErrorList{
 			field.Invalid(p, *uri, "must be ate-secret://<provider-class>/<provider-name>/<provider-specific-tail>"),
 		}
@@ -224,7 +235,30 @@ func ValidateCustom_CredentialHeader_CredentialUri(_ context.Context, _ operatio
 	return nil
 }
 
-func validCredentialURI(raw string) bool {
+// hasLegacyCredentialURI reports whether a stored policy holds a credential URI
+// that only allowLegacyCredentialURIs accepts.
+func hasLegacyCredentialURI(policy *ateapi.EgressPolicy) bool {
+	for _, rule := range policy.GetRules() {
+		for _, effects := range []*ateapi.HttpRuleEffects{rule.GetHttp().GetEffects(), rule.GetHttps().GetEffects()} {
+			for _, header := range effects.GetReplaceHeaders() {
+				if uri := header.GetCredentialUri(); !validCredentialURI(uri, false) && validCredentialURI(uri, true) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+func validCredentialURI(raw string, allowLegacy bool) bool {
+	// url.Parse lowercases the scheme and parses a bare ? or # as empty.
+	// Providers refuse an empty query, so even legacy URIs can't have one.
+	if strings.Contains(raw, "?") {
+		return false
+	}
+	if !allowLegacy && (!strings.HasPrefix(raw, "ate-secret://") || strings.Contains(raw, "#")) {
+		return false
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "ate-secret" || u.Host == "" || u.Host != u.Hostname() || u.User != nil || u.RawQuery != "" || u.Fragment != "" || len(validation.IsDNS1123Subdomain(u.Host)) != 0 {
 		return false
@@ -242,7 +276,8 @@ func validCredentialURI(raw string) bool {
 		return false
 	}
 	for _, part := range parts {
-		if part == "" {
+		// We don't want a URI normalizer to resolve a dot segment to a different path.
+		if part == "" || part == "." || part == ".." {
 			return false
 		}
 	}
