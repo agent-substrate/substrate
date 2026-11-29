@@ -50,3 +50,47 @@ func BenchmarkWorkers(b *testing.B) {
 		cancel()
 	}
 }
+
+// BenchmarkWorkersMatching times indexed reads (pinned node and narrow label
+// bucket) against fleets of increasing size.
+func BenchmarkWorkersMatching(b *testing.B) {
+	for _, n := range []int{1000, 10000, 60000} {
+		workers := make([]*ateapi.Worker, 0, n)
+		for i := range n {
+			w := makeWorker("ns", fmt.Sprintf("w-%d", i), 1)
+			w.NodeName = fmt.Sprintf("node-%d", i/4)
+			w.Labels = map[string]string{
+				"pool":   "p0",
+				"domain": fmt.Sprintf("d-%d", i/16),
+			}
+			workers = append(workers, w)
+		}
+		c := workercache.New(newFakeStore(workers...), time.Hour)
+		ctx, cancel := context.WithCancel(context.Background())
+		if err := c.Start(ctx); err != nil {
+			cancel()
+			b.Fatal(err)
+		}
+		targetNode := []string{fmt.Sprintf("node-%d", (n/2)/4)}
+		poolAndDomain := [][2]string{{"pool", "p0"}, {"domain", fmt.Sprintf("d-%d", (n/2)/16)}}
+		b.Run(fmt.Sprintf("pinned-node/n=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				ws, err := c.WorkersMatching(targetNode, [][2]string{{"pool", "p0"}})
+				if err != nil || len(ws) != 4 {
+					b.Fatalf("WorkersMatching() = (%d, %v), want (4, nil)", len(ws), err)
+				}
+			}
+		})
+		b.Run(fmt.Sprintf("narrow-label/n=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				ws, err := c.WorkersMatching(nil, poolAndDomain)
+				if err != nil || len(ws) != 16 {
+					b.Fatalf("WorkersMatching() = (%d, %v), want (16, nil)", len(ws), err)
+				}
+			}
+		})
+		cancel()
+	}
+}

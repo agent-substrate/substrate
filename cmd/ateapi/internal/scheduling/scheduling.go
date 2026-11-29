@@ -28,6 +28,7 @@ import (
 	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/resources"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 )
 
 // Constraints describes what a worker must satisfy to host an actor.
@@ -122,6 +123,14 @@ type WorkerSource interface {
 	Workers() ([]*ateapi.Worker, error)
 }
 
+// indexedWorkerSource is optionally implemented by WorkerSource implementations
+// (such as workercache.Cache) that maintain secondary indices by node and
+// label, letting Schedule avoid scanning the full fleet when RequiredNodes or
+// exact label equality selectors narrow the candidate set.
+type indexedWorkerSource interface {
+	WorkersMatching(requiredNodes []string, requiredLabels [][2]string) ([]*ateapi.Worker, error)
+}
+
 type scheduler struct {
 	source WorkerSource
 	// intn returns a uniformly distributed random value in [0,n).
@@ -153,7 +162,7 @@ func New(source WorkerSource, opts ...Option) Scheduler {
 // compute-resource utilization. Spreading across the warm pool avoids hotspots
 // until autoscaling reclaims idle workers.
 func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Placement, error) {
-	workers, err := s.source.Workers()
+	workers, err := s.workersFor(constraints)
 	if err != nil {
 		return Placement{}, fmt.Errorf("while listing workers: %w", err)
 	}
@@ -210,6 +219,72 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 	// candidate in the loop.
 	booking, _ := Booking(picked, constraints)
 	return Placement{Worker: picked, Fidelity: bestFidelity, Booking: booking}, nil
+}
+
+// workersFor returns the narrowest worker slice that is guaranteed to contain
+// every worker satisfying constraints' node and label selectors.
+func (s *scheduler) workersFor(constraints Constraints) ([]*ateapi.Worker, error) {
+	idx, ok := s.source.(indexedWorkerSource)
+	if !ok {
+		return s.source.Workers()
+	}
+	var labelBuf [8][2]string
+	exactLabels, satisfiable := appendExactLabels(labelBuf[:0], constraints.TemplateSelector)
+	if !satisfiable {
+		return nil, nil
+	}
+	exactLabels, satisfiable = appendExactLabels(exactLabels, constraints.ActorSelector)
+	if !satisfiable {
+		return nil, nil
+	}
+	if len(constraints.RequiredNodes) == 0 && len(exactLabels) == 0 {
+		return s.source.Workers()
+	}
+	return idx.WorkersMatching(constraints.RequiredNodes, exactLabels)
+}
+
+// appendExactLabels extracts exact k=v equality requirements from sel and
+// appends them to dst. It reports false when sel introduces a value conflict
+// with a requirement already in dst, making the combined selector
+// unsatisfiable.
+func appendExactLabels(dst [][2]string, sel labels.Selector) ([][2]string, bool) {
+	if sel == nil || sel.Empty() {
+		return dst, true
+	}
+	reqs, selectable := sel.Requirements()
+	if !selectable {
+		return dst, true
+	}
+	for _, req := range reqs {
+		switch req.Operator() {
+		case selection.Equals, selection.DoubleEquals, selection.In:
+		default:
+			continue
+		}
+		vals := req.Values()
+		if vals.Len() != 1 {
+			continue
+		}
+		var val string
+		for v := range vals {
+			val = v
+		}
+		key := req.Key()
+		dup := false
+		for _, existing := range dst {
+			if existing[0] == key {
+				if existing[1] != val {
+					return nil, false
+				}
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			dst = append(dst, [2]string{key, val})
+		}
+	}
+	return dst, true
 }
 
 // doesNotFit reports whether at least one registered worker meets constraints,

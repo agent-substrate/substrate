@@ -17,10 +17,14 @@ package scheduling
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/store"
+	"go.ate.dev/substrate/cmd/ateapi/internal/workercache"
 	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/protobuf/proto"
@@ -986,5 +990,194 @@ func TestHasRoomBooksRuntimeOverhead(t *testing.T) {
 	}
 	if !s.HasRoom(roomy, constraints) {
 		t.Error("HasRoom() = false with room for the actor and its overhead, want true")
+	}
+}
+
+type staticCacheStore struct {
+	workers []*ateapi.Worker
+}
+
+func (s *staticCacheStore) WatchWorkers(context.Context) (*store.WorkerWatch, error) {
+	ch := make(chan store.WorkerEvent)
+	return store.NewWorkerWatch(ch, func() {}), nil
+}
+
+func (s *staticCacheStore) ListWorkers(context.Context, store.ListOptions) (store.ListResponse[*ateapi.Worker], error) {
+	return store.ListResponse[*ateapi.Worker]{Items: s.workers}, nil
+}
+
+func newIndexedCache(t testing.TB, workers []*ateapi.Worker) *workercache.Cache {
+	t.Helper()
+	named := make([]*ateapi.Worker, len(workers))
+	for i, w := range workers {
+		cloned := proto.Clone(w).(*ateapi.Worker)
+		if cloned.GetMetadata().GetName() == "" {
+			if cloned.Metadata == nil {
+				cloned.Metadata = &ateapi.ResourceMetadata{}
+			}
+			cloned.Metadata.Name = fmt.Sprintf("uid-%d-%s", i, cloned.GetWorkerPod())
+		}
+		named[i] = cloned
+	}
+	c := workercache.New(&staticCacheStore{workers: named}, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("workercache.Start: %v", err)
+	}
+	return c
+}
+
+type spyIndexedSource struct {
+	cache           *workercache.Cache
+	fullCalls       int
+	matchingCalls   int
+	lastNodes       []string
+	lastExactLabels [][2]string
+}
+
+func (s *spyIndexedSource) Workers() ([]*ateapi.Worker, error) {
+	s.fullCalls++
+	return s.cache.Workers()
+}
+
+func (s *spyIndexedSource) WorkersMatching(nodes []string, lbls [][2]string) ([]*ateapi.Worker, error) {
+	s.matchingCalls++
+	s.lastNodes = append([]string(nil), nodes...)
+	s.lastExactLabels = append([][2]string(nil), lbls...)
+	return s.cache.WorkersMatching(nodes, lbls)
+}
+
+func TestSchedule_UsesSecondaryIndexAndMatchesFullScan(t *testing.T) {
+	f := fleet{
+		worker("w-a1", "gvisor", "node-a", map[string]string{"pool": "p0", "domain": "d0"}, withCapacity(1000, 1<<30)),
+		worker("w-a2", "gvisor", "node-a", map[string]string{"pool": "p0", "domain": "d1"}, withCapacity(4000, 4<<30), withState(ateapi.WorkerState_WORKER_STATE_UNAVAILABLE)),
+		worker("w-b1", "gvisor", "node-b", map[string]string{"pool": "p0", "domain": "d0"}, withCapacity(4000, 4<<30)),
+		worker("w-b2", "gvisor", "node-b", map[string]string{"pool": "p1", "domain": "d1"}, withCapacity(4000, 4<<30)),
+		worker("w-c1", "gvisor", "node-c", map[string]string{"pool": "p0", "domain": "d1"}, withCapacity(1000, 1<<30), withState(ateapi.WorkerState_WORKER_STATE_DRAINING)),
+	}
+	mustParse := func(s string) labels.Selector {
+		t.Helper()
+		sel, err := labels.Parse(s)
+		if err != nil {
+			t.Fatalf("labels.Parse(%q): %v", s, err)
+		}
+		return sel
+	}
+
+	tests := []struct {
+		name              string
+		constraints       Constraints
+		wantPod           string
+		wantErr           error
+		wantMatchingCalls int
+		wantFullCalls     int
+	}{
+		{
+			name:              "pinned node uses index",
+			constraints:       Constraints{RequiredNodes: []string{"node-a"}},
+			wantPod:           "w-a1",
+			wantMatchingCalls: 1,
+		},
+		{
+			name: "double-equals and single-value In selectors use index",
+			constraints: Constraints{
+				TemplateSelector: mustParse("pool==p0"),
+				ActorSelector:    mustParse("domain in (d0),pool!=p1"),
+				RequiredNodes:    []string{"node-b"},
+			},
+			wantPod:           "w-b1",
+			wantMatchingCalls: 1,
+		},
+		{
+			name: "multi-value In falls back to full scan when no equality selector",
+			constraints: Constraints{
+				TemplateSelector: mustParse("pool in (p1,p2)"),
+			},
+			wantPod:       "w-b2",
+			wantFullCalls: 1,
+		},
+		{
+			name: "conflicting equality selectors short-circuit without cache lookup",
+			constraints: Constraints{
+				TemplateSelector: mustParse("pool=p0"),
+				ActorSelector:    mustParse("pool=p1"),
+			},
+			wantErr: ErrNoCapacity,
+		},
+		{
+			name: "labels.Nothing returns ErrNoCapacity",
+			constraints: Constraints{
+				TemplateSelector: labels.Nothing(),
+			},
+			wantErr:       ErrNoCapacity,
+			wantFullCalls: 1,
+		},
+		{
+			name: "indexed ErrDoesNotFit matches full scan",
+			constraints: Constraints{
+				RequiredNodes:    []string{"node-a"},
+				TemplateSelector: mustParse("domain=d0"),
+				Limits:           resources.CPUMemory(2000, 0),
+			},
+			wantErr:           ErrDoesNotFit,
+			wantMatchingCalls: 1,
+		},
+		{
+			name: "indexed ErrNoCapacity when UNAVAILABLE worker fits empty",
+			constraints: Constraints{
+				RequiredNodes:    []string{"node-a"},
+				TemplateSelector: mustParse("domain=d1"),
+				Limits:           resources.CPUMemory(2000, 0),
+			},
+			wantErr:           ErrNoCapacity,
+			wantMatchingCalls: 1,
+		},
+		{
+			name: "indexed missing label yields ErrNoCapacity",
+			constraints: Constraints{
+				TemplateSelector: mustParse("pool=missing"),
+			},
+			wantErr:           ErrNoCapacity,
+			wantMatchingCalls: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &spyIndexedSource{cache: newIndexedCache(t, f)}
+			sIndexed := New(spy, WithIntn(firstIntn))
+			sFull := New(f, WithIntn(firstIntn))
+
+			gotIndexed, errIndexed := sIndexed.Schedule(context.Background(), tc.constraints)
+			gotFull, errFull := sFull.Schedule(context.Background(), tc.constraints)
+
+			if tc.wantErr != nil {
+				if !errors.Is(errIndexed, tc.wantErr) {
+					t.Fatalf("indexed Schedule() err = %v, want %v", errIndexed, tc.wantErr)
+				}
+				if errors.Is(tc.wantErr, ErrDoesNotFit) != errors.Is(errIndexed, ErrDoesNotFit) {
+					t.Fatalf("indexed ErrDoesNotFit mismatch: err = %v, want %v", errIndexed, tc.wantErr)
+				}
+				if errors.Is(errFull, ErrDoesNotFit) != errors.Is(errIndexed, ErrDoesNotFit) || (errFull == nil) != (errIndexed == nil) {
+					t.Fatalf("indexed err = %v disagrees with full scan err = %v", errIndexed, errFull)
+				}
+			} else {
+				if errIndexed != nil {
+					t.Fatalf("indexed Schedule() unexpected err = %v", errIndexed)
+				}
+				if gotIndexed.Worker.GetWorkerPod() != tc.wantPod {
+					t.Fatalf("indexed Schedule() = %q, want %q", gotIndexed.Worker.GetWorkerPod(), tc.wantPod)
+				}
+				if errFull != nil || gotFull.Worker.GetWorkerPod() != tc.wantPod {
+					t.Fatalf("full scan Schedule() = (%v, %v), want %q", gotFull.Worker.GetWorkerPod(), errFull, tc.wantPod)
+				}
+			}
+
+			if spy.matchingCalls != tc.wantMatchingCalls || spy.fullCalls != tc.wantFullCalls {
+				t.Errorf("cache calls = (matching:%d, full:%d), want (matching:%d, full:%d)",
+					spy.matchingCalls, spy.fullCalls, tc.wantMatchingCalls, tc.wantFullCalls)
+			}
+		})
 	}
 }

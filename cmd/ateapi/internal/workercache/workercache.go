@@ -13,15 +13,16 @@
 // limitations under the License.
 
 // Package workercache maintains an in-memory view of all workers, kept current
-// via store.Interface.WatchWorkers. It exposes Workers() for fast O(1) reads
-// during actor scheduling and is the natural home for future indices (by node,
-// by label, etc.) as scheduling requirements grow.
+// via store.Interface.WatchWorkers. It exposes Workers() as well as secondary
+// indices by node and label (WorkersByNode, WorkersByLabel, WorkersMatching)
+// for fast narrowed reads during actor scheduling.
 package workercache
 
 import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -41,6 +42,50 @@ const (
 	relistJitterFactor = 0.2
 )
 
+type labelKey struct {
+	key   string
+	value string
+}
+
+// workerBucket holds the workers belonging to a single index key along with a
+// lazily populated immutable slice snapshot invalidated on writes under Cache.mu.
+type workerBucket struct {
+	members  map[string]*ateapi.Worker
+	snapshot atomic.Pointer[[]*ateapi.Worker]
+}
+
+func newWorkerBucket() *workerBucket {
+	return &workerBucket{members: make(map[string]*ateapi.Worker)}
+}
+
+func (b *workerBucket) put(key string, w *ateapi.Worker) {
+	b.members[key] = w
+	b.snapshot.Store(nil)
+}
+
+func (b *workerBucket) delete(key string) bool {
+	if _, ok := b.members[key]; !ok {
+		return false
+	}
+	delete(b.members, key)
+	b.snapshot.Store(nil)
+	return len(b.members) == 0
+}
+
+// workers returns an immutable slice of all workers in the bucket.
+// Caller must hold Cache.mu (RLock or Lock).
+func (b *workerBucket) workers() []*ateapi.Worker {
+	if s := b.snapshot.Load(); s != nil {
+		return *s
+	}
+	out := make([]*ateapi.Worker, 0, len(b.members))
+	for _, w := range b.members {
+		out = append(out, w)
+	}
+	b.snapshot.Store(&out)
+	return out
+}
+
 // Cache maintains an in-memory snapshot of all workers.
 //
 // TODO: add metrics — at minimum a gauge for worker count, a counter for
@@ -51,6 +96,8 @@ type Cache struct {
 
 	mu       sync.RWMutex
 	workers  map[string]*ateapi.Worker
+	byNode   map[string]*workerBucket
+	byLabel  map[labelKey]*workerBucket
 	handlers []func(*ateapi.Worker)
 
 	ready atomic.Bool
@@ -95,6 +142,8 @@ func New(store workerListWatcher, relistInterval time.Duration) *Cache {
 		store:          store,
 		relistInterval: relistInterval,
 		workers:        make(map[string]*ateapi.Worker),
+		byNode:         make(map[string]*workerBucket),
+		byLabel:        make(map[labelKey]*workerBucket),
 	}
 }
 
@@ -135,6 +184,132 @@ func (c *Cache) Workers() ([]*ateapi.Worker, error) {
 	return out, nil
 }
 
+// WorkersByNode returns a snapshot of all currently known workers on node.
+// The returned slice and its elements must not be modified by the caller.
+func (c *Cache) WorkersByNode(node string) ([]*ateapi.Worker, error) {
+	if !c.ready.Load() {
+		return nil, fmt.Errorf("worker cache not ready")
+	}
+	if node == "" {
+		return nil, nil
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	b := c.byNode[node]
+	if b == nil {
+		return nil, nil
+	}
+	return b.workers(), nil
+}
+
+// WorkersByLabel returns a snapshot of all currently known workers carrying
+// label key=value. The returned slice and its elements must not be modified
+// by the caller.
+func (c *Cache) WorkersByLabel(key, value string) ([]*ateapi.Worker, error) {
+	if !c.ready.Load() {
+		return nil, fmt.Errorf("worker cache not ready")
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	b := c.byLabel[labelKey{key: key, value: value}]
+	if b == nil {
+		return nil, nil
+	}
+	return b.workers(), nil
+}
+
+// WorkersMatching returns a snapshot of cached workers narrowed by the smallest
+// secondary index matching requiredNodes and requiredLabels.
+//
+// Every worker whose NodeName is in requiredNodes (when non-empty) and whose
+// labels contain every (key, value) pair in requiredLabels is guaranteed to be
+// present in the returned slice. Because only the single narrowest index is
+// consulted, the returned slice may still contain workers that fail other
+// requirements; callers must still evaluate their full constraints.
+//
+// If any required filter matches zero workers, WorkersMatching returns nil, nil
+// without scanning the fleet. The returned slice and its elements must not be
+// modified by the caller.
+func (c *Cache) WorkersMatching(requiredNodes []string, requiredLabels [][2]string) ([]*ateapi.Worker, error) {
+	if !c.ready.Load() {
+		return nil, fmt.Errorf("worker cache not ready")
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	bestCount := len(c.workers)
+	if bestCount == 0 {
+		return nil, nil
+	}
+	var bestBucket *workerBucket
+	useNodes := false
+
+	if len(requiredNodes) > 0 && !slices.Contains(requiredNodes, "") {
+		if len(requiredNodes) == 1 {
+			b := c.byNode[requiredNodes[0]]
+			if b == nil || len(b.members) == 0 {
+				return nil, nil
+			}
+			if len(b.members) <= bestCount {
+				bestCount = len(b.members)
+				bestBucket = b
+			}
+		} else {
+			nodeTotal := 0
+			for i, node := range requiredNodes {
+				if slices.Contains(requiredNodes[:i], node) {
+					continue
+				}
+				if b := c.byNode[node]; b != nil {
+					nodeTotal += len(b.members)
+				}
+			}
+			if nodeTotal == 0 {
+				return nil, nil
+			}
+			if nodeTotal < bestCount {
+				bestCount = nodeTotal
+				bestBucket = nil
+				useNodes = true
+			}
+		}
+	}
+
+	for _, kv := range requiredLabels {
+		b := c.byLabel[labelKey{key: kv[0], value: kv[1]}]
+		if b == nil || len(b.members) == 0 {
+			return nil, nil
+		}
+		if len(b.members) < bestCount || (bestBucket == nil && !useNodes && len(b.members) == bestCount) {
+			bestCount = len(b.members)
+			bestBucket = b
+			useNodes = false
+		}
+	}
+
+	if bestBucket != nil {
+		return bestBucket.workers(), nil
+	}
+	if useNodes {
+		out := make([]*ateapi.Worker, 0, bestCount)
+		for i, node := range requiredNodes {
+			if slices.Contains(requiredNodes[:i], node) {
+				continue
+			}
+			if b := c.byNode[node]; b != nil {
+				out = append(out, b.workers()...)
+			}
+		}
+		return out, nil
+	}
+
+	out := make([]*ateapi.Worker, 0, len(c.workers))
+	for _, w := range c.workers {
+		out = append(out, w)
+	}
+	return out, nil
+}
+
 // Worker returns the worker with the given name.
 func (c *Cache) Worker(name string) (*ateapi.Worker, error) {
 	if !c.ready.Load() {
@@ -156,7 +331,10 @@ func (c *Cache) Worker(name string) (*ateapi.Worker, error) {
 func (c *Cache) Forget(name string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	delete(c.workers, name)
+	if existing, ok := c.workers[name]; ok {
+		delete(c.workers, name)
+		c.removeFromIndexLocked(name, existing)
+	}
 }
 
 func (c *Cache) sync(ctx context.Context) (*store.WorkerWatch, error) {
@@ -189,6 +367,11 @@ func (c *Cache) relist(ctx context.Context) error {
 	for _, w := range workers {
 		newMap[workerKey(w)] = w
 	}
+	newByNode := make(map[string]*workerBucket)
+	newByLabel := make(map[labelKey]*workerBucket)
+	for key, w := range newMap {
+		addToIndex(newByNode, newByLabel, key, w)
+	}
 	c.mu.Lock()
 	var changed []*ateapi.Worker
 	for key, w := range newMap {
@@ -198,6 +381,8 @@ func (c *Cache) relist(ctx context.Context) error {
 		}
 	}
 	c.workers = newMap
+	c.byNode = newByNode
+	c.byLabel = newByLabel
 	handlers := c.handlers
 	c.mu.Unlock()
 	slog.InfoContext(ctx, "worker cache synced", slog.Int("count", len(newMap)), slog.Int("changed", len(changed)))
@@ -272,16 +457,101 @@ func (c *Cache) applyEvent(event store.WorkerEvent) {
 	var handlers []func(*ateapi.Worker)
 	switch event.Type {
 	case store.WorkerEventDeleted:
-		delete(c.workers, key)
+		if existing, ok := c.workers[key]; ok {
+			delete(c.workers, key)
+			c.removeFromIndexLocked(key, existing)
+		}
 	case store.WorkerEventCreated, store.WorkerEventUpdated:
 		existing, ok := c.workers[key]
-		if !ok || event.Worker.GetMetadata().GetVersion() >= existing.GetMetadata().GetVersion() {
+		if !ok {
 			c.workers[key] = event.Worker
+			addToIndex(c.byNode, c.byLabel, key, event.Worker)
+			handlers = c.handlers
+		} else if event.Worker.GetMetadata().GetVersion() >= existing.GetMetadata().GetVersion() {
+			c.workers[key] = event.Worker
+			c.updateIndexLocked(key, existing, event.Worker)
 			handlers = c.handlers
 		}
 	}
 	c.mu.Unlock()
 	notify(handlers, event.Worker)
+}
+
+func addToIndex(byNode map[string]*workerBucket, byLabel map[labelKey]*workerBucket, key string, w *ateapi.Worker) {
+	if node := w.GetNodeName(); node != "" {
+		b := byNode[node]
+		if b == nil {
+			b = newWorkerBucket()
+			byNode[node] = b
+		}
+		b.put(key, w)
+	}
+	for k, v := range w.GetLabels() {
+		lk := labelKey{key: k, value: v}
+		b := byLabel[lk]
+		if b == nil {
+			b = newWorkerBucket()
+			byLabel[lk] = b
+		}
+		b.put(key, w)
+	}
+}
+
+func (c *Cache) removeFromIndexLocked(key string, w *ateapi.Worker) {
+	if node := w.GetNodeName(); node != "" {
+		if b := c.byNode[node]; b != nil && b.delete(key) {
+			delete(c.byNode, node)
+		}
+	}
+	for k, v := range w.GetLabels() {
+		lk := labelKey{key: k, value: v}
+		if b := c.byLabel[lk]; b != nil && b.delete(key) {
+			delete(c.byLabel, lk)
+		}
+	}
+}
+
+func (c *Cache) updateIndexLocked(key string, old, updated *ateapi.Worker) {
+	oldNode := old.GetNodeName()
+	newNode := updated.GetNodeName()
+	if oldNode != newNode {
+		if oldNode != "" {
+			if b := c.byNode[oldNode]; b != nil && b.delete(key) {
+				delete(c.byNode, oldNode)
+			}
+		}
+		if newNode != "" {
+			b := c.byNode[newNode]
+			if b == nil {
+				b = newWorkerBucket()
+				c.byNode[newNode] = b
+			}
+			b.put(key, updated)
+		}
+	} else if newNode != "" {
+		if b := c.byNode[newNode]; b != nil {
+			b.put(key, updated)
+		}
+	}
+
+	newLabels := updated.GetLabels()
+	for k, oldV := range old.GetLabels() {
+		if newV, ok := newLabels[k]; !ok || newV != oldV {
+			lk := labelKey{key: k, value: oldV}
+			if b := c.byLabel[lk]; b != nil && b.delete(key) {
+				delete(c.byLabel, lk)
+			}
+		}
+	}
+	for k, newV := range newLabels {
+		lk := labelKey{key: k, value: newV}
+		b := c.byLabel[lk]
+		if b == nil {
+			b = newWorkerBucket()
+			c.byLabel[lk] = b
+		}
+		b.put(key, updated)
+	}
 }
 
 func workerKey(w *ateapi.Worker) string {
