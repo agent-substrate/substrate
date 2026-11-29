@@ -26,7 +26,8 @@
 #                  orchestrator copies that file into the cloned repo as
 #                  .ate-dev-env.sh before the test runs and deletes it
 #                  after, so different tests can target different clusters
-#                  / projects from one CronJob run.
+#                  / projects from one CronJob run. --env-file overrides
+#                  this: every test sources that file instead.
 #   sandboxClass   Optional (default "gvisor"). Sandbox runtime for the
 #                  benchmark WorkerPool: "gvisor" | "microvm".
 #   workerCount    Optional (default 1). WorkerPool replica count for the
@@ -112,6 +113,23 @@
 # Keep `users` at or above the rate times the p99 of one user iteration in
 # seconds, or the step falls short of its rate. A resumepaused iteration is a
 # resume plus a pause, so size it by the p99 of both together.
+#
+# Optional `evaluations` judges the run against conditions on its results:
+# runner.py writes the verdicts to evaluation.json and adds rows to
+# stats.jsonl (evaluation_<name>, and evaluations for the summary); they never
+# fail the run. The orchestrator passes the whole entry to runner.py as
+# --test-entry. A cel input's `from_test` names another test of this file
+# (such as its 1-user test, listed earlier), whose run from the same
+# orchestrator invocation it reads. See benchmarking/evaluate/README.md.
+#
+#   evaluations:
+#   - name: envelope
+#     variables:
+#     - name: trial
+#       source: run_results
+#       source_cfg: {metric: trial_summary, measurements: [aggregate_failure_ratio]}
+#     conditions:
+#     - {name: failure_ratio, cel: "trial.aggregate_failure_ratio <= 0.001"}
 #
 # An optional `controlPlane:` block shapes the control plane for a capacity
 # run; pre_test applies it after the deploy. Its `apiServer:` section, which
