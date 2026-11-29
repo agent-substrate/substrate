@@ -129,14 +129,11 @@ func TestHasUnknownFields(t *testing.T) {
 	nestedHTTP.ProtoReflect().SetUnknown(unknownFieldBytes())
 	nestedEgress := &ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{{Http: nestedHTTP}}}
 
-	var nilPolicy *ateapi.AccessPolicy
-
 	tests := []struct {
 		name string
 		msg  proto.Message
 		want bool
 	}{
-		{name: "nil typed message", msg: nilPolicy},
 		{name: "clean message", msg: &ateapi.AccessPolicy{Bindings: []*ateapi.Binding{{Role: "owner", Members: []string{"user:alice"}}}}},
 		{name: "top-level unknown field", msg: topUnknown, want: true},
 		{name: "nested list element unknown field", msg: nestedAccess, want: true},
@@ -170,8 +167,8 @@ type fakeSingletonApplier struct {
 	printedAction applyAction
 }
 
-func (f *fakeSingletonApplier) label() string      { return `access policy for atespace "team-a"` }
-func (f *fakeSingletonApplier) subcommand() string { return "access-policy" }
+func (f *fakeSingletonApplier) label() string     { return `access policy for atespace "team-a"` }
+func (f *fakeSingletonApplier) getTarget() string { return "access-policy -a team-a" }
 
 func (f *fakeSingletonApplier) getPolicy(_ context.Context) (*ateapi.AccessPolicy, error) {
 	f.calls = append(f.calls, "get")
@@ -202,12 +199,8 @@ func (f *fakeSingletonApplier) printApplied(p *ateapi.AccessPolicy, action apply
 	return nil
 }
 
-func (f *fakeSingletonApplier) metadata(p *ateapi.AccessPolicy) *ateapi.ResourceMetadata {
-	return p.Metadata
-}
-
-func (f *fakeSingletonApplier) setMetadata(p *ateapi.AccessPolicy, meta *ateapi.ResourceMetadata) {
-	p.Metadata = meta
+func (f *fakeSingletonApplier) clearMetadata(p *ateapi.AccessPolicy) {
+	p.Metadata = nil
 }
 
 func testAccessPolicy(mods ...func(*ateapi.AccessPolicy)) *ateapi.AccessPolicy {
@@ -239,6 +232,9 @@ func TestApplySingleton(t *testing.T) {
 
 	notFound := status.Error(codes.NotFound, "not found")
 	parentMissing := errors.New(`atespace "team-a" not found`)
+	withUnknownMeta := func(p *ateapi.AccessPolicy) {
+		p.Metadata.ProtoReflect().SetUnknown(unknownFieldBytes())
+	}
 
 	tests := []struct {
 		name        string
@@ -246,7 +242,9 @@ func TestApplySingleton(t *testing.T) {
 		applier     *fakeSingletonApplier
 		wantCalls   []string
 		wantAction  applyAction
+		wantCreate  *ateapi.AccessPolicy
 		wantUpdate  *ateapi.AccessPolicy
+		wantPrinted *ateapi.AccessPolicy
 		wantErr     string
 		wantErrCode codes.Code
 	}{
@@ -254,7 +252,13 @@ func TestApplySingleton(t *testing.T) {
 			name:    "nil desired policy fails before any RPC",
 			desired: nil,
 			applier: &fakeSingletonApplier{},
-			wantErr: "policy is nil",
+			wantErr: "manifest lacks metadata",
+		},
+		{
+			name:    "nil desired metadata fails before any RPC",
+			desired: testAccessPolicy(func(p *ateapi.AccessPolicy) { p.Metadata = nil }),
+			applier: &fakeSingletonApplier{},
+			wantErr: "manifest lacks metadata",
 		},
 		{
 			name:    "partial preconditions fail before any RPC",
@@ -263,11 +267,13 @@ func TestApplySingleton(t *testing.T) {
 			wantErr: "must either both be omitted or both be set",
 		},
 		{
-			name:       "create when missing",
-			desired:    testAccessPolicy(),
-			applier:    &fakeSingletonApplier{getErr: notFound, createResp: testAccessPolicy(withMeta("u-1", 1))},
-			wantCalls:  []string{"get", "requireParent", "create", "print"},
-			wantAction: applyCreated,
+			name:        "create when missing",
+			desired:     testAccessPolicy(),
+			applier:     &fakeSingletonApplier{getErr: notFound, createResp: testAccessPolicy(withMeta("u-1", 1))},
+			wantCalls:   []string{"get", "requireParent", "create", "print"},
+			wantAction:  applyCreated,
+			wantCreate:  testAccessPolicy(),
+			wantPrinted: testAccessPolicy(withMeta("u-1", 1)),
 		},
 		{
 			name:      "missing parent fails before create",
@@ -288,7 +294,8 @@ func TestApplySingleton(t *testing.T) {
 			desired:     testAccessPolicy(),
 			applier:     &fakeSingletonApplier{getErr: notFound, createErr: status.Error(codes.AlreadyExists, "exists")},
 			wantCalls:   []string{"get", "requireParent", "create"},
-			wantErr:     `created concurrently; re-run "kubectl ate apply access-policy"`,
+			wantCreate:  testAccessPolicy(),
+			wantErr:     `created concurrently; re-run "kubectl ate apply"`,
 			wantErrCode: codes.AlreadyExists,
 		},
 		{
@@ -296,6 +303,7 @@ func TestApplySingleton(t *testing.T) {
 			desired:     testAccessPolicy(),
 			applier:     &fakeSingletonApplier{getErr: notFound, createErr: status.Error(codes.InvalidArgument, "bad binding")},
 			wantCalls:   []string{"get", "requireParent", "create"},
+			wantCreate:  testAccessPolicy(),
 			wantErr:     "failed to create",
 			wantErrCode: codes.InvalidArgument,
 		},
@@ -312,7 +320,7 @@ func TestApplySingleton(t *testing.T) {
 			desired:   testAccessPolicy(),
 			applier:   &fakeSingletonApplier{getResp: nil},
 			wantCalls: []string{"get"},
-			wantErr:   "server returned empty response",
+			wantErr:   "server response lacks metadata.uid or metadata.version",
 		},
 		{
 			name:      "stored policy missing uid fails loudly when unpinned",
@@ -336,11 +344,12 @@ func TestApplySingleton(t *testing.T) {
 			wantErr:   "server response lacks metadata.uid or metadata.version",
 		},
 		{
-			name:       "unchanged skips update",
-			desired:    testAccessPolicy(),
-			applier:    &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2))},
-			wantCalls:  []string{"get", "print"},
-			wantAction: applyUnchanged,
+			name:        "unchanged skips update",
+			desired:     testAccessPolicy(),
+			applier:     &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2))},
+			wantCalls:   []string{"get", "print"},
+			wantAction:  applyUnchanged,
+			wantPrinted: testAccessPolicy(withMeta("u-1", 2)),
 		},
 		{
 			name:    "unchanged empty bindings (empty slice vs nil) skips update",
@@ -348,33 +357,32 @@ func TestApplySingleton(t *testing.T) {
 			applier: &fakeSingletonApplier{
 				getResp: testAccessPolicy(withMeta("u-1", 2), func(p *ateapi.AccessPolicy) { p.Bindings = nil }),
 			},
-			wantCalls:  []string{"get", "print"},
-			wantAction: applyUnchanged,
+			wantCalls:   []string{"get", "print"},
+			wantAction:  applyUnchanged,
+			wantPrinted: testAccessPolicy(withMeta("u-1", 2), func(p *ateapi.AccessPolicy) { p.Bindings = nil }),
 		},
 		{
-			name:    "unchanged ignores unknown fields on server metadata",
-			desired: testAccessPolicy(),
-			applier: &fakeSingletonApplier{
-				getResp: testAccessPolicy(withMeta("u-1", 2), func(p *ateapi.AccessPolicy) {
-					p.Metadata.ProtoReflect().SetUnknown(unknownFieldBytes())
-				}),
-			},
-			wantCalls:  []string{"get", "print"},
-			wantAction: applyUnchanged,
+			name:        "unchanged ignores unknown fields on server metadata",
+			desired:     testAccessPolicy(),
+			applier:     &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2), withUnknownMeta)},
+			wantCalls:   []string{"get", "print"},
+			wantAction:  applyUnchanged,
+			wantPrinted: testAccessPolicy(withMeta("u-1", 2), withUnknownMeta),
 		},
 		{
-			name:       "unchanged with matching pinned preconditions skips update",
-			desired:    testAccessPolicy(withMeta("u-1", 2)),
-			applier:    &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2))},
-			wantCalls:  []string{"get", "print"},
-			wantAction: applyUnchanged,
+			name:        "unchanged with matching pinned preconditions skips update",
+			desired:     testAccessPolicy(withMeta("u-1", 2)),
+			applier:     &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2))},
+			wantCalls:   []string{"get", "print"},
+			wantAction:  applyUnchanged,
+			wantPrinted: testAccessPolicy(withMeta("u-1", 2)),
 		},
 		{
 			name:      "stale pinned version fails even when body matches",
 			desired:   testAccessPolicy(withMeta("u-1", 1)),
 			applier:   &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2))},
 			wantCalls: []string{"get"},
-			wantErr:   `preconditions do not match the stored access policy for atespace "team-a"; run "kubectl ate get access-policy -o yaml" and reapply`,
+			wantErr:   `preconditions do not match the stored access policy for atespace "team-a"; run "kubectl ate get access-policy -a team-a -o yaml" and reapply`,
 		},
 		{
 			name:      "stale pinned uid fails even when version and body match",
@@ -395,38 +403,41 @@ func TestApplySingleton(t *testing.T) {
 			wantErr:   "unknown to this kubectl-ate version",
 		},
 		{
-			name:       "update copies stored uid and version when omitted",
-			desired:    testAccessPolicy(withMember("user:bob")),
-			applier:    &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2)), updateResp: testAccessPolicy(withMeta("u-1", 3), withMember("user:bob"))},
-			wantCalls:  []string{"get", "update", "print"},
-			wantAction: applyUpdated,
-			wantUpdate: testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
-		},
-		{
-			name:       "update initializes metadata when desired metadata is nil",
-			desired:    testAccessPolicy(withMember("user:bob"), func(p *ateapi.AccessPolicy) { p.Metadata = nil }),
-			applier:    &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2)), updateResp: testAccessPolicy(withMeta("u-1", 3), withMember("user:bob"))},
-			wantCalls:  []string{"get", "update", "print"},
-			wantAction: applyUpdated,
-			wantUpdate: &ateapi.AccessPolicy{
-				Metadata: &ateapi.ResourceMetadata{Uid: "u-1", Version: 2},
-				Bindings: []*ateapi.Binding{{Role: "owner", Members: []string{"user:bob"}}},
+			name:    "unknown fields on stored policy fail before stale pinned precondition hint",
+			desired: testAccessPolicy(withMeta("u-1", 1)),
+			applier: &fakeSingletonApplier{
+				getResp: testAccessPolicy(withMeta("u-1", 2), func(p *ateapi.AccessPolicy) {
+					p.ProtoReflect().SetUnknown(unknownFieldBytes())
+				}),
 			},
+			wantCalls: []string{"get"},
+			wantErr:   "unknown to this kubectl-ate version",
 		},
 		{
-			name:       "update with matching pinned preconditions preserves manifest metadata",
-			desired:    testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
-			applier:    &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2)), updateResp: testAccessPolicy(withMeta("u-1", 3), withMember("user:bob"))},
-			wantCalls:  []string{"get", "update", "print"},
-			wantAction: applyUpdated,
-			wantUpdate: testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
+			name:        "update copies stored uid and version when omitted",
+			desired:     testAccessPolicy(withMember("user:bob")),
+			applier:     &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2)), updateResp: testAccessPolicy(withMeta("u-1", 3), withMember("user:bob"))},
+			wantCalls:   []string{"get", "update", "print"},
+			wantAction:  applyUpdated,
+			wantUpdate:  testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
+			wantPrinted: testAccessPolicy(withMeta("u-1", 3), withMember("user:bob")),
+		},
+		{
+			name:        "update with matching pinned preconditions preserves manifest metadata",
+			desired:     testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
+			applier:     &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2)), updateResp: testAccessPolicy(withMeta("u-1", 3), withMember("user:bob"))},
+			wantCalls:   []string{"get", "update", "print"},
+			wantAction:  applyUpdated,
+			wantUpdate:  testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
+			wantPrinted: testAccessPolicy(withMeta("u-1", 3), withMember("user:bob")),
 		},
 		{
 			name:        "concurrent update race when unpinned fails without retry",
 			desired:     testAccessPolicy(withMember("user:bob")),
 			applier:     &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2)), updateErr: status.Error(codes.Aborted, "conflict")},
 			wantCalls:   []string{"get", "update"},
-			wantErr:     `changed concurrently; re-run "kubectl ate apply access-policy"`,
+			wantUpdate:  testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
+			wantErr:     `changed concurrently; re-run "kubectl ate apply"`,
 			wantErrCode: codes.Aborted,
 		},
 		{
@@ -434,7 +445,8 @@ func TestApplySingleton(t *testing.T) {
 			desired:     testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
 			applier:     &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2)), updateErr: status.Error(codes.Aborted, "conflict")},
 			wantCalls:   []string{"get", "update"},
-			wantErr:     `run "kubectl ate get access-policy -o yaml" and reapply`,
+			wantUpdate:  testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
+			wantErr:     `run "kubectl ate get access-policy -a team-a -o yaml" and reapply`,
 			wantErrCode: codes.Aborted,
 		},
 		{
@@ -442,7 +454,8 @@ func TestApplySingleton(t *testing.T) {
 			desired:     testAccessPolicy(withMember("user:bob")),
 			applier:     &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2)), updateErr: notFound},
 			wantCalls:   []string{"get", "update", "requireParent"},
-			wantErr:     `deleted concurrently; re-run "kubectl ate apply access-policy"`,
+			wantUpdate:  testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
+			wantErr:     `deleted concurrently; re-run "kubectl ate apply"`,
 			wantErrCode: codes.NotFound,
 		},
 		{
@@ -450,21 +463,24 @@ func TestApplySingleton(t *testing.T) {
 			desired:     testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
 			applier:     &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2)), updateErr: notFound},
 			wantCalls:   []string{"get", "update", "requireParent"},
+			wantUpdate:  testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
 			wantErr:     "remove metadata.uid and metadata.version from the manifest before reapplying to create it",
 			wantErrCode: codes.NotFound,
 		},
 		{
-			name:      "parent deleted concurrently before update",
-			desired:   testAccessPolicy(withMember("user:bob")),
-			applier:   &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2)), updateErr: notFound, parentErr: parentMissing},
-			wantCalls: []string{"get", "update", "requireParent"},
-			wantErr:   `atespace "team-a" not found`,
+			name:       "parent deleted concurrently before update",
+			desired:    testAccessPolicy(withMember("user:bob")),
+			applier:    &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2)), updateErr: notFound, parentErr: parentMissing},
+			wantCalls:  []string{"get", "update", "requireParent"},
+			wantUpdate: testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
+			wantErr:    `atespace "team-a" not found`,
 		},
 		{
 			name:        "update error wraps",
 			desired:     testAccessPolicy(withMember("user:bob")),
 			applier:     &fakeSingletonApplier{getResp: testAccessPolicy(withMeta("u-1", 2)), updateErr: status.Error(codes.Unavailable, "down")},
 			wantCalls:   []string{"get", "update"},
+			wantUpdate:  testAccessPolicy(withMeta("u-1", 2), withMember("user:bob")),
 			wantErr:     "failed to update",
 			wantErrCode: codes.Unavailable,
 		},
@@ -494,10 +510,14 @@ func TestApplySingleton(t *testing.T) {
 			if tc.wantAction != "" && tc.applier.printedAction != tc.wantAction {
 				t.Errorf("printed action = %q, want %q", tc.applier.printedAction, tc.wantAction)
 			}
-			if tc.wantUpdate != nil {
-				if diff := cmp.Diff(tc.wantUpdate, tc.applier.updatedWith, protocmp.Transform()); diff != "" {
-					t.Errorf("update payload (-want +got):\n%s", diff)
-				}
+			if diff := cmp.Diff(tc.wantCreate, tc.applier.createdWith, protocmp.Transform()); diff != "" {
+				t.Errorf("create payload (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantUpdate, tc.applier.updatedWith, protocmp.Transform()); diff != "" {
+				t.Errorf("update payload (-want +got):\n%s", diff)
+			}
+			if diff := cmp.Diff(tc.wantPrinted, tc.applier.printedPolicy, protocmp.Transform()); diff != "" {
+				t.Errorf("printed policy (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -505,6 +525,7 @@ func TestApplySingleton(t *testing.T) {
 
 func TestApplyRejectsPartialPreconditionsBeforeDialing(t *testing.T) {
 	dir := t.TempDir()
+	missingKubeconfig := filepath.Join(dir, "missing-kubeconfig")
 	accessManifest := filepath.Join(dir, "access.yaml")
 	if err := os.WriteFile(accessManifest, []byte("metadata: {name: default, uid: u-1}\nbindings: []\n"), 0o600); err != nil {
 		t.Fatalf("write access manifest: %v", err)
@@ -531,15 +552,19 @@ func TestApplyRejectsPartialPreconditionsBeforeDialing(t *testing.T) {
 				rootCmd.SetIn(strings.NewReader(tc.stdin))
 				t.Cleanup(func() { rootCmd.SetIn(nil) })
 			}
-			stdout, stderr, err := runRootCLI(t, tc.args...)
+			args := append([]string{"--kubeconfig", missingKubeconfig}, tc.args...)
+			stdout, stderr, err := runRootCLI(t, args...)
 			if err == nil {
-				t.Fatalf("expected error for %v, got nil", tc.args)
+				t.Fatalf("expected error for %v, got nil", args)
 			}
 			if stdout != "" {
 				t.Errorf("stdout = %q, want empty", stdout)
 			}
 			if !strings.Contains(stderr, "must either both be omitted or both be set") {
 				t.Errorf("stderr = %q, want partial precondition error", stderr)
+			}
+			if strings.Contains(stderr, "Warning:") {
+				t.Errorf("stderr = %q, did not expect connection warning before dialing", stderr)
 			}
 			if strings.Contains(stderr, "Usage:") {
 				t.Errorf("stderr = %q, did not expect Usage on manifest error", stderr)

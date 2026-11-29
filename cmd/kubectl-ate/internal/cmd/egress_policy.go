@@ -391,7 +391,9 @@ func (r *applyEgressPolicyRunner) label() string {
 	return fmt.Sprintf("egress policy for actor %q in atespace %q", r.actor.GetName(), r.actor.GetAtespace())
 }
 
-func (r *applyEgressPolicyRunner) subcommand() string { return "egress-policy" }
+func (r *applyEgressPolicyRunner) getTarget() string {
+	return fmt.Sprintf("egress-policy %s -a %s", r.actor.GetName(), r.actor.GetAtespace())
+}
 
 func (r *applyEgressPolicyRunner) getPolicy(ctx context.Context) (*ateapi.EgressPolicy, error) {
 	return r.applier.GetActorEgressPolicy(ctx, &ateapi.GetActorEgressPolicyRequest{
@@ -418,12 +420,8 @@ func (r *applyEgressPolicyRunner) requireParent(ctx context.Context) error {
 	return requireActor(ctx, r.applier, r.actor)
 }
 
-func (r *applyEgressPolicyRunner) metadata(policy *ateapi.EgressPolicy) *ateapi.ResourceMetadata {
-	return policy.Metadata
-}
-
-func (r *applyEgressPolicyRunner) setMetadata(policy *ateapi.EgressPolicy, meta *ateapi.ResourceMetadata) {
-	policy.Metadata = meta
+func (r *applyEgressPolicyRunner) clearMetadata(policy *ateapi.EgressPolicy) {
+	policy.Metadata = nil
 }
 
 func (r *applyEgressPolicyRunner) printApplied(policy *ateapi.EgressPolicy, action applyAction) error {

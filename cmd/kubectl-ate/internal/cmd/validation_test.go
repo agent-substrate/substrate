@@ -376,6 +376,12 @@ func TestCLIUsageErrorsGoToStderrWithUsage(t *testing.T) {
 			wantUsageLine: "kubectl-ate apply access-policy (-a <atespace> | --global) -f <manifest> [flags]",
 		},
 		{
+			name:          "apply access-policy with empty -a and --global",
+			args:          []string{"apply", "access-policy", "-a", "", "--global", "-f", "policy.yaml"},
+			wantErrorLine: "Error: -a/--atespace and --global are mutually exclusive",
+			wantUsageLine: "kubectl-ate apply access-policy (-a <atespace> | --global) -f <manifest> [flags]",
+		},
+		{
 			name:          "apply access-policy with both -a and --global and missing -f",
 			args:          []string{"apply", "access-policy", "-a", "team-a", "--global"},
 			wantErrorLine: "Error: -a/--atespace and --global are mutually exclusive; missing required flag -f/--filename",

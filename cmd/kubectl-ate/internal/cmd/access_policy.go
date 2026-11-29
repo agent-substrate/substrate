@@ -128,9 +128,9 @@ func (s accessPolicyScope) ref() *ateapi.ObjectRef {
 	return &ateapi.ObjectRef{Name: s.atespace}
 }
 
-// validateApplyAccessPolicyArgs validates positional args, swallowed flags,
-// scope flags, and -f/--filename together so all CLI usage errors report in a
-// single pass.
+// validateApplyAccessPolicyArgs checks swallowed flags and positional args,
+// then validates scope flags and -f/--filename together so missing or
+// conflicting flags report in a single error.
 func validateApplyAccessPolicyArgs(cmd *cobra.Command, args []string) error {
 	if err := checkSwallowedFlags(cmd); err != nil {
 		return err
@@ -279,19 +279,21 @@ func (r *accessPolicyRunner) updatePolicy(ctx context.Context, policy *ateapi.Ac
 	return r.client.UpdateAtespaceAccessPolicy(ctx, &ateapi.UpdateAtespaceAccessPolicyRequest{Atespace: r.scope.ref(), AccessPolicy: policy})
 }
 
-func (r *accessPolicyRunner) label() string      { return r.scope.policyLabel() }
-func (r *accessPolicyRunner) subcommand() string { return "access-policy" }
+func (r *accessPolicyRunner) label() string { return r.scope.policyLabel() }
+
+func (r *accessPolicyRunner) getTarget() string {
+	if r.scope.global() {
+		return "access-policy --global"
+	}
+	return fmt.Sprintf("access-policy -a %s", r.scope.atespace)
+}
 
 func (r *accessPolicyRunner) requireParent(ctx context.Context) error {
 	return requireScope(ctx, r.client, r.scope)
 }
 
-func (r *accessPolicyRunner) metadata(policy *ateapi.AccessPolicy) *ateapi.ResourceMetadata {
-	return policy.Metadata
-}
-
-func (r *accessPolicyRunner) setMetadata(policy *ateapi.AccessPolicy, meta *ateapi.ResourceMetadata) {
-	policy.Metadata = meta
+func (r *accessPolicyRunner) clearMetadata(policy *ateapi.AccessPolicy) {
+	policy.Metadata = nil
 }
 
 func (r *accessPolicyRunner) printApplied(policy *ateapi.AccessPolicy, action applyAction) error {
@@ -432,9 +434,9 @@ func runUpdateAccessPolicy(cmd *cobra.Command, _ []string) error {
 }
 
 func runApplyAccessPolicy(cmd *cobra.Command, _ []string) error {
-	var scope accessPolicyScope
-	if !accessPolicyFlags.global {
-		scope = accessPolicyScope{atespace: accessPolicyFlags.atespace}
+	scope, err := scopeFromFlags(accessPolicyFlags.atespace, accessPolicyFlags.global)
+	if err != nil {
+		return wrapUsageError(err)
 	}
 	policy, err := loadAccessPolicyManifest(cmd.InOrStdin(), accessPolicyFlags.filename)
 	if err != nil {
