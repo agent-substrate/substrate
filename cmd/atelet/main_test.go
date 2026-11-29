@@ -258,7 +258,7 @@ func TestPrepareOCIBundlesFillsContainerSpec(t *testing.T) {
 	}
 
 	s := &Atelet{imageCache: newImageVolumeStore(t)}
-	got, err := s.prepareOCIBundles(t.Context(), "actor-uid-1", resources.ActorRef{}, spec)
+	got, err := s.prepareOCIBundles(t.Context(), "actor-uid-1", spec)
 	if err != nil {
 		t.Fatalf("prepareOCIBundles: %v", err)
 	}
@@ -288,7 +288,7 @@ func TestPrepareOCIBundlesResolvesUsers(t *testing.T) {
 	s := &Atelet{imageCache: newImageVolumeStore(t)}
 
 	spec := &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{Name: "app", Image: app}}}
-	got, err := s.prepareOCIBundles(t.Context(), "actor-uid-1", resources.ActorRef{}, spec)
+	got, err := s.prepareOCIBundles(t.Context(), "actor-uid-1", spec)
 	if err != nil {
 		t.Fatalf("prepareOCIBundles: %v", err)
 	}
@@ -299,7 +299,7 @@ func TestPrepareOCIBundlesResolvesUsers(t *testing.T) {
 
 	unresolvable := pushTestImageWithConfig(t, host+"/nobody:v1", v1.Config{User: "nobody", Cmd: []string{"/bin/app"}})
 	spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{Name: "app", Image: unresolvable}}}
-	if _, err := s.prepareOCIBundles(t.Context(), "actor-uid-2", resources.ActorRef{}, spec); err == nil {
+	if _, err := s.prepareOCIBundles(t.Context(), "actor-uid-2", spec); err == nil {
 		t.Error("prepareOCIBundles succeeded with a USER the image has no passwd entry for, want an error")
 	}
 }
@@ -314,7 +314,7 @@ func TestPrepareOCIBundlesStartsInTheImageWorkdir(t *testing.T) {
 
 	const actorUID = "actor-uid-1"
 	s := &Atelet{imageCache: newImageVolumeStore(t)}
-	got, err := s.prepareOCIBundles(t.Context(), actorUID, resources.ActorRef{}, spec)
+	got, err := s.prepareOCIBundles(t.Context(), actorUID, spec)
 	if err != nil {
 		t.Fatalf("prepareOCIBundles: %v", err)
 	}
