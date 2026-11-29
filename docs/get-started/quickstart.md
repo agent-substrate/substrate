@@ -37,7 +37,8 @@ curl -fsSLO "${BASE}/${BIN}" &&
 curl -fsSLO "${BASE}/${BIN}.sha256" &&
 sha256sum -c "${BIN}.sha256" &&
 mkdir -p ~/.local/bin &&
-install -m 0755 "${BIN}" ~/.local/bin/kubectl-ate
+install -m 0755 "${BIN}" ~/.local/bin/kubectl-ate &&
+rm -f "${BIN}" "${BIN}.sha256"
 ```
 
 </div>
@@ -51,7 +52,8 @@ curl -fsSLO "${BASE}/${BIN}" &&
 curl -fsSLO "${BASE}/${BIN}.sha256" &&
 shasum -a 256 -c "${BIN}.sha256" &&
 mkdir -p ~/.local/bin &&
-install -m 0755 "${BIN}" ~/.local/bin/kubectl-ate
+install -m 0755 "${BIN}" ~/.local/bin/kubectl-ate &&
+rm -f "${BIN}" "${BIN}.sha256"
 ```
 
 </div>

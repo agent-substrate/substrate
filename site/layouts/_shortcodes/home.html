@@ -347,19 +347,19 @@ curl -X POST http://localhost:8000/
 <span class="as-term-comment"># 3 · inspect state or suspend back to snapshot storage</span>
 kubectl ate get actor my-agent -a demo
 kubectl ate suspend actor my-agent -a demo</pre>
-        <pre class="as-term-card__pre mono" role="tabpanel" aria-labelledby="term-tab-install" data-term-pane="install" id="term-pane-install" hidden><span class="as-term-comment"># 1 · download the latest release for Linux or macOS</span>
-OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+        <pre class="as-term-card__pre mono" role="tabpanel" aria-labelledby="term-tab-install" data-term-pane="install" id="term-pane-install" hidden>OS=$(uname -s | tr '[:upper:]' '[:lower:]')
 ARCH=$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')
 BIN="kubectl-ate-${OS}-${ARCH}"
 URL="https://github.com/agent-substrate/substrate/releases"
 curl -fsSLO "${URL}/latest/download/${BIN}" &amp;&amp;
-curl -fsSLO "${URL}/latest/download/${BIN}.sha256"
-
-<span class="as-term-comment"># 2 · verify, install to ~/.local/bin, and add to PATH</span>
+curl -fsSLO "${URL}/latest/download/${BIN}.sha256" &amp;&amp;
 if [ "$OS" = darwin ]; then shasum -a 256 -c "${BIN}.sha256"
 else sha256sum -c "${BIN}.sha256"; fi &amp;&amp;
 mkdir -p ~/.local/bin &amp;&amp;
-install -m 0755 "${BIN}" ~/.local/bin/kubectl-ate</pre>
+install -m 0755 "${BIN}" ~/.local/bin/kubectl-ate &amp;&amp;
+rm -f "${BIN}" "${BIN}.sha256" &amp;&amp;
+export PATH="$HOME/.local/bin:$PATH" &amp;&amp;
+kubectl ate --version</pre>
       </div>
       <a href="{{ "docs/get-started/quickstart/" | relURL }}" class="as-arrow-link">
         <span>Full quickstart guide</span>
