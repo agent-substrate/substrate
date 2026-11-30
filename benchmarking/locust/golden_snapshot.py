@@ -19,9 +19,9 @@ suspends it and tags the snapshot. The template's status records the end of
 the warmup as snapshot_time, which for a template without a wakeup probe
 includes a fixed wait. The status write that saves the tag follows deleting
 the golden actor and is the template's last update, so update_time marks the
-tag. Both are read against
-the template's create_time. workloads/deploy.sh creates the templates just
-before the run, so they have no later writes.
+tag. Both are read against the template's create_time. workloads/deploy.sh
+creates the templates in benchmark-workloads just before the run, so they have
+no later writes, and they are the templates the run uses.
 """
 
 import json
@@ -62,45 +62,65 @@ def golden_row(
     }
 
 
-def fetch_template_times(
-    name: str,
-) -> tuple[datetime, datetime | None, datetime | None]:
-    """create_time, snapshot_time and, once the golden tag is saved,
-    update_time of benchmark-workloads/<name>."""
+def fetch_template_times() -> list[tuple[str, datetime, datetime | None, datetime | None]]:
+    """Name, create_time, snapshot_time and, once the golden tag is saved,
+    update_time of every benchmark-workloads template not being deleted, by
+    name."""
     # Imported here: the generated protos and the pod certificate exist only
     # in the runner image.
     from common import ateapi_pb2, ateapi_pb2_grpc
     from common.ateapi_channel import ateapi_channel
 
+    out = []
     with ateapi_channel(API_HOST) as channel:
-        tmpl = ateapi_pb2_grpc.ControlStub(channel).GetActorTemplate(
-            ateapi_pb2.GetActorTemplateRequest(
-                actor_template=ateapi_pb2.ObjectRef(
-                    atespace=TEMPLATE_ATESPACE, name=name
+        stub = ateapi_pb2_grpc.ControlStub(channel)
+        token = ""
+        while True:
+            resp = stub.ListActorTemplates(
+                ateapi_pb2.ListActorTemplatesRequest(
+                    atespace=TEMPLATE_ATESPACE,
+                    options=ateapi_pb2.ListOptions(page_token=token),
+                ),
+                timeout=10,
+            )
+            for tmpl in resp.actor_templates:
+                if tmpl.metadata.HasField("delete_time"):
+                    continue
+                golden = tmpl.status.golden_snapshot_status
+                snapshot = (
+                    golden.snapshot_time.ToDatetime()
+                    if golden.HasField("snapshot_time")
+                    else None
                 )
-            ),
-            timeout=10,
-        )
-    golden = tmpl.status.golden_snapshot_status
-    snapshot = (
-        golden.snapshot_time.ToDatetime() if golden.HasField("snapshot_time") else None
-    )
-    tagged = tmpl.metadata.update_time.ToDatetime() if golden.HasField("golden_tag") else None
-    return tmpl.metadata.create_time.ToDatetime(), snapshot, tagged
+                tagged = (
+                    tmpl.metadata.update_time.ToDatetime()
+                    if golden.HasField("golden_tag")
+                    else None
+                )
+                out.append((
+                    tmpl.metadata.name,
+                    tmpl.metadata.create_time.ToDatetime(),
+                    snapshot,
+                    tagged,
+                ))
+            token = resp.next_page_token
+            if not token:
+                break
+    return sorted(out, key=lambda t: t[0])
 
 
 def append_golden_snapshots(
     jsonl_path: Path,
-    templates: list[str],
     data_ts: str,
     tag: str,
     test_name: str,
 ) -> int:
-    """Appends one golden_snapshot row per template and returns how many."""
-    rows = []
-    for name in templates:
-        create, snapshot, tagged = fetch_template_times(name)
-        rows.append(golden_row(name, create, snapshot, tagged, data_ts, tag, test_name))
+    """Appends one golden_snapshot row per benchmark-workloads template and
+    returns how many."""
+    rows = [
+        golden_row(name, create, snapshot, tagged, data_ts, tag, test_name)
+        for name, create, snapshot, tagged in fetch_template_times()
+    ]
     with open(jsonl_path, "a", encoding="utf-8") as f:
         for row in rows:
             f.write(json.dumps(row) + "\n")

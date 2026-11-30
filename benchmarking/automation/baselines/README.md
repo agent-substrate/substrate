@@ -66,7 +66,7 @@ files row by row.
 
 | What | Row (`metric`) | Fields |
 |---|---|---|
-| Nodes | `trial_summary` | `node_count`, `machine_type`, `capacity_cores`, `capacity_ram_gb`, `allocatable_cores`, `allocatable_ram_gb`, `zone`, `metadata_cpu_platform` |
+| Nodes | `trial_summary` | `node_count`, `machine_type`, `capacity_cores`, `capacity_ram_gb`, `allocatable_cores`, `allocatable_ram_gb`, `zone` |
 | Software | `trial_summary` | `kubernetes_version`, `os_image`, `kernel_version`, `container_runtime_version`, `node_architecture`, `worker_image` |
 | microVM | `trial_summary` | `metadata_kata_version`, `metadata_cloud_hypervisor_version`, `microvm_assets` |
 | Baseline | `trial_summary` | `metadata_baseline_version`, `metadata_workload`, and the commit in `tag` |
