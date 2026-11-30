@@ -302,6 +302,11 @@ milliseconds.
 * `sweperf shutdown started`: the worker began tearing down. Startups and cycles in flight
   are canceled: interrupted tasks log no task record, and startup failures logged after it
   belong to the teardown, not the run.
+* `sweperf shutdown finished`: `actors_left` (actors this worker created and did not delete;
+  above zero means actors were leaked), and `delete_retries` and `delete_failures` (failed
+  `DeleteActor` attempts that were retried, and actors given up on, over the whole run).
+  Use `actors_left` for leaks: `delete_failures` misses deletes still retrying when shutdown
+  ran out of time.
 
 ### ate-env Benchmark
 

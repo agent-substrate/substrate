@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -186,4 +187,48 @@ func TestShutdownRetriesDoNotBlockOtherDeletes(t *testing.T) {
 	}
 	cancel()
 	<-done
+}
+
+func TestShutdownWaitsForIterationPastInflightWaitCap(t *testing.T) {
+	prev := inflightWaitTimeout
+	inflightWaitTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { inflightWaitTimeout = prev })
+	logs := captureLogs(t)
+
+	cfg, _, fakeCtrl := newTestConfig(t, asyncJobHandler())
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	fakeCtrl.beforeDelete = func() {
+		once.Do(func() { close(entered) })
+		<-release
+	}
+	unblock := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(unblock)
+	r := newSweperfRuntime(cfg)
+	r.liveActors.Store(1)
+	u := &sweperfUser{cfg: cfg, actorName: "act-1", userClass: sweperfUserClass, chunks: []chunk{{0, 5}}}
+	go func() {
+		r.users.Store(boomerutil.GoroutineID(), u)
+		r.iterate()
+	}()
+	<-entered // retireUser is inside a DeleteActor that outlasts the in-flight cap
+
+	done := make(chan struct{})
+	go func() {
+		r.shutdown(context.Background())
+		close(done)
+	}()
+	select {
+	case <-done:
+		t.Fatalf("shutdown returned while an iteration was still deleting its actor")
+	case <-time.After(5 * inflightWaitTimeout):
+	}
+	unblock()
+	<-done
+
+	end := onlyLine(t, logs(), "sweperf shutdown finished")
+	if end["actors_left"] != 0.0 {
+		t.Errorf("shutdown finished with actors_left = %v, want 0", end["actors_left"])
+	}
 }

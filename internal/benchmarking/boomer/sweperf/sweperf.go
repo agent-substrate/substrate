@@ -233,6 +233,10 @@ type sweperfRuntime struct {
 	// shutdownSlots bounds the DeleteActor calls in flight once shutdown has
 	// begun, from the sweep and from iterations still running alike.
 	shutdownSlots chan struct{}
+	// liveActors counts actors this worker created and has not deleted, for
+	// the shutdown summary. It misses an actor whose CreateActor failed on
+	// this side but went through on the server.
+	liveActors atomic.Int64
 }
 
 // enter registers an iterate call with inflight, or reports false once
@@ -454,6 +458,7 @@ func (r *sweperfRuntime) startUser(ctx context.Context) (_ *sweperfUser, err err
 		bmetrics.UpdateUsers(u.userClass, -1)
 		return nil, fmt.Errorf("createActor: %w", err)
 	}
+	r.liveActors.Add(1)
 
 	// poll status for liveness
 	if err := u.pollLiveness(ctx); err != nil {
@@ -492,9 +497,10 @@ func (r *sweperfRuntime) retireUser(gid int64, u *sweperfUser) {
 	)
 }
 
-// inflightWaitTimeout caps how long shutdown waits for in-flight iterations.
-// They are canceled and normally end at once; the cap leaves the rest of the
-// shutdown budget for the sweep. A var so tests can shorten it.
+// inflightWaitTimeout caps how long shutdown waits for in-flight iterations
+// before it sweeps. A canceled cycle ends at once, but an iteration that is
+// retrying its actor's delete can take up to deleteRetryBudget; shutdown waits
+// for those again after the sweep. A var so tests can shorten it.
 var inflightWaitTimeout = 10 * time.Second
 
 // shutdownConcurrency bounds how many DeleteActor calls are in flight at once
@@ -508,10 +514,11 @@ const shutdownConcurrency = 64
 
 // shutdown stops new iterations, cancels in-flight startups and cycles, waits
 // up to inflightWaitTimeout for them to finish, then deletes every actor still
-// bound to a goroutine, shutdownConcurrency at a time, until done or ctx
-// expires. Boomer has no per-VU stop hook, so a mid-run decrease in user
-// count leaks actors until this runs — acceptable for a run that ramps up,
-// holds, then tears down.
+// bound to a goroutine, shutdownConcurrency at a time. It then waits for any
+// iteration still running, which may be deleting its own actor, and logs how
+// many actors are left. All of it stops when ctx expires. Boomer has no per-VU
+// stop hook, so a mid-run decrease in user count leaks actors until this runs —
+// acceptable for a run that ramps up, holds, then tears down.
 func (r *sweperfRuntime) shutdown(ctx context.Context) {
 	slog.Info("sweperf shutdown started")
 	r.mu.Lock()
@@ -529,7 +536,7 @@ func (r *sweperfRuntime) shutdown(ctx context.Context) {
 	select {
 	case <-done:
 	case <-waitCtx.Done():
-		slog.Warn("shutdown timed out waiting for in-flight iterations; their actors may leak")
+		slog.Warn("shutdown timed out waiting for in-flight iterations; sweeping without them")
 	}
 
 	var wg sync.WaitGroup
@@ -542,6 +549,17 @@ func (r *sweperfRuntime) shutdown(ctx context.Context) {
 		return true
 	})
 	wg.Wait()
+
+	select {
+	case <-done:
+	case <-ctx.Done():
+		slog.Warn("shutdown ran out of time waiting for in-flight iterations")
+	}
+	slog.Info("sweperf shutdown finished",
+		slog.Int64("actors_left", r.liveActors.Load()),
+		slog.Int64("delete_retries", r.deleteRetries.Load()),
+		slog.Int64("delete_failures", r.deleteFailures.Load()),
+	)
 }
 
 // sweperfUser is one benchmark session: a single actor, the cycle plan it
@@ -700,6 +718,7 @@ func (r *sweperfRuntime) deleteWithRetry(ctx context.Context, u *sweperfUser) er
 	for attempt := 1; ; attempt++ {
 		err := r.deleteOnce(ctx, u, attempt > 1)
 		if err == nil {
+			r.liveActors.Add(-1)
 			return nil
 		}
 		retryable := retryableDeleteError(err)

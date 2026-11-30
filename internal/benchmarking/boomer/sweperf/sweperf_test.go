@@ -26,6 +26,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1497,19 +1498,23 @@ func TestShutdownSweepsAfterInflightWaitCap(t *testing.T) {
 	t.Cleanup(func() { inflightWaitTimeout = prev })
 
 	cfg, _, fakeCtrl := newTestConfig(t, http.HandlerFunc(nil))
+	start := time.Now()
+	var deleteAfter atomic.Int64
+	fakeCtrl.beforeDelete = func() { deleteAfter.Store(int64(time.Since(start))) }
 	r := newSweperfRuntime(cfg)
 	r.users.Store(int64(1), &sweperfUser{cfg: cfg, actorName: "act-1", userClass: sweperfUserClass})
 	// An iteration that never finishes.
 	r.inflight.Add(1)
 	t.Cleanup(r.inflight.Done)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	start := time.Now()
 	r.shutdown(ctx)
 
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("shutdown took %v; the in-flight wait used the whole budget", d)
+	if d := time.Duration(deleteAfter.Load()); d == 0 {
+		t.Errorf("the sweep sent no DeleteActor")
+	} else if d > 500*time.Millisecond {
+		t.Errorf("sweep deleted after %v; the in-flight wait used the whole budget", d)
 	}
 	if got, want := fakeCtrl.recordedCalls(), []string{"DeleteActor"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("recordedCalls = %v, want the bound actor swept despite the stuck iteration", got)
