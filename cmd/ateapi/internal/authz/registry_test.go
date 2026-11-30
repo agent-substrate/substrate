@@ -704,3 +704,70 @@ func TestDefaultRPCPermissions_CoversEveryServedRPC(t *testing.T) {
 		}
 	}
 }
+
+// ResourceOf names the resource a request targets, for the audit log, using the
+// same registry as the interceptor so the two cannot drift.
+func TestResourceOf(t *testing.T) {
+	actorRef := &ateapi.ObjectRef{Atespace: "team-a", Name: "runner"}
+
+	tests := []struct {
+		name       string
+		fullMethod string
+		req        any
+		want       string
+	}{
+		{
+			name:       "GetActor names the actor",
+			fullMethod: ateapi.Control_GetActor_FullMethodName,
+			req:        &ateapi.GetActorRequest{Actor: actorRef},
+			want:       "actor:team-a/runner",
+		},
+		{
+			name:       "MintActorJWT names the actor",
+			fullMethod: ateapi.Control_MintActorJwt_FullMethodName,
+			req:        &ateapi.MintActorJwtRequest{Actor: actorRef},
+			want:       "actor:team-a/runner",
+		},
+		{
+			name:       "ListActors in an atespace names the atespace",
+			fullMethod: ateapi.Control_ListActors_FullMethodName,
+			req:        &ateapi.ListActorsRequest{Atespace: "team-a"},
+			want:       "atespace:team-a",
+		},
+		{
+			name:       "ListActors across all atespaces names the global root",
+			fullMethod: ateapi.Control_ListActors_FullMethodName,
+			req:        &ateapi.ListActorsRequest{},
+			want:       GlobalRootObject,
+		},
+		{
+			name:       "CreateActor names its atespace",
+			fullMethod: ateapi.Control_CreateActor_FullMethodName,
+			req: &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+				Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "runner"},
+				ActorTemplate: &ateapi.ObjectRef{Atespace: "shared", Name: "tmpl"},
+			}},
+			want: "atespace:team-a",
+		},
+		{
+			name:       "an unregistered method names nothing",
+			fullMethod: "/grpc.reflection.v1.ServerReflection/ServerReflectionInfo",
+			req:        nil,
+			want:       "",
+		},
+		{
+			name:       "a malformed request names nothing",
+			fullMethod: ateapi.Control_GetActor_FullMethodName,
+			req:        &ateapi.GetActorRequest{},
+			want:       "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := ResourceOf(tc.fullMethod, tc.req); got != tc.want {
+				t.Errorf("ResourceOf = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

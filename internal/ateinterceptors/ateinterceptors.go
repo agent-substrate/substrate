@@ -23,7 +23,6 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/internal/apierror"
-	"go.ate.dev/substrate/internal/principal"
 	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -44,10 +43,8 @@ const ServerElapsedTrailer = "x-server-elapsed-us"
 // as a google.rpc.DebugInfo detail whenever it carries more context than the
 // client-facing status message.
 //
-// Request and response bodies are logged as they are: redaction of debug_redact
-// fields happens in the shared slog handler (internal/contextlogging) that
-// serverboot's InitLogger and InitLoggerWithWriter install as the default logger
-// in every server, so it also covers protos logged anywhere else in the process.
+// The audit line for the call is written by RPCAudit, the outermost
+// interceptor, so that calls rejected before this one runs are logged too.
 func NewServerUnaryInterceptor(includeDebugInfo bool) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		return serverUnaryInterceptor(ctx, req, info, handler, includeDebugInfo)
@@ -72,19 +69,17 @@ func serverUnaryInterceptor(ctx context.Context, req any, info *grpc.UnaryServer
 		strconv.FormatInt(elapsed.Microseconds(), 10),
 	))
 
-	pInfo, _ := principal.FromContext(ctx)
-
-	slog.InfoContext(ctx, "Handle RPC",
-		slog.String("method", info.FullMethod),
-		slog.Any("req", req),
-		slog.Any("resp", respForLog(info.FullMethod, resp, err)),
-		slog.Any("err", err),
-		slog.String("elapsed-time", elapsed.String()),
-		slog.Any("principal", pInfo),
-	)
-
 	if err != nil {
 		if st, ok := apierror.FromError(err); ok {
+			if err.Error() != st.Message() {
+				// The client-facing status drops the cause or wrapping;
+				// record the full error here, since the audit line written
+				// by RPCAudit only carries the normalized status.
+				slog.InfoContext(ctx, "RPC handler error",
+					slog.String("method", info.FullMethod),
+					slog.Any("err", err),
+				)
+			}
 			if includeDebugInfo && err.Error() != st.Message() {
 				withDetails, detailErr := st.WithDetails(&errdetails.DebugInfo{Detail: err.Error()})
 				if detailErr != nil {

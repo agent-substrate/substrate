@@ -160,7 +160,10 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		cfg.SnapshotLocation,
 	)
 
+	// The audit interceptors run first, before authentication, so a call
+	// rejected for lack of credentials is logged like any other.
 	unaryInterceptors := []grpc.UnaryServerInterceptor{
+		ateinterceptors.RPCAudit(authz.ResourceOf),
 		apiauthn.UnaryServerInterceptor(cfg.Authn),
 		ateinterceptors.MaxDeadlineUnaryInterceptor(maxRPCDeadline),
 		ateinterceptors.NewServerUnaryInterceptor(cfg.IncludeErrorDebugInfo),
@@ -186,6 +189,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		}),
 		grpc.ChainUnaryInterceptor(unaryInterceptors...),
 		grpc.ChainStreamInterceptor(
+			ateinterceptors.RPCAuditStream(authz.ResourceOf),
 			apiauthn.StreamServerInterceptor(cfg.Authn),
 			authz.StreamServerInterceptor(),
 			preview.StreamServerInterceptor,
