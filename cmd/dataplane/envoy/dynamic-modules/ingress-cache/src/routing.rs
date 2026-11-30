@@ -41,6 +41,11 @@ pub const ORIGINAL_DST_ADDRESS_KEY: &str = "local";
 pub const ORIGINAL_DST_PORT_KEY: &str = "port";
 pub const WORKER_SPIFFE_ID_KEY: &str = "worker_spiffe_id";
 
+/// Request header the filter sets on a stream it recreates, so the replay
+/// resolves through `ext_proc` even if another request cached the actor again.
+/// The filter removes it from every request.
+pub const REPLAY_GUARD_HEADER: &str = "x-ate-ingress-cache-replay";
+
 /// Dynamic metadata set on a cache hit so the route table selects the cached route,
 /// which has `ext_proc` disabled. Clients can't set dynamic metadata.
 pub const CACHE_HIT_METADATA_NAMESPACE: &str = "ate.ingress_cache";

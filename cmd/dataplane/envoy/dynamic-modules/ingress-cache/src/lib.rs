@@ -22,6 +22,7 @@ pub mod cache;
 pub mod config;
 pub mod filter;
 pub mod routing;
+pub mod timer;
 pub mod tunnel_watcher;
 
 pub use cache::*;
