@@ -223,13 +223,17 @@ func TestContainerExitChecksAreCapped(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s, _ := exitService(io.Discard)
 		rcmd := &fakeExitReader{status: "running", hold: make(chan struct{})}
-		const actors = 3 * containerExitChecks
-		for i := range actors {
+		// Each actor is hosted before a check starts: the checks read s.actors.
+		var hosted []*hostedActor
+		for i := range 3 * containerExitChecks {
 			attribution := testActor
 			attribution.UID = "actor-" + strconv.Itoa(i)
-			hosted := &hostedActor{attribution: attribution}
-			s.actors[attribution.UID] = hosted
-			go s.containerOutputEnded(hosted, rcmd, "app")
+			h := &hostedActor{attribution: attribution}
+			s.actors[attribution.UID] = h
+			hosted = append(hosted, h)
+		}
+		for _, h := range hosted {
+			go s.containerOutputEnded(h, rcmd, "app")
 		}
 		synctest.Wait()
 		if got := rcmd.running.Load(); got != containerExitChecks {
@@ -239,6 +243,71 @@ func TestContainerExitChecksAreCapped(t *testing.T) {
 		synctest.Wait()
 		if got := len(s.exitChecks); got != 0 {
 			t.Errorf("slots held after the checks = %d, want 0", got)
+		}
+	})
+}
+
+// TestContainerExitNotBlockedBySuspends pins that the pipes that a suspend
+// closes do not hold the exit-check slots. A MEMORY checkpoint holds the
+// actor's lock and sets stopping before it stops the sandbox, so each of its
+// containers' output ends while the lock is held.
+func TestContainerExitNotBlockedBySuspends(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		s, crashed := exitService(&buf)
+		stopped := &fakeExitReader{status: containerStopped, code: 1}
+		ctx := context.Background()
+
+		// containerExitChecks actors are in a checkpoint. Each is hosted
+		// before a check starts: the checks read s.actors.
+		var suspending []*hostedActor
+		for i := range containerExitChecks {
+			attribution := testActor
+			attribution.UID = "suspending-" + strconv.Itoa(i)
+			hosted := &hostedActor{attribution: attribution}
+			s.actors[attribution.UID] = hosted
+			if !s.locks.Lock(ctx, attribution.UID) {
+				t.Fatal("cannot take the actor's lock")
+			}
+			hosted.stopping.Store(true)
+			suspending = append(suspending, hosted)
+		}
+		// The output of each one's container ends.
+		for _, hosted := range suspending {
+			go s.containerOutputEnded(hosted, stopped, "app")
+		}
+		synctest.Wait()
+
+		// A container of another actor exits. Nothing holds its lock.
+		go s.containerOutputEnded(crashed, stopped, "app")
+		synctest.Wait()
+		if buf.Len() == 0 {
+			t.Errorf("no exit record while %d other actors are in a checkpoint; exit-check slots held = %d", containerExitChecks, len(s.exitChecks))
+		}
+
+		for _, hosted := range suspending {
+			s.locks.Unlock(hosted.attribution.UID)
+		}
+		synctest.Wait()
+	})
+}
+
+// TestContainerExitChecksAgainUnderLock pins that a stop that starts while the
+// check waits for the actor's lock gets no exit record.
+func TestContainerExitChecksAgainUnderLock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var buf bytes.Buffer
+		s, hosted := exitService(&buf)
+		if !s.locks.Lock(context.Background(), testActor.UID) {
+			t.Fatal("cannot take the actor's lock")
+		}
+		go s.containerOutputEnded(hosted, &fakeExitReader{status: containerStopped}, "app")
+		synctest.Wait()
+		hosted.stopping.Store(true)
+		s.locks.Unlock(testActor.UID)
+		synctest.Wait()
+		if buf.Len() != 0 {
+			t.Errorf("log = %q, want no record", buf.String())
 		}
 	})
 }

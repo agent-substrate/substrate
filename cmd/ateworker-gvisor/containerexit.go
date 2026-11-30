@@ -71,11 +71,17 @@ func (s *AteWorkerService) containerOutputEnded(hosted *hostedActor, rcmd exitRe
 	if s.shuttingDown.Load() {
 		return
 	}
+	attribution := hosted.attribution
+	// A suspend or a terminate holds the actor's lock while it closes the
+	// actor's pipes. Without this check, those pipes hold the slots until the
+	// lock is free, and a real exit on another actor waits for one.
+	if s.lookupActor(attribution.UID) != hosted || hosted.stopping.Load() {
+		return
+	}
 	// Taken before the actor's lock, so a burst of exits delays the exit
 	// records and not a suspend or a terminate.
 	s.exitChecks <- struct{}{}
 	defer func() { <-s.exitChecks }()
-	attribution := hosted.attribution
 	ctx := context.Background()
 	// The lock keeps `runsc delete` away until the exit code is read. It also
 	// makes an exit during a boot or a checkpoint wait for the result.
