@@ -396,6 +396,12 @@ func snapshotFromCSI(snap *csi.Snapshot) volume.Snapshot {
 	}
 }
 
+// SupportsVolumeMountGroup reports whether the driver reports the
+// VOLUME_MOUNT_GROUP node capability.
+func (p *Plugin) SupportsVolumeMountGroup() bool {
+	return p.SupportsNodeCapability(csi.NodeServiceCapability_RPC_VOLUME_MOUNT_GROUP)
+}
+
 // MountVolume maps to CSI Node NodePublishVolume.
 // It also handles NodeStageVolume staging if required by the driver.
 func (p *Plugin) MountVolume(ctx context.Context, req volume.MountVolumeRequest) error {
@@ -408,7 +414,7 @@ func (p *Plugin) MountVolume(ctx context.Context, req volume.MountVolumeRequest)
 		VolumeId:          req.VolumeID,
 		StagingTargetPath: stagingPath,
 		TargetPath:        req.TargetPath,
-		VolumeCapability:  getStandardCapabilities()[0],
+		VolumeCapability:  mountCapability(req.VolumeMountGroup),
 		Readonly:          false,
 		VolumeContext:     req.VolumeContext,
 		PublishContext:    req.PublishContext,
@@ -437,7 +443,7 @@ func (p *Plugin) stageVolume(ctx context.Context, req volume.MountVolumeRequest)
 	csiReq := &csi.NodeStageVolumeRequest{
 		VolumeId:          req.VolumeID,
 		StagingTargetPath: stagingPath,
-		VolumeCapability:  getStandardCapabilities()[0], // Use primary capability
+		VolumeCapability:  mountCapability(req.VolumeMountGroup),
 		VolumeContext:     req.VolumeContext,
 		PublishContext:    req.PublishContext,
 	}
@@ -528,6 +534,14 @@ func getStandardCapabilities() []*csi.VolumeCapability {
 			},
 		},
 	}
+}
+
+// mountCapability is the primary standard capability with volumeMountGroup,
+// which NodeStageVolume and NodePublishVolume both take.
+func mountCapability(volumeMountGroup string) *csi.VolumeCapability {
+	capability := getStandardCapabilities()[0]
+	capability.GetMount().VolumeMountGroup = volumeMountGroup
+	return capability
 }
 
 // CSIDriverConfigGetter provides access to retrieve a CSIDriverConfig by name.

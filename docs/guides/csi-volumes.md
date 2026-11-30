@@ -116,6 +116,17 @@ volumeMounts:
 * `name`: Must match the declared `volumes[].name`.
 * `mountPath`: Unix path inside the container sandbox where the volume will be mounted.
 
+#### Non-root containers
+
+Containers run as their image's `USER`. When non-root containers mount an external volume, atelet gives the volume their primary group on every `Run` and `Restore`:
+
+* A driver that reports the CSI `VOLUME_MOUNT_GROUP` node capability gets the group as `volume_mount_group` and applies it itself.
+* For other drivers, atelet sets the volume's top directory to that group and, as Kubernetes `fsGroup` does, adds owner and group read, write and execute plus setgid and sticky. The others bits stay as the driver created them, so a `755` directory becomes `3775` and a `750` one becomes `3770`. Setgid makes new files and directories inherit the group. Sticky keeps users from deleting each other's top-level files. Only the top directory changes, and the owner stays as the driver created it. atelet does this as root on the node, so NFS exports must allow it (`no_root_squash`), which gVisor already needs to create files.
+
+Non-root containers of one actor that mount the same volume must share a primary group, for example with `USER 1000:500` in each image. Otherwise the resume fails with an error naming the volume, the containers and their groups, and the actor moves to `ACTOR_STATE_CRASHED`. Volumes that only root containers mount are left alone.
+
+New files get the process's umask, `022` by default, so other users in the group can't modify them. Images whose users must modify each other's files set `umask 002` in their entrypoint.
+
 ---
 
 ## 4. End-to-End Example

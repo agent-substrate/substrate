@@ -28,31 +28,35 @@ import (
 	"go.ate.dev/substrate/cmd/atelet/internal/actordirs"
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
+	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/volume"
 	"go.ate.dev/substrate/pkg/client/clientset/versioned/fake"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 type mountCall struct {
-	volumeID   string
-	targetPath string
-	attributes map[string]string
+	volumeID         string
+	targetPath       string
+	attributes       map[string]string
+	volumeMountGroup string
 }
 
 type fakeWorkerPlugin struct {
-	mountErr    error
-	mountErrs   map[string]error
-	unmountErr  error
-	unmountErrs map[string]error
-	unmounted   []string
-	mountCalls  []mountCall
+	mountErr                 error
+	mountErrs                map[string]error
+	unmountErr               error
+	unmountErrs              map[string]error
+	unmounted                []string
+	mountCalls               []mountCall
+	supportsVolumeMountGroup bool
 }
 
 func (f *fakeWorkerPlugin) MountVolume(ctx context.Context, req volume.MountVolumeRequest) error {
 	f.mountCalls = append(f.mountCalls, mountCall{
-		volumeID:   req.VolumeID,
-		targetPath: req.TargetPath,
-		attributes: req.VolumeContext,
+		volumeID:         req.VolumeID,
+		targetPath:       req.TargetPath,
+		attributes:       req.VolumeContext,
+		volumeMountGroup: req.VolumeMountGroup,
 	})
 	if f.mountErrs != nil {
 		if err, ok := f.mountErrs[req.VolumeID]; ok {
@@ -70,6 +74,10 @@ func (f *fakeWorkerPlugin) UnmountVolume(ctx context.Context, volumeID string, t
 		}
 	}
 	return f.unmountErr
+}
+
+func (f *fakeWorkerPlugin) SupportsVolumeMountGroup() bool {
+	return f.supportsVolumeMountGroup
 }
 
 var _ volume.VolumePluginWorkerPlane = (*fakeWorkerPlugin)(nil)
@@ -189,7 +197,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			},
 		}
 
-		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, durableVol, extVol2})
+		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, durableVol, extVol2}, nil)
 		if err != nil {
 			t.Fatalf("mountExternalVolumes failed unexpectedly: %v", err)
 		}
@@ -223,6 +231,48 @@ func TestMountExternalVolumes(t *testing.T) {
 		}
 	})
 
+	t.Run("sets the group of volumes non-root containers mount", func(t *testing.T) {
+		// The test's own group, which a non-root process may give its files.
+		gid := uint32(os.Getgid())
+		for _, supported := range []bool{false, true} {
+			t.Run(fmt.Sprintf("VOLUME_MOUNT_GROUP=%t", supported), func(t *testing.T) {
+				useTempNodeDirs(t)
+				fake := &fakeWorkerPlugin{supportsVolumeMountGroup: supported}
+				s := &Atelet{
+					volumePlugins: map[string]volume.VolumePluginWorkerPlane{
+						"mock-driver": fake,
+					},
+				}
+				groups := map[string]uint32{"vol-1": gid}
+				if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}, groups); err != nil {
+					t.Fatalf("mountExternalVolumes failed unexpectedly: %v", err)
+				}
+
+				// A driver with VOLUME_MOUNT_GROUP gets the group and the
+				// directory is left alone. Otherwise atelet sets the group.
+				wantMountGroup, wantMode := "", os.ModeSetgid|os.ModeSticky|0o770
+				if supported {
+					wantMountGroup, wantMode = fmt.Sprint(gid), 0o750
+				}
+				if got := fake.mountCalls[0].volumeMountGroup; got != wantMountGroup {
+					t.Errorf("vol-1 volumeMountGroup = %q, want %q", got, wantMountGroup)
+				}
+				if got := fake.mountCalls[1].volumeMountGroup; got != "" {
+					t.Errorf("vol-2 volumeMountGroup = %q, want empty", got)
+				}
+				for name, want := range map[string]os.FileMode{"vol-1": wantMode, "vol-2": 0o750} {
+					info, err := os.Stat(ateletpath.ExternalVolumeHostPath(actorUID, name))
+					if err != nil {
+						t.Fatal(err)
+					}
+					if got := info.Mode() & (os.ModePerm | os.ModeSetgid | os.ModeSticky); got != want {
+						t.Errorf("%s mode = %v, want %v", name, got, want)
+					}
+				}
+			})
+		}
+	})
+
 	t.Run("target directory already exists is handled cleanly", func(t *testing.T) {
 		useTempNodeDirs(t)
 
@@ -238,7 +288,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			},
 		}
 
-		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1})
+		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1}, nil)
 		if err != nil {
 			t.Fatalf("mountExternalVolumes with existing directory failed: %v", err)
 		}
@@ -262,7 +312,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			volumePlugins: map[string]volume.VolumePluginWorkerPlane{},
 		}
 
-		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{unknownVol})
+		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{unknownVol}, nil)
 		if err == nil {
 			t.Fatal("expected mountExternalVolumes to fail with unknown plugin, got nil")
 		}
@@ -283,7 +333,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			},
 		}
 
-		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1})
+		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1}, nil)
 		if err == nil {
 			t.Fatal("expected mountExternalVolumes to fail, got nil")
 		}
@@ -304,7 +354,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			},
 		}
 
-		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2})
+		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}, nil)
 		if err == nil {
 			t.Fatal("expected mountExternalVolumes to fail, got nil")
 		}
@@ -330,7 +380,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			},
 		}
 
-		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2})
+		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}, nil)
 		if err == nil {
 			t.Fatal("expected mountExternalVolumes to fail when vol-2 fails, got nil")
 		}
@@ -392,7 +442,7 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 			},
 		}
 
-		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}); err != nil {
+		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}, nil); err != nil {
 			t.Fatalf("mountExternalVolumes failed: %v", err)
 		}
 
@@ -427,7 +477,7 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 		}
 
 		// Mount and then unmount external volumes.
-		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}); err != nil {
+		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}, nil); err != nil {
 			t.Fatalf("mountExternalVolumes failed: %v", err)
 		}
 		if err := s.unmountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}); err != nil {
@@ -474,7 +524,7 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 			},
 		}
 
-		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1}); err != nil {
+		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1}, nil); err != nil {
 			t.Fatalf("mountExternalVolumes failed: %v", err)
 		}
 
@@ -539,5 +589,114 @@ func TestDirectCSIDriverConfigGetter(t *testing.T) {
 	_, err = getter.Get("missing.csi.k8s.io")
 	if err == nil {
 		t.Fatalf("expected error for missing driver, got nil")
+	}
+}
+
+func TestExternalVolumeGroups(t *testing.T) {
+	volumes := []*ateletpb.Volume{
+		{Name: "data", External: &ateletpb.ExternalVolumeSource{StorageVolumeId: "vol-1"}},
+		{Name: "scratch", DurableDir: &ateletpb.DurableDirVolumeSource{}},
+	}
+	type ctr struct {
+		name   string
+		user   *ateworkerpb.ProcessUser
+		mounts []string
+	}
+	root := (*ateworkerpb.ProcessUser)(nil)
+	user := func(uid, gid uint32) *ateworkerpb.ProcessUser {
+		return &ateworkerpb.ProcessUser{Uid: uid, Gid: gid}
+	}
+	tests := []struct {
+		name    string
+		ctrs    []ctr
+		want    map[string]uint32
+		wantErr string
+	}{
+		{
+			name: "root containers only",
+			ctrs: []ctr{{"a", root, []string{"data"}}, {"b", user(0, 500), []string{"data"}}},
+			want: map[string]uint32{},
+		},
+		{
+			name: "one non-root container",
+			ctrs: []ctr{{"a", user(1000, 500), []string{"data"}}},
+			want: map[string]uint32{"data": 500},
+		},
+		{
+			name: "non-root containers share a group, root ignored",
+			ctrs: []ctr{{"a", user(1000, 500), []string{"data"}}, {"b", user(2001, 500), []string{"data"}}, {"c", root, []string{"data"}}},
+			want: map[string]uint32{"data": 500},
+		},
+		{
+			name: "durable dir and unmounted volume left out",
+			ctrs: []ctr{{"a", user(1000, 500), []string{"scratch"}}, {"b", user(2001, 600), nil}},
+			want: map[string]uint32{},
+		},
+		{
+			name:    "non-root containers with different groups",
+			ctrs:    []ctr{{"a", user(1000, 500), []string{"data"}}, {"b", user(2001, 600), []string{"data"}}},
+			wantErr: `non-root containers that mount volume "data" must share a primary group: a (group 500), b (group 600)`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := &ateletpb.WorkloadSpec{Volumes: volumes}
+			var containerSpecs []*ateworkerpb.ContainerSpec
+			for _, c := range tc.ctrs {
+				var mounts []*ateletpb.VolumeMount
+				for _, m := range c.mounts {
+					mounts = append(mounts, &ateletpb.VolumeMount{Name: m, MountPath: "/" + m})
+				}
+				spec.Containers = append(spec.Containers, &ateletpb.Container{Name: c.name, VolumeMounts: mounts})
+				containerSpecs = append(containerSpecs, &ateworkerpb.ContainerSpec{User: c.user})
+			}
+			got, err := externalVolumeGroups(spec, containerSpecs)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("externalVolumeGroups() error = %v, want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("externalVolumeGroups() failed: %v", err)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("externalVolumeGroups() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestSetVolumeGroup(t *testing.T) {
+	tests := []struct {
+		mode os.FileMode
+		want os.FileMode
+	}{
+		{0o755, os.ModeSetgid | os.ModeSticky | 0o775},
+		{0o750, os.ModeSetgid | os.ModeSticky | 0o770},
+		{0o700, os.ModeSetgid | os.ModeSticky | 0o770},
+		{0o777, os.ModeSetgid | os.ModeSticky | 0o777},
+	}
+	for _, tc := range tests {
+		t.Run(tc.mode.String(), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "vol")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(dir, tc.mode); err != nil {
+				t.Fatal(err)
+			}
+			// The test's own group, which a non-root process may give its files.
+			if err := setVolumeGroup(context.Background(), dir, uint32(os.Getgid())); err != nil {
+				t.Fatalf("setVolumeGroup() failed: %v", err)
+			}
+			info, err := os.Stat(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := info.Mode() & (os.ModePerm | os.ModeSetgid | os.ModeSticky); got != tc.want {
+				t.Errorf("mode = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

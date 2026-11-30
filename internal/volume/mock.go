@@ -155,6 +155,11 @@ func (p *MockVolumePlugin) MountVolume(ctx context.Context, req MountVolumeReque
 	return nil
 }
 
+// SupportsVolumeMountGroup reports false, so atelet sets the group itself.
+func (p *MockVolumePlugin) SupportsVolumeMountGroup() bool {
+	return false
+}
+
 // UnmountVolume simulates unmounting volume from the host.
 func (p *MockVolumePlugin) UnmountVolume(ctx context.Context, volumeID string, targetPath string) error {
 	slog.InfoContext(ctx, "MockVolumePlugin.UnmountVolume", slog.String("volumeID", volumeID), slog.String("targetPath", targetPath))
