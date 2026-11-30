@@ -76,5 +76,9 @@ def uninstall(config: dict[str, Any]) -> None:
     actortemplates.delete([f"sweperf-{t['name']}" for t in tasks(config)])
 
 
+def sweep() -> None:
+    actortemplates.delete([n for n in actortemplates.names() if n.startswith("sweperf-")])
+
+
 def _manifest(task: dict[str, Any]) -> Path:
     return SWEPERF_DIR / "generated" / f"sweperf-{task['name']}-template.yaml.tmpl"

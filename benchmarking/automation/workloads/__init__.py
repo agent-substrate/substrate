@@ -18,7 +18,11 @@ Each module implements:
 
   validate(config)   raises ValueError on a config it can't install.
   install(config)    installs the workload and waits until it is ready.
-  uninstall(config)  removes what install created. Safe on a clean cluster.
+  uninstall(config)  removes what install created. Safe when nothing is
+                     installed.
+  sweep()            removes anything the workload could have created,
+                     without its config, after a run that crashed. Safe
+                     when nothing is installed.
 
 A test type's workloads(test) hook decides which workloads a test needs,
 as (name, config) pairs, sets up workers, and installs them. Its
@@ -38,6 +42,7 @@ class Workload(Protocol):
     def validate(self, config: dict[str, Any]) -> None: ...
     def install(self, config: dict[str, Any]) -> None: ...
     def uninstall(self, config: dict[str, Any]) -> None: ...
+    def sweep(self) -> None: ...
 
 
 WORKLOADS: dict[str, Workload] = {
@@ -63,3 +68,13 @@ def install_all(entries: Iterable[tuple[str, dict[str, Any]]]) -> None:
     unknown name or an invalid config, before anything is installed."""
     for module, config in resolve(entries):
         module.install(config)
+
+
+def sweep_all() -> None:
+    """Sweep every workload. A failure is logged, not raised, so the other
+    workloads are still swept."""
+    for name, module in WORKLOADS.items():
+        try:
+            module.sweep()
+        except Exception as e:
+            print(f"Sweeping workload {name!r} failed: {e}", flush=True)

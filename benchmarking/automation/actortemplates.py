@@ -14,8 +14,9 @@
 
 """Creates and deletes benchmark ActorTemplates.
 
-Manifests are applied as-is, with no placeholder substitution or ko://
-resolution. Like benchmarking/workloads/deploy.sh, every template goes in
+Callers fill in placeholders first (see workload_env). ko:// image
+references are built and resolved with ko resolve. Like
+benchmarking/workloads/deploy.sh, every template goes in
 the benchmark-workloads atespace through kubectl-ate, and an existing
 template of the same name is deleted first, because templates are
 immutable. Deleting a template also deletes its golden actor and snapshot.
@@ -52,12 +53,37 @@ def apply(manifests: list[str], timeout_secs: int = 300) -> list[str]:
         # The store enforces that a template's atespace exists at create time.
         _run_unless(kubectl_ate, ["create", "atespace", ATESPACE], "AlreadyExists")
         for name, manifest in zip(names, manifests):
+            if "ko://" in manifest:
+                manifest = run(
+                    ["hack/run-tool.sh", "ko", "resolve", "-f", "-"], input=manifest, stdout=subprocess.PIPE, text=True
+                ).stdout
             _run_unless(kubectl_ate, ["delete", "actor-template", name, "-a", ATESPACE], "NotFound")
             run([kubectl_ate, "create", "actor-template", "-f", "-"], input=manifest, text=True)
         for name in names:
             print(f"Waiting for the {ATESPACE}/{name} golden snapshot...", flush=True)
             _wait_ready(kubectl_ate, name, timeout_secs)
     return names
+
+
+def names() -> list[str]:
+    """The templates in the atespace. None when ate-system has no
+    ate-api-server or the atespace doesn't exist."""
+    api = run(
+        ["kubectl", "get", "deployment", "ate-api-server", "-n", "ate-system", "-o", "name", "--ignore-not-found"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    if not api.stdout.strip():
+        return []
+    with _kubectl_ate() as kubectl_ate:
+        got = subprocess.run(
+            [kubectl_ate, "get", "actor-templates", "-a", ATESPACE, "-o", "json"], capture_output=True, text=True
+        )
+    if got.returncode:
+        if "code = NotFound" in got.stderr:
+            return []
+        raise RuntimeError(f"kubectl-ate get actor-templates failed: {got.stderr.strip()}")
+    return [t["metadata"]["name"] for t in json.loads(got.stdout).get("actorTemplates", [])]
 
 
 def delete(names: list[str]) -> None:

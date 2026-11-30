@@ -59,6 +59,7 @@ from typing import Any
 import yaml
 
 from testtypes import TYPES
+from workloads import sweep_all as sweep_all_workloads
 from util import (
     isolate_block,
     isolate_install_args,
@@ -743,6 +744,7 @@ def main() -> None:
             # state behind) would otherwise leak its substrate + workloads
             # into this run. All teardowns use --ignore-not-found, so
             # this is cheap on a clean cluster.
+            sweep_all_workloads()
             teardown_test_workloads(TYPES)
             teardown_substrate()
 

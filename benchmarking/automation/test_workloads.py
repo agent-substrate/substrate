@@ -65,6 +65,16 @@ class ResolveTest(unittest.TestCase):
             workloads.resolve([("a", {}), ("nope", {})])
 
 
+class SweepAllTest(unittest.TestCase):
+    def test_a_failed_sweep_does_not_stop_the_others(self):
+        swept = []
+        bad = mock.Mock(sweep=mock.Mock(side_effect=RuntimeError("down")))
+        good = mock.Mock(sweep=lambda: swept.append("good"))
+        with mock.patch.dict(workloads.WORKLOADS, {"bad": bad, "good": good}, clear=True):
+            workloads.sweep_all()
+        self.assertEqual(swept, ["good"])
+
+
 class SweperfTest(unittest.TestCase):
     def setUp(self):
         # The catalog and templates are read relative to the repo root.
@@ -109,6 +119,12 @@ class SweperfTest(unittest.TestCase):
             (sweperf.SWEPERF_DIR / "sweperf-images.json").write_text('[{"name": "x-1", "steps": 1}]')
             with self.assertRaisesRegex(ValueError, "sweperf-x-1-template.yaml.tmpl not found"):
                 sweperf.validate({})
+
+    def test_sweep_deletes_every_sweperf_template(self):
+        with mock.patch("actortemplates.names", return_value=["sleep", "sweperf-a-1", "sweperf-b-2"]), \
+             mock.patch("actortemplates.delete") as delete:
+            sweperf.sweep()
+        delete.assert_called_once_with(["sweperf-a-1", "sweperf-b-2"])
 
     def test_uninstall_deletes_the_selected_templates(self):
         with mock.patch("actortemplates.delete") as delete:
