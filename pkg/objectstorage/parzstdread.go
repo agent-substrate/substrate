@@ -106,9 +106,11 @@ type parZstdDecodeJob struct {
 	out     chan parZstdResult
 }
 
-// newZstdReader returns a parZstdReader if parallel, else a serial zstd decoder.
+// newZstdReader returns a parZstdReader if parallel and the process has more
+// than one CPU, else a serial zstd decoder. On one CPU, parZstdReader decodes
+// more slowly than the serial decoder.
 func newZstdReader(src io.Reader, parallel bool) (io.ReadCloser, error) {
-	if parallel {
+	if parallel && runtime.GOMAXPROCS(0) > 1 {
 		return newParZstdReader(src), nil
 	}
 	zr, err := zstd.NewReader(src, zstd.WithDecoderConcurrency(1))

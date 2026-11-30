@@ -103,31 +103,33 @@ func TestSparseZstdRoundTrip(t *testing.T) {
 				t.Fatal("output missing sparse magic")
 			}
 
-			dstPath := filepath.Join(dir, "dst")
-			dst, err := os.Create(dstPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer dst.Close()
-			size, err := readSparseZstd(dst, bytes.NewReader(buf.Bytes()[len(sparseMagic):]), true)
-			if err != nil {
-				t.Fatalf("readSparseZstd: %v", err)
-			}
-			if size != tc.size {
-				t.Errorf("readSparseZstd size=%d, want %d", size, tc.size)
-			}
+			forEachDecodePath(t, func(t *testing.T, parallel bool) {
+				dstPath := filepath.Join(t.TempDir(), "dst")
+				dst, err := os.Create(dstPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer dst.Close()
+				size, err := readSparseZstd(dst, bytes.NewReader(buf.Bytes()[len(sparseMagic):]), parallel)
+				if err != nil {
+					t.Fatalf("readSparseZstd: %v", err)
+				}
+				if size != tc.size {
+					t.Errorf("readSparseZstd size=%d, want %d", size, tc.size)
+				}
 
-			want, err := os.ReadFile(srcPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			got, err := os.ReadFile(dstPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if !bytes.Equal(got, want) {
-				t.Fatalf("round-trip mismatch (len got=%d want=%d)", len(got), len(want))
-			}
+				want, err := os.ReadFile(srcPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(dstPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Equal(got, want) {
+					t.Fatalf("round-trip mismatch (len got=%d want=%d)", len(got), len(want))
+				}
+			})
 		})
 	}
 }
@@ -200,18 +202,20 @@ func TestReadSparseZstdRejectsMalformed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			dst, err := os.Create(filepath.Join(t.TempDir(), "dst"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer dst.Close()
-			_, err = readSparseZstd(dst, bytes.NewReader(tc.stream), true)
-			if err == nil {
-				t.Fatalf("expected error containing %q, got nil", tc.want)
-			}
-			if !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("error = %q, want substring %q", err.Error(), tc.want)
-			}
+			forEachDecodePath(t, func(t *testing.T, parallel bool) {
+				dst, err := os.Create(filepath.Join(t.TempDir(), "dst"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer dst.Close()
+				_, err = readSparseZstd(dst, bytes.NewReader(tc.stream), parallel)
+				if err == nil {
+					t.Fatalf("expected error containing %q, got nil", tc.want)
+				}
+				if !strings.Contains(err.Error(), tc.want) {
+					t.Fatalf("error = %q, want substring %q", err.Error(), tc.want)
+				}
+			})
 		})
 	}
 }
@@ -222,12 +226,27 @@ func TestReadSparseZstdTruncated(t *testing.T) {
 	// A valid stream with one extent but NO end sentinel: the reader should hit EOF
 	// looking for the next frame offset.
 	stream := craftSparseStream(t, sparseVersion, 1<<20, [][2]int64{{0, 4096}}, false)
-	dst, err := os.Create(filepath.Join(t.TempDir(), "dst"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer dst.Close()
-	if _, err := readSparseZstd(dst, bytes.NewReader(stream), true); err == nil {
-		t.Fatal("expected an error for a stream missing its end sentinel, got nil")
+	forEachDecodePath(t, func(t *testing.T, parallel bool) {
+		dst, err := os.Create(filepath.Join(t.TempDir(), "dst"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer dst.Close()
+		if _, err := readSparseZstd(dst, bytes.NewReader(stream), parallel); err == nil {
+			t.Fatal("expected an error for a stream missing its end sentinel, got nil")
+		}
+	})
+}
+
+// forEachDecodePath runs f as a subtest for each decoder newZstdReader picks
+// between.
+func forEachDecodePath(t *testing.T, f func(t *testing.T, parallel bool)) {
+	t.Helper()
+	for _, parallel := range []bool{false, true} {
+		name := "serial"
+		if parallel {
+			name = "parallel"
+		}
+		t.Run(name, func(t *testing.T) { f(t, parallel) })
 	}
 }
