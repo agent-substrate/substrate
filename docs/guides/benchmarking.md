@@ -999,7 +999,14 @@ actually did, independent of what the load generator reported.
   pod: its actors and the suspend, restore and sandbox work done for them.
   `actor` is the actors' own CPU time as the atelet reports it
   (`ate_actor_stats_cpu_time_seconds_total`), a three-minute rate per atelet
-  with every template summed.
+  with every template summed. The longer window flattens short peaks, so
+  compare `actor` with the other blocks by p50, not by p99 or `max`. `actor`
+  can undercount: an activation loses the CPU it used after the atelet's last
+  sample of it, so a short one can lose most of it (see the note on
+  `ate.actor.stats.cpu.time` in
+  [`metrics.yaml`](../metrics/registry/metrics.yaml)). In a run with many
+  suspends and resumes, `worker` minus `actor` then overstates the work done
+  outside the actors.
 * `oom_events.node`, `pod`: OOM kills over the run, from cAdvisor's
   `container_oom_events_total`. `node` counts only global OOMs. `pod` counts
   kills inside a worker pod (actor sandboxes and the worker container) and is
@@ -1039,8 +1046,8 @@ The atelet exports before Prometheus scrapes it, so the harvest waits
 `--atelet-lag-s` seconds (default 70, enough for the OTel SDK's 60s default
 export and a 10s scrape) and reads the snapshot, `active_actors`, actor
 working set and actor CPU windows half that late, stamping `active_actors`,
-actor working set and actor CPU points back by the same amount. The window ends at the last
-full-load sample, so teardown suspends are left out.
+actor working set and actor CPU points back by the same amount. The window
+ends at the last full-load sample, so teardown suspends are left out.
 
 `metadata.start_ts` and `end_ts` bound the whole run, which the packing,
 `active_actors`, `working_set` and `cpu` timeseries cover. `steady_start_ts` and
