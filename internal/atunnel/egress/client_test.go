@@ -1071,3 +1071,76 @@ func TestH2StreamConnWriteToHonorsReadDeadline(t *testing.T) {
 		t.Errorf("got %q, want delayed", got.String())
 	}
 }
+
+// TestClientDialContextReloadsTrustBundle pins that a CA rotation reaches a
+// client built before it: the trust bundle is read on each new gateway
+// connection, not once in NewClient.
+func TestClientDialContextReloadsTrustBundle(t *testing.T) {
+	oldCA, newCA := newTestCA(t), newTestCA(t)
+	accept := func(conn net.Conn, _ *http.Request) {
+		_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
+	}
+	// The first handshake fails on the client side, so that gateway only
+	// needs to present its certificate; serveTestConnectGateway would report
+	// the aborted handshake as a test failure.
+	rejecting, err := tls.Listen("tcp", "127.0.0.1:0", &tls.Config{
+		Certificates: []tls.Certificate{issueDNSCertificate(t, newCA, "egress.test")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = rejecting.Close() })
+	go func() {
+		conn, err := rejecting.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = conn.(*tls.Conn).Handshake()
+	}()
+	gateways := []string{
+		rejecting.Addr().String(),
+		serveTestConnectGateway(t, newCA, accept),
+	}
+	trustPath := filepath.Join(t.TempDir(), "trust.pem")
+	if err := os.WriteFile(trustPath, oldCA.certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	certificate := newCA.issue(t,
+		"spiffe://substrate-actor.local/worker-for-actor/team/actor",
+		[]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	)
+	var dials atomic.Int32
+	client, err := NewClient(ClientConfig{
+		GatewayAddress:       "127.0.0.1:1",
+		ServerName:           "egress.test",
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &certificate, nil },
+		TrustBundlePath:      trustPath,
+	}, withDialer(func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, gateways[min(int(dials.Add(1)), len(gateways))-1])
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+
+	if conn, err := client.DialContext(context.Background(), "192.0.2.10:443"); err == nil {
+		conn.Close()
+		t.Fatal("DialContext succeeded against a gateway signed by an untrusted CA")
+	}
+
+	// The kubelet replaces the projected bundle with one holding both roots.
+	rotated := filepath.Join(t.TempDir(), "trust.pem")
+	if err := os.WriteFile(rotated, append(append([]byte{}, oldCA.certPEM...), newCA.certPEM...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(rotated, trustPath); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := client.DialContext(context.Background(), "192.0.2.10:443")
+	if err != nil {
+		t.Fatalf("DialContext after the trust bundle gained the new CA: %v", err)
+	}
+	_ = conn.Close()
+}

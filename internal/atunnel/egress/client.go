@@ -33,6 +33,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"go.ate.dev/substrate/internal/credbundle"
 )
 
 // TODO(liorlieberman): support/use CONNECT on Ingress as well.
@@ -115,22 +117,41 @@ func NewClient(cfg ClientConfig, opts ...clientOption) (*Client, error) {
 	if cfg.TrustBundlePath == "" {
 		return nil, fmt.Errorf("egress: trust bundle path is required")
 	}
-	trustPEM, err := os.ReadFile(cfg.TrustBundlePath)
-	if err != nil {
+	loadRootCAs := credbundle.PoolLoader(cfg.TrustBundlePath)
+	if _, err := loadRootCAs(); err != nil {
 		return nil, fmt.Errorf("egress: reading trust bundle: %w", err)
-	}
-	rootCAs := x509.NewCertPool()
-	if !rootCAs.AppendCertsFromPEM(trustPEM) {
-		return nil, fmt.Errorf("egress: trust bundle %q contains no certificates", cfg.TrustBundlePath)
 	}
 
 	client := &Client{
 		gatewayAddress: cfg.GatewayAddress,
 		dialContext:    (&net.Dialer{Control: cfg.DialControl}).DialContext,
 		tlsConfig: &tls.Config{
-			MinVersion:           tls.VersionTLS12,
-			RootCAs:              rootCAs,
-			ServerName:           cfg.ServerName,
+			MinVersion: tls.VersionTLS12,
+			ServerName: cfg.ServerName,
+			// RootCAs is frozen once the config is in use, and the client
+			// lives as long as the actor, so the gateway's certificate is
+			// verified in VerifyConnection against the reloadable pool: a
+			// CA rotation applies on the next connection.
+			InsecureSkipVerify: true, //nolint:gosec
+			VerifyConnection: func(cs tls.ConnectionState) error {
+				pool, err := loadRootCAs()
+				if err != nil {
+					return fmt.Errorf("egress: %w", err)
+				}
+				if len(cs.PeerCertificates) == 0 {
+					return errors.New("egress: the gateway presented no certificate")
+				}
+				inter := x509.NewCertPool()
+				for _, c := range cs.PeerCertificates[1:] {
+					inter.AddCert(c)
+				}
+				_, err = cs.PeerCertificates[0].Verify(x509.VerifyOptions{
+					Roots:         pool,
+					Intermediates: inter,
+					DNSName:       cfg.ServerName,
+				})
+				return err
+			},
 			GetClientCertificate: cfg.GetClientCertificate,
 			NextProtos:           []string{"h2", "http/1.1"},
 		},
