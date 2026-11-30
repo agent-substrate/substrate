@@ -165,13 +165,18 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		cfg.SnapshotLocation,
 	)
 
+	methodGates, err := controlapi.PreviewMethodGates(ateapi.File_api_ateapi_v1_ateapi_proto.Services())
+	if err != nil {
+		return nil, fmt.Errorf("invalid preview gate on a method: %w", err)
+	}
+
 	unaryInterceptors := []grpc.UnaryServerInterceptor{
 		apiauthn.UnaryServerInterceptor(cfg.Authn),
 		ateinterceptors.MaxDeadlineUnaryInterceptor(maxRPCDeadline),
 		ateinterceptors.NewServerUnaryInterceptor(cfg.IncludeErrorDebugInfo),
 		authz.UnaryServerInterceptor(cfg.Authorizer),
 		ateinterceptors.RejectUnknownFieldsUnaryInterceptor,
-		preview.UnaryServerInterceptor,
+		preview.UnaryServerInterceptor(methodGates),
 	}
 
 	mux := grpc.NewServer(
