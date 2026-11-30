@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -320,5 +321,53 @@ func waitForQuery(t *testing.T, s *Persistence, query string, pid uint32) {
 			t.Fatalf("timed out polling %q", query)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestCleanupExpiredLeases_UsesExpiresAtIndex guards against regressing to a
+// VOLATILE timestamp predicate (such as clock_timestamp()), which PostgreSQL
+// cannot evaluate as an index condition on leases_expires_at_idx.
+func TestCleanupExpiredLeases_UsesExpiresAtIndex(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := context.Background()
+
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO leases (key, token, expires_at)
+		SELECT 'active-' || i, 'live', statement_timestamp() + interval '1 hour'
+		FROM generate_series(1, 2000) AS i`); err != nil {
+		t.Fatalf("seeding active leases: %v", err)
+	}
+	if _, err := s.pool.Exec(ctx, `ANALYZE leases`); err != nil {
+		t.Fatalf("analyzing leases: %v", err)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("beginning explain tx: %v", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // explain-only transaction
+
+	rows, err := tx.Query(ctx, "EXPLAIN "+cleanupExpiredLeasesQuery, leaseCleanupBatch)
+	if err != nil {
+		t.Fatalf("explaining cleanupExpiredLeasesQuery: %v", err)
+	}
+	defer rows.Close()
+
+	var plan strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("scanning explain row: %v", err)
+		}
+		plan.WriteString(line)
+		plan.WriteByte('\n')
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterating explain rows: %v", err)
+	}
+
+	got := plan.String()
+	if !strings.Contains(got, "leases_expires_at_idx") || !strings.Contains(got, "Index Cond:") {
+		t.Errorf("cleanupExpiredLeasesQuery plan did not use leases_expires_at_idx with an Index Cond:\n%s", got)
 	}
 }

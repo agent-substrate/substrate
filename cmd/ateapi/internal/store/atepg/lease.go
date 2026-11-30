@@ -94,6 +94,21 @@ func (p *Persistence) AcquireLease(ctx context.Context, key string) (*store.Leas
 // this only keeps rows for keys nobody asks for again from accumulating. It
 // runs from the maintenance loop.
 //
+// cleanupExpiredLeasesQuery deletes one batch of expired leases via
+// leases_expires_at_idx. It uses statement_timestamp() (STABLE) rather than
+// clock_timestamp() (VOLATILE), because PostgreSQL cannot use a VOLATILE
+// expression as an index condition and otherwise falls back to a full-table
+// Seq Scan. Selecting ctid directly also avoids a redundant primary-key lookup
+// on the outer DELETE.
+const cleanupExpiredLeasesQuery = `
+	DELETE FROM leases
+	WHERE ctid IN (
+		SELECT ctid FROM leases
+		WHERE expires_at <= statement_timestamp()
+		ORDER BY expires_at
+		LIMIT $1
+		FOR UPDATE SKIP LOCKED)`
+
 // Rows are taken in batches with SKIP LOCKED, so a pass never waits on a
 // concurrent acquire reclaiming a row or on another replica's pass, and two
 // replicas cleaning at once delete disjoint rows. A pass keeps going while
@@ -101,13 +116,7 @@ func (p *Persistence) AcquireLease(ctx context.Context, key string) (*store.Leas
 func (p *Persistence) cleanupExpiredLeases(ctx context.Context) (int64, error) {
 	var deleted int64
 	for {
-		tag, err := p.watchPool.Exec(ctx, `
-			DELETE FROM leases
-			WHERE key IN (
-				SELECT key FROM leases
-				WHERE expires_at <= clock_timestamp()
-				LIMIT $1
-				FOR UPDATE SKIP LOCKED)`, leaseCleanupBatch)
+		tag, err := p.watchPool.Exec(ctx, cleanupExpiredLeasesQuery, leaseCleanupBatch)
 		if err != nil {
 			return deleted, fmt.Errorf("deleting expired leases: %w", err)
 		}
