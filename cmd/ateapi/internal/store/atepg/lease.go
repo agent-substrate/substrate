@@ -35,18 +35,36 @@ const defaultLeaseTTL = 30 * time.Second
 // one holding many row locks.
 const leaseCleanupBatch = 1000
 
+// leaseQueryTimeout bounds lease queries that ignore the caller's cancellation.
+const leaseQueryTimeout = 5 * time.Second
+
 func (p *Persistence) AcquireLease(ctx context.Context, key string) (*store.Lease, error) {
 	ttl := p.leaseTTL
 	token := uuid.NewString()
 	// Acquisition runs before any workflow step span opens, so log the
 	// query's duration to make this window attributable.
 	t := time.Now()
-	acquired, err := p.acquireLease(ctx, key, token, ttl)
+	// PostgreSQL can still commit the INSERT after a cancel. Wait for it, up
+	// to leaseQueryTimeout past the cancel, and release the row if the caller
+	// is gone.
+	queryCtx, cancelQuery := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelQuery()
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(leaseQueryTimeout, cancelQuery) })
+	defer stop()
+	acquired, err := p.acquireLease(queryCtx, key, token, ttl)
 	dAcquire := time.Since(t)
 	slog.InfoContext(ctx, "PostgreSQL lease acquisition finished",
 		slog.String("key", key),
 		slog.Bool("acquired", acquired && err == nil),
 		slog.Duration("acquire", dAcquire))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if err == nil && acquired {
+			if err := p.releaseLease(queryCtx, key, token); err != nil {
+				slog.WarnContext(ctx, "failed to release PostgreSQL lease of a canceled acquisition, relying on TTL to reclaim it", "key", key, "error", err)
+			}
+		}
+		return nil, fmt.Errorf("acquiring lease for %q: %w", key, ctxErr)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +90,7 @@ func (p *Persistence) AcquireLease(ctx context.Context, key string) (*store.Leas
 		<-renewalDone
 		dRenewalStop := time.Since(t)
 
-		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		releaseCtx, releaseCancel := context.WithTimeout(context.Background(), leaseQueryTimeout)
 		defer releaseCancel()
 		t = time.Now()
 		if err := p.releaseLease(releaseCtx, key, token); err != nil {
