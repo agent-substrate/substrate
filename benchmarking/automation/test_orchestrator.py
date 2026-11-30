@@ -796,7 +796,7 @@ class RunMetadataTest(unittest.TestCase):
         with mock.patch.dict(orchestrator.TYPES, {ttype: fake}), \
              mock.patch.dict(os.environ, CLUSTER_ENV, clear=True), \
              mock.patch.object(orchestrator, "dataplane_metadata",
-                               return_value={"cpu_platform": "Intel Sapphire Rapids"}), \
+                               return_value={"kata_version": "4.3.1"}), \
              mock.patch.object(orchestrator, "render_template", side_effect=Rendered) as render, \
              self.assertRaises(Rendered):
             orchestrator.run_test(test, "img", "dest", "abcdef0123", 1700000000)
@@ -807,10 +807,9 @@ class RunMetadataTest(unittest.TestCase):
         self.assertEqual(args[:2], ["--x", "--metadata"])
         self.assertEqual(json.loads(args[2])["cluster_name"], "c")
 
-    def test_locust_job_gets_dataplane_metadata_and_golden_templates(self):
-        args = self.submitted_args("locust", workloadTemplates=["glutton-node"])
-        self.assertEqual(json.loads(args[2])["cpu_platform"], "Intel Sapphire Rapids")
-        self.assertEqual(args[-2:], ["--golden-template", "glutton-node"])
+    def test_locust_job_gets_dataplane_metadata(self):
+        args = self.submitted_args("locust")
+        self.assertEqual(json.loads(args[2])["kata_version"], "4.3.1")
 
     def test_other_types_do_not(self):
         self.assertEqual(self.submitted_args("nighthawk-ingress"), ["--x"])
@@ -1002,25 +1001,7 @@ class DataplaneMetadataTest(unittest.TestCase):
         self.assertRegex(versions["kata_version"], r"^\d+\.\d+")
         self.assertRegex(versions["cloud_hypervisor_version"], r"^v\d+")
 
-    @mock.patch("orchestrator.run_no_check")
-    @mock.patch("orchestrator.run")
-    def test_worker_cpu_platforms(self, run, run_no_check):
-        out = lambda s: subprocess.CompletedProcess([], 0, stdout=s)
-        run.side_effect = [
-            out("node-a node-b node-c node-a"),
-            out("node-a gce://p/us-central1-a/node-a\n"
-                "node-b kind://docker/kind/node-b\n"
-                "node-c gce://p/us-central1-b/node-c\n"
-                "infra gce://p/us-central1-a/infra\n"),
-        ]
-        run_no_check.return_value = out("Intel Sapphire Rapids\nIntel Sapphire Rapids\n")
-        self.assertEqual(orchestrator.worker_cpu_platforms(), "Intel Sapphire Rapids")
-        # One call for the project, naming only the GCE worker nodes.
-        self.assertEqual(run_no_check.call_count, 1)
-        self.assertIn("name:(node-a node-c)", run_no_check.call_args.args[0])
-
-    @mock.patch("orchestrator.worker_cpu_platforms", return_value=None)
-    def test_gvisor_has_no_microvm_versions(self, _):
+    def test_gvisor_has_no_microvm_versions(self):
         self.assertEqual(orchestrator.dataplane_metadata({"sandboxClass": "gvisor"}), {})
 
 

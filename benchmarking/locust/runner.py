@@ -235,16 +235,6 @@ def parse_args() -> argparse.Namespace:
             "skip reading pod logs"
         ),
     )
-    p.add_argument(
-        "--golden-template",
-        action="append",
-        default=[],
-        metavar="NAME",
-        help=(
-            "A benchmark-workloads ActorTemplate whose golden snapshot build "
-            "time to record as a golden_snapshot row; repeatable"
-        ),
-    )
     args, extra = p.parse_known_args()
     args.locust_extra = extra
     return args
@@ -762,14 +752,11 @@ def main() -> None:
             except Exception as e:
                 tee(logs, f"Warning: Failed to record cluster facts: {e}")
 
-        if args.golden_template:
-            try:
-                n = append_golden_snapshots(
-                    jsonl_path, args.golden_template, data_ts, args.tag, args.name
-                )
-                tee(logs, f"Appended {n} golden_snapshot rows to {jsonl_path}")
-            except Exception as e:
-                tee(logs, f"Warning: Failed to record golden snapshot times: {e}")
+        try:
+            n = append_golden_snapshots(jsonl_path, data_ts, args.tag, args.name)
+            tee(logs, f"Appended {n} golden_snapshot rows to {jsonl_path}")
+        except Exception as e:
+            tee(logs, f"Warning: Failed to record golden snapshot times: {e}")
 
         # A turnover run is measured from the end of its fill, past the
         # registration of its fleet: the server telemetry's steady window and

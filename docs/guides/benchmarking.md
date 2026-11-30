@@ -902,9 +902,7 @@ map holds the raw facts and the derived numbers side by side.
 * `metadata_<key>`: one per key of the free-form `--metadata '<json>'` object,
   for facts only the caller knows. Non-string values are stored as JSON, and
   null values are skipped. The orchestrator passes `cluster_name`,
-  `cluster_location` and `project_id` from the target cluster,
-  `cpu_platform` from Compute Engine for GCE worker nodes (the orchestrator
-  needs `compute.instances.get`; without it the key is left out), and for
+  `cluster_location` and `project_id` from the target cluster, and for
   microVM tests `kata_version` and `cloud_hypervisor_version`, the releases
   `ate-setup` installs from the checkout. It also adds any keys in
   the `BENCHMARK_METADATA` environment variable (a JSON object) and in the
