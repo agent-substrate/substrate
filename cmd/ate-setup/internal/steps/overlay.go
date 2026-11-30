@@ -54,8 +54,9 @@ const fakeDataPlaneComponent = installDir + "/components/fake-data-plane"
 const agentgatewayStaticMTLSComponent = installDir + "/components/agentgateway-static-mtls"
 
 // pprofComponent is the kustomize component that exposes :6060 pprof servers
-// across Go control-plane and worker workloads, layered over every control
-// plane apply under --pprof=on or --pprof=contention.
+// on the instrumented ate-system workloads and propagates worker pprof through
+// ate-controller, layered over every control plane apply under --pprof=on or
+// --pprof=contention.
 const pprofComponent = installDir + "/components/pprof"
 
 // pprofContentionComponent is the kustomize component that enables Go mutex

@@ -241,9 +241,8 @@ type Config struct {
 	// data plane applies (ATE_INSTALL_E2E_TUNING).
 	E2ETuning bool
 
-	// Pprof selects Go runtime pprof profiling across control-plane and worker
-	// workloads (ATE_INSTALL_PPROF): off, on, or contention. Never enable it on
-	// a cluster that serves real actors.
+	// Pprof selects the opt-in Go pprof kustomize components (ATE_INSTALL_PPROF):
+	// off, on, or contention. Never enable it on a cluster that serves real actors.
 	Pprof string
 
 	// IngressAllowedSPIFFEIDs are the SPIFFE IDs the ingress router lets

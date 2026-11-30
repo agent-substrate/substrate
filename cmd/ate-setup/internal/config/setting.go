@@ -314,7 +314,7 @@ var Registry = []Setting{
 	{
 		Key: "pprof", Env: "ATE_INSTALL_PPROF", Flag: "pprof", Kind: KindString,
 		Default: PprofOff,
-		Usage: "Enable Go runtime pprof profiling across control-plane and worker workloads " +
+		Usage: "Enable opt-in Go pprof servers via components/pprof " +
 			"(off, on, contention; never use on a cluster that serves real actors)",
 	},
 	{

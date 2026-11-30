@@ -99,8 +99,10 @@ func checkPprofContainer(t *testing.T, workload string, c corev1.Container, want
 	}
 }
 
-func checkPprofTargets(t *testing.T, in systemInstall, workloads map[string][]corev1.Container, cfg config.Config, wantPprof, wantContention bool) {
+func checkPprofTargets(t *testing.T, in systemInstall, workloads map[string][]corev1.Container, cfg config.Config) {
 	t.Helper()
+	wantPprof := cfg.Pprof == config.PprofOn || cfg.Pprof == config.PprofContention
+	wantContention := cfg.Pprof == config.PprofContention
 	obs := findPolicyByName(t, in.policies, "ate-system-observability")
 	credPod := in.pod(t, "k8s-credential-provider")
 	if mustSelector(t, &obs.Spec.PodSelector).Matches(labels.Set(credPod.labels)) {
@@ -180,26 +182,25 @@ func checkPprofBaselinePreserved(t *testing.T, got, baseline map[string][]corev1
 // excluded workloads, and baseline port/env preservation under --pprof.
 func TestPprofComponents(t *testing.T) {
 	cases := []struct {
-		name           string
-		cfg            config.Config
-		wantPprof      bool
-		wantContention bool
-		checkBaseline  bool
+		name          string
+		cfg           config.Config
+		checkBaseline bool
 	}{
-		{"gke-envoy", config.Config{Router: config.RouterEnvoy, Pprof: config.PprofOn}, true, false, true},
-		{"gke-envoy-contention", config.Config{Router: config.RouterEnvoy, Pprof: config.PprofContention}, true, true, false},
-		{"gke-agentgateway-contention", config.Config{Router: config.RouterAgentgateway, Pprof: config.PprofContention}, true, true, false},
-		{"gke-envoy-fake-contention", config.Config{Router: config.RouterEnvoy, FakeDataPlane: true, Pprof: config.PprofContention}, true, true, false},
+		{"gke-envoy", config.Config{Router: config.RouterEnvoy, Pprof: config.PprofOn}, true},
+		{"gke-envoy-contention", config.Config{Router: config.RouterEnvoy, Pprof: config.PprofContention}, false},
+		{"gke-agentgateway-contention", config.Config{Router: config.RouterAgentgateway, Pprof: config.PprofContention}, false},
+		{"gke-envoy-fake-contention", config.Config{Router: config.RouterEnvoy, FakeDataPlane: true, Pprof: config.PprofContention}, false},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			in, workloads := loadWorkloads(t, tc.cfg)
-			checkPprofTargets(t, in, workloads, tc.cfg, tc.wantPprof, tc.wantContention)
+			checkPprofTargets(t, in, workloads, tc.cfg)
 			if tc.checkBaseline {
 				baseCfg := tc.cfg
 				baseCfg.Pprof = config.PprofOff
-				_, baseline := loadWorkloads(t, baseCfg)
+				baseIn, baseline := loadWorkloads(t, baseCfg)
+				checkPprofTargets(t, baseIn, baseline, baseCfg)
 				checkPprofBaselinePreserved(t, workloads, baseline)
 			}
 		})

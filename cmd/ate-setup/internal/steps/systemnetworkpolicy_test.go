@@ -494,6 +494,48 @@ func TestSystemNetworkPoliciesLeastPrivilege(t *testing.T) {
 				}
 			}
 
+			pprofPods := 0
+			for _, pod := range in.pods {
+				for _, cp := range pod.ports {
+					if cp.Name != "pprof" {
+						continue
+					}
+					pprofPods++
+					rules := in.admittingRules(t, pod, cp)
+					if len(rules) == 0 {
+						t.Errorf("%s port %s is admitted from nowhere", pod.workload, cp.Name)
+					}
+					for _, rule := range rules {
+						if len(rule.From) == 0 {
+							t.Errorf("%s port %s is admitted from any source", pod.workload, cp.Name)
+						}
+						for _, peer := range rule.From {
+							if peer.IPBlock != nil || peer.NamespaceSelector == nil {
+								t.Errorf("%s port %s admits peer %+v, want api-access namespace selector", pod.workload, cp.Name, peer)
+								continue
+							}
+							if want := map[string]string{"ate.dev/api-access": "true"}; !maps.Equal(peer.NamespaceSelector.MatchLabels, want) || len(peer.NamespaceSelector.MatchExpressions) != 0 {
+								t.Errorf("%s port %s admits namespaces %v, want only %v", pod.workload, cp.Name, peer.NamespaceSelector, want)
+							}
+							if peer.PodSelector == nil {
+								t.Errorf("%s port %s admits every pod of an opted-in namespace, including worker pods", pod.workload, cp.Name)
+								continue
+							}
+							sel := mustSelector(t, peer.PodSelector)
+							if sel.Matches(labels.Set{workerPoolLabelForTest: "any"}) {
+								t.Errorf("%s port %s admits worker pods (%s)", pod.workload, cp.Name, workerPoolLabelForTest)
+							}
+							if !sel.Matches(labels.Set{"app": "benchmark-runner"}) {
+								t.Errorf("%s port %s peer %v does not admit benchmark-runner", pod.workload, cp.Name, peer.PodSelector)
+							}
+						}
+					}
+				}
+			}
+			if cfg.Pprof != "" && cfg.Pprof != config.PprofOff && pprofPods == 0 {
+				t.Errorf("found no pods declaring port pprof under --pprof=%s", cfg.Pprof)
+			}
+
 			// The egress gateway admits worker pods only.
 			egress := in.pod(t, "atenet-egress")
 			rules := in.admittingRules(t, egress, namedPort(t, egress, "https"))

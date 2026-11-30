@@ -12,9 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Enables Go runtime net/http/pprof listeners (:6060) across ate-system Go
-# workloads and propagates worker pprof settings via ate-controller for
-# benchmarking. Never install this on a cluster that serves real actors.
+# Enables net/http/pprof (:6060) on ate-api-server, ate-controller, atelet,
+# atenet-router, and atenet-egress (ext-proc). Also configures ate-controller
+# to enable pprof on worker pods. Skips agentgateway and fake-atelet workloads.
+# Never install this on a cluster that serves real actors.
 
 apiVersion: kustomize.config.k8s.io/v1alpha1
 kind: Component
@@ -160,8 +161,19 @@ patches:
       name: ate-system-observability
       namespace: ate-system
     patch: |-
+      # Mirrors ate-api-server's api-access peer so worker pods and arbitrary
+      # cluster pods cannot scrape pprof.
       - op: add
-        path: /spec/ingress/0/ports/-
+        path: /spec/ingress/-
         value:
-          port: pprof
-          protocol: TCP
+          from:
+          - namespaceSelector:
+              matchLabels:
+                ate.dev/api-access: "true"
+            podSelector:
+              matchExpressions:
+              - key: ate.dev/worker-pool
+                operator: DoesNotExist
+          ports:
+          - port: pprof
+            protocol: TCP
