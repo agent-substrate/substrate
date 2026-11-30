@@ -263,6 +263,19 @@ const actorConnectCircuitBreakerLimit = 1048576
 // tunnelIdleTimeout closes unused tunnels, which hold actor connections.
 const tunnelIdleTimeout = 60 * time.Second
 
+// actorConnectIdleTimeout closes idle HTTP/2 mTLS connections to workers on
+// actor_connect after all tunnels have closed. Kept much longer than
+// tunnelIdleTimeout so active workloads do not thrash ORIGINAL_DST host
+// membership and mTLS handshakes, while still reclaiming Envoy memory and
+// conntrack entries after idle or worker scale-down instead of Envoy's 1-hour
+// default.
+const actorConnectIdleTimeout = 10 * time.Minute
+
+// actorConnectCleanupInterval bounds how often Envoy's ORIGINAL_DST cluster
+// sweeps unused worker hosts (default 5s), reducing PrioritySet broadcast
+// churn on large worker fleets.
+const actorConnectCleanupInterval = 60 * time.Second
+
 // XdsServer implements an aggregated discovery service server for dynamic Envoy router nodes.
 type XdsServer struct {
 	xdsPort      int
@@ -1064,6 +1077,7 @@ func (x *XdsServer) buildActorConnectCluster() *clusterv3.Cluster {
 	return &clusterv3.Cluster{
 		Name:               ActorConnectName,
 		ConnectTimeout:     durationpb.New(5 * time.Second),
+		CleanupInterval:    durationpb.New(actorConnectCleanupInterval),
 		UpstreamBindConfig: notSentLowatBindConfig(),
 		ClusterDiscoveryType: &clusterv3.Cluster_Type{
 			Type: clusterv3.Cluster_ORIGINAL_DST,
@@ -1085,6 +1099,9 @@ func (x *XdsServer) buildActorConnectCluster() *clusterv3.Cluster {
 		},
 		TypedExtensionProtocolOptions: map[string]*anypb.Any{
 			httpProtocolOptionsName: newAny(&httpv3.HttpProtocolOptions{
+				CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{
+					IdleTimeout: durationpb.New(actorConnectIdleTimeout),
+				},
 				UpstreamProtocolOptions: &httpv3.HttpProtocolOptions_ExplicitHttpConfig_{
 					ExplicitHttpConfig: &httpv3.HttpProtocolOptions_ExplicitHttpConfig{
 						ProtocolConfig: &httpv3.HttpProtocolOptions_ExplicitHttpConfig_Http2ProtocolOptions{
