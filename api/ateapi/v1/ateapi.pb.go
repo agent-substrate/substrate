@@ -3163,7 +3163,9 @@ type SnapshotConfig struct {
 	// gate. Each path segment may contain only ASCII letters, digits, '_' and
 	// '-'. Each owner's snapshots are stored under
 	// <storage_location>/atespaces/..., so no segment may be "atespaces" in any
-	// letter case.
+	// letter case. For a gs:// location, the bucket name and path together may
+	// be at most 338 characters, so each actor's prefix fits a locally minted
+	// snapshot transfer token.
 	//
 	// +k8s:ifDisabled(PerTemplateSnapshotLocation)=+k8s:forbidden
 	// +k8s:optional

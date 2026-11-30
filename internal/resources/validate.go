@@ -295,18 +295,10 @@ func GCSResourceName(bucket, path string) string {
 // Each path segment must match snapshotLocationSegmentRE and must not be
 // "atespaces" in any letter case, so a location cannot sit inside the
 // <location>/atespaces/... prefix another location builds.
-//
-// A gs:// location must leave room for every actor's prefix within
-// MaxGCSResourceName, or no token could be minted for the actor.
 func ValidateSnapshotLocation(location string) error {
 	u, err := parseStorageURI(location)
 	if err != nil {
 		return fmt.Errorf("invalid snapshot location %q: %w", location, err)
-	}
-	if u.Scheme == "gs" {
-		if err := validateGCSPrefixLength(location); err != nil {
-			return err
-		}
 	}
 	path := u.EscapedPath()
 	if path == "" || path == "/" {
@@ -327,9 +319,14 @@ func ValidateSnapshotLocation(location string) error {
 	return nil
 }
 
-// validateGCSPrefixLength checks that every actor's prefix under a gs://
-// location fits within MaxGCSResourceName.
-func validateGCSPrefixLength(location string) error {
+// ValidateGCSLocationLength checks that every actor's prefix under a gs://
+// location fits within MaxGCSResourceName, so its tokens can be minted
+// locally. Under a longer location, the plugin gets a token from STS per
+// actor instead. Other schemes pass.
+func ValidateGCSLocationLength(location string) error {
+	if !strings.HasPrefix(location, "gs://") {
+		return nil
+	}
 	// The longest prefix under the location is an actor's whose atespace and
 	// UID are as long as a resource name can be.
 	longestName := strings.Repeat("a", maxResourceNameLength)
@@ -342,7 +339,7 @@ func validateGCSPrefixLength(location string) error {
 		return err
 	}
 	if name := GCSResourceName(lu.Host, strings.TrimPrefix(lu.Path, "/")+"/"); len(name) > MaxGCSResourceName {
-		return fmt.Errorf("invalid snapshot location %q: the longest actor prefix under it is %d bytes in a GCS access boundary, more than the %d GCS accepts", location, len(name), MaxGCSResourceName)
+		return fmt.Errorf("the longest actor prefix under snapshot location %q is %d bytes, more than the %d GCS accepts in a locally minted token", location, len(name), MaxGCSResourceName)
 	}
 	return nil
 }

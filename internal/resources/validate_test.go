@@ -206,11 +206,8 @@ func TestValidateSnapshotLocation(t *testing.T) {
 		{"escaped separators", "gs://snaps/root%2Fatespaces%2Fteam-a", true},
 		{"atespaces as part of a segment", "gs://snaps/root/my-atespaces/atespaces_old", false},
 
-		{"longest gs path", "gs://bucket/" + strings.Repeat("a", 332), false},
-		{"gs path one byte too long", "gs://bucket/" + strings.Repeat("a", 333), true},
-		{"gs path too long with a trailing slash", "gs://bucket/" + strings.Repeat("a", 333) + "/", true},
-		{"long s3 path", "s3://bucket/" + strings.Repeat("a", 333), false},
-		{"gs bucket alone too long", "gs://" + strings.Repeat("b", 340), true},
+		// Too long to mint locally, which ValidateGCSLocationLength checks.
+		{"long gs path", "gs://bucket/" + strings.Repeat("a", 333), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -224,6 +221,26 @@ func TestValidateSnapshotLocation(t *testing.T) {
 	const emptySegment = "gs://bucket/a//b"
 	if err := ValidateSnapshotLocation(emptySegment); err == nil || !strings.Contains(err.Error(), "must not contain an empty path segment") {
 		t.Errorf("ValidateSnapshotLocation(%q) err = %v, want an empty path segment error", emptySegment, err)
+	}
+}
+
+func TestValidateGCSLocationLength(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		location string
+		wantErr  bool
+	}{
+		{"longest gs path", "gs://bucket/" + strings.Repeat("a", 332), false},
+		{"gs path one byte too long", "gs://bucket/" + strings.Repeat("a", 333), true},
+		{"gs path too long with a trailing slash", "gs://bucket/" + strings.Repeat("a", 333) + "/", true},
+		{"gs bucket alone too long", "gs://" + strings.Repeat("b", 340), true},
+		{"long s3 path", "s3://bucket/" + strings.Repeat("a", 333), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := ValidateGCSLocationLength(tt.location); (err != nil) != tt.wantErr {
+				t.Errorf("ValidateGCSLocationLength(%q) err = %v, wantErr %v", tt.location, err, tt.wantErr)
+			}
+		})
 	}
 }
 

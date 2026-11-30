@@ -36,11 +36,13 @@ const (
 )
 
 // Rule is one Credential Access Boundary rule: permissions on a bucket, limited
-// to the objects a CEL condition matches.
+// to the objects a CEL condition matches. ObjectPrefix is the name prefix in
+// the condition, unescaped.
 type Rule struct {
-	Resource    string
-	Permissions []string
-	Condition   string
+	Resource     string
+	Permissions  []string
+	Condition    string
+	ObjectPrefix string
 }
 
 // FromGrants builds the rules. Each grant's prefix must be a gs:// prefix. The
@@ -68,13 +70,11 @@ func FromGrants(grants []actorscope.Grant) ([]Rule, error) {
 			return nil, fmt.Errorf("grant on %s has unknown access %v", g.Prefix, g.Access)
 		}
 		literal := resources.GCSResourceName(bucket, path)
-		if len(literal) > resources.MaxGCSResourceName {
-			return nil, fmt.Errorf("the object prefix for %s is %d bytes, more than the %d GCS accepts", g.Prefix, len(literal), resources.MaxGCSResourceName)
-		}
 		rules = append(rules, Rule{
-			Resource:    "//storage.googleapis.com/projects/_/buckets/" + bucket,
-			Permissions: []string{role},
-			Condition:   fmt.Sprintf("resource.name.startsWith('%s')", celEscape(literal)),
+			Resource:     "//storage.googleapis.com/projects/_/buckets/" + bucket,
+			Permissions:  []string{role},
+			Condition:    fmt.Sprintf("resource.name.startsWith('%s')", celEscape(literal)),
+			ObjectPrefix: literal,
 		})
 	}
 	return rules, nil

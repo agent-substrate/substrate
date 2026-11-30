@@ -24,6 +24,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -61,7 +62,7 @@ var (
 
 // fakeSTS records the last exchange request and answers with an intermediary
 // token and a session key it keeps, so a test can open the boundaries minted
-// with it.
+// with it. A request for an access token gets a server-side downscoped token.
 type fakeSTS struct {
 	t      *testing.T
 	status int
@@ -108,11 +109,13 @@ func (f *fakeSTS) handler(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(f.body))
 		return
 	}
-	resp := map[string]any{
-		"access_token":                fmt.Sprintf("intermediary-%d", f.calls),
-		"issued_token_type":           intermediaryTokenType,
-		"token_type":                  "Bearer",
-		"access_boundary_session_key": f.sessionKey(),
+	resp := map[string]any{"token_type": "Bearer"}
+	if r.PostForm.Get("requested_token_type") == accessTokenType {
+		resp["access_token"] = fmt.Sprintf("downscoped-%d", f.calls)
+	} else {
+		resp["access_token"] = fmt.Sprintf("intermediary-%d", f.calls)
+		resp["issued_token_type"] = intermediaryTokenType
+		resp["access_boundary_session_key"] = f.sessionKey()
 	}
 	switch {
 	case f.expiresIn > 0:
@@ -962,8 +965,7 @@ func TestIssue_Errors(t *testing.T) {
 		{"session key is not a keyset", &fakeSTS{t: t, body: `{"access_token":"intermediary","access_boundary_session_key":"bm90IGEga2V5c2V0"}`}, staticSource(now.Add(time.Hour)), testGrants, "session key", codes.Unknown},
 		{"no grants", &fakeSTS{t: t}, staticSource(now.Add(time.Hour)), nil, "no storage grants", codes.Internal},
 		{"too many grants", &fakeSTS{t: t}, staticSource(now.Add(time.Hour)), manyGrants(11), "1 to 10 rules, got 11", codes.Internal},
-		{"boundary over 4096 bytes", &fakeSTS{t: t}, staticSource(now.Add(time.Hour)), longGrants(10, 400), "more than the 4096", codes.Internal},
-		{"condition over 512 bytes", &fakeSTS{t: t}, staticSource(now.Add(time.Hour)), longGrants(1, 500), "more than the 512", codes.Internal},
+		{"STS refuses a server-side exchange", &fakeSTS{t: t, status: 400, body: `{"error":"invalid_request"}`}, staticSource(now.Add(time.Hour)), longGrants(1, 483), "400", codes.Unknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := newTestIssuer(t, tc.sts, tc.source, clock)
@@ -978,6 +980,74 @@ func TestIssue_Errors(t *testing.T) {
 	}
 }
 
+func TestIssue_FallsBackToServerSideForABoundaryTooLarge(t *testing.T) {
+	now := time.Date(2026, 10, 14, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name       string
+		grants     []actorscope.Grant
+		serverSide bool
+	}{
+		{"512-byte object prefix", longGrants(1, 482), false},
+		{"513-byte object prefix", longGrants(1, 483), true},
+		{"boundary over 4096 bytes", longGrants(10, 400), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sts := &fakeSTS{t: t}
+			i := newTestIssuer(t, sts, staticSource(now.Add(time.Hour)), func() time.Time { return now })
+			tok, err := i.Issue(t.Context(), "9f1e", tc.grants, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.HasPrefix(tok.AccessToken, "downscoped-"); got != tc.serverSide {
+				t.Fatalf("server-side token = %v, want %v (token %q)", got, tc.serverSide, tok.AccessToken)
+			}
+			if !tc.serverSide {
+				return
+			}
+			if got := sts.last["requested_token_type"]; got != accessTokenType {
+				t.Errorf("requested_token_type = %q, want %q", got, accessTokenType)
+			}
+			var opts struct {
+				AccessBoundary struct {
+					AccessBoundaryRules []struct {
+						AvailableResource     string   `json:"availableResource"`
+						AvailablePermissions  []string `json:"availablePermissions"`
+						AvailabilityCondition struct {
+							Expression string `json:"expression"`
+						} `json:"availabilityCondition"`
+					} `json:"accessBoundaryRules"`
+				} `json:"accessBoundary"`
+			}
+			if err := json.Unmarshal([]byte(sts.last["options"]), &opts); err != nil {
+				t.Fatalf("options is not a boundary: %v", err)
+			}
+			rules, err := gcsboundary.FromGrants(tc.grants)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := opts.AccessBoundary.AccessBoundaryRules
+			if len(got) != len(rules) {
+				t.Fatalf("options has %d rules, want %d", len(got), len(rules))
+			}
+			for n, want := range rules {
+				if got[n].AvailableResource != want.Resource || !slices.Equal(got[n].AvailablePermissions, want.Permissions) || got[n].AvailabilityCondition.Expression != want.Condition {
+					t.Errorf("rule %d = %+v, want %+v", n, got[n], want)
+				}
+			}
+		})
+	}
+}
+
+func TestIssue_ServerSideKeepsTheCallersContextError(t *testing.T) {
+	now := time.Date(2026, 10, 14, 10, 0, 0, 0, time.UTC)
+	i := newTestIssuer(t, &fakeSTS{t: t}, staticSource(now.Add(time.Hour)), func() time.Time { return now })
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := i.Issue(ctx, "9f1e", longGrants(1, 483), false); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Issue = %v, want context.Canceled", err)
+	}
+}
+
 func manyGrants(n int) []actorscope.Grant {
 	var gs []actorscope.Grant
 	for i := range n {
@@ -986,8 +1056,8 @@ func manyGrants(n int) []actorscope.Grant {
 	return gs
 }
 
-// longGrants is n grants whose paths are length bytes, each within the
-// literal limit, so only the boundary's total size is over.
+// longGrants is n grants whose paths are length bytes. Each grant's object
+// prefix in the condition is 30 bytes longer.
 func longGrants(n, length int) []actorscope.Grant {
 	var gs []actorscope.Grant
 	for i := range n {

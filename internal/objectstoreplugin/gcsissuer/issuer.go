@@ -20,11 +20,13 @@
 // which the pod's own identity impersonates through the IAM Credentials API.
 // GCS audit logs then name that account rather than ate-api-server. Each
 // source token is exchanged at STS once, for an intermediary token and a
-// session key. Every downscoped token is then minted locally, with the actor's
+// session key. Downscoped tokens are then minted locally, with the actor's
 // Credential Access Boundary encrypted into it, so STS sees one call per source
-// token rather than one per actor. A downscoped token expires with the
+// token instead of one per actor. A downscoped token expires with the
 // intermediary token. STS gives that the source token's remaining life, and
-// the issuer never lets it outlive the source token.
+// the issuer never lets it outlive the source token. A boundary too large for
+// a locally minted token, from a long storage location, goes to STS instead,
+// which downscopes that actor's token itself.
 package gcsissuer
 
 import (
@@ -47,6 +49,7 @@ import (
 	"go.ate.dev/substrate/internal/objectstoreplugin/actorscope"
 	"go.ate.dev/substrate/internal/objectstoreplugin/credential"
 	"go.ate.dev/substrate/internal/objectstoreplugin/gcsboundary"
+	"go.ate.dev/substrate/internal/resources"
 )
 
 const (
@@ -147,12 +150,13 @@ func New(ctx context.Context, account string, opts ...Option) (*Issuer, error) {
 // Issue returns a token downscoped to grants for the actor. A cached token is
 // returned while it covers the grants and has at least minServeLifetime left,
 // unless force is set, which mints regardless and is what the node plugin
-// sends after GCS refused a token. A forced mint still uses the stored
-// intermediary token: a new one for the same source token carries the same
-// permissions, and an STS call on every refusal would bring back the per-actor
-// calls this package avoids.
+// sends after GCS refused a token. A forced locally minted token still uses
+// the stored intermediary token: a new one for the same source token carries
+// the same permissions, and an STS call on every refusal would bring back the
+// per-actor calls this package avoids.
 //
 // A minted token expires with the intermediary token it was minted from, which
+// expires no later than its source token. A token STS downscopes itself also
 // expires no later than its source token. Normally a minted token starts with
 // at least minServeLifetime: the source token is fetched again once less than
 // sourceRefreshMargin is left, and mints keep using the previous intermediary
@@ -218,6 +222,10 @@ func (i *Issuer) mint(ctx context.Context, grants []actorscope.Grant) (credentia
 	plain, err := encode(i.cel, rules)
 	if err != nil {
 		return credential.Token{}, status.Errorf(codes.Internal, "while encoding the access boundary: %v", err)
+	}
+	tooLong := func(r gcsboundary.Rule) bool { return len(r.ObjectPrefix) > resources.MaxGCSResourceName }
+	if len(plain) > maxBoundary || slices.ContainsFunc(rules, tooLong) {
+		return i.exchangeServerSide(ctx, rules)
 	}
 	in, err := i.currentIntermediary(ctx)
 	if err != nil {

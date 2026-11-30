@@ -37,6 +37,7 @@ import (
 	"golang.org/x/sync/singleflight"
 	"google.golang.org/protobuf/proto"
 
+	"go.ate.dev/substrate/internal/objectstoreplugin/credential"
 	"go.ate.dev/substrate/internal/objectstoreplugin/gcsboundary"
 	pb "go.ate.dev/substrate/internal/proto/clientsideboundarypb"
 )
@@ -58,9 +59,9 @@ const (
 	// maxSTSResponse bounds what is read of an STS response, which is under
 	// a few KiB when valid. An error quotes at most the first KiB.
 	maxSTSResponse = 64 << 10
-	// maxBoundary is the largest serialized boundary GCS accepts, in bytes.
-	// GCS refuses a token with a larger one with a 401 that does not say why.
-	// We measured the limit. It is not documented.
+	// maxBoundary is the largest serialized boundary GCS accepts in a locally
+	// minted token, in bytes. GCS refuses a token with a larger one with a 401
+	// that does not say why. We measured the limit. It is not documented.
 	maxBoundary = 4096
 	// minRetryDelay is how long exchanges pause after one failure. Each further
 	// failure doubles the pause, up to stsTimeout.
@@ -189,59 +190,12 @@ func (i *Issuer) stored(src *oauth2.Token) *intermediary {
 }
 
 func (i *Issuer) exchangeIntermediary(ctx context.Context, src *oauth2.Token) (*intermediary, error) {
-	form := url.Values{
-		"grant_type":           {tokenExchangeGrant},
-		"subject_token_type":   {accessTokenType},
-		"subject_token":        {src.AccessToken},
-		"requested_token_type": {intermediaryTokenType},
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, stsTokenURL, strings.NewReader(form.Encode()))
+	r, expiry, err := i.postSTS(ctx, src, intermediaryTokenType, "")
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	resp, err := i.client.Do(req)
-	if err != nil {
-		// Formatted with %v so a timeout of the exchange's own deadline does not
-		// reach the caller as context.DeadlineExceeded.
-		return nil, fmt.Errorf("while exchanging at STS: %v", err)
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSTSResponse))
-	if err != nil {
-		return nil, fmt.Errorf("while reading the STS response: %v", err)
-	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("while exchanging at STS: status %d: %.1024s", resp.StatusCode, body)
-	}
-	var r struct {
-		AccessToken string `json:"access_token"`
-		ExpiresIn   int64  `json:"expires_in"`
-		SessionKey  string `json:"access_boundary_session_key"`
-	}
-	if err := json.Unmarshal(body, &r); err != nil {
-		return nil, fmt.Errorf("while decoding the STS response: %w", err)
-	}
-	if r.AccessToken == "" {
-		return nil, errors.New("STS returned no access token")
-	}
 	if r.SessionKey == "" {
 		return nil, errors.New("STS returned no session key")
-	}
-	// For a service account's source token, STS reports the token's remaining
-	// life, less a second. Google's Java library says it reports nothing for
-	// other tokens. The intermediary is not trusted past the source token
-	// either way.
-	expiry := src.Expiry
-	if r.ExpiresIn > 0 {
-		if sts := i.now().Add(time.Duration(r.ExpiresIn) * time.Second); expiry.IsZero() || sts.Before(expiry) {
-			expiry = sts
-		}
-	}
-	if expiry.IsZero() {
-		// Without an expiry the node plugin could not know when to stop using
-		// the token.
-		return nil, errors.New("intermediary token has no expiry")
 	}
 	// Java's decoder accepts the key with or without padding.
 	rawKey, err := base64.RawStdEncoding.DecodeString(strings.TrimRight(r.SessionKey, "="))
@@ -257,6 +211,110 @@ func (i *Issuer) exchangeIntermediary(ctx context.Context, src *oauth2.Token) (*
 		return nil, fmt.Errorf("while loading the session key: %w", err)
 	}
 	return &intermediary{token: r.AccessToken, expiry: expiry, aead: a}, nil
+}
+
+// exchangeServerSide exchanges the source token at STS for a token STS
+// downscopes to rules itself. It costs an STS call per mint, so mint uses it
+// only for a boundary a locally minted token cannot carry.
+func (i *Issuer) exchangeServerSide(ctx context.Context, rules []gcsboundary.Rule) (credential.Token, error) {
+	src, err := i.source.Token()
+	if err != nil {
+		// Formatted with %v so an IAM error code or timeout does not reach the
+		// caller as a code of its own.
+		return credential.Token{}, fmt.Errorf("while getting the source token: %v", err)
+	}
+	type condition struct {
+		Expression string `json:"expression"`
+	}
+	type rule struct {
+		AvailableResource     string    `json:"availableResource"`
+		AvailablePermissions  []string  `json:"availablePermissions"`
+		AvailabilityCondition condition `json:"availabilityCondition"`
+	}
+	var opts struct {
+		AccessBoundary struct {
+			AccessBoundaryRules []rule `json:"accessBoundaryRules"`
+		} `json:"accessBoundary"`
+	}
+	for _, r := range rules {
+		opts.AccessBoundary.AccessBoundaryRules = append(opts.AccessBoundary.AccessBoundaryRules, rule{r.Resource, r.Permissions, condition{r.Condition}})
+	}
+	b, err := json.Marshal(opts)
+	if err != nil {
+		return credential.Token{}, err
+	}
+	xctx, cancel := context.WithTimeout(ctx, stsTimeout)
+	defer cancel()
+	r, expiry, err := i.postSTS(xctx, src, accessTokenType, string(b))
+	if err != nil {
+		if cerr := ctx.Err(); cerr != nil {
+			return credential.Token{}, cerr
+		}
+		return credential.Token{}, err
+	}
+	return credential.Token{AccessToken: r.AccessToken, Expiry: expiry}, nil
+}
+
+// stsResponse is what the issuer reads of an STS token exchange response.
+type stsResponse struct {
+	AccessToken string `json:"access_token"`
+	ExpiresIn   int64  `json:"expires_in"`
+	SessionKey  string `json:"access_boundary_session_key"`
+}
+
+// postSTS exchanges src at STS for a token of type requested, with options
+// when set, and returns the response and the token's expiry.
+func (i *Issuer) postSTS(ctx context.Context, src *oauth2.Token, requested, options string) (stsResponse, time.Time, error) {
+	form := url.Values{
+		"grant_type":           {tokenExchangeGrant},
+		"subject_token_type":   {accessTokenType},
+		"subject_token":        {src.AccessToken},
+		"requested_token_type": {requested},
+	}
+	if options != "" {
+		form.Set("options", options)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, stsTokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return stsResponse{}, time.Time{}, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	resp, err := i.client.Do(req)
+	if err != nil {
+		// Formatted with %v so a timeout of the exchange's own deadline does not
+		// reach the caller as context.DeadlineExceeded.
+		return stsResponse{}, time.Time{}, fmt.Errorf("while exchanging at STS: %v", err)
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSTSResponse))
+	if err != nil {
+		return stsResponse{}, time.Time{}, fmt.Errorf("while reading the STS response: %v", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return stsResponse{}, time.Time{}, fmt.Errorf("while exchanging at STS: status %d: %.1024s", resp.StatusCode, body)
+	}
+	var r stsResponse
+	if err := json.Unmarshal(body, &r); err != nil {
+		return stsResponse{}, time.Time{}, fmt.Errorf("while decoding the STS response: %w", err)
+	}
+	if r.AccessToken == "" {
+		return stsResponse{}, time.Time{}, errors.New("STS returned no access token")
+	}
+	// For a service account's source token, STS reports the token's remaining
+	// life, less a second. Google's Java library says it reports nothing for
+	// other tokens. The token is not trusted past the source token either way.
+	expiry := src.Expiry
+	if r.ExpiresIn > 0 {
+		if sts := i.now().Add(time.Duration(r.ExpiresIn) * time.Second); expiry.IsZero() || sts.Before(expiry) {
+			expiry = sts
+		}
+	}
+	if expiry.IsZero() {
+		// Without an expiry the node plugin could not know when to stop using
+		// the token.
+		return stsResponse{}, time.Time{}, errors.New("the exchanged token has no expiry")
+	}
+	return r, expiry, nil
 }
 
 // encode serializes rules as the ClientSideAccessBoundary STS decrypts. A
@@ -282,14 +340,7 @@ func encode(env *cel.Env, rules []gcsboundary.Rule) ([]byte, error) {
 			CompiledAvailabilityCondition: cond,
 		})
 	}
-	out, err := proto.Marshal(&b)
-	if err != nil {
-		return nil, err
-	}
-	if len(out) > maxBoundary {
-		return nil, fmt.Errorf("the access boundary is %d bytes, more than the %d GCS accepts", len(out), maxBoundary)
-	}
-	return out, nil
+	return proto.Marshal(&b)
 }
 
 // seal encrypts the boundary with the session key and appends it to the

@@ -70,7 +70,8 @@ This binary's, GCS and S3:
 - `internal/objectstoreplugin/gcsboundary`: grants to Credential Access Boundary
   rules.
 - `internal/objectstoreplugin/gcsissuer`: the GCS `Issuer`, one STS exchange
-  per source token, local minting and the token cache.
+  per source token, local minting, an STS exchange per actor for a boundary
+  too large to mint locally, and the token cache.
 - `internal/proto/clientsideboundarypb`: the Credential Access Boundary
   `gcsissuer` encrypts into each token, in Google's format.
 - `internal/objectstoreplugin/exchangeclient`: the node side on GCS, the
