@@ -455,8 +455,8 @@ type decodeContentResult struct {
 // (older snapshots, or the non-file upload path). When out is an *os.File the plain
 // path writes SPARSE (skips zero blocks → holes) so only the resident set is
 // written, not a dense multi-GiB image. It touches only io, so it is unit-testable
-// without an object store, mirroring writeContent. parallel selects
-// parZstdReader over the serial decoder.
+// without an object store, mirroring writeContent. parallel is passed to
+// newZstdReader.
 func decodeContent(out io.Writer, src io.Reader, parallel bool) (decodeContentResult, error) {
 	magic := make([]byte, len(sparseMagic))
 	n, rerr := io.ReadFull(src, magic)

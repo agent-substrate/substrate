@@ -20,6 +20,7 @@ import (
 	"errors"
 	"io"
 	"math/rand"
+	"runtime"
 	"slices"
 	"testing"
 
@@ -89,6 +90,39 @@ func TestParZstdReaderRoundTrip(t *testing.T) {
 		}
 		if !bytes.Equal(got, data) {
 			t.Fatalf("n=%d: round trip mismatch (got %d bytes)", n, len(got))
+		}
+	}
+}
+
+// On one CPU, newZstdReader uses the serial decoder even when asked for parallel.
+func TestNewZstdReaderPicksSerialOnOneCPU(t *testing.T) {
+	data := compressibleData(t, parZstdChunk+12345)
+	stream := parFrames(t, data)
+	prev := runtime.GOMAXPROCS(0)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prev) })
+	for _, tc := range []struct {
+		procs   int
+		wantPar bool
+	}{
+		{procs: 1, wantPar: false},
+		{procs: 2, wantPar: true},
+	} {
+		runtime.GOMAXPROCS(tc.procs)
+		r, err := newZstdReader(bytes.NewReader(stream), true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, isPar := r.(*parZstdReader)
+		got, err := io.ReadAll(r)
+		r.Close()
+		if err != nil {
+			t.Fatalf("procs=%d: %v", tc.procs, err)
+		}
+		if isPar != tc.wantPar {
+			t.Errorf("procs=%d: parZstdReader=%v, want %v", tc.procs, isPar, tc.wantPar)
+		}
+		if !bytes.Equal(got, data) {
+			t.Errorf("procs=%d: round trip mismatch (got %d bytes)", tc.procs, len(got))
 		}
 	}
 }

@@ -461,34 +461,37 @@ func TestWriteDecodeContentRoundTrip(t *testing.T) {
 			t.Errorf("writeContent logicalBytes=%d, want %d", wres.logicalBytes, size)
 		}
 
-		dstPath := filepath.Join(dir, "dst")
-		dst, err := os.Create(dstPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer dst.Close()
-		dres, err := decodeContent(dst, &buf, true)
-		if err != nil {
-			t.Fatalf("decodeContent: %v", err)
-		}
-		if !dres.sparse {
-			t.Error("decodeContent: sparse=false for a sparse-extent stream")
-		}
-		if dres.logicalBytes != size {
-			t.Errorf("decodeContent logicalBytes=%d, want %d", dres.logicalBytes, size)
-		}
+		encoded := buf.Bytes()
+		forEachDecodePath(t, func(t *testing.T, parallel bool) {
+			dstPath := filepath.Join(t.TempDir(), "dst")
+			dst, err := os.Create(dstPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer dst.Close()
+			dres, err := decodeContent(dst, bytes.NewReader(encoded), parallel)
+			if err != nil {
+				t.Fatalf("decodeContent: %v", err)
+			}
+			if !dres.sparse {
+				t.Error("decodeContent: sparse=false for a sparse-extent stream")
+			}
+			if dres.logicalBytes != size {
+				t.Errorf("decodeContent logicalBytes=%d, want %d", dres.logicalBytes, size)
+			}
 
-		want, err := os.ReadFile(srcPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := os.ReadFile(dstPath)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !bytes.Equal(got, want) {
-			t.Fatalf("sparse round-trip mismatch: len(got)=%d len(want)=%d", len(got), len(want))
-		}
+			want, err := os.ReadFile(srcPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := os.ReadFile(dstPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !bytes.Equal(got, want) {
+				t.Fatalf("sparse round-trip mismatch: len(got)=%d len(want)=%d", len(got), len(want))
+			}
+		})
 	})
 
 	t.Run("plain reader", func(t *testing.T) {
@@ -501,13 +504,16 @@ func TestWriteDecodeContentRoundTrip(t *testing.T) {
 		if wres.sparse {
 			t.Error("writeContent: sparse=true for a non-file reader")
 		}
-		var out bytes.Buffer
-		if _, err := decodeContent(&out, &buf, true); err != nil {
-			t.Fatalf("decodeContent: %v", err)
-		}
-		if !bytes.Equal(out.Bytes(), want) {
-			t.Fatalf("plain round-trip mismatch: len(got)=%d len(want)=%d", out.Len(), len(want))
-		}
+		encoded := buf.Bytes()
+		forEachDecodePath(t, func(t *testing.T, parallel bool) {
+			var out bytes.Buffer
+			if _, err := decodeContent(&out, bytes.NewReader(encoded), parallel); err != nil {
+				t.Fatalf("decodeContent: %v", err)
+			}
+			if !bytes.Equal(out.Bytes(), want) {
+				t.Fatalf("plain round-trip mismatch: len(got)=%d len(want)=%d", out.Len(), len(want))
+			}
+		})
 	})
 }
 
