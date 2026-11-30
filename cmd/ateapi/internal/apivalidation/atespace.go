@@ -18,29 +18,30 @@ import (
 	"context"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/preview"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-func ValidateCreateAtespaceRequest(ctx context.Context, req *ateapi.CreateAtespaceRequest) field.ErrorList {
+func ValidateCreateAtespaceRequest(ctx context.Context, gates *preview.Gates, req *ateapi.CreateAtespaceRequest) field.ErrorList {
 	// Call the generated validation.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_CreateAtespaceRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateGetAtespaceRequest(ctx context.Context, req *ateapi.GetAtespaceRequest) field.ErrorList {
+func ValidateGetAtespaceRequest(ctx context.Context, gates *preview.Gates, req *ateapi.GetAtespaceRequest) field.ErrorList {
 	// Call the generated validation.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_GetAtespaceRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateListAtespacesRequest(ctx context.Context, req *ateapi.ListAtespacesRequest) field.ErrorList {
+func ValidateListAtespacesRequest(ctx context.Context, gates *preview.Gates, req *ateapi.ListAtespacesRequest) field.ErrorList {
 	// Call the generated validation.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_ListAtespacesRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateDeleteAtespaceRequest(ctx context.Context, req *ateapi.DeleteAtespaceRequest) field.ErrorList {
+func ValidateDeleteAtespaceRequest(ctx context.Context, gates *preview.Gates, req *ateapi.DeleteAtespaceRequest) field.ErrorList {
 	// Call the generated validation.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_DeleteAtespaceRequest(ctx, op, nil, req, nil)
 }

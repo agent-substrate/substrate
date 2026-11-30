@@ -27,6 +27,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store/storetest"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 )
 
 const (
@@ -78,7 +79,7 @@ func TestRequestActorSuspend(t *testing.T) {
 		Status:   &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED},
 	}
 	control := &fakeControl{resp: &ateapi.SuspendActorResponse{Actor: suspended}}
-	s := New(st, control, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, control, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 
 	got, err := s.RequestActorSuspend(
 		ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode)),
@@ -126,7 +127,7 @@ func TestRequestActorSuspend_OnlyForHostedActors(t *testing.T) {
 			seedReportedWorker(t, st, testNode, &ateapi.WorkerResources{Actors: 1})
 			actor := seedHostedActor(t, st, tc.assignedWorker)
 			control := &fakeControl{}
-			s := New(st, control, testAteletSPIFFEID, nil, "", nil)
+			s := New(st, control, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 
 			uid := tc.requestedUID
 			if uid == "" {
@@ -152,7 +153,7 @@ func TestRequestActorSuspend_Errors(t *testing.T) {
 	actor := seedHostedActor(t, st, testWorkerName)
 	uid := actor.GetMetadata().GetUid()
 	control := &fakeControl{}
-	s := New(st, control, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, control, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode))
 
 	tests := []struct {
@@ -217,7 +218,7 @@ func TestRequestActorSuspend_PassesThroughTheWorkflowsRefusal(t *testing.T) {
 	seedReportedWorker(t, st, testNode, &ateapi.WorkerResources{Actors: 1})
 	actor := seedHostedActor(t, st, testWorkerName)
 	control := &fakeControl{err: apierror.FailedPrecondition("Actor is RESUMING")}
-	s := New(st, control, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, control, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 
 	_, err := s.RequestActorSuspend(
 		ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode)),

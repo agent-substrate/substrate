@@ -33,27 +33,26 @@ func ateDeepEqual[T any](a, b T) bool {
 	return resources.DeepEqual(a, b)
 }
 
-// MakeCreateOp returns an operation.Operation for a create operation. It
-// defines no preview gates, so it is only for messages without gated fields.
-func MakeCreateOp() operation.Operation {
-	return operation.Operation{Type: operation.Create}
-}
-
-// MakeUpdateOp returns an operation.Operation for an update operation. It
-// defines no preview gates, so it is only for messages without gated fields.
-func MakeUpdateOp() operation.Operation {
-	return operation.Operation{Type: operation.Update}
-}
-
-// makeGatedOp returns an operation.Operation of type typ with the preview
-// gates enabled in gates. If ctx has opted-out of preview features, all gates
+// MakeCreateOp returns an operation.Operation for a create operation with the
+// preview gates in gates. If ctx has opted out of preview features, all gates
 // are disabled (see preview.Header).
-func makeGatedOp(ctx context.Context, typ operation.Type, gates *preview.Gates) operation.Operation {
-	options := gates.OptionGetter()
+func MakeCreateOp(ctx context.Context, gates *preview.Gates) operation.Operation {
+	return operation.Operation{Type: operation.Create, OptionGetter: optionsFor(ctx, gates)}
+}
+
+// MakeUpdateOp returns an operation.Operation for an update operation with the
+// preview gates in gates. If ctx has opted out of preview features, all gates
+// are disabled (see preview.Header).
+func MakeUpdateOp(ctx context.Context, gates *preview.Gates) operation.Operation {
+	return operation.Operation{Type: operation.Update, OptionGetter: optionsFor(ctx, gates)}
+}
+
+// optionsFor returns a getter for the preview gates enabled for ctx.
+func optionsFor(ctx context.Context, gates *preview.Gates) operation.OptionGetter {
 	if preview.IsOptedOut(ctx) {
-		options = gates.DisabledOptionGetter()
+		return gates.DisabledOptionGetter()
 	}
-	return operation.Operation{Type: typ, OptionGetter: options}
+	return gates.OptionGetter()
 }
 
 // ValidateCustom_ResourceMetadata checks the server-stamped timestamps: each,

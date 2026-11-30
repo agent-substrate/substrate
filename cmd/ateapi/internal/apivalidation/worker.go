@@ -18,98 +18,99 @@ import (
 	"context"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"k8s.io/apimachinery/pkg/api/operation"
 	"k8s.io/apimachinery/pkg/api/validate"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-func ValidateListWorkerActorAssignmentsRequest(ctx context.Context, req *ateapi.ListWorkerActorAssignmentsRequest) field.ErrorList {
-	op := MakeCreateOp()
+func ValidateListWorkerActorAssignmentsRequest(ctx context.Context, gates *preview.Gates, req *ateapi.ListWorkerActorAssignmentsRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_ListWorkerActorAssignmentsRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateListWorkersRequest(ctx context.Context, req *ateapi.ListWorkersRequest) field.ErrorList {
+func ValidateListWorkersRequest(ctx context.Context, gates *preview.Gates, req *ateapi.ListWorkersRequest) field.ErrorList {
 	// Call the generated validation.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_ListWorkersRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateGetWorkerRequest(ctx context.Context, req *ateapi.GetWorkerRequest) field.ErrorList {
+func ValidateGetWorkerRequest(ctx context.Context, gates *preview.Gates, req *ateapi.GetWorkerRequest) field.ErrorList {
 	// Call the generated validation.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_GetWorkerRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateCreateWorkerRequest(ctx context.Context, req *ateapi.CreateWorkerRequest) field.ErrorList {
+func ValidateCreateWorkerRequest(ctx context.Context, gates *preview.Gates, req *ateapi.CreateWorkerRequest) field.ErrorList {
 	// Call the generated validation.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_CreateWorkerRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateUpdateWorkerRequest(ctx context.Context, req *ateapi.UpdateWorkerRequest) field.ErrorList {
+func ValidateUpdateWorkerRequest(ctx context.Context, gates *preview.Gates, req *ateapi.UpdateWorkerRequest) field.ErrorList {
 	// Call the generated validation.
 	// We model this as a create rather than an update because updates assume
 	// the existence of a "current" value, which we do not have yet.  This is
 	// validating the request itself. The result will be validated later, after
 	// we have a current value to compare against.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_UpdateWorkerRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateDeleteWorkerRequest(ctx context.Context, req *ateapi.DeleteWorkerRequest) field.ErrorList {
+func ValidateDeleteWorkerRequest(ctx context.Context, gates *preview.Gates, req *ateapi.DeleteWorkerRequest) field.ErrorList {
 	// Call the generated validation. The preconditions in options are each
 	// optional: a zero value waives that guard, so only non-zero values are
 	// checked for shape.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_DeleteWorkerRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateDrainWorkerRequest(ctx context.Context, req *ateapi.DrainWorkerRequest) field.ErrorList {
+func ValidateDrainWorkerRequest(ctx context.Context, gates *preview.Gates, req *ateapi.DrainWorkerRequest) field.ErrorList {
 	// Call the generated validation.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_DrainWorkerRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateAcquireWorkerEpochRequest(ctx context.Context, req *ateapi.AcquireWorkerEpochRequest) field.ErrorList {
-	op := MakeCreateOp()
+func ValidateAcquireWorkerEpochRequest(ctx context.Context, gates *preview.Gates, req *ateapi.AcquireWorkerEpochRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_AcquireWorkerEpochRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateRegisterWorkerRequest(ctx context.Context, req *ateapi.RegisterWorkerRequest) field.ErrorList {
-	op := MakeCreateOp()
+func ValidateRegisterWorkerRequest(ctx context.Context, gates *preview.Gates, req *ateapi.RegisterWorkerRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_RegisterWorkerRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateSetWorkerSandboxRuntimesRequest(ctx context.Context, req *ateapi.SetWorkerSandboxRuntimesRequest) field.ErrorList {
-	op := MakeCreateOp()
+func ValidateSetWorkerSandboxRuntimesRequest(ctx context.Context, gates *preview.Gates, req *ateapi.SetWorkerSandboxRuntimesRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_SetWorkerSandboxRuntimesRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateRequestActorSuspendRequest(ctx context.Context, req *ateapi.RequestActorSuspendRequest) field.ErrorList {
-	op := MakeCreateOp()
+func ValidateRequestActorSuspendRequest(ctx context.Context, gates *preview.Gates, req *ateapi.RequestActorSuspendRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_RequestActorSuspendRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateReportActorCrashedRequest(ctx context.Context, req *ateapi.ReportActorCrashedRequest) field.ErrorList {
-	op := operation.Operation{Type: operation.Create}
+func ValidateReportActorCrashedRequest(ctx context.Context, gates *preview.Gates, req *ateapi.ReportActorCrashedRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_ReportActorCrashedRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateMarkWorkerAvailableRequest(ctx context.Context, req *ateapi.MarkWorkerAvailableRequest) field.ErrorList {
+func ValidateMarkWorkerAvailableRequest(ctx context.Context, gates *preview.Gates, req *ateapi.MarkWorkerAvailableRequest) field.ErrorList {
 	// Call the generated validation.
-	op := operation.Operation{Type: operation.Create}
+	op := MakeCreateOp(ctx, gates)
 	return Validate_MarkWorkerAvailableRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateMarkWorkerUnavailableRequest(ctx context.Context, req *ateapi.MarkWorkerUnavailableRequest) field.ErrorList {
+func ValidateMarkWorkerUnavailableRequest(ctx context.Context, gates *preview.Gates, req *ateapi.MarkWorkerUnavailableRequest) field.ErrorList {
 	// Call the generated validation.
-	op := operation.Operation{Type: operation.Create}
+	op := MakeCreateOp(ctx, gates)
 	return Validate_MarkWorkerUnavailableRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateReportActorSnapshotStateRequest(ctx context.Context, req *ateapi.ReportActorSnapshotStateRequest) field.ErrorList {
-	op := operation.Operation{Type: operation.Create}
+func ValidateReportActorSnapshotStateRequest(ctx context.Context, gates *preview.Gates, req *ateapi.ReportActorSnapshotStateRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	errs := Validate_ReportActorSnapshotStateRequest(ctx, op, nil, req, nil)
 	// A report with neither latest_local nor uploading is a detach, which
 	// names the snapshot it made durable.
@@ -122,9 +123,9 @@ func ValidateReportActorSnapshotStateRequest(ctx context.Context, req *ateapi.Re
 // validateWorkerUpdate validates a Worker against the previous stored value.
 // It is what enforces the immutable fields, which need an old value to compare
 // against.
-func ValidateWorkerUpdate(ctx context.Context, fldPath *field.Path, newVal, oldVal *ateapi.Worker, requireStatus bool) field.ErrorList {
+func ValidateWorkerUpdate(ctx context.Context, gates *preview.Gates, fldPath *field.Path, newVal, oldVal *ateapi.Worker, requireStatus bool) field.ErrorList {
 	// Call the generated validation.
-	op := MakeUpdateOp()
+	op := MakeUpdateOp(ctx, gates)
 	errs := Validate_Worker(ctx, op, fldPath, newVal, oldVal)
 	if requireStatus {
 		// Status is optional in the schema, but is actually required to be set

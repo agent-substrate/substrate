@@ -81,7 +81,7 @@ func (s *ServiceImpl) CreateActorTemplate(ctx context.Context, inTemplate *ateap
 }
 
 func (s *RPCService) GetActorTemplate(ctx context.Context, req *ateapi.GetActorTemplateRequest) (*ateapi.ActorTemplate, error) {
-	if errs := apivalidation.ValidateGetActorTemplateRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateGetActorTemplateRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -102,7 +102,7 @@ func (s *ServiceImpl) GetActorTemplate(ctx context.Context, templateRef resource
 }
 
 func (s *RPCService) ListActorTemplates(ctx context.Context, req *ateapi.ListActorTemplatesRequest) (*ateapi.ListActorTemplatesResponse, error) {
-	if errs := apivalidation.ValidateListActorTemplatesRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateListActorTemplatesRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -122,7 +122,7 @@ func (s *ServiceImpl) ListActorTemplates(ctx context.Context, atespace string, o
 }
 
 func (s *RPCService) DeleteActorTemplate(ctx context.Context, req *ateapi.DeleteActorTemplateRequest) (*ateapi.ActorTemplate, error) {
-	if errs := apivalidation.ValidateDeleteActorTemplateRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateDeleteActorTemplateRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	return s.actorWorkflow.DeleteActorTemplate(ctx, resources.ActorTemplateRefFromObjectRef(req.GetActorTemplate()), toDeletePreconditions(req.GetOptions()))

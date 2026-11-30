@@ -25,7 +25,6 @@ import (
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/protobuf/types/known/timestamppb"
-	"k8s.io/apimachinery/pkg/api/operation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -368,9 +367,10 @@ func TestValidateGetActorTemplateRequest(t *testing.T) {
 		&ateapi.GetActorTemplateRequest{ActorTemplate: &ateapi.ObjectRef{Atespace: "ns1"}},
 		field.ErrorList{field.Required(field.NewPath("actor_template", "name"), "")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateGetActorTemplateRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateGetActorTemplateRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -401,9 +401,10 @@ func TestValidateListActorTemplatesRequest(t *testing.T) {
 		&ateapi.ListActorTemplatesRequest{Options: &ateapi.ListOptions{PageSize: -1}},
 		field.ErrorList{field.Invalid(field.NewPath("options", "page_size"), int32(-1), "").WithOrigin("minimum")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateListActorTemplatesRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateListActorTemplatesRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -430,9 +431,10 @@ func TestValidateDeleteActorTemplateRequest(t *testing.T) {
 		&ateapi.DeleteActorTemplateRequest{ActorTemplate: &ateapi.ObjectRef{Atespace: "ns1"}},
 		field.ErrorList{field.Required(field.NewPath("actor_template", "name"), "")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateDeleteActorTemplateRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateDeleteActorTemplateRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -1000,7 +1002,7 @@ func TestValidateActorTemplate(t *testing.T) {
 			}
 			assertValidate(t, func(gates *preview.Gates) field.ErrorList {
 				ctx := context.Background()
-				op := makeGatedOp(ctx, operation.Create, gates)
+				op := MakeCreateOp(ctx, gates)
 				return Validate_ActorTemplate(ctx, op, nil, tmpl, nil)
 			}, tt.want, tt.wantWithPreview)
 		})

@@ -115,7 +115,7 @@ func TestValidateActorStatusCrash(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, apivalidation.ValidateActorUpdate(context.Background(), nil, tt.newVal, tt.oldVal, true), tt.want)
+			assertValidateErr(t, apivalidation.ValidateActorUpdate(context.Background(), testGates, nil, tt.newVal, tt.oldVal, true), tt.want)
 		})
 	}
 }

@@ -22,33 +22,34 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/egresspolicy"
+	"go.ate.dev/substrate/internal/preview"
 	"k8s.io/apimachinery/pkg/api/operation"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-func ValidateCreateActorEgressPolicyRequest(ctx context.Context, req *ateapi.CreateActorEgressPolicyRequest) field.ErrorList {
-	op := MakeCreateOp()
+func ValidateCreateActorEgressPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.CreateActorEgressPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_CreateActorEgressPolicyRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateGetActorEgressPolicyRequest(ctx context.Context, req *ateapi.GetActorEgressPolicyRequest) field.ErrorList {
-	op := MakeCreateOp()
+func ValidateGetActorEgressPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.GetActorEgressPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_GetActorEgressPolicyRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateUpdateActorEgressPolicyRequest(ctx context.Context, req *ateapi.UpdateActorEgressPolicyRequest) field.ErrorList {
-	op := MakeCreateOp()
+func ValidateUpdateActorEgressPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.UpdateActorEgressPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_UpdateActorEgressPolicyRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateDeleteActorEgressPolicyRequest(ctx context.Context, req *ateapi.DeleteActorEgressPolicyRequest) field.ErrorList {
-	op := MakeCreateOp()
+func ValidateDeleteActorEgressPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.DeleteActorEgressPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_DeleteActorEgressPolicyRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateEgressPolicyUpdate(ctx context.Context, p *field.Path, newVal, oldVal *ateapi.EgressPolicy) field.ErrorList {
-	op := MakeUpdateOp()
+func ValidateEgressPolicyUpdate(ctx context.Context, gates *preview.Gates, p *field.Path, newVal, oldVal *ateapi.EgressPolicy) field.ErrorList {
+	op := MakeUpdateOp(ctx, gates)
 	return Validate_EgressPolicy(ctx, op, p, newVal, oldVal)
 }
 

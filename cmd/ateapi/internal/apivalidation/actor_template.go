@@ -27,31 +27,31 @@ import (
 
 func ValidateCreateActorTemplateRequest(ctx context.Context, gates *preview.Gates, req *ateapi.CreateActorTemplateRequest) field.ErrorList {
 	// Call the generated validation.
-	op := makeGatedOp(ctx, operation.Create, gates)
+	op := MakeCreateOp(ctx, gates)
 	return Validate_CreateActorTemplateRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateGetActorTemplateRequest(ctx context.Context, req *ateapi.GetActorTemplateRequest) field.ErrorList {
+func ValidateGetActorTemplateRequest(ctx context.Context, gates *preview.Gates, req *ateapi.GetActorTemplateRequest) field.ErrorList {
 	// Call the generated validation.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_GetActorTemplateRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateListActorTemplatesRequest(ctx context.Context, req *ateapi.ListActorTemplatesRequest) field.ErrorList {
+func ValidateListActorTemplatesRequest(ctx context.Context, gates *preview.Gates, req *ateapi.ListActorTemplatesRequest) field.ErrorList {
 	// Call the generated validation.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_ListActorTemplatesRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateDeleteActorTemplateRequest(ctx context.Context, req *ateapi.DeleteActorTemplateRequest) field.ErrorList {
+func ValidateDeleteActorTemplateRequest(ctx context.Context, gates *preview.Gates, req *ateapi.DeleteActorTemplateRequest) field.ErrorList {
 	// Call the generated validation.
-	op := MakeCreateOp()
+	op := MakeCreateOp(ctx, gates)
 	return Validate_DeleteActorTemplateRequest(ctx, op, nil, req, nil)
 }
 
 func ValidateActorTemplateUpdate(ctx context.Context, gates *preview.Gates, fldPath *field.Path, newVal, oldVal *ateapi.ActorTemplate) field.ErrorList {
 	// Call the generated validation.
-	op := makeGatedOp(ctx, operation.Update, gates)
+	op := MakeUpdateOp(ctx, gates)
 	return Validate_ActorTemplate(ctx, op, fldPath, newVal, oldVal)
 }
 

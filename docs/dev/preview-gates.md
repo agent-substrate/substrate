@@ -66,12 +66,10 @@ Gate the fields a **user** sets with a declarative validation tag in the
 neither, with the same gate. A field whose preview gate sets
 `allow_when_disabled` must not have the tag.
 
-The gate state reaches the validators through the `operation.Operation`.
-A `Validate*` wrapper whose message holds a gated field takes the server's
-`*preview.Gates` and builds its operation with `makeGatedOp(ctx, typ, gates)`,
-as `ValidateCreateActorTemplateRequest` does. `apivalidation.MakeCreateOp()`
-and `apivalidation.MakeUpdateOp()` define no gates, so a gated field validated
-with them fails with `undefined validation option`.
+The gate state reaches the validators through `operation.Operation`. Every
+`Validate*` wrapper in `cmd/ateapi/internal/apivalidation` takes `*preview.Gates`
+and builds its operation with `MakeCreateOp(ctx, gates)` or
+`MakeUpdateOp(ctx, gates)`, which attach the enabled gates for `ctx`.
 
 Unchanged values are not re-validated on update, so an object created while a
 gate was on stays usable after the gate is turned off.
@@ -110,7 +108,8 @@ for the request. Streaming methods cannot be gated.
 
 A binary builds its gates once with `preview.New(*previewFlags...)` and passes
 the `*preview.Gates` to the code that checks them. In ate-api, `RPCService`,
-`ServiceImpl`, `ActorWorkflow` and `WorkerWorkflow` each hold it as `gates`.
+`ServiceImpl`, `ActorWorkflow`, `WorkerWorkflow`, and `workerservice.Server`
+each hold it as `gates`.
 
 For a check made while handling a user request, use the context-aware form:
 

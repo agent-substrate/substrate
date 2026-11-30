@@ -26,6 +26,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/ateletauth/ateletauthtest"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store/storetest"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -46,7 +47,7 @@ func TestReportActorCrashed(t *testing.T) {
 	actor := seedHostedActor(t, st, testWorkerName)
 	uid := actor.GetMetadata().GetUid()
 	control := &fakeControl{crashResp: actor}
-	s := New(st, control, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, control, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 
 	if _, err := s.ReportActorCrashed(ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode)), crashRequest(uid)); err != nil {
 		t.Fatalf("ReportActorCrashed() failed: %v", err)
@@ -93,7 +94,7 @@ func TestReportActorCrashed_Refused(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			control := &fakeControl{}
-			s := New(st, control, testAteletSPIFFEID, nil, "", nil)
+			s := New(st, control, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 			_, err := s.ReportActorCrashed(tc.ctx, tc.req)
 			if got := apierror.Code(err); got != tc.want {
 				t.Fatalf("code = %v (err %v), want %v", got, err, tc.want)
