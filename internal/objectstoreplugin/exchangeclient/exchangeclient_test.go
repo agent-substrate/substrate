@@ -396,15 +396,31 @@ func TestSource_SharesTransportsAcrossActors(t *testing.T) {
 	s.now = func() time.Time { return now }
 	s.cache = lru.New(2)
 
+	getObject := func(ctx context.Context, c objectstorage.ObjectStorage, actor, object string) error {
+		rc, err := c.GetObject(ctx, "bucket", object)
+		if err != nil {
+			return err
+		}
+		got, readErr := io.ReadAll(rc)
+		if err := errors.Join(readErr, rc.Close()); err != nil {
+			return err
+		}
+		if want := "payload-" + actor; string(got) != want {
+			return fmt.Errorf("GetObject(%s) = %q, want %q", object, got, want)
+		}
+		return nil
+	}
+
 	// Open all transportPoolSize HTTP/2 connections before concurrent transfers
-	// so cold ALPN handshakes do not race.
+	// so cold ALPN handshakes do not race. Warm with GetObject because
+	// PutObject allocates a 64 MiB lookahead buffer per unbounded reader.
 	warmClient, err := s.Client(t.Context(), "actor-1", false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := range transportPoolSize {
-		if err := warmClient.PutObject(t.Context(), "bucket", fmt.Sprintf("actor-1/warm-%d", i), bytes.NewReader([]byte("snap"))); err != nil {
-			t.Fatalf("warm PutObject %d: %v", i, err)
+		if err := getObject(t.Context(), warmClient, "actor-1", fmt.Sprintf("actor-1/warm-%d", i)); err != nil {
+			t.Fatalf("warm GetObject %d: %v", i, err)
 		}
 	}
 	if got := totalConns.Load(); got != transportPoolSize {
@@ -432,26 +448,18 @@ func TestSource_SharesTransportsAcrossActors(t *testing.T) {
 	grp, gctx := errgroup.WithContext(t.Context())
 	for i := 2; i < 2+actors; i++ {
 		actor := fmt.Sprintf("actor-%d", i)
+		put := i < 4
 		grp.Go(func() error {
 			c, err := s.Client(gctx, actor, false)
 			if err != nil {
 				return err
 			}
-			if err := c.PutObject(gctx, "bucket", actor+"/put", bytes.NewReader([]byte("snap"))); err != nil {
-				return err
+			if put {
+				if err := c.PutObject(gctx, "bucket", actor+"/put", bytes.NewReader([]byte("snap"))); err != nil {
+					return err
+				}
 			}
-			rc, err := c.GetObject(gctx, "bucket", actor+"/get")
-			if err != nil {
-				return err
-			}
-			got, readErr := io.ReadAll(rc)
-			if err := errors.Join(readErr, rc.Close()); err != nil {
-				return err
-			}
-			if want := "payload-" + actor; string(got) != want {
-				return fmt.Errorf("GetObject(%s) = %q, want %q", actor, got, want)
-			}
-			return nil
+			return getObject(gctx, c, actor, actor+"/get")
 		})
 	}
 	if err := grp.Wait(); err != nil {
@@ -559,6 +567,34 @@ func TestNew_ExchangesAndCloses(t *testing.T) {
 	if _, err := s.Client(t.Context(), "actor-b", false); status.Code(err) != codes.Canceled {
 		t.Fatalf("Client() after Close() = %v, want Canceled", err)
 	}
+}
+
+type wrappedRoundTripper struct{ base http.RoundTripper }
+
+func (w wrappedRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	return w.base.RoundTrip(req)
+}
+
+func TestNew_WrappedDefaultTransport(t *testing.T) {
+	orig := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = orig })
+	http.DefaultTransport = wrappedRoundTripper{base: orig}
+
+	got := defaultBaseTransport()
+	if got == nil || !got.ForceAttemptHTTP2 || got.Proxy == nil || got.DialContext == nil {
+		t.Fatalf("defaultBaseTransport() = %+v, want fresh HTTP/2-capable Transport", got)
+	}
+
+	serverTLS := testcert.NewServerTLS(t, net.ParseIP("127.0.0.1"))
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(caFile, serverTLS.RootCA, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := New(Config{Address: "127.0.0.1:1", CAFile: caFile})
+	if err != nil {
+		t.Fatalf("New() with wrapped DefaultTransport = %v", err)
+	}
+	t.Cleanup(func() { _ = s.Close() })
 }
 
 var _ io.Closer = (*Source)(nil)
