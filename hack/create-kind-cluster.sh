@@ -247,12 +247,13 @@ if [[ "${IP_FAMILY}" == "ipv6" ]]; then
     forward . /etc/resolv.conf
 }
 EOF
-  docker run -d --restart=always \
+  docker create --restart=always \
     --label created-by=agent-substrate \
     --network kind --name "${dns_proxy_name}" \
-    --mount "type=bind,src=${ROOT}/bin/kind-dns-proxy.Corefile,dst=/Corefile,readonly" \
     registry.k8s.io/coredns/coredns:v1.13.1@sha256:9b9128672209474da07c91439bf15ed704ae05ad918dd6454e5b6ae14e35fee6 \
     -conf /Corefile >/dev/null
+  docker cp "${ROOT}/bin/kind-dns-proxy.Corefile" "${dns_proxy_name}:/Corefile"
+  docker start "${dns_proxy_name}" >/dev/null
   dns_proxy_ip="$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").GlobalIPv6Address}}' "${dns_proxy_name}")"
   registry_ip="$(docker inspect -f '{{(index .NetworkSettings.Networks "kind").GlobalIPv6Address}}' "${reg_name}")"
   corefile="$(kubectl --context="${KUBECTL_CONTEXT}" -n kube-system get configmap coredns -o go-template='{{index .data "Corefile"}}')"
