@@ -62,6 +62,11 @@ func Start() (*rest.Config, func()) {
 		CRDDirectoryPaths:     []string{filepath.Join(root, "manifests", "ate-install", "generated")},
 		BinaryAssetsDirectory: binDir,
 	}
+	// Match the ClusterTrustBundle API enabled in the kind deployment. The
+	// pinned Kubernetes 1.36 server serves this resource through v1beta1.
+	env.ControlPlane.GetAPIServer().Configure().
+		Set("feature-gates", "ClusterTrustBundle=true").
+		Set("runtime-config", "certificates.k8s.io/v1beta1/clustertrustbundles=true")
 	cfg, err := env.Start()
 	if err != nil {
 		fatal(fmt.Errorf("envtest start: %w", err))
@@ -82,8 +87,8 @@ func fatal(err error) {
 // downloading it on first use via `setup-envtest`, and returns its path.
 //
 // The setup is guarded by a cross-process file lock. `go test ./...` runs the
-// envtest-backed packages (cmd/ateapi/internal/controlapi,
-// cmd/atecontroller/internal/controllers, api/infra/k8s/ate/v1) as separate test
+// envtest-backed packages (cmd/atecontroller/internal/controllers,
+// api/infra/k8s/ate/v1) as separate test
 // binaries in parallel, and each one calls this during TestMain. On a cold
 // cache, concurrent `setup-envtest use` invocations would otherwise race to
 // download, extract, and exec the *shared* kubebuilder binaries — intermittently

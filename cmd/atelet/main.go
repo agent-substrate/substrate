@@ -71,7 +71,6 @@ import (
 	"go.ate.dev/substrate/internal/volume"
 	"go.ate.dev/substrate/internal/volume/csi"
 	"go.ate.dev/substrate/pkg/client/clientset/versioned"
-	"go.ate.dev/substrate/pkg/client/informers/externalversions"
 	"go.ate.dev/substrate/pkg/objectstorage"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel"
@@ -89,7 +88,6 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	kubeinformers "k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -128,6 +126,7 @@ var (
 	otlpRelaySocket = pflag.String("otlp-relay-socket", nodepath.AteletOTLPSocketPath(), "Unix socket to serve the OTLP relay on, which forwards the node's worker telemetry to OTEL_EXPORTER_OTLP_ENDPOINT so worker pods need no network path to the collector. Empty disables the relay.")
 
 	actorStatsPollInterval = pflag.Duration("actor-stats-poll-interval", time.Minute, fmt.Sprintf("Actor resource utilization sampling frequency. 0 disables the sampling entirely; minimum accepted value is %v.", minActorStatsPollInterval))
+	watchNamespace         = pflag.String("watch-namespace", "", "Namespace containing the WorkerPools and worker Pods to watch. Empty watches all namespaces. Does not scope cluster resources.")
 
 	drainDelay   = pflag.Duration("drain-delay", 0, "How long to keep accepting new RPCs after SIGTERM before starting the gRPC drain.")
 	drainTimeout = pflag.Duration("drain-timeout", 5*time.Minute, "Deadline for the graceful gRPC drain on shutdown. In-flight RPCs still running past it are forcefully cancelled.")
@@ -160,6 +159,10 @@ func main() {
 		serverboot.Fatal(ctx, "Invalid --preview", err)
 	}
 	slog.InfoContext(ctx, "atelet starting", slog.String("version", version.Version))
+	if err := serverboot.ValidateWatchNamespace(*watchNamespace); err != nil {
+		serverboot.Fatal(ctx, "Invalid --watch-namespace", err)
+	}
+	slog.InfoContext(ctx, "Resolved workload watch scope", "watch-namespace", *watchNamespace, "all-namespaces", *watchNamespace == "")
 	if err := rejectStorageEnv(); err != nil {
 		serverboot.Fatal(ctx, "Invalid environment", err)
 	}
@@ -339,7 +342,7 @@ func main() {
 			// crash-looping every actor operation on the node.
 			slog.ErrorContext(ctx, "Actor stats sampling disabled: failed to create instruments", slog.Any("err", err))
 		} else {
-			startStatsPoller(ctx, interval, statsInst, k8sClient)
+			startStatsPoller(ctx, interval, statsInst, k8sClient, *watchNamespace)
 		}
 	}
 
@@ -483,15 +486,7 @@ func main() {
 	// binary) is logged by the informer and leaves the files as they are.
 	//
 	// 0 disables periodic resync. Both react to watch events and retry on their own.
-	ateFactory := externalversions.NewSharedInformerFactory(ateClient, 0)
-	// Watch only worker pods on this node, the same way the kubelet watches only its own pods.
-	// The apiserver indexes pods by spec.nodeName, so list and watch cost scales with
-	// the pods on this node, not the whole cluster.
-	workerPodFactory := kubeinformers.NewSharedInformerFactoryWithOptions(k8sClient, 0,
-		kubeinformers.WithTweakListOptions(func(o *metav1.ListOptions) {
-			o.FieldSelector = "spec.nodeName=" + ateletIdentity.NodeName
-			o.LabelSelector = workerPoolLabel
-		}))
+	ateFactory, workerPodFactory := newWorkerInformers(ateClient, k8sClient, *watchNamespace, ateletIdentity.NodeName)
 	eventBroadcaster := events.NewBroadcaster(&events.EventSinkImpl{Interface: k8sClient.EventsV1()})
 	if err := eventBroadcaster.StartRecordingToSinkWithContext(ctx); err != nil {
 		serverboot.Fatal(ctx, "Failed to start the event broadcaster", err)
@@ -870,13 +865,16 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 		_ = os.RemoveAll(staging)
 		return nil, err
 	}
-	committed := false
+	committed, workerCalled := false, false
 	defer func() {
 		if err == nil {
 			return
 		}
 		_ = os.RemoveAll(staging)
-		if committed {
+		// A failed RunWorkload can return before the worker has deleted the
+		// containers it started with these binaries, so they stay until
+		// Terminate or the next Run or Restore.
+		if committed && !workerCalled {
 			_ = os.RemoveAll(ateletpath.SandboxAssetsDir(actorUID))
 		}
 	}()
@@ -927,6 +925,7 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 
 	// Tell worker to start the workload. gVisor uses RunscPath; the micro-VM
 	// runtime uses the full RuntimeAssetPaths set.
+	workerCalled = true
 	workerResp, err := client.RunWorkload(ctx, &ateworkerpb.RunWorkloadRequest{
 		ExecutionUid:          req.GetExecutionUid(),
 		Atespace:              actorRef.Atespace,
@@ -1706,15 +1705,18 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 	if err := resetSandboxAssetsDir(actorUID); err != nil {
 		return nil, err
 	}
-	// The record below is written before RestoreWorkload, so until then it
-	// describes the previous activation; a failed restore must not leave this
-	// one's asset links behind for a later Terminate to take for that record's.
-	// Nor its snapshot files: staged ones are links into the snapshot cache
-	// or copies, and either would hold the cache's entries, or disk, until
-	// the next lifecycle call resets the directory.
+	// The record below is written just before RestoreWorkload. Until then it
+	// describes the previous activation, so a failed restore removes this
+	// one's asset links. Once RestoreWorkload is issued, the assets stay: the
+	// call can fail before the worker has deleted the containers it started
+	// with them. Staged snapshot files are always removed, so their links or
+	// copies do not hold the snapshot cache's entries, or disk.
+	workerCalled := false
 	defer func() {
 		if err != nil {
-			_ = os.RemoveAll(ateletpath.SandboxAssetsDir(actorUID))
+			if !workerCalled {
+				_ = os.RemoveAll(ateletpath.SandboxAssetsDir(actorUID))
+			}
 			_ = os.RemoveAll(ateletpath.RestoreStateDir(actorUID))
 		}
 	}()
@@ -1871,6 +1873,7 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 	// The worker_restore phase is opaque from here; worker logs its own breakdown of
 	// this call as "Actor restore phases".
 	tWorker := time.Now()
+	workerCalled = true
 	workerResp, err := client.RestoreWorkload(ctx, &ateworkerpb.RestoreWorkloadRequest{
 		ExecutionUid:          req.GetExecutionUid(),
 		Atespace:              actorRef.Atespace,
@@ -2404,6 +2407,10 @@ func toWorkerWakeupProbe(in *ateletpb.WakeupProbe) *ateworkerpb.WakeupProbe {
 }
 
 type WorkerDialer struct {
+	// mu makes the lookup, create and insert in DialWorkerPod atomic, so
+	// concurrent dials for a pod share one conn. NewClient does no I/O, so
+	// holding mu across it is cheap.
+	mu    sync.Mutex
 	conns *lru.Cache
 }
 
@@ -2434,6 +2441,9 @@ var workerSocketPath = nodepath.WorkerSocketPath
 
 func (d *WorkerDialer) DialWorkerPod(ctx context.Context, podUID string) (*grpc.ClientConn, error) {
 	key := podUID
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
 
 	connAny, ok := d.conns.Get(key)
 	if ok {

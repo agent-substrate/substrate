@@ -18,8 +18,9 @@ set -o errexit -o nounset -o pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "${ROOT}"
 
-# Source the environment variables if configured
-if [[ -f .ate-dev-env.sh ]]; then
+# Source the environment variables if configured, like the hack/ scripts;
+# set NO_DEV_ENV to skip this and take every setting from the caller.
+if [[ -f .ate-dev-env.sh ]] && [[ -z "${NO_DEV_ENV:-}" ]]; then
   source .ate-dev-env.sh
 fi
 
@@ -232,6 +233,10 @@ wait_templates_ready() {
   for template in "${TEMPLATES[@]}"; do
     echo "Waiting for the benchmark-workloads/${template} golden snapshot..."
     wait_actortemplate_ready benchmark-workloads "${template}" "${WAIT_TIMEOUT_SECS}"
+    # Announce success explicitly: without this the last line of a completed
+    # deploy is identical to the last line of one that is still blocked, which
+    # makes a finished run indistinguishable from a hung one in a log.
+    echo "Golden snapshot ready for benchmark-workloads/${template}."
   done
 }
 
