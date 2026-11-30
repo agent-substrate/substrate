@@ -892,5 +892,18 @@ class CheckWorkloadsTest(unittest.TestCase):
         deploy_substrate.assert_not_called()
 
 
+
+class UninstallTestWorkloadsTest(unittest.TestCase):
+    TEST = {"name": "t", "type": "locust"}
+
+    def test_runs_the_type_hook(self):
+        with mock.patch.object(locust, "uninstall_workloads") as hook:
+            orchestrator.uninstall_test_workloads(self.TEST)
+        hook.assert_called_once_with(self.TEST)
+
+    def test_failed_hook_is_logged_not_raised(self):
+        with mock.patch.object(locust, "uninstall_workloads", side_effect=ValueError("bad stub")):
+            orchestrator.uninstall_test_workloads(self.TEST)
+
 if __name__ == "__main__":
     unittest.main()

@@ -159,6 +159,10 @@ def workloads(test: dict[str, Any]) -> None:
     """pre_test deploys the nighthawk-egress workloads."""
 
 
+def uninstall_workloads(test: dict[str, Any]) -> None:
+    """teardown_workloads deletes the nighthawk-egress workloads."""
+
+
 def teardown_workloads() -> None:
     # stderr stays on the log, so a failed read does not look like a missing namespace.
     ns = run_no_check(

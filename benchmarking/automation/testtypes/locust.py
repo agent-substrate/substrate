@@ -28,7 +28,7 @@ runner checks the rest before its run.
 
 The test's stub (the /app/tests/ entry in `file`) says which workloads the
 test needs, through a workloads(test) function that returns (name, config)
-pairs for workloads.install_all.
+pairs naming entries in workloads.WORKLOADS.
 """
 
 import importlib.util
@@ -36,8 +36,9 @@ import os
 from typing import Any
 
 import controlplane
+import workers
 from util import build_and_push
-from workloads import install_all, resolve
+from workloads import Workload, deploy_sh, resolve
 
 TEST_TYPE = "locust"
 USES_SHARED_WORKLOADS = True
@@ -89,6 +90,7 @@ def validate(test: dict[str, Any]) -> None:
             raise ValueError(f"locust test {name!r} missing {field!r}")
     validate_evaluations_shape(test)
     stub_path(test)
+    workers.config(test)
     if "controlPlane" not in test:
         return
     try:
@@ -137,16 +139,35 @@ def _stub_workloads(test: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
 
 
 def check_workloads(test: dict[str, Any]) -> None:
-    """Load the test's stub and look up the workloads it names."""
+    """Load the test's stub and validate the workloads it asks for."""
     try:
         resolve(_stub_workloads(test))
     except ValueError as e:
         raise ValueError(f"locust test {test.get('name')!r}: {e}") from None
 
 
+def _uses_deploy_sh(resolved: list[tuple[Workload, dict[str, Any]]]) -> bool:
+    # deploy.sh sets up the WorkerPool itself, and the orchestrator's
+    # deploy.sh --delete removes it.
+    return any(workload is deploy_sh for workload, _ in resolved)
+
+
 def workloads(test: dict[str, Any]) -> None:
-    """Install the workloads the test's stub asks for."""
-    install_all(_stub_workloads(test))
+    """Set up workers and install the workloads the test's stub asks for."""
+    resolved = resolve(_stub_workloads(test))
+    if not _uses_deploy_sh(resolved):
+        workers.install(test)
+    for workload, config in resolved:
+        workload.install(config)
+
+
+def uninstall_workloads(test: dict[str, Any]) -> None:
+    """Uninstall the test's workloads, then remove its workers."""
+    resolved = resolve(_stub_workloads(test))
+    for workload, config in reversed(resolved):
+        workload.uninstall(config)
+    if not _uses_deploy_sh(resolved):
+        workers.teardown()
 
 
 def job_tmpl(manifests_dir: str) -> str:

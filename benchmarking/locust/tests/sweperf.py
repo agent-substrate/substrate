@@ -28,8 +28,13 @@ import os
 
 
 def workloads(test):
-    """deploy.sh's default workloads, sized from the test's tests.yaml entry."""
-    return [("deploy_sh", test)]
+    """The sweperf tasks in the test's `workloads:` block, such as
+    `workloads: {tasks: [astropy-7336]}`. Without one, every task. Golden
+    snapshots get the test's workerWaitTimeout."""
+    config = dict(test.get("workloads") or {})
+    if "workerWaitTimeout" in test:
+        config["timeoutSecs"] = int(test["workerWaitTimeout"])
+    return [("sweperf", config)]
 
 
 # The orchestrator sets LOCUST_NO_USERS=1 to call workloads() without locust.
