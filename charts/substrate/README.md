@@ -45,12 +45,6 @@ helm upgrade --install substrate ./charts/substrate \
   --set postgres.ownerConnectionStringSecretRef.name=substrate-postgres-owner
 ```
 
-On a kind cluster, pass the values files in `charts/scenarios/kind-envoy` or
-`charts/scenarios/kind-agentgateway`, for the data plane you want, to the
-matching releases: `substrate-atelet-values.yaml` and `substrate-values.yaml`.
-Run `hack/install-postgres.sh --kind` and `hack/install-rustfs.sh` before the
-releases.
-
 Install substrate-atelet before substrate, and upgrade them in that order. The
 [version skew policy](../../docs/reference/version-skew-policy.md) upgrades
 atelet before ate-api-server.
@@ -116,10 +110,9 @@ volumes for the plugin.
 
 For development, `hack/install-rustfs.sh` deploys RustFS in `ate-system` from
 `manifests/ate-install/kind/rustfs.yaml`, with an `ate-snapshots` bucket and the
-`rustfs-credentials` Secret. The kind scenarios in `charts/scenarios` set the
-values for it. RustFS keeps its data in the `rustfs-data` PersistentVolumeClaim,
-so applying the manifest again keeps the snapshots in an existing claim of that
-name.
+`rustfs-credentials` Secret. RustFS keeps its data in the `rustfs-data`
+PersistentVolumeClaim, so applying the manifest again keeps the snapshots in an
+existing claim of that name.
 
 ## microVM sandboxes
 

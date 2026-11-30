@@ -14,18 +14,35 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Copies the files that the substrate chart includes unchanged from
-# manifests/ate-install: the data of the envoy router and egress gateway
-# ConfigMaps, and the microVM SandboxConfig template. Writes to
-# charts/substrate/files, or to the directory in $1.
+# Writes the chart copies of files in manifests/ate-install:
+# - the generated CRDs, into charts/substrate-crds/templates, with the
+#   helm.sh/resource-policy: keep annotation and without the leading document
+#   separator, which renders as a comment-only document in a chart template.
+# - the generated controller Role, into charts/substrate/templates, with a
+#   release-aware name and namespace.
+# - the data of the envoy router and egress gateway ConfigMaps, and the microVM
+#   SandboxConfig template, into charts/substrate/files.
 
 set -o errexit -o nounset -o pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "${ROOT}"
 
-OUT="${1:-charts/substrate/files}"
-mkdir -p "${OUT}"
+GENERATED=manifests/ate-install/generated
+
+rm -f charts/substrate-crds/templates/ate.dev_*.yaml
+for file in "${GENERATED}"/ate.dev_*.yaml; do
+  awk '
+    /^---$/ && !removed { removed = 1; next }
+    { print }
+    /^  annotations:$/ { print "    helm.sh/resource-policy: keep" }
+  ' "${file}" > "charts/substrate-crds/templates/$(basename "${file}")"
+done
+
+sed \
+  -e 's|^  name: ate-controller$|  name: {{ include "substrate.fullname" (list "ate-controller" .) }}|' \
+  -e 's|^  namespace: ate-system$|  namespace: {{ .Release.Namespace }}|' \
+  "${GENERATED}/role.yaml" > charts/substrate/templates/role.yaml
 
 # Prints the data section of the ConfigMap in the manifest, unindented: the
 # lines after "data:", up to the next document.
@@ -47,6 +64,7 @@ write() {
   } > "$2"
 }
 
-write manifests/ate-install/atenet-router.yaml "${OUT}/atenet-router-envoy-config.yaml"
-write manifests/ate-install/atenet-egress.yaml "${OUT}/atenet-egress-envoy-config.yaml"
-cp manifests/ate-install/sandboxconfig-microvm.yaml.tmpl "${OUT}/sandboxconfig-microvm.yaml.tmpl"
+FILES=charts/substrate/files
+write manifests/ate-install/atenet-router.yaml "${FILES}/atenet-router-envoy-config.yaml"
+write manifests/ate-install/atenet-egress.yaml "${FILES}/atenet-egress-envoy-config.yaml"
+cp manifests/ate-install/sandboxconfig-microvm.yaml.tmpl "${FILES}/sandboxconfig-microvm.yaml.tmpl"

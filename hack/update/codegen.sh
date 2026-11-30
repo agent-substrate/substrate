@@ -103,3 +103,6 @@ function codegen::validation() {
     done
 }
 codegen::validation
+
+# The charts copy the CRDs and the Role that go generate writes.
+./hack/update/chart-files.sh

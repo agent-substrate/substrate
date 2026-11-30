@@ -18,7 +18,7 @@
 # prints the objects. Each chart gets <chart>-values.yaml from the scenario
 # directory when it exists, and its defaults otherwise. The release names are
 # the chart names. The substrate-crds chart is left out:
-# hack/verify/chart-generated.sh checks the CRDs.
+# hack/verify/chart-files.sh checks the CRDs.
 #
 #   hack/render-chart-scenario.sh charts/scenarios/kind-envoy
 

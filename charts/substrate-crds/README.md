@@ -12,4 +12,5 @@ Then install the other charts as described in the
 [substrate chart README](../substrate/README.md).
 
 The CRD YAMLs in `templates/` mirror `manifests/ate-install/generated/`.
-Run `hack/verify/chart-generated.sh` to verify they are in sync.
+`hack/update/chart-files.sh` writes them, and `hack/verify/chart-files.sh`
+checks them.
