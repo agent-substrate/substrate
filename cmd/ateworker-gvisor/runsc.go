@@ -323,9 +323,8 @@ func (r *runsc) cmdState(ctx context.Context, containerName string) (string, err
 	return state.Status, nil
 }
 
-// cmdExitCode returns the exit code `runsc wait` prints for the container. A
-// signal reads as 128 plus the signal number. It blocks while the container
-// runs.
+// cmdExitCode returns the exit code `runsc wait` prints for the container. It
+// blocks while the container runs.
 func (r *runsc) cmdExitCode(ctx context.Context, containerName string) (int32, error) {
 	cmd := r.command(ctx, r.buildArgs("wait", containerName))
 	cmd.Stderr = os.Stderr

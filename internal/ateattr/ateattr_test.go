@@ -151,7 +151,7 @@ func TestKeySpellings(t *testing.T) {
 		{ActorUIDKey, "ate.actor.uid"},
 		{ActorContainerNameKey, "ate.actor.container.name"},
 		{ActorExitedContainerNameKey, "ate.actor.exited_container.name"},
-		{ActorExitedContainerExitCodeKey, "ate.actor.exited_container.exit_code"},
+		{ProcessExitCodeKey, "process.exit.code"},
 		{TemplateNameKey, "ate.template.name"},
 		{TemplateAtespaceKey, "ate.template.atespace"},
 		{ActorVersionKey, "ate.actor.version"},

@@ -57,7 +57,7 @@ func TestEmitContainerExit(t *testing.T) {
 			if got := m[string(ateattr.ActorExitedContainerNameKey)]; got != testContainer {
 				t.Errorf("exited container = %v, want %q", got, testContainer)
 			}
-			got, ok := m[string(ateattr.ActorExitedContainerExitCodeKey)]
+			got, ok := m[string(ateattr.ProcessExitCodeKey)]
 			if tc.wantCode == "" {
 				if ok {
 					t.Errorf("exit code = %v, want it absent", got)

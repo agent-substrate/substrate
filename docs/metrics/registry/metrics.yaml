@@ -306,18 +306,12 @@ groups:
           Logs only. It is only ever recorded beside actor identity, which no
           metric may carry. ateworker-gvisor sets it on the "Actor container
           exited" record. The record is not a line that the container wrote, so
-          it does not use ate.actor.container.name.
+          it does not use ate.actor.container.name. Select the record by this
+          key. A container can write a top-level key outside ate.* in its own
+          lines, so it can write the same message and a process.exit.code.
+          ateworker removes each ate.* key that a container writes, so only
+          ateworker can write this key.
         examples: ["counter"]
-      - id: ate.actor.exited_container.exit_code
-        stability: development
-        type: int
-        brief: >
-          The exit code of the container named by
-          ate.actor.exited_container.name.
-        note: >
-          Logs only. A signal shows as 128 plus the signal number, so 137 is a
-          SIGKILL or an exit(137). Absent when the runtime gave no exit code.
-        examples: [0, 1, 137]
 
   - id: registry.ate.snapshot
     type: attribute_group
@@ -840,6 +834,17 @@ groups:
           code. On ate.imagecache.requests it holds the HTTP status of the
           registry.
         examples: ["ResourceExhausted", "404", "_OTHER"]
+      - id: process.exit.code
+        stability: development
+        type: int
+        brief: >
+          The exit code of the container named by
+          ate.actor.exited_container.name.
+        note: >
+          Logs only. ateworker-gvisor sets it on the "Actor container exited"
+          record. It is the value that the runtime returned. Absent when the
+          runtime gave no exit code.
+        examples: [0, 1, 137]
       - id: file.name
         stability: stable
         type: string

@@ -140,7 +140,7 @@ func TestContainerOutputEndedLogsExit(t *testing.T) {
 			if got := record[string(ateattr.ActorExitedContainerNameKey)]; got != "app" {
 				t.Errorf("container = %v, want app", got)
 			}
-			if got := record[string(ateattr.ActorExitedContainerExitCodeKey)]; got != tc.wantCode {
+			if got := record[string(ateattr.ProcessExitCodeKey)]; got != tc.wantCode {
 				t.Errorf("exit code = %v, want %v", got, tc.wantCode)
 			}
 		})

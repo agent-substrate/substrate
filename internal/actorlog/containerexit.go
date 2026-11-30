@@ -27,8 +27,8 @@ const ContainerExitedMessage = "Actor container exited"
 // ContainerExit is the exit of one container of an actor, as its worker saw it.
 type ContainerExit struct {
 	Container string
-	// ExitCode is nil when the runtime gave none. A runtime can report a signal
-	// as a code above 128, so exit(139) and a SIGSEGV can read the same.
+	// ExitCode is the code that the runtime returned. It is nil when the
+	// runtime gave none.
 	ExitCode *int32
 }
 
@@ -48,7 +48,7 @@ func (al *ActorLogger) EmitContainerExit(a resources.ActorAttribution, e Contain
 		string(ateattr.ActorExitedContainerNameKey): e.Container,
 	}
 	if e.ExitCode != nil {
-		envelope[string(ateattr.ActorExitedContainerExitCodeKey)] = *e.ExitCode
+		envelope[string(ateattr.ProcessExitCodeKey)] = *e.ExitCode
 	}
 	al.write(envelope)
 }
