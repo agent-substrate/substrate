@@ -43,7 +43,7 @@ func (s *RPCService) ListWorkerActorAssignments(ctx context.Context, req *ateapi
 	// Worker hosting nothing.
 	if _, err := s.impl.GetWorker(ctx, name); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, apierror.NotFound("Worker %s not found", name)
+			return nil, apierror.NotFound("Worker %s not found", name).WithCause(err)
 		}
 		return nil, fmt.Errorf("while fetching worker %s: %w", name, err)
 	}
@@ -85,7 +85,7 @@ func (s *RPCService) GetWorker(ctx context.Context, req *ateapi.GetWorkerRequest
 
 	worker, err := s.impl.GetWorker(ctx, name)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, apierror.NotFound("Worker %s not found", name)
+		return nil, apierror.NotFound("Worker %s not found", name).WithCause(err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("while getting worker: %w", err)
@@ -137,7 +137,7 @@ func (s *ServiceImpl) CreateWorker(ctx context.Context, inWorker *ateapi.Worker)
 	created, err := s.store.CreateWorker(ctx, outWorker)
 	if err != nil {
 		if errors.Is(err, store.ErrAlreadyExists) {
-			return nil, apierror.AlreadyExists("Worker %s already exists", inWorker.GetMetadata().GetName())
+			return nil, apierror.AlreadyExists("Worker %s already exists", inWorker.GetMetadata().GetName()).WithCause(err)
 		}
 		return nil, fmt.Errorf("while creating worker: %w", err)
 	}
@@ -180,11 +180,19 @@ func (s *RPCService) UpdateWorker(ctx context.Context, req *ateapi.UpdateWorkerR
 }
 
 func (s *ServiceImpl) UpdateWorker(ctx context.Context, name string, precondition store.Precondition, mutate func(toUpdate *ateapi.Worker) error) (*ateapi.Worker, error) {
-	return s.store.UpdateWorker(ctx, name, precondition, func(toUpdate *ateapi.Worker) error {
+	return s.store.UpdateWorker(ctx, name, precondition, validatedWorkerMutation(ctx, mutate))
+}
+
+// validatedWorkerMutation wraps mutate so the Worker it writes is validated as
+// an update of the stored Worker.
+func validatedWorkerMutation(ctx context.Context, mutate func(*ateapi.Worker) error) func(*ateapi.Worker) error {
+	return func(toUpdate *ateapi.Worker) error {
 		// Apply the mutation function to the stored value.
 		oldVal := proto.CloneOf(toUpdate)
-		if err := mutate(toUpdate); err != nil {
-			return err
+		if mutate != nil {
+			if err := mutate(toUpdate); err != nil {
+				return err
+			}
 		}
 		newVal := toUpdate
 
@@ -203,7 +211,7 @@ func (s *ServiceImpl) UpdateWorker(ctx context.Context, name string, preconditio
 		}
 
 		return nil
-	})
+	}
 }
 
 // BindActorToWorker and UpdateActorAndRelease validate the Actor they write as
@@ -235,7 +243,7 @@ func (s *RPCService) DeleteWorker(ctx context.Context, req *ateapi.DeleteWorkerR
 }
 
 func (s *ServiceImpl) MarkWorkerForDeletion(ctx context.Context, name string, precondition store.Precondition, mutate func(*ateapi.Worker) error) (*ateapi.Worker, error) {
-	return s.store.MarkWorkerForDeletion(ctx, name, precondition, mutate)
+	return s.store.MarkWorkerForDeletion(ctx, name, precondition, validatedWorkerMutation(ctx, mutate))
 }
 
 func (s *ServiceImpl) DeleteWorker(ctx context.Context, name string, precondition store.Precondition) (*ateapi.Worker, error) {
@@ -314,7 +322,7 @@ var errWorkerDraining = errors.New("worker is draining")
 func (s *RPCService) mutateNamedWorker(ctx context.Context, name string, mutate func(toUpdate *ateapi.Worker) error) (*ateapi.Worker, error) {
 	observed, err := s.impl.GetWorker(ctx, name)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, apierror.NotFound("Worker %s not found", name)
+		return nil, apierror.NotFound("Worker %s not found", name).WithCause(err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("while getting worker %s: %w", name, err)
@@ -337,13 +345,13 @@ func (s *RPCService) mutateWorker(ctx context.Context, name string, precondition
 	}
 	switch {
 	case errors.Is(err, errWorkerDraining):
-		return nil, apierror.FailedPrecondition("Worker %s is draining", name)
+		return nil, apierror.FailedPrecondition("Worker %s is draining", name).WithCause(err)
 	case errors.Is(err, store.ErrNotFound):
-		return nil, apierror.NotFound("Worker %s not found", name)
+		return nil, apierror.NotFound("Worker %s not found", name).WithCause(err)
 	case errors.Is(err, store.ErrUIDConflict):
-		return nil, apierror.Aborted("Worker %s is not the one the request describes", name)
+		return nil, apierror.Aborted("Worker %s is not the one the request describes", name).WithCause(err)
 	case errors.Is(err, store.ErrVersionConflict):
-		return nil, apierror.Aborted("concurrent update conflict, please retry")
+		return nil, apierror.Aborted("concurrent update conflict, please retry").WithCause(err)
 	case errors.Is(err, store.ErrPreconditionRequired):
 		return nil, apierror.InvalidArgument("while updating worker %s: %v", name, err)
 	}
