@@ -34,7 +34,7 @@ func TestAccessPolicy_MetadataLabels(t *testing.T) {
 	for _, scope := range []string{"global", "atespace"} {
 		t.Run(scope, func(t *testing.T) {
 			persistence := storetest.SetupPostgresPersistence(t)
-			service := &RPCService{impl: newServiceImpl(persistence, nil)}
+			service := &RPCService{gates: testGates, impl: newServiceImpl(persistence, nil, testGates)}
 			ctx := t.Context()
 			policy := &ateapi.AccessPolicy{Metadata: &ateapi.ResourceMetadata{
 				Name: resources.SingletonName, Labels: map[string]string{"team": "payments"},

@@ -1061,7 +1061,7 @@ func TestCreateActor_Labels(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
 			persistence := newTestPersistence(t)
-			svc := &RPCService{impl: newServiceImpl(persistence, nil)}
+			svc := &RPCService{gates: testGates, impl: newServiceImpl(persistence, nil, testGates)}
 			tmpl, err := svc.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(func(tmpl *ateapi.ActorTemplate) {
 				tmpl.Metadata = &ateapi.ResourceMetadata{Atespace: "team-a", Name: "tmpl", Labels: tt.templateOwnLabels}
 				tmpl.SnapshotConfig.StorageLocation = "gs://my-bucket/snapshots"

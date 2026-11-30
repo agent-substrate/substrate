@@ -80,7 +80,7 @@ func BenchmarkActorLabels(b *testing.B) {
 				b.Run(fmt.Sprintf("bytes=%d/snapshots=%d/%s", size, snapshots, method), func(b *testing.B) {
 					ctx := b.Context()
 					persistence := storetest.SetupPostgresPersistence(b)
-					service := &RPCService{impl: newServiceImpl(persistence, nil)}
+					service := &RPCService{gates: testGates, impl: newServiceImpl(persistence, nil, testGates)}
 					if _, err := persistence.CreateAtespace(ctx, &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: "bench"}}); err != nil {
 						b.Fatal(err)
 					}
