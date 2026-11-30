@@ -145,6 +145,10 @@ type whoamiResponse struct {
 	Error    string `json:"error"`
 }
 
+// loopbackAddrs are the only addresses an actor's loopback interface may
+// carry, in the CIDR form the probe's /netinfo reports.
+var loopbackAddrs = []string{"127.0.0.1/8", "::1/128"}
+
 // netInterfaceInfo and netInfoResponse mirror the probe's /netinfo response.
 type netInterfaceInfo struct {
 	Name  string   `json:"name"`
@@ -868,6 +872,8 @@ func snapshotURI(snap *ateapi.Snapshot) string {
 // namespace holds only loopback and the private point-to-point veth (eth0 at
 // 169.254.17.2/30), not the worker pod's CNI IP or host-side veth, and that
 // the actor's HTTP listener is unreachable on the worker pod's CNI network.
+// The address checks cover IPv4 and IPv6: loopback may carry only its own
+// loopback addresses, and the veth only its one IPv4 address.
 func testActorNetworkIsolatedToPrivateVeth(t *testing.T, ctx context.Context, clients *e2e.Clients, rc *e2e.RouterClient, actor resources.ActorRef) {
 	t.Helper()
 
@@ -885,11 +891,19 @@ func testActorNetworkIsolatedToPrivateVeth(t *testing.T, ctx context.Context, cl
 	if info.Error != "" {
 		t.Fatalf("GET /netinfo for %s reported error: %s", actor, info.Error)
 	}
+	// Logged on every run, so a passing run still records what the sandbox's
+	// network looks like on each sandbox class.
+	t.Logf("actor %s /netinfo: %+v", actor, info.Interfaces)
 	var sawLo, sawActorVeth bool
 	for _, iface := range info.Interfaces {
 		switch iface.Name {
 		case "lo":
 			sawLo = true
+			for _, cidr := range iface.Addrs {
+				if !slices.Contains(loopbackAddrs, cidr) {
+					t.Errorf("actor %s loopback carries %s (%v), want only %v", actor, cidr, iface.Addrs, loopbackAddrs)
+				}
+			}
 		case actorVethName:
 			if slices.Equal(iface.Addrs, []string{actorVethIP}) {
 				sawActorVeth = true
