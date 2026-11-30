@@ -87,7 +87,7 @@ func SetupPostgresPersistence(t testing.TB) *atepg.Persistence {
 // does, before the store deletes an atespace or writes an access policy.
 //
 // TODO(#4041): Remove once atepg takes the PolicyManager in its constructor.
-func SetupPostgresPersistenceWithoutAuthz(t *testing.T) *atepg.Persistence {
+func SetupPostgresPersistenceWithoutAuthz(t testing.TB) *atepg.Persistence {
 	t.Helper()
 	ctx := context.Background()
 	admin := requireAdminPool(t)
