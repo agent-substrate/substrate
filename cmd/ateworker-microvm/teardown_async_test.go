@@ -387,3 +387,50 @@ func TestCheckpointTeardownReleasesAfterPanic(t *testing.T) {
 		t.Error("teardown slot still taken")
 	}
 }
+
+func TestWaitTeardowns(t *testing.T) {
+	t.Run("flag off", func(t *testing.T) {
+		f := newCheckpointFixture(t, false)
+		f.checkpoint(t)
+		if !f.s.waitTeardowns(0) {
+			t.Error("waitTeardowns() = false with async teardown off, want true")
+		}
+	})
+
+	t.Run("gives up after the timeout", func(t *testing.T) {
+		f := newCheckpointFixture(t, true)
+		f.checkpoint(t)
+		if f.s.waitTeardowns(50 * time.Millisecond) {
+			t.Error("waitTeardowns() = true while a teardown is blocked, want false")
+		}
+		f.finishTeardown(t)
+	})
+
+	t.Run("waits for the teardown", func(t *testing.T) {
+		f := newCheckpointFixture(t, true)
+		f.checkpoint(t)
+		done := make(chan bool, 1)
+		go func() { done <- f.s.waitTeardowns(time.Minute) }()
+		select {
+		case <-done:
+			t.Fatal("waitTeardowns() returned while a teardown was blocked")
+		case <-time.After(50 * time.Millisecond):
+		}
+
+		<-f.s.teardownSlots
+		if !<-done {
+			t.Fatal("waitTeardowns() = false after the teardown finished, want true")
+		}
+		if n := f.draining(); n != 0 {
+			t.Errorf("draining = %d after waitTeardowns, want 0", n)
+		}
+		if paths := f.asideUppers(t); len(paths) != 0 {
+			t.Errorf("moved-aside uppers left after waitTeardowns: %v", paths)
+		}
+		// The teardown releases the lock last, so wait for it.
+		if !f.s.locks.Lock(t.Context(), testActor.UID) {
+			t.Fatal("background teardown never released the actor's lock")
+		}
+		f.s.locks.Unlock(testActor.UID)
+	})
+}

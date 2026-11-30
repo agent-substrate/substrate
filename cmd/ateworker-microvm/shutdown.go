@@ -78,7 +78,8 @@ func (s *AteWorkerService) gracefulShutdown(ctx context.Context) {
 
 	// Let in-flight boots, restores and checkpoints finish before stopping
 	// guests. Canceling a boot or restore would crash an actor that has not
-	// served yet.
+	// served yet. This also covers checkpoint teardowns pending at SIGTERM;
+	// any handed off later are waited for in do() after GracefulStop.
 	waitCtx, waitCancel := context.WithDeadline(ctx, deadline)
 	defer waitCancel()
 	if !s.inFlight.WaitIdle(waitCtx) {

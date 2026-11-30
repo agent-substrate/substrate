@@ -305,6 +305,7 @@ func do(ctx context.Context) error {
 		ateworkerService.gracefulShutdown(context.Background())
 		// Only now stop the server, which blocks until any in-flight RPC (notably a
 		// concurrent CheckpointWorkload) has completed, then unblocks svr.Serve below.
+		// It waits for handlers only; do() then waits for background teardowns.
 		svr.GracefulStop()
 	}()
 
@@ -346,8 +347,13 @@ func do(ctx context.Context) error {
 	go serverboot.StartHealthServer(ctx, *readinessListenAddress, readiness)
 
 	slog.InfoContext(ctx, "ateworker-microvm serving", slog.String("socket", sockPath))
-	if err := svr.Serve(lis); err != nil {
-		return fmt.Errorf("while serving: %w", err)
+	serveErr := svr.Serve(lis)
+	// Serve returns only once GracefulStop has drained the handlers, but a
+	// checkpoint may have handed its teardown to the background. Wait for it
+	// so it doesn't stop halfway.
+	ateworkerService.waitTeardowns(teardownShutdownTimeout)
+	if serveErr != nil {
+		return fmt.Errorf("while serving: %w", serveErr)
 	}
 	return nil
 }

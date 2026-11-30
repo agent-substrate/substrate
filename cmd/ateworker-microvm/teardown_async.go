@@ -43,6 +43,9 @@ const (
 	teardownReapTimeout = time.Minute
 	// teardownCleanupTimeout bounds the cleanup that follows the reap.
 	teardownCleanupTimeout = 30 * time.Second
+	// teardownShutdownTimeout bounds how long the worker waits at exit for
+	// background checkpoint teardowns.
+	teardownShutdownTimeout = 10 * time.Minute
 )
 
 // asideUpper is a rootfs upper moved aside, with the device and inode it had
@@ -62,7 +65,8 @@ type asideUpper struct {
 // The returned func starts the rest in the background. That part touches only
 // this worker's processes, /run dirs, cgroup and network namespace, and the
 // moved-aside upper. It holds the actor's lock and the checkpoint's inFlight
-// token until it ends, so the actor's next RPC and WaitIdle both wait for it.
+// token until it ends, so the actor's next RPC and WaitIdle both wait for it,
+// and so does the worker before it exits (see waitTeardowns).
 func (s *AteWorkerService) beginAsyncTeardown(ctx context.Context, actorUID string, actorDirs *ateworkerpb.ActorDirs) func(unlock, releaseInFlight func()) {
 	ra := s.runningVM(actorUID)
 	s.setGuestStats(actorUID, nil)
@@ -159,6 +163,30 @@ func (s *AteWorkerService) startTeardown(ctx context.Context, hosted *hostedActo
 		defer func() { <-s.teardownSlots }()
 		stageB()
 	}()
+}
+
+// waitTeardowns waits up to timeout for background checkpoint teardowns and
+// reports whether they all finished. Call it only after the gRPC server has
+// stopped: no handler is left then, so every inFlight token belongs to a
+// teardown.
+func (s *AteWorkerService) waitTeardowns(timeout time.Duration) bool {
+	if s.teardownSlots == nil {
+		return true
+	}
+	pending := len(s.inFlight.Names())
+	if pending == 0 {
+		return true
+	}
+	slog.Info("Waiting for checkpoint teardowns before exit", slog.Int("pending", pending))
+	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	if !s.inFlight.WaitIdle(ctx) {
+		slog.Error("Exiting with checkpoint teardowns unfinished", slog.Any("rpcs", s.inFlight.Names()))
+		return false
+	}
+	slog.Info("Checkpoint teardowns finished", slog.Duration("took", time.Since(start)))
+	return true
 }
 
 // waitReaped waits for the killed processes to be reaped, up to
