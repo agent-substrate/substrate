@@ -17,6 +17,7 @@ package controlapi
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -479,10 +480,14 @@ func TestDeleteTag_GoldenTag(t *testing.T) {
 		tagTemplateUID string
 		pending        bool
 		deleteTemplate bool
-		wantCode       codes.Code
+		// finishDuringDelete finishes the tag after DeleteTag checks it and
+		// before the workflow marks it for deletion.
+		finishDuringDelete bool
+		wantCode           codes.Code
 	}{
 		{name: "golden tag of a live template", wantCode: codes.FailedPrecondition},
 		{name: "unfinished golden tag", pending: true, wantCode: codes.OK},
+		{name: "golden tag finished during the delete", pending: true, finishDuringDelete: true, wantCode: codes.Aborted},
 		{name: "golden tag of a template being deleted", deleteTemplate: true, wantCode: codes.OK},
 		{name: "golden tag of a missing template", tagName: missingTemplateUID, tagTemplateUID: missingTemplateUID, wantCode: codes.OK},
 		{name: "ordinary tag taken under the template", tagName: "v1", wantCode: codes.OK},
@@ -514,6 +519,16 @@ func TestDeleteTag_GoldenTag(t *testing.T) {
 			tag := storetest.MustCreateTag(t, ctx, persistence, seeded)
 
 			w, _ := newFinalizeWorkflow(persistence)
+			if tt.finishDuringDelete {
+				w.store = &beforeMarkTagStore{Interface: persistence, before: func() {
+					if _, err := persistence.UpdateTag(ctx, resources.TagRefFromTag(tag), store.PreconditionFrom(tag), func(toUpdate *ateapi.Tag) error {
+						toUpdate.Status.Snapshot.DurableSnapshot.State = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
+						return nil
+					}); err != nil {
+						t.Errorf("finishing the tag: %v", err)
+					}
+				}}
+			}
 			s := &RPCService{impl: newServiceImpl(persistence, nil), actorWorkflow: w}
 			_, err := s.DeleteTag(ctx, &ateapi.DeleteTagRequest{Tag: resources.TagRefFromTag(tag).ToObjectRef()})
 			if code := apierror.Code(err); code != tt.wantCode {
@@ -529,4 +544,16 @@ func TestDeleteTag_GoldenTag(t *testing.T) {
 			}
 		})
 	}
+}
+
+// beforeMarkTagStore calls before ahead of the first MarkTagForDeletion.
+type beforeMarkTagStore struct {
+	store.Interface
+	once   sync.Once
+	before func()
+}
+
+func (b *beforeMarkTagStore) MarkTagForDeletion(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition, mutate func(*ateapi.Tag) error) (*ateapi.Tag, error) {
+	b.once.Do(b.before)
+	return b.Interface.MarkTagForDeletion(ctx, tagRef, precondition, mutate)
 }
