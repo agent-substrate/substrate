@@ -46,7 +46,7 @@ const ProviderName = "k8s.io"
 const uriScheme = "ate-secret"
 
 // maxURILength matches the API's cap on CredentialHeader.credential_uri.
-const maxURILength = 2048
+const maxURILength = 1024
 
 // secretFetchTimeout caps one Secret read. The read runs detached from the
 // caller's context, so it needs a deadline of its own. It matches
@@ -83,8 +83,6 @@ func ParseURI(raw string) (SecretRef, error) {
 	if err != nil {
 		return SecretRef{}, fmt.Errorf("parsing credential URI %q: %w", raw, err)
 	}
-	// url.Parse lowercases the scheme and drops an empty fragment, so policies
-	// stored with ATE-SECRET:// or a trailing # resolve.
 	if u.Scheme != uriScheme {
 		return SecretRef{}, fmt.Errorf("malformed credential URI %q: scheme is %q, want %q", raw, u.Scheme, uriScheme)
 	}

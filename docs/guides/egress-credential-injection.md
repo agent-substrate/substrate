@@ -120,7 +120,7 @@ A credential URI has the form
 `ate-secret://<provider-class>/<provider-specific-tail>`. The
 host names the provider that resolves it, and the provider interprets the
 path. The API requires the host to be a DNS-1123 subdomain and the path to
-have at least two non-empty segments, and allows at most 2048 characters. It
+have at least two non-empty segments, and allows at most 1024 characters. It
 rejects a port, userinfo, query, fragment, percent-encoding, `.` or `..`
 segment, or trailing slash. A URI the provider refuses denies the request with
 403.

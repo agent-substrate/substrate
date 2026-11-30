@@ -50,7 +50,7 @@ func TestParseURI(t *testing.T) {
 			want: SecretRef{Namespace: "ns1", Name: "example-api", Key: "token"},
 		},
 		{
-			// Stored policies may hold these.
+			// Stored policies may still use these, so they keep resolving.
 			name: "uppercase scheme",
 			uri:  "ATE-SECRET://k8s.io/default/ns1/example-api/token",
 			want: SecretRef{Namespace: "ns1", Name: "example-api", Key: "token"},
@@ -66,7 +66,7 @@ func TestParseURI(t *testing.T) {
 		{name: "trailing slash", uri: "ate-secret://k8s.io/default/ns1/example-api/token/", wantErr: true},
 		{name: "extra leading slash", uri: "ate-secret://k8s.io//default/ns1/example-api/token", wantErr: true},
 		{name: "userinfo", uri: "ate-secret://user@k8s.io/default/ns1/example-api/token", wantErr: true},
-		{name: "too long", uri: "ate-secret://k8s.io/default/ns1/example-api/" + strings.Repeat("k", 2048), wantErr: true},
+		{name: "too long", uri: "ate-secret://k8s.io/default/ns1/example-api/" + strings.Repeat("k", 1000), wantErr: true},
 		{name: "key required", uri: "ate-secret://k8s.io/default/ns1/example-api", wantErr: true},
 		{name: "wrong scheme", uri: "https://k8s.io/default/ns1/example-api/token", wantErr: true},
 		{name: "wrong provider", uri: "ate-secret://vault.io/default/ns1/example-api/token", wantErr: true},
