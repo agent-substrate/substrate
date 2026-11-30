@@ -42,6 +42,9 @@ type dialResult struct {
 	Error string `json:"error,omitempty"`
 }
 
+// httpNextProtos makes the http origin prefer HTTP/1.1 over TLS.
+var httpNextProtos = []string{"http/1.1"}
+
 // defaultDialTimeout is the /dial timeout when the request sets none.
 const defaultDialTimeout = 3 * time.Second
 
@@ -160,7 +163,7 @@ func newHTTPCmd() *cobra.Command {
 				WriteTimeout:      2 * time.Minute,
 			}
 			log.Printf("testserver http: listening on %s", listenAddress)
-			return serveHTTP(server, certFile, keyFile)
+			return serveHTTP(server, certFile, keyFile, httpNextProtos)
 		},
 	}
 	cmd.Flags().StringVar(&listenAddress, "listen", ":8080", "Address the origin serves cleartext HTTP on.")
