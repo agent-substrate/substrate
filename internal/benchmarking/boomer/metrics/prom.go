@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/myzhan/boomer"
@@ -92,16 +93,40 @@ func Serve(ctx context.Context, addr string) error {
 	}
 }
 
+// boomerStopped is set once boomer publishes EVENT_QUIT, if
+// PrometheusOnlyAfterQuit subscribed to it.
+var boomerStopped atomic.Bool
+
+// PrometheusOnlyAfterQuit makes RecordSuccess and RecordFailure report to
+// Prometheus only once boomer publishes EVENT_QUIT. boomer stops draining its
+// stats channel when it quits, and a send to it then blocks once the
+// channel's buffer fills.
+func PrometheusOnlyAfterQuit() error {
+	// SubscribeOnce would leave boomer.Run's own once-handler on the topic:
+	// the vendored EventBus removes once-handlers by a stale index.
+	return boomer.Events.Subscribe(boomer.EVENT_QUIT, stopBoomerRecording)
+}
+
+func stopBoomerRecording() {
+	boomerStopped.Store(true)
+}
+
 // RecordSuccess reports a successful request to both boomer (→ locust master
-// via ZMQ) and the local Prometheus surface.
+// via ZMQ) and the local Prometheus surface, or to Prometheus only once boomer
+// has quit (see PrometheusOnlyAfterQuit).
 func RecordSuccess(method, name, userClass string, latency time.Duration, responseBytes int64) {
-	boomer.RecordSuccess(method, name, latency.Milliseconds(), responseBytes)
+	if !boomerStopped.Load() {
+		boomer.RecordSuccess(method, name, latency.Milliseconds(), responseBytes)
+	}
 	RecordPromSuccess(method, name, userClass, latency)
 }
 
-// RecordFailure reports a failed request to both boomer and Prometheus.
+// RecordFailure reports a failed request to both boomer and Prometheus, or to
+// Prometheus only once boomer has quit.
 func RecordFailure(method, name, userClass string, latency time.Duration, errMsg string) {
-	boomer.RecordFailure(method, name, latency.Milliseconds(), errMsg)
+	if !boomerStopped.Load() {
+		boomer.RecordFailure(method, name, latency.Milliseconds(), errMsg)
+	}
 	RecordPromFailure(method, name, userClass, latency)
 }
 

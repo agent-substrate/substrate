@@ -110,6 +110,9 @@ type fakeControlClient struct {
 	resumeElapsedUs string
 	// beforeDelete, if set, runs at the start of each DeleteActor, outside mu.
 	beforeDelete func()
+	// deleteHook, if set, picks each DeleteActor's error by actor name,
+	// under mu.
+	deleteHook func(name string) error
 }
 
 func (f *fakeControlClient) CreateAtespace(ctx context.Context, in *ateapi.CreateAtespaceRequest, opts ...grpc.CallOption) (*ateapi.Atespace, error) {
@@ -178,6 +181,11 @@ func (f *fakeControlClient) DeleteActor(ctx context.Context, in *ateapi.DeleteAc
 	}
 	if f.deleteErr != nil {
 		return nil, f.deleteErr
+	}
+	if f.deleteHook != nil {
+		if err := f.deleteHook(in.GetActor().GetName()); err != nil {
+			return nil, err
+		}
 	}
 	return &ateapi.Actor{}, nil
 }
@@ -540,7 +548,7 @@ func TestControlClientErrors(t *testing.T) {
 		fakeCtrl.deleteErr = errors.New("delete failed")
 		u := &sweperfUser{cfg: cfg, actorName: "act"}
 
-		u.delete(context.Background())
+		_ = u.deleteRPC(context.Background(), &metadata.MD{})
 	})
 }
 
@@ -1069,7 +1077,7 @@ func TestFinishedTrajectoryDeletesActorAndStartsFresh(t *testing.T) {
 
 func TestRetireRetriesFailedDeleteOnce(t *testing.T) {
 	cfg, _, fakeCtrl := newTestConfig(t, asyncJobHandler())
-	fakeCtrl.deleteErr = errors.New("unavailable")
+	fakeCtrl.deleteErr = errors.New("delete failed")
 	r := newSweperfRuntime(cfg)
 	u := &sweperfUser{cfg: cfg, actorName: "act-1", userClass: sweperfUserClass, chunks: []chunk{{0, 5}}}
 	r.users.Store(boomerutil.GoroutineID(), u)
@@ -1083,7 +1091,7 @@ func TestRetireRetriesFailedDeleteOnce(t *testing.T) {
 	}
 }
 
-func TestRetireRetryGetsFreshTeardownCtx(t *testing.T) {
+func TestRetireRetryGetsFreshTimeout(t *testing.T) {
 	prev := teardownTimeout
 	teardownTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { teardownTimeout = prev })
@@ -1102,8 +1110,8 @@ func TestRetireRetryGetsFreshTeardownCtx(t *testing.T) {
 	if got := recordedSince(t, before, "DeleteActor", "failure"); got.count != 1 {
 		t.Errorf("DeleteActor recorded %d failures, want 1 for the timed-out first attempt", got.count)
 	}
-	if got := recordedSince(t, before, "DeleteActor", "success"); got.count != 1 {
-		t.Errorf("DeleteActor recorded %d successes, want the retry to succeed on a fresh context", got.count)
+	if got := recordedSince(t, before, deleteActorRetryMetric, "success"); got.count != 1 {
+		t.Errorf("%s recorded %d successes, want the retry to succeed on a fresh context", deleteActorRetryMetric, got.count)
 	}
 }
 
@@ -1430,6 +1438,7 @@ func TestShutdownWaitsForRetire(t *testing.T) {
 
 func TestTeardownClaimsOnce(t *testing.T) {
 	cfg, _, fakeCtrl := newTestConfig(t, http.HandlerFunc(nil))
+	r := newSweperfRuntime(cfg)
 	u := &sweperfUser{cfg: cfg, actorName: "act", userClass: sweperfUserClass}
 
 	// Shutdown's sweep and a goroutine it stopped waiting for may both try to
@@ -1439,7 +1448,7 @@ func TestTeardownClaimsOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			u.teardown(context.Background())
+			r.teardown(context.Background(), u)
 		}()
 	}
 	wg.Wait()

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/myzhan/boomer"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -70,4 +71,34 @@ func collectLines(t *testing.T, name string) string {
 		}
 	}
 	return b.String()
+}
+
+// After boomer's quit event a sample still reaches Prometheus.
+func TestPrometheusOnlyAfterQuit(t *testing.T) {
+	if err := PrometheusOnlyAfterQuit(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = boomer.Events.Unsubscribe(boomer.EVENT_QUIT, stopBoomerRecording)
+		boomerStopped.Store(false)
+	})
+	requestsTotal.Reset()
+	boomerStopped.Store(false)
+
+	boomer.Events.Publish(boomer.EVENT_QUIT)
+	if !boomerStopped.Load() {
+		t.Fatalf("boomer recording still on after EVENT_QUIT")
+	}
+	RecordSuccess("grpc", "AfterQuit", "TestUser", time.Millisecond, 0)
+	RecordFailure("grpc", "AfterQuit", "TestUser", time.Millisecond, "boom")
+
+	got := collectLines(t, "locust_requests_total")
+	for _, line := range []string{
+		`locust_requests_total{method="grpc",name="AfterQuit",status="success",user_class="TestUser"} 1`,
+		`locust_requests_total{method="grpc",name="AfterQuit",status="failure",user_class="TestUser"} 1`,
+	} {
+		if !strings.Contains(got, line) {
+			t.Errorf("missing line %q in:\n%s", line, got)
+		}
+	}
 }

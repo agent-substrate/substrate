@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"time"
 
 	"go.ate.dev/substrate/internal/benchmarking/boomer/dynconfig"
 )
@@ -41,6 +42,9 @@ type Entry struct {
 	Config dynconfig.Codec
 	// Init builds the boomer task func and its shutdown hook.
 	Init func(*Config) (task func(), shutdown func(context.Context))
+	// ShutdownTimeout is how long the worker gives the shutdown hook. Zero
+	// uses the worker's default.
+	ShutdownTimeout time.Duration
 }
 
 var (
