@@ -1151,6 +1151,22 @@ func TestBuildDeploymentApplyConfigLogsExporter(t *testing.T) {
 
 // worker gets preview features when the controller has them.
 func TestBuildDeploymentPreview(t *testing.T) {
+	check := func(t *testing.T, gates, want []string) {
+		t.Helper()
+		c := buildDeploymentApplyConfig(testWorkerPoolApplyConfig(nil), workerOTelSettings{},
+			installdefaults.SystemNamespace, installdefaults.AteletServiceAccount, installdefaults.RouterServiceAccount, egresspolicy.DNSEgressPolicyEnforceInAtunnel, gates).
+			Spec.Template.Spec.Containers[0]
+		var got []string
+		for _, arg := range c.Args {
+			if strings.HasPrefix(arg, "--preview") {
+				got = append(got, arg)
+			}
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("--preview args mismatch (-want +got):\n%s", diff)
+		}
+	}
+
 	for _, tc := range []struct {
 		name  string
 		gates []string
@@ -1162,18 +1178,15 @@ func TestBuildDeploymentPreview(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gates := preview.NewForTestFake(t, []preview.Gate{"Fake", "Phony"}, tc.gates...)
-			c := buildDeploymentApplyConfig(testWorkerPoolApplyConfig(nil), workerOTelSettings{},
-				installdefaults.SystemNamespace, installdefaults.AteletServiceAccount, installdefaults.RouterServiceAccount, egresspolicy.DNSEgressPolicyEnforceInAtunnel, gates.Enabled()).
-				Spec.Template.Spec.Containers[0]
-			var got []string
-			for _, arg := range c.Args {
-				if strings.HasPrefix(arg, "--preview") {
-					got = append(got, arg)
-				}
-			}
-			if diff := cmp.Diff(tc.want, got); diff != "" {
-				t.Errorf("--preview args mismatch (-want +got):\n%s", diff)
-			}
+			check(t, gates.Enabled(), tc.want)
 		})
 	}
+
+	t.Run("unsorted", func(t *testing.T) {
+		in := []string{"Phony", "Fake"}
+		check(t, in, []string{"--preview=Fake,Phony"})
+		if diff := cmp.Diff([]string{"Phony", "Fake"}, in); diff != "" {
+			t.Errorf("input slice mutated (-want +got):\n%s", diff)
+		}
+	})
 }

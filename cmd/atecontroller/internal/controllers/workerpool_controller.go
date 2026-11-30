@@ -90,7 +90,7 @@ type WorkerPoolReconciler struct {
 	// DNSEgressPolicy is the --dns-egress-policy mode propagated to worker pods.
 	DNSEgressPolicy string
 	// PreviewGates are the names of the controller's enabled preview gates,
-	// sorted, propagated to worker pods.
+	// propagated to worker pods.
 	PreviewGates []string
 	// Recorder emits a Normal event each time a pool's SandboxConfig
 	// changes, and a Warning event when a class stops resolving.

@@ -37,7 +37,9 @@ func NewRouterCmd(gates func() *preview.Gates) *cobra.Command {
 		Use:   "router",
 		Short: "Router components including the Envoy xDS server and the ext_proc gateway processing server",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			cfg.Gates = gates()
+			if gates != nil {
+				cfg.Gates = gates()
+			}
 			srv, err := NewRouterServer(cfg)
 			if err != nil {
 				return fmt.Errorf("failed to create router server: %w", err)

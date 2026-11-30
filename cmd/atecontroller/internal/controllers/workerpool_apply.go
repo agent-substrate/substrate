@@ -15,6 +15,7 @@
 package controllers
 
 import (
+	"slices"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -151,9 +152,9 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, s
 		"--dns-egress-policy="+dnsEgressPolicy,
 	)
 
-	// worker gets preview features when the controller has them. Enabled
-	// gates come sorted, so the arg is stable and avoids needless rollouts.
-	args = append(args, "--preview="+strings.Join(previewGates, ","))
+	// worker gets preview features when the controller has them. Sort the
+	// gates so the arg is stable and avoids needless rollouts.
+	args = append(args, "--preview="+strings.Join(slices.Sorted(slices.Values(previewGates)), ","))
 
 	containerAC := corev1ac.Container().
 		WithName("worker").
