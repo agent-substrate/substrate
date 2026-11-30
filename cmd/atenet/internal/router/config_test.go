@@ -52,7 +52,7 @@ func TestRouterConfigValidate(t *testing.T) {
 		{
 			name:    "negative pprof mutex fraction rejected",
 			cfg:     routerConfig{Mode: ModeIngress, Pprof: &pprofserver.Config{MutexFraction: -1}},
-			wantErr: "--pprof-mutex-fraction must not be negative",
+			wantErr: "--pprof-mutex-fraction (ATE_PPROF_MUTEX_FRACTION) must not be negative",
 		},
 		{
 			name: "credential providers paired by position are valid",

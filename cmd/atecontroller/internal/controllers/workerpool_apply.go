@@ -104,6 +104,8 @@ type WorkerPprofSettings struct {
 // workerPoolLabel names the WorkerPool on each of its worker pods.
 const workerPoolLabel = "ate.dev/worker-pool"
 
+const workerPprofPort = 6060
+
 const (
 	atunnelIdentityVolume       = "atunnel-identity"
 	atunnelIdentityMountPath    = "/run/podidentity.podcert.ate.dev"
@@ -208,7 +210,7 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, p
 	if pprof.Enabled {
 		containerAC.WithPorts(corev1ac.ContainerPort().
 			WithName("pprof").
-			WithContainerPort(6060).
+			WithContainerPort(workerPprofPort).
 			WithProtocol(corev1.ProtocolTCP))
 	}
 
@@ -352,7 +354,7 @@ func workerContainerEnv(otel workerOTelSettings, pprof WorkerPprofSettings) []*c
 		envs = append(envs,
 			corev1ac.EnvVar().
 				WithName("ATE_PPROF_LISTEN_ADDR").
-				WithValue(":6060"),
+				WithValue(":"+strconv.Itoa(workerPprofPort)),
 			corev1ac.EnvVar().
 				WithName("GRPC_GO_SERVER_GOROUTINE_LABELS").
 				WithValue("grpc.method=true"),

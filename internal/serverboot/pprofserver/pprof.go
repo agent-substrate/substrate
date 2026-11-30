@@ -23,10 +23,10 @@ import (
 	"net/http/pprof"
 	"os"
 	"runtime"
-	"strconv"
 	"time"
 
 	"github.com/spf13/pflag"
+	"go.ate.dev/substrate/internal/serverboot"
 )
 
 const httpServerReadHeaderTimeout = 10 * time.Second
@@ -55,20 +55,6 @@ func RegisterFlags(fs *pflag.FlagSet) *Config {
 	return cfg
 }
 
-// IntFromEnv parses a positive integer from environment variable key,
-// returning 0 when unset or empty.
-func IntFromEnv(key string) (int, error) {
-	raw := os.Getenv(key)
-	if raw == "" {
-		return 0, nil
-	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n <= 0 {
-		return 0, fmt.Errorf("%s must be a positive integer", key)
-	}
-	return n, nil
-}
-
 // Validate applies ATE_PPROF_* environment defaults for flags not explicitly
 // set on the command line and rejects negative rates.
 func (c *Config) Validate() error {
@@ -76,29 +62,19 @@ func (c *Config) Validate() error {
 		return nil
 	}
 	if c.fs != nil {
-		if !c.fs.Changed("pprof-listen-addr") {
-			c.ListenAddr = os.Getenv("ATE_PPROF_LISTEN_ADDR")
-		}
-		if !c.fs.Changed("pprof-mutex-fraction") {
-			n, err := IntFromEnv("ATE_PPROF_MUTEX_FRACTION")
-			if err != nil {
-				return err
-			}
-			c.MutexFraction = n
-		}
-		if !c.fs.Changed("pprof-block-rate") {
-			n, err := IntFromEnv("ATE_PPROF_BLOCK_RATE")
-			if err != nil {
-				return err
-			}
-			c.BlockRate = n
+		if err := serverboot.ApplyEnvFlags(c.fs, []serverboot.EnvFlag{
+			{Flag: "pprof-listen-addr", Env: "ATE_PPROF_LISTEN_ADDR"},
+			{Flag: "pprof-mutex-fraction", Env: "ATE_PPROF_MUTEX_FRACTION"},
+			{Flag: "pprof-block-rate", Env: "ATE_PPROF_BLOCK_RATE"},
+		}); err != nil {
+			return err
 		}
 	}
 	if c.MutexFraction < 0 {
-		return fmt.Errorf("--pprof-mutex-fraction must not be negative, got %d", c.MutexFraction)
+		return fmt.Errorf("--pprof-mutex-fraction (ATE_PPROF_MUTEX_FRACTION) must not be negative, got %d", c.MutexFraction)
 	}
 	if c.BlockRate < 0 {
-		return fmt.Errorf("--pprof-block-rate must not be negative, got %d", c.BlockRate)
+		return fmt.Errorf("--pprof-block-rate (ATE_PPROF_BLOCK_RATE) must not be negative, got %d", c.BlockRate)
 	}
 	return nil
 }

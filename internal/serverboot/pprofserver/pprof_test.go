@@ -83,39 +83,41 @@ func TestRegisterFlags(t *testing.T) {
 			},
 		},
 		{
-			name: "zero mutex fraction env var fails validation",
+			name: "zero mutex fraction env var disables sampling",
 			env: map[string]string{
 				"ATE_PPROF_MUTEX_FRACTION": "0",
 			},
-			wantErr: "ATE_PPROF_MUTEX_FRACTION must be a positive integer",
+			want: Config{
+				MutexFraction: 0,
+			},
 		},
 		{
 			name: "negative block rate env var fails validation",
 			env: map[string]string{
 				"ATE_PPROF_BLOCK_RATE": "-5",
 			},
-			wantErr: "ATE_PPROF_BLOCK_RATE must be a positive integer",
+			wantErr: "--pprof-block-rate (ATE_PPROF_BLOCK_RATE) must not be negative",
 		},
 		{
 			name: "non-integer mutex fraction env var fails validation",
 			env: map[string]string{
 				"ATE_PPROF_MUTEX_FRACTION": "abc",
 			},
-			wantErr: "ATE_PPROF_MUTEX_FRACTION must be a positive integer",
+			wantErr: `ATE_PPROF_MUTEX_FRACTION="abc"`,
 		},
 		{
 			name: "negative mutex fraction flag fails validation",
 			args: []string{
 				"--pprof-mutex-fraction=-1",
 			},
-			wantErr: "--pprof-mutex-fraction must not be negative",
+			wantErr: "--pprof-mutex-fraction (ATE_PPROF_MUTEX_FRACTION) must not be negative",
 		},
 		{
 			name: "negative block rate flag fails validation",
 			args: []string{
 				"--pprof-block-rate=-1",
 			},
-			wantErr: "--pprof-block-rate must not be negative",
+			wantErr: "--pprof-block-rate (ATE_PPROF_BLOCK_RATE) must not be negative",
 		},
 	}
 
@@ -152,41 +154,6 @@ func TestRegisterFlags(t *testing.T) {
 			t.Fatalf("(*Config)(nil).Validate() = %v, want nil", err)
 		}
 	})
-}
-
-func TestIntFromEnv(t *testing.T) {
-	tests := []struct {
-		name    string
-		val     string
-		want    int
-		wantErr bool
-	}{
-		{name: "empty returns zero", val: "", want: 0},
-		{name: "positive integer", val: "10", want: 10},
-		{name: "zero rejected", val: "0", wantErr: true},
-		{name: "negative rejected", val: "-1", wantErr: true},
-		{name: "non-integer rejected", val: "abc", wantErr: true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			const key = "ATE_PPROF_TEST_INT"
-			t.Setenv(key, tt.val)
-			got, err := IntFromEnv(key)
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("IntFromEnv() error = %v, wantErr %v", err, tt.wantErr)
-			}
-			if tt.wantErr {
-				if !strings.Contains(err.Error(), key+" must be a positive integer") {
-					t.Errorf("IntFromEnv() error = %q, want substring %q", err.Error(), key+" must be a positive integer")
-				}
-				return
-			}
-			if got != tt.want {
-				t.Errorf("IntFromEnv() = %d, want %d", got, tt.want)
-			}
-		})
-	}
 }
 
 func TestStartNoOp(t *testing.T) {

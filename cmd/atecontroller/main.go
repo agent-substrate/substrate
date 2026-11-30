@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"strconv"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -369,39 +368,18 @@ func main() {
 }
 
 func loadFlagsFromEnv() error {
-	if !pflag.CommandLine.Changed("worker-pprof") {
-		if raw := os.Getenv("ATE_WORKER_PPROF"); raw != "" {
-			v, err := strconv.ParseBool(raw)
-			if err != nil {
-				return fmt.Errorf("ATE_WORKER_PPROF must be a boolean: %w", err)
-			}
-			*workerPprof = v
-		}
-	}
-	for _, envFlag := range []struct {
-		name string
-		env  string
-		dst  *int
-	}{
-		{"worker-pprof-mutex-fraction", "ATE_WORKER_PPROF_MUTEX_FRACTION", workerPprofMutexFraction},
-		{"worker-pprof-block-rate", "ATE_WORKER_PPROF_BLOCK_RATE", workerPprofBlockRate},
-	} {
-		if pflag.CommandLine.Changed(envFlag.name) {
-			continue
-		}
-		v, err := pprofserver.IntFromEnv(envFlag.env)
-		if err != nil {
-			return err
-		}
-		if v > 0 {
-			*envFlag.dst = v
-		}
+	if err := serverboot.ApplyEnvFlags(pflag.CommandLine, []serverboot.EnvFlag{
+		{Flag: "worker-pprof", Env: "ATE_WORKER_PPROF"},
+		{Flag: "worker-pprof-mutex-fraction", Env: "ATE_WORKER_PPROF_MUTEX_FRACTION"},
+		{Flag: "worker-pprof-block-rate", Env: "ATE_WORKER_PPROF_BLOCK_RATE"},
+	}); err != nil {
+		return err
 	}
 	if *workerPprofMutexFraction < 0 {
-		return fmt.Errorf("--worker-pprof-mutex-fraction must not be negative, got %d", *workerPprofMutexFraction)
+		return fmt.Errorf("--worker-pprof-mutex-fraction (ATE_WORKER_PPROF_MUTEX_FRACTION) must not be negative, got %d", *workerPprofMutexFraction)
 	}
 	if *workerPprofBlockRate < 0 {
-		return fmt.Errorf("--worker-pprof-block-rate must not be negative, got %d", *workerPprofBlockRate)
+		return fmt.Errorf("--worker-pprof-block-rate (ATE_WORKER_PPROF_BLOCK_RATE) must not be negative, got %d", *workerPprofBlockRate)
 	}
 	return nil
 }

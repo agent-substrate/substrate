@@ -53,38 +53,7 @@ func TestLoadFlagsFromEnvWorkerPprof(t *testing.T) {
 			name: "unset leaves defaults",
 		},
 		{
-			name: "ATE_WORKER_PPROF true enables worker pprof",
-			env: map[string]string{
-				"ATE_WORKER_PPROF": "true",
-			},
-			wantPprof: true,
-		},
-		{
-			name: "ATE_WORKER_PPROF 1 enables worker pprof",
-			env: map[string]string{
-				"ATE_WORKER_PPROF": "1",
-			},
-			wantPprof: true,
-		},
-		{
-			name: "invalid ATE_WORKER_PPROF fails startup",
-			env: map[string]string{
-				"ATE_WORKER_PPROF": "invalid",
-			},
-			wantErr: "ATE_WORKER_PPROF must be a boolean",
-		},
-		{
-			name: "explicit worker-pprof flag overrides invalid ATE_WORKER_PPROF",
-			env: map[string]string{
-				"ATE_WORKER_PPROF": "invalid",
-			},
-			setFlag: map[string]string{
-				"worker-pprof": "false",
-			},
-			wantPprof: false,
-		},
-		{
-			name: "valid env vars populate flags",
+			name: "all three env bindings populate flags",
 			env: map[string]string{
 				"ATE_WORKER_PPROF":                "true",
 				"ATE_WORKER_PPROF_MUTEX_FRACTION": "10",
@@ -95,44 +64,32 @@ func TestLoadFlagsFromEnvWorkerPprof(t *testing.T) {
 			wantBlk:   1000000,
 		},
 		{
-			name: "explicit flag overrides env var",
-			env: map[string]string{
-				"ATE_WORKER_PPROF_MUTEX_FRACTION": "invalid",
-				"ATE_WORKER_PPROF_BLOCK_RATE":     "1000000",
-			},
-			setFlag: map[string]string{
-				"worker-pprof-mutex-fraction": "5",
-			},
-			wantMut: 5,
-			wantBlk: 1000000,
-		},
-		{
-			name: "invalid mutex fraction fails startup",
-			env: map[string]string{
-				"ATE_WORKER_PPROF_MUTEX_FRACTION": "invalid",
-			},
-			wantErr: "ATE_WORKER_PPROF_MUTEX_FRACTION must be a positive integer",
-		},
-		{
-			name: "zero block rate fails startup",
-			env: map[string]string{
-				"ATE_WORKER_PPROF_BLOCK_RATE": "0",
-			},
-			wantErr: "ATE_WORKER_PPROF_BLOCK_RATE must be a positive integer",
-		},
-		{
 			name: "negative mutex fraction flag fails startup",
 			setFlag: map[string]string{
 				"worker-pprof-mutex-fraction": "-1",
 			},
-			wantErr: "--worker-pprof-mutex-fraction must not be negative",
+			wantErr: "--worker-pprof-mutex-fraction (ATE_WORKER_PPROF_MUTEX_FRACTION) must not be negative",
+		},
+		{
+			name: "negative mutex fraction env fails startup",
+			env: map[string]string{
+				"ATE_WORKER_PPROF_MUTEX_FRACTION": "-1",
+			},
+			wantErr: "--worker-pprof-mutex-fraction (ATE_WORKER_PPROF_MUTEX_FRACTION) must not be negative",
 		},
 		{
 			name: "negative block rate flag fails startup",
 			setFlag: map[string]string{
 				"worker-pprof-block-rate": "-1",
 			},
-			wantErr: "--worker-pprof-block-rate must not be negative",
+			wantErr: "--worker-pprof-block-rate (ATE_WORKER_PPROF_BLOCK_RATE) must not be negative",
+		},
+		{
+			name: "negative block rate env fails startup",
+			env: map[string]string{
+				"ATE_WORKER_PPROF_BLOCK_RATE": "-1",
+			},
+			wantErr: "--worker-pprof-block-rate (ATE_WORKER_PPROF_BLOCK_RATE) must not be negative",
 		},
 	}
 
@@ -144,10 +101,13 @@ func TestLoadFlagsFromEnvWorkerPprof(t *testing.T) {
 			})
 			*workerPprof, *workerPprofMutexFraction, *workerPprofBlockRate = false, 0, 0
 
-			for name, val := range tt.setFlag {
+			for _, name := range []string{"worker-pprof", "worker-pprof-mutex-fraction", "worker-pprof-block-rate"} {
 				f := pflag.CommandLine.Lookup(name)
 				oldChanged := f.Changed
 				t.Cleanup(func() { f.Changed = oldChanged })
+				f.Changed = false
+			}
+			for name, val := range tt.setFlag {
 				if err := pflag.CommandLine.Set(name, val); err != nil {
 					t.Fatalf("Set(%q, %q): %v", name, val, err)
 				}
