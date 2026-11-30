@@ -43,8 +43,9 @@ const (
 	RouterEnvoy        = "envoy"
 	RouterAgentgateway = "agentgateway"
 
-	SandboxClassGvisor  = "gvisor"
-	SandboxClassMicrovm = "microvm"
+	SandboxClassGvisor      = "gvisor"
+	SandboxClassMicrovm     = "microvm"
+	SandboxCLassFirecracker = "firecracker"
 
 	// Cluster size profiles. size0 is the shipped footprint; size10 assumes a
 	// dedicated node for PostgreSQL and raises the store, its client pool, and

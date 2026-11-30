@@ -235,7 +235,7 @@ func init() {
 			Key: "sandboxClasses", Env: "ATE_INSTALL_SANDBOX_CLASSES", Flag: "sandbox-classes",
 			Kind: config.KindString, Default: steps.DefaultSandboxClasses,
 			Commands: []string{deployAteSystemPath, deploySandboxConfigPath},
-			Usage:    "Default SandboxConfigs to install (comma-separated: gvisor, microvm; default: gvisor,microvm)",
+			Usage:    "Default SandboxConfigs to install (comma-separated: gvisor, microvm, firecracker; default: gvisor,microvm,firecracker)",
 		},
 	)
 	config.BindCommandFlags(deployAteSystemPath, deployAteSystemCmd.Flags())

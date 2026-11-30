@@ -1,0 +1,37 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Add more details as we implement them
+
+apiVersion: ate.dev/v1
+kind: SandboxConfig
+metadata:
+  name: firecracker
+  annotations:
+    sandboxconfig.ate.dev/is-class-default: "true"
+spec:
+  sandboxClass: firecracker
+  defaultVersion: v1
+  versions:
+  - name: v1
+    state: Enabled
+    assets:
+      arm64:
+        firecracker:
+          url: "${BUCKET_SCHEME}://${ASSET_BUCKET_NAME}/firecracker-assets/arm64/f192b510eea1c710cbc439d716bb0573c223fc463dbe3e6523788a2b7ef62850"
+          sha256: "f192b510eea1c710cbc439d716bb0573c223fc463dbe3e6523788a2b7ef62850"
+      amd64:
+        firecracker:
+          url: "${BUCKET_SCHEME}://${ASSET_BUCKET_NAME}/firecracker-assets/amd64/448af3d4e59b22c2987f7df94c213ad40fb53a10d437e42b5ee6c4fce7c29ecc"
+          sha256: "448af3d4e59b22c2987f7df94c213ad40fb53a10d437e42b5ee6c4fce7c29ecc"

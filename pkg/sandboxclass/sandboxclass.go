@@ -26,12 +26,15 @@ const (
 	// MicroVM is the micro-VM runtime (cmd/ateworker-microvm). It needs /dev/kvm
 	// and vhost devices.
 	MicroVM = "microvm"
+	// Firecracker is the micro-VM runtime for Firecracker VMM(cmd/ateworker-firecracker). It needs /dev/kvm
+	//and vhost devices
+	Firecracker = "firecracker"
 )
 
 // All returns every sandbox class. Keep it in sync with the
 // +kubebuilder:validation:Enum markers in api/infra/k8s/ate/v1.
 func All() []string {
-	return []string{GVisor, MicroVM}
+	return []string{GVisor, MicroVM, Firecracker}
 }
 
 // Valid reports whether class is one of All. The match is case-sensitive.

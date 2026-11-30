@@ -48,6 +48,14 @@ spec:
           ['cloud-hypervisor', 'virtiofsd', 'kata-kernel', 'kata-image']
             .all(name, name in v.assets[arch])))
     message: "a microvm SandboxConfig must define cloud-hypervisor, virtiofsd, kata-kernel, and kata-image assets for every architecture of every version under spec.versions[].assets"
+  - expression: >-
+      object.spec.sandboxClass != 'firecracker' ||
+      object.spec.versions.all(v,
+        has(v.assets) && size(v.assets) > 0 &&
+        v.assets.all(arch,
+          ['firecracker']
+            .all(name, name in v.assets[arch])))
+    message: "a microvm SandboxConfig must define firecracker assets for every architecture of every version under spec.versions[].assets"
 ---
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicyBinding

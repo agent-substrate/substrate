@@ -224,6 +224,7 @@ func Execute() {
 	// Settings register from each command package's init, so the merged set
 	// only exists once the tree is built. A clash is a programming error, but
 	// it cannot be caught at compile time.
+	log.Infof("validating config ")
 	if err := config.Validate(); err != nil {
 		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
@@ -248,6 +249,7 @@ func Execute() {
 }
 
 func init() {
+	log.Infof("sgav: inside root init ")
 	f := rootCmd.PersistentFlags()
 	// One flag per config.Registry entry, so a setting cannot reach the
 	// environment and the file but miss the command line.

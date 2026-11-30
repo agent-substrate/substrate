@@ -30,6 +30,9 @@ const (
 	// SandboxClassMicroVM is the micro-VM runtime (cmd/ateworker-microvm); needs
 	// /dev/kvm and vhost devices.
 	SandboxClassMicroVM SandboxClass = sandboxclass.MicroVM
+	// SandboxClassFirecracker is the micro-VM runtime (cmd/ateworker-dfirecracker);
+	// needs /dev/kvm and vhost devices
+	SandboxClassFirecracker SandboxClass = sandboxclass.Firecracker
 )
 
 // AssetFile is one content-addressed file that atelet fetches for a sandbox
@@ -138,7 +141,7 @@ type SandboxConfigSpec struct {
 	// in its spec.sandboxClasses.
 	//
 	// +optional
-	// +kubebuilder:validation:Enum=gvisor;microvm
+	// +kubebuilder:validation:Enum=gvisor;microvm;firecracker
 	// +kubebuilder:default=gvisor
 	SandboxClass SandboxClass `json:"sandboxClass,omitempty"`
 

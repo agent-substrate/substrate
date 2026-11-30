@@ -50,7 +50,7 @@ const (
 	MicroVMStageTimeout = 300 * time.Second
 
 	// DefaultSandboxClasses is the default value of --sandbox-classes.
-	DefaultSandboxClasses = "gvisor,microvm"
+	DefaultSandboxClasses = "gvisor,microvm,firecracker"
 
 	// Keep defaultKataVersion at 4.1.0 or later. Cloud Hypervisor's restore
 	// handshake hangs against virtiofsd v1.13.3 (bundled through Kata 4.0.0),
@@ -95,13 +95,13 @@ var (
 
 // ValidateSandboxClasses reports whether classes is a valid --sandbox-classes value.
 func ValidateSandboxClasses(classes string) error {
-	_, _, err := parseSandboxClasses(classes)
+	_, _, _, err := parseSandboxClasses(classes)
 	return err
 }
 
-func parseSandboxClasses(classes string) (gvisor, microvm bool, err error) {
+func parseSandboxClasses(classes string) (gvisor, microvm, firecracker bool, err error) {
 	if strings.TrimSpace(classes) == "" {
-		return true, true, nil
+		return true, true, true, nil
 	}
 	for _, raw := range strings.Split(classes, ",") {
 		switch c := strings.TrimSpace(raw); c {
@@ -109,11 +109,13 @@ func parseSandboxClasses(classes string) (gvisor, microvm bool, err error) {
 			gvisor = true
 		case "microvm":
 			microvm = true
+		case "firecracker":
+			firecracker = true
 		default:
-			return false, false, fmt.Errorf("unknown sandbox class %q (valid options: gvisor, microvm)", c)
+			return false, false, false, fmt.Errorf("unknown sandbox class %q (valid options: gvisor, microvm)", c)
 		}
 	}
-	return gvisor, microvm, nil
+	return gvisor, microvm, firecracker, nil
 }
 
 // microVMPrepared holds the validated target bucket and per-architecture
