@@ -1125,6 +1125,14 @@ data:
             name: 25   # TCP_NOTSENT_LOWAT
             int_value: 16384
             state: STATE_PREBIND
+        # Sized like egress_forward_proxy. A streaming call counts toward
+        # max_requests until it ends.
+        circuit_breakers:
+          thresholds:
+          - priority: DEFAULT
+            max_connections: 65536
+            max_pending_requests: 65536
+            max_requests: 65536
         cluster_type:
           name: envoy.clusters.dynamic_forward_proxy
           typed_config:
