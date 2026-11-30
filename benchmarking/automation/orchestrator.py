@@ -32,7 +32,8 @@ contract). The flow, with the type hooks marked:
         [hook: workloads].
      c. Render the type's Job template [hooks: job_tmpl, job_subs],
         submit it, wait, tail logs, delete the Job.
-     d. Tear substrate + workloads down again [hook:
+     d. Uninstall the test's workloads [hook: uninstall_workloads], then
+        tear substrate + workloads down again [hook:
         teardown_workloads] so tests don't pollute each other, then drop
         the copied env file so the next test can't inherit this one's
         cluster.
@@ -541,6 +542,15 @@ def teardown_substrate() -> None:
     run_no_check(["go", "run", "./cmd/ate-setup", "delete", "ate-system"])
 
 
+def uninstall_test_workloads(test: dict[str, Any]) -> None:
+    """Run the type's uninstall_workloads hook. A failure is logged, not
+    raised, so the teardown that follows and the remaining tests still run."""
+    try:
+        TYPES[test_type(test)].uninstall_workloads(test)
+    except Exception as e:
+        print(f"Uninstalling workloads for {test['name']} failed: {e}", flush=True)
+
+
 def teardown_test_workloads(test_types: Iterable[str]) -> list[str]:
     """Delete the shared workloads if any of the types uses them, then run
     each type's teardown_workloads hook. Returns the failures instead of
@@ -780,6 +790,7 @@ def main() -> None:
             finally:
                 # Always tear down, even if deploy or run failed, so the
                 # next test (and the next CronJob fire) starts clean.
+                uninstall_test_workloads(test)
                 teardown_failures = teardown_test_workloads([ttype])
                 teardown_substrate()
             # A failed teardown can leave state behind for the next test, so

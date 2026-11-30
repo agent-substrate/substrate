@@ -28,6 +28,9 @@ Each module implements the TestType hooks, called in lifecycle order:
                         type's chance to shape the cluster.
   workloads(test)       installs the workloads the test needs (see
                         workloads/) and waits until they are ready.
+  uninstall_workloads(test)
+                        after the test, even a failed one: uninstalls
+                        what workloads(test) installed.
   job_tmpl(manifests_dir)
                         path of the type's own Job template.
   job_subs(test)        the type's ${...} substitutions for it. The test
@@ -63,6 +66,7 @@ class TestType(Protocol):
     def build_image(self, commit: str) -> str: ...
     def pre_test(self, test: dict[str, Any]) -> None: ...
     def workloads(self, test: dict[str, Any]) -> None: ...
+    def uninstall_workloads(self, test: dict[str, Any]) -> None: ...
     def job_tmpl(self, manifests_dir: str) -> str: ...
     def job_subs(self, test: dict[str, Any]) -> dict[str, Any]: ...
     def teardown_workloads(self) -> None: ...
@@ -85,6 +89,7 @@ for _name, _mod in TYPES.items():
         "build_image",
         "pre_test",
         "workloads",
+        "uninstall_workloads",
         "job_tmpl",
         "job_subs",
         "teardown_workloads",

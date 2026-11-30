@@ -26,7 +26,9 @@ import yaml
 
 import controlplane
 import orchestrator
+import workers
 from testtypes import locust
+from workloads import deploy_sh, sweperf
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -176,6 +178,12 @@ class TestsYamlTest(unittest.TestCase):
         orchestrator.validate_and_normalize_tests(tests)
 
 
+class ValidateWorkersTest(unittest.TestCase):
+    def test_bad_worker_settings_fail_validate(self):
+        with self.assertRaisesRegex(ValueError, "workerCount"):
+            locust.validate(entry(workerCount="2"))
+
+
 class StubPathTest(unittest.TestCase):
     def test_picks_the_tests_entry(self):
         self.assertEqual(locust.stub_path(entry()), "benchmarking/locust/tests/resumepaused.py")
@@ -197,11 +205,27 @@ class WorkloadsTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def calls(self, hook, test):
+        """What hook(test) asks of the workloads and workers, by name."""
+        with mock.patch.object(deploy_sh, "install") as deploy, \
+             mock.patch.object(deploy_sh, "uninstall") as undeploy, \
+             mock.patch.object(sweperf, "install") as swe, \
+             mock.patch.object(sweperf, "uninstall") as unswe, \
+             mock.patch.object(workers, "install") as pool, \
+             mock.patch.object(workers, "teardown") as unpool:
+            hook(test)
+        got = {
+            "deploy_sh.install": [c.args[0] for c in deploy.call_args_list],
+            "deploy_sh.uninstall": [c.args[0] for c in undeploy.call_args_list],
+            "sweperf.install": [c.args[0] for c in swe.call_args_list],
+            "sweperf.uninstall": [c.args[0] for c in unswe.call_args_list],
+            "workers.install": [c.args[0] for c in pool.call_args_list],
+            "workers.teardown": [c.args for c in unpool.call_args_list],
+        }
+        return {k: v for k, v in got.items() if v}
+
     def installed(self, test):
-        with mock.patch("testtypes.locust.install_all") as install_all:
-            locust.workloads(test)
-        install_all.assert_called_once()
-        return install_all.call_args.args[0]
+        return self.calls(locust.workloads, test)
 
     def test_every_tests_yaml_stub_loads_without_locust(self):
         with open(REPO_ROOT / "benchmarking/automation/tests.yaml") as f:
@@ -210,8 +234,30 @@ class WorkloadsTest(unittest.TestCase):
             if test["type"] != "locust":
                 continue
             with self.subTest(test=test["name"]):
-                self.assertEqual(self.installed(test), [("deploy_sh", test)])
+                # deploy.sh sets up and removes the WorkerPool itself.
+                self.assertEqual(self.installed(test), {"deploy_sh.install": [test]})
+                self.assertEqual(self.calls(locust.uninstall_workloads, test), {"deploy_sh.uninstall": [test]})
         self.assertNotIn(locust.NO_USERS_ENV, os.environ)
+
+    def test_sweperf_installs_workers_then_the_selected_tasks(self):
+        test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["astropy-7336"]}, workerWaitTimeout="900")
+        config = {"tasks": ["astropy-7336"], "timeoutSecs": 900}
+        self.assertEqual(self.installed(test), {"sweperf.install": [config], "workers.install": [test]})
+        self.assertEqual(
+            self.calls(locust.uninstall_workloads, test),
+            {"sweperf.uninstall": [config], "workers.teardown": [()]},
+        )
+
+    def test_sweperf_defaults_to_every_task(self):
+        test = entry(file="/app/tests/sweperf.py")
+        self.assertEqual(self.installed(test), {"sweperf.install": [{}], "workers.install": [test]})
+
+    def test_invalid_config_fails_before_workers(self):
+        test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["no-such-task"]})
+        with mock.patch.object(workers, "install") as pool:
+            with self.assertRaisesRegex(ValueError, "no task matches 'no-such-task'"):
+                locust.workloads(test)
+        pool.assert_not_called()
 
     def test_check_workloads(self):
         with open(REPO_ROOT / "benchmarking/automation/tests.yaml") as f:

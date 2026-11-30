@@ -53,6 +53,13 @@
 #                  the worker pods to become ready. Raise it for
 #                  large workerCount fleets whose image pulls or scheduling
 #                  outrun the default.
+#   workloads      Optional. Config for the workloads the test's stub
+#                  installs; the stub defines its shape. For
+#                  /app/tests/sweperf.py: {tasks: [<task name or glob>]},
+#                  default every task in
+#                  workloads/manifests/sweperf/sweperf-images.json. The
+#                  task of the test's --sweperf-template must be selected.
+#                  Other stubs ignore it.
 #   ateArgs        Optional. List of strings appended verbatim to
 #                  `ate-setup deploy ate-system` when this
 #                  test's substrate is deployed (e.g. ["--atenet-dataplane=agentgateway"]).

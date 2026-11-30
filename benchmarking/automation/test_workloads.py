@@ -14,11 +14,19 @@
 
 """Unit tests for workloads/: python3 benchmarking/automation/test_workloads.py"""
 
+import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
+import yaml
+
 import workloads
-from workloads import deploy_sh
+from workloads import deploy_sh, sweperf
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 class InstallAllTest(unittest.TestCase):
@@ -37,6 +45,87 @@ class InstallAllTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unknown workload 'nope'"):
             workloads.install_all([("a", {}), ("nope", {})])
         self.assertEqual(self.installed, [])
+
+
+class ResolveTest(unittest.TestCase):
+    def setUp(self):
+        self.validated = []
+        fake = mock.Mock(validate=self.validated.append)
+        patcher = mock.patch.dict(workloads.WORKLOADS, {"a": fake, "b": fake})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_validates_in_order(self):
+        resolved = workloads.resolve([("b", {"x": 1}), ("a", {"x": 2})])
+        self.assertEqual(self.validated, [{"x": 1}, {"x": 2}])
+        self.assertEqual([config for _, config in resolved], [{"x": 1}, {"x": 2}])
+
+    def test_unknown_name(self):
+        with self.assertRaisesRegex(ValueError, "unknown workload 'nope'"):
+            workloads.resolve([("a", {}), ("nope", {})])
+
+
+class SweperfTest(unittest.TestCase):
+    def setUp(self):
+        # The catalog and templates are read relative to the repo root.
+        cwd = os.getcwd()
+        os.chdir(REPO_ROOT)
+        self.addCleanup(os.chdir, cwd)
+        catalog = json.loads((sweperf.SWEPERF_DIR / "sweperf-images.json").read_text())
+        self.all_names = [t["name"] for t in catalog]
+
+    def names(self, config):
+        return [t["name"] for t in sweperf.tasks(config)]
+
+    def test_selection(self):
+        first, second = self.all_names[:2]
+        for config, want in (
+            ({}, self.all_names),
+            ({"tasks": ["*"]}, self.all_names),
+            ({"tasks": [first]}, [first]),
+            # Catalog order, whatever the selector order.
+            ({"tasks": [second, first]}, [first, second]),
+            ({"tasks": [first.split("-")[0] + "-*"]}, [first]),
+        ):
+            with self.subTest(config=config):
+                self.assertEqual(self.names(config), want)
+
+    def test_invalid(self):
+        for config in (
+            {"tasks": ["no-such-task"]},
+            {"tasks": [self.all_names[0], "no-such-task"]},
+            {"tasks": []},
+            {"tasks": "*"},
+            {"tasks": [1]},
+            {"task": ["*"]},
+            {"timeoutSecs": 0},
+            {"timeoutSecs": "600"},
+        ):
+            with self.subTest(config=config), self.assertRaisesRegex(ValueError, "sweperf: "):
+                sweperf.validate(config)
+
+    def test_missing_generated_template(self):
+        with mock.patch.object(sweperf, "SWEPERF_DIR", Path(self.enterContext(tempfile.TemporaryDirectory()))):
+            (sweperf.SWEPERF_DIR / "sweperf-images.json").write_text('[{"name": "x-1", "steps": 1}]')
+            with self.assertRaisesRegex(ValueError, "sweperf-x-1-template.yaml.tmpl not found"):
+                sweperf.validate({})
+
+    def test_uninstall_deletes_the_selected_templates(self):
+        with mock.patch("actortemplates.delete") as delete:
+            sweperf.uninstall({"tasks": self.all_names[:1]})
+        delete.assert_called_once_with([f"sweperf-{self.all_names[0]}"])
+
+    def test_install_applies_the_generated_templates(self):
+        with mock.patch("actortemplates.apply") as apply:
+            sweperf.install({"tasks": self.all_names[:2], "timeoutSecs": 900})
+        self.assertEqual(apply.call_args.args[1], 900)
+        manifests = apply.call_args.args[0]
+        self.assertEqual(
+            [yaml.safe_load(m)["metadata"]["name"] for m in manifests],
+            [f"sweperf-{n}" for n in self.all_names[:2]],
+        )
+        for m in manifests:
+            self.assertNotIn("${", m)
 
 
 class DeployShTest(unittest.TestCase):
