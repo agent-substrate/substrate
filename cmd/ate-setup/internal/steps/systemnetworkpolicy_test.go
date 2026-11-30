@@ -525,8 +525,8 @@ func TestSystemNetworkPoliciesLeastPrivilege(t *testing.T) {
 							if sel.Matches(labels.Set{workerPoolLabelForTest: "any"}) {
 								t.Errorf("%s port %s admits worker pods (%s)", pod.workload, cp.Name, workerPoolLabelForTest)
 							}
-							if !sel.Matches(labels.Set{"app": "benchmark-runner"}) {
-								t.Errorf("%s port %s peer %v does not admit benchmark-runner", pod.workload, cp.Name, peer.PodSelector)
+							if !sel.Matches(labels.Set{"app": "dashboard"}) {
+								t.Errorf("%s port %s peer %v does not admit ordinary pods of opted-in namespaces", pod.workload, cp.Name, peer.PodSelector)
 							}
 						}
 					}
