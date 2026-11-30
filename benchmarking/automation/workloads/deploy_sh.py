@@ -67,3 +67,7 @@ def install(test: dict[str, Any]) -> None:
 def uninstall(test: dict[str, Any]) -> None:
     """The orchestrator runs deploy.sh --delete after every test of a type
     that uses the shared workloads."""
+
+
+def sweep() -> None:
+    """The orchestrator's sweep runs deploy.sh --delete."""

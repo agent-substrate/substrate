@@ -659,6 +659,7 @@ class NighthawkEgressTest(unittest.TestCase):
                     mock.patch.dict(os.environ),
                     mock.patch.dict(orchestrator._ORIG_ENV),
                     mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
+                    mock.patch("orchestrator.sweep_all_workloads"),
                     mock.patch("orchestrator.deploy_substrate"),
                     mock.patch("orchestrator.teardown_substrate"),
                     mock.patch("orchestrator.run_test", return_value="complete"),

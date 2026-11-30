@@ -248,6 +248,14 @@ class WorkloadsTest(unittest.TestCase):
             {"sweperf.uninstall": [config], "workers.teardown": [()]},
         )
 
+    def test_failed_uninstall_still_removes_workers(self):
+        test = entry(file="/app/tests/sweperf.py")
+        with mock.patch.object(sweperf, "uninstall", side_effect=RuntimeError("ate-api down")), \
+             mock.patch.object(workers, "teardown") as unpool:
+            with self.assertRaisesRegex(RuntimeError, "ate-api down"):
+                locust.uninstall_workloads(test)
+        unpool.assert_called_once_with()
+
     def test_sweperf_defaults_to_every_task(self):
         test = entry(file="/app/tests/sweperf.py")
         self.assertEqual(self.installed(test), {"sweperf.install": [{}], "workers.install": [test]})

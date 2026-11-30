@@ -59,6 +59,7 @@ from typing import Any
 import yaml
 
 from testtypes import TYPES
+from workloads import sweep_all as sweep_all_workloads
 from util import (
     isolate_block,
     isolate_install_args,
@@ -757,6 +758,7 @@ def main() -> None:
             # into this run. All teardowns use --ignore-not-found, so
             # this is cheap on a clean cluster. A test run on a cluster the
             # sweep couldn't clean can't be trusted, so it is skipped.
+            sweep_all_workloads()
             sweep_failures = teardown_test_workloads(TYPES)
             teardown_substrate()
             if sweep_failures:

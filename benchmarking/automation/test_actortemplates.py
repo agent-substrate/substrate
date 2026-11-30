@@ -43,6 +43,7 @@ class KubectlAteTest(unittest.TestCase):
         prefix (after the binary) to its result. Records the commands, minus
         the kubectl-ate path, in self.cmds."""
         self.cmds = []
+        self.created = []
         polls = {name: iter(r) for name, r in (polls or {}).items()}
         results = results or {}
 
@@ -50,6 +51,13 @@ class KubectlAteTest(unittest.TestCase):
             if cmd[0] == "go":
                 self.cmds.append(cmd[:3])
                 return completed()
+            if cmd[0] in ("hack/run-tool.sh", "kubectl"):
+                self.cmds.append(cmd)
+                if cmd[0] == "kubectl":
+                    return results.get(("kubectl",), completed(stdout="deployment.apps/ate-api-server"))
+                return completed(stdout=kwargs["input"].replace("ko://example/img", "registry/img@sha256:1"))
+            if cmd[1:4] == ["create", "actor-template", "-f"]:
+                self.created.append(kwargs["input"])
             args = cmd[1:]
             self.cmds.append(args)
             if args[:2] == ["get", "actor-template"]:
@@ -122,6 +130,31 @@ class KubectlAteTest(unittest.TestCase):
                 ["delete", "actor-template", "b", "-a", "benchmark-workloads"],
             ],
         )
+
+
+    def test_ko_images_are_resolved(self):
+        manifest = MANIFEST_A + "containers:\n- image: ko://example/img\n"
+        self.fake(polls={"a": [snapshot("t1")], "b": [snapshot("t2")]})
+        actortemplates.apply([manifest, MANIFEST_B])
+        self.assertEqual(self.cmds.count(["hack/run-tool.sh", "ko", "resolve", "-f", "-"]), 1)
+        self.assertIn("registry/img@sha256:1", self.created[0])
+        self.assertEqual(self.created[1], MANIFEST_B)
+
+    def test_names(self):
+        listing = json.dumps({"actorTemplates": [{"metadata": {"name": "a"}}, {"metadata": {"name": "b"}}]})
+        for results, want in (
+            ({("get", "actor-templates"): completed(stdout=listing)}, ["a", "b"]),
+            ({("get", "actor-templates"): completed(1, stderr="code = NotFound desc = no atespace")}, []),
+            ({("kubectl",): completed(stdout="")}, []),
+        ):
+            with self.subTest(want=want, results=list(results)):
+                self.fake(results=results)
+                self.assertEqual(actortemplates.names(), want)
+
+    def test_names_error(self):
+        self.fake(results={("get", "actor-templates"): completed(1, stderr="code = Unavailable")})
+        with self.assertRaisesRegex(RuntimeError, "code = Unavailable"):
+            actortemplates.names()
 
 
 if __name__ == "__main__":
