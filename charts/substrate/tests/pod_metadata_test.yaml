@@ -1,0 +1,130 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: Pod labels and annotations
+templates:
+- ate-api-server.yaml
+- ate-api-server-envvars.yaml
+- ate-controller.yaml
+- ate-idp-server.yaml
+- k8s-credential-provider.yaml
+- atenet-router.yaml
+- atenet-egress.yaml
+- atenet-router-envoy.yaml
+- atenet-egress-envoy.yaml
+release:
+  name: substrate
+  namespace: ate-system
+set:
+  atenetDataPlane: envoy
+  ateApi.snapshotLocation: gs://snapshots/
+tests:
+- it: adds podLabels and podAnnotations to every pod with the envoy data plane
+  set:
+    podLabels:
+      example.com/tenant: team-a
+    podAnnotations:
+      example.com/owner: platform
+  documentSelector:
+    path: kind
+    value: Deployment
+    skipEmptyTemplates: true
+    matchMany: true
+  asserts:
+  - isSubset:
+      path: spec.template.metadata.labels
+      content:
+        example.com/tenant: team-a
+  - isSubset:
+      path: spec.template.metadata.annotations
+      content:
+        example.com/owner: platform
+- it: adds podLabels and podAnnotations to every pod with the agentgateway data plane
+  set:
+    atenetDataPlane: agentgateway
+    podLabels:
+      example.com/tenant: team-a
+    podAnnotations:
+      example.com/owner: platform
+  documentSelector:
+    path: kind
+    value: Deployment
+    skipEmptyTemplates: true
+    matchMany: true
+  asserts:
+  - isSubset:
+      path: spec.template.metadata.labels
+      content:
+        example.com/tenant: team-a
+  - isSubset:
+      path: spec.template.metadata.annotations
+      content:
+        example.com/owner: platform
+- it: keeps the app label and the selector
+  set:
+    podLabels:
+      example.com/tenant: team-a
+  template: ate-controller.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.template.metadata.labels
+      value:
+        app: ate-controller
+        example.com/tenant: team-a
+  - equal:
+      path: spec.selector.matchLabels
+      value:
+        app: ate-controller
+- it: lets the component labels win over podLabels
+  set:
+    podLabels:
+      example.com/tenant: team-a
+    ateApi.podLabels:
+      example.com/tenant: api
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.template.metadata.labels["example.com/tenant"]
+      value: api
+- it: lets podAnnotations replace an annotation of the chart and keeps the others
+  set:
+    podAnnotations:
+      prometheus.io/port: "9999"
+  template: atenet-router-envoy.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.template.metadata.annotations["prometheus.io/port"]
+      value: "9999"
+  - equal:
+      path: spec.template.metadata.annotations["prometheus.io/scrape"]
+      value: "true"
+  - exists:
+      path: spec.template.metadata.annotations["checksum/envoy-config"]
+- it: renders no annotations on a pod that has none by default
+  template: ate-controller.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - notExists:
+      path: spec.template.metadata.annotations

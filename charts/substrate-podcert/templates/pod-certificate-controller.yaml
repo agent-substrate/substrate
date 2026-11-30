@@ -151,7 +151,11 @@ spec:
   template:
     metadata:
       labels:
-        app: podcertificate-controller
+        {{- include "podcert.podLabels" (list "podcertificate-controller" dict .) | nindent 8 }}
+      {{- with include "podcert.podAnnotations" (list dict .) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
     spec:
       {{- with include "podcert.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       containers:

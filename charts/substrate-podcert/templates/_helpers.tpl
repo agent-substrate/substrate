@@ -46,3 +46,38 @@ imagePullSecrets:
 {{- toYaml $merged | nindent 0 }}
 {{- end -}}
 {{- end -}}
+
+{{/*
+The labels of a pod template: the app selector label, the chart-wide
+podLabels, and the component's own labels, which win over podLabels. Neither
+may set app, because the workload selects its pods by it.
+
+Usage:
+  {{- include "podcert.podLabels" (list "podcertificate-controller" dict .) | nindent 8 }}
+*/}}
+{{- define "podcert.podLabels" -}}
+{{- $app := index . 0 -}}
+{{- $ctx := index . 2 -}}
+{{- $labels := merge (deepCopy (index . 1 | default dict)) (deepCopy ($ctx.Values.podLabels | default dict)) -}}
+{{- if hasKey $labels "app" -}}
+{{- fail "podLabels must not set app: the workloads select their pods by it" -}}
+{{- end -}}
+{{- toYaml (merge (dict "app" $app) $labels) -}}
+{{- end -}}
+
+{{/*
+The annotations of a pod template: the chart's own, with the chart-wide
+podAnnotations over them. Renders nothing when both are empty.
+
+Usage:
+  {{- with include "podcert.podAnnotations" (list (dict "prometheus.io/scrape" "true") .) }}
+      annotations:
+        {{- . | nindent 8 }}
+  {{- end }}
+*/}}
+{{- define "podcert.podAnnotations" -}}
+{{- $ctx := index . 1 -}}
+{{- with mergeOverwrite (deepCopy (index . 0)) (deepCopy ($ctx.Values.podAnnotations | default dict)) -}}
+{{- toYaml . -}}
+{{- end -}}
+{{- end -}}

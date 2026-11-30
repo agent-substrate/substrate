@@ -34,6 +34,10 @@ PostgreSQL login identities. Entries use
 `namespace/service-account=username[,username]` form. The controller refuses
 the administrator login `postgres`.
 
+`podLabels` and `podAnnotations` add labels and annotations to the controller
+pod. `podLabels` cannot set `app`, the label that the Deployment selects the pod
+by.
+
 Configure the controller image through `image.registry`, `image.repository`,
 and `image.tag`. `global.imageRegistry` overrides the registry, and
 `imagePullSecrets` and `global.imagePullSecrets` are merged for the controller pod.

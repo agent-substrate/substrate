@@ -187,7 +187,9 @@ See `values.yaml` for the full set; the important keys:
 | `objectStorePlugin.extraEnv` | `[]` | Environment of the object-store plugin, which selects and configures the object store. Set the same values in the substrate-atelet release. See "Object store" |
 | `objectStorePlugin.credentialsSecret` | `""` | Secret whose keys the object-store plugin gets as environment variables. Set the same value in the substrate-atelet release |
 | `ateApi.serviceAccount.annotations` | `{}` | Annotations on the ate-api-server ServiceAccount, for workload identity. See "Object store" |
-| `ateApi.podLabels` | `{}` | Labels on the ate-api-server pods, for workload identity. See "Object store" |
+| `podLabels` | `{}` | Labels on every pod of the release, such as the tenant label of a telemetry collector. Cannot set `app`, which the workloads select their pods by. Set the same labels in the substrate-atelet release |
+| `podAnnotations` | `{}` | Annotations on every pod of the release. They replace a chart annotation with the same key, such as `prometheus.io/port` |
+| `ateApi.podLabels` | `{}` | Labels on the ate-api-server pods, for workload identity. They win over `podLabels`. See "Object store" |
 | `objectStorePlugin.image` | `""` | Image of another object-store plugin, as a full reference. Empty uses the in-tree plugin. `global.imageRegistry` replaces its registry. See "Object store" |
 | `objectStorePlugin.control.args` | `[]` | Arguments of the API server's object-store plugin. Empty uses the in-tree plugin's arguments |
 | `objectStorePlugin.control.startupProbe` | `{}` | Startup probe of the API server's object-store plugin. Empty uses the in-tree plugin's probe |

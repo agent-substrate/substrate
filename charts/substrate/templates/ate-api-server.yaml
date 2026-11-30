@@ -80,15 +80,15 @@ spec:
   template:
     metadata:
       labels:
-        app: ate-api-server
-        {{- with .Values.ateApi.podLabels }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
+        {{- include "substrate.podLabels" (list "ate-api-server" .Values.ateApi.podLabels .) | nindent 8 }}
+      {{- with include "substrate.podAnnotations" (list (dict
+        "checksum/api-config" (.Values.ateApi.logLevel | sha256sum)
+        "checksum/api-envvars" (include (print $.Template.BasePath "/ate-api-server-envvars.yaml") . | sha256sum)
+        "prometheus.io/scrape" "true"
+        "prometheus.io/port" "9090") .) }}
       annotations:
-        checksum/api-config: {{ .Values.ateApi.logLevel | sha256sum }}
-        checksum/api-envvars: {{ include (print $.Template.BasePath "/ate-api-server-envvars.yaml") . | sha256sum }}
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "9090"
+        {{- . | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "substrate.fullname" (list "ate-api-server" .) }}
       terminationGracePeriodSeconds: 40

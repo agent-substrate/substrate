@@ -170,10 +170,11 @@ spec:
   template:
     metadata:
       labels:
-        app: atenet-router
+        {{- include "substrate.podLabels" (list "atenet-router" dict .) | nindent 8 }}
+      {{- with include "substrate.podAnnotations" (list (dict "prometheus.io/scrape" "true" "prometheus.io/port" "15020") .) }}
       annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "15020"
+        {{- . | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "substrate.fullname" (list "atenet-router" .) }}
       {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}

@@ -38,6 +38,14 @@ global:
   imageRegistry: ""
   imagePullSecrets: []
 
+# Labels on every pod this chart renders, for example the tenant label that a
+# telemetry collector routes OTLP exports by. They cannot set app, the label
+# that the workloads select their pods by.
+podLabels: {}
+# Annotations on every pod this chart renders. They replace an annotation of the
+# chart with the same key.
+podAnnotations: {}
+
 imagePullSecrets: []
 image:
   registry: ghcr.io

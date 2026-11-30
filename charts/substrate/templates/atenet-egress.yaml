@@ -143,7 +143,11 @@ spec:
   template:
     metadata:
       labels:
-        app: atenet-egress
+        {{- include "substrate.podLabels" (list "atenet-egress" dict .) | nindent 8 }}
+      {{- with include "substrate.podAnnotations" (list dict .) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "substrate.fullname" (list "atenet-egress" .) }}
       automountServiceAccountToken: false

@@ -146,13 +146,11 @@ spec:
   template:
     metadata:
       labels:
-        app: atelet
-        {{- with .Values.atelet.podLabels }}
-        {{- toYaml . | nindent 8 }}
-        {{- end }}
+        {{- include "substrate.podLabels" (list "atelet" .Values.atelet.podLabels .) | nindent 8 }}
+      {{- with include "substrate.podAnnotations" (list (dict "prometheus.io/scrape" "true" "prometheus.io/port" "9090") .) }}
       annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "9090"
+        {{- . | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "substrate.fullname" (list "atelet" .) }}
       priorityClassName: system-cluster-critical

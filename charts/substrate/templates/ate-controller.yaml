@@ -78,7 +78,11 @@ spec:
   template:
     metadata:
       labels:
-        app: ate-controller
+        {{- include "substrate.podLabels" (list "ate-controller" dict .) | nindent 8 }}
+      {{- with include "substrate.podAnnotations" (list dict .) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
     spec:
       serviceAccountName: {{ include "substrate.fullname" (list "ate-controller" .) }}
       {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}

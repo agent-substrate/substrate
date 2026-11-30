@@ -101,7 +101,7 @@ ateApi:
   serviceAccount:
     annotations: {}
   # Labels added to the ate-api-server pods, for workload identity such as
-  # Azure Workload Identity.
+  # Azure Workload Identity. They win over the top-level podLabels.
   podLabels: {}
   logLevel: info
   authorization:
@@ -277,6 +277,14 @@ global:
   imagePullSecrets: []
   # -- imagePullPolicy of the credential provider. Empty uses IfNotPresent.
   imagePullPolicy: ""
+
+# Labels on every pod this chart renders, for example the tenant label that a
+# telemetry collector routes OTLP exports by. They cannot set app, the label
+# that the workloads select their pods by.
+podLabels: {}
+# Annotations on every pod this chart renders. They replace an annotation of the
+# chart with the same key.
+podAnnotations: {}
 
 # Pull secrets for every pod this chart renders. Merged with global.imagePullSecrets.
 imagePullSecrets: []
