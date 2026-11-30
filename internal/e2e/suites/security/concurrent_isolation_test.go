@@ -408,7 +408,8 @@ func probeFetchUntilReached(t *testing.T, ctx context.Context, rc *e2e.RouterCli
 // the downstream HTTP connection and dials the target IP:port upstream. When
 // the worker's NetworkPolicy drops the SYN packets from atenet-egress, Envoy's
 // upstream dial times out and returns HTTP 503 ("connection timeout" /
-// "upstream connect error"). If the gateway takes longer than the probe's own
+// "upstream connect error"); agentgateway returns HTTP 503 "connection timed
+// out". If the gateway takes longer than the probe's own
 // client timeout to give up, the probe reports that timeout as an error
 // instead. Any other probe error is not evidence of the block: a refused or
 // reset connection, or a failure on the way to the gateway, is an unrelated
@@ -421,7 +422,7 @@ func isBlockedWorkerDial(got fetchResponse) bool {
 		return strings.Contains(got.Error, "context deadline exceeded") || strings.Contains(got.Error, "Client.Timeout")
 	}
 	if (got.Status == "502" || got.Status == "503" || got.Status == "504") &&
-		(strings.Contains(got.Body, "connection timeout") || strings.Contains(got.Body, "upstream connect error")) {
+		(strings.Contains(got.Body, "connection timeout") || strings.Contains(got.Body, "connection timed out") || strings.Contains(got.Body, "upstream connect error")) {
 		return true
 	}
 	return false
