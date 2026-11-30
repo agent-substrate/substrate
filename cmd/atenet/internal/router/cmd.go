@@ -28,20 +28,16 @@ import (
 	"go.ate.dev/substrate/internal/preview"
 )
 
-// NewRouterCmd returns the router command. previewFlags holds the root
-// command's --preview values.
-func NewRouterCmd(previewFlags *[]string) *cobra.Command {
+// NewRouterCmd returns the router command. gates returns the root command's
+// preview gates, initialized before RunE runs.
+func NewRouterCmd(gates func() *preview.Gates) *cobra.Command {
 	var cfg routerConfig
 
 	cmd := &cobra.Command{
 		Use:   "router",
 		Short: "Router components including the Envoy xDS server and the ext_proc gateway processing server",
 		RunE: func(cmd *cobra.Command, args []string) error {
-			gates, err := preview.New(*previewFlags...)
-			if err != nil {
-				return fmt.Errorf("invalid --preview: %w", err)
-			}
-			cfg.Gates = gates
+			cfg.Gates = gates()
 			srv, err := NewRouterServer(cfg)
 			if err != nil {
 				return fmt.Errorf("failed to create router server: %w", err)

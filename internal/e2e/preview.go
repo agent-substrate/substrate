@@ -68,10 +68,17 @@ func initPreview() error {
 	return nil
 }
 
+func mustInstallGates() *preview.Gates {
+	if installGates == nil {
+		panic("installGates not initialized. RunTestMain must be used to initialize preview gates.")
+	}
+	return installGates
+}
+
 // previewDialOptions returns the options for the ATE API client to opt in to
 // preview features, if the install under test enabled any.
 func previewDialOptions() []grpc.DialOption {
-	if len(installGates.Enabled()) > 0 {
+	if len(mustInstallGates().Enabled()) > 0 {
 		return preview.DialOptionsWithOptIn()
 	}
 	return nil
@@ -83,7 +90,7 @@ func previewDialOptions() []grpc.DialOption {
 // gate, so the gate-off lane stores snapshots under --snapshot-location.
 func SnapshotLocation(t testing.TB, prefix string) string {
 	t.Helper()
-	return snapshotLocation(t, installGates, prefix)
+	return snapshotLocation(t, mustInstallGates(), prefix)
 }
 
 func snapshotLocation(t testing.TB, gates *preview.Gates, prefix string) string {
@@ -119,5 +126,5 @@ func RequireIngressCache(t testing.TB) {
 
 // PreviewEnabled reports whether the install under test enabled gate.
 func PreviewEnabled(gate preview.Gate) bool {
-	return installGates.IsEnabled(gate)
+	return mustInstallGates().IsEnabled(gate)
 }

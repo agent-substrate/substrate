@@ -25,7 +25,10 @@ import (
 	"go.ate.dev/substrate/internal/version"
 )
 
-var previewFlags []string
+var (
+	previewFlags []string
+	previewGates *preview.Gates
+)
 
 var rootCmd = &cobra.Command{
 	Use:     "atenet",
@@ -33,9 +36,11 @@ var rootCmd = &cobra.Command{
 	Long:    `atenet is a combined daemon for all networking functionality.`,
 	Version: version.String(),
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		if _, err := preview.New(previewFlags...); err != nil {
+		gates, err := preview.New(previewFlags...)
+		if err != nil {
 			return fmt.Errorf("invalid --preview: %w", err)
 		}
+		previewGates = gates
 		return nil
 	},
 }
@@ -49,6 +54,6 @@ func Execute() {
 
 func init() {
 	rootCmd.PersistentFlags().StringSliceVar(&previewFlags, "preview", nil, "Preview gates to enable.")
-	rootCmd.AddCommand(router.NewRouterCmd(&previewFlags))
+	rootCmd.AddCommand(router.NewRouterCmd(func() *preview.Gates { return previewGates }))
 	rootCmd.AddCommand(sdsmint.NewSdsmintCmd())
 }

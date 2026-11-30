@@ -16,6 +16,7 @@ package e2e
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/utils/ptr"
@@ -67,4 +68,21 @@ func TestPreviewGates(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPreviewEnabled_UninitializedPanics(t *testing.T) {
+	prev := installGates
+	installGates = nil
+	t.Cleanup(func() { installGates = prev })
+
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("PreviewEnabled() did not panic when installGates is nil")
+		}
+		if msg, _ := r.(string); !strings.Contains(msg, "RunTestMain") {
+			t.Fatalf("panic = %v, want one naming RunTestMain", r)
+		}
+	}()
+	PreviewEnabled(preview.GateExternalVolumes)
 }

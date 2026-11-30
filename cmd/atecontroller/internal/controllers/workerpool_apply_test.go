@@ -226,7 +226,7 @@ func TestBuildDeploymentApplyConfig(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			got := buildDeploymentApplyConfig(tt.wp, workerOTelSettings{}, installdefaults.SystemNamespace, installdefaults.AteletServiceAccount, installdefaults.RouterServiceAccount, egresspolicy.DNSEgressPolicyEnforceInAtunnel, nil)
 			if diff := cmp.Diff(tt.want, got); diff != "" {
-				t.Fatalf("buildDeploymentApplyConfig(nil) mismatch (-want +got):\n%s", diff)
+				t.Fatalf("buildDeploymentApplyConfig() mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}

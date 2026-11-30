@@ -114,6 +114,9 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	if err := apiauthn.ValidateServerConfig(cfg.Authn); err != nil {
 		return nil, fmt.Errorf("invalid auth config: %w", err)
 	}
+	if cfg.PreviewGates == nil {
+		return nil, fmt.Errorf("PreviewGates must be set")
+	}
 
 	workerCache := workercache.New(cfg.Store, 5*time.Minute)
 	if err := workerCache.Start(ctx); err != nil {

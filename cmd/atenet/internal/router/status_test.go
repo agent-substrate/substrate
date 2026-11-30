@@ -61,7 +61,7 @@ func TestStatuszEndpoint(t *testing.T) {
 	// Run() dials ateapi in mtls mode, which requires real TLS material; generate it.
 	caPath, clientCertPath := writeTestTLSMaterial(t)
 
-	statusAddr, err := NewRouterCmd(new([]string)).Flags().GetString("status-address")
+	statusAddr, err := NewRouterCmd(nil).Flags().GetString("status-address")
 	if err != nil {
 		t.Fatal(err)
 	}
