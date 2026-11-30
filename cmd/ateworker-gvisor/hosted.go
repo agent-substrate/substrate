@@ -85,6 +85,7 @@ func (s *AteWorkerService) admitActor(attribution resources.ActorAttribution, ex
 	ctx, cancel := context.WithCancel(context.Background())
 	hosted := &hostedActor{attribution: attribution, executionUID: executionUID, usage: workerstats.NewActivation(time.Now(), false), ctx: ctx, cancel: cancel, memoryBytes: memoryBytes}
 	s.actors[attribution.UID] = hosted
+	s.procs.resize(len(s.actors))
 	return hosted, stale, nil
 }
 
@@ -102,6 +103,7 @@ func (s *AteWorkerService) hostActor(ctx context.Context, attribution resources.
 		hosted.cancel()
 		s.actorsMu.Lock()
 		delete(s.actors, uid)
+		s.procs.resize(len(s.actors))
 		s.actorsMu.Unlock()
 	}
 	if stale != nil {
@@ -134,6 +136,7 @@ func (s *AteWorkerService) unhostActor(ctx context.Context, actorUID string) err
 	s.actorsMu.Lock()
 	hosted, ok := s.actors[actorUID]
 	delete(s.actors, actorUID)
+	s.procs.resize(len(s.actors))
 	if ok {
 		// Retain capacity until network cleanup completes.
 		s.draining++
