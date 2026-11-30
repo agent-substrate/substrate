@@ -16,6 +16,7 @@ package controlapi
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -464,5 +465,68 @@ func TestUpdateTagStatus(t *testing.T) {
 		return nil
 	}); err != nil {
 		t.Errorf("UpdateTag completing the snapshot failed: %v", err)
+	}
+}
+
+// TestDeleteTag_GoldenTag checks that DeleteTag refuses the finished golden
+// tag of a live ActorTemplate and deletes every other tag.
+func TestDeleteTag_GoldenTag(t *testing.T) {
+	const missingTemplateUID = "00000000-0000-4000-8000-000000000000"
+	tests := []struct {
+		name string
+		// tagName and tagTemplateUID default to the template's UID.
+		tagName        string
+		tagTemplateUID string
+		pending        bool
+		deleteTemplate bool
+		wantCode       codes.Code
+	}{
+		{name: "golden tag of a live template", wantCode: codes.FailedPrecondition},
+		{name: "unfinished golden tag", pending: true, wantCode: codes.OK},
+		{name: "golden tag of a template being deleted", deleteTemplate: true, wantCode: codes.OK},
+		{name: "golden tag of a missing template", tagName: missingTemplateUID, tagTemplateUID: missingTemplateUID, wantCode: codes.OK},
+		{name: "ordinary tag taken under the template", tagName: "v1", wantCode: codes.OK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			persistence := newTestPersistence(t)
+			template := seedSubstrateTemplate(t, ctx, persistence, "tmpl")
+			templateUID := template.GetMetadata().GetUid()
+			if tt.deleteTemplate {
+				if _, err := persistence.MarkActorTemplateForDeletion(ctx, resources.ActorTemplateRefFromActorTemplate(template), store.Precondition{}, nil); err != nil {
+					t.Fatalf("MarkActorTemplateForDeletion: %v", err)
+				}
+			}
+			tagName, tagTemplateUID := tt.tagName, tt.tagTemplateUID
+			if tagName == "" {
+				tagName = templateUID
+			}
+			if tagTemplateUID == "" {
+				tagTemplateUID = templateUID
+			}
+			actor := newTestSuspendedActor(t, ctx, persistence, "team-a", "actor-1")
+			seeded := newTestTag(t, tagName, actor)
+			if tt.pending {
+				seeded = newPendingTestTag(t, tagName, actor)
+			}
+			seeded.Status.ActorTemplateUid = tagTemplateUID
+			tag := storetest.MustCreateTag(t, ctx, persistence, seeded)
+
+			w, _ := newFinalizeWorkflow(persistence)
+			s := &RPCService{impl: newServiceImpl(persistence, nil), actorWorkflow: w}
+			_, err := s.DeleteTag(ctx, &ateapi.DeleteTagRequest{Tag: resources.TagRefFromTag(tag).ToObjectRef()})
+			if code := apierror.Code(err); code != tt.wantCode {
+				t.Fatalf("DeleteTag = %v (code %v), want code %v", err, code, tt.wantCode)
+			}
+			_, err = persistence.GetTag(ctx, resources.TagRefFromTag(tag))
+			if tt.wantCode == codes.OK {
+				if !errors.Is(err, store.ErrNotFound) {
+					t.Errorf("GetTag after DeleteTag = %v, want ErrNotFound", err)
+				}
+			} else if err != nil {
+				t.Errorf("GetTag after a refused DeleteTag = %v, want the tag kept", err)
+			}
+		})
 	}
 }

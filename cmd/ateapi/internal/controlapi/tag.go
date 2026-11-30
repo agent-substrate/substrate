@@ -202,7 +202,69 @@ func (s *RPCService) DeleteTag(ctx context.Context, req *ateapi.DeleteTagRequest
 	if errs := apivalidation.ValidateDeleteTagRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
-	return s.actorWorkflow.DeleteTag(ctx, resources.TagRefFromObjectRef(req.GetTag()), toDeletePreconditions(req.GetOptions()))
+	tagRef := resources.TagRefFromObjectRef(req.GetTag())
+	if err := s.checkNotLiveGoldenTag(ctx, tagRef); err != nil {
+		return nil, err
+	}
+	return s.actorWorkflow.DeleteTag(ctx, tagRef, toDeletePreconditions(req.GetOptions()))
+}
+
+// checkNotLiveGoldenTag refuses to delete the finished golden tag of an
+// ActorTemplate that still exists. CreateActor without a sourceTag starts from
+// that tag, and the template controller does not build a new one once the
+// template records it, so deleting it would break CreateActor for the template
+// until the template is recreated.
+//
+// DeleteActorTemplate removes the golden tag through ActorWorkflow.DeleteTag,
+// not this RPC, so deleting the template still works. An unfinished golden tag
+// may still be deleted: the template controller deletes one itself before it
+// retries the copy.
+func (s *RPCService) checkNotLiveGoldenTag(ctx context.Context, tagRef resources.TagRef) error {
+	tag, err := s.impl.GetTag(ctx, tagRef)
+	if errors.Is(err, store.ErrNotFound) {
+		// ActorWorkflow.DeleteTag reports it.
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("while getting tag: %w", err)
+	}
+	// A golden tag is named after the UID of the template it was captured under.
+	templateUID := tag.GetStatus().GetActorTemplateUid()
+	if templateUID == "" || tagRef.Name != templateUID {
+		return nil
+	}
+	if tagDurableSnapshotURI(tag, ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED) == "" {
+		return nil
+	}
+	tmpl, err := s.findActorTemplateByUID(ctx, tagRef.Atespace, templateUID)
+	if err != nil {
+		return err
+	}
+	if tmpl == nil || tmpl.GetMetadata().GetDeleteTime() != nil {
+		return nil
+	}
+	return apierror.FailedPrecondition("Tag %s is the golden snapshot of ActorTemplate %s; delete the ActorTemplate to remove it", tagRef, resources.ActorTemplateRefFromActorTemplate(tmpl))
+}
+
+// findActorTemplateByUID returns the ActorTemplate in atespace with the given
+// UID, or nil if there is none.
+func (s *RPCService) findActorTemplateByUID(ctx context.Context, atespace, uid string) (*ateapi.ActorTemplate, error) {
+	opts := store.ListOptions{}
+	for {
+		page, err := s.impl.ListActorTemplates(ctx, atespace, opts)
+		if err != nil {
+			return nil, fmt.Errorf("while listing actor templates: %w", err)
+		}
+		for _, tmpl := range page.Items {
+			if tmpl.GetMetadata().GetUid() == uid {
+				return tmpl, nil
+			}
+		}
+		if page.NextPageToken == "" {
+			return nil, nil
+		}
+		opts.PageToken = page.NextPageToken
+	}
 }
 
 func (s *ServiceImpl) MarkTagForDeletion(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition, mutate func(*ateapi.Tag) error) (*ateapi.Tag, error) {
