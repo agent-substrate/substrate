@@ -31,6 +31,7 @@ import (
 )
 
 func TestUnaryServerInterceptor(t *testing.T) {
+	g := NewForTest(t)
 	for _, tc := range []struct {
 		name   string
 		values []string
@@ -52,7 +53,7 @@ func TestUnaryServerInterceptor(t *testing.T) {
 				ctx = metadata.NewIncomingContext(ctx, md)
 			}
 			var got bool
-			_, err := UnaryServerInterceptor(nil)(ctx, nil, &grpc.UnaryServerInfo{}, func(ctx context.Context, _ any) (any, error) {
+			_, err := g.UnaryServerInterceptor(nil)(ctx, nil, &grpc.UnaryServerInfo{}, func(ctx context.Context, _ any) (any, error) {
 				got = !IsOptedOut(ctx)
 				return nil, nil
 			})
@@ -67,7 +68,7 @@ func TestUnaryServerInterceptor(t *testing.T) {
 }
 
 func TestUnaryServerInterceptorMethodGates(t *testing.T) {
-	InitForTestFake(t, []Gate{"A", "B"}, "A")
+	g := NewForTestFake(t, []Gate{"A", "B"}, "A")
 	methodGates := map[string]Gate{
 		"/test.Svc/GatedByA": "A",
 		"/test.Svc/GatedByB": "B",
@@ -90,7 +91,7 @@ func TestUnaryServerInterceptorMethodGates(t *testing.T) {
 				ctx = metadata.NewIncomingContext(ctx, metadata.Pairs(Header, "true"))
 			}
 			called := false
-			_, err := UnaryServerInterceptor(methodGates)(ctx, nil, &grpc.UnaryServerInfo{FullMethod: tc.method}, func(context.Context, any) (any, error) {
+			_, err := g.UnaryServerInterceptor(methodGates)(ctx, nil, &grpc.UnaryServerInfo{FullMethod: tc.method}, func(context.Context, any) (any, error) {
 				called = true
 				return nil, nil
 			})

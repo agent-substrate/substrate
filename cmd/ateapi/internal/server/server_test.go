@@ -33,7 +33,7 @@ func TestNew_RequiresPreviewGates(t *testing.T) {
 			},
 		}}},
 	}
-	_, err := New(t.Context(), cfg)
+	_, err := New(t.Context(), t.Context(), cfg)
 	if err == nil || !strings.Contains(err.Error(), "PreviewGates") {
 		t.Fatalf("New() error = %v, want error naming PreviewGates", err)
 	}

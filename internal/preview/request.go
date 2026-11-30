@@ -81,12 +81,12 @@ func optOutIfNotOptIn(ctx context.Context) context.Context {
 
 // UnaryServerInterceptor returns an interceptor that restricts each request
 // that did not send Header. It rejects a call to a method in methodGates,
-// keyed by full method name, unless that method's gate is enabled for the
+// keyed by full method name, unless that method's gate is enabled in g for the
 // request.
-func UnaryServerInterceptor(methodGates map[string]Gate) grpc.UnaryServerInterceptor {
+func (g *Gates) UnaryServerInterceptor(methodGates map[string]Gate) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		ctx = optOutIfNotOptIn(ctx)
-		if gate, ok := methodGates[info.FullMethod]; ok && !IsEnabledFor(ctx, gate) {
+		if gate, ok := methodGates[info.FullMethod]; ok && !g.IsEnabledFor(ctx, gate) {
 			return nil, apierror.FailedPrecondition("%s requires the %s preview gate and the %s header", info.FullMethod, gate, Header)
 		}
 		return handler(ctx, req)

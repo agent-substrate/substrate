@@ -181,7 +181,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		ateinterceptors.NewServerUnaryInterceptor(cfg.IncludeErrorDebugInfo),
 		authz.UnaryServerInterceptor(cfg.Authorizer),
 		ateinterceptors.RejectUnknownFieldsUnaryInterceptor,
-		preview.UnaryServerInterceptor(methodGates),
+		cfg.PreviewGates.UnaryServerInterceptor(methodGates),
 	}
 
 	mux := grpc.NewServer(
