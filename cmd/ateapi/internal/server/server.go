@@ -132,6 +132,9 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	if err := controlapi.RegisterWorkerCount(cfg.Meter, workerCache.Workers); err != nil {
 		return nil, fmt.Errorf("registering the worker-count metric: %w", err)
 	}
+	if err := controlapi.RegisterWorkerResources(cfg.Meter, workerCache.Workers); err != nil {
+		return nil, fmt.Errorf("registering the worker resource metrics: %w", err)
+	}
 	instruments, err := controlapi.NewInstruments(cfg.Meter)
 	if err != nil {
 		return nil, fmt.Errorf("creating metric instruments: %w", err)

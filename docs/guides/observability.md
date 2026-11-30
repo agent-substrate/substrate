@@ -291,6 +291,7 @@ Agent Substrate emits foundational OpenTelemetry system and server metrics to mo
 | `ate.workerpool.desired_workers` | atecontroller | up/down counter | number of worker pods requested for a WorkerPool, from `spec.replicas` (labels `ate.workerpool.namespace`, `ate.workerpool.name`) |
 | `ate.workerpool.ready_workers` | atecontroller | up/down counter | number of worker pods currently ready for a WorkerPool, from `status.readyReplicas` (labels `ate.workerpool.namespace`, `ate.workerpool.name`) |
 | `ate.workerpool.workers` | ateapi | up/down counter | live worker count per pool, split by state (`idle`/`partial`/`at_capacity`/`unschedulable`) and sandbox class to provide fleet capacity and saturation at a glance. Every ateapi replica reports the whole fleet: take the `avg` by pool namespace, pool, state, and sandbox class first, then `sum` (example query below the table) |
+| `ate.worker.{cpu,memory,actor}.{capacity,allocated}` | ateapi | up/down counter | per-worker room and bookings, the substrate form of `k8s.node.{cpu,memory,pod}.allocatable`. Capacity is what actors can book; allocated is what they booked (limits plus runtime overhead), not what they use. CPU is in cores, memory in bytes (labels `ate.worker.name`, `k8s.pod.name`, `k8s.node.name`, `ate.workerpool.namespace`, `ate.workerpool.name`, `ate.sandbox.class`) |
 | `ate.actor.lifecycle.operation.duration` | ateapi | histogram | how long each actor operation (create/resume/suspend/delete/revert) takes and whether it failed (`error.type` present = failure, absent = success); labeled by operation, template, pool (`ate.workerpool.namespace` + `ate.workerpool.name`), sandbox class, snapshot kind on resume, and snapshot fidelity on resume and suspend; already-running resume no-ops are not recorded so the histogram tracks actual activations, not router traffic |
 | `ate.scheduler.assignment.duration` | ateapi | histogram | time of one attempt to assign a worker to an actor, with one record for each resume (ateapi retries an attempt that loses a race for a worker and records only the last attempt), with the outcome (`assigned` / `no_capacity` / `error`), the assigned pool (`ate.workerpool.namespace` + `ate.workerpool.name`) and sandbox class to catch scheduling latency and capacity starvation problems |
 | `ate.actor.restore.duration` | atelet | histogram | how long each phase of a restore takes on the worker node, which is where cold-start latency actually goes once ateapi hands off (labels `ate.snapshot.phase`, `ate.snapshot.kind`, `ate.snapshot.fidelity`, `ate.template.atespace`, `ate.template.name`, `ate.sandbox.class`) |
@@ -349,6 +350,52 @@ For `ate.workerpool.workers`:
   ```
 
   Alert on `== 0`. The second branch covers a pool whose workers all report `unknown`. The third branch covers a pool with `spec.replicas > 0` and no `Worker` yet. That branch requires a backend that receives `atecontroller`'s metrics, which the kind Prometheus does not (see [Local Metrics with Prometheus](#local-metrics-with-prometheus-kind-cluster)).
+
+For the `ate.worker.*` resource instruments:
+* They are per worker, not per pool, because free room does not add up across workers: ten workers with 0.5 CPU free each cannot take a 1 CPU actor. A pool total is a sum over its workers.
+* A worker has a capacity series for a resource only while the scheduler can place on it (active, registered, and it reported the resource). A draining worker, one that just restarted, or a resource the worker does not report has no capacity series rather than a 0, so it never reads as free room or as full. Allocated is there whenever capacity is, at 0 for an empty worker, and stays alone on a draining worker until its actors leave.
+* The actor capacity is a safety limit, like the kubelet pod limit, not a target. CPU and memory are the better signals that a worker is full.
+* Every ateapi replica reports every worker. Unlike `ate.workerpool.workers`, a worker is its own series, so take the `max` by worker first. The labels are the same on both sides, so `allocated / capacity` is the utilization of one worker.
+* `k8s.pod.name` and `k8s.node.name` name the worker's pod and node, the values the worker's own telemetry has as resource attributes, so the bookings join with what the pod really uses.
+* One series per worker per instrument. The OpenTelemetry SDK keeps 2000 series per instrument by default and folds the rest into one `otel.metric.overflow` series, so a fleet of more than 2000 workers must raise `OTEL_GO_X_CARDINALITY_LIMIT` on ateapi.
+* A Worker is named after its pod UID, so a replaced pod is a new series. ateapi stops reporting a deleted worker at once, but the backend keeps its last sample for its lookback window (5 minutes by default in Prometheus, and the collector's Prometheus exporter keeps it for its `metric_expiration`, also 5 minutes). For that long a pool that lost workers still counts them, which makes it look less full than it is.
+
+  Actors in operation per pool:
+
+  ```promql
+  sum by ("ate.workerpool.namespace", "ate.workerpool.name") (
+    max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") (
+      {"ate.worker.actor.allocated"}
+    )
+  )
+  ```
+
+  The share of each pool's schedulable workers that booked more than 80% of any resource. This is a stopgap autoscaling signal for a HorizontalPodAutoscaler until Substrate scales pools itself. Pair it with the `no_capacity` rate of `ate.scheduler.assignment.duration`, which fires when an actor fits on no worker while the pool still looks below the limit:
+
+  ```promql
+  count by ("ate.workerpool.namespace", "ate.workerpool.name") (
+      (
+        max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.cpu.allocated"})
+        / max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.cpu.capacity"}) > 0.8
+      )
+    or
+      (
+        max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.memory.allocated"})
+        / max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.memory.capacity"}) > 0.8
+      )
+    or
+      (
+        max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.actor.allocated"})
+        / max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.actor.capacity"}) > 0.8
+      )
+  )
+  /
+  count by ("ate.workerpool.namespace", "ate.workerpool.name") (
+    max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.actor.capacity"})
+  )
+  ```
+
+  `or` keeps one series per worker, so a worker over the limit on two resources counts once. A pool with no worker over the limit has no series rather than 0.
 
 For `atenet.router.route.duration`:
 * `ate.router.outcome` categorizes the route attempt result: `ok`, `cancelled`, `timeout`, `no_capacity`, `failed_precondition`, `lock_conflict`, `not_found`, `unavailable`, `rate_limited`, `denied`, or `resume_error`. `denied` is a request the router refused by policy (a 403 or `PermissionDenied`), such as an egress request outside the actor's egress policy; `resume_error` is left for a resume that failed for any other reason, a router defect.
