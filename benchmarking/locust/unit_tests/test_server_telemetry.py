@@ -40,8 +40,9 @@ WINDOW = {"prom_url": "http://localhost:9090", "start_ts": 100,
           "end_ts": 105, "steady_start_ts": 100}
 
 
-def ranges(packing, node=(), pod=(), active=(), ws=(), actor_ws=(), disk=((), ())):
-    """A query_prometheus_range fake: packing, PSI, active actors, working set, disk.
+def ranges(packing, node=(), pod=(), active=(), ws=(), actor_ws=(), disk=((), ()),
+           cpu=(), actor_cpu=()):
+    """A query_prometheus_range fake: packing, PSI, active actors, working set, disk, CPU.
 
     Pod PSI only answers the pod-slice selector, so a query that loses the id
     regex (and would also sum the pause container) gets nothing back. Node PSI
@@ -60,6 +61,11 @@ def ranges(packing, node=(), pod=(), active=(), ws=(), actor_ws=(), disk=((), ()
             return list(active)
         if "ate_actor_stats_memory_working_set_bytes" in query:
             return list(actor_ws)
+        if "ate_actor_stats_cpu_time_seconds_total" in query:
+            return list(actor_cpu)
+        # The CPU blocks lead with the rate; elsewhere it only filters live workers.
+        if "(rate(container_cpu_usage_seconds_total" in query.split(" and on ")[0]:
+            return list(cpu)
         # Before PSI: the node working set and disk queries have container="node".
         if "container_memory_working_set_bytes" in query:
             return list(ws)
@@ -265,7 +271,11 @@ class ServerTelemetryTest(unittest.TestCase):
                  "values": [[100, str(2**30)], [105, str(2**30)]]}],
             actor_ws=[{"metric": {"instance": "atelet-a"},
                        "values": [[135, str(6 * 2**30)]]}],
-            disk=(boot, boot))
+            disk=(boot, boot),
+            cpu=[{"metric": {"pod": "benchmark-worker-a"},
+                  "values": [[100, "7.5"], [105, "7.5"]]}],
+            actor_cpu=[{"metric": {"instance": "atelet-a"},
+                        "values": [[135, "4.5"]]}])
         # The default 70s lag reads the snapshot window at 135 and 140.
         mock_instant.side_effect = snapshot_prom(
             "11.5",
@@ -308,7 +318,7 @@ class ServerTelemetryTest(unittest.TestCase):
         self.assertEqual(
             set(summary),
             {"metadata", "cluster_packing", "node_psi", "pod_psi", "node_disk",
-             "snapshots", "active_actors", "working_set", "oom_events"},
+             "snapshots", "active_actors", "working_set", "cpu", "oom_events"},
         )
         packing = summary["cluster_packing"]
         self.assertEqual(packing["summary"]["p50"], 0.8)  # 3 + 1 busy / 5 workers
@@ -329,7 +339,7 @@ class ServerTelemetryTest(unittest.TestCase):
         self.assertEqual(row["metric"], "server_summary")
         m = row["measurements"]
         # Every source answered, so a key wired to a wrong name would read None.
-        self.assertEqual(len(m), 88)
+        self.assertEqual(len(m), 108)
         self.assertEqual([k for k, v in m.items() if v is None], [])
         # Every value a string, so one row's types match every other row's.
         self.assertTrue(all(isinstance(v, str) for v in m.values()))
@@ -347,6 +357,10 @@ class ServerTelemetryTest(unittest.TestCase):
         self.assertEqual(actor["timeseries"][0]["timestamp"], 100)
         self.assertEqual(m["working_set_actor_p50_gb"], "6.0")
         self.assertEqual(m["working_set_per_actor_p50_gb"], "2.0")
+        # Worker CPU is read on the run window, actor CPU late like its working set.
+        self.assertEqual(m["cpu_worker_p50_cores"], "7.5")
+        self.assertEqual(m["cpu_actor_p50_cores"], "4.5")
+        self.assertEqual(summary["cpu"]["actor"]["timeseries"][0]["timestamp"], 100)
 
     @mock.patch("server_telemetry.query_prometheus_range")
     @mock.patch("server_telemetry.query_prometheus_instant")
@@ -595,6 +609,48 @@ class ServerTelemetryTest(unittest.TestCase):
         self.assertEqual(out["per_actor"]["summary"]["min"], 3.0)  # max 6 / 2
         # cAdvisor keeps the label key: 2 worker pods are still 2.
         self.assertEqual(out["worker"]["count"], 2)
+
+    @mock.patch("server_telemetry.query_prometheus_range")
+    def test_cpu_cores_and_steady_window(self, mock_range):
+        meter = [{"exported_instance": "a", "instance": f"meter-{i}"} for i in "01"]
+        mock_range.side_effect = ranges(
+            [],
+            cpu=[{"metric": {"pod": "w-0"},
+                  "values": [[90, "9"], [100, "2.5"], [110, "4"]]},
+                 {"metric": {"pod": "w-1"}, "values": [[110, "1.5"]]}],
+            actor_cpu=[{"metric": m, "values": [[100, v]]}
+                       for m, v in zip(meter, ("1", "3"))])
+        out = server_telemetry._measure_cpu("http://p", 90, 110, 100, 110)
+        worker = out["worker"]
+        # The 9 cores at 90 are ramp-up: in the timeseries, not the summary.
+        self.assertEqual((worker["summary"]["p50"], worker["summary"]["max"]), (2.5, 4.0))
+        self.assertEqual(worker["count"], 2)
+        self.assertEqual(worker["timeseries"], [
+            {"timestamp": 90, "total_cores": 9.0, "max_cores": 9.0},
+            {"timestamp": 100, "total_cores": 2.5, "max_cores": 2.5},
+            {"timestamp": 110, "total_cores": 5.5, "max_cores": 4.0},
+        ])
+        # One atelet through 2 meter pods is one series, the larger read.
+        self.assertEqual((out["actor"]["count"], out["actor"]["summary"]["max"]), (1, 3.0))
+        self.assertEqual(set(out), {"node", "worker", "atelet", "actor"})
+
+    @mock.patch("server_telemetry.query_prometheus_range")
+    def test_cpu_null_not_zero(self, mock_range):
+        mock_range.side_effect = ranges([])
+        out = server_telemetry._measure_cpu("http://p", 90, 110, 100, 110)
+        for block in out.values():
+            self.assertEqual(block, {"summary": NO_PERCENTILES, "count": None,
+                                     "timeseries": []})
+
+    def test_cpu_queries(self):
+        q = server_telemetry.CPU_QUERIES
+        for block in q.values():
+            self.assertTrue(block.startswith("sum by ("))  # a restart's 2 series add up
+        self.assertIn('container="node"', q["node"])
+        self.assertIn('container="worker"', q["worker"])
+        # Every template on the atelet, and a window of a few atelet samples.
+        self.assertIn("sum by (instance, exported_instance)", server_telemetry.ACTOR_CPU)
+        self.assertIn("[3m]", server_telemetry.ACTOR_CPU)
 
     def test_working_set_queries_keep_live_workers(self):
         q = server_telemetry.WORKING_SET_QUERIES

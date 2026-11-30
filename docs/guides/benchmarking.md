@@ -993,6 +993,13 @@ actually did, independent of what the load generator reported.
   `--actor-stats-poll-interval` (default 1m), so these move in steps of a
   minute or more. `actor` matches one worker pod's actors only when the node
   runs one worker pod.
+* `cpu.node`, `worker`, `atelet`, `actor`: CPU cores used, in the shape of
+  `working_set` with `total_cores` and `max_cores`. `node`, `worker` and
+  `atelet` are one-minute rates from cAdvisor. `worker` is the whole worker
+  pod: its actors and the suspend, restore and sandbox work done for them.
+  `actor` is the actors' own CPU time as the atelet reports it
+  (`ate_actor_stats_cpu_time_seconds_total`), a three-minute rate per atelet
+  with every template summed.
 * `oom_events.node`, `pod`: OOM kills over the run, from cAdvisor's
   `container_oom_events_total`. `node` counts only global OOMs. `pod` counts
   kills inside a worker pod (actor sandboxes and the worker container) and is
@@ -1030,13 +1037,13 @@ rolling averages read every 10s.
 
 The atelet exports before Prometheus scrapes it, so the harvest waits
 `--atelet-lag-s` seconds (default 70, enough for the OTel SDK's 60s default
-export and a 10s scrape) and reads the snapshot, `active_actors` and actor
-working set windows half that late, stamping `active_actors` and actor
-working set points back by the same amount. The window ends at the last
+export and a 10s scrape) and reads the snapshot, `active_actors`, actor
+working set and actor CPU windows half that late, stamping `active_actors`,
+actor working set and actor CPU points back by the same amount. The window ends at the last
 full-load sample, so teardown suspends are left out.
 
 `metadata.start_ts` and `end_ts` bound the whole run, which the packing,
-`active_actors` and `working_set` timeseries cover. `steady_start_ts` and
+`active_actors`, `working_set` and `cpu` timeseries cover. `steady_start_ts` and
 `steady_end_ts` bound the steady-state window. A flat subset of the numbers
 also goes into a `server_summary` row in `stats.jsonl`.
 
