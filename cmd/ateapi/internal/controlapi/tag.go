@@ -235,11 +235,12 @@ func (s *RPCService) DeleteTag(ctx context.Context, req *ateapi.DeleteTagRequest
 // DeleteActorTemplate removes the golden tag through ActorWorkflow.DeleteTag,
 // not this RPC, so deleting the template still works. An unfinished golden tag
 // may still be deleted: the template controller deletes one itself before it
-// retries the copy.
+// retries the copy. So may one already marked for deletion, which CreateActor
+// rejects, so that a delete that failed partway can finish.
 func (s *RPCService) checkNotLiveGoldenTag(ctx context.Context, tag *ateapi.Tag) error {
 	tagRef := resources.TagRefFromTag(tag)
 	templateUID := goldenTemplateUID(tag)
-	if templateUID == "" {
+	if templateUID == "" || tag.GetMetadata().GetDeleteTime() != nil {
 		return nil
 	}
 	if tagDurableSnapshotURI(tag, ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED) == "" {

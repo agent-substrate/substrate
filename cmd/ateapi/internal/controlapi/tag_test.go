@@ -483,11 +483,13 @@ func TestDeleteTag_GoldenTag(t *testing.T) {
 		// finishDuringDelete finishes the tag after DeleteTag checks it and
 		// before the workflow marks it for deletion.
 		finishDuringDelete bool
+		markedForDeletion  bool
 		wantCode           codes.Code
 	}{
 		{name: "golden tag of a live template", wantCode: codes.FailedPrecondition},
 		{name: "unfinished golden tag", pending: true, wantCode: codes.OK},
 		{name: "golden tag finished during the delete", pending: true, finishDuringDelete: true, wantCode: codes.Aborted},
+		{name: "golden tag whose delete failed partway", markedForDeletion: true, wantCode: codes.OK},
 		{name: "golden tag of a template being deleted", deleteTemplate: true, wantCode: codes.OK},
 		{name: "golden tag of a missing template", tagName: missingTemplateUID, tagTemplateUID: missingTemplateUID, wantCode: codes.OK},
 		{name: "ordinary tag taken under the template", tagName: "v1", wantCode: codes.OK},
@@ -517,6 +519,11 @@ func TestDeleteTag_GoldenTag(t *testing.T) {
 			}
 			seeded.Status.ActorTemplateUid = tagTemplateUID
 			tag := storetest.MustCreateTag(t, ctx, persistence, seeded)
+			if tt.markedForDeletion {
+				if _, err := persistence.MarkTagForDeletion(ctx, resources.TagRefFromTag(tag), store.Precondition{}, nil); err != nil {
+					t.Fatalf("MarkTagForDeletion: %v", err)
+				}
+			}
 
 			w, _ := newFinalizeWorkflow(persistence)
 			if tt.finishDuringDelete {
@@ -529,7 +536,7 @@ func TestDeleteTag_GoldenTag(t *testing.T) {
 					}
 				}}
 			}
-			s := &RPCService{impl: newServiceImpl(persistence, nil), actorWorkflow: w}
+			s := &RPCService{gates: testGates, impl: newServiceImpl(persistence, nil, testGates), actorWorkflow: w}
 			_, err := s.DeleteTag(ctx, &ateapi.DeleteTagRequest{Tag: resources.TagRefFromTag(tag).ToObjectRef()})
 			if code := apierror.Code(err); code != tt.wantCode {
 				t.Fatalf("DeleteTag = %v (code %v), want code %v", err, code, tt.wantCode)
