@@ -1843,6 +1843,8 @@ message ExternalVolumeTemplate {
   // `storage_class_name` names the cluster-scoped Kubernetes StorageClass to
   // create the volume from. Prefer `external_volume_class`.
   //
+  // (-- TODO: remove once callers migrate to `external_volume_class`. --)
+  //
   // Exactly one of `storage_class_name` and `external_volume_class` must be set.
   //
   // +k8s:optional
@@ -1884,14 +1886,12 @@ message ExternalVolumeClass {
 // CsiExternalVolumeClass holds CSI-specific provisioning settings for an
 // ExternalVolumeClass.
 message CsiExternalVolumeClass {
-  // `driver_name` is the CSI driver that provisions the volumes, e.g.
-  // "nfs.csi.k8s.io": a DNS-1123 subdomain of at most 63 characters, as the
-  // CSI spec requires.
+  // `csi_driver` references the global-scoped CsiDriver that provisions
+  // volumes of this class. `atespace` must be empty.
   //
   // +k8s:required
-  // +k8s:maxLength=63
-  // +k8s:format=k8s-long-name
-  string driver_name = 1;
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ObjectRef csi_driver = 1;
 
   // `parameters` are passed unchanged to the driver's CSI CreateVolume call.
   // Keys and values are the driver's own, so the map is only bounded: at most

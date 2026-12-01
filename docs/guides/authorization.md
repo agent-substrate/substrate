@@ -132,6 +132,8 @@ one **atespace**.
 | Workers: create, update, delete, drain | ✅ | | | | |
 | CSI drivers: get, list | ✅ | ✅ | | | |
 | CSI drivers: create, update, delete | ✅ | | | | |
+| External volume classes: get, list | ✅ | ✅ | | | |
+| External volume classes: create, delete | ✅ | | | | |
 
 ### System roles
 
@@ -241,6 +243,17 @@ CSI drivers have no atespace; their permissions come from the global scope.
 | `GetCsiDriver` | `can_get`, the driver | Global viewer |
 | `UpdateCsiDriver` | `can_update`, the driver | Global owner |
 | `DeleteCsiDriver` | `can_delete`, the driver | Global owner |
+### External volume classes
+
+External volume classes have no atespace; their permissions come from the
+global scope.
+
+| RPC | Permission, on | Allowed for |
+|---|---|---|
+| `CreateExternalVolumeClass` | `can_create_external_volume_class`, global | Global owner |
+| `ListExternalVolumeClasses` | `can_list_external_volume_classes`, global | Global viewer |
+| `GetExternalVolumeClass` | `can_get`, the class | Global viewer |
+| `DeleteExternalVolumeClass` | `can_delete`, the class | Global owner |
 
 ### WorkerService
 

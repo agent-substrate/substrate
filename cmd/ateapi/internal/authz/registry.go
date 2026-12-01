@@ -93,6 +93,8 @@ func onCSIDriver(relation, name string, fldPath *field.Path) ([]check, field.Err
 		return nil, errs
 	}
 	return []check{{relation: relation, object: CSIDriverObject(name)}}, nil
+}
+
 func onExternalVolumeClass(relation, name string, fldPath *field.Path) ([]check, field.ErrorList) {
 	if errs := validateName(name, fldPath); len(errs) > 0 {
 		return nil, errs

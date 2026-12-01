@@ -455,7 +455,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			},
 		}
 
-		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{volWithOpts}); err != nil {
+		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{volWithOpts}, nil); err != nil {
 			t.Fatalf("mountExternalVolumes failed: %v", err)
 		}
 

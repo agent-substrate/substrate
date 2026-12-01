@@ -133,6 +133,6 @@ func ValidateCustom_ActorExternalVolumeStatus_VolumeContext(_ context.Context, _
 	return resources.ValidateCSIMap(fldPath, value)
 }
 
-func ValidateCustom_ExternalVolumeStatus_MountOptions(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ []string) field.ErrorList {
+func ValidateCustom_ActorExternalVolumeStatus_MountOptions(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ []string) field.ErrorList {
 	return resources.ValidateMountOptions(fldPath, value)
 }

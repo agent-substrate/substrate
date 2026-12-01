@@ -3938,11 +3938,15 @@ func runCSIDriverContractTests(t *testing.T, setup func(t *testing.T) store.Inte
 		}
 		if _, err := s.CreateCSIDriver(ctx, newTestCSIDriver("csi-nfs-2", "nfs.csi.k8s.io")); err != nil {
 			t.Errorf("reusing driver_name after delete failed: %v", err)
+		}
+	})
+}
+
 func newTestExternalVolumeClass(name string) *ateapi.ExternalVolumeClass {
 	return &ateapi.ExternalVolumeClass{
 		Metadata: &ateapi.ResourceMetadata{Name: name},
 		Csi: &ateapi.CsiExternalVolumeClass{
-			DriverName: "nfs.csi.k8s.io",
+			CsiDriver:  &ateapi.ObjectRef{Name: "csi-nfs"},
 			Parameters: map[string]string{"server": "nfs.example.com", "share": "/exports"},
 		},
 	}
@@ -4405,11 +4409,14 @@ func runUnknownFieldContractTests(t *testing.T, setup func(t *testing.T) store.I
 			t.Fatalf("DeleteCSIDriver failed: %v", err)
 		}
 		assertPruned(t, "DeleteCSIDriver", created, deleted)
+	})
+
 	t.Run("UnknownFields_ExternalVolumeClass", func(t *testing.T) {
 		s := setup(t)
 		ctx := context.Background()
 		class := withUnknownField(newTestExternalVolumeClass("nfs"))
 		withUnknownField(class.Metadata)
+		withUnknownField(class.Csi.CsiDriver)
 		created, err := s.CreateExternalVolumeClass(ctx, class)
 		if err != nil {
 			t.Fatalf("CreateExternalVolumeClass failed: %v", err)

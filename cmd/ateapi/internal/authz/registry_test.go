@@ -306,6 +306,8 @@ func TestDefaultRPCPermissions(t *testing.T) {
 			fullMethod: ateapi.Control_DeleteCsiDriver_FullMethodName,
 			req:        &ateapi.DeleteCsiDriverRequest{CsiDriver: &ateapi.ObjectRef{Name: "csi-nfs"}},
 			want:       []check{{relation: RelationCanDelete, object: "csi_driver:csi-nfs"}},
+		},
+
 		// External volume classes.
 		{
 			name:       "CreateExternalVolumeClass",
@@ -688,6 +690,8 @@ func TestDefaultRPCPermissions_MalformedIdentifierFailsClosed(t *testing.T) {
 			fullMethod: ateapi.Control_DeleteCsiDriver_FullMethodName,
 			req:        &ateapi.DeleteCsiDriverRequest{CsiDriver: &ateapi.ObjectRef{Name: "csi/nfs"}},
 			wantField:  "csi_driver.name",
+		},
+		{
 			name:       "GetExternalVolumeClass without a class",
 			fullMethod: ateapi.Control_GetExternalVolumeClass_FullMethodName,
 			req:        &ateapi.GetExternalVolumeClassRequest{},

@@ -97,18 +97,15 @@ tuples:
     relation: api_server_sidecar
     object: global:root
 
-<<<<<<< HEAD
   # CSI driver (csi-nfs linked to global:root)
   - user: global:root
     relation: parent_global
     object: csi_driver:csi-nfs
-=======
   # External volume class (nfs-gold linked to global:root)
   - user: global:root
     relation: parent_global
     object: external_volume_class:nfs-gold
 
->>>>>>> b3280b9 (adds external_volume_class OpenFGA relations, permission registry entries, RPCService/ServiceImpl handlers, and functional tests.)
 tests:
   - name: 1. Global Superadmin & Viewer Propagation
     check:

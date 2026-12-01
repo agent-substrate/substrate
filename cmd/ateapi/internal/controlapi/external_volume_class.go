@@ -92,7 +92,7 @@ func (s *RPCService) DeleteExternalVolumeClass(ctx context.Context, req *ateapi.
 	if errs := apivalidation.ValidateDeleteExternalVolumeClassRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
-	return s.impl.DeleteExternalVolumeClass(ctx, req.GetExternalVolumeClass().GetName(), toDeletePreconditions(req.GetOptions()))
+	return s.impl.DeleteExternalVolumeClass(ctx, req.GetExternalVolumeClass().GetName(), toPreconditions(req.GetOptions()))
 }
 
 func (s *ServiceImpl) DeleteExternalVolumeClass(ctx context.Context, name string, precondition store.Precondition) (*ateapi.ExternalVolumeClass, error) {

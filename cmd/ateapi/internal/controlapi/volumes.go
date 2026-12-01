@@ -39,10 +39,12 @@ func externalVolumesStatus(vols []*ateapi.ActorExternalVolumeStatus) *ateapi.Ext
 	return &ateapi.ExternalVolumes{Volumes: vols}
 }
 
-// externalVolumeClassGetter reads an ExternalVolumeClass by name. ServiceImpl
-// implements it and reports a missing class as a NotFound API error.
+// externalVolumeClassGetter reads ExternalVolumeClass and CsiDriver resources
+// by name. Both ServiceImpl (which reports missing resources as NotFound API
+// errors) and store.Interface (which returns store.ErrNotFound) implement it.
 type externalVolumeClassGetter interface {
 	GetExternalVolumeClass(ctx context.Context, name string) (*ateapi.ExternalVolumeClass, error)
+	GetCSIDriver(ctx context.Context, name string) (*ateapi.CsiDriver, error)
 }
 
 // volumeClass is what an external volume template resolves to: the CSI driver,
@@ -91,13 +93,24 @@ func resolveExternalVolumeClass(ctx context.Context, classes externalVolumeClass
 		if errors.Is(err, store.ErrNotFound) || apierror.Code(err) == codes.NotFound {
 			return "", nil, nil, apierror.FailedPrecondition("ExternalVolumeClass %q not found", ref.GetName()).WithCause(err)
 		}
-		return "", nil, nil, apierror.Internal("failed to get ExternalVolumeClass %q: %v", ref.GetName(), err)
+		return "", nil, nil, fmt.Errorf("failed to get ExternalVolumeClass %q: %w", ref.GetName(), err)
 	}
 	csiCfg := class.GetCsi()
 	if csiCfg == nil {
 		return "", nil, nil, apierror.FailedPrecondition("ExternalVolumeClass %q does not configure a CSI driver", ref.GetName())
 	}
-	return csiCfg.GetDriverName(), csiCfg.GetParameters(), csiCfg.GetMountOptions(), nil
+	driverRef := csiCfg.GetCsiDriver().GetName()
+	if driverRef == "" {
+		return "", nil, nil, apierror.FailedPrecondition("ExternalVolumeClass %q does not reference a CsiDriver", ref.GetName())
+	}
+	csiDriver, err := classes.GetCSIDriver(ctx, driverRef)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || apierror.Code(err) == codes.NotFound {
+			return "", nil, nil, apierror.FailedPrecondition("CsiDriver %q referenced by ExternalVolumeClass %q not found", driverRef, ref.GetName()).WithCause(err)
+		}
+		return "", nil, nil, fmt.Errorf("failed to get CsiDriver %q for ExternalVolumeClass %q: %w", driverRef, ref.GetName(), err)
+	}
+	return csiDriver.GetDriverName(), csiCfg.GetParameters(), csiCfg.GetMountOptions(), nil
 }
 
 // initialExternalVolumes constructs the actor's volume objects before volume

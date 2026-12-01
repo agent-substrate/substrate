@@ -268,6 +268,7 @@ type Interface interface {
 
 	// Removes a CSIDriver and returns the deleted resource.
 	DeleteCSIDriver(ctx context.Context, name string, precondition Precondition) (*ateapi.CsiDriver, error)
+
 	// Stores a new ExternalVolumeClass and returns the stored resource with
 	// server-assigned metadata (uid, version, timestamps). The input is not
 	// mutated. Returns ErrAlreadyExists if the name is taken.

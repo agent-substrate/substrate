@@ -3771,11 +3771,13 @@ func TestActorLifecycle_WithExternalVolumeClass(t *testing.T) {
 	node := h.Node("a")
 	w := h.AddWorker(pool, node)
 
+	ensureExternalVolumeCSIDriver(t, h, "csi-mock", h.Volumes.Driver())
+
 	if _, err := h.Control.CreateExternalVolumeClass(t.Context(), &ateapi.CreateExternalVolumeClassRequest{
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "evc-gold"},
 			Csi: &ateapi.CsiExternalVolumeClass{
-				DriverName:   h.Volumes.Driver(),
+				CsiDriver:    &ateapi.ObjectRef{Name: "csi-mock"},
 				Parameters:   map[string]string{"tier": "gold"},
 				MountOptions: []string{"nfsvers=4.1"},
 			},
@@ -3808,7 +3810,7 @@ func TestActorLifecycle_WithExternalVolumeClass(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateActor: %v", err)
 	}
-	wantCreatedVols := &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{
+	wantCreatedVols := &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{{
 		Name:         "data",
 		VolumeType:   h.Volumes.Driver(),
 		MountOptions: []string{"nfsvers=4.1"},
@@ -3826,7 +3828,7 @@ func TestActorLifecycle_WithExternalVolumeClass(t *testing.T) {
 		a.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
 		a.Status.WorkerAssignment = workerAssignment(w)
 		a.Status.AssignedNode = w.Node.Name
-		a.Status.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{
+		a.Status.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{{
 			Name:            "data",
 			StorageVolumeId: "vol-" + volumeName,
 			VolumeType:      h.Volumes.Driver(),
@@ -3834,7 +3836,7 @@ func TestActorLifecycle_WithExternalVolumeClass(t *testing.T) {
 			MountOptions:    []string{"nfsvers=4.1"},
 		}}}
 	})
-	if diff := cmp.Diff(wantResumed, resumeResp.GetActor(), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreExecutionUID); diff != "" {
+	if diff := cmp.Diff(wantResumed, resumeResp.GetActor(), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreActivationUID); diff != "" {
 		t.Errorf("resumed actor (-want +got):\n%s", diff)
 	}
 	wantVolumes := []harness.Volume{{ID: "vol-" + volumeName, Name: volumeName, AttachedTo: []string{node.Name}}}
@@ -3907,10 +3909,12 @@ func TestResumeActor_DeletedExternalVolumeClass(t *testing.T) {
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
 
+	ensureExternalVolumeCSIDriver(t, h, "csi-mock", h.Volumes.Driver())
+
 	if _, err := h.Control.CreateExternalVolumeClass(t.Context(), &ateapi.CreateExternalVolumeClassRequest{
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "evc-gone"},
-			Csi:      &ateapi.CsiExternalVolumeClass{DriverName: h.Volumes.Driver()},
+			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-mock"}},
 		},
 	}); err != nil {
 		t.Fatalf("CreateExternalVolumeClass: %v", err)
@@ -3960,11 +3964,13 @@ func TestActorLifecycle_DeleteExternalVolumeClassAfterProvisioning(t *testing.T)
 	node := h.Node("a")
 	w := h.AddWorker(pool, node)
 
+	ensureExternalVolumeCSIDriver(t, h, "csi-mock", h.Volumes.Driver())
+
 	if _, err := h.Control.CreateExternalVolumeClass(t.Context(), &ateapi.CreateExternalVolumeClassRequest{
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "evc-ephemeral"},
 			Csi: &ateapi.CsiExternalVolumeClass{
-				DriverName:   h.Volumes.Driver(),
+				CsiDriver:    &ateapi.ObjectRef{Name: "csi-mock"},
 				Parameters:   map[string]string{"tier": "gold"},
 				MountOptions: []string{"nfsvers=4.1"},
 			},
@@ -4018,7 +4024,7 @@ func TestActorLifecycle_DeleteExternalVolumeClassAfterProvisioning(t *testing.T)
 		a.Status.WorkerAssignment = workerAssignment(w)
 		a.Status.AssignedNode = w.Node.Name
 	})
-	if diff := cmp.Diff(wantSecond, secondResume.GetActor(), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreExecutionUID); diff != "" {
+	if diff := cmp.Diff(wantSecond, secondResume.GetActor(), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreActivationUID); diff != "" {
 		t.Errorf("resumed actor after class delete (-want +got):\n%s", diff)
 	}
 	if diff := cmp.Diff([]string{"nfsvers=4.1"}, secondResume.GetActor().GetStatus().GetExternalVolumes().GetVolumes()[0].GetMountOptions()); diff != "" {
