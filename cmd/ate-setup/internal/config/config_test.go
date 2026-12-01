@@ -16,6 +16,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -61,6 +62,7 @@ func loadEnv(t *testing.T) {
 		"ATE_API_POSTGRES_SERVER_CA_FILE",
 		"ATE_ATENET_DATAPLANE",
 		"ATE_CREDENTIAL_PROVIDER",
+		"ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS",
 		"ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS",
 		"ATE_IMAGE_REPO",
 		"ATE_IMAGE_TAG",
@@ -352,6 +354,60 @@ func TestLoadEgressGatewayExtraSPIFFEIDs(t *testing.T) {
 				t.Errorf("ScriptEnv() ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS = %q (exported %v), want %q", got, exported, want)
 			}
 		})
+	}
+}
+
+func TestLoadDefaultEgressGatewayAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		set     bool
+		env     string
+		want    string
+		wantErr string
+	}{
+		{name: "unset", want: "atenet-egress.ate-system.svc:443"},
+		{name: "set is used as given", set: true, env: "egress.example.svc:8443", want: "egress.example.svc:8443"},
+		{name: "set to empty stays empty", set: true, want: ""},
+		{name: "no port", set: true, env: "egress.example.svc", wantErr: `ateapi.defaultEgressGatewayAddress: Invalid value: "egress.example.svc": must be host:port (from ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS)`},
+		{name: "port out of range", set: true, env: "egress.example.svc:99999", wantErr: "port must be a number between 1 and 65535"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loadEnv(t)
+			if tc.set {
+				t.Setenv("ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS", tc.env)
+			}
+			cfg, err := Load(Options{})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Load() error = %v, want one containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.DefaultEgressGatewayAddress != tc.want {
+				t.Errorf("DefaultEgressGatewayAddress = %q, want %q", cfg.DefaultEgressGatewayAddress, tc.want)
+			}
+		})
+	}
+}
+
+// ate-setup replaces the address in the manifest with its default, so both
+// must name the same Service.
+func TestDefaultEgressGatewayAddressMatchesManifest(t *testing.T) {
+	loadEnv(t)
+	cfg, err := Load(Options{})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	manifest, err := os.ReadFile(cfg.Manifest("ate-api-server.yaml"))
+	if err != nil {
+		t.Fatalf("reading the ate-api-server manifest: %v", err)
+	}
+	want := fmt.Sprintf("--default-egress-gateway-address=%s\n", cfg.DefaultEgressGatewayAddress)
+	if !strings.Contains(string(manifest), want) {
+		t.Errorf("ate-api-server.yaml does not carry %q", strings.TrimSpace(want))
 	}
 }
 

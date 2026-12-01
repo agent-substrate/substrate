@@ -23,11 +23,13 @@ import (
 
 	"github.com/spf13/pflag"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
 	"go.ate.dev/substrate/internal/actoridjwt"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/preview"
+	"go.ate.dev/substrate/internal/resources"
 )
 
 // ConfigPathEnv names the configuration document when --config is not given.
@@ -234,6 +236,7 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 
 		APIAuthzBootstrapOwners:     bootstrapOwners,
 		EgressGatewayExtraSPIFFEIDs: splitList(r.String("ateapi.authz.egressGatewayExtraSPIFFEIDs")),
+		DefaultEgressGatewayAddress: r.String("ateapi.defaultEgressGatewayAddress"),
 
 		BucketName:         r.String("storage.bucketName"),
 		SnapshotLocation:   r.String("storage.snapshotLocation"),
@@ -429,6 +432,11 @@ func validateResolved(cfg *Config, r *Resolved) error {
 			ids, _ := r.Value("ateapi.authz.egressGatewayExtraSPIFFEIDs")
 			return &InvalidError{Value: ids, Want: fmt.Sprintf("a comma-separated list of SPIFFE IDs (%q: %v)", id, err)}
 		}
+	}
+	// ate-api-server applies the same rule at startup.
+	if errs := resources.ValidateHostPort(field.NewPath("ateapi.defaultEgressGatewayAddress"), cfg.DefaultEgressGatewayAddress); len(errs) > 0 {
+		address, _ := r.Value("ateapi.defaultEgressGatewayAddress")
+		return fmt.Errorf("%w (from %s)", errs.ToAggregate(), address.From.Describe(address.Setting))
 	}
 
 	switch cfg.APILogLevel {

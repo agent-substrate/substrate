@@ -126,6 +126,10 @@ type Config struct {
 	// next to atenet-egress (ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS).
 	EgressGatewayExtraSPIFFEIDs []string
 
+	// DefaultEgressGatewayAddress is ate-api-server's
+	// --default-egress-gateway-address.
+	DefaultEgressGatewayAddress string
+
 	// ActorJWTAlgorithm is the signing algorithm of the key in a new actor JWT
 	// pool (ACTOR_JWT_ALGORITHM): ES256 or RS256.
 	ActorJWTAlgorithm string
@@ -581,6 +585,10 @@ const (
 	K8sCredentialProviderName    = "k8s.io"
 	K8sCredentialProviderAddress = "k8s-credential-provider." + installdefaults.SystemNamespace + ".svc:50051"
 )
+
+// atenetEgressAddress is the atenet-egress Service in
+// manifests/ate-install/atenet-egress.yaml.
+const atenetEgressAddress = "atenet-egress." + installdefaults.SystemNamespace + ".svc:443"
 
 // credentialProviderKey is the setting the provider JSON arrives on.
 const credentialProviderKey = "atenet.egress.credentialProvider"
