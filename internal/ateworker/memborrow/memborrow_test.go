@@ -130,15 +130,128 @@ func TestTightAskedAgainWhenWaitBlocks(t *testing.T) {
 	// A new actor books most of the remaining memory and blocks in Wait.
 	unbooked.Store(512 << 20)
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	go func() { _ = l.Wait(ctx) }()
+	done := make(chan error, 1)
+	go func() { done <- l.Wait(ctx) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
 	select {
 	case <-recheck:
 	case <-time.After(10 * time.Second):
 		t.Fatal("Wait held back a placement without closing Tight's channel")
 	}
+	// Even if another actor unhosts before the writer re-checks, Wait is still
+	// parked on returned, so Tight must still ask for write-out.
+	unbooked.Store(3 << 30)
 	if tight, _ := l.Tight(); !tight {
 		t.Error("Tight() with a placement waiting = false, want true")
+	}
+}
+
+func TestTightWhenWaitBlocksBeforeTight(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		unpark  func(t *testing.T, l *Ledger, borrowed int64, unbooked *atomic.Int64, armNext func() <-chan struct{}, cancel context.CancelFunc)
+		wantNil bool
+	}{
+		{
+			name: "return wakes waiter",
+			unpark: func(_ *testing.T, l *Ledger, borrowed int64, _ *atomic.Int64, _ func() <-chan struct{}, _ context.CancelFunc) {
+				l.Return(borrowed)
+			},
+			wantNil: true,
+		},
+		{
+			name: "partial return re-parks then unblocks",
+			unpark: func(t *testing.T, l *Ledger, borrowed int64, unbooked *atomic.Int64, armNext func() <-chan struct{}, _ context.CancelFunc) {
+				t.Helper()
+				// Keep unbooked below the remaining loan after the first partial return
+				// so Wait loops and re-parks, then drop the loan to fit unbooked (> 0).
+				unbooked.Store(512 << 20)
+				reparked := armNext()
+				l.Return(256 << 20)
+				select {
+				case <-reparked:
+				case <-time.After(10 * time.Second):
+					t.Fatal("Wait did not re-check unbooked after partial Return")
+				}
+				unbooked.Store(3 << 30)
+				if tight, _ := l.Tight(); !tight {
+					t.Fatal("Tight() after Wait re-parked = false, want true")
+				}
+				unbooked.Store(512 << 20)
+				l.Return(256 << 20) // leaves 512 MiB borrowed (<= unbooked) so Wait exits with bytes > 0
+			},
+			wantNil: true,
+		},
+		{
+			name: "cancel exits waiter",
+			unpark: func(_ *testing.T, _ *Ledger, _ int64, _ *atomic.Int64, _ func() <-chan struct{}, cancel context.CancelFunc) {
+				cancel()
+			},
+			wantNil: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			unbooked := unbookedOf(2 << 30)
+			var muCh atomic.Pointer[chan struct{}]
+			armNext := func() <-chan struct{} {
+				ch := make(chan struct{})
+				muCh.Store(&ch)
+				return ch
+			}
+			l := &Ledger{
+				Unbooked: func(int64) int64 {
+					v := unbooked.Load()
+					if p := muCh.Swap(nil); p != nil {
+						close(*p)
+					}
+					return v
+				},
+				PodMemory: func() (int64, int64, error) { return 4 << 30, 1 << 30, nil },
+			}
+			borrowed := l.Take(1 << 30)
+
+			// A placement blocks in Wait before Tight is ever called.
+			unbooked.Store(512 << 20)
+			waitChecked := armNext()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() { done <- l.Wait(ctx) }()
+			select {
+			case <-waitChecked:
+			case <-time.After(10 * time.Second):
+				t.Fatal("Wait did not check unbooked")
+			}
+
+			// The checkpointing actor unhosts so the pod looks roomy again.
+			// Tight acquires l.mu after Wait records itself and releases l.mu.
+			unbooked.Store(3 << 30)
+			if tight, _ := l.Tight(); !tight {
+				t.Fatal("Tight() with a waiter parked before Tight = false, want true")
+			}
+
+			tc.unpark(t, l, borrowed, unbooked, armNext, cancel)
+			select {
+			case err := <-done:
+				if (err == nil) != tc.wantNil {
+					t.Fatalf("Wait() err = %v, want nil=%v", err, tc.wantNil)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("Wait did not exit")
+			}
+
+			// After Wait exits, waiters drops back to zero and a roomy pod is not tight.
+			unbooked.Store(3 << 30)
+			if l.bytes == 0 {
+				l.Take(1 << 30)
+			}
+			if tight, _ := l.Tight(); tight {
+				t.Error("Tight() after Wait exited = true, want false")
+			}
+		})
 	}
 }
 

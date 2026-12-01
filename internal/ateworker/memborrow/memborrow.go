@@ -42,6 +42,8 @@ type Ledger struct {
 
 	mu    sync.Mutex
 	bytes int64
+	// waiters is the number of Wait calls currently blocked on returned.
+	waiters int
 	// returned is closed and replaced whenever bytes drops
 	returned chan struct{}
 	// waiting is closed when Wait blocks a new actor, waking sleeping
@@ -120,11 +122,15 @@ func (l *Ledger) Tight() (bool, <-chan struct{}) {
 		// bandwidth, while skipping a needed flush can OOM the pod.
 		return true, nil
 	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.waiters > 0 {
+		// Flush while a placement is blocked in Wait, even if unbooked rose since.
+		return true, nil
+	}
 	if limit == 0 {
 		return false, nil
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	if l.waiting == nil {
 		l.waiting = make(chan struct{})
 	}
@@ -142,16 +148,27 @@ func (l *Ledger) Wait(ctx context.Context) error {
 		return nil
 	}
 	logged := false
+	waiting := false
 	for {
 		l.mu.Lock()
 		if l.bytes == 0 {
+			if waiting {
+				l.waiters--
+			}
 			l.mu.Unlock()
 			return nil
 		}
 		limit, _, err := l.podMemory()
 		if err != nil || limit == 0 || l.bytes <= l.Unbooked(limit) {
+			if waiting {
+				l.waiters--
+			}
 			l.mu.Unlock()
 			return nil
+		}
+		if !waiting {
+			l.waiters++
+			waiting = true
 		}
 		if l.returned == nil {
 			l.returned = make(chan struct{})
@@ -171,6 +188,9 @@ func (l *Ledger) Wait(ctx context.Context) error {
 		select {
 		case <-returned:
 		case <-ctx.Done():
+			l.mu.Lock()
+			l.waiters--
+			l.mu.Unlock()
 			return fmt.Errorf("while waiting for snapshot writeback: %w", ctx.Err())
 		}
 	}
