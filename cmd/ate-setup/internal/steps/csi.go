@@ -504,6 +504,9 @@ spec:
 	if err := e.Kube.RolloutStatus(ctx, kube.KindDaemonSet, "kube-system", "csi-nfs-node", e.Cfg.WaitTimeout(BootstrapTimeout)); err != nil {
 		return err
 	}
+	if err := e.deleteStorageClass(ctx, "csi-nfs-sc"); err != nil {
+		return err
+	}
 
 	log.Infof("Restarting the atelet DaemonSet (if present)...")
 	return e.Kube.RolloutRestart(ctx, e.Namespace(), "atelet", time.Now())

@@ -16,4 +16,5 @@
 metadata:
   name: csi-hostpath
 csi:
-  driverName: hostpath.csi.k8s.io
+  csiDriver:
+    name: csi-hostpath

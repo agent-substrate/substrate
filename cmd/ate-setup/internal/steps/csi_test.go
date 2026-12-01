@@ -16,6 +16,7 @@ package steps
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -146,19 +147,48 @@ func TestTheNFSSetupsRegisterTheSharedExternalVolumeClass(t *testing.T) {
 	if class.GetMetadata().GetName() != "csi-nfs" {
 		t.Errorf("csi-nfs metadata.name = %q, want csi-nfs", class.GetMetadata().GetName())
 	}
-	if class.GetCsi().GetDriverName() != "nfs.csi.k8s.io" {
-		t.Errorf("csi-nfs csi.driverName = %q, want nfs.csi.k8s.io", class.GetCsi().GetDriverName())
+	if class.GetCsi().GetCsiDriver().GetName() != "csi-nfs" {
+		t.Errorf("csi-nfs csi.csiDriver.name = %q, want csi-nfs", class.GetCsi().GetCsiDriver().GetName())
 	}
 	if !slices.Equal(class.GetCsi().GetMountOptions(), []string{"nfsvers=4.1"}) {
 		t.Errorf("csi-nfs csi.mountOptions = %v, want [nfsvers=4.1]", class.GetCsi().GetMountOptions())
+	}
+
+	// Every ExternalVolumeClass that setup registers must reference a CsiDriver
+	// that setup also registers for the same --setup-csi mode.
+	cfg := &config.Config{Root: root}
+	for _, mode := range []string{"nfs", "hostpath", "both"} {
+		spec := csiDrivers[mode]
+		drivers, err := csiDriversForDriver(cfg, spec)
+		if err != nil {
+			t.Fatalf("csiDriversForDriver(%q): %v", mode, err)
+		}
+		registered := make(map[string]bool, len(drivers))
+		for _, d := range drivers {
+			registered[d.GetMetadata().GetName()] = true
+		}
+		classes, err := externalVolumeClassesForDriver(cfg, spec)
+		if err != nil {
+			t.Fatalf("externalVolumeClassesForDriver(%q): %v", mode, err)
+		}
+		for _, entry := range classes {
+			driverName := entry.class.GetCsi().GetCsiDriver().GetName()
+			if !registered[driverName] {
+				t.Errorf("mode %q: ExternalVolumeClass %q references CsiDriver %q, which csiDriversForDriver does not register", mode, entry.class.GetMetadata().GetName(), driverName)
+			}
+		}
 	}
 
 	goRegister := functionBody(t, "substrate.go", "func externalVolumeClassesForDriver(")
 	if !strings.Contains(goRegister, `"external-volume-class-nfs.yaml"`) {
 		t.Errorf("externalVolumeClassesForDriver no longer loads %s", manifest)
 	}
-	if strings.Contains(functionBody(t, "csi.go", "func (e *Env) setupCSINFS("), "StorageClass") {
-		t.Error("setupCSINFS still references a Kubernetes StorageClass")
+	nfsBody := functionBody(t, "csi.go", "func (e *Env) setupCSINFS(")
+	if strings.Contains(nfsBody, "kind: StorageClass") {
+		t.Error("setupCSINFS still creates a Kubernetes StorageClass")
+	}
+	if !strings.Contains(nfsBody, `deleteStorageClass(ctx, "csi-nfs-sc")`) {
+		t.Error("setupCSINFS no longer cleans up legacy csi-nfs-sc StorageClass")
 	}
 	hpBody := functionBody(t, "csi.go", "func (e *Env) setupCSIHostpath(")
 	if strings.Contains(hpBody, "kind: StorageClass") {
@@ -173,6 +203,19 @@ func TestTheNFSSetupsRegisterTheSharedExternalVolumeClass(t *testing.T) {
 	}
 	if !strings.Contains(string(script), manifest) {
 		t.Errorf("hack/setup-csi-nfs-kind.sh no longer registers %s", manifest)
+	}
+	if !strings.Contains(string(script), fmt.Sprintf(`.csi.csiDriver.name == %q`, class.GetCsi().GetCsiDriver().GetName())) {
+		t.Errorf("hack/setup-csi-nfs-kind.sh csiDriver check does not match %s (%q)", manifest, class.GetCsi().GetCsiDriver().GetName())
+	}
+	for k, v := range class.GetCsi().GetParameters() {
+		if !strings.Contains(string(script), fmt.Sprintf(`%q: %q`, k, v)) {
+			t.Errorf("hack/setup-csi-nfs-kind.sh parameters check does not match %s (%q=%q)", manifest, k, v)
+		}
+	}
+	for _, opt := range class.GetCsi().GetMountOptions() {
+		if !strings.Contains(string(script), fmt.Sprintf(`%q`, opt)) {
+			t.Errorf("hack/setup-csi-nfs-kind.sh mountOptions check does not match %s (%q)", manifest, opt)
+		}
 	}
 	for name, src := range map[string]string{
 		"externalVolumeClassesForDriver": goRegister,

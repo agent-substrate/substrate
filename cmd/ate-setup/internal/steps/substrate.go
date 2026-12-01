@@ -20,7 +20,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -164,9 +163,7 @@ func csiDriversForDriver(cfg *config.Config, spec csiDriverSpec) ([]*ateapi.CsiD
 // isExternalVolumesDisabledError reports whether err is ate-api-server's
 // rejection when the ExternalVolumes preview gate is disabled.
 func isExternalVolumesDisabledError(err error) bool {
-	st, ok := status.FromError(err)
-	return ok && st.Code() == codes.FailedPrecondition &&
-		strings.Contains(st.Message(), fmt.Sprintf("requires the %s preview gate", preview.GateExternalVolumes))
+	return preview.IsGateDisabledError(err, preview.GateExternalVolumes)
 }
 
 func registerCSIDrivers(ctx context.Context, client csiDriverClient, drivers []*ateapi.CsiDriver) error {
@@ -278,10 +275,7 @@ func (e *Env) RegisterExternalVolumeClasses(ctx context.Context, driver string) 
 		return nil
 	}
 
-	// Always opt in to preview features on this call so the running
-	// ate-api-server's own ExternalVolumes gate decides whether registration
-	// runs, rather than only the client's --preview flag.
-	client, err := ateclient.NewClient(ctx, e.Cfg.Kubeconfig, e.Cfg.Context, "", "", false, preview.DialOptionsWithOptIn()...)
+	client, err := e.AteClient(ctx)
 	if err != nil {
 		return err
 	}
@@ -322,38 +316,37 @@ func externalVolumeClassesForDriver(cfg *config.Config, spec csiDriverSpec) ([]c
 	return classes, nil
 }
 
-func isExternalVolumesPreviewDisabled(err error) bool {
-	return status.Code(err) == codes.FailedPrecondition &&
-		strings.Contains(status.Convert(err).Message(), fmt.Sprintf("requires the %s preview gate", preview.GateExternalVolumes))
-}
-
 func registerExternalVolumeClasses(ctx context.Context, client externalVolumeClassClient, classes []canonicalExternalVolumeClass) error {
+	// Opt in on the request so ate-setup setup csi works without --preview
+	// against an ate-api-server deployed with --preview=ExternalVolumes.
+	ctx = metadata.AppendToOutgoingContext(ctx, preview.Header, "true")
 	for _, entry := range classes {
 		class := entry.class
 		name := class.GetMetadata().GetName()
-		if entry.recreate {
-			_, delErr := client.DeleteExternalVolumeClass(ctx, &ateapi.DeleteExternalVolumeClassRequest{
-				ExternalVolumeClass: &ateapi.ObjectRef{Name: name},
-			})
-			if isExternalVolumesPreviewDisabled(delErr) {
-				log.Warnf("Skipping ExternalVolumeClass registration: ate-api-server has %s preview gate disabled (deploy with --preview=%s to enable).", preview.GateExternalVolumes, preview.GateExternalVolumes)
-				return nil
-			}
-			if delErr != nil && status.Code(delErr) != codes.NotFound {
-				return fmt.Errorf("deleting existing external volume class %q: %w", name, delErr)
-			}
-		}
 		_, err := client.CreateExternalVolumeClass(ctx, &ateapi.CreateExternalVolumeClassRequest{ExternalVolumeClass: class})
 		if err == nil {
 			log.Stepf("registered external volume class %q", name)
 			continue
 		}
-		if isExternalVolumesPreviewDisabled(err) {
+		if preview.IsGateDisabledError(err, preview.GateExternalVolumes) {
 			log.Warnf("Skipping ExternalVolumeClass registration: ate-api-server has %s preview gate disabled (deploy with --preview=%s to enable).", preview.GateExternalVolumes, preview.GateExternalVolumes)
 			return nil
 		}
 		if status.Code(err) != codes.AlreadyExists {
 			return fmt.Errorf("creating external volume class %q: %w", name, err)
+		}
+		if entry.recreate {
+			_, delErr := client.DeleteExternalVolumeClass(ctx, &ateapi.DeleteExternalVolumeClassRequest{
+				ExternalVolumeClass: &ateapi.ObjectRef{Name: name},
+			})
+			if delErr != nil && status.Code(delErr) != codes.NotFound {
+				return fmt.Errorf("deleting existing external volume class %q: %w", name, delErr)
+			}
+			if _, err := client.CreateExternalVolumeClass(ctx, &ateapi.CreateExternalVolumeClassRequest{ExternalVolumeClass: class}); err != nil {
+				return fmt.Errorf("recreating external volume class %q: %w", name, err)
+			}
+			log.Stepf("registered external volume class %q", name)
+			continue
 		}
 		existing, getErr := client.GetExternalVolumeClass(ctx, &ateapi.GetExternalVolumeClassRequest{
 			ExternalVolumeClass: &ateapi.ObjectRef{Name: name},
