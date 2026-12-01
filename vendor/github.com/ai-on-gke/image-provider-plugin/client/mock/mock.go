@@ -18,6 +18,7 @@ package mock
 
 import (
 	"context"
+	"slices"
 	"sync"
 
 	imageprovider "github.com/ai-on-gke/image-provider-plugin/api/imageprovider/v1alpha1"
@@ -91,11 +92,15 @@ func (m *Client) Info(ctx context.Context) (*client.PluginInfo, error) {
 	return info, nil
 }
 
-// PrepareImage records the call and calls PrepareImageFunc if set. Otherwise
-// it returns client.ErrNotSupported.
+// PrepareImage records a copy of req and calls PrepareImageFunc if set.
+// Otherwise it returns client.ErrNotSupported.
 func (m *Client) PrepareImage(ctx context.Context, req *client.PrepareRequest) (*client.PrepareResult, error) {
 	m.mu.Lock()
-	m.PrepareCalls = append(m.PrepareCalls, req)
+	rec := clone(req)
+	if rec != nil {
+		rec.AuthConfig = clone(rec.AuthConfig)
+	}
+	m.PrepareCalls = append(m.PrepareCalls, rec)
 	fn := m.PrepareImageFunc
 	m.mu.Unlock()
 	if fn != nil {
@@ -104,10 +109,10 @@ func (m *Client) PrepareImage(ctx context.Context, req *client.PrepareRequest) (
 	return nil, client.ErrNotSupported
 }
 
-// ReleaseImage records the call and calls ReleaseImageFunc if set.
+// ReleaseImage records a copy of req and calls ReleaseImageFunc if set.
 func (m *Client) ReleaseImage(ctx context.Context, req *client.ReleaseRequest) error {
 	m.mu.Lock()
-	m.ReleaseCalls = append(m.ReleaseCalls, req)
+	m.ReleaseCalls = append(m.ReleaseCalls, clone(req))
 	fn := m.ReleaseImageFunc
 	m.mu.Unlock()
 	if fn != nil {
@@ -116,11 +121,11 @@ func (m *Client) ReleaseImage(ctx context.Context, req *client.ReleaseRequest) e
 	return nil
 }
 
-// ReconcileImages records the call and calls ReconcileFunc if set.
+// ReconcileImages records a copy of leaseIDs and calls ReconcileFunc if set.
 // Otherwise it restores every lease.
 func (m *Client) ReconcileImages(ctx context.Context, leaseIDs []string) (*client.ReconcileResult, error) {
 	m.mu.Lock()
-	m.ReconcileCalls = append(m.ReconcileCalls, leaseIDs)
+	m.ReconcileCalls = append(m.ReconcileCalls, slices.Clone(leaseIDs))
 	fn := m.ReconcileFunc
 	m.mu.Unlock()
 	if fn != nil {
@@ -129,17 +134,30 @@ func (m *Client) ReconcileImages(ctx context.Context, leaseIDs []string) (*clien
 	return &client.ReconcileResult{}, nil
 }
 
-// RefreshAuth records the call and calls RefreshAuthFunc if set. Otherwise
-// it returns client.ErrNotSupported.
+// RefreshAuth records a copy of req and calls RefreshAuthFunc if set.
+// Otherwise it returns client.ErrNotSupported.
 func (m *Client) RefreshAuth(ctx context.Context, req *client.RefreshRequest) (imageprovider.AuthRefresh, error) {
 	m.mu.Lock()
-	m.RefreshCalls = append(m.RefreshCalls, req)
+	rec := clone(req)
+	if rec != nil {
+		rec.AuthConfig = clone(rec.AuthConfig)
+	}
+	m.RefreshCalls = append(m.RefreshCalls, rec)
 	fn := m.RefreshAuthFunc
 	m.mu.Unlock()
 	if fn != nil {
 		return fn(ctx, req)
 	}
 	return imageprovider.AuthRefresh_AUTH_REFRESH_UNSPECIFIED, client.ErrNotSupported
+}
+
+// clone returns a copy of *p, or nil.
+func clone[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	return &c
 }
 
 // Close does nothing.

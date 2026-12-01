@@ -94,6 +94,9 @@ type ImageProviderPluginClient interface {
 	// If the plugin cannot serve the image, or does not serve mount_root,
 	// PrepareImage returns codes.FailedPrecondition so the caller can fall back
 	// to pulling the whole image itself.
+	//
+	// After any PrepareImage error, including codes.FailedPrecondition, the
+	// plugin may hold the lease, so the caller calls ReleaseImage for lease_id.
 	PrepareImage(ctx context.Context, in *PrepareImageRequest, opts ...grpc.CallOption) (*PrepareImageResponse, error)
 	// ReleaseImage releases a lease when a workload checkpoints, suspends or
 	// terminates. Releasing a lease the plugin does not hold succeeds, so the
@@ -259,6 +262,9 @@ type ImageProviderPluginServer interface {
 	// If the plugin cannot serve the image, or does not serve mount_root,
 	// PrepareImage returns codes.FailedPrecondition so the caller can fall back
 	// to pulling the whole image itself.
+	//
+	// After any PrepareImage error, including codes.FailedPrecondition, the
+	// plugin may hold the lease, so the caller calls ReleaseImage for lease_id.
 	PrepareImage(context.Context, *PrepareImageRequest) (*PrepareImageResponse, error)
 	// ReleaseImage releases a lease when a workload checkpoints, suspends or
 	// terminates. Releasing a lease the plugin does not hold succeeds, so the

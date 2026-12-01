@@ -55,22 +55,14 @@ var ErrNoPlugin = errors.New("no image provider plugin socket")
 // ErrNoCredentials reports that RefreshAuth found no credentials to send.
 var ErrNoCredentials = errors.New("no registry credentials to refresh")
 
-type contextKeyKeychain struct{}
+// Option configures a GRPCClient.
+type Option func(*GRPCClient)
 
-// WithKeychainContext returns a child context carrying k.
-func WithKeychainContext(ctx context.Context, k authn.Keychain) context.Context {
-	return context.WithValue(ctx, contextKeyKeychain{}, k)
-}
-
-// KeychainFromContext returns the authn.Keychain in ctx, or nil.
-func KeychainFromContext(ctx context.Context) authn.Keychain {
-	if ctx == nil {
-		return nil
-	}
-	if k, ok := ctx.Value(contextKeyKeychain{}).(authn.Keychain); ok {
-		return k
-	}
-	return nil
+// WithKeychain makes the client resolve credentials with k for requests
+// without AuthConfig. Without a keychain, such requests carry no
+// credentials.
+func WithKeychain(k authn.Keychain) Option {
+	return func(c *GRPCClient) { c.keychain = k }
 }
 
 // AuthConfig contains resolved registry credentials for one image request.
@@ -89,8 +81,8 @@ type PrepareRequest struct {
 	ImageRef string
 
 	// AuthConfig holds explicit workload credentials, for example from
-	// imagePullSecrets. When nil, the client resolves credentials with the
-	// keychain in the request context, if any.
+	// imagePullSecrets. When nil, the client resolves credentials with its
+	// keychain, if any.
 	AuthConfig *AuthConfig
 
 	// LeaseID names the lease PrepareImage takes. PrepareImage requires it,
@@ -130,9 +122,8 @@ type RefreshRequest struct {
 	// AuthKey is the AuthKey of the leases to refresh.
 	AuthKey string
 
-	// ImageRef is the image of a lease with AuthKey. The client resolves
-	// credentials for it with the keychain in the request context when
-	// AuthConfig is nil.
+	// ImageRef is the image of a lease with AuthKey. When AuthConfig is
+	// nil, the client resolves credentials for it with its keychain.
 	ImageRef string
 
 	// AuthConfig holds explicit workload credentials.
@@ -208,25 +199,24 @@ type GRPCClient struct {
 	conn         *grpc.ClientConn
 	client       imageprovider.ImageProviderPluginClient
 	providerName string
+	keychain     authn.Keychain
 }
 
 var _ Client = (*GRPCClient)(nil)
 
-// NewGRPCClient creates a client for the plugin at socketPath. mountRoot is
-// the host directory the plugin mounts this client's images under. It must
-// be a clean absolute path that no other client uses. The client does not
-// connect until the first call.
-func NewGRPCClient(socketPath, mountRoot string) (*GRPCClient, error) {
-	if socketPath == "" {
-		return nil, errors.New("image provider socket path cannot be empty")
+// NewGRPCClient creates a client for the plugin at socketPath, an absolute
+// path with an optional unix:// prefix. mountRoot is the host directory the
+// plugin mounts this client's images under. It must be a clean absolute path
+// that no other client uses. The client does not connect until the first
+// call.
+func NewGRPCClient(socketPath, mountRoot string, opts ...Option) (*GRPCClient, error) {
+	if !filepath.IsAbs(strings.TrimPrefix(socketPath, "unix://")) {
+		return nil, fmt.Errorf("image provider socket path %q must be absolute", socketPath)
 	}
 	if !filepath.IsAbs(mountRoot) || filepath.Clean(mountRoot) != mountRoot {
 		return nil, fmt.Errorf("mount root %q must be a clean absolute path", mountRoot)
 	}
-	target := socketPath
-	if !strings.HasPrefix(target, "unix://") {
-		target = "unix://" + target
-	}
+	target := "unix://" + strings.TrimPrefix(socketPath, "unix://")
 	conn, err := grpc.NewClient(
 		target,
 		grpc.WithTransportCredentials(local.NewCredentials()),
@@ -234,13 +224,17 @@ func NewGRPCClient(socketPath, mountRoot string) (*GRPCClient, error) {
 	if err != nil {
 		return nil, fmt.Errorf("creating client for image provider socket %s: %w", socketPath, err)
 	}
-	return &GRPCClient{
+	c := &GRPCClient{
 		socketPath:   socketPath,
 		mountRoot:    mountRoot,
 		conn:         conn,
 		client:       imageprovider.NewImageProviderPluginClient(conn),
 		providerName: "unknown",
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c, nil
 }
 
 // Name returns the provider name the plugin last reported, or "unknown" before
@@ -260,17 +254,13 @@ func (c *GRPCClient) setName(name string) {
 	c.mu.Unlock()
 }
 
-// resolveAuth returns req.AuthConfig, or credentials from the keychain in
-// ctx. It returns nil for anonymous access, and when the keychain fails.
-func resolveAuth(ctx context.Context, req *PrepareRequest) *imageprovider.RegistryAuth {
+// resolveAuth returns req.AuthConfig, or credentials from the client's
+// keychain. It returns nil for anonymous access.
+func (c *GRPCClient) resolveAuth(req *PrepareRequest) (*imageprovider.RegistryAuth, error) {
 	if req.AuthConfig != nil {
-		return registryAuth(req.AuthConfig)
+		return registryAuth(req.AuthConfig), nil
 	}
-	auth, err := keychainAuth(ctx, req.ImageRef)
-	if err != nil {
-		return nil
-	}
-	return auth
+	return c.keychainAuth(req.ImageRef)
 }
 
 // registryAuth converts a to its wire form.
@@ -285,10 +275,10 @@ func registryAuth(a *AuthConfig) *imageprovider.RegistryAuth {
 	}
 }
 
-// keychainAuth returns the credentials for imageRef from the keychain in
-// ctx. It returns nil for anonymous access or when ctx has no keychain.
-func keychainAuth(ctx context.Context, imageRef string) (*imageprovider.RegistryAuth, error) {
-	k := KeychainFromContext(ctx)
+// keychainAuth returns the credentials for imageRef from the client's
+// keychain. It returns nil for anonymous access or without a keychain.
+func (c *GRPCClient) keychainAuth(imageRef string) (*imageprovider.RegistryAuth, error) {
+	k := c.keychain
 	if k == nil {
 		return nil, nil
 	}
@@ -360,11 +350,17 @@ func (c *GRPCClient) Info(ctx context.Context) (*PluginInfo, error) {
 
 // PrepareImage prepares the image, takes the lease req.LeaseID, and returns
 // its root filesystem. It returns an error wrapping ErrNotSupported when the
-// plugin declines the image, and fails when the root filesystem is not under
-// the mount root.
+// plugin declines the image, and fails if the keychain fails. When the
+// plugin's answer is unusable, for example a rootfs outside the mount root,
+// PrepareImage releases the lease itself. After any other error, including
+// ErrNotSupported, the plugin may hold the lease, so the caller calls
+// ReleaseImage.
 func (c *GRPCClient) PrepareImage(ctx context.Context, req *PrepareRequest) (*PrepareResult, error) {
 	if req == nil {
 		return nil, errors.New("prepare request cannot be nil")
+	}
+	if req.LeaseID == "" {
+		return nil, errors.New("prepare request needs a LeaseID")
 	}
 	authKey := req.AuthKey
 	if authKey == "" {
@@ -376,9 +372,13 @@ func (c *GRPCClient) PrepareImage(ctx context.Context, req *PrepareRequest) (*Pr
 			return nil, err
 		}
 	}
+	auth, err := c.resolveAuth(req)
+	if err != nil {
+		return nil, err
+	}
 	res, err := c.client.PrepareImage(ctx, &imageprovider.PrepareImageRequest{
 		ImageRef:  req.ImageRef,
-		Auth:      resolveAuth(ctx, req),
+		Auth:      auth,
 		Form:      imageprovider.ImageForm_IMAGE_FORM_ROOTFS,
 		LeaseId:   req.LeaseID,
 		MountRoot: c.mountRoot,
@@ -392,20 +392,33 @@ func (c *GRPCClient) PrepareImage(ctx context.Context, req *PrepareRequest) (*Pr
 	}
 	c.setName(res.GetProviderName())
 
+	out, err := c.prepareResult(req.ImageRef, res)
+	if err != nil {
+		// The plugin took the lease, but the caller cannot use the image.
+		if relErr := c.ReleaseImage(context.WithoutCancel(ctx), &ReleaseRequest{LeaseID: req.LeaseID}); relErr != nil {
+			err = errors.Join(err, relErr)
+		}
+		return nil, err
+	}
+	return out, nil
+}
+
+// prepareResult checks res and converts it.
+func (c *GRPCClient) prepareResult(imageRef string, res *imageprovider.PrepareImageResponse) (*PrepareResult, error) {
 	var cfg *v1.Config
 	if len(res.GetConfigJson()) > 0 {
 		cfg = &v1.Config{}
 		if err := json.Unmarshal(res.GetConfigJson(), cfg); err != nil {
-			return nil, fmt.Errorf("decoding image config for %s: %w", req.ImageRef, err)
+			return nil, fmt.Errorf("decoding image config for %s: %w", imageRef, err)
 		}
 	}
 	rootfs := res.GetRootfs()
 	if rootfs == nil {
-		return nil, fmt.Errorf("image provider returned %T for %s, want a rootfs", res.GetImage(), req.ImageRef)
+		return nil, fmt.Errorf("image provider returned %T for %s, want a rootfs", res.GetImage(), imageRef)
 	}
 	dir := filepath.Clean(rootfs.GetDir())
 	if !isUnder(c.mountRoot, dir) {
-		return nil, fmt.Errorf("image provider returned rootfs %q for %s, want a directory under %s", rootfs.GetDir(), req.ImageRef, c.mountRoot)
+		return nil, fmt.Errorf("image provider returned rootfs %q for %s, want a directory under %s", rootfs.GetDir(), imageRef, c.mountRoot)
 	}
 	return &PrepareResult{
 		ImageDigest:  res.GetImageDigest(),
@@ -454,11 +467,12 @@ func (c *GRPCClient) ReconcileImages(ctx context.Context, leaseIDs []string) (*R
 
 // RefreshAuth sends fresh credentials for the leases with req.AuthKey and
 // returns whether the plugin needs more refreshes. It resolves
-// req.AuthConfig, or credentials for req.ImageRef from the keychain in ctx,
-// and fails if the keychain fails. It returns ErrNoCredentials without
-// calling the plugin when that gives no credentials. It returns an error
-// wrapping ErrLeaseNotHeld when the plugin holds no lease with the auth key,
-// and ErrNotSupported when the plugin does not implement RefreshAuth.
+// req.AuthConfig, or credentials for req.ImageRef from the client's
+// keychain, and fails if the keychain fails. It returns ErrNoCredentials
+// without calling the plugin when that gives no credentials. It returns an
+// error wrapping ErrLeaseNotHeld when the plugin holds no lease with the
+// auth key, and ErrNotSupported when the plugin does not implement
+// RefreshAuth.
 func (c *GRPCClient) RefreshAuth(ctx context.Context, req *RefreshRequest) (imageprovider.AuthRefresh, error) {
 	if req == nil {
 		return imageprovider.AuthRefresh_AUTH_REFRESH_UNSPECIFIED, errors.New("refresh request cannot be nil")
@@ -471,7 +485,7 @@ func (c *GRPCClient) RefreshAuth(ctx context.Context, req *RefreshRequest) (imag
 		auth = registryAuth(req.AuthConfig)
 	} else {
 		var err error
-		if auth, err = keychainAuth(ctx, req.ImageRef); err != nil {
+		if auth, err = c.keychainAuth(req.ImageRef); err != nil {
 			return imageprovider.AuthRefresh_AUTH_REFRESH_UNSPECIFIED, err
 		}
 	}

@@ -201,9 +201,6 @@ func (s *Atelet) refreshProviderAuth(ctx context.Context, actorsDir string) {
 		}
 	}
 	s.providerAuth.retain(refs)
-	if s.imageKeychain != nil {
-		ctx = providerclient.WithKeychainContext(ctx, s.imageKeychain)
-	}
 	for _, key := range slices.Sorted(maps.Keys(refs)) {
 		need, seen := s.providerAuth.needsRefresh(key)
 		if !need {
