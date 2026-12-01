@@ -38,8 +38,9 @@
 // E2E_ALLOW_CONTROLLER_POOL_ROLL=1 when upgrading across a minor release that
 // may change the worker pod template; patch upgrades leave it unset so an
 // unexpected template roll still fails.
-// .github/workflows/upgrade-e2e.yaml runs the suite for every push to a
-// release branch, against the newest release on that branch.
+// .github/workflows/upgrade-e2e.yaml runs the suite on every push to a release
+// branch (from both the same minor and, for Y > 0, the previous minor) and
+// nightly on main against the newest release.
 package upgrade
 
 import (

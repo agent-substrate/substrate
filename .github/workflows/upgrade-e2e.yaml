@@ -15,28 +15,42 @@
 # Upgrades a cluster running a release to this checkout, with actors on it,
 # following docs/guides/upgrade.md, and checks that every actor survives (see
 # internal/e2e/upgrade). Two installs on one kind cluster take too long for
-# every PR, so this runs for every push to a release branch, before a patch
-# release is tagged from it, plus on demand for any branch.
+# every PR, so this runs on every push to a release branch (both same-minor
+# and, for Y > 0, previous-minor), nightly on main from the newest release,
+# and on demand for any branch.
 name: upgrade-e2e
 on:
   push:
     branches: ['release-[0-9]+.[0-9]+']
+  schedule:
+    - cron: '23 5 * * *'
   workflow_dispatch:
     inputs:
       from:
-        description: 'Tag or commit to upgrade from. Required except on a release branch, which defaults to its newest earlier release'
+        description: 'Tag or commit to upgrade from. Optional; defaults to the newest release for the branch'
         required: false
         default: ''
 permissions:
   contents: read
 jobs:
   upgrade:
-    name: Upgrade e2e (${{ matrix.sandbox }})
+    if: github.event_name != 'schedule' || github.repository == 'agent-substrate/substrate'
+    name: Upgrade e2e (${{ matrix.lane }}, ${{ matrix.sandbox }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
+        lane: >-
+          ${{ fromJSON(
+            github.event_name == 'workflow_dispatch' && inputs.from != ''
+              && '["from-input"]'
+              || (startsWith(github.ref_name, 'release-') && endsWith(github.ref_name, '.0')
+                && '["same-minor"]'
+                || (startsWith(github.ref_name, 'release-')
+                  && '["same-minor", "previous-minor"]'
+                  || '["newest-tag"]'))
+          ) }}
         sandbox: [gvisor, microvm]
     env:
       # Points the suite at the counter-microvm fixture. Empty means gVisor.
@@ -64,6 +78,7 @@ jobs:
         FROM: ${{ inputs.from }}
         TO: ${{ github.ref_name }}
         EVENT: ${{ github.event_name }}
+        LANE: ${{ matrix.lane }}
       run: .github/scripts/upgrade-e2e/pick-from.sh
     - name: Checkout ${{ steps.from.outputs.tag }}
       if: steps.from.outputs.tag != ''
@@ -98,7 +113,7 @@ jobs:
       working-directory: new
       env:
         E2E_ATE_SETUP_CONFIG: ${{ github.workspace }}/new.yaml
-        E2E_JUNIT_FILE: ${{ github.workspace }}/_artifacts/e2e-upgrade-${{ matrix.sandbox }}.xml
+        E2E_JUNIT_FILE: ${{ github.workspace }}/_artifacts/e2e-upgrade-${{ matrix.lane }}-${{ matrix.sandbox }}.xml
       run: .github/scripts/upgrade-e2e/run-suite.sh
     # A suite that stops matching would otherwise leave the run green and empty.
     - name: Require the suite to have run tests
@@ -109,7 +124,7 @@ jobs:
       if: always() && steps.from.outputs.tag != ''
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
-        name: test-results-upgrade-e2e-${{ matrix.sandbox }}
+        name: test-results-upgrade-e2e-${{ matrix.lane }}-${{ matrix.sandbox }}
         # The install records carry no secrets.
         path: |
           ${{ env.ARTIFACTS }}
