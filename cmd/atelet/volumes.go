@@ -64,6 +64,7 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 			TargetPath:     hostPath,
 			VolumeContext:  ext.GetVolumeContext(),
 			PublishContext: ext.GetPublishContext(),
+			MountOptions:   ext.GetMountOptions(),
 		}
 		gid, setGroup := groups[vol.GetName()]
 		if setGroup && plugin.SupportsVolumeMountGroup() {

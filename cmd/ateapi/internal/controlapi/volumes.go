@@ -21,6 +21,7 @@ import (
 	"log/slog"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/volume"
 	"google.golang.org/grpc/codes"
@@ -38,27 +39,85 @@ func externalVolumesStatus(vols []*ateapi.ActorExternalVolumeStatus) *ateapi.Ext
 	return &ateapi.ExternalVolumes{Volumes: vols}
 }
 
+// externalVolumeClassGetter reads an ExternalVolumeClass by name. ServiceImpl
+// implements it and reports a missing class as a NotFound API error.
+type externalVolumeClassGetter interface {
+	GetExternalVolumeClass(ctx context.Context, name string) (*ateapi.ExternalVolumeClass, error)
+}
+
+// volumeClass is what an external volume template resolves to: the CSI driver,
+// the parameters for its CreateVolume call, its mount options, and a label
+// that names the class in errors.
+type volumeClass struct {
+	driver       string
+	params       map[string]string
+	mountOptions []string
+	label        string
+}
+
+// resolveVolumeClass resolves the class of an external volume template from
+// external_volume_class when it is set, otherwise from the Kubernetes
+// StorageClass named by storage_class_name.
+func resolveVolumeClass(ctx context.Context, classes externalVolumeClassGetter, scLister storagev1listers.StorageClassLister, tmpl *ateapi.ExternalVolumeTemplate) (volumeClass, error) {
+	if ref := tmpl.GetExternalVolumeClass(); ref != nil {
+		driver, params, mountOptions, err := resolveExternalVolumeClass(ctx, classes, ref)
+		if err != nil {
+			return volumeClass{}, err
+		}
+		return volumeClass{driver: driver, params: params, mountOptions: mountOptions, label: fmt.Sprintf("ExternalVolumeClass %q", ref.GetName())}, nil
+	}
+
+	scName := tmpl.GetStorageClassName()
+	if scName == "" {
+		return volumeClass{}, apierror.FailedPrecondition("external volume template sets neither external_volume_class nor storage_class_name")
+	}
+	sc, err := scLister.Get(scName)
+	if err != nil {
+		if k8serrors.IsNotFound(err) {
+			return volumeClass{}, apierror.FailedPrecondition("StorageClass %q not found", scName).WithCause(err)
+		}
+		return volumeClass{}, apierror.Internal("failed to get StorageClass %q: %v", scName, err)
+	}
+	return volumeClass{driver: sc.Provisioner, params: sc.Parameters, mountOptions: sc.MountOptions, label: fmt.Sprintf("StorageClass %q", scName)}, nil
+}
+
+// resolveExternalVolumeClass returns the driver, CreateVolume parameters, and
+// mount options of the ExternalVolumeClass that ref names. A missing class is a
+// FailedPrecondition: the template is valid, but the class it names does not
+// exist yet or was deleted.
+func resolveExternalVolumeClass(ctx context.Context, classes externalVolumeClassGetter, ref *ateapi.ObjectRef) (driver string, params map[string]string, mountOptions []string, err error) {
+	class, err := classes.GetExternalVolumeClass(ctx, ref.GetName())
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || apierror.Code(err) == codes.NotFound {
+			return "", nil, nil, apierror.FailedPrecondition("ExternalVolumeClass %q not found", ref.GetName()).WithCause(err)
+		}
+		return "", nil, nil, apierror.Internal("failed to get ExternalVolumeClass %q: %v", ref.GetName(), err)
+	}
+	csiCfg := class.GetCsi()
+	if csiCfg == nil {
+		return "", nil, nil, apierror.FailedPrecondition("ExternalVolumeClass %q does not configure a CSI driver", ref.GetName())
+	}
+	return csiCfg.GetDriverName(), csiCfg.GetParameters(), csiCfg.GetMountOptions(), nil
+}
+
 // initialExternalVolumes constructs the actor's volume objects before volume
 // creation. A volume has no storage volume ID until it is provisioned.
-func initialExternalVolumes(ctx context.Context, scLister storagev1listers.StorageClassLister, template *ateapi.ActorTemplate) ([]*ateapi.ActorExternalVolumeStatus, error) {
+func initialExternalVolumes(ctx context.Context, classes externalVolumeClassGetter, scLister storagev1listers.StorageClassLister, template *ateapi.ActorTemplate) ([]*ateapi.ActorExternalVolumeStatus, error) {
 	if template == nil {
 		return nil, apierror.InvalidArgument("template is required")
 	}
 	var volumes []*ateapi.ActorExternalVolumeStatus
 	for _, vol := range template.GetVolumes() {
-		if vol.GetExternal().GetTemplate() != nil {
-			scName := vol.GetExternal().GetTemplate().GetStorageClassName()
-			sc, err := scLister.Get(scName)
+		if ext := vol.GetExternal().GetTemplate(); ext != nil {
+			class, err := resolveVolumeClass(ctx, classes, scLister, ext)
 			if err != nil {
-				if k8serrors.IsNotFound(err) {
-					return nil, apierror.FailedPrecondition("StorageClass %q not found", scName).WithCause(err)
-				}
-				return nil, apierror.Internal("failed to get StorageClass %q: %v", scName, err)
+				return nil, err
 			}
 
 			volumes = append(volumes, &ateapi.ActorExternalVolumeStatus{
-				Name:       vol.GetName(),
-				VolumeType: sc.Provisioner,
+				Name:         vol.GetName(),
+				VolumeType:   class.driver,
+				MountOptions: class.mountOptions,
 			})
 		}
 	}
@@ -68,7 +127,7 @@ func initialExternalVolumes(ctx context.Context, scLister storagev1listers.Stora
 // createActorVolumes provisions the external volumes in volumesToCreate that have no storage volume ID, using the provided volume plugin.
 // It returns the list of external volumes (with storage IDs), or an error if any creation fails.
 // Any volumes processed before or during a failure are returned alongside the error so they can be persisted on the actor.
-func createActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLister storagev1listers.StorageClassLister, actorUID string, template *ateapi.ActorTemplate, volumesToCreate []*ateapi.ActorExternalVolumeStatus) (resultVolumes []*ateapi.ActorExternalVolumeStatus, err error) {
+func createActorVolumes(ctx context.Context, registry VolumePluginRegistry, classes externalVolumeClassGetter, scLister storagev1listers.StorageClassLister, actorUID string, template *ateapi.ActorTemplate, volumesToCreate []*ateapi.ActorExternalVolumeStatus) (resultVolumes []*ateapi.ActorExternalVolumeStatus, err error) {
 	resultVolumes = make([]*ateapi.ActorExternalVolumeStatus, 0, len(volumesToCreate))
 
 	var currentIdx int
@@ -102,28 +161,25 @@ func createActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLi
 
 		actVolID := actorVolumeID(actorUID, volName)
 
-		scName := specVol.GetExternal().GetTemplate().GetStorageClassName()
-		sc, err := scLister.Get(scName)
+		class, err := resolveVolumeClass(ctx, classes, scLister, specVol.GetExternal().GetTemplate())
 		if err != nil {
-			if k8serrors.IsNotFound(err) {
-				return resultVolumes, apierror.FailedPrecondition("StorageClass %q not found", scName).WithCause(err)
-			}
-			return resultVolumes, apierror.Internal("failed to get StorageClass %q: %v", scName, err)
+			return resultVolumes, err
 		}
 
-		if sc.Provisioner != vol.GetVolumeType() {
-			return resultVolumes, apierror.FailedPrecondition("volume %q has mismatched type %q (expected %q from StorageClass %q)", volName, vol.GetVolumeType(), sc.Provisioner, scName)
+		if class.driver != vol.GetVolumeType() {
+			return resultVolumes, apierror.FailedPrecondition("volume %q has mismatched type %q (expected %q from %s)", volName, vol.GetVolumeType(), class.driver, class.label)
 		}
 
 		plugin, err := registry.GetPlugin(ctx, vol.GetVolumeType())
 		if err != nil {
-			return resultVolumes, apierror.FailedPrecondition("failed to get volume plugin for driver %q (StorageClass %q): %v", sc.Provisioner, scName, err)
+			return resultVolumes, apierror.FailedPrecondition("failed to get volume plugin for driver %q (%s): %v", class.driver, class.label, err)
 		}
 
 		resp, volErr := plugin.CreateVolume(ctx, volume.CreateVolumeRequest{
 			Name:          actVolID,
 			CapacityBytes: specVol.GetExternal().GetTemplate().GetCapacityBytes(),
-			Parameters:    sc.Parameters,
+			Parameters:    class.params,
+			MountOptions:  class.mountOptions,
 		})
 		if volErr != nil {
 			return resultVolumes, apierror.Internal("failed to create volume %q: %v", specVol.GetName(), volErr)
@@ -137,8 +193,9 @@ func createActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLi
 		resultVolumes = append(resultVolumes, &ateapi.ActorExternalVolumeStatus{
 			Name:            volName,
 			StorageVolumeId: resp.VolumeID,
-			VolumeType:      sc.Provisioner,
+			VolumeType:      class.driver,
 			VolumeContext:   resp.VolumeContext,
+			MountOptions:    class.mountOptions,
 		})
 	}
 	return resultVolumes, nil
