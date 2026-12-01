@@ -135,7 +135,7 @@ go run ./cmd/ate-setup deploy ate-system --credential-provider='{"name":"k8s.io"
 # install counter demo
 go run ./cmd/ate-setup deploy demo counter
 
-# install kubectl-ate
+# install kubectl-ate (kubectl finds it only if $(go env GOPATH)/bin is on PATH)
 go install ./cmd/kubectl-ate
 
 # create a counter actor in the demo's atespace (--template names the
