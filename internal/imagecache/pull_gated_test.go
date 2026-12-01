@@ -416,7 +416,7 @@ func TestDetachedPullBoundedByPullTimeout(t *testing.T) {
 // order while LayerDirs still returns layers in manifest order.
 func TestPullStartsLargestLayersFirst(t *testing.T) {
 	if layerPullConcurrency != 4 {
-		t.Fatalf("layerPullConcurrency = %d, want 4; update specs, and set remote.WithJobs in remoteOpts to match", layerPullConcurrency)
+		t.Fatalf("layerPullConcurrency = %d, want 4; update specs so the first wave still excludes one layer", layerPullConcurrency)
 	}
 	reg := newGatedRegistry(t)
 	specs := []struct {
