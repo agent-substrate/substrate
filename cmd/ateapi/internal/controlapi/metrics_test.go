@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -642,6 +643,18 @@ func TestWorkerResourceSeries(t *testing.T) {
 	const gib = int64(1) << 30
 	full := &ateapi.WorkerResources{CpuMillicores: 2500, MemoryBytes: 4 * gib, Actors: 10}
 	booked := &ateapi.WorkerResources{CpuMillicores: 500, MemoryBytes: gib, Actors: 2}
+	// Every worker reports allocated, so a worker with nothing booked has
+	// these series at 0 rather than none.
+	emptyAllocated := map[string]float64{
+		workerCPUAllocatedMetric:    0,
+		workerMemoryAllocatedMetric: 0,
+		workerActorAllocatedMetric:  0,
+	}
+	with := func(base map[string]float64, extra map[string]float64) map[string]float64 {
+		out := maps.Clone(base)
+		maps.Copy(out, extra)
+		return out
+	}
 	tests := []struct {
 		name   string
 		worker *ateapi.Worker
@@ -663,34 +676,36 @@ func TestWorkerResourceSeries(t *testing.T) {
 			// The ratio of allocated to capacity must read 0, not be missing.
 			name:   "empty placeable worker reports allocated as 0",
 			worker: resourceWorker(ateapi.WorkerState_WORKER_STATE_ACTIVE, full, nil),
-			want: map[string]float64{
-				workerCPUCapacityMetric:     2.5,
-				workerCPUAllocatedMetric:    0,
-				workerMemoryCapacityMetric:  float64(4 * gib),
-				workerMemoryAllocatedMetric: 0,
-				workerActorCapacityMetric:   10,
-				workerActorAllocatedMetric:  0,
-			},
+			want: with(emptyAllocated, map[string]float64{
+				workerCPUCapacityMetric:    2.5,
+				workerMemoryCapacityMetric: float64(4 * gib),
+				workerActorCapacityMetric:  10,
+			}),
 		},
 		{
 			// A capacity of 0 is a resource the worker did not report. A 0
 			// series would read as a full worker.
-			name:   "unreported resource has no series",
+			name:   "unreported resource has no capacity series",
 			worker: resourceWorker(ateapi.WorkerState_WORKER_STATE_ACTIVE, &ateapi.WorkerResources{Actors: 10}, nil),
-			want: map[string]float64{
-				workerActorCapacityMetric:  10,
-				workerActorAllocatedMetric: 0,
-			},
+			want:   with(emptyAllocated, map[string]float64{workerActorCapacityMetric: 10}),
+		},
+		{
+			// checkRoom places nothing on a worker with no actor slots, so its
+			// CPU and memory are not room either.
+			name: "worker without actor slots has no capacity",
+			worker: resourceWorker(ateapi.WorkerState_WORKER_STATE_ACTIVE,
+				&ateapi.WorkerResources{CpuMillicores: 2500, MemoryBytes: 4 * gib}, nil),
+			want: emptyAllocated,
 		},
 		{
 			// Allocated can exceed capacity after the capacity shrinks.
 			name: "allocated above capacity is reported as is",
 			worker: resourceWorker(ateapi.WorkerState_WORKER_STATE_ACTIVE,
 				&ateapi.WorkerResources{Actors: 2}, &ateapi.WorkerResources{Actors: 5}),
-			want: map[string]float64{
+			want: with(emptyAllocated, map[string]float64{
 				workerActorCapacityMetric:  2,
 				workerActorAllocatedMetric: 5,
-			},
+			}),
 		},
 		{
 			name:   "draining worker keeps its bookings and loses its capacity",
@@ -702,14 +717,16 @@ func TestWorkerResourceSeries(t *testing.T) {
 			},
 		},
 		{
-			name:   "empty draining worker has no series",
+			// The series must drop to 0, not vanish, or the backend keeps the
+			// last bookings for its lookback window.
+			name:   "emptied draining worker reports allocated as 0",
 			worker: resourceWorker(ateapi.WorkerState_WORKER_STATE_DRAINING, full, nil),
-			want:   map[string]float64{},
+			want:   emptyAllocated,
 		},
 		{
 			name:   "unavailable worker has no capacity",
 			worker: resourceWorker(ateapi.WorkerState_WORKER_STATE_UNAVAILABLE, full, nil),
-			want:   map[string]float64{},
+			want:   emptyAllocated,
 		},
 		{
 			// An ACTIVE worker whose new process has not reported its runtimes
@@ -720,9 +737,7 @@ func TestWorkerResourceSeries(t *testing.T) {
 				w.Status.RegisteredEpoch = 0
 				return w
 			}(),
-			want: map[string]float64{
-				workerActorAllocatedMetric: 1,
-			},
+			want: with(emptyAllocated, map[string]float64{workerActorAllocatedMetric: 1}),
 		},
 	}
 	for _, tt := range tests {

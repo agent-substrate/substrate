@@ -353,12 +353,12 @@ For `ate.workerpool.workers`:
 
 For the `ate.worker.*` resource instruments:
 * They are per worker, not per pool, because free room does not add up across workers: ten workers with 0.5 CPU free each cannot take a 1 CPU actor. A pool total is a sum over its workers.
-* A worker has a capacity series for a resource only while the scheduler can place on it (active, registered, and it reported the resource). A draining worker, one that just restarted, or a resource the worker does not report has no capacity series rather than a 0, so it never reads as free room or as full. Allocated is there whenever capacity is, at 0 for an empty worker, and stays alone on a draining worker until its actors leave.
+* A worker has a capacity series for a resource only while the scheduler can place on it (active, registered, with actor slots, and it reported the resource). A draining worker, one that just restarted, or a resource the worker does not report has no capacity series rather than a 0, so it never reads as free room or as full. Every worker reports allocated, at 0 when it holds nothing, so a draining worker that empties drops to 0 instead of vanishing.
 * The actor capacity is a safety limit, like the kubelet pod limit, not a target. CPU and memory are the better signals that a worker is full.
 * Every ateapi replica reports every worker. Unlike `ate.workerpool.workers`, a worker is its own series, so take the `max` by worker first. The labels are the same on both sides, so `allocated / capacity` is the utilization of one worker.
 * `k8s.pod.name` and `k8s.node.name` name the worker's pod and node, the values the worker's own telemetry has as resource attributes, so the bookings join with what the pod really uses.
 * One series per worker per instrument. The OpenTelemetry SDK keeps 2000 series per instrument by default and folds the rest into one `otel.metric.overflow` series, so a fleet of more than 2000 workers must raise `OTEL_GO_X_CARDINALITY_LIMIT` on ateapi.
-* A Worker is named after its pod UID, so a replaced pod is a new series. ateapi stops reporting a deleted worker at once, but the backend keeps its last sample for its lookback window (5 minutes by default in Prometheus, and the collector's Prometheus exporter keeps it for its `metric_expiration`, also 5 minutes). For that long a pool that lost workers still counts them, which makes it look less full than it is.
+* A Worker is named after its pod UID, so a replaced pod is a new series. ateapi stops reporting a deleted worker at once, but the backend keeps its last sample for its lookback window, bookings included when the Worker was deleted before its actors left (5 minutes by default in Prometheus, and the collector's Prometheus exporter keeps it for its `metric_expiration`, also 5 minutes). For that long a pool that lost workers still counts them, which makes it look less full than it is.
 
   Actors in operation per pool:
 

@@ -972,7 +972,8 @@ groups:
       The substrate form of k8s.node.cpu.allocatable. ateapi reads it with
       a callback from WorkerStatus.capacity, one series for each worker. A
       worker has this series only while the scheduler can place an actor on
-      it: it is active, its process registered, and it reported the resource.
+      it: it is active, its process registered, it has actor slots, and it
+      reported the resource.
       Thus a draining worker, or one that just restarted, never reads as free
       room. Divide ate.worker.cpu.allocated by this instrument for the utilization of
       one worker. Each ateapi replica reports every worker; take the max by
@@ -1007,11 +1008,11 @@ groups:
     brief: The CPU cores of a worker that its actors booked.
     note: >
       What the actors on a worker booked from WorkerStatus.allocated: their
-      limits plus the overhead of the runtime, not what they use. A worker
-      with a capacity series always has this series too, at 0 when it holds
-      nothing, so the ratio exists. A worker that left scheduling but still
-      holds actors has this series alone. It can exceed the capacity after the
-      capacity shrinks. Each ateapi replica reports every worker; take the max
+      limits plus the overhead of the runtime, not what they use. Every
+      worker has this series, at 0 when it holds nothing, so the ratio exists
+      and a worker that empties drops to 0 instead of leaving its last
+      bookings in the backend. It can exceed the capacity after the capacity
+      shrinks. Each ateapi replica reports every worker; take the max
       by ate.worker.name before you add workers together.
     annotations:
       substrate:
@@ -1044,7 +1045,8 @@ groups:
       The substrate form of k8s.node.memory.allocatable. ateapi reads it with
       a callback from WorkerStatus.capacity, one series for each worker. A
       worker has this series only while the scheduler can place an actor on
-      it: it is active, its process registered, and it reported the resource.
+      it: it is active, its process registered, it has actor slots, and it
+      reported the resource.
       Thus a draining worker, or one that just restarted, never reads as free
       room. Divide ate.worker.memory.allocated by this instrument for the utilization of
       one worker. Each ateapi replica reports every worker; take the max by
@@ -1078,11 +1080,11 @@ groups:
     brief: The memory of a worker that its actors booked.
     note: >
       What the actors on a worker booked from WorkerStatus.allocated: their
-      limits plus the overhead of the runtime, not what they use. A worker
-      with a capacity series always has this series too, at 0 when it holds
-      nothing, so the ratio exists. A worker that left scheduling but still
-      holds actors has this series alone. It can exceed the capacity after the
-      capacity shrinks. Each ateapi replica reports every worker; take the max
+      limits plus the overhead of the runtime, not what they use. Every
+      worker has this series, at 0 when it holds nothing, so the ratio exists
+      and a worker that empties drops to 0 instead of leaving its last
+      bookings in the backend. It can exceed the capacity after the capacity
+      shrinks. Each ateapi replica reports every worker; take the max
       by ate.worker.name before you add workers together.
     annotations:
       substrate:
@@ -1115,7 +1117,8 @@ groups:
       The substrate form of k8s.node.pod.allocatable. ateapi reads it with
       a callback from WorkerStatus.capacity, one series for each worker. A
       worker has this series only while the scheduler can place an actor on
-      it: it is active, its process registered, and it reported the resource.
+      it: it is active, its process registered, it has actor slots, and it
+      reported the resource.
       Thus a draining worker, or one that just restarted, never reads as free
       room. Divide ate.worker.actor.allocated by this instrument for the utilization of
       one worker. Each ateapi replica reports every worker; take the max by
@@ -1151,11 +1154,11 @@ groups:
     brief: The number of actors assigned to a worker.
     note: >
       What the actors on a worker booked from WorkerStatus.allocated: their
-      limits plus the overhead of the runtime, not what they use. A worker
-      with a capacity series always has this series too, at 0 when it holds
-      nothing, so the ratio exists. A worker that left scheduling but still
-      holds actors has this series alone. It can exceed the capacity after the
-      capacity shrinks. Each ateapi replica reports every worker; take the max
+      limits plus the overhead of the runtime, not what they use. Every
+      worker has this series, at 0 when it holds nothing, so the ratio exists
+      and a worker that empties drops to 0 instead of leaving its last
+      bookings in the backend. It can exceed the capacity after the capacity
+      shrinks. Each ateapi replica reports every worker; take the max
       by ate.worker.name before you add workers together.
     annotations:
       substrate:

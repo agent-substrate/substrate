@@ -156,7 +156,9 @@ func workerState(w *ateapi.Worker) string {
 // A worker has a capacity series for a resource only while the scheduler can
 // place on it and it reports that resource, so a draining or unregistered
 // worker never reads as free room. Allocated is what the actors booked (their
-// limits plus runtime overhead), not what they use.
+// limits plus runtime overhead), not what they use. Every worker reports it,
+// 0 when empty: a series that vanished on emptying would leave its last
+// non-zero value in the backend for the lookback window.
 //
 // Every ateapi replica reports every worker, and each instrument has one series
 // per worker. Past 2000 workers that hits the SDK's default cardinality limit
@@ -219,31 +221,27 @@ func RegisterWorkerResources(meter metric.Meter, workers func() ([]*ateapi.Worke
 			return nil
 		}
 		for _, w := range ws {
-			placeable := w.GetStatus().GetState() == ateapi.WorkerState_WORKER_STATE_ACTIVE && scheduling.Registered(w)
 			capacity, allocated := w.GetStatus().GetCapacity(), w.GetStatus().GetAllocated()
+			// checkRoom places nothing on a worker with no actor slots, whatever
+			// CPU and memory it has.
+			placeable := w.GetStatus().GetState() == ateapi.WorkerState_WORKER_STATE_ACTIVE &&
+				scheduling.Registered(w) && capacity.GetActors() > 0
 			attrs := metric.WithAttributes(ateattr.WorkerMetricAttributes(w)...)
 
-			withCapacity, withAllocated := resourceSeries(placeable, capacity.GetCpuMillicores(), allocated.GetCpuMillicores())
-			if withCapacity {
+			// A capacity of 0 is a resource the worker did not report, not a
+			// full worker, so it gets no series.
+			if placeable && capacity.GetCpuMillicores() > 0 {
 				o.ObserveFloat64(cpuCapacity, cores(capacity.GetCpuMillicores()), attrs)
 			}
-			if withAllocated {
-				o.ObserveFloat64(cpuAllocated, cores(allocated.GetCpuMillicores()), attrs)
-			}
-			withCapacity, withAllocated = resourceSeries(placeable, capacity.GetMemoryBytes(), allocated.GetMemoryBytes())
-			if withCapacity {
+			if placeable && capacity.GetMemoryBytes() > 0 {
 				o.ObserveInt64(memoryCapacity, capacity.GetMemoryBytes(), attrs)
 			}
-			if withAllocated {
-				o.ObserveInt64(memoryAllocated, allocated.GetMemoryBytes(), attrs)
-			}
-			withCapacity, withAllocated = resourceSeries(placeable, int64(capacity.GetActors()), int64(allocated.GetActors()))
-			if withCapacity {
+			if placeable {
 				o.ObserveInt64(actorCapacity, int64(capacity.GetActors()), attrs)
 			}
-			if withAllocated {
-				o.ObserveInt64(actorAllocated, int64(allocated.GetActors()), attrs)
-			}
+			o.ObserveFloat64(cpuAllocated, cores(allocated.GetCpuMillicores()), attrs)
+			o.ObserveInt64(memoryAllocated, allocated.GetMemoryBytes(), attrs)
+			o.ObserveInt64(actorAllocated, int64(allocated.GetActors()), attrs)
 		}
 		return nil
 	}, cpuCapacity, cpuAllocated, memoryCapacity, memoryAllocated, actorCapacity, actorAllocated)
@@ -251,16 +249,6 @@ func RegisterWorkerResources(meter metric.Meter, workers func() ([]*ateapi.Worke
 		return fmt.Errorf("register worker resource callback: %w", err)
 	}
 	return nil
-}
-
-// resourceSeries reports which series a worker has for one resource. A
-// capacity of 0 means the worker did not report the resource, not that it is
-// full, so it gets no series. Allocated goes with capacity so the ratio of the
-// two exists, and stands alone while a worker that left scheduling still holds
-// bookings.
-func resourceSeries(placeable bool, capacity, allocated int64) (withCapacity, withAllocated bool) {
-	withCapacity = placeable && capacity > 0
-	return withCapacity, withCapacity || allocated > 0
 }
 
 func cores(millicores int64) float64 {
