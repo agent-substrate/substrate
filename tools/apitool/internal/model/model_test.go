@@ -306,6 +306,7 @@ func TestBuild_Annotations(t *testing.T) {
 		"Tag":             {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Tags"},
 		"Atespace":        {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Atespaces"},
 		"ActorTemplate":   {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "ActorTemplates"},
+		"CsiDriverConfig": {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "CsiDriverConfigs"},
 		"Worker":          {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Workers"},
 		"ActorAssignment": {Parents: []string{"Worker"}, Plural: "ActorAssignments"},
 		"AccessPolicy":    {Parents: []string{"Global", "Atespace"}, Singleton: true, Plural: "AccessPolicies"},
