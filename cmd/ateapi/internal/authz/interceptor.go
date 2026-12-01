@@ -18,6 +18,7 @@ import (
 	"context"
 
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/principal"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection/grpc_reflection_v1"
@@ -27,7 +28,7 @@ import (
 // UnaryServerInterceptor returns a gRPC unary interceptor that enforces per-RPC
 // permissions registered in defaultRPCPermissions using authorizer. An RPC
 // with no rule is denied.
-func UnaryServerInterceptor(authorizer *Authorizer) grpc.UnaryServerInterceptor {
+func UnaryServerInterceptor(authorizer *Authorizer, gates *preview.Gates) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		if IsBypassed(ctx) {
 			return handler(ctx, req)
@@ -50,8 +51,17 @@ func UnaryServerInterceptor(authorizer *Authorizer) grpc.UnaryServerInterceptor 
 			return nil, err
 		}
 		for _, c := range checks {
-			if err := authorizer.Check(ctx, c.relation, c.object); err != nil {
-				return nil, err
+			if c.gate != "" && gates != nil && !gates.IsEnabledForIncomingRequest(ctx, c.gate) {
+				continue
+			}
+			var checkErr error
+			if c.subject != "" {
+				checkErr = authorizer.CheckSubject(ctx, c.subject, c.relation, c.object)
+			} else {
+				checkErr = authorizer.Check(ctx, c.relation, c.object)
+			}
+			if checkErr != nil {
+				return nil, checkErr
 			}
 		}
 
