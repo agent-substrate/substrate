@@ -238,7 +238,7 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 		actor = stored
 	}
 
-	volumes, recordErr := recordActorVolumes(ctx, w.store, w.gates, actor, actor.GetStatus().GetExternalVolumes().GetVolumes())
+	volumes, recordErr := recordActorVolumes(ctx, w.store, actor, actor.GetStatus().GetExternalVolumes().GetVolumes())
 	stored, updateErr := w.persistActorVolumes(ctx, actorRef, actor, volumes)
 	if recordErr != nil {
 		if updateErr != nil {

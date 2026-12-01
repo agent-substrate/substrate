@@ -132,19 +132,16 @@ New files get the process's umask, `022` by default, so other users in the group
 The volume is provisioned on the actor's first resume. From then on the
 actor's status carries the CSI handle under `status.externalVolumes.volumes[]`
 (`storageVolumeId`, `volumeType`, `volumeContext`), and the same handle is
-recorded as an `ExternalVolume` in the actor's atespace, referenced by that
-entry's `externalVolume`:
+recorded under `status.csi` of an `ExternalVolume` in the actor's atespace,
+referenced by that entry's `externalVolume`:
 
 ```bash
 kubectl ate get actor producer-42 -a ate-demo -o json \
   | jq -r '.status.externalVolumes.volumes[] | [.name, .externalVolume.name] | @tsv'
-kubectl ate get external-volumes -a ate-demo
+kubectl ate --preview get external-volumes -a ate-demo
 ```
 
-Deleting the actor deletes the volume and its record. Deleting the record
-alone (`kubectl ate delete external-volume`) leaves the storage in place. It is
-not yet rejected while the actor exists; that check comes with actor
-references on the volume.
+Deleting the actor deletes the volume and its record.
 
 ---
 

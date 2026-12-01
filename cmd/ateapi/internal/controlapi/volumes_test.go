@@ -67,6 +67,14 @@ func volumeTestActor() *ateapi.Actor {
 	return &ateapi.Actor{Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "actor-1", Uid: "actor-uid-123"}}
 }
 
+// externalVolumeRecord is the ExternalVolume in team-a that records a CSI volume.
+func externalVolumeRecord(name, driver, volumeID string, volumeContext map[string]string) *ateapi.ExternalVolume {
+	return &ateapi.ExternalVolume{
+		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: name},
+		Status:   &ateapi.ExternalVolumeStatus{Csi: &ateapi.CSIVolume{VolumeId: volumeID, DriverName: driver, VolumeContext: volumeContext}},
+	}
+}
+
 func TestActorVolumesStorageClassErrors(t *testing.T) {
 	ctx := context.Background()
 	tmpl := &ateapi.ActorTemplate{
@@ -357,11 +365,7 @@ func TestRecordActorVolumes(t *testing.T) {
 		return vol
 	}
 	record := func(name, volumeID string) *ateapi.ExternalVolume {
-		return &ateapi.ExternalVolume{
-			Metadata:   &ateapi.ResourceMetadata{Atespace: "team-a", Name: name},
-			VolumeId:   volumeID,
-			DriverName: "mock-standard",
-		}
+		return externalVolumeRecord(name, "mock-standard", volumeID, nil)
 	}
 
 	tests := []struct {
@@ -391,12 +395,7 @@ func TestRecordActorVolumes(t *testing.T) {
 				VolumeContext:   map[string]string{"server": "nfs.example.com"},
 				ExternalVolume:  &ateapi.ObjectRef{Atespace: "team-a", Name: dataRecord},
 			}},
-			wantRecords: []*ateapi.ExternalVolume{{
-				Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: dataRecord},
-				VolumeId:      "disk-data",
-				DriverName:    "mock-standard",
-				VolumeContext: map[string]string{"server": "nfs.example.com"},
-			}},
+			wantRecords: []*ateapi.ExternalVolume{externalVolumeRecord(dataRecord, "mock-standard", "disk-data", map[string]string{"server": "nfs.example.com"})},
 		},
 		{
 			name: "unprovisioned and already recorded volumes are left alone",
@@ -427,22 +426,12 @@ func TestRecordActorVolumes(t *testing.T) {
 			wantRecords: []*ateapi.ExternalVolume{record(dataRecord, "somebody-elses-disk")},
 		},
 		{
-			name:    "record with other mount metadata fails the volume",
-			volumes: []*ateapi.ActorExternalVolumeStatus{provisioned()},
-			existing: &ateapi.ExternalVolume{
-				Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: dataRecord},
-				VolumeId:      "disk-data",
-				DriverName:    "mock-standard",
-				VolumeContext: map[string]string{"server": "elsewhere"},
-			},
-			wantCode: codes.FailedPrecondition,
-			wantRes:  []*ateapi.ActorExternalVolumeStatus{provisioned()},
-			wantRecords: []*ateapi.ExternalVolume{{
-				Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: dataRecord},
-				VolumeId:      "disk-data",
-				DriverName:    "mock-standard",
-				VolumeContext: map[string]string{"server": "elsewhere"},
-			}},
+			name:        "record with other mount metadata fails the volume",
+			volumes:     []*ateapi.ActorExternalVolumeStatus{provisioned()},
+			existing:    externalVolumeRecord(dataRecord, "mock-standard", "disk-data", map[string]string{"server": "elsewhere"}),
+			wantCode:    codes.FailedPrecondition,
+			wantRes:     []*ateapi.ActorExternalVolumeStatus{provisioned()},
+			wantRecords: []*ateapi.ExternalVolume{externalVolumeRecord(dataRecord, "mock-standard", "disk-data", map[string]string{"server": "elsewhere"})},
 		},
 		{
 			name:        "volume registered under another name fails the volume",
@@ -501,7 +490,7 @@ func TestRecordActorVolumes(t *testing.T) {
 				}
 			}
 			tt.store.externalVolumeStore = persistence
-			res, err := recordActorVolumes(ctx, &tt.store, testGates, actor, tt.volumes)
+			res, err := recordActorVolumes(ctx, &tt.store, actor, tt.volumes)
 			if got := apierror.Code(err); got != tt.wantCode {
 				t.Errorf("recordActorVolumes() code = %v, want %v; error = %v", got, tt.wantCode, err)
 			}
@@ -629,11 +618,7 @@ func TestDeleteActorVolumes(t *testing.T) {
 	actor := volumeTestActor()
 	derived := provisionedExternalVolumeName(actor.GetMetadata().GetUid(), "vol1")
 	record := func(name, volumeID string) *ateapi.ExternalVolume {
-		return &ateapi.ExternalVolume{
-			Metadata:   &ateapi.ResourceMetadata{Atespace: "team-a", Name: name},
-			VolumeId:   volumeID,
-			DriverName: "mock",
-		}
+		return externalVolumeRecord(name, "mock", volumeID, nil)
 	}
 
 	tests := []struct {

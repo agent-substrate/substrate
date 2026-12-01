@@ -2217,11 +2217,7 @@ func TestEnsureVolumesCreated(t *testing.T) {
 				t.Fatalf("GetActor: %v", err)
 			}
 			if tt.recordTaken {
-				if _, err := persistence.CreateExternalVolume(ctx, &ateapi.ExternalVolume{
-					Metadata:   &ateapi.ResourceMetadata{Atespace: "team-a", Name: provisionedExternalVolumeName(actor.GetMetadata().GetUid(), "data")},
-					VolumeId:   "somebody-elses-disk",
-					DriverName: "mock",
-				}); err != nil {
+				if _, err := persistence.CreateExternalVolume(ctx, externalVolumeRecord(provisionedExternalVolumeName(actor.GetMetadata().GetUid(), "data"), "mock", "somebody-elses-disk", nil)); err != nil {
 					t.Fatalf("CreateExternalVolume: %v", err)
 				}
 			}
@@ -2259,8 +2255,8 @@ func TestEnsureVolumesCreated(t *testing.T) {
 				if err != nil {
 					t.Fatalf("GetExternalVolume: %v", err)
 				}
-				if record.GetVolumeId() != vol.GetStorageVolumeId() {
-					t.Errorf("ExternalVolume volume_id = %q, want the actor's %q", record.GetVolumeId(), vol.GetStorageVolumeId())
+				if record.GetStatus().GetCsi().GetVolumeId() != vol.GetStorageVolumeId() {
+					t.Errorf("ExternalVolume volume_id = %q, want the actor's %q", record.GetStatus().GetCsi().GetVolumeId(), vol.GetStorageVolumeId())
 				}
 			}
 		})

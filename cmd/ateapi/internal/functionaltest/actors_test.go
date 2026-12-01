@@ -1815,10 +1815,12 @@ func TestResumeActor_RecordsExternalVolume(t *testing.T) {
 		t.Fatalf("GetExternalVolume: %v", err)
 	}
 	want := &ateapi.ExternalVolume{
-		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: recordRef.GetName()},
-		VolumeId:      volumes[0].GetStorageVolumeId(),
-		DriverName:    volumes[0].GetVolumeType(),
-		VolumeContext: volumes[0].GetVolumeContext(),
+		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: recordRef.GetName()},
+		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CSIVolume{
+			VolumeId:      volumes[0].GetStorageVolumeId(),
+			DriverName:    volumes[0].GetVolumeType(),
+			VolumeContext: volumes[0].GetVolumeContext(),
+		}},
 	}
 	if diff := cmp.Diff(want, record, protocmp.Transform(), ignoreCreatedMetadata); diff != "" {
 		t.Errorf("ExternalVolume of the provisioned volume (-want +got):\n%s", diff)

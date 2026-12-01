@@ -445,11 +445,11 @@ func TestCombinedVolumes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetExternalVolume(%s): %v", volumes[0].GetExternalVolume(), err)
 		}
-		if record.GetVolumeId() != volumes[0].GetStorageVolumeId() || record.GetDriverName() != volumes[0].GetVolumeType() {
-			t.Errorf("ExternalVolume names %q of %q, want the actor's %q of %q", record.GetVolumeId(), record.GetDriverName(), volumes[0].GetStorageVolumeId(), volumes[0].GetVolumeType())
+		if record.GetStatus().GetCsi().GetVolumeId() != volumes[0].GetStorageVolumeId() || record.GetStatus().GetCsi().GetDriverName() != volumes[0].GetVolumeType() {
+			t.Errorf("ExternalVolume names %q of %q, want the actor's %q of %q", record.GetStatus().GetCsi().GetVolumeId(), record.GetStatus().GetCsi().GetDriverName(), volumes[0].GetStorageVolumeId(), volumes[0].GetVolumeType())
 		}
-		if !maps.Equal(record.GetVolumeContext(), volumes[0].GetVolumeContext()) {
-			t.Errorf("ExternalVolume volume_context = %v, want the actor's %v", record.GetVolumeContext(), volumes[0].GetVolumeContext())
+		if !maps.Equal(record.GetStatus().GetCsi().GetVolumeContext(), volumes[0].GetVolumeContext()) {
+			t.Errorf("ExternalVolume volume_context = %v, want the actor's %v", record.GetStatus().GetCsi().GetVolumeContext(), volumes[0].GetVolumeContext())
 		}
 	})
 

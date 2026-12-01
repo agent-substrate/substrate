@@ -48,7 +48,7 @@ var (
 	ignoreActivationUID = protocmp.IgnoreFields(&ateapi.WorkerAssignment{}, "actor_activation_uid")
 	// ignoreExternalVolumeRecord skips the reference to the ExternalVolume
 	// ate-api creates for a volume it provisions.
-	ignoreExternalVolumeRecord = protocmp.IgnoreFields(&ateapi.ExternalVolumeStatus{}, "external_volume")
+	ignoreExternalVolumeRecord = protocmp.IgnoreFields(&ateapi.ActorExternalVolumeStatus{}, "external_volume")
 )
 
 // foreignUID is a valid UID no resource has, for preconditions that must miss.

@@ -29,7 +29,6 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
-	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/volume"
 	"google.golang.org/grpc/codes"
@@ -176,7 +175,7 @@ func needsExternalVolumeRecord(vol *ateapi.ActorExternalVolumeStatus) bool {
 // volume's ID on the actor first, so a volume without an ID has no record. It
 // returns the volumes with the records named, including those recorded before
 // a failure, so they can be persisted on the actor.
-func recordActorVolumes(ctx context.Context, volumeStore externalVolumeStore, gates *preview.Gates, actor *ateapi.Actor, volumes []*ateapi.ActorExternalVolumeStatus) ([]*ateapi.ActorExternalVolumeStatus, error) {
+func recordActorVolumes(ctx context.Context, volumeStore externalVolumeStore, actor *ateapi.Actor, volumes []*ateapi.ActorExternalVolumeStatus) ([]*ateapi.ActorExternalVolumeStatus, error) {
 	resultVolumes := slices.Clone(volumes)
 	for i, vol := range volumes {
 		if !needsExternalVolumeRecord(vol) {
@@ -187,15 +186,17 @@ func recordActorVolumes(ctx context.Context, volumeStore externalVolumeStore, ga
 				Atespace: actor.GetMetadata().GetAtespace(),
 				Name:     provisionedExternalVolumeName(actor.GetMetadata().GetUid(), vol.GetName()),
 			},
-			VolumeId:      vol.GetStorageVolumeId(),
-			DriverName:    vol.GetVolumeType(),
-			VolumeContext: vol.GetVolumeContext(),
+			Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CSIVolume{
+				VolumeId:      vol.GetStorageVolumeId(),
+				DriverName:    vol.GetVolumeType(),
+				VolumeContext: vol.GetVolumeContext(),
+			}},
 		}
-		if err := recordExternalVolume(ctx, volumeStore, gates, record); err != nil {
+		if err := recordExternalVolume(ctx, volumeStore, record); err != nil {
 			return resultVolumes, err
 		}
 		recorded := proto.CloneOf(vol)
-		recorded.ExternalVolume = resources.ExternalVolumeRefFromExternalVolume(record).ToObjectRef()
+		recorded.ExternalVolume = &ateapi.ObjectRef{Atespace: record.GetMetadata().GetAtespace(), Name: record.GetMetadata().GetName()}
 		resultVolumes[i] = recorded
 	}
 	return resultVolumes, nil
@@ -220,11 +221,12 @@ func provisionedExternalVolumeName(actorUID, volumeName string) string {
 // recordExternalVolume stores record. A record an earlier attempt left behind
 // is reused when it holds the same handle, so a resume retried after a crash
 // between the record's write and the actor's converges.
-func recordExternalVolume(ctx context.Context, volumeStore externalVolumeStore, gates *preview.Gates, record *ateapi.ExternalVolume) error {
-	volumeRef := resources.ExternalVolumeRefFromExternalVolume(record)
+func recordExternalVolume(ctx context.Context, volumeStore externalVolumeStore, record *ateapi.ExternalVolume) error {
+	volumeRef := resources.ExternalVolumeRef{Atespace: record.GetMetadata().GetAtespace(), Name: record.GetMetadata().GetName()}
+	csi := record.GetStatus().GetCsi()
 	// The StorageClass and the CSI driver fill the record in, so a record that
 	// fails validation is a server-side fault.
-	if errs := apivalidation.Validate_ExternalVolume(ctx, apivalidation.MakeCreateOp(ctx, gates), field.NewPath("external_volume"), record, nil); len(errs) > 0 {
+	if errs := apivalidation.ValidateCSIVolume(ctx, field.NewPath("external_volume", "status", "csi"), csi); len(errs) > 0 {
 		return resources.ToInternalError(errs)
 	}
 	_, err := volumeStore.CreateExternalVolume(ctx, record)
@@ -232,7 +234,7 @@ func recordExternalVolume(ctx context.Context, volumeStore externalVolumeStore, 
 		return nil
 	}
 	if errors.Is(err, store.ErrVolumeRegistered) {
-		return apierror.FailedPrecondition("%s volume %q provisioned for the actor is already registered as another ExternalVolume", record.GetDriverName(), record.GetVolumeId())
+		return apierror.FailedPrecondition("%s volume %q provisioned for the actor is already recorded as another ExternalVolume", csi.GetDriverName(), csi.GetVolumeId())
 	}
 	if !errors.Is(err, store.ErrAlreadyExists) {
 		return apierror.Internal("while recording ExternalVolume %s: %v", volumeRef, err)
@@ -241,13 +243,14 @@ func recordExternalVolume(ctx context.Context, volumeStore externalVolumeStore, 
 	if err != nil {
 		return apierror.Internal("while reading ExternalVolume %s: %v", volumeRef, err)
 	}
-	if stored.GetVolumeId() != record.GetVolumeId() || stored.GetDriverName() != record.GetDriverName() {
+	storedCSI := stored.GetStatus().GetCsi()
+	if storedCSI.GetVolumeId() != csi.GetVolumeId() || storedCSI.GetDriverName() != csi.GetDriverName() {
 		return apierror.FailedPrecondition("ExternalVolume %s records volume %q of %q, not the volume %q of %q provisioned for the actor",
-			volumeRef, stored.GetVolumeId(), stored.GetDriverName(), record.GetVolumeId(), record.GetDriverName())
+			volumeRef, storedCSI.GetVolumeId(), storedCSI.GetDriverName(), csi.GetVolumeId(), csi.GetDriverName())
 	}
-	if !maps.Equal(stored.GetVolumeContext(), record.GetVolumeContext()) {
+	if !maps.Equal(storedCSI.GetVolumeContext(), csi.GetVolumeContext()) {
 		return apierror.FailedPrecondition("ExternalVolume %s records volume %q of %q with other mount metadata than the driver returned for the actor",
-			volumeRef, stored.GetVolumeId(), stored.GetDriverName())
+			volumeRef, storedCSI.GetVolumeId(), storedCSI.GetDriverName())
 	}
 	return nil
 }
@@ -313,7 +316,7 @@ func deleteExternalVolumeRecord(ctx context.Context, volumeStore externalVolumeS
 	if err != nil {
 		return fmt.Errorf("failed to read ExternalVolume %s: %w", volumeRef, err)
 	}
-	if stored.GetDriverName() != vol.GetVolumeType() || stored.GetVolumeId() != vol.GetStorageVolumeId() {
+	if csi := stored.GetStatus().GetCsi(); csi.GetDriverName() != vol.GetVolumeType() || csi.GetVolumeId() != vol.GetStorageVolumeId() {
 		slog.WarnContext(ctx, "ExternalVolume records another volume than the actor's, leaving it",
 			slog.String("external_volume", volumeRef.String()), slog.String("volume_id", vol.GetStorageVolumeId()))
 		return nil
