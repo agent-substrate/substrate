@@ -28,6 +28,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"testing/synctest"
 
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -356,6 +357,23 @@ type uncompressedLayer struct{ v1.Layer }
 
 func (u uncompressedLayer) Compressed() (io.ReadCloser, error) { return u.Uncompressed() }
 
+var errBlobEOF = errors.New("compressed blob read to EOF")
+
+// blobEOFLayer returns errBlobEOF where its compressed stream would return
+// io.EOF. go-containerregistry checks the manifest digest only at that EOF.
+type blobEOFLayer struct{ v1.Layer }
+
+func (l blobEOFLayer) Compressed() (io.ReadCloser, error) {
+	rc, err := l.Layer.Compressed()
+	if err != nil {
+		return nil, err
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(rc, iotest.ErrReader(errBlobEOF)), rc}, nil
+}
+
 // The hash covers the whole uncompressed stream, while the returned length
 // covers only what the consumer read.
 func TestReadVerifiedLayerDrainsStream(t *testing.T) {
@@ -389,6 +407,9 @@ func TestReadVerifiedLayerDrainsStream(t *testing.T) {
 			}
 			if _, err := readVerifiedLayer(tc.evil, diffID, readTen); !errors.Is(err, errDiffIDMismatch) {
 				t.Errorf("readVerifiedLayer(evil) error = %v, want errDiffIDMismatch", err)
+			}
+			if _, err := readVerifiedLayer(blobEOFLayer{tc.good}, diffID, readTen); !errors.Is(err, errBlobEOF) {
+				t.Errorf("readVerifiedLayer error = %v, want %v: the compressed blob must be read to EOF", err, errBlobEOF)
 			}
 		})
 	}

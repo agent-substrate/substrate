@@ -78,6 +78,8 @@ func readVerifiedLayer(layer v1.Layer, diffID v1.Hash, consume func(io.Reader) e
 		}
 		defer zr.Close()
 		r = zr
+	default:
+		// Not compressed. go-containerregistry's Uncompressed() passes these through as is.
 	}
 
 	hasher, err := v1.Hasher(diffID.Algorithm)
