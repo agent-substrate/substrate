@@ -32,7 +32,7 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/credentials/local"
 	"google.golang.org/grpc/status"
 )
 
@@ -51,6 +51,9 @@ var ErrLeaseNotHeld = errors.New("no lease with the auth key held by the image p
 // ErrNoPlugin reports that no plugin socket exists. Callers pull the image
 // themselves, and do not count it as a request to a plugin.
 var ErrNoPlugin = errors.New("no image provider plugin socket")
+
+// ErrNoCredentials reports that RefreshAuth found no credentials to send.
+var ErrNoCredentials = errors.New("no registry credentials to refresh")
 
 type contextKeyKeychain struct{}
 
@@ -142,23 +145,36 @@ type ReleaseRequest struct {
 	LeaseID string
 }
 
-// LostLease is an active lease that ReconcileImages could not restore.
+// LostLease is an active lease that the plugin lost for good.
 type LostLease struct {
 	LeaseID string
 
-	// Message says why the plugin could not restore the lease.
+	// Message says why the plugin lost the lease.
 	Message string
 }
 
 // ReconcileResult is what ReconcileImages returns.
 type ReconcileResult struct {
-	// LostLeases are the active leases the plugin could not restore. The
-	// caller stops the workloads that hold them.
+	// LostLeases are the active leases the plugin lost for good. The caller
+	// stops the workloads that hold them.
 	LostLeases []LostLease
 
 	// AuthRefreshRequired are the auth keys of restored leases that need
 	// RefreshAuth now.
 	AuthRefreshRequired []string
+}
+
+// PluginInfo is the plugin's GetPluginInfo answer.
+type PluginInfo struct {
+	// ProviderName identifies the image provider.
+	ProviderName string
+
+	// State is the plugin's lifecycle state.
+	State imageprovider.PluginState
+
+	// InstanceID changes every time the plugin starts. The caller calls
+	// ReconcileImages when it changes.
+	InstanceID string
 }
 
 // AuthKey returns the default auth key of imageRef: its repository, for
@@ -175,7 +191,7 @@ func AuthKey(imageRef string) (string, error) {
 type Client interface {
 	Name() string
 	CanProvide(ctx context.Context, req *PrepareRequest) (bool, error)
-	State(ctx context.Context) (imageprovider.PluginState, error)
+	Info(ctx context.Context) (*PluginInfo, error)
 	PrepareImage(ctx context.Context, req *PrepareRequest) (*PrepareResult, error)
 	ReleaseImage(ctx context.Context, req *ReleaseRequest) error
 	ReconcileImages(ctx context.Context, leaseIDs []string) (*ReconcileResult, error)
@@ -213,7 +229,7 @@ func NewGRPCClient(socketPath, mountRoot string) (*GRPCClient, error) {
 	}
 	conn, err := grpc.NewClient(
 		target,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(local.NewCredentials()),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("creating client for image provider socket %s: %w", socketPath, err)
@@ -323,19 +339,23 @@ func (c *GRPCClient) CanProvide(ctx context.Context, req *PrepareRequest) (bool,
 	return res.GetCanProvide(), nil
 }
 
-// State returns the plugin's lifecycle state from GetPluginInfo, the
-// plugin's heartbeat. It returns PLUGIN_STATE_UNSPECIFIED when the plugin
+// Info returns the plugin's GetPluginInfo answer, the plugin's heartbeat. It
+// returns a zero PluginInfo, with PLUGIN_STATE_UNSPECIFIED, when the plugin
 // socket does not exist.
-func (c *GRPCClient) State(ctx context.Context) (imageprovider.PluginState, error) {
+func (c *GRPCClient) Info(ctx context.Context) (*PluginInfo, error) {
 	if !IsSocketAvailable(c.socketPath) {
-		return imageprovider.PluginState_PLUGIN_STATE_UNSPECIFIED, nil
+		return &PluginInfo{}, nil
 	}
 	res, err := c.client.GetPluginInfo(ctx, &imageprovider.GetPluginInfoRequest{})
 	if err != nil {
-		return imageprovider.PluginState_PLUGIN_STATE_UNSPECIFIED, fmt.Errorf("calling GetPluginInfo on image provider: %w", err)
+		return nil, fmt.Errorf("calling GetPluginInfo on image provider: %w", err)
 	}
 	c.setName(res.GetProviderName())
-	return res.GetState(), nil
+	return &PluginInfo{
+		ProviderName: res.GetProviderName(),
+		State:        res.GetState(),
+		InstanceID:   res.GetInstanceId(),
+	}, nil
 }
 
 // PrepareImage prepares the image, takes the lease req.LeaseID, and returns
@@ -411,7 +431,8 @@ func (c *GRPCClient) ReleaseImage(ctx context.Context, req *ReleaseRequest) erro
 }
 
 // ReconcileImages replaces the plugin's leases under the mount root with
-// leaseIDs.
+// leaseIDs. If the plugin cannot tell yet whether a lease survived, it fails
+// with codes.Unavailable, and the caller retries.
 func (c *GRPCClient) ReconcileImages(ctx context.Context, leaseIDs []string) (*ReconcileResult, error) {
 	req := &imageprovider.ReconcileImagesRequest{
 		ActiveLeases: make([]*imageprovider.ActiveLease, 0, len(leaseIDs)),
@@ -434,9 +455,10 @@ func (c *GRPCClient) ReconcileImages(ctx context.Context, leaseIDs []string) (*R
 // RefreshAuth sends fresh credentials for the leases with req.AuthKey and
 // returns whether the plugin needs more refreshes. It resolves
 // req.AuthConfig, or credentials for req.ImageRef from the keychain in ctx,
-// and fails if the keychain fails. It returns an error wrapping
-// ErrLeaseNotHeld when the plugin holds no lease with the auth key, and
-// ErrNotSupported when the plugin does not implement RefreshAuth.
+// and fails if the keychain fails. It returns ErrNoCredentials without
+// calling the plugin when that gives no credentials. It returns an error
+// wrapping ErrLeaseNotHeld when the plugin holds no lease with the auth key,
+// and ErrNotSupported when the plugin does not implement RefreshAuth.
 func (c *GRPCClient) RefreshAuth(ctx context.Context, req *RefreshRequest) (imageprovider.AuthRefresh, error) {
 	if req == nil {
 		return imageprovider.AuthRefresh_AUTH_REFRESH_UNSPECIFIED, errors.New("refresh request cannot be nil")
@@ -452,6 +474,9 @@ func (c *GRPCClient) RefreshAuth(ctx context.Context, req *RefreshRequest) (imag
 		if auth, err = keychainAuth(ctx, req.ImageRef); err != nil {
 			return imageprovider.AuthRefresh_AUTH_REFRESH_UNSPECIFIED, err
 		}
+	}
+	if auth.GetUsername() == "" && auth.GetPassword() == "" && auth.GetAuth() == "" && auth.GetIdentityToken() == "" && auth.GetRegistryToken() == "" {
+		return imageprovider.AuthRefresh_AUTH_REFRESH_UNSPECIFIED, ErrNoCredentials
 	}
 	res, err := c.client.RefreshAuth(ctx, &imageprovider.RefreshAuthRequest{
 		AuthKey:   req.AuthKey,

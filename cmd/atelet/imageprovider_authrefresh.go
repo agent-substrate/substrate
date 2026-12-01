@@ -95,8 +95,8 @@ func (m *providerAuthModes) require(authKeys []string) {
 }
 
 // clearUnsupported forgets that the plugin does not implement RefreshAuth.
-// atelet calls it when the plugin socket changes, since a new plugin may
-// implement it.
+// atelet calls it when the plugin reports a new instance_id, since a new
+// plugin may implement it.
 func (m *providerAuthModes) clearUnsupported() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -168,7 +168,7 @@ func (s *Atelet) runProviderAuthRefresh(ctx context.Context, socket, actorsDir s
 		case <-ticker.C:
 		case <-kick:
 		}
-		if providerSocketInfo(socket) != nil {
+		if providerclient.IsSocketAvailable(socket) {
 			s.refreshProviderAuth(ctx, actorsDir)
 		}
 	}
@@ -177,8 +177,9 @@ func (s *Atelet) runProviderAuthRefresh(ctx context.Context, socket, actorsDir s
 // refreshProviderAuth sends fresh registry credentials once for each auth key
 // of the provider leases the overlay specs under actorsDir record, if the
 // auth key needs them. An auth key the plugin says no lease has is not
-// refreshed again until a prepare or reconcile asks for it. A plugin without
-// RefreshAuth gets no more refreshes until its socket changes.
+// refreshed again until a prepare or reconcile asks for it. An auth key
+// without credentials is tried again on the next pass. A plugin without
+// RefreshAuth gets no more refreshes until it reports a new instance_id.
 func (s *Atelet) refreshProviderAuth(ctx context.Context, actorsDir string) {
 	leases, err := activeProviderLeases(actorsDir)
 	if err != nil {
@@ -224,6 +225,10 @@ func (s *Atelet) refreshProviderAuth(ctx context.Context, actorsDir string) {
 				slog.WarnContext(ctx, "Image provider plugin holds no lease with an auth key that atelet records; not refreshing it",
 					slog.String("provider", s.imageProvider.Name()), slog.String("auth_key", key))
 			}
+		case errors.Is(err, providerclient.ErrNoCredentials):
+			// For example a public repository.
+			slog.DebugContext(ctx, "No registry credentials to refresh for image provider leases",
+				slog.String("provider", s.imageProvider.Name()), slog.String("auth_key", key))
 		case err != nil:
 			slog.WarnContext(ctx, "Failed to refresh registry credentials of image provider leases",
 				slog.String("provider", s.imageProvider.Name()), slog.String("auth_key", key), slog.Any("err", err))

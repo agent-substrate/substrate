@@ -26,6 +26,7 @@ import (
 	imageprovider "github.com/ai-on-gke/image-provider-plugin/api/imageprovider/v1alpha1"
 	providerclient "github.com/ai-on-gke/image-provider-plugin/client"
 	providermock "github.com/ai-on-gke/image-provider-plugin/client/mock"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
 	"go.ate.dev/substrate/internal/imagecache"
 )
@@ -108,8 +109,8 @@ func TestRefreshProviderAuth(t *testing.T) {
 		t.Errorf("pass after a reconcile refreshed %v, want %v", got, want)
 	}
 
-	// A plugin without RefreshAuth gets no more refreshes until its socket
-	// changes.
+	// A plugin without RefreshAuth gets no more refreshes until it reports a
+	// new instance_id.
 	provider.RefreshAuthFunc = nil
 	s.refreshProviderAuth(t.Context(), actorsDir)
 	if got := refreshedKeys(provider); len(got) != 1 {
@@ -126,6 +127,37 @@ func TestRefreshProviderAuth(t *testing.T) {
 	}
 }
 
+// An auth key without credentials, such as a public repository, is not a
+// failure, and is tried again on the next pass.
+func TestRefreshProviderAuthNoCredentials(t *testing.T) {
+	actorsDir := t.TempDir()
+	for _, actor := range []string{"public", "failing"} {
+		writeTestBundle(t, actorsDir, actor, "main", &imagecache.OverlaySpec{
+			ImageRef: "registry.example/" + actor + ":1", ImageDigest: "sha256:aaa", LeaseID: actor + "/main", LowerDirs: []string{"/plugin/0"},
+		})
+	}
+	inst, reader := newTestInstruments(t)
+	provider := providermock.New("nydus")
+	provider.RefreshAuthFunc = func(_ context.Context, req *providerclient.RefreshRequest) (imageprovider.AuthRefresh, error) {
+		if req.AuthKey == "registry.example/public" {
+			return imageprovider.AuthRefresh_AUTH_REFRESH_UNSPECIFIED, providerclient.ErrNoCredentials
+		}
+		return imageprovider.AuthRefresh_AUTH_REFRESH_UNSPECIFIED, errors.New("credential provider failed")
+	}
+	s := &Atelet{imageProvider: provider, instruments: inst}
+	for pass := range 2 {
+		s.refreshProviderAuth(t.Context(), actorsDir)
+		if got, want := refreshedKeys(provider), []string{"registry.example/failing", "registry.example/public"}; !slices.Equal(got, want) {
+			t.Errorf("pass %d refreshed %v, want %v", pass, got, want)
+		}
+	}
+	// Only the two failures of registry.example/failing count.
+	failures, ok := collectHistogram(t, reader, imageProviderAuthRefreshFailuresMetric).Data.(metricdata.Sum[int64])
+	if !ok || len(failures.DataPoints) != 1 || failures.DataPoints[0].Value != 2 {
+		t.Errorf("%s = %+v, want one datapoint with value 2", imageProviderAuthRefreshFailuresMetric, failures)
+	}
+}
+
 // authMode returns the recorded mode of authKey, and whether there is one.
 func authMode(m *providerAuthModes, authKey string) (imageprovider.AuthRefresh, bool) {
 	m.mu.Lock()
@@ -137,7 +169,7 @@ func authMode(m *providerAuthModes, authKey string) (imageprovider.AuthRefresh, 
 	return e.mode, true
 }
 
-// A prepare, reconcile or socket change that runs while RefreshAuth is in
+// A prepare, reconcile or new instance_id that comes while RefreshAuth is in
 // flight wins over the answer.
 func TestRefreshProviderAuthKeepsNewerAnswers(t *testing.T) {
 	const authKey = "registry.example/app"
@@ -168,7 +200,7 @@ func TestRefreshProviderAuthKeepsNewerAnswers(t *testing.T) {
 			wantMode: imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED,
 		},
 		{
-			name:      "socket change during the call keeps RefreshAuth in use",
+			name:      "new instance_id during the call keeps RefreshAuth in use",
 			during:    func(m *providerAuthModes) { m.clearUnsupported() },
 			answerErr: providerclient.ErrNotSupported,
 			wantMode:  imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED,
