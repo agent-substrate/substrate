@@ -176,6 +176,9 @@ func (p *Persistence) DeleteExternalVolumeClass(ctx context.Context, name string
 	if commandTag.RowsAffected() != 1 {
 		return nil, fmt.Errorf("deleting external volume class %q affected %d rows, want 1", name, commandTag.RowsAffected())
 	}
+	if err := p.policyManager.DeleteExternalVolumeClassPolicies(ctx, tx, name); err != nil {
+		return nil, fmt.Errorf("deleting authorization tuples for external volume class %q: %w", name, err)
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("committing external volume class delete %q: %w", name, err)
 	}
