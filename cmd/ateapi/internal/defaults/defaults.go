@@ -44,6 +44,8 @@ func Apply(m proto.Message) {
 		applyEgressPolicyDefaults(v)
 	case *ateapi.ExternalVolume:
 		applyExternalVolumeDefaults(v)
+	case *ateapi.ExternalVolumeClass:
+		applyExternalVolumeClassDefaults(v)
 	case *ateapi.Tag:
 		applyTagDefaults(v)
 	case *ateapi.Worker:
@@ -125,7 +127,11 @@ func applyEgressRuleDefaults(rules []*ateapi.EgressRule) {
 	}
 }
 
+<<<<<<< HEAD
 func applyExternalVolumeDefaults(*ateapi.ExternalVolume) {}
+=======
+func applyExternalVolumeClassDefaults(*ateapi.ExternalVolumeClass) {}
+>>>>>>> b76da9ba (adds migration 000003_external_volume_classes.sql (with FK to csi_driver_configs), store.Interface methods, atepg CRUD, and contract/Postgres tests.)
 
 func applyTagDefaults(*ateapi.Tag) {}
 
