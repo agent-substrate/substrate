@@ -31,7 +31,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
-	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
@@ -316,12 +315,21 @@ func (h *Harness) serveVolumes(ac versioned.Interface) {
 	}, metav1.CreateOptions{}); err != nil {
 		h.t.Fatalf("creating CSIDriverConfig %s: %v", driver, err)
 	}
-	storageClass := h.Volumes.StorageClass()
-	if _, err := h.k8s.StorageV1().StorageClasses().Create(h.ctx, &storagev1.StorageClass{
-		ObjectMeta:  metav1.ObjectMeta{Name: storageClass},
-		Provisioner: driver,
-	}, metav1.CreateOptions{}); err != nil {
-		h.t.Fatalf("creating StorageClass %s: %v", storageClass, err)
+}
+
+// ensureVolumeClass registers the harness's default ExternalVolumeClass if it
+// does not exist yet.
+func (h *Harness) ensureVolumeClass() {
+	h.t.Helper()
+	client := h.controlClient(ClientID(clientName), preview.DialOptionsWithOptIn()...)
+	_, err := client.CreateExternalVolumeClass(h.ctx, &ateapi.CreateExternalVolumeClassRequest{
+		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
+			Metadata: &ateapi.ResourceMetadata{Name: h.Volumes.StorageClass()},
+			Csi:      &ateapi.CsiExternalVolumeClass{DriverName: h.Volumes.Driver()},
+		},
+	})
+	if err != nil && status.Code(err) != codes.AlreadyExists {
+		h.t.Fatalf("creating ExternalVolumeClass %s: %v", h.Volumes.StorageClass(), err)
 	}
 }
 

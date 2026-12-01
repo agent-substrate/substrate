@@ -47,12 +47,13 @@ type TemplateOption func(*ateapi.ActorTemplate)
 // WithExternalVolume gives the template an external volume, provisioned by
 // the harness's volume plugin and mounted at mountPath in its container.
 func (h *Harness) WithExternalVolume(name, mountPath string) TemplateOption {
+	h.ensureVolumeClass()
 	return func(tmpl *ateapi.ActorTemplate) {
 		tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{
 			Name: name,
 			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-				StorageClassName: h.Volumes.StorageClass(),
-				CapacityBytes:    1 << 30,
+				ExternalVolumeClass: &ateapi.ObjectRef{Name: h.Volumes.StorageClass()},
+				CapacityBytes:       1 << 30,
 			}},
 		})
 		c := tmpl.Containers[0]

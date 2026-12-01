@@ -27,7 +27,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/client-go/informers"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -42,19 +41,15 @@ func TestRequiredKubernetesCachesWithoutSandboxConfigs(t *testing.T) {
 	ateFactory.Ate().V1().WorkerPools().Lister()
 	ateFactory.Ate().V1().CSIDriverConfigs().Lister()
 	ateletFactory, ateletPods := controlapi.AteletInformer(kube, "ate-system")
-	scFactory := informers.NewSharedInformerFactory(kube, 0)
-	scFactory.Storage().V1().StorageClasses().Lister()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	t.Cleanup(func() {
 		cancel()
 		ateFactory.Shutdown()
 		ateletFactory.Shutdown()
-		scFactory.Shutdown()
 	})
 	ateFactory.Start(ctx.Done())
 	ateletFactory.Start(ctx.Done())
-	scFactory.Start(ctx.Done())
-	if err := cachesync.WaitForCacheSync(ctx, time.Second, requiredKubernetesCaches(ateletPods, ateFactory, scFactory)); err != nil {
+	if err := cachesync.WaitForCacheSync(ctx, time.Second, requiredKubernetesCaches(ateletPods, ateFactory)); err != nil {
 		t.Fatalf("required caches should sync without SandboxConfigs: %v", err)
 	}
 	for _, action := range ate.Actions() {

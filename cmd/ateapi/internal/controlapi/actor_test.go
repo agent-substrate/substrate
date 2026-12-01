@@ -307,7 +307,7 @@ func TestUpdateActor_RepointTemplate(t *testing.T) {
 		ActorTemplate: &ateapi.ObjectRef{Atespace: testAtespace, Name: "tmpl-a"},
 		Status:        &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED},
 	})
-	svc := &RPCService{gates: testGates, impl: newServiceImpl(persistence, nil, testGates)}
+	svc := &RPCService{gates: testGates, impl: newServiceImpl(persistence, testGates)}
 
 	// Repointing at a template that does not exist is rejected.
 	_, err := svc.UpdateActor(ctx, &ateapi.UpdateActorRequest{Actor: &ateapi.Actor{
@@ -597,7 +597,7 @@ func TestUpdateActor_RepointTemplateStorageLocation(t *testing.T) {
 			if tt.gateOff {
 				gates = preview.NewForTest(t)
 			}
-			impl := newServiceImpl(persistence, nil, gates)
+			impl := newServiceImpl(persistence, gates)
 			impl.clusterSnapshotLocation = tt.clusterSnapshotLocation
 			svc := &RPCService{gates: gates, impl: impl}
 			actor := storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
@@ -789,7 +789,7 @@ func TestUpdateActor_DeleteRecreateRace(t *testing.T) {
 			}
 		},
 	}
-	svc := &RPCService{gates: testGates, impl: newServiceImpl(racing, nil, testGates)}
+	svc := &RPCService{gates: testGates, impl: newServiceImpl(racing, testGates)}
 
 	// The client asserts "only update the actor with uid A".
 	original.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"tier": "paid"}}
@@ -854,7 +854,7 @@ func TestUpdateActor_ConcurrentDisjointUpdates(t *testing.T) {
 			}
 		},
 	}
-	svc := &RPCService{gates: testGates, impl: newServiceImpl(racing, nil, testGates)}
+	svc := &RPCService{gates: testGates, impl: newServiceImpl(racing, testGates)}
 
 	// Update operation is changing the worker_selector field, not the actor's state (like the concurrent op)
 	// This update must fail: the racing update bumped the version.
@@ -910,7 +910,7 @@ func rpcServiceWithActor(t *testing.T, actor *ateapi.Actor) (*RPCService, *ateap
 	t.Cleanup(cleanup)
 
 	created := storetest.MustCreateActor(t, context.Background(), persistence, actor)
-	return &RPCService{gates: testGates, impl: newServiceImpl(persistence, nil, testGates)}, created
+	return &RPCService{gates: testGates, impl: newServiceImpl(persistence, testGates)}, created
 }
 
 func TestCreateActor_DoesNotInheritGoldenEgressPolicy(t *testing.T) {
@@ -928,7 +928,7 @@ func TestCreateActor_DoesNotInheritGoldenEgressPolicy(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
 			persistence := newTestPersistence(t)
-			impl := newServiceImpl(persistence, nil, gates)
+			impl := newServiceImpl(persistence, gates)
 			impl.clusterSnapshotLocation = "gs://cluster-bucket/"
 			svc := &RPCService{gates: gates, impl: impl}
 			storetest.MustCreateAtespace(t, ctx, persistence, "templates")
@@ -1077,7 +1077,7 @@ func TestMarkActorForDeletion(t *testing.T) {
 	ctx := context.Background()
 	persistence, cleanup := storetest.SetupTestStore(t)
 	t.Cleanup(cleanup)
-	impl := newServiceImpl(persistence, nil, testGates)
+	impl := newServiceImpl(persistence, testGates)
 
 	actor := storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: testAtespace, Name: testActorID},
