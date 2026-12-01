@@ -54,6 +54,8 @@ func TestContextualTuples(t *testing.T) {
 			name:   "csi driver",
 			object: CSIDriverObject("csi-nfs"),
 			want:   []*openfgav1.TupleKey{parentGlobal("csi_driver:csi-nfs")},
+		},
+		{
 			name:   "external volume class",
 			object: ExternalVolumeClassObject("nfs-gold"),
 			want:   []*openfgav1.TupleKey{parentGlobal("external_volume_class:nfs-gold")},

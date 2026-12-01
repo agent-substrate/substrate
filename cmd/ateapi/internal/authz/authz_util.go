@@ -139,6 +139,8 @@ func WorkerObject(name string) string {
 // CSI drivers are global-scoped.
 func CSIDriverObject(name string) string {
 	return "csi_driver:" + objectIDReplacer.Replace(name)
+}
+
 // ExternalVolumeClassObject formats an external volume class name as an
 // OpenFGA object string. External volume classes are global-scoped.
 func ExternalVolumeClassObject(name string) string {

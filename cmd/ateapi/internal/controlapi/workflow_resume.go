@@ -258,7 +258,7 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 		actor = stored
 	}
 
-	volumes, err = provisionActorVolumes(ctx, w.pluginRegistry, w.storageClassLister, w.store, actor, actorTemplate)
+	volumes, err = provisionActorVolumes(ctx, w.pluginRegistry, w.store, w.storageClassLister, w.store, actor, actorTemplate)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -736,7 +736,11 @@ func (w *ActorWorkflow) ensureVolumesAttached(ctx context.Context, actor *ateapi
 		if err != nil {
 			return nil, fmt.Errorf("failed to get volume plugin for %q: %w", vol.csi.GetDriverName(), err)
 		}
-		resp, err := callAttachVolume(ctx, plugin, release, volume.AttachVolumeRequest{VolumeID: vol.csi.GetVolumeId(), Node: node})
+		resp, err := callAttachVolume(ctx, plugin, release, volume.AttachVolumeRequest{
+			VolumeID:     vol.csi.GetVolumeId(),
+			Node:         node,
+			MountOptions: vol.csi.GetMountOptions(),
+		})
 		if err != nil {
 			return nil, fmt.Errorf("failed to attach volume %q to node %q: %w", vol.csi.GetVolumeId(), node, err)
 		}
