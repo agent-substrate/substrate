@@ -129,6 +129,8 @@ one **atespace**.
 | Create an actor from a tag (`sourceTag`) | ✅ | | ✅ | ✅ | |
 | Workers: get, list, list assignments | ✅ | ✅ | | | |
 | Workers: create, update, delete, drain | ✅ | | | | |
+| External volume classes: get, list | ✅ | ✅ | | | |
+| External volume classes: create, delete | ✅ | | | | |
 
 ### System roles
 
@@ -215,6 +217,18 @@ Workers have no atespace; their permissions come from the global scope.
 | `DeleteWorker` | `can_delete`, the worker | Global owner; `ate-controller` |
 | `DrainWorker` | `can_drain`, the worker | Global owner; `ate-controller` |
 | `ListWorkerActorAssignments` | `can_list_actor_assignments`, the worker | Global viewer |
+
+### External volume classes
+
+External volume classes have no atespace; their permissions come from the
+global scope.
+
+| RPC | Permission, on | Allowed for |
+|---|---|---|
+| `CreateExternalVolumeClass` | `can_create_external_volume_class`, global | Global owner |
+| `ListExternalVolumeClasses` | `can_list_external_volume_classes`, global | Global viewer |
+| `GetExternalVolumeClass` | `can_get`, the class | Global viewer |
+| `DeleteExternalVolumeClass` | `can_delete`, the class | Global owner |
 
 ### WorkerService
 
