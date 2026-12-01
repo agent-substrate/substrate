@@ -131,16 +131,6 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for EgressPolicyStoreFilter {
   }
 }
 
-impl Drop for EgressPolicyStoreFilter {
-  fn drop(&mut self) {
-    if let Some(policy) = self.policy.get_mut().take() {
-      let hash = policy.hash;
-      drop(policy);
-      GlobalEgressPolicyStore::get_local_store().remove_if_unused(hash);
-    }
-  }
-}
-
 /// Called when a new HTTP filter configuration is created.
 pub fn new_http_filter_config_fn<EC: EnvoyHttpFilterConfig, EHF: EnvoyHttpFilter>(
   envoy_filter_config: &mut EC,
@@ -329,8 +319,10 @@ mod tests {
 
   #[test]
   fn test_on_request_headers_missing_or_invalid_policy() {
-    let mut filter = EgressPolicyStoreFilter::default();
-    filter.parse_errors = EnvoyCounterId(2);
+    let filter = EgressPolicyStoreFilter {
+      parse_errors: EnvoyCounterId(2),
+      ..Default::default()
+    };
     let mut mock_filter = MockEnvoyHttpFilter::default();
     mock_filter
       .expect_get_metadata_string()
