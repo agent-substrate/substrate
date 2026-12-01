@@ -14,37 +14,34 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Picks the release to upgrade from and writes it to GITHUB_OUTPUT as tag=.
+# Plans the upgrade-e2e matrix targets and writes them to GITHUB_OUTPUT as
+# targets=<json array of {"lane": ..., "from": ...}>.
 #
 #   FROM=<tag or commit, may be empty> TO=<branch> EVENT=<event name> \
-#     LANE=<same-minor|previous-minor|newest-tag|from-input> \
 #     .github/scripts/upgrade-e2e/pick-from.sh
 #
-# FROM wins when set. Otherwise LANE picks the newest release tag, falling
-# back to a pre-release when no final release exists for that scope:
-#   same-minor:     newest earlier vX.Y.* tag merged into HEAD (release-X.Y)
-#   previous-minor: newest vX.(Y-1).* tag not containing HEAD (release-X.Y, Y>0)
-#   newest-tag:     newest release tag not containing HEAD (main)
-#   from-input:     requires FROM to be set
+# Rules:
+# - When FROM is set: emits one from-input target using FROM.
+# - On release-X.Y:
+#     same-minor:     newest earlier vX.Y.* tag merged into HEAD (omitted before
+#                     the branch's first tag)
+#     previous-minor: newest vX.(Y-1).* tag not containing HEAD (when Y > 0;
+#                     fails if none exists)
+# - On any other branch (including nightly on main):
+#     newest-tag:     scopes to the highest release minor X.Y not containing
+#                     HEAD (across tags and release-X.Y branches), picking its
+#                     newest final tag, else its newest pre-release tag, else
+#                     the release-X.Y branch tip. Fails if none exists.
 #
-# With nothing to upgrade from, a same-minor push writes an empty tag so a
-# freshly cut release branch skips until its first tag; every other lane and
-# every manual run fails.
+# When targets is empty (only possible on release-X.0 before its first tag), a
+# push writes targets=[] so upgrade skips cleanly; a manual run fails.
 #
-# Runs in the checkout of the release under test. Used by
+# Runs in a full-history checkout of the release under test. Used by
 # .github/workflows/upgrade-e2e.yaml.
 
 set -o errexit -o nounset -o pipefail
 
-LANE="${LANE:-same-minor}"
-
-case "${LANE}" in
-same-minor | previous-minor | newest-tag | from-input) ;;
-*)
-  echo "::error::Unknown LANE ${LANE}: want same-minor, previous-minor, newest-tag, or from-input."
-  exit 1
-  ;;
-esac
+export LC_ALL=C
 
 pick_newest() {
   local tags="$1"
@@ -56,47 +53,102 @@ pick_newest() {
   printf '%s' "${picked}"
 }
 
-if [[ -z "${FROM}" ]]; then
-  tags=""
-  case "${LANE}" in
-  same-minor)
-    if [[ "${TO}" =~ ^release-([0-9]+)\.([0-9]+)$ ]]; then
-      # versionsort.suffix sorts a pre-release (v1.0.0-rc.1) below its release.
-      tags="$(git -c versionsort.suffix=- tag -l "v${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.*" --merged HEAD --no-contains HEAD --sort=-v:refname)"
-    fi
-    ;;
-  previous-minor)
-    if [[ "${TO}" =~ ^release-([0-9]+)\.([0-9]+)$ ]]; then
-      major="${BASH_REMATCH[1]}"
-      minor="${BASH_REMATCH[2]}"
-      if (( 10#${minor} > 0 )); then
-        prev_minor=$((10#${minor} - 1))
-        # Previous-minor tags live on release-X.(Y-1), outside HEAD's ancestry,
-        # so do not filter with --merged HEAD.
-        tags="$(git -c versionsort.suffix=- tag -l "v${major}.${prev_minor}.*" --no-contains HEAD --sort=-v:refname)"
-      fi
-    fi
-    ;;
-  newest-tag)
-    # Release tags live on release branches, outside main's ancestry.
-    tags="$(git -c versionsort.suffix=- tag -l "v[0-9]*.[0-9]*.[0-9]*" --no-contains HEAD --sort=-v:refname)"
-    ;;
-  from-input)
-    ;;
-  esac
-  if [[ -n "${tags}" ]]; then
-    FROM="$(pick_newest "${tags}")"
+targets='[]'
+add_target() {
+  local lane="$1" from="$2"
+  echo "Planned ${from} -> ${TO} (${lane})"
+  targets="$(jq -cn --argjson arr "${targets}" --arg lane "${lane}" --arg from "${from}" \
+    '$arr + [{lane: $lane, from: $from}]')"
+}
+
+if [[ -n "${FROM:-}" ]]; then
+  add_target "from-input" "${FROM}"
+elif [[ "${TO}" =~ ^release-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+  major="${BASH_REMATCH[1]}"
+  minor="${BASH_REMATCH[2]}"
+
+  # versionsort.suffix sorts a pre-release (v1.0.0-rc.1) below its release.
+  same_tags="$(git -c versionsort.suffix=- tag -l "v${major}.${minor}.*" --merged HEAD --no-contains HEAD --sort=-v:refname)"
+  same_from=""
+  if [[ -n "${same_tags}" ]]; then
+    same_from="$(pick_newest "${same_tags}")"
   fi
+  if [[ -n "${same_from}" ]]; then
+    add_target "same-minor" "${same_from}"
+  else
+    echo "::notice::No earlier release on ${TO} for lane same-minor yet."
+  fi
+
+  if (( 10#${minor} > 0 )); then
+    prev_minor=$((10#${minor} - 1))
+    # Previous-minor tags live on release-X.(Y-1), outside HEAD's ancestry,
+    # so do not filter with --merged HEAD.
+    prev_tags="$(git -c versionsort.suffix=- tag -l "v${major}.${prev_minor}.*" --no-contains HEAD --sort=-v:refname)"
+    prev_from=""
+    if [[ -n "${prev_tags}" ]]; then
+      prev_from="$(pick_newest "${prev_tags}")"
+    fi
+    if [[ -z "${prev_from}" ]]; then
+      echo "::error::Nothing to upgrade ${TO} from for lane previous-minor (no v${major}.${prev_minor}.* tag found)."
+      exit 1
+    fi
+    add_target "previous-minor" "${prev_from}"
+  fi
+else
+  # Scope to the highest release minor not containing HEAD across both tags
+  # and release-X.Y branches so main never skips a minor after a branch cut.
+  best_major=-1
+  best_minor=-1
+  consider_minor() {
+    local m="$1" n="$2"
+    if (( 10#${m} > best_major || (10#${m} == best_major && 10#${n} > best_minor) )); then
+      best_major=$((10#${m}))
+      best_minor=$((10#${n}))
+    fi
+  }
+
+  all_tags="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --no-contains HEAD)"
+  while IFS= read -r tag; do
+    if [[ "${tag}" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-.+)?$ ]]; then
+      consider_minor "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    fi
+  done <<<"${all_tags}"
+
+  all_refs="$(git for-each-ref --no-contains HEAD --format='%(refname)' 'refs/remotes/origin/release-*' 'refs/heads/release-*')"
+  while IFS= read -r ref; do
+    branch="${ref#refs/remotes/origin/}"
+    branch="${branch#refs/heads/}"
+    if [[ "${branch}" =~ ^release-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+      consider_minor "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+    fi
+  done <<<"${all_refs}"
+
+  newest_from=""
+  if (( best_major >= 0 )); then
+    minor_tags="$(git -c versionsort.suffix=- tag -l "v${best_major}.${best_minor}.*" --no-contains HEAD --sort=-v:refname)"
+    if [[ -n "${minor_tags}" ]]; then
+      newest_from="$(pick_newest "${minor_tags}")"
+    fi
+    if [[ -z "${newest_from}" ]]; then
+      newest_from="release-${best_major}.${best_minor}"
+    fi
+  fi
+
+  if [[ -z "${newest_from}" ]]; then
+    echo "::error::Nothing to upgrade ${TO} from (lane newest-tag): set the from input."
+    exit 1
+  fi
+  add_target "newest-tag" "${newest_from}"
 fi
 
-if [[ -z "${FROM}" ]]; then
-  if [[ "${EVENT}" == push && "${LANE}" == same-minor ]]; then
+if [[ "${targets}" == '[]' ]]; then
+  if [[ "${EVENT}" == push ]]; then
     echo "::notice::No earlier release on ${TO} to upgrade from yet."
-    echo "tag=" >> "${GITHUB_OUTPUT}"
+    echo "targets=[]" >> "${GITHUB_OUTPUT}"
     exit 0
   fi
-  echo "::error::Nothing to upgrade ${TO} from (lane ${LANE}): set the from input."
+  echo "::error::Nothing to upgrade ${TO} from: set the from input."
   exit 1
 fi
-echo "Upgrading ${FROM} -> ${TO} (${LANE})"
-echo "tag=${FROM}" >> "${GITHUB_OUTPUT}"
+
+echo "targets=${targets}" >> "${GITHUB_OUTPUT}"
