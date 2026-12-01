@@ -9,7 +9,7 @@ Fixes #
 <!-- e.g. "AI-assisted, I reviewed and tested it." No AI co-author trailers. -->
 AI use:
 
-<!-- Breaking change? Describe what users must do on upgrade and ask for the `breaking-change` label. -->
+<!-- Breaking change or upgrade note (such as a worker pod template change)? Describe what users must do or expect on upgrade and ask for the `breaking-change` or `upgrade-note` label. -->
 
 - [ ] Tests pass
 - [ ] Docs updated
