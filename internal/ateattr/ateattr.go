@@ -24,6 +24,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
 
@@ -168,6 +169,19 @@ const (
 	RouterOutcomeKey       = attribute.Key("ate.router.outcome")
 	StatsSourceKey         = attribute.Key("ate.stats.source")
 	DNSDecisionKey         = attribute.Key("ate.dns.decision")
+)
+
+// Worker identity, on the ate.worker.* resource instruments only. It breaks the
+// small value set rule above on purpose, like k8s.node.name on the k8s node
+// metrics: one value per live worker, so the series count follows the fleet and
+// not the actors. A Worker is named after its pod UID, thus a new pod starts new
+// series. The k8s keys are the registry's. Here they name the worker's pod and
+// node, the values the worker's own telemetry has as resource attributes, so
+// the two join.
+const (
+	WorkerNameKey  = attribute.Key("ate.worker.name")
+	K8sPodNameKey  = attribute.Key("k8s.pod.name")
+	K8sNodeNameKey = attribute.Key("k8s.node.name")
 )
 
 // Keys of the actor usage record. Logs only: the measurements are unbounded and
@@ -448,6 +462,19 @@ func WorkerPoolAttributes(namespace, name string) []attribute.KeyValue {
 		WorkerPoolNamespaceKey.String(namespace),
 		WorkerPoolNameKey.String(name),
 	}
+}
+
+// WorkerMetricAttributes returns the labels of the per-worker instruments. The
+// Kubernetes coordinates of a Worker are required and immutable, so they are
+// always set.
+func WorkerMetricAttributes(w *ateapi.Worker) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{
+		WorkerNameKey.String(w.GetMetadata().GetName()),
+		K8sPodNameKey.String(w.GetWorkerPod()),
+		K8sNodeNameKey.String(w.GetNodeName()),
+		SandboxClassAttribute(hardware.SandboxClass(w.GetStatus())),
+	}
+	return append(attrs, WorkerPoolAttributes(w.GetWorkerNamespace(), w.GetWorkerPool())...)
 }
 
 // ActorRefAttributes returns the subset knowable before the Actor record
