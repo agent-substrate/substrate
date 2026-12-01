@@ -117,7 +117,8 @@ func do(ctx context.Context) error {
 	if err := serverboot.SetLogLevel(*logLevelFlag); err != nil {
 		return err
 	}
-	if _, err := preview.New(*previewFlags...); err != nil {
+	previewGates, err := preview.New(*previewFlags...)
+	if err != nil {
 		return fmt.Errorf("invalid --preview: %w", err)
 	}
 	slog.InfoContext(ctx, "ateworker-microvm booting", slog.String("version", version.Version))
@@ -237,7 +238,7 @@ func do(ctx context.Context) error {
 	}
 
 	workerPodIPs := register.ParsePodIPs(*podIPs)
-	ipv6ActorNetworking := preview.IsEnabled(preview.GateActorIPv6)
+	ipv6ActorNetworking := previewGates.IsEnabled(preview.GateActorIPv6)
 	families, err := actornet.IPFamiliesForPodIPs(workerPodIPs, ipv6ActorNetworking)
 	if err != nil {
 		return err
