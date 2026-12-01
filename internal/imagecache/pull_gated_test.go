@@ -20,6 +20,7 @@ package imagecache
 
 import (
 	"archive/tar"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,7 @@ import (
 	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/tarball"
 )
 
 // gatedRegistry is an in-memory registry whose blob GETs block while their
@@ -431,9 +433,11 @@ func TestPullStartsLargestLayersFirst(t *testing.T) {
 	digests := make([]string, len(specs))
 	releases := make([]func(), len(specs))
 	for i, s := range specs {
+		// Without compression the blob size, which layerPullOrder sorts by,
+		// follows the body size, so the tie and order above hold exactly.
 		layers[i] = layerFromEntries(t, []tarEntry{
 			{name: s.name, typeflag: tar.TypeReg, mode: 0o644, body: strings.Repeat(s.name, s.size)},
-		})
+		}, tarball.WithCompressionLevel(gzip.NoCompression))
 		d, err := layers[i].Digest()
 		if err != nil {
 			t.Fatalf("layer %s digest: %v", s.name, err)
@@ -442,12 +446,8 @@ func TestPullStartsLargestLayersFirst(t *testing.T) {
 		releases[i] = reg.gate(t, layers[i])
 	}
 
-	order, err := layerPullOrder(layers)
-	if err != nil {
-		t.Fatalf("layerPullOrder: %v", err)
-	}
-	if want := []int{4, 3, 2, 0, 1}; !slices.Equal(order, want) {
-		t.Fatalf("layerPullOrder = %v, want %v", order, want)
+	if got, want := layerPullOrder(context.Background(), layers), []int{4, 3, 2, 0, 1}; !slices.Equal(got, want) {
+		t.Fatalf("layerPullOrder = %v, want %v", got, want)
 	}
 
 	ref := reg.host + "/test/lpt:latest"
@@ -472,6 +472,8 @@ func TestPullStartsLargestLayersFirst(t *testing.T) {
 		case firstWave[i] = <-arrived:
 		case err := <-done:
 			t.Fatalf("EnsureImage returned before %d layer pulls arrived: %v", layerPullConcurrency, err)
+		case <-time.After(10 * time.Second):
+			t.Fatalf("%d of %d layer pulls arrived within 10s: %v", i, layerPullConcurrency, firstWave[:i])
 		}
 	}
 	if slices.Contains(firstWave, digests[1]) {

@@ -635,11 +635,7 @@ func (s *Store) pullWith(ctx context.Context, parsedRef name.Reference, digest v
 	layerDirs := make([]string, len(layers))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(layerPullConcurrency)
-	order, err := layerPullOrder(layers)
-	if err != nil {
-		return nil, err
-	}
-	for _, i := range order {
+	for _, i := range layerPullOrder(ctx, layers) {
 		layer := layers[i]
 		g.Go(func() error {
 			// This is the config's claim. Unpack hashes the content to check
@@ -701,22 +697,28 @@ func (s *Store) pullWith(ctx context.Context, parsedRef name.Reference, digest v
 }
 
 // layerPullOrder returns layer indices by descending compressed size, so the
-// largest layers start first. Ties keep manifest order.
-func layerPullOrder(layers []v1.Layer) ([]int, error) {
+// largest layers start first. Ties keep manifest order. The order only
+// schedules unpacks, so if a size can't be read it logs and returns manifest
+// order.
+func layerPullOrder(ctx context.Context, layers []v1.Layer) []int {
 	order := make([]int, len(layers))
+	for i := range order {
+		order[i] = i
+	}
 	sizes := make([]int64, len(layers))
 	for i, l := range layers {
 		size, err := l.Size()
 		if err != nil {
-			return nil, fmt.Errorf("while reading layer %d size: %w", i, err)
+			slog.WarnContext(ctx, "Failed to read image layer size, unpacking layers in manifest order",
+				slog.Int("layer", i), slog.Any("err", err))
+			return order
 		}
-		order[i] = i
 		sizes[i] = size
 	}
 	slices.SortStableFunc(order, func(a, b int) int {
 		return cmp.Compare(sizes[b], sizes[a])
 	})
-	return order, nil
+	return order
 }
 
 // pinLayers marks the layers as in use by an in-flight pull and returns the
