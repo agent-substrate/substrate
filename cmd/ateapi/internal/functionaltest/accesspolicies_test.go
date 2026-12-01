@@ -1095,7 +1095,7 @@ func TestExternalVolumeClassAccessPolicy_CRUD(t *testing.T) {
 	if _, err := h.Control.CreateExternalVolumeClass(t.Context(), &ateapi.CreateExternalVolumeClassRequest{
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: ref.Name},
-			Csi:      &ateapi.CsiExternalVolumeClass{DriverName: h.Volumes.Driver()},
+			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: h.Volumes.VolumeClass()}},
 		},
 	}); err != nil {
 		t.Fatalf("CreateExternalVolumeClass: %v", err)

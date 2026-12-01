@@ -73,9 +73,16 @@ func createEVCTemplate(t *testing.T, persistence store.Interface, atespace, name
 
 func createGoldClass(t *testing.T, persistence store.Interface) {
 	t.Helper()
+	if _, err := persistence.CreateCSIDriver(context.Background(), &ateapi.CsiDriver{
+		Metadata:           &ateapi.ResourceMetadata{Name: "csi-mock"},
+		DriverName:         "mock",
+		ControllerEndpoint: &ateapi.CsiDriverEndpoint{Host: "127.0.0.1", Port: 9000},
+	}); err != nil {
+		t.Fatalf("CreateCSIDriver failed: %v", err)
+	}
 	if _, err := persistence.CreateExternalVolumeClass(context.Background(), &ateapi.ExternalVolumeClass{
 		Metadata: &ateapi.ResourceMetadata{Name: "gold"},
-		Csi:      &ateapi.CsiExternalVolumeClass{DriverName: "mock"},
+		Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-mock"}},
 	}); err != nil {
 		t.Fatalf("CreateExternalVolumeClass failed: %v", err)
 	}
@@ -120,8 +127,8 @@ func TestCreateActor_ExternalVolumeClassAccess(t *testing.T) {
 				t.Errorf("checks = %q, want [%q]", checker.checks, goldReference)
 			}
 			if err == nil {
-				if got := actor.GetStatus().GetExternalVolumes().GetVolumes(); len(got) != 1 || got[0].GetVolumeType() != "mock" {
-					t.Errorf("actor volumes = %v, want one volume of type mock", got)
+				if got := actor.GetStatus().GetExternalVolumes(); len(got) != 1 || got[0].GetName() != "data" {
+					t.Errorf("actor volumes = %v, want one volume named data", got)
 				}
 			}
 		})
@@ -201,7 +208,7 @@ func TestEnsureVolumesCreated_ExternalVolumeClassAccess(t *testing.T) {
 				ActorTemplate: &ateapi.ObjectRef{Atespace: "actors", Name: "tmpl"},
 				Status: &ateapi.ActorStatus{
 					State:           ateapi.ActorState_ACTOR_STATE_SUSPENDED,
-					ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "data", VolumeType: "mock"}}},
+					ExternalVolumes: []*ateapi.ActorExternalVolume{{Name: "data"}},
 				},
 			})
 
@@ -211,7 +218,7 @@ func TestEnsureVolumesCreated_ExternalVolumeClassAccess(t *testing.T) {
 				pluginRegistry: &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{"mock": plugin}},
 				subjectChecker: &fakeSubjectChecker{allowed: tt.allowed},
 			}
-			_, err = w.ensureVolumesCreated(ctx, actorRef, actor, tmpl)
+			_, _, err = w.ensureVolumesCreated(ctx, actorRef, actor, tmpl)
 			if got := apierror.Code(err); got != tt.wantCode {
 				t.Fatalf("ensureVolumesCreated code = %v, want %v (err: %v)", got, tt.wantCode, err)
 			}

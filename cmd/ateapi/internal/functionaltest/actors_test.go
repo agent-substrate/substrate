@@ -3978,7 +3978,7 @@ func TestCreateActor_MissingExternalVolumeClass(t *testing.T) {
 	if _, err := h.Control.CreateExternalVolumeClass(t.Context(), &ateapi.CreateExternalVolumeClassRequest{
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "evc-missing"},
-			Csi:      &ateapi.CsiExternalVolumeClass{DriverName: h.Volumes.Driver()},
+			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: h.Volumes.VolumeClass()}},
 		},
 	}); err != nil {
 		t.Fatalf("CreateExternalVolumeClass: %v", err)

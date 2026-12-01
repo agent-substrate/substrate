@@ -336,7 +336,7 @@ func externalVolumeClassTuples(t *testing.T, p *Persistence, className string) [
 func newTestExternalVolumeClass(name string) *ateapi.ExternalVolumeClass {
 	return &ateapi.ExternalVolumeClass{
 		Metadata: &ateapi.ResourceMetadata{Name: name},
-		Csi:      &ateapi.CsiExternalVolumeClass{DriverName: "nfs.csi.k8s.io"},
+		Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-nfs"}},
 	}
 }
 

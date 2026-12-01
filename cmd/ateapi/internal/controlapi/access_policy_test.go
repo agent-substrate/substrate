@@ -367,7 +367,7 @@ func TestAccessPolicy_ExternalVolumeClassGovernance(t *testing.T) {
 	}
 	persistence.SetPolicyManager(policyManager)
 
-	svc, _ := NewRPCService(persistence, nil, nil, nil, nil, "", nil, nil, "", nil, "", gates, authorizer)
+	svc, _ := NewRPCService(persistence, nil, nil, nil, "", nil, nil, "", nil, nil, "", gates, authorizer)
 	interceptor := authz.UnaryServerInterceptor(authorizer, gates)
 
 	userCtx := func(id string) context.Context {
@@ -444,7 +444,7 @@ func TestAccessPolicy_ExternalVolumeClassGovernance(t *testing.T) {
 	if _, err := svc.CreateExternalVolumeClass(aliceCtx, &ateapi.CreateExternalVolumeClassRequest{
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "nfs-gold"},
-			Csi:      &ateapi.CsiExternalVolumeClass{DriverName: "nfs.csi.k8s.io"},
+			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-nfs"}},
 		},
 	}); err != nil {
 		t.Fatalf("CreateExternalVolumeClass(nfs-gold) failed: %v", err)
@@ -582,7 +582,7 @@ func TestAccessPolicy_ExternalVolumeClassGovernance(t *testing.T) {
 	if _, err := invoke(aliceCtx, ateapi.Control_CreateExternalVolumeClass_FullMethodName, &ateapi.CreateExternalVolumeClassRequest{
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "ssd-fast"},
-			Csi:      &ateapi.CsiExternalVolumeClass{DriverName: "pd.csi.storage.gke.io"},
+			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-pd"}},
 		},
 	}, func(c context.Context, r any) (any, error) {
 		return svc.CreateExternalVolumeClass(c, r.(*ateapi.CreateExternalVolumeClassRequest))

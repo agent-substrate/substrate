@@ -420,7 +420,7 @@ func TestDefaultRPCPermissions(t *testing.T) {
 			name:       "MintActorCertificate",
 			fullMethod: ateapi.Control_MintActorCertificate_FullMethodName,
 			req:        &ateapi.MintActorCertificateRequest{Actor: actorRef},
-			want:       []check{{RelationCanMintActorCertificate, "actor:team-a/runner"}},
+			want:       []check{{relation: RelationCanMintActorCertificate, object: "actor:team-a/runner"}},
 		},
 
 		// External volumes.
@@ -428,13 +428,13 @@ func TestDefaultRPCPermissions(t *testing.T) {
 			name:       "GetExternalVolume",
 			fullMethod: ateapi.Control_GetExternalVolume_FullMethodName,
 			req:        &ateapi.GetExternalVolumeRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},
-			want:       []check{{RelationCanGet, "external_volume:team-a/ctx"}},
+			want:       []check{{relation: RelationCanGet, object: "external_volume:team-a/ctx"}},
 		},
 		{
 			name:       "ListExternalVolumes across all atespaces",
 			fullMethod: ateapi.Control_ListExternalVolumes_FullMethodName,
 			req:        &ateapi.ListExternalVolumesRequest{},
-			want:       []check{{RelationCanListExternalVolumes, GlobalRootObject}},
+			want:       []check{{relation: RelationCanListExternalVolumes, object: GlobalRootObject}},
 		},
 
 		// Tags.

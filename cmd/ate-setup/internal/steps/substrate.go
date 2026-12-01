@@ -375,6 +375,20 @@ func externalVolumeClassEqual(want, got *ateapi.ExternalVolumeClass) bool {
 		slices.Equal(wantCSI.GetMountOptions(), gotCSI.GetMountOptions())
 }
 
+// EnsureExternalVolumeClassAtespaceAccess ensures atespace is listed in the
+// allowed_atespace binding of className's AccessPolicy, creating the policy if
+// none exists and retrying optimistic-concurrency conflicts.
+func EnsureExternalVolumeClassAtespaceAccess(ctx context.Context, client ateclient.ExternalVolumeClassAccessPolicyClient, className, atespace string) error {
+	added, err := ateclient.AllowAtespaceOnExternalVolumeClass(ctx, client, className, atespace)
+	if err != nil {
+		return err
+	}
+	if added {
+		log.Stepf("granted atespace %q access to external volume class %q", atespace, className)
+	}
+	return nil
+}
+
 // CreateActorTemplate creates the template through the ate API. Actor
 // templates are immutable (no update RPC), so an existing template is left
 // in place: delete the demo and redeploy to change it.

@@ -75,13 +75,17 @@ func mustInstallGates() *preview.Gates {
 	return installGates
 }
 
-// previewDialOptions returns the options for the ATE API client to opt in to
+// PreviewDialOptions returns the options for an ATE API client to opt in to
 // preview features, if the install under test enabled any.
-func previewDialOptions() []grpc.DialOption {
+func PreviewDialOptions() []grpc.DialOption {
 	if len(mustInstallGates().Enabled()) > 0 {
 		return preview.DialOptionsWithOptIn()
 	}
 	return nil
+}
+
+func previewDialOptions() []grpc.DialOption {
+	return PreviewDialOptions()
 }
 
 // SnapshotLocation returns gs://$BUCKET_NAME/prefix/ when the install under

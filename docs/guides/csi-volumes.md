@@ -187,9 +187,9 @@ tls:
   serverName: csi-nfs-controller.kube-system.svc
 ```
 
-### Step 2: Create the ExternalVolumeClass
+### Step 2: Create the ExternalVolumeClass and Grant It to the Atespace
 
-Create the `ExternalVolumeClass` referencing the `CsiDriver`:
+Create the `ExternalVolumeClass` referencing the `CsiDriver` and grant the target atespace permission to use it:
 
 ```bash
 kubectl ate --preview create external-volume-class -f - <<'EOF'
@@ -204,6 +204,8 @@ csi:
   mountOptions:
     - nfsvers=4.1
 EOF
+
+kubectl ate --preview update access-policy -c csi-nfs --add-member atespace:ate-demo
 ```
 
 ### Step 3: Define WorkerPool and ActorTemplate
