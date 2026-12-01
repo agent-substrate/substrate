@@ -31,6 +31,8 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/testing/protocmp"
 	clocktesting "k8s.io/utils/clock/testing"
 
@@ -57,13 +59,14 @@ func writeTestBundle(t *testing.T, actorsDir, actorUID, container string, spec *
 // The plugin learns every lease the bundles record, and nothing about images
 // from the cache. atelet records the lost leases that a spec records, asks
 // again to suspend their actors, and marks the auth keys the plugin asks to
-// refresh.
+// refresh. A failed reconcile changes none of that.
 func TestReconcileProviderLeases(t *testing.T) {
 	const app, tools, local = "registry.example/app:1", "registry.example/tools:1", "registry.example/local:1"
 	const appKey, toolsKey = "registry.example/app", "registry.example/tools"
 	for _, tc := range []struct {
 		name        string
 		result      *providerclient.ReconcileResult
+		err         error
 		wantLost    map[string]bool
 		wantRefresh bool
 		// wantNeedsRefresh lists the auth keys that need a refresh after
@@ -85,6 +88,10 @@ func TestReconcileProviderLeases(t *testing.T) {
 		result:           &providerclient.ReconcileResult{AuthRefreshRequired: []string{toolsKey}},
 		wantRefresh:      true,
 		wantNeedsRefresh: []string{toolsKey},
+	}, {
+		name:     "plugin cannot tell yet",
+		err:      status.Error(codes.Unavailable, "remount failed"),
+		wantLost: map[string]bool{"actor-1/main": true},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
 			actorsDir := t.TempDir()
@@ -103,16 +110,18 @@ func TestReconcileProviderLeases(t *testing.T) {
 
 			provider := providermock.New("nydus")
 			provider.ReconcileFunc = func(context.Context, []string) (*providerclient.ReconcileResult, error) {
-				return tc.result, nil
+				return tc.result, tc.err
 			}
 			s := &Atelet{imageProvider: provider, drain: newDrainSuspender(newFakeDrainWorkers(), clocktesting.NewFakePassiveClock(time.Unix(0, 0)))}
 			// actor-2 was asked to suspend before.
 			s.drain.actors["actor-2"] = &drainSuspend{asked: true}
+			// An earlier reconcile reported actor-1/main lost.
+			s.providerLeases.lost = map[string]bool{"actor-1/main": true}
 			s.providerAuth.prepared(appKey, imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED)
 			s.providerAuth.prepared(toolsKey, imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED)
 			refresh, err := s.reconcileProviderLeases(t.Context(), actorsDir)
-			if err != nil {
-				t.Fatalf("reconcileProviderLeases: %v", err)
+			if (err != nil) != (tc.err != nil) {
+				t.Fatalf("reconcileProviderLeases error = %v, want %v", err, tc.err)
 			}
 			want := [][]string{{"actor-1/main", "actor-1/main/tools", "actor-2/main"}}
 			if diff := cmp.Diff(want, provider.ReconcileCalls); diff != "" {
@@ -201,50 +210,73 @@ func TestReconcileProviderLeasesWithBundles(t *testing.T) {
 	}
 }
 
-// A restarted plugin listens on a new socket file. atelet must reconcile
-// then, also when the socket is back before the next check.
-func TestNewProviderSocket(t *testing.T) {
-	// Unix socket paths are short, so the socket goes in its own temp dir.
-	dir, err := os.MkdirTemp("", "ipp-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "p.sock")
-	listen := func() os.FileInfo {
-		t.Helper()
-		os.Remove(sock)
-		lis, err := net.Listen("unix", sock)
-		if err != nil {
-			t.Fatal(err)
+// atelet reconciles when the plugin reports a new instance_id, retries a
+// failed reconcile on the next check, and reconciles the same instance every
+// providerReconcilePeriod. A reconcile that reports auth keys without
+// credentials kicks a refresh. The check reports whether the plugin drains.
+func TestCheckImageProvider(t *testing.T) {
+	provider := providermock.New("nydus")
+	var info *providerclient.PluginInfo
+	var infoErr, reconcileErr error
+	var authRefresh []string
+	provider.InfoFunc = func(context.Context) (*providerclient.PluginInfo, error) { return info, infoErr }
+	provider.ReconcileFunc = func(context.Context, []string) (*providerclient.ReconcileResult, error) {
+		if reconcileErr != nil {
+			return nil, reconcileErr
 		}
-		t.Cleanup(func() { lis.Close() })
-		info := providerSocketInfo(sock)
-		if info == nil {
-			t.Fatalf("providerSocketInfo(%q) = nil for a listening socket", sock)
-		}
-		return info
+		return &providerclient.ReconcileResult{AuthRefreshRequired: authRefresh}, nil
 	}
-	if info := providerSocketInfo(sock); info != nil {
-		t.Fatalf("providerSocketInfo(%q) = %v before the socket exists", sock, info)
-	}
-	first := listen()
-	same := providerSocketInfo(sock)
-	second := listen()
+	s := &Atelet{imageProvider: provider, drain: newDrainSuspender(newFakeDrainWorkers(), clocktesting.NewFakePassiveClock(time.Unix(0, 0)))}
+	var c providerCheck
+	now := time.Now()
+	unavailable := status.Error(codes.Unavailable, "provider down")
+	refreshNow := make(chan struct{}, 1)
+	const serving, draining = imageprovider.PluginState_PLUGIN_STATE_SERVING, imageprovider.PluginState_PLUGIN_STATE_DRAINING
 
-	for _, tc := range []struct {
-		name      string
-		last, cur os.FileInfo
-		want      bool
+	for _, step := range []struct {
+		name         string
+		after        time.Duration
+		instanceID   string
+		state        imageprovider.PluginState
+		infoErr      error
+		reconcileErr error
+		authRefresh  []string
+		wantCalls    int
+		wantKick     bool
+		wantDraining bool
 	}{
-		{"no socket", nil, nil, false},
-		{"socket appears", nil, first, true},
-		{"same socket", first, same, false},
-		{"socket replaced", first, second, true},
-		{"socket gone", first, nil, false},
+		{name: "no plugin", wantCalls: 0},
+		{name: "plugin starts", instanceID: "a", state: serving, wantCalls: 1},
+		{name: "same instance", after: imageProviderMonitorPeriod, instanceID: "a", state: serving, wantCalls: 1},
+		{name: "plugin drains", after: imageProviderMonitorPeriod, instanceID: "a", state: draining, wantCalls: 1, wantDraining: true},
+		{name: "info fails", after: imageProviderMonitorPeriod, infoErr: errors.New("timeout"), wantCalls: 1},
+		{name: "reconcile period", after: providerReconcilePeriod, instanceID: "a", state: serving, wantCalls: 2},
+		{name: "plugin restarts, reconcile unavailable", after: imageProviderMonitorPeriod, instanceID: "b", state: serving, reconcileErr: unavailable, authRefresh: []string{"registry.example/app"}, wantCalls: 3},
+		{name: "retry", after: imageProviderMonitorPeriod, instanceID: "b", state: serving, authRefresh: []string{"registry.example/app"}, wantCalls: 4, wantKick: true},
+		{name: "same instance after retry", after: imageProviderMonitorPeriod, instanceID: "b", state: serving, wantCalls: 4},
+		{name: "plugin gone", after: imageProviderMonitorPeriod, wantCalls: 4},
 	} {
-		if got := newProviderSocket(tc.last, tc.cur); got != tc.want {
-			t.Errorf("%s: newProviderSocket = %v, want %v", tc.name, got, tc.want)
+		now = now.Add(step.after)
+		info = &providerclient.PluginInfo{}
+		if step.instanceID != "" {
+			info = &providerclient.PluginInfo{ProviderName: "nydus", State: step.state, InstanceID: step.instanceID}
+		}
+		infoErr, reconcileErr, authRefresh = step.infoErr, step.reconcileErr, step.authRefresh
+		gotDraining := s.checkImageProvider(t.Context(), t.TempDir(), &c, now, refreshNow)
+		if got := len(provider.ReconcileCalls); got != step.wantCalls {
+			t.Fatalf("%s: %d ReconcileImages calls, want %d", step.name, got, step.wantCalls)
+		}
+		if gotDraining != step.wantDraining {
+			t.Errorf("%s: draining = %v, want %v", step.name, gotDraining, step.wantDraining)
+		}
+		kicked := false
+		select {
+		case <-refreshNow:
+			kicked = true
+		default:
+		}
+		if kicked != step.wantKick {
+			t.Errorf("%s: refresh kicked = %v, want %v", step.name, kicked, step.wantKick)
 		}
 	}
 }

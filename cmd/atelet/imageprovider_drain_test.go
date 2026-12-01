@@ -90,7 +90,7 @@ func drainCandidates(names ...string) (map[string]bool, []drainCandidate) {
 }
 
 // Each step advances the clock, optionally forgets as for a new plugin
-// socket, and starts the suspends of the actors that hold leases.
+// instance, and starts the suspends of the actors that hold leases.
 func TestDrainSuspenderRetries(t *testing.T) {
 	type step struct {
 		advance time.Duration
@@ -135,7 +135,7 @@ func TestDrainSuspenderRetries(t *testing.T) {
 			wantCalls: map[string]int{"a": 3},
 		},
 		{
-			name: "asks again after a new plugin socket",
+			name: "asks again after a new plugin instance",
 			steps: []step{
 				{holders: []string{"a"}, want: 1},
 				{holders: []string{"a"}},

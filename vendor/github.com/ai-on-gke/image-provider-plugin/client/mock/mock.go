@@ -29,10 +29,12 @@ type Client struct {
 	mu sync.Mutex
 
 	ProviderName string
-	// PluginState is returned by State. The zero value means SERVING.
-	PluginState      imageprovider.PluginState
+	// PluginState is returned by Info. The zero value means SERVING.
+	PluginState imageprovider.PluginState
+	// InstanceID is returned by Info.
+	InstanceID       string
 	CanProvideFunc   func(ctx context.Context, req *client.PrepareRequest) (bool, error)
-	StateFunc        func(ctx context.Context) (imageprovider.PluginState, error)
+	InfoFunc         func(ctx context.Context) (*client.PluginInfo, error)
 	PrepareImageFunc func(ctx context.Context, req *client.PrepareRequest) (*client.PrepareResult, error)
 	ReleaseImageFunc func(ctx context.Context, req *client.ReleaseRequest) error
 	ReconcileFunc    func(ctx context.Context, leaseIDs []string) (*client.ReconcileResult, error)
@@ -72,20 +74,21 @@ func (m *Client) CanProvide(ctx context.Context, req *client.PrepareRequest) (bo
 	return true, nil
 }
 
-// State calls StateFunc if set, and returns PluginState otherwise, with
-// PLUGIN_STATE_UNSPECIFIED reported as PLUGIN_STATE_SERVING.
-func (m *Client) State(ctx context.Context) (imageprovider.PluginState, error) {
+// Info calls InfoFunc if set. Otherwise it returns ProviderName,
+// PluginState and InstanceID, with PLUGIN_STATE_UNSPECIFIED reported as
+// PLUGIN_STATE_SERVING.
+func (m *Client) Info(ctx context.Context) (*client.PluginInfo, error) {
 	m.mu.Lock()
-	fn := m.StateFunc
-	state := m.PluginState
+	fn := m.InfoFunc
+	info := &client.PluginInfo{ProviderName: m.ProviderName, State: m.PluginState, InstanceID: m.InstanceID}
 	m.mu.Unlock()
 	if fn != nil {
 		return fn(ctx)
 	}
-	if state == imageprovider.PluginState_PLUGIN_STATE_UNSPECIFIED {
-		return imageprovider.PluginState_PLUGIN_STATE_SERVING, nil
+	if info.State == imageprovider.PluginState_PLUGIN_STATE_UNSPECIFIED {
+		info.State = imageprovider.PluginState_PLUGIN_STATE_SERVING
 	}
-	return state, nil
+	return info, nil
 }
 
 // PrepareImage records the call and calls PrepareImageFunc if set. Otherwise

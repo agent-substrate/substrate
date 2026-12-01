@@ -28,6 +28,7 @@ import (
 	"time"
 
 	imageprovider "github.com/ai-on-gke/image-provider-plugin/api/imageprovider/v1alpha1"
+	providerclient "github.com/ai-on-gke/image-provider-plugin/client"
 
 	"go.ate.dev/substrate/internal/imagecache"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
@@ -35,10 +36,10 @@ import (
 
 const (
 	// imageProviderMonitorPeriod is how often atelet checks the image
-	// provider plugin's socket and state.
+	// provider plugin.
 	imageProviderMonitorPeriod = 2 * time.Second
-	// imageProviderStateTimeout bounds one State call to the plugin.
-	imageProviderStateTimeout = 2 * time.Second
+	// imageProviderInfoTimeout bounds one Info call to the plugin.
+	imageProviderInfoTimeout = 2 * time.Second
 	// drainSuspendTimeout bounds one suspend of an actor that holds image
 	// provider leases, checkpoint included.
 	drainSuspendTimeout = 10 * time.Minute
@@ -119,8 +120,8 @@ const (
 	// with providerLeaseTracker.mu held.
 	providerReconcileTimeout = 30 * time.Second
 	// providerReconcilePeriod is how often atelet reconciles the plugin's
-	// leases while the socket stays the same, which drops the leases whose
-	// release failed.
+	// leases while its instance_id stays the same, which drops the leases
+	// whose release failed.
 	providerReconcilePeriod = 5 * time.Minute
 )
 
@@ -323,88 +324,92 @@ func (s *Atelet) activeWorkloads(ctx context.Context, podUID string) (*ateworker
 	return worker.GetActiveWorkloadStats(ctx, &ateworkerpb.GetActiveWorkloadStatsRequest{})
 }
 
-// monitorImageProvider watches the image provider plugin until ctx ends. Each
-// time the plugin's socket appears or is replaced, at startup or after the
-// plugin restarts, it reconciles the plugin's leases, and retries a failed
-// reconcile on the next check. It also reconciles every
-// providerReconcilePeriod. A goroutine refreshes the registry credentials of
-// the auth keys that need it every providerAuthRefreshPeriod, and right after
-// a reconcile that reports auth keys without credentials. It suspends the
+// providerCheck is what the monitor remembers between checks of the plugin.
+type providerCheck struct {
+	// instanceID is the instance_id of the plugin atelet last reconciled
+	// with.
+	instanceID    string
+	lastReconcile time.Time
+	// warnedNoInstance is set once atelet warned about a plugin that
+	// reports no instance_id.
+	warnedNoInstance bool
+}
+
+// checkImageProvider asks the plugin for its info, and reconciles its leases
+// when it reports a new instance_id or providerReconcilePeriod after the last
+// reconcile. A failed reconcile with a new instance_id is retried on the next
+// check. After a reconcile that reports auth keys without credentials, it
+// sends on refreshNow unless a refresh is already due. It returns whether the
+// plugin reports PLUGIN_STATE_DRAINING.
+func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *providerCheck, now time.Time, refreshNow chan<- struct{}) bool {
+	infoCtx, cancel := context.WithTimeout(ctx, imageProviderInfoTimeout)
+	info, err := s.imageProvider.Info(infoCtx)
+	cancel()
+	if err != nil {
+		slog.WarnContext(ctx, "Failed to get image provider plugin info", slog.Any("err", err))
+		return false
+	}
+	draining := info.State == imageprovider.PluginState_PLUGIN_STATE_DRAINING
+	if info.InstanceID == "" {
+		// A zero info means there is no plugin socket.
+		if *info != (providerclient.PluginInfo{}) && !c.warnedNoInstance {
+			slog.WarnContext(ctx, "Image provider plugin reports no instance_id; not reconciling its leases",
+				slog.String("provider", info.ProviderName))
+			c.warnedNoInstance = true
+		}
+		return draining
+	}
+	isNew := info.InstanceID != c.instanceID
+	if !isNew && now.Sub(c.lastReconcile) < providerReconcilePeriod {
+		return draining
+	}
+	if isNew {
+		// A new plugin may implement RefreshAuth. Clear the flag before
+		// the reconcile kicks a refresh.
+		s.providerAuth.clearUnsupported()
+	}
+	c.lastReconcile = now
+	refresh, err := s.reconcileProviderLeases(ctx, actorsDir)
+	if err != nil {
+		slog.WarnContext(ctx, "Failed to reconcile image provider leases", slog.Any("err", err))
+		return draining
+	}
+	if isNew {
+		s.drain.forget()
+	}
+	c.instanceID = info.InstanceID
+	if refresh {
+		select {
+		case refreshNow <- struct{}{}:
+		default:
+			// A refresh is already due.
+		}
+	}
+	return draining
+}
+
+// monitorImageProvider checks the plugin every imageProviderMonitorPeriod
+// until ctx ends. A goroutine refreshes the registry credentials of the auth
+// keys that need it every providerAuthRefreshPeriod, and right after a
+// reconcile that reports auth keys without credentials. It suspends the
 // actors that hold the leases the last reconcile reported lost, and, while
 // the plugin reports PLUGIN_STATE_DRAINING, the actors that hold any of its
 // leases.
 func (s *Atelet) monitorImageProvider(ctx context.Context, socket, actorsDir, workersDir string) {
 	refreshNow := make(chan struct{}, 1)
 	go s.runProviderAuthRefresh(ctx, socket, actorsDir, refreshNow)
-	reconcile := func() bool {
-		refresh, err := s.reconcileProviderLeases(ctx, actorsDir)
-		if err != nil {
-			slog.WarnContext(ctx, "Failed to reconcile image provider leases", slog.Any("err", err))
-			return false
-		}
-		if refresh {
-			select {
-			case refreshNow <- struct{}{}:
-			default:
-				// A refresh is already due.
-			}
-		}
-		return true
-	}
-	var last os.FileInfo
-	var lastReconcile time.Time
+	var c providerCheck
 	ticker := time.NewTicker(imageProviderMonitorPeriod)
 	defer ticker.Stop()
 	for {
-		info := providerSocketInfo(socket)
-		if newProviderSocket(last, info) {
-			// A new plugin may implement RefreshAuth. Clear the flag before
-			// the reconcile kicks a refresh.
-			s.providerAuth.clearUnsupported()
-			if reconcile() {
-				s.drain.forget()
-			} else {
-				info = nil
-			}
-			lastReconcile = time.Now()
-		} else if info != nil && time.Since(lastReconcile) >= providerReconcilePeriod {
-			reconcile()
-			lastReconcile = time.Now()
-		}
-		last = info
+		draining := s.checkImageProvider(ctx, actorsDir, &c, time.Now(), refreshNow)
 		// Suspends run in the background, drainSuspendConcurrency at a
 		// time. Each tick starts those that are due.
-		s.startProviderSuspends(ctx, actorsDir, workersDir, info != nil && s.imageProviderDraining(ctx))
+		s.startProviderSuspends(ctx, actorsDir, workersDir, draining)
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
 	}
-}
-
-// providerSocketInfo returns the plugin socket's file info, or nil when the
-// socket does not exist.
-func providerSocketInfo(socket string) os.FileInfo {
-	info, err := os.Stat(strings.TrimPrefix(socket, "unix://"))
-	if err != nil || info.Mode()&os.ModeSocket == 0 {
-		return nil
-	}
-	return info
-}
-
-// newProviderSocket reports whether the plugin socket appeared or was
-// replaced since last. A restarted plugin listens on a new socket file, often
-// within one monitor period.
-func newProviderSocket(last, cur os.FileInfo) bool {
-	return cur != nil && (last == nil || !os.SameFile(last, cur))
-}
-
-// imageProviderDraining reports whether the plugin says it is draining. Any
-// other state, or a failed call, is not draining.
-func (s *Atelet) imageProviderDraining(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, imageProviderStateTimeout)
-	defer cancel()
-	state, err := s.imageProvider.State(ctx)
-	return err == nil && state == imageprovider.PluginState_PLUGIN_STATE_DRAINING
 }
