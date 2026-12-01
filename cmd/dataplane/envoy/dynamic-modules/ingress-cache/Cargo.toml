@@ -25,3 +25,6 @@ crate-type = ["cdylib"]
 envoy-proxy-dynamic-modules-rust-sdk.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+envoy-proxy-dynamic-modules-rust-sdk = { workspace = true, features = ["mock"] }
