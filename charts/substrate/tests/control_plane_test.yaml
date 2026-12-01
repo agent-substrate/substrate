@@ -91,8 +91,6 @@ tests:
   - equal:
       path: spec.template.spec.securityContext
       value:
-        runAsUser: 65532
-        runAsGroup: 65532
         runAsNonRoot: true
 - it: admits the egress gateway pods to the credential provider
   template: k8s-credential-provider.yaml
