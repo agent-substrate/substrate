@@ -8,20 +8,32 @@ description: >
 
 # Preview Gates
 
-Preview gates allow including new features in a release while keeping them disabled by default. Every feature in Agent Substrate is either in **preview** (gated and off by default) or **GA** (always on). Preview APIs and behavior are outside the compatibility policy and may change or be removed between releases. Preview gates prevent accidental adoption of unstable features. Preview gates do not enforce access control.
+ Every feature in Agent Substrate is either in **preview** (gated and off by default) or **GA** (always on). Preview gates allow including new features in a release before they're considered stable, keeping them disabled by default. Preview APIs and behavior are outside the compatibility policy and may change or be removed between releases. Preview gates do **not** enforce access control.
 
 ## Enabling and Using Preview Features
 
 Using a gated feature in the Control API requires enabling the gate on the server and (sometimes) opting in on the client:
 
-1. **Server**: Pass `--preview=<gates>` to each Substrate binary as a comma-separated list of gate names, or `ALL` to enable every known gate. When deploying with `ate-setup`, set `preview` in the configuration file, `ATE_PREVIEW` in the environment, or `--preview=<gates>` on the command line (see the [Operator Install Guide](../guides/operator-install.md)). `ate-setup` passes the flag to every Substrate container, and `atecontroller` propagates its gates to the `ateworker` containers of each `WorkerPool`. Unknown gate names cause startup to fail.
-2. **Client**: Send the `Ate-Preview-Allowed: true` gRPC metadata header on requests to `ate-api-server`. Without this header, `ate-api-server` rejects requests that set gated fields, create gated resources, or call gated RPC methods (returning `FAILED_PRECONDITION` for gated methods). Pass `--preview` to `kubectl ate` to send the header from the CLI (see the [CLI Reference](kubectl-ate.md#global-flags)).
+1. **Server** enablement:
 
-Only requests that invoke a gated RPC method or configure a gated feature require the client header, such as creating an `ActorTemplate` with a gated field or calling `CreateActor` from a template with external volumes. Subsequent RPCs on an existing `Actor` or `ActorTemplate`, including `ResumeActor`, `SuspendActor`, `RevertActor`, `DeleteActor`, and `DeleteActorTemplate`, do not require the header. If `--preview` is later turned off on the server, unchanged fields on existing objects are not re-validated on update, and `SuspendActor`, `DeleteActor`, `DeleteActorTemplate`, and `DeleteTag` continue to release workers, detach external volumes, and delete snapshots so existing objects are not stranded.
+   - Pass `--preview=<gates>` to each Substrate binary as a comma-separated list of gate names, or `ALL` to enable all preview features.
+   - When deploying with `ate-setup`, set `preview` in the configuration file, `ATE_PREVIEW` in the environment, or `--preview=<gates>` on the command line (see the [Operator Install Guide](../guides/operator-install.md)).
+   - Unknown gate names cause startup to fail.
+   - Component-level gates that expose no Control API fields take effect as soon as `--preview` is enabled on the server.
+   - When a feature reaches GA or is removed, `--preview` continues to accept its gate name for compatibility while keeping the feature fixed on (if GA) or off (if removed).
 
-Component-level gates that expose no Control API fields take effect as soon as `--preview` is enabled on the server. When a feature reaches GA or is removed, `--preview` continues to accept its gate name for compatibility while keeping the feature fixed on (if GA) or off (if removed).
+2. **Client** enablement:
+
+   - The client header is only required for requests that invoke a gated RPC method or configure a gated feature, such as creating an `ActorTemplate` with a gated field or calling `CreateActor` from a template with external volumes. Subsequent RPCs on an existing `Actor` or `ActorTemplate`, including `ResumeActor`, `SuspendActor`, `RevertActor`, `DeleteActor`, and `DeleteActorTemplate`, do not require the header.
+   - Send the `Ate-Preview-Allowed: true` gRPC metadata header on requests to `ate-api-server`.
+   - Without this header, `ate-api-server` rejects requests that set gated fields, create gated resources, or call gated RPC methods (returning `FAILED_PRECONDITION` for gated methods).
+   - Pass `--preview` to `kubectl ate` to send the header from the CLI (see the [CLI Reference](kubectl-ate.md#global-flags)).
+   - If `--preview` is later turned off on the server, unchanged fields on existing objects are not re-validated on update, and `SuspendActor`, `DeleteActor`, `DeleteActorTemplate`, and `DeleteTag` continue to release workers, detach external volumes, and delete snapshots so existing objects are not stranded.
+
 
 ## Available Preview Gates
+
+This is the list of up-to-date description of current preview features.
 
 ### `ExternalVolumes`
 
