@@ -15,7 +15,11 @@
 package controllers
 
 import (
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1272,4 +1276,80 @@ func TestBuildDeploymentPreview(t *testing.T) {
 			t.Errorf("input slice mutated (-want +got):\n%s", diff)
 		}
 	})
+}
+
+// TestWorkerPodTemplateGolden compares the rendered worker pod template against
+// committed golden files so any change to it fails unit tests and shows up in
+// review. Changing the template makes ate-controller roll affected WorkerPools
+// a second time on upgrade and rollback (see docs/reference/version-skew-policy.md).
+func TestWorkerPodTemplateGolden(t *testing.T) {
+	refreshGoldens, err := strconv.ParseBool(os.Getenv("REFRESH_GOLDENS"))
+	if err != nil && os.Getenv("REFRESH_GOLDENS") != "" {
+		t.Fatalf("REFRESH_GOLDENS: %v", err)
+	}
+
+	tests := []struct {
+		name         string
+		sandboxClass atev1.SandboxClass
+		goldenFile   string
+	}{
+		{
+			name:         "gvisor",
+			sandboxClass: atev1.SandboxClassGvisor,
+			goldenFile:   "worker_pod_template_gvisor.golden.json",
+		},
+		{
+			name:         "microvm",
+			sandboxClass: atev1.SandboxClassMicroVM,
+			goldenFile:   "worker_pod_template_microvm.golden.json",
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			workerPool := testWorkerPoolApplyConfig(nil)
+			workerPool.Spec.SandboxClasses = []atev1.WorkerPoolSandboxClass{{Name: testCase.sandboxClass}}
+			deploymentConfig := buildDeploymentApplyConfig(
+				workerPool,
+				workerOTelSettings{},
+				WorkerPprofSettings{},
+				installdefaults.SystemNamespace,
+				installdefaults.AteletServiceAccount,
+				installdefaults.RouterServiceAccount,
+				egresspolicy.DNSEgressPolicyEnforceInAtunnel,
+				nil,
+			)
+
+			renderedTemplate, err := json.MarshalIndent(deploymentConfig.Spec.Template, "", "  ")
+			if err != nil {
+				t.Fatalf("marshal rendered worker pod template: %v", err)
+			}
+			renderedTemplate = append(renderedTemplate, '\n')
+
+			goldenPath := filepath.Join("testdata", testCase.goldenFile)
+			if refreshGoldens {
+				if err := os.MkdirAll(filepath.Dir(goldenPath), 0o755); err != nil {
+					t.Fatalf("create golden directory: %v", err)
+				}
+				if err := os.WriteFile(goldenPath, renderedTemplate, 0o644); err != nil {
+					t.Fatalf("write golden file %s: %v", goldenPath, err)
+				}
+			}
+
+			wantTemplate, err := os.ReadFile(goldenPath)
+			if err != nil {
+				t.Fatalf("read golden file %s: %v", goldenPath, err)
+			}
+			if diff := cmp.Diff(string(wantTemplate), string(renderedTemplate)); diff != "" {
+				t.Errorf("rendered worker pod template differs from %s (-want +got):\n%s\n"+
+					"Changing the worker pod template makes ate-controller roll affected WorkerPools on upgrade and rollback, "+
+					"and patch releases must not change it (see docs/reference/version-skew-policy.md).\n"+
+					"If this change is intentional for a minor release, confirm ateworker N+1 runs with the N template and "+
+					"ate-api-server N+1 works with workers on either template, describe the extra roll and which pools are "+
+					"affected in the PR description with the upgrade-note label, and run:\n"+
+					"  REFRESH_GOLDENS=1 go test ./cmd/atecontroller/internal/controllers -run '^TestWorkerPodTemplateGolden$'",
+					goldenPath, diff)
+			}
+		})
+	}
 }
