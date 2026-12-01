@@ -3,7 +3,8 @@
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
-// http://www.apache.org/licenses/LICENSE-2.0
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -36,8 +37,8 @@ import (
 	"go.ate.dev/substrate/internal/localca"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
-	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.ate.dev/substrate/internal/substratex509"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
@@ -1263,6 +1264,7 @@ func TestMintActorCertificate(t *testing.T) {
 	svc := &RPCService{
 		impl:          fakeStore,
 		actorIDCAPool: caPool,
+		gates:         testGates,
 	}
 
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -1298,8 +1300,8 @@ func TestMintActorCertificate(t *testing.T) {
 	if diff := cmp.Diff([]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, leaf.ExtKeyUsage); diff != "" {
 		t.Errorf("leaf extended key usages mismatch (-want +got):\n%s", diff)
 	}
-	if lifetime := leaf.NotAfter.Sub(leaf.NotBefore); lifetime > time.Hour {
-		t.Errorf("leaf lifetime = %s, want at most %s", lifetime, time.Hour)
+	if validity := leaf.NotAfter.Sub(leaf.NotBefore); validity != time.Hour+5*time.Minute {
+		t.Errorf("leaf validity = %s, want one hour plus five minutes of clock skew", validity)
 	}
 
 	wantURI := fmt.Sprintf("spiffe://substrate-actor.local/actor/%s/%s", testAtespace, testActorID)
@@ -1342,7 +1344,7 @@ func TestMintActorCertificate(t *testing.T) {
 }
 
 func TestMintActorCertificateRequiresVerifiedMTLS(t *testing.T) {
-	svc := &RPCService{}
+	svc := &RPCService{gates: testGates}
 	req := &ateapi.MintActorCertificateRequest{
 		Actor:                     &ateapi.ObjectRef{Atespace: testAtespace, Name: testActorID},
 		ActorUid:                  "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21",

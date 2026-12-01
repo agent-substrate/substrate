@@ -3595,11 +3595,12 @@ func TestMintActorJwt(t *testing.T) {
 	actor := h.NewActor(as, h.NewTemplate(as, pool))
 	ref := harness.ActorRef(actor)
 
-	resp, err := h.EgressGateway().MintActorJwt(t.Context(), &ateapi.MintActorJwtRequest{
+	req := &ateapi.MintActorJwtRequest{
 		Actor:             ref,
 		Audiences:         []string{"https://audience.example"},
 		ExpirationSeconds: 600,
-	})
+	}
+	resp, err := h.EgressGateway().MintActorJwt(t.Context(), req)
 	if err != nil {
 		t.Fatalf("MintActorJwt: %v", err)
 	}
@@ -3637,6 +3638,23 @@ func TestMintActorJwt(t *testing.T) {
 	}
 	if got := claims.Expiration - claims.IssuedAt; got != 600 {
 		t.Errorf("exp - iat = %v seconds, want 600", got)
+	}
+	if claims.Confirmation != nil {
+		t.Fatal("JWT without a certificate digest contains cnf")
+	}
+	req.ClientCertificateSha256 = []byte{1}
+	if _, err := h.EgressGateway().MintActorJwt(t.Context(), req); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("minting with a short digest: %v, want InvalidArgument", err)
+	}
+	req.ClientCertificateSha256 = make([]byte, 32)
+	resp, err = h.EgressGateway().MintActorJwt(t.Context(), req)
+	if err != nil {
+		t.Fatalf("minting certificate-bound actor JWT: %v", err)
+	}
+	var bound actoridjwt.WireClaims
+	decodeJWTSegment(t, strings.Split(resp.GetActorJwt(), ".")[1], &bound)
+	if want := base64.RawURLEncoding.EncodeToString(req.ClientCertificateSha256); bound.Confirmation == nil || bound.Confirmation.CertificateThumbprint != want {
+		t.Fatalf("cnf = %+v, want x5t#S256 %q", bound.Confirmation, want)
 	}
 }
 

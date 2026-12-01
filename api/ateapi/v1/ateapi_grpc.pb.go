@@ -126,7 +126,7 @@ type ControlClient interface {
 	// Create a Substrate-issued SPIFFE client certificate asserting the actor
 	// identity.
 	//
-	// SPIFFE URI: spiffe://${trustdomain}/actor/${atespace}/${actor}
+	// SPIFFE URI: `spiffe://<trust-domain>/actor/<atespace>/<name>`
 	//
 	// * Called by the egress gateway when actor client certificate injection is
 	// configured for outbound requests.
@@ -777,7 +777,7 @@ type ControlServer interface {
 	// Create a Substrate-issued SPIFFE client certificate asserting the actor
 	// identity.
 	//
-	// SPIFFE URI: spiffe://${trustdomain}/actor/${atespace}/${actor}
+	// SPIFFE URI: `spiffe://<trust-domain>/actor/<atespace>/<name>`
 	//
 	// * Called by the egress gateway when actor client certificate injection is
 	// configured for outbound requests.

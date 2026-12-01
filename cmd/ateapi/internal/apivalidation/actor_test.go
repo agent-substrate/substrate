@@ -1145,6 +1145,14 @@ func TestValidateMintActorCertificateRequest(t *testing.T) {
 		},
 		field.ErrorList{field.Required(field.NewPath("actor"), "")},
 	}, {
+		"missing atespace",
+		&ateapi.MintActorCertificateRequest{
+			Actor:                     &ateapi.ObjectRef{Name: "id1"},
+			ActorUid:                  validUID,
+			CertificateSigningRequest: []byte("csr"),
+		},
+		field.ErrorList{field.Required(field.NewPath("actor", "atespace"), "")},
+	}, {
 		"missing actor_uid",
 		&ateapi.MintActorCertificateRequest{
 			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
@@ -1247,6 +1255,12 @@ func TestValidateMintActorJWTRequest(t *testing.T) {
 		}
 	}
 	path := field.NewPath("expiration_seconds")
+	withDigest := func(size int) *ateapi.MintActorJwtRequest {
+		req := withExpiration(300)
+		req.ClientCertificateSha256 = make([]byte, size)
+		return req
+	}
+	digestPath := field.NewPath("client_certificate_sha256")
 	tests := []struct {
 		name string
 		req  *ateapi.MintActorJwtRequest
@@ -1254,6 +1268,9 @@ func TestValidateMintActorJWTRequest(t *testing.T) {
 	}{
 		{name: "minimum expiration", req: withExpiration(300)},
 		{name: "maximum expiration", req: withExpiration(3600)},
+		{name: "short digest", req: withDigest(31), want: field.ErrorList{field.Invalid(digestPath, 31, "")}},
+		{name: "exact digest", req: withDigest(32)},
+		{name: "oversized digest", req: withDigest(33), want: field.ErrorList{field.Invalid(digestPath, 33, "")}},
 		{name: "missing expiration", req: withExpiration(0), want: field.ErrorList{field.Required(path, "")}},
 		{name: "negative expiration", req: withExpiration(-1), want: field.ErrorList{field.Invalid(path, int64(-1), "").WithOrigin("minimum")}},
 		{name: "expiration below minimum", req: withExpiration(299), want: field.ErrorList{field.Invalid(path, int64(299), "").WithOrigin("minimum")}},

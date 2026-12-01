@@ -725,6 +725,7 @@ func TestUnaryServerInterceptor_SystemPrincipals(t *testing.T) {
 		{"ingress router cannot get egress policy", mtls(routerID), getEgress, codes.PermissionDenied},
 		{"ingress router cannot create worker", mtls(routerID), createWorker, codes.PermissionDenied},
 		{"ingress router cannot mint actor JWT", mtls(routerID), mintJWT, codes.PermissionDenied},
+		{"controller cannot mint actor JWT", mtls(controllerID), mintJWT, codes.PermissionDenied},
 		{"controller cannot mint actor certificate", mtls(controllerID), mintCert, codes.PermissionDenied},
 
 		// atelet reads egress policies for the worker that enforces them, and

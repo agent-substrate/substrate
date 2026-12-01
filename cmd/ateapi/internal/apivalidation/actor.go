@@ -16,6 +16,7 @@ package apivalidation
 
 import (
 	"context"
+	"crypto/sha256"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/preview"
@@ -80,6 +81,13 @@ func ValidateMintActorJWTRequest(ctx context.Context, gates *preview.Gates, req 
 	// Call the generated validation.
 	op := MakeCreateOp(ctx, gates)
 	return Validate_MintActorJwtRequest(ctx, op, nil, req, nil)
+}
+
+func ValidateCustom_MintActorJwtRequest_ClientCertificateSha256(_ context.Context, _ operation.Operation, p *field.Path, digest, _ []byte) field.ErrorList {
+	if len(digest) != 0 && len(digest) != sha256.Size {
+		return field.ErrorList{field.Invalid(p, len(digest), "must be a 32-byte SHA-256 digest")}
+	}
+	return nil
 }
 
 func ValidateMintActorCertificateRequest(ctx context.Context, gates *preview.Gates, req *ateapi.MintActorCertificateRequest) field.ErrorList {

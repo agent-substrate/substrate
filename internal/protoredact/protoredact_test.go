@@ -455,6 +455,7 @@ func TestSecretLikeFieldsAreLabeled(t *testing.T) {
 		"tokenexchange.TokenCacheKey.subject_jwt_audiences":            "audience strings for minting the subject token, not a token",
 		"tokenexchange.TokenCacheKey.subject_jwt_expiration_seconds":   "lifetime in seconds for minting the subject token, not a token",
 		"tokenexchange.TokenCacheKey.requested_token_type":             "RFC 8693 token type identifier, not a token",
+		"substrate.ateapi.v1.ClientCertificateSource.credential_uri":   "ate-secret:// reference to a credential, not the value",
 	}
 	forEachField(func(fd protoreflect.FieldDescriptor) {
 		if !secretLikeName.MatchString(string(fd.Name())) || isDebugRedact(fd) {

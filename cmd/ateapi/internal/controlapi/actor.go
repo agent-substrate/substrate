@@ -43,6 +43,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
+const actorCredentialClockSkew = 5 * time.Minute
+
 func (s *RPCService) CreateActor(ctx context.Context, req *ateapi.CreateActorRequest) (created *ateapi.Actor, err error) {
 	// First scrub any fields that users are not allowed to set, then fill the
 	// defaults so validation sees the final resource state.
@@ -588,9 +590,11 @@ func (s *RPCService) MintActorJwt(ctx context.Context, req *ateapi.MintActorJwtR
 		Subject:    fmt.Sprintf("%s/%s/%s", actoridjwt.KindActor.SubjectPrefix(), dbActor.GetMetadata().GetAtespace(), dbActor.GetMetadata().GetName()),
 		Audiences:  req.GetAudiences(),
 		Expiration: expiresAt,
-		NotBefore:  now.Add(-5 * time.Minute),
+		NotBefore:  now.Add(-actorCredentialClockSkew),
 		IssuedAt:   now,
 		JTI:        rand.Text(),
+
+		ClientCertificateSHA256: req.GetClientCertificateSha256(),
 
 		Substrate: actoridjwt.SubstrateClaims{
 			Atespace:  dbActor.GetMetadata().GetAtespace(),
@@ -661,7 +665,7 @@ func (s *RPCService) MintActorCertificate(ctx context.Context, req *ateapi.MintA
 			Atespace: dbActor.GetMetadata().GetAtespace(),
 			Name:     dbActor.GetMetadata().GetName(),
 		})},
-		NotBefore:             now,
+		NotBefore:             now.Add(-actorCredentialClockSkew),
 		NotAfter:              now.Add(time.Hour),
 		KeyUsage:              x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
