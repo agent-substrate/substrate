@@ -85,7 +85,9 @@ func fixtureAPI(t *testing.T) *model.API {
 				{Name: "token", Number: 1, TypeDisplay: "string", Kind: protoreflect.StringKind, Redacted: true},
 			}},
 			{FullName: "test.DoResponse", Name: "DoResponse"},
-			{FullName: "test.Widget", Name: "Widget", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Widgets"}},
+			{FullName: "test.Widget", Name: "Widget", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Widgets"}, Fields: []model.Field{
+				{Name: "foo", TypeDisplay: "Foo", Kind: protoreflect.MessageKind, TypeFullName: "test.Foo"},
+			}},
 			{FullName: "test.Gadget", Name: "Gadget", ResourceAnnotation: &model.ResourceAnnotation{Parents: []string{"Global", "Widget"}, Singleton: true, Plural: "Gadgets"}},
 		},
 		Enums: []model.Enum{
@@ -106,24 +108,33 @@ func TestRender_Anchors(t *testing.T) {
 	html := string(out.Body)
 
 	for _, id := range []string{
-		`id="method-test.Svc.Do"`,
-		`id="method-test.Svc.GetGlobalGadget"`,
-		`id="method-test.Svc.GetWidgetGadget"`,
-		`id="resource-test.Widget"`,
-		`id="resource-test.Global.Gadget"`,
-		`id="resource-test.Widget.Gadget"`,
-		`id="resource-test.Widget-fields"`,
-		`id="resource-test.Global.Gadget-fields"`,
-		`id="resource-test.Widget.Gadget-fields"`,
-		`id="msg-test.Foo"`,
-		`id="msg-test.DoRequest"`,
-		`id="msg-test.DoResponse"`,
-		`id="enum-test.Color"`,
-		`id="resource-test.dev.v1.Sprocket"`,
-		`id="resource-test.dev.v1.Sprocket-fields"`,
+		"method-test.Svc.Do",
+		"method-test.Svc.GetGlobalGadget",
+		"method-test.Svc.GetWidgetGadget",
+		"resource-test.Widget",
+		"resource-test.Global.Gadget",
+		"resource-test.Widget.Gadget",
+		"resource-test.Widget-fields",
+		"resource-test.Global.Gadget-fields",
+		"resource-test.Widget.Gadget-fields",
+		"msg-test.Foo",
+		"msg-test.DoRequest",
+		"msg-test.DoResponse",
+		"enum-test.Color",
+		"resource-test.dev.v1.Sprocket",
+		"resource-test.dev.v1.Sprocket-fields",
+		"resource-test.Widget.foo",
+		"resource-test.Widget.foo.message_field.token",
+		"method-test.Svc.Do.request.token",
+		"msg-test.Foo.scalar_field",
+		"enum-test.Color.RED",
+		"resource-test.dev.v1.Sprocket.spec.teeth",
 	} {
-		if !strings.Contains(html, id) {
+		if !strings.Contains(html, `id="`+id+`"`) {
 			t.Errorf("output missing anchor %s", id)
+		}
+		if !strings.Contains(html, `<a class="anchor-link" href="#`+id+`"`) {
+			t.Errorf("output missing permalink to %s", id)
 		}
 	}
 }
@@ -302,9 +313,10 @@ func TestRender_SearchIndexRoundTrips(t *testing.T) {
 		t.Fatalf("json.Unmarshal(search index) error = %v", err)
 	}
 
-	// 3 resource pages + 3 methods + 3 messages + 4 fields (Foo's and
-	// DoRequest's) + 1 enum + 1 enum value + 1 Kubernetes resource + 3 fields.
-	if want := 19; len(entries) != want {
+	// 3 resource pages + 1 field (Widget's) + 3 methods + 3 messages + 4
+	// fields (Foo's and DoRequest's) + 1 enum + 1 enum value + 1 Kubernetes
+	// resource + 3 fields.
+	if want := 20; len(entries) != want {
 		t.Fatalf("len(entries) = %d, want %d", len(entries), want)
 	}
 
@@ -312,12 +324,13 @@ func TestRender_SearchIndexRoundTrips(t *testing.T) {
 		Kind, Name, FullName, Anchor string
 	}{
 		{"message", "Foo", "test.Foo", "msg-test.Foo"},
-		{"field", "scalar_field", "test.Foo.scalar_field", "msg-test.Foo"},
-		{"enum value", "RED", "test.Color.RED", "enum-test.Color"},
+		{"field", "scalar_field", "test.Foo.scalar_field", "msg-test.Foo.scalar_field"},
+		{"field", "foo", "test.Widget.foo", "resource-test.Widget.foo"},
+		{"enum value", "RED", "test.Color.RED", "enum-test.Color.RED"},
 		{"resource", "Gadget", "test.Global.Gadget", "resource-test.Global.Gadget"},
 		{"method", "GetWidgetGadget", "test.Svc.GetWidgetGadget", "method-test.Svc.GetWidgetGadget"},
 		{"resource", "Sprocket", "test.dev.v1.Sprocket", "resource-test.dev.v1.Sprocket"},
-		{"field", "teeth", "test.dev.v1.Sprocket.spec.teeth", "resource-test.dev.v1.Sprocket"},
+		{"field", "teeth", "test.dev.v1.Sprocket.spec.teeth", "resource-test.dev.v1.Sprocket.spec.teeth"},
 	}
 	for _, w := range want {
 		found := false
@@ -329,6 +342,11 @@ func TestRender_SearchIndexRoundTrips(t *testing.T) {
 		}
 		if !found {
 			t.Errorf("search index missing entry %+v", w)
+		}
+	}
+	for _, e := range entries {
+		if !strings.Contains(html, `id="`+e.Anchor+`"`) {
+			t.Errorf("search index entry %s links to missing anchor %s", e.FullName, e.Anchor)
 		}
 	}
 }
@@ -364,5 +382,12 @@ func TestRender_RealAPISmoke(t *testing.T) {
 		if !strings.Contains(string(out.Body), want) {
 			t.Errorf("output does not mention %s", want)
 		}
+	}
+	seen := map[string]bool{}
+	for _, m := range regexp.MustCompile(` id="([^"]*)"`).FindAllStringSubmatch(string(out.Body), -1) {
+		if seen[m[1]] {
+			t.Errorf("id %q appears more than once", m[1])
+		}
+		seen[m[1]] = true
 	}
 }
