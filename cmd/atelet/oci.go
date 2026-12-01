@@ -29,7 +29,6 @@ import (
 	"time"
 
 	providerclient "github.com/ai-on-gke/image-provider-plugin/client"
-	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/moby/sys/user"
@@ -73,8 +72,6 @@ type imageSource struct {
 	cache *imagecache.Store
 	// provider is nil when --image-provider-socket is empty.
 	provider providerclient.Client
-	// keychain resolves the registry credentials the provider gets.
-	keychain authn.Keychain
 	// gates holds the --preview gates.
 	gates *preview.Gates
 	// leases tracks the provider leases taken but not yet recorded in a spec.
@@ -150,9 +147,6 @@ func (s imageSource) prepare(ctx context.Context, ref, leaseID, authKey string) 
 	// Only PrepareImage gets registry credentials, for an image the plugin
 	// agreed to serve.
 	prepCtx, cancel := context.WithTimeout(ctx, providerPrepareTimeout)
-	if s.keychain != nil {
-		prepCtx = providerclient.WithKeychainContext(prepCtx, s.keychain)
-	}
 	res, err := s.provider.PrepareImage(prepCtx, req)
 	cancel()
 	d := time.Since(start)
