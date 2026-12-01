@@ -563,7 +563,7 @@ func TestDeleteTag_GoldenTag(t *testing.T) {
 					tt.duringDelete(t, ctx, persistence, tag)
 				}}
 			}
-			s := &RPCService{gates: testGates, impl: newServiceImpl(persistence, nil, testGates), actorWorkflow: w}
+			s := &RPCService{gates: testGates, impl: newServiceImpl(persistence, testGates), actorWorkflow: w}
 			_, err := s.DeleteTag(ctx, &ateapi.DeleteTagRequest{Tag: tagRef.ToObjectRef()})
 			if code := apierror.Code(err); code != tt.wantCode {
 				t.Fatalf("DeleteTag = %v (code %v), want code %v", err, code, tt.wantCode)

@@ -317,15 +317,25 @@ func (h *Harness) serveVolumes(ac versioned.Interface) {
 	}
 }
 
-// ensureVolumeClass registers the harness's default ExternalVolumeClass if it
-// does not exist yet.
+// ensureVolumeClass registers the harness's default CsiDriver and
+// ExternalVolumeClass if they do not exist yet.
 func (h *Harness) ensureVolumeClass() {
 	h.t.Helper()
 	client := h.controlClient(ClientID(clientName), preview.DialOptionsWithOptIn()...)
+	driverResourceName := h.Volumes.StorageClass()
+	if _, err := client.CreateCsiDriver(h.ctx, &ateapi.CreateCsiDriverRequest{
+		CsiDriver: &ateapi.CsiDriver{
+			Metadata:           &ateapi.ResourceMetadata{Name: driverResourceName},
+			DriverName:         h.Volumes.Driver(),
+			ControllerEndpoint: &ateapi.CsiDriverEndpoint{Host: "127.0.0.1", Port: 50051},
+		},
+	}); err != nil && status.Code(err) != codes.AlreadyExists {
+		h.t.Fatalf("creating CsiDriver %s: %v", driverResourceName, err)
+	}
 	_, err := client.CreateExternalVolumeClass(h.ctx, &ateapi.CreateExternalVolumeClassRequest{
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: h.Volumes.StorageClass()},
-			Csi:      &ateapi.CsiExternalVolumeClass{DriverName: h.Volumes.Driver()},
+			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: driverResourceName}},
 		},
 	})
 	if err != nil && status.Code(err) != codes.AlreadyExists {

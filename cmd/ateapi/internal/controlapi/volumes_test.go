@@ -106,14 +106,18 @@ func TestInitialActorVolumes(t *testing.T) {
 	classes := &fakeExternalVolumeClassGetter{
 		classes: map[string]*ateapi.ExternalVolumeClass{
 			"standard": {
-				Csi: &ateapi.CsiExternalVolumeClass{DriverName: "mock-standard"},
+				Csi: &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-standard"}},
 			},
 			"fast": {
 				Csi: &ateapi.CsiExternalVolumeClass{
-					DriverName:   "mock-fast",
+					CsiDriver:    &ateapi.ObjectRef{Name: "csi-fast"},
 					MountOptions: []string{"noatime"},
 				},
 			},
+		},
+		drivers: map[string]*ateapi.CsiDriver{
+			"csi-standard": {DriverName: "mock-standard"},
+			"csi-fast":     {DriverName: "mock-fast"},
 		},
 	}
 	initVols, err := initialExternalVolumes(context.Background(), classes, tmpl)
@@ -230,7 +234,7 @@ func TestCreateActorVolumes(t *testing.T) {
 			classes: map[string]*ateapi.ExternalVolumeClass{
 				"standard": {
 					Csi: &ateapi.CsiExternalVolumeClass{
-						DriverName: "mock-standard",
+						CsiDriver: &ateapi.ObjectRef{Name: "csi-standard"},
 						Parameters: map[string]string{
 							"type":                      "pd-ssd",
 							"csi.storage.k8s.io/fstype": "ext4",
@@ -267,11 +271,17 @@ func TestCreateActorVolumes(t *testing.T) {
 			cls := tt.classes
 			if cls == nil {
 				cls = map[string]*ateapi.ExternalVolumeClass{
-					"standard": {Csi: &ateapi.CsiExternalVolumeClass{DriverName: "mock-standard"}},
-					"fast":     {Csi: &ateapi.CsiExternalVolumeClass{DriverName: "mock-fast"}},
+					"standard": {Csi: &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-standard"}}},
+					"fast":     {Csi: &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-fast"}}},
 				}
 			}
-			getter := &fakeExternalVolumeClassGetter{classes: cls}
+			getter := &fakeExternalVolumeClassGetter{
+				classes: cls,
+				drivers: map[string]*ateapi.CsiDriver{
+					"csi-standard": {DriverName: "mock-standard"},
+					"csi-fast":     {DriverName: "mock-fast"},
+				},
+			}
 			res, err := createActorVolumes(ctx, registry, getter, "actor-uid-123", tt.tmpl, tt.inputVolumes)
 			if (err != nil) != tt.wantErr {
 				t.Errorf("createActorVolumes() error = %v, wantErr %v", err, tt.wantErr)
@@ -500,7 +510,7 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 			t.Errorf("initialExternalVolumes() error = %v, want mention of legacy-sc and external_volume_class", err)
 		}
 
-		input := []*ateapi.ExternalVolumeStatus{{Name: "data-vol", VolumeType: "mock-standard"}}
+		input := []*ateapi.ActorExternalVolumeStatus{{Name: "data-vol", VolumeType: "mock-standard"}}
 		got, err := createActorVolumes(ctx, registry, classes, "actor-uid-123", legacy, input)
 		if code := apierror.Code(err); code != codes.FailedPrecondition {
 			t.Fatalf("createActorVolumes() code = %v, want %v; error = %v", code, codes.FailedPrecondition, err)
@@ -533,9 +543,14 @@ func TestCreateActorVolumesRejectsEmptyPluginID(t *testing.T) {
 	registry := &mockPluginRegistry{
 		plugins: map[string]volume.VolumePluginControlPlane{"mock-standard": emptyIDVolumePlugin{}},
 	}
-	classes := &fakeExternalVolumeClassGetter{classes: map[string]*ateapi.ExternalVolumeClass{
-		"standard": {Csi: &ateapi.CsiExternalVolumeClass{DriverName: "mock-standard"}},
-	}}
+	classes := &fakeExternalVolumeClassGetter{
+		classes: map[string]*ateapi.ExternalVolumeClass{
+			"standard": {Csi: &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-standard"}}},
+		},
+		drivers: map[string]*ateapi.CsiDriver{
+			"csi-standard": {DriverName: "mock-standard"},
+		},
+	}
 	input := []*ateapi.ActorExternalVolumeStatus{{Name: "data-vol", VolumeType: "mock-standard"}}
 
 	res, err := createActorVolumes(context.Background(), registry, classes, "actor-uid-123", tmpl, input)
@@ -937,7 +952,7 @@ func TestLegacyStorageClassTemplateLifecycle(t *testing.T) {
 		ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "legacy-tmpl"},
 		Status: &ateapi.ActorStatus{
 			State:           ateapi.ActorState_ACTOR_STATE_SUSPENDED,
-			ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "data", VolumeType: "mock-driver"}}},
+			ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{{Name: "data", VolumeType: "mock-driver"}}},
 		},
 	})
 	if _, err := svc.actorWorkflow.ensureVolumesCreated(ctx, resources.ActorRefFromActor(unprovisioned), unprovisioned, legacyTmpl); apierror.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), `"legacy-sc"`) {
@@ -951,7 +966,7 @@ func TestLegacyStorageClassTemplateLifecycle(t *testing.T) {
 		ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "legacy-tmpl"},
 		Status: &ateapi.ActorStatus{
 			State:           ateapi.ActorState_ACTOR_STATE_SUSPENDED,
-			ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "data", StorageVolumeId: "vol-existing", VolumeType: "mock-driver"}}},
+			ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{{Name: "data", StorageVolumeId: "vol-existing", VolumeType: "mock-driver"}}},
 		},
 	})
 	gotActor, err := svc.actorWorkflow.ensureVolumesCreated(ctx, resources.ActorRefFromActor(provisioned), provisioned, legacyTmpl)

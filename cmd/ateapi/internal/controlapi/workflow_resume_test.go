@@ -2194,9 +2194,16 @@ func TestEnsureVolumesCreated(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 			persistence := newTestPersistence(t)
+			if _, err := persistence.CreateCSIDriver(ctx, &ateapi.CsiDriver{
+				Metadata:           &ateapi.ResourceMetadata{Name: "csi-mock"},
+				DriverName:         "mock",
+				ControllerEndpoint: &ateapi.CsiDriverEndpoint{Host: "127.0.0.1", Port: 50051},
+			}); err != nil {
+				t.Fatalf("CreateCSIDriver: %v", err)
+			}
 			if _, err := persistence.CreateExternalVolumeClass(ctx, &ateapi.ExternalVolumeClass{
 				Metadata: &ateapi.ResourceMetadata{Name: "sc"},
-				Csi:      &ateapi.CsiExternalVolumeClass{DriverName: "mock"},
+				Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-mock"}},
 			}); err != nil {
 				t.Fatalf("CreateExternalVolumeClass: %v", err)
 			}
