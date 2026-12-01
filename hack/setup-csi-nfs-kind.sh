@@ -224,19 +224,13 @@ spec:
               path: trust-bundle.pem
 '
 
-# 6. Create NFS StorageClass (pointing to the in-cluster NFS server)
-# We wait for the NFS server service to get an IP first, but we can use its DNS name
-# since kube-dns should resolve it. The CSI driver will resolve it when provisioning.
-echo "Creating csi-nfs-sc StorageClass..."
-kubectl apply -f "${ROOT}/hack/third_party/csi-driver-nfs/deploy/example/storageclass-nfs.yaml"
-
-# 7. Wait for deployments to be ready
+# 6. Wait for deployments to be ready
 echo "Waiting for NFS server and CSI driver to be ready..."
 kubectl rollout status deployment/nfs-server -n default --timeout=120s
 kubectl rollout status deployment/csi-nfs-controller -n kube-system --timeout=120s
 kubectl rollout status daemonset/csi-nfs-node -n kube-system --timeout=120s
 
-# 8. Register the canonical CsiDriver when ExternalVolumes preview is enabled.
+# 7. Register the canonical CsiDriver when ExternalVolumes preview is enabled.
 if kubectl get deployment/ate-api-server -n "${ATE_NAMESPACE}" >/dev/null 2>&1; then
   kubectl rollout status deployment/ate-api-server -n "${ATE_NAMESPACE}" --timeout=120s
   echo "Registering csi-nfs CsiDriver..."
@@ -254,6 +248,34 @@ if kubectl get deployment/ate-api-server -n "${ATE_NAMESPACE}" >/dev/null 2>&1; 
   fi
 else
   echo "ate-api-server not found; skipping csi-nfs CsiDriver registration."
+fi
+
+# 8. Register the canonical ExternalVolumeClass when ate-api-server is deployed
+# and has the ExternalVolumes preview gate enabled.
+if kubectl get deployment/ate-api-server -n "${ATE_NAMESPACE}" >/dev/null 2>&1; then
+  kubectl rollout status deployment/ate-api-server -n "${ATE_NAMESPACE}" --timeout=120s
+  echo "Registering csi-nfs ExternalVolumeClass..."
+  if create_out="$(go -C "${ROOT}" run ./cmd/kubectl-ate --preview create external-volume-class -f "${ROOT}/hack/csi/external-volume-class-nfs.yaml" 2>&1)"; then
+    printf '%s\n' "${create_out}"
+  elif [[ "${create_out}" == *"code = FailedPrecondition"* && "${create_out}" == *"requires the ExternalVolumes preview gate"* ]]; then
+    echo "Warning: skipping csi-nfs ExternalVolumeClass registration: ate-api-server has ExternalVolumes preview gate disabled (deploy with --preview=ExternalVolumes to enable)." >&2
+  elif [[ "${create_out}" == *"code = AlreadyExists"* ]]; then
+    existing_json="$(go -C "${ROOT}" run ./cmd/kubectl-ate --preview get external-volume-class csi-nfs -o json)"
+    if ! printf '%s\n' "${existing_json}" | jq -e '
+      .csi.driverName == "nfs.csi.k8s.io" and
+      (.csi.parameters // {}) == {"server": "nfs-server.default.svc.cluster.local", "share": "/"} and
+      (.csi.mountOptions // []) == ["nfsvers=4.1"]
+    ' >/dev/null; then
+      echo "Error: ExternalVolumeClass csi-nfs already exists with a different spec than ${ROOT}/hack/csi/external-volume-class-nfs.yaml; delete and recreate it." >&2
+      exit 1
+    fi
+    echo "ExternalVolumeClass csi-nfs already exists; keeping it."
+  else
+    printf '%s\n' "${create_out}" >&2
+    exit 1
+  fi
+else
+  echo "ate-api-server not found; skipping csi-nfs ExternalVolumeClass registration."
 fi
 
 # 9. Restart atelet to ensure it reconnects to the new CSI socket.
