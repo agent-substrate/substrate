@@ -3604,24 +3604,37 @@ func TestCreateActor_FromDeletingTag(t *testing.T) {
 	}
 }
 
-// Deleting a live template's golden tag fails with FAILED_PRECONDITION and
-// leaves the tag, so actors created without a sourceTag still start from it.
-func TestDeleteTag_GoldenTagOfLiveTemplate(t *testing.T) {
+// Creating an actor from a template whose golden tag's delete failed partway,
+// leaving it marked for deletion, fails with FAILED_PRECONDITION. A
+// DeleteActorTemplate that fails to clean up the golden tag's snapshot leaves
+// the golden tag in that state.
+func TestCreateActor_GoldenTagDeleting(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t)
 	as := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
 	tmpl := h.NewTemplate(as, pool)
-	golden := tmpl.GetStatus().GetGoldenSnapshotStatus().GetGoldenTag()
+	tmplRef := &ateapi.ObjectRef{Atespace: as, Name: tmpl.GetMetadata().GetName()}
+	h.ObjectStore.On(harness.ObjectStoreCleanupSnapshot).FailNext(harness.ErrStorageFailed)
+	if _, err := h.Control.DeleteActorTemplate(t.Context(), &ateapi.DeleteActorTemplateRequest{ActorTemplate: tmplRef}); err == nil {
+		t.Fatal("DeleteActorTemplate succeeded despite failing object storage")
+	}
+	golden, err := h.Control.GetTag(t.Context(), &ateapi.GetTagRequest{Tag: tmpl.GetStatus().GetGoldenSnapshotStatus().GetGoldenTag()})
+	if err != nil {
+		t.Fatalf("GetTag of the golden tag after a failed template delete: %v", err)
+	}
+	if golden.GetMetadata().GetDeleteTime() == nil {
+		t.Fatal("golden tag after a failed template delete has no delete time")
+	}
 
-	if _, err := h.Control.DeleteTag(t.Context(), &ateapi.DeleteTagRequest{Tag: golden}); status.Code(err) != codes.FailedPrecondition {
-		t.Fatalf("DeleteTag of the golden tag = %v, want FailedPrecondition", err)
+	_, err = h.Control.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-a"},
+		ActorTemplate: tmplRef,
+	}})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("CreateActor while the golden tag is being deleted = %v, want FailedPrecondition", err)
 	}
-	if _, err := h.Control.GetTag(t.Context(), &ateapi.GetTagRequest{Tag: golden}); err != nil {
-		t.Fatalf("GetTag after a refused delete: %v", err)
-	}
-	h.NewActor(as, tmpl)
 }
 
 // Suspends, synchronously, a resumed actor that holds a snapshot of its own.

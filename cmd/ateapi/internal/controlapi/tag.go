@@ -214,38 +214,40 @@ func (s *RPCService) DeleteTag(ctx context.Context, req *ateapi.DeleteTagRequest
 		return nil, err
 	}
 	precondition := toDeletePreconditions(req.GetOptions())
-	if goldenTemplateUID(tag) != "" && precondition.Version == 0 {
-		// The check read the tag before ActorWorkflow.DeleteTag takes the tag
-		// lease. Pin the tag it read, so a golden tag that finishes in between
-		// fails the delete with Aborted.
+	// The check read the tag before ActorWorkflow.DeleteTag takes the tag
+	// lease. Pin the tag it read where the caller set no guard, so a tag that
+	// changes in between, such as a golden tag finishing or replacing it,
+	// fails the delete with Aborted.
+	if precondition.UID == "" {
+		precondition.UID = tag.GetMetadata().GetUid()
+	}
+	if precondition.Version == 0 {
 		precondition.Version = tag.GetMetadata().GetVersion()
-		if precondition.UID == "" {
-			precondition.UID = tag.GetMetadata().GetUid()
-		}
 	}
 	return s.actorWorkflow.DeleteTag(ctx, tagRef, precondition)
 }
 
-// checkNotLiveGoldenTag refuses to delete the finished golden tag of an
-// ActorTemplate that still exists. CreateActor without a sourceTag starts from
-// that tag, and the template controller does not build a new one once the
-// template records it, so deleting it would break CreateActor for the template
-// until the template is recreated.
+// checkNotLiveGoldenTag refuses to delete a live ActorTemplate's golden tag:
+// the tag the template records, which CreateActor without a sourceTag starts
+// from, or a finished golden tag the template controller is about to record.
+// The controller records that tag without checking that it still exists, and
+// does not build a new golden once it has recorded one, so deleting either
+// would break CreateActor for the template until it is recreated.
 //
-// DeleteActorTemplate removes the golden tag through ActorWorkflow.DeleteTag,
-// not this RPC, so deleting the template still works. An unfinished golden tag
-// may still be deleted: the template controller deletes one itself before it
-// retries the copy. So may one already marked for deletion, which CreateActor
-// rejects, so that a delete that failed partway can finish.
+// Every other tag may be deleted: one the template doesn't use, an unfinished
+// golden tag (the controller deletes one itself before it retries the copy),
+// the golden tag of a template whose golden failed, and one already marked for
+// deletion, which CreateActor rejects, so that a delete that failed partway
+// can finish. DeleteActorTemplate removes the golden tag through
+// ActorWorkflow.DeleteTag, not this RPC.
 func (s *RPCService) checkNotLiveGoldenTag(ctx context.Context, tag *ateapi.Tag) error {
+	// A golden tag is named after the template it was captured under, so no
+	// other tag needs the template lookup.
+	templateUID := tag.GetStatus().GetActorTemplateUid()
+	if templateUID == "" || tag.GetMetadata().GetName() != templateUID || tag.GetMetadata().GetDeleteTime() != nil {
+		return nil
+	}
 	tagRef := resources.TagRefFromTag(tag)
-	templateUID := goldenTemplateUID(tag)
-	if templateUID == "" || tag.GetMetadata().GetDeleteTime() != nil {
-		return nil
-	}
-	if tagDurableSnapshotURI(tag, ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED) == "" {
-		return nil
-	}
 	tmpl, err := s.findActorTemplateByUID(ctx, tagRef.Atespace, templateUID)
 	if err != nil {
 		return err
@@ -253,17 +255,23 @@ func (s *RPCService) checkNotLiveGoldenTag(ctx context.Context, tag *ateapi.Tag)
 	if tmpl == nil || tmpl.GetMetadata().GetDeleteTime() != nil {
 		return nil
 	}
+	golden := tmpl.GetStatus().GetGoldenSnapshotStatus()
+	if recorded := golden.GetGoldenTag(); recorded != nil {
+		if resources.TagRefFromObjectRef(recorded) != tagRef {
+			return nil
+		}
+	} else if golden.GetErrorMessage() != "" || !isFinishedGoldenTag(tag, tmpl) {
+		return nil
+	}
 	return apierror.FailedPrecondition("Tag %s is the golden snapshot of ActorTemplate %s; delete the ActorTemplate to remove it", tagRef, resources.ActorTemplateRefFromActorTemplate(tmpl))
 }
 
-// goldenTemplateUID returns the UID of the template tag was captured under if
-// tag is named after it, as a golden tag is, or "" otherwise.
-func goldenTemplateUID(tag *ateapi.Tag) string {
-	uid := tag.GetStatus().GetActorTemplateUid()
-	if uid == "" || tag.GetMetadata().GetName() != uid {
-		return ""
-	}
-	return uid
+// isFinishedGoldenTag reports whether tag is a finished copy of tmpl's golden
+// actor, which the template controller records as tmpl's golden tag.
+func isFinishedGoldenTag(tag *ateapi.Tag, tmpl *ateapi.ActorTemplate) bool {
+	goldenActor := resources.ActorRef{Atespace: tmpl.GetMetadata().GetAtespace(), Name: tmpl.GetMetadata().GetUid()}
+	return resources.ActorRefFromObjectRef(tag.GetSourceActor()) == goldenActor &&
+		tagDurableSnapshotURI(tag, ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED) != ""
 }
 
 // findActorTemplateByUID returns the ActorTemplate in atespace with the given

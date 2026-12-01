@@ -22,6 +22,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -469,8 +470,9 @@ func TestUpdateTagStatus(t *testing.T) {
 	}
 }
 
-// TestDeleteTag_GoldenTag checks that DeleteTag refuses the finished golden
-// tag of a live ActorTemplate and deletes every other tag.
+// TestDeleteTag_GoldenTag checks that DeleteTag refuses the golden tag a live
+// ActorTemplate records, or the finished one it is about to record, and
+// deletes every other tag.
 func TestDeleteTag_GoldenTag(t *testing.T) {
 	const missingTemplateUID = "00000000-0000-4000-8000-000000000000"
 	tests := []struct {
@@ -478,21 +480,31 @@ func TestDeleteTag_GoldenTag(t *testing.T) {
 		// tagName and tagTemplateUID default to the template's UID.
 		tagName        string
 		tagTemplateUID string
-		pending        bool
-		deleteTemplate bool
-		// finishDuringDelete finishes the tag after DeleteTag checks it and
-		// before the workflow marks it for deletion.
-		finishDuringDelete bool
-		markedForDeletion  bool
-		wantCode           codes.Code
+		// fromUserActor takes the tag from an ordinary actor of the template,
+		// not its golden actor.
+		fromUserActor     bool
+		pending           bool
+		recorded          bool
+		templateFailed    bool
+		deleteTemplate    bool
+		markedForDeletion bool
+		// duringDelete changes the tag after DeleteTag checks it and before
+		// the workflow marks it for deletion.
+		duringDelete func(t *testing.T, ctx context.Context, persistence store.Interface, tag *ateapi.Tag)
+		wantCode     codes.Code
 	}{
-		{name: "golden tag of a live template", wantCode: codes.FailedPrecondition},
+		{name: "golden tag the template records", recorded: true, wantCode: codes.FailedPrecondition},
+		{name: "finished golden tag the template has not recorded yet", wantCode: codes.FailedPrecondition},
 		{name: "unfinished golden tag", pending: true, wantCode: codes.OK},
-		{name: "golden tag finished during the delete", pending: true, finishDuringDelete: true, wantCode: codes.Aborted},
-		{name: "golden tag whose delete failed partway", markedForDeletion: true, wantCode: codes.OK},
-		{name: "golden tag of a template being deleted", deleteTemplate: true, wantCode: codes.OK},
+		{name: "golden tag finished during the delete", pending: true, duringDelete: finishTag, wantCode: codes.Aborted},
+		{name: "golden tag of a template whose golden failed", templateFailed: true, wantCode: codes.OK},
+		{name: "golden tag whose delete failed partway", recorded: true, markedForDeletion: true, wantCode: codes.OK},
+		{name: "golden tag of a template being deleted", recorded: true, deleteTemplate: true, wantCode: codes.OK},
 		{name: "golden tag of a missing template", tagName: missingTemplateUID, tagTemplateUID: missingTemplateUID, wantCode: codes.OK},
-		{name: "ordinary tag taken under the template", tagName: "v1", wantCode: codes.OK},
+		{name: "user tag named after the template", fromUserActor: true, wantCode: codes.OK},
+		{name: "user tag named after the template after its golden failed", fromUserActor: true, templateFailed: true, wantCode: codes.OK},
+		{name: "user tag replaced by the golden tag during the delete", fromUserActor: true, duringDelete: replaceWithGoldenTag, wantCode: codes.Aborted},
+		{name: "ordinary tag taken under the template", tagName: "v1", fromUserActor: true, wantCode: codes.OK},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -500,11 +512,6 @@ func TestDeleteTag_GoldenTag(t *testing.T) {
 			persistence := newTestPersistence(t)
 			template := seedSubstrateTemplate(t, ctx, persistence, "tmpl")
 			templateUID := template.GetMetadata().GetUid()
-			if tt.deleteTemplate {
-				if _, err := persistence.MarkActorTemplateForDeletion(ctx, resources.ActorTemplateRefFromActorTemplate(template), store.Precondition{}, nil); err != nil {
-					t.Fatalf("MarkActorTemplateForDeletion: %v", err)
-				}
-			}
 			tagName, tagTemplateUID := tt.tagName, tt.tagTemplateUID
 			if tagName == "" {
 				tagName = templateUID
@@ -517,31 +524,51 @@ func TestDeleteTag_GoldenTag(t *testing.T) {
 			if tt.pending {
 				seeded = newPendingTestTag(t, tagName, actor)
 			}
+			if !tt.fromUserActor {
+				seeded.SourceActor = &ateapi.ObjectRef{Atespace: "team-a", Name: tagTemplateUID}
+			}
 			seeded.Status.ActorTemplateUid = tagTemplateUID
 			tag := storetest.MustCreateTag(t, ctx, persistence, seeded)
+			tagRef := resources.TagRefFromTag(tag)
+
+			if tt.recorded || tt.templateFailed {
+				templateRef := resources.ActorTemplateRefFromActorTemplate(template)
+				if _, err := persistence.UpdateActorTemplate(ctx, templateRef, store.PreconditionFrom(template), func(dbTemplate *ateapi.ActorTemplate) error {
+					dbTemplate.Status = &ateapi.ActorTemplateStatus{GoldenSnapshotStatus: &ateapi.GoldenSnapshotStatus{}}
+					if tt.recorded {
+						dbTemplate.Status.GoldenSnapshotStatus.GoldenTag = tagRef.ToObjectRef()
+					}
+					if tt.templateFailed {
+						dbTemplate.Status.GoldenSnapshotStatus.ErrorMessage = "golden tag belongs to another actor or template"
+					}
+					return nil
+				}); err != nil {
+					t.Fatalf("UpdateActorTemplate: %v", err)
+				}
+			}
+			if tt.deleteTemplate {
+				if _, err := persistence.MarkActorTemplateForDeletion(ctx, resources.ActorTemplateRefFromActorTemplate(template), store.Precondition{}, nil); err != nil {
+					t.Fatalf("MarkActorTemplateForDeletion: %v", err)
+				}
+			}
 			if tt.markedForDeletion {
-				if _, err := persistence.MarkTagForDeletion(ctx, resources.TagRefFromTag(tag), store.Precondition{}, nil); err != nil {
+				if _, err := persistence.MarkTagForDeletion(ctx, tagRef, store.Precondition{}, nil); err != nil {
 					t.Fatalf("MarkTagForDeletion: %v", err)
 				}
 			}
 
 			w, _ := newFinalizeWorkflow(persistence)
-			if tt.finishDuringDelete {
+			if tt.duringDelete != nil {
 				w.store = &beforeMarkTagStore{Interface: persistence, before: func() {
-					if _, err := persistence.UpdateTag(ctx, resources.TagRefFromTag(tag), store.PreconditionFrom(tag), func(toUpdate *ateapi.Tag) error {
-						toUpdate.Status.Snapshot.DurableSnapshot.State = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
-						return nil
-					}); err != nil {
-						t.Errorf("finishing the tag: %v", err)
-					}
+					tt.duringDelete(t, ctx, persistence, tag)
 				}}
 			}
 			s := &RPCService{gates: testGates, impl: newServiceImpl(persistence, nil, testGates), actorWorkflow: w}
-			_, err := s.DeleteTag(ctx, &ateapi.DeleteTagRequest{Tag: resources.TagRefFromTag(tag).ToObjectRef()})
+			_, err := s.DeleteTag(ctx, &ateapi.DeleteTagRequest{Tag: tagRef.ToObjectRef()})
 			if code := apierror.Code(err); code != tt.wantCode {
 				t.Fatalf("DeleteTag = %v (code %v), want code %v", err, code, tt.wantCode)
 			}
-			_, err = persistence.GetTag(ctx, resources.TagRefFromTag(tag))
+			_, err = persistence.GetTag(ctx, tagRef)
 			if tt.wantCode == codes.OK {
 				if !errors.Is(err, store.ErrNotFound) {
 					t.Errorf("GetTag after DeleteTag = %v, want ErrNotFound", err)
@@ -551,6 +578,36 @@ func TestDeleteTag_GoldenTag(t *testing.T) {
 			}
 		})
 	}
+}
+
+// finishTag completes the copy of a pending tag.
+func finishTag(t *testing.T, ctx context.Context, persistence store.Interface, tag *ateapi.Tag) {
+	t.Helper()
+	if _, err := persistence.UpdateTag(ctx, resources.TagRefFromTag(tag), store.PreconditionFrom(tag), func(toUpdate *ateapi.Tag) error {
+		toUpdate.Status.Snapshot.DurableSnapshot.State = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
+		return nil
+	}); err != nil {
+		t.Errorf("finishing the tag: %v", err)
+	}
+}
+
+// replaceWithGoldenTag deletes tag and creates, under its name, a finished copy
+// of the golden actor of the template the tag was taken under.
+func replaceWithGoldenTag(t *testing.T, ctx context.Context, persistence store.Interface, tag *ateapi.Tag) {
+	t.Helper()
+	tagRef := resources.TagRefFromTag(tag)
+	if _, err := persistence.MarkTagForDeletion(ctx, tagRef, store.Precondition{}, nil); err != nil {
+		t.Errorf("MarkTagForDeletion: %v", err)
+		return
+	}
+	if _, err := persistence.DeleteTag(ctx, tagRef, store.Precondition{}); err != nil {
+		t.Errorf("DeleteTag: %v", err)
+		return
+	}
+	golden := proto.CloneOf(tag)
+	golden.Metadata = &ateapi.ResourceMetadata{Atespace: tagRef.Atespace, Name: tagRef.Name}
+	golden.SourceActor = &ateapi.ObjectRef{Atespace: tagRef.Atespace, Name: tag.GetStatus().GetActorTemplateUid()}
+	storetest.MustCreateTag(t, ctx, persistence, golden)
 }
 
 // beforeMarkTagStore calls before ahead of the first MarkTagForDeletion.

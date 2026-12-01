@@ -680,8 +680,8 @@ When an `ActorTemplate` is created with golden snapshots enabled:
 
 Golden actors follow ordinary lifecycle and ingress policies and appear in
 Actor lists. Leave these resources to the controller: modifying or deleting
-them can interrupt Golden creation. `DeleteTag` refuses a finished Golden tag
-with `FailedPrecondition` while its template exists, because actors created
+them can interrupt Golden creation. While a template exists, `DeleteTag`
+refuses its Golden tag with `FailedPrecondition`, because actors created
 without a `sourceTag` start from it. It still finishes a delete of that tag
 that failed partway. `DeleteActorTemplate` collects its Golden tag and any
 unfinished Golden actor.
