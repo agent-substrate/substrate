@@ -346,8 +346,11 @@ type GetPluginInfoResponse struct {
 	ProviderName string `protobuf:"bytes,1,opt,name=provider_name,json=providerName,proto3" json:"provider_name,omitempty"`
 	// state is the plugin's lifecycle state.
 	State PluginState `protobuf:"varint,2,opt,name=state,proto3,enum=imageprovider.v1alpha1.PluginState" json:"state,omitempty"`
+	// instance_id changes every time the plugin starts, including upgrades. A
+	// caller that sees a new instance_id calls ReconcileImages.
+	InstanceId string `protobuf:"bytes,3,opt,name=instance_id,json=instanceId,proto3" json:"instance_id,omitempty"`
 	// extensions is for customized forks only. See the service comment.
-	Extensions    []*anypb.Any `protobuf:"bytes,3,rep,name=extensions,proto3" json:"extensions,omitempty"`
+	Extensions    []*anypb.Any `protobuf:"bytes,4,rep,name=extensions,proto3" json:"extensions,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -394,6 +397,13 @@ func (x *GetPluginInfoResponse) GetState() PluginState {
 		return x.State
 	}
 	return PluginState_PLUGIN_STATE_UNSPECIFIED
+}
+
+func (x *GetPluginInfoResponse) GetInstanceId() string {
+	if x != nil {
+		return x.InstanceId
+	}
+	return ""
 }
 
 func (x *GetPluginInfoResponse) GetExtensions() []*anypb.Any {
@@ -536,7 +546,12 @@ func (x *CanProvideResponse) GetExtensions() []*anypb.Any {
 type PrepareImageRequest struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
 	ImageRef string                 `protobuf:"bytes,1,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
-	Auth     *RegistryAuth          `protobuf:"bytes,2,opt,name=auth,proto3" json:"auth,omitempty"`
+	// auth is the registry credentials for image_ref. The plugin uses them to
+	// prepare an image it does not hold yet. It keeps them for auth_key only
+	// if it holds no credentials for auth_key under mount_root. It never
+	// replaces credentials it holds, so a PrepareImage with empty or older
+	// credentials cannot downgrade other leases.
+	Auth *RegistryAuth `protobuf:"bytes,2,opt,name=auth,proto3" json:"auth,omitempty"`
 	// form is the image form to return.
 	Form ImageForm `protobuf:"varint,3,opt,name=form,proto3,enum=imageprovider.v1alpha1.ImageForm" json:"form,omitempty"`
 	// lease_id names the lease this call takes, for example from the workload
@@ -546,7 +561,8 @@ type PrepareImageRequest struct {
 	// A lease is one user's hold on the image. An image can have many leases.
 	// All leases on an image under one mount_root share one read-only copy,
 	// such as one Rootfs.dir. The plugin keeps the image while any lease holds
-	// it.
+	// it. A lease has no TTL. It lasts until ReleaseImage releases it or
+	// ReconcileImages drops it.
 	//
 	// If the plugin already holds the lease for this image_ref, form and
 	// auth_key, PrepareImage returns the image again and takes no new lease,
@@ -559,11 +575,10 @@ type PrepareImageRequest struct {
 	// empty.
 	MountRoot string `protobuf:"bytes,5,opt,name=mount_root,json=mountRoot,proto3" json:"mount_root,omitempty"`
 	// auth_key names the credentials in auth. Leases with the same auth_key
-	// under mount_root share one set of credentials, and auth replaces the
-	// set the plugin holds for auth_key. One RefreshAuth refreshes them all.
-	// The caller gives two leases the same auth_key only if either may use the
-	// other's credentials, for example for the same registry repository. It
-	// must not be empty.
+	// under mount_root share one set of credentials, and one RefreshAuth
+	// refreshes them all. The caller gives two leases the same auth_key only
+	// if either may use the other's credentials, for example for the same
+	// registry repository. It must not be empty.
 	AuthKey string `protobuf:"bytes,6,opt,name=auth_key,json=authKey,proto3" json:"auth_key,omitempty"`
 	// extensions is for customized forks only. See the service comment.
 	Extensions    []*anypb.Any `protobuf:"bytes,7,rep,name=extensions,proto3" json:"extensions,omitempty"`
@@ -660,8 +675,8 @@ type Rootfs struct {
 	// must be at most one stacking filesystem, such as overlayfs, deep.
 	//
 	// dir depends only on mount_root, image_digest and form, so it stays the
-	// same across plugin restarts. A lease that a restarted plugin restores
-	// has its image at the same dir.
+	// same across plugin restarts, including upgrades such as a RollingUpdate.
+	// A lease that a restarted plugin restores has its image at the same dir.
 	Dir           string `protobuf:"bytes,1,opt,name=dir,proto3" json:"dir,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1054,13 +1069,13 @@ func (x *ReconcileImagesRequest) GetExtensions() []*anypb.Any {
 	return nil
 }
 
-// LostLease is an active lease that ReconcileImages could not restore.
+// LostLease is an active lease that the plugin lost for good.
 type LostLease struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// lease_id is the lease's lease_id in active_leases.
 	LeaseId string `protobuf:"bytes,1,opt,name=lease_id,json=leaseId,proto3" json:"lease_id,omitempty"`
-	// message says why the plugin could not restore the lease, for example
-	// because it has no record of the lease or the image is gone from disk.
+	// message says why the plugin lost the lease, for example because it has
+	// no record of the lease or the image's data is gone.
 	Message string `protobuf:"bytes,2,opt,name=message,proto3" json:"message,omitempty"`
 	// extensions is for customized forks only. See the service comment.
 	Extensions    []*anypb.Any `protobuf:"bytes,3,rep,name=extensions,proto3" json:"extensions,omitempty"`
@@ -1121,9 +1136,10 @@ func (x *LostLease) GetExtensions() []*anypb.Any {
 
 type ReconcileImagesResponse struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// lost_leases are the active_leases that the plugin could not restore.
-	// The plugin does not hold them, and their images may be gone. The caller
-	// stops the workloads that hold them.
+	// lost_leases are the active_leases that the plugin lost for good: it has
+	// no record of the lease, or the image's data is gone. The plugin does not
+	// hold them. The caller stops the workloads that hold them. If the plugin
+	// cannot tell yet, ReconcileImages fails with codes.Unavailable instead.
 	LostLeases []*LostLease `protobuf:"bytes,1,rep,name=lost_leases,json=lostLeases,proto3" json:"lost_leases,omitempty"`
 	// auth_refresh_required are the auth_keys of the restored leases that need
 	// fresh credentials now, for example because the plugin restarted and lost
@@ -1190,7 +1206,8 @@ type RefreshAuthRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// auth_key is an auth_key the caller passed to PrepareImage.
 	AuthKey string `protobuf:"bytes,1,opt,name=auth_key,json=authKey,proto3" json:"auth_key,omitempty"`
-	// auth replaces the credentials of every lease with auth_key.
+	// auth replaces the credentials of every lease with auth_key. It must not
+	// be empty.
 	Auth *RegistryAuth `protobuf:"bytes,2,opt,name=auth,proto3" json:"auth,omitempty"`
 	// mount_root is the mount_root the caller passed to PrepareImage.
 	MountRoot string `protobuf:"bytes,3,opt,name=mount_root,json=mountRoot,proto3" json:"mount_root,omitempty"`
@@ -1329,12 +1346,14 @@ const file_imageprovider_v1alpha1_image_provider_proto_rawDesc = "" +
 	"\x14GetPluginInfoRequest\x124\n" +
 	"\n" +
 	"extensions\x18\x01 \x03(\v2\x14.google.protobuf.AnyR\n" +
-	"extensions\"\xad\x01\n" +
+	"extensions\"\xce\x01\n" +
 	"\x15GetPluginInfoResponse\x12#\n" +
 	"\rprovider_name\x18\x01 \x01(\tR\fproviderName\x129\n" +
-	"\x05state\x18\x02 \x01(\x0e2#.imageprovider.v1alpha1.PluginStateR\x05state\x124\n" +
+	"\x05state\x18\x02 \x01(\x0e2#.imageprovider.v1alpha1.PluginStateR\x05state\x12\x1f\n" +
+	"\vinstance_id\x18\x03 \x01(\tR\n" +
+	"instanceId\x124\n" +
 	"\n" +
-	"extensions\x18\x03 \x03(\v2\x14.google.protobuf.AnyR\n" +
+	"extensions\x18\x04 \x03(\v2\x14.google.protobuf.AnyR\n" +
 	"extensions\"\xbc\x01\n" +
 	"\x11CanProvideRequest\x12\x1b\n" +
 	"\timage_ref\x18\x01 \x01(\tR\bimageRef\x125\n" +
