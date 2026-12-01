@@ -60,6 +60,12 @@ type VolumePluginRegistry interface {
 	GetPlugin(ctx context.Context, name string) (volume.VolumePluginControlPlane, error)
 }
 
+// SubjectChecker checks that subject, such as "atespace:team-a", has relation
+// on object. *authz.Authorizer implements it.
+type SubjectChecker interface {
+	CheckSubject(ctx context.Context, subject, relation, object string) error
+}
+
 // NewRPCService creates an instance of the ControlServer service. This is what
 // implements the outward-facing RPC interface. It also returns the ServiceImpl
 // the service uses, for in-process writers such as the ActorTemplateReconciler.
@@ -76,6 +82,10 @@ type VolumePluginRegistry interface {
 // resolveSnapshotLocation.
 //
 // gates are ate-api-server's preview gates.
+//
+// subjectChecker checks that an actor's atespace may reference the
+// ExternalVolumeClasses its template uses. nil skips the check; only test
+// servers that run without authz pass nil.
 func NewRPCService(
 	persistence store.Interface,
 	workerCache *workercache.Cache,
@@ -89,9 +99,11 @@ func NewRPCService(
 	actorIDJWTPool localjwtauthority.Pool,
 	snapshotLocation string,
 	gates *preview.Gates,
+	subjectChecker SubjectChecker,
 ) (*RPCService, *ServiceImpl) {
 	impl := newServiceImpl(persistence, gates)
 	impl.clusterSnapshotLocation = snapshotLocation
+	impl.subjectChecker = subjectChecker
 	s := &RPCService{
 		impl:                  impl,
 		workerCache:           workerCache,
@@ -106,6 +118,7 @@ func NewRPCService(
 	}
 	s.actorWorkflow = NewActorWorkflow(impl, workerCache, dialer, instruments, egressGatewayAddress, s, objectStorePlugin, gates)
 	s.actorWorkflow.clusterSnapshotLocation = snapshotLocation
+	s.actorWorkflow.subjectChecker = subjectChecker
 	s.workerWorkflow = NewWorkerWorkflow(impl, dialer, gates)
 	return s, impl
 }
@@ -140,6 +153,10 @@ type serviceStore interface {
 	GetAtespaceAccessPolicy(ctx context.Context, name string) (*ateapi.AccessPolicy, error)
 	UpdateAtespaceAccessPolicy(ctx context.Context, name string, precondition store.Precondition, mutate func(*ateapi.AccessPolicy) error) (*ateapi.AccessPolicy, error)
 	DeleteAtespaceAccessPolicy(ctx context.Context, name string, precondition store.Precondition) (*ateapi.AccessPolicy, error)
+	CreateExternalVolumeClassAccessPolicy(ctx context.Context, name string, policy *ateapi.AccessPolicy) (*ateapi.AccessPolicy, error)
+	GetExternalVolumeClassAccessPolicy(ctx context.Context, name string) (*ateapi.AccessPolicy, error)
+	UpdateExternalVolumeClassAccessPolicy(ctx context.Context, name string, precondition store.Precondition, mutate func(*ateapi.AccessPolicy) error) (*ateapi.AccessPolicy, error)
+	DeleteExternalVolumeClassAccessPolicy(ctx context.Context, name string, precondition store.Precondition) (*ateapi.AccessPolicy, error)
 	CreateActorTemplate(ctx context.Context, template *ateapi.ActorTemplate) (*ateapi.ActorTemplate, error)
 	GetActorTemplate(ctx context.Context, templateRef resources.ActorTemplateRef) (*ateapi.ActorTemplate, error)
 	ListActorTemplates(ctx context.Context, atespace string, opts store.ListOptions) (store.ListResponse[*ateapi.ActorTemplate], error)
@@ -187,6 +204,9 @@ type ServiceImpl struct {
 	clusterSnapshotLocation string
 
 	gates *preview.Gates
+	// subjectChecker checks ExternalVolumeClass references; nil skips the
+	// check.
+	subjectChecker SubjectChecker
 }
 
 var _ store.Interface = (*ServiceImpl)(nil)

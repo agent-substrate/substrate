@@ -116,6 +116,9 @@ type ActorWorkflow struct {
 	objectStorePlugin       objectstore.ControlProviderClient
 	clusterSnapshotLocation string
 	gates                   *preview.Gates
+	// subjectChecker rechecks ExternalVolumeClass references before first
+	// provisioning; nil skips the check.
+	subjectChecker SubjectChecker
 }
 
 // NewActorWorkflow creates a new ActorWorkflow. instruments may be nil.

@@ -3727,6 +3727,7 @@ func TestActorLifecycle_WithExternalVolumeClass(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateExternalVolumeClass: %v", err)
 	}
+	h.GrantExternalVolumeClass("evc-gold", as)
 
 	tmpl := h.NewTemplate(as, pool, func(tmpl *ateapi.ActorTemplate) {
 		tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{
@@ -3794,12 +3795,21 @@ func TestActorLifecycle_WithExternalVolumeClass(t *testing.T) {
 	}
 }
 
-// Creating an actor whose template names an ExternalVolumeClass that does not
-// exist fails with FAILED_PRECONDITION and creates no actor.
+// Creating an actor whose template names an ExternalVolumeClass that was
+// deleted fails with PERMISSION_DENIED and creates no actor.
 func TestCreateActor_MissingExternalVolumeClass(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t, harness.WithPreviewClient())
 	as := h.CreateAtespace("team-a")
+	if _, err := h.Control.CreateExternalVolumeClass(t.Context(), &ateapi.CreateExternalVolumeClassRequest{
+		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
+			Metadata: &ateapi.ResourceMetadata{Name: "evc-missing"},
+			Csi:      &ateapi.CsiExternalVolumeClass{DriverName: h.Volumes.Driver()},
+		},
+	}); err != nil {
+		t.Fatalf("CreateExternalVolumeClass: %v", err)
+	}
+	h.GrantExternalVolumeClass("evc-missing", as)
 	if _, err := h.Control.CreateActorTemplate(t.Context(), &ateapi.CreateActorTemplateRequest{ActorTemplate: &ateapi.ActorTemplate{
 		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: "tmpl-a"},
 		Containers: []*ateapi.Container{{
@@ -3820,6 +3830,11 @@ func TestCreateActor_MissingExternalVolumeClass(t *testing.T) {
 	}}); err != nil {
 		t.Fatalf("CreateActorTemplate: %v", err)
 	}
+	if _, err := h.Control.DeleteExternalVolumeClass(t.Context(), &ateapi.DeleteExternalVolumeClassRequest{
+		ExternalVolumeClass: &ateapi.ObjectRef{Name: "evc-missing"},
+	}); err != nil {
+		t.Fatalf("DeleteExternalVolumeClass: %v", err)
+	}
 
 	_, err := h.Control.CreateActor(t.Context(), &ateapi.CreateActorRequest{
 		Actor: &ateapi.Actor{
@@ -3827,11 +3842,8 @@ func TestCreateActor_MissingExternalVolumeClass(t *testing.T) {
 			ActorTemplate: &ateapi.ObjectRef{Atespace: as, Name: "tmpl-a"},
 		},
 	})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Errorf("CreateActor with missing ExternalVolumeClass = %v, want FailedPrecondition", err)
-	}
-	if msg := status.Convert(err).Message(); !strings.Contains(msg, `ExternalVolumeClass "evc-missing" not found`) {
-		t.Errorf("CreateActor error %q does not mention missing ExternalVolumeClass", msg)
+	if status.Code(err) != codes.PermissionDenied {
+		t.Errorf("CreateActor with deleted ExternalVolumeClass = %v, want PermissionDenied", err)
 	}
 	listed, err := h.Control.ListActors(t.Context(), &ateapi.ListActorsRequest{Atespace: as})
 	if err != nil {
@@ -3859,6 +3871,7 @@ func TestResumeActor_DeletedExternalVolumeClass(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("CreateExternalVolumeClass: %v", err)
 	}
+	h.GrantExternalVolumeClass("evc-gone", as)
 
 	tmpl := h.NewTemplate(as, pool, func(tmpl *ateapi.ActorTemplate) {
 		tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{
@@ -3885,8 +3898,8 @@ func TestResumeActor_DeletedExternalVolumeClass(t *testing.T) {
 	if status.Code(err) != codes.FailedPrecondition {
 		t.Errorf("ResumeActor with deleted ExternalVolumeClass = %v, want FailedPrecondition", err)
 	}
-	if msg := status.Convert(err).Message(); !strings.Contains(msg, `ExternalVolumeClass "evc-gone" not found`) {
-		t.Errorf("ResumeActor error %q does not mention missing ExternalVolumeClass", msg)
+	if msg := status.Convert(err).Message(); !strings.Contains(msg, `ExternalVolumeClass "evc-gone"`) {
+		t.Errorf("ResumeActor error %q does not mention ExternalVolumeClass evc-gone", msg)
 	}
 	if diff := cmp.Diff([]harness.Volume{}, h.Volumes.List()); diff != "" {
 		t.Errorf("volumes after refused resume (-want +got):\n%s", diff)
@@ -3916,6 +3929,7 @@ func TestActorLifecycle_DeleteExternalVolumeClassAfterProvisioning(t *testing.T)
 	}); err != nil {
 		t.Fatalf("CreateExternalVolumeClass: %v", err)
 	}
+	h.GrantExternalVolumeClass("evc-ephemeral", as)
 
 	tmpl := h.NewTemplate(as, pool, func(tmpl *ateapi.ActorTemplate) {
 		tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{

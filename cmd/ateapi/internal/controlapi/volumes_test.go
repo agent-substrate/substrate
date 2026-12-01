@@ -857,7 +857,7 @@ func TestLegacyStorageClassTemplateLifecycle(t *testing.T) {
 
 	mockPlugin := volume.NewMockVolumePlugin()
 	plugins := map[string]volume.VolumePluginControlPlane{"mock-driver": mockPlugin}
-	svc, _ := NewRPCService(st, nil, nil, nil, nil, "", plugins, nil, "", nil, "", gates)
+	svc, _ := NewRPCService(st, nil, nil, nil, nil, "", plugins, nil, "", nil, "", gates, nil)
 
 	// 1. Without preview opt-in, CreateActor must fail with the ExternalVolumes
 	// preview-gate error before checking storage_class_name.
