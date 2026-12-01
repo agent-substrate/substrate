@@ -221,6 +221,8 @@ the Actor dial that address as a cleartext-HTTP/2 gRPC server and return what ca
 }
 ```
 
+Add `"tls":true` to dial the target over TLS. The server is verified against the Actor's roots.
+
 One RPC per streaming shape, because each fails differently over a network path:
 
 - **unary `Echo`** — always run. Its status arrives in trailers, *after* the response body, which
@@ -238,8 +240,9 @@ failed RPC answers `502` and still carries its gRPC code in the same field.
 
 `internal/e2e/suites/networking` drives this endpoint against the `testserver` fixture's `grpc`
 subcommand (`internal/e2e/fixtures/testserver`, deployed by `e2e.DeployServerPod` from the shared
-server-pod manifest) in `TestActorEgressGRPC`; the same fixture, or any h2c gRPC server reachable
-from the cluster, works for a manual run.
+server-pod manifest) in `TestActorEgressGRPC`, and over TLS under an `https` rule in
+`TestActorEgressGRPCOverTLS`; the same fixture, or any h2c gRPC server reachable from the cluster,
+works for a manual run.
 
 ## Notes / limitations
 

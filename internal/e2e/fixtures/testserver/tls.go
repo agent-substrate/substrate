@@ -45,7 +45,7 @@ func configureTLSServer(server *http.Server, certFile, keyFile string, nextProto
 	return nil
 }
 
-// tlsListenAddress is where the http and websocket subcommands serve HTTPS
+// tlsListenAddress is where the http, websocket and grpc subcommands serve TLS
 // when given a certificate, beside their cleartext --listen. It is a fixed port.
 const tlsListenAddress = ":8443"
 

@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
@@ -26,6 +27,7 @@ import (
 	"github.com/spf13/cobra"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
@@ -86,11 +88,19 @@ func (echoServer) EchoBidi(stream grpc.BidiStreamingServer[grpcechopb.EchoReques
 
 // newServer returns a server with everything registered on it, so the unit
 // tests exercise the same registrations the pod serves.
-func newServer() *grpc.Server {
-	server := grpc.NewServer()
+func newServer(opts ...grpc.ServerOption) *grpc.Server {
+	server := grpc.NewServer(opts...)
 	grpcechopb.RegisterEchoServer(server, echoServer{})
 	healthpb.RegisterHealthServer(server, health.NewServer())
 	return server
+}
+
+// newTLSServer is newServer serving over TLS with certificate.
+func newTLSServer(certificate tls.Certificate) *grpc.Server {
+	return newServer(grpc.Creds(credentials.NewTLS(&tls.Config{
+		Certificates: []tls.Certificate{certificate},
+		MinVersion:   tls.VersionTLS12,
+	})))
 }
 
 // newHealthHandler answers the HTTP readiness probe. Deliberately trivial: it
@@ -114,10 +124,9 @@ func newHealthHandler() http.Handler {
 //   - ingress: deployed as an Actor, it is the origin a client reaches through
 //     atenet-router.
 //
-// It serves cleartext HTTP/2 -- no TLS anywhere -- because the leg under test
-// is the tunnel, not the origin's identity, and because the egress gateway
-// relays a terminated CONNECT as opaque TCP: whatever the actor speaks is what
-// arrives here.
+// It serves cleartext HTTP/2 on --listen. Given --tls-cert and --tls-key it
+// also serves over TLS on :8443, where an egress test reaches it under an
+// https rule.
 //
 // It answers the grpc health service as well as Echo, which is what the egress
 // pod's readinessProbe checks. Multiplexing readiness onto that listener as an
@@ -127,11 +136,15 @@ func newHealthHandler() http.Handler {
 // an ActorTemplate's wakeupProbe is an HTTP GET and nothing else: a gRPC server
 // answers one with a protocol error, so without it the Actor never boots.
 func newGRPCCmd() *cobra.Command {
-	var listenAddress string
-	var healthAddress string
+	var (
+		listenAddress string
+		healthAddress string
+		certFile      string
+		keyFile       string
+	)
 	cmd := &cobra.Command{
 		Use:   "grpc",
-		Short: "Serve a cleartext HTTP/2 gRPC echo origin.",
+		Short: "Serve a gRPC echo origin over cleartext HTTP/2, and over TLS when given a certificate.",
 		Args:  cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			listener, err := net.Listen("tcp", listenAddress)
@@ -139,6 +152,24 @@ func newGRPCCmd() *cobra.Command {
 				return fmt.Errorf("listening on %s: %w", listenAddress, err)
 			}
 			log.Printf("testserver grpc: serving on %s", listener.Addr())
+
+			// Bound before Serve below. The pod's readinessProbe checks the
+			// cleartext port, because kubelet's grpc probe cannot use TLS, so
+			// a ready pod is already accepting TLS.
+			if certFile != "" || keyFile != "" {
+				certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
+				if err != nil {
+					return fmt.Errorf("loading TLS certificate and key: %w", err)
+				}
+				encrypted, err := net.Listen("tcp", tlsListenAddress)
+				if err != nil {
+					return fmt.Errorf("listening on %s: %w", tlsListenAddress, err)
+				}
+				log.Printf("testserver grpc: serving TLS on %s", encrypted.Addr())
+				go func() {
+					log.Fatal(newTLSServer(certificate).Serve(encrypted))
+				}()
+			}
 
 			// Bound before Serve below, so a readiness 200 can never precede
 			// the gRPC port being open.
@@ -157,6 +188,8 @@ func newGRPCCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&listenAddress, "listen", ":50051", "Address the gRPC server listens on, cleartext HTTP/2.")
+	cmd.Flags().StringVar(&certFile, "tls-cert", "", "PEM certificate file; with --tls-key, also serves gRPC over TLS on :8443.")
+	cmd.Flags().StringVar(&keyFile, "tls-key", "", "PEM private key file; with --tls-cert, also serves gRPC over TLS on :8443.")
 	cmd.Flags().StringVar(&healthAddress, "health-listen", "", "Address for an HTTP/1.1 /readyz listener. Empty serves no HTTP at all, which is what the egress fixture wants; the ingress Actor sets it because an ActorTemplate wakeupProbe is an HTTP GET.")
 	return cmd
 }

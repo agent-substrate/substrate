@@ -55,6 +55,7 @@ cannot reach the collector until the actor has an `http` egress rule for it. See
 | any | HTTP(S) 1.1 / 2 | Supported with policy controls | atunnel -> egress gateway -> origin | `403 Forbidden`. For HTTPS whose SNI matches no `https` or `tls_passthrough` rule, the gateway closes the connection during the TLS handshake, without an HTTP response. |
 | any | TLS whose SNI matches a `tls_passthrough` rule | Relayed to the SNI hostname without inspection, so WebSocket, CONNECT, and other TCP inside it get through | atunnel -> egress gateway -> origin | Closed during the TLS handshake. |
 | any | WebSocket (`ws://`, `wss://`) over HTTP/1.1 | Supported under `http` and `https` rules. See [WebSocket](#websocket). | atunnel -> egress gateway -> origin | The same as for HTTP(S) above. |
+| any | gRPC, cleartext or over TLS | Supported under `http` and `https` rules, unary and streaming. | atunnel -> egress gateway -> origin | The call fails with `PERMISSION_DENIED`. For TLS whose SNI matches no `https` or `tls_passthrough` rule, it fails with `UNAVAILABLE`. |
 | any | Other HTTP upgrades | Blocked. An `h2c` upgrade offer is ignored, and the request is served over HTTP/1.1. | atunnel -> egress gateway | `403 Forbidden` |
 | any | Standard HTTP(S) CONNECT (forward-proxy tunnel) | Blocked | atunnel -> egress gateway | `403 Forbidden` |
 | 53 | DNS to the sandbox's gateway | Allowed for hostnames matching the actor's egress policy | sandbox DNS relay -> worker pod's resolvers | `NXDOMAIN` |
