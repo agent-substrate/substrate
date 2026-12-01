@@ -274,6 +274,40 @@ func TestDefaultRPCPermissions(t *testing.T) {
 			want:       []check{{RelationCanListActorAssignments, "worker:w-1"}},
 		},
 
+		// CSI driver configs.
+		{
+			name:       "CreateCsiDriverConfig",
+			fullMethod: ateapi.Control_CreateCsiDriverConfig_FullMethodName,
+			req:        &ateapi.CreateCsiDriverConfigRequest{},
+			want:       []check{{relation: RelationCanCreateCsiDriverConfig, object: GlobalRootObject}},
+		},
+		{
+			name:       "ListCsiDriverConfigs",
+			fullMethod: ateapi.Control_ListCsiDriverConfigs_FullMethodName,
+			req:        &ateapi.ListCsiDriverConfigsRequest{},
+			want:       []check{{relation: RelationCanListCsiDriverConfigs, object: GlobalRootObject}},
+		},
+		{
+			name:       "GetCsiDriverConfig",
+			fullMethod: ateapi.Control_GetCsiDriverConfig_FullMethodName,
+			req:        &ateapi.GetCsiDriverConfigRequest{CsiDriverConfig: &ateapi.ObjectRef{Name: "csi-nfs"}},
+			want:       []check{{relation: RelationCanGet, object: "csi_driver_config:csi-nfs"}},
+		},
+		{
+			name:       "UpdateCsiDriverConfig",
+			fullMethod: ateapi.Control_UpdateCsiDriverConfig_FullMethodName,
+			req: &ateapi.UpdateCsiDriverConfigRequest{CsiDriverConfig: &ateapi.CsiDriverConfig{
+				Metadata: &ateapi.ResourceMetadata{Name: "csi-nfs"},
+			}},
+			want: []check{{relation: RelationCanUpdate, object: "csi_driver_config:csi-nfs"}},
+		},
+		{
+			name:       "DeleteCsiDriverConfig",
+			fullMethod: ateapi.Control_DeleteCsiDriverConfig_FullMethodName,
+			req:        &ateapi.DeleteCsiDriverConfigRequest{CsiDriverConfig: &ateapi.ObjectRef{Name: "csi-nfs"}},
+			want:       []check{{relation: RelationCanDelete, object: "csi_driver_config:csi-nfs"}},
+		},
+
 		// Actor identity credentials.
 		{
 			name:       "MintActorJWT",
@@ -590,6 +624,32 @@ func TestDefaultRPCPermissions_MalformedIdentifierFailsClosed(t *testing.T) {
 			fullMethod: ateapi.Control_ListWorkerActorAssignments_FullMethodName,
 			req:        &ateapi.ListWorkerActorAssignmentsRequest{Worker: &ateapi.ObjectRef{}},
 			wantField:  "worker.name",
+		},
+		{
+			name:       "GetCsiDriverConfig without a config",
+			fullMethod: ateapi.Control_GetCsiDriverConfig_FullMethodName,
+			req:        &ateapi.GetCsiDriverConfigRequest{},
+			wantField:  "csi_driver_config.name",
+		},
+		{
+			name:       "UpdateCsiDriverConfig without metadata",
+			fullMethod: ateapi.Control_UpdateCsiDriverConfig_FullMethodName,
+			req:        &ateapi.UpdateCsiDriverConfigRequest{CsiDriverConfig: &ateapi.CsiDriverConfig{}},
+			wantField:  "csi_driver_config.metadata.name",
+		},
+		{
+			name:       "UpdateCsiDriverConfig with an invalid name",
+			fullMethod: ateapi.Control_UpdateCsiDriverConfig_FullMethodName,
+			req: &ateapi.UpdateCsiDriverConfigRequest{CsiDriverConfig: &ateapi.CsiDriverConfig{
+				Metadata: &ateapi.ResourceMetadata{Name: "csi/nfs"},
+			}},
+			wantField: "csi_driver_config.metadata.name",
+		},
+		{
+			name:       "DeleteCsiDriverConfig with an invalid name",
+			fullMethod: ateapi.Control_DeleteCsiDriverConfig_FullMethodName,
+			req:        &ateapi.DeleteCsiDriverConfigRequest{CsiDriverConfig: &ateapi.ObjectRef{Name: "csi/nfs"}},
+			wantField:  "csi_driver_config.name",
 		},
 		{
 			name:       "MintActorJWT without an actor",

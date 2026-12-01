@@ -88,6 +88,13 @@ func onWorker(relation, name string, fldPath *field.Path) ([]check, field.ErrorL
 	return []check{{relation: relation, object: WorkerObject(name)}}, nil
 }
 
+func onCsiDriverConfig(relation, name string, fldPath *field.Path) ([]check, field.ErrorList) {
+	if errs := validateName(name, fldPath); len(errs) > 0 {
+		return nil, errs
+	}
+	return []check{{relation: relation, object: CsiDriverConfigObject(name)}}, nil
+}
+
 // resourceRef identifies an atespaced resource. Both *ateapi.ObjectRef and
 // *ateapi.ResourceMetadata satisfy it, including as nil pointers.
 type resourceRef interface {
@@ -294,6 +301,22 @@ var defaultRPCPermissions = map[string]rpcRule{
 		return onWorker(RelationCanListActorAssignments, r.GetWorker().GetName(), field.NewPath("worker", "name"))
 	})),
 
+	// CSI driver configs. Global-scoped like workers.
+	ateapi.Control_CreateCsiDriverConfig_FullMethodName: rule(checksOf(func(*ateapi.CreateCsiDriverConfigRequest) ([]check, field.ErrorList) {
+		return onGlobal(RelationCanCreateCsiDriverConfig)
+	})),
+	ateapi.Control_ListCsiDriverConfigs_FullMethodName: rule(checksOf(func(*ateapi.ListCsiDriverConfigsRequest) ([]check, field.ErrorList) {
+		return onGlobal(RelationCanListCsiDriverConfigs)
+	})),
+	ateapi.Control_GetCsiDriverConfig_FullMethodName: rule(checksOf(func(r *ateapi.GetCsiDriverConfigRequest) ([]check, field.ErrorList) {
+		return onCsiDriverConfig(RelationCanGet, r.GetCsiDriverConfig().GetName(), field.NewPath("csi_driver_config", "name"))
+	})),
+	ateapi.Control_UpdateCsiDriverConfig_FullMethodName: rule(checksOf(func(r *ateapi.UpdateCsiDriverConfigRequest) ([]check, field.ErrorList) {
+		return onCsiDriverConfig(RelationCanUpdate, r.GetCsiDriverConfig().GetMetadata().GetName(), field.NewPath("csi_driver_config", "metadata", "name"))
+	})),
+	ateapi.Control_DeleteCsiDriverConfig_FullMethodName: rule(checksOf(func(r *ateapi.DeleteCsiDriverConfigRequest) ([]check, field.ErrorList) {
+		return onCsiDriverConfig(RelationCanDelete, r.GetCsiDriverConfig().GetName(), field.NewPath("csi_driver_config", "name"))
+	})),
 	// Actor identity credentials.
 	ateapi.Control_MintActorJwt_FullMethodName: rule(checksOf(func(r *ateapi.MintActorJwtRequest) ([]check, field.ErrorList) {
 		return onActor(RelationCanMintActorJWT, r.GetActor(), field.NewPath("actor"))

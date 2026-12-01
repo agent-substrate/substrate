@@ -80,6 +80,8 @@ const (
 	RelationCanUseTag               = "can_use_tag"
 	RelationCanMintActorJWT         = "can_mint_actor_jwt"
 
+	RelationCanCreateCsiDriverConfig = "can_create_csi_driver_config"
+	RelationCanListCsiDriverConfigs  = "can_list_csi_driver_configs"
 	// maxTuplesPerWrite is OpenFGA's default maximum number of tuples allowed in a single Write request.
 	maxTuplesPerWrite = 100
 )
@@ -128,6 +130,11 @@ func WorkerObject(name string) string {
 	return "worker:" + objectIDReplacer.Replace(name)
 }
 
+// CsiDriverConfigObject formats a CSI driver config name as an OpenFGA object
+// string. CSI driver configs are global-scoped.
+func CsiDriverConfigObject(name string) string {
+	return "csi_driver_config:" + objectIDReplacer.Replace(name)
+}
 // ActorObject formats an actor as an OpenFGA object string.
 func ActorObject(atespace, name string) string {
 	return "actor:" + atespacedID(atespace, name)
