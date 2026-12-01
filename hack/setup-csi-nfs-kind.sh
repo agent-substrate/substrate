@@ -229,6 +229,7 @@ echo "Waiting for NFS server and CSI driver to be ready..."
 kubectl rollout status deployment/nfs-server -n default --timeout=120s
 kubectl rollout status deployment/csi-nfs-controller -n kube-system --timeout=120s
 kubectl rollout status daemonset/csi-nfs-node -n kube-system --timeout=120s
+kubectl delete storageclass csi-nfs-sc --ignore-not-found
 
 # 7. Create the CSIDriverConfig for Substrate
 echo "Creating nfs.csi.k8s.io CSIDriverConfig..."
@@ -258,9 +259,13 @@ if kubectl get deployment/ate-api-server -n "${ATE_NAMESPACE}" >/dev/null 2>&1; 
   elif [[ "${create_out}" == *"code = FailedPrecondition"* && "${create_out}" == *"requires the ExternalVolumes preview gate"* ]]; then
     echo "Warning: skipping csi-nfs ExternalVolumeClass registration: ate-api-server has ExternalVolumes preview gate disabled (deploy with --preview=ExternalVolumes to enable)." >&2
   elif [[ "${create_out}" == *"code = AlreadyExists"* ]]; then
+    if ! command -v jq >/dev/null 2>&1; then
+      echo "Error: jq is required to verify existing ExternalVolumeClass csi-nfs against ${ROOT}/hack/csi/external-volume-class-nfs.yaml." >&2
+      exit 1
+    fi
     existing_json="$(go -C "${ROOT}" run ./cmd/kubectl-ate --preview get external-volume-class csi-nfs -o json)"
     if ! printf '%s\n' "${existing_json}" | jq -e '
-      .csi.driverName == "nfs.csi.k8s.io" and
+      .csi.csiDriver.name == "csi-nfs" and
       (.csi.parameters // {}) == {"server": "nfs-server.default.svc.cluster.local", "share": "/"} and
       (.csi.mountOptions // []) == ["nfsvers=4.1"]
     ' >/dev/null; then

@@ -542,6 +542,9 @@ spec:
 	if err := e.Kube.RolloutStatus(ctx, kube.KindDaemonSet, "kube-system", "csi-nfs-node", e.Cfg.WaitTimeout(BootstrapTimeout)); err != nil {
 		return err
 	}
+	if err := e.deleteStorageClass(ctx, "csi-nfs-sc"); err != nil {
+		return err
+	}
 
 	log.Infof("Creating the nfs.csi.k8s.io CSIDriverConfig...")
 	if err := e.applyInline(ctx, csiNFSDriverConfig); err != nil {

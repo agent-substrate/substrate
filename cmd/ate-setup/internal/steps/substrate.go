@@ -20,7 +20,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -179,38 +178,34 @@ func externalVolumeClassesForDriver(cfg *config.Config, spec csiDriverSpec) ([]c
 	return classes, nil
 }
 
-func isExternalVolumesPreviewDisabled(err error) bool {
-	return status.Code(err) == codes.FailedPrecondition &&
-		strings.Contains(status.Convert(err).Message(), fmt.Sprintf("requires the %s preview gate", preview.GateExternalVolumes))
-}
-
 func registerExternalVolumeClasses(ctx context.Context, client externalVolumeClassClient, classes []canonicalExternalVolumeClass) error {
 	for _, entry := range classes {
 		class := entry.class
 		name := class.GetMetadata().GetName()
-		if entry.recreate {
-			_, delErr := client.DeleteExternalVolumeClass(ctx, &ateapi.DeleteExternalVolumeClassRequest{
-				ExternalVolumeClass: &ateapi.ObjectRef{Name: name},
-			})
-			if isExternalVolumesPreviewDisabled(delErr) {
-				log.Warnf("Skipping ExternalVolumeClass registration: ate-api-server has %s preview gate disabled (deploy with --preview=%s to enable).", preview.GateExternalVolumes, preview.GateExternalVolumes)
-				return nil
-			}
-			if delErr != nil && status.Code(delErr) != codes.NotFound {
-				return fmt.Errorf("deleting existing external volume class %q: %w", name, delErr)
-			}
-		}
 		_, err := client.CreateExternalVolumeClass(ctx, &ateapi.CreateExternalVolumeClassRequest{ExternalVolumeClass: class})
 		if err == nil {
 			log.Stepf("registered external volume class %q", name)
 			continue
 		}
-		if isExternalVolumesPreviewDisabled(err) {
+		if preview.IsGateDisabledError(err, preview.GateExternalVolumes) {
 			log.Warnf("Skipping ExternalVolumeClass registration: ate-api-server has %s preview gate disabled (deploy with --preview=%s to enable).", preview.GateExternalVolumes, preview.GateExternalVolumes)
 			return nil
 		}
 		if status.Code(err) != codes.AlreadyExists {
 			return fmt.Errorf("creating external volume class %q: %w", name, err)
+		}
+		if entry.recreate {
+			_, delErr := client.DeleteExternalVolumeClass(ctx, &ateapi.DeleteExternalVolumeClassRequest{
+				ExternalVolumeClass: &ateapi.ObjectRef{Name: name},
+			})
+			if delErr != nil && status.Code(delErr) != codes.NotFound {
+				return fmt.Errorf("deleting existing external volume class %q: %w", name, delErr)
+			}
+			if _, err := client.CreateExternalVolumeClass(ctx, &ateapi.CreateExternalVolumeClassRequest{ExternalVolumeClass: class}); err != nil {
+				return fmt.Errorf("recreating external volume class %q: %w", name, err)
+			}
+			log.Stepf("registered external volume class %q", name)
+			continue
 		}
 		existing, getErr := client.GetExternalVolumeClass(ctx, &ateapi.GetExternalVolumeClassRequest{
 			ExternalVolumeClass: &ateapi.ObjectRef{Name: name},
@@ -219,10 +214,10 @@ func registerExternalVolumeClasses(ctx context.Context, client externalVolumeCla
 			return fmt.Errorf("getting existing external volume class %q: %w", name, getErr)
 		}
 		if !externalVolumeClassEqual(class, existing) {
-			return fmt.Errorf("external volume class %q already exists with a different spec (got driver=%q parameters=%v mountOptions=%v, want driver=%q parameters=%v mountOptions=%v); delete and recreate it",
+			return fmt.Errorf("external volume class %q already exists with a different spec (got csiDriver=%q parameters=%v mountOptions=%v, want csiDriver=%q parameters=%v mountOptions=%v); delete and recreate it",
 				name,
-				existing.GetCsi().GetDriverName(), existing.GetCsi().GetParameters(), existing.GetCsi().GetMountOptions(),
-				class.GetCsi().GetDriverName(), class.GetCsi().GetParameters(), class.GetCsi().GetMountOptions())
+				existing.GetCsi().GetCsiDriver().GetName(), existing.GetCsi().GetParameters(), existing.GetCsi().GetMountOptions(),
+				class.GetCsi().GetCsiDriver().GetName(), class.GetCsi().GetParameters(), class.GetCsi().GetMountOptions())
 		}
 		log.Stepf("external volume class %q already exists; keeping it", name)
 	}
@@ -233,7 +228,8 @@ func externalVolumeClassEqual(want, got *ateapi.ExternalVolumeClass) bool {
 	wantCSI, gotCSI := want.GetCsi(), got.GetCsi()
 	return want.GetMetadata().GetName() == got.GetMetadata().GetName() &&
 		(wantCSI == nil) == (gotCSI == nil) &&
-		wantCSI.GetDriverName() == gotCSI.GetDriverName() &&
+		wantCSI.GetCsiDriver().GetName() == gotCSI.GetCsiDriver().GetName() &&
+		wantCSI.GetCsiDriver().GetAtespace() == gotCSI.GetCsiDriver().GetAtespace() &&
 		maps.Equal(wantCSI.GetParameters(), gotCSI.GetParameters()) &&
 		slices.Equal(wantCSI.GetMountOptions(), gotCSI.GetMountOptions())
 }

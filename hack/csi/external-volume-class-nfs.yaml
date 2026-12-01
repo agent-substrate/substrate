@@ -16,7 +16,8 @@
 metadata:
   name: csi-nfs
 csi:
-  driverName: nfs.csi.k8s.io
+  csiDriver:
+    name: csi-nfs
   parameters:
     server: nfs-server.default.svc.cluster.local
     share: /

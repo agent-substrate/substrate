@@ -316,8 +316,8 @@ func TestExternalVolumeClassFromManifest(t *testing.T) {
 		if nfsClass.GetMetadata().GetName() != "csi-nfs" {
 			t.Errorf("nfs metadata.name = %q, want %q", nfsClass.GetMetadata().GetName(), "csi-nfs")
 		}
-		if nfsClass.GetCsi().GetDriverName() != "nfs.csi.k8s.io" {
-			t.Errorf("nfs csi.driverName = %q, want %q", nfsClass.GetCsi().GetDriverName(), "nfs.csi.k8s.io")
+		if nfsClass.GetCsi().GetCsiDriver().GetName() != "csi-nfs" {
+			t.Errorf("nfs csi.csiDriver.name = %q, want %q", nfsClass.GetCsi().GetCsiDriver().GetName(), "csi-nfs")
 		}
 		wantParams := map[string]string{
 			"server": "nfs-server.default.svc.cluster.local",
@@ -341,8 +341,8 @@ func TestExternalVolumeClassFromManifest(t *testing.T) {
 		if hpClass.GetMetadata().GetName() != "csi-hostpath" {
 			t.Errorf("hostpath metadata.name = %q, want %q", hpClass.GetMetadata().GetName(), "csi-hostpath")
 		}
-		if hpClass.GetCsi().GetDriverName() != "hostpath.csi.k8s.io" {
-			t.Errorf("hostpath csi.driverName = %q, want %q", hpClass.GetCsi().GetDriverName(), "hostpath.csi.k8s.io")
+		if hpClass.GetCsi().GetCsiDriver().GetName() != "csi-hostpath" {
+			t.Errorf("hostpath csi.csiDriver.name = %q, want %q", hpClass.GetCsi().GetCsiDriver().GetName(), "csi-hostpath")
 		}
 		if len(hpClass.GetCsi().GetParameters()) != 0 {
 			t.Errorf("hostpath csi.parameters = %v, want empty", hpClass.GetCsi().GetParameters())
@@ -514,14 +514,14 @@ func TestRegisterExternalVolumeClassesClient(t *testing.T) {
 	nfs := &ateapi.ExternalVolumeClass{
 		Metadata: &ateapi.ResourceMetadata{Name: "csi-nfs"},
 		Csi: &ateapi.CsiExternalVolumeClass{
-			DriverName:   "nfs.csi.k8s.io",
+			CsiDriver:    &ateapi.ObjectRef{Name: "csi-nfs"},
 			Parameters:   map[string]string{"server": "nfs-server.default.svc.cluster.local", "share": "/"},
 			MountOptions: []string{"nfsvers=4.1"},
 		},
 	}
 	hp := &ateapi.ExternalVolumeClass{
 		Metadata: &ateapi.ResourceMetadata{Name: "csi-hostpath"},
-		Csi:      &ateapi.CsiExternalVolumeClass{DriverName: "hostpath.csi.k8s.io"},
+		Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-hostpath"}},
 	}
 
 	t.Run("creates missing classes", func(t *testing.T) {
@@ -530,8 +530,8 @@ func TestRegisterExternalVolumeClassesClient(t *testing.T) {
 		if err := registerExternalVolumeClasses(context.Background(), client, entries); err != nil {
 			t.Fatalf("registerExternalVolumeClasses = %v, want nil", err)
 		}
-		if client.creates != 2 || client.gets != 0 || client.deletes != 1 {
-			t.Errorf("creates=%d gets=%d deletes=%d, want creates=2 gets=0 deletes=1", client.creates, client.gets, client.deletes)
+		if client.creates != 2 || client.gets != 0 || client.deletes != 0 {
+			t.Errorf("creates=%d gets=%d deletes=%d, want creates=2 gets=0 deletes=0", client.creates, client.gets, client.deletes)
 		}
 		if len(client.stored) != 2 {
 			t.Errorf("stored %d classes, want 2", len(client.stored))
@@ -541,7 +541,7 @@ func TestRegisterExternalVolumeClassesClient(t *testing.T) {
 	t.Run("recreates hostpath class on re-run", func(t *testing.T) {
 		stale := &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "csi-hostpath"},
-			Csi:      &ateapi.CsiExternalVolumeClass{DriverName: "old.csi.k8s.io"},
+			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "old-driver"}},
 		}
 		client := &fakeExternalVolumeClassClient{
 			stored: map[string]*ateapi.ExternalVolumeClass{"csi-hostpath": stale},
@@ -550,11 +550,11 @@ func TestRegisterExternalVolumeClassesClient(t *testing.T) {
 		if err := registerExternalVolumeClasses(context.Background(), client, entries); err != nil {
 			t.Fatalf("registerExternalVolumeClasses = %v, want nil", err)
 		}
-		if client.deletes != 1 || client.creates != 1 {
-			t.Errorf("deletes=%d creates=%d, want deletes=1 creates=1", client.deletes, client.creates)
+		if client.deletes != 1 || client.creates != 2 {
+			t.Errorf("deletes=%d creates=%d, want deletes=1 creates=2", client.deletes, client.creates)
 		}
-		if got := client.stored["csi-hostpath"].GetCsi().GetDriverName(); got != "hostpath.csi.k8s.io" {
-			t.Errorf("recreated driver = %q, want %q", got, "hostpath.csi.k8s.io")
+		if got := client.stored["csi-hostpath"].GetCsi().GetCsiDriver().GetName(); got != "csi-hostpath" {
+			t.Errorf("recreated csiDriver = %q, want %q", got, "csi-hostpath")
 		}
 	})
 
@@ -567,15 +567,22 @@ func TestRegisterExternalVolumeClassesClient(t *testing.T) {
 		if err := registerExternalVolumeClasses(context.Background(), client, []canonicalExternalVolumeClass{{class: nfs}}); err != nil {
 			t.Fatalf("registerExternalVolumeClasses with gate disabled = %v, want nil", err)
 		}
+		stale := &ateapi.ExternalVolumeClass{
+			Metadata: &ateapi.ResourceMetadata{Name: "csi-hostpath"},
+			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-hostpath"}},
+		}
 		recreateClient := &fakeExternalVolumeClassClient{
-			stored:    map[string]*ateapi.ExternalVolumeClass{},
-			deleteErr: status.Error(codes.FailedPrecondition, "/ateapi.v1.Control/DeleteExternalVolumeClass requires the ExternalVolumes preview gate and the Ate-Preview-Allowed header"),
+			stored:    map[string]*ateapi.ExternalVolumeClass{"csi-hostpath": stale},
+			createErr: gateErr,
 		}
 		if err := registerExternalVolumeClasses(context.Background(), recreateClient, []canonicalExternalVolumeClass{{class: hp, recreate: true}}); err != nil {
 			t.Fatalf("registerExternalVolumeClasses(recreate) with gate disabled = %v, want nil", err)
 		}
+		if recreateClient.deletes != 0 || recreateClient.stored["csi-hostpath"] == nil {
+			t.Errorf("deletes=%d stored=%v, want existing csi-hostpath preserved without delete", recreateClient.deletes, recreateClient.stored["csi-hostpath"])
+		}
 		otherPrecond := &fakeExternalVolumeClassClient{
-			stored:    map[string]*ateapi.ExternalVolumeClass{},
+			stored:    map[string]*ateapi.ExternalVolumeClass{"csi-hostpath": stale},
 			deleteErr: status.Error(codes.FailedPrecondition, "class still referenced"),
 		}
 		if err := registerExternalVolumeClasses(context.Background(), otherPrecond, []canonicalExternalVolumeClass{{class: hp, recreate: true}}); err == nil {
@@ -589,7 +596,7 @@ func TestRegisterExternalVolumeClassesClient(t *testing.T) {
 				"csi-nfs": {
 					Metadata: &ateapi.ResourceMetadata{Name: "csi-nfs", Uid: "uid-1", Version: 3},
 					Csi: &ateapi.CsiExternalVolumeClass{
-						DriverName:   "nfs.csi.k8s.io",
+						CsiDriver:    &ateapi.ObjectRef{Name: "csi-nfs"},
 						Parameters:   map[string]string{"server": "nfs-server.default.svc.cluster.local", "share": "/"},
 						MountOptions: []string{"nfsvers=4.1"},
 					},
@@ -613,7 +620,7 @@ func TestRegisterExternalVolumeClassesClient(t *testing.T) {
 			existing: &ateapi.ExternalVolumeClass{
 				Metadata: &ateapi.ResourceMetadata{Name: "csi-nfs"},
 				Csi: &ateapi.CsiExternalVolumeClass{
-					DriverName:   "other.csi.k8s.io",
+					CsiDriver:    &ateapi.ObjectRef{Name: "other-driver"},
 					Parameters:   map[string]string{"server": "nfs-server.default.svc.cluster.local", "share": "/"},
 					MountOptions: []string{"nfsvers=4.1"},
 				},
@@ -624,7 +631,7 @@ func TestRegisterExternalVolumeClassesClient(t *testing.T) {
 			existing: &ateapi.ExternalVolumeClass{
 				Metadata: &ateapi.ResourceMetadata{Name: "csi-nfs"},
 				Csi: &ateapi.CsiExternalVolumeClass{
-					DriverName:   "nfs.csi.k8s.io",
+					CsiDriver:    &ateapi.ObjectRef{Name: "csi-nfs"},
 					Parameters:   map[string]string{"server": "other-nfs", "share": "/"},
 					MountOptions: []string{"nfsvers=4.1"},
 				},
@@ -635,7 +642,7 @@ func TestRegisterExternalVolumeClassesClient(t *testing.T) {
 			existing: &ateapi.ExternalVolumeClass{
 				Metadata: &ateapi.ResourceMetadata{Name: "csi-nfs"},
 				Csi: &ateapi.CsiExternalVolumeClass{
-					DriverName:   "nfs.csi.k8s.io",
+					CsiDriver:    &ateapi.ObjectRef{Name: "csi-nfs"},
 					Parameters:   map[string]string{"server": "nfs-server.default.svc.cluster.local", "share": "/"},
 					MountOptions: []string{"nfsvers=4.2"},
 				},
