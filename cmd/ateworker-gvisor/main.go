@@ -922,8 +922,15 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 			return nil, fmt.Errorf("no durable-dir volumes found for VOLUMES snapshot")
 		}
 		checkpointFn = func(ctx context.Context) error {
+			// Set before the checkpoint stops the sandbox, as for MEMORY.
+			if hosted != nil {
+				hosted.stopping.Store(true)
+			}
 			err := rcmd.cmdFsCheckpoint(ctx, ocispec.SandboxID, checkpointPath, durablePaths)
 			if err != nil {
+				if hosted != nil {
+					hosted.stopping.Store(false)
+				}
 				timing.fsCheckpoint = lap(&tLast)
 				return fmt.Errorf("while checkpointing durable-dir volumes: %w", err)
 			}
@@ -933,8 +940,15 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 		}
 	case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS:
 		checkpointFn = func(ctx context.Context) error {
+			// Set before the checkpoint stops the sandbox, as for MEMORY.
+			if hosted != nil {
+				hosted.stopping.Store(true)
+			}
 			err := rcmd.cmdFsCheckpoint(ctx, ocispec.SandboxID, checkpointPath, fsPaths)
 			if err != nil {
+				if hosted != nil {
+					hosted.stopping.Store(false)
+				}
 				timing.fsCheckpoint = lap(&tLast)
 				return fmt.Errorf("while checkpointing container filesystems: %w", err)
 			}

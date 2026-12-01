@@ -248,9 +248,9 @@ func TestContainerExitChecksAreCapped(t *testing.T) {
 }
 
 // TestContainerExitNotBlockedBySuspends pins that the pipes that a suspend
-// closes do not hold the exit-check slots. A MEMORY checkpoint holds the
-// actor's lock and sets stopping before it stops the sandbox, so each of its
-// containers' output ends while the lock is held.
+// closes do not hold the exit-check slots. A checkpoint holds the actor's lock
+// and sets stopping before it stops the sandbox, so each of its containers'
+// output ends while the lock is held.
 func TestContainerExitNotBlockedBySuspends(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		var buf bytes.Buffer
