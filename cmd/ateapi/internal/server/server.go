@@ -162,6 +162,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		cfg.ActorIDCAs,
 		cfg.SnapshotLocation,
 		cfg.PreviewGates,
+		cfg.Authorizer,
 	)
 
 	methodGates, err := controlapi.PreviewMethodGates(ateapi.File_api_ateapi_v1_ateapi_proto.Services())
@@ -173,7 +174,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		apiauthn.UnaryServerInterceptor(cfg.Authn),
 		ateinterceptors.MaxDeadlineUnaryInterceptor(maxRPCDeadline),
 		ateinterceptors.NewServerUnaryInterceptor(cfg.IncludeErrorDebugInfo),
-		authz.UnaryServerInterceptor(cfg.Authorizer),
+		authz.UnaryServerInterceptor(cfg.Authorizer, cfg.PreviewGates),
 		ateinterceptors.NewRejectUnknownFieldsUnaryInterceptor(skipUnknownStatusField),
 		cfg.PreviewGates.UnaryServerInterceptor(methodGates),
 	}

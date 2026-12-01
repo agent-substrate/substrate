@@ -26,6 +26,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/functionaltest/harness"
+	"go.ate.dev/substrate/internal/resources"
 )
 
 // accessPolicySpec is a valid access policy for an atespace or the global
@@ -1076,4 +1077,187 @@ func TestUpdateGlobalAccessPolicy_RevokesInheritedAccess(t *testing.T) {
 	h.Eventually("GetAtespace to be denied once the global policy no longer names the principal", func() bool {
 		return status.Code(get()) == codes.PermissionDenied
 	})
+}
+
+// Creating, getting, updating, and deleting an ExternalVolumeClassAccessPolicy
+// enforces the ExternalVolumes preview gate on Create and Update (leaving Get
+// and Delete ungated), rejects missing parent classes or member atespaces,
+// scrubs deleted atespaces, enforces optimistic concurrency, and cascades when
+// the ExternalVolumeClass is deleted.
+func TestExternalVolumeClassAccessPolicy_CRUD(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	asA := h.CreateAtespace("team-a")
+	asB := h.CreateAtespace("team-b")
+	asC := h.CreateAtespace("team-c")
+
+	ref := &ateapi.ObjectRef{Name: "nfs-gold"}
+	if _, err := h.Control.CreateExternalVolumeClass(t.Context(), &ateapi.CreateExternalVolumeClassRequest{
+		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
+			Metadata: &ateapi.ResourceMetadata{Name: ref.Name},
+			Csi:      &ateapi.CsiExternalVolumeClass{DriverName: h.Volumes.Driver()},
+		},
+	}); err != nil {
+		t.Fatalf("CreateExternalVolumeClass: %v", err)
+	}
+
+	policy := &ateapi.AccessPolicy{
+		Metadata: &ateapi.ResourceMetadata{
+			Name:    resources.SingletonName,
+			Uid:     "caller-supplied-uid",
+			Version: 99,
+		},
+		Bindings: []*ateapi.Binding{{
+			Role:    "allowed_atespace",
+			Members: []string{"atespace:" + asA, "atespace:" + asB},
+		}},
+	}
+
+	if _, err := h.Control.CreateExternalVolumeClassAccessPolicy(t.Context(), &ateapi.CreateExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: &ateapi.ObjectRef{Name: "missing"},
+		AccessPolicy:        policy,
+	}); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("Create on missing ExternalVolumeClass = %v, want FailedPrecondition", err)
+	}
+	if _, err := h.Control.CreateExternalVolumeClassAccessPolicy(t.Context(), &ateapi.CreateExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		AccessPolicy: &ateapi.AccessPolicy{
+			Metadata: &ateapi.ResourceMetadata{Name: resources.SingletonName},
+			Bindings: []*ateapi.Binding{{Role: "allowed_atespace", Members: []string{"atespace:ghost"}}},
+		},
+	}); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("Create with missing member atespace = %v, want FailedPrecondition", err)
+	}
+
+	noPreview := h.ControlWithoutPreview()
+	if _, err := noPreview.CreateExternalVolumeClassAccessPolicy(t.Context(), &ateapi.CreateExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		AccessPolicy:        policy,
+	}); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("Create without preview opt-in = %v, want FailedPrecondition", err)
+	}
+	if _, err := noPreview.GetExternalVolumeClassAccessPolicy(t.Context(), &ateapi.GetExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		Name:                resources.SingletonName,
+	}); status.Code(err) != codes.NotFound {
+		t.Errorf("Get before create without preview opt-in = %v, want NotFound", err)
+	}
+
+	created, err := h.Control.CreateExternalVolumeClassAccessPolicy(t.Context(), &ateapi.CreateExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		AccessPolicy:        policy,
+	})
+	if err != nil {
+		t.Fatalf("CreateExternalVolumeClassAccessPolicy: %v", err)
+	}
+	if md := created.GetMetadata(); md.GetName() != resources.SingletonName || md.GetUid() == "" || md.GetUid() == "caller-supplied-uid" || md.GetVersion() != 1 || md.GetCreateTime() == nil {
+		t.Fatalf("created metadata = %v, want server-assigned uid, version 1, and create_time", md)
+	}
+	if _, err := h.Control.CreateExternalVolumeClassAccessPolicy(t.Context(), &ateapi.CreateExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		AccessPolicy:        policy,
+	}); status.Code(err) != codes.AlreadyExists {
+		t.Errorf("second Create = %v, want AlreadyExists", err)
+	}
+
+	got, err := noPreview.GetExternalVolumeClassAccessPolicy(t.Context(), &ateapi.GetExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		Name:                resources.SingletonName,
+	})
+	if err != nil {
+		t.Fatalf("Get without preview opt-in: %v", err)
+	}
+	if diff := cmp.Diff(created, got, protocmp.Transform()); diff != "" {
+		t.Errorf("Get mismatch (-created +got):\n%s", diff)
+	}
+
+	if _, err := noPreview.UpdateExternalVolumeClassAccessPolicy(t.Context(), &ateapi.UpdateExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		AccessPolicy:        created,
+	}); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("Update without preview opt-in = %v, want FailedPrecondition", err)
+	}
+
+	// Deleting member team-a scrubs it from the stored policy and bumps version.
+	if _, err := h.Control.DeleteAtespace(t.Context(), &ateapi.DeleteAtespaceRequest{Atespace: &ateapi.ObjectRef{Name: asA}}); err != nil {
+		t.Fatalf("DeleteAtespace(%s): %v", asA, err)
+	}
+	afterScrub, err := h.Control.GetExternalVolumeClassAccessPolicy(t.Context(), &ateapi.GetExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		Name:                resources.SingletonName,
+	})
+	if err != nil {
+		t.Fatalf("Get after DeleteAtespace: %v", err)
+	}
+	if afterScrub.GetMetadata().GetVersion() != created.GetMetadata().GetVersion()+1 {
+		t.Errorf("version after scrub = %d, want %d", afterScrub.GetMetadata().GetVersion(), created.GetMetadata().GetVersion()+1)
+	}
+	wantScrubbed := []*ateapi.Binding{{Role: "allowed_atespace", Members: []string{"atespace:" + asB}}}
+	if diff := cmp.Diff(wantScrubbed, afterScrub.GetBindings(), protocmp.Transform()); diff != "" {
+		t.Fatalf("bindings after DeleteAtespace (-want +got):\n%s", diff)
+	}
+
+	update := mutated(afterScrub, func(p *ateapi.AccessPolicy) {
+		p.Bindings[0].Members = append(p.Bindings[0].Members, "atespace:"+asC)
+	})
+	updated, err := h.Control.UpdateExternalVolumeClassAccessPolicy(t.Context(), &ateapi.UpdateExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		AccessPolicy:        update,
+	})
+	if err != nil {
+		t.Fatalf("UpdateExternalVolumeClassAccessPolicy: %v", err)
+	}
+	if updated.GetMetadata().GetVersion() != afterScrub.GetMetadata().GetVersion()+1 {
+		t.Errorf("updated version = %d, want %d", updated.GetMetadata().GetVersion(), afterScrub.GetMetadata().GetVersion()+1)
+	}
+	if _, err := h.Control.UpdateExternalVolumeClassAccessPolicy(t.Context(), &ateapi.UpdateExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		AccessPolicy:        update,
+	}); status.Code(err) != codes.Aborted {
+		t.Errorf("stale Update = %v, want Aborted", err)
+	}
+
+	if _, err := h.Control.DeleteExternalVolumeClassAccessPolicy(t.Context(), &ateapi.DeleteExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		Name:                resources.SingletonName,
+		Options:             &ateapi.DeleteOptions{Version: created.GetMetadata().GetVersion()},
+	}); status.Code(err) != codes.Aborted {
+		t.Errorf("Delete with stale version = %v, want Aborted", err)
+	}
+	deleted, err := noPreview.DeleteExternalVolumeClassAccessPolicy(t.Context(), &ateapi.DeleteExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		Name:                resources.SingletonName,
+	})
+	if err != nil {
+		t.Fatalf("Delete without preview opt-in: %v", err)
+	}
+	if deleted.GetMetadata().GetDeleteTime() == nil {
+		t.Error("deleted policy carries no delete_time")
+	}
+	if _, err := h.Control.GetExternalVolumeClassAccessPolicy(t.Context(), &ateapi.GetExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		Name:                resources.SingletonName,
+	}); status.Code(err) != codes.NotFound {
+		t.Errorf("Get after delete = %v, want NotFound", err)
+	}
+
+	// Deleting the ExternalVolumeClass removes its policy with it.
+	if _, err := h.Control.CreateExternalVolumeClassAccessPolicy(t.Context(), &ateapi.CreateExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		AccessPolicy: &ateapi.AccessPolicy{
+			Metadata: &ateapi.ResourceMetadata{Name: resources.SingletonName},
+			Bindings: []*ateapi.Binding{{Role: "allowed_atespace", Members: []string{"atespace:" + asB}}},
+		},
+	}); err != nil {
+		t.Fatalf("re-CreateExternalVolumeClassAccessPolicy: %v", err)
+	}
+	if _, err := h.Control.DeleteExternalVolumeClass(t.Context(), &ateapi.DeleteExternalVolumeClassRequest{ExternalVolumeClass: ref}); err != nil {
+		t.Fatalf("DeleteExternalVolumeClass: %v", err)
+	}
+	if _, err := h.Control.GetExternalVolumeClassAccessPolicy(t.Context(), &ateapi.GetExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		Name:                resources.SingletonName,
+	}); status.Code(err) != codes.NotFound {
+		t.Errorf("Get after DeleteExternalVolumeClass = %v, want NotFound", err)
+	}
 }

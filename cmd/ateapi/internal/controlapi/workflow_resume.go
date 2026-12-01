@@ -202,6 +202,29 @@ func snapshotSharing(owner ateapi.SnapshotOwner) ateletpb.SnapshotSharing {
 	return ateletpb.SnapshotSharing_SNAPSHOT_SHARING_PRIVATE
 }
 
+// checkUnprovisionedVolumeClassAccess checks, before first provisioning, that
+// the actor's atespace may still reference the ExternalVolumeClass of each
+// volume that is not provisioned yet. A class deleted and recreated under
+// the same name starts with no grants, so templates that name it cannot
+// provision on it until an admin grants access again. Provisioned volumes key
+// on their recorded CSI status and are not checked.
+func (w *ActorWorkflow) checkUnprovisionedVolumeClassAccess(ctx context.Context, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, volumes []actorVolume) error {
+	unprovisioned := make(map[string]bool)
+	for _, vol := range volumes {
+		if vol.csi == nil {
+			unprovisioned[vol.name] = true
+		}
+	}
+	atespace := actor.GetMetadata().GetAtespace()
+	class, err := checkVolumeClassAccess(ctx, w.subjectChecker, atespace, actorTemplate, func(vol *ateapi.Volume) bool {
+		return unprovisioned[vol.GetName()]
+	})
+	if apierror.Code(err) == codes.PermissionDenied {
+		return apierror.FailedPrecondition("atespace %q may not use ExternalVolumeClass %q; grant it with kubectl ate update access-policy -c", atespace, class)
+	}
+	return err
+}
+
 // ensureVolumesCreated provisions the actor's external volumes that are not
 // provisioned yet and returns the stored actor with its volumes. An actor
 // being deleted gets no new volumes.
@@ -223,6 +246,9 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 	}
 	if st := actor.GetStatus().GetState(); st == ateapi.ActorState_ACTOR_STATE_DELETING {
 		return nil, nil, apierror.FailedPrecondition("cannot create volumes for Actor %s in state %s", actorRef, st)
+	}
+	if err := w.checkUnprovisionedVolumeClassAccess(ctx, actor, actorTemplate, volumes); err != nil {
+		return nil, nil, err
 	}
 
 	unrecorded := slices.ContainsFunc(actor.GetStatus().GetExternalVolumes(), func(vol *ateapi.ActorExternalVolume) bool {
