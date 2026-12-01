@@ -253,6 +253,25 @@ func TestRender_Definitions(t *testing.T) {
 	}
 }
 
+func TestRender_PerParentExampleOverride(t *testing.T) {
+	ex := map[string]string{
+		"Widget":        "# License.\n\nwidget: 1\n",
+		"Gadget":        "gadget: 2\n",
+		"Widget.Gadget": "# License.\n\ngadget: widget-override\n",
+	}
+	out, err := docsite.Render(fixtureAPI(t), ex, fixtureK8sAPI, fixtureK8sExamples)
+	if err != nil {
+		t.Fatalf("Render() error = %v", err)
+	}
+	html := regexp.MustCompile(`</?(span|a)( [^>]*)?>`).ReplaceAllString(string(out.Body), "")
+	if got := strings.Count(html, "<pre>gadget: 2</pre>"); got != 1 {
+		t.Errorf("default Gadget example rendered %d times, want 1 (Global page only)", got)
+	}
+	if got := strings.Count(html, "<pre>gadget: widget-override</pre>"); got != 1 {
+		t.Errorf("Widget.Gadget override rendered %d times, want 1", got)
+	}
+}
+
 func TestRender_MissingExample(t *testing.T) {
 	out, err := docsite.Render(fixtureAPI(t), map[string]string{"Widget": `{}`}, fixtureK8sAPI, map[string]string{})
 	if err != nil {
@@ -396,6 +415,7 @@ func TestRender_RealAPISmoke(t *testing.T) {
 		`<span class="tag tag-preview">preview: ExternalVolumes</span>`,
 		`<span class="tag tag-preview">preview: GoldenEgressPolicy</span>`,
 		`<span class="tag tag-preview">preview: PerTemplateSnapshotLocation</span>`,
+		"atespace:team-b",
 	} {
 		if !strings.Contains(string(out.Body), want) {
 			t.Errorf("output does not mention %s", want)
