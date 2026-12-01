@@ -128,8 +128,9 @@ func unpackLayer(ctx context.Context, tarData io.Reader, root *os.Root) (*whiteo
 	// fabricated attrs.
 	declared := map[string]bool{}
 	implicit := map[string]bool{}
-	// Directories already present in root. Every removal must clear this map,
-	// including removals reached through symlinks, so MkdirAll is not skipped.
+	// Paths known to resolve to a directory, so MkdirAll can be skipped.
+	// replaceExisting clears it, because removing or retargeting any entry
+	// can change what a cached path resolves to.
 	existingDirs := map[string]bool{}
 	markAncestors := func(name string) {
 		for p := filepath.Dir(name); p != "."; p = filepath.Dir(p) {
@@ -517,37 +518,33 @@ func dirPaths(root *os.Root, dir string) (map[dirInode]string, error) {
 // buffer instead of falling back to genericReadFrom's per-file allocation.
 type writerOnly struct{ io.Writer }
 
+// setOpenFileMode sets an already-open regular file's mode, avoiding a path
+// walk through root when the caller still holds the descriptor.
 func setOpenFileMode(f *os.File, name string, mode os.FileMode) error {
-	return applyFileMode(nil, f, name, mode)
+	return applyFileMode(name, mode, f.Chmod, f.Stat)
 }
 
+// setFileMode sets name, a regular file whose owner was just applied, to mode.
 func setFileMode(root *os.Root, name string, mode os.FileMode) error {
-	return applyFileMode(root, nil, name, mode)
+	return applyFileMode(
+		name,
+		mode,
+		func(m os.FileMode) error { return root.Chmod(name, m) },
+		func() (os.FileInfo, error) { return root.Lstat(name) },
+	)
 }
 
-// applyFileMode sets name, a regular file whose owner was just applied, to
-// mode via f when non-nil or root otherwise. Without CAP_FSETID, chmod drops
-// setgid for a group the caller is not in instead of failing, so a setgid
-// mode is read back.
-func applyFileMode(root *os.Root, f *os.File, name string, mode os.FileMode) error {
-	var err error
-	if f != nil {
-		err = f.Chmod(mode)
-	} else {
-		err = root.Chmod(name, mode)
-	}
-	if err != nil {
+// applyFileMode sets a regular file's mode and checks that setgid was kept.
+// Without CAP_FSETID, chmod drops setgid for a group the caller is not in
+// instead of failing, so a setgid mode is read back.
+func applyFileMode(name string, mode os.FileMode, chmod func(os.FileMode) error, stat func() (os.FileInfo, error)) error {
+	if err := chmod(mode); err != nil {
 		return fmt.Errorf("while setting mode %v on %q: %w", mode, name, err)
 	}
 	if mode&os.ModeSetgid == 0 {
 		return nil
 	}
-	var fi os.FileInfo
-	if f != nil {
-		fi, err = f.Stat()
-	} else {
-		fi, err = root.Lstat(name)
-	}
+	fi, err := stat()
 	if err != nil {
 		return fmt.Errorf("while checking mode of %q: %w", name, err)
 	}
