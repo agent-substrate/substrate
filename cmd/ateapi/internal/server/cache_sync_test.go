@@ -21,24 +21,19 @@ import (
 
 	"go.ate.dev/substrate/cmd/ateapi/internal/controlapi"
 	"go.ate.dev/substrate/internal/cachesync"
-	"k8s.io/client-go/informers"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 )
 
 func TestRequiredKubernetesCaches(t *testing.T) {
 	kube := kubefake.NewClientset()
 	ateletFactory, ateletPods := controlapi.AteletInformer(kube, "ate-system")
-	scFactory := informers.NewSharedInformerFactory(kube, 0)
-	scFactory.Storage().V1().StorageClasses().Lister()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	t.Cleanup(func() {
 		cancel()
 		ateletFactory.Shutdown()
-		scFactory.Shutdown()
 	})
 	ateletFactory.Start(ctx.Done())
-	scFactory.Start(ctx.Done())
-	if err := cachesync.WaitForCacheSync(ctx, time.Second, requiredKubernetesCaches(ateletPods, scFactory)); err != nil {
+	if err := cachesync.WaitForCacheSync(ctx, time.Second, requiredKubernetesCaches(ateletPods)); err != nil {
 		t.Fatalf("required caches should sync: %v", err)
 	}
 }

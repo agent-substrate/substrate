@@ -327,7 +327,7 @@ func (w *ActorWorkflow) ensureVolumesDeleted(ctx context.Context, actor *ateapi.
 	// disabling the gate while in use would be an orphaned volume
 	// attachment, we are NOT checking the ExternalVolumes gate in the
 	// delete/suspend path.
-	if err := deleteActorVolumes(ctx, w.pluginRegistry, w.store, w.storageClassLister, w.store, actor, actorTemplate); err != nil {
+	if err := deleteActorVolumes(ctx, w.pluginRegistry, w.store, w.store, actor, actorTemplate); err != nil {
 		return apierror.Internal("while deleting actor volumes: %v", err)
 	}
 	return nil

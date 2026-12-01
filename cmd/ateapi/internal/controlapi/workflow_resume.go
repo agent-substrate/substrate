@@ -258,7 +258,7 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 		actor = stored
 	}
 
-	volumes, err = provisionActorVolumes(ctx, w.pluginRegistry, w.store, w.storageClassLister, w.store, actor, actorTemplate)
+	volumes, err = provisionActorVolumes(ctx, w.pluginRegistry, w.store, w.store, actor, actorTemplate)
 	if err != nil {
 		return nil, nil, err
 	}
