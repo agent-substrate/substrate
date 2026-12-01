@@ -168,6 +168,9 @@ spec:
     - namespaceSelector:
         matchLabels:
           kubernetes.io/metadata.name: benchmarking
+      podSelector:
+        matchLabels:
+          app: substrate-benchmark-runner
     ports:
     - port: pprof
       protocol: TCP

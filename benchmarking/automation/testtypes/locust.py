@@ -35,6 +35,7 @@ pairs for workloads.install_all.
 
 import importlib.util
 import os
+import re
 from typing import Any
 
 import controlplane
@@ -84,25 +85,58 @@ def stub_path(test: dict[str, Any]) -> str:
     return os.path.join(REPO_STUB_DIR, stubs[0].removeprefix(IMAGE_STUB_DIR))
 
 
+_OBSERVER_NAME_RE = re.compile(r"^[a-z0-9_]+$")
+_OBSERVER_ENTRY_KEYS = ("name", "type", "config")
+
+
 def validate_observers_shape(test: dict[str, Any]) -> None:
-    """Raises ValueError unless observers is a list of mappings with name and type."""
+    """Raises ValueError unless observers is a list of valid observer entries."""
     name = test.get("name")
     observers = test.get("observers")
     if observers is None:
         return
     if not isinstance(observers, list):
         raise ValueError(f"locust test {name!r}: 'observers' must be a list")
-    if not all(
-        isinstance(o, dict)
-        and isinstance(o.get("name"), str)
-        and o["name"]
-        and isinstance(o.get("type"), str)
-        and o["type"]
-        for o in observers
-    ):
-        raise ValueError(
-            f"locust test {name!r}: observers must be a list of mappings, each with name and type"
-        )
+
+    seen_names: set[str] = set()
+    allowed_keys = set(_OBSERVER_ENTRY_KEYS)
+    allowed_label = ", ".join(_OBSERVER_ENTRY_KEYS)
+    for idx, entry in enumerate(observers):
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"locust test {name!r}: observers[{idx}] must be a mapping"
+            )
+        unknown = sorted(set(entry) - allowed_keys, key=str)
+        if unknown:
+            raise ValueError(
+                f"locust test {name!r}: observers[{idx}] has unknown key {unknown[0]!r}; "
+                f"allowed keys are {allowed_label}"
+            )
+        obs_name = entry.get("name")
+        if not isinstance(obs_name, str) or not _OBSERVER_NAME_RE.fullmatch(obs_name):
+            raise ValueError(
+                f"locust test {name!r}: observers[{idx}].name must match "
+                f"{_OBSERVER_NAME_RE.pattern}; got {obs_name!r}"
+            )
+        if obs_name in seen_names:
+            raise ValueError(
+                f"locust test {name!r}: observers[{idx}].name {obs_name!r} is duplicated; "
+                "observer names must be unique"
+            )
+        seen_names.add(obs_name)
+        obs_type = entry.get("type")
+        if not isinstance(obs_type, str) or not obs_type:
+            raise ValueError(
+                f"locust test {name!r}: observers[{idx}].type must be a non-empty string"
+            )
+        if (
+            "config" in entry
+            and entry["config"] is not None
+            and not isinstance(entry["config"], dict)
+        ):
+            raise ValueError(
+                f"locust test {name!r}: observers[{idx}].config must be a mapping"
+            )
 
 
 def validate(test: dict[str, Any]) -> None:

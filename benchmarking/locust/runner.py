@@ -29,16 +29,18 @@ class, thus this module finds the test in the list; see test_file().
 """
 
 import argparse
+from collections.abc import Iterator
+import contextlib
 import csv
 import functools
 import json
+import logging
 import os
 import re
 import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from datetime import datetime, timezone
@@ -668,7 +670,38 @@ def read_evictions(
         return None
 
 
-def main() -> None:
+@contextlib.contextmanager
+def _attach_observer_logging(logs: TextIO) -> Iterator[None]:
+    """Attach INFO+ logging handlers for common.observers to logs.txt and stdout."""
+    obs_logger = logging.getLogger("common.observers")
+    prev_level = obs_logger.level
+    prev_propagate = obs_logger.propagate
+    formatter = logging.Formatter(
+        "[%(asctime)s] [%(name)s] %(levelname)s %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%SZ",
+    )
+    formatter.converter = time.gmtime
+    handlers = [logging.StreamHandler(logs), logging.StreamHandler(sys.stdout)]
+    for handler in handlers:
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(formatter)
+        obs_logger.addHandler(handler)
+    obs_logger.setLevel(logging.INFO)
+    obs_logger.propagate = False
+    try:
+        yield
+    finally:
+        obs_logger.setLevel(prev_level)
+        obs_logger.propagate = prev_propagate
+        for handler in handlers:
+            obs_logger.removeHandler(handler)
+            try:
+                handler.flush()
+            finally:
+                handler.close()
+
+
+def main(work_root: Path = Path("/tmp")) -> None:
     args = parse_args()
     now = datetime.now(timezone.utc)
     # Path-safe timestamp for the local work dir (no Hive semantics here).
@@ -685,7 +718,7 @@ def main() -> None:
         f"/run_tag={args.tag}"
     )
 
-    work_dir = Path(tempfile.gettempdir()) / f"{path_ts}-locust-runner"
+    work_dir = work_root / f"{path_ts}-locust-runner"
     # Everything in artifacts/ is uploaded under prefix, by the same name.
     artifacts = work_dir / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -700,13 +733,14 @@ def main() -> None:
     status_path = artifacts / "status.json"
     server_summary_json = artifacts / "server_summary.json"
 
-    with open(logs_path, "w") as logs, open(traces_path, "w") as traces:
+    with open(logs_path, "w") as logs, open(traces_path, "w") as traces, _attach_observer_logging(logs):
         traces.write("\t".join(TRACE_COLUMNS) + "\n")
         traces.flush()
         log_run_config(args, prefix, work_dir, logs)
         judge = prepare_evaluations(args, artifacts, prefix, work_dir / "evaluate", logs)
         # Worker pods around the run, for OOMKilled restarts and evictions.
         pods_before = read_worker_pods(args, logs)
+        # Outside artifacts/: its upload loop stops at the first failure, and pprof/ sorts before stats.*.
         started_observers = start_observers(
             args.test_entry.get("observers"), work_dir, lambda m: tee(logs, m)
         )

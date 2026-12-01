@@ -16,7 +16,38 @@
 
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Literal, Protocol
+from typing import Any, Callable, Literal, Protocol, TypeVar
+
+from pydantic import BaseModel, ConfigDict, ValidationError
+
+
+class Model(BaseModel):
+    """A config shape: unknown keys are errors and loaded values don't change."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+ModelT = TypeVar("ModelT", bound=BaseModel)
+
+
+def parse(model: type[ModelT], obj: Any) -> ModelT:
+    """obj as a model, or ValueError with describe's message."""
+    try:
+        return model.model_validate(obj)
+    except ValidationError as e:
+        raise ValueError(describe(e)) from None
+
+
+def describe(e: ValidationError) -> str:
+    """e's errors on one line, each after where it is in the input."""
+
+    def text(err: Any) -> str:
+        return str(err["ctx"]["error"]) if err["type"] == "value_error" else err["msg"]
+
+    return "; ".join(
+        f"{'.'.join(map(str, err['loc']))}: {text(err)}" if err["loc"] else text(err)
+        for err in e.errors()
+    )
 
 
 @dataclass(frozen=True)
@@ -27,12 +58,10 @@ class ObserverResult:
 
 
 class Observer(Protocol):
-    OBSERVER_TYPE: str
-
     def start(self, name: str, config: dict[str, Any], out_dir: Path) -> None:
         """Initialize the observer and capture any pre-load baseline.
 
-        All artifacts and logs must be written under out_dir (<work_dir>/<type>/).
+        All artifacts must be written under out_dir (<work_dir>/<type>/).
         """
         ...
 

@@ -298,6 +298,7 @@ class RunnerObserverPermissionsTest(unittest.TestCase):
         by_kind = {(d.get("kind"), d.get("metadata", {}).get("name")): d for d in docs}
         job = by_kind[("Job", "j")]
         job_ns = job["metadata"]["namespace"]
+        job_app = job["spec"]["template"]["metadata"]["labels"]["app"]
         job_sa = job["spec"]["template"]["spec"]["serviceAccountName"]
         self.assertIn(("Namespace", job_ns), by_kind)
 
@@ -330,7 +331,12 @@ class RunnerObserverPermissionsTest(unittest.TestCase):
             np["spec"]["ingress"],
             [
                 {
-                    "from": [{"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": job_ns}}}],
+                    "from": [
+                        {
+                            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": job_ns}},
+                            "podSelector": {"matchLabels": {"app": job_app}},
+                        }
+                    ],
                     "ports": [{"port": "pprof", "protocol": "TCP"}],
                 }
             ],
@@ -945,14 +951,20 @@ class RunMetadataTest(unittest.TestCase):
             "users": 1,
         }
         orchestrator.validate_and_normalize_tests([{**base, "observers": None}])
-        orchestrator.validate_and_normalize_tests([{**base, "observers": [{"name": "cp", "type": "pprof"}]}])
+        orchestrator.validate_and_normalize_tests(
+            [{**base, "observers": [{"name": "cp", "type": "pprof", "config": None}]}]
+        )
         for bad in ("pprof", {"name": "cp"}, 123):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "'observers' must be a list"):
                 orchestrator.validate_and_normalize_tests([{**base, "observers": bad}])
-        with self.assertRaisesRegex(
-            ValueError, "observers must be a list of mappings, each with name and type"
-        ):
-            orchestrator.validate_and_normalize_tests([{**base, "observers": [{"type": "pprof"}]}])
+        bad_entries = [
+            ([{"type": "pprof"}], r"observers\[0\]\.name must match"),
+            ([{"name": "cp-1", "type": "pprof"}], r"observers\[0\]\.name must match"),
+            ([{"name": "cp", "type": "pprof", "namespace": "x"}], r"observers\[0\] has unknown key 'namespace'"),
+        ]
+        for bad_obs, pattern in bad_entries:
+            with self.subTest(bad_obs=bad_obs), self.assertRaisesRegex(ValueError, pattern):
+                orchestrator.validate_and_normalize_tests([{**base, "observers": bad_obs}])
 
     def test_metadata_survives_yaml(self):
         md = json.dumps({"cluster_name": "c: d", "q": "\"'"})

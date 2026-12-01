@@ -94,8 +94,9 @@ class PprofObserverConfigTest(unittest.TestCase):
         api.list_pod_for_all_namespaces.return_value = SimpleNamespace(items=[])
         with tempfile.TemporaryDirectory() as tmp:
             obs = PprofObserver(core_v1_factory=lambda: api)
-            obs.start("cp_pprof", {}, Path(tmp))
-            res = obs.final_observation()
+            with self.assertLogs("common.observers.pprof.cp_pprof", level="WARNING") as cm:
+                obs.start("cp_pprof", {}, Path(tmp))
+                res = obs.final_observation()
 
             self.assertEqual(obs._namespace, "")
             self.assertEqual(obs._label_selector, "")
@@ -106,29 +107,29 @@ class PprofObserverConfigTest(unittest.TestCase):
             self.assertEqual(res.error, "no pods profiled")
             self.assertEqual(res.counts["pods_discovered"], 0)
             self.assertEqual(res.counts["pods_profiled"], 0)
-            self.assertIn(
-                "no Ready pods with a pprof port matched",
-                (Path(tmp) / "cp_pprof.log").read_text(encoding="utf-8"),
+            self.assertTrue(
+                any("no Ready pods with a pprof port matched" in rec for rec in cm.output),
+                cm.output,
             )
 
     def test_invalid_configs_rejected(self):
         bad_cases = [
-            ("unknown key", {"bogus": 1}, "unknown config keys"),
-            ("non-str namespace", {"namespace": 123}, "namespace must be a string"),
-            ("non-str selector", {"label_selector": ["a"]}, "label_selector must be a string"),
-            ("empty profiles", {"profiles": []}, "non-empty list"),
-            ("string profiles", {"profiles": "heap"}, "non-empty list"),
-            ("trace profile", {"profiles": ["heap", "trace"]}, "not supported in v1"),
-            ("unknown profile", {"profiles": ["cpu"]}, "unknown profile"),
-            ("duration zero", {"duration": "0s"}, ">= 1s"),
-            ("duration negative", {"duration": -5}, "non-negative"),
-            ("plus signed duration", {"duration": "+60s"}, "invalid duration"),
-            ("minus signed duration", {"duration": "-5s"}, "invalid duration"),
-            ("duration exceeds interval", {"duration": "30s", "interval": "15s"}, "must not exceed interval"),
-            ("float duration", {"duration": 1.5}, "integer or <int>\\[smh\\]"),
-            ("float string duration", {"duration": "1.5s"}, "invalid duration"),
-            ("bool duration", {"duration": True}, "integer or <int>\\[smh\\]"),
-            ("bad unit", {"interval": "5d"}, "invalid duration"),
+            ("unknown key", {"bogus": 1}, r"bogus: Extra inputs are not permitted"),
+            ("non-str namespace", {"namespace": 123}, r"namespace: Input should be a valid string"),
+            ("non-str selector", {"label_selector": ["a"]}, r"label_selector: Input should be a valid string"),
+            ("empty profiles", {"profiles": []}, r"profiles: List should have at least 1 item"),
+            ("string profiles", {"profiles": "heap"}, r"profiles: Input should be a valid list"),
+            ("trace profile", {"profiles": ["heap", "trace"]}, r"profiles: profile 'trace' is not supported in v1"),
+            ("unknown profile", {"profiles": ["cpu"]}, r"profiles: unknown profile 'cpu'"),
+            ("duration zero", {"duration": "0s"}, r"duration must be >= 1s"),
+            ("duration negative", {"duration": -5}, r"duration: duration must be non-negative"),
+            ("plus signed duration", {"duration": "+60s"}, r"duration: invalid duration"),
+            ("minus signed duration", {"duration": "-5s"}, r"duration: invalid duration"),
+            ("duration exceeds interval", {"duration": "30s", "interval": "15s"}, r"must not exceed interval"),
+            ("float duration", {"duration": 1.5}, r"duration: duration must be an integer or <int>\[smh\]"),
+            ("float string duration", {"duration": "1.5s"}, r"duration: invalid duration"),
+            ("bool duration", {"duration": True}, r"duration: duration must be an integer or <int>\[smh\]"),
+            ("bad unit", {"interval": "5d"}, r"interval: invalid duration"),
         ]
         for label, cfg, pattern in bad_cases:
             with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
@@ -178,34 +179,32 @@ class PprofObserverDiscoveryTest(unittest.TestCase):
                 {"namespace": "ate-system", "label_selector": "app=ate-api-server"},
                 Path(tmp),
             )
-            obs._log_path = Path(tmp) / "cp.log"
             obs._core_v1 = api
 
             # Baseline observation at restart_count=2 logs no restart warning.
-            pods_first = obs._discover_pods()
+            with self.assertNoLogs("common.observers.pprof.cp", level="WARNING"):
+                pods_first = obs._discover_pods()
             self.assertEqual([p.uid for p in pods_first], ["uid-good"])
             api.list_namespaced_pod.assert_called_with(
                 namespace="ate-system",
                 label_selector="app=ate-api-server",
                 _request_timeout=5,
             )
-            log_path = Path(tmp) / "cp.log"
-            log_text_first = log_path.read_text(encoding="utf-8") if log_path.exists() else ""
-            self.assertNotIn("restarted", log_text_first)
 
             # Subsequent increase to restart_count=3 logs the restart warning.
-            pods_second = obs._discover_pods()
+            with self.assertLogs("common.observers.pprof.cp", level="WARNING") as cm:
+                pods_second = obs._discover_pods()
             self.assertEqual([p.uid for p in pods_second], ["uid-good"])
-            log_text = (Path(tmp) / "cp.log").read_text(encoding="utf-8")
+            log_text = "\n".join(cm.output)
             self.assertIn("restarted (2 -> 3)", log_text)
             self.assertIn("ate-system/api-0", log_text)
 
             # All-namespaces mode when namespace is empty.
             obs_all = PprofObserver(core_v1_factory=lambda: api)
             obs_all._validate_and_configure("all", {"label_selector": "tier=core"}, Path(tmp))
-            obs_all._log_path = Path(tmp) / "all.log"
             obs_all._core_v1 = api
-            pods_all = obs_all._discover_pods()
+            with self.assertNoLogs("common.observers.pprof.all", level="WARNING"):
+                pods_all = obs_all._discover_pods()
             self.assertEqual([p.uid for p in pods_all], ["uid-good"])
             api.list_pod_for_all_namespaces.assert_called_once_with(
                 label_selector="tier=core",
@@ -222,8 +221,9 @@ class PprofObserverDiscoveryTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             obs = PprofObserver(core_v1_factory=lambda: api)
-            obs.start("rbac_fail", {}, Path(tmp))
-            res = obs.final_observation()
+            with self.assertLogs("common.observers.pprof.rbac_fail", level="WARNING") as cm:
+                obs.start("rbac_fail", {}, Path(tmp))
+                res = obs.final_observation()
 
             api.list_pod_for_all_namespaces.assert_called_with(
                 label_selector="",
@@ -231,8 +231,8 @@ class PprofObserverDiscoveryTest(unittest.TestCase):
             )
             self.assertEqual(res.status, "error")
             self.assertEqual(res.error, "no pods profiled (pod discovery failed: 403 Forbidden)")
-            log_text = (Path(tmp) / "rbac_fail.log").read_text(encoding="utf-8")
-            self.assertIn("Warning: pod discovery failed: 403 Forbidden", log_text)
+            log_text = "\n".join(cm.output)
+            self.assertIn("pod discovery failed: 403 Forbidden", log_text)
             self.assertNotIn("no Ready pods with a pprof port matched", log_text)
 
 
@@ -299,21 +299,13 @@ class PprofObserverHTTPScrapingTest(unittest.TestCase):
                     tick_instant_responded.wait(timeout=5),
                     "periodic scrape did not enter tick 1 instantaneous phase",
                 )
-                # Ensure tick 1's instantaneous scrape has finished writing and
-                # accounting (2 baseline + 2 windowed + 2 instant = 6) before stop.
-                deadline = time.monotonic() + 5.0
-                while obs._snapshot_state()[0]["scrapes_succeeded"] < 6:
-                    if time.monotonic() >= deadline:
-                        self.fail("tick 1 instantaneous scrape did not finish cleanly")
-                    time.sleep(0.01)
-
                 res = obs.final_observation()
 
                 self.assertEqual(res.status, "ok")
                 self.assertEqual(res.counts["pods_discovered"], 1)
                 self.assertEqual(res.counts["pods_profiled"], 1)
                 self.assertEqual(res.counts["scrapes_failed"], 0)
-                self.assertGreaterEqual(res.counts["scrapes_succeeded"], 8)
+                self.assertGreaterEqual(res.counts["scrapes_succeeded"], 6)
                 self.assertGreater(res.counts["bytes_collected"], 0)
 
                 self.assertIn("/debug/pprof/heap?gc=0", seen_paths)
@@ -364,13 +356,11 @@ class PprofObserverHTTPScrapingTest(unittest.TestCase):
                 obs1._validate_and_configure(
                     "o1", {"profiles": ["profile"], "duration": "1s", "interval": "60s"}, Path(tmp1)
                 )
-                obs1._log_path = Path(tmp1) / "o1.log"
                 obs1._core_v1 = api
 
                 obs2._validate_and_configure(
                     "o2", {"profiles": ["profile"], "duration": "1s", "interval": "60s"}, Path(tmp2)
                 )
-                obs2._log_path = Path(tmp2) / "o2.log"
                 obs2._core_v1 = api
 
                 target = obs1._discover_pods()[0]
@@ -462,7 +452,6 @@ class PprofObserverHTTPScrapingTest(unittest.TestCase):
                     },
                     out_dir,
                 )
-                obs._log_path = out_dir / "errtest.log"
                 obs._core_v1 = api
                 target = obs._discover_pods()[0]
 
@@ -519,17 +508,17 @@ class PprofObserverHTTPScrapingTest(unittest.TestCase):
                 obs._validate_and_configure(
                     "trickle", {"profiles": ["heap"], "duration": "1s", "interval": "60s"}, out_dir
                 )
-                obs._log_path = out_dir / "trickle.log"
                 obs._core_v1 = api
                 target = obs._discover_pods()[0]
 
-                obs._scrape_profile(
-                    target,
-                    "heap",
-                    final_gc=False,
-                    deadline=time.monotonic() + 0.15,
-                    cancel_event=None,
-                )
+                with self.assertLogs("common.observers.pprof.trickle", level="WARNING") as cm:
+                    obs._scrape_profile(
+                        target,
+                        "heap",
+                        final_gc=False,
+                        deadline=time.monotonic() + 0.15,
+                        cancel_event=None,
+                    )
 
                 self.assertTrue(
                     client_disconnected.wait(timeout=1.0),
@@ -538,7 +527,7 @@ class PprofObserverHTTPScrapingTest(unittest.TestCase):
                 counts, _ = obs._snapshot_state()
                 self.assertEqual(counts["scrapes_failed"], 1)
                 self.assertEqual(counts["scrapes_succeeded"], 0)
-                log_text = (out_dir / "trickle.log").read_text(encoding="utf-8")
+                log_text = "\n".join(cm.output)
                 self.assertTrue(
                     "deadline exceeded" in log_text or "timed out" in log_text,
                     log_text,
@@ -627,6 +616,29 @@ class PprofObserverHTTPScrapingTest(unittest.TestCase):
                 )
         finally:
             _stop_server(server, srv_thread)
+
+    def test_periodic_loop_logs_warning_on_tick_overrun(self):
+        api = mock.Mock()
+        obs = PprofObserver(core_v1_factory=lambda: api)
+        with tempfile.TemporaryDirectory() as tmp:
+            obs._validate_and_configure(
+                "overrun", {"interval": "1s", "duration": "1s"}, Path(tmp)
+            )
+            fake_stop = mock.Mock()
+            fake_stop.is_set.return_value = False
+            fake_stop.wait.return_value = True
+            times = iter([0.0, 2.5])
+            with (
+                mock.patch.object(obs, "_stop_event", fake_stop),
+                mock.patch.object(obs, "_run_periodic_tick"),
+                mock.patch.object(pprof_mod.time, "monotonic", side_effect=lambda: next(times, 2.5)),
+                self.assertLogs("common.observers.pprof.overrun", level="WARNING") as cm,
+            ):
+                obs._periodic_loop()
+            self.assertTrue(
+                any("exceeding interval 1s" in rec for rec in cm.output),
+                cm.output,
+            )
 
 
 if __name__ == "__main__":

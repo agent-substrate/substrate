@@ -35,8 +35,6 @@ import common.observers as observers_pkg
 
 
 class _RecordingObserver:
-    OBSERVER_TYPE = "fake"
-
     def __init__(
         self,
         *,
@@ -148,9 +146,12 @@ class ObserverRunnerHooksTest(unittest.TestCase):
             self.assertEqual(status_map["observers[4]"]["status"], "error")
             self.assertIn("duplicate", status_map["observers[4]"]["error"])
             self.assertEqual(status_map["misindented"]["status"], "error")
-            self.assertIn("unknown observer entry keys", status_map["misindented"]["error"])
+            self.assertIn("Extra inputs are not permitted", status_map["misindented"]["error"])
             self.assertIn("namespace", status_map["misindented"]["error"])
             self.assertEqual(status_map["bad_type"]["status"], "error")
+            self.assertIn("missing_type", status_map["bad_type"]["error"])
+            self.assertIn("is not one of", status_map["bad_type"]["error"])
+            self.assertIn("fake", status_map["bad_type"]["error"])
             self.assertEqual(status_map["bad_cfg"]["status"], "error")
 
             self.assertEqual(status_map["good_one"], {"status": "ok"})

@@ -18,6 +18,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import http.client
+import logging
 import os
 from pathlib import Path
 import re
@@ -27,7 +28,11 @@ import threading
 import time
 from typing import Any, Callable, TypeVar
 
-from .base import OBSERVERS, ObserverResult
+from pydantic import Field, StrictStr, field_validator, model_validator
+
+from .base import OBSERVERS, Model, ObserverResult, parse
+
+logger = logging.getLogger(__name__)
 
 WINDOWED_PROFILES: tuple[str, ...] = ("profile", "allocs", "mutex", "block")
 INSTANTANEOUS_PROFILES: tuple[str, ...] = (
@@ -40,10 +45,6 @@ ALLOWED_PROFILES: frozenset[str] = frozenset(WINDOWED_PROFILES) | frozenset(
     INSTANTANEOUS_PROFILES
 )
 DEFAULT_PROFILES: tuple[str, ...] = ("profile", "allocs", "heap", "goroutine")
-
-ALLOWED_CONFIG_KEYS: frozenset[str] = frozenset(
-    {"namespace", "label_selector", "profiles", "interval", "duration"}
-)
 
 DEFAULT_INTERVAL_SECONDS = 60
 DEFAULT_DURATION_SECONDS = 15
@@ -130,24 +131,66 @@ class _TargetPod:
     restart_count: int | None
 
 
+class PprofConfig(Model):
+    """Validated configuration for PprofObserver."""
+
+    namespace: StrictStr = ""
+    label_selector: StrictStr = ""
+    profiles: list[StrictStr] = Field(
+        default_factory=lambda: list(DEFAULT_PROFILES),
+        min_length=1,
+    )
+    interval: int = DEFAULT_INTERVAL_SECONDS
+    duration: int = DEFAULT_DURATION_SECONDS
+
+    @field_validator("profiles", mode="after")
+    @classmethod
+    def _validate_profiles(cls, profiles: list[str]) -> list[str]:
+        deduped: list[str] = []
+        seen: set[str] = set()
+        for prof in profiles:
+            if prof == "trace":
+                raise ValueError("profile 'trace' is not supported in v1")
+            if prof not in ALLOWED_PROFILES:
+                raise ValueError(f"unknown profile {prof!r}")
+            if prof not in seen:
+                seen.add(prof)
+                deduped.append(prof)
+        return deduped
+
+    @field_validator("interval", "duration", mode="before")
+    @classmethod
+    def _parse_duration(cls, value: Any) -> int:
+        return parse_duration_seconds(value)
+
+    @model_validator(mode="after")
+    def _check_bounds(self) -> "PprofConfig":
+        if self.duration < 1:
+            raise ValueError(f"duration must be >= 1s, got {self.duration}s")
+        if self.interval < 1:
+            raise ValueError(f"interval must be >= 1s, got {self.interval}s")
+        if self.duration > self.interval:
+            raise ValueError(
+                f"duration ({self.duration}s) must not exceed interval ({self.interval}s)"
+            )
+        return self
+
+
 class PprofObserver:
     """Discovers pods exposing a `pprof` container port and scrapes Go profiles."""
-
-    OBSERVER_TYPE = "pprof"
 
     def __init__(self, core_v1_factory: Callable[[], Any] | None = None) -> None:
         self._core_v1_factory = core_v1_factory or _default_core_v1_api
         self._core_v1: Any = None
         self._name = ""
         self._out_dir = Path(".")
-        self._log_path: Path | None = None
+        self._logger: logging.Logger = logger
         self._namespace = ""
         self._label_selector = ""
         self._profiles: list[str] = list(DEFAULT_PROFILES)
         self._interval = DEFAULT_INTERVAL_SECONDS
         self._duration = DEFAULT_DURATION_SECONDS
 
-        self._log_mu = threading.Lock()
         self._stats_mu = threading.Lock()
         self._conns_mu = threading.Lock()
         self._stop_event = threading.Event()
@@ -164,83 +207,30 @@ class PprofObserver:
         self._bytes_collected = 0
         self._last_discovery_error: str | None = None
 
-    def _log(self, msg: str) -> None:
-        if self._log_path is None:
-            return
-        ts = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        line = f"[{ts}] {msg}\n"
-        with self._log_mu:
-            with open(self._log_path, "a", encoding="utf-8") as f:
-                f.write(line)
-
     def _validate_and_configure(self, name: str, cfg: dict[str, Any], out_dir: Path) -> None:
-        if not isinstance(cfg, dict):
-            raise ValueError(f"config must be a mapping, got {type(cfg).__name__}")
-        unknown = set(cfg) - ALLOWED_CONFIG_KEYS
-        if unknown:
-            raise ValueError(f"unknown config keys: {', '.join(sorted(unknown))}")
-
-        namespace = cfg.get("namespace", "")
-        if not isinstance(namespace, str):
-            raise ValueError(f"namespace must be a string, got {type(namespace).__name__}")
-
-        label_selector = cfg.get("label_selector", "")
-        if not isinstance(label_selector, str):
-            raise ValueError(
-                f"label_selector must be a string, got {type(label_selector).__name__}"
-            )
-
-        if "profiles" in cfg:
-            raw_profiles = cfg["profiles"]
-            if not isinstance(raw_profiles, list) or not raw_profiles:
-                raise ValueError("profiles must be a non-empty list")
-            deduped: list[str] = []
-            seen: set[str] = set()
-            for prof in raw_profiles:
-                if not isinstance(prof, str):
-                    raise ValueError(
-                        f"profile names must be strings, got {type(prof).__name__}"
-                    )
-                if prof == "trace":
-                    raise ValueError("profile 'trace' is not supported in v1")
-                if prof not in ALLOWED_PROFILES:
-                    raise ValueError(f"unknown profile {prof!r}")
-                if prof not in seen:
-                    seen.add(prof)
-                    deduped.append(prof)
-            profiles = deduped
-        else:
-            profiles = list(DEFAULT_PROFILES)
-
-        interval = parse_duration_seconds(cfg.get("interval", DEFAULT_INTERVAL_SECONDS))
-        duration = parse_duration_seconds(cfg.get("duration", DEFAULT_DURATION_SECONDS))
-        if duration < 1:
-            raise ValueError(f"duration must be >= 1s, got {duration}s")
-        if interval < 1:
-            raise ValueError(f"interval must be >= 1s, got {interval}s")
-        if duration > interval:
-            raise ValueError(
-                f"duration ({duration}s) must not exceed interval ({interval}s)"
-            )
-
+        parsed = parse(PprofConfig, cfg)
         self._name = name
         self._out_dir = out_dir
-        self._namespace = namespace
-        self._label_selector = label_selector
-        self._profiles = profiles
-        self._interval = interval
-        self._duration = duration
+        self._logger = logging.getLogger(f"{__name__}.{name}")
+        self._namespace = parsed.namespace
+        self._label_selector = parsed.label_selector
+        self._profiles = list(parsed.profiles)
+        self._interval = parsed.interval
+        self._duration = parsed.duration
 
     def start(self, name: str, config: dict[str, Any], out_dir: Path) -> None:
         self._validate_and_configure(name, config, out_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
-        self._log_path = out_dir / f"{name}.log"
         self._core_v1 = self._core_v1_factory()
 
-        self._log(
-            f"Starting pprof observer {name!r}: namespace={self._namespace!r} "
-            f"label_selector={self._label_selector!r} profiles={self._profiles} "
-            f"interval={self._interval}s duration={self._duration}s"
+        self._logger.info(
+            "Starting pprof observer %r: namespace=%r label_selector=%r profiles=%s interval=%ss duration=%ss",
+            name,
+            self._namespace,
+            self._label_selector,
+            self._profiles,
+            self._interval,
+            self._duration,
         )
 
         # Capture pre-load baseline for instantaneous profiles before returning.
@@ -248,8 +238,8 @@ class PprofObserver:
         with self._stats_mu:
             discovery_error = self._last_discovery_error
         if not pods and discovery_error is None:
-            self._log(
-                "Warning: no Ready pods with a pprof port matched at start(); retrying periodically"
+            self._logger.warning(
+                "no Ready pods with a pprof port matched at start(); retrying periodically"
             )
         elif pods and self._instantaneous_profiles():
             deadline = time.monotonic() + BASELINE_DEADLINE_SECONDS
@@ -283,9 +273,9 @@ class PprofObserver:
                 if last_err is not None
                 else "no pods profiled"
             )
-            self._log(f"Completed with 0 pods profiled: {err}")
+            self._logger.warning("Completed with 0 pods profiled: %s", err)
             return ObserverResult(status="error", error=err, counts=counts)
-        self._log(f"Completed cleanly: {counts}")
+        self._logger.info("Completed cleanly: %s", counts)
         return ObserverResult(status="ok", counts=counts)
 
     def _windowed_profiles(self) -> list[str]:
@@ -341,14 +331,14 @@ class PprofObserver:
             err_msg = f"{status} {reason}" if status and reason else str(exc)
             with self._stats_mu:
                 self._last_discovery_error = err_msg
-            self._log(f"Warning: pod discovery failed: {err_msg}")
+            self._logger.warning("pod discovery failed: %s", err_msg)
             return []
 
         with self._stats_mu:
             self._last_discovery_error = None
 
         targets: list[_TargetPod] = []
-        restart_warnings: list[str] = []
+        restart_warnings: list[tuple[str, str, str, int, int]] = []
         for pod in resp.items or []:
             target = self._extract_target_pod(pod)
             if target is None:
@@ -360,12 +350,24 @@ class PprofObserver:
                     prev = self._seen_restarts.get(target.uid)
                     if prev is not None and target.restart_count > prev:
                         restart_warnings.append(
-                            f"Warning: pod {target.namespace}/{target.name} container "
-                            f"{target.pprof_container} restarted ({prev} -> {target.restart_count})"
+                            (
+                                target.namespace,
+                                target.name,
+                                target.pprof_container,
+                                prev,
+                                target.restart_count,
+                            )
                         )
                     self._seen_restarts[target.uid] = target.restart_count
-        for warning in restart_warnings:
-            self._log(warning)
+        for ns, pod_name, container, prev, curr in restart_warnings:
+            self._logger.warning(
+                "pod %s/%s container %s restarted (%d -> %d)",
+                ns,
+                pod_name,
+                container,
+                prev,
+                curr,
+            )
         return targets
 
     def _extract_target_pod(self, pod: Any) -> _TargetPod | None:
@@ -430,8 +432,14 @@ class PprofObserver:
             try:
                 self._run_periodic_tick()
             except Exception as exc:
-                self._log(f"Warning: periodic tick failed: {exc}")
+                self._logger.warning("periodic tick failed: %s", exc)
             elapsed = time.monotonic() - tick_start
+            if elapsed > self._interval and not self._stop_event.is_set():
+                self._logger.warning(
+                    "periodic scrape tick took %.1fs, exceeding interval %ss",
+                    elapsed,
+                    self._interval,
+                )
             wait_s = max(0.0, self._interval - elapsed)
             if self._stop_event.wait(timeout=wait_s):
                 break
@@ -526,8 +534,10 @@ class PprofObserver:
             if not cpu_lock.acquire(blocking=False):
                 with self._stats_mu:
                     self._scrapes_overlap_skipped += 1
-                self._log(
-                    f"Skipping overlapping CPU profile for {pod.namespace}/{pod.name}"
+                self._logger.info(
+                    "Skipping overlapping CPU profile for %s/%s",
+                    pod.namespace,
+                    pod.name,
                 )
                 return
 
@@ -603,9 +613,12 @@ class PprofObserver:
                 if resp.getheader("X-Go-Pprof") == "1" and "already in use" in body.lower():
                     with self._stats_mu:
                         self._scrapes_busy_skipped += 1
-                    self._log(
-                        f"Skipping busy pprof target {pod.namespace}/{pod.name} "
-                        f"({path}): {body.strip()}"
+                    self._logger.info(
+                        "Skipping busy pprof target %s/%s (%s): %s",
+                        pod.namespace,
+                        pod.name,
+                        path,
+                        body.strip(),
                     )
                     return
                 raise http.client.HTTPException(
@@ -656,8 +669,12 @@ class PprofObserver:
                 return
             with self._stats_mu:
                 self._scrapes_failed += 1
-            self._log(
-                f"Warning: failed scraping {pod.namespace}/{pod.name} {path}: {exc}"
+            self._logger.warning(
+                "failed scraping %s/%s %s: %s",
+                pod.namespace,
+                pod.name,
+                path,
+                exc,
             )
         finally:
             if tmp_path is not None:

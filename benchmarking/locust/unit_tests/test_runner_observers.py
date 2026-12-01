@@ -17,6 +17,7 @@
 from contextlib import ExitStack
 from datetime import datetime, timezone
 import json
+import logging
 from pathlib import Path
 import sys
 import tempfile
@@ -107,7 +108,6 @@ class RunnerObserversWiringTest(unittest.TestCase):
         frozen_dt.fromtimestamp.side_effect = datetime.fromtimestamp
         with tempfile.TemporaryDirectory() as work_root:
             with (
-                mock.patch.object(tempfile, "tempdir", work_root),
                 mock.patch.object(sys, "argv", argv),
                 mock.patch.object(runner, "datetime", frozen_dt),
                 _fake_runner_patches(
@@ -116,7 +116,7 @@ class RunnerObserversWiringTest(unittest.TestCase):
                     run_test_error=run_test_error,
                 ),
             ):
-                runner.main()
+                runner.main(work_root=Path(work_root))
 
         run_dir = self._run_dir(dest)
         return {
@@ -133,9 +133,10 @@ class RunnerObserversWiringTest(unittest.TestCase):
         class RecordingObserver:
             def start(self, name: str, config: dict, out_dir: Path) -> None:
                 events.append(f"start:{name}")
+                logging.getLogger(f"common.observers.pprof.{name}").info("started observer")
                 nested = out_dir / "ate-system" / "api-0"
                 nested.mkdir(parents=True, exist_ok=True)
-                (out_dir / f"{name}.log").write_text("started\n", encoding="utf-8")
+                (out_dir / "meta.txt").write_text("started\n", encoding="utf-8")
                 (nested / "20261123T123456.000Z.heap.pb.gz").write_bytes(b"heap-gz")
                 (nested / ".tmp.scratch.tmp").write_bytes(b"ignore")
 
@@ -168,8 +169,13 @@ class RunnerObserversWiringTest(unittest.TestCase):
             self.assertEqual(metrics[-1]["measurements"], {"pods_profiled": "1"})
 
             run_dir = out["run_dir"]
+            logs_text = (run_dir / "logs.txt").read_text(encoding="utf-8")
+            self.assertRegex(
+                logs_text,
+                r"(?m)^\[\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z\] \[common\.observers\.pprof\.cp\] INFO started observer$",
+            )
             self.assertEqual(
-                (run_dir / "rec" / "cp.log").read_text(encoding="utf-8"),
+                (run_dir / "rec" / "meta.txt").read_text(encoding="utf-8"),
                 "started\n",
             )
             self.assertEqual(
@@ -177,6 +183,7 @@ class RunnerObserversWiringTest(unittest.TestCase):
                 b"heap-gz",
             )
             self.assertEqual(list(run_dir.rglob("*.tmp")), [])
+            self.assertEqual(logging.getLogger("common.observers").handlers, [])
 
     def test_status_omits_observers_when_unconfigured(self):
         with tempfile.TemporaryDirectory() as tmp:

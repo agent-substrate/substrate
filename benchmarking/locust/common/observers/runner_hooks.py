@@ -20,10 +20,32 @@ from pathlib import Path
 import re
 from typing import Any, Callable
 
-from .base import OBSERVERS, Observer, ObserverResult
+from pydantic import Field, StrictStr, field_validator
+
+from .base import OBSERVERS, Model, Observer, parse
 
 _NAME_RE = re.compile(r"^[a-z0-9_]+$")
-_ALLOWED_ENTRY_KEYS = frozenset({"name", "type", "config"})
+
+
+class ObserverEntry(Model):
+    """Validated observer entry from test_entry."""
+
+    name: StrictStr
+    type: StrictStr
+    config: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("type")
+    @classmethod
+    def _check_type(cls, value: str) -> str:
+        if value not in OBSERVERS:
+            raise ValueError(f"observer type {value!r} is not one of {sorted(OBSERVERS)}")
+        return value
+
+    @field_validator("config", mode="before")
+    @classmethod
+    def _none_to_empty_dict(cls, value: Any) -> Any:
+        # YAML loads an empty `config:` block as None; treat it as empty mapping.
+        return {} if value is None else value
 
 
 @dataclass(frozen=True)
@@ -87,47 +109,28 @@ def start_observers(
         seen_names.add(raw_name)
         name = raw_name
 
-        unknown = sorted(set(entry) - _ALLOWED_ENTRY_KEYS)
-        if unknown:
-            err = f"unknown observer entry keys: {', '.join(unknown)}"
+        try:
+            parsed = parse(ObserverEntry, entry)
+        except ValueError as exc:
+            err = str(exc)
             log_fn(f"Observer config error ({name}): {err}")
             status_map[name] = {"status": "error", "error": err}
             continue
 
-        obs_type = entry.get("type")
-        if not isinstance(obs_type, str) or obs_type not in OBSERVERS:
-            err = f"unknown observer type {obs_type!r}"
-            log_fn(f"Observer config error ({name}): {err}")
-            status_map[name] = {"status": "error", "error": err}
-            continue
-
-        # YAML loads an empty `config:` block as None; treat it as empty mapping.
-        cfg = entry.get("config")
-        if cfg is None:
-            cfg = {}
-        if not isinstance(cfg, dict):
-            err = (
-                f"observer {name!r} config must be a mapping, "
-                f"got {type(cfg).__name__}"
-            )
-            log_fn(f"Observer config error ({name}): {err}")
-            status_map[name] = {"status": "error", "error": err}
-            continue
-
-        out_dir = work_dir / obs_type
+        out_dir = work_dir / parsed.type
         out_dir.mkdir(parents=True, exist_ok=True)
-        active_dirs[obs_type] = out_dir
+        active_dirs[parsed.type] = out_dir
 
         try:
-            obs = OBSERVERS[obs_type]()
-            obs.start(name, cfg, out_dir)
+            obs = OBSERVERS[parsed.type]()
+            obs.start(parsed.name, parsed.config, out_dir)
         except Exception as exc:
             err = str(exc) or type(exc).__name__
-            log_fn(f"Observer {name} ({obs_type}) failed to start: {err}")
-            status_map[name] = {"status": "error", "error": err}
+            log_fn(f"Observer {parsed.name} ({parsed.type}) failed to start: {err}")
+            status_map[parsed.name] = {"status": "error", "error": err}
             continue
 
-        started.append((name, obs_type, obs))
+        started.append((parsed.name, parsed.type, obs))
 
     return StartedObservers(
         status_map=status_map, started=started, active_dirs=active_dirs
