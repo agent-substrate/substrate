@@ -31,7 +31,6 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	kubefake "k8s.io/client-go/kubernetes/fake"
 
@@ -68,7 +67,7 @@ type Harness struct {
 	Control ateapi.ControlClient
 	// ObjectStore is the blob storage ate-api and the atelets share.
 	ObjectStore *ObjectStore
-	// Volumes is the CSI driver behind its StorageClass.
+	// Volumes is the CSI driver behind its ExternalVolumeClass and CsiDriver.
 	Volumes *Volumes
 
 	// preview makes the harness's Control clients opt in to preview features.
@@ -127,8 +126,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 	h.k8s = kubefake.NewClientset()
 
 	persistence := storetest.SetupPostgresPersistenceWithoutAuthz(t)
-	// Before ate-api starts, so its informers see the StorageClass and
-	// Postgres holds the driver's CsiDriver from the start.
+	// Before ate-api starts, so Postgres holds the driver's CsiDriver from the start.
 	h.serveVolumes(persistence)
 	fgaServer, err := authz.NewOpenFGAServer(persistence.Pool())
 	if err != nil {
@@ -291,7 +289,7 @@ func dialInMemory(t testing.TB, lis *bufconn.Listener) *grpc.ClientConn {
 
 // serveVolumes serves the Volumes as a CSI driver on a loopback TCP port, and
 // creates the CsiDriver in Postgres through which ate-api dials it,
-// without TLS, and the StorageClass it provisions.
+// without TLS.
 func (h *Harness) serveVolumes(st store.Interface) {
 	h.t.Helper()
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
@@ -303,10 +301,10 @@ func (h *Harness) serveVolumes(st store.Interface) {
 	h.t.Cleanup(srv.Stop)
 
 	driver := h.Volumes.Driver()
-	storageClass := h.Volumes.StorageClass()
+	volumeClass := h.Volumes.VolumeClass()
 	addr := lis.Addr().(*net.TCPAddr)
 	if _, err := st.CreateCSIDriver(h.ctx, &ateapi.CsiDriver{
-		Metadata:   &ateapi.ResourceMetadata{Name: storageClass},
+		Metadata:   &ateapi.ResourceMetadata{Name: volumeClass},
 		DriverName: driver,
 		ControllerEndpoint: &ateapi.CsiDriverEndpoint{
 			Host: addr.IP.String(),
@@ -324,12 +322,12 @@ func (h *Harness) ensureVolumeClass() {
 	client := h.controlClient(ClientID(clientName), preview.DialOptionsWithOptIn()...)
 	_, err := client.CreateExternalVolumeClass(h.ctx, &ateapi.CreateExternalVolumeClassRequest{
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
-			Metadata: &ateapi.ResourceMetadata{Name: h.Volumes.StorageClass()},
-			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: h.Volumes.StorageClass()}},
+			Metadata: &ateapi.ResourceMetadata{Name: h.Volumes.VolumeClass()},
+			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: h.Volumes.VolumeClass()}},
 		},
 	})
 	if err != nil && status.Code(err) != codes.AlreadyExists {
-		h.t.Fatalf("creating ExternalVolumeClass %s: %v", h.Volumes.StorageClass(), err)
+		h.t.Fatalf("creating ExternalVolumeClass %s: %v", h.Volumes.VolumeClass(), err)
 	}
 }
 

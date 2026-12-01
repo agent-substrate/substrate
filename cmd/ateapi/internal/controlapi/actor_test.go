@@ -1183,7 +1183,7 @@ func TestActorCustomMethods_Preconditions(t *testing.T) {
 			w := newTestActorWorkflow(t, st, "ns", "tmpl1")
 			inst, reader := newTestInstruments(t)
 			w.instruments = inst
-			svc := &RPCService{gates: testGates, impl: newServiceImpl(st, nil, testGates), actorWorkflow: w}
+			svc := &RPCService{gates: testGates, impl: newServiceImpl(st, testGates), actorWorkflow: w}
 			seedWorkflowActor(t, ctx, st, actorRef, "ns", "tmpl1", m.state)
 			seeded := mustReadActor(t, ctx, st, actorRef)
 			md := seeded.GetMetadata()

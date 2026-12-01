@@ -536,6 +536,14 @@ func TestReconcileOne(t *testing.T) {
 			wantCreates:      1,
 		},
 		{
+			name:             "create missing external_volume_class fails the template",
+			template:         testTemplate(),
+			control:          &fakeGoldenControl{createErr: apierror.FailedPrecondition("external volume template is %w", errMissingExternalVolumeClass)},
+			wantFailedReason: reasonGoldenActorInvalid,
+			wantMessage:      "creating golden actor",
+			wantCreates:      1,
+		},
+		{
 			name:        "create retriable error requeues",
 			template:    testTemplate(),
 			control:     &fakeGoldenControl{createErr: apierror.Unavailable("workers busy")},
@@ -555,6 +563,14 @@ func TestReconcileOne(t *testing.T) {
 			control:     &fakeGoldenControl{exists: true, goldenState: ateapi.ActorState_ACTOR_STATE_SUSPENDED, resumeErr: apierror.Unavailable("no workers")},
 			wantErr:     true,
 			wantResumes: 1,
+		},
+		{
+			name:             "resume missing external_volume_class fails the template",
+			template:         testTemplate(),
+			control:          &fakeGoldenControl{exists: true, goldenState: ateapi.ActorState_ACTOR_STATE_SUSPENDED, resumeErr: apierror.FailedPrecondition("external volume template is %w", errMissingExternalVolumeClass)},
+			wantFailedReason: reasonGoldenActorInvalid,
+			wantMessage:      "resuming golden actor",
+			wantResumes:      1,
 		},
 		{
 			name:     "get failure requeues",

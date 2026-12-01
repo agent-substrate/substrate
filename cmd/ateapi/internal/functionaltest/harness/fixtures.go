@@ -52,7 +52,7 @@ func (h *Harness) WithExternalVolume(name, mountPath string) TemplateOption {
 		tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{
 			Name: name,
 			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-				ExternalVolumeClass: &ateapi.ObjectRef{Name: h.Volumes.StorageClass()},
+				ExternalVolumeClass: &ateapi.ObjectRef{Name: h.Volumes.VolumeClass()},
 				CapacityBytes:       1 << 30,
 			}},
 		})

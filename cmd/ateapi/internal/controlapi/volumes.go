@@ -85,18 +85,19 @@ type volumeClass struct {
 	mountOptions []string
 }
 
+// errMissingExternalVolumeClass marks a FailedPrecondition from a stored
+// template whose external volume template has no external_volume_class (such
+// as a v1.0 preview template that used the removed storage_class_name field).
+var errMissingExternalVolumeClass = errors.New("missing external_volume_class")
+
 // resolveVolumeClass resolves the ExternalVolumeClass of an external volume
 // template. A missing class is a FailedPrecondition (the template is valid,
 // while the class does not exist yet or was deleted), as is a stored template
-// from before storage_class_name was retired so the caller knows to recreate
-// the template.
+// without external_volume_class so the caller knows to recreate the template.
 func resolveVolumeClass(ctx context.Context, classes externalVolumeClassGetter, tmpl *ateapi.ExternalVolumeTemplate) (volumeClass, error) {
 	ref := tmpl.GetExternalVolumeClass()
 	if ref == nil {
-		if scName := tmpl.GetStorageClassName(); scName != "" { //nolint:staticcheck // SA1019: stored 1.0 preview templates may still carry storage_class_name
-			return volumeClass{}, apierror.FailedPrecondition("external volume template uses unsupported storage_class_name %q; recreate the template with external_volume_class", scName)
-		}
-		return volumeClass{}, apierror.FailedPrecondition("external volume template does not set external_volume_class")
+		return volumeClass{}, apierror.FailedPrecondition("external volume template is %w; recreate the template with external_volume_class", errMissingExternalVolumeClass)
 	}
 	name := ref.GetName()
 	class, err := classes.GetExternalVolumeClass(ctx, name)

@@ -21,7 +21,7 @@ import (
 // CSIDriverConfigSpec defines the desired state of CSIDriverConfig
 type CSIDriverConfigSpec struct {
 	// driverName is the standard CSI driver name (e.g. "hostpath.csi.k8s.io").
-	// Matches the StorageClass referenced in ActorTemplate volume definitions.
+	// Matches the driverName field on the CsiDriver resource.
 	//
 	// +required
 	// +kubebuilder:validation:MinLength=1

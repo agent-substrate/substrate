@@ -983,25 +983,6 @@ func TestValidateActorTemplate(t *testing.T) {
 		want:            field.ErrorList{field.Forbidden(field.NewPath("volumes").Index(0).Child("external"), "")},
 		wantWithPreview: map[string]field.ErrorList{"ALL": {field.Required(field.NewPath("volumes").Index(0).Child("external", "template", "external_volume_class"), "")}},
 	}, {
-		name: "external volume template with forbidden storage_class_name and external_volume_class",
-		mutate: func(tmpl *ateapi.ActorTemplate) {
-			tmpl.Volumes = []*ateapi.Volume{{Name: "data", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{CapacityBytes: 10 << 30, StorageClassName: "fast-ssd", ExternalVolumeClass: &ateapi.ObjectRef{Name: "fast-ssd"}}}}} //nolint:staticcheck // SA1019: testing that deprecated storage_class_name is forbidden
-			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "data", MountPath: "/var/data"}}
-		},
-		want:            field.ErrorList{field.Forbidden(field.NewPath("volumes").Index(0).Child("external"), "")},
-		wantWithPreview: map[string]field.ErrorList{"ALL": {field.Forbidden(field.NewPath("volumes").Index(0).Child("external", "template", "storage_class_name"), "")}},
-	}, {
-		name: "external volume template with only forbidden storage_class_name",
-		mutate: func(tmpl *ateapi.ActorTemplate) {
-			tmpl.Volumes = []*ateapi.Volume{{Name: "data", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{CapacityBytes: 10 << 30, StorageClassName: "fast-ssd"}}}} //nolint:staticcheck // SA1019: testing that deprecated storage_class_name is forbidden
-			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "data", MountPath: "/var/data"}}
-		},
-		want: field.ErrorList{field.Forbidden(field.NewPath("volumes").Index(0).Child("external"), "")},
-		wantWithPreview: map[string]field.ErrorList{"ALL": {
-			field.Forbidden(field.NewPath("volumes").Index(0).Child("external", "template", "storage_class_name"), ""),
-			field.Required(field.NewPath("volumes").Index(0).Child("external", "template", "external_volume_class"), ""),
-		}},
-	}, {
 		name: "external_volume_class with an atespace",
 		mutate: func(tmpl *ateapi.ActorTemplate) {
 			tmpl.Volumes = []*ateapi.Volume{{Name: "data", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{CapacityBytes: 10 << 30, ExternalVolumeClass: &ateapi.ObjectRef{Atespace: "ns1", Name: "fast-ssd"}}}}}
@@ -1118,15 +1099,14 @@ func TestValidateActorTemplateUpdate(t *testing.T) {
 		})
 	}
 
-	t.Run("stored legacy template keeping storage_class_name ratchets", func(t *testing.T) {
+	t.Run("stored legacy template without external_volume_class ratchets", func(t *testing.T) {
 		legacy := func() *ateapi.ActorTemplate {
 			tmpl := stored()
 			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "data", MountPath: "/data"}}
 			tmpl.Volumes = []*ateapi.Volume{{
 				Name: "data",
 				External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-					CapacityBytes:    10 << 30,
-					StorageClassName: "legacy-sc", //nolint:staticcheck // SA1019: stored 1.0 preview templates may still carry storage_class_name
+					CapacityBytes: 10 << 30,
 				}},
 			}}
 			return tmpl

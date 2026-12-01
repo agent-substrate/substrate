@@ -3881,7 +3881,7 @@ func TestActorLifecycle_WithExternalVolumeClass(t *testing.T) {
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "evc-gold"},
 			Csi: &ateapi.CsiExternalVolumeClass{
-				CsiDriver:    &ateapi.ObjectRef{Name: h.Volumes.StorageClass()},
+				CsiDriver:    &ateapi.ObjectRef{Name: h.Volumes.VolumeClass()},
 				Parameters:   map[string]string{"tier": "gold"},
 				MountOptions: []string{"nfsvers=4.1"},
 			},
@@ -4028,7 +4028,7 @@ func TestResumeActor_DeletedExternalVolumeClass(t *testing.T) {
 	if _, err := h.Control.CreateExternalVolumeClass(t.Context(), &ateapi.CreateExternalVolumeClassRequest{
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "evc-gone"},
-			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: h.Volumes.StorageClass()}},
+			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: h.Volumes.VolumeClass()}},
 		},
 	}); err != nil {
 		t.Fatalf("CreateExternalVolumeClass: %v", err)
@@ -4082,7 +4082,7 @@ func TestActorLifecycle_DeleteExternalVolumeClassAfterProvisioning(t *testing.T)
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "evc-ephemeral"},
 			Csi: &ateapi.CsiExternalVolumeClass{
-				CsiDriver:    &ateapi.ObjectRef{Name: h.Volumes.StorageClass()},
+				CsiDriver:    &ateapi.ObjectRef{Name: h.Volumes.VolumeClass()},
 				Parameters:   map[string]string{"tier": "gold"},
 				MountOptions: []string{"nfsvers=4.1"},
 			},

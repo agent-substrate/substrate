@@ -1070,12 +1070,7 @@ func TestResolveExternalVolumeClass(t *testing.T) {
 			wantErr: context.Canceled,
 		},
 		{
-			name:     "legacy storage_class_name returns FailedPrecondition",
-			tmpl:     &ateapi.ExternalVolumeTemplate{StorageClassName: "legacy-sc"}, //nolint:staticcheck // SA1019: stored 1.0 preview templates may still carry storage_class_name
-			wantCode: codes.FailedPrecondition,
-		},
-		{
-			name:     "template with neither class set returns FailedPrecondition",
+			name:     "template without external_volume_class returns FailedPrecondition",
 			tmpl:     &ateapi.ExternalVolumeTemplate{},
 			wantCode: codes.FailedPrecondition,
 		},
@@ -1214,8 +1209,7 @@ func TestLegacyStorageClassTemplateLifecycle(t *testing.T) {
 		Volumes: []*ateapi.Volume{{
 			Name: "data",
 			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-				StorageClassName: "legacy-sc", //nolint:staticcheck // SA1019: stored 1.0 preview templates may still carry storage_class_name
-				CapacityBytes:    1 << 30,
+				CapacityBytes: 1 << 30,
 			}},
 		}},
 		Resources: &ateapi.ResourceRequirements{Limits: resources.CPUMemory(1000, 512<<20)},
@@ -1226,10 +1220,10 @@ func TestLegacyStorageClassTemplateLifecycle(t *testing.T) {
 
 	mockPlugin := volume.NewMockVolumePlugin()
 	plugins := map[string]volume.VolumePluginControlPlane{"mock-driver": mockPlugin}
-	svc, _ := NewRPCService(st, nil, nil, nil, "", plugins, nil, "", nil, "", gates)
+	svc, _ := NewRPCService(st, nil, nil, nil, "", plugins, nil, "", nil, nil, "", gates)
 
 	// 1. Without preview opt-in, CreateActor must fail with the ExternalVolumes
-	// preview-gate error before checking storage_class_name.
+	// preview-gate error before checking external_volume_class.
 	_, err := svc.CreateActor(preview.ContextWithOptOut(ctx), &ateapi.CreateActorRequest{
 		Actor: &ateapi.Actor{
 			Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "actor-no-optin"},
@@ -1240,16 +1234,16 @@ func TestLegacyStorageClassTemplateLifecycle(t *testing.T) {
 		t.Fatalf("CreateActor without preview opt-in = %v, want InvalidArgument naming %s", err, preview.GateExternalVolumes)
 	}
 
-	// 2. With preview opt-in, CreateActor fails with FailedPrecondition naming
-	// the unsupported storage_class_name.
+	// 2. With preview opt-in, CreateActor fails with FailedPrecondition wrapping
+	// errMissingExternalVolumeClass.
 	_, err = svc.CreateActor(preview.ContextWithOptIn(ctx), &ateapi.CreateActorRequest{
 		Actor: &ateapi.Actor{
 			Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "actor-optin"},
 			ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "legacy-tmpl"},
 		},
 	})
-	if apierror.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), `"legacy-sc"`) || !strings.Contains(err.Error(), "external_volume_class") {
-		t.Fatalf("CreateActor with preview opt-in = %v, want FailedPrecondition naming legacy-sc and external_volume_class", err)
+	if apierror.Code(err) != codes.FailedPrecondition || !errors.Is(err, errMissingExternalVolumeClass) || !strings.Contains(err.Error(), "external_volume_class") {
+		t.Fatalf("CreateActor with preview opt-in = %v, want FailedPrecondition wrapping errMissingExternalVolumeClass", err)
 	}
 
 	// 3. An actor whose volume was never provisioned fails during resume volume setup.
@@ -1261,8 +1255,8 @@ func TestLegacyStorageClassTemplateLifecycle(t *testing.T) {
 			ExternalVolumes: []*ateapi.ActorExternalVolume{{Name: "data"}},
 		},
 	})
-	if _, _, err := svc.actorWorkflow.ensureVolumesCreated(ctx, resources.ActorRefFromActor(unprovisioned), unprovisioned, legacyTmpl); apierror.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), `"legacy-sc"`) {
-		t.Fatalf("ensureVolumesCreated(unprovisioned) = %v, want FailedPrecondition naming legacy-sc", err)
+	if _, _, err := svc.actorWorkflow.ensureVolumesCreated(ctx, resources.ActorRefFromActor(unprovisioned), unprovisioned, legacyTmpl); apierror.Code(err) != codes.FailedPrecondition || !errors.Is(err, errMissingExternalVolumeClass) {
+		t.Fatalf("ensureVolumesCreated(unprovisioned) = %v, want FailedPrecondition wrapping errMissingExternalVolumeClass", err)
 	}
 
 	// 4. An actor whose volume is already provisioned passes ensureVolumesCreated

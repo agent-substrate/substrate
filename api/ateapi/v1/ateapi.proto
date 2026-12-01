@@ -1940,10 +1940,9 @@ message ExternalVolumeTemplate {
   // +k8s:minimum=1
   int64 capacity_bytes = 1;
 
-  // Deprecated: unsupported; use external_volume_class.
-  //
-  // +k8s:forbidden
-  string storage_class_name = 2 [ deprecated = true ];
+  // Release 1.0 (preview) stored a Kubernetes StorageClass name in field 2.
+  reserved 2;
+  reserved "storage_class_name";
 
   // `external_volume_class` names the ExternalVolumeClass to create the volume
   // from. `atespace` must be empty.

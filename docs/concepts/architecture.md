@@ -183,7 +183,7 @@ Preserve the verbs from the existing role definitions:
 | Component | Namespace grants | Cluster grants still required |
 | --- | --- | --- |
 | `atecontroller` | WorkerPools and their status/finalizers, Deployments, NetworkPolicies, and Pods in the watched namespace; the CA pool Secret and API EndpointSlices in the system namespace | ClusterTrustBundles and the egress MITM signer attestation permission |
-| `ateapi` | atelet Pods in the system namespace | Nodes (`get`), CSIDriverConfigs, and StorageClasses |
+| `ateapi` | atelet Pods in the system namespace | Nodes (`get`) and CSIDriverConfigs |
 | `atelet` | WorkerPools, worker Pods, and Warning Event writes (`create` and `patch` on `events.k8s.io` Events) in the watched namespace; API EndpointSlices in the system namespace | SandboxConfigs, CSIDriverConfigs, and ClusterTrustBundles |
 
 A Role alone cannot grant the remaining cluster permissions. Keeping the
