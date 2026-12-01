@@ -372,7 +372,7 @@ var ourProtoFiles = []protoreflect.FileDescriptor{
 	grpcechopb.File_internal_proto_grpcechopb_grpcecho_proto,
 	objectstoreexchangepb.File_internal_proto_objectstoreexchangepb_exchange_proto,
 	objectstore.File_api_objectstore_v1_objectstore_proto,
-	imageprovider.File_api_imageprovider_v1alpha1_image_provider_proto,
+	imageprovider.File_imageprovider_v1alpha1_image_provider_proto,
 }
 
 // forEachField calls fn for every field of every message in ourProtoFiles,

@@ -76,11 +76,12 @@ const (
 // The extensions fields are alpha-only. v1beta1 may remove them, for example
 // once the API supports block devices.
 type ImageProviderPluginClient interface {
-	// GetPluginInfo returns the plugin's provider name and lifecycle state.
-	// The caller polls it as a heartbeat, for example to learn when the plugin
-	// starts draining. The plugin answers it in every state, including while
-	// draining, until it exits. It reports only plugin-wide state that the
-	// caller acts on. Whether to prepare an image now is CanProvide's answer.
+	// GetPluginInfo returns the plugin's provider name, lifecycle state and
+	// instance ID. The caller polls it as a heartbeat, for example to learn
+	// when the plugin starts draining or restarts. The plugin answers it in
+	// every state, including while draining, until it exits. It reports only
+	// plugin-wide state that the caller acts on. Whether to prepare an image
+	// now is CanProvide's answer.
 	GetPluginInfo(ctx context.Context, in *GetPluginInfoRequest, opts ...grpc.CallOption) (*GetPluginInfoResponse, error)
 	// CanProvide reports whether the plugin and its provider are healthy and
 	// able to serve the given OCI image in the requested form under
@@ -103,8 +104,13 @@ type ImageProviderPluginClient interface {
 	// ReconcileImages replaces the plugin's leases under mount_root with the
 	// leases that the caller's surviving workloads still hold. It does not
 	// change leases under other mount roots. The caller sends it after it
-	// restarts or finds the plugin socket. The plugin releases the leases not
-	// in active_leases, and removes images that no lease uses.
+	// restarts or finds the plugin socket, and when GetPluginInfo returns a
+	// new instance_id. The plugin releases the leases not in active_leases,
+	// and removes images that no lease uses.
+	//
+	// If the plugin cannot tell yet whether it can restore a lease, for
+	// example because its provider or a remount fails, ReconcileImages fails
+	// with codes.Unavailable and changes no leases. The caller retries it.
 	//
 	// A starting plugin restores the leases it recorded before it stopped, so
 	// it serves requests that arrive before ReconcileImages with the same
@@ -112,22 +118,23 @@ type ImageProviderPluginClient interface {
 	// which leases are still in use.
 	//
 	// The caller may call PrepareImage and ReleaseImage while ReconcileImages
-	// runs. It includes in active_leases the leases that its in-flight
-	// PrepareImage calls are taking, and the plugin keeps every lease in
-	// active_leases that it holds or is taking. A lease whose PrepareImage has
-	// not reached the plugin yet may come back in lost_leases, so the caller
-	// ignores the lost leases it is still taking. A lease that a concurrent
-	// ReleaseImage releases is not in active_leases, so the plugin drops it
-	// either way.
+	// runs. It includes in active_leases every lease whose PrepareImage it
+	// started before it built active_leases, even if that call has not
+	// returned. The plugin keeps every lease in active_leases that it holds or
+	// is taking. A lease whose PrepareImage has not reached the plugin yet may
+	// come back in lost_leases, so the caller ignores the lost leases it is
+	// still taking. A lease that a concurrent ReleaseImage releases is not in
+	// active_leases, so the plugin drops it either way.
 	//
 	// The caller then calls RefreshAuth on each auth_key in
 	// auth_refresh_required. Until then, the plugin has no credentials for
 	// the leases with those auth_keys.
 	ReconcileImages(ctx context.Context, in *ReconcileImagesRequest, opts ...grpc.CallOption) (*ReconcileImagesResponse, error)
 	// RefreshAuth replaces the registry credentials that auth_key names under
-	// mount_root, for every lease with that auth_key. The plugin uses the
-	// latest credentials it got for an auth_key. It returns codes.NotFound if
-	// no lease under mount_root has auth_key, and never takes a lease.
+	// mount_root, for every lease with that auth_key. Only RefreshAuth
+	// replaces credentials the plugin holds. It returns codes.InvalidArgument
+	// if auth is empty, and codes.NotFound if no lease under mount_root has
+	// auth_key. It never takes a lease.
 	RefreshAuth(ctx context.Context, in *RefreshAuthRequest, opts ...grpc.CallOption) (*RefreshAuthResponse, error)
 }
 
@@ -234,11 +241,12 @@ func (c *imageProviderPluginClient) RefreshAuth(ctx context.Context, in *Refresh
 // The extensions fields are alpha-only. v1beta1 may remove them, for example
 // once the API supports block devices.
 type ImageProviderPluginServer interface {
-	// GetPluginInfo returns the plugin's provider name and lifecycle state.
-	// The caller polls it as a heartbeat, for example to learn when the plugin
-	// starts draining. The plugin answers it in every state, including while
-	// draining, until it exits. It reports only plugin-wide state that the
-	// caller acts on. Whether to prepare an image now is CanProvide's answer.
+	// GetPluginInfo returns the plugin's provider name, lifecycle state and
+	// instance ID. The caller polls it as a heartbeat, for example to learn
+	// when the plugin starts draining or restarts. The plugin answers it in
+	// every state, including while draining, until it exits. It reports only
+	// plugin-wide state that the caller acts on. Whether to prepare an image
+	// now is CanProvide's answer.
 	GetPluginInfo(context.Context, *GetPluginInfoRequest) (*GetPluginInfoResponse, error)
 	// CanProvide reports whether the plugin and its provider are healthy and
 	// able to serve the given OCI image in the requested form under
@@ -261,8 +269,13 @@ type ImageProviderPluginServer interface {
 	// ReconcileImages replaces the plugin's leases under mount_root with the
 	// leases that the caller's surviving workloads still hold. It does not
 	// change leases under other mount roots. The caller sends it after it
-	// restarts or finds the plugin socket. The plugin releases the leases not
-	// in active_leases, and removes images that no lease uses.
+	// restarts or finds the plugin socket, and when GetPluginInfo returns a
+	// new instance_id. The plugin releases the leases not in active_leases,
+	// and removes images that no lease uses.
+	//
+	// If the plugin cannot tell yet whether it can restore a lease, for
+	// example because its provider or a remount fails, ReconcileImages fails
+	// with codes.Unavailable and changes no leases. The caller retries it.
 	//
 	// A starting plugin restores the leases it recorded before it stopped, so
 	// it serves requests that arrive before ReconcileImages with the same
@@ -270,22 +283,23 @@ type ImageProviderPluginServer interface {
 	// which leases are still in use.
 	//
 	// The caller may call PrepareImage and ReleaseImage while ReconcileImages
-	// runs. It includes in active_leases the leases that its in-flight
-	// PrepareImage calls are taking, and the plugin keeps every lease in
-	// active_leases that it holds or is taking. A lease whose PrepareImage has
-	// not reached the plugin yet may come back in lost_leases, so the caller
-	// ignores the lost leases it is still taking. A lease that a concurrent
-	// ReleaseImage releases is not in active_leases, so the plugin drops it
-	// either way.
+	// runs. It includes in active_leases every lease whose PrepareImage it
+	// started before it built active_leases, even if that call has not
+	// returned. The plugin keeps every lease in active_leases that it holds or
+	// is taking. A lease whose PrepareImage has not reached the plugin yet may
+	// come back in lost_leases, so the caller ignores the lost leases it is
+	// still taking. A lease that a concurrent ReleaseImage releases is not in
+	// active_leases, so the plugin drops it either way.
 	//
 	// The caller then calls RefreshAuth on each auth_key in
 	// auth_refresh_required. Until then, the plugin has no credentials for
 	// the leases with those auth_keys.
 	ReconcileImages(context.Context, *ReconcileImagesRequest) (*ReconcileImagesResponse, error)
 	// RefreshAuth replaces the registry credentials that auth_key names under
-	// mount_root, for every lease with that auth_key. The plugin uses the
-	// latest credentials it got for an auth_key. It returns codes.NotFound if
-	// no lease under mount_root has auth_key, and never takes a lease.
+	// mount_root, for every lease with that auth_key. Only RefreshAuth
+	// replaces credentials the plugin holds. It returns codes.InvalidArgument
+	// if auth is empty, and codes.NotFound if no lease under mount_root has
+	// auth_key. It never takes a lease.
 	RefreshAuth(context.Context, *RefreshAuthRequest) (*RefreshAuthResponse, error)
 	mustEmbedUnimplementedImageProviderPluginServer()
 }

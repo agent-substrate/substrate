@@ -17,15 +17,18 @@ package main
 import (
 	"context"
 	"errors"
-	"net"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	imageprovider "github.com/ai-on-gke/image-provider-plugin/api/imageprovider/v1alpha1"
 	providerclient "github.com/ai-on-gke/image-provider-plugin/client"
 	providermock "github.com/ai-on-gke/image-provider-plugin/client/mock"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"go.ate.dev/substrate/internal/imagecache"
 	"go.ate.dev/substrate/internal/nodepath"
@@ -135,50 +138,52 @@ func TestReconcileProviderLeasesWithBundles(t *testing.T) {
 	}
 }
 
-// A restarted plugin listens on a new socket file. atelet must reconcile
-// then, also when the socket is back before the next check.
-func TestNewProviderSocket(t *testing.T) {
-	// Unix socket paths are short, so the socket goes in its own temp dir.
-	dir, err := os.MkdirTemp("", "ipp-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(dir) })
-	sock := filepath.Join(dir, "p.sock")
-	listen := func() os.FileInfo {
-		t.Helper()
-		os.Remove(sock)
-		lis, err := net.Listen("unix", sock)
-		if err != nil {
-			t.Fatal(err)
+// atelet reconciles when the plugin reports a new instance_id, retries a
+// failed reconcile on the next check, and reconciles the same instance every
+// providerReconcilePeriod.
+func TestCheckImageProvider(t *testing.T) {
+	provider := providermock.New("nydus")
+	var info *providerclient.PluginInfo
+	var infoErr, reconcileErr error
+	provider.InfoFunc = func(context.Context) (*providerclient.PluginInfo, error) { return info, infoErr }
+	provider.ReconcileFunc = func(context.Context, []string) (*providerclient.ReconcileResult, error) {
+		if reconcileErr != nil {
+			return nil, reconcileErr
 		}
-		t.Cleanup(func() { lis.Close() })
-		info := providerSocketInfo(sock)
-		if info == nil {
-			t.Fatalf("providerSocketInfo(%q) = nil for a listening socket", sock)
-		}
-		return info
+		return &providerclient.ReconcileResult{}, nil
 	}
-	if info := providerSocketInfo(sock); info != nil {
-		t.Fatalf("providerSocketInfo(%q) = %v before the socket exists", sock, info)
-	}
-	first := listen()
-	same := providerSocketInfo(sock)
-	second := listen()
+	s := &Atelet{imageProvider: provider}
+	var c providerCheck
+	now := time.Now()
+	unavailable := status.Error(codes.Unavailable, "provider down")
 
-	for _, tc := range []struct {
-		name      string
-		last, cur os.FileInfo
-		want      bool
+	for _, step := range []struct {
+		name         string
+		after        time.Duration
+		instanceID   string
+		infoErr      error
+		reconcileErr error
+		wantCalls    int
 	}{
-		{"no socket", nil, nil, false},
-		{"socket appears", nil, first, true},
-		{"same socket", first, same, false},
-		{"socket replaced", first, second, true},
-		{"socket gone", first, nil, false},
+		{name: "no plugin", wantCalls: 0},
+		{name: "plugin starts", instanceID: "a", wantCalls: 1},
+		{name: "same instance", after: imageProviderMonitorPeriod, instanceID: "a", wantCalls: 1},
+		{name: "info fails", after: imageProviderMonitorPeriod, infoErr: errors.New("timeout"), wantCalls: 1},
+		{name: "reconcile period", after: providerReconcilePeriod, instanceID: "a", wantCalls: 2},
+		{name: "plugin restarts, reconcile unavailable", after: imageProviderMonitorPeriod, instanceID: "b", reconcileErr: unavailable, wantCalls: 3},
+		{name: "retry", after: imageProviderMonitorPeriod, instanceID: "b", wantCalls: 4},
+		{name: "same instance after retry", after: imageProviderMonitorPeriod, instanceID: "b", wantCalls: 4},
+		{name: "plugin gone", after: imageProviderMonitorPeriod, wantCalls: 4},
 	} {
-		if got := newProviderSocket(tc.last, tc.cur); got != tc.want {
-			t.Errorf("%s: newProviderSocket = %v, want %v", tc.name, got, tc.want)
+		now = now.Add(step.after)
+		info = &providerclient.PluginInfo{}
+		if step.instanceID != "" {
+			info = &providerclient.PluginInfo{ProviderName: "nydus", State: imageprovider.PluginState_PLUGIN_STATE_SERVING, InstanceID: step.instanceID}
+		}
+		infoErr, reconcileErr = step.infoErr, step.reconcileErr
+		s.checkImageProvider(t.Context(), t.TempDir(), &c, now)
+		if got := len(provider.ReconcileCalls); got != step.wantCalls {
+			t.Fatalf("%s: %d ReconcileImages calls, want %d", step.name, got, step.wantCalls)
 		}
 	}
 }

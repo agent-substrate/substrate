@@ -22,16 +22,21 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
+
+	providerclient "github.com/ai-on-gke/image-provider-plugin/client"
 
 	"go.ate.dev/substrate/internal/imagecache"
 )
 
-// imageProviderMonitorPeriod is how often atelet checks the image provider
-// plugin's socket.
-const imageProviderMonitorPeriod = 2 * time.Second
+const (
+	// imageProviderMonitorPeriod is how often atelet checks the image
+	// provider plugin.
+	imageProviderMonitorPeriod = 2 * time.Second
+	// imageProviderInfoTimeout bounds one Info call to the plugin.
+	imageProviderInfoTimeout = 2 * time.Second
+)
 
 // forEachOverlaySpec calls fn with each actor UID under actorsDir and the
 // overlay spec of each of its bundles. It returns the errors of the bundles
@@ -101,8 +106,8 @@ const (
 	// with providerLeaseTracker.mu held.
 	providerReconcileTimeout = 30 * time.Second
 	// providerReconcilePeriod is how often atelet reconciles the plugin's
-	// leases while the socket stays the same, which drops the leases whose
-	// release failed.
+	// leases while its instance_id stays the same, which drops the leases
+	// whose release failed.
 	providerReconcilePeriod = 5 * time.Minute
 )
 
@@ -177,51 +182,61 @@ func (s *Atelet) reconcileProviderLeases(ctx context.Context, actorsDir string) 
 	return nil
 }
 
-// monitorImageProvider reconciles the plugin's leases each time the plugin's
-// socket appears or is replaced, at startup or after the plugin restarts,
-// and every providerReconcilePeriod, until ctx ends. A failed reconcile after
-// a socket change is retried on the next check.
-func (s *Atelet) monitorImageProvider(ctx context.Context, socket, actorsDir string) {
-	var last os.FileInfo
-	var lastReconcile time.Time
+// providerCheck is what the monitor remembers between checks of the plugin.
+type providerCheck struct {
+	// instanceID is the instance_id of the plugin atelet last reconciled
+	// with.
+	instanceID    string
+	lastReconcile time.Time
+	// warnedNoInstance is set once atelet warned about a plugin that
+	// reports no instance_id.
+	warnedNoInstance bool
+}
+
+// checkImageProvider asks the plugin for its info, and reconciles its leases
+// when it reports a new instance_id or providerReconcilePeriod after the last
+// reconcile. A failed reconcile with a new instance_id is retried on the next
+// check.
+func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *providerCheck, now time.Time) {
+	infoCtx, cancel := context.WithTimeout(ctx, imageProviderInfoTimeout)
+	info, err := s.imageProvider.Info(infoCtx)
+	cancel()
+	if err != nil {
+		slog.WarnContext(ctx, "Failed to get image provider plugin info", slog.Any("err", err))
+		return
+	}
+	if info.InstanceID == "" {
+		// A zero info means there is no plugin socket.
+		if *info != (providerclient.PluginInfo{}) && !c.warnedNoInstance {
+			slog.WarnContext(ctx, "Image provider plugin reports no instance_id; not reconciling its leases",
+				slog.String("provider", info.ProviderName))
+			c.warnedNoInstance = true
+		}
+		return
+	}
+	if info.InstanceID == c.instanceID && now.Sub(c.lastReconcile) < providerReconcilePeriod {
+		return
+	}
+	c.lastReconcile = now
+	if err := s.reconcileProviderLeases(ctx, actorsDir); err != nil {
+		slog.WarnContext(ctx, "Failed to reconcile image provider leases", slog.Any("err", err))
+		return
+	}
+	c.instanceID = info.InstanceID
+}
+
+// monitorImageProvider checks the plugin every imageProviderMonitorPeriod
+// until ctx ends.
+func (s *Atelet) monitorImageProvider(ctx context.Context, actorsDir string) {
+	var c providerCheck
 	ticker := time.NewTicker(imageProviderMonitorPeriod)
 	defer ticker.Stop()
 	for {
-		info := providerSocketInfo(socket)
-		if newProviderSocket(last, info) {
-			if err := s.reconcileProviderLeases(ctx, actorsDir); err != nil {
-				slog.WarnContext(ctx, "Failed to reconcile image provider leases", slog.Any("err", err))
-				info = nil
-			}
-			lastReconcile = time.Now()
-		} else if info != nil && time.Since(lastReconcile) >= providerReconcilePeriod {
-			if err := s.reconcileProviderLeases(ctx, actorsDir); err != nil {
-				slog.WarnContext(ctx, "Failed to reconcile image provider leases", slog.Any("err", err))
-			}
-			lastReconcile = time.Now()
-		}
-		last = info
+		s.checkImageProvider(ctx, actorsDir, &c, time.Now())
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 		}
 	}
-}
-
-// providerSocketInfo returns the plugin socket's file info, or nil when the
-// socket does not exist.
-func providerSocketInfo(socket string) os.FileInfo {
-	info, err := os.Stat(strings.TrimPrefix(socket, "unix://"))
-	if err != nil || info.Mode()&os.ModeSocket == 0 {
-		return nil
-	}
-	return info
-}
-
-// newProviderSocket reports whether the plugin socket appeared or was
-// replaced since last. A restarted plugin listens on a new socket file, often
-// within one monitor period.
-func newProviderSocket(last, cur os.FileInfo) bool {
-	return cur != nil && (last == nil || !os.SameFile(last, cur))
 }

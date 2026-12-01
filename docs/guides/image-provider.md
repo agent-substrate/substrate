@@ -66,7 +66,8 @@ For each image a Run or Restore needs, atelet:
 2. Otherwise, with the gate on, asks the plugin with `CanProvide`, and if it
    serves the image, calls `PrepareImage` with the registry credentials atelet
    resolves for it. `CanProvide` gets no credentials. The calls time out after
-   5 seconds and 1 minute.
+   5 seconds and 1 minute. The plugin keeps the credentials only if it holds
+   none for the lease's auth key, so only `RefreshAuth` replaces them.
 3. Pulls into the image cache when the plugin declines the image, fails, times
    out, or returns a digest other than the one the ref pins.
 
@@ -80,20 +81,25 @@ each lease `<actor UID>/<container>`, or `<actor UID>/<container>/<volume>` for
 an image volume, and records it in the bundle's `rootfs-overlay.json`.
 
 atelet releases an actor's leases when the actor checkpoints or terminates, and
-when a Run or Restore fails. Each time the plugin's socket appears, and every 5
+when a Run or Restore fails. Each time `GetPluginInfo` returns a new
+`instance_id`, which the plugin changes every time it starts, and every 5
 minutes, atelet sends `ReconcileImages` with the IDs of the leases the overlay
 specs on the node record. The plugin drops atelet's other leases and leaves
 other clients' leases alone. When the plugin reports a lease lost, atelet logs
-it and asks the control plane to suspend the actor that holds it. A restarted
-plugin restores its leases from disk before it serves, so activations do not
-wait for the reconcile.
+it and asks the control plane to suspend the actor that holds it. A plugin that
+cannot tell yet whether it can restore a lease fails with `UNAVAILABLE` and
+changes no leases. atelet then suspends nothing and retries. A restarted plugin
+restores its leases from disk before it serves, so activations do not wait for
+the reconcile.
 
 atelet gives each lease the image's repository as its auth key, for example
 `us-docker.pkg.dev/project/repo/image`. Leases with the same auth key share
 registry credentials. While the plugin reports `AUTH_REFRESH_REQUIRED` for an
 auth key, atelet sends fresh credentials with one `RefreshAuth` per auth key
 every minute. It also refreshes right away the auth keys that
-`ReconcileImages` returns in `auth_refresh_required`.
+`ReconcileImages` returns in `auth_refresh_required`. atelet skips an auth key
+it finds no credentials for, such as a public repository, and tries again on
+the next refresh.
 
 ## Draining the plugin
 

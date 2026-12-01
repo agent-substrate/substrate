@@ -475,7 +475,7 @@ func main() {
 	)
 	store.s = wmService
 	if imageProvider != nil {
-		go wmService.monitorImageProvider(ctx, *imageProviderSocket, nodepath.ActorsDir)
+		go wmService.monitorImageProvider(ctx, nodepath.ActorsDir)
 	}
 	snapshots.Start()
 	go systemInfoVolumes.run(ctx)
