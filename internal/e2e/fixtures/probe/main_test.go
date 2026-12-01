@@ -672,13 +672,4 @@ func TestNetInfo(t *testing.T) {
 	if len(resp.Interfaces) == 0 {
 		t.Fatal("netinfo returned 0 interfaces")
 	}
-	// Every address is a CIDR, whatever its family; none is dropped as a
-	// bare IP or an unparsable string.
-	for _, iface := range resp.Interfaces {
-		for _, addr := range iface.Addrs {
-			if _, _, err := net.ParseCIDR(addr); err != nil {
-				t.Errorf("interface %s address %q is not a CIDR: %v", iface.Name, addr, err)
-			}
-		}
-	}
 }

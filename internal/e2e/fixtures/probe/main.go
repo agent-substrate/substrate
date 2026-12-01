@@ -582,9 +582,8 @@ type netInfoResponse struct {
 	Error      string             `json:"error,omitempty"`
 }
 
-// netinfo reports the network interfaces visible inside the sandbox and every
-// address on each, IPv4 and IPv6, in CIDR form. IPv6 is included so a test
-// sees an address family it did not expect instead of having it filtered out.
+// netinfo reports the network interfaces and IPv4 CIDR addresses visible inside
+// the sandbox.
 func netinfo(w http.ResponseWriter, _ *http.Request) {
 	ifaces, err := net.Interfaces()
 	if err != nil {
@@ -598,13 +597,13 @@ func netinfo(w http.ResponseWriter, _ *http.Request) {
 			writeJSON(w, netInfoResponse{Error: fmt.Sprintf("interface %s addrs: %v", iface.Name, err)})
 			return
 		}
-		cidrs := []string{}
+		ipv4s := []string{}
 		for _, addr := range addrs {
-			if _, ok := addr.(*net.IPNet); ok {
-				cidrs = append(cidrs, addr.String())
+			if ipNet, ok := addr.(*net.IPNet); ok && ipNet.IP.To4() != nil {
+				ipv4s = append(ipv4s, addr.String())
 			}
 		}
-		out = append(out, netInterfaceInfo{Name: iface.Name, Addrs: cidrs})
+		out = append(out, netInterfaceInfo{Name: iface.Name, Addrs: ipv4s})
 	}
 	writeJSON(w, netInfoResponse{Interfaces: out})
 }
