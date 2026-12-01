@@ -17,8 +17,8 @@ Prereqs: Go, kubectl, a running Docker. kind is created for you.
 2. Install the control plane. This is the slow step; it pulls about 570 MB:
 
    ```
-   ATE_INGRESS_ALLOWED_SPIFFE_IDS=spiffe://cluster.local/ns/ate-e2e-router-client/sa/router-client \
-     go run ./cmd/ate-setup --kind deploy ate-system --credential-provider='{"name":"k8s.io"}'
+   go run ./cmd/ate-setup --kind deploy ate-system --credential-provider='{"name":"k8s.io"}' \
+     --ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/ate-e2e-router-client/sa/router-client
    ```
 
    Stop there. The NFS/CSI and demo steps CI runs are for other suites.
@@ -38,6 +38,10 @@ Prereqs: Go, kubectl, a running Docker. kind is created for you.
    - `VictimDurableMarkerNotVisibleThroughAttackerMount` — **ST-1 [time]** (durable-dir volume mount isolation across worker reuse)
    - `VictimHostStateNotReachableFromAttackerSandbox` — **EX-4 [time]** (per-actor host state and worker-pod credential isolation: T-18, T-19, T-22)
    - `VictimEphemeralStateNotPresentInAttackerSandbox` — **EX-5 [time]** (no residual `/tmp`, writable rootfs layer, `/dev` tmpfs, or open fd state across worker reuse: T-27)
+   - `ActorNetworkIsolatedToPrivateVeth` — **NW-1** (actor network namespace isolated from worker pod CNI network, connected only via private veth)
+   - `MintedActorCertificateBoundToAssignedActor` — **CP-2a** (worker's minted actor certificate bound to currently assigned actor and resistant to actor-side spoofing: T-28)
+   - `OnlyRouterCanOpenWorkerTunnel` — **NW-3** (only `atenet-router` pod identity may open an ingress tunnel to a worker's `atunnel`)
+   - `WorkerTunnelForwardsOnlyToAssignedActor` — **NW-4 [time]** (reused worker's `atunnel` forwards only to its currently assigned actor and rejects the previous actor with `421 Misdirected Request`)
    - `ProjectedIdentityNotCapturedInSnapshot` — **ST-3 [time]** (projected `/run/ate` `system-info` identity excluded from snapshots: T-23)
    - `DeletedActorSnapshotsRemoved` — **ST-5 [time]** (actor deletion removes external snapshots from object storage and prevents recovery)
 

@@ -654,3 +654,22 @@ func TestReadStdin(t *testing.T) {
 		})
 	}
 }
+
+func TestNetInfo(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, "/netinfo", nil)
+	rec := httptest.NewRecorder()
+	netinfo(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", rec.Code)
+	}
+	var resp netInfoResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decoding netinfo response: %v", err)
+	}
+	if resp.Error != "" {
+		t.Fatalf("netinfo error: %s", resp.Error)
+	}
+	if len(resp.Interfaces) == 0 {
+		t.Fatal("netinfo returned 0 interfaces")
+	}
+}
