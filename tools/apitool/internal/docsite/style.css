@@ -158,7 +158,9 @@
 .apiref .page-section.single { grid-template-columns: minmax(0, 1fr); }
 .apiref .page-section:last-child { border-bottom: none; }
 
-.apiref .section-main { min-width: 0; align-self: start; overflow-x: auto; }
+/* The negative margin and matching padding leave room for a highlighted
+   .attr-row to reach past the text on both sides without being clipped. */
+.apiref .section-main { min-width: 0; align-self: start; overflow-x: auto; margin: 0 -0.75rem; padding: 0 0.75rem; }
 
 .apiref .rail-sticky { position: sticky; top: 1.5rem; }
 .apiref .rail-sticky > * + * { margin-top: 1.25rem; }
@@ -168,6 +170,7 @@
 .apiref .subresource-list { list-style: none; margin: 0.25rem 0 0; padding: 0; }
 .apiref .subresource-list li { padding: 0.15rem 0; }
 .apiref .methods-table td.mono { white-space: nowrap; word-break: normal; }
+.apiref .type-card td.mono { word-break: normal; }
 .apiref .section-title { margin: 0 0 1rem; font-size: 1.3rem; font-weight: 700; letter-spacing: -0.01em; }
 .apiref .method-section { border-top: 2px solid var(--apiref-border); }
 .apiref h1 + .method-section { border-top: none; }
@@ -196,6 +199,44 @@
 
 .apiref .attr-row { padding: 1rem 0; border-bottom: 1px solid var(--apiref-border); }
 .apiref .attr-row:last-child { border-bottom: none; }
+
+/* --- Permalinks: a "#" beside each heading and field, shown on hover, and a
+   highlight on the field or card the URL hash names, which search.js marks
+   .is-target. --- */
+
+.apiref .anchor-link {
+  margin-left: 0.4rem;
+  color: var(--apiref-fg-muted);
+  font-family: var(--apiref-mono);
+  font-weight: 400;
+  opacity: 0;
+  user-select: none;
+}
+.apiref .attr-head .anchor-link { margin-left: 0; }
+.apiref .anchor-link:hover { color: var(--apiref-accent); text-decoration: none; }
+.apiref h1:hover > .anchor-link,
+.apiref h2:hover > .anchor-link,
+.apiref .attr-head:hover > .anchor-link,
+.apiref tr:hover .anchor-link,
+.apiref .anchor-link:focus-visible { opacity: 1; }
+@media (hover: none) {
+  .apiref .anchor-link { opacity: 1; }
+}
+
+.apiref .attr-row, .apiref tr { scroll-margin-top: 1rem; }
+.apiref .attr-row.is-target {
+  margin: 0 -0.75rem;
+  padding-left: 0.75rem;
+  padding-right: 0.75rem;
+  background: color-mix(in srgb, var(--apiref-accent) 12%, transparent);
+  box-shadow: inset 3px 0 var(--apiref-accent);
+}
+.apiref .type-card.is-target {
+  border-color: var(--apiref-accent);
+  background: color-mix(in srgb, var(--apiref-accent) 6%, var(--apiref-bg-raised));
+}
+.apiref tr.is-target { background: color-mix(in srgb, var(--apiref-accent) 12%, transparent); }
+.apiref tr.is-target > td:first-child { box-shadow: inset 3px 0 var(--apiref-accent); }
 
 .apiref .attr-head {
   display: flex;

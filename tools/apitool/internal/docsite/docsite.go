@@ -176,6 +176,7 @@ func parsePageTemplate(anchors resourceAnchors) (*template.Template, error) {
 		"methodAnchor":  methodAnchor,
 		"msgAnchor":     msgAnchor,
 		"enumAnchor":    enumAnchor,
+		"childAnchor":   childAnchor[protoreflect.Name],
 		"typeAnchor":    anchors.typeAnchor,
 		"fieldAnchor":   anchors.fieldAnchor,
 		"highlightYAML": highlightYAML,
@@ -218,7 +219,7 @@ func (b viewBuilder) resourceView(page resourcePage) resourceView {
 		FieldsAnchor: fieldsAnchor(page),
 		ParentAnchor: b.anchors.parentAnchor(page),
 		Subresources: subresourceLinks(b.pages, page),
-		Attrs:        b.attrTree(page.Message.Fields),
+		Attrs:        b.attrTree(page.Message.Fields, pageAnchor(page)),
 		Example:      trimLicenseHeader(b.examples[page.Message.Name]),
 	}
 	for _, m := range page.Methods {
@@ -244,14 +245,14 @@ func (b viewBuilder) methodView(page resourcePage, m model.Method) methodView {
 		OutputAnchor: b.anchors.typeAnchorOn(page, m.OutputName),
 	}
 	if req, ok := b.messages[m.InputName]; ok {
-		mv.Params = b.attrTree(req.Fields)
+		mv.Params = b.attrTree(req.Fields, methodAnchor(m.ServiceFullName, m.Name)+".request")
 		mv.Sources = append(mv.Sources, req)
 	}
 	if resp, ok := b.messages[m.OutputName]; ok {
 		if resp.IsResource() {
 			mv.ReturnsResource = true
 		} else {
-			mv.Response = b.attrTree(resp.Fields)
+			mv.Response = b.attrTree(resp.Fields, methodAnchor(m.ServiceFullName, m.Name)+".response")
 			mv.Sources = append(mv.Sources, resp)
 		}
 	}
@@ -264,6 +265,9 @@ func (b viewBuilder) methodView(page resourcePage, m model.Method) methodView {
 // such as google.protobuf.Timestamp.
 type attrNode struct {
 	Name string
+	// ID is the row's element id: its parent row's id, or its section's
+	// prefix at the top level, then "." and Name.
+	ID string
 	// Type is the field's type as shown, such as "string" or "[]object".
 	Type string
 	// TypeAnchor is the anchor Type links to, or "" if it links nowhere.
@@ -279,17 +283,19 @@ type attrNode struct {
 const maxAttrTreeDepth = 6
 
 // attrTree turns fields into a tree of attrNode, resolving message types
-// against b.messages. A type already on the path from the root isn't expanded
-// again, so a recursive message doesn't recurse forever.
-func (b viewBuilder) attrTree(fields []model.Field) []attrNode {
-	return b.attrNodes(fields, map[protoreflect.FullName]bool{}, 0)
+// against b.messages, with ids under idPrefix. A type already on the path from
+// the root isn't expanded again, so a recursive message doesn't recurse
+// forever.
+func (b viewBuilder) attrTree(fields []model.Field, idPrefix string) []attrNode {
+	return b.attrNodes(fields, idPrefix, map[protoreflect.FullName]bool{}, 0)
 }
 
-func (b viewBuilder) attrNodes(fields []model.Field, ancestors map[protoreflect.FullName]bool, depth int) []attrNode {
+func (b viewBuilder) attrNodes(fields []model.Field, idPrefix string, ancestors map[protoreflect.FullName]bool, depth int) []attrNode {
 	nodes := make([]attrNode, len(fields))
 	for i, f := range fields {
 		nodes[i] = attrNode{
 			Name:       string(f.Name),
+			ID:         childAnchor(idPrefix, f.Name),
 			Type:       f.TypeDisplay,
 			TypeAnchor: b.anchors.fieldAnchor(f),
 			Doc:        f.Comment,
@@ -320,7 +326,7 @@ func (b viewBuilder) attrNodes(fields []model.Field, ancestors map[protoreflect.
 
 		nextAncestors := maps.Clone(ancestors)
 		nextAncestors[childTypeName] = true
-		nodes[i].Children = b.attrNodes(child.Fields, nextAncestors, depth+1)
+		nodes[i].Children = b.attrNodes(child.Fields, nodes[i].ID, nextAncestors, depth+1)
 	}
 	return nodes
 }
@@ -492,10 +498,11 @@ func messageEntries(msg model.Message) []indexEntry {
 	return append(entries, fieldEntries(msg.Fields, msg.FullName, anchor)...)
 }
 
-func fieldEntries(fields []model.Field, parentFullName protoreflect.FullName, anchor string) []indexEntry {
+// fieldEntries indexes fields, each linking to its row under parentAnchor.
+func fieldEntries(fields []model.Field, parentFullName protoreflect.FullName, parentAnchor string) []indexEntry {
 	var entries []indexEntry
 	for _, f := range fields {
-		entries = append(entries, indexEntry{Kind: "field", Name: string(f.Name), FullName: string(parentFullName.Append(f.Name)), Anchor: anchor})
+		entries = append(entries, indexEntry{Kind: "field", Name: string(f.Name), FullName: string(parentFullName.Append(f.Name)), Anchor: childAnchor(parentAnchor, f.Name)})
 	}
 	return entries
 }
@@ -504,7 +511,7 @@ func enumEntries(e model.Enum) []indexEntry {
 	anchor := enumAnchor(e.FullName)
 	entries := []indexEntry{{Kind: "enum", Name: e.Name, FullName: string(e.FullName), Anchor: anchor}}
 	for _, v := range e.Values {
-		entries = append(entries, indexEntry{Kind: "enum value", Name: string(v.Name), FullName: string(e.FullName.Append(v.Name)), Anchor: anchor})
+		entries = append(entries, indexEntry{Kind: "enum value", Name: string(v.Name), FullName: string(e.FullName.Append(v.Name)), Anchor: childAnchor(anchor, v.Name)})
 	}
 	return entries
 }
@@ -516,6 +523,10 @@ func msgAnchor(fullName protoreflect.FullName) string  { return "msg-" + string(
 func enumAnchor(fullName protoreflect.FullName) string { return "enum-" + string(fullName) }
 func pageAnchor(page resourcePage) string              { return "resource-" + string(resourcePath(page)) }
 func fieldsAnchor(page resourcePage) string            { return pageAnchor(page) + "-fields" }
+
+// childAnchor is the anchor of a field or enum value named name, whose row is
+// under the element with id parent.
+func childAnchor[N ~string](parent string, name N) string { return parent + "." + string(name) }
 
 // resourcePath names page by its resource's full name, with the parent
 // inserted before the resource's name for a subresource. For example,

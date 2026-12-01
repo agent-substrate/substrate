@@ -28,9 +28,36 @@
     return page.classList.contains("k8s-page");
   }
 
+  // findTarget returns the element the URL hash names. A field missing from
+  // this version of the API, such as after switching versions, falls back to
+  // the nearest element up its dotted path that exists.
+  function findTarget() {
+    var id = window.location.hash.slice(1);
+    while (id) {
+      var el = document.getElementById(id);
+      if (el) {
+        return el;
+      }
+      var dot = id.lastIndexOf(".");
+      id = dot < 0 ? "" : id.slice(0, dot);
+    }
+    return null;
+  }
+
+  // markTarget highlights the element the URL hash names exactly, not one
+  // findTarget fell back to.
+  function markTarget(target) {
+    document.querySelectorAll(".is-target").forEach(function (el) {
+      el.classList.remove("is-target");
+    });
+    if (target && "#" + target.id === window.location.hash) {
+      target.classList.add("is-target");
+    }
+  }
+
   function showResourceRoute() {
-    var targetId = window.location.hash.slice(1);
-    var target = targetId ? document.getElementById(targetId) : null;
+    var target = findTarget();
+    markTarget(target);
     var active = target ? target.closest(".resource-page") : null;
     if (!active) {
       active = document.querySelector(".resource-page:not([hidden])") || resourcePages[0];
@@ -49,8 +76,15 @@
       link.classList.toggle("is-active", link.getAttribute("href") === "#" + active.id);
     });
 
+    // Open every collapsed field list around the target.
+    if (target) {
+      for (var c = target.closest(".attr-children[hidden]"); c; c = c.parentElement.closest(".attr-children[hidden]")) {
+        setExpanded(document.querySelector('.expand-toggle[aria-controls="' + c.id + '"]'), true);
+      }
+    }
+
     // The browser's own fragment scroll misses a target that was hidden
-    // until the line above. Jump without the page's smooth scrolling, which
+    // until the lines above. Jump without the page's smooth scrolling, which
     // the content swap above would cut short. A resource page opens from the
     // top of the document, with the site header and search box in view.
     if (target === active) {
@@ -65,16 +99,32 @@
 
   // Each "Show fields" toggle reveals the .attr-children block its
   // aria-controls names.
+  function setExpanded(btn, open) {
+    btn.setAttribute("aria-expanded", String(open));
+    document.getElementById(btn.getAttribute("aria-controls")).hidden = !open;
+    btn.querySelector(".sign").textContent = open ? "−" : "+";
+    btn.lastChild.textContent = " " + (open ? "Hide fields" : "Show fields");
+  }
+
   document.querySelectorAll(".expand-toggle").forEach(function (btn) {
-    var target = document.getElementById(btn.getAttribute("aria-controls"));
-    var sign = btn.querySelector(".sign");
     btn.addEventListener("click", function () {
-      var open = btn.getAttribute("aria-expanded") === "true";
-      btn.setAttribute("aria-expanded", String(!open));
-      target.hidden = open;
-      sign.textContent = open ? "+" : "−";
-      btn.lastChild.textContent = " " + (open ? "Show fields" : "Hide fields");
+      setExpanded(btn, btn.getAttribute("aria-expanded") !== "true");
     });
+  });
+
+  // A permalink click updates the URL without the browser's fragment scroll,
+  // so the row stays where the reader clicked it. pushState fires no
+  // hashchange, so mark the new target here.
+  document.addEventListener("click", function (ev) {
+    var link = ev.target.closest(".anchor-link");
+    if (!link || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) {
+      return;
+    }
+    ev.preventDefault();
+    if (link.getAttribute("href") !== window.location.hash) {
+      history.pushState(null, "", link.getAttribute("href"));
+    }
+    markTarget(findTarget());
   });
 
   var index = JSON.parse(document.getElementById("apitool-index").textContent);
@@ -175,12 +225,13 @@
 
   function navigate(anchor) {
     results.hidden = true;
-    var el = document.getElementById(anchor);
-    if (!el) {
+    if (!document.getElementById(anchor)) {
       return;
     }
     if (window.location.hash === "#" + anchor) {
-      el.scrollIntoView({ block: "start" });
+      // No hashchange fires, but the reader may have collapsed the field
+      // since.
+      showResourceRoute();
     } else {
       window.location.hash = anchor;
     }
