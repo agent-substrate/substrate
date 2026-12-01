@@ -94,6 +94,7 @@ type Config struct {
 	DefaultEgressGatewayAddress string
 	TemplateResyncInterval      time.Duration
 	IncludeErrorDebugInfo       bool
+	PreviewGates                *preview.Gates
 
 	Meter metric.Meter
 }
@@ -112,6 +113,9 @@ type Server struct {
 func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	if err := apiauthn.ValidateServerConfig(cfg.Authn); err != nil {
 		return nil, fmt.Errorf("invalid auth config: %w", err)
+	}
+	if cfg.PreviewGates == nil {
+		return nil, fmt.Errorf("PreviewGates must be set")
 	}
 
 	workerCache := workercache.New(cfg.Store, 5*time.Minute)
@@ -163,6 +167,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		cfg.ActorJWTIssuer,
 		cfg.ActorJWTAuthorities,
 		cfg.SnapshotLocation,
+		cfg.PreviewGates,
 	)
 
 	methodGates, err := controlapi.PreviewMethodGates(ateapi.File_api_ateapi_v1_ateapi_proto.Services())
@@ -176,7 +181,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		ateinterceptors.NewServerUnaryInterceptor(cfg.IncludeErrorDebugInfo),
 		authz.UnaryServerInterceptor(cfg.Authorizer),
 		ateinterceptors.RejectUnknownFieldsUnaryInterceptor,
-		preview.UnaryServerInterceptor(methodGates),
+		cfg.PreviewGates.UnaryServerInterceptor(methodGates),
 	}
 
 	mux := grpc.NewServer(
@@ -203,14 +208,14 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	)
 	reflection.Register(mux)
 	ateapi.RegisterControlServer(mux, controlSrv)
-	ateapi.RegisterWorkerServiceServer(mux, workerservice.New(cfg.Store, controlSrv, cfg.AteletSPIFFEID, cfg.ActorIDCAs, cfg.ActorJWTIssuer, cfg.ActorJWTAuthorities))
+	ateapi.RegisterWorkerServiceServer(mux, workerservice.New(cfg.Store, controlSrv, cfg.AteletSPIFFEID, cfg.ActorIDCAs, cfg.ActorJWTIssuer, cfg.ActorJWTAuthorities, cfg.PreviewGates))
 
 	return &Server{
 		GRPC: mux,
 		// Drive stored ActorTemplates through the golden actor flow.
 		templateReconciler: controlapi.NewActorTemplateReconciler(controlImpl, controlSrv, cfg.TemplateResyncInterval),
 		// Crash the Actors lost when a Worker's worker restarts.
-		workerAssignmentReconciler: controlapi.NewWorkerAssignmentReconciler(cfg.Store, workerCache),
+		workerAssignmentReconciler: controlapi.NewWorkerAssignmentReconciler(cfg.Store, workerCache, cfg.PreviewGates),
 	}, nil
 }
 

@@ -152,7 +152,8 @@ func main() {
 	if err := serverboot.SetLogLevel(*logLevelFlag); err != nil {
 		serverboot.Fatal(ctx, "Invalid --log-level", err)
 	}
-	if err := preview.Init(*previewFlags...); err != nil {
+	previewGates, err := preview.New(*previewFlags...)
+	if err != nil {
 		serverboot.Fatal(ctx, "Invalid --preview", err)
 	}
 	if err := serverboot.ValidateWatchNamespace(*watchNamespace); err != nil {
@@ -261,6 +262,7 @@ func main() {
 		AteletServiceAccount:     *ateletServiceAccount,
 		RouterServiceAccount:     *routerServiceAccount,
 		DNSEgressPolicy:          *dnsEgressPolicy,
+		PreviewGates:             previewGates.Enabled(),
 		Recorder:                 mgr.GetEventRecorder("workerpool-controller"),
 		APIReader:                mgr.GetAPIReader(),
 	}).SetupWithManager(mgr); err != nil {

@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/preview"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -65,9 +66,10 @@ func TestValidateCreateAtespaceRequest(t *testing.T) {
 		validReq(validAtespace(withMetadata(func(m *ateapi.ResourceMetadata) { m.Name = "invalid value" }))),
 		field.ErrorList{field.Invalid(field.NewPath("atespace", "metadata", "name"), nil, "").WithOrigin("format=k8s-short-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateCreateAtespaceRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateCreateAtespaceRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -109,9 +111,10 @@ func TestValidateGetAtespaceRequest(t *testing.T) {
 		validReq(func(r *ateapi.GetAtespaceRequest) { r.Atespace.Name = "invalid value" }),
 		field.ErrorList{field.Invalid(field.NewPath("atespace", "name"), nil, "").WithOrigin("format=k8s-short-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateGetAtespaceRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateGetAtespaceRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -155,9 +158,10 @@ func TestValidateListAtespacesRequest(t *testing.T) {
 		}),
 		field.ErrorList{field.TooLongCharacters(field.NewPath("options", "page_token"), "", 256).WithOrigin("maxLength")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateListAtespacesRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateListAtespacesRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -199,9 +203,10 @@ func TestValidateDeleteAtespaceRequest(t *testing.T) {
 		validReq(func(r *ateapi.DeleteAtespaceRequest) { r.Atespace.Name = "invalid value" }),
 		field.ErrorList{field.Invalid(field.NewPath("atespace", "name"), nil, "").WithOrigin("format=k8s-short-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateDeleteAtespaceRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateDeleteAtespaceRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }

@@ -119,7 +119,7 @@ func TestActorRPCs_StampSpanIdentity(t *testing.T) {
 	newService := func(t *testing.T) *RPCService {
 		t.Helper()
 		persistence := newTestPersistence(t)
-		return &RPCService{impl: newServiceImpl(persistence, nil), actorWorkflow: newTestActorWorkflow(t, persistence, "ns", "tmpl1")}
+		return &RPCService{gates: testGates, impl: newServiceImpl(persistence, nil, testGates), actorWorkflow: newTestActorWorkflow(t, persistence, "ns", "tmpl1")}
 	}
 	createRequest := &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: ref.GetAtespace(), Name: ref.GetName()},

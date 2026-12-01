@@ -21,32 +21,17 @@
 package harness
 
 import (
-	"log"
 	"os"
 	"testing"
 
 	"go.ate.dev/substrate/cmd/ateapi/internal/store/storetest"
-	"go.ate.dev/substrate/internal/preview"
 )
 
 // mainStarted records that Main set up the process for the harness.
 var mainStarted bool
 
-// Main enables ate-api's preview gates, runs the package's tests, and tears
-// the PostgreSQL container down.
+// Main runs the package's tests and tears the PostgreSQL container down.
 func Main(m *testing.M) {
-	// Process-wide, like the server flag. Every gate is on, and a test uses a
-	// preview feature only through a harness WithPreviewClient, whose clients
-	// opt in.
-	//
-	// TODO: Start ate-api with no gates, as ate-api-server does, and let each
-	// test enable the ones it needs when it creates the harness, such as
-	// New(t, WithPreviewServer(preview.GateExternalVolumes)). That needs
-	// ate-api to take its gates per instance instead of from preview's
-	// process-wide state.
-	if err := preview.Init(preview.All); err != nil {
-		log.Fatalf("enabling preview gates: %v", err)
-	}
 	mainStarted = true
 	code := m.Run()
 	storetest.Shutdown()

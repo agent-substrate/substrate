@@ -66,10 +66,10 @@ Gate the fields a **user** sets with a declarative validation tag in the
 neither, with the same gate. A field whose preview gate sets
 `allow_when_disabled` must not have the tag.
 
-The gate state reaches the validators through `apivalidation.MakeCreateOp(ctx)`
-and `apivalidation.MakeUpdateOp(ctx)`. Every `Validate*` wrapper must build its
-`operation.Operation` with one of these, not with a bare
-`operation.Operation{...}` literal; otherwise the field is never gated.
+The gate state reaches the validators through `operation.Operation`. Every
+`Validate*` wrapper in `cmd/ateapi/internal/apivalidation` takes `*preview.Gates`
+and builds its operation with `MakeCreateOp(ctx, gates)` or
+`MakeUpdateOp(ctx, gates)`, which attach the enabled gates for `ctx`.
 
 Unchanged values are not re-validated on update, so an object created while a
 gate was on stays usable after the gate is turned off.
@@ -106,18 +106,23 @@ for the request. Streaming methods cannot be gated.
 
 ## Gating behavior in code
 
+A binary builds its gates once with `preview.New(*previewFlags...)` and passes
+the `*preview.Gates` to the code that checks them. In ate-api, `RPCService`,
+`ServiceImpl`, `ActorWorkflow`, `WorkerWorkflow`, and `workerservice.Server`
+each hold it as `gates`.
+
 For a check made while handling a user request, use the context-aware form:
 
 ```go
-if !preview.IsEnabledFor(ctx, preview.GateMyFeature) {
+if !s.gates.IsEnabledFor(ctx, preview.GateMyFeature) {
 	return nil, resources.ToAPIError(field.ErrorList{field.Forbidden(
 		path, "requires the MyFeature preview gate and a client that opts in to "+
 			"preview features (kubectl ate --preview, or the "+preview.Header+" header)")})
 }
 ```
 
-Use `preview.IsEnabled(gate)` only for checks that are about the process, not
-the request, e.g. whether a component should start a feature at all.
+Use `gates.IsEnabled(gate)` only for checks that are about the server, not the
+request, e.g. whether a component should start a feature at all.
 
 Be deliberate about what happens when a gate is turned **off** while the
 feature is in use. Prefer to keep cleanup paths (delete, suspend, detach)
@@ -142,11 +147,11 @@ through the interceptor, such as background reconcilers, are not opted out.
 
 Test gated code both with and without the gate.
 
-- Unit tests: `preview.InitForTest(t, "MyFeature")`, or with no gate names for
-  all-off. It restores the previous state when the test ends. Tests that use
-  it cannot run in parallel.
-- Tests of the gate mechanism itself use `preview.InitForTestFake` with fake
-  gate names, so they don't depend on real gates.
+- Unit tests: pass `preview.NewForTest(t, "MyFeature")`, or with no gate names
+  for all-off, to the code under test. In `controlapi`, `testGates` has the
+  gates most tests run with.
+- Tests that must not depend on real gates use `preview.NewForTestFake` with
+  fake gate names.
 - `apivalidation` tables: `assertValidate` takes `want` (gates off) and
   `wantWithPreview`, keyed by a `--preview` value such as `"ALL"`.
 - Functional tests (`cmd/ateapi/internal/functionaltest`): ate-api runs with

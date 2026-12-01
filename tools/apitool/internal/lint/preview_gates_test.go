@@ -15,6 +15,7 @@
 package lint_test
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -26,7 +27,11 @@ import (
 )
 
 func TestPreviewGates(t *testing.T) {
-	preview.InitForTestFake(t, []preview.Gate{"Sizes"})
+	gates := preview.NewForTest(t, preview.All).Enabled()
+	if len(gates) == 0 {
+		t.Fatal("need a real gate to test PreviewGates")
+	}
+	known := gates[0]
 
 	ifDisabledForbidden := func(gate string) codetags.Tag {
 		return codetags.Tag{
@@ -53,7 +58,7 @@ func TestPreviewGates(t *testing.T) {
 		},
 		{
 			name: "gated method",
-			api:  methodAPI(methodWithGate("ResizeWidget", "Sizes")),
+			api:  methodAPI(methodWithGate("ResizeWidget", known)),
 		},
 		{
 			name: "ungated field",
@@ -61,11 +66,11 @@ func TestPreviewGates(t *testing.T) {
 		},
 		{
 			name: "gated field with ifDisabled",
-			api:  messagesAPI(msg("Widget", model.Field{Name: "size", PreviewGate: &model.FieldPreviewGate{Name: "Sizes"}, Tags: []codetags.Tag{ifDisabledForbidden("Sizes")}})),
+			api:  messagesAPI(msg("Widget", model.Field{Name: "size", PreviewGate: &model.FieldPreviewGate{Name: known}, Tags: []codetags.Tag{ifDisabledForbidden(known)}})),
 		},
 		{
 			name: "gated field allowed when disabled",
-			api:  messagesAPI(msg("Widget", model.Field{Name: "size", PreviewGate: &model.FieldPreviewGate{Name: "Sizes", AllowWhenDisabled: true}})),
+			api:  messagesAPI(msg("Widget", model.Field{Name: "size", PreviewGate: &model.FieldPreviewGate{Name: known, AllowWhenDisabled: true}})),
 		},
 		{
 			name: "method with unknown gate",
@@ -83,30 +88,30 @@ func TestPreviewGates(t *testing.T) {
 		},
 		{
 			name: "preview_gate without ifDisabled",
-			api:  messagesAPI(msg("Widget", model.Field{Name: "size", PreviewGate: &model.FieldPreviewGate{Name: "Sizes"}})),
+			api:  messagesAPI(msg("Widget", model.Field{Name: "size", PreviewGate: &model.FieldPreviewGate{Name: known}})),
 			want: []lint.Finding{
-				{Subject: "test.Widget.size", Message: `has preview_gate "Sizes", so it needs +k8s:ifDisabled(Sizes)=+k8s:forbidden or allow_when_disabled`},
+				{Subject: "test.Widget.size", Message: fmt.Sprintf("has preview_gate %q, so it needs +k8s:ifDisabled(%s)=+k8s:forbidden or allow_when_disabled", known, known)},
 			},
 		},
 		{
 			name: "ifDisabled with allow_when_disabled",
-			api:  messagesAPI(msg("Widget", model.Field{Name: "size", PreviewGate: &model.FieldPreviewGate{Name: "Sizes", AllowWhenDisabled: true}, Tags: []codetags.Tag{ifDisabledForbidden("Sizes")}})),
+			api:  messagesAPI(msg("Widget", model.Field{Name: "size", PreviewGate: &model.FieldPreviewGate{Name: known, AllowWhenDisabled: true}, Tags: []codetags.Tag{ifDisabledForbidden(known)}})),
 			want: []lint.Finding{
-				{Subject: "test.Widget.size", Message: `has +k8s:ifDisabled(Sizes)=+k8s:forbidden, so it needs preview_gate "Sizes" without allow_when_disabled`},
+				{Subject: "test.Widget.size", Message: fmt.Sprintf("has +k8s:ifDisabled(%s)=+k8s:forbidden, so it needs preview_gate %q without allow_when_disabled", known, known)},
 			},
 		},
 		{
 			name: "ifDisabled without preview_gate",
-			api:  messagesAPI(msg("Widget", model.Field{Name: "size", Tags: []codetags.Tag{ifDisabledForbidden("Sizes")}})),
+			api:  messagesAPI(msg("Widget", model.Field{Name: "size", Tags: []codetags.Tag{ifDisabledForbidden(known)}})),
 			want: []lint.Finding{
-				{Subject: "test.Widget.size", Message: `has +k8s:ifDisabled(Sizes)=+k8s:forbidden, so it needs preview_gate "Sizes" without allow_when_disabled`},
+				{Subject: "test.Widget.size", Message: fmt.Sprintf("has +k8s:ifDisabled(%s)=+k8s:forbidden, so it needs preview_gate %q without allow_when_disabled", known, known)},
 			},
 		},
 		{
 			name: "ifDisabled with another preview_gate",
-			api:  messagesAPI(msg("Widget", model.Field{Name: "size", PreviewGate: &model.FieldPreviewGate{Name: "Sizes"}, Tags: []codetags.Tag{ifDisabledForbidden("Colors")}})),
+			api:  messagesAPI(msg("Widget", model.Field{Name: "size", PreviewGate: &model.FieldPreviewGate{Name: known}, Tags: []codetags.Tag{ifDisabledForbidden("Colors")}})),
 			want: []lint.Finding{
-				{Subject: "test.Widget.size", Message: `has preview_gate "Sizes", so it needs +k8s:ifDisabled(Sizes)=+k8s:forbidden or allow_when_disabled`},
+				{Subject: "test.Widget.size", Message: fmt.Sprintf("has preview_gate %q, so it needs +k8s:ifDisabled(%s)=+k8s:forbidden or allow_when_disabled", known, known)},
 				{Subject: "test.Widget.size", Message: `has +k8s:ifDisabled(Colors)=+k8s:forbidden, so it needs preview_gate "Colors" without allow_when_disabled`},
 			},
 		},

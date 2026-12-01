@@ -24,6 +24,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/defaults"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -43,7 +44,7 @@ func (s *RPCService) CreateTag(ctx context.Context, req *ateapi.CreateTagRequest
 		defaults.Apply(inTag)
 	}
 
-	if errs := apivalidation.ValidateCreateTagRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateCreateTagRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	actorRef := resources.ActorRefFromObjectRef(req.GetTag().GetSourceActor())
@@ -65,7 +66,7 @@ func (s *ServiceImpl) CreateTag(ctx context.Context, tag *ateapi.Tag) (*ateapi.T
 }
 
 func (s *RPCService) GetTag(ctx context.Context, req *ateapi.GetTagRequest) (*ateapi.Tag, error) {
-	if errs := apivalidation.ValidateGetTagRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateGetTagRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	tagRef := resources.TagRefFromObjectRef(req.GetTag())
@@ -85,7 +86,7 @@ func (s *ServiceImpl) GetTag(ctx context.Context, tagRef resources.TagRef) (*ate
 }
 
 func (s *RPCService) ListTags(ctx context.Context, req *ateapi.ListTagsRequest) (*ateapi.ListTagsResponse, error) {
-	if errs := apivalidation.ValidateListTagsRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateListTagsRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	page, err := s.impl.ListTags(ctx, req.GetAtespace(), toStoreListOptions(req.GetOptions()))
@@ -117,7 +118,7 @@ func (s *RPCService) UpdateTag(ctx context.Context, req *ateapi.UpdateTagRequest
 		inTag.Status = nil
 	}
 
-	if errs := apivalidation.ValidateUpdateTagRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateUpdateTagRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	in := req.GetTag()
@@ -174,14 +175,14 @@ func (s *RPCService) UpdateTag(ctx context.Context, req *ateapi.UpdateTagRequest
 }
 
 func (s *ServiceImpl) UpdateTag(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition, mutate func(toUpdate *ateapi.Tag) error) (*ateapi.Tag, error) {
-	return s.store.UpdateTag(ctx, tagRef, precondition, validatedTagMutation(ctx, mutate))
+	return s.store.UpdateTag(ctx, tagRef, precondition, validatedTagMutation(ctx, s.gates, mutate))
 }
 
 // validatedTagMutation wraps mutate so the Tag it writes is validated as an
 // update of the stored Tag. RPCService.UpdateTag merges the client's tag into
 // the stored one, and its request validation cannot compare the two, so a
 // failure here is an API error.
-func validatedTagMutation(ctx context.Context, mutate func(*ateapi.Tag) error) func(*ateapi.Tag) error {
+func validatedTagMutation(ctx context.Context, gates *preview.Gates, mutate func(*ateapi.Tag) error) func(*ateapi.Tag) error {
 	return func(toUpdate *ateapi.Tag) error {
 		oldVal := proto.CloneOf(toUpdate)
 		if mutate != nil {
@@ -189,7 +190,7 @@ func validatedTagMutation(ctx context.Context, mutate func(*ateapi.Tag) error) f
 				return err
 			}
 		}
-		if errs := apivalidation.ValidateTagUpdate(ctx, field.NewPath("tag"), toUpdate, oldVal); len(errs) > 0 {
+		if errs := apivalidation.ValidateTagUpdate(ctx, gates, field.NewPath("tag"), toUpdate, oldVal); len(errs) > 0 {
 			return resources.ToAPIError(errs)
 		}
 		return nil
@@ -198,14 +199,14 @@ func validatedTagMutation(ctx context.Context, mutate func(*ateapi.Tag) error) f
 
 // DeleteTag removes the tag and collects the external snapshot it owns.
 func (s *RPCService) DeleteTag(ctx context.Context, req *ateapi.DeleteTagRequest) (*ateapi.Tag, error) {
-	if errs := apivalidation.ValidateDeleteTagRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateDeleteTagRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	return s.actorWorkflow.DeleteTag(ctx, resources.TagRefFromObjectRef(req.GetTag()), toDeletePreconditions(req.GetOptions()))
 }
 
 func (s *ServiceImpl) MarkTagForDeletion(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition, mutate func(*ateapi.Tag) error) (*ateapi.Tag, error) {
-	return s.store.MarkTagForDeletion(ctx, tagRef, precondition, validatedTagMutation(ctx, mutate))
+	return s.store.MarkTagForDeletion(ctx, tagRef, precondition, validatedTagMutation(ctx, s.gates, mutate))
 }
 
 func (s *ServiceImpl) DeleteTag(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition) (*ateapi.Tag, error) {

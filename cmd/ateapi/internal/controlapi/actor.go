@@ -48,7 +48,7 @@ func (s *RPCService) CreateActor(ctx context.Context, req *ateapi.CreateActorReq
 	}
 
 	// Validate the request, including the object within it.
-	if errs := apivalidation.ValidateCreateActorRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateCreateActorRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -111,7 +111,7 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 	var initVols []*ateapi.ExternalVolumeStatus
 	if iv, err := initialExternalVolumes(ctx, s.storageClassLister, template); err != nil {
 		return nil, err
-	} else if preview.IsEnabledFor(ctx, preview.GateExternalVolumes) {
+	} else if s.gates.IsEnabledFor(ctx, preview.GateExternalVolumes) {
 		initVols = iv
 	} else if len(iv) > 0 {
 		errs := field.ErrorList{
@@ -142,7 +142,7 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 		outActor.Status.Snapshots = []*ateapi.Snapshot{snap}
 		outActor.Status.LastAssignedGeneration = 1
 	}
-	if errs := apivalidation.ValidateActorUpdate(ctx, field.NewPath("actor"), outActor, inActor, true); len(errs) > 0 {
+	if errs := apivalidation.ValidateActorUpdate(ctx, s.gates, field.NewPath("actor"), outActor, inActor, true); len(errs) > 0 {
 		return nil, resources.ToInternalError(errs)
 	}
 
@@ -202,7 +202,7 @@ func (s *ServiceImpl) resolveTagSource(ctx context.Context, actorAtespace string
 }
 
 func (s *RPCService) GetActor(ctx context.Context, req *ateapi.GetActorRequest) (*ateapi.Actor, error) {
-	if errs := apivalidation.ValidateGetActorRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateGetActorRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
@@ -220,7 +220,7 @@ func (s *ServiceImpl) GetActor(ctx context.Context, actorRef resources.ActorRef)
 }
 
 func (s *RPCService) ListActors(ctx context.Context, req *ateapi.ListActorsRequest) (*ateapi.ListActorsResponse, error) {
-	if errs := apivalidation.ValidateListActorsRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateListActorsRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -247,7 +247,7 @@ func (s *RPCService) UpdateActor(ctx context.Context, req *ateapi.UpdateActorReq
 	}
 
 	// Validate the request.
-	if errs := apivalidation.ValidateUpdateActorRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateUpdateActorRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -325,7 +325,7 @@ func (s *ServiceImpl) validatedActorMutation(ctx context.Context, mutate func(*a
 		newVal := toUpdate
 
 		// Validate the user's input before doing any further work.
-		if errs := apivalidation.ValidateActorUpdate(ctx, field.NewPath("actor"), newVal, oldVal, false); len(errs) > 0 {
+		if errs := apivalidation.ValidateActorUpdate(ctx, s.gates, field.NewPath("actor"), newVal, oldVal, false); len(errs) > 0 {
 			return resources.ToAPIError(errs)
 		}
 
@@ -364,7 +364,7 @@ func (s *ServiceImpl) validatedActorMutation(ctx context.Context, mutate func(*a
 		}
 
 		// Validate the final value before storing it.
-		if errs := apivalidation.ValidateActorUpdate(ctx, field.NewPath("actor"), newVal, oldVal, true); len(errs) > 0 {
+		if errs := apivalidation.ValidateActorUpdate(ctx, s.gates, field.NewPath("actor"), newVal, oldVal, true); len(errs) > 0 {
 			return resources.ToInternalError(errs)
 		}
 
@@ -429,7 +429,7 @@ func (s *ServiceImpl) validateSnapshotLocationUnchanged(actor *ateapi.Actor, new
 	}
 	// Compared as prefixes, so a newLocation spelled with and without a
 	// trailing slash counts as the same.
-	newLocation, err := resolveSnapshotLocation(s.clusterSnapshotLocation, newTemplate)
+	newLocation, err := resolveSnapshotLocation(s.gates, s.clusterSnapshotLocation, newTemplate)
 	if err != nil {
 		return err
 	}
@@ -447,7 +447,7 @@ func (s *ServiceImpl) validateSnapshotLocationUnchanged(actor *ateapi.Actor, new
 }
 
 func (s *RPCService) DeleteActor(ctx context.Context, req *ateapi.DeleteActorRequest) (deleted *ateapi.Actor, err error) {
-	if errs := apivalidation.ValidateDeleteActorRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateDeleteActorRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	start := time.Now()
@@ -484,7 +484,7 @@ func (s *ServiceImpl) DeleteActor(ctx context.Context, actorRef resources.ActorR
 }
 
 func (s *RPCService) ResumeActor(ctx context.Context, req *ateapi.ResumeActorRequest) (*ateapi.ResumeActorResponse, error) {
-	if errs := apivalidation.ValidateResumeActorRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateResumeActorRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
@@ -506,7 +506,7 @@ func (s *RPCService) ResumeActor(ctx context.Context, req *ateapi.ResumeActorReq
 }
 
 func (s *RPCService) SuspendActor(ctx context.Context, req *ateapi.SuspendActorRequest) (*ateapi.SuspendActorResponse, error) {
-	if errs := apivalidation.ValidateSuspendActorRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateSuspendActorRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
@@ -542,7 +542,7 @@ func (s *RPCService) CrashActorReportedByWorker(ctx context.Context, actorRef re
 }
 
 func (s *RPCService) RevertActor(ctx context.Context, req *ateapi.RevertActorRequest) (*ateapi.RevertActorResponse, error) {
-	if errs := apivalidation.ValidateRevertActorRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateRevertActorRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
@@ -563,7 +563,7 @@ func (s *RPCService) RevertActor(ctx context.Context, req *ateapi.RevertActorReq
 }
 
 func (s *RPCService) MintActorJwt(ctx context.Context, req *ateapi.MintActorJwtRequest) (*ateapi.MintActorJwtResponse, error) {
-	if errs := apivalidation.ValidateMintActorJWTRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateMintActorJWTRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 

@@ -69,7 +69,11 @@ func buildTestServices(t *testing.T, methods ...testMethod) protoreflect.Service
 }
 
 func TestPreviewMethodGates(t *testing.T) {
-	preview.InitForTestFake(t, []preview.Gate{"A"})
+	gates := preview.NewForTest(t, preview.All).Enabled()
+	if len(gates) == 0 {
+		t.Fatal("need a real gate to test PreviewMethodGates")
+	}
+	known := gates[0]
 
 	tests := []struct {
 		name    string
@@ -82,13 +86,13 @@ func TestPreviewMethodGates(t *testing.T) {
 			methods: []testMethod{
 				{name: "NoOptions"},
 				{name: "Ungated", resource: "Widget"},
-				{name: "Gated", resource: "Widget", gate: &ateapi.MethodPreviewGate{Name: "A"}},
+				{name: "Gated", resource: "Widget", gate: &ateapi.MethodPreviewGate{Name: known}},
 			},
-			want: map[string]preview.Gate{"/test.Svc/Gated": "A"},
+			want: map[string]preview.Gate{"/test.Svc/Gated": preview.Gate(known)},
 		},
 		{
 			name:    "unknown gate",
-			methods: []testMethod{{name: "Gated", gate: &ateapi.MethodPreviewGate{Name: "B"}}},
+			methods: []testMethod{{name: "Gated", gate: &ateapi.MethodPreviewGate{Name: "NoSuchGate"}}},
 			wantErr: "unknown preview gate",
 		},
 		{
@@ -103,12 +107,12 @@ func TestPreviewMethodGates(t *testing.T) {
 		},
 		{
 			name:    "client streaming",
-			methods: []testMethod{{name: "Stream", gate: &ateapi.MethodPreviewGate{Name: "A"}, clientStreaming: true}},
+			methods: []testMethod{{name: "Stream", gate: &ateapi.MethodPreviewGate{Name: known}, clientStreaming: true}},
 			wantErr: "streaming methods",
 		},
 		{
 			name:    "server streaming",
-			methods: []testMethod{{name: "Stream", gate: &ateapi.MethodPreviewGate{Name: "A"}, serverStreaming: true}},
+			methods: []testMethod{{name: "Stream", gate: &ateapi.MethodPreviewGate{Name: known}, serverStreaming: true}},
 			wantErr: "streaming methods",
 		},
 	}

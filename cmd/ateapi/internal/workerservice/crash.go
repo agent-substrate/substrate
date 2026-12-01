@@ -32,7 +32,7 @@ func (s *Server) ReportActorCrashed(ctx context.Context, req *ateapi.ReportActor
 	if err != nil {
 		return nil, err
 	}
-	if errs := apivalidation.ValidateReportActorCrashedRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateReportActorCrashedRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 

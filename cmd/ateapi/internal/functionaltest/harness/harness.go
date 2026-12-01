@@ -191,7 +191,14 @@ func New(t *testing.T, opts ...Option) *Harness {
 		ActorJWTAuthorities:    &localjwtauthority.ConcretePool{Authorities: []*localjwtauthority.Authority{jwtAuthority}, ActiveForSigning: "1"},
 		ActorIDCAs:             &localca.ConcretePool{CAs: []*localca.CA{actorCA}, ActiveForSigning: "1"},
 		TemplateResyncInterval: templateResync,
-		Meter:                  noop.NewMeterProvider().Meter("ateapi"),
+		// Every gate is on, and a test uses a preview feature only through a
+		// harness WithPreviewClient, whose clients opt in.
+		//
+		// TODO: Start ate-api with no gates, as ate-api-server does, and let
+		// each test enable the ones it needs when it creates the harness, such
+		// as New(t, WithPreviewServer(preview.GateExternalVolumes)).
+		PreviewGates: preview.NewForTest(t, preview.All),
+		Meter:        noop.NewMeterProvider().Meter("ateapi"),
 	})
 	if err != nil {
 		t.Fatalf("building ate-api: %v", err)
