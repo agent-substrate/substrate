@@ -64,11 +64,11 @@ const (
 	Control_GetAtespace_FullMethodName                = "/substrate.ateapi.v1.Control/GetAtespace"
 	Control_ListAtespaces_FullMethodName              = "/substrate.ateapi.v1.Control/ListAtespaces"
 	Control_DeleteAtespace_FullMethodName             = "/substrate.ateapi.v1.Control/DeleteAtespace"
-	Control_CreateCsiDriverConfig_FullMethodName      = "/substrate.ateapi.v1.Control/CreateCsiDriverConfig"
-	Control_GetCsiDriverConfig_FullMethodName         = "/substrate.ateapi.v1.Control/GetCsiDriverConfig"
-	Control_ListCsiDriverConfigs_FullMethodName       = "/substrate.ateapi.v1.Control/ListCsiDriverConfigs"
-	Control_UpdateCsiDriverConfig_FullMethodName      = "/substrate.ateapi.v1.Control/UpdateCsiDriverConfig"
-	Control_DeleteCsiDriverConfig_FullMethodName      = "/substrate.ateapi.v1.Control/DeleteCsiDriverConfig"
+	Control_CreateCsiDriver_FullMethodName            = "/substrate.ateapi.v1.Control/CreateCsiDriver"
+	Control_GetCsiDriver_FullMethodName               = "/substrate.ateapi.v1.Control/GetCsiDriver"
+	Control_ListCsiDrivers_FullMethodName             = "/substrate.ateapi.v1.Control/ListCsiDrivers"
+	Control_UpdateCsiDriver_FullMethodName            = "/substrate.ateapi.v1.Control/UpdateCsiDriver"
+	Control_DeleteCsiDriver_FullMethodName            = "/substrate.ateapi.v1.Control/DeleteCsiDriver"
 	Control_CreateActorTemplate_FullMethodName        = "/substrate.ateapi.v1.Control/CreateActorTemplate"
 	Control_GetActorTemplate_FullMethodName           = "/substrate.ateapi.v1.Control/GetActorTemplate"
 	Control_ListActorTemplates_FullMethodName         = "/substrate.ateapi.v1.Control/ListActorTemplates"
@@ -176,16 +176,16 @@ type ControlClient interface {
 	// Delete an empty Atespace. Rejects (FailedPrecondition) if any Actors or
 	// Tags remain.
 	DeleteAtespace(ctx context.Context, in *DeleteAtespaceRequest, opts ...grpc.CallOption) (*Atespace, error)
-	// Create a CsiDriverConfig.
-	CreateCsiDriverConfig(ctx context.Context, in *CreateCsiDriverConfigRequest, opts ...grpc.CallOption) (*CsiDriverConfig, error)
-	// Get a CsiDriverConfig by name.
-	GetCsiDriverConfig(ctx context.Context, in *GetCsiDriverConfigRequest, opts ...grpc.CallOption) (*CsiDriverConfig, error)
-	// List CsiDriverConfigs.
-	ListCsiDriverConfigs(ctx context.Context, in *ListCsiDriverConfigsRequest, opts ...grpc.CallOption) (*ListCsiDriverConfigsResponse, error)
-	// Update a CsiDriverConfig.
-	UpdateCsiDriverConfig(ctx context.Context, in *UpdateCsiDriverConfigRequest, opts ...grpc.CallOption) (*CsiDriverConfig, error)
-	// Delete a CsiDriverConfig.
-	DeleteCsiDriverConfig(ctx context.Context, in *DeleteCsiDriverConfigRequest, opts ...grpc.CallOption) (*CsiDriverConfig, error)
+	// Create a CsiDriver.
+	CreateCsiDriver(ctx context.Context, in *CreateCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error)
+	// Get a CsiDriver by name.
+	GetCsiDriver(ctx context.Context, in *GetCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error)
+	// List CsiDrivers.
+	ListCsiDrivers(ctx context.Context, in *ListCsiDriversRequest, opts ...grpc.CallOption) (*ListCsiDriversResponse, error)
+	// Update a CsiDriver.
+	UpdateCsiDriver(ctx context.Context, in *UpdateCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error)
+	// Delete a CsiDriver.
+	DeleteCsiDriver(ctx context.Context, in *DeleteCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error)
 	CreateActorTemplate(ctx context.Context, in *CreateActorTemplateRequest, opts ...grpc.CallOption) (*ActorTemplate, error)
 	GetActorTemplate(ctx context.Context, in *GetActorTemplateRequest, opts ...grpc.CallOption) (*ActorTemplate, error)
 	ListActorTemplates(ctx context.Context, in *ListActorTemplatesRequest, opts ...grpc.CallOption) (*ListActorTemplatesResponse, error)
@@ -531,50 +531,50 @@ func (c *controlClient) DeleteAtespace(ctx context.Context, in *DeleteAtespaceRe
 	return out, nil
 }
 
-func (c *controlClient) CreateCsiDriverConfig(ctx context.Context, in *CreateCsiDriverConfigRequest, opts ...grpc.CallOption) (*CsiDriverConfig, error) {
+func (c *controlClient) CreateCsiDriver(ctx context.Context, in *CreateCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CsiDriverConfig)
-	err := c.cc.Invoke(ctx, Control_CreateCsiDriverConfig_FullMethodName, in, out, cOpts...)
+	out := new(CsiDriver)
+	err := c.cc.Invoke(ctx, Control_CreateCsiDriver_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *controlClient) GetCsiDriverConfig(ctx context.Context, in *GetCsiDriverConfigRequest, opts ...grpc.CallOption) (*CsiDriverConfig, error) {
+func (c *controlClient) GetCsiDriver(ctx context.Context, in *GetCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CsiDriverConfig)
-	err := c.cc.Invoke(ctx, Control_GetCsiDriverConfig_FullMethodName, in, out, cOpts...)
+	out := new(CsiDriver)
+	err := c.cc.Invoke(ctx, Control_GetCsiDriver_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *controlClient) ListCsiDriverConfigs(ctx context.Context, in *ListCsiDriverConfigsRequest, opts ...grpc.CallOption) (*ListCsiDriverConfigsResponse, error) {
+func (c *controlClient) ListCsiDrivers(ctx context.Context, in *ListCsiDriversRequest, opts ...grpc.CallOption) (*ListCsiDriversResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(ListCsiDriverConfigsResponse)
-	err := c.cc.Invoke(ctx, Control_ListCsiDriverConfigs_FullMethodName, in, out, cOpts...)
+	out := new(ListCsiDriversResponse)
+	err := c.cc.Invoke(ctx, Control_ListCsiDrivers_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *controlClient) UpdateCsiDriverConfig(ctx context.Context, in *UpdateCsiDriverConfigRequest, opts ...grpc.CallOption) (*CsiDriverConfig, error) {
+func (c *controlClient) UpdateCsiDriver(ctx context.Context, in *UpdateCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CsiDriverConfig)
-	err := c.cc.Invoke(ctx, Control_UpdateCsiDriverConfig_FullMethodName, in, out, cOpts...)
+	out := new(CsiDriver)
+	err := c.cc.Invoke(ctx, Control_UpdateCsiDriver_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
 }
 
-func (c *controlClient) DeleteCsiDriverConfig(ctx context.Context, in *DeleteCsiDriverConfigRequest, opts ...grpc.CallOption) (*CsiDriverConfig, error) {
+func (c *controlClient) DeleteCsiDriver(ctx context.Context, in *DeleteCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(CsiDriverConfig)
-	err := c.cc.Invoke(ctx, Control_DeleteCsiDriverConfig_FullMethodName, in, out, cOpts...)
+	out := new(CsiDriver)
+	err := c.cc.Invoke(ctx, Control_DeleteCsiDriver_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -785,16 +785,16 @@ type ControlServer interface {
 	// Delete an empty Atespace. Rejects (FailedPrecondition) if any Actors or
 	// Tags remain.
 	DeleteAtespace(context.Context, *DeleteAtespaceRequest) (*Atespace, error)
-	// Create a CsiDriverConfig.
-	CreateCsiDriverConfig(context.Context, *CreateCsiDriverConfigRequest) (*CsiDriverConfig, error)
-	// Get a CsiDriverConfig by name.
-	GetCsiDriverConfig(context.Context, *GetCsiDriverConfigRequest) (*CsiDriverConfig, error)
-	// List CsiDriverConfigs.
-	ListCsiDriverConfigs(context.Context, *ListCsiDriverConfigsRequest) (*ListCsiDriverConfigsResponse, error)
-	// Update a CsiDriverConfig.
-	UpdateCsiDriverConfig(context.Context, *UpdateCsiDriverConfigRequest) (*CsiDriverConfig, error)
-	// Delete a CsiDriverConfig.
-	DeleteCsiDriverConfig(context.Context, *DeleteCsiDriverConfigRequest) (*CsiDriverConfig, error)
+	// Create a CsiDriver.
+	CreateCsiDriver(context.Context, *CreateCsiDriverRequest) (*CsiDriver, error)
+	// Get a CsiDriver by name.
+	GetCsiDriver(context.Context, *GetCsiDriverRequest) (*CsiDriver, error)
+	// List CsiDrivers.
+	ListCsiDrivers(context.Context, *ListCsiDriversRequest) (*ListCsiDriversResponse, error)
+	// Update a CsiDriver.
+	UpdateCsiDriver(context.Context, *UpdateCsiDriverRequest) (*CsiDriver, error)
+	// Delete a CsiDriver.
+	DeleteCsiDriver(context.Context, *DeleteCsiDriverRequest) (*CsiDriver, error)
 	CreateActorTemplate(context.Context, *CreateActorTemplateRequest) (*ActorTemplate, error)
 	GetActorTemplate(context.Context, *GetActorTemplateRequest) (*ActorTemplate, error)
 	ListActorTemplates(context.Context, *ListActorTemplatesRequest) (*ListActorTemplatesResponse, error)
@@ -923,20 +923,20 @@ func (UnimplementedControlServer) ListAtespaces(context.Context, *ListAtespacesR
 func (UnimplementedControlServer) DeleteAtespace(context.Context, *DeleteAtespaceRequest) (*Atespace, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteAtespace not implemented")
 }
-func (UnimplementedControlServer) CreateCsiDriverConfig(context.Context, *CreateCsiDriverConfigRequest) (*CsiDriverConfig, error) {
-	return nil, status.Error(codes.Unimplemented, "method CreateCsiDriverConfig not implemented")
+func (UnimplementedControlServer) CreateCsiDriver(context.Context, *CreateCsiDriverRequest) (*CsiDriver, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateCsiDriver not implemented")
 }
-func (UnimplementedControlServer) GetCsiDriverConfig(context.Context, *GetCsiDriverConfigRequest) (*CsiDriverConfig, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetCsiDriverConfig not implemented")
+func (UnimplementedControlServer) GetCsiDriver(context.Context, *GetCsiDriverRequest) (*CsiDriver, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCsiDriver not implemented")
 }
-func (UnimplementedControlServer) ListCsiDriverConfigs(context.Context, *ListCsiDriverConfigsRequest) (*ListCsiDriverConfigsResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method ListCsiDriverConfigs not implemented")
+func (UnimplementedControlServer) ListCsiDrivers(context.Context, *ListCsiDriversRequest) (*ListCsiDriversResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListCsiDrivers not implemented")
 }
-func (UnimplementedControlServer) UpdateCsiDriverConfig(context.Context, *UpdateCsiDriverConfigRequest) (*CsiDriverConfig, error) {
-	return nil, status.Error(codes.Unimplemented, "method UpdateCsiDriverConfig not implemented")
+func (UnimplementedControlServer) UpdateCsiDriver(context.Context, *UpdateCsiDriverRequest) (*CsiDriver, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateCsiDriver not implemented")
 }
-func (UnimplementedControlServer) DeleteCsiDriverConfig(context.Context, *DeleteCsiDriverConfigRequest) (*CsiDriverConfig, error) {
-	return nil, status.Error(codes.Unimplemented, "method DeleteCsiDriverConfig not implemented")
+func (UnimplementedControlServer) DeleteCsiDriver(context.Context, *DeleteCsiDriverRequest) (*CsiDriver, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteCsiDriver not implemented")
 }
 func (UnimplementedControlServer) CreateActorTemplate(context.Context, *CreateActorTemplateRequest) (*ActorTemplate, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateActorTemplate not implemented")
@@ -1550,92 +1550,92 @@ func _Control_DeleteAtespace_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Control_CreateCsiDriverConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(CreateCsiDriverConfigRequest)
+func _Control_CreateCsiDriver_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateCsiDriverRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ControlServer).CreateCsiDriverConfig(ctx, in)
+		return srv.(ControlServer).CreateCsiDriver(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Control_CreateCsiDriverConfig_FullMethodName,
+		FullMethod: Control_CreateCsiDriver_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ControlServer).CreateCsiDriverConfig(ctx, req.(*CreateCsiDriverConfigRequest))
+		return srv.(ControlServer).CreateCsiDriver(ctx, req.(*CreateCsiDriverRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Control_GetCsiDriverConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(GetCsiDriverConfigRequest)
+func _Control_GetCsiDriver_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCsiDriverRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ControlServer).GetCsiDriverConfig(ctx, in)
+		return srv.(ControlServer).GetCsiDriver(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Control_GetCsiDriverConfig_FullMethodName,
+		FullMethod: Control_GetCsiDriver_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ControlServer).GetCsiDriverConfig(ctx, req.(*GetCsiDriverConfigRequest))
+		return srv.(ControlServer).GetCsiDriver(ctx, req.(*GetCsiDriverRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Control_ListCsiDriverConfigs_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(ListCsiDriverConfigsRequest)
+func _Control_ListCsiDrivers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListCsiDriversRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ControlServer).ListCsiDriverConfigs(ctx, in)
+		return srv.(ControlServer).ListCsiDrivers(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Control_ListCsiDriverConfigs_FullMethodName,
+		FullMethod: Control_ListCsiDrivers_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ControlServer).ListCsiDriverConfigs(ctx, req.(*ListCsiDriverConfigsRequest))
+		return srv.(ControlServer).ListCsiDrivers(ctx, req.(*ListCsiDriversRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Control_UpdateCsiDriverConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(UpdateCsiDriverConfigRequest)
+func _Control_UpdateCsiDriver_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateCsiDriverRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ControlServer).UpdateCsiDriverConfig(ctx, in)
+		return srv.(ControlServer).UpdateCsiDriver(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Control_UpdateCsiDriverConfig_FullMethodName,
+		FullMethod: Control_UpdateCsiDriver_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ControlServer).UpdateCsiDriverConfig(ctx, req.(*UpdateCsiDriverConfigRequest))
+		return srv.(ControlServer).UpdateCsiDriver(ctx, req.(*UpdateCsiDriverRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
 
-func _Control_DeleteCsiDriverConfig_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(DeleteCsiDriverConfigRequest)
+func _Control_DeleteCsiDriver_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteCsiDriverRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ControlServer).DeleteCsiDriverConfig(ctx, in)
+		return srv.(ControlServer).DeleteCsiDriver(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: Control_DeleteCsiDriverConfig_FullMethodName,
+		FullMethod: Control_DeleteCsiDriver_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ControlServer).DeleteCsiDriverConfig(ctx, req.(*DeleteCsiDriverConfigRequest))
+		return srv.(ControlServer).DeleteCsiDriver(ctx, req.(*DeleteCsiDriverRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1970,24 +1970,24 @@ var Control_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _Control_DeleteAtespace_Handler,
 		},
 		{
-			MethodName: "CreateCsiDriverConfig",
-			Handler:    _Control_CreateCsiDriverConfig_Handler,
+			MethodName: "CreateCsiDriver",
+			Handler:    _Control_CreateCsiDriver_Handler,
 		},
 		{
-			MethodName: "GetCsiDriverConfig",
-			Handler:    _Control_GetCsiDriverConfig_Handler,
+			MethodName: "GetCsiDriver",
+			Handler:    _Control_GetCsiDriver_Handler,
 		},
 		{
-			MethodName: "ListCsiDriverConfigs",
-			Handler:    _Control_ListCsiDriverConfigs_Handler,
+			MethodName: "ListCsiDrivers",
+			Handler:    _Control_ListCsiDrivers_Handler,
 		},
 		{
-			MethodName: "UpdateCsiDriverConfig",
-			Handler:    _Control_UpdateCsiDriverConfig_Handler,
+			MethodName: "UpdateCsiDriver",
+			Handler:    _Control_UpdateCsiDriver_Handler,
 		},
 		{
-			MethodName: "DeleteCsiDriverConfig",
-			Handler:    _Control_DeleteCsiDriverConfig_Handler,
+			MethodName: "DeleteCsiDriver",
+			Handler:    _Control_DeleteCsiDriver_Handler,
 		},
 		{
 			MethodName: "CreateActorTemplate",

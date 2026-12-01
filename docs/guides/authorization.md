@@ -129,6 +129,8 @@ one **atespace**.
 | Create an actor from a tag (`sourceTag`) | ✅ | | ✅ | ✅ | |
 | Workers: get, list, list assignments | ✅ | ✅ | | | |
 | Workers: create, update, delete, drain | ✅ | | | | |
+| CSI drivers: get, list | ✅ | ✅ | | | |
+| CSI drivers: create, update, delete | ✅ | | | | |
 
 ### System roles
 
@@ -215,6 +217,18 @@ Workers have no atespace; their permissions come from the global scope.
 | `DeleteWorker` | `can_delete`, the worker | Global owner; `ate-controller` |
 | `DrainWorker` | `can_drain`, the worker | Global owner; `ate-controller` |
 | `ListWorkerActorAssignments` | `can_list_actor_assignments`, the worker | Global viewer |
+
+### CSI drivers
+
+CSI drivers have no atespace; their permissions come from the global scope.
+
+| RPC | Permission, on | Allowed for |
+|---|---|---|
+| `CreateCsiDriver` | `can_create_csi_driver`, global | Global owner |
+| `ListCsiDrivers` | `can_list_csi_drivers`, global | Global viewer |
+| `GetCsiDriver` | `can_get`, the driver | Global viewer |
+| `UpdateCsiDriver` | `can_update`, the driver | Global owner |
+| `DeleteCsiDriver` | `can_delete`, the driver | Global owner |
 
 ### WorkerService
 

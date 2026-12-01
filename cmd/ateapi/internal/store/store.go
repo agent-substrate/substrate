@@ -32,10 +32,6 @@ var (
 	// ErrAlreadyExists indicates that the object already exists in the DB.
 	ErrAlreadyExists = errors.New("persistence: already exists")
 
-	// ErrDriverNameAlreadyExists indicates that a CsiDriverConfig with the same
-	// driver_name is already registered. It wraps ErrAlreadyExists.
-	ErrDriverNameAlreadyExists = fmt.Errorf("%w: driver_name already registered", ErrAlreadyExists)
-
 	// ErrVersionConflict indicates a write lost to a concurrent one: either the
 	// write was guarded on a version the stored object is no longer at, or the
 	// store's own retry budget was exhausted losing the same race.
@@ -43,6 +39,10 @@ var (
 
 	// ErrFailedPrecondition indicates the object is not in the required state for the operation.
 	ErrFailedPrecondition = errors.New("persistence: failed precondition")
+
+	// ErrDriverNameAlreadyExists indicates that a CSIDriver with the same
+	// driver_name is already registered. It wraps ErrFailedPrecondition.
+	ErrDriverNameAlreadyExists = fmt.Errorf("%w: driver_name already registered", ErrFailedPrecondition)
 
 	// ErrWorkerNotFound indicates BindActorToWorker found no Worker to bind
 	// to. It is distinct from ErrNotFound, which the bind returns for a
@@ -227,26 +227,25 @@ type Interface interface {
 	// Each precondition guard is optional: an unset one is not checked.
 	DeleteAtespaceAccessPolicy(ctx context.Context, name string, precondition Precondition) (*ateapi.AccessPolicy, error)
 
-	// Stores a new CsiDriverConfig and returns the stored resource with
-	// server-assigned metadata. Returns ErrAlreadyExists if metadata.name or
-	// driver_name is taken.
-	CreateCsiDriverConfig(ctx context.Context, config *ateapi.CsiDriverConfig) (*ateapi.CsiDriverConfig, error)
+	// Stores a new CSIDriver and returns the stored resource with
+	// server-assigned metadata. Returns ErrAlreadyExists if metadata.name is
+	// taken, or ErrDriverNameAlreadyExists (which wraps ErrFailedPrecondition)
+	// if driver_name is taken.
+	CreateCSIDriver(ctx context.Context, driver *ateapi.CsiDriver) (*ateapi.CsiDriver, error)
 
-	// Fetches a CsiDriverConfig by metadata.name. Returns ErrNotFound if missing.
-	GetCsiDriverConfig(ctx context.Context, name string) (*ateapi.CsiDriverConfig, error)
+	// Fetches a CSIDriver by metadata.name. Returns ErrNotFound if missing.
+	GetCSIDriver(ctx context.Context, name string) (*ateapi.CsiDriver, error)
 
-	// Fetches a CsiDriverConfig by driver_name. Returns ErrNotFound if missing.
-	GetCsiDriverConfigByDriverName(ctx context.Context, driverName string) (*ateapi.CsiDriverConfig, error)
+	// Lists CSIDrivers ordered by metadata.name.
+	ListCSIDrivers(ctx context.Context, opts ListOptions) (ListResponse[*ateapi.CsiDriver], error)
 
-	// Lists CsiDriverConfigs ordered by metadata.name.
-	ListCsiDriverConfigs(ctx context.Context, opts ListOptions) (ListResponse[*ateapi.CsiDriverConfig], error)
+	// UpdateCSIDriver updates a CSIDriver via guarded read-modify-write and
+	// returns the stored driver with advanced metadata.
+	UpdateCSIDriver(ctx context.Context, name string, precondition Precondition, mutate func(toUpdate *ateapi.CsiDriver) error) (*ateapi.CsiDriver, error)
 
-	// UpdateCsiDriverConfig updates a CsiDriverConfig via guarded
-	// read-modify-write and returns the stored config with advanced metadata.
-	UpdateCsiDriverConfig(ctx context.Context, name string, precondition Precondition, mutate func(toUpdate *ateapi.CsiDriverConfig) error) (*ateapi.CsiDriverConfig, error)
+	// Removes a CSIDriver and returns the deleted resource.
+	DeleteCSIDriver(ctx context.Context, name string, precondition Precondition) (*ateapi.CsiDriver, error)
 
-	// Removes a CsiDriverConfig and returns the deleted resource.
-	DeleteCsiDriverConfig(ctx context.Context, name string, precondition Precondition) (*ateapi.CsiDriverConfig, error)
 	// Stores a new ActorTemplate and returns the stored resource with
 	// server-assigned metadata (uid, version, timestamps). The input is not
 	// mutated. Returns ErrAlreadyExists if the (atespace, name) is taken.

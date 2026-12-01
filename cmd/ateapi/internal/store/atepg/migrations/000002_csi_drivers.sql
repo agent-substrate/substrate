@@ -14,12 +14,12 @@
 
 -- +goose Up
 
--- CsiDriverConfigs are global-scoped, so name alone is the primary key.
--- driver_name is unique so at most one config addresses each CSI driver.
-CREATE TABLE csi_driver_configs (
+-- CsiDrivers are global-scoped, so name alone is the primary key.
+-- driver_name is unique so at most one CsiDriver addresses each CSI driver.
+CREATE TABLE csi_drivers (
     name        text PRIMARY KEY,
     uid         text NOT NULL,
     version     bigint NOT NULL,
-    driver_name text NOT NULL CONSTRAINT csi_driver_configs_driver_name_key UNIQUE,
+    driver_name text NOT NULL CONSTRAINT csi_drivers_driver_name_key UNIQUE,
     proto       bytea NOT NULL
 );

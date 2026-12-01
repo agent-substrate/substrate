@@ -66,15 +66,15 @@ type global
     define can_list_tags: viewer
 
     # --- Volume Infrastructure ---
-    define can_create_csi_driver_config: owner
-    define can_list_csi_driver_configs: viewer
+    define can_create_csi_driver: owner
+    define can_list_csi_drivers: viewer
     # --- Policy Governance ---
     define can_create_access_policy: owner
     define can_get_access_policy: viewer
     define can_update_access_policy: owner
 
 # Global-scoped; inherits its roles from global.
-type csi_driver_config
+type csi_driver
   relations
     define parent_global: [global]
 

@@ -22,6 +22,4 @@ controllerEndpoint:
   host: csi-nfs-controller.kube-system.svc.cluster.local
   port: 50052
 tls:
-  enabled: true
-  usePodIdentity: true
   serverName: csi-nfs-controller.kube-system.svc

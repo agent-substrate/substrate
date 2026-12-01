@@ -204,39 +204,35 @@ service Control {
     option (method).resource = "Atespace";
   }
 
-  // Create a CsiDriverConfig.
-  rpc CreateCsiDriverConfig(CreateCsiDriverConfigRequest)
-      returns (CsiDriverConfig) {
+  // Create a CsiDriver.
+  rpc CreateCsiDriver(CreateCsiDriverRequest) returns (CsiDriver) {
     option (method) = {
-      resource : "CsiDriverConfig"
+      resource : "CsiDriver"
       preview_gate : {name : "ExternalVolumes"}
     };
   }
 
-  // Get a CsiDriverConfig by name.
-  rpc GetCsiDriverConfig(GetCsiDriverConfigRequest) returns (CsiDriverConfig) {
-    option (method).resource = "CsiDriverConfig";
+  // Get a CsiDriver by name.
+  rpc GetCsiDriver(GetCsiDriverRequest) returns (CsiDriver) {
+    option (method).resource = "CsiDriver";
   }
 
-  // List CsiDriverConfigs.
-  rpc ListCsiDriverConfigs(ListCsiDriverConfigsRequest)
-      returns (ListCsiDriverConfigsResponse) {
-    option (method).resource = "CsiDriverConfig";
+  // List CsiDrivers.
+  rpc ListCsiDrivers(ListCsiDriversRequest) returns (ListCsiDriversResponse) {
+    option (method).resource = "CsiDriver";
   }
 
-  // Update a CsiDriverConfig.
-  rpc UpdateCsiDriverConfig(UpdateCsiDriverConfigRequest)
-      returns (CsiDriverConfig) {
+  // Update a CsiDriver.
+  rpc UpdateCsiDriver(UpdateCsiDriverRequest) returns (CsiDriver) {
     option (method) = {
-      resource : "CsiDriverConfig"
+      resource : "CsiDriver"
       preview_gate : {name : "ExternalVolumes"}
     };
   }
 
-  // Delete a CsiDriverConfig.
-  rpc DeleteCsiDriverConfig(DeleteCsiDriverConfigRequest)
-      returns (CsiDriverConfig) {
-    option (method).resource = "CsiDriverConfig";
+  // Delete a CsiDriver.
+  rpc DeleteCsiDriver(DeleteCsiDriverRequest) returns (CsiDriver) {
+    option (method).resource = "CsiDriver";
   }
 
   rpc CreateActorTemplate(CreateActorTemplateRequest) returns (ActorTemplate) {
@@ -1619,14 +1615,14 @@ message ExternalVolumeTemplate {
   string storage_class_name = 2;
 }
 
-// CsiDriverConfig configures how the control plane connects to a CSI driver's
+// CsiDriver configures how the control plane connects to a CSI driver's
 // Controller service. Worker nodes connect to the CSI Node service at the
 // standard Substrate socket path. Global-scoped: metadata.atespace must be
 // empty.
-message CsiDriverConfig {
+message CsiDriver {
   option (resource) = {
     scope : SCOPE_GLOBAL
-    plural : "CsiDriverConfigs"
+    plural : "CsiDrivers"
   };
 
   // Common resource metadata: name, uid, version, timestamps.
@@ -1636,8 +1632,7 @@ message CsiDriverConfig {
   ResourceMetadata metadata = 1;
 
   // driver_name is the CSI driver name, e.g. "nfs.csi.k8s.io". It is a DNS
-  // subdomain of at most 63 characters and is unique across all
-  // CsiDriverConfigs.
+  // subdomain of at most 63 characters and is unique across all CsiDrivers.
   //
   // +k8s:required
   // +k8s:maxLength=63
@@ -1651,7 +1646,8 @@ message CsiDriverConfig {
   // +k8s:required
   CsiDriverEndpoint controller_endpoint = 3;
 
-  // tls configures TLS for connections to controller_endpoint.
+  // tls configures pod-identity mTLS for connections to controller_endpoint.
+  // Omit to connect in plaintext.
   //
   // +k8s:optional
   CsiDriverTlsConfig tls = 4;
@@ -1676,29 +1672,15 @@ message CsiDriverEndpoint {
   int32 port = 2;
 }
 
-// CsiDriverTlsConfig configures TLS for CSI controller gRPC connections.
-//
-// +k8s:customValidation # enabled requires use_pod_identity and server_name; disabled forbids both
+// CsiDriverTlsConfig configures pod-identity mTLS for CSI controller gRPC
+// connections. Omit CsiDriver.tls for plaintext.
 message CsiDriverTlsConfig {
-  // enabled turns on TLS for controller_endpoint connections.
-  //
-  // +k8s:optional
-  bool enabled = 1;
-
-  // use_pod_identity authenticates the client with Substrate pod identity
-  // certificates. Must be true when enabled is true, and must not be set when
-  // enabled is false.
-  //
-  // +k8s:optional
-  bool use_pod_identity = 2;
-
   // server_name is the expected TLS server name on the controller certificate.
-  // Required when enabled is true, and must not be set when enabled is false.
   //
-  // +k8s:optional
+  // +k8s:required
   // +k8s:format=k8s-long-name
   // +k8s:maxLength=253
-  string server_name = 3;
+  string server_name = 1;
 }
 
 // SystemInfoVolumeSource is a read-only volume of substrate-generated
@@ -1859,46 +1841,46 @@ message DeleteAtespaceRequest {
   DeleteOptions options = 2;
 }
 
-// CreateCsiDriverConfigRequest creates a CsiDriverConfig.
-message CreateCsiDriverConfigRequest {
-  // The config to create. metadata.name is required and metadata.atespace
+// CreateCsiDriverRequest creates a CsiDriver.
+message CreateCsiDriverRequest {
+  // The driver to create. metadata.name is required and metadata.atespace
   // must be empty.
   //
   // +k8s:required
-  CsiDriverConfig csi_driver_config = 1;
+  CsiDriver csi_driver = 1;
 }
 
-// GetCsiDriverConfigRequest identifies the CsiDriverConfig to get.
-message GetCsiDriverConfigRequest {
-  // The config to get. atespace must be empty.
+// GetCsiDriverRequest identifies the CsiDriver to get.
+message GetCsiDriverRequest {
+  // The driver to get. atespace must be empty.
   //
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:forbidden
-  ObjectRef csi_driver_config = 1;
+  ObjectRef csi_driver = 1;
 }
 
-// ListCsiDriverConfigsRequest asks for a page of CsiDriverConfigs.
-message ListCsiDriverConfigsRequest {
+// ListCsiDriversRequest asks for a page of CsiDrivers.
+message ListCsiDriversRequest {
   // Pagination controls.
   //
   // +k8s:optional
   ListOptions options = 1;
 }
 
-// ListCsiDriverConfigsResponse is one page of CsiDriverConfigs.
-message ListCsiDriverConfigsResponse {
-  // The page of configs. This list may be empty even if there are more results.
-  repeated CsiDriverConfig csi_driver_configs = 1;
+// ListCsiDriversResponse is one page of CsiDrivers.
+message ListCsiDriversResponse {
+  // The page of drivers. This list may be empty even if there are more results.
+  repeated CsiDriver csi_drivers = 1;
 
   // Pagination token for the next page. Empty if this is the last page.
   string next_page_token = 2;
 }
 
-// UpdateCsiDriverConfigRequest updates a CsiDriverConfig.
-message UpdateCsiDriverConfigRequest {
-  // The config to update. csi_driver_config.metadata.name identifies which
+// UpdateCsiDriverRequest updates a CsiDriver.
+message UpdateCsiDriverRequest {
+  // The driver to update. csi_driver.metadata.name identifies which
   // resource to update, and metadata.atespace must be empty.
-  // csi_driver_config.metadata.uid and csi_driver_config.metadata.version are
+  // csi_driver.metadata.uid and csi_driver.metadata.version are
   // required preconditions.
   //
   // controller_endpoint and tls are replaced with what the request carries,
@@ -1906,18 +1888,19 @@ message UpdateCsiDriverConfigRequest {
   //
   // +k8s:required
   // +k8s:opaqueType # updates are handled in 2 steps, do not descend
+  // +k8s:customValidation # descend into metadata
   // +k8s:subfield(metadata)=+k8s:required
-  // +k8s:customValidation # TODO: when we get nested subfields, forbid metadata.atespace
-  CsiDriverConfig csi_driver_config = 1;
+  // +k8s:subfield(metadata)=+k8s:subfield(atespace)=+k8s:forbidden
+  CsiDriver csi_driver = 1;
 }
 
-// DeleteCsiDriverConfigRequest identifies the CsiDriverConfig to delete.
-message DeleteCsiDriverConfigRequest {
-  // The config to delete. atespace must be empty.
+// DeleteCsiDriverRequest identifies the CsiDriver to delete.
+message DeleteCsiDriverRequest {
+  // The driver to delete. atespace must be empty.
   //
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:forbidden
-  ObjectRef csi_driver_config = 1;
+  ObjectRef csi_driver = 1;
 
   // Optional per-delete preconditions.
   //

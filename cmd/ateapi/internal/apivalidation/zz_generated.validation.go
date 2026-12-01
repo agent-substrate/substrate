@@ -2504,16 +2504,16 @@ func Validate_CreateAtespaceRequest(
 	return errs
 }
 
-// Validate_CreateCsiDriverConfigRequest validates an instance of CreateCsiDriverConfigRequest according
+// Validate_CreateCsiDriverRequest validates an instance of CreateCsiDriverRequest according
 // to declarative validation rules in the API schema.
-func Validate_CreateCsiDriverConfigRequest(
+func Validate_CreateCsiDriverRequest(
 	ctx context.Context, op operation.Operation, fldPath *field.Path,
-	obj, oldObj *v1.CreateCsiDriverConfigRequest) (errs field.ErrorList) {
+	obj, oldObj *v1.CreateCsiDriverRequest) (errs field.ErrorList) {
 
-	{ // field v1.CreateCsiDriverConfigRequest.CsiDriverConfig
+	{ // field v1.CreateCsiDriverRequest.CsiDriver
 		fn := func(
 			fldPath *field.Path,
-			obj, oldObj *v1.CsiDriverConfig,
+			obj, oldObj *v1.CsiDriver,
 			oldValueCorrelated bool) (errs field.ErrorList) {
 			// don't revalidate unchanged data
 			if oldValueCorrelated && op.Type == operation.Update {
@@ -2531,14 +2531,14 @@ func Validate_CreateCsiDriverConfigRequest(
 				return // do not proceed
 			}
 			// call the type's validation function
-			errs = append(errs, Validate_CsiDriverConfig(ctx, op, fldPath, obj, oldObj)...)
+			errs = append(errs, Validate_CsiDriver(ctx, op, fldPath, obj, oldObj)...)
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.CreateCsiDriverConfigRequest) *v1.CsiDriverConfig {
-				return oldObj.CsiDriverConfig
+			func(oldObj *v1.CreateCsiDriverRequest) *v1.CsiDriver {
+				return oldObj.CsiDriver
 			})
-		errs = append(errs, fn(fldPath.Child("csi_driver_config"), obj.CsiDriverConfig, oldVal, oldObj != nil)...)
+		errs = append(errs, fn(fldPath.Child("csi_driver"), obj.CsiDriver, oldVal, oldObj != nil)...)
 	}
 
 	return errs
@@ -2824,13 +2824,13 @@ func Validate_CredentialHeader(
 	return errs
 }
 
-// Validate_CsiDriverConfig validates an instance of CsiDriverConfig according
+// Validate_CsiDriver validates an instance of CsiDriver according
 // to declarative validation rules in the API schema.
-func Validate_CsiDriverConfig(
+func Validate_CsiDriver(
 	ctx context.Context, op operation.Operation, fldPath *field.Path,
-	obj, oldObj *v1.CsiDriverConfig) (errs field.ErrorList) {
+	obj, oldObj *v1.CsiDriver) (errs field.ErrorList) {
 
-	{ // field v1.CsiDriverConfig.Metadata
+	{ // field v1.CsiDriver.Metadata
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *v1.ResourceMetadata,
@@ -2873,13 +2873,13 @@ func Validate_CsiDriverConfig(
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.CsiDriverConfig) *v1.ResourceMetadata {
+			func(oldObj *v1.CsiDriver) *v1.ResourceMetadata {
 				return oldObj.Metadata
 			})
 		errs = append(errs, fn(fldPath.Child("metadata"), obj.Metadata, oldVal, oldObj != nil)...)
 	}
 
-	{ // field v1.CsiDriverConfig.DriverName
+	{ // field v1.CsiDriver.DriverName
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *string,
@@ -2912,13 +2912,13 @@ func Validate_CsiDriverConfig(
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.CsiDriverConfig) *string {
+			func(oldObj *v1.CsiDriver) *string {
 				return &oldObj.DriverName
 			})
 		errs = append(errs, fn(fldPath.Child("driver_name"), &obj.DriverName, oldVal, oldObj != nil)...)
 	}
 
-	{ // field v1.CsiDriverConfig.ControllerEndpoint
+	{ // field v1.CsiDriver.ControllerEndpoint
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *v1.CsiDriverEndpoint,
@@ -2943,13 +2943,13 @@ func Validate_CsiDriverConfig(
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.CsiDriverConfig) *v1.CsiDriverEndpoint {
+			func(oldObj *v1.CsiDriver) *v1.CsiDriverEndpoint {
 				return oldObj.ControllerEndpoint
 			})
 		errs = append(errs, fn(fldPath.Child("controller_endpoint"), obj.ControllerEndpoint, oldVal, oldObj != nil)...)
 	}
 
-	{ // field v1.CsiDriverConfig.Tls
+	{ // field v1.CsiDriver.Tls
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *v1.CsiDriverTlsConfig,
@@ -2973,7 +2973,7 @@ func Validate_CsiDriverConfig(
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.CsiDriverConfig) *v1.CsiDriverTlsConfig {
+			func(oldObj *v1.CsiDriver) *v1.CsiDriverTlsConfig {
 				return oldObj.Tls
 			})
 		errs = append(errs, fn(fldPath.Child("tls"), obj.Tls, oldVal, oldObj != nil)...)
@@ -3068,67 +3068,6 @@ func Validate_CsiDriverTlsConfig(
 	ctx context.Context, op operation.Operation, fldPath *field.Path,
 	obj, oldObj *v1.CsiDriverTlsConfig) (errs field.ErrorList) {
 
-	// custom validation
-	if e := ValidateCustom_CsiDriverTlsConfig(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
-		errs = append(errs, e...)
-	}
-
-	{ // field v1.CsiDriverTlsConfig.Enabled
-		fn := func(
-			fldPath *field.Path,
-			obj, oldObj *bool,
-			oldValueCorrelated bool) (errs field.ErrorList) {
-			// don't revalidate unchanged data
-			if oldValueCorrelated && op.Type == operation.Update {
-				if obj == oldObj || (obj != nil && oldObj != nil && *obj == *oldObj) {
-					return nil
-				}
-			}
-			// call field-attached validations
-			earlyReturn := false
-			if e := validate.OptionalValue(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
-				earlyReturn = true
-			}
-			if earlyReturn {
-				return // do not proceed
-			}
-			return
-		}
-		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.CsiDriverTlsConfig) *bool {
-				return &oldObj.Enabled
-			})
-		errs = append(errs, fn(fldPath.Child("enabled"), &obj.Enabled, oldVal, oldObj != nil)...)
-	}
-
-	{ // field v1.CsiDriverTlsConfig.UsePodIdentity
-		fn := func(
-			fldPath *field.Path,
-			obj, oldObj *bool,
-			oldValueCorrelated bool) (errs field.ErrorList) {
-			// don't revalidate unchanged data
-			if oldValueCorrelated && op.Type == operation.Update {
-				if obj == oldObj || (obj != nil && oldObj != nil && *obj == *oldObj) {
-					return nil
-				}
-			}
-			// call field-attached validations
-			earlyReturn := false
-			if e := validate.OptionalValue(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
-				earlyReturn = true
-			}
-			if earlyReturn {
-				return // do not proceed
-			}
-			return
-		}
-		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.CsiDriverTlsConfig) *bool {
-				return &oldObj.UsePodIdentity
-			})
-		errs = append(errs, fn(fldPath.Child("use_pod_identity"), &obj.UsePodIdentity, oldVal, oldObj != nil)...)
-	}
-
 	{ // field v1.CsiDriverTlsConfig.ServerName
 		fn := func(
 			fldPath *field.Path,
@@ -3142,7 +3081,8 @@ func Validate_CsiDriverTlsConfig(
 			}
 			// call field-attached validations
 			earlyReturn := false
-			if e := validate.OptionalValue(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+			if e := validate.RequiredValue(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
 				earlyReturn = true
 			}
 			if earlyReturn {
@@ -3658,13 +3598,13 @@ func Validate_DeleteAtespaceRequest(
 	return errs
 }
 
-// Validate_DeleteCsiDriverConfigRequest validates an instance of DeleteCsiDriverConfigRequest according
+// Validate_DeleteCsiDriverRequest validates an instance of DeleteCsiDriverRequest according
 // to declarative validation rules in the API schema.
-func Validate_DeleteCsiDriverConfigRequest(
+func Validate_DeleteCsiDriverRequest(
 	ctx context.Context, op operation.Operation, fldPath *field.Path,
-	obj, oldObj *v1.DeleteCsiDriverConfigRequest) (errs field.ErrorList) {
+	obj, oldObj *v1.DeleteCsiDriverRequest) (errs field.ErrorList) {
 
-	{ // field v1.DeleteCsiDriverConfigRequest.CsiDriverConfig
+	{ // field v1.DeleteCsiDriverRequest.CsiDriver
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *v1.ObjectRef,
@@ -3707,13 +3647,13 @@ func Validate_DeleteCsiDriverConfigRequest(
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.DeleteCsiDriverConfigRequest) *v1.ObjectRef {
-				return oldObj.CsiDriverConfig
+			func(oldObj *v1.DeleteCsiDriverRequest) *v1.ObjectRef {
+				return oldObj.CsiDriver
 			})
-		errs = append(errs, fn(fldPath.Child("csi_driver_config"), obj.CsiDriverConfig, oldVal, oldObj != nil)...)
+		errs = append(errs, fn(fldPath.Child("csi_driver"), obj.CsiDriver, oldVal, oldObj != nil)...)
 	}
 
-	{ // field v1.DeleteCsiDriverConfigRequest.Options
+	{ // field v1.DeleteCsiDriverRequest.Options
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *v1.DeleteOptions,
@@ -3737,7 +3677,7 @@ func Validate_DeleteCsiDriverConfigRequest(
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.DeleteCsiDriverConfigRequest) *v1.DeleteOptions {
+			func(oldObj *v1.DeleteCsiDriverRequest) *v1.DeleteOptions {
 				return oldObj.Options
 			})
 		errs = append(errs, fn(fldPath.Child("options"), obj.Options, oldVal, oldObj != nil)...)
@@ -5089,13 +5029,13 @@ func Validate_GetAtespaceRequest(
 	return errs
 }
 
-// Validate_GetCsiDriverConfigRequest validates an instance of GetCsiDriverConfigRequest according
+// Validate_GetCsiDriverRequest validates an instance of GetCsiDriverRequest according
 // to declarative validation rules in the API schema.
-func Validate_GetCsiDriverConfigRequest(
+func Validate_GetCsiDriverRequest(
 	ctx context.Context, op operation.Operation, fldPath *field.Path,
-	obj, oldObj *v1.GetCsiDriverConfigRequest) (errs field.ErrorList) {
+	obj, oldObj *v1.GetCsiDriverRequest) (errs field.ErrorList) {
 
-	{ // field v1.GetCsiDriverConfigRequest.CsiDriverConfig
+	{ // field v1.GetCsiDriverRequest.CsiDriver
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *v1.ObjectRef,
@@ -5138,10 +5078,10 @@ func Validate_GetCsiDriverConfigRequest(
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.GetCsiDriverConfigRequest) *v1.ObjectRef {
-				return oldObj.CsiDriverConfig
+			func(oldObj *v1.GetCsiDriverRequest) *v1.ObjectRef {
+				return oldObj.CsiDriver
 			})
-		errs = append(errs, fn(fldPath.Child("csi_driver_config"), obj.CsiDriverConfig, oldVal, oldObj != nil)...)
+		errs = append(errs, fn(fldPath.Child("csi_driver"), obj.CsiDriver, oldVal, oldObj != nil)...)
 	}
 
 	return errs
@@ -6041,13 +5981,13 @@ func Validate_ListAtespacesRequest(
 	return errs
 }
 
-// Validate_ListCsiDriverConfigsRequest validates an instance of ListCsiDriverConfigsRequest according
+// Validate_ListCsiDriversRequest validates an instance of ListCsiDriversRequest according
 // to declarative validation rules in the API schema.
-func Validate_ListCsiDriverConfigsRequest(
+func Validate_ListCsiDriversRequest(
 	ctx context.Context, op operation.Operation, fldPath *field.Path,
-	obj, oldObj *v1.ListCsiDriverConfigsRequest) (errs field.ErrorList) {
+	obj, oldObj *v1.ListCsiDriversRequest) (errs field.ErrorList) {
 
-	{ // field v1.ListCsiDriverConfigsRequest.Options
+	{ // field v1.ListCsiDriversRequest.Options
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *v1.ListOptions,
@@ -6071,7 +6011,7 @@ func Validate_ListCsiDriverConfigsRequest(
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.ListCsiDriverConfigsRequest) *v1.ListOptions {
+			func(oldObj *v1.ListCsiDriversRequest) *v1.ListOptions {
 				return oldObj.Options
 			})
 		errs = append(errs, fn(fldPath.Child("options"), obj.Options, oldVal, oldObj != nil)...)
@@ -10390,16 +10330,16 @@ func Validate_UpdateAtespaceAccessPolicyRequest(
 	return errs
 }
 
-// Validate_UpdateCsiDriverConfigRequest validates an instance of UpdateCsiDriverConfigRequest according
+// Validate_UpdateCsiDriverRequest validates an instance of UpdateCsiDriverRequest according
 // to declarative validation rules in the API schema.
-func Validate_UpdateCsiDriverConfigRequest(
+func Validate_UpdateCsiDriverRequest(
 	ctx context.Context, op operation.Operation, fldPath *field.Path,
-	obj, oldObj *v1.UpdateCsiDriverConfigRequest) (errs field.ErrorList) {
+	obj, oldObj *v1.UpdateCsiDriverRequest) (errs field.ErrorList) {
 
-	{ // field v1.UpdateCsiDriverConfigRequest.CsiDriverConfig
+	{ // field v1.UpdateCsiDriverRequest.CsiDriver
 		fn := func(
 			fldPath *field.Path,
-			obj, oldObj *v1.CsiDriverConfig,
+			obj, oldObj *v1.CsiDriver,
 			oldValueCorrelated bool) (errs field.ErrorList) {
 			// don't revalidate unchanged data
 			if oldValueCorrelated && op.Type == operation.Update {
@@ -10417,13 +10357,13 @@ func Validate_UpdateCsiDriverConfigRequest(
 				return // do not proceed
 			}
 			// custom validation
-			if e := ValidateCustom_UpdateCsiDriverConfigRequest_CsiDriverConfig(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
+			if e := ValidateCustom_UpdateCsiDriverRequest_CsiDriver(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
 				errs = append(errs, e...)
 			}
 			func() { // cohort = "metadata"
 				earlyReturn := false
 				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "metadata",
-					func(o *v1.CsiDriverConfig) *v1.ResourceMetadata { return o.Metadata }, ateDeepEqual,
+					func(o *v1.CsiDriver) *v1.ResourceMetadata { return o.Metadata }, ateDeepEqual,
 					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *v1.ResourceMetadata) field.ErrorList {
 						return validate.RequiredPointer(ctx, op, fldPath, obj, oldObj)
 					}).MarkShortCircuit(); len(e) != 0 {
@@ -10434,13 +10374,39 @@ func Validate_UpdateCsiDriverConfigRequest(
 					return // do not proceed
 				}
 			}()
+			func() { // cohort = "metadata.atespace"
+				earlyReturn := false
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "metadata",
+					func(o *v1.CsiDriver) *v1.ResourceMetadata { return o.Metadata }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *v1.ResourceMetadata) field.ErrorList {
+						return validate.Subfield(ctx, op, fldPath, obj, oldObj, "atespace",
+							func(o *v1.ResourceMetadata) *string { return &o.Atespace }, validate.DirectEqual,
+							func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *string) field.ErrorList {
+								return validate.ForbiddenValue(ctx, op, fldPath, obj, oldObj)
+							})
+					}).MarkShortCircuit(); len(e) != 0 {
+					errs = append(errs, e...)
+					earlyReturn = true
+				}
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "metadata",
+					func(o *v1.CsiDriver) *v1.ResourceMetadata { return o.Metadata }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *v1.ResourceMetadata) field.ErrorList {
+						return validate.Subfield(ctx, op, fldPath, obj, oldObj, "atespace",
+							func(o *v1.ResourceMetadata) *string { return &o.Atespace }, validate.DirectEqual, validate.OptionalValue)
+					}).MarkShortCircuit(); len(e) != 0 {
+					earlyReturn = true
+				}
+				if earlyReturn {
+					return // do not proceed
+				}
+			}()
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.UpdateCsiDriverConfigRequest) *v1.CsiDriverConfig {
-				return oldObj.CsiDriverConfig
+			func(oldObj *v1.UpdateCsiDriverRequest) *v1.CsiDriver {
+				return oldObj.CsiDriver
 			})
-		errs = append(errs, fn(fldPath.Child("csi_driver_config"), obj.CsiDriverConfig, oldVal, oldObj != nil)...)
+		errs = append(errs, fn(fldPath.Child("csi_driver"), obj.CsiDriver, oldVal, oldObj != nil)...)
 	}
 
 	return errs

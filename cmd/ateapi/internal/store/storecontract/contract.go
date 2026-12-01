@@ -336,7 +336,7 @@ func RunContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
 	runWorkerContractTests(t, setup)
 	runWorkerAssignmentContractTests(t, setup)
 	runAtespaceContractTests(t, setup)
-	runCsiDriverConfigContractTests(t, setup)
+	runCSIDriverContractTests(t, setup)
 	runActorTemplateContractTests(t, setup)
 	runTagContractTests(t, setup)
 	runLeaseContractTests(t, setup)
@@ -531,7 +531,7 @@ func runListOptionsContractTests(t *testing.T, setup func(t *testing.T) store.In
 			{"actor templates", func(opts store.ListOptions) error { _, err := s.ListActorTemplates(ctx, "", opts); return err }},
 			{"tags", func(opts store.ListOptions) error { _, err := s.ListTags(ctx, "", opts); return err }},
 			{"workers", func(opts store.ListOptions) error { _, err := s.ListWorkers(ctx, opts); return err }},
-			{"csi driver configs", func(opts store.ListOptions) error { _, err := s.ListCsiDriverConfigs(ctx, opts); return err }},
+			{"csi drivers", func(opts store.ListOptions) error { _, err := s.ListCSIDrivers(ctx, opts); return err }},
 		}
 		for _, call := range calls {
 			t.Run(call.name, func(t *testing.T) {
@@ -557,7 +557,7 @@ func runListOptionsContractTests(t *testing.T, setup func(t *testing.T) store.In
 			{"actor templates", func(opts store.ListOptions) error { _, err := s.ListActorTemplates(ctx, "", opts); return err }},
 			{"tags", func(opts store.ListOptions) error { _, err := s.ListTags(ctx, "", opts); return err }},
 			{"workers", func(opts store.ListOptions) error { _, err := s.ListWorkers(ctx, opts); return err }},
-			{"csi driver configs", func(opts store.ListOptions) error { _, err := s.ListCsiDriverConfigs(ctx, opts); return err }},
+			{"csi drivers", func(opts store.ListOptions) error { _, err := s.ListCSIDrivers(ctx, opts); return err }},
 		}
 		for _, call := range calls {
 			t.Run(call.name, func(t *testing.T) {
@@ -3534,95 +3534,88 @@ func runAtespaceContractTests(t *testing.T, setup func(t *testing.T) store.Inter
 	})
 }
 
-func newTestCsiDriverConfig(name, driverName string) *ateapi.CsiDriverConfig {
-	return &ateapi.CsiDriverConfig{
+func newTestCSIDriver(name, driverName string) *ateapi.CsiDriver {
+	return &ateapi.CsiDriver{
 		Metadata:           &ateapi.ResourceMetadata{Name: name},
 		DriverName:         driverName,
 		ControllerEndpoint: &ateapi.CsiDriverEndpoint{Host: "csi-nfs-controller.csi-nfs.svc", Port: 12345},
-		Tls:                &ateapi.CsiDriverTlsConfig{Enabled: true, UsePodIdentity: true, ServerName: "csi-nfs-controller.csi-nfs.svc"},
+		Tls:                &ateapi.CsiDriverTlsConfig{ServerName: "csi-nfs-controller.csi-nfs.svc"},
 	}
 }
 
-func runCsiDriverConfigContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
+func runCSIDriverContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
 	t.Helper()
 
-	t.Run("CreateAndGetCsiDriverConfig", func(t *testing.T) {
+	t.Run("CreateAndGetCSIDriver", func(t *testing.T) {
 		s := setup(t)
 		ctx := context.Background()
 
-		input := newTestCsiDriverConfig("csi-nfs", "nfs.csi.k8s.io")
+		input := newTestCSIDriver("csi-nfs", "nfs.csi.k8s.io")
 		input.Metadata = &ateapi.ResourceMetadata{
 			Name: "csi-nfs", Uid: "caller-uid", Version: 99,
 			CreateTime: timestamppb.New(time.Unix(1, 0)), UpdateTime: timestamppb.New(time.Unix(2, 0)), DeleteTime: timestamppb.New(time.Unix(3, 0)),
 		}
 		before := proto.CloneOf(input)
-		created, err := s.CreateCsiDriverConfig(ctx, input)
+		created, err := s.CreateCSIDriver(ctx, input)
 		if err != nil {
-			t.Fatalf("CreateCsiDriverConfig failed: %v", err)
+			t.Fatalf("CreateCSIDriver failed: %v", err)
 		}
 		if diff := cmp.Diff(before, input, protocmp.Transform()); diff != "" {
-			t.Errorf("CreateCsiDriverConfig mutated caller input (-before +after):\n%s", diff)
+			t.Errorf("CreateCSIDriver mutated caller input (-before +after):\n%s", diff)
 		}
 		if md := created.GetMetadata(); md.GetUid() == "" || md.GetUid() == "caller-uid" || md.GetVersion() != 1 ||
 			md.GetCreateTime() == nil || md.GetCreateTime().AsTime().Unix() == 1 ||
 			md.GetUpdateTime() == nil || md.GetUpdateTime().AsTime().Unix() == 2 || md.GetDeleteTime() != nil {
 			t.Errorf("created metadata = %v; want fresh server-assigned metadata at version 1", md)
 		}
-		if diff := cmp.Diff(newTestCsiDriverConfig("csi-nfs", "nfs.csi.k8s.io"), created, protocmp.Transform(), ignoreUID, ignoreTimestamps, ignoreVersion); diff != "" {
-			t.Errorf("CreateCsiDriverConfig mismatch (-want +got):\n%s", diff)
+		if diff := cmp.Diff(newTestCSIDriver("csi-nfs", "nfs.csi.k8s.io"), created, protocmp.Transform(), ignoreUID, ignoreTimestamps, ignoreVersion); diff != "" {
+			t.Errorf("CreateCSIDriver mismatch (-want +got):\n%s", diff)
 		}
 
-		got, err := s.GetCsiDriverConfig(ctx, "csi-nfs")
+		got, err := s.GetCSIDriver(ctx, "csi-nfs")
 		if err != nil || !proto.Equal(created, got) {
-			t.Fatalf("GetCsiDriverConfig = (%v, %v), want %v", got, err, created)
+			t.Fatalf("GetCSIDriver = (%v, %v), want %v", got, err, created)
 		}
-		byDriver, err := s.GetCsiDriverConfigByDriverName(ctx, "nfs.csi.k8s.io")
-		if err != nil || !proto.Equal(created, byDriver) {
-			t.Fatalf("GetCsiDriverConfigByDriverName = (%v, %v), want %v", byDriver, err, created)
+		if _, err := s.GetCSIDriver(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetCSIDriver(missing) = %v, want ErrNotFound", err)
 		}
-		if _, err := s.GetCsiDriverConfig(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("GetCsiDriverConfig(missing) = %v, want ErrNotFound", err)
-		}
-		if _, err := s.GetCsiDriverConfigByDriverName(ctx, "nope.csi.k8s.io"); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("GetCsiDriverConfigByDriverName(missing) = %v, want ErrNotFound", err)
-		}
-		if _, err := s.CreateCsiDriverConfig(ctx, newTestCsiDriverConfig("csi-nfs", "other.csi.k8s.io")); !errors.Is(err, store.ErrAlreadyExists) {
+		if _, err := s.CreateCSIDriver(ctx, newTestCSIDriver("csi-nfs", "other.csi.k8s.io")); !errors.Is(err, store.ErrAlreadyExists) {
 			t.Errorf("duplicate name = %v, want ErrAlreadyExists", err)
 		}
-		if _, err := s.CreateCsiDriverConfig(ctx, newTestCsiDriverConfig("csi-nfs-2", "nfs.csi.k8s.io")); !errors.Is(err, store.ErrAlreadyExists) {
-			t.Errorf("duplicate driver_name = %v, want ErrAlreadyExists", err)
+		if _, err := s.CreateCSIDriver(ctx, newTestCSIDriver("csi-nfs-2", "nfs.csi.k8s.io")); !errors.Is(err, store.ErrDriverNameAlreadyExists) || !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("duplicate driver_name = %v, want ErrDriverNameAlreadyExists (wrapping ErrFailedPrecondition)", err)
 		}
 	})
 
-	t.Run("ListCsiDriverConfigs_PaginationAndTokens", func(t *testing.T) {
+	t.Run("ListCSIDrivers_PaginationAndTokens", func(t *testing.T) {
 		s := setup(t)
 		ctx := context.Background()
 
-		if empty, err := s.ListCsiDriverConfigs(ctx, store.ListOptions{PageSize: 1000}); err != nil || len(empty.Items) != 0 || empty.NextPageToken != "" {
-			t.Fatalf("empty ListCsiDriverConfigs = (%v, %q, %v); want empty", empty.Items, empty.NextPageToken, err)
+		if empty, err := s.ListCSIDrivers(ctx, store.ListOptions{PageSize: 1000}); err != nil || len(empty.Items) != 0 || empty.NextPageToken != "" {
+			t.Fatalf("empty ListCSIDrivers = (%v, %q, %v); want empty", empty.Items, empty.NextPageToken, err)
 		}
 		for _, idx := range []int{3, 1, 4, 0, 2} {
-			if _, err := s.CreateCsiDriverConfig(ctx, newTestCsiDriverConfig(fmt.Sprintf("cfg-%d", idx), fmt.Sprintf("d%d.csi.k8s.io", idx))); err != nil {
-				t.Fatalf("CreateCsiDriverConfig(cfg-%d) failed: %v", idx, err)
+			if _, err := s.CreateCSIDriver(ctx, newTestCSIDriver(fmt.Sprintf("drv-%d", idx), fmt.Sprintf("d%d.csi.k8s.io", idx))); err != nil {
+				t.Fatalf("CreateCSIDriver(drv-%d) failed: %v", idx, err)
 			}
 		}
 
 		var got []string
 		for pageToken := ""; ; {
-			page, err := s.ListCsiDriverConfigs(ctx, store.ListOptions{PageSize: 2, PageToken: pageToken})
+			page, err := s.ListCSIDrivers(ctx, store.ListOptions{PageSize: 2, PageToken: pageToken})
 			if err != nil {
-				t.Fatalf("ListCsiDriverConfigs failed: %v", err)
+				t.Fatalf("ListCSIDrivers failed: %v", err)
 			}
-			for _, cfg := range page.Items {
-				got = append(got, cfg.GetMetadata().GetName())
+			for _, driver := range page.Items {
+				got = append(got, driver.GetMetadata().GetName())
 			}
 			if page.NextPageToken == "" {
 				break
 			}
 			pageToken = page.NextPageToken
 		}
-		if diff := cmp.Diff([]string{"cfg-0", "cfg-1", "cfg-2", "cfg-3", "cfg-4"}, got); diff != "" {
-			t.Errorf("paged config names mismatch (-want +got):\n%s", diff)
+		if diff := cmp.Diff([]string{"drv-0", "drv-1", "drv-2", "drv-3", "drv-4"}, got); diff != "" {
+			t.Errorf("paged driver names mismatch (-want +got):\n%s", diff)
 		}
 
 		mustCreateAtespace(t, s, "team-a")
@@ -3631,54 +3624,54 @@ func runCsiDriverConfigContractTests(t *testing.T, setup func(t *testing.T) stor
 		if err != nil || atespacePage.NextPageToken == "" {
 			t.Fatalf("ListAtespaces page 1 = (%q, %v); want next page token", atespacePage.NextPageToken, err)
 		}
-		if _, err := s.ListCsiDriverConfigs(ctx, store.ListOptions{PageSize: 1, PageToken: atespacePage.NextPageToken}); !errors.Is(err, store.ErrInvalidPageToken) {
+		if _, err := s.ListCSIDrivers(ctx, store.ListOptions{PageSize: 1, PageToken: atespacePage.NextPageToken}); !errors.Is(err, store.ErrInvalidPageToken) {
 			t.Errorf("cross-resource page token = %v, want ErrInvalidPageToken", err)
 		}
 	})
 
-	t.Run("UpdateCsiDriverConfig", func(t *testing.T) {
+	t.Run("UpdateCSIDriver", func(t *testing.T) {
 		s := setup(t)
 		ctx := context.Background()
-		noop := func(*ateapi.CsiDriverConfig) error { return nil }
+		noop := func(*ateapi.CsiDriver) error { return nil }
 
-		if _, err := s.UpdateCsiDriverConfig(ctx, "nope", store.Precondition{UID: foreignUID, Version: 1}, noop); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("UpdateCsiDriverConfig(missing) = %v, want ErrNotFound", err)
+		if _, err := s.UpdateCSIDriver(ctx, "nope", store.Precondition{UID: foreignUID, Version: 1}, noop); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("UpdateCSIDriver(missing) = %v, want ErrNotFound", err)
 		}
-		created, err := s.CreateCsiDriverConfig(ctx, newTestCsiDriverConfig("csi-nfs", "nfs.csi.k8s.io"))
+		created, err := s.CreateCSIDriver(ctx, newTestCSIDriver("csi-nfs", "nfs.csi.k8s.io"))
 		if err != nil {
-			t.Fatalf("CreateCsiDriverConfig failed: %v", err)
+			t.Fatalf("CreateCSIDriver failed: %v", err)
 		}
 
 		for _, pre := range []store.Precondition{{}, {UID: created.GetMetadata().GetUid()}, {Version: created.GetMetadata().GetVersion()}} {
-			if _, err := s.UpdateCsiDriverConfig(ctx, "csi-nfs", pre, noop); !errors.Is(err, store.ErrPreconditionRequired) {
-				t.Errorf("UpdateCsiDriverConfig(%+v) = %v, want ErrPreconditionRequired", pre, err)
+			if _, err := s.UpdateCSIDriver(ctx, "csi-nfs", pre, noop); !errors.Is(err, store.ErrPreconditionRequired) {
+				t.Errorf("UpdateCSIDriver(%+v) = %v, want ErrPreconditionRequired", pre, err)
 			}
 		}
-		if _, err := s.UpdateCsiDriverConfig(ctx, "csi-nfs", store.Precondition{UID: foreignUID, Version: 1}, noop); !errors.Is(err, store.ErrUIDConflict) {
+		if _, err := s.UpdateCSIDriver(ctx, "csi-nfs", store.Precondition{UID: foreignUID, Version: 1}, noop); !errors.Is(err, store.ErrUIDConflict) {
 			t.Errorf("wrong uid = %v, want ErrUIDConflict", err)
 		}
-		if _, err := s.UpdateCsiDriverConfig(ctx, "csi-nfs", store.Precondition{UID: created.GetMetadata().GetUid(), Version: 99}, noop); !errors.Is(err, store.ErrVersionConflict) {
+		if _, err := s.UpdateCSIDriver(ctx, "csi-nfs", store.Precondition{UID: created.GetMetadata().GetUid(), Version: 99}, noop); !errors.Is(err, store.ErrVersionConflict) {
 			t.Errorf("wrong version = %v, want ErrVersionConflict", err)
 		}
 
 		abortErr := errors.New("abort")
-		if _, err := s.UpdateCsiDriverConfig(ctx, "csi-nfs", store.PreconditionFrom(created), func(cfg *ateapi.CsiDriverConfig) error {
-			cfg.ControllerEndpoint = &ateapi.CsiDriverEndpoint{Host: "10.0.0.9", Port: 9999}
+		if _, err := s.UpdateCSIDriver(ctx, "csi-nfs", store.PreconditionFrom(created), func(driver *ateapi.CsiDriver) error {
+			driver.ControllerEndpoint = &ateapi.CsiDriverEndpoint{Host: "10.0.0.9", Port: 9999}
 			return abortErr
 		}); !errors.Is(err, abortErr) {
 			t.Errorf("mutate error = %v, want %v", err, abortErr)
 		}
 
-		updated, err := s.UpdateCsiDriverConfig(ctx, "csi-nfs", store.PreconditionFrom(created), func(cfg *ateapi.CsiDriverConfig) error {
-			cfg.ControllerEndpoint = &ateapi.CsiDriverEndpoint{Host: "10.0.0.2", Port: 9000}
-			cfg.Tls = &ateapi.CsiDriverTlsConfig{Enabled: false}
-			cfg.Metadata.Name = "other"
-			cfg.Metadata.Atespace = "team-a"
-			cfg.Metadata.UpdateTime = timestamppb.New(time.Unix(1, 0))
+		updated, err := s.UpdateCSIDriver(ctx, "csi-nfs", store.PreconditionFrom(created), func(driver *ateapi.CsiDriver) error {
+			driver.ControllerEndpoint = &ateapi.CsiDriverEndpoint{Host: "10.0.0.2", Port: 9000}
+			driver.Tls = nil
+			driver.Metadata.Name = "other"
+			driver.Metadata.Atespace = "team-a"
+			driver.Metadata.UpdateTime = timestamppb.New(time.Unix(1, 0))
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("UpdateCsiDriverConfig failed: %v", err)
+			t.Fatalf("UpdateCSIDriver failed: %v", err)
 		}
 		if updated.GetMetadata().GetName() != "csi-nfs" || updated.GetMetadata().GetAtespace() != "" ||
 			updated.GetMetadata().GetVersion() != 2 || updated.GetMetadata().GetUid() != created.GetMetadata().GetUid() ||
@@ -3686,57 +3679,54 @@ func runCsiDriverConfigContractTests(t *testing.T, setup func(t *testing.T) stor
 			updated.GetMetadata().GetUpdateTime().AsTime().Before(created.GetMetadata().GetUpdateTime().AsTime()) {
 			t.Errorf("updated metadata = %v, created = %v", updated.GetMetadata(), created.GetMetadata())
 		}
-		got, err := s.GetCsiDriverConfig(ctx, "csi-nfs")
+		got, err := s.GetCSIDriver(ctx, "csi-nfs")
 		if err != nil {
-			t.Fatalf("GetCsiDriverConfig after update failed: %v", err)
+			t.Fatalf("GetCSIDriver after update failed: %v", err)
 		}
 		if diff := cmp.Diff(updated, got, protocmp.Transform()); diff != "" {
-			t.Errorf("stored config after update mismatch (-updated +got):\n%s", diff)
+			t.Errorf("stored driver after update mismatch (-updated +got):\n%s", diff)
 		}
-		if got.GetControllerEndpoint().GetHost() != "10.0.0.2" || got.GetControllerEndpoint().GetPort() != 9000 || got.GetTls().GetEnabled() {
+		if got.GetControllerEndpoint().GetHost() != "10.0.0.2" || got.GetControllerEndpoint().GetPort() != 9000 || got.GetTls() != nil {
 			t.Errorf("updated fields did not persist: %v", got)
 		}
 	})
 
-	t.Run("DeleteCsiDriverConfig_PreconditionsAndInUse", func(t *testing.T) {
+	t.Run("DeleteCSIDriver_Preconditions", func(t *testing.T) {
 		s := setup(t)
 		ctx := context.Background()
 
 		for _, pre := range []store.Precondition{{}, {UID: foreignUID, Version: 1}} {
-			if _, err := s.DeleteCsiDriverConfig(ctx, "csi-nfs", pre); !errors.Is(err, store.ErrNotFound) {
-				t.Errorf("DeleteCsiDriverConfig(missing, %+v) = %v, want ErrNotFound", pre, err)
+			if _, err := s.DeleteCSIDriver(ctx, "csi-nfs", pre); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("DeleteCSIDriver(missing, %+v) = %v, want ErrNotFound", pre, err)
 			}
 		}
 
-		created, err := s.CreateCsiDriverConfig(ctx, newTestCsiDriverConfig("csi-nfs", "nfs.csi.k8s.io"))
+		created, err := s.CreateCSIDriver(ctx, newTestCSIDriver("csi-nfs", "nfs.csi.k8s.io"))
 		if err != nil {
-			t.Fatalf("CreateCsiDriverConfig failed: %v", err)
+			t.Fatalf("CreateCSIDriver failed: %v", err)
 		}
 		uid, version := created.GetMetadata().GetUid(), created.GetMetadata().GetVersion()
-		if _, err := s.DeleteCsiDriverConfig(ctx, "csi-nfs", store.Precondition{UID: uid, Version: version + 1}); !errors.Is(err, store.ErrVersionConflict) {
+		if _, err := s.DeleteCSIDriver(ctx, "csi-nfs", store.Precondition{UID: uid, Version: version + 1}); !errors.Is(err, store.ErrVersionConflict) {
 			t.Errorf("stale version = %v, want ErrVersionConflict", err)
 		}
-		if _, err := s.DeleteCsiDriverConfig(ctx, "csi-nfs", store.Precondition{UID: foreignUID, Version: version}); !errors.Is(err, store.ErrUIDConflict) {
+		if _, err := s.DeleteCSIDriver(ctx, "csi-nfs", store.Precondition{UID: foreignUID, Version: version}); !errors.Is(err, store.ErrUIDConflict) {
 			t.Errorf("foreign uid = %v, want ErrUIDConflict", err)
 		}
 
-		deleted, err := s.DeleteCsiDriverConfig(ctx, "csi-nfs", store.Precondition{UID: uid, Version: version})
+		deleted, err := s.DeleteCSIDriver(ctx, "csi-nfs", store.Precondition{UID: uid, Version: version})
 		if err != nil {
-			t.Fatalf("DeleteCsiDriverConfig after class removal failed: %v", err)
+			t.Fatalf("DeleteCSIDriver failed: %v", err)
 		}
 		if deleted.GetMetadata().GetDeleteTime() == nil {
-			t.Error("deleted config carries no delete_time")
+			t.Error("deleted driver carries no delete_time")
 		}
 		if diff := cmp.Diff(created, deleted, protocmp.Transform(), ignoreTimestamps); diff != "" {
-			t.Errorf("DeleteCsiDriverConfig mismatch (-created +deleted):\n%s", diff)
+			t.Errorf("DeleteCSIDriver mismatch (-created +deleted):\n%s", diff)
 		}
-		if _, err := s.GetCsiDriverConfig(ctx, "csi-nfs"); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("GetCsiDriverConfig after delete = %v, want ErrNotFound", err)
+		if _, err := s.GetCSIDriver(ctx, "csi-nfs"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetCSIDriver after delete = %v, want ErrNotFound", err)
 		}
-		if _, err := s.GetCsiDriverConfigByDriverName(ctx, "nfs.csi.k8s.io"); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("GetCsiDriverConfigByDriverName after delete = %v, want ErrNotFound", err)
-		}
-		if _, err := s.CreateCsiDriverConfig(ctx, newTestCsiDriverConfig("csi-nfs-2", "nfs.csi.k8s.io")); err != nil {
+		if _, err := s.CreateCSIDriver(ctx, newTestCSIDriver("csi-nfs-2", "nfs.csi.k8s.io")); err != nil {
 			t.Errorf("reusing driver_name after delete failed: %v", err)
 		}
 	})
@@ -3989,44 +3979,40 @@ func runUnknownFieldContractTests(t *testing.T, setup func(t *testing.T) store.I
 		assertPruned(t, "DeleteAtespace", created, deleted)
 	})
 
-	t.Run("UnknownFields_CsiDriverConfig", func(t *testing.T) {
+	t.Run("UnknownFields_CSIDriver", func(t *testing.T) {
 		s := setup(t)
 		ctx := context.Background()
-		cfg := withUnknownField(newTestCsiDriverConfig("csi-nfs", "nfs.csi.k8s.io"))
-		withUnknownField(cfg.Metadata)
-		withUnknownField(cfg.Tls)
-		created, err := s.CreateCsiDriverConfig(ctx, cfg)
+		driver := withUnknownField(newTestCSIDriver("csi-nfs", "nfs.csi.k8s.io"))
+		withUnknownField(driver.Metadata)
+		withUnknownField(driver.ControllerEndpoint)
+		withUnknownField(driver.Tls)
+		created, err := s.CreateCSIDriver(ctx, driver)
 		if err != nil {
-			t.Fatalf("CreateCsiDriverConfig failed: %v", err)
+			t.Fatalf("CreateCSIDriver failed: %v", err)
 		}
-		got, err := s.GetCsiDriverConfig(ctx, "csi-nfs")
+		got, err := s.GetCSIDriver(ctx, "csi-nfs")
 		if err != nil {
-			t.Fatalf("GetCsiDriverConfig failed: %v", err)
+			t.Fatalf("GetCSIDriver failed: %v", err)
 		}
-		assertPruned(t, "GetCsiDriverConfig", created, got)
-		byDriver, err := s.GetCsiDriverConfigByDriverName(ctx, "nfs.csi.k8s.io")
-		if err != nil {
-			t.Fatalf("GetCsiDriverConfigByDriverName failed: %v", err)
-		}
-		assertPruned(t, "GetCsiDriverConfigByDriverName", created, byDriver)
-		list, err := s.ListCsiDriverConfigs(ctx, store.ListOptions{})
+		assertPruned(t, "GetCSIDriver", created, got)
+		list, err := s.ListCSIDrivers(ctx, store.ListOptions{})
 		if err != nil || len(list.Items) != 1 {
-			t.Fatalf("ListCsiDriverConfigs = %d items, %v; want 1", len(list.Items), err)
+			t.Fatalf("ListCSIDrivers = %d items, %v; want 1", len(list.Items), err)
 		}
-		assertPruned(t, "ListCsiDriverConfigs", created, list.Items[0])
-		updated, err := s.UpdateCsiDriverConfig(ctx, "csi-nfs", store.PreconditionFrom(got), func(toUpdate *ateapi.CsiDriverConfig) error {
-			requireNoUnknownFields(t, "UpdateCsiDriverConfig mutation input", toUpdate)
+		assertPruned(t, "ListCSIDrivers", created, list.Items[0])
+		updated, err := s.UpdateCSIDriver(ctx, "csi-nfs", store.PreconditionFrom(got), func(toUpdate *ateapi.CsiDriver) error {
+			requireNoUnknownFields(t, "UpdateCSIDriver mutation input", toUpdate)
 			return nil
 		})
 		if err != nil {
-			t.Fatalf("UpdateCsiDriverConfig failed: %v", err)
+			t.Fatalf("UpdateCSIDriver failed: %v", err)
 		}
-		assertPruned(t, "UpdateCsiDriverConfig", created, updated)
-		deleted, err := s.DeleteCsiDriverConfig(ctx, "csi-nfs", store.Precondition{})
+		assertPruned(t, "UpdateCSIDriver", created, updated)
+		deleted, err := s.DeleteCSIDriver(ctx, "csi-nfs", store.Precondition{})
 		if err != nil {
-			t.Fatalf("DeleteCsiDriverConfig failed: %v", err)
+			t.Fatalf("DeleteCSIDriver failed: %v", err)
 		}
-		assertPruned(t, "DeleteCsiDriverConfig", created, deleted)
+		assertPruned(t, "DeleteCSIDriver", created, deleted)
 	})
 
 	t.Run("UnknownFields_ActorTemplate", func(t *testing.T) {

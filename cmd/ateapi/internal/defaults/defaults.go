@@ -38,8 +38,8 @@ func Apply(m proto.Message) {
 		applyActorTemplateDefaults(v)
 	case *ateapi.Atespace:
 		applyAtespaceDefaults(v)
-	case *ateapi.CsiDriverConfig:
-		applyCsiDriverConfigDefaults(v)
+	case *ateapi.CsiDriver:
+		applyCSIDriverDefaults(v)
 	case *ateapi.EgressPolicy:
 		applyEgressPolicyDefaults(v)
 	case *ateapi.Tag:
@@ -103,7 +103,7 @@ func applyActorDefaults(*ateapi.Actor) {}
 
 func applyAtespaceDefaults(*ateapi.Atespace) {}
 
-func applyCsiDriverConfigDefaults(*ateapi.CsiDriverConfig) {}
+func applyCSIDriverDefaults(*ateapi.CsiDriver) {}
 
 func applyEgressPolicyDefaults(p *ateapi.EgressPolicy) {
 	applyEgressRuleDefaults(p.GetRules())

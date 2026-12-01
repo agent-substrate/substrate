@@ -53,7 +53,7 @@ type Authorizer struct {
 
 // Check verifies that the principal in ctx has relation on object.
 // Structural hierarchy links (global:root as parent_global of every atespace,
-// worker and CSI driver config, and each atespace as parent_atespace of its
+// worker and CSI driver, and each atespace as parent_atespace of its
 // actors, actor templates and tags) and
 // the caller's bootstrap owner and system role grants, if any, are injected as OpenFGA
 // ContextualTuples at evaluation time rather than persisted in the tuple table.
@@ -130,20 +130,20 @@ func (a *Authorizer) checkRaw(ctx context.Context, user, relation, object string
 //
 // Why contextual tuples are used instead of storing parent links in the database:
 //  1. Deterministic structure: Every `atespace:<name>`, `worker:<name>` and
-//     `csi_driver_config:<name>` unconditionally has `global:root` as its
+//     `csi_driver:<name>` unconditionally has `global:root` as its
 //     `parent_global`, and every `actor:<atespace>/<name>`,
 //     `actor_template:<atespace>/<name>` and `tag:<atespace>/<name>` has
 //     `atespace:<atespace>` as its `parent_atespace`. Because these
 //     relationships are derived purely from the object type/ID, storing a row
 //     per resource in the OpenFGA `tuple` table would be redundant.
 //  2. No write amplification on create: `CreateAtespace`, `CreateWorker`,
-//     `CreateCsiDriverConfig`, `CreateActorTemplate`, `CreateActor` and
+//     `CreateCsiDriver`, `CreateActorTemplate`, `CreateActor` and
 //     `CreateTag` can insert their rows without opening an OpenFGA write
 //     transaction just to link the parent.
 func contextualTuples(object string) []*openfgav1.TupleKey {
 	objectType, id, _ := strings.Cut(object, ":")
 	switch objectType {
-	case "atespace", "worker", "csi_driver_config":
+	case "atespace", "worker", "csi_driver":
 		return []*openfgav1.TupleKey{parentGlobalTuple(object)}
 	case "actor", "actor_template", "tag":
 		atespace, _, ok := strings.Cut(id, "/")
@@ -161,7 +161,7 @@ func contextualTuples(object string) []*openfgav1.TupleKey {
 }
 
 // parentGlobalTuple links a global-scoped object (an atespace, worker or CSI
-// driver config) to global:root.
+// driver) to global:root.
 func parentGlobalTuple(object string) *openfgav1.TupleKey {
 	return &openfgav1.TupleKey{
 		User:     GlobalRootObject,
