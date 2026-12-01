@@ -25,7 +25,6 @@ import (
 
 	providerclient "github.com/ai-on-gke/image-provider-plugin/client"
 	providermock "github.com/ai-on-gke/image-provider-plugin/client/mock"
-	"github.com/google/go-containerregistry/pkg/authn"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -92,7 +91,6 @@ func TestImageSourceEnsure(t *testing.T) {
 		res.ImageDigest = refDigest
 		return res
 	}
-	keychain := authn.NewMultiKeychain()
 
 	for _, tc := range []struct {
 		name string
@@ -187,7 +185,7 @@ func TestImageSourceEnsure(t *testing.T) {
 			}
 			ctx := t.Context()
 			inst, reader := newTestInstruments(t)
-			images := imageSource{cache: newImageVolumeStore(t), keychain: keychain, gates: gates, instruments: inst}
+			images := imageSource{cache: newImageVolumeStore(t), gates: gates, instruments: inst}
 			if tc.cached {
 				if _, err := images.cache.EnsureImage(ctx, ref); err != nil {
 					t.Fatal(err)
@@ -195,9 +193,6 @@ func TestImageSourceEnsure(t *testing.T) {
 			}
 			provider := providermock.New("nydus")
 			provider.CanProvideFunc = func(ctx context.Context, req *providerclient.PrepareRequest) (bool, error) {
-				if providerclient.KeychainFromContext(ctx) != nil {
-					t.Error("CanProvide got a keychain in its context")
-				}
 				if _, ok := ctx.Deadline(); !ok {
 					t.Error("CanProvide got no deadline")
 				}
@@ -210,9 +205,6 @@ func TestImageSourceEnsure(t *testing.T) {
 			provider.PrepareImageFunc = tc.prepare
 			if tc.prepare == nil && tc.result != nil {
 				provider.PrepareImageFunc = func(ctx context.Context, _ *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
-					if providerclient.KeychainFromContext(ctx) == nil {
-						t.Error("PrepareImage got no keychain in its context")
-					}
 					if _, ok := ctx.Deadline(); !ok {
 						t.Error("PrepareImage got no deadline")
 					}
