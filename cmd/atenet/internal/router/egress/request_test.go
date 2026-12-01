@@ -260,9 +260,9 @@ func TestRequestLegDecidesHostAndDialedPort(t *testing.T) {
 	}
 }
 
-// The MITM leg decides in two steps: the connection's SNI and dialed port
-// must fall under an https rule, then the request's authority is decided by
-// the https rules on its own.
+// The MITM leg requires the request authority to match the connection's TLS
+// SNI (after normalization, ignoring any port in the authority) and fall under
+// an https rule.
 func TestMITMLegDecidesSNIThenAuthority(t *testing.T) {
 	two := combined(httpsPolicy("api.example.com"), httpsPolicy("cdn.example.com"))
 	tests := []struct {
@@ -273,7 +273,11 @@ func TestMITMLegDecidesSNIThenAuthority(t *testing.T) {
 		want      envoy_type.StatusCode // 0 means allowed
 	}{
 		{name: "sni and authority under the rule", policy: httpsPolicy("api.example.com"), sni: "api.example.com", authority: "api.example.com"},
-		{name: "authority under another https rule", policy: two, sni: "api.example.com", authority: "cdn.example.com"},
+		{name: "case and trailing dot match", policy: httpsPolicy("api.example.com"), sni: "API.Example.COM.", authority: "api.example.com."},
+		{name: "authority with port matches sni", policy: httpsPolicy("api.example.com"), sni: "api.example.com", authority: "api.example.com:8443"},
+		{name: "authority under another https rule is denied", policy: two, sni: "api.example.com", authority: "cdn.example.com", want: envoy_type.StatusCode_Forbidden},
+		{name: "ip literal authority is denied", policy: httpsPolicy("*"), sni: "api.example.com", authority: "93.184.216.34", want: envoy_type.StatusCode_Forbidden},
+		{name: "ip literal sni is denied", policy: httpsPolicy("*"), sni: "93.184.216.34", authority: "93.184.216.34", want: envoy_type.StatusCode_Forbidden},
 		{name: "star sni", policy: httpsPolicy("*"), sni: "anything.example", authority: "anything.example"},
 		{name: "sni under no rule", policy: httpsPolicy("api.example.com"), sni: "evil.example", authority: "api.example.com", want: envoy_type.StatusCode_Forbidden},
 		{name: "authority under no rule", policy: httpsPolicy("api.example.com"), sni: "api.example.com", authority: "evil.example", want: envoy_type.StatusCode_Forbidden},

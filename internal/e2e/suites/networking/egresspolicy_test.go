@@ -336,6 +336,32 @@ func isDeniedLookup(body, name string) bool {
 	return strings.Contains(body, "lookup "+name) && strings.Contains(body, "no such host")
 }
 
+// TestActorEgressHTTPSHostMismatchMITM verifies that the gateway rejects a
+// MITM HTTPS request whose Host header differs from the connection's TLS SNI,
+// even when both hostnames resolve and are allowed by the actor's EgressPolicy.
+func TestActorEgressHTTPSHostMismatchMITM(t *testing.T) {
+	ctx := context.Background()
+	dataplane := e2e.CurrentAtenetDataplane()
+	const mitmBody = "mitm origin"
+	mitm := e2e.DeployServerPod(t, ctx, egressHTTPSTarget("mitm-origin", mitmBody))
+	mismatchedHost := mitm.SvcName() + ".cluster.local"
+	_, actorName, _ := createAndResumeActorWithEgress(
+		t, ctx, "egress-sni-mismatch", e2e.EgressFixture(),
+		e2e.EgressAllowHTTPS(mitm.SvcName(), mismatchedHost),
+	)
+	router := mustRouterClient(t, ctx)
+	defer router.Close()
+	actorRef := resources.ActorRef{Atespace: networkingAtespace, Name: actorName}
+	waitForActorRoute(t, ctx, router, actorRef)
+
+	mitmURL := "https://" + mitm.SvcName() + "/healthz"
+	payload := []byte(fmt.Sprintf(`{"url":%q,"host":%q}`, mitmURL, mismatchedHost))
+	status, body := postThroughEgressActorUntil(t, ctx, router, actorRef, "/", payload, notTransient)
+	if status != http.StatusForbidden || !dataplane.IsEgressPolicyDenied(status, string(body)) {
+		t.Fatalf("fetch of %s with Host %s returned HTTP %d, want 403 egress-policy denial; body: %s", mitmURL, mismatchedHost, status, body)
+	}
+}
+
 // fetchThroughEgressActorUntil is fetchThroughEgressActor with the caller
 // deciding which answer is final.
 func fetchThroughEgressActorUntil(t *testing.T, ctx context.Context, router *e2e.RouterClient, actorRef resources.ActorRef, url string, done func(status int, body []byte) bool) (int, []byte) {

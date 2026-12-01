@@ -53,6 +53,9 @@ If an HTTPS rule matches the SNI and original destination port, the PEP MAY
 intercept the connection and authorize each HTTP request under that rule.
 Otherwise, the PEP MUST close the connection at ClientHello, without completing
 the TLS handshake, returning an HTTP response, or opening an upstream connection.
+On an intercepted HTTPS connection, each HTTP request's `Host` or `:authority`
+hostname (ignoring any port and after DNS normalization) MUST match the
+connection's TLS SNI; otherwise the PEP MUST deny it with HTTP 403.
 An HTTP rule alone MUST NOT authorize TLS.
 Missing or invalid SNI MUST also close the connection without completing TLS.
 Unsupported protocols MAY close the connection without an HTTP response.

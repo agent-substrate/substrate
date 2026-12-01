@@ -42,9 +42,8 @@ const (
 //
 // The request is decided on the Host it named and the port the actor dialed,
 // by the http rules on the cleartext leg and the https rules on the MITM leg,
-// where the connection's SNI must fall under an https rule too. An allowed
-// request is dialed by the name it was decided on, on the port the actor
-// dialed.
+// where the Host must match the connection's TLS SNI. An allowed request is
+// dialed by the name it was decided on, on the port the actor dialed.
 //
 // A WebSocket handshake is decided like any other request. Policy and
 // credentials apply to the handshake only: the gateway does not read the
@@ -94,13 +93,19 @@ func (h *Handler) handleRequest(ctx context.Context, md *extproc.RequestMetadata
 		}
 	}
 	if decrypted {
-		// An https rule intercepts a connection on its SNI and port; the
-		// requests inside are then decided on their authority. The gateway
-		// still intercepts every connection, so the first half is checked
-		// here. A connection that sent no SNI is under no rule.
+		// On a decrypted HTTPS connection, the request authority must match
+		// the connection's TLS SNI. A connection with no SNI or a non-DNS SNI
+		// matches nothing.
 		connection := connectionDestination(sni, dest.Port)
-		if decision := policy.EvaluateRequest(connection, true); !decision.Allowed {
-			slog.WarnContext(ctx, "egress denied: no https rule covers the connection's SNI", attrs(decision)...)
+		if connection.Hostname == "" || dest.Hostname != connection.Hostname {
+			slog.WarnContext(ctx, "egress denied: request authority does not match connection SNI",
+				slog.Any("actor", ref),
+				slog.String("leg", leg),
+				slog.String("method", md.Method),
+				slog.String("host", md.Host),
+				slog.Uint64("dialedPort", uint64(dest.Port)),
+				slog.String("sni", sni),
+			)
 			return extproc.Result{}, extproc.NewReqError(envoy_type.StatusCode_Forbidden, deniedBody)
 		}
 	}
