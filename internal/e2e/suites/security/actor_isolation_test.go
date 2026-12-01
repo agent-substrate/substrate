@@ -149,25 +149,6 @@ type whoamiResponse struct {
 // carry, in the CIDR form the probe's /netinfo reports.
 var loopbackAddrs = []string{"127.0.0.1/8", "::1/128"}
 
-// microVMVethLinkLocal is the IPv6 link-local address a micro-VM actor's eth0
-// carries next to actorVethIP. The guest kernel derives it (EUI-64) from the
-// fixed guest MAC 02:a8:1e:00:00:02 (actorGuestMAC in
-// cmd/ateworker-microvm/net.go), so it is the same for every actor; keep it in
-// sync with that MAC. It is not routable beyond the private link. A gVisor
-// actor's eth0 has no IPv6 address.
-const microVMVethLinkLocal = "fe80::a8:1eff:fe00:2/64"
-
-// wantActorVethAddrs is exactly what the actor's eth0 must carry on the
-// sandbox class under test, IPv4 and IPv6, sorted.
-func wantActorVethAddrs() []string {
-	want := []string{actorVethIP}
-	if e2e.IsMicroVM() {
-		want = append(want, microVMVethLinkLocal)
-	}
-	slices.Sort(want)
-	return want
-}
-
 // netInterfaceInfo and netInfoResponse mirror the probe's /netinfo response.
 type netInterfaceInfo struct {
 	Name  string   `json:"name"`
@@ -892,7 +873,7 @@ func snapshotURI(snap *ateapi.Snapshot) string {
 // 169.254.17.2/30), not the worker pod's CNI IP or host-side veth, and that
 // the actor's HTTP listener is unreachable on the worker pod's CNI network.
 // The address checks cover IPv4 and IPv6: loopback may carry only its own
-// loopback addresses, and the veth exactly wantActorVethAddrs.
+// loopback addresses, and the veth only its one IPv4 address.
 func testActorNetworkIsolatedToPrivateVeth(t *testing.T, ctx context.Context, clients *e2e.Clients, rc *e2e.RouterClient, actor resources.ActorRef) {
 	t.Helper()
 
@@ -924,11 +905,10 @@ func testActorNetworkIsolatedToPrivateVeth(t *testing.T, ctx context.Context, cl
 				}
 			}
 		case actorVethName:
-			got := slices.Sorted(slices.Values(iface.Addrs))
-			if slices.Equal(got, wantActorVethAddrs()) {
+			if slices.Equal(iface.Addrs, []string{actorVethIP}) {
 				sawActorVeth = true
 			} else {
-				t.Errorf("actor %s interface %q has addrs %v, want %v", actor, iface.Name, got, wantActorVethAddrs())
+				t.Errorf("actor %s interface %q has addrs %v, want [%s]", actor, iface.Name, iface.Addrs, actorVethIP)
 			}
 		default:
 			t.Errorf("actor %s sees unexpected network interface %q (%v) inside its network namespace", actor, iface.Name, iface.Addrs)
@@ -949,7 +929,7 @@ func testActorNetworkIsolatedToPrivateVeth(t *testing.T, ctx context.Context, cl
 		t.Errorf("actor %s /netinfo = %+v, missing loopback interface lo", actor, info.Interfaces)
 	}
 	if !sawActorVeth {
-		t.Errorf("actor %s /netinfo = %+v, missing private veth %s with %v", actor, info.Interfaces, actorVethName, wantActorVethAddrs())
+		t.Errorf("actor %s /netinfo = %+v, missing private veth %s with %s", actor, info.Interfaces, actorVethName, actorVethIP)
 	}
 
 	// Direct pod-IP access to port 80 on the worker pod must fail because the
