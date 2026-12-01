@@ -1557,27 +1557,27 @@ func TestValidateVolume(t *testing.T) {
 			}),
 			want: field.ErrorList{field.TooLong(extPath.Child("mount_options").Index(0), "", 256).WithOrigin("maxBytes")},
 		}, {
-			name: "external: 32 mount_options (at bound)",
+			name: "external: 16 mount_options (at bound)",
 			obj: external(func(e *ateletpb.ExternalVolumeSource) {
-				e.MountOptions = slices.Repeat([]string{"ro"}, 32)
+				e.MountOptions = slices.Repeat([]string{"ro"}, 16)
 			}),
 		}, {
 			name: "external: too many mount_options",
 			obj: external(func(e *ateletpb.ExternalVolumeSource) {
-				e.MountOptions = slices.Repeat([]string{"ro"}, 33)
+				e.MountOptions = slices.Repeat([]string{"ro"}, 17)
 			}),
-			want: field.ErrorList{field.TooMany(extPath.Child("mount_options"), 33, 32).WithOrigin("maxItems")},
+			want: field.ErrorList{field.TooMany(extPath.Child("mount_options"), 17, 16).WithOrigin("maxItems")},
 		}, {
-			name: "external: 4096-byte mount_options total (at bound)",
+			name: "external: 512-byte mount_options total (at bound)",
 			obj: external(func(e *ateletpb.ExternalVolumeSource) {
-				e.MountOptions = slices.Repeat([]string{strings.Repeat("a", 256)}, 16)
+				e.MountOptions = slices.Repeat([]string{strings.Repeat("a", 256)}, 2)
 			}),
 		}, {
-			name: "external: 4097-byte mount_options total",
+			name: "external: 513-byte mount_options total",
 			obj: external(func(e *ateletpb.ExternalVolumeSource) {
-				e.MountOptions = append(slices.Repeat([]string{strings.Repeat("a", 256)}, 16), "x")
+				e.MountOptions = append(slices.Repeat([]string{strings.Repeat("a", 256)}, 2), "x")
 			}),
-			want: field.ErrorList{field.TooLong(extPath.Child("mount_options"), nil, 4096)},
+			want: field.ErrorList{field.TooLong(extPath.Child("mount_options"), nil, 512)},
 		}, {
 			name: "external: mount_options with control character",
 			obj: external(func(e *ateletpb.ExternalVolumeSource) {

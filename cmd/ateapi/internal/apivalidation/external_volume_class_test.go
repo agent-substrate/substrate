@@ -39,32 +39,32 @@ func TestValidateCreateExternalVolumeClassRequest(t *testing.T) {
 		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi = nil },
 		want:   field.ErrorList{field.Invalid(evc, "", "").WithOrigin("union")},
 	}, {
-		name:   "driver_name with substrate.io/ prefix rejected",
-		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.DriverName = "substrate.io/mock" },
-		want:   field.ErrorList{field.Invalid(csi.Child("driver_name"), nil, "").WithOrigin("format=k8s-long-name")},
+		name:   "missing csi_driver",
+		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.CsiDriver = nil },
+		want:   field.ErrorList{field.Required(csi.Child("csi_driver"), "")},
 	}, {
 		name:   "metadata.atespace must be empty",
 		mutate: func(c *ateapi.ExternalVolumeClass) { c.Metadata.Atespace = "as" },
 		want:   field.ErrorList{field.Forbidden(evc.Child("metadata", "atespace"), "")},
 	}, {
-		name:   "missing driver_name",
-		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.DriverName = "" },
-		want:   field.ErrorList{field.Required(csi.Child("driver_name"), "")},
+		name:   "csi_driver.atespace must be empty",
+		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.CsiDriver.Atespace = "as" },
+		want:   field.ErrorList{field.Forbidden(csi.Child("csi_driver", "atespace"), "")},
 	}, {
-		name:   "invalid driver_name",
-		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.DriverName = "Bad_Driver" },
-		want:   field.ErrorList{field.Invalid(csi.Child("driver_name"), nil, "").WithOrigin("format=k8s-long-name")},
+		name:   "missing csi_driver.name",
+		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.CsiDriver.Name = "" },
+		want:   field.ErrorList{field.Required(csi.Child("csi_driver", "name"), "")},
 	}, {
-		name:   "too-long driver_name",
-		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.DriverName = "nfs.csi." + strings.Repeat("a", 56) },
-		want:   field.ErrorList{field.TooLong(csi.Child("driver_name"), "", 63).WithOrigin("maxLength")},
+		name:   "invalid csi_driver.name",
+		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.CsiDriver.Name = "Bad_Driver" },
+		want:   field.ErrorList{field.Invalid(csi.Child("csi_driver", "name"), nil, "").WithOrigin("format=k8s-short-name")},
 	}, {
-		name:   "32 parameters (at bound)",
-		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.Parameters = selectorLabelsOfSize(32) },
+		name:   "16 parameters (at bound)",
+		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.Parameters = selectorLabelsOfSize(16) },
 	}, {
 		name:   "too many parameters",
-		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.Parameters = selectorLabelsOfSize(33) },
-		want:   field.ErrorList{field.TooMany(csi.Child("parameters"), 33, 32).WithOrigin("maxProperties")},
+		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.Parameters = selectorLabelsOfSize(17) },
+		want:   field.ErrorList{field.TooMany(csi.Child("parameters"), 17, 16).WithOrigin("maxProperties")},
 	}, {
 		name:   "empty parameter key",
 		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.Parameters = map[string]string{"": "v"} },
@@ -98,23 +98,23 @@ func TestValidateCreateExternalVolumeClassRequest(t *testing.T) {
 		},
 		want: field.ErrorList{field.TooLong(csi.Child("parameters").Key("k"), "", 256).WithOrigin("maxBytes")},
 	}, {
-		name: "4096-byte parameters total (at bound)",
+		name: "1024-byte parameters total (at bound)",
 		mutate: func(c *ateapi.ExternalVolumeClass) {
-			c.Csi.Parameters = make(map[string]string, 16)
-			for i := range 16 {
+			c.Csi.Parameters = make(map[string]string, 4)
+			for i := range 4 {
 				c.Csi.Parameters[strings.Repeat("a", 3)+string(rune('a'+i))] = strings.Repeat("v", 252)
 			}
 		},
 	}, {
-		name: "4097-byte parameters total",
+		name: "1025-byte parameters total",
 		mutate: func(c *ateapi.ExternalVolumeClass) {
-			c.Csi.Parameters = make(map[string]string, 17)
-			for i := range 16 {
+			c.Csi.Parameters = make(map[string]string, 5)
+			for i := range 4 {
 				c.Csi.Parameters[strings.Repeat("a", 3)+string(rune('a'+i))] = strings.Repeat("v", 252)
 			}
 			c.Csi.Parameters["z"] = ""
 		},
-		want: field.ErrorList{field.TooLong(csi.Child("parameters"), nil, 4096)},
+		want: field.ErrorList{field.TooLong(csi.Child("parameters"), nil, 1024)},
 	}, {
 		name:   "parameter value with NUL byte",
 		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.Parameters = map[string]string{"k": "v\x00x"} },
@@ -138,23 +138,23 @@ func TestValidateCreateExternalVolumeClassRequest(t *testing.T) {
 		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.MountOptions = []string{strings.Repeat("é", 129)} },
 		want:   field.ErrorList{field.TooLong(csi.Child("mount_options").Index(0), "", 256).WithOrigin("maxBytes")},
 	}, {
-		name:   "32 mount_options (at bound)",
-		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.MountOptions = slices.Repeat([]string{"ro"}, 32) },
+		name:   "16 mount_options (at bound)",
+		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.MountOptions = slices.Repeat([]string{"ro"}, 16) },
 	}, {
 		name:   "too many mount_options",
-		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.MountOptions = slices.Repeat([]string{"ro"}, 33) },
-		want:   field.ErrorList{field.TooMany(csi.Child("mount_options"), 33, 32).WithOrigin("maxItems")},
+		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.MountOptions = slices.Repeat([]string{"ro"}, 17) },
+		want:   field.ErrorList{field.TooMany(csi.Child("mount_options"), 17, 16).WithOrigin("maxItems")},
 	}, {
-		name: "4096-byte mount_options total (at bound)",
+		name: "512-byte mount_options total (at bound)",
 		mutate: func(c *ateapi.ExternalVolumeClass) {
-			c.Csi.MountOptions = slices.Repeat([]string{strings.Repeat("a", 256)}, 16)
+			c.Csi.MountOptions = slices.Repeat([]string{strings.Repeat("a", 256)}, 2)
 		},
 	}, {
-		name: "4097-byte mount_options total",
+		name: "513-byte mount_options total",
 		mutate: func(c *ateapi.ExternalVolumeClass) {
-			c.Csi.MountOptions = append(slices.Repeat([]string{strings.Repeat("a", 256)}, 16), "x")
+			c.Csi.MountOptions = append(slices.Repeat([]string{strings.Repeat("a", 256)}, 2), "x")
 		},
-		want: field.ErrorList{field.TooLong(csi.Child("mount_options"), nil, 4096)},
+		want: field.ErrorList{field.TooLong(csi.Child("mount_options"), nil, 512)},
 	}, {
 		name:   "mount_options with control character",
 		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi.MountOptions = []string{"ro\x00"} },
@@ -169,7 +169,7 @@ func TestValidateCreateExternalVolumeClassRequest(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			c := &ateapi.ExternalVolumeClass{
 				Metadata: &ateapi.ResourceMetadata{Name: "nfs"},
-				Csi:      &ateapi.CsiExternalVolumeClass{DriverName: "nfs.csi.k8s.io"},
+				Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-nfs"}},
 			}
 			if tt.mutate != nil {
 				tt.mutate(c)

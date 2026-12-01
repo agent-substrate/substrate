@@ -1487,7 +1487,7 @@ message CsiVolumeStatus {
 
   // `mount_options` from the volume's class, passed to the CSI driver as
   // `VolumeCapability.Mount.MountFlags` on create, attach, and mount: at most
-  // 16 options of 1 to 256 bytes each, 1 KiB in total, with no control
+  // 16 options of 1 to 256 bytes each, 512 bytes in total, with no control
   // characters or surrounding whitespace.
   //
   // +k8s:optional
@@ -1495,7 +1495,7 @@ message CsiVolumeStatus {
   // +k8s:listType=atomic
   // +k8s:eachVal=+k8s:minLength=1
   // +k8s:eachVal=+k8s:maxBytes=256
-  // +k8s:customValidation # at most 1 KiB in total; no control characters or surrounding whitespace
+  // +k8s:customValidation # at most 512 bytes in total; no control characters or surrounding whitespace
   repeated string mount_options = 4;
 }
 
@@ -1943,6 +1943,8 @@ message ExternalVolumeTemplate {
   // `storage_class_name` names the cluster-scoped Kubernetes StorageClass to
   // create the volume from. Prefer `external_volume_class`.
   //
+  // (-- TODO: remove once callers migrate to `external_volume_class`. --)
+  //
   // Exactly one of `storage_class_name` and `external_volume_class` must be set.
   //
   // +k8s:optional
@@ -1984,39 +1986,37 @@ message ExternalVolumeClass {
 // CsiExternalVolumeClass holds CSI-specific provisioning settings for an
 // ExternalVolumeClass.
 message CsiExternalVolumeClass {
-  // `driver_name` is the CSI driver that provisions the volumes, e.g.
-  // "nfs.csi.k8s.io": a DNS-1123 subdomain of at most 63 characters, as the
-  // CSI spec requires.
+  // `csi_driver` references the global-scoped CsiDriver that provisions
+  // volumes of this class. `atespace` must be empty.
   //
   // +k8s:required
-  // +k8s:maxLength=63
-  // +k8s:format=k8s-long-name
-  string driver_name = 1;
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ObjectRef csi_driver = 1;
 
   // `parameters` are passed unchanged to the driver's CSI CreateVolume call.
   // Keys and values are the driver's own, so the map is only bounded: at most
-  // 32 entries, keys of 1 to 128 bytes, values of at most 256 bytes, 4 KiB in
+  // 16 entries, keys of 1 to 128 bytes, values of at most 256 bytes, 1 KiB in
   // total, and no NUL bytes.
   //
   // +k8s:optional
-  // +k8s:maxProperties=32
+  // +k8s:maxProperties=16
   // +k8s:eachKey=+k8s:minLength=1
   // +k8s:eachKey=+k8s:maxBytes=128
   // +k8s:eachVal=+k8s:maxBytes=256
-  // +k8s:customValidation # at most 4 KiB in total, the CSI limit for map fields; no NUL bytes
+  // +k8s:customValidation # at most 1 KiB in total; no NUL bytes
   map<string, string> parameters = 2;
 
   // `mount_options` are passed to the CSI driver as
   // `VolumeCapability.Mount.MountFlags` on create, attach, and mount: at most
-  // 32 options of 1 to 256 bytes each, 4 KiB in total, with no control
+  // 16 options of 1 to 256 bytes each, 512 bytes in total, with no control
   // characters or surrounding whitespace.
   //
   // +k8s:optional
-  // +k8s:maxItems=32
+  // +k8s:maxItems=16
   // +k8s:listType=atomic
   // +k8s:eachVal=+k8s:minLength=1
   // +k8s:eachVal=+k8s:maxBytes=256
-  // +k8s:customValidation # at most 4 KiB in total, the CSI limit for mount_flags; no control characters or surrounding whitespace
+  // +k8s:customValidation # at most 512 bytes in total; no control characters or surrounding whitespace
   repeated string mount_options = 3;
 }
 

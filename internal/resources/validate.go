@@ -607,12 +607,16 @@ func ValidateProjectedPath(fldPath *field.Path, p string) field.ErrorList {
 // guardrail against unbounded input, not a contract drivers are held to.
 const csiMapMaxBytes = 40 * 1024
 
-// csiUserFieldMaxBytes is the CSI spec's 4 KiB limit for user-supplied
-// CreateVolume parameters and VolumeCapability.Mount.MountFlags.
-const csiUserFieldMaxBytes = 4 * 1024
+// csiParametersMaxBytes bounds user-supplied CreateVolume parameter maps in
+// total (16 entries with up to 128-byte keys and 256-byte values).
+const csiParametersMaxBytes = 1024
+
+// csiMountOptionsMaxBytes bounds VolumeCapability.Mount.MountFlags in total
+// (16 options of up to 256 bytes each).
+const csiMountOptionsMaxBytes = 512
 
 // ValidateCSIParameters checks a user-supplied CSI CreateVolume parameter map:
-// no NUL bytes in keys or values, and at most 4 KiB in total across all keys
+// no NUL bytes in keys or values, and at most 1 KiB in total across all keys
 // and values.
 func ValidateCSIParameters(fldPath *field.Path, m map[string]string) field.ErrorList {
 	var errs field.ErrorList
@@ -627,14 +631,14 @@ func ValidateCSIParameters(fldPath *field.Path, m map[string]string) field.Error
 		}
 		size += len(k) + len(v)
 	}
-	if size > csiUserFieldMaxBytes {
-		errs = append(errs, field.TooLong(fldPath, nil, csiUserFieldMaxBytes))
+	if size > csiParametersMaxBytes {
+		errs = append(errs, field.TooLong(fldPath, nil, csiParametersMaxBytes))
 	}
 	return errs
 }
 
 // ValidateMountOptions checks CSI VolumeCapability.Mount.MountFlags: at most
-// 4 KiB in total, with no control characters or surrounding whitespace.
+// 512 bytes in total, with no control characters or surrounding whitespace.
 func ValidateMountOptions(fldPath *field.Path, options []string) field.ErrorList {
 	var errs field.ErrorList
 	size := 0
@@ -650,8 +654,8 @@ func ValidateMountOptions(fldPath *field.Path, options []string) field.ErrorList
 		}
 		size += len(opt)
 	}
-	if size > csiUserFieldMaxBytes {
-		errs = append(errs, field.TooLong(fldPath, nil, csiUserFieldMaxBytes))
+	if size > csiMountOptionsMaxBytes {
+		errs = append(errs, field.TooLong(fldPath, nil, csiMountOptionsMaxBytes))
 	}
 	return errs
 }

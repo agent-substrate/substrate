@@ -18,7 +18,8 @@ metadata:
   createTime: "2026-06-01T00:00:00Z"
   updateTime: "2026-06-01T00:00:00Z"
 csi:
-  driverName: nfs.csi.k8s.io
+  csiDriver:
+    name: csi-nfs
   parameters:
     server: nfs-server.default.svc.cluster.local
     share: /

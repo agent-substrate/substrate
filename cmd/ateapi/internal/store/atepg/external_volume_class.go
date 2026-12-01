@@ -26,10 +26,23 @@ import (
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
-func (p *Persistence) CreateExternalVolumeClass(ctx context.Context, class *ateapi.ExternalVolumeClass) (*ateapi.ExternalVolumeClass, error) {
-	name := class.GetMetadata().GetName()
+func validateExternalVolumeClassColumns(name string, class *ateapi.ExternalVolumeClass, uid string, version int64) error {
+	resource := fmt.Sprintf("external volume class %q", name)
+	if err := validateProtoMetadataMatchesColumns(resource, class.GetMetadata(), uid, version); err != nil {
+		return err
+	}
+	if class.GetMetadata().GetName() != name {
+		return fmt.Errorf("%s name projection %q does not match proto metadata name %q", resource, name, class.GetMetadata().GetName())
+	}
+	return nil
+}
 
-	dbClass := proto.Clone(class).(*ateapi.ExternalVolumeClass)
+func (p *Persistence) CreateExternalVolumeClass(ctx context.Context, class *ateapi.ExternalVolumeClass) (*ateapi.ExternalVolumeClass, error) {
+	dbClass := proto.CloneOf(class)
+	if dbClass.Metadata == nil {
+		dbClass.Metadata = &ateapi.ResourceMetadata{}
+	}
+	name := dbClass.GetMetadata().GetName()
 	setCreateMetadata(dbClass.Metadata)
 
 	protoBytes, err := proto.Marshal(dbClass)
@@ -51,8 +64,10 @@ func (p *Persistence) CreateExternalVolumeClass(ctx context.Context, class *atea
 }
 
 func (p *Persistence) GetExternalVolumeClass(ctx context.Context, name string) (*ateapi.ExternalVolumeClass, error) {
+	var uid string
+	var version int64
 	var protoBytes []byte
-	err := p.pool.QueryRow(ctx, `SELECT proto FROM external_volume_classes WHERE name = $1`, name).Scan(&protoBytes)
+	err := p.pool.QueryRow(ctx, `SELECT uid, version, proto FROM external_volume_classes WHERE name = $1`, name).Scan(&uid, &version, &protoBytes)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, store.ErrNotFound
@@ -62,6 +77,9 @@ func (p *Persistence) GetExternalVolumeClass(ctx context.Context, name string) (
 	out := &ateapi.ExternalVolumeClass{}
 	if err := unmarshalStored(protoBytes, out); err != nil {
 		return nil, fmt.Errorf("unmarshaling external volume class: %w", err)
+	}
+	if err := validateExternalVolumeClassColumns(name, out, uid, version); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -82,7 +100,7 @@ func (p *Persistence) ListExternalVolumeClasses(ctx context.Context, opts store.
 	}
 
 	rows, err := p.pool.Query(ctx, `
-		SELECT name, proto FROM external_volume_classes
+		SELECT name, uid, version, proto FROM external_volume_classes
 		WHERE $1::text IS NULL OR name > $1
 		ORDER BY name
 		LIMIT $2`, last, int64(pageSize)+1)
@@ -94,13 +112,17 @@ func (p *Persistence) ListExternalVolumeClasses(ctx context.Context, opts store.
 	var names []string
 	var result []*ateapi.ExternalVolumeClass
 	for rows.Next() {
-		var name string
+		var name, uid string
+		var version int64
 		var protoBytes []byte
-		if err := rows.Scan(&name, &protoBytes); err != nil {
+		if err := rows.Scan(&name, &uid, &version, &protoBytes); err != nil {
 			return store.ListResponse[*ateapi.ExternalVolumeClass]{}, fmt.Errorf("scanning external volume class row: %w", err)
 		}
 		c := &ateapi.ExternalVolumeClass{}
 		if err := unmarshalRow(protoBytes, c, "external volume class", name); err != nil {
+			return store.ListResponse[*ateapi.ExternalVolumeClass]{}, err
+		}
+		if err := validateExternalVolumeClassColumns(name, c, uid, version); err != nil {
 			return store.ListResponse[*ateapi.ExternalVolumeClass]{}, err
 		}
 		result = append(result, c)
@@ -119,26 +141,44 @@ func (p *Persistence) ListExternalVolumeClasses(ctx context.Context, opts store.
 }
 
 func (p *Persistence) DeleteExternalVolumeClass(ctx context.Context, name string, precondition store.Precondition) (*ateapi.ExternalVolumeClass, error) {
-	var protoBytes []byte
-	err := p.pool.QueryRow(ctx, `
-		DELETE FROM external_volume_classes
-		WHERE name = $1
-		  AND ($2::text = '' OR uid = $2::text)
-		  AND ($3::bigint = 0 OR version = $3::bigint)
-		RETURNING proto`, name, precondition.UID, precondition.Version).Scan(&protoBytes)
-	if errors.Is(err, pgx.ErrNoRows) {
-		var uid string
-		var version int64
-		err := p.pool.QueryRow(ctx, `SELECT uid, version FROM external_volume_classes WHERE name = $1`, name).Scan(&uid, &version)
-		return nil, mapDeleteError(err, uid, version, precondition)
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("beginning external volume class delete: %w", err)
 	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
+
+	var uid string
+	var version int64
+	var protoBytes []byte
+	err = tx.QueryRow(ctx, `SELECT uid, version, proto FROM external_volume_classes WHERE name = $1 FOR UPDATE`, name).Scan(
+		&uid, &version, &protoBytes)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, store.ErrNotFound
+		}
+		return nil, fmt.Errorf("locking external volume class %q for delete: %w", name, err)
+	}
+	deleted := &ateapi.ExternalVolumeClass{}
+	if err := unmarshalStored(protoBytes, deleted); err != nil {
+		return nil, fmt.Errorf("unmarshaling external volume class %q: %w", name, err)
+	}
+	if err := validateExternalVolumeClassColumns(name, deleted, uid, version); err != nil {
+		return nil, err
+	}
+	if err := precondition.Check(deleted.GetMetadata()); err != nil {
+		return nil, err
+	}
+
+	commandTag, err := tx.Exec(ctx, `DELETE FROM external_volume_classes WHERE name = $1`, name)
 	if err != nil {
 		return nil, fmt.Errorf("deleting external volume class %q: %w", name, err)
 	}
-	out := &ateapi.ExternalVolumeClass{}
-	if err := unmarshalStored(protoBytes, out); err != nil {
-		return nil, fmt.Errorf("unmarshaling deleted external volume class: %w", err)
+	if commandTag.RowsAffected() != 1 {
+		return nil, fmt.Errorf("deleting external volume class %q affected %d rows, want 1", name, commandTag.RowsAffected())
 	}
-	out.Metadata.DeleteTime = timestamppb.Now()
-	return out, nil
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("committing external volume class delete %q: %w", name, err)
+	}
+	deleted.Metadata.DeleteTime = timestamppb.Now()
+	return deleted, nil
 }

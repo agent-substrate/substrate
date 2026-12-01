@@ -59,10 +59,12 @@ type actorVolume struct {
 	csi  *ateapi.CsiVolumeStatus
 }
 
-// externalVolumeClassGetter reads an ExternalVolumeClass by name. ServiceImpl
-// implements it and reports a missing class as a NotFound API error.
+// externalVolumeClassGetter reads ExternalVolumeClass and CsiDriver resources
+// by name. Both ServiceImpl (which reports missing resources as NotFound API
+// errors) and store.Interface (which returns store.ErrNotFound) implement it.
 type externalVolumeClassGetter interface {
 	GetExternalVolumeClass(ctx context.Context, name string) (*ateapi.ExternalVolumeClass, error)
+	GetCSIDriver(ctx context.Context, name string) (*ateapi.CsiDriver, error)
 }
 
 // volumeClass is what an external volume template resolves to: the CSI driver,
@@ -111,13 +113,24 @@ func resolveExternalVolumeClass(ctx context.Context, classes externalVolumeClass
 		if errors.Is(err, store.ErrNotFound) || apierror.Code(err) == codes.NotFound {
 			return "", nil, nil, apierror.FailedPrecondition("ExternalVolumeClass %q not found", ref.GetName()).WithCause(err)
 		}
-		return "", nil, nil, apierror.Internal("failed to get ExternalVolumeClass %q: %v", ref.GetName(), err)
+		return "", nil, nil, fmt.Errorf("failed to get ExternalVolumeClass %q: %w", ref.GetName(), err)
 	}
 	csiCfg := class.GetCsi()
 	if csiCfg == nil {
 		return "", nil, nil, apierror.FailedPrecondition("ExternalVolumeClass %q does not configure a CSI driver", ref.GetName())
 	}
-	return csiCfg.GetDriverName(), csiCfg.GetParameters(), csiCfg.GetMountOptions(), nil
+	driverRef := csiCfg.GetCsiDriver().GetName()
+	if driverRef == "" {
+		return "", nil, nil, apierror.FailedPrecondition("ExternalVolumeClass %q does not reference a CsiDriver", ref.GetName())
+	}
+	csiDriver, err := classes.GetCSIDriver(ctx, driverRef)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) || apierror.Code(err) == codes.NotFound {
+			return "", nil, nil, apierror.FailedPrecondition("CsiDriver %q referenced by ExternalVolumeClass %q not found", driverRef, ref.GetName()).WithCause(err)
+		}
+		return "", nil, nil, fmt.Errorf("failed to get CsiDriver %q for ExternalVolumeClass %q: %w", driverRef, ref.GetName(), err)
+	}
+	return csiDriver.GetDriverName(), csiCfg.GetParameters(), csiCfg.GetMountOptions(), nil
 }
 
 // initialExternalVolumes constructs the actor's volume objects before volume
@@ -224,9 +237,10 @@ func deleteUnprovisionedRecords(ctx context.Context, volumeStore externalVolumeS
 
 // provisionActorVolumes provisions each of the actor's external volumes whose
 // ExternalVolume has no CSI volume yet, using the volume plugin of the
-// template volume's StorageClass, and records the result on the
-// ExternalVolume. Every volume must reference its ExternalVolume. It returns
-// the actor's volumes, or an error if any creation fails.
+// template volume's ExternalVolumeClass (or StorageClass), and records the
+// result on the ExternalVolume. Every volume must reference its
+// ExternalVolume. It returns the actor's volumes, or an error if any creation
+// fails.
 //
 // CreateVolume is idempotent on the volume's name, so a retry after a failure
 // to record the result gets the same volume back.
@@ -330,7 +344,7 @@ func provisionedExternalVolumeName(actorUID, volumeName string) string {
 // or was never written, has nothing left to delete.
 //
 // template is nil when the actor's template is gone.
-func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLister storagev1listers.StorageClassLister, volumeStore externalVolumeStore, actor *ateapi.Actor, template *ateapi.ActorTemplate) error {
+func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, classes externalVolumeClassGetter, scLister storagev1listers.StorageClassLister, volumeStore externalVolumeStore, actor *ateapi.Actor, template *ateapi.ActorTemplate) error {
 	actorUID := actor.GetMetadata().GetUid()
 	if actorUID == "" {
 		return errors.New("actorUID is required")
@@ -357,7 +371,7 @@ func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLi
 			// CreateVolume may have run without its result being recorded.
 			// The volume's ID is then unknown, so try the name it was
 			// requested under, which some drivers use as the ID.
-			driver, err = templateVolumeProvisioner(scLister, template, vol.GetName())
+			driver, err = templateVolumeProvisioner(ctx, classes, scLister, template, vol.GetName())
 			if err != nil {
 				// Keep the record, so a retry can still try the storage.
 				errs = append(errs, fmt.Errorf("failed to resolve the driver of unrecorded volume %q: %w", vol.GetName(), err))
@@ -390,24 +404,23 @@ func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLi
 	return errors.Join(errs...)
 }
 
-// templateVolumeProvisioner returns the provisioner of the StorageClass that
-// the template's external volume volumeName names. It returns "" when the
-// template is gone, does not have the volume, or names a StorageClass that
-// no longer exists, and an error when the StorageClass cannot be looked up.
-func templateVolumeProvisioner(scLister storagev1listers.StorageClassLister, template *ateapi.ActorTemplate, volumeName string) (string, error) {
+// templateVolumeProvisioner returns the CSI driver name of the volume class
+// that the template's external volume volumeName names. It returns "" when the
+// template is gone, does not have the volume, or names a class or CsiDriver
+// that no longer exists, and an error when the class cannot be looked up.
+func templateVolumeProvisioner(ctx context.Context, classes externalVolumeClassGetter, scLister storagev1listers.StorageClassLister, template *ateapi.ActorTemplate, volumeName string) (string, error) {
 	for _, tVol := range template.GetVolumes() {
 		if tVol.GetName() != volumeName || tVol.GetExternal().GetTemplate() == nil {
 			continue
 		}
-		scName := tVol.GetExternal().GetTemplate().GetStorageClassName()
-		sc, err := scLister.Get(scName)
-		if k8serrors.IsNotFound(err) {
+		class, err := resolveVolumeClass(ctx, classes, scLister, tVol.GetExternal().GetTemplate())
+		if apierror.Code(err) == codes.FailedPrecondition {
 			return "", nil
 		}
 		if err != nil {
-			return "", fmt.Errorf("failed to get StorageClass %q: %w", scName, err)
+			return "", err
 		}
-		return sc.Provisioner, nil
+		return class.driver, nil
 	}
 	return "", nil
 }

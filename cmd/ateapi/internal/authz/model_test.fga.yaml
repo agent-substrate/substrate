@@ -106,6 +106,7 @@ tuples:
   - user: global:root
     relation: parent_global
     object: external_volume_class:nfs-gold
+
 tests:
   - name: 1. Global Superadmin & Viewer Propagation
     check:

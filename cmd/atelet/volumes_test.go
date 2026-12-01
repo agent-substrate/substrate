@@ -440,7 +440,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			Name: "vol-opts",
 			External: &ateletpb.ExternalVolumeSource{
 				StorageVolumeId: "mock-vol-opts",
-				VolumeType:      "mock-driver",
+				DriverName:      "mock-driver",
 				MountOptions:    []string{"nfsvers=4.1", "noatime"},
 			},
 		}

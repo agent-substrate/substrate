@@ -32,7 +32,7 @@ func newExternalVolumeClass(name string) *ateapi.ExternalVolumeClass {
 	return &ateapi.ExternalVolumeClass{
 		Metadata: &ateapi.ResourceMetadata{Name: name},
 		Csi: &ateapi.CsiExternalVolumeClass{
-			DriverName: "nfs.csi.k8s.io",
+			CsiDriver:  &ateapi.ObjectRef{Name: "csi-nfs"},
 			Parameters: map[string]string{"server": "nfs.example.com"},
 		},
 	}
@@ -200,16 +200,16 @@ func TestExternalVolumeClass_ValidationError(t *testing.T) {
 		wantPrefix string
 	}{
 		{
-			name: "invalid driver name on create",
+			name: "invalid csi_driver name on create",
 			call: func() error {
 				bad := newExternalVolumeClass("nfs")
-				bad.Csi.DriverName = "Bad_Driver"
+				bad.Csi.CsiDriver.Name = "Bad_Driver"
 				_, err := h.Control.CreateExternalVolumeClass(t.Context(), &ateapi.CreateExternalVolumeClassRequest{
 					ExternalVolumeClass: bad,
 				})
 				return err
 			},
-			wantPrefix: "external_volume_class.csi.driver_name: Invalid value",
+			wantPrefix: "external_volume_class.csi.csi_driver.name: Invalid value",
 		},
 		{
 			name: "missing ref on get",

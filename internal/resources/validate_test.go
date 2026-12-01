@@ -659,8 +659,8 @@ func TestValidateCSIParameters(t *testing.T) {
 	}{
 		{name: "nil"},
 		{name: "valid", m: map[string]string{"server": "nfs.local", "share": "/"}},
-		{name: "exactly 4096 bytes", m: map[string]string{"k": strings.Repeat("v", 4095)}},
-		{name: "4097 bytes", m: map[string]string{"k": strings.Repeat("v", 4096)}, want: field.ErrorList{field.TooLong(path, nil, 4096)}},
+		{name: "exactly 1024 bytes", m: map[string]string{"k": strings.Repeat("v", 1023)}},
+		{name: "1025 bytes", m: map[string]string{"k": strings.Repeat("v", 1024)}, want: field.ErrorList{field.TooLong(path, nil, 1024)}},
 		{name: "NUL byte in key", m: map[string]string{"a\x00b": "v"}, want: field.ErrorList{field.Invalid(path.Key("a\x00b"), nil, "")}},
 		{name: "NUL byte in value", m: map[string]string{"k": "v\x00x"}, want: field.ErrorList{field.Invalid(path.Key("k"), nil, "")}},
 	}
@@ -680,8 +680,8 @@ func TestValidateMountOptions(t *testing.T) {
 	}{
 		{name: "nil"},
 		{name: "valid", options: []string{"nfsvers=4.1", "noatime"}},
-		{name: "exactly 4096 bytes", options: slices.Repeat([]string{strings.Repeat("a", 256)}, 16)},
-		{name: "4097 bytes", options: append(slices.Repeat([]string{strings.Repeat("a", 256)}, 16), "x"), want: field.ErrorList{field.TooLong(path, nil, 4096)}},
+		{name: "exactly 512 bytes", options: slices.Repeat([]string{strings.Repeat("a", 256)}, 2)},
+		{name: "513 bytes", options: append(slices.Repeat([]string{strings.Repeat("a", 256)}, 2), "x"), want: field.ErrorList{field.TooLong(path, nil, 512)}},
 		{name: "leading whitespace", options: []string{" ro"}, want: field.ErrorList{field.Invalid(path.Index(0), nil, "")}},
 		{name: "trailing whitespace", options: []string{"ro "}, want: field.ErrorList{field.Invalid(path.Index(0), nil, "")}},
 		{name: "NUL byte", options: []string{"ro\x00"}, want: field.ErrorList{field.Invalid(path.Index(0), nil, "")}},
