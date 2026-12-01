@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/preview"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -201,9 +202,10 @@ func TestValidateCreateWorkerRequest(t *testing.T) {
 		req:  validReq(validWorker(apiWorkerName, withStatus(func(s *ateapi.WorkerStatus) { s.State = 99 }))),
 		want: field.ErrorList{field.Invalid(field.NewPath("worker", "status", "state"), nil, "").WithOrigin("maximum")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateCreateWorkerRequest(context.Background(), tc.req), tc.want)
+			assertValidateErr(t, ValidateCreateWorkerRequest(context.Background(), gates, tc.req), tc.want)
 		})
 	}
 }
@@ -259,9 +261,10 @@ func TestValidateDeleteWorkerRequest(t *testing.T) {
 		},
 		nil,
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateDeleteWorkerRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateDeleteWorkerRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -319,9 +322,10 @@ func TestValidateUpdateWorkerRequest(t *testing.T) {
 		validReq(func(w *ateapi.Worker) { w.Metadata.Atespace = "team-a" }),
 		field.ErrorList{field.Forbidden(field.NewPath("worker", "metadata", "atespace"), "")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateUpdateWorkerRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateUpdateWorkerRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -335,12 +339,13 @@ func TestValidateWorkerUpdate_RequireStatus(t *testing.T) {
 	newVal := proto.Clone(oldVal).(*ateapi.Worker)
 	newVal.Status = nil
 
+	gates := preview.NewForTest(t)
 	want := field.ErrorList{field.Required(field.NewPath("worker", "status"), "")}
-	assertValidateErr(t, ValidateWorkerUpdate(context.Background(), field.NewPath("worker"), newVal, oldVal, true), want)
+	assertValidateErr(t, ValidateWorkerUpdate(context.Background(), gates, field.NewPath("worker"), newVal, oldVal, true), want)
 
 	// Without requireStatus the same worker passes: status is optional in the
 	// schema, and clearing it is not otherwise constrained.
-	assertValidateErr(t, ValidateWorkerUpdate(context.Background(), field.NewPath("worker"), newVal, oldVal, false), nil)
+	assertValidateErr(t, ValidateWorkerUpdate(context.Background(), gates, field.NewPath("worker"), newVal, oldVal, false), nil)
 }
 
 func TestValidateAcquireWorkerEpochRequest(t *testing.T) {
@@ -364,9 +369,10 @@ func TestValidateAcquireWorkerEpochRequest(t *testing.T) {
 		req:  &ateapi.AcquireWorkerEpochRequest{Worker: &ateapi.ObjectRef{}},
 		want: field.ErrorList{field.Required(field.NewPath("worker", "name"), "")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateAcquireWorkerEpochRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateAcquireWorkerEpochRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -453,9 +459,10 @@ func TestValidateRegisterWorkerRequest(t *testing.T) {
 		req:  valid(func(r *ateapi.RegisterWorkerRequest) { r.Capacity.MemoryBytes = -1 }),
 		want: field.ErrorList{field.Invalid(field.NewPath("capacity", "memory_bytes"), nil, "").WithOrigin("minimum")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateRegisterWorkerRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateRegisterWorkerRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -643,9 +650,10 @@ func TestValidateSetWorkerSandboxRuntimesRequest(t *testing.T) {
 		}),
 		want: field.ErrorList{field.TooMany(restorablePath, 33, 32).WithOrigin("maxItems")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateSetWorkerSandboxRuntimesRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateSetWorkerSandboxRuntimesRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -716,11 +724,12 @@ func TestValidateWorkerUpdate_SandboxClasses(t *testing.T) {
 		},
 		want: field.ErrorList{field.TooMany(classPath.Child("restorable_runtimes"), 33, 32).WithOrigin("maxItems")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			newVal := proto.Clone(oldVal).(*ateapi.Worker)
 			tt.mutate(newVal.Status)
-			assertValidateErr(t, ValidateWorkerUpdate(context.Background(), field.NewPath("worker"), newVal, oldVal, true), tt.want)
+			assertValidateErr(t, ValidateWorkerUpdate(context.Background(), gates, field.NewPath("worker"), newVal, oldVal, true), tt.want)
 		})
 	}
 }
@@ -789,9 +798,10 @@ func TestValidateRequestActorSuspendRequest(t *testing.T) {
 		req:  valid(func(r *ateapi.RequestActorSuspendRequest) { r.ActorUid = "not-a-uuid" }),
 		want: field.ErrorList{field.Invalid(field.NewPath("actor_uid"), nil, "").WithOrigin("format=k8s-uuid")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateRequestActorSuspendRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateRequestActorSuspendRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -914,9 +924,10 @@ func TestValidateReportActorSnapshotStateRequest(t *testing.T) {
 		req:  valid(func(r *ateapi.ReportActorSnapshotStateRequest) { r.State.LatestDurable.Object = nil }),
 		want: field.ErrorList{field.Required(field.NewPath("state", "latest_durable", "object"), "")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateReportActorSnapshotStateRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateReportActorSnapshotStateRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }

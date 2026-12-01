@@ -22,6 +22,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/defaults"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -182,9 +183,10 @@ func TestValidateCreateActorEgressPolicyRequest(t *testing.T) {
 			field.Invalid(field.NewPath("egress_policy", "metadata", "atespace"), "other", "must match actor.atespace"),
 		},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateCreateActorEgressPolicyRequest(context.Background(), tc.req), tc.want)
+			assertValidateErr(t, ValidateCreateActorEgressPolicyRequest(context.Background(), gates, tc.req), tc.want)
 		})
 	}
 }
@@ -270,9 +272,10 @@ func TestValidateGetActorEgressPolicyRequest(t *testing.T) {
 			field.Invalid(field.NewPath("name"), nil, "").WithOrigin("format=ate-singleton-name"),
 		},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateGetActorEgressPolicyRequest(context.Background(), tc.req), tc.want)
+			assertValidateErr(t, ValidateGetActorEgressPolicyRequest(context.Background(), gates, tc.req), tc.want)
 		})
 	}
 }
@@ -332,9 +335,10 @@ func TestValidateUpdateActorEgressPolicyRequest(t *testing.T) {
 			field.Required(field.NewPath("egress_policy", "rules").Index(0).Child("http", "hostnames"), ""),
 		},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateUpdateActorEgressPolicyRequest(context.Background(), tc.req), tc.want)
+			assertValidateErr(t, ValidateUpdateActorEgressPolicyRequest(context.Background(), gates, tc.req), tc.want)
 		})
 	}
 }
@@ -420,9 +424,10 @@ func TestValidateDeleteActorEgressPolicyRequest(t *testing.T) {
 			field.Invalid(field.NewPath("name"), nil, "").WithOrigin("format=ate-singleton-name"),
 		},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateDeleteActorEgressPolicyRequest(context.Background(), tc.req), tc.want)
+			assertValidateErr(t, ValidateDeleteActorEgressPolicyRequest(context.Background(), gates, tc.req), tc.want)
 		})
 	}
 }
@@ -994,6 +999,7 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			field.Required(rule.Child("https", "effects"), "at least one effect must be specified"),
 		},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			req := validReq()
@@ -1001,7 +1007,7 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 				tc.mutate(req.EgressPolicy)
 			}
 			defaults.Apply(req.EgressPolicy)
-			assertValidateErr(t, ValidateCreateActorEgressPolicyRequest(context.Background(), req), tc.want)
+			assertValidateErr(t, ValidateCreateActorEgressPolicyRequest(context.Background(), gates, req), tc.want)
 		})
 	}
 }

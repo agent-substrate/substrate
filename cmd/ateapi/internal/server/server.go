@@ -33,6 +33,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/workercache"
 	"go.ate.dev/substrate/cmd/ateapi/internal/workerservice"
 	"go.ate.dev/substrate/internal/ateinterceptors"
+	"go.ate.dev/substrate/internal/cachesync"
 	"go.ate.dev/substrate/internal/localca"
 	"go.ate.dev/substrate/internal/localjwtauthority"
 	"go.ate.dev/substrate/internal/preview"
@@ -48,10 +49,14 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/cache"
 )
 
 // maxRPCDeadline is the max deadline for all RPC methods exposed by this server.
 const maxRPCDeadline = 10 * time.Minute
+
+// cacheSyncTimeout bounds the startup wait for required Kubernetes caches.
+const cacheSyncTimeout = time.Minute
 
 // Config is what the server takes from its environment.
 type Config struct {
@@ -89,6 +94,7 @@ type Config struct {
 	DefaultEgressGatewayAddress string
 	TemplateResyncInterval      time.Duration
 	IncludeErrorDebugInfo       bool
+	PreviewGates                *preview.Gates
 
 	Meter metric.Meter
 }
@@ -102,11 +108,14 @@ type Server struct {
 }
 
 // New builds the server. It starts the worker cache and the informers, which
-// run until ctx ends, and waits for them to sync.
+// run until ctx ends. startupCtx bounds how long startup may wait for sync.
 // Caller must start the reconcilers with StartReconcilers and serve with GRPC.
-func New(ctx context.Context, cfg Config) (*Server, error) {
+func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	if err := apiauthn.ValidateServerConfig(cfg.Authn); err != nil {
 		return nil, fmt.Errorf("invalid auth config: %w", err)
+	}
+	if cfg.PreviewGates == nil {
+		return nil, fmt.Errorf("PreviewGates must be set")
 	}
 
 	workerCache := workercache.New(cfg.Store, 5*time.Minute)
@@ -125,9 +134,9 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	ateFactory.Start(ctx.Done())
 	scInformerFactory.Start(ctx.Done())
 
-	ateletPodInformerFactory.WaitForCacheSync(ctx.Done())
-	ateFactory.WaitForCacheSync(ctx.Done())
-	scInformerFactory.WaitForCacheSync(ctx.Done())
+	if err := cachesync.WaitForCacheSync(startupCtx, cacheSyncTimeout, requiredKubernetesCaches(ateletPodInformer, ateFactory, scInformerFactory)); err != nil {
+		return nil, fmt.Errorf("syncing required Kubernetes caches: %w", err)
+	}
 
 	if err := controlapi.RegisterWorkerCount(cfg.Meter, workerCache.Workers); err != nil {
 		return nil, fmt.Errorf("registering the worker-count metric: %w", err)
@@ -158,10 +167,14 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		cfg.ActorJWTIssuer,
 		cfg.ActorJWTAuthorities,
 		cfg.SnapshotLocation,
+		cfg.PreviewGates,
 	)
 
-	// The audit interceptors run first, before authentication, so a call
-	// rejected for lack of credentials is logged like any other.
+	methodGates, err := controlapi.PreviewMethodGates(ateapi.File_api_ateapi_v1_ateapi_proto.Services())
+	if err != nil {
+		return nil, fmt.Errorf("invalid preview gate on a method: %w", err)
+	}
+
 	unaryInterceptors := []grpc.UnaryServerInterceptor{
 		ateinterceptors.RPCAudit(authz.ResourceOf),
 		apiauthn.UnaryServerInterceptor(cfg.Authn),
@@ -169,7 +182,7 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 		ateinterceptors.NewServerUnaryInterceptor(cfg.IncludeErrorDebugInfo),
 		authz.UnaryServerInterceptor(cfg.Authorizer),
 		ateinterceptors.RejectUnknownFieldsUnaryInterceptor,
-		preview.UnaryServerInterceptor,
+		cfg.PreviewGates.UnaryServerInterceptor(methodGates),
 	}
 
 	mux := grpc.NewServer(
@@ -197,14 +210,14 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 	)
 	reflection.Register(mux)
 	ateapi.RegisterControlServer(mux, controlSrv)
-	ateapi.RegisterWorkerServiceServer(mux, workerservice.New(cfg.Store, controlSrv, cfg.AteletSPIFFEID, cfg.ActorIDCAs, cfg.ActorJWTIssuer, cfg.ActorJWTAuthorities))
+	ateapi.RegisterWorkerServiceServer(mux, workerservice.New(cfg.Store, controlSrv, cfg.AteletSPIFFEID, cfg.ActorIDCAs, cfg.ActorJWTIssuer, cfg.ActorJWTAuthorities, cfg.PreviewGates))
 
 	return &Server{
 		GRPC: mux,
 		// Drive stored ActorTemplates through the golden actor flow.
 		templateReconciler: controlapi.NewActorTemplateReconciler(controlImpl, controlSrv, cfg.TemplateResyncInterval),
 		// Crash the Actors lost when a Worker's worker restarts.
-		workerAssignmentReconciler: controlapi.NewWorkerAssignmentReconciler(cfg.Store, workerCache),
+		workerAssignmentReconciler: controlapi.NewWorkerAssignmentReconciler(cfg.Store, workerCache, cfg.PreviewGates),
 	}, nil
 }
 
@@ -212,4 +225,12 @@ func New(ctx context.Context, cfg Config) (*Server, error) {
 func (s *Server) StartReconcilers(ctx context.Context) {
 	s.templateReconciler.Start(ctx)
 	s.workerAssignmentReconciler.Start(ctx)
+}
+
+func requiredKubernetesCaches(ateletPods cache.SharedIndexInformer, ateFactory externalversions.SharedInformerFactory, scFactory informers.SharedInformerFactory) map[string]cache.InformerSynced {
+	return map[string]cache.InformerSynced{
+		"atelet Pods":      ateletPods.HasSynced,
+		"CSIDriverConfigs": ateFactory.Ate().V1().CSIDriverConfigs().Informer().HasSynced,
+		"StorageClasses":   scFactory.Storage().V1().StorageClasses().Informer().HasSynced,
+	}
 }

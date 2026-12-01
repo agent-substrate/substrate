@@ -21,6 +21,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/authz"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -163,9 +164,10 @@ func TestValidateCreateGlobalAccessPolicyRequest(t *testing.T) {
 		})},
 		wantError: field.ErrorList{field.TooMany(policyBindings, 0, 0)},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateCreateGlobalAccessPolicyRequest(ctx, tt.req), tt.wantError)
+			assertValidateErr(t, ValidateCreateGlobalAccessPolicyRequest(ctx, gates, tt.req), tt.wantError)
 		})
 	}
 }
@@ -188,9 +190,10 @@ func TestValidateGetGlobalAccessPolicyRequest(t *testing.T) {
 		req:       &ateapi.GetGlobalAccessPolicyRequest{Name: "other"},
 		wantError: field.ErrorList{field.Invalid(field.NewPath("name"), nil, "").WithOrigin("format=ate-singleton-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateGetGlobalAccessPolicyRequest(ctx, tt.req), tt.wantError)
+			assertValidateErr(t, ValidateGetGlobalAccessPolicyRequest(ctx, gates, tt.req), tt.wantError)
 		})
 	}
 }
@@ -215,9 +218,10 @@ func TestValidateUpdateGlobalAccessPolicyRequest(t *testing.T) {
 		})},
 		wantError: field.ErrorList{field.NotSupported[string](policyBindings.Index(0).Child("role"), "", nil)},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateUpdateGlobalAccessPolicyRequest(ctx, tt.req), tt.wantError)
+			assertValidateErr(t, ValidateUpdateGlobalAccessPolicyRequest(ctx, gates, tt.req), tt.wantError)
 		})
 	}
 }
@@ -244,9 +248,10 @@ func TestValidateGlobalAccessPolicyUpdate(t *testing.T) {
 		}),
 		wantError: field.ErrorList{field.Invalid(policyBindings.Index(1).Child("members").Index(0), nil, "")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateGlobalAccessPolicyUpdate(ctx, accessPolicyPath, tt.newVal, validAccessPolicy()), tt.wantError)
+			assertValidateErr(t, ValidateGlobalAccessPolicyUpdate(ctx, gates, accessPolicyPath, tt.newVal, validAccessPolicy()), tt.wantError)
 		})
 	}
 }
@@ -305,9 +310,10 @@ func TestValidateCreateAtespaceAccessPolicyRequest(t *testing.T) {
 		})},
 		wantError: field.ErrorList{field.Invalid(policyBindings.Index(0).Child("members").Index(0), nil, "")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateCreateAtespaceAccessPolicyRequest(ctx, tt.req), tt.wantError)
+			assertValidateErr(t, ValidateCreateAtespaceAccessPolicyRequest(ctx, gates, tt.req), tt.wantError)
 		})
 	}
 }
@@ -334,9 +340,10 @@ func TestValidateGetAtespaceAccessPolicyRequest(t *testing.T) {
 		req:       &ateapi.GetAtespaceAccessPolicyRequest{Atespace: &ateapi.ObjectRef{Name: "team-a"}, Name: "other"},
 		wantError: field.ErrorList{field.Invalid(field.NewPath("name"), nil, "").WithOrigin("format=ate-singleton-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateGetAtespaceAccessPolicyRequest(ctx, tt.req), tt.wantError)
+			assertValidateErr(t, ValidateGetAtespaceAccessPolicyRequest(ctx, gates, tt.req), tt.wantError)
 		})
 	}
 }
@@ -362,9 +369,10 @@ func TestValidateUpdateAtespaceAccessPolicyRequest(t *testing.T) {
 		})},
 		wantError: field.ErrorList{field.Duplicate(policyBindings.Index(1).Child("role"), nil)},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateUpdateAtespaceAccessPolicyRequest(ctx, tt.req), tt.wantError)
+			assertValidateErr(t, ValidateUpdateAtespaceAccessPolicyRequest(ctx, gates, tt.req), tt.wantError)
 		})
 	}
 }
@@ -387,9 +395,10 @@ func TestValidateAtespaceAccessPolicyUpdate(t *testing.T) {
 		}),
 		wantError: field.ErrorList{field.NotSupported[string](policyBindings.Index(0).Child("role"), "", nil)},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateAtespaceAccessPolicyUpdate(ctx, accessPolicyPath, tt.newVal, validAccessPolicy()), tt.wantError)
+			assertValidateErr(t, ValidateAtespaceAccessPolicyUpdate(ctx, gates, accessPolicyPath, tt.newVal, validAccessPolicy()), tt.wantError)
 		})
 	}
 }
@@ -416,9 +425,10 @@ func TestValidateDeleteAtespaceAccessPolicyRequest(t *testing.T) {
 		req:       &ateapi.DeleteAtespaceAccessPolicyRequest{Atespace: &ateapi.ObjectRef{Name: "team-a"}, Name: "other"},
 		wantError: field.ErrorList{field.Invalid(field.NewPath("name"), nil, "").WithOrigin("format=ate-singleton-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateDeleteAtespaceAccessPolicyRequest(ctx, tt.req), tt.wantError)
+			assertValidateErr(t, ValidateDeleteAtespaceAccessPolicyRequest(ctx, gates, tt.req), tt.wantError)
 		})
 	}
 }

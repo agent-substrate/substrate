@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/preview"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -153,9 +154,10 @@ func TestValidateCreateActorRequest(t *testing.T) {
 		validReq(validActor(withSourceTag("as", "invalid value"))),
 		field.ErrorList{field.Invalid(field.NewPath("actor", "source_tag", "name"), nil, "").WithOrigin("format=k8s-short-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateCreateActorRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateCreateActorRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -705,8 +707,8 @@ func TestValidateActorUpdate(t *testing.T) {
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidate(t, func() field.ErrorList {
-				return ValidateActorUpdate(context.Background(), nil, tt.newVal, tt.oldVal, true)
+			assertValidate(t, func(gates *preview.Gates) field.ErrorList {
+				return ValidateActorUpdate(context.Background(), gates, nil, tt.newVal, tt.oldVal, true)
 			}, tt.want, tt.wantWithPreview)
 		})
 	}
@@ -742,9 +744,10 @@ func TestValidateGetActorRequest(t *testing.T) {
 		&ateapi.GetActorRequest{Actor: &ateapi.ObjectRef{Atespace: "ns1", Name: "ID1"}},
 		field.ErrorList{field.Invalid(field.NewPath("actor", "name"), "ID1", "").WithOrigin("format=k8s-short-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateGetActorRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateGetActorRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -784,9 +787,10 @@ func TestValidateListActorsRequest(t *testing.T) {
 		&ateapi.ListActorsRequest{Atespace: "ns1", Options: &ateapi.ListOptions{PageToken: strings.Repeat("x", 257)}},
 		field.ErrorList{field.TooLongCharacters(field.NewPath("options", "page_token"), "", 256).WithOrigin("maxLength")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateListActorsRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateListActorsRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -879,9 +883,10 @@ func TestValidateUpdateActorRequest(t *testing.T) {
 		}))),
 		nil,
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateUpdateActorRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateUpdateActorRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -916,9 +921,10 @@ func TestValidateDeleteActorRequest(t *testing.T) {
 		&ateapi.DeleteActorRequest{Actor: &ateapi.ObjectRef{Atespace: "ns1", Name: "ID1"}},
 		field.ErrorList{field.Invalid(field.NewPath("actor", "name"), "ID1", "").WithOrigin("format=k8s-short-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateDeleteActorRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateDeleteActorRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -953,9 +959,10 @@ func TestValidateResumeActorRequest(t *testing.T) {
 		&ateapi.ResumeActorRequest{Actor: &ateapi.ObjectRef{Atespace: "ns1", Name: "ID1"}},
 		field.ErrorList{field.Invalid(field.NewPath("actor", "name"), "ID1", "").WithOrigin("format=k8s-short-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateResumeActorRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateResumeActorRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -1025,9 +1032,10 @@ func TestValidateSuspendActorRequest(t *testing.T) {
 		},
 		field.ErrorList{field.Invalid(field.NewPath("options", "mode"), nil, "").WithOrigin("maximum")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateSuspendActorRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateSuspendActorRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -1125,9 +1133,10 @@ func TestValidateMintActorJWTRequest(t *testing.T) {
 		{name: "expiration below minimum", req: withExpiration(299), want: field.ErrorList{field.Invalid(path, int64(299), "").WithOrigin("minimum")}},
 		{name: "expiration above maximum", req: withExpiration(3601), want: field.ErrorList{field.Invalid(path, int64(3601), "").WithOrigin("maximum")}},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateMintActorJWTRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateMintActorJWTRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }

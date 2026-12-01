@@ -16,8 +16,8 @@
 
 Queries Prometheus over [T_start, T_end] and the steady-state window inside it
 to capture cluster packing, node and pod PSI stalls, node disk throughput,
-snapshot sizes, latencies and throughput, running actors, memory working set
-and OOM kills.
+snapshot sizes, latencies and throughput, running actors, memory working set,
+CPU cores used and OOM kills.
 """
 
 import csv
@@ -657,6 +657,32 @@ ACTOR_WORKING_SET = (
 ACTOR_COUNT = "sum by (instance, exported_instance) (ate_actor_stats_sampled_actors)"
 WORKING_SET_KEYS = (*WORKING_SET_QUERIES, "actor", "per_actor")
 
+# CPU cores used, by the same owners as the working set. A rate, so the two
+# series of a restarted pod add up to that pod's use.
+CPU_QUERIES = {
+    "node": (
+        "sum by (instance) (rate(container_cpu_usage_seconds_total"
+        '{container="node"}[1m]))'
+        f" and on (instance) count by (instance) ({WORKER_PODS})"
+    ),
+    "worker": (
+        "sum by (pod) (rate(container_cpu_usage_seconds_total"
+        '{namespace="benchmark-workloads", container="worker"}[1m]))'
+    ),
+    "atelet": (
+        "sum by (pod, instance) (rate(container_cpu_usage_seconds_total"
+        '{namespace="ate-system", container="atelet"}[1m]))'
+        f" and on (instance) count by (instance) ({WORKER_PODS})"
+    ),
+}
+# The atelet adds each activation's CPU time about once a minute, so the rate
+# window spans a few samples.
+ACTOR_CPU = (
+    "sum by (instance, exported_instance) "
+    "(rate(ate_actor_stats_cpu_time_seconds_total[3m]))"
+)
+CPU_KEYS = (*CPU_QUERIES, "actor")
+
 BYTES_PER_GIB = 2**30
 
 
@@ -687,32 +713,37 @@ def _read_series(
     return out
 
 
-def _summarize_gb(
+def _summarize(
     series: dict[Any, dict[int, float]],
     steady_start_ts: int,
     steady_end_ts: int,
+    unit: str,
+    divisor: float = 1,
 ) -> dict[str, Any]:
-    """Steady percentiles, series seen in steady, and a 10s sum/max timeseries."""
+    """Steady percentiles, series seen in steady, and a 10s sum/max timeseries.
+
+    Samples are divided by `divisor`; `unit` names the timeseries fields.
+    """
     by_ts: dict[int, list[float]] = {}
-    steady_gb: list[float] = []
+    steady: list[float] = []
     steady_series = 0
     for samples in series.values():
         in_steady = False
         for t, val in samples.items():
-            gb = val / BYTES_PER_GIB
-            by_ts.setdefault(t, []).append(gb)
+            scaled = val / divisor
+            by_ts.setdefault(t, []).append(scaled)
             if steady_start_ts <= t <= steady_end_ts:
-                steady_gb.append(gb)
+                steady.append(scaled)
                 in_steady = True
         steady_series += in_steady
     return {
-        "summary": compute_percentiles(steady_gb),
+        "summary": compute_percentiles(steady),
         "count": steady_series if by_ts else None,
         "timeseries": [
             {
                 "timestamp": t,
-                "total_gb": round(sum(v), 4),
-                "max_gb": round(max(v), 4),
+                f"total_{unit}": round(sum(v), 4),
+                f"max_{unit}": round(max(v), 4),
             }
             for t, v in sorted(by_ts.items())
         ],
@@ -735,7 +766,9 @@ def _measure_working_set(
     both are read `lag_s // 2` late and moved back onto the run's 10s grid.
     """
     def summarize(series: dict[Any, dict[int, float]]) -> dict[str, Any]:
-        return _summarize_gb(series, steady_start_ts, steady_end_ts)
+        return _summarize(
+            series, steady_start_ts, steady_end_ts, "gb", BYTES_PER_GIB
+        )
 
     out: dict[str, Any] = {
         key: summarize(_read_series(prom_url, query, start_ts, end_ts))
@@ -755,6 +788,33 @@ def _measure_working_set(
               if count.get(key, {}).get(t)}
         for key, samples in actor.items()
     })
+    return out
+
+
+def _measure_cpu(
+    prom_url: str,
+    start_ts: int,
+    end_ts: int,
+    steady_start_ts: int,
+    steady_end_ts: int,
+    lag_s: int = 0,
+) -> dict[str, Any]:
+    """CPU cores used per node, worker, atelet and actor; null, not 0, with no series.
+
+    `worker` is the whole worker pod: the actors on it and the suspend, restore
+    and sandbox work done for them. `actor` is the atelet's sum over the actors
+    it measured, per atelet, read `lag_s // 2` late like the actor working set.
+    """
+    def summarize(series: dict[Any, dict[int, float]]) -> dict[str, Any]:
+        return _summarize(series, steady_start_ts, steady_end_ts, "cores")
+
+    out: dict[str, Any] = {
+        key: summarize(_read_series(prom_url, query, start_ts, end_ts))
+        for key, query in CPU_QUERIES.items()
+    }
+    out["actor"] = summarize(_read_series(
+        prom_url, ACTOR_CPU, start_ts, end_ts, lag_s // 2, key=_process_key
+    ))
     return out
 
 
@@ -822,10 +882,10 @@ def harvest_server_telemetry(
 ) -> dict[str, Any]:
     """Harvests the ground truth metric streams from Prometheus.
 
-    Only the atelet-exported snapshot, active actor and actor working set
-    blocks are read late, by `lag_s // 2`; packing, PSI, node disk, the
-    cAdvisor working set and OOM counts aren't shifted and are read over the
-    run window as is.
+    Only the atelet-exported snapshot, active actor, actor working set and
+    actor CPU blocks are read late, by `lag_s // 2`; packing, PSI, node disk,
+    the cAdvisor working set and CPU, and OOM counts aren't shifted and are
+    read over the run window as is.
     """
     steady_end = end_ts if steady_end_ts is None else steady_end_ts
     return {
@@ -848,6 +908,9 @@ def harvest_server_telemetry(
             prom_url, start_ts, end_ts, steady_start_ts, steady_end, lag_s
         ),
         "working_set": _measure_working_set(
+            prom_url, start_ts, end_ts, steady_start_ts, steady_end, lag_s
+        ),
+        "cpu": _measure_cpu(
             prom_url, start_ts, end_ts, steady_start_ts, steady_end, lag_s
         ),
         "oom_events": _count_oom_events(prom_url, start_ts, end_ts),
@@ -970,6 +1033,11 @@ def extract_and_record_server_telemetry(
         ws = working_set.get(block, {}).get("summary", {})
         for p in (*ps, "max"):
             measurements[f"working_set_{block}_{p}_gb"] = ws.get(p)
+    cpu = telemetry.get("cpu", {})
+    for block in CPU_KEYS:
+        cores = cpu.get(block, {}).get("summary", {})
+        for p in (*ps, "max"):
+            measurements[f"cpu_{block}_{p}_cores"] = cores.get(p)
     oom = telemetry.get("oom_events", {})
     for key in ("node", "pod", *WORKER_POD_FIELDS):
         measurements[f"oom_events_{key}"] = oom.get(key)

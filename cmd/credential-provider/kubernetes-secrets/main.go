@@ -77,7 +77,7 @@ func main() {
 	if err := serverboot.SetLogLevel(*logLevel); err != nil {
 		serverboot.Fatal(ctx, "invalid --log-level", err)
 	}
-	if err := preview.Init(*previewFlags...); err != nil {
+	if _, err := preview.New(*previewFlags...); err != nil {
 		serverboot.Fatal(ctx, "invalid --preview", err)
 	}
 
@@ -115,7 +115,6 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("namespace policy: %w", err)
 	}
-	slog.InfoContext(ctx, "loaded namespace authorization policy", slog.String("file", *nsPolicyFile))
 
 	creds, err := buildServerCreds(ctx)
 	if err != nil {

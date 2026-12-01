@@ -39,7 +39,7 @@ func (s *Server) AcquireWorkerEpoch(ctx context.Context, req *ateapi.AcquireWork
 	if err != nil {
 		return nil, err
 	}
-	if errs := apivalidation.ValidateAcquireWorkerEpochRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateAcquireWorkerEpochRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	name := req.GetWorker().GetName()
@@ -72,7 +72,7 @@ func (s *Server) RegisterWorker(ctx context.Context, req *ateapi.RegisterWorkerR
 	if err != nil {
 		return nil, err
 	}
-	if errs := apivalidation.ValidateRegisterWorkerRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateRegisterWorkerRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	name := req.GetWorker().GetName()
@@ -131,7 +131,7 @@ func (s *Server) SetWorkerSandboxRuntimes(ctx context.Context, req *ateapi.SetWo
 	if err != nil {
 		return nil, err
 	}
-	if errs := apivalidation.ValidateSetWorkerSandboxRuntimesRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateSetWorkerSandboxRuntimesRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	classes := req.GetSandboxClasses()

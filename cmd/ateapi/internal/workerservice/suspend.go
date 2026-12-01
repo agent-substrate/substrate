@@ -35,7 +35,7 @@ func (s *Server) RequestActorSuspend(ctx context.Context, req *ateapi.RequestAct
 	if err != nil {
 		return nil, err
 	}
-	if errs := apivalidation.ValidateRequestActorSuspendRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateRequestActorSuspendRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 

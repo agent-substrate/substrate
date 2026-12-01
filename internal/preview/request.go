@@ -20,6 +20,8 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/metadata"
+
+	"go.ate.dev/substrate/internal/apierror"
 )
 
 // Header is the gRPC metadata key with which an API client says it intends
@@ -52,10 +54,10 @@ func IsOptedOut(ctx context.Context) bool {
 	return restricted
 }
 
-// IsEnabledFor reports whether gate is enabled in this process and ctx has
-// not opted-out of preview features.
-func IsEnabledFor(ctx context.Context, gate Gate) bool {
-	return IsEnabled(gate) && !IsOptedOut(ctx)
+// IsEnabledFor reports whether gate is enabled in g and ctx has not opted-out
+// of preview features.
+func (g *Gates) IsEnabledFor(ctx context.Context, gate Gate) bool {
+	return g.IsEnabled(gate) && !IsOptedOut(ctx)
 }
 
 // requestOptedIn reports whether the incoming request in ctx sent Header
@@ -77,9 +79,18 @@ func optOutIfNotOptIn(ctx context.Context) context.Context {
 	return ContextWithOptOut(ctx)
 }
 
-// UnaryServerInterceptor restricts each request that did not send Header.
-func UnaryServerInterceptor(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-	return handler(optOutIfNotOptIn(ctx), req)
+// UnaryServerInterceptor returns an interceptor that restricts each request
+// that did not send Header. It rejects a call to a method in methodGates,
+// keyed by full method name, unless that method's gate is enabled in g for the
+// request.
+func (g *Gates) UnaryServerInterceptor(methodGates map[string]Gate) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		ctx = optOutIfNotOptIn(ctx)
+		if gate, ok := methodGates[info.FullMethod]; ok && !g.IsEnabledFor(ctx, gate) {
+			return nil, apierror.FailedPrecondition("%s requires the %s preview gate and the %s header", info.FullMethod, gate, Header)
+		}
+		return handler(ctx, req)
+	}
 }
 
 // StreamServerInterceptor restricts each stream that did not send Header.

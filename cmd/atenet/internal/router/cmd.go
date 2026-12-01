@@ -25,15 +25,21 @@ import (
 	"go.ate.dev/substrate/cmd/atenet/internal/router/egress"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/ingress"
 	"go.ate.dev/substrate/internal/installdefaults"
+	"go.ate.dev/substrate/internal/preview"
 )
 
-func NewRouterCmd() *cobra.Command {
+// NewRouterCmd returns the router command. gates returns the root command's
+// preview gates, initialized before RunE runs.
+func NewRouterCmd(gates func() *preview.Gates) *cobra.Command {
 	var cfg routerConfig
 
 	cmd := &cobra.Command{
 		Use:   "router",
 		Short: "Router components including the Envoy xDS server and the ext_proc gateway processing server",
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if gates != nil {
+				cfg.Gates = gates()
+			}
 			srv, err := NewRouterServer(cfg)
 			if err != nil {
 				return fmt.Errorf("failed to create router server: %w", err)
