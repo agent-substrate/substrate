@@ -569,32 +569,32 @@ func TestNew_ExchangesAndCloses(t *testing.T) {
 	}
 }
 
-type wrappedRoundTripper struct{ base http.RoundTripper }
+type wrappedRoundTripper struct{ http.RoundTripper }
 
-func (w wrappedRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
-	return w.base.RoundTrip(req)
-}
-
-func TestNew_WrappedDefaultTransport(t *testing.T) {
+func TestDefaultBaseTransport(t *testing.T) {
 	orig := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = orig })
-	http.DefaultTransport = wrappedRoundTripper{base: orig}
 
-	got := defaultBaseTransport()
-	if got == nil || !got.ForceAttemptHTTP2 || got.Proxy == nil || got.DialContext == nil {
-		t.Fatalf("defaultBaseTransport() = %+v, want fresh HTTP/2-capable Transport", got)
+	if got := defaultBaseTransport(); got != orig {
+		t.Fatalf("defaultBaseTransport() = %p, want http.DefaultTransport (%p)", got, orig)
 	}
 
-	serverTLS := testcert.NewServerTLS(t, net.ParseIP("127.0.0.1"))
-	caFile := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(caFile, serverTLS.RootCA, 0o600); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name string
+		rt   http.RoundTripper
+	}{
+		{"wrapped", wrappedRoundTripper{orig}},
+		{"nil", nil},
+		{"typed nil", (*http.Transport)(nil)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			http.DefaultTransport = tc.rt
+			got := defaultBaseTransport()
+			if got == nil || !got.ForceAttemptHTTP2 || got.Proxy == nil || got.DialContext == nil {
+				t.Fatalf("defaultBaseTransport() = %+v, want fresh HTTP/2-capable Transport", got)
+			}
+		})
 	}
-	s, err := New(Config{Address: "127.0.0.1:1", CAFile: caFile})
-	if err != nil {
-		t.Fatalf("New() with wrapped DefaultTransport = %v", err)
-	}
-	t.Cleanup(func() { _ = s.Close() })
 }
 
 var _ io.Closer = (*Source)(nil)
