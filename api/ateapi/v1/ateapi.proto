@@ -653,7 +653,7 @@ message EgressPolicy {
   // +k8s:optional
   // +k8s:maxItems=256
   // +k8s:listType=atomic
-  // +k8s:customValidation # no two rules tie on a name and port, token_exchange is only in https rules, and an https rule allows each token_url
+  // +k8s:customValidation # no two rules tie on a name and port; there exists an https rule allowing each token_url
   repeated EgressRule rules = 2;
 }
 
@@ -668,7 +668,7 @@ message EgressPolicyTemplate {
   // +k8s:required
   // +k8s:maxItems=256
   // +k8s:listType=atomic
-  // +k8s:customValidation # no two rules tie on a name and port, token_exchange is only in https rules, and an https rule allows each token_url
+  // +k8s:customValidation # no two rules tie on a name and port; there exists an https rule allowing each token_url
   repeated EgressRule rules = 1;
 }
 
@@ -832,13 +832,12 @@ message HttpRuleEffects {
   // the requests that ask for it. Header names must be unique
   // case-insensitively.
   //
-  // Replacement is supported on HTTP and HTTPS, except token_exchange, which
-  // is HTTPS only. On HTTP, the gateway does not originate TLS to the
-  // destination. Without separate transport protection, observers can read
-  // the credential and attackers on the path can modify the request.
-  // Deployments may encrypt traffic outside the gateway; policy authors must
-  // account for any unprotected segments between credential injection and
-  // the intended destination.
+  // Replacement is supported on HTTP and HTTPS. On HTTP, the gateway does
+  // not originate TLS to the destination. Without separate transport
+  // protection, observers can read the credential and attackers on the path
+  // can modify the request. Deployments may encrypt traffic outside the
+  // gateway; policy authors must account for any unprotected segments
+  // between credential injection and the intended destination.
   //
   // +k8s:optional
   // +k8s:maxItems=16
@@ -886,20 +885,17 @@ message CredentialHeader {
   // +k8s:unionMember
   ActorJwtSource actor_jwt = 4;
 
-  // An access token obtained by exchanging an actor JWT at an OAuth 2.0
-  // token exchange endpoint (RFC 8693). Allowed only in an https rule's
-  // effects, so the exchanged token never leaves the gateway in cleartext; an
-  // http rule with a token_exchange entry is rejected. A policy can have at
-  // most 16 token_exchange entries.
+  // A token obtained by exchanging an actor JWT at an OAuth 2.0 token
+  // exchange endpoint (RFC 8693). A policy can have at most 16
+  // token_exchange entries.
   //
   // +k8s:optional
   // +k8s:unionMember
   TokenExchangeSource token_exchange = 5;
 }
 
-// TokenExchangeSource has the gateway mint a JWT for the Actor that sent the
-// request, bound to audience, and exchange it at token_url (RFC 8693). The
-// returned access token becomes the header value.
+// TokenExchangeSource has the gateway mint an actor JWT and exchange it at
+// token_url (RFC 8693). The returned token becomes the header value.
 message TokenExchangeSource {
   // HTTPS URL of the token endpoint, with a DNS hostname and without userinfo,
   // query, or fragment. An https rule in the same policy must allow its host
@@ -910,14 +906,32 @@ message TokenExchangeSource {
   // +k8s:customValidation # format
   string token_url = 1;
 
-  // Becomes the actor JWT's only aud and the request's audience parameter.
+  // The actor JWT sent as the RFC 8693 subject_token.
   //
   // +k8s:required
-  // +k8s:minLength=1
-  // +k8s:maxLength=512
-  string audience = 2;
+  ActorJwtSource subject_actor_jwt = 2;
 
-  // The request's scope parameter, space-joined.
+  // RFC 8693 resource parameters, each sent as a separate form entry. Each
+  // entry must be an absolute URI without a fragment.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minLength=1
+  // +k8s:eachVal=+k8s:maxLength=2048
+  // +k8s:customValidation # absolute URI without fragment
+  repeated string resources = 3;
+
+  // RFC 8693 audience parameters, each sent as a separate form entry.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minLength=1
+  // +k8s:eachVal=+k8s:maxLength=512
+  repeated string audiences = 4;
+
+  // RFC 8693 scope parameter, space-joined.
   //
   // +k8s:optional
   // +k8s:maxItems=16
@@ -925,7 +939,43 @@ message TokenExchangeSource {
   // +k8s:eachVal=+k8s:minLength=1
   // +k8s:eachVal=+k8s:maxLength=256
   // +k8s:customValidation # RFC 6749 scope-token characters
-  repeated string scopes = 3;
+  repeated string scopes = 5;
+
+  // RFC 8693 requested_token_type parameter (for example,
+  // "urn:ietf:params:oauth:token-type:access_token"). Omitted from the form
+  // post when empty.
+  //
+  // +k8s:optional
+  // +k8s:maxLength=512
+  string requested_token_type = 6;
+
+  // Additional application/x-www-form-urlencoded parameters sent with the
+  // exchange request. Keys may repeat; reserved RFC 8693 parameter names
+  // (grant_type, subject_token, subject_token_type, actor_token,
+  // actor_token_type, resource, audience, scope, requested_token_type) are
+  // rejected. Intended for non-secret configuration (not client credentials).
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=atomic
+  // +k8s:customValidation # reject reserved RFC 8693 parameter names
+  repeated FormEntry additional_parameters = 7;
+}
+
+// FormEntry is a single key-value entry in an application/x-www-form-urlencoded
+// request body.
+message FormEntry {
+  // Parameter name.
+  //
+  // +k8s:required
+  // +k8s:maxLength=128
+  string key = 1;
+
+  // Parameter value.
+  //
+  // +k8s:required
+  // +k8s:maxLength=2048
+  string value = 2;
 }
 
 // ActorJwtSource has the gateway mint a JWT for the Actor that sent the

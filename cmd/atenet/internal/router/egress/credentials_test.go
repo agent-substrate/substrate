@@ -480,7 +480,11 @@ func TestTokenExchangeInjectionDenied(t *testing.T) {
 			h := injectionHandlerFor(replaceHeadersPolicy(leg, &ateapi.CredentialHeader{
 				Header:        "authorization",
 				Prefix:        "Bearer ",
-				TokenExchange: &ateapi.TokenExchangeSource{TokenUrl: "https://sts.example.com/token", Audience: "https://api.example.com"},
+				TokenExchange: &ateapi.TokenExchangeSource{
+					TokenUrl:        "https://sts.example.com/token",
+					SubjectActorJwt: &ateapi.ActorJwtSource{Audiences: []string{"https://sts.example.com"}, ExpirationSeconds: 900},
+					Audiences:       []string{"https://api.example.com"},
+				},
 			}), provider, "")
 			_, err := h.HandleRequestHeaders(context.Background(),
 				withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))

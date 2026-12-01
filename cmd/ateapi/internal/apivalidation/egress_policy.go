@@ -82,7 +82,7 @@ func validateEgressPolicyParentAtespace(actor *ateapi.ObjectRef, policy *ateapi.
 // and a port, whatever their protocols: the gateway would have no way to pick
 // one. Defaults are applied before validation, so an http rule left on 80
 // and an https rule left on 443 never tie. It also rejects a token exchange
-// in an http rule, and one whose token_url no https rule allows.
+// whose token_url no https rule allows.
 func ValidateCustom_EgressPolicy_Rules(_ context.Context, _ operation.Operation, p *field.Path, rules, _ []*ateapi.EgressRule) field.ErrorList {
 	type key struct {
 		pattern string
@@ -126,36 +126,33 @@ func validateTokenURLsAllowed(p *field.Path, rules []*ateapi.EgressRule) field.E
 		raw  string
 	}
 	var urls []tokenURL
-	var errs field.ErrorList
-	exchanges := 0
 	for i, rule := range rules {
-		// An http rule's headers leave the gateway in cleartext, so the
-		// exchanged token, often a broad cloud credential, would too.
-		for j, inj := range rule.GetHttp().GetEffects().GetReplaceHeaders() {
-			if inj.GetTokenExchange() != nil {
-				exchanges++
-				path := p.Index(i).Child("http", "effects", "replace_headers").Index(j).Child("token_exchange")
-				errs = append(errs, field.Forbidden(path, "token_exchange is allowed only in https rules, so the exchanged token is never sent in cleartext"))
-			}
-		}
-		for j, inj := range rule.GetHttps().GetEffects().GetReplaceHeaders() {
-			if src := inj.GetTokenExchange(); src != nil {
-				exchanges++
-				path := p.Index(i).Child("https", "effects", "replace_headers").Index(j).Child("token_exchange", "token_url")
-				urls = append(urls, tokenURL{path, src.GetTokenUrl()})
+		for _, leg := range []struct {
+			name    string
+			headers []*ateapi.CredentialHeader
+		}{
+			{"http", rule.GetHttp().GetEffects().GetReplaceHeaders()},
+			{"https", rule.GetHttps().GetEffects().GetReplaceHeaders()},
+		} {
+			for j, inj := range leg.headers {
+				if src := inj.GetTokenExchange(); src != nil {
+					path := p.Index(i).Child(leg.name, "effects", "replace_headers").Index(j).Child("token_exchange", "token_url")
+					urls = append(urls, tokenURL{path, src.GetTokenUrl()})
+				}
 			}
 		}
 	}
-	if exchanges > maxTokenExchanges {
-		tooMany := field.TooMany(p, exchanges, maxTokenExchanges)
+	if len(urls) > maxTokenExchanges {
+		tooMany := field.TooMany(p, len(urls), maxTokenExchanges)
 		tooMany.Detail = fmt.Sprintf("at most %d replace_headers entries may set token_exchange", maxTokenExchanges)
-		return append(errs, tooMany)
+		return field.ErrorList{tooMany}
 	}
 	if len(urls) == 0 {
-		return errs
+		return nil
 	}
 	// Invalid patterns are reported by the hostname checks.
 	policy, _ := egresspolicy.Compile(&ateapi.EgressPolicy{Rules: rules})
+	var errs field.ErrorList
 	for _, u := range urls {
 		dest, ok := egresspolicy.TokenURLDestination(u.raw)
 		if !ok {
@@ -287,6 +284,16 @@ func ValidateCustom_TokenExchangeSource_TokenUrl(_ context.Context, _ operation.
 	return nil
 }
 
+func ValidateCustom_TokenExchangeSource_Resources(_ context.Context, _ operation.Operation, p *field.Path, resources, _ []string) field.ErrorList {
+	var errs field.ErrorList
+	for i, raw := range resources {
+		if !validResourceURI(raw) {
+			errs = append(errs, field.Invalid(p.Index(i), raw, "must be an absolute URI without a fragment"))
+		}
+	}
+	return errs
+}
+
 func ValidateCustom_TokenExchangeSource_Scopes(_ context.Context, _ operation.Operation, p *field.Path, scopes, _ []string) field.ErrorList {
 	var errs field.ErrorList
 	for i, scope := range scopes {
@@ -295,6 +302,46 @@ func ValidateCustom_TokenExchangeSource_Scopes(_ context.Context, _ operation.Op
 		}
 	}
 	return errs
+}
+
+// reservedTokenExchangeParams are the RFC 8693 section 2.1 form parameters
+// managed by structured fields on TokenExchangeSource.
+var reservedTokenExchangeParams = map[string]bool{
+	"grant_type":           true,
+	"subject_token":        true,
+	"subject_token_type":   true,
+	"actor_token":          true,
+	"actor_token_type":     true,
+	"resource":             true,
+	"audience":             true,
+	"scope":                true,
+	"requested_token_type": true,
+}
+
+func ValidateCustom_TokenExchangeSource_AdditionalParameters(_ context.Context, _ operation.Operation, p *field.Path, params, _ []*ateapi.FormEntry) field.ErrorList {
+	var errs field.ErrorList
+	for i, entry := range params {
+		if entry == nil {
+			continue
+		}
+		if reservedTokenExchangeParams[entry.Key] {
+			errs = append(errs, field.Invalid(p.Index(i).Child("key"), entry.Key, "is a reserved RFC 8693 parameter name"))
+		}
+	}
+	return errs
+}
+
+// validResourceURI reports whether raw is an RFC 3986 section 4.3 absolute URI
+// without a fragment (RFC 8693 section 2.1).
+func validResourceURI(raw string) bool {
+	if raw == "" || strings.ContainsRune(raw, '#') || strings.ContainsAny(raw, " \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		return false
+	}
+	return u.Host != "" || u.Path != "" || u.Opaque != ""
 }
 
 // validScopeToken reports whether scope holds only RFC 6749 scope-token
