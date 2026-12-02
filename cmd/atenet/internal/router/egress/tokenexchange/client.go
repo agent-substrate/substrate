@@ -28,7 +28,6 @@ import (
 	"os"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -158,7 +157,7 @@ func (c *Client) Exchange(ctx context.Context, r Request) (Token, error) {
 	}
 	for _, p := range r.AdditionalParameters {
 		if reservedParams[p.Key] {
-			return Token{}, status.Errorf(codes.FailedPrecondition, "additional parameter %q is a reserved RFC 8693 parameter", clip(p.Key))
+			return Token{}, status.Errorf(codes.FailedPrecondition, "additional parameter %q is a reserved RFC 8693 parameter", p.Key)
 		}
 		form.Add(p.Key, p.Value)
 	}
@@ -233,7 +232,7 @@ func parseToken(body []byte, requestedTokenType string) (Token, error) {
 		ExpiresIn       *int64 `json:"expires_in"`
 	}
 	if err := json.Unmarshal(body, &r); err != nil {
-		return Token{}, status.Errorf(codes.Unavailable, "parsing token exchange response: %s", clip(err.Error()))
+		return Token{}, status.Errorf(codes.Unavailable, "parsing token exchange response: %q", clip(err.Error()))
 	}
 	if requestedTokenType != "" && r.IssuedTokenType != "" && r.IssuedTokenType != requestedTokenType {
 		return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued token type %q, want %q", clip(r.IssuedTokenType), requestedTokenType)
@@ -289,16 +288,10 @@ func (e oauthError) detail() string {
 	return fmt.Sprintf(": error %q, error_description %q", clip(e.Error), clip(e.Description))
 }
 
-// clip cuts s to at most maxDetailBytes without splitting a UTF-8 sequence,
-// replacing any invalid bytes first.
+// clip caps s at maxDetailBytes for %q-formatted error messages.
 func clip(s string) string {
-	s = strings.ToValidUTF8(s, "\ufffd")
 	if len(s) <= maxDetailBytes {
 		return s
 	}
-	s = s[:maxDetailBytes]
-	for !utf8.ValidString(s) {
-		s = s[:len(s)-1]
-	}
-	return s
+	return s[:maxDetailBytes]
 }

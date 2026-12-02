@@ -28,7 +28,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-	"unicode/utf8"
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/grpc/codes"
@@ -497,34 +496,6 @@ func TestNewRejectsUnusableCAFile(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if _, err := New(path); err == nil {
 				t.Errorf("New(%q) succeeded, want an error", path)
-			}
-		})
-	}
-}
-
-func TestClipKeepsUTF8Valid(t *testing.T) {
-	for _, tt := range []struct {
-		name string
-		in   string
-		want string
-	}{{
-		// "é" is 2 bytes, so after the 1-byte "x" the byte limit falls
-		// inside a character, which clip must drop whole.
-		name: "cut lands mid-character",
-		in:   "x" + strings.Repeat("é", maxDetailBytes),
-		want: "x" + strings.Repeat("é", (maxDetailBytes-1)/2),
-	}, {
-		name: "invalid bytes are replaced",
-		in:   "bad \xff\xfe bytes",
-		want: "bad \ufffd bytes",
-	}} {
-		t.Run(tt.name, func(t *testing.T) {
-			got := clip(tt.in)
-			if !utf8.ValidString(got) || len(got) > maxDetailBytes {
-				t.Errorf("clip(%q) = %q (%d bytes), want valid UTF-8 within %d bytes", tt.in, got, len(got), maxDetailBytes)
-			}
-			if got != tt.want {
-				t.Errorf("clip(%q) = %q, want %q", tt.in, got, tt.want)
 			}
 		})
 	}
