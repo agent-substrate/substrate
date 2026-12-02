@@ -44,27 +44,12 @@ func (p *Persistence) AcquireLease(ctx context.Context, key string) (*store.Leas
 	// Acquisition runs before any workflow step span opens, so log the
 	// query's duration to make this window attributable.
 	t := time.Now()
-	// PostgreSQL can still commit the INSERT after a cancel. Wait for it, up
-	// to leaseQueryTimeout past the cancel, and release the row if the caller
-	// is gone.
-	queryCtx, cancelQuery := context.WithCancel(context.WithoutCancel(ctx))
-	defer cancelQuery()
-	stop := context.AfterFunc(ctx, func() { time.AfterFunc(leaseQueryTimeout, cancelQuery) })
-	defer stop()
-	acquired, err := p.acquireLease(queryCtx, key, token, ttl)
+	acquired, err := p.acquireLease(ctx, key, token, ttl)
 	dAcquire := time.Since(t)
 	slog.InfoContext(ctx, "PostgreSQL lease acquisition finished",
 		slog.String("key", key),
 		slog.Bool("acquired", acquired && err == nil),
 		slog.Duration("acquire", dAcquire))
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		if err == nil && acquired {
-			if err := p.releaseLease(queryCtx, key, token); err != nil {
-				slog.WarnContext(ctx, "failed to release PostgreSQL lease of a canceled acquisition, relying on TTL to reclaim it", "key", key, "error", err)
-			}
-		}
-		return nil, fmt.Errorf("acquiring lease for %q: %w", key, ctxErr)
-	}
 	if err != nil {
 		return nil, err
 	}
@@ -134,8 +119,19 @@ func (p *Persistence) cleanupExpiredLeases(ctx context.Context) (int64, error) {
 }
 
 func (p *Persistence) acquireLease(ctx context.Context, key, token string, ttl time.Duration) (bool, error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, fmt.Errorf("acquiring lease for %q: %w", key, ctxErr)
+	}
+	// PostgreSQL can still commit the INSERT after a cancel. Wait for it, up
+	// to leaseQueryTimeout past the cancel, and release the row if the caller
+	// is gone.
+	queryCtx, cancelQuery := context.WithCancel(context.WithoutCancel(ctx))
+	defer cancelQuery()
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(leaseQueryTimeout, cancelQuery) })
+	defer stop()
+
 	var returnedKey string
-	err := p.pool.QueryRow(ctx, `
+	err := p.pool.QueryRow(queryCtx, `
 		INSERT INTO leases (key, token, expires_at)
 		VALUES ($1, $2, clock_timestamp() + make_interval(secs => $3))
 		ON CONFLICT (key) DO UPDATE
@@ -143,6 +139,15 @@ func (p *Persistence) acquireLease(ctx context.Context, key, token string, ttl t
 		    expires_at = EXCLUDED.expires_at
 		WHERE leases.expires_at <= clock_timestamp()
 		RETURNING key`, key, token, ttl.Seconds()).Scan(&returnedKey)
+
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if err == nil {
+			if releaseErr := p.releaseLease(queryCtx, key, token); releaseErr != nil {
+				slog.WarnContext(ctx, "failed to release PostgreSQL lease of a canceled acquisition, relying on TTL to reclaim it", "key", key, "error", releaseErr)
+			}
+		}
+		return false, fmt.Errorf("acquiring lease for %q: %w", key, ctxErr)
+	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
