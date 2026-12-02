@@ -202,18 +202,20 @@ func snapshotSharing(owner ateapi.SnapshotOwner) ateletpb.SnapshotSharing {
 }
 
 // ensureVolumesCreated provisions any actor volumes that have no storage
-// volume ID yet, records each as an ExternalVolume, and persists the
-// resulting volume state (even when creation partially failed, so progress is
-// not lost), returning the stored copy. An actor being deleted gets no new
-// volumes.
+// volume ID yet and records each as an ExternalVolume, returning the stored
+// actor. An actor being deleted gets no new volumes.
+//
+// The volume IDs are persisted before any record is written, so a volume
+// without an ID on the actor has no record. Each step persists the state it
+// got to even when it fails, so progress is not lost.
 func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate) (_ *ateapi.Actor, err error) {
 	ctx, done := stepSpan(ctx, "CreateVolumes")
 	defer func() { err = done(err) }()
 
-	pending := slices.ContainsFunc(actor.GetStatus().GetExternalVolumes().GetVolumes(), func(vol *ateapi.ActorExternalVolumeStatus) bool {
+	unprovisioned := slices.ContainsFunc(actor.GetStatus().GetExternalVolumes().GetVolumes(), func(vol *ateapi.ActorExternalVolumeStatus) bool {
 		return vol.GetStorageVolumeId() == ""
 	})
-	if !pending {
+	if !unprovisioned && !slices.ContainsFunc(actor.GetStatus().GetExternalVolumes().GetVolumes(), needsExternalVolumeRecord) {
 		markSkipped(ctx, "no volumes awaiting creation")
 		return actor, nil
 	}
@@ -221,26 +223,47 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 		return nil, apierror.FailedPrecondition("cannot create volumes for Actor %s in state %s", actorRef, st)
 	}
 
-	volumes, createErr := createActorVolumes(ctx, w.pluginRegistry, w.storageClassLister, w.store, w.gates, actor, actorTemplate, actor.GetStatus().GetExternalVolumes().GetVolumes())
-	// createActorVolumes reports the state it got to even when it fails, so both
-	// paths persist the same field.
-	updatePrecondition := store.PreconditionFrom(actor)
-	persistVolumes := func(toUpdate *ateapi.Actor) error {
+	if unprovisioned {
+		volumes, createErr := createActorVolumes(ctx, w.pluginRegistry, w.storageClassLister, actor.GetMetadata().GetUid(), actorTemplate, actor.GetStatus().GetExternalVolumes().GetVolumes())
+		stored, updateErr := w.persistActorVolumes(ctx, actorRef, actor, volumes)
+		if createErr != nil {
+			if updateErr != nil {
+				slog.ErrorContext(ctx, "failed to update actor volumes on volume creation failure in resume", slog.Any("error", updateErr))
+			}
+			return nil, createErr
+		}
+		if updateErr != nil {
+			return nil, updateErr
+		}
+		actor = stored
+	}
+
+	volumes, recordErr := recordActorVolumes(ctx, w.store, w.gates, actor, actor.GetStatus().GetExternalVolumes().GetVolumes())
+	stored, updateErr := w.persistActorVolumes(ctx, actorRef, actor, volumes)
+	if recordErr != nil {
+		if updateErr != nil {
+			slog.ErrorContext(ctx, "failed to update actor volumes on ExternalVolume record failure in resume", slog.Any("error", updateErr))
+		}
+		return nil, recordErr
+	}
+	if updateErr != nil {
+		return nil, updateErr
+	}
+	return stored, nil
+}
+
+// persistActorVolumes stores volumes as the actor's external volumes and
+// returns the stored actor.
+func (w *ActorWorkflow) persistActorVolumes(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, volumes []*ateapi.ActorExternalVolumeStatus) (*ateapi.Actor, error) {
+	precondition := store.PreconditionFrom(actor)
+	stored, err := w.store.UpdateActor(ctx, actorRef, precondition, func(toUpdate *ateapi.Actor) error {
 		toUpdate.Status.ExternalVolumes = externalVolumesStatus(volumes)
 		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("while updating actor volumes: %w", actorWriteError(actorRef, precondition.UID, err))
 	}
-	if createErr != nil {
-		// Even if volume creation failed, we still want to persist any updated volume state.
-		if _, updateErr := w.store.UpdateActor(ctx, actorRef, updatePrecondition, persistVolumes); updateErr != nil {
-			slog.ErrorContext(ctx, "failed to update actor volumes on volume creation failure in resume", slog.Any("error", updateErr))
-		}
-		return nil, createErr
-	}
-	storedActor, updateErr := w.store.UpdateActor(ctx, actorRef, updatePrecondition, persistVolumes)
-	if updateErr != nil {
-		return nil, fmt.Errorf("while updating actor after volume creation: %w", actorWriteError(actorRef, updatePrecondition.UID, updateErr))
-	}
-	return storedActor, nil
+	return stored, nil
 }
 
 // ensureWorkerAssigned assigns a worker and leaves the actor RESUMING.

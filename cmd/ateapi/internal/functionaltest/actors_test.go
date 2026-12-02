@@ -1929,8 +1929,8 @@ func TestResumeActor_VolumeAttachFails(t *testing.T) {
 
 // Resumes an actor whose template has two external volumes while the volume
 // plugin fails the second CreateVolume. The request fails with INTERNAL, and
-// the actor stays SUSPENDED, recording the volume that was created. Only that
-// volume has an ExternalVolume. Deleting the actor succeeds (OK) and leaves
+// the actor stays SUSPENDED, recording the volume that was created. No volume
+// has an ExternalVolume yet. Deleting the actor succeeds (OK) and leaves
 // the volume plugin with no volumes and the atespace with no ExternalVolumes.
 // The resume retries while ate-api catches up.
 func TestResumeActor_VolumeCreateFailsThenDelete(t *testing.T) {
@@ -1966,8 +1966,7 @@ func TestResumeActor_VolumeCreateFailsThenDelete(t *testing.T) {
 	if diff := cmp.Diff(wantVolumes, h.Volumes.List(), cmpopts.EquateEmpty()); diff != "" {
 		t.Errorf("volumes after a failed CreateVolume (-want +got):\n%s", diff)
 	}
-	wantRecords := []string{h.GetActor(ref).GetStatus().GetExternalVolumes().GetVolumes()[0].GetExternalVolume().GetName()}
-	if diff := cmp.Diff(wantRecords, externalVolumeNames(t, h, as)); diff != "" {
+	if diff := cmp.Diff([]string(nil), externalVolumeNames(t, h, as)); diff != "" {
 		t.Errorf("ExternalVolumes after a failed CreateVolume (-want +got):\n%s", diff)
 	}
 

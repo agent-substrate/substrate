@@ -2183,13 +2183,22 @@ func TestEnsureVolumesCreated(t *testing.T) {
 		}},
 	}
 	tests := []struct {
-		name        string
-		state       ateapi.ActorState
-		wantCode    codes.Code
-		wantCreates int
+		name  string
+		state ateapi.ActorState
+		// storageVolumeID is the volume ID the actor holds beforehand.
+		storageVolumeID string
+		// recordTaken puts another volume's ExternalVolume under the name
+		// the actor's record would get.
+		recordTaken     bool
+		wantCode        codes.Code
+		wantCreates     int
+		wantProvisioned bool
+		wantRecorded    bool
 	}{
-		{"suspended actor gets its volume", ateapi.ActorState_ACTOR_STATE_SUSPENDED, codes.OK, 1},
-		{"deleting actor gets no volume", ateapi.ActorState_ACTOR_STATE_DELETING, codes.FailedPrecondition, 0},
+		{name: "suspended actor gets its volume and a record", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, wantCreates: 1, wantProvisioned: true, wantRecorded: true},
+		{name: "deleting actor gets no volume", state: ateapi.ActorState_ACTOR_STATE_DELETING, wantCode: codes.FailedPrecondition},
+		{name: "provisioned volume without a record gets one", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, storageVolumeID: "disk-1", wantProvisioned: true, wantRecorded: true},
+		{name: "a failed record keeps the volume ID on the actor", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, recordTaken: true, wantCode: codes.FailedPrecondition, wantCreates: 1, wantProvisioned: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2200,12 +2209,21 @@ func TestEnsureVolumesCreated(t *testing.T) {
 				Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1"},
 				Status: &ateapi.ActorStatus{
 					State:           tt.state,
-					ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{{Name: "data", VolumeType: "mock"}}},
+					ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{{Name: "data", VolumeType: "mock", StorageVolumeId: tt.storageVolumeID}}},
 				},
 			})
 			actor, err := persistence.GetActor(ctx, actorRef)
 			if err != nil {
 				t.Fatalf("GetActor: %v", err)
+			}
+			if tt.recordTaken {
+				if _, err := persistence.CreateExternalVolume(ctx, &ateapi.ExternalVolume{
+					Metadata:   &ateapi.ResourceMetadata{Atespace: "team-a", Name: provisionedExternalVolumeName(actor.GetMetadata().GetUid(), "data")},
+					VolumeId:   "somebody-elses-disk",
+					DriverName: "mock",
+				}); err != nil {
+					t.Fatalf("CreateExternalVolume: %v", err)
+				}
 			}
 
 			plugin := &createCountingVolumePlugin{}
@@ -2229,8 +2247,21 @@ func TestEnsureVolumesCreated(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetActor: %v", err)
 			}
-			if provisioned := stored.GetStatus().GetExternalVolumes().GetVolumes()[0].GetStorageVolumeId() != ""; provisioned != (tt.wantCreates > 0) {
-				t.Errorf("stored volume provisioned = %t, want %t", provisioned, tt.wantCreates > 0)
+			vol := stored.GetStatus().GetExternalVolumes().GetVolumes()[0]
+			if provisioned := vol.GetStorageVolumeId() != ""; provisioned != tt.wantProvisioned {
+				t.Errorf("stored volume provisioned = %t, want %t", provisioned, tt.wantProvisioned)
+			}
+			if recorded := vol.GetExternalVolume() != nil; recorded != tt.wantRecorded {
+				t.Errorf("stored volume names an ExternalVolume = %t, want %t", recorded, tt.wantRecorded)
+			}
+			if tt.wantRecorded {
+				record, err := persistence.GetExternalVolume(ctx, resources.ExternalVolumeRefFromObjectRef(vol.GetExternalVolume()))
+				if err != nil {
+					t.Fatalf("GetExternalVolume: %v", err)
+				}
+				if record.GetVolumeId() != vol.GetStorageVolumeId() {
+					t.Errorf("ExternalVolume volume_id = %q, want the actor's %q", record.GetVolumeId(), vol.GetStorageVolumeId())
+				}
 			}
 		})
 	}
