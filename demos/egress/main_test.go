@@ -36,6 +36,7 @@ import (
 	"github.com/gorilla/websocket"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 
 	"go.ate.dev/substrate/internal/proto/grpcechopb"
 	"go.ate.dev/substrate/internal/testcert"
@@ -480,14 +481,14 @@ func (echoServer) EchoBidi(stream grpc.BidiStreamingServer[grpcechopb.EchoReques
 }
 
 // startEchoServer serves Echo on loopback and returns its host:port.
-func startEchoServer(t *testing.T) string {
+func startEchoServer(t *testing.T, opts ...grpc.ServerOption) string {
 	t.Helper()
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatalf("listening on loopback: %v", err)
 	}
-	server := grpc.NewServer()
+	server := grpc.NewServer(opts...)
 	grpcechopb.RegisterEchoServer(server, echoServer{})
 	go func() {
 		if err := server.Serve(listener); err != nil {
@@ -585,6 +586,24 @@ func TestGRPCBidi(t *testing.T) {
 	// e2e's two assertions cannot pass on each other's data.
 	if got.Stream != nil {
 		t.Errorf("stream = %+v, want none for a request with no streamCount", got.Stream)
+	}
+}
+
+// With tls the call verifies the server, which is what lets the e2e read a
+// successful call as proof of the certificate the actor saw. The server here
+// has a certificate the default roots do not trust.
+func TestGRPCOverTLSVerifiesTheServer(t *testing.T) {
+	material := testcert.NewServerTLS(t, net.ParseIP("127.0.0.1"))
+	certificate, err := tls.X509KeyPair(material.Certificate, material.PrivateKey)
+	if err != nil {
+		t.Fatalf("loading server certificate: %v", err)
+	}
+	target := startEchoServer(t, grpc.Creds(credentials.NewTLS(&tls.Config{Certificates: []tls.Certificate{certificate}})))
+
+	recorder, got := postGRPC(t, fmt.Sprintf(`{"target":%q,"tls":true,"message":"hello"}`, target))
+
+	if recorder.Code != http.StatusBadGateway || got.Code != codes.Unavailable.String() || !strings.Contains(got.Error, "certificate") {
+		t.Errorf("status = %d, body = %+v; want %d, code Unavailable and a certificate error", recorder.Code, got, http.StatusBadGateway)
 	}
 }
 
