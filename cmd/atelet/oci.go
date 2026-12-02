@@ -26,6 +26,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	providerclient "github.com/ai-on-gke/image-provider-plugin/client"
@@ -41,6 +42,7 @@ import (
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"golang.org/x/sync/errgroup"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
@@ -51,18 +53,28 @@ const (
 
 	// providerReleaseTimeout bounds one ReleaseImage call. Releases run on a
 	// context detached from the caller, so a failed or cancelled request still
-	// returns its leases.
+	// removes its holders.
 	providerReleaseTimeout = 30 * time.Second
-	// providerCanProvideTimeout and providerPrepareTimeout bound the plugin
-	// calls that prepare an image, so a hung plugin leaves the image cache
-	// the rest of the caller's time to pull it.
-	providerCanProvideTimeout = 5 * time.Second
-	providerPrepareTimeout    = time.Minute
+	// providerFailedReleaseTimeout bounds the release after a failed
+	// PrepareImage, so a hung plugin delays the cache pull less. The periodic reconcile drops a holder
+	// whose release does not finish.
+	providerFailedReleaseTimeout = 5 * time.Second
+	// providerCanProvideTimeout, providerSetCredentialsTimeout and
+	// providerPrepareTimeout bound the plugin calls that prepare an image, so
+	// a hung plugin leaves the image cache the rest of the caller's time to
+	// pull it. providerSetCredentialsTimeout includes the credential lookup.
+	providerCanProvideTimeout     = 5 * time.Second
+	providerSetCredentialsTimeout = 10 * time.Second
+	providerPrepareTimeout        = time.Minute
 )
 
 // errProviderDeclined reports that the image provider plugin does not serve
 // an image, which is not a failure of the plugin.
 var errProviderDeclined = errors.New("the image provider plugin declined the image")
+
+// errCredentialLookup reports that atelet could not resolve the registry
+// credentials of an image.
+var errCredentialLookup = errors.New("resolving registry credentials")
 
 // imageSource resolves container and volume images. With the
 // ImageProviderPlugin preview gate on, it asks the image provider plugin first
@@ -74,28 +86,30 @@ type imageSource struct {
 	provider providerclient.Client
 	// gates holds the --preview gates.
 	gates *preview.Gates
-	// leases tracks the provider leases taken but not yet recorded in a spec.
-	leases      *providerLeaseTracker
+	// holders tracks the provider holders added but not yet recorded in a
+	// spec.
+	holders *providerHolderTracker
+	// creds records the auth keys whose credentials the plugin holds.
+	creds       *providerCredentials
 	instruments *Instruments
 }
 
 // ensure returns ref's image. A digest ref already in the cache is served from
-// it. If the provider prepares the image, it does so under the lease leaseID,
-// and the Image's LeaseID is set. The caller releases the lease with release.
-func (s imageSource) ensure(ctx context.Context, ref, leaseID string) (*imagecache.Image, error) {
+// it. If the provider prepares the image, it adds the holder holderID, and the
+// Image's HolderID is set. The caller removes the holder with release.
+func (s imageSource) ensure(ctx context.Context, ref, holderID string) (*imagecache.Image, error) {
 	if s.provider == nil || !s.gates.IsEnabled(preview.GateImageProviderPlugin) {
 		return s.cache.EnsureImage(ctx, ref)
 	}
 	if img, err := s.cache.CachedImage(ctx, ref); err != nil || img != nil {
 		return img, err
 	}
-	// Leases with the same auth key share credentials, which atelet refreshes
-	// per auth key.
-	authKey, err := providerclient.AuthKey(ref)
-	if err != nil {
-		return nil, err
+	img, d, err := s.prepare(ctx, ref, holderID)
+	if err != nil && ctx.Err() != nil {
+		// The caller gave up, for example because a sibling container
+		// failed. That is not a failure of the plugin.
+		return nil, ctx.Err()
 	}
-	img, d, err := s.prepare(ctx, ref, leaseID, authKey)
 	if errors.Is(err, providerclient.ErrNoPlugin) {
 		return s.cache.EnsureImage(ctx, ref)
 	}
@@ -112,14 +126,18 @@ func (s imageSource) ensure(ctx context.Context, ref, leaseID string) (*imagecac
 }
 
 // pluginOutcome classifies prepare's error for ate.imageprovider.requests.
-// A failed call reports its gRPC status code, and an answer atelet rejected
-// reports invalid_result.
+// A failed call reports its gRPC status code, a failed credential lookup
+// reports keychain, and an answer atelet rejected reports invalid_result.
 func pluginOutcome(err error) (outcome, errorType string) {
 	switch {
 	case err == nil:
 		return ateattr.ImageProviderOutcomeSuccess, ""
 	case errors.Is(err, errProviderDeclined):
 		return ateattr.ImageProviderOutcomeDeclined, ""
+	case isCredentialError(err):
+		return ateattr.ImageProviderOutcomeError, codes.FailedPrecondition.String()
+	case errors.Is(err, errCredentialLookup):
+		return ateattr.ImageProviderOutcomeError, "keychain"
 	}
 	if st, ok := status.FromError(err); ok {
 		return ateattr.ImageProviderOutcomeError, st.Code().String()
@@ -127,15 +145,21 @@ func pluginOutcome(err error) (outcome, errorType string) {
 	return ateattr.ImageProviderOutcomeError, "invalid_result"
 }
 
-// prepare has the provider prepare ref's layers under the lease leaseID with
-// authKey, and returns how long the plugin calls took. It returns an error wrapping
-// errProviderDeclined if the provider does not serve ref, and
-// providerclient.ErrNoPlugin if no plugin socket exists.
-func (s imageSource) prepare(ctx context.Context, ref, leaseID, authKey string) (*imagecache.Image, time.Duration, error) {
+// isCredentialError reports whether PrepareImage failed because the plugin
+// holds no credentials for the auth key or the registry rejected them.
+func isCredentialError(err error) bool {
+	return errors.Is(err, providerclient.ErrCredentialsRequired) || errors.Is(err, providerclient.ErrCredentialsRejected)
+}
+
+// prepare has the provider prepare ref's layers and add the holder holderID,
+// and returns how long the plugin calls took. After a credential error, it
+// sets fresh credentials and tries once more, if it has any to send. It
+// returns an error wrapping errProviderDeclined if the provider does not
+// serve ref, and providerclient.ErrNoPlugin if no plugin socket exists.
+func (s imageSource) prepare(ctx context.Context, ref, holderID string) (*imagecache.Image, time.Duration, error) {
 	start := time.Now()
-	req := &providerclient.PrepareRequest{ImageRef: ref, LeaseID: leaseID, AuthKey: authKey}
 	canCtx, cancel := context.WithTimeout(ctx, providerCanProvideTimeout)
-	ok, err := s.provider.CanProvide(canCtx, req)
+	ok, err := s.provider.CanProvide(canCtx, &providerclient.PrepareRequest{ImageRef: ref})
 	cancel()
 	if err != nil {
 		return nil, time.Since(start), err
@@ -143,35 +167,111 @@ func (s imageSource) prepare(ctx context.Context, ref, leaseID, authKey string) 
 	if !ok {
 		return nil, time.Since(start), errProviderDeclined
 	}
-	s.leases.take(leaseID)
-	// Only PrepareImage gets registry credentials, for an image the plugin
-	// agreed to serve.
-	prepCtx, cancel := context.WithTimeout(ctx, providerPrepareTimeout)
-	res, err := s.provider.PrepareImage(prepCtx, req)
-	cancel()
-	d := time.Since(start)
-	if err != nil {
-		// The plugin may have taken the lease before the call failed, for
-		// example on a timeout.
-		s.release(ctx, leaseID)
+	var res *providerclient.PrepareResult
+	authKey, err := s.setCredentials(ctx, ref, false)
+	if err == nil {
+		res, err = s.prepareImage(ctx, ref, holderID, authKey)
 	}
+	if isCredentialError(err) {
+		freshKey, setErr := s.setCredentials(ctx, ref, true)
+		switch {
+		case setErr != nil:
+			err = setErr
+		case freshKey != "":
+			slog.InfoContext(ctx, "Image provider plugin needs fresh credentials; retrying with them",
+				slog.String("image", ref), slog.String("provider", s.provider.Name()), slog.Any("err", err))
+			res, err = s.prepareImage(ctx, ref, holderID, freshKey)
+		}
+	}
+	d := time.Since(start)
 	if errors.Is(err, providerclient.ErrNotSupported) {
 		return nil, d, fmt.Errorf("%w: %w", errProviderDeclined, err)
 	}
 	if err != nil {
 		return nil, d, err
 	}
-	img, err := streamedImage(res, ref, leaseID)
+	img, err := streamedImage(res, ref, holderID)
 	if err != nil {
-		s.release(ctx, leaseID)
+		s.release(ctx, holderID)
 		return nil, d, err
 	}
 	return img, d, nil
 }
 
-// streamedImage converts the provider's result for ref, held under the lease
-// leaseID. It rejects a digest that differs from the one ref pins.
-func streamedImage(res *providerclient.PrepareResult, ref, leaseID string) (*imagecache.Image, error) {
+// prepareImage calls PrepareImage with authKey. On failure, it removes the
+// holder.
+func (s imageSource) prepareImage(ctx context.Context, ref, holderID, authKey string) (*providerclient.PrepareResult, error) {
+	// The holder is tracked before PrepareImage stamps its sequence, so a
+	// reconcile either lists it or snapshots an earlier sequence.
+	s.holders.take(holderID)
+	prepCtx, cancel := context.WithTimeout(ctx, providerPrepareTimeout)
+	res, err := s.provider.PrepareImage(prepCtx, &providerclient.PrepareRequest{ImageRef: ref, HolderID: holderID, AuthKey: authKey})
+	cancel()
+	if err != nil {
+		// The plugin may have added the holder before the call failed, for
+		// example on a timeout.
+		s.releaseWithin(ctx, holderID, providerFailedReleaseTimeout)
+		if authKey != "" && errors.Is(err, providerclient.ErrCredentialsRequired) {
+			s.creds.drop(authKey)
+		}
+		return nil, err
+	}
+	return res, nil
+}
+
+// setCredentials sends the plugin the credentials of ref's auth key, unless
+// it holds them already and fresh is false. It returns the auth key for
+// PrepareImage, or "" when atelet has no credentials for ref, for example for
+// a public repository.
+func (s imageSource) setCredentials(ctx context.Context, ref string, fresh bool) (string, error) {
+	// Holders with the same auth key share credentials.
+	authKey, err := providerclient.AuthKey(ref)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", errCredentialLookup, err)
+	}
+	if !fresh && s.creds.has(authKey) {
+		return authKey, nil
+	}
+	if s.creds.isUnsupported() {
+		// PrepareImage serves a public image without credentials, and
+		// reports a private one as needing them.
+		if !fresh {
+			return "", nil
+		}
+		return "", fmt.Errorf("%w: SetCredentials", providerclient.ErrNotSupported)
+	}
+	setCtx, cancel := context.WithTimeout(ctx, providerSetCredentialsTimeout)
+	_, err = s.provider.SetCredentials(setCtx, &providerclient.SetCredentialsRequest{AuthKey: authKey, ImageRef: ref})
+	cancel()
+	switch {
+	case errors.Is(err, providerclient.ErrNoCredentials):
+		return "", nil
+	case status.Code(err) == codes.Unavailable:
+		// The plugin stored the credentials but could not give them to its
+		// provider yet. PrepareImage tells whether they work, and the next
+		// one sets them again.
+		slog.WarnContext(ctx, "Image provider plugin could not use the credentials yet",
+			slog.String("auth_key", authKey), slog.String("provider", s.provider.Name()), slog.Any("err", err))
+		return authKey, nil
+	case errors.Is(err, providerclient.ErrNotSupported):
+		slog.WarnContext(ctx, "Image provider plugin cannot take registry credentials; atelet declines private images until it reports a new instance_id",
+			slog.String("auth_key", authKey), slog.String("provider", s.provider.Name()), slog.Any("err", err))
+		s.creds.setUnsupported()
+		return "", err
+	case err != nil:
+		if _, ok := status.FromError(err); !ok {
+			// The client resolves the credentials with its keychain.
+			return "", fmt.Errorf("%w: %w", errCredentialLookup, err)
+		}
+		return "", err
+	}
+	s.creds.add(authKey)
+	return authKey, nil
+}
+
+// streamedImage converts the provider's result for ref, held by holderID. It
+// rejects a digest that differs from the one ref pins.
+func streamedImage(res *providerclient.PrepareResult, ref, holderID string) (*imagecache.Image, error) {
 	if res.Rootfs == "" {
 		return nil, errors.New("the image provider plugin returned no rootfs")
 	}
@@ -185,24 +285,88 @@ func streamedImage(res *providerclient.PrepareResult, ref, leaseID string) (*ima
 	if pinned, err := name.NewDigest(ref); err == nil && pinned.DigestStr() != digest.String() {
 		return nil, fmt.Errorf("the image provider plugin returned digest %s for %s", digest, ref)
 	}
-	return &imagecache.Image{Digest: digest, Config: *res.Config, ProviderRootfs: res.Rootfs, LeaseID: leaseID}, nil
+	return &imagecache.Image{Digest: digest, Config: *res.Config, ProviderRootfs: res.Rootfs, HolderID: holderID}, nil
 }
 
-// release drops the provider lease leaseID. A failed release is logged.
-func (s imageSource) release(ctx context.Context, leaseID string) {
-	s.leases.forget(leaseID)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), providerReleaseTimeout)
+// release removes the provider holder holderID. A failed release is logged.
+func (s imageSource) release(ctx context.Context, holderID string) {
+	s.releaseWithin(ctx, holderID, providerReleaseTimeout)
+}
+
+// releaseWithin is release with a timeout for the ReleaseImage call.
+func (s imageSource) releaseWithin(ctx context.Context, holderID string, timeout time.Duration) {
+	s.holders.forget(holderID)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 	defer cancel()
-	if err := s.provider.ReleaseImage(ctx, &providerclient.ReleaseRequest{LeaseID: leaseID}); err != nil {
-		slog.WarnContext(ctx, "Failed to release an image provider lease",
-			slog.String("lease", leaseID), slog.String("provider", s.provider.Name()), slog.Any("err", err))
+	if err := s.provider.ReleaseImage(ctx, &providerclient.ReleaseRequest{HolderID: holderID}); err != nil {
+		slog.WarnContext(ctx, "Failed to remove an image provider holder",
+			slog.String("holder", holderID), slog.String("provider", s.provider.Name()), slog.Any("err", err))
 	}
 }
 
-// providerLeaseID names the provider lease on a container's image, or on the
-// image of its volume when volume is set. The name stays the same across runs
-// of the actor, so a retried PrepareImage takes no second lease.
-func providerLeaseID(actorUID, containerName, volume string) string {
+// providerCredentials records the auth keys whose credentials atelet set on
+// the running plugin, so it sets them once before the first PrepareImage.
+// The zero value is ready to use.
+type providerCredentials struct {
+	mu  sync.Mutex
+	set map[string]bool
+	// unsupported is set when the plugin answered SetCredentials with
+	// ErrNotSupported.
+	unsupported bool
+}
+
+func (c *providerCredentials) has(authKey string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.set[authKey]
+}
+
+func (c *providerCredentials) add(authKey string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.set == nil {
+		c.set = make(map[string]bool)
+	}
+	c.set[authKey] = true
+}
+
+// drop forgets authKeys, so the next PrepareImage with one sets its
+// credentials first.
+func (c *providerCredentials) drop(authKeys ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for _, k := range authKeys {
+		delete(c.set, k)
+	}
+}
+
+// reset forgets every auth key, and that the plugin does not implement
+// SetCredentials, for a plugin with a new instance_id.
+func (c *providerCredentials) reset() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	clear(c.set)
+	c.unsupported = false
+}
+
+// setUnsupported records that the plugin does not implement SetCredentials
+// or does not serve atelet's mount root.
+func (c *providerCredentials) setUnsupported() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.unsupported = true
+}
+
+func (c *providerCredentials) isUnsupported() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.unsupported
+}
+
+// providerHolderID names the provider holder on a container's image, or on
+// the image of its volume when volume is set. The name stays the same across
+// runs of the actor, so a retried PrepareImage adds no second holder.
+func providerHolderID(actorUID, containerName, volume string) string {
 	id := actorUID + "/" + containerName
 	if volume != "" {
 		id += "/" + volume
@@ -250,8 +414,8 @@ func resolveCapabilities(caps *ateletpb.Capabilities) []string {
 // prepareOCIDirectory resolves the container's image and writes the overlay
 // spec the worker composes its rootfs from. It returns the image and the
 // process's working directory, which the worker creates through the overlay.
-// The spec records which images hold provider leases; on failure, the leases
-// this call took are released.
+// The spec records the provider holders of its images; on failure, the
+// holders this call added are removed.
 func prepareOCIDirectory(ctx context.Context, images imageSource, actorUID, containerName, ref string, volumes []*ateletpb.Volume, volumeMounts []*ateletpb.VolumeMount) (_ *imagecache.Image, _ string, err error) {
 	tracer := otel.Tracer("prepareOCIDirectory")
 
@@ -288,19 +452,19 @@ func prepareOCIDirectory(ctx context.Context, images imageSource, actorUID, cont
 		if err == nil {
 			return
 		}
-		if img != nil && img.LeaseID != "" {
-			images.release(ctx, img.LeaseID)
+		if img != nil && img.HolderID != "" {
+			images.release(ctx, img.HolderID)
 		}
 		for _, v := range imageVolumes {
-			if v.LeaseID != "" {
-				images.release(ctx, v.LeaseID)
+			if v.HolderID != "" {
+				images.release(ctx, v.HolderID)
 			}
 		}
 	}()
 	g, gctx := errgroup.WithContext(ctx)
 	g.Go(func() error {
 		var err error
-		if img, err = images.ensure(gctx, ref, providerLeaseID(actorUID, containerName, "")); err != nil {
+		if img, err = images.ensure(gctx, ref, providerHolderID(actorUID, containerName, "")); err != nil {
 			return fmt.Errorf("while resolving image %q: %w", ref, err)
 		}
 		return nil
@@ -331,7 +495,7 @@ func prepareOCIDirectory(ctx context.Context, images imageSource, actorUID, cont
 	if err := imagecache.WriteSpec(bundlePath, &imagecache.OverlaySpec{
 		ImageDigest:  img.Digest.String(),
 		ImageRef:     ref,
-		LeaseID:      img.LeaseID,
+		HolderID:     img.HolderID,
 		LowerDirs:    img.LowerDirs(),
 		StoreLayers:  img.LayerDirs,
 		ExtraDirs:    extraDirs,
@@ -339,12 +503,12 @@ func prepareOCIDirectory(ctx context.Context, images imageSource, actorUID, cont
 	}); err != nil {
 		return nil, "", fmt.Errorf("while writing overlay spec: %w", err)
 	}
-	if img.LeaseID != "" {
-		images.leases.forget(img.LeaseID)
+	if img.HolderID != "" {
+		images.holders.forget(img.HolderID)
 	}
 	for _, v := range imageVolumes {
-		if v.LeaseID != "" {
-			images.leases.forget(v.LeaseID)
+		if v.HolderID != "" {
+			images.holders.forget(v.HolderID)
 		}
 	}
 	return img, cwd, nil
@@ -364,7 +528,7 @@ func resolveCwd(imageCfg *v1.Config) (string, error) {
 
 // resolveImageVolumes resolves the image behind every image-typed volume this
 // container mounts and returns what the overlay spec needs to compose each. On
-// failure, the provider leases it took are released.
+// failure, the provider holders it added are removed.
 func resolveImageVolumes(ctx context.Context, images imageSource, actorUID, containerName string, volumes []*ateletpb.Volume, volumeMounts []*ateletpb.VolumeMount) ([]imagecache.ImageVolumeOverlay, error) {
 	mounted := make(map[string]bool, len(volumeMounts))
 	for _, vm := range volumeMounts {
@@ -386,7 +550,7 @@ func resolveImageVolumes(ctx context.Context, images imageSource, actorUID, cont
 	for i, vol := range wanted {
 		g.Go(func() error {
 			volRef := vol.GetImage().GetReference()
-			img, err := images.ensure(gctx, volRef, providerLeaseID(actorUID, containerName, vol.GetName()))
+			img, err := images.ensure(gctx, volRef, providerHolderID(actorUID, containerName, vol.GetName()))
 			if err != nil {
 				return fmt.Errorf("while resolving image %q for volume %q: %w", volRef, vol.GetName(), err)
 			}
@@ -394,7 +558,7 @@ func resolveImageVolumes(ctx context.Context, images imageSource, actorUID, cont
 				Name:        vol.GetName(),
 				ImageDigest: img.Digest.String(),
 				ImageRef:    volRef,
-				LeaseID:     img.LeaseID,
+				HolderID:    img.HolderID,
 				LowerDirs:   img.LowerDirs(),
 				StoreLayers: img.LayerDirs,
 			}
@@ -403,8 +567,8 @@ func resolveImageVolumes(ctx context.Context, images imageSource, actorUID, cont
 	}
 	if err := g.Wait(); err != nil {
 		for _, v := range out {
-			if v.LeaseID != "" {
-				images.release(ctx, v.LeaseID)
+			if v.HolderID != "" {
+				images.release(ctx, v.HolderID)
 			}
 		}
 		return nil, err

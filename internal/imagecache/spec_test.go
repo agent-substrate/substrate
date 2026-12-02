@@ -102,7 +102,7 @@ func TestOverlaySpecRoundTrip(t *testing.T) {
 		},
 		"provider image, version 2": {
 			ImageRef:  "registry.example/app:1",
-			LeaseID:   "actor-1/app",
+			HolderID:  "actor-1/app",
 			LowerDirs: []string{"/var/lib/ate/image-provider/nydus/app"},
 			ExtraDirs: []string{"/run/ate"},
 			ImageVolumes: []ImageVolumeOverlay{{

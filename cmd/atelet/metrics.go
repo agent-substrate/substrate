@@ -27,10 +27,11 @@ import (
 )
 
 const (
-	restoreDurationMetric       = "ate.actor.restore.duration"
-	checkpointDurationMetric    = "ate.actor.checkpoint.duration"
-	imageProviderRequestsMetric = "ate.imageprovider.requests"
-	imageProviderDurationMetric = "ate.imageprovider.duration"
+	restoreDurationMetric                = "ate.actor.restore.duration"
+	checkpointDurationMetric             = "ate.actor.checkpoint.duration"
+	imageProviderRequestsMetric          = "ate.imageprovider.requests"
+	imageProviderDurationMetric          = "ate.imageprovider.duration"
+	imageProviderReconcileFailuresMetric = "ate.imageprovider.reconcile.failures"
 )
 
 // snapshotPhaseBuckets have to cover both ends of a phase breakdown: a warm OCI
@@ -41,10 +42,11 @@ var snapshotPhaseBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1
 // Instruments holds atelet's cold-start instruments. A nil *Instruments is a
 // valid no-op, so call sites need no guard.
 type Instruments struct {
-	restoreDuration       metric.Float64Histogram
-	checkpointDuration    metric.Float64Histogram
-	imageProviderRequests metric.Int64Counter
-	imageProviderDuration metric.Float64Histogram
+	restoreDuration                metric.Float64Histogram
+	checkpointDuration             metric.Float64Histogram
+	imageProviderRequests          metric.Int64Counter
+	imageProviderDuration          metric.Float64Histogram
+	imageProviderReconcileFailures metric.Int64Counter
 }
 
 func NewInstruments(meter metric.Meter) (*Instruments, error) {
@@ -80,18 +82,28 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 	imageProviderDuration, err := meter.Float64Histogram(
 		imageProviderDurationMetric,
 		metric.WithUnit("s"),
-		metric.WithDescription("Time the image provider plugin on the node takes to answer for one image: CanProvide and PrepareImage, without a pull into the image cache."),
+		metric.WithDescription("Time the image provider plugin on the node takes to answer for one image: CanProvide, SetCredentials and PrepareImage, without a pull into the image cache."),
 		metric.WithExplicitBucketBoundaries(snapshotPhaseBuckets...),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("create %s histogram: %w", imageProviderDurationMetric, err)
 	}
 
+	imageProviderReconcileFailures, err := meter.Int64Counter(
+		imageProviderReconcileFailuresMetric,
+		metric.WithUnit("{failure}"),
+		metric.WithDescription("Number of failed reconciles of the image provider plugin's holders on the node."),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("create %s counter: %w", imageProviderReconcileFailuresMetric, err)
+	}
+
 	return &Instruments{
-		restoreDuration:       restoreDuration,
-		checkpointDuration:    checkpointDuration,
-		imageProviderRequests: imageProviderRequests,
-		imageProviderDuration: imageProviderDuration,
+		restoreDuration:                restoreDuration,
+		checkpointDuration:             checkpointDuration,
+		imageProviderRequests:          imageProviderRequests,
+		imageProviderDuration:          imageProviderDuration,
+		imageProviderReconcileFailures: imageProviderReconcileFailures,
 	}, nil
 }
 
@@ -111,6 +123,16 @@ func (i *Instruments) recordImageProvider(ctx context.Context, provider, outcome
 	opt := metric.WithAttributes(attrs...)
 	i.imageProviderRequests.Add(ctx, 1, opt)
 	i.imageProviderDuration.Record(ctx, d.Seconds(), opt)
+}
+
+// recordImageProviderReconcileFailure records one failed reconcile of the
+// plugin's holders.
+func (i *Instruments) recordImageProviderReconcileFailure(ctx context.Context, provider, errorType string) {
+	if i == nil {
+		return
+	}
+	i.imageProviderReconcileFailures.Add(ctx, 1, metric.WithAttributes(
+		ateattr.ImageProviderKey.String(provider), ateattr.ErrorTypeKey.String(errorType)))
 }
 
 // snapshotOp is the dimension set shared by every phase of one restore or

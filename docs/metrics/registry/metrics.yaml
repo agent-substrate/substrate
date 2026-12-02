@@ -1767,7 +1767,8 @@ groups:
         requirement_level:
           conditionally_required: &imageprovider_error_type >
             The outcome is error. The key holds the gRPC status code of the
-            failed call, or invalid_result when atelet rejects the plugin's
+            failed call, keychain when atelet could not resolve the registry
+            credentials, or invalid_result when atelet rejects the plugin's
             answer.
 
   - id: metric.ate.imageprovider.duration
@@ -1778,7 +1779,8 @@ groups:
     stability: development
     brief: >
       The time the image provider plugin on the node takes to answer for one
-      image, CanProvide and PrepareImage, without a pull into the image cache.
+      image, CanProvide, SetCredentials and PrepareImage, without a pull into
+      the image cache.
     annotations:
       substrate:
         emitted_by: [atelet]
@@ -1793,6 +1795,34 @@ groups:
       - ref: error.type
         requirement_level:
           conditionally_required: *imageprovider_error_type
+
+  - id: metric.ate.imageprovider.reconcile.failures
+    type: metric
+    metric_name: ate.imageprovider.reconcile.failures
+    instrument: counter
+    unit: "{failure}"
+    stability: development
+    brief: >
+      The number of failed reconciles of the image provider plugin's holders on
+      the node.
+    note: >
+      atelet reconciles when the plugin reports a new instance_id and every 5
+      minutes, and retries a failed reconcile with a backoff from 2 seconds to
+      a minute. error.type holds the gRPC status code of the failed
+      ReconcileImages call, or overlay_spec when atelet could not read an
+      overlay spec. While reconciles fail, the plugin keeps holders whose
+      release failed.
+    annotations:
+      substrate:
+        emitted_by: [atelet]
+        golden_signals: [errors]
+        code_anchor: cmd/atelet/metrics.go
+        cuj: Does the image provider plugin hold exactly the holders atelet needs?
+    attributes:
+      - ref: ate.imageprovider.provider
+        requirement_level: required
+      - ref: error.type
+        requirement_level: required
 
   - id: metric.ate.filecache.size
     type: metric
