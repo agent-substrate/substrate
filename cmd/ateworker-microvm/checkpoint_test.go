@@ -22,6 +22,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,6 +38,11 @@ import (
 	"go.ate.dev/substrate/internal/actorlock"
 	"go.ate.dev/substrate/internal/actorlog"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/atunnel"
+	"go.ate.dev/substrate/internal/atunnel/egress"
+	"go.ate.dev/substrate/internal/atunnel/ingress"
+	"go.ate.dev/substrate/internal/linuxsys"
+	"go.ate.dev/substrate/internal/localca"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 )
 
@@ -126,9 +132,49 @@ func serveVMMPing(t *testing.T) string {
 	return sock
 }
 
+// testTunnel is an unstarted tunnel that tracks actor activations.
+func testTunnel(t *testing.T) *atunnel.Tunnel {
+	t.Helper()
+	ca, err := localca.GenerateCA("test", localca.KeyTypeECDSAP256, time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, err := ca.TLSCertificateChainPEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPEM, err := ca.TLSPrivateKeyPEM()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "bundle.pem")
+	trust := filepath.Join(dir, "trust.pem")
+	if err := os.WriteFile(bundle, append(certPEM, keyPEM...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(trust, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	in, err := ingress.NewServer(ingress.Config{
+		CredentialBundlePath: bundle,
+		TrustBundlePath:      trust,
+		AllowedClientID:      "spiffe://cluster.local/ns/ate-system/sa/atenet-router",
+		Upstream:             &url.URL{Scheme: "http", Host: "127.0.0.1"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	eg, err := egress.New(linuxsys.TCPOriginalDestination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &atunnel.Tunnel{Ingress: in, Egress: eg}
+}
+
 // A checkpoint that can't reach the VMM fails before it deactivates the
-// actor's networking, so the actor keeps serving. The service has no tunnel,
-// so reaching the deactivation panics; with a VMM that answers, it does.
+// actor's networking, so the actor keeps serving. Activating the actor's
+// ingress again succeeds only if the checkpoint deactivated it.
 func TestCheckpointReachesVMMBeforeDeactivating(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
@@ -146,10 +192,12 @@ func TestCheckpointReachesVMMBeforeDeactivating(t *testing.T) {
 			ra := liveVM(t)
 			ra.apiSocket = tc.socket(t)
 			run := func(t *testing.T) {
+				tun := testTunnel(t)
 				s := &AteWorkerService{
 					locks:       actorlock.New(),
 					inFlight:    actorlock.NewInFlight(),
 					actors:      map[string]*hostedActor{testActor.UID: {attribution: testActor, usage: testActivation()}},
+					tunnel:      tun,
 					actorLogger: actorlog.NewActorLogger(io.Discard, false),
 				}
 				s.setRunningVM(testActor.UID, ra)
@@ -162,16 +210,26 @@ func TestCheckpointReachesVMMBeforeDeactivating(t *testing.T) {
 					Fidelity:  ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
 				}
 
-				var err error
-				deactivated := func() (panicked bool) {
-					defer func() { panicked = recover() != nil }()
-					_, err = s.CheckpointWorkload(t.Context(), req)
-					return false
-				}()
-				if deactivated != tc.wantDeactivated {
-					t.Fatalf("reached deactivation = %v, want %v (err: %v)", deactivated, tc.wantDeactivated, err)
+				dial := func(context.Context, string, string) (net.Conn, error) {
+					return nil, errors.New("no sandbox")
 				}
-				if !tc.wantDeactivated {
+				if err := tun.ActivateIngress(testActor, dial); err != nil {
+					t.Fatal(err)
+				}
+
+				_, err := s.CheckpointWorkload(t.Context(), req)
+				reactivateErr := tun.ActivateIngress(testActor, dial)
+				if reactivateErr != nil && !strings.Contains(reactivateErr.Error(), "already active") {
+					t.Fatalf("ActivateIngress after the checkpoint = %v, want nil or already active", reactivateErr)
+				}
+				if deactivated := reactivateErr == nil; deactivated != tc.wantDeactivated {
+					t.Fatalf("deactivated = %v, want %v (err: %v)", deactivated, tc.wantDeactivated, err)
+				}
+				if tc.wantDeactivated {
+					if err == nil || !strings.Contains(err.Error(), "while pausing guest") {
+						t.Errorf("CheckpointWorkload = %v, want the pause to fail", err)
+					}
+				} else {
 					if got := apierror.Code(err); got != codes.Unavailable {
 						t.Errorf("apierror.Code(err) = %v, want %v (err: %v)", got, codes.Unavailable, err)
 					}
