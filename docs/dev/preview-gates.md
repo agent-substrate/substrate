@@ -10,6 +10,7 @@ Substrate's own components (atelet, atenet, atecontroller) dial ate-api with
 `preview.DialOptionsWithOptIn()`, so they are never blocked by the
 `Ate-Preview-Allowed` (`preview.Header`) check. ate-setup does the same when it
 is run with preview gates.
+Process-level gates that do not change an API use only the server-side switch.
 
 ## Adding a gate
 
@@ -152,9 +153,9 @@ Test gated code both with and without the gate.
   hack/run-e2e-kind.sh -v -args --preview=ALL
   ```
 
-  CI runs every e2e lane with preview gates both off and on, and requires
-  `--preview` to be passed (even as empty) so a lane cannot silently skip
-  every preview test.
+  CI runs e2e lanes with preview gates off and on where the cluster supports
+  both configurations. It requires `--preview` to be passed (even as empty) so
+  a lane cannot silently skip every preview test.
 
 ## Graduating or removing a gate
 
