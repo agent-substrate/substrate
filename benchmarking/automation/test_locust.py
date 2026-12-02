@@ -30,7 +30,7 @@ import controlplane
 import orchestrator
 import workers
 from testtypes import locust
-from workloads import deploy_sh, sweperf
+from workloads import deploy_sh, glutton_node, sweperf
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -192,6 +192,7 @@ class WorkloadsTest(unittest.TestCase):
 
         with mock.patch.object(deploy_sh, "install", side_effect=record("deploy_sh.install")) as deploy, \
              mock.patch.object(deploy_sh, "uninstall", side_effect=record("deploy_sh.uninstall")) as undeploy, \
+             mock.patch.object(glutton_node, "install", side_effect=record("glutton_node.install")) as node, \
              mock.patch.object(sweperf, "install", side_effect=record("sweperf.install")) as swe, \
              mock.patch.object(sweperf, "uninstall", side_effect=record("sweperf.uninstall")) as unswe, \
              mock.patch.object(workers, "install", side_effect=record("workers.install")) as pool, \
@@ -200,6 +201,7 @@ class WorkloadsTest(unittest.TestCase):
         got = {
             "deploy_sh.install": [c.args[0] for c in deploy.call_args_list],
             "deploy_sh.uninstall": [c.args[0] for c in undeploy.call_args_list],
+            "glutton_node.install": [c.args[0] for c in node.call_args_list],
             "sweperf.install": [c.args[0] for c in swe.call_args_list],
             "sweperf.uninstall": [c.args[0] for c in unswe.call_args_list],
             "workers.install": [c.args[0] for c in pool.call_args_list],
@@ -274,6 +276,35 @@ class WorkloadsTest(unittest.TestCase):
                 test = entry(file="/app/tests/sweperf.py", flags=flags)
                 self.assertEqual(self.installed(test)["sweperf.install"], [{"tasks": want}])
 
+    def test_glutton_template_picks_the_workload(self):
+        for fields, want in (
+            ({}, None),
+            ({"flags": ["--glutton-template", "glutton-durdir-data"]}, None),
+            (
+                {"flags": ["--glutton-template", "glutton-node"], "actorMemory": "1Gi", "workerWaitTimeout": "900"},
+                {"actorMemory": "1Gi", "workerWaitTimeout": 900},
+            ),
+            ({"flags": ["--glutton-template=glutton-node", "--mem-target", "512Mi"]}, {}),
+        ):
+            with self.subTest(fields=fields):
+                test = entry(file="/app/tests/glutton.py", **fields)
+                if want is None:
+                    # deploy.sh sets up the WorkerPool itself.
+                    self.assertEqual(self.installed(test), {"deploy_sh.install": [test]})
+                else:
+                    self.assertEqual(self.installed(test), {"glutton_node.install": [want], "workers.install": [test]})
+                    self.assertEqual(self.order, ["workers.install", "glutton_node.install"])
+
+    def test_glutton_invalid_template_or_timeout(self):
+        for fields, want in (
+            ({"flags": ["--glutton-template"]}, "--glutton-template needs a value"),
+            ({"flags": ["--glutton-template", "glutton-node"], "workerWaitTimeout": "abc"},
+             "workerWaitTimeout must be a whole number"),
+            ({"flags": ["--glutton-template", "glutton-node"], "actorMemory": "1GB"}, "actorMemory must be"),
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, want):
+                locust.check_workloads(entry(file="/app/tests/glutton.py", **fields))
+
     def test_sweperf_template_task_must_be_selected(self):
         test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["django-*"]})
         with self.assertRaisesRegex(ValueError, "task 'astropy-7336' is not among the selected tasks"):
@@ -287,8 +318,10 @@ class WorkloadsTest(unittest.TestCase):
         pool.assert_not_called()
 
     def test_check_workloads(self):
-        with open(REPO_ROOT / "benchmarking/automation/tests.yaml") as f:
-            tests = yaml.safe_load(f)["tests"]
+        tests = []
+        for path in ("tests.yaml", *glob.glob("baselines/*.yaml", root_dir=REPO_ROOT / "benchmarking/automation")):
+            with open(REPO_ROOT / "benchmarking/automation" / path) as f:
+                tests += yaml.safe_load(f)["tests"]
         for test in tests:
             if test["type"] == "locust":
                 with self.subTest(test=test["name"]):

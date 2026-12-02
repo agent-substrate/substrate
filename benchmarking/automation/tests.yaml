@@ -53,8 +53,9 @@
 #                  whether workloads/deploy.sh or workers.py deploys it.
 #                  Raise it for large workerCount fleets whose image pulls
 #                  or scheduling outrun the default. For
-#                  /app/tests/sweperf.py it is also the wait for each
-#                  golden snapshot.
+#                  /app/tests/sweperf.py, and /app/tests/glutton.py with
+#                  --glutton-template glutton-node, it is also the wait
+#                  for each golden snapshot.
 #   workloads      Optional. Config for the workloads the test's stub
 #                  installs; the stub defines its shape. For
 #                  /app/tests/sweperf.py: {tasks: [<task name or glob>]}

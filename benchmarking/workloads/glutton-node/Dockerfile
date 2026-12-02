@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# glutton-node: see server.js. deploy.sh builds and pushes this image when the
-# glutton-node template is deployed.
+# glutton-node: see server.js. The glutton_node workload in
+# benchmarking/automation/workloads builds it with the repo root as context.
 FROM node:24-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
 WORKDIR /app
-COPY server.js /app/server.js
+COPY benchmarking/workloads/glutton-node/server.js /app/server.js
 ENTRYPOINT ["node"]
 CMD ["/app/server.js"]
