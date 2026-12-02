@@ -192,8 +192,7 @@ spec:
     spec:
       serviceAccountName: atenet-router
       # Only the atenet-router container calls the Kubernetes API, so only it
-      # mounts the token (kube-api-access below). Envoy parses untrusted
-      # ingress traffic and must not hold it.
+      # mounts the token (kube-api-access below).
       automountServiceAccountToken: false
       # Budget for the full shutdown sequence: --drain-delay (13s, readiness
       # propagation) + the Envoy drain window (~15s) + the derived
@@ -417,8 +416,6 @@ spec:
                 matchLabels:
                   podcert.ate.dev/canarying: live
               path: trust-bundle.pem
-      # What automount would add, mounted only into the router container,
-      # since automount can't target one container.
       - name: kube-api-access
         projected:
           sources:

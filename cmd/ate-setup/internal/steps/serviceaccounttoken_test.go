@@ -120,9 +120,9 @@ func clientContainerName(pod systemPod) string {
 	return kubeAPIClients[pod.workload]
 }
 
-// checkClientToken checks that the client container gets a token with what
-// automount would give. Automount is complete by construction, so only a
-// hand-mounted token needs its path and files checked.
+// checkClientToken checks that the client container gets a token at the path
+// client-go reads, with the token, CA and namespace files. Automount always
+// provides these, so only a hand-mounted token is checked.
 func checkClientToken(t *testing.T, install systemInstall, pod systemPod, client corev1.Container) {
 	t.Helper()
 	if install.automountsToken(pod) {

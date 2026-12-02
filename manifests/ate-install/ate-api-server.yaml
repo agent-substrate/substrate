@@ -85,8 +85,7 @@ spec:
       # TODO: Add topologySpreadConstraints to spread replicas across nodes and zones.
       serviceAccountName: ate-api-server
       # Only ate-api-server calls the Kubernetes API, so only it mounts the
-      # token (kube-api-access below). The objectstore-plugin sidecar serves
-      # the credential exchange to every node and must not hold it.
+      # token (kube-api-access below).
       automountServiceAccountToken: false
       # Budget for the full shutdown sequence: --drain-delay (sized to cover
       # the readinessProbe below reaching NotReady, plus propagation) +
@@ -396,8 +395,6 @@ spec:
         secret:
           secretName: "postgres-server-ca"
           optional: true
-      # What automount would add, mounted only into ate-api-server, since
-      # automount can't target one container.
       - name: kube-api-access
         projected:
           sources:

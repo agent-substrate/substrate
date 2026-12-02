@@ -45,9 +45,6 @@ patches:
         path: /spec/template/metadata/annotations/prometheus.io~1scrape
       - op: remove
         path: /spec/template/metadata/annotations/prometheus.io~1port
-      - op: add
-        path: /spec/template/spec/automountServiceAccountToken
-        value: false
       # objectstore-plugin is atelet's only init container.
       - op: copy
         from: /spec/template/spec/initContainers/0/env

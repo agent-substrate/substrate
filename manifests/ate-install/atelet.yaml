@@ -144,8 +144,7 @@ spec:
     spec:
       serviceAccountName: atelet
       # Only atelet calls the Kubernetes API, so only it mounts the token
-      # (kube-api-access below). The objectstore-plugin sidecar must not hold
-      # it.
+      # (kube-api-access below).
       automountServiceAccountToken: false
       priorityClassName: system-cluster-critical
       # Budget for the full shutdown sequence: --drain-delay (0 for atelet) +
@@ -461,8 +460,6 @@ spec:
                 matchLabels:
                   podcert.ate.dev/canarying: live
               path: trust-bundle.pem
-      # What automount would add, mounted only into atelet, since automount
-      # can't target one container.
       - name: kube-api-access
         projected:
           sources:
