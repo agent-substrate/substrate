@@ -8,21 +8,6 @@ description: >
 
 # Installing Agent Substrate as an operator
 
-atelet adds `ate.dev/substrate-enabled=true` to its own Node after startup.
-The label identifies installed Substrate capability and can be used by node
-selectors. It does not report health. atelet retries failed updates with
-backoff and stops updating after success; a manually removed label is restored
-at the next atelet restart.
-
-atelet removes the label during graceful shutdown, retrying for up to 10 seconds.
-Rolling updates can temporarily remove the label until the replacement starts.
-If atelet is force-killed or the API server prevents cleanup, remove any remaining
-labels after uninstalling Substrate:
-
-```bash
-kubectl label nodes -l ate.dev/substrate-enabled=true ate.dev/substrate-enabled-
-```
-
 Every setting the installer reads can be supplied three ways: a flag, an
 environment variable, or a configuration document. This page describes the
 document, because it is the only one of the three an operator owns as a file,
@@ -433,3 +418,30 @@ on the host and is written to shell history, so a credential is supplied
 through the environment or through a file you can permission.
 
 The run report prints `<set>` for these rather than the value.
+
+## Node labels
+
+atelet adds `ate.dev/substrate-enabled=true` to its own Node after the gRPC
+server starts listening, following a random startup delay of up to 30 seconds
+to spread API traffic across fleet restarts. Kubernetes workloads can match
+this label in `nodeSelector` or `nodeAffinity` to schedule onto Substrate
+nodes, for example image pre-warming pods, image commit pods, or other
+node-side helper pods:
+
+```yaml
+nodeSelector:
+  ate.dev/substrate-enabled: "true"
+```
+
+The label indicates installed Substrate capability rather than node health.
+atelet retries failed updates with backoff until it succeeds. If the label is
+removed manually, atelet restores it on the next restart.
+
+atelet removes the label during graceful shutdown, retrying for up to 10 seconds.
+Rolling updates can temporarily remove the label until the replacement starts.
+If atelet is force-killed or the API server blocks cleanup, remove any remaining
+labels after uninstalling Substrate:
+
+```bash
+kubectl label nodes -l ate.dev/substrate-enabled=true ate.dev/substrate-enabled-
+```

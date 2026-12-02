@@ -28,6 +28,8 @@ rules:
 - apiGroups: [""]
   resources: ["pods"]
   verbs: ["get", "watch", "list"]
+# atelet labels its own Node with ate.dev/substrate-enabled=true after startup
+# and removes the label on graceful shutdown (see cmd/atelet/node_labels.go).
 - apiGroups: [""]
   resources: ["nodes"]
   verbs: ["get", "patch"]

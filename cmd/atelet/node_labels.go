@@ -16,8 +16,8 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"log/slog"
+	"math"
 	"math/rand/v2"
 	"time"
 
@@ -28,124 +28,187 @@ import (
 	corev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 )
 
-// substrateEnabledNodeLabel marks Substrate capability, not node health.
-const substrateEnabledNodeLabel = "ate.dev/substrate-enabled"
+const (
+	// substrateEnabledNodeLabel marks a node where atelet is installed.
+	substrateEnabledNodeLabel = "ate.dev/substrate-enabled"
 
-// labelNode marks this node as Substrate-enabled and removes the label on shutdown.
-func labelNode(
-	ctx context.Context,
-	nodes corev1.NodeInterface,
-	nodeName string,
-) {
-	// Spread API requests after a fleet restart.
-	timer := time.NewTimer(time.Nanosecond + rand.N(30*time.Second))
-	defer timer.Stop()
+	// substrateEnabledNodeLabelValue is the value written to substrateEnabledNodeLabel.
+	substrateEnabledNodeLabelValue = "true"
 
-	select {
-	case <-ctx.Done():
-	case <-timer.C:
-	}
+	// nodeLabelFieldManager identifies atelet's Node label patches in managedFields.
+	nodeLabelFieldManager = "atelet"
 
-	patch, err := json.Marshal(map[string]any{
-		"metadata": map[string]any{
-			"labels": map[string]string{
-				substrateEnabledNodeLabel: "true",
-			},
-		},
-	})
-	if err != nil {
-		slog.ErrorContext(ctx, "Failed to encode Substrate node label patch", slog.Any("err", err))
-		return
-	}
+	// nodeLabelMaxStartupJitter bounds the random startup delay to spread
+	// Node API requests after a fleet restart.
+	nodeLabelMaxStartupJitter = 30 * time.Second
 
-	backoff := wait.Backoff{
+	// nodeLabelRequestTimeout bounds each Get or Patch request while applying
+	// the startup label.
+	nodeLabelRequestTimeout = 10 * time.Second
+
+	// nodeLabelCleanupTimeout bounds label removal during graceful shutdown.
+	nodeLabelCleanupTimeout = 10 * time.Second
+)
+
+var (
+	// addNodeLabelPatch sets substrateEnabledNodeLabel on a Node via RFC 7396 merge patch.
+	addNodeLabelPatch = []byte(`{"metadata":{"labels":{"` + substrateEnabledNodeLabel + `":"` + substrateEnabledNodeLabelValue + `"}}}`)
+
+	// removeNodeLabelPatch deletes substrateEnabledNodeLabel from a Node via RFC 7396 merge patch.
+	removeNodeLabelPatch = []byte(`{"metadata":{"labels":{"` + substrateEnabledNodeLabel + `":null}}}`)
+
+	// nodeLabelBackoff configures capped exponential backoff for Node label
+	// requests. Steps is unbounded so Cap governs the ceiling while
+	// DelayFunc().Until retries until the context expires.
+	nodeLabelBackoff = wait.Backoff{
 		Duration: time.Second,
 		Factor:   2,
 		Jitter:   0.2,
-		Steps:    8,
+		Steps:    math.MaxInt,
 		Cap:      2 * time.Minute,
 	}
-	err = backoff.DelayFunc().Until(ctx, true, true, func(ctx context.Context) (bool, error) {
+)
+
+// nodeLabeler maintains substrateEnabledNodeLabel for a single Kubernetes Node.
+type nodeLabeler struct {
+	nodes    corev1.NodeInterface
+	nodeName string
+}
+
+// newNodeLabeler returns a nodeLabeler for nodeName.
+func newNodeLabeler(nodes corev1.NodeInterface, nodeName string) *nodeLabeler {
+	return &nodeLabeler{
+		nodes:    nodes,
+		nodeName: nodeName,
+	}
+}
+
+// startNodeLabeler marks nodeName as Substrate-enabled in the background and
+// removes the label when ctx is canceled. The returned channel closes once
+// cleanup returns.
+func startNodeLabeler(ctx context.Context, nodes corev1.NodeInterface, nodeName string) <-chan struct{} {
+	done := make(chan struct{})
+	labeler := newNodeLabeler(nodes, nodeName)
+	go func() {
+		defer close(done)
+		labeler.run(ctx)
+	}()
+
+	return done
+}
+
+// run applies the node label after startup jitter, waits for shutdown, and
+// removes the label before returning.
+func (l *nodeLabeler) run(ctx context.Context) {
+	if waitStartupJitter(ctx, nodeLabelMaxStartupJitter) {
+		l.ensure(ctx)
+		<-ctx.Done()
+	}
+	l.remove(ctx)
+}
+
+// ensure patches substrateEnabledNodeLabel onto the node, retrying with
+// backoff until the label is present or ctx is canceled.
+func (l *nodeLabeler) ensure(ctx context.Context) {
+	// Until returns only once the label is present or ctx is canceled.
+	_ = nodeLabelBackoff.DelayFunc().Until(ctx, true, true, func(ctx context.Context) (bool, error) {
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
 
-		requestCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		requestCtx, cancel := context.WithTimeout(ctx, nodeLabelRequestTimeout)
 		defer cancel()
 
-		node, err := nodes.Get(requestCtx, nodeName, metav1.GetOptions{})
+		node, err := l.nodes.Get(requestCtx, l.nodeName, metav1.GetOptions{})
 		if err != nil {
-			if ctx.Err() == nil {
-				slog.WarnContext(ctx, "Failed to get node for labeling",
-					slog.String("node", nodeName),
-					slog.Any("err", err))
+			if ctx.Err() != nil {
+				return false, ctx.Err()
 			}
+			slog.WarnContext(ctx, "Failed to get node for labeling",
+				slog.String("node", l.nodeName),
+				slog.Any("err", err))
 			return false, nil
 		}
 
-		if node.Labels[substrateEnabledNodeLabel] == "true" {
+		if node.Labels[substrateEnabledNodeLabel] == substrateEnabledNodeLabelValue {
 			return true, nil
 		}
 
-		_, err = nodes.Patch(
+		_, err = l.nodes.Patch(
 			requestCtx,
-			nodeName,
+			l.nodeName,
 			types.MergePatchType,
-			patch,
-			metav1.PatchOptions{},
+			addNodeLabelPatch,
+			metav1.PatchOptions{FieldManager: nodeLabelFieldManager},
 		)
 		if err != nil {
-			if ctx.Err() == nil {
-				slog.WarnContext(ctx, "Failed to label Substrate node",
-					slog.String("node", nodeName),
-					slog.Any("err", err))
+			if ctx.Err() != nil {
+				return false, ctx.Err()
 			}
+			slog.WarnContext(ctx, "Failed to label Substrate node",
+				slog.String("node", l.nodeName),
+				slog.Any("err", err))
 			return false, nil
 		}
 
+		slog.InfoContext(ctx, "Labeled node as Substrate-enabled",
+			slog.String("node", l.nodeName),
+			slog.String("label", substrateEnabledNodeLabel))
 		return true, nil
 	})
-	if err != nil && !wait.Interrupted(err) {
-		slog.ErrorContext(ctx, "Substrate node labeling stopped", slog.Any("err", err))
-	}
+}
 
-	<-ctx.Done()
-
-	patch, err = json.Marshal(map[string]any{
-		"metadata": map[string]any{
-			"labels": map[string]any{
-				substrateEnabledNodeLabel: nil,
-			},
-		},
-	})
-	if err != nil {
-		slog.ErrorContext(ctx, "Failed to encode Substrate node label removal", slog.Any("err", err))
-		return
-	}
-
-	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+// remove deletes substrateEnabledNodeLabel from the node during shutdown,
+// retrying within nodeLabelCleanupTimeout on a context detached from shutdown
+// cancellation.
+func (l *nodeLabeler) remove(ctx context.Context) {
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), nodeLabelCleanupTimeout)
 	defer cancel()
 
-	err = backoff.DelayFunc().Until(cleanupCtx, true, true, func(ctx context.Context) (bool, error) {
-		_, err := nodes.Patch(
+	err := nodeLabelBackoff.DelayFunc().Until(cleanupCtx, true, true, func(ctx context.Context) (bool, error) {
+		_, err := l.nodes.Patch(
 			ctx,
-			nodeName,
+			l.nodeName,
 			types.MergePatchType,
-			patch,
-			metav1.PatchOptions{},
+			removeNodeLabelPatch,
+			metav1.PatchOptions{FieldManager: nodeLabelFieldManager},
 		)
-		if err == nil || apierrors.IsNotFound(err) {
+		if err == nil {
+			slog.InfoContext(ctx, "Removed Substrate node label",
+				slog.String("node", l.nodeName),
+				slog.String("label", substrateEnabledNodeLabel))
+			return true, nil
+		}
+		if apierrors.IsNotFound(err) {
 			return true, nil
 		}
 
 		slog.WarnContext(ctx, "Failed to remove Substrate node label",
-			slog.String("node", nodeName),
+			slog.String("node", l.nodeName),
 			slog.Any("err", err))
 		return false, nil
 	})
 	if err != nil {
 		slog.ErrorContext(cleanupCtx, "Substrate node label removal timed out",
-			slog.String("node", nodeName),
+			slog.String("node", l.nodeName),
 			slog.Any("err", err))
+	}
+}
+
+// waitStartupJitter sleeps for a random duration in (0, maxDelay] and reports
+// whether the delay elapsed before ctx was canceled.
+func waitStartupJitter(ctx context.Context, maxDelay time.Duration) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+
+	timer := time.NewTimer(time.Nanosecond + rand.N(maxDelay))
+	defer timer.Stop()
+
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
 	}
 }

@@ -476,12 +476,6 @@ func main() {
 		serverboot.Fatal(ctx, "Failed to load atelet Pod identity", fmt.Errorf("credential bundle has no Pod identity"))
 	}
 
-	nodeLabelDone := make(chan struct{})
-	go func() {
-		defer close(nodeLabelDone)
-		labelNode(shutdownCtx, k8sClient.CoreV1().Nodes(), ateletIdentity.NodeName)
-	}()
-
 	// SandboxConfigs and WorkerPools feed the workerSandboxSyncer: the pools
 	// tell it which SandboxConfig each local worker uses.
 	//
@@ -561,6 +555,7 @@ func main() {
 	reflection.Register(svr)
 	slog.InfoContext(ctx, "WorkersManagerService listening", slog.Any("address", lis.Addr()))
 
+	nodeLabelDone := startNodeLabeler(shutdownCtx, k8sClient.CoreV1().Nodes(), ateletIdentity.NodeName)
 	drainDone := drainOnShutdown(shutdownCtx, svr, readiness)
 	if err := svr.Serve(lis); err != nil {
 		serverboot.Fatal(ctx, "Failed to serve", err)
