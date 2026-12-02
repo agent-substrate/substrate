@@ -45,9 +45,7 @@ USES_SHARED_WORKLOADS = True
 
 
 def teardown_workloads() -> None:
-    """Remove the workers. The orchestrator runs this after the test's
-    workloads are uninstalled, or after the sweep that retries a failed
-    uninstall, and in the sweep before each test."""
+    """Remove the workers (see testtypes/__init__.py for when it runs)."""
     workers.teardown()
 
 # The runner image's stub directory, and where the stubs are in the repo.

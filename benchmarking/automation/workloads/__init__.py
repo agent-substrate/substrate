@@ -72,7 +72,7 @@ def install_all(entries: Iterable[tuple[str, dict[str, Any]]]) -> None:
 
 
 def sweep_all() -> None:
-    """Sweep every workload. A failure is logged, not raised, so the other
+    """Sweep every workload. A failure is logged and the sweep goes on, so the other
     workloads are still swept."""
     for name, module in WORKLOADS.items():
         try:

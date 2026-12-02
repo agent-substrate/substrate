@@ -41,9 +41,9 @@ ATESPACE = "benchmark-workloads"
 POLL_INTERVAL_SECS = 5
 
 
-def apply(manifests: list[str], timeout_secs: int = 300) -> list[str]:
+def apply(manifests: list[str], timeout_secs: int = 300) -> None:
     """Create each manifest's ActorTemplate and wait until every golden
-    snapshot exists. Returns the template names. Raises ValueError for a
+    snapshot exists. Raises ValueError for a
     manifest outside the atespace, subprocess.CalledProcessError when
     building kubectl-ate, ko resolve or a create fails, and RuntimeError when
     another kubectl-ate call or a snapshot fails, or a snapshot times out."""
@@ -66,7 +66,6 @@ def apply(manifests: list[str], timeout_secs: int = 300) -> list[str]:
         for name in names:
             print(f"Waiting for the {ATESPACE}/{name} golden snapshot...", flush=True)
             _wait_ready(kubectl_ate, name, timeout_secs)
-    return names
 
 
 def names() -> list[str]:
@@ -122,17 +121,21 @@ def _run_unless(kubectl_ate: str, args: list[str], code: str) -> None:
 
 def _wait_ready(kubectl_ate: str, name: str, timeout_secs: int) -> None:
     deadline = time.monotonic() + timeout_secs
+    last_error = ""
     while time.monotonic() < deadline:
         got = subprocess.run(
             [kubectl_ate, "get", "actor-template", name, "-a", ATESPACE, "-o", "json"],
             capture_output=True,
             text=True,
         )
-        if got.returncode == 0:
+        if got.returncode:
+            last_error = got.stderr.strip()
+        else:
             status = json.loads(got.stdout).get("status", {}).get("goldenSnapshotStatus", {})
             if status.get("goldenTag", {}).get("name"):
                 return
             if status.get("errorMessage"):
                 raise RuntimeError(f"actor template {ATESPACE}/{name} failed: {status['errorMessage']}")
         time.sleep(POLL_INTERVAL_SECS)
-    raise RuntimeError(f"timed out waiting for actor template {ATESPACE}/{name} golden snapshot")
+    detail = f"; last kubectl-ate error: {last_error}" if last_error else ""
+    raise RuntimeError(f"timed out waiting for actor template {ATESPACE}/{name} golden snapshot{detail}")

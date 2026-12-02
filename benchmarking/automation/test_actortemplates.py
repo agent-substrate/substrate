@@ -83,7 +83,7 @@ class KubectlAteTest(unittest.TestCase):
             polls={"a": [snapshot(), snapshot("t1")], "b": [completed(1), snapshot("t2")]},
             results={("create", "atespace"): completed(1, stderr=EXISTS), ("delete",): completed(1, stderr=NOT_FOUND)},
         )
-        self.assertEqual(actortemplates.apply([MANIFEST_A, MANIFEST_B]), ["a", "b"])
+        actortemplates.apply([MANIFEST_A, MANIFEST_B])
         self.assertEqual(
             self.cmds,
             [
@@ -117,7 +117,12 @@ class KubectlAteTest(unittest.TestCase):
 
     def test_timeout(self):
         self.fake(polls={"a": [snapshot()] * 3})
-        with self.assertRaisesRegex(RuntimeError, "timed out waiting for actor template benchmark-workloads/a"):
+        with self.assertRaisesRegex(RuntimeError, "timed out waiting for actor template benchmark-workloads/a golden snapshot$"):
+            actortemplates.apply([MANIFEST_A], timeout_secs=2 * actortemplates.POLL_INTERVAL_SECS)
+
+    def test_timeout_shows_the_last_error(self):
+        self.fake(polls={"a": [completed(1, stderr="code = PermissionDenied")] * 3})
+        with self.assertRaisesRegex(RuntimeError, "golden snapshot; last kubectl-ate error: code = PermissionDenied"):
             actortemplates.apply([MANIFEST_A], timeout_secs=2 * actortemplates.POLL_INTERVAL_SECS)
 
     def test_delete(self):

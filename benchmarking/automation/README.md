@@ -32,7 +32,7 @@ To run the cold resume tests from your workstation instead, see
    `SandboxConfig`) + the test's workloads: `benchmarking/workloads/deploy.sh
    --deploy --sandbox-class <class>` unless the test's stub picks others,
    such as the sweperf tasks in its `workloads:` block (these build & push
-   substrate / workload images via `ko` as part of their deploy steps —
+   substrate / workload images via `ko` as part of their deploy steps;
    there's no separate image build step). The install sets `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` to
    the `ate-client` and `benchmarking/benchmark-runner` ServiceAccounts so the
    runner's calls pass [authorization](../../docs/guides/authorization.md), and sets

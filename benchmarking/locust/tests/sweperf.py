@@ -37,10 +37,14 @@ def _template(test):
     flags = [str(f) for f in test.get("flags", [])]
     template = DEFAULT_TEMPLATE
     for i, flag in enumerate(flags):
-        if flag == "--sweperf-template" and i + 1 < len(flags):
+        if flag == "--sweperf-template":
+            if i + 1 == len(flags):
+                raise ValueError("sweperf: --sweperf-template needs a value")
             template = flags[i + 1]
         elif flag.startswith("--sweperf-template="):
             template = flag.split("=", 1)[1]
+    if not template.startswith("sweperf-"):
+        raise ValueError(f"sweperf: --sweperf-template must name a sweperf-<task> template, got {template!r}")
     return template
 
 
@@ -63,7 +67,12 @@ def workloads(test):
         raise ValueError(f"sweperf: the --sweperf-template task {task!r} is not among the selected tasks {tasks!r}")
     config = {"tasks": tasks}
     if "workerWaitTimeout" in test:
-        config["workerWaitTimeout"] = int(test["workerWaitTimeout"])
+        try:
+            config["workerWaitTimeout"] = int(test["workerWaitTimeout"])
+        except (TypeError, ValueError):
+            raise ValueError(
+                f"sweperf: workerWaitTimeout must be a whole number of seconds, got {test['workerWaitTimeout']!r}"
+            ) from None
     return [("sweperf", config)]
 
 
