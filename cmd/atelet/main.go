@@ -476,6 +476,12 @@ func main() {
 		serverboot.Fatal(ctx, "Failed to load atelet Pod identity", fmt.Errorf("credential bundle has no Pod identity"))
 	}
 
+	nodeLabelDone := make(chan struct{})
+	go func() {
+		defer close(nodeLabelDone)
+		labelNode(shutdownCtx, k8sClient.CoreV1().Nodes(), ateletIdentity.NodeName)
+	}()
+
 	// SandboxConfigs and WorkerPools feed the workerSandboxSyncer: the pools
 	// tell it which SandboxConfig each local worker uses.
 	//
@@ -560,6 +566,8 @@ func main() {
 		serverboot.Fatal(ctx, "Failed to serve", err)
 	}
 	<-drainDone
+	<-nodeLabelDone
+
 	stopTracker()
 	// Workers stop once their operations see the cancellation. The bound keeps
 	// one that does not from holding atelet past its telemetry flushes.
