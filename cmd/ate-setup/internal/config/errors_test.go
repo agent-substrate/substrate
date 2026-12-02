@@ -229,6 +229,46 @@ func TestValidationErrorsNameTheSupplyingChannel(t *testing.T) {
 			env:    map[string]string{"ATE_INSTALL_NO_ATENET_EGRESS": "true"},
 			wantIn: []string{"atenet.egress.skip", "cannot skip a gateway yet", "ATE_INSTALL_NO_ATENET_EGRESS"},
 		},
+		{
+			name: "allowlist without atenet-router",
+			env: map[string]string{
+				"ATE_INSTALL_NO_ATENET_ROUTER":   "true",
+				"ATE_INGRESS_ALLOWED_SPIFFE_IDS": "spiffe://cluster.local/ns/a/sa/b",
+			},
+			wantIn: []string{"ingressAllowedSPIFFEIDs", "ATE_INGRESS_ALLOWED_SPIFFE_IDS", "atenet.router.skip", "ATE_INSTALL_NO_ATENET_ROUTER", "nothing reads the allowlist"},
+		},
+		{
+			name: "extproc service without atenet-egress",
+			env: map[string]string{
+				"ATE_INSTALL_NO_ATENET_EGRESS":          "true",
+				"ATE_ADDITIONAL_EGRESS_EXTPROC_SERVICE": "ns/svc:50051",
+			},
+			wantIn: []string{"atenet.egress.additionalExtprocService", "ATE_ADDITIONAL_EGRESS_EXTPROC_SERVICE", "atenet.egress.skip", "ATE_INSTALL_NO_ATENET_EGRESS", "nothing takes the ext_proc filter"},
+		},
+		{
+			name: "upstream CA bundle without atenet-egress",
+			env: map[string]string{
+				"ATE_INSTALL_NO_ATENET_EGRESS":            "true",
+				"ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP": "egress-roots",
+			},
+			wantIn: []string{"atenet.egress.upstreamCABundleConfigMap", "ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP", "atenet.egress.skip", "ATE_INSTALL_NO_ATENET_EGRESS", "nothing mounts the upstream CA bundle"},
+		},
+		{
+			name: "Envoy concurrency without atenet-egress",
+			env: map[string]string{
+				"ATE_INSTALL_NO_ATENET_EGRESS": "true",
+				"E2E_ATE_ENVOY_CONCURRENCY":    "1",
+			},
+			wantIn: []string{"e2e.envoyConcurrency", "E2E_ATE_ENVOY_CONCURRENCY", "atenet.egress.skip", "ATE_INSTALL_NO_ATENET_EGRESS", "nothing reads the Envoy concurrency"},
+		},
+		{
+			name: "credential provider without atenet-egress",
+			env: map[string]string{
+				"ATE_INSTALL_NO_ATENET_EGRESS": "true",
+				"ATE_CREDENTIAL_PROVIDER":      `{"name":"k8s.io"}`,
+			},
+			wantIn: []string{"atenet.egress.credentialProvider", "ATE_CREDENTIAL_PROVIDER", "atenet.egress.skip", "ATE_INSTALL_NO_ATENET_EGRESS", "nothing calls a credential provider"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loadEnv(t)
