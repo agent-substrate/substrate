@@ -653,7 +653,7 @@ message EgressPolicy {
   // +k8s:optional
   // +k8s:maxItems=256
   // +k8s:listType=atomic
-  // +k8s:customValidation # no two rules tie on a name and port; there exists an https rule allowing each token_url
+  // +k8s:customValidation # no two rules tie on a name and port
   repeated EgressRule rules = 2;
 }
 
@@ -668,7 +668,7 @@ message EgressPolicyTemplate {
   // +k8s:required
   // +k8s:maxItems=256
   // +k8s:listType=atomic
-  // +k8s:customValidation # no two rules tie on a name and port; there exists an https rule allowing each token_url
+  // +k8s:customValidation # no two rules tie on a name and port
   repeated EgressRule rules = 1;
 }
 
@@ -886,8 +886,7 @@ message CredentialHeader {
   ActorJwtSource actor_jwt = 4;
 
   // A token obtained by exchanging an actor JWT at an OAuth 2.0 token
-  // exchange endpoint (RFC 8693). A policy can have at most 16
-  // token_exchange entries.
+  // exchange endpoint (RFC 8693).
   //
   // +k8s:optional
   // +k8s:unionMember
@@ -898,8 +897,7 @@ message CredentialHeader {
 // token_url (RFC 8693). The returned token becomes the header value.
 message TokenExchangeSource {
   // HTTPS URL of the token endpoint, with a DNS hostname and without userinfo,
-  // query, or fragment. An https rule in the same policy must allow its host
-  // and port.
+  // query, or fragment.
   //
   // +k8s:required
   // +k8s:maxLength=2048

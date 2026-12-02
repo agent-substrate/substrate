@@ -1335,7 +1335,7 @@ type EgressPolicy struct {
 	// +k8s:optional
 	// +k8s:maxItems=256
 	// +k8s:listType=atomic
-	// +k8s:customValidation # no two rules tie on a name and port; there exists an https rule allowing each token_url
+	// +k8s:customValidation # no two rules tie on a name and port
 	Rules         []*EgressRule `protobuf:"bytes,2,rep,name=rules,proto3" json:"rules,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1397,7 +1397,7 @@ type EgressPolicyTemplate struct {
 	// +k8s:required
 	// +k8s:maxItems=256
 	// +k8s:listType=atomic
-	// +k8s:customValidation # no two rules tie on a name and port; there exists an https rule allowing each token_url
+	// +k8s:customValidation # no two rules tie on a name and port
 	Rules         []*EgressRule `protobuf:"bytes,1,rep,name=rules,proto3" json:"rules,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -1973,8 +1973,7 @@ type CredentialHeader struct {
 	// +k8s:unionMember
 	ActorJwt *ActorJwtSource `protobuf:"bytes,4,opt,name=actor_jwt,json=actorJwt,proto3" json:"actor_jwt,omitempty"`
 	// A token obtained by exchanging an actor JWT at an OAuth 2.0 token
-	// exchange endpoint (RFC 8693). A policy can have at most 16
-	// token_exchange entries.
+	// exchange endpoint (RFC 8693).
 	//
 	// +k8s:optional
 	// +k8s:unionMember
@@ -2053,8 +2052,7 @@ func (x *CredentialHeader) GetTokenExchange() *TokenExchangeSource {
 type TokenExchangeSource struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// HTTPS URL of the token endpoint, with a DNS hostname and without userinfo,
-	// query, or fragment. An https rule in the same policy must allow its host
-	// and port.
+	// query, or fragment.
 	//
 	// +k8s:required
 	// +k8s:maxLength=2048

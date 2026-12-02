@@ -81,8 +81,7 @@ func validateEgressPolicyParentAtespace(actor *ateapi.ObjectRef, policy *ateapi.
 // ValidateCustom_EgressPolicy_Rules rejects two rules that tie on a pattern
 // and a port, whatever their protocols: the gateway would have no way to pick
 // one. Defaults are applied before validation, so an http rule left on 80
-// and an https rule left on 443 never tie. It also rejects a token exchange
-// whose token_url no https rule allows.
+// and an https rule left on 443 never tie.
 func ValidateCustom_EgressPolicy_Rules(_ context.Context, _ operation.Operation, p *field.Path, rules, _ []*ateapi.EgressRule) field.ErrorList {
 	type key struct {
 		pattern string
@@ -111,55 +110,6 @@ func ValidateCustom_EgressPolicy_Rules(_ context.Context, _ operation.Operation,
 					errs = append(errs, field.Invalid(path, pattern, fmt.Sprintf("ties with %s on %s", prior.path, port)))
 				}
 			}
-		}
-	}
-	return append(errs, validateTokenURLsAllowed(p, rules)...)
-}
-
-// maxTokenExchanges bounds the token_exchange entries in one policy, since
-// each costs a pass over every rule here.
-const maxTokenExchanges = 16
-
-func validateTokenURLsAllowed(p *field.Path, rules []*ateapi.EgressRule) field.ErrorList {
-	type tokenURL struct {
-		path *field.Path
-		raw  string
-	}
-	var urls []tokenURL
-	for i, rule := range rules {
-		for _, leg := range []struct {
-			name    string
-			headers []*ateapi.CredentialHeader
-		}{
-			{"http", rule.GetHttp().GetEffects().GetReplaceHeaders()},
-			{"https", rule.GetHttps().GetEffects().GetReplaceHeaders()},
-		} {
-			for j, inj := range leg.headers {
-				if src := inj.GetTokenExchange(); src != nil {
-					path := p.Index(i).Child(leg.name, "effects", "replace_headers").Index(j).Child("token_exchange", "token_url")
-					urls = append(urls, tokenURL{path, src.GetTokenUrl()})
-				}
-			}
-		}
-	}
-	if len(urls) > maxTokenExchanges {
-		tooMany := field.TooMany(p, len(urls), maxTokenExchanges)
-		tooMany.Detail = fmt.Sprintf("at most %d replace_headers entries may set token_exchange", maxTokenExchanges)
-		return field.ErrorList{tooMany}
-	}
-	if len(urls) == 0 {
-		return nil
-	}
-	// Invalid patterns are reported by the hostname checks.
-	policy, _ := egresspolicy.Compile(&ateapi.EgressPolicy{Rules: rules})
-	var errs field.ErrorList
-	for _, u := range urls {
-		dest, ok := egresspolicy.TokenURLDestination(u.raw)
-		if !ok {
-			continue // reported by the token_url format check
-		}
-		if !policy.EvaluateRequest(dest, true).Allowed {
-			errs = append(errs, field.Invalid(u.path, u.raw, "host and port must be allowed by an https rule in this policy"))
 		}
 	}
 	return errs

@@ -1005,129 +1005,24 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			field.Invalid(staticHeader.Child("actor_jwt", "expiration_seconds"), 3601, "").WithOrigin("maximum"),
 		},
 	}, {
-		name: "token exchange in an http rule",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0].Http.Effects.ReplaceHeaders[0] = tokenExchangeHeader("https://sts.example.com/token")
-			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
-		},
-	}, {
-		name: "token exchange in an http rule at an endpoint no rule allows",
+		name: "token exchange in an http rule without an https rule for the token URL",
 		mutate: func(p *ateapi.EgressPolicy) {
 			p.Rules[0].Http.Effects.ReplaceHeaders[0] = tokenExchangeHeader("https://sts.example.com/token")
 		},
-		want: field.ErrorList{
-			field.Invalid(staticHeader.Child("token_exchange", "token_url"), nil, ""),
+	}, {
+		name: "token exchange in an https rule without a separate rule for the token URL",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token", "read", "https://www.googleapis.com/auth/cloud-platform"))
 		},
 	}, {
-		name: "token exchanges in http rules count toward the limit",
+		name: "token exchange with an explicit port and uppercase trailing-dot host",
 		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules = []*ateapi.EgressRule{httpsRule(nil, "sts.example.com")}
-			for i := range 17 {
-				p.Rules = append(p.Rules, &ateapi.EgressRule{Http: &ateapi.HttpRule{
-					Hostnames: []string{fmt.Sprintf("api-%d.example.com", i)},
-					Effects:   &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{tokenExchangeHeader("https://sts.example.com/token")}},
-				}})
-			}
-		},
-		want: field.ErrorList{
-			field.TooMany(rules, 17, 16),
-		},
-	}, {
-		name: "token exchange at an endpoint only a tls_passthrough rule allows",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
-			p.Rules = append(p.Rules, passthroughRule(portNumbers(443), "sts.example.com"))
-		},
-		want: field.ErrorList{
-			field.Invalid(httpsHeader.Child("token_exchange", "token_url"), nil, ""),
-		},
-	}, {
-		name: "token exchange at an endpoint an https rule on every port allows",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com:8443/token"))
-			p.Rules = append(p.Rules, httpsRule(allPorts(), "sts.example.com"))
-		},
-	}, {
-		name: "token exchange at an endpoint a * https rule allows",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
-			p.Rules = append(p.Rules, httpsRule(nil, "*"))
-		},
-	}, {
-		name: "token exchange at a non-default port a * https rule does not allow",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com:8443/token"))
-			p.Rules = append(p.Rules, httpsRule(nil, "*"))
-		},
-		want: field.ErrorList{
-			field.Invalid(httpsHeader.Child("token_exchange", "token_url"), nil, ""),
-		},
-	}, {
-		name: "token exchange at an uppercase, trailing-dot endpoint a lowercase https rule allows",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://STS.Example.com./token"))
-			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://STS.Example.com.:8443/token"))
 		},
 	}, {
 		name: "token exchange with an empty query",
 		mutate: func(p *ateapi.EgressPolicy) {
 			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token?"))
-			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
-		},
-		want: field.ErrorList{
-			field.Invalid(httpsHeader.Child("token_exchange", "token_url"), nil, ""),
-		},
-	}, {
-		name: "token exchange at an endpoint an https rule allows",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token", "read", "https://www.googleapis.com/auth/cloud-platform"))
-			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
-		},
-	}, {
-		name: "token exchange at an endpoint a wildcard https rule allows",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
-			p.Rules = append(p.Rules, httpsRule(nil, "*.example.com"))
-		},
-	}, {
-		name: "token exchange at an endpoint no rule allows",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
-		},
-		want: field.ErrorList{
-			field.Invalid(httpsHeader.Child("token_exchange", "token_url"), nil, ""),
-		},
-	}, {
-		name: "token exchange at an endpoint only an http rule allows",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
-			p.Rules = append(p.Rules, &ateapi.EgressRule{Http: &ateapi.HttpRule{Hostnames: []string{"sts.example.com"}, Ports: portNumbers(443)}})
-		},
-		want: field.ErrorList{
-			field.Invalid(httpsHeader.Child("token_exchange", "token_url"), nil, ""),
-		},
-	}, {
-		name: "token exchange on an https rule at an endpoint no rule allows",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0] = &ateapi.EgressRule{Https: &ateapi.HttpsRule{
-				Hostnames: []string{"api.example.com"},
-				Effects:   &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{tokenExchangeHeader("https://sts.example.com/token")}},
-			}}
-		},
-		want: field.ErrorList{
-			field.Invalid(rule.Child("https", "effects", "replace_headers").Index(0).Child("token_exchange", "token_url"), nil, ""),
-		},
-	}, {
-		name: "token exchange at an endpoint port an https rule allows",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com:8443/token"))
-			p.Rules = append(p.Rules, httpsRule(portNumbers(8443), "sts.example.com"))
-		},
-	}, {
-		name: "token exchange at an endpoint port the https rule does not allow",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com:8443/token"))
-			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
 		},
 		want: field.ErrorList{
 			field.Invalid(httpsHeader.Child("token_exchange", "token_url"), nil, ""),
@@ -1136,7 +1031,6 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 		name: "token exchange over http",
 		mutate: func(p *ateapi.EgressPolicy) {
 			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("http://sts.example.com/token"))
-			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
 		},
 		want: field.ErrorList{
 			field.Invalid(httpsHeader.Child("token_exchange", "token_url"), nil, ""),
@@ -1145,7 +1039,6 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 		name: "token exchange with a long token URL",
 		mutate: func(p *ateapi.EgressPolicy) {
 			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/" + strings.Repeat("a", 2025)))
-			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
 		},
 		want: field.ErrorList{
 			field.TooLong(httpsHeader.Child("token_exchange", "token_url"), "", 2048).WithOrigin("maxLength"),
@@ -1341,29 +1234,15 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			field.Duplicate(httpsHeader.Child("token_exchange", "scopes").Index(1), "read"),
 		},
 	}, {
-		name: "16 token exchanges",
+		name: "more than 16 token exchanges across rules",
 		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules = []*ateapi.EgressRule{httpsRule(nil, "sts.example.com")}
-			for i := range 16 {
-				p.Rules = append(p.Rules, &ateapi.EgressRule{Https: &ateapi.HttpsRule{
-					Hostnames: []string{fmt.Sprintf("api-%d.example.com", i)},
-					Effects:   &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{tokenExchangeHeader("https://sts.example.com/token")}},
-				}})
-			}
-		},
-	}, {
-		name: "too many token exchanges",
-		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules = []*ateapi.EgressRule{httpsRule(nil, "sts.example.com")}
+			p.Rules = nil
 			for i := range 17 {
 				p.Rules = append(p.Rules, &ateapi.EgressRule{Https: &ateapi.HttpsRule{
 					Hostnames: []string{fmt.Sprintf("api-%d.example.com", i)},
 					Effects:   &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{tokenExchangeHeader("https://sts.example.com/token")}},
 				}})
 			}
-		},
-		want: field.ErrorList{
-			field.TooMany(rules, 17, 16),
 		},
 	}, {
 		name: "credential URI and token exchange in one header",

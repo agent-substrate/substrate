@@ -478,8 +478,8 @@ func TestTokenExchangeInjectionDenied(t *testing.T) {
 		t.Run(leg, func(t *testing.T) {
 			provider := &fakeProvider{resp: bearerTokenResponse("s3cr3t")}
 			h := injectionHandlerFor(replaceHeadersPolicy(leg, &ateapi.CredentialHeader{
-				Header:        "authorization",
-				Prefix:        "Bearer ",
+				Header: "authorization",
+				Prefix: "Bearer ",
 				TokenExchange: &ateapi.TokenExchangeSource{
 					TokenUrl:        "https://sts.example.com/token",
 					SubjectActorJwt: &ateapi.ActorJwtSource{Audiences: []string{"https://sts.example.com"}, ExpirationSeconds: 900},
