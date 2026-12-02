@@ -79,6 +79,23 @@ func (s *Store) GetFileTo(ctx context.Context, key Key, dst string, fetch FileFe
 	return s.getTo(ctx, key, dst, fetchFunc(fetch), kindFile, s.linkOut)
 }
 
+// TryGetFileTo links the cached file for key to dst without starting a fetch.
+// It reports true if the entry was cached and linked, or false with a nil
+// error on a cache miss.
+func (s *Store) TryGetFileTo(key Key, dst string) (bool, error) {
+	return s.tryGetTo(key, dst, s.linkOut)
+}
+
+func (s *Store) tryGetTo(key Key, dst string, serve serveHit) (bool, error) {
+	if key.isZero() {
+		return false, errors.New("filecache: zero Key (use a Key constructor)")
+	}
+	if !filepath.IsAbs(dst) {
+		return false, fmt.Errorf("filecache: destination %q is not an absolute path", dst)
+	}
+	return serve(key, dst)
+}
+
 // getTo is the read-through loop shared by the public Get methods: serve a
 // hit, else run the singleflight fetch and retry. kind decides how a fetch
 // is published and serve how a hit is materialized; nothing else differs.
