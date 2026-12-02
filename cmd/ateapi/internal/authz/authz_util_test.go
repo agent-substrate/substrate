@@ -94,25 +94,40 @@ func TestParseBootstrapOwners(t *testing.T) {
 
 func TestParseSystemPrincipals(t *testing.T) {
 	const router = "spiffe://cluster.local/ns/ate-system/sa/atenet-router"
-	got, err := parseSystemPrincipals(SystemPrincipals{
-		ControllerSPIFFEID:       "spiffe://cluster.local/ns/ate-system/sa/ate-controller",
-		EgressGatewaySPIFFEIDs:   []string{router, "spiffe://cluster.local/ns/plugins/sa/token-exchange"},
-		IngressRouterSPIFFEID:    router,
-		AteletSPIFFEID:           "spiffe://cluster.local/ns/ate-system/sa/atelet",
-		APIServerSidecarSPIFFEID: "spiffe://cluster.local/ns/ate-system/sa/ate-api-server",
-	})
-	if err != nil {
-		t.Fatalf("parseSystemPrincipals failed: %v", err)
-	}
-	want := map[string][]string{
-		"user:spiffe%3A//cluster.local/ns/ate-system/sa/ate-controller": {RoleController},
-		"user:spiffe%3A//cluster.local/ns/ate-system/sa/atenet-router":  {RoleIngressRouter, RoleEgressGateway},
-		"user:spiffe%3A//cluster.local/ns/plugins/sa/token-exchange":    {RoleEgressGateway},
-		"user:spiffe%3A//cluster.local/ns/ate-system/sa/atelet":         {RoleAtelet},
-		"user:spiffe%3A//cluster.local/ns/ate-system/sa/ate-api-server": {RoleAPIServerSidecar},
-	}
-	if diff := cmp.Diff(want, got); diff != "" {
-		t.Errorf("parseSystemPrincipals (-want +got):\n%s", diff)
+	for _, tc := range []struct {
+		name           string
+		egressGateways []string
+		ingressRouter  string
+		want           map[string][]string
+	}{
+		{
+			name:           "several gateway IDs",
+			egressGateways: []string{router, "spiffe://cluster.local/ns/plugins/sa/token-exchange"},
+			ingressRouter:  router,
+			want: map[string][]string{
+				"user:spiffe%3A//cluster.local/ns/ate-system/sa/ate-controller": {RoleController},
+				"user:spiffe%3A//cluster.local/ns/ate-system/sa/atenet-router":  {RoleIngressRouter, RoleEgressGateway},
+				"user:spiffe%3A//cluster.local/ns/plugins/sa/token-exchange":    {RoleEgressGateway},
+				"user:spiffe%3A//cluster.local/ns/ate-system/sa/atelet":         {RoleAtelet},
+				"user:spiffe%3A//cluster.local/ns/ate-system/sa/ate-api-server": {RoleAPIServerSidecar},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := parseSystemPrincipals(SystemPrincipals{
+				ControllerSPIFFEID:       "spiffe://cluster.local/ns/ate-system/sa/ate-controller",
+				EgressGatewaySPIFFEIDs:   tc.egressGateways,
+				IngressRouterSPIFFEID:    tc.ingressRouter,
+				AteletSPIFFEID:           "spiffe://cluster.local/ns/ate-system/sa/atelet",
+				APIServerSidecarSPIFFEID: "spiffe://cluster.local/ns/ate-system/sa/ate-api-server",
+			})
+			if err != nil {
+				t.Fatalf("parseSystemPrincipals failed: %v", err)
+			}
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("parseSystemPrincipals (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 
