@@ -24,7 +24,7 @@ from unittest import mock
 import yaml
 
 import workloads
-from workloads import ate_env, glutton, sweperf
+from workloads import ate_env, glutton, glutton_node, sweperf
 from workloads.util import cpu_millicores, memory_bytes, wait_timeout
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -355,6 +355,49 @@ class AteEnvTest(unittest.TestCase):
              mock.patch("actortemplates.delete") as delete:
             ate_env.sweep()
         delete.assert_called_once_with(["ate-env"])
+
+
+class GluttonNodeTest(unittest.TestCase):
+    def setUp(self):
+        # The sources and template are read relative to the repo root.
+        cwd = os.getcwd()
+        os.chdir(REPO_ROOT)
+        self.addCleanup(os.chdir, cwd)
+
+    def test_invalid(self):
+        for config in (
+            {"actorMemory": "1GB"},
+            {"actorCPU": "1.2345"},
+            {"actorCPU": True},
+            {"workerWaitTimeout": 0},
+            {"workerWaitTimeout": "600"},
+            {"tasks": ["*"]},
+        ):
+            with self.subTest(config=config), self.assertRaisesRegex(ValueError, "glutton_node: "):
+                glutton_node.validate(config)
+
+    def test_install_builds_the_image_and_applies_the_template(self):
+        with mock.patch.dict(os.environ, {"KO_DOCKER_REPO": "repo"}), \
+             mock.patch.object(glutton_node, "build_and_push", side_effect=lambda image, _: image) as build, \
+             mock.patch("actortemplates.apply") as apply:
+            glutton_node.install({"actorMemory": "1Gi", "actorCPU": "1.5", "workerWaitTimeout": 900})
+        image = f"repo/glutton-node:{glutton_node.source_hash()}"
+        build.assert_called_once_with(image, "benchmarking/workloads/glutton-node/Dockerfile")
+        (manifest,), timeout = apply.call_args.args
+        self.assertEqual(timeout, 900)
+        self.assertNotIn("${", manifest)
+        template = yaml.safe_load(manifest)
+        self.assertEqual(template["metadata"]["name"], "glutton-node")
+        container = template["containers"][0]
+        self.assertEqual(container["image"], image)
+        self.assertIn("--max-old-space-size=1024", container["command"])
+        self.assertEqual(template["resources"]["limits"], {"cpuMillicores": "1500", "memoryBytes": str(2**30)})
+
+    def test_uninstall_and_sweep_delete_the_template(self):
+        for call in (lambda: glutton_node.uninstall({}), glutton_node.sweep):
+            with mock.patch("actortemplates.delete") as delete:
+                call()
+            delete.assert_called_once_with(["glutton-node"])
 
 
 if __name__ == "__main__":

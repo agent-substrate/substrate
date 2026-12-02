@@ -32,7 +32,7 @@ import controlplane
 import orchestrator
 import workers
 from testtypes import locust
-from workloads import ate_env, glutton, sweperf
+from workloads import ate_env, glutton, glutton_node, sweperf
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -239,6 +239,7 @@ class WorkloadsTest(unittest.TestCase):
              mock.patch.object(glutton, "uninstall", side_effect=record("glutton.uninstall")) as unglut, \
              mock.patch.object(ate_env, "install", side_effect=record("ate_env.install")) as env_in, \
              mock.patch.object(ate_env, "uninstall", side_effect=record("ate_env.uninstall")) as env_out, \
+             mock.patch.object(glutton_node, "install", side_effect=record("glutton_node.install")) as node, \
              mock.patch.object(sweperf, "install", side_effect=record("sweperf.install")) as swe, \
              mock.patch.object(sweperf, "uninstall", side_effect=record("sweperf.uninstall")) as unswe, \
              mock.patch.object(workers, "install", side_effect=record("workers.install")) as pool, \
@@ -249,6 +250,7 @@ class WorkloadsTest(unittest.TestCase):
             "glutton.uninstall": [c.args[0] for c in unglut.call_args_list],
             "ate_env.install": [c.args[0] for c in env_in.call_args_list],
             "ate_env.uninstall": [c.args[0] for c in env_out.call_args_list],
+            "glutton_node.install": [c.args[0] for c in node.call_args_list],
             "sweperf.install": [c.args[0] for c in swe.call_args_list],
             "sweperf.uninstall": [c.args[0] for c in unswe.call_args_list],
             "workers.install": [c.args[0] for c in pool.call_args_list],
@@ -378,6 +380,31 @@ class WorkloadsTest(unittest.TestCase):
                     self.installed(test)["sweperf.install"], [{"tasks": want, "template": f"sweperf-{want[0]}"}]
                 )
 
+    def test_glutton_template_picks_the_workload(self):
+        for fields, want in (
+            ({}, ("glutton", {})),
+            ({"flags": ["--glutton-template", "glutton-durdir-data"]}, ("glutton", {})),
+            (
+                {"flags": ["--glutton-template", "glutton-node"], "actorMemory": "1Gi", "workerWaitTimeout": "900"},
+                ("glutton_node", {"actorMemory": "1Gi", "workerWaitTimeout": 900}),
+            ),
+            ({"flags": ["--glutton-template=glutton-node", "--mem-target", "512Mi"]}, ("glutton_node", {})),
+        ):
+            with self.subTest(fields=fields):
+                test = entry(file="/app/tests/glutton.py", **fields)
+                name, cfg = want
+                self.assertEqual(self.installed(test), {f"{name}.install": [cfg], "workers.install": [test]})
+                self.assertEqual(self.order, ["workers.install", f"{name}.install"])
+
+    def test_glutton_invalid_template_or_timeout(self):
+        for fields, want in (
+            ({"flags": ["--glutton-template"]}, "--glutton-template needs a value"),
+            ({"workerWaitTimeout": "abc"}, "workerWaitTimeout must be a whole number"),
+            ({"flags": ["--glutton-template", "glutton-node"], "actorMemory": "1GB"}, "is not a memory quantity"),
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, want):
+                locust.check_workloads(entry(file="/app/tests/glutton.py", **fields))
+
     def test_sweperf_template_task_must_be_selected(self):
         for tasks, flags, want in (
             (["django-*"], [], "task 'astropy-7336' is not among the selected tasks"),
@@ -396,8 +423,10 @@ class WorkloadsTest(unittest.TestCase):
         pool.assert_not_called()
 
     def test_check_workloads(self):
-        with open(REPO_ROOT / "benchmarking/automation/tests.yaml") as f:
-            tests = yaml.safe_load(f)["tests"]
+        tests = []
+        for path in ("tests.yaml", *glob.glob("baselines/*.yaml", root_dir=REPO_ROOT / "benchmarking/automation")):
+            with open(REPO_ROOT / "benchmarking/automation" / path) as f:
+                tests += yaml.safe_load(f)["tests"]
         for test in tests:
             if test["type"] == "locust":
                 with self.subTest(test=test["name"]):

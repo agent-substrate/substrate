@@ -24,15 +24,36 @@ sole owner of GluttonUser load.
 import os
 
 
+def _template(test):
+    """The test's --glutton-template. Like locust, the last one wins."""
+    flags = [str(f) for f in test.get("flags", [])]
+    template = "glutton"
+    for i, flag in enumerate(flags):
+        if flag == "--glutton-template":
+            if i + 1 == len(flags):
+                raise ValueError("glutton: --glutton-template needs a value")
+            template = flags[i + 1]
+        elif flag.startswith("--glutton-template="):
+            template = flag.split("=", 1)[1]
+    return template
+
+
 def workloads(test):
-    """The glutton ActorTemplate, sized from the test's tests.yaml entry."""
+    """The glutton ActorTemplate, or glutton-node for --glutton-template
+    glutton-node, sized from the test's tests.yaml entry."""
     config = {}
     if test.get("actorMemory") not in (None, ""):
         config["actorMemory"] = test["actorMemory"]
     if test.get("actorCPU") not in (None, ""):
         config["actorCPU"] = test["actorCPU"]
     if "workerWaitTimeout" in test and test["workerWaitTimeout"] is not None:
-        config["workerWaitTimeout"] = int(test["workerWaitTimeout"])
+        timeout = test["workerWaitTimeout"]
+        # The same check as workers.config: an int, or a string of digits.
+        if isinstance(timeout, bool) or not str(timeout).isdecimal():
+            raise ValueError(f"glutton: workerWaitTimeout must be a whole number of seconds, got {timeout!r}")
+        config["workerWaitTimeout"] = int(timeout)
+    if _template(test) == "glutton-node":
+        return [("glutton_node", config)]
     return [("glutton", config)]
 
 
