@@ -680,9 +680,11 @@ When an `ActorTemplate` is created with golden snapshots enabled:
 
 Golden actors follow ordinary lifecycle and ingress policies and appear in
 Actor lists. Leave these resources to the controller: modifying or deleting
-them can interrupt Golden creation, and deleting a published Golden tag
-invalidates the template's recorded reference. `DeleteActorTemplate` collects
-its Golden tag and any unfinished Golden actor.
+them can interrupt Golden creation. While a template exists, `DeleteTag`
+refuses its Golden tag with `FailedPrecondition`, because actors created
+without a `sourceTag` start from it. It still finishes a delete of that tag
+that failed partway. `DeleteActorTemplate` collects its Golden tag and any
+unfinished Golden actor.
 
 Golden capture follows `preferredFidelity`. MEMORY preserves processes and memory;
 VOLUMES preserves startup data in mounted volumes and starts new processes on

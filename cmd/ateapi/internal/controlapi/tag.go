@@ -202,7 +202,97 @@ func (s *RPCService) DeleteTag(ctx context.Context, req *ateapi.DeleteTagRequest
 	if errs := apivalidation.ValidateDeleteTagRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
-	return s.actorWorkflow.DeleteTag(ctx, resources.TagRefFromObjectRef(req.GetTag()), toDeletePreconditions(req.GetOptions()))
+	tagRef := resources.TagRefFromObjectRef(req.GetTag())
+	tag, err := s.impl.GetTag(ctx, tagRef)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, apierror.NotFound("Tag %s not found", tagRef).WithCause(err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("while getting tag: %w", err)
+	}
+	if err := s.checkNotLiveGoldenTag(ctx, tag); err != nil {
+		return nil, err
+	}
+	precondition := toDeletePreconditions(req.GetOptions())
+	// The check read the tag before ActorWorkflow.DeleteTag takes the tag
+	// lease. Pin the tag it read where the caller set no guard, so a tag that
+	// changes in between, such as a golden tag finishing or replacing it,
+	// fails the delete with Aborted.
+	if precondition.UID == "" {
+		precondition.UID = tag.GetMetadata().GetUid()
+	}
+	if precondition.Version == 0 {
+		precondition.Version = tag.GetMetadata().GetVersion()
+	}
+	return s.actorWorkflow.DeleteTag(ctx, tagRef, precondition)
+}
+
+// checkNotLiveGoldenTag refuses to delete a live ActorTemplate's golden tag:
+// the tag the template records, which CreateActor without a sourceTag starts
+// from, or a finished golden tag the template controller is about to record.
+// The controller records that tag without checking that it still exists, and
+// does not build a new golden once it has recorded one, so deleting either
+// would break CreateActor for the template until it is recreated.
+//
+// Every other tag may be deleted: one the template doesn't use, an unfinished
+// golden tag (the controller deletes one itself before it retries the copy),
+// the golden tag of a template whose golden failed, and one already marked for
+// deletion, which CreateActor rejects, so that a delete that failed partway
+// can finish. DeleteActorTemplate removes the golden tag through
+// ActorWorkflow.DeleteTag, not this RPC.
+func (s *RPCService) checkNotLiveGoldenTag(ctx context.Context, tag *ateapi.Tag) error {
+	// A golden tag is named after the template it was captured under, so no
+	// other tag needs the template lookup.
+	templateUID := tag.GetStatus().GetActorTemplateUid()
+	if templateUID == "" || tag.GetMetadata().GetName() != templateUID || tag.GetMetadata().GetDeleteTime() != nil {
+		return nil
+	}
+	tagRef := resources.TagRefFromTag(tag)
+	tmpl, err := s.findActorTemplateByUID(ctx, tagRef.Atespace, templateUID)
+	if err != nil {
+		return err
+	}
+	if tmpl == nil || tmpl.GetMetadata().GetDeleteTime() != nil {
+		return nil
+	}
+	golden := tmpl.GetStatus().GetGoldenSnapshotStatus()
+	if recorded := golden.GetGoldenTag(); recorded != nil {
+		if resources.TagRefFromObjectRef(recorded) != tagRef {
+			return nil
+		}
+	} else if golden.GetErrorMessage() != "" || !isFinishedGoldenTag(tag, tmpl) {
+		return nil
+	}
+	return apierror.FailedPrecondition("Tag %s is the golden snapshot of ActorTemplate %s; delete the ActorTemplate to remove it", tagRef, resources.ActorTemplateRefFromActorTemplate(tmpl))
+}
+
+// isFinishedGoldenTag reports whether tag is a finished copy of tmpl's golden
+// actor, which the template controller records as tmpl's golden tag.
+func isFinishedGoldenTag(tag *ateapi.Tag, tmpl *ateapi.ActorTemplate) bool {
+	goldenActor := resources.ActorRef{Atespace: tmpl.GetMetadata().GetAtespace(), Name: tmpl.GetMetadata().GetUid()}
+	return resources.ActorRefFromObjectRef(tag.GetSourceActor()) == goldenActor &&
+		tagDurableSnapshotURI(tag, ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED) != ""
+}
+
+// findActorTemplateByUID returns the ActorTemplate in atespace with the given
+// UID, or nil if there is none.
+func (s *RPCService) findActorTemplateByUID(ctx context.Context, atespace, uid string) (*ateapi.ActorTemplate, error) {
+	opts := store.ListOptions{}
+	for {
+		page, err := s.impl.ListActorTemplates(ctx, atespace, opts)
+		if err != nil {
+			return nil, fmt.Errorf("while listing actor templates: %w", err)
+		}
+		for _, tmpl := range page.Items {
+			if tmpl.GetMetadata().GetUid() == uid {
+				return tmpl, nil
+			}
+		}
+		if page.NextPageToken == "" {
+			return nil, nil
+		}
+		opts.PageToken = page.NextPageToken
+	}
 }
 
 func (s *ServiceImpl) MarkTagForDeletion(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition, mutate func(*ateapi.Tag) error) (*ateapi.Tag, error) {
