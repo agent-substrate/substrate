@@ -41,8 +41,9 @@ POLL_INTERVAL_SECS = 5
 
 def apply(manifests: list[str], timeout_secs: int = 300) -> list[str]:
     """Create each manifest's ActorTemplate and wait until every golden
-    snapshot exists. Returns the template names. Raises RuntimeError when a
-    command or a snapshot fails, or a snapshot times out."""
+    snapshot exists. Returns the template names. Raises ValueError for a
+    manifest outside the atespace, and RuntimeError when a command or a
+    snapshot fails, or a snapshot times out."""
     names = []
     for m in manifests:
         metadata = yaml.safe_load(m)["metadata"]
@@ -66,14 +67,9 @@ def apply(manifests: list[str], timeout_secs: int = 300) -> list[str]:
 
 
 def names() -> list[str]:
-    """The templates in the atespace. None when ate-system has no
+    """The templates in the atespace. Empty when ate-system has no
     ate-api-server or the atespace doesn't exist."""
-    api = run(
-        ["kubectl", "get", "deployment", "ate-api-server", "-n", "ate-system", "-o", "name", "--ignore-not-found"],
-        stdout=subprocess.PIPE,
-        text=True,
-    )
-    if not api.stdout.strip():
+    if not _api_server_installed():
         return []
     with _kubectl_ate() as kubectl_ate:
         got = subprocess.run(
@@ -87,10 +83,22 @@ def names() -> list[str]:
 
 
 def delete(names: list[str]) -> None:
-    """Delete the named templates. A template that doesn't exist is fine."""
+    """Delete the named templates. A template that doesn't exist is fine, and
+    so is a cluster without ate-api-server, which has no templates."""
+    if not names or not _api_server_installed():
+        return
     with _kubectl_ate() as kubectl_ate:
         for name in names:
             _run_unless(kubectl_ate, ["delete", "actor-template", name, "-a", ATESPACE], "NotFound")
+
+
+def _api_server_installed() -> bool:
+    got = run(
+        ["kubectl", "get", "deployment", "ate-api-server", "-n", "ate-system", "-o", "name", "--ignore-not-found"],
+        stdout=subprocess.PIPE,
+        text=True,
+    )
+    return bool(got.stdout.strip())
 
 
 @contextlib.contextmanager

@@ -1109,8 +1109,6 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
         run_status and whose uninstall raises uninstall_error (or nothing).
         Returns the exit code, the test's result row, and the order of the
         teardown calls."""
-        from testtypes import nighthawk_egress
-
         entry = {
             "name": "ingress_2cpu",
             "type": "nighthawk-ingress",
@@ -1121,6 +1119,7 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
         }
         ttype = orchestrator.TYPES[entry["type"]]
         order = mock.Mock()
+        order.uninstall.side_effect = uninstall_error
         with tempfile.TemporaryDirectory() as tmp:
             tests_path = os.path.join(tmp, "tests.yaml")
             with open(tests_path, "w") as f:
@@ -1141,14 +1140,14 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
                 mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
                 mock.patch("orchestrator.sweep_all_workloads", order.sweep),
                 mock.patch("orchestrator.deploy_substrate"),
+                mock.patch("orchestrator.teardown_test_workloads", order.teardown_test_workloads),
                 mock.patch("orchestrator.teardown_substrate", order.teardown_substrate),
                 mock.patch("orchestrator.run_test", return_value=run_status),
                 mock.patch("orchestrator.write_junit_xml") as junit,
                 mock.patch("workloads.deploy_sh.install"),
                 mock.patch.object(ttype, "build_image", return_value="img"),
                 mock.patch.object(ttype, "pre_test"),
-                mock.patch.object(ttype, "uninstall_workloads", side_effect=uninstall_error),
-                mock.patch.object(nighthawk_egress, "teardown_workloads"),
+                mock.patch.object(ttype, "uninstall_workloads", order.uninstall),
                 self.assertRaises(SystemExit) as exit_,
             ):
                 orchestrator.main()
@@ -1165,14 +1164,22 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
                 code, result, order = self.run_main(run_status, RuntimeError("volume stuck"))
                 self.assertEqual(code, 1)
                 self.assertEqual(result, want)
-                # The start-of-run sweep, then the retry before the control
-                # plane goes.
-                self.assertEqual(order, ["sweep", "teardown_substrate", "sweep", "teardown_substrate"])
+                # The start-of-run sweep, then the retry after the uninstall
+                # and before the control plane goes.
+                self.assertEqual(
+                    order,
+                    ["sweep", "teardown_test_workloads", "teardown_substrate",
+                     "uninstall", "sweep", "teardown_test_workloads", "teardown_substrate"],
+                )
 
     def test_clean_uninstall_does_not_sweep_again(self):
         code, result, order = self.run_main("complete", None)
         self.assertEqual((code, result), (0, ("complete", None)))
-        self.assertEqual(order, ["sweep", "teardown_substrate", "teardown_substrate"])
+        self.assertEqual(
+            order,
+            ["sweep", "teardown_test_workloads", "teardown_substrate",
+             "uninstall", "teardown_test_workloads", "teardown_substrate"],
+        )
 
 
 if __name__ == "__main__":
