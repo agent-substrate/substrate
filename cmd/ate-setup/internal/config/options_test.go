@@ -42,6 +42,7 @@ type Options struct {
 	FakeDataPlane                  bool
 	E2ETuning                      bool
 	AdditionalEgressExtprocService string
+	EgressUpstreamCABundle         string
 	CredentialProvider             string
 	OtlpEndpoint                   string
 
@@ -90,6 +91,7 @@ func optionsFlagSet(opts Options) (*pflag.FlagSet, error) {
 		{"rollout-timeout", opts.RolloutTimeout},
 		{"cluster-size", opts.ClusterSize},
 		{"experimental-additional-egress-extproc-service", opts.AdditionalEgressExtprocService},
+		{"egress-upstream-ca-bundle-configmap", opts.EgressUpstreamCABundle},
 		{"credential-provider", opts.CredentialProvider},
 		{"otlp-endpoint", opts.OtlpEndpoint},
 		{"image-repo", opts.ImageRepo},

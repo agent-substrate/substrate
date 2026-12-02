@@ -25,6 +25,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"go.ate.dev/substrate/internal/installdefaults"
+	"go.ate.dev/substrate/internal/preview"
 )
 
 // ValueKind is the type of a setting's value.
@@ -178,6 +179,13 @@ var Registry = []Setting{
 		Key: "atenet.egress.skip", Env: "ATE_INSTALL_NO_ATENET_EGRESS", Flag: "no-atenet-egress",
 		Kind: KindBool, Default: "false",
 		Usage: "Do not install atenet-egress. Not implemented yet: ate-setup rejects it",
+	},
+	{
+		Key: "atenet.egress.upstreamCABundleConfigMap", Env: "ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP",
+		Flag: "egress-upstream-ca-bundle-configmap", Kind: KindString,
+		Usage: "ConfigMap in ate-system, as NAME or NAME/KEY, whose key (default " + DefaultEgressUpstreamCABundleKey +
+			") replaces the roots atenet-egress trusts for HTTPS origins " +
+			"(requires --atenet-dataplane=envoy and --preview=" + string(preview.GateEgressUpstreamCABundle) + ")",
 	},
 
 	{

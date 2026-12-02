@@ -613,3 +613,39 @@ func TestGatewayDeployments(t *testing.T) {
 		})
 	}
 }
+
+// A missing bundle stops a deploy before it writes anything. The egress
+// gateway is applied after the router and the credential provider, which would
+// otherwise already have rolled.
+func TestDeployChecksEgressUpstreamCABundleFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		deploy func(*Env) error
+	}{
+		{"deploy atenet", func(e *Env) error { return e.DeployAtenet(t.Context()) }},
+		{"deploy ate-system", func(e *Env) error { return e.DeployAteSystem(t.Context(), DeployOptions{SetupCSI: "none"}) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			typed := fake.NewSimpleClientset()
+			e := &Env{
+				Cfg: &config.Config{
+					Root:                   repoRoot(t),
+					Kind:                   true,
+					SnapshotLocation:       "gs://bucket/",
+					CredentialProviderJSON: `{"enabled":false}`,
+					EgressUpstreamCABundle: config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "ca.crt"},
+				},
+				Kube: &kube.Client{Typed: typed},
+			}
+			err := tc.deploy(e)
+			if err == nil || !strings.Contains(err.Error(), "configmap ate-system/egress-roots not found") {
+				t.Fatalf("error = %v, want the missing bundle", err)
+			}
+			for _, a := range typed.Actions() {
+				if a.GetVerb() != "get" {
+					t.Errorf("%s %s ran before the bundle check", a.GetVerb(), a.GetResource().Resource)
+				}
+			}
+		})
+	}
+}

@@ -252,6 +252,11 @@ type Config struct {
 	// AdditionalEgressExtprocService is the optional NS/SVC:PORT external processor filter.
 	AdditionalEgressExtprocService string
 
+	// EgressUpstreamCABundle is the ConfigMap key in ate-system that replaces
+	// the roots the Envoy egress gateway trusts when it opens TLS to an
+	// origin. The zero value keeps the roots in the gateway image.
+	EgressUpstreamCABundle EgressUpstreamCABundle
+
 	// CredentialProviderJSON is the --credential-provider value; see
 	// CredentialProviders for its schema.
 	CredentialProviderJSON string
@@ -373,6 +378,28 @@ type CloudSQLConfig struct {
 	// IPType selects which instance address the proxy dials: one of the
 	// CloudSQLIPType constants. Empty defaults to private.
 	IPType string
+}
+
+// EgressUpstreamCABundle names a ConfigMap key that holds a PEM bundle.
+type EgressUpstreamCABundle struct {
+	ConfigMap string
+	Key       string
+}
+
+// DefaultEgressUpstreamCABundleKey is the key read when the setting names
+// only a ConfigMap.
+const DefaultEgressUpstreamCABundleKey = "ca.crt"
+
+// parseEgressUpstreamCABundle splits the setting's NAME or NAME/KEY value.
+func parseEgressUpstreamCABundle(raw string) EgressUpstreamCABundle {
+	if raw == "" {
+		return EgressUpstreamCABundle{}
+	}
+	name, key, found := strings.Cut(raw, "/")
+	if !found {
+		key = DefaultEgressUpstreamCABundleKey
+	}
+	return EgressUpstreamCABundle{ConfigMap: name, Key: key}
 }
 
 // extprocServiceForm and extprocServicePort describe the accepted value, for
@@ -546,6 +573,9 @@ func (c *Config) ScriptEnv() []string {
 	}
 	if c.AdditionalEgressExtprocService != "" {
 		merged["ATE_ADDITIONAL_EGRESS_EXTPROC_SERVICE"] = c.AdditionalEgressExtprocService
+	}
+	if b := c.EgressUpstreamCABundle; b.ConfigMap != "" {
+		merged["ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP"] = b.ConfigMap + "/" + b.Key
 	}
 	if c.CredentialProviderJSON != "" {
 		merged["ATE_CREDENTIAL_PROVIDER"] = c.CredentialProviderJSON

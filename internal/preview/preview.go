@@ -43,6 +43,11 @@ const (
 	// GateActorIPv6 controls whether IPv6 is added to actor networks.
 	GateActorIPv6 Gate = "ActorIPv6"
 
+	// GateEgressUpstreamCABundle controls whether ate-setup accepts an
+	// operator's ConfigMap as the roots the Envoy egress gateway trusts for
+	// HTTPS origins. No component checks it at run time.
+	GateEgressUpstreamCABundle Gate = "EgressUpstreamCABundle"
+
 	// GateExternalVolumes controls whether external volumes are supported.
 	GateExternalVolumes Gate = "ExternalVolumes"
 
@@ -67,6 +72,7 @@ const All = "ALL"
 // default and enabled via the --preview flag.
 var realKnownGates = []Gate{
 	GateActorIPv6,
+	GateEgressUpstreamCABundle,
 	GateExternalVolumes,
 	GateGoldenEgressPolicy,
 	GateIngressCache,

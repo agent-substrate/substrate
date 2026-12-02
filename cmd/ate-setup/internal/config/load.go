@@ -19,10 +19,12 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/spf13/pflag"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
+	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
@@ -286,6 +288,7 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 		E2ETuning:                      r.Bool("e2e.tuning"),
 		IngressAllowedSPIFFEIDs:        splitList(r.String("ingressAllowedSPIFFEIDs")),
 		AdditionalEgressExtprocService: r.String("atenet.egress.additionalExtprocService"),
+		EgressUpstreamCABundle:         parseEgressUpstreamCABundle(r.String("atenet.egress.upstreamCABundleConfigMap")),
 		CredentialProviderJSON:         r.String("atenet.egress.credentialProvider"),
 		AnthropicAPIKey:                r.String("demo.anthropicAPIKey"),
 		OtlpEndpoint:                   r.String("otlpEndpoint"),
@@ -472,6 +475,25 @@ func validateResolved(cfg *Config, r *Resolved) error {
 		if cfg.Router != RouterEnvoy {
 			return &ConflictError{A: extproc, B: dataplane,
 				Why: "an additional ext_proc filter requires dataplane " + RouterEnvoy}
+		}
+	}
+	// Ask the raw value, not cfg: a value with no name, such as "/ca.crt",
+	// parses to an empty ConfigMap and would pass as unset.
+	if r.String("atenet.egress.upstreamCABundleConfigMap") != "" {
+		bundle, _ := r.Value("atenet.egress.upstreamCABundleConfigMap")
+		ref := cfg.EgressUpstreamCABundle
+		if len(validation.IsDNS1123Subdomain(ref.ConfigMap)) > 0 || len(validation.IsConfigMapKey(ref.Key)) > 0 {
+			return &InvalidError{Value: bundle, Want: "a ConfigMap name, or NAME/KEY"}
+		}
+		if cfg.Router != RouterEnvoy {
+			return &ConflictError{A: bundle, B: dataplane,
+				Why: "an egress upstream CA bundle requires dataplane " + RouterEnvoy}
+		}
+		gate := string(preview.GateEgressUpstreamCABundle)
+		if !slices.Contains(cfg.PreviewGates, preview.All) && !slices.Contains(cfg.PreviewGates, gate) {
+			gates, _ := r.Value("preview")
+			return &ConflictError{A: bundle, B: gates,
+				Why: "an egress upstream CA bundle requires preview gate " + gate}
 		}
 	}
 	// A gate the components do not know makes each of them refuse to start, so

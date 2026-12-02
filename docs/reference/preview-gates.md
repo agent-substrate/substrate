@@ -39,6 +39,10 @@ This is the list of up-to-date description of current preview features.
 
 `ActorIPv6` adds IPv6 to actor networks on workers whose Pods have an IPv6 address. IPv6-only clusters require it. Actor networks retain their private IPv4 link for ingress, DNS, and wakeup probes, so applications must listen on IPv4 or a dual-stack socket. Enable `--preview=ActorIPv6` on the server; no client opt-in is required. See [Egress Traffic](../guides/egress-traffic.md) for the networking contract.
 
+### `EgressUpstreamCABundle`
+
+`EgressUpstreamCABundle` lets an operator replace the root certificates that `atenet-egress` (`--atenet-dataplane=envoy`) trusts when it opens TLS to the origin of an `https` rule, with a PEM bundle from a ConfigMap in `ate-system`. Enable it when actors reach HTTPS origins signed by a private CA through `https` rules. Enable `--preview=EgressUpstreamCABundle` on the server (no client header is required) and set `--egress-upstream-ca-bundle-configmap` on `ate-setup`. The bundle **replaces** the public roots, so include them when actors also reach public origins. See full documentation at [Origins signed by a private CA](../guides/egress-credential-injection.md#origins-signed-by-a-private-ca).
+
 ### `ExternalVolumes`
 
 `ExternalVolumes` integrates Agent Substrate with Container Storage Interface (CSI) drivers to dynamically provision per-actor external volumes and attach or detach them as actors resume and suspend. Enable it when actors need larger or CSI-backed persistent filesystems whose state stays on external storage across suspends and resumes. Enable `--preview=ExternalVolumes` on the server, opt in on the client, register a `CSIDriverConfig` for each CSI driver, and configure volume capacity and `StorageClass` under `volumes[].external` on `ActorTemplate`. See full documentation at [CSI Volumes](../guides/csi-volumes.md) and [Deploying CSI Drivers](../guides/csi-deployment.md).
