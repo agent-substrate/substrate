@@ -283,8 +283,8 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 // checkpointWaitReadyError reports CheckpointWorkload's failure to reach the
 // CH api-socket. A live VMM that is slow to answer is Unavailable: nothing has
 // been touched yet, so a retry is safe. A VMM that exited stays an internal
-// error, since watchVM reports that crash, and so does the caller's context
-// ending.
+// error, since watchVM reports that crash. If the checkpoint deadline passes,
+// the wrapped error keeps the DeadlineExceeded code.
 func checkpointWaitReadyError(ctx context.Context, ra *runningActor, err error) error {
 	if ctx.Err() == nil && errors.Is(err, ch.ErrNotReady) && vmmRunning(ra) {
 		return apierror.Unavailable("while waiting for CH api-socket: %w", err)

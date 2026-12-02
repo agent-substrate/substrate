@@ -73,8 +73,8 @@ func liveVM(t *testing.T) *runningActor {
 
 func TestCheckpointWaitReadyError(t *testing.T) {
 	notReady := notReadyErr(t)
-	canceled, cancel := context.WithCancel(t.Context())
-	cancel()
+	expired, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
 	exitedVM := func(t *testing.T) *runningActor {
 		ra := fakeVM(t)
 		<-ra.chProc.Done()
@@ -90,7 +90,7 @@ func TestCheckpointWaitReadyError(t *testing.T) {
 		{"live VMM not answering", t.Context(), liveVM, notReady, codes.Unavailable},
 		{"VMM exited", t.Context(), exitedVM, notReady, codes.Internal},
 		{"no tracked VMM", t.Context(), func(*testing.T) *runningActor { return nil }, notReady, codes.Internal},
-		{"caller gone", canceled, liveVM, context.Canceled, codes.Canceled},
+		{"checkpoint deadline passed", expired, liveVM, context.DeadlineExceeded, codes.DeadlineExceeded},
 		{"other error", t.Context(), liveVM, errors.New("permission denied"), codes.Internal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
