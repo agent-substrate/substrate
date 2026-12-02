@@ -48,6 +48,17 @@ const (
 	// AttrCPUModel identifies the host CPU family/model (e.g. "6:143" on amd64
 	// or "0x0:0xd40:1" on arm64) reported by microVM runtimes.
 	AttrCPUModel = "cpu_model"
+
+	// AttrHypervisor is the host hypervisor backend a microVM runtime drives
+	// (HypervisorKVM, HypervisorMSHV). Only guest memory depends on it, and
+	// only a memory restore requires a runtime match. KVM workers do not
+	// report it, so their snapshots carry no such key: a runtime without it
+	// runs on KVM.
+	AttrHypervisor = "hypervisor"
+
+	// HypervisorKVM and HypervisorMSHV are the values of AttrHypervisor.
+	HypervisorKVM  = "kvm"
+	HypervisorMSHV = "mshv"
 )
 
 // ProbeHost returns a minimal v1 VersionedSandboxCompat with the current
@@ -66,6 +77,17 @@ func ProbeHost() *ateletpb.VersionedSandboxCompat {
 	}
 }
 
+// hypervisorOf returns the AttrHypervisor value in attrs, or HypervisorKVM
+// when attrs has none.
+func hypervisorOf(attrs []*ateapi.AttributeEntry) string {
+	for _, a := range attrs {
+		if a.GetKey() == AttrHypervisor {
+			return a.GetValue()
+		}
+	}
+	return HypervisorKVM
+}
+
 // Requirement is what a worker must run to restore a snapshot: the
 // ActorSandboxRuntime the snapshot was stamped with, prepared for matching against
 // many workers. The scheduler asks it once per candidate, so the snapshot's
@@ -79,6 +101,8 @@ type Requirement struct {
 	// worker satisfies.
 	cpuFeatures    featureMask
 	badCPUFeatures bool
+	// hypervisor is compat's hypervisorOf.
+	hypervisor string
 }
 
 // NewRequirement prepares snap for matching. A nil snap requires nothing.
@@ -89,7 +113,7 @@ func NewRequirement(snap *ateapi.ActorSandboxRuntime) Requirement {
 }
 
 func compatRequirement(compat *ateapi.VersionedSandboxCompat) Requirement {
-	r := Requirement{compat: compat}
+	r := Requirement{compat: compat, hypervisor: hypervisorOf(compat.GetAttributes())}
 	for _, a := range compat.GetAttributes() {
 		if a.GetKey() == AttrCPUFeatures {
 			var ok bool
@@ -123,11 +147,12 @@ func (r Requirement) Matches(rt *ateapi.ActorSandboxRuntime) bool {
 // matchesCompat reports whether worker can restore the snapshot: the same
 // non-empty schema version, and every attribute on the snapshot satisfied by
 // worker. AttrCPUFeatures is satisfied when the snapshot's feature bitmask is
-// a subset of the worker's; every other attribute must be present on worker
-// with an equal value. Keys only the worker has are ignored, so a worker can
-// start reporting a new key under the same schema version without
-// invalidating the snapshots taken before it; removing or recomputing a key
-// is a new schema version, under which older snapshots no longer match.
+// a subset of the worker's, and AttrHypervisor must name the same backend on
+// both, counting a missing one as HypervisorKVM; every other attribute must be
+// present on worker with an equal value. Keys only the worker has are ignored,
+// so a worker can start reporting a new key under the same schema version
+// without invalidating the snapshots taken before it; removing or recomputing
+// a key is a new schema version, under which older snapshots no longer match.
 func (r Requirement) matchesCompat(worker *ateapi.VersionedSandboxCompat) bool {
 	if worker == nil || r.compat == nil {
 		return false
@@ -139,9 +164,15 @@ func (r Requirement) matchesCompat(worker *ateapi.VersionedSandboxCompat) bool {
 		return false
 	}
 	wAttrs := worker.GetAttributes()
+	if hypervisorOf(wAttrs) != r.hypervisor {
+		return false
+	}
 	// API validation bounds attributes to at most 32 entries with unique keys,
 	// so the nested scan is small and avoids map allocation on the hot path.
 	for _, sa := range r.compat.GetAttributes() {
+		if sa.GetKey() == AttrHypervisor {
+			continue
+		}
 		found := false
 		for _, wa := range wAttrs {
 			if wa.GetKey() != sa.GetKey() {

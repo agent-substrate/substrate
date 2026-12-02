@@ -363,3 +363,55 @@ func TestWorkerRuntimeFor(t *testing.T) {
 		t.Errorf("WorkerRuntimeFor() before registration = %v, want nil", got)
 	}
 }
+
+func microVMRuntime(attrs ...*ateapi.AttributeEntry) *ateapi.ActorSandboxRuntime {
+	return &ateapi.ActorSandboxRuntime{
+		SandboxClass: "microvm",
+		Version:      &ateapi.VersionedSandboxCompat{SchemaVersion: SchemaVersionV1, Attributes: attrs},
+	}
+}
+
+var (
+	amd64Attr = &ateapi.AttributeEntry{Key: AttrArchitecture, Value: "amd64"}
+	arm64Attr = &ateapi.AttributeEntry{Key: AttrArchitecture, Value: "arm64"}
+	kvmAttr   = &ateapi.AttributeEntry{Key: AttrHypervisor, Value: HypervisorKVM}
+	mshvAttr  = &ateapi.AttributeEntry{Key: AttrHypervisor, Value: HypervisorMSHV}
+)
+
+// TestMatches_Hypervisor pins that a memory snapshot restores only on the
+// backend it was taken on, and that a runtime without the attribute counts as
+// KVM. KVM workers report none, so a KVM stamp and a KVM worker from before
+// the attribute match each other in both directions.
+func TestMatches_Hypervisor(t *testing.T) {
+	kvm := microVMRuntime(amd64Attr, kvmAttr)
+	mshv := microVMRuntime(amd64Attr, mshvAttr)
+	noBackend := microVMRuntime(amd64Attr)
+	tests := []struct {
+		name         string
+		worker, snap *ateapi.ActorSandboxRuntime
+		want         bool
+	}{
+		{"same backend", mshv, mshv, true},
+		{"mshv worker, kvm stamp", mshv, kvm, false},
+		{"kvm worker, mshv stamp", kvm, mshv, false},
+		{"kvm stamp restores on a kvm worker that reports no backend", noBackend, noBackend, true},
+		{"stamp without a backend restores on a worker reporting kvm", kvm, noBackend, true},
+		{"stamp reporting kvm restores on a worker without a backend", noBackend, kvm, true},
+		{"stamp without a backend fails on mshv", mshv, noBackend, false},
+		{"mshv stamp fails on a worker without a backend", noBackend, mshv, false},
+		{"same backend still checks other attributes", microVMRuntime(arm64Attr, mshvAttr), mshv, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Matches(tc.worker, tc.snap); got != tc.want {
+				t.Errorf("Matches() = %v, want %v", got, tc.want)
+			}
+			if got := WorkerMatches(&ateapi.WorkerStatus{SandboxClasses: []*ateapi.WorkerSandboxClass{{
+				SandboxClass:   tc.worker.GetSandboxClass(),
+				DefaultRuntime: &ateapi.WorkerSandboxRuntime{Version: tc.worker.GetVersion()},
+			}}}, tc.snap); got != tc.want {
+				t.Errorf("WorkerMatches() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
