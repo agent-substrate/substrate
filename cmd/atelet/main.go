@@ -118,7 +118,7 @@ var (
 	imageCredentialProviderBinDir = pflag.String("image-credential-provider-bin-dir", "", "Directory holding the credential provider executables named by --image-credential-provider-config. Required when that flag is set.")
 
 	localhostRegistryReplacement = pflag.String("localhost-registry-replacement", "", "The replacement registry endpoint for localhost and/or loopback IP addresses, useful for local development. for example kind-registry:5000")
-	imageProviderSocket          = pflag.String("image-provider-socket", providerclient.DefaultSocketPath, "Absolute path of the node's image provider plugin socket. While the socket exists, atelet asks the plugin to prepare each image, and pulls into the image cache when the plugin declines or fails. Empty disables the plugin.")
+	imageProviderSocket          = pflag.String("image-provider-socket", providerclient.DefaultSocketPath, "Absolute path of the node's image provider plugin socket. With the ImageProviderPlugin preview gate on, while the socket exists, atelet asks the plugin to prepare each image, and pulls into the image cache when the plugin declines or fails. Empty disables the plugin.")
 	imageCacheDir                = pflag.String("image-cache-dir", ateletpath.ImageCacheDir, "Directory for the node-local OCI image layer cache. Must be on the volume shared with the worker pods (the cached layers are their overlay lowerdirs), and on a disk sized for both capacity and IOPS: unpack throughput is gated by the volume's IOPS.")
 
 	showVersion  = pflag.Bool("version", false, "Print version and exit.")
@@ -299,7 +299,7 @@ func main() {
 		go newImageCacheGC(imageCache, *imageCacheDir).Run(ctx)
 	}
 	var imageProvider providerclient.Client
-	if *imageProviderSocket != "" {
+	if *imageProviderSocket != "" && previewGates.IsEnabled(preview.GateImageProviderPlugin) {
 		if err := os.MkdirAll(ateletpath.ImageProviderMountRoot, 0o755); err != nil {
 			serverboot.Fatal(ctx, "Failed to create the image provider mount root", err)
 		}
@@ -309,10 +309,6 @@ func main() {
 		}
 		defer c.Close()
 		imageProvider = c
-		if !previewGates.IsEnabled(preview.GateImageProviderPlugin) {
-			slog.InfoContext(ctx, "The ImageProviderPlugin preview gate is off; atelet takes no new image provider leases",
-				slog.String("socket", *imageProviderSocket))
-		}
 	}
 
 	sandboxAssetCache, err := openSandboxAssetCache(ctx, *sandboxAssetCacheDir, *sandboxAssetCacheMinAge, *sandboxAssetFetchTimeout, nodepath.ActorsDir, nodepath.WorkersDir())
@@ -741,6 +737,9 @@ type Atelet struct {
 	imageProvider providerclient.Client
 	// previewGates holds the --preview gates.
 	previewGates *preview.Gates
+	// providerCreds records the auth keys whose credentials the plugin
+	// holds.
+	providerCreds providerCredentials
 	// sandboxAssetCache holds every sandbox asset on the node once; actors get hard
 	// links into their own directories (see ensureSandboxAssets).
 	sandboxAssetCache *filecache.Store
@@ -2323,7 +2322,7 @@ func (s *Atelet) prepareOCIBundles(
 }
 
 func (s *Atelet) imageSource() imageSource {
-	return imageSource{cache: s.imageCache, provider: s.imageProvider, gates: s.previewGates, instruments: s.instruments}
+	return imageSource{cache: s.imageCache, provider: s.imageProvider, gates: s.previewGates, creds: &s.providerCreds, instruments: s.instruments}
 }
 
 // dialWorker opens (or reuses) the gRPC connection to the target worker

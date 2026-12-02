@@ -1767,7 +1767,8 @@ groups:
         requirement_level:
           conditionally_required: &imageprovider_error_type >
             The outcome is error. The key holds the gRPC status code of the
-            failed call, or invalid_result when atelet rejects the plugin's
+            failed call, keychain when atelet could not resolve the registry
+            credentials, or invalid_result when atelet rejects the plugin's
             answer.
 
   - id: metric.ate.imageprovider.duration
@@ -1778,7 +1779,8 @@ groups:
     stability: development
     brief: >
       The time the image provider plugin on the node takes to answer for one
-      image, CanProvide and PrepareImage, without a pull into the image cache.
+      image, CanProvide, SetCredentials and PrepareImage, without a pull into
+      the image cache.
     annotations:
       substrate:
         emitted_by: [atelet]

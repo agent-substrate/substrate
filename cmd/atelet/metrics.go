@@ -80,7 +80,7 @@ func NewInstruments(meter metric.Meter) (*Instruments, error) {
 	imageProviderDuration, err := meter.Float64Histogram(
 		imageProviderDurationMetric,
 		metric.WithUnit("s"),
-		metric.WithDescription("Time the image provider plugin on the node takes to answer for one image: CanProvide and PrepareImage, without a pull into the image cache."),
+		metric.WithDescription("Time the image provider plugin on the node takes to answer for one image: CanProvide, SetCredentials and PrepareImage, without a pull into the image cache."),
 		metric.WithExplicitBucketBoundaries(snapshotPhaseBuckets...),
 	)
 	if err != nil {

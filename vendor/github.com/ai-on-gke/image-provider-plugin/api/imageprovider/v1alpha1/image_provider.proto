@@ -24,20 +24,21 @@ option go_package = "github.com/ai-on-gke/image-provider-plugin/api/imageprovide
 // plugin serves on a Unix domain socket, for example to stream images with
 // Riptide or Nydus.
 //
-// Given an OCI image reference and resolved registry credentials, the plugin
-// prepares the image on the host in the requested ImageForm.
+// Given an OCI image reference, the plugin prepares the image on the host in
+// the requested ImageForm. The caller gives the plugin registry credentials
+// with SetCredentials, filed under an auth_key that PrepareImage names.
 //
 // Several clients, for example Substrate and Ray, can share one plugin on a
 // node. Each client passes its own mount_root in every request. The plugin
 // mounts images for a client only under that client's mount_root, and keys
-// leases by mount_root and lease_id, so clients never see each other's
-// leases. Two clients must not use the same mount_root. The plugin serves
+// holders by mount_root and holder_id, so clients never see each other's
+// holders. Two clients must not use the same mount_root. The plugin serves
 // only the mount roots it was configured with.
 //
 // The plugin trusts every client that can connect to its socket. The
 // socket's file permissions are the only access control, so a deployment
 // makes the socket reachable only by trusted node agents, for example
-// owned by root with mode 0600. mount_root keeps clients' leases apart. It
+// owned by root with mode 0600. mount_root keeps clients' holders apart. It
 // does not authenticate clients, so any client can name any mount_root.
 //
 // The extensions fields exist only for customized forks of Substrate and
@@ -52,7 +53,7 @@ option go_package = "github.com/ai-on-gke/image-provider-plugin/api/imageprovide
 // once the API supports block devices.
 service ImageProviderPlugin {
   // GetPluginInfo returns the plugin's provider name, lifecycle state and
-  // instance ID. The caller polls it as a heartbeat, for example to learn
+  // instance ID. The caller may poll it as a heartbeat, for example to learn
   // when the plugin starts draining or restarts. The plugin answers it in
   // every state, including while draining, until it exits. It reports only
   // plugin-wide state that the caller acts on. Whether to prepare an image
@@ -65,60 +66,106 @@ service ImageProviderPlugin {
   rpc CanProvide(CanProvideRequest) returns (CanProvideResponse);
 
   // PrepareImage prepares the image in the requested form under mount_root,
-  // takes the lease that lease_id names, and returns the image in that form.
-  // PrepareImageRequest.lease_id describes leases.
+  // adds the holder that holder_id names, and returns the image in that form.
+  // PrepareImageRequest.holder_id describes holders.
   //
   // If the plugin cannot serve the image, or does not serve mount_root,
   // PrepareImage returns codes.FailedPrecondition so the caller can fall back
   // to pulling the whole image itself.
   //
+  // If the plugin holds no credentials for auth_key, or the registry rejects
+  // them, PrepareImage returns codes.FailedPrecondition with a
+  // google.rpc.ErrorInfo whose reason is an ErrorReason name. A caller that
+  // does not read the reason falls back as for any other decline.
+  //
   // After any PrepareImage error, including codes.FailedPrecondition, the
-  // plugin may hold the lease, so the caller calls ReleaseImage for lease_id.
+  // plugin may have added the holder, so the caller calls ReleaseImage for
+  // holder_id.
   rpc PrepareImage(PrepareImageRequest) returns (PrepareImageResponse);
 
-  // ReleaseImage releases a lease when a workload checkpoints, suspends or
-  // terminates. Releasing a lease the plugin does not hold succeeds, so the
+  // ReleaseImage removes a holder when a workload checkpoints, suspends or
+  // terminates. Removing a holder the plugin does not have succeeds, so the
   // caller can retry it. The plugin may unmount the image from mount_root
-  // once no lease under mount_root uses it, and may remove the image's data
-  // once no lease uses it.
+  // once it has no holder under mount_root, and may remove the image's data
+  // once it has no holder.
   rpc ReleaseImage(ReleaseImageRequest) returns (ReleaseImageResponse);
 
-  // ReconcileImages replaces the plugin's leases under mount_root with the
-  // leases that the caller's surviving workloads still hold. It does not
-  // change leases under other mount roots. The caller sends it after it
+  // ReconcileImages replaces the plugin's holders under mount_root with the
+  // holders that the caller's surviving workloads still need. It does not
+  // change holders under other mount roots. The caller sends it after it
   // restarts or finds the plugin socket, and when GetPluginInfo returns a
-  // new instance_id. The plugin releases the leases not in active_leases,
-  // and removes images that no lease uses.
+  // new instance_id. The plugin removes the holders not in active_holders,
+  // and removes images that have no holder.
   //
-  // If the plugin cannot tell yet whether it can restore a lease, for
+  // If the plugin cannot tell yet whether it can restore a holder, for
   // example because its provider or a remount fails, ReconcileImages fails
-  // with codes.Unavailable and changes no leases. The caller retries it.
+  // with codes.Unavailable and changes no holders. The caller retries it.
   //
-  // A starting plugin restores the leases it recorded before it stopped, so
+  // A starting plugin restores the holders it recorded before it stopped, so
   // it serves requests that arrive before ReconcileImages with the same
-  // leases and images. It drops none of them, since only the caller knows
-  // which leases are still in use.
+  // holders and images. It drops none of them, since only the caller knows
+  // which holders are still in use. It holds no credentials after it starts,
+  // so the caller calls SetCredentials for the auth_keys its holders use.
   //
   // The caller may call PrepareImage and ReleaseImage while ReconcileImages
-  // runs. It includes in active_leases every lease whose PrepareImage it
-  // started before it built active_leases, even if that call has not
-  // returned. The plugin keeps every lease in active_leases that it holds or
-  // is taking. A lease whose PrepareImage has not reached the plugin yet may
-  // come back in lost_leases, so the caller ignores the lost leases it is
-  // still taking. A lease that a concurrent ReleaseImage releases is not in
-  // active_leases, so the plugin drops it either way.
+  // runs. Each PrepareImage carries a sequence, and ReconcileImages carries
+  // snapshot_sequence, the caller's clock when it built active_holders. The
+  // plugin keeps every holder whose latest PrepareImage has a sequence above
+  // snapshot_sequence, even if active_holders does not list it, so it never
+  // drops a holder that a PrepareImage started after the snapshot added.
   //
-  // The caller then calls RefreshAuth on each auth_key in
-  // auth_refresh_required. Until then, the plugin has no credentials for
-  // the leases with those auth_keys.
+  // The caller includes in active_holders every holder whose PrepareImage
+  // started before the snapshot, even if that call has not returned. A
+  // holder whose PrepareImage has not reached the plugin yet, or that a
+  // concurrent ReleaseImage removed, may come back in lost_holders, so the
+  // caller ignores the lost holders it is still adding or has released.
   rpc ReconcileImages(ReconcileImagesRequest) returns (ReconcileImagesResponse);
 
-  // RefreshAuth replaces the registry credentials that auth_key names under
-  // mount_root, for every lease with that auth_key. Only RefreshAuth
-  // replaces credentials the plugin holds. It returns codes.InvalidArgument
-  // if auth is empty, and codes.NotFound if no lease under mount_root has
-  // auth_key. It never takes a lease.
-  rpc RefreshAuth(RefreshAuthRequest) returns (RefreshAuthResponse);
+  // SetCredentials creates or replaces the registry credentials that
+  // auth_key names under mount_root. Every holder with auth_key uses the
+  // credentials with the highest generation the plugin got, so a write that
+  // arrives late with a lower generation changes nothing. SetCredentials
+  // never adds a holder.
+  //
+  // The plugin keeps credentials in memory only. It drops them when it
+  // restarts, and once no holder has used auth_key for a grace period after
+  // the last SetCredentials or ReleaseImage with it. A PrepareImage after
+  // that returns ERROR_REASON_CREDENTIALS_REQUIRED.
+  //
+  // The caller calls SetCredentials before the first PrepareImage with an
+  // auth_key, when GetPluginInfo lists the auth_key in
+  // auth_keys_needing_credentials, while auth_refresh is
+  // AUTH_REFRESH_REQUIRED before its credentials expire, and when its
+  // credentials for the auth_key change. If the plugin stores the
+  // credentials but cannot give them to its provider, SetCredentials returns
+  // codes.Unavailable and the caller retries with the same generation.
+  //
+  // SetCredentials returns codes.InvalidArgument if mount_root, auth_key or
+  // auth is empty or generation is not positive, and
+  // codes.FailedPrecondition if the plugin does not serve mount_root. A
+  // draining plugin still serves it, for the holders it has.
+  rpc SetCredentials(SetCredentialsRequest) returns (SetCredentialsResponse);
+}
+
+// ErrorReason is the reason in the google.rpc.ErrorInfo of a credential
+// error. ErrorInfo.reason is the value's name, for example
+// "ERROR_REASON_CREDENTIALS_REQUIRED", and ErrorInfo.domain is
+// "imageprovider.v1alpha1". ErrorInfo.metadata["auth_key"] is the auth_key.
+enum ErrorReason {
+  // ERROR_REASON_UNSPECIFIED is not used.
+  ERROR_REASON_UNSPECIFIED = 0;
+
+  // ERROR_REASON_CREDENTIALS_REQUIRED means the plugin holds no credentials
+  // for auth_key, for example because they were never set, were dropped
+  // after the grace period, or the plugin restarted. The caller calls
+  // SetCredentials and retries.
+  ERROR_REASON_CREDENTIALS_REQUIRED = 1;
+
+  // ERROR_REASON_CREDENTIALS_REJECTED means the registry rejected the
+  // credentials that auth_key names, for example because they expired or do
+  // not grant access to the image. The caller sets fresh credentials and
+  // retries, or falls back.
+  ERROR_REASON_CREDENTIALS_REJECTED = 2;
 }
 
 // ImageForm is the form in which the plugin returns an image.
@@ -139,7 +186,7 @@ enum ImageForm {
 }
 
 // RegistryAuth carries resolved registry credentials, for example from a
-// kubelet credential provider or imagePullSecrets, for one image request.
+// kubelet credential provider or imagePullSecrets, for one auth_key.
 message RegistryAuth {
   string username = 1;
   string password = 2 [ debug_redact = true ];
@@ -165,7 +212,7 @@ enum PluginState {
 
   // PLUGIN_STATE_DRAINING means the plugin is shutting down, for example
   // after SIGTERM during a RollingUpdate. It declines CanProvide and
-  // PrepareImage, and workloads holding its leases should cycle so it can
+  // PrepareImage, and its holders' workloads should cycle so it can
   // unmount.
   PLUGIN_STATE_DRAINING = 2;
 }
@@ -182,12 +229,26 @@ message GetPluginInfoResponse {
   // caller that sees a new instance_id calls ReconcileImages.
   string instance_id = 3;
 
+  // auth_keys_needing_credentials are the auth_keys whose holders need
+  // credentials now, for example because the plugin restarted or the
+  // registry rejected the credentials it holds. The caller calls
+  // SetCredentials on each.
+  repeated AuthKeyRef auth_keys_needing_credentials = 4;
+
   // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 4;
+  repeated google.protobuf.Any extensions = 5;
 }
 
-// CanProvideRequest carries no registry credentials. The caller sends them
-// only with PrepareImage, for an image the plugin agreed to serve.
+// AuthKeyRef identifies an auth_key under a mount_root.
+message AuthKeyRef {
+  string mount_root = 1;
+  string auth_key = 2;
+
+  // extensions is for customized forks only. See the service comment.
+  repeated google.protobuf.Any extensions = 3;
+}
+
+// CanProvideRequest carries no registry credentials.
 message CanProvideRequest {
   string image_ref = 1;
 
@@ -204,19 +265,19 @@ message CanProvideRequest {
   repeated google.protobuf.Any extensions = 4;
 }
 
-// AuthRefresh says whether the caller must refresh a lease's registry
-// credentials while it holds the lease.
+// AuthRefresh says whether the caller must keep setting credentials for an
+// auth_key while it has holders with it.
 enum AuthRefresh {
   // AUTH_REFRESH_UNSPECIFIED is treated as AUTH_REFRESH_REQUIRED.
   AUTH_REFRESH_UNSPECIFIED = 0;
 
   // AUTH_REFRESH_NOT_NEEDED means the plugin no longer needs the caller's
-  // credentials for the lease, because it read the whole image or renews
+  // credentials for the auth_key, because it read the whole image or renews
   // credentials itself.
   AUTH_REFRESH_NOT_NEEDED = 1;
 
   // AUTH_REFRESH_REQUIRED means the plugin keeps reading the registry with
-  // the caller's credentials. The caller calls RefreshAuth with fresh
+  // the caller's credentials. The caller calls SetCredentials with fresh
   // credentials before the old ones expire.
   AUTH_REFRESH_REQUIRED = 2;
 }
@@ -232,44 +293,51 @@ message CanProvideResponse {
 message PrepareImageRequest {
   string image_ref = 1;
 
-  // auth is the registry credentials for image_ref. The plugin uses them to
-  // prepare an image it does not hold yet. It keeps them for auth_key only
-  // if it holds no credentials for auth_key under mount_root. It never
-  // replaces credentials it holds, so a PrepareImage with empty or older
-  // credentials cannot downgrade other leases.
-  RegistryAuth auth = 2;
-
   // form is the image form to return.
-  ImageForm form = 3;
+  ImageForm form = 2;
 
-  // lease_id names the lease this call takes, for example from the workload
+  // holder_id names the holder this call adds, for example from the workload
   // UID and container name. It is unique within mount_root. It must not be
   // empty.
   //
-  // A lease is one user's hold on the image. An image can have many leases.
-  // All leases on an image under one mount_root share one read-only copy,
-  // such as one Rootfs.dir. The plugin keeps the image while any lease holds
-  // it. A lease has no TTL. It lasts until ReleaseImage releases it or
+  // A holder is one user of the image. An image can have many holders. All
+  // holders of an image under one mount_root share one read-only copy, such
+  // as one Rootfs.dir. The plugin keeps the image while it has any holder. A
+  // holder has no TTL. It stays until ReleaseImage removes it or
   // ReconcileImages drops it.
   //
-  // If the plugin already holds the lease for this image_ref, form and
-  // auth_key, PrepareImage returns the image again and takes no new lease,
-  // so the caller can retry it. If the lease holds a different image_ref,
+  // If the plugin already has the holder for this image_ref, form and
+  // auth_key, PrepareImage returns the image again and adds no new holder,
+  // so the caller can retry it. If the holder has a different image_ref,
   // form or auth_key, PrepareImage returns codes.AlreadyExists.
-  string lease_id = 4;
+  string holder_id = 3;
 
   // mount_root is a host directory that the plugin owns and the caller does
   // not write to. The plugin returns the image under it. Each client uses
-  // one fixed mount_root, which also scopes its leases. It must not be
-  // empty.
-  string mount_root = 5;
+  // one fixed mount_root, which also scopes its holders and credentials. It
+  // must not be empty.
+  string mount_root = 4;
 
-  // auth_key names the credentials in auth. Leases with the same auth_key
-  // under mount_root share one set of credentials, and one RefreshAuth
-  // refreshes them all. The caller gives two leases the same auth_key only
-  // if either may use the other's credentials, for example for the same
-  // registry repository. It must not be empty.
-  string auth_key = 6;
+  // auth_key names the credentials, set with SetCredentials, that the plugin
+  // uses for this holder's image. Empty means the image needs no credentials,
+  // and the plugin reads it anonymously.
+  //
+  // The caller chooses auth_key. It gives two holders the same auth_key only
+  // if either may use the other's credentials, for example one identity's
+  // access to one registry repository. auth_key stays the same for the same
+  // credentials, and carries no secret, since the plugin logs it.
+  //
+  // The first PrepareImage with an auth_key under mount_root, including an
+  // empty one, resolves the image with that auth_key's credentials even if
+  // the plugin already holds the image, so the registry decides whether they
+  // grant access.
+  string auth_key = 5;
+
+  // sequence orders this call against ReconcileImages under mount_root. See
+  // ReconcileImagesRequest.snapshot_sequence. Callers use the wall-clock time
+  // they start the call, in nanoseconds. A retry uses a new sequence, and the
+  // plugin keeps the highest one per holder. It must be positive.
+  int64 sequence = 6;
 
   // extensions is for customized forks only. See the service comment.
   repeated google.protobuf.Any extensions = 7;
@@ -277,7 +345,7 @@ message PrepareImageRequest {
 
 // Rootfs is the image's read-only root filesystem on the host, with all
 // layers applied and no whiteouts left. It stays mounted and unchanged while
-// the image is leased. The caller must not write to it.
+// the image has holders. The caller must not write to it.
 message Rootfs {
   // dir is the host path of the root filesystem directory, under the
   // request's mount_root. The caller may stack an overlayfs on dir, so dir
@@ -285,7 +353,7 @@ message Rootfs {
   //
   // dir depends only on mount_root, image_digest and form, so it stays the
   // same across plugin restarts, including upgrades such as a RollingUpdate.
-  // A lease that a restarted plugin restores has its image at the same dir.
+  // A holder that a restarted plugin restores has its image at the same dir.
   string dir = 1;
 }
 
@@ -311,8 +379,8 @@ message PrepareImageResponse {
     Rootfs rootfs = 4;
   }
 
-  // auth_refresh says whether the caller must call RefreshAuth on the
-  // lease's auth_key.
+  // auth_refresh says whether the caller must keep calling SetCredentials on
+  // the holder's auth_key.
   AuthRefresh auth_refresh = 5;
 
   // extensions is for customized forks only. See the service comment.
@@ -320,8 +388,8 @@ message PrepareImageResponse {
 }
 
 message ReleaseImageRequest {
-  // lease_id is the lease_id the caller passed to PrepareImage.
-  string lease_id = 1;
+  // holder_id is the holder_id the caller passed to PrepareImage.
+  string holder_id = 1;
 
   // mount_root is the mount_root the caller passed to PrepareImage.
   string mount_root = 2;
@@ -335,36 +403,42 @@ message ReleaseImageResponse {
   repeated google.protobuf.Any extensions = 1;
 }
 
-// ActiveLease is a lease that a surviving workload still holds. The plugin
-// keeps a record of each lease's image, form and auth_key that survives
-// plugin restarts, so the caller sends only the lease_id.
-message ActiveLease {
-  // lease_id is the lease_id the caller passed to PrepareImage.
-  string lease_id = 1;
+// ActiveHolder is a holder that a surviving workload still needs. The plugin
+// keeps a record of each holder's image, form, auth_key and sequence that
+// survives plugin restarts, so the caller sends only the holder_id.
+message ActiveHolder {
+  // holder_id is the holder_id the caller passed to PrepareImage.
+  string holder_id = 1;
 
   // extensions is for customized forks only. See the service comment.
   repeated google.protobuf.Any extensions = 2;
 }
 
 message ReconcileImagesRequest {
-  // active_leases are all the leases under mount_root that the caller still
-  // holds.
-  repeated ActiveLease active_leases = 1;
+  // active_holders are all the holders under mount_root that the caller's
+  // workloads still need.
+  repeated ActiveHolder active_holders = 1;
 
-  // mount_root is the caller's mount root. Only leases under it change.
+  // mount_root is the caller's mount root. Only holders under it change.
   string mount_root = 2;
 
+  // snapshot_sequence is the caller's clock, as in
+  // PrepareImageRequest.sequence, when it built active_holders. The plugin
+  // keeps every holder whose latest PrepareImage had a higher sequence, even
+  // if active_holders does not list it. It must be positive.
+  int64 snapshot_sequence = 3;
+
   // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 3;
+  repeated google.protobuf.Any extensions = 4;
 }
 
-// LostLease is an active lease that the plugin lost for good.
-message LostLease {
-  // lease_id is the lease's lease_id in active_leases.
-  string lease_id = 1;
+// LostHolder is an active holder that the plugin lost for good.
+message LostHolder {
+  // holder_id is the holder's holder_id in active_holders.
+  string holder_id = 1;
 
-  // message says why the plugin lost the lease, for example because it has
-  // no record of the lease or the image's data is gone.
+  // message says why the plugin lost the holder, for example because it has
+  // no record of the holder or the image's data is gone.
   string message = 2;
 
   // extensions is for customized forks only. See the service comment.
@@ -372,42 +446,49 @@ message LostLease {
 }
 
 message ReconcileImagesResponse {
-  // lost_leases are the active_leases that the plugin lost for good: it has
-  // no record of the lease, or the image's data is gone. The plugin does not
-  // hold them. The caller stops the workloads that hold them. If the plugin
+  // lost_holders are the active_holders that the plugin lost for good: it has
+  // no record of the holder, or the image's data is gone. The plugin no
+  // longer has them, and the caller stops their workloads. If the plugin
   // cannot tell yet, ReconcileImages fails with codes.Unavailable instead.
-  repeated LostLease lost_leases = 1;
-
-  // auth_refresh_required are the auth_keys of the restored leases that need
-  // fresh credentials now, for example because the plugin restarted and lost
-  // them. The caller calls RefreshAuth on each.
-  repeated string auth_refresh_required = 2;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 3;
-}
-
-message RefreshAuthRequest {
-  // auth_key is an auth_key the caller passed to PrepareImage.
-  string auth_key = 1;
-
-  // auth replaces the credentials of every lease with auth_key. It must not
-  // be empty.
-  RegistryAuth auth = 2;
-
-  // mount_root is the mount_root the caller passed to PrepareImage.
-  string mount_root = 3;
-
-  // extensions is for customized forks only. See the service comment.
-  repeated google.protobuf.Any extensions = 4;
-}
-
-message RefreshAuthResponse {
-  // auth_refresh says whether the caller must keep calling RefreshAuth on
-  // auth_key. It is AUTH_REFRESH_REQUIRED while any lease with auth_key
-  // needs the credentials.
-  AuthRefresh auth_refresh = 1;
+  repeated LostHolder lost_holders = 1;
 
   // extensions is for customized forks only. See the service comment.
   repeated google.protobuf.Any extensions = 2;
+}
+
+message SetCredentialsRequest {
+  // mount_root is the caller's mount root. It scopes the credentials, like
+  // holders. It must not be empty.
+  string mount_root = 1;
+
+  // auth_key names the credentials. See PrepareImageRequest.auth_key. It
+  // must not be empty.
+  string auth_key = 2;
+
+  // auth is the registry credentials. It must not be empty.
+  RegistryAuth auth = 3;
+
+  // generation orders the writes for auth_key. The plugin keeps the
+  // credentials with the highest generation it got. An equal generation
+  // retries giving the held credentials to the provider and ignores auth.
+  // A lower one changes nothing. Callers use the wall-clock time of the
+  // call in nanoseconds. It must be positive.
+  int64 generation = 4;
+
+  // extensions is for customized forks only. See the service comment.
+  repeated google.protobuf.Any extensions = 5;
+}
+
+message SetCredentialsResponse {
+  // generation is the generation the plugin holds after the call. It is
+  // higher than the request's when a newer write landed first.
+  int64 generation = 1;
+
+  // auth_refresh says whether the caller must keep calling SetCredentials on
+  // auth_key. It is AUTH_REFRESH_REQUIRED while a holder with auth_key reads
+  // the registry with the caller's credentials.
+  AuthRefresh auth_refresh = 2;
+
+  // extensions is for customized forks only. See the service comment.
+  repeated google.protobuf.Any extensions = 3;
 }

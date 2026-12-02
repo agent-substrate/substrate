@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -99,16 +100,30 @@ func TestImageSourceEnsure(t *testing.T) {
 		// gateOff leaves the ImageProviderPlugin preview gate off.
 		gateOff bool
 		// cached pulls ref into the cache first.
-		cached     bool
+		cached bool
+		// cancelled cancels the caller's ctx during CanProvide.
+		cancelled  bool
 		canProvide func(context.Context, *providerclient.PrepareRequest) (bool, error)
-		prepare    func(context.Context, *providerclient.PrepareRequest) (*providerclient.PrepareResult, error)
+		// credsSet records the auth key's credentials as set already.
+		credsSet bool
+		// setErr is what SetCredentials returns.
+		setErr  error
+		prepare func(context.Context, *providerclient.PrepareRequest) (*providerclient.PrepareResult, error)
+		// prepareErrs are what the first PrepareImage calls return when
+		// prepare is nil.
+		prepareErrs []error
 		// result is what prepare returns when it is nil.
-		result        func(rootfs string) *providerclient.PrepareResult
+		result func(rootfs string) *providerclient.PrepareResult
+		// anonymous expects PrepareImage calls with an empty auth key.
+		anonymous     bool
 		wantStreamed  bool
 		wantOutcome   string
 		wantErrorType string
-		wantPrepares  int
-		wantReleases  int
+		wantSets      int
+		// wantUnset expects the auth key not recorded as set.
+		wantUnset    bool
+		wantPrepares int
+		wantReleases int
 	}{{
 		name:       "no provider",
 		noProvider: true,
@@ -121,7 +136,100 @@ func TestImageSourceEnsure(t *testing.T) {
 		result:       pinnedResult,
 		wantStreamed: true,
 		wantOutcome:  ateattr.ImageProviderOutcomeSuccess,
+		wantSets:     1,
 		wantPrepares: 1,
+	}, {
+		name:         "credentials set already",
+		credsSet:     true,
+		result:       pinnedResult,
+		wantStreamed: true,
+		wantOutcome:  ateattr.ImageProviderOutcomeSuccess,
+		wantPrepares: 1,
+	}, {
+		name:         "no credentials sends an empty auth key",
+		setErr:       providerclient.ErrNoCredentials,
+		result:       pinnedResult,
+		anonymous:    true,
+		wantStreamed: true,
+		wantOutcome:  ateattr.ImageProviderOutcomeSuccess,
+		wantSets:     1,
+		wantPrepares: 1,
+	}, {
+		name:        "SetCredentials not supported",
+		setErr:      fmt.Errorf("%w: mount root not served", providerclient.ErrNotSupported),
+		result:      pinnedResult,
+		wantOutcome: ateattr.ImageProviderOutcomeDeclined,
+		wantSets:    1,
+	}, {
+		name:          "SetCredentials fails",
+		setErr:        fmt.Errorf("calling SetCredentials on image provider: %w", status.Error(codes.Internal, "boom")),
+		result:        pinnedResult,
+		wantOutcome:   ateattr.ImageProviderOutcomeError,
+		wantErrorType: "Internal",
+		wantSets:      1,
+	}, {
+		name:         "SetCredentials unavailable still prepares",
+		setErr:       fmt.Errorf("calling SetCredentials on image provider: %w", status.Error(codes.Unavailable, "provider not ready")),
+		result:       pinnedResult,
+		wantStreamed: true,
+		wantOutcome:  ateattr.ImageProviderOutcomeSuccess,
+		wantSets:     1,
+		wantPrepares: 1,
+		wantUnset:    true,
+	}, {
+		name:          "credentials required without fresh ones falls back",
+		credsSet:      true,
+		setErr:        providerclient.ErrNoCredentials,
+		prepareErrs:   []error{fmt.Errorf("%w: no credentials", providerclient.ErrCredentialsRequired)},
+		result:        pinnedResult,
+		wantOutcome:   ateattr.ImageProviderOutcomeError,
+		wantErrorType: "FailedPrecondition",
+		wantSets:      1,
+		wantPrepares:  1,
+		wantReleases:  1,
+		wantUnset:     true,
+	}, {
+		name:          "credential lookup fails",
+		setErr:        errors.New("resolving credentials for registry.example/app: credential provider failed"),
+		result:        pinnedResult,
+		wantOutcome:   ateattr.ImageProviderOutcomeError,
+		wantErrorType: "keychain",
+		wantSets:      1,
+		wantUnset:     true,
+	}, {
+		name:          "anonymous image needing credentials is not retried",
+		setErr:        providerclient.ErrNoCredentials,
+		prepareErrs:   []error{fmt.Errorf("%w: no credentials", providerclient.ErrCredentialsRequired)},
+		result:        pinnedResult,
+		anonymous:     true,
+		wantOutcome:   ateattr.ImageProviderOutcomeError,
+		wantErrorType: "FailedPrecondition",
+		wantSets:      2,
+		wantPrepares:  1,
+		wantReleases:  1,
+		wantUnset:     true,
+	}, {
+		name:         "credentials required sets them and retries",
+		credsSet:     true,
+		prepareErrs:  []error{fmt.Errorf("%w: no credentials", providerclient.ErrCredentialsRequired)},
+		result:       pinnedResult,
+		wantStreamed: true,
+		wantOutcome:  ateattr.ImageProviderOutcomeSuccess,
+		wantSets:     1,
+		wantPrepares: 2,
+		wantReleases: 1,
+	}, {
+		name: "credentials rejected again falls back",
+		prepareErrs: []error{
+			fmt.Errorf("%w: unauthorized", providerclient.ErrCredentialsRejected),
+			fmt.Errorf("%w: unauthorized", providerclient.ErrCredentialsRejected),
+		},
+		result:        pinnedResult,
+		wantOutcome:   ateattr.ImageProviderOutcomeError,
+		wantErrorType: "FailedPrecondition",
+		wantSets:      2,
+		wantPrepares:  2,
+		wantReleases:  2,
 	}, {
 		name:   "digest ref already cached",
 		cached: true,
@@ -136,6 +244,9 @@ func TestImageSourceEnsure(t *testing.T) {
 		canProvide:  func(context.Context, *providerclient.PrepareRequest) (bool, error) { return false, nil },
 		wantOutcome: ateattr.ImageProviderOutcomeDeclined,
 	}, {
+		name:      "caller gives up is not a plugin failure",
+		cancelled: true,
+	}, {
 		name: "CanProvide fails",
 		canProvide: func(context.Context, *providerclient.PrepareRequest) (bool, error) {
 			return false, status.Error(codes.Unavailable, "plugin restarting")
@@ -148,6 +259,7 @@ func TestImageSourceEnsure(t *testing.T) {
 			return nil, providerclient.ErrNotSupported
 		},
 		wantOutcome:  ateattr.ImageProviderOutcomeDeclined,
+		wantSets:     1,
 		wantPrepares: 1,
 		wantReleases: 1,
 	}, {
@@ -157,6 +269,7 @@ func TestImageSourceEnsure(t *testing.T) {
 		},
 		wantOutcome:   ateattr.ImageProviderOutcomeError,
 		wantErrorType: "Internal",
+		wantSets:      1,
 		wantPrepares:  1,
 		wantReleases:  1,
 	}, {
@@ -168,6 +281,7 @@ func TestImageSourceEnsure(t *testing.T) {
 		},
 		wantOutcome:   ateattr.ImageProviderOutcomeError,
 		wantErrorType: "invalid_result",
+		wantSets:      1,
 		wantPrepares:  1,
 		wantReleases:  1,
 	}, {
@@ -175,6 +289,7 @@ func TestImageSourceEnsure(t *testing.T) {
 		result:        streamedResult,
 		wantOutcome:   ateattr.ImageProviderOutcomeError,
 		wantErrorType: "invalid_result",
+		wantSets:      1,
 		wantPrepares:  1,
 		wantReleases:  1,
 	}} {
@@ -183,9 +298,17 @@ func TestImageSourceEnsure(t *testing.T) {
 			if tc.gateOff {
 				gates = preview.NewForTest(t)
 			}
-			ctx := t.Context()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
 			inst, reader := newTestInstruments(t)
-			images := imageSource{cache: newImageVolumeStore(t), gates: gates, instruments: inst}
+			images := imageSource{cache: newImageVolumeStore(t), gates: gates, creds: &providerCredentials{}, instruments: inst}
+			wantAuthKey, err := providerclient.AuthKey(ref)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.credsSet {
+				images.creds.add(wantAuthKey)
+			}
 			if tc.cached {
 				if _, err := images.cache.EnsureImage(ctx, ref); err != nil {
 					t.Fatal(err)
@@ -196,10 +319,23 @@ func TestImageSourceEnsure(t *testing.T) {
 				if _, ok := ctx.Deadline(); !ok {
 					t.Error("CanProvide got no deadline")
 				}
+				if tc.cancelled {
+					cancel()
+					return false, fmt.Errorf("calling CanProvide on image provider: %w", status.FromContextError(ctx.Err()).Err())
+				}
 				if tc.canProvide != nil {
 					return tc.canProvide(ctx, req)
 				}
 				return true, nil
+			}
+			provider.SetCredentialsFunc = func(ctx context.Context, _ *providerclient.SetCredentialsRequest) (*providerclient.SetCredentialsResult, error) {
+				if _, ok := ctx.Deadline(); !ok {
+					t.Error("SetCredentials got no deadline")
+				}
+				if tc.setErr != nil {
+					return nil, tc.setErr
+				}
+				return &providerclient.SetCredentialsResult{Generation: 1}, nil
 			}
 			rootfs := streamedRootfs(t)
 			provider.PrepareImageFunc = tc.prepare
@@ -208,6 +344,10 @@ func TestImageSourceEnsure(t *testing.T) {
 					if _, ok := ctx.Deadline(); !ok {
 						t.Error("PrepareImage got no deadline")
 					}
+					// The mock records each call before it calls this.
+					if n := len(provider.PrepareCalls); n <= len(tc.prepareErrs) {
+						return nil, tc.prepareErrs[n-1]
+					}
 					return tc.result(rootfs), nil
 				}
 			}
@@ -215,30 +355,44 @@ func TestImageSourceEnsure(t *testing.T) {
 				images.provider = provider
 			}
 
-			const leaseID = "actor-1/app"
-			img, err := images.ensure(ctx, ref, leaseID)
+			const holderID = "actor-1/app"
+			img, err := images.ensure(ctx, ref, holderID)
+			if tc.cancelled {
+				if !errors.Is(err, context.Canceled) {
+					t.Errorf("ensure error = %v, want context.Canceled", err)
+				}
+				if outcome, errorType := providerOutcome(t, reader); outcome != "" {
+					t.Errorf("recorded outcome %q error.type %q, want nothing", outcome, errorType)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("ensure: %v", err)
 			}
-			wantLease := ""
+			wantHolder := ""
 			if tc.wantStreamed {
-				wantLease = leaseID
+				wantHolder = holderID
 			}
-			if img.LeaseID != wantLease {
-				t.Errorf("LeaseID = %q, want %q", img.LeaseID, wantLease)
+			if img.HolderID != wantHolder {
+				t.Errorf("HolderID = %q, want %q", img.HolderID, wantHolder)
 			}
-			wantAuthKey, err := providerclient.AuthKey(ref)
-			if err != nil {
-				t.Fatal(err)
+			for _, r := range provider.SetCredentialsCalls {
+				if r.AuthKey != wantAuthKey || r.ImageRef != ref || r.AuthConfig != nil || r.Generation != 0 {
+					t.Errorf("SetCredentials request = %+v, want auth key %q and image %q for the client keychain", r, wantAuthKey, ref)
+				}
+			}
+			wantPrepareKey := wantAuthKey
+			if tc.anonymous {
+				wantPrepareKey = ""
 			}
 			for _, r := range provider.PrepareCalls {
-				if r.LeaseID != leaseID || r.AuthKey != wantAuthKey {
-					t.Errorf("PrepareImage lease = %q auth key %q, want %q %q", r.LeaseID, r.AuthKey, leaseID, wantAuthKey)
+				if r.HolderID != holderID || r.AuthKey != wantPrepareKey || r.Sequence != 0 {
+					t.Errorf("PrepareImage request = %+v, want holder %q auth key %q and no sequence", r, holderID, wantPrepareKey)
 				}
 			}
 			for _, r := range provider.ReleaseCalls {
-				if r.LeaseID != leaseID {
-					t.Errorf("released %+v, want lease %q", r, leaseID)
+				if r.HolderID != holderID {
+					t.Errorf("released %+v, want holder %q", r, holderID)
 				}
 			}
 			if tc.wantStreamed {
@@ -247,6 +401,12 @@ func TestImageSourceEnsure(t *testing.T) {
 				}
 			} else if _, err := os.Stat(filepath.Join(img.LayerDirs[0], "fs", "app-bin")); err != nil {
 				t.Errorf("image is not from the cache: %v", err)
+			}
+			if tc.wantUnset && images.creds.has(wantAuthKey) {
+				t.Errorf("auth key %q recorded as set, want unset", wantAuthKey)
+			}
+			if got := len(provider.SetCredentialsCalls); got != tc.wantSets {
+				t.Errorf("SetCredentials calls = %d, want %d", got, tc.wantSets)
 			}
 			if got := len(provider.PrepareCalls); got != tc.wantPrepares {
 				t.Errorf("PrepareImage calls = %d, want %d", got, tc.wantPrepares)
@@ -261,9 +421,9 @@ func TestImageSourceEnsure(t *testing.T) {
 	}
 }
 
-// prepareOCIDirectory records the provider's leases in the overlay spec, and
-// returns them when it fails.
-func TestPrepareOCIDirectoryProviderLeases(t *testing.T) {
+// prepareOCIDirectory records the provider's holders in the overlay spec, and
+// removes them when it fails. It sets the credentials of each auth key once.
+func TestPrepareOCIDirectoryProviderHolders(t *testing.T) {
 	useTempNodeDirs(t)
 	// The provider serves every image, so none needs to be in a registry. Tag
 	// refs pin no digest for the provider's result to match.
@@ -276,9 +436,9 @@ func TestPrepareOCIDirectoryProviderLeases(t *testing.T) {
 	provider.PrepareImageFunc = func(context.Context, *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
 		return streamedResult(rootfs), nil
 	}
-	images := imageSource{cache: newImageVolumeStore(t), provider: provider, gates: preview.NewForTest(t, string(preview.GateImageProviderPlugin))}
+	images := imageSource{cache: newImageVolumeStore(t), provider: provider, gates: preview.NewForTest(t, string(preview.GateImageProviderPlugin)), creds: &providerCredentials{}}
 
-	// Two containers of one actor take a lease each on the same images.
+	// Two containers of one actor add a holder each on the same images.
 	for _, ctr := range []string{"app", "sidecar"} {
 		if _, _, err := prepareOCIDirectory(t.Context(), images, "actor-1", ctr, ref, volumes, mounts); err != nil {
 			t.Fatalf("prepareOCIDirectory(%s): %v", ctr, err)
@@ -287,22 +447,30 @@ func TestPrepareOCIDirectoryProviderLeases(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if want := "actor-1/" + ctr; spec.ImageRef != ref || spec.LeaseID != want {
-			t.Errorf("spec image = %q lease %q, want %q lease %q", spec.ImageRef, spec.LeaseID, ref, want)
+		if want := "actor-1/" + ctr; spec.ImageRef != ref || spec.HolderID != want {
+			t.Errorf("spec image = %q holder %q, want %q holder %q", spec.ImageRef, spec.HolderID, ref, want)
 		}
 		if !slices.Equal(spec.LowerDirs, []string{rootfs}) {
 			t.Errorf("spec lowerdirs = %v, want [%s]", spec.LowerDirs, rootfs)
 		}
-		if want := "actor-1/" + ctr + "/models"; len(spec.ImageVolumes) != 1 || spec.ImageVolumes[0].ImageRef != volRef || spec.ImageVolumes[0].LeaseID != want {
-			t.Errorf("spec image volumes = %+v, want %q lease %q", spec.ImageVolumes, volRef, want)
+		if want := "actor-1/" + ctr + "/models"; len(spec.ImageVolumes) != 1 || spec.ImageVolumes[0].ImageRef != volRef || spec.ImageVolumes[0].HolderID != want {
+			t.Errorf("spec image volumes = %+v, want %q holder %q", spec.ImageVolumes, volRef, want)
 		}
 	}
 	if len(provider.ReleaseCalls) != 0 {
 		t.Errorf("ReleaseImage calls = %d after success, want 0", len(provider.ReleaseCalls))
 	}
+	var set []string
+	for _, r := range provider.SetCredentialsCalls {
+		set = append(set, r.AuthKey)
+	}
+	slices.Sort(set)
+	if want := []string{"registry.example/app", "registry.example/models"}; !slices.Equal(set, want) {
+		t.Errorf("SetCredentials auth keys = %v, want %v", set, want)
+	}
 
 	// A WORKDIR that is not absolute fails the container after both images
-	// were prepared, so both leases go back.
+	// were prepared, so both holders are removed.
 	provider.PrepareImageFunc = func(_ context.Context, req *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
 		res := streamedResult(rootfs)
 		if req.ImageRef == badRef {
@@ -315,7 +483,7 @@ func TestPrepareOCIDirectoryProviderLeases(t *testing.T) {
 	}
 	var released []string
 	for _, r := range provider.ReleaseCalls {
-		released = append(released, r.LeaseID)
+		released = append(released, r.HolderID)
 	}
 	slices.Sort(released)
 	if want := []string{"actor-2/app", "actor-2/app/models"}; !slices.Equal(released, want) {
