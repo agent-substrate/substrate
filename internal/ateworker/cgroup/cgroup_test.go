@@ -64,3 +64,36 @@ func TestDelegateRejectsSharedNamespace(t *testing.T) {
 		t.Errorf("delegate() created the worker leaf anyway (stat err: %v)", err)
 	}
 }
+
+func TestDelegateSetsWorkerCPUWeight(t *testing.T) {
+	dir := t.TempDir()
+	procCgroup := filepath.Join(dir, "cgroup")
+	if err := os.WriteFile(procCgroup, []byte("0::/\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "root")
+	leaf := filepath.Join(root, workerLeaf)
+	if err := os.MkdirAll(leaf, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Regular files stand in for cgroupfs interface files.
+	for path, content := range map[string]string{
+		filepath.Join(root, "cgroup.procs"):       "",
+		filepath.Join(root, "cgroup.controllers"): "cpu\n",
+		filepath.Join(leaf, "cpu.weight"):         "100",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := delegate(context.Background(), procCgroup, root); err != nil {
+		t.Fatalf("delegate() error = %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(leaf, "cpu.weight"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "10000" {
+		t.Errorf("worker leaf cpu.weight = %q, want %q", got, "10000")
+	}
+}

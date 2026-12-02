@@ -158,6 +158,19 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 		chSocket = ra.apiSocket
 	}
 	client := ch.NewClient(chSocket)
+	// Raise before WaitReady and Pause: Cloud Hypervisor's RPC handler shares
+	// the actor leaf and starves at steady weight while concurrent transitions
+	// hold TransitionCPUWeight.
+	s.raiseActorWeightForTransition(ctx, actorUID)
+	restoreWeight := true
+	defer func() {
+		if restoreWeight {
+			if werr := cgroup.SetActorLeafCPUWeight(actorUID, cgroup.DefaultCPUWeight); werr != nil {
+				slog.WarnContext(context.WithoutCancel(ctx), "Could not restore steady cpu.weight on actor cgroup",
+					slog.String("actorUID", actorUID), slog.Any("err", werr))
+			}
+		}
+	}()
 	if _, err := client.WaitReady(ctx, 10*time.Second); err != nil {
 		return nil, fmt.Errorf("while waiting for CH api-socket: %w", err)
 	}
@@ -168,7 +181,6 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 
 	tPause := time.Now()
 	dPrep = tPause.Sub(tStart)
-	s.raiseActorWeightForTransition(ctx, actorUID)
 	pauseErr := client.Pause(ctx)
 	dPause = time.Since(tPause)
 	if pauseErr != nil {
@@ -252,8 +264,9 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 
 	// Tear down: the actor returns to "available". Best-effort; the snapshot is
 	// already on disk for atelet to ship. Teardown removes the leaf, so there is
-	// no memory.high or memory watch to put back.
+	// no memory.high, memory watch, or cpu.weight to put back.
 	snapshotRelease = nil
+	restoreWeight = false
 	tTeardown := time.Now()
 	if err := s.terminateWorkload(ctx, attribution, actorDirs); err != nil {
 		slog.WarnContext(ctx, "failed to terminate workload after checkpoint",

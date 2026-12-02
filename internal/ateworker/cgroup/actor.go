@@ -36,13 +36,15 @@ const (
 	// cpuMinQuotaUS is the smallest quota the kernel accepts.
 	cpuMinQuotaUS = 1000
 
-	// MinCPUWeight, DefaultCPUWeight, and MaxCPUWeight are the cgroup v2
-	// cpu.weight bounds and kernel default. Worker leaves and actor leaves in
-	// lifecycle transitions (boot, restore, checkpoint, teardown) use
-	// MaxCPUWeight; running actors in steady state use DefaultCPUWeight.
-	MinCPUWeight     = 1
-	DefaultCPUWeight = 100
-	MaxCPUWeight     = 10000
+	// MinCPUWeight, DefaultCPUWeight, TransitionCPUWeight, and MaxCPUWeight
+	// define the cgroup v2 cpu.weight bounds and three 10x priority tiers:
+	// the worker leaf uses MaxCPUWeight (10000), transitioning actor leaves
+	// (boot, restore, checkpoint, teardown) use TransitionCPUWeight (1000),
+	// and steady-state actor leaves use DefaultCPUWeight (100).
+	MinCPUWeight        = 1
+	DefaultCPUWeight    = 100
+	TransitionCPUWeight = 1000
+	MaxCPUWeight        = 10000
 )
 
 // ActorLeaf is a cgroup of its own for one actor's host processes, so actors on
@@ -53,8 +55,8 @@ type ActorLeaf struct {
 
 // OpenActorLeaf creates the actor's leaf under the delegated scope, or reuses a
 // leftover one, caps it at milliCPU and sets memory.high to memoryHigh bytes
-// when those are set, and sets cpu.weight to MaxCPUWeight for startup. Close
-// it once its processes are started.
+// when those are set, and sets cpu.weight to TransitionCPUWeight for startup.
+// Close it once its processes are started.
 func OpenActorLeaf(actorUID string, milliCPU, memoryHigh int64) (*ActorLeaf, error) {
 	return openActorLeaf(Root, actorUID, milliCPU, memoryHigh)
 }
@@ -79,7 +81,7 @@ func openActorLeaf(root, actorUID string, milliCPU, memoryHigh int64) (*ActorLea
 	if err := writeExisting(filepath.Join(path, "memory.high"), high); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("while limiting cgroup %q: %w", path, err)
 	}
-	if err := setCPUWeight(path, MaxCPUWeight); err != nil {
+	if err := setCPUWeight(path, TransitionCPUWeight); err != nil {
 		return nil, err
 	}
 	dir, err := os.Open(path)
@@ -220,14 +222,10 @@ func parseBytes(raw []byte) (int64, error) {
 	return strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 64)
 }
 
-// SetCPUWeight sets the leaf's cgroup v2 cpu.weight (1 to 10000; default 100),
+// SetCPUWeight sets the leaf's cgroup v2 cpu.weight (1 to 10000, default 100),
 // which sets its proportional share when contending for CPU without capping it
-// when cores are idle. A nil leaf or a node without the cpu controller is a
-// no-op.
+// when cores are idle. A node without the cpu controller is a no-op.
 func (l *ActorLeaf) SetCPUWeight(weight int) error {
-	if l == nil || l.dir == nil {
-		return nil
-	}
 	return setCPUWeight(l.dir.Name(), weight)
 }
 

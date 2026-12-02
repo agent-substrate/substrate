@@ -723,6 +723,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		enableCoreTags: s.enableCoreTags,
 	}
 	var containersToDelete []string
+	var weightLowered bool
 	defer func() {
 		if retErr != nil {
 			if hosted.memory.Killed() {
@@ -730,6 +731,9 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 			}
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
+			if weightLowered {
+				s.setSandboxCPUWeight(cleanupCtx, req.GetActorUid(), cgroup.TransitionCPUWeight)
+			}
 			if err := s.tunnel.Deactivate(cleanupCtx, workerstats.ActorAttributionFromRequest(req)); err != nil {
 				slog.WarnContext(cleanupCtx, "Failed to deactivate actor networking after Run failure", slog.Any("err", err))
 			}
@@ -764,7 +768,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 	}
 	s.pinSandbox(ctx, hosted, req.GetActorDirs())
 	s.throttleSandboxMemory(ctx, hosted)
-	s.setSandboxCPUWeight(ctx, req.GetActorUid(), cgroup.MaxCPUWeight)
+	s.setSandboxCPUWeight(ctx, req.GetActorUid(), cgroup.TransitionCPUWeight)
 	if err := rcmd.cmdStart(ctx, pw, ocispec.SandboxID); err != nil {
 		return nil, fmt.Errorf("while starting the sandbox: %w", err)
 	}
@@ -793,11 +797,12 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		}
 	}
 
+	s.setSandboxCPUWeight(ctx, req.GetActorUid(), cgroup.DefaultCPUWeight)
+	weightLowered = true
 	// Block until every wakeup-probe-enabled container reports 200.
 	if err := wakeupprobe.WaitAll(ctx, req.GetSpec().GetContainers(), actornet.ActorVethIP, wakeupprobe.DialFunc(s.sandboxDialer(req.GetActorUid()))); err != nil {
 		return nil, fmt.Errorf("while waiting for container wakeup probe: %w", err)
 	}
-	s.setSandboxCPUWeight(ctx, req.GetActorUid(), cgroup.DefaultCPUWeight)
 	if err := s.tunnel.ActivateIngress(attribution, s.sandboxDialer(req.GetActorUid())); err != nil {
 		return nil, err
 	}
@@ -1196,6 +1201,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		enableCoreTags: s.enableCoreTags,
 	}
 	var containersToDelete []string
+	var weightLowered bool
 	defer func() {
 		if retErr != nil {
 			if hosted.memory.Killed() {
@@ -1203,6 +1209,9 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 			}
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
+			if weightLowered {
+				s.setSandboxCPUWeight(cleanupCtx, req.GetActorUid(), cgroup.TransitionCPUWeight)
+			}
 			if err := s.tunnel.Deactivate(cleanupCtx, attribution); err != nil {
 				slog.WarnContext(cleanupCtx, "Failed to deactivate actor networking after Restore failure", slog.Any("err", err))
 			}
@@ -1248,7 +1257,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		}
 		s.pinSandbox(ctx, hosted, req.GetActorDirs())
 		s.throttleSandboxMemory(ctx, hosted)
-		s.setSandboxCPUWeight(ctx, req.GetActorUid(), cgroup.MaxCPUWeight)
+		s.setSandboxCPUWeight(ctx, req.GetActorUid(), cgroup.TransitionCPUWeight)
 		err = rcmd.cmdStart(ctx, pw, ocispec.SandboxID)
 		timing.sandboxRestore = lap(&tLast)
 		if err != nil {
@@ -1264,7 +1273,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		}
 		s.pinSandbox(ctx, hosted, req.GetActorDirs())
 		s.throttleSandboxMemory(ctx, hosted)
-		s.setSandboxCPUWeight(ctx, req.GetActorUid(), cgroup.MaxCPUWeight)
+		s.setSandboxCPUWeight(ctx, req.GetActorUid(), cgroup.TransitionCPUWeight)
 		err = rcmd.cmdRestore(ctx, pw, ocispec.SandboxID, checkpointDir)
 		timing.sandboxRestore = lap(&tLast)
 		if err != nil {
@@ -1309,13 +1318,14 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		}
 	}
 
+	s.setSandboxCPUWeight(ctx, req.GetActorUid(), cgroup.DefaultCPUWeight)
+	weightLowered = true
 	// Block until every wakeup-probe-enabled container reports 200.
 	err = wakeupprobe.WaitAll(ctx, containers, actornet.ActorVethIP, wakeupprobe.DialFunc(s.sandboxDialer(req.GetActorUid())))
 	timing.wakeupProbe = lap(&tLast)
 	if err != nil {
 		return nil, fmt.Errorf("while waiting for container wakeup probe: %w", err)
 	}
-	s.setSandboxCPUWeight(ctx, req.GetActorUid(), cgroup.DefaultCPUWeight)
 	err = s.tunnel.ActivateIngress(attribution, s.sandboxDialer(req.GetActorUid()))
 	timing.activate += lap(&tLast)
 	if err != nil {
@@ -1375,7 +1385,7 @@ func (s *AteWorkerService) terminateWorkload(ctx context.Context, actorRef resou
 	if hosted := s.lookupActor(actorUID); hosted != nil {
 		hosted.stopping.Store(true)
 	}
-	s.setSandboxCPUWeight(ctx, actorUID, cgroup.MaxCPUWeight)
+	s.setSandboxCPUWeight(ctx, actorUID, cgroup.TransitionCPUWeight)
 	var errs []error
 	if err := s.tunnel.Deactivate(ctx, resources.ActorAttribution{Ref: actorRef, UID: actorUID}); err != nil {
 		errs = append(errs, fmt.Errorf("while deactivating actor networking: %w", err))

@@ -64,7 +64,7 @@ func checkpointCgroupDir(root, actorUID string) string {
 // isolateCheckpointCache moves the actor's sentry from its sandbox leaf into a
 // sibling <uid>-_ckpt cgroup, preserving the sandbox leaf's cpu.max so checkpoint
 // serialization remains capped to the actor's CPU limit while raising cpu.weight
-// to MaxCPUWeight so checkpointing is not starved by steady-state actors.
+// to TransitionCPUWeight so checkpointing is not starved by steady-state actors.
 // cacheHigh, when set, is the sibling's memory.high.
 func isolateCheckpointCache(root string, actorDirs *ateworkerpb.ActorDirs, actorUID string, cacheHigh int64) (*checkpointCgroup, error) {
 	pid, err := readSandboxPID(actorDirs)
@@ -94,14 +94,18 @@ func isolateCheckpointCache(root string, actorDirs *ateworkerpb.ActorDirs, actor
 	if err := writeExisting(filepath.Join(dir, "memory.high"), high); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("while limiting cgroup %q: %w", dir, err)
 	}
+	// Raise <uid>-_ckpt before movePID so the migrating sentry never runs at
+	// default cpu.weight.
+	if err := cgroup.SetActorLeafCPUWeightUnder(root, actorUID+checkpointCgroupSuffix, cgroup.TransitionCPUWeight); err != nil {
+		slog.Debug("Failed to set cpu.weight on checkpoint cgroup", slog.String("cgroup", dir), slog.Any("err", err))
+	}
 	c := &checkpointCgroup{leaf: leaf, dir: dir, pid: pid}
 	if err := movePID(dir, pid); err != nil {
 		return nil, errors.Join(err, c.remove())
 	}
-	if err := cgroup.SetActorLeafCPUWeightUnder(root, actorUID+checkpointCgroupSuffix, cgroup.MaxCPUWeight); err != nil {
-		slog.Debug("Failed to set cpu.weight on checkpoint cgroup", slog.String("cgroup", dir), slog.Any("err", err))
-	}
-	if err := cgroup.SetActorLeafCPUWeightUnder(root, sandboxLeaf, cgroup.MaxCPUWeight); err != nil {
+	// Raise <uid>-_sandbox after movePID succeeds so a failed migration leaves
+	// it at DefaultCPUWeight while still boosting the gofer during checkpoint.
+	if err := cgroup.SetActorLeafCPUWeightUnder(root, sandboxLeaf, cgroup.TransitionCPUWeight); err != nil {
 		slog.Debug("Failed to set cpu.weight on sandbox cgroup", slog.String("cgroup", leaf), slog.Any("err", err))
 	}
 	return c, nil

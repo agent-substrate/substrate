@@ -110,7 +110,7 @@ func (s *AteWorkerService) hostActor(ctx context.Context, attribution resources.
 }
 
 // lowerActorWeightToSteady lowers the actor's cgroup cpu.weight to
-// DefaultCPUWeight once the wakeup probe succeeds.
+// DefaultCPUWeight before waiting on the wakeup probe.
 func (s *AteWorkerService) lowerActorWeightToSteady(ctx context.Context, leaf *cgroup.ActorLeaf) {
 	if err := leaf.SetCPUWeight(cgroup.DefaultCPUWeight); err != nil {
 		slog.WarnContext(ctx, "Could not set steady cpu.weight on actor cgroup", slog.Any("err", err))
@@ -118,10 +118,10 @@ func (s *AteWorkerService) lowerActorWeightToSteady(ctx context.Context, leaf *c
 }
 
 // raiseActorWeightForTransition raises the actor's cgroup cpu.weight to
-// MaxCPUWeight before snapshotting or tearing down the VM, so CH is not
-// starved by steady-state actors while writing snapshots or shutting down.
+// TransitionCPUWeight before checkpointing or tearing down the VM, so CH is not
+// starved by steady-state actors while pausing, writing snapshots, or shutting down.
 func (s *AteWorkerService) raiseActorWeightForTransition(ctx context.Context, actorUID string) {
-	if err := cgroup.SetActorLeafCPUWeight(actorUID, cgroup.MaxCPUWeight); err != nil {
+	if err := cgroup.SetActorLeafCPUWeight(actorUID, cgroup.TransitionCPUWeight); err != nil {
 		slog.WarnContext(ctx, "Could not raise actor cpu.weight for transition",
 			slog.String("actorUID", actorUID), slog.Any("err", err))
 	}

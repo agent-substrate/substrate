@@ -228,17 +228,18 @@ func TestActorLeafSetCPUWeight(t *testing.T) {
 	}
 	defer leaf.Close()
 
-	// openActorLeaf starts the leaf at MaxCPUWeight for startup.
-	if got, _ := os.ReadFile(weightPath); string(got) != "10000" {
-		t.Fatalf("initial cpu.weight = %q, want \"10000\"", got)
+	// openActorLeaf starts the leaf at TransitionCPUWeight for startup.
+	if got, _ := os.ReadFile(weightPath); string(got) != "1000" {
+		t.Fatalf("initial cpu.weight = %q, want \"1000\"", got)
 	}
 
-	// Steady priority (100), then transition priority (10000).
+	// Steady (100), transition (1000), and worker max (10000) priority tiers.
 	for _, tc := range []struct {
 		w    int
 		want string
 	}{
 		{DefaultCPUWeight, "100"},
+		{TransitionCPUWeight, "1000"},
 		{MaxCPUWeight, "10000"},
 		{DefaultCPUWeight, "100"},
 	} {
@@ -259,14 +260,14 @@ func TestActorLeafSetCPUWeight(t *testing.T) {
 
 	// SetActorLeafCPUWeightUnder updates the leaf by name without an open handle
 	// (used on checkpoint/teardown to raise a running actor's weight).
-	if err := SetActorLeafCPUWeightUnder(root, "uid-a", MaxCPUWeight); err != nil {
-		t.Fatalf("SetActorLeafCPUWeightUnder(10000): %v", err)
+	if err := SetActorLeafCPUWeightUnder(root, "uid-a", TransitionCPUWeight); err != nil {
+		t.Fatalf("SetActorLeafCPUWeightUnder(1000): %v", err)
 	}
-	if got, _ := os.ReadFile(weightPath); string(got) != "10000" {
-		t.Errorf("after SetActorLeafCPUWeightUnder(10000), cpu.weight = %q, want \"10000\"", got)
+	if got, _ := os.ReadFile(weightPath); string(got) != "1000" {
+		t.Errorf("after SetActorLeafCPUWeightUnder(1000), cpu.weight = %q, want \"1000\"", got)
 	}
 	// Missing leaf is a no-op.
-	if err := SetActorLeafCPUWeightUnder(root, "no-such-actor", MaxCPUWeight); err != nil {
+	if err := SetActorLeafCPUWeightUnder(root, "no-such-actor", TransitionCPUWeight); err != nil {
 		t.Errorf("SetActorLeafCPUWeightUnder on missing leaf: %v", err)
 	}
 	// Unsafe name is rejected.
@@ -301,10 +302,10 @@ func BenchmarkActorLeafCPUWeightTransition(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for range b.N {
-		if err := leaf.SetCPUWeight(10000); err != nil {
+		if err := leaf.SetCPUWeight(TransitionCPUWeight); err != nil {
 			b.Fatal(err)
 		}
-		if err := leaf.SetCPUWeight(100); err != nil {
+		if err := leaf.SetCPUWeight(DefaultCPUWeight); err != nil {
 			b.Fatal(err)
 		}
 	}
