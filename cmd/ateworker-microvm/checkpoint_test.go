@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -132,46 +133,60 @@ func TestCheckpointReachesVMMBeforeDeactivating(t *testing.T) {
 	for _, tc := range []struct {
 		name            string
 		socket          func(*testing.T) string
+		fakeTime        bool
 		wantDeactivated bool
 	}{
-		{"VMM not answering", shortSocketPath, false},
-		{"VMM answering", serveVMMPing, true},
+		// Fake time runs the full WaitReady deadline instantly.
+		{"VMM not answering", shortSocketPath, true, false},
+		{"VMM answering", serveVMMPing, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &AteWorkerService{
-				locks:       actorlock.New(),
-				inFlight:    actorlock.NewInFlight(),
-				actors:      map[string]*hostedActor{testActor.UID: {attribution: testActor, usage: testActivation()}},
-				actorLogger: actorlog.NewActorLogger(io.Discard, false),
-			}
+			// Started outside the bubble: child.Start's wait goroutine blocks
+			// in a syscall.
 			ra := liveVM(t)
 			ra.apiSocket = tc.socket(t)
-			s.setRunningVM(testActor.UID, ra)
-			req := &ateworkerpb.CheckpointWorkloadRequest{
-				Atespace:  testActor.Ref.Atespace,
-				ActorName: testActor.Ref.Name,
-				ActorUid:  testActor.UID,
-				Spec:      testSpec(),
-				ActorDirs: testDirs(),
-				Fidelity:  ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
-			}
+			run := func(t *testing.T) {
+				s := &AteWorkerService{
+					locks:       actorlock.New(),
+					inFlight:    actorlock.NewInFlight(),
+					actors:      map[string]*hostedActor{testActor.UID: {attribution: testActor, usage: testActivation()}},
+					actorLogger: actorlog.NewActorLogger(io.Discard, false),
+				}
+				s.setRunningVM(testActor.UID, ra)
+				req := &ateworkerpb.CheckpointWorkloadRequest{
+					Atespace:  testActor.Ref.Atespace,
+					ActorName: testActor.Ref.Name,
+					ActorUid:  testActor.UID,
+					Spec:      testSpec(),
+					ActorDirs: testDirs(),
+					Fidelity:  ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+				}
 
-			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
-			defer cancel()
-			var err error
-			deactivated := func() (panicked bool) {
-				defer func() { panicked = recover() != nil }()
-				_, err = s.CheckpointWorkload(ctx, req)
-				return false
-			}()
-			if deactivated != tc.wantDeactivated {
-				t.Fatalf("reached deactivation = %v, want %v (err: %v)", deactivated, tc.wantDeactivated, err)
+				var err error
+				deactivated := func() (panicked bool) {
+					defer func() { panicked = recover() != nil }()
+					_, err = s.CheckpointWorkload(t.Context(), req)
+					return false
+				}()
+				if deactivated != tc.wantDeactivated {
+					t.Fatalf("reached deactivation = %v, want %v (err: %v)", deactivated, tc.wantDeactivated, err)
+				}
+				if !tc.wantDeactivated {
+					if got := apierror.Code(err); got != codes.Unavailable {
+						t.Errorf("apierror.Code(err) = %v, want %v (err: %v)", got, codes.Unavailable, err)
+					}
+					if err == nil || !strings.Contains(err.Error(), "while waiting for CH api-socket") {
+						t.Errorf("CheckpointWorkload = %v, want the api-socket wait to fail", err)
+					}
+				}
+				if s.runningVM(testActor.UID) == nil {
+					t.Error("the failed checkpoint unhosted the actor")
+				}
 			}
-			if !tc.wantDeactivated && (err == nil || !strings.Contains(err.Error(), "while waiting for CH api-socket")) {
-				t.Errorf("CheckpointWorkload = %v, want the api-socket wait to fail", err)
-			}
-			if s.runningVM(testActor.UID) == nil {
-				t.Error("the failed checkpoint unhosted the actor")
+			if tc.fakeTime {
+				synctest.Test(t, run)
+			} else {
+				run(t)
 			}
 		})
 	}
