@@ -15,7 +15,10 @@
 package preview
 
 import (
+	"os"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -79,6 +82,20 @@ func TestRealGatesArePascalCase(t *testing.T) {
 		}
 		if i > 0 && realKnownGates[i-1] >= g {
 			t.Errorf("realKnownGates not sorted: %q before %q", realKnownGates[i-1], g)
+		}
+	}
+}
+
+func TestRealGatesAreDocumented(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/reference/preview-gates.md")
+	if err != nil {
+		t.Fatalf("reading preview-gates.md: %v", err)
+	}
+	lines := strings.Split(string(doc), "\n")
+	for _, g := range realKnownGates {
+		heading := "### `" + string(g) + "`"
+		if !slices.Contains(lines, heading) {
+			t.Errorf("docs/reference/preview-gates.md is missing heading line %q for gate %q", heading, g)
 		}
 	}
 }

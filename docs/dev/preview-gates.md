@@ -1,32 +1,15 @@
-# Preview gates
+# Implementing preview gates
 
-A preview gate lets a new feature ship in a release while staying off by
-default. This gives users an opportunity to try things but protects them from
-accidentally using things that we are not confident in.  Operators enable gates
-explicitly on the server side, and API clients must also say they mean to use
-preview features. Gates are coarse switches; they are not access control.
+See [Preview Gates](../reference/preview-gates.md) for what preview gates are,
+how operators and clients enable them, and the list of available gates. This
+guide covers how contributors declare, enforce, and test gates in code.
 
-There are only two states: a feature is either **preview** (gated, off unless
-enabled) or **GA** (always on). There is no alpha or beta.
-
-## How a gate is enabled
-
-Two independent switches must both be on before a request can use a gated
-feature:
-
-1. **Server side:** every substrate binary takes `--preview=<gates>`, a
-   comma-separated list of gate names, or `ALL` for all of them. Install with
-   ate-setup's `preview` setting (`ATE_PREVIEW`, `--preview=<gates>`), which
-   passes the same value to every substrate container. atecontroller passes its
-   own gates on to the ateworker containers of each WorkerPool.
-2. **Client side:** a gRPC request to ate-api must send the
-   `Ate-Preview-Allowed: true` metadata header (`preview.Header`).
-   `kubectl ate --preview` sends it. A request without it is treated as if
-   every gate were off.
+## Internal components
 
 Substrate's own components (atelet, atenet, atecontroller) dial ate-api with
-`preview.DialOptionsWithOptIn()`, so they are never blocked by the header
-check. ate-setup does the same when it is run with preview gates.
+`preview.DialOptionsWithOptIn()`, so they are never blocked by the
+`Ate-Preview-Allowed` (`preview.Header`) check. ate-setup does the same when it
+is run with preview gates.
 
 ## Adding a gate
 
@@ -44,7 +27,8 @@ var realKnownGates = []Gate{
 }
 ```
 
-Gate should always be named in UpperCamelCase.
+Gate should always be named in UpperCamelCase. Document every gate in
+[`docs/reference/preview-gates.md`](../reference/preview-gates.md).
 
 ## Gating API fields
 
@@ -178,6 +162,6 @@ When the feature goes GA, or is removed, keep the gate name in
 `realKnownGates` for a while so existing `--preview` values still parse, but
 make the feature always on (GA) or always off (removed). Then delete the
 `preview_gate` options, `ifDisabled` tags, `IsEnabled`/`IsEnabledFor` checks,
-and `RequirePreview` calls.
+and `RequirePreview` calls, and update [`docs/reference/preview-gates.md`](../reference/preview-gates.md).
 
 <!-- TODO: how do we gate a new feature in the CLI? -->
