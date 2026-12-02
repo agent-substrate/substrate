@@ -299,7 +299,7 @@ func (s *ServiceImpl) UpdateActor(ctx context.Context, actorRef resources.ActorR
 
 // actorWriteError maps the store's errors for a write to the Actor actorRef to
 // API errors, and returns any other error unchanged. expectedUID is the UID
-// guard on the write, if known.
+// guard on the write.
 func actorWriteError(actorRef resources.ActorRef, expectedUID string, err error) error {
 	switch {
 	case errors.Is(err, store.ErrUIDConflict):
@@ -470,7 +470,7 @@ func (s *RPCService) DeleteActor(ctx context.Context, req *ateapi.DeleteActorReq
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
 	setSpanActorRefAttributes(ctx, actorRef)
 
-	deleted, err = s.actorWorkflow.DeleteActor(ctx, actorRef, toDeletePreconditions(req.GetOptions()))
+	deleted, err = s.actorWorkflow.DeleteActor(ctx, actorRef, toPreconditions(req.GetOptions()))
 	if err != nil {
 		return nil, err
 	}

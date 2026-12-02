@@ -141,12 +141,10 @@ func (w *ActorWorkflow) loadPinnedActor(ctx context.Context, actorRef resources.
 	if actor.GetMetadata().GetUid() != uid {
 		return nil, actorUIDConflictError(actorRef, uid, store.ErrUIDConflict)
 	}
-	if version != 0 && actor.GetMetadata().GetVersion() != version {
-		return nil, apierror.Aborted("Actor %s changed during the resume", actorRef)
-	}
-	if actor.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_SUSPENDED ||
+	if (version != 0 && actor.GetMetadata().GetVersion() != version) ||
+		actor.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_SUSPENDED ||
 		actor.GetStatus().GetAssignedNode() != node {
-		return nil, apierror.Aborted("Actor %s changed during the resume", actorRef)
+		return nil, apierror.Aborted("Actor %s changed during the resume, please retry", actorRef)
 	}
 	return actor, nil
 }
@@ -197,7 +195,7 @@ func (w *ActorWorkflow) recordGoneNode(ctx context.Context, actorRef resources.A
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrVersionConflict) {
-			return nil, apierror.Aborted("Actor %s changed during the resume", actorRef).WithCause(err)
+			return nil, apierror.Aborted("Actor %s changed during the resume, please retry", actorRef).WithCause(err)
 		}
 		return nil, fmt.Errorf("while releasing Actor %s from deleted node %q: %w", actorRef, node, actorWriteError(actorRef, actor.GetMetadata().GetUid(), err))
 	}

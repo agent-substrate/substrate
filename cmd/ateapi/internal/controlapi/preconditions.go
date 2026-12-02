@@ -28,10 +28,6 @@ type preconditionOptions interface {
 	GetVersion() int64
 }
 
-func toDeletePreconditions(opts *ateapi.DeleteOptions) store.Precondition {
-	return toPreconditions(opts)
-}
-
 func toPreconditions(opts preconditionOptions) store.Precondition {
 	if opts == nil {
 		return store.Precondition{}
@@ -40,9 +36,6 @@ func toPreconditions(opts preconditionOptions) store.Precondition {
 }
 
 func actorUIDConflictError(actorRef resources.ActorRef, expectedUID string, err error) error {
-	if expectedUID == "" {
-		return apierror.Aborted("Actor %s does not have the expected uid", actorRef).WithCause(err)
-	}
 	return apierror.Aborted("Actor %s does not have uid %s", actorRef, expectedUID).WithCause(err)
 }
 
@@ -53,7 +46,7 @@ func checkActorPreconditions(actorRef resources.ActorRef, precondition store.Pre
 	case errors.Is(err, store.ErrUIDConflict):
 		return actorUIDConflictError(actorRef, precondition.UID, err)
 	case errors.Is(err, store.ErrVersionConflict):
-		return apierror.Aborted("Actor %s is not at version %d", actorRef, precondition.Version).WithCause(err)
+		return apierror.Aborted("Actor %s is not at version %d, please retry", actorRef, precondition.Version).WithCause(err)
 	}
 	return err
 }

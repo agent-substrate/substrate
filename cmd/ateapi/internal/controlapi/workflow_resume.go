@@ -532,7 +532,7 @@ func (w *ActorWorkflow) assignWorkerAttempt(ctx context.Context, actorRef resour
 		// against a version written since.
 		if precondition.Version != 0 {
 			record = false
-			return nil, nil, apierror.Aborted("Actor %s changed during the resume", actorRef).WithCause(err)
+			return nil, nil, apierror.Aborted("Actor %s changed during the resume, please retry", actorRef).WithCause(err)
 		}
 		// refresh the version of actor to avoid always failure in rest retries.
 		fresh, gerr := w.store.GetActor(ctx, actorRef)
