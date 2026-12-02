@@ -92,7 +92,11 @@ func openActorLeaf(root, actorUID string, milliCPU, memoryHigh int64) (*ActorLea
 // milliCPU is unset. A node that did not delegate the cpu controller has
 // nothing written.
 func SetActorLeafCPU(actorUID string, milliCPU int64) error {
-	path, err := actorLeafPath(Root, actorUID)
+	return setActorLeafCPU(Root, actorUID, milliCPU)
+}
+
+func setActorLeafCPU(root, actorUID string, milliCPU int64) error {
+	path, err := actorLeafPath(root, actorUID)
 	if err != nil {
 		return err
 	}

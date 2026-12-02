@@ -17,6 +17,8 @@
 package cgroup
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
@@ -99,6 +101,42 @@ func TestOpenActorLeafReusesAndResetsALeftover(t *testing.T) {
 		if err := removeActorLeaf(root, "uid-a"); err != nil {
 			t.Fatalf("removeActorLeaf: %v", err)
 		}
+	}
+}
+
+// The worker raises and lowers a running leaf's cap. Without the cpu
+// controller there is no cpu.max to write.
+func TestSetActorLeafCPU(t *testing.T) {
+	root := t.TempDir()
+	for _, uid := range []string{"uid-a", "uid-nocpu"} {
+		if err := os.Mkdir(filepath.Join(root, uid), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A regular file stands in for cgroupfs's cpu.max.
+	if err := os.WriteFile(filepath.Join(root, "uid-a", "cpu.max"), []byte("25000 100000"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		milli int64
+		want  string
+	}{
+		{milli: 1000, want: "100000 100000"},
+		{milli: 250, want: "25000 100000"},
+		{milli: 0, want: "max 100000"},
+	} {
+		if err := setActorLeafCPU(root, "uid-a", tc.milli); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(root, "uid-a", "cpu.max")); string(got) != tc.want {
+			t.Errorf("setActorLeafCPU(%d): cpu.max = %q, want %q", tc.milli, got, tc.want)
+		}
+	}
+	if err := setActorLeafCPU(root, "uid-nocpu", 1000); err != nil {
+		t.Fatalf("without cpu.max: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "uid-nocpu", "cpu.max")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("without cpu.max: stat = %v, want it not created", err)
 	}
 }
 
