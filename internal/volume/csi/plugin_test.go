@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/testing/protocmp"
 )
 
 type mockCSIDriver struct {
@@ -263,6 +264,55 @@ func TestPlugin_CreateVolume(t *testing.T) {
 
 	if resp.VolumeID != "test-vol" {
 		t.Errorf("expected volume ID %q, got %q", "test-vol", resp.VolumeID)
+	}
+}
+
+func TestPlugin_CreateVolumeCapacityRange(t *testing.T) {
+	tests := []struct {
+		name          string
+		capacityBytes int64
+		wantRange     *csi.CapacityRange
+	}{{
+		name:      "omitted",
+		wantRange: nil,
+	}, {
+		name:          "set",
+		capacityBytes: 1 << 30,
+		wantRange:     &csi.CapacityRange{RequiredBytes: 1 << 30},
+	}}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var gotRange *csi.CapacityRange
+			driver := &mockCSIDriver{
+				createVolumeFunc: func(_ context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
+					gotRange = req.GetCapacityRange()
+					return &csi.CreateVolumeResponse{
+						Volume: &csi.Volume{VolumeId: req.GetName()},
+					}, nil
+				},
+			}
+			endpoint, cleanup := startMockCSIDriver(t, driver)
+			defer cleanup()
+
+			client, err := NewCSIClient(endpoint, nil)
+			if err != nil {
+				t.Fatalf("failed to create CSI client: %v", err)
+			}
+			defer client.Close()
+
+			plugin := NewPlugin(client)
+			if _, err := plugin.CreateVolume(context.Background(), volume.CreateVolumeRequest{
+				Name:          "test-vol",
+				CapacityBytes: tt.capacityBytes,
+			}); err != nil {
+				t.Fatalf("CreateVolume failed: %v", err)
+			}
+
+			if diff := cmp.Diff(tt.wantRange, gotRange, protocmp.Transform()); diff != "" {
+				t.Errorf("capacity range mismatch (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

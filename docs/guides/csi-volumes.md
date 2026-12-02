@@ -102,7 +102,7 @@ volumes:
 ```
 
 * `name`: Unique DNS-label-compliant volume name.
-* `external.template.capacityBytes`: The requested volume size in bytes (e.g. `1073741824` for 1Gi).
+* `external.template.capacityBytes`: Optional. The requested volume size in bytes (e.g. `1073741824` for 1Gi). When omitted, the driver may choose the size, which may be a default or an error.
 * `external.template.storageClassName`: Name of a Kubernetes `StorageClass` present in the cluster whose `provisioner` matches a registered `CSIDriverConfig`.
 
 #### `containers[].volumeMounts[]`

@@ -169,12 +169,12 @@ func (p *Plugin) DriverName(ctx context.Context) (string, error) {
 // CreateVolume maps to CSI Controller CreateVolume.
 func (p *Plugin) CreateVolume(ctx context.Context, req volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error) {
 	csiReq := &csi.CreateVolumeRequest{
-		Name: req.Name,
-		CapacityRange: &csi.CapacityRange{
-			RequiredBytes: req.CapacityBytes,
-		},
+		Name:               req.Name,
 		VolumeCapabilities: getStandardCapabilities(),
 		Parameters:         req.Parameters,
+	}
+	if req.CapacityBytes > 0 {
+		csiReq.CapacityRange = &csi.CapacityRange{RequiredBytes: req.CapacityBytes}
 	}
 	if req.SourceSnapshotID != "" {
 		// Like CreateSnapshot, refuse locally rather than ask a driver that

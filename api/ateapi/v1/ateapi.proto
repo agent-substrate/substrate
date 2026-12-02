@@ -1567,9 +1567,10 @@ message DurableDirVolumeSource {}
 // ExternalVolumeTemplate provisions an external volume per actor; the volume
 // lives only as long as the actor.
 message ExternalVolumeTemplate {
-  // capacity_bytes is the size of the volume to create, in bytes. Required.
+  // capacity_bytes is the size of the volume to create, in bytes. Optional.
+  // When omitted, the driver may choose the size.
   //
-  // +k8s:required
+  // +k8s:optional
   // +k8s:minimum=1
   int64 capacity_bytes = 1;
 

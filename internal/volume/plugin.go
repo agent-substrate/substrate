@@ -22,7 +22,8 @@ import (
 type CreateVolumeRequest struct {
 	// Name is the name to provision the volume under.
 	Name string
-	// CapacityBytes is the requested size in bytes.
+	// CapacityBytes is the requested size in bytes. Zero lets the driver
+	// choose the size.
 	CapacityBytes int64
 	// Parameters are the driver-specific parameters from the StorageClass.
 	Parameters map[string]string

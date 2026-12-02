@@ -4008,9 +4008,10 @@ func (*DurableDirVolumeSource) Descriptor() ([]byte, []int) {
 // lives only as long as the actor.
 type ExternalVolumeTemplate struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// capacity_bytes is the size of the volume to create, in bytes. Required.
+	// capacity_bytes is the size of the volume to create, in bytes. Optional.
+	// When omitted, the driver may choose the size.
 	//
-	// +k8s:required
+	// +k8s:optional
 	// +k8s:minimum=1
 	CapacityBytes int64 `protobuf:"varint,1,opt,name=capacity_bytes,json=capacityBytes,proto3" json:"capacity_bytes,omitempty"`
 	// storage_class_name names the cluster-scoped Kubernetes StorageClass to
