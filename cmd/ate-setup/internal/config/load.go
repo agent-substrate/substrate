@@ -248,6 +248,8 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 			Tag:  r.String("images.tag"),
 		},
 		Router:               r.String("atenet.dataplane"),
+		NoAtenetRouter:       r.Bool("atenet.router.skip"),
+		NoAtenetEgress:       r.Bool("atenet.egress.skip"),
 		PostgresSchema:       r.String("ateapi.postgres.schema"),
 		PostgresPoolMaxConns: r.String("ateapi.postgres.poolMaxConns"),
 		PostgresServerCAFile: r.String("ateapi.postgres.serverCAFile"),

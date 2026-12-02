@@ -36,6 +36,11 @@ var notFromASetting = map[string]bool{
 	// kindCluster.enabled feeds Kind, but the fixture sets it false to reach
 	// the cloud path, so its zero value here says nothing.
 	"Kind": true,
+
+	// buildConfig rejects the two skip settings, so the fixture sets them
+	// false and these zero values say nothing.
+	"NoAtenetRouter": true,
+	"NoAtenetEgress": true,
 }
 
 // A Config field that no setting feeds stays at its zero value however the
