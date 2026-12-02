@@ -17,7 +17,9 @@ package imagecache
 import (
 	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -26,6 +28,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -238,6 +241,25 @@ func TestEnsureImage_TagPullAndDigestHit(t *testing.T) {
 	}
 	if !slices.Equal(img2.Config.Env, img.Config.Env) {
 		t.Errorf("cache hit Config.Env = %v, want %v", img2.Config.Env, img.Config.Env)
+	}
+}
+
+// sizeErrLayer is a layer whose Size fails.
+type sizeErrLayer struct{ v1.Layer }
+
+func (sizeErrLayer) Size() (int64, error) { return 0, errors.New("no size") }
+
+// A layer size that can't be read falls back to manifest order rather than
+// failing the pull or sorting the unknown layer as empty.
+func TestLayerPullOrderFallsBackToManifestOrder(t *testing.T) {
+	layer := func(name string, size int) v1.Layer {
+		return layerFromEntries(t, []tarEntry{
+			{name: name, typeflag: tar.TypeReg, mode: 0o644, body: strings.Repeat(name, size)},
+		}, tarball.WithCompressionLevel(gzip.NoCompression))
+	}
+	layers := []v1.Layer{layer("a", 1<<11), sizeErrLayer{layer("b", 1<<11)}, layer("c", 1<<16)}
+	if got, want := layerPullOrder(context.Background(), layers), []int{0, 1, 2}; !slices.Equal(got, want) {
+		t.Errorf("layerPullOrder = %v, want manifest order %v", got, want)
 	}
 }
 
