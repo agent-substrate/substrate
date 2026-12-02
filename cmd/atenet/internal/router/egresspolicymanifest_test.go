@@ -229,9 +229,11 @@ func TestEgressManifestOriginClustersShareUpstreamRoots(t *testing.T) {
 			continue
 		}
 		checked++
+		// The validation context is a oneof, so a cluster that names the SDS
+		// resource has no roots of its own.
 		common := child(tls, "common_tls_context")
-		if got := str(child(common, "validation_context_sds_secret_config"), "name"); got != resource || len(common) != 1 {
-			t.Errorf("cluster %q common_tls_context = %s, want only the %s SDS validation context", str(cluster, "name"), mustJSON(t, common), resource)
+		if got := str(child(common, "validation_context_sds_secret_config"), "name"); got != resource {
+			t.Errorf("cluster %q common_tls_context = %s, want the %s SDS validation context", str(cluster, "name"), mustJSON(t, common), resource)
 		}
 	}
 	if checked == 0 {

@@ -183,7 +183,7 @@ var Registry = []Setting{
 	{
 		Key: "atenet.egress.upstreamCABundleConfigMap", Env: "ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP",
 		Flag: "egress-upstream-ca-bundle-configmap", Kind: KindString,
-		Usage: "ConfigMap in ate-system, as NAME or NAME/KEY, whose key (default " + DefaultEgressUpstreamCABundleKey +
+		Usage: "ConfigMap in ate-system, as NAME or NAME/KEY, whose key (default " + defaultEgressUpstreamCABundleKey +
 			") replaces the roots atenet-egress trusts for HTTPS origins " +
 			"(requires --atenet-dataplane=envoy and --preview=" + string(preview.GateEgressUpstreamCABundle) + ")",
 	},

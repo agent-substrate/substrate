@@ -41,7 +41,7 @@ This is the list of up-to-date description of current preview features.
 
 ### `EgressUpstreamCABundle`
 
-`EgressUpstreamCABundle` lets an operator replace the root certificates that `atenet-egress` (`--atenet-dataplane=envoy`) trusts when it opens TLS to the origin of an `https` rule, with a PEM bundle from a ConfigMap in `ate-system`. Enable it when actors reach HTTPS origins signed by a private CA through `https` rules. Enable `--preview=EgressUpstreamCABundle` on the server (no client header is required) and set `--egress-upstream-ca-bundle-configmap` on `ate-setup`. The bundle **replaces** the public roots, so include them when actors also reach public origins. See full documentation at [Origins signed by a private CA](../guides/egress-credential-injection.md#origins-signed-by-a-private-ca).
+`EgressUpstreamCABundle` lets an operator replace the root certificates that `atenet-egress` (`--atenet-dataplane=envoy`) trusts when it opens TLS to the origin of an `https` rule, with a PEM bundle from a ConfigMap in `ate-system`. Enable it when actors reach HTTPS origins signed by a private CA through `https` rules. Pass `--preview=EgressUpstreamCABundle` to `ate-setup` together with `--egress-upstream-ca-bundle-configmap`. The bundle **replaces** the public roots, so include them when actors also reach public origins. See full documentation at [Origins signed by a private CA](../guides/egress-credential-injection.md#origins-signed-by-a-private-ca).
 
 ### `ExternalVolumes`
 

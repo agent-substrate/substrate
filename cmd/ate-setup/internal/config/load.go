@@ -477,8 +477,8 @@ func validateResolved(cfg *Config, r *Resolved) error {
 				Why: "an additional ext_proc filter requires dataplane " + RouterEnvoy}
 		}
 	}
-	// Ask the raw value, not cfg: a value with no name, such as "/ca.crt",
-	// parses to an empty ConfigMap and would pass as unset.
+	// Check the raw value. A value with no name, such as "/ca.crt", parses to
+	// an empty ConfigMap, which cfg cannot tell from unset.
 	if r.String("atenet.egress.upstreamCABundleConfigMap") != "" {
 		bundle, _ := r.Value("atenet.egress.upstreamCABundleConfigMap")
 		ref := cfg.EgressUpstreamCABundle

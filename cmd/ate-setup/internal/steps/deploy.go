@@ -94,7 +94,8 @@ func (e *Env) DeployAteSystem(ctx context.Context, opts DeployOptions) error {
 	if _, err := clusterSnapshotLocation(e.Cfg.SnapshotLocation, e.Cfg.PreviewGates); err != nil {
 		return err
 	}
-	// Likewise the egress upstream CA bundle, which the gateway mounts last.
+	// Likewise the egress upstream CA bundle. The gateway that mounts it is
+	// applied last.
 	if err := e.checkEgressUpstreamCABundle(ctx); err != nil {
 		return err
 	}

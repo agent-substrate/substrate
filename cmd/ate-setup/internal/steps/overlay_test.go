@@ -1839,6 +1839,11 @@ func TestCheckEgressUpstreamCABundle(t *testing.T) {
 	}
 	privateKey := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
 	notACert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not DER")}))
+	withHeader := string(pem.EncodeToMemory(&pem.Block{
+		Type:    "CERTIFICATE",
+		Headers: map[string]string{"Comment": "private CA"},
+		Bytes:   der,
+	}))
 
 	setting := config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "ca.crt"}
 	bundle := func(data map[string]string) []runtime.Object {
@@ -1860,6 +1865,7 @@ func TestCheckEgressUpstreamCABundle(t *testing.T) {
 		{name: "not PEM", setting: setting, objects: bundle(map[string]string{"ca.crt": "not a certificate"}), wantErr: "holds no PEM certificate"},
 		{name: "private key", setting: setting, objects: bundle(map[string]string{"ca.crt": cert + privateKey}), wantErr: "PEM block 2 is a PRIVATE KEY"},
 		{name: "not X.509", setting: setting, objects: bundle(map[string]string{"ca.crt": cert + notACert}), wantErr: "PEM block 2 is not an X.509 certificate"},
+		{name: "PEM header", setting: setting, objects: bundle(map[string]string{"ca.crt": cert + withHeader}), wantErr: "PEM block 2 has headers"},
 		{
 			// cat of two files where the first has no final newline.
 			name:    "certificates joined without a newline",
@@ -1873,6 +1879,15 @@ func TestCheckEgressUpstreamCABundle(t *testing.T) {
 			name:    "another key",
 			setting: config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "roots.pem"},
 			objects: bundle(map[string]string{"roots.pem": cert}),
+		},
+		{
+			// kubectl stores a file that is not valid UTF-8 under binaryData.
+			name:    "key under binaryData",
+			setting: setting,
+			objects: []runtime.Object{&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Namespace: NamespaceAteSystem, Name: "egress-roots"},
+				BinaryData: map[string][]byte{"ca.crt": []byte("# caf\xe9\n" + cert)},
+			}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -386,9 +386,9 @@ type EgressUpstreamCABundle struct {
 	Key       string
 }
 
-// DefaultEgressUpstreamCABundleKey is the key read when the setting names
+// defaultEgressUpstreamCABundleKey is the key read when the setting names
 // only a ConfigMap.
-const DefaultEgressUpstreamCABundleKey = "ca.crt"
+const defaultEgressUpstreamCABundleKey = "ca.crt"
 
 // parseEgressUpstreamCABundle splits the setting's NAME or NAME/KEY value.
 func parseEgressUpstreamCABundle(raw string) EgressUpstreamCABundle {
@@ -397,7 +397,7 @@ func parseEgressUpstreamCABundle(raw string) EgressUpstreamCABundle {
 	}
 	name, key, found := strings.Cut(raw, "/")
 	if !found {
-		key = DefaultEgressUpstreamCABundleKey
+		key = defaultEgressUpstreamCABundleKey
 	}
 	return EgressUpstreamCABundle{ConfigMap: name, Key: key}
 }

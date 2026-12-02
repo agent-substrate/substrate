@@ -695,9 +695,10 @@ func emitAdditionalEgressExtprocCluster(address, port, serverName string) string
 }
 
 // checkEgressUpstreamCABundle refuses a bundle that is missing or is not a
-// PEM bundle of X.509 certificates. Envoy would start with it and then fail
-// every HTTPS origin. The deploys that apply the egress gateway call it
-// before they apply anything.
+// PEM bundle of X.509 certificates. The gateway pod cannot start without the
+// ConfigMap key, and Envoy fails every HTTPS origin when it cannot load the
+// bundle. The deploys that apply the egress gateway call it before they apply
+// anything.
 func (e *Env) checkEgressUpstreamCABundle(ctx context.Context) error {
 	bundle := e.Cfg.EgressUpstreamCABundle
 	if bundle.ConfigMap == "" {
@@ -710,18 +711,25 @@ func (e *Env) checkEgressUpstreamCABundle(ctx context.Context) error {
 	if cm == nil {
 		return fmt.Errorf("egress upstream CA bundle: configmap %s/%s not found", e.Namespace(), bundle.ConfigMap)
 	}
-	data, ok := cm.Data[bundle.Key]
+	// kubectl stores a file that is not valid UTF-8 under binaryData, and
+	// kubelet mounts a key from either map.
+	data, ok := cm.BinaryData[bundle.Key]
+	if text, found := cm.Data[bundle.Key]; found {
+		data, ok = []byte(text), true
+	}
 	if !ok {
 		return fmt.Errorf("egress upstream CA bundle: configmap %s/%s has no key %s", e.Namespace(), bundle.ConfigMap, bundle.Key)
 	}
-	if err := validateCertificateBundle([]byte(data)); err != nil {
+	if err := validateCertificateBundle(data); err != nil {
 		return fmt.Errorf("egress upstream CA bundle: configmap %s/%s key %s: %w", e.Namespace(), bundle.ConfigMap, bundle.Key, err)
 	}
 	return nil
 }
 
 // validateCertificateBundle checks that data is one or more PEM blocks, each
-// an X.509 certificate.
+// an X.509 certificate without PEM headers. It parses with crypto/x509, which
+// refuses some certificates Envoy loads, such as one with a negative serial
+// number.
 func validateCertificateBundle(data []byte) error {
 	// pem.Decode skips a block it cannot read, such as two certificates
 	// joined without a newline, so count the markers it should have found.
@@ -741,6 +749,10 @@ func validateCertificateBundle(data []byte) error {
 		}
 		if block.Type != "CERTIFICATE" {
 			return fmt.Errorf("PEM block %d is a %s, want only certificates", n, block.Type)
+		}
+		// Envoy loads nothing from a bundle in which a block has headers.
+		if len(block.Headers) != 0 {
+			return fmt.Errorf("PEM block %d has headers, which Envoy rejects", n)
 		}
 		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
 			return fmt.Errorf("PEM block %d is not an X.509 certificate: %w", n, err)

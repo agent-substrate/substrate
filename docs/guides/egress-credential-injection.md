@@ -328,18 +328,25 @@ On the Envoy dataplane, `--egress-upstream-ca-bundle-configmap` **replaces** tho
 roots with a PEM bundle from a ConfigMap in `ate-system`. It takes the
 ConfigMap's name and reads its `ca.crt` key, or takes `NAME/KEY` to read
 another key. This is a preview feature: it needs the `EgressUpstreamCABundle`
-gate. Keep any gates the install already uses in `--preview`.
+gate. Keep the `--credential-provider` and any `--preview` gates the install
+already uses.
 
 ```bash
+# The public roots in the gateway image, read from a running install.
+kubectl -n ate-system exec deployment/atenet-egress -c envoy -- \
+  cat /etc/ssl/certs/ca-certificates.crt > public-roots.pem
 cat public-roots.pem private-ca.pem > ca.crt
 kubectl -n ate-system create configmap egress-roots --from-file=ca.crt
-go run ./cmd/ate-setup deploy atenet --preview=EgressUpstreamCABundle \
+go run ./cmd/ate-setup deploy atenet --credential-provider='{"name":"k8s.io"}' \
+  --preview=EgressUpstreamCABundle \
   --egress-upstream-ca-bundle-configmap=egress-roots
 ```
 
 The deploy checks the ConfigMap before it applies anything: the key must hold
-only PEM X.509 certificates. On a new install create the `ate-system`
-namespace and the ConfigMap first.
+only PEM X.509 certificates. The check is stricter than Envoy. It refuses a
+certificate that Go's `crypto/x509` cannot parse, such as a root with a
+negative serial number in some operating systems' bundles. On a new install
+create the `ate-system` namespace and the ConfigMap first.
 
 - The bundle replaces the public roots. Include them if actors also reach
   public origins through `https` rules.
@@ -348,8 +355,12 @@ namespace and the ConfigMap first.
   hostname.
 - To rotate a CA, update the ConfigMap. The gateway reloads it without a
   restart once kubelet syncs the volume. Add the new CA before the origin
-  switches certificates, and remove the old one afterwards. The gateway keeps
-  the previous bundle if it cannot parse the new one.
+  switches certificates, and remove the old one afterwards.
+- The deploy check does not run when the ConfigMap changes. A running gateway
+  keeps the previous bundle if the new one fails to load. A gateway pod that
+  starts on a bundle it cannot load fails every request under an `https` rule
+  until the ConfigMap holds one it can. Envoy skips a certificate it cannot
+  read, such as an indented block, without an error.
 - An API may replace this setting before it leaves preview.
 
 ### Operational notes
