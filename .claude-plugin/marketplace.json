@@ -1,0 +1,35 @@
+{
+  "name": "agent-substrate",
+  "description": "Agent skills for installing, operating, developing, and troubleshooting Agent Substrate.",
+  "owner": {
+    "name": "Agent Substrate",
+    "url": "https://ate.dev/"
+  },
+  "plugins": [
+    {
+      "name": "substrate",
+      "displayName": "Agent Substrate",
+      "source": "./plugins/substrate",
+      "description": "Install, operate, and develop Agent Substrate: kind/GKE install, kubectl-ate and actor workflows, plus project troubleshooting and contributor skills.",
+      "author": {
+        "name": "Agent Substrate",
+        "url": "https://ate.dev/"
+      },
+      "homepage": "https://ate.dev/",
+      "repository": "https://github.com/agent-substrate/substrate",
+      "license": "Apache-2.0",
+      "category": "development",
+      "keywords": [
+        "agent-substrate",
+        "substrate",
+        "kubernetes",
+        "sandbox",
+        "gvisor",
+        "microvm",
+        "actors",
+        "kubectl-ate",
+        "coding-agents"
+      ]
+    }
+  ]
+}

@@ -104,6 +104,29 @@ if you don't have access.
 - [#substrate-users](https://cloud-native.slack.com/archives/C0B6RCAJULW) to discuss using substrate.
 - [#substrate-dev](https://cloud-native.slack.com/archives/C0B6M3E2J3D) to discuss developing substrate.
 
+## Agent skills
+
+This repository ships an agent-agnostic skills marketplace so coding agents can
+install guidance for Substrate without a separate package.
+
+Primary entry: [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json)
+(plugin `substrate@agent-substrate`, sources under [`plugins/substrate`](plugins/substrate)).
+It packages the skills in [`.agents/skills`](.agents/skills) plus install, CLI,
+actor, and contributor skills.
+
+```sh
+# Add this repo as a marketplace, then install substrate@agent-substrate
+# (exact commands depend on your agent).
+
+# Claude Code
+claude plugin marketplace add agent-substrate/substrate
+claude plugin install substrate@agent-substrate
+
+# Codex
+codex plugin marketplace add agent-substrate/substrate
+codex plugin add substrate@agent-substrate
+```
+
 ## Developing
 
 Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines on contributing to
