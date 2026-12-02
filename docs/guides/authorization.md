@@ -137,6 +137,8 @@ through their pod certificates. `ate-api-server`'s `--controller-spiffe-id`,
 `--egress-gateway-spiffe-id`, `--ingress-router-spiffe-id` and
 `--api-server-sidecar-spiffe-id` flags bind them, defaulting to the install's;
 `atelet`'s comes from `--atelet-service-account`.
+An empty value of `--egress-gateway-spiffe-id` or `--ingress-router-spiffe-id`
+leaves that role with no holder.
 
 | Role | Held by | Allows |
 |---|---|---|

@@ -113,6 +113,14 @@ func TestParseSystemPrincipals(t *testing.T) {
 				"user:spiffe%3A//cluster.local/ns/ate-system/sa/ate-api-server": {RoleAPIServerSidecar},
 			},
 		},
+		{
+			name: "no gateway IDs",
+			want: map[string][]string{
+				"user:spiffe%3A//cluster.local/ns/ate-system/sa/ate-controller": {RoleController},
+				"user:spiffe%3A//cluster.local/ns/ate-system/sa/atelet":         {RoleAtelet},
+				"user:spiffe%3A//cluster.local/ns/ate-system/sa/ate-api-server": {RoleAPIServerSidecar},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := parseSystemPrincipals(SystemPrincipals{
@@ -140,7 +148,6 @@ func TestNewRejectsInvalidSystemPrincipals(t *testing.T) {
 		wantErr string
 	}{
 		{"empty controller SPIFFE ID", func(p *SystemPrincipals) { p.ControllerSPIFFEID = "" }, "invalid controller SPIFFE ID"},
-		{"no egress gateway SPIFFE IDs", func(p *SystemPrincipals) { p.EgressGatewaySPIFFEIDs = nil }, "no egress_gateway SPIFFE ID"},
 		{"empty egress gateway SPIFFE ID in list", func(p *SystemPrincipals) {
 			p.EgressGatewaySPIFFEIDs = []string{defaults.EgressGatewaySPIFFEIDs[0], ""}
 		}, "invalid egress_gateway SPIFFE ID"},

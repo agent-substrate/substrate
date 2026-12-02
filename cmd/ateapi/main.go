@@ -243,6 +243,12 @@ func main() {
 		serverboot.Fatal(ctx, "Failed to create OpenFGA server", err)
 	}
 	defer fgaServer.Close()
+	if len(*egressGatewaySPIFFEIDs) == 0 {
+		slog.InfoContext(ctx, "No client holds the gateway role", slog.String("role", authz.RoleEgressGateway))
+	}
+	if len(*ingressRouterSPIFFEIDs) == 0 {
+		slog.InfoContext(ctx, "No client holds the gateway role", slog.String("role", authz.RoleIngressRouter))
+	}
 	authorizer, policyManager, err := authz.New(shutdownCtx, pool, fgaServer, *authzBootstrapOwners, authz.SystemPrincipals{
 		ControllerSPIFFEID:       *controllerSPIFFEID,
 		EgressGatewaySPIFFEIDs:   *egressGatewaySPIFFEIDs,

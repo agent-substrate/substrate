@@ -230,6 +230,7 @@ func EnsureStoreAndModel(ctx context.Context, pool *pgxpool.Pool, fgaServer *ser
 // SystemPrincipals holds the mTLS SPIFFE IDs of Substrate's own components.
 // The Authorizer grants each one its system component role on global:root on
 // every check, independent of any stored AccessPolicy.
+// An empty gateway list leaves that role with no holder.
 type SystemPrincipals struct {
 	ControllerSPIFFEID       string
 	EgressGatewaySPIFFEIDs   []string
@@ -288,9 +289,6 @@ func parseBootstrapOwners(ids []string) (map[string]struct{}, error) {
 // parseSystemPrincipals validates system's SPIFFE IDs and maps each OpenFGA
 // user string to the system component roles it holds.
 func parseSystemPrincipals(system SystemPrincipals) (map[string][]string, error) {
-	if len(system.EgressGatewaySPIFFEIDs) == 0 {
-		return nil, fmt.Errorf("no %s SPIFFE ID", RoleEgressGateway)
-	}
 	type binding struct {
 		role     string
 		spiffeID string
