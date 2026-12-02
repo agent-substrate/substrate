@@ -59,7 +59,7 @@ def workloads(test):
         raise ValueError(f"sweperf: the --sweperf-template task {task!r} is not among the selected tasks {tasks!r}")
     config = {"tasks": tasks}
     if "workerWaitTimeout" in test:
-        config["timeoutSecs"] = int(test["workerWaitTimeout"])
+        config["workerWaitTimeout"] = int(test["workerWaitTimeout"])
     return [("sweperf", config)]
 
 

@@ -108,8 +108,8 @@ class SweperfTest(unittest.TestCase):
             {"tasks": "*"},
             {"tasks": [1]},
             {"task": ["*"]},
-            {"timeoutSecs": 0},
-            {"timeoutSecs": "600"},
+            {"workerWaitTimeout": 0},
+            {"workerWaitTimeout": "600"},
         ):
             with self.subTest(config=config), self.assertRaisesRegex(ValueError, "sweperf: "):
                 sweperf.validate(config)
@@ -133,7 +133,7 @@ class SweperfTest(unittest.TestCase):
 
     def test_install_applies_the_generated_templates(self):
         with mock.patch("actortemplates.apply") as apply:
-            sweperf.install({"tasks": self.all_names[:2], "timeoutSecs": 900})
+            sweperf.install({"tasks": self.all_names[:2], "workerWaitTimeout": 900})
         self.assertEqual(apply.call_args.args[1], 900)
         manifests = apply.call_args.args[0]
         self.assertEqual(
