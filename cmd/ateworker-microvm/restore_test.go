@@ -35,6 +35,7 @@ import (
 	"google.golang.org/grpc/codes"
 
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/ch"
+	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/child"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/kata"
 	"go.ate.dev/substrate/internal/actorlock"
 	"go.ate.dev/substrate/internal/apierror"
@@ -663,6 +664,39 @@ func TestRestoreVMMError(t *testing.T) {
 			cancel()
 			if got := apierror.Code(restoreVMMError(ended, tc.step, cause)); tc.retryable && got != codes.Canceled {
 				t.Errorf("caller gone: apierror.Code(err) = %v, want %v", got, codes.Canceled)
+			}
+		})
+	}
+}
+
+func TestRestoreVMMRunningError(t *testing.T) {
+	closes := restoreErrFrom(t, func(lis net.Listener) {
+		for {
+			c, err := lis.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	})
+	exited := fakeVM(t)
+	<-exited.chProc.Done()
+	for _, tc := range []struct {
+		name   string
+		chProc *child.Process
+		want   codes.Code
+	}{
+		{"VMM exited", exited.chProc, codes.Internal},
+		{"VMM running", liveVM(t).chProc, codes.Unavailable},
+		{"no VMM", nil, codes.Unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := restoreVMMRunningError(t.Context(), tc.chProc, "restoring VM with net FDs", closes)
+			if got := apierror.Code(err); got != tc.want {
+				t.Errorf("apierror.Code(err) = %v, want %v (err: %v)", got, tc.want, err)
+			}
+			if !errors.Is(err, closes) {
+				t.Errorf("err = %v, want it to wrap %v", err, closes)
 			}
 		})
 	}

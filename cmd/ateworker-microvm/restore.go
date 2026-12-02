@@ -39,6 +39,7 @@ import (
 	"go.ate.dev/substrate/internal/ateworker/cgroup"
 
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/ch"
+	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/child"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/kata"
 	"go.ate.dev/substrate/internal/ateworkervalidation"
 	"go.ate.dev/substrate/internal/imagecache"
@@ -420,7 +421,7 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 	slog.InfoContext(ctx, "restoring guest memory",
 		slog.String("mode", memMode), slog.String("vmm_version", client.Info().Version))
 	if err := client.RestoreWithNetFDs(ctx, restoreDir, restoredNets, memMode); err != nil {
-		return restoreVMMError(ctx, "restoring VM with net FDs", err)
+		return restoreVMMRunningError(ctx, chProc, "restoring VM with net FDs", err)
 	}
 	tVMRestore := time.Now()
 	// An eager restore has read the whole snapshot into guest memory, and nothing
@@ -647,6 +648,19 @@ func restoreVMMError(ctx context.Context, step string, err error) error {
 		return fmt.Errorf("while %s: %v: %w", step, err, ctx.Err())
 	}
 	return apierror.Unavailable("while %s: %w", step, err)
+}
+
+// restoreVMMRunningError is restoreVMMError for a VMM that was already
+// running. If chProc has exited, CH crashed, and the error stays internal.
+func restoreVMMRunningError(ctx context.Context, chProc *child.Process, step string, err error) error {
+	if chProc != nil {
+		select {
+		case <-chProc.Done():
+			return fmt.Errorf("while %s: %w", step, err)
+		default:
+		}
+	}
+	return restoreVMMError(ctx, step, err)
 }
 
 // isVMMTransportError reports whether err is the VMM not answering its
