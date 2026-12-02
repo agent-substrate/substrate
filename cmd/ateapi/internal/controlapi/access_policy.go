@@ -149,7 +149,7 @@ func (s *RPCService) DeleteAtespaceAccessPolicy(ctx context.Context, req *ateapi
 	if errs := apivalidation.ValidateDeleteAtespaceAccessPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
-	return s.impl.DeleteAtespaceAccessPolicy(ctx, req.GetAtespace().GetName(), toDeletePreconditions(req.GetOptions()))
+	return s.impl.DeleteAtespaceAccessPolicy(ctx, req.GetAtespace().GetName(), toPreconditions(req.GetOptions()))
 }
 
 func (s *ServiceImpl) DeleteAtespaceAccessPolicy(ctx context.Context, name string, precondition store.Precondition) (*ateapi.AccessPolicy, error) {

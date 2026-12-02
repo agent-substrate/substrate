@@ -122,9 +122,8 @@ type Message struct {
 	FullName protoreflect.FullName
 	// Name is the message's short name, with its enclosing message's name
 	// dotted in front for a nested type. For example, "ResourceMetadata"
-	// for a top-level message. ateapi.proto has no nested message today; a
-	// nested message named "Child" inside "Parent" would read "Parent.Child"
-	// here.
+	// for a top-level message, or "ResumeActorRequest.Options" for a nested
+	// message.
 	Name string
 	// ParentFullName is the enclosing message's full name, or "" for a
 	// top-level message. For example, "" for "substrate.ateapi.v1.ResourceMetadata".

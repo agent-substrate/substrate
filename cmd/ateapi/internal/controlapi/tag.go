@@ -213,7 +213,7 @@ func (s *RPCService) DeleteTag(ctx context.Context, req *ateapi.DeleteTagRequest
 	if err := s.checkNotLiveGoldenTag(ctx, tag); err != nil {
 		return nil, err
 	}
-	precondition := toDeletePreconditions(req.GetOptions())
+	precondition := toPreconditions(req.GetOptions())
 	// The check read the tag before ActorWorkflow.DeleteTag takes the tag
 	// lease. Pin the tag it read where the caller set no guard, so a tag that
 	// changes in between, such as a golden tag finishing or replacing it,

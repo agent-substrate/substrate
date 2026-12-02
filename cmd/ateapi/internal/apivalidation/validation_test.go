@@ -1028,47 +1028,57 @@ func TestValidateExternalVolume_Update(t *testing.T) {
 	}
 }
 
-func TestValidateDeleteOptions(t *testing.T) {
-	valid := func(mutate ...func(*ateapi.DeleteOptions)) *ateapi.DeleteOptions {
-		tb := &ateapi.DeleteOptions{}
-		for _, m := range mutate {
-			m(tb)
-		}
-		return tb
+// TestValidateGuards covers the options messages that carry optional version
+// and uid guards.
+func TestValidateGuards(t *testing.T) {
+	gates := preview.NewForTest(t)
+	validators := map[string]func(version int64, uid string) field.ErrorList{
+		"DeleteOptions": func(version int64, uid string) field.ErrorList {
+			ctx := context.Background()
+			return Validate_DeleteOptions(ctx, MakeCreateOp(ctx, gates), nil, &ateapi.DeleteOptions{Version: version, Uid: uid}, nil)
+		},
+		"SuspendOptions": func(version int64, uid string) field.ErrorList {
+			ctx := context.Background()
+			return Validate_SuspendOptions(ctx, MakeCreateOp(ctx, gates), nil, &ateapi.SuspendOptions{Version: version, Uid: uid}, nil)
+		},
+		"ResumeActorRequest_Options": func(version int64, uid string) field.ErrorList {
+			ctx := context.Background()
+			return Validate_ResumeActorRequest_Options(ctx, MakeCreateOp(ctx, gates), nil, &ateapi.ResumeActorRequest_Options{Version: version, Uid: uid}, nil)
+		},
+		"RevertActorRequest_Options": func(version int64, uid string) field.ErrorList {
+			ctx := context.Background()
+			return Validate_RevertActorRequest_Options(ctx, MakeCreateOp(ctx, gates), nil, &ateapi.RevertActorRequest_Options{Version: version, Uid: uid}, nil)
+		},
 	}
-
 	tests := []struct {
-		name string
-		obj  *ateapi.DeleteOptions
-		want field.ErrorList
+		name    string
+		version int64
+		uid     string
+		want    field.ErrorList
 	}{{
-		name: "valid",
-		obj:  valid(), // all optional fields
+		name: "valid", // all optional fields
 	}, {
-		name: "valid version",
-		obj:  valid(func(do *ateapi.DeleteOptions) { do.Version = 1 }),
-		want: nil,
+		name:    "valid version",
+		version: 1,
 	}, {
-		name: "invalid version",
-		obj:  valid(func(do *ateapi.DeleteOptions) { do.Version = -1 }),
-		want: field.ErrorList{field.Invalid(field.NewPath("version"), nil, "").WithOrigin("minimum")},
+		name:    "invalid version",
+		version: -1,
+		want:    field.ErrorList{field.Invalid(field.NewPath("version"), nil, "").WithOrigin("minimum")},
 	}, {
 		name: "valid uid",
-		obj:  valid(func(do *ateapi.DeleteOptions) { do.Uid = "11111111-2222-3333-4444-555555555555" }),
-		want: nil,
+		uid:  "11111111-2222-3333-4444-555555555555",
 	}, {
 		name: "invalid uid",
-		obj:  valid(func(do *ateapi.DeleteOptions) { do.Uid = "not a uid" }),
+		uid:  "not a uid",
 		want: field.ErrorList{field.Invalid(field.NewPath("uid"), nil, "").WithOrigin("format=k8s-uuid")},
 	}}
-	gates := preview.NewForTest(t)
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
-			op := MakeCreateOp(ctx, gates)
-			matcher := field.ErrorMatcher{}.ByType().ByField().ByOrigin()
-			matcher.Test(t, tt.want, Validate_DeleteOptions(ctx, op, nil, tt.obj, nil))
-		})
+	for msg, validate := range validators {
+		for _, tt := range tests {
+			t.Run(msg+"/"+tt.name, func(t *testing.T) {
+				matcher := field.ErrorMatcher{}.ByType().ByField().ByOrigin()
+				matcher.Test(t, tt.want, validate(tt.version, tt.uid))
+			})
+		}
 	}
 }
 
