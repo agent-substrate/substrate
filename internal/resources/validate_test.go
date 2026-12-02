@@ -234,6 +234,7 @@ func TestValidateGCSLocationLength(t *testing.T) {
 		{"gs path one byte too long", "gs://bucket/" + strings.Repeat("a", 333), true},
 		{"gs path too long with a trailing slash", "gs://bucket/" + strings.Repeat("a", 333) + "/", true},
 		{"gs bucket alone too long", "gs://" + strings.Repeat("b", 340), true},
+		{"upper-case GS path too long", "GS://bucket/" + strings.Repeat("a", 333), true},
 		{"long s3 path", "s3://bucket/" + strings.Repeat("a", 333), false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

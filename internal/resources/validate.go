@@ -324,7 +324,9 @@ func ValidateSnapshotLocation(location string) error {
 // locally. Under a longer location, the plugin gets a token from STS per
 // actor instead. Other schemes pass.
 func ValidateGCSLocationLength(location string) error {
-	if !strings.HasPrefix(location, "gs://") {
+	// URL schemes are case-insensitive, and the prefixes built from a GS://
+	// location are gs:// ones.
+	if !strings.HasPrefix(strings.ToLower(location), "gs://") {
 		return nil
 	}
 	// The longest prefix under the location is an actor's whose atespace and
