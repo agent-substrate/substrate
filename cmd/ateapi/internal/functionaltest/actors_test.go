@@ -858,8 +858,10 @@ func TestDeleteActor_TerminateFails(t *testing.T) {
 
 // Deletes a running actor with an external volume while the atelet fails the
 // Terminate. The request fails with INTERNAL, and the actor becomes DELETING.
-// Deleting it again succeeds (OK), a later Get fails with NOT_FOUND, the
-// volume plugin holds no volumes, and the atespace has no ExternalVolumes.
+// The volume plugin still holds the volume, detached, and the atespace still
+// has its ExternalVolume. Deleting the actor again succeeds (OK), a later Get
+// fails with NOT_FOUND, the volume plugin holds no volumes, and the atespace
+// has no ExternalVolumes.
 func TestDeleteActor_TerminateFailsWithVolume(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t, harness.WithPreviewClient())
@@ -867,7 +869,9 @@ func TestDeleteActor_TerminateFailsWithVolume(t *testing.T) {
 	pool := h.CreateWorkerPool("pool1", nil)
 	node := h.Node("a")
 	h.AddWorker(pool, node)
-	ref := harness.ActorRef(h.RunningActor(as, h.NewTemplate(as, pool, h.WithExternalVolume("data", "/data"))))
+	actor := h.RunningActor(as, h.NewTemplate(as, pool, h.WithExternalVolume("data", "/data")))
+	ref := harness.ActorRef(actor)
+	recordName := provisionedExternalVolume(t, actor).GetName()
 	node.Atelet.On(harness.AteletTerminate).FailNext(harness.ErrSandboxFailed)
 
 	_, err := h.Control.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref})
@@ -876,6 +880,14 @@ func TestDeleteActor_TerminateFailsWithVolume(t *testing.T) {
 	}
 	if got := h.GetActor(ref).GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_DELETING {
 		t.Fatalf("actor after a failed Terminate is %v, want DELETING", got)
+	}
+	volumeName := "substrate-" + actor.GetMetadata().GetUid() + "-data"
+	wantVolumes := []harness.Volume{{ID: "vol-" + volumeName, Name: volumeName}}
+	if diff := cmp.Diff(wantVolumes, h.Volumes.List(), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("volumes after a failed Terminate (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string{recordName}, externalVolumeNames(t, h, as)); diff != "" {
+		t.Errorf("ExternalVolumes after a failed Terminate (-want +got):\n%s", diff)
 	}
 
 	if _, err := h.Control.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref}); err != nil {
