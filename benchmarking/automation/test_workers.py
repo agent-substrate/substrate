@@ -14,6 +14,8 @@
 
 """Unit tests for workers.py: python3 benchmarking/automation/test_workers.py"""
 
+import datetime
+import json
 import os
 import subprocess
 import unittest
@@ -29,10 +31,36 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 class ConfigTest(unittest.TestCase):
     def test_defaults(self):
-        self.assertEqual(
-            workers.config({"name": "t", "workerMemory": None}),
-            workers.Config(count=1, sandbox_class="gvisor", memory="", wait_timeout_secs=300, fake_atelet_env=()),
+        for unset in (
+            {},
+            {"workerMemory": None, "workerResources": None, "workerNodeAffinity": None},
+            {"workerResources": {}, "workerNodeAffinity": {}},
+        ):
+            with self.subTest(unset=unset):
+                self.assertEqual(
+                    workers.config({"name": "t", **unset}),
+                    workers.Config(
+                        count=1, sandbox_class="gvisor", memory="", resources={}, node_affinity={},
+                        wait_timeout_secs=300, fake_atelet_env=(),
+                    ),
+                )
+
+    def test_resources_and_node_affinity(self):
+        affinity = {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+            {"matchExpressions": [{"key": "cloud.google.com/gke-nodepool", "operator": "In", "values": ["big"]}]}
+        ]}}
+        cfg = workers.config(
+            {
+                "name": "t",
+                "workerResources": {"requests": {"cpu": 2, "memory": "1Gi"}, "limits": {"cpu": "128", "memory": "256Gi"}},
+                "workerNodeAffinity": affinity,
+            }
         )
+        # A whole number of cores is passed on as a string.
+        self.assertEqual(
+            cfg.resources, {"requests": {"cpu": "2", "memory": "1Gi"}, "limits": {"cpu": "128", "memory": "256Gi"}}
+        )
+        self.assertEqual(cfg.node_affinity, affinity)
 
     def test_from_test(self):
         cfg = workers.config(
@@ -65,6 +93,17 @@ class ConfigTest(unittest.TestCase):
             {"workerMemory": 8},
             {"workerMemory": 0},
             {"workerMemory": False},
+            {"workerResources": "8Gi"},
+            {"workerResources": []},
+            {"workerResources": {"request": {"memory": "1Gi"}}},
+            {"workerResources": {"requests": "1Gi"}},
+            {"workerResources": {"requests": {"cpu": True}}},
+            {"workerResources": {"requests": {"cpu": 1.5}}},
+            {"workerResources": {"requests": {"memory": None}}},
+            {"workerMemory": "8Gi", "workerResources": {"limits": {"memory": "8Gi"}}},
+            {"workerNodeAffinity": ["pool"]},
+            {"workerNodeAffinity": ""},
+            {"workerNodeAffinity": {"key": datetime.date(2026, 1, 1)}},
             {"workerWaitTimeout": "5m"},
             {"workerWaitTimeout": "²"},
             {"workerWaitTimeout": True},
@@ -96,6 +135,7 @@ class RenderPoolTest(unittest.TestCase):
         self.assertEqual(pool["spec"]["sandboxClasses"], [{"name": "gvisor"}])
         self.assertEqual(pool["spec"]["workerImage"], "ko://go.ate.dev/substrate/cmd/ateworker-gvisor")
         self.assertNotIn("resources", pool["spec"]["template"])
+        self.assertNotIn("nodeAffinity", pool["spec"]["template"])
 
     def test_sized_microvm(self):
         _, pool = self.docs(workers.Config(sandbox_class="microvm", memory="8Gi"))
@@ -105,6 +145,58 @@ class RenderPoolTest(unittest.TestCase):
             pool["spec"]["template"]["resources"],
             {"requests": {"memory": "8Gi"}, "limits": {"memory": "8Gi"}},
         )
+
+    def test_requests_below_limits_and_node_affinity(self):
+        resources = {"requests": {"cpu": "2", "memory": "1Gi"}, "limits": {"cpu": "128", "memory": "256Gi"}}
+        affinity = {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+            {"matchExpressions": [{"key": "cloud.google.com/gke-nodepool", "operator": "In", "values": ["big"]}]}
+        ]}}
+        _, pool = self.docs(workers.Config(resources=resources, node_affinity=affinity))
+        self.assertEqual(pool["spec"]["template"]["resources"], resources)
+        self.assertEqual(pool["spec"]["template"]["nodeAffinity"], affinity)
+        # The template's tolerations are kept.
+        self.assertEqual(pool["spec"]["template"]["tolerations"][0]["key"], "ate.dev/sandboxClass")
+
+    def test_matches_deploy_sh(self):
+        # deploy.sh's sed escaping must keep & | / and \ in the JSON.
+        odd = "a&b|c/d\\e"
+        for cfg in (
+            workers.Config(),
+            workers.Config(count=2, sandbox_class="microvm", memory="8Gi"),
+            workers.Config(
+                resources={"requests": {"cpu": "2"}, "limits": {"memory": odd}},
+                node_affinity={"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+                    {"matchExpressions": [{"key": odd, "operator": "In", "values": [odd]}]}
+                ]}},
+            ),
+        ):
+            with self.subTest(cfg=cfg):
+                env = {
+                    "PATH": os.environ["PATH"],
+                    "WORKER_COUNT": str(cfg.count),
+                    "SANDBOX_CLASS": cfg.sandbox_class,
+                    "WORKER_MEMORY": cfg.memory,
+                    "WORKER_RESOURCES_JSON": json.dumps(cfg.resources) if cfg.resources else "",
+                    "WORKER_NODE_AFFINITY_JSON": json.dumps(cfg.node_affinity) if cfg.node_affinity else "",
+                    **dict.fromkeys(
+                        ["OTLP_ENDPOINT", "ACTOR_MEMORY", "ACTOR_MEMORY_BYTES", "ACTOR_CPU_MILLICORES",
+                         "STORAGE_CLASS_NAME"],
+                        "",
+                    ),
+                }
+                # Load only deploy.sh's substitute and its helper; the rest of
+                # the script parses flags and talks to the cluster.
+                script = (
+                    "set -o errexit -o nounset -o pipefail\n"
+                    "source <(sed -n -e '/^sed_replacement() {/,/^}/p' -e '/^substitute() {/,/^}/p' "
+                    "benchmarking/workloads/deploy.sh)\n"
+                    'substitute "$1"\n'
+                )
+                out = subprocess.run(
+                    ["bash", "-c", script, "bash", workers.POOL_MANIFEST],
+                    env=env, capture_output=True, text=True, check=True,
+                ).stdout
+                self.assertEqual(list(yaml.safe_load_all(out)), self.docs(cfg))
 
 
 def completed(stdout=""):
