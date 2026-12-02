@@ -1773,7 +1773,7 @@ func TestResumeActor_WithVolume(t *testing.T) {
 		a.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
 		a.Status.WorkerAssignment = workerAssignment(w)
 		a.Status.AssignedNode = w.Node.Name
-		a.Status.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{
+		a.Status.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{{
 			Name:            "data",
 			StorageVolumeId: "vol-" + volumeName,
 			VolumeType:      h.Volumes.Driver(),
@@ -1849,7 +1849,7 @@ func TestResumeActor_VolumeAttachFails(t *testing.T) {
 		t.Fatalf("ResumeActor with a failing ControllerPublishVolume = %v, want Internal", err)
 	}
 	volumeName := "substrate-" + actor.GetMetadata().GetUid() + "-data"
-	createdVolume := &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{
+	createdVolume := &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{{
 		Name:            "data",
 		StorageVolumeId: "vol-" + volumeName,
 		VolumeType:      h.Volumes.Driver(),

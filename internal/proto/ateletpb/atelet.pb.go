@@ -2358,7 +2358,7 @@ type ExternalVolumeSource struct {
 	// sends volumes that finished provisioning.
 	//
 	// +k8s:required
-	// +k8s:maxLength=256 # matches ExternalVolumeStatus.storage_volume_id's bound
+	// +k8s:maxLength=256 # matches ActorExternalVolumeStatus.storage_volume_id's bound
 	// +k8s:format=ate-volume-storage-id
 	StorageVolumeId string `protobuf:"bytes,1,opt,name=storage_volume_id,json=storageVolumeId,proto3" json:"storage_volume_id,omitempty"`
 	// CSI driver name. Must be a DNS subdomain of at most 63 characters.
