@@ -402,6 +402,12 @@ func validateResolved(cfg *Config, r *Resolved) error {
 	default:
 		return &InvalidError{Value: dataplane, Want: RouterEnvoy + " or " + RouterAgentgateway}
 	}
+	for _, key := range []string{"atenet.router.skip", "atenet.egress.skip"} {
+		if r.Bool(key) {
+			skip, _ := r.Value(key)
+			return &InvalidError{Value: skip, Want: "false, because ate-setup cannot skip a gateway yet"}
+		}
+	}
 
 	if ipType, _ := r.Value("ateapi.postgres.cloudsql.ipType"); ipType.Raw != "" {
 		switch ipType.Raw {
