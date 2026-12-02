@@ -125,10 +125,11 @@ func DropFiles(files []File) bool {
 
 // StartWriteback opens paths and monitors them in the background until their
 // dirty pages reach disk or the files are unlinked, then calls done once.
-// While flush returns false, dirty pages stay in page cache instead of being
-// pushed to disk; flush is re-checked on each poll or immediately when its
-// returned channel closes. A nil flush starts disk write-out right away. If any
-// path cannot be opened, StartWriteback returns the error without calling done.
+// While flush returns false on kernels with cachestat, dirty pages stay in page
+// cache instead of being pushed to disk; flush is re-checked on each poll or
+// immediately when its returned channel closes. A nil flush starts disk
+// write-out right away. If any path cannot be opened, StartWriteback returns
+// the error without calling done.
 func StartWriteback(paths []string, flush func() (bool, <-chan struct{}), done func()) error {
 	return startWriteback(kernelPageCache{}, writebackPollDelays, paths, flush, done)
 }
@@ -188,8 +189,11 @@ func startWriteback(pc pageCache, delays []time.Duration, paths []string, flush 
 		// files that were unlinked or flushed by the kernel in the meantime.
 		for i := 0; ; i++ {
 			tight, recheck := flush()
-			if tight || !pollWritebackFiles(pc, files, false) {
+			if tight {
 				break
+			}
+			if !pollWritebackFiles(pc, files, false) {
+				return
 			}
 			select {
 			case <-time.After(delays[min(i, len(delays)-1)]):

@@ -321,16 +321,29 @@ func TestStartWritebackFlushesOnlyWhenAsked(t *testing.T) {
 	pc := &fakePageCache{onWriteOut: sync.OnceFunc(func() { close(started) })}
 	var tight atomic.Bool
 	// Pause each poll pass until the test tells it to proceed.
-	passes, proceed := make(chan struct{}), make(chan struct{})
+	passes, proceed, stop := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	flush := func() (bool, <-chan struct{}) {
-		passes <- struct{}{}
-		<-proceed
+		select {
+		case passes <- struct{}{}:
+		case <-stop:
+			return true, nil
+		}
+		select {
+		case <-proceed:
+		case <-stop:
+			return true, nil
+		}
 		return tight.Load(), nil
 	}
 	done := make(chan struct{})
 	if err := startWriteback(pc, []time.Duration{time.Millisecond}, []string{p}, flush, func() { close(done) }); err != nil {
 		t.Fatalf("startWriteback: %v", err)
 	}
+	t.Cleanup(func() {
+		pc.clean.Store(true)
+		close(stop)
+		<-done
+	})
 	receive(t, passes, "no first pass")
 	proceed <- struct{}{}
 	// Once pass 2 starts, pass 1 has finished polling without flushing.
@@ -345,29 +358,119 @@ func TestStartWritebackFlushesOnlyWhenAsked(t *testing.T) {
 	receive(t, done, "done never ran once the file was clean")
 }
 
+func TestStartWritebackFinishesWithoutFlushing(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		clear func(t *testing.T, path string, pc *fakePageCache)
+	}{
+		{
+			name: "unlinked",
+			clear: func(t *testing.T, path string, _ *fakePageCache) {
+				t.Helper()
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "cleaned by kernel",
+			clear: func(_ *testing.T, _ string, pc *fakePageCache) {
+				pc.clean.Store(true)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := filepath.Join(t.TempDir(), "memory-ranges")
+			if err := os.WriteFile(p, make([]byte, 4<<10), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			pc := &fakePageCache{}
+			recheck := make(chan struct{})
+			parked := make(chan struct{}, 1)
+			var calls atomic.Int32
+			flush := func() (bool, <-chan struct{}) {
+				switch calls.Add(1) {
+				case 1:
+					return false, recheck
+				case 2:
+					// Pass 1 has now polled the dirty file without flushing.
+					parked <- struct{}{}
+					return false, recheck
+				default:
+					return false, nil
+				}
+			}
+			done := make(chan struct{})
+			if err := startWriteback(pc, []time.Duration{0, time.Hour}, []string{p}, flush, func() { close(done) }); err != nil {
+				t.Fatalf("startWriteback: %v", err)
+			}
+			t.Cleanup(func() {
+				pc.clean.Store(true)
+				select {
+				case <-recheck:
+				default:
+					close(recheck)
+				}
+			})
+			receive(t, parked, "flush never reached second pass")
+			if got := pc.writeOuts.Load(); got != 0 {
+				t.Fatalf("write-out started %d times while dirty and flush=false, want 0", got)
+			}
+			tc.clear(t, p, pc)
+			close(recheck)
+			receive(t, done, "done never ran while flush stayed false")
+			if got := pc.writeOuts.Load(); got != 0 {
+				t.Errorf("write-out started %d times while flush stayed false, want 0", got)
+			}
+		})
+	}
+}
+
 func TestStartWritebackAsksAgainOnRecheck(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "memory-ranges")
 	if err := os.WriteFile(p, make([]byte, 4<<10), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// Delete the file on write-out so startWriteback finishes right away.
-	pc := &fakePageCache{onWriteOut: func() { _ = os.Remove(p) }}
+	// Mark clean on the first write-out so the write-out loop must sleep once
+	// before seeing clean pages. Using {0, 1h} verifies both that recheck wakes
+	// the 1h deferred sleep and that write-out resets to delays[0] (0).
+	pc := &fakePageCache{}
+	pc.onWriteOut = func() { pc.clean.Store(true) }
 	recheck := make(chan struct{})
-	asked := make(chan struct{}, 2)
+	parked := make(chan struct{}, 1)
+	woken := make(chan struct{}, 1)
 	var calls atomic.Int32
 	flush := func() (bool, <-chan struct{}) {
-		asked <- struct{}{}
-		return calls.Add(1) > 1, recheck
+		switch calls.Add(1) {
+		case 1:
+			return false, recheck
+		case 2:
+			parked <- struct{}{}
+			return false, recheck
+		default:
+			woken <- struct{}{}
+			return true, nil
+		}
 	}
 	done := make(chan struct{})
-	// Poll interval is 1h, so only closing recheck can wake the goroutine.
-	if err := startWriteback(pc, []time.Duration{time.Hour}, []string{p}, flush, func() { close(done) }); err != nil {
+	if err := startWriteback(pc, []time.Duration{0, time.Hour}, []string{p}, flush, func() { close(done) }); err != nil {
 		t.Fatalf("startWriteback: %v", err)
 	}
-	receive(t, asked, "flush never asked")
+	t.Cleanup(func() {
+		pc.clean.Store(true)
+		select {
+		case <-recheck:
+		default:
+			close(recheck)
+		}
+	})
+	receive(t, parked, "flush never backed off to the long poll interval")
 	close(recheck)
-	receive(t, asked, "flush not asked again once recheck was closed")
+	receive(t, woken, "flush not asked again once recheck was closed")
 	receive(t, done, "done never ran")
+	if got := pc.writeOuts.Load(); got != 1 {
+		t.Errorf("write-out started %d times, want 1", got)
+	}
 }
 
 func receive(t *testing.T, ch <-chan struct{}, msg string) {

@@ -98,15 +98,19 @@ func TestTight(t *testing.T) {
 	}{
 		{name: "room to spare", current: 2 << 30, unbooked: 3 << 30, borrowed: 1 << 30, want: false},
 		{name: "more than a third unbooked", current: 2 << 30, unbooked: 2 << 30, borrowed: 512 << 20, want: false},
-		{name: "at most a third unbooked", current: 2 << 30, unbooked: 2 << 30, borrowed: 1 << 30, want: true},
+		{name: "exactly a third unbooked", current: 2 << 30, unbooked: 1<<30 + limit/3, borrowed: 1 << 30, want: true},
 		{name: "a placement booked into the loan", current: 2 << 30, unbooked: 512 << 20, borrowed: 1 << 30, want: true},
 		{name: "short of free memory", current: limit - margin + 1, unbooked: 3 << 30, borrowed: 1 << 30, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := ledger(limit, tc.current, unbookedOf(tc.unbooked))
 			l.bytes = tc.borrowed
-			if got, _ := l.Tight(); got != tc.want {
+			got, recheck := l.Tight()
+			if got != tc.want {
 				t.Errorf("Tight() = %v, want %v", got, tc.want)
+			}
+			if (recheck == nil) != tc.want {
+				t.Errorf("Tight() recheck nil = %v, want %v", recheck == nil, tc.want)
 			}
 		})
 	}
@@ -170,7 +174,7 @@ func TestTightWhenWaitBlocksBeforeTight(t *testing.T) {
 				// so Wait loops and re-parks, then drop the loan to fit unbooked (> 0).
 				unbooked.Store(512 << 20)
 				reparked := armNext()
-				l.Return(256 << 20)
+				l.Return(borrowed / 4)
 				select {
 				case <-reparked:
 				case <-time.After(10 * time.Second):
@@ -181,7 +185,7 @@ func TestTightWhenWaitBlocksBeforeTight(t *testing.T) {
 					t.Fatal("Tight() after Wait re-parked = false, want true")
 				}
 				unbooked.Store(512 << 20)
-				l.Return(256 << 20) // leaves 512 MiB borrowed (<= unbooked) so Wait exits with bytes > 0
+				l.Return(borrowed / 4) // leaves 512 MiB borrowed (<= unbooked) so Wait exits with bytes > 0
 			},
 			wantNil: true,
 		},
@@ -195,31 +199,46 @@ func TestTightWhenWaitBlocksBeforeTight(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			unbooked := unbookedOf(2 << 30)
-			var muCh atomic.Pointer[chan struct{}]
+			var nextCheck atomic.Pointer[chan struct{}]
 			armNext := func() <-chan struct{} {
 				ch := make(chan struct{})
-				muCh.Store(&ch)
+				nextCheck.Store(&ch)
 				return ch
 			}
 			l := &Ledger{
 				Unbooked: func(int64) int64 {
 					v := unbooked.Load()
-					if p := muCh.Swap(nil); p != nil {
+					if p := nextCheck.Swap(nil); p != nil {
 						close(*p)
 					}
 					return v
 				},
 				PodMemory: func() (int64, int64, error) { return 4 << 30, 1 << 30, nil },
 			}
+			// Unblocked Wait calls (bytes == 0 and bytes <= unbooked) must not
+			// underflow waiters below zero.
+			if err := l.Wait(context.Background()); err != nil {
+				t.Fatalf("Wait() with nothing borrowed = %v", err)
+			}
 			borrowed := l.Take(1 << 30)
+			if err := l.Wait(context.Background()); err != nil {
+				t.Fatalf("Wait() with room to spare = %v", err)
+			}
 
 			// A placement blocks in Wait before Tight is ever called.
 			unbooked.Store(512 << 20)
 			waitChecked := armNext()
 			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			done := make(chan error, 1)
-			go func() { done <- l.Wait(ctx) }()
+			done := make(chan struct{})
+			var waitErr error
+			go func() {
+				waitErr = l.Wait(ctx)
+				close(done)
+			}()
+			t.Cleanup(func() {
+				cancel()
+				<-done
+			})
 			select {
 			case <-waitChecked:
 			case <-time.After(10 * time.Second):
@@ -235,9 +254,9 @@ func TestTightWhenWaitBlocksBeforeTight(t *testing.T) {
 
 			tc.unpark(t, l, borrowed, unbooked, armNext, cancel)
 			select {
-			case err := <-done:
-				if (err == nil) != tc.wantNil {
-					t.Fatalf("Wait() err = %v, want nil=%v", err, tc.wantNil)
+			case <-done:
+				if (waitErr == nil) != tc.wantNil {
+					t.Fatalf("Wait() err = %v, want nil=%v", waitErr, tc.wantNil)
 				}
 			case <-time.After(10 * time.Second):
 				t.Fatal("Wait did not exit")

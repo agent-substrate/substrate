@@ -131,13 +131,16 @@ func (l *Ledger) Tight() (bool, <-chan struct{}) {
 	if limit == 0 {
 		return false, nil
 	}
-	if l.waiting == nil {
-		l.waiting = make(chan struct{})
-	}
 	// Flush once unbooked memory left after active loans drops to 1/3 of the
 	// pod limit, or free pod memory drops below margin (l.bytes and
 	// unreclaimable already include this snapshot).
-	return l.Unbooked(limit)-l.bytes <= limit/3 || limit-unreclaimable < margin, l.waiting
+	if l.Unbooked(limit)-l.bytes <= limit/3 || limit-unreclaimable < margin {
+		return true, nil
+	}
+	if l.waiting == nil {
+		l.waiting = make(chan struct{})
+	}
+	return false, l.waiting
 }
 
 // Wait holds a newly hosted actor, already counted by Unbooked, until what is
