@@ -225,6 +225,86 @@ func ValidateCustom_CredentialHeader_CredentialUri(_ context.Context, _ operatio
 	return nil
 }
 
+func ValidateCustom_TokenExchangeSource_TokenUrl(_ context.Context, _ operation.Operation, p *field.Path, raw, _ *string) field.ErrorList {
+	if _, ok := egresspolicy.TokenURLDestination(*raw); !ok {
+		return field.ErrorList{
+			field.Invalid(p, *raw, "must be an https URL with a DNS hostname and no userinfo, query, or fragment"),
+		}
+	}
+	return nil
+}
+
+func ValidateCustom_TokenExchangeSource_Resources(_ context.Context, _ operation.Operation, p *field.Path, resources, _ []string) field.ErrorList {
+	var errs field.ErrorList
+	for i, raw := range resources {
+		if !validResourceURI(raw) {
+			errs = append(errs, field.Invalid(p.Index(i), raw, "must be an absolute URI without a fragment"))
+		}
+	}
+	return errs
+}
+
+func ValidateCustom_TokenExchangeSource_Scopes(_ context.Context, _ operation.Operation, p *field.Path, scopes, _ []string) field.ErrorList {
+	var errs field.ErrorList
+	for i, scope := range scopes {
+		if !validScopeToken(scope) {
+			errs = append(errs, field.Invalid(p.Index(i), scope, `must be printable ASCII without spaces, '"', or '\'`))
+		}
+	}
+	return errs
+}
+
+// reservedTokenExchangeParams are the RFC 8693 section 2.1 form parameters
+// managed by structured fields on TokenExchangeSource.
+var reservedTokenExchangeParams = map[string]bool{
+	"grant_type":           true,
+	"subject_token":        true,
+	"subject_token_type":   true,
+	"actor_token":          true,
+	"actor_token_type":     true,
+	"resource":             true,
+	"audience":             true,
+	"scope":                true,
+	"requested_token_type": true,
+}
+
+func ValidateCustom_TokenExchangeSource_AdditionalParameters(_ context.Context, _ operation.Operation, p *field.Path, params, _ []*ateapi.FormEntry) field.ErrorList {
+	var errs field.ErrorList
+	for i, entry := range params {
+		if entry == nil {
+			continue
+		}
+		if reservedTokenExchangeParams[entry.Key] {
+			errs = append(errs, field.Invalid(p.Index(i).Child("key"), entry.Key, "is a reserved RFC 8693 parameter name"))
+		}
+	}
+	return errs
+}
+
+// validResourceURI reports whether raw is an RFC 3986 section 4.3 absolute URI
+// without a fragment (RFC 8693 section 2.1).
+func validResourceURI(raw string) bool {
+	if raw == "" || strings.ContainsRune(raw, '#') || strings.ContainsAny(raw, " \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		return false
+	}
+	return u.Host != "" || u.Path != "" || u.Opaque != ""
+}
+
+// validScopeToken reports whether scope holds only RFC 6749 scope-token
+// characters, which exclude the space that joins scopes in a request.
+func validScopeToken(scope string) bool {
+	for _, c := range []byte(scope) {
+		if c < 0x21 || c > 0x7e || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
 func validCredentialURI(raw string) bool {
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "ate-secret" || u.Host == "" || u.Host != u.Hostname() || u.User != nil || u.RawQuery != "" || u.Fragment != "" || len(validation.IsDNS1123Subdomain(u.Host)) != 0 {

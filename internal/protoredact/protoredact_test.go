@@ -443,8 +443,12 @@ func TestSecretLikeFieldsAreLabeled(t *testing.T) {
 	notSecret := map[string]string{
 		"page_token":      "opaque list cursor",
 		"next_page_token": "opaque list cursor",
-		"substrate.ateapi.v1.CredentialHeader.credential_uri": "ate-secret:// reference to a credential, not the value",
-		"substrate.ateapi.v1.CredentialHeader.actor_jwt":      "ActorJwtSource: audiences and lifetime for minting, not a token",
+		"substrate.ateapi.v1.CredentialHeader.credential_uri":          "ate-secret:// reference to a credential, not the value",
+		"substrate.ateapi.v1.CredentialHeader.actor_jwt":               "ActorJwtSource: audiences and lifetime for minting, not a token",
+		"substrate.ateapi.v1.CredentialHeader.token_exchange":          "TokenExchangeSource: endpoint, subject JWT config, and exchange parameters, not a token",
+		"substrate.ateapi.v1.TokenExchangeSource.token_url":            "endpoint URL without userinfo or query, so it holds no credential",
+		"substrate.ateapi.v1.TokenExchangeSource.subject_actor_jwt":    "ActorJwtSource: audiences and lifetime for minting the subject token, not a token",
+		"substrate.ateapi.v1.TokenExchangeSource.requested_token_type": "RFC 8693 token type identifier, not a token",
 	}
 	forEachField(func(fd protoreflect.FieldDescriptor) {
 		if !secretLikeName.MatchString(string(fd.Name())) || isDebugRedact(fd) {

@@ -871,7 +871,7 @@ message CredentialHeader {
   // Source-agnostic reference interpreted by a registered credential provider:
   // `ate-secret://<provider-class>/<provider-name>/<provider-specific-tail>`
   //
-  // Exactly one of credential_uri and actor_jwt must be set.
+  // Exactly one of credential_uri, actor_jwt, and token_exchange must be set.
   //
   // +k8s:optional
   // +k8s:unionMember
@@ -884,6 +884,96 @@ message CredentialHeader {
   // +k8s:optional
   // +k8s:unionMember
   ActorJwtSource actor_jwt = 4;
+
+  // A token obtained by exchanging an actor JWT at an OAuth 2.0 token
+  // exchange endpoint (RFC 8693).
+  //
+  // +k8s:optional
+  // +k8s:unionMember
+  TokenExchangeSource token_exchange = 5;
+}
+
+// TokenExchangeSource has the gateway mint an actor JWT and exchange it at
+// token_url (RFC 8693). The returned token becomes the header value.
+message TokenExchangeSource {
+  // HTTPS URL of the token endpoint, with a DNS hostname and without userinfo,
+  // query, or fragment.
+  //
+  // +k8s:required
+  // +k8s:maxLength=2048
+  // +k8s:customValidation # format
+  string token_url = 1;
+
+  // The actor JWT sent as the RFC 8693 subject_token.
+  //
+  // +k8s:required
+  ActorJwtSource subject_actor_jwt = 2;
+
+  // RFC 8693 resource parameters, each sent as a separate form entry. Each
+  // entry must be an absolute URI without a fragment.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minLength=1
+  // +k8s:eachVal=+k8s:maxLength=2048
+  // +k8s:customValidation # absolute URI without fragment
+  repeated string resources = 3;
+
+  // RFC 8693 audience parameters, each sent as a separate form entry.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minLength=1
+  // +k8s:eachVal=+k8s:maxLength=512
+  repeated string audiences = 4;
+
+  // RFC 8693 scope parameter, space-joined.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minLength=1
+  // +k8s:eachVal=+k8s:maxLength=256
+  // +k8s:customValidation # RFC 6749 scope-token characters
+  repeated string scopes = 5;
+
+  // RFC 8693 requested_token_type parameter (for example,
+  // "urn:ietf:params:oauth:token-type:access_token"). Omitted from the form
+  // post when empty.
+  //
+  // +k8s:optional
+  // +k8s:maxLength=512
+  string requested_token_type = 6;
+
+  // Additional application/x-www-form-urlencoded parameters sent with the
+  // exchange request. Keys may repeat; reserved RFC 8693 parameter names
+  // (grant_type, subject_token, subject_token_type, actor_token,
+  // actor_token_type, resource, audience, scope, requested_token_type) are
+  // rejected. Intended for non-secret configuration (not client credentials).
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=atomic
+  // +k8s:customValidation # reject reserved RFC 8693 parameter names
+  repeated FormEntry additional_parameters = 7;
+}
+
+// FormEntry is a single key-value entry in an application/x-www-form-urlencoded
+// request body.
+message FormEntry {
+  // Parameter name.
+  //
+  // +k8s:required
+  // +k8s:maxLength=128
+  string key = 1;
+
+  // Parameter value.
+  //
+  // +k8s:required
+  // +k8s:maxLength=2048
+  string value = 2;
 }
 
 // ActorJwtSource has the gateway mint a JWT for the Actor that sent the
