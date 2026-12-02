@@ -26,7 +26,8 @@ Each module implements:
                      failed uninstall. Safe when nothing is installed.
 
 A test type's workloads(test) hook decides which workloads a test needs,
-as (name, config) pairs, sets up workers, and installs them. Its
+as (name, config) pairs, and installs them; locust sets up the test's workers
+first. Its
 uninstall_workloads(test) hook uninstalls them after the test. Tests name a
 workload by its WORKLOADS key, so the locust stubs, which live outside
 benchmarking/automation, never import these modules.

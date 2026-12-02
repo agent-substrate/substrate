@@ -27,7 +27,8 @@ Each module implements the TestType hooks, called in lifecycle order:
   pre_test(test)        after deploy_substrate, before workloads: the
                         type's chance to shape the cluster.
   workloads(test)       installs the workloads the test needs (see
-                        workloads/) and waits until they are ready.
+                        workloads/) and waits until they are ready. locust
+                        sets up the test's workers first.
   uninstall_workloads(test)
                         after the test, even a failed one: uninstalls
                         what workloads(test) installed.
