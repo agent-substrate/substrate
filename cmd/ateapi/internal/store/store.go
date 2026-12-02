@@ -67,6 +67,10 @@ var (
 	// ErrPreconditionRequired indicates an update was called with a precondition
 	// missing either guard (uid or version). Blind writes are not accepted.
 	ErrPreconditionRequired = errors.New("persistence: precondition required")
+
+	// ErrVolumeRegistered indicates another ExternalVolume, in any atespace,
+	// already names the same driver_name and volume_id.
+	ErrVolumeRegistered = errors.New("persistence: volume already registered")
 )
 
 // Interface defines the contract for the persistence layer storing actor state.
@@ -182,6 +186,25 @@ type Interface interface {
 	// tag the caller observed.
 	// Each precondition guard is optional: an unset one is not checked.
 	DeleteTag(ctx context.Context, tagRef resources.TagRef, precondition Precondition) (*ateapi.Tag, error)
+
+	// Stores a new external volume and returns the stored resource with
+	// server-assigned metadata. The input is not mutated. Returns
+	// ErrAlreadyExists if the name is taken, ErrVolumeRegistered if another
+	// external volume already names the same status.csi driver_name and
+	// volume_id, or ErrFailedPrecondition if the atespace does not exist.
+	CreateExternalVolume(ctx context.Context, volume *ateapi.ExternalVolume) (*ateapi.ExternalVolume, error)
+
+	// Fetches an external volume by reference. Returns ErrNotFound if missing.
+	GetExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef) (*ateapi.ExternalVolume, error)
+
+	// Lists external volumes in one atespace, or in all atespaces when atespace
+	// is empty.
+	ListExternalVolumes(ctx context.Context, atespace string, opts ListOptions) (ListResponse[*ateapi.ExternalVolume], error)
+
+	// Deletes an external volume record and returns it. Returns ErrNotFound if
+	// missing, and ErrUIDConflict or ErrVersionConflict when precondition does
+	// not match the stored record. The storage the record names is left alone.
+	DeleteExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition) (*ateapi.ExternalVolume, error)
 
 	// Stores a new atespace and returns the stored resource with server-assigned
 	// metadata (uid, version, timestamps). The input is not mutated. Returns

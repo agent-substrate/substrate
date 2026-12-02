@@ -156,6 +156,10 @@ func TestApply(t *testing.T) {
 		in:   &ateapi.CsiDriver{Metadata: &ateapi.ResourceMetadata{Name: "csi-nfs"}, DriverName: "nfs.csi.k8s.io", ControllerEndpoint: &ateapi.CsiDriverEndpoint{Host: "csi-nfs", Port: 9000}},
 		want: &ateapi.CsiDriver{Metadata: &ateapi.ResourceMetadata{Name: "csi-nfs"}, DriverName: "nfs.csi.k8s.io", ControllerEndpoint: &ateapi.CsiDriverEndpoint{Host: "csi-nfs", Port: 9000}},
 	}, {
+		name: "external volume has no defaults",
+		in:   &ateapi.ExternalVolume{Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{VolumeId: "pvc-1", DriverName: "nfs.csi.k8s.io"}}},
+		want: &ateapi.ExternalVolume{Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{VolumeId: "pvc-1", DriverName: "nfs.csi.k8s.io"}}},
+	}, {
 		name: "tag has no defaults",
 		in:   &ateapi.Tag{Scope: ateapi.TagScope_TAG_SCOPE_PUBLISHED},
 		want: &ateapi.Tag{Scope: ateapi.TagScope_TAG_SCOPE_PUBLISHED},

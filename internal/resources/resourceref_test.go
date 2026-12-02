@@ -27,9 +27,10 @@ import (
 // is expected.
 func TestRefAliasesAreDistinctTypes(t *testing.T) {
 	types := map[string]reflect.Type{
-		"ActorRef":         reflect.TypeFor[ActorRef](),
-		"ActorTemplateRef": reflect.TypeFor[ActorTemplateRef](),
-		"TagRef":           reflect.TypeFor[TagRef](),
+		"ActorRef":          reflect.TypeFor[ActorRef](),
+		"ActorTemplateRef":  reflect.TypeFor[ActorTemplateRef](),
+		"TagRef":            reflect.TypeFor[TagRef](),
+		"ExternalVolumeRef": reflect.TypeFor[ExternalVolumeRef](),
 	}
 	seen := make(map[reflect.Type]string)
 	for name, typ := range types {
@@ -58,6 +59,11 @@ func TestResourceRefLogValue(t *testing.T) {
 			name: "zero template ref",
 			val:  ActorTemplateRef{}.LogValue(),
 			want: map[string]string{"type": "*ateapi.ActorTemplate", "atespace": "", "name": ""},
+		},
+		{
+			name: "zero external volume ref",
+			val:  ExternalVolumeRef{}.LogValue(),
+			want: map[string]string{"type": "*ateapi.ExternalVolume", "atespace": "", "name": ""},
 		},
 		{
 			name: "populated actor ref",
@@ -213,5 +219,24 @@ func TestTagRefFromTag(t *testing.T) {
 				t.Errorf("TagRefFromTag() = %+v, want %+v", got, tt.want)
 			}
 		})
+	}
+}
+
+func TestExternalVolumeRefString(t *testing.T) {
+	got := ExternalVolumeRef{Atespace: "team-a", Name: "vol-1"}.String()
+	if want := "team-a/vol-1"; got != want {
+		t.Errorf("String() = %q, want %q", got, want)
+	}
+}
+
+func TestExternalVolumeRefObjectRefRoundTrip(t *testing.T) {
+	volumeRef := ExternalVolumeRef{Atespace: "team-a", Name: "vol-1"}
+
+	obj := volumeRef.ToObjectRef()
+	if obj.GetAtespace() != "team-a" || obj.GetName() != "vol-1" {
+		t.Errorf("ToObjectRef() = (%q, %q), want (team-a, vol-1)", obj.GetAtespace(), obj.GetName())
+	}
+	if got := ExternalVolumeRefFromObjectRef(obj); got != volumeRef {
+		t.Errorf("round-trip = %+v, want %+v", got, volumeRef)
 	}
 }

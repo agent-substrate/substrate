@@ -78,6 +78,7 @@ const (
 	RelationCanCreateTag            = "can_create_tag"
 	RelationCanListTags             = "can_list_tags"
 	RelationCanUseTag               = "can_use_tag"
+	RelationCanListExternalVolumes  = "can_list_external_volumes"
 	RelationCanMintActorJWT         = "can_mint_actor_jwt"
 
 	RelationCanCreateCSIDriver = "can_create_csi_driver"
@@ -149,6 +150,11 @@ func ActorTemplateObject(atespace, name string) string {
 // TagObject formats a tag as an OpenFGA object string.
 func TagObject(atespace, name string) string {
 	return "tag:" + atespacedID(atespace, name)
+}
+
+// ExternalVolumeObject formats an external volume as an OpenFGA object string.
+func ExternalVolumeObject(atespace, name string) string {
+	return "external_volume:" + atespacedID(atespace, name)
 }
 
 // atespacedID formats the object ID of an atespaced resource as

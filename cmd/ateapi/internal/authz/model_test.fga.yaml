@@ -45,6 +45,9 @@ tuples:
   - user: atespace:space-1
     relation: parent_atespace
     object: tag:v1
+  - user: atespace:space-1
+    relation: parent_atespace
+    object: external_volume:ctx
 
   # Physical Topology & Scheduling (Node -> Worker -> Actor)
   - user: node:node-1
@@ -562,7 +565,26 @@ tests:
           can_create_tag: false
           can_list_tags: false
 
-  - name: 9. Actor Credentials (Egress Gateway Only)
+  - name: 9. External Volume Operations
+    check:
+      - user: user:dave # Viewer reads
+        object: atespace:space-1
+        assertions:
+          can_list_external_volumes: true
+      - user: user:dave
+        object: external_volume:ctx
+        assertions:
+          can_get: true
+      - user: user:eve # External
+        object: atespace:space-1
+        assertions:
+          can_list_external_volumes: false
+      - user: user:eve
+        object: external_volume:ctx
+        assertions:
+          can_get: false
+
+  - name: 10. Actor Credentials (Egress Gateway Only)
     check:
       - user: user:carol # Global owner
         object: actor:runner-1

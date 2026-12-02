@@ -144,11 +144,11 @@ kubectl ate get atespaces
 # Get an atespace
 kubectl ate get atespace <atespace>
 
-# Delete an atespace (must be empty: fails if any actors, templates, or tags remain)
+# Delete an atespace (must be empty: fails if any actors, templates, tags, or external volumes remain)
 kubectl ate delete atespace <atespace>
 ```
 
-> **Note:** `create actor … -a <atespace>` requires the atespace to already exist, otherwise it fails with `FailedPrecondition`. `delete atespace` only removes an **empty** atespace. Delete its actors, actor templates, and tags first (cascade delete is not yet supported).
+> **Note:** `create actor … -a <atespace>` requires the atespace to already exist, otherwise it fails with `FailedPrecondition`. `delete atespace` only removes an **empty** atespace. Delete its actors, actor templates, tags, and external volumes first (cascade delete is not yet supported).
 
 #### `kubectl ate get atespace` output columns
 
@@ -309,6 +309,31 @@ kubectl ate update tag <tag-name> -a <atespace> --scope atespace
 kubectl ate create actor <actor-name> -a <atespace> --template <template-name> --tag <tag-name>
 kubectl ate delete tag <tag-name> -a <atespace>
 ```
+
+### External Volumes
+
+An `ExternalVolume` is an atespace-scoped record of a storage volume, named by
+its CSI driver and the volume ID in the format the driver expects. It is
+read-only: the server creates and deletes it, and nothing creates one yet.
+Reading one works with the `ExternalVolumes` preview gate off; see
+[CSI Volumes](../guides/csi-volumes.md#5-external-volume-records).
+
+```bash
+# List an atespace's external volumes, all atespaces' external volumes, or resolve them by name.
+kubectl ate get external-volumes -a <atespace>
+kubectl ate get external-volumes -A
+kubectl ate get external-volume <volume-name> [<volume-name> ...] -a <atespace>
+```
+
+#### `kubectl ate get external-volume` output columns
+
+| Column | Meaning |
+|---|---|
+| `ATESPACE` | The atespace the external volume belongs to. |
+| `NAME` | The external volume's name, unique within its atespace. |
+| `DRIVER` | The CSI driver name, or `<none>` until the volume is provisioned. |
+| `VOLUME ID` | The volume's ID in the storage system, in the format the driver expects, or `<none>` until the volume is provisioned. |
+| `AGE` | Time elapsed since the external volume was created. |
 
 ### Egress Policies
 
