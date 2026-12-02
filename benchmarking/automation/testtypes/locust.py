@@ -48,7 +48,10 @@ USES_SHARED_WORKLOADS = True
 
 
 def teardown_workloads() -> None:
-    pass
+    """Remove the workers. The orchestrator runs this after the test's
+    workloads are uninstalled, or after the sweep that retries a failed
+    uninstall, and in the sweep before each test."""
+    workers.teardown()
 
 # The runner image's stub directory, and where the stubs are in the repo.
 IMAGE_STUB_DIR = "/app/tests/"
@@ -205,8 +208,7 @@ def check_workloads(test: dict[str, Any]) -> None:
 
 
 def _uses_deploy_sh(resolved: list[tuple[Workload, dict[str, Any]]]) -> bool:
-    # deploy.sh sets up the WorkerPool itself, and the orchestrator's
-    # deploy.sh --delete removes it.
+    # deploy.sh sets up the WorkerPool itself.
     return any(workload is deploy_sh for workload, _ in resolved)
 
 
@@ -220,24 +222,15 @@ def workloads(test: dict[str, Any]) -> None:
 
 
 def uninstall_workloads(test: dict[str, Any]) -> None:
-    """Uninstall the test's workloads, then remove its workers. Every
-    uninstall runs even if an earlier one fails; the first failure is raised
-    after the workers are removed."""
-    try:
-        resolved = resolve(_stub_workloads(test))
-    except ValueError:
-        # Without the stub, which workers the test used is unknown.
-        # Removing ones it didn't create is harmless.
-        workers.teardown()
-        raise
+    """Uninstall the test's workloads. Every uninstall runs even if an
+    earlier one fails, and the first failure is raised. The workers stay up
+    for the orchestrator's retry; teardown_workloads removes them."""
     errors = []
-    for workload, config in reversed(resolved):
+    for workload, config in reversed(resolve(_stub_workloads(test))):
         try:
             workload.uninstall(config)
         except Exception as e:
             errors.append(e)
-    if not _uses_deploy_sh(resolved):
-        workers.teardown()
     if errors:
         raise errors[0]
 

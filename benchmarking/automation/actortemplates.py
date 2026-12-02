@@ -20,7 +20,9 @@ benchmarking/workloads/deploy.sh, every template goes in
 the benchmark-workloads atespace through kubectl-ate, and an existing
 template of the same name is deleted first, because templates are
 immutable. Deleting a template also deletes its golden actor and snapshot.
-Commands run from the substrate repo root.
+Commands run from the substrate repo root. A command run with util.run,
+such as the kubectl-ate build, raises subprocess.CalledProcessError when it
+fails, and its output is already in the log.
 """
 
 import contextlib
@@ -42,8 +44,9 @@ POLL_INTERVAL_SECS = 5
 def apply(manifests: list[str], timeout_secs: int = 300) -> list[str]:
     """Create each manifest's ActorTemplate and wait until every golden
     snapshot exists. Returns the template names. Raises ValueError for a
-    manifest outside the atespace, and RuntimeError when a command or a
-    snapshot fails, or a snapshot times out."""
+    manifest outside the atespace, subprocess.CalledProcessError when
+    building kubectl-ate, ko resolve or a create fails, and RuntimeError when
+    another kubectl-ate call or a snapshot fails, or a snapshot times out."""
     names = []
     for m in manifests:
         metadata = yaml.safe_load(m)["metadata"]

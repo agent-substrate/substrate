@@ -607,7 +607,9 @@ class NighthawkEgressTest(unittest.TestCase):
         self.assertEqual(server.args[0], ["benchmarking/nighthawk-egress/deploy.sh", "--deploy"])
         self.assertEqual(driver.args[0], ["benchmarking/nighthawk-egress/deploy-traffic-driver.sh", "--deploy"])
 
-    def test_main_deploys_shared_workloads_only_for_types_that_use_them(self):
+    # The sweep before each test runs locust's teardown_workloads.
+    @mock.patch("workers.teardown")
+    def test_main_deploys_shared_workloads_only_for_types_that_use_them(self, _):
         from testtypes import nighthawk_egress
 
         ingress_entry = {
@@ -674,9 +676,10 @@ class NighthawkEgressTest(unittest.TestCase):
                 self.assertEqual(deploy_workloads.call_count, want_deploys)
                 self.assertEqual(egress_teardown.call_count, want_egress_teardowns)
 
+    @mock.patch("workers.run_no_check")
     @mock.patch("testtypes.nighthawk_egress.run_no_check")
     @mock.patch("orchestrator.run_no_check")
-    def test_teardown_workloads_contract(self, orch_run_no_check, egress_run_no_check):
+    def test_teardown_workloads_contract(self, orch_run_no_check, egress_run_no_check, _):
         # Locust-only teardown runs shared workloads delete and never touches nighthawk-egress.
         orchestrator.teardown_test_workloads(["locust"])
         orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
@@ -1155,13 +1158,13 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
         return exit_.exception.code, (status, failure_msg), [c[0] for c in order.mock_calls]
 
     def test_failed_uninstall(self):
-        stuck = "uninstalling workloads failed: volume stuck"
+        stuck = "uninstalling workloads failed: template stuck"
         for run_status, want in (
             ("complete", ("error", stuck)),
             ("failed", ("failed", f"Test finished with status: failed; {stuck}")),
         ):
             with self.subTest(run_status=run_status):
-                code, result, order = self.run_main(run_status, RuntimeError("volume stuck"))
+                code, result, order = self.run_main(run_status, RuntimeError("template stuck"))
                 self.assertEqual(code, 1)
                 self.assertEqual(result, want)
                 # The start-of-run sweep, then the retry after the uninstall

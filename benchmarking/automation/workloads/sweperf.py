@@ -21,7 +21,8 @@ don't apply. Config:
 
   tasks        task names or fnmatch globs; "*", the default, selects every
                task. Each selector must match at least one task.
-  timeoutSecs  how long to wait for each golden snapshot (default 300).
+  timeoutSecs  how long to wait for each golden snapshot (default 300). The
+               sweperf stub sets it from the test's workerWaitTimeout.
 
 The boomer sweperf client runs one template, set by --sweperf-template, so
 that template's task must be among the selected tasks.

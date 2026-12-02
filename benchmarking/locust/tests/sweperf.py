@@ -25,16 +25,41 @@ sole owner of SweperfUser load.
 """
 
 import os
+from fnmatch import fnmatch
+
+# --sweperf-template's default in common/sweperf_config.py.
+DEFAULT_TEMPLATE = "sweperf-astropy-7336"
+
+
+def _template(test):
+    """The test's --sweperf-template, the one template boomer runs."""
+    flags = [str(f) for f in test.get("flags", [])]
+    for i, flag in enumerate(flags):
+        if flag == "--sweperf-template" and i + 1 < len(flags):
+            return flags[i + 1]
+        if flag.startswith("--sweperf-template="):
+            return flag.split("=", 1)[1]
+    return DEFAULT_TEMPLATE
 
 
 def workloads(test):
     """The sweperf tasks in the test's `workloads:` block, such as
-    `workloads: {tasks: [astropy-7336]}`. Without one, every task. Golden
-    snapshots get the block's timeoutSecs, or else the test's
-    workerWaitTimeout."""
-    config = dict(test.get("workloads") or {})
+    `workloads: {tasks: [astropy-7336]}`. Without one, the task of the test's
+    --sweperf-template, which must be among the selected tasks. Golden
+    snapshots wait up to the test's workerWaitTimeout."""
+    block = test.get("workloads") or {}
+    if not isinstance(block, dict):
+        raise ValueError(f"sweperf: workloads must be a mapping such as {{tasks: [astropy-7336]}}, got {block!r}")
+    unknown = set(block) - {"tasks"}
+    if unknown:
+        raise ValueError(f"sweperf: the workloads block takes only tasks, got {sorted(unknown)}")
+    task = _template(test).removeprefix("sweperf-")
+    tasks = block.get("tasks", [task])
+    if isinstance(tasks, list) and not any(isinstance(s, str) and fnmatch(task, s) for s in tasks):
+        raise ValueError(f"sweperf: the --sweperf-template task {task!r} is not among the selected tasks {tasks!r}")
+    config = {"tasks": tasks}
     if "workerWaitTimeout" in test:
-        config.setdefault("timeoutSecs", int(test["workerWaitTimeout"]))
+        config["timeoutSecs"] = int(test["workerWaitTimeout"])
     return [("sweperf", config)]
 
 
