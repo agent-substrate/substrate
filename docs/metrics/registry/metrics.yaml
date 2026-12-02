@@ -296,6 +296,22 @@ groups:
           hosted actor's sandbox has no process left. A leaf left behind by an
           earlier activation of the same actor carries its count forward.
         examples: [0, 3]
+      - id: ate.actor.exited_container.name
+        stability: development
+        type: string
+        brief: >
+          The name of an actor container that exited while its sandbox stayed
+          up.
+        note: >
+          Logs only. It is only ever recorded beside actor identity, which no
+          metric may carry. ateworker-gvisor sets it on the "Actor container
+          exited" record. The record is not a line that the container wrote, so
+          it does not use ate.actor.container.name. Select the record by this
+          key. A container can write a top-level key outside ate.* in its own
+          lines, so it can write the same message and a process.exit.code.
+          ateworker removes each ate.* key that a container writes, so only
+          ateworker can write this key.
+        examples: ["counter"]
 
   - id: registry.ate.snapshot
     type: attribute_group
@@ -818,6 +834,17 @@ groups:
           code. On ate.imagecache.requests it holds the HTTP status of the
           registry.
         examples: ["ResourceExhausted", "404", "_OTHER"]
+      - id: process.exit.code
+        stability: development
+        type: int
+        brief: >
+          The exit code of the container named by
+          ate.actor.exited_container.name.
+        note: >
+          Logs only. ateworker-gvisor sets it on the "Actor container exited"
+          record. It is the value that the runtime returned. Absent when the
+          runtime gave no exit code.
+        examples: [0, 1, 137]
       - id: file.name
         stability: stable
         type: string

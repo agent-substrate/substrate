@@ -207,6 +207,21 @@ const (
 // left. Logs only: it is only ever recorded beside actor identity.
 const SandboxOOMKillsKey = attribute.Key("ate.sandbox.oom_kills")
 
+// Keys of the record a worker writes when a container of an actor exits. Logs
+// only: they are only ever recorded beside actor identity.
+//
+// ActorExitedContainerNameKey selects the record. actorlog removes each ate.*
+// key from a container's line, so only a worker can write this key. The name
+// has its own key because ActorContainerNameKey marks a line that the container
+// wrote.
+//
+// ProcessExitCodeKey is the OTel registry attribute, reused verbatim. A
+// container can write it in its own lines.
+const (
+	ActorExitedContainerNameKey = attribute.Key("ate.actor.exited_container.name")
+	ProcessExitCodeKey          = attribute.Key("process.exit.code")
+)
+
 // Values for StatsKindKey. An initial or final sample brackets an activation; a
 // periodic one is the timer's.
 const (
