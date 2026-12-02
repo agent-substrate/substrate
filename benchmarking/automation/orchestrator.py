@@ -540,13 +540,16 @@ def teardown_substrate() -> None:
     run_no_check(["go", "run", "./cmd/ate-setup", "delete", "ate-system"])
 
 
-def uninstall_test_workloads(test: dict[str, Any]) -> None:
-    """Run the type's uninstall_workloads hook. A failure is logged, not
-    raised, so the teardown that follows and the remaining tests still run."""
+def uninstall_test_workloads(test: dict[str, Any]) -> str | None:
+    """Run the type's uninstall_workloads hook. Returns the failure, if any,
+    instead of raising it, so the teardown that follows and the remaining
+    tests still run."""
     try:
         TYPES[test_type(test)].uninstall_workloads(test)
     except Exception as e:
         print(f"Uninstalling workloads for {test['name']} failed: {e}", flush=True)
+        return f"uninstalling workloads failed: {e}"
+    return None
 
 
 def teardown_test_workloads(test_types: Iterable[str]) -> None:
@@ -775,9 +778,14 @@ def main() -> None:
             finally:
                 # Always tear down, even if deploy or run failed, so the
                 # next test (and the next CronJob fire) starts clean.
-                uninstall_test_workloads(test)
+                uninstall_failure = uninstall_test_workloads(test)
                 teardown_test_workloads([ttype])
                 teardown_substrate()
+            # A failed uninstall can leak state, such as volumes, so a run
+            # that passed is reported as failed.
+            if uninstall_failure and status == "complete":
+                status = "error"
+                failure_msg = uninstall_failure
             duration = time.time() - start_time
             results.append((test["name"], status, duration, failure_msg))
         finally:
