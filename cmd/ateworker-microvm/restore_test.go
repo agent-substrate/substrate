@@ -591,12 +591,19 @@ func TestRestoreGuestReadyError(t *testing.T) {
 	})
 }
 
-// restoreErrFrom issues vm.restore to a socket served by serve, or to one
-// nobody serves when serve is nil, and returns its error.
+// restoreErrFrom issues vm.restore to a socket served by serve, or to a stale
+// socket file with no listener when serve is nil, and returns its error.
 func restoreErrFrom(t *testing.T, serve func(net.Listener)) error {
 	t.Helper()
 	sock := shortSocketPath(t)
-	if serve != nil {
+	if serve == nil {
+		lis, err := net.ListenUnix("unix", &net.UnixAddr{Name: sock, Net: "unix"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		lis.SetUnlinkOnClose(false)
+		lis.Close()
+	} else {
 		lis, err := net.Listen("unix", sock)
 		if err != nil {
 			t.Fatal(err)
@@ -636,6 +643,8 @@ func TestRestoreVMMError(t *testing.T) {
 			func(t *testing.T) error { return restoreErrFrom(t, nil) }, true},
 		{"VMM closes the connection", "restoring VM with net FDs",
 			func(t *testing.T) error { return restoreErrFrom(t, closesConn) }, true},
+		{"socket error that would repeat", "restoring VM with net FDs",
+			func(*testing.T) error { return &net.OpError{Op: "dial", Net: "unix", Err: syscall.EINVAL} }, false},
 		{"CH refuses the snapshot", "restoring VM with net FDs",
 			func(t *testing.T) error { return restoreErrFrom(t, refuses) }, false},
 		{"cloud-hypervisor fails to start", "launching VMM for restore",

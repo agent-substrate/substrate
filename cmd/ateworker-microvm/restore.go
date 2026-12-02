@@ -24,7 +24,6 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -667,10 +666,6 @@ func restoreVMMRunningError(ctx context.Context, chProc *child.Process, step str
 // api-socket in time, or a failure of the socket itself.
 func isVMMTransportError(err error) bool {
 	if errors.Is(err, ch.ErrNotReady) {
-		return true
-	}
-	var opErr *net.OpError
-	if errors.As(err, &opErr) {
 		return true
 	}
 	for _, target := range []error{
