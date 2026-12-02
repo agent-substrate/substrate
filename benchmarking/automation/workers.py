@@ -16,8 +16,8 @@
 
 A test's workers are the benchmark WorkerPool. How many, which sandbox
 class and how big come from the tests.yaml entry (workerCount, sandboxClass,
-workerMemory, workerWaitTimeout, and the isolate block's fake-atelet
-tuning), not from the test's workloads:
+workerMemory or workerResources, workerNodeAffinity, workerWaitTimeout, and
+the isolate block's fake-atelet tuning), not from the test's workloads:
 
   workers.config(test)     preflight, before any cluster work
   workers.install(test)    after deploy_substrate: fake-atelet tuning, the
@@ -30,7 +30,8 @@ manifests/workloads.yaml.tmpl, the same file workloads/deploy.sh uses.
 Commands run from the substrate repo root, like the rest of the orchestrator.
 """
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 from string import Template
 from typing import Any
 
@@ -52,6 +53,11 @@ class Config:
     # Worker pod memory, set as both request and limit. Empty leaves the pod
     # unsized.
     memory: str = ""
+    # Worker pod requests and limits, as the WorkerPool's
+    # spec.template.resources. At most one of memory and resources is set.
+    resources: dict[str, dict[str, str]] = field(default_factory=dict)
+    # The WorkerPool's spec.template.nodeAffinity. Empty leaves it unset.
+    node_affinity: dict[str, Any] = field(default_factory=dict)
     wait_timeout_secs: int = DEFAULT_WAIT_TIMEOUT_SECS
     # FAKE_ATELET_<FLAG>=VALUE entries from the isolate block.
     fake_atelet_env: tuple[str, ...] = ()
@@ -74,6 +80,19 @@ def config(test: dict[str, Any]) -> Config:
         memory = ""
     if not isinstance(memory, str):
         raise ValueError(f"test {name!r}: workerMemory must be a quantity like 8Gi, got {memory!r}")
+    resources = _resources(name, test.get("workerResources"))
+    if memory and resources:
+        raise ValueError(f"test {name!r}: set workerMemory or workerResources, not both")
+    node_affinity = test.get("workerNodeAffinity")
+    if node_affinity is None:
+        node_affinity = {}
+    if not isinstance(node_affinity, dict):
+        raise ValueError(f"test {name!r}: workerNodeAffinity must be a mapping, got {node_affinity!r}")
+    # Passed on as JSON, so YAML-only values like dates fail here.
+    try:
+        json.dumps(node_affinity, allow_nan=False)
+    except (TypeError, ValueError) as e:
+        raise ValueError(f"test {name!r}: workerNodeAffinity must be JSON: {e}") from None
     timeout = test.get("workerWaitTimeout", DEFAULT_WAIT_TIMEOUT_SECS)
     # A whole number of seconds; YAML may load it as an int or a string.
     if isinstance(timeout, bool) or not str(timeout).isdecimal():
@@ -88,9 +107,32 @@ def config(test: dict[str, Any]) -> Config:
         count=count,
         sandbox_class=sandbox_class,
         memory=memory,
+        resources=resources,
+        node_affinity=node_affinity,
         wait_timeout_secs=int(timeout),
         fake_atelet_env=tuple(fake_atelet_env),
     )
+
+
+def _resources(name: Any, resources: Any) -> dict[str, dict[str, str]]:
+    """workerResources, checked, with every quantity as a string. None and an
+    empty mapping leave the pod unsized."""
+    if resources is None:
+        return {}
+    err = ValueError(
+        f"test {name!r}: workerResources must map requests and limits to quantities, got {resources!r}"
+    )
+    if not isinstance(resources, dict) or not set(resources) <= {"requests", "limits"}:
+        raise err
+    out = {}
+    for kind, quantities in resources.items():
+        if not isinstance(quantities, dict):
+            raise err
+        for k, v in quantities.items():
+            if not isinstance(k, str) or isinstance(v, bool) or not isinstance(v, (str, int)):
+                raise err
+        out[kind] = {k: str(v) for k, v in quantities.items()}
+    return out
 
 
 def render_pool(cfg: Config) -> str:
@@ -102,12 +144,23 @@ def render_pool(cfg: Config) -> str:
             f'resources: {{requests: {{memory: "{cfg.memory}"}}, '
             f'limits: {{memory: "{cfg.memory}"}}}}'
         )
+    elif cfg.resources:
+        # JSON is YAML flow style.
+        resources = f"resources: {json.dumps(cfg.resources)}"
     with open(POOL_MANIFEST) as f:
-        return Template(f.read()).substitute(
-            WORKER_COUNT=cfg.count,
-            SANDBOX_CLASS=cfg.sandbox_class,
-            WORKER_RESOURCES=resources,
-        )
+        manifest = f.read()
+    node_affinity = ""
+    if cfg.node_affinity:
+        node_affinity = f"nodeAffinity: {json.dumps(cfg.node_affinity)}"
+    else:
+        # Like deploy.sh, drop the line.
+        manifest = manifest.replace("    ${WORKER_NODE_AFFINITY}\n", "")
+    return Template(manifest).substitute(
+        WORKER_COUNT=cfg.count,
+        SANDBOX_CLASS=cfg.sandbox_class,
+        WORKER_RESOURCES=resources,
+        WORKER_NODE_AFFINITY=node_affinity,
+    )
 
 
 def install(test: dict[str, Any]) -> Config:
