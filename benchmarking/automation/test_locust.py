@@ -278,6 +278,10 @@ class WorkloadsTest(unittest.TestCase):
             ({"flags": ["--max-wait-time", "1", "--sweperf-template"]}, "--sweperf-template needs a value"),
             ({"workerWaitTimeout": None}, "workerWaitTimeout must be a whole number"),
             ({"workerWaitTimeout": "abc"}, "workerWaitTimeout must be a whole number"),
+            ({"workerWaitTimeout": 3.9}, "workerWaitTimeout must be a whole number"),
+            ({"workerWaitTimeout": True}, "workerWaitTimeout must be a whole number"),
+            ({"workerWaitTimeout": float("inf")}, "workerWaitTimeout must be a whole number"),
+            ({"workloads": {"tasks": []}}, "tasks must be a non-empty list"),
         ):
             with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, want):
                 locust.check_workloads(entry(file="/app/tests/sweperf.py", **fields))

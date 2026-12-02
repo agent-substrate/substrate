@@ -90,7 +90,6 @@ class SweperfTest(unittest.TestCase):
     def test_selection(self):
         first, second = self.all_names[:2]
         for config, want in (
-            ({}, self.all_names),
             ({"tasks": ["*"]}, self.all_names),
             ({"tasks": [first]}, [first]),
             # Catalog order, whatever the selector order.
@@ -104,6 +103,7 @@ class SweperfTest(unittest.TestCase):
         for config in (
             {"tasks": ["no-such-task"]},
             {"tasks": [self.all_names[0], "no-such-task"]},
+            {},
             {"tasks": []},
             {"tasks": "*"},
             {"tasks": [1]},
@@ -118,7 +118,7 @@ class SweperfTest(unittest.TestCase):
         with mock.patch.object(sweperf, "SWEPERF_DIR", Path(self.enterContext(tempfile.TemporaryDirectory()))):
             (sweperf.SWEPERF_DIR / "sweperf-images.json").write_text('[{"name": "x-1", "steps": 1}]')
             with self.assertRaisesRegex(ValueError, "sweperf-x-1-template.yaml.tmpl not found"):
-                sweperf.validate({})
+                sweperf.validate({"tasks": ["*"]})
 
     def test_sweep_deletes_every_sweperf_template(self):
         with mock.patch("actortemplates.names", return_value=["sleep", "sweperf-a-1", "sweperf-b-2"]), \

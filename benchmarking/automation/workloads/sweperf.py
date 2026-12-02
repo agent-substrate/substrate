@@ -19,7 +19,7 @@ template is the checked-in generated/sweperf-<task>-template.yaml.tmpl.
 The templates fix their own CPU and memory, so actorMemory and actorCPU
 don't apply. Config:
 
-  tasks        task names or fnmatch globs; "*", the default, selects every
+  tasks        required: task names or fnmatch globs; "*" selects every
                task. Each selector must match at least one task.
   workerWaitTimeout
                the test's workerWaitTimeout: whole seconds to wait for each
@@ -49,7 +49,7 @@ def tasks(config: dict[str, Any]) -> list[dict[str, Any]]:
     timeout = config.get("workerWaitTimeout", DEFAULT_TIMEOUT_SECS)
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
         raise ValueError(f"sweperf: workerWaitTimeout must be a positive whole number, got {timeout!r}")
-    selectors = config.get("tasks", ["*"])
+    selectors = config.get("tasks")
     if not (isinstance(selectors, list) and selectors and all(isinstance(s, str) for s in selectors)):
         raise ValueError(f"sweperf: tasks must be a non-empty list of names or globs, got {selectors!r}")
     catalog = json.loads((SWEPERF_DIR / "sweperf-images.json").read_text())
