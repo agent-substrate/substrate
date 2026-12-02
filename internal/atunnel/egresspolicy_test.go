@@ -410,6 +410,8 @@ type fakeAtelet struct {
 	mu   sync.Mutex
 	resp *ateletpb.GetActorEgressPolicyResponse
 	got  []*ateletpb.GetActorEgressPolicyRequest
+	// conns counts the connections atelet accepted.
+	conns int
 }
 
 func (a *fakeAtelet) GetActorEgressPolicy(_ context.Context, req *ateletpb.GetActorEgressPolicyRequest) (*ateletpb.GetActorEgressPolicyResponse, error) {
@@ -417,6 +419,22 @@ func (a *fakeAtelet) GetActorEgressPolicy(_ context.Context, req *ateletpb.GetAc
 	defer a.mu.Unlock()
 	a.got = append(a.got, req)
 	return a.resp, nil
+}
+
+// countingListener counts the connections atelet accepts.
+type countingListener struct {
+	net.Listener
+	atelet *fakeAtelet
+}
+
+func (l *countingListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err == nil {
+		l.atelet.mu.Lock()
+		l.atelet.conns++
+		l.atelet.mu.Unlock()
+	}
+	return conn, err
 }
 
 func (a *fakeAtelet) respond(resp *ateletpb.GetActorEgressPolicyResponse) {
@@ -482,17 +500,17 @@ func serveAtelet(t testing.TB, ca testCA, ateletID string) *fakeAtelet {
 	})))
 	atelet := &fakeAtelet{}
 	ateletpb.RegisterWorkerSupportServer(server, atelet)
-	go func() { _ = server.Serve(lis) }()
+	go func() { _ = server.Serve(&countingListener{Listener: lis, atelet: atelet}) }()
 	t.Cleanup(server.Stop)
 	return atelet
 }
 
 // The tunnel fetches an actor's policy from the atelet on its node, over the
-// worker's own credentials.
+// worker's own credentials and one shared connection.
 func TestTunnelFetchesActorEgressPolicyFromAtelet(t *testing.T) {
 	cfg, ca := testConfigAndCA(t)
-	tunnel := startTunnel(t, cfg)
 	atelet := serveAtelet(t, ca, cfg.BrokerIdentity)
+	tunnel := startTunnel(t, cfg)
 
 	policy := &ateletpb.EgressPolicy{Rules: []*ateletpb.EgressRule{{
 		Https: &ateletpb.EgressDestinations{Hostnames: []string{"example.com"}},
@@ -527,6 +545,9 @@ func TestTunnelFetchesActorEgressPolicyFromAtelet(t *testing.T) {
 	if len(atelet.got) != 3 {
 		t.Fatalf("atelet was asked %d times, want 3", len(atelet.got))
 	}
+	if atelet.conns != 1 {
+		t.Errorf("atelet accepted %d connections, want 1", atelet.conns)
+	}
 	want := &ateletpb.GetActorEgressPolicyRequest{ActorAtespace: "space", ActorName: "actor"}
 	for _, got := range atelet.got {
 		if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
@@ -535,42 +556,10 @@ func TestTunnelFetchesActorEgressPolicyFromAtelet(t *testing.T) {
 	}
 }
 
-// The tunnel reuses its client connection to atelet across calls, avoiding
-// dialing and TLS handshake churn.
-func TestTunnelReusesSupportConnection(t *testing.T) {
-	cfg, ca := testConfigAndCA(t)
-	tunnel := startTunnel(t, cfg)
-	defer tunnel.Close()
-	_ = serveAtelet(t, ca, cfg.BrokerIdentity)
-
-	conn1, err := tunnel.SupportConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	conn2, err := tunnel.SupportConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if conn1 != conn2 {
-		t.Errorf("SupportConn() returned different connections: got %p and %p, want same instance", conn1, conn2)
-	}
-
-	// Invalidate forces a redial
-	tunnel.InvalidateSupportConn(conn1)
-	conn3, err := tunnel.SupportConn()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if conn3 == conn1 {
-		t.Errorf("SupportConn() returned same connection after InvalidateSupportConn: %p", conn3)
-	}
-}
-
 func BenchmarkActorEgressPolicyFetch(b *testing.B) {
 	cfg, ca := testConfigAndCA(b)
-	tunnel := startTunnel(b, cfg)
-	defer tunnel.Close()
 	atelet := serveAtelet(b, ca, cfg.BrokerIdentity)
+	tunnel := startTunnel(b, cfg)
 	policy := &ateletpb.EgressPolicy{Rules: []*ateletpb.EgressRule{{
 		Https: &ateletpb.EgressDestinations{Hostnames: []string{"example.com"}},
 	}}}

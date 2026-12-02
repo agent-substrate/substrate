@@ -21,17 +21,14 @@ package atunnel
 
 import (
 	"context"
-	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/url"
-	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
-	"google.golang.org/grpc"
 
 	"go.ate.dev/substrate/internal/ateletdial"
 	"go.ate.dev/substrate/internal/atunnel/dns"
@@ -41,6 +38,7 @@ import (
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/linuxsys"
 	"go.ate.dev/substrate/internal/nodepath"
+	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/serverboot"
@@ -114,13 +112,8 @@ type Tunnel struct {
 	DNSRelay *dns.Relay
 
 	cfg Config
-	// ateletTLS is used to authenticate to atelet to fetch egress policies.
-	ateletTLS *tls.Config
-
-	supportMu        sync.Mutex
-	supportConn      *grpc.ClientConn
-	supportAddr      string
-	supportConnected time.Time
+	// atelet fetches egress policies. Every actor shares its one connection.
+	atelet ateletpb.WorkerSupportClient
 }
 
 // Start builds the DNS relay and starts serving actor ingress, which proxies
@@ -173,13 +166,21 @@ func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter)
 		return nil, err
 	}
 
+	// gRPC redials the connection when it breaks. atelet ages it out, and the
+	// redial presents rotated worker credentials.
+	ateletConn, err := ateletdial.Dial(nodepath.WorkerSupportSocket, ateletTLS)
+	if err != nil {
+		return nil, fmt.Errorf("while connecting to atelet: %w", err)
+	}
+	context.AfterFunc(ctx, func() { _ = ateletConn.Close() })
+
 	return &Tunnel{
 			Ingress:    ingressServer,
 			Egress:     egressProxy,
 			EgressPort: egressPort,
 			DNSRelay:   dnsRelay,
 			cfg:        cfg,
-			ateletTLS:  ateletTLS},
+			atelet:     ateletpb.NewWorkerSupportClient(ateletConn)},
 		nil
 }
 
@@ -329,57 +330,4 @@ func tunedDial(dial ingress.DialFunc) ingress.DialFunc {
 		}
 		return conn, nil
 	}
-}
-
-const (
-	// workerSupportMaxConnAge bounds how long a shared gRPC connection to atelet is reused
-	// before being gracefully recycled, ensuring freshly rotated worker credentials are picked up.
-	workerSupportMaxConnAge = 10 * time.Minute
-)
-
-// SupportConn returns the shared *grpc.ClientConn to atelet, dialing lazily on first use
-// and reusing the connection across actor policy queries. If the socket path changes
-// or the connection exceeds max connection age, it redials.
-func (t *Tunnel) SupportConn() (*grpc.ClientConn, error) {
-	t.supportMu.Lock()
-	defer t.supportMu.Unlock()
-	currentSocket := nodepath.WorkerSupportSocket
-	if t.supportConn != nil && t.supportAddr == currentSocket && time.Since(t.supportConnected) < workerSupportMaxConnAge {
-		return t.supportConn, nil
-	}
-	if t.supportConn != nil {
-		_ = t.supportConn.Close()
-		t.supportConn = nil
-	}
-	conn, err := ateletdial.Dial(currentSocket, t.ateletTLS)
-	if err != nil {
-		return nil, err
-	}
-	t.supportConn = conn
-	t.supportAddr = currentSocket
-	t.supportConnected = time.Now()
-	return t.supportConn, nil
-}
-
-// InvalidateSupportConn closes and clears the cached connection if it matches conn,
-// forcing a fresh dial on the next request.
-func (t *Tunnel) InvalidateSupportConn(conn *grpc.ClientConn) {
-	t.supportMu.Lock()
-	defer t.supportMu.Unlock()
-	if t.supportConn == conn {
-		_ = t.supportConn.Close()
-		t.supportConn = nil
-	}
-}
-
-// Close closes any shared client connections to atelet.
-func (t *Tunnel) Close() error {
-	t.supportMu.Lock()
-	defer t.supportMu.Unlock()
-	if t.supportConn != nil {
-		err := t.supportConn.Close()
-		t.supportConn = nil
-		return err
-	}
-	return nil
 }

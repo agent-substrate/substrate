@@ -22,8 +22,10 @@ import (
 	"crypto/x509"
 	"fmt"
 	"net"
+	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials"
 
 	"go.ate.dev/substrate/internal/credbundle"
@@ -85,11 +87,19 @@ func TLSConfig(credentialBundlePath, trustBundlePath, ateletSPIFFEID string) (*t
 	}, nil
 }
 
-// Dial opens a connection to the atelet socket. The caller closes it; a fresh
-// connection picks up rotated worker credentials and re-verifies atelet.
+// redialMaxDelay caps gRPC's backoff between redials, so a connection
+// reconnects soon after atelet restarts.
+const redialMaxDelay = time.Second
+
+// Dial opens a connection to the atelet socket. The caller closes it. Each
+// handshake, including gRPC's redials, picks up rotated worker credentials and
+// re-verifies atelet.
 func Dial(socketPath string, tlsConfig *tls.Config) (*grpc.ClientConn, error) {
+	bo := backoff.DefaultConfig
+	bo.MaxDelay = redialMaxDelay
 	return grpc.NewClient("passthrough:///atelet",
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)),
+		grpc.WithConnectParams(grpc.ConnectParams{Backoff: bo}),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
 		}),
