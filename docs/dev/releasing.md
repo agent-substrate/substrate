@@ -1,6 +1,6 @@
 # Releasing Substrate
 
-A release is a `vX.Y.Z` tag, or `vX.Y.Z-rc.N` for a release candidate, with container images in `ghcr.io/agent-substrate/substrate` and a GitHub release whose notes are generated from the merged pull requests. How the notes are generated, and how to label and title a pull request for them, is in [Release notes](release-notes.md).
+A release is a `vX.Y.Z` tag, or `vX.Y.Z-rc.N` for a release candidate, with container images in `ghcr.io/agent-substrate/substrate`, Helm charts in `oci://ghcr.io/agent-substrate/charts`, and a GitHub release whose notes are generated from the merged pull requests. How the notes are generated, and how to label and title a pull request for them, is in [Release notes](release-notes.md).
 
 ## Who may release
 
@@ -42,7 +42,7 @@ flowchart TD
    The script checks that the version is `vX.Y.Z` or `vX.Y.Z-rc.N`, matches `release-X.Y`, is not an ancestor of `main`, and follows existing tag ordering without duplicating a tag or release. It refuses to reuse a tagged commit for a new release candidate or a newer patch, while allowing a final `vX.Y.Z` to tag the same commit as its `vX.Y.Z-rc.N`. It also requires completed, passing `pr-workflow` (`run-tests`, `verify`, `e2e-test`) and `upgrade-e2e` (`Upgrade e2e (gvisor)`, `Upgrade e2e (microvm)`) check suites on the branch head. After confirmation, it fetches the branch head, checks it has not moved, creates an annotated tag, and pushes it using your `git` credentials.
 
    Pushing the tag starts the [`release`](../../.github/workflows/release.yaml) workflow, which does two things in order:
-   1. The `images` job runs `ate-setup publish release-images`, which builds every release image for `linux/amd64` and `linux/arm64`, pushes it to `ghcr.io/agent-substrate/substrate/<image>:<tag>`, and then checks that every tag names the image just pushed, for both platforms. The ko images and `envoy-dataplane`, built from its Dockerfile with `docker buildx`, all cross-compile for arm64 without emulation.
+   1. The `images` job runs `ate-setup publish release-images`, which builds every release image for `linux/amd64` and `linux/arm64`, pushes it to `ghcr.io/agent-substrate/substrate/<image>:<tag>`, and then checks that every tag names the image just pushed, for both platforms. The ko images and `envoy-dataplane`, built from its Dockerfile with `docker buildx`, all cross-compile for arm64 without emulation. After the images, the job runs [`publish-charts.sh`](../../.github/scripts/release/publish-charts.sh), which packages the three charts in `charts/` with the chart version `X.Y.Z` and the appVersion `vX.Y.Z`, and pushes them to `oci://ghcr.io/agent-substrate/charts`. A chart version that the registry already holds is not pushed again, unless the run sets overwrite.
    2. Once the images are verified, the `draft` job builds the `kubectl-ate` binaries with `ate-setup publish release-binaries`, then runs [`hack/release/draft-release.sh`](../../hack/release/draft-release.sh), which creates a draft release, and attaches the binaries to it. The notes cover every change since the previous `vX.Y.Z` release, say where the release images are published and link to the list below, give the command that installs them, give the steps to check and install `kubectl-ate`, and end with a list of committers. A release candidate is marked as a prerelease.
 
    If the `images` job or the binary build fails, no draft is created. If attaching the binaries fails, the draft exists without them. Either way, fix the cause and run the workflow again from the Actions tab with the tag as input.
@@ -78,7 +78,7 @@ Only `agent-substrate/substrate` publishes images. In a fork the `images` job is
 
 A rerun builds nothing if every image already exists for the tag on both platforms. An incomplete set, left by a failed run, is rebuilt in full. To rebuild and replace a complete set, run the workflow manually with `overwrite` checked. Replacing images changes their digests, so once the tag has a published (non-draft) release the `images` job publishes nothing and fails, with or without `overwrite`.
 
-To test the image build without publishing anything, for example in a fork, run the workflow manually with `dry_run_images` checked. The images are pushed to a registry that exists only inside the job and are checked there. No draft is created.
+To test the image build without publishing anything, for example in a fork, run the workflow manually with `dry_run_images` checked. The images and the charts are pushed to a registry that exists only inside the job, and the images are checked there. No draft is created.
 
 GitHub creates a new package as private. After the first release that adds an image, an owner of the `agent-substrate` organization must make the package public in its package settings, otherwise `ate-setup --image-repo` cannot read it without credentials.
 
@@ -90,6 +90,20 @@ VERSION=v0.3.0 KO_DEFAULTPLATFORMS=linux/amd64,linux/arm64 \
 ```
 
 The images are built from the work tree, so it must hold the tag and nothing else. The build needs Go, `ko` (which `ate-setup` runs from `hack/tools/ko`), and `docker buildx` for `envoy-dataplane`. A multi-platform push needs a builder that supports it, such as one made with `docker buildx create --driver docker-container --use`; the default `docker` driver supports it only with the containerd image store.
+
+## Release charts
+
+After the images, the `images` job publishes `substrate-base`, `substrate-dataplane`, and `substrate` as `oci://ghcr.io/agent-substrate/charts/<chart>`. Each chart has the chart version `X.Y.Z` and the appVersion `vX.Y.Z`, so its image tags default to the images of the release. The charts in `charts/` keep version 0.1.0; [`publish-charts.sh`](../../.github/scripts/release/publish-charts.sh) sets the versions when it packages them.
+
+A rerun skips a chart version that the registry already holds. With `overwrite` checked, it replaces it. Once the tag has a published release, the job publishes no charts, as for the images. A dry run pushes the charts to the registry inside the job.
+
+As with the images, an owner of the `agent-substrate` organization must make each chart package public after the first release that publishes it, otherwise `helm install` cannot pull it without credentials.
+
+To publish the charts by hand, check out the tag in a clean clone, log in to the registry with `helm registry login`, and run:
+
+```sh
+VERSION=v0.3.0 CHART_REPO=oci://<registry>/<path> .github/scripts/release/publish-charts.sh
+```
 
 ## Release binaries
 

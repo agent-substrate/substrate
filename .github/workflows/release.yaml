@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Pushing a vX.Y.Z[-PRERELEASE] tag publishes the release images and then
+# Pushing a vX.Y.Z[-PRERELEASE] tag publishes the release images and charts, and then
 # creates a DRAFT release with generated notes (.github/release.yml), with the
 # kubectl-ate binaries attached. A maintainer edits and publishes it; see
 # docs/dev/releasing.md.
@@ -106,6 +106,13 @@ jobs:
     # every platform.
     - name: Publish images
       run: go run ./cmd/ate-setup publish release-images
+    # After the images, so a published chart never names a missing image.
+    - name: Publish charts
+      env:
+        TOKEN: ${{ github.token }}
+        CHART_REPO: oci://ghcr.io/agent-substrate/charts
+        OVERWRITE: ${{ env.ATE_PUBLISH_OVERWRITE }}
+      run: .github/scripts/release/publish-charts.sh
   # The same build and checks against a registry that exists only for the
   # duration of this job. Runs only when started manually with dry_run_images.
   images-dry-run:
@@ -148,6 +155,12 @@ jobs:
             http = true
     - name: Publish images
       run: go run ./cmd/ate-setup publish release-images
+    - name: Publish charts
+      env:
+        CHART_REPO: oci://localhost:5000/charts
+        OVERWRITE: ${{ env.ATE_PUBLISH_OVERWRITE }}
+        HELM_FLAGS: --plain-http
+      run: .github/scripts/release/publish-charts.sh
   draft:
     needs: images
     # Runs after images succeeded, or when images was skipped (any repository

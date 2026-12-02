@@ -40,6 +40,8 @@ SEMVER_PRE='^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$'
 # Where the upstream release workflow publishes images (KO_DOCKER_REPO in
 # .github/workflows/release.yaml).
 RELEASE_IMAGE_REPO='ghcr.io/agent-substrate/substrate'
+# Where it publishes the charts (CHART_REPO in the same workflow).
+RELEASE_CHART_REPO='oci://ghcr.io/agent-substrate/charts'
 
 usage() {
   echo "usage: $0 [--dry-run] <tag>" >&2
@@ -158,6 +160,9 @@ if [[ "${REPO}" == "${UPSTREAM_REPO}" ]]; then
   notes+="Container images for this release are published as \`${RELEASE_IMAGE_REPO}/<image>:${tag}\`"
   notes+=" for \`linux/amd64\` and \`linux/arm64\`. The images a release publishes are listed in"
   notes+=" [Release images](https://github.com/${REPO}/blob/${tag}/docs/dev/releasing.md#release-images)."
+  notes+=$'\n\n## Charts\n\n'
+  notes+="The Helm charts \`substrate-base\`, \`substrate-dataplane\`, and \`substrate\` are published as \`${RELEASE_CHART_REPO}/<chart>\` with the version \`${tag#v}\`."
+  notes+=" The [substrate chart README](https://github.com/${REPO}/blob/${tag}/charts/substrate/README.md) gives the install steps."
   notes+=$'\n\n## Install\n\n'
   notes+="From a checkout of \`${tag}\`, with Go, install the release images into the current kubectl context."
   notes+=" On GKE, the default \`--sandbox-classes=gvisor,microvm\` downloads microVM guest assets from GitHub and uploads them with \`gcloud\` to \`gs://<bucket>-assets\` (created with atelet read access by \`tools/setup-gcp create bucket\` and \`create iam\` in https://github.com/ai-on-gke/substrate-gke)."

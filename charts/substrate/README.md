@@ -54,8 +54,15 @@ policy must change so that the gateways work with the previous ate-api-server
 for one minor release.
 
 By default, component images are pulled from `ghcr.io/agent-substrate/substrate`
-using the chart `appVersion` as the tag. The charts have `appVersion` 0.1.0,
-which names no image, so set `image.tag` to a release tag. Override
+using the chart `appVersion` as the tag. Each release publishes the three charts
+to `oci://ghcr.io/agent-substrate/charts` with the chart version `X.Y.Z` and the
+`appVersion` `vX.Y.Z`, so a published chart pulls the images of its release. To
+install release `vX.Y.Z`, replace each `./charts/<chart>` above with
+`oci://ghcr.io/agent-substrate/charts/<chart> --version X.Y.Z`, and run the
+`ate-setup create` steps from a checkout of `vX.Y.Z`.
+
+The charts in the repository have `appVersion` 0.1.0, which names no image, so
+set `image.tag` to a release tag when you install from the repository. Override
 `image.registry` and `image.tag` to install from a different image repository
 or tag.
 
