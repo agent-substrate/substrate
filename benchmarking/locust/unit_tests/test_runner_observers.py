@@ -138,7 +138,6 @@ class RunnerObserversWiringTest(unittest.TestCase):
                 nested.mkdir(parents=True, exist_ok=True)
                 (out_dir / "meta.txt").write_text("started\n", encoding="utf-8")
                 (nested / "20261123T123456.000Z.heap.pb.gz").write_bytes(b"heap-gz")
-                (nested / ".tmp.scratch.tmp").write_bytes(b"ignore")
 
             def final_observation(self) -> ObserverResult:
                 events.append("finish")
@@ -182,7 +181,6 @@ class RunnerObserversWiringTest(unittest.TestCase):
                 (run_dir / "rec" / "ate-system" / "api-0" / "20261123T123456.000Z.heap.pb.gz").read_bytes(),
                 b"heap-gz",
             )
-            self.assertEqual(list(run_dir.rglob("*.tmp")), [])
             self.assertEqual(logging.getLogger("common.observers").handlers, [])
 
     def test_status_omits_observers_when_unconfigured(self):
@@ -270,6 +268,9 @@ class RunnerObserversWiringTest(unittest.TestCase):
             mock.patch.object(runner, "upload", side_effect=failing_obs_upload),
         ):
             out = self._run_main(Path(tmp), ["--test-entry", json.dumps(test_entry)])
+            self.assertTrue((out["run_dir"] / "status.json").is_file())
+            self.assertTrue((out["run_dir"] / "stats.jsonl").is_file())
+            self.assertTrue((out["run_dir"] / "logs.txt").is_file())
 
         self.assertEqual(out["status"]["locust_exit_code"], 0)
         self.assertTrue(out["status"]["stats_generated"])

@@ -29,7 +29,6 @@ from common.observers import (
     append_observer_stats_rows,
     finish_observers,
     start_observers,
-    upload_observer_artifacts,
 )
 import common.observers as observers_pkg
 
@@ -91,7 +90,6 @@ class ObserverRunnerHooksTest(unittest.TestCase):
                 run = start_observers(entries, Path(tmp), logs.append)
                 self.assertEqual(run.status_map, {})
                 self.assertEqual(run.started, [])
-                self.assertEqual(run.active_dirs, {})
                 status_map, stats_rows = finish_observers(
                     run, "ts", "tag", "bench", logs.append
                 )
@@ -280,61 +278,6 @@ class ObserverRunnerHooksTest(unittest.TestCase):
             )
             self.assertTrue(any("obs_crash" in line for line in logs))
             self.assertTrue(any("obs_empty" in line for line in logs))
-
-    def test_upload_artifacts_skips_tmp_and_is_fail_open(self):
-        def writer_factory():
-            def on_start(_name: str, _cfg: dict, out_dir: Path) -> None:
-                nested = out_dir / "ate-system" / "ate-api-server-abc"
-                nested.mkdir(parents=True, exist_ok=True)
-                (out_dir / "cp.log").write_text("ok\n", encoding="utf-8")
-                (nested / "20261105T183000.050Z.heap.pb.gz").write_bytes(b"gz1")
-                (nested / ".20261105T183000.050Z.heap.pb.gz.abc.tmp").write_bytes(b"scratch")
-                worker_dir = out_dir / "benchmark-workloads" / "worker-xyz"
-                worker_dir.mkdir(parents=True, exist_ok=True)
-                (worker_dir / "20261105T183000.100Z.profile.pb.gz").write_bytes(b"gz2")
-
-            return _RecordingObserver(on_start=on_start)
-
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            mock.patch.dict(OBSERVERS, {"pprof_fake": writer_factory}, clear=False),
-        ):
-            run = start_observers(
-                [{"name": "cp", "type": "pprof_fake"}],
-                Path(tmp),
-                lambda _m: None,
-            )
-
-            uploaded: list[tuple[str, str]] = []
-            upload_logs: list[str] = []
-
-            def flaky_upload(src: Path, dest: str) -> None:
-                if src.name == "20261105T183000.100Z.profile.pb.gz":
-                    raise RuntimeError("transient upload failure")
-                uploaded.append((src.name, dest))
-
-            upload_observer_artifacts(
-                run,
-                "gs://bucket/runs/test/run_tag=sha/",
-                flaky_upload,
-                upload_logs.append,
-            )
-
-            self.assertEqual(
-                uploaded,
-                [
-                    (
-                        "20261105T183000.050Z.heap.pb.gz",
-                        "gs://bucket/runs/test/run_tag=sha/pprof_fake/ate-system/ate-api-server-abc/20261105T183000.050Z.heap.pb.gz",
-                    ),
-                    (
-                        "cp.log",
-                        "gs://bucket/runs/test/run_tag=sha/pprof_fake/cp.log",
-                    ),
-                ],
-            )
-            self.assertEqual(len(upload_logs), 1)
-            self.assertIn("20261105T183000.100Z.profile.pb.gz", upload_logs[0])
 
     def test_append_observer_stats_rows(self):
         with tempfile.TemporaryDirectory() as tmp:

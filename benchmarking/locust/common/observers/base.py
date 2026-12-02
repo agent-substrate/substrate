@@ -61,12 +61,12 @@ class Observer(Protocol):
     def start(self, name: str, config: dict[str, Any], out_dir: Path) -> None:
         """Initialize the observer and capture any pre-load baseline.
 
-        All artifacts must be written under out_dir (<work_dir>/<type>/).
+        All artifacts must be written under out_dir (<artifacts>/<type>/).
         """
         ...
 
     def final_observation(self) -> ObserverResult:
-        """Stop background work, cancel in-flight requests, and capture final state."""
+        """Stop background work, cancel in-flight requests, remove the temp files it created, and capture final state."""
         ...
 
 

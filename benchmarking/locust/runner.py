@@ -60,7 +60,6 @@ from common.observers import (
     append_observer_stats_rows,
     finish_observers,
     start_observers,
-    upload_observer_artifacts,
 )
 from server_telemetry import extract_and_record_server_telemetry
 from phase_breakdown import append_phase_breakdown
@@ -740,9 +739,8 @@ def main(work_root: Path = Path("/tmp")) -> None:
         judge = prepare_evaluations(args, artifacts, prefix, work_dir / "evaluate", logs)
         # Worker pods around the run, for OOMKilled restarts and evictions.
         pods_before = read_worker_pods(args, logs)
-        # Outside artifacts/: its upload loop stops at the first failure, and pprof/ sorts before stats.*.
         started_observers = start_observers(
-            args.test_entry.get("observers"), work_dir, lambda m: tee(logs, m)
+            args.test_entry.get("observers"), artifacts, lambda m: tee(logs, m)
         )
         try:
             exit_code = run_test(args, csv_prefix, logs, traces)
@@ -913,14 +911,16 @@ def main(work_root: Path = Path("/tmp")) -> None:
         status_payload["observers"] = obs_status
     status_path.write_text(json.dumps(status_payload))
 
+    # Subdirectory files (observer output) upload best-effort so a profile failure can't fail the run.
     for src in sorted(p for p in artifacts.rglob("*") if p.is_file()):
         dest = f"{prefix}/{src.relative_to(artifacts).as_posix()}"
-        upload(src, dest)
-        print(f"Uploaded {src} -> {dest}", flush=True)
-
-    upload_observer_artifacts(
-        started_observers, prefix, upload, lambda m: print(m, flush=True)
-    )
+        try:
+            upload(src, dest)
+            print(f"Uploaded {src} -> {dest}", flush=True)
+        except Exception as exc:
+            if src.parent == artifacts:
+                raise
+            print(f"Warning: failed to upload {src}: {exc}", flush=True)
 
     if not stats_generated and not args.allow_empty_stats:
         sys.exit(1)

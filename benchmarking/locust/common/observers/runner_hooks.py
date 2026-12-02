@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Shared runner-side lifecycle, fail-open accounting, and artifact upload."""
+"""Shared runner-side lifecycle, fail-open accounting, and stats rows."""
 
 from dataclasses import dataclass
 import json
@@ -50,35 +50,29 @@ class ObserverEntry(Model):
 
 @dataclass(frozen=True)
 class StartedObservers:
-    """Validation errors, started observer instances, and active output dirs."""
+    """Validation errors and started observer instances."""
 
     status_map: dict[str, dict[str, Any]]
     started: list[tuple[str, str, Observer]]
-    active_dirs: dict[str, Path]
 
 
 def start_observers(
     entries: Any,
-    work_dir: Path,
+    artifacts_dir: Path,
     log_fn: Callable[[str], None],
 ) -> StartedObservers:
     """Validate and start configured observers, isolating failures per entry."""
     status_map: dict[str, dict[str, Any]] = {}
     started: list[tuple[str, str, Observer]] = []
-    active_dirs: dict[str, Path] = {}
 
     if entries is None or entries == []:
-        return StartedObservers(
-            status_map=status_map, started=started, active_dirs=active_dirs
-        )
+        return StartedObservers(status_map=status_map, started=started)
 
     if not isinstance(entries, list):
         err = f"observers must be a list, got {type(entries).__name__}"
         log_fn(f"Observer config error: {err}")
         status_map["observers"] = {"status": "error", "error": err}
-        return StartedObservers(
-            status_map=status_map, started=started, active_dirs=active_dirs
-        )
+        return StartedObservers(status_map=status_map, started=started)
 
     seen_names: set[str] = set()
     for idx, entry in enumerate(entries):
@@ -117,9 +111,8 @@ def start_observers(
             status_map[name] = {"status": "error", "error": err}
             continue
 
-        out_dir = work_dir / parsed.type
+        out_dir = artifacts_dir / parsed.type
         out_dir.mkdir(parents=True, exist_ok=True)
-        active_dirs[parsed.type] = out_dir
 
         try:
             obs = OBSERVERS[parsed.type]()
@@ -132,9 +125,7 @@ def start_observers(
 
         started.append((parsed.name, parsed.type, obs))
 
-    return StartedObservers(
-        status_map=status_map, started=started, active_dirs=active_dirs
-    )
+    return StartedObservers(status_map=status_map, started=started)
 
 
 def finish_observers(
@@ -189,26 +180,3 @@ def append_observer_stats_rows(
     with open(jsonl_path, "a", encoding="utf-8") as f:
         for row in rows:
             f.write(json.dumps(row) + "\n")
-
-
-def upload_observer_artifacts(
-    run: StartedObservers,
-    dest_prefix: str,
-    upload_fn: Callable[[Path, str], None],
-    log_fn: Callable[[str], None],
-) -> None:
-    """Upload finalized observer artifacts without failing the benchmark run."""
-    prefix = dest_prefix.rstrip("/")
-    for obs_type, out_dir in sorted(run.active_dirs.items()):
-        if not out_dir.is_dir():
-            continue
-        files = sorted(
-            (p for p in out_dir.rglob("*") if p.is_file() and not p.name.endswith(".tmp")),
-            key=lambda p: p.relative_to(out_dir).as_posix(),
-        )
-        for path in files:
-            rel = path.relative_to(out_dir).as_posix()
-            try:
-                upload_fn(path, f"{prefix}/{obs_type}/{rel}")
-            except Exception as exc:
-                log_fn(f"Warning: failed to upload observer artifact {path}: {exc}")

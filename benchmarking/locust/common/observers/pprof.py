@@ -256,7 +256,7 @@ class PprofObserver:
         self._stop_event.set()
         self._cancel_active_connections()
         if self._thread is not None:
-            self._thread.join(timeout=CONNECT_TIMEOUT_SECONDS + API_TIMEOUT_SECONDS + 2.0)
+            self._thread.join()
 
         pods = self._discover_pods()
         if pods and self._instantaneous_profiles():

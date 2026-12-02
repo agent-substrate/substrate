@@ -21,7 +21,6 @@ from .runner_hooks import (
     append_observer_stats_rows,
     finish_observers,
     start_observers,
-    upload_observer_artifacts,
 )
 
 __all__ = [
@@ -33,5 +32,4 @@ __all__ = [
     "append_observer_stats_rows",
     "finish_observers",
     "start_observers",
-    "upload_observer_artifacts",
 ]

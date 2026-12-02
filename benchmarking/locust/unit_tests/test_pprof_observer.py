@@ -585,22 +585,33 @@ class PprofObserverHTTPScrapingTest(unittest.TestCase):
             with tempfile.TemporaryDirectory() as tmp:
                 out_dir = Path(tmp)
                 obs = PprofObserver(core_v1_factory=lambda: api)
-                obs.start(
-                    "cancel_obs",
-                    {"profiles": ["profile", "heap"], "duration": "10s", "interval": "60s"},
-                    out_dir,
-                )
-                self.assertTrue(
-                    first_chunk_sent.wait(timeout=5),
-                    "periodic scrape did not send initial slow profile chunk",
-                )
-                deadline = time.monotonic() + 5.0
-                while not list(out_dir.rglob("*.tmp")):
-                    if time.monotonic() >= deadline:
-                        self.fail("slow profile scrape did not open a temp file before cancel")
-                    time.sleep(0.005)
+                tmp_opened = threading.Event()
+                real_mkstemp = tempfile.mkstemp
 
-                res = obs.final_observation()
+                def track_mkstemp(*args, **kwargs):
+                    result = real_mkstemp(*args, **kwargs)
+                    if ".profile." in kwargs.get("prefix", ""):
+                        tmp_opened.set()
+                    return result
+
+                with mock.patch.object(
+                    pprof_mod.tempfile, "mkstemp", side_effect=track_mkstemp
+                ):
+                    obs.start(
+                        "cancel_obs",
+                        {"profiles": ["profile", "heap"], "duration": "10s", "interval": "60s"},
+                        out_dir,
+                    )
+                    self.assertTrue(
+                        first_chunk_sent.wait(timeout=5),
+                        "periodic scrape did not send initial slow profile chunk",
+                    )
+                    self.assertTrue(
+                        tmp_opened.wait(timeout=5),
+                        "slow profile scrape did not open a temp file before cancel",
+                    )
+
+                    res = obs.final_observation()
                 self.assertTrue(
                     client_closed.wait(timeout=5),
                     "active profile socket was not closed during final_observation",
