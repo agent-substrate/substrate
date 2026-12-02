@@ -32,14 +32,16 @@ DEFAULT_TEMPLATE = "sweperf-astropy-7336"
 
 
 def _template(test):
-    """The test's --sweperf-template, the one template boomer runs."""
+    """The test's --sweperf-template, the one template boomer runs. Like
+    locust, the last one wins."""
     flags = [str(f) for f in test.get("flags", [])]
+    template = DEFAULT_TEMPLATE
     for i, flag in enumerate(flags):
         if flag == "--sweperf-template" and i + 1 < len(flags):
-            return flags[i + 1]
-        if flag.startswith("--sweperf-template="):
-            return flag.split("=", 1)[1]
-    return DEFAULT_TEMPLATE
+            template = flags[i + 1]
+        elif flag.startswith("--sweperf-template="):
+            template = flag.split("=", 1)[1]
+    return template
 
 
 def workloads(test):
@@ -47,7 +49,9 @@ def workloads(test):
     `workloads: {tasks: [astropy-7336]}`. Without one, the task of the test's
     --sweperf-template, which must be among the selected tasks. Golden
     snapshots wait up to the test's workerWaitTimeout."""
-    block = test.get("workloads") or {}
+    block = test.get("workloads")
+    if block is None:
+        block = {}
     if not isinstance(block, dict):
         raise ValueError(f"sweperf: workloads must be a mapping such as {{tasks: [astropy-7336]}}, got {block!r}")
     unknown = set(block) - {"tasks"}
