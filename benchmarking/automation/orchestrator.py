@@ -796,6 +796,10 @@ def main() -> None:
                 # Always tear down, even if deploy or run failed, so the
                 # next test (and the next CronJob fire) starts clean.
                 uninstall_failure = uninstall_test_workloads(test)
+                if uninstall_failure:
+                    # Retry through every workload's sweep while the control
+                    # plane is still up; teardown_substrate removes it.
+                    sweep_all_workloads()
                 teardown_failures = teardown_test_workloads([ttype])
                 teardown_substrate()
             # A failed uninstall or teardown can leave state behind, such as
