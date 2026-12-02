@@ -9,7 +9,10 @@ the router capacity benchmark — see
 [benchmarking/nighthawk-ingress/README.md](../nighthawk-ingress/README.md)), or
 `benchmarking/nighthawk-egress/runner.py` (`type: nighthawk-egress`, the egress
 gateway capacity benchmark, see
-[benchmarking/nighthawk-egress/README.md](../nighthawk-egress/README.md)).
+[benchmarking/nighthawk-egress/README.md](../nighthawk-egress/README.md)), or
+`benchmarking/storage/runner/runner.py` (`type: wakestorm`, the external
+volume benchmarks, see
+[benchmarking/storage/cmd/wakestorm/README.md](../storage/cmd/wakestorm/README.md)).
 To run the cold resume tests from your workstation instead, see
 [ateapi-cold-resume.md](ateapi-cold-resume.md).
 
@@ -22,8 +25,9 @@ To run the cold resume tests from your workstation instead, see
 3. Shallow-clones `--repo` at `--branch`, captures the commit hash.
 4. `docker build && docker push` builds the runner image for each test type
    in use, tagged with the commit hash: `${KO_DOCKER_REPO}/locust-test:<commit>`,
-   `${KO_DOCKER_REPO}/nighthawk-ingress-test:<commit>` and/or
-   `${KO_DOCKER_REPO}/nighthawk-egress-test:<commit>`.
+   `${KO_DOCKER_REPO}/nighthawk-ingress-test:<commit>`,
+   `${KO_DOCKER_REPO}/nighthawk-egress-test:<commit>` and/or
+   `${KO_DOCKER_REPO}/wakestorm-test:<commit>`.
 5. `go run ./cmd/ate-setup deploy ate-system` (with `ATE_CREDENTIAL_PROVIDER`
    in `.ate-dev-env.sh`, or `--credential-provider` in the test's
    `ateArgs`; passes `--sandbox-classes=<class>` so `deploy ate-system`
@@ -51,12 +55,18 @@ To run the cold resume tests from your workstation instead, see
    `envoy` and `ext-proc` and Envoy's thread count at 1, runs
    `hack/setup-e2e-egress-tls-kind.sh`, and deploys `nighthawk-server` and
    the `nighthawk/tester` actor. The teardown after each test deletes them.
+   For a `wakestorm` test `benchmarking/workloads/deploy.sh --deploy` does
+   not run either. The orchestrator applies the WorkerPool, the optional
+   StorageClass and CSI controller pin, and the `glutton-storage`
+   ActorTemplate. After the test it deletes the actors made from that
+   template, then the rest.
 6. For each test in `tests.yaml`, or only those named by `--test-name`:
    - Deletes leftover `app=substrate-benchmark-runner` ConfigMaps before
      submitting the Job. Submits a Job using the just-built image for the
      test's type (`runner-job.yaml.tmpl` for locust,
      `nighthawk-ingress-runner-job.yaml.tmpl` for nighthawk-ingress,
-     `nighthawk-egress-runner-job.yaml.tmpl` for nighthawk-egress).
+     `nighthawk-egress-runner-job.yaml.tmpl` for nighthawk-egress,
+     `wakestorm-runner-job.yaml.tmpl` for wakestorm).
      Every Job gets `--run-ts`, one timestamp for the whole invocation,
      which names where each run is stored, so all runs of an invocation
      share their `run_ts=` path segment. Every Job also gets

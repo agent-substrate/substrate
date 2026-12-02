@@ -35,6 +35,7 @@ SUITES=(
   "benchmarking/locust unit_tests"
   "benchmarking/nighthawk-egress tests"
   "benchmarking/nighthawk-ingress tests"
+  "benchmarking/storage/runner ."
   "benchmarking/workloads/manifests/sweperf ."
 )
 

@@ -28,7 +28,7 @@ Each module implements the TestType hooks, called in lifecycle order:
                         type's chance to shape the cluster.
   workloads(test)       installs the workloads the test needs (see
                         workloads/) and waits until they are ready. locust
-                        sets up the test's workers first.
+                        and wakestorm set up the test's workers first.
   uninstall_workloads(test)
                         after the test, even a failed one: uninstalls
                         what workloads(test) installed.
@@ -40,8 +40,8 @@ Each module implements the TestType hooks, called in lifecycle order:
                         Job, waits, tails logs, deletes it.
 
   teardown_workloads()  cleans up what the type itself sets up: locust
-                        removes its workers, and nighthawk-egress deletes
-                        its own workloads. Runs after each test, after
+                        and wakestorm remove their workers, and
+                        nighthawk-egress deletes its own workloads. Runs after each test, after
                         uninstall_workloads and any retry sweep, and for
                         every type in the sweep before each test.
 
@@ -59,6 +59,7 @@ from typing import Any, Protocol
 from testtypes import locust
 from testtypes import nighthawk_egress
 from testtypes import nighthawk_ingress
+from testtypes import wakestorm
 
 
 class TestType(Protocol):
@@ -80,6 +81,7 @@ TYPES: dict[str, TestType] = {
     locust.TEST_TYPE: locust,
     nighthawk_egress.TEST_TYPE: nighthawk_egress,
     nighthawk_ingress.TEST_TYPE: nighthawk_ingress,
+    wakestorm.TEST_TYPE: wakestorm,
 }
 
 # The Protocol above only binds when a type checker runs, and CI runs none

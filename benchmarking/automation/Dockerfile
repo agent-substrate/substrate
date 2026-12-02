@@ -69,6 +69,7 @@ COPY workloads/ /opt/automation/workloads/
 COPY manifests/runner-job.yaml.tmpl \
      manifests/nighthawk-ingress-runner-job.yaml.tmpl \
      manifests/nighthawk-egress-runner-job.yaml.tmpl \
+     manifests/wakestorm-runner-job.yaml.tmpl \
      /opt/automation/manifests/
 
 ENV PYTHONUNBUFFERED=1
