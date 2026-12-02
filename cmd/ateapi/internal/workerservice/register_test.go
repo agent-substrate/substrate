@@ -26,6 +26,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/ateletauth/ateletauthtest"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store/storetest"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 	"google.golang.org/grpc/codes"
 )
 
@@ -84,7 +85,7 @@ func mustGetWorker(t *testing.T, s *Server, name string) *ateapi.Worker {
 func TestAcquireWorkerEpoch(t *testing.T) {
 	st, cleanup := storetest.SetupTestStore(t)
 	defer cleanup()
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 	seedReportedWorker(t, st, testNode, &ateapi.WorkerResources{Actors: 1})
 	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode))
 
@@ -109,7 +110,7 @@ func TestAcquireWorkerEpoch(t *testing.T) {
 func TestAcquireWorkerEpoch_NewWorker(t *testing.T) {
 	st, cleanup := storetest.SetupTestStore(t)
 	defer cleanup()
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 	seedWorker(t, st, testWorkerName, testNode, &ateapi.WorkerStatus{State: ateapi.WorkerState_WORKER_STATE_UNAVAILABLE})
 	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode))
 
@@ -125,7 +126,7 @@ func TestAcquireWorkerEpoch_NewWorker(t *testing.T) {
 func TestAcquireWorkerEpoch_Errors(t *testing.T) {
 	st, cleanup := storetest.SetupTestStore(t)
 	defer cleanup()
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 	seedReportedWorker(t, st, testNode, &ateapi.WorkerResources{Actors: 1})
 	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode))
 	ref := &ateapi.ObjectRef{Name: testWorkerName}
@@ -160,7 +161,7 @@ func TestAcquireWorkerEpoch_Errors(t *testing.T) {
 func TestRegisterWorker(t *testing.T) {
 	st, cleanup := storetest.SetupTestStore(t)
 	defer cleanup()
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 	seedReportedWorker(t, st, testNode, &ateapi.WorkerResources{Actors: 1, CpuMillicores: 2000, MemoryBytes: 0})
 	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode))
 
@@ -205,7 +206,7 @@ func TestRegisterWorker(t *testing.T) {
 func TestRegisterWorker_Epochs(t *testing.T) {
 	st, cleanup := storetest.SetupTestStore(t)
 	defer cleanup()
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode))
 	seeded := func() *ateapi.WorkerStatus {
 		return &ateapi.WorkerStatus{
@@ -308,7 +309,7 @@ func TestRegisterWorker_Epochs(t *testing.T) {
 func TestRegisterWorker_OtherNodeIsNotFound(t *testing.T) {
 	st, cleanup := storetest.SetupTestStore(t)
 	defer cleanup()
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 	seedReportedWorker(t, st, testNode, &ateapi.WorkerResources{Actors: 1})
 
 	_, err := s.RegisterWorker(ateletauthtest.ContextWith(ateletauthtest.CertOn(t, "some-other-node")), registerRequest(testEpoch, 4094))
@@ -329,7 +330,7 @@ func TestRegisterWorker_OtherNodeIsNotFound(t *testing.T) {
 func TestRegisterWorker_Errors(t *testing.T) {
 	st, cleanup := storetest.SetupTestStore(t)
 	defer cleanup()
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 	seedReportedWorker(t, st, testNode, &ateapi.WorkerResources{Actors: 1})
 	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode))
 	without := func(mutate func(*ateapi.RegisterWorkerRequest)) *ateapi.RegisterWorkerRequest {
@@ -369,7 +370,7 @@ func TestRegisterWorker_Errors(t *testing.T) {
 func TestRegisterWorker_RejectsNonsense(t *testing.T) {
 	st, cleanup := storetest.SetupTestStore(t)
 	defer cleanup()
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 	seeded := seedReportedWorker(t, st, testNode, &ateapi.WorkerResources{Actors: 4094})
 	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode))
 
@@ -406,7 +407,7 @@ func TestRegisterWorker_RejectsNonsense(t *testing.T) {
 func TestSetWorkerSandboxRuntimes(t *testing.T) {
 	st, cleanup := storetest.SetupTestStore(t)
 	defer cleanup()
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode))
 
 	amd64, arm64 := testCompat("amd64"), testCompat("arm64")
@@ -541,7 +542,7 @@ func TestSetWorkerSandboxRuntimes(t *testing.T) {
 func TestSetWorkerSandboxRuntimes_SortsAttributes(t *testing.T) {
 	st, cleanup := storetest.SetupTestStore(t)
 	defer cleanup()
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 	seedReportedWorker(t, st, testNode, &ateapi.WorkerResources{Actors: 1})
 	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode))
 
@@ -578,7 +579,7 @@ func TestSetWorkerSandboxRuntimes_SortsAttributes(t *testing.T) {
 func TestSetWorkerSandboxRuntimes_Errors(t *testing.T) {
 	st, cleanup := storetest.SetupTestStore(t)
 	defer cleanup()
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 	seedReportedWorker(t, st, testNode, &ateapi.WorkerResources{Actors: 1})
 	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode))
 	without := func(mutate func(*ateapi.SetWorkerSandboxRuntimesRequest)) *ateapi.SetWorkerSandboxRuntimesRequest {

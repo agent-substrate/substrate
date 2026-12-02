@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/scheduling"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/hardware"
@@ -28,10 +29,16 @@ import (
 )
 
 const (
-	workerpoolWorkersMetric   = "ate.workerpool.workers"
-	lifecycleOpDurationMetric = "ate.actor.lifecycle.operation.duration"
-	schedulerAssignmentMetric = "ate.scheduler.assignment.duration"
-	actorCrashesMetric        = "ate.actor.crashes"
+	workerpoolWorkersMetric     = "ate.workerpool.workers"
+	workerCPUCapacityMetric     = "ate.worker.cpu.capacity"
+	workerCPUAllocatedMetric    = "ate.worker.cpu.allocated"
+	workerMemoryCapacityMetric  = "ate.worker.memory.capacity"
+	workerMemoryAllocatedMetric = "ate.worker.memory.allocated"
+	workerActorCapacityMetric   = "ate.worker.actor.capacity"
+	workerActorAllocatedMetric  = "ate.worker.actor.allocated"
+	lifecycleOpDurationMetric   = "ate.actor.lifecycle.operation.duration"
+	schedulerAssignmentMetric   = "ate.scheduler.assignment.duration"
+	actorCrashesMetric          = "ate.actor.crashes"
 )
 
 var actorCrashesCounter metric.Int64Counter
@@ -139,6 +146,113 @@ func workerState(w *ateapi.Worker) string {
 	default:
 		return ateattr.WorkerStateAtCapacity
 	}
+}
+
+// RegisterWorkerResources wires the per-worker capacity and allocated
+// instruments, the substrate form of k8s.node.{cpu,memory,pod}.allocatable.
+// They are per worker and not per pool because free room does not add up
+// across workers: ten workers with 0.5 CPU free each cannot take a 1 CPU actor.
+//
+// A worker has a capacity series for a resource only while the scheduler can
+// place on it and it reports that resource, so a draining or unregistered
+// worker never reads as free room. Allocated is what the actors booked (their
+// limits plus runtime overhead), not what they use. Every worker reports it,
+// 0 when empty: a series that vanished on emptying would leave its last
+// non-zero value in the backend for the lookback window.
+//
+// Every ateapi replica reports every worker, and each instrument has one series
+// per worker. Past 2000 workers that hits the SDK's default cardinality limit
+// and the rest fold into one overflow series, so a larger fleet must raise
+// OTEL_GO_X_CARDINALITY_LIMIT on ateapi.
+func RegisterWorkerResources(meter metric.Meter, workers func() ([]*ateapi.Worker, error)) error {
+	cpuCapacity, err := meter.Float64ObservableUpDownCounter(
+		workerCPUCapacityMetric,
+		metric.WithUnit("{cpu}"),
+		metric.WithDescription("CPU cores of a worker that actors can book."),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s updowncounter: %w", workerCPUCapacityMetric, err)
+	}
+	cpuAllocated, err := meter.Float64ObservableUpDownCounter(
+		workerCPUAllocatedMetric,
+		metric.WithUnit("{cpu}"),
+		metric.WithDescription("CPU cores of a worker that its actors booked."),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s updowncounter: %w", workerCPUAllocatedMetric, err)
+	}
+	memoryCapacity, err := meter.Int64ObservableUpDownCounter(
+		workerMemoryCapacityMetric,
+		metric.WithUnit("By"),
+		metric.WithDescription("Memory of a worker that actors can book."),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s updowncounter: %w", workerMemoryCapacityMetric, err)
+	}
+	memoryAllocated, err := meter.Int64ObservableUpDownCounter(
+		workerMemoryAllocatedMetric,
+		metric.WithUnit("By"),
+		metric.WithDescription("Memory of a worker that its actors booked."),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s updowncounter: %w", workerMemoryAllocatedMetric, err)
+	}
+	actorCapacity, err := meter.Int64ObservableUpDownCounter(
+		workerActorCapacityMetric,
+		metric.WithUnit("{actor}"),
+		metric.WithDescription("Number of actors a worker can hold."),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s updowncounter: %w", workerActorCapacityMetric, err)
+	}
+	actorAllocated, err := meter.Int64ObservableUpDownCounter(
+		workerActorAllocatedMetric,
+		metric.WithUnit("{actor}"),
+		metric.WithDescription("Number of actors assigned to a worker."),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s updowncounter: %w", workerActorAllocatedMetric, err)
+	}
+
+	_, err = meter.RegisterCallback(func(_ context.Context, o metric.Observer) error {
+		ws, err := workers()
+		if err != nil {
+			// Worker cache unavailable (warmup/reconnect): skip the whole observation.
+			return nil
+		}
+		for _, w := range ws {
+			capacity, allocated := w.GetStatus().GetCapacity(), w.GetStatus().GetAllocated()
+			// checkRoom places nothing on a worker with no actor slots, whatever
+			// CPU and memory it has.
+			placeable := w.GetStatus().GetState() == ateapi.WorkerState_WORKER_STATE_ACTIVE &&
+				scheduling.Registered(w) && capacity.GetActors() > 0
+			attrs := metric.WithAttributes(ateattr.WorkerMetricAttributes(w)...)
+
+			// A capacity of 0 is a resource the worker did not report, not a
+			// full worker, so it gets no series.
+			if placeable && capacity.GetCpuMillicores() > 0 {
+				o.ObserveFloat64(cpuCapacity, cores(capacity.GetCpuMillicores()), attrs)
+			}
+			if placeable && capacity.GetMemoryBytes() > 0 {
+				o.ObserveInt64(memoryCapacity, capacity.GetMemoryBytes(), attrs)
+			}
+			if placeable {
+				o.ObserveInt64(actorCapacity, int64(capacity.GetActors()), attrs)
+			}
+			o.ObserveFloat64(cpuAllocated, cores(allocated.GetCpuMillicores()), attrs)
+			o.ObserveInt64(memoryAllocated, allocated.GetMemoryBytes(), attrs)
+			o.ObserveInt64(actorAllocated, int64(allocated.GetActors()), attrs)
+		}
+		return nil
+	}, cpuCapacity, cpuAllocated, memoryCapacity, memoryAllocated, actorCapacity, actorAllocated)
+	if err != nil {
+		return fmt.Errorf("register worker resource callback: %w", err)
+	}
+	return nil
+}
+
+func cores(millicores int64) float64 {
+	return float64(millicores) / 1000
 }
 
 // Instruments holds ateapi's actor-lifecycle and scheduler duration histograms.

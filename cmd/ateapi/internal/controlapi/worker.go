@@ -24,6 +24,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/defaults"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -33,7 +34,7 @@ import (
 // subresource rather than a field on Worker, so this is the only way to read
 // them and neither GetWorker nor ListWorkers grows with occupancy.
 func (s *RPCService) ListWorkerActorAssignments(ctx context.Context, req *ateapi.ListWorkerActorAssignmentsRequest) (*ateapi.ListWorkerActorAssignmentsResponse, error) {
-	if errs := apivalidation.ValidateListWorkerActorAssignmentsRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateListWorkerActorAssignmentsRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	name := req.GetWorker().GetName()
@@ -59,7 +60,7 @@ func (s *RPCService) ListWorkerActorAssignments(ctx context.Context, req *ateapi
 }
 
 func (s *RPCService) ListWorkers(ctx context.Context, req *ateapi.ListWorkersRequest) (*ateapi.ListWorkersResponse, error) {
-	if errs := apivalidation.ValidateListWorkersRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateListWorkersRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -78,7 +79,7 @@ func (s *ServiceImpl) ListWorkers(ctx context.Context, opts store.ListOptions) (
 }
 
 func (s *RPCService) GetWorker(ctx context.Context, req *ateapi.GetWorkerRequest) (*ateapi.Worker, error) {
-	if errs := apivalidation.ValidateGetWorkerRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateGetWorkerRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	name := req.GetWorker().GetName()
@@ -113,7 +114,7 @@ func (s *RPCService) CreateWorker(ctx context.Context, req *ateapi.CreateWorkerR
 	}
 
 	// Validate the request, including the object within it.
-	if errs := apivalidation.ValidateCreateWorkerRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateCreateWorkerRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -129,7 +130,7 @@ func (s *ServiceImpl) CreateWorker(ctx context.Context, inWorker *ateapi.Worker)
 	}
 
 	// Verify that the result is properly valid before storing it.
-	if errs := apivalidation.ValidateWorkerUpdate(ctx, field.NewPath("worker"), outWorker, inWorker, true); len(errs) > 0 {
+	if errs := apivalidation.ValidateWorkerUpdate(ctx, s.gates, field.NewPath("worker"), outWorker, inWorker, true); len(errs) > 0 {
 		return nil, resources.ToInternalError(errs)
 	}
 
@@ -159,7 +160,7 @@ func (s *RPCService) UpdateWorker(ctx context.Context, req *ateapi.UpdateWorkerR
 	}
 
 	// Validate the request.
-	if errs := apivalidation.ValidateUpdateWorkerRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateUpdateWorkerRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -180,12 +181,12 @@ func (s *RPCService) UpdateWorker(ctx context.Context, req *ateapi.UpdateWorkerR
 }
 
 func (s *ServiceImpl) UpdateWorker(ctx context.Context, name string, precondition store.Precondition, mutate func(toUpdate *ateapi.Worker) error) (*ateapi.Worker, error) {
-	return s.store.UpdateWorker(ctx, name, precondition, validatedWorkerMutation(ctx, mutate))
+	return s.store.UpdateWorker(ctx, name, precondition, validatedWorkerMutation(ctx, s.gates, mutate))
 }
 
 // validatedWorkerMutation wraps mutate so the Worker it writes is validated as
 // an update of the stored Worker.
-func validatedWorkerMutation(ctx context.Context, mutate func(*ateapi.Worker) error) func(*ateapi.Worker) error {
+func validatedWorkerMutation(ctx context.Context, gates *preview.Gates, mutate func(*ateapi.Worker) error) func(*ateapi.Worker) error {
 	return func(toUpdate *ateapi.Worker) error {
 		// Apply the mutation function to the stored value.
 		oldVal := proto.CloneOf(toUpdate)
@@ -199,14 +200,14 @@ func validatedWorkerMutation(ctx context.Context, mutate func(*ateapi.Worker) er
 		// Validate the mutated value before doing any further work. This is
 		// what enforces the immutable fields, since only the stored worker
 		// gives declarative validation an old value to compare against.
-		if errs := apivalidation.ValidateWorkerUpdate(ctx, field.NewPath("worker"), newVal, oldVal, false); len(errs) > 0 {
+		if errs := apivalidation.ValidateWorkerUpdate(ctx, gates, field.NewPath("worker"), newVal, oldVal, false); len(errs) > 0 {
 			return resources.ToAPIError(errs)
 		}
 
 		// Do any further work on the resource.
 
 		// Validate the final value before storing it.
-		if errs := apivalidation.ValidateWorkerUpdate(ctx, field.NewPath("worker"), newVal, oldVal, true); len(errs) > 0 {
+		if errs := apivalidation.ValidateWorkerUpdate(ctx, gates, field.NewPath("worker"), newVal, oldVal, true); len(errs) > 0 {
 			return resources.ToInternalError(errs)
 		}
 
@@ -234,16 +235,16 @@ func (s *ServiceImpl) ListWorkerAssignments(ctx context.Context, workerName stri
 }
 
 func (s *RPCService) DeleteWorker(ctx context.Context, req *ateapi.DeleteWorkerRequest) (*ateapi.Worker, error) {
-	if errs := apivalidation.ValidateDeleteWorkerRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateDeleteWorkerRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	// The delete releases the Actor bound to this Worker before removing the
 	// record, so it is a workflow rather than a single store call.
-	return s.workerWorkflow.DeleteWorker(ctx, req.GetWorker().GetName(), toDeletePreconditions(req.GetOptions()))
+	return s.workerWorkflow.DeleteWorker(ctx, req.GetWorker().GetName(), toPreconditions(req.GetOptions()))
 }
 
 func (s *ServiceImpl) MarkWorkerForDeletion(ctx context.Context, name string, precondition store.Precondition, mutate func(*ateapi.Worker) error) (*ateapi.Worker, error) {
-	return s.store.MarkWorkerForDeletion(ctx, name, precondition, validatedWorkerMutation(ctx, mutate))
+	return s.store.MarkWorkerForDeletion(ctx, name, precondition, validatedWorkerMutation(ctx, s.gates, mutate))
 }
 
 func (s *ServiceImpl) DeleteWorker(ctx context.Context, name string, precondition store.Precondition) (*ateapi.Worker, error) {
@@ -251,7 +252,7 @@ func (s *ServiceImpl) DeleteWorker(ctx context.Context, name string, preconditio
 }
 
 func (s *RPCService) DrainWorker(ctx context.Context, req *ateapi.DrainWorkerRequest) (*ateapi.DrainWorkerResponse, error) {
-	if errs := apivalidation.ValidateDrainWorkerRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateDrainWorkerRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	drained, err := s.mutateNamedWorker(ctx, req.GetWorker().GetName(), func(toUpdate *ateapi.Worker) error {
@@ -271,7 +272,7 @@ func (s *RPCService) DrainWorker(ctx context.Context, req *ateapi.DrainWorkerReq
 }
 
 func (s *RPCService) MarkWorkerAvailable(ctx context.Context, req *ateapi.MarkWorkerAvailableRequest) (*ateapi.MarkWorkerAvailableResponse, error) {
-	if errs := apivalidation.ValidateMarkWorkerAvailableRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateMarkWorkerAvailableRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	marked, err := s.mutateNamedWorker(ctx, req.GetWorker().GetName(), func(toUpdate *ateapi.Worker) error {
@@ -291,7 +292,7 @@ func (s *RPCService) MarkWorkerAvailable(ctx context.Context, req *ateapi.MarkWo
 }
 
 func (s *RPCService) MarkWorkerUnavailable(ctx context.Context, req *ateapi.MarkWorkerUnavailableRequest) (*ateapi.MarkWorkerUnavailableResponse, error) {
-	if errs := apivalidation.ValidateMarkWorkerUnavailableRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateMarkWorkerUnavailableRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	marked, err := s.mutateNamedWorker(ctx, req.GetWorker().GetName(), func(toUpdate *ateapi.Worker) error {

@@ -71,7 +71,6 @@ import (
 	"go.ate.dev/substrate/internal/volume"
 	"go.ate.dev/substrate/internal/volume/csi"
 	"go.ate.dev/substrate/pkg/client/clientset/versioned"
-	"go.ate.dev/substrate/pkg/client/informers/externalversions"
 	"go.ate.dev/substrate/pkg/objectstorage"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/otel"
@@ -89,7 +88,6 @@ import (
 	"k8s.io/apimachinery/pkg/fields"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	kubeinformers "k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
@@ -128,6 +126,7 @@ var (
 	otlpRelaySocket = pflag.String("otlp-relay-socket", nodepath.AteletOTLPSocketPath(), "Unix socket to serve the OTLP relay on, which forwards the node's worker telemetry to OTEL_EXPORTER_OTLP_ENDPOINT so worker pods need no network path to the collector. Empty disables the relay.")
 
 	actorStatsPollInterval = pflag.Duration("actor-stats-poll-interval", time.Minute, fmt.Sprintf("Actor resource utilization sampling frequency. 0 disables the sampling entirely; minimum accepted value is %v.", minActorStatsPollInterval))
+	watchNamespace         = pflag.String("watch-namespace", "", "Namespace containing the WorkerPools and worker Pods to watch. Empty watches all namespaces. Does not scope cluster resources.")
 
 	drainDelay   = pflag.Duration("drain-delay", 0, "How long to keep accepting new RPCs after SIGTERM before starting the gRPC drain.")
 	drainTimeout = pflag.Duration("drain-timeout", 5*time.Minute, "Deadline for the graceful gRPC drain on shutdown. In-flight RPCs still running past it are forcefully cancelled.")
@@ -156,10 +155,14 @@ func main() {
 	if err := serverboot.SetLogLevel(*logLevelFlag); err != nil {
 		serverboot.Fatal(ctx, "Invalid --log-level", err)
 	}
-	if err := preview.Init(*previewFlags...); err != nil {
+	if _, err := preview.New(*previewFlags...); err != nil {
 		serverboot.Fatal(ctx, "Invalid --preview", err)
 	}
 	slog.InfoContext(ctx, "atelet starting", slog.String("version", version.Version))
+	if err := serverboot.ValidateWatchNamespace(*watchNamespace); err != nil {
+		serverboot.Fatal(ctx, "Invalid --watch-namespace", err)
+	}
+	slog.InfoContext(ctx, "Resolved workload watch scope", "watch-namespace", *watchNamespace, "all-namespaces", *watchNamespace == "")
 	if err := rejectStorageEnv(); err != nil {
 		serverboot.Fatal(ctx, "Invalid environment", err)
 	}
@@ -339,7 +342,7 @@ func main() {
 			// crash-looping every actor operation on the node.
 			slog.ErrorContext(ctx, "Actor stats sampling disabled: failed to create instruments", slog.Any("err", err))
 		} else {
-			startStatsPoller(ctx, interval, statsInst, k8sClient)
+			startStatsPoller(ctx, interval, statsInst, k8sClient, *watchNamespace)
 		}
 	}
 
@@ -483,15 +486,7 @@ func main() {
 	// binary) is logged by the informer and leaves the files as they are.
 	//
 	// 0 disables periodic resync. Both react to watch events and retry on their own.
-	ateFactory := externalversions.NewSharedInformerFactory(ateClient, 0)
-	// Watch only worker pods on this node, the same way the kubelet watches only its own pods.
-	// The apiserver indexes pods by spec.nodeName, so list and watch cost scales with
-	// the pods on this node, not the whole cluster.
-	workerPodFactory := kubeinformers.NewSharedInformerFactoryWithOptions(k8sClient, 0,
-		kubeinformers.WithTweakListOptions(func(o *metav1.ListOptions) {
-			o.FieldSelector = "spec.nodeName=" + ateletIdentity.NodeName
-			o.LabelSelector = workerPoolLabel
-		}))
+	ateFactory, workerPodFactory := newWorkerInformers(ateClient, k8sClient, *watchNamespace, ateletIdentity.NodeName)
 	eventBroadcaster := events.NewBroadcaster(&events.EventSinkImpl{Interface: k8sClient.EventsV1()})
 	if err := eventBroadcaster.StartRecordingToSinkWithContext(ctx); err != nil {
 		serverboot.Fatal(ctx, "Failed to start the event broadcaster", err)
@@ -913,7 +908,7 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 	if registration, err = s.systemInfoVolumes.Register(actorUID, actorRef, systemInfoVolumesFor(actorUID, req.GetSpec())); err != nil {
 		return nil, err
 	}
-	containerSpecs, err := s.prepareOCIBundles(ctx, actorUID, actorRef, req.GetSpec())
+	containerSpecs, err := s.prepareOCIBundles(ctx, actorUID, req.GetSpec())
 	if err != nil {
 		return nil, err
 	}
@@ -1835,7 +1830,7 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 			return err
 		}
 		t := time.Now()
-		containerSpecs, err = s.prepareOCIBundles(gctx, actorUID, actorRef, req.GetSpec())
+		containerSpecs, err = s.prepareOCIBundles(gctx, actorUID, req.GetSpec())
 		dBundles = time.Since(t)
 		if err != nil {
 			prepFailedPhase = ateattr.SnapshotPhaseOCIUnpack
@@ -2246,7 +2241,6 @@ func prepareDurableDirVolume(path string) error {
 func (s *Atelet) prepareOCIBundles(
 	ctx context.Context,
 	actorUID string,
-	actorRef resources.ActorRef,
 	spec *ateletpb.WorkloadSpec,
 ) ([]*ateworkerpb.ContainerSpec, error) {
 	// Prepare host folders for volume types that need them.

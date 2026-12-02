@@ -22,6 +22,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"go.ate.dev/substrate/cmd/atenet/internal/router/ingress"
+	"go.ate.dev/substrate/internal/preview"
 )
 
 func TestRouterConfigValidate(t *testing.T) {
@@ -414,7 +415,7 @@ func routerManifestFlags(t *testing.T) *pflag.FlagSet {
 		if c.Name != "atenet-router" {
 			continue
 		}
-		cmd := NewRouterCmd()
+		cmd := NewRouterCmd(nil)
 		if len(c.Args) == 0 || c.Args[0] != cmd.Name() {
 			t.Fatalf("the atenet-router container's args are %v; they should invoke the %q subcommand", c.Args, cmd.Name())
 		}
@@ -526,5 +527,32 @@ func TestSetOtlpCollectorClearsPreviousCollector(t *testing.T) {
 	}
 	if tr := x.buildTracing(); tr != nil {
 		t.Errorf("buildTracing() = %v, want nil after a rejected address", tr)
+	}
+}
+
+func TestNewRouterServer_RequiresGates(t *testing.T) {
+	t.Run("NewRouterServer", func(t *testing.T) {
+		_, err := NewRouterServer(routerConfig{Mode: ModeEgress})
+		if err == nil || !strings.Contains(err.Error(), "Gates") {
+			t.Fatalf("NewRouterServer() error = %v, want error naming Gates", err)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		gates func() *preview.Gates
+	}{
+		{name: "nil getter"},
+		{name: "getter returns nil", gates: func() *preview.Gates { return nil }},
+	} {
+		t.Run("NewRouterCmd/"+tc.name, func(t *testing.T) {
+			cmd := NewRouterCmd(tc.gates)
+			cmd.SilenceUsage = true
+			cmd.SilenceErrors = true
+			cmd.SetArgs([]string{"--mode=egress"})
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), "Gates") {
+				t.Fatalf("Execute() error = %v, want error naming Gates", err)
+			}
+		})
 	}
 }

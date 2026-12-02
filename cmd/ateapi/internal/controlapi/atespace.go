@@ -38,7 +38,7 @@ func (s *RPCService) CreateAtespace(ctx context.Context, req *ateapi.CreateAtesp
 	}
 
 	// Validate the request, including the object within it.
-	if errs := apivalidation.ValidateCreateAtespaceRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateCreateAtespaceRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -62,7 +62,7 @@ func (s *ServiceImpl) CreateAtespace(ctx context.Context, inAtespace *ateapi.Ate
 }
 
 func (s *RPCService) GetAtespace(ctx context.Context, req *ateapi.GetAtespaceRequest) (*ateapi.Atespace, error) {
-	if errs := apivalidation.ValidateGetAtespaceRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateGetAtespaceRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -81,7 +81,7 @@ func (s *ServiceImpl) GetAtespace(ctx context.Context, name string) (*ateapi.Ate
 }
 
 func (s *RPCService) ListAtespaces(ctx context.Context, req *ateapi.ListAtespacesRequest) (*ateapi.ListAtespacesResponse, error) {
-	if errs := apivalidation.ValidateListAtespacesRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateListAtespacesRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -104,11 +104,11 @@ func (s *ServiceImpl) ListAtespaces(ctx context.Context, opts store.ListOptions)
 }
 
 func (s *RPCService) DeleteAtespace(ctx context.Context, req *ateapi.DeleteAtespaceRequest) (*ateapi.Atespace, error) {
-	if errs := apivalidation.ValidateDeleteAtespaceRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateDeleteAtespaceRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
-	return s.impl.DeleteAtespace(ctx, req.Atespace.Name, toDeletePreconditions(req.GetOptions()))
+	return s.impl.DeleteAtespace(ctx, req.Atespace.Name, toPreconditions(req.GetOptions()))
 }
 
 func (s *ServiceImpl) DeleteAtespace(ctx context.Context, name string, precondition store.Precondition) (*ateapi.Atespace, error) {

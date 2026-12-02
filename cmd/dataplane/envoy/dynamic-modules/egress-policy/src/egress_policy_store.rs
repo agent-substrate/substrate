@@ -59,6 +59,16 @@ impl EgressPolicyStore {
   pub fn remove(&mut self, key: u64) -> Option<Rc<EgressPolicy>> {
     self.policies.remove(&key)
   }
+
+  /// Removes the policy under `key` when the store holds the only remaining
+  /// reference, returning whether it was removed.
+  pub fn remove_if_unused(&mut self, key: u64) -> bool {
+    if self.policies.get(&key).is_some_and(|p| Rc::strong_count(p) == 1) {
+      self.policies.remove(&key);
+      return true;
+    }
+    false
+  }
 }
 
 /// Global store for egress policies holding a thread-local [`EgressPolicyStore`].
@@ -117,5 +127,28 @@ mod tests {
     assert!(Rc::ptr_eq(&removed.unwrap(), &policy));
     assert_eq!(GlobalEgressPolicyStore::get_local_store().lookup(policy.hash), None);
     assert_eq!(GlobalEgressPolicyStore::get_local_store().remove(policy.hash), None);
+  }
+
+  #[test]
+  fn test_remove_if_unused() {
+    let policy = Rc::new(EgressPolicy {
+      rules: vec![SniRule {
+        pattern: "unused.example.com".to_string(),
+        mode: "mitm".to_string(),
+      }],
+      hash: 42,
+    });
+    let mut store = EgressPolicyStore::new();
+    store.store(policy.hash, &policy);
+    // External Rc still exists (strong_count == 2), so entry stays.
+    assert!(!store.remove_if_unused(policy.hash));
+    assert!(store.lookup(policy.hash).is_some());
+
+    let hash = policy.hash;
+    drop(policy);
+    // Store holds the only reference (strong_count == 1), so entry is removed.
+    assert!(store.remove_if_unused(hash));
+    assert!(store.lookup(hash).is_none());
+    assert!(!store.remove_if_unused(hash));
   }
 }

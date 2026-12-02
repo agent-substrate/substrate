@@ -48,6 +48,7 @@
 package imagecache
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -634,7 +635,8 @@ func (s *Store) pullWith(ctx context.Context, parsedRef name.Reference, digest v
 	layerDirs := make([]string, len(layers))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(layerPullConcurrency)
-	for i, layer := range layers {
+	for _, i := range layerPullOrder(ctx, layers) {
+		layer := layers[i]
 		g.Go(func() error {
 			// This is the config's claim. Unpack hashes the content to check
 			// it, since a remote layer's DiffID() would just repeat the config.
@@ -692,6 +694,31 @@ func (s *Store) pullWith(ctx context.Context, parsedRef name.Reference, digest v
 		slog.Duration("took", time.Since(tStart)))
 
 	return &Image{Digest: digest, Config: cfgFile.Config, LayerDirs: layerDirs}, nil
+}
+
+// layerPullOrder returns layer indices by descending compressed size, so the
+// largest layers start first. Ties keep manifest order. The order only
+// schedules unpacks, so if a size can't be read it logs and returns manifest
+// order.
+func layerPullOrder(ctx context.Context, layers []v1.Layer) []int {
+	order := make([]int, len(layers))
+	for i := range order {
+		order[i] = i
+	}
+	sizes := make([]int64, len(layers))
+	for i, l := range layers {
+		size, err := l.Size()
+		if err != nil {
+			slog.WarnContext(ctx, "Failed to read image layer size, unpacking layers in manifest order",
+				slog.Int("layer", i), slog.Any("err", err))
+			return order
+		}
+		sizes[i] = size
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Compare(sizes[b], sizes[a])
+	})
+	return order
 }
 
 // pinLayers marks the layers as in use by an in-flight pull and returns the

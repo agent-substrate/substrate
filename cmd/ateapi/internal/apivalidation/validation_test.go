@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/preview"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/apimachinery/pkg/api/operation"
@@ -114,11 +115,13 @@ func TestValidateResourceMetadataCreate(t *testing.T) {
 		obj:  valid(func(rm *ateapi.ResourceMetadata) { rm.CreateTime = nil }),
 		want: nil,
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeCreateOp(context.Background())
+			ctx := context.Background()
+			op := MakeCreateOp(ctx, gates)
 			matcher := field.ErrorMatcher{}.ByType().ByField().ByOrigin()
-			matcher.Test(t, tt.want, Validate_ResourceMetadata(context.Background(), op, nil, tt.obj, nil))
+			matcher.Test(t, tt.want, Validate_ResourceMetadata(ctx, op, nil, tt.obj, nil))
 		})
 	}
 }
@@ -230,11 +233,13 @@ func TestValidateResourceMetadataUpdate(t *testing.T) {
 		newObj: valid(func(rm *ateapi.ResourceMetadata) { rm.UpdateTime.Seconds = 866 }),
 		want:   field.ErrorList{field.Invalid(field.NewPath("update_time"), nil, "")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeUpdateOp(context.Background())
+			ctx := context.Background()
+			op := MakeUpdateOp(ctx, gates)
 			matcher := field.ErrorMatcher{}.ByType().ByField().ByOrigin()
-			matcher.Test(t, tt.want, Validate_ResourceMetadata(context.Background(), op, nil, tt.newObj, tt.oldObj))
+			matcher.Test(t, tt.want, Validate_ResourceMetadata(ctx, op, nil, tt.newObj, tt.oldObj))
 		})
 	}
 }
@@ -428,12 +433,14 @@ func TestValidateResourceMetadataNameAndAtespaceFormat(t *testing.T) {
 		valid(func(rm *ateapi.ResourceMetadata) { rm.Name = strings.Repeat("x", 64) }),
 		field.ErrorList{field.Invalid(field.NewPath("name"), nil, "").WithOrigin("format=k8s-short-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			obj := proto.CloneOf(tt.obj) // avoid internal mutations
-			op := MakeCreateOp(context.Background())
+			ctx := context.Background()
+			op := MakeCreateOp(ctx, gates)
 			matcher := field.ErrorMatcher{}.ByType().ByField().ByOrigin()
-			matcher.Test(t, tt.want, Validate_ResourceMetadata(context.Background(), op, nil, obj, nil))
+			matcher.Test(t, tt.want, Validate_ResourceMetadata(ctx, op, nil, obj, nil))
 		})
 	}
 }
@@ -643,11 +650,13 @@ func TestValidateObjectRef(t *testing.T) {
 		valid(func(r *ateapi.ObjectRef) { r.Name = strings.Repeat("x", 64) }),
 		field.ErrorList{field.Invalid(field.NewPath("name"), nil, "").WithOrigin("format=k8s-short-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeCreateOp(context.Background())
+			ctx := context.Background()
+			op := MakeCreateOp(ctx, gates)
 			matcher := field.ErrorMatcher{}.ByType().ByField().ByOrigin()
-			matcher.Test(t, tt.want, Validate_ObjectRef(context.Background(), op, nil, tt.ref, nil))
+			matcher.Test(t, tt.want, Validate_ObjectRef(ctx, op, nil, tt.ref, nil))
 		})
 	}
 }
@@ -798,11 +807,13 @@ func TestValidateSystemInfoVolumeSource(t *testing.T) {
 		}),
 		want: field.ErrorList{field.Forbidden(dsPath.Index(2).Child("actor_metadata"), "")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeCreateOp(context.Background())
+			ctx := context.Background()
+			op := MakeCreateOp(ctx, gates)
 			matcher := field.ErrorMatcher{}.ByType().ByField().ByOrigin()
-			matcher.Test(t, tt.want, Validate_SystemInfoVolumeSource(context.Background(), op, nil, tt.obj, nil))
+			matcher.Test(t, tt.want, Validate_SystemInfoVolumeSource(ctx, op, nil, tt.obj, nil))
 		})
 	}
 }
@@ -862,11 +873,13 @@ func TestValidateTrustBundleDataSource(t *testing.T) {
 		obj:  valid(func(tb *ateapi.TrustBundleDataSource) { tb.Path = "../escape" }),
 		want: field.ErrorList{field.Invalid(field.NewPath("path"), nil, "")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeCreateOp(context.Background())
+			ctx := context.Background()
+			op := MakeCreateOp(ctx, gates)
 			matcher := field.ErrorMatcher{}.ByType().ByField().ByOrigin()
-			matcher.Test(t, tt.want, Validate_TrustBundleDataSource(context.Background(), op, nil, tt.obj, nil))
+			matcher.Test(t, tt.want, Validate_TrustBundleDataSource(ctx, op, nil, tt.obj, nil))
 		})
 	}
 }
@@ -954,10 +967,12 @@ func TestValidateExternalVolume(t *testing.T) {
 		}),
 		want: field.ErrorList{field.TooLong(field.NewPath("volume_context"), nil, 40*1024)},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeCreateOp(context.Background())
-			assertValidateErr(t, Validate_ExternalVolumeStatus(context.Background(), op, nil, tt.obj, nil), tt.want)
+			ctx := context.Background()
+			op := MakeCreateOp(ctx, gates)
+			assertValidateErr(t, Validate_ExternalVolumeStatus(ctx, op, nil, tt.obj, nil), tt.want)
 		})
 	}
 }
@@ -1003,53 +1018,67 @@ func TestValidateExternalVolume_Update(t *testing.T) {
 		oldObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeContext = nil }),
 		newObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeContext = map[string]string{"foo": "bar"} }),
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeUpdateOp(context.Background())
-			assertValidateErr(t, Validate_ExternalVolumeStatus(context.Background(), op, nil, tt.newObj, tt.oldObj), tt.want)
+			ctx := context.Background()
+			op := MakeUpdateOp(ctx, gates)
+			assertValidateErr(t, Validate_ExternalVolumeStatus(ctx, op, nil, tt.newObj, tt.oldObj), tt.want)
 		})
 	}
 }
 
-func TestValidateDeleteOptions(t *testing.T) {
-	valid := func(mutate ...func(*ateapi.DeleteOptions)) *ateapi.DeleteOptions {
-		tb := &ateapi.DeleteOptions{}
-		for _, m := range mutate {
-			m(tb)
-		}
-		return tb
+// TestValidateGuards covers the options messages that carry optional version
+// and uid guards.
+func TestValidateGuards(t *testing.T) {
+	gates := preview.NewForTest(t)
+	validators := map[string]func(version int64, uid string) field.ErrorList{
+		"DeleteOptions": func(version int64, uid string) field.ErrorList {
+			ctx := context.Background()
+			return Validate_DeleteOptions(ctx, MakeCreateOp(ctx, gates), nil, &ateapi.DeleteOptions{Version: version, Uid: uid}, nil)
+		},
+		"SuspendOptions": func(version int64, uid string) field.ErrorList {
+			ctx := context.Background()
+			return Validate_SuspendOptions(ctx, MakeCreateOp(ctx, gates), nil, &ateapi.SuspendOptions{Version: version, Uid: uid}, nil)
+		},
+		"ResumeActorRequest_Options": func(version int64, uid string) field.ErrorList {
+			ctx := context.Background()
+			return Validate_ResumeActorRequest_Options(ctx, MakeCreateOp(ctx, gates), nil, &ateapi.ResumeActorRequest_Options{Version: version, Uid: uid}, nil)
+		},
+		"RevertActorRequest_Options": func(version int64, uid string) field.ErrorList {
+			ctx := context.Background()
+			return Validate_RevertActorRequest_Options(ctx, MakeCreateOp(ctx, gates), nil, &ateapi.RevertActorRequest_Options{Version: version, Uid: uid}, nil)
+		},
 	}
-
 	tests := []struct {
-		name string
-		obj  *ateapi.DeleteOptions
-		want field.ErrorList
+		name    string
+		version int64
+		uid     string
+		want    field.ErrorList
 	}{{
-		name: "valid",
-		obj:  valid(), // all optional fields
+		name: "valid", // all optional fields
 	}, {
-		name: "valid version",
-		obj:  valid(func(do *ateapi.DeleteOptions) { do.Version = 1 }),
-		want: nil,
+		name:    "valid version",
+		version: 1,
 	}, {
-		name: "invalid version",
-		obj:  valid(func(do *ateapi.DeleteOptions) { do.Version = -1 }),
-		want: field.ErrorList{field.Invalid(field.NewPath("version"), nil, "").WithOrigin("minimum")},
+		name:    "invalid version",
+		version: -1,
+		want:    field.ErrorList{field.Invalid(field.NewPath("version"), nil, "").WithOrigin("minimum")},
 	}, {
 		name: "valid uid",
-		obj:  valid(func(do *ateapi.DeleteOptions) { do.Uid = "11111111-2222-3333-4444-555555555555" }),
-		want: nil,
+		uid:  "11111111-2222-3333-4444-555555555555",
 	}, {
 		name: "invalid uid",
-		obj:  valid(func(do *ateapi.DeleteOptions) { do.Uid = "not a uid" }),
+		uid:  "not a uid",
 		want: field.ErrorList{field.Invalid(field.NewPath("uid"), nil, "").WithOrigin("format=k8s-uuid")},
 	}}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			op := MakeCreateOp(context.Background())
-			matcher := field.ErrorMatcher{}.ByType().ByField().ByOrigin()
-			matcher.Test(t, tt.want, Validate_DeleteOptions(context.Background(), op, nil, tt.obj, nil))
-		})
+	for msg, validate := range validators {
+		for _, tt := range tests {
+			t.Run(msg+"/"+tt.name, func(t *testing.T) {
+				matcher := field.ErrorMatcher{}.ByType().ByField().ByOrigin()
+				matcher.Test(t, tt.want, validate(tt.version, tt.uid))
+			})
+		}
 	}
 }
 
@@ -1240,10 +1269,12 @@ func TestValidateSnapshot(t *testing.T) {
 			},
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeCreateOp(context.Background())
-			assertValidateErr(t, Validate_Snapshot(context.Background(), op, nil, tt.obj, nil), tt.want)
+			ctx := context.Background()
+			op := MakeCreateOp(ctx, gates)
+			assertValidateErr(t, Validate_Snapshot(ctx, op, nil, tt.obj, nil), tt.want)
 		})
 	}
 }
@@ -1327,10 +1358,12 @@ func TestValidateSnapshotUpdate(t *testing.T) {
 			newObj: valid(),
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeUpdateOp(context.Background())
-			assertValidateErr(t, Validate_Snapshot(context.Background(), op, nil, tt.newObj, tt.oldObj), tt.want)
+			ctx := context.Background()
+			op := MakeUpdateOp(ctx, gates)
+			assertValidateErr(t, Validate_Snapshot(ctx, op, nil, tt.newObj, tt.oldObj), tt.want)
 		})
 	}
 }
@@ -1339,6 +1372,7 @@ func TestValidateSnapshotUpdate(t *testing.T) {
 // holds Snapshot has to descend into it, and report under
 // the holder's own path.
 func TestValidateNestedSnapshot(t *testing.T) {
+	gates := preview.NewForTest(t)
 	tests := []struct {
 		name string
 		// path is where the offending Snapshot sits in the holder.
@@ -1351,7 +1385,7 @@ func TestValidateNestedSnapshot(t *testing.T) {
 			validate: func(ctx context.Context) field.ErrorList {
 				// The live path: the server validates the Actor it is about to
 				// write, as an update against the stored one.
-				op := MakeUpdateOp(context.Background())
+				op := MakeUpdateOp(ctx, gates)
 				oldVal := validActor(withActorStatus())
 				newVal := validActor(withActorStatus(func(s *ateapi.ActorStatus) {
 					s.Snapshots = []*ateapi.Snapshot{badSnapshot()}
@@ -1363,7 +1397,7 @@ func TestValidateNestedSnapshot(t *testing.T) {
 			name: "tag.status.snapshot",
 			path: field.NewPath("status", "snapshot"),
 			validate: func(ctx context.Context) field.ErrorList {
-				op := MakeCreateOp(context.Background())
+				op := MakeCreateOp(ctx, gates)
 				obj := validTag(func(tag *ateapi.Tag) {
 					tag.Status.Snapshot = badSnapshot()
 				})
@@ -1489,10 +1523,12 @@ func TestValidateTag(t *testing.T) {
 			want: field.ErrorList{field.Required(statusPath.Child("snapshot", "durable_snapshot"), "")},
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeCreateOp(context.Background())
-			assertValidateErr(t, Validate_Tag(context.Background(), op, nil, tt.obj, nil), tt.want)
+			ctx := context.Background()
+			op := MakeCreateOp(ctx, gates)
+			assertValidateErr(t, Validate_Tag(ctx, op, nil, tt.obj, nil), tt.want)
 		})
 	}
 }
@@ -1533,10 +1569,12 @@ func TestValidateTagUpdate(t *testing.T) {
 			}),
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeUpdateOp(context.Background())
-			assertValidateErr(t, Validate_Tag(context.Background(), op, nil, tt.newObj, tt.oldObj), tt.want)
+			ctx := context.Background()
+			op := MakeUpdateOp(ctx, gates)
+			assertValidateErr(t, Validate_Tag(ctx, op, nil, tt.newObj, tt.oldObj), tt.want)
 		})
 	}
 }
@@ -1699,10 +1737,12 @@ func TestValidateTagRequestPayloads(t *testing.T) {
 			want: field.ErrorList{field.TooLong(field.NewPath("options", "page_token"), nil, 256).WithOrigin("maxLength")},
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeCreateOp(context.Background())
-			assertValidateErr(t, tt.validate(context.Background(), op), tt.want)
+			ctx := context.Background()
+			op := MakeCreateOp(ctx, gates)
+			assertValidateErr(t, tt.validate(ctx, op), tt.want)
 		})
 	}
 }
@@ -1763,10 +1803,12 @@ func TestValidateGoldenSnapshotStatus(t *testing.T) {
 			want: field.ErrorList{field.Required(field.NewPath("golden_tag", "atespace"), "")},
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeCreateOp(context.Background())
-			assertValidateErr(t, Validate_GoldenSnapshotStatus(context.Background(), op, nil, tt.obj, nil), tt.want)
+			ctx := context.Background()
+			op := MakeCreateOp(ctx, gates)
+			assertValidateErr(t, Validate_GoldenSnapshotStatus(ctx, op, nil, tt.obj, nil), tt.want)
 		})
 	}
 }
@@ -1815,10 +1857,12 @@ func TestValidateGoldenSnapshotStatusUpdate(t *testing.T) {
 			want: field.ErrorList{field.TooLong(field.NewPath("error_message"), nil, 4096).WithOrigin("maxLength")},
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			op := MakeUpdateOp(context.Background())
-			assertValidateErr(t, Validate_GoldenSnapshotStatus(context.Background(), op, nil, tt.newObj, tt.oldObj), tt.want)
+			ctx := context.Background()
+			op := MakeUpdateOp(ctx, gates)
+			assertValidateErr(t, Validate_GoldenSnapshotStatus(ctx, op, nil, tt.newObj, tt.oldObj), tt.want)
 		})
 	}
 }

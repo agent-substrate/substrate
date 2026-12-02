@@ -14,6 +14,7 @@
 
 //! HTTP filter implementation for the ingress-cache dynamic module.
 
+use std::cell::RefCell;
 use std::net::SocketAddr;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -129,6 +130,21 @@ pub fn new_http_filter_config_fn<EC: EnvoyHttpFilterConfig, EHF: EnvoyHttpFilter
 ///   it if it was learned from this response's headers. gRPC requests always have a body,
 ///   so they never use the cache.
 
+/// Per-stream mutable state of [`CacheFilter`], stored behind a [`RefCell`]
+/// because Envoy 1.40's [`HttpFilter`] callbacks take `&self`.
+#[derive(Default)]
+pub struct CacheFilterState {
+  pub learn_key: Option<String>,
+  pub actor_key: Option<String>,
+  pub was_cache_hit: bool,
+  pub has_request_body: bool,
+  /// The entry this request was routed from on a cache hit. Holding it keeps the
+  /// entry, and the network filter's marks on it, alive until the request ends.
+  pub entry: Option<Rc<Entry>>,
+  /// The entry this request's response added to the cache, if any.
+  pub learned: Option<Rc<Entry>>,
+}
+
 pub struct CacheFilter {
   pub config: Config,
   /// Counts bodiless requests served from an unexpired cache entry, skipping ext_proc.
@@ -141,27 +157,27 @@ pub struct CacheFilter {
   pub cache_eviction: Option<EnvoyCounterId>,
   /// Counts stale cache hits replayed through ext_proc with `recreate_stream`.
   pub cache_replay: Option<EnvoyCounterId>,
-  pub learn_key: Option<String>,
-  pub actor_key: Option<String>,
-  pub was_cache_hit: bool,
-  pub has_request_body: bool,
-  /// The entry this request was routed from on a cache hit. Holding it keeps the
-  /// entry, and the network filter's marks on it, alive until the request ends.
-  pub entry: Option<Rc<Entry>>,
-  /// The entry this request's response added to the cache, if any.
-  pub learned: Option<Rc<Entry>>,
+  pub state: RefCell<CacheFilterState>,
 }
 
 impl CacheFilter {
   /// Evicts the binding this request used or learned, if it is still current, and if this
   /// stream was a cache hit, increments the eviction counter and clears the cache hit flag.
-  fn handle_eviction<EHF: EnvoyHttpFilter>(&mut self, envoy_filter: &mut EHF) {
-    if let (Some(key), Some(entry)) = (&self.actor_key, self.entry.as_ref().or(self.learned.as_ref())) {
-      cache::remove_if_current(key, entry);
-    }
-    if self.was_cache_hit {
+  fn handle_eviction<EHF: EnvoyHttpFilter>(&self, envoy_filter: &mut EHF) {
+    let was_cache_hit = {
+      let mut state = self.state.borrow_mut();
+      if let (Some(key), Some(entry)) = (
+        &state.actor_key,
+        state.entry.as_ref().or(state.learned.as_ref()),
+      ) {
+        cache::remove_if_current(key, entry);
+      }
+      let hit = state.was_cache_hit;
+      state.was_cache_hit = false;
+      hit
+    };
+    if was_cache_hit {
       increment_counter(envoy_filter, self.cache_eviction);
-      self.was_cache_hit = false;
     }
   }
 
@@ -174,12 +190,7 @@ impl CacheFilter {
       cache_bypass: None,
       cache_eviction: None,
       cache_replay: None,
-      learn_key: None,
-      actor_key: None,
-      was_cache_hit: false,
-      has_request_body: false,
-      entry: None,
-      learned: None,
+      state: RefCell::new(CacheFilterState::default()),
     }
   }
 }
@@ -212,7 +223,7 @@ fn is_stale_rejection<EHF: EnvoyHttpFilter>(
 /// Reports whether a request that encountered a stale rejection can be safely replayed.
 ///
 /// Replay is safe if:
-/// 1. The request has no body (`!filter.has_request_body`). We do not buffer request
+/// 1. The request has no body (`!state.has_request_body`). We do not buffer request
 ///    bodies in Envoy, so replaying a request with a body would drop or corrupt the payload.
 ///    Requests with a body skip the cache, so this is a defensive check.
 /// 2. For 503 errors, response flags guarantee zero bytes reached the upstream worker (`UF` or `UH`),
@@ -224,11 +235,11 @@ fn is_stale_rejection<EHF: EnvoyHttpFilter>(
 ///    the actor, so bodiless requests are safe to replay.
 fn is_replay_safe<EHF: EnvoyHttpFilter>(
   envoy_filter: &EHF,
-  filter: &CacheFilter,
+  state: &CacheFilterState,
   status: Option<&str>,
   response_flags: i64,
 ) -> bool {
-  if filter.has_request_body {
+  if state.has_request_body {
     return false;
   }
   match status {
@@ -238,7 +249,7 @@ fn is_replay_safe<EHF: EnvoyHttpFilter>(
         // termination (`UC`), like a tunnel cut off mid-request. The network filter's
         // marks tell them apart.
         || ((response_flags & RESPONSE_FLAG_UC) != 0
-          && filter.entry.as_ref().is_some_and(|e| e.refused_and_unspoiled())
+          && state.entry.as_ref().is_some_and(|e| e.refused_and_unspoiled())
           && envoy_filter
             .get_attribute_string(envoy_dynamic_module_type_attribute_id::ResponseCodeDetails)
             .is_some_and(|d| d.as_slice().starts_with(EARLY_UPSTREAM_RESET_DETAILS.as_bytes())))
@@ -288,25 +299,27 @@ fn request_has_body<EHF: EnvoyHttpFilter>(envoy_filter: &EHF, end_of_stream: boo
 
 impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for CacheFilter {
   fn on_request_headers(
-    &mut self,
+    &self,
     envoy_filter: &mut EHF,
     end_of_stream: bool,
   ) -> envoy_dynamic_module_type_on_http_filter_request_headers_status {
-    self.has_request_body = request_has_body(envoy_filter, end_of_stream);
+    let has_request_body = request_has_body(envoy_filter, end_of_stream);
+    self.state.borrow_mut().has_request_body = has_request_body;
 
     let Some(actor) = self.config.resolve_actor_ref(envoy_filter) else {
       return envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue;
     };
 
     let key = actor.cache_key();
-    self.actor_key = Some(key.clone());
+    self.state.borrow_mut().actor_key = Some(key.clone());
 
     // A stale hit can't be replayed for a request with a body, so the cache isn't worth
     // the risk: route it through ext_proc. Its response still refreshes the cache.
-    if self.has_request_body {
+    if has_request_body {
       increment_counter(envoy_filter, self.cache_bypass);
-      self.was_cache_hit = false;
-      self.learn_key = Some(key);
+      let mut state = self.state.borrow_mut();
+      state.was_cache_hit = false;
+      state.learn_key = Some(key);
       return envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue;
     }
 
@@ -325,8 +338,9 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for CacheFilter {
           CACHE_HIT_METADATA_VALUE,
         );
         envoy_filter.clear_route_cache();
-        self.was_cache_hit = true;
-        self.entry = Some(entry);
+        let mut state = self.state.borrow_mut();
+        state.was_cache_hit = true;
+        state.entry = Some(entry);
         return envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue;
       }
       Lookup::Expired => increment_counter(envoy_filter, self.cache_eviction),
@@ -334,13 +348,14 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for CacheFilter {
     }
 
     increment_counter(envoy_filter, self.cache_miss);
-    self.was_cache_hit = false;
-    self.learn_key = Some(key);
+    let mut state = self.state.borrow_mut();
+    state.was_cache_hit = false;
+    state.learn_key = Some(key);
     envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue
   }
 
   fn on_response_headers(
-    &mut self,
+    &self,
     envoy_filter: &mut EHF,
     _end_of_stream: bool,
   ) -> envoy_dynamic_module_type_on_http_filter_response_headers_status {
@@ -355,16 +370,20 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for CacheFilter {
         .is_some_and(is_grpc_unavailable);
 
     if stale_rejection || grpc_unavailable {
-      let should_replay = self.was_cache_hit
-        && stale_rejection
-        && is_replay_safe(envoy_filter, self, status_str.as_deref(), response_flags);
+      let should_replay = {
+        let state = self.state.borrow();
+        state.was_cache_hit
+          && stale_rejection
+          && is_replay_safe(envoy_filter, &state, status_str.as_deref(), response_flags)
+      };
 
       self.handle_eviction(envoy_filter);
 
       // Only stale HTTP rejections (421 or 503 UF/UH/UC/UR) are replayed; gRPC UNAVAILABLE
       // is returned directly to the client since gRPC clients handle retries.
       if should_replay {
-        if let Some(key) = &self.actor_key {
+        let actor_key = self.state.borrow().actor_key.clone();
+        if let Some(key) = actor_key {
           // Upstream route mutations strip TARGET_ACTOR_HEADER before forwarding to
           // the actor tunnel. Re-inject it so the recreated stream passes the valid
           // actor reference to ext_proc on replay.
@@ -378,12 +397,15 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for CacheFilter {
     }
 
     // On a cache miss that succeeded upstream, learn from the metadata ext_proc published.
-    if !stale_rejection
-      && !grpc_unavailable
-      && let Some(key) = self.learn_key.take()
+    let learn_key = if !stale_rejection && !grpc_unavailable {
+      self.state.borrow_mut().learn_key.take()
+    } else {
+      None
+    };
+    if let Some(key) = learn_key
       && let Some((worker_ip, worker_spiffe_id)) = read_learned_binding(envoy_filter)
     {
-      self.learned = Some(cache::insert(
+      self.state.borrow_mut().learned = Some(cache::insert(
         key,
         worker_ip,
         worker_spiffe_id,
@@ -396,7 +418,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for CacheFilter {
   }
 
   fn on_response_trailers(
-    &mut self,
+    &self,
     envoy_filter: &mut EHF,
   ) -> envoy_dynamic_module_type_on_http_filter_response_trailers_status {
     if response_trailer_str(envoy_filter, GRPC_STATUS_HEADER)
@@ -427,7 +449,7 @@ mod tests {
   #[test]
   fn test_cache_miss_and_learn_on_response() {
     let config = Config::default();
-    let mut filter = CacheFilter::new_test_filter(config.clone());
+    let filter = CacheFilter::new_test_filter(config.clone());
 
     let target_actor = b"team-b/actor-2";
     let mut mock = MockEnvoyHttpFilter::default();
@@ -453,8 +475,8 @@ mod tests {
       status,
       envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue
     );
-    assert_eq!(filter.learn_key.as_deref(), Some("team-b/actor-2"));
-    assert!(!filter.was_cache_hit);
+    assert_eq!(filter.state.borrow().learn_key.as_deref(), Some("team-b/actor-2"));
+    assert!(!filter.state.borrow().was_cache_hit);
 
     // Response headers arrive: learning worker address from dynamic metadata
     let metadata_local = b"10.244.1.50:443";
@@ -539,9 +561,9 @@ mod tests {
       status,
       envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue
     );
-    assert!(filter.has_request_body);
-    assert!(!filter.was_cache_hit);
-    assert_eq!(filter.learn_key.as_deref(), Some(key));
+    assert!(filter.state.borrow().has_request_body);
+    assert!(!filter.state.borrow().was_cache_hit);
+    assert_eq!(filter.state.borrow().learn_key.as_deref(), Some(key));
 
     // ext_proc resolved a different worker: the response refreshes the cached binding.
     mock
@@ -583,7 +605,7 @@ mod tests {
     let config = Config::default();
     let _entry = cache::insert("team-c/actor-3".to_string(), "10.244.2.100".to_string(), Some("spiffe://cluster.local/ns/default/sa/worker-pool-2".to_string()), Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
+    let filter = CacheFilter::new_test_filter(config);
 
     let target_actor = b"team-c/actor-3";
     let mut mock = MockEnvoyHttpFilter::default();
@@ -652,7 +674,7 @@ mod tests {
       status,
       envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue
     );
-    assert!(filter.was_cache_hit);
+    assert!(filter.state.borrow().was_cache_hit);
   }
 
   #[test]
@@ -660,10 +682,10 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-d/actor-4".to_string(), "10.244.3.40".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-d/actor-4".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-d/actor-4".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -688,7 +710,7 @@ mod tests {
     );
 
     assert!(cache::current("team-d/actor-4").is_none());
-    assert!(!filter.was_cache_hit);
+    assert!(!filter.state.borrow().was_cache_hit);
   }
 
   #[test]
@@ -696,10 +718,10 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-d/actor-4-503".to_string(), "10.244.3.41".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-d/actor-4-503".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-d/actor-4-503".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -722,16 +744,16 @@ mod tests {
     );
 
     assert!(cache::current("team-d/actor-4-503").is_none());
-    assert!(!filter.was_cache_hit);
+    assert!(!filter.state.borrow().was_cache_hit);
   }
 
   #[test]
   fn test_upstream_421_does_not_loop_on_cache_miss() {
     let config = Config::default();
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.learn_key = Some("team-e/actor-5".to_string());
-    filter.actor_key = Some("team-e/actor-5".to_string());
-    filter.was_cache_hit = false;
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().learn_key = Some("team-e/actor-5".to_string());
+    filter.state.borrow_mut().actor_key = Some("team-e/actor-5".to_string());
+    filter.state.borrow_mut().was_cache_hit = false;
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -758,10 +780,10 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-h/actor-8".to_string(), "10.244.5.10".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-h/actor-8".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-h/actor-8".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -782,7 +804,7 @@ mod tests {
       envoy_dynamic_module_type_on_http_filter_response_headers_status::Continue
     );
     assert!(cache::current("team-h/actor-8").is_some());
-    assert!(filter.was_cache_hit);
+    assert!(filter.state.borrow().was_cache_hit);
   }
 
   #[test]
@@ -790,10 +812,10 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-h/actor-9".to_string(), "10.244.5.11".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-h/actor-9".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-h/actor-9".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -813,7 +835,7 @@ mod tests {
       envoy_dynamic_module_type_on_http_filter_response_headers_status::Continue
     );
     assert!(cache::current("team-h/actor-9").is_some());
-    assert!(filter.was_cache_hit);
+    assert!(filter.state.borrow().was_cache_hit);
   }
 
   #[test]
@@ -821,10 +843,10 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-h/actor-10".to_string(), "10.244.5.12".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-h/actor-10".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-h/actor-10".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -855,10 +877,10 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-j/actor-11".to_string(), "10.244.6.1".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-j/actor-11".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-j/actor-11".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -875,7 +897,7 @@ mod tests {
     );
     // Cache entry must remain intact, and hit status must not be cleared.
     assert!(cache::current("team-j/actor-11").is_some());
-    assert!(filter.was_cache_hit);
+    assert!(filter.state.borrow().was_cache_hit);
   }
 
   #[test]
@@ -883,11 +905,11 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-j/actor-12".to_string(), "10.244.6.2".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-j/actor-12".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
-    filter.has_request_body = false;
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-j/actor-12".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
+    filter.state.borrow_mut().has_request_body = false;
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -910,17 +932,17 @@ mod tests {
       envoy_dynamic_module_type_on_http_filter_response_headers_status::StopIteration
     );
     assert!(cache::current("team-j/actor-12").is_none());
-    assert!(!filter.was_cache_hit);
+    assert!(!filter.state.borrow().was_cache_hit);
   }
 
   /// Sets up a bodiless cache hit on `key` -> `ip` and returns the filter and the entry it was
   /// routed from.
   fn hit_with_503(key: &str, ip: &str) -> (CacheFilter, Rc<Entry>) {
     let entry = cache::insert(key.to_string(), ip.to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
-    let mut filter = CacheFilter::new_test_filter(Config::default());
-    filter.actor_key = Some(key.to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
+    let filter = CacheFilter::new_test_filter(Config::default());
+    filter.state.borrow_mut().actor_key = Some(key.to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
     (filter, entry)
   }
 
@@ -943,7 +965,7 @@ mod tests {
 
   #[test]
   fn test_upstream_503_uc_replays_when_entry_is_stale_and_unspoiled() {
-    let (mut filter, entry) = hit_with_503("team-k/actor-1", "10.244.7.1");
+    let (filter, entry) = hit_with_503("team-k/actor-1", "10.244.7.1");
     // The network filter saw a tunnel for this binding refused.
     assert_eq!(cache::mark_stale("team-k/actor-1", "10.244.7.1"), 1);
 
@@ -970,7 +992,7 @@ mod tests {
   #[test]
   fn test_upstream_503_uc_does_not_replay_after_a_1xx() {
     // The actor sent a 1xx, so it got the request, but its connection doesn't spoil the entry.
-    let (mut filter, _entry) = hit_with_503("team-k/actor-6", "10.244.7.6");
+    let (filter, _entry) = hit_with_503("team-k/actor-6", "10.244.7.6");
     cache::mark_stale("team-k/actor-6", "10.244.7.6");
 
     let mut mock = mock_503(RESPONSE_FLAG_UC);
@@ -989,7 +1011,7 @@ mod tests {
   fn test_upstream_503_ur_does_not_replay_even_when_entry_is_stale() {
     // UR can follow response bytes the network filter counted as an answer, so only UC
     // replays on the network filter's marks.
-    let (mut filter, _entry) = hit_with_503("team-k/actor-2", "10.244.7.2");
+    let (filter, _entry) = hit_with_503("team-k/actor-2", "10.244.7.2");
     cache::mark_stale("team-k/actor-2", "10.244.7.2");
 
     let mut mock = mock_503(RESPONSE_FLAG_UR);
@@ -1002,7 +1024,7 @@ mod tests {
 
   #[test]
   fn test_upstream_503_uc_does_not_replay_when_entry_is_spoiled() {
-    let (mut filter, _entry) = hit_with_503("team-k/actor-3", "10.244.7.3");
+    let (filter, _entry) = hit_with_503("team-k/actor-3", "10.244.7.3");
     // A refusal and a mid-flight drop on the same binding: some request may have run.
     cache::mark_stale("team-k/actor-3", "10.244.7.3");
     cache::mark_spoiled("team-k/actor-3", "10.244.7.3");
@@ -1018,7 +1040,7 @@ mod tests {
 
   #[test]
   fn test_upstream_503_uc_does_not_replay_when_entry_is_spoiled_but_not_stale() {
-    let (mut filter, _entry) = hit_with_503("team-k/actor-4", "10.244.7.4");
+    let (filter, _entry) = hit_with_503("team-k/actor-4", "10.244.7.4");
     cache::mark_spoiled("team-k/actor-4", "10.244.7.4");
 
     let mut mock = mock_503(RESPONSE_FLAG_UC);
@@ -1032,7 +1054,7 @@ mod tests {
 
   #[test]
   fn test_eviction_leaves_binding_learned_by_another_request() {
-    let (mut filter, _old) = hit_with_503("team-k/actor-5", "10.244.7.5");
+    let (filter, _old) = hit_with_503("team-k/actor-5", "10.244.7.5");
     // Another request already learned the actor's new worker.
     let newer = cache::insert(
       "team-k/actor-5".to_string(),
@@ -1052,11 +1074,11 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-j/actor-12-body".to_string(), "10.244.6.22".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-j/actor-12-body".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
-    filter.has_request_body = true;
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-j/actor-12-body".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
+    filter.state.borrow_mut().has_request_body = true;
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -1073,7 +1095,7 @@ mod tests {
       envoy_dynamic_module_type_on_http_filter_response_headers_status::Continue
     );
     assert!(cache::current("team-j/actor-12-body").is_none());
-    assert!(!filter.was_cache_hit);
+    assert!(!filter.state.borrow().was_cache_hit);
   }
 
   #[test]
@@ -1081,11 +1103,11 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-j/actor-13".to_string(), "10.244.6.3".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-j/actor-13".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
-    filter.has_request_body = true;
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-j/actor-13".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
+    filter.state.borrow_mut().has_request_body = true;
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -1108,7 +1130,7 @@ mod tests {
       envoy_dynamic_module_type_on_http_filter_response_headers_status::Continue
     );
     assert!(cache::current("team-j/actor-13").is_none());
-    assert!(!filter.was_cache_hit);
+    assert!(!filter.state.borrow().was_cache_hit);
   }
 
   #[test]
@@ -1116,11 +1138,11 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-j/actor-14".to_string(), "10.244.6.4".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-j/actor-14".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
-    filter.has_request_body = false;
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-j/actor-14".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
+    filter.state.borrow_mut().has_request_body = false;
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -1140,7 +1162,7 @@ mod tests {
       envoy_dynamic_module_type_on_http_filter_response_headers_status::Continue
     );
     assert!(cache::current("team-j/actor-14").is_none());
-    assert!(!filter.was_cache_hit);
+    assert!(!filter.state.borrow().was_cache_hit);
   }
 
   #[test]
@@ -1148,11 +1170,11 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-j/actor-14-ur".to_string(), "10.244.6.41".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-j/actor-14-ur".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
-    filter.has_request_body = false;
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-j/actor-14-ur".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
+    filter.state.borrow_mut().has_request_body = false;
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -1171,7 +1193,7 @@ mod tests {
       envoy_dynamic_module_type_on_http_filter_response_headers_status::Continue
     );
     assert!(cache::current("team-j/actor-14-ur").is_none());
-    assert!(!filter.was_cache_hit);
+    assert!(!filter.state.borrow().was_cache_hit);
   }
 
   #[test]
@@ -1179,11 +1201,11 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-j/actor-15".to_string(), "10.244.6.5".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-j/actor-15".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
-    filter.has_request_body = true; // Request had body (e.g. POST)
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-j/actor-15".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
+    filter.state.borrow_mut().has_request_body = true; // Request had body (e.g. POST)
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -1202,7 +1224,7 @@ mod tests {
       envoy_dynamic_module_type_on_http_filter_response_headers_status::Continue
     );
     assert!(cache::current("team-j/actor-15").is_none());
-    assert!(!filter.was_cache_hit);
+    assert!(!filter.state.borrow().was_cache_hit);
   }
 
   #[test]
@@ -1210,11 +1232,11 @@ mod tests {
     let config = Config::default();
     let entry = cache::insert("team-j/actor-16-421".to_string(), "10.244.6.7".to_string(), None, Duration::from_secs(5), DEFAULT_MAX_CACHED_ACTORS);
 
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.actor_key = Some("team-j/actor-16-421".to_string());
-    filter.was_cache_hit = true;
-    filter.entry = Some(entry.clone());
-    filter.has_request_body = true; // Request has body
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().actor_key = Some("team-j/actor-16-421".to_string());
+    filter.state.borrow_mut().was_cache_hit = true;
+    filter.state.borrow_mut().entry = Some(entry.clone());
+    filter.state.borrow_mut().has_request_body = true; // Request has body
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -1234,7 +1256,7 @@ mod tests {
       envoy_dynamic_module_type_on_http_filter_response_headers_status::Continue
     );
     assert!(cache::current("team-j/actor-16-421").is_none());
-    assert!(!filter.was_cache_hit);
+    assert!(!filter.state.borrow().was_cache_hit);
   }
 
   #[test]
@@ -1242,17 +1264,17 @@ mod tests {
     let config = Config::default();
 
     // 1. Request with end_of_stream: true (no body)
-    let mut filter = CacheFilter::new_test_filter(config.clone());
+    let filter = CacheFilter::new_test_filter(config.clone());
     let mut mock = MockEnvoyHttpFilter::default();
     mock.expect_get_filter_state_bytes().returning(|_| None);
     mock
       .expect_get_request_header_values()
       .returning(|_| vec![]);
     filter.on_request_headers(&mut mock, true);
-    assert!(!filter.has_request_body);
+    assert!(!filter.state.borrow().has_request_body);
 
     // 2. Request with end_of_stream: false, content-length: 100 (has body)
-    let mut filter = CacheFilter::new_test_filter(config.clone());
+    let filter = CacheFilter::new_test_filter(config.clone());
     let mut mock = MockEnvoyHttpFilter::default();
     mock
       .expect_get_request_header_value()
@@ -1263,10 +1285,10 @@ mod tests {
       .expect_get_request_header_values()
       .returning(|_| vec![]);
     filter.on_request_headers(&mut mock, false);
-    assert!(filter.has_request_body);
+    assert!(filter.state.borrow().has_request_body);
 
     // 3. Request with end_of_stream: false, content-length: 0 (empty body)
-    let mut filter = CacheFilter::new_test_filter(config.clone());
+    let filter = CacheFilter::new_test_filter(config.clone());
     let mut mock = MockEnvoyHttpFilter::default();
     mock
       .expect_get_request_header_value()
@@ -1277,12 +1299,12 @@ mod tests {
       .expect_get_request_header_values()
       .returning(|_| vec![]);
     filter.on_request_headers(&mut mock, false);
-    assert!(!filter.has_request_body);
+    assert!(!filter.state.borrow().has_request_body);
 
     // 4. A GET or HEAD without end_of_stream or content-length may carry a body (a chunked
     // or HTTP/2 GET, or an upgrade), so it counts as having one.
     for method in [b"GET".as_slice(), b"HEAD".as_slice()] {
-      let mut filter = CacheFilter::new_test_filter(config.clone());
+      let filter = CacheFilter::new_test_filter(config.clone());
       let mut mock = MockEnvoyHttpFilter::default();
       mock
         .expect_get_request_header_value()
@@ -1297,11 +1319,11 @@ mod tests {
         .expect_get_request_header_values()
         .returning(|_| vec![]);
       filter.on_request_headers(&mut mock, false);
-      assert!(filter.has_request_body);
+      assert!(filter.state.borrow().has_request_body);
     }
 
     // 5. An unparsable content-length counts as a body.
-    let mut filter = CacheFilter::new_test_filter(config);
+    let filter = CacheFilter::new_test_filter(config);
     let mut mock = MockEnvoyHttpFilter::default();
     mock
       .expect_get_request_header_value()
@@ -1312,15 +1334,15 @@ mod tests {
       .expect_get_request_header_values()
       .returning(|_| vec![]);
     filter.on_request_headers(&mut mock, false);
-    assert!(filter.has_request_body);
+    assert!(filter.state.borrow().has_request_body);
   }
 
   #[test]
   fn test_ipv6_learning_and_routing() {
     let config = Config::default();
-    let mut filter = CacheFilter::new_test_filter(config.clone());
-    filter.learn_key = Some("team-f/actor-6".to_string());
-    filter.was_cache_hit = false;
+    let filter = CacheFilter::new_test_filter(config.clone());
+    filter.state.borrow_mut().learn_key = Some("team-f/actor-6".to_string());
+    filter.state.borrow_mut().was_cache_hit = false;
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -1390,10 +1412,10 @@ mod tests {
   #[test]
   fn test_grpc_status_14_on_cache_miss_in_headers_does_not_learn() {
     let config = Config::default();
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.learn_key = Some("team-grpc/actor-miss-h".to_string());
-    filter.actor_key = Some("team-grpc/actor-miss-h".to_string());
-    filter.was_cache_hit = false;
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().learn_key = Some("team-grpc/actor-miss-h".to_string());
+    filter.state.borrow_mut().actor_key = Some("team-grpc/actor-miss-h".to_string());
+    filter.state.borrow_mut().was_cache_hit = false;
 
     let mut mock = MockEnvoyHttpFilter::default();
     mock
@@ -1418,10 +1440,10 @@ mod tests {
   #[test]
   fn test_grpc_status_14_on_cache_miss_in_trailers_removes_learned_binding() {
     let config = Config::default();
-    let mut filter = CacheFilter::new_test_filter(config);
-    filter.learn_key = Some("team-grpc/actor-miss-t".to_string());
-    filter.actor_key = Some("team-grpc/actor-miss-t".to_string());
-    filter.was_cache_hit = false;
+    let filter = CacheFilter::new_test_filter(config);
+    filter.state.borrow_mut().learn_key = Some("team-grpc/actor-miss-t".to_string());
+    filter.state.borrow_mut().actor_key = Some("team-grpc/actor-miss-t".to_string());
+    filter.state.borrow_mut().was_cache_hit = false;
 
     let metadata_local = b"10.244.6.7:443";
     let mut mock = MockEnvoyHttpFilter::default();

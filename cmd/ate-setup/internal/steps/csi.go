@@ -326,7 +326,7 @@ data:
       listeners:
       - name: csi_tls_listener
         address:
-          socket_address: { address: 0.0.0.0, port_value: 10000 }
+          socket_address: { address: "::", ipv4_compat: true, port_value: 10000 }
         filter_chains:
         - transport_socket:
             name: envoy.transport_sockets.tls
@@ -398,7 +398,7 @@ spec:
       - $patch: delete
         name: socat
       - name: envoy
-        image: envoyproxy/envoy:v1.39.5@sha256:8fc594a5d85eb76dca24155cfb9208882406873932b20cf33649a0a611194c43
+        image: envoyproxy/envoy:v1.40.0@sha256:459f2a6404c340fe6afccd69d85527012d47f3c036765493e6f8f3113fa384de
         command:
         - /usr/local/bin/envoy
         args:

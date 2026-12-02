@@ -98,9 +98,10 @@ var (
 	drainTimeout = pflag.Duration("drain-timeout", 15*time.Second, "Deadline for the graceful gRPC drain on shutdown. In-flight RPCs still running past it are forcefully cancelled.")
 
 	objectStorePluginSocket = pflag.String("objectstore-plugin-socket", "/run/objectstore-plugin/control.sock", "Unix socket of the control object-store plugin that external snapshots are deleted and copied through.")
-	snapshotLocation        = pflag.String("snapshot-location", "", "Base object-storage URI (for example gs://BUCKET/PREFIX/) that actor snapshots are stored under. Required unless the PerTemplateSnapshotLocation preview gate is enabled; with the gate, an actor template's snapshotConfig.storageLocation overrides it.")
+	snapshotLocation        = pflag.String("snapshot-location", "", "Base object-storage URI (for example gs://BUCKET/PREFIX/) that actor snapshots are stored under. For gs://, keep BUCKET and PREFIX within 338 characters together, or actors under it may each get a token from STS instead of a locally minted one. Required unless the PerTemplateSnapshotLocation preview gate is enabled; with the gate, an actor template's snapshotConfig.storageLocation overrides it.")
 
-	templateResyncInterval = pflag.Duration("template-resync-interval", 20*time.Second, fmt.Sprintf("Interval between actor template resyncs. Must be at least %s.", minResyncInterval))
+	templateResyncInterval    = pflag.Duration("template-resync-interval", 20*time.Second, fmt.Sprintf("Interval between actor template resyncs. Must be at least %s.", minResyncInterval))
+	templateReconcilerWorkers = pflag.Int("template-reconciler-workers", controlapi.DefaultTemplateReconcilerWorkers, "Number of concurrent workers per replica reconciling actor templates. Must be at least 1.")
 
 	showVersion  = pflag.Bool("version", false, "Print version and exit.")
 	previewFlags = pflag.StringSlice("preview", nil, "Preview gates to enable.")
@@ -136,7 +137,8 @@ func main() {
 		serverboot.Fatal(ctx, "Invalid PostgreSQL configuration", err)
 	}
 
-	if err := preview.Init(*previewFlags...); err != nil {
+	previewGates, err := preview.New(*previewFlags...)
+	if err != nil {
 		serverboot.Fatal(ctx, "Invalid --preview", err)
 	}
 
@@ -147,6 +149,9 @@ func main() {
 	slog.InfoContext(ctx, "ateapi starting", slog.String("version", version.Version))
 	if *templateResyncInterval < minResyncInterval {
 		serverboot.Fatal(ctx, "Invalid --template-resync-interval", fmt.Errorf("must be at least %s", minResyncInterval))
+	}
+	if *templateReconcilerWorkers < 1 {
+		serverboot.Fatal(ctx, "Invalid --template-reconciler-workers", errors.New("must be at least 1"))
 	}
 	if err := validateActorJWTIssuer(*actorJWTIssuer); err != nil {
 		serverboot.Fatal(ctx, "Invalid --actor-jwt-issuer", err)
@@ -160,7 +165,10 @@ func main() {
 		if err := resources.ValidateSnapshotLocation(*snapshotLocation); err != nil {
 			serverboot.Fatal(ctx, "Invalid --snapshot-location", err)
 		}
-	} else if !preview.IsEnabled(preview.GatePerTemplateSnapshotLocation) {
+		if err := resources.ValidateGCSLocationLength(*snapshotLocation); err != nil {
+			slog.WarnContext(ctx, "--snapshot-location is too long for locally minted GCS tokens. Actors whose prefix doesn't fit each get a token from STS, which counts against the STS quota", slog.Any("err", err))
+		}
+	} else if !previewGates.IsEnabled(preview.GatePerTemplateSnapshotLocation) {
 		serverboot.Fatal(ctx, "Missing --snapshot-location", fmt.Errorf("required unless the %s preview gate is enabled", preview.GatePerTemplateSnapshotLocation))
 	}
 
@@ -294,7 +302,7 @@ func main() {
 
 	cacheCtx, stopCaches := context.WithCancel(ctx)
 	defer stopCaches()
-	srv, err := server.New(cacheCtx, server.Config{
+	srv, err := server.New(cacheCtx, shutdownCtx, server.Config{
 		Store:                       persistence,
 		KubeClient:                  clientset,
 		SubstrateCRDClient:          ateClient,
@@ -312,7 +320,9 @@ func main() {
 		ActorIDCAs:                  actorIDCAPool,
 		DefaultEgressGatewayAddress: *defaultEgressGatewayAddress,
 		TemplateResyncInterval:      *templateResyncInterval,
+		TemplateReconcilerWorkers:   *templateReconcilerWorkers,
 		IncludeErrorDebugInfo:       config.GetIncludeErrorDebugInfo(),
+		PreviewGates:                previewGates,
 		Meter:                       otel.Meter("ateapi"),
 	})
 	if err != nil {

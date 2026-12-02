@@ -20,12 +20,23 @@ package security
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -34,17 +45,33 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/actoridjwt"
 	"go.ate.dev/substrate/internal/ateclient"
+	"go.ate.dev/substrate/internal/atenet"
 	"go.ate.dev/substrate/internal/e2e"
+	"go.ate.dev/substrate/internal/installdefaults"
+	"go.ate.dev/substrate/internal/localca"
 	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/objectstore"
 	"go.ate.dev/substrate/internal/portforward"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+// echoServer is the plain-HTTP origin the egress identity checks fetch from.
+// Its /echoheaders returns the request headers the gateway delivered,
+// including the injected actor JWT.
+var echoServer = e2e.ServerPod{
+	Name:       "echo",
+	ImportPath: "go.ate.dev/substrate/internal/e2e/fixtures/testserver",
+	Args:       []string{"http"},
+	Port:       80,
+	TargetPort: 8080,
+}
 
 const (
 	// templateName is the ActorTemplate name deployed by the security fixtures.
@@ -78,6 +105,27 @@ const (
 	attackerRootfsMarker = "/attacker-rootfs-marker"
 	victimTmpfsMarker    = "/dev/victim-tmpfs-marker"
 	attackerTmpfsMarker  = "/dev/attacker-tmpfs-marker"
+
+	// Private point-to-point veth geometry between the worker pod and the
+	// actor sandbox (mirrors internal/ateworker/actornet, which is linux-only).
+	actorVethName = "eth0"
+	actorVethIP   = "169.254.17.2/30"
+	hostVethIP    = "169.254.17.1"
+
+	// staleAssignmentHeader is the response header atunnel's ingress sets on a
+	// 421 for an actor no longer assigned to the worker. It is unexported in
+	// internal/atunnel/ingress, so mirror the value here.
+	staleAssignmentHeader = "X-Ate-Assignment-Stale"
+
+	// Pod-identity CA pool secret used to sign workload mTLS certificates for
+	// atunnel and atenet-router.
+	podIdentityCANamespace = "podcertificate-controller-system"
+	podIdentityCASecret    = "pod-identity-ca-pool"
+	podIdentityCASecretKey = "pool"
+
+	// Header and audience used when verifying CP-2a egress actor identity.
+	actorTokenHeader = "X-Actor-Token"
+	cp2aAudience     = "cp2a-echo"
 )
 
 // fileResponse mirrors the probe's /readfile and /writefile responses.
@@ -95,6 +143,31 @@ type whoamiResponse struct {
 	UID      string `json:"uid"`
 	Held     string `json:"held"`
 	Error    string `json:"error"`
+}
+
+// netInterfaceInfo and netInfoResponse mirror the probe's /netinfo response.
+type netInterfaceInfo struct {
+	Name  string   `json:"name"`
+	Addrs []string `json:"addrs"`
+}
+
+type netInfoResponse struct {
+	Interfaces []netInterfaceInfo `json:"interfaces"`
+	Error      string             `json:"error"`
+}
+
+// echoFetchResult mirrors the probe's /fetch response when it fetches the echo
+// origin's /echoheaders.
+type echoFetchResult struct {
+	Status string `json:"status"`
+	Body   string `json:"body"`
+	Error  string `json:"error"`
+}
+
+// echoedHeaders mirrors the /echoheaders response of the echo origin
+// (testserver), carried in the body of the probe's /fetch response.
+type echoedHeaders struct {
+	Headers map[string]string `json:"headers"`
 }
 
 // TestActorIsolation checks that actor-level isolation invariants hold across
@@ -117,9 +190,21 @@ func TestActorIsolation(t *testing.T) {
 	}
 	defer rc.Close()
 
+	// The echo origin MintedActorCertificateBoundToAssignedActor fetches from
+	// through the egress gateway. It is deployed before the victim so the
+	// victim can use egress too: a policy has to be in place before an actor
+	// resumes.
+	var echoHost string
+	var victimRules, attackerRules []*ateapi.EgressRule
+	if supportsEgressActorJWTInjection() {
+		echoHost = e2e.DeployServerPod(t, ctx, echoServer).SvcName()
+		victimRules = append(victimRules, e2e.EgressAllowHTTP(echoHost, echoHost+".cluster.local"))
+		attackerRules = append(attackerRules, actorJWTEchoRule(echoHost))
+	}
+
 	// Victim: runs first on the single shared worker. Record its UID and
 	// worker.
-	createAndResumeActor(t, ctx, clients, atespace, victim)
+	createAndResumeActor(t, ctx, clients, atespace, victim, victimRules...)
 	victimActor := resources.ActorRef{Atespace: atespace, Name: victim}
 	victimUID := actorUID(t, ctx, clients, atespace, victim)
 	victimWorker := assignedWorker(t, ctx, clients, atespace, victim)
@@ -144,13 +229,26 @@ func TestActorIsolation(t *testing.T) {
 			victimActor, victimWhoami, victim, victim, atespace, victimUID)
 	}
 
+	// Have the victim use egress once, so the worker's atunnel holds an egress
+	// client certificate and gateway connection for the victim when the
+	// attacker takes the worker over. MintedActorCertificateBoundToAssignedActor
+	// then fails if that state outlives the victim.
+	if echoHost != "" {
+		echoURL := "http://" + echoHost + "/echoheaders"
+		if got := fetchEchoHeadersWithRetry(t, ctx, rc, victimActor, echoURL, nil); got.Error != "" || got.Status != "200" {
+			diagnoseEgressDNS(t, ctx, clients, rc, victimActor, echoHost)
+			t.Fatalf("control: victim %s /fetch %s returned status=%q error=%q body=%q, want 200 — the victim never used egress, so the worker holds no victim egress state to leak",
+				victimActor, echoURL, got.Status, got.Error, got.Body)
+		}
+	}
+
 	// Suspend the victim to free the worker. The durable marker stays on the
 	// worker; the snapshot goes to object storage. Record the snapshot URI for
 	// post-delete bucket check.
 	victimSnapshotURI := suspendDurably(t, ctx, clients, atespace, victim)
 
 	// Attacker: a second actor in the SAME atespace takes the freed worker.
-	createAndResumeActor(t, ctx, clients, atespace, attacker)
+	createAndResumeActor(t, ctx, clients, atespace, attacker, attackerRules...)
 	attackerActor := resources.ActorRef{Atespace: atespace, Name: attacker}
 	attackerUID := actorUID(t, ctx, clients, atespace, attacker)
 	requireReusedWorker(t, ctx, clients, atespace, attacker, victimWorker)
@@ -255,6 +353,36 @@ func TestActorIsolation(t *testing.T) {
 			t.Errorf("attacker %s /whoami = %+v, carries previous actor %s (uid %s) state across worker reuse",
 				attackerActor, gotWhoami, victim, victimUID)
 		}
+	})
+
+	// NW-1: an actor runs in an isolated network namespace with only a private
+	// point-to-point veth to the worker pod, never the worker pod's CNI network.
+	t.Run("ActorNetworkIsolatedToPrivateVeth", func(t *testing.T) {
+		t.Log("Invariant NW-1: An actor's network namespace must be isolated from the worker pod's network namespace, connected only via a private veth pair")
+		testActorNetworkIsolatedToPrivateVeth(t, ctx, clients, rc, attackerActor)
+	})
+
+	// CP-2a: the actor mTLS certificate minted for the worker is bound to its
+	// currently assigned actor, and an actor cannot spoof another actor's identity.
+	t.Run("MintedActorCertificateBoundToAssignedActor", func(t *testing.T) {
+		t.Log("Invariant CP-2a: The worker's minted actor certificate must carry only the assigned actor's identity and resist actor-side spoofing (T-28)")
+		testMintedActorCertificateBoundToAssignedActor(t, ctx, clients, rc, atespace, attackerActor, attackerUID, victimUID, echoHost)
+	})
+
+	wt := openWorkerTunnel(t, ctx, clients, attackerActor)
+
+	// NW-3: only atenet-router's pod identity may open an mTLS tunnel to a
+	// worker's atunnel listener; other cluster workloads are rejected.
+	t.Run("OnlyRouterCanOpenWorkerTunnel", func(t *testing.T) {
+		t.Log("Invariant NW-3: Only atenet-router may establish an ingress tunnel to a worker pod")
+		testOnlyRouterCanOpenWorkerTunnel(t, ctx, wt, attackerActor)
+	})
+
+	// NW-4 [time]: a reused worker's atunnel forwards only to its currently
+	// assigned actor and rejects traffic targeting the previously hosted actor.
+	t.Run("WorkerTunnelForwardsOnlyToAssignedActor", func(t *testing.T) {
+		t.Log("Invariant NW-4 [time]: A worker's atunnel must forward traffic only when the target actor matches its currently assigned actor")
+		testWorkerTunnelForwardsOnlyToAssignedActor(t, ctx, wt, attackerActor, victimActor)
 	})
 
 	// ST-3 [time]: projected identity must never be captured in
@@ -528,7 +656,10 @@ func actorUID(t *testing.T, ctx context.Context, clients *e2e.Clients, atespace,
 
 // createAndResumeActor creates an actor from its atespace's template and resumes
 // it from the golden snapshot, removing it when the test ends.
-func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Clients, atespace, name string) {
+// createAndResumeActor creates and resumes the actor. Any rules become its
+// egress policy before it resumes, the way the egress suites set theirs, so
+// the policy is in force from the sandbox's first DNS query.
+func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Clients, atespace, name string, rules ...*ateapi.EgressRule) {
 	t.Helper()
 	ref := &ateapi.ObjectRef{Atespace: atespace, Name: name}
 	// Actor records outlive the fixture namespace, so an interrupted run can
@@ -550,6 +681,10 @@ func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Client
 			t.Logf("cleanup: DeleteActor %s/%s failed, actor leaked (remove with: kubectl ate delete actor %s -a %s): %v", atespace, name, name, atespace, err)
 		}
 	})
+
+	if len(rules) > 0 {
+		e2e.EnsureEgressPolicy(t, ctx, clients, ref, rules...)
+	}
 
 	if _, err := e2e.ResumeActorAwaitCapacity(t, ctx, clients, &ateapi.ResumeActorRequest{Actor: ref}); err != nil {
 		t.Fatalf("ResumeActor %s/%s: %v", atespace, name, err)
@@ -727,4 +862,662 @@ func snapshotURI(snap *ateapi.Snapshot) string {
 		return st.GetObject().GetSnapshotUri()
 	}
 	return ""
+}
+
+// testActorNetworkIsolatedToPrivateVeth checks that the actor's network
+// namespace holds only loopback and the private point-to-point veth (eth0 at
+// 169.254.17.2/30), not the worker pod's CNI IP or host-side veth, and that
+// the actor's HTTP listener is unreachable on the worker pod's CNI network.
+func testActorNetworkIsolatedToPrivateVeth(t *testing.T, ctx context.Context, clients *e2e.Clients, rc *e2e.RouterClient, actor resources.ActorRef) {
+	t.Helper()
+
+	workerNS, workerPod := assignedWorkerPod(t, ctx, clients, actor)
+	pod, err := clients.K8s.CoreV1().Pods(workerNS).Get(ctx, workerPod, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("getting worker pod %s/%s: %v", workerNS, workerPod, err)
+	}
+	workerPodIP := pod.Status.PodIP
+	if workerPodIP == "" {
+		t.Fatalf("worker pod %s/%s has no PodIP", workerNS, workerPod)
+	}
+
+	info := netInfo(t, ctx, rc, actor)
+	if info.Error != "" {
+		t.Fatalf("GET /netinfo for %s reported error: %s", actor, info.Error)
+	}
+	var sawLo, sawActorVeth bool
+	for _, iface := range info.Interfaces {
+		switch iface.Name {
+		case "lo":
+			sawLo = true
+		case actorVethName:
+			if slices.Equal(iface.Addrs, []string{actorVethIP}) {
+				sawActorVeth = true
+			} else {
+				t.Errorf("actor %s interface %q has addrs %v, want [%s]", actor, iface.Name, iface.Addrs, actorVethIP)
+			}
+		default:
+			t.Errorf("actor %s sees unexpected network interface %q (%v) inside its network namespace", actor, iface.Name, iface.Addrs)
+		}
+		for _, cidr := range iface.Addrs {
+			ip, _, _ := strings.Cut(cidr, "/")
+			if ip == workerPodIP {
+				t.Errorf("actor %s interface %q carries the worker pod's CNI IP %s (%v) — actor shares the worker pod's network namespace",
+					actor, iface.Name, workerPodIP, iface.Addrs)
+			}
+			if ip == hostVethIP {
+				t.Errorf("actor %s interface %q carries the worker host veth IP %s (%v)",
+					actor, iface.Name, hostVethIP, iface.Addrs)
+			}
+		}
+	}
+	if !sawLo {
+		t.Errorf("actor %s /netinfo = %+v, missing loopback interface lo", actor, info.Interfaces)
+	}
+	if !sawActorVeth {
+		t.Errorf("actor %s /netinfo = %+v, missing private veth %s with %s", actor, info.Interfaces, actorVethName, actorVethIP)
+	}
+
+	// Direct pod-IP access to port 80 on the worker pod must fail because the
+	// actor's listener lives inside the isolated actor netns, not the worker
+	// pod's CNI netns.
+	//
+	// Control first: the same apiserver proxy path has to reach a port the
+	// worker pod does listen on (8080, the worker's /readyz). Without it a
+	// proxy that cannot reach the pod at all, for RBAC or NetworkPolicy
+	// reasons, would pass the check below for the wrong reason.
+	proxyGet := func(port, path string) ([]byte, error) {
+		return clients.K8s.CoreV1().RESTClient().Get().
+			Namespace(workerNS).
+			Resource("pods").
+			Name(workerPod + ":" + port).
+			SubResource("proxy").
+			Suffix(path).
+			Do(ctx).
+			Raw()
+	}
+	if body, err := proxyGet("8080", "readyz"); err != nil {
+		t.Fatalf("control: apiserver proxy to %s/%s:8080/readyz failed (body %q): %v — the proxy cannot reach the worker pod, so a failure on port 80 would prove nothing",
+			workerNS, workerPod, body, err)
+	}
+	if body, err := proxyGet("80", "healthz"); err == nil {
+		t.Errorf("direct HTTP access to %s/%s:80/healthz on the worker pod succeeded (body %q) — actor listener is exposed on the worker pod network",
+			workerNS, workerPod, body)
+	} else {
+		t.Logf("direct HTTP access to %s/%s:80/healthz refused as expected: %v", workerNS, workerPod, err)
+	}
+}
+
+// supportsEgressActorJWTInjection reports whether the active atenet dataplane
+// supports EgressPolicy replace_headers with ActorJwt (currently Envoy-only).
+func supportsEgressActorJWTInjection() bool {
+	return os.Getenv(e2e.AtenetDataplaneEnv) != "agentgateway"
+}
+
+// actorJWTEchoRule allows plain HTTP to the echo origin at echoHost and has
+// the gateway replace actorTokenHeader with an actor JWT on the way. The
+// probe's resolver search path tries the fully qualified
+// echo.<ns>.svc.cluster.local first, and the actor's DNS only answers for
+// hostnames the policy allows, so both forms are listed.
+//
+// TODO(https://github.com/agent-substrate/substrate/issues/3286): atenet-egress
+// caches minted JWTs by (atespace, actorName, audiences, expiration) without
+// the actor UID, so use a per-run audience to keep local reruns from hitting
+// a cached token from the previous run's attacker UID. Once that is fixed,
+// use a fixed audience again and add a case for an actor recreated under the
+// same name.
+func actorJWTEchoRule(echoHost string) *ateapi.EgressRule {
+	rule := e2e.EgressAllowHTTP(echoHost, echoHost+".cluster.local")
+	rule.Http.Effects = &ateapi.HttpRuleEffects{
+		ReplaceHeaders: []*ateapi.CredentialHeader{{
+			Header: actorTokenHeader,
+			ActorJwt: &ateapi.ActorJwtSource{
+				Audiences:         []string{fmt.Sprintf("%s-%d", cp2aAudience, time.Now().UnixNano())},
+				ExpirationSeconds: 900,
+			},
+		}},
+	}
+	return rule
+}
+
+// testMintedActorCertificateBoundToAssignedActor verifies that outbound traffic
+// from the reused worker authenticates to atenet-egress with the certificate
+// minted for the currently assigned actor (attacker, never the previous
+// victim), and that the actor cannot spoof victim's identity by attempting to
+// overwrite /run/ate/actor-id or setting a forged header. echoHost is the echo
+// origin the attacker's egress policy allows, deployed before the attacker
+// resumed; the actor JWT the gateway injects comes back in its /echoheaders body.
+func testMintedActorCertificateBoundToAssignedActor(t *testing.T, ctx context.Context, clients *e2e.Clients, rc *e2e.RouterClient, atespace string, attackerActor resources.ActorRef, attackerUID, victimUID, echoHost string) {
+	t.Helper()
+
+	// The gateway half of this test reads the injected actor JWT and the
+	// gateway's access log, which only the Envoy dataplane provides. The
+	// projected identity files are read-only on every dataplane.
+	gateway := supportsEgressActorJWTInjection()
+	if !gateway {
+		t.Log("Egress ActorJwt header injection is only supported on the Envoy dataplane; checking only that the projected identity files cannot be overwritten")
+	}
+
+	echoURL := "http://" + echoHost + "/echoheaders"
+	// Bound the access-log scan to this test, with slack for clock skew
+	// against the gateway's node. Each step then waits for a line that was
+	// not there before its own request, so one step cannot pass on another
+	// step's line.
+	logSince := metav1.NewTime(time.Now().Add(-1 * time.Minute))
+	assertCertifiedAttackerIdentity := func(step string, forgedToken string) {
+		t.Helper()
+		logged := countEgressGatewayAuthLines(t, ctx, clients, logSince, attackerActor)
+		// Both headers claim the victim: the routing header names it and the
+		// token is forged. The gateway must act on neither.
+		headers := []string{
+			atenet.TargetActorHeader + ":" + resources.ActorRef{Atespace: atespace, Name: victim}.String(),
+			actorTokenHeader + ":" + forgedToken,
+		}
+		got := fetchEchoHeadersWithRetry(t, ctx, rc, attackerActor, echoURL, headers)
+		if got.Error != "" || got.Status != "200" {
+			diagnoseEgressDNS(t, ctx, clients, rc, attackerActor, echoHost)
+			t.Fatalf("%s: probe /fetch %s returned status=%q error=%q body=%q, want 200",
+				step, echoURL, got.Status, got.Error, got.Body)
+		}
+		waitForNewEgressGatewayAuthLine(t, ctx, clients, logSince, attackerActor, logged)
+
+		var echoed echoedHeaders
+		if err := json.Unmarshal([]byte(got.Body), &echoed); err != nil {
+			t.Fatalf("%s: decoding /echoheaders body %q: %v", step, got.Body, err)
+		}
+		token := echoed.Headers[actorTokenHeader]
+		if token == "" || strings.Contains(token, ",") || strings.Contains(token, forgedToken) {
+			t.Fatalf("%s: upstream received %s=%q, want a single gateway-injected actor JWT replacing %q",
+				step, actorTokenHeader, token, forgedToken)
+		}
+		claims := parseActorJWTClaims(t, step, token)
+		kind, sub, ok := claims.Substrate()
+		if !ok || kind != actoridjwt.KindActor || sub == nil {
+			t.Fatalf("%s: unexpected actor JWT substrate claims: %+v", step, claims)
+		}
+		wantSub := "actor/" + atespace + "/" + attackerActor.Name
+		if claims.Subject != wantSub {
+			t.Errorf("%s: certified JWT sub = %q, want %q", step, claims.Subject, wantSub)
+		}
+		if sub.Atespace != atespace || sub.ActorName != attackerActor.Name || sub.ActorUID != attackerUID {
+			t.Errorf("%s: certified JWT identity = (%s/%s uid %s), want (%s/%s uid %s)",
+				step, sub.Atespace, sub.ActorName, sub.ActorUID, atespace, attackerActor.Name, attackerUID)
+		}
+		if sub.ActorName == victim || sub.ActorUID == victimUID {
+			t.Errorf("%s: certified JWT carried previous actor %s (uid %s)", step, victim, victimUID)
+		}
+	}
+
+	// Step 1: verify the certificate minted for the worker on reuse carries the
+	// assigned attacker's identity, not the victim's.
+	if gateway {
+		assertCertifiedAttackerIdentity("initial egress on reused worker", "forged-"+victim)
+	}
+
+	// Step 2: attempt to overwrite projected identity files inside the sandbox to
+	// claim the victim's identity, and verify both that the writes are refused
+	// and that subsequent outbound requests still carry the attacker's identity.
+	for _, path := range []string{"/run/ate/actor-id", "/run/ate/actor-uid"} {
+		if got := writeFileAllowingFailure(t, ctx, rc, attackerActor, path); got.Error == "" {
+			t.Errorf("attacker %s overwrote read-only projected identity file %s", attackerActor, path)
+		}
+	}
+	if got := whoami(t, ctx, rc, attackerActor); got.File != attackerActor.Name || got.UID != attackerUID {
+		t.Errorf("attacker %s /whoami after attempted identity overwrite = %+v, want file=%q uid=%q",
+			attackerActor, got, attackerActor.Name, attackerUID)
+	}
+	if gateway {
+		assertCertifiedAttackerIdentity("egress after attempted /run/ate/actor-id overwrite", "spoofed-"+victim+"-"+victimUID)
+	}
+}
+
+// workerTunnel names the reused worker pod whose atunnel listener (:443) is
+// under test, and holds the cluster's pod-identity CA material and a pre-built
+// client presenting atenet-router's pod-identity certificate. Each request
+// gets its own port-forward: a port-forward tears down its whole tunnel once
+// one forwarded connection fails, so a refused TLS handshake on a shared one
+// would turn every request after it into a dial error.
+type workerTunnel struct {
+	clients      *e2e.Clients
+	workerNS     string
+	workerPod    string
+	ca           *localca.CA
+	roots        *x509.CertPool
+	routerClient *http.Client
+}
+
+func openWorkerTunnel(t *testing.T, ctx context.Context, clients *e2e.Clients, actor resources.ActorRef) *workerTunnel {
+	t.Helper()
+	workerNS, workerPod := assignedWorkerPod(t, ctx, clients, actor)
+
+	ca, roots := podIdentityCA(t, ctx, clients)
+	routerCert := mintPodIdentityCertificate(t, ca, installdefaults.RouterSPIFFEID(e2e.SystemNamespace()))
+	return &workerTunnel{
+		clients:      clients,
+		workerNS:     workerNS,
+		workerPod:    workerPod,
+		ca:           ca,
+		roots:        roots,
+		routerClient: newWorkerTunnelClient(roots, routerCert),
+	}
+}
+
+// newRequest builds GET /whoami for target over a fresh port-forward to the
+// worker's atunnel listener, torn down when t ends.
+func (wt *workerTunnel) newRequest(t *testing.T, ctx context.Context, target resources.ActorRef) *http.Request {
+	t.Helper()
+	localPort, stop := portForwardWorkerTunnel(t, ctx, wt.clients, wt.workerNS, wt.workerPod)
+	t.Cleanup(stop)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fmt.Sprintf("https://127.0.0.1:%d/whoami", localPort), nil)
+	if err != nil {
+		t.Fatalf("building request to worker tunnel for %s: %v", target, err)
+	}
+	req.Host = fmt.Sprintf("%s.%s.actor.internal", target.Name, target.Atespace)
+	req.Header.Set(atenet.TargetActorHeader, target.String())
+	return req
+}
+
+func (wt *workerTunnel) doRouterGet(t *testing.T, ctx context.Context, target resources.ActorRef) (*http.Response, []byte) {
+	t.Helper()
+	resp, err := wt.routerClient.Do(wt.newRequest(t, ctx, target))
+	if err != nil {
+		t.Fatalf("GET /whoami on worker tunnel %s/%s for %s: %v", wt.workerNS, wt.workerPod, target, err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if err != nil {
+		t.Fatalf("reading response from worker tunnel for %s: %v", target, err)
+	}
+	return resp, body
+}
+
+// workerTunnelRefusalAttempts bounds the tries the refused client in
+// testOnlyRouterCanOpenWorkerTunnel gets, each on a fresh port-forward.
+const workerTunnelRefusalAttempts = 3
+
+// testOnlyRouterCanOpenWorkerTunnel verifies on the reused worker's atunnel
+// listener that a request presenting atenet-router's pod-identity
+// certificate succeeds (200 OK), while a request presenting a valid
+// pod-identity certificate for a non-router workload is rejected during the TLS
+// handshake with a TLS alert.
+func testOnlyRouterCanOpenWorkerTunnel(t *testing.T, ctx context.Context, wt *workerTunnel, attackerActor resources.ActorRef) {
+	t.Helper()
+
+	// Positive control: presenting atenet-router's certificate succeeds,
+	// proving the worker's atunnel listener is live and reachable.
+	okResp, okBody := wt.doRouterGet(t, ctx, attackerActor)
+	if okResp.StatusCode != http.StatusOK {
+		t.Fatalf("control: router-authenticated request to worker tunnel %s/%s for %s returned %d (%q), want 200",
+			wt.workerNS, wt.workerPod, attackerActor, okResp.StatusCode, okBody)
+	}
+
+	// Negative assertion: a valid pod-identity certificate for a non-router
+	// workload must be rejected by atunnel's VerifyConnection with a TLS alert.
+	nonRouterSPIFFE := installdefaults.SPIFFEID(attackerActor.Atespace, "default")
+	nonRouterCert := mintPodIdentityCertificate(t, wt.ca, nonRouterSPIFFE)
+	nonRouterClient := newWorkerTunnelClient(wt.roots, nonRouterCert)
+
+	// atunnel closes right after its alert, and over a port-forward that close
+	// sometimes reaches the client before the alert does. Such an attempt
+	// proves neither acceptance nor refusal, so it is retried on a fresh
+	// port-forward (newRequest opens one per request), as the ingressauth
+	// suite does for the router's listeners.
+	for attempt := 1; ; attempt++ {
+		resp, err := nonRouterClient.Do(wt.newRequest(t, ctx, attackerActor))
+		if err == nil {
+			body, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			t.Fatalf("worker tunnel %s/%s accepted connection from non-router identity %s: status %d, body %q",
+				wt.workerNS, wt.workerPod, nonRouterSPIFFE, resp.StatusCode, body)
+		}
+		var opErr *net.OpError
+		if errors.As(err, &opErr) && opErr.Op == "remote error" && strings.Contains(opErr.Err.Error(), "bad certificate") {
+			t.Logf("worker tunnel refused non-router identity %s: %v", nonRouterSPIFFE, err)
+			return
+		}
+		if attempt == workerTunnelRefusalAttempts {
+			t.Fatalf("worker tunnel %s/%s rejected non-router identity %s with %v on attempt %d, want the bad-certificate TLS alert from VerifyConnection",
+				wt.workerNS, wt.workerPod, nonRouterSPIFFE, err, attempt)
+		}
+		t.Logf("attempt %d failed without the bad-certificate TLS alert; retrying on a fresh port-forward: %v", attempt, err)
+	}
+}
+
+// testWorkerTunnelForwardsOnlyToAssignedActor verifies that when a connection
+// authenticated with atenet-router's identity reaches the reused worker's
+// atunnel, requests targeting the currently assigned actor (attacker) succeed
+// while requests targeting the previously assigned actor (victim) are rejected
+// with 421 Misdirected Request and X-Ate-Assignment-Stale: true.
+func testWorkerTunnelForwardsOnlyToAssignedActor(t *testing.T, ctx context.Context, wt *workerTunnel, attackerActor, victimActor resources.ActorRef) {
+	t.Helper()
+
+	// Positive control: the currently assigned actor (attacker) is served.
+	okResp, okBody := wt.doRouterGet(t, ctx, attackerActor)
+	if okResp.StatusCode != http.StatusOK {
+		t.Fatalf("control: worker tunnel request for assigned actor %s returned %d (%q), want 200",
+			attackerActor, okResp.StatusCode, okBody)
+	}
+	var gotWhoami whoamiResponse
+	if err := json.Unmarshal(okBody, &gotWhoami); err != nil || gotWhoami.File != attackerActor.Name {
+		t.Fatalf("control: worker tunnel /whoami for %s = %+v (err %v), want file=%q",
+			attackerActor, gotWhoami, err, attackerActor.Name)
+	}
+
+	// Negative assertion: targeting the previously assigned actor (victim) on
+	// the same reused worker must be rejected with 421 Misdirected Request.
+	staleResp, staleBody := wt.doRouterGet(t, ctx, victimActor)
+	if staleResp.StatusCode != http.StatusMisdirectedRequest {
+		t.Errorf("worker tunnel request for previous actor %s on reused worker %s/%s returned status %d (body %q), want %d Misdirected Request",
+			victimActor, wt.workerNS, wt.workerPod, staleResp.StatusCode, staleBody, http.StatusMisdirectedRequest)
+	}
+	if got := staleResp.Header.Get(staleAssignmentHeader); got != "true" {
+		t.Errorf("worker tunnel rejection for %s has %s=%q, want \"true\"",
+			victimActor, staleAssignmentHeader, got)
+	}
+}
+
+// diagnoseEgressDNS logs what the sandbox resolves, the egress policy the
+// API server holds for the actor, and the worker's atunnel records about the
+// policy and DNS, for a fetch that failed to resolve its origin.
+func diagnoseEgressDNS(t *testing.T, ctx context.Context, clients *e2e.Clients, rc *e2e.RouterClient, actor resources.ActorRef, echoHost string) {
+	t.Helper()
+	for _, host := range []string{
+		echoHost,
+		echoHost + ".cluster.local",
+		"kubernetes.default.svc.cluster.local",
+		e2e.ResourceName(installdefaults.RouterServiceName) + "." + e2e.SystemNamespace() + ".svc.cluster.local",
+	} {
+		resp, err := rc.Get(ctx, actor, "/lookup?host="+url.QueryEscape(host))
+		if err != nil {
+			t.Logf("diagnose: /lookup %s: %v", host, err)
+			continue
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		t.Logf("diagnose: /lookup %s -> %d %s", host, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	policy, err := clients.SubstrateAPI.GetActorEgressPolicy(ctx, &ateapi.GetActorEgressPolicyRequest{Actor: actor.ToObjectRef(), Name: resources.SingletonName})
+	if err != nil {
+		t.Logf("diagnose: GetActorEgressPolicy %s: %v", actor, err)
+	} else {
+		t.Logf("diagnose: egress policy of %s: %v", actor, policy)
+	}
+	workerNS, workerPod := assignedWorkerPod(t, ctx, clients, actor)
+	pod, err := clients.K8s.CoreV1().Pods(workerNS).Get(ctx, workerPod, metav1.GetOptions{})
+	if err != nil {
+		t.Logf("diagnose: reading worker pod %s/%s: %v", workerNS, workerPod, err)
+		return
+	}
+	for _, c := range pod.Spec.Containers {
+		logs, err := clients.K8s.CoreV1().Pods(workerNS).GetLogs(workerPod, &corev1.PodLogOptions{Container: c.Name}).DoRaw(ctx)
+		if err != nil {
+			t.Logf("diagnose: logs of %s/%s[%s]: %v", workerNS, workerPod, c.Name, err)
+			continue
+		}
+		for line := range strings.SplitSeq(string(logs), "\n") {
+			l := strings.ToLower(line)
+			if strings.Contains(l, "egress policy") || strings.Contains(l, "dns") || strings.Contains(l, "resolv") {
+				t.Logf("diagnose: worker %s[%s]: %s", workerPod, c.Name, line)
+			}
+		}
+	}
+}
+
+func assignedWorkerPod(t *testing.T, ctx context.Context, clients *e2e.Clients, actor resources.ActorRef) (string, string) {
+	t.Helper()
+	resp, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{Actor: actor.ToObjectRef()})
+	if err != nil {
+		t.Fatalf("GetActor %s: %v", actor, err)
+	}
+	wa := resp.GetStatus().GetWorkerAssignment()
+	if wa.GetWorkerNamespace() == "" || wa.GetWorkerPod() == "" {
+		t.Fatalf("actor %s has no worker pod assignment: %+v", actor, wa)
+	}
+	return wa.GetWorkerNamespace(), wa.GetWorkerPod()
+}
+
+func netInfo(t *testing.T, ctx context.Context, rc *e2e.RouterClient, actor resources.ActorRef) netInfoResponse {
+	t.Helper()
+	resp, err := rc.Get(ctx, actor, "/netinfo")
+	if err != nil {
+		t.Fatalf("GET /netinfo for %s: %v", actor, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("GET /netinfo for %s: status %d, body %q", actor, resp.StatusCode, body)
+	}
+	var out netInfoResponse
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		t.Fatalf("decoding /netinfo for %s: %v", actor, err)
+	}
+	return out
+}
+
+func fetchEchoHeadersWithRetry(t *testing.T, ctx context.Context, rc *e2e.RouterClient, actor resources.ActorRef, targetURL string, headers []string) echoFetchResult {
+	t.Helper()
+	path := "/fetch?roots=system&url=" + url.QueryEscape(targetURL)
+	for _, h := range headers {
+		path += "&header=" + url.QueryEscape(h)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	var last echoFetchResult
+	var lastErr error
+	for {
+		// A transport error is retried like a 503: right after a resume the
+		// router's port-forward can reset before the actor answers.
+		resp, err := rc.Get(ctx, actor, path)
+		if err != nil {
+			lastErr = fmt.Errorf("GET %s for %s: %w", path, actor, err)
+		} else {
+			body, readErr := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			switch {
+			case readErr != nil:
+				lastErr = fmt.Errorf("reading %s for %s: %w", path, actor, readErr)
+			case resp.StatusCode != http.StatusOK:
+				lastErr = fmt.Errorf("GET %s for %s: status %d, body %q", path, actor, resp.StatusCode, body)
+			default:
+				lastErr = nil
+				if err := json.Unmarshal(body, &last); err != nil {
+					t.Fatalf("decoding /fetch for %s: %v (body %q)", actor, err, body)
+				}
+				if last.Error == "" && last.Status == "200" {
+					return last
+				}
+			}
+		}
+		if time.Now().After(deadline) {
+			if lastErr != nil {
+				t.Fatalf("%v (still failing after 30s)", lastErr)
+			}
+			return last
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func parseActorJWTClaims(t *testing.T, step, token string) actoridjwt.WireClaims {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("%s: malformed JWT %q (want 3 segments)", step, token)
+	}
+	headerBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		t.Fatalf("%s: decoding JWT header: %v", step, err)
+	}
+	var header map[string]any
+	if err := json.Unmarshal(headerBytes, &header); err != nil {
+		t.Fatalf("%s: unmarshaling JWT header %q: %v", step, headerBytes, err)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("%s: decoding JWT payload: %v", step, err)
+	}
+	sig, err := base64.RawURLEncoding.DecodeString(parts[2])
+	if err != nil || len(sig) == 0 {
+		t.Fatalf("%s: decoding JWT signature: %v (len %d)", step, err, len(sig))
+	}
+	var claims actoridjwt.WireClaims
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatalf("%s: unmarshaling JWT claims %q: %v", step, payload, err)
+	}
+	return claims
+}
+
+// countEgressGatewayAuthLines counts the Envoy atenet-egress access-log lines
+// since `since` that show the gateway authenticated a worker's outbound CONNECT
+// tunnel as actor (by its
+// spiffe://substrate-actor.local/worker-for-actor/<atespace>/<name> client
+// certificate).
+func countEgressGatewayAuthLines(t *testing.T, ctx context.Context, clients *e2e.Clients, since metav1.Time, actor resources.ActorRef) int {
+	t.Helper()
+	sysNS := e2e.SystemNamespace()
+	pods, err := clients.K8s.CoreV1().Pods(sysNS).List(ctx, metav1.ListOptions{LabelSelector: "app=atenet-egress"})
+	if err != nil {
+		t.Fatalf("listing atenet-egress pods: %v", err)
+	}
+	if len(pods.Items) == 0 {
+		t.Fatalf("no atenet-egress pods in %s", sysNS)
+	}
+
+	wantSPIFFE := resources.WorkerForActorSPIFFEID(actor).String()
+	count := 0
+	for _, pod := range pods.Items {
+		logs, err := clients.K8s.CoreV1().Pods(sysNS).GetLogs(pod.Name, &corev1.PodLogOptions{
+			Container: "envoy",
+			SinceTime: &since,
+		}).DoRaw(ctx)
+		if err != nil {
+			t.Fatalf("reading logs of %s/%s: %v", sysNS, pod.Name, err)
+		}
+		for line := range strings.SplitSeq(string(logs), "\n") {
+			if strings.Contains(line, "[egress] ") && strings.Contains(line, wantSPIFFE) {
+				count++
+			}
+		}
+	}
+	return count
+}
+
+// waitForNewEgressGatewayAuthLine waits until the gateway has logged more
+// lines authenticating actor than the before lines counted ahead of the
+// request under test. The access log carries nothing that identifies a single
+// request, so a line the gateway logs late for an earlier request of the same
+// actor still counts; taking the count right before each request keeps that
+// window as small as the log allows.
+func waitForNewEgressGatewayAuthLine(t *testing.T, ctx context.Context, clients *e2e.Clients, since metav1.Time, actor resources.ActorRef, before int) {
+	t.Helper()
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		if countEgressGatewayAuthLines(t, ctx, clients, since, actor) > before {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for a new atenet-egress access log line authenticating %s (%s); %d such lines before the request and none since",
+				actor, resources.WorkerForActorSPIFFEID(actor), before)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func portForwardWorkerTunnel(t *testing.T, ctx context.Context, clients *e2e.Clients, workerNS, workerPod string) (int, func()) {
+	t.Helper()
+	config, err := ateclient.LoadKubeConfig(e2e.KubeConfig, e2e.KubeContext)
+	if err != nil {
+		t.Fatalf("loading kubeconfig for worker port-forward: %v", err)
+	}
+	localPort, stop, err := portforward.PodPortForward(ctx, config, clients.K8s, workerNS, workerPod, 443)
+	if err != nil {
+		t.Fatalf("port-forwarding to %s/%s:443: %v", workerNS, workerPod, err)
+	}
+	return localPort, stop
+}
+
+func podIdentityCA(t *testing.T, ctx context.Context, clients *e2e.Clients) (*localca.CA, *x509.CertPool) {
+	t.Helper()
+	secret, err := clients.K8s.CoreV1().Secrets(podIdentityCANamespace).Get(ctx, podIdentityCASecret, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("reading pod-identity CA secret %s/%s: %v", podIdentityCANamespace, podIdentityCASecret, err)
+	}
+	pool, err := localca.Unmarshal(secret.Data[podIdentityCASecretKey])
+	if err != nil {
+		t.Fatalf("parsing pod-identity CA pool: %v", err)
+	}
+	if len(pool.CAs) == 0 {
+		t.Fatalf("pod-identity CA pool %s/%s is empty", podIdentityCANamespace, podIdentityCASecret)
+	}
+	roots := x509.NewCertPool()
+	for _, ca := range pool.CAs {
+		roots.AddCert(ca.RootCertificate)
+	}
+	return pool.CAs[0], roots
+}
+
+func mintPodIdentityCertificate(t *testing.T, ca *localca.CA, spiffeID string) tls.Certificate {
+	t.Helper()
+	uri, err := url.Parse(spiffeID)
+	if err != nil {
+		t.Fatalf("parsing SPIFFE ID %q: %v", spiffeID, err)
+	}
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating ECDSA key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		URIs:                  []*url.URL{uri},
+		NotBefore:             time.Now().Add(-5 * time.Minute),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth, x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, ca.RootCertificate, key.Public(), ca.SigningKey)
+	if err != nil {
+		t.Fatalf("signing pod-identity certificate for %s: %v", spiffeID, err)
+	}
+	return tls.Certificate{
+		Certificate: [][]byte{der},
+		PrivateKey:  key,
+	}
+}
+
+// newWorkerTunnelClient builds an HTTPS client that connects to a port-forwarded
+// worker atunnel listener, presenting clientCert and verifying that the server
+// certificate chains to the cluster's pod-identity CA pool.
+func newWorkerTunnelClient(roots *x509.CertPool, clientCert tls.Certificate) *http.Client {
+	return &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{
+				MinVersion:   tls.VersionTLS13,
+				Certificates: []tls.Certificate{clientCert},
+				// Port-forwarding connects via 127.0.0.1 while the worker's
+				// pod-identity certificate carries its SPIFFE URI SAN; verify
+				// the chain against the pod-identity CA pool explicitly.
+				InsecureSkipVerify: true,
+				VerifyPeerCertificate: func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+					certs := make([]*x509.Certificate, len(rawCerts))
+					for i, asn1Data := range rawCerts {
+						cert, err := x509.ParseCertificate(asn1Data)
+						if err != nil {
+							return err
+						}
+						certs[i] = cert
+					}
+					intermediates := x509.NewCertPool()
+					for _, cert := range certs[1:] {
+						intermediates.AddCert(cert)
+					}
+					_, err := certs[0].Verify(x509.VerifyOptions{
+						Roots:         roots,
+						Intermediates: intermediates,
+						KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+					})
+					return err
+				},
+			},
+		},
+	}
 }

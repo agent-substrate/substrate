@@ -18,15 +18,15 @@ created from. The exchange is private to this plugin, defined in
 On the node side, `node` mode on GCS dials that exchange, at
 `--exchange-address` through the ate-api-server Service, verified with
 `--exchange-ca-file` and `--exchange-server-name`. Each `FetchSnapshot` or
-`UploadSnapshot` runs on a storage client built with the actor's token. The
-token and the client are cached under the JWT they were obtained for, never
-under a claim read out of it, while at least twenty minutes remain, so the
-transfers that follow one another for an actor share connections. A client
-that leaves the cache is not closed, its connections close once idle. A request
-GCS refuses with a cached token is retried once with a token the exchange
-re-derives, and a second refusal is `PERMISSION_DENIED`. A transfer without
-`actor_jwt` is `INVALID_ARGUMENT` on GCS. S3 ignores the field and transfers
-with the pod's own credentials.
+`UploadSnapshot` runs on a storage client built with the actor's token over a
+shared HTTP/2 transport pool. The token and the client are cached under the JWT
+they were obtained for, never under a claim read out of it, while at least
+twenty minutes remain. A client that leaves the cache is not closed, so an
+in-flight transfer finishes on the shared pool. A request GCS refuses with a
+cached token is retried once with a token the exchange re-derives, and a second
+refusal is `PERMISSION_DENIED`. A transfer without `actor_jwt` is
+`INVALID_ARGUMENT` on GCS. S3 ignores the field and transfers with the pod's
+own credentials.
 
 The JWT is the one ate-api-server mints for atelet through
 `WorkerService.MintWorkerActorJwt`, with the audience named on the
@@ -69,8 +69,11 @@ This binary's, GCS and S3:
   that is the seam between its backends.
 - `internal/objectstoreplugin/gcsboundary`: grants to Credential Access Boundary
   rules.
-- `internal/objectstoreplugin/gcsissuer`: the GCS `Issuer`, STS exchange and
-  token cache.
+- `internal/objectstoreplugin/gcsissuer`: the GCS `Issuer`, one STS exchange
+  per source token, local minting, an STS exchange per actor for a boundary
+  too large to mint locally, and the token cache.
+- `internal/proto/clientsideboundarypb`: the Credential Access Boundary
+  `gcsissuer` encrypts into each token, in Google's format.
 - `internal/objectstoreplugin/exchangeclient`: the node side on GCS, the
   exchange call and the cache of tokens and storage clients per JWT. The
   `Credentials` interface in `internal/objectstoreplugin` is its seam.

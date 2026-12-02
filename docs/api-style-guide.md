@@ -340,14 +340,21 @@ allow external controllers and upstream systems / automations to react to resour
 Custom methods are for operations that don't map cleanly to CRUD: lifecycle transitions (Suspend, Resume, Revert), long-running actions, or commands with side effects that standard Update semantics would misrepresent.
 
 ```proto
-rpc SuspendActor(SuspendActorRequest) returns (SuspendActorResponse) {}
+rpc ResumeActor(ResumeActorRequest) returns (ResumeActorResponse) {}
 
-message SuspendActorRequest {
+message ResumeActorRequest {
+  message Options {
+    int64 version = 1;
+    string uid = 2;
+  }
+
   ObjectRef actor = 1;
+  Options options = 2;
 }
 
-message SuspendActorResponse {
+message ResumeActorResponse {
   Actor actor = 1;
+  bool resumed = 2;
 }
 ```
 
@@ -357,6 +364,7 @@ Rules:
 - Request message name **must** match the RPC name with a `Request` suffix.
 - The request **must** identify the target resource using an `ObjectRef` field (for both atespace-scoped and global-scoped resources).
 - Response message name **must** match the RPC name with a `Response` suffix. A custom method **must not** return the resource directly; put it in a field of the response, so method-specific output can be added later (e.g., `ResumeActorResponse.resumed`).
+- Cross-cutting control fields (such as `version` and `uid` preconditions, dry-run, or idempotency controls) belong in an optional `options` field typed as a nested `message Options` inside the request message. Method-specific inputs stay at the top level of the request (e.g., `MintActorJwtRequest.audiences`). `SuspendActorRequest.options` is an exception for `v1.0.0` compatibility: it uses the top-level `SuspendOptions` message, which also keeps `mode` where it shipped.
 
 ---
 
@@ -553,7 +561,7 @@ updated, err := client.UpdateActor(ctx, &UpdateActorRequest{
 
 - `version` and `uid` are control fields managed by the server, not mutable fields. A client echoes them back as guards, it never edits them.
 - Both are **required**: an update that leaves `version` (0) or `uid` ("") unset is rejected with `INVALID_ARGUMENT`. There is no blind by-name update. A client that has not read the resource cannot update it; a client that has read it already holds both values.
-- The requirement is on Update only. Delete's guards stay optional (below), and Create assigns both fields rather than checking them.
+- The requirement is on Update only. The guards of Delete and of custom methods stay optional (below), and Create assigns both fields rather than checking them.
 
 - Modify what you read, do not reconstruct it: step 2 above mutates the message the server returned rather than assembling a new `Actor`. 
    - This matters when the server is newer than the client: a reconstructed message does not carry the fields the client does not recognize, and an update that omits an immutable field is rejected rather than silently rewriting it.
@@ -574,12 +582,26 @@ message DeleteOptions {
 }
 ```
 
+**Custom methods:** the guards are `version` and `uid` fields in the request's `options` message (a nested `Options` message on the request, or `SuspendOptions` on `SuspendActorRequest` for `v1.0.0` compatibility). The server checks them against the resource it is about to act on, before any early return for a resource already in the requested state:
+
+```proto
+message ResumeActorRequest {
+  message Options {
+    int64  version = 1; // 0  = skip
+    string uid     = 2; // "" = skip
+  }
+
+  ObjectRef actor   = 1;
+  Options   options = 2;
+}
+```
+
 **Server behavior (applies to `version` and `uid` alike):**
 - If the client provides a `version` or `uid` that does not match the server's current value: return `ABORTED`.
 - On Update, if the client omits either guard: return `INVALID_ARGUMENT`. The request is malformed, so this is decided before the resource is read.
-- On Delete, if the client omits a guard: skip that check.
+- On Delete or a custom method, if the client omits a guard: skip that check.
 
-So Update never gives last-writer-wins, while Delete still does by default.
+So Update never gives last-writer-wins, while Delete and custom methods still do by default.
 
 ---
 
@@ -668,7 +690,7 @@ All fields of all APIs must be validated.  We use
 
 ## 11. Annotations
 
-Resources and methods carry proto options that say which messages are resources, how they nest, and which resource each RPC operates on.
+Resources, methods, and fields carry proto options that say which messages are resources, how they nest, which resource each RPC operates on, and which elements are in preview.
 
 ### 11.1 Resources
 
@@ -731,6 +753,36 @@ Rules:
 - `resource` is the resource's message name, and that message **must** carry a `(resource)` option.
 - A subresource's method names the subresource, not its parent: `EgressPolicy` for `GetActorEgressPolicy`.
 
+### 11.3 Preview gates
+
+A method or field that is part of a preview feature **must** name its gate:
+
+```proto
+rpc ResizeActor(ResizeActorRequest) returns (ResizeActorResponse) {
+  option (method) = {
+    resource : "Actor"
+    preview_gate : { name : "MyFeature" }
+  };
+}
+
+// +k8s:ifDisabled(MyFeature)=+k8s:forbidden
+// +k8s:optional
+MyFeatureConfig my_feature = 7 [ (field).preview_gate.name = "MyFeature" ];
+
+// +k8s:optional
+MyFeatureStatus my_feature_status = 4 [ (field).preview_gate = {
+  name : "MyFeature"
+  allow_when_disabled : true
+} ];
+```
+
+Rules:
+- The gate **must** be declared in `internal/preview`.
+- A field with preview gate `<Gate>` **must** also have `+k8s:ifDisabled(<Gate>)=+k8s:forbidden`, and vice versa, unless the gate sets `allow_when_disabled`.
+- A field the server writes, such as one in `status`, **must** set `allow_when_disabled` and **must not** have the `ifDisabled` tag.
+
+See [Preview gates](dev/preview-gates.md) for how gates are enforced.
+
 ---
 
 ## 12. Sensitive Fields (`debug_redact`)
@@ -781,7 +833,7 @@ Selector worker_selector = 2;
 1. **Summary**: the first paragraph, one or two sentences saying what the element is or does. It stands on its own: a reader who stops after it knows what the element is for. Every element's comment starts with one, fields and enum values included.
 2. **Details**: any further paragraphs, for what a user needs beyond the summary, such as constraints, defaults, and how the element interacts with others.
 3. **Internal notes**: text for API maintainers rather than API users, such as why a bound was chosen or a `TODO`, wrapped in `(--` and `--)`, as in [AIP-192](https://google.aip.dev/192#internal-comments). A note may span lines and may sit anywhere before the directives, including between paragraphs. Only the note is left out of the API's documentation. Text after it is still documented.
-4. **Directives**: the `+k8s:` validation directives (see section #10) and `+ate:` tags such as `+ate:preview` (see [Preview Gates](dev/preview-gates.md)), last. Nothing may follow them: a `#` note on a directive stays on that directive's line.
+4. **Directives**: the `+k8s:` validation directives (see section #10), last. Nothing may follow them: a `#` note on a directive stays on that directive's line.
 
 ### 13.2 Formatting
 

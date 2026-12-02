@@ -55,11 +55,23 @@ data:
     admin:
       address:
         # Loopback only. The admin API is unauthenticated and includes
-        # /quitquitquit, /drain_listeners, /runtime_modify and /config_dump,
-        # so it must not be reachable on the pod IP. The ext_proc sidecar's
-        # drain sequence dials it on 127.0.0.1; the kubelet probes go through
-        # the envoy_metrics listener below.
+        # /drain_listeners and /runtime_modify, so it must not be reachable on
+        # the pod IP. The ext_proc sidecar's drain sequence dials it on
+        # 127.0.0.1; the kubelet probes go through the envoy_metrics listener
+        # below.
         socket_address: { address: 127.0.0.1, port_value: 15000 }
+      # Any other admin path, such as /quitquitquit or /config_dump, answers
+      # 403. Envoy matches an entry against the path with its query string, so
+      # a path that takes parameters needs a prefix.
+      allow_paths:
+      # The gateway needs these four to run and to shut down.
+      - exact: /ready             # Read-only. The kubelet probes.
+      - prefix: /stats            # Read-only. Scrapes and the drain sequence.
+      - exact: /healthcheck/fail  # The drain sequence.
+      - prefix: /drain_listeners  # The drain sequence.
+      # Operators use these two for the access_log runtime keys.
+      - exact: /runtime           # Read-only.
+      - prefix: /runtime_modify   # Sets any runtime key.
 
     # /runtime_modify writes to the admin layer.
     layered_runtime:
@@ -859,7 +871,7 @@ data:
         # The gateway resolves the SNI itself and relays the bytes to it unread,
         # on the port the actor dialed. The address the actor dialed plays no
         # part: an SNI only authorizes a dial to the name it claims
-        # (docs/network-egress.md).
+        # (docs/guides/egress-traffic.md).
         - name: egress_passthrough
           filters:
           - name: envoy.filters.network.sni_dynamic_forward_proxy
@@ -1125,6 +1137,14 @@ data:
             name: 25   # TCP_NOTSENT_LOWAT
             int_value: 16384
             state: STATE_PREBIND
+        # Sized like egress_forward_proxy. A streaming call counts toward
+        # max_requests until it ends.
+        circuit_breakers:
+          thresholds:
+          - priority: DEFAULT
+            max_connections: 65536
+            max_pending_requests: 65536
+            max_requests: 65536
         cluster_type:
           name: envoy.clusters.dynamic_forward_proxy
           typed_config:
@@ -1254,6 +1274,13 @@ data:
             name: 25   # TCP_NOTSENT_LOWAT
             int_value: 16384
             state: STATE_PREBIND
+        # Sized like egress_forward_proxy, for the same reason.
+        circuit_breakers:
+          thresholds:
+          - priority: DEFAULT
+            max_connections: 65536
+            max_pending_requests: 65536
+            max_requests: 65536
         cluster_type:
           name: envoy.clusters.dynamic_forward_proxy
           typed_config:
