@@ -252,11 +252,6 @@ spec:
 		return fmt.Errorf("while patching the csi-hostpathplugin StatefulSet: %w", err)
 	}
 
-	log.Infof("Creating the csi-hostpath-sc StorageClass...")
-	if err := e.Kube.ApplyPath(ctx, driverDir+"/examples/csi-storageclass.yaml"); err != nil {
-		return err
-	}
-
 	log.Infof("Waiting for the CSI hostpath and proxy pods to be ready...")
 	for _, name := range []string{"csi-hostpathplugin", "csi-hostpath-socat"} {
 		if err := e.Kube.RolloutStatus(ctx, kube.KindStatefulSet, "default", name, e.Cfg.WaitTimeout(BootstrapTimeout)); err != nil {
@@ -537,13 +532,6 @@ spec:
 		return fmt.Errorf("while patching the csi-nfs-controller Deployment: %w", err)
 	}
 
-	// The driver resolves the server's DNS name at provisioning time, so the
-	// StorageClass can be created before the NFS server has an address.
-	log.Infof("Creating the csi-nfs-sc StorageClass...")
-	if err := e.Kube.ApplyPath(ctx, deployDir+"/example/storageclass-nfs.yaml"); err != nil {
-		return err
-	}
-
 	log.Infof("Waiting for the NFS server and CSI driver to be ready...")
 	if err := e.Kube.RolloutStatus(ctx, kube.KindDeployment, "default", "nfs-server", e.Cfg.WaitTimeout(BootstrapTimeout)); err != nil {
 		return err
@@ -595,7 +583,7 @@ func (e *Env) deleteService(ctx context.Context, namespace, name string) error {
 func (e *Env) deleteStorageClass(ctx context.Context, name string) error {
 	err := e.Kube.Typed.StorageV1().StorageClasses().Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("while deleting storageclass %s: %w", name, err)
+		return fmt.Errorf("while deleting StorageClass %s: %w", name, err)
 	}
 	return nil
 }

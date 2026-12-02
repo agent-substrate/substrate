@@ -17,15 +17,21 @@ package steps
 import (
 	"context"
 	"fmt"
+	"maps"
+	"os"
+	"slices"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"sigs.k8s.io/yaml"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
 	"go.ate.dev/substrate/internal/ateclient"
 	"go.ate.dev/substrate/internal/preview"
@@ -56,23 +62,268 @@ func EnsureAtespace(ctx context.Context, client *ateclient.Client, atespace stri
 	return err
 }
 
+// unmarshalProtoManifest parses a single protojson-shaped YAML or JSON
+// document into dst. Parsing is strict so typos fail instead of being dropped.
+func unmarshalProtoManifest(manifest []byte, dst proto.Message) error {
+	jsonData, err := yaml.YAMLToJSON(manifest)
+	if err != nil {
+		return fmt.Errorf("invalid YAML: %w", err)
+	}
+	if string(jsonData) == "null" {
+		return fmt.Errorf("manifest is empty")
+	}
+	return protojson.Unmarshal(jsonData, dst)
+}
+
 // ActorTemplateFromManifest parses a single protojson-shaped YAML or JSON
 // document into an ActorTemplate, as `kubectl ate create actor-template`
 // does. Parsing is strict: unknown fields are an error, so typos don't
 // silently drop configuration.
 func ActorTemplateFromManifest(manifest []byte) (*ateapi.ActorTemplate, error) {
-	jsonData, err := yaml.YAMLToJSON(manifest)
-	if err != nil {
-		return nil, fmt.Errorf("invalid YAML: %w", err)
-	}
-	if string(jsonData) == "null" {
-		return nil, fmt.Errorf("manifest is empty")
-	}
 	template := &ateapi.ActorTemplate{}
-	if err := protojson.Unmarshal(jsonData, template); err != nil {
+	if err := unmarshalProtoManifest(manifest, template); err != nil {
 		return nil, err
 	}
 	return template, nil
+}
+
+// ExternalVolumeClassFromManifest parses a single protojson-shaped YAML or
+// JSON document into an ExternalVolumeClass, as `kubectl ate create
+// external-volume-class` does.
+func ExternalVolumeClassFromManifest(manifest []byte) (*ateapi.ExternalVolumeClass, error) {
+	class := &ateapi.ExternalVolumeClass{}
+	if err := unmarshalProtoManifest(manifest, class); err != nil {
+		return nil, err
+	}
+	return class, nil
+}
+
+type externalVolumeClassClient interface {
+	CreateExternalVolumeClass(ctx context.Context, in *ateapi.CreateExternalVolumeClassRequest, opts ...grpc.CallOption) (*ateapi.ExternalVolumeClass, error)
+	GetExternalVolumeClass(ctx context.Context, in *ateapi.GetExternalVolumeClassRequest, opts ...grpc.CallOption) (*ateapi.ExternalVolumeClass, error)
+	DeleteExternalVolumeClass(ctx context.Context, in *ateapi.DeleteExternalVolumeClassRequest, opts ...grpc.CallOption) (*ateapi.ExternalVolumeClass, error)
+}
+
+type canonicalExternalVolumeClass struct {
+	class    *ateapi.ExternalVolumeClass
+	recreate bool
+}
+
+// RegisterExternalVolumeClasses creates the canonical ExternalVolumeClass
+// resources for the selected CSI driver when ate-api-server is deployed and
+// has the ExternalVolumes preview gate enabled. The kind-only hostpath class
+// is recreated on each run; existing NFS classes with the same spec are kept
+// and differing specs return an error.
+func (e *Env) RegisterExternalVolumeClasses(ctx context.Context, driver string) error {
+	if err := ValidateCSIDriver(driver); err != nil {
+		return err
+	}
+	spec := csiDrivers[driver]
+	if spec.installsNothing() {
+		return nil
+	}
+	classes, err := externalVolumeClassesForDriver(e.Cfg, spec)
+	if err != nil {
+		return err
+	}
+	present, err := e.Kube.DeploymentExists(ctx, e.Namespace(), "ate-api-server")
+	if err != nil {
+		return err
+	}
+	if !present {
+		log.Step("ate-api-server not found; skipping ExternalVolumeClass registration")
+		return nil
+	}
+
+	// Always opt in to preview features on this call so the running
+	// ate-api-server's own ExternalVolumes gate decides whether registration
+	// runs, rather than only the client's --preview flag.
+	client, err := ateclient.NewClient(ctx, e.Cfg.Kubeconfig, e.Cfg.Context, "", "", false, preview.DialOptionsWithOptIn()...)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	return registerExternalVolumeClasses(ctx, client, classes)
+}
+
+func externalVolumeClassesForDriver(cfg *config.Config, spec csiDriverSpec) ([]canonicalExternalVolumeClass, error) {
+	type manifestEntry struct {
+		path     string
+		recreate bool
+	}
+	var entries []manifestEntry
+	if spec.hostpath {
+		entries = append(entries, manifestEntry{
+			path:     cfg.Path("hack", "csi", "external-volume-class-hostpath.yaml"),
+			recreate: true,
+		})
+	}
+	if spec.nfs {
+		entries = append(entries, manifestEntry{
+			path: cfg.Path("hack", "csi", "external-volume-class-nfs.yaml"),
+		})
+	}
+	classes := make([]canonicalExternalVolumeClass, 0, len(entries))
+	for _, entry := range entries {
+		data, err := os.ReadFile(entry.path)
+		if err != nil {
+			return nil, fmt.Errorf("reading external volume class manifest %s: %w", entry.path, err)
+		}
+		class, err := ExternalVolumeClassFromManifest(data)
+		if err != nil {
+			return nil, fmt.Errorf("parsing external volume class manifest %s: %w", entry.path, err)
+		}
+		classes = append(classes, canonicalExternalVolumeClass{class: class, recreate: entry.recreate})
+	}
+	return classes, nil
+}
+
+func isExternalVolumesPreviewDisabled(err error) bool {
+	return status.Code(err) == codes.FailedPrecondition &&
+		strings.Contains(status.Convert(err).Message(), fmt.Sprintf("requires the %s preview gate", preview.GateExternalVolumes))
+}
+
+func registerExternalVolumeClasses(ctx context.Context, client externalVolumeClassClient, classes []canonicalExternalVolumeClass) error {
+	for _, entry := range classes {
+		class := entry.class
+		name := class.GetMetadata().GetName()
+		if entry.recreate {
+			_, delErr := client.DeleteExternalVolumeClass(ctx, &ateapi.DeleteExternalVolumeClassRequest{
+				ExternalVolumeClass: &ateapi.ObjectRef{Name: name},
+			})
+			if isExternalVolumesPreviewDisabled(delErr) {
+				log.Warnf("Skipping ExternalVolumeClass registration: ate-api-server has %s preview gate disabled (deploy with --preview=%s to enable).", preview.GateExternalVolumes, preview.GateExternalVolumes)
+				return nil
+			}
+			if delErr != nil && status.Code(delErr) != codes.NotFound {
+				return fmt.Errorf("deleting existing external volume class %q: %w", name, delErr)
+			}
+		}
+		_, err := client.CreateExternalVolumeClass(ctx, &ateapi.CreateExternalVolumeClassRequest{ExternalVolumeClass: class})
+		if err == nil {
+			log.Stepf("registered external volume class %q", name)
+			continue
+		}
+		if isExternalVolumesPreviewDisabled(err) {
+			log.Warnf("Skipping ExternalVolumeClass registration: ate-api-server has %s preview gate disabled (deploy with --preview=%s to enable).", preview.GateExternalVolumes, preview.GateExternalVolumes)
+			return nil
+		}
+		if status.Code(err) != codes.AlreadyExists {
+			return fmt.Errorf("creating external volume class %q: %w", name, err)
+		}
+		existing, getErr := client.GetExternalVolumeClass(ctx, &ateapi.GetExternalVolumeClassRequest{
+			ExternalVolumeClass: &ateapi.ObjectRef{Name: name},
+		})
+		if getErr != nil {
+			return fmt.Errorf("getting existing external volume class %q: %w", name, getErr)
+		}
+		if !externalVolumeClassEqual(class, existing) {
+			return fmt.Errorf("external volume class %q already exists with a different spec (got driver=%q parameters=%v mountOptions=%v, want driver=%q parameters=%v mountOptions=%v); delete and recreate it",
+				name,
+				existing.GetCsi().GetDriverName(), existing.GetCsi().GetParameters(), existing.GetCsi().GetMountOptions(),
+				class.GetCsi().GetDriverName(), class.GetCsi().GetParameters(), class.GetCsi().GetMountOptions())
+		}
+		log.Stepf("external volume class %q already exists; keeping it", name)
+	}
+	return nil
+}
+
+func externalVolumeClassEqual(want, got *ateapi.ExternalVolumeClass) bool {
+	wantCSI, gotCSI := want.GetCsi(), got.GetCsi()
+	return want.GetMetadata().GetName() == got.GetMetadata().GetName() &&
+		(wantCSI == nil) == (gotCSI == nil) &&
+		wantCSI.GetDriverName() == gotCSI.GetDriverName() &&
+		maps.Equal(wantCSI.GetParameters(), gotCSI.GetParameters()) &&
+		slices.Equal(wantCSI.GetMountOptions(), gotCSI.GetMountOptions())
+}
+
+const (
+	externalVolumeClassAllowedRole = "allowed_atespace"
+	maxPolicyGrantAttempts         = 5
+)
+
+type externalVolumeClassAccessPolicyClient interface {
+	GetExternalVolumeClassAccessPolicy(ctx context.Context, in *ateapi.GetExternalVolumeClassAccessPolicyRequest, opts ...grpc.CallOption) (*ateapi.AccessPolicy, error)
+	CreateExternalVolumeClassAccessPolicy(ctx context.Context, in *ateapi.CreateExternalVolumeClassAccessPolicyRequest, opts ...grpc.CallOption) (*ateapi.AccessPolicy, error)
+	UpdateExternalVolumeClassAccessPolicy(ctx context.Context, in *ateapi.UpdateExternalVolumeClassAccessPolicyRequest, opts ...grpc.CallOption) (*ateapi.AccessPolicy, error)
+}
+
+// EnsureExternalVolumeClassAtespaceAccess ensures atespace is listed in the
+// allowed_atespace binding of className's AccessPolicy, creating the policy if
+// none exists and retrying optimistic-concurrency conflicts.
+func EnsureExternalVolumeClassAtespaceAccess(ctx context.Context, client externalVolumeClassAccessPolicyClient, className, atespace string) error {
+	member := "atespace:" + atespace
+	ref := &ateapi.ObjectRef{Name: className}
+
+	var lastErr error
+	for range maxPolicyGrantAttempts {
+		current, err := client.GetExternalVolumeClassAccessPolicy(ctx, &ateapi.GetExternalVolumeClassAccessPolicyRequest{
+			ExternalVolumeClass: ref,
+			Name:                resources.SingletonName,
+		})
+		if err != nil {
+			if status.Code(err) != codes.NotFound {
+				return fmt.Errorf("getting access policy for external volume class %q: %w", className, err)
+			}
+			_, err = client.CreateExternalVolumeClassAccessPolicy(ctx, &ateapi.CreateExternalVolumeClassAccessPolicyRequest{
+				ExternalVolumeClass: ref,
+				AccessPolicy: &ateapi.AccessPolicy{
+					Metadata: &ateapi.ResourceMetadata{Name: resources.SingletonName},
+					Bindings: []*ateapi.Binding{{
+						Role:    externalVolumeClassAllowedRole,
+						Members: []string{member},
+					}},
+				},
+			})
+			if err == nil {
+				log.Stepf("granted atespace %q access to external volume class %q", atespace, className)
+				return nil
+			}
+			if status.Code(err) == codes.AlreadyExists {
+				lastErr = err
+				continue
+			}
+			return fmt.Errorf("creating access policy for external volume class %q: %w", className, err)
+		}
+
+		updated := proto.CloneOf(current)
+		if !addExternalVolumeClassMember(updated, member) {
+			return nil
+		}
+		_, err = client.UpdateExternalVolumeClassAccessPolicy(ctx, &ateapi.UpdateExternalVolumeClassAccessPolicyRequest{
+			ExternalVolumeClass: ref,
+			AccessPolicy:        updated,
+		})
+		if err == nil {
+			log.Stepf("granted atespace %q access to external volume class %q", atespace, className)
+			return nil
+		}
+		if status.Code(err) == codes.Aborted || status.Code(err) == codes.NotFound {
+			lastErr = err
+			continue
+		}
+		return fmt.Errorf("updating access policy for external volume class %q: %w", className, err)
+	}
+	return fmt.Errorf("exceeded %d attempts updating access policy for external volume class %q: %w", maxPolicyGrantAttempts, className, lastErr)
+}
+
+func addExternalVolumeClassMember(policy *ateapi.AccessPolicy, member string) bool {
+	for _, b := range policy.GetBindings() {
+		if b.GetRole() != externalVolumeClassAllowedRole {
+			continue
+		}
+		if slices.Contains(b.GetMembers(), member) {
+			return false
+		}
+		b.Members = append(b.Members, member)
+		return true
+	}
+	policy.Bindings = append(policy.Bindings, &ateapi.Binding{
+		Role:    externalVolumeClassAllowedRole,
+		Members: []string{member},
+	})
+	return true
 }
 
 // CreateActorTemplate creates the template through the ate API. Actor

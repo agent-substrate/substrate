@@ -38,7 +38,7 @@ func TestListTags(t *testing.T) {
 	ctx := context.Background()
 	persistence, cleanup := storetest.SetupTestStore(t)
 	t.Cleanup(cleanup)
-	svc := &RPCService{gates: testGates, impl: newServiceImpl(persistence, nil, testGates)}
+	svc := &RPCService{gates: testGates, impl: newServiceImpl(persistence, testGates)}
 
 	const otherAtespace = "other-atespace"
 	seedTag := func(atespace, name string) {
@@ -304,7 +304,7 @@ func rpcServiceWithTag(t *testing.T, tag *ateapi.Tag) (*RPCService, *ateapi.Tag)
 	seeded := newTestTag(t, name, actor)
 	seeded.Scope = tag.GetScope()
 	created := storetest.MustCreateTag(t, ctx, persistence, seeded)
-	return &RPCService{gates: testGates, impl: newServiceImpl(persistence, nil, testGates)}, created
+	return &RPCService{gates: testGates, impl: newServiceImpl(persistence, testGates)}, created
 }
 
 // TestUpdateTag_DeleteRecreateRace checks that an update is not
@@ -337,7 +337,7 @@ func TestUpdateTag_DeleteRecreateRace(t *testing.T) {
 			recreatedTag = storetest.MustCreateTag(t, ctx, persistence, newTestTag(t, tagName, actorTwo))
 		},
 	}
-	svc := &RPCService{gates: testGates, impl: newServiceImpl(racing, nil, testGates)}
+	svc := &RPCService{gates: testGates, impl: newServiceImpl(racing, testGates)}
 
 	// The client asserts "only update the tag with uid A". Its version guard is
 	// satisfied by B as well, because re-tagging resets the version to 1: the
@@ -389,7 +389,7 @@ func TestUpdateTag_ConcurrentUpdate(t *testing.T) {
 			}
 		},
 	}
-	svc := &RPCService{gates: testGates, impl: newServiceImpl(racing, nil, testGates)}
+	svc := &RPCService{gates: testGates, impl: newServiceImpl(racing, testGates)}
 
 	originalTag.Scope = ateapi.TagScope_TAG_SCOPE_PUBLISHED
 	_, err := svc.UpdateTag(ctx, &ateapi.UpdateTagRequest{
@@ -420,7 +420,7 @@ func TestUpdateTag_PendingTag(t *testing.T) {
 	ctx := context.Background()
 	persistence, cleanup := storetest.SetupTestStore(t)
 	t.Cleanup(cleanup)
-	svc := &RPCService{gates: testGates, impl: newServiceImpl(persistence, nil, testGates)}
+	svc := &RPCService{gates: testGates, impl: newServiceImpl(persistence, testGates)}
 
 	actor := newTestSuspendedActor(t, ctx, persistence, testAtespace, "actor-1")
 	tag := storetest.MustCreateTag(t, ctx, persistence, newPendingTestTag(t, "v1", actor))
@@ -446,7 +446,7 @@ func TestUpdateTagStatus(t *testing.T) {
 	ctx := context.Background()
 	persistence, cleanup := storetest.SetupTestStore(t)
 	t.Cleanup(cleanup)
-	impl := newServiceImpl(persistence, nil, testGates)
+	impl := newServiceImpl(persistence, testGates)
 
 	actor := newTestSuspendedActor(t, ctx, persistence, testAtespace, "actor-1")
 	tag := storetest.MustCreateTag(t, ctx, persistence, newPendingTestTag(t, "v1", actor))

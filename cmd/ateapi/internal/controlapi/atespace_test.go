@@ -72,9 +72,9 @@ func TestAtespace_EndToEndOpenFGAScenarios(t *testing.T) {
 
 	svc := &RPCService{
 		gates: testGates,
-		impl:  newServiceImpl(persistence, nil, testGates),
+		impl:  newServiceImpl(persistence, testGates),
 	}
-	interceptor := authz.UnaryServerInterceptor(authorizer)
+	interceptor := authz.UnaryServerInterceptor(authorizer, testGates)
 
 	asUser := func(id string) context.Context {
 		return principal.InjectContext(ctx, principal.PrincipalInfo{

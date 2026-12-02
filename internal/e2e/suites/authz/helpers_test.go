@@ -177,7 +177,10 @@ func clientWithToken(t *testing.T, ctx context.Context, token string) *ateclient
 	}
 	connectCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	api, err := ateclient.NewClient(connectCtx, e2e.KubeConfig, e2e.KubeContext, "", tokenFile, false)
+	// Opt in to preview features when the install enables any, as
+	// e2e.NewClients does.
+	opts := e2e.PreviewDialOptions()
+	api, err := ateclient.NewClient(connectCtx, e2e.KubeConfig, e2e.KubeContext, "", tokenFile, false, opts...)
 	if err != nil {
 		t.Fatalf("ateclient.NewClient: %v", err)
 	}

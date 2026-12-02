@@ -17,12 +17,14 @@ package harness
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -44,15 +46,65 @@ const (
 // TemplateOption customizes a template created by NewTemplate.
 type TemplateOption func(*ateapi.ActorTemplate)
 
+// GrantExternalVolumeClass grants atespace permission to reference the named
+// ExternalVolumeClass, creating or updating its access policy as needed.
+func (h *Harness) GrantExternalVolumeClass(className, atespace string) {
+	h.t.Helper()
+	member := "atespace:" + atespace
+	ref := &ateapi.ObjectRef{Name: className}
+	client := h.controlClient(ClientID(clientName), preview.DialOptionsWithOptIn()...)
+	current, err := client.GetExternalVolumeClassAccessPolicy(h.ctx, &ateapi.GetExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		Name:                resources.SingletonName,
+	})
+	if status.Code(err) == codes.NotFound {
+		if _, err := client.CreateExternalVolumeClassAccessPolicy(h.ctx, &ateapi.CreateExternalVolumeClassAccessPolicyRequest{
+			ExternalVolumeClass: ref,
+			AccessPolicy: &ateapi.AccessPolicy{
+				Metadata: &ateapi.ResourceMetadata{Name: resources.SingletonName},
+				Bindings: []*ateapi.Binding{{Role: "allowed_atespace", Members: []string{member}}},
+			},
+		}); err != nil {
+			h.t.Fatalf("creating access policy for ExternalVolumeClass %s: %v", className, err)
+		}
+		return
+	}
+	if err != nil {
+		h.t.Fatalf("getting access policy for ExternalVolumeClass %s: %v", className, err)
+	}
+	var updated bool
+	for _, b := range current.Bindings {
+		if b.Role == "allowed_atespace" {
+			if slices.Contains(b.Members, member) {
+				return
+			}
+			b.Members = append(b.Members, member)
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		current.Bindings = append(current.Bindings, &ateapi.Binding{Role: "allowed_atespace", Members: []string{member}})
+	}
+	if _, err := client.UpdateExternalVolumeClassAccessPolicy(h.ctx, &ateapi.UpdateExternalVolumeClassAccessPolicyRequest{
+		ExternalVolumeClass: ref,
+		AccessPolicy:        current,
+	}); err != nil {
+		h.t.Fatalf("updating access policy for ExternalVolumeClass %s: %v", className, err)
+	}
+}
+
 // WithExternalVolume gives the template an external volume, provisioned by
 // the harness's volume plugin and mounted at mountPath in its container.
 func (h *Harness) WithExternalVolume(name, mountPath string) TemplateOption {
+	h.ensureVolumeClass()
 	return func(tmpl *ateapi.ActorTemplate) {
+		h.GrantExternalVolumeClass(h.Volumes.StorageClass(), tmpl.GetMetadata().GetAtespace())
 		tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{
 			Name: name,
 			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-				StorageClassName: h.Volumes.StorageClass(),
-				CapacityBytes:    1 << 30,
+				ExternalVolumeClass: &ateapi.ObjectRef{Name: h.Volumes.StorageClass()},
+				CapacityBytes:       1 << 30,
 			}},
 		})
 		c := tmpl.Containers[0]

@@ -20,6 +20,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/principal"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -58,7 +59,7 @@ func TestUnaryServerInterceptor_QuickRejectionAndDispatch(t *testing.T) {
 		Kind: principal.KindJWT,
 	})
 
-	interceptor := UnaryServerInterceptor(authorizer)
+	interceptor := UnaryServerInterceptor(authorizer, nil)
 
 	tests := []struct {
 		name        string
@@ -153,7 +154,7 @@ func TestUnaryServerInterceptor_QuickRejectionAndDispatch(t *testing.T) {
 
 func TestUnaryServerInterceptor_MalformedRequestRequiresPrincipalThenFailsClosed(t *testing.T) {
 	authorizer := setupTestAuthorizer(t)
-	interceptor := UnaryServerInterceptor(authorizer)
+	interceptor := UnaryServerInterceptor(authorizer, nil)
 
 	// 1. Unauthenticated caller with empty atespace name -> Unauthenticated
 	_, err := interceptor(context.Background(), &ateapi.GetAtespaceRequest{}, &grpc.UnaryServerInfo{
@@ -221,7 +222,7 @@ func TestUnaryServerInterceptor_UnregisteredAndHandlerAuthorizedRPCs(t *testing.
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			interceptor := UnaryServerInterceptor(nil)
+			interceptor := UnaryServerInterceptor(nil, nil)
 			handlerCalled := false
 			_, err := interceptor(tc.ctx, struct{}{}, &grpc.UnaryServerInfo{FullMethod: tc.fullMethod}, func(context.Context, any) (any, error) {
 				handlerCalled = true
@@ -397,12 +398,50 @@ func TestUnaryServerInterceptor_ActorAndTemplateChecks(t *testing.T) {
 		{"global viewer cannot delete template", "global-viewer", deleteTemplate, codes.PermissionDenied},
 	}
 
-	interceptor := UnaryServerInterceptor(authorizer)
+	interceptor := UnaryServerInterceptor(authorizer, nil)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			userCtx := principal.InjectContext(ctx, principal.PrincipalInfo{ID: tc.user, Kind: principal.KindJWT})
 			handlerCalled := false
 			_, err := interceptor(userCtx, tc.call.req, &grpc.UnaryServerInfo{FullMethod: tc.call.fullMethod}, func(context.Context, any) (any, error) {
+				handlerCalled = true
+				return "ok", nil
+			})
+			if apierror.Code(err) != tc.wantCode {
+				t.Fatalf("apierror.Code(err) = %v, want %v (err: %v)", apierror.Code(err), tc.wantCode, err)
+			}
+			if wantHandler := tc.wantCode == codes.OK; handlerCalled != wantHandler {
+				t.Fatalf("handlerCalled = %v, want %v", handlerCalled, wantHandler)
+			}
+		})
+	}
+
+	// can_reference is checked only for requests with the ExternalVolumes
+	// gate. team-a has no class grant, so an opted-in request is denied, and
+	// an opted-out one reaches the handler, whose validation rejects the field.
+	gates := preview.NewForTest(t, "ExternalVolumes")
+	gatedInterceptor := UnaryServerInterceptor(authorizer, gates)
+	createTemplateWithClass := &ateapi.CreateActorTemplateRequest{ActorTemplate: &ateapi.ActorTemplate{
+		Metadata: &ateapi.ResourceMetadata{Atespace: local.GetAtespace(), Name: local.GetName()},
+		Volumes: []*ateapi.Volume{{
+			Name: "data",
+			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
+				ExternalVolumeClass: &ateapi.ObjectRef{Name: "csi-nfs"},
+			}},
+		}},
+	}}
+	editorCtx := principal.InjectContext(ctx, principal.PrincipalInfo{ID: "editor", Kind: principal.KindJWT})
+	for _, tc := range []struct {
+		name     string
+		ctx      context.Context
+		wantCode codes.Code
+	}{
+		{"opted out skips can_reference", preview.ContextWithOptOut(editorCtx), codes.OK},
+		{"opted in checks can_reference", editorCtx, codes.PermissionDenied},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			handlerCalled := false
+			_, err := gatedInterceptor(tc.ctx, createTemplateWithClass, &grpc.UnaryServerInfo{FullMethod: ateapi.Control_CreateActorTemplate_FullMethodName}, func(context.Context, any) (any, error) {
 				handlerCalled = true
 				return "ok", nil
 			})
@@ -588,7 +627,7 @@ func TestUnaryServerInterceptor_LifecycleEgressWorkerAndTagChecks(t *testing.T) 
 		{"bootstrap owner cannot mint actor JWT", "bootstrap-owner", mintJWT, codes.PermissionDenied},
 	}
 
-	interceptor := UnaryServerInterceptor(authorizer)
+	interceptor := UnaryServerInterceptor(authorizer, nil)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			userCtx := principal.InjectContext(ctx, principal.PrincipalInfo{ID: tc.user, Kind: principal.KindJWT})
@@ -742,7 +781,7 @@ func TestUnaryServerInterceptor_SystemPrincipals(t *testing.T) {
 		{"other mTLS identity cannot create worker", mtls(otherID), createWorker, codes.PermissionDenied},
 	}
 
-	interceptor := UnaryServerInterceptor(authorizer)
+	interceptor := UnaryServerInterceptor(authorizer, nil)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			userCtx := principal.InjectContext(ctx, tc.principal)

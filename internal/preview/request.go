@@ -60,6 +60,20 @@ func (g *Gates) IsEnabledFor(ctx context.Context, gate Gate) bool {
 	return g.IsEnabled(gate) && !IsOptedOut(ctx)
 }
 
+// IsEnabledForIncomingRequest reports whether gate is enabled in g for an
+// incoming gRPC request whose context has not yet passed through
+// UnaryServerInterceptor. When ctx carries incoming gRPC metadata, the request
+// must also include Header with a true value.
+func (g *Gates) IsEnabledForIncomingRequest(ctx context.Context, gate Gate) bool {
+	if !g.IsEnabledFor(ctx, gate) {
+		return false
+	}
+	if _, ok := metadata.FromIncomingContext(ctx); ok && !requestOptedIn(ctx) {
+		return false
+	}
+	return true
+}
+
 // requestOptedIn reports whether the incoming request in ctx sent Header
 // with a true value.
 func requestOptedIn(ctx context.Context) bool {

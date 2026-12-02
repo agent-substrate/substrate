@@ -172,6 +172,28 @@ func TestIsEnabledFor(t *testing.T) {
 	}
 }
 
+func TestIsEnabledForIncomingRequest(t *testing.T) {
+	g := NewForTestFake(t, []Gate{"A", "B"}, "A")
+	for _, tc := range []struct {
+		name string
+		ctx  context.Context
+		gate Gate
+		want bool
+	}{
+		{name: "enabled, no metadata", ctx: context.Background(), gate: "A", want: true},
+		{name: "enabled, opted out", ctx: ContextWithOptOut(context.Background()), gate: "A", want: false},
+		{name: "enabled, incoming metadata without header", ctx: metadata.NewIncomingContext(context.Background(), metadata.Pairs("other", "1")), gate: "A", want: false},
+		{name: "enabled, incoming metadata with header", ctx: metadata.NewIncomingContext(context.Background(), metadata.Pairs(Header, "true")), gate: "A", want: true},
+		{name: "disabled, incoming metadata with header", ctx: metadata.NewIncomingContext(context.Background(), metadata.Pairs(Header, "true")), gate: "B", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := g.IsEnabledForIncomingRequest(tc.ctx, tc.gate); got != tc.want {
+				t.Errorf("IsEnabledForIncomingRequest(%s) = %v, want %v", tc.gate, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestDialOptions(t *testing.T) {
 	lis := bufconn.Listen(1 << 16)
 	allowed := make(chan bool, 1)
