@@ -484,6 +484,8 @@ Every owner's prefix starts with `<location>/atespaces/`. So where a location is
 
 ate-api-server refuses to start with a `--snapshot-location` that breaks these rules, `ate-setup deploy` rejects it, and creating a template rejects such a `storageLocation`. Creating a tag checks the location the tag is stored under and fails with `FAILED_PRECONDITION` on one that breaks them.
 
+A template's `gs://` `storageLocation` may also be at most 338 characters for the bucket name and path together, so each actor's prefix fits the 512 bytes GCS accepts in a locally minted snapshot transfer token. A longer `--snapshot-location` still works. ate-api-server logs a warning at startup, and an actor whose prefix does not fit gets its token from STS, which counts against the STS quota.
+
 An owner is collected by deleting everything under its prefix, and it can delete nothing else. That is what makes a borrowed snapshot safe: an actor created from a tag points at a URI under `tags/`, which its own prefix does not cover. See [Snapshot lifetime](#snapshot-lifetime).
 
 An `Actor` reports its snapshots in the server-managed `status.snapshots` (and

@@ -130,6 +130,10 @@ func DeepEqual[T any](a, b T) bool {
 	return reflect.DeepEqual(a, b)
 }
 
+// maxResourceNameLength is the longest resource name ValidateResourceName
+// accepts.
+const maxResourceNameLength = content.DNS1123LabelMaxLength
+
 // ValidateResourceName checks that a string conforms to Agent Substrate's
 // rules for a resource name, which is a subset of the rules for an RFC-1123
 // DNS label.  This does not check for zero-length strings, which callers may
@@ -268,6 +272,18 @@ func ValidateSandboxAssetsDir(actorUID, dir string, fldPath *field.Path) field.E
 // into another name.
 var snapshotLocationSegmentRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+// MaxGCSResourceName is the longest object prefix, as GCSResourceName writes
+// it, that GCS accepts in the access boundary condition of a locally minted
+// token, in bytes. GCS refuses a token with a longer one with a 401 that does
+// not say why. We measured the limit. It is not documented.
+const MaxGCSResourceName = 512
+
+// GCSResourceName is the prefix an access boundary condition matches the
+// objects under path in bucket by. path must end in "/".
+func GCSResourceName(bucket, path string) string {
+	return "projects/_/buckets/" + bucket + "/objects/" + path
+}
+
 // ValidateSnapshotLocation checks ate-api-server's --snapshot-location, an
 // ActorTemplate's snapshotConfig.storageLocation on create, and the location a
 // tag is created under. The location must be a URI with a bucket, so a bad
@@ -299,6 +315,33 @@ func ValidateSnapshotLocation(location string) error {
 		if strings.EqualFold(segment, atespacesPathSegment) {
 			return fmt.Errorf("invalid snapshot location %q: must not contain an %q path segment; snapshots are stored under <location>/%s/", location, atespacesPathSegment, atespacesPathSegment)
 		}
+	}
+	return nil
+}
+
+// ValidateGCSLocationLength checks that every actor's prefix under a gs://
+// location fits within MaxGCSResourceName, so its tokens can be minted
+// locally. Under a longer location, the plugin gets a token from STS per
+// actor instead. Other schemes pass.
+func ValidateGCSLocationLength(location string) error {
+	// URL schemes are case-insensitive, and the prefixes built from a GS://
+	// location are gs:// ones.
+	if !strings.HasPrefix(strings.ToLower(location), "gs://") {
+		return nil
+	}
+	// The longest prefix under the location is an actor's whose atespace and
+	// UID are as long as a resource name can be.
+	longestName := strings.Repeat("a", maxResourceNameLength)
+	longest, err := ActorSnapshotOwner(longestName, longestName).Prefix(location)
+	if err != nil {
+		return err
+	}
+	lu, err := url.Parse(longest.String())
+	if err != nil {
+		return err
+	}
+	if name := GCSResourceName(lu.Host, strings.TrimPrefix(lu.Path, "/")+"/"); len(name) > MaxGCSResourceName {
+		return fmt.Errorf("the longest actor prefix under snapshot location %q is %d bytes, more than the %d GCS accepts in a locally minted token", location, len(name), MaxGCSResourceName)
 	}
 	return nil
 }
