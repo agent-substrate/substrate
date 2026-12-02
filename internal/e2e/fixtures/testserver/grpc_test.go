@@ -173,12 +173,12 @@ func TestEchoBidi(t *testing.T) {
 // which is the listener an https egress test dials.
 func TestEchoOverTLS(t *testing.T) {
 	origin := writeOriginCertificate(t)
-	certificate, err := tls.LoadX509KeyPair(origin.certFile, origin.keyFile)
+	certificate, err := loadServerCertificate(origin.certFile, origin.keyFile)
 	if err != nil {
 		t.Fatalf("loading the origin certificate: %v", err)
 	}
 	listener := listenLoopback(t)
-	server := newTLSServer(certificate)
+	server := newTLSServer(*certificate)
 	go func() {
 		if err := server.Serve(listener); err != nil {
 			t.Logf("serving: %v", err)

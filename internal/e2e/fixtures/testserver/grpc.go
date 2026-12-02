@@ -147,6 +147,10 @@ func newGRPCCmd() *cobra.Command {
 		Short: "Serve a gRPC echo origin over cleartext HTTP/2, and over TLS when given a certificate.",
 		Args:  cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
+			certificate, err := loadServerCertificate(certFile, keyFile)
+			if err != nil {
+				return err
+			}
 			listener, err := net.Listen("tcp", listenAddress)
 			if err != nil {
 				return fmt.Errorf("listening on %s: %w", listenAddress, err)
@@ -156,18 +160,14 @@ func newGRPCCmd() *cobra.Command {
 			// Bound before Serve below. The pod's readinessProbe checks the
 			// cleartext port, because kubelet's grpc probe cannot use TLS, so
 			// a ready pod is already accepting TLS.
-			if certFile != "" || keyFile != "" {
-				certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
-				if err != nil {
-					return fmt.Errorf("loading TLS certificate and key: %w", err)
-				}
+			if certificate != nil {
 				encrypted, err := net.Listen("tcp", tlsListenAddress)
 				if err != nil {
 					return fmt.Errorf("listening on %s: %w", tlsListenAddress, err)
 				}
 				log.Printf("testserver grpc: serving TLS on %s", encrypted.Addr())
 				go func() {
-					log.Fatal(newTLSServer(certificate).Serve(encrypted))
+					log.Fatal(newTLSServer(*certificate).Serve(encrypted))
 				}()
 			}
 
