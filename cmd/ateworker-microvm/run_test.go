@@ -38,6 +38,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/kata"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/third_party/kata/agentpb"
 	"go.ate.dev/substrate/internal/actorlog"
+	"go.ate.dev/substrate/internal/ateworker/actornet"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/protobuf/types/known/emptypb"
@@ -418,7 +419,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 		})
 
 		var buf bytes.Buffer
-		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1")
+		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
 		ctrs := []actorContainer{
 			{name: "first", id: "c_first", spec: &specs.Spec{Hostname: "actor"}},
 			{name: "second", id: "c_second", spec: &specs.Spec{Hostname: "actor"}},
@@ -486,7 +487,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 		})
 
 		var buf bytes.Buffer
-		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1")
+		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
 		ctr := actorContainer{name: "app", id: "c_app", spec: &specs.Spec{Hostname: "actor"}}
 
 		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctr); err != nil {
@@ -548,7 +549,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 			unblockWrite:  clientClosed,
 			closeReturned: closeReturned,
 		}
-		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(w, false), "boot-1")
+		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(w, false), "boot-1", actornet.IPv4)
 		ctr := actorContainer{name: "app", id: "c_app", spec: &specs.Spec{Hostname: "actor"}}
 
 		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctr); err != nil {
