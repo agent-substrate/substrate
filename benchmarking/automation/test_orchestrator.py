@@ -1115,7 +1115,7 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
             self.assertIsNone(orchestrator.uninstall_test_workloads(self.TEST))
         hook.assert_called_once_with(self.TEST)
 
-    def test_failed_hook_is_returned_not_raised(self):
+    def test_failed_hook_returns_its_failure(self):
         with mock.patch.object(locust, "uninstall_workloads", side_effect=ValueError("bad stub")):
             self.assertEqual(orchestrator.uninstall_test_workloads(self.TEST), "uninstalling workloads failed: bad stub")
 

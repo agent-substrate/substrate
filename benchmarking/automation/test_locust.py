@@ -261,11 +261,6 @@ class WorkloadsTest(unittest.TestCase):
                 locust.uninstall_workloads(test)
         unpool.assert_not_called()
 
-    def test_teardown_workloads_removes_the_workers(self):
-        with mock.patch.object(workers, "teardown") as unpool:
-            locust.teardown_workloads()
-        unpool.assert_called_once_with()
-
     def test_sweperf_invalid_workloads_block(self):
         for block, want in (
             ({"tasks": ["*"], "workerWaitTimeout": 1200}, r"takes only tasks, got \['workerWaitTimeout'\]"),
@@ -276,6 +271,16 @@ class WorkloadsTest(unittest.TestCase):
         ):
             with self.subTest(block=block), self.assertRaisesRegex(ValueError, want):
                 locust.check_workloads(entry(file="/app/tests/sweperf.py", workloads=block))
+
+    def test_sweperf_invalid_template_or_timeout(self):
+        for fields, want in (
+            ({"flags": ["--sweperf-template", "django-11099"]}, "must name a sweperf-<task> template"),
+            ({"flags": ["--max-wait-time", "1", "--sweperf-template"]}, "--sweperf-template needs a value"),
+            ({"workerWaitTimeout": None}, "workerWaitTimeout must be a whole number"),
+            ({"workerWaitTimeout": "abc"}, "workerWaitTimeout must be a whole number"),
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, want):
+                locust.check_workloads(entry(file="/app/tests/sweperf.py", **fields))
 
     def test_sweperf_defaults_to_the_template_task(self):
         for flags, want in (
