@@ -38,7 +38,6 @@ tests:
     file: /app/tests/glutton.py
     duration: 3m
     actorMemory: "1Gi"
-    workloadTemplates: ["glutton"]
     flags:
       - "--metadata"
       - '{"baseline": "dataplane", "baseline_version": "v1", "workload": "go"}'
@@ -62,7 +61,6 @@ tests:
     file: /app/tests/glutton.py
     duration: 3m
     actorMemory: "1Gi"
-    workloadTemplates: ["glutton-node"]
     flags:
       - "--metadata"
       - '{"baseline": "dataplane", "baseline_version": "v1", "workload": "nodejs"}'
@@ -88,7 +86,6 @@ tests:
     description: "Dataplane baseline v1: Python (sweperf astropy-7336)"
     file: /app/tests/sweperf.py
     duration: 5m
-    workloadTemplates: ["sweperf-astropy-7336"]
     flags:
       - "--metadata"
       - '{"baseline": "dataplane", "baseline_version": "v1", "workload": "python"}'
