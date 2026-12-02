@@ -30,10 +30,11 @@ import os
 def workloads(test):
     """The sweperf tasks in the test's `workloads:` block, such as
     `workloads: {tasks: [astropy-7336]}`. Without one, every task. Golden
-    snapshots get the test's workerWaitTimeout."""
+    snapshots get the block's timeoutSecs, or else the test's
+    workerWaitTimeout."""
     config = dict(test.get("workloads") or {})
     if "workerWaitTimeout" in test:
-        config["timeoutSecs"] = int(test["workerWaitTimeout"])
+        config.setdefault("timeoutSecs", int(test["workerWaitTimeout"]))
     return [("sweperf", config)]
 
 

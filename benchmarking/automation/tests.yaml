@@ -59,7 +59,8 @@
 #                  default every task in
 #                  workloads/manifests/sweperf/sweperf-images.json. The
 #                  task of the test's --sweperf-template must be selected.
-#                  Other stubs ignore it.
+#                  timeoutSecs sets the golden snapshot wait (default
+#                  workerWaitTimeout). Other stubs ignore it.
 #   ateArgs        Optional. List of strings appended verbatim to
 #                  `ate-setup deploy ate-system` when this
 #                  test's substrate is deployed (e.g. ["--atenet-dataplane=agentgateway"]).

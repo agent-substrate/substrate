@@ -215,6 +215,16 @@ class WorkloadsTest(unittest.TestCase):
                 locust.uninstall_workloads(test)
         unpool.assert_called_once_with()
 
+    def test_unloadable_stub_still_removes_workers(self):
+        with mock.patch.object(workers, "teardown") as unpool:
+            with self.assertRaisesRegex(ValueError, "must load without locust"):
+                locust.uninstall_workloads(entry(file="/app/tests/sleep.py"))
+        unpool.assert_called_once_with()
+
+    def test_sweperf_timeout_from_the_workloads_block_wins(self):
+        test = entry(file="/app/tests/sweperf.py", workloads={"timeoutSecs": 1200}, workerWaitTimeout="900")
+        self.assertEqual(self.installed(test)["sweperf.install"], [{"timeoutSecs": 1200}])
+
     def test_sweperf_defaults_to_every_task(self):
         test = entry(file="/app/tests/sweperf.py")
         self.assertEqual(self.installed(test), {"sweperf.install": [{}], "workers.install": [test]})

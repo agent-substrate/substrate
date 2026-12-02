@@ -124,13 +124,17 @@ class KubectlAteTest(unittest.TestCase):
         self.fake(results={("delete", "actor-template", "a"): completed(1, stderr=NOT_FOUND)})
         actortemplates.delete(["a", "b"])
         self.assertEqual(
-            self.cmds[1:],
+            [c for c in self.cmds if c[0] == "delete"],
             [
                 ["delete", "actor-template", "a", "-a", "benchmark-workloads"],
                 ["delete", "actor-template", "b", "-a", "benchmark-workloads"],
             ],
         )
 
+    def test_delete_without_ate_api_server(self):
+        self.fake(results={("kubectl",): completed(stdout="")})
+        actortemplates.delete(["a"])
+        self.assertFalse(any(c[0] in ("go", "delete") for c in self.cmds))
 
     def test_ko_images_are_resolved(self):
         manifest = MANIFEST_A + "containers:\n- image: ko://example/img\n"

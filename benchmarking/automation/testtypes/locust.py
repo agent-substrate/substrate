@@ -165,7 +165,13 @@ def uninstall_workloads(test: dict[str, Any]) -> None:
     """Uninstall the test's workloads, then remove its workers. Every
     uninstall runs even if an earlier one fails; the first failure is raised
     after the workers are removed."""
-    resolved = resolve(_stub_workloads(test))
+    try:
+        resolved = resolve(_stub_workloads(test))
+    except ValueError:
+        # Without the stub, which workers the test used is unknown.
+        # Removing ones it didn't create is harmless.
+        workers.teardown()
+        raise
     errors = []
     for workload, config in reversed(resolved):
         try:
