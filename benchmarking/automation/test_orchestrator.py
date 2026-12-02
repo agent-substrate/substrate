@@ -224,9 +224,10 @@ class SubstrateArgsTest(unittest.TestCase):
 
 
 class DeploySubstrateTest(unittest.TestCase):
-    # The runner Job authenticates with its pod certificate, so ate-api-server
-    # denies it unless the install makes it an owner, and the Envoy ingress
-    # router refuses to deploy without an allowed SPIFFE ID.
+    # The runner Job authenticates with its pod certificate or its
+    # ServiceAccount token, so ate-api-server denies it unless the install
+    # makes it an owner, and the Envoy ingress router refuses to deploy
+    # without an allowed SPIFFE ID.
     @mock.patch("orchestrator.run")
     def test_runner_and_client_are_bootstrap_owners(self, run):
         orchestrator.deploy_substrate(["--credential-provider={}"])
@@ -239,6 +240,7 @@ class DeploySubstrateTest(unittest.TestCase):
             [
                 "system:serviceaccount:ate-system:ate-client",
                 "spiffe://cluster.local/ns/benchmarking/sa/benchmark-runner",
+                "system:serviceaccount:benchmarking:benchmark-runner",
             ],
         )
         self.assertEqual(
