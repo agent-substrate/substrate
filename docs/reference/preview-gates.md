@@ -47,6 +47,10 @@ This is the list of up-to-date description of current preview features.
 
 `GoldenEgressPolicy` lets an `ActorTemplate` define outbound network rules that the template controller applies to the temporary golden actor while building its golden snapshot. Actors later created from the template keep default-deny outbound networking until given their own `EgressPolicy`. Enable it when golden snapshot warmup must reach external endpoints, such as package registries or model stores, without granting that network access to actors at runtime. Enable `--preview=GoldenEgressPolicy` on the server, opt in on the client, and configure rules in `golden_egress_policy` on `ActorTemplate`. See full documentation at [Golden Egress Policy](api-guide.md#golden-egress-policy-goldenegresspolicy).
 
+### `ImageProviderPlugin`
+
+`ImageProviderPlugin` lets `atelet` prepare actor root filesystems through a node-local image provider plugin on `--image-provider-socket` instead of pulling every image into the local image cache. Enable it when worker nodes run an image provider plugin and you want `atelet` to fall back to the cache when the plugin is absent or declines an image. Enable `--preview=ImageProviderPlugin` on the server; no client opt-in is required. See [Image Provider Plugin](../guides/image-provider.md).
+
 ### `IngressCache`
 
 `IngressCache` caches `<atespace>/<actor>` to worker IP bindings in `atenet-router` (`--atenet-dataplane=envoy`) so bodiless HTTP requests to warm actors bypass `ext_proc`, evicting stale bindings and replaying cached requests that never reached the actor. Enable it to lower ingress latency (on cache hit) and reduce `ResumeActor` load on `ate-api-server`. Enable `--preview=IngressCache` on the server (no client header is required) and optionally tune `--ingress-cache-ttl` and `--ingress-cache-max-cached-actors` on `atenet-router`. See full documentation at [Envoy Substrate Ingress Cache](../../cmd/dataplane/envoy/dynamic-modules/ingress-cache/README.md).

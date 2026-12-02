@@ -29,7 +29,9 @@ import (
 
 	imageprovider "github.com/ai-on-gke/image-provider-plugin/api/imageprovider/v1alpha1"
 	providerclient "github.com/ai-on-gke/image-provider-plugin/client"
+	"google.golang.org/grpc/status"
 
+	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/imagecache"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 )
@@ -40,8 +42,8 @@ const (
 	imageProviderMonitorPeriod = 2 * time.Second
 	// imageProviderInfoTimeout bounds one Info call to the plugin.
 	imageProviderInfoTimeout = 2 * time.Second
-	// drainSuspendTimeout bounds one suspend of an actor that holds image
-	// provider leases, checkpoint included.
+	// drainSuspendTimeout bounds one suspend of an actor with image provider
+	// holders, checkpoint included.
 	drainSuspendTimeout = 10 * time.Minute
 )
 
@@ -87,198 +89,290 @@ func forEachOverlaySpec(actorsDir string, fn func(actorUID string, spec *imageca
 	return errors.Join(errs...)
 }
 
-// providerLease is a provider lease that an overlay spec records.
-type providerLease struct {
-	leaseID  string
+// providerHolder is a provider holder that an overlay spec records.
+type providerHolder struct {
+	holderID string
 	imageRef string
 	actorUID string
 }
 
-// activeProviderLeases returns the provider leases that the overlay specs
-// under actorsDir record, sorted by lease ID.
-func activeProviderLeases(actorsDir string) ([]providerLease, error) {
-	var leases []providerLease
+// activeProviderHolders returns the provider holders that the overlay specs
+// under actorsDir record, sorted by holder ID. If it cannot read some specs,
+// it returns the holders it read and the errors.
+func activeProviderHolders(actorsDir string) ([]providerHolder, error) {
+	var holders []providerHolder
 	err := forEachOverlaySpec(actorsDir, func(actorUID string, spec *imagecache.OverlaySpec) {
-		if spec.LeaseID != "" {
-			leases = append(leases, providerLease{spec.LeaseID, spec.ImageRef, actorUID})
+		if spec.HolderID != "" {
+			holders = append(holders, providerHolder{spec.HolderID, spec.ImageRef, actorUID})
 		}
 		for _, v := range spec.ImageVolumes {
-			if v.LeaseID != "" {
-				leases = append(leases, providerLease{v.LeaseID, v.ImageRef, actorUID})
+			if v.HolderID != "" {
+				holders = append(holders, providerHolder{v.HolderID, v.ImageRef, actorUID})
 			}
 		}
 	})
-	if err != nil {
-		return nil, err
+	slices.SortFunc(holders, func(a, b providerHolder) int { return strings.Compare(a.holderID, b.holderID) })
+	return holders, err
+}
+
+// imageProviderNeeded reports whether atelet needs a client for the image
+// provider plugin: with the ImageProviderPlugin gate on, or to remove and
+// reconcile the holders that overlay specs under actorsDir record from when
+// the gate was on. It returns true with the error when it cannot read a
+// spec, since that spec may record a holder.
+func imageProviderNeeded(gateOn bool, actorsDir string) (bool, error) {
+	if gateOn {
+		return true, nil
 	}
-	slices.SortFunc(leases, func(a, b providerLease) int { return strings.Compare(a.leaseID, b.leaseID) })
-	return leases, nil
+	holders, err := activeProviderHolders(actorsDir)
+	if err != nil {
+		return true, err
+	}
+	return len(holders) > 0, nil
 }
 
 const (
-	// providerReconcileTimeout bounds one ReconcileImages call, which runs
-	// with providerLeaseTracker.mu held.
+	// providerReconcileTimeout bounds one ReconcileImages call.
 	providerReconcileTimeout = 30 * time.Second
 	// providerReconcilePeriod is how often atelet reconciles the plugin's
-	// leases while its instance_id stays the same, which drops the leases
+	// holders while its instance_id stays the same, which drops the holders
 	// whose release failed.
 	providerReconcilePeriod = 5 * time.Minute
+	// providerReconcileRetryMin and providerReconcileRetryMax bound the
+	// backoff after a failed reconcile.
+	providerReconcileRetryMin = 2 * time.Second
+	providerReconcileRetryMax = time.Minute
 )
 
-// providerLeaseTracker orders the provider leases that bundles take and return
-// against reconciles, so the plugin never learns a lease set that misses a
-// lease atelet holds. mu is held only for bookkeeping, except that a reconcile
-// holds it across its RPC: the plugin would drop a lease taken after the
-// reconcile read the specs if its prepare finished first.
-type providerLeaseTracker struct {
-	mu sync.Mutex
-	// inflight holds the leases taken, or being taken, and not yet recorded
-	// in an overlay spec.
-	inflight map[string]bool
-	// lost holds the leases that the last reconcile reported lost, that a
-	// spec recorded then, and that were not released or taken again since.
-	lost map[string]bool
+// providerReconcileRetryDelay returns the backoff after failures failed
+// reconciles in a row.
+func providerReconcileRetryDelay(failures int) time.Duration {
+	d := providerReconcileRetryMin
+	for range failures - 1 {
+		d *= 2
+		if d >= providerReconcileRetryMax {
+			return providerReconcileRetryMax
+		}
+	}
+	return d
 }
 
-// take records that a bundle is about to take leaseID.
-func (t *providerLeaseTracker) take(leaseID string) {
+// providerErrorType returns the gRPC status code of a failed plugin call, or
+// other for an error without one.
+func providerErrorType(err error, other string) string {
+	if st, ok := status.FromError(err); ok {
+		return st.Code().String()
+	}
+	return other
+}
+
+// providerHolderTracker tracks the provider holders that bundles add and
+// remove, so a reconcile lists every holder atelet has. A reconcile lists the
+// holders under mu with a Sequence() snapshot, and the plugin keeps the
+// holders whose PrepareImage stamped a later sequence. So bundles may add
+// holders while the ReconcileImages call runs. Only the monitor goroutine
+// reconciles, so one reconcile runs at a time.
+type providerHolderTracker struct {
+	mu sync.Mutex
+	// inflight holds the holders added, or being added, and not yet recorded
+	// in an overlay spec.
+	inflight map[string]bool
+	// lost holds the holders that the last reconcile reported lost, that a
+	// spec recorded then, and that were not removed or added again since.
+	lost map[string]bool
+	// changed is non-nil while a reconcile waits for the plugin, and holds
+	// the holders added or removed meanwhile. The reconcile's answer is
+	// stale for them.
+	changed map[string]bool
+}
+
+// take records that a bundle is about to add holderID.
+func (t *providerHolderTracker) take(holderID string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.inflight == nil {
 		t.inflight = make(map[string]bool)
 	}
-	t.inflight[leaseID] = true
-}
-
-// forget drops leaseIDs once a spec records them or they are released.
-func (t *providerLeaseTracker) forget(leaseIDs ...string) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	for _, id := range leaseIDs {
-		delete(t.inflight, id)
-		delete(t.lost, id)
+	t.inflight[holderID] = true
+	if t.changed != nil {
+		t.changed[holderID] = true
 	}
 }
 
-// lostLeases returns a copy of the lost leases.
-func (t *providerLeaseTracker) lostLeases() map[string]bool {
+// forget drops holderIDs once a spec records them or they are removed.
+func (t *providerHolderTracker) forget(holderIDs ...string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for _, id := range holderIDs {
+		delete(t.inflight, id)
+		delete(t.lost, id)
+		if t.changed != nil {
+			t.changed[id] = true
+		}
+	}
+}
+
+// lostHolders returns a copy of the lost holders.
+func (t *providerHolderTracker) lostHolders() map[string]bool {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return maps.Clone(t.lost)
 }
 
-// removeSpec removes bundle's overlay spec, so that a reconcile sees its
-// leases either all held or all gone.
-func (t *providerLeaseTracker) removeSpec(bundle string) error {
+// removeSpec removes bundle's overlay spec, so that a reconcile lists its
+// holders either all or none.
+func (t *providerHolderTracker) removeSpec(bundle string) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	return os.Remove(filepath.Join(bundle, imagecache.OverlaySpecFileName))
 }
 
-// reconcileProviderLeases replaces the plugin's leases with those the overlay
-// specs on the node record and those bundles are taking. It records the
-// leases the plugin lost, so the monitor suspends the actors that hold them,
-// and marks the auth keys the plugin needs credentials for. It returns
-// whether any auth key needs a refresh now.
-func (s *Atelet) reconcileProviderLeases(ctx context.Context, actorsDir string) (bool, error) {
-	t := &s.providerLeases
+// listForReconcile returns the holders that the overlay specs under actorsDir
+// record, mapped to their actors, the IDs of those and of the inflight
+// holders, and a Sequence() snapshot taken before it read them. It starts
+// recording the holders that change until endReconcile.
+func (t *providerHolderTracker) listForReconcile(actorsDir string, sequence func() int64) (map[string]string, []string, int64, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	leases, err := activeProviderLeases(actorsDir)
+	snapshot := sequence()
+	holders, err := activeProviderHolders(actorsDir)
 	if err != nil {
-		return false, err
+		return nil, nil, 0, err
 	}
-	// holders maps each lease a spec records to its actor.
-	holders := make(map[string]string, len(leases))
-	ids := make([]string, 0, len(leases)+len(t.inflight))
-	for _, l := range leases {
-		holders[l.leaseID] = l.actorUID
-		ids = append(ids, l.leaseID)
+	owners := make(map[string]string, len(holders))
+	ids := make([]string, 0, len(holders)+len(t.inflight))
+	for _, h := range holders {
+		owners[h.holderID] = h.actorUID
+		ids = append(ids, h.holderID)
 	}
 	for id := range t.inflight {
-		if _, ok := holders[id]; !ok {
+		if _, ok := owners[id]; !ok {
 			ids = append(ids, id)
 		}
 	}
 	slices.Sort(ids)
-	rpcCtx, cancel := context.WithTimeout(ctx, providerReconcileTimeout)
-	defer cancel()
-	res, err := s.imageProvider.ReconcileImages(rpcCtx, ids)
-	if err != nil {
-		return false, fmt.Errorf("while reconciling leases with the image provider plugin: %w", err)
-	}
-	t.lost = map[string]bool{}
-	lostHolders := map[string]bool{}
-	for _, l := range res.LostLeases {
-		slog.WarnContext(ctx, "Image provider plugin lost a lease",
-			slog.String("provider", s.imageProvider.Name()), slog.String("lease", l.LeaseID), slog.String("message", l.Message))
-		// A lease whose PrepareImage has not reached the plugin yet may come
-		// back lost, so only a lease a spec records counts.
-		if uid, ok := holders[l.LeaseID]; ok {
-			t.lost[l.LeaseID] = true
-			lostHolders[uid] = true
-		}
-	}
-	if len(lostHolders) > 0 {
-		// An actor asked to suspend before still holds the lease, so ask
-		// again.
-		s.drain.reask(lostHolders)
-	}
-	s.providerAuth.require(res.AuthRefreshRequired)
-	slog.InfoContext(ctx, "Reconciled image provider leases",
-		slog.String("provider", s.imageProvider.Name()), slog.Int("leases", len(ids)),
-		slog.Int("lost", len(res.LostLeases)), slog.Int("auth_refresh_required", len(res.AuthRefreshRequired)))
-	return len(res.AuthRefreshRequired) > 0, nil
+	t.changed = map[string]bool{}
+	return owners, ids, snapshot, nil
 }
 
-// suspendHolders returns the actors under actorsDir to suspend: those that
-// hold a lost lease, and, if draining, every actor that holds a provider
-// lease.
-func (s *Atelet) suspendHolders(actorsDir string, draining bool) (map[string]bool, error) {
-	lost := s.providerLeases.lostLeases()
-	holders := map[string]bool{}
-	if !draining && len(lost) == 0 {
-		return holders, nil
+// endReconcile replaces the lost holders with those in lost that owners maps
+// to an actor and that did not change since listForReconcile, and returns
+// them mapped to their actors.
+func (t *providerHolderTracker) endReconcile(owners map[string]string, lost []providerclient.LostHolder) map[string]string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	changed := t.changed
+	t.changed = nil
+	t.lost = map[string]bool{}
+	counted := map[string]string{}
+	for _, h := range lost {
+		// A holder whose PrepareImage has not reached the plugin yet may come
+		// back lost, so only a holder a spec records counts.
+		if uid, ok := owners[h.HolderID]; ok && !changed[h.HolderID] {
+			t.lost[h.HolderID] = true
+			counted[h.HolderID] = uid
+		}
 	}
-	leases, err := activeProviderLeases(actorsDir)
+	return counted
+}
+
+// abortReconcile stops recording changes after a failed reconcile.
+func (t *providerHolderTracker) abortReconcile() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.changed = nil
+}
+
+// reconcileProviderHolders replaces the plugin's holders with those the
+// overlay specs on the node record and those bundles are adding. It records
+// the holders the plugin lost, so the monitor suspends their actors.
+func (s *Atelet) reconcileProviderHolders(ctx context.Context, actorsDir string) error {
+	t := &s.providerHolders
+	owners, ids, snapshot, err := t.listForReconcile(actorsDir, s.imageProvider.Sequence)
+	if err != nil {
+		return err
+	}
+	rpcCtx, cancel := context.WithTimeout(ctx, providerReconcileTimeout)
+	defer cancel()
+	res, err := s.imageProvider.ReconcileImages(rpcCtx, ids, snapshot)
+	if err != nil {
+		t.abortReconcile()
+		return fmt.Errorf("while reconciling holders with the image provider plugin: %w", err)
+	}
+	counted := t.endReconcile(owners, res.LostHolders)
+	actors := map[string]bool{}
+	for _, h := range res.LostHolders {
+		attrs := []any{slog.String("provider", s.imageProvider.Name()), slog.String("holder", h.HolderID), slog.String("message", h.Message)}
+		uid, ok := counted[h.HolderID]
+		if !ok {
+			slog.DebugContext(ctx, "Ignoring a lost image provider holder that atelet is adding or removing", attrs...)
+			continue
+		}
+		actors[uid] = true
+		slog.WarnContext(ctx, "Image provider plugin lost a holder", attrs...)
+	}
+	if len(actors) > 0 {
+		// An actor asked to suspend before still has the holder, so ask
+		// again.
+		s.drain.reask(actors)
+	}
+	slog.InfoContext(ctx, "Reconciled image provider holders",
+		slog.String("provider", s.imageProvider.Name()), slog.Int("holders", len(ids)),
+		slog.Int("lost", len(res.LostHolders)))
+	return nil
+}
+
+// actorsToSuspend returns the actors under actorsDir to suspend: those whose
+// holders the plugin lost, and, if draining, every actor with a provider
+// holder.
+func (s *Atelet) actorsToSuspend(actorsDir string, draining bool) (map[string]bool, error) {
+	lost := s.providerHolders.lostHolders()
+	actors := map[string]bool{}
+	if !draining && len(lost) == 0 {
+		return actors, nil
+	}
+	holders, err := activeProviderHolders(actorsDir)
 	if err != nil {
 		return nil, err
 	}
-	for _, l := range leases {
-		if draining || lost[l.leaseID] {
-			holders[l.actorUID] = true
+	for _, h := range holders {
+		if draining || lost[h.holderID] {
+			actors[h.actorUID] = true
 		}
 	}
-	return holders, nil
+	return actors, nil
 }
 
-// startProviderSuspends finds the actors running on the node that hold lost
-// provider leases, or any provider lease while the plugin drains, and has
-// s.drain suspend those that are due. It returns how many suspends it
-// started, and a func that waits for them.
+// startProviderSuspends finds the actors running on the node whose provider
+// holders the plugin lost, or with any provider holder while it drains, and has
+// s.drain suspend those that are due. It lists the workers' actors only when
+// a suspend can start. It returns how many suspends it started, and a func
+// that waits for them.
 func (s *Atelet) startProviderSuspends(ctx context.Context, actorsDir, workersDir string, draining bool) (int, func()) {
-	holders, err := s.suspendHolders(actorsDir, draining)
+	actors, err := s.actorsToSuspend(actorsDir, draining)
 	if err != nil {
-		slog.WarnContext(ctx, "Failed to find the actors that hold image provider leases", slog.Any("err", err))
-		return 0, func() {}
-	}
-	if !draining && len(holders) == 0 {
+		slog.WarnContext(ctx, "Failed to find the actors with image provider holders", slog.Any("err", err))
 		return 0, func() {}
 	}
 	var candidates []drainCandidate
-	if len(holders) > 0 {
-		if candidates, err = s.runningLeaseHolders(ctx, workersDir, holders); err != nil {
-			slog.WarnContext(ctx, "Failed to list workers to suspend actors that hold image provider leases", slog.Any("err", err))
+	if len(actors) > 0 && s.drain.due(actors) {
+		reason := ateattr.ImageProviderSuspendReasonLost
+		if draining {
+			reason = ateattr.ImageProviderSuspendReasonDraining
+		}
+		if candidates, err = s.runningActors(ctx, workersDir, actors, reason); err != nil {
+			slog.WarnContext(ctx, "Failed to list workers to suspend actors with image provider holders", slog.Any("err", err))
 			return 0, func() {}
 		}
+		s.drain.notRunning(actors, candidates)
 	}
-	return s.drain.start(ctx, holders, candidates)
+	return s.drain.start(ctx, actors, candidates)
 }
 
-// runningLeaseHolders returns the actors in holders that the workers under
-// workersDir are running. It skips a worker that does not answer within
-// statsRPCTimeout.
-func (s *Atelet) runningLeaseHolders(ctx context.Context, workersDir string, holders map[string]bool) ([]drainCandidate, error) {
+// runningActors returns the actors in actors that the workers under
+// workersDir are running, to suspend for reason. It skips a worker that does
+// not answer within statsRPCTimeout.
+func (s *Atelet) runningActors(ctx context.Context, workersDir string, actors map[string]bool, reason string) ([]drainCandidate, error) {
 	workers, err := os.ReadDir(workersDir)
 	if err != nil {
 		return nil, err
@@ -302,12 +396,13 @@ func (s *Atelet) runningLeaseHolders(ctx context.Context, workersDir string, hol
 			continue
 		}
 		for _, sample := range resp.GetSamples() {
-			if holders[sample.GetActorUid()] {
+			if actors[sample.GetActorUid()] {
 				candidates = append(candidates, drainCandidate{
 					podUID:   podUID,
 					atespace: sample.GetAtespace(),
 					name:     sample.GetActorName(),
 					uid:      sample.GetActorUid(),
+					reason:   reason,
 				})
 			}
 		}
@@ -333,68 +428,95 @@ type providerCheck struct {
 	// warnedNoInstance is set once atelet warned about a plugin that
 	// reports no instance_id.
 	warnedNoInstance bool
+	// credsInstanceID is the instance_id of the plugin the credentials
+	// atelet set belong to.
+	credsInstanceID string
+	// failures counts the reconciles that failed in a row, and retryAt is
+	// when the monitor tries again.
+	failures int
+	retryAt  time.Time
+	// needing holds the auth keys, sorted, that the plugin last reported
+	// as needing credentials.
+	needing []string
 }
 
-// checkImageProvider asks the plugin for its info, and reconciles its leases
+// checkImageProvider asks the plugin for its info, and reconciles its holders
 // when it reports a new instance_id or providerReconcilePeriod after the last
-// reconcile. A failed reconcile with a new instance_id is retried on the next
-// check. After a reconcile that reports auth keys without credentials, it
-// sends on refreshNow unless a refresh is already due. It returns whether the
-// plugin reports PLUGIN_STATE_DRAINING.
-func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *providerCheck, now time.Time, refreshNow chan<- struct{}) bool {
+// reconcile. It retries a failed reconcile with a backoff from
+// providerReconcileRetryMin to providerReconcileRetryMax. When the plugin
+// reports a new set of auth keys that need credentials, it sends on refreshNow
+// unless a refresh is already due. It reports whether the plugin is in
+// PLUGIN_STATE_DRAINING and whether the Info call succeeded.
+func (s *Atelet) checkImageProvider(ctx context.Context, actorsDir string, c *providerCheck, now time.Time, refreshNow chan<- struct{}) (bool, bool) {
 	infoCtx, cancel := context.WithTimeout(ctx, imageProviderInfoTimeout)
 	info, err := s.imageProvider.Info(infoCtx)
 	cancel()
 	if err != nil {
 		slog.WarnContext(ctx, "Failed to get image provider plugin info", slog.Any("err", err))
-		return false
+		return false, false
 	}
 	draining := info.State == imageprovider.PluginState_PLUGIN_STATE_DRAINING
+	keys := slices.Sorted(slices.Values(info.AuthKeysNeedingCredentials))
+	if len(keys) > 0 {
+		s.providerCreds.drop(keys...)
+		s.providerAuth.require(keys)
+		if !slices.Equal(keys, c.needing) {
+			select {
+			case refreshNow <- struct{}{}:
+			default:
+				// A refresh is already due.
+			}
+		}
+	}
+	c.needing = keys
 	if info.InstanceID == "" {
 		// A zero info means there is no plugin socket.
-		if *info != (providerclient.PluginInfo{}) && !c.warnedNoInstance {
-			slog.WarnContext(ctx, "Image provider plugin reports no instance_id; not reconciling its leases",
+		noPlugin := info.ProviderName == "" && info.State == imageprovider.PluginState_PLUGIN_STATE_UNSPECIFIED && len(info.AuthKeysNeedingCredentials) == 0
+		if !noPlugin && !c.warnedNoInstance {
+			slog.WarnContext(ctx, "Image provider plugin reports no instance_id; not reconciling its holders",
 				slog.String("provider", info.ProviderName))
 			c.warnedNoInstance = true
 		}
-		return draining
+		return draining, true
+	}
+	if info.InstanceID != c.credsInstanceID {
+		// A new plugin usually starts without the credentials atelet set, so
+		// forget them. If a plugin loses them some other way, PrepareImage
+		// returns ErrCredentialsRequired and atelet sets them again. A new
+		// plugin may also implement SetCredentials.
+		s.providerCreds.reset()
+		s.providerAuth.clearUnsupported()
+		c.credsInstanceID = info.InstanceID
 	}
 	isNew := info.InstanceID != c.instanceID
-	if !isNew && now.Sub(c.lastReconcile) < providerReconcilePeriod {
-		return draining
-	}
-	if isNew {
-		// A new plugin may implement RefreshAuth. Clear the flag before
-		// the reconcile kicks a refresh.
-		s.providerAuth.clearUnsupported()
+	due := isNew || c.failures > 0 || now.Sub(c.lastReconcile) >= providerReconcilePeriod
+	if !due || now.Before(c.retryAt) {
+		return draining, true
 	}
 	c.lastReconcile = now
-	refresh, err := s.reconcileProviderLeases(ctx, actorsDir)
-	if err != nil {
-		slog.WarnContext(ctx, "Failed to reconcile image provider leases", slog.Any("err", err))
-		return draining
+	if err := s.reconcileProviderHolders(ctx, actorsDir); err != nil {
+		c.failures++
+		delay := providerReconcileRetryDelay(c.failures)
+		c.retryAt = now.Add(delay)
+		s.instruments.recordImageProviderReconcileFailure(ctx, s.imageProvider.Name(), providerErrorType(err, "overlay_spec"))
+		slog.WarnContext(ctx, "Failed to reconcile image provider holders",
+			slog.Int("failures", c.failures), slog.Duration("retry_in", delay), slog.Any("err", err))
+		return draining, true
 	}
+	c.failures, c.retryAt = 0, time.Time{}
 	if isNew {
 		s.drain.forget()
 	}
 	c.instanceID = info.InstanceID
-	if refresh {
-		select {
-		case refreshNow <- struct{}{}:
-		default:
-			// A refresh is already due.
-		}
-	}
-	return draining
+	return draining, true
 }
 
 // monitorImageProvider checks the plugin every imageProviderMonitorPeriod
 // until ctx ends. A goroutine refreshes the registry credentials of the auth
-// keys that need it every providerAuthRefreshPeriod, and right after a
-// reconcile that reports auth keys without credentials. It suspends the
-// actors that hold the leases the last reconcile reported lost, and, while
-// the plugin reports PLUGIN_STATE_DRAINING, the actors that hold any of its
-// leases.
+// keys that need it every providerAuthRefreshPeriod, and right after the
+// plugin reports auth keys that need credentials. It suspends the actors
+// whose holders the last reconcile reported lost, and, while the plugin
+// reports PLUGIN_STATE_DRAINING, every actor with a provider holder.
 func (s *Atelet) monitorImageProvider(ctx context.Context, socket, actorsDir, workersDir string) {
 	refreshNow := make(chan struct{}, 1)
 	go s.runProviderAuthRefresh(ctx, socket, actorsDir, refreshNow)
@@ -402,10 +524,12 @@ func (s *Atelet) monitorImageProvider(ctx context.Context, socket, actorsDir, wo
 	ticker := time.NewTicker(imageProviderMonitorPeriod)
 	defer ticker.Stop()
 	for {
-		draining := s.checkImageProvider(ctx, actorsDir, &c, time.Now(), refreshNow)
-		// Suspends run in the background, drainSuspendConcurrency at a
-		// time. Each tick starts those that are due.
-		s.startProviderSuspends(ctx, actorsDir, workersDir, draining)
+		if draining, ok := s.checkImageProvider(ctx, actorsDir, &c, time.Now(), refreshNow); ok {
+			// Suspends run in the background, drainSuspendConcurrency at a
+			// time. Each tick starts those that are due. Skip on an Info error
+			// so a transient failure does not clear drain backoff.
+			s.startProviderSuspends(ctx, actorsDir, workersDir, draining)
+		}
 		select {
 		case <-ctx.Done():
 			return

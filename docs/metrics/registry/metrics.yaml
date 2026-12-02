@@ -638,6 +638,36 @@ groups:
               stability: development
               value: error
               brief: The plugin failed, or atelet rejected its answer.
+      - id: ate.imageprovider.suspend.reason
+        stability: development
+        brief: Why atelet asked to suspend an actor with image provider holders.
+        type:
+          members:
+            - id: draining
+              stability: development
+              value: draining
+              brief: The plugin reports PLUGIN_STATE_DRAINING.
+            - id: lost
+              stability: development
+              value: lost
+              brief: The plugin lost a holder of the actor.
+      - id: ate.imageprovider.suspend.result
+        stability: development
+        brief: The control plane's answer to a request to suspend an actor.
+        type:
+          members:
+            - id: accepted
+              stability: development
+              value: accepted
+              brief: The control plane accepted the request.
+            - id: not_hosted
+              stability: development
+              value: not_hosted
+              brief: The control plane says the actor is not hosted on the node.
+            - id: failed
+              stability: development
+              value: failed
+              brief: The request failed; atelet retries it with a backoff.
       - id: ate.imageprovider.provider
         stability: development
         brief: >
@@ -1767,7 +1797,8 @@ groups:
         requirement_level:
           conditionally_required: &imageprovider_error_type >
             The outcome is error. The key holds the gRPC status code of the
-            failed call, or invalid_result when atelet rejects the plugin's
+            failed call, keychain when atelet could not resolve the registry
+            credentials, or invalid_result when atelet rejects the plugin's
             answer.
 
   - id: metric.ate.imageprovider.duration
@@ -1778,7 +1809,8 @@ groups:
     stability: development
     brief: >
       The time the image provider plugin on the node takes to answer for one
-      image, CanProvide and PrepareImage, without a pull into the image cache.
+      image, CanProvide, SetCredentials and PrepareImage, without a pull into
+      the image cache.
     annotations:
       substrate:
         emitted_by: [atelet]
@@ -1794,19 +1826,23 @@ groups:
         requirement_level:
           conditionally_required: *imageprovider_error_type
 
-  - id: metric.ate.imageprovider.auth_refresh.failures
+  - id: metric.ate.imageprovider.set_credentials.failures
     type: metric
-    metric_name: ate.imageprovider.auth_refresh.failures
+    metric_name: ate.imageprovider.set_credentials.failures
     instrument: counter
     unit: "{failure}"
     stability: development
     brief: >
-      The number of failed refreshes of the registry credentials of image
-      provider leases on the node.
+      The number of failed SetCredentials calls that refresh the registry
+      credentials of image provider holders on the node.
     note: >
-      atelet refreshes the leases of a lazily loading plugin every minute. A
+      atelet refreshes the holders of a lazily loading plugin every minute. A
       rising count means the plugin will read the registry with expired
-      credentials once the old ones run out.
+      credentials once the old ones run out. error.type holds the gRPC status
+      code of the failed call, not_supported for a plugin without
+      SetCredentials, or keychain when atelet could not resolve the
+      credentials. Unavailable means the plugin was busy, and the next pass
+      retries it, so alert on a sustained rate rather than on single failures.
     annotations:
       substrate:
         emitted_by: [atelet]
@@ -1815,6 +1851,63 @@ groups:
         cuj: Does the image provider plugin keep valid registry credentials?
     attributes:
       - ref: ate.imageprovider.provider
+        requirement_level: required
+      - ref: error.type
+        requirement_level: required
+
+  - id: metric.ate.imageprovider.reconcile.failures
+    type: metric
+    metric_name: ate.imageprovider.reconcile.failures
+    instrument: counter
+    unit: "{failure}"
+    stability: development
+    brief: >
+      The number of failed reconciles of the image provider plugin's holders on
+      the node.
+    note: >
+      atelet reconciles when the plugin reports a new instance_id and every 5
+      minutes, and retries a failed reconcile with a backoff from 2 seconds to
+      a minute. error.type holds the gRPC status code of the failed
+      ReconcileImages call, or overlay_spec when atelet could not read an
+      overlay spec. While reconciles fail, the plugin keeps holders whose
+      release failed.
+    annotations:
+      substrate:
+        emitted_by: [atelet]
+        golden_signals: [errors]
+        code_anchor: cmd/atelet/metrics.go
+        cuj: Does the image provider plugin hold exactly the holders atelet needs?
+    attributes:
+      - ref: ate.imageprovider.provider
+        requirement_level: required
+      - ref: error.type
+        requirement_level: required
+
+  - id: metric.ate.imageprovider.suspends
+    type: metric
+    metric_name: ate.imageprovider.suspends
+    instrument: counter
+    unit: "{suspend}"
+    stability: development
+    brief: >
+      The number of requests atelet sent to suspend actors with image provider
+      holders on the node, by reason and result.
+    note: >
+      atelet asks the control plane to suspend the actors with holders while
+      the plugin drains, and the actors whose holders the plugin lost. A
+      failed request is retried with a backoff up to a minute, so a steady
+      failed rate means an actor keeps running on a plugin that cannot serve
+      it.
+    annotations:
+      substrate:
+        emitted_by: [atelet]
+        golden_signals: [traffic, errors]
+        code_anchor: cmd/atelet/metrics.go
+        cuj: Did the image provider plugin rollout drain its actors?
+    attributes:
+      - ref: ate.imageprovider.suspend.reason
+        requirement_level: required
+      - ref: ate.imageprovider.suspend.result
         requirement_level: required
 
   - id: metric.ate.filecache.size

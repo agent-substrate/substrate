@@ -135,7 +135,7 @@ func TestImageReadFile_ProviderRootfs(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rootfs, "etc/passwd"), []byte("root"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	img := &Image{ProviderRootfs: rootfs, LeaseID: "actor/app"}
+	img := &Image{ProviderRootfs: rootfs, HolderID: "actor/app"}
 	if got, err := img.ReadFile("/etc/passwd"); err != nil || string(got) != "root" {
 		t.Errorf("ReadFile(/etc/passwd) = %q, %v; want %q", got, err, "root")
 	}

@@ -51,8 +51,8 @@ const (
 
 	// GateImageProviderPlugin controls whether atelet prepares images through
 	// the node's image provider plugin. When disabled, atelet pulls every
-	// image into its image cache and takes no new plugin leases, but still
-	// releases the leases its actors hold.
+	// image into its image cache and adds no new plugin holders, but still
+	// removes the holders its actors have.
 	GateImageProviderPlugin Gate = "ImageProviderPlugin"
 
 	// GatePerTemplateSnapshotLocation controls whether an ActorTemplate may

@@ -153,24 +153,26 @@ func ActorStateValue(state ateapi.ActorState) string {
 // pool is node state every actor shares. For the same reason it is the only
 // ate.* label on its counter.
 const (
-	ActorOperationNameKey   = attribute.Key("ate.actor.operation.name")
-	WorkerPoolNamespaceKey  = attribute.Key("ate.workerpool.namespace")
-	WorkerPoolNameKey       = attribute.Key("ate.workerpool.name")
-	WorkerStateKey          = attribute.Key("ate.worker.state")
-	SandboxClassKey         = attribute.Key("ate.sandbox.class")
-	SnapshotKindKey         = attribute.Key("ate.snapshot.kind")
-	SnapshotFidelityKey     = attribute.Key("ate.snapshot.fidelity")
-	SnapshotPhaseKey        = attribute.Key("ate.snapshot.phase")
-	ImageCacheOutcomeKey    = attribute.Key("ate.imagecache.outcome")
-	ImageProviderOutcomeKey = attribute.Key("ate.imageprovider.outcome")
-	ImageProviderKey        = attribute.Key("ate.imageprovider.provider")
-	FileCacheNameKey        = attribute.Key("ate.filecache.name")
-	FileCacheGCOutcomeKey   = attribute.Key("ate.filecache.gc.outcome")
-	SchedulerOutcomeKey     = attribute.Key("ate.scheduler.outcome")
-	RouterResumeKey         = attribute.Key("ate.router.resume")
-	RouterOutcomeKey        = attribute.Key("ate.router.outcome")
-	StatsSourceKey          = attribute.Key("ate.stats.source")
-	DNSDecisionKey          = attribute.Key("ate.dns.decision")
+	ActorOperationNameKey         = attribute.Key("ate.actor.operation.name")
+	WorkerPoolNamespaceKey        = attribute.Key("ate.workerpool.namespace")
+	WorkerPoolNameKey             = attribute.Key("ate.workerpool.name")
+	WorkerStateKey                = attribute.Key("ate.worker.state")
+	SandboxClassKey               = attribute.Key("ate.sandbox.class")
+	SnapshotKindKey               = attribute.Key("ate.snapshot.kind")
+	SnapshotFidelityKey           = attribute.Key("ate.snapshot.fidelity")
+	SnapshotPhaseKey              = attribute.Key("ate.snapshot.phase")
+	ImageCacheOutcomeKey          = attribute.Key("ate.imagecache.outcome")
+	ImageProviderOutcomeKey       = attribute.Key("ate.imageprovider.outcome")
+	ImageProviderKey              = attribute.Key("ate.imageprovider.provider")
+	ImageProviderSuspendReasonKey = attribute.Key("ate.imageprovider.suspend.reason")
+	ImageProviderSuspendResultKey = attribute.Key("ate.imageprovider.suspend.result")
+	FileCacheNameKey              = attribute.Key("ate.filecache.name")
+	FileCacheGCOutcomeKey         = attribute.Key("ate.filecache.gc.outcome")
+	SchedulerOutcomeKey           = attribute.Key("ate.scheduler.outcome")
+	RouterResumeKey               = attribute.Key("ate.router.resume")
+	RouterOutcomeKey              = attribute.Key("ate.router.outcome")
+	StatsSourceKey                = attribute.Key("ate.stats.source")
+	DNSDecisionKey                = attribute.Key("ate.dns.decision")
 )
 
 // Worker identity, on the ate.worker.* resource instruments only. It breaks the
@@ -284,6 +286,19 @@ const (
 	ImageProviderOutcomeSuccess  = "success"
 	ImageProviderOutcomeDeclined = "declined"
 	ImageProviderOutcomeError    = "error"
+)
+
+// Values for ImageProviderSuspendReasonKey.
+const (
+	ImageProviderSuspendReasonDraining = "draining"
+	ImageProviderSuspendReasonLost     = "lost"
+)
+
+// Values for ImageProviderSuspendResultKey.
+const (
+	ImageProviderSuspendResultAccepted  = "accepted"
+	ImageProviderSuspendResultNotHosted = "not_hosted"
+	ImageProviderSuspendResultFailed    = "failed"
 )
 
 // Values for FileCacheNameKey.
