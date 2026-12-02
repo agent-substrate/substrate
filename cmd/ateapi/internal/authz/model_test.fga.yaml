@@ -94,6 +94,10 @@ tuples:
     relation: api_server_sidecar
     object: global:root
 
+  # CSI driver (csi-nfs linked to global:root)
+  - user: global:root
+    relation: parent_global
+    object: csi_driver:csi-nfs
 tests:
   - name: 1. Global Superadmin & Viewer Propagation
     check:
@@ -572,3 +576,49 @@ tests:
         object: actor:runner-1
         assertions:
           can_mint_actor_jwt: false
+  - name: 10. CSI Drivers (Inherited from Global)
+    check:
+      - user: user:carol # Global owner
+        object: global:root
+        assertions:
+          can_create_csi_driver: true
+          can_list_csi_drivers: true
+      - user: user:frank # Global viewer
+        object: global:root
+        assertions:
+          can_create_csi_driver: false
+          can_list_csi_drivers: true
+      - user: user:sys-atelet # atelet system role
+        object: global:root
+        assertions:
+          can_create_csi_driver: false
+          can_list_csi_drivers: false
+      - user: user:bob # Atespace editor
+        object: global:root
+        assertions:
+          can_create_csi_driver: false
+          can_list_csi_drivers: false
+      - user: user:carol
+        object: csi_driver:csi-nfs
+        assertions:
+          can_get: true
+          can_update: true
+          can_delete: true
+      - user: user:frank
+        object: csi_driver:csi-nfs
+        assertions:
+          can_get: true
+          can_update: false
+          can_delete: false
+      - user: user:sys-atelet
+        object: csi_driver:csi-nfs
+        assertions:
+          can_get: false
+          can_update: false
+          can_delete: false
+      - user: user:bob
+        object: csi_driver:csi-nfs
+        assertions:
+          can_get: false
+          can_update: false
+          can_delete: false

@@ -88,6 +88,13 @@ func onWorker(relation, name string, fldPath *field.Path) ([]check, field.ErrorL
 	return []check{{relation: relation, object: WorkerObject(name)}}, nil
 }
 
+func onCSIDriver(relation, name string, fldPath *field.Path) ([]check, field.ErrorList) {
+	if errs := validateName(name, fldPath); len(errs) > 0 {
+		return nil, errs
+	}
+	return []check{{relation: relation, object: CSIDriverObject(name)}}, nil
+}
+
 // resourceRef identifies an atespaced resource. Both *ateapi.ObjectRef and
 // *ateapi.ResourceMetadata satisfy it, including as nil pointers.
 type resourceRef interface {
@@ -294,6 +301,22 @@ var defaultRPCPermissions = map[string]rpcRule{
 		return onWorker(RelationCanListActorAssignments, r.GetWorker().GetName(), field.NewPath("worker", "name"))
 	})),
 
+	// CSI drivers. Global-scoped like workers.
+	ateapi.Control_CreateCsiDriver_FullMethodName: rule(checksOf(func(*ateapi.CreateCsiDriverRequest) ([]check, field.ErrorList) {
+		return onGlobal(RelationCanCreateCSIDriver)
+	})),
+	ateapi.Control_ListCsiDrivers_FullMethodName: rule(checksOf(func(*ateapi.ListCsiDriversRequest) ([]check, field.ErrorList) {
+		return onGlobal(RelationCanListCSIDrivers)
+	})),
+	ateapi.Control_GetCsiDriver_FullMethodName: rule(checksOf(func(r *ateapi.GetCsiDriverRequest) ([]check, field.ErrorList) {
+		return onCSIDriver(RelationCanGet, r.GetCsiDriver().GetName(), field.NewPath("csi_driver", "name"))
+	})),
+	ateapi.Control_UpdateCsiDriver_FullMethodName: rule(checksOf(func(r *ateapi.UpdateCsiDriverRequest) ([]check, field.ErrorList) {
+		return onCSIDriver(RelationCanUpdate, r.GetCsiDriver().GetMetadata().GetName(), field.NewPath("csi_driver", "metadata", "name"))
+	})),
+	ateapi.Control_DeleteCsiDriver_FullMethodName: rule(checksOf(func(r *ateapi.DeleteCsiDriverRequest) ([]check, field.ErrorList) {
+		return onCSIDriver(RelationCanDelete, r.GetCsiDriver().GetName(), field.NewPath("csi_driver", "name"))
+	})),
 	// Actor identity credentials.
 	ateapi.Control_MintActorJwt_FullMethodName: rule(checksOf(func(r *ateapi.MintActorJwtRequest) ([]check, field.ErrorList) {
 		return onActor(RelationCanMintActorJWT, r.GetActor(), field.NewPath("actor"))

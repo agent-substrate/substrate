@@ -40,6 +40,10 @@ var (
 	// ErrFailedPrecondition indicates the object is not in the required state for the operation.
 	ErrFailedPrecondition = errors.New("persistence: failed precondition")
 
+	// ErrDriverNameAlreadyExists indicates that a CSIDriver with the same
+	// driver_name is already registered. It wraps ErrFailedPrecondition.
+	ErrDriverNameAlreadyExists = fmt.Errorf("%w: driver_name already registered", ErrFailedPrecondition)
+
 	// ErrWorkerNotFound indicates BindActorToWorker found no Worker to bind
 	// to. It is distinct from ErrNotFound, which the bind returns for a
 	// missing Actor.
@@ -222,6 +226,25 @@ type Interface interface {
 	// precondition does not describe the policy the caller observed.
 	// Each precondition guard is optional: an unset one is not checked.
 	DeleteAtespaceAccessPolicy(ctx context.Context, name string, precondition Precondition) (*ateapi.AccessPolicy, error)
+
+	// Stores a new CSIDriver and returns the stored resource with
+	// server-assigned metadata. Returns ErrAlreadyExists if metadata.name is
+	// taken, or ErrDriverNameAlreadyExists (which wraps ErrFailedPrecondition)
+	// if driver_name is taken.
+	CreateCSIDriver(ctx context.Context, driver *ateapi.CsiDriver) (*ateapi.CsiDriver, error)
+
+	// Fetches a CSIDriver by metadata.name. Returns ErrNotFound if missing.
+	GetCSIDriver(ctx context.Context, name string) (*ateapi.CsiDriver, error)
+
+	// Lists CSIDrivers ordered by metadata.name.
+	ListCSIDrivers(ctx context.Context, opts ListOptions) (ListResponse[*ateapi.CsiDriver], error)
+
+	// UpdateCSIDriver updates a CSIDriver via guarded read-modify-write and
+	// returns the stored driver with advanced metadata.
+	UpdateCSIDriver(ctx context.Context, name string, precondition Precondition, mutate func(toUpdate *ateapi.CsiDriver) error) (*ateapi.CsiDriver, error)
+
+	// Removes a CSIDriver and returns the deleted resource.
+	DeleteCSIDriver(ctx context.Context, name string, precondition Precondition) (*ateapi.CsiDriver, error)
 
 	// Stores a new ActorTemplate and returns the stored resource with
 	// server-assigned metadata (uid, version, timestamps). The input is not
