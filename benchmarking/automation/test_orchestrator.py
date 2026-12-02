@@ -906,7 +906,11 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
         with mock.patch.object(locust, "uninstall_workloads", side_effect=ValueError("bad stub")):
             self.assertEqual(orchestrator.uninstall_test_workloads(self.TEST), "uninstalling workloads failed: bad stub")
 
-    def test_failed_uninstall_fails_a_passing_test(self):
+    def run_main(self, run_status, uninstall_error):
+        """Run main for one nighthawk-ingress test whose run ends with
+        run_status and whose uninstall raises uninstall_error (or nothing).
+        Returns the exit code, the test's result row, and the order of the
+        teardown calls."""
         from testtypes import nighthawk_egress
 
         entry = {
@@ -918,13 +922,14 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
             "nighthawk-ingress": {"envoyCpu": 2},
         }
         ttype = orchestrator.TYPES[entry["type"]]
+        order = mock.Mock()
         with tempfile.TemporaryDirectory() as tmp:
             tests_path = os.path.join(tmp, "tests.yaml")
             with open(tests_path, "w") as f:
                 yaml.safe_dump({"tests": [entry]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
                                       dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
-                                      junit_output=None)
+                                      junit_output=os.path.join(tmp, "junit.xml"))
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
                 mock.patch("orchestrator.wait_for_docker"),
@@ -936,20 +941,40 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
                 mock.patch.dict(os.environ),
                 mock.patch.dict(orchestrator._ORIG_ENV),
                 mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
-                mock.patch("orchestrator.sweep_all_workloads"),
+                mock.patch("orchestrator.sweep_all_workloads", order.sweep),
                 mock.patch("orchestrator.deploy_substrate"),
-                mock.patch("orchestrator.teardown_substrate"),
-                mock.patch("orchestrator.run_test", return_value="complete"),
+                mock.patch("orchestrator.teardown_substrate", order.teardown_substrate),
+                mock.patch("orchestrator.run_test", return_value=run_status),
+                mock.patch("orchestrator.write_junit_xml") as junit,
                 mock.patch("workloads.deploy_sh.install"),
                 mock.patch.object(ttype, "build_image", return_value="img"),
                 mock.patch.object(ttype, "pre_test"),
-                mock.patch.object(ttype, "uninstall_workloads", side_effect=RuntimeError("volume stuck")),
+                mock.patch.object(ttype, "uninstall_workloads", side_effect=uninstall_error),
                 mock.patch.object(nighthawk_egress, "teardown_workloads"),
                 self.assertRaises(SystemExit) as exit_,
             ):
                 orchestrator.main()
-        self.assertEqual(exit_.exception.code, 1)
+        (_, status, _, failure_msg), = junit.call_args.args[1]
+        return exit_.exception.code, (status, failure_msg), [c[0] for c in order.mock_calls]
 
+    def test_failed_uninstall(self):
+        stuck = "uninstalling workloads failed: volume stuck"
+        for run_status, want in (
+            ("complete", ("error", stuck)),
+            ("failed", ("failed", f"Test finished with status: failed; {stuck}")),
+        ):
+            with self.subTest(run_status=run_status):
+                code, result, order = self.run_main(run_status, RuntimeError("volume stuck"))
+                self.assertEqual(code, 1)
+                self.assertEqual(result, want)
+                # The start-of-run sweep, then the retry before the control
+                # plane goes.
+                self.assertEqual(order, ["sweep", "teardown_substrate", "sweep", "teardown_substrate"])
+
+    def test_clean_uninstall_does_not_sweep_again(self):
+        code, result, order = self.run_main("complete", None)
+        self.assertEqual((code, result), (0, ("complete", None)))
+        self.assertEqual(order, ["sweep", "teardown_substrate", "teardown_substrate"])
 
 if __name__ == "__main__":
     unittest.main()

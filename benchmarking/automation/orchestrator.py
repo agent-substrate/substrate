@@ -779,13 +779,18 @@ def main() -> None:
                 # Always tear down, even if deploy or run failed, so the
                 # next test (and the next CronJob fire) starts clean.
                 uninstall_failure = uninstall_test_workloads(test)
+                if uninstall_failure:
+                    # Retry through every workload's sweep while the control
+                    # plane is still up; teardown_substrate removes it.
+                    sweep_all_workloads()
                 teardown_test_workloads([ttype])
                 teardown_substrate()
-            # A failed uninstall can leak state, such as volumes, so a run
-            # that passed is reported as failed.
-            if uninstall_failure and status == "complete":
-                status = "error"
-                failure_msg = uninstall_failure
+            # A failed uninstall can leak state, such as volumes, so the test
+            # is reported as failed, with the uninstall failure added to any
+            # failure it already had.
+            if uninstall_failure:
+                status = "error" if status == "complete" else status
+                failure_msg = f"{failure_msg}; {uninstall_failure}" if failure_msg else uninstall_failure
             duration = time.time() - start_time
             results.append((test["name"], status, duration, failure_msg))
         finally:
