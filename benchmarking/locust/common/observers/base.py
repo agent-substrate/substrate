@@ -66,7 +66,8 @@ class Observer(Protocol):
         ...
 
     def final_observation(self) -> ObserverResult:
-        """Stop background work, cancel in-flight requests, remove the temp files it created, and capture final state."""
+        """Stop background work, cancel in-flight requests, remove the temp
+        files it created, and capture final state."""
         ...
 
 

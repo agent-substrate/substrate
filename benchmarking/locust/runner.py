@@ -911,16 +911,21 @@ def main(work_root: Path = Path("/tmp")) -> None:
         status_payload["observers"] = obs_status
     status_path.write_text(json.dumps(status_payload))
 
-    # Subdirectory files (observer output) upload best-effort so a profile failure can't fail the run.
-    for src in sorted(p for p in artifacts.rglob("*") if p.is_file()):
+    # Subdirectory files (observer output) upload after the run's own files, best-effort.
+    for src in sorted(
+        (p for p in artifacts.rglob("*") if p.is_file()),
+        key=lambda p: (p.parent != artifacts, p),
+    ):
         dest = f"{prefix}/{src.relative_to(artifacts).as_posix()}"
         try:
             upload(src, dest)
-            print(f"Uploaded {src} -> {dest}", flush=True)
         except Exception as exc:
             if src.parent == artifacts:
                 raise
             print(f"Warning: failed to upload {src}: {exc}", flush=True)
+            continue
+        if src.parent == artifacts:
+            print(f"Uploaded {src} -> {dest}", flush=True)
 
     if not stats_generated and not args.allow_empty_stats:
         sys.exit(1)

@@ -14,8 +14,9 @@
 
 """Unit tests for observer lifecycle wiring in benchmarking/locust/runner.py."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, redirect_stdout
 from datetime import datetime, timezone
+import io
 import json
 import logging
 from pathlib import Path
@@ -147,9 +148,11 @@ class RunnerObserversWiringTest(unittest.TestCase):
             "name": "bench",
             "observers": [{"name": "cp", "type": "rec", "config": {"interval": "10s"}}],
         }
+        stdout = io.StringIO()
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.dict(OBSERVERS, {"rec": RecordingObserver}, clear=False),
+            redirect_stdout(stdout),
         ):
             out = self._run_main(
                 Path(tmp),
@@ -182,6 +185,10 @@ class RunnerObserversWiringTest(unittest.TestCase):
                 b"heap-gz",
             )
             self.assertEqual(logging.getLogger("common.observers").handlers, [])
+        stdout_text = stdout.getvalue()
+        self.assertIn("Uploaded", stdout_text)
+        self.assertIn("status.json", stdout_text)
+        self.assertNotIn("20261123T123456.000Z.heap.pb.gz", stdout_text)
 
     def test_status_omits_observers_when_unconfigured(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -252,12 +259,15 @@ class RunnerObserversWiringTest(unittest.TestCase):
         }
 
         real_upload = runner.upload
+        uploaded_names: list[str] = []
 
         def failing_obs_upload(src: Path, dest: str) -> None:
+            uploaded_names.append(src.name)
             if src.name == "keep.log":
                 raise OSError("upload failed")
             real_upload(src, dest)
 
+        stdout = io.StringIO()
         with (
             tempfile.TemporaryDirectory() as tmp,
             mock.patch.dict(
@@ -266,12 +276,19 @@ class RunnerObserversWiringTest(unittest.TestCase):
                 clear=False,
             ),
             mock.patch.object(runner, "upload", side_effect=failing_obs_upload),
+            redirect_stdout(stdout),
         ):
             out = self._run_main(Path(tmp), ["--test-entry", json.dumps(test_entry)])
             self.assertTrue((out["run_dir"] / "status.json").is_file())
             self.assertTrue((out["run_dir"] / "stats.jsonl").is_file())
             self.assertTrue((out["run_dir"] / "logs.txt").is_file())
 
+        keep_idx = uploaded_names.index("keep.log")
+        for core_name in ("logs.txt", "stats.jsonl", "status.json"):
+            self.assertLess(uploaded_names.index(core_name), keep_idx, uploaded_names)
+        stdout_text = stdout.getvalue()
+        self.assertIn("Warning: failed to upload", stdout_text)
+        self.assertIn("keep.log", stdout_text)
         self.assertEqual(out["status"]["locust_exit_code"], 0)
         self.assertTrue(out["status"]["stats_generated"])
         self.assertEqual(
@@ -281,6 +298,22 @@ class RunnerObserversWiringTest(unittest.TestCase):
                 "bad_finish": {"status": "error", "error": "boom finish"},
             },
         )
+
+    def test_core_artifact_upload_failure_raises(self):
+        real_upload = runner.upload
+
+        def failing_core_upload(src: Path, dest: str) -> None:
+            if src.name == "status.json":
+                raise OSError("core upload failed")
+            real_upload(src, dest)
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(runner, "upload", side_effect=failing_core_upload),
+            redirect_stdout(io.StringIO()),
+            self.assertRaisesRegex(OSError, "core upload failed"),
+        ):
+            self._run_main(Path(tmp), [])
 
     def test_gcs_client_reused_across_uploads(self):
         runner._gcs_client.cache_clear()
