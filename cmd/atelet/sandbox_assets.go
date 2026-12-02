@@ -128,17 +128,43 @@ type sandboxAssetsRecord struct {
 // Checkpoint or Terminate finds exactly what its activation staged, and a
 // worker's default runtime directory, once filled, costs a stat per asset.
 func (s *Atelet) ensureSandboxAssets(ctx context.Context, rec *sandboxAssetsRecord, dstDir string) (map[string]string, error) {
+	paths, _, err := s.stageSandboxAssets(ctx, rec, dstDir, false)
+	return paths, err
+}
+
+// tryEnsureSandboxAssets stages rec's assets from the local cache without
+// starting a download, reporting cached=false on a miss.
+func (s *Atelet) tryEnsureSandboxAssets(ctx context.Context, rec *sandboxAssetsRecord, dstDir string) (map[string]string, bool, error) {
+	return s.stageSandboxAssets(ctx, rec, dstDir, true)
+}
+
+func (s *Atelet) stageSandboxAssets(ctx context.Context, rec *sandboxAssetsRecord, dstDir string, cacheOnly bool) (map[string]string, bool, error) {
 	// Owner-only, like the actor's bundle dir: the worker runs the binaries
 	// as root, and nothing else needs to see them.
 	if err := os.MkdirAll(dstDir, 0o700); err != nil {
-		return nil, wrapFileSystemErr("while creating sandbox assets dir", err)
+		return nil, false, wrapFileSystemErr("while creating sandbox assets dir", err)
 	}
 	paths := make(map[string]string, len(rec.Assets))
 	for name, entry := range rec.Assets {
 		if !plainAssetName(name) {
-			return nil, apierror.InvalidArgument("sandbox asset name %q is not a plain file name", name)
+			return nil, false, apierror.InvalidArgument("sandbox asset name %q is not a plain file name", name)
 		}
 		dst := filepath.Join(dstDir, name)
+		if cacheOnly {
+			ok, err := s.tryStageFromCache(ctx, entry, dst, name == gvisorAssetName)
+			if err != nil {
+				return nil, false, fmt.Errorf("while staging cached sandbox asset %q: %w", name, err)
+			}
+			if !ok {
+				return nil, false, nil
+			}
+			if name == gvisorAssetName {
+				paths[name] = filepath.Join(dst, "runsc")
+			} else {
+				paths[name] = dst
+			}
+			continue
+		}
 		var p string
 		var err error
 		if name == gvisorAssetName {
@@ -147,11 +173,31 @@ func (s *Atelet) ensureSandboxAssets(ctx context.Context, rec *sandboxAssetsReco
 			p, err = s.stageAsset(ctx, entry, dst)
 		}
 		if err != nil {
-			return nil, fmt.Errorf("while fetching sandbox asset %q: %w", name, err)
+			return nil, false, fmt.Errorf("while fetching sandbox asset %q: %w", name, err)
 		}
 		paths[name] = p
 	}
-	return paths, nil
+	return paths, true, nil
+}
+
+func (s *Atelet) tryStageFromCache(ctx context.Context, entry assetEntry, dst string, isDir bool) (bool, error) {
+	key, err := assetKey(entry)
+	if err != nil {
+		return false, err
+	}
+	if ok, err := staged(ctx, dst); err != nil || ok {
+		return ok, err
+	}
+	var ok bool
+	if isDir {
+		ok, err = s.sandboxAssetCache.TryGetDirTo(key, dst)
+	} else {
+		ok, err = s.sandboxAssetCache.TryGetFileTo(key, dst)
+	}
+	if err != nil && !stagedMeanwhile(ctx, dst, err) {
+		return false, err
+	}
+	return ok || err != nil, nil
 }
 
 // plainAssetName reports whether name is one path element that names a

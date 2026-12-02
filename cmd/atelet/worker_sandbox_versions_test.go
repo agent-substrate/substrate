@@ -647,8 +647,21 @@ func TestSyncPodAssetCacheAndEviction(t *testing.T) {
 				}
 				return got
 			}
+			// syncPod returns errFetchPending on a cache miss and starts a
+			// background fetch; without run draining the queue, wait for the
+			// fetch and re-invoke syncPod until it settles.
+			syncUntilSettled := func(pod *corev1.Pod) error {
+				for {
+					_, err := s.syncPod(ctx, pod)
+					if errors.Is(err, errFetchPending) {
+						s.fetchWG.Wait()
+						continue
+					}
+					return err
+				}
+			}
 
-			if _, err := s.syncPod(ctx, workerPod("pod-a", poolName)); err != nil {
+			if err := syncUntilSettled(workerPod("pod-a", poolName)); err != nil {
 				t.Fatalf("syncPod(pod-a): %v", err)
 			}
 			if left, err := os.ReadDir(s.scratchDir); err != nil || len(left) != 0 {
@@ -697,7 +710,7 @@ func TestSyncPodAssetCacheAndEviction(t *testing.T) {
 			// Promoting the evicted v1 to default while the bucket is offline must fail
 			// the sync and keep pod-a's previous file and default-runtime link in place.
 			cfg.Spec.DefaultVersion = "v1"
-			if _, err := s.syncPod(ctx, workerPod("pod-a", poolName)); err == nil {
+			if err := syncUntilSettled(workerPod("pod-a", poolName)); err == nil {
 				t.Fatal("syncPod(pod-a) after promoting evicted v1 to default with bucket offline = nil, want error")
 			}
 			if diff := cmp.Diff(want, readFile("pod-a")); diff != "" {
@@ -726,7 +739,7 @@ func TestSyncPodAssetCacheAndEviction(t *testing.T) {
 			s.runCPUFeatures = func(context.Context, string) ([]string, error) {
 				return nil, errors.New("re-ran runsc cpu-features for a memoized digest")
 			}
-			if _, err := s.syncPod(ctx, workerPod("pod-a", poolName)); err != nil {
+			if err := syncUntilSettled(workerPod("pod-a", poolName)); err != nil {
 				t.Fatalf("syncPod(pod-a) after bucket recovery: %v", err)
 			}
 			wantPromoted := classFile(tc.class, wantVersion(v1SHA), wantVersion(v2SHA))
@@ -785,7 +798,7 @@ func TestSyncPodAssetCacheAndEviction(t *testing.T) {
 				probed = append(probed, runscPath)
 				return testCPUFeatures(), nil
 			}
-			if _, err := s.syncPod(ctx, workerPod("pod-a", poolName)); err != nil {
+			if err := syncUntilSettled(workerPod("pod-a", poolName)); err != nil {
 				t.Fatalf("syncPod(pod-a) in a new process: %v", err)
 			}
 			if got := storage.gets.Load(); got != 5 {

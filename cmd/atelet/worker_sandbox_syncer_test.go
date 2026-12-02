@@ -22,6 +22,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -67,7 +69,8 @@ func testCPUFeatures() []string {
 // syncer only runs what it is handed, so where the fake says a binary is
 // does not matter.
 type fakeAssetFetcher struct {
-	fn func(ctx context.Context, rec *sandboxAssetsRecord) (map[string]string, error)
+	fn    func(ctx context.Context, rec *sandboxAssetsRecord) (map[string]string, error)
+	tryFn func(ctx context.Context, rec *sandboxAssetsRecord) (map[string]string, bool, error)
 }
 
 func (f *fakeAssetFetcher) ensureSandboxAssets(ctx context.Context, rec *sandboxAssetsRecord, dstDir string) (map[string]string, error) {
@@ -77,6 +80,22 @@ func (f *fakeAssetFetcher) ensureSandboxAssets(ctx context.Context, rec *sandbox
 		}
 	}
 	return f.fn(ctx, rec)
+}
+
+func (f *fakeAssetFetcher) tryEnsureSandboxAssets(ctx context.Context, rec *sandboxAssetsRecord, dstDir string) (map[string]string, bool, error) {
+	if f.tryFn != nil {
+		if dstDir != "" {
+			if err := os.MkdirAll(dstDir, 0o700); err != nil {
+				return nil, false, err
+			}
+		}
+		return f.tryFn(ctx, rec)
+	}
+	paths, err := f.ensureSandboxAssets(ctx, rec, dstDir)
+	if err != nil {
+		return nil, false, err
+	}
+	return paths, true, nil
 }
 
 // newTestAssetFetcher returns a sandboxAssetFetcher that maps every asset of
@@ -994,4 +1013,230 @@ func TestWorkerSandboxSyncerRunIndexesExistingPods(t *testing.T) {
 	if _, ok := s.index.worker("pod-orphan"); ok {
 		t.Error("a pod whose pool does not exist was indexed")
 	}
+}
+
+// runSyncer starts s.run in the background and returns a stop func.
+func runSyncer(s *workerSandboxSyncer) func() {
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		s.run(ctx, func() bool { return true })
+	}()
+	return func() {
+		cancel()
+		<-stopped
+	}
+}
+
+// newBlockingAssetFetcher returns a sandboxAssetFetcher whose cachedSHAs hit
+// tryEnsureSandboxAssets immediately, while other assets miss and run fetchFn
+// in ensureSandboxAssets (caching them on nil error).
+func newBlockingAssetFetcher(cachedSHAs []string, fetchFn func(ctx context.Context, rec *sandboxAssetsRecord) error) sandboxAssetFetcher {
+	var mu sync.Mutex
+	cached := make(map[string]bool, len(cachedSHAs))
+	for _, sha := range cachedSHAs {
+		cached[sha] = true
+	}
+	pathsFor := func(rec *sandboxAssetsRecord) map[string]string {
+		paths := make(map[string]string, len(rec.Assets))
+		for name, a := range rec.Assets {
+			paths[name] = "/cache/" + a.SHA256 + "/" + name
+		}
+		return paths
+	}
+	return &fakeAssetFetcher{
+		tryFn: func(_ context.Context, rec *sandboxAssetsRecord) (map[string]string, bool, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			for _, a := range rec.Assets {
+				if !cached[a.SHA256] {
+					return nil, false, nil
+				}
+			}
+			return pathsFor(rec), true, nil
+		},
+		fn: func(ctx context.Context, rec *sandboxAssetsRecord) (map[string]string, error) {
+			if err := fetchFn(ctx, rec); err != nil {
+				return nil, err
+			}
+			mu.Lock()
+			for _, a := range rec.Assets {
+				cached[a.SHA256] = true
+			}
+			mu.Unlock()
+			return pathsFor(rec), nil
+		},
+	}
+}
+
+func TestWorkerSandboxSyncerAsyncFetchDoesNotStarve(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		var fetchCalls atomic.Int32
+		s := newTestSyncer(t,
+			workerPod("stall-1", "pool-stall"),
+			workerPod("stall-2", "pool-stall"),
+			workerPod("victim", "pool-cached"),
+			resolvedPool("pool-stall", "cfg-uncached"),
+			resolvedPool("pool-cached", "cfg-cached"),
+			gvisorConfig("cfg-uncached", "gs://bucket/uncached.tar.zst", "sha-uncached"),
+			gvisorConfig("cfg-cached", "gs://bucket/cached.tar.zst", "sha-cached"),
+		)
+		s.assets = newBlockingAssetFetcher([]string{"sha-cached"}, func(ctx context.Context, _ *sandboxAssetsRecord) error {
+			fetchCalls.Add(1)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		defer runSyncer(s)()
+
+		s.queue.Add("stall-1")
+		s.queue.Add("stall-2")
+		synctest.Wait()
+		if got := fetchCalls.Load(); got != 1 {
+			t.Fatalf("fetchCalls = %d, want 1", got)
+		}
+
+		// Cached pod sync and orphan removal must complete while both stalled pods wait.
+		mkOldDir(t, s.podDir("pod-orphan"))
+		s.queue.Add("pod-orphan")
+		s.queue.Add("victim")
+		synctest.Wait()
+		if !exists(s.runtimesFile("victim")) || exists(s.podDir("pod-orphan")) {
+			t.Fatalf("starved while fetch blocked: victim=%v orphan=%v", exists(s.runtimesFile("victim")), exists(s.podDir("pod-orphan")))
+		}
+
+		close(release)
+		synctest.Wait()
+		for _, uid := range []string{"stall-1", "stall-2"} {
+			if !exists(s.runtimesFile(uid)) {
+				t.Errorf("%s missing runtimes file after fetch completed", uid)
+			}
+		}
+	})
+}
+
+func TestWorkerSandboxSyncerDeleteCancelsOrphanedFetch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		canceled := make(chan struct{})
+		pod1, pod2 := workerPod("stall-1", "pool-stall"), workerPod("stall-2", "pool-stall")
+		s := newTestSyncer(t, pod1, pod2,
+			resolvedPool("pool-stall", "cfg-uncached"),
+			gvisorConfig("cfg-uncached", "gs://bucket/uncached.tar.zst", "sha-uncached"),
+		)
+		s.assets = newBlockingAssetFetcher(nil, func(ctx context.Context, _ *sandboxAssetsRecord) error {
+			<-ctx.Done()
+			close(canceled)
+			return ctx.Err()
+		})
+		defer runSyncer(s)()
+
+		s.queue.Add("stall-1")
+		s.queue.Add("stall-2")
+		synctest.Wait()
+
+		_ = s.pods.Delete(pod1)
+		s.podHandler().OnDelete(pod1)
+		synctest.Wait()
+		select {
+		case <-canceled:
+			t.Fatal("fetch canceled while stall-2 still waited")
+		default:
+		}
+
+		_ = s.pods.Delete(pod2)
+		s.podHandler().OnDelete(pod2)
+		synctest.Wait()
+		select {
+		case <-canceled:
+		default:
+			t.Fatal("fetch not canceled after last waiter deleted")
+		}
+	})
+}
+
+func TestWorkerSandboxSyncerAsyncFetchFailureReportsAndRetries(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var attempts atomic.Int32
+		cfg := gvisorConfig("cfg-flaky", "gs://bucket/flaky.tar.zst", "sha-flaky")
+		s := newTestSyncer(t, workerPod("pod-a", "pool"), resolvedPool("pool", "cfg-flaky"), cfg)
+		recorder := &testEventRecorder{FakeRecorder: s.recorder.(*events.FakeRecorder)}
+		s.recorder = recorder
+		s.assets = newBlockingAssetFetcher(nil, func(_ context.Context, _ *sandboxAssetsRecord) error {
+			if attempts.Add(1) == 1 {
+				return errors.New("sha256 mismatch")
+			}
+			return nil
+		})
+		defer runSyncer(s)()
+
+		s.queue.Add("pod-a")
+		synctest.Wait()
+		select {
+		case ev := <-recorder.Events:
+			if !strings.Contains(ev, "sha256 mismatch") {
+				t.Errorf("event = %q, want sha256 mismatch", ev)
+			}
+		default:
+			t.Fatal("expected SandboxRuntimeSyncFailed event")
+		}
+		if diff := cmp.Diff(cfg, recorder.related); diff != "" {
+			t.Errorf("event related mismatch (-want +got):\n%s", diff)
+		}
+		if s.queue.NumRequeues("pod-a") != 1 {
+			t.Errorf("NumRequeues = %d, want 1", s.queue.NumRequeues("pod-a"))
+		}
+
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if !exists(s.runtimesFile("pod-a")) || s.queue.NumRequeues("pod-a") != 0 {
+			t.Fatalf("retry did not recover: file=%v requeues=%d", exists(s.runtimesFile("pod-a")), s.queue.NumRequeues("pod-a"))
+		}
+	})
+}
+
+func TestWorkerSandboxSyncerCachedDefaultWritesWhileRestorableFetches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		release := make(chan struct{})
+		s := newTestSyncer(t, workerPod("pod-a", "pool"), resolvedPool("pool", "gvisor-release"), multiVersionConfig())
+		recorder := s.recorder.(*events.FakeRecorder)
+		s.assets = newBlockingAssetFetcher([]string{"sha-v2"}, func(ctx context.Context, _ *sandboxAssetsRecord) error {
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		defer runSyncer(s)()
+
+		s.queue.Add("pod-a")
+		synctest.Wait()
+		got, err := sandboxruntimes.Read(s.runtimesFile("pod-a"))
+		if err != nil {
+			t.Fatalf("runtimes file not written: %v", err)
+		}
+		if diff := cmp.Diff(gvisorFile(wantRuntime("v2")), got); diff != "" {
+			t.Errorf("initial file mismatch (-want +got):\n%s", diff)
+		}
+		select {
+		case ev := <-recorder.Events:
+			t.Errorf("unexpected Warning event: %q", ev)
+		default:
+		}
+
+		close(release)
+		synctest.Wait()
+		got, err = sandboxruntimes.Read(s.runtimesFile("pod-a"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(gvisorFile(wantRuntime("v2"), wantRuntime("v1")), got); diff != "" {
+			t.Errorf("updated file mismatch (-want +got):\n%s", diff)
+		}
+	})
 }
