@@ -187,11 +187,7 @@ func (e *Env) DeleteAtenet(ctx context.Context) error {
 		return err
 	}
 
-	for _, path := range [][]string{
-		{"atenet-router.yaml"},
-		{"components", "agentgateway", "configmap.yaml"},
-		{"atenet-egress.yaml"},
-	} {
+	for _, path := range atenetManifests {
 		if err := e.Kube.DeletePath(ctx, e.Cfg.Manifest(path...)); err != nil {
 			return err
 		}

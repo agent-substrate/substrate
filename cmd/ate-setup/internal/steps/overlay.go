@@ -185,13 +185,7 @@ func (e *Env) renderSystemManifests(ctx context.Context) ([]byte, error) {
 // install leaves out. Every object of a gateway carries the gateway's name,
 // alone or as a prefix.
 func (e *Env) withoutSkippedGateways(manifest []byte) ([]byte, error) {
-	var skipped []string
-	if e.Cfg.NoAtenetRouter {
-		skipped = append(skipped, "atenet-router")
-	}
-	if e.Cfg.NoAtenetEgress {
-		skipped = append(skipped, "atenet-egress")
-	}
+	skipped := e.skippedGateways()
 	if len(skipped) == 0 {
 		return manifest, nil
 	}
@@ -204,7 +198,7 @@ func (e *Env) withoutSkippedGateways(manifest []byte) ([]byte, error) {
 	}
 	nodes = slices.DeleteFunc(nodes, func(node *yaml.RNode) bool {
 		return slices.ContainsFunc(skipped, func(gateway string) bool {
-			return node.GetName() == gateway || strings.HasPrefix(node.GetName(), gateway+"-")
+			return ofGateway(node.GetName(), gateway)
 		})
 	})
 	var out bytes.Buffer
@@ -212,6 +206,23 @@ func (e *Env) withoutSkippedGateways(manifest []byte) ([]byte, error) {
 		return nil, fmt.Errorf("while writing manifest: %w", err)
 	}
 	return out.Bytes(), nil
+}
+
+// skippedGateways names the built-in gateways that the install leaves out.
+func (e *Env) skippedGateways() []string {
+	var skipped []string
+	if e.Cfg.NoAtenetRouter {
+		skipped = append(skipped, "atenet-router")
+	}
+	if e.Cfg.NoAtenetEgress {
+		skipped = append(skipped, "atenet-egress")
+	}
+	return skipped
+}
+
+// ofGateway reports whether name is the name of an object of gateway.
+func ofGateway(name, gateway string) bool {
+	return name == gateway || strings.HasPrefix(name, gateway+"-")
 }
 
 // renderAtenetRouterManifest produces the atenet router manifest for the
