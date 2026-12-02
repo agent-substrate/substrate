@@ -48,20 +48,9 @@ type egressWebSocketMessage struct {
 // websocketTextMessage is the RFC 6455 text frame opcode the actor reports.
 const websocketTextMessage = 1
 
-// skipOnAgentGateway skips a test of WebSocket egress on agentgateway, which
-// refuses the handshake.
-// TODO: Run these tests on agentgateway once it carries WebSocket.
-func skipOnAgentGateway(t *testing.T) {
-	t.Helper()
-	if e2e.IsAgentGateway() {
-		t.Skip("agentgateway does not carry WebSocket egress yet")
-	}
-}
-
 // An http rule naming the origin allows ws:// to it. The same server is
 // refused by its address, which the rule does not name.
 func TestActorEgressWebSocket(t *testing.T) {
-	skipOnAgentGateway(t)
 	ctx := t.Context()
 	target, address, _ := prepareProtocolOrigin(t, ctx, e2e.ServerPod{
 		Name: "ws-origin", ImportPath: "go.ate.dev/substrate/internal/e2e/fixtures/testserver",
@@ -72,6 +61,10 @@ func TestActorEgressWebSocket(t *testing.T) {
 		t.Fatalf("splitting origin address %q: %v", address, err)
 	}
 	actorName, router, actorRef := prepareEgressWebSocketActor(t, ctx, "ws", e2e.EgressAllowHTTP(host))
+	if e2e.IsAgentGateway() {
+		assertEgressWebSocketRefused(t, ctx, router, actorRef, "ws://"+address+"/ws")
+		return
+	}
 	since := metav1.NewTime(time.Now().Add(-time.Minute))
 	assertEgressWebSocket(t, ctx, router, actorRef, "ws://"+address+"/ws", false)
 	assertProtocolGateway(t, ctx, since, actorName, target.Address())
@@ -87,7 +80,6 @@ func TestActorEgressWebSocket(t *testing.T) {
 // HTTP/2, so the handshake succeeds only if the gateway sends it upstream over
 // HTTP/1.1.
 func TestActorEgressSecureWebSocket(t *testing.T) {
-	skipOnAgentGateway(t)
 	ctx := t.Context()
 	target, address, _ := prepareProtocolOrigin(t, ctx, e2e.ServerPod{
 		Name: "wss-origin", ImportPath: "go.ate.dev/substrate/internal/e2e/fixtures/testserver",
@@ -98,6 +90,10 @@ func TestActorEgressSecureWebSocket(t *testing.T) {
 		t.Fatalf("splitting origin address %q: %v", address, err)
 	}
 	actorName, router, actorRef := prepareEgressWebSocketActor(t, ctx, "wss", e2e.EgressAllowHTTPS(host))
+	if e2e.IsAgentGateway() {
+		assertEgressWebSocketRefused(t, ctx, router, actorRef, "wss://"+address+"/ws")
+		return
+	}
 	since := metav1.NewTime(time.Now().Add(-time.Minute))
 	assertEgressWebSocket(t, ctx, router, actorRef, "wss://"+address+"/ws", true)
 	assertProtocolGateway(t, ctx, since, actorName, target.TLSAddress())
@@ -146,5 +142,17 @@ func assertEgressWebSocket(t *testing.T, ctx context.Context, router *e2e.Router
 	}
 	if !slices.Equal(got.Messages, want) {
 		t.Errorf("WebSocket echoes from %s = %+v, want %+v", url, got.Messages, want)
+	}
+}
+
+// assertEgressWebSocketRefused opens a WebSocket from the actor to url on
+// agentgateway, which does not carry WebSocket: the handshake must get 403
+// before the origin sees a message.
+// TODO: Run the rest of each test on agentgateway once it carries WebSocket.
+func assertEgressWebSocketRefused(t *testing.T, ctx context.Context, router *e2e.RouterClient, actorRef resources.ActorRef, url string) {
+	t.Helper()
+	got := openEgressWebSocket(t, ctx, router, actorRef, url, http.StatusBadGateway)
+	if got.StatusCode != http.StatusForbidden || got.HandshakeBody != "WebSocket egress is not supported" || got.Error == "" || len(got.Messages) != 0 {
+		t.Errorf("WebSocket to %s = %+v; want a handshake refused with 403 and no echoes", url, got)
 	}
 }
