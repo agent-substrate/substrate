@@ -30,6 +30,7 @@ import (
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
@@ -797,6 +798,10 @@ func TestUpdateActor_DeleteRecreateRace(t *testing.T) {
 		t.Errorf("UpdateActor error = %v (code %v), want code Aborted: the actor holding uid %s was deleted mid-update",
 			err, code, original.GetMetadata().GetUid())
 	}
+	wantUIDMsg := fmt.Sprintf("Actor %s does not have uid %s", actorRef, original.GetMetadata().GetUid())
+	if err == nil || !strings.Contains(err.Error(), wantUIDMsg) {
+		t.Errorf("UpdateActor error = %v, want substring %q", err, wantUIDMsg)
+	}
 
 	stored, err := persistence.GetActor(ctx, actorRef)
 	if err != nil {
@@ -1055,7 +1060,7 @@ func TestCreateActor_GoldenTagDefault(t *testing.T) {
 			}
 			workflow := &ActorWorkflow{gates: testGates, store: persistence}
 			actorRef := resources.ActorRefFromActor(created)
-			loaded, _, err := workflow.loadActorForResume(ctx, actorRef)
+			loaded, _, err := workflow.loadActorForResume(ctx, actorRef, store.Precondition{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1102,5 +1107,149 @@ func TestMarkActorForDeletion(t *testing.T) {
 
 	if _, err := impl.MarkActorForDeletion(ctx, ref, store.PreconditionFrom(marked), nil); err != nil {
 		t.Errorf("MarkActorForDeletion with a nil mutate failed: %v", err)
+	}
+}
+
+// TestActorCustomMethods_Preconditions checks that Suspend, Resume and Revert
+// refuse an actor that no longer matches the caller's guards with ABORTED, and
+// leave it untouched. The refused calls' lifecycle metric carries no labels
+// from the stored actor. Each seed state completes without atelet, so the
+// matching call succeeds.
+func TestActorCustomMethods_Preconditions(t *testing.T) {
+	const foreignUID = "1a7e4c83-6d20-4f95-b3c8-9e0a2f6d4b17"
+	actorRef := resources.ActorRef{Atespace: testAtespace, Name: testActorID}
+	ref := &ateapi.ObjectRef{Atespace: actorRef.Atespace, Name: actorRef.Name}
+
+	methods := []struct {
+		name  string
+		state ateapi.ActorState
+		call  func(ctx context.Context, svc *RPCService, p store.Precondition) error
+	}{
+		{
+			// SUSPENDED takes the shortcut that reports success without writing.
+			name:  "SuspendActor",
+			state: ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+			call: func(ctx context.Context, svc *RPCService, p store.Precondition) error {
+				_, err := svc.SuspendActor(ctx, &ateapi.SuspendActorRequest{
+					Actor: ref,
+					Options: &ateapi.SuspendOptions{
+						Mode:    ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS,
+						Uid:     p.UID,
+						Version: p.Version,
+					},
+				})
+				return err
+			},
+		},
+		{
+			// RUNNING takes the fast path that returns before the lease.
+			name:  "ResumeActor",
+			state: ateapi.ActorState_ACTOR_STATE_RUNNING,
+			call: func(ctx context.Context, svc *RPCService, p store.Precondition) error {
+				_, err := svc.ResumeActor(ctx, &ateapi.ResumeActorRequest{
+					Actor:   ref,
+					Options: &ateapi.ResumeActorRequest_Options{Uid: p.UID, Version: p.Version},
+				})
+				return err
+			},
+		},
+		{
+			// A CRASHED actor with no node reverts without atelet.
+			name:  "RevertActor",
+			state: ateapi.ActorState_ACTOR_STATE_CRASHED,
+			call: func(ctx context.Context, svc *RPCService, p store.Precondition) error {
+				_, err := svc.RevertActor(ctx, &ateapi.RevertActorRequest{
+					Actor:   ref,
+					Options: &ateapi.RevertActorRequest_Options{Uid: p.UID, Version: p.Version},
+				})
+				return err
+			},
+		},
+	}
+	for _, m := range methods {
+		t.Run(m.name, func(t *testing.T) {
+			ctx := context.Background()
+			st, cleanup := storetest.SetupTestStore(t)
+			t.Cleanup(cleanup)
+			w := newTestActorWorkflow(t, st, "ns", "tmpl1")
+			inst, reader := newTestInstruments(t)
+			w.instruments = inst
+			svc := &RPCService{gates: testGates, impl: newServiceImpl(st, nil, testGates), actorWorkflow: w}
+			seedWorkflowActor(t, ctx, st, actorRef, "ns", "tmpl1", m.state)
+			seeded := mustReadActor(t, ctx, st, actorRef)
+			md := seeded.GetMetadata()
+
+			for _, tc := range []struct {
+				name string
+				p    store.Precondition
+			}{
+				{"stale version", store.Precondition{Version: md.GetVersion() + 7}},
+				{"foreign uid", store.Precondition{UID: foreignUID}},
+				{"foreign uid, matching version", store.Precondition{UID: foreignUID, Version: md.GetVersion()}},
+			} {
+				if err := m.call(ctx, svc, tc.p); apierror.Code(err) != codes.Aborted {
+					t.Errorf("%s: code = %v (err %v), want %v", tc.name, apierror.Code(err), err, codes.Aborted)
+				}
+			}
+			if diff := cmp.Diff(seeded, mustReadActor(t, ctx, st, actorRef), protocmp.Transform()); diff != "" {
+				t.Errorf("refused calls changed the actor (-seeded +stored):\n%s", diff)
+			}
+			for _, dp := range mustMetric(t, reader, lifecycleOpDurationMetric).Data.(metricdata.Histogram[float64]).DataPoints {
+				if name, ok := attrString(dp, ateattr.TemplateNameKey); ok {
+					t.Errorf("refused call recorded template %q, want no template label", name)
+				}
+			}
+
+			if err := m.call(ctx, svc, store.Precondition{UID: md.GetUid(), Version: md.GetVersion()}); err != nil {
+				t.Errorf("matching preconditions failed: %v", err)
+			}
+		})
+	}
+}
+
+// replacingLeaseStore runs replace once, just before the first lease is taken.
+type replacingLeaseStore struct {
+	store.Interface
+	replace func()
+}
+
+func (s *replacingLeaseStore) AcquireLease(ctx context.Context, key string) (*store.Lease, error) {
+	if s.replace != nil {
+		s.replace()
+		s.replace = nil
+	}
+	return s.Interface.AcquireLease(ctx, key)
+}
+
+// TestResumeActor_PreconditionCheckedUnderLease covers an actor deleted and
+// recreated between ResumeActor's read before the lease and its read under it.
+func TestResumeActor_PreconditionCheckedUnderLease(t *testing.T) {
+	ctx := context.Background()
+	persistence, cleanup := storetest.SetupTestStore(t)
+	t.Cleanup(cleanup)
+	actorRef := resources.ActorRef{Atespace: testAtespace, Name: testActorID}
+	st := &replacingLeaseStore{Interface: persistence}
+	w := newTestActorWorkflow(t, st, "ns", "tmpl1")
+	seedWorkflowActor(t, ctx, persistence, actorRef, "ns", "tmpl1", ateapi.ActorState_ACTOR_STATE_SUSPENDED)
+	original := mustReadActor(t, ctx, persistence, actorRef)
+
+	var recreated *ateapi.Actor
+	st.replace = func() {
+		if _, err := persistence.MarkActorForDeletion(ctx, actorRef, store.Precondition{}, nil); err != nil {
+			t.Fatalf("MarkActorForDeletion: %v", err)
+		}
+		if _, err := persistence.DeleteActor(ctx, actorRef, store.Precondition{}); err != nil {
+			t.Fatalf("DeleteActor: %v", err)
+		}
+		seedWorkflowActor(t, ctx, persistence, actorRef, "ns", "tmpl1", ateapi.ActorState_ACTOR_STATE_SUSPENDED)
+		recreated = mustReadActor(t, ctx, persistence, actorRef)
+	}
+
+	_, _, err := w.ResumeActor(ctx, actorRef, store.Precondition{UID: original.GetMetadata().GetUid()})
+	if apierror.Code(err) != codes.Aborted {
+		t.Fatalf("ResumeActor code = %v (err %v), want %v", apierror.Code(err), err, codes.Aborted)
+	}
+	if diff := cmp.Diff(recreated, mustReadActor(t, ctx, persistence, actorRef), protocmp.Transform()); diff != "" {
+		t.Errorf("ResumeActor changed the recreated actor (-recreated +stored):\n%s", diff)
 	}
 }

@@ -39,7 +39,8 @@ service Control {
   }
 
   // Suspend a given actor to a new snapshot. A running actor is checkpointed
-  // on its worker. A SUSPENDED actor is returned as it is.
+  // on its worker. A SUSPENDED actor is returned as it is, unless an
+  // `options.version` or `options.uid` guard does not match.
   rpc SuspendActor(SuspendActorRequest) returns (SuspendActorResponse) {
     option (method).resource = "Actor";
   }
@@ -1824,7 +1825,7 @@ message SuspendActorRequest {
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
 
-  // options controls how SuspendActor persists the actor's snapshot.
+  // Optional per-suspend controls and precondition guards.
   //
   // +k8s:optional
   SuspendOptions options = 2;
@@ -1834,7 +1835,8 @@ message SuspendActorResponse {
   Actor actor = 1;
 }
 
-// SuspendOptions tunes how SuspendActor persists the actor's snapshot.
+// SuspendOptions are the optional controls a SuspendActor request may carry.
+// A guard that does not match the actor fails the request with `ABORTED`.
 message SuspendOptions {
   // mode selects when SuspendActor returns relative to the snapshot reaching
   // durable storage. If unspecified, defaults to DURABILITY_MODE_ASYNCHRONOUS.
@@ -1843,6 +1845,20 @@ message SuspendOptions {
   // +k8s:minimum=1
   // +k8s:maximum=2 # keep this in sync with the DurabilityMode enum
   DurabilityMode mode = 1;
+
+  // Suspend only if the actor is still at this version. Zero skips the check.
+  // A call can change `version` before it fails, so read the actor again before
+  // a retry.
+  //
+  // +k8s:optional
+  // +k8s:minimum=1
+  int64 version = 2;
+
+  // Suspend only if the actor still has this uid. Empty skips the check.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  string uid = 3;
 }
 
 // DurabilityMode selects when a suspend is acknowledged relative to its
@@ -1863,9 +1879,32 @@ enum DurabilityMode {
 }
 
 message ResumeActorRequest {
+  // Options are the optional controls a ResumeActor request may carry.
+  // A guard that does not match the actor fails the request with `ABORTED`.
+  message Options {
+    // Resume only if the actor is still at this version. Zero skips the check.
+    // A call can change `version` before it fails, so read the actor again
+    // before a retry.
+    //
+    // +k8s:optional
+    // +k8s:minimum=1
+    int64 version = 1;
+
+    // Resume only if the actor still has this uid. Empty skips the check.
+    //
+    // +k8s:optional
+    // +k8s:format=k8s-uuid
+    string uid = 2;
+  }
+
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
+
+  // Optional per-resume controls and precondition guards.
+  //
+  // +k8s:optional
+  Options options = 2;
 }
 
 message ResumeActorResponse {
@@ -1878,10 +1917,33 @@ message ResumeActorResponse {
 
 // RevertActorRequest identifies the Actor to revert.
 message RevertActorRequest {
+  // Options are the optional controls a RevertActor request may carry.
+  // A guard that does not match the actor fails the request with `ABORTED`.
+  message Options {
+    // Revert only if the actor is still at this version. Zero skips the check.
+    // A call can change `version` before it fails, so read the actor again
+    // before a retry.
+    //
+    // +k8s:optional
+    // +k8s:minimum=1
+    int64 version = 1;
+
+    // Revert only if the actor still has this uid. Empty skips the check.
+    //
+    // +k8s:optional
+    // +k8s:format=k8s-uuid
+    string uid = 2;
+  }
+
   // actor to revert.
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
+
+  // Optional per-revert controls and precondition guards.
+  //
+  // +k8s:optional
+  Options options = 2;
 }
 
 // RevertActorResponse holds the reverted Actor.

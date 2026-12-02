@@ -239,7 +239,7 @@ func (w *ActorWorkflow) ensureWorkerReleased(ctx context.Context, actorRef resou
 		return nil
 	})
 	if err != nil {
-		return nil, actorWriteError(actorRef, err)
+		return nil, actorWriteError(actorRef, precondition.UID, err)
 	}
 	return updatedActor, nil
 }
