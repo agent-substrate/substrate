@@ -1086,8 +1086,8 @@ Once installed:
 
 ### Generating gRPC Python clients
 
-The clients are not checked in. The locust and nighthawk-ingress images
-generate them at build time, and `hack/verify/python-protos.sh` compiles them
+The clients are not checked in. The nighthawk-ingress image generates them
+at build time, and `hack/verify/python-protos.sh` compiles them
 on every PR, so a proto change needs no extra step. For local use, such as
 editor completion, run `benchmarking/locust/codegen/generate.sh`. It manages
 its own virtual environment under `locust/codegen/venv`.
