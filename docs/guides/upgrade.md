@@ -27,7 +27,7 @@ These rules and the step order below come from the [version skew policy](../refe
 | 1 | podcertificate-controller | Nothing | A minute |
 | 2 | atelet, one node at a time | Nothing | Seconds to about 6 minutes per node |
 | 3 | workers | `SIGTERM`, then a 30-minute window to be suspended before `SIGKILL` | Seconds to hours per pool |
-| 4 | ate-api-server and ate-idp-server, the CRDs and ate-controller, atenet, SandboxConfig, then the rest of the system bundle | API calls, long requests and outbound connections can be cut once. See step 4 | A few minutes |
+| 4 | ate-api-server and ate-idp-server, the CRDs and ate-controller, atenet, SandboxConfig, then the rest of the system bundle | API calls, long requests and outbound connections can be cut once. If the release changes the worker pod template, affected workers get `SIGTERM` again in 4b. See step 4 | A few minutes, or seconds to hours if 4b rolls workers |
 
 Rollback is the same list in reverse, from the old release. An actor that crashes along the way goes back to its last snapshot with `kubectl ate revert actor <name> -a <atespace>`.
 
@@ -42,7 +42,7 @@ kubectl -n podcertificate-controller-system get rs
 kubectl -n ate-system get rs,controllerrevision
 ```
 
-The worker pools move in step 3, and their ReplicaSets read the same way. A pool is done rolling when `UP-TO-DATE` and `READY` equal `WANTED`:
+The worker pools move in step 3 (and again in step 4b if the release changes the worker pod template), and their ReplicaSets read the same way. A pool is done rolling when `UP-TO-DATE` and `READY` equal `WANTED`:
 
 ```bash
 kubectl get rs -A -l ate.dev/worker-pool
@@ -51,7 +51,7 @@ kubectl get deploy -A -l ate.dev/worker-pool -o custom-columns='NAMESPACE:.metad
 
 ## Before you start
 
-You need git, go and kubectl, and crane for prebuilt images. Agree on a time with actor owners: their running actors get `SIGTERM` in step 3.
+You need git, go and kubectl, and crane for prebuilt images. Agree on a time with actor owners: their running actors get `SIGTERM` in step 3, and again in step 4b if the release notes say the release changes the worker pod template.
 
 Every `ate-setup deploy` run records the settings it was given in `installs/` under the record directory: `ATE_RECORD_DIR` if set, by default `~/.cache/ate-setup` on Linux and `~/Library/Caches/ate-setup` on macOS. It prints the path as `recorded this configuration in <path>`.
 
@@ -203,10 +203,11 @@ kubectl ate get actors -A
 go run ./cmd/ate-setup deploy ate-controller --config ~/ate-upgrade/new.yaml
 ```
 
-This applies the new CRDs and ate-controller's RBAC, then deploys the new `ate-controller`. Rerunning is safe. No pool rolls, unless the release notes say the release changes the worker pod template. Then every pool rolls again here, as in step 3.
+This applies the new CRDs and ate-controller's RBAC, then deploys the new `ate-controller`. Rerunning is safe. No pool rolls, unless the release notes say the release changes the worker pod template. When the template changes, `ate-controller` updates every affected pool at once rather than one pool at a time as in step 3.
 
-- **Done:** the command exits 0, `kubectl -n ate-system get pods -l app=ate-controller` shows one pod, Running, with RESTARTS 0, and a minute later `kubectl get pods -A -l ate.dev/worker-pool` shows no worker pod younger than this step. If the release changes the worker pod template, every pool is done rolling instead, as in step 3.
-- **Stuck:** the new ate-controller pod keeps restarting. [Roll back step 4](#roll-back-step-4).
+- **Done:** the command exits 0, `kubectl -n ate-system get pods -l app=ate-controller` shows one pod, Running, with RESTARTS 0, and a minute later `kubectl get pods -A -l ate.dev/worker-pool` shows no worker pod younger than this step. If the release changes the worker pod template, check that `kubectl get rs -A -l ate.dev/worker-pool` shows a new ReplicaSet for each affected pool first, then wait until each affected pool is done rolling with `kubectl get deploy -A -l ate.dev/worker-pool`.
+- **Stuck:** the new ate-controller pod keeps restarting, or worker pods fail to start on the new template (which stalls the first 10% batch of every affected pool at once). [Pause the affected pools](#pause-a-pools-roll) or [roll back step 4](#roll-back-step-4).
+- **Actors:** nothing, unless the release changes the worker pod template. Then actors on each affected pool get `SIGTERM` and 30 minutes to be suspended, as in step 3.
 
 #### 4c. atenet
 
@@ -283,7 +284,7 @@ go run ./cmd/ate-setup deploy apiserver --config ~/ate-upgrade/old.yaml
 go install ./cmd/kubectl-ate
 ```
 
-`deploy sandboxconfig` removes a sandbox version new in this release, so actors suspended on it resume without their memory. `deploy ate-controller` restores the old CRDs, RBAC and `ate-controller`. No pool rolls, unless the release changed the worker pod template. Then every pool rolls back to the old template here. 
+`deploy sandboxconfig` removes a sandbox version new in this release, so actors suspended on it resume without their memory. `deploy ate-controller` restores the old CRDs, RBAC and `ate-controller`. No pool rolls, unless the release changed the worker pod template. When it did, each affected pool starts rolling back to the old template and actors on replaced workers get `SIGTERM` as in step 3. You do not need to wait for that roll to finish before running `deploy apiserver` or [rolling back step 3](#roll-back-step-3). Rolling back step 3 replaces workers with the old image, so actors on pods already replaced for the template roll are evicted a second time, and you still wait for every pool to finish rolling before rolling back step 2. If you stop after rolling back step 4 and keep the new worker image, wait for each affected pool to finish rolling here.
 
 Fields that the new release added to WorkerPools, SandboxConfigs or CSIDriverConfigs are dropped from those objects. Remove them from your YAML files too, or `kubectl apply` rejects the files.
 

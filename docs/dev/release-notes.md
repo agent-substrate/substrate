@@ -38,4 +38,4 @@ The generated notes list each pull request as `<title> by @author in <link>`. Wr
 | `multi actor worker support` | `Run more than one actor on a worker` |
 | `Fix #1234` | `Fix the kind install on arm64 hosts` |
 
-For a breaking change, describe the upgrade step in the pull request description and add the `breaking-change` label. For a non-breaking change that affects an upgrade, such as a worker pod template change that rolls every WorkerPool at `ate-controller`'s step, describe that effect and add the `upgrade-note` label. The release manager uses those descriptions to write the notes.
+For a breaking change, describe the upgrade step in the pull request description and add the `breaking-change` label. For a non-breaking change that affects an upgrade, such as a worker pod template change that rolls affected WorkerPools at `ate-controller`'s step, describe the effect (including which pools are affected) and add the `upgrade-note` label. The release manager uses those descriptions to write the notes.

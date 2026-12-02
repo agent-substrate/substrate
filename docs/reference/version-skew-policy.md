@@ -22,7 +22,7 @@ This policy applies from 1.0.0. From 1.0.0, the patch and minor releases of one 
 
 Below, N and N+1 are two consecutive compatible releases. All components of a release are built from one commit and carry one version string.
 
-Patch releases add no API fields, public or internal, and no schema migrations.
+Patch releases add no API fields, public or internal, no schema migrations, and no worker pod template changes.
 
 ## Components
 
@@ -57,9 +57,9 @@ The skew rules above hold only if every release keeps the following.
 
 ### Worker pod template
 
-`ate-controller` upgrades after the workers and rolls back before them. So `ateworker` N+1 runs with the pod template `ate-controller` N renders. `ateworker` N+1 must accept the flags and environment variables from that template, and work without anything that only the N+1 template adds (such as a new environment variable or volume mount).
+`ate-controller` upgrades after the workers and `ate-api-server`, and rolls back before them. So `ateworker` N+1 runs with the pod template `ate-controller` N renders, and `ate-api-server` N+1 talks to workers on that template until `ate-controller`'s roll finishes. `ateworker` N+1 must accept the flags and environment variables from the N template, and work without anything that only the N+1 template adds (such as a new environment variable or volume mount). `ate-api-server` N+1 must not rely on worker behavior that only the N+1 template enables until the `ate-controller` roll finishes.
 
-A minor release may change the worker pod template `ate-controller` renders for a WorkerPool. When it does, every WorkerPool rolls a second time at `ate-controller`'s step, and rolls there again on rollback. Each roll [evicts](api-guide.md#eviction) the actors on the replaced workers, so the release notes call out the template change.
+A minor release may change the worker pod template `ate-controller` renders for a WorkerPool. Patch releases do not change the template. When a release changes the template, each WorkerPool whose template changes rolls a second time at `ate-controller`'s step, and rolls there again on rollback. Each roll [evicts](api-guide.md#eviction) the actors on the replaced workers, so the release notes call out the template change and which pools it affects.
 
 When a release keeps the template unchanged, no WorkerPool rolls at `ate-controller`'s step in an upgrade or a rollback. Where possible, put new `ateworker` behavior in the image or a new WorkerPool field so the template does not change.
 
