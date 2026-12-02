@@ -16,7 +16,6 @@ package scheduling
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"testing"
 
@@ -187,28 +186,17 @@ var benchScenarios = []benchScenario{
 	},
 }
 
-// resumeConstraints and scheduleResume are how assignWorkerAttempt asks for a
-// placement: the snapshot's runtime is required and, when the actor may fall
-// back, a second Schedule with the requirement dropped follows ErrNoCapacity.
-
-func resumeConstraints(c Constraints, snap hardware.Requirement) Constraints {
-	c.RequiredRuntime = snap
-	c.SnapshotRuntime = snap
-	return c
-}
-
-func scheduleResume(ctx context.Context, s Scheduler, c Constraints, relaxable bool) (*ateapi.Worker, error) {
-	w, err := s.Schedule(ctx, c)
-	if errors.Is(err, ErrNoCapacity) && relaxable {
-		c.RequiredRuntime = hardware.Requirement{}
-		return s.Schedule(ctx, c)
-	}
-	return w, err
+// scheduleResume is how assignWorkerAttempt asks for a placement: a single
+// Schedule, which falls back to ROOTFS only when MinFidelity allows it.
+func scheduleResume(ctx context.Context, s Scheduler, c Constraints) (*ateapi.Worker, error) {
+	p, err := s.Schedule(ctx, c)
+	return p.Worker, err
 }
 
 // benchConstraints is what schedulingConstraints would build for the
 // scenario: the template's selector, the actor's empty selector, its limits,
-// and for a resume the snapshot's class and runtime.
+// and for a resume the snapshot's class and runtime, with a ROOTFS floor when
+// the actor may fall back.
 func benchConstraints(sc benchScenario, n int) Constraints {
 	c := Constraints{
 		TemplateSelector: labels.SelectorFromSet(labels.Set{"workload": "sandbox"}),
@@ -217,7 +205,10 @@ func benchConstraints(sc benchScenario, n int) Constraints {
 	}
 	if sc.snapshot != "" {
 		c.SandboxClass = "gvisor"
-		c = resumeConstraints(c, hardware.NewRequirement(benchStamp(sc.snapshot)))
+		c.SnapshotRuntime = hardware.NewRequirement(benchStamp(sc.snapshot))
+		if sc.relaxable {
+			c.MinFidelity = ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
+		}
 	}
 	if sc.pinned {
 		c.RequiredNodes = []string{benchPinnedNode(n)}
@@ -247,7 +238,7 @@ func TestBenchScenarios(t *testing.T) {
 			s := New(sc.fleet(n))
 			c := benchConstraints(sc, n)
 			for range 20 {
-				got, err := scheduleResume(context.Background(), s, c, sc.relaxable)
+				got, err := scheduleResume(context.Background(), s, c)
 				if err != nil {
 					t.Fatalf("scheduleResume() error = %v", err)
 				}
@@ -274,7 +265,7 @@ func BenchmarkSchedule(b *testing.B) {
 			b.Run(fmt.Sprintf("%s/n=%d", sc.name, n), func(b *testing.B) {
 				b.ReportAllocs()
 				for b.Loop() {
-					if _, err := scheduleResume(context.Background(), s, c, sc.relaxable); err != nil {
+					if _, err := scheduleResume(context.Background(), s, c); err != nil {
 						b.Fatal(err)
 					}
 				}
