@@ -38,14 +38,17 @@ Each module implements the TestType hooks, called in lifecycle order:
                         orchestrator renders the template, submits the
                         Job, waits, tails logs, deletes it.
 
-  teardown_workloads()  cleans up type-specific workloads. The sweep
-                        before each test calls it for every type.
+  teardown_workloads()  cleans up what the type itself sets up: locust
+                        removes its workers, and nighthawk-egress deletes
+                        its own workloads. Runs after each test, after
+                        uninstall_workloads and any retry sweep, and for
+                        every type in the sweep before each test.
 
   USES_SHARED_WORKLOADS
-                        True when the type's workloads come from
-                        benchmarking/workloads/deploy.sh, so the shared
-                        delete runs at teardown. A type with False deletes
-                        its own workloads in teardown_workloads().
+                        True when the type's tests can get their workloads
+                        from benchmarking/workloads/deploy.sh, so the
+                        shared delete runs at teardown, before
+                        teardown_workloads().
 
 Adding a test type = one new module here + one entry in TYPES.
 """

@@ -230,6 +230,8 @@ class WorkloadsTest(unittest.TestCase):
             ({"tasks": ["*"], "workerWaitTimeout": 1200}, r"takes only tasks, got \['workerWaitTimeout'\]"),
             (5, "workloads must be a mapping"),
             (["astropy-7336"], "workloads must be a mapping"),
+            ([], "workloads must be a mapping"),
+            (False, "workloads must be a mapping"),
         ):
             with self.subTest(block=block), self.assertRaisesRegex(ValueError, want):
                 locust.check_workloads(entry(file="/app/tests/sweperf.py", workloads=block))
@@ -239,6 +241,7 @@ class WorkloadsTest(unittest.TestCase):
             ([], ["astropy-7336"]),
             (["--sweperf-template", "sweperf-django-11099"], ["django-11099"]),
             (["--sweperf-template=sweperf-django-11099"], ["django-11099"]),
+            (["--sweperf-template", "sweperf-sympy-13647", "--sweperf-template=sweperf-django-11099"], ["django-11099"]),
         ):
             with self.subTest(flags=flags):
                 test = entry(file="/app/tests/sweperf.py", flags=flags)

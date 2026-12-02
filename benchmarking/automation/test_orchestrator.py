@@ -622,19 +622,31 @@ class NighthawkEgressTest(unittest.TestCase):
     @mock.patch("workers.run_no_check")
     @mock.patch("testtypes.nighthawk_egress.run_no_check")
     @mock.patch("orchestrator.run_no_check")
-    def test_teardown_workloads_contract(self, orch_run_no_check, egress_run_no_check, _):
-        # Locust-only teardown runs shared workloads delete and never touches nighthawk-egress.
+    def test_teardown_workloads_contract(self, orch_run_no_check, egress_run_no_check, workers_run_no_check):
+        # Locust-only teardown runs shared workloads delete, removes the locust
+        # workers, and never touches nighthawk-egress.
         orchestrator.teardown_test_workloads(["locust"])
         orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
+        self.assertEqual(
+            [c.args[0] for c in workers_run_no_check.call_args_list],
+            [
+                ["kubectl", "delete", "workerpool", "benchmark-worker",
+                 "--namespace=benchmark-workloads", "--ignore-not-found"],
+                ["kubectl", "delete", "namespace", "benchmark-workloads", "--ignore-not-found"],
+            ],
+        )
         egress_run_no_check.assert_not_called()
 
         orch_run_no_check.reset_mock()
         egress_run_no_check.reset_mock()
+        workers_run_no_check.reset_mock()
 
-        # nighthawk-ingress-only teardown runs shared workloads delete and never touches nighthawk-egress.
+        # nighthawk-ingress-only teardown runs shared workloads delete and never touches nighthawk-egress
+        # or the locust workers.
         orchestrator.teardown_test_workloads(["nighthawk-ingress"])
         orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
         egress_run_no_check.assert_not_called()
+        workers_run_no_check.assert_not_called()
 
         orch_run_no_check.reset_mock()
         egress_run_no_check.reset_mock()
