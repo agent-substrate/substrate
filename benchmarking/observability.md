@@ -29,9 +29,6 @@ more:
 | **S3** | `observability_s3_soak` | 10m | 12 users, 80% of the maximum of S1 |
 
 Each test uses `GluttonUser`, thus the load comes from the boomer worker.
-Do not put a ladder on a Python user class. Python and gRPC hold each other at
-a high number of users: the latency then is the latency of the load generator,
-and the run measures the generator and not substrate.
 
 The steps of one run are `--ladder users:duration[:trace_probability]`, which
 [`locust/shapes/ladder_shape.py`](locust/shapes/ladder_shape.py) reads. The
@@ -53,9 +50,8 @@ the steps to go higher.
 The locust web UI is for manual examination only, and it holds no ladder. Two
 conditions apply there. The `boomer-worker` sidecar makes its own load for
 each user class that you select in the form. Also, the form changes the sample
-rate of the boomer worker but not of the Python workers: `locust.yaml` gives
-boomer `--master-web-port`, thus boomer reads `/boomer-config` from the master
-at each spawn message.
+rate of the boomer worker: `locust.yaml` gives boomer `--master-web-port`, thus
+boomer reads `/boomer-config` from the master at each spawn message.
 
 **Pass criteria.** `otelcol_receiver_refused_*` must be zero.
 `otelcol_exporter_enqueue_failed_*` must be zero. `queue_full` on the client
