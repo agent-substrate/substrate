@@ -131,10 +131,9 @@ func mustTagSnapshotURI(t *testing.T, template *ateapi.ActorTemplate, atespace, 
 func mustUpdateActorStatus(t *testing.T, ctx context.Context, persistence store.Interface, actor *ateapi.Actor, mutate func(*ateapi.ActorStatus)) *ateapi.Actor {
 	t.Helper()
 	actorRef := resources.ActorRefFromActor(actor)
-	updated, err := persistence.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
-		mutate(toUpdate.Status)
-		return nil
-	})
+	replacement := proto.CloneOf(actor)
+	mutate(replacement.Status)
+	updated, err := persistence.UpdateActor(ctx, actor, replacement)
 	if err != nil {
 		t.Fatalf("UpdateActor(%s): %v", actorRef, err)
 	}
@@ -371,10 +370,9 @@ func updateDuringCheckpoint(t *testing.T, atelet *capturingAtelet, st store.Inte
 			t.Errorf("GetActor during Checkpoint: %v", err)
 			return err
 		}
-		if _, err := st.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
-			mutate(toUpdate.Status)
-			return nil
-		}); err != nil {
+		replacement := proto.CloneOf(actor)
+		mutate(replacement.Status)
+		if _, err := st.UpdateActor(ctx, actor, replacement); err != nil {
 			t.Errorf("UpdateActor during Checkpoint: %v", err)
 			return err
 		}

@@ -896,7 +896,7 @@ type conflictingUpdateStore struct {
 	store.Interface
 }
 
-func (conflictingUpdateStore) UpdateActor(context.Context, resources.ActorRef, store.Precondition, func(*ateapi.Actor) error) (*ateapi.Actor, error) {
+func (conflictingUpdateStore) UpdateActor(context.Context, *ateapi.Actor, *ateapi.Actor) (*ateapi.Actor, error) {
 	return nil, store.ErrVersionConflict
 }
 

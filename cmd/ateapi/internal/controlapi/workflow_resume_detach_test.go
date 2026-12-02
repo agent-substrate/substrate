@@ -400,10 +400,11 @@ func TestDetachFromFullNode(t *testing.T) {
 					cur, err := st.GetActor(ctx, actorRef)
 					if err != nil {
 						t.Errorf("GetActor: %v", err)
-					} else if _, err := st.UpdateActor(ctx, actorRef, store.PreconditionFrom(cur), func(a *ateapi.Actor) error {
-						a.Status.Snapshots[0].DurableSnapshot.State = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
-						return nil
-					}); err != nil {
+						return lookup(ctx, name)
+					}
+					replacement := proto.CloneOf(cur)
+					replacement.Status.Snapshots[0].DurableSnapshot.State = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
+					if _, err := st.UpdateActor(ctx, cur, replacement); err != nil {
 						t.Errorf("UpdateActor: %v", err)
 					}
 					return lookup(ctx, name)
@@ -421,10 +422,9 @@ func TestDetachFromFullNode(t *testing.T) {
 				if err != nil {
 					t.Fatalf("GetActor: %v", err)
 				}
-				if _, err := st.UpdateActor(ctx, actorRef, store.PreconditionFrom(cur), func(toUpdate *ateapi.Actor) error {
-					mutate(toUpdate)
-					return nil
-				}); err != nil {
+				replacement := proto.CloneOf(cur)
+				mutate(replacement)
+				if _, err := st.UpdateActor(ctx, cur, replacement); err != nil {
 					t.Fatalf("UpdateActor: %v", err)
 				}
 			}
@@ -794,7 +794,7 @@ func TestDetachFromFullNode_VersionGuardAbortsOnNewerActor(t *testing.T) {
 	atelet.detachState = detachedState(snap)
 	noRoom := apierror.ResourceExhausted("%w", errNoWorkerRoom)
 
-	if _, err := st.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(*ateapi.Actor) error { return nil }); err != nil {
+	if _, err := st.UpdateActor(ctx, actor, actor); err != nil {
 		t.Fatalf("UpdateActor: %v", err)
 	}
 	guard := store.Precondition{Version: actor.GetMetadata().GetVersion()}
@@ -828,7 +828,7 @@ func TestDetachFromFullNode_ReentryRecordsAfterConflict(t *testing.T) {
 			t.Errorf("GetActor: %v", err)
 			return
 		}
-		if _, err := st.UpdateActor(ctx, actorRef, store.PreconditionFrom(cur), func(*ateapi.Actor) error { return nil }); err != nil {
+		if _, err := st.UpdateActor(ctx, cur, cur); err != nil {
 			t.Errorf("UpdateActor: %v", err)
 		}
 	}

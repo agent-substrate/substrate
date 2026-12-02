@@ -20,9 +20,10 @@ import (
 	"testing"
 
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
-	"go.ate.dev/substrate/cmd/ateapi/internal/store"
+
 	"go.ate.dev/substrate/cmd/ateapi/internal/store/storetest"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/resources"
@@ -60,10 +61,9 @@ func TestCrashActorReportedByWorker(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.mutate != nil {
-				if actor, err = st.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(a *ateapi.Actor) error {
-					tc.mutate(a)
-					return nil
-				}); err != nil {
+				replacement := proto.CloneOf(actor)
+				tc.mutate(replacement)
+				if actor, err = st.UpdateActor(ctx, actor, replacement); err != nil {
 					t.Fatal(err)
 				}
 			}
