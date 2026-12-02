@@ -244,3 +244,87 @@ func DeploySubstrateFixture(t *testing.T, ctx context.Context, clients *Clients,
 	}
 	return atespace, created
 }
+
+// DeploySubstrateDemo installs a bundled demo from its real pool and
+// ActorTemplate manifest templates (under demos/), supporting demos whose
+// templates span multiple atespaces (such as demos/multi-template).
+//
+// Like DeploySubstrateFixture, it ko-applies poolManifest, ko-resolves each
+// template manifest, creates each template's atespace and ActorTemplate through
+// the ate API, waits for every template's golden snapshot, and registers LIFO
+// cleanup for all created resources.
+func DeploySubstrateDemo(t *testing.T, ctx context.Context, clients *Clients, poolManifest string, templateManifests []string, name string) []*ateapi.ActorTemplate {
+	t.Helper()
+
+	inline, blocks := fixtureSubstitutions(name)
+	renderedPool := renderManifest(t, poolManifest, inline, blocks)
+	koApply(t, renderedPool)
+	t.Cleanup(func() {
+		delArgs := []string{"delete", "--ignore-not-found", "-f", renderedPool}
+		if KubeContext != "" {
+			delArgs = append([]string{"--context=" + KubeContext}, delArgs...)
+		}
+		RunCmd(t, "kubectl", delArgs...)
+	})
+
+	tmplInline, tmplBlocks := substrateTemplateSubstitutions(name, nil)
+	var templates []*ateapi.ActorTemplate
+	for _, tmplPath := range templateManifests {
+		rendered := koResolve(t, renderManifest(t, tmplPath, tmplInline, tmplBlocks))
+		templates = append(templates, decodeSubstrateTemplates(t, rendered)...)
+	}
+
+	seenAtespaces := map[string]bool{}
+	for _, tmpl := range templates {
+		atespace := tmpl.GetMetadata().GetAtespace()
+		if !seenAtespaces[atespace] {
+			seenAtespaces[atespace] = true
+			if _, err := clients.SubstrateAPI.CreateAtespace(ctx, &ateapi.CreateAtespaceRequest{Atespace: &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: atespace}}}); err != nil && status.Code(err) != codes.AlreadyExists {
+				t.Fatalf("failed to create atespace %q: %v", atespace, err)
+			}
+			t.Cleanup(func() {
+				cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+				defer cancel()
+				if _, err := clients.SubstrateAPI.DeleteAtespace(cleanupCtx, &ateapi.DeleteAtespaceRequest{Atespace: &ateapi.ObjectRef{Name: atespace}}); err != nil && status.Code(err) != codes.NotFound {
+					t.Logf("failed to delete atespace %q: %v", atespace, err)
+				}
+			})
+		}
+
+		location := SnapshotLocation(t, "ate-e2e-"+tmpl.GetMetadata().GetName()+tmplInline["${FIXTURE_SUFFIX}"])
+		if location != "" {
+			if tmpl.SnapshotConfig == nil {
+				tmpl.SnapshotConfig = &ateapi.SnapshotConfig{}
+			}
+			tmpl.SnapshotConfig.StorageLocation = location
+		}
+	}
+
+	created := make([]*ateapi.ActorTemplate, 0, len(templates))
+	for _, tmpl := range templates {
+		atespace := tmpl.GetMetadata().GetAtespace()
+		ref := &ateapi.ObjectRef{Atespace: atespace, Name: tmpl.GetMetadata().GetName()}
+		if _, err := clients.SubstrateAPI.DeleteActorTemplate(ctx, &ateapi.DeleteActorTemplateRequest{ActorTemplate: ref}); err != nil && status.Code(err) != codes.NotFound {
+			t.Fatalf("failed to clear leaked ActorTemplate %s/%s: %v", atespace, ref.GetName(), err)
+		}
+		c, err := clients.SubstrateAPI.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: tmpl})
+		if err != nil {
+			t.Fatalf("failed to create ActorTemplate %s/%s: %v", atespace, tmpl.GetMetadata().GetName(), err)
+		}
+		t.Cleanup(func() {
+			cleanupCtx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if _, err := clients.SubstrateAPI.DeleteActorTemplate(cleanupCtx, &ateapi.DeleteActorTemplateRequest{ActorTemplate: ref}); err != nil && status.Code(err) != codes.NotFound {
+				t.Logf("failed to delete ActorTemplate %s/%s: %v", atespace, ref.GetName(), err)
+			}
+		})
+		created = append(created, c)
+	}
+
+	for _, tmpl := range created {
+		atespace := tmpl.GetMetadata().GetAtespace()
+		t.Logf("Waiting for ActorTemplate %s/%s golden snapshot...", atespace, tmpl.GetMetadata().GetName())
+		WaitForSubstrateTemplateReady(ctx, t, clients, atespace, tmpl.GetMetadata().GetName())
+	}
+	return created
+}

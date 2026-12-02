@@ -8,9 +8,13 @@ $ go test -v ./internal/e2e/suites/... -args --e2e
 ## Principles
 
 * Keep it simple -- use go test for the harness.
-* e2e tests live under `internal/e2e/suites/<suite>`. The upgrade suite lives in
-  `internal/e2e/upgrade` instead, so the default run leaves it out: it upgrades
-  the cluster it runs on. `.github/workflows/upgrade-e2e.yaml` runs it.
+* e2e tests live under `internal/e2e/suites/<suite>`. Suites that should not
+  run on the default blocking PR path live directly under `internal/e2e/`
+  instead:
+  * `internal/e2e/upgrade` upgrades the cluster it runs on
+    (`.github/workflows/upgrade-e2e.yaml` runs it).
+  * `internal/e2e/demowalkthrough` exercises the bundled demo READMEs under
+    `demos/` (`hack/run-e2e.sh ./internal/e2e/demowalkthrough`).
 * Each suite should implement TestMain using e2e.RunTestMain()
   * e2e tests will be skipped for ordinary unit tests unless the `--e2e` flag
     is set e.g. `go test ./internal/e2e/suites/... -args --e2e`
