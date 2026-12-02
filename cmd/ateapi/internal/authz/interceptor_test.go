@@ -626,7 +626,7 @@ func TestUnaryServerInterceptor_SystemPrincipals(t *testing.T) {
 	authorizer, _, err := New(ctx, pool, fgaServer, nil, SystemPrincipals{
 		ControllerSPIFFEID:       controllerID,
 		EgressGatewaySPIFFEIDs:   []string{egressID},
-		IngressRouterSPIFFEID:    routerID,
+		IngressRouterSPIFFEIDs:   []string{routerID},
 		AteletSPIFFEID:           ateletID,
 		APIServerSidecarSPIFFEID: pluginID,
 	})

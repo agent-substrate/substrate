@@ -143,7 +143,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 	authorizer, policyManager, err := authz.New(ctx, persistence.Pool(), fgaServer, []string{ClientID(clientName)}, authz.SystemPrincipals{
 		ControllerSPIFFEID:       installdefaults.ControllerSPIFFEID(ns),
 		EgressGatewaySPIFFEIDs:   []string{installdefaults.EgressSPIFFEID(ns)},
-		IngressRouterSPIFFEID:    installdefaults.RouterSPIFFEID(ns),
+		IngressRouterSPIFFEIDs:   []string{installdefaults.RouterSPIFFEID(ns)},
 		AteletSPIFFEID:           installdefaults.AteletSPIFFEID(ns),
 		APIServerSidecarSPIFFEID: installdefaults.APIServerSPIFFEID(ns),
 	})
