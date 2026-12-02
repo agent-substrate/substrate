@@ -2274,7 +2274,7 @@ func (s *filledUpScheduler) HasRoom(worker *ateapi.Worker, _ scheduling.Constrai
 // placementOf is the Placement the real Schedule returns when it picks worker
 // under c.
 func placementOf(worker *ateapi.Worker, c scheduling.Constraints) scheduling.Placement {
-	_, fidelity := c.SnapshotRuntime.BestRuntime(worker.GetStatus(), ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS)
+	_, fidelity := c.SnapshotRuntime.BestRuntime(worker.GetStatus())
 	booking, _ := scheduling.Booking(worker, c)
 	return scheduling.Placement{Worker: worker, Fidelity: fidelity, Booking: booking}
 }
@@ -2980,8 +2980,8 @@ func TestAssignWorkerAttempt_PrefersRuntimeMatchingWorkerAndFallsBack(t *testing
 	t.Run("relaxed schedule landing on restorable worker records matched restorable runtime", func(t *testing.T) {
 		ctx := context.Background()
 		st := newTestPersistence(t)
-		// A ROOTFS-floor Schedule that lands on a worker which can restore at
-		// MEMORY still stamps the matching restorable runtime.
+		// A Schedule with MinFidelity ROOTFS that lands on a worker which can
+		// restore at MEMORY still stamps the matching restorable runtime.
 		worker := seedRuntimeWorker(t, ctx, st, "amd-pod", "node-amd", newDefaultRT, oldRestorableRT)
 		actor := seedActorWithSnapshot(t, ctx, st, suspended, "", durableMemorySnapshot(t, oldRestorableRT))
 

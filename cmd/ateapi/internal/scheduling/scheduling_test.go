@@ -937,6 +937,11 @@ func TestBooking(t *testing.T) {
 			constraints: Constraints{Limits: limits, SnapshotRuntime: hardware.NewRequirement(old), MinFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS},
 			want:        gib/2 + 16<<20,
 		},
+		{
+			name:        "a relaxed restore nothing matches books the default runtime's",
+			constraints: Constraints{Limits: limits, SnapshotRuntime: hardware.NewRequirement(sandboxRuntime("microvm", "amd64", "gone")), MinFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS},
+			want:        gib/2 + 4<<20 + 4<<20,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, ok := Booking(w, tc.constraints)

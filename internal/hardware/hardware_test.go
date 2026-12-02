@@ -387,7 +387,6 @@ func TestBestRuntime(t *testing.T) {
 		name         string
 		status       *ateapi.WorkerStatus
 		snap         *ateapi.ActorSandboxRuntime
-		floor        ateapi.SnapshotFidelity
 		wantRuntime  *ateapi.WorkerSandboxRuntime
 		wantFidelity ateapi.SnapshotFidelity
 	}{
@@ -395,15 +394,20 @@ func TestBestRuntime(t *testing.T) {
 			name:         "zero requirement returns DefaultRuntime at MEMORY",
 			status:       status,
 			snap:         nil,
-			floor:        ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
 			wantRuntime:  def,
 			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+		},
+		{
+			name:         "zero requirement before registration returns nil and UNSPECIFIED",
+			status:       &ateapi.WorkerStatus{},
+			snap:         nil,
+			wantRuntime:  nil,
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED,
 		},
 		{
 			name:         "matches DefaultRuntime at MEMORY",
 			status:       status,
 			snap:         stamp("microvm", compat("v2")),
-			floor:        ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
 			wantRuntime:  def,
 			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
 		},
@@ -411,45 +415,26 @@ func TestBestRuntime(t *testing.T) {
 			name:         "matches RestorableRuntime at MEMORY over DefaultRuntime fallback",
 			status:       status,
 			snap:         stamp("microvm", compat("v0")),
-			floor:        ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
 			wantRuntime:  restorable0,
 			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
 		},
 		{
-			name:         "mismatched runtime with floor MEMORY returns nil and UNSPECIFIED",
+			name:         "mismatched runtime of same class falls back to DefaultRuntime at ROOTFS",
 			status:       status,
 			snap:         stamp("microvm", compat("gone")),
-			floor:        ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
-			wantRuntime:  nil,
-			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED,
-		},
-		{
-			name:         "mismatched runtime with floor ROOTFS falls back to DefaultRuntime at ROOTFS",
-			status:       status,
-			snap:         stamp("microvm", compat("gone")),
-			floor:        ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
 			wantRuntime:  def,
 			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
 		},
 		{
-			name:         "mismatched runtime with floor VOLUMES returns DefaultRuntime at ROOTFS",
-			status:       status,
-			snap:         stamp("microvm", compat("gone")),
-			floor:        ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES,
-			wantRuntime:  def,
-			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
-		},
-		{
-			name:         "different sandbox class returns nil and UNSPECIFIED even at floor VOLUMES",
+			name:         "different sandbox class returns nil and UNSPECIFIED",
 			status:       status,
 			snap:         stamp("gvisor", compat("v2")),
-			floor:        ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES,
 			wantRuntime:  nil,
 			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gotRT, gotFidelity := NewRequirement(tc.snap).BestRuntime(tc.status, tc.floor)
+			gotRT, gotFidelity := NewRequirement(tc.snap).BestRuntime(tc.status)
 			if gotRT != tc.wantRuntime || gotFidelity != tc.wantFidelity {
 				t.Errorf("BestRuntime() = (%v, %v), want (%v, %v)", gotRT, gotFidelity, tc.wantRuntime, tc.wantFidelity)
 			}

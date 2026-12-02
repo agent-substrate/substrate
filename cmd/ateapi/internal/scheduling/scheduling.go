@@ -156,7 +156,7 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 		return Placement{}, fmt.Errorf("while listing workers: %w", err)
 	}
 
-	floor := constraints.effectiveMinFidelity()
+	minFidelity := constraints.effectiveMinFidelity()
 	var (
 		bestFidelity ateapi.SnapshotFidelity
 		candidates   []candidate
@@ -165,8 +165,8 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 		if !matchesStatic(worker, constraints) {
 			continue
 		}
-		rt, fidelity := constraints.SnapshotRuntime.BestRuntime(worker.GetStatus(), floor)
-		if fidelity < floor {
+		rt, fidelity := constraints.SnapshotRuntime.BestRuntime(worker.GetStatus())
+		if fidelity < minFidelity || fidelity < bestFidelity {
 			continue
 		}
 		booking, ok := bookingFor(constraints.Limits, rt.GetActorOverhead())
@@ -179,7 +179,6 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 		}
 		if fidelity > bestFidelity {
 			bestFidelity = fidelity
-			floor = fidelity
 			candidates = candidates[:0]
 		}
 		candidates = append(candidates, cand)
@@ -212,7 +211,7 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 //
 // TODO(#198): check WorkerPool sizes too.
 func doesNotFit(workers []*ateapi.Worker, constraints Constraints) bool {
-	floor := constraints.effectiveMinFidelity()
+	minFidelity := constraints.effectiveMinFidelity()
 	eligible := false
 	for _, worker := range workers {
 		// A DRAINING worker never takes actors again, so its size is
@@ -225,8 +224,8 @@ func doesNotFit(workers []*ateapi.Worker, constraints Constraints) bool {
 		if !matchesStaticAnyState(worker, constraints) {
 			continue
 		}
-		rt, fidelity := constraints.SnapshotRuntime.BestRuntime(worker.GetStatus(), floor)
-		if fidelity < floor {
+		rt, fidelity := constraints.SnapshotRuntime.BestRuntime(worker.GetStatus())
+		if fidelity < minFidelity {
 			continue
 		}
 		eligible = true
@@ -348,9 +347,8 @@ func (s *scheduler) Applies(worker *ateapi.Worker, constraints Constraints) bool
 	if !matchesStatic(worker, constraints) {
 		return false
 	}
-	floor := constraints.effectiveMinFidelity()
-	_, fidelity := constraints.SnapshotRuntime.BestRuntime(worker.GetStatus(), floor)
-	return fidelity >= floor
+	_, fidelity := constraints.SnapshotRuntime.BestRuntime(worker.GetStatus())
+	return fidelity >= constraints.effectiveMinFidelity()
 }
 
 // HasRoom reports whether what the worker has left admits one more actor of

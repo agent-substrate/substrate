@@ -195,8 +195,8 @@ func scheduleResume(ctx context.Context, s Scheduler, c Constraints) (*ateapi.Wo
 
 // benchConstraints is what schedulingConstraints would build for the
 // scenario: the template's selector, the actor's empty selector, its limits,
-// and for a resume the snapshot's class and runtime, with a ROOTFS floor when
-// the actor may fall back.
+// and for a resume the snapshot's class and runtime, with MinFidelity ROOTFS
+// when the actor may fall back.
 func benchConstraints(sc benchScenario, n int) Constraints {
 	c := Constraints{
 		TemplateSelector: labels.SelectorFromSet(labels.Set{"workload": "sandbox"}),
