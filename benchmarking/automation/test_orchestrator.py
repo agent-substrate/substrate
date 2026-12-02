@@ -891,5 +891,71 @@ class CheckWorkloadsTest(unittest.TestCase):
         deploy_substrate.assert_not_called()
 
 
+
+class TeardownFailureTest(unittest.TestCase):
+    @mock.patch("orchestrator.run_no_check")
+    def test_a_failed_type_does_not_stop_the_others(self, _):
+        from testtypes import nighthawk_ingress
+
+        with mock.patch.object(locust, "teardown_workloads", side_effect=RuntimeError("stuck")), \
+             mock.patch.object(nighthawk_ingress, "teardown_workloads") as ingress:
+            failures = orchestrator.teardown_test_workloads(["locust", "nighthawk-ingress"])
+        self.assertEqual(failures, ["tearing down locust workloads failed: stuck"])
+        ingress.assert_called_once_with()
+
+    def test_main_reports_the_test_failed_and_runs_the_next(self):
+        from testtypes import nighthawk_egress, nighthawk_ingress
+
+        def entry(name):
+            return {"name": name, "type": "nighthawk-ingress", "targetCluster": "dev", "duration": "30m",
+                    "workerCount": 1, "nighthawk-ingress": {"envoyCpu": 2}}
+
+        # The start-of-run sweep of every type, then the first test's teardown fails.
+        teardowns = iter([None, RuntimeError("stuck"), None, None])
+
+        def ingress_teardown():
+            err = next(teardowns)
+            if err:
+                raise err
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tests_path = os.path.join(tmp, "tests.yaml")
+            with open(tests_path, "w") as f:
+                yaml.safe_dump({"tests": [entry("first"), entry("second")]}, f)
+            args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
+                                      dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      junit_output=os.path.join(tmp, "junit.xml"))
+            with (
+                mock.patch("orchestrator.parse_args", return_value=args),
+                mock.patch("orchestrator.wait_for_docker"),
+                mock.patch("orchestrator.run"),
+                mock.patch("orchestrator.run_no_check"),
+                mock.patch("orchestrator.os.chdir"),
+                mock.patch.multiple("orchestrator", build_tag=mock.DEFAULT, check_env_files=mock.DEFAULT,
+                                    apply_env_file=mock.DEFAULT, clear_env_file=mock.DEFAULT),
+                mock.patch.dict(os.environ),
+                mock.patch.dict(orchestrator._ORIG_ENV),
+                mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
+                mock.patch("orchestrator.deploy_substrate"),
+                mock.patch("orchestrator.teardown_substrate"),
+                mock.patch("orchestrator.run_test", return_value="complete"),
+                mock.patch("orchestrator.write_junit_xml") as junit,
+                mock.patch("workloads.deploy_sh.install"),
+                mock.patch.object(nighthawk_ingress, "build_image", return_value="img"),
+                mock.patch.object(nighthawk_ingress, "pre_test"),
+                mock.patch.object(nighthawk_ingress, "teardown_workloads", ingress_teardown),
+                mock.patch.object(nighthawk_egress, "teardown_workloads"),
+                self.assertRaises(SystemExit) as exit_,
+            ):
+                orchestrator.main()
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertEqual(
+            [(name, status, msg) for name, status, _, msg in junit.call_args.args[1]],
+            [
+                ("first", "error", "tearing down nighthawk-ingress workloads failed: stuck"),
+                ("second", "complete", None),
+            ],
+        )
+
 if __name__ == "__main__":
     unittest.main()
