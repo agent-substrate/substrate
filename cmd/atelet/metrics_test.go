@@ -468,15 +468,37 @@ func TestCheckpointSnapshotKind(t *testing.T) {
 	}
 }
 
-func TestRecordImageProviderAuthRefreshFailure(t *testing.T) {
-	inst, reader := newTestInstruments(t)
-	inst.recordImageProviderAuthRefreshFailure(context.Background(), "riptide")
-	want := attribute.NewSet(ateattr.ImageProviderKey.String("riptide"))
-	failures, ok := collectHistogram(t, reader, imageProviderAuthRefreshFailuresMetric).Data.(metricdata.Sum[int64])
-	if !ok || len(failures.DataPoints) != 1 {
-		t.Fatalf("%s = %+v, want one int64 sum datapoint", imageProviderAuthRefreshFailuresMetric, failures)
-	}
-	if dp := failures.DataPoints[0]; dp.Value != 1 || !dp.Attributes.Equals(&want) {
-		t.Errorf("%s datapoint = %v %v, want 1 %v", imageProviderAuthRefreshFailuresMetric, dp.Value, dp.Attributes.ToSlice(), want.ToSlice())
+func TestRecordImageProviderCounters(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		record func(*Instruments)
+		want   attribute.Set
+	}{
+		{
+			name: imageProviderSetCredentialsFailuresMetric,
+			record: func(i *Instruments) {
+				i.recordImageProviderSetCredentialsFailure(context.Background(), "riptide", "Unavailable")
+			},
+			want: attribute.NewSet(ateattr.ImageProviderKey.String("riptide"), ateattr.ErrorTypeKey.String("Unavailable")),
+		},
+		{
+			name: imageProviderReconcileFailuresMetric,
+			record: func(i *Instruments) {
+				i.recordImageProviderReconcileFailure(context.Background(), "riptide", "overlay_spec")
+			},
+			want: attribute.NewSet(ateattr.ImageProviderKey.String("riptide"), ateattr.ErrorTypeKey.String("overlay_spec")),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inst, reader := newTestInstruments(t)
+			tc.record(inst)
+			sum, ok := collectHistogram(t, reader, tc.name).Data.(metricdata.Sum[int64])
+			if !ok || len(sum.DataPoints) != 1 {
+				t.Fatalf("%s = %+v, want one int64 sum datapoint", tc.name, sum)
+			}
+			if dp := sum.DataPoints[0]; dp.Value != 1 || !dp.Attributes.Equals(&tc.want) {
+				t.Errorf("%s datapoint = %v %v, want 1 %v", tc.name, dp.Value, dp.Attributes.ToSlice(), tc.want.ToSlice())
+			}
+		})
 	}
 }

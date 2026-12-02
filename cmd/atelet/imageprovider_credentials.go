@@ -33,10 +33,6 @@ const (
 	// provider keychain keeps an answer for at least a minute, so the plugin
 	// is never more than one cache period behind atelet.
 	providerAuthRefreshPeriod = time.Minute
-
-	// providerAuthRefreshTimeout bounds one RefreshAuth call, credential
-	// lookup included.
-	providerAuthRefreshTimeout = 10 * time.Second
 )
 
 // providerAuthEntry is one answer the plugin gave for an auth key. Entries
@@ -47,8 +43,8 @@ type providerAuthEntry struct {
 }
 
 // providerAuthModes remembers what the plugin reported in auth_refresh for
-// each auth key. Leases with the same auth key share credentials, and one
-// RefreshAuth refreshes them all. atelet refreshes an auth key it has no
+// each auth key. Holders with the same auth key share credentials, and one
+// SetCredentials refreshes them all. atelet refreshes an auth key it has no
 // answer for, for example after it restarts. The zero value is ready to use.
 type providerAuthModes struct {
 	mu    sync.Mutex
@@ -56,7 +52,7 @@ type providerAuthModes struct {
 	// resets counts clearUnsupported calls, so a refresh pass can tell that
 	// the plugin may have changed while it waited for an answer.
 	resets uint64
-	// unsupported is set when the plugin does not implement RefreshAuth.
+	// unsupported is set when the plugin does not implement SetCredentials.
 	unsupported bool
 }
 
@@ -67,8 +63,8 @@ type providerAuthSeen struct {
 	resets uint64
 }
 
-// prepared records the auth_refresh that PrepareImage returned for a lease
-// with authKey. The auth key keeps needing refreshes while any of its leases
+// prepared records the auth_refresh that PrepareImage returned for a holder
+// with authKey. The auth key keeps needing refreshes while any of its holders
 // does, so AUTH_REFRESH_NOT_NEEDED does not replace an earlier answer.
 func (m *providerAuthModes) prepared(authKey string, r imageprovider.AuthRefresh) {
 	m.mu.Lock()
@@ -81,8 +77,8 @@ func (m *providerAuthModes) prepared(authKey string, r imageprovider.AuthRefresh
 	}
 }
 
-// require marks authKeys as needing a refresh, for example because the
-// plugin restarted and lost their credentials.
+// require marks authKeys as needing a refresh, because the plugin reports
+// that their holders need credentials.
 func (m *providerAuthModes) require(authKeys []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -94,7 +90,7 @@ func (m *providerAuthModes) require(authKeys []string) {
 	}
 }
 
-// clearUnsupported forgets that the plugin does not implement RefreshAuth.
+// clearUnsupported forgets that the plugin does not implement SetCredentials.
 // atelet calls it when the plugin reports a new instance_id, since a new
 // plugin may implement it.
 func (m *providerAuthModes) clearUnsupported() {
@@ -117,22 +113,21 @@ func (m *providerAuthModes) needsRefresh(authKey string) (bool, providerAuthSeen
 	return seen.entry == nil || seen.entry.mode != imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED, seen
 }
 
-// setIfUnchanged records r for authKey unless a prepare or reconcile replaced
-// what needsRefresh read. It reports whether it recorded r.
-func (m *providerAuthModes) setIfUnchanged(authKey string, seen providerAuthSeen, r imageprovider.AuthRefresh) bool {
+// setIfUnchanged records r for authKey unless a prepare or the plugin replaced
+// what needsRefresh read, or the plugin reported a new instance_id since.
+func (m *providerAuthModes) setIfUnchanged(authKey string, seen providerAuthSeen, r imageprovider.AuthRefresh) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.modes[authKey] != seen.entry {
-		return false
+	if m.modes[authKey] != seen.entry || m.resets != seen.resets {
+		return
 	}
 	if m.modes == nil {
 		m.modes = make(map[string]*providerAuthEntry)
 	}
 	m.modes[authKey] = &providerAuthEntry{mode: r}
-	return true
 }
 
-// setUnsupported records that the plugin does not implement RefreshAuth,
+// setUnsupported records that the plugin does not implement SetCredentials,
 // unless clearUnsupported ran since seen.
 func (m *providerAuthModes) setUnsupported(seen providerAuthSeen) {
 	m.mu.Lock()
@@ -142,8 +137,8 @@ func (m *providerAuthModes) setUnsupported(seen providerAuthSeen) {
 	}
 }
 
-// retain forgets the auth keys not in authKeys, whose leases were all
-// released.
+// retain forgets the auth keys not in authKeys, whose holders were all
+// removed.
 func (m *providerAuthModes) retain(authKeys map[string]string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -175,29 +170,28 @@ func (s *Atelet) runProviderAuthRefresh(ctx context.Context, socket, actorsDir s
 }
 
 // refreshProviderAuth sends fresh registry credentials once for each auth key
-// of the provider leases the overlay specs under actorsDir record, if the
-// auth key needs them. An auth key the plugin says no lease has is not
-// refreshed again until a prepare or reconcile asks for it. An auth key
-// without credentials is tried again on the next pass. A plugin without
-// RefreshAuth gets no more refreshes until it reports a new instance_id.
+// of the provider holders the overlay specs under actorsDir record, if the
+// auth key needs them. An unreadable spec does not stop the refresh of the
+// others. An auth key without credentials is tried again on the
+// next pass. A plugin without SetCredentials gets no more refreshes until it
+// reports a new instance_id.
 func (s *Atelet) refreshProviderAuth(ctx context.Context, actorsDir string) {
-	leases, err := activeProviderLeases(actorsDir)
+	holders, err := activeProviderHolders(actorsDir)
 	if err != nil {
-		slog.WarnContext(ctx, "Failed to list image provider leases to refresh", slog.Any("err", err))
-		return
+		slog.WarnContext(ctx, "Failed to read some overlay specs; refreshing the image provider holders of the others", slog.Any("err", err))
 	}
-	// refs maps each auth key to the image of one of its leases, which the
+	// refs maps each auth key to the image of one of its holders, which the
 	// keychain resolves credentials for.
 	refs := make(map[string]string)
-	for _, l := range leases {
-		key, err := providerclient.AuthKey(l.imageRef)
+	for _, h := range holders {
+		key, err := providerclient.AuthKey(h.imageRef)
 		if err != nil {
-			slog.WarnContext(ctx, "Failed to find the auth key of an image provider lease",
-				slog.String("lease", l.leaseID), slog.Any("err", err))
+			slog.WarnContext(ctx, "Failed to find the auth key of an image provider holder",
+				slog.String("holder", h.holderID), slog.Any("err", err))
 			continue
 		}
 		if _, ok := refs[key]; !ok {
-			refs[key] = l.imageRef
+			refs[key] = h.imageRef
 		}
 	}
 	s.providerAuth.retain(refs)
@@ -206,32 +200,27 @@ func (s *Atelet) refreshProviderAuth(ctx context.Context, actorsDir string) {
 		if !need {
 			continue
 		}
-		rpcCtx, cancel := context.WithTimeout(ctx, providerAuthRefreshTimeout)
-		mode, err := s.imageProvider.RefreshAuth(rpcCtx, &providerclient.RefreshRequest{AuthKey: key, ImageRef: refs[key]})
+		rpcCtx, cancel := context.WithTimeout(ctx, providerSetCredentialsTimeout)
+		res, err := s.imageProvider.SetCredentials(rpcCtx, &providerclient.SetCredentialsRequest{AuthKey: key, ImageRef: refs[key]})
 		cancel()
 		switch {
 		case errors.Is(err, providerclient.ErrNotSupported):
 			slog.WarnContext(ctx, "Image provider plugin cannot refresh registry credentials",
 				slog.String("provider", s.imageProvider.Name()), slog.Any("err", err))
+			s.instruments.recordImageProviderSetCredentialsFailure(ctx, s.imageProvider.Name(), "not_supported")
 			s.providerAuth.setUnsupported(seen)
 			return
-		case errors.Is(err, providerclient.ErrLeaseNotHeld):
-			// A running plugin keeps a lease until it is released, so this
-			// is a plugin bug. Only the plugin can restore the leases.
-			if s.providerAuth.setIfUnchanged(key, seen, imageprovider.AuthRefresh_AUTH_REFRESH_NOT_NEEDED) {
-				slog.WarnContext(ctx, "Image provider plugin holds no lease with an auth key that atelet records; not refreshing it",
-					slog.String("provider", s.imageProvider.Name()), slog.String("auth_key", key))
-			}
 		case errors.Is(err, providerclient.ErrNoCredentials):
 			// For example a public repository.
-			slog.DebugContext(ctx, "No registry credentials to refresh for image provider leases",
+			slog.DebugContext(ctx, "No registry credentials to refresh for image provider holders",
 				slog.String("provider", s.imageProvider.Name()), slog.String("auth_key", key))
 		case err != nil:
-			slog.WarnContext(ctx, "Failed to refresh registry credentials of image provider leases",
+			slog.WarnContext(ctx, "Failed to refresh registry credentials of image provider holders",
 				slog.String("provider", s.imageProvider.Name()), slog.String("auth_key", key), slog.Any("err", err))
-			s.instruments.recordImageProviderAuthRefreshFailure(ctx, s.imageProvider.Name())
+			s.instruments.recordImageProviderSetCredentialsFailure(ctx, s.imageProvider.Name(), providerErrorType(err, "keychain"))
 		default:
-			s.providerAuth.setIfUnchanged(key, seen, mode)
+			s.providerCreds.add(key)
+			s.providerAuth.setIfUnchanged(key, seen, res.AuthRefresh)
 		}
 	}
 }

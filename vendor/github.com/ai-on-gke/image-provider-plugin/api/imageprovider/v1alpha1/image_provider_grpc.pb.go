@@ -38,7 +38,7 @@ const (
 	ImageProviderPlugin_PrepareImage_FullMethodName    = "/imageprovider.v1alpha1.ImageProviderPlugin/PrepareImage"
 	ImageProviderPlugin_ReleaseImage_FullMethodName    = "/imageprovider.v1alpha1.ImageProviderPlugin/ReleaseImage"
 	ImageProviderPlugin_ReconcileImages_FullMethodName = "/imageprovider.v1alpha1.ImageProviderPlugin/ReconcileImages"
-	ImageProviderPlugin_RefreshAuth_FullMethodName     = "/imageprovider.v1alpha1.ImageProviderPlugin/RefreshAuth"
+	ImageProviderPlugin_SetCredentials_FullMethodName  = "/imageprovider.v1alpha1.ImageProviderPlugin/SetCredentials"
 )
 
 // ImageProviderPluginClient is the client API for ImageProviderPlugin service.
@@ -49,20 +49,21 @@ const (
 // plugin serves on a Unix domain socket, for example to stream images with
 // Riptide or Nydus.
 //
-// Given an OCI image reference and resolved registry credentials, the plugin
-// prepares the image on the host in the requested ImageForm.
+// Given an OCI image reference, the plugin prepares the image on the host in
+// the requested ImageForm. The caller gives the plugin registry credentials
+// with SetCredentials, filed under an auth_key that PrepareImage names.
 //
 // Several clients, for example Substrate and Ray, can share one plugin on a
 // node. Each client passes its own mount_root in every request. The plugin
 // mounts images for a client only under that client's mount_root, and keys
-// leases by mount_root and lease_id, so clients never see each other's
-// leases. Two clients must not use the same mount_root. The plugin serves
+// holders by mount_root and holder_id, so clients never see each other's
+// holders. Two clients must not use the same mount_root. The plugin serves
 // only the mount roots it was configured with.
 //
 // The plugin trusts every client that can connect to its socket. The
 // socket's file permissions are the only access control, so a deployment
 // makes the socket reachable only by trusted node agents, for example
-// owned by root with mode 0600. mount_root keeps clients' leases apart. It
+// owned by root with mode 0600. mount_root keeps clients' holders apart. It
 // does not authenticate clients, so any client can name any mount_root.
 //
 // The extensions fields exist only for customized forks of Substrate and
@@ -77,7 +78,7 @@ const (
 // once the API supports block devices.
 type ImageProviderPluginClient interface {
 	// GetPluginInfo returns the plugin's provider name, lifecycle state and
-	// instance ID. The caller polls it as a heartbeat, for example to learn
+	// instance ID. The caller may poll it as a heartbeat, for example to learn
 	// when the plugin starts draining or restarts. The plugin answers it in
 	// every state, including while draining, until it exits. It reports only
 	// plugin-wide state that the caller acts on. Whether to prepare an image
@@ -88,57 +89,82 @@ type ImageProviderPluginClient interface {
 	// mount_root. A draining plugin returns can_provide = false.
 	CanProvide(ctx context.Context, in *CanProvideRequest, opts ...grpc.CallOption) (*CanProvideResponse, error)
 	// PrepareImage prepares the image in the requested form under mount_root,
-	// takes the lease that lease_id names, and returns the image in that form.
-	// PrepareImageRequest.lease_id describes leases.
+	// adds the holder that holder_id names, and returns the image in that form.
+	// PrepareImageRequest.holder_id describes holders.
 	//
 	// If the plugin cannot serve the image, or does not serve mount_root,
 	// PrepareImage returns codes.FailedPrecondition so the caller can fall back
 	// to pulling the whole image itself.
 	//
+	// If the plugin holds no credentials for auth_key, or the registry rejects
+	// them, PrepareImage returns codes.FailedPrecondition with a
+	// google.rpc.ErrorInfo whose reason is an ErrorReason name. A caller that
+	// does not read the reason falls back as for any other decline.
+	//
 	// After any PrepareImage error, including codes.FailedPrecondition, the
-	// plugin may hold the lease, so the caller calls ReleaseImage for lease_id.
+	// plugin may have added the holder, so the caller calls ReleaseImage for
+	// holder_id.
 	PrepareImage(ctx context.Context, in *PrepareImageRequest, opts ...grpc.CallOption) (*PrepareImageResponse, error)
-	// ReleaseImage releases a lease when a workload checkpoints, suspends or
-	// terminates. Releasing a lease the plugin does not hold succeeds, so the
+	// ReleaseImage removes a holder when a workload checkpoints, suspends or
+	// terminates. Removing a holder the plugin does not have succeeds, so the
 	// caller can retry it. The plugin may unmount the image from mount_root
-	// once no lease under mount_root uses it, and may remove the image's data
-	// once no lease uses it.
+	// once it has no holder under mount_root, and may remove the image's data
+	// once it has no holder.
 	ReleaseImage(ctx context.Context, in *ReleaseImageRequest, opts ...grpc.CallOption) (*ReleaseImageResponse, error)
-	// ReconcileImages replaces the plugin's leases under mount_root with the
-	// leases that the caller's surviving workloads still hold. It does not
-	// change leases under other mount roots. The caller sends it after it
+	// ReconcileImages replaces the plugin's holders under mount_root with the
+	// holders that the caller's surviving workloads still need. It does not
+	// change holders under other mount roots. The caller sends it after it
 	// restarts or finds the plugin socket, and when GetPluginInfo returns a
-	// new instance_id. The plugin releases the leases not in active_leases,
-	// and removes images that no lease uses.
+	// new instance_id. The plugin removes the holders not in active_holders,
+	// and removes images that have no holder.
 	//
-	// If the plugin cannot tell yet whether it can restore a lease, for
+	// If the plugin cannot tell yet whether it can restore a holder, for
 	// example because its provider or a remount fails, ReconcileImages fails
-	// with codes.Unavailable and changes no leases. The caller retries it.
+	// with codes.Unavailable and changes no holders. The caller retries it.
 	//
-	// A starting plugin restores the leases it recorded before it stopped, so
+	// A starting plugin restores the holders it recorded before it stopped, so
 	// it serves requests that arrive before ReconcileImages with the same
-	// leases and images. It drops none of them, since only the caller knows
-	// which leases are still in use.
+	// holders and images. It drops none of them, since only the caller knows
+	// which holders are still in use. It holds no credentials after it starts,
+	// so the caller calls SetCredentials for the auth_keys its holders use.
 	//
 	// The caller may call PrepareImage and ReleaseImage while ReconcileImages
-	// runs. It includes in active_leases every lease whose PrepareImage it
-	// started before it built active_leases, even if that call has not
-	// returned. The plugin keeps every lease in active_leases that it holds or
-	// is taking. A lease whose PrepareImage has not reached the plugin yet may
-	// come back in lost_leases, so the caller ignores the lost leases it is
-	// still taking. A lease that a concurrent ReleaseImage releases is not in
-	// active_leases, so the plugin drops it either way.
+	// runs. Each PrepareImage carries a sequence, and ReconcileImages carries
+	// snapshot_sequence, the caller's clock when it built active_holders. The
+	// plugin keeps every holder whose latest PrepareImage has a sequence above
+	// snapshot_sequence, even if active_holders does not list it, so it never
+	// drops a holder that a PrepareImage started after the snapshot added.
 	//
-	// The caller then calls RefreshAuth on each auth_key in
-	// auth_refresh_required. Until then, the plugin has no credentials for
-	// the leases with those auth_keys.
+	// The caller includes in active_holders every holder whose PrepareImage
+	// started before the snapshot, even if that call has not returned. A
+	// holder whose PrepareImage has not reached the plugin yet, or that a
+	// concurrent ReleaseImage removed, may come back in lost_holders, so the
+	// caller ignores the lost holders it is still adding or has released.
 	ReconcileImages(ctx context.Context, in *ReconcileImagesRequest, opts ...grpc.CallOption) (*ReconcileImagesResponse, error)
-	// RefreshAuth replaces the registry credentials that auth_key names under
-	// mount_root, for every lease with that auth_key. Only RefreshAuth
-	// replaces credentials the plugin holds. It returns codes.InvalidArgument
-	// if auth is empty, and codes.NotFound if no lease under mount_root has
-	// auth_key. It never takes a lease.
-	RefreshAuth(ctx context.Context, in *RefreshAuthRequest, opts ...grpc.CallOption) (*RefreshAuthResponse, error)
+	// SetCredentials creates or replaces the registry credentials that
+	// auth_key names under mount_root. Every holder with auth_key uses the
+	// credentials with the highest generation the plugin got, so a write that
+	// arrives late with a lower generation changes nothing. SetCredentials
+	// never adds a holder.
+	//
+	// The plugin keeps credentials in memory only. It drops them when it
+	// restarts, and once no holder has used auth_key for a grace period after
+	// the last SetCredentials or ReleaseImage with it. A PrepareImage after
+	// that returns ERROR_REASON_CREDENTIALS_REQUIRED.
+	//
+	// The caller calls SetCredentials before the first PrepareImage with an
+	// auth_key, when GetPluginInfo lists the auth_key in
+	// auth_keys_needing_credentials, while auth_refresh is
+	// AUTH_REFRESH_REQUIRED before its credentials expire, and when its
+	// credentials for the auth_key change. If the plugin stores the
+	// credentials but cannot give them to its provider, SetCredentials returns
+	// codes.Unavailable and the caller retries with the same generation.
+	//
+	// SetCredentials returns codes.InvalidArgument if mount_root, auth_key or
+	// auth is empty or generation is not positive, and
+	// codes.FailedPrecondition if the plugin does not serve mount_root. A
+	// draining plugin still serves it, for the holders it has.
+	SetCredentials(ctx context.Context, in *SetCredentialsRequest, opts ...grpc.CallOption) (*SetCredentialsResponse, error)
 }
 
 type imageProviderPluginClient struct {
@@ -199,10 +225,10 @@ func (c *imageProviderPluginClient) ReconcileImages(ctx context.Context, in *Rec
 	return out, nil
 }
 
-func (c *imageProviderPluginClient) RefreshAuth(ctx context.Context, in *RefreshAuthRequest, opts ...grpc.CallOption) (*RefreshAuthResponse, error) {
+func (c *imageProviderPluginClient) SetCredentials(ctx context.Context, in *SetCredentialsRequest, opts ...grpc.CallOption) (*SetCredentialsResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(RefreshAuthResponse)
-	err := c.cc.Invoke(ctx, ImageProviderPlugin_RefreshAuth_FullMethodName, in, out, cOpts...)
+	out := new(SetCredentialsResponse)
+	err := c.cc.Invoke(ctx, ImageProviderPlugin_SetCredentials_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -217,20 +243,21 @@ func (c *imageProviderPluginClient) RefreshAuth(ctx context.Context, in *Refresh
 // plugin serves on a Unix domain socket, for example to stream images with
 // Riptide or Nydus.
 //
-// Given an OCI image reference and resolved registry credentials, the plugin
-// prepares the image on the host in the requested ImageForm.
+// Given an OCI image reference, the plugin prepares the image on the host in
+// the requested ImageForm. The caller gives the plugin registry credentials
+// with SetCredentials, filed under an auth_key that PrepareImage names.
 //
 // Several clients, for example Substrate and Ray, can share one plugin on a
 // node. Each client passes its own mount_root in every request. The plugin
 // mounts images for a client only under that client's mount_root, and keys
-// leases by mount_root and lease_id, so clients never see each other's
-// leases. Two clients must not use the same mount_root. The plugin serves
+// holders by mount_root and holder_id, so clients never see each other's
+// holders. Two clients must not use the same mount_root. The plugin serves
 // only the mount roots it was configured with.
 //
 // The plugin trusts every client that can connect to its socket. The
 // socket's file permissions are the only access control, so a deployment
 // makes the socket reachable only by trusted node agents, for example
-// owned by root with mode 0600. mount_root keeps clients' leases apart. It
+// owned by root with mode 0600. mount_root keeps clients' holders apart. It
 // does not authenticate clients, so any client can name any mount_root.
 //
 // The extensions fields exist only for customized forks of Substrate and
@@ -245,7 +272,7 @@ func (c *imageProviderPluginClient) RefreshAuth(ctx context.Context, in *Refresh
 // once the API supports block devices.
 type ImageProviderPluginServer interface {
 	// GetPluginInfo returns the plugin's provider name, lifecycle state and
-	// instance ID. The caller polls it as a heartbeat, for example to learn
+	// instance ID. The caller may poll it as a heartbeat, for example to learn
 	// when the plugin starts draining or restarts. The plugin answers it in
 	// every state, including while draining, until it exits. It reports only
 	// plugin-wide state that the caller acts on. Whether to prepare an image
@@ -256,57 +283,82 @@ type ImageProviderPluginServer interface {
 	// mount_root. A draining plugin returns can_provide = false.
 	CanProvide(context.Context, *CanProvideRequest) (*CanProvideResponse, error)
 	// PrepareImage prepares the image in the requested form under mount_root,
-	// takes the lease that lease_id names, and returns the image in that form.
-	// PrepareImageRequest.lease_id describes leases.
+	// adds the holder that holder_id names, and returns the image in that form.
+	// PrepareImageRequest.holder_id describes holders.
 	//
 	// If the plugin cannot serve the image, or does not serve mount_root,
 	// PrepareImage returns codes.FailedPrecondition so the caller can fall back
 	// to pulling the whole image itself.
 	//
+	// If the plugin holds no credentials for auth_key, or the registry rejects
+	// them, PrepareImage returns codes.FailedPrecondition with a
+	// google.rpc.ErrorInfo whose reason is an ErrorReason name. A caller that
+	// does not read the reason falls back as for any other decline.
+	//
 	// After any PrepareImage error, including codes.FailedPrecondition, the
-	// plugin may hold the lease, so the caller calls ReleaseImage for lease_id.
+	// plugin may have added the holder, so the caller calls ReleaseImage for
+	// holder_id.
 	PrepareImage(context.Context, *PrepareImageRequest) (*PrepareImageResponse, error)
-	// ReleaseImage releases a lease when a workload checkpoints, suspends or
-	// terminates. Releasing a lease the plugin does not hold succeeds, so the
+	// ReleaseImage removes a holder when a workload checkpoints, suspends or
+	// terminates. Removing a holder the plugin does not have succeeds, so the
 	// caller can retry it. The plugin may unmount the image from mount_root
-	// once no lease under mount_root uses it, and may remove the image's data
-	// once no lease uses it.
+	// once it has no holder under mount_root, and may remove the image's data
+	// once it has no holder.
 	ReleaseImage(context.Context, *ReleaseImageRequest) (*ReleaseImageResponse, error)
-	// ReconcileImages replaces the plugin's leases under mount_root with the
-	// leases that the caller's surviving workloads still hold. It does not
-	// change leases under other mount roots. The caller sends it after it
+	// ReconcileImages replaces the plugin's holders under mount_root with the
+	// holders that the caller's surviving workloads still need. It does not
+	// change holders under other mount roots. The caller sends it after it
 	// restarts or finds the plugin socket, and when GetPluginInfo returns a
-	// new instance_id. The plugin releases the leases not in active_leases,
-	// and removes images that no lease uses.
+	// new instance_id. The plugin removes the holders not in active_holders,
+	// and removes images that have no holder.
 	//
-	// If the plugin cannot tell yet whether it can restore a lease, for
+	// If the plugin cannot tell yet whether it can restore a holder, for
 	// example because its provider or a remount fails, ReconcileImages fails
-	// with codes.Unavailable and changes no leases. The caller retries it.
+	// with codes.Unavailable and changes no holders. The caller retries it.
 	//
-	// A starting plugin restores the leases it recorded before it stopped, so
+	// A starting plugin restores the holders it recorded before it stopped, so
 	// it serves requests that arrive before ReconcileImages with the same
-	// leases and images. It drops none of them, since only the caller knows
-	// which leases are still in use.
+	// holders and images. It drops none of them, since only the caller knows
+	// which holders are still in use. It holds no credentials after it starts,
+	// so the caller calls SetCredentials for the auth_keys its holders use.
 	//
 	// The caller may call PrepareImage and ReleaseImage while ReconcileImages
-	// runs. It includes in active_leases every lease whose PrepareImage it
-	// started before it built active_leases, even if that call has not
-	// returned. The plugin keeps every lease in active_leases that it holds or
-	// is taking. A lease whose PrepareImage has not reached the plugin yet may
-	// come back in lost_leases, so the caller ignores the lost leases it is
-	// still taking. A lease that a concurrent ReleaseImage releases is not in
-	// active_leases, so the plugin drops it either way.
+	// runs. Each PrepareImage carries a sequence, and ReconcileImages carries
+	// snapshot_sequence, the caller's clock when it built active_holders. The
+	// plugin keeps every holder whose latest PrepareImage has a sequence above
+	// snapshot_sequence, even if active_holders does not list it, so it never
+	// drops a holder that a PrepareImage started after the snapshot added.
 	//
-	// The caller then calls RefreshAuth on each auth_key in
-	// auth_refresh_required. Until then, the plugin has no credentials for
-	// the leases with those auth_keys.
+	// The caller includes in active_holders every holder whose PrepareImage
+	// started before the snapshot, even if that call has not returned. A
+	// holder whose PrepareImage has not reached the plugin yet, or that a
+	// concurrent ReleaseImage removed, may come back in lost_holders, so the
+	// caller ignores the lost holders it is still adding or has released.
 	ReconcileImages(context.Context, *ReconcileImagesRequest) (*ReconcileImagesResponse, error)
-	// RefreshAuth replaces the registry credentials that auth_key names under
-	// mount_root, for every lease with that auth_key. Only RefreshAuth
-	// replaces credentials the plugin holds. It returns codes.InvalidArgument
-	// if auth is empty, and codes.NotFound if no lease under mount_root has
-	// auth_key. It never takes a lease.
-	RefreshAuth(context.Context, *RefreshAuthRequest) (*RefreshAuthResponse, error)
+	// SetCredentials creates or replaces the registry credentials that
+	// auth_key names under mount_root. Every holder with auth_key uses the
+	// credentials with the highest generation the plugin got, so a write that
+	// arrives late with a lower generation changes nothing. SetCredentials
+	// never adds a holder.
+	//
+	// The plugin keeps credentials in memory only. It drops them when it
+	// restarts, and once no holder has used auth_key for a grace period after
+	// the last SetCredentials or ReleaseImage with it. A PrepareImage after
+	// that returns ERROR_REASON_CREDENTIALS_REQUIRED.
+	//
+	// The caller calls SetCredentials before the first PrepareImage with an
+	// auth_key, when GetPluginInfo lists the auth_key in
+	// auth_keys_needing_credentials, while auth_refresh is
+	// AUTH_REFRESH_REQUIRED before its credentials expire, and when its
+	// credentials for the auth_key change. If the plugin stores the
+	// credentials but cannot give them to its provider, SetCredentials returns
+	// codes.Unavailable and the caller retries with the same generation.
+	//
+	// SetCredentials returns codes.InvalidArgument if mount_root, auth_key or
+	// auth is empty or generation is not positive, and
+	// codes.FailedPrecondition if the plugin does not serve mount_root. A
+	// draining plugin still serves it, for the holders it has.
+	SetCredentials(context.Context, *SetCredentialsRequest) (*SetCredentialsResponse, error)
 	mustEmbedUnimplementedImageProviderPluginServer()
 }
 
@@ -332,8 +384,8 @@ func (UnimplementedImageProviderPluginServer) ReleaseImage(context.Context, *Rel
 func (UnimplementedImageProviderPluginServer) ReconcileImages(context.Context, *ReconcileImagesRequest) (*ReconcileImagesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ReconcileImages not implemented")
 }
-func (UnimplementedImageProviderPluginServer) RefreshAuth(context.Context, *RefreshAuthRequest) (*RefreshAuthResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method RefreshAuth not implemented")
+func (UnimplementedImageProviderPluginServer) SetCredentials(context.Context, *SetCredentialsRequest) (*SetCredentialsResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetCredentials not implemented")
 }
 func (UnimplementedImageProviderPluginServer) mustEmbedUnimplementedImageProviderPluginServer() {}
 func (UnimplementedImageProviderPluginServer) testEmbeddedByValue()                             {}
@@ -446,20 +498,20 @@ func _ImageProviderPlugin_ReconcileImages_Handler(srv interface{}, ctx context.C
 	return interceptor(ctx, in, info, handler)
 }
 
-func _ImageProviderPlugin_RefreshAuth_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(RefreshAuthRequest)
+func _ImageProviderPlugin_SetCredentials_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetCredentialsRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(ImageProviderPluginServer).RefreshAuth(ctx, in)
+		return srv.(ImageProviderPluginServer).SetCredentials(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: ImageProviderPlugin_RefreshAuth_FullMethodName,
+		FullMethod: ImageProviderPlugin_SetCredentials_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(ImageProviderPluginServer).RefreshAuth(ctx, req.(*RefreshAuthRequest))
+		return srv.(ImageProviderPluginServer).SetCredentials(ctx, req.(*SetCredentialsRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -492,8 +544,8 @@ var ImageProviderPlugin_ServiceDesc = grpc.ServiceDesc{
 			Handler:    _ImageProviderPlugin_ReconcileImages_Handler,
 		},
 		{
-			MethodName: "RefreshAuth",
-			Handler:    _ImageProviderPlugin_RefreshAuth_Handler,
+			MethodName: "SetCredentials",
+			Handler:    _ImageProviderPlugin_SetCredentials_Handler,
 		},
 	},
 	Streams:  []grpc.StreamDesc{},

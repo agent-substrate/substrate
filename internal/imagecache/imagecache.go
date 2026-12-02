@@ -307,8 +307,8 @@ type Image struct {
 	// ProviderRootfs is the read-only rootfs directory the image provider
 	// plugin returned. Empty for a Store image.
 	ProviderRootfs string
-	// LeaseID is the image provider plugin's lease on ProviderRootfs.
-	LeaseID string
+	// HolderID names the image provider plugin's holder on ProviderRootfs.
+	HolderID string
 }
 
 // LowerDirs returns the image's overlayfs lowerdirs, bottom-most first.
