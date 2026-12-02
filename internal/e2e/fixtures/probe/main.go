@@ -207,6 +207,25 @@ func readStdin(ctx context.Context, r io.Reader) stdinResponse {
 	}
 }
 
+// exit ends the probe with the exit code in the code query parameter, so a test
+// can make the actor's container exit while its sandbox stays up. It sends the
+// whole response and logs a last line first.
+func exit(w http.ResponseWriter, r *http.Request) {
+	code, err := strconv.Atoi(r.URL.Query().Get("code"))
+	if err != nil || code < 0 || code > 255 {
+		http.Error(w, "code must be an exit code from 0 to 255", http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Connection", "close")
+	w.Header().Set("Content-Length", "0")
+	w.WriteHeader(http.StatusOK)
+	if err := http.NewResponseController(w).Flush(); err != nil {
+		log.Printf("probe: flushing the /exit response: %v", err)
+	}
+	log.Printf("probe: exiting with code %d", code)
+	os.Exit(code)
+}
+
 // heldIdentity is identityFile opened at startup and held open for the
 // probe's whole life, deliberately violating the read-at-time-of-use
 // guidance. It exists so a snapshot taken after startup carries live guest
@@ -757,6 +776,7 @@ func main() {
 	mux.HandleFunc("/capabilities", capabilities)
 	mux.HandleFunc("/filesystem", filesystem)
 	mux.HandleFunc("/stdin", stdin)
+	mux.HandleFunc("/exit", exit)
 	mux.HandleFunc("/healthz", healthz)
 
 	const addr = ":80"
