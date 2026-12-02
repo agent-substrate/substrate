@@ -37,7 +37,7 @@ func (s *RPCService) CreateActorEgressPolicy(ctx context.Context, req *ateapi.Cr
 		scrubResourceMetadataForCreate(policy.Metadata)
 		defaults.Apply(policy)
 	}
-	if errs := apivalidation.ValidateCreateActorEgressPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateCreateActorEgressPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
@@ -50,7 +50,7 @@ func (s *ServiceImpl) CreateEgressPolicy(ctx context.Context, actorRef resources
 }
 
 func (s *RPCService) GetActorEgressPolicy(ctx context.Context, req *ateapi.GetActorEgressPolicyRequest) (*ateapi.EgressPolicy, error) {
-	if errs := apivalidation.ValidateGetActorEgressPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateGetActorEgressPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -73,7 +73,7 @@ func (s *RPCService) UpdateActorEgressPolicy(ctx context.Context, req *ateapi.Up
 	if policy != nil {
 		scrubResourceMetadataForUpdate(policy.Metadata)
 	}
-	if errs := apivalidation.ValidateUpdateActorEgressPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateUpdateActorEgressPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
@@ -93,7 +93,7 @@ func (s *ServiceImpl) UpdateEgressPolicy(ctx context.Context, actorRef resources
 		if err := mutate(toUpdate); err != nil {
 			return err
 		}
-		if errs := apivalidation.ValidateEgressPolicyUpdate(ctx, field.NewPath("egress_policy"), toUpdate, oldVal); len(errs) > 0 {
+		if errs := apivalidation.ValidateEgressPolicyUpdate(ctx, s.gates, field.NewPath("egress_policy"), toUpdate, oldVal); len(errs) > 0 {
 			return resources.ToAPIError(errs)
 		}
 		// EgressPolicy has no status or other server-derived fields to verify.
@@ -103,11 +103,11 @@ func (s *ServiceImpl) UpdateEgressPolicy(ctx context.Context, actorRef resources
 }
 
 func (s *RPCService) DeleteActorEgressPolicy(ctx context.Context, req *ateapi.DeleteActorEgressPolicyRequest) (*ateapi.EgressPolicy, error) {
-	if errs := apivalidation.ValidateDeleteActorEgressPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateDeleteActorEgressPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
-	return s.impl.DeleteEgressPolicy(ctx, resources.ActorRefFromObjectRef(req.GetActor()), toDeletePreconditions(req.GetOptions()))
+	return s.impl.DeleteEgressPolicy(ctx, resources.ActorRefFromObjectRef(req.GetActor()), toPreconditions(req.GetOptions()))
 }
 
 func (s *ServiceImpl) DeleteEgressPolicy(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition) (*ateapi.EgressPolicy, error) {

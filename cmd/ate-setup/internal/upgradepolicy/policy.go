@@ -18,11 +18,17 @@ package upgradepolicy
 
 import (
 	"fmt"
+	"regexp"
 
 	"k8s.io/apimachinery/pkg/util/version"
 )
 
-// CheckUpgrade checks an upgrade or redeploy between final releases.
+var (
+	minimumRelease   = version.MustParseSemantic("v1.0.0")
+	releaseCandidate = regexp.MustCompile(`^rc\.(0|[1-9][0-9]*)$`)
+)
+
+// CheckUpgrade checks an upgrade or redeploy between releases.
 func CheckUpgrade(from, to string) error {
 	fromVersion, err := parseRelease("source", from)
 	if err != nil {
@@ -33,7 +39,7 @@ func CheckUpgrade(from, to string) error {
 		return err
 	}
 
-	if fromVersion.Major() < 1 || toVersion.Major() < 1 {
+	if fromVersion.LessThan(minimumRelease) || toVersion.LessThan(minimumRelease) {
 		return fmt.Errorf("the version skew policy applies from v1.0.0")
 	}
 	if fromVersion.Major() != toVersion.Major() {
@@ -77,10 +83,10 @@ func parseRelease(name, raw string) (*version.Version, error) {
 	}
 	v, err := version.ParseSemantic(raw)
 	if err != nil || raw != "v"+v.String() {
-		return nil, fmt.Errorf("%s release %q must be a vMAJOR.MINOR.PATCH tag", name, raw)
+		return nil, fmt.Errorf("%s release %q must be a vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N tag", name, raw)
 	}
-	if v.PreRelease() != "" || v.BuildMetadata() != "" {
-		return nil, fmt.Errorf("%s release %q must be a final release", name, raw)
+	if v.BuildMetadata() != "" || v.PreRelease() != "" && !releaseCandidate.MatchString(v.PreRelease()) {
+		return nil, fmt.Errorf("%s release %q must be a vMAJOR.MINOR.PATCH or vMAJOR.MINOR.PATCH-rc.N tag", name, raw)
 	}
 	return v, nil
 }

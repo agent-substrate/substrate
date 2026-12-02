@@ -32,7 +32,7 @@ func (s *Server) ReportActorSnapshotState(ctx context.Context, req *ateapi.Repor
 	if err != nil {
 		return nil, err
 	}
-	if errs := apivalidation.ValidateReportActorSnapshotStateRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateReportActorSnapshotStateRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())

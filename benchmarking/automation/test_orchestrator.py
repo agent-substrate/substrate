@@ -187,17 +187,6 @@ class SelectTestsTest(unittest.TestCase):
             orchestrator.select_tests(self.TESTS, ["a", "y", "x"])
 
 
-class DeployWorkloadsFakeAteletTest(unittest.TestCase):
-    @mock.patch("orchestrator.run")
-    def test_fake_atelet_tuning_goes_to_deploy_sh(self, run):
-        orchestrator.deploy_workloads(
-            fake_atelet_args=["--fake-atelet-env", "FAKE_ATELET_DELAY=500ms"],
-        )
-        cmd = run.call_args.args[0]
-        i = cmd.index("--fake-atelet-env")
-        self.assertEqual(cmd[i + 1], "FAKE_ATELET_DELAY=500ms")
-
-
 class SubstrateArgsTest(unittest.TestCase):
     def test_ate_args_only(self):
         self.assertEqual(
@@ -267,65 +256,6 @@ class DeploySubstrateTest(unittest.TestCase):
     def test_teardown_substrate(self, run_no_check):
         orchestrator.teardown_substrate()
         run_no_check.assert_called_once_with(["go", "run", "./cmd/ate-setup", "delete", "ate-system"])
-
-
-class DeployWorkloadsTest(unittest.TestCase):
-    @mock.patch("orchestrator.run")
-    def test_defaults_omit_optional_flags(self, run):
-        orchestrator.deploy_workloads()
-        run.assert_called_once_with(
-            [
-                "benchmarking/workloads/deploy.sh",
-                "--deploy",
-                "--worker-count",
-                "1",
-                "--sandbox-class",
-                "gvisor",
-            ]
-        )
-
-    @mock.patch("orchestrator.run")
-    def test_worker_memory(self, run):
-        orchestrator.deploy_workloads(worker_memory="12Gi")
-        cmd = run.call_args.args[0]
-        i = cmd.index("--worker-memory")
-        self.assertEqual(cmd[i + 1], "12Gi")
-
-    @mock.patch("orchestrator.run")
-    def test_whole_core_actor_cpu_is_a_string(self, run):
-        orchestrator.deploy_workloads(actor_cpu=1)
-        cmd = run.call_args.args[0]
-        i = cmd.index("--actor-cpu")
-        self.assertEqual(cmd[i + 1], "1")
-
-    @mock.patch("orchestrator.run")
-    def test_all_options(self, run):
-        orchestrator.deploy_workloads(
-            worker_count=3,
-            sandbox_class="microvm",
-            actor_memory="1536Mi",
-            wait_timeout_secs=600,
-            worker_memory="5Gi",
-            actor_cpu="250m",
-        )
-        run.assert_called_once_with(
-            [
-                "benchmarking/workloads/deploy.sh",
-                "--deploy",
-                "--worker-count",
-                "3",
-                "--sandbox-class",
-                "microvm",
-                "--actor-memory",
-                "1536Mi",
-                "--actor-cpu",
-                "250m",
-                "--worker-memory",
-                "5Gi",
-                "--wait-timeout",
-                "600",
-            ]
-        )
 
 
 class RunnerSizingTest(unittest.TestCase):
@@ -675,7 +605,7 @@ class NighthawkEgressTest(unittest.TestCase):
                     mock.patch("orchestrator.deploy_substrate"),
                     mock.patch("orchestrator.teardown_substrate"),
                     mock.patch("orchestrator.run_test", return_value="complete"),
-                    mock.patch("orchestrator.deploy_workloads") as deploy_workloads,
+                    mock.patch("workloads.deploy_sh.install") as deploy_workloads,
                     mock.patch.object(ttype, "build_image", return_value="img"),
                     mock.patch.object(ttype, "pre_test"),
                     mock.patch.object(nighthawk_egress, "teardown_workloads") as egress_teardown,
@@ -885,7 +815,7 @@ class RunMetadataTest(unittest.TestCase):
 
         # Caught by validation, before any cluster work.
         test = {"name": "n", "type": "locust", "targetCluster": "t",
-                "file": "f", "duration": "1m", "users": 1,
+                "file": "/app/tests/glutton.py", "duration": "1m", "users": 1,
                 "flags": ["--metadata", "{bad"]}
         with self.assertRaisesRegex(ValueError, "not valid JSON"):
             orchestrator.validate_and_normalize_tests([test])
@@ -932,6 +862,34 @@ class RunMetadataTest(unittest.TestCase):
         text = orchestrator.render_template(RunnerSizingTest.TMPL, subs, ["--metadata", md])
         job = next(d for d in yaml.safe_load_all(text) if d and d.get("kind") == "Job")
         self.assertEqual(job["spec"]["template"]["spec"]["containers"][0]["args"][-1], md)
+
+
+class CheckWorkloadsTest(unittest.TestCase):
+    def test_main_checks_workloads_before_any_cluster_work(self):
+        entry = {"name": "t", "type": "locust", "targetCluster": "dev", "file": "/app/tests/glutton.py",
+                 "duration": "1m", "users": 1}
+        with tempfile.TemporaryDirectory() as tmp:
+            tests_path = os.path.join(tmp, "tests.yaml")
+            with open(tests_path, "w") as f:
+                yaml.safe_dump({"tests": [entry]}, f)
+            args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
+                                      dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      junit_output=None)
+            with (
+                mock.patch("orchestrator.parse_args", return_value=args),
+                mock.patch("orchestrator.check_env_files"),
+                mock.patch("orchestrator.wait_for_docker"),
+                mock.patch("orchestrator.run"),
+                mock.patch("orchestrator.os.chdir"),
+                mock.patch.dict(os.environ),
+                mock.patch.dict(orchestrator._ORIG_ENV),
+                mock.patch("orchestrator.deploy_substrate") as deploy_substrate,
+                mock.patch.object(locust, "check_workloads", side_effect=ValueError("bad stub")),
+                self.assertRaises(SystemExit) as exit_,
+            ):
+                orchestrator.main()
+        self.assertEqual(exit_.exception.code, "bad stub")
+        deploy_substrate.assert_not_called()
 
 
 if __name__ == "__main__":

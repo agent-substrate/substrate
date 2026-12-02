@@ -155,7 +155,10 @@ ones every new metric meets:
 * **Bounded or catalog-scoped.** Every `ate.*` label is either an enumeration
   with a fixed value list, or names an object an operator created (a template,
   a pool). Nothing on a metric label comes from a request payload, an error
-  message, a hostname, or a path.
+  message, a hostname, or a path. The one per-object label is
+  `ate.worker.name`, on the `ate.worker.*` resource instruments only: one
+  series per live worker, like `k8s.node.name` on node metrics. Do not add it
+  to other instruments.
 * **Normalize at the producer.** When a value arrives from the wire or from a
   file nothing validated, map it onto the bounded set before recording:
   `ateattr.NormalizeSandboxClass`, `ateattr.NormalizeOperationName`,

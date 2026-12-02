@@ -1,10 +1,10 @@
-// Copyright 2026 The Agent Substrate Authors
+// Copyright 2020 Google LLC
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
 // You may obtain a copy of the License at
 //
-//     http://www.apache.org/licenses/LICENSE-2.0
+//      http://www.apache.org/licenses/LICENSE-2.0
 //
 // Unless required by applicable law or agreed to in writing, software
 // distributed under the License is distributed on an "AS IS" BASIS,
@@ -12,13 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-package controlapi
+package tink
 
-import (
-	"go.ate.dev/substrate/api/ateapi/v1"
-	"go.ate.dev/substrate/cmd/ateapi/internal/store"
+const (
+	// Version is the current version of Tink.
+	Version = "2.9.0"
 )
-
-func toDeletePreconditions(opts *ateapi.DeleteOptions) store.Precondition {
-	return store.Precondition{UID: opts.GetUid(), Version: opts.GetVersion()}
-}

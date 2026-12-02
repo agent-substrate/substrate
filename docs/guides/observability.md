@@ -212,7 +212,18 @@ ateworker-gvisor's `Sandbox has no processes left while the actor is hosted` is 
  "ate.sandbox.oom_kills":3}
 ```
 
-The actor still reports `RUNNING` after this record; nothing moves it to `CRASHED` yet ([#2211](https://github.com/agent-substrate/substrate/issues/2211)). It does not fire when an application container exits while the sentry is still up, or during a checkpoint or terminate. The count covers the life of the cgroup leaf, so a leaf left behind by an earlier activation of the same actor carries its count forward.
+The actor still reports `RUNNING` after this record; nothing moves it to `CRASHED` yet ([#2211](https://github.com/agent-substrate/substrate/issues/2211)). It does not fire when an application container exits while the sentry is still up (see `Actor container exited` below), or during a checkpoint or terminate. The count covers the life of the cgroup leaf, so a leaf left behind by an earlier activation of the same actor carries its count forward.
+
+ateworker-gvisor's `Actor container exited` is a WARN written when an application container exits while its sandbox stays up. It is in the actor's log, so `kubectl ate logs` shows it by default and with `--source=lifecycle`:
+
+```json
+{"time":"…","level":"WARN","message":"Actor container exited",
+ "labels":{"ate.atespace":"ate-demo-counter","ate.actor.name":"counter-1","ate.actor.uid":"8f2a…",
+  "ate.template.atespace":"ate-demo-counter","ate.template.name":"counter"},
+ "ate.actor.exited_container.name":"counter","process.exit.code":137}
+```
+
+The record is a WARN for each exit code, also for 0: the template does not say if a container is expected to finish. `process.exit.code` is the value that `runsc wait` returned. It is absent if runsc gave none. Select the record by `ate.actor.exited_container.name`. A container can write a top-level key outside `ate.*` in its own lines, so it can write the same message and a `process.exit.code`. ateworker removes each `ate.*` key that a container writes, so only ateworker can write `ate.actor.exited_container.name`. A sandbox that dies gives no such record: `Sandbox died` covers it. The actor still reports `RUNNING` after this record. ateworker writes no record for a container that closed its own stdout and stderr, for an exit of a process that is not the container's first process, or for an exit during a terminate or a checkpoint that succeeds.
 
 #### The same records over OTLP
 
@@ -291,6 +302,7 @@ Agent Substrate emits foundational OpenTelemetry system and server metrics to mo
 | `ate.workerpool.desired_workers` | atecontroller | up/down counter | number of worker pods requested for a WorkerPool, from `spec.replicas` (labels `ate.workerpool.namespace`, `ate.workerpool.name`) |
 | `ate.workerpool.ready_workers` | atecontroller | up/down counter | number of worker pods currently ready for a WorkerPool, from `status.readyReplicas` (labels `ate.workerpool.namespace`, `ate.workerpool.name`) |
 | `ate.workerpool.workers` | ateapi | up/down counter | live worker count per pool, split by state (`idle`/`partial`/`at_capacity`/`unschedulable`) and sandbox class to provide fleet capacity and saturation at a glance. Every ateapi replica reports the whole fleet: take the `avg` by pool namespace, pool, state, and sandbox class first, then `sum` (example query below the table) |
+| `ate.worker.{cpu,memory,actor}.{capacity,allocated}` | ateapi | up/down counter | per-worker room and bookings, the substrate form of `k8s.node.{cpu,memory,pod}.allocatable`. Capacity is what actors can book; allocated is what they booked (limits plus runtime overhead), not what they use. CPU is in cores, memory in bytes (labels `ate.worker.name`, `k8s.pod.name`, `k8s.node.name`, `ate.workerpool.namespace`, `ate.workerpool.name`, `ate.sandbox.class`) |
 | `ate.actor.lifecycle.operation.duration` | ateapi | histogram | how long each actor operation (create/resume/suspend/delete/revert) takes and whether it failed (`error.type` present = failure, absent = success); labeled by operation, template, pool (`ate.workerpool.namespace` + `ate.workerpool.name`), sandbox class, snapshot kind on resume, and snapshot fidelity on resume and suspend; already-running resume no-ops are not recorded so the histogram tracks actual activations, not router traffic |
 | `ate.scheduler.assignment.duration` | ateapi | histogram | time of one attempt to assign a worker to an actor, with one record for each resume (ateapi retries an attempt that loses a race for a worker and records only the last attempt), with the outcome (`assigned` / `no_capacity` / `error`), the assigned pool (`ate.workerpool.namespace` + `ate.workerpool.name`) and sandbox class to catch scheduling latency and capacity starvation problems |
 | `ate.actor.restore.duration` | atelet | histogram | how long each phase of a restore takes on the worker node, which is where cold-start latency actually goes once ateapi hands off (labels `ate.snapshot.phase`, `ate.snapshot.kind`, `ate.snapshot.fidelity`, `ate.template.atespace`, `ate.template.name`, `ate.sandbox.class`) |
@@ -349,6 +361,52 @@ For `ate.workerpool.workers`:
   ```
 
   Alert on `== 0`. The second branch covers a pool whose workers all report `unknown`. The third branch covers a pool with `spec.replicas > 0` and no `Worker` yet. That branch requires a backend that receives `atecontroller`'s metrics, which the kind Prometheus does not (see [Local Metrics with Prometheus](#local-metrics-with-prometheus-kind-cluster)).
+
+For the `ate.worker.*` resource instruments:
+* They are per worker, not per pool, because free room does not add up across workers: ten workers with 0.5 CPU free each cannot take a 1 CPU actor. A pool total is a sum over its workers.
+* A worker has a capacity series for a resource only while the scheduler can place on it (active, registered, with actor slots, and it reported the resource). A draining worker, one that just restarted, or a resource the worker does not report has no capacity series rather than a 0, so it never reads as free room or as full. Every worker reports allocated, at 0 when it holds nothing, so a draining worker that empties drops to 0 instead of vanishing.
+* The actor capacity is a safety limit, like the kubelet pod limit, not a target. CPU and memory are the better signals that a worker is full.
+* Every ateapi replica reports every worker. Unlike `ate.workerpool.workers`, a worker is its own series, so take the `max` by worker first. The labels are the same on both sides, so `allocated / capacity` is the utilization of one worker.
+* `k8s.pod.name` and `k8s.node.name` name the worker's pod and node, the values the worker's own telemetry has as resource attributes, so the bookings join with what the pod really uses.
+* One series per worker per instrument. The OpenTelemetry SDK keeps 2000 series per instrument by default and folds the rest into one `otel.metric.overflow` series, so a fleet of more than 2000 workers must raise `OTEL_GO_X_CARDINALITY_LIMIT` on ateapi.
+* A Worker is named after its pod UID, so a replaced pod is a new series. ateapi stops reporting a deleted worker at once, but the backend keeps its last sample for its lookback window, bookings included when the Worker was deleted before its actors left (5 minutes by default in Prometheus, and the collector's Prometheus exporter keeps it for its `metric_expiration`, also 5 minutes). For that long a pool that lost workers still counts them, which makes it look less full than it is.
+
+  Actors in operation per pool:
+
+  ```promql
+  sum by ("ate.workerpool.namespace", "ate.workerpool.name") (
+    max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") (
+      {"ate.worker.actor.allocated"}
+    )
+  )
+  ```
+
+  The share of each pool's schedulable workers that booked more than 80% of any resource. This is a stopgap autoscaling signal for a HorizontalPodAutoscaler until Substrate scales pools itself. Pair it with the `no_capacity` rate of `ate.scheduler.assignment.duration`, which fires when an actor fits on no worker while the pool still looks below the limit:
+
+  ```promql
+  count by ("ate.workerpool.namespace", "ate.workerpool.name") (
+      (
+        max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.cpu.allocated"})
+        / max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.cpu.capacity"}) > 0.8
+      )
+    or
+      (
+        max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.memory.allocated"})
+        / max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.memory.capacity"}) > 0.8
+      )
+    or
+      (
+        max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.actor.allocated"})
+        / max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.actor.capacity"}) > 0.8
+      )
+  )
+  /
+  count by ("ate.workerpool.namespace", "ate.workerpool.name") (
+    max by ("ate.workerpool.namespace", "ate.workerpool.name", "ate.worker.name") ({"ate.worker.actor.capacity"})
+  )
+  ```
+
+  `or` keeps one series per worker, so a worker over the limit on two resources counts once. A pool with no worker over the limit has no series rather than 0.
 
 For `atenet.router.route.duration`:
 * `ate.router.outcome` categorizes the route attempt result: `ok`, `cancelled`, `timeout`, `no_capacity`, `failed_precondition`, `lock_conflict`, `not_found`, `unavailable`, `rate_limited`, `denied`, or `resume_error`. `denied` is a request the router refused by policy (a 403 or `PermissionDenied`), such as an egress request outside the actor's egress policy; `resume_error` is left for a resume that failed for any other reason, a router defect.
@@ -548,7 +606,7 @@ Verbatim forwarding is restricted to known ateworker sources and refuses anythin
 
 ### Actor telemetry needs an egress policy
 
-An actor's own OpenTelemetry SDK does not use the relay. It dials the collector over the network like any other outbound connection, and that connection is subject to the actor egress lockdown described in [Network Egress](network-egress.md): every actor TCP connection is redirected into `atunnel` and carried to the egress gateway, which refuses anything the actor's `EgressPolicy` does not allow. An actor with no policy, or a policy with no matching rule, cannot reach the collector at all. With no policy, or a policy whose rules do not include the collector's hostname, the actor cannot even resolve the collector's name: the sandbox's DNS relay answers its queries `NXDOMAIN`, so each export fails before it connects. If a rule allows the hostname on another protocol or port (for example, `*` on port `443`), DNS resolves the name, the SDK sees `Unavailable: connection reset by peer` on each export, and the gateway logs why it denied the connection.
+An actor's own OpenTelemetry SDK does not use the relay. It dials the collector over the network like any other outbound connection, and that connection is subject to the actor lockdown described in [Egress Traffic](egress-traffic.md): every actor TCP connection is redirected into `atunnel` and carried to the egress gateway, which refuses anything the actor's `EgressPolicy` does not allow. An actor with no policy, or a policy with no matching rule, cannot reach the collector at all. With no policy, or a policy whose rules do not include the collector's hostname, the actor cannot even resolve the collector's name: the sandbox's DNS relay answers its queries `NXDOMAIN`, so each export fails before it connects. If a rule allows the hostname on another protocol or port (for example, `*` on port `443`), DNS resolves the name, the SDK sees `Unavailable: connection reset by peer` on each export, and the gateway logs why it denied the connection.
 
 To let an actor export, give it an `http` rule naming the collector's Service and the OTLP ports. It must be an `http` rule, not `https`: the OTLP/gRPC exporter is gRPC over cleartext HTTP/2 (h2c) on `4317`, which an `http` rule admits, and the OTLP/HTTP exporter is cleartext HTTP/1.1 on `4318`. On Kind the collector is `opentelemetry-collector.otel-system.svc`. Whatever the name, it has to match the host the actor's `OTEL_EXPORTER_OTLP_ENDPOINT` names, because the rule is matched on the request authority.
 

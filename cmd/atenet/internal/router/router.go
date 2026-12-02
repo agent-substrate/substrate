@@ -70,6 +70,9 @@ type RouterServer struct {
 }
 
 func NewRouterServer(cfg routerConfig) (*RouterServer, error) {
+	if cfg.Gates == nil {
+		return nil, errors.New("routerConfig.Gates must be set")
+	}
 	var clientset kubernetes.Interface
 
 	// Only ingress needs Kubernetes: the EndpointSlice resolver for the ateapi

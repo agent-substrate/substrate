@@ -262,22 +262,22 @@ func TestValidateCreateActorTemplateRequest(t *testing.T) {
 				want = field.ErrorList{field.Forbidden(field.NewPath("actor_template", "snapshot_config", "storage_location"), "")}
 				wantWithPreview = map[string]field.ErrorList{"PerTemplateSnapshotLocation": tt.want, "ALL": tt.want}
 			}
-			assertValidate(t, func() field.ErrorList {
-				return ValidateCreateActorTemplateRequest(context.Background(), tt.req)
+			assertValidate(t, func(gates *preview.Gates) field.ErrorList {
+				return ValidateCreateActorTemplateRequest(context.Background(), gates, tt.req)
 			}, want, wantWithPreview)
 		})
 	}
 }
 
 func TestValidateCreateActorTemplateRequest_PreviewRestricted(t *testing.T) {
-	setPreviewForTest(t, "ALL")
+	gates := previewForTest(t, "ALL")
 	req := &ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(func(tmpl *ateapi.ActorTemplate) {
 		tmpl.Volumes = []*ateapi.Volume{{Name: "data", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{CapacityBytes: 10 << 30, StorageClassName: "fast-ssd"}}}}
 		tmpl.SnapshotConfig.StorageLocation = "gs://my-bucket/snapshots"
 	})}
 
 	t.Run("allowed", func(t *testing.T) {
-		assertValidateErr(t, ValidateCreateActorTemplateRequest(context.Background(), req), nil)
+		assertValidateErr(t, ValidateCreateActorTemplateRequest(context.Background(), gates, req), nil)
 	})
 	t.Run("restricted", func(t *testing.T) {
 		ctx := preview.ContextWithOptOut(context.Background())
@@ -285,7 +285,7 @@ func TestValidateCreateActorTemplateRequest_PreviewRestricted(t *testing.T) {
 			field.Forbidden(field.NewPath("actor_template", "volumes").Index(0).Child("external"), ""),
 			field.Forbidden(field.NewPath("actor_template", "snapshot_config", "storage_location"), ""),
 		}
-		assertValidateErr(t, ValidateCreateActorTemplateRequest(ctx, req), want)
+		assertValidateErr(t, ValidateCreateActorTemplateRequest(ctx, gates, req), want)
 	})
 }
 
@@ -330,7 +330,7 @@ func TestValidateCreateActorTemplateRequest_PerTemplateSnapshotLocation(t *testi
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			setPreviewForTest(t, tt.gates)
+			gates := previewForTest(t, tt.gates)
 			ctx := context.Background()
 			if tt.optOut {
 				ctx = preview.ContextWithOptOut(ctx)
@@ -340,7 +340,7 @@ func TestValidateCreateActorTemplateRequest_PerTemplateSnapshotLocation(t *testi
 				mutations = append(mutations, tt.mutate)
 			}
 			req := &ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(mutations...)}
-			assertValidateErr(t, ValidateCreateActorTemplateRequest(ctx, req), tt.want)
+			assertValidateErr(t, ValidateCreateActorTemplateRequest(ctx, gates, req), tt.want)
 		})
 	}
 }
@@ -367,9 +367,10 @@ func TestValidateGetActorTemplateRequest(t *testing.T) {
 		&ateapi.GetActorTemplateRequest{ActorTemplate: &ateapi.ObjectRef{Atespace: "ns1"}},
 		field.ErrorList{field.Required(field.NewPath("actor_template", "name"), "")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateGetActorTemplateRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateGetActorTemplateRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -400,9 +401,10 @@ func TestValidateListActorTemplatesRequest(t *testing.T) {
 		&ateapi.ListActorTemplatesRequest{Options: &ateapi.ListOptions{PageSize: -1}},
 		field.ErrorList{field.Invalid(field.NewPath("options", "page_size"), int32(-1), "").WithOrigin("minimum")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateListActorTemplatesRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateListActorTemplatesRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -429,9 +431,10 @@ func TestValidateDeleteActorTemplateRequest(t *testing.T) {
 		&ateapi.DeleteActorTemplateRequest{ActorTemplate: &ateapi.ObjectRef{Atespace: "ns1"}},
 		field.ErrorList{field.Required(field.NewPath("actor_template", "name"), "")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateDeleteActorTemplateRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateDeleteActorTemplateRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -509,8 +512,18 @@ func TestValidateActorTemplate(t *testing.T) {
 		mutate: func(tmpl *ateapi.ActorTemplate) {
 			tmpl.SnapshotConfig.StorageLocation = "gs://" + strings.Repeat("x", 1020)
 		},
+		want: field.ErrorList{field.Forbidden(field.NewPath("snapshot_config", "storage_location"), "")},
+		wantWithPreview: map[string]field.ErrorList{"PerTemplateSnapshotLocation": {
+			field.Invalid(field.NewPath("snapshot_config", "storage_location"), nil, ""),
+			field.TooLong(field.NewPath("snapshot_config", "storage_location"), nil, 1024).WithOrigin("maxLength"),
+		}},
+	}, {
+		name: "gs:// storage_location too long for GCS",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.SnapshotConfig.StorageLocation = "gs://bucket/" + strings.Repeat("a", 333)
+		},
 		want:            field.ErrorList{field.Forbidden(field.NewPath("snapshot_config", "storage_location"), "")},
-		wantWithPreview: map[string]field.ErrorList{"PerTemplateSnapshotLocation": {field.TooLong(field.NewPath("snapshot_config", "storage_location"), nil, 1024).WithOrigin("maxLength")}},
+		wantWithPreview: map[string]field.ErrorList{"PerTemplateSnapshotLocation": {field.Invalid(field.NewPath("snapshot_config", "storage_location"), nil, "")}},
 	}, {
 		name:   "missing storage_location",
 		mutate: func(tmpl *ateapi.ActorTemplate) { tmpl.SnapshotConfig.StorageLocation = "" },
@@ -997,9 +1010,10 @@ func TestValidateActorTemplate(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(tmpl)
 			}
-			assertValidate(t, func() field.ErrorList {
-				op := MakeCreateOp(context.Background())
-				return Validate_ActorTemplate(context.Background(), op, nil, tmpl, nil)
+			assertValidate(t, func(gates *preview.Gates) field.ErrorList {
+				ctx := context.Background()
+				op := MakeCreateOp(ctx, gates)
+				return Validate_ActorTemplate(ctx, op, nil, tmpl, nil)
 			}, tt.want, tt.wantWithPreview)
 		})
 	}
@@ -1055,8 +1069,8 @@ func TestValidateActorTemplateUpdate(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(newVal)
 			}
-			assertValidate(t, func() field.ErrorList {
-				return ValidateActorTemplateUpdate(context.Background(), nil, newVal, stored())
+			assertValidate(t, func(gates *preview.Gates) field.ErrorList {
+				return ValidateActorTemplateUpdate(context.Background(), gates, nil, newVal, stored())
 			}, tt.want, nil)
 		})
 	}

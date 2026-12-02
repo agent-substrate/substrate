@@ -15,36 +15,16 @@
 package preview
 
 import (
+	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 )
 
-// resetGlobalsForTest clears the global state.
-func resetGlobalsForTest() {
-	globalKnownGates = nil
-	globalStateMap = nil
-	globalInitialized = false
-}
-
-func wantPanic(t *testing.T, substr string, fn func()) {
-	t.Helper()
-	defer func() {
-		t.Helper()
-		r := recover()
-		if r == nil {
-			t.Fatalf("got no panic, want one containing %q", substr)
-		}
-		if msg, _ := r.(string); !strings.Contains(msg, substr) {
-			t.Fatalf("panic = %v, want one containing %q", r, substr)
-		}
-	}()
-	fn()
-}
-
-func TestInit(t *testing.T) {
+func TestNew(t *testing.T) {
 	tests := []struct {
 		name    string
 		values  []string
@@ -64,35 +44,31 @@ func TestInit(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			resetGlobalsForTest()
-			err := doInit([]Gate{"Fake", "Phony"}, nil, tc.values...)
+			g, err := newGates([]Gate{"Fake", "Phony"}, tc.values...)
 			if (err != nil) != tc.wantErr {
-				t.Fatalf("Init(%q) error = %v, wantErr %v", tc.values, err, tc.wantErr)
+				t.Fatalf("newGates(%q) error = %v, wantErr %v", tc.values, err, tc.wantErr)
 			}
 			if tc.wantErr {
-				if globalStateMap != nil {
-					t.Errorf("Init(%q) failed but set the gates", tc.values)
-				}
 				return
 			}
-			if diff := cmp.Diff(tc.want, globalStateMap); diff != "" {
-				t.Errorf("AsMap() mismatch (-want +got):\n%s", diff)
+			if diff := cmp.Diff(tc.want, g.enabled); diff != "" {
+				t.Errorf("enabled mismatch (-want +got):\n%s", diff)
 			}
 		})
 	}
 }
 
-var pascalCase = regexp.MustCompile(`^[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]*)*$`)
+var upperCamelCase = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*[a-z0-9]$`)
 
-func TestRealGatesArePascalCase(t *testing.T) {
+func TestRealGatesAreUpperCamelCase(t *testing.T) {
 	// Sanity-check the pattern itself.
-	for _, s := range []string{"ExternalVolumes", "Foo", "FooV2", "FooBar2Baz"} {
-		if !pascalCase.MatchString(s) {
+	for _, s := range []string{"ExternalVolumes", "ActorIPv6", "Foo", "FooV2", "FooBar2Baz"} {
+		if !upperCamelCase.MatchString(s) {
 			t.Errorf("pattern rejected valid name %q", s)
 		}
 	}
 	for _, s := range []string{"", "externalVolumes", "External_Volumes", "External-Volumes", "EXTERNAL", All, "F", "Foo Bar"} {
-		if pascalCase.MatchString(s) {
+		if upperCamelCase.MatchString(s) {
 			t.Errorf("pattern accepted invalid name %q", s)
 		}
 	}
@@ -100,31 +76,40 @@ func TestRealGatesArePascalCase(t *testing.T) {
 	if len(realKnownGates) == 0 {
 		t.Fatal("no real gates defined")
 	}
-	for _, g := range realKnownGates {
-		if !pascalCase.MatchString(string(g)) {
-			t.Errorf("gate %q is not PascalCase", g)
+	for i, g := range realKnownGates {
+		if !upperCamelCase.MatchString(string(g)) {
+			t.Errorf("gate %q is not UpperCamelCase", g)
+		}
+		if i > 0 && realKnownGates[i-1] >= g {
+			t.Errorf("realKnownGates not sorted: %q before %q", realKnownGates[i-1], g)
 		}
 	}
 }
 
-func TestInitTwicePanics(t *testing.T) {
-	resetGlobalsForTest()
-	if err := Init(); err != nil {
-		t.Fatalf("Init(): %v", err)
+func TestRealGatesAreDocumented(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/reference/preview-gates.md")
+	if err != nil {
+		t.Fatalf("reading preview-gates.md: %v", err)
 	}
-	wantPanic(t, "more than once", func() { _ = Init("ALL") })
+	lines := strings.Split(string(doc), "\n")
+	for _, g := range realKnownGates {
+		heading := "### `" + string(g) + "`"
+		if !slices.Contains(lines, heading) {
+			t.Errorf("docs/reference/preview-gates.md is missing heading line %q for gate %q", heading, g)
+		}
+	}
 }
 
 func TestIsEnabledKnownGate(t *testing.T) {
-	InitForTestFake(t, []Gate{"Fake"}, "ALL")
-	if !IsEnabled(Gate("Fake")) {
-		t.Errorf("IsEnabled(unknown) = false, want true")
+	g := NewForTestFake(t, []Gate{"Fake"}, "ALL")
+	if !g.IsEnabled(Gate("Fake")) {
+		t.Errorf("IsEnabled(Fake) = false, want true")
 	}
 }
 
 func TestIsEnabledUnknownGate(t *testing.T) {
-	InitForTestFake(t, []Gate{"Fake"}, "ALL")
-	if IsEnabled(Gate("Bogus")) {
+	g := NewForTestFake(t, []Gate{"Fake"}, "ALL")
+	if g.IsEnabled(Gate("Bogus")) {
 		t.Errorf("IsEnabled(unknown) = true, want false")
 	}
 }
@@ -143,47 +128,38 @@ func TestVerify(t *testing.T) {
 		{values: []string{"Bogus"}, wantErr: true},
 		{values: []string{"ALL", "Bogus"}, wantErr: true},
 	} {
-		if err := doVerify(fakeGates, tc.values...); (err != nil) != tc.wantErr {
+		if err := verify(fakeGates, tc.values...); (err != nil) != tc.wantErr {
 			t.Errorf("Verify(%q) = %v, want error %v", tc.values, err, tc.wantErr)
 		}
 	}
 }
 
-func TestSetForTest(t *testing.T) {
-	resetGlobalsForTest()
-	t.Run("enabled", func(t *testing.T) {
-		InitForTestFake(t, []Gate{"Fake"}, "ALL")
-		if !IsEnabled("Fake") {
-			t.Errorf("IsEnabled(%q) = false, want true", "Fake")
-		}
-		t.Run("nested disabled", func(t *testing.T) {
-			InitForTest(t)
-			if IsEnabled("Fake") {
-				t.Errorf("IsEnabled(%q) = true, want false", "Fake")
-			}
-		})
-		if !IsEnabled("Fake") {
-			t.Errorf("IsEnabled(%q) after nested test = false, want true", "Fake")
-		}
-	})
-	if globalStateMap != nil {
-		t.Errorf("InitForTest did not restore the uninitialized state")
-	}
-	// Init still works once InitForTest has been undone.
-	if err := Init(); err != nil {
-		t.Errorf("Init() after InitForTest: %v", err)
+func TestEnabled(t *testing.T) {
+	g := NewForTestFake(t, []Gate{"C", "A", "B"}, "C", "A")
+	if diff := cmp.Diff([]string{"A", "C"}, g.Enabled()); diff != "" {
+		t.Errorf("Enabled() mismatch (-want +got):\n%s", diff)
 	}
 }
 
-func TestSetForTestFakeRestoresKnownGates(t *testing.T) {
-	resetGlobalsForTest()
-	t.Run("fake", func(t *testing.T) {
-		InitForTestFake(t, []Gate{"Fake"}, "Fake")
-		if err := Verify("Fake"); err != nil {
-			t.Errorf("Verify(Fake) with the fake installed = %v", err)
-		}
-	})
-	if err := Verify("Fake"); err == nil {
-		t.Errorf("Verify(Fake) after the fake's test ended = nil, want an error: %v", globalStateMap)
+func TestOptionGetter(t *testing.T) {
+	g := NewForTestFake(t, []Gate{"On", "Off"}, "On")
+	for _, tc := range []struct {
+		name        string
+		getter      func() (bool, bool)
+		wantEnabled bool
+		wantDefined bool
+	}{
+		{name: "enabled known gate", getter: func() (bool, bool) { return g.OptionGetter().Get("On") }, wantEnabled: true, wantDefined: true},
+		{name: "disabled known gate", getter: func() (bool, bool) { return g.OptionGetter().Get("Off") }, wantEnabled: false, wantDefined: true},
+		{name: "unknown gate", getter: func() (bool, bool) { return g.OptionGetter().Get("Bogus") }, wantEnabled: false, wantDefined: false},
+		{name: "disabled getter on enabled gate", getter: func() (bool, bool) { return g.DisabledOptionGetter().Get("On") }, wantEnabled: false, wantDefined: true},
+		{name: "disabled getter on unknown gate", getter: func() (bool, bool) { return g.DisabledOptionGetter().Get("Bogus") }, wantEnabled: false, wantDefined: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotEnabled, gotDefined := tc.getter()
+			if gotEnabled != tc.wantEnabled || gotDefined != tc.wantDefined {
+				t.Errorf("Get() = (%v, %v), want (%v, %v)", gotEnabled, gotDefined, tc.wantEnabled, tc.wantDefined)
+			}
+		})
 	}
 }

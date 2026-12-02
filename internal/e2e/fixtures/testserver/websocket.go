@@ -28,6 +28,11 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin: func(r *http.Request) bool { return true },
 }
 
+// websocketNextProtos makes the websocket origin prefer HTTP/2 over TLS, as
+// most public origins do. It takes a WebSocket handshake over HTTP/1.1 only,
+// so a proxy that lets ALPN pick h2 for the handshake fails against it.
+var websocketNextProtos = []string{"h2", "http/1.1"}
+
 func newWebsocketHandler(echo bool) http.Handler {
 	mux := http.NewServeMux()
 
@@ -99,7 +104,7 @@ func newWebsocketCmd() *cobra.Command {
 				Handler: newWebsocketHandler(echo),
 			}
 			log.Printf("testserver websocket: listening on %s", listenAddress)
-			return serveHTTP(server, certFile, keyFile)
+			return serveHTTP(server, certFile, keyFile, websocketNextProtos)
 		},
 	}
 	cmd.Flags().StringVar(&listenAddress, "listen", ":80", "Address the websocket server serves cleartext on.")

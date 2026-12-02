@@ -47,7 +47,17 @@ func Mode(hdr *tar.Header) os.FileMode {
 // EPERM is tolerated there and the extracted files belong to the extracting
 // user.
 func Lchown(root *os.Root, name string, hdr *tar.Header) error {
-	err := root.Lchown(name, hdr.Uid, hdr.Gid)
+	return chownErr(root.Lchown(name, hdr.Uid, hdr.Gid), name, hdr)
+}
+
+// Fchown applies hdr's numeric owner to an open file, avoiding a second path
+// walk through root when the caller just created f. See Lchown for why EPERM
+// is tolerated when running unprivileged.
+func Fchown(f *os.File, hdr *tar.Header) error {
+	return chownErr(f.Chown(hdr.Uid, hdr.Gid), f.Name(), hdr)
+}
+
+func chownErr(err error, name string, hdr *tar.Header) error {
 	if err == nil {
 		return nil
 	}

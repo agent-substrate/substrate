@@ -22,9 +22,10 @@ import (
 	"net/http"
 )
 
-// configureTLSServer loads the origin certificate and key and offers only
-// HTTP/1.1 over TLS. Invalid credentials fail setup before the listener starts.
-func configureTLSServer(server *http.Server, certFile, keyFile string) error {
+// configureTLSServer loads the origin certificate and key. nextProtos is the
+// ALPN order the server prefers; net/http appends h2 when it is missing.
+// Invalid credentials fail setup before the listener starts.
+func configureTLSServer(server *http.Server, certFile, keyFile string, nextProtos []string) error {
 	if certFile == "" && keyFile == "" {
 		return nil
 	}
@@ -39,7 +40,7 @@ func configureTLSServer(server *http.Server, certFile, keyFile string) error {
 	server.TLSConfig = &tls.Config{
 		Certificates: []tls.Certificate{certificate},
 		MinVersion:   tls.VersionTLS12,
-		NextProtos:   []string{"http/1.1"},
+		NextProtos:   nextProtos,
 	}
 	return nil
 }
@@ -49,9 +50,9 @@ func configureTLSServer(server *http.Server, certFile, keyFile string) error {
 const tlsListenAddress = ":8443"
 
 // serveHTTP serves server in cleartext on server.Addr and, when certFile and
-// keyFile are set, over TLS on tlsListenAddress.
-func serveHTTP(server *http.Server, certFile, keyFile string) error {
-	if err := configureTLSServer(server, certFile, keyFile); err != nil {
+// keyFile are set, over TLS on tlsListenAddress, preferring nextProtos.
+func serveHTTP(server *http.Server, certFile, keyFile string, nextProtos []string) error {
+	if err := configureTLSServer(server, certFile, keyFile, nextProtos); err != nil {
 		return err
 	}
 	cleartext, err := net.Listen("tcp", server.Addr)

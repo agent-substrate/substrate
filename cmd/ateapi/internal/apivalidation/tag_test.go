@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/preview"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -184,9 +185,10 @@ func TestValidateCreateTagRequest(t *testing.T) {
 			wantError: field.ErrorList{field.Invalid(field.NewPath("tag", "scope"), nil, "").WithOrigin("minimum")},
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateCreateTagRequest(ctx, tt.req), tt.wantError)
+			assertValidateErr(t, ValidateCreateTagRequest(ctx, gates, tt.req), tt.wantError)
 		})
 	}
 }
@@ -301,9 +303,10 @@ func TestValidateUpdateTagRequest(t *testing.T) {
 			wantError: nil,
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateUpdateTagRequest(ctx, tt.req), tt.wantError)
+			assertValidateErr(t, ValidateUpdateTagRequest(ctx, gates, tt.req), tt.wantError)
 		})
 	}
 }
@@ -490,13 +493,14 @@ func TestValidateTagUpdateResult(t *testing.T) {
 			},
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			oldVal := tt.oldVal
 			if oldVal == nil {
 				oldVal = storedTag()
 			}
-			assertValidateErr(t, ValidateTagUpdate(ctx, tagPath, tt.newVal, oldVal), tt.wantError)
+			assertValidateErr(t, ValidateTagUpdate(ctx, gates, tagPath, tt.newVal, oldVal), tt.wantError)
 		})
 	}
 }
@@ -546,9 +550,10 @@ func TestValidateListTagsRequest(t *testing.T) {
 			wantError: field.ErrorList{field.TooLongCharacters(field.NewPath("options", "page_token"), "", 256).WithOrigin("maxLength")},
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateListTagsRequest(ctx, tt.req), tt.wantError)
+			assertValidateErr(t, ValidateListTagsRequest(ctx, gates, tt.req), tt.wantError)
 		})
 	}
 }
@@ -591,9 +596,10 @@ func TestValidateGetTagRequest(t *testing.T) {
 			wantError: field.ErrorList{field.Invalid(field.NewPath("tag", "name"), nil, "").WithOrigin("format=k8s-short-name")},
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateGetTagRequest(ctx, tt.req), tt.wantError)
+			assertValidateErr(t, ValidateGetTagRequest(ctx, gates, tt.req), tt.wantError)
 		})
 	}
 }
@@ -636,9 +642,10 @@ func TestValidateDeleteTagRequest(t *testing.T) {
 			wantError: field.ErrorList{field.Invalid(field.NewPath("tag", "name"), nil, "").WithOrigin("format=k8s-short-name")},
 		},
 	}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateDeleteTagRequest(ctx, tt.req), tt.wantError)
+			assertValidateErr(t, ValidateDeleteTagRequest(ctx, gates, tt.req), tt.wantError)
 		})
 	}
 }

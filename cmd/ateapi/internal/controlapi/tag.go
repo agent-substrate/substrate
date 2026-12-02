@@ -24,6 +24,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/defaults"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -43,7 +44,7 @@ func (s *RPCService) CreateTag(ctx context.Context, req *ateapi.CreateTagRequest
 		defaults.Apply(inTag)
 	}
 
-	if errs := apivalidation.ValidateCreateTagRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateCreateTagRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	actorRef := resources.ActorRefFromObjectRef(req.GetTag().GetSourceActor())
@@ -65,7 +66,7 @@ func (s *ServiceImpl) CreateTag(ctx context.Context, tag *ateapi.Tag) (*ateapi.T
 }
 
 func (s *RPCService) GetTag(ctx context.Context, req *ateapi.GetTagRequest) (*ateapi.Tag, error) {
-	if errs := apivalidation.ValidateGetTagRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateGetTagRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	tagRef := resources.TagRefFromObjectRef(req.GetTag())
@@ -85,7 +86,7 @@ func (s *ServiceImpl) GetTag(ctx context.Context, tagRef resources.TagRef) (*ate
 }
 
 func (s *RPCService) ListTags(ctx context.Context, req *ateapi.ListTagsRequest) (*ateapi.ListTagsResponse, error) {
-	if errs := apivalidation.ValidateListTagsRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateListTagsRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	page, err := s.impl.ListTags(ctx, req.GetAtespace(), toStoreListOptions(req.GetOptions()))
@@ -117,7 +118,7 @@ func (s *RPCService) UpdateTag(ctx context.Context, req *ateapi.UpdateTagRequest
 		inTag.Status = nil
 	}
 
-	if errs := apivalidation.ValidateUpdateTagRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateUpdateTagRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	in := req.GetTag()
@@ -174,14 +175,14 @@ func (s *RPCService) UpdateTag(ctx context.Context, req *ateapi.UpdateTagRequest
 }
 
 func (s *ServiceImpl) UpdateTag(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition, mutate func(toUpdate *ateapi.Tag) error) (*ateapi.Tag, error) {
-	return s.store.UpdateTag(ctx, tagRef, precondition, validatedTagMutation(ctx, mutate))
+	return s.store.UpdateTag(ctx, tagRef, precondition, validatedTagMutation(ctx, s.gates, mutate))
 }
 
 // validatedTagMutation wraps mutate so the Tag it writes is validated as an
 // update of the stored Tag. RPCService.UpdateTag merges the client's tag into
 // the stored one, and its request validation cannot compare the two, so a
 // failure here is an API error.
-func validatedTagMutation(ctx context.Context, mutate func(*ateapi.Tag) error) func(*ateapi.Tag) error {
+func validatedTagMutation(ctx context.Context, gates *preview.Gates, mutate func(*ateapi.Tag) error) func(*ateapi.Tag) error {
 	return func(toUpdate *ateapi.Tag) error {
 		oldVal := proto.CloneOf(toUpdate)
 		if mutate != nil {
@@ -189,7 +190,7 @@ func validatedTagMutation(ctx context.Context, mutate func(*ateapi.Tag) error) f
 				return err
 			}
 		}
-		if errs := apivalidation.ValidateTagUpdate(ctx, field.NewPath("tag"), toUpdate, oldVal); len(errs) > 0 {
+		if errs := apivalidation.ValidateTagUpdate(ctx, gates, field.NewPath("tag"), toUpdate, oldVal); len(errs) > 0 {
 			return resources.ToAPIError(errs)
 		}
 		return nil
@@ -198,14 +199,104 @@ func validatedTagMutation(ctx context.Context, mutate func(*ateapi.Tag) error) f
 
 // DeleteTag removes the tag and collects the external snapshot it owns.
 func (s *RPCService) DeleteTag(ctx context.Context, req *ateapi.DeleteTagRequest) (*ateapi.Tag, error) {
-	if errs := apivalidation.ValidateDeleteTagRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateDeleteTagRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
-	return s.actorWorkflow.DeleteTag(ctx, resources.TagRefFromObjectRef(req.GetTag()), toDeletePreconditions(req.GetOptions()))
+	tagRef := resources.TagRefFromObjectRef(req.GetTag())
+	tag, err := s.impl.GetTag(ctx, tagRef)
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, apierror.NotFound("Tag %s not found", tagRef).WithCause(err)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("while getting tag: %w", err)
+	}
+	if err := s.checkNotLiveGoldenTag(ctx, tag); err != nil {
+		return nil, err
+	}
+	precondition := toPreconditions(req.GetOptions())
+	// The check read the tag before ActorWorkflow.DeleteTag takes the tag
+	// lease. Pin the tag it read where the caller set no guard, so a tag that
+	// changes in between, such as a golden tag finishing or replacing it,
+	// fails the delete with Aborted.
+	if precondition.UID == "" {
+		precondition.UID = tag.GetMetadata().GetUid()
+	}
+	if precondition.Version == 0 {
+		precondition.Version = tag.GetMetadata().GetVersion()
+	}
+	return s.actorWorkflow.DeleteTag(ctx, tagRef, precondition)
+}
+
+// checkNotLiveGoldenTag refuses to delete a live ActorTemplate's golden tag:
+// the tag the template records, which CreateActor without a sourceTag starts
+// from, or a finished golden tag the template controller is about to record.
+// The controller records that tag without checking that it still exists, and
+// does not build a new golden once it has recorded one, so deleting either
+// would break CreateActor for the template until it is recreated.
+//
+// Every other tag may be deleted: one the template doesn't use, an unfinished
+// golden tag (the controller deletes one itself before it retries the copy),
+// the golden tag of a template whose golden failed, and one already marked for
+// deletion, which CreateActor rejects, so that a delete that failed partway
+// can finish. DeleteActorTemplate removes the golden tag through
+// ActorWorkflow.DeleteTag, not this RPC.
+func (s *RPCService) checkNotLiveGoldenTag(ctx context.Context, tag *ateapi.Tag) error {
+	// A golden tag is named after the template it was captured under, so no
+	// other tag needs the template lookup.
+	templateUID := tag.GetStatus().GetActorTemplateUid()
+	if templateUID == "" || tag.GetMetadata().GetName() != templateUID || tag.GetMetadata().GetDeleteTime() != nil {
+		return nil
+	}
+	tagRef := resources.TagRefFromTag(tag)
+	tmpl, err := s.findActorTemplateByUID(ctx, tagRef.Atespace, templateUID)
+	if err != nil {
+		return err
+	}
+	if tmpl == nil || tmpl.GetMetadata().GetDeleteTime() != nil {
+		return nil
+	}
+	golden := tmpl.GetStatus().GetGoldenSnapshotStatus()
+	if recorded := golden.GetGoldenTag(); recorded != nil {
+		if resources.TagRefFromObjectRef(recorded) != tagRef {
+			return nil
+		}
+	} else if golden.GetErrorMessage() != "" || !isFinishedGoldenTag(tag, tmpl) {
+		return nil
+	}
+	return apierror.FailedPrecondition("Tag %s is the golden snapshot of ActorTemplate %s; delete the ActorTemplate to remove it", tagRef, resources.ActorTemplateRefFromActorTemplate(tmpl))
+}
+
+// isFinishedGoldenTag reports whether tag is a finished copy of tmpl's golden
+// actor, which the template controller records as tmpl's golden tag.
+func isFinishedGoldenTag(tag *ateapi.Tag, tmpl *ateapi.ActorTemplate) bool {
+	goldenActor := resources.ActorRef{Atespace: tmpl.GetMetadata().GetAtespace(), Name: tmpl.GetMetadata().GetUid()}
+	return resources.ActorRefFromObjectRef(tag.GetSourceActor()) == goldenActor &&
+		tagDurableSnapshotURI(tag, ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED) != ""
+}
+
+// findActorTemplateByUID returns the ActorTemplate in atespace with the given
+// UID, or nil if there is none.
+func (s *RPCService) findActorTemplateByUID(ctx context.Context, atespace, uid string) (*ateapi.ActorTemplate, error) {
+	opts := store.ListOptions{}
+	for {
+		page, err := s.impl.ListActorTemplates(ctx, atespace, opts)
+		if err != nil {
+			return nil, fmt.Errorf("while listing actor templates: %w", err)
+		}
+		for _, tmpl := range page.Items {
+			if tmpl.GetMetadata().GetUid() == uid {
+				return tmpl, nil
+			}
+		}
+		if page.NextPageToken == "" {
+			return nil, nil
+		}
+		opts.PageToken = page.NextPageToken
+	}
 }
 
 func (s *ServiceImpl) MarkTagForDeletion(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition, mutate func(*ateapi.Tag) error) (*ateapi.Tag, error) {
-	return s.store.MarkTagForDeletion(ctx, tagRef, precondition, validatedTagMutation(ctx, mutate))
+	return s.store.MarkTagForDeletion(ctx, tagRef, precondition, validatedTagMutation(ctx, s.gates, mutate))
 }
 
 func (s *ServiceImpl) DeleteTag(ctx context.Context, tagRef resources.TagRef, precondition store.Precondition) (*ateapi.Tag, error) {

@@ -29,6 +29,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/localca"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/substratex509"
 	"google.golang.org/grpc/codes"
@@ -111,7 +112,7 @@ func newTestCAPool(t *testing.T) *localca.ConcretePool {
 func TestMintWorkerActorCertificate(t *testing.T) {
 	st, actor := newFakeStoreWithActor("team-a", "my-actor", "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21")
 	caPool := newTestCAPool(t)
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, caPool, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, caPool, "", nil, preview.NewForTest(t))
 
 	csr, key := generateTestCSR(t)
 
@@ -164,7 +165,7 @@ func TestMintWorkerActorCertificate(t *testing.T) {
 func TestMintWorkerActorCertificate_Errors(t *testing.T) {
 	st, actor := newFakeStoreWithActor("team-a", "my-actor", "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21")
 	caPool := newTestCAPool(t)
-	s := New(st, &fakeControl{}, testAteletSPIFFEID, caPool, "", nil)
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, caPool, "", nil, preview.NewForTest(t))
 
 	csr, _ := generateTestCSR(t)
 	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, "node-1"))

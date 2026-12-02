@@ -41,22 +41,24 @@ func buildK8sViews(api *k8smodel.API, examples map[string]string) []resourceView
 			Scope:        strings.ToLower(r.Scope),
 			Anchor:       k8sAnchor(r),
 			FieldsAnchor: k8sAnchor(r) + "-fields",
-			Attrs:        buildK8sAttrs(r.Fields),
+			Attrs:        buildK8sAttrs(r.Fields, k8sAnchor(r)),
 			Example:      trimLicenseHeader(examples[r.Kind]),
 		})
 	}
 	return views
 }
 
-func buildK8sAttrs(fields []k8smodel.Field) []attrNode {
+func buildK8sAttrs(fields []k8smodel.Field, idPrefix string) []attrNode {
 	nodes := make([]attrNode, len(fields))
 	for i, f := range fields {
+		id := childAnchor(idPrefix, f.Name)
 		nodes[i] = attrNode{
 			Name:     f.Name,
+			ID:       id,
 			Type:     f.Type,
 			Doc:      f.Doc,
 			Tags:     k8sFieldTags(f),
-			Children: buildK8sAttrs(f.Fields),
+			Children: buildK8sAttrs(f.Fields, id),
 		}
 	}
 	return nodes
@@ -95,11 +97,12 @@ func k8sEntries(api *k8smodel.API) []indexEntry {
 }
 
 // k8sFieldEntries indexes fields at every depth, since a CRD's nested types
-// have no sections of their own for the search to find.
-func k8sFieldEntries(fields []k8smodel.Field, parent, anchor string) []indexEntry {
+// have no sections of their own for the search to find. Each entry links to
+// its row under parentAnchor.
+func k8sFieldEntries(fields []k8smodel.Field, parent, parentAnchor string) []indexEntry {
 	var entries []indexEntry
 	for _, f := range fields {
-		fullName := parent + "." + f.Name
+		fullName, anchor := parent+"."+f.Name, childAnchor(parentAnchor, f.Name)
 		entries = append(entries, indexEntry{Kind: "field", Name: f.Name, FullName: fullName, Anchor: anchor})
 		entries = append(entries, k8sFieldEntries(f.Fields, fullName, anchor)...)
 	}

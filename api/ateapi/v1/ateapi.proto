@@ -39,7 +39,8 @@ service Control {
   }
 
   // Suspend a given actor to a new snapshot. A running actor is checkpointed
-  // on its worker. A SUSPENDED actor is returned as it is.
+  // on its worker. A SUSPENDED actor is returned as it is, unless an
+  // `options.version` or `options.uid` guard does not match.
   rpc SuspendActor(SuspendActorRequest) returns (SuspendActorResponse) {
     option (method).resource = "Actor";
   }
@@ -909,9 +910,11 @@ message ActorStatus {
   // actor. These volumes only live as long as the actor and are deleted with
   // it.
   //
-  // +ate:preview=ExternalVolumes
   // +k8s:optional
-  ExternalVolumes external_volumes = 3;
+  ExternalVolumes external_volumes = 3 [ (field).preview_gate = {
+    name : "ExternalVolumes"
+    allow_when_disabled : true
+  } ];
 
   // crash records why and when the Actor entered CRASHED. It is set with the
   // CRASHED state and cleared when a revert returns the Actor to SUSPENDED.
@@ -1225,10 +1228,10 @@ message ActorTemplate {
   // If absent, no policy is created. When set, at least one rule is required.
   // May not be set when snapshot_config.golden_snapshot_config.mode is DISABLED.
   //
-  // +ate:preview=GoldenEgressPolicy
   // +k8s:ifDisabled(GoldenEgressPolicy)=+k8s:forbidden
   // +k8s:optional
-  EgressPolicyTemplate golden_egress_policy = 9;
+  EgressPolicyTemplate golden_egress_policy = 9
+      [ (field).preview_gate.name = "GoldenEgressPolicy" ];
 
   // +k8s:optional
   ActorTemplateStatus status = 7;
@@ -1293,14 +1296,16 @@ message SnapshotConfig {
   // gate. Each path segment may contain only ASCII letters, digits, '_' and
   // '-'. Each owner's snapshots are stored under
   // <storage_location>/atespaces/..., so no segment may be "atespaces" in any
-  // letter case.
+  // letter case. For a gs:// location, the bucket name and path together may
+  // be at most 338 characters, so each actor's prefix fits a locally minted
+  // snapshot transfer token.
   //
-  // +ate:preview=PerTemplateSnapshotLocation
   // +k8s:ifDisabled(PerTemplateSnapshotLocation)=+k8s:forbidden
   // +k8s:optional
   // +k8s:maxLength=1024
   // +k8s:customValidation # Validate URI
-  string storage_location = 1;
+  string storage_location = 1
+      [ (field).preview_gate.name = "PerTemplateSnapshotLocation" ];
 
   // preferred_fidelity is the highest fidelity the system packages when it
   // snapshots the actor.
@@ -1518,11 +1523,11 @@ message Volume {
 
   // external is a CSI volume: provisioned for this actor from a template.
   //
-  // +ate:preview=ExternalVolumes
   // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
   // +k8s:optional
   // +k8s:unionMember
-  ExternalVolumeSource external = 3;
+  ExternalVolumeSource external = 3
+      [ (field).preview_gate.name = "ExternalVolumes" ];
 
   // +k8s:optional
   // +k8s:unionMember
@@ -1822,7 +1827,7 @@ message SuspendActorRequest {
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
 
-  // options controls how SuspendActor persists the actor's snapshot.
+  // Optional per-suspend controls and precondition guards.
   //
   // +k8s:optional
   SuspendOptions options = 2;
@@ -1832,7 +1837,8 @@ message SuspendActorResponse {
   Actor actor = 1;
 }
 
-// SuspendOptions tunes how SuspendActor persists the actor's snapshot.
+// SuspendOptions are the optional controls a SuspendActor request may carry.
+// A guard that does not match the actor fails the request with `ABORTED`.
 message SuspendOptions {
   // mode selects when SuspendActor returns relative to the snapshot reaching
   // durable storage. If unspecified, defaults to DURABILITY_MODE_ASYNCHRONOUS.
@@ -1841,6 +1847,20 @@ message SuspendOptions {
   // +k8s:minimum=1
   // +k8s:maximum=2 # keep this in sync with the DurabilityMode enum
   DurabilityMode mode = 1;
+
+  // Suspend only if the actor is still at this version. Zero skips the check.
+  // A call can change `version` before it fails, so read the actor again before
+  // a retry.
+  //
+  // +k8s:optional
+  // +k8s:minimum=1
+  int64 version = 2;
+
+  // Suspend only if the actor still has this uid. Empty skips the check.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  string uid = 3;
 }
 
 // DurabilityMode selects when a suspend is acknowledged relative to its
@@ -1861,9 +1881,32 @@ enum DurabilityMode {
 }
 
 message ResumeActorRequest {
+  // Options are the optional controls a ResumeActor request may carry.
+  // A guard that does not match the actor fails the request with `ABORTED`.
+  message Options {
+    // Resume only if the actor is still at this version. Zero skips the check.
+    // A call can change `version` before it fails, so read the actor again
+    // before a retry.
+    //
+    // +k8s:optional
+    // +k8s:minimum=1
+    int64 version = 1;
+
+    // Resume only if the actor still has this uid. Empty skips the check.
+    //
+    // +k8s:optional
+    // +k8s:format=k8s-uuid
+    string uid = 2;
+  }
+
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
+
+  // Optional per-resume controls and precondition guards.
+  //
+  // +k8s:optional
+  Options options = 2;
 }
 
 message ResumeActorResponse {
@@ -1876,10 +1919,33 @@ message ResumeActorResponse {
 
 // RevertActorRequest identifies the Actor to revert.
 message RevertActorRequest {
+  // Options are the optional controls a RevertActor request may carry.
+  // A guard that does not match the actor fails the request with `ABORTED`.
+  message Options {
+    // Revert only if the actor is still at this version. Zero skips the check.
+    // A call can change `version` before it fails, so read the actor again
+    // before a retry.
+    //
+    // +k8s:optional
+    // +k8s:minimum=1
+    int64 version = 1;
+
+    // Revert only if the actor still has this uid. Empty skips the check.
+    //
+    // +k8s:optional
+    // +k8s:format=k8s-uuid
+    string uid = 2;
+  }
+
   // actor to revert.
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
+
+  // Optional per-revert controls and precondition guards.
+  //
+  // +k8s:optional
+  Options options = 2;
 }
 
 // RevertActorResponse holds the reverted Actor.
@@ -3265,6 +3331,8 @@ message ResourceAnnotation {
   // The resource's plural name, as List methods and their response fields
   // use it. For example, "AccessPolicies" for AccessPolicy.
   string plural = 4;
+
+  // TODO: add a preview gate to gate a whole resource.
 }
 
 // Scope is whether a top-level resource belongs to an atespace.
@@ -3282,6 +3350,35 @@ message MethodAnnotation {
   // The message name of the resource the method operates on. For example,
   // "Actor" for SuspendActor, or "EgressPolicy" for GetActorEgressPolicy.
   string resource = 1;
+
+  // The preview gate that must be enabled to call the method. Unset if the
+  // method is generally available.
+  MethodPreviewGate preview_gate = 2;
+}
+
+// MethodPreviewGate names the preview feature a method is part of.
+message MethodPreviewGate {
+  // The gate name.
+  string name = 1;
+
+  // TODO: add allow_when_disabled, as FieldPreviewGate has, when a method
+  // must stay callable while its gate is disabled.
+}
+
+// FieldAnnotation describes a field of the API.
+message FieldAnnotation {
+  // The preview feature the field is part of. Unset if the field is
+  // generally available.
+  FieldPreviewGate preview_gate = 1;
+}
+
+// FieldPreviewGate names the preview feature a field is part of.
+message FieldPreviewGate {
+  // The gate name.
+  string name = 1;
+
+  // allow_when_disabled allows setting the field while the gate is disabled.
+  bool allow_when_disabled = 2;
 }
 
 extend google.protobuf.MessageOptions {
@@ -3290,4 +3387,8 @@ extend google.protobuf.MessageOptions {
 
 extend google.protobuf.MethodOptions {
   MethodAnnotation method = 50000;
+}
+
+extend google.protobuf.FieldOptions {
+  FieldAnnotation field = 50000;
 }

@@ -20,6 +20,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/authz"
+	"go.ate.dev/substrate/internal/preview"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -33,62 +34,62 @@ var (
 	bindingsPath = field.NewPath("access_policy", "bindings")
 )
 
-func ValidateCreateGlobalAccessPolicyRequest(ctx context.Context, req *ateapi.CreateGlobalAccessPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx)
+func ValidateCreateGlobalAccessPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.CreateGlobalAccessPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	errs := Validate_CreateGlobalAccessPolicyRequest(ctx, op, nil, req, nil)
 	return append(errs, validateBindings(bindingsPath, req.GetAccessPolicy(), validGlobalRoles)...)
 }
 
-func ValidateGetGlobalAccessPolicyRequest(ctx context.Context, req *ateapi.GetGlobalAccessPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx)
+func ValidateGetGlobalAccessPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.GetGlobalAccessPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_GetGlobalAccessPolicyRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateUpdateGlobalAccessPolicyRequest(ctx context.Context, req *ateapi.UpdateGlobalAccessPolicyRequest) field.ErrorList {
+func ValidateUpdateGlobalAccessPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.UpdateGlobalAccessPolicyRequest) field.ErrorList {
 	// Modeled as a create: this validates the request itself. The result is
 	// validated against the stored value by ValidateGlobalAccessPolicyUpdate.
-	op := MakeCreateOp(ctx)
+	op := MakeCreateOp(ctx, gates)
 	errs := Validate_UpdateGlobalAccessPolicyRequest(ctx, op, nil, req, nil)
 	return append(errs, validateBindings(bindingsPath, req.GetAccessPolicy(), validGlobalRoles)...)
 }
 
 // ValidateGlobalAccessPolicyUpdate validates an updated global policy against
 // the stored one.
-func ValidateGlobalAccessPolicyUpdate(ctx context.Context, fldPath *field.Path, newVal, oldVal *ateapi.AccessPolicy) field.ErrorList {
-	op := MakeUpdateOp(ctx)
+func ValidateGlobalAccessPolicyUpdate(ctx context.Context, gates *preview.Gates, fldPath *field.Path, newVal, oldVal *ateapi.AccessPolicy) field.ErrorList {
+	op := MakeUpdateOp(ctx, gates)
 	errs := Validate_AccessPolicy(ctx, op, fldPath, newVal, oldVal)
 	return append(errs, validateBindings(fldPath.Child("bindings"), newVal, validGlobalRoles)...)
 }
 
-func ValidateCreateAtespaceAccessPolicyRequest(ctx context.Context, req *ateapi.CreateAtespaceAccessPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx)
+func ValidateCreateAtespaceAccessPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.CreateAtespaceAccessPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	errs := Validate_CreateAtespaceAccessPolicyRequest(ctx, op, nil, req, nil)
 	return append(errs, validateBindings(bindingsPath, req.GetAccessPolicy(), validAtespaceRoles)...)
 }
 
-func ValidateGetAtespaceAccessPolicyRequest(ctx context.Context, req *ateapi.GetAtespaceAccessPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx)
+func ValidateGetAtespaceAccessPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.GetAtespaceAccessPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_GetAtespaceAccessPolicyRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateUpdateAtespaceAccessPolicyRequest(ctx context.Context, req *ateapi.UpdateAtespaceAccessPolicyRequest) field.ErrorList {
+func ValidateUpdateAtespaceAccessPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.UpdateAtespaceAccessPolicyRequest) field.ErrorList {
 	// Modeled as a create: this validates the request itself. The result is
 	// validated against the stored value by ValidateAtespaceAccessPolicyUpdate.
-	op := MakeCreateOp(ctx)
+	op := MakeCreateOp(ctx, gates)
 	errs := Validate_UpdateAtespaceAccessPolicyRequest(ctx, op, nil, req, nil)
 	return append(errs, validateBindings(bindingsPath, req.GetAccessPolicy(), validAtespaceRoles)...)
 }
 
 // ValidateAtespaceAccessPolicyUpdate validates an updated atespace policy
 // against the stored one.
-func ValidateAtespaceAccessPolicyUpdate(ctx context.Context, fldPath *field.Path, newVal, oldVal *ateapi.AccessPolicy) field.ErrorList {
-	op := MakeUpdateOp(ctx)
+func ValidateAtespaceAccessPolicyUpdate(ctx context.Context, gates *preview.Gates, fldPath *field.Path, newVal, oldVal *ateapi.AccessPolicy) field.ErrorList {
+	op := MakeUpdateOp(ctx, gates)
 	errs := Validate_AccessPolicy(ctx, op, fldPath, newVal, oldVal)
 	return append(errs, validateBindings(fldPath.Child("bindings"), newVal, validAtespaceRoles)...)
 }
 
-func ValidateDeleteAtespaceAccessPolicyRequest(ctx context.Context, req *ateapi.DeleteAtespaceAccessPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx)
+func ValidateDeleteAtespaceAccessPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.DeleteAtespaceAccessPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_DeleteAtespaceAccessPolicyRequest(ctx, op, nil, req, nil)
 }
 

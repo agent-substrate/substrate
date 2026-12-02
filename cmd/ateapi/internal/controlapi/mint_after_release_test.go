@@ -33,6 +33,7 @@ import (
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/localca"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/grpc/codes"
 )
@@ -180,7 +181,7 @@ func newTestMinter(t *testing.T, st store.Interface) *workerservice.Server {
 	}
 	caPool := &localca.ConcretePool{CAs: []*localca.CA{ca}, ActiveForSigning: "1"}
 	ateletID := installdefaults.SPIFFEID(installdefaults.SystemNamespace, installdefaults.AteletServiceAccount)
-	return workerservice.New(st, nil, ateletID, caPool, "", nil)
+	return workerservice.New(st, nil, ateletID, caPool, "", nil, preview.NewForTest(t))
 }
 
 // newTestCSR returns a certificate signing request for a fresh actor key.
