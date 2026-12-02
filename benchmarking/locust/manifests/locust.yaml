@@ -14,8 +14,8 @@
 
 # The pod runs three containers sharing the network namespace:
 #   * locust-master: Python locust master, serves --class-picker UI on :8089
-#     and accepts worker connections on :5557. Aggregates stats from both
-#     workers and exposes them at /metrics on :8000.
+#     and accepts worker connections on :5557. Aggregates stats from its
+#     workers.
 #   * locust-python-worker: Python locust worker for the non-glutton tests.
 #     LOCUST_NO_GLUTTON_USER=1 prevents tests/glutton.py from declaring the
 #     stub User on this worker so GluttonUser spawns are owned exclusively
@@ -40,9 +40,6 @@ spec:
     metadata:
       labels:
         app: locust
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "8000"
     spec:
       containers:
       - name: locust-master
@@ -64,9 +61,6 @@ spec:
         - name: LOCUST_AGENTSESSION_SCRIPT_FILE
           value: "${AGENTSESSION_SCRIPT_FILE}"
         ports:
-        - name: prometheus
-          containerPort: 8000
-          protocol: TCP
         - name: web
           containerPort: 8089
           protocol: TCP
@@ -200,10 +194,6 @@ spec:
     protocol: TCP
     port: 8089
     targetPort: 8089
-  - name: prometheus
-    protocol: TCP
-    port: 8000
-    targetPort: 8000
   - name: boomer-prom
     protocol: TCP
     port: 8001

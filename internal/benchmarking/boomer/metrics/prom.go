@@ -12,10 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package metrics mirrors the Prometheus surface emitted by
-// benchmarking/locust/common/metrics.py — same metric names and labels so
-// dashboards built against the Python locust workers keep working when the
-// load source is a boomer-Go worker.
+// Package metrics exports boomer's request stats to Prometheus under the
+// locust metric names and labels that the benchmarking dashboards query.
 package metrics
 
 import (

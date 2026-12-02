@@ -31,8 +31,7 @@ SWEPERF_TEMPLATE_DIR="${MANIFEST_DIR}/sweperf/generated"
 # The benchmark ActorTemplates: <name>-template.yaml.tmpl each, created
 # through the ate API in the benchmark-workloads atespace. sweperf-* names are
 # read from SWEPERF_TEMPLATE_DIR, the rest from MANIFEST_DIR. WORKLOAD_TEMPLATES
-# overrides the default set — the usermem and kernelmem templates (for the
-# matching locust tests) are not deployed by default. The glutton-storage
+# overrides the default set. The glutton-storage
 # template is added when a StorageClass is set, because it needs a CSI driver
 # that not every cluster has; ate-env is added when ATE_ENV_IMAGE is set.
 read -r -a TEMPLATES <<<"${WORKLOAD_TEMPLATES:-sleep glutton glutton-durdir-data glutton-durdir-full}"

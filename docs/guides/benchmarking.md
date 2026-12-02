@@ -102,8 +102,7 @@ flag, environment variable, and configuration document channels.
 * Visit `http://localhost:8089` in your browser to configure and start the load test.
 
 The different user classes you can select are different types of load behaviors
-you can throw at the system. Note that the "CounterUser" load type requires
-that the counter demo be installed.
+you can throw at the system.
 
 You can also configure things like the number of users, how quickly those users
 are spawned, the frequency with which requests are made and whether or not tracing is
@@ -757,9 +756,8 @@ that ConfigMap to exactly the given entries and restarts fake-atelet when it
 changes, before the WorkerPool is applied.
 
 Nothing answers behind the router, so the mode suits only a user class that
-sends the actors no requests, such as `ate_api.py`, which creates, gets,
-resumes and suspends actors. Every boomer user class pings its actors through
-the router. In `tests.yaml`, an `isolate` block selects the mode, and its
+sends the actors no requests, such as `resumepaused.py`, which resumes and
+pauses actors. In `tests.yaml`, an `isolate` block selects the mode, and its
 keys become `deploy.sh --fake-atelet-env` entries: `delay` sets
 `FAKE_ATELET_DELAY`, and so on.
 
