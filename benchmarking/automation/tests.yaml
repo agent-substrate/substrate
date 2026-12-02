@@ -48,19 +48,19 @@
 #                  The limit, less what the worker keeps for itself, is
 #                  the memory it reports as its actor capacity.
 #   workerWaitTimeout
-#                  Optional (default 300, set by workloads/deploy.sh).
-#                  Whole seconds to wait after the WorkerPool deploy for
-#                  the worker pods to become ready. Raise it for
-#                  large workerCount fleets whose image pulls or scheduling
-#                  outrun the default.
+#                  Optional (default 300). Whole seconds to wait after the
+#                  WorkerPool deploy for the worker pods to become ready,
+#                  whether workloads/deploy.sh or workers.py deploys it.
+#                  Raise it for large workerCount fleets whose image pulls
+#                  or scheduling outrun the default. For
+#                  /app/tests/sweperf.py it is also the wait for each
+#                  golden snapshot.
 #   workloads      Optional. Config for the workloads the test's stub
 #                  installs; the stub defines its shape. For
-#                  /app/tests/sweperf.py: {tasks: [<task name or glob>]},
-#                  default every task in
-#                  workloads/manifests/sweperf/sweperf-images.json. The
-#                  task of the test's --sweperf-template must be selected.
-#                  timeoutSecs sets the golden snapshot wait (default
-#                  workerWaitTimeout). Other stubs ignore it.
+#                  /app/tests/sweperf.py: {tasks: [<task name or glob>]}
+#                  from workloads/manifests/sweperf/sweperf-images.json,
+#                  default the task of the test's --sweperf-template,
+#                  which must be selected. Other stubs ignore it.
 #   ateArgs        Optional. List of strings appended verbatim to
 #                  `ate-setup deploy ate-system` when this
 #                  test's substrate is deployed (e.g. ["--atenet-dataplane=agentgateway"]).

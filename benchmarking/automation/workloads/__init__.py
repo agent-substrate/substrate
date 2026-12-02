@@ -21,8 +21,9 @@ Each module implements:
   uninstall(config)  removes what install created. Safe when nothing is
                      installed.
   sweep()            removes anything the workload could have created,
-                     without its config, after a run that crashed. Safe
-                     when nothing is installed.
+                     without its config. The orchestrator runs it before
+                     each test, for a run that crashed, and to retry a
+                     failed uninstall. Safe when nothing is installed.
 
 A test type's workloads(test) hook decides which workloads a test needs,
 as (name, config) pairs, sets up workers, and installs them. Its

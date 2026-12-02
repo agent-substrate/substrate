@@ -165,13 +165,19 @@ class WorkloadsTest(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def calls(self, hook, test):
-        """What hook(test) asks of the workloads and workers, by name."""
-        with mock.patch.object(deploy_sh, "install") as deploy, \
-             mock.patch.object(deploy_sh, "uninstall") as undeploy, \
-             mock.patch.object(sweperf, "install") as swe, \
-             mock.patch.object(sweperf, "uninstall") as unswe, \
-             mock.patch.object(workers, "install") as pool, \
-             mock.patch.object(workers, "teardown") as unpool:
+        """What hook(test) asks of the workloads and workers, by name. The
+        order of the calls is left in self.order."""
+        self.order = []
+
+        def record(name):
+            return lambda *args: self.order.append(name)
+
+        with mock.patch.object(deploy_sh, "install", side_effect=record("deploy_sh.install")) as deploy, \
+             mock.patch.object(deploy_sh, "uninstall", side_effect=record("deploy_sh.uninstall")) as undeploy, \
+             mock.patch.object(sweperf, "install", side_effect=record("sweperf.install")) as swe, \
+             mock.patch.object(sweperf, "uninstall", side_effect=record("sweperf.uninstall")) as unswe, \
+             mock.patch.object(workers, "install", side_effect=record("workers.install")) as pool, \
+             mock.patch.object(workers, "teardown", side_effect=record("workers.teardown")) as unpool:
             hook(test)
         got = {
             "deploy_sh.install": [c.args[0] for c in deploy.call_args_list],
@@ -202,35 +208,49 @@ class WorkloadsTest(unittest.TestCase):
         test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["astropy-7336"]}, workerWaitTimeout="900")
         config = {"tasks": ["astropy-7336"], "timeoutSecs": 900}
         self.assertEqual(self.installed(test), {"sweperf.install": [config], "workers.install": [test]})
-        self.assertEqual(
-            self.calls(locust.uninstall_workloads, test),
-            {"sweperf.uninstall": [config], "workers.teardown": [()]},
-        )
+        self.assertEqual(self.order, ["workers.install", "sweperf.install"])
+        # The workers outlive the uninstall; teardown_workloads removes them.
+        self.assertEqual(self.calls(locust.uninstall_workloads, test), {"sweperf.uninstall": [config]})
 
-    def test_failed_uninstall_still_removes_workers(self):
+    def test_failed_uninstall_leaves_the_workers_for_the_retry(self):
         test = entry(file="/app/tests/sweperf.py")
         with mock.patch.object(sweperf, "uninstall", side_effect=RuntimeError("ate-api down")), \
              mock.patch.object(workers, "teardown") as unpool:
             with self.assertRaisesRegex(RuntimeError, "ate-api down"):
                 locust.uninstall_workloads(test)
-        unpool.assert_called_once_with()
+        unpool.assert_not_called()
 
-    def test_unloadable_stub_still_removes_workers(self):
+    def test_teardown_workloads_removes_the_workers(self):
         with mock.patch.object(workers, "teardown") as unpool:
-            with self.assertRaisesRegex(ValueError, "must load without locust"):
-                locust.uninstall_workloads(entry(file="/app/tests/sleep.py"))
+            locust.teardown_workloads()
         unpool.assert_called_once_with()
 
-    def test_sweperf_timeout_from_the_workloads_block_wins(self):
-        test = entry(file="/app/tests/sweperf.py", workloads={"timeoutSecs": 1200}, workerWaitTimeout="900")
-        self.assertEqual(self.installed(test)["sweperf.install"], [{"timeoutSecs": 1200}])
+    def test_sweperf_invalid_workloads_block(self):
+        for block, want in (
+            ({"tasks": ["*"], "timeoutSecs": 1200}, r"takes only tasks, got \['timeoutSecs'\]"),
+            (5, "workloads must be a mapping"),
+            (["astropy-7336"], "workloads must be a mapping"),
+        ):
+            with self.subTest(block=block), self.assertRaisesRegex(ValueError, want):
+                locust.check_workloads(entry(file="/app/tests/sweperf.py", workloads=block))
 
-    def test_sweperf_defaults_to_every_task(self):
-        test = entry(file="/app/tests/sweperf.py")
-        self.assertEqual(self.installed(test), {"sweperf.install": [{}], "workers.install": [test]})
+    def test_sweperf_defaults_to_the_template_task(self):
+        for flags, want in (
+            ([], ["astropy-7336"]),
+            (["--sweperf-template", "sweperf-django-11099"], ["django-11099"]),
+            (["--sweperf-template=sweperf-django-11099"], ["django-11099"]),
+        ):
+            with self.subTest(flags=flags):
+                test = entry(file="/app/tests/sweperf.py", flags=flags)
+                self.assertEqual(self.installed(test)["sweperf.install"], [{"tasks": want}])
+
+    def test_sweperf_template_task_must_be_selected(self):
+        test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["django-*"]})
+        with self.assertRaisesRegex(ValueError, "task 'astropy-7336' is not among the selected tasks"):
+            locust.check_workloads(test)
 
     def test_invalid_config_fails_before_workers(self):
-        test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["no-such-task"]})
+        test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["astropy-7336", "no-such-task"]})
         with mock.patch.object(workers, "install") as pool:
             with self.assertRaisesRegex(ValueError, "no task matches 'no-such-task'"):
                 locust.workloads(test)

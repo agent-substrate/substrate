@@ -785,9 +785,9 @@ def main() -> None:
                     sweep_all_workloads()
                 teardown_test_workloads([ttype])
                 teardown_substrate()
-            # A failed uninstall can leak state, such as volumes, so the test
-            # is reported as failed, with the uninstall failure added to any
-            # failure it already had.
+            # A failed uninstall can leak state, such as templates and their
+            # snapshots, so the test is reported as failed, with the
+            # uninstall failure added to any failure it already had.
             if uninstall_failure:
                 status = "error" if status == "complete" else status
                 failure_msg = f"{failure_msg}; {uninstall_failure}" if failure_msg else uninstall_failure
