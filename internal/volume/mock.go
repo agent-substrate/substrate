@@ -58,7 +58,7 @@ func NewMockVolumePlugin() *MockVolumePlugin {
 
 // DriverName returns the driver name for mock plugin.
 func (p *MockVolumePlugin) DriverName(ctx context.Context) (string, error) {
-	return "substrate.io/mock", nil
+	return "mock.ate.dev", nil
 }
 
 // CreateVolume simulates volume provisioning.
@@ -84,8 +84,8 @@ func (p *MockVolumePlugin) AttachVolume(ctx context.Context, req AttachVolumeReq
 	slog.InfoContext(ctx, "MockVolumePlugin.AttachVolume", slog.String("volumeID", req.VolumeID), slog.String("node", req.Node))
 	return AttachVolumeResponse{
 		PublishContext: map[string]string{
-			"mock.substrate.io/attached-node": req.Node,
-			"mock.substrate.io/device-path":   "/dev/mock-" + req.VolumeID,
+			"mock.ate.dev/attached-node": req.Node,
+			"mock.ate.dev/device-path":   "/dev/mock-" + req.VolumeID,
 		},
 	}, nil
 }

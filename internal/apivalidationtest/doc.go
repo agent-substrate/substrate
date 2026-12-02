@@ -37,10 +37,6 @@ type Child struct {
 	EnvVarName string `json:"envVarName"`
 
 	// +k8s:optional
-	// +k8s:format=ate-volume-type-name
-	VolumeTypeName string `json:"volumeTypeName"`
-
-	// +k8s:optional
 	// +k8s:format=ate-volume-storage-id
 	VolumeStorageID string `json:"volumeStorageID"`
 
@@ -57,7 +53,6 @@ type ChildWithoutTags struct {
 	SingletonName   string `json:"singletonName"`
 	HTTPProbePath   string `json:"httpProbePath"`
 	EnvVarName      string `json:"envVarName"`
-	VolumeTypeName  string `json:"volumeTypeName"`
 	VolumeStorageID string `json:"volumeStorageID"`
 	HTTPHeaderName  string `json:"httpHeaderName"`
 	HTTPHeaderValue string `json:"httpHeaderValue"`
@@ -67,7 +62,6 @@ type Parent struct {
 	// +k8s:subfield(singletonName)=+k8s:format=ate-singleton-name
 	// +k8s:subfield(httpProbePath)=+k8s:format=ate-http-probe-path
 	// +k8s:subfield(envVarName)=+k8s:format=ate-env-var-name
-	// +k8s:subfield(volumeTypeName)=+k8s:format=ate-volume-type-name
 	// +k8s:subfield(volumeStorageID)=+k8s:format=ate-volume-storage-id
 	// +k8s:subfield(httpHeaderName)=+k8s:format=ate-http-header-name
 	// +k8s:subfield(httpHeaderValue)=+k8s:format=ate-http-header-value

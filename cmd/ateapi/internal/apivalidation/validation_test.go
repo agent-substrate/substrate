@@ -932,17 +932,29 @@ func TestValidateExternalVolume(t *testing.T) {
 	}, {
 		name: "invalid volume type with uppercase",
 		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "MockPlugin" }),
-		want: field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=ate-volume-type-name")},
+		want: field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
 	}, {
-		name: "valid volume type with 253 characters",
-		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 253) }),
+		name: "valid volume type with 63 characters",
+		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 63) }),
+	}, {
+		name: "invalid volume type with 64 characters",
+		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 64) }),
+		want: field.ErrorList{field.TooLong(field.NewPath("volume_type"), nil, 63).WithOrigin("maxLength")},
 	}, {
 		name: "invalid volume type exceeding 253 characters",
 		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 254) }),
-		want: field.ErrorList{field.TooLong(field.NewPath("volume_type"), nil, 253).WithOrigin("maxLength")},
+		want: field.ErrorList{
+			field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=k8s-long-name"),
+			field.TooLong(field.NewPath("volume_type"), nil, 63).WithOrigin("maxLength"),
+		},
 	}, {
-		name: "valid volume with substrate.io prefixed volume type",
+		name: "invalid volume type with ate.dev prefix",
+		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "ate.dev/mock" }),
+		want: field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
+	}, {
+		name: "invalid volume type with substrate.io prefix",
 		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "substrate.io/mock" }),
+		want: field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
 	}, {
 		name: "storage volume id at the bound",
 		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.StorageVolumeId = strings.Repeat("x", 256) }),
@@ -1013,6 +1025,14 @@ func TestValidateExternalVolume_Update(t *testing.T) {
 		oldObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "mock" }),
 		newObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "pd.csi.storage.gke.io" }),
 		want:   field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("update")},
+	}, {
+		name:   "unchanged volume_type with substrate.io prefix is valid",
+		oldObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "substrate.io/mock" }),
+		newObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "substrate.io/mock" }),
+	}, {
+		name:   "unchanged volume_type over 63 characters is valid",
+		oldObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 64) }),
+		newObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 64) }),
 	}, {
 		name:   "volume_context changed is valid",
 		oldObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeContext = nil }),

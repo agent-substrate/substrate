@@ -1117,15 +1117,17 @@ type ExternalVolumeStatus struct {
 	// +k8s:update=NoUnset
 	// +k8s:format=ate-volume-storage-id
 	StorageVolumeId string `protobuf:"bytes,2,opt,name=storage_volume_id,json=storageVolumeId,proto3" json:"storage_volume_id,omitempty"`
-	// Internal volume plugin name or CSI driver name, from the StorageClass
-	// provisioner. Must be a DNS subdomain, optionally prefixed with
-	// "substrate.io/" (per the CSI spec's driver-name syntax).
+	// CSI driver name, from the StorageClass provisioner. Must be a DNS
+	// subdomain of at most 63 characters.
+	//
+	// (-- Same rule as `CsiDriver.driver_name`, and the CSI spec's driver name
+	// limit. --)
 	//
 	// +k8s:required
-	// +k8s:maxLength=253
+	// +k8s:maxLength=63
 	// +k8s:update=NoModify
 	// +k8s:update=NoUnset # set-once, like name above
-	// +k8s:format=ate-volume-type-name
+	// +k8s:format=k8s-long-name
 	VolumeType string `protobuf:"bytes,3,opt,name=volume_type,json=volumeType,proto3" json:"volume_type,omitempty"`
 	// volume_context contains metadata returned by the CSI driver during volume
 	// provisioning, needed by the node plugin for mounting (e.g. attachment

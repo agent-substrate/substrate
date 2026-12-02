@@ -74,7 +74,7 @@ spec:
                   Matches the StorageClass referenced in ActorTemplate volume definitions.
                 maxLength: 63
                 minLength: 1
-                pattern: ^(substrate\.io/)?([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                 type: string
               nodeSocketOverride:
                 description: |-

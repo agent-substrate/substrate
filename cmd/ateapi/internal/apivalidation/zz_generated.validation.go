@@ -4436,7 +4436,6 @@ func Validate_ExternalVolumeSource(
 }
 
 var formatPattern_ate_volume_storage_id = regexp.MustCompile("^[^\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F-\\x9F]*$")
-var formatPattern_ate_volume_type_name = regexp.MustCompile("(^$|^(substrate\\.io/)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$)")
 
 // Validate_ExternalVolumeStatus validates an instance of ExternalVolumeStatus according
 // to declarative validation rules in the API schema.
@@ -4545,10 +4544,10 @@ func Validate_ExternalVolumeStatus(
 			if earlyReturn {
 				return // do not proceed
 			}
-			if e := validate.Matches(ctx, op, fldPath, obj, oldObj, formatPattern_ate_volume_type_name, "must be a DNS subdomain, optionally prefixed with \"substrate.io/\"", "format=ate-volume-type-name"); len(e) != 0 {
+			if e := validate.LongName(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
 				errs = append(errs, e...)
 			}
-			if e := validate.MaxLength(ctx, op, fldPath, obj, oldObj, 253); len(e) != 0 {
+			if e := validate.MaxLength(ctx, op, fldPath, obj, oldObj, 63); len(e) != 0 {
 				errs = append(errs, e...)
 			}
 			return

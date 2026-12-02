@@ -655,9 +655,14 @@ message ExternalVolumeSource {
   // +k8s:format=ate-volume-storage-id
   string storage_volume_id = 1;
 
+  // CSI driver name. Must be a DNS subdomain of at most 63 characters.
+  //
+  // (-- Same rule as `CsiDriver.driver_name`, and the CSI spec's driver name
+  // limit. --)
+  //
   // +k8s:optional
-  // +k8s:maxLength=253 # matches ExternalVolumeStatus.volume_type's bound
-  // +k8s:format=ate-volume-type-name
+  // +k8s:maxLength=63
+  // +k8s:format=k8s-long-name
   string volume_type = 2;
 
   // volume_context is the driver's provisioning metadata. Its entries are the
