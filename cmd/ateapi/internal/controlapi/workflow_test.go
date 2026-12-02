@@ -26,6 +26,7 @@ import (
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/proto"
 )
 
 // TestActorStateChangeRecords drives each transition that commits a new state
@@ -180,10 +181,9 @@ func TestActorStateChangeRecords(t *testing.T) {
 func markOnly(t *testing.T, w *ActorWorkflow, ref resources.ActorRef, actor *ateapi.Actor, mode suspendMode) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := w.store.UpdateActor(ctx, ref, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
-		toUpdate.Status.WorkerAssignment = wireTestAssignment()
-		return nil
-	}); err != nil {
+	replacement := proto.CloneOf(actor)
+	replacement.Status.WorkerAssignment = wireTestAssignment()
+	if _, err := w.store.UpdateActor(ctx, actor, replacement); err != nil {
 		t.Fatalf("UpdateActor: %v", err)
 	}
 	w.dialer = newDanglingDialer()
@@ -296,13 +296,12 @@ func TestActorStateChangeRecordSkippedOnConflict(t *testing.T) {
 	}
 
 	// Bump the stored version so the workflow's precondition is stale.
-	if _, err := persistence.UpdateActor(ctx, actorRef, store.PreconditionFrom(stale), func(toUpdate *ateapi.Actor) error {
-		toUpdate.Status.LastAssignedGeneration = 1
-		toUpdate.Status.Snapshots = []*ateapi.Snapshot{
-			newDurableSnapshot(1, ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, "", "someone-else", someActorSnapshotURI(t, testStorageLocation, "team-a", "someone-else"), ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING),
-		}
-		return nil
-	}); err != nil {
+	replacement := proto.CloneOf(stale)
+	replacement.Status.LastAssignedGeneration = 1
+	replacement.Status.Snapshots = []*ateapi.Snapshot{
+		newDurableSnapshot(1, ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, "", "someone-else", someActorSnapshotURI(t, testStorageLocation, "team-a", "someone-else"), ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING),
+	}
+	if _, err := persistence.UpdateActor(ctx, stale, replacement); err != nil {
 		t.Fatalf("bump version: %v", err)
 	}
 

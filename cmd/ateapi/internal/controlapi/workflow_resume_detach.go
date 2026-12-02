@@ -152,7 +152,8 @@ func (w *ActorWorkflow) loadPinnedActor(ctx context.Context, actorRef resources.
 // recordDetach forgets local copies after the latest local generation is durable.
 // state may be nil when atelet is unreachable.
 func (w *ActorWorkflow) recordDetach(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, node string, state *ateletpb.ActorSnapshotState) (*ateapi.Actor, error) {
-	applied := proto.CloneOf(actor.GetStatus())
+	replacement := proto.CloneOf(actor)
+	applied := replacement.Status
 	if err := applyLatestDurable(ctx, applied, snapshotReportFromAtelet(state.GetLatestDurable())); err != nil {
 		return nil, apierror.Internal("atelet on node %q reported a state for Actor %s that conflicts with its record: %w", node, actorRef, err)
 	}
@@ -163,12 +164,7 @@ func (w *ActorWorkflow) recordDetach(ctx context.Context, actorRef resources.Act
 	if applied.GetState() == ateapi.ActorState_ACTOR_STATE_REVERTING && applied.GetWorkerAssignment() == nil {
 		applied.AssignedNode = ""
 	}
-	stored, err := w.store.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
-		// The precondition makes toUpdate the version applied was built from.
-		toUpdate.Status.Snapshots = applied.GetSnapshots()
-		toUpdate.Status.AssignedNode = applied.GetAssignedNode()
-		return nil
-	})
+	stored, err := w.store.UpdateActor(ctx, actor, replacement)
 	if err != nil {
 		return nil, fmt.Errorf("while recording the detach of Actor %s from node %q: %w", actorRef, node, actorWriteError(actorRef, actor.GetMetadata().GetUid(), err))
 	}
@@ -189,10 +185,9 @@ func (w *ActorWorkflow) recordGoneNode(ctx context.Context, actorRef resources.A
 	if !latestLocalNotDurable(actor) {
 		return w.recordDetach(ctx, actorRef, actor, node, nil)
 	}
-	stored, err := w.store.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
-		toUpdate.Status.AssignedNode = ""
-		return nil
-	})
+	replacement := proto.CloneOf(actor)
+	replacement.Status.AssignedNode = ""
+	stored, err := w.store.UpdateActor(ctx, actor, replacement)
 	if err != nil {
 		if errors.Is(err, store.ErrVersionConflict) {
 			return nil, apierror.Aborted("Actor %s changed during the resume, please retry", actorRef).WithCause(err)

@@ -846,10 +846,9 @@ func TestUpdateActor_ConcurrentDisjointUpdates(t *testing.T) {
 	racing := &conflictInjectingStore{
 		Interface: persistence,
 		inject: func() {
-			if _, err := persistence.UpdateActor(ctx, actorRef, store.PreconditionFrom(original), func(toUpdate *ateapi.Actor) error {
-				toUpdate.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDING
-				return nil
-			}); err != nil {
+			replacement := proto.CloneOf(original)
+			replacement.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDING
+			if _, err := persistence.UpdateActor(ctx, original, replacement); err != nil {
 				t.Fatalf("racing writer: mark suspending: %v", err)
 			}
 		},
@@ -858,8 +857,9 @@ func TestUpdateActor_ConcurrentDisjointUpdates(t *testing.T) {
 
 	// Update operation is changing the worker_selector field, not the actor's state (like the concurrent op)
 	// This update must fail: the racing update bumped the version.
-	original.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"tier": "paid"}}
-	_, err := svc.UpdateActor(ctx, &ateapi.UpdateActorRequest{Actor: original})
+	request := proto.CloneOf(original)
+	request.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"tier": "paid"}}
+	_, err := svc.UpdateActor(ctx, &ateapi.UpdateActorRequest{Actor: request})
 	if code := apierror.Code(err); code != codes.Aborted {
 		t.Errorf("UpdateActor error = %v (code %v), want code Aborted: the guarded version moved under the update", err, code)
 	}
@@ -1048,13 +1048,12 @@ func TestCreateActor_GoldenTagDefault(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if _, err := persistence.UpdateActor(ctx, resources.ActorRefFromActor(created), store.PreconditionFrom(created), func(db *ateapi.Actor) error {
-					db.Status.LastAssignedGeneration = 1
-					db.Status.Snapshots = []*ateapi.Snapshot{
-						newDurableSnapshot(1, ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, tmpl.GetMetadata().GetUid(), uri.Name(), uri.String(), ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED),
-					}
-					return nil
-				}); err != nil {
+				replacement := proto.CloneOf(created)
+				replacement.Status.LastAssignedGeneration = 1
+				replacement.Status.Snapshots = []*ateapi.Snapshot{
+					newDurableSnapshot(1, ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, tmpl.GetMetadata().GetUid(), uri.Name(), uri.String(), ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED),
+				}
+				if _, err := persistence.UpdateActor(ctx, created, replacement); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -117,7 +117,7 @@ func NewRPCService(
 type serviceStore interface {
 	CreateActor(ctx context.Context, actor *ateapi.Actor) (*ateapi.Actor, error)
 	GetActor(ctx context.Context, actorRef resources.ActorRef) (*ateapi.Actor, error)
-	UpdateActor(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, mutate func(toUpdate *ateapi.Actor) error) (*ateapi.Actor, error)
+	UpdateActor(ctx context.Context, current, replacement *ateapi.Actor) (*ateapi.Actor, error)
 	ListActors(ctx context.Context, atespace string, opts store.ListOptions) (store.ListResponse[*ateapi.Actor], error)
 	CreateEgressPolicy(ctx context.Context, actorRef resources.ActorRef, policy *ateapi.EgressPolicy) (*ateapi.EgressPolicy, error)
 	GetEgressPolicy(ctx context.Context, actorRef resources.ActorRef) (*ateapi.EgressPolicy, error)

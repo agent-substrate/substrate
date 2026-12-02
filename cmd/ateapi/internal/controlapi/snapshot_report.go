@@ -75,10 +75,7 @@ func (w *ActorWorkflow) ApplyReportedSnapshotState(ctx context.Context, actorRef
 	if proto.Equal(applied.GetStatus(), before.GetStatus()) {
 		return nil
 	}
-	if _, err := w.store.UpdateActor(leaseCtx, actorRef, store.PreconditionFrom(before), func(toUpdate *ateapi.Actor) error {
-		toUpdate.Status = applied.GetStatus()
-		return nil
-	}); err != nil {
+	if _, err := w.store.UpdateActor(leaseCtx, before, applied); err != nil {
 		if errors.Is(err, store.ErrVersionConflict) {
 			return apierror.Aborted("concurrent update conflict, please retry").WithCause(err)
 		}

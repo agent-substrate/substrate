@@ -223,21 +223,18 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 	volumes, createErr := createActorVolumes(ctx, w.pluginRegistry, w.storageClassLister, actor.GetMetadata().GetUid(), actorTemplate, actor.GetStatus().GetExternalVolumes().GetVolumes())
 	// createActorVolumes reports the state it got to even when it fails, so both
 	// paths persist the same field.
-	updatePrecondition := store.PreconditionFrom(actor)
-	persistVolumes := func(toUpdate *ateapi.Actor) error {
-		toUpdate.Status.ExternalVolumes = externalVolumesStatus(volumes)
-		return nil
-	}
+	replacement := proto.CloneOf(actor)
+	replacement.Status.ExternalVolumes = externalVolumesStatus(volumes)
+	storedActor, updateErr := w.store.UpdateActor(ctx, actor, replacement)
 	if createErr != nil {
 		// Even if volume creation failed, we still want to persist any updated volume state.
-		if _, updateErr := w.store.UpdateActor(ctx, actorRef, updatePrecondition, persistVolumes); updateErr != nil {
+		if updateErr != nil {
 			slog.ErrorContext(ctx, "failed to update actor volumes on volume creation failure in resume", slog.Any("error", updateErr))
 		}
 		return nil, createErr
 	}
-	storedActor, updateErr := w.store.UpdateActor(ctx, actorRef, updatePrecondition, persistVolumes)
 	if updateErr != nil {
-		return nil, fmt.Errorf("while updating actor after volume creation: %w", actorWriteError(actorRef, updatePrecondition.UID, updateErr))
+		return nil, fmt.Errorf("while updating actor after volume creation: %w", actorWriteError(actorRef, actor.GetMetadata().GetUid(), updateErr))
 	}
 	return storedActor, nil
 }
@@ -925,18 +922,16 @@ func (w *ActorWorkflow) finalizeRunning(ctx context.Context, actorRef resources.
 		return nil, apierror.Internal("worker %s reported epoch %d, above its registered epoch %d", workerName, workerEpoch, registered)
 	}
 
-	var uploadErr error
-	storedActor, err := w.store.UpdateObservedActor(ctx, actorRef, latestActor, func(toUpdate *ateapi.Actor) error {
-		status := toUpdate.GetStatus()
-		status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
-		status.WorkerAssignment.WorkerEpoch = workerEpoch
-		status.WorkerAssignment.ActorExecutionUid = executionUID
-		status.WorkerAssignment.WorkerPodIps = slices.Clone(worker.GetStatus().GetIps())
-		// The actor can enter RUNNING even if it cannot record the upload.
-		// The next suspend prunes the entry.
-		uploadErr = recordRestoredUpload(ctx, status)
-		return nil
-	})
+	replacement := proto.CloneOf(latestActor)
+	status := replacement.GetStatus()
+	status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
+	status.WorkerAssignment.WorkerEpoch = workerEpoch
+	status.WorkerAssignment.ActorExecutionUid = executionUID
+	status.WorkerAssignment.WorkerPodIps = slices.Clone(worker.GetStatus().GetIps())
+	// The actor can enter RUNNING even if it cannot record the upload.
+	// The next suspend prunes the entry.
+	uploadErr := recordRestoredUpload(ctx, status)
+	storedActor, err := w.store.UpdateActor(ctx, latestActor, replacement)
 	if err != nil {
 		return nil, actorWriteError(actorRef, latestActor.GetMetadata().GetUid(), err)
 	}

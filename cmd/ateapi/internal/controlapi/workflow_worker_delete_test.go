@@ -364,7 +364,7 @@ type failingUpdateActorStore struct {
 	err error
 }
 
-func (f failingUpdateActorStore) UpdateActor(context.Context, resources.ActorRef, store.Precondition, func(*ateapi.Actor) error) (*ateapi.Actor, error) {
+func (f failingUpdateActorStore) UpdateActor(context.Context, *ateapi.Actor, *ateapi.Actor) (*ateapi.Actor, error) {
 	return nil, f.err
 }
 

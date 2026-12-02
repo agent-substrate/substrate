@@ -260,23 +260,25 @@ func (s *RPCService) UpdateActor(ctx context.Context, req *ateapi.UpdateActorReq
 	}
 	defer lease.Close()
 
-	storedActor, err := s.impl.UpdateActor(ctx, actorRef, store.PreconditionFrom(inActor), func(toUpdate *ateapi.Actor) error {
-		if toUpdate.GetMetadata().GetDeleteTime() != nil {
-			return apierror.FailedPrecondition("Actor %s is being deleted", actorRef)
-		}
-		// Status and Metadata are server-owned fields.
-		status, metadata := toUpdate.GetStatus(), toUpdate.GetMetadata()
-		// Whole-object replace: clear first, so a field the client left unset is
-		// cleared rather than kept from the stored actor.
-		// Merge cannot smuggle in unknown fields because validation already rejected them.
-		proto.Reset(toUpdate)
-		proto.Merge(toUpdate, inActor)
-		// Restore status and metadata from the server.
-		toUpdate.Status = status
-		toUpdate.Metadata = metadata
-		defaults.Apply(toUpdate)
-		return nil
-	})
+	precondition := store.PreconditionFrom(inActor)
+	if err := precondition.ValidateRequired(); err != nil {
+		return nil, actorWriteError(actorRef, precondition.UID, err)
+	}
+	current, err := s.impl.GetActor(ctx, actorRef)
+	if err != nil {
+		return nil, actorWriteError(actorRef, precondition.UID, err)
+	}
+	if err := precondition.Check(current.GetMetadata()); err != nil {
+		return nil, actorWriteError(actorRef, precondition.UID, err)
+	}
+	if current.GetMetadata().GetDeleteTime() != nil {
+		return nil, apierror.FailedPrecondition("Actor %s is being deleted", actorRef)
+	}
+	replacement := proto.CloneOf(inActor)
+	replacement.Status = proto.CloneOf(current.GetStatus())
+	replacement.Metadata = proto.CloneOf(current.GetMetadata())
+	defaults.Apply(replacement)
+	storedActor, err := s.impl.UpdateActor(ctx, current, replacement)
 	if err != nil {
 		return nil, err
 	}
@@ -286,19 +288,13 @@ func (s *RPCService) UpdateActor(ctx context.Context, req *ateapi.UpdateActorReq
 	return storedActor, err
 }
 
-func (s *ServiceImpl) UpdateActor(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
-	actor, err := s.store.UpdateActor(ctx, actorRef, precondition, s.validatedActorMutation(ctx, mutate))
-	return actorUpdateResult(actorRef, precondition.UID, actor, err)
-}
-
-func (s *ServiceImpl) UpdateObservedActor(ctx context.Context, actorRef resources.ActorRef, observed *ateapi.Actor, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
-	actor, err := s.store.UpdateObservedActor(ctx, actorRef, observed, s.validatedActorMutation(ctx, mutate))
-	return actorUpdateResult(actorRef, observed.GetMetadata().GetUid(), actor, err)
-}
-
-func actorUpdateResult(actorRef resources.ActorRef, expectedUID string, storedActor *ateapi.Actor, err error) (*ateapi.Actor, error) {
+func (s *ServiceImpl) UpdateActor(ctx context.Context, current, replacement *ateapi.Actor) (*ateapi.Actor, error) {
+	if err := s.validateActorUpdate(ctx, current, replacement); err != nil {
+		return nil, err
+	}
+	storedActor, err := s.store.UpdateActor(ctx, current, replacement)
 	if err != nil {
-		if mapped := actorWriteError(actorRef, expectedUID, err); mapped != err {
+		if mapped := actorWriteError(resources.ActorRefFromActor(current), current.GetMetadata().GetUid(), err); mapped != err {
 			return nil, mapped
 		}
 		return nil, fmt.Errorf("while updating actor: %w", err)
@@ -334,54 +330,56 @@ func (s *ServiceImpl) validatedActorMutation(ctx context.Context, mutate func(*a
 				return err
 			}
 		}
-		newVal := toUpdate
-
-		// Validate the user's input before doing any further work.
-		if errs := apivalidation.ValidateActorUpdate(ctx, s.gates, field.NewPath("actor"), newVal, oldVal, false); len(errs) > 0 {
-			return resources.ToAPIError(errs)
-		}
-
-		// Do any further work on the resource.
-
-		// Update actor template is only allowed while the actor is suspended.
-		// The repointed ref must also resolve, mirroring CreateActor's
-		// check (same non-atomicity caveat; resume re-resolves and fails
-		// cleanly), and the replacement's volumes and volume mounts must match
-		// the old template's. It must also store snapshots under the location
-		// the actor's own already live in.
-		if !proto.Equal(oldVal.GetActorTemplate(), newVal.GetActorTemplate()) {
-			if state := oldVal.GetStatus().GetState(); state != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
-				return apierror.FailedPrecondition(
-					"actor must be %s to change its actor template (got: %s)", ateapi.ActorState_ACTOR_STATE_SUSPENDED, state)
-			}
-			newTemplate, err := resolveActorTemplate(ctx, s.store, newVal)
-			if err != nil {
-				return err
-			}
-			if err := s.validateSnapshotLocationUnchanged(oldVal, newTemplate); err != nil {
-				return err
-			}
-			oldTemplate, err := resolveActorTemplate(ctx, s.store, oldVal)
-			switch {
-			case err == nil:
-				if err := validateTemplateVolumesUnchanged(oldTemplate, newTemplate); err != nil {
-					return err
-				}
-			case errors.Is(err, errActorTemplateNotFound):
-				// The old template is gone, so there is nothing left to
-				// compare the volume layout against.
-			default:
-				return err
-			}
-		}
-
-		// Validate the final value before storing it.
-		if errs := apivalidation.ValidateActorUpdate(ctx, s.gates, field.NewPath("actor"), newVal, oldVal, true); len(errs) > 0 {
-			return resources.ToInternalError(errs)
-		}
-
-		return nil
+		return s.validateActorUpdate(ctx, oldVal, toUpdate)
 	}
+}
+
+func (s *ServiceImpl) validateActorUpdate(ctx context.Context, oldVal, newVal *ateapi.Actor) error {
+	// Validate the user's input before doing any further work.
+	if errs := apivalidation.ValidateActorUpdate(ctx, s.gates, field.NewPath("actor"), newVal, oldVal, false); len(errs) > 0 {
+		return resources.ToAPIError(errs)
+	}
+
+	// Do any further work on the resource.
+
+	// Update actor template is only allowed while the actor is suspended.
+	// The repointed ref must also resolve, mirroring CreateActor's
+	// check (same non-atomicity caveat; resume re-resolves and fails
+	// cleanly), and the replacement's volumes and volume mounts must match
+	// the old template's. It must also store snapshots under the location
+	// the actor's own already live in.
+	if !proto.Equal(oldVal.GetActorTemplate(), newVal.GetActorTemplate()) {
+		if state := oldVal.GetStatus().GetState(); state != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
+			return apierror.FailedPrecondition(
+				"actor must be %s to change its actor template (got: %s)", ateapi.ActorState_ACTOR_STATE_SUSPENDED, state)
+		}
+		newTemplate, err := resolveActorTemplate(ctx, s.store, newVal)
+		if err != nil {
+			return err
+		}
+		if err := s.validateSnapshotLocationUnchanged(oldVal, newTemplate); err != nil {
+			return err
+		}
+		oldTemplate, err := resolveActorTemplate(ctx, s.store, oldVal)
+		switch {
+		case err == nil:
+			if err := validateTemplateVolumesUnchanged(oldTemplate, newTemplate); err != nil {
+				return err
+			}
+		case errors.Is(err, errActorTemplateNotFound):
+			// The old template is gone, so there is nothing left to
+			// compare the volume layout against.
+		default:
+			return err
+		}
+	}
+
+	// Validate the final value before storing it.
+	if errs := apivalidation.ValidateActorUpdate(ctx, s.gates, field.NewPath("actor"), newVal, oldVal, true); len(errs) > 0 {
+		return resources.ToInternalError(errs)
+	}
+
+	return nil
 }
 
 // validateTemplateVolumesUnchanged rejects a template repoint that changes

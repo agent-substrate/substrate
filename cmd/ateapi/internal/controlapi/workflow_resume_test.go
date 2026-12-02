@@ -603,9 +603,9 @@ type conflictInjectingStore struct {
 	inject func()
 }
 
-func (c *conflictInjectingStore) UpdateActor(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
+func (c *conflictInjectingStore) UpdateActor(ctx context.Context, current, replacement *ateapi.Actor) (*ateapi.Actor, error) {
 	c.once.Do(c.inject)
-	return c.Interface.UpdateActor(ctx, actorRef, precondition, mutate)
+	return c.Interface.UpdateActor(ctx, current, replacement)
 }
 
 func (c *conflictInjectingStore) BindActorToWorker(ctx context.Context, workerName string, assignment *ateapi.ActorAssignment, admit func(*ateapi.Worker) error, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
@@ -774,10 +774,9 @@ func TestAssignWorkerAttempt_ConflictRefreshesActor(t *testing.T) {
 				}
 				// Guards on the uid and version just read, so the racing
 				// write lands and the attempt under test is the one that loses.
-				injected, err = persistence.UpdateActor(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, store.PreconditionFrom(fresh), func(toUpdate *ateapi.Actor) error {
-					tc.mutate(toUpdate)
-					return nil
-				})
+				replacement := proto.CloneOf(fresh)
+				tc.mutate(replacement)
+				injected, err = persistence.UpdateActor(ctx, fresh, replacement)
 				if err != nil {
 					t.Errorf("inject UpdateActor: %v", err)
 				}

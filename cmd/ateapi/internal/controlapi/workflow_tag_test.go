@@ -137,10 +137,9 @@ func TestTagActorSnapshot_ActorRepointedToAnotherTemplate(t *testing.T) {
 	// Repoint the suspended actor, the way UpdateActor does. The snapshot on
 	// disk still came from tmpl-a, and the UID recorded alongside it only
 	// moves when a later suspend commits a new snapshot.
-	if _, err := persistence.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
-		toUpdate.ActorTemplate = &ateapi.ObjectRef{Atespace: "team-a", Name: "tmpl-b"}
-		return nil
-	}); err != nil {
+	replacement := proto.CloneOf(actor)
+	replacement.ActorTemplate = &ateapi.ObjectRef{Atespace: "team-a", Name: "tmpl-b"}
+	if _, err := persistence.UpdateActor(ctx, actor, replacement); err != nil {
 		t.Fatalf("repointing actor %s: %v", actorRef, err)
 	}
 

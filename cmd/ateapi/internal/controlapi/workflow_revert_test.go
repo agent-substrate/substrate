@@ -311,10 +311,9 @@ func TestRevertActor_UnreachableNode(t *testing.T) {
 						t.Errorf("GetActor: %v", err)
 						return
 					}
-					if _, err := st.UpdateActor(ctx, ref, store.PreconditionFrom(cur), func(a *ateapi.Actor) error {
-						a.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"changed": "true"}}
-						return nil
-					}); err != nil {
+					replacement := proto.CloneOf(cur)
+					replacement.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"changed": "true"}}
+					if _, err := st.UpdateActor(ctx, cur, replacement); err != nil {
 						t.Errorf("UpdateActor: %v", err)
 					}
 				}
