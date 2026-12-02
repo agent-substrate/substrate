@@ -73,41 +73,52 @@ func respond(status int, body string) http.HandlerFunc {
 	}
 }
 
+func testRequest(tokenURL string) Request {
+	return Request{
+		TokenURL:           tokenURL,
+		SubjectToken:       subjectToken,
+		Audiences:          []string{audience},
+		RequestedTokenType: tokenTypeAccessToken,
+	}
+}
+
 func TestExchangeSendsTokenExchangeForm(t *testing.T) {
 	for _, tt := range []struct {
-		name     string
-		audience string
-		scopes   []string
-		want     url.Values
+		name string
+		req  Request
+		want url.Values
 	}{{
-		name:     "scopes are space-joined",
-		audience: audience,
-		scopes:   []string{"https://www.googleapis.com/auth/cloud-platform", "read"},
+		name: "all RFC 8693 fields and repeated additional parameters",
+		req: Request{
+			SubjectToken:       subjectToken,
+			Resources:          []string{"https://api.example.com/v1", "urn:example:service"},
+			Audiences:          []string{audience, "https://other.example.com"},
+			Scopes:             []string{"https://www.googleapis.com/auth/cloud-platform", "read"},
+			RequestedTokenType: tokenTypeAccessToken,
+			AdditionalParameters: []FormEntry{
+				{Key: "identity_provider_id", Value: "idp-1"},
+				{Key: "tag", Value: "a"},
+				{Key: "tag", Value: "b"},
+			},
+		},
 		want: url.Values{
 			"grant_type":           {"urn:ietf:params:oauth:grant-type:token-exchange"},
 			"subject_token":        {subjectToken},
 			"subject_token_type":   {"urn:ietf:params:oauth:token-type:jwt"},
-			"audience":             {audience},
+			"resource":             {"https://api.example.com/v1", "urn:example:service"},
+			"audience":             {audience, "https://other.example.com"},
 			"scope":                {"https://www.googleapis.com/auth/cloud-platform read"},
 			"requested_token_type": {"urn:ietf:params:oauth:token-type:access_token"},
+			"identity_provider_id": {"idp-1"},
+			"tag":                  {"a", "b"},
 		},
 	}, {
-		name:     "no scope without scopes",
-		audience: audience,
+		name: "optional fields omitted when empty",
+		req:  Request{SubjectToken: subjectToken},
 		want: url.Values{
-			"grant_type":           {"urn:ietf:params:oauth:grant-type:token-exchange"},
-			"subject_token":        {subjectToken},
-			"subject_token_type":   {"urn:ietf:params:oauth:token-type:jwt"},
-			"audience":             {audience},
-			"requested_token_type": {"urn:ietf:params:oauth:token-type:access_token"},
-		},
-	}, {
-		name: "no audience without audience",
-		want: url.Values{
-			"grant_type":           {"urn:ietf:params:oauth:grant-type:token-exchange"},
-			"subject_token":        {subjectToken},
-			"subject_token_type":   {"urn:ietf:params:oauth:token-type:jwt"},
-			"requested_token_type": {"urn:ietf:params:oauth:token-type:access_token"},
+			"grant_type":         {"urn:ietf:params:oauth:grant-type:token-exchange"},
+			"subject_token":      {subjectToken},
+			"subject_token_type": {"urn:ietf:params:oauth:token-type:jwt"},
 		},
 	}} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -125,7 +136,9 @@ func TestExchangeSendsTokenExchangeForm(t *testing.T) {
 				got = r.PostForm
 				respond(http.StatusOK, `{"access_token":"at","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":600}`)(w, r)
 			})
-			if _, err := c.Exchange(t.Context(), srv.URL+"/token", subjectToken, tt.audience, tt.scopes); err != nil {
+			req := tt.req
+			req.TokenURL = srv.URL + "/token"
+			if _, err := c.Exchange(t.Context(), req); err != nil {
 				t.Fatalf("Exchange: %v", err)
 			}
 			if diff := cmp.Diff(tt.want, got); diff != "" {
@@ -135,12 +148,30 @@ func TestExchangeSendsTokenExchangeForm(t *testing.T) {
 	}
 }
 
+func TestExchangeRejectsReservedAdditionalParameter(t *testing.T) {
+	var requests atomic.Int32
+	srv, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		respond(http.StatusOK, `{"access_token":"at"}`)(w, r)
+	})
+	req := testRequest(srv.URL + "/token")
+	req.AdditionalParameters = []FormEntry{{Key: "subject_token", Value: "forged"}}
+	_, err := c.Exchange(t.Context(), req)
+	if got := status.Code(err); got != codes.FailedPrecondition {
+		t.Errorf("Exchange error = %v (code %v), want code %v", err, got, codes.FailedPrecondition)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("the server got %d requests, want 0", n)
+	}
+}
+
 func TestExchangeReturnsToken(t *testing.T) {
 	for _, tt := range []struct {
-		name          string
-		body          string
-		wantToken     string // fake.access.token unless set
-		wantExpiresIn time.Duration
+		name               string
+		requestedTokenType string // tokenTypeAccessToken unless set; "-" means empty
+		body               string
+		wantToken          string // fake.access.token unless set
+		wantExpiresIn      time.Duration
 	}{{
 		name:          "with expires_in",
 		body:          `{"access_token":"fake.access.token","issued_token_type":"urn:ietf:params:oauth:token-type:access_token","token_type":"Bearer","expires_in":600}`,
@@ -159,11 +190,25 @@ func TestExchangeReturnsToken(t *testing.T) {
 	}, {
 		name: "with token_type in another case",
 		body: `{"access_token":"fake.access.token","token_type":"bearer"}`,
+	}, {
+		name:               "non-access requested_token_type with token_type N_A",
+		requestedTokenType: "urn:ietf:params:oauth:token-type:id-jag",
+		body:               `{"access_token":"fake.access.token","issued_token_type":"urn:ietf:params:oauth:token-type:id-jag","token_type":"N_A"}`,
+	}, {
+		name:               "omitted requested_token_type accepts non-access issued_token_type with N_A",
+		requestedTokenType: "-",
+		body:               `{"access_token":"fake.access.token","issued_token_type":"urn:ietf:params:oauth:token-type:jwt","token_type":"N_A"}`,
 	}} {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, c := newTestServer(t, respond(http.StatusOK, tt.body))
+			req := testRequest(srv.URL + "/token")
+			if tt.requestedTokenType == "-" {
+				req.RequestedTokenType = ""
+			} else if tt.requestedTokenType != "" {
+				req.RequestedTokenType = tt.requestedTokenType
+			}
 			before := time.Now()
-			tok, err := c.Exchange(t.Context(), srv.URL+"/token", subjectToken, audience, nil)
+			tok, err := c.Exchange(t.Context(), req)
 			after := time.Now()
 			if err != nil {
 				t.Fatalf("Exchange: %v", err)
@@ -227,7 +272,7 @@ func TestExchangeErrors(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, c := newTestServer(t, respond(tt.status, tt.body))
-			_, err := c.Exchange(t.Context(), srv.URL+"/token", subjectToken, audience, nil)
+			_, err := c.Exchange(t.Context(), testRequest(srv.URL+"/token"))
 			if got := status.Code(err); got != tt.wantCode {
 				t.Fatalf("Exchange error = %v (code %v), want code %v", err, got, tt.wantCode)
 			}
@@ -248,7 +293,7 @@ func TestExchangeDoesNotFollowRedirects(t *testing.T) {
 		}
 		http.Redirect(w, r, "/token?redirected", http.StatusTemporaryRedirect)
 	})
-	_, err := c.Exchange(t.Context(), srv.URL+"/token", subjectToken, audience, nil)
+	_, err := c.Exchange(t.Context(), testRequest(srv.URL+"/token"))
 	if got := status.Code(err); got != codes.FailedPrecondition {
 		t.Errorf("Exchange error = %v (code %v), want code %v", err, got, codes.FailedPrecondition)
 	}
@@ -268,7 +313,7 @@ func TestExchangeRejectsPlainHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	_, err = c.Exchange(t.Context(), srv.URL+"/token", subjectToken, audience, nil)
+	_, err = c.Exchange(t.Context(), testRequest(srv.URL+"/token"))
 	if got := status.Code(err); got != codes.FailedPrecondition {
 		t.Errorf("Exchange error = %v (code %v), want code %v", err, got, codes.FailedPrecondition)
 	}
@@ -294,7 +339,7 @@ func TestExchangeReportsUnparsedErrorBody(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, c := newTestServer(t, respond(tt.status, tt.body))
-			_, err := c.Exchange(t.Context(), srv.URL+"/token", subjectToken, audience, nil)
+			_, err := c.Exchange(t.Context(), testRequest(srv.URL+"/token"))
 			want := fmt.Sprintf("token endpoint returned %d%s", tt.status, tt.want)
 			if got := status.Convert(err).Message(); got != want {
 				t.Errorf("Exchange error message = %q, want %q", got, want)
@@ -306,7 +351,7 @@ func TestExchangeReportsUnparsedErrorBody(t *testing.T) {
 func TestExchangeClipsErrorDescription(t *testing.T) {
 	description := strings.Repeat("d", maxDetailBytes+50)
 	srv, c := newTestServer(t, respond(http.StatusBadRequest, fmt.Sprintf(`{"error":"invalid_request","error_description":%q}`, description)))
-	_, err := c.Exchange(t.Context(), srv.URL+"/token", subjectToken, audience, nil)
+	_, err := c.Exchange(t.Context(), testRequest(srv.URL+"/token"))
 	if err == nil {
 		t.Fatal("Exchange succeeded, want an error")
 	}
@@ -317,7 +362,7 @@ func TestExchangeClipsErrorDescription(t *testing.T) {
 
 func TestExchangeClipsParseError(t *testing.T) {
 	srv, c := newTestServer(t, respond(http.StatusOK, `{"access_token":"at","expires_in":`+strings.Repeat("9", 4096)+`}`))
-	_, err := c.Exchange(t.Context(), srv.URL+"/token", subjectToken, audience, nil)
+	_, err := c.Exchange(t.Context(), testRequest(srv.URL+"/token"))
 	if status.Code(err) != codes.Unavailable || len(err.Error()) > 2*maxDetailBytes {
 		t.Errorf("Exchange error = %.300s... (%d bytes), want code Unavailable within %d bytes", err, len(err.Error()), 2*maxDetailBytes)
 	}
@@ -329,7 +374,7 @@ func TestExchangeTruncatedResponse(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 		fmt.Fprint(w, `{"access_token"`)
 	})
-	_, err := c.Exchange(t.Context(), srv.URL+"/token", subjectToken, audience, nil)
+	_, err := c.Exchange(t.Context(), testRequest(srv.URL+"/token"))
 	if got := status.Code(err); got != codes.Unavailable {
 		t.Errorf("Exchange error = %v (code %v), want code %v", err, got, codes.Unavailable)
 	}
@@ -339,7 +384,7 @@ func TestExchangeHonorsContextDeadline(t *testing.T) {
 	srv, c := newTestServer(t, respond(http.StatusOK, `{"access_token":"at"}`))
 	ctx, cancel := context.WithDeadline(t.Context(), time.Now())
 	defer cancel()
-	_, err := c.Exchange(ctx, srv.URL+"/token", subjectToken, audience, nil)
+	_, err := c.Exchange(ctx, testRequest(srv.URL+"/token"))
 	if got := status.Code(err); got != codes.DeadlineExceeded {
 		t.Errorf("Exchange error = %v (code %v), want code %v", err, got, codes.DeadlineExceeded)
 	}
@@ -349,7 +394,7 @@ func TestExchangeCanceledContext(t *testing.T) {
 	srv, c := newTestServer(t, respond(http.StatusOK, `{"access_token":"at"}`))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	_, err := c.Exchange(ctx, srv.URL+"/token", subjectToken, audience, nil)
+	_, err := c.Exchange(ctx, testRequest(srv.URL+"/token"))
 	if got := status.Code(err); got != codes.Canceled {
 		t.Errorf("Exchange error = %v (code %v), want code %v", err, got, codes.Canceled)
 	}
@@ -403,7 +448,7 @@ func TestExchangeContextEndsDuringBodyRead(t *testing.T) {
 						Request: r,
 					}, nil
 				})}}
-				_, err := c.Exchange(ctx, "https://sts.example/token", subjectToken, audience, nil)
+				_, err := c.Exchange(ctx, testRequest("https://sts.example/token"))
 				if got := status.Code(err); got != tt.wantCode {
 					t.Errorf("Exchange error = %v (code %v), want code %v", err, got, tt.wantCode)
 				}
@@ -418,7 +463,7 @@ func TestExchangeContextEndsDuringBodyRead(t *testing.T) {
 func TestExchangeUnreachableEndpoint(t *testing.T) {
 	srv, c := newTestServer(t, respond(http.StatusOK, `{"access_token":"at"}`))
 	srv.Close()
-	_, err := c.Exchange(t.Context(), srv.URL+"/token", subjectToken, audience, nil)
+	_, err := c.Exchange(t.Context(), testRequest(srv.URL+"/token"))
 	if got := status.Code(err); got != codes.Unavailable {
 		t.Errorf("Exchange error = %v (code %v), want code %v", err, got, codes.Unavailable)
 	}
@@ -426,7 +471,7 @@ func TestExchangeUnreachableEndpoint(t *testing.T) {
 
 func TestNewTrustsCAFile(t *testing.T) {
 	srv, trusting := newTestServer(t, respond(http.StatusOK, `{"access_token":"at"}`))
-	if _, err := trusting.Exchange(t.Context(), srv.URL+"/token", subjectToken, audience, nil); err != nil {
+	if _, err := trusting.Exchange(t.Context(), testRequest(srv.URL+"/token")); err != nil {
 		t.Errorf("Exchange with the server's CA: %v", err)
 	}
 
@@ -434,7 +479,7 @@ func TestNewTrustsCAFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	_, err = systemOnly.Exchange(t.Context(), srv.URL+"/token", subjectToken, audience, nil)
+	_, err = systemOnly.Exchange(t.Context(), testRequest(srv.URL+"/token"))
 	if got := status.Code(err); got != codes.Unavailable {
 		t.Errorf("Exchange without the server's CA: error = %v (code %v), want code %v", err, got, codes.Unavailable)
 	}

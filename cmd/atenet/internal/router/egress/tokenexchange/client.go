@@ -39,6 +39,7 @@ const (
 	tokenTypeJWT           = "urn:ietf:params:oauth:token-type:jwt"
 	tokenTypeAccessToken   = "urn:ietf:params:oauth:token-type:access_token"
 	tokenTypeBearer        = "Bearer"
+	tokenTypeNA            = "N_A"
 
 	maxResponseBytes = 1 << 20
 	// maxDetailBytes bounds the endpoint-supplied error fields an error carries.
@@ -47,6 +48,20 @@ const (
 	// overflow.
 	maxExpiresIn = 365 * 24 * 60 * 60
 )
+
+// reservedParams are the RFC 8693 section 2.1 form parameters managed by
+// structured fields on Request.
+var reservedParams = map[string]bool{
+	"grant_type":           true,
+	"subject_token":        true,
+	"subject_token_type":   true,
+	"actor_token":          true,
+	"actor_token_type":     true,
+	"resource":             true,
+	"audience":             true,
+	"scope":                true,
+	"requested_token_type": true,
+}
 
 // deniedErrors are the OAuth error codes that mean the endpoint refused this
 // actor's exchange: invalid_target from RFC 8693 section 2.2.2, the rest from
@@ -58,7 +73,24 @@ var deniedErrors = map[string]bool{
 	"invalid_scope":       true,
 }
 
-// Token is an access token issued by a token endpoint.
+// FormEntry is a single key-value entry in the exchange form body.
+type FormEntry struct {
+	Key   string
+	Value string
+}
+
+// Request holds the parameters of one RFC 8693 token exchange.
+type Request struct {
+	TokenURL             string
+	SubjectToken         string
+	Resources            []string
+	Audiences            []string
+	Scopes               []string
+	RequestedTokenType   string
+	AdditionalParameters []FormEntry
+}
+
+// Token is a token issued by a token endpoint.
 type Token struct {
 	AccessToken string
 	// ExpiresAt is zero when the endpoint did not return expires_in.
@@ -98,27 +130,39 @@ func New(caFile string) (*Client, error) {
 	}}, nil
 }
 
-// Exchange trades subjectToken, a JWT, for an access token at tokenURL within
-// ctx. The audience parameter is omitted when audience is empty. Errors carry
-// a gRPC code: PermissionDenied for a 403 or an OAuth denial,
-// FailedPrecondition for a tokenURL that is not https or any other non-200
-// status below 429, DeadlineExceeded or Canceled when ctx ends before the
-// response is read, and Unavailable for 429, 5xx, a failed connection, or an
-// unusable 200 response.
-func (c *Client) Exchange(ctx context.Context, tokenURL, subjectToken, audience string, scopes []string) (Token, error) {
+// Exchange trades r.SubjectToken, a JWT, for a token at r.TokenURL within ctx.
+// Empty optional fields (Resources, Audiences, Scopes, RequestedTokenType,
+// AdditionalParameters) are omitted from the form post. Errors carry a gRPC
+// code: PermissionDenied for a 403 or an OAuth denial, FailedPrecondition for
+// a non-https TokenURL, a reserved AdditionalParameters key, or any other
+// non-200 status below 429, DeadlineExceeded or Canceled when ctx ends before
+// the response is read, and Unavailable for 429, 5xx, a failed connection, or
+// an unusable 200 response.
+func (c *Client) Exchange(ctx context.Context, r Request) (Token, error) {
 	form := url.Values{
-		"grant_type":           {grantTypeTokenExchange},
-		"subject_token":        {subjectToken},
-		"subject_token_type":   {tokenTypeJWT},
-		"requested_token_type": {tokenTypeAccessToken},
+		"grant_type":         {grantTypeTokenExchange},
+		"subject_token":      {r.SubjectToken},
+		"subject_token_type": {tokenTypeJWT},
 	}
-	if audience != "" {
-		form.Set("audience", audience)
+	for _, res := range r.Resources {
+		form.Add("resource", res)
 	}
-	if len(scopes) > 0 {
-		form.Set("scope", strings.Join(scopes, " "))
+	for _, aud := range r.Audiences {
+		form.Add("audience", aud)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
+	if len(r.Scopes) > 0 {
+		form.Set("scope", strings.Join(r.Scopes, " "))
+	}
+	if r.RequestedTokenType != "" {
+		form.Set("requested_token_type", r.RequestedTokenType)
+	}
+	for _, p := range r.AdditionalParameters {
+		if reservedParams[p.Key] {
+			return Token{}, status.Errorf(codes.FailedPrecondition, "additional parameter %q is a reserved RFC 8693 parameter", clip(p.Key))
+		}
+		form.Add(p.Key, p.Value)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return Token{}, status.Errorf(codes.FailedPrecondition, "building token exchange request: %v", err)
 	}
@@ -143,7 +187,7 @@ func (c *Client) Exchange(ctx context.Context, tokenURL, subjectToken, audience 
 	}
 
 	if resp.StatusCode == http.StatusOK {
-		return parseToken(body)
+		return parseToken(body, r.RequestedTokenType)
 	}
 	var oauthErr oauthError
 	// A body that is not an OAuth error response leaves both fields empty.
@@ -181,7 +225,7 @@ func transportError(ctx context.Context, what string, err error) error {
 }
 
 // parseToken reads a successful token exchange response.
-func parseToken(body []byte) (Token, error) {
+func parseToken(body []byte, requestedTokenType string) (Token, error) {
 	var r struct {
 		AccessToken     string `json:"access_token"`
 		IssuedTokenType string `json:"issued_token_type"`
@@ -191,14 +235,20 @@ func parseToken(body []byte) (Token, error) {
 	if err := json.Unmarshal(body, &r); err != nil {
 		return Token{}, status.Errorf(codes.Unavailable, "parsing token exchange response: %s", clip(err.Error()))
 	}
-	if r.IssuedTokenType != "" && r.IssuedTokenType != tokenTypeAccessToken {
-		return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued token type %q, want %q", clip(r.IssuedTokenType), tokenTypeAccessToken)
+	if requestedTokenType != "" && r.IssuedTokenType != "" && r.IssuedTokenType != requestedTokenType {
+		return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued token type %q, want %q", clip(r.IssuedTokenType), requestedTokenType)
 	}
-	// RFC 8693 section 2.2.1 requires token_type; it is case-insensitive
-	// (RFC 6749 section 7.1). The caller sends the token as a Bearer token, so
-	// refuse any other type, but accept a response that omits it.
-	if r.TokenType != "" && !strings.EqualFold(r.TokenType, tokenTypeBearer) {
-		return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued token_type %q, want %q", clip(r.TokenType), tokenTypeBearer)
+	// RFC 8693 section 2.2.1 requires token_type (case-insensitive per RFC 6749
+	// section 7.1): Bearer for access tokens, or N_A for non-access tokens.
+	expectBearer := requestedTokenType == tokenTypeAccessToken ||
+		(requestedTokenType == "" && (r.IssuedTokenType == "" || r.IssuedTokenType == tokenTypeAccessToken))
+	if r.TokenType != "" {
+		if expectBearer && !strings.EqualFold(r.TokenType, tokenTypeBearer) {
+			return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued token_type %q, want %q", clip(r.TokenType), tokenTypeBearer)
+		}
+		if !expectBearer && !strings.EqualFold(r.TokenType, tokenTypeBearer) && !strings.EqualFold(r.TokenType, tokenTypeNA) {
+			return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued unsupported token_type %q", clip(r.TokenType))
+		}
 	}
 	if !isAccessToken(r.AccessToken) {
 		return Token{}, status.Error(codes.Unavailable, "token endpoint returned an empty access_token or one with characters outside VSCHAR")
