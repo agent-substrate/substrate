@@ -21,9 +21,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"sigs.k8s.io/kustomize/kyaml/kio"
+	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
@@ -158,7 +162,12 @@ func (e *Env) renderSystemManifests(ctx context.Context) ([]byte, error) {
 	if manifest, err = e.setAgentgatewayIngressAllowedSPIFFEIDs(manifest); err != nil {
 		return nil, err
 	}
-	if e.Cfg.Router != config.RouterAgentgateway {
+	// Drop a skipped gateway before the image steps below, so that the
+	// deploy builds no image for it.
+	if manifest, err = e.withoutSkippedGateways(manifest); err != nil {
+		return nil, err
+	}
+	if e.Cfg.Router != config.RouterAgentgateway && !e.Cfg.NoAtenetRouter {
 		manifest, err = e.patchAtenetRouterAllowedSPIFFEIDs(manifest)
 		if err != nil {
 			return nil, err
@@ -172,6 +181,39 @@ func (e *Env) renderSystemManifests(ctx context.Context) ([]byte, error) {
 	return e.ResolveManifestBytes(ctx, manifest)
 }
 
+// withoutSkippedGateways drops the objects of each built-in gateway that the
+// install leaves out. Every object of a gateway carries the gateway's name,
+// alone or as a prefix.
+func (e *Env) withoutSkippedGateways(manifest []byte) ([]byte, error) {
+	var skipped []string
+	if e.Cfg.NoAtenetRouter {
+		skipped = append(skipped, "atenet-router")
+	}
+	if e.Cfg.NoAtenetEgress {
+		skipped = append(skipped, "atenet-egress")
+	}
+	if len(skipped) == 0 {
+		return manifest, nil
+	}
+	nodes, err := (&kio.ByteReader{
+		Reader:                bytes.NewReader(manifest),
+		OmitReaderAnnotations: true,
+	}).Read()
+	if err != nil {
+		return nil, fmt.Errorf("while parsing manifest: %w", err)
+	}
+	nodes = slices.DeleteFunc(nodes, func(node *yaml.RNode) bool {
+		return slices.ContainsFunc(skipped, func(gateway string) bool {
+			return node.GetName() == gateway || strings.HasPrefix(node.GetName(), gateway+"-")
+		})
+	})
+	var out bytes.Buffer
+	if err := (kio.ByteWriter{Writer: &out}).Write(nodes); err != nil {
+		return nil, fmt.Errorf("while writing manifest: %w", err)
+	}
+	return out.Bytes(), nil
+}
+
 // renderAtenetRouterManifest produces the atenet router manifest for the
 // selected dataplane.
 func (e *Env) renderAtenetRouterManifest(ctx context.Context) ([]byte, error) {
@@ -181,6 +223,10 @@ func (e *Env) renderAtenetRouterManifest(ctx context.Context) ([]byte, error) {
 			return nil, err
 		}
 		manifest, err = e.setAgentgatewayIngressAllowedSPIFFEIDs(manifest)
+		if err != nil {
+			return nil, err
+		}
+		manifest, err = e.withoutSkippedGateways(manifest)
 		if err != nil {
 			return nil, err
 		}
@@ -247,6 +293,10 @@ func (e *Env) renderAtenetEgressManifest(ctx context.Context, providers []config
 			return nil, err
 		}
 		raw, err = patchAgentgatewayEgressInject(raw, providers)
+		if err != nil {
+			return nil, err
+		}
+		raw, err = e.withoutSkippedGateways(raw)
 		if err != nil {
 			return nil, err
 		}
