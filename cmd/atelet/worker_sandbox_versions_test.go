@@ -1080,20 +1080,23 @@ func TestRunRunscCPUFeatures(t *testing.T) {
 		}
 		return p
 	}
-	got, err := runRunscCPUFeatures(ctx, script("bitmask", "echo "+testCPUFeaturesBlock+"\n"))
+	got, err := runRunscCPUFeatures(ctx, script("bitmask", "[ \"$*\" = \"cpu-features --bitmask\" ] || { echo \"unexpected args: $*\" >&2; exit 1; }\necho "+testCPUFeaturesBlock+"\n"))
 	if err != nil || got != testCPUFeaturesMask {
 		t.Errorf("runRunscCPUFeatures() = (%q, %v), want (%q, nil)", got, err, testCPUFeaturesMask)
 	}
 
-	// A binary that runs and fails, prints nothing, or prints what does not
-	// encode will do so again: permanent, with its stderr in the error. A
-	// runsc from before --bitmask is the first kind.
+	// A binary that runs and fails, prints nothing, reports no features, or
+	// prints what does not encode will do so again: permanent, with its stderr
+	// in the error. A runsc from before --bitmask is the first kind.
 	_, err = runRunscCPUFeatures(ctx, script("old", "echo 'flag provided but not defined: -bitmask' >&2\nexit 128\n"))
 	if !errors.Is(err, errPermanent) || !strings.Contains(err.Error(), "not defined: -bitmask") {
 		t.Errorf("runRunscCPUFeatures() on a runsc without --bitmask = %v, want permanent error quoting its stderr", err)
 	}
 	if _, err := runRunscCPUFeatures(ctx, script("empty", "exit 0\n")); !errors.Is(err, errPermanent) {
 		t.Errorf("runRunscCPUFeatures() on empty output = %v, want permanent error", err)
+	}
+	if _, err := runRunscCPUFeatures(ctx, script("zero", "echo 0x00000000,0x00000000\n")); !errors.Is(err, errPermanent) {
+		t.Errorf("runRunscCPUFeatures() on all-zero bitmask = %v, want permanent error", err)
 	}
 	if _, err := runRunscCPUFeatures(ctx, script("names", "echo fpu,sse2\n")); !errors.Is(err, errPermanent) {
 		t.Errorf("runRunscCPUFeatures() on names instead of blocks = %v, want permanent error", err)

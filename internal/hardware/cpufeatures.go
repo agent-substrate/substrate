@@ -31,11 +31,8 @@ import (
 const featureMaskWords = 6
 
 // featureMask is a decoded cpu_features value: bit i set means gVisor's
-// Feature i is present. That number is fixed by the hardware on amd64, 32 *
-// CPUID block + the feature's bit in that block's register, and declared by
-// gVisor on arm64, so a bit never moves between gVisor versions and masks
-// from different runsc binaries compare. It is a fixed-size array so matching
-// on the scheduler's hot path allocates nothing.
+// Feature i is present (block i/32, bit i%32). It is a fixed-size array so
+// matching on the scheduler's hot path allocates nothing.
 type featureMask [featureMaskWords]uint64
 
 // subsetOf reports whether every bit set in m is also set in w.
@@ -95,8 +92,8 @@ func EncodeCPUFeatureMask(blocks string) (string, error) {
 	var m featureMask
 	for i, block := range strings.Split(strings.TrimSpace(blocks), ",") {
 		digits, ok := strings.CutPrefix(block, "0x")
-		if !ok {
-			return "", fmt.Errorf("cpu_features bitmask block %q lacks the 0x prefix", block)
+		if !ok || len(digits) != 8 {
+			return "", fmt.Errorf("cpu_features bitmask block %q is not an 8-digit 0x hex uint32", block)
 		}
 		v, err := strconv.ParseUint(digits, 16, 32)
 		if err != nil {

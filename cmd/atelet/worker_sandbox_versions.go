@@ -59,9 +59,9 @@ import (
 //   - the pod has no worker pool label
 //   - the config's default version is missing or has no assets for this
 //     node's architecture
-//   - the default version's runsc runs but fails, prints nothing, or prints
-//     what does not encode; the binary is content-addressed, so running it
-//     again gives the same answer
+//   - the default version's runsc runs but fails, prints nothing, reports no
+//     features, or prints what does not encode; the binary is
+//     content-addressed, so running it again gives the same answer
 //
 // The same failures on a restorable version leave it out of the file instead.
 var errPermanent = errors.New("permanent failure")
@@ -476,10 +476,10 @@ var cpuFeaturesTimeout = 30 * time.Second
 
 // runRunscCPUFeatures executes `<runscPath> cpu-features --bitmask` and
 // returns the cpu_features value its output encodes to. The binary is
-// content-addressed, so one that runs and fails, or prints nothing or what
-// does not encode, would do so again and fails permanently; one that cannot
-// be started, or is cut off by ctx, is retried. runsc has the flag from
-// gVisor release 20261026.0, which ateworker-gvisor needs anyway (see
+// content-addressed, so one that runs and fails, or prints nothing, no
+// features, or what does not encode, would do so again and fails permanently;
+// one that cannot be started, or is cut off by ctx, is retried. runsc has the
+// flag from gVisor release 20261026.0, which ateworker-gvisor needs anyway (see
 // manifests/ate-install/sandboxconfig-gvisor.yaml), so an older runsc fails
 // here with "flag provided but not defined".
 func runRunscCPUFeatures(ctx context.Context, runscPath string) (string, error) {
@@ -510,6 +510,9 @@ func runRunscCPUFeatures(ctx context.Context, runscPath string) (string, error) 
 	mask, err := hardware.EncodeCPUFeatureMask(printed)
 	if err != nil {
 		return "", fmt.Errorf("%w: %s cpu-features --bitmask: %w", errPermanent, runscPath, err)
+	}
+	if mask == "0" {
+		return "", fmt.Errorf("%w: %s cpu-features --bitmask reported no features", errPermanent, runscPath)
 	}
 	return mask, nil
 }

@@ -51,8 +51,10 @@ func TestEncodeCPUFeatureMask(t *testing.T) {
 		"",
 		"3",
 		"0x",
+		"0x1",
 		"0xg",
 		"0x100000000",
+		"0x0000000000000001",
 		"0x00000001,",
 		strings.Repeat("0x00000000,", featureMaskWords*2) + "0x00000001",
 	} {

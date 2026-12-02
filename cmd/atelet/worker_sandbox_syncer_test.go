@@ -94,7 +94,7 @@ func newTestAssetFetcher() sandboxAssetFetcher {
 func newScriptAssetFetcher(t *testing.T) sandboxAssetFetcher {
 	t.Helper()
 	script := filepath.Join(t.TempDir(), "runsc")
-	body := "#!/bin/sh\necho " + testCPUFeaturesBlock + "\n"
+	body := "#!/bin/sh\n[ \"$*\" = \"cpu-features --bitmask\" ] || { echo \"unexpected args: $*\" >&2; exit 1; }\necho " + testCPUFeaturesBlock + "\n"
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
