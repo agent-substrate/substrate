@@ -21,8 +21,9 @@ don't apply. Config:
 
   tasks        task names or fnmatch globs; "*", the default, selects every
                task. Each selector must match at least one task.
-  timeoutSecs  how long to wait for each golden snapshot (default 300). The
-               sweperf stub sets it from the test's workerWaitTimeout.
+  workerWaitTimeout
+               the test's workerWaitTimeout: whole seconds to wait for each
+               golden snapshot (default 300).
 
 The boomer sweperf client runs one template, set by --sweperf-template, so
 that template's task must be among the selected tasks.
@@ -42,12 +43,12 @@ DEFAULT_TIMEOUT_SECS = 300
 def tasks(config: dict[str, Any]) -> list[dict[str, Any]]:
     """The catalog entries config selects, in catalog order. Raises
     ValueError on a malformed config or a selector that matches nothing."""
-    unknown = set(config) - {"tasks", "timeoutSecs"}
+    unknown = set(config) - {"tasks", "workerWaitTimeout"}
     if unknown:
         raise ValueError(f"sweperf: unknown config {sorted(unknown)}")
-    timeout = config.get("timeoutSecs", DEFAULT_TIMEOUT_SECS)
+    timeout = config.get("workerWaitTimeout", DEFAULT_TIMEOUT_SECS)
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
-        raise ValueError(f"sweperf: timeoutSecs must be a positive whole number, got {timeout!r}")
+        raise ValueError(f"sweperf: workerWaitTimeout must be a positive whole number, got {timeout!r}")
     selectors = config.get("tasks", ["*"])
     if not (isinstance(selectors, list) and selectors and all(isinstance(s, str) for s in selectors)):
         raise ValueError(f"sweperf: tasks must be a non-empty list of names or globs, got {selectors!r}")
@@ -69,7 +70,7 @@ def validate(config: dict[str, Any]) -> None:
 def install(config: dict[str, Any]) -> None:
     actortemplates.apply(
         [_manifest(t).read_text() for t in tasks(config)],
-        config.get("timeoutSecs", DEFAULT_TIMEOUT_SECS),
+        config.get("workerWaitTimeout", DEFAULT_TIMEOUT_SECS),
     )
 
 

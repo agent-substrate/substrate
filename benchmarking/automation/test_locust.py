@@ -247,7 +247,7 @@ class WorkloadsTest(unittest.TestCase):
 
     def test_sweperf_installs_workers_then_the_selected_tasks(self):
         test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["astropy-7336"]}, workerWaitTimeout="900")
-        config = {"tasks": ["astropy-7336"], "timeoutSecs": 900}
+        config = {"tasks": ["astropy-7336"], "workerWaitTimeout": 900}
         self.assertEqual(self.installed(test), {"sweperf.install": [config], "workers.install": [test]})
         self.assertEqual(self.order, ["workers.install", "sweperf.install"])
         # The workers outlive the uninstall; teardown_workloads removes them.
@@ -268,7 +268,7 @@ class WorkloadsTest(unittest.TestCase):
 
     def test_sweperf_invalid_workloads_block(self):
         for block, want in (
-            ({"tasks": ["*"], "timeoutSecs": 1200}, r"takes only tasks, got \['timeoutSecs'\]"),
+            ({"tasks": ["*"], "workerWaitTimeout": 1200}, r"takes only tasks, got \['workerWaitTimeout'\]"),
             (5, "workloads must be a mapping"),
             (["astropy-7336"], "workloads must be a mapping"),
         ):
