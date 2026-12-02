@@ -416,6 +416,18 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 				}
 				return &agentpb.ReadStreamResponse{}, nil
 			},
+			// The exit watch waits for the first container after both of
+			// its streams end.
+			"WaitProcess": func(_ context.Context, unmarshal func(interface{}) error) (interface{}, error) {
+				var req agentpb.WaitProcessRequest
+				if err := unmarshal(&req); err != nil {
+					return nil, err
+				}
+				if req.GetContainerId() != "c_first" || req.GetExecId() != "c_first" {
+					t.Errorf("WaitProcess for container %q exec %q, want c_first for both", req.GetContainerId(), req.GetExecId())
+				}
+				return &agentpb.WaitProcessResponse{Status: 2}, nil
+			},
 		})
 
 		var buf bytes.Buffer
@@ -445,6 +457,16 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 			`"ate.actor.container.name":"first"`,
 			`"ate.actor.uid":"uid-1"`,
 		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("forwarded logs = %s, missing %q", got, want)
+			}
+		}
+		// The exit record of the crashed container comes after its output.
+		exit := strings.Index(got, actorlog.ContainerExitedMessage)
+		if exit < strings.Index(got, "first container booting") || exit < strings.Index(got, "fatal: missing config") {
+			t.Errorf("forwarded logs = %s, want the exit record after the container's output", got)
+		}
+		for _, want := range []string{`"ate.actor.exited_container.name":"first"`, `"process.exit.code":2`} {
 			if !strings.Contains(got, want) {
 				t.Errorf("forwarded logs = %s, missing %q", got, want)
 			}

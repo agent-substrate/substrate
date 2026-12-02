@@ -40,7 +40,6 @@ import (
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/ch"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/kata"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/third_party/kata/agentpb"
-	"go.ate.dev/substrate/internal/actorlog"
 	"go.ate.dev/substrate/internal/ateworkervalidation"
 	"go.ate.dev/substrate/internal/imagecache"
 	"go.ate.dev/substrate/internal/ocispec"
@@ -100,16 +99,16 @@ type runningActor struct {
 	// there is no delta to overlay onto restoreSourceDir.
 	snapshotIsSelfContained bool
 
-	// guestAgent is the kata-agent ttrpc connection retained past boot. Two
+	// guestAgent is the kata-agent ttrpc connection retained past boot. Three
 	// things share it: the stdout/stderr forwarding goroutines (they pump the
 	// container's output via ReadStdout/ReadStderr on this connection for the
-	// actor's lifetime) and GetWorkloadStats (via the hosted actor's guest
-	// stats target, which points at this same client). It is NOT closed when
-	// RunWorkload / RestoreWorkload return; teardownActor closes it, which
-	// makes the in-flight ReadStdout/ReadStderr calls fail and waits for the
-	// forwarding goroutines to exit. Both boot and restore fail if they cannot
-	// dial the agent, so a running actor always has one; nil only once teardown
-	// has closed it.
+	// actor's lifetime), the container exit watch, and GetWorkloadStats (via
+	// the hosted actor's guest stats target, which points at this same
+	// client). It is NOT closed when RunWorkload / RestoreWorkload return;
+	// teardownActor closes it, which makes the in-flight calls fail and waits
+	// for those goroutines to exit. Both boot and restore fail if they cannot
+	// dial the agent, so a running actor always has one; nil only once
+	// teardown has closed it.
 	guestAgent *agentConn
 
 	// workloadIDs are the guest container ids of this actor's workloads, for the
@@ -900,8 +899,8 @@ func (s *AteWorkerService) startActorContainers(ctx context.Context, ac *agentCo
 
 // startRootfsContainer brings up one container on its host-merged rootfs (the
 // stock kata flow: create + start against shared/<id>/rootfs) and starts
-// forwarding its stdout and stderr. On failure it dumps the guest's view of the
-// shared tree.
+// forwarding its stdout and stderr and watching for its exit. On failure it
+// dumps the guest's view of the shared tree.
 //
 // Its spec binds every declared volume at its mount path.
 func (s *AteWorkerService) startRootfsContainer(ctx context.Context, ac *agentConn, attribution resources.ActorAttribution, vsockPath string, c actorContainer) error {
@@ -918,13 +917,15 @@ func (s *AteWorkerService) startRootfsContainer(ctx context.Context, ac *agentCo
 		}
 		return fmt.Errorf("while starting rootfs container %q: %w", c.name, err)
 	}
-	ac.startLogForwarding(s.actorLogger, attribution, c.id, c.name)
+	s.watchContainer(ac, attribution, c.id, c.name)
 	return nil
 }
 
 // agentConn pairs a guest's *kata.AgentClient with the WaitGroup for the
-// log-forwarding goroutines reading over it. Close shuts the client and waits
-// for those goroutines to exit.
+// goroutines that forward and watch its containers over it (see
+// watchContainer). Close shuts the client and waits for those goroutines to
+// exit. Nothing starts a watch after Close begins: both run on the RPC
+// goroutine or under the actor's lock.
 type agentConn struct {
 	*kata.AgentClient
 	logWG sync.WaitGroup
@@ -932,20 +933,6 @@ type agentConn struct {
 
 func newAgentConn(ac *kata.AgentClient) *agentConn {
 	return &agentConn{AgentClient: ac}
-}
-
-// startLogForwarding spawns two goroutines that pump the actor container's
-// stdout and stderr over c through logger. The readers use context.Background()
-// so they outlive the RPC that started them. They exit at stdio EOF or when c
-// is closed (by teardownActor, or on a failed boot or restore).
-func (c *agentConn) startLogForwarding(logger *actorlog.ActorLogger, a resources.ActorAttribution, streamID, containerName string) {
-	for _, stderr := range []bool{false, true} {
-		c.logWG.Add(1)
-		go func(stderr bool) {
-			defer c.logWG.Done()
-			logger.WrapContainerLogs(kata.NewStdioReader(context.Background(), c.AgentClient, streamID, streamID, stderr), a, containerName)
-		}(stderr)
-	}
 }
 
 // Close shuts the underlying AgentClient to unblock live stream reads and waits
