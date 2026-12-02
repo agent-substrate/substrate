@@ -1095,14 +1095,59 @@ class TeardownFailureTest(unittest.TestCase):
 class UninstallTestWorkloadsTest(unittest.TestCase):
     TEST = {"name": "t", "type": "locust"}
 
-    def test_runs_the_type_hook(self):
+    def test_runs_the_type_hook_and_reports_no_failure(self):
         with mock.patch.object(locust, "uninstall_workloads") as hook:
-            orchestrator.uninstall_test_workloads(self.TEST)
+            self.assertIsNone(orchestrator.uninstall_test_workloads(self.TEST))
         hook.assert_called_once_with(self.TEST)
 
-    def test_failed_hook_is_logged_not_raised(self):
+    def test_failed_hook_is_returned_not_raised(self):
         with mock.patch.object(locust, "uninstall_workloads", side_effect=ValueError("bad stub")):
-            orchestrator.uninstall_test_workloads(self.TEST)
+            self.assertEqual(orchestrator.uninstall_test_workloads(self.TEST), "uninstalling workloads failed: bad stub")
+
+    def test_failed_uninstall_fails_a_passing_test(self):
+        from testtypes import nighthawk_egress
+
+        entry = {
+            "name": "ingress_2cpu",
+            "type": "nighthawk-ingress",
+            "targetCluster": "dev",
+            "duration": "30m",
+            "workerCount": 50,
+            "nighthawk-ingress": {"envoyCpu": 2},
+        }
+        ttype = orchestrator.TYPES[entry["type"]]
+        with tempfile.TemporaryDirectory() as tmp:
+            tests_path = os.path.join(tmp, "tests.yaml")
+            with open(tests_path, "w") as f:
+                yaml.safe_dump({"tests": [entry]}, f)
+            args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
+                                      dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      junit_output=None)
+            with (
+                mock.patch("orchestrator.parse_args", return_value=args),
+                mock.patch("orchestrator.wait_for_docker"),
+                mock.patch("orchestrator.run"),
+                mock.patch("orchestrator.run_no_check"),
+                mock.patch("orchestrator.os.chdir"),
+                mock.patch.multiple("orchestrator", build_tag=mock.DEFAULT, check_env_files=mock.DEFAULT,
+                                    apply_env_file=mock.DEFAULT, clear_env_file=mock.DEFAULT),
+                mock.patch.dict(os.environ),
+                mock.patch.dict(orchestrator._ORIG_ENV),
+                mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
+                mock.patch("orchestrator.sweep_all_workloads"),
+                mock.patch("orchestrator.deploy_substrate"),
+                mock.patch("orchestrator.teardown_substrate"),
+                mock.patch("orchestrator.run_test", return_value="complete"),
+                mock.patch("workloads.deploy_sh.install"),
+                mock.patch.object(ttype, "build_image", return_value="img"),
+                mock.patch.object(ttype, "pre_test"),
+                mock.patch.object(ttype, "uninstall_workloads", side_effect=RuntimeError("volume stuck")),
+                mock.patch.object(nighthawk_egress, "teardown_workloads"),
+                self.assertRaises(SystemExit) as exit_,
+            ):
+                orchestrator.main()
+        self.assertEqual(exit_.exception.code, 1)
+
 
 
 if __name__ == "__main__":

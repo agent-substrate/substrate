@@ -543,13 +543,16 @@ def teardown_substrate() -> None:
     run_no_check(["go", "run", "./cmd/ate-setup", "delete", "ate-system"])
 
 
-def uninstall_test_workloads(test: dict[str, Any]) -> None:
-    """Run the type's uninstall_workloads hook. A failure is logged, not
-    raised, so the teardown that follows and the remaining tests still run."""
+def uninstall_test_workloads(test: dict[str, Any]) -> str | None:
+    """Run the type's uninstall_workloads hook. Returns the failure, if any,
+    instead of raising it, so the teardown that follows and the remaining
+    tests still run."""
     try:
         TYPES[test_type(test)].uninstall_workloads(test)
     except Exception as e:
         print(f"Uninstalling workloads for {test['name']} failed: {e}", flush=True)
+        return f"uninstalling workloads failed: {e}"
+    return None
 
 
 def teardown_test_workloads(test_types: Iterable[str]) -> list[str]:
@@ -792,15 +795,16 @@ def main() -> None:
             finally:
                 # Always tear down, even if deploy or run failed, so the
                 # next test (and the next CronJob fire) starts clean.
-                uninstall_test_workloads(test)
+                uninstall_failure = uninstall_test_workloads(test)
                 teardown_failures = teardown_test_workloads([ttype])
                 teardown_substrate()
-            # A failed teardown can leave state behind for the next test, so
-            # the test is reported as failed, with the teardown failure added
-            # to any failure it already had.
-            if teardown_failures:
+            # A failed uninstall or teardown can leave state behind, such as
+            # templates and their snapshots, so the test is reported as
+            # failed, with those failures added to any failure it already had.
+            failures = [m for m in [uninstall_failure, *teardown_failures] if m]
+            if failures:
                 status = "error" if status == "complete" else status
-                failure_msg = "; ".join(m for m in [failure_msg, *teardown_failures] if m)
+                failure_msg = "; ".join(m for m in [failure_msg, *failures] if m)
             duration = time.time() - start_time
             results.append((test["name"], status, duration, failure_msg))
         finally:
