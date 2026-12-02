@@ -51,7 +51,9 @@ func TestEveryConfigFieldIsFedBySomeSetting(t *testing.T) {
 		case KindBool:
 			// A Kind install clears the GCP coordinates by design, so the
 			// cloud path is the one that exercises every field.
-			env[s.Env] = strconv.FormatBool(s.Key != "kindCluster.enabled")
+			// buildConfig rejects the two skip settings.
+			off := s.Key == "kindCluster.enabled" || s.Key == "atenet.router.skip" || s.Key == "atenet.egress.skip"
+			env[s.Env] = strconv.FormatBool(!off)
 		case KindInt:
 			env[s.Env] = "7"
 		case KindDuration:

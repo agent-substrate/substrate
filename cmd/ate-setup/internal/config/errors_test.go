@@ -219,6 +219,16 @@ func TestValidationErrorsNameTheSupplyingChannel(t *testing.T) {
 			env:    map[string]string{"ATE_IMAGE_REPO": "example.com/substrate"},
 			wantIn: []string{"images.repo", "ATE_IMAGE_REPO", "images.tag", "needs a tag"},
 		},
+		{
+			name:   "skipping atenet-router is not implemented",
+			env:    map[string]string{"ATE_INSTALL_NO_ATENET_ROUTER": "true"},
+			wantIn: []string{"atenet.router.skip", "cannot skip a gateway yet", "ATE_INSTALL_NO_ATENET_ROUTER"},
+		},
+		{
+			name:   "skipping atenet-egress is not implemented",
+			env:    map[string]string{"ATE_INSTALL_NO_ATENET_EGRESS": "true"},
+			wantIn: []string{"atenet.egress.skip", "cannot skip a gateway yet", "ATE_INSTALL_NO_ATENET_EGRESS"},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loadEnv(t)
