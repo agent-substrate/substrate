@@ -47,6 +47,20 @@
 #                  node needs more than half the node's allocatable memory.
 #                  The limit, less what the worker keeps for itself, is
 #                  the memory it reports as its actor capacity.
+#   workerResources
+#                  Optional (default unset). Requests and limits on each
+#                  WorkerPool pod, as WorkerPool spec.template.resources:
+#                  a mapping of `requests` and `limits` to quantities, e.g.
+#                  {requests: {cpu: "2", memory: 1Gi}, limits: {cpu: "128",
+#                  memory: 256Gi}}. Use it instead of workerMemory when
+#                  requests differ from limits; setting both is an error.
+#                  The limits set the actor capacity the worker reports.
+#                  The fake data plane (isolate) ignores the requests.
+#   workerNodeAffinity
+#                  Optional (default unset). WorkerPool
+#                  spec.template.nodeAffinity, a Kubernetes NodeAffinity,
+#                  e.g. to pin the workers to one node pool. The fake data
+#                  plane (isolate) ignores it.
 #   workerWaitTimeout
 #                  Optional (default 300, set by workloads/deploy.sh).
 #                  Whole seconds to wait after the WorkerPool deploy for
@@ -165,7 +179,8 @@
 # the job-wait budget only; the test knobs live in a `nighthawk-egress:` block.
 # Deploys its own gVisor rig (`USES_SHARED_WORKLOADS = False`), so `sandboxClass`
 # must be `gvisor` and shared-workload fields (`workerCount`, `actorMemory`,
-# `actorCPU`, `workerMemory`, `workerWaitTimeout`, `isolate`) are rejected.
+# `actorCPU`, `workerMemory`, `workerResources`, `workerNodeAffinity`,
+# `workerWaitTimeout`, `isolate`) are rejected.
 # The block takes `envoyCpu` and `mode` (`http`, `mitm` or `passthrough`).
 # Both are required. See the "Configuration knobs" table in
 # benchmarking/nighthawk-egress/README.md.

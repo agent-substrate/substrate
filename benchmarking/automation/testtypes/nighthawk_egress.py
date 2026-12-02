@@ -32,6 +32,8 @@ _UNSUPPORTED_TOP_LEVEL_KEYS = (
     "actorMemory",
     "actorCPU",
     "workerMemory",
+    "workerResources",
+    "workerNodeAffinity",
     "workerWaitTimeout",
     "isolate",
 )

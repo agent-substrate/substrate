@@ -66,6 +66,7 @@ from util import (
     run,
     run_no_check,
 )
+import workers
 from workers import SANDBOX_CLASSES
 
 
@@ -501,6 +502,7 @@ def validate_and_normalize_tests(tests: list[dict[str, Any]]) -> None:
             # Only the locust runner judges evaluations (runner.py --test-entry).
             raise ValueError(f"test {name!r}: 'evaluations' is supported only for type locust")
         isolate_block(t)
+        workers.config(t)
 
 
 def substrate_args(test: dict[str, Any]) -> list[str]:
@@ -547,6 +549,8 @@ def deploy_workloads(
     worker_memory: str = "",
     fake_atelet_args: Iterable[str] = (),
     actor_cpu: str = "",
+    worker_resources: dict[str, Any] | None = None,
+    worker_node_affinity: dict[str, Any] | None = None,
 ) -> None:
     cmd = [
         "benchmarking/workloads/deploy.sh",
@@ -570,6 +574,12 @@ def deploy_workloads(
     # control how many workers the scheduler packs onto a node.
     if worker_memory:
         cmd += ["--worker-memory", worker_memory]
+    # workerResources sets requests below limits; workerNodeAffinity picks
+    # the worker nodes.
+    if worker_resources:
+        cmd += ["--worker-resources", json.dumps(worker_resources)]
+    if worker_node_affinity:
+        cmd += ["--worker-node-affinity", json.dumps(worker_node_affinity)]
     # Empty keeps deploy.sh's own default; large fleets set workerWaitTimeout
     # (whole seconds).
     if wait_timeout_secs != "":
@@ -779,14 +789,17 @@ def main() -> None:
                 deploy_substrate(substrate_args(test))
                 TYPES[ttype].pre_test(test)
                 if TYPES[ttype].USES_SHARED_WORKLOADS:
+                    worker_cfg = workers.config(test)
                     deploy_workloads(
-                        test.get("workerCount", 1),
+                        worker_cfg.count,
                         sandbox_class,
                         test.get("actorMemory", ""),
-                        test.get("workerWaitTimeout", ""),
-                        test.get("workerMemory", ""),
+                        worker_cfg.wait_timeout_secs,
+                        worker_cfg.memory,
                         isolate_workload_args(test),
                         test.get("actorCPU", ""),
+                        worker_cfg.resources,
+                        worker_cfg.node_affinity,
                     )
                 try:
                     status = run_test(

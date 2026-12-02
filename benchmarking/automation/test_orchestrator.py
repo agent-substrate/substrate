@@ -292,6 +292,21 @@ class DeployWorkloadsTest(unittest.TestCase):
         self.assertEqual(cmd[i + 1], "12Gi")
 
     @mock.patch("orchestrator.run")
+    def test_worker_resources_and_node_affinity_are_json(self, run):
+        orchestrator.deploy_workloads(
+            worker_resources={"requests": {"cpu": "2"}, "limits": {"cpu": "128"}},
+            worker_node_affinity={"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": []}},
+        )
+        cmd = run.call_args.args[0]
+        self.assertEqual(
+            cmd[cmd.index("--worker-resources") + 1], '{"requests": {"cpu": "2"}, "limits": {"cpu": "128"}}'
+        )
+        self.assertEqual(
+            cmd[cmd.index("--worker-node-affinity") + 1],
+            '{"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": []}}',
+        )
+
+    @mock.patch("orchestrator.run")
     def test_whole_core_actor_cpu_is_a_string(self, run):
         orchestrator.deploy_workloads(actor_cpu=1)
         cmd = run.call_args.args[0]
@@ -629,6 +644,8 @@ class NighthawkEgressTest(unittest.TestCase):
             "targetCluster": "dev",
             "duration": "30m",
             "workerCount": 50,
+            "workerResources": {"requests": {"cpu": 2}},
+            "workerNodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": []}},
             "nighthawk-ingress": {"envoyCpu": 2, "tailLatencySloMs": 25},
         }
         cases = [
@@ -684,6 +701,12 @@ class NighthawkEgressTest(unittest.TestCase):
                     orchestrator.main()
                 self.assertEqual(exit_.exception.code, 0)
                 self.assertEqual(deploy_workloads.call_count, want_deploys)
+                if want_deploys:
+                    self.assertEqual(deploy_workloads.call_args.args[7], {"requests": {"cpu": "2"}})
+                    self.assertEqual(
+                        deploy_workloads.call_args.args[8],
+                        {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": []}},
+                    )
                 self.assertEqual(egress_teardown.call_count, want_egress_teardowns)
 
     @mock.patch("testtypes.nighthawk_egress.run_no_check")
@@ -918,6 +941,12 @@ class RunMetadataTest(unittest.TestCase):
         test = {"name": "n", "type": "locust", "targetCluster": "t", "file": "f", "duration": "1m", "users": 1}
         with self.assertRaisesRegex(ValueError, "test names must be unique: n$"):
             orchestrator.validate_and_normalize_tests([test, dict(test)])
+
+    def test_worker_memory_and_resources_conflict(self):
+        test = {"name": "n", "type": "locust", "targetCluster": "t", "file": "f", "duration": "1m", "users": 1,
+                "workerMemory": "8Gi", "workerResources": {"requests": {"cpu": "2"}}}
+        with self.assertRaisesRegex(ValueError, "test 'n': set workerMemory or workerResources, not both"):
+            orchestrator.validate_and_normalize_tests([test])
 
     def test_evaluations_only_on_locust(self):
         test = {"name": "n", "type": "nighthawk-ingress", "targetCluster": "t", "evaluations": [{"name": "e"}]}
