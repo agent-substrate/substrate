@@ -459,6 +459,26 @@ func TestAppendExternalVolumes(t *testing.T) {
 	}
 }
 
+// The fallback spec carries every provisioned volume, whatever the
+// ExternalVolumes preview gate says, so atelet can unmount them.
+func TestFallbackWorkloadSpec(t *testing.T) {
+	got := fallbackWorkloadSpec([]actorVolume{
+		{name: "data", csi: &ateapi.CsiVolume{VolumeId: "disk-data", DriverName: "mock", VolumeContext: map[string]string{"server": "nfs"}}},
+		{name: "logs"},
+	})
+	want := &ateletpb.WorkloadSpec{Volumes: []*ateletpb.Volume{{
+		Name: "data",
+		External: &ateletpb.ExternalVolumeSource{
+			StorageVolumeId: "disk-data",
+			VolumeType:      "mock",
+			VolumeContext:   map[string]string{"server": "nfs"},
+		},
+	}}}
+	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
+		t.Errorf("fallbackWorkloadSpec mismatch (-want +got):\n%s", diff)
+	}
+}
+
 func TestWorkloadSpecFromActorTemplatePropagatesSecurityContext(t *testing.T) {
 	got, err := workloadSpecFromActorTemplate(&ateapi.ActorTemplate{
 		Metadata: &ateapi.ResourceMetadata{Atespace: "agent-ns", Name: "tmpl-caps"},

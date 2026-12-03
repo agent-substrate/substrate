@@ -241,8 +241,10 @@ func (p *Persistence) UpdateExternalVolume(ctx context.Context, volumeRef resour
 		return nil, err
 	}
 	oldMeta := proto.CloneOf(dbVolume.Metadata)
-	if err := mutate(dbVolume); err != nil {
-		return nil, err
+	if mutate != nil {
+		if err := mutate(dbVolume); err != nil {
+			return nil, err
+		}
 	}
 	// Stored metadata is authoritative; discard any metadata edits made by the
 	// closure and derive the next revision from the state this attempt read.

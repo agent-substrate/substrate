@@ -75,8 +75,12 @@ func (w *ActorWorkflow) DeleteActor(ctx context.Context, actorRef resources.Acto
 	// the node otherwise, and the retry needs its ExternalVolume to unmount
 	// it.
 	if atletTerminatedErr == nil && volumesDetachedErr == nil {
-		if actor, err = w.ensureWorkerReleased(ctx, actorRef, actor); err != nil {
+		// A failed release returns no actor, so the steps below keep the
+		// one read before it.
+		if released, err := w.ensureWorkerReleased(ctx, actorRef, actor); err != nil {
 			errs = append(errs, fmt.Errorf("while releasing worker: %w", err))
+		} else {
+			actor = released
 		}
 		if err := w.ensureVolumesDeleted(ctx, actor, actorTemplate); err != nil {
 			errs = append(errs, fmt.Errorf("while deleting volumes: %w", err))
@@ -160,7 +164,7 @@ func (w *ActorWorkflow) ensureAteletTerminated(ctx context.Context, actorRef res
 	if workloadSpec == nil {
 		// The fallback spec carries the external volumes still recorded for
 		// the actor, so atelet can unmount them on the node.
-		workloadSpec = fallbackWorkloadSpec(w.gates, volumes)
+		workloadSpec = fallbackWorkloadSpec(volumes)
 	}
 
 	req := &ateletpb.TerminateRequest{
@@ -190,27 +194,25 @@ func (w *ActorWorkflow) ensureAteletTerminated(ctx context.Context, actorRef res
 // unmounts them from the node. A volume with no CSI volume was never
 // provisioned (e.g. the actor failed while PENDING), so there is nothing
 // mounted to name.
-func fallbackWorkloadSpec(gates *preview.Gates, volumes []actorVolume) *ateletpb.WorkloadSpec {
+func fallbackWorkloadSpec(volumes []actorVolume) *ateletpb.WorkloadSpec {
 	// Given that external volumes has been in the codebase for a while and
 	// its preview-ness is solely around the API, and that the impact of
 	// disabling the gate while in use would be an orphaned volume
 	// attachment, we are NOT checking the ExternalVolumes gate in the
 	// delete/suspend path.
 	spec := &ateletpb.WorkloadSpec{}
-	if gates.IsEnabled(preview.GateExternalVolumes) {
-		for _, vol := range volumes {
-			if vol.csi == nil {
-				continue
-			}
-			spec.Volumes = append(spec.Volumes, &ateletpb.Volume{
-				Name: vol.name,
-				External: &ateletpb.ExternalVolumeSource{
-					StorageVolumeId: vol.csi.GetVolumeId(),
-					VolumeType:      vol.csi.GetDriverName(),
-					VolumeContext:   vol.csi.GetVolumeContext(),
-				},
-			})
+	for _, vol := range volumes {
+		if vol.csi == nil {
+			continue
 		}
+		spec.Volumes = append(spec.Volumes, &ateletpb.Volume{
+			Name: vol.name,
+			External: &ateletpb.ExternalVolumeSource{
+				StorageVolumeId: vol.csi.GetVolumeId(),
+				VolumeType:      vol.csi.GetDriverName(),
+				VolumeContext:   vol.csi.GetVolumeContext(),
+			},
+		})
 	}
 	return spec
 }

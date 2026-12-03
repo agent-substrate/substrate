@@ -349,7 +349,7 @@ func (w *WorkerWorkflow) reclaimActorStateOnNode(ctx context.Context, worker *at
 		ActorUid:              actor.GetMetadata().GetUid(),
 		ActorTemplateAtespace: actor.GetActorTemplate().GetAtespace(),
 		ActorTemplateName:     actor.GetActorTemplate().GetName(),
-		Spec:                  fallbackWorkloadSpec(w.gates, volumes),
+		Spec:                  fallbackWorkloadSpec(volumes),
 	})
 	switch status.Code(err) {
 	case codes.OK:

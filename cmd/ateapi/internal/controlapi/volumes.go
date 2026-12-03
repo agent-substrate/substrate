@@ -126,7 +126,17 @@ func recordActorVolumes(ctx context.Context, volumeStore externalVolumeStore, ac
 		}
 		volumeRef := provisionedExternalVolumeRef(actor, vol.GetName())
 		record := &ateapi.ExternalVolume{Metadata: &ateapi.ResourceMetadata{Atespace: volumeRef.Atespace, Name: volumeRef.Name}}
-		if _, err := volumeStore.CreateExternalVolume(ctx, record); err != nil && !errors.Is(err, store.ErrAlreadyExists) {
+		_, err := volumeStore.CreateExternalVolume(ctx, record)
+		if errors.Is(err, store.ErrAlreadyExists) {
+			// Only a record this actor left behind is reused. That one has no
+			// CSI volume, because the actor references its record before the
+			// volume is provisioned.
+			var stored *ateapi.ExternalVolume
+			if stored, err = volumeStore.GetExternalVolume(ctx, volumeRef); err == nil && stored.GetStatus().GetCsi() != nil {
+				return nil, apierror.FailedPrecondition("ExternalVolume %s already records a volume", volumeRef)
+			}
+		}
+		if err != nil {
 			return nil, apierror.Internal("while recording ExternalVolume %s: %v", volumeRef, err)
 		}
 		recorded := proto.CloneOf(vol)

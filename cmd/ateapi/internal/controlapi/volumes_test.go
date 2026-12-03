@@ -255,9 +255,26 @@ func TestRecordActorVolumes(t *testing.T) {
 			// record behind; the retry reuses it.
 			name:        "record left by an earlier attempt is reused",
 			volumes:     []*ateapi.ActorExternalVolume{{Name: "data-vol"}},
-			existing:    externalVolumeRecord(dataRecord, "mock-standard", "disk-data", nil),
+			existing:    bareRecord(dataRecord),
 			wantRes:     []*ateapi.ActorExternalVolume{recordedVolume(base, "data-vol")},
+			wantRecords: []*ateapi.ExternalVolume{bareRecord(dataRecord)},
+		},
+		{
+			// The actor references its record before the volume is
+			// provisioned, so a record with a CSI volume is not one it left.
+			name:        "record that already holds a volume is not reused",
+			volumes:     []*ateapi.ActorExternalVolume{{Name: "data-vol"}},
+			existing:    externalVolumeRecord(dataRecord, "mock-standard", "disk-data", nil),
+			wantCode:    codes.FailedPrecondition,
 			wantRecords: []*ateapi.ExternalVolume{externalVolumeRecord(dataRecord, "mock-standard", "disk-data", nil)},
+		},
+		{
+			name:        "read of the existing record fails",
+			volumes:     []*ateapi.ActorExternalVolume{{Name: "data-vol"}},
+			existing:    bareRecord(dataRecord),
+			store:       failingExternalVolumeStore{getErr: errors.New("connection reset")},
+			wantCode:    codes.Internal,
+			wantRecords: []*ateapi.ExternalVolume{bareRecord(dataRecord)},
 		},
 		{
 			name:     "create fails",
