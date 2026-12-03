@@ -35,8 +35,9 @@ func (p *Persistence) CreateExternalVolumeReferencePolicy(ctx context.Context, v
 		return nil, fmt.Errorf("marshaling reference policy: %w", err)
 	}
 	_, err = p.pool.Exec(ctx, `
-		INSERT INTO external_volume_reference_policies (atespace, volume_name, uid, version, proto)
-		VALUES ($1, $2, $3, $4, $5)`, volumeRef.Atespace, volumeRef.Name, dbPolicy.GetMetadata().GetUid(), dbPolicy.GetMetadata().GetVersion(), protoBytes)
+		INSERT INTO external_volume_reference_policies (atespace, volume_name, uid, version, proto, atespaces, all_atespaces)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`, volumeRef.Atespace, volumeRef.Name, dbPolicy.GetMetadata().GetUid(), dbPolicy.GetMetadata().GetVersion(), protoBytes,
+		referencePolicyAtespaceNames(dbPolicy), dbPolicy.GetAllAtespaces())
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, store.ErrAlreadyExists
@@ -76,9 +77,10 @@ func (p *Persistence) UpdateExternalVolumeReferencePolicy(ctx context.Context, v
 		return nil, fmt.Errorf("marshaling updated reference policy: %w", err)
 	}
 	commandTag, err := p.pool.Exec(ctx, `
-		UPDATE external_volume_reference_policies SET version = $1, proto = $2
-		WHERE atespace = $3 AND volume_name = $4 AND uid = $5 AND version = $6`,
-		dbPolicy.GetMetadata().GetVersion(), protoBytes, volumeRef.Atespace, volumeRef.Name, currentUID, currentVersion)
+		UPDATE external_volume_reference_policies SET version = $1, proto = $2, atespaces = $3, all_atespaces = $4
+		WHERE atespace = $5 AND volume_name = $6 AND uid = $7 AND version = $8`,
+		dbPolicy.GetMetadata().GetVersion(), protoBytes, referencePolicyAtespaceNames(dbPolicy), dbPolicy.GetAllAtespaces(),
+		volumeRef.Atespace, volumeRef.Name, currentUID, currentVersion)
 	if err != nil {
 		return nil, fmt.Errorf("updating reference policy for %s: %w", volumeRef, err)
 	}
@@ -114,6 +116,16 @@ func (p *Persistence) DeleteExternalVolumeReferencePolicy(ctx context.Context, v
 	}
 	deleted.Metadata.DeleteTime = timestamppb.Now()
 	return deleted, nil
+}
+
+// referencePolicyAtespaceNames returns the names in policy.atespaces for the
+// atespaces column. It is never nil, since the column is NOT NULL.
+func referencePolicyAtespaceNames(policy *ateapi.ReferencePolicy) []string {
+	names := make([]string, 0, len(policy.GetAtespaces()))
+	for _, ref := range policy.GetAtespaces() {
+		names = append(names, ref.GetName())
+	}
+	return names
 }
 
 func getReferencePolicyRow(ctx context.Context, q querier, volumeRef resources.ExternalVolumeRef) (*ateapi.ReferencePolicy, error) {

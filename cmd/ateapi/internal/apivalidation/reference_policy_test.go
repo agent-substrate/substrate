@@ -87,6 +87,16 @@ func TestValidateCreateExternalVolumeReferencePolicyRequest(t *testing.T) {
 			r.ReferencePolicy.Atespaces = []*ateapi.ObjectRef{}
 		},
 	}, {
+		name: "all_atespaces",
+		mutate: func(r *ateapi.CreateExternalVolumeReferencePolicyRequest) {
+			r.ReferencePolicy.Atespaces = nil
+			r.ReferencePolicy.AllAtespaces = true
+		},
+	}, {
+		name:   "all_atespaces with atespaces",
+		mutate: func(r *ateapi.CreateExternalVolumeReferencePolicyRequest) { r.ReferencePolicy.AllAtespaces = true },
+		want:   field.ErrorList{field.Forbidden(atespacesPath, "")},
+	}, {
 		name:   "too many atespaces",
 		mutate: func(r *ateapi.CreateExternalVolumeReferencePolicyRequest) { r.ReferencePolicy.Atespaces = tooMany },
 		want:   field.ErrorList{field.TooMany(atespacesPath, 1001, 1000).WithOrigin("maxItems")},
@@ -157,6 +167,10 @@ func TestValidateUpdateExternalVolumeReferencePolicyRequest(t *testing.T) {
 	}, {
 		name:   "empty atespaces",
 		mutate: func(r *ateapi.UpdateExternalVolumeReferencePolicyRequest) { r.ReferencePolicy.Atespaces = nil },
+	}, {
+		name:   "all_atespaces with atespaces",
+		mutate: func(r *ateapi.UpdateExternalVolumeReferencePolicyRequest) { r.ReferencePolicy.AllAtespaces = true },
+		want:   field.ErrorList{field.Forbidden(field.NewPath("reference_policy", "atespaces"), "")},
 	}}
 	gates := preview.NewForTest(t)
 	for _, tc := range tests {

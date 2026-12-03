@@ -44,25 +44,27 @@ func ValidateDeleteExternalVolumeReferencePolicyRequest(ctx context.Context, gat
 }
 
 func ValidateCustom_CreateExternalVolumeReferencePolicyRequest(_ context.Context, _ operation.Operation, p *field.Path, req, _ *ateapi.CreateExternalVolumeReferencePolicyRequest) field.ErrorList {
-	return validateReferencePolicyParentAtespace(req.GetExternalVolume(), req.GetReferencePolicy(), p)
+	return validateReferencePolicyRequest(req.GetExternalVolume(), req.GetReferencePolicy(), p)
 }
 
 func ValidateCustom_UpdateExternalVolumeReferencePolicyRequest(_ context.Context, _ operation.Operation, p *field.Path, req, _ *ateapi.UpdateExternalVolumeReferencePolicyRequest) field.ErrorList {
-	return validateReferencePolicyParentAtespace(req.GetExternalVolume(), req.GetReferencePolicy(), p)
+	return validateReferencePolicyRequest(req.GetExternalVolume(), req.GetReferencePolicy(), p)
 }
 
-func validateReferencePolicyParentAtespace(parent *ateapi.ObjectRef, policy *ateapi.ReferencePolicy, p *field.Path) field.ErrorList {
+// validateReferencePolicyRequest requires the policy's atespace to match the
+// parent's, and atespaces to be empty when all_atespaces is set.
+func validateReferencePolicyRequest(parent *ateapi.ObjectRef, policy *ateapi.ReferencePolicy, p *field.Path) field.ErrorList {
+	var errs field.ErrorList
 	parentAtespace := parent.GetAtespace()
 	policyAtespace := policy.GetMetadata().GetAtespace()
-	if parentAtespace == "" || policyAtespace == "" {
-		return nil // regular DV will handle it
+	// Regular DV reports a missing atespace.
+	if parentAtespace != "" && policyAtespace != "" && parentAtespace != policyAtespace {
+		errs = append(errs, field.Invalid(p.Child("reference_policy", "metadata", "atespace"), policyAtespace, "must match external_volume.atespace"))
 	}
-	if parentAtespace != policyAtespace {
-		return field.ErrorList{
-			field.Invalid(p.Child("reference_policy", "metadata", "atespace"), policyAtespace, "must match external_volume.atespace"),
-		}
+	if policy.GetAllAtespaces() && len(policy.GetAtespaces()) > 0 {
+		errs = append(errs, field.Forbidden(p.Child("reference_policy", "atespaces"), "must be empty when all_atespaces is set"))
 	}
-	return nil
+	return errs
 }
 
 // ValidateCustom_ReferencePolicy_Atespaces rejects an atespace field in each
