@@ -15,7 +15,7 @@
 package imagecache
 
 // Size accounting and last-use recording: the data foundations for cache
-// eviction. Both facts live in the filesystem — a per-layer "size" file
+// eviction. Both facts live in the filesystem — a per-layer "allocated" file
 // and the image record's mtime — so they survive atelet restarts without
 // in-memory state.
 
@@ -23,7 +23,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -32,7 +31,17 @@ import (
 	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"golang.org/x/sys/unix"
 )
+
+// statBlockSize is the size of one st_blocks unit. Linux and macOS count
+// st_blocks in 512-byte units, not in the filesystem's block size.
+const statBlockSize = 512
+
+// allocatedUnknown stands in for a layer's allocated bytes when unpack
+// couldn't measure every entry, so no allocated file is written and the lazy
+// backfill measures the layer later.
+const allocatedUnknown = -1
 
 // countingReader counts bytes read through it.
 type countingReader struct {
@@ -55,8 +64,8 @@ func (s *Store) touchRecord(digest v1.Hash) {
 	}
 }
 
-// layerSize returns the layer's recorded byte count, backfilling the size
-// file for layers unpacked before sizes were recorded.
+// layerSize returns the layer's recorded allocated bytes, backfilling the
+// record for layers unpacked before it existed.
 func (s *Store) layerSize(layerDir string) (int64, error) {
 	if n, ok, err := recordedLayerSize(layerDir); err != nil || ok {
 		return n, err
@@ -67,7 +76,7 @@ func (s *Store) layerSize(layerDir string) (int64, error) {
 	// could rewind a concurrent ensureLayer reuse-touch and defeat
 	// retireLayer's freshness veto. The bump just makes a freshly
 	// backfilled layer read as recently used for one min-age window.
-	_ = os.WriteFile(filepath.Join(layerDir, layerSizeFileName), []byte(strconv.FormatInt(total, 10)+"\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(layerDir, layerAllocatedFileName), []byte(strconv.FormatInt(total, 10)+"\n"), 0o600)
 	return total, nil
 }
 
@@ -80,10 +89,10 @@ func (s *Store) layerSizeReadOnly(layerDir string) (int64, error) {
 	return walkLayerSize(layerDir), nil
 }
 
-// recordedLayerSize reads the layer's size file. ok is false when the file
-// is absent or corrupt (the caller falls back to walking the tree).
+// recordedLayerSize reads the layer's allocated-bytes file. ok is false when
+// the file is absent or corrupt (the caller falls back to walking the tree).
 func recordedLayerSize(layerDir string) (n int64, ok bool, err error) {
-	b, err := os.ReadFile(filepath.Join(layerDir, layerSizeFileName))
+	b, err := os.ReadFile(filepath.Join(layerDir, layerAllocatedFileName))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return 0, false, nil
@@ -97,35 +106,77 @@ func recordedLayerSize(layerDir string) (n int64, ok bool, err error) {
 	return n, true, nil
 }
 
-// walkLayerSize sums regular-file sizes under the layer's fs tree.
+// walkLayerSize returns the allocated bytes of the layer's fs tree.
 func walkLayerSize(layerDir string) int64 {
-	var total int64
-	fsRoot := filepath.Join(layerDir, layerFSDirName)
-	// The callback swallows every error (skip-and-under-count contract),
-	// so WalkDir cannot return one.
-	_ = filepath.WalkDir(fsRoot, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			// Images legitimately ship unreadable dirs (0111, 0000) and
-			// atelet lacks CAP_DAC_READ_SEARCH, so skip and under-count
-			// rather than abort.
-			if p != fsRoot && d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
-			return nil
-		}
-		if d.Type().IsRegular() {
-			if info, err := d.Info(); err == nil {
-				total += info.Size()
-			}
-		}
-		return nil
-	})
+	root, err := os.OpenRoot(filepath.Join(layerDir, layerFSDirName))
+	if err != nil {
+		return 0
+	}
+	defer root.Close()
+	total, _ := allocatedBytes(root)
 	return total
 }
 
-// CacheSize returns the sum of recorded sizes of every layer in the pool
-// (the accounting behind --image-cache-max-bytes, distinct from volume
-// usage).
+// allocatedBytes sums the disk blocks allocated to every entry in root,
+// directories included, counting each inode once so hardlinks count once.
+// Blocks, not file sizes, because GC compares the result with statfs.
+//
+// It reads directories through root rather than root.FS(), which rejects
+// names that are not valid UTF-8 and tar allows. It stats each entry relative
+// to its open directory, so only directories are opened by path. An entry it
+// can't read is skipped and complete is false. Images ship unreadable dirs
+// (0111, 0000) and atelet lacks CAP_DAC_READ_SEARCH, so it under-counts
+// rather than aborts.
+func allocatedBytes(root *os.Root) (total int64, complete bool) {
+	complete = true
+	seen := map[[2]uint64]bool{}
+	count := func(stat *unix.Stat_t) {
+		key := [2]uint64{uint64(stat.Dev), stat.Ino}
+		if !seen[key] {
+			seen[key] = true
+			total += stat.Blocks * statBlockSize
+		}
+	}
+	for pending := []string{"."}; len(pending) > 0; {
+		name := pending[len(pending)-1]
+		pending = pending[:len(pending)-1]
+		dir, err := root.Open(name)
+		if err != nil {
+			complete = false
+			continue
+		}
+		fd := int(dir.Fd())
+		if name == "." {
+			var stat unix.Stat_t
+			if err := unix.Fstat(fd, &stat); err != nil {
+				complete = false
+			} else {
+				count(&stat)
+			}
+		}
+		// A failed read still returns the names read before it.
+		names, err := dir.Readdirnames(-1)
+		if err != nil {
+			complete = false
+		}
+		for _, entryName := range names {
+			var stat unix.Stat_t
+			if err := unix.Fstatat(fd, entryName, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+				complete = false
+				continue
+			}
+			count(&stat)
+			if stat.Mode&unix.S_IFMT == unix.S_IFDIR {
+				pending = append(pending, filepath.Join(name, entryName))
+			}
+		}
+		dir.Close()
+	}
+	return total, complete
+}
+
+// CacheSize returns the sum of every layer's recorded allocated bytes (the
+// accounting behind --image-cache-max-bytes, distinct from volume usage).
 func (s *Store) CacheSize() (int64, error) {
 	entries, err := os.ReadDir(s.layersDir())
 	if err != nil {

@@ -16,14 +16,19 @@ package imagecache
 
 import (
 	"archive/tar"
+	"bytes"
 	"context"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"golang.org/x/sys/unix"
 )
 
 // backdate shifts path's mtime age into the past.
@@ -54,9 +59,13 @@ func TestLayerSizeRecordedAndBackfilled(t *testing.T) {
 	store := newTestStore(t)
 	img := mustEnsure(t, store, ref)
 
-	sizePath := filepath.Join(img.LayerDirs[0], layerSizeFileName)
-	if _, err := os.Stat(sizePath); err != nil {
+	// The tar-stream size is still written, for older atelets.
+	if _, err := os.Stat(filepath.Join(img.LayerDirs[0], layerSizeFileName)); err != nil {
 		t.Fatalf("size file not written at unpack: %v", err)
+	}
+	sizePath := filepath.Join(img.LayerDirs[0], layerAllocatedFileName)
+	if _, err := os.Stat(sizePath); err != nil {
+		t.Fatalf("allocated file not written at unpack: %v", err)
 	}
 	recorded, err := store.layerSize(img.LayerDirs[0])
 	if err != nil {
@@ -66,10 +75,8 @@ func TestLayerSizeRecordedAndBackfilled(t *testing.T) {
 		t.Errorf("recorded size = %d, want >= 4096 (content bytes)", recorded)
 	}
 
-	// Backfill: delete the size file (simulating a pre-size-file layer) and
-	// backdate the dir, since the delete itself bumps its mtime. Backfill
-	// counts file content bytes, so it may be smaller than the unpack-time
-	// tar-stream count; both are valid optimistic estimates.
+	// Backfill: delete the allocated file (simulating a layer from an older
+	// atelet) and backdate the dir, since the delete itself bumps its mtime.
 	if err := os.Remove(sizePath); err != nil {
 		t.Fatal(err)
 	}
@@ -79,8 +86,8 @@ func TestLayerSizeRecordedAndBackfilled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("layerSize backfill: %v", err)
 	}
-	if refilled < 4096 {
-		t.Errorf("backfilled size = %d, want >= 4096", refilled)
+	if refilled != recorded {
+		t.Errorf("backfilled size = %d, want %d (the size recorded at unpack)", refilled, recorded)
 	}
 	if _, err := os.Stat(sizePath); err != nil {
 		t.Errorf("backfill did not rewrite the size file: %v", err)
@@ -172,8 +179,8 @@ func TestLayerSizeBackfillSkipsUnreadableDirs(t *testing.T) {
 	}
 
 	// The size file must still be written, so the walk happens once ever.
-	if _, err := os.Stat(filepath.Join(dir, layerSizeFileName)); err != nil {
-		t.Errorf("backfill did not persist a size file: %v", err)
+	if _, err := os.Stat(filepath.Join(dir, layerAllocatedFileName)); err != nil {
+		t.Errorf("backfill did not persist an allocated file: %v", err)
 	}
 	total, err := store.CacheSize()
 	if err != nil {
@@ -181,5 +188,226 @@ func TestLayerSizeBackfillSkipsUnreadableDirs(t *testing.T) {
 	}
 	if total < 4096 {
 		t.Errorf("CacheSize = %d, want >= 4096: layer omitted from the pool total", total)
+	}
+}
+
+// unpackAllocated unpacks entries into a fresh dir and returns the allocated
+// bytes unpackLayer reports.
+func unpackAllocated(t *testing.T, entries []tarEntry) int64 {
+	t.Helper()
+	dir := t.TempDir()
+	// Plain os.RemoveAll (t.TempDir's cleanup) can't delete under a 0111 dir.
+	t.Cleanup(func() {
+		if err := RemoveAllWritable(dir); err != nil {
+			t.Errorf("RemoveAllWritable: %v", err)
+		}
+	})
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	_, allocated, err := unpackLayer(context.Background(), bytes.NewReader(buildTar(t, entries)), root)
+	if err != nil {
+		t.Fatalf("unpackLayer: %v", err)
+	}
+	return allocated
+}
+
+func TestUnpackRecordsAllocatedBytes(t *testing.T) {
+	body := strings.Repeat("x", 64<<10)
+	base := unpackAllocated(t, []tarEntry{
+		{name: "a", typeflag: tar.TypeReg, body: body},
+	})
+	if base < int64(len(body)) {
+		t.Fatalf("allocated = %d, want >= %d", base, len(body))
+	}
+
+	for _, tc := range []struct {
+		name      string
+		linuxOnly bool
+		entries   []tarEntry
+		want      []tarEntry
+	}{{
+		name: "hardlink counts once",
+		entries: []tarEntry{
+			{name: "a", typeflag: tar.TypeReg, body: body},
+			{name: "b", typeflag: tar.TypeLink, linkname: "a"},
+		},
+		want: []tarEntry{{name: "a", typeflag: tar.TypeReg, body: body}},
+	}, {
+		name: "replaced entry not counted",
+		entries: []tarEntry{
+			{name: "a", typeflag: tar.TypeReg, body: strings.Repeat("y", 1<<20)},
+			{name: "a", typeflag: tar.TypeReg, body: body},
+		},
+		want: []tarEntry{{name: "a", typeflag: tar.TypeReg, body: body}},
+	}, {
+		name: "unreadable dir counted",
+		entries: []tarEntry{
+			{name: "d/", typeflag: tar.TypeDir, mode: 0o111},
+			{name: "d/a", typeflag: tar.TypeReg, body: body},
+		},
+		want: []tarEntry{
+			{name: "d/", typeflag: tar.TypeDir},
+			{name: "d/a", typeflag: tar.TypeReg, body: body},
+		},
+	}, {
+		name:      "non-UTF-8 dir counted",
+		linuxOnly: true,
+		entries: []tarEntry{
+			{name: "caf\xe9/", typeflag: tar.TypeDir},
+			{name: "caf\xe9/a", typeflag: tar.TypeReg, body: body},
+		},
+		want: []tarEntry{
+			{name: "d/", typeflag: tar.TypeDir},
+			{name: "d/a", typeflag: tar.TypeReg, body: body},
+		},
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.linuxOnly && runtime.GOOS != "linux" {
+				t.Skip("macOS filesystems reject names that are not valid UTF-8")
+			}
+			if got, want := unpackAllocated(t, tc.entries), unpackAllocated(t, tc.want); got != want {
+				t.Errorf("allocated = %d, want %d", got, want)
+			}
+		})
+	}
+}
+
+// statBlocks sums st_blocks * 512 over every entry under dir, counting each
+// inode once, as a check on allocatedBytes that shares none of its code. It
+// returns the totals for files and for directories.
+func statBlocks(t *testing.T, dir string) (files, dirs int64) {
+	t.Helper()
+	seen := map[[2]uint64]bool{}
+	err := filepath.WalkDir(dir, func(path string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		var stat unix.Stat_t
+		if err := unix.Lstat(path, &stat); err != nil {
+			return err
+		}
+		key := [2]uint64{uint64(stat.Dev), stat.Ino}
+		if seen[key] {
+			return nil
+		}
+		seen[key] = true
+		if entry.IsDir() {
+			dirs += stat.Blocks * 512
+		} else {
+			files += stat.Blocks * 512
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walking %q: %v", dir, err)
+	}
+	return files, dirs
+}
+
+// writeOneByteFiles writes count 1-byte files into dir, creating it.
+func writeOneByteFiles(t *testing.T, dir string, count int) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for i := range count {
+		if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("f%d", i)), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestAllocatedBytesCountsBlocks checks that allocatedBytes counts allocated
+// blocks, not file sizes. Each 1-byte file takes a whole block, so the
+// allocated total is far above the bytes written.
+func TestAllocatedBytesCountsBlocks(t *testing.T) {
+	tests := []struct {
+		name      string
+		linuxOnly bool
+		// build writes the tree and returns the bytes it wrote.
+		build func(t *testing.T, dir string) int64
+	}{{
+		name: "many 1-byte files",
+		build: func(t *testing.T, dir string) int64 {
+			writeOneByteFiles(t, dir, 200)
+			return 200
+		},
+	}, {
+		name: "nested directories",
+		build: func(t *testing.T, dir string) int64 {
+			for i := range 50 {
+				writeOneByteFiles(t, filepath.Join(dir, fmt.Sprintf("d%d", i), "sub"), 1)
+			}
+			return 50
+		},
+	}, {
+		name:      "non-UTF-8 directory",
+		linuxOnly: true,
+		build: func(t *testing.T, dir string) int64 {
+			writeOneByteFiles(t, filepath.Join(dir, "caf\xe9"), 100)
+			return 100
+		},
+	}}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.linuxOnly && runtime.GOOS != "linux" {
+				t.Skip("macOS filesystems reject names that are not valid UTF-8")
+			}
+			dir := t.TempDir()
+			written := tc.build(t, dir)
+			root, err := os.OpenRoot(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+
+			got, complete := allocatedBytes(root)
+			if !complete {
+				t.Error("allocatedBytes reported a skipped entry, want none")
+			}
+			files, dirs := statBlocks(t, dir)
+			if got != files+dirs {
+				t.Errorf("allocatedBytes = %d, want %d (files %d + directories %d)", got, files+dirs, files, dirs)
+			}
+			if got <= written {
+				t.Errorf("allocatedBytes = %d, want more than the %d bytes written", got, written)
+			}
+			if dirs == 0 {
+				t.Log("this filesystem allocates no blocks for directories, so directory blocks aren't checked")
+			} else if got-files != dirs {
+				t.Errorf("directory blocks counted = %d, want %d", got-files, dirs)
+			}
+		})
+	}
+}
+
+// TestAllocatedBytesReportsSkips checks that an entry the walk can't read
+// makes it report an incomplete total, so unpack leaves the size to the
+// backfill instead of saving a short one.
+func TestAllocatedBytesReportsSkips(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads directories without read permission")
+	}
+	dir := t.TempDir()
+	writeOneByteFiles(t, filepath.Join(dir, "locked"), 10)
+	files, dirs := statBlocks(t, dir)
+	if err := os.Chmod(filepath.Join(dir, "locked"), 0o111); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "locked"), 0o755) })
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	got, complete := allocatedBytes(root)
+	if complete {
+		t.Error("allocatedBytes reported a complete walk past an unreadable directory")
+	}
+	if got >= files+dirs {
+		t.Errorf("allocatedBytes = %d, want less than the full %d, since the locked files are skipped", got, files+dirs)
 	}
 }
