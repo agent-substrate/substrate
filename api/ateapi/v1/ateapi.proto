@@ -99,7 +99,10 @@ service Control {
   // * Called by the egress gateway when actor client certificate injection is
   // configured for outbound requests.
   rpc MintActorCertificate(MintActorCertificateRequest) returns (MintActorCertificateResponse) {
-    option (method).resource = "Actor";
+    option (method) = {
+      resource : "Actor"
+      preview_gate : {name : "EgressClientCertificates"}
+    };
   }
 
   // Tag the external snapshot a suspended Actor holds. The tag gets its own
@@ -767,16 +770,17 @@ message HttpsRule {
   // They are applied only when this is the deciding rule.
   //
   // +k8s:optional
-  HttpsUpstreamTlsEffects tls_effects = 4;
+  // +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
+  HttpsUpstreamTlsEffects tls_effects = 4
+      [ (field).preview_gate.name = "EgressClientCertificates" ];
 }
 
 // HttpsUpstreamTlsEffects configures upstream TLS for an HTTPS rule.
 message HttpsUpstreamTlsEffects {
   // Selects the client certificate the gateway presents when it originates TLS
   // to the request's destination.
-  // No client certificate is presented when unset.
   //
-  // +k8s:optional
+  // +k8s:required
   ClientCertificateSource client_certificate = 1;
 }
 
@@ -789,6 +793,7 @@ message ClientCertificateSource {
   ActorClientCertificateSource actor_certificate = 1;
 
   // Resolve the certificate chain and private key from a credential provider.
+  // Use of this field is discouraged as it involves sending private keys over the wire.
   //
   // +k8s:optional
   // +k8s:unionMember
@@ -2509,10 +2514,13 @@ message MintActorJwtRequest {
   // SHA-256 digest of the DER-encoded upstream leaf client certificate.
   // When set, the JWT is bound to this certificate through `cnf.x5t#S256`.
   //
-  // +k8s:optional
   // The custom validator enforces exactly 32 bytes when nonempty.
+  //
+  // +k8s:optional
   // +k8s:customValidation # exact digest length
-  bytes client_certificate_sha256 = 4;
+  // +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
+  bytes client_certificate_sha256 = 4
+      [ (field).preview_gate.name = "EgressClientCertificates" ];
 }
 
 // Response message for MintActorJwt.
@@ -2545,6 +2553,9 @@ message MintActorJwtResponse {
 
 // Request message for MintActorCertificate.
 message MintActorCertificateRequest {
+  reserved 2;
+  reserved "actor_uid";
+
   // The actor for which the certificate should be issued.
   //
   // Must be a valid actor that currently exists according to the actor store.
@@ -2553,19 +2564,26 @@ message MintActorCertificateRequest {
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
 
-  // The UID of the actor --- used to guard against deletion and recreation of
-  // an actor with the same name.
-  //
-  // +k8s:required
-  // +k8s:format=k8s-uuid
-  string actor_uid = 2;
-
   // Request contains DER encoded bytes of an X.509 certificate signing
   // request. The signer verifies its signature and uses only its public key.
   //
   // +k8s:required
   // +k8s:maxBytes=16384
   bytes certificate_signing_request = 3;
+
+  // Preconditions for issuing the certificate.
+  //
+  // +k8s:required
+  MintActorCertificateOptions options = 4;
+}
+
+// MintActorCertificateOptions identifies the expected actor incarnation.
+message MintActorCertificateOptions {
+  // UID of the actor for which the certificate should be issued.
+  //
+  // +k8s:required
+  // +k8s:format=k8s-uuid
+  string actor_uid = 1;
 }
 
 // Response message for MintActorCertificate.

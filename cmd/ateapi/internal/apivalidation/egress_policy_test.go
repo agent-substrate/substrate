@@ -209,7 +209,7 @@ func TestValidateCreateActorEgressPolicyRequest(t *testing.T) {
 			field.Invalid(field.NewPath("egress_policy", "metadata", "atespace"), "other", "must match actor.atespace"),
 		},
 	}}
-	gates := preview.NewForTest(t)
+	gates := preview.NewForTest(t, string(preview.GateEgressClientCertificates))
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			assertValidateErr(t, ValidateCreateActorEgressPolicyRequest(context.Background(), gates, tc.req), tc.want)
@@ -236,6 +236,7 @@ func TestValidateClientCertificateSource(t *testing.T) {
 	}{
 		{name: "actor certificate", source: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{}}},
 		{name: "provider certificate", source: &ateapi.ClientCertificateSource{CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{CredentialUri: "ate-secret://k8s.io/default/ns/cert/client.pem"}}},
+		{name: "missing client certificate", wantErr: true},
 		{name: "missing source", source: &ateapi.ClientCertificateSource{}, wantErr: true},
 		{name: "both sources", source: &ateapi.ClientCertificateSource{
 			ActorCertificate:         &ateapi.ActorClientCertificateSource{},
@@ -245,7 +246,7 @@ func TestValidateClientCertificateSource(t *testing.T) {
 		{name: "invalid provider URI", source: &ateapi.ClientCertificateSource{CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{CredentialUri: "https://example.com/client.pem"}}, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			errs := ValidateCreateActorEgressPolicyRequest(context.Background(), preview.NewForTest(t), req(tt.source))
+			errs := ValidateCreateActorEgressPolicyRequest(context.Background(), preview.NewForTest(t, string(preview.GateEgressClientCertificates)), req(tt.source))
 			if got := len(errs) != 0; got != tt.wantErr {
 				t.Fatalf("validation errors = %v, want error = %v", errs, tt.wantErr)
 			}

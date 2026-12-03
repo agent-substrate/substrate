@@ -30,6 +30,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/testing/protocmp"
 
@@ -3643,11 +3644,12 @@ func TestMintActorJwt(t *testing.T) {
 		t.Fatal("JWT without a certificate digest contains cnf")
 	}
 	req.ClientCertificateSha256 = []byte{1}
-	if _, err := h.EgressGateway().MintActorJwt(t.Context(), req); status.Code(err) != codes.InvalidArgument {
+	ctx := metadata.AppendToOutgoingContext(t.Context(), preview.Header, "true")
+	if _, err := h.EgressGateway().MintActorJwt(ctx, req); status.Code(err) != codes.InvalidArgument {
 		t.Fatalf("minting with a short digest: %v, want InvalidArgument", err)
 	}
 	req.ClientCertificateSha256 = make([]byte, 32)
-	resp, err = h.EgressGateway().MintActorJwt(t.Context(), req)
+	resp, err = h.EgressGateway().MintActorJwt(ctx, req)
 	if err != nil {
 		t.Fatalf("minting certificate-bound actor JWT: %v", err)
 	}
