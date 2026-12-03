@@ -158,14 +158,19 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 			if csi == nil {
 				return fmt.Errorf("%w: %s", errVolumeNotProvisioned, vol.GetName())
 			}
+			var secret *ateletpb.NodePublishSecretRef
+			if ref := csi.GetNodePublishSecretRef(); ref != nil {
+				secret = &ateletpb.NodePublishSecretRef{Namespace: ref.GetNamespace(), Name: ref.GetName()}
+			}
 			workloadSpec.Volumes = append(workloadSpec.Volumes, &ateletpb.Volume{
 				Name: vol.GetName(),
 				External: &ateletpb.ExternalVolumeSource{
-					StorageVolumeId: csi.GetVolumeId(),
-					DriverName:      csi.GetDriverName(),
-					VolumeContext:   csi.GetVolumeContext(),
-					PublishContext:  volumePublishContexts[vol.GetName()],
-					MountOptions:    csi.GetMountOptions(),
+					NodePublishSecretRef: secret,
+					StorageVolumeId:      csi.GetVolumeId(),
+					DriverName:           csi.GetDriverName(),
+					VolumeContext:        csi.GetVolumeContext(),
+					PublishContext:       volumePublishContexts[vol.GetName()],
+					MountOptions:         csi.GetMountOptions(),
 				},
 			})
 		}

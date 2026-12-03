@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"path/filepath"
@@ -30,6 +31,9 @@ import (
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/volume"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kubefake "k8s.io/client-go/kubernetes/fake"
 )
 
 type mountCall struct {
@@ -37,6 +41,7 @@ type mountCall struct {
 	targetPath       string
 	attributes       map[string]string
 	volumeMountGroup string
+	secrets          map[string]string
 	mountOptions     []string
 }
 
@@ -56,6 +61,7 @@ func (f *fakeWorkerPlugin) MountVolume(ctx context.Context, req volume.MountVolu
 		targetPath:       req.TargetPath,
 		attributes:       req.VolumeContext,
 		volumeMountGroup: req.VolumeMountGroup,
+		secrets:          req.NodePublishSecrets,
 		mountOptions:     req.MountOptions,
 	})
 	if f.mountErrs != nil {
@@ -186,6 +192,66 @@ func TestMountExternalVolumes(t *testing.T) {
 		Name:       "durable-1",
 		DurableDir: &ateletpb.DurableDirVolumeSource{},
 	}
+
+	t.Run("publish secret is read on each mount", func(t *testing.T) {
+		useTempNodeDirs(t)
+		const ns, name = "storage", "workspace"
+		ctx := t.Context()
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: name},
+			Data:       map[string][]byte{"configData": []byte("old")},
+		}
+		api := kubefake.NewSimpleClientset(secret.DeepCopy()).CoreV1()
+		plugin := &fakeWorkerPlugin{}
+		node := &Atelet{
+			volumeSecrets: api,
+			volumePlugins: map[string]volume.VolumePluginWorkerPlane{"mock-driver": plugin},
+		}
+		ext := &ateletpb.Volume{
+			Name: "workspace",
+			External: &ateletpb.ExternalVolumeSource{
+				DriverName: "mock-driver", StorageVolumeId: "remote-id",
+				NodePublishSecretRef: &ateletpb.NodePublishSecretRef{Namespace: ns, Name: name},
+			},
+		}
+		mount := func() error { return node.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{ext}, nil) }
+		mountWith := func(value string) {
+			t.Helper()
+			if err := mount(); err != nil {
+				t.Fatal(err)
+			}
+			if got := plugin.mountCalls[len(plugin.mountCalls)-1].secrets; !maps.Equal(got, map[string]string{"configData": value}) {
+				t.Fatal("unexpected publish credentials")
+			}
+		}
+		update := func() {
+			t.Helper()
+			if _, err := api.Secrets(ns).Update(ctx, secret, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		mountWith("old")
+		secret.Data["configData"] = []byte("rotated")
+		update()
+		mountWith("rotated")
+		secret.Annotations = map[string]string{"ate.dev/csi-driver": "other-driver"}
+		update()
+		if err := mount(); err == nil {
+			t.Fatal("accepted a Secret scoped to a different driver")
+		}
+		ext.External.NodePublishSecretRef.Name = "missing"
+		if err := mount(); err == nil {
+			t.Fatal("mounted without the requested Secret")
+		}
+		ext.External.NodePublishSecretRef = nil
+		ext.External.VolumeContext = map[string]string{"csi.storage.k8s.io/node-publish-secret-name": name}
+		if err := mount(); err == nil {
+			t.Fatal("mounted with an unresolved Secret reference")
+		}
+		if len(plugin.mountCalls) != 2 {
+			t.Fatal("publish called after credential lookup failed")
+		}
+	})
 
 	t.Run("success mounts external volumes and creates mount directory", func(t *testing.T) {
 		useTempNodeDirs(t)

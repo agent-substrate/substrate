@@ -32,8 +32,10 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/store/storetest"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/preview"
+	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/volume"
+	"go.ate.dev/substrate/internal/volume/csi"
 )
 
 // volumeTestActor is the actor the volume tests provision for, in the
@@ -1105,6 +1107,7 @@ func TestResolveExternalVolumeClass(t *testing.T) {
 func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 	ctx := context.Background()
 	tmpl := &ateapi.ActorTemplate{
+		Containers: []*ateapi.Container{{VolumeMounts: []*ateapi.VolumeMount{{Name: "data-vol", MountPath: "/data"}}}},
 		Volumes: []*ateapi.Volume{{
 			Name: "data-vol",
 			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
@@ -1117,8 +1120,12 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 		classes: map[string]*ateapi.ExternalVolumeClass{
 			"gold": {
 				Csi: &ateapi.CsiExternalVolumeClass{
-					CsiDriver:    &ateapi.ObjectRef{Name: "csi-standard"},
-					Parameters:   map[string]string{"tier": "gold"},
+					CsiDriver: &ateapi.ObjectRef{Name: "csi-standard"},
+					Parameters: map[string]string{
+						"tier":                         "gold",
+						csi.NodePublishSecretName:      "${pv.name}",
+						csi.NodePublishSecretNamespace: "storage",
+					},
 					MountOptions: []string{"nfsvers=4.1"},
 				},
 			},
@@ -1156,10 +1163,11 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 		want := []actorVolume{{
 			name: "data-vol",
 			csi: &ateapi.CsiVolumeStatus{
-				VolumeId:      "mock-vol-substrate-actor-uid-123-data-vol",
-				DriverName:    "mock-standard",
-				VolumeContext: map[string]string{"tier": "gold"},
-				MountOptions:  []string{"nfsvers=4.1"},
+				VolumeId:             "mock-vol-substrate-actor-uid-123-data-vol",
+				NodePublishSecretRef: &ateapi.NodePublishSecretRef{Name: "substrate-actor-uid-123-data-vol", Namespace: "storage"},
+				DriverName:           "mock-standard",
+				VolumeContext:        map[string]string{"tier": "gold"},
+				MountOptions:         []string{"nfsvers=4.1"},
 			},
 		}}
 		if diff := cmp.Diff(want, got, cmpActorVolumes, protocmp.Transform()); diff != "" {
@@ -1170,6 +1178,21 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 		}
 		if diff := cmp.Diff([]string{"nfsvers=4.1"}, plugin.createdReqs[0].MountOptions); diff != "" {
 			t.Errorf("CreateVolume MountOptions mismatch (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(map[string]string{"tier": "gold"}, plugin.createdReqs[0].Parameters); diff != "" {
+			t.Errorf("CreateVolume parameters mismatch (-want +got):\n%s", diff)
+		}
+		stored, err := resolveActorVolumes(ctx, persistence, actor)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, err := workloadSpecFromActorTemplate(tmpl, stored, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ref := spec.GetVolumes()[0].GetExternal().GetNodePublishSecretRef()
+		if ref.GetName() != "substrate-actor-uid-123-data-vol" || ref.GetNamespace() != "storage" {
+			t.Errorf("unexpected workload Secret reference %v", ref)
 		}
 	})
 
@@ -1188,6 +1211,58 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 			t.Errorf("provisionActorVolumes() error = %v, want FailedPrecondition", err)
 		}
 	})
+}
+
+func TestResolveLegacyPublishSecrets(t *testing.T) {
+	const name = "data"
+	tmpl := &ateapi.ActorTemplate{Volumes: []*ateapi.Volume{{
+		Name:     name,
+		External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{ExternalVolumeClass: &ateapi.ObjectRef{Name: "gold"}}},
+	}}}
+	classes := &fakeExternalVolumeClassGetter{
+		classes: map[string]*ateapi.ExternalVolumeClass{"gold": {Csi: &ateapi.CsiExternalVolumeClass{
+			CsiDriver:  &ateapi.ObjectRef{Name: "driver"},
+			Parameters: map[string]string{csi.NodePublishSecretName: "${pv.name}", csi.NodePublishSecretNamespace: "storage"},
+		}}},
+		drivers: map[string]*ateapi.CsiDriver{"driver": {DriverName: "mock-driver"}},
+	}
+	for _, tc := range []struct {
+		name, driver, secret, namespace string
+		wantErr                         bool
+	}{
+		{"class authorizes the reference", "mock-driver", "${pv.name}", "storage", false},
+		{"different name", "mock-driver", "other", "storage", true},
+		{"different namespace", "mock-driver", "${pv.name}", "other", true},
+		{"different driver", "other-driver", "${pv.name}", "storage", true},
+		{"missing namespace", "mock-driver", "secret", "", true},
+		{"unsupported template", "mock-driver", "${pvc.name}", "storage", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			attrs := map[string]string{"tier": "gold", csi.NodePublishSecretName: tc.secret}
+			if tc.namespace != "" {
+				attrs[csi.NodePublishSecretNamespace] = tc.namespace
+			}
+			ext := &ateletpb.ExternalVolumeSource{DriverName: tc.driver, VolumeContext: attrs}
+			spec := &ateletpb.WorkloadSpec{Volumes: []*ateletpb.Volume{{Name: name, External: ext}}}
+			err := resolveLegacyPublishSecrets(t.Context(), classes, tmpl, "uid", spec)
+			if tc.wantErr {
+				if err == nil || ext.NodePublishSecretRef != nil {
+					t.Fatalf("expected rejection, got ref %v and error %v", ext.NodePublishSecretRef, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ref := ext.GetNodePublishSecretRef()
+			if ref.GetName() != "substrate-uid-data" || ref.GetNamespace() != "storage" {
+				t.Errorf("unexpected Secret reference %v", ref)
+			}
+			if diff := cmp.Diff(map[string]string{"tier": "gold"}, ext.VolumeContext); diff != "" {
+				t.Errorf("volume context mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
 }
 
 func TestLegacyStorageClassTemplateLifecycle(t *testing.T) {

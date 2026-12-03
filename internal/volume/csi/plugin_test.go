@@ -19,6 +19,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -422,6 +423,7 @@ func TestPlugin_DetachVolume(t *testing.T) {
 }
 
 func TestPlugin_MountVolume(t *testing.T) {
+	publishSecrets := map[string]string{"configData": "example remote config"}
 	driver := &mockCSIDriver{}
 	endpoint, cleanup := startMockCSIDriver(t, driver)
 	defer cleanup()
@@ -446,22 +448,31 @@ func TestPlugin_MountVolume(t *testing.T) {
 	plugin.InitNodeCapabilities(ctx)
 
 	var gotStageFlags, gotPublishFlags []string
+	var gotPublishSecrets map[string]string
 	driver.nodeStageVolumeFunc = func(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+		if len(req.GetSecrets()) != 0 {
+			t.Error("NodeStageVolume received publish credentials")
+		}
 		gotStageFlags = req.GetVolumeCapability().GetMount().GetMountFlags()
 		return &csi.NodeStageVolumeResponse{}, nil
 	}
 	driver.nodePublishVolumeFunc = func(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+		gotPublishSecrets = req.GetSecrets()
 		gotPublishFlags = req.GetVolumeCapability().GetMount().GetMountFlags()
 		return &csi.NodePublishVolumeResponse{}, nil
 	}
 
 	err = plugin.MountVolume(ctx, volume.MountVolumeRequest{
-		VolumeID:       "test-vol",
-		TargetPath:     targetPath,
-		PublishContext: map[string]string{"devicePath": "/dev/xvdba"},
+		NodePublishSecrets: publishSecrets,
+		VolumeID:           "test-vol",
+		TargetPath:         targetPath,
+		PublishContext:     map[string]string{"devicePath": "/dev/xvdba"},
 	})
 	if err != nil {
 		t.Fatalf("MountVolume failed: %v", err)
+	}
+	if !maps.Equal(gotPublishSecrets, publishSecrets) {
+		t.Error("NodePublishVolume did not receive the requested Secret")
 	}
 	if len(gotStageFlags) != 0 {
 		t.Errorf("NodeStageVolume MountFlags = %v, want empty", gotStageFlags)
@@ -478,6 +489,9 @@ func TestPlugin_MountVolume(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("MountVolume with MountOptions failed: %v", err)
+	}
+	if len(gotPublishSecrets) != 0 {
+		t.Error("NodePublishVolume received credentials for a mount without a Secret")
 	}
 	if diff := cmp.Diff(wantMountOptions, gotStageFlags); diff != "" {
 		t.Errorf("NodeStageVolume MountFlags mismatch (-want +got):\n%s", diff)

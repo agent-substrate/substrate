@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 
@@ -28,8 +29,10 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/volume"
+	"go.ate.dev/substrate/internal/volume/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
@@ -128,6 +131,58 @@ func resolveVolumeClass(ctx context.Context, classes externalVolumeClassGetter, 
 		params:       csiCfg.GetParameters(),
 		mountOptions: csiCfg.GetMountOptions(),
 	}, nil
+}
+
+func driverVolumeParameters(params map[string]string) map[string]string {
+	_, name := params[csi.NodePublishSecretName]
+	_, namespace := params[csi.NodePublishSecretNamespace]
+	if !name && !namespace {
+		return params
+	}
+	out := maps.Clone(params)
+	delete(out, csi.NodePublishSecretName)
+	delete(out, csi.NodePublishSecretNamespace)
+	return out
+}
+
+// Older drivers may have echoed the class parameters into volume_context.
+// Resolve those references against the class before atelet reads a Secret.
+func resolveLegacyPublishSecrets(ctx context.Context, classes externalVolumeClassGetter, template *ateapi.ActorTemplate, actorUID string, workload *ateletpb.WorkloadSpec) error {
+	for _, vol := range workload.GetVolumes() {
+		ext := vol.GetExternal()
+		if ext == nil || ext.GetNodePublishSecretRef() != nil {
+			continue
+		}
+		volumeName := actorVolumeID(actorUID, vol.GetName())
+		old, err := apivalidation.ResolveNodePublishSecretRef(ext.GetVolumeContext(), volumeName)
+		if err != nil {
+			return fmt.Errorf("volume %q: %w", vol.GetName(), err)
+		}
+		if old == nil {
+			continue
+		}
+		var tmpl *ateapi.ExternalVolumeTemplate
+		for _, v := range template.GetVolumes() {
+			if v.GetName() == vol.GetName() {
+				tmpl = v.GetExternal().GetTemplate()
+				break
+			}
+		}
+		class, err := resolveVolumeClass(ctx, classes, tmpl)
+		if err != nil {
+			return err
+		}
+		ref, err := apivalidation.ResolveNodePublishSecretRef(class.params, volumeName)
+		if err != nil {
+			return fmt.Errorf("ExternalVolumeClass %q: %w", class.name, err)
+		}
+		if class.driver != ext.GetDriverName() || !proto.Equal(old, ref) {
+			return apierror.FailedPrecondition("ExternalVolumeClass %q does not authorize the node publish Secret for volume %q", class.name, vol.GetName())
+		}
+		ext.NodePublishSecretRef = &ateletpb.NodePublishSecretRef{Name: ref.Name, Namespace: ref.Namespace}
+		ext.VolumeContext = driverVolumeParameters(ext.VolumeContext)
+	}
+	return nil
 }
 
 // initialExternalVolumes constructs the actor's volume objects before volume
@@ -270,14 +325,19 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, c
 		if err != nil {
 			return nil, err
 		}
+		volumeName := actorVolumeID(actor.GetMetadata().GetUid(), volName)
+		ref, err := apivalidation.ResolveNodePublishSecretRef(class.params, volumeName)
+		if err != nil {
+			return nil, apierror.FailedPrecondition("ExternalVolumeClass %q: %v", class.name, err)
+		}
 		plugin, release, err := registry.GetPlugin(ctx, class.driver)
 		if err != nil {
 			return nil, apierror.FailedPrecondition("failed to get volume plugin for driver %q (ExternalVolumeClass %q): %v", class.driver, class.name, err)
 		}
 		resp, err := callCreateVolume(ctx, plugin, release, volume.CreateVolumeRequest{
-			Name:          actorVolumeID(actor.GetMetadata().GetUid(), volName),
+			Name:          volumeName,
 			CapacityBytes: specVol.GetExternal().GetTemplate().GetCapacityBytes(),
-			Parameters:    class.params,
+			Parameters:    driverVolumeParameters(class.params),
 			MountOptions:  class.mountOptions,
 		})
 		if err != nil {
@@ -285,10 +345,11 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, c
 		}
 
 		csi := &ateapi.CsiVolumeStatus{
-			VolumeId:      resp.VolumeID,
-			DriverName:    class.driver,
-			VolumeContext: resp.VolumeContext,
-			MountOptions:  class.mountOptions,
+			VolumeId:             resp.VolumeID,
+			DriverName:           class.driver,
+			VolumeContext:        driverVolumeParameters(resp.VolumeContext),
+			NodePublishSecretRef: ref,
+			MountOptions:         class.mountOptions,
 		}
 		// The volume class and the CSI driver fill the CSI volume in, so one
 		// that fails validation is a server-side fault.

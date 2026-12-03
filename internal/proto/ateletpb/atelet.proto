@@ -710,6 +710,11 @@ message ExternalVolumeSource {
   // +k8s:eachVal=+k8s:maxBytes=256
   // +k8s:customValidation # at most 512 bytes in total; no control characters or surrounding whitespace
   repeated string mount_options = 5;
+
+  // Kubernetes Secret to read for this volume at NodePublishVolume.
+  //
+  // +k8s:optional
+  NodePublishSecretRef node_publish_secret_ref = 6;
 }
 
 message ImageVolumeSource {
@@ -1383,4 +1388,14 @@ message DetachActorResponse {
   // latest_durable is its latest snapshot. Once detached and reported, atelet
   // forgets the actor, so calling DetachActor again returns an empty state.
   ActorSnapshotState state = 1;
+}
+
+message NodePublishSecretRef {
+  // +k8s:required
+  // +k8s:format=k8s-short-name
+  string namespace = 1;
+
+  // +k8s:required
+  // +k8s:format=k8s-long-name
+  string name = 2;
 }

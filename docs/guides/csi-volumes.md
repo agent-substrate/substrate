@@ -103,6 +103,18 @@ volumes:
 * `external.template.capacityBytes`: The requested volume size in bytes (e.g. `1073741824` for 1Gi).
 * `external.template.externalVolumeClass`: Reference (`{name: <class>}`) to an `ExternalVolumeClass` registered in the Substrate control plane.
 
+To supply mount credentials, set both `csi.storage.k8s.io/node-publish-secret-name`
+and `csi.storage.k8s.io/node-publish-secret-namespace` in
+`ExternalVolumeClass.csi.parameters`. Use a literal namespace. A fixed Secret
+name shares credentials across volumes of the class. To use a Secret per volume,
+include `${pv.name}` in the name. It expands to `substrate-<actor UID>-<volume name>`.
+
+Create the referenced Kubernetes Secrets and grant the atelet ServiceAccount
+`get` on them with a namespaced Role using `resourceNames` and a RoleBinding.
+Atelet reads the current Secret for each `NodePublishVolume` call. If the Secret
+has an `ate.dev/csi-driver` annotation, its value must match the CSI driver name.
+Upgrade atelet and ate-api-server before using these parameters.
+
 #### `containers[].volumeMounts[]`
 
 ```yaml

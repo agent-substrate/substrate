@@ -1526,6 +1526,13 @@ message CsiVolumeStatus {
   // +k8s:eachVal=+k8s:maxBytes=256
   // +k8s:customValidation # at most 512 bytes in total; no control characters or surrounding whitespace
   repeated string mount_options = 4;
+
+  // Kubernetes Secret selected at provisioning for the CSI NodePublishVolume call.
+  //
+  // +k8s:optional
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  NodePublishSecretRef node_publish_secret_ref = 5;
 }
 
 // Atespace is the isolation boundary an Actor is created into. Global-scoped:
@@ -2044,8 +2051,9 @@ message CsiExternalVolumeClass {
   // +k8s:subfield(atespace)=+k8s:forbidden
   ObjectRef csi_driver = 1;
 
-  // `parameters` are passed unchanged to the driver's CSI CreateVolume call.
-  // Keys and values are the driver's own, so the map is only bounded: at most
+  // `parameters` are passed to CSI CreateVolume, except the node publish Secret
+  // name and namespace (csi.storage.k8s.io/node-publish-secret-name and
+  // csi.storage.k8s.io/node-publish-secret-namespace). The map allows at most
   // 16 entries, keys of 1 to 128 bytes, values of at most 256 bytes, 1 KiB in
   // total, and no NUL bytes.
   //
@@ -4165,4 +4173,15 @@ extend google.protobuf.MethodOptions {
 
 extend google.protobuf.FieldOptions {
   FieldAnnotation field = 50000;
+}
+
+// NodePublishSecretRef identifies a Kubernetes Secret by namespace and name.
+message NodePublishSecretRef {
+  // +k8s:required
+  // +k8s:format=k8s-short-name
+  string namespace = 1;
+
+  // +k8s:required
+  // +k8s:format=k8s-long-name
+  string name = 2;
 }

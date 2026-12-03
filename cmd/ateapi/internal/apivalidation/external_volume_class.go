@@ -16,11 +16,15 @@ package apivalidation
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
+	"go.ate.dev/substrate/internal/volume/csi"
 	"k8s.io/apimachinery/pkg/api/operation"
+	k8svalidation "k8s.io/apimachinery/pkg/api/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -41,9 +45,31 @@ func ValidateDeleteExternalVolumeClassRequest(ctx context.Context, gates *previe
 }
 
 func ValidateCustom_CsiExternalVolumeClass_Parameters(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ map[string]string) field.ErrorList {
-	return resources.ValidateCSIParameters(fldPath, value)
+	errs := resources.ValidateCSIParameters(fldPath, value)
+	// The actor's volume name is only known at provisioning.
+	if _, err := ResolveNodePublishSecretRef(value, "volume"); err != nil {
+		errs = append(errs, field.Invalid(fldPath, nil, err.Error()))
+	}
+	return errs
 }
 
 func ValidateCustom_CsiExternalVolumeClass_MountOptions(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ []string) field.ErrorList {
 	return resources.ValidateMountOptions(fldPath, value)
+}
+
+// ResolveNodePublishSecretRef expands the class parameters for a provisioned volume.
+func ResolveNodePublishSecretRef(params map[string]string, volumeName string) (*ateapi.NodePublishSecretRef, error) {
+	name, hasName := params[csi.NodePublishSecretName]
+	namespace, hasNamespace := params[csi.NodePublishSecretNamespace]
+	if !hasName && !hasNamespace {
+		return nil, nil
+	}
+	name = strings.ReplaceAll(name, "${pv.name}", volumeName)
+	if len(k8svalidation.NameIsDNSSubdomain(name, false)) != 0 {
+		return nil, fmt.Errorf("%s must resolve to a Kubernetes Secret name", csi.NodePublishSecretName)
+	}
+	if len(k8svalidation.ValidateNamespaceName(namespace, false)) != 0 {
+		return nil, fmt.Errorf("%s must be a Kubernetes namespace name", csi.NodePublishSecretNamespace)
+	}
+	return &ateapi.NodePublishSecretRef{Namespace: namespace, Name: name}, nil
 }

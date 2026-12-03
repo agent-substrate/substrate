@@ -35,6 +35,17 @@ func TestValidateCreateExternalVolumeClassRequest(t *testing.T) {
 	}{{
 		name: "valid",
 	}, {
+		name: "node publish Secret name template",
+		mutate: func(c *ateapi.ExternalVolumeClass) {
+			c.Csi.Parameters = map[string]string{"csi.storage.k8s.io/node-publish-secret-name": "mount-${pv.name}", "csi.storage.k8s.io/node-publish-secret-namespace": "storage"}
+		},
+	}, {
+		name: "node publish Secret without namespace",
+		mutate: func(c *ateapi.ExternalVolumeClass) {
+			c.Csi.Parameters = map[string]string{"csi.storage.k8s.io/node-publish-secret-name": "mount"}
+		},
+		want: field.ErrorList{field.Invalid(csi.Child("parameters"), nil, "")},
+	}, {
 		name:   "missing csi backend",
 		mutate: func(c *ateapi.ExternalVolumeClass) { c.Csi = nil },
 		want:   field.ErrorList{field.Invalid(evc, "", "").WithOrigin("union")},

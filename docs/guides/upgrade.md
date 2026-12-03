@@ -260,12 +260,12 @@ The upgrade is done when step 4 is done and [Where am I?](#where-am-i) shows eve
 This release removes the 1.0 preview field `ExternalVolumeTemplate.storage_class_name`. External volumes now name an `ExternalVolumeClass` with `external_volume_class`, and ate-api-server no longer reads Kubernetes StorageClasses. After the upgrade, for templates that still use `storage_class_name`:
 
 - `CreateActor` fails with `FailedPrecondition`.
-- `ResumeActor` fails with `FailedPrecondition` for actors whose external volumes were never provisioned. Actors whose volumes are already provisioned keep working.
+- `ResumeActor` fails with `FailedPrecondition` for actors whose external volumes were never provisioned. Already provisioned volumes whose driver metadata contains a node publish Secret reference also require a template that names an `ExternalVolumeClass`, so ate-api-server can verify the Secret and driver before mounting.
 - Repointing an actor to a new template is rejected while its old template still exists, because the volumes differ.
 
 To recover:
 
-1. Create a `CsiDriver` with `driverName` set to the StorageClass `provisioner` (if one does not exist yet), then create an `ExternalVolumeClass` with `csi.csiDriver` pointing at that `CsiDriver` and copy the StorageClass `parameters` and mount options. See [External Volume Classes](../reference/kubectl-ate.md#external-volume-classes).
+1. Create a `CsiDriver` with `driverName` set to the StorageClass `provisioner` (if one does not exist yet), then create an `ExternalVolumeClass` with `csi.csiDriver` pointing at that `CsiDriver` and copy the StorageClass `parameters` and mount options. For volumes with mount credentials, copy both node publish Secret parameters and grant atelet access to the named Secrets as described in [CSI Volumes](csi-volumes.md). See [External Volume Classes](../reference/kubectl-ate.md#external-volume-classes).
 2. Delete each affected template and create it again under the same name, with `external_volume_class` naming the new class in place of `storage_class_name`. Keeping the name keeps existing actors on the template, and keeping the same driver means the `driver_name` stored on each provisioned volume's `ExternalVolume` `status.csi` still matches. Recreating the template gives it a new UID, so existing actors on that template resume from their volumes only (their memory and root filesystem snapshots are discarded).
 
 Rolling back to the previous release breaks the recreated templates, because that release only reads `storage_class_name`. Recreate them with `storage_class_name` after a rollback.

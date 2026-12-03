@@ -787,6 +787,9 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 	if err != nil {
 		return tele, 0, "", err
 	}
+	if err := resolveLegacyPublishSecrets(ctx, w.store, actorTemplate, actor.GetMetadata().GetUid(), workloadSpec); err != nil {
+		return tele, 0, "", err
+	}
 	egressGateway := w.egressGateway()
 
 	// The actor's declared limits ride the RPC down to the sandbox so it is sized

@@ -40,6 +40,10 @@ import (
 )
 
 const (
+	// ExternalVolumeClass parameters that identify the Secret for NodePublishVolume.
+	NodePublishSecretName      = "csi.storage.k8s.io/node-publish-secret-name"
+	NodePublishSecretNamespace = "csi.storage.k8s.io/node-publish-secret-namespace"
+
 	// DefaultClientCertPath is the path to the pod identity credential bundle.
 	DefaultClientCertPath = "/run/podidentity.podcert.ate.dev/credential-bundle.pem"
 	// DefaultCACertPath is the path to the servicedns trust bundle.
@@ -429,6 +433,7 @@ func (p *Plugin) MountVolume(ctx context.Context, req volume.MountVolumeRequest)
 		TargetPath:        req.TargetPath,
 		VolumeCapability:  mountCapability(req.VolumeMountGroup, req.MountOptions),
 		Readonly:          false,
+		Secrets:           req.NodePublishSecrets,
 		VolumeContext:     req.VolumeContext,
 		PublishContext:    req.PublishContext,
 	}

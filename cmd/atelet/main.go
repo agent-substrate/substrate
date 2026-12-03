@@ -90,6 +90,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/events"
@@ -452,6 +453,7 @@ func main() {
 		runtimes,
 		instruments,
 		volPlugins,
+		k8sClient.CoreV1(),
 		systemInfoVolumes,
 		snapshots,
 		workerService,
@@ -741,6 +743,7 @@ type Atelet struct {
 	instruments        *Instruments
 	mu                 sync.RWMutex
 	volumePlugins      map[string]volume.VolumePluginWorkerPlane
+	volumeSecrets      typedcorev1.SecretsGetter
 	systemInfoVolumes  *systemInfoVolumeRefresher
 
 	// snapshots tracks each actor's snapshots on this node.
@@ -792,6 +795,7 @@ func NewService(
 	runtimes *runtimeIndex,
 	instruments *Instruments,
 	volumePlugins map[string]volume.VolumePluginWorkerPlane,
+	volumeSecrets typedcorev1.SecretsGetter,
 	systemInfoVolumes *systemInfoVolumeRefresher,
 	snapshots *snapshottracker.Tracker,
 	workers ateapi.WorkerServiceClient,
@@ -810,6 +814,7 @@ func NewService(
 		snapshotScratchDir: ateletpath.SnapshotScratchDir,
 		instruments:        instruments,
 		volumePlugins:      volumePlugins,
+		volumeSecrets:      volumeSecrets,
 		systemInfoVolumes:  systemInfoVolumes,
 		snapshots:          snapshots,
 		workerActorJWTs:    newWorkerActorJWTs(workers),
