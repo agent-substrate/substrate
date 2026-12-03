@@ -529,3 +529,19 @@ func TestSaveMeasuredSizesKeepsAnExistingFile(t *testing.T) {
 		t.Errorf("allocated file = %q after SaveMeasuredSizes, want the existing %q kept", got, "123456\n")
 	}
 }
+
+// TestCacheSizeSkipsNonLayerDirs checks that a directory in the pool that
+// isn't named like a layer is neither sized nor warned about on every pass.
+func TestCacheSizeSkipsNonLayerDirs(t *testing.T) {
+	store := newTestStore(t)
+	if err := os.MkdirAll(filepath.Join(store.layersDir(), "backup"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logs := captureLogs(t)
+	if total, err := store.CacheSize(); err != nil || total != 0 {
+		t.Errorf("CacheSize = %d, %v, want 0 and no error", total, err)
+	}
+	if strings.Contains(logs.String(), "Failed to size layer") {
+		t.Errorf("CacheSize warned about a non-layer dir: %s", logs.String())
+	}
+}

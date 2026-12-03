@@ -298,7 +298,7 @@ func (s *Store) CacheSize() (int64, error) {
 	}
 	var total int64
 	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), ".") || !e.IsDir() {
+		if !e.IsDir() || !isLayerDirName(e.Name()) {
 			continue
 		}
 		n, err := s.layerSize(filepath.Join(s.layersDir(), e.Name()))
