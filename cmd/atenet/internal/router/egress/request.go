@@ -133,17 +133,21 @@ func (h *Handler) handleRequest(ctx context.Context, md *extproc.RequestMetadata
 		slog.DebugContext(ctx, "egress allowed", append(attrs(decision),
 			slog.Int("injectedHeaders", len(injected)), slog.String("clientCert", answer[extproc.EgressClientCertKey]))...)
 	}
-	dynamicMetadata, err := metadataAnswer(answer, policy.SNIRules(dest.Port))
-	if err != nil {
-		return extproc.Result{}, err
-	}
 	res := allow()
 	// ext_proc only honors the clear when the response also carries a header
 	// mutation, on the assumption that nothing else can move a route, so an
 	// empty one goes along — carrying any injected credential headers.
 	res.Response.Response.ClearRouteCache = true
 	res.Response.Response.HeaderMutation = &extprocv3.HeaderMutation{SetHeaders: injected}
-	res.DynamicMetadata = dynamicMetadata
+	if decrypted {
+		dynamicMetadata, err := metadataAnswerWithRules(answer, policy.SNIRules(dest.Port))
+		if err != nil {
+			return extproc.Result{}, err
+		}
+		res.DynamicMetadata = dynamicMetadata
+	} else {
+		res.DynamicMetadata = metadataAnswer(answer)
+	}
 	return res, nil
 }
 
