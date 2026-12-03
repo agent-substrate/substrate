@@ -54,6 +54,8 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "substrate.fullname" (list "atenet-router" .) }}
+      # Nothing in this pod calls the Kubernetes API.
+      automountServiceAccountToken: false
       {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       containers:
       - name: agentgateway

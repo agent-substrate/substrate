@@ -91,6 +91,9 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+      # Only the ate-api-server container calls the Kubernetes API, so only it
+      # mounts the token (kube-api-access below).
+      automountServiceAccountToken: false
       terminationGracePeriodSeconds: 40
       {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       initContainers:
@@ -225,6 +228,9 @@ spec:
             name: {{ .Values.ateApiServerEnvVarsConfigMap }}
             optional: true
         volumeMounts:
+        - name: kube-api-access
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
         - name: objectstore-plugin
           mountPath: /run/objectstore-plugin
         - { name: servicedns,          mountPath: /run/servicedns.podcert.ate.dev }
@@ -266,6 +272,21 @@ spec:
           initialDelaySeconds: 10
           periodSeconds: 10
       volumes:
+      - name: kube-api-access
+        projected:
+          sources:
+          - serviceAccountToken:
+              path: token
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+          - downwardAPI:
+              items:
+              - path: namespace
+                fieldRef:
+                  fieldPath: metadata.namespace
       - name: objectstore-plugin
         emptyDir: {}
       {{- with .Values.objectStorePlugin.extraVolumes }}

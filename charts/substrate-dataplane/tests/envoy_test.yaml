@@ -83,7 +83,7 @@ tests:
       path: spec.template.spec.serviceAccountName
       value: custom-atenet-router
   - equal:
-      path: spec.template.spec.volumes[0].configMap.name
+      path: spec.template.spec.volumes[?(@.name == "envoy-config")].configMap.name
       value: custom-atenet-router-envoy-config
 - it: allows only the configured router clients
   template: atenet-router-envoy.yaml

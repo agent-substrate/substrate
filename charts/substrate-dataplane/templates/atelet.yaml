@@ -153,6 +153,9 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "substrate.fullname" (list "atelet" .) }}
+      # Only the atelet container calls the Kubernetes API, so only it
+      # mounts the token (kube-api-access below).
+      automountServiceAccountToken: false
       priorityClassName: system-cluster-critical
       # Covers atelet's default --drain-timeout (5m), plus slack for the forced
       # stop and the telemetry flush. Checkpoint and Restore stream multi-GiB
@@ -320,6 +323,9 @@ spec:
           initialDelaySeconds: 10
           periodSeconds: 10
         volumeMounts:
+        - name: kube-api-access
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
         - name: objectstore-plugin
           mountPath: /run/objectstore-plugin
         - name: ate-base
@@ -350,6 +356,21 @@ spec:
           readOnly: true
 {{- end }}
       volumes:
+      - name: kube-api-access
+        projected:
+          sources:
+          - serviceAccountToken:
+              path: token
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+          - downwardAPI:
+              items:
+              - path: namespace
+                fieldRef:
+                  fieldPath: metadata.namespace
       - name: objectstore-plugin
         emptyDir: {}
       {{- with .Values.objectStorePlugin.extraVolumes }}

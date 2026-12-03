@@ -454,6 +454,27 @@ Deployment/ate-system/atenet-router:
         name: atenet-router-agentgateway-config
       name: envoy-config
     charts: null
+  spec.template.spec.volumes[kube-api-access]:
+    ate-setup:
+      name: kube-api-access
+      projected:
+        defaultMode: 420
+        sources:
+        - serviceAccountToken:
+            expirationSeconds: 3600
+            path: token
+        - configMap:
+            items:
+            - key: ca.crt
+              path: ca.crt
+            name: kube-root-ca.crt
+        - downwardAPI:
+            items:
+            - fieldRef:
+                apiVersion: v1
+                fieldPath: metadata.namespace
+              path: namespace
+    charts: null
   spec.template.spec.volumes[podidentity].projected.sources[0].podCertificate.certificateChainPath:
     ate-setup: null
     charts: cert.pem

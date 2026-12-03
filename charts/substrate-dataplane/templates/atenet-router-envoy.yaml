@@ -87,6 +87,9 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "substrate.fullname" (list "atenet-router" .) }}
+      # Only the atenet-router container calls the Kubernetes API, so only it
+      # mounts the token (kube-api-access below).
+      automountServiceAccountToken: false
       {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       # Covers --drain-delay (13s), the Envoy drain window (~15s), the derived
       # --drain-timeout (~20s at defaults), and slack for the forced stop and
@@ -153,6 +156,9 @@ spec:
           initialDelaySeconds: 10
           periodSeconds: 10
         volumeMounts:
+        - name: kube-api-access
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
         - name: "podidentity"
           mountPath: "/run/podidentity.podcert.ate.dev"
         - name: "servicedns-ca"
@@ -205,6 +211,21 @@ spec:
           mountPath: "/var/run/atenet"
           readOnly: true
       volumes:
+      - name: kube-api-access
+        projected:
+          sources:
+          - serviceAccountToken:
+              path: token
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+          - downwardAPI:
+              items:
+              - path: namespace
+                fieldRef:
+                  fieldPath: metadata.namespace
       - name: envoy-config
         configMap:
           name: {{ include "substrate.fullname" (list "atenet-router-envoy-config" .) }}
