@@ -926,7 +926,7 @@ func TestPlugin_MountVolume_VolumeMountGroup(t *testing.T) {
 	}
 	defer client.Close()
 
-	plugin := NewPlugin(client)
+	plugin := NewPlugin(client, mockDriverName)
 	tmpDir := t.TempDir()
 	plugin.stagingDirPrefix = filepath.Join(tmpDir, "staging")
 	ctx := context.Background()
