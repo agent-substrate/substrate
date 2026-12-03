@@ -4214,3 +4214,62 @@ func checkCrashMessage(t *testing.T, actor *ateapi.Actor, parts ...string) {
 		}
 	}
 }
+
+// Suspending an actor whose checkpoint reports required capabilities records
+// them normalized on the actor's snapshot. Resuming fails with
+// RESOURCE_EXHAUSTED when no worker advertises them, and succeeds on Pass 1
+// once a worker advertises a superset of those capabilities. The resume after
+// updating capabilities retries while ate-api catches up.
+func TestSuspendAndResumeActor_RequiredCapabilitiesPass1(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	w := h.AddWorker(pool, node, harness.WithCapabilities("cap-a-v1", "cap-b-v2"))
+	tmpl := h.NewTemplate(as, pool)
+	running := h.RunningActor(as, tmpl)
+	ref := harness.ActorRef(running)
+
+	node.Atelet.SetCheckpointCapabilities("cap-b-v2", "cap-a-v1")
+	suspended, err := h.Control.SuspendActor(t.Context(), &ateapi.SuspendActorRequest{
+		Actor:   ref,
+		Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS},
+	})
+	if err != nil {
+		t.Fatalf("SuspendActor: %v", err)
+	}
+	wantCaps := &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v2"}}
+	if diff := cmp.Diff(wantCaps, latestSnapshot(t, suspended.GetActor()).GetCapabilities(), protocmp.Transform()); diff != "" {
+		t.Fatalf("snapshot capabilities (-want +got):\n%s", diff)
+	}
+
+	// Remove one required capability from the only worker; resume must refuse placement.
+	w.SetCapabilities("cap-a-v1")
+	err = harness.RetryAborted(t.Context(), func() error {
+		_, err := h.Control.ResumeActor(t.Context(), &ateapi.ResumeActorRequest{Actor: ref})
+		return err
+	})
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("ResumeActor without required capabilities = %v, want ResourceExhausted", err)
+	}
+
+	// Advertise a superset of required capabilities; Pass 1 resumes the actor
+	// once ate-api's worker cache observes the update.
+	w.SetCapabilities("cap-a-v1", "cap-b-v1", "cap-b-v2")
+	var resumed *ateapi.ResumeActorResponse
+	h.Eventually("ResumeActor to succeed once worker cache sees updated capabilities", func() bool {
+		var err error
+		resumed, err = h.ResumeActorWithRetries(t.Context(), &ateapi.ResumeActorRequest{Actor: ref})
+		if err == nil {
+			return true
+		}
+		if status.Code(err) != codes.ResourceExhausted {
+			t.Fatalf("ResumeActor with capable worker: %v", err)
+		}
+		return false
+	})
+	if got := resumed.GetActor().GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_RUNNING {
+		t.Errorf("state = %v, want RUNNING", got)
+	}
+}

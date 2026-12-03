@@ -720,3 +720,74 @@ func TestUpdateTag_Deleting(t *testing.T) {
 		t.Errorf("tag after a refused update (-want +got):\n%s", diff)
 	}
 }
+
+// Creating a tag from a suspended actor whose snapshot requires capabilities
+// preserves them on the tag's snapshot. An actor created from that tag inherits
+// those required capabilities and enforces them on its first resume. The resume
+// after updating capabilities retries while ate-api catches up.
+func TestCreateTag_PreservesSnapshotCapabilities(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	w := h.AddWorker(pool, node, harness.WithCapabilities("cap-a-v1"))
+	tmpl := h.NewTemplate(as, pool)
+	running := h.RunningActor(as, tmpl)
+	sourceRef := harness.ActorRef(running)
+
+	node.Atelet.SetCheckpointCapabilities("cap-a-v1")
+	if _, err := h.Control.SuspendActor(t.Context(), &ateapi.SuspendActorRequest{
+		Actor:   sourceRef,
+		Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS},
+	}); err != nil {
+		t.Fatalf("SuspendActor: %v", err)
+	}
+
+	tag, err := h.Control.CreateTag(t.Context(), &ateapi.CreateTagRequest{Tag: &ateapi.Tag{
+		Metadata:    &ateapi.ResourceMetadata{Atespace: as, Name: "tag-caps"},
+		Scope:       ateapi.TagScope_TAG_SCOPE_ATESPACE,
+		SourceActor: sourceRef,
+	}})
+	if err != nil {
+		t.Fatalf("CreateTag: %v", err)
+	}
+	wantCaps := &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}}
+	if diff := cmp.Diff(wantCaps, tag.GetStatus().GetSnapshot().GetCapabilities(), protocmp.Transform()); diff != "" {
+		t.Fatalf("tag snapshot capabilities (-want +got):\n%s", diff)
+	}
+
+	clone, err := h.Control.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-from-tag"},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: as, Name: tmpl.GetMetadata().GetName()},
+		SourceTag:     &ateapi.ObjectRef{Atespace: as, Name: "tag-caps"},
+	}})
+	if err != nil {
+		t.Fatalf("CreateActor from tag: %v", err)
+	}
+	if diff := cmp.Diff(wantCaps, latestSnapshot(t, clone).GetCapabilities(), protocmp.Transform()); diff != "" {
+		t.Fatalf("clone initial snapshot capabilities (-want +got):\n%s", diff)
+	}
+
+	w.SetCapabilities()
+	cloneRef := harness.ActorRef(clone)
+	err = harness.RetryAborted(t.Context(), func() error {
+		_, err := h.Control.ResumeActor(t.Context(), &ateapi.ResumeActorRequest{Actor: cloneRef})
+		return err
+	})
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("ResumeActor clone without capable worker = %v, want ResourceExhausted", err)
+	}
+
+	w.SetCapabilities("cap-a-v1")
+	h.Eventually("ResumeActor clone to succeed once worker cache sees updated capabilities", func() bool {
+		_, err := h.ResumeActorWithRetries(t.Context(), &ateapi.ResumeActorRequest{Actor: cloneRef})
+		if err == nil {
+			return true
+		}
+		if status.Code(err) != codes.ResourceExhausted {
+			t.Fatalf("ResumeActor clone with capable worker: %v", err)
+		}
+		return false
+	})
+}

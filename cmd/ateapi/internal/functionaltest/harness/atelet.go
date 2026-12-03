@@ -74,6 +74,8 @@ type Atelet struct {
 	epochsByWorkerUID       map[string]int64
 	sandboxesByActorUID     map[string]Sandbox
 	localSnapshotByActorUID map[string]*ateletpb.Snapshot
+	checkpointCaps          []string
+	localCapsByActorUID     map[string][]string
 }
 
 func newAtelet(objectStore *ObjectStore) *Atelet {
@@ -83,6 +85,7 @@ func newAtelet(objectStore *ObjectStore) *Atelet {
 		epochsByWorkerUID:       map[string]int64{},
 		sandboxesByActorUID:     map[string]Sandbox{},
 		localSnapshotByActorUID: map[string]*ateletpb.Snapshot{},
+		localCapsByActorUID:     map[string][]string{},
 	}
 }
 
@@ -116,6 +119,15 @@ func (a *Atelet) Sandboxes() []Sandbox {
 	}
 	slices.SortFunc(out, func(x, y Sandbox) int { return cmp.Compare(x.ActorUID, y.ActorUID) })
 	return out
+}
+
+// SetCheckpointCapabilities configures the required capabilities returned by
+// subsequent Checkpoint calls on this atelet. Retries of a snapshot already
+// committed return the capabilities recorded when that snapshot was taken.
+func (a *Atelet) SetCheckpointCapabilities(caps ...string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.checkpointCaps = slices.Clone(caps)
 }
 
 // LocalSnapshot returns the UUID of the snapshot this node holds for the
@@ -192,8 +204,19 @@ func (s ateletServer) Checkpoint(_ context.Context, req *ateletpb.CheckpointRequ
 		return nil, status.Errorf(codes.InvalidArgument, "unsupported upload mode %v", req.GetUploadConfig().GetMode())
 	}
 	a.localSnapshotByActorUID[uid] = proto.CloneOf(snap)
+	var caps []string
+	if retry {
+		caps = slices.Clone(a.localCapsByActorUID[uid])
+	} else {
+		caps = slices.Clone(a.checkpointCaps)
+		a.localCapsByActorUID[uid] = slices.Clone(caps)
+	}
 	delete(a.sandboxesByActorUID, uid)
-	return &ateletpb.CheckpointResponse{State: state}, nil
+	var respCaps *ateletpb.SnapshotCapabilities
+	if len(caps) > 0 {
+		respCaps = &ateletpb.SnapshotCapabilities{Required: caps}
+	}
+	return &ateletpb.CheckpointResponse{State: state, Capabilities: respCaps}, nil
 }
 
 // Restore reads the snapshot's local copy if this node holds it, and its
@@ -288,6 +311,7 @@ func (a *Atelet) detach(uid string) (*ateletpb.ActorSnapshotState, error) {
 		return nil, status.Errorf(codes.Internal, "while uploading the snapshot: %v", err)
 	}
 	delete(a.localSnapshotByActorUID, uid)
+	delete(a.localCapsByActorUID, uid)
 	return &ateletpb.ActorSnapshotState{LatestDurable: &ateletpb.SnapshotReport{Snapshot: snap}}, nil
 }
 
@@ -299,5 +323,6 @@ func (s ateletServer) Terminate(_ context.Context, req *ateletpb.TerminateReques
 	defer a.mu.Unlock()
 	delete(a.sandboxesByActorUID, req.GetActorUid())
 	delete(a.localSnapshotByActorUID, req.GetActorUid())
+	delete(a.localCapsByActorUID, req.GetActorUid())
 	return &ateletpb.TerminateResponse{}, nil
 }

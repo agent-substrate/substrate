@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"sync/atomic"
 	"testing"
@@ -34,6 +35,7 @@ import (
 	"k8s.io/utils/ptr"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/capabilities"
 	"go.ate.dev/substrate/internal/atelet"
 	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/installdefaults"
@@ -230,7 +232,10 @@ type Worker struct {
 	// Epoch is the epoch the worker process registered with.
 	Epoch int64
 
-	capacity *ateapi.WorkerResources
+	capacity     *ateapi.WorkerResources
+	runtime      *ateapi.ActorSandboxRuntime
+	restorable   []*ateapi.ActorSandboxRuntime
+	capabilities []string
 
 	h *Harness
 }
@@ -244,9 +249,10 @@ func (w *Worker) Ref() *ateapi.ObjectRef {
 type WorkerOption func(*workerOptions)
 
 type workerOptions struct {
-	capacity   *ateapi.WorkerResources
-	runtime    *ateapi.ActorSandboxRuntime
-	restorable []*ateapi.ActorSandboxRuntime
+	capacity     *ateapi.WorkerResources
+	runtime      *ateapi.ActorSandboxRuntime
+	restorable   []*ateapi.ActorSandboxRuntime
+	capabilities []string
 }
 
 // WithActorCapacity makes the worker report room for n actors. The default
@@ -271,6 +277,12 @@ func WithResourceCapacity(cpu, memory string) WorkerOption {
 // worker runs SandboxRuntime and restores no other.
 func WithSandboxRuntime(rt *ateapi.ActorSandboxRuntime, restorable ...*ateapi.ActorSandboxRuntime) WorkerOption {
 	return func(o *workerOptions) { o.runtime, o.restorable = rt, restorable }
+}
+
+// WithCapabilities makes the worker advertise caps as its supported snapshot
+// capabilities on WorkerSandboxClass.
+func WithCapabilities(caps ...string) WorkerOption {
+	return func(o *workerOptions) { o.capabilities = slices.Clone(caps) }
 }
 
 // SandboxRuntime is the runtime a harness worker runs actors under unless
@@ -306,7 +318,11 @@ func (h *Harness) AddWorker(pool *WorkerPool, node *Node, opts ...WorkerOption) 
 	podName := fmt.Sprintf("%s-worker-%d", pool.Name, h.next())
 	ip := nextPodIP()
 	pod := h.createRunningPod(workerNamespace, podName, node.Name, ip, map[string]string{"ate.dev/worker-pool": pool.Name})
-	w := &Worker{Name: string(pod.UID), Pod: podName, Node: node, Pool: pool, Namespace: workerNamespace, IP: ip, capacity: o.capacity, h: h}
+	w := &Worker{
+		Name: string(pod.UID), Pod: podName, Node: node, Pool: pool,
+		Namespace: workerNamespace, IP: ip, capacity: o.capacity,
+		runtime: o.runtime, restorable: o.restorable, capabilities: o.capabilities, h: h,
+	}
 
 	if _, err := h.Control.CreateWorker(h.ctx, &ateapi.CreateWorkerRequest{Worker: &ateapi.Worker{
 		Metadata:        &ateapi.ResourceMetadata{Name: w.Name},
@@ -344,7 +360,7 @@ func (h *Harness) AddWorker(pool *WorkerPool, node *Node, opts ...WorkerOption) 
 		h.t.Fatalf("registering worker %s: %v", podName, err)
 	}
 	w.Epoch = epoch
-	w.reportSandboxRuntimes(o.runtime, o.restorable)
+	w.reportSandboxRuntimes(o.runtime, o.restorable, o.capabilities)
 	node.Atelet.registerWorker(w.Name, epoch)
 	// ate-api's reconciler updates the Worker once it observes the epoch; a
 	// test's own update of the Worker would race it.
@@ -397,15 +413,30 @@ func (w *Worker) Restart() {
 // them.
 func (w *Worker) SetSandboxRuntime(rt *ateapi.ActorSandboxRuntime, restorable ...*ateapi.ActorSandboxRuntime) {
 	w.h.t.Helper()
-	want := w.reportSandboxRuntimes(rt, restorable)
+	w.runtime, w.restorable = rt, restorable
+	want := w.reportSandboxRuntimes(rt, restorable, w.capabilities)
 	w.h.Eventually(fmt.Sprintf("worker %s to report its new sandbox runtime", w.Pod), func() bool {
-		return proto.Equal(want, w.h.GetWorker(w).GetStatus().GetSandboxClasses()[0])
+		classes := w.h.GetWorker(w).GetStatus().GetSandboxClasses()
+		return len(classes) > 0 && proto.Equal(want, classes[0])
 	})
 }
 
-// reportSandboxRuntimes reports the worker's runtimes through its atelet, and
-// returns the class it reported.
-func (w *Worker) reportSandboxRuntimes(rt *ateapi.ActorSandboxRuntime, restorable []*ateapi.ActorSandboxRuntime) *ateapi.WorkerSandboxClass {
+// SetCapabilities has the worker report caps as its supported snapshot
+// capabilities under its current sandbox runtime, and waits until the Worker
+// shows them.
+func (w *Worker) SetCapabilities(caps ...string) {
+	w.h.t.Helper()
+	w.capabilities = slices.Clone(caps)
+	want := w.reportSandboxRuntimes(w.runtime, w.restorable, w.capabilities)
+	w.h.Eventually(fmt.Sprintf("worker %s to report its new capabilities", w.Pod), func() bool {
+		classes := w.h.GetWorker(w).GetStatus().GetSandboxClasses()
+		return len(classes) > 0 && proto.Equal(want, classes[0])
+	})
+}
+
+// reportSandboxRuntimes reports the worker's runtimes and capabilities through
+// its atelet, and returns the canonicalized class it reported.
+func (w *Worker) reportSandboxRuntimes(rt *ateapi.ActorSandboxRuntime, restorable []*ateapi.ActorSandboxRuntime, caps []string) *ateapi.WorkerSandboxClass {
 	w.h.t.Helper()
 	class := &ateapi.WorkerSandboxClass{
 		SandboxClass:   rt.GetSandboxClass(),
@@ -413,6 +444,9 @@ func (w *Worker) reportSandboxRuntimes(rt *ateapi.ActorSandboxRuntime, restorabl
 	}
 	for _, r := range restorable {
 		class.RestorableRuntimes = append(class.RestorableRuntimes, &ateapi.WorkerSandboxRuntime{Version: r.GetVersion()})
+	}
+	if normalized := capabilities.Normalize(caps); len(normalized) > 0 {
+		class.Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: normalized}
 	}
 	if err := RetryAborted(w.h.ctx, func() error {
 		_, err := w.Node.WorkerService().SetWorkerSandboxRuntimes(w.h.ctx, &ateapi.SetWorkerSandboxRuntimesRequest{
