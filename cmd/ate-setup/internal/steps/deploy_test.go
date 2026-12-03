@@ -15,16 +15,22 @@
 package steps
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/kubernetes/fake"
+	ktesting "k8s.io/client-go/testing"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kube"
@@ -319,6 +325,23 @@ func TestWithoutSkippedGateways(t *testing.T) {
 			}
 			all := kindNames(objs)
 			kept := kindNames(keptObjs)
+			// An existing installation keeps a dropped object unless
+			// removeSkippedGateways deletes it. Only a NetworkPolicy and a
+			// PodMonitoring stay on purpose.
+			var deleted []string
+			for _, gateway := range e.skippedGateways() {
+				objs, err := e.gatewayObjects(gateway)
+				if err != nil {
+					t.Fatalf("gatewayObjects(%s) error = %v", gateway, err)
+				}
+				deleted = append(deleted, kindNames(objs)...)
+			}
+			for _, obj := range all {
+				stays := strings.HasPrefix(obj, "NetworkPolicy/") || strings.HasPrefix(obj, "PodMonitoring/")
+				if !slices.Contains(kept, obj) && !slices.Contains(deleted, obj) && !stays {
+					t.Errorf("a deploy drops %s from the apply, but does not delete it from an existing installation", obj)
+				}
+			}
 			if tc.wantNoneKept {
 				if len(all) == 0 || len(kept) != 0 {
 					t.Errorf("kept %v of %d objects, want none of at least one", kept, len(all))
@@ -336,6 +359,201 @@ func TestWithoutSkippedGateways(t *testing.T) {
 				t.Errorf("dropped objects (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+// appliedBy returns objs as the API server holds them after manager applied
+// each one.
+func appliedBy(t *testing.T, manager string, objs []*unstructured.Unstructured) []*unstructured.Unstructured {
+	t.Helper()
+	tracker := fake.NewClientset().Tracker()
+	force := true
+	var out []*unstructured.Unstructured
+	for _, obj := range objs {
+		gvr, _ := meta.UnsafeGuessKindToResource(obj.GroupVersionKind())
+		opts := metav1.PatchOptions{FieldManager: manager, Force: &force}
+		if err := tracker.Apply(gvr, obj.DeepCopy(), obj.GetNamespace(), opts); err != nil {
+			t.Fatalf("apply of %s by %s: %v", kube.Describe(obj), manager, err)
+		}
+		live, err := tracker.Get(gvr, obj.GetNamespace(), obj.GetName())
+		if err != nil {
+			t.Fatalf("get of %s: %v", kube.Describe(obj), err)
+		}
+		accessor, err := meta.Accessor(live)
+		if err != nil {
+			t.Fatalf("accessor of %s: %v", kube.Describe(obj), err)
+		}
+		obj = obj.DeepCopy()
+		obj.SetManagedFields(accessor.GetManagedFields())
+		out = append(out, obj)
+	}
+	return out
+}
+
+// A deploy with a skip setting deletes what ate-setup applied for the skipped
+// gateways, and nothing else.
+func TestRemoveSkippedGateways(t *testing.T) {
+	router := []string{
+		"ConfigMap/atenet-router-agentgateway-config", "ConfigMap/atenet-router-envoy-config",
+		"Deployment/atenet-router", "Role/atenet-router-endpointslices",
+		"RoleBinding/atenet-router-endpointslices", "Service/atenet-router", "ServiceAccount/atenet-router",
+	}
+	egress := []string{
+		"ConfigMap/atenet-egress", "ConfigMap/atenet-egress-agentgateway-substrate-config",
+		"Deployment/atenet-egress", "Service/atenet-egress", "ServiceAccount/atenet-egress",
+	}
+	bundledProvider := []string{
+		"ClusterRole/k8s-credential-provider-secret-reader", "ClusterRoleBinding/k8s-credential-provider-secret-reader",
+		"Deployment/k8s-credential-provider", "NetworkPolicy/k8s-credential-provider",
+		"Service/k8s-credential-provider", "ServiceAccount/k8s-credential-provider",
+	}
+
+	// What an install with both gateways and the bundled provider holds.
+	cfg := &config.Config{Root: repoRoot(t)}
+	provider := (&Env{Cfg: cfg}).k8sCredentialProviderPath
+	var installed []*unstructured.Unstructured
+	for _, path := range []string{
+		cfg.Manifest("atenet-router.yaml"),
+		cfg.Manifest("atenet-egress.yaml"),
+		cfg.Manifest("components", "agentgateway", "configmap.yaml"),
+		cfg.Manifest("ate-system-networkpolicies.yaml"),
+		provider(k8sCredentialProviderManifest),
+		provider(k8sCredentialProviderPolicyManifest),
+	} {
+		objs, err := kube.LoadPath(path)
+		if err != nil {
+			t.Fatalf("LoadPath(%s) error = %v", path, err)
+		}
+		installed = append(installed, objs...)
+	}
+	pool := &unstructured.Unstructured{}
+	pool.SetAPIVersion("v1")
+	pool.SetKind("Secret")
+	pool.SetNamespace(NamespaceAteSystem)
+	pool.SetName(SecretEgressMITMCAPool)
+	installed = append(installed, pool)
+
+	ours := appliedBy(t, kube.FieldManager, installed)
+	theirs := appliedBy(t, "kubectl", installed)
+	// The router of ate-setup, beside an egress gateway and a provider of
+	// another tool.
+	var onlyRouterOurs []*unstructured.Unstructured
+	for i, obj := range installed {
+		if ofGateway(obj.GetName(), "atenet-router") {
+			onlyRouterOurs = append(onlyRouterOurs, ours[i])
+		} else {
+			onlyRouterOurs = append(onlyRouterOurs, theirs[i])
+		}
+	}
+
+	for _, tc := range []struct {
+		name               string
+		noRouter, noEgress bool
+		cluster            []*unstructured.Unstructured
+		want               []string
+	}{
+		{name: "both gateways", cluster: ours},
+		{name: "no router", noRouter: true, cluster: ours, want: router},
+		{name: "no egress", noEgress: true, cluster: ours, want: slices.Concat(egress, bundledProvider)},
+		{
+			name: "neither gateway", noRouter: true, noEgress: true, cluster: ours,
+			want: slices.Concat(router, egress, bundledProvider),
+		},
+		{name: "neither gateway, installed by another tool", noRouter: true, noEgress: true, cluster: theirs},
+		{
+			name: "neither gateway, only the router installed by ate-setup", noRouter: true, noEgress: true,
+			cluster: onlyRouterOurs, want: router,
+		},
+		{name: "neither gateway, nothing installed", noRouter: true, noEgress: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var dyn []runtime.Object
+			for _, obj := range tc.cluster {
+				dyn = append(dyn, obj.DeepCopy())
+			}
+			k, dc := fakeDeleteKube(t, nil, dyn)
+			e := &Env{
+				Cfg:  &config.Config{Root: cfg.Root, NoAtenetRouter: tc.noRouter, NoAtenetEgress: tc.noEgress},
+				Kube: k,
+			}
+			if err := e.removeSkippedGateways(context.Background()); err != nil {
+				t.Fatalf("removeSkippedGateways() error = %v", err)
+			}
+			var gone []string
+			for _, obj := range tc.cluster {
+				exists, err := k.Exists(context.Background(), obj.GroupVersionKind(), obj.GetNamespace(), obj.GetName())
+				if err != nil {
+					t.Fatalf("Exists(%s) error = %v", kube.Describe(obj), err)
+				}
+				if !exists {
+					gone = append(gone, obj.GetKind()+"/"+obj.GetName())
+				}
+			}
+			slices.Sort(gone)
+			if diff := cmp.Diff(slices.Sorted(slices.Values(tc.want)), gone); diff != "" {
+				t.Errorf("objects gone after removeSkippedGateways() (-want +got):\n%s", diff)
+			}
+
+			gatewayGone := false
+			for _, action := range dc.Actions() {
+				del, ok := action.(ktesting.DeleteActionImpl)
+				if !ok {
+					continue
+				}
+				if !strings.HasPrefix(del.Name, "k8s-credential-provider") {
+					gatewayGone = true
+				} else if gatewayGone {
+					t.Errorf("provider object %s deleted after a gateway object, want the provider first", del.Name)
+				}
+			}
+		})
+	}
+}
+
+// deploy atenet with both gateways skipped deletes the gateways that ate-setup
+// applied.
+func TestDeployAtenetRemovesSkippedGateways(t *testing.T) {
+	cfg := &config.Config{Root: repoRoot(t), NoAtenetRouter: true, NoAtenetEgress: true}
+	e := &Env{Cfg: cfg}
+	var gateways []*unstructured.Unstructured
+	for _, file := range []string{"atenet-router.yaml", "atenet-egress.yaml"} {
+		objs, err := kube.LoadPath(cfg.Manifest(file))
+		if err != nil {
+			t.Fatalf("LoadPath(%s) error = %v", file, err)
+		}
+		gateways = append(gateways, objs...)
+	}
+	gateways = appliedBy(t, kube.FieldManager, gateways)
+	// EnsureCRDs applies a CRD that the cluster lacks, and waits for it.
+	crds, err := e.generatedCRDs()
+	if err != nil {
+		t.Fatalf("generatedCRDs() error = %v", err)
+	}
+	var dyn []runtime.Object
+	for _, obj := range slices.Concat(crds, gateways) {
+		dyn = append(dyn, obj.DeepCopy())
+	}
+	namespace := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem},
+		Status:     corev1.NamespaceStatus{Phase: corev1.NamespaceActive},
+	}
+	k, dc := fakeDeleteKube(t, []runtime.Object{namespace}, dyn)
+	// The fake dynamic client cannot apply, so accept each apply of the steps
+	// before the delete.
+	dc.PrependReactor("patch", "*", func(ktesting.Action) (bool, runtime.Object, error) { return true, nil, nil })
+	e.Kube = k
+
+	if err := e.DeployAtenet(t.Context()); err != nil {
+		t.Fatalf("DeployAtenet() error = %v", err)
+	}
+	for _, obj := range gateways {
+		exists, err := k.Exists(t.Context(), obj.GroupVersionKind(), obj.GetNamespace(), obj.GetName())
+		if err != nil {
+			t.Fatalf("Exists(%s) error = %v", kube.Describe(obj), err)
+		}
+		if exists {
+			t.Errorf("%s exists after DeployAtenet(), want it deleted", kube.Describe(obj))
+		}
 	}
 }
 
