@@ -17,7 +17,6 @@ package preview
 import (
 	"os"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -73,15 +72,24 @@ func TestRealGatesAreUpperCamelCase(t *testing.T) {
 		}
 	}
 
-	if len(realKnownGates) == 0 {
+	if len(realGateInfos) == 0 {
 		t.Fatal("no real gates defined")
 	}
-	for i, g := range realKnownGates {
+	for i, info := range realGateInfos {
+		g := info.Name
 		if !upperCamelCase.MatchString(string(g)) {
 			t.Errorf("gate %q is not UpperCamelCase", g)
 		}
-		if i > 0 && realKnownGates[i-1] >= g {
-			t.Errorf("realKnownGates not sorted: %q before %q", realKnownGates[i-1], g)
+		if i > 0 && realGateInfos[i-1].Name >= g {
+			t.Errorf("realGateInfos not sorted: %q before %q", realGateInfos[i-1].Name, g)
+		}
+		if strings.TrimSpace(info.Description) == "" {
+			t.Errorf("gate %q has empty Description", g)
+		}
+		for _, doc := range info.Docs {
+			if strings.TrimSpace(doc.Title) == "" || strings.TrimSpace(doc.Path) == "" {
+				t.Errorf("gate %q has incomplete DocLink %+v", g, doc)
+			}
 		}
 	}
 }
@@ -92,11 +100,18 @@ func TestRealGatesAreDocumented(t *testing.T) {
 		t.Fatalf("reading preview-gates.md: %v", err)
 	}
 	lines := strings.Split(string(doc), "\n")
-	for _, g := range realKnownGates {
-		heading := "### `" + string(g) + "`"
-		if !slices.Contains(lines, heading) {
-			t.Errorf("docs/reference/preview-gates.md is missing heading line %q for gate %q", heading, g)
+	wantHeadings := make([]string, len(realKnownGates))
+	for i, g := range realKnownGates {
+		wantHeadings[i] = "### `" + string(g) + "`"
+	}
+	var gotHeadings []string
+	for _, line := range lines {
+		if strings.HasPrefix(line, "### `") && strings.HasSuffix(line, "`") {
+			gotHeadings = append(gotHeadings, line)
 		}
+	}
+	if diff := cmp.Diff(wantHeadings, gotHeadings); diff != "" {
+		t.Errorf("docs/reference/preview-gates.md gate headings mismatch (run hack/update/codegen.sh) (-want +got):\n%s", diff)
 	}
 }
 

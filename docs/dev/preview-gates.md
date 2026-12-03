@@ -14,7 +14,7 @@ Process-level gates that do not change an API use only the server-side switch.
 
 ## Adding a gate
 
-Declare the gate in `internal/preview/preview.go`:
+Declare the gate and its metadata in `internal/preview/preview.go`:
 
 ```go
 const (
@@ -22,13 +22,21 @@ const (
 	GateMyFeature       Gate = "MyFeature"
 )
 
-var realKnownGates = []Gate{
-	GateExternalVolumes,
-	GateMyFeature,
+var realGateInfos = []GateInfo{
+	...
+	{
+		Name:        GateMyFeature,
+		ClientOptIn: true,
+		Description: "Short summary of what the gate enables.",
+		Docs: []DocLink{
+			{Title: "My Feature", Path: "../guides/my-feature.md"},
+		},
+	},
 }
 ```
 
-Gate should always be named in UpperCamelCase. Document every gate in
+Gate names must be UpperCamelCase and kept sorted alphabetically in
+`realGateInfos`. Run `hack/update/codegen.sh` to regenerate the gate list in
 [`docs/reference/preview-gates.md`](../reference/preview-gates.md).
 
 ## Gating API fields
@@ -201,9 +209,10 @@ so N+1 ships the fixed soft-disabled restore path and N+2 can graduate, or
 introduce a new preview gate for the incompatible change.
 
 When the feature goes GA, or is removed, keep the gate name in
-`realKnownGates` for a while so existing `--preview` values still parse, but
+`realGateInfos` for a while so existing `--preview` values still parse, but
 make the feature always on (GA) or always off (removed). Then delete the
 `preview_gate` options, `ifDisabled` tags, `IsEnabled`/`IsEnabledFor` checks,
-and `RequirePreview` calls, and update [`docs/reference/preview-gates.md`](../reference/preview-gates.md).
+and `RequirePreview` calls, and run `hack/update/codegen.sh` to update
+[`docs/reference/preview-gates.md`](../reference/preview-gates.md).
 
 <!-- TODO: how do we gate a new feature in the CLI? -->
