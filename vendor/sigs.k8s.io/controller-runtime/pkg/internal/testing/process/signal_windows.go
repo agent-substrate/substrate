@@ -23,6 +23,6 @@ import (
 	"syscall"
 )
 
-func signalProcessImpl(process *os.Process, _ syscall.Signal) error {
+func signalProcess(process *os.Process, _ syscall.Signal) error {
 	return process.Kill()
 }
