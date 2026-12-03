@@ -118,61 +118,88 @@ func walkLayerSize(layerDir string) int64 {
 }
 
 // allocatedBytes sums the disk blocks allocated to every entry in root,
-// directories included, counting each inode once so hardlinks count once.
-// Blocks, not file sizes, because GC compares the result with statfs.
+// directories included. A file with several hard links counts once. GC
+// compares the result with statfs, so it sums allocated blocks.
 //
-// It reads directories through root rather than root.FS(), which rejects
-// names that are not valid UTF-8 and tar allows. It stats each entry relative
-// to its open directory, so only directories are opened by path. An entry it
-// can't read is skipped and complete is false. Images ship unreadable dirs
-// (0111, 0000) and atelet lacks CAP_DAC_READ_SEARCH, so it under-counts
-// rather than aborts.
+// It reads directories through root, because root.FS() rejects names that
+// are not valid UTF-8 and tar allows them. An entry it can't read is skipped
+// and complete is false. Images ship unreadable directories (0111, 0000),
+// and atelet lacks CAP_DAC_READ_SEARCH, so it under-counts rather than
+// aborts.
 func allocatedBytes(root *os.Root) (total int64, complete bool) {
-	complete = true
-	seen := map[[2]uint64]bool{}
-	count := func(stat *unix.Stat_t) {
-		key := [2]uint64{uint64(stat.Dev), stat.Ino}
-		if !seen[key] {
-			seen[key] = true
-			total += stat.Blocks * statBlockSize
-		}
-	}
+	walk := blockWalk{root: root, seen: map[[2]uint64]bool{}, complete: true}
 	for pending := []string{"."}; len(pending) > 0; {
 		name := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
-		dir, err := root.Open(name)
-		if err != nil {
-			complete = false
+		pending = append(pending, walk.readDir(name)...)
+	}
+	return walk.total, walk.complete
+}
+
+// blockWalk is the state of one allocatedBytes walk.
+type blockWalk struct {
+	root  *os.Root
+	total int64
+	// seen holds the inodes already counted, so a hard link adds nothing.
+	seen map[[2]uint64]bool
+	// complete stays true until the walk skips an entry.
+	complete bool
+}
+
+// readDir counts the entries of the directory at name, plus the directory
+// itself when it is the root. It stats each entry relative to the open
+// directory, so only directories are opened by path. It returns the
+// subdirectories still to read.
+func (walk *blockWalk) readDir(name string) []string {
+	dir, err := walk.root.Open(name)
+	if err != nil {
+		walk.complete = false
+		return nil
+	}
+	defer dir.Close()
+	fd := int(dir.Fd())
+	if name == "." {
+		var stat unix.Stat_t
+		if err := unix.Fstat(fd, &stat); err != nil {
+			walk.complete = false
+		} else {
+			walk.count(&stat)
+		}
+	}
+	// A failed read still returns the names read before it.
+	entryNames, err := dir.Readdirnames(-1)
+	if err != nil {
+		walk.complete = false
+	}
+	var subdirs []string
+	for _, entryName := range entryNames {
+		var stat unix.Stat_t
+		if err := unix.Fstatat(fd, entryName, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+			walk.complete = false
 			continue
 		}
-		fd := int(dir.Fd())
-		if name == "." {
-			var stat unix.Stat_t
-			if err := unix.Fstat(fd, &stat); err != nil {
-				complete = false
-			} else {
-				count(&stat)
-			}
+		walk.count(&stat)
+		if statIsDir(&stat) {
+			subdirs = append(subdirs, filepath.Join(name, entryName))
 		}
-		// A failed read still returns the names read before it.
-		names, err := dir.Readdirnames(-1)
-		if err != nil {
-			complete = false
-		}
-		for _, entryName := range names {
-			var stat unix.Stat_t
-			if err := unix.Fstatat(fd, entryName, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-				complete = false
-				continue
-			}
-			count(&stat)
-			if stat.Mode&unix.S_IFMT == unix.S_IFDIR {
-				pending = append(pending, filepath.Join(name, entryName))
-			}
-		}
-		dir.Close()
 	}
-	return total, complete
+	return subdirs
+}
+
+// count adds an entry's blocks to the total unless its inode was counted
+// already.
+func (walk *blockWalk) count(stat *unix.Stat_t) {
+	key := [2]uint64{uint64(stat.Dev), stat.Ino}
+	if walk.seen[key] {
+		return
+	}
+	walk.seen[key] = true
+	walk.total += stat.Blocks * statBlockSize
+}
+
+// statIsDir reports whether stat describes a directory.
+func statIsDir(stat *unix.Stat_t) bool {
+	return stat.Mode&unix.S_IFMT == unix.S_IFDIR
 }
 
 // CacheSize returns the sum of every layer's recorded allocated bytes (the
