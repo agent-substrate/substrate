@@ -1391,49 +1391,54 @@ func TestServeH2ConnectDeactivateResetsStalledTunnel(t *testing.T) {
 	}
 }
 
-// A stream the router ended is closed already, so the relay resets only a
-// stream that is still open.
+// A stream the router reset is closed already, so the relay resets only a
+// stream that is still open. The clock in the bubble does not move, so a
+// deadline counts only if it is in the past when the relay sets it.
 func TestServeH2ConnectResetsOnlyOpenStreams(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
-		routerEnded bool
+		routerReset bool
 		wantResets  int
 	}{
 		{name: "actor deactivated", wantResets: 1},
-		{name: "router ended the stream", routerEnded: true, wantResets: 0},
+		{name: "router reset the stream", routerReset: true, wantResets: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			upstream, actor := net.Pipe()
-			defer actor.Close()
-			streamCtx, endStream := context.WithCancel(context.Background())
-			defer endStream()
-			if tc.routerEnded {
-				endStream()
-			}
-			relayCtx, cancel := context.WithCancel(streamCtx)
-			cancel()
-			r, err := http.NewRequestWithContext(streamCtx, http.MethodConnect, "https://actor:9090", http.NoBody)
-			if err != nil {
-				t.Fatal(err)
-			}
-			w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
-			new(Server).serveH2Connect(w, r, upstream, relayCtx, slog.New(slog.DiscardHandler))
-			if w.deadlines != tc.wantResets {
-				t.Errorf("stream resets = %d, want %d", w.deadlines, tc.wantResets)
-			}
+			synctest.Test(t, func(t *testing.T) {
+				upstream, actor := net.Pipe()
+				defer actor.Close()
+				streamCtx, resetStream := context.WithCancel(context.Background())
+				defer resetStream()
+				if tc.routerReset {
+					resetStream()
+				}
+				relayCtx, cancel := context.WithCancel(streamCtx)
+				cancel()
+				r, err := http.NewRequestWithContext(streamCtx, http.MethodConnect, "https://actor:9090", http.NoBody)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+				new(Server).serveH2Connect(w, r, upstream, relayCtx, slog.New(slog.DiscardHandler))
+				if w.resets != tc.wantResets {
+					t.Errorf("stream resets = %d, want %d", w.resets, tc.wantResets)
+				}
+			})
 		})
 	}
 }
 
-// deadlineRecorder counts write deadlines, which is how the relay resets an
-// HTTP/2 stream.
+// deadlineRecorder counts write deadlines that are already past, which is how
+// the relay resets an HTTP/2 stream.
 type deadlineRecorder struct {
 	*httptest.ResponseRecorder
-	deadlines int
+	resets int
 }
 
-func (w *deadlineRecorder) SetWriteDeadline(time.Time) error {
-	w.deadlines++
+func (w *deadlineRecorder) SetWriteDeadline(deadline time.Time) error {
+	if deadline.Before(time.Now()) {
+		w.resets++
+	}
 	return nil
 }
 

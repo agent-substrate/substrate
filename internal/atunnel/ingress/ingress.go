@@ -304,9 +304,9 @@ func (s *Server) serve(ctx context.Context, lis net.Listener, handler http.Handl
 		Handler:           handler,
 		TLSConfig:         tlsConfig,
 		ReadHeaderTimeout: 10 * time.Second,
-		// Close a connection the router stopped reading. A stream reset
-		// queues behind the blocked write, and a relay that waits for its
-		// copy would wait with it.
+		// Close a connection the router stopped reading. A write to it blocks
+		// its handler, a stream reset queues behind that write, and
+		// Deactivate waits for the handler.
 		HTTP2: &http.HTTP2Config{WriteByteTimeout: 10 * time.Second},
 	}
 	done := make(chan struct{})
@@ -404,11 +404,13 @@ func (s *Server) serveH2Connect(w http.ResponseWriter, r *http.Request, upstream
 
 	// A write deadline in the past resets the stream, so a copy blocked on
 	// the router's flow-control window returns and the relay can finish
-	// before this handler does. A stream the router ended is closed already
-	// and its writes fail, so it gets no second reset.
+	// before this handler does. The deadline is a fixed time: time.Now() can
+	// equal the server's clock, and the reset then runs from a timer. A
+	// stream the router reset, or one whose connection closed, is closed
+	// already and its writes fail, so it gets no reset.
 	abort := func() {
 		if r.Context().Err() == nil {
-			_ = rc.SetWriteDeadline(time.Now())
+			_ = rc.SetWriteDeadline(time.Unix(1, 0))
 		}
 	}
 	relayWithHalfClose(ctx, log, upstream, r.Body, flushingWriter{ResponseWriter: w}, r.Body, abort)
