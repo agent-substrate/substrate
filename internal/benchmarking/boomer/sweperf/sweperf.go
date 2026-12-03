@@ -89,9 +89,6 @@ func init() {
 		UserClass:  sweperfUserClass,
 		Config:     knobsCodec,
 		Init:       initSweperf,
-		// The 10s in-flight wait plus one actor's DeleteActor retry budget,
-		// with 5s to spare. runner.py waits up to 160s for boomer to exit.
-		ShutdownTimeout: 135 * time.Second,
 	})
 }
 
@@ -260,7 +257,7 @@ var teardownTimeout = 30 * time.Second
 // DeadlineExceeded, with backoff for up to deleteRetryBudget. Vars so tests
 // can shorten them.
 var (
-	deleteRetryBudget         = 120 * time.Second
+	deleteRetryBudget         = 60 * time.Second
 	deleteRetryInitialBackoff = 100 * time.Millisecond
 	deleteRetryMaxBackoff     = 2 * time.Second
 )
@@ -506,10 +503,10 @@ var inflightWaitTimeout = 10 * time.Second
 // shutdownConcurrency bounds how many DeleteActor calls are in flight at once
 // after shutdown has begun. A slot is held for one call and released before
 // the backoff, so actors that keep failing do not hold up the rest.
-// boomer-worker gives sweperf's shutdown 135s (Entry.ShutdownTimeout), and
-// runner.py kills boomer if it has not exited 160s after locust did. In the
-// locust Deployment the pod's 30s termination grace period is the limit
-// instead. An actor still not deleted when the time runs out is leaked.
+// boomer-worker gives the shutdown 60s, and runner.py kills boomer if it has
+// not exited 90s after locust did. In the locust Deployment the pod's 30s
+// termination grace period is the limit. An actor still not deleted when the
+// time runs out is leaked.
 const shutdownConcurrency = 64
 
 // shutdown stops new iterations, cancels in-flight startups and cycles, waits

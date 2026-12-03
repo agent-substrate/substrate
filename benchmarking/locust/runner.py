@@ -552,9 +552,9 @@ def run_test(args: argparse.Namespace, csv_prefix: Path, logs: TextIO, traces: T
         tee(logs, "Stopping boomer...")
         boomer_proc.send_signal(signal.SIGTERM)
         try:
-            boomer_proc.wait(timeout=160)
+            boomer_proc.wait(timeout=90)
         except subprocess.TimeoutExpired:
-            tee(logs, "Boomer did not exit within 160s; killing")
+            tee(logs, "Boomer did not exit within 90s; killing")
             boomer_proc.kill()
             boomer_proc.wait()
         tee(logs, f"Boomer exited with code {boomer_proc.returncode}")

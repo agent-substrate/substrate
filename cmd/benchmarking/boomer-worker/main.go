@@ -243,11 +243,7 @@ func main() {
 	})
 
 	slog.Info("boomer exited; suspending+deleting actors")
-	shutdownTimeout := 60 * time.Second
-	if entry.ShutdownTimeout > 0 {
-		shutdownTimeout = entry.ShutdownTimeout
-	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	shutdownFn(shutdownCtx)
 }

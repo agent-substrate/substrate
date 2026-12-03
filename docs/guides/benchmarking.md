@@ -243,7 +243,7 @@ including its sandbox teardown, so it is not comparable with older runs that sus
 actor before deleting it.
 
 A `DeleteActor` that fails with `Aborted`, `Unavailable` or `DeadlineExceeded` is retried
-with backoff for up to two minutes. A first attempt that fails with any other error is
+with backoff for up to 60 seconds. A first attempt that fails with any other error is
 retried once. An actor's first attempt is the `DeleteActor` row (with its `DeleteActor_rtt`),
 so `DeleteActor` has at most one request per actor and its failure ratio is the share of
 deletes that failed the first time. A retry that succeeds is a `DeleteActorRetry` success,
@@ -253,9 +253,7 @@ does not count against the run's failure ratio, and an actor the client gives up
 
 Once boomer starts to quit, sweperf records its samples in Prometheus only: boomer stops
 draining its stats channel then, and a send to it would block. Those samples never reach
-`stats.csv`, which the master has already written. The sweperf worker gives its shutdown
-135s, the in-flight wait plus one actor's delete retry budget, and `runner.py` waits up to
-160s for boomer to exit; other user classes keep 60s.
+`stats.csv`, which the master has already written.
 
 `locust_users` counts live actors rather than virtual users: it rises when a user starts an
 actor and falls when that actor is deleted, so it dips between tasks while a user waits to
