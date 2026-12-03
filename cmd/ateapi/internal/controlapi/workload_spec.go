@@ -150,11 +150,15 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 			var storageVolID string
 			var volType string
 			var volCtx map[string]string
+			var secret *ateletpb.NodePublishSecretRef
 			for _, dbVol := range actor.GetStatus().GetExternalVolumes().GetVolumes() {
 				if dbVol.GetName() == vol.GetName() {
 					storageVolID = dbVol.GetStorageVolumeId()
 					volType = dbVol.GetVolumeType()
 					volCtx = dbVol.GetVolumeContext()
+					if ref := dbVol.GetNodePublishSecretRef(); ref != nil {
+						secret = &ateletpb.NodePublishSecretRef{Namespace: ref.Namespace, Name: ref.Name}
+					}
 					break
 				}
 			}
@@ -164,10 +168,11 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 			workloadSpec.Volumes = append(workloadSpec.Volumes, &ateletpb.Volume{
 				Name: vol.GetName(),
 				External: &ateletpb.ExternalVolumeSource{
-					StorageVolumeId: storageVolID,
-					VolumeType:      volType,
-					VolumeContext:   volCtx,
-					PublishContext:  volumePublishContexts[vol.GetName()],
+					StorageVolumeId:      storageVolID,
+					VolumeType:           volType,
+					VolumeContext:        volCtx,
+					NodePublishSecretRef: secret,
+					PublishContext:       volumePublishContexts[vol.GetName()],
 				},
 			})
 		}

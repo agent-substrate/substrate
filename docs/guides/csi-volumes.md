@@ -105,6 +105,17 @@ volumes:
 * `external.template.capacityBytes`: The requested volume size in bytes (e.g. `1073741824` for 1Gi).
 * `external.template.storageClassName`: Name of a Kubernetes `StorageClass` present in the cluster whose `provisioner` matches a registered `CSIDriverConfig`.
 
+A StorageClass can specify `csi.storage.k8s.io/node-publish-secret-name` and
+`csi.storage.k8s.io/node-publish-secret-namespace`. Use a literal namespace
+and either a literal Secret name or a name containing `${pv.name}`, which
+expands to the provisioned name `substrate-<actor UID>-<volume name>`.
+Grant the atelet ServiceAccount `get` on the designated Secret using a
+namespaced Role with `resourceNames`. Atelet reads its current data for each
+`NodePublishVolume` call. If the Secret has an `ate.dev/csi-driver`
+annotation, its value must match the StorageClass provisioner. Upgrade both
+`ateapi` and `atelet` before resuming actors that use mount credentials.
+
+
 #### `containers[].volumeMounts[]`
 
 ```yaml

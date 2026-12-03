@@ -19,13 +19,18 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
+	"strings"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/volume"
+	"go.ate.dev/substrate/internal/volume/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
+	k8svalidation "k8s.io/apimachinery/pkg/api/validation"
 	storagev1listers "k8s.io/client-go/listers/storage/v1"
 )
 
@@ -36,6 +41,71 @@ func externalVolumesStatus(vols []*ateapi.ExternalVolumeStatus) *ateapi.External
 		return nil
 	}
 	return &ateapi.ExternalVolumes{Volumes: vols}
+}
+
+func nodePublishSecretRef(params map[string]string, volumeName string) (*ateapi.NodePublishSecretRef, error) {
+	name, hasName := params[csi.NodePublishSecretName]
+	namespace, hasNamespace := params[csi.NodePublishSecretNamespace]
+	if !hasName && !hasNamespace {
+		return nil, nil
+	}
+	name = strings.ReplaceAll(name, "${pv.name}", volumeName)
+	if len(k8svalidation.NameIsDNSSubdomain(name, false)) != 0 || len(k8svalidation.ValidateNamespaceName(namespace, false)) != 0 {
+		return nil, fmt.Errorf("invalid CSI node publish Secret name or namespace")
+	}
+	return &ateapi.NodePublishSecretRef{Namespace: namespace, Name: name}, nil
+}
+
+func driverVolumeParameters(params map[string]string) map[string]string {
+	_, name := params[csi.NodePublishSecretName]
+	_, namespace := params[csi.NodePublishSecretNamespace]
+	if !name && !namespace {
+		return params
+	}
+	out := maps.Clone(params)
+	delete(out, csi.NodePublishSecretName)
+	delete(out, csi.NodePublishSecretNamespace)
+	return out
+}
+
+// Older actors may carry the StorageClass parameters echoed by the driver.
+// Verify the reference against the StorageClass before sending it to atelet.
+func resolveLegacyPublishSecrets(classes storagev1listers.StorageClassLister, template *ateapi.ActorTemplate, actorUID string, workload *ateletpb.WorkloadSpec) error {
+	for _, v := range workload.GetVolumes() {
+		ext := v.GetExternal()
+		if ext == nil || ext.GetNodePublishSecretRef() != nil {
+			continue
+		}
+		volumeName := actorVolumeID(actorUID, v.GetName())
+		old, err := nodePublishSecretRef(ext.GetVolumeContext(), volumeName)
+		if err != nil {
+			return fmt.Errorf("volume %q: %w", v.GetName(), err)
+		}
+		if old == nil {
+			continue
+		}
+		className := ""
+		for _, tv := range template.GetVolumes() {
+			if tv.GetName() == v.GetName() {
+				className = tv.GetExternal().GetTemplate().GetStorageClassName()
+				break
+			}
+		}
+		sc, err := classes.Get(className)
+		if err != nil {
+			return fmt.Errorf("get StorageClass %q for volume %q: %w", className, v.GetName(), err)
+		}
+		ref, err := nodePublishSecretRef(sc.Parameters, volumeName)
+		if err != nil {
+			return fmt.Errorf("StorageClass %q: %w", className, err)
+		}
+		if sc.Provisioner != ext.GetVolumeType() || ref == nil || ref.Name != old.Name || ref.Namespace != old.Namespace {
+			return fmt.Errorf("StorageClass %q does not authorize the node publish Secret for volume %q", className, v.GetName())
+		}
+		ext.NodePublishSecretRef = &ateletpb.NodePublishSecretRef{Name: ref.Name, Namespace: ref.Namespace}
+		ext.VolumeContext = driverVolumeParameters(ext.VolumeContext)
+	}
+	return nil
 }
 
 // initialExternalVolumes constructs the actor's volume objects before volume
@@ -120,10 +190,14 @@ func createActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLi
 			return resultVolumes, apierror.FailedPrecondition("failed to get volume plugin for driver %q (StorageClass %q): %v", sc.Provisioner, scName, err)
 		}
 
+		ref, err := nodePublishSecretRef(sc.Parameters, actVolID)
+		if err != nil {
+			return resultVolumes, apierror.FailedPrecondition("StorageClass %q: %v", scName, err)
+		}
 		resp, volErr := plugin.CreateVolume(ctx, volume.CreateVolumeRequest{
 			Name:          actVolID,
 			CapacityBytes: specVol.GetExternal().GetTemplate().GetCapacityBytes(),
-			Parameters:    sc.Parameters,
+			Parameters:    driverVolumeParameters(sc.Parameters),
 		})
 		if volErr != nil {
 			return resultVolumes, apierror.Internal("failed to create volume %q: %v", specVol.GetName(), volErr)
@@ -135,10 +209,11 @@ func createActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLi
 		}
 
 		resultVolumes = append(resultVolumes, &ateapi.ExternalVolumeStatus{
-			Name:            volName,
-			StorageVolumeId: resp.VolumeID,
-			VolumeType:      sc.Provisioner,
-			VolumeContext:   resp.VolumeContext,
+			Name:                 volName,
+			StorageVolumeId:      resp.VolumeID,
+			VolumeType:           sc.Provisioner,
+			VolumeContext:        driverVolumeParameters(resp.VolumeContext),
+			NodePublishSecretRef: ref,
 		})
 	}
 	return resultVolumes, nil

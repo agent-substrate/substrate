@@ -29,6 +29,7 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/volume"
+	"go.ate.dev/substrate/internal/volume/csi"
 	storagev1 "k8s.io/api/storage/v1"
 	k8serrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -340,6 +341,68 @@ type emptyIDVolumePlugin struct {
 
 func (emptyIDVolumePlugin) CreateVolume(context.Context, volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error) {
 	return volume.CreateVolumeResponse{}, nil
+}
+
+func TestNodePublishSecretReference(t *testing.T) {
+	const driver = "csi.example.org"
+	tmpl := &ateapi.ActorTemplate{
+		Volumes: []*ateapi.Volume{{
+			Name:     "data",
+			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{StorageClassName: "example"}},
+		}},
+		Containers: []*ateapi.Container{{VolumeMounts: []*ateapi.VolumeMount{{Name: "data", MountPath: "/data"}}}},
+	}
+	classes := &fakeStorageClassLister{storageClasses: map[string]*storagev1.StorageClass{
+		"example": {Provisioner: driver, Parameters: map[string]string{
+			csi.NodePublishSecretName:      "${pv.name}",
+			csi.NodePublishSecretNamespace: "storage",
+			"remote":                       "s3",
+		}},
+	}}
+	reg := &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{driver: volume.NewMockVolumePlugin()}}
+	vols, err := createActorVolumes(t.Context(), reg, classes, "uid", tmpl, []*ateapi.ExternalVolumeStatus{{Name: "data", VolumeType: driver}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attrs := vols[0].GetVolumeContext(); len(attrs) != 1 || attrs["remote"] != "s3" {
+		t.Fatalf("driver parameters = %v", attrs)
+	}
+	ref := vols[0].GetNodePublishSecretRef()
+	if ref.GetNamespace() != "storage" || ref.GetName() != "substrate-uid-data" {
+		t.Fatalf("bad persisted reference %v", ref)
+	}
+	actor := &ateapi.Actor{Status: &ateapi.ActorStatus{ExternalVolumes: externalVolumesStatus(vols)}}
+	spec, err := workloadSpecFromActorTemplate(tmpl, actor, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ext := spec.GetVolumes()[0].GetExternal()
+	if ext.GetNodePublishSecretRef().GetName() != ref.Name {
+		t.Fatal("workload lost the saved reference")
+	}
+	if err := resolveLegacyPublishSecrets(nil, tmpl, "uid", spec); err != nil {
+		t.Fatal(err)
+	}
+
+	ext.NodePublishSecretRef = nil
+	ext.VolumeContext = map[string]string{csi.NodePublishSecretName: "${pv.name}", csi.NodePublishSecretNamespace: "storage", "remote": "s3"}
+	if err := resolveLegacyPublishSecrets(classes, tmpl, "uid", spec); err != nil {
+		t.Fatal(err)
+	}
+	if ext.GetNodePublishSecretRef().GetName() != ref.Name || len(ext.VolumeContext) != 1 {
+		t.Fatal("legacy reference was not resolved")
+	}
+	for _, params := range []map[string]string{
+		{csi.NodePublishSecretName: "other", csi.NodePublishSecretNamespace: "storage"},
+		{csi.NodePublishSecretName: "${pvc.name}", csi.NodePublishSecretNamespace: "storage"},
+		{csi.NodePublishSecretName: "name"},
+	} {
+		ext.NodePublishSecretRef = nil
+		ext.VolumeContext = params
+		if err := resolveLegacyPublishSecrets(classes, tmpl, "uid", spec); err == nil {
+			t.Errorf("accepted invalid legacy reference %v", params)
+		}
+	}
 }
 
 func TestCreateActorVolumesRejectsEmptyPluginID(t *testing.T) {
