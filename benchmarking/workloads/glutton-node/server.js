@@ -254,3 +254,7 @@ server.keepAliveTimeout = 0;
 
 const port = Number(process.env.PORT || 80);
 server.listen(port, () => console.log(`glutton-node listening on :${port}`));
+
+// Node is PID 1 in the sandbox, where a signal without a handler is ignored.
+// Without this, the worker waits out its whole grace period on shutdown.
+process.on('SIGTERM', () => process.exit(0));
