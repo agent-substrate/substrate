@@ -198,7 +198,7 @@ func walkLayerSize(layerDir string) (int64, error) {
 // read without CAP_DAC_READ_SEARCH. Any other error means the walk failed,
 // for example by running out of file descriptors.
 func allocatedBytes(root *os.Root) (int64, error) {
-	walk := blockWalk{root: root, seen: map[[2]uint64]bool{}}
+	walk := blockWalk{root: root, linked: map[[2]uint64]bool{}}
 	for pending := []string{"."}; len(pending) > 0; {
 		name := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
@@ -214,8 +214,10 @@ func allocatedBytes(root *os.Root) (int64, error) {
 type blockWalk struct {
 	root  *os.Root
 	total int64
-	// seen holds the inodes already counted, so a hard link adds nothing.
-	seen map[[2]uint64]bool
+	// linked holds the files with more than one link counted so far, so
+	// each counts once. Directories can't be hard-linked, and a file with
+	// one link can be met only once.
+	linked map[[2]uint64]bool
 	// denied is the first permission error, and failed the first other
 	// error, from an entry the walk had to skip.
 	denied, failed error
@@ -273,14 +275,16 @@ func (walk *blockWalk) skip(err error) {
 	}
 }
 
-// count adds an entry's blocks to the total unless its inode was counted
-// already.
+// count adds an entry's blocks to the total, once for each file with several
+// links.
 func (walk *blockWalk) count(stat *unix.Stat_t) {
-	key := [2]uint64{uint64(stat.Dev), stat.Ino}
-	if walk.seen[key] {
-		return
+	if !statIsDir(stat) && stat.Nlink > 1 {
+		key := [2]uint64{uint64(stat.Dev), stat.Ino}
+		if walk.linked[key] {
+			return
+		}
+		walk.linked[key] = true
 	}
-	walk.seen[key] = true
 	walk.total += stat.Blocks * statBlockSize
 }
 
