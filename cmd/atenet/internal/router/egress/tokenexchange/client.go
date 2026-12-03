@@ -237,8 +237,9 @@ func parseToken(body []byte, requestedTokenType string) (Token, error) {
 	if requestedTokenType != "" && r.IssuedTokenType != "" && r.IssuedTokenType != requestedTokenType {
 		return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued token type %q, want %q", clip(r.IssuedTokenType), requestedTokenType)
 	}
-	// RFC 8693 section 2.2.1 requires token_type (case-insensitive per RFC 6749
-	// section 7.1): Bearer for access tokens, or N_A for non-access tokens.
+	// When token_type is present (case-insensitive per RFC 6749 section 7.1),
+	// require Bearer for access tokens, or Bearer/N_A for other token types;
+	// omitted token_type is tolerated for non-strict endpoints.
 	expectBearer := requestedTokenType == tokenTypeAccessToken ||
 		(requestedTokenType == "" && (r.IssuedTokenType == "" || r.IssuedTokenType == tokenTypeAccessToken))
 	if r.TokenType != "" {
