@@ -105,7 +105,8 @@ type ControlClient interface {
 	// on its worker. A SUSPENDED actor is returned as it is, unless an
 	// `options.version` or `options.uid` guard does not match.
 	SuspendActor(ctx context.Context, in *SuspendActorRequest, opts ...grpc.CallOption) (*SuspendActorResponse, error)
-	// Resume an actor from its latest snapshot.
+	// Resume an actor from its latest snapshot. Optional `options` guards the
+	// actor and snapshot. A guard mismatch returns `ABORTED`.
 	ResumeActor(ctx context.Context, in *ResumeActorRequest, opts ...grpc.CallOption) (*ResumeActorResponse, error)
 	// Revert an actor to SUSPENDED state at its durable snapshot.
 	// Only crashed or running actors, or suspended actors with a node-local
@@ -806,7 +807,8 @@ type ControlServer interface {
 	// on its worker. A SUSPENDED actor is returned as it is, unless an
 	// `options.version` or `options.uid` guard does not match.
 	SuspendActor(context.Context, *SuspendActorRequest) (*SuspendActorResponse, error)
-	// Resume an actor from its latest snapshot.
+	// Resume an actor from its latest snapshot. Optional `options` guards the
+	// actor and snapshot. A guard mismatch returns `ABORTED`.
 	ResumeActor(context.Context, *ResumeActorRequest) (*ResumeActorResponse, error)
 	// Revert an actor to SUSPENDED state at its durable snapshot.
 	// Only crashed or running actors, or suspended actors with a node-local

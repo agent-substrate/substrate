@@ -504,7 +504,7 @@ func (s *RPCService) ResumeActor(ctx context.Context, req *ateapi.ResumeActorReq
 	setSpanActorRefAttributes(ctx, actorRef)
 
 	precondition := toPreconditions(req.GetOptions())
-	actor, resumed, err := s.actorWorkflow.ResumeActor(ctx, actorRef, precondition)
+	actor, resumed, err := s.actorWorkflow.ResumeActor(ctx, actorRef, precondition, req.GetOptions())
 	if err != nil {
 		return nil, actorWriteError(actorRef, precondition.UID, err)
 	}

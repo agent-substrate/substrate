@@ -54,8 +54,9 @@ type restoreTelemetry struct {
 // a re-entered workflow fast-forwards past the steps a previous attempt
 // completed, deriving progress from the persisted actor alone.
 // Fails with ABORTED if the actor does not match precondition.
-func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition) (_ *ateapi.Actor, resumed bool, err error) {
+func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, optionArgs ...*ateapi.ResumeActorRequest_Options) (_ *ateapi.Actor, resumed bool, err error) {
 	ctx = preview.ContextWithOptIn(ctx)
+	options := firstResumeOptions(optionArgs)
 	start := time.Now()
 	var actor *ateapi.Actor
 	var actorTemplate *ateapi.ActorTemplate
@@ -88,7 +89,7 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 		return nil, false, err
 	}
 	actor = observed
-	if wasRunning = actor.GetStatus().GetState() == ateapi.ActorState_ACTOR_STATE_RUNNING; wasRunning {
+	if wasRunning = actor.GetStatus().GetState() == ateapi.ActorState_ACTOR_STATE_RUNNING; wasRunning && !hasSnapshotPrecondition(options) {
 		return actor, false, nil
 	}
 
@@ -98,8 +99,11 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 	}
 	defer lease.Close()
 
-	actor, actorTemplate, err = w.loadActorForResume(leaseCtx, actorRef, precondition)
+	actor, actorTemplate, err = w.loadActorForResume(leaseCtx, actorRef, precondition, options)
 	if err != nil {
+		return nil, false, err
+	}
+	if err = checkResumeTemplate(observed, actor, options); err != nil {
 		return nil, false, err
 	}
 	if wasRunning = actor.GetStatus().GetState() == ateapi.ActorState_ACTOR_STATE_RUNNING; wasRunning {
@@ -113,14 +117,17 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 	actor = created
 	var worker *ateapi.Worker
 	var assigned *ateapi.Actor
-	assigned, worker, err = w.ensureWorkerAssigned(leaseCtx, actorRef, actor, actorTemplate, precondition)
+	assigned, worker, err = w.ensureWorkerAssigned(leaseCtx, actorRef, actor, actorTemplate, precondition, options)
 	if err != nil && shouldDetachFromNode(actor, err) {
 		var detached *ateapi.Actor
-		if detached, err = w.detachFromFullNode(leaseCtx, actorRef, actor, actorTemplate, err, precondition); err != nil {
+		if detached, err = w.detachFromFullNode(leaseCtx, actorRef, actor, actorTemplate, err, precondition, options); err != nil {
 			return nil, false, err
 		}
 		actor = detached
-		assigned, worker, err = w.ensureWorkerAssigned(leaseCtx, actorRef, actor, actorTemplate, precondition)
+		if err = w.validateResumeSnapshot(leaseCtx, actor, options); err != nil {
+			return nil, false, err
+		}
+		assigned, worker, err = w.ensureWorkerAssigned(leaseCtx, actorRef, actor, actorTemplate, precondition, options)
 	}
 	if err != nil {
 		return nil, false, err
@@ -133,6 +140,10 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 	var workerEpoch int64
 	var activationUID string
 	if tele, workerEpoch, activationUID, err = w.ensureAteletRestored(leaseCtx, actorRef, actor, actorTemplate, volumes, volumePublishContexts); err != nil {
+		snap := snapshotToResume(actor.GetStatus())
+		if hasSnapshotPrecondition(options) && localElsewhere(snap, actor.GetStatus().GetAssignedNode()) && apierror.Code(err) == codes.FailedPrecondition {
+			err = apierror.FailedPrecondition("held snapshot %q generation %d could not satisfy snapshot guard %q generation %d: %w", snap.GetUuid(), snap.GetGeneration(), options.GetSnapshotUuid(), options.GetSnapshotGeneration(), err)
+		}
 		return nil, false, err
 	}
 	var running *ateapi.Actor
@@ -143,9 +154,10 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 	return actor, true, nil
 }
 
-// loadActorForResume fetches the current actor record, checks it against
-// precondition, and fetches its template.
-func (w *ActorWorkflow) loadActorForResume(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition) (_ *ateapi.Actor, _ *ateapi.ActorTemplate, err error) {
+// loadActorForResume fetches the current actor record, checks it against the
+// request's guards, and fetches its template.
+func (w *ActorWorkflow) loadActorForResume(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, optionArgs ...*ateapi.ResumeActorRequest_Options) (_ *ateapi.Actor, _ *ateapi.ActorTemplate, err error) {
+	options := firstResumeOptions(optionArgs)
 	ctx, done := stepSpan(ctx, "LoadActorForResume")
 	defer func() { err = done(err) }()
 
@@ -157,6 +169,9 @@ func (w *ActorWorkflow) loadActorForResume(ctx context.Context, actorRef resourc
 		return nil, nil, fmt.Errorf("while getting actor from DB: %w", err)
 	}
 	if err := checkActorPreconditions(actorRef, precondition, actor); err != nil {
+		return nil, nil, err
+	}
+	if err := w.validateResumeSnapshot(ctx, actor, options); err != nil {
 		return nil, nil, err
 	}
 
@@ -172,6 +187,72 @@ func (w *ActorWorkflow) loadActorForResume(ctx context.Context, actorRef resourc
 		return nil, nil, err
 	}
 	return actor, actorTemplate, nil
+}
+
+func firstResumeOptions(options []*ateapi.ResumeActorRequest_Options) *ateapi.ResumeActorRequest_Options {
+	if len(options) == 0 {
+		return nil
+	}
+	return options[0]
+}
+
+func hasSnapshotPrecondition(options *ateapi.ResumeActorRequest_Options) bool {
+	return options != nil && (options.GetSnapshotUuid() != "" || options.GetSnapshotGeneration() != 0)
+}
+
+func checkResumeTemplate(previous, actor *ateapi.Actor, options *ateapi.ResumeActorRequest_Options) error {
+	if hasSnapshotPrecondition(options) && !proto.Equal(previous.GetActorTemplate(), actor.GetActorTemplate()) {
+		return apierror.Aborted("actor template changed during guarded resume, please retry")
+	}
+	return nil
+}
+
+// validateResumeSnapshot checks that the request still names the newest held
+// checkpoint and the restore source selected from it.
+func (w *ActorWorkflow) validateResumeSnapshot(ctx context.Context, actor *ateapi.Actor, options *ateapi.ResumeActorRequest_Options) error {
+	if !hasSnapshotPrecondition(options) {
+		return nil
+	}
+	state := actor.GetStatus().GetState()
+	latest := latestSnapshot(actor.GetStatus(), func(*ateapi.Snapshot) bool { return true })
+	if latest == nil || latest.GetUuid() != options.GetSnapshotUuid() || latest.GetGeneration() != options.GetSnapshotGeneration() {
+		return apierror.Aborted("actor's newest held snapshot %q generation %d does not match snapshot guard %q generation %d", latest.GetUuid(), latest.GetGeneration(), options.GetSnapshotUuid(), options.GetSnapshotGeneration())
+	}
+	switch state {
+	case ateapi.ActorState_ACTOR_STATE_SUSPENDED, ateapi.ActorState_ACTOR_STATE_RESUMING, ateapi.ActorState_ACTOR_STATE_RUNNING:
+	default:
+		return apierror.FailedPrecondition("actor in state %s cannot resume a guarded snapshot", state)
+	}
+	if state == ateapi.ActorState_ACTOR_STATE_RUNNING {
+		return nil
+	}
+	switch latest.GetDurableSnapshot().GetState() {
+	case ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING:
+		if node := latest.GetLocality(); node != "" {
+			if localElsewhere(latest, actor.GetStatus().GetAssignedNode()) {
+				break
+			}
+			gone, err := w.dialer.NodeGone(ctx, node)
+			if err != nil {
+				if ctx.Err() != nil {
+					return fmt.Errorf("while checking guarded snapshot node %q: %w: %w", node, err, ctx.Err())
+				}
+				return apierror.Unavailable("while checking guarded snapshot node %q: %w", node, err)
+			}
+			if gone {
+				break
+			}
+		}
+		return apierror.Unavailable("guarded snapshot is not yet complete in durable storage")
+	case ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED:
+	default:
+		return apierror.FailedPrecondition("guarded snapshot has no completed durable checkpoint")
+	}
+	source := snapshotToResume(actor.GetStatus())
+	if source == nil || source.GetUuid() != options.GetSnapshotUuid() || source.GetGeneration() != options.GetSnapshotGeneration() {
+		return apierror.Aborted("actor's restore source %q generation %d does not match snapshot guard %q generation %d", source.GetUuid(), source.GetGeneration(), options.GetSnapshotUuid(), options.GetSnapshotGeneration())
+	}
+	return nil
 }
 
 // checkSnapshotUpload fails with DataLoss when snapshotToResume records no
@@ -269,7 +350,8 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 // Re-entry validates the recorded assignment before reuse.
 // Version conflicts re-read the actor before retrying, unless the caller
 // passed a version guard.
-func (w *ActorWorkflow) ensureWorkerAssigned(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, precondition store.Precondition) (_ *ateapi.Actor, _ *ateapi.Worker, err error) {
+func (w *ActorWorkflow) ensureWorkerAssigned(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, precondition store.Precondition, optionArgs ...*ateapi.ResumeActorRequest_Options) (_ *ateapi.Actor, _ *ateapi.Worker, err error) {
+	options := firstResumeOptions(optionArgs)
 	ctx, done := stepSpan(ctx, "AssignWorker")
 	defer func() { err = done(err) }()
 
@@ -303,7 +385,7 @@ func (w *ActorWorkflow) ensureWorkerAssigned(ctx context.Context, actorRef resou
 			return false, err
 		}
 		attemptStart := time.Now()
-		attemptActor, attemptWorker, attemptErr := w.assignWorkerAttempt(ctx, actorRef, actor, actorTemplate, precondition)
+		attemptActor, attemptWorker, attemptErr := w.assignWorkerAttempt(ctx, actorRef, actor, actorTemplate, precondition, options)
 		lastAttempt = time.Since(attemptStart)
 		attempted = true
 		if attemptErr == nil {
@@ -439,7 +521,8 @@ func schedulerRecordable(err error) bool {
 // actor is returned along with the conflict so the caller retries with clean
 // inputs; any other status aborts the resume. Under the caller's version guard
 // the conflict aborts the resume instead.
-func (w *ActorWorkflow) assignWorkerAttempt(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, precondition store.Precondition) (_ *ateapi.Actor, _ *ateapi.Worker, err error) {
+func (w *ActorWorkflow) assignWorkerAttempt(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, precondition store.Precondition, optionArgs ...*ateapi.ResumeActorRequest_Options) (_ *ateapi.Actor, _ *ateapi.Worker, err error) {
+	options := firstResumeOptions(optionArgs)
 	// Checked before a worker is claimed.
 	if err := checkSnapshotUpload(actorRef, actor); err != nil {
 		return nil, nil, err
@@ -561,11 +644,20 @@ func (w *ActorWorkflow) assignWorkerAttempt(ctx context.Context, actorRef resour
 			slog.WarnContext(ctx, "Failed to refresh actor after assignment conflict", slog.Any("err", gerr))
 			return nil, nil, err
 		}
-		// The template and the caller's uid guard were checked against the
-		// actor read under the lease, so never retry against a recreated one.
 		if fresh.GetMetadata().GetUid() != actor.GetMetadata().GetUid() {
 			record = false
 			return nil, nil, actorUIDConflictError(actorRef, actor.GetMetadata().GetUid(), store.ErrUIDConflict)
+		}
+		if conditionErr := checkActorPreconditions(actorRef, precondition, fresh); conditionErr != nil {
+			record = false
+			return nil, nil, conditionErr
+		}
+		if conditionErr := w.validateResumeSnapshot(ctx, fresh, options); conditionErr != nil {
+			record = false
+			return nil, nil, conditionErr
+		}
+		if templateErr := checkResumeTemplate(actor, fresh, options); templateErr != nil {
+			return nil, nil, templateErr
 		}
 		switch fresh.GetStatus().GetState() {
 		case ateapi.ActorState_ACTOR_STATE_SUSPENDED:

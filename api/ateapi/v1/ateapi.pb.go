@@ -12264,7 +12264,10 @@ func (x *FieldPreviewGate) GetAllowWhenDisabled() bool {
 }
 
 // Options are the optional controls a ResumeActor request may carry.
-// A guard that does not match the actor fails the request with `ABORTED`.
+// A guard that does not match the actor or its newest held snapshot fails the
+// request with `ABORTED`.
+//
+// +k8s:customValidation # snapshot_uuid and snapshot_generation must be set together
 type ResumeActorRequest_Options struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Resume only if the actor is still at this version. Zero skips the check.
@@ -12278,9 +12281,21 @@ type ResumeActorRequest_Options struct {
 	//
 	// +k8s:optional
 	// +k8s:format=k8s-uuid
-	Uid           string `protobuf:"bytes,2,opt,name=uid,proto3" json:"uid,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Uid string `protobuf:"bytes,2,opt,name=uid,proto3" json:"uid,omitempty"`
+	// Resume only if this is the UUID of the actor's newest held snapshot.
+	// Set with `snapshot_generation`; both unset skips the snapshot check.
+	//
+	// +k8s:optional
+	// +k8s:format=k8s-short-name
+	SnapshotUuid string `protobuf:"bytes,3,opt,name=snapshot_uuid,json=snapshotUuid,proto3" json:"snapshot_uuid,omitempty"`
+	// Resume only if the actor's newest held snapshot has this generation.
+	// Set with `snapshot_uuid`; both unset skips the snapshot check.
+	//
+	// +k8s:optional
+	// +k8s:minimum=1
+	SnapshotGeneration int32 `protobuf:"varint,4,opt,name=snapshot_generation,json=snapshotGeneration,proto3" json:"snapshot_generation,omitempty"`
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *ResumeActorRequest_Options) Reset() {
@@ -12325,6 +12340,20 @@ func (x *ResumeActorRequest_Options) GetUid() string {
 		return x.Uid
 	}
 	return ""
+}
+
+func (x *ResumeActorRequest_Options) GetSnapshotUuid() string {
+	if x != nil {
+		return x.SnapshotUuid
+	}
+	return ""
+}
+
+func (x *ResumeActorRequest_Options) GetSnapshotGeneration() int32 {
+	if x != nil {
+		return x.SnapshotGeneration
+	}
+	return 0
 }
 
 // Options are the optional controls a RevertActor request may carry.
@@ -12851,13 +12880,15 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x0eSuspendOptions\x127\n" +
 	"\x04mode\x18\x01 \x01(\x0e2#.substrate.ateapi.v1.DurabilityModeR\x04mode\x12\x18\n" +
 	"\aversion\x18\x02 \x01(\x03R\aversion\x12\x10\n" +
-	"\x03uid\x18\x03 \x01(\tR\x03uid\"\xcc\x01\n" +
+	"\x03uid\x18\x03 \x01(\tR\x03uid\"\xa3\x02\n" +
 	"\x12ResumeActorRequest\x124\n" +
 	"\x05actor\x18\x01 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\x05actor\x12I\n" +
-	"\aoptions\x18\x02 \x01(\v2/.substrate.ateapi.v1.ResumeActorRequest.OptionsR\aoptions\x1a5\n" +
+	"\aoptions\x18\x02 \x01(\v2/.substrate.ateapi.v1.ResumeActorRequest.OptionsR\aoptions\x1a\x8b\x01\n" +
 	"\aOptions\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\x03R\aversion\x12\x10\n" +
-	"\x03uid\x18\x02 \x01(\tR\x03uid\"a\n" +
+	"\x03uid\x18\x02 \x01(\tR\x03uid\x12#\n" +
+	"\rsnapshot_uuid\x18\x03 \x01(\tR\fsnapshotUuid\x12/\n" +
+	"\x13snapshot_generation\x18\x04 \x01(\x05R\x12snapshotGeneration\"a\n" +
 	"\x13ResumeActorResponse\x120\n" +
 	"\x05actor\x18\x01 \x01(\v2\x1a.substrate.ateapi.v1.ActorR\x05actor\x12\x18\n" +
 	"\aresumed\x18\x02 \x01(\bR\aresumed\"\xcc\x01\n" +

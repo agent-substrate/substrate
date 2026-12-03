@@ -45,7 +45,8 @@ service Control {
     option (method).resource = "Actor";
   }
 
-  // Resume an actor from its latest snapshot.
+  // Resume an actor from its latest snapshot. Optional `options` guards the
+  // actor and snapshot. A guard mismatch returns `ABORTED`.
   rpc ResumeActor(ResumeActorRequest) returns (ResumeActorResponse) {
     option (method).resource = "Actor";
   }
@@ -2524,7 +2525,10 @@ enum DurabilityMode {
 
 message ResumeActorRequest {
   // Options are the optional controls a ResumeActor request may carry.
-  // A guard that does not match the actor fails the request with `ABORTED`.
+  // A guard that does not match the actor or its newest held snapshot fails the
+  // request with `ABORTED`.
+  //
+  // +k8s:customValidation # snapshot_uuid and snapshot_generation must be set together
   message Options {
     // Resume only if the actor is still at this version. Zero skips the check.
     // A call can change `version` before it fails, so read the actor again
@@ -2539,6 +2543,20 @@ message ResumeActorRequest {
     // +k8s:optional
     // +k8s:format=k8s-uuid
     string uid = 2;
+
+    // Resume only if this is the UUID of the actor's newest held snapshot.
+    // Set with `snapshot_generation`; both unset skips the snapshot check.
+    //
+    // +k8s:optional
+    // +k8s:format=k8s-short-name
+    string snapshot_uuid = 3;
+
+    // Resume only if the actor's newest held snapshot has this generation.
+    // Set with `snapshot_uuid`; both unset skips the snapshot check.
+    //
+    // +k8s:optional
+    // +k8s:minimum=1
+    int32 snapshot_generation = 4;
   }
 
   // +k8s:required
