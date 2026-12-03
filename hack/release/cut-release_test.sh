@@ -89,6 +89,10 @@ chmod +x "${STUBS_DIR}/gh"
 
 export PATH="${STUBS_DIR}:${PATH}"
 export GH_FIXTURE_DIR="${FIXTURE_DIR}"
+# Isolate tests from ambient CI env (e.g. fork GITHUB_REPOSITORY) and user/system
+# git config (core.hooksPath, url.*.insteadOf, signing).
+unset GITHUB_REPOSITORY GIT_REMOTE
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 # Create a bare remote repo with release-1.1 and a working clone. Disable GPG
 # signing so global user git config never prompts or fails in tests.
@@ -373,6 +377,55 @@ cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 EOF
 expect_fail "missing e2e-test check inside suite fails" "- pr-workflow: e2e-test: missing" --dry-run v1.1.0-rc.1 release-1.1
 
+# Queued suite with no check runs yet is still reported alongside a missing required suite.
+reset_fixtures
+cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
+{
+  "total_count": 2,
+  "check_suites": [
+    {"id": 200, "app": {"slug": "github-actions"}, "head_branch": "release-1.1", "status": "completed", "conclusion": "success"},
+    {"id": 300, "app": {"slug": "github-actions"}, "head_branch": "release-1.1", "status": "queued", "conclusion": null}
+  ]
+}
+EOF
+cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
+{
+  "total_count": 2,
+  "check_runs": [
+    {"id": 13, "name": "Upgrade e2e (gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 14, "name": "Upgrade e2e (microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
+  ]
+}
+EOF
+queued_out=""
+queued_rc=0
+queued_out="$(run_cut --dry-run v1.1.0-rc.1 release-1.1 2>&1)" || queued_rc=$?
+if [[ ${queued_rc} -eq 0 ]] \
+  || ! grep -Fq -- "- pr-workflow: missing" <<<"${queued_out}" \
+  || ! grep -Fq -- "- pending GitHub Actions suite(s) on release-1.1: 300 (queued)" <<<"${queued_out}"; then
+  fail "queued suite with no check runs should report pending suite (rc=${queued_rc}): ${queued_out}"
+fi
+
+# Non-completed suite already reported by label is not duplicated under pending suites.
+reset_fixtures
+cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
+{
+  "total_count": 2,
+  "check_suites": [
+    {"id": 100, "app": {"slug": "github-actions"}, "head_branch": "release-1.1", "status": "in_progress", "conclusion": null},
+    {"id": 200, "app": {"slug": "github-actions"}, "head_branch": "release-1.1", "status": "completed", "conclusion": "success"}
+  ]
+}
+EOF
+inprog_out=""
+inprog_rc=0
+inprog_out="$(run_cut --dry-run v1.1.0-rc.1 release-1.1 2>&1)" || inprog_rc=$?
+if [[ ${inprog_rc} -eq 0 ]] \
+  || ! grep -Fq -- "- pr-workflow: in_progress" <<<"${inprog_out}" \
+  || grep -Fq -- "pending GitHub Actions suite(s)" <<<"${inprog_out}"; then
+  fail "in_progress suite should not be duplicated under pending suites (rc=${inprog_rc}): ${inprog_out}"
+fi
+
 # Rerun succeeded across paginated check-suites and check-runs (other branch failures ignored).
 reset_fixtures
 cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
@@ -460,7 +513,8 @@ if [[ "${tagged_sha}" != "${SHA2}" ]]; then
 fi
 
 # 12. Remote auto-detection: upstream preferred over origin when both match REPO,
-#     SSH/case-insensitive URLs match, and missing remote fails loudly.
+#     SSH/case-insensitive URLs match, push URL credentials are redacted in
+#     summary output, and missing remote fails loudly.
 reset_fixtures
 AUTO_DIR="${TMP}/auto"
 git init --quiet "${AUTO_DIR}"
@@ -469,8 +523,20 @@ git -C "${AUTO_DIR}" remote add upstream "ssh://git@github.com:22/Agent-Substrat
 auto_out=""
 auto_rc=0
 auto_out="$(cd "${AUTO_DIR}" && "${SCRIPT}" --dry-run v1.1.0-rc.1 release-1.1 2>&1)" || auto_rc=$?
-if [[ ${auto_rc} -ne 0 ]] || ! grep -Fq "Remote:     upstream" <<<"${auto_out}"; then
-  fail "auto-detection did not prefer upstream over origin (rc=${auto_rc}): ${auto_out}"
+if [[ ${auto_rc} -ne 0 ]] || ! grep -Fq "Remote:     upstream (ssh://github.com:22/Agent-Substrate/Substrate.git)" <<<"${auto_out}"; then
+  fail "auto-detection did not prefer upstream or print redacted push URL (rc=${auto_rc}): ${auto_out}"
+fi
+
+CRED_DIR="${TMP}/cred"
+git init --quiet "${CRED_DIR}"
+git -C "${CRED_DIR}" remote add upstream "https://bot:secret-token@github.com/agent-substrate/substrate.git"
+cred_out=""
+cred_rc=0
+cred_out="$(cd "${CRED_DIR}" && "${SCRIPT}" --dry-run v1.1.0-rc.1 release-1.1 2>&1)" || cred_rc=$?
+if [[ ${cred_rc} -ne 0 ]] \
+  || ! grep -Fq "Remote:     upstream (https://github.com/agent-substrate/substrate.git)" <<<"${cred_out}" \
+  || grep -Fq "secret-token" <<<"${cred_out}"; then
+  fail "embedded URL credentials were not redacted in summary (rc=${cred_rc}): ${cred_out}"
 fi
 
 NO_MATCH_DIR="${TMP}/nomatch"

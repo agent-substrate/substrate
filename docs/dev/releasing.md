@@ -18,16 +18,16 @@ Releases should always be made from a release branch, named `release-X.Y`.
 
 ```mermaid
 flowchart TD
-    merge["Merge PR to release-X.Y"]
-    ci["CI on branch HEAD<br/>pr-workflow + upgrade-e2e"]
-    cut["Release manager runs<br/>hack/release/cut-release.sh"]
-    images["release.yaml: images<br/>build, push and verify GHCR images"]
-    draft["release.yaml: draft<br/>build kubectl-ate and create draft release"]
-    publish["Edit notes and publish release"]
+    merge["PR merged to release-X.Y"]
+    ci["pr-workflow + upgrade-e2e"]
+    cut["cut-release.sh"]
+    images["release.yaml: images"]
+    draft["release.yaml: draft + binaries"]
+    publish["Edit notes and publish"]
 
     merge --> ci
-    ci -->|"both green"| cut
-    cut -->|"vets version, tags, CI;<br/>pushes annotated vX.Y.Z[-rc.N] tag"| images
+    ci -->|green| cut
+    cut -->|"push vX.Y.Z[-rc.N] tag"| images
     images --> draft
     draft --> publish
 ```

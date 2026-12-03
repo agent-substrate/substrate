@@ -117,6 +117,18 @@ normalize_github_repo() {
   lowercase "${rest}"
 }
 
+# redact_url_creds strips embedded userinfo from scheme:// URLs (such as
+# https://user:token@github.com/...) while leaving SCP-style git@ URLs intact.
+redact_url_creds() {
+  local url="$1"
+  local cred_re='^([a-zA-Z][a-zA-Z0-9+.-]*://)[^/@]+@(.+)$'
+  if [[ "${url}" =~ ${cred_re} ]]; then
+    printf '%s%s\n' "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}"
+  else
+    printf '%s\n' "${url}"
+  fi
+}
+
 # resolve_remote prints the local git remote whose push URL matches REPO, or
 # GIT_REMOTE when set. Prefers upstream over origin when multiple remotes match.
 resolve_remote() {
@@ -365,6 +377,7 @@ api "reading check runs for ${head_sha}" \
   >"${runs_file}"
 
 failed_checks=()
+reported_pending_ids=()
 for entry in "${REQUIRED_SUITES[@]}"; do
   IFS='|' read -r label check_csv <<<"${entry}"
   suite_summary="$(
@@ -381,7 +394,7 @@ for entry in "${REQUIRED_SUITES[@]}"; do
          else
            (max_by(.suite.id) as $latest
             | if $latest.suite.status != "completed" then
-                ($latest.suite.status // "none") + "|none|"
+                ($latest.suite.status // "none") + "|none|" + ($latest.suite.id | tostring)
               elif $latest.suite.conclusion != "success" then
                 "completed|" + ($latest.suite.conclusion // "none") + "|"
               else
@@ -405,25 +418,36 @@ for entry in "${REQUIRED_SUITES[@]}"; do
               end)
          end' <<<"${suites_json}"
   )"
-  IFS='|' read -r status detail _ <<<"${suite_summary}"
+  IFS='|' read -r status detail suite_id <<<"${suite_summary}"
   if [[ "${status}" == "missing" ]]; then
     failed_checks+=("  - ${label}: missing (no GitHub Actions suite on ${branch} for ${head_sha:0:12})")
   elif [[ "${status}" == "bad_runs" ]]; then
     failed_checks+=("  - ${label}: ${detail}")
   elif [[ "${status}" != "completed" ]]; then
     failed_checks+=("  - ${label}: ${status}")
+    if [[ -n "${suite_id}" ]]; then
+      reported_pending_ids+=("${suite_id}")
+    fi
   elif [[ "${detail}" != "success" ]]; then
     failed_checks+=("  - ${label}: ${detail}")
   fi
 done
 
-# Also refuse if any GitHub Actions suite on this branch/commit is still queued
-# or running (for instance, a newly queued workflow before its jobs appear).
+# Also report any other queued or running GitHub Actions suite on this
+# branch/commit (for example, a newly queued workflow before its jobs appear).
+reported_ids_json="[]"
+if (( ${#reported_pending_ids[@]} > 0 )); then
+  reported_ids_json="$(printf '%s\n' "${reported_pending_ids[@]}" | jq -R 'tonumber' | jq -s '.')"
+fi
 pending_suites="$(
-  jq -r '[ .[] | select(.status != "completed") | (.id | tostring) + " (" + (.status // "pending") + ")" ] | join(", ")' \
-    <<<"${suites_json}"
+  jq -r --argjson reported "${reported_ids_json}" \
+    '[ .[]
+       | select(.status != "completed")
+       | select(.id as $id | ($reported | index($id)) == null)
+       | (.id | tostring) + " (" + (.status // "pending") + ")"
+     ] | join(", ")' <<<"${suites_json}"
 )"
-if [[ -n "${pending_suites}" && ${#failed_checks[@]} -eq 0 ]]; then
+if [[ -n "${pending_suites}" ]]; then
   failed_checks+=("  - pending GitHub Actions suite(s) on ${branch}: ${pending_suites}")
 fi
 
@@ -438,13 +462,15 @@ if [[ "${is_rc}" == true ]]; then
   kind_label="release candidate"
 fi
 
+remote_push_url="$(redact_url_creds "$(git remote get-url --push "${remote}")")"
+
 echo "Release summary:"
 echo "  Repository: ${REPO}"
 echo "  Branch:     ${branch}"
 echo "  Commit:     ${head_sha:0:12} (${commit_subject})"
 echo "  Author:     ${commit_author} (${commit_date})"
 echo "  Tag:        ${version} (${kind_label})"
-echo "  Remote:     ${remote}"
+echo "  Remote:     ${remote} (${remote_push_url})"
 echo "  CI suites:  all ${#REQUIRED_SUITES[@]} required suites passed"
 
 if [[ "${dry_run}" == true ]]; then
