@@ -18,12 +18,16 @@ package main
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"google.golang.org/grpc/codes"
 
+	"go.ate.dev/substrate/internal/actorlock"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 )
 
@@ -77,5 +81,34 @@ func TestRPCsRejectInvalidFidelityBeforeTouchingTheSandbox(t *testing.T) {
 	_, err = s.RestoreWorkload(context.Background(), restore)
 	if apierror.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "fidelity") {
 		t.Errorf("RestoreWorkload(UNSPECIFIED) = %v, want InvalidArgument naming the fidelity", err)
+	}
+}
+
+func TestCheckpointVolumesWithoutDurableDirsReturnsFailedPrecondition(t *testing.T) {
+	orig := nodepath.ActorsDir
+	nodepath.ActorsDir = t.TempDir()
+	t.Cleanup(func() { nodepath.ActorsDir = orig })
+
+	assetsDir := nodepath.ActorSandboxAssetsDir(testActor.UID)
+	if err := os.MkdirAll(assetsDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	runscPath := filepath.Join(assetsDir, "runsc")
+	if err := os.WriteFile(runscPath, nil, 0o555); err != nil {
+		t.Fatal(err)
+	}
+
+	// Nil tunnel panics if Deactivate is called.
+	s := &AteWorkerService{
+		locks:    actorlock.New(),
+		inFlight: actorlock.NewInFlight(),
+	}
+	ckpt := validCheckpointRequest()
+	ckpt.Fidelity = ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES
+	ckpt.RunscPath = runscPath
+	ckpt.ActorDirs.CheckpointDir = t.TempDir()
+	_, err := s.CheckpointWorkload(context.Background(), ckpt)
+	if got := apierror.Code(err); got != codes.FailedPrecondition {
+		t.Errorf("CheckpointWorkload(VOLUMES, no durable dirs) code = %v, want %v (err: %v)", got, codes.FailedPrecondition, err)
 	}
 }

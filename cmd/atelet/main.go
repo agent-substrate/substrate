@@ -1121,8 +1121,6 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 	})
 	dWorker = time.Since(tWorker)
 	if err != nil {
-		// TODO(#3046): Worker should classify checkpoint failures that left
-		// the workload intact as retriable.
 		return nil, workerCallError("CheckpointWorkload", err)
 	}
 	// The snapshot commits on this node once worker has written it, in either

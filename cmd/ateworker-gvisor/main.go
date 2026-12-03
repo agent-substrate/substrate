@@ -850,6 +850,21 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 			phaselog.CheckpointDurationKey, err, timing.phases())
 	}()
 
+	containers := req.GetSpec().GetContainers()
+	durablePaths := durableFSCheckpointPaths(containers)
+
+	// Check what the request asks for BEFORE touching networking or the
+	// checkpoint directory.
+	switch fidelity {
+	case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES:
+		if len(durablePaths) == 0 {
+			return nil, apierror.FailedPrecondition("no durable-dir volumes found for VOLUMES snapshot")
+		}
+	case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS, ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY:
+	default:
+		return nil, apierror.InvalidArgument("unsupported snapshot fidelity: %v", fidelity)
+	}
+
 	if err := s.tunnel.Deactivate(ctx, attribution); err != nil {
 		return nil, err
 	}
@@ -887,8 +902,6 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 		return nil, fmt.Errorf("while creating checkpoint directory: %w", err)
 	}
 
-	containers := req.GetSpec().GetContainers()
-	durablePaths := durableFSCheckpointPaths(containers)
 	var sandboxExited bool
 
 	// Cleanup the containers after checkpointing. This also unhosts the actor,
@@ -927,9 +940,6 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	var checkpointFn func(context.Context) error
 	switch fidelity {
 	case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES:
-		if len(durablePaths) == 0 {
-			return nil, fmt.Errorf("no durable-dir volumes found for VOLUMES snapshot")
-		}
 		checkpointFn = func(ctx context.Context) error {
 			// Set before the checkpoint stops the sandbox, as for MEMORY.
 			if hosted != nil {

@@ -115,18 +115,12 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 			})
 	}()
 
-	if err := s.tunnel.Deactivate(ctx, attribution); err != nil {
-		return nil, err
-	}
-
 	actorUID := req.GetActorUid()
 	actorDirs := req.GetActorDirs()
 
-	s.actorLogger.EmitLifecycleLog(ctx, "Actor checkpointing", attribution)
-
-	// Check what the request asks for BEFORE touching the guest: these are
-	// properties of the request, and pausing first would leave the actor
-	// suspended mid-flight for a call that could never have succeeded.
+	// Check what the request asks for BEFORE touching networking or the guest:
+	// these are properties of the request, and deactivating or pausing first
+	// would disrupt the actor for a call that could never have succeeded.
 	//
 	// Durable-dir volumes are host-backed, so they are captured the same way
 	// under every fidelity — and are the ONLY thing a VOLUMES snapshot
@@ -151,16 +145,25 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	hosted := s.lookupActor(actorUID)
 
 	// The actor's CH was booted by RunWorkload or relaunched by RestoreWorkload;
-	// either way ateworker owns it and tracks its api-socket.
+	// either way ateworker owns it and tracks its api-socket. Check readiness
+	// before touching networking so a stalled api-socket fails with the actor
+	// completely intact.
 	ra := s.runningVM(actorUID)
 	chSocket := kata.CLHSocketPath(actorUID)
 	if ra != nil && ra.apiSocket != "" {
 		chSocket = ra.apiSocket
 	}
 	client := ch.NewClient(chSocket)
-	if _, err := client.WaitReady(ctx, 10*time.Second); err != nil {
-		return nil, fmt.Errorf("while waiting for CH api-socket: %w", err)
+	if _, err := client.WaitReady(ctx, s.waitReadyTimeout()); err != nil {
+		return nil, checkpointPreSnapshotError(ctx, ra, "waiting for CH api-socket", err)
 	}
+
+	if err := s.tunnel.Deactivate(ctx, attribution); err != nil {
+		return nil, err
+	}
+
+	s.actorLogger.EmitLifecycleLog(ctx, "Actor checkpointing", attribution)
+
 	// Read before the pause: a paused guest cannot answer.
 	if hosted != nil {
 		s.readFinal(ctx, hosted)
@@ -171,7 +174,7 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	pauseErr := client.Pause(ctx)
 	dPause = time.Since(tPause)
 	if pauseErr != nil {
-		return nil, fmt.Errorf("while pausing guest: %w", pauseErr)
+		return nil, checkpointPreSnapshotError(ctx, ra, "pausing guest", pauseErr)
 	}
 
 	checkpointDir := actorDirs.GetCheckpointDir()
@@ -277,6 +280,52 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 		slog.WarnContext(ctx, "Failed to record checkpoint completion marker", slog.String("actorUID", actorUID), slog.Any("err", err))
 	}
 	return resp, nil
+}
+
+// defaultCHWaitReadyTimeout is how long CheckpointWorkload waits for
+// cloud-hypervisor's REST api-socket to answer vmm.ping before failing the
+// attempt.
+const defaultCHWaitReadyTimeout = 10 * time.Second
+
+func (s *AteWorkerService) waitReadyTimeout() time.Duration {
+	if s.chWaitReadyTimeout > 0 {
+		return s.chWaitReadyTimeout
+	}
+	return defaultCHWaitReadyTimeout
+}
+
+// checkpointPreSnapshotError classifies a failure before any snapshot files are
+// written or the guest is torn down (waiting for the CH api-socket or pausing
+// the guest). When the caller's context ended, wrap ctx.Err() so the server
+// reports the context status. When the worker has no live cloud-hypervisor
+// process for the actor, or cloud-hypervisor answered with a non-2xx HTTP
+// status, report apierror.Internal because retrying cannot recover a dead VM or
+// a VMM-level rejection (and Checkpoint has no retry cap). Otherwise the guest
+// is still alive and retrying CheckpointWorkload is safe (tunnel.Deactivate and
+// ch.Client.Pause are both idempotent), so report apierror.Unavailable.
+func checkpointPreSnapshotError(ctx context.Context, ra *runningActor, step string, err error) error {
+	if ctx.Err() != nil {
+		return fmt.Errorf("while %s: %v: %w", step, err, ctx.Err())
+	}
+	var statusErr *ch.StatusError
+	if !vmAlive(ra) || errors.As(err, &statusErr) {
+		return apierror.Internal("while %s: %w", step, err)
+	}
+	return apierror.Unavailable("while %s: %w", step, err)
+}
+
+// vmAlive reports whether ra tracks a cloud-hypervisor process that has not
+// exited yet.
+func vmAlive(ra *runningActor) bool {
+	if ra == nil || ra.chProc == nil {
+		return false
+	}
+	select {
+	case <-ra.chProc.Done():
+		return false
+	default:
+		return true
+	}
 }
 
 // snapshotVMState captures the paused guest into checkpointDir: the CH snapshot

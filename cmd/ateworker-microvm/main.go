@@ -406,6 +406,9 @@ type AteWorkerService struct {
 	guestDebug bool
 	families   actornet.IPFamilies
 
+	// chWaitReadyTimeout overrides defaultCHWaitReadyTimeout in tests.
+	chWaitReadyTimeout time.Duration
+
 	// snapshotWrites holds a slot per CH snapshot write in flight, whose page
 	// cache memoryReservedBytes budgets for.
 	snapshotWrites chan struct{}
