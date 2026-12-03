@@ -32,7 +32,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
-	"k8s.io/apimachinery/pkg/util/cache"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/resources"
@@ -475,7 +474,7 @@ func TestConcurrentExchangeLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		endpoint := &fakeEndpoint{gate: make(chan struct{})}
 		b := newTestBroker(&fakeMinter{}, endpoint)
-		b.sem = make(chan struct{}, 2)
+		b.limiter = newConcurrencyLimiter(2, 2, 2)
 
 		var wg sync.WaitGroup
 		for i := range 2 {
@@ -493,18 +492,125 @@ func TestConcurrentExchangeLimit(t *testing.T) {
 			t.Errorf("Token while full: error = %v, want code Unavailable", err)
 		}
 
+		// A caller joining an already in-flight key coalesces via singleflight
+		// without needing another limiter slot.
+		sameKey := testSource()
+		sameKey.TokenUrl = "https://sts.example.com/token-0"
+		joined := make(chan error, 1)
+		go func() {
+			_, err := b.Token(t.Context(), testActor, sameKey)
+			joined <- err
+		}()
+		synctest.Wait()
+
 		close(endpoint.gate)
 		wg.Wait()
+		if err := <-joined; err != nil {
+			t.Errorf("coalesced caller got %v, want nil", err)
+		}
 		if got := mustToken(t, b, overflow); got == "" {
 			t.Error("Token after release returned empty token")
 		}
 	})
 }
 
+func TestPerAtespaceConcurrencyIsolation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		endpoint := &fakeEndpoint{gate: make(chan struct{})}
+		b := newTestBroker(&fakeMinter{}, endpoint)
+		b.limiter = newConcurrencyLimiter(4, 2, 4)
+
+		tenantA := resources.ActorRef{Atespace: "tenant-a", Name: "actor"}
+		tenantB := resources.ActorRef{Atespace: "tenant-b", Name: "actor"}
+
+		var wg sync.WaitGroup
+		for i := range 2 {
+			src := testSource()
+			src.TokenUrl = fmt.Sprintf("https://sts-%d.example.com/token", i)
+			wg.Go(func() {
+				if _, err := b.Token(t.Context(), tenantA, src); err != nil {
+					t.Errorf("tenant-a Token: %v", err)
+				}
+			})
+		}
+		synctest.Wait()
+
+		extraA := testSource()
+		extraA.TokenUrl = "https://sts-overflow.example.com/token"
+		if _, err := b.Token(t.Context(), tenantA, extraA); status.Code(err) != codes.Unavailable {
+			t.Errorf("tenant-a overflow: error = %v, want Unavailable", err)
+		}
+
+		srcB := testSource()
+		srcB.TokenUrl = "https://sts-b.example.com/token"
+		wg.Go(func() {
+			if _, err := b.Token(t.Context(), tenantB, srcB); err != nil {
+				t.Errorf("tenant-b Token: %v", err)
+			}
+		})
+		synctest.Wait()
+		if n := endpoint.calls.Load(); n != 3 {
+			t.Errorf("in-flight exchanges = %d, want 3 (2 tenant-a + 1 tenant-b)", n)
+		}
+
+		close(endpoint.gate)
+		wg.Wait()
+		b.limiter.mu.Lock()
+		gotTotal, gotSpaces, gotHosts := b.limiter.total, len(b.limiter.byAtespace), len(b.limiter.byHost)
+		b.limiter.mu.Unlock()
+		if gotTotal != 0 || gotSpaces != 0 || gotHosts != 0 {
+			t.Errorf("limiter leaked state: total=%d spaces=%d hosts=%d", gotTotal, gotSpaces, gotHosts)
+		}
+	})
+}
+
+func TestPerHostConcurrencyIsolation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		endpoint := &fakeEndpoint{gate: make(chan struct{})}
+		b := newTestBroker(&fakeMinter{}, endpoint)
+		b.limiter = newConcurrencyLimiter(4, 4, 2)
+
+		var wg sync.WaitGroup
+		for i := range 2 {
+			actor := resources.ActorRef{Atespace: fmt.Sprintf("ns-%d", i), Name: "actor"}
+			src := testSource()
+			src.TokenUrl = fmt.Sprintf("https://slow.example.com:%d/token", 8443+i)
+			wg.Go(func() {
+				if _, err := b.Token(t.Context(), actor, src); err != nil {
+					t.Errorf("slow host Token: %v", err)
+				}
+			})
+		}
+		synctest.Wait()
+
+		otherActor := resources.ActorRef{Atespace: "ns-2", Name: "actor"}
+		sameHost := testSource()
+		sameHost.TokenUrl = "https://SLOW.example.com:9443/token"
+		if _, err := b.Token(t.Context(), otherActor, sameHost); status.Code(err) != codes.Unavailable {
+			t.Errorf("same-host overflow: error = %v, want Unavailable", err)
+		}
+
+		healthyHost := testSource()
+		healthyHost.TokenUrl = "https://healthy.example.com/token"
+		wg.Go(func() {
+			if _, err := b.Token(t.Context(), otherActor, healthyHost); err != nil {
+				t.Errorf("healthy host Token: %v", err)
+			}
+		})
+		synctest.Wait()
+		if n := endpoint.calls.Load(); n != 3 {
+			t.Errorf("in-flight exchanges = %d, want 3 (2 slow + 1 healthy)", n)
+		}
+
+		close(endpoint.gate)
+		wg.Wait()
+	})
+}
+
 func TestCacheEvictsLeastRecentlyUsed(t *testing.T) {
 	endpoint := &fakeEndpoint{expiresIn: `,"expires_in":900`}
 	b := newTestBroker(&fakeMinter{}, endpoint)
-	b.tokens = cache.NewLRUExpireCache(2)
+	b.tokens = newTokenCache(2, 2, cacheSweepInterval)
 
 	src := func(n int) *ateapi.TokenExchangeSource {
 		s := testSource()
@@ -523,6 +629,71 @@ func TestCacheEvictsLeastRecentlyUsed(t *testing.T) {
 		t.Errorf("%d exchanges, want 4 after LRU eviction", n)
 	}
 }
+
+func TestCachePerAtespaceIsolationAndExpiredBeforeLiveEviction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		endpoint := &fakeEndpoint{expiresIn: `,"expires_in":900`}
+		b := newTestBroker(&fakeMinter{}, endpoint)
+		b.tokens = newTokenCache(4, 2, cacheSweepInterval)
+
+		tenantA := resources.ActorRef{Atespace: "tenant-a", Name: "actor"}
+		tenantB := resources.ActorRef{Atespace: "tenant-b", Name: "actor"}
+		src := func(n int) *ateapi.TokenExchangeSource {
+			s := testSource()
+			s.TokenUrl = fmt.Sprintf("https://sts.example.com/token-%d", n)
+			return s
+		}
+
+		tokB, err := b.Token(t.Context(), tenantB, src(1))
+		if err != nil {
+			t.Fatalf("tenant-b Token: %v", err)
+		}
+		for i := range 5 {
+			if _, err := b.Token(t.Context(), tenantA, src(i)); err != nil {
+				t.Fatalf("tenant-a Token(%d): %v", i, err)
+			}
+		}
+		gotB, err := b.Token(t.Context(), tenantB, src(1))
+		if err != nil {
+			t.Fatalf("tenant-b second Token: %v", err)
+		}
+		if gotB != tokB {
+			t.Errorf("tenant-b token = %q, want cached %q (evicted by tenant-a)", gotB, tokB)
+		}
+
+		b2 := newTestBroker(&fakeMinter{}, &fakeEndpoint{expiresIn: `,"expires_in":900`})
+		b2.tokens = newTokenCache(2, 2, time.Hour)
+		b2.tokens.add("ns", "live", "tok-live", 10*time.Minute, time.Now())
+		b2.tokens.add("ns", "short", "tok-short", 30*time.Second, time.Now())
+		time.Sleep(31 * time.Second)
+		b2.tokens.add("ns", "new", "tok-new", 10*time.Minute, time.Now())
+		if got, ok := b2.tokens.get("live", time.Now()); !ok || got != "tok-live" {
+			t.Errorf("live entry = (%q, %v), want (tok-live, true) after sweeping expired entry", got, ok)
+		}
+	})
+}
+
+func TestCacheSweepsExpiredEntriesPeriodically(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := newTokenCache(10, 10, time.Minute)
+		c.add("idle-ns", "k1", "tok-1", 30*time.Second, time.Now())
+		if got := c.len(); got != 1 {
+			t.Fatalf("len = %d, want 1", got)
+		}
+		time.Sleep(time.Minute)
+		_, _ = c.get("unrelated", time.Now())
+		if got := c.len(); got != 0 {
+			t.Errorf("len after sweep = %d, want 0", got)
+		}
+		c.mu.Lock()
+		spaces := len(c.byAtespace)
+		c.mu.Unlock()
+		if spaces != 0 {
+			t.Errorf("byAtespace len after sweep = %d, want 0", spaces)
+		}
+	})
+}
+
 func TestNilBrokerAndNilMinterReturnFailedPrecondition(t *testing.T) {
 	var nilBroker *Broker
 	if _, err := nilBroker.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.FailedPrecondition {
@@ -545,7 +716,7 @@ func TestDetachedMintCanceledMapsToUnavailable(t *testing.T) {
 func TestSemaphoreReleasedAfterError(t *testing.T) {
 	endpoint := &fakeEndpoint{status: http.StatusServiceUnavailable}
 	b := newTestBroker(&fakeMinter{}, endpoint)
-	b.sem = make(chan struct{}, 1)
+	b.limiter = newConcurrencyLimiter(1, 1, 1)
 
 	if _, err := b.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.Unavailable {
 		t.Fatalf("first Token error = %v, want Unavailable", err)
@@ -554,4 +725,27 @@ func TestSemaphoreReleasedAfterError(t *testing.T) {
 	if got := mustToken(t, b, testSource()); got != "at-2" {
 		t.Errorf("token after failed exchange = %q, want at-2", got)
 	}
+}
+
+func TestBrokerConcurrentCacheAndLimiterStress(t *testing.T) {
+	endpoint := &fakeEndpoint{expiresIn: `,"expires_in":900`}
+	b := newTestBroker(&fakeMinter{}, endpoint)
+	b.tokens = newTokenCache(16, 4, time.Millisecond)
+	b.limiter = newConcurrencyLimiter(8, 3, 4)
+
+	var wg sync.WaitGroup
+	for g := range 16 {
+		wg.Go(func() {
+			for i := range 20 {
+				actor := resources.ActorRef{Atespace: fmt.Sprintf("ns-%d", g%4), Name: fmt.Sprintf("actor-%d", g)}
+				src := testSource()
+				src.TokenUrl = fmt.Sprintf("https://sts-%d.example.com/token-%d", i%3, i%6)
+				_, err := b.Token(t.Context(), actor, src)
+				if err != nil && status.Code(err) != codes.Unavailable {
+					t.Errorf("unexpected error: %v", err)
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
