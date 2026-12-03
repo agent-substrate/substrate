@@ -175,6 +175,7 @@ func TestValidateActorUpdate(t *testing.T) {
 		return a
 	}
 	withMetadata := withActorMetadata
+	volTypePath := field.NewPath("status", "external_volumes", "volumes").Index(0).Child("volume_type")
 	withWorkerSelector := withActorWorkerSelector
 	withActorTemplate := withActorActorTemplate
 	withSourceTag := withActorSourceTag
@@ -650,27 +651,47 @@ func TestValidateActorUpdate(t *testing.T) {
 		name:   "adding a volume",
 		oldVal: validActor(withActorStatus()),
 		newVal: validActor(withActorStatus(func(s *ateapi.ActorStatus) {
-			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "vol-a", VolumeType: "substrate.io/mock"}}}
+			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "vol-a", VolumeType: "mock.ate.dev"}}}
 		})),
 		want:            nil,
 		wantWithPreview: map[string]field.ErrorList{"ALL": nil},
 	}, {
+		name:   "adding a volume with a prefixed volume type",
+		oldVal: validActor(withActorStatus()),
+		newVal: validActor(withActorStatus(func(s *ateapi.ActorStatus) {
+			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "vol-a", VolumeType: "ate.dev/mock"}}}
+		})),
+		want: field.ErrorList{field.Invalid(volTypePath, nil, "").WithOrigin("format=k8s-long-name")},
+		wantWithPreview: map[string]field.ErrorList{
+			"ALL": {field.Invalid(volTypePath, nil, "").WithOrigin("format=k8s-long-name")},
+		},
+	}, {
+		name:   "adding a volume with a substrate.io prefixed volume type",
+		oldVal: validActor(withActorStatus()),
+		newVal: validActor(withActorStatus(func(s *ateapi.ActorStatus) {
+			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "vol-a", VolumeType: "substrate.io/mock"}}}
+		})),
+		want: field.ErrorList{field.Invalid(volTypePath, nil, "").WithOrigin("format=k8s-long-name")},
+		wantWithPreview: map[string]field.ErrorList{
+			"ALL": {field.Invalid(volTypePath, nil, "").WithOrigin("format=k8s-long-name")},
+		},
+	}, {
 		name:   "adding a volume to an actor with no status",
 		oldVal: validActor(),
 		newVal: validActor(withActorStatus(func(s *ateapi.ActorStatus) {
-			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "vol-a", VolumeType: "substrate.io/mock"}}}
+			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "vol-a", VolumeType: "mock.ate.dev"}}}
 		})),
 		want:            nil,
 		wantWithPreview: map[string]field.ErrorList{"ALL": nil},
 	}, {
 		name: "provisioning transition on an existing volume",
 		oldVal: validInput(withStatus(func(s *ateapi.ActorStatus) {
-			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "vol-a", VolumeType: "substrate.io/mock"}}}
+			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "vol-a", VolumeType: "mock.ate.dev"}}}
 		})),
 		newVal: validActor(withActorStatus(func(s *ateapi.ActorStatus) {
 			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{
 				Name:            "vol-a",
-				VolumeType:      "substrate.io/mock",
+				VolumeType:      "mock.ate.dev",
 				StorageVolumeId: "csi-426d29b7",
 				VolumeContext:   map[string]string{"attachment": "iqn.2026-08.io.ate:vol-a"},
 			}}}
@@ -682,8 +703,8 @@ func TestValidateActorUpdate(t *testing.T) {
 		oldVal: validActor(withActorStatus()),
 		newVal: validActor(withActorStatus(func(s *ateapi.ActorStatus) {
 			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{
-				{Name: "vol-a", VolumeType: "substrate.io/mock"},
-				{Name: "vol-a", VolumeType: "substrate.io/mock"},
+				{Name: "vol-a", VolumeType: "mock.ate.dev"},
+				{Name: "vol-a", VolumeType: "mock.ate.dev"},
 			}}
 		})),
 		want: field.ErrorList{field.Duplicate(field.NewPath("status", "external_volumes", "volumes").Index(1), nil)},
@@ -696,7 +717,7 @@ func TestValidateActorUpdate(t *testing.T) {
 		newVal: validActor(withActorStatus(func(s *ateapi.ActorStatus) {
 			vols := make([]*ateapi.ExternalVolumeStatus, 33)
 			for i := range vols {
-				vols[i] = &ateapi.ExternalVolumeStatus{Name: fmt.Sprintf("vol-%d", i), VolumeType: "substrate.io/mock"}
+				vols[i] = &ateapi.ExternalVolumeStatus{Name: fmt.Sprintf("vol-%d", i), VolumeType: "mock.ate.dev"}
 			}
 			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: vols}
 		})),

@@ -546,15 +546,17 @@ message ExternalVolumeStatus {
   // +k8s:format=ate-volume-storage-id
   string storage_volume_id = 2;
 
-  // Internal volume plugin name or CSI driver name, from the StorageClass
-  // provisioner. Must be a DNS subdomain, optionally prefixed with
-  // "substrate.io/" (per the CSI spec's driver-name syntax).
+  // CSI driver name, from the StorageClass provisioner. Must be a DNS
+  // subdomain of at most 63 characters.
+  //
+  // (-- Same rule as `CsiDriver.driver_name`, and the CSI spec's driver name
+  // limit. --)
   //
   // +k8s:required
-  // +k8s:maxLength=253
+  // +k8s:maxLength=63
   // +k8s:update=NoModify
   // +k8s:update=NoUnset # set-once, like name above
-  // +k8s:format=ate-volume-type-name
+  // +k8s:format=k8s-long-name
   string volume_type = 3;
 
   // volume_context contains metadata returned by the CSI driver during volume

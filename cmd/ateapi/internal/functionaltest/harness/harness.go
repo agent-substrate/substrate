@@ -112,7 +112,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 
 	h := &Harness{
 		ObjectStore:           newObjectStore(),
-		Volumes:               newVolumes("volumes.harness.substrate.io", "harness-volumes"),
+		Volumes:               newVolumes("volumes.harness.ate.dev", "harness-volumes"),
 		t:                     t,
 		ctx:                   ctx,
 		nodesByTestName:       map[string]*Node{},
