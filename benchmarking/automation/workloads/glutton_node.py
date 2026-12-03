@@ -17,7 +17,8 @@ counterpart of glutton.
 
 install builds benchmarking/workloads/glutton-node, pushes it to
 KO_DOCKER_REPO tagged by a hash of its sources, and creates the template
-from manifests/glutton-node-template.yaml.tmpl. Config:
+from manifests/glutton-node-template.yaml.tmpl with the pushed digest,
+because ActorTemplate images must be pinned by digest. Config:
 
   actorCPU     actor CPU limit, like 250m or 1.5 (default 1).
   actorMemory  actor memory limit, like 256Mi (default 256Mi). V8's old
@@ -29,12 +30,13 @@ from manifests/glutton-node-template.yaml.tmpl. Config:
 import hashlib
 import os
 import re
+import subprocess
 from pathlib import Path
 from string import Template
 from typing import Any
 
 import actortemplates
-from util import build_and_push
+from util import build_and_push, run
 
 TEMPLATE = "glutton-node"
 SOURCE_DIR = Path("benchmarking/workloads/glutton-node")
@@ -59,9 +61,9 @@ def validate(config: dict[str, Any]) -> None:
 
 def install(config: dict[str, Any]) -> None:
     validate(config)
-    image = build_and_push(
-        f"{os.environ['KO_DOCKER_REPO']}/{TEMPLATE}:{source_hash()}", str(SOURCE_DIR / "Dockerfile")
-    )
+    repo = f"{os.environ['KO_DOCKER_REPO']}/{TEMPLATE}"
+    tag = build_and_push(f"{repo}:{source_hash()}", str(SOURCE_DIR / "Dockerfile"))
+    image = pushed_digest(repo, tag)
     mem = memory_bytes(config.get("actorMemory", DEFAULT_ACTOR_MEMORY))
     manifest = Template(MANIFEST.read_text()).substitute(
         GLUTTON_NODE_IMAGE=image,
@@ -78,6 +80,21 @@ def uninstall(config: dict[str, Any]) -> None:
 
 def sweep() -> None:
     actortemplates.delete([TEMPLATE])
+
+
+def pushed_digest(repo: str, tag: str) -> str:
+    """tag's repo@sha256 reference in repo. Raises RuntimeError if docker
+    has none, as when the push didn't happen."""
+    out = run(
+        ["docker", "inspect", "--format", "{{range .RepoDigests}}{{println .}}{{end}}", tag],
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout
+    # RepoDigests holds one entry per registry the image was pushed to.
+    for ref in out.split():
+        if ref.startswith(f"{repo}@sha256:"):
+            return ref
+    raise RuntimeError(f"glutton_node: docker has no {repo} digest for {tag}")
 
 
 def source_hash() -> str:
