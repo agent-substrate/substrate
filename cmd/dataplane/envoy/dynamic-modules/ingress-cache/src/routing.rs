@@ -51,6 +51,15 @@ pub const CACHE_HIT_METADATA_VALUE: &str = "true";
 /// hosted on that worker.
 pub const STALE_ASSIGNMENT_HEADER: &str = "x-ate-assignment-stale";
 
+/// Request header a client sets to `true` to retry stale hits itself. The filter then
+/// serves the request from the cache even if it has a body, and never replays it.
+pub const NO_ROUTER_REPLAY_HEADER: &str = "x-ate-no-router-replay";
+
+/// Response header the filter sets to `true` on a stale hit it did not replay, when no
+/// byte of the request reached the actor. The route removes it from an actor's response
+/// headers, and the filter from its trailers.
+pub const NOT_DELIVERED_HEADER: &str = "x-ate-not-delivered";
+
 /// Response header or trailer carrying the gRPC status code.
 pub const GRPC_STATUS_HEADER: &str = "grpc-status";
 

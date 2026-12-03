@@ -27,6 +27,18 @@ const (
 	// "<atespace>/<actor>". HTTP field names are case-insensitive; this uses its
 	// HTTP/2 wire form so dataplane configuration and metadata are native.
 	TargetActorHeader = "ate-target-actor"
+
+	// NoRouterReplayHeader is the request header a client sets to "true" to
+	// retry stale ingress cache hits itself. The router then serves the
+	// request from the cache even if it has a body, and never replays it.
+	// The Envoy routes strip it before the request reaches the actor.
+	NoRouterReplayHeader = "x-ate-no-router-replay"
+
+	// NotDeliveredHeader is the response header the ingress cache sets to
+	// "true" on a stale hit it did not replay, when no byte of the request
+	// reached the actor. atunnel and the Envoy routes strip it from an
+	// actor's response headers, and the ingress cache from its trailers.
+	NotDeliveredHeader = "x-ate-not-delivered"
 )
 
 // ParseTargetActor parses and validates a TargetActorHeader value.

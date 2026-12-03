@@ -337,8 +337,8 @@ func TestServeHTTP(t *testing.T) {
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d", rec.Code, tt.wantStatus)
 			}
-			if tt.wantStatus == http.StatusMisdirectedRequest && rec.Header().Get(staleAssignmentHeader) != "true" {
-				t.Errorf("missing %s response header", staleAssignmentHeader)
+			if tt.wantStatus == http.StatusMisdirectedRequest && rec.Header().Get(StaleAssignmentHeader) != "true" {
+				t.Errorf("missing %s response header", StaleAssignmentHeader)
 			}
 		})
 	}
@@ -411,8 +411,8 @@ func TestServerRejectsDuplicateOrCommaTargetActorHeaders(t *testing.T) {
 			if rec.Code != http.StatusMisdirectedRequest {
 				t.Fatalf("status = %d, want %d", rec.Code, http.StatusMisdirectedRequest)
 			}
-			if rec.Header().Get(staleAssignmentHeader) != "true" {
-				t.Errorf("missing %s response header", staleAssignmentHeader)
+			if rec.Header().Get(StaleAssignmentHeader) != "true" {
+				t.Errorf("missing %s response header", StaleAssignmentHeader)
 			}
 			if upstreamCalled {
 				t.Errorf("upstream was dialed, expected request to be rejected")
@@ -430,7 +430,8 @@ func TestServeHTTPStripsStaleAssignmentHeaderFromActor(t *testing.T) {
 	s := newTestServer(t, upstreamURL)
 	actorTransport := roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		h := make(http.Header)
-		h.Set(staleAssignmentHeader, "true")
+		h.Set(StaleAssignmentHeader, "true")
+		h.Set(atenet.NotDeliveredHeader, "true")
 		return &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     h,
@@ -450,8 +451,11 @@ func TestServeHTTPStripsStaleAssignmentHeaderFromActor(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
 	}
-	if got := rec.Header().Get(staleAssignmentHeader); got != "" {
-		t.Errorf("expected %s to be stripped from actor response, got %q", staleAssignmentHeader, got)
+	if got := rec.Header().Get(StaleAssignmentHeader); got != "" {
+		t.Errorf("expected %s to be stripped from actor response, got %q", StaleAssignmentHeader, got)
+	}
+	if got := rec.Header().Get(atenet.NotDeliveredHeader); got != "" {
+		t.Errorf("expected %s to be stripped from actor response, got %q", atenet.NotDeliveredHeader, got)
 	}
 }
 

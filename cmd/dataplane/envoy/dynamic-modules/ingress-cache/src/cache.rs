@@ -41,9 +41,12 @@ pub struct Entry {
   pub expires_at: Instant,
   /// Set when a tunnel for this binding was refused before it was established.
   stale: Cell<bool>,
-  /// Set when an established tunnel for this binding closed while a request was
-  /// waiting for its response, so that request may have reached the actor.
+  /// Set when an established tunnel for this binding closed while a request
+  /// routed from this entry was waiting for its response headers, so that
+  /// request may have reached the actor.
   spoiled: Cell<bool>,
+  /// How many requests routed from this entry are waiting for response headers.
+  awaiting_response: Cell<usize>,
 }
 
 impl Entry {
@@ -55,11 +58,31 @@ impl Entry {
     self.spoiled.get()
   }
 
+  pub fn has_awaiting_response(&self) -> bool {
+    self.awaiting_response.get() > 0
+  }
+
   /// Reports whether a request routed from this entry whose connection ended
   /// before a response can be replayed: a tunnel for the binding was refused,
   /// and no request on it may have reached the actor.
   pub fn refused_and_unspoiled(&self) -> bool {
     self.is_stale() && !self.is_spoiled()
+  }
+}
+
+/// Counts a request as waiting for response headers on its entry, until dropped.
+pub struct AwaitingResponse(Rc<Entry>);
+
+impl AwaitingResponse {
+  pub fn new(entry: &Rc<Entry>) -> Self {
+    entry.awaiting_response.set(entry.awaiting_response.get() + 1);
+    Self(Rc::clone(entry))
+  }
+}
+
+impl Drop for AwaitingResponse {
+  fn drop(&mut self) {
+    self.0.awaiting_response.set(self.0.awaiting_response.get() - 1);
   }
 }
 
@@ -115,16 +138,15 @@ impl Cache {
   }
 
   /// Applies `mark` to every live entry for `(actor, worker_ip)` and returns how
-  /// many entries it marked.
-  fn mark(&mut self, actor: &str, worker_ip: &str, mark: impl Fn(&Entry)) -> usize {
+  /// many entries it marked. `mark` reports whether it marked the entry.
+  fn mark(&mut self, actor: &str, worker_ip: &str, mark: impl Fn(&Entry) -> bool) -> usize {
     let Some(entries) = self.live.get_mut(&(actor.to_string(), worker_ip.to_string())) else {
       return 0;
     };
     let mut marked = 0;
     entries.retain(|weak| match weak.upgrade() {
       Some(entry) => {
-        mark(&entry);
-        marked += 1;
+        marked += usize::from(mark(&entry));
         true
       }
       None => false,
@@ -170,6 +192,7 @@ pub fn insert(
     expires_at: now + ttl,
     stale: Cell::new(false),
     spoiled: Cell::new(false),
+    awaiting_response: Cell::new(0),
   });
   CACHE.with_borrow_mut(|cache| {
     if !cache.has_room_for(&key, now, max_actors) {
@@ -209,7 +232,10 @@ pub fn remove_if_current(key: &str, entry: &Rc<Entry>) -> bool {
 /// `ext_proc`. Returns how many entries it marked.
 pub fn mark_stale(actor: &str, worker_ip: &str) -> usize {
   CACHE.with_borrow_mut(|cache| {
-    let marked = cache.mark(actor, worker_ip, |e| e.stale.set(true));
+    let marked = cache.mark(actor, worker_ip, |e| {
+      e.stale.set(true);
+      true
+    });
     if cache
       .bindings
       .get(actor)
@@ -221,10 +247,19 @@ pub fn mark_stale(actor: &str, worker_ip: &str) -> usize {
   })
 }
 
-/// Marks every live entry for `(actor, worker_ip)` spoiled. Returns how many
-/// entries it marked.
+/// Marks spoiled every live entry for `(actor, worker_ip)` that a request
+/// waiting for response headers was routed from. Returns how many entries it
+/// marked.
 pub fn mark_spoiled(actor: &str, worker_ip: &str) -> usize {
-  CACHE.with_borrow_mut(|cache| cache.mark(actor, worker_ip, |e| e.spoiled.set(true)))
+  CACHE.with_borrow_mut(|cache| {
+    cache.mark(actor, worker_ip, |e| {
+      let awaiting = e.has_awaiting_response();
+      if awaiting {
+        e.spoiled.set(true);
+      }
+      awaiting
+    })
+  })
 }
 
 // ==========================================
@@ -297,6 +332,7 @@ mod tests {
     // A request still holds the worker-A entry after ext_proc learned worker B.
     let old = insert("ns/a".to_string(), "10.0.0.1".to_string(), None, Duration::from_secs(5), MAX);
     let new = insert("ns/a".to_string(), "10.0.0.2".to_string(), None, Duration::from_secs(5), MAX);
+    let _awaiting = AwaitingResponse::new(&old);
     assert_eq!(mark_spoiled("ns/a", "10.0.0.1"), 1);
     assert!(old.is_spoiled());
     assert!(!new.is_spoiled());
@@ -310,6 +346,7 @@ mod tests {
     // The actor moved away from worker A and back while a request held the old entry.
     let first = insert("ns/a".to_string(), "10.0.0.1".to_string(), None, Duration::from_secs(5), MAX);
     let second = insert("ns/a".to_string(), "10.0.0.1".to_string(), None, Duration::from_secs(5), MAX);
+    let _awaiting = [AwaitingResponse::new(&first), AwaitingResponse::new(&second)];
     assert_eq!(mark_spoiled("ns/a", "10.0.0.1"), 2);
     assert!(first.is_spoiled());
     assert!(second.is_spoiled());
@@ -356,5 +393,13 @@ mod tests {
     let entry = insert("ns/new".to_string(), "10.0.0.2".to_string(), None, Duration::from_secs(5), MAX);
     assert!(Rc::ptr_eq(&current("ns/new").unwrap(), &entry));
     assert_eq!(CACHE.with_borrow(|cache| cache.bindings.len()), 1);
+  }
+
+  #[test]
+  fn test_mark_spoiled_skips_entry_without_request_awaiting_response() {
+    let entry = insert("ns/a".to_string(), "10.0.0.1".to_string(), None, Duration::from_secs(5), MAX);
+    drop(AwaitingResponse::new(&entry));
+    assert_eq!(mark_spoiled("ns/a", "10.0.0.1"), 0);
+    assert!(!entry.is_spoiled());
   }
 }
