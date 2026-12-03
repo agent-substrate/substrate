@@ -419,7 +419,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 		})
 
 		var buf bytes.Buffer
-		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
+		svc := NewService("pod-1", "cloud-hypervisor", false, 10, 0, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
 		ctrs := []actorContainer{
 			{name: "first", id: "c_first", spec: &specs.Spec{Hostname: "actor"}},
 			{name: "second", id: "c_second", spec: &specs.Spec{Hostname: "actor"}},
@@ -487,7 +487,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 		})
 
 		var buf bytes.Buffer
-		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
+		svc := NewService("pod-1", "cloud-hypervisor", false, 10, 0, nil, actorlog.NewActorLogger(actorlog.NewSyncedWriter(&buf), false), "boot-1", actornet.IPv4)
 		ctr := actorContainer{name: "app", id: "c_app", spec: &specs.Spec{Hostname: "actor"}}
 
 		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctr); err != nil {
@@ -549,7 +549,7 @@ func TestStartRootfsContainerForwardsLogs(t *testing.T) {
 			unblockWrite:  clientClosed,
 			closeReturned: closeReturned,
 		}
-		svc := NewService("pod-1", "cloud-hypervisor", false, 10, nil, actorlog.NewActorLogger(w, false), "boot-1", actornet.IPv4)
+		svc := NewService("pod-1", "cloud-hypervisor", false, 10, 0, nil, actorlog.NewActorLogger(w, false), "boot-1", actornet.IPv4)
 		ctr := actorContainer{name: "app", id: "c_app", spec: &specs.Spec{Hostname: "actor"}}
 
 		if err := svc.startRootfsContainer(t.Context(), ac, attr, vsockPath, ctr); err != nil {
