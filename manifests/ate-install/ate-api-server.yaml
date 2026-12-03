@@ -200,6 +200,7 @@ spec:
           # Run/Restore, ateworker hands it to atunnel, and actor TCP egress is
           # transparently redirected (nftables) into atunnel, which wraps it in
           # mTLS + HTTP CONNECT to the egress gateway.
+          # ate-setup replaces the value with its --default-egress-gateway-address setting.
           - --default-egress-gateway-address=atenet-egress.ate-system.svc:443
           # Graceful shutdown knobs. The sum must fit within terminationGracePeriodSeconds.
           - --drain-delay=13s

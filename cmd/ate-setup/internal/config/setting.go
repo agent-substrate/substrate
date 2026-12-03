@@ -205,6 +205,12 @@ var Registry = []Setting{
 			"certificates. The podidentity signer issues spiffe://cluster.local/ns/<namespace>/sa/<service-account>",
 	},
 	{
+		Key: "ateapi.defaultEgressGatewayAddress", Env: "ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS",
+		Flag: "default-egress-gateway-address", Kind: KindString,
+		Default: atenetEgressAddress,
+		Usage:   "Address (host:port) of the egress gateway that each actor's atunnel dials",
+	},
+	{
 		// The egress gateway's credential providers: one JSON object, or a JSON array
 		// of them for several. A repeated flag would be ideal, but a Setting holds one
 		// string on every channel, so an array is the least worst option.

@@ -360,6 +360,9 @@ func (e *Env) applyWithAPIServerEnvHash(ctx context.Context, manifest []byte) er
 	if err := setAPIServerEgressGatewayArgs(objs, e.Namespace(), e.Cfg.EgressGatewayExtraSPIFFEIDs); err != nil {
 		return err
 	}
+	if err := setAPIServerEgressAddressArg(objs, e.Cfg.DefaultEgressGatewayAddress); err != nil {
+		return err
+	}
 	if msg := sharedBootstrapOwnerWarning(e.Cfg.APIAuthzBootstrapOwners, e.Namespace()); msg != "" {
 		log.Warnf("%s", msg)
 	}
@@ -398,6 +401,22 @@ func setAPIServerEgressGatewayArgs(objs []*unstructured.Unstructured, namespace 
 		}
 	}
 	return setAPIServerFlag(objs, apiServerEgressGatewayFlag, ids)
+}
+
+// apiServerEgressAddressFlag is the ate-api-server flag
+// setAPIServerEgressAddressArg owns.
+const apiServerEgressAddressFlag = "--default-egress-gateway-address"
+
+// setAPIServerEgressAddressArg sets ate-api-server's default egress gateway
+// address on its container in objs, replacing the one the manifest carries.
+// An empty address drops the flag, which leaves actors with no egress: besides
+// DNS, the sandbox lets out only TCP, and TCP goes through the gateway.
+func setAPIServerEgressAddressArg(objs []*unstructured.Unstructured, address string) error {
+	var values []string
+	if address != "" {
+		values = []string{address}
+	}
+	return setAPIServerFlag(objs, apiServerEgressAddressFlag, values)
 }
 
 // setAPIServerFlag replaces every flag arg on ate-api-server's container in

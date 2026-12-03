@@ -23,6 +23,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	ktesting "k8s.io/client-go/testing"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kube"
@@ -756,6 +758,68 @@ spec:
 				t.Fatalf("setAPIServerEgressGatewayArgs() error = %v", err)
 			}
 			containers, _, _ := unstructured.NestedSlice(objs[0].Object, "spec", "template", "spec", "containers")
+			args, _, _ := unstructured.NestedStringSlice(containers[0].(map[string]any), "args")
+			if diff := cmp.Diff(tc.want, args); diff != "" {
+				t.Errorf("ate-api-server args (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// Both deploys of ate-api-server apply through applyWithAPIServerEnvHash, so
+// the configured address has to reach the Deployment there.
+func TestApplyWithAPIServerEnvHashSetsEgressAddress(t *testing.T) {
+	const manifest = `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ate-api-server
+  namespace: ate-system
+spec:
+  template:
+    spec:
+      containers:
+      - name: ate-api-server
+        args:
+        - --default-egress-gateway-address=atenet-egress.ate-system.svc:443
+`
+	const owners = "system:serviceaccount:ate-system:ate-client"
+	for _, tc := range []struct {
+		name    string
+		address string
+		want    []string
+	}{
+		{
+			name:    "a set address replaces the manifest's",
+			address: "egress.example.svc:8443",
+			want: []string{
+				"--authz-bootstrap-owners=" + owners,
+				"--default-egress-gateway-address=egress.example.svc:8443",
+			},
+		},
+		{
+			name: "an empty address drops the flag",
+			want: []string{"--authz-bootstrap-owners=" + owners},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kc, dc := fakeDeleteKube(t, nil, nil)
+			// The fake dynamic client has no server-side apply, so read the
+			// object off the apply request.
+			dep := &unstructured.Unstructured{}
+			dc.PrependReactor("patch", "deployments", func(action ktesting.Action) (bool, runtime.Object, error) {
+				if err := dep.UnmarshalJSON(action.(ktesting.PatchAction).GetPatch()); err != nil {
+					return true, nil, err
+				}
+				return true, dep, nil
+			})
+			e := &Env{Kube: kc, Cfg: &config.Config{
+				APIAuthzBootstrapOwners:     owners,
+				DefaultEgressGatewayAddress: tc.address,
+			}}
+			if err := e.applyWithAPIServerEnvHash(t.Context(), []byte(manifest)); err != nil {
+				t.Fatalf("applyWithAPIServerEnvHash() error = %v", err)
+			}
+			containers, _, _ := unstructured.NestedSlice(dep.Object, "spec", "template", "spec", "containers")
 			args, _, _ := unstructured.NestedStringSlice(containers[0].(map[string]any), "args")
 			if diff := cmp.Diff(tc.want, args); diff != "" {
 				t.Errorf("ate-api-server args (-want +got):\n%s", diff)
