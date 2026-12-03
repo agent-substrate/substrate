@@ -1,0 +1,189 @@
+// Copyright 2026 The Agent Substrate Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	imageprovider "github.com/ai-on-gke/image-provider-plugin/api/imageprovider/v1alpha1"
+	providerclient "github.com/ai-on-gke/image-provider-plugin/client"
+	providermock "github.com/ai-on-gke/image-provider-plugin/client/mock"
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	"go.ate.dev/substrate/internal/imagecache"
+	"go.ate.dev/substrate/internal/nodepath"
+	"go.ate.dev/substrate/internal/preview"
+)
+
+// writeTestBundle writes spec as the overlay spec of actorUID's container
+// bundle under actorsDir.
+func writeTestBundle(t *testing.T, actorsDir, actorUID, container string, spec *imagecache.OverlaySpec) {
+	t.Helper()
+	dir := filepath.Join(actorsDir, actorUID, "bundles", container)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := imagecache.WriteSpec(dir, spec); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The plugin learns every lease the bundles record, and nothing about images
+// from the cache.
+func TestReconcileProviderLeases(t *testing.T) {
+	actorsDir := t.TempDir()
+	const app, tools, local = "registry.example/app:1", "registry.example/tools:1", "registry.example/local:1"
+	writeTestBundle(t, actorsDir, "actor-1", "main", &imagecache.OverlaySpec{
+		ImageRef: app, ImageDigest: "sha256:aaa", LeaseID: "actor-1/main", LowerDirs: []string{"/plugin/app/0"},
+		ImageVolumes: []imagecache.ImageVolumeOverlay{{
+			Name: "tools", ImageRef: tools, ImageDigest: "sha256:bbb", LeaseID: "actor-1/main/tools", LowerDirs: []string{"/plugin/tools/0"},
+		}},
+	})
+	writeTestBundle(t, actorsDir, "actor-2", "main", &imagecache.OverlaySpec{
+		ImageRef: app, ImageDigest: "sha256:aaa", LeaseID: "actor-2/main", LowerDirs: []string{"/plugin/app/0"},
+	})
+	writeTestBundle(t, actorsDir, "actor-3", "main", &imagecache.OverlaySpec{
+		ImageRef: local, ImageDigest: "sha256:ccc", StoreLayers: []string{"/cache/ccc"},
+	})
+
+	provider := providermock.New("nydus")
+	s := &Atelet{imageProvider: provider}
+	if err := s.reconcileProviderLeases(t.Context(), actorsDir); err != nil {
+		t.Fatalf("reconcileProviderLeases: %v", err)
+	}
+	want := [][]string{{"actor-1/main", "actor-1/main/tools", "actor-2/main"}}
+	if diff := cmp.Diff(want, provider.ReconcileCalls); diff != "" {
+		t.Errorf("ReconcileImages calls mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// A reconcile replaces the plugin's whole lease set, so an unreadable spec
+// must stop it rather than drop the leases that spec records.
+func TestReconcileProviderLeasesUnreadableSpec(t *testing.T) {
+	actorsDir := t.TempDir()
+	writeTestBundle(t, actorsDir, "actor-1", "main", &imagecache.OverlaySpec{
+		ImageRef: "registry.example/app:1", ImageDigest: "sha256:aaa", LeaseID: "actor-1/main", LowerDirs: []string{"/plugin/app/0"},
+	})
+	bad := filepath.Join(actorsDir, "actor-2", "bundles", "main")
+	if err := os.MkdirAll(bad, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bad, imagecache.OverlaySpecFileName), []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	provider := providermock.New("riptide")
+	s := &Atelet{imageProvider: provider}
+	if err := s.reconcileProviderLeases(t.Context(), actorsDir); err == nil {
+		t.Fatal("reconcileProviderLeases succeeded with an unreadable spec")
+	}
+	if len(provider.ReconcileCalls) != 0 {
+		t.Errorf("ReconcileImages calls = %v, want none", provider.ReconcileCalls)
+	}
+}
+
+// A reconcile sends the lease a bundle is taking without waiting for the
+// pull, the spec's lease once the bundle records it, and nothing once the
+// bundle releases it, even if the release fails.
+func TestReconcileProviderLeasesWithBundles(t *testing.T) {
+	useTempNodeDirs(t)
+	const ref = "registry.example/app:1"
+	provider := providermock.New("nydus")
+	s := &Atelet{imageProvider: provider, imageCache: newImageVolumeStore(t), previewGates: preview.NewForTest(t, string(preview.GateImageProviderPlugin))}
+	rootfs := streamedRootfs(t)
+	provider.PrepareImageFunc = func(ctx context.Context, _ *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
+		if err := s.reconcileProviderLeases(ctx, nodepath.ActorsDir); err != nil {
+			return nil, err
+		}
+		return streamedResult(rootfs), nil
+	}
+	provider.ReleaseImageFunc = func(context.Context, *providerclient.ReleaseRequest) error {
+		return errors.New("plugin unavailable")
+	}
+
+	if _, _, err := prepareOCIDirectory(t.Context(), s.imageSource(), "actor-1", "app", ref, nil, nil); err != nil {
+		t.Fatalf("prepareOCIDirectory: %v", err)
+	}
+	if err := s.reconcileProviderLeases(t.Context(), nodepath.ActorsDir); err != nil {
+		t.Fatalf("reconcileProviderLeases: %v", err)
+	}
+	s.releaseProviderLeases(t.Context(), "actor-1")
+	if err := s.reconcileProviderLeases(t.Context(), nodepath.ActorsDir); err != nil {
+		t.Fatalf("reconcileProviderLeases: %v", err)
+	}
+
+	want := [][]string{{"actor-1/app"}, {"actor-1/app"}, nil}
+	if diff := cmp.Diff(want, provider.ReconcileCalls, cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("ReconcileImages calls mismatch (-want +got):\n%s", diff)
+	}
+}
+
+// atelet reconciles when the plugin reports a new instance_id, retries a
+// failed reconcile on the next check, and reconciles the same instance every
+// providerReconcilePeriod.
+func TestCheckImageProvider(t *testing.T) {
+	provider := providermock.New("nydus")
+	var info *providerclient.PluginInfo
+	var infoErr, reconcileErr error
+	provider.InfoFunc = func(context.Context) (*providerclient.PluginInfo, error) { return info, infoErr }
+	provider.ReconcileFunc = func(context.Context, []string) (*providerclient.ReconcileResult, error) {
+		if reconcileErr != nil {
+			return nil, reconcileErr
+		}
+		return &providerclient.ReconcileResult{}, nil
+	}
+	s := &Atelet{imageProvider: provider}
+	var c providerCheck
+	now := time.Now()
+	unavailable := status.Error(codes.Unavailable, "provider down")
+
+	for _, step := range []struct {
+		name         string
+		after        time.Duration
+		instanceID   string
+		infoErr      error
+		reconcileErr error
+		wantCalls    int
+	}{
+		{name: "no plugin", wantCalls: 0},
+		{name: "plugin starts", instanceID: "a", wantCalls: 1},
+		{name: "same instance", after: imageProviderMonitorPeriod, instanceID: "a", wantCalls: 1},
+		{name: "info fails", after: imageProviderMonitorPeriod, infoErr: errors.New("timeout"), wantCalls: 1},
+		{name: "reconcile period", after: providerReconcilePeriod, instanceID: "a", wantCalls: 2},
+		{name: "plugin restarts, reconcile unavailable", after: imageProviderMonitorPeriod, instanceID: "b", reconcileErr: unavailable, wantCalls: 3},
+		{name: "retry", after: imageProviderMonitorPeriod, instanceID: "b", wantCalls: 4},
+		{name: "same instance after retry", after: imageProviderMonitorPeriod, instanceID: "b", wantCalls: 4},
+		{name: "plugin gone", after: imageProviderMonitorPeriod, wantCalls: 4},
+	} {
+		now = now.Add(step.after)
+		info = &providerclient.PluginInfo{}
+		if step.instanceID != "" {
+			info = &providerclient.PluginInfo{ProviderName: "nydus", State: imageprovider.PluginState_PLUGIN_STATE_SERVING, InstanceID: step.instanceID}
+		}
+		infoErr, reconcileErr = step.infoErr, step.reconcileErr
+		s.checkImageProvider(t.Context(), t.TempDir(), &c, now)
+		if got := len(provider.ReconcileCalls); got != step.wantCalls {
+			t.Fatalf("%s: %d ReconcileImages calls, want %d", step.name, got, step.wantCalls)
+		}
+	}
+}
