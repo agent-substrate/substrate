@@ -17,6 +17,7 @@ package csi
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -397,7 +398,21 @@ func TestPlugin_DetachVolume(t *testing.T) {
 }
 
 func TestPlugin_MountVolume(t *testing.T) {
-	driver := &mockCSIDriver{}
+	publishSecrets := map[string]string{"configData": "example remote config"}
+	driver := &mockCSIDriver{
+		nodePublishVolumeFunc: func(_ context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+			if req.VolumeId == "test-vol" && !maps.Equal(req.Secrets, publishSecrets) {
+				t.Error("publish did not receive the volume credentials")
+			}
+			return &csi.NodePublishVolumeResponse{}, nil
+		},
+		nodeStageVolumeFunc: func(_ context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+			if len(req.Secrets) != 0 {
+				t.Error("stage received publish credentials")
+			}
+			return &csi.NodeStageVolumeResponse{}, nil
+		},
+	}
 	endpoint, cleanup := startMockCSIDriver(t, driver)
 	defer cleanup()
 
@@ -420,9 +435,10 @@ func TestPlugin_MountVolume(t *testing.T) {
 	ctx := context.Background()
 	plugin.InitNodeCapabilities(ctx)
 	err = plugin.MountVolume(ctx, volume.MountVolumeRequest{
-		VolumeID:       "test-vol",
-		TargetPath:     targetPath,
-		PublishContext: map[string]string{"devicePath": "/dev/xvdba"},
+		NodePublishSecrets: publishSecrets,
+		VolumeID:           "test-vol",
+		TargetPath:         targetPath,
+		PublishContext:     map[string]string{"devicePath": "/dev/xvdba"},
 	})
 	if err != nil {
 		t.Fatalf("MountVolume failed: %v", err)

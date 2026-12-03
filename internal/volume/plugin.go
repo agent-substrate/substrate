@@ -73,6 +73,8 @@ type MountVolumeRequest struct {
 	TargetPath string
 	// VolumeContext is the metadata returned when the volume was created.
 	VolumeContext map[string]string
+	// NodePublishSecrets are the credentials for the CSI node publish call.
+	NodePublishSecrets map[string]string
 	// PublishContext is the metadata returned when the volume was attached to
 	// this node. It is empty for drivers that do not implement attachment.
 	PublishContext map[string]string

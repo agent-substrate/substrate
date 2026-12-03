@@ -567,6 +567,13 @@ message ExternalVolumeStatus {
   // +k8s:optional
   // +k8s:customValidation # at most 40 KiB in total, ten times the CSI limit for map fields
   map<string, string> volume_context = 4;
+
+  // Kubernetes Secret selected at provisioning for the CSI NodePublishVolume call.
+  //
+  // +k8s:optional
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  NodePublishSecretRef node_publish_secret_ref = 5;
 }
 
 message Actor {
@@ -3650,4 +3657,15 @@ extend google.protobuf.MethodOptions {
 
 extend google.protobuf.FieldOptions {
   FieldAnnotation field = 50000;
+}
+
+// NodePublishSecretRef identifies a Kubernetes Secret by namespace and name.
+message NodePublishSecretRef {
+  // +k8s:required
+  // +k8s:format=k8s-short-name
+  string namespace = 1;
+
+  // +k8s:required
+  // +k8s:format=k8s-long-name
+  string name = 2;
 }

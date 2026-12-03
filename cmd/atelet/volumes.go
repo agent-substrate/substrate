@@ -27,6 +27,7 @@ import (
 	"go.ate.dev/substrate/internal/volume/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volumes []*ateletpb.Volume) error {
@@ -49,16 +50,45 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 		if err != nil {
 			return fmt.Errorf("failed to get volume plugin for %q: %w", ext.GetVolumeType(), err)
 		}
+		secrets, err := s.nodePublishSecrets(ctx, ext)
+		if err != nil {
+			return err
+		}
 		if err := plugin.MountVolume(ctx, volume.MountVolumeRequest{
-			VolumeID:       ext.GetStorageVolumeId(),
-			TargetPath:     hostPath,
-			VolumeContext:  ext.GetVolumeContext(),
-			PublishContext: ext.GetPublishContext(),
+			VolumeID:           ext.GetStorageVolumeId(),
+			TargetPath:         hostPath,
+			VolumeContext:      ext.GetVolumeContext(),
+			PublishContext:     ext.GetPublishContext(),
+			NodePublishSecrets: secrets,
 		}); err != nil {
 			return fmt.Errorf("failed to mount volume %q to %q: %w", ext.GetStorageVolumeId(), hostPath, err)
 		}
 	}
 	return nil
+}
+
+func (s *Atelet) nodePublishSecrets(ctx context.Context, ext *ateletpb.ExternalVolumeSource) (map[string]string, error) {
+	ref := ext.GetNodePublishSecretRef()
+	if ref == nil {
+		_, name := ext.GetVolumeContext()[csi.NodePublishSecretName]
+		_, namespace := ext.GetVolumeContext()[csi.NodePublishSecretNamespace]
+		if name || namespace {
+			return nil, fmt.Errorf("control plane did not resolve the node publish Secret for volume %q", ext.GetStorageVolumeId())
+		}
+		return nil, nil
+	}
+	secret, err := s.volumeSecrets.Secrets(ref.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("get node publish Secret %s/%s: %w", ref.Namespace, ref.Name, err)
+	}
+	if driver, scoped := secret.Annotations["ate.dev/csi-driver"]; scoped && driver != ext.GetVolumeType() {
+		return nil, fmt.Errorf("node publish Secret %s/%s does not authorize driver %q", ref.Namespace, ref.Name, ext.GetVolumeType())
+	}
+	data := make(map[string]string, len(secret.Data))
+	for k, v := range secret.Data {
+		data[k] = string(v)
+	}
+	return data, nil
 }
 
 func (s *Atelet) unmountExternalVolumes(ctx context.Context, actorUID string, volumes []*ateletpb.Volume) error {
