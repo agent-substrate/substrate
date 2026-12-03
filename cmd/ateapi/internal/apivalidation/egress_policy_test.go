@@ -235,14 +235,14 @@ func TestValidateClientCertificateSource(t *testing.T) {
 		wantErr bool
 	}{
 		{name: "actor certificate", source: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{}}},
-		{name: "provider certificate", source: &ateapi.ClientCertificateSource{CredentialUri: proto.String("ate-secret://k8s.io/default/ns/cert/client.pem")}},
+		{name: "provider certificate", source: &ateapi.ClientCertificateSource{CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{CredentialUri: "ate-secret://k8s.io/default/ns/cert/client.pem"}}},
 		{name: "missing source", source: &ateapi.ClientCertificateSource{}, wantErr: true},
 		{name: "both sources", source: &ateapi.ClientCertificateSource{
-			ActorCertificate: &ateapi.ActorClientCertificateSource{},
-			CredentialUri:    proto.String("ate-secret://k8s.io/default/ns/cert/client.pem"),
+			ActorCertificate:         &ateapi.ActorClientCertificateSource{},
+			CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{CredentialUri: "ate-secret://k8s.io/default/ns/cert/client.pem"},
 		}, wantErr: true},
-		{name: "empty credential URI", source: &ateapi.ClientCertificateSource{CredentialUri: proto.String("")}, wantErr: true},
-		{name: "invalid provider URI", source: &ateapi.ClientCertificateSource{CredentialUri: proto.String("https://example.com/client.pem")}, wantErr: true},
+		{name: "empty credential URI", source: &ateapi.ClientCertificateSource{CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{}}, wantErr: true},
+		{name: "invalid provider URI", source: &ateapi.ClientCertificateSource{CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{CredentialUri: "https://example.com/client.pem"}}, wantErr: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			errs := ValidateCreateActorEgressPolicyRequest(context.Background(), preview.NewForTest(t), req(tt.source))

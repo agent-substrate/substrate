@@ -789,6 +789,14 @@ message ClientCertificateSource {
   ActorClientCertificateSource actor_certificate = 1;
 
   // Resolve the certificate chain and private key from a credential provider.
+  //
+  // +k8s:optional
+  // +k8s:unionMember
+  ClientCertificateProviderBundle credential_provider_bundle = 2;
+}
+
+// ClientCertificateProviderBundle fetches a client certificate bundle.
+message ClientCertificateProviderBundle {
   // Reference in the form `ate-secret://<provider-class>/<provider-name>/<provider-specific-tail>`.
   // The secret must contain a PEM-encoded private key and a PEM-encoded
   // certificate chain. Put the leaf before any intermediates. For example:
@@ -804,14 +812,12 @@ message ClientCertificateSource {
   // -----BEGIN CERTIFICATE-----  (intermediates, optional)
   // xxx
   // -----END CERTIFICATE-----
-  //
   // ```
   //
-  // +k8s:optional
-  // +k8s:unionMember
+  // +k8s:required
   // +k8s:maxLength=1024
   // +k8s:customValidation # format
-  optional string credential_uri = 2;
+  string credential_uri = 1;
 }
 
 // ActorClientCertificateSource has ateapi sign a gateway-generated CSR.
@@ -2567,8 +2573,7 @@ message MintActorCertificateResponse {
   // Response contains DER encoded certificates. The first entry is the leaf,
   // followed by any intermediates in leaf-to-root order.
   // The leaf expires one hour after issuance and allows only client authentication.
-  // It carries the URI SAN `spiffe://<trust-domain>/actor/<atespace>/<name>`
-  // and the ActorIdentity extension with the actor's atespace, name, and UID.
+  // It carries the URI SAN `spiffe://<trust-domain>/actor/<atespace>/<name>`.
   repeated bytes actor_certificates = 1;
 }
 

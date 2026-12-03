@@ -1972,7 +1972,52 @@ func Validate_Capabilities(
 	return errs
 }
 
-var unionMembershipFor_go_ate_dev_substrate_api_ateapi_v1_ClientCertificateSource_ = validate.NewUnionMembership(validate.NewUnionMember("actor_certificate"), validate.NewUnionMember("credential_uri"))
+// Validate_ClientCertificateProviderBundle validates an instance of ClientCertificateProviderBundle according
+// to declarative validation rules in the API schema.
+func Validate_ClientCertificateProviderBundle(
+	ctx context.Context, op operation.Operation, fldPath *field.Path,
+	obj, oldObj *v1.ClientCertificateProviderBundle) (errs field.ErrorList) {
+
+	{ // field v1.ClientCertificateProviderBundle.CredentialUri
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *string,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if obj == oldObj || (obj != nil && oldObj != nil && *obj == *oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.RequiredValue(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// custom validation
+			if e := ValidateCustom_ClientCertificateProviderBundle_CredentialUri(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			if e := validate.MaxLength(ctx, op, fldPath, obj, oldObj, 1024); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.ClientCertificateProviderBundle) *string {
+				return &oldObj.CredentialUri
+			})
+		errs = append(errs, fn(fldPath.Child("credential_uri"), &obj.CredentialUri, oldVal, oldObj != nil)...)
+	}
+
+	return errs
+}
+
+var unionMembershipFor_go_ate_dev_substrate_api_ateapi_v1_ClientCertificateSource_ = validate.NewUnionMembership(validate.NewUnionMember("actor_certificate"), validate.NewUnionMember("credential_provider_bundle"))
 
 // Validate_ClientCertificateSource validates an instance of ClientCertificateSource according
 // to declarative validation rules in the API schema.
@@ -1991,7 +2036,7 @@ func Validate_ClientCertificateSource(
 			if obj == nil {
 				return false
 			}
-			return obj.CredentialUri != nil
+			return obj.CredentialProviderBundle != nil
 		}); len(e) != 0 {
 		errs = append(errs, e...)
 	}
@@ -2024,14 +2069,14 @@ func Validate_ClientCertificateSource(
 		errs = append(errs, fn(fldPath.Child("actor_certificate"), obj.ActorCertificate, oldVal, oldObj != nil)...)
 	}
 
-	{ // field v1.ClientCertificateSource.CredentialUri
+	{ // field v1.ClientCertificateSource.CredentialProviderBundle
 		fn := func(
 			fldPath *field.Path,
-			obj, oldObj *string,
+			obj, oldObj *v1.ClientCertificateProviderBundle,
 			oldValueCorrelated bool) (errs field.ErrorList) {
 			// don't revalidate unchanged data
 			if oldValueCorrelated && op.Type == operation.Update {
-				if obj == oldObj || (obj != nil && oldObj != nil && *obj == *oldObj) {
+				if ateDeepEqual(obj, oldObj) {
 					return nil
 				}
 			}
@@ -2043,20 +2088,15 @@ func Validate_ClientCertificateSource(
 			if earlyReturn {
 				return // do not proceed
 			}
-			// custom validation
-			if e := ValidateCustom_ClientCertificateSource_CredentialUri(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
-				errs = append(errs, e...)
-			}
-			if e := validate.MaxLength(ctx, op, fldPath, obj, oldObj, 1024); len(e) != 0 {
-				errs = append(errs, e...)
-			}
+			// call the type's validation function
+			errs = append(errs, Validate_ClientCertificateProviderBundle(ctx, op, fldPath, obj, oldObj)...)
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.ClientCertificateSource) *string {
-				return oldObj.CredentialUri
+			func(oldObj *v1.ClientCertificateSource) *v1.ClientCertificateProviderBundle {
+				return oldObj.CredentialProviderBundle
 			})
-		errs = append(errs, fn(fldPath.Child("credential_uri"), obj.CredentialUri, oldVal, oldObj != nil)...)
+		errs = append(errs, fn(fldPath.Child("credential_provider_bundle"), obj.CredentialProviderBundle, oldVal, oldObj != nil)...)
 	}
 
 	return errs

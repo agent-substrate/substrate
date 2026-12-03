@@ -37,7 +37,6 @@ import (
 	"go.ate.dev/substrate/internal/localca"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
-	"go.ate.dev/substrate/internal/substratex509"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -1309,17 +1308,10 @@ func TestMintActorCertificate(t *testing.T) {
 		t.Errorf("leaf URIs = %v, want [%s]", leaf.URIs, wantURI)
 	}
 
-	identity, err := substratex509.ActorIdentityFromCertificate(leaf)
-	if err != nil {
-		t.Fatalf("ActorIdentityFromCertificate: %v", err)
-	}
-	wantIdentity := &substratex509.ActorIdentity{
-		Atespace:  testAtespace,
-		ActorName: testActorID,
-		ActorUid:  created.GetMetadata().GetUid(),
-	}
-	if diff := cmp.Diff(wantIdentity, identity); diff != "" {
-		t.Errorf("ActorIdentity mismatch (-want +got):\n%s", diff)
+	for _, extension := range leaf.Extensions {
+		if extension.Id.String() == "1.3.6.1.4.1.11129.2.12.2" {
+			t.Error("leaf contains the ActorIdentity extension")
+		}
 	}
 
 	tamperedCSR := append([]byte(nil), csr...)

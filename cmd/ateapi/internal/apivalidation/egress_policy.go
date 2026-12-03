@@ -305,7 +305,7 @@ func validScopeToken(scope string) bool {
 	return true
 }
 
-func ValidateCustom_ClientCertificateSource_CredentialUri(ctx context.Context, op operation.Operation, p *field.Path, uri, oldURI *string) field.ErrorList {
+func ValidateCustom_ClientCertificateProviderBundle_CredentialUri(ctx context.Context, op operation.Operation, p *field.Path, uri, oldURI *string) field.ErrorList {
 	return ValidateCustom_CredentialHeader_CredentialUri(ctx, op, p, uri, oldURI)
 }
 
