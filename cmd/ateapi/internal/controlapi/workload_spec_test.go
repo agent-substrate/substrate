@@ -15,6 +15,7 @@
 package controlapi
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -407,22 +408,10 @@ func TestAppendExternalVolumes(t *testing.T) {
 		},
 	}
 
-	actor := &ateapi.Actor{
-		Metadata: &ateapi.ResourceMetadata{
-			Atespace: "space-abc",
-			Name:     "actor-123",
-		},
-		Status: &ateapi.ActorStatus{
-			ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{
-				{
-					Name:            "vol-1",
-					StorageVolumeId: "vol-gce-pd-123",
-					VolumeType:      "pd-standard",
-					VolumeContext:   map[string]string{"foo": "bar"},
-				},
-			}},
-		},
-	}
+	volumes := []actorVolume{{
+		name: "vol-1",
+		csi:  &ateapi.CsiVolume{VolumeId: "vol-gce-pd-123", DriverName: "pd-standard", VolumeContext: map[string]string{"foo": "bar"}},
+	}}
 
 	for _, tt := range []struct {
 		name                  string
@@ -440,7 +429,7 @@ func TestAppendExternalVolumes(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			workloadSpec := &ateletpb.WorkloadSpec{}
-			if err := appendExternalVolumes(workloadSpec, template, actor, tt.volumePublishContexts); err != nil {
+			if err := appendExternalVolumes(workloadSpec, template, volumes, tt.volumePublishContexts); err != nil {
 				t.Fatalf("appendExternalVolumes unexpected error: %v", err)
 			}
 
@@ -464,16 +453,9 @@ func TestAppendExternalVolumes(t *testing.T) {
 		})
 	}
 
-	// Test missing mounted volume returns an error
-	missingActor := &ateapi.Actor{
-		Metadata: &ateapi.ResourceMetadata{
-			Atespace: "space-abc",
-			Name:     "actor-123",
-		},
-		Status: &ateapi.ActorStatus{ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{}}},
-	}
-	if err := appendExternalVolumes(&ateletpb.WorkloadSpec{}, template, missingActor, nil); err == nil {
-		t.Errorf("appendExternalVolumes expected error for missing volume, got nil")
+	// A mounted volume that is not provisioned returns an error.
+	if err := appendExternalVolumes(&ateletpb.WorkloadSpec{}, template, []actorVolume{{name: "vol-1"}}, nil); !errors.Is(err, errVolumeNotProvisioned) {
+		t.Errorf("appendExternalVolumes for an unprovisioned volume = %v, want errVolumeNotProvisioned", err)
 	}
 }
 

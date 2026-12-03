@@ -24,7 +24,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -437,19 +436,16 @@ func TestCombinedVolumes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("GetActor: %v", err)
 		}
-		volumes := actor.GetStatus().GetExternalVolumes().GetVolumes()
+		volumes := actor.GetStatus().GetExternalVolumes()
 		if len(volumes) != 1 || volumes[0].GetExternalVolume().GetName() == "" {
-			t.Fatalf("status.externalVolumes.volumes = %v, want one volume naming its ExternalVolume", volumes)
+			t.Fatalf("status.externalVolumes = %v, want one volume naming its ExternalVolume", volumes)
 		}
 		record, err := clients.SubstrateAPI.GetExternalVolume(ctx, &ateapi.GetExternalVolumeRequest{ExternalVolume: volumes[0].GetExternalVolume()})
 		if err != nil {
 			t.Fatalf("GetExternalVolume(%s): %v", volumes[0].GetExternalVolume(), err)
 		}
-		if record.GetStatus().GetCsi().GetVolumeId() != volumes[0].GetStorageVolumeId() || record.GetStatus().GetCsi().GetDriverName() != volumes[0].GetVolumeType() {
-			t.Errorf("ExternalVolume names %q of %q, want the actor's %q of %q", record.GetStatus().GetCsi().GetVolumeId(), record.GetStatus().GetCsi().GetDriverName(), volumes[0].GetStorageVolumeId(), volumes[0].GetVolumeType())
-		}
-		if !maps.Equal(record.GetStatus().GetCsi().GetVolumeContext(), volumes[0].GetVolumeContext()) {
-			t.Errorf("ExternalVolume volume_context = %v, want the actor's %v", record.GetStatus().GetCsi().GetVolumeContext(), volumes[0].GetVolumeContext())
+		if csi := record.GetStatus().GetCsi(); csi.GetVolumeId() == "" || csi.GetDriverName() == "" {
+			t.Errorf("ExternalVolume status.csi = %v, want the provisioned volume's ID and driver", csi)
 		}
 	})
 

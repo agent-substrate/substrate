@@ -334,6 +334,12 @@ func (w *WorkerWorkflow) reclaimActorStateOnNode(ctx context.Context, worker *at
 	slog.InfoContext(ctx, "Reclaiming the node state of an actor released from a worker whose pod is gone", logAttrs...)
 	// The template is not resolvable from this workflow, and a delete can
 	// outlive it. The fallback spec carries the external volumes to unmount.
+	volumes, err := resolveActorVolumes(ctx, w.store, actor)
+	if err != nil {
+		slog.WarnContext(ctx, "Could not read a released actor's external volumes; leaving its node state for its revert or delete",
+			append(logAttrs, slog.Any("err", err))...)
+		return
+	}
 	callCtx, cancel := context.WithTimeout(ctx, w.reclaimTimeout)
 	defer cancel()
 	_, err = ateletpb.NewAteletClient(conn).Terminate(callCtx, &ateletpb.TerminateRequest{
@@ -343,7 +349,7 @@ func (w *WorkerWorkflow) reclaimActorStateOnNode(ctx context.Context, worker *at
 		ActorUid:              actor.GetMetadata().GetUid(),
 		ActorTemplateAtespace: actor.GetActorTemplate().GetAtespace(),
 		ActorTemplateName:     actor.GetActorTemplate().GetName(),
-		Spec:                  fallbackWorkloadSpec(w.gates, actor),
+		Spec:                  fallbackWorkloadSpec(w.gates, volumes),
 	})
 	switch status.Code(err) {
 	case codes.OK:

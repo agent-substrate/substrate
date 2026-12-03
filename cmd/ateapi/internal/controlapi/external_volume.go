@@ -69,6 +69,10 @@ func (s *ServiceImpl) CreateExternalVolume(ctx context.Context, volume *ateapi.E
 	return s.store.CreateExternalVolume(ctx, volume)
 }
 
+func (s *ServiceImpl) UpdateExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition store.Precondition, mutate func(toUpdate *ateapi.ExternalVolume) error) (*ateapi.ExternalVolume, error) {
+	return s.store.UpdateExternalVolume(ctx, volumeRef, precondition, mutate)
+}
+
 func (s *ServiceImpl) DeleteExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition store.Precondition) (*ateapi.ExternalVolume, error) {
 	return s.store.DeleteExternalVolume(ctx, volumeRef, precondition)
 }

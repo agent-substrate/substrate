@@ -16,7 +16,6 @@ package apivalidation
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -884,11 +883,9 @@ func TestValidateTrustBundleDataSource(t *testing.T) {
 	}
 }
 
-func validExternalVolume(mutate ...func(*ateapi.ActorExternalVolumeStatus)) *ateapi.ActorExternalVolumeStatus {
-	v := &ateapi.ActorExternalVolumeStatus{
-		Name:            "my-vol",
-		StorageVolumeId: "valid-storage-id",
-		VolumeType:      "mock",
+func validExternalVolume(mutate ...func(*ateapi.ActorExternalVolume)) *ateapi.ActorExternalVolume {
+	v := &ateapi.ActorExternalVolume{
+		Name: "my-vol",
 	}
 	for _, m := range mutate {
 		m(v)
@@ -901,97 +898,33 @@ func TestValidateExternalVolume(t *testing.T) {
 
 	tests := []struct {
 		name string
-		obj  *ateapi.ActorExternalVolumeStatus
+		obj  *ateapi.ActorExternalVolume
 		want field.ErrorList
 	}{{
 		name: "valid external volume",
 		obj:  valid(),
 	}, {
 		name: "missing volume name",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.Name = "" }),
+		obj:  valid(func(v *ateapi.ActorExternalVolume) { v.Name = "" }),
 		want: field.ErrorList{field.Required(field.NewPath("name"), "")},
 	}, {
 		name: "invalid volume name",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.Name = "NOT A VOLUME" }),
+		obj:  valid(func(v *ateapi.ActorExternalVolume) { v.Name = "NOT A VOLUME" }),
 		want: field.ErrorList{field.Invalid(field.NewPath("name"), nil, "").WithOrigin("format=k8s-short-name")},
 	}, {
-		name: "valid external volume with empty storage volume id",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.StorageVolumeId = "" }),
-	}, {
-		name: "invalid storage volume id with null U+0000",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.StorageVolumeId = "vol\x00id" }),
-		want: field.ErrorList{field.Invalid(field.NewPath("storage_volume_id"), nil, "").WithOrigin("format=ate-volume-storage-id")},
-	}, {
-		name: "storage volume id too long",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.StorageVolumeId = strings.Repeat("x", 257) }),
-		want: field.ErrorList{field.TooLong(field.NewPath("storage_volume_id"), nil, 256).WithOrigin("maxLength")},
-	}, {
-		name: "missing volume type",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = "" }),
-		want: field.ErrorList{field.Required(field.NewPath("volume_type"), "")},
-	}, {
-		name: "invalid volume type with uppercase",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = "MockPlugin" }),
-		want: field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
-	}, {
-		name: "valid volume type with 63 characters",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 63) }),
-	}, {
-		name: "invalid volume type with 64 characters",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 64) }),
-		want: field.ErrorList{field.TooLong(field.NewPath("volume_type"), nil, 63).WithOrigin("maxLength")},
-	}, {
-		name: "invalid volume type exceeding 253 characters",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 254) }),
-		want: field.ErrorList{
-			field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=k8s-long-name"),
-			field.TooLong(field.NewPath("volume_type"), nil, 63).WithOrigin("maxLength"),
-		},
-	}, {
-		name: "invalid volume type with ate.dev prefix",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = "ate.dev/mock" }),
-		want: field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
-	}, {
-		name: "invalid volume type with substrate.io prefix",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = "substrate.io/mock" }),
-		want: field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
-	}, {
-		name: "storage volume id at the bound",
-		obj:  valid(func(v *ateapi.ActorExternalVolumeStatus) { v.StorageVolumeId = strings.Repeat("x", 256) }),
-	}, {
-		name: "volume_context with many entries, as a CSI driver may return",
-		obj: valid(func(v *ateapi.ActorExternalVolumeStatus) {
-			ctxMap := make(map[string]string, 100)
-			for i := range 100 {
-				ctxMap[fmt.Sprintf("key-%03d", i)] = "v"
-			}
-			v.VolumeContext = ctxMap
-		}),
-	}, {
-		name: "volume_context with one long value, as a CSI driver may return",
-		obj: valid(func(v *ateapi.ActorExternalVolumeStatus) {
-			v.VolumeContext = map[string]string{"attachment": strings.Repeat("v", 4000)}
-		}),
-	}, {
-		name: "volume_context over the size bound",
-		obj: valid(func(v *ateapi.ActorExternalVolumeStatus) {
-			v.VolumeContext = map[string]string{"attachment": strings.Repeat("v", 40*1024)}
-		}),
-		want: field.ErrorList{field.TooLong(field.NewPath("volume_context"), nil, 40*1024)},
-	}, {
 		name: "valid external volume ref",
-		obj: valid(func(v *ateapi.ActorExternalVolumeStatus) {
+		obj: valid(func(v *ateapi.ActorExternalVolume) {
 			v.ExternalVolume = &ateapi.ObjectRef{Atespace: "team-a", Name: "my-vol-8ba9b6ee2e1a4c0f"}
 		}),
 	}, {
 		name: "external volume ref without an atespace",
-		obj: valid(func(v *ateapi.ActorExternalVolumeStatus) {
+		obj: valid(func(v *ateapi.ActorExternalVolume) {
 			v.ExternalVolume = &ateapi.ObjectRef{Name: "my-vol-8ba9b6ee2e1a4c0f"}
 		}),
 		want: field.ErrorList{field.Required(field.NewPath("external_volume", "atespace"), "")},
 	}, {
 		name: "external volume ref with an invalid name",
-		obj: valid(func(v *ateapi.ActorExternalVolumeStatus) {
+		obj: valid(func(v *ateapi.ActorExternalVolume) {
 			v.ExternalVolume = &ateapi.ObjectRef{Atespace: "team-a", Name: "NOT A NAME"}
 		}),
 		want: field.ErrorList{field.Invalid(field.NewPath("external_volume", "name"), nil, "").WithOrigin("format=k8s-short-name")},
@@ -1001,7 +934,7 @@ func TestValidateExternalVolume(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 			op := MakeCreateOp(ctx, gates)
-			assertValidateErr(t, Validate_ActorExternalVolumeStatus(ctx, op, nil, tt.obj, nil), tt.want)
+			assertValidateErr(t, Validate_ActorExternalVolume(ctx, op, nil, tt.obj, nil), tt.want)
 		})
 	}
 }
@@ -1012,8 +945,8 @@ func TestValidateExternalVolume_Update(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		oldObj *ateapi.ActorExternalVolumeStatus
-		newObj *ateapi.ActorExternalVolumeStatus
+		oldObj *ateapi.ActorExternalVolume
+		newObj *ateapi.ActorExternalVolume
 		want   field.ErrorList
 	}{{
 		name:   "unchanged volume is valid",
@@ -1021,53 +954,22 @@ func TestValidateExternalVolume_Update(t *testing.T) {
 		newObj: valid(),
 	}, {
 		name:   "name changed is invalid",
-		oldObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.Name = "vol1" }),
-		newObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.Name = "vol2" }),
+		oldObj: valid(func(v *ateapi.ActorExternalVolume) { v.Name = "vol1" }),
+		newObj: valid(func(v *ateapi.ActorExternalVolume) { v.Name = "vol2" }),
 		want:   field.ErrorList{field.Invalid(field.NewPath("name"), nil, "").WithOrigin("update")},
 	}, {
-		name:   "storage_volume_id transition from empty to non-empty is valid",
-		oldObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.StorageVolumeId = "" }),
-		newObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.StorageVolumeId = "vol-id-1" }),
-	}, {
-		name:   "storage_volume_id changed once set is invalid",
-		oldObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.StorageVolumeId = "vol-id-1" }),
-		newObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.StorageVolumeId = "vol-id-2" }),
-		want:   field.ErrorList{field.Invalid(field.NewPath("storage_volume_id"), nil, "").WithOrigin("update")},
-	}, {
-		name:   "storage_volume_id unset once set is invalid",
-		oldObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.StorageVolumeId = "vol-id-1" }),
-		newObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.StorageVolumeId = "" }),
-		want:   field.ErrorList{field.Invalid(field.NewPath("storage_volume_id"), nil, "").WithOrigin("update")},
-	}, {
-		name:   "volume_type changed is invalid",
-		oldObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = "mock" }),
-		newObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = "pd.csi.storage.gke.io" }),
-		want:   field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("update")},
-	}, {
-		name:   "unchanged volume_type with substrate.io prefix is valid",
-		oldObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = "substrate.io/mock" }),
-		newObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = "substrate.io/mock" }),
-	}, {
-		name:   "unchanged volume_type over 63 characters is valid",
-		oldObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 64) }),
-		newObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 64) }),
-	}, {
-		name:   "volume_context changed is valid",
-		oldObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeContext = nil }),
-		newObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.VolumeContext = map[string]string{"foo": "bar"} }),
-	}, {
 		name:   "external_volume transition from unset to set is valid",
-		oldObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.ExternalVolume = nil }),
-		newObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.ExternalVolume = recordRef("my-vol-8ba9b6ee2e1a4c0f") }),
+		oldObj: valid(func(v *ateapi.ActorExternalVolume) { v.ExternalVolume = nil }),
+		newObj: valid(func(v *ateapi.ActorExternalVolume) { v.ExternalVolume = recordRef("my-vol-8ba9b6ee2e1a4c0f") }),
 	}, {
 		name:   "external_volume changed once set is invalid",
-		oldObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.ExternalVolume = recordRef("my-vol-8ba9b6ee2e1a4c0f") }),
-		newObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.ExternalVolume = recordRef("my-vol-0f1c3d552f0a4c0f") }),
+		oldObj: valid(func(v *ateapi.ActorExternalVolume) { v.ExternalVolume = recordRef("my-vol-8ba9b6ee2e1a4c0f") }),
+		newObj: valid(func(v *ateapi.ActorExternalVolume) { v.ExternalVolume = recordRef("my-vol-0f1c3d552f0a4c0f") }),
 		want:   field.ErrorList{field.Invalid(field.NewPath("external_volume"), nil, "").WithOrigin("update")},
 	}, {
 		name:   "external_volume unset once set is invalid",
-		oldObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.ExternalVolume = recordRef("my-vol-8ba9b6ee2e1a4c0f") }),
-		newObj: valid(func(v *ateapi.ActorExternalVolumeStatus) { v.ExternalVolume = nil }),
+		oldObj: valid(func(v *ateapi.ActorExternalVolume) { v.ExternalVolume = recordRef("my-vol-8ba9b6ee2e1a4c0f") }),
+		newObj: valid(func(v *ateapi.ActorExternalVolume) { v.ExternalVolume = nil }),
 		want:   field.ErrorList{field.Invalid(field.NewPath("external_volume"), nil, "").WithOrigin("update")},
 	}}
 	gates := preview.NewForTest(t)
@@ -1075,7 +977,7 @@ func TestValidateExternalVolume_Update(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 			op := MakeUpdateOp(ctx, gates)
-			assertValidateErr(t, Validate_ActorExternalVolumeStatus(ctx, op, nil, tt.newObj, tt.oldObj), tt.want)
+			assertValidateErr(t, Validate_ActorExternalVolume(ctx, op, nil, tt.newObj, tt.oldObj), tt.want)
 		})
 	}
 }

@@ -82,7 +82,7 @@ func (w *ActorWorkflow) DeleteActor(ctx context.Context, actorRef resources.Acto
 			slog.Any("volumesDetachedErr", volumesDetachedErr))
 	}
 
-	if err := w.ensureVolumesDeleted(ctx, actor); err != nil {
+	if err := w.ensureVolumesDeleted(ctx, actor, actorTemplate); err != nil {
 		errs = append(errs, fmt.Errorf("while deleting volumes: %w", err))
 	}
 
@@ -131,21 +131,34 @@ func (w *ActorWorkflow) ensureAteletTerminated(ctx context.Context, actorRef res
 
 	client := ateletpb.NewAteletClient(conn)
 
+	volumes, err := resolveActorVolumes(ctx, w.store, actor)
+	if err != nil {
+		return err
+	}
 	var workloadSpec *ateletpb.WorkloadSpec
 	if actorTemplate != nil {
-		spec, err := workloadSpecFromActorTemplate(actorTemplate, actor, nil)
-		if err != nil {
+		spec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, nil)
+		switch {
+		case errors.Is(err, errVolumeNotProvisioned):
+			// An earlier attempt of a delete already removed the volume's
+			// ExternalVolume, so its handle is gone.
+			slog.WarnContext(ctx, "a mounted volume is no longer recorded, constructing fallback workload spec for atelet terminate",
+				slog.String("actor", actorRef.Name), slog.Any("err", err))
+		case err != nil:
 			return err
+		default:
+			workloadSpec = spec
 		}
-		workloadSpec = spec
 	} else {
-		// When the template is missing/deleted, build a fallback workload spec with
-		// all external volumes recorded on the actor so atelet can unmount them on the node.
 		slog.WarnContext(ctx, "actor template not found, constructing fallback workload spec for atelet terminate",
 			slog.String("actor", actorRef.Name),
 			slog.String("templateAtespace", actor.GetActorTemplate().GetAtespace()),
 			slog.String("templateName", actor.GetActorTemplate().GetName()))
-		workloadSpec = fallbackWorkloadSpec(w.gates, actor)
+	}
+	if workloadSpec == nil {
+		// The fallback spec carries the external volumes still recorded for
+		// the actor, so atelet can unmount them on the node.
+		workloadSpec = fallbackWorkloadSpec(w.gates, volumes)
 	}
 
 	req := &ateletpb.TerminateRequest{
@@ -172,10 +185,10 @@ func (w *ActorWorkflow) ensureAteletTerminated(ctx context.Context, actorRef res
 // fallbackWorkloadSpec is the spec to terminate an actor with when its template
 // cannot be resolved, whether deleted or never readable from the caller. Only
 // the external volumes recorded on the actor are carried, because atelet still
-// unmounts them from the node. A volume with no StorageVolumeId was never
+// unmounts them from the node. A volume with no CSI volume was never
 // provisioned (e.g. the actor failed while PENDING), so there is nothing
 // mounted to name.
-func fallbackWorkloadSpec(gates *preview.Gates, actor *ateapi.Actor) *ateletpb.WorkloadSpec {
+func fallbackWorkloadSpec(gates *preview.Gates, volumes []actorVolume) *ateletpb.WorkloadSpec {
 	// Given that external volumes has been in the codebase for a while and
 	// its preview-ness is solely around the API, and that the impact of
 	// disabling the gate while in use would be an orphaned volume
@@ -183,16 +196,16 @@ func fallbackWorkloadSpec(gates *preview.Gates, actor *ateapi.Actor) *ateletpb.W
 	// delete/suspend path.
 	spec := &ateletpb.WorkloadSpec{}
 	if gates.IsEnabled(preview.GateExternalVolumes) {
-		for _, vol := range actor.GetStatus().GetExternalVolumes().GetVolumes() {
-			if vol.GetStorageVolumeId() == "" {
+		for _, vol := range volumes {
+			if vol.csi == nil {
 				continue
 			}
 			spec.Volumes = append(spec.Volumes, &ateletpb.Volume{
-				Name: vol.GetName(),
+				Name: vol.name,
 				External: &ateletpb.ExternalVolumeSource{
-					StorageVolumeId: vol.GetStorageVolumeId(),
-					VolumeType:      vol.GetVolumeType(),
-					VolumeContext:   vol.GetVolumeContext(),
+					StorageVolumeId: vol.csi.GetVolumeId(),
+					VolumeType:      vol.csi.GetDriverName(),
+					VolumeContext:   vol.csi.GetVolumeContext(),
 				},
 			})
 		}
@@ -210,7 +223,11 @@ func (w *ActorWorkflow) ensureVolumesDetachedForDelete(ctx context.Context, acto
 	// disabling the gate while in use would be an orphaned volume
 	// attachment, we are NOT checking the ExternalVolumes gate in the
 	// delete/suspend path.
-	return detachActorVolumes(ctx, w.pluginRegistry, actor, actorTemplate, "delete")
+	volumes, err := resolveActorVolumes(ctx, w.store, actor)
+	if err != nil {
+		return err
+	}
+	return detachActorVolumes(ctx, w.pluginRegistry, actor, volumes, actorTemplate, "delete")
 }
 
 // ensureWorkerReleased releases the worker assigned to the actor. An actor
@@ -286,7 +303,7 @@ func (w *ActorWorkflow) ensureMarkedDeleting(ctx context.Context, actorRef resou
 // ExternalVolumes that record them. Volume deletion is idempotent, so a
 // re-entered workflow can safely run it again. It assumes a no-op success if
 // the volume or its record is not found.
-func (w *ActorWorkflow) ensureVolumesDeleted(ctx context.Context, actor *ateapi.Actor) (err error) {
+func (w *ActorWorkflow) ensureVolumesDeleted(ctx context.Context, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate) (err error) {
 	ctx, done := stepSpan(ctx, "DeleteVolumes")
 	defer func() { err = done(err) }()
 
@@ -300,7 +317,7 @@ func (w *ActorWorkflow) ensureVolumesDeleted(ctx context.Context, actor *ateapi.
 	// disabling the gate while in use would be an orphaned volume
 	// attachment, we are NOT checking the ExternalVolumes gate in the
 	// delete/suspend path.
-	if err := deleteActorVolumes(ctx, w.pluginRegistry, w.store, actor, actor.GetStatus().GetExternalVolumes().GetVolumes()); err != nil {
+	if err := deleteActorVolumes(ctx, w.pluginRegistry, w.storageClassLister, w.store, actor, actorTemplate); err != nil {
 		return apierror.Internal("while deleting actor volumes: %v", err)
 	}
 	return nil

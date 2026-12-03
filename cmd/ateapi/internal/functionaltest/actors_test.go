@@ -856,6 +856,42 @@ func TestDeleteActor_TerminateFails(t *testing.T) {
 	}
 }
 
+// Deletes a running actor with an external volume while the atelet fails the
+// Terminate. The request fails with INTERNAL, and the actor becomes DELETING.
+// Deleting it again succeeds (OK), a later Get fails with NOT_FOUND, the
+// volume plugin holds no volumes, and the atespace has no ExternalVolumes.
+func TestDeleteActor_TerminateFailsWithVolume(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	h.AddWorker(pool, node)
+	ref := harness.ActorRef(h.RunningActor(as, h.NewTemplate(as, pool, h.WithExternalVolume("data", "/data"))))
+	node.Atelet.On(harness.AteletTerminate).FailNext(harness.ErrSandboxFailed)
+
+	_, err := h.Control.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref})
+	if status.Code(err) != codes.Internal {
+		t.Fatalf("DeleteActor with a failing Terminate = %v, want Internal", err)
+	}
+	if got := h.GetActor(ref).GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_DELETING {
+		t.Fatalf("actor after a failed Terminate is %v, want DELETING", got)
+	}
+
+	if _, err := h.Control.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: ref}); err != nil {
+		t.Fatalf("DeleteActor retry: %v", err)
+	}
+	if _, err := h.Control.GetActor(t.Context(), &ateapi.GetActorRequest{Actor: ref}); status.Code(err) != codes.NotFound {
+		t.Errorf("GetActor after delete = %v, want NotFound", err)
+	}
+	if diff := cmp.Diff([]harness.Volume{}, h.Volumes.List()); diff != "" {
+		t.Errorf("volumes after delete (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff([]string(nil), externalVolumeNames(t, h, as)); diff != "" {
+		t.Errorf("ExternalVolumes after delete (-want +got):\n%s", diff)
+	}
+}
+
 // Deletes an actor with an external volume left SUSPENDING by a suspend whose
 // ControllerUnpublishVolume failed. The request succeeds (OK), a later Get
 // fails with NOT_FOUND, and the volume plugin holds no volumes.
@@ -1773,11 +1809,6 @@ func TestResumeActor_WithVolume(t *testing.T) {
 		a.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
 		a.Status.WorkerAssignment = workerAssignment(w)
 		a.Status.AssignedNode = w.Node.Name
-		a.Status.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{{
-			Name:            "data",
-			StorageVolumeId: "vol-" + volumeName,
-			VolumeType:      h.Volumes.Driver(),
-		}}}
 	})
 	if diff := cmp.Diff(want, resp.GetActor(), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreActivationUID, ignoreExternalVolumeRecord); diff != "" {
 		t.Errorf("resumed actor (-want +got):\n%s", diff)
@@ -1805,7 +1836,7 @@ func TestResumeActor_RecordsExternalVolume(t *testing.T) {
 	if status.Code(err) != codes.OK {
 		t.Fatalf("ResumeActor = %v, want OK", err)
 	}
-	volumes := resp.GetActor().GetStatus().GetExternalVolumes().GetVolumes()
+	volumes := resp.GetActor().GetStatus().GetExternalVolumes()
 	if len(volumes) != 1 || volumes[0].GetExternalVolume().GetAtespace() != as || volumes[0].GetExternalVolume().GetName() == "" {
 		t.Fatalf("resumed actor's volumes = %v, want exactly one that names an ExternalVolume in %s", volumes, as)
 	}
@@ -1816,10 +1847,9 @@ func TestResumeActor_RecordsExternalVolume(t *testing.T) {
 	}
 	want := &ateapi.ExternalVolume{
 		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: recordRef.GetName()},
-		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CSIVolume{
-			VolumeId:      volumes[0].GetStorageVolumeId(),
-			DriverName:    volumes[0].GetVolumeType(),
-			VolumeContext: volumes[0].GetVolumeContext(),
+		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{
+			VolumeId:   "vol-substrate-" + resp.GetActor().GetMetadata().GetUid() + "-data",
+			DriverName: h.Volumes.Driver(),
 		}},
 	}
 	if diff := cmp.Diff(want, record, protocmp.Transform(), ignoreCreatedMetadata); diff != "" {
@@ -1857,7 +1887,7 @@ func TestResumeActor_VolumeCreateFails(t *testing.T) {
 	if status.Code(err) != codes.Internal {
 		t.Fatalf("ResumeActor with a failing CreateVolume = %v, want Internal", err)
 	}
-	if diff := cmp.Diff(before, h.GetActor(ref), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+	if diff := cmp.Diff(before, h.GetActor(ref), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreExternalVolumeRecord); diff != "" {
 		t.Errorf("actor after a failed CreateVolume (-want +got):\n%s", diff)
 	}
 
@@ -1895,18 +1925,12 @@ func TestResumeActor_VolumeAttachFails(t *testing.T) {
 		t.Fatalf("ResumeActor with a failing ControllerPublishVolume = %v, want Internal", err)
 	}
 	volumeName := "substrate-" + actor.GetMetadata().GetUid() + "-data"
-	createdVolume := &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{{
-		Name:            "data",
-		StorageVolumeId: "vol-" + volumeName,
-		VolumeType:      h.Volumes.Driver(),
-	}}}
 	want := mutated(before, func(a *ateapi.Actor) {
 		a.Status.State = ateapi.ActorState_ACTOR_STATE_RESUMING
 		a.Status.WorkerAssignment = workerAssignment(w)
 		// ate-api records the worker epoch once a Restore succeeds.
 		a.Status.WorkerAssignment.WorkerEpoch = 0
 		a.Status.AssignedNode = w.Node.Name
-		a.Status.ExternalVolumes = createdVolume
 	})
 	if diff := cmp.Diff(want, h.GetActor(ref), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreExternalVolumeRecord); diff != "" {
 		t.Errorf("actor after a failed ControllerPublishVolume (-want +got):\n%s", diff)
@@ -1931,8 +1955,8 @@ func TestResumeActor_VolumeAttachFails(t *testing.T) {
 
 // Resumes an actor whose template has two external volumes while the volume
 // plugin fails the second CreateVolume. The request fails with INTERNAL, and
-// the actor stays SUSPENDED, recording the volume that was created. No volume
-// has an ExternalVolume yet. Deleting the actor succeeds (OK) and leaves
+// the actor stays SUSPENDED, naming an ExternalVolume for each volume. Only the
+// first one records a CSI volume. Deleting the actor succeeds (OK) and leaves
 // the volume plugin with no volumes and the atespace with no ExternalVolumes.
 // The resume retries while ate-api catches up.
 func TestResumeActor_VolumeCreateFailsThenDelete(t *testing.T) {
@@ -1958,17 +1982,29 @@ func TestResumeActor_VolumeCreateFailsThenDelete(t *testing.T) {
 		t.Fatalf("ResumeActor with a failing CreateVolume = %v, want Internal", err)
 	}
 	dataVolume := "substrate-" + actor.GetMetadata().GetUid() + "-data"
-	want := mutated(actor, func(a *ateapi.Actor) {
-		a.Status.ExternalVolumes.Volumes[0].StorageVolumeId = "vol-" + dataVolume
-	})
-	if diff := cmp.Diff(want, h.GetActor(ref), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreExternalVolumeRecord); diff != "" {
+	got := h.GetActor(ref)
+	if diff := cmp.Diff(actor, got, protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreExternalVolumeRecord); diff != "" {
 		t.Errorf("actor after a failed CreateVolume (-want +got):\n%s", diff)
 	}
 	wantVolumes := []harness.Volume{{ID: "vol-" + dataVolume, Name: dataVolume}}
 	if diff := cmp.Diff(wantVolumes, h.Volumes.List(), cmpopts.EquateEmpty()); diff != "" {
 		t.Errorf("volumes after a failed CreateVolume (-want +got):\n%s", diff)
 	}
-	if diff := cmp.Diff([]string(nil), externalVolumeNames(t, h, as)); diff != "" {
+	volumes := got.GetStatus().GetExternalVolumes()
+	if len(volumes) != 2 || volumes[0].GetExternalVolume() == nil || volumes[1].GetExternalVolume() == nil {
+		t.Fatalf("actor volumes after a failed CreateVolume = %v, want two that each name an ExternalVolume", volumes)
+	}
+	wantRecords := &ateapi.ListExternalVolumesResponse{ExternalVolumes: []*ateapi.ExternalVolume{{
+		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: volumes[0].GetExternalVolume().GetName()},
+		Status:   &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{VolumeId: "vol-" + dataVolume, DriverName: h.Volumes.Driver()}},
+	}, {
+		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: volumes[1].GetExternalVolume().GetName()},
+	}}}
+	listed, err := h.Control.ListExternalVolumes(t.Context(), &ateapi.ListExternalVolumesRequest{Atespace: as})
+	if err != nil {
+		t.Fatalf("ListExternalVolumes: %v", err)
+	}
+	if diff := cmp.Diff(wantRecords, listed, protocmp.Transform(), ignoreCreatedMetadata); diff != "" {
 		t.Errorf("ExternalVolumes after a failed CreateVolume (-want +got):\n%s", diff)
 	}
 
@@ -2063,8 +2099,6 @@ func TestResumeActor_PartialVolumeAttachFails(t *testing.T) {
 		a.Status.AssignedNode = node.Name
 		a.Status.WorkerAssignment = workerAssignment(w)
 		a.Status.WorkerAssignment.WorkerEpoch = 0
-		a.Status.ExternalVolumes.Volumes[0].StorageVolumeId = "vol-" + dataVolume
-		a.Status.ExternalVolumes.Volumes[1].StorageVolumeId = "vol-" + logsVolume
 	})
 	if diff := cmp.Diff(want, h.GetActor(ref), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreExternalVolumeRecord); diff != "" {
 		t.Errorf("actor after a failed ControllerPublishVolume (-want +got):\n%s", diff)

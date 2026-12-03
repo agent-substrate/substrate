@@ -207,6 +207,85 @@ func (p *Persistence) CreateExternalVolume(ctx context.Context, volume *ateapi.E
 	return dbVolume, nil
 }
 
+func (p *Persistence) UpdateExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition store.Precondition, mutate func(*ateapi.ExternalVolume) error) (*ateapi.ExternalVolume, error) {
+	if err := precondition.ValidateRequired(); err != nil {
+		return nil, err
+	}
+	atespace, name := volumeRef.Atespace, volumeRef.Name
+
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("beginning external volume update: %w", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
+
+	var currentUID string
+	var currentVersion int64
+	var currentBytes []byte
+	if err := tx.QueryRow(ctx, `
+		SELECT uid, version, proto FROM external_volumes
+		WHERE atespace = $1 AND name = $2`, atespace, name).Scan(&currentUID, &currentVersion, &currentBytes); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, store.ErrNotFound
+		}
+		return nil, fmt.Errorf("getting external volume %s/%s for update: %w", atespace, name, err)
+	}
+	dbVolume := &ateapi.ExternalVolume{}
+	if err := unmarshalStored(currentBytes, dbVolume); err != nil {
+		return nil, fmt.Errorf("unmarshaling external volume: %w", err)
+	}
+	if err := validateProtoMetadataMatchesColumns(fmt.Sprintf("external volume %s/%s", atespace, name), dbVolume.GetMetadata(), currentUID, currentVersion); err != nil {
+		return nil, err
+	}
+	if err := precondition.Check(dbVolume.GetMetadata()); err != nil {
+		return nil, err
+	}
+	oldMeta := proto.CloneOf(dbVolume.Metadata)
+	if err := mutate(dbVolume); err != nil {
+		return nil, err
+	}
+	// Stored metadata is authoritative; discard any metadata edits made by the
+	// closure and derive the next revision from the state this attempt read.
+	dbVolume.Metadata = setUpdateMetadata(oldMeta)
+
+	updatedBytes, err := proto.Marshal(dbVolume)
+	if err != nil {
+		return nil, fmt.Errorf("marshaling external volume: %w", err)
+	}
+	commandTag, err := tx.Exec(ctx, `
+		UPDATE external_volumes
+		SET version = $1, proto = $2
+		WHERE atespace = $3 AND name = $4 AND uid = $5 AND version = $6`,
+		dbVolume.GetMetadata().GetVersion(), updatedBytes, atespace, name, currentUID, currentVersion)
+	if err != nil {
+		return nil, fmt.Errorf("updating external volume %s/%s: %w", atespace, name, err)
+	}
+	if commandTag.RowsAffected() == 0 {
+		return nil, store.ErrVersionConflict
+	}
+	// The key row follows status.csi: a record with no CSI volume has no key.
+	if _, err := tx.Exec(ctx, `
+		DELETE FROM external_volume_keys
+		WHERE record_atespace = $1 AND record_name = $2`, atespace, name); err != nil {
+		return nil, fmt.Errorf("deleting external volume key for %s/%s: %w", atespace, name, err)
+	}
+	if csi := dbVolume.GetStatus().GetCsi(); csi != nil {
+		_, err = tx.Exec(ctx, `
+			INSERT INTO external_volume_keys (driver_name, volume_id, record_atespace, record_name)
+			VALUES ($1, $2, $3, $4)`, csi.GetDriverName(), csi.GetVolumeId(), atespace, name)
+		if err != nil {
+			if isUniqueViolation(err) {
+				return nil, store.ErrVolumeRegistered
+			}
+			return nil, fmt.Errorf("inserting external volume key for %s/%s: %w", atespace, name, err)
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return nil, fmt.Errorf("committing external volume update %s/%s: %w", atespace, name, err)
+	}
+	return dbVolume, nil
+}
+
 func (p *Persistence) DeleteExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition store.Precondition) (*ateapi.ExternalVolume, error) {
 	atespace, name := volumeRef.Atespace, volumeRef.Name
 	var protoBytes []byte

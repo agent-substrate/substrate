@@ -35,7 +35,7 @@ import (
 // records the one external volume of a running actor.
 func provisionedExternalVolume(t *testing.T, actor *ateapi.Actor) *ateapi.ObjectRef {
 	t.Helper()
-	volumes := actor.GetStatus().GetExternalVolumes().GetVolumes()
+	volumes := actor.GetStatus().GetExternalVolumes()
 	if len(volumes) != 1 || volumes[0].GetExternalVolume() == nil {
 		t.Fatalf("actor volumes = %v, want exactly one that names an ExternalVolume", volumes)
 	}
@@ -60,7 +60,7 @@ func TestGetExternalVolume(t *testing.T) {
 	}
 	want := &ateapi.ExternalVolume{
 		Metadata: &ateapi.ResourceMetadata{Atespace: atespace, Name: ref.GetName()},
-		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CSIVolume{
+		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{
 			VolumeId:   "vol-substrate-" + actor.GetMetadata().GetUid() + "-data",
 			DriverName: h.Volumes.Driver(),
 		}},

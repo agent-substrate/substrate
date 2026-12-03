@@ -2028,7 +2028,7 @@ func TestResumeActor_AteletWireRequest(t *testing.T) {
 			actor, loadedTmpl, err := w.loadActorForResume(ctx, actorRef, store.Precondition{})
 			var tele restoreTelemetry
 			if err == nil {
-				tele, _, _, err = w.ensureAteletRestored(ctx, actorRef, actor, loadedTmpl, nil)
+				tele, _, _, err = w.ensureAteletRestored(ctx, actorRef, actor, loadedTmpl, nil, nil)
 			}
 			if got := apierror.Code(err); got != tt.want.code {
 				t.Fatalf("apierror.Code(err) = %v, want %v (err: %v)", got, tt.want.code, err)
@@ -2111,10 +2111,10 @@ func TestEnsureVolumesAttached_ReturnsPublishContext(t *testing.T) {
 		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1"},
 		Status: &ateapi.ActorStatus{
 			State: ateapi.ActorState_ACTOR_STATE_RESUMING,
-			ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{
-				{Name: "mounted", StorageVolumeId: "storage-mounted", VolumeType: "mock"},
-				{Name: "unmounted", StorageVolumeId: "storage-unmounted", VolumeType: "mock"},
-			}},
+			ExternalVolumes: []*ateapi.ActorExternalVolume{
+				{Name: "mounted"},
+				{Name: "unmounted"},
+			},
 		},
 	})
 	actor, err := persistence.GetActor(ctx, actorRef)
@@ -2141,7 +2141,8 @@ func TestEnsureVolumesAttached_ReturnsPublishContext(t *testing.T) {
 		},
 	}
 
-	got, err := w.ensureVolumesAttached(ctx, actor, worker, tmpl)
+	volumes := []actorVolume{provisionedVolume("mounted", "mock", "storage-mounted"), provisionedVolume("unmounted", "mock", "storage-unmounted")}
+	got, err := w.ensureVolumesAttached(ctx, actor, volumes, worker, tmpl)
 	if err != nil {
 		t.Fatalf("ensureVolumesAttached: %v", err)
 	}
@@ -2174,7 +2175,8 @@ func (p *createCountingVolumePlugin) CreateVolume(ctx context.Context, req volum
 	return volume.CreateVolumeResponse{VolumeID: "id-" + req.Name}, nil
 }
 
-// An actor being deleted gets no volume provisioned by a resume.
+// A resume records and provisions the actor's volumes. An actor being deleted
+// gets no volume.
 func TestEnsureVolumesCreated(t *testing.T) {
 	tmpl := &ateapi.ActorTemplate{
 		Volumes: []*ateapi.Volume{{
@@ -2185,20 +2187,25 @@ func TestEnsureVolumesCreated(t *testing.T) {
 	tests := []struct {
 		name  string
 		state ateapi.ActorState
-		// storageVolumeID is the volume ID the actor holds beforehand.
-		storageVolumeID string
-		// recordTaken puts another volume's ExternalVolume under the name
-		// the actor's record would get.
-		recordTaken     bool
-		wantCode        codes.Code
-		wantCreates     int
-		wantProvisioned bool
-		wantRecorded    bool
+		// provisioned starts the actor with its volume recorded and
+		// provisioned as "disk-1".
+		provisioned bool
+		// volumeTaken records the volume the plugin will create as another
+		// ExternalVolume beforehand.
+		volumeTaken bool
+		wantCode    codes.Code
+		wantCreates int
+		// wantVolumeID is the volume ID on the actor's ExternalVolume
+		// afterwards. Empty means the record has no CSI volume.
+		wantVolumeID string
+		// wantRecorded is whether the stored actor references its
+		// ExternalVolume afterwards.
+		wantRecorded bool
 	}{
-		{name: "suspended actor gets its volume and a record", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, wantCreates: 1, wantProvisioned: true, wantRecorded: true},
+		{name: "suspended actor gets its volume", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, wantCreates: 1, wantVolumeID: "id-substrate-%s-data", wantRecorded: true},
 		{name: "deleting actor gets no volume", state: ateapi.ActorState_ACTOR_STATE_DELETING, wantCode: codes.FailedPrecondition},
-		{name: "provisioned volume without a record gets one", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, storageVolumeID: "disk-1", wantProvisioned: true, wantRecorded: true},
-		{name: "a failed record keeps the volume ID on the actor", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, recordTaken: true, wantCode: codes.FailedPrecondition, wantCreates: 1, wantProvisioned: true},
+		{name: "provisioned volume is not created again", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, provisioned: true, wantVolumeID: "disk-1", wantRecorded: true},
+		{name: "a failed provisioning keeps the reference to the record", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, volumeTaken: true, wantCode: codes.FailedPrecondition, wantCreates: 1, wantRecorded: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2209,15 +2216,25 @@ func TestEnsureVolumesCreated(t *testing.T) {
 				Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1"},
 				Status: &ateapi.ActorStatus{
 					State:           tt.state,
-					ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{{Name: "data", VolumeType: "mock", StorageVolumeId: tt.storageVolumeID}}},
+					ExternalVolumes: []*ateapi.ActorExternalVolume{{Name: "data"}},
 				},
 			})
 			actor, err := persistence.GetActor(ctx, actorRef)
 			if err != nil {
 				t.Fatalf("GetActor: %v", err)
 			}
-			if tt.recordTaken {
-				if _, err := persistence.CreateExternalVolume(ctx, externalVolumeRecord(provisionedExternalVolumeName(actor.GetMetadata().GetUid(), "data"), "mock", "somebody-elses-disk", nil)); err != nil {
+			uid := actor.GetMetadata().GetUid()
+			recordRef := provisionedExternalVolumeRef(actor, "data")
+			if tt.provisioned {
+				if _, err := persistence.CreateExternalVolume(ctx, externalVolumeRecord(recordRef.Name, "mock", "disk-1", nil)); err != nil {
+					t.Fatalf("CreateExternalVolume: %v", err)
+				}
+				actor = mustUpdateActorStatus(t, ctx, persistence, actor, func(s *ateapi.ActorStatus) {
+					s.ExternalVolumes[0] = recordedVolume(actor, "data")
+				})
+			}
+			if tt.volumeTaken {
+				if _, err := persistence.CreateExternalVolume(ctx, externalVolumeRecord("imported", "mock", "id-substrate-"+uid+"-data", nil)); err != nil {
 					t.Fatalf("CreateExternalVolume: %v", err)
 				}
 			}
@@ -2232,32 +2249,41 @@ func TestEnsureVolumesCreated(t *testing.T) {
 				}},
 			}
 
-			_, err = w.ensureVolumesCreated(ctx, actorRef, actor, tmpl)
+			_, volumes, err := w.ensureVolumesCreated(ctx, actorRef, actor, tmpl)
 			if code := apierror.Code(err); code != tt.wantCode {
 				t.Fatalf("ensureVolumesCreated code = %v, want %v; error = %v", code, tt.wantCode, err)
 			}
 			if plugin.creates != tt.wantCreates {
 				t.Errorf("CreateVolume calls = %d, want %d", plugin.creates, tt.wantCreates)
 			}
+			wantVolumeID := tt.wantVolumeID
+			if strings.Contains(wantVolumeID, "%s") {
+				wantVolumeID = fmt.Sprintf(wantVolumeID, uid)
+			}
+			if tt.wantCode == codes.OK {
+				want := []actorVolume{provisionedVolume("data", "mock", wantVolumeID)}
+				if diff := cmp.Diff(want, volumes, cmpActorVolumes, protocmp.Transform()); diff != "" {
+					t.Errorf("ensureVolumesCreated volumes (-want +got):\n%s", diff)
+				}
+			}
+
 			stored, err := persistence.GetActor(ctx, actorRef)
 			if err != nil {
 				t.Fatalf("GetActor: %v", err)
 			}
-			vol := stored.GetStatus().GetExternalVolumes().GetVolumes()[0]
-			if provisioned := vol.GetStorageVolumeId() != ""; provisioned != tt.wantProvisioned {
-				t.Errorf("stored volume provisioned = %t, want %t", provisioned, tt.wantProvisioned)
+			if recorded := stored.GetStatus().GetExternalVolumes()[0].GetExternalVolume() != nil; recorded != tt.wantRecorded {
+				t.Errorf("stored volume references an ExternalVolume = %t, want %t", recorded, tt.wantRecorded)
 			}
-			if recorded := vol.GetExternalVolume() != nil; recorded != tt.wantRecorded {
-				t.Errorf("stored volume names an ExternalVolume = %t, want %t", recorded, tt.wantRecorded)
-			}
+			record, err := persistence.GetExternalVolume(ctx, recordRef)
 			if tt.wantRecorded {
-				record, err := persistence.GetExternalVolume(ctx, resources.ExternalVolumeRefFromObjectRef(vol.GetExternalVolume()))
 				if err != nil {
 					t.Fatalf("GetExternalVolume: %v", err)
 				}
-				if record.GetStatus().GetCsi().GetVolumeId() != vol.GetStorageVolumeId() {
-					t.Errorf("ExternalVolume volume_id = %q, want the actor's %q", record.GetStatus().GetCsi().GetVolumeId(), vol.GetStorageVolumeId())
+				if got := record.GetStatus().GetCsi().GetVolumeId(); got != wantVolumeID {
+					t.Errorf("ExternalVolume volume_id = %q, want %q", got, wantVolumeID)
 				}
+			} else if !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("GetExternalVolume = %v, want ErrNotFound", err)
 			}
 		})
 	}
@@ -3302,9 +3328,13 @@ func TestRequiredSnapshotRuntime(t *testing.T) {
 	}
 }
 
-// mockVolume returns a volume served by the "mock" plugin.
-func mockVolume(name, storageID string) *ateapi.ActorExternalVolumeStatus {
-	return &ateapi.ActorExternalVolumeStatus{Name: name, StorageVolumeId: storageID, VolumeType: "mock"}
+// mockVolume returns a volume served by the "mock" plugin. An empty storageID
+// leaves it unprovisioned.
+func mockVolume(name, storageID string) actorVolume {
+	if storageID == "" {
+		return actorVolume{name: name}
+	}
+	return provisionedVolume(name, "mock", storageID)
 }
 
 // volumeTemplate returns a template that declares the volumes named in
@@ -3325,8 +3355,12 @@ func volumeTemplate(declared []string, mounted ...string) *ateapi.ActorTemplate 
 // seedVolumeAssignFixture stores one free gvisor worker on node and a
 // SUSPENDED actor holding volumes, and returns the stored actor plus a
 // started worker cache.
-func seedVolumeAssignFixture(t *testing.T, ctx context.Context, persistence store.Interface, node string, volumes ...*ateapi.ActorExternalVolumeStatus) (*ateapi.Actor, *workercache.Cache) {
+func seedVolumeAssignFixture(t *testing.T, ctx context.Context, persistence store.Interface, node string, volumes ...actorVolume) (*ateapi.Actor, *workercache.Cache) {
 	t.Helper()
+	var statuses []*ateapi.ActorExternalVolume
+	for _, vol := range volumes {
+		statuses = append(statuses, &ateapi.ActorExternalVolume{Name: vol.name})
+	}
 	if _, err := persistence.CreateWorker(ctx, &ateapi.Worker{
 		Metadata:        &ateapi.ResourceMetadata{Name: testWorkerUID("pod-1")},
 		WorkerNamespace: "worker-ns",
@@ -3344,7 +3378,7 @@ func seedVolumeAssignFixture(t *testing.T, ctx context.Context, persistence stor
 	}
 	storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
 		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1"},
-		Status:   &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED, ExternalVolumes: &ateapi.ExternalVolumes{Volumes: volumes}},
+		Status:   &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED, ExternalVolumes: statuses},
 	})
 	actor, err := persistence.GetActor(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"})
 	if err != nil {
@@ -3374,7 +3408,7 @@ func newVolumeAssignWorkflow(st store.Interface, wc *workercache.Cache, plugin v
 // TestResume_ChecksMountedVolumesBeforeAttach runs the assignment write and
 // the attach step together: the assignment write records AssignedNode on the
 // actor, and ensureVolumesAttached publishes only mounted volumes to it. A
-// selected volume without a storage volume ID fails the attach step with
+// selected volume that is not provisioned fails the attach step with
 // FailedPrecondition before any publish call, even when a valid volume
 // precedes it.
 func TestResume_ChecksMountedVolumesBeforeAttach(t *testing.T) {
@@ -3382,7 +3416,7 @@ func TestResume_ChecksMountedVolumesBeforeAttach(t *testing.T) {
 	tests := []struct {
 		name string
 		// last is the second mounted volume, placed after every other volume.
-		last *ateapi.ActorExternalVolumeStatus
+		last actorVolume
 		// wantErr is a substring of the expected FailedPrecondition; empty
 		// means the attach succeeds.
 		wantErr string
@@ -3390,21 +3424,17 @@ func TestResume_ChecksMountedVolumesBeforeAttach(t *testing.T) {
 		name: "all provisioned",
 		last: mockVolume("b", "id-b"),
 	}, {
-		name:    "mounted volume without storage ID",
+		name:    "mounted volume that is not provisioned",
 		last:    mockVolume("b", ""),
-		wantErr: `volume "b" has no storage volume ID`,
+		wantErr: `volume "b" is not provisioned`,
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 			persistence := newTestPersistence(t)
 			actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
-			actor, wc := seedVolumeAssignFixture(t, ctx, persistence, "node-1",
-				mockVolume("a", "id-a"),
-				mockVolume("u", ""),
-				mockVolume("o", ""),
-				tt.last,
-			)
+			volumes := []actorVolume{mockVolume("a", "id-a"), mockVolume("u", ""), mockVolume("o", ""), tt.last}
+			actor, wc := seedVolumeAssignFixture(t, ctx, persistence, "node-1", volumes...)
 			plugin := &publishContextVolumePlugin{}
 			w := newVolumeAssignWorkflow(persistence, wc, plugin)
 			w.gates = gates
@@ -3418,11 +3448,11 @@ func TestResume_ChecksMountedVolumesBeforeAttach(t *testing.T) {
 			if got := assigned.GetStatus().GetAssignedNode(); got != "node-1" {
 				t.Errorf("assigned actor AssignedNode = %q, want node-1", got)
 			}
-			_, attachErr := w.ensureVolumesAttached(ctx, assigned, worker, tmpl)
+			_, attachErr := w.ensureVolumesAttached(ctx, assigned, volumes, worker, tmpl)
 
 			nameByID := make(map[string]string)
-			for _, vol := range assigned.GetStatus().GetExternalVolumes().GetVolumes() {
-				nameByID[vol.GetStorageVolumeId()] = vol.GetName()
+			for _, vol := range volumes {
+				nameByID[vol.csi.GetVolumeId()] = vol.name
 			}
 
 			if tt.wantErr != "" {

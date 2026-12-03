@@ -518,24 +518,9 @@ message ResourceMetadata {
   google.protobuf.Timestamp delete_time = 7;
 }
 
-// ExternalVolumes is the external volume state recorded on an actor, wrapped
-// so later additions do not reshape ActorStatus.
-message ExternalVolumes {
-  // volumes has one entry per external volume of the template. Each template
-  // volume appears at most once.
-  //
-  // +k8s:optional
-  // +k8s:maxItems=32 # matches the template's volumes bound
-  // +k8s:listType=map
-  // +k8s:listMapKey=name
-  repeated ActorExternalVolumeStatus volumes = 1;
-}
-
-// ActorExternalVolumeStatus is one actor's view of an external volume it mounts.
-//
-// (-- TODO(#1637): temporary rename to unblock ExternalVolume.status; delete
-// once ExternalVolume replaces ActorStatus.external_volumes. --)
-message ActorExternalVolumeStatus {
+// ActorExternalVolume names the ExternalVolume that backs one external volume
+// of an actor's template. The volume's CSI handle is on that ExternalVolume.
+message ActorExternalVolume {
   // Name of the volume specified in the actor template. Template volume
   // names are DNS labels.
   //
@@ -545,52 +530,17 @@ message ActorExternalVolumeStatus {
   // +k8s:update=NoUnset # set-once; immutable would reject the create ratchet's nil->set when the final object is validated as an update
   string name = 1;
 
-  // The globally unique volume_id returned from the storage system.
-  // This will be initially empty during volume creation. Its format is the
-  // storage system's own, so it is only bounded and checked for control
-  // characters (U+0000-U+0008, U+000B, U+000C, U+000E-U+001F, U+007F-U+009F).
-  // The CSI spec caps IDs at 128 bytes but does not require it, so allow
-  // some slack. Set once when provisioning completes, then never changed.
-  //
-  // +k8s:optional
-  // +k8s:maxLength=256
-  // +k8s:update=NoModify
-  // +k8s:update=NoUnset
-  // +k8s:format=ate-volume-storage-id
-  string storage_volume_id = 2;
-
-  // CSI driver name, from the StorageClass provisioner. Must be a DNS
-  // subdomain of at most 63 characters.
-  //
-  // (-- Same rule as `CsiDriver.driver_name`, and the CSI spec's driver name
-  // limit. --)
-  //
-  // +k8s:required
-  // +k8s:maxLength=63
-  // +k8s:update=NoModify
-  // +k8s:update=NoUnset # set-once, like name above
-  // +k8s:format=k8s-long-name
-  string volume_type = 3;
-
-  // volume_context contains metadata returned by the CSI driver during volume
-  // provisioning, needed by the node plugin for mounting, such as an NFS
-  // server and export path. Keys and values are the driver's own, so the map
-  // is only bounded, not validated.
-  //
-  // +k8s:optional
-  // +k8s:customValidation # at most 40 KiB in total, ten times the CSI limit for map fields
-  map<string, string> volume_context = 4;
-
   // `external_volume` is the ExternalVolume, in the actor's atespace, that
-  // records this volume. Set once when the volume is provisioned, then never
-  // changed. An ExternalVolume that Substrate provisioned for the actor is
-  // deleted with the actor.
+  // records this volume. Unset until the actor first resumes, then never
+  // changed. Its `status.csi` is unset until the volume is provisioned. An
+  // ExternalVolume that Substrate provisioned for the actor is deleted with
+  // the actor.
   //
   // +k8s:optional
   // +k8s:subfield(atespace)=+k8s:required
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
-  ObjectRef external_volume = 5;
+  ObjectRef external_volume = 2;
 }
 
 message Actor {
@@ -1054,12 +1004,15 @@ message ActorStatus {
   // +k8s:optional
   WorkerAssignment worker_assignment = 2;
 
-  // external_volumes is the state of the external volumes attached to the
-  // actor. These volumes only live as long as the actor and are deleted with
-  // it.
+  // external_volumes has one entry per external volume of the actor's
+  // template. Each template volume appears at most once. These volumes only
+  // live as long as the actor and are deleted with it.
   //
   // +k8s:optional
-  ExternalVolumes external_volumes = 3 [ (field).preview_gate = {
+  // +k8s:maxItems=32 # matches the template's volumes bound
+  // +k8s:listType=map
+  // +k8s:listMapKey=name
+  repeated ActorExternalVolume external_volumes = 3 [ (field).preview_gate = {
     name : "ExternalVolumes"
     allow_when_disabled : true
   } ];
@@ -1290,7 +1243,7 @@ message Tag {
 //
 // Substrate records one for every volume it provisions for an actor from
 // `volumes[].external.template`, named in the actor's
-// `ActorExternalVolumeStatus.external_volume`, and deletes it with the actor.
+// `ActorExternalVolume.external_volume`, and deletes it with the actor.
 //
 // (-- Actor templates cannot reference an ExternalVolume yet. The template
 // reference and an import RPC come in later changes. --)

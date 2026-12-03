@@ -17,6 +17,7 @@ package apivalidation
 import (
 	"context"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -41,6 +42,14 @@ func ValidateListExternalVolumesRequest(ctx context.Context, gates *preview.Gate
 	return Validate_ListExternalVolumesRequest(ctx, op, nil, req, nil)
 }
 
+// The patterns of the ate-volume-storage-id and ate-volume-type-name formats.
+// validation-gen declares a format's pattern only for types it generates
+// code for.
+var (
+	csiVolumeIDPattern   = regexp.MustCompile(`^[^\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]*$`)
+	csiDriverNamePattern = regexp.MustCompile(`^(substrate\.io/)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
+)
+
 // ValidateCSIVolume checks a CsiVolumeStatus the server is about to store against
 // the rules on the message.
 //
@@ -56,7 +65,7 @@ func ValidateCSIVolume(ctx context.Context, fldPath *field.Path, csi *ateapi.Csi
 		errs = append(errs, field.Required(idPath, ""))
 	case len(id) > 256:
 		errs = append(errs, field.TooLong(idPath, nil, 256))
-	case !formatPattern_ate_volume_storage_id.MatchString(id):
+	case !csiVolumeIDPattern.MatchString(id):
 		errs = append(errs, field.Invalid(idPath, id, "must not contain control characters"))
 	default:
 		errs = append(errs, ValidateCSIVolumeID(ctx, op, idPath, &id, nil)...)
@@ -68,7 +77,7 @@ func ValidateCSIVolume(ctx context.Context, fldPath *field.Path, csi *ateapi.Csi
 		errs = append(errs, field.Required(driverPath, ""))
 	case utf8.RuneCountInString(driver) > 63:
 		errs = append(errs, field.TooLong(driverPath, nil, 63))
-	case !formatPattern_ate_volume_type_name.MatchString(driver):
+	case !csiDriverNamePattern.MatchString(driver):
 		errs = append(errs, field.Invalid(driverPath, driver, `must be a DNS subdomain, optionally prefixed with "substrate.io/"`))
 	}
 
@@ -90,9 +99,9 @@ func ValidateCSIVolume(ctx context.Context, fldPath *field.Path, csi *ateapi.Csi
 	return append(errs, ValidateCSIVolumeContext(ctx, op, contextPath, volumeContext, nil)...)
 }
 
-// ValidateCSIVolumeID is the custom validation of CsiVolumeStatus.volume_id.
-// It is stricter than ActorExternalVolumeStatus.storage_volume_id: tabs, line
-// breaks and surrounding whitespace are rejected too.
+// ValidateCSIVolumeID is the custom validation of CsiVolumeStatus.volume_id. It
+// rejects tabs, line breaks and surrounding whitespace, which the
+// ate-volume-storage-id format allows.
 //
 // TODO: rename to ValidateCustom_CsiVolumeStatus_VolumeId once a request
 // carries a CsiVolumeStatus. validation-gen generates no code for the type
