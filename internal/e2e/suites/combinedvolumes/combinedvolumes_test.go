@@ -183,7 +183,9 @@ func createTemplate(ctx context.Context, t *testing.T, clients *e2e.Clients, ns 
 	t.Helper()
 
 	// The probe supplies this suite's container image and resolved runtime.
-	probeAtespace, _ := e2e.DeployProbe(t, "combinedvolumes")
+	// It runs as a non-root user, so the external-volume cases need atelet to
+	// give the volume the container's group.
+	probeAtespace, _ := e2e.DeployProbe(t, "combinedvolumes", e2e.WithProbeImageUser("nonroot:nonroot"))
 	src := e2e.SubstrateFixture{
 		Atespace:      probeAtespace,
 		Name:          probeName,

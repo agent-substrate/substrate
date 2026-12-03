@@ -76,6 +76,11 @@ type MountVolumeRequest struct {
 	// PublishContext is the metadata returned when the volume was attached to
 	// this node. It is empty for drivers that do not implement attachment.
 	PublishContext map[string]string
+	// VolumeMountGroup is the group ID the driver gives the volume's files,
+	// as a decimal string. Set only for drivers whose
+	// SupportsVolumeMountGroup reports true. Empty leaves ownership to the
+	// driver.
+	VolumeMountGroup string
 }
 
 // CreateSnapshotRequest describes a snapshot to take.
@@ -148,4 +153,7 @@ type VolumePluginControlPlane interface {
 type VolumePluginWorkerPlane interface {
 	MountVolume(ctx context.Context, req MountVolumeRequest) error
 	UnmountVolume(ctx context.Context, volumeID string, targetPath string) error
+	// SupportsVolumeMountGroup reports whether the driver applies
+	// MountVolumeRequest.VolumeMountGroup itself.
+	SupportsVolumeMountGroup() bool
 }

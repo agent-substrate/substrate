@@ -884,10 +884,6 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 		return nil, status.Errorf(codes.Canceled, "while resetting actor dirs: %v", err)
 	}
 
-	if err := s.mountExternalVolumes(ctx, actorUID, req.GetSpec().GetVolumes()); err != nil {
-		return nil, err
-	}
-
 	// Record the sandbox binaries this actor is running so a later Checkpoint
 	// (whose request no longer carries the sandbox config) can re-fetch the same
 	// version and pin it into the snapshot manifest.
@@ -910,6 +906,15 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 	}
 	containerSpecs, err := s.prepareOCIBundles(ctx, actorUID, req.GetSpec())
 	if err != nil {
+		return nil, err
+	}
+	// Mount after the containers' users are known, since a volume's group
+	// comes from them.
+	groups, err := externalVolumeGroups(req.GetSpec(), containerSpecs)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.mountExternalVolumes(ctx, actorUID, req.GetSpec().GetVolumes(), groups); err != nil {
 		return nil, err
 	}
 
@@ -1721,13 +1726,6 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 		}
 	}()
 
-	tMount := time.Now()
-	mountErr := s.mountExternalVolumes(ctx, actorUID, req.GetSpec().GetVolumes())
-	dMount = time.Since(tMount)
-	if mountErr != nil {
-		return nil, mountErr
-	}
-
 	checkpointDir := ateletpath.RestoreStateDir(actorUID)
 	localDir := ateletpath.LocalSnapshotDir(actorUID, req.GetSnapshot().GetSnapshotUuid())
 	directLocal := false
@@ -1846,6 +1844,17 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 			dAssets, dBundles = assetsAfterCollateral(prepFailedPhase, dAssets), 0
 		}
 		return nil, err
+	}
+	// Mount after the containers' users are known, as Run does.
+	groups, err := externalVolumeGroups(req.GetSpec(), containerSpecs)
+	if err != nil {
+		return nil, err
+	}
+	tMount := time.Now()
+	mountErr := s.mountExternalVolumes(ctx, actorUID, req.GetSpec().GetVolumes(), groups)
+	dMount = time.Since(tMount)
+	if mountErr != nil {
+		return nil, mountErr
 	}
 
 	client, err := s.dialWorker(ctx, req.GetWorkerPodUid())

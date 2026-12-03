@@ -846,6 +846,9 @@ func TestPlugin_Capabilities_AllEnabledWhenQueryFailsOrEmpty(t *testing.T) {
 			if !plugin.SupportsNodeCapability(csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME) {
 				t.Errorf("expected STAGE_UNSTAGE_VOLUME to be true")
 			}
+			if plugin.SupportsVolumeMountGroup() {
+				t.Errorf("expected VOLUME_MOUNT_GROUP to be false")
+			}
 		})
 	}
 }
@@ -892,6 +895,51 @@ func TestPlugin_Capabilities_DisableAttachDetachAfterUnimplemented(t *testing.T)
 	}
 	if unpublishCalled != 0 {
 		t.Errorf("expected 0 calls to ControllerUnpublishVolume, got %d", unpublishCalled)
+	}
+}
+
+func TestPlugin_MountVolume_VolumeMountGroup(t *testing.T) {
+	var stageGroup, publishGroup string
+	driver := &mockCSIDriver{
+		nodeGetCapabilitiesFunc: func(ctx context.Context, req *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
+			var caps []*csi.NodeServiceCapability
+			for _, rpc := range []csi.NodeServiceCapability_RPC_Type{csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME, csi.NodeServiceCapability_RPC_VOLUME_MOUNT_GROUP} {
+				caps = append(caps, &csi.NodeServiceCapability{Type: &csi.NodeServiceCapability_Rpc{Rpc: &csi.NodeServiceCapability_RPC{Type: rpc}}})
+			}
+			return &csi.NodeGetCapabilitiesResponse{Capabilities: caps}, nil
+		},
+		nodeStageVolumeFunc: func(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+			stageGroup = req.GetVolumeCapability().GetMount().GetVolumeMountGroup()
+			return &csi.NodeStageVolumeResponse{}, nil
+		},
+		nodePublishVolumeFunc: func(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+			publishGroup = req.GetVolumeCapability().GetMount().GetVolumeMountGroup()
+			return &csi.NodePublishVolumeResponse{}, nil
+		},
+	}
+	endpoint, cleanup := startMockCSIDriver(t, driver)
+	defer cleanup()
+
+	client, err := NewCSIClient(endpoint, nil)
+	if err != nil {
+		t.Fatalf("failed to create CSI client: %v", err)
+	}
+	defer client.Close()
+
+	plugin := NewPlugin(client, mockDriverName)
+	tmpDir := t.TempDir()
+	plugin.stagingDirPrefix = filepath.Join(tmpDir, "staging")
+	ctx := context.Background()
+	plugin.InitNodeCapabilities(ctx)
+	if !plugin.SupportsVolumeMountGroup() {
+		t.Fatal("SupportsVolumeMountGroup() = false, want true")
+	}
+
+	if err := plugin.MountVolume(ctx, volume.MountVolumeRequest{VolumeID: "test-vol", TargetPath: filepath.Join(tmpDir, "target"), VolumeMountGroup: "500"}); err != nil {
+		t.Fatalf("MountVolume failed: %v", err)
+	}
+	if stageGroup != "500" || publishGroup != "500" {
+		t.Errorf("volume_mount_group: NodeStageVolume %q, NodePublishVolume %q, want \"500\" for both", stageGroup, publishGroup)
 	}
 }
 
