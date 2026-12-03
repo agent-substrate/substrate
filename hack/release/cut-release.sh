@@ -267,6 +267,19 @@ commit_subject="$(jq -r '(.commit.commit.message // "") | split("\n")[0] | rtrim
 commit_author="$(jq -r '.commit.commit.author.name // "unknown"' <<<"${branch_json}")"
 commit_date="$(jq -r '.commit.commit.author.date // "unknown"' <<<"${branch_json}")"
 
+# Keep release tags out of main's history: head_sha must have at least one
+# commit that is not reachable from main.
+compare_json="$(api "comparing ${branch} against main" "repos/${REPO}/compare/main...${head_sha}?per_page=1")"
+ahead_of_main="$(jq -r '.ahead_by // empty' <<<"${compare_json}")"
+if [[ ! "${ahead_of_main}" =~ ^[0-9]+$ ]]; then
+  echo "error: could not compare ${branch} (${head_sha:0:12}) against main in ${REPO}" >&2
+  exit 1
+fi
+if (( ahead_of_main == 0 )); then
+  echo "error: commit ${head_sha:0:12} on ${branch} is an ancestor of main; land a release-branch commit first so release tags stay off main's history" >&2
+  exit 1
+fi
+
 # Fetch all tags with their commit SHAs to check duplicates and ordering.
 tags_json="$(api "listing tags" "repos/${REPO}/tags?per_page=100" --paginate | jq -s 'add // []')"
 

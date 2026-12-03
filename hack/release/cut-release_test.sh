@@ -63,6 +63,9 @@ case "${endpoint}" in
     fi
     cat "${GH_FIXTURE_DIR}/branch.json"
     ;;
+  "repos/${want_repo}/compare/main...${want_sha}?per_page=1")
+    cat "${GH_FIXTURE_DIR}/compare.json"
+    ;;
   "repos/${want_repo}/tags?per_page=100")
     [[ "${has_paginate}" == true ]] || { echo "missing --paginate on tags" >&2; exit 1; }
     cat "${GH_FIXTURE_DIR}/tags.json"
@@ -175,6 +178,7 @@ clean_tags() {
 reset_fixtures() {
   clean_tags
   write_branch_fixture "${SHA2}"
+  echo '{"status":"diverged","ahead_by":1,"behind_by":5}' >"${FIXTURE_DIR}/compare.json"
   echo '[]' >"${FIXTURE_DIR}/tags.json"
   echo '[]' >"${FIXTURE_DIR}/releases.json"
   write_green_ci
@@ -244,9 +248,15 @@ expect_fail "missing patch rejected" "not a valid release version" --dry-run v1.
 expect_fail "main branch rejected" "must be tagged from release-1.1, not main" --dry-run v1.1.0-rc.1 main
 expect_fail "wrong release branch rejected" "must be tagged from release-1.1, not release-1.0" --dry-run v1.1.0-rc.1 release-1.0
 
-# 3. Missing remote branch (exact single error line).
+# 3. Missing remote branch (exact single error line) and commit still on main.
 echo "gh: Branch not found (HTTP 404)" >"${FIXTURE_DIR}/branch.err"
 expect_fail "missing remote branch" "error: branch release-1.1 does not exist in agent-substrate/substrate" --dry-run v1.1.0-rc.1 release-1.1
+
+reset_fixtures
+echo '{"status":"behind","ahead_by":0,"behind_by":10}' >"${FIXTURE_DIR}/compare.json"
+expect_fail "commit behind main rejected" "is an ancestor of main" --dry-run v1.1.0-rc.1 release-1.1
+echo '{"status":"identical","ahead_by":0,"behind_by":0}' >"${FIXTURE_DIR}/compare.json"
+expect_fail "commit identical to main rejected" "is an ancestor of main" --dry-run v1.1.0-rc.1 release-1.1
 
 # 4. Duplicate remote tag (including multi-page pagination) and duplicate local tag.
 reset_fixtures
