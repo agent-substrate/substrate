@@ -169,6 +169,16 @@ var Registry = []Setting{
 		Usage: "Run an additional ext_proc authorization filter served by NS/SVC:PORT " +
 			"(requires --atenet-dataplane=envoy)",
 	},
+	{
+		Key: "atenet.router.skip", Env: "ATE_INSTALL_NO_ATENET_ROUTER", Flag: "no-atenet-router",
+		Kind: KindBool, Default: "false",
+		Usage: "Do not install atenet-router. Not implemented yet: ate-setup rejects it",
+	},
+	{
+		Key: "atenet.egress.skip", Env: "ATE_INSTALL_NO_ATENET_EGRESS", Flag: "no-atenet-egress",
+		Kind: KindBool, Default: "false",
+		Usage: "Do not install atenet-egress. Not implemented yet: ate-setup rejects it",
+	},
 
 	{
 		// No default: an unset level keeps the one an existing install has,

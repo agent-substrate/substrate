@@ -173,6 +173,10 @@ type Config struct {
 
 	// Router selects the atenet router dataplane.
 	Router string
+	// NoAtenetRouter and NoAtenetEgress leave that built-in gateway out of the
+	// install (ATE_INSTALL_NO_ATENET_ROUTER, ATE_INSTALL_NO_ATENET_EGRESS).
+	NoAtenetRouter bool
+	NoAtenetEgress bool
 	// The read/write and owner connections can use different login identities.
 	// With one configured connection, both pools use it. Both empty selects
 	// bundled PostgreSQL.

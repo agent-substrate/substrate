@@ -1524,6 +1524,80 @@ func TestRenderAtenetEgressManifestPrebuilt(t *testing.T) {
 	}
 }
 
+// Each render drops a skipped gateway itself, before it resolves images, so
+// the deploy applies no object of that gateway and asks for no image of it.
+func TestRenderSkippedGateways(t *testing.T) {
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	system := func(e *Env) ([]byte, error) { return e.renderSystemManifests(t.Context()) }
+	for _, tc := range []struct {
+		name         string
+		dataplane    string
+		noRouter     bool
+		noEgress     bool
+		render       func(*Env) ([]byte, error)
+		wantNoLookup []string
+	}{
+		{
+			name:         "envoy system bundle, no router",
+			dataplane:    config.RouterEnvoy,
+			noRouter:     true,
+			render:       system,
+			wantNoLookup: []string{"envoy-dataplane", "atenet"},
+		},
+		{
+			name:      "agentgateway system bundle, no router",
+			dataplane: config.RouterAgentgateway,
+			noRouter:  true,
+			render:    system,
+		},
+		{
+			name:      "agentgateway egress manifest, no router",
+			dataplane: config.RouterAgentgateway,
+			noRouter:  true,
+			render:    func(e *Env) ([]byte, error) { return e.renderAtenetEgressManifest(t.Context(), nil) },
+		},
+		{
+			name:      "agentgateway router manifest, no egress",
+			dataplane: config.RouterAgentgateway,
+			noEgress:  true,
+			render:    func(e *Env) ([]byte, error) { return e.renderAtenetRouterManifest(t.Context()) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var looked []string
+			e := &Env{
+				Cfg: &config.Config{
+					Root: repoRoot(t), Router: tc.dataplane, Images: src,
+					NoAtenetRouter: tc.noRouter, NoAtenetEgress: tc.noEgress,
+				},
+				resolver: images.NewPrebuilt(src, func(_ context.Context, ref string) (string, error) {
+					looked = append(looked, ref)
+					return "sha256:" + strings.Repeat("2", 64), nil
+				}),
+			}
+			out, err := tc.render(e)
+			if err != nil {
+				t.Fatalf("render() error = %v", err)
+			}
+			objs, err := kube.DecodeManifestBytes(out)
+			if err != nil {
+				t.Fatalf("DecodeManifestBytes() error = %v", err)
+			}
+			for _, obj := range objs {
+				name := obj.GetName()
+				if tc.noRouter && strings.HasPrefix(name, "atenet-router") || tc.noEgress && strings.HasPrefix(name, "atenet-egress") {
+					t.Errorf("render holds %s/%s of a skipped gateway", obj.GetKind(), name)
+				}
+			}
+			for _, image := range tc.wantNoLookup {
+				if ref := src.Repo + "/" + image + ":" + src.Tag; slices.Contains(looked, ref) {
+					t.Errorf("registry lookups = %v, want none for %s", looked, image)
+				}
+			}
+		})
+	}
+}
+
 // An install from an image repository without a readable envoy-dataplane fails
 // with a message saying how to proceed, rather than a bare registry error.
 func TestDockerfileImagePrebuiltNotPublished(t *testing.T) {
