@@ -33,55 +33,59 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	Control_GetActor_FullMethodName                   = "/substrate.ateapi.v1.Control/GetActor"
-	Control_CreateActor_FullMethodName                = "/substrate.ateapi.v1.Control/CreateActor"
-	Control_UpdateActor_FullMethodName                = "/substrate.ateapi.v1.Control/UpdateActor"
-	Control_SuspendActor_FullMethodName               = "/substrate.ateapi.v1.Control/SuspendActor"
-	Control_ResumeActor_FullMethodName                = "/substrate.ateapi.v1.Control/ResumeActor"
-	Control_RevertActor_FullMethodName                = "/substrate.ateapi.v1.Control/RevertActor"
-	Control_DeleteActor_FullMethodName                = "/substrate.ateapi.v1.Control/DeleteActor"
-	Control_GetActorEgressPolicy_FullMethodName       = "/substrate.ateapi.v1.Control/GetActorEgressPolicy"
-	Control_CreateActorEgressPolicy_FullMethodName    = "/substrate.ateapi.v1.Control/CreateActorEgressPolicy"
-	Control_UpdateActorEgressPolicy_FullMethodName    = "/substrate.ateapi.v1.Control/UpdateActorEgressPolicy"
-	Control_DeleteActorEgressPolicy_FullMethodName    = "/substrate.ateapi.v1.Control/DeleteActorEgressPolicy"
-	Control_MintActorJwt_FullMethodName               = "/substrate.ateapi.v1.Control/MintActorJwt"
-	Control_CreateTag_FullMethodName                  = "/substrate.ateapi.v1.Control/CreateTag"
-	Control_GetTag_FullMethodName                     = "/substrate.ateapi.v1.Control/GetTag"
-	Control_ListTags_FullMethodName                   = "/substrate.ateapi.v1.Control/ListTags"
-	Control_UpdateTag_FullMethodName                  = "/substrate.ateapi.v1.Control/UpdateTag"
-	Control_DeleteTag_FullMethodName                  = "/substrate.ateapi.v1.Control/DeleteTag"
-	Control_GetExternalVolume_FullMethodName          = "/substrate.ateapi.v1.Control/GetExternalVolume"
-	Control_ListExternalVolumes_FullMethodName        = "/substrate.ateapi.v1.Control/ListExternalVolumes"
-	Control_ListWorkers_FullMethodName                = "/substrate.ateapi.v1.Control/ListWorkers"
-	Control_GetWorker_FullMethodName                  = "/substrate.ateapi.v1.Control/GetWorker"
-	Control_CreateWorker_FullMethodName               = "/substrate.ateapi.v1.Control/CreateWorker"
-	Control_UpdateWorker_FullMethodName               = "/substrate.ateapi.v1.Control/UpdateWorker"
-	Control_DeleteWorker_FullMethodName               = "/substrate.ateapi.v1.Control/DeleteWorker"
-	Control_DrainWorker_FullMethodName                = "/substrate.ateapi.v1.Control/DrainWorker"
-	Control_MarkWorkerAvailable_FullMethodName        = "/substrate.ateapi.v1.Control/MarkWorkerAvailable"
-	Control_MarkWorkerUnavailable_FullMethodName      = "/substrate.ateapi.v1.Control/MarkWorkerUnavailable"
-	Control_ListWorkerActorAssignments_FullMethodName = "/substrate.ateapi.v1.Control/ListWorkerActorAssignments"
-	Control_ListActors_FullMethodName                 = "/substrate.ateapi.v1.Control/ListActors"
-	Control_CreateAtespace_FullMethodName             = "/substrate.ateapi.v1.Control/CreateAtespace"
-	Control_GetAtespace_FullMethodName                = "/substrate.ateapi.v1.Control/GetAtespace"
-	Control_ListAtespaces_FullMethodName              = "/substrate.ateapi.v1.Control/ListAtespaces"
-	Control_DeleteAtespace_FullMethodName             = "/substrate.ateapi.v1.Control/DeleteAtespace"
-	Control_CreateCsiDriver_FullMethodName            = "/substrate.ateapi.v1.Control/CreateCsiDriver"
-	Control_GetCsiDriver_FullMethodName               = "/substrate.ateapi.v1.Control/GetCsiDriver"
-	Control_ListCsiDrivers_FullMethodName             = "/substrate.ateapi.v1.Control/ListCsiDrivers"
-	Control_UpdateCsiDriver_FullMethodName            = "/substrate.ateapi.v1.Control/UpdateCsiDriver"
-	Control_DeleteCsiDriver_FullMethodName            = "/substrate.ateapi.v1.Control/DeleteCsiDriver"
-	Control_CreateActorTemplate_FullMethodName        = "/substrate.ateapi.v1.Control/CreateActorTemplate"
-	Control_GetActorTemplate_FullMethodName           = "/substrate.ateapi.v1.Control/GetActorTemplate"
-	Control_ListActorTemplates_FullMethodName         = "/substrate.ateapi.v1.Control/ListActorTemplates"
-	Control_DeleteActorTemplate_FullMethodName        = "/substrate.ateapi.v1.Control/DeleteActorTemplate"
-	Control_GetGlobalAccessPolicy_FullMethodName      = "/substrate.ateapi.v1.Control/GetGlobalAccessPolicy"
-	Control_CreateGlobalAccessPolicy_FullMethodName   = "/substrate.ateapi.v1.Control/CreateGlobalAccessPolicy"
-	Control_UpdateGlobalAccessPolicy_FullMethodName   = "/substrate.ateapi.v1.Control/UpdateGlobalAccessPolicy"
-	Control_GetAtespaceAccessPolicy_FullMethodName    = "/substrate.ateapi.v1.Control/GetAtespaceAccessPolicy"
-	Control_CreateAtespaceAccessPolicy_FullMethodName = "/substrate.ateapi.v1.Control/CreateAtespaceAccessPolicy"
-	Control_UpdateAtespaceAccessPolicy_FullMethodName = "/substrate.ateapi.v1.Control/UpdateAtespaceAccessPolicy"
-	Control_DeleteAtespaceAccessPolicy_FullMethodName = "/substrate.ateapi.v1.Control/DeleteAtespaceAccessPolicy"
+	Control_GetActor_FullMethodName                            = "/substrate.ateapi.v1.Control/GetActor"
+	Control_CreateActor_FullMethodName                         = "/substrate.ateapi.v1.Control/CreateActor"
+	Control_UpdateActor_FullMethodName                         = "/substrate.ateapi.v1.Control/UpdateActor"
+	Control_SuspendActor_FullMethodName                        = "/substrate.ateapi.v1.Control/SuspendActor"
+	Control_ResumeActor_FullMethodName                         = "/substrate.ateapi.v1.Control/ResumeActor"
+	Control_RevertActor_FullMethodName                         = "/substrate.ateapi.v1.Control/RevertActor"
+	Control_DeleteActor_FullMethodName                         = "/substrate.ateapi.v1.Control/DeleteActor"
+	Control_GetActorEgressPolicy_FullMethodName                = "/substrate.ateapi.v1.Control/GetActorEgressPolicy"
+	Control_CreateActorEgressPolicy_FullMethodName             = "/substrate.ateapi.v1.Control/CreateActorEgressPolicy"
+	Control_UpdateActorEgressPolicy_FullMethodName             = "/substrate.ateapi.v1.Control/UpdateActorEgressPolicy"
+	Control_DeleteActorEgressPolicy_FullMethodName             = "/substrate.ateapi.v1.Control/DeleteActorEgressPolicy"
+	Control_MintActorJwt_FullMethodName                        = "/substrate.ateapi.v1.Control/MintActorJwt"
+	Control_CreateTag_FullMethodName                           = "/substrate.ateapi.v1.Control/CreateTag"
+	Control_GetTag_FullMethodName                              = "/substrate.ateapi.v1.Control/GetTag"
+	Control_ListTags_FullMethodName                            = "/substrate.ateapi.v1.Control/ListTags"
+	Control_UpdateTag_FullMethodName                           = "/substrate.ateapi.v1.Control/UpdateTag"
+	Control_DeleteTag_FullMethodName                           = "/substrate.ateapi.v1.Control/DeleteTag"
+	Control_GetExternalVolume_FullMethodName                   = "/substrate.ateapi.v1.Control/GetExternalVolume"
+	Control_ListExternalVolumes_FullMethodName                 = "/substrate.ateapi.v1.Control/ListExternalVolumes"
+	Control_GetExternalVolumeReferencePolicy_FullMethodName    = "/substrate.ateapi.v1.Control/GetExternalVolumeReferencePolicy"
+	Control_CreateExternalVolumeReferencePolicy_FullMethodName = "/substrate.ateapi.v1.Control/CreateExternalVolumeReferencePolicy"
+	Control_UpdateExternalVolumeReferencePolicy_FullMethodName = "/substrate.ateapi.v1.Control/UpdateExternalVolumeReferencePolicy"
+	Control_DeleteExternalVolumeReferencePolicy_FullMethodName = "/substrate.ateapi.v1.Control/DeleteExternalVolumeReferencePolicy"
+	Control_ListWorkers_FullMethodName                         = "/substrate.ateapi.v1.Control/ListWorkers"
+	Control_GetWorker_FullMethodName                           = "/substrate.ateapi.v1.Control/GetWorker"
+	Control_CreateWorker_FullMethodName                        = "/substrate.ateapi.v1.Control/CreateWorker"
+	Control_UpdateWorker_FullMethodName                        = "/substrate.ateapi.v1.Control/UpdateWorker"
+	Control_DeleteWorker_FullMethodName                        = "/substrate.ateapi.v1.Control/DeleteWorker"
+	Control_DrainWorker_FullMethodName                         = "/substrate.ateapi.v1.Control/DrainWorker"
+	Control_MarkWorkerAvailable_FullMethodName                 = "/substrate.ateapi.v1.Control/MarkWorkerAvailable"
+	Control_MarkWorkerUnavailable_FullMethodName               = "/substrate.ateapi.v1.Control/MarkWorkerUnavailable"
+	Control_ListWorkerActorAssignments_FullMethodName          = "/substrate.ateapi.v1.Control/ListWorkerActorAssignments"
+	Control_ListActors_FullMethodName                          = "/substrate.ateapi.v1.Control/ListActors"
+	Control_CreateAtespace_FullMethodName                      = "/substrate.ateapi.v1.Control/CreateAtespace"
+	Control_GetAtespace_FullMethodName                         = "/substrate.ateapi.v1.Control/GetAtespace"
+	Control_ListAtespaces_FullMethodName                       = "/substrate.ateapi.v1.Control/ListAtespaces"
+	Control_DeleteAtespace_FullMethodName                      = "/substrate.ateapi.v1.Control/DeleteAtespace"
+	Control_CreateCsiDriver_FullMethodName                     = "/substrate.ateapi.v1.Control/CreateCsiDriver"
+	Control_GetCsiDriver_FullMethodName                        = "/substrate.ateapi.v1.Control/GetCsiDriver"
+	Control_ListCsiDrivers_FullMethodName                      = "/substrate.ateapi.v1.Control/ListCsiDrivers"
+	Control_UpdateCsiDriver_FullMethodName                     = "/substrate.ateapi.v1.Control/UpdateCsiDriver"
+	Control_DeleteCsiDriver_FullMethodName                     = "/substrate.ateapi.v1.Control/DeleteCsiDriver"
+	Control_CreateActorTemplate_FullMethodName                 = "/substrate.ateapi.v1.Control/CreateActorTemplate"
+	Control_GetActorTemplate_FullMethodName                    = "/substrate.ateapi.v1.Control/GetActorTemplate"
+	Control_ListActorTemplates_FullMethodName                  = "/substrate.ateapi.v1.Control/ListActorTemplates"
+	Control_DeleteActorTemplate_FullMethodName                 = "/substrate.ateapi.v1.Control/DeleteActorTemplate"
+	Control_GetGlobalAccessPolicy_FullMethodName               = "/substrate.ateapi.v1.Control/GetGlobalAccessPolicy"
+	Control_CreateGlobalAccessPolicy_FullMethodName            = "/substrate.ateapi.v1.Control/CreateGlobalAccessPolicy"
+	Control_UpdateGlobalAccessPolicy_FullMethodName            = "/substrate.ateapi.v1.Control/UpdateGlobalAccessPolicy"
+	Control_GetAtespaceAccessPolicy_FullMethodName             = "/substrate.ateapi.v1.Control/GetAtespaceAccessPolicy"
+	Control_CreateAtespaceAccessPolicy_FullMethodName          = "/substrate.ateapi.v1.Control/CreateAtespaceAccessPolicy"
+	Control_UpdateAtespaceAccessPolicy_FullMethodName          = "/substrate.ateapi.v1.Control/UpdateAtespaceAccessPolicy"
+	Control_DeleteAtespaceAccessPolicy_FullMethodName          = "/substrate.ateapi.v1.Control/DeleteAtespaceAccessPolicy"
 )
 
 // ControlClient is the client API for Control service.
@@ -141,6 +145,14 @@ type ControlClient interface {
 	GetExternalVolume(ctx context.Context, in *GetExternalVolumeRequest, opts ...grpc.CallOption) (*ExternalVolume, error)
 	// List ExternalVolumes.
 	ListExternalVolumes(ctx context.Context, in *ListExternalVolumesRequest, opts ...grpc.CallOption) (*ListExternalVolumesResponse, error)
+	// Get the reference policy nested under an ExternalVolume.
+	GetExternalVolumeReferencePolicy(ctx context.Context, in *GetExternalVolumeReferencePolicyRequest, opts ...grpc.CallOption) (*ReferencePolicy, error)
+	// Create the reference policy nested under an ExternalVolume.
+	CreateExternalVolumeReferencePolicy(ctx context.Context, in *CreateExternalVolumeReferencePolicyRequest, opts ...grpc.CallOption) (*ReferencePolicy, error)
+	// Replace the reference policy nested under an ExternalVolume.
+	UpdateExternalVolumeReferencePolicy(ctx context.Context, in *UpdateExternalVolumeReferencePolicyRequest, opts ...grpc.CallOption) (*ReferencePolicy, error)
+	// Delete the reference policy nested under an ExternalVolume.
+	DeleteExternalVolumeReferencePolicy(ctx context.Context, in *DeleteExternalVolumeReferencePolicyRequest, opts ...grpc.CallOption) (*ReferencePolicy, error)
 	// List Workers.
 	ListWorkers(ctx context.Context, in *ListWorkersRequest, opts ...grpc.CallOption) (*ListWorkersResponse, error)
 	// Get a Worker.
@@ -411,6 +423,46 @@ func (c *controlClient) ListExternalVolumes(ctx context.Context, in *ListExterna
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListExternalVolumesResponse)
 	err := c.cc.Invoke(ctx, Control_ListExternalVolumes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) GetExternalVolumeReferencePolicy(ctx context.Context, in *GetExternalVolumeReferencePolicyRequest, opts ...grpc.CallOption) (*ReferencePolicy, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReferencePolicy)
+	err := c.cc.Invoke(ctx, Control_GetExternalVolumeReferencePolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) CreateExternalVolumeReferencePolicy(ctx context.Context, in *CreateExternalVolumeReferencePolicyRequest, opts ...grpc.CallOption) (*ReferencePolicy, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReferencePolicy)
+	err := c.cc.Invoke(ctx, Control_CreateExternalVolumeReferencePolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) UpdateExternalVolumeReferencePolicy(ctx context.Context, in *UpdateExternalVolumeReferencePolicyRequest, opts ...grpc.CallOption) (*ReferencePolicy, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReferencePolicy)
+	err := c.cc.Invoke(ctx, Control_UpdateExternalVolumeReferencePolicy_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) DeleteExternalVolumeReferencePolicy(ctx context.Context, in *DeleteExternalVolumeReferencePolicyRequest, opts ...grpc.CallOption) (*ReferencePolicy, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ReferencePolicy)
+	err := c.cc.Invoke(ctx, Control_DeleteExternalVolumeReferencePolicy_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -774,6 +826,14 @@ type ControlServer interface {
 	GetExternalVolume(context.Context, *GetExternalVolumeRequest) (*ExternalVolume, error)
 	// List ExternalVolumes.
 	ListExternalVolumes(context.Context, *ListExternalVolumesRequest) (*ListExternalVolumesResponse, error)
+	// Get the reference policy nested under an ExternalVolume.
+	GetExternalVolumeReferencePolicy(context.Context, *GetExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error)
+	// Create the reference policy nested under an ExternalVolume.
+	CreateExternalVolumeReferencePolicy(context.Context, *CreateExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error)
+	// Replace the reference policy nested under an ExternalVolume.
+	UpdateExternalVolumeReferencePolicy(context.Context, *UpdateExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error)
+	// Delete the reference policy nested under an ExternalVolume.
+	DeleteExternalVolumeReferencePolicy(context.Context, *DeleteExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error)
 	// List Workers.
 	ListWorkers(context.Context, *ListWorkersRequest) (*ListWorkersResponse, error)
 	// Get a Worker.
@@ -916,6 +976,18 @@ func (UnimplementedControlServer) GetExternalVolume(context.Context, *GetExterna
 }
 func (UnimplementedControlServer) ListExternalVolumes(context.Context, *ListExternalVolumesRequest) (*ListExternalVolumesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListExternalVolumes not implemented")
+}
+func (UnimplementedControlServer) GetExternalVolumeReferencePolicy(context.Context, *GetExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetExternalVolumeReferencePolicy not implemented")
+}
+func (UnimplementedControlServer) CreateExternalVolumeReferencePolicy(context.Context, *CreateExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateExternalVolumeReferencePolicy not implemented")
+}
+func (UnimplementedControlServer) UpdateExternalVolumeReferencePolicy(context.Context, *UpdateExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateExternalVolumeReferencePolicy not implemented")
+}
+func (UnimplementedControlServer) DeleteExternalVolumeReferencePolicy(context.Context, *DeleteExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteExternalVolumeReferencePolicy not implemented")
 }
 func (UnimplementedControlServer) ListWorkers(context.Context, *ListWorkersRequest) (*ListWorkersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListWorkers not implemented")
@@ -1366,6 +1438,78 @@ func _Control_ListExternalVolumes_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ControlServer).ListExternalVolumes(ctx, req.(*ListExternalVolumesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_GetExternalVolumeReferencePolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetExternalVolumeReferencePolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).GetExternalVolumeReferencePolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_GetExternalVolumeReferencePolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).GetExternalVolumeReferencePolicy(ctx, req.(*GetExternalVolumeReferencePolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_CreateExternalVolumeReferencePolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateExternalVolumeReferencePolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).CreateExternalVolumeReferencePolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_CreateExternalVolumeReferencePolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).CreateExternalVolumeReferencePolicy(ctx, req.(*CreateExternalVolumeReferencePolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_UpdateExternalVolumeReferencePolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateExternalVolumeReferencePolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).UpdateExternalVolumeReferencePolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_UpdateExternalVolumeReferencePolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).UpdateExternalVolumeReferencePolicy(ctx, req.(*UpdateExternalVolumeReferencePolicyRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_DeleteExternalVolumeReferencePolicy_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteExternalVolumeReferencePolicyRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).DeleteExternalVolumeReferencePolicy(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_DeleteExternalVolumeReferencePolicy_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).DeleteExternalVolumeReferencePolicy(ctx, req.(*DeleteExternalVolumeReferencePolicyRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -1992,6 +2136,22 @@ var Control_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListExternalVolumes",
 			Handler:    _Control_ListExternalVolumes_Handler,
+		},
+		{
+			MethodName: "GetExternalVolumeReferencePolicy",
+			Handler:    _Control_GetExternalVolumeReferencePolicy_Handler,
+		},
+		{
+			MethodName: "CreateExternalVolumeReferencePolicy",
+			Handler:    _Control_CreateExternalVolumeReferencePolicy_Handler,
+		},
+		{
+			MethodName: "UpdateExternalVolumeReferencePolicy",
+			Handler:    _Control_UpdateExternalVolumeReferencePolicy_Handler,
+		},
+		{
+			MethodName: "DeleteExternalVolumeReferencePolicy",
+			Handler:    _Control_DeleteExternalVolumeReferencePolicy_Handler,
 		},
 		{
 			MethodName: "ListWorkers",

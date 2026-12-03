@@ -305,6 +305,7 @@ func TestBuild_Annotations(t *testing.T) {
 		"EgressPolicy":    {Parents: []string{"Actor"}, Singleton: true, Plural: "EgressPolicies"},
 		"Tag":             {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Tags"},
 		"ExternalVolume":  {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "ExternalVolumes"},
+		"ReferencePolicy": {Parents: []string{"ExternalVolume"}, Singleton: true, Plural: "ReferencePolicies"},
 		"Atespace":        {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Atespaces"},
 		"ActorTemplate":   {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "ActorTemplates"},
 		"CsiDriver":       {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "CsiDrivers"},

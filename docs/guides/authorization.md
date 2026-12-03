@@ -128,6 +128,8 @@ one **atespace**.
 | Create, publish, delete tags | ✅ | | ✅ | ✅ | |
 | Create an actor from a tag (`sourceTag`) | ✅ | | ✅ | ✅ | |
 | Get and list external volumes | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Get external volume reference policies | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Create, update, delete external volume reference policies | ✅ | | ✅ | | |
 | Workers: get, list, list assignments | ✅ | ✅ | | | |
 | Workers: create, update, delete, drain | ✅ | | | | |
 | CSI drivers: get, list | ✅ | ✅ | | | |
@@ -209,12 +211,15 @@ viewer, and a global role holds the same role in every atespace. So
 
 ### External volumes
 
-An `ExternalVolume` is read-only: the server creates and deletes it.
+The server creates and deletes each `ExternalVolume`; clients cannot write one.
+Its `ReferencePolicy` is written by owners of the volume's atespace.
 
 | RPC | Permission, on | Allowed for |
 |---|---|---|
 | `GetExternalVolume` | `can_get`, the external volume | Viewer of its atespace |
 | `ListExternalVolumes` | `can_list_external_volumes`, the atespace, or global if none is given | Atespace viewer; global viewer for all atespaces |
+| `GetExternalVolumeReferencePolicy` | `can_get_reference_policy`, the external volume | Viewer of its atespace |
+| `CreateExternalVolumeReferencePolicy`, `UpdateExternalVolumeReferencePolicy`, `DeleteExternalVolumeReferencePolicy` | `can_create_reference_policy` / `can_update_reference_policy` / `can_delete_reference_policy`, the external volume | Owner of its atespace |
 
 ### Workers
 

@@ -44,6 +44,8 @@ func Apply(m proto.Message) {
 		applyEgressPolicyDefaults(v)
 	case *ateapi.ExternalVolume:
 		applyExternalVolumeDefaults(v)
+	case *ateapi.ReferencePolicy:
+		// ReferencePolicy has no fields with defaults.
 	case *ateapi.Tag:
 		applyTagDefaults(v)
 	case *ateapi.Worker:

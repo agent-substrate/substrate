@@ -583,6 +583,27 @@ tests:
         object: external_volume:ctx
         assertions:
           can_get: false
+          can_get_reference_policy: false
+          can_create_reference_policy: false
+      - user: user:alice # Owner shares the volume
+        object: external_volume:ctx
+        assertions:
+          can_get_reference_policy: true
+          can_create_reference_policy: true
+          can_update_reference_policy: true
+          can_delete_reference_policy: true
+      - user: user:bob # Editor reads the policy but cannot share
+        object: external_volume:ctx
+        assertions:
+          can_get_reference_policy: true
+          can_create_reference_policy: false
+          can_update_reference_policy: false
+          can_delete_reference_policy: false
+      - user: user:dave # Viewer reads the policy
+        object: external_volume:ctx
+        assertions:
+          can_get_reference_policy: true
+          can_create_reference_policy: false
 
   - name: 10. Actor Credentials (Egress Gateway Only)
     check:
