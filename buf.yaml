@@ -25,3 +25,11 @@ modules:
 breaking:
   use:
     - PACKAGE
+  # TODO: remove these two entries when the ExternalVolume API lands. They
+  # disable both rules for every message in ateapi.proto, not only the
+  # preview-gated ExternalVolumeStatus renamed to ActorExternalVolumeStatus.
+  ignore_only:
+    PACKAGE_MESSAGE_NO_DELETE:
+      - api/ateapi/v1/ateapi.proto
+    FIELD_SAME_TYPE:
+      - api/ateapi/v1/ateapi.proto

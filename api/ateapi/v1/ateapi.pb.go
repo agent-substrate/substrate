@@ -1051,7 +1051,7 @@ type ExternalVolumes struct {
 	// +k8s:maxItems=32 # matches the template's volumes bound
 	// +k8s:listType=map
 	// +k8s:listMapKey=name
-	Volumes       []*ExternalVolumeStatus `protobuf:"bytes,1,rep,name=volumes,proto3" json:"volumes,omitempty"`
+	Volumes       []*ActorExternalVolumeStatus `protobuf:"bytes,1,rep,name=volumes,proto3" json:"volumes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1086,15 +1086,18 @@ func (*ExternalVolumes) Descriptor() ([]byte, []int) {
 	return file_api_ateapi_v1_ateapi_proto_rawDescGZIP(), []int{5}
 }
 
-func (x *ExternalVolumes) GetVolumes() []*ExternalVolumeStatus {
+func (x *ExternalVolumes) GetVolumes() []*ActorExternalVolumeStatus {
 	if x != nil {
 		return x.Volumes
 	}
 	return nil
 }
 
-// ExternalVolumeStatus is one actor's view of an external volume it mounts.
-type ExternalVolumeStatus struct {
+// ActorExternalVolumeStatus is one actor's view of an external volume it mounts.
+//
+// (-- TODO(#1637): temporary rename to unblock ExternalVolume.status; delete
+// once ExternalVolume replaces ActorStatus.external_volumes. --)
+type ActorExternalVolumeStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Name of the volume specified in the actor template. Template volume
 	// names are DNS labels.
@@ -1141,20 +1144,20 @@ type ExternalVolumeStatus struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *ExternalVolumeStatus) Reset() {
-	*x = ExternalVolumeStatus{}
+func (x *ActorExternalVolumeStatus) Reset() {
+	*x = ActorExternalVolumeStatus{}
 	mi := &file_api_ateapi_v1_ateapi_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *ExternalVolumeStatus) String() string {
+func (x *ActorExternalVolumeStatus) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*ExternalVolumeStatus) ProtoMessage() {}
+func (*ActorExternalVolumeStatus) ProtoMessage() {}
 
-func (x *ExternalVolumeStatus) ProtoReflect() protoreflect.Message {
+func (x *ActorExternalVolumeStatus) ProtoReflect() protoreflect.Message {
 	mi := &file_api_ateapi_v1_ateapi_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -1166,33 +1169,33 @@ func (x *ExternalVolumeStatus) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use ExternalVolumeStatus.ProtoReflect.Descriptor instead.
-func (*ExternalVolumeStatus) Descriptor() ([]byte, []int) {
+// Deprecated: Use ActorExternalVolumeStatus.ProtoReflect.Descriptor instead.
+func (*ActorExternalVolumeStatus) Descriptor() ([]byte, []int) {
 	return file_api_ateapi_v1_ateapi_proto_rawDescGZIP(), []int{6}
 }
 
-func (x *ExternalVolumeStatus) GetName() string {
+func (x *ActorExternalVolumeStatus) GetName() string {
 	if x != nil {
 		return x.Name
 	}
 	return ""
 }
 
-func (x *ExternalVolumeStatus) GetStorageVolumeId() string {
+func (x *ActorExternalVolumeStatus) GetStorageVolumeId() string {
 	if x != nil {
 		return x.StorageVolumeId
 	}
 	return ""
 }
 
-func (x *ExternalVolumeStatus) GetVolumeType() string {
+func (x *ActorExternalVolumeStatus) GetVolumeType() string {
 	if x != nil {
 		return x.VolumeType
 	}
 	return ""
 }
 
-func (x *ExternalVolumeStatus) GetVolumeContext() map[string]string {
+func (x *ActorExternalVolumeStatus) GetVolumeContext() map[string]string {
 	if x != nil {
 		return x.VolumeContext
 	}
@@ -11163,15 +11166,15 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\vupdate_time\x18\x06 \x01(\v2\x1a.google.protobuf.TimestampR\n" +
 	"updateTime\x12;\n" +
 	"\vdelete_time\x18\a \x01(\v2\x1a.google.protobuf.TimestampR\n" +
-	"deleteTime\"V\n" +
-	"\x0fExternalVolumes\x12C\n" +
-	"\avolumes\x18\x01 \x03(\v2).substrate.ateapi.v1.ExternalVolumeStatusR\avolumes\"\x9e\x02\n" +
-	"\x14ExternalVolumeStatus\x12\x12\n" +
+	"deleteTime\"[\n" +
+	"\x0fExternalVolumes\x12H\n" +
+	"\avolumes\x18\x01 \x03(\v2..substrate.ateapi.v1.ActorExternalVolumeStatusR\avolumes\"\xa8\x02\n" +
+	"\x19ActorExternalVolumeStatus\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12*\n" +
 	"\x11storage_volume_id\x18\x02 \x01(\tR\x0fstorageVolumeId\x12\x1f\n" +
 	"\vvolume_type\x18\x03 \x01(\tR\n" +
-	"volumeType\x12c\n" +
-	"\x0evolume_context\x18\x04 \x03(\v2<.substrate.ateapi.v1.ExternalVolumeStatus.VolumeContextEntryR\rvolumeContext\x1a@\n" +
+	"volumeType\x12h\n" +
+	"\x0evolume_context\x18\x04 \x03(\v2A.substrate.ateapi.v1.ActorExternalVolumeStatus.VolumeContextEntryR\rvolumeContext\x1a@\n" +
 	"\x12VolumeContextEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe2\x02\n" +
@@ -11897,7 +11900,7 @@ var file_api_ateapi_v1_ateapi_proto_goTypes = []any{
 	(*Selector)(nil),                           // 13: substrate.ateapi.v1.Selector
 	(*ResourceMetadata)(nil),                   // 14: substrate.ateapi.v1.ResourceMetadata
 	(*ExternalVolumes)(nil),                    // 15: substrate.ateapi.v1.ExternalVolumes
-	(*ExternalVolumeStatus)(nil),               // 16: substrate.ateapi.v1.ExternalVolumeStatus
+	(*ActorExternalVolumeStatus)(nil),          // 16: substrate.ateapi.v1.ActorExternalVolumeStatus
 	(*Actor)(nil),                              // 17: substrate.ateapi.v1.Actor
 	(*EgressPolicy)(nil),                       // 18: substrate.ateapi.v1.EgressPolicy
 	(*EgressPolicyTemplate)(nil),               // 19: substrate.ateapi.v1.EgressPolicyTemplate
@@ -12046,7 +12049,7 @@ var file_api_ateapi_v1_ateapi_proto_goTypes = []any{
 	(*FieldAnnotation)(nil),                    // 162: substrate.ateapi.v1.FieldAnnotation
 	(*FieldPreviewGate)(nil),                   // 163: substrate.ateapi.v1.FieldPreviewGate
 	nil,                                        // 164: substrate.ateapi.v1.Selector.MatchLabelsEntry
-	nil,                                        // 165: substrate.ateapi.v1.ExternalVolumeStatus.VolumeContextEntry
+	nil,                                        // 165: substrate.ateapi.v1.ActorExternalVolumeStatus.VolumeContextEntry
 	(*ResumeActorRequest_Options)(nil),         // 166: substrate.ateapi.v1.ResumeActorRequest.Options
 	(*RevertActorRequest_Options)(nil),         // 167: substrate.ateapi.v1.RevertActorRequest.Options
 	nil,                                        // 168: substrate.ateapi.v1.Worker.LabelsEntry
@@ -12066,8 +12069,8 @@ var file_api_ateapi_v1_ateapi_proto_depIdxs = []int32{
 	169, // 7: substrate.ateapi.v1.ResourceMetadata.create_time:type_name -> google.protobuf.Timestamp
 	169, // 8: substrate.ateapi.v1.ResourceMetadata.update_time:type_name -> google.protobuf.Timestamp
 	169, // 9: substrate.ateapi.v1.ResourceMetadata.delete_time:type_name -> google.protobuf.Timestamp
-	16,  // 10: substrate.ateapi.v1.ExternalVolumes.volumes:type_name -> substrate.ateapi.v1.ExternalVolumeStatus
-	165, // 11: substrate.ateapi.v1.ExternalVolumeStatus.volume_context:type_name -> substrate.ateapi.v1.ExternalVolumeStatus.VolumeContextEntry
+	16,  // 10: substrate.ateapi.v1.ExternalVolumes.volumes:type_name -> substrate.ateapi.v1.ActorExternalVolumeStatus
+	165, // 11: substrate.ateapi.v1.ActorExternalVolumeStatus.volume_context:type_name -> substrate.ateapi.v1.ActorExternalVolumeStatus.VolumeContextEntry
 	14,  // 12: substrate.ateapi.v1.Actor.metadata:type_name -> substrate.ateapi.v1.ResourceMetadata
 	37,  // 13: substrate.ateapi.v1.Actor.actor_template:type_name -> substrate.ateapi.v1.ObjectRef
 	13,  // 14: substrate.ateapi.v1.Actor.worker_selector:type_name -> substrate.ateapi.v1.Selector
