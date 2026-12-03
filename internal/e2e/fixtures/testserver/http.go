@@ -15,6 +15,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -22,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -57,7 +59,7 @@ const defaultDialTimeout = 3 * time.Second
 // they arrived, which is how a suite sees what the gateway put on the wire.
 // The /fetch handler for e2e tests that need test requests with bodies.
 // /dial reports whether this pod can open a TCP connection to an address; see
-// dial.
+// dial. POST /token is a fake RFC 8693 token endpoint; see exchangeToken.
 func newHTTPHandler(body string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -84,7 +86,126 @@ func newHTTPHandler(body string) http.Handler {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("/dial", dial)
+	var tokenSeq atomic.Int64
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		exchangeToken(w, r, &tokenSeq)
+	})
+	mux.HandleFunc("POST /token/invalid-grant", func(w http.ResponseWriter, _ *http.Request) {
+		oauthError(w, "invalid_grant", "actor denied")
+	})
+	mux.HandleFunc("POST /token/invalid-request", func(w http.ResponseWriter, _ *http.Request) {
+		oauthError(w, "invalid_request", "bad exchange")
+	})
+	mux.HandleFunc("POST /token/unavailable", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		if err := json.NewEncoder(w).Encode(map[string]string{"error": "temporarily_unavailable", "error_description": "sts overloaded"}); err != nil {
+			log.Printf("testserver http: encoding /token/unavailable response: %v", err)
+		}
+	})
 	return mux
+}
+
+// The RFC 8693 values exchangeToken accepts.
+const (
+	grantTypeTokenExchange = "urn:ietf:params:oauth:grant-type:token-exchange"
+	tokenTypeJWT           = "urn:ietf:params:oauth:token-type:jwt"
+	tokenTypeAccessToken   = "urn:ietf:params:oauth:token-type:access_token"
+)
+
+// exchangeToken answers an RFC 8693 token exchange with an access token
+// encoding the subject JWT's aud, the form audience, the JWT sub, TTL, UID
+// (when present), the scope, optional RFC 8693 parameters, and a monotonic
+// sequence number so suites can verify both request fields and cache reuse. It
+// does not verify the JWT's signature.
+func exchangeToken(w http.ResponseWriter, r *http.Request, seq *atomic.Int64) {
+	if err := r.ParseForm(); err != nil {
+		oauthError(w, "invalid_request", err.Error())
+		return
+	}
+	form := r.PostForm
+	if form.Get("grant_type") != grantTypeTokenExchange || form.Get("subject_token_type") != tokenTypeJWT {
+		oauthError(w, "invalid_request", "want an RFC 8693 exchange of a JWT")
+		return
+	}
+	reqType := form.Get("requested_token_type")
+	if reqType != "" && reqType != tokenTypeAccessToken {
+		oauthError(w, "invalid_request", fmt.Sprintf("unsupported requested_token_type %q", reqType))
+		return
+	}
+	var claims struct {
+		Sub   string   `json:"sub"`
+		Aud   []string `json:"aud"`
+		Exp   int64    `json:"exp"`
+		Iat   int64    `json:"iat"`
+		Actor *struct {
+			ActorUID string `json:"actor_uid"`
+		} `json:"actor.ate.dev"`
+	}
+	parts := strings.Split(form.Get("subject_token"), ".")
+	if len(parts) != 3 || parts[0] == "" || parts[2] == "" {
+		oauthError(w, "invalid_grant", "subject_token is not a JWT")
+		return
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err == nil {
+		err = json.Unmarshal(payload, &claims)
+	}
+	if err != nil {
+		oauthError(w, "invalid_grant", fmt.Sprintf("decoding the subject_token payload: %v", err))
+		return
+	}
+	if claims.Sub == "" {
+		oauthError(w, "invalid_grant", "subject_token has no sub")
+		return
+	}
+	if len(claims.Aud) == 0 || claims.Aud[0] == "" {
+		oauthError(w, "invalid_grant", "subject_token has no aud")
+		return
+	}
+	if claims.Exp <= time.Now().Unix() || claims.Exp <= claims.Iat {
+		oauthError(w, "invalid_grant", "subject_token has invalid exp/iat")
+		return
+	}
+	tokParts := []string{
+		"exchanged",
+		strings.Join(claims.Aud, ","),
+		strings.Join(form["audience"], ","),
+		claims.Sub,
+		fmt.Sprintf("ttl=%d", claims.Exp-claims.Iat),
+		form.Get("scope"),
+	}
+	if claims.Actor != nil && claims.Actor.ActorUID != "" {
+		tokParts = append(tokParts, "uid="+claims.Actor.ActorUID)
+	}
+	if res := form["resource"]; len(res) > 0 {
+		tokParts = append(tokParts, strings.Join(res, ","))
+	}
+	if reqType != "" {
+		tokParts = append(tokParts, reqType)
+	}
+	if tenant := form.Get("tenant"); tenant != "" {
+		tokParts = append(tokParts, tenant)
+	}
+	tokParts = append(tokParts, fmt.Sprintf("seq=%d", seq.Add(1)))
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(map[string]any{
+		"access_token":      strings.Join(tokParts, "."),
+		"issued_token_type": tokenTypeAccessToken,
+		"token_type":        "Bearer",
+		"expires_in":        600,
+	}); err != nil {
+		log.Printf("testserver http: encoding /token response: %v", err)
+	}
+}
+
+// oauthError writes an RFC 6749 section 5.2 error response.
+func oauthError(w http.ResponseWriter, code, description string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	if err := json.NewEncoder(w).Encode(map[string]string{"error": code, "error_description": description}); err != nil {
+		log.Printf("testserver http: encoding /token error: %v", err)
+	}
 }
 
 // acceptingConnect answers every CONNECT with 200, as a forward proxy does
@@ -149,7 +270,7 @@ func newHTTPCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "http",
-		Short: "Serve an HTTP/1.1 origin answering /healthz, /echoheaders, POST /fetch and /dial, and with --accept-connect any CONNECT.",
+		Short: "Serve an HTTP/1.1 origin answering /healthz, /echoheaders, POST /fetch, POST /token and /dial, and with --accept-connect any CONNECT.",
 		Args:  cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			handler := newHTTPHandler(body)

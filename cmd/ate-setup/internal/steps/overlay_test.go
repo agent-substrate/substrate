@@ -16,7 +16,14 @@ package steps
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"os"
 	"reflect"
 	"slices"
@@ -1630,6 +1637,192 @@ func TestRenderAtenetEgressManifestEnvoyConcurrency(t *testing.T) {
 			t.Errorf("envoy args = %v, want %v", args, want)
 		}
 	})
+}
+
+func TestRenderAtenetEgressManifestTokenExchangeCA(t *testing.T) {
+	const digest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	render := func(t *testing.T, configMap string) (corev1.Container, []corev1.Volume) {
+		t.Helper()
+		e := &Env{
+			Cfg: &config.Config{Root: repoRoot(t), Router: config.RouterEnvoy, Images: src, TokenExchangeCAConfigMap: configMap},
+			resolver: images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+				return digest, nil
+			}),
+		}
+		// No credential provider: the CA does not depend on one.
+		out, err := e.renderAtenetEgressManifest(t.Context(), nil)
+		if err != nil {
+			t.Fatalf("renderAtenetEgressManifest() error = %v", err)
+		}
+		for _, doc := range strings.Split(string(out), "\n---\n") {
+			var dep appsv1.Deployment
+			if err := yaml.Unmarshal([]byte(doc), &dep); err != nil || dep.Kind != "Deployment" || dep.Name != "atenet-egress" {
+				continue
+			}
+			for _, c := range dep.Spec.Template.Spec.Containers {
+				if c.Name == "ext-proc" {
+					return c, dep.Spec.Template.Spec.Volumes
+				}
+			}
+			t.Fatal("atenet-egress Deployment has no ext-proc container")
+		}
+		t.Fatal("rendered manifest has no atenet-egress Deployment")
+		return corev1.Container{}, nil
+	}
+	const flag = "--token-exchange-ca-file=/run/token-exchange-ca/ca.crt"
+
+	t.Run("unset", func(t *testing.T) {
+		extProc, volumes := render(t, "")
+		if slices.Contains(extProc.Args, flag) {
+			t.Errorf("ext-proc args contain %s with no ConfigMap set", flag)
+		}
+		if slices.ContainsFunc(extProc.VolumeMounts, func(m corev1.VolumeMount) bool { return m.Name == "token-exchange-ca" }) {
+			t.Error("ext-proc mounts token-exchange-ca with no ConfigMap set")
+		}
+		if slices.ContainsFunc(volumes, func(v corev1.Volume) bool { return v.Name == "token-exchange-ca" }) {
+			t.Error("atenet-egress has a token-exchange-ca volume with no ConfigMap set")
+		}
+	})
+
+	t.Run("set", func(t *testing.T) {
+		extProc, volumes := render(t, "corp-ca")
+		if !slices.Contains(extProc.Args, flag) {
+			t.Errorf("ext-proc args = %v, want %s", extProc.Args, flag)
+		}
+		wantMount := corev1.VolumeMount{Name: "token-exchange-ca", MountPath: "/run/token-exchange-ca", ReadOnly: true}
+		if !slices.ContainsFunc(extProc.VolumeMounts, func(m corev1.VolumeMount) bool { return reflect.DeepEqual(m, wantMount) }) {
+			t.Errorf("ext-proc volume mounts = %v, want %v", extProc.VolumeMounts, wantMount)
+		}
+		wantVolume := corev1.Volume{Name: "token-exchange-ca", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: "corp-ca"},
+			Items:                []corev1.KeyToPath{{Key: "ca.crt", Path: "ca.crt"}},
+		}}}
+		if !slices.ContainsFunc(volumes, func(v corev1.Volume) bool { return reflect.DeepEqual(v, wantVolume) }) {
+			t.Errorf("atenet-egress volumes = %v, want one equal to %v", volumes, wantVolume)
+		}
+	})
+
+	t.Run("agentgateway rejected", func(t *testing.T) {
+		e := &Env{
+			Cfg: &config.Config{Root: repoRoot(t), Router: config.RouterAgentgateway, Images: src, TokenExchangeCAConfigMap: "corp-ca"},
+			resolver: images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+				return digest, nil
+			}),
+		}
+		if _, err := e.renderAtenetEgressManifest(t.Context(), nil); err == nil {
+			t.Error("renderAtenetEgressManifest accepted TokenExchangeCAConfigMap with agentgateway")
+		}
+	})
+
+	for _, tc := range []struct {
+		name      string
+		manifest  string
+		configMap string
+	}{
+		{name: "no markers with configmap", manifest: "kind: ConfigMap\n", configMap: "corp-ca"},
+		{name: "no markers without configmap", manifest: "kind: ConfigMap\n"},
+		{name: "missing mount marker", manifest: "  #ATE_TOKEN_EXCHANGE_CA_FLAG\n  #ATE_TOKEN_EXCHANGE_CA_VOLUME\n", configMap: "corp-ca"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := patchAtenetEgressTokenExchangeCA([]byte(tc.manifest), tc.configMap); err == nil {
+				t.Errorf("patchAtenetEgressTokenExchangeCA(%q, %q) = nil, want error", tc.name, tc.configMap)
+			}
+		})
+	}
+}
+
+func TestRequireTokenExchangeCA(t *testing.T) {
+	configMap := func(data, binaryData map[string]string) *corev1.ConfigMap {
+		cm := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: NamespaceAteSystem, Name: "corp-ca"}, Data: data}
+		if len(binaryData) > 0 {
+			cm.BinaryData = make(map[string][]byte, len(binaryData))
+			for k, v := range binaryData {
+				cm.BinaryData[k] = []byte(v)
+			}
+		}
+		return cm
+	}
+	validCA := testCAPEM(t)
+	privateKeyBlock := "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
+	badCertBlock := "-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydA==\n-----END CERTIFICATE-----\n"
+	for _, tc := range []struct {
+		name      string
+		configMap string
+		objects   []runtime.Object
+		wantErr   bool
+	}{
+		{name: "unset"},
+		{name: "present", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": validCA}, nil)}},
+		{name: "multiple certificates", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": validCA + "\n" + validCA}, nil)}},
+		{name: "empty string", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": ""}, nil)}, wantErr: true},
+		{name: "empty", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": "   \n"}, nil)}, wantErr: true},
+		{name: "not PEM", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": "pem"}, nil)}, wantErr: true},
+		{name: "a PEM block that is not a certificate", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": badCertBlock}, nil)}, wantErr: true},
+		{name: "valid cert followed by corrupt cert", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": validCA + badCertBlock}, nil)}, wantErr: true},
+		{name: "valid cert followed by private key", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": validCA + privateKeyBlock}, nil)}, wantErr: true},
+		{name: "valid cert followed by trailing garbage", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": validCA + "not-pem\n"}, nil)}, wantErr: true},
+		{name: "leading garbage before valid cert", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": "not-pem\n" + validCA}, nil)}, wantErr: true},
+		{name: "interleaved garbage between valid certs", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": validCA + "not-pem\n" + validCA}, nil)}, wantErr: true},
+		{name: "corrupt header before valid cert", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": "----BEGIN CERTIFICATE-----\nAAAA\n" + validCA}, nil)}, wantErr: true},
+		{name: "PEM headers in certificate block", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": strings.Replace(validCA, "-----BEGIN CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\n\n", 1)}, nil)}, wantErr: true},
+		{name: "as binary data", configMap: "corp-ca", objects: []runtime.Object{configMap(nil, map[string]string{"ca.crt": "der"})}, wantErr: true},
+		{name: "PEM as binary data", configMap: "corp-ca", objects: []runtime.Object{configMap(nil, map[string]string{"ca.crt": validCA})}, wantErr: true},
+		{name: "missing", configMap: "corp-ca", wantErr: true},
+		{name: "without ca.crt", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"tls.crt": validCA}, nil)}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Env{Cfg: &config.Config{Root: repoRoot(t), TokenExchangeCAConfigMap: tc.configMap}, Kube: fakeKube(t, tc.objects...)}
+			err := e.requireTokenExchangeCA(t.Context())
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("requireTokenExchangeCA() = %v, want error %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// testCAPEM is a self-signed CA certificate in PEM.
+func testCAPEM(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+func TestAtenetEgressRestartOnApply(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		cfg       config.Config
+		providers []config.CredentialProvider
+		want      bool
+	}{
+		{name: "nothing read at startup"},
+		{name: "additional ext_proc service", cfg: config.Config{AdditionalEgressExtprocService: "ns/svc:9000"}, want: true},
+		{name: "credential provider", providers: []config.CredentialProvider{{Name: "k8s.io"}}, want: true},
+		{name: "token exchange CA", cfg: config.Config{TokenExchangeCAConfigMap: "corp-ca"}, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Env{Cfg: &tc.cfg}
+			if got := e.atenetEgressRestartOnApply(tc.providers); got != tc.want {
+				t.Errorf("atenetEgressRestartOnApply() = %v, want %v", got, tc.want)
+			}
+		})
+	}
 }
 
 // Without --fake-data-plane there is no fake-workersync rollout to wait for.

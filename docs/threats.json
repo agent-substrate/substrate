@@ -221,7 +221,7 @@
     "threat": "Agent leaks credentials exposed in sandbox, because LLMs are unreliable. Due to prompt injection or just agent silliness.",
     "mitigating_invariants": "Credentials are not exposed in sandboxes by default.",
     "suggested_concrete_mitigations": "No credentials in sandboxes by default. Inject credentials at a proxy. Delegate to drivers (like CSI) rather than sandboxed clients. Credentials that must enter the sandbox are wrapped and only usable through the proxy.",
-    "notes": "Exposing credentials can be opt-in when the process is not an AI agent or can't read them."
+    "notes": "Exposing credentials can be opt-in when the process is not an AI agent or can't read them. Token exchange (`tokenExchange`) keeps exchanged tokens in the egress gateway process, like other injected credentials. The token URL must be an `https` URL with a DNS hostname, the gateway follows no redirects, and its dialer blocks loopback, unspecified, link-local, multicast, NAT64, broadcast, zoned IPv6, and cloud metadata IP addresses (Envoy's `resolved_address_filter` plus multicast, NAT64, broadcast, and zoned IPv6); private and cluster-internal endpoints (RFC 1918, IPv6 ULA, CGNAT, and cluster-DNS Services) remain reachable as an operator responsibility (scope private CAs with X.509 Name Constraints and restrict gateway egress with NetworkPolicies where needed)."
   },
   {
     "threat_id": "T-30",

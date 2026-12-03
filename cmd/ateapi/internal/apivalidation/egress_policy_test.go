@@ -1187,6 +1187,27 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			field.Invalid(httpsHeader.Child("token_exchange", "additional_parameters").Index(0).Child("key"), nil, ""),
 		},
 	}, {
+		name: "token exchange with client authentication and mixed-case reserved additional parameters",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
+			p.Rules[0].Https.Effects.ReplaceHeaders[0].TokenExchange.AdditionalParameters = []*ateapi.FormEntry{
+				{Key: "client_secret", Value: "s3cr3t"},
+				{Key: "client_assertion", Value: "jwt"},
+				{Key: "client_assertion_type", Value: "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
+				{Key: "Client_Secret", Value: "s3cr3t"},
+				{Key: " Subject_Token ", Value: "forged"},
+				{Key: "GRANT_TYPE", Value: "client_credentials"},
+			}
+		},
+		want: field.ErrorList{
+			field.Invalid(httpsHeader.Child("token_exchange", "additional_parameters").Index(0).Child("key"), nil, ""),
+			field.Invalid(httpsHeader.Child("token_exchange", "additional_parameters").Index(1).Child("key"), nil, ""),
+			field.Invalid(httpsHeader.Child("token_exchange", "additional_parameters").Index(2).Child("key"), nil, ""),
+			field.Invalid(httpsHeader.Child("token_exchange", "additional_parameters").Index(3).Child("key"), nil, ""),
+			field.Invalid(httpsHeader.Child("token_exchange", "additional_parameters").Index(4).Child("key"), nil, ""),
+			field.Invalid(httpsHeader.Child("token_exchange", "additional_parameters").Index(5).Child("key"), nil, ""),
+		},
+	}, {
 		name: "token exchange with an empty additional parameter value",
 		mutate: func(p *ateapi.EgressPolicy) {
 			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))

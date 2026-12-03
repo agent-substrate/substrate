@@ -17,8 +17,20 @@ package egress
 import (
 	"cmp"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
+	"io"
 	"maps"
+	"math/big"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -32,6 +44,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/api/credprovider/v1"
+	"go.ate.dev/substrate/cmd/atenet/internal/router/egress/tokenexchange"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/extproc"
 )
 
@@ -62,7 +75,7 @@ func injectionHandlerFor(policy *ateapi.EgressPolicy, provider credprovider.Cred
 	if provider != nil {
 		providers = map[string]credprovider.CredentialProviderClient{providerName: provider}
 	}
-	return New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0, providers)
+	return New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0, providers, nil)
 }
 
 // withAuthorization adds the placeholder authorization header the sample
@@ -136,7 +149,7 @@ func TestInjectionPicksProviderByName(t *testing.T) {
 	k8s := &fakeProvider{resp: bearerTokenResponse("from-k8s")}
 	vault := &fakeProvider{resp: bearerTokenResponse("from-vault")}
 	h := New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0,
-		map[string]credprovider.CredentialProviderClient{"k8s": k8s, "vault": vault})
+		map[string]credprovider.CredentialProviderClient{"k8s": k8s, "vault": vault}, nil)
 
 	md := withAuthorization(innerMetadata(extproc.EgressTLSMITMFilterChainName, "GET", "api.example.com", nil))
 	md.Headers["x-api-key"] = "placeholder"
@@ -168,7 +181,7 @@ func TestInjectionCatchAllProvider(t *testing.T) {
 
 	catchAll := &fakeProvider{resp: bearerTokenResponse("s3cr3t")}
 	h := New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0,
-		map[string]credprovider.CredentialProviderClient{"": catchAll})
+		map[string]credprovider.CredentialProviderClient{"": catchAll}, nil)
 	if _, err := h.HandleRequestHeaders(context.Background(), md()); err != nil {
 		t.Fatalf("HandleRequestHeaders with a lone \"\" provider: %v", err)
 	}
@@ -179,7 +192,7 @@ func TestInjectionCatchAllProvider(t *testing.T) {
 	catchAll = &fakeProvider{resp: bearerTokenResponse("s3cr3t")}
 	k8s := &fakeProvider{resp: bearerTokenResponse("s3cr3t")}
 	h = New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0,
-		map[string]credprovider.CredentialProviderClient{"": catchAll, injectionProviderName: k8s})
+		map[string]credprovider.CredentialProviderClient{"": catchAll, injectionProviderName: k8s}, nil)
 	if _, err := h.HandleRequestHeaders(context.Background(), md()); err != nil {
 		t.Fatalf("HandleRequestHeaders with a \"\" provider next to another: %v", err)
 	}
@@ -387,7 +400,7 @@ func TestActorJWTInjection(t *testing.T) {
 				actorJWTHeader("authorization"),
 				&ateapi.CredentialHeader{Header: "x-api-key", CredentialUri: "ate-secret://k8s/default/token"},
 			)}
-			h := New(client, nil, 0, nil)
+			h := New(client, nil, 0, nil, nil)
 
 			res, err := h.HandleRequestHeaders(context.Background(),
 				withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
@@ -422,7 +435,7 @@ func TestActorJWTInjection(t *testing.T) {
 
 func TestActorJWTInjectionSkippedWithoutHeader(t *testing.T) {
 	client := &egressMockClient{actor: runningActor(), policy: replaceHeadersPolicy(extproc.EgressTLSMITMFilterChainName, actorJWTHeader("authorization"))}
-	h := New(client, nil, 0, nil)
+	h := New(client, nil, 0, nil, nil)
 	res, err := h.HandleRequestHeaders(context.Background(),
 		innerMetadata(extproc.EgressTLSMITMFilterChainName, "GET", "api.example.com", nil))
 	if err != nil {
@@ -460,7 +473,7 @@ func TestActorJWTInjectionDenials(t *testing.T) {
 						policy:  replaceHeadersPolicy(leg, actorJWTHeader(header)),
 						mintErr: tc.mintErr,
 					}
-					h := New(mock, nil, 0, nil)
+					h := New(mock, nil, 0, nil, nil)
 					md := innerMetadata(leg, "GET", "api.example.com", nil)
 					md.Headers[header] = "placeholder"
 					_, err := h.HandleRequestHeaders(context.Background(), md)
@@ -471,29 +484,217 @@ func TestActorJWTInjectionDenials(t *testing.T) {
 	}
 }
 
-// A token exchange entry denies even with a provider configured, so its empty
-// credential_uri is never fetched.
-func TestTokenExchangeInjectionDenied(t *testing.T) {
+// tokenEndpoint starts a TLS token endpoint at localhost that answers every
+// exchange with status and body. It returns the endpoint's token URL, a client
+// that trusts it, and the number of exchanges it has served.
+func tokenEndpoint(t *testing.T, status int, body string) (string, *tokenexchange.Client, *atomic.Int32) {
+	t.Helper()
+	var calls atomic.Int32
+	tokenURL, client := tokenEndpointFunc(t, func(w http.ResponseWriter, _ *http.Request) {
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, body)
+	})
+	return tokenURL, client, &calls
+}
+
+// tokenEndpointFunc starts a TLS token endpoint at localhost served by
+// handler. It returns the endpoint's token URL and a client that trusts it.
+func tokenEndpointFunc(t *testing.T, handler http.HandlerFunc) (string, *tokenexchange.Client) {
+	t.Helper()
+	srv := httptest.NewUnstartedServer(handler)
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		DNSNames:              []string{"localhost"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+	client := tokenexchange.NewForTest(t, transport)
+	u, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return "https://localhost:" + u.Port() + "/token", client
+}
+
+func tokenExchangeHeader(header, tokenURL string) *ateapi.CredentialHeader {
+	return &ateapi.CredentialHeader{
+		Header: header,
+		Prefix: "Bearer ",
+		TokenExchange: &ateapi.TokenExchangeSource{
+			TokenUrl: tokenURL,
+			SubjectActorJwt: &ateapi.ActorJwtSource{
+				Audiences:         []string{"https://sts.example.com"},
+				ExpirationSeconds: 900,
+			},
+			Audiences:          []string{"api.example.com"},
+			RequestedTokenType: "urn:ietf:params:oauth:token-type:access_token",
+		},
+	}
+}
+
+func TestTokenExchangeInjection(t *testing.T) {
 	for _, leg := range requestLegs {
 		t.Run(leg, func(t *testing.T) {
-			provider := &fakeProvider{resp: bearerTokenResponse("s3cr3t")}
-			h := injectionHandlerFor(replaceHeadersPolicy(leg, &ateapi.CredentialHeader{
-				Header: "authorization",
-				Prefix: "Bearer ",
-				TokenExchange: &ateapi.TokenExchangeSource{
-					TokenUrl:        "https://sts.example.com/token",
-					SubjectActorJwt: &ateapi.ActorJwtSource{Audiences: []string{"https://sts.example.com"}, ExpirationSeconds: 900},
-					Audiences:       []string{"https://api.example.com"},
-				},
-			}), provider, "")
-			_, err := h.HandleRequestHeaders(context.Background(),
+			tokenURL, tokenClient, _ := tokenEndpoint(t, http.StatusOK, `{"access_token":"exchanged","expires_in":900}`)
+			client := &egressMockClient{actor: runningActor(), policy: replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", tokenURL))}
+			h := New(client, nil, 0, nil, tokenClient)
+
+			res, err := h.HandleRequestHeaders(context.Background(),
 				withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
-			wantStatus(t, err, envoy_type.StatusCode_InternalServerError)
-			if provider.got != nil {
-				t.Errorf("provider was asked for %v, want no fetch", provider.got)
+			if err != nil {
+				t.Fatalf("HandleRequestHeaders: %v", err)
+			}
+			setHeaders := res.Response.GetResponse().GetHeaderMutation().GetSetHeaders()
+			if len(setHeaders) != 1 {
+				t.Fatalf("got %d header mutations, want 1", len(setHeaders))
+			}
+			if got := string(setHeaders[0].GetHeader().GetRawValue()); got != "Bearer exchanged" {
+				t.Errorf("header value = %q, want %q", got, "Bearer exchanged")
+			}
+			if got := setHeaders[0].GetAppendAction(); got != corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD {
+				t.Errorf("append action = %v, want OVERWRITE_IF_EXISTS_OR_ADD", got)
+			}
+			want := &ateapi.MintActorJwtRequest{
+				Actor:             &ateapi.ObjectRef{Atespace: testEgressAtespace, Name: testEgressActor},
+				Audiences:         []string{"https://sts.example.com"},
+				ExpirationSeconds: 900,
+			}
+			if got := client.lastMint.Load(); !proto.Equal(got, want) {
+				t.Errorf("MintActorJwt request = %v, want %v", got, want)
 			}
 		})
 	}
+}
+
+func TestTokenExchangeSkippedWithoutHeader(t *testing.T) {
+	tokenURL, tokenClient, exchanges := tokenEndpoint(t, http.StatusOK, `{"access_token":"exchanged"}`)
+	client := &egressMockClient{actor: runningActor(), policy: replaceHeadersPolicy(extproc.EgressTLSMITMFilterChainName, tokenExchangeHeader("authorization", tokenURL))}
+	h := New(client, nil, 0, nil, tokenClient)
+	res, err := h.HandleRequestHeaders(context.Background(),
+		innerMetadata(extproc.EgressTLSMITMFilterChainName, "GET", "api.example.com", nil))
+	if err != nil {
+		t.Fatalf("HandleRequestHeaders: %v", err)
+	}
+	if got := res.Response.GetResponse().GetHeaderMutation().GetSetHeaders(); len(got) != 0 {
+		t.Errorf("got %d injected headers, want 0", len(got))
+	}
+	if n := exchanges.Load(); n != 0 {
+		t.Errorf("%d exchanges, want 0", n)
+	}
+}
+
+func TestTokenExchangeDenials(t *testing.T) {
+	const issued = `{"access_token":"exchanged"}`
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		mintErr error
+		want    envoy_type.StatusCode
+	}{
+		{name: "endpoint refuses the actor", status: http.StatusBadRequest, body: `{"error":"invalid_grant"}`, want: envoy_type.StatusCode_Forbidden},
+		{name: "endpoint unavailable", status: http.StatusServiceUnavailable, want: envoy_type.StatusCode_ServiceUnavailable},
+		{name: "endpoint rejects the request", status: http.StatusBadRequest, body: `{"error":"invalid_request"}`, want: envoy_type.StatusCode_InternalServerError},
+		{name: "actor deleted", status: http.StatusOK, body: issued, mintErr: status.Error(codes.NotFound, "actor not found"), want: envoy_type.StatusCode_Forbidden},
+		{name: "ateapi unavailable", status: http.StatusOK, body: issued, mintErr: status.Error(codes.Unavailable, "ateapi is down"), want: envoy_type.StatusCode_ServiceUnavailable},
+		{name: "ateapi canceled while caller live", status: http.StatusOK, body: issued, mintErr: status.Error(codes.Canceled, "server draining"), want: envoy_type.StatusCode_InternalServerError},
+		{name: "gateway may not mint", status: http.StatusOK, body: issued, mintErr: status.Error(codes.PermissionDenied, "denied"), want: envoy_type.StatusCode_InternalServerError},
+	}
+	for _, leg := range requestLegs {
+		t.Run(leg, func(t *testing.T) {
+			for _, tc := range tests {
+				t.Run(tc.name, func(t *testing.T) {
+					tokenURL, tokenClient, _ := tokenEndpoint(t, tc.status, tc.body)
+					policy := replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", tokenURL))
+					h := New(&egressMockClient{actor: runningActor(), policy: policy, mintErr: tc.mintErr}, nil, 0, nil, tokenClient)
+					_, err := h.HandleRequestHeaders(context.Background(),
+						withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
+					wantStatus(t, err, tc.want)
+					var re *extproc.ReqError
+					if errors.As(err, &re) && re.Error() != deniedBody {
+						t.Errorf("denial body = %q, want %q", re.Error(), deniedBody)
+					}
+				})
+			}
+		})
+	}
+}
+
+func TestTokenExchangeInvalidURLAndNilClient(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		tokenURL  string
+		nilClient bool
+	}{
+		{name: "http token URL", tokenURL: "http://sts.example.com/token"},
+		{name: "token URL with query", tokenURL: "https://sts.example.com/token?foo=bar"},
+		{name: "nil token client", tokenURL: "https://sts.example.com/token", nilClient: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tokenClient *tokenexchange.Client
+			var exchanges *atomic.Int32
+			if !tc.nilClient {
+				_, tokenClient, exchanges = tokenEndpoint(t, http.StatusOK, `{"access_token":"exchanged"}`)
+			}
+			leg := extproc.EgressTLSMITMFilterChainName
+			policy := replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", tc.tokenURL))
+			h := New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0, nil, tokenClient)
+			_, err := h.HandleRequestHeaders(context.Background(),
+				withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
+			wantStatus(t, err, envoy_type.StatusCode_InternalServerError)
+			if exchanges != nil && exchanges.Load() != 0 {
+				t.Errorf("%d exchanges, want 0", exchanges.Load())
+			}
+		})
+	}
+}
+
+func TestTokenExchangeCallerCanceledIsRequestTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tokenClient, err := tokenexchange.New("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		leg := extproc.EgressTLSMITMFilterChainName
+		client := &egressMockClient{
+			actor:    runningActor(),
+			policy:   replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", "https://sts.example.com/token")),
+			mintGate: make(chan struct{}),
+		}
+		h := New(client, nil, 0, nil, tokenClient)
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() {
+			synctest.Wait()
+			cancel()
+		}()
+		_, err = h.HandleRequestHeaders(ctx, withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
+		wantStatus(t, err, envoy_type.StatusCode_RequestTimeout)
+		time.Sleep(15 * time.Second)
+		close(client.mintGate)
+	})
 }
 
 // An entry with no source this gateway knows denies instead of asking the
@@ -511,4 +712,89 @@ func TestInjectionWithoutSourceDenied(t *testing.T) {
 			}
 		})
 	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// A token endpoint that never answers must be a retryable 503 within the
+// 4-second injection budget, before Envoy's 5-second ext_proc message_timeout
+// turns it into a 504.
+func TestTokenExchangeEndpointHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tokenClient := tokenexchange.NewForTest(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}))
+		leg := extproc.EgressTLSMITMFilterChainName
+		client := &egressMockClient{
+			actor:  runningActor(),
+			policy: replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", "https://sts.example.com/token")),
+		}
+		h := New(client, nil, 0, nil, tokenClient)
+		start := time.Now()
+		_, err := h.HandleRequestHeaders(context.Background(),
+			withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
+		wantStatus(t, err, envoy_type.StatusCode_ServiceUnavailable)
+		if took := time.Since(start); took >= 5*time.Second {
+			t.Errorf("denied after %v, want under the 5s ext_proc message_timeout", took)
+		}
+		// Let the detached broker exchange time out before exiting synctest.
+		time.Sleep(15 * time.Second)
+	})
+}
+
+func TestTokenExchangeBlocksLoopbackAddress(t *testing.T) {
+	tokenURL, _ := tokenEndpointFunc(t, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("loopback token endpoint should not have been contacted")
+		w.WriteHeader(http.StatusOK)
+	})
+	tokenClient, err := tokenexchange.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leg := extproc.EgressTLSMITMFilterChainName
+	client := &egressMockClient{
+		actor:  runningActor(),
+		policy: replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", tokenURL)),
+	}
+	h := New(client, nil, 0, nil, tokenClient)
+	_, err = h.HandleRequestHeaders(context.Background(),
+		withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
+	wantStatus(t, err, envoy_type.StatusCode_ServiceUnavailable)
+	var re *extproc.ReqError
+	if errors.As(err, &re) && re.Error() != deniedBody {
+		t.Errorf("denial body = %q, want %q", re.Error(), deniedBody)
+	}
+}
+
+// A subject JWT mint that never answers is a 503 within the injection budget
+// too.
+func TestTokenExchangeMintHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		tokenClient, err := tokenexchange.New("")
+		if err != nil {
+			t.Fatal(err)
+		}
+		const tokenURL = "https://sts.example.com/token"
+		leg := extproc.EgressTLSMITMFilterChainName
+		client := &egressMockClient{
+			actor:    runningActor(),
+			policy:   replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", tokenURL)),
+			mintGate: make(chan struct{}),
+		}
+		h := New(client, nil, 0, nil, tokenClient)
+		start := time.Now()
+		_, err = h.HandleRequestHeaders(context.Background(),
+			withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
+		wantStatus(t, err, envoy_type.StatusCode_ServiceUnavailable)
+		if took := time.Since(start); took >= 5*time.Second {
+			t.Errorf("denied after %v, want under the 5s ext_proc message_timeout", took)
+		}
+		// Let the broker's exchange time out before releasing the mint, so
+		// nothing goes on to dial the token URL.
+		time.Sleep(15 * time.Second)
+		close(client.mintGate)
+	})
 }

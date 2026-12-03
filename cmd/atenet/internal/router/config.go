@@ -192,6 +192,9 @@ type routerConfig struct {
 	// CredentialProvider with no Addresses leaves the injector disabled, so a
 	// request that needs an injection is denied. See egress.Handler.
 	CredentialProvider credentialProviderConfig
+	// TokenExchangeCAFile holds PEM certificates the egress gateway trusts for
+	// token exchange endpoints, in addition to the system roots.
+	TokenExchangeCAFile string
 
 	LogLevel    string
 	MetricsAddr string
@@ -329,6 +332,9 @@ func (c routerConfig) validate() error {
 	}
 	if c.EgressPolicyCacheTTL < 0 {
 		return fmt.Errorf("--egress-policy-cache-ttl must not be negative, got %s (0 disables the cache)", c.EgressPolicyCacheTTL)
+	}
+	if c.TokenExchangeCAFile != "" && !c.Mode.ServesEgress() {
+		return fmt.Errorf("--token-exchange-ca-file requires --mode=%s", ModeEgress)
 	}
 	if c.DrainDelay < 0 {
 		return fmt.Errorf("--drain-delay must not be negative, got %s", c.DrainDelay)
