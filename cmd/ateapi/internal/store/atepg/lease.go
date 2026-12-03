@@ -119,6 +119,8 @@ func (p *Persistence) cleanupExpiredLeases(ctx context.Context) (int64, error) {
 }
 
 func (p *Persistence) acquireLease(ctx context.Context, key, token string, ttl time.Duration) (bool, error) {
+
+	// The INSERT below runs on queryCtx, check ctx done first.
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return false, fmt.Errorf("acquiring lease for %q: %w", key, ctxErr)
 	}
