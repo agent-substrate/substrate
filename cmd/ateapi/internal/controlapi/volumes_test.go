@@ -569,9 +569,6 @@ func TestDeleteActorVolumes(t *testing.T) {
 			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{StorageClassName: "standard"}},
 		}},
 	}
-	scLister := &fakeStorageClassLister{storageClasses: map[string]*storagev1.StorageClass{
-		"standard": {ObjectMeta: metav1.ObjectMeta{Name: "standard"}, Provisioner: "mock"},
-	}}
 	referenced := []*ateapi.ActorExternalVolume{recordedVolume(base, "vol1")}
 
 	tests := []struct {
@@ -579,6 +576,10 @@ func TestDeleteActorVolumes(t *testing.T) {
 		volumes []*ateapi.ActorExternalVolume
 		// noTemplate deletes as when the actor's template is gone.
 		noTemplate bool
+		// noStorageClass deletes as when the template's StorageClass is gone.
+		noStorageClass bool
+		// storageClassErr is what looking up the StorageClass returns.
+		storageClassErr error
 		// records are the ExternalVolumes in the store beforehand.
 		records []*ateapi.ExternalVolume
 		// storageErr is what the plugin's DeleteVolume returns.
@@ -616,6 +617,21 @@ func TestDeleteActorVolumes(t *testing.T) {
 			volumes:    referenced,
 			noTemplate: true,
 			records:    []*ateapi.ExternalVolume{bareRecord(derived)},
+		},
+		{
+			name:           "leaves the storage of an unrecorded volume when the StorageClass is gone",
+			volumes:        referenced,
+			noStorageClass: true,
+			records:        []*ateapi.ExternalVolume{bareRecord(derived)},
+		},
+		{
+			// The lookup may work on a retry, so the record stays to try again.
+			name:            "keeps the record of an unrecorded volume when the StorageClass lookup fails",
+			volumes:         referenced,
+			storageClassErr: errors.New("storage class cache unavailable"),
+			records:         []*ateapi.ExternalVolume{bareRecord(derived)},
+			wantErr:         true,
+			wantRecords:     []string{derived},
 		},
 		{
 			name:    "a missing record is not an error",
@@ -673,6 +689,12 @@ func TestDeleteActorVolumes(t *testing.T) {
 				}
 			}
 			tt.store.externalVolumeStore = persistence
+			scLister := &fakeStorageClassLister{getErr: tt.storageClassErr}
+			if !tt.noStorageClass {
+				scLister.storageClasses = map[string]*storagev1.StorageClass{
+					"standard": {ObjectMeta: metav1.ObjectMeta{Name: "standard"}, Provisioner: "mock"},
+				}
+			}
 			template := tmpl
 			if tt.noTemplate {
 				template = nil

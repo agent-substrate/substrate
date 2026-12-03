@@ -52,12 +52,12 @@ func (w *ActorWorkflow) DeleteActor(ctx context.Context, actorRef resources.Acto
 	var errs []error
 	// Cleanup stays best-effort: an unresolvable template is recorded and
 	// the remaining steps run without it, like a missing one.
-	actorTemplate, err := resolveActorTemplate(ctx, w.store, actor)
-	if errors.Is(err, errActorTemplateNotFound) {
-		actorTemplate, err = nil, nil
+	actorTemplate, templateErr := resolveActorTemplate(ctx, w.store, actor)
+	if errors.Is(templateErr, errActorTemplateNotFound) {
+		actorTemplate, templateErr = nil, nil
 	}
-	if err != nil {
-		errs = append(errs, fmt.Errorf("while fetching actor template: %w", err))
+	if templateErr != nil {
+		errs = append(errs, fmt.Errorf("while fetching actor template: %w", templateErr))
 	}
 
 	var atletTerminatedErr, volumesDetachedErr error
@@ -82,7 +82,12 @@ func (w *ActorWorkflow) DeleteActor(ctx context.Context, actorRef resources.Acto
 		} else {
 			actor = released
 		}
-		if err := w.ensureVolumesDeleted(ctx, actor, actorTemplate); err != nil {
+		// Deleting a volume whose ID was never recorded needs the template.
+		// When the template could not be read, the volumes are left for the
+		// retry, so an unread template is not taken for a deleted one.
+		if templateErr != nil {
+			slog.WarnContext(ctx, "skipping deleting volumes because the actor template could not be read", slog.Any("actor", actorRef))
+		} else if err := w.ensureVolumesDeleted(ctx, actor, actorTemplate); err != nil {
 			errs = append(errs, fmt.Errorf("while deleting volumes: %w", err))
 		}
 	} else {

@@ -146,6 +146,26 @@ func recordActorVolumes(ctx context.Context, volumeStore externalVolumeStore, ac
 	return volumes, nil
 }
 
+// deleteUnprovisionedRecords deletes, best effort, the ExternalVolumes that
+// recordActorVolumes created or reused for actor: the ones under the derived
+// names of the volumes actor does not reference yet. A record that holds a CSI
+// volume is left alone.
+func deleteUnprovisionedRecords(ctx context.Context, volumeStore externalVolumeStore, actor *ateapi.Actor) {
+	for _, vol := range actor.GetStatus().GetExternalVolumes() {
+		if vol.GetExternalVolume() != nil {
+			continue
+		}
+		volumeRef := provisionedExternalVolumeRef(actor, vol.GetName())
+		record, err := volumeStore.GetExternalVolume(ctx, volumeRef)
+		if err == nil && record.GetStatus().GetCsi() == nil {
+			_, err = volumeStore.DeleteExternalVolume(ctx, volumeRef, store.Precondition{UID: record.GetMetadata().GetUid()})
+		}
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			slog.WarnContext(ctx, "Could not delete the ExternalVolume recorded for a deleted actor", slog.String("external_volume", volumeRef.String()), slog.Any("error", err))
+		}
+	}
+}
+
 // provisionActorVolumes provisions each of the actor's external volumes whose
 // ExternalVolume has no CSI volume yet, using the volume plugin of the
 // template volume's StorageClass, and records the result on the
@@ -279,7 +299,13 @@ func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLi
 			// CreateVolume may have run without its result being recorded.
 			// The volume's ID is then unknown, so try the name it was
 			// requested under, which some drivers use as the ID.
-			driver, volID = templateVolumeProvisioner(ctx, scLister, template, vol.GetName()), actorVolumeID(actorUID, vol.GetName())
+			driver, err = templateVolumeProvisioner(scLister, template, vol.GetName())
+			if err != nil {
+				// Keep the record, so a retry can still try the storage.
+				errs = append(errs, fmt.Errorf("failed to resolve the driver of unrecorded volume %q: %w", vol.GetName(), err))
+				continue
+			}
+			volID = actorVolumeID(actorUID, vol.GetName())
 		}
 		if driver != "" {
 			// TODO: Standardize volume plugin lookup and error handling across control plane
@@ -306,20 +332,25 @@ func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLi
 }
 
 // templateVolumeProvisioner returns the provisioner of the StorageClass that
-// the template's external volume volumeName names, or "" if it cannot be
-// resolved.
-func templateVolumeProvisioner(ctx context.Context, scLister storagev1listers.StorageClassLister, template *ateapi.ActorTemplate, volumeName string) string {
+// the template's external volume volumeName names. It returns "" when the
+// template is gone, does not have the volume, or names a StorageClass that
+// no longer exists, and an error when the StorageClass cannot be looked up.
+func templateVolumeProvisioner(scLister storagev1listers.StorageClassLister, template *ateapi.ActorTemplate, volumeName string) (string, error) {
 	for _, tVol := range template.GetVolumes() {
 		if tVol.GetName() != volumeName || tVol.GetExternal().GetTemplate() == nil {
 			continue
 		}
-		provisioner, err := storageClassProvisioner(scLister, tVol.GetExternal().GetTemplate().GetStorageClassName())
-		if err != nil {
-			slog.WarnContext(ctx, "Cannot resolve the StorageClass of an unrecorded volume, leaving its storage", slog.String("volume_name", volumeName), slog.Any("error", err))
+		scName := tVol.GetExternal().GetTemplate().GetStorageClassName()
+		sc, err := scLister.Get(scName)
+		if k8serrors.IsNotFound(err) {
+			return "", nil
 		}
-		return provisioner
+		if err != nil {
+			return "", fmt.Errorf("failed to get StorageClass %q: %w", scName, err)
+		}
+		return sc.Provisioner, nil
 	}
-	return ""
+	return "", nil
 }
 
 // getMountedActorVolumes filters the actor's volumes and returns only those that are declared and mounted in the ActorTemplate.

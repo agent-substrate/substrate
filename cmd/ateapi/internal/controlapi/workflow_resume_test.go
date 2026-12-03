@@ -2193,8 +2193,11 @@ func TestEnsureVolumesCreated(t *testing.T) {
 		// volumeTaken records the volume the plugin will create as another
 		// ExternalVolume beforehand.
 		volumeTaken bool
-		wantCode    codes.Code
-		wantCreates int
+		// actorDeleted deletes the actor after the workflow read it, as a
+		// delete that won the actor lease would.
+		actorDeleted bool
+		wantCode     codes.Code
+		wantCreates  int
 		// wantVolumeID is the volume ID on the actor's ExternalVolume
 		// afterwards. Empty means the record has no CSI volume.
 		wantVolumeID string
@@ -2206,6 +2209,7 @@ func TestEnsureVolumesCreated(t *testing.T) {
 		{name: "deleting actor gets no volume", state: ateapi.ActorState_ACTOR_STATE_DELETING, wantCode: codes.FailedPrecondition},
 		{name: "provisioned volume is not created again", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, provisioned: true, wantVolumeID: "disk-1", wantRecorded: true},
 		{name: "a failed provisioning keeps the reference to the record", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, volumeTaken: true, wantCode: codes.FailedPrecondition, wantCreates: 1, wantRecorded: true},
+		{name: "a deleted actor leaves no record behind", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, actorDeleted: true, wantCode: codes.NotFound},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2239,6 +2243,12 @@ func TestEnsureVolumesCreated(t *testing.T) {
 				}
 			}
 
+			if tt.actorDeleted {
+				if _, err := persistence.DeleteActor(ctx, actorRef, store.Precondition{}); err != nil {
+					t.Fatalf("DeleteActor: %v", err)
+				}
+			}
+
 			plugin := &createCountingVolumePlugin{}
 			w := &ActorWorkflow{
 				gates:          testGates,
@@ -2267,12 +2277,14 @@ func TestEnsureVolumesCreated(t *testing.T) {
 				}
 			}
 
-			stored, err := persistence.GetActor(ctx, actorRef)
-			if err != nil {
-				t.Fatalf("GetActor: %v", err)
-			}
-			if recorded := stored.GetStatus().GetExternalVolumes()[0].GetExternalVolume() != nil; recorded != tt.wantRecorded {
-				t.Errorf("stored volume references an ExternalVolume = %t, want %t", recorded, tt.wantRecorded)
+			if !tt.actorDeleted {
+				stored, err := persistence.GetActor(ctx, actorRef)
+				if err != nil {
+					t.Fatalf("GetActor: %v", err)
+				}
+				if recorded := stored.GetStatus().GetExternalVolumes()[0].GetExternalVolume() != nil; recorded != tt.wantRecorded {
+					t.Errorf("stored volume references an ExternalVolume = %t, want %t", recorded, tt.wantRecorded)
+				}
 			}
 			record, err := persistence.GetExternalVolume(ctx, recordRef)
 			if tt.wantRecorded {

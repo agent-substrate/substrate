@@ -239,6 +239,16 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 			return nil
 		})
 		if err != nil {
+			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrUIDConflict) {
+				// The actor was deleted since it was read, which takes losing
+				// its lease. Nothing would delete the records just created
+				// for it, and they would block DeleteAtespace.
+				//
+				// TODO(#1637): this is best effort. A crash before it still
+				// leaves the records. Revisit once an ExternalVolume is tied
+				// to its actor in the store.
+				deleteUnprovisionedRecords(ctx, w.store, actor)
+			}
 			return nil, nil, fmt.Errorf("while updating actor volumes: %w", actorWriteError(actorRef, precondition.UID, err))
 		}
 		actor = stored
