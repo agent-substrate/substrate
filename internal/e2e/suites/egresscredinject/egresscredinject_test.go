@@ -17,8 +17,9 @@
 // gateway's MITM leg resolve the credential through the
 // k8s-credential-provider and replace the actor's placeholder header with it
 // before re-originating upstream. The same rule also injects an actor JWT
-// minted by ateapi. See TestActorEgressCredentialInjection for the proof
-// structure and how to run this locally.
+// minted by ateapi, and another origin's rules inject a token the gateway
+// gets by RFC 8693 token exchange. See TestActorEgressCredentialInjection for
+// the proof structure and how to run this locally.
 package egresscredinject
 
 import (
@@ -54,6 +55,27 @@ var echoServer = e2e.ServiceDNSTLS(e2e.ServerPod{
 	ImportPath: "go.ate.dev/substrate/internal/e2e/fixtures/testserver",
 	Args:       []string{"http"},
 })
+
+// stsServer is a fake RFC 8693 token endpoint, testserver's POST /token, whose
+// /echoheaders also shows what the gateway injected. Its https and http rules
+// exchange actor JWTs at its /token.
+var stsServer = e2e.ServiceDNSTLS(e2e.ServerPod{
+	Name:       "sts",
+	ImportPath: "go.ate.dev/substrate/internal/e2e/fixtures/testserver",
+	Args:       []string{"http"},
+})
+
+// The sts rules replace exchangedTokenHeader with a token exchanged using a
+// subject JWT bound to tokenExchangeSubjectAudience and the RFC 8693 exchange
+// fields below.
+const (
+	exchangedTokenHeader         = "X-Exchanged-Token"
+	tokenExchangeSubjectAudience = "e2e-sts-jwt.ate.dev"
+	tokenExchangeAudience        = "e2e-api.ate.dev"
+	tokenExchangeResource        = "https://e2e-api.ate.dev/v1"
+	tokenExchangeScope           = "read"
+	tokenExchangeTenant          = "e2e-tenant"
+)
 
 // The hosts of the fail-closed cases.
 const (
@@ -100,12 +122,16 @@ var withPlaceholder = []string{
 //     secret and for a namespace outside the atespace's authorization
 //     (default-deny), 403 or 500 for a URI naming a provider this gateway
 //     does not serve — over HTTPS and plain HTTP alike.
+//   - token exchange: a fetch of the sts origin echoes the access token its
+//     /token issued for this actor's JWT, over HTTPS and plain HTTP. A
+//     dataplane without token exchange denies it with 403. ateapi rejects a
+//     policy with a reserved additional_parameters key.
 //
-// The echo origin runs in the cluster, so its HTTPS side needs the gateway to
-// trust the service-DNS signer its certificate comes from, which
-// hack/setup-e2e-egress-tls-kind.sh adds after the install. The install must
-// be made with the bundled provider, which deploys the k8s-credential-provider
-// and points the egress gateway at it. Locally:
+// The echo and sts origins run in the cluster, so the gateway has to trust
+// the service-DNS signer their certificates come from, for HTTPS and for
+// token exchange. hack/setup-e2e-egress-tls-kind.sh adds both after the
+// install. The install must be made with the bundled provider, which deploys
+// the k8s-credential-provider and points the egress gateway at it. Locally:
 //
 //	go run ./cmd/ate-setup --kind deploy atenet --credential-provider='{"name":"k8s.io"}'
 //	hack/setup-e2e-egress-tls-kind.sh
@@ -120,13 +146,14 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 	echo := e2e.DeployServerPod(t, ctx, echoServer)
 	// The name the service-DNS signer certifies.
 	echoHost := echo.SvcName()
+	stsHost := e2e.DeployServerPod(t, ctx, stsServer).SvcName()
 
 	e2e.ConfigureCredentialProvider(t)
 
 	probeNamespace, _ = e2e.DeployProbe(t, "egresscredinject", e2e.WithTrustBundle())
 
 	const id = "probe-credinject"
-	createAndResumeActor(t, ctx, clients, id, echoHost)
+	createAndResumeActor(t, ctx, clients, id, echoHost, stsHost)
 	waitForActorState(t, ctx, clients, id, ateapi.ActorState_ACTOR_STATE_RUNNING)
 	actor, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{
 		Actor: &ateapi.ObjectRef{Atespace: probeNamespace, Name: id},
@@ -173,6 +200,49 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 			}
 		})
 	}
+
+	withExchangePlaceholder := []string{"header=" + url.QueryEscape(exchangedTokenHeader+":"+placeholder)}
+	for _, scheme := range []string{"https", "http"} {
+		t.Run("token exchange/"+scheme, func(t *testing.T) {
+			origin := scheme + "://" + stsHost + "/echoheaders"
+			if !e2e.CurrentAtenetDataplane().InjectsExchangedTokens() {
+				if got := probeFetch(t, ctx, rc, id, origin, withExchangePlaceholder); got.Status != "403" {
+					t.Errorf("fetch of %s returned status %q (error %q), want 403 from a dataplane without token exchange", origin, got.Status, got.Error)
+				}
+				return
+			}
+			echoed := assertEchoedHeaders(t, "token exchange fetch", fetchEcho(t, ctx, rc, id, origin, withExchangePlaceholder))
+			// The fake endpoint encodes the subject JWT aud, exchange audience,
+			// actor sub, scope, resource, requested_token_type, and additional
+			// parameter into the token.
+			want := "Bearer exchanged." + tokenExchangeSubjectAudience + "." + tokenExchangeAudience + ".actor/" + probeNamespace + "/" + id + "." + tokenExchangeScope + "." + tokenExchangeResource + ".urn:ietf:params:oauth:token-type:access_token." + tokenExchangeTenant
+			if got := echoed[exchangedTokenHeader]; got != want {
+				t.Errorf("upstream received %s %q, want %q", exchangedTokenHeader, got, want)
+			}
+			unasked := assertEchoedHeaders(t, "token exchange fetch without placeholder", fetchEcho(t, ctx, rc, id, origin, nil))
+			if got, ok := unasked[exchangedTokenHeader]; ok {
+				t.Errorf("upstream received %s %q on a request that did not carry it, want none", exchangedTokenHeader, got)
+			}
+		})
+	}
+
+	t.Run("token exchange with a reserved additional parameter", func(t *testing.T) {
+		inj := tokenExchangeInjection("https://" + stsHost + "/token")
+		inj.TokenExchange.AdditionalParameters = []*ateapi.FormEntry{{Key: "subject_token", Value: "forged"}}
+		rule := e2e.EgressAllowHTTPS(stsHost)
+		rule.Https.Effects = &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{inj}}
+		ref := &ateapi.ObjectRef{Atespace: probeNamespace, Name: id + "-rejected"}
+		_, err := clients.SubstrateAPI.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{
+			Actor: ref,
+			EgressPolicy: &ateapi.EgressPolicy{
+				Metadata: &ateapi.ResourceMetadata{Atespace: probeNamespace, Name: resources.SingletonName},
+				Rules:    []*ateapi.EgressRule{rule},
+			},
+		})
+		if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "additional_parameters") {
+			t.Errorf("CreateActorEgressPolicy with reserved additional_parameters key: %v, want InvalidArgument mentioning additional_parameters", err)
+		}
+	})
 
 	// Fail closed: each of these rules names a credential that cannot be
 	// injected, and the denial must be the mapped status, not a request that
@@ -357,8 +427,9 @@ func probeFetch(t *testing.T, ctx context.Context, rc *e2e.RouterClient, id, ori
 
 // createAndResumeActor first deletes any actor left by an earlier run, since
 // actor records outlive the fixture namespace. echoHost is the echo origin's
-// name, whose rules inject a credential the provider resolves.
-func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Clients, id, echoHost string) {
+// name, whose rules inject a credential the provider resolves, and stsHost is
+// the sts origin's, whose rules inject an exchanged token.
+func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Clients, id, echoHost, stsHost string) {
 	t.Helper()
 	ref := &ateapi.ObjectRef{Atespace: probeNamespace, Name: id}
 	// NotFound is the normal case on a fresh run. Other errors don't stop the
@@ -389,7 +460,15 @@ func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Client
 	echoHTTPSRule.Https.Effects.ReplaceHeaders = append(echoHTTPSRule.Https.Effects.ReplaceHeaders, actorJWTInjection())
 	echoHTTPRule := e2e.EgressInjectHeaderHTTP("Authorization", "Bearer ", e2e.CredentialInjectionURI, echoHost, echoHost+".cluster.local")
 	echoHTTPRule.Http.Effects.ReplaceHeaders = append(echoHTTPRule.Http.Effects.ReplaceHeaders, actorJWTInjection())
-	rules := []*ateapi.EgressRule{echoHTTPSRule, echoHTTPRule}
+	// Both the https and http rules exchange at sts's /token.
+	// The .cluster.local name is what the actor's resolver asks for through the
+	// cluster DNS search path, and actor DNS answers only names a rule allows.
+	stsHosts := []string{stsHost, stsHost + ".cluster.local"}
+	stsHTTPSRule, stsHTTPRule := e2e.EgressAllowHTTPS(stsHosts...), e2e.EgressAllowHTTP(stsHosts...)
+	stsEffect := &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{tokenExchangeInjection("https://" + stsHost + "/token")}}
+	stsHTTPSRule.Https.Effects = stsEffect
+	stsHTTPRule.Http.Effects = stsEffect
+	rules := []*ateapi.EgressRule{echoHTTPSRule, echoHTTPRule, stsHTTPSRule, stsHTTPRule}
 	for _, credential := range []struct {
 		host string
 		uri  string
@@ -416,6 +495,25 @@ func actorJWTInjection() *ateapi.CredentialHeader {
 		ActorJwt: &ateapi.ActorJwtSource{
 			Audiences:         []string{actorJWTAudience},
 			ExpirationSeconds: actorJWTLifetime,
+		},
+	}
+}
+
+func tokenExchangeInjection(tokenURL string) *ateapi.CredentialHeader {
+	return &ateapi.CredentialHeader{
+		Header: exchangedTokenHeader,
+		Prefix: "Bearer ",
+		TokenExchange: &ateapi.TokenExchangeSource{
+			TokenUrl: tokenURL,
+			SubjectActorJwt: &ateapi.ActorJwtSource{
+				Audiences:         []string{tokenExchangeSubjectAudience},
+				ExpirationSeconds: actorJWTLifetime,
+			},
+			Resources:            []string{tokenExchangeResource},
+			Audiences:            []string{tokenExchangeAudience},
+			Scopes:               []string{tokenExchangeScope},
+			RequestedTokenType:   "urn:ietf:params:oauth:token-type:access_token",
+			AdditionalParameters: []*ateapi.FormEntry{{Key: "tenant", Value: tokenExchangeTenant}},
 		},
 	}
 }

@@ -216,12 +216,11 @@ each step and what to do about a compromised key.
   receives the token. An upstream that echoes request headers hands the token
   back to the actor. A relying party should check `sub` or `actor.ate.dev` as
   well as `aud`.
-- **No built-in cloud token exchange.** Cloud token exchange endpoints take
-  the JWT as a request parameter, and the gateway only replaces headers, so the
-  gateway can't trade an actor JWT for cloud credentials itself
-  ([#1661](https://github.com/agent-substrate/substrate/issues/1661)). A
-  custom credential provider can; see
-  [Actor → Cloud](../security/identity.md#actor--cloud).
+- **Token exchange is limited.** The gateway can trade an actor JWT for a
+  token at an RFC 8693 endpoint, such as Google Cloud STS (see
+  [Token exchange](egress-credential-injection.md#token-exchange)), but it
+  sends no client credentials or `actor_token`, so endpoints that require
+  client authentication or delegation chains aren't supported.
 - **A recreated actor can get a stale UID.** The gateway caches tokens by actor
   name. For up to two thirds of a token's lifetime after an actor is recreated,
   the gateway can inject a token whose `actorUID` names the old actor
