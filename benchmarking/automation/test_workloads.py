@@ -167,19 +167,27 @@ class GluttonNodeTest(unittest.TestCase):
     def test_install_builds_the_image_and_applies_the_template(self):
         with mock.patch.dict(os.environ, {"KO_DOCKER_REPO": "repo"}), \
              mock.patch.object(glutton_node, "build_and_push", side_effect=lambda image, _: image) as build, \
+             mock.patch.object(glutton_node, "run", return_value=mock.Mock(
+                 stdout="other/glutton-node@sha256:aa\nrepo/glutton-node@sha256:bb\n")), \
              mock.patch("actortemplates.apply") as apply:
             glutton_node.install({"actorMemory": "1Gi", "actorCPU": "1.5", "workerWaitTimeout": 900})
-        image = f"repo/glutton-node:{glutton_node.source_hash()}"
-        build.assert_called_once_with(image, "benchmarking/workloads/glutton-node/Dockerfile")
+        build.assert_called_once_with(
+            f"repo/glutton-node:{glutton_node.source_hash()}", "benchmarking/workloads/glutton-node/Dockerfile"
+        )
         (manifest,), timeout = apply.call_args.args
         self.assertEqual(timeout, 900)
         self.assertNotIn("${", manifest)
         template = yaml.safe_load(manifest)
         self.assertEqual(template["metadata"]["name"], "glutton-node")
         container = template["containers"][0]
-        self.assertEqual(container["image"], image)
+        self.assertEqual(container["image"], "repo/glutton-node@sha256:bb")
         self.assertIn("--max-old-space-size=1024", container["command"])
         self.assertEqual(template["resources"]["limits"], {"cpuMillicores": "1500", "memoryBytes": str(2**30)})
+
+    def test_no_pushed_digest(self):
+        with mock.patch.object(glutton_node, "run", return_value=mock.Mock(stdout="")), \
+             self.assertRaisesRegex(RuntimeError, "no repo/glutton-node digest"):
+            glutton_node.pushed_digest("repo/glutton-node", "repo/glutton-node:t")
 
     def test_uninstall_and_sweep_delete_the_template(self):
         for call in (lambda: glutton_node.uninstall({}), glutton_node.sweep):
