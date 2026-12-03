@@ -79,7 +79,7 @@ func injectionHandlerFor(policy *ateapi.EgressPolicy, provider credprovider.Cred
 		providers = map[string]credprovider.CredentialProviderClient{providerName: provider}
 	}
 	client := &egressMockClient{actor: runningActor(), policy: policy}
-	return New(client, nil, 0, providers, actorjwt.New(client), nil)
+	return New(client, nil, 0, providers, actorjwt.New(client), nil, nil)
 }
 
 // withAuthorization adds the placeholder authorization header the sample
@@ -153,7 +153,7 @@ func TestInjectionPicksProviderByName(t *testing.T) {
 	k8s := &fakeProvider{resp: bearerTokenResponse("from-k8s")}
 	vault := &fakeProvider{resp: bearerTokenResponse("from-vault")}
 	h := New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0,
-		map[string]credprovider.CredentialProviderClient{"k8s": k8s, "vault": vault}, nil, nil)
+		map[string]credprovider.CredentialProviderClient{"k8s": k8s, "vault": vault}, nil, nil, nil)
 
 	md := withAuthorization(innerMetadata(extproc.EgressTLSMITMFilterChainName, "GET", "api.example.com", nil))
 	md.Headers["x-api-key"] = "placeholder"
@@ -185,7 +185,7 @@ func TestInjectionCatchAllProvider(t *testing.T) {
 
 	catchAll := &fakeProvider{resp: bearerTokenResponse("s3cr3t")}
 	h := New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0,
-		map[string]credprovider.CredentialProviderClient{"": catchAll}, nil, nil)
+		map[string]credprovider.CredentialProviderClient{"": catchAll}, nil, nil, nil)
 	if _, err := h.HandleRequestHeaders(context.Background(), md()); err != nil {
 		t.Fatalf("HandleRequestHeaders with a lone \"\" provider: %v", err)
 	}
@@ -196,7 +196,7 @@ func TestInjectionCatchAllProvider(t *testing.T) {
 	catchAll = &fakeProvider{resp: bearerTokenResponse("s3cr3t")}
 	k8s := &fakeProvider{resp: bearerTokenResponse("s3cr3t")}
 	h = New(&egressMockClient{actor: runningActor(), policy: policy}, nil, 0,
-		map[string]credprovider.CredentialProviderClient{"": catchAll, injectionProviderName: k8s}, nil, nil)
+		map[string]credprovider.CredentialProviderClient{"": catchAll, injectionProviderName: k8s}, nil, nil, nil)
 	if _, err := h.HandleRequestHeaders(context.Background(), md()); err != nil {
 		t.Fatalf("HandleRequestHeaders with a \"\" provider next to another: %v", err)
 	}
@@ -404,7 +404,7 @@ func TestActorJWTInjection(t *testing.T) {
 				actorJWTHeader("authorization"),
 				&ateapi.CredentialHeader{Header: "x-api-key", CredentialUri: "ate-secret://k8s/default/token"},
 			)}
-			h := New(client, nil, 0, nil, actorjwt.New(client), nil)
+			h := New(client, nil, 0, nil, actorjwt.New(client), nil, nil)
 
 			res, err := h.HandleRequestHeaders(context.Background(),
 				withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
@@ -439,7 +439,7 @@ func TestActorJWTInjection(t *testing.T) {
 
 func TestActorJWTInjectionSkippedWithoutHeader(t *testing.T) {
 	client := &egressMockClient{actor: runningActor(), policy: replaceHeadersPolicy(extproc.EgressTLSMITMFilterChainName, actorJWTHeader("authorization"))}
-	h := New(client, nil, 0, nil, actorjwt.New(client), nil)
+	h := New(client, nil, 0, nil, actorjwt.New(client), nil, nil)
 	res, err := h.HandleRequestHeaders(context.Background(),
 		innerMetadata(extproc.EgressTLSMITMFilterChainName, "GET", "api.example.com", nil))
 	if err != nil {
@@ -477,7 +477,7 @@ func TestActorJWTInjectionDenials(t *testing.T) {
 						policy:  replaceHeadersPolicy(leg, actorJWTHeader(header)),
 						mintErr: tc.mintErr,
 					}
-					h := New(mock, nil, 0, nil, actorjwt.New(mock), nil)
+					h := New(mock, nil, 0, nil, actorjwt.New(mock), nil, nil)
 					md := innerMetadata(leg, "GET", "api.example.com", nil)
 					md.Headers[header] = "placeholder"
 					_, err := h.HandleRequestHeaders(context.Background(), md)
@@ -563,7 +563,7 @@ func tokenExchangeHeader(header, tokenURL string) *ateapi.CredentialHeader {
 
 func newTokenExchangeHandler(client ateapi.ControlClient, tokenClient *tokenexchange.Client) *Handler {
 	minter := actorjwt.New(client)
-	return New(client, nil, 0, nil, minter, tokenexchange.NewBroker(minter, tokenClient))
+	return New(client, nil, 0, nil, minter, tokenexchange.NewBroker(minter, tokenClient), nil)
 }
 
 func TestTokenExchangeInjection(t *testing.T) {

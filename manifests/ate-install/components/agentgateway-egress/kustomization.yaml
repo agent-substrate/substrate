@@ -48,6 +48,8 @@ patches:
               $patch: delete
             - name: ca-state
               $patch: delete
+            - name: client-cert-sds
+              $patch: delete
   - target:
       version: v1
       kind: ConfigMap
