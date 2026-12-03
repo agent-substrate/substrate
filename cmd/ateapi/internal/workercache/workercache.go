@@ -83,12 +83,14 @@ func notify(handlers []func(*ateapi.Worker), workers ...*ateapi.Worker) {
 	}
 }
 
-// New creates a Cache backed by a given store. relistInterval controls how
-// often the cache performs a full ListWorkers to recover from state drifts
-// caused by missing WorkerWatch events (jittered up to +20% to avoid
-// synchronized relists across replicas). A non-positive relistInterval disables
-// periodic relists.
+// New creates a Cache backed by a given store. relistInterval must be positive
+// and controls how often the cache performs a full ListWorkers to recover from
+// state drifts caused by missing WorkerWatch events (jittered up to +20% to
+// avoid synchronized relists across replicas).
 func New(store workerListWatcher, relistInterval time.Duration) *Cache {
+	if relistInterval <= 0 {
+		panic(fmt.Sprintf("workercache: relistInterval must be positive, got %v", relistInterval))
+	}
 	return &Cache{
 		store:          store,
 		relistInterval: relistInterval,
@@ -208,15 +210,8 @@ func (c *Cache) nextRelistDelay() time.Duration {
 }
 
 func (c *Cache) watchEvents(ctx context.Context, watch *store.WorkerWatch) {
-	var (
-		timer   *time.Timer
-		relistC <-chan time.Time
-	)
-	if c.relistInterval > 0 {
-		timer = time.NewTimer(c.nextRelistDelay())
-		defer timer.Stop()
-		relistC = timer.C
-	}
+	timer := time.NewTimer(c.nextRelistDelay())
+	defer timer.Stop()
 	for {
 		select {
 		case event, ok := <-watch.Events:
@@ -234,13 +229,11 @@ func (c *Cache) watchEvents(ctx context.Context, watch *store.WorkerWatch) {
 				c.ready.Store(true)
 				// resync just completed a full relist; push the next periodic
 				// relist out by a fresh jittered interval.
-				if timer != nil {
-					timer.Reset(c.nextRelistDelay())
-				}
+				timer.Reset(c.nextRelistDelay())
 			} else {
 				c.applyEvent(event)
 			}
-		case <-relistC:
+		case <-timer.C:
 			if err := c.relist(ctx); err != nil {
 				slog.WarnContext(ctx, "worker cache: periodic relist failed", slog.Any("err", err))
 			}
