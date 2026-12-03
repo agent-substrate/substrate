@@ -289,6 +289,7 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 		AdditionalEgressExtprocService: r.String("atenet.egress.additionalExtprocService"),
 		EgressUpstreamCABundle:         parseEgressUpstreamCABundle(r.String("atenet.egress.upstreamCABundleConfigMap")),
 		CredentialProviderJSON:         r.String("atenet.egress.credentialProvider"),
+		TokenExchangeCAConfigMap:       r.String("atenet.egress.tokenExchangeCAConfigMap"),
 		AnthropicAPIKey:                r.String("demo.anthropicAPIKey"),
 		OtlpEndpoint:                   r.String("otlpEndpoint"),
 		APILogLevel:                    r.String("ateapi.logLevel"),
@@ -488,6 +489,16 @@ func validateResolved(cfg *Config, r *Resolved) error {
 		if cfg.Router != RouterEnvoy {
 			return &ConflictError{A: bundle, B: dataplane,
 				Why: "an egress upstream CA bundle requires dataplane " + RouterEnvoy}
+		}
+	}
+	if cfg.TokenExchangeCAConfigMap != "" {
+		ca, _ := r.Value("atenet.egress.tokenExchangeCAConfigMap")
+		if len(validation.IsDNS1123Subdomain(cfg.TokenExchangeCAConfigMap)) != 0 {
+			return &InvalidError{Value: ca, Want: "a ConfigMap name"}
+		}
+		if cfg.Router != RouterEnvoy {
+			return &ConflictError{A: ca, B: dataplane,
+				Why: "token exchange requires dataplane " + RouterEnvoy}
 		}
 	}
 	// A gate the components do not know makes each of them refuse to start, so

@@ -102,6 +102,9 @@ func (e *Env) DeployAteSystem(ctx context.Context, opts DeployOptions) error {
 	if err := e.requireNoWorkerPods(ctx); err != nil {
 		return err
 	}
+	if err := e.requireTokenExchangeCA(ctx); err != nil {
+		return err
+	}
 	var microvmPrep *microVMPrepared
 	if microvm {
 		microvmPrep, err = e.prepareMicroVMDeps(ctx)
@@ -654,6 +657,9 @@ func (e *Env) DeployAtenet(ctx context.Context) error {
 	// The router and the credential provider are applied ahead of the egress
 	// gateway, so check its upstream CA bundle before any of them.
 	if err := e.checkEgressUpstreamCABundle(ctx); err != nil {
+		return err
+	}
+	if err := e.requireTokenExchangeCA(ctx); err != nil {
 		return err
 	}
 	if err := e.EnsureCRDs(ctx); err != nil {
