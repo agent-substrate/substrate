@@ -875,6 +875,7 @@ message CredentialHeader {
   //
   // +k8s:optional
   // +k8s:unionMember
+  // +k8s:maxLength=1024
   // +k8s:customValidation # format
   string credential_uri = 3;
 

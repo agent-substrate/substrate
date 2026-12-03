@@ -45,6 +45,9 @@ const ProviderName = "k8s.io"
 // uriScheme is the only scheme a credential URI may carry.
 const uriScheme = "ate-secret"
 
+// maxURILength matches the API's cap on CredentialHeader.credential_uri.
+const maxURILength = 1024
+
 // secretFetchTimeout caps one Secret read. The read runs detached from the
 // caller's context, so it needs a deadline of its own. It matches
 // injectionTimeout in atenet-egress, which caps the whole fetch.
@@ -73,6 +76,9 @@ type SecretRef struct {
 // ParseURI parses a ate-secret:// URI of the kubernetes.io provider. It
 // rejects any other scheme or provider name.
 func ParseURI(raw string) (SecretRef, error) {
+	if len(raw) > maxURILength {
+		return SecretRef{}, fmt.Errorf("credential URI is %d characters, more than %d", len(raw), maxURILength)
+	}
 	u, err := url.Parse(raw)
 	if err != nil {
 		return SecretRef{}, fmt.Errorf("parsing credential URI %q: %w", raw, err)
@@ -82,6 +88,9 @@ func ParseURI(raw string) (SecretRef, error) {
 	}
 	if u.Host != ProviderName {
 		return SecretRef{}, fmt.Errorf("credential URI %q: provider is %q, this provider serves %q", raw, u.Host, ProviderName)
+	}
+	if u.User != nil {
+		return SecretRef{}, fmt.Errorf("credential URI %q: userinfo is not allowed", raw)
 	}
 	// The grammar is scheme/host/path only; a query or fragment means the caller
 	// assumed a syntax this provider does not honor, so reject it rather than
@@ -94,10 +103,13 @@ func ParseURI(raw string) (SecretRef, error) {
 		return SecretRef{}, fmt.Errorf("credential URI %q: path must not contain percent-encoding", raw)
 	}
 
-	segments := strings.Split(strings.Trim(u.Path, "/"), "/")
+	segments := strings.Split(strings.TrimPrefix(u.Path, "/"), "/")
 	for i, s := range segments {
-		if s == "" {
+		switch s {
+		case "":
 			return SecretRef{}, fmt.Errorf("credential URI %q: empty path segment %d", raw, i)
+		case ".", "..":
+			return SecretRef{}, fmt.Errorf("credential URI %q: dot segment %d is not allowed", raw, i)
 		}
 	}
 
