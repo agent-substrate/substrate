@@ -239,7 +239,11 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 			return nil
 		})
 		if err != nil {
-			if errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrUIDConflict) {
+			// The actor is read again because the store behind the workflow
+			// maps the write's errors, so they do not say whether the actor
+			// is gone.
+			current, getErr := w.store.GetActor(ctx, actorRef)
+			if errors.Is(getErr, store.ErrNotFound) || (getErr == nil && current.GetMetadata().GetUid() != actor.GetMetadata().GetUid()) {
 				// The actor was deleted since it was read, which takes losing
 				// its lease. Nothing would delete the records just created
 				// for it, and they would block DeleteAtespace.

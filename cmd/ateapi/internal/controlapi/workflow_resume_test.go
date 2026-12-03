@@ -2250,13 +2250,16 @@ func TestEnsureVolumesCreated(t *testing.T) {
 			}
 
 			plugin := &createCountingVolumePlugin{}
+			scLister := &fakeStorageClassLister{storageClasses: map[string]*storagev1.StorageClass{
+				"sc": {ObjectMeta: metav1.ObjectMeta{Name: "sc"}, Provisioner: "mock"},
+			}}
 			w := &ActorWorkflow{
-				gates:          testGates,
-				store:          persistence,
-				pluginRegistry: &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{"mock": plugin}},
-				storageClassLister: &fakeStorageClassLister{storageClasses: map[string]*storagev1.StorageClass{
-					"sc": {ObjectMeta: metav1.ObjectMeta{Name: "sc"}, Provisioner: "mock"},
-				}},
+				gates: testGates,
+				// The store the server runs the workflow over. It maps the errors
+				// of an actor write, which the raw store does not.
+				store:              newServiceImpl(persistence, scLister, testGates),
+				pluginRegistry:     &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{"mock": plugin}},
+				storageClassLister: scLister,
 			}
 
 			_, volumes, err := w.ensureVolumesCreated(ctx, actorRef, actor, tmpl)
