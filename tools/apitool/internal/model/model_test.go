@@ -434,6 +434,82 @@ message Widget {
 	}
 }
 
+func TestBuild_LegacyPreviewGate(t *testing.T) {
+	t.Run("parsed when proto has no field annotation extension", func(t *testing.T) {
+		got := buildAPI(t, `
+message Widget {
+  // Plain field.
+  string plain = 1;
+
+  // Gated field.
+  //
+  // +ate:preview=ExternalVolumes
+  // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
+  string gated = 2;
+
+  // Gated field with a directive note.
+  //
+  // +ate:preview=GoldenEgressPolicy # server and client opt-in
+  string gated_with_note = 3;
+
+  // Directive inside an internal note is ignored.
+  //
+  // (-- +ate:preview=Fake --)
+  string internal_note = 4;
+}
+`)
+		fields := got.MessagesByFullName()["fixture.Widget"].Fields
+		want := []*model.FieldPreviewGate{
+			nil,
+			{Name: "ExternalVolumes"},
+			{Name: "GoldenEgressPolicy"},
+			nil,
+		}
+		gotGates := make([]*model.FieldPreviewGate, len(fields))
+		for i, f := range fields {
+			gotGates[i] = f.PreviewGate
+		}
+		if diff := cmp.Diff(want, gotGates); diff != "" {
+			t.Errorf("legacy preview gates mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("ignored when proto declares field annotation extension", func(t *testing.T) {
+		got := buildAPI(t, `
+import "google/protobuf/descriptor.proto";
+
+extend google.protobuf.FieldOptions {
+  FieldAnnotation field = 50000;
+}
+message FieldAnnotation {
+  FieldPreviewGate preview_gate = 1;
+}
+message FieldPreviewGate {
+  string name = 1;
+  bool allow_when_disabled = 2;
+}
+message Widget {
+  // Legacy comment directive on a newer schema.
+  //
+  // +ate:preview=ExternalVolumes
+  string legacy_only = 1;
+
+  // Annotated field.
+  string annotated = 2 [ (field).preview_gate.name = "GoldenEgressPolicy" ];
+}
+`)
+		fields := got.MessagesByFullName()["fixture.Widget"].Fields
+		want := []*model.FieldPreviewGate{
+			nil,
+			{Name: "GoldenEgressPolicy"},
+		}
+		gotGates := []*model.FieldPreviewGate{fields[0].PreviewGate, fields[1].PreviewGate}
+		if diff := cmp.Diff(want, gotGates); diff != "" {
+			t.Errorf("preview gates mismatch (-want +got):\n%s", diff)
+		}
+	})
+}
+
 func TestBuild_UnknownAnnotation(t *testing.T) {
 	for _, tc := range []struct {
 		name, extensionNumber, pluralNumber string
