@@ -233,9 +233,9 @@ the kernel's 128 KiB read ahead, the same pool gave a first resume of
 options cost about 9 ms per mount here, because this workload reads no files.
 They are the Filestore recommendation for workloads that read and write data.
 
-Environment: Substrate at `905e2a65`, gVisor `release-20261102.0`,
-`c3-standard-4` nodes in `us-west1-c` (two infra, one worker), Filestore agent
-volumes from a zone aware pool with the
+Environment: Substrate at `94e0a26a` with `7be78c4c` applied, gVisor
+`release-20261102.0`, `c3-standard-4` nodes in `us-west1-c` (two infra, one
+worker), Filestore agent volumes from a zone aware pool with the
 [reference layout](manifests/backends/filestore/README.md#2-create-a-volume-pool),
 `mount-options: vers=3,proto=tcp,mountproto=tcp,nolock,nconnect=8,rsize=524288,wsize=524288,actimeo=60`,
 and a 16 MiB read ahead (`read_ahead_kb=16384`).
@@ -293,9 +293,9 @@ The free memory that the kubelet summary API reports stopped falling at about
 3.2 GiB after 600 actors, so the `MIN_FREE_MIB` check never stopped the run.
 The working set column shows the node filling up.
 
-Environment: Substrate at `905e2a65`, gVisor `release-20261102.0`, one worker
-on one `c3-standard-4` in `us-west1-c` plus two infra nodes, and the same pool,
-StorageClass and read ahead as scenario 1.
+Environment: Substrate at `94e0a26a` with `7be78c4c` applied, gVisor
+`release-20261102.0`, one worker on one `c3-standard-4` in `us-west1-c` plus two
+infra nodes, and the same pool, StorageClass and read ahead as scenario 1.
 
 ## Troubleshooting
 
