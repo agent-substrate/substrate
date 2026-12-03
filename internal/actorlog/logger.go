@@ -13,14 +13,14 @@
 // limitations under the License.
 
 // Package actorlog provides structured JSON logging for actor sandboxes shared
-// by the gVisor and micro-VM worker runtimes. It forwards an actor container's
+// by the gVisor and microVM worker runtimes. It forwards an actor container's
 // stdout/stderr to the worker pod's stdout, annotated with the ate.* identity
 // labels from internal/ateattr, and emits synthetic actor lifecycle events.
 //
-// Only the lifecycle events carry trace context: one forwarder goroutine covers a
-// whole container stream, so it cannot tell which request produced a given line.
-// An actor emitting its own trace_id/span_id keeps them, verbatim like the rest of
-// its fields, unless the line exceeds maxLineBytes and is logged as text chunks.
+// The logger attaches trace context only to lifecycle events. A forwarder
+// goroutine covers a whole container stream and cannot tell which request
+// produced a given line. Actor-supplied trace_id/span_id fields pass through
+// unless the line exceeds maxLineBytes and is logged as text chunks.
 package actorlog
 
 import (
@@ -37,6 +37,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"go.ate.dev/substrate/internal/ateattr"
@@ -113,20 +114,20 @@ func (al *ActorLogger) StartJSONLogPipe(a resources.ActorAttribution, containerN
 		return nil, err
 	}
 	go func() {
-		al.WrapContainerLogs(pr, a, containerName)
+		al.WrapContainerLogs(pr, a, containerName, "")
 		pr.Close()
 	}()
 	return pw, nil
 }
 
-// maxLineBytes is the largest line WrapContainerLogs parses as JSON.
-// Longer lines become plain-text chunks of at most this size, preserving UTF-8.
-const maxLineBytes = 64 << 10
+// maxLineBytes bounds the unencoded size of a structured line or text chunk.
+// JSON escaping can expand a text chunk sixfold, so leave room for metadata.
+const maxLineBytes = 32 << 10
 
 // WrapContainerLogs reads log lines from r, parses them, and logs them in a unified
-// structured format. containerName is added as the ate.actor.container.name label
-// so multi-container actors can be demultiplexed.
-func (al *ActorLogger) WrapContainerLogs(r io.Reader, a resources.ActorAttribution, containerName string) {
+// structured format. containerName is added as the ate.actor.container.name label.
+// stream is stdout or stderr, or empty when the two share a pipe.
+func (al *ActorLogger) WrapContainerLogs(r io.Reader, a resources.ActorAttribution, containerName, stream string) {
 	rdr := bufio.NewReader(r)
 	var line []byte
 	// split is set once a chunk of the current line has been logged.
@@ -150,7 +151,7 @@ func (al *ActorLogger) WrapContainerLogs(r io.Reader, a resources.ActorAttributi
 					break
 				}
 			}
-			al.logLine(line[:n], a, containerName, false, true)
+			al.logLine(line[:n], a, containerName, stream, false, true)
 			line = line[:copy(line, line[n:])]
 			split = true
 		}
@@ -158,7 +159,7 @@ func (al *ActorLogger) WrapContainerLogs(r io.Reader, a resources.ActorAttributi
 		end := err != nil && !errors.Is(err, bufio.ErrBufferFull)
 		if eol || end {
 			if len(line) > 0 {
-				al.logLine(line, a, containerName, !split, false)
+				al.logLine(line, a, containerName, stream, !split, false)
 			}
 			line, split = line[:0], false
 		}
@@ -170,7 +171,7 @@ func (al *ActorLogger) WrapContainerLogs(r io.Reader, a resources.ActorAttributi
 
 // logLine merges a JSON object into the record when parse is set. Otherwise it
 // writes the line as text. If partial is set, more chunks follow for this line.
-func (al *ActorLogger) logLine(line []byte, a resources.ActorAttribution, containerName string, parse, partial bool) {
+func (al *ActorLogger) logLine(line []byte, a resources.ActorAttribution, containerName, stream string, parse, partial bool) {
 	var m map[string]any
 	if parse {
 		m = parseJSONObject(line)
@@ -200,8 +201,14 @@ func (al *ActorLogger) logLine(line []byte, a resources.ActorAttribution, contai
 		envelope = m
 	}
 
+	// The forwarder sets the stream, even if the actor supplied the field.
+	if stream != "" {
+		envelope[string(semconv.LogIostreamKey)] = stream
+	} else {
+		delete(envelope, string(semconv.LogIostreamKey))
+	}
 	if partial {
-		envelope["ate.log.partial"] = true
+		envelope[string(ateattr.LogPartialKey)] = true
 	}
 	al.write(envelope)
 }

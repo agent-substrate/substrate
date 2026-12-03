@@ -156,6 +156,7 @@ func TestKeySpellings(t *testing.T) {
 		{TemplateAtespaceKey, "ate.template.atespace"},
 		{ActorVersionKey, "ate.actor.version"},
 		{ActorStateKey, "ate.actor.state"},
+		{LogPartialKey, "ate.log.partial"},
 		{ActorOperationNameKey, "ate.actor.operation.name"},
 		{WorkerPoolNamespaceKey, "ate.workerpool.namespace"},
 		{WorkerPoolNameKey, "ate.workerpool.name"},
