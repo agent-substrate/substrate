@@ -16,6 +16,7 @@ package authz
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +36,21 @@ const (
 	scopeProbeSuffix = "__ate_scope_probe__"
 )
 
+type typeRelation struct {
+	objectType string
+	relation   string
+}
+
+// nonScopeCacheableRelations lists (type, relation) pairs that resolve through
+// a per-object edge (such as scheduled_worker) rather than purely structural
+// scope parents (parent_atespace / parent_global). Shared with
+// TestModelHasNoNonMonotonicRewrites so any new per-object TupleToUserset in
+// model.fga fails tests unless explicitly exempted here.
+var nonScopeCacheableRelations = map[typeRelation]struct{}{
+	{objectType: "actor", relation: "host_node"}:                        {},
+	{objectType: "actor", relation: "can_mint_worker_actor_credential"}: {},
+}
+
 type scopeCheckKey struct {
 	kind     string
 	user     string
@@ -42,9 +58,15 @@ type scopeCheckKey struct {
 	scopeObj string
 }
 
+type scopeFlightKey struct {
+	key        scopeCheckKey
+	generation uint64
+}
+
 type scopeCheckEntry struct {
 	generation uint64
 	expiresAt  time.Time
+	allowed    bool
 }
 
 // Authorizer is the read-only policy decision point that evaluates runtime
@@ -73,11 +95,11 @@ type Authorizer struct {
 	// limited to its own relations, so it doesn't delete them.
 	systemPrincipals map[string][]string
 
-	cache        *checkCache
-	scopeMu      sync.RWMutex
-	scopeAllowed map[scopeCheckKey]scopeCheckEntry
-	flightMu     sync.Mutex
-	flights      map[scopeCheckKey]*scopeFlight
+	cache      *checkCache
+	scopeMu    sync.RWMutex
+	scopeCache map[scopeCheckKey]scopeCheckEntry
+	flightMu   sync.Mutex
+	flights    map[scopeFlightKey]*scopeFlight
 	// checkRawOverride is set only by unit tests to inject a deterministic probe.
 	checkRawOverride func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error)
 }
@@ -93,11 +115,11 @@ type scopeFlight struct {
 // the literal object checked (global:root or atespace:<name>) rather than a
 // synthetic child probe (<type>:<atespace>/__ate_scope_probe__).
 func scopeCanonicalObject(relation, object string) (scopeObj string, exact bool) {
-	if relation == "can_mint_worker_actor_credential" {
-		return "", false
-	}
 	objectType, id, ok := strings.Cut(object, ":")
 	if !ok || id == "" {
+		return "", false
+	}
+	if _, exempted := nonScopeCacheableRelations[typeRelation{objectType: objectType, relation: relation}]; exempted {
 		return "", false
 	}
 	switch objectType {
@@ -126,20 +148,48 @@ func scopeCanonicalObject(relation, object string) (scopeObj string, exact bool)
 	return "", false
 }
 
-func (a *Authorizer) getScopeAllowed(key scopeCheckKey, gen uint64, now time.Time) bool {
+func (a *Authorizer) getScopeDecision(key scopeCheckKey, gen uint64, now time.Time) (allowed, hit bool) {
 	a.scopeMu.RLock()
-	entry, ok := a.scopeAllowed[key]
+	entry, ok := a.scopeCache[key]
 	a.scopeMu.RUnlock()
-	return ok && entry.generation == gen && now.Before(entry.expiresAt)
+	if !ok || entry.generation != gen || !now.Before(entry.expiresAt) {
+		return false, false
+	}
+	return entry.allowed, true
 }
 
-func (a *Authorizer) putScopeAllowed(key scopeCheckKey, gen uint64, now time.Time) {
+func (a *Authorizer) putScopeDecision(key scopeCheckKey, gen uint64, allowed bool, now time.Time) {
 	a.scopeMu.Lock()
-	if a.scopeAllowed == nil || len(a.scopeAllowed) >= maxScopeCacheEntries {
-		a.scopeAllowed = make(map[scopeCheckKey]scopeCheckEntry, 64)
+	defer a.scopeMu.Unlock()
+	if a.scopeCache == nil {
+		a.scopeCache = make(map[scopeCheckKey]scopeCheckEntry, 64)
 	}
-	a.scopeAllowed[key] = scopeCheckEntry{generation: gen, expiresAt: now.Add(a.cache.ttl)}
-	a.scopeMu.Unlock()
+	if _, exists := a.scopeCache[key]; !exists && len(a.scopeCache) >= maxScopeCacheEntries {
+		var (
+			oldestKey scopeCheckKey
+			oldestExp time.Time
+			hasOldest bool
+		)
+		for k, e := range a.scopeCache {
+			if e.generation != gen || !now.Before(e.expiresAt) {
+				delete(a.scopeCache, k)
+				continue
+			}
+			if !hasOldest || e.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = e.expiresAt
+				hasOldest = true
+			}
+		}
+		if len(a.scopeCache) >= maxScopeCacheEntries && hasOldest {
+			delete(a.scopeCache, oldestKey)
+		}
+	}
+	a.scopeCache[key] = scopeCheckEntry{
+		generation: gen,
+		expiresAt:  now.Add(a.cache.scopeTTL),
+		allowed:    allowed,
+	}
 }
 
 // Check verifies that the principal in ctx has relation on object.
@@ -152,11 +202,11 @@ func (a *Authorizer) Check(ctx context.Context, relation, object string) error {
 	if IsBypassed(ctx) {
 		return nil
 	}
-	if a == nil || a.fgaServer == nil {
+	if a == nil || (a.fgaServer == nil && a.checkRawOverride == nil) {
 		return apierror.Internal("authz: authorizer is not initialized")
 	}
 	if err := ctx.Err(); err != nil {
-		return apierror.Internal("authz: %v", err)
+		return fmt.Errorf("authz: %w", err)
 	}
 	p, ok := principal.FromContext(ctx)
 	if !ok || p.ID == "" {
@@ -165,18 +215,25 @@ func (a *Authorizer) Check(ctx context.Context, relation, object string) error {
 	user := formatUser(p.ID)
 
 	var (
-		scopeObj string
-		exact    bool
-		gen      uint64
-		sKey     scopeCheckKey
+		scopeObj       string
+		exact          bool
+		gen            uint64
+		sKey           scopeCheckKey
+		skipScopeProbe bool
 	)
 	if a.cache != nil {
 		scopeObj, exact = scopeCanonicalObject(relation, object)
 		if scopeObj != "" {
 			gen = a.cache.generation.Load()
 			sKey = scopeCheckKey{kind: p.Kind, user: user, relation: relation, scopeObj: scopeObj}
-			if a.getScopeAllowed(sKey, gen, time.Now()) {
-				return nil
+			if allowed, hit := a.getScopeDecision(sKey, gen, time.Now()); hit {
+				if allowed {
+					return nil
+				}
+				if exact {
+					return apierror.PermissionDenied("permission denied: principal %q lacks %q on %q", user, relation, object)
+				}
+				skipScopeProbe = true
 			}
 		}
 	}
@@ -192,7 +249,7 @@ func (a *Authorizer) Check(ctx context.Context, relation, object string) error {
 		}
 	}
 
-	if scopeObj != "" {
+	if scopeObj != "" && !skipScopeProbe {
 		allowed, err := a.checkScopeSingleflight(ctx, sKey, gen, user, relation, scopeObj, grants...)
 		if err != nil {
 			return err
@@ -219,6 +276,9 @@ func (a *Authorizer) Check(ctx context.Context, relation, object string) error {
 // tuples, OpenFGA evaluates these as contextual tuples: object's structural
 // parent links, user's bootstrap owner grant if configured, and grants.
 func (a *Authorizer) checkRaw(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error) {
+	if a.checkRawOverride != nil {
+		return a.checkRawOverride(ctx, user, relation, object, grants...)
+	}
 	tuples := append(contextualTuples(object), grants...)
 	// A Check only evaluates the caller, so only the caller's own bootstrap
 	// grant can affect the result.
@@ -244,6 +304,9 @@ func (a *Authorizer) checkRaw(ctx context.Context, user, relation, object string
 		ContextualTuples: ctxTuples,
 	})
 	if err != nil {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, fmt.Errorf("authz: %w", ctxErr)
+		}
 		return false, err
 	}
 	return resp.GetAllowed(), nil
@@ -298,46 +361,48 @@ func parentGlobalTuple(object string) *openfgav1.TupleKey {
 }
 
 // checkScopeSingleflight coalesces concurrent scope-level cache refreshes for
-// the same (principal, relation, scopeObj) key so a TTL expiry under high
-// request concurrency triggers a single OpenFGA Check instead of a thundering
-// herd.
+// the same (principal, relation, scopeObj, generation) key so a TTL expiry
+// under high request concurrency triggers a single OpenFGA Check instead of a
+// thundering herd. Both positive and negative probe results are cached under
+// the same generation and TTL so denied and per-actor-only callers skip
+// repeated scope probes.
 func (a *Authorizer) checkScopeSingleflight(ctx context.Context, sKey scopeCheckKey, gen uint64, user, relation, scopeObj string, grants ...*openfgav1.TupleKey) (bool, error) {
+	fKey := scopeFlightKey{key: sKey, generation: gen}
 	a.flightMu.Lock()
 	if a.flights == nil {
-		a.flights = make(map[scopeCheckKey]*scopeFlight, 64)
+		a.flights = make(map[scopeFlightKey]*scopeFlight, 64)
 	}
-	if fl, ok := a.flights[sKey]; ok {
+	if fl, ok := a.flights[fKey]; ok {
 		a.flightMu.Unlock()
 		select {
 		case <-fl.done:
 			return fl.allowed, fl.err
 		case <-ctx.Done():
-			return false, apierror.Internal("authz: %v", ctx.Err())
+			return false, fmt.Errorf("authz: %w", ctx.Err())
 		}
 	}
-	if a.getScopeAllowed(sKey, a.cache.generation.Load(), time.Now()) {
+	if allowed, hit := a.getScopeDecision(sKey, gen, time.Now()); hit {
 		a.flightMu.Unlock()
-		return true, nil
+		return allowed, nil
 	}
 	fl := &scopeFlight{done: make(chan struct{})}
-	a.flights[sKey] = fl
+	a.flights[fKey] = fl
 	a.flightMu.Unlock()
 
 	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	fn := a.checkRaw
-	if a.checkRawOverride != nil {
-		fn = a.checkRawOverride
-	}
-	ok, err := fn(bgCtx, user, relation, scopeObj, grants...)
-	if err == nil && ok {
-		a.putScopeAllowed(sKey, gen, time.Now())
+	ok, err := a.checkRaw(bgCtx, user, relation, scopeObj, grants...)
+	if err == nil {
+		a.putScopeDecision(sKey, gen, ok, time.Now())
 	}
 	fl.allowed = ok
 	fl.err = err
 	a.flightMu.Lock()
-	delete(a.flights, sKey)
+	delete(a.flights, fKey)
 	a.flightMu.Unlock()
 	close(fl.done)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, fmt.Errorf("authz: %w", ctxErr)
+	}
 	return ok, err
 }
