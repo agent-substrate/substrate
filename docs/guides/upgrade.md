@@ -53,6 +53,8 @@ kubectl get deploy -A -l ate.dev/worker-pool -o custom-columns='NAMESPACE:.metad
 
 You need git, go and kubectl, and crane for prebuilt images. Agree on a time with actor owners: their running actors get `SIGTERM` in step 3.
 
+If you upgrade from 1.0 with the `ExternalVolumes` preview gate on, delete the actors that have external volumes first. See [Upgrading from 1.0](csi-volumes.md#upgrading-from-10).
+
 Every `ate-setup deploy` run records the settings it was given in `installs/` under the record directory: `ATE_RECORD_DIR` if set, by default `~/.cache/ate-setup` on Linux and `~/Library/Caches/ate-setup` on macOS. It prints the path as `recorded this configuration in <path>`.
 
 The record's `cluster.substrateVersion` is the installed release. If this machine has no record of the cluster, write one from the settings you installed with ([operator-install.md](operator-install.md) lists them), and set `OLD_RELEASE` to the installed release before you run the block below.
