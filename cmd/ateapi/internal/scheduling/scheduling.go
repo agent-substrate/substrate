@@ -89,8 +89,10 @@ var ErrDoesNotFit = fmt.Errorf("%w: the actor exceeds the capacity of every such
 // what the actor books there.
 type Placement struct {
 	Worker *ateapi.Worker
-	// Fidelity is the SnapshotFidelity Worker restores SnapshotRuntime at,
-	// or SNAPSHOT_FIDELITY_MEMORY when SnapshotRuntime is the zero Requirement.
+	// Fidelity is the highest SnapshotFidelity Worker satisfies SnapshotRuntime
+	// at, or SNAPSHOT_FIDELITY_MEMORY when SnapshotRuntime is the zero
+	// Requirement (it measures runtime compatibility, not the snapshot's own
+	// fidelity).
 	Fidelity ateapi.SnapshotFidelity
 	// Booking is the actor's limits plus the overhead of the runtime it runs
 	// under on Worker.
@@ -190,19 +192,24 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 		}
 		return Placement{}, ErrNoCapacity
 	}
+	var picked *ateapi.Worker
 	if len(candidates) == 1 {
-		return candidates[0].placement(bestFidelity), nil
+		picked = candidates[0].worker
+	} else {
+		i := s.intn(len(candidates))
+		j := s.intn(len(candidates) - 1)
+		if j >= i {
+			j++
+		}
+		picked = candidates[i].worker
+		if lessLoaded(&candidates[j], &candidates[i]) {
+			picked = candidates[j].worker
+		}
 	}
-
-	i := s.intn(len(candidates))
-	j := s.intn(len(candidates) - 1)
-	if j >= i {
-		j++
-	}
-	if lessLoaded(&candidates[j], &candidates[i]) {
-		return candidates[j].placement(bestFidelity), nil
-	}
-	return candidates[i].placement(bestFidelity), nil
+	// Computing Booking once on the picked worker avoids storing it on every
+	// candidate in the loop.
+	booking, _ := Booking(picked, constraints)
+	return Placement{Worker: picked, Fidelity: bestFidelity, Booking: booking}, nil
 }
 
 // doesNotFit reports whether at least one registered worker meets constraints,
@@ -238,18 +245,12 @@ func doesNotFit(workers []*ateapi.Worker, constraints Constraints) bool {
 	return eligible
 }
 
-// candidate pairs an eligible worker with what the actor books there and the
-// worker's cached compute utilization.
+// candidate pairs an eligible worker with its cached compute utilization.
 type candidate struct {
-	worker  *ateapi.Worker
-	booking *ateapi.Resources
+	worker *ateapi.Worker
 	// resUtil is the worker's dominant compute-resource utilization in [0,1],
 	// or -1 if not yet computed.
 	resUtil float64
-}
-
-func (c *candidate) placement(fidelity ateapi.SnapshotFidelity) Placement {
-	return Placement{Worker: c.worker, Fidelity: fidelity, Booking: c.booking}
 }
 
 func (c *candidate) resourceUtilization() float64 {
@@ -430,11 +431,11 @@ func checkRoom(worker *ateapi.Worker, want *ateapi.Resources) (candidate, bool) 
 	}
 
 	if want.GetCpuMillicores() == 0 && want.GetMemoryBytes() == 0 {
-		return candidate{worker: worker, booking: want, resUtil: -1}, true
+		return candidate{worker: worker, resUtil: -1}, true
 	}
 	if !resources.Covers(resources.Free(capacity, used), want) {
 		return candidate{}, false
 	}
 	resUtil := utilization(capacity, used)
-	return candidate{worker: worker, booking: want, resUtil: resUtil}, true
+	return candidate{worker: worker, resUtil: resUtil}, true
 }
