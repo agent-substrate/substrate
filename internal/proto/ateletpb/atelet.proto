@@ -1210,6 +1210,17 @@ message CheckpointResponse {
   // a newer durable snapshot, so an upload that a newer durable snapshot
   // superseded while it ran leaves objects ateapi never learned were durable.
   ActorSnapshotState state = 1;
+
+  // Capabilities required to restore the committed snapshot.
+  SnapshotCapabilities capabilities = 2;
+}
+
+// SnapshotCapabilities declares opaque internal capability tokens required to
+// restore a snapshot. Mirrors ateapi.SnapshotCapabilities; ate-api-server
+// validates these tokens on receipt via apivalidation.ValidateSnapshotCapabilities.
+message SnapshotCapabilities {
+  // Set of opaque capability tokens required by the snapshot's data or format.
+  repeated string required = 1;
 }
 
 message RestoreRequest {

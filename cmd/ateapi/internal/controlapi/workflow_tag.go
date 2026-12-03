@@ -468,6 +468,7 @@ func (w *ActorWorkflow) ensureTagSnapshotRecorded(ctx context.Context, tag *atea
 		ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING,
 	)
 	pending.SandboxRuntime = proto.CloneOf(snapshot.GetSandboxRuntime())
+	pending.Capabilities = proto.CloneOf(snapshot.GetCapabilities())
 	stored, err := w.store.UpdateTag(ctx, tagRef, store.PreconditionFrom(tag), func(toUpdate *ateapi.Tag) error {
 		toUpdate.Status.Snapshot = pending
 		return nil
@@ -526,6 +527,7 @@ func (w *ActorWorkflow) ensureTagFinalized(ctx context.Context, tag *ateapi.Tag,
 		ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
 	)
 	finalSnapshot.SandboxRuntime = proto.CloneOf(snapshot.GetSandboxRuntime())
+	finalSnapshot.Capabilities = proto.CloneOf(snapshot.GetCapabilities())
 	stored, err := w.store.UpdateTag(ctx, tagRef, store.PreconditionFrom(tag), func(toUpdate *ateapi.Tag) error {
 		toUpdate.Status.Snapshot = finalSnapshot
 		return nil

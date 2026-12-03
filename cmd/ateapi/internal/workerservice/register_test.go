@@ -20,6 +20,8 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"google.golang.org/protobuf/encoding/protowire"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -573,6 +575,113 @@ func TestSetWorkerSandboxRuntimes_SortsAttributes(t *testing.T) {
 	again := report(compatWith("architecture", "cpu_features"), compatWith("architecture", "sandbox_bundle_hash"))
 	if got, want := again.GetMetadata().GetVersion(), first.GetMetadata().GetVersion(); got != want {
 		t.Errorf("version = %d after a reordered repeat, want %d unchanged", got, want)
+	}
+}
+
+func TestSetWorkerSandboxRuntimes_NormalizesCapabilities(t *testing.T) {
+	st, cleanup := storetest.SetupTestStore(t)
+	defer cleanup()
+	s := New(st, &fakeControl{}, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
+	seedReportedWorker(t, st, testNode, &ateapi.WorkerResources{Actors: 1})
+	authed := ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode))
+
+	report := func(caps *ateapi.WorkerRuntimeCapabilities) *ateapi.Worker {
+		t.Helper()
+		req := runtimesRequest(testEpoch)
+		cls := testClass("gvisor", testCompat("amd64"))
+		cls.Capabilities = caps
+		req.SandboxClasses = []*ateapi.WorkerSandboxClass{cls}
+		got, err := s.SetWorkerSandboxRuntimes(authed, req)
+		if err != nil {
+			t.Fatalf("SetWorkerSandboxRuntimes() failed: %v", err)
+		}
+		return got.GetWorker()
+	}
+
+	// Unsorted tokens are stored sorted.
+	first := report(&ateapi.WorkerRuntimeCapabilities{Supported: []string{"cap-b-v1", "cap-a-v1"}})
+	wantCls := testClass("gvisor", testCompat("amd64"))
+	wantCls.Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: []string{"cap-a-v1", "cap-b-v1"}}
+	if diff := cmp.Diff([]*ateapi.WorkerSandboxClass{wantCls}, first.GetStatus().GetSandboxClasses(), protocmp.Transform()); diff != "" {
+		t.Fatalf("sandbox_classes mismatch (-want +got):\n%s", diff)
+	}
+
+	// Reordered repeat is a no-op (sameClasses matches after normalization).
+	reordered := report(&ateapi.WorkerRuntimeCapabilities{Supported: []string{"cap-a-v1", "cap-b-v1"}})
+	if got, want := reordered.GetMetadata().GetVersion(), first.GetMetadata().GetVersion(); got != want {
+		t.Errorf("version = %d after reordered repeat, want %d unchanged", got, want)
+	}
+
+	// Empty capabilities submessage collapses to nil.
+	cleared := report(&ateapi.WorkerRuntimeCapabilities{})
+	if got := cleared.GetStatus().GetSandboxClasses()[0].GetCapabilities(); got != nil {
+		t.Errorf("empty capabilities = %v, want nil", got)
+	}
+
+	// Nil repeat after empty submessage is a no-op.
+	nilRepeat := report(nil)
+	if got, want := nilRepeat.GetMetadata().GetVersion(), cleared.GetMetadata().GetVersion(); got != want {
+		t.Errorf("version = %d after nil repeat, want %d unchanged", got, want)
+	}
+}
+
+// TestSetWorkerSandboxRuntimes_ZeroWireBytesWhenCapabilitiesNil verifies that
+// SetWorkerSandboxRuntimesRequest emits zero wire bytes for
+// WorkerSandboxClass.capabilities (field 4) when Capabilities is nil or
+// normalized from an empty submessage, preserving 1.0->1.1 wire compatibility.
+func TestSetWorkerSandboxRuntimes_ZeroWireBytesWhenCapabilitiesNil(t *testing.T) {
+	cls := testClass("gvisor", testCompat("amd64"))
+	cls.Capabilities = &ateapi.WorkerRuntimeCapabilities{}
+	normalizeCapabilities(cls)
+
+	req := runtimesRequest(testEpoch)
+	req.SandboxClasses = []*ateapi.WorkerSandboxClass{cls}
+	reqBytes, err := proto.Marshal(req)
+	if err != nil {
+		t.Fatalf("proto.Marshal(req): %v", err)
+	}
+	// Walk SetWorkerSandboxRuntimesRequest field 3 (sandbox_classes) and confirm
+	// none of the nested WorkerSandboxClass messages emit field 4 (capabilities).
+	b := reqBytes
+	sawClass := false
+	for len(b) > 0 {
+		num, typ, n := protowire.ConsumeTag(b)
+		if n < 0 {
+			t.Fatalf("ConsumeTag(req): %v", protowire.ParseError(n))
+		}
+		b = b[n:]
+		if num == 3 && typ == protowire.BytesType {
+			sawClass = true
+			clsBytes, m := protowire.ConsumeBytes(b)
+			if m < 0 {
+				t.Fatalf("ConsumeBytes(sandbox_classes): %v", protowire.ParseError(m))
+			}
+			b = b[m:]
+			for len(clsBytes) > 0 {
+				cNum, cTyp, cn := protowire.ConsumeTag(clsBytes)
+				if cn < 0 {
+					t.Fatalf("ConsumeTag(class): %v", protowire.ParseError(cn))
+				}
+				clsBytes = clsBytes[cn:]
+				if cNum == 4 {
+					t.Fatalf("WorkerSandboxClass with nil Capabilities emitted field 4 on the wire")
+				}
+				cm := protowire.ConsumeFieldValue(cNum, cTyp, clsBytes)
+				if cm < 0 {
+					t.Fatalf("ConsumeFieldValue(class): %v", protowire.ParseError(cm))
+				}
+				clsBytes = clsBytes[cm:]
+			}
+			continue
+		}
+		m := protowire.ConsumeFieldValue(num, typ, b)
+		if m < 0 {
+			t.Fatalf("ConsumeFieldValue(req): %v", protowire.ParseError(m))
+		}
+		b = b[m:]
+	}
+	if !sawClass {
+		t.Fatalf("marshaled SetWorkerSandboxRuntimesRequest did not contain sandbox_classes field 3")
 	}
 }
 

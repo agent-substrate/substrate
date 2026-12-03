@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -1214,8 +1215,9 @@ type capturingAtelet struct {
 	// whatever else happens while the workload checkpoints. Its error fails
 	// the RPC.
 	onCheckpoint func(ctx context.Context) error
-	// checkpointState is the snapshot state Checkpoint returns.
-	checkpointState *ateletpb.ActorSnapshotState
+	// checkpointState and checkpointCapabilities are what Checkpoint returns.
+	checkpointState        *ateletpb.ActorSnapshotState
+	checkpointCapabilities *ateletpb.SnapshotCapabilities
 	// promoteState is the snapshot state PromoteSnapshot returns.
 	promoteState *ateletpb.ActorSnapshotState
 	// promoteErr, when set, fails PromoteSnapshot after it is recorded.
@@ -1262,7 +1264,10 @@ func (f *capturingAtelet) Checkpoint(ctx context.Context, req *ateletpb.Checkpoi
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return &ateletpb.CheckpointResponse{State: proto.CloneOf(f.checkpointState)}, nil
+	return &ateletpb.CheckpointResponse{
+		State:        proto.CloneOf(f.checkpointState),
+		Capabilities: proto.CloneOf(f.checkpointCapabilities),
+	}, nil
 }
 
 func (f *capturingAtelet) PromoteSnapshot(ctx context.Context, req *ateletpb.PromoteSnapshotRequest) (*ateletpb.PromoteSnapshotResponse, error) {
@@ -3200,6 +3205,60 @@ func TestValidateAssignedWorker_RuntimeFallback(t *testing.T) {
 			t.Errorf("validated worker = %q, want %q", got, "arm-pod")
 		}
 	})
+
+	t.Run("crashes actor on re-entry when assigned worker loses required capability", func(t *testing.T) {
+		ctx := context.Background()
+		st := newTestPersistence(t)
+		arm64RT := testRuntime("arm64", "")
+		seedRuntimeWorker(t, ctx, st, "arm-pod", "node-arm", arm64RT)
+		seedAssignment(t, st, testWorkerUID("arm-pod"), &ateapi.ActorAssignment{
+			Actor:    &ateapi.ObjectRef{Atespace: "team-a", Name: "id1"},
+			ActorUid: "own-actor-uid",
+		})
+		snap := durableMemorySnapshot(t, testSandboxRuntime())
+		snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}}
+		storetest.MustCreateActor(t, ctx, st, &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1"},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "tmpl"},
+			Status: &ateapi.ActorStatus{
+				State:                  ateapi.ActorState_ACTOR_STATE_RESUMING,
+				AssignedNode:           "node-arm",
+				LastAssignedGeneration: 1,
+				Snapshots:              []*ateapi.Snapshot{snap},
+				WorkerAssignment: &ateapi.WorkerAssignment{
+					Worker:          &ateapi.ObjectRef{Name: testWorkerUID("arm-pod")},
+					WorkerNamespace: "worker-ns",
+					WorkerPool:      "pool",
+					WorkerPod:       "arm-pod",
+					WorkerPodUid:    testWorkerUID("arm-pod"),
+					NodeName:        "node-arm",
+					SandboxRuntime:  arm64RT,
+				},
+			},
+		})
+		resumingActor := mustReadActor(t, ctx, st, resources.ActorRef{Atespace: "team-a", Name: "id1"})
+		// Re-seed assignment with the real stored actor UID.
+		seedAssignment(t, st, testWorkerUID("arm-pod"), &ateapi.ActorAssignment{
+			Actor:    &ateapi.ObjectRef{Atespace: "team-a", Name: "id1"},
+			ActorUid: resumingActor.GetMetadata().GetUid(),
+		})
+
+		w := &ActorWorkflow{gates: testGates, store: st, scheduler: scheduling.New(nil)}
+		_, err := w.validateAssignedWorker(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, resumingActor, &ateapi.ActorTemplate{})
+		if got := apierror.Code(err); got != codes.Aborted {
+			t.Fatalf("validateAssignedWorker() = %v, want Aborted", err)
+		}
+		stored := mustReadActor(t, ctx, st, resources.ActorRef{Atespace: "team-a", Name: "id1"})
+		if got := stored.GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_CRASHED {
+			t.Errorf("state = %v, want CRASHED", got)
+		}
+		if got := stored.GetStatus().GetWorkerAssignment(); got != nil {
+			t.Errorf("WorkerAssignment = %v, want nil after crash", got)
+		}
+		if got, want := stored.GetStatus().GetCrash().GetMessage(), "resume failed: "+crashMessageWorkerIneligible; got != want {
+			t.Errorf("crash message = %q, want %q", got, want)
+		}
+	})
 }
 
 // TestRequiredSnapshotRuntime pins which snapshot a resume takes its sandbox
@@ -3778,3 +3837,179 @@ func TestAssignWorkerAttempt_RefusesChangedOverhead(t *testing.T) {
 		t.Errorf("assignment.Resources = %v, want %v", got, wantBooking)
 	}
 }
+
+func TestAssignWorkerAttempt_RequiredCapabilities(t *testing.T) {
+	amd64A := testRuntime("amd64", "bundle-a")
+	amd64B := testRuntime("amd64", "bundle-b")
+
+	setWorkerCaps := func(t *testing.T, st store.Interface, w *ateapi.Worker, caps ...string) *ateapi.Worker {
+		t.Helper()
+		updated, err := st.UpdateWorker(context.Background(), w.GetMetadata().GetName(), store.PreconditionFrom(w), func(toUpdate *ateapi.Worker) error {
+			if len(caps) == 0 {
+				toUpdate.Status.SandboxClasses[0].Capabilities = nil
+				return nil
+			}
+			toUpdate.Status.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: caps}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UpdateWorker(%s): %v", w.GetMetadata().GetName(), err)
+		}
+		return updated
+	}
+
+	tests := []struct {
+		name         string
+		fidelity     ateapi.SnapshotFidelity
+		snapTmplUID  string
+		tmplUID      string
+		workerRT     *ateapi.ActorSandboxRuntime
+		workerCaps   []string
+		wantAssigned bool
+		wantOutcome  string
+	}{
+		{
+			name:         "pass 1 matches runtime and required capabilities",
+			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+			snapTmplUID:  "tmpl-1",
+			tmplUID:      "tmpl-1",
+			workerRT:     amd64A,
+			workerCaps:   []string{"cap-a-v1"},
+			wantAssigned: true,
+			wantOutcome:  ateattr.SchedulerOutcomeAssigned,
+		},
+		{
+			name:         "pass 2 relaxes runtime while enforcing required capabilities",
+			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+			snapTmplUID:  "tmpl-1",
+			tmplUID:      "tmpl-1",
+			workerRT:     amd64B,
+			workerCaps:   []string{"cap-a-v1"},
+			wantAssigned: true,
+			wantOutcome:  ateattr.SchedulerOutcomeAssigned,
+		},
+		{
+			name:         "pass 2 rejects worker lacking required capabilities",
+			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+			snapTmplUID:  "tmpl-1",
+			tmplUID:      "tmpl-1",
+			workerRT:     amd64B,
+			workerCaps:   nil,
+			wantAssigned: false,
+			wantOutcome:  ateattr.SchedulerOutcomeNoCapacity,
+		},
+		{
+			name:         "volumes restore enforces required capabilities",
+			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES,
+			snapTmplUID:  "tmpl-1",
+			tmplUID:      "tmpl-1",
+			workerRT:     amd64A,
+			workerCaps:   nil,
+			wantAssigned: false,
+			wantOutcome:  ateattr.SchedulerOutcomeNoCapacity,
+		},
+		{
+			name:         "rootfs restore enforces required capabilities",
+			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+			snapTmplUID:  "tmpl-1",
+			tmplUID:      "tmpl-1",
+			workerRT:     amd64A,
+			workerCaps:   nil,
+			wantAssigned: false,
+			wantOutcome:  ateattr.SchedulerOutcomeNoCapacity,
+		},
+		{
+			name:         "template replacement enforces required capabilities",
+			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+			snapTmplUID:  "tmpl-old",
+			tmplUID:      "tmpl-new",
+			workerRT:     amd64A,
+			workerCaps:   nil,
+			wantAssigned: false,
+			wantOutcome:  ateattr.SchedulerOutcomeNoCapacity,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := newTestPersistence(t)
+			actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
+			wkr := seedRuntimeWorker(t, ctx, st, "pod-1", "node-1", tt.workerRT)
+			wkr = setWorkerCaps(t, st, wkr, tt.workerCaps...)
+
+			snap := newDurableSnapshot(
+				1,
+				ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR,
+				tt.fidelity,
+				tt.snapTmplUID,
+				"snap-1",
+				"gs://bucket/atespaces/team-a/actors/actor-1/snapshots/snap-1",
+				ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
+			)
+			snap.SandboxRuntime = amd64A
+			snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}}
+			actor := seedActorWithSnapshot(t, ctx, st, ateapi.ActorState_ACTOR_STATE_SUSPENDED, "", snap)
+			tmpl := &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "tmpl", Uid: tt.tmplUID}}
+
+			instruments, reader := newAssignmentReader(t)
+			wf := &ActorWorkflow{
+				gates:       testGates,
+				store:       st,
+				scheduler:   scheduling.New(staticFleet{wkr}),
+				instruments: instruments,
+			}
+
+			_, assigned, err := wf.assignWorkerAttempt(ctx, actorRef, actor, tmpl, store.Precondition{})
+			_, outcomes := assignmentObservations(t, reader)
+			if !slices.Equal(outcomes, []string{tt.wantOutcome}) {
+				t.Errorf("outcomes = %v, want [%s]", outcomes, tt.wantOutcome)
+			}
+			if tt.wantAssigned {
+				if err != nil {
+					t.Fatalf("assignWorkerAttempt() = %v, want success", err)
+				}
+				if assigned.GetWorkerPod() != "pod-1" {
+					t.Errorf("assigned pod = %q, want pod-1", assigned.GetWorkerPod())
+				}
+				return
+			}
+			if got := apierror.Code(err); got != codes.ResourceExhausted {
+				t.Fatalf("assignWorkerAttempt() = %v (code %v), want ResourceExhausted", err, got)
+			}
+		})
+	}
+
+	t.Run("window 1 admit rejects worker that lost required capability before bind", func(t *testing.T) {
+		cached := contendedWorker("pod-a")
+		cached.Status.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: []string{"cap-a-v1"}}
+		locked := proto.CloneOf(cached)
+		locked.Status.SandboxClasses[0].Capabilities = nil
+
+		realSched := scheduling.New(staticFleet{cached})
+		st := &contentionStore{
+			workers: map[string]*ateapi.Worker{locked.GetMetadata().GetName(): locked},
+		}
+		snap := durableMemorySnapshot(t, testSandboxRuntime())
+		snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}}
+		actor := &ateapi.Actor{
+			Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1", Uid: "uid-1", Version: 1},
+			Status: &ateapi.ActorStatus{
+				State:                  ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+				LastAssignedGeneration: 1,
+				Snapshots:              []*ateapi.Snapshot{snap},
+			},
+		}
+		st.actor = actor
+		wf := &ActorWorkflow{gates: testGates, store: st, scheduler: realSched}
+
+		_, _, err := wf.assignWorkerAttempt(context.Background(), resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, &ateapi.ActorTemplate{}, store.Precondition{})
+		if !errors.Is(err, errWorkerFilledUp) {
+			t.Fatalf("assignWorkerAttempt() = %v, want %v", err, errWorkerFilledUp)
+		}
+	})
+}
+
+type staticFleet []*ateapi.Worker
+
+func (f staticFleet) Workers() ([]*ateapi.Worker, error) { return f, nil }

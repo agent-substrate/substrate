@@ -25,6 +25,7 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
 	"go.ate.dev/substrate/cmd/ateapi/internal/ateletauth"
+	"go.ate.dev/substrate/cmd/ateapi/internal/capabilities"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/hardware"
@@ -141,6 +142,7 @@ func (s *Server) SetWorkerSandboxRuntimes(ctx context.Context, req *ateapi.SetWo
 		for _, rt := range c.GetRestorableRuntimes() {
 			sortAttributes(rt.GetVersion())
 		}
+		normalizeCapabilities(c)
 	}
 
 	worker, err := s.workerOnCallerNode(ctx, name, caller)
@@ -245,4 +247,19 @@ func sortAttributes(compat *ateapi.VersionedSandboxCompat) {
 	slices.SortFunc(compat.GetAttributes(), func(a, b *ateapi.AttributeEntry) int {
 		return cmp.Compare(a.GetKey(), b.GetKey())
 	})
+}
+
+// normalizeCapabilities sorts a sandbox class's supported capability tokens
+// and collapses an empty submessage to nil so reordered or empty reports match
+// stored state without writing and emit zero wire bytes when empty.
+func normalizeCapabilities(c *ateapi.WorkerSandboxClass) {
+	if c == nil || c.Capabilities == nil {
+		return
+	}
+	supported := capabilities.Normalize(c.Capabilities.GetSupported())
+	if len(supported) == 0 {
+		c.Capabilities = nil
+		return
+	}
+	c.Capabilities.Supported = supported
 }

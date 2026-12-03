@@ -21,6 +21,8 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
+	"go.ate.dev/substrate/cmd/ateapi/internal/capabilities"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/ateattr"
@@ -80,9 +82,10 @@ func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.Act
 	var actor *ateapi.Actor
 	var actorTemplate *ateapi.ActorTemplate
 	var wireFidelity string
-	// ateletState is the state atelet returned from Checkpoint, which
-	// finalize applies.
+	// ateletState and ateletCaps are what atelet returned from Checkpoint,
+	// which finalize applies.
 	var ateletState *ateletpb.ActorSnapshotState
+	var ateletCaps *ateletpb.SnapshotCapabilities
 	// Set just before finalize; nil until then, so earlier exits label
 	// themselves from the record they hold.
 	var finalAttrs []attribute.KeyValue
@@ -119,7 +122,7 @@ func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.Act
 		return nil, err
 	}
 	actor = marked
-	wireFidelity, ateletState, err = w.ensureAteletSuspended(leaseCtx, actorRef, actor, actorTemplate, mode)
+	wireFidelity, ateletState, ateletCaps, err = w.ensureAteletSuspended(leaseCtx, actorRef, actor, actorTemplate, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -132,7 +135,7 @@ func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.Act
 	// the one requested.
 	finalAttrs = lifecycleOpAttrs(actor, "", wireFidelity)
 	var finalized *ateapi.Actor
-	if finalized, err = w.ensureSuspendedFinalized(leaseCtx, actorRef, mode, ateletState); err != nil {
+	if finalized, err = w.ensureSuspendedFinalized(leaseCtx, actorRef, mode, ateletState, ateletCaps); err != nil {
 		return nil, err
 	}
 	actor = finalized
@@ -222,14 +225,14 @@ func (w *ActorWorkflow) ensureMarkedSuspending(ctx context.Context, actorRef res
 // ensureMarkedSuspending minted once, and atelet answers a Checkpoint of a
 // snapshot it already committed without checkpointing again, so a retry after
 // a lost response succeeds.
-func (w *ActorWorkflow) ensureAteletSuspended(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, mode suspendMode) (wireFidelity string, state *ateletpb.ActorSnapshotState, err error) {
+func (w *ActorWorkflow) ensureAteletSuspended(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, mode suspendMode) (wireFidelity string, state *ateletpb.ActorSnapshotState, caps *ateletpb.SnapshotCapabilities, err error) {
 	ctx, done := stepSpan(ctx, "CallAteletSuspend")
 	defer func() { err = done(err) }()
 
 	assignment := actor.GetStatus().GetWorkerAssignment()
 	ateletConn, err := w.dialer.DialForAteletOnNode(assignment.GetNodeName())
 	if err != nil {
-		return "", nil, fmt.Errorf("while getting atelet conn for node %q: %w", assignment.GetNodeName(), err)
+		return "", nil, nil, fmt.Errorf("while getting atelet conn for node %q: %w", assignment.GetNodeName(), err)
 	}
 	client := ateletpb.NewAteletClient(ateletConn)
 
@@ -239,7 +242,7 @@ func (w *ActorWorkflow) ensureAteletSuspended(ctx context.Context, actorRef reso
 	}
 	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, nil)
 	if err != nil {
-		return "", nil, err
+		return "", nil, nil, err
 	}
 
 	// Checkpoint does not carry the sandbox config: atelet uses the version the
@@ -273,11 +276,11 @@ func (w *ActorWorkflow) ensureAteletSuspended(ctx context.Context, actorRef reso
 	if err != nil {
 		// A snapshot conflict leaves the actor and its assignment intact for a retry.
 		if ctx.Err() == nil && status.Code(err) == codes.Aborted {
-			return wireFidelity, nil, apierror.Aborted("while calling atelet Checkpoint: %w", err)
+			return wireFidelity, nil, nil, apierror.Aborted("while calling atelet Checkpoint: %w", err)
 		}
-		return wireFidelity, nil, handleAteletError(ctx, w.store, actorRef, ateattr.OperationSuspend, "Checkpoint", false, err)
+		return wireFidelity, nil, nil, handleAteletError(ctx, w.store, actorRef, ateattr.OperationSuspend, "Checkpoint", false, err)
 	}
-	return wireFidelity, resp.GetState(), nil
+	return wireFidelity, resp.GetState(), resp.GetCapabilities(), nil
 }
 
 // newInProgressSnapshotURI is where the snapshot an actor is currently taking is
@@ -330,7 +333,7 @@ func (w *ActorWorkflow) ensureVolumesDetached(ctx context.Context, actor *ateapi
 // FailedPrecondition.
 // ateletState is the state atelet returned from Checkpoint, applied in the
 // same update. A state that conflicts with the record crashes the actor.
-func (w *ActorWorkflow) ensureSuspendedFinalized(ctx context.Context, actorRef resources.ActorRef, mode suspendMode, ateletState *ateletpb.ActorSnapshotState) (_ *ateapi.Actor, err error) {
+func (w *ActorWorkflow) ensureSuspendedFinalized(ctx context.Context, actorRef resources.ActorRef, mode suspendMode, ateletState *ateletpb.ActorSnapshotState, ateletCaps *ateletpb.SnapshotCapabilities) (_ *ateapi.Actor, err error) {
 	ctx, done := stepSpan(ctx, "FinalizeSuspended")
 	defer func() { err = done(err) }()
 
@@ -384,6 +387,14 @@ func (w *ActorWorkflow) ensureSuspendedFinalized(ctx context.Context, actorRef r
 		return nil, crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationSuspend, crashMessageSnapshotStateConflict)
 	}
 
+	snapCaps, err := normalizeAndValidateSnapshotCapabilities(ctx, w.gates, actorRef, ateletCaps)
+	if err != nil {
+		slog.WarnContext(ctx, "Snapshot capabilities atelet returned are invalid",
+			slog.Any("actor", actorRef),
+			slog.Any("err", err))
+		return nil, crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationSuspend, crashMessageSnapshotCapabilitiesInvalid)
+	}
+
 	// 1. Free the worker and finalize the actor in one write: record its new
 	// snapshot and mark it SUSPENDED. The precondition pins the version checked
 	// above, so an out-of-band write since then fails the update instead of
@@ -394,6 +405,7 @@ func (w *ActorWorkflow) ensureSuspendedFinalized(ctx context.Context, actorRef r
 		// The precondition makes toUpdate the version applied was built from.
 		toUpdate.Status.Snapshots = applied.GetSnapshots()
 		snap := snapshotAtLatestGeneration(toUpdate.Status)
+		snap.Capabilities = proto.CloneOf(snapCaps)
 		if mode == suspendSync {
 			snap.GetDurableSnapshot().State = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
 		}
@@ -423,6 +435,28 @@ func (w *ActorWorkflow) ensureSuspendedFinalized(ctx context.Context, actorRef r
 	w.releaseDroppedSnapshots(ctx, latestActor, storedActor)
 	dReleaseSnapshot = time.Since(t)
 	return storedActor, nil
+}
+
+// normalizeAndValidateSnapshotCapabilities converts, deduplicates, and
+// validates atelet's SnapshotCapabilities. Deduplicating before validation
+// avoids crashing an already-checkpointed actor on harmless duplicate tokens.
+func normalizeAndValidateSnapshotCapabilities(ctx context.Context, gates *preview.Gates, actorRef resources.ActorRef, in *ateletpb.SnapshotCapabilities) (*ateapi.SnapshotCapabilities, error) {
+	raw := in.GetRequired()
+	required := capabilities.Normalize(raw)
+	if len(required) == 0 {
+		return nil, nil
+	}
+	if len(required) < len(raw) {
+		slog.WarnContext(ctx, "Deduplicated snapshot capabilities returned by atelet",
+			slog.Any("actor", actorRef),
+			slog.Int("raw_count", len(raw)),
+			slog.Int("normalized_count", len(required)))
+	}
+	caps := &ateapi.SnapshotCapabilities{Required: required}
+	if errs := apivalidation.ValidateSnapshotCapabilities(ctx, gates, caps); len(errs) > 0 {
+		return nil, errs.ToAggregate()
+	}
+	return caps, nil
 }
 
 // ateletKeptLocal reports whether atelet retained this checkpoint.

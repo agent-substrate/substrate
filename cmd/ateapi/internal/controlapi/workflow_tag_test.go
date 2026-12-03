@@ -1046,3 +1046,41 @@ func TestDeleteTag_Preconditions(t *testing.T) {
 		t.Errorf("GetTag after the delete = %v, want ErrNotFound", err)
 	}
 }
+
+func TestTagActorSnapshot_PreservesCapabilities(t *testing.T) {
+	ctx := context.Background()
+	persistence := newTestPersistence(t)
+	template := seedSubstrateTemplate(t, ctx, persistence, "sub-tmpl")
+	w, objects := newFinalizeWorkflow(persistence)
+	actor, _ := seedTagSource(t, ctx, persistence, objects, template, "actor-1", "manifest.json", "memory.zst")
+	wantCaps := &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v2"}}
+	mustUpdateActorStatus(t, ctx, persistence, actor, func(s *ateapi.ActorStatus) {
+		s.Snapshots[0].Capabilities = proto.CloneOf(wantCaps)
+	})
+
+	var pendingCaps *ateapi.SnapshotCapabilities
+	var captureOnce sync.Once
+	var captureErr error
+	objects.OnCopy = func(_, _, _, _ string) error {
+		captureOnce.Do(func() {
+			pending, err := persistence.GetTag(ctx, resources.TagRef{Atespace: "team-a", Name: "v1"})
+			if err != nil {
+				captureErr = err
+				return
+			}
+			pendingCaps = proto.CloneOf(pending.GetStatus().GetSnapshot().GetCapabilities())
+		})
+		return captureErr
+	}
+
+	tag, err := w.TagActorSnapshot(ctx, tagToCreate(resources.ActorRefFromActor(actor), "v1"))
+	if err != nil {
+		t.Fatalf("TagActorSnapshot: %v", err)
+	}
+	if diff := cmp.Diff(wantCaps, pendingCaps, protocmp.Transform()); diff != "" {
+		t.Errorf("pending tag snapshot capabilities mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(wantCaps, tag.GetStatus().GetSnapshot().GetCapabilities(), protocmp.Transform()); diff != "" {
+		t.Errorf("final tag snapshot capabilities mismatch (-want +got):\n%s", diff)
+	}
+}

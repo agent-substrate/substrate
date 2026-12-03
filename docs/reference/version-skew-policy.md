@@ -123,6 +123,10 @@ This section is about data one release writes and another release reads, whether
   * Within a major, a release reads the snapshot data any earlier release of that major wrote.
   * A new manifest field must be safe to ignore. A release ignores manifest fields it does not know, so a snapshot taken at N+1 still restores after a rollback to N.
   * Non-API changes to snapshot format, storage, or sandbox runtime behavior follow the two-minor-release rule using a [preview gate](../dev/preview-gates.md#non-api-changes). Release N ships the change soft-disabled (off by default for new actors and snapshots, while still recognizing and restoring snapshots that use it). Release N+1 or later may graduate the gate to default-on once N can safely restore what N+1 produces on rollback.
+* Snapshot and worker capabilities:
+  * Workers advertise the opaque snapshot capability tokens they can restore on `WorkerSandboxClass.capabilities`, and checkpoints record the tokens a snapshot requires on `Snapshot.capabilities`. The scheduler enforces required capabilities as a hard constraint on every restore path.
+  * A new snapshot format or storage capability rolls out in two minor releases (soft-disabled preview): in release N, workers advertise the capability as supported while keeping it disabled by default so snapshots do not require it unless opted in; in release N+1, workers may enable it by default. That keeps adjacent-minor rollbacks to N working, because N workers already restore snapshots requiring the capability.
+  * Rolling back to a release whose workers do not advertise a capability required by an existing snapshot refuses placement (`ResourceExhausted`) rather than dispatching an unreadable snapshot to an older worker.
 
 ### System bundle
 

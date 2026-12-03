@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -31,6 +32,7 @@ import (
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	"k8s.io/client-go/tools/cache"
@@ -754,7 +756,7 @@ func TestSnapshotLocationChange_LeavesNothingBehind(t *testing.T) {
 		}
 	})
 
-	stored, err := w.ensureSuspendedFinalized(ctx, actorRef, suspendSync, nil)
+	stored, err := w.ensureSuspendedFinalized(ctx, actorRef, suspendSync, nil, nil)
 	if err != nil {
 		t.Fatalf("ensureSuspendedFinalized: %v", err)
 	}
@@ -1699,5 +1701,313 @@ func TestSuspendActor_Finalized_RecordsLocalCopyWhenKept(t *testing.T) {
 				t.Errorf("snapshots mismatch (-want +got):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestNormalizeAndValidateSnapshotCapabilities(t *testing.T) {
+	makeTokens := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("cap-%02d-v1", i)
+		}
+		return out
+	}
+
+	atLimit := makeTokens(64)
+	overLimitWithDups := append(slices.Clone(atLimit), atLimit[0], atLimit[1], atLimit[63])
+	maxLenToken := strings.Repeat("a", 63)
+
+	tests := []struct {
+		name    string
+		in      *ateletpb.SnapshotCapabilities
+		want    *ateapi.SnapshotCapabilities
+		wantErr bool
+	}{
+		{
+			name: "nil input returns nil",
+			in:   nil,
+			want: nil,
+		},
+		{
+			name: "empty message returns nil",
+			in:   &ateletpb.SnapshotCapabilities{},
+			want: nil,
+		},
+		{
+			name: "empty slice returns nil",
+			in:   &ateletpb.SnapshotCapabilities{Required: []string{}},
+			want: nil,
+		},
+		{
+			name: "already sorted unique tokens",
+			in:   &ateletpb.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
+			want: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
+		},
+		{
+			name: "unsorted tokens are sorted",
+			in:   &ateletpb.SnapshotCapabilities{Required: []string{"cap-c-v1", "cap-a-v1", "cap-b-v1"}},
+			want: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1", "cap-c-v1"}},
+		},
+		{
+			name: "duplicate tokens are deduplicated and sorted",
+			in:   &ateletpb.SnapshotCapabilities{Required: []string{"cap-b-v1", "cap-a-v1", "cap-b-v1"}},
+			want: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
+		},
+		{
+			name: "at maxItems bound",
+			in:   &ateletpb.SnapshotCapabilities{Required: atLimit},
+			want: &ateapi.SnapshotCapabilities{Required: atLimit},
+		},
+		{
+			name: "raw count above maxItems succeeds after deduplication",
+			in:   &ateletpb.SnapshotCapabilities{Required: overLimitWithDups},
+			want: &ateapi.SnapshotCapabilities{Required: atLimit},
+		},
+		{
+			name:    "unique count above maxItems fails",
+			in:      &ateletpb.SnapshotCapabilities{Required: makeTokens(65)},
+			wantErr: true,
+		},
+		{
+			name: "max short-name length token succeeds",
+			in:   &ateletpb.SnapshotCapabilities{Required: []string{maxLenToken}},
+			want: &ateapi.SnapshotCapabilities{Required: []string{maxLenToken}},
+		},
+		{
+			name:    "token exceeding short-name length fails",
+			in:      &ateletpb.SnapshotCapabilities{Required: []string{strings.Repeat("a", 64)}},
+			wantErr: true,
+		},
+		{
+			name:    "empty string token fails",
+			in:      &ateletpb.SnapshotCapabilities{Required: []string{""}},
+			wantErr: true,
+		},
+		{
+			name:    "invalid token format fails",
+			in:      &ateletpb.SnapshotCapabilities{Required: []string{"Bad_Token"}},
+			wantErr: true,
+		},
+		{
+			name:    "invalid token mixed with valid tokens fails",
+			in:      &ateletpb.SnapshotCapabilities{Required: []string{"cap-a-v1", "bad token"}},
+			wantErr: true,
+		},
+		{
+			name:    "duplicate invalid token still fails validation",
+			in:      &ateletpb.SnapshotCapabilities{Required: []string{"Bad_Token", "Bad_Token"}},
+			wantErr: true,
+		},
+	}
+
+	actorRef := resources.ActorRef{Atespace: "team-a", Name: "actor-1"}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var orig []string
+			if tt.in != nil {
+				orig = slices.Clone(tt.in.Required)
+			}
+
+			got, err := normalizeAndValidateSnapshotCapabilities(context.Background(), testGates, actorRef, tt.in)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("normalizeAndValidateSnapshotCapabilities() = (%v, nil), want error", got)
+				}
+				if got != nil {
+					t.Errorf("normalizeAndValidateSnapshotCapabilities() returned non-nil caps %v on error", got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("normalizeAndValidateSnapshotCapabilities() unexpected error: %v", err)
+			}
+			if diff := cmp.Diff(tt.want, got, protocmp.Transform()); diff != "" {
+				t.Errorf("capabilities mismatch (-want +got):\n%s", diff)
+			}
+			if tt.want == nil && got != nil {
+				t.Errorf("got = %v, want nil", got)
+			}
+			if tt.in != nil && !slices.Equal(tt.in.Required, orig) {
+				t.Errorf("input slice mutated: got %v, want %v", tt.in.Required, orig)
+			}
+		})
+	}
+}
+
+func TestSuspendActor_Capabilities(t *testing.T) {
+	const node = "node-1"
+	memory := ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY
+
+	tests := []struct {
+		name        string
+		initial     ateapi.ActorState
+		caps        *ateletpb.SnapshotCapabilities
+		wantCaps    *ateapi.SnapshotCapabilities
+		wantCrashed bool
+	}{
+		{
+			name:     "non-empty unsorted capabilities are normalized and persisted",
+			initial:  ateapi.ActorState_ACTOR_STATE_RUNNING,
+			caps:     &ateletpb.SnapshotCapabilities{Required: []string{"cap-b-v1", "cap-a-v1"}},
+			wantCaps: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
+		},
+		{
+			name:     "empty capabilities submessage is stored as nil",
+			initial:  ateapi.ActorState_ACTOR_STATE_RUNNING,
+			caps:     &ateletpb.SnapshotCapabilities{},
+			wantCaps: nil,
+		},
+		{
+			name:     "nil capabilities is stored as nil",
+			initial:  ateapi.ActorState_ACTOR_STATE_RUNNING,
+			caps:     nil,
+			wantCaps: nil,
+		},
+		{
+			name:        "invalid capability token crashes actor",
+			initial:     ateapi.ActorState_ACTOR_STATE_RUNNING,
+			caps:        &ateletpb.SnapshotCapabilities{Required: []string{"Bad_Token"}},
+			wantCrashed: true,
+		},
+		{
+			name:     "duplicate capability token is deduplicated and persisted",
+			initial:  ateapi.ActorState_ACTOR_STATE_RUNNING,
+			caps:     &ateletpb.SnapshotCapabilities{Required: []string{"cap-b-v1", "cap-a-v1", "cap-a-v1"}},
+			wantCaps: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
+		},
+		{
+			name:    "too many unique capability tokens crashes actor",
+			initial: ateapi.ActorState_ACTOR_STATE_RUNNING,
+			caps: &ateletpb.SnapshotCapabilities{Required: func() []string {
+				out := make([]string, 65)
+				for i := range out {
+					out[i] = fmt.Sprintf("cap-%d-v1", i)
+				}
+				return out
+			}()},
+			wantCrashed: true,
+		},
+		{
+			name:     "retry from SUSPENDING persists capabilities identically",
+			initial:  ateapi.ActorState_ACTOR_STATE_SUSPENDING,
+			caps:     &ateletpb.SnapshotCapabilities{Required: []string{"cap-a-v1"}},
+			wantCaps: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			persistence := newTestPersistence(t)
+			seedSuspendTemplate(t, ctx, persistence, &ateapi.SnapshotConfig{StorageLocation: testStorageLocation, PreferredFidelity: memory})
+			actorRef := resources.ActorRef{Atespace: "team-a", Name: "actor-1"}
+			status := &ateapi.ActorStatus{
+				State:            tt.initial,
+				AssignedNode:     node,
+				WorkerAssignment: wireTestAssignment(),
+			}
+			if tt.initial == ateapi.ActorState_ACTOR_STATE_SUSPENDING {
+				status.LastAssignedGeneration = 1
+				status.Snapshots = []*ateapi.Snapshot{newDurableSnapshot(
+					1,
+					ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR,
+					memory,
+					"",
+					"snap-retry",
+					"gs://test-bucket/atespaces/team-a/actors/actor-1/snapshots/snap-retry",
+					ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING,
+				)}
+			}
+			created := storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
+				Metadata:      &ateapi.ResourceMetadata{Atespace: actorRef.Atespace, Name: actorRef.Name},
+				ActorTemplate: suspendTestTemplateRef(),
+				Status:        status,
+			})
+			seedWireWorker(t, ctx, persistence, assignmentOf(created))
+			w, atelet := newWireCaptureWorkflow(t, persistence)
+			atelet.onCheckpoint = func(context.Context) error {
+				req := atelet.checkpointRequest()
+				atelet.mu.Lock()
+				atelet.checkpointState = &ateletpb.ActorSnapshotState{
+					LatestDurable: &ateletpb.SnapshotReport{Snapshot: req.GetSnapshot()},
+				}
+				atelet.checkpointCapabilities = tt.caps
+				atelet.mu.Unlock()
+				return nil
+			}
+
+			_, err := w.SuspendActor(ctx, actorRef, store.Precondition{}, suspendSync)
+			stored := mustReadActor(t, ctx, persistence, actorRef)
+			if tt.wantCrashed {
+				if got := apierror.Code(err); got != codes.FailedPrecondition {
+					t.Fatalf("SuspendActor() = %v, want FailedPrecondition", err)
+				}
+				if got := stored.GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_CRASHED {
+					t.Errorf("state = %v, want CRASHED", got)
+				}
+				if got, want := stored.GetStatus().GetCrash().GetMessage(), "suspend failed: "+crashMessageSnapshotCapabilitiesInvalid; got != want {
+					t.Errorf("crash message = %q, want %q", got, want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("SuspendActor() failed: %v", err)
+			}
+			snap := snapshotAtLatestGeneration(stored.GetStatus())
+			if diff := cmp.Diff(tt.wantCaps, snap.GetCapabilities(), protocmp.Transform()); diff != "" {
+				t.Errorf("snapshot.capabilities mismatch (-want +got):\n%s", diff)
+			}
+			if tt.wantCaps == nil && snap.Capabilities != nil {
+				t.Errorf("snapshot.Capabilities = %v, want nil", snap.Capabilities)
+			}
+		})
+	}
+}
+
+// TestCapabilitiesZeroWireBytes verifies that nil Capabilities emits no wire
+// bytes for the capability field numbers added in 1.1, keeping 1.0->1.1 wire
+// compatibility when no capabilities are reported.
+func TestCapabilitiesZeroWireBytes(t *testing.T) {
+	hasField := func(t *testing.T, msg proto.Message, wantNum protowire.Number) bool {
+		t.Helper()
+		b, err := proto.Marshal(msg)
+		if err != nil {
+			t.Fatalf("proto.Marshal: %v", err)
+		}
+		for len(b) > 0 {
+			num, typ, n := protowire.ConsumeTag(b)
+			if n < 0 {
+				t.Fatalf("ConsumeTag: %v", protowire.ParseError(n))
+			}
+			b = b[n:]
+			if num == wantNum {
+				return true
+			}
+			m := protowire.ConsumeFieldValue(num, typ, b)
+			if m < 0 {
+				t.Fatalf("ConsumeFieldValue: %v", protowire.ParseError(m))
+			}
+			b = b[m:]
+		}
+		return false
+	}
+
+	resp := &ateletpb.CheckpointResponse{
+		State: &ateletpb.ActorSnapshotState{
+			LatestDurable: &ateletpb.SnapshotReport{
+				Snapshot: &ateletpb.Snapshot{Generation: 1, SnapshotUuid: "snap-1"},
+			},
+		},
+	}
+	if hasField(t, resp, 2) {
+		t.Errorf("CheckpointResponse with nil Capabilities emitted field 2 on the wire")
+	}
+
+	snap := &ateapi.Snapshot{
+		Generation: 1,
+		Uuid:       "snap-1",
+	}
+	if hasField(t, snap, 9) {
+		t.Errorf("Snapshot with nil Capabilities emitted field 9 on the wire")
 	}
 }

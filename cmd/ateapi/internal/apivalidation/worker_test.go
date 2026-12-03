@@ -649,6 +649,47 @@ func TestValidateSetWorkerSandboxRuntimesRequest(t *testing.T) {
 			r.SandboxClasses[0].RestorableRuntimes = sandboxRuntimes(33)
 		}),
 		want: field.ErrorList{field.TooMany(restorablePath, 33, 32).WithOrigin("maxItems")},
+	}, {
+		name: "valid capabilities",
+		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
+			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: []string{"erofs-v1", "block-vol-v2"}}
+		}),
+	}, {
+		name: "empty capabilities submessage",
+		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
+			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{}
+		}),
+	}, {
+		name: "capabilities at the bound",
+		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
+			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: capabilityTokens(64)}
+		}),
+	}, {
+		name: "too many capabilities",
+		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
+			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: capabilityTokens(65)}
+		}),
+		want: field.ErrorList{field.TooMany(classPath.Child("capabilities", "supported"), 65, 64).WithOrigin("maxItems")},
+	}, {
+		name: "duplicate capability",
+		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
+			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: []string{"erofs-v1", "erofs-v1"}}
+		}),
+		want: field.ErrorList{field.Duplicate(classPath.Child("capabilities", "supported").Index(1), nil)},
+	}, {
+		name: "empty capability token",
+		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
+			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: []string{""}}
+		}),
+		want: field.ErrorList{
+			field.Invalid(classPath.Child("capabilities", "supported").Index(0), nil, "").WithOrigin("format=k8s-short-name"),
+		},
+	}, {
+		name: "invalid capability token",
+		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
+			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: []string{"Bad_Cap"}}
+		}),
+		want: field.ErrorList{field.Invalid(classPath.Child("capabilities", "supported").Index(0), nil, "").WithOrigin("format=k8s-short-name")},
 	}}
 	gates := preview.NewForTest(t)
 	for _, tt := range tests {
