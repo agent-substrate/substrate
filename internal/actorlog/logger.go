@@ -37,7 +37,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"go.ate.dev/substrate/internal/ateattr"
@@ -203,9 +202,9 @@ func (al *ActorLogger) logLine(line []byte, a resources.ActorAttribution, contai
 
 	// The forwarder sets the stream, even if the actor supplied the field.
 	if stream != "" {
-		envelope[string(semconv.LogIostreamKey)] = stream
+		envelope[string(ateattr.LogIostreamKey)] = stream
 	} else {
-		delete(envelope, string(semconv.LogIostreamKey))
+		delete(envelope, string(ateattr.LogIostreamKey))
 	}
 	if partial {
 		envelope[string(ateattr.LogPartialKey)] = true

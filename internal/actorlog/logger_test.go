@@ -26,7 +26,6 @@ import (
 	"testing"
 	"testing/synctest"
 
-	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"go.opentelemetry.io/otel/trace"
 
 	"go.ate.dev/substrate/internal/ateattr"
@@ -59,7 +58,7 @@ var (
 	templateNSLabel    = string(ateattr.TemplateAtespaceKey)
 	templateNameLabel  = string(ateattr.TemplateNameKey)
 	logPartialKey      = string(ateattr.LogPartialKey)
-	logIostreamKey     = string(semconv.LogIostreamKey)
+	logIostreamKey     = string(ateattr.LogIostreamKey)
 )
 
 // decodeLine parses the single record written to buf, preserving number literals
@@ -517,9 +516,10 @@ func TestWrapContainerLogs_IOStream(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		stream string
+		want   string
 	}{
-		{name: "stdout", stream: semconv.LogIostreamStdout.Value.AsString()},
-		{name: "stderr", stream: semconv.LogIostreamStderr.Value.AsString()},
+		{name: "stdout", stream: ateattr.LogIostreamStdout, want: "stdout"},
+		{name: "stderr", stream: ateattr.LogIostreamStderr, want: "stderr"},
 		{name: "combined"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -537,12 +537,12 @@ func TestWrapContainerLogs_IOStream(t *testing.T) {
 					t.Fatalf("decode record %d: %v", i, err)
 				}
 				got, ok := m[logIostreamKey]
-				if tt.stream == "" {
+				if tt.want == "" {
 					if ok {
 						t.Errorf("record %d: %s = %v, want absent", i, logIostreamKey, got)
 					}
-				} else if got != tt.stream {
-					t.Errorf("record %d: %s = %v, want %q", i, logIostreamKey, got, tt.stream)
+				} else if got != tt.want {
+					t.Errorf("record %d: %s = %v, want %q", i, logIostreamKey, got, tt.want)
 				}
 				assertLabels(t, labelGroup(t, al, m), identityLabels())
 			}

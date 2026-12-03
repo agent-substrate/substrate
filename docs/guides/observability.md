@@ -34,7 +34,7 @@ Agent Substrate captures container standard output/error, wraps them into struct
 
 The forwarder preserves structured JSON log lines of at most 32 KiB, subject to the metadata rules above. It splits longer lines into plain-text `message` chunks of at most 32 KiB before JSON encoding. Each chunk carries the container's identity labels, and chunk boundaries preserve valid UTF-8 characters. The top-level field `ate.log.partial` is `true` on each non-final chunk. The final chunk omits the field. Structured fields such as severity and trace IDs remain text inside the chunks. The size limit bounds the worker's log buffering and leaves room for JSON escaping and metadata.
 
-On microVM, each container record also carries the top-level field `log.iostream` with the value `stdout` or `stderr`. When reading a worker's output, consumers can group chunks by actor, container, and stream. On gVisor, stdout and stderr share a pipe, so the field is absent. The forwarder ignores actor-supplied top-level `log.iostream` values.
+On microVM, each container record also carries the top-level field `log.iostream` with the value `stdout` or `stderr`. When reading a worker's output, consumers can group chunks by `ate.actor.uid`, `ate.actor.container.name`, and `log.iostream`. On gVisor, stdout and stderr share a pipe, so the field is absent. The forwarder ignores actor-supplied top-level `log.iostream` values.
 
 ### Active Actor Inspection via CLI
 For quick, on-demand debugging of an active actor, use the Agent Substrate CLI:

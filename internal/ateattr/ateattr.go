@@ -225,6 +225,13 @@ const (
 	ProcessExitCodeKey          = attribute.Key("process.exit.code")
 )
 
+// LogIostreamKey identifies the container's stdout or stderr stream.
+const (
+	LogIostreamKey    = attribute.Key("log.iostream")
+	LogIostreamStdout = "stdout"
+	LogIostreamStderr = "stderr"
+)
+
 // Values for StatsKindKey. An initial or final sample brackets an activation; a
 // periodic one is the timer's.
 const (

@@ -24,7 +24,6 @@ import (
 	"sync"
 
 	"github.com/containerd/ttrpc"
-	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
@@ -62,10 +61,10 @@ func (s *AteWorkerService) watchStreams(wg *sync.WaitGroup, stdout, stderr io.Re
 	stderrEnded := make(chan struct{})
 	wg.Go(func() {
 		defer close(stderrEnded)
-		s.actorLogger.WrapContainerLogs(stderr, a, containerName, semconv.LogIostreamStderr.Value.AsString())
+		s.actorLogger.WrapContainerLogs(stderr, a, containerName, ateattr.LogIostreamStderr)
 	})
 	wg.Go(func() {
-		s.actorLogger.WrapContainerLogs(stdout, a, containerName, semconv.LogIostreamStdout.Value.AsString())
+		s.actorLogger.WrapContainerLogs(stdout, a, containerName, ateattr.LogIostreamStdout)
 		<-stderrEnded
 		s.logContainerExit(agent, a, containerID, containerName)
 	})
