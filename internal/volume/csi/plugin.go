@@ -139,7 +139,9 @@ func (p *Plugin) InitControllerCapabilities(ctx context.Context) {
 }
 
 // InitNodeCapabilities queries and caches NodeGetCapabilities from the driver.
-// If the query fails or reports no capabilities, every node RPC is assumed supported.
+// If the query fails or reports no capabilities, every node RPC is assumed
+// supported, but VOLUME_MOUNT_GROUP is not. A driver without it ignores or
+// rejects the group, and unlike an RPC it can't be turned off later.
 func (p *Plugin) InitNodeCapabilities(ctx context.Context) {
 	caps := make(map[csi.NodeServiceCapability_RPC_Type]bool)
 	resp, err := p.client.NodeGetCapabilities(ctx, &csi.NodeGetCapabilitiesRequest{})
@@ -149,9 +151,9 @@ func (p *Plugin) InitNodeCapabilities(ctx context.Context) {
 		}
 	}
 	if err != nil || len(caps) == 0 {
-		slog.WarnContext(ctx, "CSI NodeGetCapabilities failed or reported no capabilities; assuming all node RPCs are supported", slog.Any("error", err))
+		slog.WarnContext(ctx, "CSI NodeGetCapabilities failed or reported no capabilities; assuming all node RPCs except VOLUME_MOUNT_GROUP are supported", slog.Any("error", err))
 		for v := range csi.NodeServiceCapability_RPC_Type_name {
-			if rpc := csi.NodeServiceCapability_RPC_Type(v); rpc != csi.NodeServiceCapability_RPC_UNKNOWN {
+			if rpc := csi.NodeServiceCapability_RPC_Type(v); rpc != csi.NodeServiceCapability_RPC_UNKNOWN && rpc != csi.NodeServiceCapability_RPC_VOLUME_MOUNT_GROUP {
 				caps[rpc] = true
 			}
 		}

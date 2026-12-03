@@ -37,7 +37,8 @@ import (
 // mountExternalVolumes mounts each external volume. groups maps a volume to
 // the primary group of the non-root containers that mount it, from
 // externalVolumeGroups. A driver that supports VOLUME_MOUNT_GROUP gets that
-// group at mount. Otherwise atelet sets it on the volume's top directory.
+// group at mount. Otherwise atelet sets it on the volume's top directory, and
+// logs a warning if that fails.
 func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volumes []*ateletpb.Volume, groups map[string]uint32) error {
 	for _, vol := range volumes {
 		// Given that external volumes has been in the codebase for a while and
@@ -66,15 +67,18 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 		}
 		gid, setGroup := groups[vol.GetName()]
 		if setGroup && plugin.SupportsVolumeMountGroup() {
-			req.VolumeMountGroup = strconv.Itoa(int(gid))
+			req.VolumeMountGroup = strconv.FormatUint(uint64(gid), 10)
 			setGroup = false
 		}
 		if err := plugin.MountVolume(ctx, req); err != nil {
 			return fmt.Errorf("failed to mount volume %q to %q: %w", ext.GetStorageVolumeId(), hostPath, err)
 		}
 		if setGroup {
+			// A failure doesn't fail the mount. Filesystems like root_squash NFS
+			// or FUSE refuse chgrp, and atelet has no other way to grant access.
 			if err := setVolumeGroup(ctx, hostPath, gid); err != nil {
-				return fmt.Errorf("while setting the group of volume %q: %w", vol.GetName(), err)
+				slog.WarnContext(ctx, "Could not set the group of an external volume, so non-root containers may not be able to write to it",
+					slog.String("volume", vol.GetName()), slog.Any("error", err))
 			}
 		}
 	}
@@ -84,9 +88,8 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 // externalVolumeModeBits are the mode bits atelet adds to an external volume's
 // top directory when it sets its group, as Kubernetes fsGroup adds owner and
 // group rwx and setgid. The others bits stay as the driver created them.
-// Setgid makes new files and directories inherit the volume's group. Sticky
-// keeps users from deleting each other's top-level files.
-const externalVolumeModeBits = os.ModeSetgid | os.ModeSticky | 0o770
+// Setgid makes new files and directories inherit the volume's group.
+const externalVolumeModeBits = os.ModeSetgid | 0o770
 
 // externalVolumeGroups maps each external volume that non-root containers
 // mount to their primary group. Volumes that only root containers mount are
@@ -107,11 +110,13 @@ func externalVolumeGroups(spec *ateletpb.WorkloadSpec, containerSpecs []*atework
 		if user.GetUid() == 0 {
 			continue
 		}
+		seen := make(map[string]bool)
 		for _, vm := range ctr.GetVolumeMounts() {
 			name := vm.GetName()
-			if !external[name] {
+			if !external[name] || seen[name] {
 				continue
 			}
+			seen[name] = true
 			if gid, ok := groups[name]; ok && gid != user.GetGid() {
 				conflicts[name] = true
 			}
@@ -143,12 +148,14 @@ func setVolumeGroup(ctx context.Context, path string, gid uint32) error {
 		return nil
 	}
 	if stat.Gid != 0 && stat.Gid != gid {
-		slog.WarnContext(ctx, "Changing the group of an external volume another non-root group had; containers in the old group may lose write access",
+		slog.WarnContext(ctx, "Changing the group of an external volume from another non-root group, so containers in the old group may lose write access",
 			slog.String("host_path", path), slog.Any("old_gid", stat.Gid), slog.Any("new_gid", gid))
 	}
-	// Owner -1 keeps the owner, so this is chgrp.
-	if err := os.Chown(path, -1, int(gid)); err != nil {
-		return err
+	if stat.Gid != gid {
+		// Owner -1 keeps the owner, so this is chgrp.
+		if err := os.Chown(path, -1, int(gid)); err != nil {
+			return err
+		}
 	}
 	// Chmod after Chown, which can clear the setgid bit.
 	return os.Chmod(path, mode|externalVolumeModeBits)

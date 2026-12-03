@@ -846,6 +846,9 @@ func TestPlugin_Capabilities_AllEnabledWhenQueryFailsOrEmpty(t *testing.T) {
 			if !plugin.SupportsNodeCapability(csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME) {
 				t.Errorf("expected STAGE_UNSTAGE_VOLUME to be true")
 			}
+			if plugin.SupportsVolumeMountGroup() {
+				t.Errorf("expected VOLUME_MOUNT_GROUP to be false")
+			}
 		})
 	}
 }

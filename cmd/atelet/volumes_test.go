@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -250,7 +251,7 @@ func TestMountExternalVolumes(t *testing.T) {
 
 				// A driver with VOLUME_MOUNT_GROUP gets the group and the
 				// directory is left alone. Otherwise atelet sets the group.
-				wantMountGroup, wantMode := "", os.ModeSetgid|os.ModeSticky|0o770
+				wantMountGroup, wantMode := "", os.ModeSetgid|0o770
 				if supported {
 					wantMountGroup, wantMode = fmt.Sprint(gid), 0o750
 				}
@@ -270,6 +271,27 @@ func TestMountExternalVolumes(t *testing.T) {
 					}
 				}
 			})
+		}
+	})
+
+	t.Run("mounts the volume when setting the group fails", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root may set any group, so chgrp can't be made to fail")
+		}
+		useTempNodeDirs(t)
+		fake := &fakeWorkerPlugin{}
+		s := &Atelet{
+			volumePlugins: map[string]volume.VolumePluginWorkerPlane{
+				"mock-driver": fake,
+			},
+		}
+		// A group the test user isn't in, so chgrp fails with EPERM.
+		groups := map[string]uint32{"vol-1": math.MaxInt32 - 1}
+		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1}, groups); err != nil {
+			t.Fatalf("mountExternalVolumes failed unexpectedly: %v", err)
+		}
+		if len(fake.mountCalls) != 1 {
+			t.Errorf("mountCalls = %d, want 1", len(fake.mountCalls))
 		}
 	})
 
@@ -628,13 +650,18 @@ func TestExternalVolumeGroups(t *testing.T) {
 			want: map[string]uint32{"data": 500},
 		},
 		{
+			name: "non-root container with group 0",
+			ctrs: []ctr{{"a", user(1000, 0), []string{"data"}}},
+			want: map[string]uint32{"data": 0},
+		},
+		{
 			name: "durable dir and unmounted volume left out",
 			ctrs: []ctr{{"a", user(1000, 500), []string{"scratch"}}, {"b", user(2001, 600), nil}},
 			want: map[string]uint32{},
 		},
 		{
 			name:    "non-root containers with different groups",
-			ctrs:    []ctr{{"a", user(1000, 500), []string{"data"}}, {"b", user(2001, 600), []string{"data"}}},
+			ctrs:    []ctr{{"a", user(1000, 500), []string{"data", "data"}}, {"b", user(2001, 600), []string{"data"}}},
 			wantErr: `non-root containers that mount volume "data" must share a primary group: a (group 500), b (group 600)`,
 		},
 	}
@@ -672,10 +699,11 @@ func TestSetVolumeGroup(t *testing.T) {
 		mode os.FileMode
 		want os.FileMode
 	}{
-		{0o755, os.ModeSetgid | os.ModeSticky | 0o775},
-		{0o750, os.ModeSetgid | os.ModeSticky | 0o770},
-		{0o700, os.ModeSetgid | os.ModeSticky | 0o770},
-		{0o777, os.ModeSetgid | os.ModeSticky | 0o777},
+		{0o755, os.ModeSetgid | 0o775},
+		{0o750, os.ModeSetgid | 0o770},
+		{0o700, os.ModeSetgid | 0o770},
+		{0o777, os.ModeSetgid | 0o777},
+		{os.ModeSticky | 0o777, os.ModeSetgid | os.ModeSticky | 0o777},
 	}
 	for _, tc := range tests {
 		t.Run(tc.mode.String(), func(t *testing.T) {
