@@ -15,6 +15,7 @@
 package steps
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -59,6 +60,19 @@ func TestRequireCanonicalNamespace(t *testing.T) {
 			t.Fatal("RequireCanonicalNamespace() = nil, want an error")
 		}
 		for _, want := range []string{"deploy ate-system", "substrate-dev", NamespaceAteSystem} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error %q does not mention %q", err, want)
+			}
+		}
+	})
+
+	t.Run("DeployAtenet refuses a relocated namespace", func(t *testing.T) {
+		e := &Env{Cfg: &config.Config{Namespace: "substrate-dev"}}
+		err := e.DeployAtenet(context.Background())
+		if err == nil {
+			t.Fatal("DeployAtenet() = nil, want an error")
+		}
+		for _, want := range []string{"deploy atenet", "substrate-dev", NamespaceAteSystem} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("error %q does not mention %q", err, want)
 			}
