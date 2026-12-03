@@ -73,7 +73,8 @@ func (l logLine) labels() map[string]string {
 // stays up. It asserts that the worker writes one `Actor container exited`
 // record with the container's name and exit code, after the container's last
 // line. The worker starts the exit watch in the cold boot and in the restore
-// separately, so the test covers an actor from each.
+// separately, so the test covers an actor from each. A third actor is deleted
+// while its container runs, and must get no record.
 func TestContainerExitIsLogged(t *testing.T) {
 	if _, err := e2e.CheckEnv("KO_DOCKER_REPO"); err != nil {
 		t.Fatalf("CheckEnv failed: %v", err)
@@ -94,9 +95,13 @@ func TestContainerExitIsLogged(t *testing.T) {
 		// restore suspends and resumes the actor before its container exits,
 		// so the container runs from a snapshot.
 		restore bool
+		// running leaves the container running until the delete, so the
+		// terminate is what ends its output.
+		running bool
 	}{
 		{name: "cold boot", actor: "containerexit-cold-boot"},
 		{name: "restore", actor: "containerexit-restore", restore: true},
+		{name: "terminate", actor: "containerexit-terminate", running: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ref := &ateapi.ObjectRef{Atespace: atespace, Name: tc.actor}
@@ -131,42 +136,10 @@ func TestContainerExitIsLogged(t *testing.T) {
 				workers[worker.GetWorkerPod()] = worker
 			}
 
-			resp, err := rc.Get(ctx, resources.ActorRef{Atespace: ref.Atespace, Name: ref.Name}, fmt.Sprintf("/exit?code=%d", probeExitCode))
-			if err != nil {
-				t.Fatalf("GET /exit: %v", err)
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK {
-				body, _ := io.ReadAll(resp.Body)
-				t.Fatalf("GET /exit: status %d, body %q", resp.StatusCode, body)
-			}
-
-			lines := waitForExitRecord(t, ctx, clients, worker, uid)
-			// The probe writes this line last.
-			lastLine := fmt.Sprintf("probe: exiting with code %d", probeExitCode)
-			last, exit := -1, -1
-			for i, l := range lines {
-				switch {
-				case l.ExitedContainer != "":
-					exit = i
-				case l.labels()[string(ateattr.ActorContainerNameKey)] == probeContainer && strings.HasSuffix(l.Message, lastLine):
-					last = i
-				}
-			}
-			if last < 0 || last > exit {
-				t.Errorf("the container's last line %q is not before the exit record; the actor's last lines:\n%s", lastLine, tail(lines))
-			}
-			record := lines[exit]
-			if record.Message != actorlog.ContainerExitedMessage {
-				t.Errorf("exit record message = %q, want %q", record.Message, actorlog.ContainerExitedMessage)
-			}
-			if record.ExitedContainer != probeContainer {
-				t.Errorf("exit record names container %q, want %q", record.ExitedContainer, probeContainer)
-			}
-			if record.ExitCode == nil {
-				t.Errorf("exit record has no %s, want %d", ateattr.ProcessExitCodeKey, probeExitCode)
-			} else if *record.ExitCode != probeExitCode {
-				t.Errorf("exit record has %s %d, want %d", ateattr.ProcessExitCodeKey, *record.ExitCode, probeExitCode)
+			want := 0
+			if !tc.running {
+				want = 1
+				exitProbe(t, ctx, clients, rc, ref, worker, uid)
 			}
 
 			// A suspend and a terminate end the container's output as an exit
@@ -180,10 +153,52 @@ func TestContainerExitIsLogged(t *testing.T) {
 			for _, w := range workers {
 				records = append(records, exitRecords(actorLogLines(t, ctx, clients, w, uid))...)
 			}
-			if len(records) != 1 {
-				t.Errorf("the workers logged %d exit records for the actor, want 1:\n%s", len(records), tail(records))
+			if len(records) != want {
+				t.Errorf("exit records for the actor = %d, want %d:\n%s", len(records), want, tail(records))
 			}
 		})
+	}
+}
+
+// exitProbe makes the actor's probe container exit, and checks the exit record
+// in the worker's log.
+func exitProbe(t *testing.T, ctx context.Context, clients *e2e.Clients, rc *e2e.RouterClient, ref *ateapi.ObjectRef, worker *ateapi.WorkerAssignment, uid string) {
+	resp, err := rc.Get(ctx, resources.ActorRef{Atespace: ref.Atespace, Name: ref.Name}, fmt.Sprintf("/exit?code=%d", probeExitCode))
+	if err != nil {
+		t.Fatalf("GET /exit: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		t.Fatalf("GET /exit: status %d, body %q", resp.StatusCode, body)
+	}
+
+	lines := waitForExitRecord(t, ctx, clients, worker, uid)
+	// The probe writes this line last.
+	lastLine := fmt.Sprintf("probe: exiting with code %d", probeExitCode)
+	last, exit := -1, -1
+	for i, l := range lines {
+		switch {
+		case l.ExitedContainer != "":
+			exit = i
+		case l.labels()[string(ateattr.ActorContainerNameKey)] == probeContainer && strings.HasSuffix(l.Message, lastLine):
+			last = i
+		}
+	}
+	if last < 0 || last > exit {
+		t.Errorf("the container's last line %q is not before the exit record; the actor's last lines:\n%s", lastLine, tail(lines))
+	}
+	record := lines[exit]
+	if record.Message != actorlog.ContainerExitedMessage {
+		t.Errorf("exit record message = %q, want %q", record.Message, actorlog.ContainerExitedMessage)
+	}
+	if record.ExitedContainer != probeContainer {
+		t.Errorf("exit record names container %q, want %q", record.ExitedContainer, probeContainer)
+	}
+	if record.ExitCode == nil {
+		t.Errorf("exit record has no %s, want %d", ateattr.ProcessExitCodeKey, probeExitCode)
+	} else if *record.ExitCode != probeExitCode {
+		t.Errorf("exit record has %s %d, want %d", ateattr.ProcessExitCodeKey, *record.ExitCode, probeExitCode)
 	}
 }
 
