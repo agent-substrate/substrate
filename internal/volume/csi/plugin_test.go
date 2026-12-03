@@ -944,6 +944,9 @@ func TestPlugin_Capabilities_DisableStageUnstageAfterUnimplemented(t *testing.T)
 	if _, err := os.Stat(stagingPath); !os.IsNotExist(err) {
 		t.Errorf("expected staging directory %q to be removed, got err: %v", stagingPath, err)
 	}
+	if _, err := os.Stat(filepath.Dir(stagingPath)); !os.IsNotExist(err) {
+		t.Errorf("expected per-volume hash directory %q to be removed, got err: %v", filepath.Dir(stagingPath), err)
+	}
 
 	if err := plugin.UnmountVolume(ctx, "test-vol", targetPath); err != nil {
 		t.Errorf("UnmountVolume failed: %v", err)
