@@ -32,7 +32,6 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
-	"k8s.io/apimachinery/pkg/util/cache"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/resources"
@@ -144,8 +143,8 @@ func TestTokenReuse(t *testing.T) {
 		{"until a third of the lifetime remains", `,"expires_in":900`, 600 * time.Second},
 		{"until 30 seconds remain", `,"expires_in":60`, 30 * time.Second},
 		{"for 60 seconds without expires_in", "", 60 * time.Second},
-		{"for at most an hour", `,"expires_in":86400`, time.Hour},
-		{"for at most an hour with the longest expires_in", `,"expires_in":9223372036854775807`, time.Hour},
+		{"for two thirds of a 24-hour token", `,"expires_in":86400`, 16 * time.Hour},
+		{"with the longest expires_in", `,"expires_in":9223372036854775807`, time.Duration(maxExpiresIn) * time.Second * 2 / 3},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -471,59 +470,6 @@ func TestLiveCallerSeesExchangeTimeout(t *testing.T) {
 	})
 }
 
-func TestConcurrentExchangeLimit(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		endpoint := &fakeEndpoint{gate: make(chan struct{})}
-		b := newTestBroker(&fakeMinter{}, endpoint)
-		b.sem = make(chan struct{}, 2)
-
-		var wg sync.WaitGroup
-		for i := range 2 {
-			src := testSource()
-			src.TokenUrl = fmt.Sprintf("https://sts.example.com/token-%d", i)
-			wg.Go(func() {
-				mustToken(t, b, src)
-			})
-		}
-		synctest.Wait()
-
-		overflow := testSource()
-		overflow.TokenUrl = "https://sts.example.com/token-overflow"
-		if _, err := b.Token(t.Context(), testActor, overflow); status.Code(err) != codes.Unavailable {
-			t.Errorf("Token while full: error = %v, want code Unavailable", err)
-		}
-
-		close(endpoint.gate)
-		wg.Wait()
-		if got := mustToken(t, b, overflow); got == "" {
-			t.Error("Token after release returned empty token")
-		}
-	})
-}
-
-func TestCacheEvictsLeastRecentlyUsed(t *testing.T) {
-	endpoint := &fakeEndpoint{expiresIn: `,"expires_in":900`}
-	b := newTestBroker(&fakeMinter{}, endpoint)
-	b.tokens = cache.NewLRUExpireCache(2)
-
-	src := func(n int) *ateapi.TokenExchangeSource {
-		s := testSource()
-		s.TokenUrl = fmt.Sprintf("https://sts.example.com/token-%d", n)
-		return s
-	}
-	mustToken(t, b, src(1))
-	mustToken(t, b, src(2))
-	// Touch src(1) so src(2) is least recently used when src(3) is inserted.
-	mustToken(t, b, src(1))
-	mustToken(t, b, src(3))
-	// src(1) stays cached; src(2) was evicted and triggers a fourth exchange.
-	mustToken(t, b, src(1))
-	mustToken(t, b, src(2))
-	if n := endpoint.calls.Load(); n != 4 {
-		t.Errorf("%d exchanges, want 4 after LRU eviction", n)
-	}
-}
-
 func TestNilBrokerAndNilMinterReturnFailedPrecondition(t *testing.T) {
 	var nilBroker *Broker
 	if _, err := nilBroker.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.FailedPrecondition {
@@ -543,29 +489,13 @@ func TestDetachedMintCanceledMapsToUnavailable(t *testing.T) {
 	}
 }
 
-func TestSemaphoreReleasedAfterError(t *testing.T) {
-	endpoint := &fakeEndpoint{status: http.StatusServiceUnavailable}
-	b := newTestBroker(&fakeMinter{}, endpoint)
-	b.sem = make(chan struct{}, 1)
-
-	if _, err := b.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.Unavailable {
-		t.Fatalf("first Token error = %v, want Unavailable", err)
-	}
-	endpoint.status = http.StatusOK
-	if got := mustToken(t, b, testSource()); got != "at-2" {
-		t.Errorf("token after failed exchange = %q, want at-2", got)
-	}
-}
-
-func TestDoNotCacheOversizedTokens(t *testing.T) {
+func TestRejectsOversizedTokens(t *testing.T) {
 	endpoint := &fakeEndpoint{
 		expiresIn: `,"expires_in":900`,
-		token:     strings.Repeat("a", maxCachedTokenBytes+1),
+		token:     strings.Repeat("a", maxAccessTokenBytes+1),
 	}
 	b := newTestBroker(&fakeMinter{}, endpoint)
-	mustToken(t, b, testSource())
-	mustToken(t, b, testSource())
-	if n := endpoint.calls.Load(); n != 2 {
-		t.Errorf("%d exchanges for oversized token, want 2 (uncached)", n)
+	if _, err := b.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("Token error = %v, want code FailedPrecondition", err)
 	}
 }

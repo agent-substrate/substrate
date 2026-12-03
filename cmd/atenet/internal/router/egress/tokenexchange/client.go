@@ -41,6 +41,9 @@ const (
 	tokenTypeNA            = "N_A"
 
 	maxResponseBytes = 1 << 20
+	// maxAccessTokenBytes bounds the issued token so an oversized token cannot
+	// bloat caches or exceed HTTP header limits.
+	maxAccessTokenBytes = 16 * 1024
 	// maxDetailBytes bounds the endpoint-supplied error fields an error carries.
 	maxDetailBytes = 200
 	// maxExpiresIn bounds expires_in so its conversion to a Duration can't
@@ -133,10 +136,10 @@ func New(caFile string) (*Client, error) {
 // Empty optional fields (Resources, Audiences, Scopes, RequestedTokenType,
 // AdditionalParameters) are omitted from the form post. Errors carry a gRPC
 // code: PermissionDenied for a 403 or an OAuth denial, FailedPrecondition for
-// a non-https TokenURL, a reserved AdditionalParameters key, or any other
-// non-200 status below 429, DeadlineExceeded or Canceled when ctx ends before
-// the response is read, and Unavailable for 429, 5xx, a failed connection, or
-// an unusable 200 response.
+// a non-https TokenURL, a reserved AdditionalParameters key, an oversized
+// access_token, or any other non-200 status below 429, DeadlineExceeded or
+// Canceled when ctx ends before the response is read, and Unavailable for 429,
+// 5xx, a failed connection, or an unusable 200 response.
 func (c *Client) Exchange(ctx context.Context, r Request) (Token, error) {
 	form := url.Values{
 		"grant_type":         {grantTypeTokenExchange},
@@ -172,6 +175,7 @@ func (c *Client) Exchange(ctx context.Context, r Request) (Token, error) {
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
+	sentAt := time.Now()
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
 		return Token{}, transportError(ctx, "token exchange request", err)
@@ -186,7 +190,7 @@ func (c *Client) Exchange(ctx context.Context, r Request) (Token, error) {
 	}
 
 	if resp.StatusCode == http.StatusOK {
-		return parseToken(body, r.RequestedTokenType)
+		return parseToken(body, r.RequestedTokenType, sentAt)
 	}
 	var oauthErr oauthError
 	// A body that is not an OAuth error response leaves both fields empty.
@@ -223,8 +227,9 @@ func transportError(ctx context.Context, what string, err error) error {
 	return status.Errorf(code, "%s: %v", what, err)
 }
 
-// parseToken reads a successful token exchange response.
-func parseToken(body []byte, requestedTokenType string) (Token, error) {
+// parseToken reads a successful token exchange response, anchoring ExpiresAt to
+// sentAt so request latency and backend processing time are not added to expires_in.
+func parseToken(body []byte, requestedTokenType string, sentAt time.Time) (Token, error) {
 	var r struct {
 		AccessToken     string `json:"access_token"`
 		IssuedTokenType string `json:"issued_token_type"`
@@ -253,12 +258,15 @@ func parseToken(body []byte, requestedTokenType string) (Token, error) {
 	if !isAccessToken(r.AccessToken) {
 		return Token{}, status.Error(codes.Unavailable, "token endpoint returned an empty access_token or one with characters outside VSCHAR")
 	}
+	if len(r.AccessToken) > maxAccessTokenBytes {
+		return Token{}, status.Errorf(codes.FailedPrecondition, "token endpoint returned access_token exceeding %d bytes", maxAccessTokenBytes)
+	}
 	tok := Token{AccessToken: r.AccessToken}
 	if r.ExpiresIn != nil {
 		if *r.ExpiresIn <= 0 {
 			return Token{}, status.Errorf(codes.Unavailable, "token endpoint returned expires_in %d", *r.ExpiresIn)
 		}
-		tok.ExpiresAt = time.Now().Add(time.Duration(min(*r.ExpiresIn, maxExpiresIn)) * time.Second)
+		tok.ExpiresAt = sentAt.Add(time.Duration(min(*r.ExpiresIn, maxExpiresIn)) * time.Second)
 	}
 	return tok, nil
 }

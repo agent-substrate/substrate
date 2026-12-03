@@ -30,19 +30,16 @@ import (
 	"k8s.io/apimachinery/pkg/util/cache"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/proto/tokenexchangepb"
 	"go.ate.dev/substrate/internal/resources"
 )
 
 const (
 	// Bounds an exchange that outlives its caller so a hung endpoint cannot hold
 	// its singleflight key forever.
-	exchangeTimeout        = 10 * time.Second
-	minReuseMargin         = 30 * time.Second
-	unknownExpiryReuse     = 60 * time.Second
-	maxReuse               = time.Hour
-	maxCachedTokens        = 10_000
-	maxCachedTokenBytes    = 16 << 10
-	maxConcurrentExchanges = 64
+	exchangeTimeout    = 10 * time.Second
+	minReuseMargin     = 30 * time.Second
+	unknownExpiryReuse = 60 * time.Second
 )
 
 // ErrMint wraps a failure to mint the subject JWT, so callers can tell it from
@@ -54,17 +51,15 @@ type subjectMinter interface {
 }
 
 // Broker exchanges actor JWTs for tokens and reuses each token until a third
-// of its lifetime, or 30 seconds, remains, whichever comes first, and for at
-// most an hour. Tokens are cached per actor (atespace and name, not UID) and
-// exchange configuration; because the subject JWT minter also caches by actor
-// name, a recreated actor can inherit its predecessor's identity for up to the
-// subject JWT cache window plus an hour.
+// of its lifetime, or 30 seconds, remains, whichever comes first. Tokens are
+// cached per actor (atespace and name, not UID) and exchange configuration;
+// because the subject JWT minter also caches by actor name, a recreated actor
+// can inherit its predecessor's identity until both caches refresh.
 type Broker struct {
 	minter subjectMinter
 	client *Client
-	tokens *cache.LRUExpireCache
+	tokens *cache.Expiring
 	flight singleflight.Group
-	sem    chan struct{}
 }
 
 // NewBroker returns a Broker that mints subject JWTs with minter and exchanges
@@ -73,8 +68,7 @@ func NewBroker(minter subjectMinter, client *Client) *Broker {
 	return &Broker{
 		minter: minter,
 		client: client,
-		tokens: cache.NewLRUExpireCache(maxCachedTokens),
-		sem:    make(chan struct{}, maxConcurrentExchanges),
+		tokens: cache.NewExpiring(),
 	}
 }
 
@@ -127,12 +121,6 @@ func (b *Broker) exchange(ctx context.Context, key string, ref resources.ActorRe
 	if token, ok := b.cached(key); ok {
 		return token, nil
 	}
-	select {
-	case b.sem <- struct{}{}:
-		defer func() { <-b.sem }()
-	default:
-		return "", status.Error(codes.Unavailable, "too many concurrent token exchanges")
-	}
 	subject, err := b.minter.Token(ctx, ref, src.GetSubjectActorJwt())
 	if err != nil {
 		// Convert bare context errors from the detached mint so callers get a
@@ -159,8 +147,8 @@ func (b *Broker) exchange(ctx context.Context, key string, ref resources.ActorRe
 	if err != nil {
 		return "", fmt.Errorf("exchanging a token for %s at %s: %w", ref, src.GetTokenUrl(), err)
 	}
-	if reuse := reuseFor(token); reuse > 0 && len(token.AccessToken) <= maxCachedTokenBytes {
-		b.tokens.Add(key, token.AccessToken, reuse)
+	if reuse := reuseFor(token); reuse > 0 {
+		b.tokens.Set(key, token.AccessToken, reuse)
 	}
 	return token.AccessToken, nil
 }
@@ -170,7 +158,7 @@ func reuseFor(token Token) time.Duration {
 		return unknownExpiryReuse
 	}
 	lifetime := time.Until(token.ExpiresAt)
-	return min(lifetime-max(lifetime/3, minReuseMargin), maxReuse)
+	return lifetime - max(lifetime/3, minReuseMargin)
 }
 
 func (b *Broker) cached(key string) (string, bool) {
@@ -180,27 +168,26 @@ func (b *Broker) cached(key string) (string, bool) {
 }
 
 func tokenKey(ref resources.ActorRef, src *ateapi.TokenExchangeSource, res, auds, scopes []string, params []FormEntry) (string, error) {
-	subj := proto.CloneOf(src.GetSubjectActorJwt())
-	subj.Audiences = slices.Sorted(slices.Values(subj.GetAudiences()))
-	normParams := make([]*ateapi.FormEntry, len(params))
+	subj := src.GetSubjectActorJwt()
+	entries := make([]*tokenexchangepb.TokenCacheKey_FormEntry, len(params))
 	for i, p := range params {
-		normParams[i] = &ateapi.FormEntry{Key: p.Key, Value: p.Value}
+		entries[i] = &tokenexchangepb.TokenCacheKey_FormEntry{Key: p.Key, Value: p.Value}
 	}
-	norm := &ateapi.TokenExchangeSource{
-		TokenUrl:             src.GetTokenUrl(),
-		SubjectActorJwt:      subj,
-		Resources:            res,
-		Audiences:            auds,
-		Scopes:               scopes,
-		RequestedTokenType:   src.GetRequestedTokenType(),
-		AdditionalParameters: normParams,
-	}
-	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(norm)
+	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(&tokenexchangepb.TokenCacheKey{
+		Atespace:                    ref.Atespace,
+		ActorName:                   ref.Name,
+		TokenUrl:                    src.GetTokenUrl(),
+		SubjectJwtAudiences:         slices.Sorted(slices.Values(subj.GetAudiences())),
+		SubjectJwtExpirationSeconds: subj.GetExpirationSeconds(),
+		Resources:                   res,
+		Audiences:                   auds,
+		Scopes:                      scopes,
+		RequestedTokenType:          src.GetRequestedTokenType(),
+		AdditionalParameters:        entries,
+	})
 	if err != nil {
 		return "", fmt.Errorf("encoding the token key: %w", err)
 	}
-	h := sha256.New()
-	fmt.Fprintf(h, "%q %q\x00", ref.Atespace, ref.Name)
-	h.Write(raw)
-	return hex.EncodeToString(h.Sum(nil)), nil
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:]), nil
 }
