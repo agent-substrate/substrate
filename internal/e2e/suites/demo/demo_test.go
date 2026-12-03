@@ -164,8 +164,9 @@ func TestActorSnapshotLifecycle(t *testing.T) {
 				})
 			}
 
+			annotations := map[string]string{"example.com/test": "snapshot lifecycle"}
 			sourceCreated, err := clients.SubstrateAPI.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
-				Metadata:      &ateapi.ResourceMetadata{Atespace: demoAtespace, Name: sourceName},
+				Metadata:      &ateapi.ResourceMetadata{Atespace: demoAtespace, Name: sourceName, Annotations: annotations},
 				ActorTemplate: e2e.TemplateRef(at),
 			}})
 			if err != nil {
@@ -206,6 +207,9 @@ func TestActorSnapshotLifecycle(t *testing.T) {
 			})
 			if err != nil {
 				t.Fatalf("failed to suspend source Actor: %v", err)
+			}
+			if diff := cmp.Diff(annotations, suspended.GetActor().GetMetadata().GetAnnotations()); diff != "" {
+				t.Errorf("annotations after resume and suspend (-want +got):\n%s", diff)
 			}
 			suspendedSnap := snapshotAtLatestGeneration(suspended.GetActor().GetStatus())
 			if got := suspendedSnap.GetDurableSnapshot().GetState(); got != tc.wantStorage {

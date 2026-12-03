@@ -44,6 +44,7 @@ func TestValidateCreateActorRequest(t *testing.T) {
 	withActorTemplate := withActorActorTemplate
 	withSourceTag := withActorSourceTag
 	withWorkerSelector := withActorWorkerSelector
+	annotationsPath := field.NewPath("actor", "metadata", "annotations")
 
 	tests := []struct {
 		name string
@@ -57,6 +58,30 @@ func TestValidateCreateActorRequest(t *testing.T) {
 		"valid with status",
 		validReq(validActor(withStatus())),
 		nil, // ignored on input
+	}, {
+		"valid annotations at the size limit",
+		validReq(validActor(withMetadata(func(m *ateapi.ResourceMetadata) {
+			m.Annotations = map[string]string{"example.com/Note": strings.Repeat("é", 1016)}
+		}))),
+		nil,
+	}, {
+		"invalid annotation key",
+		validReq(validActor(withMetadata(func(m *ateapi.ResourceMetadata) {
+			m.Annotations = map[string]string{"example.com/invalid key": ""}
+		}))),
+		field.ErrorList{field.Invalid(annotationsPath, nil, "").WithOrigin("format=k8s-label-key")},
+	}, {
+		"too many annotations",
+		validReq(validActor(withMetadata(func(m *ateapi.ResourceMetadata) {
+			m.Annotations = selectorLabelsOfSize(17)
+		}))),
+		field.ErrorList{field.TooMany(annotationsPath, 17, 16).WithOrigin("maxProperties")},
+	}, {
+		"annotations exceed the byte limit",
+		validReq(validActor(withMetadata(func(m *ateapi.ResourceMetadata) {
+			m.Annotations = map[string]string{"example.com/Note": strings.Repeat("é", 1016), "a": ""}
+		}))),
+		field.ErrorList{field.TooLong(annotationsPath, "", 2048)},
 	}, {
 		"missing actor",
 		&ateapi.CreateActorRequest{Actor: nil},
@@ -856,6 +881,15 @@ func TestValidateUpdateActorRequest(t *testing.T) {
 		"valid with status",
 		validReq(validActor(withStatus())),
 		nil, // ignored on input
+	}, {
+		"reserved annotation prefixes",
+		validReq(validActor(withMetadata(func(m *ateapi.ResourceMetadata) {
+			m.Annotations = map[string]string{"ate.dev/owner": "", "system.ate.dev/owner": ""}
+		}))),
+		field.ErrorList{
+			field.Forbidden(field.NewPath("actor", "metadata", "annotations").Key("ate.dev/owner"), ""),
+			field.Forbidden(field.NewPath("actor", "metadata", "annotations").Key("system.ate.dev/owner"), ""),
+		},
 	}, {
 		"missing actor",
 		&ateapi.UpdateActorRequest{Actor: nil},

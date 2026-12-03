@@ -86,6 +86,24 @@ func Validate_AccessPolicy(
 					errs = append(errs, e...)
 				}
 			}()
+			func() { // cohort = "annotations"
+				earlyReturn := false
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj map[string]string) field.ErrorList {
+						return validate.ForbiddenMap(ctx, op, fldPath, obj, oldObj)
+					}).MarkShortCircuit(); len(e) != 0 {
+					errs = append(errs, e...)
+					earlyReturn = true
+				}
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual, validate.OptionalMap).MarkShortCircuit(); len(e) != 0 {
+					earlyReturn = true
+				}
+				if earlyReturn {
+					return // do not proceed
+				}
+			}()
 			// call the type's validation function
 			errs = append(errs, Validate_ResourceMetadata(ctx, op, fldPath, obj, oldObj)...)
 			return
@@ -1201,6 +1219,24 @@ func Validate_ActorTemplate(
 					return // do not proceed
 				}
 			}()
+			func() { // cohort = "annotations"
+				earlyReturn := false
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj map[string]string) field.ErrorList {
+						return validate.ForbiddenMap(ctx, op, fldPath, obj, oldObj)
+					}).MarkShortCircuit(); len(e) != 0 {
+					errs = append(errs, e...)
+					earlyReturn = true
+				}
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual, validate.OptionalMap).MarkShortCircuit(); len(e) != 0 {
+					earlyReturn = true
+				}
+				if earlyReturn {
+					return // do not proceed
+				}
+			}()
 			// call the type's validation function
 			errs = append(errs, Validate_ResourceMetadata(ctx, op, fldPath, obj, oldObj)...)
 			return
@@ -1596,6 +1632,24 @@ func Validate_Atespace(
 				}
 				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "atespace",
 					func(o *v1.ResourceMetadata) *string { return &o.Atespace }, validate.DirectEqual, validate.OptionalValue).MarkShortCircuit(); len(e) != 0 {
+					earlyReturn = true
+				}
+				if earlyReturn {
+					return // do not proceed
+				}
+			}()
+			func() { // cohort = "annotations"
+				earlyReturn := false
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj map[string]string) field.ErrorList {
+						return validate.ForbiddenMap(ctx, op, fldPath, obj, oldObj)
+					}).MarkShortCircuit(); len(e) != 0 {
+					errs = append(errs, e...)
+					earlyReturn = true
+				}
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual, validate.OptionalMap).MarkShortCircuit(); len(e) != 0 {
 					earlyReturn = true
 				}
 				if earlyReturn {
@@ -2907,6 +2961,24 @@ func Validate_CsiDriver(
 					return // do not proceed
 				}
 			}()
+			func() { // cohort = "annotations"
+				earlyReturn := false
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj map[string]string) field.ErrorList {
+						return validate.ForbiddenMap(ctx, op, fldPath, obj, oldObj)
+					}).MarkShortCircuit(); len(e) != 0 {
+					errs = append(errs, e...)
+					earlyReturn = true
+				}
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual, validate.OptionalMap).MarkShortCircuit(); len(e) != 0 {
+					earlyReturn = true
+				}
+				if earlyReturn {
+					return // do not proceed
+				}
+			}()
 			// call the type's validation function
 			errs = append(errs, Validate_ResourceMetadata(ctx, op, fldPath, obj, oldObj)...)
 			return
@@ -4073,6 +4145,24 @@ func Validate_EgressPolicy(
 						return validate.Matches(ctx, op, fldPath, obj, oldObj, formatPattern_ate_singleton_name, "must be \"default\"", "format=ate-singleton-name")
 					}); len(e) != 0 {
 					errs = append(errs, e...)
+				}
+			}()
+			func() { // cohort = "annotations"
+				earlyReturn := false
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj map[string]string) field.ErrorList {
+						return validate.ForbiddenMap(ctx, op, fldPath, obj, oldObj)
+					}).MarkShortCircuit(); len(e) != 0 {
+					errs = append(errs, e...)
+					earlyReturn = true
+				}
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual, validate.OptionalMap).MarkShortCircuit(); len(e) != 0 {
+					earlyReturn = true
+				}
+				if earlyReturn {
+					return // do not proceed
 				}
 			}()
 			// call the type's validation function
@@ -8011,6 +8101,45 @@ func Validate_ResourceMetadata(
 		errs = append(errs, fn(fldPath.Child("delete_time"), obj.DeleteTime, oldVal, oldObj != nil)...)
 	}
 
+	{ // field v1.ResourceMetadata.Annotations
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj map[string]string,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.MaxProperties(ctx, op, fldPath, obj, oldObj, 16).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if e := validate.OptionalMap(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// custom validation
+			if e := ValidateCustom_ResourceMetadata_Annotations(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			if e := validate.EachMapKey(ctx, op, fldPath, obj, oldObj, validate.LabelKey); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.ResourceMetadata) map[string]string {
+				return oldObj.Annotations
+			})
+		errs = append(errs, fn(fldPath.Child("annotations"), obj.Annotations, oldVal, oldObj != nil)...)
+	}
+
 	return errs
 }
 
@@ -9778,6 +9907,24 @@ func Validate_Tag(
 					return // do not proceed
 				}
 			}()
+			func() { // cohort = "annotations"
+				earlyReturn := false
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj map[string]string) field.ErrorList {
+						return validate.ForbiddenMap(ctx, op, fldPath, obj, oldObj)
+					}).MarkShortCircuit(); len(e) != 0 {
+					errs = append(errs, e...)
+					earlyReturn = true
+				}
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual, validate.OptionalMap).MarkShortCircuit(); len(e) != 0 {
+					earlyReturn = true
+				}
+				if earlyReturn {
+					return // do not proceed
+				}
+			}()
 			// call the type's validation function
 			errs = append(errs, Validate_ResourceMetadata(ctx, op, fldPath, obj, oldObj)...)
 			return
@@ -10814,6 +10961,32 @@ func Validate_UpdateCsiDriverRequest(
 					return // do not proceed
 				}
 			}()
+			func() { // cohort = "metadata.annotations"
+				earlyReturn := false
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "metadata",
+					func(o *v1.CsiDriver) *v1.ResourceMetadata { return o.Metadata }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *v1.ResourceMetadata) field.ErrorList {
+						return validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+							func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual,
+							func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj map[string]string) field.ErrorList {
+								return validate.ForbiddenMap(ctx, op, fldPath, obj, oldObj)
+							})
+					}).MarkShortCircuit(); len(e) != 0 {
+					errs = append(errs, e...)
+					earlyReturn = true
+				}
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "metadata",
+					func(o *v1.CsiDriver) *v1.ResourceMetadata { return o.Metadata }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *v1.ResourceMetadata) field.ErrorList {
+						return validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+							func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual, validate.OptionalMap)
+					}).MarkShortCircuit(); len(e) != 0 {
+					earlyReturn = true
+				}
+				if earlyReturn {
+					return // do not proceed
+				}
+			}()
 			return
 		}
 		oldVal := safe.Field(oldObj,
@@ -10928,6 +11101,32 @@ func Validate_UpdateTagRequest(
 					return // do not proceed
 				}
 			}()
+			func() { // cohort = "metadata.annotations"
+				earlyReturn := false
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "metadata",
+					func(o *v1.Tag) *v1.ResourceMetadata { return o.Metadata }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *v1.ResourceMetadata) field.ErrorList {
+						return validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+							func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual,
+							func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj map[string]string) field.ErrorList {
+								return validate.ForbiddenMap(ctx, op, fldPath, obj, oldObj)
+							})
+					}).MarkShortCircuit(); len(e) != 0 {
+					errs = append(errs, e...)
+					earlyReturn = true
+				}
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "metadata",
+					func(o *v1.Tag) *v1.ResourceMetadata { return o.Metadata }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *v1.ResourceMetadata) field.ErrorList {
+						return validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+							func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual, validate.OptionalMap)
+					}).MarkShortCircuit(); len(e) != 0 {
+					earlyReturn = true
+				}
+				if earlyReturn {
+					return // do not proceed
+				}
+			}()
 			return
 		}
 		oldVal := safe.Field(oldObj,
@@ -11003,6 +11202,32 @@ func Validate_UpdateWorkerRequest(
 					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *v1.ResourceMetadata) field.ErrorList {
 						return validate.Subfield(ctx, op, fldPath, obj, oldObj, "atespace",
 							func(o *v1.ResourceMetadata) *string { return &o.Atespace }, validate.DirectEqual, validate.OptionalValue)
+					}).MarkShortCircuit(); len(e) != 0 {
+					earlyReturn = true
+				}
+				if earlyReturn {
+					return // do not proceed
+				}
+			}()
+			func() { // cohort = "metadata.annotations"
+				earlyReturn := false
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "metadata",
+					func(o *v1.Worker) *v1.ResourceMetadata { return o.Metadata }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *v1.ResourceMetadata) field.ErrorList {
+						return validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+							func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual,
+							func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj map[string]string) field.ErrorList {
+								return validate.ForbiddenMap(ctx, op, fldPath, obj, oldObj)
+							})
+					}).MarkShortCircuit(); len(e) != 0 {
+					errs = append(errs, e...)
+					earlyReturn = true
+				}
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "metadata",
+					func(o *v1.Worker) *v1.ResourceMetadata { return o.Metadata }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *v1.ResourceMetadata) field.ErrorList {
+						return validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+							func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual, validate.OptionalMap)
 					}).MarkShortCircuit(); len(e) != 0 {
 					earlyReturn = true
 				}
@@ -11499,6 +11724,24 @@ func Validate_Worker(
 				}
 				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "atespace",
 					func(o *v1.ResourceMetadata) *string { return &o.Atespace }, validate.DirectEqual, validate.OptionalValue).MarkShortCircuit(); len(e) != 0 {
+					earlyReturn = true
+				}
+				if earlyReturn {
+					return // do not proceed
+				}
+			}()
+			func() { // cohort = "annotations"
+				earlyReturn := false
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj map[string]string) field.ErrorList {
+						return validate.ForbiddenMap(ctx, op, fldPath, obj, oldObj)
+					}).MarkShortCircuit(); len(e) != 0 {
+					errs = append(errs, e...)
+					earlyReturn = true
+				}
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "annotations",
+					func(o *v1.ResourceMetadata) map[string]string { return o.Annotations }, ateDeepEqual, validate.OptionalMap).MarkShortCircuit(); len(e) != 0 {
 					earlyReturn = true
 				}
 				if earlyReturn {

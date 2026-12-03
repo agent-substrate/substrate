@@ -247,11 +247,16 @@ Manage the execution state of your workloads.
 ```bash
 # Create a new actor from an ActorTemplate.
 kubectl ate create actor my-actor --template=<template-name> -a <atespace>
+kubectl ate create actor annotated --template=<template-name> -a <atespace> --annotation='example.com/owner=team-a'
 
 # Update an actor's template (requires the actor to be SUSPENDED) or worker selector.
 kubectl ate update actor my-actor --template=<new-template-name> -a <atespace>
 kubectl ate update actor my-actor --worker-selector=tier=paid,env=prod -a <atespace>
 kubectl ate update actor my-actor --worker-selector="" -a <atespace>
+
+# Replace or clear the annotation map. Repeat --annotation to set multiple entries.
+kubectl ate update actor annotated -a <atespace> --annotation='example.com/owner=team-b'
+kubectl ate update actor annotated -a <atespace> --annotation=''
 
 # Resume an actor (assigns it to a free worker and restores its state)
 kubectl ate resume actor my-actor -a <atespace>

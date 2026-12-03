@@ -109,6 +109,36 @@ func TestBuildCreateActorRequest(t *testing.T) {
 	}
 }
 
+func TestParseActorAnnotations(t *testing.T) {
+	tests := []struct {
+		name    string
+		entries []string
+		want    map[string]string
+		wantErr bool
+	}{
+		{name: "omitted"},
+		{name: "clear", entries: []string{""}},
+		{
+			name:    "preserve annotation values",
+			entries: []string{"example.com/notes=first, second=3\r\nnext", "example.com/empty="},
+			want:    map[string]string{"example.com/notes": "first, second=3\r\nnext", "example.com/empty": ""},
+		},
+		{name: "missing value separator", entries: []string{"owner"}, wantErr: true},
+		{name: "missing key", entries: []string{"=team-a"}, wantErr: true},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := parseActorAnnotations(test.entries)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("parseActorAnnotations() error = %v, want error %t", err, test.wantErr)
+			}
+			if diff := cmp.Diff(test.want, got); diff != "" {
+				t.Errorf("annotations (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestBuildSuspendActorRequest(t *testing.T) {
 	tests := []struct {
 		name string

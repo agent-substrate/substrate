@@ -264,15 +264,15 @@ func (s *RPCService) UpdateActor(ctx context.Context, req *ateapi.UpdateActorReq
 		if toUpdate.GetMetadata().GetDeleteTime() != nil {
 			return apierror.FailedPrecondition("Actor %s is being deleted", actorRef)
 		}
-		// Status and Metadata are server-owned fields.
 		status, metadata := toUpdate.GetStatus(), toUpdate.GetMetadata()
 		// Whole-object replace: clear first, so a field the client left unset is
 		// cleared rather than kept from the stored actor.
 		// Merge cannot smuggle in unknown fields because validation already rejected them.
 		proto.Reset(toUpdate)
 		proto.Merge(toUpdate, inActor)
-		// Restore status and metadata from the server.
+		// Restore server-owned fields and keep the requested annotations.
 		toUpdate.Status = status
+		metadata.Annotations = toUpdate.GetMetadata().GetAnnotations()
 		toUpdate.Metadata = metadata
 		defaults.Apply(toUpdate)
 		return nil

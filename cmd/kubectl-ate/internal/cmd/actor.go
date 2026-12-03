@@ -50,9 +50,11 @@ var (
 	createActorAtespaceFlag       string
 	createActorTemplateFlag       string
 	createActorTagFlag            string
+	createActorAnnotationFlags    []string
 	updateActorAtespaceFlag       string
 	updateActorTemplateFlag       string
 	updateActorWorkerSelectorFlag string
+	updateActorAnnotationFlags    []string
 	deleteActorAtespaceFlag       string
 	resumeActorAtespaceFlag       string
 	suspendActorAtespaceFlag      string
@@ -123,10 +125,15 @@ var createActorCmd = &cobra.Command{
 	Short: "Create an actor",
 	Args:  exactlyOneArg("<actor-name>", "atespace", "template"),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		annotations, err := parseActorAnnotations(createActorAnnotationFlags)
+		if err != nil {
+			return wrapUsageError(err)
+		}
 		request, err := buildCreateActorRequest(args[0], createActorAtespaceFlag, createActorTemplateFlag, createActorTagFlag)
 		if err != nil {
 			return wrapUsageError(err)
 		}
+		request.Actor.Metadata.Annotations = annotations
 
 		ctx := cmd.Context()
 		apiClient, err := newAPIClient(cmd)
@@ -151,8 +158,9 @@ var updateActorCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		templateSet := cmd.Flags().Changed("template")
 		workerSelectorSet := cmd.Flags().Changed("worker-selector")
-		if !templateSet && !workerSelectorSet {
-			return usageErrorf("at least one of --template or --worker-selector is required")
+		annotationsSet := cmd.Flags().Changed("annotation")
+		if !templateSet && !workerSelectorSet && !annotationsSet {
+			return usageErrorf("at least one of --template, --worker-selector, or --annotation is required")
 		}
 
 		var templateRef *ateapi.ObjectRef
@@ -172,6 +180,10 @@ var updateActorCmd = &cobra.Command{
 			}
 			selector = s
 		}
+		annotations, err := parseActorAnnotations(updateActorAnnotationFlags)
+		if err != nil {
+			return wrapUsageError(err)
+		}
 
 		ctx := cmd.Context()
 		apiClient, err := newAPIClient(cmd)
@@ -187,6 +199,9 @@ var updateActorCmd = &cobra.Command{
 			}
 			if workerSelectorSet {
 				actor.WorkerSelector = selector // nil clears the selector
+			}
+			if annotationsSet {
+				actor.Metadata.Annotations = annotations
 			}
 		})
 		if err != nil {
@@ -345,6 +360,21 @@ func updateActor(ctx context.Context, client actorUpdater, ref *ateapi.ObjectRef
 		return nil, fmt.Errorf("failed to update actor: %w", err)
 	}
 	return resp, nil
+}
+
+func parseActorAnnotations(entries []string) (map[string]string, error) {
+	if len(entries) == 0 || (len(entries) == 1 && entries[0] == "") {
+		return nil, nil
+	}
+	annotations := make(map[string]string, len(entries))
+	for _, entry := range entries {
+		key, value, ok := strings.Cut(entry, "=")
+		if !ok || key == "" {
+			return nil, fmt.Errorf("--annotation requires a key=value pair")
+		}
+		annotations[key] = value
+	}
+	return annotations, nil
 }
 
 // parseWorkerSelector parses a comma-separated key=value label selector into a
@@ -876,11 +906,13 @@ func init() {
 	createActorCmd.Flags().StringVar(&createActorTemplateFlag, "template", "", "actor-template to derive the actor from, as <atespace>/<template-name>, or just <template-name> to use the actor's own atespace (see --atespace)")
 	createActorCmd.Flags().StringVarP(&createActorAtespaceFlag, "atespace", "a", "", "atespace to create the actor in")
 	createActorCmd.Flags().StringVar(&createActorTagFlag, "tag", "", "tag to initialize the actor from, as <atespace>/<tag-name>, or just <tag-name> to use the actor's own atespace (see --atespace)")
+	createActorCmd.Flags().StringArrayVar(&createActorAnnotationFlags, "annotation", nil, "annotation as key=value (repeatable)")
 	createCmd.AddCommand(createActorCmd)
 
 	updateActorCmd.Flags().StringVarP(&updateActorAtespaceFlag, "atespace", "a", "", "the actor's atespace")
 	updateActorCmd.Flags().StringVar(&updateActorTemplateFlag, "template", "", "actor-template to repoint the actor to, as <atespace>/<template-name>, or just <template-name> to use the actor's own atespace (see --atespace)")
 	updateActorCmd.Flags().StringVar(&updateActorWorkerSelectorFlag, "worker-selector", "", "comma-separated key=value label selector for worker pools, or empty string to clear")
+	updateActorCmd.Flags().StringArrayVar(&updateActorAnnotationFlags, "annotation", nil, "replace annotations with key=value pairs (repeatable), or pass an empty string to clear")
 	updateCmd.AddCommand(updateActorCmd)
 
 	deleteActorCmd.Flags().StringVarP(&deleteActorAtespaceFlag, "atespace", "a", "", "the actor's atespace")

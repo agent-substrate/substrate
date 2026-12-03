@@ -31,6 +31,10 @@ func resetFlagsRecursive(c *cobra.Command) {
 	resetFlagSet := func(fs *pflag.FlagSet) {
 		fs.VisitAll(func(f *pflag.Flag) {
 			f.Changed = false
+			if slice, ok := f.Value.(pflag.SliceValue); ok && f.DefValue == "[]" {
+				_ = slice.Replace(nil)
+				return
+			}
 			_ = f.Value.Set(f.DefValue)
 		})
 	}
@@ -435,7 +439,7 @@ func TestCLIUsageErrorsGoToStderrWithUsage(t *testing.T) {
 		{
 			name:          "update actor without --template or --worker-selector",
 			args:          []string{"update", "actor", "my-actor", "-a", "space-1"},
-			wantErrorLine: "Error: at least one of --template or --worker-selector is required",
+			wantErrorLine: "Error: at least one of --template, --worker-selector, or --annotation is required",
 			wantUsageLine: "kubectl-ate update actor <actor-name> [flags]",
 		},
 		{

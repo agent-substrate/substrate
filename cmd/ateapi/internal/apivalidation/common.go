@@ -17,6 +17,7 @@ package apivalidation
 import (
 	"context"
 	"net/netip"
+	"strings"
 
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -76,6 +77,23 @@ func ValidateCustom_ResourceMetadata(_ context.Context, _ operation.Operation, f
 		} else if createTimeValid && ut.AsTime().Before(obj.GetCreateTime().AsTime()) {
 			errs = append(errs, field.Invalid(fldPath.Child("update_time"), ut.String(), "must not precede create_time"))
 		}
+	}
+	return errs
+}
+
+func ValidateCustom_ResourceMetadata_Annotations(_ context.Context, _ operation.Operation, fldPath *field.Path, annotations, _ map[string]string) field.ErrorList {
+	const maxBytes = 2048
+	var errs field.ErrorList
+	var size int
+	for key, value := range annotations {
+		size += len(key) + len(value)
+		prefix, _, qualified := strings.Cut(key, "/")
+		if qualified && (prefix == "ate.dev" || strings.HasSuffix(prefix, ".ate.dev")) {
+			errs = append(errs, field.Forbidden(fldPath.Key(key), "ate.dev and its subdomains are reserved"))
+		}
+	}
+	if size > maxBytes {
+		errs = append(errs, field.TooLong(fldPath, "", maxBytes))
 	}
 	return errs
 }

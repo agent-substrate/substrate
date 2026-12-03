@@ -38,6 +38,12 @@ func TestValidateCreateActorTemplateRequest(t *testing.T) {
 		&ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate()},
 		nil,
 	}, {
+		"annotations are forbidden",
+		&ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Metadata.Annotations = map[string]string{"example.com/owner": "dev"}
+		})},
+		field.ErrorList{field.Forbidden(field.NewPath("actor_template", "metadata", "annotations"), "")},
+	}, {
 		"valid golden egress rules",
 		&ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(func(tmpl *ateapi.ActorTemplate) {
 			tmpl.GoldenEgressPolicy = &ateapi.EgressPolicyTemplate{Rules: []*ateapi.EgressRule{{Http: &ateapi.HttpRule{Hostnames: []string{"api.example.com"}, Ports: &ateapi.Ports{Numbers: []int32{80}}}}}}

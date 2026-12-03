@@ -448,6 +448,9 @@ message ResourceMetadata {
 
   // delete_time is the time the resource started its deletion.
   google.protobuf.Timestamp delete_time = 7;
+
+  // annotations holds caller-supplied metadata for an Actor.
+  map<string, string> annotations = 8;
 }
 ```
 
@@ -498,6 +501,12 @@ on resource updates. Also establishes a total order on "snapshots" of a given re
 
 - Type: `google.protobuf.Timestamp`.
 - Records when the resource started its deletion.
+
+### 6.8 `annotations`
+
+- Type: `map<string, string>`.
+- Supported on Actor. Callers set the map on create and replace it on update.
+- See [CreateActor](reference/api-guide.md#createactor) for limits.
 
 ---
 

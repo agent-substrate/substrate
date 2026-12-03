@@ -18,11 +18,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/resources"
+	"google.golang.org/protobuf/proto"
 )
 
 func TestUpdateActor_ConcurrentWriteReturnsConflict(t *testing.T) {
@@ -141,6 +143,57 @@ func TestListActors_CrossScopePageToken(t *testing.T) {
 		if _, err := s.ListAtespaces(ctx, store.ListOptions{PageSize: 1, PageToken: workerPage.NextPageToken}); err == nil {
 			t.Errorf("ListAtespaces with a worker page token = nil error, want an error")
 		}
+	}
+}
+
+func TestListActors_PageSizeInBytes(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := t.Context()
+	const atespace = "team-a"
+	const actorCount = 1000
+	createTestAtespace(t, s, atespace)
+	labels := make(map[string]string)
+	prefix := strings.Repeat(strings.Repeat("a", 62)+".", 3) + "example.com"
+	for i := range 10 {
+		labels[fmt.Sprintf("%s/key-%d", prefix, i)] = strings.Repeat("v", 63)
+	}
+	annotations := map[string]string{"notes": strings.Repeat("v", 2043)}
+	for i := range actorCount {
+		actor := &ateapi.Actor{
+			Metadata:       &ateapi.ResourceMetadata{Atespace: atespace, Name: fmt.Sprintf("actor-%04d", i), Annotations: annotations},
+			ActorTemplate:  &ateapi.ObjectRef{Atespace: atespace, Name: "template-a"},
+			WorkerSelector: &ateapi.Selector{MatchLabels: labels},
+			Status:         &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED},
+		}
+		if _, err := s.CreateActor(ctx, actor); err != nil {
+			t.Fatalf("CreateActor: %v", err)
+		}
+	}
+	for _, scope := range []struct{ name, atespace string }{{"scoped", atespace}, {"global", ""}} {
+		t.Run(scope.name, func(t *testing.T) {
+			first, err := s.ListActors(ctx, scope.atespace, store.ListOptions{})
+			if err != nil {
+				t.Fatalf("ListActors: %v", err)
+			}
+			if first.NextPageToken == "" || len(first.Items) == 0 {
+				t.Fatalf("expected a partial page with a next page token, got %d actors", len(first.Items))
+			}
+			if size := proto.Size(&ateapi.ListActorsResponse{Actors: first.Items, NextPageToken: first.NextPageToken}); size > 4<<20 {
+				t.Errorf("first response size = %d bytes, exceeds the 4 MiB gRPC limit", size)
+			}
+			second, err := s.ListActors(ctx, scope.atespace, store.ListOptions{PageToken: first.NextPageToken})
+			if err != nil {
+				t.Fatalf("ListActors next page: %v", err)
+			}
+			if second.NextPageToken != "" || len(first.Items)+len(second.Items) != actorCount {
+				t.Fatalf("expected %d actors across two pages, got %d and %d", actorCount, len(first.Items), len(second.Items))
+			}
+			for i, actor := range append(first.Items, second.Items...) {
+				if want, got := fmt.Sprintf("actor-%04d", i), actor.GetMetadata().GetName(); got != want {
+					t.Fatalf("actor %d = %q, want %q", i, got, want)
+				}
+			}
+		})
 	}
 }
 

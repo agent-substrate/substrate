@@ -506,6 +506,16 @@ message ResourceMetadata {
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
   google.protobuf.Timestamp delete_time = 7;
+
+  // annotations holds caller-supplied metadata for an Actor. Keys follow
+  // Kubernetes label key syntax. The ate.dev prefix and its subdomains are
+  // reserved. Keys and values together may not exceed 2048 bytes.
+  //
+  // +k8s:optional
+  // +k8s:maxProperties=16
+  // +k8s:eachKey=+k8s:format=k8s-label-key
+  // +k8s:customValidation # reserved prefixes and total size
+  map<string, string> annotations = 8;
 }
 
 // ExternalVolumes is the external volume state recorded on an actor, wrapped
@@ -575,7 +585,7 @@ message Actor {
     plural : "Actors"
   };
 
-  // Common resource metadata: atespace, name, uid, version, timestamps.
+  // Common resource metadata, including caller-supplied annotations.
   //
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:required
@@ -633,6 +643,7 @@ message EgressPolicy {
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:required
   // +k8s:subfield(name)=+k8s:format=ate-singleton-name
+  // +k8s:subfield(annotations)=+k8s:forbidden
   ResourceMetadata metadata = 1;
 
   // Rules are an unordered set of allows. Traffic is denied when no rule
@@ -1234,6 +1245,7 @@ message Tag {
   //
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:required
+  // +k8s:subfield(annotations)=+k8s:forbidden
   ResourceMetadata metadata = 1;
 
   // status is set by the control plane; it is ignored on write.
@@ -1271,6 +1283,7 @@ message Atespace {
   //
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:forbidden
+  // +k8s:subfield(annotations)=+k8s:forbidden
   ResourceMetadata metadata = 1;
 }
 
@@ -1303,6 +1316,7 @@ message ActorTemplate {
   //
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:required
+  // +k8s:subfield(annotations)=+k8s:forbidden
   ResourceMetadata metadata = 1;
 
   // worker_selector restricts which worker pools actors from this template
@@ -1722,6 +1736,7 @@ message CsiDriver {
   //
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:forbidden
+  // +k8s:subfield(annotations)=+k8s:forbidden
   ResourceMetadata metadata = 1;
 
   // driver_name is the CSI driver name, e.g. "nfs.csi.k8s.io". It is a DNS
@@ -1984,6 +1999,7 @@ message UpdateCsiDriverRequest {
   // +k8s:customValidation # descend into metadata
   // +k8s:subfield(metadata)=+k8s:required
   // +k8s:subfield(metadata)=+k8s:subfield(atespace)=+k8s:forbidden
+  // +k8s:subfield(metadata)=+k8s:subfield(annotations)=+k8s:forbidden
   CsiDriver csi_driver = 1;
 }
 
@@ -2066,12 +2082,13 @@ message CreateActorRequest {
 
 // Request to update mutable fields on an existing Actor.
 // May be called regardless of the actor's current state.
-// Changes take effect on the next ResumeActor call.
 message UpdateActorRequest {
   // The actor to update.
   // actor.metadata.atespace and actor.metadata.name identify which resource to
   // update.
   // actor.metadata.version and actor.metadata.uid are required preconditions.
+  // actor.metadata.annotations replaces the entire annotations map. Omit it
+  // or send an empty map to clear all annotations.
   //
   // +k8s:required
   // +k8s:opaqueType # updates are handled in 2 steps, do not descend
@@ -2407,6 +2424,7 @@ message UpdateTagRequest {
   // +k8s:customValidation # descend into metadata
   // +k8s:subfield(metadata)=+k8s:required
   // +k8s:subfield(metadata)=+k8s:subfield(atespace)=+k8s:required
+  // +k8s:subfield(metadata)=+k8s:subfield(annotations)=+k8s:forbidden
   Tag tag = 1;
 }
 
@@ -2529,6 +2547,7 @@ message UpdateWorkerRequest {
   // +k8s:customValidation # descend into metadata
   // +k8s:subfield(metadata)=+k8s:required
   // +k8s:subfield(metadata)=+k8s:subfield(atespace)=+k8s:forbidden
+  // +k8s:subfield(metadata)=+k8s:subfield(annotations)=+k8s:forbidden
   Worker worker = 1;
 }
 
@@ -2633,6 +2652,7 @@ message Worker {
   //
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:forbidden
+  // +k8s:subfield(annotations)=+k8s:forbidden
   ResourceMetadata metadata = 1;
 
   // Kubernetes coordinates. Immutable, set at creation.
@@ -2959,6 +2979,7 @@ message ActorAssignment {
   //
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:forbidden
+  // +k8s:subfield(annotations)=+k8s:forbidden
   ResourceMetadata metadata = 1;
 
   // actor is the Actor that is assigned to the Worker.
@@ -3449,6 +3470,7 @@ message AccessPolicy {
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:forbidden
   // +k8s:subfield(name)=+k8s:format=ate-singleton-name
+  // +k8s:subfield(annotations)=+k8s:forbidden
   ResourceMetadata metadata = 1;
 
   // Role bindings granting permissions on the parent resource.

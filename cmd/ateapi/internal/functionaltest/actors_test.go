@@ -120,9 +120,8 @@ func assertRestoreOf(t *testing.T, req *ateletpb.RestoreRequest, snapshot *ateap
 	}
 }
 
-// Creates an actor, sending output-only metadata and status, and verifies that
-// the whole resource has the expected shape: ate-api ignores what was sent and
-// assigns its own.
+// Creates an actor with annotations, output-only metadata, and status.
+// ate-api keeps the annotations and assigns the output-only fields.
 func TestCreateActor(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t)
@@ -139,8 +138,9 @@ func TestCreateActor(t *testing.T) {
 		s.ActorTemplateUid = tmpl.GetMetadata().GetUid()
 	})
 
+	annotations := map[string]string{"example.com/runbook": "https://example.com/actors"}
 	in := &ateapi.Actor{
-		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-a"},
+		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-a", Annotations: annotations},
 		ActorTemplate: templateRef,
 	}
 	// The caller sends output-only fields, which ate-api ignores.
@@ -151,7 +151,7 @@ func TestCreateActor(t *testing.T) {
 		t.Fatalf("CreateActor: %v", err)
 	}
 	want := &ateapi.Actor{
-		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-a"},
+		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-a", Annotations: annotations},
 		ActorTemplate: templateRef,
 		Status: &ateapi.ActorStatus{
 			State:                  ateapi.ActorState_ACTOR_STATE_SUSPENDED,
@@ -479,20 +479,24 @@ func TestListActors_AtespaceNotFound(t *testing.T) {
 	}
 }
 
-// Updates the worker selector of an existing actor, sending it as read with a
-// changed status. The result, and a later Get, is the resource as read with
-// the worker selector changed and a higher version: ate-api ignores the status.
+// Replaces an actor's worker selector and annotations. The response and a
+// later Get carry those changes and a higher version. ate-api ignores the
+// requested status change.
 func TestUpdateActor(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t)
 	as := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
-	actor := h.NewActor(as, h.NewTemplate(as, pool))
+	actor := h.NewActor(as, h.NewTemplate(as, pool), func(a *ateapi.Actor) {
+		a.Metadata.Annotations = map[string]string{"owner": "team-a", "old": "remove me"}
+	})
 	ref := harness.ActorRef(actor)
 
 	before := h.GetActor(ref)
+	annotations := map[string]string{"owner": "team-b"}
 	toUpdate := mutated(before, func(a *ateapi.Actor) {
+		a.Metadata.Annotations = annotations
 		a.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"tier": "1"}}
 		// The caller sends a changed status, which ate-api ignores.
 		a.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
@@ -503,6 +507,7 @@ func TestUpdateActor(t *testing.T) {
 	}
 
 	want := mutated(before, func(a *ateapi.Actor) {
+		a.Metadata.Annotations = annotations
 		a.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"tier": "1"}}
 	})
 	if diff := cmp.Diff(want, updated, protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
@@ -510,6 +515,33 @@ func TestUpdateActor(t *testing.T) {
 	}
 	if got, was := updated.GetMetadata().GetVersion(), before.GetMetadata().GetVersion(); got <= was {
 		t.Errorf("updated actor has version %d, want higher than %d", got, was)
+	}
+	if diff := cmp.Diff(updated, h.GetActor(ref), protocmp.Transform()); diff != "" {
+		t.Errorf("GetActor after update (-updated +got):\n%s", diff)
+	}
+}
+
+// Omitting annotations in an actor update clears them in the response and
+// on subsequent reads.
+func TestUpdateActor_ClearsAnnotations(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	actor := h.NewActor(as, h.NewTemplate(as, pool), func(a *ateapi.Actor) {
+		a.Metadata.Annotations = map[string]string{"owner": "team-a"}
+	})
+	ref := harness.ActorRef(actor)
+	want := mutated(h.GetActor(ref), func(a *ateapi.Actor) {
+		a.Metadata.Annotations = nil
+	})
+	updated, err := h.Control.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: want})
+	if err != nil {
+		t.Fatalf("UpdateActor: %v", err)
+	}
+	if diff := cmp.Diff(want, updated, protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("updated actor (-want +got):\n%s", diff)
 	}
 	if diff := cmp.Diff(updated, h.GetActor(ref), protocmp.Transform()); diff != "" {
 		t.Errorf("GetActor after update (-updated +got):\n%s", diff)

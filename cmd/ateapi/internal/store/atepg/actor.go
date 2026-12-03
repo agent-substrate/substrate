@@ -23,8 +23,12 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/resources"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
+
+// Leave room for a next-page token within gRPC's default 4 MiB receive limit.
+const maxActorListBytes = (4 << 20) - 1024
 
 func (p *Persistence) CreateActor(ctx context.Context, actor *ateapi.Actor) (*ateapi.Actor, error) {
 	atespace := actor.GetMetadata().GetAtespace()
@@ -125,8 +129,8 @@ func updateActor(ctx context.Context, q querier, actorRef resources.ActorRef, pr
 	if err := validateSnapshotURIs("actor "+actorRef.String(), dbActor.GetStatus().GetSnapshots()...); err != nil {
 		return nil, err
 	}
-	// Stored metadata is authoritative; discard any metadata edits made by the
-	// closure and derive the next revision from the state this attempt read.
+	// Keep server-owned metadata from the stored actor.
+	oldMeta.Annotations = dbActor.GetMetadata().GetAnnotations()
 	dbActor.Metadata = setUpdateMetadata(oldMeta)
 	if markForDeletion && dbActor.Metadata.DeleteTime == nil {
 		dbActor.Metadata.DeleteTime = proto.CloneOf(dbActor.Metadata.UpdateTime)
@@ -227,9 +231,15 @@ func (p *Persistence) listActorsScoped(ctx context.Context, atespace string, pag
 	}
 	defer rows.Close()
 
-	var names []string
+	var lastName string
 	var result []*ateapi.Actor
+	var size int
+	var more bool
 	for rows.Next() {
+		if len(result) == int(pageSize) {
+			more = true
+			break
+		}
 		var name string
 		var protoBytes []byte
 		if err := rows.Scan(&name, &protoBytes); err != nil {
@@ -239,17 +249,22 @@ func (p *Persistence) listActorsScoped(ctx context.Context, atespace string, pag
 		if err := unmarshalRow(protoBytes, a, "actor", atespace, name); err != nil {
 			return nil, "", err
 		}
+		size += protowire.SizeTag(1) + protowire.SizeBytes(proto.Size(a))
+		if len(result) > 0 && size > maxActorListBytes {
+			more = true
+			break
+		}
 		result = append(result, a)
-		names = append(names, name)
+		lastName = name
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, "", fmt.Errorf("listing actors in %q: %w", atespace, err)
 	}
 
 	var nextToken string
-	if len(result) > int(pageSize) {
-		result = result[:pageSize]
-		nextToken = encodePageToken(kindActor, atespace, []string{names[pageSize-1]})
+	if more {
+		nextToken = encodePageToken(kindActor, atespace, []string{lastName})
 	}
 	return result, nextToken, nil
 }
@@ -274,31 +289,40 @@ func (p *Persistence) listActorsGlobal(ctx context.Context, pageSize int32, page
 	}
 	defer rows.Close()
 
-	type key struct{ atespace, name string }
-	var keys []key
+	var lastKey resources.ActorRef
 	var result []*ateapi.Actor
+	var size int
+	var more bool
 	for rows.Next() {
-		var k key
+		if len(result) == int(pageSize) {
+			more = true
+			break
+		}
+		var k resources.ActorRef
 		var protoBytes []byte
-		if err := rows.Scan(&k.atespace, &k.name, &protoBytes); err != nil {
+		if err := rows.Scan(&k.Atespace, &k.Name, &protoBytes); err != nil {
 			return nil, "", fmt.Errorf("scanning actor row: %w", err)
 		}
 		a := &ateapi.Actor{}
-		if err := unmarshalRow(protoBytes, a, "actor", k.atespace, k.name); err != nil {
+		if err := unmarshalRow(protoBytes, a, "actor", k.Atespace, k.Name); err != nil {
 			return nil, "", err
 		}
+		size += protowire.SizeTag(1) + protowire.SizeBytes(proto.Size(a))
+		if len(result) > 0 && size > maxActorListBytes {
+			more = true
+			break
+		}
 		result = append(result, a)
-		keys = append(keys, k)
+		lastKey = k
 	}
+	rows.Close()
 	if err := rows.Err(); err != nil {
 		return nil, "", fmt.Errorf("listing actors: %w", err)
 	}
 
 	var nextToken string
-	if len(result) > int(pageSize) {
-		result = result[:pageSize]
-		last := keys[pageSize-1]
-		nextToken = encodePageToken(kindActor, "", []string{last.atespace, last.name})
+	if more {
+		nextToken = encodePageToken(kindActor, "", []string{lastKey.Atespace, lastKey.Name})
 	}
 	return result, nextToken, nil
 }
