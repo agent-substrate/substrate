@@ -24,13 +24,17 @@ To make underlying infrastructure transitions transparent, Agent Substrate estab
 
 Currently, Agent Substrate automatically wraps container output and injects these metadata labels into **container logs**. For metrics and distributed tracing, Agent Substrate provides foundational system telemetry and head-sampled request tracing (10% by default, 1% at the router), with roadmap plans to fully integrate actor-level correlation.
 
-`ate.*` is reserved for Substrate. An actor's own log lines pass through untouched except for keys in that namespace, which are dropped before the record is written, so nothing a workload emits can be read as platform-issued attribution.
+`ate.*` is reserved for Substrate on every container log record. The forwarder drops actor-supplied keys in that namespace from the top level and label groups of structured records. Plain-text log content stays inside the `message` field.
 
 ---
 
 ## 1. Logging
 
 Agent Substrate captures container standard output/error, wraps them into structured JSON log entries, and injects the `ate.*` metadata labels.
+
+The forwarder preserves structured JSON log lines of at most 32 KiB, subject to the metadata rules above. It splits longer lines into plain-text `message` chunks of at most 32 KiB before JSON encoding. Each chunk carries the container's identity labels, and chunk boundaries preserve valid UTF-8 characters. The top-level field `ate.log.partial` is `true` on each non-final chunk. The final chunk omits the field. Structured fields such as severity and trace IDs remain text inside the chunks. The size limit bounds the worker's log buffering and leaves room for JSON escaping and metadata.
+
+On microVM, each container record also carries the top-level field `log.iostream` with the value `stdout` or `stderr`. When reading a worker's output, consumers can group chunks by `ate.actor.uid`, `ate.actor.container.name`, and `log.iostream`. On gVisor, stdout and stderr share a pipe, so the field is absent. The forwarder ignores actor-supplied top-level `log.iostream` values.
 
 ### Active Actor Inspection via CLI
 For quick, on-demand debugging of an active actor, use the Agent Substrate CLI:
@@ -141,7 +145,7 @@ resource.labels.pod_name="counter-c995fdf4c-m7d96"
 
 Substrate-emitted records carry top-level `trace_id`, `span_id`, and `trace_flags` in lowercase hex, the names the [OpenTelemetry spec](https://opentelemetry.io/docs/specs/otel/compatibility/logging_trace_context/) fixes for non-OTLP log formats. That covers component logs (every `slog.*Context` call, via [`internal/contextlogging`](../../internal/contextlogging)) and the synthetic actor lifecycle records, so a suspend or resume log line joins the RPC that drove it.
 
-An actor's **own** lines carry trace context only if the actor emits these fields itself, in which case they pass through unchanged. Substrate cannot supply them: one forwarder goroutine covers a container's whole output stream and cannot tell which request produced a given line. Per-line correlation for actor logs arrives with the actor telemetry relay ([#853](https://github.com/agent-substrate/substrate/issues/853)), where the actor's own SDK carries the context.
+An actor's **own** lines carry trace context only if the actor emits these fields itself in a JSON line of at most 32 KiB, in which case they pass through unchanged. Longer lines become plain-text chunks and lose structured trace correlation. Substrate cannot supply trace context: one forwarder goroutine covers a whole container stream and cannot tell which request produced a given line. Per-line correlation for actor logs arrives with the actor telemetry relay ([#853](https://github.com/agent-substrate/substrate/issues/853)), where the actor's own SDK carries the context.
 
 ---
 
@@ -467,7 +471,7 @@ Four files, and not one:
 
 Weaver permits only `groups` and `imports` at the top level of a registry file, and it refuses a file that has any other top-level key. Thus `substrate.yaml` is beside the registry directory and not in it. It records:
 
-* **`upstream_semconv_version`** — the version of the upstream semantic conventions that Substrate borrows `error.type`, `file.name` and the `rpc.*` attributes from.
+* **`upstream_semconv_version`** records the version of the upstream semantic conventions that define `error.type`, `file.name`, `log.iostream`, `rpc.*`, and `server.port`.
 * **`bridged_metric_families`** — the metrics that atecontroller exports but Substrate does not define, as prefixes. `controller_runtime_version` records the version of controller-runtime that the list comes from.
 * **`cardinality_rules`** — the rules that keep the number of series small. No rule is enforced at this time. Each rule says what could enforce it.
 * **`lint_exceptions`** — the known debt.

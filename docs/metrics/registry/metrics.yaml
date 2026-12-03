@@ -168,6 +168,16 @@ groups:
                 crashes because its worker is lost, or the operation is not in
                 this list. This is the default value.
 
+  - id: registry.ate.log
+    type: attribute_group
+    brief: Metadata of container log records.
+    attributes:
+      - id: ate.log.partial
+        stability: development
+        type: boolean
+        brief: Whether another chunk of the same log line follows.
+        note: Logs only. Set to true on non-final chunks and absent otherwise.
+
   - id: registry.ate.template
     type: attribute_group
     brief: >
@@ -869,6 +879,20 @@ groups:
           attributes into the labels of a series, such as
           resource_to_telemetry_conversion, puts the ateapi pod on the same key.
         examples: [pool-a-7c9d8]
+      - id: log.iostream
+        stability: development
+        brief: The container stream that produced the log record.
+        note: Logs only. Absent when stdout and stderr share a pipe.
+        type:
+          members:
+            - id: stdout
+              stability: development
+              value: stdout
+              brief: The container's standard output.
+            - id: stderr
+              stability: development
+              value: stderr
+              brief: The container's standard error.
       - id: rpc.method
         stability: stable
         type: string

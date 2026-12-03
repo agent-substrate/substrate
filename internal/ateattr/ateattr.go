@@ -94,6 +94,9 @@ const (
 // Only the components that have a relay to take or miss carry it.
 const OTLPRelayKey = attribute.Key("ate.otlp.relay")
 
+// LogPartialKey marks a non-final chunk of a container log line.
+const LogPartialKey = attribute.Key("ate.log.partial")
+
 // ActorStateKey is log-only. It is bounded, but it is only ever recorded beside
 // actor identity, which no metric may carry.
 const ActorStateKey = attribute.Key("ate.actor.state")
@@ -220,6 +223,13 @@ const SandboxOOMKillsKey = attribute.Key("ate.sandbox.oom_kills")
 const (
 	ActorExitedContainerNameKey = attribute.Key("ate.actor.exited_container.name")
 	ProcessExitCodeKey          = attribute.Key("process.exit.code")
+)
+
+// LogIostreamKey identifies the container's stdout or stderr stream.
+const (
+	LogIostreamKey    = attribute.Key("log.iostream")
+	LogIostreamStdout = "stdout"
+	LogIostreamStderr = "stderr"
 )
 
 // Values for StatsKindKey. An initial or final sample brackets an activation; a

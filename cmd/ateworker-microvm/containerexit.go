@@ -61,10 +61,10 @@ func (s *AteWorkerService) watchStreams(wg *sync.WaitGroup, stdout, stderr io.Re
 	stderrEnded := make(chan struct{})
 	wg.Go(func() {
 		defer close(stderrEnded)
-		s.actorLogger.WrapContainerLogs(stderr, a, containerName)
+		s.actorLogger.WrapContainerLogs(stderr, a, containerName, ateattr.LogIostreamStderr)
 	})
 	wg.Go(func() {
-		s.actorLogger.WrapContainerLogs(stdout, a, containerName)
+		s.actorLogger.WrapContainerLogs(stdout, a, containerName, ateattr.LogIostreamStdout)
 		<-stderrEnded
 		s.logContainerExit(agent, a, containerID, containerName)
 	})
