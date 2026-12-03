@@ -38,28 +38,18 @@ const (
 	reseedRetryPause = 100 * time.Millisecond
 )
 
-// randomDevReseeder is the part of *kata.AgentClient that reseedGuestCRNG
-// uses, so tests can fake it.
-type randomDevReseeder interface {
-	ReseedRandomDev(ctx context.Context, data []byte) error
-}
-
-// agentReseeder is a fresh kata-agent connection that a retry dials and closes.
+// agentReseeder is the part of *agentConn that reseedGuestCRNG uses, so tests
+// can fake it.
 type agentReseeder interface {
-	randomDevReseeder
+	ReseedRandomDev(ctx context.Context, data []byte) error
 	Close() error
 }
 
 // agentDialer returns a dial func for fresh connections to the agent at vsockPath. A
 // guest found stopped while dialing ends in errGuestStopped (see dialAgentRetry).
-func agentDialer(vsockPath string) func(context.Context) (agentReseeder, error) {
-	return func(ctx context.Context) (agentReseeder, error) {
-		ac, err := dialAgentRetry(ctx, vsockPath, reseedAttemptTimeout)
-		if err != nil {
-			// A nil *kata.AgentClient in the interface would not compare equal to nil.
-			return nil, err
-		}
-		return ac, nil
+func agentDialer(vsockPath string) func(context.Context) (*agentConn, error) {
+	return func(ctx context.Context) (*agentConn, error) {
+		return dialAgentRetry(ctx, vsockPath, reseedAttemptTimeout)
 	}
 }
 
@@ -75,47 +65,54 @@ const (
 // reseedGuestCRNG mixes fresh, per-restore entropy into the restored guest's kernel
 // CRNG through the kata-agent (see the call site in restoreMemoryFidelity for why a restore
 // needs this). The nonce is a throwaway; its only job is to differ between restores so
-// that clones of one snapshot diverge instead of producing identical randomness. The
-// caller owns ac: it stays open for log forwarding and guest stats. Retries dial fresh
-// connections with dial. actorUID only labels the log lines.
-func reseedGuestCRNG(ctx context.Context, actorUID string, ac randomDevReseeder, dial func(context.Context) (agentReseeder, error)) error {
+// that clones of one snapshot diverge instead of producing identical randomness.
+// Attempt 1 uses ac, and retries dial fresh connections with dial. It returns the
+// connection that answered, which the caller keeps for log forwarding and guest stats:
+// ac, or a fresh connection after closing ac. On error ac stays open. actorUID only
+// labels the log lines.
+func reseedGuestCRNG[C agentReseeder](ctx context.Context, actorUID string, ac C, dial func(context.Context) (C, error)) (C, error) {
 	nonce, err := newReseedNonce()
 	if err != nil {
-		return err
+		var zero C
+		return zero, err
 	}
 	return reseedWithRetries(ctx, actorUID, ac, dial, nonce, reseedAttemptTimeout, reseedTimeout)
 }
 
 // reseedWithRetries sends nonce in attempts of at most attemptTimeout each until one
-// succeeds or budget runs out. Attempt 1 uses first, which the caller owns and which is
-// never closed here. Every later attempt dials a fresh connection inside its own
-// attemptTimeout and closes it when the attempt ends. Re-sending is safe: mixing more
-// entropy into the CRNG is idempotent, and a late answer to an abandoned attempt is
-// ignored.
-func reseedWithRetries(ctx context.Context, actorUID string, first randomDevReseeder, dial func(context.Context) (agentReseeder, error),
-	nonce []byte, attemptTimeout, budget time.Duration) error {
+// succeeds or budget runs out. Attempt 1 uses first. Every later attempt dials a fresh
+// connection inside its own attemptTimeout and closes it if the attempt fails. It returns
+// the connection that answered. When that is a fresh one, it closes first, which just
+// stalled or failed. On error first stays open. Re-sending is safe: mixing more entropy
+// into the CRNG is idempotent, and a late answer to an abandoned attempt is ignored.
+func reseedWithRetries[C agentReseeder](ctx context.Context, actorUID string, first C, dial func(context.Context) (C, error),
+	nonce []byte, attemptTimeout, budget time.Duration) (C, error) {
+	var zero C
 	bctx, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	start := time.Now()
 	for attempt := 1; ; attempt++ {
 		sent := time.Now()
-		outcome, err := reseedAttempt(bctx, attempt, first, dial, nonce, attemptTimeout)
+		ac, outcome, err := reseedAttempt(bctx, attempt, first, dial, nonce, attemptTimeout)
 		took := time.Since(sent)
 		if err == nil {
 			slog.InfoContext(ctx, "Guest CRNG reseeded", slog.String("id", actorUID),
 				slog.Int("attempts", attempt), slog.Duration("total", time.Since(start)))
-			return nil
+			if attempt > 1 {
+				_ = first.Close()
+			}
+			return ac, nil
 		}
 		slog.InfoContext(ctx, "Guest CRNG reseed attempt failed", slog.String("id", actorUID),
 			slog.Int("attempt", attempt), slog.Duration("took", took), slog.String("outcome", outcome), slog.Any("err", err))
 		switch {
 		case ctx.Err() != nil:
 			// The caller gave up.
-			return errors.Join(ctx.Err(), err)
+			return zero, errors.Join(ctx.Err(), err)
 		case errors.Is(err, errGuestStopped):
 			// The VMM is gone, so no later attempt can succeed. Wrapped with %v so the
 			// caller still sees a retryable error, as before (see restoreGuestReadyError).
-			return fmt.Errorf("guest stopped during the CRNG reseed: %v", err)
+			return zero, fmt.Errorf("guest stopped during the CRNG reseed: %v", err)
 		}
 		if took < reseedRetryPause {
 			select {
@@ -127,30 +124,34 @@ func reseedWithRetries(ctx context.Context, actorUID string, first randomDevRese
 			err = errors.Join(bctx.Err(), err)
 			slog.WarnContext(ctx, "Guest CRNG reseed gave up", slog.String("id", actorUID),
 				slog.Int("attempts", attempt), slog.Duration("total", time.Since(start)), slog.Any("err", err))
-			return fmt.Errorf("no successful answer in %v over %d attempts: %w", budget, attempt, err)
+			return zero, fmt.Errorf("no successful answer in %v over %d attempts: %w", budget, attempt, err)
 		}
 	}
 }
 
 // reseedAttempt makes one attempt, bounded by attemptTimeout and by ctx: on first for
-// attempt 1, otherwise on a connection it dials and closes.
-func reseedAttempt(ctx context.Context, attempt int, first randomDevReseeder,
-	dial func(context.Context) (agentReseeder, error), nonce []byte, attemptTimeout time.Duration) (string, error) {
+// attempt 1, otherwise on a connection it dials. It returns the connection that
+// answered, and closes a dialed one if the attempt fails.
+func reseedAttempt[C agentReseeder](ctx context.Context, attempt int, first C,
+	dial func(context.Context) (C, error), nonce []byte, attemptTimeout time.Duration) (C, string, error) {
+	var zero C
 	actx, cancel := context.WithTimeout(ctx, attemptTimeout)
 	defer cancel()
 	r := first
 	if attempt > 1 {
 		c, err := dial(actx)
 		if err != nil {
-			return attemptOutcome(ctx, actx, reseedOutcomeDialError), fmt.Errorf("dialing a fresh kata-agent connection: %w", err)
+			return zero, attemptOutcome(ctx, actx, reseedOutcomeDialError), fmt.Errorf("dialing a fresh kata-agent connection: %w", err)
 		}
-		defer func() { _ = c.Close() }()
 		r = c
 	}
 	if err := r.ReseedRandomDev(actx, nonce); err != nil {
-		return attemptOutcome(ctx, actx, reseedOutcomeError), err
+		if attempt > 1 {
+			_ = r.Close()
+		}
+		return zero, attemptOutcome(ctx, actx, reseedOutcomeError), err
 	}
-	return reseedOutcomeOK, nil
+	return r, reseedOutcomeOK, nil
 }
 
 // attemptOutcome names a failed attempt: canceled when the caller's ctx was canceled,

@@ -408,9 +408,10 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 	}
 	tResume := time.Now()
 
-	// One kata-agent connection serves this whole activation: the CRNG reseed below,
-	// then log forwarding and guest stats. As on cold boot, not reaching the agent
-	// fails the restore. A failing restore closes the connection on its way out.
+	// guestAC serves the CRNG reseed below, then log forwarding and guest stats. If
+	// only a fresh connection answers the reseed, guestAC becomes that connection. As
+	// on cold boot, not reaching the agent fails the restore. A failing restore closes
+	// guestAC on its way out.
 	guestAC, err := dialAgentRetry(ctx, kata.VsockSocketPath(actorUID), 15*time.Second)
 	if err != nil {
 		return restoreGuestReadyError(ctx, "dialing kata-agent after resume", err)
@@ -444,9 +445,11 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 	// failed reseed is still safe to retry (see restoreGuestReadyError). The
 	// restored workload is past its boot, so it needs egress only from the wakeup
 	// probe on. Ingress follows the wakeup probe, as in coldBootActor.
-	if err := reseedGuestCRNG(ctx, actorUID, guestAC, agentDialer(kata.VsockSocketPath(actorUID))); err != nil {
+	activeAC, err := reseedGuestCRNG(ctx, actorUID, guestAC, agentDialer(kata.VsockSocketPath(actorUID)))
+	if err != nil {
 		return restoreGuestReadyError(ctx, "reseeding guest CRNG", err)
 	}
+	guestAC = activeAC
 	if err := s.tunnel.ActivateEgress(p.attribution(), egress); err != nil {
 		return err
 	}

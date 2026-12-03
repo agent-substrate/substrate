@@ -40,7 +40,7 @@ var testNonce = []byte("nonce")
 // fakeAgentConn is a kata-agent connection whose ReseedRandomDev runs reseed.
 type fakeAgentConn struct {
 	reseed func(ctx context.Context, data []byte) error
-	closed atomic.Bool
+	closes atomic.Int32
 }
 
 func (c *fakeAgentConn) ReseedRandomDev(ctx context.Context, data []byte) error {
@@ -48,7 +48,7 @@ func (c *fakeAgentConn) ReseedRandomDev(ctx context.Context, data []byte) error 
 }
 
 func (c *fakeAgentConn) Close() error {
-	c.closed.Store(true)
+	c.closes.Add(1)
 	return nil
 }
 
@@ -69,7 +69,7 @@ type fakeDialer struct {
 	conns []*fakeAgentConn
 }
 
-func (d *fakeDialer) dial(context.Context) (agentReseeder, error) {
+func (d *fakeDialer) dial(context.Context) (*fakeAgentConn, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	c, err := d.next(len(d.conns) + 1)
@@ -87,23 +87,42 @@ func (d *fakeDialer) calls() int {
 	return len(d.conns)
 }
 
-// requireAllClosed fails the test if a fresh connection was left open.
-func (d *fakeDialer) requireAllClosed(t *testing.T) {
+// requireCloses checks which connection a reseed returned and how often each was
+// closed. winner is 0 for first, n for the nth dial, or -1 for an error. first is
+// closed once when a fresh connection wins and left open otherwise. A fresh winner
+// is never closed, and every other fresh connection is closed once.
+func (d *fakeDialer) requireCloses(t *testing.T, first, got *fakeAgentConn, winner int) {
 	t.Helper()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	for i, c := range d.conns {
-		if c != nil && !c.closed.Load() {
-			t.Errorf("fresh connection %d was not closed", i+1)
-		}
+	var want *fakeAgentConn
+	switch {
+	case winner == 0:
+		want = first
+	case winner > 0 && winner <= len(d.conns):
+		want = d.conns[winner-1]
 	}
-}
-
-// requireOpen fails the test if the caller's connection was closed.
-func requireOpen(t *testing.T, first *fakeAgentConn) {
-	t.Helper()
-	if first.closed.Load() {
-		t.Error("closed the caller's connection")
+	if got != want {
+		t.Errorf("returned connection %p, want %p (winner %d)", got, want, winner)
+	}
+	wantFirst := int32(0)
+	if winner > 0 {
+		wantFirst = 1
+	}
+	if n := first.closes.Load(); n != wantFirst {
+		t.Errorf("caller's connection closed %d times, want %d", n, wantFirst)
+	}
+	for i, c := range d.conns {
+		if c == nil {
+			continue
+		}
+		wantFresh := int32(1)
+		if i+1 == winner {
+			wantFresh = 0
+		}
+		if n := c.closes.Load(); n != wantFresh {
+			t.Errorf("fresh connection %d closed %d times, want %d", i+1, n, wantFresh)
+		}
 	}
 }
 
@@ -127,7 +146,8 @@ func TestReseedGuestCRNG(t *testing.T) {
 		return nil
 	}}
 	d := &fakeDialer{next: freshConns(answer)}
-	if err := reseedGuestCRNG(t.Context(), "actor-a", first, d.dial); err != nil {
+	got, err := reseedGuestCRNG(t.Context(), "actor-a", first, d.dial)
+	if err != nil {
 		t.Fatalf("reseedGuestCRNG: %v", err)
 	}
 	if calls != 1 {
@@ -142,7 +162,7 @@ func TestReseedGuestCRNG(t *testing.T) {
 	if gotDeadline.IsZero() || gotDeadline.Before(start.Add(reseedAttemptTimeout)) || gotDeadline.After(time.Now().Add(reseedAttemptTimeout)) {
 		t.Errorf("call deadline = %v, want about %v after the call started at %v", gotDeadline, reseedAttemptTimeout, start)
 	}
-	requireOpen(t, first)
+	d.requireCloses(t, first, got, 0)
 }
 
 func TestReseedWithRetries(t *testing.T) {
@@ -159,8 +179,14 @@ func TestReseedWithRetries(t *testing.T) {
 		wantErrText             string
 		// wantDials is the exact dial count; -1 skips the check.
 		wantDials int
-		check     func(t *testing.T, err error, d *fakeDialer, logs string)
+		// winner is the connection that answers, as in requireCloses. Error rows set -1.
+		winner int
+		check  func(t *testing.T, err error, d *fakeDialer, logs string)
 	}{
+		{
+			name: "first attempt answers", first: answer, next: freshConns(answer),
+			wantDials: 0, winner: 0,
+		},
 		{
 			name: "retry on a fresh connection", first: hang,
 			next: freshConns(func(_ context.Context, data []byte) error {
@@ -169,7 +195,17 @@ func TestReseedWithRetries(t *testing.T) {
 				}
 				return nil
 			}),
-			wantDials: 1,
+			wantDials: 1, winner: 1,
+		},
+		{
+			name: "failed fresh connection, then success", first: hang,
+			next: func(n int) (*fakeAgentConn, error) {
+				if n == 1 {
+					return &fakeAgentConn{reseed: busy}, nil
+				}
+				return &fakeAgentConn{reseed: answer}, nil
+			},
+			wantDials: 2, winner: 2,
 		},
 		{
 			name: "gives up after the budget", first: hang,
@@ -179,7 +215,7 @@ func TestReseedWithRetries(t *testing.T) {
 				}
 				return &fakeAgentConn{reseed: hang}, nil
 			},
-			wantErr: true, wantErrIs: context.DeadlineExceeded, wantDials: -1,
+			wantErr: true, wantErrIs: context.DeadlineExceeded, wantDials: -1, winner: -1,
 			check: func(t *testing.T, err error, d *fakeDialer, _ string) {
 				if want := fmt.Sprintf("over %d attempts", d.calls()+1); !strings.Contains(err.Error(), want) {
 					t.Errorf("error = %q, want it to report %q", err, want)
@@ -194,7 +230,7 @@ func TestReseedWithRetries(t *testing.T) {
 				}
 				return &fakeAgentConn{reseed: answer}, nil
 			},
-			wantDials: 2,
+			wantDials: 2, winner: 2,
 			check: func(t *testing.T, _ error, _ *fakeDialer, logs string) {
 				if !strings.Contains(logs, "outcome="+reseedOutcomeDialError) {
 					t.Errorf("logs do not record a %s attempt:\n%s", reseedOutcomeDialError, logs)
@@ -205,7 +241,7 @@ func TestReseedWithRetries(t *testing.T) {
 			// A long attempt timeout and budget, so only the cancel ends the call quickly.
 			name: "caller cancels", first: hang, next: freshConns(hang), cancel: true,
 			attemptTimeout: time.Minute, budget: time.Minute,
-			wantErr: true, wantErrIs: context.Canceled, wantDials: 0,
+			wantErr: true, wantErrIs: context.Canceled, wantDials: 0, winner: -1,
 			check: func(t *testing.T, err error, _ *fakeDialer, logs string) {
 				// The caller gave up, not the guest: no give-up warning.
 				if strings.Contains(logs, "reseed gave up") || strings.Contains(err.Error(), "no successful answer") {
@@ -217,11 +253,11 @@ func TestReseedWithRetries(t *testing.T) {
 			// A stop during the reseed stays retryable for the caller, as before.
 			name: "guest stopped", first: busy, next: guestStoppedDial,
 			wantErr: true, wantErrIsNot: errGuestStopped, wantErrText: "guest stopped during the CRNG reseed",
-			wantDials: 1,
+			wantDials: 1, winner: -1,
 		},
 		{
 			name: "pause between instant failures", first: busy, next: freshConns(busy),
-			wantErr: true, wantDials: -1,
+			wantErr: true, wantDials: -1, winner: -1,
 			check: func(t *testing.T, _ error, d *fakeDialer, _ string) {
 				// With reseedRetryPause between attempts the budget fits at most
 				// budget/pause + 1 attempts; without it, instant failures would loop
@@ -255,7 +291,7 @@ func TestReseedWithRetries(t *testing.T) {
 				attemptTimeout, budget = tc.attemptTimeout, tc.budget
 			}
 
-			err := reseedWithRetries(ctx, "actor-a", first, d.dial, testNonce, attemptTimeout, budget)
+			got, err := reseedWithRetries(ctx, "actor-a", first, d.dial, testNonce, attemptTimeout, budget)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("reseedWithRetries error = %v, want error %v", err, tc.wantErr)
 			}
@@ -274,8 +310,7 @@ func TestReseedWithRetries(t *testing.T) {
 			if tc.check != nil {
 				tc.check(t, err, d, logs.String())
 			}
-			d.requireAllClosed(t)
-			requireOpen(t, first)
+			d.requireCloses(t, first, got, tc.winner)
 		})
 	}
 }
@@ -286,7 +321,7 @@ func guestStoppedReseedErr(t *testing.T) error {
 	t.Helper()
 	first := &fakeAgentConn{reseed: busy}
 	d := &fakeDialer{next: guestStoppedDial}
-	err := reseedWithRetries(t.Context(), "actor-a", first, d.dial, testNonce, testAttemptTimeout, testBudget)
-	requireOpen(t, first)
+	got, err := reseedWithRetries(t.Context(), "actor-a", first, d.dial, testNonce, testAttemptTimeout, testBudget)
+	d.requireCloses(t, first, got, -1)
 	return err
 }
