@@ -92,10 +92,16 @@ if [[ "${gateway}" == envoy ]]; then
     echo "error: the Envoy egress is missing its ext-proc container" >&2
     exit 1
   fi
-  args="$(kubectl "${kubectl_args[@]}" get deployment atenet-egress -o jsonpath='{.spec.template.spec.containers[?(@.name=="ext-proc")].args}')"
-  if [[ "${args}" != *"${ca_flag}"* ]]; then
-    kubectl "${kubectl_args[@]}" patch deployment atenet-egress --type=json \
-      --patch "[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/$((index - 1))/args/-\",\"value\":\"${ca_flag}\"}]"
+  args_lines="$(kubectl "${kubectl_args[@]}" get deployment atenet-egress -o jsonpath='{range .spec.template.spec.containers[?(@.name=="ext-proc")].args[*]}{@}{"\n"}{end}')"
+  if ! grep -qxF "${ca_flag}" <<<"${args_lines}"; then
+    flag_index="$(grep -n '^--token-exchange-ca-file=' <<<"${args_lines}" | head -n1 | cut -d: -f1 || true)"
+    if [[ -n "${flag_index}" ]]; then
+      kubectl "${kubectl_args[@]}" patch deployment atenet-egress --type=json \
+        --patch "[{\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/$((index - 1))/args/$((flag_index - 1))\",\"value\":\"${ca_flag}\"}]"
+    else
+      kubectl "${kubectl_args[@]}" patch deployment atenet-egress --type=json \
+        --patch "[{\"op\":\"add\",\"path\":\"/spec/template/spec/containers/$((index - 1))/args/-\",\"value\":\"${ca_flag}\"}]"
+    fi
   fi
 fi
 kubectl "${kubectl_args[@]}" rollout status deployment/atenet-egress --timeout=120s

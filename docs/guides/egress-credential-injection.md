@@ -326,7 +326,7 @@ resource access. The gateway doesn't impersonate a service account.
 | `actorJwt` entry, ateapi unreachable or timed out | **503**, fail closed but retryable |
 | `actorJwt` entry, any other mint failure | **500** (Envoy) or **403** (agentgateway), fail closed |
 | Request decided by an `http` or `https` rule, carries the header of a `tokenExchange` entry, exchange succeeds | Header value replaced with the prefix and the exchanged token, with or without a provider |
-| `tokenExchange` entry, the actor no longer exists, or the endpoint refuses the exchange (`invalid_grant`, `invalid_target`, `unauthorized_client`, or `invalid_scope` with a 400 or 401, or any 403) | **403**, fail closed |
+| `tokenExchange` entry, the actor no longer exists (once neither the exchanged token nor the subject JWT is cached), or the endpoint refuses the exchange (`invalid_grant`, `invalid_target`, `unauthorized_client`, or `invalid_scope` with a 400 or 401, or any 403) | **403**, fail closed |
 | `tokenExchange` entry, ateapi or the endpoint unreachable or timed out, including a TLS failure; the endpoint answers 429 or 5xx, or a 200 without a usable access token | **503**, fail closed but retryable |
 | `tokenExchange` entry, any other endpoint answer, including other 4xx errors and redirects, or any other mint failure | **500**, fail closed |
 | `tokenExchange` entry on the agentgateway dataplane | **403**, fail closed; agentgateway doesn't exchange tokens |
@@ -505,9 +505,12 @@ retryable) until it reconnects.
 **Actor JWTs and exchanged tokens follow the actor's name.** The gateway
 caches both by actor name. An actor that is deleted and recreated under the
 same name can get its predecessor's token until that token's refresh point:
-up to two thirds of its lifetime for an actor JWT, and up to an hour (60
-seconds without `expires_in`) for an exchanged token. An actor JWT's UID
-claim then names the old actor.
+up to two thirds of its lifetime for an actor JWT (up to 40 minutes for a
+one-hour JWT), and up to an hour (60 seconds without `expires_in`) for an
+exchanged token. Because a fresh exchange after the exchanged token expires
+can still reuse the predecessor's cached subject JWT, the combined stale-UID
+window for exchanged tokens is up to the subject JWT cache window plus an hour
+(up to 1 hour 40 minutes). An actor JWT's UID claim then names the old actor.
 
 **The reference provider caches Secrets.** It reuses each Secret it reads for
 `--secret-cache-ttl` (10s by default; 0 disables the cache). A rotated value,

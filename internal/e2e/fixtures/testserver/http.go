@@ -23,6 +23,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -85,7 +86,23 @@ func newHTTPHandler(body string) http.Handler {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("/dial", dial)
-	mux.HandleFunc("POST /token", exchangeToken)
+	var tokenSeq atomic.Int64
+	mux.HandleFunc("POST /token", func(w http.ResponseWriter, r *http.Request) {
+		exchangeToken(w, r, &tokenSeq)
+	})
+	mux.HandleFunc("POST /token/invalid-grant", func(w http.ResponseWriter, _ *http.Request) {
+		oauthError(w, "invalid_grant", "actor denied")
+	})
+	mux.HandleFunc("POST /token/invalid-request", func(w http.ResponseWriter, _ *http.Request) {
+		oauthError(w, "invalid_request", "bad exchange")
+	})
+	mux.HandleFunc("POST /token/unavailable", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		if err := json.NewEncoder(w).Encode(map[string]string{"error": "temporarily_unavailable", "error_description": "sts overloaded"}); err != nil {
+			log.Printf("testserver http: encoding /token/unavailable response: %v", err)
+		}
+	})
 	return mux
 }
 
@@ -97,10 +114,11 @@ const (
 )
 
 // exchangeToken answers an RFC 8693 token exchange with an access token
-// encoding the subject JWT's aud, the form audience, the JWT sub, and the
-// scope (plus resource, requested_token_type, and tenant when present), so a
-// suite can see what the gateway sent. It does not verify the JWT's signature.
-func exchangeToken(w http.ResponseWriter, r *http.Request) {
+// encoding the subject JWT's aud, the form audience, the JWT sub, TTL, UID
+// (when present), the scope, optional RFC 8693 parameters, and a monotonic
+// sequence number so suites can verify both request fields and cache reuse. It
+// does not verify the JWT's signature.
+func exchangeToken(w http.ResponseWriter, r *http.Request, seq *atomic.Int64) {
 	if err := r.ParseForm(); err != nil {
 		oauthError(w, "invalid_request", err.Error())
 		return
@@ -116,11 +134,16 @@ func exchangeToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var claims struct {
-		Sub string   `json:"sub"`
-		Aud []string `json:"aud"`
+		Sub   string   `json:"sub"`
+		Aud   []string `json:"aud"`
+		Exp   int64    `json:"exp"`
+		Iat   int64    `json:"iat"`
+		Actor *struct {
+			ActorUID string `json:"actor_uid"`
+		} `json:"actor.ate.dev"`
 	}
 	parts := strings.Split(form.Get("subject_token"), ".")
-	if len(parts) != 3 {
+	if len(parts) != 3 || parts[0] == "" || parts[2] == "" {
 		oauthError(w, "invalid_grant", "subject_token is not a JWT")
 		return
 	}
@@ -132,8 +155,16 @@ func exchangeToken(w http.ResponseWriter, r *http.Request) {
 		oauthError(w, "invalid_grant", fmt.Sprintf("decoding the subject_token payload: %v", err))
 		return
 	}
+	if claims.Sub == "" {
+		oauthError(w, "invalid_grant", "subject_token has no sub")
+		return
+	}
 	if len(claims.Aud) == 0 || claims.Aud[0] == "" {
 		oauthError(w, "invalid_grant", "subject_token has no aud")
+		return
+	}
+	if claims.Exp <= time.Now().Unix() || claims.Exp <= claims.Iat {
+		oauthError(w, "invalid_grant", "subject_token has invalid exp/iat")
 		return
 	}
 	tokParts := []string{
@@ -141,7 +172,11 @@ func exchangeToken(w http.ResponseWriter, r *http.Request) {
 		strings.Join(claims.Aud, ","),
 		strings.Join(form["audience"], ","),
 		claims.Sub,
+		fmt.Sprintf("ttl=%d", claims.Exp-claims.Iat),
 		form.Get("scope"),
+	}
+	if claims.Actor != nil && claims.Actor.ActorUID != "" {
+		tokParts = append(tokParts, "uid="+claims.Actor.ActorUID)
 	}
 	if res := form["resource"]; len(res) > 0 {
 		tokParts = append(tokParts, strings.Join(res, ","))
@@ -152,6 +187,7 @@ func exchangeToken(w http.ResponseWriter, r *http.Request) {
 	if tenant := form.Get("tenant"); tenant != "" {
 		tokParts = append(tokParts, tenant)
 	}
+	tokParts = append(tokParts, fmt.Sprintf("seq=%d", seq.Add(1)))
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(map[string]any{
 		"access_token":      strings.Join(tokParts, "."),
