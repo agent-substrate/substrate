@@ -1762,7 +1762,7 @@ func storeTag(t *testing.T, s store.Interface, tag *ateapi.Tag) *ateapi.Tag {
 func newTestExternalVolume(atespace, name string) *ateapi.ExternalVolume {
 	return &ateapi.ExternalVolume{
 		Metadata: &ateapi.ResourceMetadata{Atespace: atespace, Name: name},
-		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{
+		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{
 			VolumeId:      "filestore-" + atespace + "-" + name,
 			DriverName:    "filestore.csi.storage.gke.io",
 			VolumeContext: map[string]string{"ip": "10.0.0.2"},
@@ -1898,7 +1898,7 @@ func runExternalVolumeContractTests(t *testing.T, setup func(t *testing.T) store
 		mustCreateAtespace(t, s, "team-a")
 
 		empty := newTestExternalVolume("team-a", "scratch")
-		empty.Status.Csi = &ateapi.CsiVolume{}
+		empty.Status.Csi = &ateapi.CsiVolumeStatus{}
 		if _, err := s.CreateExternalVolume(ctx, empty); err == nil {
 			t.Error("CreateExternalVolume with an empty CSI volume succeeded, want an error")
 		}

@@ -1307,11 +1307,11 @@ message ExternalVolumeStatus {
   // +k8s:optional
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
-  CsiVolume csi = 1;
+  CsiVolumeStatus csi = 1;
 }
 
-// CsiVolume identifies a volume to its CSI driver.
-message CsiVolume {
+// CsiVolumeStatus is the CSI volume backing an ExternalVolume.
+message CsiVolumeStatus {
   // `volume_id` is the volume's ID in the storage system, in the format the
   // CSI driver expects. Its format is the storage system's own: at most 256
   // bytes, with no control characters, tabs or line breaks, and no leading or

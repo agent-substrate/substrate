@@ -2967,7 +2967,7 @@ type ExternalVolumeStatus struct {
 	// +k8s:optional
 	// +k8s:update=NoModify
 	// +k8s:update=NoUnset
-	Csi           *CsiVolume `protobuf:"bytes,1,opt,name=csi,proto3" json:"csi,omitempty"`
+	Csi           *CsiVolumeStatus `protobuf:"bytes,1,opt,name=csi,proto3" json:"csi,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3002,15 +3002,15 @@ func (*ExternalVolumeStatus) Descriptor() ([]byte, []int) {
 	return file_api_ateapi_v1_ateapi_proto_rawDescGZIP(), []int{27}
 }
 
-func (x *ExternalVolumeStatus) GetCsi() *CsiVolume {
+func (x *ExternalVolumeStatus) GetCsi() *CsiVolumeStatus {
 	if x != nil {
 		return x.Csi
 	}
 	return nil
 }
 
-// CsiVolume identifies a volume to its CSI driver.
-type CsiVolume struct {
+// CsiVolumeStatus is the CSI volume backing an ExternalVolume.
+type CsiVolumeStatus struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// `volume_id` is the volume's ID in the storage system, in the format the
 	// CSI driver expects. Its format is the storage system's own: at most 256
@@ -3059,20 +3059,20 @@ type CsiVolume struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *CsiVolume) Reset() {
-	*x = CsiVolume{}
+func (x *CsiVolumeStatus) Reset() {
+	*x = CsiVolumeStatus{}
 	mi := &file_api_ateapi_v1_ateapi_proto_msgTypes[28]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *CsiVolume) String() string {
+func (x *CsiVolumeStatus) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*CsiVolume) ProtoMessage() {}
+func (*CsiVolumeStatus) ProtoMessage() {}
 
-func (x *CsiVolume) ProtoReflect() protoreflect.Message {
+func (x *CsiVolumeStatus) ProtoReflect() protoreflect.Message {
 	mi := &file_api_ateapi_v1_ateapi_proto_msgTypes[28]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -3084,26 +3084,26 @@ func (x *CsiVolume) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use CsiVolume.ProtoReflect.Descriptor instead.
-func (*CsiVolume) Descriptor() ([]byte, []int) {
+// Deprecated: Use CsiVolumeStatus.ProtoReflect.Descriptor instead.
+func (*CsiVolumeStatus) Descriptor() ([]byte, []int) {
 	return file_api_ateapi_v1_ateapi_proto_rawDescGZIP(), []int{28}
 }
 
-func (x *CsiVolume) GetVolumeId() string {
+func (x *CsiVolumeStatus) GetVolumeId() string {
 	if x != nil {
 		return x.VolumeId
 	}
 	return ""
 }
 
-func (x *CsiVolume) GetDriverName() string {
+func (x *CsiVolumeStatus) GetDriverName() string {
 	if x != nil {
 		return x.DriverName
 	}
 	return ""
 }
 
-func (x *CsiVolume) GetVolumeContext() map[string]string {
+func (x *CsiVolumeStatus) GetVolumeContext() map[string]string {
 	if x != nil {
 		return x.VolumeContext
 	}
@@ -11659,14 +11659,14 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\fsource_actor\x18\x04 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\vsourceActor:\f\x82\xb5\x18\b\x18\x01\"\x04Tags\"\xaf\x01\n" +
 	"\x0eExternalVolume\x12A\n" +
 	"\bmetadata\x18\x01 \x01(\v2%.substrate.ateapi.v1.ResourceMetadataR\bmetadata\x12A\n" +
-	"\x06status\x18\x02 \x01(\v2).substrate.ateapi.v1.ExternalVolumeStatusR\x06status:\x17\x82\xb5\x18\x13\x18\x01\"\x0fExternalVolumes\"H\n" +
-	"\x14ExternalVolumeStatus\x120\n" +
-	"\x03csi\x18\x01 \x01(\v2\x1e.substrate.ateapi.v1.CsiVolumeR\x03csi\"\xe5\x01\n" +
-	"\tCsiVolume\x12\x1b\n" +
+	"\x06status\x18\x02 \x01(\v2).substrate.ateapi.v1.ExternalVolumeStatusR\x06status:\x17\x82\xb5\x18\x13\x18\x01\"\x0fExternalVolumes\"N\n" +
+	"\x14ExternalVolumeStatus\x126\n" +
+	"\x03csi\x18\x01 \x01(\v2$.substrate.ateapi.v1.CsiVolumeStatusR\x03csi\"\xf1\x01\n" +
+	"\x0fCsiVolumeStatus\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12\x1f\n" +
 	"\vdriver_name\x18\x02 \x01(\tR\n" +
-	"driverName\x12X\n" +
-	"\x0evolume_context\x18\x03 \x03(\v21.substrate.ateapi.v1.CsiVolume.VolumeContextEntryR\rvolumeContext\x1a@\n" +
+	"driverName\x12^\n" +
+	"\x0evolume_context\x18\x03 \x03(\v27.substrate.ateapi.v1.CsiVolumeStatus.VolumeContextEntryR\rvolumeContext\x1a@\n" +
 	"\x12VolumeContextEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"`\n" +
@@ -12331,7 +12331,7 @@ var file_api_ateapi_v1_ateapi_proto_goTypes = []any{
 	(*Tag)(nil),                                // 35: substrate.ateapi.v1.Tag
 	(*ExternalVolume)(nil),                     // 36: substrate.ateapi.v1.ExternalVolume
 	(*ExternalVolumeStatus)(nil),               // 37: substrate.ateapi.v1.ExternalVolumeStatus
-	(*CsiVolume)(nil),                          // 38: substrate.ateapi.v1.CsiVolume
+	(*CsiVolumeStatus)(nil),                    // 38: substrate.ateapi.v1.CsiVolumeStatus
 	(*Atespace)(nil),                           // 39: substrate.ateapi.v1.Atespace
 	(*ObjectRef)(nil),                          // 40: substrate.ateapi.v1.ObjectRef
 	(*ActorTemplate)(nil),                      // 41: substrate.ateapi.v1.ActorTemplate
@@ -12465,7 +12465,7 @@ var file_api_ateapi_v1_ateapi_proto_goTypes = []any{
 	(*FieldPreviewGate)(nil),                   // 169: substrate.ateapi.v1.FieldPreviewGate
 	nil,                                        // 170: substrate.ateapi.v1.Selector.MatchLabelsEntry
 	nil,                                        // 171: substrate.ateapi.v1.ActorExternalVolumeStatus.VolumeContextEntry
-	nil,                                        // 172: substrate.ateapi.v1.CsiVolume.VolumeContextEntry
+	nil,                                        // 172: substrate.ateapi.v1.CsiVolumeStatus.VolumeContextEntry
 	(*ResumeActorRequest_Options)(nil),         // 173: substrate.ateapi.v1.ResumeActorRequest.Options
 	(*RevertActorRequest_Options)(nil),         // 174: substrate.ateapi.v1.RevertActorRequest.Options
 	nil,                                        // 175: substrate.ateapi.v1.Worker.LabelsEntry
@@ -12524,8 +12524,8 @@ var file_api_ateapi_v1_ateapi_proto_depIdxs = []int32{
 	40,  // 46: substrate.ateapi.v1.Tag.source_actor:type_name -> substrate.ateapi.v1.ObjectRef
 	14,  // 47: substrate.ateapi.v1.ExternalVolume.metadata:type_name -> substrate.ateapi.v1.ResourceMetadata
 	37,  // 48: substrate.ateapi.v1.ExternalVolume.status:type_name -> substrate.ateapi.v1.ExternalVolumeStatus
-	38,  // 49: substrate.ateapi.v1.ExternalVolumeStatus.csi:type_name -> substrate.ateapi.v1.CsiVolume
-	172, // 50: substrate.ateapi.v1.CsiVolume.volume_context:type_name -> substrate.ateapi.v1.CsiVolume.VolumeContextEntry
+	38,  // 49: substrate.ateapi.v1.ExternalVolumeStatus.csi:type_name -> substrate.ateapi.v1.CsiVolumeStatus
+	172, // 50: substrate.ateapi.v1.CsiVolumeStatus.volume_context:type_name -> substrate.ateapi.v1.CsiVolumeStatus.VolumeContextEntry
 	14,  // 51: substrate.ateapi.v1.Atespace.metadata:type_name -> substrate.ateapi.v1.ResourceMetadata
 	14,  // 52: substrate.ateapi.v1.ActorTemplate.metadata:type_name -> substrate.ateapi.v1.ResourceMetadata
 	13,  // 53: substrate.ateapi.v1.ActorTemplate.worker_selector:type_name -> substrate.ateapi.v1.Selector

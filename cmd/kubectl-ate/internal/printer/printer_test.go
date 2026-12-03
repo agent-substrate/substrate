@@ -711,7 +711,7 @@ func TestPrintExternalVolumesTo_Table(t *testing.T) {
 				Name:       "shared",
 				CreateTime: timestamppb.New(now.Add(-5 * time.Minute)),
 			},
-			Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{VolumeId: "nfs-server#exports#shared", DriverName: "nfs.csi.k8s.io"}},
+			Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{VolumeId: "nfs-server#exports#shared", DriverName: "nfs.csi.k8s.io"}},
 		},
 		{
 			Metadata: &ateapi.ResourceMetadata{
@@ -719,7 +719,7 @@ func TestPrintExternalVolumesTo_Table(t *testing.T) {
 				Name:       "adopted",
 				CreateTime: timestamppb.New(now.Add(-5 * time.Hour)),
 			},
-			Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{VolumeId: "projects/p/zones/z/disks/preexisting", DriverName: "pd.csi.storage.gke.io"}},
+			Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{VolumeId: "projects/p/zones/z/disks/preexisting", DriverName: "pd.csi.storage.gke.io"}},
 		},
 		{
 			Metadata: &ateapi.ResourceMetadata{

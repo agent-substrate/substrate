@@ -40,12 +40,13 @@ func ValidateListExternalVolumesRequest(ctx context.Context, gates *preview.Gate
 	return Validate_ListExternalVolumesRequest(ctx, op, nil, req, nil)
 }
 
-// ValidateCSIVolumeID is the custom validation of CsiVolume.volume_id. It is
-// stricter than ActorExternalVolumeStatus.storage_volume_id: tabs, line
+// ValidateCSIVolumeID is the custom validation of CsiVolumeStatus.volume_id.
+// It is stricter than ActorExternalVolumeStatus.storage_volume_id: tabs, line
 // breaks and surrounding whitespace are rejected too.
 //
-// TODO: rename to ValidateCustom_CsiVolume_VolumeId once a request carries a
-// CsiVolume. validation-gen generates no code for the type until then.
+// TODO: rename to ValidateCustom_CsiVolumeStatus_VolumeId once a request
+// carries a CsiVolumeStatus. validation-gen generates no code for the type
+// until then.
 func ValidateCSIVolumeID(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ *string) field.ErrorList {
 	if strings.ContainsAny(*value, "\t\n\r") {
 		return field.ErrorList{field.Invalid(fldPath, *value, "must not contain tabs or line breaks")}
@@ -57,11 +58,11 @@ func ValidateCSIVolumeID(_ context.Context, _ operation.Operation, fldPath *fiel
 }
 
 // ValidateCSIVolumeContext is the custom validation of
-// CsiVolume.volume_context. Node plugins pass its entries to mount(2) as C
-// strings, so a NUL byte would truncate an option. The total size is capped
-// at the CSI spec's limit for map fields.
+// CsiVolumeStatus.volume_context. Node plugins pass its entries to mount(2)
+// as C strings, so a NUL byte would truncate an option. The total size is
+// capped at the CSI spec's limit for map fields.
 //
-// TODO: rename to ValidateCustom_CsiVolume_VolumeContext, as above.
+// TODO: rename to ValidateCustom_CsiVolumeStatus_VolumeContext, as above.
 func ValidateCSIVolumeContext(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ map[string]string) field.ErrorList {
 	size := 0
 	for _, k := range slices.Sorted(maps.Keys(value)) {

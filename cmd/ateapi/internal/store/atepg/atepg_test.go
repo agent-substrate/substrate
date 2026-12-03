@@ -47,7 +47,7 @@ func TestList_NamesAnUndecodableRow(t *testing.T) {
 	}
 	if _, err := s.CreateExternalVolume(ctx, &ateapi.ExternalVolume{
 		Metadata: &ateapi.ResourceMetadata{Name: "ev1", Atespace: "team-a"},
-		Status:   &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{VolumeId: "vol-1", DriverName: "nfs.csi.k8s.io"}},
+		Status:   &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{VolumeId: "vol-1", DriverName: "nfs.csi.k8s.io"}},
 	}); err != nil {
 		t.Fatalf("CreateExternalVolume failed: %v", err)
 	}
