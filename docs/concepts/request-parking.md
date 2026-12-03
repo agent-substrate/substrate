@@ -29,7 +29,9 @@ Envoy --(ext_proc RequestHeaders)--> router.handleRequestHeaders
 In an oversubscribed system — the core premise of Substrate, where many actors
 multiplex onto few workers — a burst of traffic can momentarily exhaust the
 pool. `AssignWorkerStep` then returns `ResourceExhausted: "no worker has room
-for the actor"`.
+for the actor"`. A worker that refuses the actor after it was assigned, for
+lack of room, also makes the resume fail with `ResourceExhausted`, and ateapi
+returns the actor to `SUSPENDED`.
 
 Previously the router mapped that straight to an HTTP `503` and failed the
 request. But such saturation is usually momentary: another actor suspends within

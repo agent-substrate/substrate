@@ -3569,6 +3569,12 @@ func TestWorkerRestoreError(t *testing.T) {
 			wantCode: codes.Unavailable,
 		},
 		{
+			name:     "worker ResourceExhausted maps to apierror.ResourceExhausted",
+			ctx:      t.Context(),
+			err:      status.Error(codes.ResourceExhausted, "worker is full: 8 actors"),
+			wantCode: codes.ResourceExhausted,
+		},
+		{
 			// The worker reports any step's internal timeout this way, not
 			// only one before the workload served traffic.
 			name:     "worker DeadlineExceeded with live caller context maps to codes.Internal",
@@ -3722,6 +3728,76 @@ func TestRestoreStopsRetryingAfterConsecutiveUnavailableFailures(t *testing.T) {
 	a.worker.onRestore = nil
 	if got := restoreCode(); got != codes.Internal {
 		t.Fatalf("Restore after a canceled attempt: code = %v, want %v", got, codes.Internal)
+	}
+
+	// A worker that refuses for lack of room leaves the count as is too.
+	failRetryably(maxConsecutiveRetryableRestoreFailures-1, "before a refusal")
+	a.worker.restoreErr = status.Error(codes.ResourceExhausted, "worker is full: 1 actors")
+	if got := restoreCode(); got != codes.ResourceExhausted {
+		t.Fatalf("Restore refused by the worker: code = %v, want %v", got, codes.ResourceExhausted)
+	}
+	a.worker.restoreErr = errWorkerGuestNotReady
+	if got := restoreCode(); got != codes.Internal {
+		t.Fatalf("Restore after a refusal: code = %v, want %v", got, codes.Internal)
+	}
+}
+
+// A worker that refuses a Run or Restore for lack of room makes atelet unmount
+// the actor's external volumes, empty its OCI bundle dir, and report
+// ResourceExhausted. If a volume won't unmount, atelet reports Internal
+// instead. Other worker errors leave the volumes mounted.
+func TestWorkerRefusalCleansUp(t *testing.T) {
+	refused := status.Error(codes.ResourceExhausted, "worker is full: 1 actors")
+	for _, tc := range []struct {
+		name          string
+		workerErr     error
+		unmountErr    error
+		wantCode      codes.Code
+		wantUnmounted []string
+	}{
+		{name: "refused", workerErr: refused, wantCode: codes.ResourceExhausted, wantUnmounted: []string{"vol-1"}},
+		{name: "refused and volume won't unmount", workerErr: refused, unmountErr: errors.New("device or resource busy"), wantCode: codes.Internal, wantUnmounted: []string{"vol-1"}},
+		{name: "unavailable", workerErr: errWorkerGuestNotReady, wantCode: codes.Unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := runPluginActor(t)
+			snap := a.checkpointed(t, "pause-snap-1", 1)
+			volPlugin := a.withExternalVolumes("vol-1")
+			volPlugin.unmountErr = tc.unmountErr
+			wantBundleEmpty := status.Code(tc.workerErr) == codes.ResourceExhausted && tc.unmountErr == nil
+			check := func(rpc string, err error) {
+				t.Helper()
+				if got := apierror.Code(err); got != tc.wantCode {
+					t.Errorf("%s: code = %v, want %v (err: %v)", rpc, got, tc.wantCode, err)
+				}
+				if !slices.Equal(volPlugin.unmounted, tc.wantUnmounted) {
+					t.Errorf("unmounted after a failed %s = %v, want %v", rpc, volPlugin.unmounted, tc.wantUnmounted)
+				}
+				entries, rerr := os.ReadDir(ateletpath.OCIBundleDir(pluginActorUID))
+				if rerr != nil {
+					t.Fatalf("reading OCI bundle dir: %v", rerr)
+				}
+				if got := len(entries) == 0; got != wantBundleEmpty {
+					t.Errorf("OCI bundle dir empty after a failed %s = %v, want %v", rpc, got, wantBundleEmpty)
+				}
+				volPlugin.unmounted = nil
+			}
+
+			a.worker.restoreErr = tc.workerErr
+			_, err := a.s.Restore(t.Context(), a.restoreRequest(t, snap))
+			check("Restore", err)
+
+			a.worker.runErr = tc.workerErr
+			_, err = a.s.Run(t.Context(), &ateletpb.RunRequest{
+				Atespace:       "ate-demo",
+				ActorName:      "counter",
+				ActorUid:       pluginActorUID,
+				WorkerPodUid:   pluginWorkerPodUID,
+				SandboxRuntime: runtimeFor(t, a.rec),
+				Spec:           a.spec,
+			})
+			check("Run", err)
+		})
 	}
 }
 

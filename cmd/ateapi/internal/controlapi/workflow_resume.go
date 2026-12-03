@@ -803,6 +803,9 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 		}
 		resp, err := client.Run(ctx, req)
 		if err != nil {
+			if ctx.Err() == nil && status.Code(err) == codes.ResourceExhausted {
+				return tele, 0, "", w.releaseRefusedResume(ctx, actorRef, actor.GetMetadata().GetUid(), actorTemplate, "Run", err)
+			}
 			return tele, 0, "", handleAteletError(ctx, w.store, actorRef, ateattr.OperationResume, "Run", false, err)
 		}
 		return tele, resp.GetWorkerEpoch(), activationUID, nil
@@ -865,9 +868,60 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 			message := fmt.Sprintf("%s: %s", crashMessageLocalSnapshotNodeGone, ateletCrashMessage("Restore", err))
 			return tele, 0, "", crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationResume, message)
 		}
+		if ctx.Err() == nil && status.Code(err) == codes.ResourceExhausted {
+			return tele, 0, "", w.releaseRefusedResume(ctx, actorRef, actor.GetMetadata().GetUid(), actorTemplate, "Restore", err)
+		}
 		return tele, 0, "", handleAteletError(ctx, w.store, actorRef, ateattr.OperationResume, "Restore", false, err)
 	}
 	return tele, resp.GetWorkerEpoch(), activationUID, nil
+}
+
+// releaseRefusedResume handles an atelet rpc that failed with
+// ResourceExhausted because the worker had no room to start the workload. It
+// detaches the actor's volumes, then commits SUSPENDED and releases the worker
+// in one write, so the actor is not crashed and a later resume can schedule it
+// again. The actor stays on its node only if its latest local snapshot is
+// there, as it was before the resume bound it. It returns ResourceExhausted,
+// which the caller retries later, or the error of the detach or the write,
+// which leaves the actor RESUMING for a retried resume to finish.
+func (w *ActorWorkflow) releaseRefusedResume(ctx context.Context, actorRef resources.ActorRef, actorUID string, actorTemplate *ateapi.ActorTemplate, rpc string, refusal error) (err error) {
+	ctx, done := stepSpan(ctx, "ReleaseRefusedResume")
+	defer func() { err = done(err) }()
+
+	latestActor, err := w.store.GetActor(ctx, actorRef)
+	if err != nil {
+		return err
+	}
+	if got := latestActor.GetMetadata().GetUid(); got != actorUID {
+		return actorUIDConflictError(actorRef, actorUID, store.ErrUIDConflict)
+	}
+	if got := latestActor.GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_RESUMING {
+		return apierror.FailedPrecondition("ReleaseRefusedResume prerequisite not met for Actor: %s (got: %v, want %s)", actorRef, got, ateapi.ActorState_ACTOR_STATE_RESUMING)
+	}
+	if err := w.ensureVolumesDetached(ctx, latestActor, actorTemplate, "DetachVolumesForRefusedResume", ateattr.OperationResume); err != nil {
+		return err
+	}
+
+	worker := latestActor.GetStatus().GetWorkerAssignment().GetWorker().GetName()
+	node := latestActor.GetStatus().GetAssignedNode()
+	storedActor, err := w.store.UpdateActorAndRelease(ctx, actorRef, store.PreconditionFrom(latestActor), func(toUpdate *ateapi.Actor) error {
+		toUpdate.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+		toUpdate.Status.WorkerAssignment = nil
+		if findLatestLocalSnapshot(toUpdate.Status).GetLocality() != node {
+			toUpdate.Status.AssignedNode = ""
+		}
+		return nil
+	})
+	if err != nil {
+		return actorWriteError(actorRef, latestActor.GetMetadata().GetUid(), err)
+	}
+	logActorStateChanged(ctx, storedActor, ateattr.OperationResume)
+	slog.InfoContext(ctx, "Released actor refused by its worker for lack of room",
+		slog.Any("actor", actorRef),
+		slog.String("worker", worker),
+		slog.String("node", node),
+		slog.String("rpc", rpc))
+	return apierror.ResourceExhausted("atelet %s: worker %s has no room for actor %s, please retry", rpc, worker, actorRef).WithCause(refusal)
 }
 
 // logRuntimeFallback records a resume that restores without memory state

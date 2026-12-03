@@ -1228,6 +1228,158 @@ func TestResumeActor_RestoreUnavailable(t *testing.T) {
 	}
 }
 
+// Resumes a new actor whose template has an external volume while the atelet
+// refuses the Restore with RESOURCE_EXHAUSTED. The request fails with
+// RESOURCE_EXHAUSTED, and the actor is SUSPENDED again with no worker
+// assignment and no assigned node. Its volume is created. The worker is left
+// with no allocation and no assignments, the volume plugin holds the volume
+// attached to no node, and the atelet received exactly one Restore and runs
+// no sandbox. A later resume succeeds (OK), retrying while ate-api catches up.
+func TestResumeActor_RestoreResourceExhausted(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	w := h.AddWorker(pool, node)
+	actor := h.NewActor(as, h.NewTemplate(as, pool, h.WithExternalVolume("data", "/data")))
+	ref := harness.ActorRef(actor)
+	node.Atelet.On(harness.AteletRestore).FailNext(status.New(codes.ResourceExhausted, "worker is full: 1 actors"))
+
+	actorBefore := h.GetActor(ref)
+	workerBefore := h.GetWorker(w)
+	rec := node.Atelet.RecordCalls()
+	_, err := h.Control.ResumeActor(t.Context(), &ateapi.ResumeActorRequest{Actor: ref})
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("ResumeActor with a refused Restore = %v, want ResourceExhausted", err)
+	}
+
+	volumeName := "substrate-" + actor.GetMetadata().GetUid() + "-data"
+	wantActor := mutated(actorBefore, func(a *ateapi.Actor) {
+		a.Status.ExternalVolumes.Volumes[0].StorageVolumeId = "vol-" + volumeName
+	})
+	if diff := cmp.Diff(wantActor, h.GetActor(ref), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("actor after a refused Restore (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(workerBefore, h.GetWorker(w), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("worker after a refused Restore (-want +got):\n%s", diff)
+	}
+	assignments, err := h.Control.ListWorkerActorAssignments(t.Context(), &ateapi.ListWorkerActorAssignmentsRequest{Worker: w.Ref()})
+	if err != nil {
+		t.Fatalf("ListWorkerActorAssignments: %v", err)
+	}
+	if diff := cmp.Diff(&ateapi.ListWorkerActorAssignmentsResponse{}, assignments, protocmp.Transform()); diff != "" {
+		t.Errorf("worker assignments after a refused Restore (-want +got):\n%s", diff)
+	}
+	wantVolumes := []harness.Volume{{ID: "vol-" + volumeName, Name: volumeName}}
+	if diff := cmp.Diff(wantVolumes, h.Volumes.List(), cmpopts.EquateEmpty()); diff != "" {
+		t.Errorf("volumes after a refused Restore (-want +got):\n%s", diff)
+	}
+	assertCalls(t, rec, harness.AteletRestore)
+	if diff := cmp.Diff([]harness.Sandbox{}, node.Atelet.Sandboxes()); diff != "" {
+		t.Errorf("sandboxes after a refused Restore (-want +got):\n%s", diff)
+	}
+
+	if _, err := h.ResumeActorWithRetries(t.Context(), &ateapi.ResumeActorRequest{Actor: ref}); err != nil {
+		t.Fatalf("ResumeActor after a refused Restore: %v", err)
+	}
+}
+
+// Resumes an actor suspended asynchronously while the atelet refuses the
+// Restore of its local snapshot with RESOURCE_EXHAUSTED. The request fails
+// with RESOURCE_EXHAUSTED, and the actor is SUSPENDED again with the status it
+// had: on its node, with its local snapshot. The worker is left with no
+// allocation and no assignments, and the atelet received exactly one Restore
+// and runs no sandbox.
+func TestResumeActor_LocalRestoreResourceExhausted(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	w := h.AddWorker(pool, node)
+	ref := harness.ActorRef(h.AsyncSuspendedActor(as, h.NewTemplate(as, pool)))
+	before := h.GetActor(ref)
+	workerBefore := h.GetWorker(w)
+	node.Atelet.On(harness.AteletRestore).FailNext(status.New(codes.ResourceExhausted, "worker is full: 1 actors"))
+
+	rec := node.Atelet.RecordCalls()
+	_, err := h.Control.ResumeActor(t.Context(), &ateapi.ResumeActorRequest{Actor: ref})
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("ResumeActor with a refused Restore = %v, want ResourceExhausted", err)
+	}
+	if diff := cmp.Diff(before, h.GetActor(ref), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("actor after a refused Restore (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(workerBefore, h.GetWorker(w), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("worker after a refused Restore (-want +got):\n%s", diff)
+	}
+	assignments, err := h.Control.ListWorkerActorAssignments(t.Context(), &ateapi.ListWorkerActorAssignmentsRequest{Worker: w.Ref()})
+	if err != nil {
+		t.Fatalf("ListWorkerActorAssignments: %v", err)
+	}
+	if diff := cmp.Diff(&ateapi.ListWorkerActorAssignmentsResponse{}, assignments, protocmp.Transform()); diff != "" {
+		t.Errorf("worker assignments after a refused Restore (-want +got):\n%s", diff)
+	}
+	assertCalls(t, rec, harness.AteletRestore)
+	if diff := cmp.Diff([]harness.Sandbox{}, node.Atelet.Sandboxes()); diff != "" {
+		t.Errorf("sandboxes after a refused Restore (-want +got):\n%s", diff)
+	}
+}
+
+// Resumes an actor with no snapshot while the atelet refuses the Run with
+// RESOURCE_EXHAUSTED. The request fails with RESOURCE_EXHAUSTED, and the actor
+// is SUSPENDED again with the status it had, with no worker assignment. The
+// worker is left with no allocation and no assignments, and the atelet
+// received exactly one Run and runs no sandbox.
+func TestResumeActor_RunResourceExhausted(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	w := h.AddWorker(pool, node)
+	tmpl := templateSpec(as, "tmpl-a")
+	tmpl.WorkerSelector = &ateapi.Selector{MatchLabels: pool.Labels}
+	tmpl.SnapshotConfig = &ateapi.SnapshotConfig{GoldenSnapshotConfig: &ateapi.GoldenSnapshotConfig{Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED}}
+	if _, err := h.Control.CreateActorTemplate(t.Context(), &ateapi.CreateActorTemplateRequest{ActorTemplate: tmpl}); err != nil {
+		t.Fatalf("CreateActorTemplate: %v", err)
+	}
+	if _, err := h.Control.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-a"},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: as, Name: "tmpl-a"},
+	}}); err != nil {
+		t.Fatalf("CreateActor: %v", err)
+	}
+	ref := &ateapi.ObjectRef{Atespace: as, Name: "actor-a"}
+	before := h.GetActor(ref)
+	workerBefore := h.GetWorker(w)
+	node.Atelet.On(harness.AteletRun).FailNext(status.New(codes.ResourceExhausted, "worker is full: 1 actors"))
+
+	rec := node.Atelet.RecordCalls()
+	_, err := h.Control.ResumeActor(t.Context(), &ateapi.ResumeActorRequest{Actor: ref})
+	if status.Code(err) != codes.ResourceExhausted {
+		t.Fatalf("ResumeActor with a refused Run = %v, want ResourceExhausted", err)
+	}
+	if diff := cmp.Diff(before, h.GetActor(ref), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("actor after a refused Run (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(workerBefore, h.GetWorker(w), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("worker after a refused Run (-want +got):\n%s", diff)
+	}
+	assignments, err := h.Control.ListWorkerActorAssignments(t.Context(), &ateapi.ListWorkerActorAssignmentsRequest{Worker: w.Ref()})
+	if err != nil {
+		t.Fatalf("ListWorkerActorAssignments: %v", err)
+	}
+	if diff := cmp.Diff(&ateapi.ListWorkerActorAssignmentsResponse{}, assignments, protocmp.Transform()); diff != "" {
+		t.Errorf("worker assignments after a refused Run (-want +got):\n%s", diff)
+	}
+	assertCalls(t, rec, harness.AteletRun)
+	if diff := cmp.Diff([]harness.Sandbox{}, node.Atelet.Sandboxes()); diff != "" {
+		t.Errorf("sandboxes after a refused Run (-want +got):\n%s", diff)
+	}
+}
+
 // Resuming a crashed actor fails with FAILED_PRECONDITION and leaves the
 // actor unchanged.
 func TestResumeActor_WrongState(t *testing.T) {

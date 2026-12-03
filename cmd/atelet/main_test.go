@@ -1716,7 +1716,8 @@ func TestServingCheck(t *testing.T) {
 
 // A worker that is unavailable, whether refusing workloads until it registers
 // or unreachable after a restart, reaches atelet's caller as Unavailable so the
-// resume or suspend is retried. Any other worker failure is Internal.
+// resume or suspend is retried. A worker with no room reaches it as
+// ResourceExhausted. Any other worker failure is Internal.
 func TestWorkerCallError(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -1725,6 +1726,7 @@ func TestWorkerCallError(t *testing.T) {
 	}{
 		{name: "worker refuses", err: status.Error(codes.Unavailable, "worker has not registered yet"), want: codes.Unavailable},
 		{name: "worker unreachable", err: fmt.Errorf("dial: %w", status.Error(codes.Unavailable, "connection refused")), want: codes.Unavailable},
+		{name: "worker full", err: status.Error(codes.ResourceExhausted, "worker is full: 8 actors"), want: codes.ResourceExhausted},
 		{name: "worker fails", err: status.Error(codes.Internal, "sandbox would not start"), want: codes.Internal},
 		{name: "worker canceled", err: status.Error(codes.Canceled, "gave up waiting for the actor's lock: context canceled"), want: codes.Internal},
 		{name: "worker deadline exceeded", err: status.Error(codes.DeadlineExceeded, "gave up waiting for the actor's lock: context deadline exceeded"), want: codes.Internal},
