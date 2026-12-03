@@ -19,9 +19,13 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -466,5 +470,93 @@ func TestConfigValidation(t *testing.T) {
 	// Missing Audiences
 	if _, err := oidcjwt.New(ctx, oidcjwt.Config{Issuer: "https://example.com", IssuerCAFile: "ca.pem"}); err == nil {
 		t.Error("expected error for missing Audiences, got nil")
+	}
+
+	// Empty string inside Audiences
+	if _, err := oidcjwt.New(ctx, oidcjwt.Config{Issuer: "https://example.com", IssuerCAFile: "ca.pem", Audiences: []string{testAudience, ""}}); err == nil {
+		t.Error("expected error for empty audience string, got nil")
+	}
+}
+
+func TestNewAllowsTransientStartupErrorAndVerifyReturnsKeysUnavailable(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "idp starting up", http.StatusServiceUnavailable)
+	}))
+	defer srv.Close()
+
+	caFile := filepath.Join(t.TempDir(), "ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
+	if err := os.WriteFile(caFile, certPEM, 0o600); err != nil {
+		t.Fatalf("writing CA file: %v", err)
+	}
+
+	verifier, err := oidcjwt.New(t.Context(), oidcjwt.Config{
+		Issuer:       srv.URL,
+		IssuerCAFile: caFile,
+		Audiences:    []string{testAudience},
+	})
+	if err != nil {
+		t.Fatalf("New() should tolerate transient startup fetch failure, got: %v", err)
+	}
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generating key: %v", err)
+	}
+	rawJWT := mintTestJWT(t, "k1", key, map[string]any{
+		"iss": srv.URL,
+		"sub": "actor/test/bot",
+		"aud": []string{testAudience},
+		"exp": time.Now().Add(time.Hour).Unix(),
+		"actor.ate.dev": map[string]any{
+			"atespace":  "test",
+			"actorName": "bot",
+			"actorUID":  "uid-1",
+		},
+	})
+
+	_, err = verifier.Verify(t.Context(), rawJWT)
+	if !errors.Is(err, oidcjwt.ErrSigningKeysUnavailable) {
+		t.Fatalf("Verify() error = %v, want errors.Is(_, ErrSigningKeysUnavailable)", err)
+	}
+}
+
+func TestNewFailsOnUntrustedTLSCertificate(t *testing.T) {
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	defer srv.Close()
+
+	// Generate an unrelated self-signed CA cert so srv's cert fails TLS verification.
+	caKey, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generating unrelated CA key: %v", err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(999),
+		Subject:               pkix.Name{CommonName: "unrelated-test-ca"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &caKey.PublicKey, caKey)
+	if err != nil {
+		t.Fatalf("creating unrelated CA cert: %v", err)
+	}
+
+	wrongCAFile := filepath.Join(t.TempDir(), "wrong-ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	if err := os.WriteFile(wrongCAFile, certPEM, 0o600); err != nil {
+		t.Fatalf("writing CA file: %v", err)
+	}
+
+	_, err = oidcjwt.New(t.Context(), oidcjwt.Config{
+		Issuer:       srv.URL,
+		IssuerCAFile: wrongCAFile,
+		Audiences:    []string{testAudience},
+	})
+	var certErr *tls.CertificateVerificationError
+	if !errors.As(err, &certErr) {
+		t.Fatalf("New() error = %v, want *tls.CertificateVerificationError", err)
 	}
 }

@@ -28,9 +28,11 @@ package oidcjwt
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 	"time"
@@ -42,6 +44,15 @@ import (
 
 // MaxJWTSize is the largest token, in bytes, Verify accepts.
 const MaxJWTSize = 8 << 10
+
+// issuerCheckTimeout bounds the start-time JWKS fetch from the OIDC issuer.
+const issuerCheckTimeout = 10 * time.Second
+
+// ErrSigningKeysUnavailable is wrapped by Verify errors caused by transient
+// failures fetching the issuer's OIDC discovery document or JWKS keys.
+// Callers can match it with errors.Is to return Unavailable instead of
+// Unauthenticated.
+var ErrSigningKeysUnavailable = internaloidc.ErrSigningKeysUnavailable
 
 // Kind represents who an actor token speaks for.
 type Kind int
@@ -115,13 +126,14 @@ type Config struct {
 // Verifier verifies Substrate actor tokens using OIDC discovery. It is safe for
 // concurrent use.
 type Verifier struct {
-	issuer    string
-	audiences []string
-	inner     *internaloidc.Verifier
+	inner *internaloidc.Verifier
 }
 
-// New returns a Verifier configured with cfg. It immediately discovers the
-// issuer's OIDC configuration and fetches the initial JWKS set.
+// New returns a Verifier configured with cfg. It checks the issuer's OIDC
+// discovery and JWKS endpoints once with a short timeout: it fails immediately
+// if IssuerCAFile cannot be read or holds no certificates, or if the issuer's
+// TLS certificate fails verification. Other startup fetch errors (such as an
+// issuer that is not reachable yet) are logged and Verify retries on demand.
 func New(ctx context.Context, cfg Config) (*Verifier, error) {
 	if cfg.Issuer == "" {
 		return nil, errors.New("oidcjwt: Issuer is required")
@@ -135,8 +147,13 @@ func New(ctx context.Context, cfg Config) (*Verifier, error) {
 	if len(cfg.Audiences) == 0 {
 		return nil, errors.New("oidcjwt: at least one audience is required")
 	}
+	for _, aud := range cfg.Audiences {
+		if aud == "" {
+			return nil, errors.New("oidcjwt: Audiences must not contain empty strings")
+		}
+	}
 
-	loadRoots, err := issuerRoots(cfg.Issuer, cfg.IssuerCAFile)
+	loadRoots, trusted, err := issuerRoots(cfg.Issuer, cfg.IssuerCAFile)
 	if err != nil {
 		return nil, fmt.Errorf("oidcjwt: %w", err)
 	}
@@ -152,19 +169,29 @@ func New(ctx context.Context, cfg Config) (*Verifier, error) {
 	keySource := internaloidc.HTTPKeySource(cfg.Issuer, client)
 	inner := internaloidc.NewVerifier(cfg.Issuer, cfg.Audiences, keySource, opts...)
 
-	if err := inner.Refresh(ctx, time.Now()); err != nil {
-		client.CloseIdleConnections()
-		return nil, fmt.Errorf("oidcjwt: warming key source: %w", err)
+	checkCtx, cancel := context.WithTimeout(ctx, issuerCheckTimeout)
+	defer cancel()
+	if err := inner.Refresh(checkCtx, time.Now()); err != nil {
+		var certErr *tls.CertificateVerificationError
+		if errors.As(err, &certErr) {
+			client.CloseIdleConnections()
+			return nil, fmt.Errorf("oidcjwt: issuer serves a certificate that does not verify against %s: %w", trusted, err)
+		}
+		slog.WarnContext(ctx, "Could not fetch actor JWT signing keys at start; Verify retries the fetch", slog.String("issuer", cfg.Issuer), slog.Any("err", err))
 	}
 
 	return &Verifier{
-		issuer:    cfg.Issuer,
-		audiences: cfg.Audiences,
-		inner:     inner,
+		inner: inner,
 	}, nil
 }
 
 // Verify validates rawJWT against the issuer's keys and returns the parsed claims.
+//
+// Callers must check Claims.Kind so KindActor and KindWorkerForActor tokens are
+// not confused: both carry ActorClaims, and a KindActor token can share the
+// same audience as a KindWorkerForActor token.
+//
+// Transient OIDC discovery or JWKS fetch errors wrap ErrSigningKeysUnavailable.
 func (v *Verifier) Verify(ctx context.Context, rawJWT string) (*Claims, error) {
 	if rawJWT == "" {
 		return nil, errors.New("oidcjwt: rawJWT is required")
@@ -220,14 +247,14 @@ func (v *Verifier) Verify(ctx context.Context, rawJWT string) (*Claims, error) {
 }
 
 // issuerRoots loads certificates based on whether the issuer is an in-cluster .svc or external.
-func issuerRoots(issuer, caFile string) (func() (*x509.CertPool, error), error) {
+func issuerRoots(issuer, caFile string) (func() (*x509.CertPool, error), string, error) {
 	u, err := url.Parse(issuer)
 	if err != nil {
-		return nil, fmt.Errorf("invalid issuer URL: %w", err)
+		return nil, "", fmt.Errorf("invalid issuer URL: %w", err)
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
 	if strings.HasSuffix(host, ".svc") {
-		return credbundle.PoolLoader(caFile), nil
+		return credbundle.PoolLoader(caFile), caFile, nil
 	}
-	return credbundle.SystemPoolLoader(caFile), nil
+	return credbundle.SystemPoolLoader(caFile), "the system roots or " + caFile, nil
 }
