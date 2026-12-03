@@ -626,7 +626,7 @@ metadata:
     sandboxconfig.ate.dev/is-class-default: "true"
 spec:
   sandboxClass: gvisor
-  defaultVersion: v7
+  defaultVersion: v8
   versions:
   - name: v6
     state: Enabled
@@ -650,6 +650,17 @@ spec:
         gvisor:
           url: "gs://gvisor/releases/release/20261102.0/aarch64/gvisor.tar.zstd"
           sha256: "f702ae92ad7a0c4134be34ca23f52966dbb696db0c0f5b8ec439210ab2cd7c6a"
+  - name: v8
+    state: Enabled
+    assets:
+      amd64:
+        gvisor:
+          url: "gs://gvisor/releases/nightly/2026-12-02/x86_64/gvisor.tar.zstd"
+          sha256: "e4bb791370872192ea91211a5d9f0e7b3cb6d55248c1168ce82dd76ffef73e64"
+      arm64:
+        gvisor:
+          url: "gs://gvisor/releases/nightly/2026-12-02/aarch64/gvisor.tar.zstd"
+          sha256: "54c4357298d1f12122b6cc18078ecf7b5cc1ac2ee1ef7032f170cb6e7c5ef75d"
 ```
 
 ### MicroVM SandboxConfig
