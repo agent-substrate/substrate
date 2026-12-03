@@ -1927,7 +1927,7 @@ func runExternalVolumeContractTests(t *testing.T, setup func(t *testing.T) store
 		unbound.Status = nil
 		created := storeExternalVolume(t, s, unbound)
 		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
-		setCSI := func(csi *ateapi.CsiVolume) func(*ateapi.ExternalVolume) error {
+		setCSI := func(csi *ateapi.CsiVolumeStatus) func(*ateapi.ExternalVolume) error {
 			return func(v *ateapi.ExternalVolume) error {
 				v.Status = &ateapi.ExternalVolumeStatus{Csi: csi}
 				return nil
@@ -1981,7 +1981,7 @@ func runExternalVolumeContractTests(t *testing.T, setup func(t *testing.T) store
 
 		// Naming another volume moves the key: the old volume is free again
 		// and the new one is taken.
-		moved := &ateapi.CsiVolume{VolumeId: "vol-moved", DriverName: csi.GetDriverName()}
+		moved := &ateapi.CsiVolumeStatus{VolumeId: "vol-moved", DriverName: csi.GetDriverName()}
 		updated, err = s.UpdateExternalVolume(ctx, volumeRef, store.PreconditionFrom(updated), setCSI(moved))
 		if err != nil {
 			t.Fatalf("UpdateExternalVolume to another volume failed: %v", err)

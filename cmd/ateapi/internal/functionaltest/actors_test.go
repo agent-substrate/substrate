@@ -1859,7 +1859,7 @@ func TestResumeActor_RecordsExternalVolume(t *testing.T) {
 	}
 	want := &ateapi.ExternalVolume{
 		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: recordRef.GetName()},
-		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{
+		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{
 			VolumeId:   "vol-substrate-" + resp.GetActor().GetMetadata().GetUid() + "-data",
 			DriverName: h.Volumes.Driver(),
 		}},
@@ -2008,7 +2008,7 @@ func TestResumeActor_VolumeCreateFailsThenDelete(t *testing.T) {
 	}
 	wantRecords := &ateapi.ListExternalVolumesResponse{ExternalVolumes: []*ateapi.ExternalVolume{{
 		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: volumes[0].GetExternalVolume().GetName()},
-		Status:   &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{VolumeId: "vol-" + dataVolume, DriverName: h.Volumes.Driver()}},
+		Status:   &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{VolumeId: "vol-" + dataVolume, DriverName: h.Volumes.Driver()}},
 	}, {
 		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: volumes[1].GetExternalVolume().GetName()},
 	}}}

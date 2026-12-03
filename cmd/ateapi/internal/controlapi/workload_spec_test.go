@@ -410,7 +410,7 @@ func TestAppendExternalVolumes(t *testing.T) {
 
 	volumes := []actorVolume{{
 		name: "vol-1",
-		csi:  &ateapi.CsiVolume{VolumeId: "vol-gce-pd-123", DriverName: "pd-standard", VolumeContext: map[string]string{"foo": "bar"}},
+		csi:  &ateapi.CsiVolumeStatus{VolumeId: "vol-gce-pd-123", DriverName: "pd-standard", VolumeContext: map[string]string{"foo": "bar"}},
 	}}
 
 	for _, tt := range []struct {
@@ -463,7 +463,7 @@ func TestAppendExternalVolumes(t *testing.T) {
 // ExternalVolumes preview gate says, so atelet can unmount them.
 func TestFallbackWorkloadSpec(t *testing.T) {
 	got := fallbackWorkloadSpec([]actorVolume{
-		{name: "data", csi: &ateapi.CsiVolume{VolumeId: "disk-data", DriverName: "mock", VolumeContext: map[string]string{"server": "nfs"}}},
+		{name: "data", csi: &ateapi.CsiVolumeStatus{VolumeId: "disk-data", DriverName: "mock", VolumeContext: map[string]string{"server": "nfs"}}},
 		{name: "logs"},
 	})
 	want := &ateletpb.WorkloadSpec{Volumes: []*ateletpb.Volume{{

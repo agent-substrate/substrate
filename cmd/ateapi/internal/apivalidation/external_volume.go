@@ -25,6 +25,7 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/preview"
 	"k8s.io/apimachinery/pkg/api/operation"
+	validate "k8s.io/apimachinery/pkg/api/validate"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -42,13 +43,10 @@ func ValidateListExternalVolumesRequest(ctx context.Context, gates *preview.Gate
 	return Validate_ListExternalVolumesRequest(ctx, op, nil, req, nil)
 }
 
-// The patterns of the ate-volume-storage-id and ate-volume-type-name formats.
+// csiVolumeIDPattern is the pattern of the ate-volume-storage-id format.
 // validation-gen declares a format's pattern only for types it generates
 // code for.
-var (
-	csiVolumeIDPattern   = regexp.MustCompile(`^[^\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]*$`)
-	csiDriverNamePattern = regexp.MustCompile(`^(substrate\.io/)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`)
-)
+var csiVolumeIDPattern = regexp.MustCompile(`^[^\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]*$`)
 
 // ValidateCSIVolume checks a CsiVolumeStatus the server is about to store against
 // the rules on the message.
@@ -77,8 +75,8 @@ func ValidateCSIVolume(ctx context.Context, fldPath *field.Path, csi *ateapi.Csi
 		errs = append(errs, field.Required(driverPath, ""))
 	case utf8.RuneCountInString(driver) > 63:
 		errs = append(errs, field.TooLong(driverPath, nil, 63))
-	case !csiDriverNamePattern.MatchString(driver):
-		errs = append(errs, field.Invalid(driverPath, driver, `must be a DNS subdomain, optionally prefixed with "substrate.io/"`))
+	default:
+		errs = append(errs, validate.LongName(ctx, op, driverPath, &driver, nil)...)
 	}
 
 	volumeContext, contextPath := csi.GetVolumeContext(), fldPath.Child("volume_context")

@@ -60,7 +60,7 @@ func TestGetExternalVolume(t *testing.T) {
 	}
 	want := &ateapi.ExternalVolume{
 		Metadata: &ateapi.ResourceMetadata{Atespace: atespace, Name: ref.GetName()},
-		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{
+		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{
 			VolumeId:   "vol-substrate-" + actor.GetMetadata().GetUid() + "-data",
 			DriverName: h.Volumes.Driver(),
 		}},

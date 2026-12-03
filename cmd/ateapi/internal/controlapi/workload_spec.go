@@ -147,7 +147,7 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 			if !isVolumeMounted(vol.GetName(), template) {
 				continue
 			}
-			var csi *ateapi.CsiVolume
+			var csi *ateapi.CsiVolumeStatus
 			for _, actorVol := range volumes {
 				if actorVol.name == vol.GetName() {
 					csi = actorVol.csi

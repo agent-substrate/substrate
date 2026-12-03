@@ -56,7 +56,7 @@ type externalVolumeGetter interface {
 // ExternalVolume records. csi is nil until the volume is provisioned.
 type actorVolume struct {
 	name string
-	csi  *ateapi.CsiVolume
+	csi  *ateapi.CsiVolumeStatus
 }
 
 // initialExternalVolumes constructs the actor's volume objects before volume
@@ -221,7 +221,7 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, s
 			return nil, apierror.Internal("failed to create volume %q: %v", volName, err)
 		}
 
-		csi := &ateapi.CsiVolume{VolumeId: resp.VolumeID, DriverName: sc.Provisioner, VolumeContext: resp.VolumeContext}
+		csi := &ateapi.CsiVolumeStatus{VolumeId: resp.VolumeID, DriverName: sc.Provisioner, VolumeContext: resp.VolumeContext}
 		// The StorageClass and the CSI driver fill the CSI volume in, so one
 		// that fails validation is a server-side fault.
 		if errs := apivalidation.ValidateCSIVolume(ctx, field.NewPath("external_volume", "status", "csi"), csi); len(errs) > 0 {

@@ -71,14 +71,14 @@ func volumeTestActor() *ateapi.Actor {
 func externalVolumeRecord(name, driver, volumeID string, volumeContext map[string]string) *ateapi.ExternalVolume {
 	return &ateapi.ExternalVolume{
 		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: name},
-		Status:   &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolume{VolumeId: volumeID, DriverName: driver, VolumeContext: volumeContext}},
+		Status:   &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{VolumeId: volumeID, DriverName: driver, VolumeContext: volumeContext}},
 	}
 }
 
 // provisionedVolume is an actor volume whose ExternalVolume records a CSI
 // volume.
 func provisionedVolume(name, driver, volumeID string) actorVolume {
-	return actorVolume{name: name, csi: &ateapi.CsiVolume{VolumeId: volumeID, DriverName: driver}}
+	return actorVolume{name: name, csi: &ateapi.CsiVolumeStatus{VolumeId: volumeID, DriverName: driver}}
 }
 
 // bareRecord is an ExternalVolume in team-a that records no CSI volume yet.
@@ -358,7 +358,7 @@ func TestProvisionActorVolumes(t *testing.T) {
 			volumes:     []string{"data-vol"},
 			records:     []*ateapi.ExternalVolume{bareRecord(dataRecord)},
 			parameters:  parameters,
-			wantRes:     []actorVolume{{name: "data-vol", csi: &ateapi.CsiVolume{VolumeId: dataVolumeID, DriverName: "mock-standard", VolumeContext: parameters}}},
+			wantRes:     []actorVolume{{name: "data-vol", csi: &ateapi.CsiVolumeStatus{VolumeId: dataVolumeID, DriverName: "mock-standard", VolumeContext: parameters}}},
 			wantCreates: 1,
 			wantRecords: []*ateapi.ExternalVolume{externalVolumeRecord(dataRecord, "mock-standard", dataVolumeID, parameters)},
 		},
