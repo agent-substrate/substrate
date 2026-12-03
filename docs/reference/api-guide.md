@@ -655,12 +655,12 @@ spec:
     assets:
       amd64:
         gvisor:
-          url: "gs://gvisor/releases/release/20261130.0/x86_64/gvisor.tar.zstd"
-          sha256: "37c8686345f53650cddedfd1c29065ae16dea4654e38c702913dee80c7024b9b"
+          url: "gs://gvisor/releases/nightly/2026-12-02/x86_64/gvisor.tar.zstd"
+          sha256: "e4bb791370872192ea91211a5d9f0e7b3cb6d55248c1168ce82dd76ffef73e64"
       arm64:
         gvisor:
-          url: "gs://gvisor/releases/release/20261130.0/aarch64/gvisor.tar.zstd"
-          sha256: "5ecf1bd1f611bed679d2371f19a5f438126ae8d6bd9b6733ae6924a2b1fde753"
+          url: "gs://gvisor/releases/nightly/2026-12-02/aarch64/gvisor.tar.zstd"
+          sha256: "54c4357298d1f12122b6cc18078ecf7b5cc1ac2ee1ef7032f170cb6e7c5ef75d"
 ```
 
 ### MicroVM SandboxConfig

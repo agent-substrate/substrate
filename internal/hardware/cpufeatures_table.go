@@ -26,7 +26,7 @@ package hardware
 // reserves.
 //
 // The tables were produced from gVisor's pkg/cpuid sources (updated through
-// google/gvisor release-20261130.0): for every constant of
+// google/gvisor@ce0884fa5472, nightly 2026-12-02): for every constant of
 // type Feature in features_amd64.go and features_arm64.go with an entry in
 // that file's allFeatures map, the constant's value (evaluated with go/types)
 // keyed to the entry's display name. To take features from a newer gVisor,
