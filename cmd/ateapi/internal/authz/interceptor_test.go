@@ -483,6 +483,10 @@ func TestUnaryServerInterceptor_LifecycleEgressWorkerAndTagChecks(t *testing.T) 
 		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "v1"},
 	}}}
 	deleteTag := rpcCall{ateapi.Control_DeleteTag_FullMethodName, &ateapi.DeleteTagRequest{Tag: tag}}
+	externalVolume := &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}
+	getExternalVolume := rpcCall{ateapi.Control_GetExternalVolume_FullMethodName, &ateapi.GetExternalVolumeRequest{ExternalVolume: externalVolume}}
+	listExternalVolumes := rpcCall{ateapi.Control_ListExternalVolumes_FullMethodName, &ateapi.ListExternalVolumesRequest{Atespace: "team-a"}}
+	listAllExternalVolumes := rpcCall{ateapi.Control_ListExternalVolumes_FullMethodName, &ateapi.ListExternalVolumesRequest{}}
 	mintJWT := rpcCall{ateapi.Control_MintActorJwt_FullMethodName, &ateapi.MintActorJwtRequest{Actor: actor}}
 	// cloneTag creates an actor in atespace from team-a's tag v1, with a
 	// template in that same atespace so only the tag check can differ.
@@ -586,6 +590,15 @@ func TestUnaryServerInterceptor_LifecycleEgressWorkerAndTagChecks(t *testing.T) 
 		{"editor cannot mint actor JWT", "editor", mintJWT, codes.PermissionDenied},
 		{"global owner cannot mint actor JWT", "global-owner", mintJWT, codes.PermissionDenied},
 		{"bootstrap owner cannot mint actor JWT", "bootstrap-owner", mintJWT, codes.PermissionDenied},
+
+		// External volumes: viewers read within the owning atespace.
+		{"viewer gets external volume", "viewer", getExternalVolume, codes.OK},
+		{"global viewer gets external volume", "global-viewer", getExternalVolume, codes.OK},
+		{"outsider cannot get external volume", "outsider", getExternalVolume, codes.PermissionDenied},
+		{"viewer lists external volumes", "viewer", listExternalVolumes, codes.OK},
+		{"outsider cannot list external volumes", "outsider", listExternalVolumes, codes.PermissionDenied},
+		{"global viewer lists all external volumes", "global-viewer", listAllExternalVolumes, codes.OK},
+		{"atespace editor cannot list all external volumes", "editor", listAllExternalVolumes, codes.PermissionDenied},
 	}
 
 	interceptor := UnaryServerInterceptor(authorizer)

@@ -220,3 +220,22 @@ volumes:
       capacityBytes: 5368709120 # 5Gi
       storageClassName: csi-nfs-sc
 ```
+
+## 5. External Volume Records
+
+An `ExternalVolume` is an atespace-scoped record of a storage volume. Its
+`status.csi` names the volume the way the node plugin needs it: the CSI driver
+(`driverName`), the volume ID in the format the driver expects (`volumeId`),
+and the mount metadata passed to the node plugin (`volumeContext`). An
+atespace cannot be deleted while it holds one.
+
+The record is read-only: the server creates and deletes it. Reading one works
+with the `ExternalVolumes` preview gate off and needs no `--preview`:
+
+```bash
+kubectl ate get external-volumes -a ate-demo
+```
+
+Nothing creates an `ExternalVolume` yet. Every external volume an actor mounts
+is still provisioned for that actor from `volumes[].external.template`, as
+described above, and recorded on the actor.

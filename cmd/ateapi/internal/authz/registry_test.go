@@ -316,6 +316,20 @@ func TestDefaultRPCPermissions(t *testing.T) {
 			want:       []check{{RelationCanMintActorJWT, "actor:team-a/runner"}},
 		},
 
+		// External volumes.
+		{
+			name:       "GetExternalVolume",
+			fullMethod: ateapi.Control_GetExternalVolume_FullMethodName,
+			req:        &ateapi.GetExternalVolumeRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},
+			want:       []check{{RelationCanGet, "external_volume:team-a/ctx"}},
+		},
+		{
+			name:       "ListExternalVolumes across all atespaces",
+			fullMethod: ateapi.Control_ListExternalVolumes_FullMethodName,
+			req:        &ateapi.ListExternalVolumesRequest{},
+			want:       []check{{RelationCanListExternalVolumes, GlobalRootObject}},
+		},
+
 		// Tags.
 		{
 			name:       "CreateTag checks its source actor's atespace",

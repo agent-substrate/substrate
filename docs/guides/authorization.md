@@ -127,6 +127,7 @@ one **atespace**.
 | Create, update, delete egress policies | ✅ | | ✅ | ✅ | |
 | Create, publish, delete tags | ✅ | | ✅ | ✅ | |
 | Create an actor from a tag (`sourceTag`) | ✅ | | ✅ | ✅ | |
+| Get and list external volumes | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Workers: get, list, list assignments | ✅ | ✅ | | | |
 | Workers: create, update, delete, drain | ✅ | | | | |
 | CSI drivers: get, list | ✅ | ✅ | | | |
@@ -205,6 +206,15 @@ viewer, and a global role holds the same role in every atespace. So
 | `UpdateTag` (including publishing) | `can_update`, the tag | Editor of its atespace |
 | `DeleteTag` | `can_delete`, the tag | Editor of its atespace |
 | `ListTags` | `can_list_tags`, the atespace, or global if none is given | Atespace viewer; global viewer for all atespaces |
+
+### External volumes
+
+An `ExternalVolume` is read-only: the server creates and deletes it.
+
+| RPC | Permission, on | Allowed for |
+|---|---|---|
+| `GetExternalVolume` | `can_get`, the external volume | Viewer of its atespace |
+| `ListExternalVolumes` | `can_list_external_volumes`, the atespace, or global if none is given | Atespace viewer; global viewer for all atespaces |
 
 ### Workers
 
