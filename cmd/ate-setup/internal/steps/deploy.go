@@ -552,6 +552,9 @@ func (e *Env) ateletManifestPath() string {
 func (e *Env) DeployAtenet(ctx context.Context) error {
 	log.Step("deploy_atenet")
 
+	if err := e.RequireCanonicalNamespace("deploy atenet"); err != nil {
+		return err
+	}
 	providers, err := e.Cfg.CredentialProviders()
 	if err != nil {
 		return err
