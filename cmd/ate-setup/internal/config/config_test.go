@@ -557,34 +557,26 @@ func TestLoadPreviewGates(t *testing.T) {
 	}
 }
 
-// The bundle setting takes NAME or NAME/KEY, and needs its preview gate and
-// the Envoy dataplane. Each rejected row breaks one of those.
+// The bundle setting takes NAME or NAME/KEY, and needs the Envoy dataplane.
 func TestLoadEgressUpstreamCABundle(t *testing.T) {
-	gate := string(preview.GateEgressUpstreamCABundle)
 	for _, tc := range []struct {
 		name    string
-		preview string
 		opts    Options
 		want    EgressUpstreamCABundle
 		wantErr bool
 	}{
-		{name: "name takes the default key", preview: gate, opts: Options{EgressUpstreamCABundle: "egress-roots"},
+		{name: "name takes the default key", opts: Options{EgressUpstreamCABundle: "egress-roots"},
 			want: EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "ca.crt"}},
-		{name: "name and key", preview: gate, opts: Options{EgressUpstreamCABundle: "egress-roots/bundle.pem"},
+		{name: "name and key", opts: Options{EgressUpstreamCABundle: "egress-roots/bundle.pem"},
 			want: EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "bundle.pem"}},
-		{name: "all gates on", preview: preview.All, opts: Options{EgressUpstreamCABundle: "egress-roots"},
-			want: EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "ca.crt"}},
-		{name: "gate off", opts: Options{EgressUpstreamCABundle: "egress-roots"}, wantErr: true},
-		{name: "another gate on", preview: string(preview.GateIngressCache), opts: Options{EgressUpstreamCABundle: "egress-roots"}, wantErr: true},
-		{name: "not a ConfigMap name", preview: gate, opts: Options{EgressUpstreamCABundle: "Egress_Roots"}, wantErr: true},
-		{name: "no name", preview: gate, opts: Options{EgressUpstreamCABundle: "/ca.crt"}, wantErr: true},
-		{name: "empty key", preview: gate, opts: Options{EgressUpstreamCABundle: "egress-roots/"}, wantErr: true},
-		{name: "key with a slash", preview: gate, opts: Options{EgressUpstreamCABundle: "egress-roots/certs/ca.crt"}, wantErr: true},
-		{name: "agentgateway", preview: gate, opts: Options{Router: RouterAgentgateway, EgressUpstreamCABundle: "egress-roots"}, wantErr: true},
+		{name: "not a ConfigMap name", opts: Options{EgressUpstreamCABundle: "Egress_Roots"}, wantErr: true},
+		{name: "no name", opts: Options{EgressUpstreamCABundle: "/ca.crt"}, wantErr: true},
+		{name: "empty key", opts: Options{EgressUpstreamCABundle: "egress-roots/"}, wantErr: true},
+		{name: "key with a slash", opts: Options{EgressUpstreamCABundle: "egress-roots/certs/ca.crt"}, wantErr: true},
+		{name: "agentgateway", opts: Options{Router: RouterAgentgateway, EgressUpstreamCABundle: "egress-roots"}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loadEnv(t)
-			t.Setenv("ATE_PREVIEW", tc.preview)
 			cfg, err := Load(tc.opts)
 			if tc.wantErr {
 				if err == nil {

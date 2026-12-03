@@ -327,9 +327,7 @@ gateway image, so a request to an origin signed by a private CA fails.
 On the Envoy dataplane, `--egress-upstream-ca-bundle-configmap` **replaces** those
 roots with a PEM bundle from a ConfigMap in `ate-system`. It takes the
 ConfigMap's name and reads its `ca.crt` key, or takes `NAME/KEY` to read
-another key. This is a preview feature: it needs the `EgressUpstreamCABundle`
-gate. Keep the `--credential-provider` and any `--preview` gates the install
-already uses.
+another key.
 
 ```bash
 # The public roots in the gateway image, read from a running install.
@@ -338,7 +336,6 @@ kubectl -n ate-system exec deployment/atenet-egress -c envoy -- \
 cat public-roots.pem private-ca.pem > ca.crt
 kubectl -n ate-system create configmap egress-roots --from-file=ca.crt
 go run ./cmd/ate-setup deploy atenet --credential-provider='{"name":"k8s.io"}' \
-  --preview=EgressUpstreamCABundle \
   --egress-upstream-ca-bundle-configmap=egress-roots
 ```
 
@@ -361,7 +358,7 @@ create the `ate-system` namespace and the ConfigMap first.
   starts on a bundle it cannot load fails every request under an `https` rule
   until the ConfigMap holds one it can. Envoy skips a certificate it cannot
   read, such as an indented block, without an error.
-- An API may replace this setting before it leaves preview.
+- An API may replace this setting.
 
 ### Operational notes
 

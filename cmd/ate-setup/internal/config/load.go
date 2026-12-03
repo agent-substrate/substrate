@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 
 	"github.com/spf13/pflag"
@@ -485,15 +484,10 @@ func validateResolved(cfg *Config, r *Resolved) error {
 		if len(validation.IsDNS1123Subdomain(ref.ConfigMap)) > 0 || len(validation.IsConfigMapKey(ref.Key)) > 0 {
 			return &InvalidError{Value: bundle, Want: "a ConfigMap name, or NAME/KEY"}
 		}
+		// TODO: remove when the flag is also supported in agentgateway.
 		if cfg.Router != RouterEnvoy {
 			return &ConflictError{A: bundle, B: dataplane,
 				Why: "an egress upstream CA bundle requires dataplane " + RouterEnvoy}
-		}
-		gate := string(preview.GateEgressUpstreamCABundle)
-		if !slices.Contains(cfg.PreviewGates, preview.All) && !slices.Contains(cfg.PreviewGates, gate) {
-			gates, _ := r.Value("preview")
-			return &ConflictError{A: bundle, B: gates,
-				Why: "an egress upstream CA bundle requires preview gate " + gate}
 		}
 	}
 	// A gate the components do not know makes each of them refuse to start, so
