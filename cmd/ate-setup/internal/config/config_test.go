@@ -344,6 +344,40 @@ func TestLoadPprof(t *testing.T) {
 	}
 }
 
+// Each skip setting reaches the field of its own gateway, and no other.
+func TestLoadSkipGateways(t *testing.T) {
+	const routerEnv, egressEnv = "ATE_INSTALL_NO_ATENET_ROUTER", "ATE_INSTALL_NO_ATENET_EGRESS"
+	for _, tc := range []struct {
+		name                   string
+		env                    string
+		provider               string
+		wantRouter, wantEgress bool
+	}{
+		{name: "neither by default"},
+		{name: "router", env: routerEnv, wantRouter: true},
+		{name: "egress", env: egressEnv, wantEgress: true},
+		{name: "egress, with credential injection off", env: egressEnv, provider: `{"enabled":false}`, wantEgress: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loadEnv(t)
+			if tc.env != "" {
+				t.Setenv(tc.env, "true")
+			}
+			if tc.provider != "" {
+				t.Setenv("ATE_CREDENTIAL_PROVIDER", tc.provider)
+			}
+			cfg, err := Load(Options{})
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.NoAtenetRouter != tc.wantRouter || cfg.NoAtenetEgress != tc.wantEgress {
+				t.Errorf("NoAtenetRouter, NoAtenetEgress = %v, %v, want %v, %v",
+					cfg.NoAtenetRouter, cfg.NoAtenetEgress, tc.wantRouter, tc.wantEgress)
+			}
+		})
+	}
+}
+
 func TestLoadIngressAllowedSPIFFEIDs(t *testing.T) {
 	const a, b = "spiffe://cluster.local/ns/a/sa/a", "spiffe://cluster.local/ns/b/sa/b"
 	for _, tc := range []struct {
@@ -426,12 +460,15 @@ func TestLoadDefaultEgressGatewayAddress(t *testing.T) {
 		name    string
 		set     bool
 		env     string
+		skip    bool
 		want    string
 		wantErr string
 	}{
 		{name: "unset", want: "atenet-egress.ate-system.svc:443"},
 		{name: "set is used as given", set: true, env: "egress.example.svc:8443", want: "egress.example.svc:8443"},
 		{name: "set to empty stays empty", set: true, want: ""},
+		{name: "unset without atenet-egress is empty", skip: true, want: ""},
+		{name: "set without atenet-egress is used as given", skip: true, set: true, env: "egress.example.svc:8443", want: "egress.example.svc:8443"},
 		{name: "no port", set: true, env: "egress.example.svc", wantErr: `ateapi.defaultEgressGatewayAddress: Invalid value: "egress.example.svc": must be host:port (from ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS)`},
 		{name: "port out of range", set: true, env: "egress.example.svc:99999", wantErr: "port must be a number between 1 and 65535"},
 	} {
@@ -439,6 +476,9 @@ func TestLoadDefaultEgressGatewayAddress(t *testing.T) {
 			loadEnv(t)
 			if tc.set {
 				t.Setenv("ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS", tc.env)
+			}
+			if tc.skip {
+				t.Setenv("ATE_INSTALL_NO_ATENET_EGRESS", "true")
 			}
 			cfg, err := Load(Options{})
 			if tc.wantErr != "" {
