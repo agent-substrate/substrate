@@ -1800,60 +1800,89 @@ func TestShutdownCutsOffInFlightCycle(t *testing.T) {
 }
 
 func TestResumeRetryWhileFleetIsFull(t *testing.T) {
-	t.Run("retries capacity errors within budget and records refusals apart from the final attempt", func(t *testing.T) {
-		synctest.Test(t, func(t *testing.T) {
-			logs := captureLogs(t)
-			cfg, fakeCtrl := newBubbleConfig(asyncJobHandler())
-			fakeCtrl.resumeErrs = []error{
-				status.Error(codes.ResourceExhausted, "no worker has room for the actor"),
-				status.Error(codes.Unavailable, "worker transiently unavailable"),
-			}
-			cfg.Dyn = dynconfig.Static(knobs{
-				ResumeRetryBudget: dynconfig.Seconds(5 * time.Second),
+	for _, tc := range []struct {
+		name               string
+		awake              bool
+		wantResumeSuccess  uint64
+		wantCycleRetries   any
+		wantResumeMaxAtMin bool
+	}{
+		{
+			name:               "retries capacity errors within budget and records refusals apart from the final attempt",
+			awake:              false,
+			wantResumeSuccess:  1,
+			wantCycleRetries:   2.0,
+			wantResumeMaxAtMin: true,
+		},
+		{
+			name:               "no-op resume that succeeds after retries still counts capacity_retries",
+			awake:              true,
+			wantResumeSuccess:  0,
+			wantCycleRetries:   nil,
+			wantResumeMaxAtMin: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				logs := captureLogs(t)
+				cfg, fakeCtrl := newBubbleConfig(asyncJobHandler())
+				fakeCtrl.resumeErrs = []error{
+					status.Error(codes.ResourceExhausted, "no worker has room for the actor"),
+					status.Error(codes.Unavailable, "worker transiently unavailable"),
+				}
+				cfg.Dyn = dynconfig.Static(knobs{
+					ResumeRetryBudget: dynconfig.Seconds(5 * time.Second),
+				})
+				u := &sweperfUser{
+					cfg:       cfg,
+					actorName: "act-retry",
+					userClass: sweperfUserClass,
+					chunks:    []chunk{{0, 5}},
+					awake:     tc.awake,
+				}
+
+				before := readStats(t)
+				u.step(context.Background())
+
+				if u.cycleIndex != 1 || u.loopFailed {
+					t.Fatalf("after retried resume: cycleIndex=%d loopFailed=%v, want 1/false", u.cycleIndex, u.loopFailed)
+				}
+				if got := recordedSince(t, before, "ResumeActorRefused", "failure"); got.count != 2 {
+					t.Errorf("ResumeActorRefused failures = %d, want 2", got.count)
+				}
+				if got := recordedSince(t, before, "ResumeActor", "failure"); got.count != 0 {
+					t.Errorf("ResumeActor failures = %d, want 0 (retried refusals go to ResumeActorRefused)", got.count)
+				}
+				if got := recordedSince(t, before, "ResumeActor", "success"); got.count != tc.wantResumeSuccess {
+					t.Errorf("ResumeActor successes = %d, want %d", got.count, tc.wantResumeSuccess)
+				}
+				if got := recordedSince(t, before, "ResumeWithRetry", "success"); got.count != tc.wantResumeSuccess {
+					t.Errorf("ResumeWithRetry successes = %d, want %d", got.count, tc.wantResumeSuccess)
+				}
+				if got := recordedSince(t, before, "ResumeRetryGiveUp", "failure"); got.count != 0 {
+					t.Errorf("ResumeRetryGiveUp failures = %d, want 0", got.count)
+				}
+				cyc := onlyLine(t, logs(), completedCycleMsg)
+				if cyc["resume_retries"] != tc.wantCycleRetries {
+					t.Errorf("cycle log resume_retries = %v, want %v", cyc["resume_retries"], tc.wantCycleRetries)
+				}
+				u.recordTaskMetrics()
+				rec := onlyLine(t, logs(), taskRecordMsg)
+				if rec["capacity_retries"] != 2.0 {
+					t.Errorf("task record capacity_retries = %v, want 2", rec["capacity_retries"])
+				}
+				gotMax, _ := rec["resume_max_ms"].(float64)
+				if tc.wantResumeMaxAtMin {
+					// The two waits alone are at least 50ms + 100ms.
+					if gotMax < 150 {
+						t.Errorf("task record resume_max_ms = %v, want >= 150 (includes the retry waits)", rec["resume_max_ms"])
+					}
+				} else if gotMax != 0 {
+					t.Errorf("task record resume_max_ms = %v, want 0 for no-op resume", rec["resume_max_ms"])
+				}
 			})
-			u := &sweperfUser{
-				cfg:       cfg,
-				actorName: "act-retry",
-				userClass: sweperfUserClass,
-				chunks:    []chunk{{0, 5}},
-			}
-
-			before := readStats(t)
-			u.step(context.Background())
-
-			if u.cycleIndex != 1 || u.loopFailed {
-				t.Fatalf("after retried resume: cycleIndex=%d loopFailed=%v, want 1/false", u.cycleIndex, u.loopFailed)
-			}
-			if got := recordedSince(t, before, "ResumeActorRefused", "failure"); got.count != 2 {
-				t.Errorf("ResumeActorRefused failures = %d, want 2", got.count)
-			}
-			if got := recordedSince(t, before, "ResumeActor", "failure"); got.count != 0 {
-				t.Errorf("ResumeActor failures = %d, want 0 (retried refusals go to ResumeActorRefused)", got.count)
-			}
-			if got := recordedSince(t, before, "ResumeActor", "success"); got.count != 1 {
-				t.Errorf("ResumeActor successes = %d, want 1", got.count)
-			}
-			if got := recordedSince(t, before, "ResumeWithRetry", "success"); got.count != 1 {
-				t.Errorf("ResumeWithRetry successes = %d, want 1", got.count)
-			}
-			if got := recordedSince(t, before, "ResumeRetryGiveUp", "failure"); got.count != 0 {
-				t.Errorf("ResumeRetryGiveUp failures = %d, want 0", got.count)
-			}
-			cyc := onlyLine(t, logs(), completedCycleMsg)
-			if cyc["resume_retries"] != 2.0 {
-				t.Errorf("cycle log resume_retries = %v, want 2", cyc["resume_retries"])
-			}
-			u.recordTaskMetrics()
-			rec := onlyLine(t, logs(), taskRecordMsg)
-			if rec["capacity_retries"] != 2.0 {
-				t.Errorf("task record capacity_retries = %v, want 2", rec["capacity_retries"])
-			}
-			// The two waits alone are at least 50ms + 100ms.
-			if got, _ := rec["resume_max_ms"].(float64); got < 150 {
-				t.Errorf("task record resume_max_ms = %v, want >= 150 (includes the retry waits)", rec["resume_max_ms"])
-			}
 		})
-	})
+	}
 
 	t.Run("gives up after retry budget and records ResumeRetryGiveUp", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {

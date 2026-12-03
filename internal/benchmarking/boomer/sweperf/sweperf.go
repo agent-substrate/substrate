@@ -951,6 +951,7 @@ func (u *sweperfUser) step(ctx context.Context) {
 	}
 	resumeLatency := res.latency
 	u.awake = false
+	u.capacityRetries += res.retries
 	if !noopResume {
 		d := resumeLatency
 		if res.retries > 0 {
@@ -958,7 +959,6 @@ func (u *sweperfUser) step(ctx context.Context) {
 			d = res.total
 		}
 		u.resumeMax = max(u.resumeMax, d)
-		u.capacityRetries += res.retries
 	}
 
 	// 2. Execute step range chunk inside sandbox
