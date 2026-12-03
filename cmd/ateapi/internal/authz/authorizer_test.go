@@ -15,7 +15,11 @@
 package authz
 
 import (
+	"context"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	openfgav1 "github.com/openfga/api/proto/openfga/v1"
@@ -243,4 +247,94 @@ func TestModelHasNoNonMonotonicRewrites(t *testing.T) {
 			walk(td.GetType(), relName, userset)
 		}
 	}
+}
+
+func TestCheckScopeSingleflightCoalescesConcurrentProbes(t *testing.T) {
+	var calls atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+
+	a := &Authorizer{
+		cache: &checkCache{ttl: 10 * time.Second},
+		checkRawOverride: func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error) {
+			if calls.Add(1) == 1 {
+				close(started)
+			}
+			<-release
+			return true, nil
+		},
+	}
+	sKey := scopeCheckKey{kind: "jwt", user: "user:alice", relation: RelationCanUpdate, scopeObj: "actor:ns/" + scopeProbeSuffix}
+	gen := a.cache.generation.Load()
+
+	const callers = 32
+	var wg sync.WaitGroup
+	errs := make(chan error, callers)
+	wg.Add(callers)
+	for range callers {
+		go func() {
+			defer wg.Done()
+			ok, err := a.checkScopeSingleflight(context.Background(), sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+			if err != nil || !ok {
+				errs <- err
+			}
+		}()
+	}
+	<-started
+	time.Sleep(15 * time.Millisecond)
+	close(release)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("unexpected probe failure: %v", err)
+	}
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("expected 1 coalesced OpenFGA Check call, got %d", got)
+	}
+	if !a.getScopeAllowed(sKey, gen, time.Now()) {
+		t.Fatal("expected scopeAllowed cache entry to be populated")
+	}
+}
+
+func TestCheckScopeSingleflightLeaderCancelDoesNotAbortWaiters(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	a := &Authorizer{
+		cache: &checkCache{ttl: 10 * time.Second},
+		checkRawOverride: func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error) {
+			close(started)
+			<-release
+			if ctx.Err() != nil {
+				return false, ctx.Err()
+			}
+			return true, nil
+		},
+	}
+	sKey := scopeCheckKey{kind: "jwt", user: "user:bob", relation: RelationCanUpdate, scopeObj: "actor:ns/" + scopeProbeSuffix}
+	gen := a.cache.generation.Load()
+
+	leaderCtx, cancelLeader := context.WithCancel(context.Background())
+	var wg sync.WaitGroup
+	wg.Add(2)
+	leaderRes := make(chan bool, 1)
+	waiterRes := make(chan bool, 1)
+	go func() {
+		defer wg.Done()
+		ok, err := a.checkScopeSingleflight(leaderCtx, sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+		leaderRes <- (err == nil && ok)
+	}()
+	<-started
+	go func() {
+		defer wg.Done()
+		ok, err := a.checkScopeSingleflight(context.Background(), sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+		waiterRes <- (err == nil && ok)
+	}()
+	time.Sleep(10 * time.Millisecond)
+	cancelLeader()
+	close(release)
+	wg.Wait()
+	if !<-waiterRes {
+		t.Fatal("waiter failed after leader context canceled")
+	}
+	_ = <-leaderRes
 }

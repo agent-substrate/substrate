@@ -76,6 +76,16 @@ type Authorizer struct {
 	cache        *checkCache
 	scopeMu      sync.RWMutex
 	scopeAllowed map[scopeCheckKey]scopeCheckEntry
+	flightMu     sync.Mutex
+	flights      map[scopeCheckKey]*scopeFlight
+	// checkRawOverride is set only by unit tests to inject a deterministic probe.
+	checkRawOverride func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error)
+}
+
+type scopeFlight struct {
+	done    chan struct{}
+	allowed bool
+	err     error
 }
 
 // scopeCanonicalObject maps a Check target to its scope-level canonical object
@@ -182,10 +192,16 @@ func (a *Authorizer) Check(ctx context.Context, relation, object string) error {
 		}
 	}
 
-	if scopeObj != "" && !exact {
-		if scopeOK, err := a.checkRaw(ctx, user, relation, scopeObj, grants...); err == nil && scopeOK {
-			a.putScopeAllowed(sKey, gen, time.Now())
+	if scopeObj != "" {
+		allowed, err := a.checkScopeSingleflight(ctx, sKey, gen, user, relation, scopeObj, grants...)
+		if err != nil {
+			return err
+		}
+		if allowed {
 			return nil
+		}
+		if exact {
+			return apierror.PermissionDenied("permission denied: principal %q lacks %q on %q", user, relation, object)
 		}
 	}
 
@@ -195,9 +211,6 @@ func (a *Authorizer) Check(ctx context.Context, relation, object string) error {
 	}
 	if !allowed {
 		return apierror.PermissionDenied("permission denied: principal %q lacks %q on %q", user, relation, object)
-	}
-	if scopeObj != "" && exact {
-		a.putScopeAllowed(sKey, gen, time.Now())
 	}
 	return nil
 }
@@ -282,4 +295,49 @@ func parentGlobalTuple(object string) *openfgav1.TupleKey {
 		Relation: "parent_global",
 		Object:   object,
 	}
+}
+
+// checkScopeSingleflight coalesces concurrent scope-level cache refreshes for
+// the same (principal, relation, scopeObj) key so a TTL expiry under high
+// request concurrency triggers a single OpenFGA Check instead of a thundering
+// herd.
+func (a *Authorizer) checkScopeSingleflight(ctx context.Context, sKey scopeCheckKey, gen uint64, user, relation, scopeObj string, grants ...*openfgav1.TupleKey) (bool, error) {
+	a.flightMu.Lock()
+	if a.flights == nil {
+		a.flights = make(map[scopeCheckKey]*scopeFlight, 64)
+	}
+	if fl, ok := a.flights[sKey]; ok {
+		a.flightMu.Unlock()
+		select {
+		case <-fl.done:
+			return fl.allowed, fl.err
+		case <-ctx.Done():
+			return false, apierror.Internal("authz: %v", ctx.Err())
+		}
+	}
+	if a.getScopeAllowed(sKey, a.cache.generation.Load(), time.Now()) {
+		a.flightMu.Unlock()
+		return true, nil
+	}
+	fl := &scopeFlight{done: make(chan struct{})}
+	a.flights[sKey] = fl
+	a.flightMu.Unlock()
+
+	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	fn := a.checkRaw
+	if a.checkRawOverride != nil {
+		fn = a.checkRawOverride
+	}
+	ok, err := fn(bgCtx, user, relation, scopeObj, grants...)
+	if err == nil && ok {
+		a.putScopeAllowed(sKey, gen, time.Now())
+	}
+	fl.allowed = ok
+	fl.err = err
+	a.flightMu.Lock()
+	delete(a.flights, sKey)
+	a.flightMu.Unlock()
+	close(fl.done)
+	return ok, err
 }
