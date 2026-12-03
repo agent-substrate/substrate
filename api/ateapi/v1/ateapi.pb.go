@@ -3108,10 +3108,10 @@ func (x *CsiVolumeStatus) GetVolumeContext() map[string]string {
 	return nil
 }
 
-// ReferencePolicy lists the other atespaces whose resources may reference its
-// parent resource. A resource has at most one reference policy, named
-// "default". Resources in the parent's own atespace need no policy, and a
-// resource without one is not shared.
+// ReferencePolicy says which other atespaces, or all of them, may have
+// resources that reference its parent resource. A resource has at most one
+// reference policy, named "default". Resources in the parent's own atespace
+// need no policy, and a resource without one is not shared.
 type ReferencePolicy struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Standard resource metadata. Atespace must match the parent and name must
@@ -3123,8 +3123,8 @@ type ReferencePolicy struct {
 	// +k8s:subfield(name)=+k8s:format=ate-singleton-name
 	Metadata *ResourceMetadata `protobuf:"bytes,1,opt,name=metadata,proto3" json:"metadata,omitempty"`
 	// Atespaces whose resources may reference the parent, besides the parent's
-	// own atespace. An empty list shares the parent with no other atespace, the
-	// same as having no policy.
+	// own atespace. An empty list with all_atespaces unset shares the parent
+	// with no other atespace, the same as having no policy.
 	//
 	// Entries are matched by atespace name. They are not checked to exist, and
 	// deleting an atespace does not remove its entry. An atespace later created
@@ -3136,7 +3136,12 @@ type ReferencePolicy struct {
 	// +k8s:listType=map
 	// +k8s:listMapKey=name
 	// +k8s:customValidation # atespace refs set no atespace
-	Atespaces     []*ObjectRef `protobuf:"bytes,2,rep,name=atespaces,proto3" json:"atespaces,omitempty"`
+	Atespaces []*ObjectRef `protobuf:"bytes,2,rep,name=atespaces,proto3" json:"atespaces,omitempty"`
+	// Shares the parent with every atespace, including ones created later.
+	// When true, atespaces must be empty.
+	//
+	// +k8s:optional
+	AllAtespaces  bool `protobuf:"varint,3,opt,name=all_atespaces,json=allAtespaces,proto3" json:"all_atespaces,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3183,6 +3188,13 @@ func (x *ReferencePolicy) GetAtespaces() []*ObjectRef {
 		return x.Atespaces
 	}
 	return nil
+}
+
+func (x *ReferencePolicy) GetAllAtespaces() bool {
+	if x != nil {
+		return x.AllAtespaces
+	}
+	return false
 }
 
 // Atespace is the isolation boundary an Actor is created into. Global-scoped:
@@ -12007,10 +12019,11 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x0evolume_context\x18\x03 \x03(\v27.substrate.ateapi.v1.CsiVolumeStatus.VolumeContextEntryR\rvolumeContext\x1a@\n" +
 	"\x12VolumeContextEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xbd\x01\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe2\x01\n" +
 	"\x0fReferencePolicy\x12A\n" +
 	"\bmetadata\x18\x01 \x01(\v2%.substrate.ateapi.v1.ResourceMetadataR\bmetadata\x12<\n" +
-	"\tatespaces\x18\x02 \x03(\v2\x1e.substrate.ateapi.v1.ObjectRefR\tatespaces:)\x82\xb5\x18%\n" +
+	"\tatespaces\x18\x02 \x03(\v2\x1e.substrate.ateapi.v1.ObjectRefR\tatespaces\x12#\n" +
+	"\rall_atespaces\x18\x03 \x01(\bR\fallAtespaces:)\x82\xb5\x18%\n" +
 	"\x0eExternalVolume\x10\x01\"\x11ReferencePolicies\"`\n" +
 	"\bAtespace\x12A\n" +
 	"\bmetadata\x18\x01 \x01(\v2%.substrate.ateapi.v1.ResourceMetadataR\bmetadata:\x11\x82\xb5\x18\r\x18\x02\"\tAtespaces\";\n" +

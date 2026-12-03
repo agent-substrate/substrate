@@ -1389,10 +1389,10 @@ message CsiVolumeStatus {
   map<string, string> volume_context = 3;
 }
 
-// ReferencePolicy lists the other atespaces whose resources may reference its
-// parent resource. A resource has at most one reference policy, named
-// "default". Resources in the parent's own atespace need no policy, and a
-// resource without one is not shared.
+// ReferencePolicy says which other atespaces, or all of them, may have
+// resources that reference its parent resource. A resource has at most one
+// reference policy, named "default". Resources in the parent's own atespace
+// need no policy, and a resource without one is not shared.
 message ReferencePolicy {
   option (resource) = {
     parents : "ExternalVolume"
@@ -1410,8 +1410,8 @@ message ReferencePolicy {
   ResourceMetadata metadata = 1;
 
   // Atespaces whose resources may reference the parent, besides the parent's
-  // own atespace. An empty list shares the parent with no other atespace, the
-  // same as having no policy.
+  // own atespace. An empty list with all_atespaces unset shares the parent
+  // with no other atespace, the same as having no policy.
   //
   // Entries are matched by atespace name. They are not checked to exist, and
   // deleting an atespace does not remove its entry. An atespace later created
@@ -1424,6 +1424,12 @@ message ReferencePolicy {
   // +k8s:listMapKey=name
   // +k8s:customValidation # atespace refs set no atespace
   repeated ObjectRef atespaces = 2;
+
+  // Shares the parent with every atespace, including ones created later.
+  // When true, atespaces must be empty.
+  //
+  // +k8s:optional
+  bool all_atespaces = 3;
 }
 
 // Atespace is the isolation boundary an Actor is created into. Global-scoped:

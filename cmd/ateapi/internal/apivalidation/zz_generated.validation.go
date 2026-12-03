@@ -7677,6 +7677,34 @@ func Validate_ReferencePolicy(
 		errs = append(errs, fn(fldPath.Child("atespaces"), obj.Atespaces, oldVal, oldObj != nil)...)
 	}
 
+	{ // field v1.ReferencePolicy.AllAtespaces
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *bool,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if obj == oldObj || (obj != nil && oldObj != nil && *obj == *oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.OptionalValue(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.ReferencePolicy) *bool {
+				return &oldObj.AllAtespaces
+			})
+		errs = append(errs, fn(fldPath.Child("all_atespaces"), &obj.AllAtespaces, oldVal, oldObj != nil)...)
+	}
+
 	return errs
 }
 

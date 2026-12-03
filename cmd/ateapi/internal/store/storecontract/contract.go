@@ -2104,6 +2104,16 @@ func runReferencePolicyContractTests(t *testing.T, setup func(t *testing.T) stor
 		if err != nil || len(got.GetAtespaces()) != 0 || got.GetMetadata().GetVersion() != 2 {
 			t.Errorf("GetExternalVolumeReferencePolicy after emptying = %v, %v; want an empty list at version 2", got, err)
 		}
+
+		if _, err := s.UpdateExternalVolumeReferencePolicy(ctx, volumeRef, store.PreconditionFrom(got), func(p *ateapi.ReferencePolicy) error {
+			p.AllAtespaces = true
+			return nil
+		}); err != nil {
+			t.Fatalf("UpdateExternalVolumeReferencePolicy to all_atespaces failed: %v", err)
+		}
+		if got, err := s.GetExternalVolumeReferencePolicy(ctx, volumeRef); err != nil || !got.GetAllAtespaces() {
+			t.Errorf("GetExternalVolumeReferencePolicy after setting all_atespaces = %v, %v; want all_atespaces", got, err)
+		}
 	})
 
 	// Entries match atespaces by name, so deleting one leaves the policy as is.

@@ -15,14 +15,18 @@
 -- +goose Up
 
 -- An ExternalVolume's reference policy, keyed by the volume. Deleting the
--- volume deletes its policy.
+-- volume deletes its policy. atespaces and all_atespaces copy the proto's
+-- fields of the same names, so later migrations can index them in SQL.
 CREATE TABLE external_volume_reference_policies (
-    atespace    text NOT NULL,
-    volume_name text NOT NULL,
-    uid         text NOT NULL,
-    version     bigint NOT NULL,
-    proto       bytea NOT NULL,
+    atespace       text NOT NULL,
+    volume_name    text NOT NULL,
+    uid            text NOT NULL,
+    version        bigint NOT NULL,
+    proto          bytea NOT NULL,
+    atespaces      text[] NOT NULL,
+    all_atespaces  boolean NOT NULL,
     PRIMARY KEY (atespace, volume_name),
+    CHECK (NOT (all_atespaces AND cardinality(atespaces) > 0)),
     CONSTRAINT external_volume_reference_policies_volume_fk
         FOREIGN KEY (atespace, volume_name)
         REFERENCES external_volumes(atespace, name) ON DELETE CASCADE
