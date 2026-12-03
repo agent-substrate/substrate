@@ -342,7 +342,7 @@ func TestKeyOnActorAndEverythingSent(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			endpoint := &fakeEndpoint{expiresIn: `,"expires_in":900`}
 			b := newTestBroker(&fakeMinter{}, endpoint)
-			mustToken(t, b, testSource())
+			first := mustToken(t, b, testSource())
 			actor, src := testActor, testSource()
 			if tt.actor != (resources.ActorRef{}) {
 				actor = tt.actor
@@ -350,12 +350,18 @@ func TestKeyOnActorAndEverythingSent(t *testing.T) {
 			if tt.mutate != nil {
 				tt.mutate(src)
 			}
-			if _, err := b.Token(t.Context(), actor, src); err != nil {
+			second, err := b.Token(t.Context(), actor, src)
+			if err != nil {
 				t.Fatalf("Token: %v", err)
 			}
 			want := int32(2)
 			if tt.wantSame {
 				want = 1
+				if second != first {
+					t.Errorf("second token = %q, want %q", second, first)
+				}
+			} else if second == first {
+				t.Errorf("second token = %q, want a distinct token from %q", second, first)
 			}
 			if n := endpoint.calls.Load(); n != want {
 				t.Errorf("%d exchanges, want %d", n, want)
@@ -507,11 +513,47 @@ func TestCacheEvictsLeastRecentlyUsed(t *testing.T) {
 	}
 	mustToken(t, b, src(1))
 	mustToken(t, b, src(2))
-	mustToken(t, b, src(3))
-	// src(1) was evicted; requesting it again triggers a fourth exchange.
+	// Touch src(1) so src(2) is least recently used when src(3) is inserted.
 	mustToken(t, b, src(1))
+	mustToken(t, b, src(3))
+	// src(1) stays cached; src(2) was evicted and triggers a fourth exchange.
+	mustToken(t, b, src(1))
+	mustToken(t, b, src(2))
 	if n := endpoint.calls.Load(); n != 4 {
 		t.Errorf("%d exchanges, want 4 after LRU eviction", n)
+	}
+}
+
+func TestNilBrokerAndNilMinterReturnFailedPrecondition(t *testing.T) {
+	var nilBroker *Broker
+	if _, err := nilBroker.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("nil Broker: error = %v, want FailedPrecondition", err)
+	}
+	b := NewBroker(nil, &Client{})
+	if _, err := b.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("nil minter: error = %v, want FailedPrecondition", err)
+	}
+}
+
+func TestDetachedMintCanceledMapsToUnavailable(t *testing.T) {
+	b := newTestBroker(&fakeMinter{err: context.Canceled}, &fakeEndpoint{})
+	_, err := b.Token(t.Context(), testActor, testSource())
+	if !errors.Is(err, ErrMint) || status.Code(err) != codes.Unavailable {
+		t.Errorf("Token error = %v (code %v), want ErrMint with code Unavailable", err, status.Code(err))
+	}
+}
+
+func TestSemaphoreReleasedAfterError(t *testing.T) {
+	endpoint := &fakeEndpoint{status: http.StatusServiceUnavailable}
+	b := newTestBroker(&fakeMinter{}, endpoint)
+	b.sem = make(chan struct{}, 1)
+
+	if _, err := b.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.Unavailable {
+		t.Fatalf("first Token error = %v, want Unavailable", err)
+	}
+	endpoint.status = http.StatusOK
+	if got := mustToken(t, b, testSource()); got != "at-2" {
+		t.Errorf("token after failed exchange = %q, want at-2", got)
 	}
 }
 
