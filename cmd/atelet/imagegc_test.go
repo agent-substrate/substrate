@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -163,6 +164,8 @@ type fakeGCStore struct {
 	evictErr     error
 	stats        imagecache.EvictStats
 	panicOnEvict bool
+	// calls records EvictUnused and SaveMeasuredSizes in order.
+	calls []string
 }
 
 func (f *fakeGCStore) CacheSize() (int64, error) {
@@ -170,7 +173,10 @@ func (f *fakeGCStore) CacheSize() (int64, error) {
 	return f.size, f.sizeErr
 }
 
+func (f *fakeGCStore) SaveMeasuredSizes() { f.calls = append(f.calls, "save") }
+
 func (f *fakeGCStore) EvictUnused(_ context.Context, target int64, dryRun bool) (imagecache.EvictStats, error) {
+	f.calls = append(f.calls, "evict")
 	f.evictCalls++
 	f.gotTarget = target
 	f.gotDryRun = dryRun
@@ -211,6 +217,21 @@ func TestRunPassEvictsAndPassesDryRun(t *testing.T) {
 	}
 	if g.consecutiveShortfalls != 0 {
 		t.Errorf("consecutiveShortfalls=%d after met target, want 0", g.consecutiveShortfalls)
+	}
+	if !slices.Equal(fake.calls, []string{"evict"}) {
+		t.Errorf("calls = %v, want [evict], because a dry run must not save measured sizes", fake.calls)
+	}
+}
+
+// TestRunPassSavesMeasuredSizesAfterEviction checks the order. Saving a
+// layer's allocated file marks the layer as recently used, so saving first
+// would veto the eviction of every layer the pass had to measure.
+func TestRunPassSavesMeasuredSizesAfterEviction(t *testing.T) {
+	fake := &fakeGCStore{size: 100, stats: imagecache.EvictStats{FreedBytes: 100}}
+	g := &imageCacheGC{store: fake, cacheDir: t.TempDir(), highPct: 100, lowPct: 0, maxBytes: 1}
+	g.runPass(context.Background())
+	if !slices.Equal(fake.calls, []string{"evict", "save"}) {
+		t.Errorf("calls = %v, want [evict save]", fake.calls)
 	}
 }
 

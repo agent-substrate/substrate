@@ -377,8 +377,8 @@ func unpackLayer(ctx context.Context, tarData io.Reader, root *os.Root) (*whiteo
 	// Measure before the restore pass, which can leave directories
 	// unreadable to atelet. Every directory is readable here, so a skip
 	// means a failure, such as running out of file descriptors.
-	allocated, complete := allocatedBytes(root)
-	if !complete {
+	allocated, err := allocatedBytes(root)
+	if err != nil {
 		slog.WarnContext(ctx, "Could not measure every entry of the unpacked layer; its size will be measured on the next GC pass")
 		allocated = allocatedUnknown
 	}

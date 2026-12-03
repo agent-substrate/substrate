@@ -424,9 +424,8 @@ func (s *Store) retireCandidateLayers(ctx context.Context, cand evictionCandidat
 				// with the rename (O(1); walked only if absent, read-only
 				// either way). Sizing after the retire means the eviction
 				// path never writes a backfill into the live pool.
-				if size, rerr = s.layerSizeReadOnly(retiredPath); rerr != nil {
-					size = 0 // unknown size: still evicted, credit nothing
-				}
+				// A failed read or walk credits what it counted.
+				size, _ = s.layerSizeReadOnly(hex, retiredPath)
 			}
 		}
 		switch st {
@@ -563,9 +562,7 @@ func (s *Store) sweepOrphanLayers(ctx context.Context, roots RootSet, refcount m
 			if st == retireRetired {
 				// See retireCandidateLayers: size file rode along with the
 				// rename; read-only, never a write into the live pool.
-				if size, rerr = s.layerSizeReadOnly(retiredPath); rerr != nil {
-					size = 0
-				}
+				size, _ = s.layerSizeReadOnly(hex, retiredPath)
 			}
 		}
 		if st != retireRetired {
@@ -599,10 +596,7 @@ func (s *Store) dryRunRetire(hex string, cutoff time.Time) (int64, retireStatus)
 	if st, _, _ := retirable(dir, cutoff); st != retireRetired {
 		return 0, st
 	}
-	size, err := s.layerSizeReadOnly(dir)
-	if err != nil {
-		size = 0
-	}
+	size, _ := s.layerSizeReadOnly(hex, dir)
 	return size, retireRetired
 }
 

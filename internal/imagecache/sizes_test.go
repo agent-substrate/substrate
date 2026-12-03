@@ -18,6 +18,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -89,12 +90,21 @@ func TestLayerSizeRecordedAndBackfilled(t *testing.T) {
 	if refilled != recorded {
 		t.Errorf("backfilled size = %d, want %d (the size recorded at unpack)", refilled, recorded)
 	}
-	if _, err := os.Stat(sizePath); err != nil {
-		t.Errorf("backfill did not rewrite the size file: %v", err)
+	// Measuring writes nothing, so the layer stays evictable this pass.
+	if _, err := os.Stat(sizePath); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("layerSize wrote the allocated file: %v, want it left to SaveMeasuredSizes", err)
 	}
-	after, _ := os.Stat(img.LayerDirs[0])
-	if !after.ModTime().After(before.ModTime()) {
-		t.Errorf("backfill must bump the layer dir mtime (not restore it — a restore could rewind a concurrent reuse-touch): %v -> %v", before.ModTime(), after.ModTime())
+	if after, _ := os.Stat(img.LayerDirs[0]); !after.ModTime().Equal(before.ModTime()) {
+		t.Errorf("layerSize changed the layer dir mtime: %v -> %v", before.ModTime(), after.ModTime())
+	}
+	store.SaveMeasuredSizes()
+	if _, err := os.Stat(sizePath); err != nil {
+		t.Errorf("SaveMeasuredSizes did not write the allocated file: %v", err)
+	}
+	// The save bumps the mtime and doesn't restore it. A restore could
+	// rewind a concurrent reuse-touch.
+	if after, _ := os.Stat(img.LayerDirs[0]); !after.ModTime().After(before.ModTime()) {
+		t.Errorf("SaveMeasuredSizes left the layer dir mtime at %v, want it bumped", after.ModTime())
 	}
 
 	// Corrupt size file: healed the same way as a missing one.
@@ -105,6 +115,7 @@ func TestLayerSizeRecordedAndBackfilled(t *testing.T) {
 	if err != nil {
 		t.Fatalf("layerSize on corrupt size file: %v", err)
 	}
+	store.SaveMeasuredSizes()
 	if repaired < 4096 {
 		t.Errorf("layerSize = %d, want >= 4096: corrupt file not healed by backfill", repaired)
 	}
@@ -165,11 +176,11 @@ func TestLayerSizeBackfillSkipsUnreadableDirs(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(inner, 0o700) })
 
-	// The contract is "never abort, count what is countable": the 0111
-	// content cannot be enumerated without CAP_DAC_READ_SEARCH (atelet
-	// drops it), and chmod'ing the shared pool would change metadata
-	// running actors see through overlayfs. Under-counting is the correct
-	// outcome; aborting would make CacheSize credit the layer nothing.
+	// The 0111 content can't be listed without CAP_DAC_READ_SEARCH, which
+	// atelet drops, and chmod'ing the shared pool would change metadata
+	// running actors see through overlayfs. So an unreadable directory is
+	// the one skip the backfill keeps, as an under-count. Other failures
+	// return an error (see TestLayerSizeDoesNotSaveFailedBackfill).
 	got, err := store.layerSize(dir)
 	if err != nil {
 		t.Errorf("layerSize aborted on a layer with an unreadable subdir: %v", err)
@@ -178,7 +189,8 @@ func TestLayerSizeBackfillSkipsUnreadableDirs(t *testing.T) {
 		t.Errorf("layerSize = %d, want >= 4096: readable content was not counted", got)
 	}
 
-	// The size file must still be written, so the walk happens once ever.
+	// The allocated file is still saved, so the walk happens once ever.
+	store.SaveMeasuredSizes()
 	if _, err := os.Stat(filepath.Join(dir, layerAllocatedFileName)); err != nil {
 		t.Errorf("backfill did not persist an allocated file: %v", err)
 	}
@@ -364,9 +376,9 @@ func TestAllocatedBytesCountsBlocks(t *testing.T) {
 			}
 			defer root.Close()
 
-			got, complete := allocatedBytes(root)
-			if !complete {
-				t.Error("allocatedBytes reported a skipped entry, want none")
+			got, err := allocatedBytes(root)
+			if err != nil {
+				t.Errorf("allocatedBytes skipped an entry: %v", err)
 			}
 			files, dirs := statBlocks(t, dir)
 			if got != files+dirs {
@@ -384,30 +396,136 @@ func TestAllocatedBytesCountsBlocks(t *testing.T) {
 	}
 }
 
-// TestAllocatedBytesReportsSkips checks that an entry the walk can't read
-// makes it report an incomplete total, so unpack leaves the size to the
-// backfill instead of saving a short one.
-func TestAllocatedBytesReportsSkips(t *testing.T) {
+// TestAllocatedBytesReportsUnreadableDirs checks that a directory the walk
+// may not read comes back as a permission error with a low total. The
+// backfill keeps that total, and unpack leaves the size to the backfill.
+func TestAllocatedBytesReportsUnreadableDirs(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root reads directories without read permission")
 	}
 	dir := t.TempDir()
-	writeOneByteFiles(t, filepath.Join(dir, "locked"), 10)
+	locked := filepath.Join(dir, "locked")
+	writeOneByteFiles(t, locked, 10)
 	files, dirs := statBlocks(t, dir)
-	if err := os.Chmod(filepath.Join(dir, "locked"), 0o111); err != nil {
+	if err := os.Chmod(locked, 0o111); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(filepath.Join(dir, "locked"), 0o755) })
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	got, complete := allocatedBytes(root)
-	if complete {
-		t.Error("allocatedBytes reported a complete walk past an unreadable directory")
+	got, err := allocatedBytes(root)
+	if !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("allocatedBytes error = %v, want a permission error", err)
 	}
 	if got >= files+dirs {
 		t.Errorf("allocatedBytes = %d, want less than the full %d, since the locked files are skipped", got, files+dirs)
+	}
+}
+
+// TestLayerSizeDoesNotSaveFailedBackfill checks that a backfill that can't
+// open the layer's tree saves nothing, so the next pass measures again
+// instead of recording 0 for good.
+func TestLayerSizeDoesNotSaveFailedBackfill(t *testing.T) {
+	store := newTestStore(t)
+	layerDir := t.TempDir() // no fs tree inside
+	if _, err := store.layerSize(layerDir); err == nil {
+		t.Error("layerSize = nil error for a layer whose tree can't be opened")
+	}
+	store.SaveMeasuredSizes()
+	if _, err := os.Stat(filepath.Join(layerDir, layerAllocatedFileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("allocated file after a failed backfill: %v, want none", err)
+	}
+}
+
+// TestCacheSizeDoesNotVetoEviction checks the first pass after an upgrade.
+// CacheSize measures a layer with no allocated file without writing, so the
+// layer dir keeps its age and the same pass can evict it.
+func TestCacheSizeDoesNotVetoEviction(t *testing.T) {
+	_, host := newTestRegistry(t)
+	ref := host + "/test/upgrade:latest"
+	pushImage(t, ref, v1.Config{}, layerFromEntries(t, []tarEntry{
+		{name: "data", typeflag: tar.TypeReg, mode: 0o644, body: strings.Repeat("u", 8192)},
+	}))
+	store := newTestStore(t)
+	img := mustEnsure(t, store, ref)
+	if err := os.Remove(filepath.Join(img.LayerDirs[0], layerAllocatedFileName)); err != nil {
+		t.Fatal(err)
+	}
+	backdateStore(t, store, 3*time.Hour)
+
+	total, err := store.CacheSize()
+	if err != nil || total <= 0 {
+		t.Fatalf("CacheSize = %d, %v, want the layer measured", total, err)
+	}
+	stats, err := store.EvictUnused(context.Background(), total, false)
+	if err != nil {
+		t.Fatalf("EvictUnused: %v", err)
+	}
+	if stats.EvictedLayers != 1 || stats.FreedBytes != total {
+		t.Errorf("evicted %d layers, freed %d bytes, want 1 layer and %d bytes", stats.EvictedLayers, stats.FreedBytes, total)
+	}
+	store.SaveMeasuredSizes() // the layer is gone, so nothing is written
+}
+
+// TestDryRunUsesRememberedSizes checks that a dry run credits the size
+// CacheSize remembered instead of walking the layer again. A dry run never
+// saves, so without this every pass would walk every older layer.
+func TestDryRunUsesRememberedSizes(t *testing.T) {
+	_, host := newTestRegistry(t)
+	ref := host + "/test/remembered:latest"
+	pushImage(t, ref, v1.Config{}, layerFromEntries(t, []tarEntry{
+		{name: "data", typeflag: tar.TypeReg, mode: 0o644, body: strings.Repeat("r", 8192)},
+	}))
+	store := newTestStore(t)
+	img := mustEnsure(t, store, ref)
+	if err := os.Remove(filepath.Join(img.LayerDirs[0], layerAllocatedFileName)); err != nil {
+		t.Fatal(err)
+	}
+	backdateStore(t, store, 3*time.Hour)
+	total, err := store.CacheSize()
+	if err != nil || total <= 0 {
+		t.Fatalf("CacheSize = %d, %v, want the layer measured", total, err)
+	}
+	// A walk now would find less, so FreedBytes shows which value was used.
+	if err := os.Remove(filepath.Join(img.LayerDirs[0], layerFSDirName, "data")); err != nil {
+		t.Fatal(err)
+	}
+	backdateStore(t, store, 3*time.Hour)
+	stats, err := store.EvictUnused(context.Background(), total, true)
+	if err != nil {
+		t.Fatalf("EvictUnused(dry): %v", err)
+	}
+	if stats.FreedBytes != total {
+		t.Errorf("dry run credited %d bytes, want the remembered %d", stats.FreedBytes, total)
+	}
+}
+
+// TestSaveMeasuredSizesKeepsAnExistingFile checks that a save never replaces
+// a valid allocated file that appeared after the walk, as when the layer is
+// pulled again and unpack records its exact size.
+func TestSaveMeasuredSizesKeepsAnExistingFile(t *testing.T) {
+	_, host := newTestRegistry(t)
+	ref := host + "/test/keep:latest"
+	pushImage(t, ref, v1.Config{}, layerFromEntries(t, []tarEntry{
+		{name: "data", typeflag: tar.TypeReg, mode: 0o644, body: "k"},
+	}))
+	store := newTestStore(t)
+	img := mustEnsure(t, store, ref)
+	path := filepath.Join(img.LayerDirs[0], layerAllocatedFileName)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.layerSize(img.LayerDirs[0]); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("123456\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	store.SaveMeasuredSizes()
+	if got, _ := os.ReadFile(path); string(got) != "123456\n" {
+		t.Errorf("allocated file = %q after SaveMeasuredSizes, want the existing %q kept", got, "123456\n")
 	}
 }

@@ -127,6 +127,7 @@ func imageCacheGCTarget(capacity, available uint64, cacheSize, maxBytes int64, h
 type gcStore interface {
 	CacheSize() (int64, error)
 	EvictUnused(ctx context.Context, targetBytes int64, dryRun bool) (imagecache.EvictStats, error)
+	SaveMeasuredSizes()
 }
 
 // imageCacheGC is the loop's state: configuration snapshotted from the
@@ -219,6 +220,11 @@ func (g *imageCacheGC) runPass(ctx context.Context) {
 	// read per bundle spec) plus a read per image record — hundreds of
 	// small reads on a busy node. Deliberate, and cheap at this period.
 	stats, err := g.store.EvictUnused(ctx, target, g.dryRun)
+	if !g.dryRun {
+		// After eviction, because saving a layer's allocated file marks the
+		// layer as recently used.
+		g.store.SaveMeasuredSizes()
+	}
 	attrs := []any{
 		slog.Int64("target_bytes", target),
 		slog.Int64("freed_bytes", stats.FreedBytes),

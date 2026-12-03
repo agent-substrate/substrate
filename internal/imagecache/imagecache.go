@@ -239,6 +239,13 @@ type Store struct {
 	// zero, so the map holds only layers pulls are using right now.
 	pinMu sync.Mutex
 	pins  map[string]int
+
+	// measured holds the allocated bytes layerSize walked for layers with
+	// no allocated file, by layer dir, until SaveMeasuredSizes writes them.
+	// Measuring never writes, because the write bumps the layer dir's mtime
+	// and would veto the layer's eviction in the same pass.
+	measuredMu sync.Mutex
+	measured   map[string]int64
 }
 
 // Option configures a Store.

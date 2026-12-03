@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -64,29 +65,92 @@ func (s *Store) touchRecord(digest v1.Hash) {
 	}
 }
 
-// layerSize returns the layer's recorded allocated bytes, backfilling the
-// record for layers unpacked before it existed.
+// layerSize returns the layer's recorded allocated bytes. A layer with no
+// allocated file, from an older atelet or a failed unpack-time measurement,
+// is walked once without writing. The result is remembered until
+// SaveMeasuredSizes writes it.
 func (s *Store) layerSize(layerDir string) (int64, error) {
 	if n, ok, err := recordedLayerSize(layerDir); err != nil || ok {
 		return n, err
 	}
-	total := walkLayerSize(layerDir)
-	// Best-effort write; the walked total is valid regardless. The write
-	// bumps the dir mtime and deliberately does NOT restore it: restoring
-	// could rewind a concurrent ensureLayer reuse-touch and defeat
-	// retireLayer's freshness veto. The bump just makes a freshly
-	// backfilled layer read as recently used for one min-age window.
-	_ = os.WriteFile(filepath.Join(layerDir, layerAllocatedFileName), []byte(strconv.FormatInt(total, 10)+"\n"), 0o600)
-	return total, nil
-}
-
-// layerSizeReadOnly is layerSize without the backfill write, for dry-run
-// eviction: "dry run mutates nothing" includes derived metadata.
-func (s *Store) layerSizeReadOnly(layerDir string) (int64, error) {
-	if n, ok, err := recordedLayerSize(layerDir); err != nil || ok {
+	if n, ok := s.rememberedSize(layerDir); ok {
+		return n, nil
+	}
+	n, err := walkLayerSize(layerDir)
+	if err != nil {
+		// A failed walk is neither remembered nor saved, so the next pass
+		// walks again. Its partial total still counts for this pass.
 		return n, err
 	}
-	return walkLayerSize(layerDir), nil
+	s.measuredMu.Lock()
+	if s.measured == nil {
+		s.measured = map[string]int64{}
+	}
+	s.measured[layerDir] = n
+	s.measuredMu.Unlock()
+	return n, nil
+}
+
+// SaveMeasuredSizes writes an allocated file for each layer layerSize had
+// to walk, so later passes read it. The GC calls it after eviction, outside
+// dry run. The write bumps the layer dir's mtime, which makes the layer read
+// as recently used for one min-age window, so writing before eviction would
+// veto every layer just measured. The mtime is deliberately not restored.
+// Restoring could rewind a concurrent ensureLayer reuse-touch and defeat
+// retireLayer's freshness veto.
+func (s *Store) SaveMeasuredSizes() {
+	s.measuredMu.Lock()
+	measured := s.measured
+	s.measured = nil
+	s.measuredMu.Unlock()
+	for layerDir, n := range measured {
+		saveMeasuredSize(layerDir, n)
+	}
+}
+
+// saveMeasuredSize writes n as layerDir's allocated file. It creates the
+// file only if none exists, so it never replaces the exact value a layer
+// pulled again since the walk wrote at unpack. It overwrites only a corrupt
+// file. For a layer evicted since the walk, the write fails harmlessly.
+func saveMeasuredSize(layerDir string, n int64) {
+	path := filepath.Join(layerDir, layerAllocatedFileName)
+	content := []byte(strconv.FormatInt(n, 10) + "\n")
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err == nil {
+		_, _ = f.Write(content)
+		_ = f.Close()
+		return
+	}
+	if !errors.Is(err, fs.ErrExist) {
+		return
+	}
+	if _, ok, _ := recordedLayerSize(layerDir); !ok {
+		_ = os.WriteFile(path, content, 0o600)
+	}
+}
+
+// rememberedSize returns the size layerSize walked for layerDir, if it
+// hasn't been saved yet.
+func (s *Store) rememberedSize(layerDir string) (int64, bool) {
+	s.measuredMu.Lock()
+	defer s.measuredMu.Unlock()
+	n, ok := s.measured[layerDir]
+	return n, ok
+}
+
+// layerSizeReadOnly returns the allocated bytes of the layer with diffID hex,
+// whose tree is now at dir, which may be its renamed-aside copy. It reads the
+// allocated file, then any size layerSize remembered for the layer, and only
+// then walks. It never remembers a walk, so SaveMeasuredSizes never writes for
+// these dirs. Eviction and dry runs use it.
+func (s *Store) layerSizeReadOnly(hex, dir string) (int64, error) {
+	if n, ok, err := recordedLayerSize(dir); err != nil || ok {
+		return n, err
+	}
+	if n, ok := s.rememberedSize(filepath.Join(s.layersDir(), hex)); ok {
+		return n, nil
+	}
+	return walkLayerSize(dir)
 }
 
 // recordedLayerSize reads the layer's allocated-bytes file. ok is false when
@@ -106,15 +170,21 @@ func recordedLayerSize(layerDir string) (n int64, ok bool, err error) {
 	return n, true, nil
 }
 
-// walkLayerSize returns the allocated bytes of the layer's fs tree.
-func walkLayerSize(layerDir string) int64 {
+// walkLayerSize returns the allocated bytes of the layer's fs tree, for the
+// backfill. Directories atelet may not read are skipped and the low total
+// kept, as #4115 agreed. Any other failure is returned, so the caller saves
+// nothing and the next GC pass measures the layer again.
+func walkLayerSize(layerDir string) (int64, error) {
 	root, err := os.OpenRoot(filepath.Join(layerDir, layerFSDirName))
 	if err != nil {
-		return 0
+		return 0, fmt.Errorf("while opening layer tree %q: %w", layerDir, err)
 	}
 	defer root.Close()
-	total, _ := allocatedBytes(root)
-	return total
+	total, err := allocatedBytes(root)
+	if errors.Is(err, fs.ErrPermission) {
+		return total, nil
+	}
+	return total, err
 }
 
 // allocatedBytes sums the disk blocks allocated to every entry in root,
@@ -122,18 +192,22 @@ func walkLayerSize(layerDir string) int64 {
 // compares the result with statfs, so it sums allocated blocks.
 //
 // It reads directories through root, because root.FS() rejects names that
-// are not valid UTF-8 and tar allows them. An entry it can't read is skipped
-// and complete is false. Images ship unreadable directories (0111, 0000),
-// and atelet lacks CAP_DAC_READ_SEARCH, so it under-counts rather than
-// aborts.
-func allocatedBytes(root *os.Root) (total int64, complete bool) {
-	walk := blockWalk{root: root, seen: map[[2]uint64]bool{}, complete: true}
+// are not valid UTF-8 and tar allows them. An entry it can't read is skipped,
+// and the error says why. A permission error means only unreadable
+// directories were skipped, which images ship (0111, 0000) and atelet can't
+// read without CAP_DAC_READ_SEARCH. Any other error means the walk failed,
+// for example by running out of file descriptors.
+func allocatedBytes(root *os.Root) (int64, error) {
+	walk := blockWalk{root: root, seen: map[[2]uint64]bool{}}
 	for pending := []string{"."}; len(pending) > 0; {
 		name := pending[len(pending)-1]
 		pending = pending[:len(pending)-1]
 		pending = append(pending, walk.readDir(name)...)
 	}
-	return walk.total, walk.complete
+	if walk.failed != nil {
+		return walk.total, walk.failed
+	}
+	return walk.total, walk.denied
 }
 
 // blockWalk is the state of one allocatedBytes walk.
@@ -142,8 +216,9 @@ type blockWalk struct {
 	total int64
 	// seen holds the inodes already counted, so a hard link adds nothing.
 	seen map[[2]uint64]bool
-	// complete stays true until the walk skips an entry.
-	complete bool
+	// denied is the first permission error, and failed the first other
+	// error, from an entry the walk had to skip.
+	denied, failed error
 }
 
 // readDir counts the entries of the directory at name, plus the directory
@@ -153,7 +228,7 @@ type blockWalk struct {
 func (walk *blockWalk) readDir(name string) []string {
 	dir, err := walk.root.Open(name)
 	if err != nil {
-		walk.complete = false
+		walk.skip(err)
 		return nil
 	}
 	defer dir.Close()
@@ -161,7 +236,7 @@ func (walk *blockWalk) readDir(name string) []string {
 	if name == "." {
 		var stat unix.Stat_t
 		if err := unix.Fstat(fd, &stat); err != nil {
-			walk.complete = false
+			walk.skip(fmt.Errorf("while reading the layer root: %w", err))
 		} else {
 			walk.count(&stat)
 		}
@@ -169,13 +244,13 @@ func (walk *blockWalk) readDir(name string) []string {
 	// A failed read still returns the names read before it.
 	entryNames, err := dir.Readdirnames(-1)
 	if err != nil {
-		walk.complete = false
+		walk.skip(fmt.Errorf("while reading directory %q: %w", name, err))
 	}
 	var subdirs []string
 	for _, entryName := range entryNames {
 		var stat unix.Stat_t
 		if err := unix.Fstatat(fd, entryName, &stat, unix.AT_SYMLINK_NOFOLLOW); err != nil {
-			walk.complete = false
+			walk.skip(fmt.Errorf("while reading %q: %w", filepath.Join(name, entryName), err))
 			continue
 		}
 		walk.count(&stat)
@@ -184,6 +259,18 @@ func (walk *blockWalk) readDir(name string) []string {
 		}
 	}
 	return subdirs
+}
+
+// skip records why the walk had to skip an entry.
+func (walk *blockWalk) skip(err error) {
+	switch {
+	case errors.Is(err, fs.ErrPermission):
+		if walk.denied == nil {
+			walk.denied = err
+		}
+	case walk.failed == nil:
+		walk.failed = err
+	}
 }
 
 // count adds an entry's blocks to the total unless its inode was counted
@@ -217,7 +304,6 @@ func (s *Store) CacheSize() (int64, error) {
 		n, err := s.layerSize(filepath.Join(s.layersDir(), e.Name()))
 		if err != nil {
 			slog.Warn("Failed to size layer", slog.String("layer", e.Name()), slog.Any("err", err))
-			continue
 		}
 		total += n
 	}

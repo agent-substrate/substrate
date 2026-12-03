@@ -208,6 +208,15 @@ to fix disk pressure it didn't cause. `--image-cache-gc-dry-run`
 computes and logs every decision while mutating nothing: the
 recommended way to soak the policy on a live fleet.
 
+A layer with no `allocated` file, from an older atelet, is measured during
+the pass without writing, and its file is written after eviction. Writing
+marks a layer as recently used for one min-age window, so writing first would
+keep every older layer from being evicted on the first pass after an upgrade.
+A dry run measures the same way and writes nothing. This assumes
+`--image-cache-gc-period` is at least `--image-cache-min-age`, as the defaults
+are. With a shorter period, the pass after a save finds the saved layers still
+fresh, and deletes and restores their image records once more.
+
 Two caveats on those numbers. The cap is the pool's *total* size, not
 the evictable subset (rooted and fresh layers can never be freed), so
 under **sustained** foreign pressure the target stays unreachable and
