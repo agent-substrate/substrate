@@ -44,23 +44,27 @@ func atespaceLockStripe() int32 {
 }
 
 // insertIntoAtespace sends the striped shared advisory lock and the guarded
-// INSERT as two separate statements inside one pgx.Batch on a single
-// transaction. Under READ COMMITTED, PostgreSQL acquires the INSERT statement's
-// MVCC snapshot only AFTER pg_advisory_xact_lock_shared returns, so a
-// concurrent DeleteAtespace that held the exclusive lock and committed while
-// this transaction waited is guaranteed to be visible to the EXISTS check.
+// INSERT as two separate statements in a single pgx.Batch on the pool (one
+// round trip instead of Begin/SendBatch/Commit). PostgreSQL runs a pipelined
+// batch as a single implicit transaction: the transaction-scoped shared
+// advisory lock is held until the implicit commit at Sync, and under READ
+// COMMITTED the INSERT acquires its own MVCC snapshot only AFTER
+// pg_advisory_xact_lock_shared returns, so a concurrent DeleteAtespace that
+// held the exclusive lock and committed while this call waited is guaranteed
+// to be visible to the EXISTS check.
+//
+// Invariant: once actors_atespace_fkey and tags_atespace_fk are dropped in the
+// follow-up release, referential integrity for actors and tags depends on every
+// code path inserting into actors or tags going through this helper (with a
+// WHERE EXISTS (SELECT 1 FROM atespaces WHERE name = $1) guard). Any new insert
+// path that bypasses insertIntoAtespace can race with DeleteAtespace and leave
+// orphaned rows.
 func (p *Persistence) insertIntoAtespace(ctx context.Context, atespace, insertSQL string, args ...any) (pgconn.CommandTag, error) {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
-
 	var b pgx.Batch
 	b.Queue(`SELECT pg_advisory_xact_lock_shared(hashtext($1 || $2), $3::int4)`,
 		atespaceLockNamespacePrefix, atespace, atespaceLockStripe())
 	b.Queue(insertSQL, args...)
-	br := tx.SendBatch(ctx, &b)
+	br := p.pool.SendBatch(ctx, &b)
 	_, lockErr := br.Exec()
 	var tag pgconn.CommandTag
 	var insErr error
@@ -68,14 +72,14 @@ func (p *Persistence) insertIntoAtespace(ctx context.Context, atespace, insertSQ
 		tag, insErr = br.Exec()
 	}
 	closeErr := br.Close()
-	if err := errors.Join(lockErr, insErr, closeErr); err != nil {
-		return pgconn.CommandTag{}, err
+	if lockErr != nil {
+		return pgconn.CommandTag{}, lockErr
 	}
-	if tag.RowsAffected() == 0 {
-		return tag, nil
+	if insErr != nil {
+		return pgconn.CommandTag{}, insErr
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return pgconn.CommandTag{}, err
+	if closeErr != nil {
+		return pgconn.CommandTag{}, closeErr
 	}
 	return tag, nil
 }

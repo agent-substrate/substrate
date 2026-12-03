@@ -176,6 +176,17 @@ func (p *Persistence) CreateTag(ctx context.Context, tag *ateapi.Tag) (*ateapi.T
 		if isUniqueViolation(err) {
 			return nil, store.ErrAlreadyExists
 		}
+		if isForeignKeyViolation(err) {
+			// While tags_atespace_fk remains in place during the rollout, a
+			// previous-release replica can still delete the atespace without
+			// taking the advisory lock.
+			switch pgErrConstraint(err) {
+			case "tags_atespace_fk":
+				return nil, store.ErrFailedPrecondition
+			default:
+				return nil, fmt.Errorf("inserting tag %s/%s violated unknown foreign key %q: %w", atespace, name, pgErrConstraint(err), err)
+			}
+		}
 		return nil, fmt.Errorf("inserting tag %s/%s: %w", atespace, name, err)
 	}
 	if commandTag.RowsAffected() == 0 {

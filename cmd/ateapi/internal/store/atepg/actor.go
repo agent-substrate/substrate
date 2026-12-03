@@ -54,6 +54,12 @@ func (p *Persistence) CreateActor(ctx context.Context, actor *ateapi.Actor) (*at
 		if isUniqueViolation(err) {
 			return nil, store.ErrAlreadyExists
 		}
+		if isForeignKeyViolation(err) {
+			// While actors_atespace_fkey remains in place during the rollout,
+			// a previous-release replica can still delete the atespace without
+			// taking the advisory lock.
+			return nil, store.ErrFailedPrecondition
+		}
 		return nil, fmt.Errorf("inserting actor %s/%s: %w", atespace, name, err)
 	}
 	if commandTag.RowsAffected() == 0 {
