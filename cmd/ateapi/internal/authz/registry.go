@@ -130,6 +130,13 @@ func onTag(relation string, ref resourceRef, fldPath *field.Path) ([]check, fiel
 	return []check{{relation: relation, object: TagObject(ref.GetAtespace(), ref.GetName())}}, nil
 }
 
+func onExternalVolume(relation string, ref resourceRef, fldPath *field.Path) ([]check, field.ErrorList) {
+	if errs := validateRef(ref, fldPath); len(errs) > 0 {
+		return nil, errs
+	}
+	return []check{{relation: relation, object: ExternalVolumeObject(ref.GetAtespace(), ref.GetName())}}, nil
+}
+
 // onSourceTag checks can_use_tag on the tag an actor is created from, if the
 // request names one.
 func onSourceTag(ref *ateapi.ObjectRef, fldPath *field.Path) ([]check, field.ErrorList) {
@@ -342,6 +349,27 @@ var defaultRPCPermissions = map[string]rpcRule{
 	})),
 	ateapi.Control_DeleteTag_FullMethodName: rule(checksOf(func(r *ateapi.DeleteTagRequest) ([]check, field.ErrorList) {
 		return onTag(RelationCanDelete, r.GetTag(), field.NewPath("tag"))
+	})),
+
+	// External volumes are read-only: atespace viewers get and list. Their
+	// reference policy is read by viewers and written by owners.
+	ateapi.Control_GetExternalVolume_FullMethodName: rule(checksOf(func(r *ateapi.GetExternalVolumeRequest) ([]check, field.ErrorList) {
+		return onExternalVolume(RelationCanGet, r.GetExternalVolume(), field.NewPath("external_volume"))
+	})),
+	ateapi.Control_ListExternalVolumes_FullMethodName: rule(checksOf(func(r *ateapi.ListExternalVolumesRequest) ([]check, field.ErrorList) {
+		return onAtespaceOrGlobal(RelationCanListExternalVolumes, r.GetAtespace(), field.NewPath("atespace"))
+	})),
+	ateapi.Control_GetExternalVolumeReferencePolicy_FullMethodName: rule(checksOf(func(r *ateapi.GetExternalVolumeReferencePolicyRequest) ([]check, field.ErrorList) {
+		return onExternalVolume(RelationCanGetReferencePolicy, r.GetExternalVolume(), field.NewPath("external_volume"))
+	})),
+	ateapi.Control_CreateExternalVolumeReferencePolicy_FullMethodName: rule(checksOf(func(r *ateapi.CreateExternalVolumeReferencePolicyRequest) ([]check, field.ErrorList) {
+		return onExternalVolume(RelationCanCreateReferencePolicy, r.GetExternalVolume(), field.NewPath("external_volume"))
+	})),
+	ateapi.Control_UpdateExternalVolumeReferencePolicy_FullMethodName: rule(checksOf(func(r *ateapi.UpdateExternalVolumeReferencePolicyRequest) ([]check, field.ErrorList) {
+		return onExternalVolume(RelationCanUpdateReferencePolicy, r.GetExternalVolume(), field.NewPath("external_volume"))
+	})),
+	ateapi.Control_DeleteExternalVolumeReferencePolicy_FullMethodName: rule(checksOf(func(r *ateapi.DeleteExternalVolumeReferencePolicyRequest) ([]check, field.ErrorList) {
+		return onExternalVolume(RelationCanDeleteReferencePolicy, r.GetExternalVolume(), field.NewPath("external_volume"))
 	})),
 
 	// WorkerService is served only to atelet, which each handler

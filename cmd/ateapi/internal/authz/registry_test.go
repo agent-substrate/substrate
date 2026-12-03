@@ -316,6 +316,44 @@ func TestDefaultRPCPermissions(t *testing.T) {
 			want:       []check{{RelationCanMintActorJWT, "actor:team-a/runner"}},
 		},
 
+		// External volumes.
+		{
+			name:       "GetExternalVolume",
+			fullMethod: ateapi.Control_GetExternalVolume_FullMethodName,
+			req:        &ateapi.GetExternalVolumeRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},
+			want:       []check{{RelationCanGet, "external_volume:team-a/ctx"}},
+		},
+		{
+			name:       "ListExternalVolumes across all atespaces",
+			fullMethod: ateapi.Control_ListExternalVolumes_FullMethodName,
+			req:        &ateapi.ListExternalVolumesRequest{},
+			want:       []check{{RelationCanListExternalVolumes, GlobalRootObject}},
+		},
+		{
+			name:       "GetExternalVolumeReferencePolicy",
+			fullMethod: ateapi.Control_GetExternalVolumeReferencePolicy_FullMethodName,
+			req:        &ateapi.GetExternalVolumeReferencePolicyRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},
+			want:       []check{{RelationCanGetReferencePolicy, "external_volume:team-a/ctx"}},
+		},
+		{
+			name:       "CreateExternalVolumeReferencePolicy",
+			fullMethod: ateapi.Control_CreateExternalVolumeReferencePolicy_FullMethodName,
+			req:        &ateapi.CreateExternalVolumeReferencePolicyRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},
+			want:       []check{{RelationCanCreateReferencePolicy, "external_volume:team-a/ctx"}},
+		},
+		{
+			name:       "UpdateExternalVolumeReferencePolicy",
+			fullMethod: ateapi.Control_UpdateExternalVolumeReferencePolicy_FullMethodName,
+			req:        &ateapi.UpdateExternalVolumeReferencePolicyRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},
+			want:       []check{{RelationCanUpdateReferencePolicy, "external_volume:team-a/ctx"}},
+		},
+		{
+			name:       "DeleteExternalVolumeReferencePolicy",
+			fullMethod: ateapi.Control_DeleteExternalVolumeReferencePolicy_FullMethodName,
+			req:        &ateapi.DeleteExternalVolumeReferencePolicyRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},
+			want:       []check{{RelationCanDeleteReferencePolicy, "external_volume:team-a/ctx"}},
+		},
+
 		// Tags.
 		{
 			name:       "CreateTag checks its source actor's atespace",

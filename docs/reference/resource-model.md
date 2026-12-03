@@ -44,7 +44,9 @@ Global
 │   ├── ActorTemplate
 │   ├── Actor
 │   │   └── EgressPolicy "default" subresource (singleton)
-│   └── Tag
+│   ├── Tag
+│   └── ExternalVolume
+│       └── ReferencePolicy "default" subresource (singleton)
 ├── CsiDriver
 └── Worker
     └── ActorAssignment            subresource (one per hosted Actor, managed by Substrate)
@@ -58,6 +60,7 @@ Global
 | `ActorTemplate` | Atespace | 0..N | Clients |
 | `Actor` | Atespace | 0..N | Clients |
 | `Tag` | Atespace | 0..N | Clients |
+| `ExternalVolume` | Atespace | 0..N | Substrate |
 | `CsiDriver` | Global | 0..N | Clients |
 | `Worker` | Global | 0..N | Substrate |
 
@@ -66,6 +69,7 @@ Global
 | Subresource | Parent | Cardinality | Written by |
 | :--- | :--- | :--- | :--- |
 | `EgressPolicy` | `Actor` | 0..1, named `default` | Clients |
+| `ReferencePolicy` | `ExternalVolume` | 0..1, named `default` | Clients |
 | `AccessPolicy` | Global | 0..1, named `default` | Clients |
 | `AccessPolicy` | `Atespace` | 0..1, named `default` | Clients |
 | `ActorAssignment` | `Worker` | 0..N | Substrate |
@@ -99,6 +103,8 @@ classDiagram
         class Actor
         class EgressPolicy
         class Tag
+        class ExternalVolume
+        class ReferencePolicy
         class Worker
         class ActorAssignment
         class CsiDriver
@@ -108,7 +114,10 @@ classDiagram
     Atespace "1" o-- "*" ActorTemplate
     Atespace "1" o-- "*" Actor
     Atespace "1" o-- "*" Tag
+    Atespace "1" o-- "*" ExternalVolume
     Actor "1" *-- "0..1" EgressPolicy
+    ExternalVolume "1" *-- "0..1" ReferencePolicy
+    ReferencePolicy "*" --> "*" Atespace : atespaces
     Worker "1" *-- "*" ActorAssignment
     Actor "*" --> "1" ActorTemplate : actor_template
     Actor "*" --> "0..1" Tag : source_tag

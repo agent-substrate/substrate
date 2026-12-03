@@ -339,6 +339,8 @@ func RunContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
 	runCSIDriverContractTests(t, setup)
 	runActorTemplateContractTests(t, setup)
 	runTagContractTests(t, setup)
+	runExternalVolumeContractTests(t, setup)
+	runReferencePolicyContractTests(t, setup)
 	runLeaseContractTests(t, setup)
 	runListOptionsContractTests(t, setup)
 	runUnknownFieldContractTests(t, setup)
@@ -530,6 +532,7 @@ func runListOptionsContractTests(t *testing.T, setup func(t *testing.T) store.In
 			{"actors", func(opts store.ListOptions) error { _, err := s.ListActors(ctx, "", opts); return err }},
 			{"actor templates", func(opts store.ListOptions) error { _, err := s.ListActorTemplates(ctx, "", opts); return err }},
 			{"tags", func(opts store.ListOptions) error { _, err := s.ListTags(ctx, "", opts); return err }},
+			{"external volumes", func(opts store.ListOptions) error { _, err := s.ListExternalVolumes(ctx, "", opts); return err }},
 			{"workers", func(opts store.ListOptions) error { _, err := s.ListWorkers(ctx, opts); return err }},
 			{"csi drivers", func(opts store.ListOptions) error { _, err := s.ListCSIDrivers(ctx, opts); return err }},
 		}
@@ -556,6 +559,7 @@ func runListOptionsContractTests(t *testing.T, setup func(t *testing.T) store.In
 			{"actors", func(opts store.ListOptions) error { _, err := s.ListActors(ctx, "", opts); return err }},
 			{"actor templates", func(opts store.ListOptions) error { _, err := s.ListActorTemplates(ctx, "", opts); return err }},
 			{"tags", func(opts store.ListOptions) error { _, err := s.ListTags(ctx, "", opts); return err }},
+			{"external volumes", func(opts store.ListOptions) error { _, err := s.ListExternalVolumes(ctx, "", opts); return err }},
 			{"workers", func(opts store.ListOptions) error { _, err := s.ListWorkers(ctx, opts); return err }},
 			{"csi drivers", func(opts store.ListOptions) error { _, err := s.ListCSIDrivers(ctx, opts); return err }},
 		}
@@ -1754,6 +1758,384 @@ func storeTag(t *testing.T, s store.Interface, tag *ateapi.Tag) *ateapi.Tag {
 		t.Fatalf("finalizing tag %q failed: %v", tag.GetMetadata().GetName(), err)
 	}
 	return stored
+}
+
+func newTestExternalVolume(atespace, name string) *ateapi.ExternalVolume {
+	return &ateapi.ExternalVolume{
+		Metadata: &ateapi.ResourceMetadata{Atespace: atespace, Name: name},
+		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{
+			VolumeId:      "filestore-" + atespace + "-" + name,
+			DriverName:    "filestore.csi.storage.gke.io",
+			VolumeContext: map[string]string{"ip": "10.0.0.2"},
+		}},
+	}
+}
+
+func storeExternalVolume(t *testing.T, s store.Interface, volume *ateapi.ExternalVolume) *ateapi.ExternalVolume {
+	t.Helper()
+	stored, err := s.CreateExternalVolume(context.Background(), volume)
+	if err != nil {
+		t.Fatalf("CreateExternalVolume(%q) failed: %v", volume.GetMetadata().GetName(), err)
+	}
+	return stored
+}
+
+func runExternalVolumeContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
+	t.Helper()
+
+	t.Run("ExternalVolume_Lifecycle", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+
+		input := newTestExternalVolume("team-a", "scratch")
+		created, err := s.CreateExternalVolume(ctx, input)
+		if err != nil {
+			t.Fatalf("CreateExternalVolume failed: %v", err)
+		}
+		if created.GetMetadata().GetVersion() != 1 || created.GetMetadata().GetUid() == "" {
+			t.Errorf("created volume metadata = %v, want server-owned uid and version 1", created.GetMetadata())
+		}
+		if input.GetMetadata().GetUid() != "" || input.GetMetadata().GetVersion() != 0 {
+			t.Errorf("CreateExternalVolume mutated its input metadata: %v", input.GetMetadata())
+		}
+
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+		volume, err := s.GetExternalVolume(ctx, volumeRef)
+		if err != nil {
+			t.Fatalf("GetExternalVolume failed: %v", err)
+		}
+		if diff := cmp.Diff(input, volume, protocmp.Transform(), ignoreUID, ignoreVersion, ignoreTimestamps); diff != "" {
+			t.Errorf("stored external volume mismatch (-want +got):\n%s", diff)
+		}
+		if _, err := s.GetExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-a", Name: "missing"}); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("missing GetExternalVolume = %v, want ErrNotFound", err)
+		}
+		if _, err := s.DeleteAtespace(ctx, "team-a", store.Precondition{}); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("DeleteAtespace with an external volume = %v, want ErrFailedPrecondition", err)
+		}
+
+		if _, err := s.DeleteExternalVolume(ctx, volumeRef, store.Precondition{Version: volume.GetMetadata().GetVersion() + 1}); !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("stale DeleteExternalVolume = %v, want ErrVersionConflict", err)
+		}
+		if _, err := s.DeleteExternalVolume(ctx, volumeRef, store.Precondition{UID: "another-lifecycle"}); !errors.Is(err, store.ErrUIDConflict) {
+			t.Errorf("DeleteExternalVolume with another uid = %v, want ErrUIDConflict", err)
+		}
+		deleted, err := s.DeleteExternalVolume(ctx, volumeRef, store.Precondition{UID: volume.GetMetadata().GetUid(), Version: volume.GetMetadata().GetVersion()})
+		if err != nil || !proto.Equal(deleted, volume) {
+			t.Errorf("DeleteExternalVolume = (%v, %v), want the stored volume", deleted, err)
+		}
+		if _, err := s.GetExternalVolume(ctx, volumeRef); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("deleted GetExternalVolume = %v, want ErrNotFound", err)
+		}
+		if _, err := s.DeleteExternalVolume(ctx, volumeRef, store.Precondition{}); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("DeleteExternalVolume on a missing volume = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("CreateExternalVolume_ReusedName", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		input := newTestExternalVolume("team-a", "scratch")
+		if _, err := s.CreateExternalVolume(ctx, input); err != nil {
+			t.Fatalf("CreateExternalVolume failed: %v", err)
+		}
+		if _, err := s.CreateExternalVolume(ctx, input); !errors.Is(err, store.ErrAlreadyExists) {
+			t.Errorf("duplicate CreateExternalVolume = %v, want ErrAlreadyExists", err)
+		}
+
+		stored, err := s.GetExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"})
+		if err != nil {
+			t.Fatalf("GetExternalVolume failed: %v", err)
+		}
+		if stored.GetMetadata().GetVersion() != 1 {
+			t.Errorf("volume version after rejected create = %d, want 1", stored.GetMetadata().GetVersion())
+		}
+	})
+
+	t.Run("CreateExternalVolume_ReusedVolume", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		mustCreateAtespace(t, s, "team-b")
+		first := storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
+
+		firstCSI := first.GetStatus().GetCsi()
+		same := newTestExternalVolume("team-b", "other")
+		same.Status.Csi.DriverName, same.Status.Csi.VolumeId = firstCSI.GetDriverName(), firstCSI.GetVolumeId()
+		if _, err := s.CreateExternalVolume(ctx, same); !errors.Is(err, store.ErrVolumeRegistered) {
+			t.Errorf("CreateExternalVolume naming a registered volume = %v, want ErrVolumeRegistered", err)
+		}
+		if _, err := s.GetExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-b", Name: "other"}); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetExternalVolume after the rejected create = %v, want ErrNotFound", err)
+		}
+
+		// The key is the pair, so sharing one half is fine.
+		sameDriver := newTestExternalVolume("team-b", "same-driver")
+		sameDriver.Status.Csi.DriverName = firstCSI.GetDriverName()
+		storeExternalVolume(t, s, sameDriver)
+		sameID := newTestExternalVolume("team-b", "same-id")
+		sameID.Status.Csi.DriverName, sameID.Status.Csi.VolumeId = "other.csi.example.com", firstCSI.GetVolumeId()
+		storeExternalVolume(t, s, sameID)
+
+		// Records with no CSI volume yet do not collide with each other.
+		for _, name := range []string{"unbound-1", "unbound-2"} {
+			unbound := newTestExternalVolume("team-b", name)
+			unbound.Status = nil
+			storeExternalVolume(t, s, unbound)
+		}
+
+		// Deleting the record frees the volume for another record.
+		if _, err := s.DeleteExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}, store.Precondition{}); err != nil {
+			t.Fatalf("DeleteExternalVolume failed: %v", err)
+		}
+		storeExternalVolume(t, s, same)
+	})
+
+	t.Run("CreateExternalVolume_EmptyCSIVolume", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+
+		empty := newTestExternalVolume("team-a", "scratch")
+		empty.Status.Csi = &ateapi.CsiVolumeStatus{}
+		if _, err := s.CreateExternalVolume(ctx, empty); err == nil {
+			t.Error("CreateExternalVolume with an empty CSI volume succeeded, want an error")
+		}
+		if _, err := s.GetExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetExternalVolume after the rejected create = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("CreateExternalVolume_UnknownAtespace", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+
+		if _, err := s.CreateExternalVolume(ctx, newTestExternalVolume("team-missing", "scratch")); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("CreateExternalVolume in an unknown atespace = %v, want ErrFailedPrecondition", err)
+		}
+	})
+
+	t.Run("ListExternalVolumes_PaginationAndScope", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		for _, atespace := range []string{"team-a", "team-b"} {
+			mustCreateAtespace(t, s, atespace)
+			for i := 0; i < 3; i++ {
+				storeExternalVolume(t, s, newTestExternalVolume(atespace, fmt.Sprintf("volume-%d", i)))
+			}
+		}
+
+		var scoped []*ateapi.ExternalVolume
+		for token := ""; ; {
+			page, err := s.ListExternalVolumes(ctx, "team-a", store.ListOptions{PageSize: 2, PageToken: token})
+			if err != nil {
+				t.Fatalf("scoped ListExternalVolumes failed: %v", err)
+			}
+			scoped = append(scoped, page.Items...)
+			if page.NextPageToken == "" {
+				break
+			}
+			token = page.NextPageToken
+		}
+		if len(scoped) != 3 {
+			t.Errorf("scoped ListExternalVolumes returned %d volumes, want 3", len(scoped))
+		}
+		for _, volume := range scoped {
+			if volume.GetMetadata().GetAtespace() != "team-a" {
+				t.Errorf("scoped ListExternalVolumes returned %s/%s", volume.GetMetadata().GetAtespace(), volume.GetMetadata().GetName())
+			}
+		}
+
+		var global []*ateapi.ExternalVolume
+		for token := ""; ; {
+			page, err := s.ListExternalVolumes(ctx, "", store.ListOptions{PageSize: 2, PageToken: token})
+			if err != nil {
+				t.Fatalf("global ListExternalVolumes failed: %v", err)
+			}
+			global = append(global, page.Items...)
+			if page.NextPageToken == "" {
+				break
+			}
+			token = page.NextPageToken
+		}
+		if len(global) != 6 {
+			t.Errorf("global ListExternalVolumes returned %d volumes, want 6", len(global))
+		}
+	})
+}
+
+func newTestReferencePolicy(atespace string, consumers ...string) *ateapi.ReferencePolicy {
+	policy := &ateapi.ReferencePolicy{Metadata: &ateapi.ResourceMetadata{Atespace: atespace, Name: resources.SingletonName}}
+	for _, consumer := range consumers {
+		policy.Atespaces = append(policy.Atespaces, &ateapi.ObjectRef{Name: consumer})
+	}
+	return policy
+}
+
+func runReferencePolicyContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
+	t.Helper()
+
+	t.Run("ReferencePolicy_Lifecycle", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+
+		if _, err := s.GetExternalVolumeReferencePolicy(ctx, volumeRef); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetExternalVolumeReferencePolicy before create = %v, want ErrNotFound", err)
+		}
+		input := newTestReferencePolicy("team-a", "team-b")
+		created, err := s.CreateExternalVolumeReferencePolicy(ctx, volumeRef, input)
+		if err != nil {
+			t.Fatalf("CreateExternalVolumeReferencePolicy failed: %v", err)
+		}
+		if md := created.GetMetadata(); md.GetUid() == "" || md.GetVersion() != 1 || md.GetCreateTime() == nil || md.GetUpdateTime() == nil {
+			t.Fatalf("created metadata = %v", md)
+		}
+		if input.GetMetadata().GetUid() != "" {
+			t.Errorf("CreateExternalVolumeReferencePolicy mutated its input metadata: %v", input.GetMetadata())
+		}
+		if _, err := s.CreateExternalVolumeReferencePolicy(ctx, volumeRef, input); !errors.Is(err, store.ErrAlreadyExists) {
+			t.Fatalf("duplicate create = %v, want ErrAlreadyExists", err)
+		}
+		got, err := s.GetExternalVolumeReferencePolicy(ctx, volumeRef)
+		if err != nil || !proto.Equal(got, created) {
+			t.Fatalf("GetExternalVolumeReferencePolicy = %v, %v; want %v", got, err, created)
+		}
+
+		noop := func(*ateapi.ReferencePolicy) error { return nil }
+		if _, err := s.UpdateExternalVolumeReferencePolicy(ctx, volumeRef, store.Precondition{}, noop); !errors.Is(err, store.ErrPreconditionRequired) {
+			t.Fatalf("unguarded update = %v, want ErrPreconditionRequired", err)
+		}
+		if _, err := s.UpdateExternalVolumeReferencePolicy(ctx, volumeRef, store.Precondition{UID: created.GetMetadata().GetUid(), Version: 99}, noop); !errors.Is(err, store.ErrVersionConflict) {
+			t.Fatalf("stale update = %v, want ErrVersionConflict", err)
+		}
+		if _, err := s.UpdateExternalVolumeReferencePolicy(ctx, volumeRef, store.Precondition{UID: foreignUID, Version: 1}, noop); !errors.Is(err, store.ErrUIDConflict) {
+			t.Fatalf("foreign uid update = %v, want ErrUIDConflict", err)
+		}
+		updated, err := s.UpdateExternalVolumeReferencePolicy(ctx, volumeRef, store.PreconditionFrom(created), func(policy *ateapi.ReferencePolicy) error {
+			policy.Metadata.Atespace = "other"
+			policy.Metadata.Name = "other"
+			policy.Atespaces = []*ateapi.ObjectRef{{Name: "team-c"}}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UpdateExternalVolumeReferencePolicy failed: %v", err)
+		}
+		if md := updated.GetMetadata(); md.GetAtespace() != "team-a" || md.GetName() != resources.SingletonName || md.GetVersion() != 2 || md.GetUid() != created.GetMetadata().GetUid() {
+			t.Fatalf("updated metadata = %v, want team-a/default at version 2 with the same uid", md)
+		}
+		if diff := cmp.Diff(newTestReferencePolicy("team-a", "team-c").GetAtespaces(), updated.GetAtespaces(), protocmp.Transform()); diff != "" {
+			t.Errorf("updated atespaces mismatch (-want +got):\n%s", diff)
+		}
+
+		if _, err := s.DeleteExternalVolumeReferencePolicy(ctx, volumeRef, store.Precondition{Version: 1}); !errors.Is(err, store.ErrVersionConflict) {
+			t.Fatalf("stale delete = %v, want ErrVersionConflict", err)
+		}
+		if _, err := s.DeleteExternalVolumeReferencePolicy(ctx, volumeRef, store.Precondition{UID: foreignUID}); !errors.Is(err, store.ErrUIDConflict) {
+			t.Fatalf("foreign uid delete = %v, want ErrUIDConflict", err)
+		}
+		deleted, err := s.DeleteExternalVolumeReferencePolicy(ctx, volumeRef, store.PreconditionFrom(updated))
+		if err != nil {
+			t.Fatalf("DeleteExternalVolumeReferencePolicy failed: %v", err)
+		}
+		if diff := cmp.Diff(updated, deleted, protocmp.Transform(), protocmp.IgnoreFields(&ateapi.ResourceMetadata{}, "delete_time")); diff != "" {
+			t.Errorf("deleted policy mismatch (-updated +deleted):\n%s", diff)
+		}
+		if deleted.GetMetadata().GetDeleteTime() == nil {
+			t.Error("the deleted policy carries no delete_time")
+		}
+		if _, err := s.GetExternalVolumeReferencePolicy(ctx, volumeRef); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("GetExternalVolumeReferencePolicy after delete = %v, want ErrNotFound", err)
+		}
+		if _, err := s.DeleteExternalVolumeReferencePolicy(ctx, volumeRef, store.Precondition{}); !errors.Is(err, store.ErrNotFound) {
+			t.Fatalf("DeleteExternalVolumeReferencePolicy on a missing policy = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("CreateReferencePolicy_MissingVolume", func(t *testing.T) {
+		s := setup(t)
+		mustCreateAtespace(t, s, "team-a")
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "missing"}
+		if _, err := s.CreateExternalVolumeReferencePolicy(context.Background(), volumeRef, newTestReferencePolicy("team-a", "team-b")); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("CreateExternalVolumeReferencePolicy for a missing volume = %v, want ErrFailedPrecondition", err)
+		}
+	})
+
+	t.Run("ReferencePolicy_DeletedWithVolume", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		volume := storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+		if _, err := s.CreateExternalVolumeReferencePolicy(ctx, volumeRef, newTestReferencePolicy("team-a", "team-b")); err != nil {
+			t.Fatalf("CreateExternalVolumeReferencePolicy failed: %v", err)
+		}
+		if _, err := s.DeleteExternalVolume(ctx, volumeRef, store.PreconditionFrom(volume)); err != nil {
+			t.Fatalf("DeleteExternalVolume failed: %v", err)
+		}
+		// A volume created again under the name starts unshared.
+		storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
+		if _, err := s.GetExternalVolumeReferencePolicy(ctx, volumeRef); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetExternalVolumeReferencePolicy after the volume was deleted = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("UpdateReferencePolicy_EmptyList", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+		created, err := s.CreateExternalVolumeReferencePolicy(ctx, volumeRef, newTestReferencePolicy("team-a", "team-b"))
+		if err != nil {
+			t.Fatalf("CreateExternalVolumeReferencePolicy failed: %v", err)
+		}
+		if _, err := s.UpdateExternalVolumeReferencePolicy(ctx, volumeRef, store.PreconditionFrom(created), func(p *ateapi.ReferencePolicy) error {
+			p.Atespaces = nil
+			return nil
+		}); err != nil {
+			t.Fatalf("UpdateExternalVolumeReferencePolicy to an empty list failed: %v", err)
+		}
+		got, err := s.GetExternalVolumeReferencePolicy(ctx, volumeRef)
+		if err != nil || len(got.GetAtespaces()) != 0 || got.GetMetadata().GetVersion() != 2 {
+			t.Errorf("GetExternalVolumeReferencePolicy after emptying = %v, %v; want an empty list at version 2", got, err)
+		}
+
+		if _, err := s.UpdateExternalVolumeReferencePolicy(ctx, volumeRef, store.PreconditionFrom(got), func(p *ateapi.ReferencePolicy) error {
+			p.AllAtespaces = true
+			return nil
+		}); err != nil {
+			t.Fatalf("UpdateExternalVolumeReferencePolicy to all_atespaces failed: %v", err)
+		}
+		if got, err := s.GetExternalVolumeReferencePolicy(ctx, volumeRef); err != nil || !got.GetAllAtespaces() {
+			t.Errorf("GetExternalVolumeReferencePolicy after setting all_atespaces = %v, %v; want all_atespaces", got, err)
+		}
+	})
+
+	// Entries match atespaces by name, so deleting one leaves the policy as is.
+	t.Run("ReferencePolicy_ConsumerAtespaceDeleted", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		mustCreateAtespace(t, s, "team-b")
+		storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+		created, err := s.CreateExternalVolumeReferencePolicy(ctx, volumeRef, newTestReferencePolicy("team-a", "team-b"))
+		if err != nil {
+			t.Fatalf("CreateExternalVolumeReferencePolicy failed: %v", err)
+		}
+		if _, err := s.DeleteAtespace(ctx, "team-b", store.Precondition{}); err != nil {
+			t.Fatalf("DeleteAtespace(team-b) listed in a policy = %v, want nil", err)
+		}
+		got, err := s.GetExternalVolumeReferencePolicy(ctx, volumeRef)
+		if err != nil || !proto.Equal(got, created) {
+			t.Errorf("GetExternalVolumeReferencePolicy after team-b was deleted = %v, %v; want it unchanged", got, err)
+		}
+	})
 }
 
 func runWorkerContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
@@ -3904,6 +4286,42 @@ func runUnknownFieldContractTests(t *testing.T, setup func(t *testing.T) store.I
 		assertPruned(t, "DeleteEgressPolicy", created, deleted)
 	})
 
+	t.Run("UnknownFields_ReferencePolicy", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, testAtespace)
+		storeExternalVolume(t, s, newTestExternalVolume(testAtespace, "scratch"))
+		ref := resources.ExternalVolumeRef{Atespace: testAtespace, Name: "scratch"}
+		created, err := s.CreateExternalVolumeReferencePolicy(ctx, ref, withUnknownField(&ateapi.ReferencePolicy{
+			Metadata:  &ateapi.ResourceMetadata{Atespace: testAtespace, Name: resources.SingletonName},
+			Atespaces: []*ateapi.ObjectRef{withUnknownField(&ateapi.ObjectRef{Name: "team-b"})},
+		}))
+		if err != nil {
+			t.Fatalf("CreateExternalVolumeReferencePolicy failed: %v", err)
+		}
+
+		got, err := s.GetExternalVolumeReferencePolicy(ctx, ref)
+		if err != nil {
+			t.Fatalf("GetExternalVolumeReferencePolicy failed: %v", err)
+		}
+		assertPruned(t, "GetExternalVolumeReferencePolicy", created, got)
+
+		updated, err := s.UpdateExternalVolumeReferencePolicy(ctx, ref, store.PreconditionFrom(got), func(toUpdate *ateapi.ReferencePolicy) error {
+			requireNoUnknownFields(t, "UpdateExternalVolumeReferencePolicy mutation input", toUpdate)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UpdateExternalVolumeReferencePolicy failed: %v", err)
+		}
+		assertPruned(t, "UpdateExternalVolumeReferencePolicy", created, updated)
+
+		deleted, err := s.DeleteExternalVolumeReferencePolicy(ctx, ref, store.Precondition{})
+		if err != nil {
+			t.Fatalf("DeleteExternalVolumeReferencePolicy failed: %v", err)
+		}
+		assertPruned(t, "DeleteExternalVolumeReferencePolicy", created, deleted)
+	})
+
 	t.Run("UnknownFields_Tag", func(t *testing.T) {
 		s := setup(t)
 		ctx := context.Background()
@@ -3948,6 +4366,38 @@ func runUnknownFieldContractTests(t *testing.T, setup func(t *testing.T) store.I
 			t.Fatalf("DeleteTag failed: %v", err)
 		}
 		assertPruned(t, "DeleteTag", created, deleted)
+	})
+
+	t.Run("UnknownFields_ExternalVolume", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, testAtespace)
+
+		volumeRef := resources.ExternalVolumeRef{Atespace: testAtespace, Name: "vol-1"}
+		volume := withUnknownField(newTestExternalVolume(testAtespace, volumeRef.Name))
+		withUnknownField(volume.Metadata)
+		created, err := s.CreateExternalVolume(ctx, volume)
+		if err != nil {
+			t.Fatalf("CreateExternalVolume failed: %v", err)
+		}
+
+		got, err := s.GetExternalVolume(ctx, volumeRef)
+		if err != nil {
+			t.Fatalf("GetExternalVolume failed: %v", err)
+		}
+		assertPruned(t, "GetExternalVolume", created, got)
+
+		list, err := s.ListExternalVolumes(ctx, testAtespace, store.ListOptions{})
+		if err != nil || len(list.Items) != 1 {
+			t.Fatalf("ListExternalVolumes = %d items, %v; want 1", len(list.Items), err)
+		}
+		assertPruned(t, "ListExternalVolumes", created, list.Items[0])
+
+		deleted, err := s.DeleteExternalVolume(ctx, volumeRef, store.Precondition{})
+		if err != nil {
+			t.Fatalf("DeleteExternalVolume failed: %v", err)
+		}
+		assertPruned(t, "DeleteExternalVolume", created, deleted)
 	})
 
 	t.Run("UnknownFields_Atespace", func(t *testing.T) {

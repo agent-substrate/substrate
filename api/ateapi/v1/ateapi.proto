@@ -121,6 +121,48 @@ service Control {
     option (method).resource = "Tag";
   }
 
+  // Get an ExternalVolume.
+  rpc GetExternalVolume(GetExternalVolumeRequest) returns (ExternalVolume) {
+    option (method).resource = "ExternalVolume";
+  }
+
+  // List ExternalVolumes.
+  rpc ListExternalVolumes(ListExternalVolumesRequest) returns (ListExternalVolumesResponse) {
+    option (method).resource = "ExternalVolume";
+  }
+
+  // Get the reference policy nested under an ExternalVolume.
+  rpc GetExternalVolumeReferencePolicy(GetExternalVolumeReferencePolicyRequest) returns (ReferencePolicy) {
+    option (method) = {
+      resource : "ReferencePolicy"
+      preview_gate : {name : "ExternalVolumes"}
+    };
+  }
+
+  // Create the reference policy nested under an ExternalVolume.
+  rpc CreateExternalVolumeReferencePolicy(CreateExternalVolumeReferencePolicyRequest) returns (ReferencePolicy) {
+    option (method) = {
+      resource : "ReferencePolicy"
+      preview_gate : {name : "ExternalVolumes"}
+    };
+  }
+
+  // Replace the reference policy nested under an ExternalVolume.
+  rpc UpdateExternalVolumeReferencePolicy(UpdateExternalVolumeReferencePolicyRequest) returns (ReferencePolicy) {
+    option (method) = {
+      resource : "ReferencePolicy"
+      preview_gate : {name : "ExternalVolumes"}
+    };
+  }
+
+  // Delete the reference policy nested under an ExternalVolume.
+  rpc DeleteExternalVolumeReferencePolicy(DeleteExternalVolumeReferencePolicyRequest) returns (ReferencePolicy) {
+    option (method) = {
+      resource : "ReferencePolicy"
+      preview_gate : {name : "ExternalVolumes"}
+    };
+  }
+
   // List Workers.
   rpc ListWorkers(ListWorkersRequest) returns (ListWorkersResponse) {
     option (method).resource = "Worker";
@@ -198,8 +240,8 @@ service Control {
     option (method).resource = "Atespace";
   }
 
-  // Delete an empty Atespace. Rejects (FailedPrecondition) if any Actors or
-  // Tags remain.
+  // Delete an empty Atespace. Rejects with `FAILED_PRECONDITION` if any
+  // Actors, ActorTemplates, Tags or ExternalVolumes remain.
   rpc DeleteAtespace(DeleteAtespaceRequest) returns (Atespace) {
     option (method).resource = "Atespace";
   }
@@ -563,9 +605,9 @@ message ActorExternalVolumeStatus {
   string volume_type = 3;
 
   // volume_context contains metadata returned by the CSI driver during volume
-  // provisioning, needed by the node plugin for mounting (e.g. attachment
-  // info). Keys and values are the driver's own, so the map is only bounded,
-  // not validated.
+  // provisioning, needed by the node plugin for mounting, such as an NFS
+  // server and export path. Keys and values are the driver's own, so the map
+  // is only bounded, not validated.
   //
   // +k8s:optional
   // +k8s:customValidation # at most 40 KiB in total, ten times the CSI limit for map fields
@@ -1260,6 +1302,134 @@ message Tag {
   // +k8s:subfield(atespace)=+k8s:required
   // +k8s:immutable
   ObjectRef source_actor = 4;
+}
+
+// ExternalVolume is an atespace-scoped record of a storage volume. Identity
+// is `metadata.atespace` and `metadata.name`. It is read-only: the server
+// creates and deletes it. An atespace cannot be deleted while it holds an
+// ExternalVolume.
+//
+// (-- Nothing creates an ExternalVolume yet. The server-side creation, the
+// actor template reference and an import RPC come in later changes. --)
+message ExternalVolume {
+  option (resource) = {
+    scope : SCOPE_ATESPACE
+    plural : "ExternalVolumes"
+  };
+
+  // Common resource metadata: `atespace`, `name`, `uid`, `version`,
+  // timestamps.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ResourceMetadata metadata = 1;
+
+  // Server-managed state.
+  //
+  // +k8s:optional
+  // +k8s:update=NoUnset
+  ExternalVolumeStatus status = 2;
+}
+
+// ExternalVolumeStatus is the server-managed state of an ExternalVolume.
+message ExternalVolumeStatus {
+  // `csi` is the CSI volume backing this ExternalVolume. Unset until the
+  // server has provisioned it, then never changed.
+  //
+  // +k8s:optional
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  CsiVolumeStatus csi = 1;
+}
+
+// CsiVolumeStatus is the CSI volume backing an ExternalVolume.
+message CsiVolumeStatus {
+  // `volume_id` is the volume's ID in the storage system, in the format the
+  // CSI driver expects. Its format is the storage system's own: at most 256
+  // bytes, with no control characters, tabs or line breaks, and no leading or
+  // trailing whitespace. Together with `driver_name` it is unique across all
+  // atespaces.
+  //
+  // (-- TODO(#2935): "/" stays allowed because CSI IDs such as GCE PD paths
+  // contain it, so atelet must stop joining the raw ID into its staging path
+  // before an ExternalVolume can reach a node. --)
+  //
+  // +k8s:required
+  // +k8s:maxBytes=256
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  // +k8s:format=ate-volume-storage-id
+  // +k8s:customValidation # no tabs, line breaks or surrounding whitespace
+  string volume_id = 1;
+
+  // `driver_name` is the CSI driver name: a DNS-1123 subdomain of at most 63
+  // characters, as the CSI spec requires.
+  //
+  // +k8s:required
+  // +k8s:maxLength=63
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  // +k8s:format=k8s-long-name
+  string driver_name = 2;
+
+  // `volume_context` is the driver metadata the node plugin needs to mount
+  // the volume, such as an NFS server and export path. It is passed as the
+  // volume context of the node plugin's stage and publish calls. Keys and
+  // values are the driver's own, so the map is only bounded: at most 128
+  // entries, keys of at most 256 bytes, values of at most 4095 bytes, 4 KiB
+  // in total, and no NUL bytes. Attachment metadata is per node and not
+  // recorded here.
+  //
+  // +k8s:optional
+  // +k8s:maxProperties=128
+  // +k8s:eachKey=+k8s:minLength=1
+  // +k8s:eachKey=+k8s:maxBytes=256
+  // +k8s:eachVal=+k8s:maxBytes=4095
+  // +k8s:customValidation # at most 4 KiB in total, the CSI limit for map fields; no NUL bytes
+  map<string, string> volume_context = 3;
+}
+
+// ReferencePolicy says which other atespaces, or all of them, may have
+// resources that reference its parent resource. A resource has at most one
+// reference policy, named "default". Resources in the parent's own atespace
+// need no policy, and a resource without one is not shared.
+message ReferencePolicy {
+  option (resource) = {
+    parents : "ExternalVolume"
+    singleton : true
+    plural : "ReferencePolicies"
+  };
+
+  // Standard resource metadata. Atespace must match the parent and name must
+  // be "default". Both are caller-specified on create and immutable. UID,
+  // version, create_time, and update_time are server-managed.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  // +k8s:subfield(name)=+k8s:format=ate-singleton-name
+  ResourceMetadata metadata = 1;
+
+  // Atespaces whose resources may reference the parent, besides the parent's
+  // own atespace. An empty list with all_atespaces unset shares the parent
+  // with no other atespace, the same as having no policy.
+  //
+  // Entries are matched by atespace name. They are not checked to exist, and
+  // deleting an atespace does not remove its entry. An atespace later created
+  // with the same name gets the same access, so remove the entry when you
+  // delete the atespace.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=1000
+  // +k8s:listType=map
+  // +k8s:listMapKey=name
+  // +k8s:customValidation # atespace refs set no atespace
+  repeated ObjectRef atespaces = 2;
+
+  // Shares the parent with every atespace, including ones created later.
+  // When true, atespaces must be empty.
+  //
+  // +k8s:optional
+  bool all_atespaces = 3;
 }
 
 // Atespace is the isolation boundary an Actor is created into. Global-scoped:
@@ -2422,6 +2592,111 @@ message DeleteTagRequest {
   //
   // +k8s:optional
   DeleteOptions options = 2;
+}
+
+// GetExternalVolumeRequest identifies one ExternalVolume.
+message GetExternalVolumeRequest {
+  // The volume to get.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
+}
+
+// ListExternalVolumesRequest selects a page of ExternalVolumes.
+message ListExternalVolumesRequest {
+  // The atespace to list from. Empty lists across all atespaces.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-short-name
+  string atespace = 1;
+
+  // Pagination controls.
+  //
+  // +k8s:optional
+  ListOptions options = 2;
+}
+
+// ListExternalVolumesResponse is one page of ExternalVolumes.
+message ListExternalVolumesResponse {
+  // The volumes in this page.
+  repeated ExternalVolume external_volumes = 1;
+
+  // Pagination token for the next page. Empty on the last page.
+  string next_page_token = 2;
+}
+
+// GetExternalVolumeReferencePolicyRequest identifies an ExternalVolume's
+// reference policy.
+message GetExternalVolumeReferencePolicyRequest {
+  // The parent ExternalVolume of the policy to retrieve.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
+
+  // Name of the singleton reference policy. Must be "default".
+  //
+  // +k8s:required
+  // +k8s:format=ate-singleton-name
+  string name = 2;
+}
+
+// CreateExternalVolumeReferencePolicyRequest creates a reference policy for
+// an ExternalVolume.
+//
+// +k8s:customValidation # atespaces must match
+message CreateExternalVolumeReferencePolicyRequest {
+  // Parent ExternalVolume under which to create the policy.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
+
+  // The policy to create. metadata.name must be "default" and
+  // metadata.atespace must match external_volume.atespace.
+  //
+  // +k8s:required
+  ReferencePolicy reference_policy = 2;
+}
+
+// UpdateExternalVolumeReferencePolicyRequest replaces an ExternalVolume's
+// reference policy.
+//
+// +k8s:customValidation # atespaces must match
+message UpdateExternalVolumeReferencePolicyRequest {
+  // Parent ExternalVolume under which to update the policy.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
+
+  // Full replacement. Metadata UID and version are required preconditions;
+  // atespace and name are immutable and must match the existing policy.
+  //
+  // +k8s:required
+  ReferencePolicy reference_policy = 2;
+}
+
+// DeleteExternalVolumeReferencePolicyRequest identifies an ExternalVolume's
+// reference policy.
+message DeleteExternalVolumeReferencePolicyRequest {
+  // The parent ExternalVolume of the policy to delete.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
+
+  // Name of the singleton reference policy. Must be "default".
+  //
+  // +k8s:required
+  // +k8s:format=ate-singleton-name
+  string name = 2;
+
+  // Optional per-delete preconditions.
+  //
+  // +k8s:optional
+  DeleteOptions options = 3;
 }
 
 // DeleteOptions are the optional guards a Delete request may carry.
