@@ -8,7 +8,7 @@ description: >
 
 # Preview Gates
 
- Every feature in Agent Substrate is either in **preview** (gated and off by default) or **GA** (always on). Preview gates allow including new features in a release before they're considered stable, keeping them disabled by default. Preview APIs and behavior are outside the compatibility policy and may change or be removed between releases. Preview gates do **not** enforce access control.
+Every feature in Agent Substrate is either in **preview** (gated and off by default) or **GA** (always on). Preview gates allow including new features in a release before they're considered stable, keeping them disabled by default. Preview APIs and behavior are outside the compatibility policy and may change or be removed between releases. Enabling preview gates forfeits the rollback guarantees in the [version skew policy](version-skew-policy.md). Preview gates do **not** enforce access control.
 
 ## Enabling and Using Preview Features
 

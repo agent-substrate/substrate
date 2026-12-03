@@ -18,7 +18,7 @@ This runbook upgrades a running Agent Substrate install to a newer release.
 | A new major release, for example 1.x → 2.x | No. Reinstall |
 | A minor release before 1.0, for example 0.3.x → 0.4.y | No. Reinstall. Before 1.0, breakage still exists for minor versions |
 
-If an upgrade goes wrong, you can roll back to the release you upgraded from, and no further.
+If an upgrade goes wrong, you can roll back to the release you upgraded from, and no further. Enabling any [preview gate](../reference/preview-gates.md) (`--preview`) forfeits rollback guarantees.
 
 These rules and the step order below come from the [version skew policy](../reference/version-skew-policy.md).
 
