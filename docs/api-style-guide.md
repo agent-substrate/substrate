@@ -340,14 +340,21 @@ allow external controllers and upstream systems / automations to react to resour
 Custom methods are for operations that don't map cleanly to CRUD: lifecycle transitions (Suspend, Resume, Revert), long-running actions, or commands with side effects that standard Update semantics would misrepresent.
 
 ```proto
-rpc SuspendActor(SuspendActorRequest) returns (SuspendActorResponse) {}
+rpc ResumeActor(ResumeActorRequest) returns (ResumeActorResponse) {}
 
-message SuspendActorRequest {
+message ResumeActorRequest {
+  message Options {
+    int64 version = 1;
+    string uid = 2;
+  }
+
   ObjectRef actor = 1;
+  Options options = 2;
 }
 
-message SuspendActorResponse {
+message ResumeActorResponse {
   Actor actor = 1;
+  bool resumed = 2;
 }
 ```
 
@@ -357,6 +364,7 @@ Rules:
 - Request message name **must** match the RPC name with a `Request` suffix.
 - The request **must** identify the target resource using an `ObjectRef` field (for both atespace-scoped and global-scoped resources).
 - Response message name **must** match the RPC name with a `Response` suffix. A custom method **must not** return the resource directly; put it in a field of the response, so method-specific output can be added later (e.g., `ResumeActorResponse.resumed`).
+- Cross-cutting control fields (such as `version` and `uid` preconditions, dry-run, or idempotency controls) belong in an optional `options` field typed as a nested `message Options` inside the request message. Method-specific inputs stay at the top level of the request (e.g., `MintActorJwtRequest.audiences`). `SuspendActorRequest.options` is an exception for `v1.0.0` compatibility: it uses the top-level `SuspendOptions` message, which also keeps `mode` where it shipped.
 
 ---
 
@@ -553,7 +561,7 @@ updated, err := client.UpdateActor(ctx, &UpdateActorRequest{
 
 - `version` and `uid` are control fields managed by the server, not mutable fields. A client echoes them back as guards, it never edits them.
 - Both are **required**: an update that leaves `version` (0) or `uid` ("") unset is rejected with `INVALID_ARGUMENT`. There is no blind by-name update. A client that has not read the resource cannot update it; a client that has read it already holds both values.
-- The requirement is on Update only. Delete's guards stay optional (below), and Create assigns both fields rather than checking them.
+- The requirement is on Update only. The guards of Delete and of custom methods stay optional (below), and Create assigns both fields rather than checking them.
 
 - Modify what you read, do not reconstruct it: step 2 above mutates the message the server returned rather than assembling a new `Actor`. 
    - This matters when the server is newer than the client: a reconstructed message does not carry the fields the client does not recognize, and an update that omits an immutable field is rejected rather than silently rewriting it.
@@ -574,12 +582,26 @@ message DeleteOptions {
 }
 ```
 
+**Custom methods:** the guards are `version` and `uid` fields in the request's `options` message (a nested `Options` message on the request, or `SuspendOptions` on `SuspendActorRequest` for `v1.0.0` compatibility). The server checks them against the resource it is about to act on, before any early return for a resource already in the requested state:
+
+```proto
+message ResumeActorRequest {
+  message Options {
+    int64  version = 1; // 0  = skip
+    string uid     = 2; // "" = skip
+  }
+
+  ObjectRef actor   = 1;
+  Options   options = 2;
+}
+```
+
 **Server behavior (applies to `version` and `uid` alike):**
 - If the client provides a `version` or `uid` that does not match the server's current value: return `ABORTED`.
 - On Update, if the client omits either guard: return `INVALID_ARGUMENT`. The request is malformed, so this is decided before the resource is read.
-- On Delete, if the client omits a guard: skip that check.
+- On Delete or a custom method, if the client omits a guard: skip that check.
 
-So Update never gives last-writer-wins, while Delete still does by default.
+So Update never gives last-writer-wins, while Delete and custom methods still do by default.
 
 ---
 

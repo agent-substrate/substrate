@@ -212,7 +212,18 @@ ateworker-gvisor's `Sandbox has no processes left while the actor is hosted` is 
  "ate.sandbox.oom_kills":3}
 ```
 
-The actor still reports `RUNNING` after this record; nothing moves it to `CRASHED` yet ([#2211](https://github.com/agent-substrate/substrate/issues/2211)). It does not fire when an application container exits while the sentry is still up, or during a checkpoint or terminate. The count covers the life of the cgroup leaf, so a leaf left behind by an earlier activation of the same actor carries its count forward.
+The actor still reports `RUNNING` after this record; nothing moves it to `CRASHED` yet ([#2211](https://github.com/agent-substrate/substrate/issues/2211)). It does not fire when an application container exits while the sentry is still up (see `Actor container exited` below), or during a checkpoint or terminate. The count covers the life of the cgroup leaf, so a leaf left behind by an earlier activation of the same actor carries its count forward.
+
+ateworker-gvisor's `Actor container exited` is a WARN written when an application container exits while its sandbox stays up. It is in the actor's log, so `kubectl ate logs` shows it by default and with `--source=lifecycle`:
+
+```json
+{"time":"…","level":"WARN","message":"Actor container exited",
+ "labels":{"ate.atespace":"ate-demo-counter","ate.actor.name":"counter-1","ate.actor.uid":"8f2a…",
+  "ate.template.atespace":"ate-demo-counter","ate.template.name":"counter"},
+ "ate.actor.exited_container.name":"counter","process.exit.code":137}
+```
+
+The record is a WARN for each exit code, also for 0: the template does not say if a container is expected to finish. `process.exit.code` is the value that `runsc wait` returned. It is absent if runsc gave none. Select the record by `ate.actor.exited_container.name`. A container can write a top-level key outside `ate.*` in its own lines, so it can write the same message and a `process.exit.code`. ateworker removes each `ate.*` key that a container writes, so only ateworker can write `ate.actor.exited_container.name`. A sandbox that dies gives no such record: `Sandbox died` covers it. The actor still reports `RUNNING` after this record. ateworker writes no record for a container that closed its own stdout and stderr, for an exit of a process that is not the container's first process, or for an exit during a terminate or a checkpoint that succeeds.
 
 #### The same records over OTLP
 
@@ -595,7 +606,7 @@ Verbatim forwarding is restricted to known ateworker sources and refuses anythin
 
 ### Actor telemetry needs an egress policy
 
-An actor's own OpenTelemetry SDK does not use the relay. It dials the collector over the network like any other outbound connection, and that connection is subject to the actor egress lockdown described in [Network Egress](network-egress.md): every actor TCP connection is redirected into `atunnel` and carried to the egress gateway, which refuses anything the actor's `EgressPolicy` does not allow. An actor with no policy, or a policy with no matching rule, cannot reach the collector at all. With no policy, or a policy whose rules do not include the collector's hostname, the actor cannot even resolve the collector's name: the sandbox's DNS relay answers its queries `NXDOMAIN`, so each export fails before it connects. If a rule allows the hostname on another protocol or port (for example, `*` on port `443`), DNS resolves the name, the SDK sees `Unavailable: connection reset by peer` on each export, and the gateway logs why it denied the connection.
+An actor's own OpenTelemetry SDK does not use the relay. It dials the collector over the network like any other outbound connection, and that connection is subject to the actor lockdown described in [Egress Traffic](egress-traffic.md): every actor TCP connection is redirected into `atunnel` and carried to the egress gateway, which refuses anything the actor's `EgressPolicy` does not allow. An actor with no policy, or a policy with no matching rule, cannot reach the collector at all. With no policy, or a policy whose rules do not include the collector's hostname, the actor cannot even resolve the collector's name: the sandbox's DNS relay answers its queries `NXDOMAIN`, so each export fails before it connects. If a rule allows the hostname on another protocol or port (for example, `*` on port `443`), DNS resolves the name, the SDK sees `Unavailable: connection reset by peer` on each export, and the gateway logs why it denied the connection.
 
 To let an actor export, give it an `http` rule naming the collector's Service and the OTLP ports. It must be an `http` rule, not `https`: the OTLP/gRPC exporter is gRPC over cleartext HTTP/2 (h2c) on `4317`, which an `http` rule admits, and the OTLP/HTTP exporter is cleartext HTTP/1.1 on `4318`. On Kind the collector is `opentelemetry-collector.otel-system.svc`. Whatever the name, it has to match the host the actor's `OTEL_EXPORTER_OTLP_ENDPOINT` names, because the rule is matched on the request authority.
 

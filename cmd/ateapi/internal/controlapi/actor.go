@@ -289,7 +289,7 @@ func (s *RPCService) UpdateActor(ctx context.Context, req *ateapi.UpdateActorReq
 func (s *ServiceImpl) UpdateActor(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
 	storedActor, err := s.store.UpdateActor(ctx, actorRef, precondition, s.validatedActorMutation(ctx, mutate))
 	if err != nil {
-		if mapped := actorWriteError(actorRef, err); mapped != err {
+		if mapped := actorWriteError(actorRef, precondition.UID, err); mapped != err {
 			return nil, mapped
 		}
 		return nil, fmt.Errorf("while updating actor: %w", err)
@@ -298,10 +298,13 @@ func (s *ServiceImpl) UpdateActor(ctx context.Context, actorRef resources.ActorR
 }
 
 // actorWriteError maps the store's errors for a write to the Actor actorRef to
-// API errors, and returns any other error unchanged.
-func actorWriteError(actorRef resources.ActorRef, err error) error {
+// API errors, and returns any other error unchanged. expectedUID is the UID
+// guard on the write.
+func actorWriteError(actorRef resources.ActorRef, expectedUID string, err error) error {
 	switch {
-	case errors.Is(err, store.ErrVersionConflict), errors.Is(err, store.ErrUIDConflict):
+	case errors.Is(err, store.ErrUIDConflict):
+		return actorUIDConflictError(actorRef, expectedUID, err)
+	case errors.Is(err, store.ErrVersionConflict):
 		return apierror.Aborted("concurrent update conflict, please retry").WithCause(err)
 	case errors.Is(err, store.ErrNotFound):
 		return apierror.NotFound("actor %s not found", actorRef).WithCause(err)
@@ -467,7 +470,7 @@ func (s *RPCService) DeleteActor(ctx context.Context, req *ateapi.DeleteActorReq
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
 	setSpanActorRefAttributes(ctx, actorRef)
 
-	deleted, err = s.actorWorkflow.DeleteActor(ctx, actorRef, toDeletePreconditions(req.GetOptions()))
+	deleted, err = s.actorWorkflow.DeleteActor(ctx, actorRef, toPreconditions(req.GetOptions()))
 	if err != nil {
 		return nil, err
 	}
@@ -490,15 +493,10 @@ func (s *RPCService) ResumeActor(ctx context.Context, req *ateapi.ResumeActorReq
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
 	setSpanActorRefAttributes(ctx, actorRef)
 
-	actor, resumed, err := s.actorWorkflow.ResumeActor(ctx, actorRef)
+	precondition := toPreconditions(req.GetOptions())
+	actor, resumed, err := s.actorWorkflow.ResumeActor(ctx, actorRef, precondition)
 	if err != nil {
-		if errors.Is(err, store.ErrVersionConflict) {
-			return nil, apierror.Aborted("concurrent update conflict, please retry").WithCause(err)
-		}
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, apierror.NotFound("Actor %s not found", actorRef).WithCause(err)
-		}
-		return nil, err
+		return nil, actorWriteError(actorRef, precondition.UID, err)
 	}
 
 	setSpanActorAttributes(ctx, actor)
@@ -512,15 +510,10 @@ func (s *RPCService) SuspendActor(ctx context.Context, req *ateapi.SuspendActorR
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
 	setSpanActorRefAttributes(ctx, actorRef)
 
-	actor, err := s.actorWorkflow.SuspendActor(ctx, actorRef, suspendModeFromOptions(req.GetOptions()))
+	precondition := toPreconditions(req.GetOptions())
+	actor, err := s.actorWorkflow.SuspendActor(ctx, actorRef, precondition, suspendModeFromOptions(req.GetOptions()))
 	if err != nil {
-		if errors.Is(err, store.ErrVersionConflict) {
-			return nil, apierror.Aborted("concurrent update conflict, please retry").WithCause(err)
-		}
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, apierror.NotFound("Actor %s not found", actorRef).WithCause(err)
-		}
-		return nil, err
+		return nil, actorWriteError(actorRef, precondition.UID, err)
 	}
 	setSpanActorAttributes(ctx, actor)
 	return &ateapi.SuspendActorResponse{Actor: actor}, nil
@@ -548,15 +541,10 @@ func (s *RPCService) RevertActor(ctx context.Context, req *ateapi.RevertActorReq
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
 	setSpanActorRefAttributes(ctx, actorRef)
 
-	actor, err := s.actorWorkflow.RevertActor(ctx, actorRef)
+	precondition := toPreconditions(req.GetOptions())
+	actor, err := s.actorWorkflow.RevertActor(ctx, actorRef, precondition)
 	if err != nil {
-		if errors.Is(err, store.ErrVersionConflict) {
-			return nil, apierror.Aborted("concurrent update conflict, please retry").WithCause(err)
-		}
-		if errors.Is(err, store.ErrNotFound) {
-			return nil, apierror.NotFound("Actor %s not found", actorRef).WithCause(err)
-		}
-		return nil, err
+		return nil, actorWriteError(actorRef, precondition.UID, err)
 	}
 	setSpanActorAttributes(ctx, actor)
 	return &ateapi.RevertActorResponse{Actor: actor}, nil

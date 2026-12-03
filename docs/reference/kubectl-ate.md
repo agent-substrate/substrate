@@ -4,7 +4,7 @@ linkTitle: "CLI Reference"
 weight: 3
 card_icon: "fa-solid fa-terminal"
 description: >
-  Manage atespaces, actor templates, actors, snapshots, egress policies, and logs with the kubectl-ate plugin.
+  Manage atespaces, CSI drivers, actor templates, actors, snapshots, egress policies, and logs with the kubectl-ate plugin.
 ---
 
 # `kubectl-ate`
@@ -102,7 +102,7 @@ kubectl ate top workers
 
 > **Note:** `get actors` requires either `--atespace <name>` / `-a <name>` (one atespace) or `-A`/`--all-atespaces` (all atespaces) — there is no default atespace. Getting a single actor always requires `--atespace`/`-a`, since an actor is addressed by `(atespace, name)`. `-a` (lower-case) scopes to one atespace; `-A` (upper-case) spans all.
 
-> **Note:** Actors, workers, and actor templates are not Kubernetes CRDs — they live in the Substrate control plane's PostgreSQL database, not `etcd`. `kubectl get actor`, `kubectl get worker`, and `kubectl get actortemplate` will not return anything; only `kubectl ate get …` queries the control plane (see [Actor Templates](#actor-templates)). `kubectl get workerpool` *does* work, because pools are CRDs.
+> **Note:** Actors, workers, actor templates, and CSI drivers live in the Substrate control plane's PostgreSQL database, not `etcd`. `kubectl get actor`, `kubectl get worker`, and `kubectl get actortemplate` return nothing; only `kubectl ate get …` queries the control plane (see [Actor Templates](#actor-templates) and [CSI Drivers](#csi-drivers)). `kubectl get csidriverconfig` lists the `ate.dev/v1` `CSIDriverConfig` CRD objects, which are separate from the control-plane `CsiDriver` that `kubectl ate get csi-driver` shows. `kubectl get workerpool` *does* work, because pools are CRDs.
 
 #### `kubectl ate get actor` output columns
 
@@ -156,6 +156,53 @@ kubectl ate delete atespace <atespace>
 |---|---|
 | `NAME` | The atespace name. Globally unique — atespaces are global-scoped. |
 | `AGE` | Time elapsed since the atespace was created. |
+
+### CSI Drivers
+
+A **CSI driver** (`CsiDriver`) is a global-scoped resource that records connection settings for a CSI driver (`driverName`): its controller gRPC endpoint (`controllerEndpoint`) and mTLS settings (`tls`). `driverName` is immutable after creation, while `controllerEndpoint` and `tls` can be replaced with `update`. Creating or updating a CSI driver requires the `ExternalVolumes` preview gate on the server and `--preview` on the CLI; `get` and `delete` work even when the gate is disabled so existing drivers can be inspected and removed.
+
+Example `csi-driver.yaml`:
+
+```yaml
+metadata:
+  name: csi-nfs
+driverName: nfs.csi.k8s.io
+controllerEndpoint:
+  host: csi-nfs-controller.kube-system.svc.cluster.local
+  port: 50052
+tls:
+  serverName: csi-nfs-controller.kube-system.svc
+```
+
+```bash
+# Create a CSI driver from a manifest (protojson-shaped
+# ateapi.CsiDriver, a single YAML/JSON document; use -f - for stdin).
+kubectl ate create csi-driver -f csi-driver.yaml --preview
+
+# List all CSI drivers, or get one (also: -o yaml prints the re-applyable manifest).
+kubectl ate get csi-drivers
+kubectl ate get csi-driver <name> -o yaml
+
+# Replace a CSI driver: dump it (with metadata.uid and metadata.version),
+# edit mutable fields, and send it back.
+kubectl ate get csi-driver <name> -o yaml > csi-driver.yaml
+$EDITOR csi-driver.yaml
+kubectl ate update csi-driver -f csi-driver.yaml --preview
+
+# Delete a CSI driver (optionally guarded by --uid and/or --version).
+kubectl ate delete csi-driver <name>
+kubectl ate delete csi-driver <name> --uid <uid> --version <version>
+```
+
+#### `kubectl ate get csi-driver` output columns
+
+| Column | Meaning |
+|---|---|
+| `NAME` | The CSI driver resource name. Globally unique; CSI drivers are global-scoped. |
+| `DRIVER` | The unique CSI driver name (`driverName`) this resource binds to. |
+| `CONTROLLER-ENDPOINT` | The CSI controller gRPC endpoint (`host:port`). |
+| `TLS` | Controller connection TLS mode: `mtls (pod-identity)` or `disabled`. |
+| `AGE` | Time elapsed since the CSI driver was created. |
 
 ### Actor Templates
 
@@ -265,7 +312,7 @@ kubectl ate delete tag <tag-name> -a <atespace>
 
 ### Egress Policies
 
-An actor has at most one egress policy. See [Egress Traffic](../guides/egress-traffic.md), [Network Egress](../guides/network-egress.md), [MITM Trust Bundle](../guides/egress-trust-bundle.md), and [Egress Credential Injection](../guides/egress-credential-injection.md) for how outbound traffic is mediated and how rules are evaluated.
+An actor has at most one egress policy. See [Egress Traffic](../guides/egress-traffic.md), [MITM Trust Bundle](../guides/egress-trust-bundle.md), and [Egress Credential Injection](../guides/egress-credential-injection.md) for how outbound traffic is mediated and how rules are evaluated.
 
 Example `policy.yaml`:
 

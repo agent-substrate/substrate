@@ -932,17 +932,29 @@ func TestValidateExternalVolume(t *testing.T) {
 	}, {
 		name: "invalid volume type with uppercase",
 		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "MockPlugin" }),
-		want: field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=ate-volume-type-name")},
+		want: field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
 	}, {
-		name: "valid volume type with 253 characters",
-		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 253) }),
+		name: "valid volume type with 63 characters",
+		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 63) }),
+	}, {
+		name: "invalid volume type with 64 characters",
+		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 64) }),
+		want: field.ErrorList{field.TooLong(field.NewPath("volume_type"), nil, 63).WithOrigin("maxLength")},
 	}, {
 		name: "invalid volume type exceeding 253 characters",
 		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 254) }),
-		want: field.ErrorList{field.TooLong(field.NewPath("volume_type"), nil, 253).WithOrigin("maxLength")},
+		want: field.ErrorList{
+			field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=k8s-long-name"),
+			field.TooLong(field.NewPath("volume_type"), nil, 63).WithOrigin("maxLength"),
+		},
 	}, {
-		name: "valid volume with substrate.io prefixed volume type",
+		name: "invalid volume type with ate.dev prefix",
+		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "ate.dev/mock" }),
+		want: field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
+	}, {
+		name: "invalid volume type with substrate.io prefix",
 		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "substrate.io/mock" }),
+		want: field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
 	}, {
 		name: "storage volume id at the bound",
 		obj:  valid(func(v *ateapi.ExternalVolumeStatus) { v.StorageVolumeId = strings.Repeat("x", 256) }),
@@ -1014,6 +1026,14 @@ func TestValidateExternalVolume_Update(t *testing.T) {
 		newObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "pd.csi.storage.gke.io" }),
 		want:   field.ErrorList{field.Invalid(field.NewPath("volume_type"), nil, "").WithOrigin("update")},
 	}, {
+		name:   "unchanged volume_type with substrate.io prefix is valid",
+		oldObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "substrate.io/mock" }),
+		newObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = "substrate.io/mock" }),
+	}, {
+		name:   "unchanged volume_type over 63 characters is valid",
+		oldObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 64) }),
+		newObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeType = strings.Repeat("a", 64) }),
+	}, {
 		name:   "volume_context changed is valid",
 		oldObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeContext = nil }),
 		newObj: valid(func(v *ateapi.ExternalVolumeStatus) { v.VolumeContext = map[string]string{"foo": "bar"} }),
@@ -1028,47 +1048,57 @@ func TestValidateExternalVolume_Update(t *testing.T) {
 	}
 }
 
-func TestValidateDeleteOptions(t *testing.T) {
-	valid := func(mutate ...func(*ateapi.DeleteOptions)) *ateapi.DeleteOptions {
-		tb := &ateapi.DeleteOptions{}
-		for _, m := range mutate {
-			m(tb)
-		}
-		return tb
+// TestValidateGuards covers the options messages that carry optional version
+// and uid guards.
+func TestValidateGuards(t *testing.T) {
+	gates := preview.NewForTest(t)
+	validators := map[string]func(version int64, uid string) field.ErrorList{
+		"DeleteOptions": func(version int64, uid string) field.ErrorList {
+			ctx := context.Background()
+			return Validate_DeleteOptions(ctx, MakeCreateOp(ctx, gates), nil, &ateapi.DeleteOptions{Version: version, Uid: uid}, nil)
+		},
+		"SuspendOptions": func(version int64, uid string) field.ErrorList {
+			ctx := context.Background()
+			return Validate_SuspendOptions(ctx, MakeCreateOp(ctx, gates), nil, &ateapi.SuspendOptions{Version: version, Uid: uid}, nil)
+		},
+		"ResumeActorRequest_Options": func(version int64, uid string) field.ErrorList {
+			ctx := context.Background()
+			return Validate_ResumeActorRequest_Options(ctx, MakeCreateOp(ctx, gates), nil, &ateapi.ResumeActorRequest_Options{Version: version, Uid: uid}, nil)
+		},
+		"RevertActorRequest_Options": func(version int64, uid string) field.ErrorList {
+			ctx := context.Background()
+			return Validate_RevertActorRequest_Options(ctx, MakeCreateOp(ctx, gates), nil, &ateapi.RevertActorRequest_Options{Version: version, Uid: uid}, nil)
+		},
 	}
-
 	tests := []struct {
-		name string
-		obj  *ateapi.DeleteOptions
-		want field.ErrorList
+		name    string
+		version int64
+		uid     string
+		want    field.ErrorList
 	}{{
-		name: "valid",
-		obj:  valid(), // all optional fields
+		name: "valid", // all optional fields
 	}, {
-		name: "valid version",
-		obj:  valid(func(do *ateapi.DeleteOptions) { do.Version = 1 }),
-		want: nil,
+		name:    "valid version",
+		version: 1,
 	}, {
-		name: "invalid version",
-		obj:  valid(func(do *ateapi.DeleteOptions) { do.Version = -1 }),
-		want: field.ErrorList{field.Invalid(field.NewPath("version"), nil, "").WithOrigin("minimum")},
+		name:    "invalid version",
+		version: -1,
+		want:    field.ErrorList{field.Invalid(field.NewPath("version"), nil, "").WithOrigin("minimum")},
 	}, {
 		name: "valid uid",
-		obj:  valid(func(do *ateapi.DeleteOptions) { do.Uid = "11111111-2222-3333-4444-555555555555" }),
-		want: nil,
+		uid:  "11111111-2222-3333-4444-555555555555",
 	}, {
 		name: "invalid uid",
-		obj:  valid(func(do *ateapi.DeleteOptions) { do.Uid = "not a uid" }),
+		uid:  "not a uid",
 		want: field.ErrorList{field.Invalid(field.NewPath("uid"), nil, "").WithOrigin("format=k8s-uuid")},
 	}}
-	gates := preview.NewForTest(t)
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			ctx := context.Background()
-			op := MakeCreateOp(ctx, gates)
-			matcher := field.ErrorMatcher{}.ByType().ByField().ByOrigin()
-			matcher.Test(t, tt.want, Validate_DeleteOptions(ctx, op, nil, tt.obj, nil))
-		})
+	for msg, validate := range validators {
+		for _, tt := range tests {
+			t.Run(msg+"/"+tt.name, func(t *testing.T) {
+				matcher := field.ErrorMatcher{}.ByType().ByField().ByOrigin()
+				matcher.Test(t, tt.want, validate(tt.version, tt.uid))
+			})
+		}
 	}
 }
 

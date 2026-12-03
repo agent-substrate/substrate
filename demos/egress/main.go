@@ -39,6 +39,7 @@ import (
 	"github.com/gorilla/websocket"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	grpcstatus "google.golang.org/grpc/status"
 
@@ -99,10 +100,12 @@ type websocketResponse struct {
 // grpcRequest asks for one unary Echo against target, and additionally for a
 // server-stream or a bidirectional stream when the matching count is positive.
 type grpcRequest struct {
-	// Target is the gRPC server to dial, as host:port. Cleartext HTTP/2: the
-	// point of the demo is that the actor speaks plainly and the egress path
-	// carries it, so there is nothing here to configure TLS with.
-	Target      string `json:"target"`
+	// Target is the gRPC server to dial, as host:port, over cleartext HTTP/2
+	// unless TLS is set.
+	Target string `json:"target"`
+	// TLS dials Target over TLS and verifies the server against the actor's
+	// roots.
+	TLS         bool   `json:"tls,omitempty"`
 	Message     string `json:"message"`
 	StreamCount int32  `json:"streamCount,omitempty"`
 	// BidiCount is how many messages to send over a bidirectional stream,
@@ -771,6 +774,11 @@ func handleGRPC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	transportCredentials := insecure.NewCredentials()
+	if input.TLS {
+		transportCredentials = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
+	}
+
 	ctx, cancel := context.WithTimeout(r.Context(), requestTimeout)
 	defer cancel()
 
@@ -779,7 +787,7 @@ func handleGRPC(w http.ResponseWriter, r *http.Request) {
 	// snapshot does not survive one: the peer is long gone by the time the
 	// actor resumes, and every RPC on it would fail in a way that looks like a
 	// broken gateway.
-	conn, err := grpc.NewClient(input.Target, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(input.Target, grpc.WithTransportCredentials(transportCredentials))
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, grpcResponse{Error: fmt.Sprintf("dialing %s: %v", input.Target, err)})
 		return

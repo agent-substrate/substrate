@@ -64,6 +64,11 @@ const (
 	Control_GetAtespace_FullMethodName                = "/substrate.ateapi.v1.Control/GetAtespace"
 	Control_ListAtespaces_FullMethodName              = "/substrate.ateapi.v1.Control/ListAtespaces"
 	Control_DeleteAtespace_FullMethodName             = "/substrate.ateapi.v1.Control/DeleteAtespace"
+	Control_CreateCsiDriver_FullMethodName            = "/substrate.ateapi.v1.Control/CreateCsiDriver"
+	Control_GetCsiDriver_FullMethodName               = "/substrate.ateapi.v1.Control/GetCsiDriver"
+	Control_ListCsiDrivers_FullMethodName             = "/substrate.ateapi.v1.Control/ListCsiDrivers"
+	Control_UpdateCsiDriver_FullMethodName            = "/substrate.ateapi.v1.Control/UpdateCsiDriver"
+	Control_DeleteCsiDriver_FullMethodName            = "/substrate.ateapi.v1.Control/DeleteCsiDriver"
 	Control_CreateActorTemplate_FullMethodName        = "/substrate.ateapi.v1.Control/CreateActorTemplate"
 	Control_GetActorTemplate_FullMethodName           = "/substrate.ateapi.v1.Control/GetActorTemplate"
 	Control_ListActorTemplates_FullMethodName         = "/substrate.ateapi.v1.Control/ListActorTemplates"
@@ -90,7 +95,8 @@ type ControlClient interface {
 	// Update mutable fields on an existing Actor.
 	UpdateActor(ctx context.Context, in *UpdateActorRequest, opts ...grpc.CallOption) (*Actor, error)
 	// Suspend a given actor to a new snapshot. A running actor is checkpointed
-	// on its worker. A SUSPENDED actor is returned as it is.
+	// on its worker. A SUSPENDED actor is returned as it is, unless an
+	// `options.version` or `options.uid` guard does not match.
 	SuspendActor(ctx context.Context, in *SuspendActorRequest, opts ...grpc.CallOption) (*SuspendActorResponse, error)
 	// Resume an actor from its latest snapshot.
 	ResumeActor(ctx context.Context, in *ResumeActorRequest, opts ...grpc.CallOption) (*ResumeActorResponse, error)
@@ -170,6 +176,16 @@ type ControlClient interface {
 	// Delete an empty Atespace. Rejects (FailedPrecondition) if any Actors or
 	// Tags remain.
 	DeleteAtespace(ctx context.Context, in *DeleteAtespaceRequest, opts ...grpc.CallOption) (*Atespace, error)
+	// Create a CsiDriver.
+	CreateCsiDriver(ctx context.Context, in *CreateCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error)
+	// Get a CsiDriver by name.
+	GetCsiDriver(ctx context.Context, in *GetCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error)
+	// List CsiDrivers.
+	ListCsiDrivers(ctx context.Context, in *ListCsiDriversRequest, opts ...grpc.CallOption) (*ListCsiDriversResponse, error)
+	// Update a CsiDriver.
+	UpdateCsiDriver(ctx context.Context, in *UpdateCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error)
+	// Delete a CsiDriver.
+	DeleteCsiDriver(ctx context.Context, in *DeleteCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error)
 	CreateActorTemplate(ctx context.Context, in *CreateActorTemplateRequest, opts ...grpc.CallOption) (*ActorTemplate, error)
 	GetActorTemplate(ctx context.Context, in *GetActorTemplateRequest, opts ...grpc.CallOption) (*ActorTemplate, error)
 	ListActorTemplates(ctx context.Context, in *ListActorTemplatesRequest, opts ...grpc.CallOption) (*ListActorTemplatesResponse, error)
@@ -515,6 +531,56 @@ func (c *controlClient) DeleteAtespace(ctx context.Context, in *DeleteAtespaceRe
 	return out, nil
 }
 
+func (c *controlClient) CreateCsiDriver(ctx context.Context, in *CreateCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CsiDriver)
+	err := c.cc.Invoke(ctx, Control_CreateCsiDriver_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) GetCsiDriver(ctx context.Context, in *GetCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CsiDriver)
+	err := c.cc.Invoke(ctx, Control_GetCsiDriver_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) ListCsiDrivers(ctx context.Context, in *ListCsiDriversRequest, opts ...grpc.CallOption) (*ListCsiDriversResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListCsiDriversResponse)
+	err := c.cc.Invoke(ctx, Control_ListCsiDrivers_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) UpdateCsiDriver(ctx context.Context, in *UpdateCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CsiDriver)
+	err := c.cc.Invoke(ctx, Control_UpdateCsiDriver_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) DeleteCsiDriver(ctx context.Context, in *DeleteCsiDriverRequest, opts ...grpc.CallOption) (*CsiDriver, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(CsiDriver)
+	err := c.cc.Invoke(ctx, Control_DeleteCsiDriver_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *controlClient) CreateActorTemplate(ctx context.Context, in *CreateActorTemplateRequest, opts ...grpc.CallOption) (*ActorTemplate, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ActorTemplate)
@@ -638,7 +704,8 @@ type ControlServer interface {
 	// Update mutable fields on an existing Actor.
 	UpdateActor(context.Context, *UpdateActorRequest) (*Actor, error)
 	// Suspend a given actor to a new snapshot. A running actor is checkpointed
-	// on its worker. A SUSPENDED actor is returned as it is.
+	// on its worker. A SUSPENDED actor is returned as it is, unless an
+	// `options.version` or `options.uid` guard does not match.
 	SuspendActor(context.Context, *SuspendActorRequest) (*SuspendActorResponse, error)
 	// Resume an actor from its latest snapshot.
 	ResumeActor(context.Context, *ResumeActorRequest) (*ResumeActorResponse, error)
@@ -718,6 +785,16 @@ type ControlServer interface {
 	// Delete an empty Atespace. Rejects (FailedPrecondition) if any Actors or
 	// Tags remain.
 	DeleteAtespace(context.Context, *DeleteAtespaceRequest) (*Atespace, error)
+	// Create a CsiDriver.
+	CreateCsiDriver(context.Context, *CreateCsiDriverRequest) (*CsiDriver, error)
+	// Get a CsiDriver by name.
+	GetCsiDriver(context.Context, *GetCsiDriverRequest) (*CsiDriver, error)
+	// List CsiDrivers.
+	ListCsiDrivers(context.Context, *ListCsiDriversRequest) (*ListCsiDriversResponse, error)
+	// Update a CsiDriver.
+	UpdateCsiDriver(context.Context, *UpdateCsiDriverRequest) (*CsiDriver, error)
+	// Delete a CsiDriver.
+	DeleteCsiDriver(context.Context, *DeleteCsiDriverRequest) (*CsiDriver, error)
 	CreateActorTemplate(context.Context, *CreateActorTemplateRequest) (*ActorTemplate, error)
 	GetActorTemplate(context.Context, *GetActorTemplateRequest) (*ActorTemplate, error)
 	ListActorTemplates(context.Context, *ListActorTemplatesRequest) (*ListActorTemplatesResponse, error)
@@ -845,6 +922,21 @@ func (UnimplementedControlServer) ListAtespaces(context.Context, *ListAtespacesR
 }
 func (UnimplementedControlServer) DeleteAtespace(context.Context, *DeleteAtespaceRequest) (*Atespace, error) {
 	return nil, status.Error(codes.Unimplemented, "method DeleteAtespace not implemented")
+}
+func (UnimplementedControlServer) CreateCsiDriver(context.Context, *CreateCsiDriverRequest) (*CsiDriver, error) {
+	return nil, status.Error(codes.Unimplemented, "method CreateCsiDriver not implemented")
+}
+func (UnimplementedControlServer) GetCsiDriver(context.Context, *GetCsiDriverRequest) (*CsiDriver, error) {
+	return nil, status.Error(codes.Unimplemented, "method GetCsiDriver not implemented")
+}
+func (UnimplementedControlServer) ListCsiDrivers(context.Context, *ListCsiDriversRequest) (*ListCsiDriversResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListCsiDrivers not implemented")
+}
+func (UnimplementedControlServer) UpdateCsiDriver(context.Context, *UpdateCsiDriverRequest) (*CsiDriver, error) {
+	return nil, status.Error(codes.Unimplemented, "method UpdateCsiDriver not implemented")
+}
+func (UnimplementedControlServer) DeleteCsiDriver(context.Context, *DeleteCsiDriverRequest) (*CsiDriver, error) {
+	return nil, status.Error(codes.Unimplemented, "method DeleteCsiDriver not implemented")
 }
 func (UnimplementedControlServer) CreateActorTemplate(context.Context, *CreateActorTemplateRequest) (*ActorTemplate, error) {
 	return nil, status.Error(codes.Unimplemented, "method CreateActorTemplate not implemented")
@@ -1458,6 +1550,96 @@ func _Control_DeleteAtespace_Handler(srv interface{}, ctx context.Context, dec f
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Control_CreateCsiDriver_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(CreateCsiDriverRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).CreateCsiDriver(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_CreateCsiDriver_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).CreateCsiDriver(ctx, req.(*CreateCsiDriverRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_GetCsiDriver_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(GetCsiDriverRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).GetCsiDriver(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_GetCsiDriver_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).GetCsiDriver(ctx, req.(*GetCsiDriverRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_ListCsiDrivers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListCsiDriversRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).ListCsiDrivers(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_ListCsiDrivers_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).ListCsiDrivers(ctx, req.(*ListCsiDriversRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_UpdateCsiDriver_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(UpdateCsiDriverRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).UpdateCsiDriver(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_UpdateCsiDriver_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).UpdateCsiDriver(ctx, req.(*UpdateCsiDriverRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_DeleteCsiDriver_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(DeleteCsiDriverRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).DeleteCsiDriver(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_DeleteCsiDriver_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).DeleteCsiDriver(ctx, req.(*DeleteCsiDriverRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Control_CreateActorTemplate_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(CreateActorTemplateRequest)
 	if err := dec(in); err != nil {
@@ -1786,6 +1968,26 @@ var Control_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "DeleteAtespace",
 			Handler:    _Control_DeleteAtespace_Handler,
+		},
+		{
+			MethodName: "CreateCsiDriver",
+			Handler:    _Control_CreateCsiDriver_Handler,
+		},
+		{
+			MethodName: "GetCsiDriver",
+			Handler:    _Control_GetCsiDriver_Handler,
+		},
+		{
+			MethodName: "ListCsiDrivers",
+			Handler:    _Control_ListCsiDrivers_Handler,
+		},
+		{
+			MethodName: "UpdateCsiDriver",
+			Handler:    _Control_UpdateCsiDriver_Handler,
+		},
+		{
+			MethodName: "DeleteCsiDriver",
+			Handler:    _Control_DeleteCsiDriver_Handler,
 		},
 		{
 			MethodName: "CreateActorTemplate",

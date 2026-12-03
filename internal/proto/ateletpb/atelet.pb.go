@@ -2361,9 +2361,14 @@ type ExternalVolumeSource struct {
 	// +k8s:maxLength=256 # matches ExternalVolumeStatus.storage_volume_id's bound
 	// +k8s:format=ate-volume-storage-id
 	StorageVolumeId string `protobuf:"bytes,1,opt,name=storage_volume_id,json=storageVolumeId,proto3" json:"storage_volume_id,omitempty"`
+	// CSI driver name. Must be a DNS subdomain of at most 63 characters.
+	//
+	// (-- Same rule as `CsiDriver.driver_name`, and the CSI spec's driver name
+	// limit. --)
+	//
 	// +k8s:optional
-	// +k8s:maxLength=253 # matches ExternalVolumeStatus.volume_type's bound
-	// +k8s:format=ate-volume-type-name
+	// +k8s:maxLength=63
+	// +k8s:format=k8s-long-name
 	VolumeType string `protobuf:"bytes,2,opt,name=volume_type,json=volumeType,proto3" json:"volume_type,omitempty"`
 	// volume_context is the driver's provisioning metadata. Its entries are the
 	// driver's own, so the map is only bounded, not validated.

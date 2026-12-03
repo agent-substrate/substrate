@@ -112,7 +112,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 
 	h := &Harness{
 		ObjectStore:           newObjectStore(),
-		Volumes:               newVolumes("volumes.harness.substrate.io", "harness-volumes"),
+		Volumes:               newVolumes("volumes.harness.ate.dev", "harness-volumes"),
 		t:                     t,
 		ctx:                   ctx,
 		nodesByTestName:       map[string]*Node{},
@@ -143,7 +143,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 	authorizer, policyManager, err := authz.New(ctx, persistence.Pool(), fgaServer, []string{ClientID(clientName)}, authz.SystemPrincipals{
 		ControllerSPIFFEID:       installdefaults.ControllerSPIFFEID(ns),
 		EgressGatewaySPIFFEIDs:   []string{installdefaults.EgressSPIFFEID(ns)},
-		IngressRouterSPIFFEID:    installdefaults.RouterSPIFFEID(ns),
+		IngressRouterSPIFFEIDs:   []string{installdefaults.RouterSPIFFEID(ns)},
 		AteletSPIFFEID:           installdefaults.AteletSPIFFEID(ns),
 		APIServerSidecarSPIFFEID: installdefaults.APIServerSPIFFEID(ns),
 	})
@@ -182,15 +182,16 @@ func New(t *testing.T, opts ...Option) *Harness {
 			}),
 			controlapi.WithContextDialer(h.dialAtelet),
 		},
-		ServerCreds:            credentials.NewTLS(serverTLS),
-		Authn:                  noTokens(),
-		Authorizer:             authorizer,
-		ObjectStorePlugin:      objectstorev1.NewControlProviderClient(dialInMemory(t, serveInMemory(t, h.ObjectStore.grpcServer()))),
-		SnapshotLocation:       StorageLocation,
-		ActorJWTIssuer:         ActorJWTIssuer,
-		ActorJWTAuthorities:    &localjwtauthority.ConcretePool{Authorities: []*localjwtauthority.Authority{jwtAuthority}, ActiveForSigning: "1"},
-		ActorIDCAs:             &localca.ConcretePool{CAs: []*localca.CA{actorCA}, ActiveForSigning: "1"},
-		TemplateResyncInterval: templateResync,
+		ServerCreds:               credentials.NewTLS(serverTLS),
+		Authn:                     noTokens(),
+		Authorizer:                authorizer,
+		ObjectStorePlugin:         objectstorev1.NewControlProviderClient(dialInMemory(t, serveInMemory(t, h.ObjectStore.grpcServer()))),
+		SnapshotLocation:          StorageLocation,
+		ActorJWTIssuer:            ActorJWTIssuer,
+		ActorJWTAuthorities:       &localjwtauthority.ConcretePool{Authorities: []*localjwtauthority.Authority{jwtAuthority}, ActiveForSigning: "1"},
+		ActorIDCAs:                &localca.ConcretePool{CAs: []*localca.CA{actorCA}, ActiveForSigning: "1"},
+		TemplateResyncInterval:    templateResync,
+		TemplateReconcilerWorkers: controlapi.DefaultTemplateReconcilerWorkers,
 		// Every gate is on, and a test uses a preview feature only through a
 		// harness WithPreviewClient, whose clients opt in.
 		//

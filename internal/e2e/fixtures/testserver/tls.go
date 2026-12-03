@@ -22,36 +22,47 @@ import (
 	"net/http"
 )
 
-// configureTLSServer loads the origin certificate and key and offers only
-// HTTP/1.1 over TLS. Invalid credentials fail setup before the listener starts.
-func configureTLSServer(server *http.Server, certFile, keyFile string) error {
+// loadServerCertificate loads the origin certificate and key. It returns nil
+// when neither file is set.
+func loadServerCertificate(certFile, keyFile string) (*tls.Certificate, error) {
 	if certFile == "" && keyFile == "" {
-		return nil
+		return nil, nil
 	}
 	if certFile == "" || keyFile == "" {
-		return fmt.Errorf("--tls-cert and --tls-key must be provided together")
+		return nil, fmt.Errorf("--tls-cert and --tls-key must be provided together")
 	}
 
 	certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
-		return fmt.Errorf("loading TLS certificate and key: %w", err)
+		return nil, fmt.Errorf("loading TLS certificate and key: %w", err)
+	}
+	return &certificate, nil
+}
+
+// configureTLSServer loads the origin certificate and key. nextProtos is the
+// ALPN order the server prefers; net/http appends h2 when it is missing.
+// Invalid credentials fail setup before the listener starts.
+func configureTLSServer(server *http.Server, certFile, keyFile string, nextProtos []string) error {
+	certificate, err := loadServerCertificate(certFile, keyFile)
+	if err != nil || certificate == nil {
+		return err
 	}
 	server.TLSConfig = &tls.Config{
-		Certificates: []tls.Certificate{certificate},
+		Certificates: []tls.Certificate{*certificate},
 		MinVersion:   tls.VersionTLS12,
-		NextProtos:   []string{"http/1.1"},
+		NextProtos:   nextProtos,
 	}
 	return nil
 }
 
-// tlsListenAddress is where the http and websocket subcommands serve HTTPS
+// tlsListenAddress is where the http, websocket and grpc subcommands serve TLS
 // when given a certificate, beside their cleartext --listen. It is a fixed port.
 const tlsListenAddress = ":8443"
 
 // serveHTTP serves server in cleartext on server.Addr and, when certFile and
-// keyFile are set, over TLS on tlsListenAddress.
-func serveHTTP(server *http.Server, certFile, keyFile string) error {
-	if err := configureTLSServer(server, certFile, keyFile); err != nil {
+// keyFile are set, over TLS on tlsListenAddress, preferring nextProtos.
+func serveHTTP(server *http.Server, certFile, keyFile string, nextProtos []string) error {
+	if err := configureTLSServer(server, certFile, keyFile, nextProtos); err != nil {
 		return err
 	}
 	cleartext, err := net.Listen("tcp", server.Addr)

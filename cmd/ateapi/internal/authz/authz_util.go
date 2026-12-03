@@ -80,6 +80,8 @@ const (
 	RelationCanUseTag               = "can_use_tag"
 	RelationCanMintActorJWT         = "can_mint_actor_jwt"
 
+	RelationCanCreateCSIDriver = "can_create_csi_driver"
+	RelationCanListCSIDrivers  = "can_list_csi_drivers"
 	// maxTuplesPerWrite is OpenFGA's default maximum number of tuples allowed in a single Write request.
 	maxTuplesPerWrite = 100
 )
@@ -126,6 +128,12 @@ func AtespaceObject(name string) string {
 // global-scoped.
 func WorkerObject(name string) string {
 	return "worker:" + objectIDReplacer.Replace(name)
+}
+
+// CSIDriverObject formats a CSI driver name as an OpenFGA object string.
+// CSI drivers are global-scoped.
+func CSIDriverObject(name string) string {
+	return "csi_driver:" + objectIDReplacer.Replace(name)
 }
 
 // ActorObject formats an actor as an OpenFGA object string.
@@ -230,10 +238,11 @@ func EnsureStoreAndModel(ctx context.Context, pool *pgxpool.Pool, fgaServer *ser
 // SystemPrincipals holds the mTLS SPIFFE IDs of Substrate's own components.
 // The Authorizer grants each one its system component role on global:root on
 // every check, independent of any stored AccessPolicy.
+// An empty gateway list leaves that role with no holder.
 type SystemPrincipals struct {
 	ControllerSPIFFEID       string
 	EgressGatewaySPIFFEIDs   []string
-	IngressRouterSPIFFEID    string
+	IngressRouterSPIFFEIDs   []string
 	AteletSPIFFEID           string
 	APIServerSidecarSPIFFEID string
 }
@@ -288,18 +297,17 @@ func parseBootstrapOwners(ids []string) (map[string]struct{}, error) {
 // parseSystemPrincipals validates system's SPIFFE IDs and maps each OpenFGA
 // user string to the system component roles it holds.
 func parseSystemPrincipals(system SystemPrincipals) (map[string][]string, error) {
-	if len(system.EgressGatewaySPIFFEIDs) == 0 {
-		return nil, fmt.Errorf("no %s SPIFFE ID", RoleEgressGateway)
-	}
 	type binding struct {
 		role     string
 		spiffeID string
 	}
 	bindings := []binding{
 		{role: RoleController, spiffeID: system.ControllerSPIFFEID},
-		{role: RoleIngressRouter, spiffeID: system.IngressRouterSPIFFEID},
 		{role: RoleAtelet, spiffeID: system.AteletSPIFFEID},
 		{role: RoleAPIServerSidecar, spiffeID: system.APIServerSidecarSPIFFEID},
+	}
+	for _, id := range system.IngressRouterSPIFFEIDs {
+		bindings = append(bindings, binding{role: RoleIngressRouter, spiffeID: id})
 	}
 	for _, id := range system.EgressGatewaySPIFFEIDs {
 		bindings = append(bindings, binding{role: RoleEgressGateway, spiffeID: id})

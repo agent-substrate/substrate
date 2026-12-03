@@ -39,7 +39,8 @@ service Control {
   }
 
   // Suspend a given actor to a new snapshot. A running actor is checkpointed
-  // on its worker. A SUSPENDED actor is returned as it is.
+  // on its worker. A SUSPENDED actor is returned as it is, unless an
+  // `options.version` or `options.uid` guard does not match.
   rpc SuspendActor(SuspendActorRequest) returns (SuspendActorResponse) {
     option (method).resource = "Actor";
   }
@@ -201,6 +202,37 @@ service Control {
   // Tags remain.
   rpc DeleteAtespace(DeleteAtespaceRequest) returns (Atespace) {
     option (method).resource = "Atespace";
+  }
+
+  // Create a CsiDriver.
+  rpc CreateCsiDriver(CreateCsiDriverRequest) returns (CsiDriver) {
+    option (method) = {
+      resource : "CsiDriver"
+      preview_gate : {name : "ExternalVolumes"}
+    };
+  }
+
+  // Get a CsiDriver by name.
+  rpc GetCsiDriver(GetCsiDriverRequest) returns (CsiDriver) {
+    option (method).resource = "CsiDriver";
+  }
+
+  // List CsiDrivers.
+  rpc ListCsiDrivers(ListCsiDriversRequest) returns (ListCsiDriversResponse) {
+    option (method).resource = "CsiDriver";
+  }
+
+  // Update a CsiDriver.
+  rpc UpdateCsiDriver(UpdateCsiDriverRequest) returns (CsiDriver) {
+    option (method) = {
+      resource : "CsiDriver"
+      preview_gate : {name : "ExternalVolumes"}
+    };
+  }
+
+  // Delete a CsiDriver.
+  rpc DeleteCsiDriver(DeleteCsiDriverRequest) returns (CsiDriver) {
+    option (method).resource = "CsiDriver";
   }
 
   rpc CreateActorTemplate(CreateActorTemplateRequest) returns (ActorTemplate) {
@@ -514,15 +546,17 @@ message ExternalVolumeStatus {
   // +k8s:format=ate-volume-storage-id
   string storage_volume_id = 2;
 
-  // Internal volume plugin name or CSI driver name, from the StorageClass
-  // provisioner. Must be a DNS subdomain, optionally prefixed with
-  // "substrate.io/" (per the CSI spec's driver-name syntax).
+  // CSI driver name, from the StorageClass provisioner. Must be a DNS
+  // subdomain of at most 63 characters.
+  //
+  // (-- Same rule as `CsiDriver.driver_name`, and the CSI spec's driver name
+  // limit. --)
   //
   // +k8s:required
-  // +k8s:maxLength=253
+  // +k8s:maxLength=63
   // +k8s:update=NoModify
   // +k8s:update=NoUnset # set-once, like name above
-  // +k8s:format=ate-volume-type-name
+  // +k8s:format=k8s-long-name
   string volume_type = 3;
 
   // volume_context contains metadata returned by the CSI driver during volume
@@ -839,10 +873,11 @@ message CredentialHeader {
   // Source-agnostic reference interpreted by a registered credential provider:
   // `ate-secret://<provider-class>/<provider-name>/<provider-specific-tail>`
   //
-  // Exactly one of credential_uri and actor_jwt must be set.
+  // Exactly one of credential_uri, actor_jwt, and token_exchange must be set.
   //
   // +k8s:optional
   // +k8s:unionMember
+  // +k8s:maxLength=1024
   // +k8s:customValidation # format
   string credential_uri = 3;
 
@@ -852,6 +887,96 @@ message CredentialHeader {
   // +k8s:optional
   // +k8s:unionMember
   ActorJwtSource actor_jwt = 4;
+
+  // A token obtained by exchanging an actor JWT at an OAuth 2.0 token
+  // exchange endpoint (RFC 8693).
+  //
+  // +k8s:optional
+  // +k8s:unionMember
+  TokenExchangeSource token_exchange = 5;
+}
+
+// TokenExchangeSource has the gateway mint an actor JWT and exchange it at
+// token_url (RFC 8693). The returned token becomes the header value.
+message TokenExchangeSource {
+  // HTTPS URL of the token endpoint, with a DNS hostname and without userinfo,
+  // query, or fragment.
+  //
+  // +k8s:required
+  // +k8s:maxLength=2048
+  // +k8s:customValidation # format
+  string token_url = 1;
+
+  // The actor JWT sent as the RFC 8693 subject_token.
+  //
+  // +k8s:required
+  ActorJwtSource subject_actor_jwt = 2;
+
+  // RFC 8693 resource parameters, each sent as a separate form entry. Each
+  // entry must be an absolute URI without a fragment.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minLength=1
+  // +k8s:eachVal=+k8s:maxLength=2048
+  // +k8s:customValidation # absolute URI without fragment
+  repeated string resources = 3;
+
+  // RFC 8693 audience parameters, each sent as a separate form entry.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minLength=1
+  // +k8s:eachVal=+k8s:maxLength=512
+  repeated string audiences = 4;
+
+  // RFC 8693 scope parameter, space-joined.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minLength=1
+  // +k8s:eachVal=+k8s:maxLength=256
+  // +k8s:customValidation # RFC 6749 scope-token characters
+  repeated string scopes = 5;
+
+  // RFC 8693 requested_token_type parameter (for example,
+  // "urn:ietf:params:oauth:token-type:access_token"). Omitted from the form
+  // post when empty.
+  //
+  // +k8s:optional
+  // +k8s:maxLength=512
+  string requested_token_type = 6;
+
+  // Additional application/x-www-form-urlencoded parameters sent with the
+  // exchange request. Keys may repeat; reserved RFC 8693 parameter names
+  // (grant_type, subject_token, subject_token_type, actor_token,
+  // actor_token_type, resource, audience, scope, requested_token_type) are
+  // rejected. Intended for non-secret configuration (not client credentials).
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=atomic
+  // +k8s:customValidation # reject reserved RFC 8693 parameter names
+  repeated FormEntry additional_parameters = 7;
+}
+
+// FormEntry is a single key-value entry in an application/x-www-form-urlencoded
+// request body.
+message FormEntry {
+  // Parameter name.
+  //
+  // +k8s:required
+  // +k8s:maxLength=128
+  string key = 1;
+
+  // Parameter value.
+  //
+  // +k8s:required
+  // +k8s:maxLength=2048
+  string value = 2;
 }
 
 // ActorJwtSource has the gateway mint a JWT for the Actor that sent the
@@ -1295,7 +1420,9 @@ message SnapshotConfig {
   // gate. Each path segment may contain only ASCII letters, digits, '_' and
   // '-'. Each owner's snapshots are stored under
   // <storage_location>/atespaces/..., so no segment may be "atespaces" in any
-  // letter case.
+  // letter case. For a gs:// location, the bucket name and path together may
+  // be at most 338 characters, so each actor's prefix fits a locally minted
+  // snapshot transfer token.
   //
   // +k8s:ifDisabled(PerTemplateSnapshotLocation)=+k8s:forbidden
   // +k8s:optional
@@ -1581,6 +1708,74 @@ message ExternalVolumeTemplate {
   string storage_class_name = 2;
 }
 
+// CsiDriver configures how the control plane connects to a CSI driver's
+// Controller service. Worker nodes connect to the CSI Node service at the
+// standard Substrate socket path. Global-scoped: metadata.atespace must be
+// empty.
+message CsiDriver {
+  option (resource) = {
+    scope : SCOPE_GLOBAL
+    plural : "CsiDrivers"
+  };
+
+  // Common resource metadata: name, uid, version, timestamps.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ResourceMetadata metadata = 1;
+
+  // driver_name is the CSI driver name, e.g. "nfs.csi.k8s.io". It is a DNS
+  // subdomain of at most 63 characters and is unique across all CsiDrivers.
+  //
+  // +k8s:required
+  // +k8s:maxLength=63
+  // +k8s:immutable
+  // +k8s:format=k8s-long-name
+  string driver_name = 2;
+
+  // controller_endpoint is the TCP network address of the CSI Controller
+  // service.
+  //
+  // +k8s:required
+  CsiDriverEndpoint controller_endpoint = 3;
+
+  // tls configures pod-identity mTLS for connections to controller_endpoint.
+  // Omit to connect in plaintext.
+  //
+  // +k8s:optional
+  CsiDriverTlsConfig tls = 4;
+}
+
+// CsiDriverEndpoint identifies the network address of a CSI Controller service.
+message CsiDriverEndpoint {
+  // host is the DNS name or IP address (IPv4 or IPv6 without a zone ID) of the
+  // CSI Controller service, e.g.
+  // "csi-nfs-controller.kube-system.svc.cluster.local" or "127.0.0.1".
+  //
+  // +k8s:required
+  // +k8s:maxLength=253
+  // +k8s:customValidation # DNS-1123 subdomain or IPv4/IPv6 address without zone
+  string host = 1;
+
+  // port is the TCP port number of the CSI Controller service.
+  //
+  // +k8s:required
+  // +k8s:minimum=1
+  // +k8s:maximum=65535
+  int32 port = 2;
+}
+
+// CsiDriverTlsConfig configures pod-identity mTLS for CSI controller gRPC
+// connections. Omit CsiDriver.tls for plaintext.
+message CsiDriverTlsConfig {
+  // server_name is the expected TLS server name on the controller certificate.
+  //
+  // +k8s:required
+  // +k8s:format=k8s-long-name
+  // +k8s:maxLength=253
+  string server_name = 1;
+}
+
 // SystemInfoVolumeSource is a read-only volume of substrate-generated
 // per-actor files (identity fields, projected trust bundles), regenerated by
 // atelet on every Run/Restore.
@@ -1739,6 +1934,73 @@ message DeleteAtespaceRequest {
   DeleteOptions options = 2;
 }
 
+// CreateCsiDriverRequest creates a CsiDriver.
+message CreateCsiDriverRequest {
+  // The driver to create. metadata.name is required and metadata.atespace
+  // must be empty.
+  //
+  // +k8s:required
+  CsiDriver csi_driver = 1;
+}
+
+// GetCsiDriverRequest identifies the CsiDriver to get.
+message GetCsiDriverRequest {
+  // The driver to get. atespace must be empty.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ObjectRef csi_driver = 1;
+}
+
+// ListCsiDriversRequest asks for a page of CsiDrivers.
+message ListCsiDriversRequest {
+  // Pagination controls.
+  //
+  // +k8s:optional
+  ListOptions options = 1;
+}
+
+// ListCsiDriversResponse is one page of CsiDrivers.
+message ListCsiDriversResponse {
+  // The page of drivers. This list may be empty even if there are more results.
+  repeated CsiDriver csi_drivers = 1;
+
+  // Pagination token for the next page. Empty if this is the last page.
+  string next_page_token = 2;
+}
+
+// UpdateCsiDriverRequest updates a CsiDriver.
+message UpdateCsiDriverRequest {
+  // The driver to update. csi_driver.metadata.name identifies which
+  // resource to update, and metadata.atespace must be empty.
+  // csi_driver.metadata.uid and csi_driver.metadata.version are
+  // required preconditions.
+  //
+  // controller_endpoint and tls are replaced with what the request carries,
+  // and any omitted optional field is cleared. driver_name is immutable.
+  //
+  // +k8s:required
+  // +k8s:opaqueType # updates are handled in 2 steps, do not descend
+  // +k8s:customValidation # descend into metadata
+  // +k8s:subfield(metadata)=+k8s:required
+  // +k8s:subfield(metadata)=+k8s:subfield(atespace)=+k8s:forbidden
+  CsiDriver csi_driver = 1;
+}
+
+// DeleteCsiDriverRequest identifies the CsiDriver to delete.
+message DeleteCsiDriverRequest {
+  // The driver to delete. atespace must be empty.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ObjectRef csi_driver = 1;
+
+  // Optional per-delete preconditions.
+  //
+  // +k8s:optional
+  DeleteOptions options = 2;
+}
+
 message CreateActorTemplateRequest {
   // The actor template version to create. Server-assigned metadata (uid,
   // version, timestamps) is ignored, as are the status fields.
@@ -1824,7 +2086,7 @@ message SuspendActorRequest {
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
 
-  // options controls how SuspendActor persists the actor's snapshot.
+  // Optional per-suspend controls and precondition guards.
   //
   // +k8s:optional
   SuspendOptions options = 2;
@@ -1834,7 +2096,8 @@ message SuspendActorResponse {
   Actor actor = 1;
 }
 
-// SuspendOptions tunes how SuspendActor persists the actor's snapshot.
+// SuspendOptions are the optional controls a SuspendActor request may carry.
+// A guard that does not match the actor fails the request with `ABORTED`.
 message SuspendOptions {
   // mode selects when SuspendActor returns relative to the snapshot reaching
   // durable storage. If unspecified, defaults to DURABILITY_MODE_ASYNCHRONOUS.
@@ -1843,6 +2106,20 @@ message SuspendOptions {
   // +k8s:minimum=1
   // +k8s:maximum=2 # keep this in sync with the DurabilityMode enum
   DurabilityMode mode = 1;
+
+  // Suspend only if the actor is still at this version. Zero skips the check.
+  // A call can change `version` before it fails, so read the actor again before
+  // a retry.
+  //
+  // +k8s:optional
+  // +k8s:minimum=1
+  int64 version = 2;
+
+  // Suspend only if the actor still has this uid. Empty skips the check.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  string uid = 3;
 }
 
 // DurabilityMode selects when a suspend is acknowledged relative to its
@@ -1863,9 +2140,32 @@ enum DurabilityMode {
 }
 
 message ResumeActorRequest {
+  // Options are the optional controls a ResumeActor request may carry.
+  // A guard that does not match the actor fails the request with `ABORTED`.
+  message Options {
+    // Resume only if the actor is still at this version. Zero skips the check.
+    // A call can change `version` before it fails, so read the actor again
+    // before a retry.
+    //
+    // +k8s:optional
+    // +k8s:minimum=1
+    int64 version = 1;
+
+    // Resume only if the actor still has this uid. Empty skips the check.
+    //
+    // +k8s:optional
+    // +k8s:format=k8s-uuid
+    string uid = 2;
+  }
+
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
+
+  // Optional per-resume controls and precondition guards.
+  //
+  // +k8s:optional
+  Options options = 2;
 }
 
 message ResumeActorResponse {
@@ -1878,10 +2178,33 @@ message ResumeActorResponse {
 
 // RevertActorRequest identifies the Actor to revert.
 message RevertActorRequest {
+  // Options are the optional controls a RevertActor request may carry.
+  // A guard that does not match the actor fails the request with `ABORTED`.
+  message Options {
+    // Revert only if the actor is still at this version. Zero skips the check.
+    // A call can change `version` before it fails, so read the actor again
+    // before a retry.
+    //
+    // +k8s:optional
+    // +k8s:minimum=1
+    int64 version = 1;
+
+    // Revert only if the actor still has this uid. Empty skips the check.
+    //
+    // +k8s:optional
+    // +k8s:format=k8s-uuid
+    string uid = 2;
+  }
+
   // actor to revert.
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
+
+  // Optional per-revert controls and precondition guards.
+  //
+  // +k8s:optional
+  Options options = 2;
 }
 
 // RevertActorResponse holds the reverted Actor.

@@ -60,7 +60,7 @@ var fixtureK8sExamples = map[string]string{
 func fixtureAPI(t *testing.T) *model.API {
 	do := model.Method{Name: "Do", Comment: "Do it.\n\nIn detail.", InputName: "test.DoRequest", OutputName: "test.DoResponse", Resource: "Widget", ServiceFullName: "test.Svc", ServiceName: "Svc"}
 	getGlobalGadget := model.Method{Name: "GetGlobalGadget", InputName: "test.GetGlobalGadgetRequest", OutputName: "test.Gadget", Resource: "Gadget", ServiceFullName: "test.Svc", ServiceName: "Svc"}
-	getWidgetGadget := model.Method{Name: "GetWidgetGadget", InputName: "test.GetWidgetGadgetRequest", OutputName: "test.Gadget", Resource: "Gadget", ServiceFullName: "test.Svc", ServiceName: "Svc"}
+	getWidgetGadget := model.Method{Name: "GetWidgetGadget", InputName: "test.GetWidgetGadgetRequest", OutputName: "test.Gadget", Resource: "Gadget", PreviewGate: "MethodGate", ServiceFullName: "test.Svc", ServiceName: "Svc"}
 	return &model.API{
 		Services: []model.Service{
 			{
@@ -76,13 +76,13 @@ func fixtureAPI(t *testing.T) *model.API {
 				Name:     "Foo",
 				Comment:  `Dangerous: <script>alert(1)</script> & "quotes"`,
 				Fields: []model.Field{
-					{Name: "scalar_field", TypeDisplay: "string", Kind: protoreflect.StringKind},
+					{Name: "scalar_field", TypeDisplay: "string", Kind: protoreflect.StringKind, PreviewGate: &model.FieldPreviewGate{Name: "MyGate"}},
 					{Name: "message_field", TypeDisplay: "DoRequest", Kind: protoreflect.MessageKind, TypeFullName: "test.DoRequest"},
 					{Name: "enum_field", TypeDisplay: "Color", Kind: protoreflect.EnumKind, TypeFullName: "test.Color"},
 				},
 			},
 			{FullName: "test.DoRequest", Name: "DoRequest", Fields: []model.Field{
-				{Name: "token", Number: 1, TypeDisplay: "string", Kind: protoreflect.StringKind, Redacted: true},
+				{Name: "token", Number: 1, TypeDisplay: "string", Kind: protoreflect.StringKind, Redacted: true, PreviewGate: &model.FieldPreviewGate{Name: "TokenGate"}},
 			}},
 			{FullName: "test.DoResponse", Name: "DoResponse"},
 			{FullName: "test.Widget", Name: "Widget", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Widgets"}, Fields: []model.Field{
@@ -168,6 +168,14 @@ func TestRender_ResourceLinks(t *testing.T) {
 		{"field links its message type", `<a href="#msg-test.DoRequest">DoRequest</a>`},
 		{"field links its enum type", `<a href="#enum-test.Color">Color</a>`},
 		{"scalar field type is not a link", `<td class="mono">string</td>`},
+		{"attr row marks preview field for toggling", `<div class="attr-row preview-field" id="method-test.Svc.Do.request.token">`},
+		{"attr row shows preview gate badge", `<span class="attr-name">token <span class="tag tag-preview">preview: TokenGate</span></span>`},
+		{"message table row marks preview field for toggling", `<tr id="msg-test.Foo.scalar_field" class="preview-field">`},
+		{"message table shows preview gate badge", `<td class="mono">scalar_field <span class="tag tag-preview">preview: MyGate</span><a class="anchor-link"`},
+		{"methods table shows preview gate badge", `<td class="mono"><a href="#method-test.Svc.GetWidgetGadget">GetWidgetGadget</a> <span class="tag tag-preview">preview: MethodGate</span></td>`},
+		{"method section marks preview method for toggling", `<section class="page-section method-section preview-field" id="method-test.Svc.GetWidgetGadget">`},
+		{"method heading shows preview gate badge", `<h2 class="method-title mono">GetWidgetGadget <span class="tag tag-preview">preview: MethodGate</span><a class="anchor-link"`},
+		{"proto source line marks preview field for toggling", `<span class="line preview-field" style="--indent: 2">`},
 		{"Kubernetes page is marked", `<section id="resource-test.dev.v1.Sprocket" class="group resource-page k8s-page" hidden>`},
 		{"gRPC page is not marked", `<section id="resource-test.Widget" class="group resource-page" hidden>`},
 		{"Kubernetes resource shows its apiVersion", `<span class="tag mono">test.dev/v1</span>`},
@@ -308,6 +316,7 @@ func TestRender_SearchIndexRoundTrips(t *testing.T) {
 		Name     string `json:"name"`
 		FullName string `json:"fullName"`
 		Anchor   string `json:"anchor"`
+		Preview  bool   `json:"preview"`
 	}
 	if err := json.Unmarshal([]byte(rest[:end]), &entries); err != nil {
 		t.Fatalf("json.Unmarshal(search index) error = %v", err)
@@ -322,20 +331,23 @@ func TestRender_SearchIndexRoundTrips(t *testing.T) {
 
 	want := []struct {
 		Kind, Name, FullName, Anchor string
+		Preview                      bool
 	}{
-		{"message", "Foo", "test.Foo", "msg-test.Foo"},
-		{"field", "scalar_field", "test.Foo.scalar_field", "msg-test.Foo.scalar_field"},
-		{"field", "foo", "test.Widget.foo", "resource-test.Widget.foo"},
-		{"enum value", "RED", "test.Color.RED", "enum-test.Color.RED"},
-		{"resource", "Gadget", "test.Global.Gadget", "resource-test.Global.Gadget"},
-		{"method", "GetWidgetGadget", "test.Svc.GetWidgetGadget", "method-test.Svc.GetWidgetGadget"},
-		{"resource", "Sprocket", "test.dev.v1.Sprocket", "resource-test.dev.v1.Sprocket"},
-		{"field", "teeth", "test.dev.v1.Sprocket.spec.teeth", "resource-test.dev.v1.Sprocket.spec.teeth"},
+		{"message", "Foo", "test.Foo", "msg-test.Foo", false},
+		{"field", "scalar_field", "test.Foo.scalar_field", "msg-test.Foo.scalar_field", true},
+		{"field", "message_field", "test.Foo.message_field", "msg-test.Foo.message_field", false},
+		{"field", "foo", "test.Widget.foo", "resource-test.Widget.foo", false},
+		{"enum value", "RED", "test.Color.RED", "enum-test.Color.RED", false},
+		{"resource", "Gadget", "test.Global.Gadget", "resource-test.Global.Gadget", false},
+		{"method", "GetGlobalGadget", "test.Svc.GetGlobalGadget", "method-test.Svc.GetGlobalGadget", false},
+		{"method", "GetWidgetGadget", "test.Svc.GetWidgetGadget", "method-test.Svc.GetWidgetGadget", true},
+		{"resource", "Sprocket", "test.dev.v1.Sprocket", "resource-test.dev.v1.Sprocket", false},
+		{"field", "teeth", "test.dev.v1.Sprocket.spec.teeth", "resource-test.dev.v1.Sprocket.spec.teeth", false},
 	}
 	for _, w := range want {
 		found := false
 		for _, e := range entries {
-			if e.Kind == w.Kind && e.Name == w.Name && e.FullName == w.FullName && e.Anchor == w.Anchor {
+			if e.Kind == w.Kind && e.Name == w.Name && e.FullName == w.FullName && e.Anchor == w.Anchor && e.Preview == w.Preview {
 				found = true
 				break
 			}
@@ -378,7 +390,13 @@ func TestRender_RealAPISmoke(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Render() error = %v", err)
 	}
-	for _, want := range []string{"substrate.ateapi.v1.Actor", `id="resource-ate.dev.v1.WorkerPool"`} {
+	for _, want := range []string{
+		"substrate.ateapi.v1.Actor",
+		`id="resource-ate.dev.v1.WorkerPool"`,
+		`<span class="tag tag-preview">preview: ExternalVolumes</span>`,
+		`<span class="tag tag-preview">preview: GoldenEgressPolicy</span>`,
+		`<span class="tag tag-preview">preview: PerTemplateSnapshotLocation</span>`,
+	} {
 		if !strings.Contains(string(out.Body), want) {
 			t.Errorf("output does not mention %s", want)
 		}

@@ -108,7 +108,7 @@ func (s *RPCService) DeleteAtespace(ctx context.Context, req *ateapi.DeleteAtesp
 		return nil, resources.ToAPIError(errs)
 	}
 
-	return s.impl.DeleteAtespace(ctx, req.Atespace.Name, toDeletePreconditions(req.GetOptions()))
+	return s.impl.DeleteAtespace(ctx, req.Atespace.Name, toPreconditions(req.GetOptions()))
 }
 
 func (s *ServiceImpl) DeleteAtespace(ctx context.Context, name string, precondition store.Precondition) (*ateapi.Atespace, error) {

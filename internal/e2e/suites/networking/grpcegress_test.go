@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strconv"
 	"testing"
@@ -39,6 +40,15 @@ var grpcEcho = e2e.ServerPod{
 	// A gRPC server answers an HTTP GET with a protocol error, so readiness has
 	// to go through the health service the fixture registers.
 	GRPCProbe: true,
+}
+
+// grpcEchoRequest mirrors the egress demo Actor's /grpc request.
+type grpcEchoRequest struct {
+	Target      string `json:"target"`
+	TLS         bool   `json:"tls,omitempty"`
+	Message     string `json:"message"`
+	StreamCount int    `json:"streamCount,omitempty"`
+	BidiCount   int    `json:"bidiCount,omitempty"`
 }
 
 // grpcEchoResponse mirrors the egress demo Actor's /grpc answer. Kept as a
@@ -85,22 +95,54 @@ func TestActorEgressGRPC(t *testing.T) {
 	// The slack absorbs clock skew between here and the gateway's node.
 	since := metav1.NewTime(time.Now().Add(-1 * time.Minute))
 
+	actorRef := resources.ActorRef{Atespace: actorAtespace, Name: actorName}
+	assertEgressGRPCEcho(t, ctx, router, actorRef, grpcEchoRequest{Target: target})
+
+	// Everything above would also pass if the Actor's traffic had been
+	// masqueraded straight out instead of tunneled. This is what says it went
+	// through the gateway, on this Actor's own certificate.
+	assertEgressGatewayConnect(t, ctx, since, actorAtespace, actorName, strconv.Itoa(grpcEcho.Port))
+}
+
+// TestActorEgressGRPCOverTLS covers gRPC to a TLS origin under an https rule.
+// The gateway terminates the Actor's TLS and opens its own TLS connection to
+// the origin, so the HTTP/2 framing and the trailers have to survive both.
+func TestActorEgressGRPCOverTLS(t *testing.T) {
+	ctx := context.Background()
+	origin := e2e.DeployServerPod(t, ctx, e2e.ServiceDNSTLS(grpcEcho))
+
+	_, actorName, _ := createAndResumeActorWithEgress(t, ctx, "egress-grpc-tls", e2e.EgressFixture(), e2e.EgressAllowAll()...)
+	router := mustRouterClient(t, ctx)
+	defer router.Close()
+
+	actorRef := resources.ActorRef{Atespace: networkingAtespace, Name: actorName}
+	assertEgressGRPCEcho(t, ctx, router, actorRef, grpcEchoRequest{
+		Target: net.JoinHostPort(origin.SvcName(), strconv.Itoa(origin.TLSPort)),
+		TLS:    true,
+	})
+}
+
+// grpcStreamOverLimit is one more than the longest stream the origin serves.
+// It answers a longer request with InvalidArgument.
+const grpcStreamOverLimit = 1001
+
+// assertEgressGRPCEcho has the Actor make a unary, a server-streaming and a
+// bidirectional call to request's origin and checks every answer, then checks
+// that a refused call reports the origin's status.
+func assertEgressGRPCEcho(t *testing.T, ctx context.Context, router *e2e.RouterClient, actorRef resources.ActorRef, request grpcEchoRequest) {
+	t.Helper()
 	const (
 		message     = "hello over grpc"
 		streamCount = 3
 		bidiCount   = 3
 	)
-	payload, err := json.Marshal(map[string]any{
-		"target":      target,
-		"message":     message,
-		"streamCount": streamCount,
-		"bidiCount":   bidiCount,
-	})
+	request.Message, request.StreamCount, request.BidiCount = message, streamCount, bidiCount
+	target := request.Target
+	payload, err := json.Marshal(request)
 	if err != nil {
 		t.Fatalf("marshaling the gRPC request for %s: %v", target, err)
 	}
 
-	actorRef := resources.ActorRef{Atespace: actorAtespace, Name: actorName}
 	status, body := postThroughEgressActor(t, ctx, router, actorRef, "/grpc", payload)
 	if status != http.StatusOK {
 		t.Fatalf("Actor gRPC egress to %s returned HTTP %d, want 200; body: %s", target, status, body)
@@ -152,8 +194,18 @@ func TestActorEgressGRPC(t *testing.T) {
 	}
 	t.Logf("Actor gRPC egress to %s succeeded; body: %s", target, body)
 
-	// Everything above would also pass if the Actor's traffic had been
-	// masqueraded straight out instead of tunneled. This is what says it went
-	// through the gateway, on this Actor's own certificate.
-	assertEgressGatewayConnect(t, ctx, since, actorAtespace, actorName, strconv.Itoa(grpcEcho.Port))
+	// A refused call carries no message, only a status, and the Actor answers
+	// it 502 with the gRPC code in the body.
+	request.StreamCount = grpcStreamOverLimit
+	payload, err = json.Marshal(request)
+	if err != nil {
+		t.Fatalf("marshaling the over-limit gRPC request for %s: %v", target, err)
+	}
+	refused := func(_ int, body []byte) bool {
+		var got grpcEchoResponse
+		return json.Unmarshal(body, &got) == nil && got.Code == "InvalidArgument"
+	}
+	if status, body := postThroughEgressActorUntil(t, ctx, router, actorRef, "/grpc", payload, refused); !refused(status, body) {
+		t.Errorf("EchoStream of %d through %s returned HTTP %d, want the origin's InvalidArgument; body: %s", grpcStreamOverLimit, target, status, body)
+	}
 }

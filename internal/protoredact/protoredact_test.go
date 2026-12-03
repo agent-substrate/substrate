@@ -29,6 +29,7 @@ import (
 	ateenvv1alpha "go.ate.dev/substrate/internal/proto/ateenv/v1alpha"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
+	"go.ate.dev/substrate/internal/proto/clientsideboundarypb"
 	"go.ate.dev/substrate/internal/proto/glutton"
 	"go.ate.dev/substrate/internal/proto/grpcechopb"
 	"go.ate.dev/substrate/internal/proto/objectstoreexchangepb"
@@ -364,6 +365,7 @@ var ourProtoFiles = []protoreflect.FileDescriptor{
 	ateletpb.File_internal_proto_ateletpb_atelet_proto,
 	ateworkerpb.File_internal_proto_ateworkerpb_ateworker_proto,
 	ateconfigpb.File_pkg_proto_ateconfigpb_apiconfig_proto,
+	clientsideboundarypb.File_internal_proto_clientsideboundarypb_boundary_proto,
 	credprovider.File_api_credprovider_v1_credprovider_proto,
 	glutton.File_internal_proto_glutton_glutton_proto,
 	grpcechopb.File_internal_proto_grpcechopb_grpcecho_proto,
@@ -441,8 +443,12 @@ func TestSecretLikeFieldsAreLabeled(t *testing.T) {
 	notSecret := map[string]string{
 		"page_token":      "opaque list cursor",
 		"next_page_token": "opaque list cursor",
-		"substrate.ateapi.v1.CredentialHeader.credential_uri": "ate-secret:// reference to a credential, not the value",
-		"substrate.ateapi.v1.CredentialHeader.actor_jwt":      "ActorJwtSource: audiences and lifetime for minting, not a token",
+		"substrate.ateapi.v1.CredentialHeader.credential_uri":          "ate-secret:// reference to a credential, not the value",
+		"substrate.ateapi.v1.CredentialHeader.actor_jwt":               "ActorJwtSource: audiences and lifetime for minting, not a token",
+		"substrate.ateapi.v1.CredentialHeader.token_exchange":          "TokenExchangeSource: endpoint, subject JWT config, and exchange parameters, not a token",
+		"substrate.ateapi.v1.TokenExchangeSource.token_url":            "endpoint URL without userinfo or query, so it holds no credential",
+		"substrate.ateapi.v1.TokenExchangeSource.subject_actor_jwt":    "ActorJwtSource: audiences and lifetime for minting the subject token, not a token",
+		"substrate.ateapi.v1.TokenExchangeSource.requested_token_type": "RFC 8693 token type identifier, not a token",
 	}
 	forEachField(func(fd protoreflect.FieldDescriptor) {
 		if !secretLikeName.MatchString(string(fd.Name())) || isDebugRedact(fd) {
