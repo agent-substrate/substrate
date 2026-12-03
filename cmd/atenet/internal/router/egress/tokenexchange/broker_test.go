@@ -89,6 +89,7 @@ type fakeEndpoint struct {
 	expiresIn string
 	status    int
 	token     string
+	delay     time.Duration
 	gate      chan struct{}
 }
 
@@ -103,6 +104,13 @@ func (e *fakeEndpoint) RoundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	e.lastForm.Store(&form)
+	if e.delay > 0 {
+		select {
+		case <-time.After(e.delay):
+		case <-req.Context().Done():
+			return nil, req.Context().Err()
+		}
+	}
 	if e.gate != nil {
 		select {
 		case <-e.gate:
@@ -320,6 +328,7 @@ func TestKeyOnActorAndEverythingSent(t *testing.T) {
 	}{
 		{name: "another actor", actor: resources.ActorRef{Atespace: "default", Name: "other"}},
 		{name: "another atespace", actor: resources.ActorRef{Atespace: "other", Name: "my-actor"}},
+		{name: "atespace and name boundary", actor: resources.ActorRef{Atespace: "default/my", Name: "actor"}},
 		{name: "another token URL", mutate: func(s *ateapi.TokenExchangeSource) { s.TokenUrl = "https://sts.example.com/v2/token" }},
 		{name: "another subject JWT audience", mutate: func(s *ateapi.TokenExchangeSource) {
 			s.SubjectActorJwt.Audiences = []string{"https://other-sts.example.com"}
@@ -463,8 +472,8 @@ func TestLiveCallerSeesExchangeTimeout(t *testing.T) {
 		b := newTestBroker(&fakeMinter{}, endpoint)
 		ctx, cancel := context.WithTimeout(t.Context(), 2*exchangeTimeout)
 		defer cancel()
-		if _, err := b.Token(ctx, testActor, testSource()); status.Code(err) != codes.DeadlineExceeded {
-			t.Errorf("Token error = %v, want code DeadlineExceeded", err)
+		if _, err := b.Token(ctx, testActor, testSource()); status.Code(err) != codes.DeadlineExceeded || errors.Is(err, ErrMint) {
+			t.Errorf("Token error = %v, want code DeadlineExceeded without ErrMint", err)
 		}
 		close(endpoint.gate)
 	})
@@ -482,10 +491,20 @@ func TestNilBrokerAndNilMinterReturnFailedPrecondition(t *testing.T) {
 }
 
 func TestDetachedMintCanceledMapsToUnavailable(t *testing.T) {
-	b := newTestBroker(&fakeMinter{err: context.Canceled}, &fakeEndpoint{})
-	_, err := b.Token(t.Context(), testActor, testSource())
-	if !errors.Is(err, ErrMint) || status.Code(err) != codes.Unavailable {
-		t.Errorf("Token error = %v (code %v), want ErrMint with code Unavailable", err, status.Code(err))
+	for _, tt := range []struct {
+		name string
+		err  error
+	}{
+		{"bare context.Canceled", context.Canceled},
+		{"wrapped gRPC Canceled", fmt.Errorf("minting actor JWT: %w", status.Error(codes.Canceled, "server draining"))},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			b := newTestBroker(&fakeMinter{err: tt.err}, &fakeEndpoint{})
+			_, err := b.Token(t.Context(), testActor, testSource())
+			if !errors.Is(err, ErrMint) || status.Code(err) != codes.Unavailable {
+				t.Errorf("Token error = %v (code %v), want ErrMint with code Unavailable", err, status.Code(err))
+			}
+		})
 	}
 }
 
@@ -498,4 +517,142 @@ func TestRejectsOversizedTokens(t *testing.T) {
 	if _, err := b.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.FailedPrecondition {
 		t.Errorf("Token error = %v, want code FailedPrecondition", err)
 	}
+}
+
+func TestExchangeSnapshotsCallerSource(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		minter, endpoint := &fakeMinter{}, &fakeEndpoint{gate: make(chan struct{})}
+		b := newTestBroker(minter, endpoint)
+		src := testSource()
+		ctx, cancel := context.WithCancel(t.Context())
+		go func() {
+			synctest.Wait()
+			cancel()
+		}()
+		if _, err := b.Token(ctx, testActor, src); status.Code(err) != codes.Canceled {
+			t.Fatalf("Token error = %v, want Canceled", err)
+		}
+		// Mutate caller's proto while the detached exchange is still in flight.
+		src.TokenUrl = "https://mutated.example.com/token"
+		src.RequestedTokenType = "mutated"
+		src.SubjectActorJwt.Audiences[0] = "https://mutated-sts.example.com"
+		src.SubjectActorJwt.ExpirationSeconds = 300
+		close(endpoint.gate)
+		synctest.Wait()
+
+		wantMint := &ateapi.ActorJwtSource{Audiences: []string{"https://sts.example.com"}, ExpirationSeconds: 3600}
+		if got := minter.last.Load(); !proto.Equal(got, wantMint) {
+			t.Errorf("detached mint saw %v, want original %v", got, wantMint)
+		}
+		if got := endpoint.lastForm.Load().Get("requested_token_type"); got != tokenTypeAccessToken {
+			t.Errorf("detached exchange saw requested_token_type %q, want %q", got, tokenTypeAccessToken)
+		}
+		if got := mustToken(t, b, testSource()); got != "at-1" {
+			t.Errorf("subsequent token = %q, want cached at-1", got)
+		}
+	})
+}
+
+func TestSlowExchangeReducesReuseTTL(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// 5s round-trip with expires_in=60 leaves 55s at response time, so
+		// reuse is 55s - 30s = 25s.
+		b := newTestBroker(&fakeMinter{}, &fakeEndpoint{expiresIn: `,"expires_in":60`, delay: 5 * time.Second})
+		if got := mustToken(t, b, testSource()); got != "at-1" {
+			t.Fatalf("first token = %q, want at-1", got)
+		}
+		time.Sleep(24 * time.Second)
+		if got := mustToken(t, b, testSource()); got != "at-1" {
+			t.Errorf("token after 24s = %q, want cached at-1", got)
+		}
+		time.Sleep(2 * time.Second)
+		if got := mustToken(t, b, testSource()); got != "at-2" {
+			t.Errorf("token after 26s = %q, want refreshed at-2", got)
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		// 6s round-trip with expires_in=35 leaves 29s <= 30s, so don't cache.
+		b := newTestBroker(&fakeMinter{}, &fakeEndpoint{expiresIn: `,"expires_in":35`, delay: 6 * time.Second})
+		mustToken(t, b, testSource())
+		if got := mustToken(t, b, testSource()); got != "at-2" {
+			t.Errorf("second token = %q, want uncached at-2", got)
+		}
+	})
+}
+
+func TestKeyNormalizationAndOrderSensitivity(t *testing.T) {
+	base := func() *ateapi.TokenExchangeSource {
+		s := testSource()
+		s.SubjectActorJwt.Audiences = []string{"https://sts-b.example.com", "https://sts-a.example.com"}
+		s.Resources = []string{"https://api.example.com/v2", "https://api.example.com/v1"}
+		s.Audiences = []string{"b.example.com", "a.example.com"}
+		s.AdditionalParameters = []*ateapi.FormEntry{{Key: "tag", Value: "first"}, {Key: "tag", Value: "second"}}
+		return s
+	}
+	for _, tt := range []struct {
+		name     string
+		mutate   func(*ateapi.TokenExchangeSource)
+		wantSame bool
+	}{
+		{name: "reordered subject JWT audiences", mutate: func(s *ateapi.TokenExchangeSource) {
+			s.SubjectActorJwt.Audiences = []string{"https://sts-a.example.com", "https://sts-b.example.com"}
+		}, wantSame: true},
+		{name: "reordered resources", mutate: func(s *ateapi.TokenExchangeSource) {
+			s.Resources = []string{"https://api.example.com/v1", "https://api.example.com/v2"}
+		}, wantSame: true},
+		{name: "reordered audiences", mutate: func(s *ateapi.TokenExchangeSource) {
+			s.Audiences = []string{"a.example.com", "b.example.com"}
+		}, wantSame: true},
+		{name: "reordered repeated additional parameters", mutate: func(s *ateapi.TokenExchangeSource) {
+			s.AdditionalParameters = []*ateapi.FormEntry{{Key: "tag", Value: "second"}, {Key: "tag", Value: "first"}}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			endpoint := &fakeEndpoint{expiresIn: `,"expires_in":900`}
+			b := newTestBroker(&fakeMinter{}, endpoint)
+			first := mustToken(t, b, base())
+			secondSrc := base()
+			tt.mutate(secondSrc)
+			second := mustToken(t, b, secondSrc)
+			if tt.wantSame && second != first {
+				t.Errorf("second token = %q, want cached %q", second, first)
+			}
+			if !tt.wantSame && second == first {
+				t.Errorf("second token = %q, want distinct token from %q", second, first)
+			}
+		})
+	}
+}
+
+func TestFollowerSurvivesLeaderCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		endpoint := &fakeEndpoint{gate: make(chan struct{})}
+		b := newTestBroker(&fakeMinter{}, endpoint)
+
+		leaderCtx, cancelLeader := context.WithCancel(t.Context())
+		leaderErr := make(chan error, 1)
+		go func() {
+			_, err := b.Token(leaderCtx, testActor, testSource())
+			leaderErr <- err
+		}()
+		synctest.Wait()
+
+		followerTok := make(chan string, 1)
+		go func() {
+			followerTok <- mustToken(t, b, testSource())
+		}()
+		synctest.Wait()
+
+		cancelLeader()
+		if err := <-leaderErr; status.Code(err) != codes.Canceled {
+			t.Fatalf("leader error = %v, want Canceled", err)
+		}
+		close(endpoint.gate)
+		if got := <-followerTok; got != "at-1" {
+			t.Errorf("follower token = %q, want at-1", got)
+		}
+		if n := endpoint.calls.Load(); n != 1 {
+			t.Errorf("%d exchanges, want 1", n)
+		}
+	})
 }

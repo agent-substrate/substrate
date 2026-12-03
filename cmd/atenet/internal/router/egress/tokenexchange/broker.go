@@ -82,14 +82,23 @@ func (b *Broker) Token(ctx context.Context, ref resources.ActorRef, src *ateapi.
 	if src.GetSubjectActorJwt() == nil {
 		return "", status.Error(codes.FailedPrecondition, "token exchange source has no subject_actor_jwt")
 	}
-	res := slices.Sorted(slices.Values(src.GetResources()))
-	auds := slices.Sorted(slices.Values(src.GetAudiences()))
-	scopes := slices.Sorted(slices.Values(src.GetScopes()))
+	subj := &ateapi.ActorJwtSource{
+		Audiences:         slices.Sorted(slices.Values(src.GetSubjectActorJwt().GetAudiences())),
+		ExpirationSeconds: src.GetSubjectActorJwt().GetExpirationSeconds(),
+	}
 	params := make([]FormEntry, 0, len(src.GetAdditionalParameters()))
 	for _, p := range src.GetAdditionalParameters() {
 		params = append(params, FormEntry{Key: p.GetKey(), Value: p.GetValue()})
 	}
-	key, err := tokenKey(ref, src, res, auds, scopes, params)
+	req := Request{
+		TokenURL:             src.GetTokenUrl(),
+		Resources:            slices.Sorted(slices.Values(src.GetResources())),
+		Audiences:            slices.Sorted(slices.Values(src.GetAudiences())),
+		Scopes:               slices.Sorted(slices.Values(src.GetScopes())),
+		RequestedTokenType:   src.GetRequestedTokenType(),
+		AdditionalParameters: params,
+	}
+	key, err := tokenKey(ref, subj, req)
 	if err != nil {
 		return "", err
 	}
@@ -104,7 +113,7 @@ func (b *Broker) Token(ctx context.Context, ref resources.ActorRef, src *ateapi.
 	ch := b.flight.DoChan(key, func() (any, error) {
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), exchangeTimeout)
 		defer cancel()
-		return b.exchange(ctx, key, ref, src, res, auds, scopes, params)
+		return b.exchange(ctx, key, ref, subj, req)
 	})
 	select {
 	case <-ctx.Done():
@@ -117,15 +126,19 @@ func (b *Broker) Token(ctx context.Context, ref resources.ActorRef, src *ateapi.
 	}
 }
 
-func (b *Broker) exchange(ctx context.Context, key string, ref resources.ActorRef, src *ateapi.TokenExchangeSource, res, auds, scopes []string, params []FormEntry) (string, error) {
+func (b *Broker) exchange(ctx context.Context, key string, ref resources.ActorRef, subj *ateapi.ActorJwtSource, req Request) (string, error) {
 	if token, ok := b.cached(key); ok {
 		return token, nil
 	}
-	subject, err := b.minter.Token(ctx, ref, src.GetSubjectActorJwt())
+	subject, err := b.minter.Token(ctx, ref, subj)
 	if err != nil {
-		// Convert bare context errors from the detached mint so callers get a
-		// retryable gRPC code rather than Unknown or caller-cancel Canceled.
-		if _, ok := status.FromError(err); !ok {
+		// Rewrite detached mint cancellations and bare context errors so
+		// codes.Canceled unambiguously means the caller canceled.
+		if st, ok := status.FromError(err); ok {
+			if st.Code() == codes.Canceled {
+				err = status.Error(codes.Unavailable, st.Message())
+			}
+		} else {
 			switch {
 			case errors.Is(err, context.DeadlineExceeded):
 				err = status.Error(codes.DeadlineExceeded, err.Error())
@@ -135,17 +148,10 @@ func (b *Broker) exchange(ctx context.Context, key string, ref resources.ActorRe
 		}
 		return "", fmt.Errorf("%w: %w", ErrMint, err)
 	}
-	token, err := b.client.Exchange(ctx, Request{
-		TokenURL:             src.GetTokenUrl(),
-		SubjectToken:         subject,
-		Resources:            res,
-		Audiences:            auds,
-		Scopes:               scopes,
-		RequestedTokenType:   src.GetRequestedTokenType(),
-		AdditionalParameters: params,
-	})
+	req.SubjectToken = subject
+	token, err := b.client.Exchange(ctx, req)
 	if err != nil {
-		return "", fmt.Errorf("exchanging a token for %s at %s: %w", ref, src.GetTokenUrl(), err)
+		return "", fmt.Errorf("exchanging a token for %s at %s: %w", ref, req.TokenURL, err)
 	}
 	if reuse := reuseFor(token); reuse > 0 {
 		b.tokens.Set(key, token.AccessToken, reuse)
@@ -167,22 +173,21 @@ func (b *Broker) cached(key string) (string, bool) {
 	return s, ok
 }
 
-func tokenKey(ref resources.ActorRef, src *ateapi.TokenExchangeSource, res, auds, scopes []string, params []FormEntry) (string, error) {
-	subj := src.GetSubjectActorJwt()
-	entries := make([]*tokenexchangepb.TokenCacheKey_FormEntry, len(params))
-	for i, p := range params {
+func tokenKey(ref resources.ActorRef, subj *ateapi.ActorJwtSource, req Request) (string, error) {
+	entries := make([]*tokenexchangepb.TokenCacheKey_FormEntry, len(req.AdditionalParameters))
+	for i, p := range req.AdditionalParameters {
 		entries[i] = &tokenexchangepb.TokenCacheKey_FormEntry{Key: p.Key, Value: p.Value}
 	}
 	raw, err := proto.MarshalOptions{Deterministic: true}.Marshal(&tokenexchangepb.TokenCacheKey{
 		Atespace:                    ref.Atespace,
 		ActorName:                   ref.Name,
-		TokenUrl:                    src.GetTokenUrl(),
-		SubjectJwtAudiences:         slices.Sorted(slices.Values(subj.GetAudiences())),
+		TokenUrl:                    req.TokenURL,
+		SubjectJwtAudiences:         subj.GetAudiences(),
 		SubjectJwtExpirationSeconds: subj.GetExpirationSeconds(),
-		Resources:                   res,
-		Audiences:                   auds,
-		Scopes:                      scopes,
-		RequestedTokenType:          src.GetRequestedTokenType(),
+		Resources:                   req.Resources,
+		Audiences:                   req.Audiences,
+		Scopes:                      req.Scopes,
+		RequestedTokenType:          req.RequestedTokenType,
 		AdditionalParameters:        entries,
 	})
 	if err != nil {
