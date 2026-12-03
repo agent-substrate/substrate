@@ -169,16 +169,17 @@ func wantDial(t *testing.T, res extproc.Result, err error, want string) {
 	if want == extproc.EgressDialName && hostOf(res) == "" {
 		t.Error("dial=name without a host; Envoy would dial the Host, port included")
 	}
-	_ = sniRulesOf(t, res)
 }
 
-func TestRequestLegReturnsPolicyMetadata(t *testing.T) {
+func TestRequestLegReturnsPolicyMetadataOnlyOnMITM(t *testing.T) {
 	policy := combined(
+		httpPolicy("api.example.com"),
 		httpsPolicy("*.example.org", "api.example.com"),
 		credentialInjectionPolicySample("auth.example.com"),
 		passthroughPolicy(ports(443), "foo.bar.com"),
 	)
 	h := policyHandler(policy)
+
 	res, err := h.HandleRequestHeaders(context.Background(), innerMetadata(extproc.EgressTLSMITMFilterChainName, "GET", "api.example.com", nil))
 	wantDial(t, res, err, extproc.EgressDialName)
 	want := []egresspolicy.SNIRule{
@@ -189,6 +190,13 @@ func TestRequestLegReturnsPolicyMetadata(t *testing.T) {
 	}
 	if got := sniRulesOf(t, res); !slices.Equal(got, want) {
 		t.Errorf("SNI rules = %v, want %v", got, want)
+	}
+
+	// Plain HTTP chain does not consume SNI rules metadata, so it must be omitted.
+	cleartextRes, err := h.HandleRequestHeaders(context.Background(), innerMetadata(extproc.EgressCleartextFilterChainName, "GET", "api.example.com", nil))
+	wantDial(t, cleartextRes, err, extproc.EgressDialName)
+	if _, ok := cleartextRes.DynamicMetadata.GetFields()[extproc.EgressPolicyMetadataNamespace]; ok {
+		t.Errorf("cleartext response unexpectedly included %q metadata", extproc.EgressPolicyMetadataNamespace)
 	}
 }
 

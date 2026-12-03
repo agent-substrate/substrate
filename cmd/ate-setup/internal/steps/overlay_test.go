@@ -1644,6 +1644,33 @@ func TestDockerfileImagePrebuiltNotPublished(t *testing.T) {
 	}
 }
 
+func TestPatchAtenetEgressPEPCacheTTL(t *testing.T) {
+	base, err := os.ReadFile((&config.Config{Root: repoRoot(t)}).Manifest("atenet-egress.yaml"))
+	if err != nil {
+		t.Fatalf("reading atenet-egress.yaml: %v", err)
+	}
+	for _, tc := range []struct {
+		name      string
+		ttl       time.Duration
+		wantValue string
+	}{
+		{name: "default 5s", ttl: config.DefaultEgressPEPCacheTTL, wantValue: `{"cache_enabled":true,"cache_ttl":"5s"}`},
+		{name: "zero disables cache", ttl: 0, wantValue: `{"cache_enabled":false,"cache_ttl":"0s"}`},
+		{name: "custom 15s", ttl: 15 * time.Second, wantValue: `{"cache_enabled":true,"cache_ttl":"15s"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patched, err := patchAtenetEgressPEPCacheTTL(base, tc.ttl)
+			if err != nil {
+				t.Fatalf("patchAtenetEgressPEPCacheTTL(%v) error = %v", tc.ttl, err)
+			}
+			wantLine := fmt.Sprintf(`value: '%s'`, tc.wantValue)
+			if !strings.Contains(string(patched), wantLine) {
+				t.Errorf("patched manifest missing %q", wantLine)
+			}
+		})
+	}
+}
+
 func TestPatchEnvoyDataplaneImage(t *testing.T) {
 	e := &Env{}
 	raw := []byte("containers:\n- name: envoy\n  image: ${ENVOY_DATAPLANE_IMAGE}\n")

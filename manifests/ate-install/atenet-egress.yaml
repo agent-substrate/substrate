@@ -303,14 +303,14 @@ data:
                       text_format_source:
                         inline_string: "%FILTER_STATE(dev.ate.policy.egress.hash.not_shared:PLAIN)%"
                       omit_empty_values: true
-                  # Store initial timestamp of the policy retrieval. Does not affect pool selection.
+                  # Store initial Unix epoch timestamp (seconds) of the policy retrieval. Does not affect pool selection.
                   - object_key: dev.ate.egress.policy.created_at
                     factory_key: envoy.string
                     skip_if_empty: true
                     shared_with_upstream: ONCE
                     format_string:
                       text_format_source:
-                        inline_string: "%EMIT_TIME%"
+                        inline_string: "%EMIT_TIME(%s)%"
               - name: envoy.filters.http.router
                 typed_config:
                   "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
@@ -579,9 +579,14 @@ data:
                   dynamic_module_config:
                     name: envoy_substrate_egress_policy
                   filter_name: envoy_substrate_egress_pep
-              # Every request on this chain is authorized against the actor's
-              # EgressPolicy by the same sidecar; the actor comes from the filter
-              # state the CONNECT leg set, never from a header.
+                  filter_config:
+                    "@type": type.googleapis.com/google.protobuf.StringValue
+                    value: '{"cache_enabled":true,"cache_ttl":"5s"}'
+              # Requests not handled locally by envoy_substrate_egress_pep
+              # (stale policy, rules with effects, upgrades, or Host != SNI)
+              # are authorized against the actor's EgressPolicy by the sidecar;
+              # the actor comes from the filter state the CONNECT leg set,
+              # never from a header.
               - name: envoy.filters.http.composite
                 typed_config:
                   "@type": type.googleapis.com/envoy.extensions.filters.http.composite.v3.Composite

@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -28,9 +28,8 @@
 //! atunnel to open a new CONNECT tunnel to pick up updated policy. Meanwhile if the policy has changed than all
 //! subsequent requests will go to ext_proc for enforcement. 
 
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use chrono::{DateTime, Utc};
 use envoy_proxy_dynamic_modules_rust_sdk::{
   abi::{
     envoy_dynamic_module_type_filter_state_life_span,
@@ -85,7 +84,11 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for EgressPolicyRefreshFilter {
 
     if same_hash {
       // If policy did not change, update the timestamp so it can be used for the next TTL duration.
-      let now = DateTime::<Utc>::from(SystemTime::now()).to_rfc3339();
+      let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+        .to_string();
       envoy_filter.set_filter_state_value(
         ATE_EGRESS_POLICY_CREATED_AT,
         now.as_bytes(),
@@ -149,7 +152,7 @@ mod tests {
           && *stream_sharing == envoy_dynamic_module_type_filter_state_stream_sharing::None
           && std::str::from_utf8(value)
             .ok()
-            .and_then(|s| s.parse::<DateTime<Utc>>().ok())
+            .and_then(|s| s.parse::<u64>().ok())
             .is_some()
       })
       .times(1)

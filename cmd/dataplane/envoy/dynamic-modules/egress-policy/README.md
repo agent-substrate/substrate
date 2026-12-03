@@ -92,15 +92,15 @@ metrics:
 
 | Metric | Type | Description |
 |---|---|---|
-| `ate_egress.cache_hit` | Counter | Number of times cached policy was used for local enforcement. |
-| `ate_egress.cache_miss` | Counter | Number of times cached policy was stale. |
-| `ate_egress.allowed` | Counter | Number of requests allowed by local enforcement. |
-| `ate_egress.rejected` | Counter | Number of requests rejected by local enforcement. |
-| `ate_egress.has_effects` | Counter | Number of requests that had effects configured by policy. |
+| `ate_egress.cache_hit` | Counter | Number of requests that found a fresh cached policy. |
+| `ate_egress.cache_miss` | Counter | Number of requests whose cached policy was missing or stale. |
+| `ate_egress.allowed` | Counter | Number of requests allowed locally by Envoy (skipping `ext_proc`). |
+| `ate_egress.rejected` | Counter | Number of requests rejected locally by Envoy (nested `CONNECT`). |
+| `ate_egress.has_effects` | Counter | Number of requests matching a rule with effects, deferred to `ext_proc`. |
 
 The policy refresh HTTP filter (`envoy_substrate_egress_policy_refresh`) defines the following
 metrics:
 
 | Metric | Type | Description |
 |---|---|---|
-| `ate_egress.policy_change_for_active_connection` | Counter | Number of times policy has changed for an active connection. |
+| `ate_egress.policy_change_for_active_connection` | Counter | Number of `ext_proc` requests on active connections where the refreshed policy hash differed from the tunnel's initial policy hash. |

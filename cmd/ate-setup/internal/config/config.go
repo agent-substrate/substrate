@@ -61,6 +61,10 @@ const (
 // DefaultRolloutTimeout is the default wait timeout for workload rollouts.
 const DefaultRolloutTimeout = 60 * time.Second
 
+// DefaultEgressPEPCacheTTL is the default local policy cache TTL for Envoy's
+// egress PEP filter.
+const DefaultEgressPEPCacheTTL = 5 * time.Second
+
 // Size10PostgresPoolParams is appended to the bundled read/write connection on
 // size10 clusters. pgxpool defaults MaxConns to max(4, runtime.NumCPU()), which
 // under-uses the size10 server's raised max_connections; pinning the pool makes
@@ -226,6 +230,14 @@ type Config struct {
 
 	// EnvoyConcurrency overrides --concurrency on the envoy container in atenet-egress.
 	EnvoyConcurrency int
+
+	// EgressPEPCacheTTL sets the local policy cache TTL for Envoy's
+	// envoy_substrate_egress_pep filter (ATE_EGRESS_PEP_CACHE_TTL). Zero
+	// disables local caching so every MITM request goes to ext_proc.
+	EgressPEPCacheTTL time.Duration
+	// EgressPEPCacheTTLSet records whether EgressPEPCacheTTL was explicitly
+	// supplied rather than left at the zero value of a struct literal.
+	EgressPEPCacheTTLSet bool
 
 	// ClusterSize is the footprint profile (ATE_INSTALL_CLUSTER_SIZE): size0
 	// or size10.

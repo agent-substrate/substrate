@@ -30,6 +30,15 @@ pub const ATE_POLICY_EGRESS_NAMESPACE: &str = "dev.ate.policy.egress";
 /// Dynamic metadata key under [`ATE_POLICY_EGRESS_NAMESPACE`] holding the serialized policy JSON.
 pub const ATE_POLICY_JSON_KEY: &str = "policy_json";
 
+/// ASCII-lowercases a hostname and strips one trailing dot, as the gateway does.
+pub fn normalize_hostname(hostname: &str) -> String {
+  let lower = hostname.to_ascii_lowercase();
+  match lower.strip_suffix('.') {
+    Some(stripped) => stripped.to_owned(),
+    None => lower,
+  }
+}
+
 /// The SNI rules for a connection.
 #[derive(Debug, Default, Deserialize, PartialEq, Eq, Hash)]
 pub struct EgressPolicy {

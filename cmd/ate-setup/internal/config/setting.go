@@ -170,6 +170,11 @@ var Registry = []Setting{
 			"(requires --atenet-dataplane=envoy)",
 	},
 	{
+		Key: "atenet.egress.pepCacheTTL", Env: "ATE_EGRESS_PEP_CACHE_TTL",
+		Flag: "egress-pep-cache-ttl", Kind: KindDuration, Default: DefaultEgressPEPCacheTTL.String(),
+		Usage: "Local policy cache TTL for Envoy's egress PEP filter in whole seconds; 0s disables local caching",
+	},
+	{
 		Key: "atenet.router.skip", Env: "ATE_INSTALL_NO_ATENET_ROUTER", Flag: "no-atenet-router",
 		Kind: KindBool, Default: "false",
 		Usage: "Do not install atenet-router. Not implemented yet: ate-setup rejects it",

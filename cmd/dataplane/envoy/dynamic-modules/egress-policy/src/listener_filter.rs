@@ -19,7 +19,7 @@ use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyListenerFilterConfig, ListenerFilter, ListenerFilterConfig,
 };
 use crate::constants::{ATE_POLICY_EGRESS_HASH, SNI_MODE_MITM};
-use crate::egress_policy::EgressPolicy;
+use crate::egress_policy::{normalize_hostname, EgressPolicy};
 use crate::egress_policy_store::GlobalEgressPolicyStore;
 
 /// Filter state this filter writes the chosen chain name to.
@@ -46,15 +46,6 @@ const TRANSPORT_TLS: &str = "tls";
 /// Transport protocol Envoy assumes when no inspector detected one.
 const TRANSPORT_RAW_BUFFER: &str = "raw_buffer";
 
-/// ASCII-lowercases an SNI and strips one trailing dot, as the gateway does.
-fn normalize_sni(sni: &str) -> String {
-  let lower = sni.to_ascii_lowercase();
-  match lower.strip_suffix('.') {
-    Some(stripped) => stripped.to_owned(),
-    None => lower,
-  }
-}
-
 /// Returns the verdict from the transport alone, or None for TLS, which is
 /// decided by SNI. Unknown transports are denied.
 pub fn transport_verdict(transport: Option<&str>) -> Option<&'static str> {
@@ -70,7 +61,7 @@ pub fn tls_verdict(policy: Option<&EgressPolicy>, sni: Option<&str>) -> &'static
   let (Some(policy), Some(sni)) = (policy, sni) else {
     return ATE_EGRESS_FILTER_CHAIN_DENIED;
   };
-  let hostname = normalize_sni(sni);
+  let hostname = normalize_hostname(sni);
   match policy
     .rules
     .iter()
@@ -175,13 +166,13 @@ mod tests {
   }
 
   #[test]
-  fn test_normalize_sni() {
-    assert_eq!(normalize_sni("API.Example.COM."), "api.example.com");
-    assert_eq!(normalize_sni("api.example.com"), "api.example.com");
+  fn test_normalize_hostname() {
+    assert_eq!(normalize_hostname("API.Example.COM."), "api.example.com");
+    assert_eq!(normalize_hostname("api.example.com"), "api.example.com");
     // One trailing dot, not every one.
-    assert_eq!(normalize_sni("api.example.com.."), "api.example.com.");
+    assert_eq!(normalize_hostname("api.example.com.."), "api.example.com.");
     // Only ASCII folds: U+212A KELVIN SIGN stays itself and cannot become "k".
-    assert_eq!(normalize_sni("\u{212A}.example.com"), "\u{212A}.example.com");
+    assert_eq!(normalize_hostname("\u{212A}.example.com"), "\u{212A}.example.com");
   }
 
   #[test]

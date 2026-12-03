@@ -56,6 +56,7 @@ impl EgressPolicyStore {
   }
 
   /// Removes the policy under `key` and returns it, or `None` if not present.
+  #[cfg(test)]
   pub fn remove(&mut self, key: u64) -> Option<Rc<EgressPolicy>> {
     self.policies.remove(&key)
   }
