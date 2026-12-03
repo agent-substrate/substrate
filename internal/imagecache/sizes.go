@@ -14,9 +14,9 @@
 
 package imagecache
 
-// Size accounting and last-use recording: the data foundations for cache
-// eviction. Both facts live in the filesystem — a per-layer "allocated" file
-// and the image record's mtime — so they survive atelet restarts without
+// Size accounting and last-use recording are the data foundations for cache
+// eviction. Both facts live in the filesystem, in a per-layer "allocated" file
+// and the image record's mtime, so they survive atelet restarts without
 // in-memory state.
 
 import (
@@ -36,11 +36,11 @@ import (
 )
 
 // statBlockSize is the size of one st_blocks unit. Linux and macOS count
-// st_blocks in 512-byte units, not in the filesystem's block size.
+// st_blocks in 512-byte units, whatever the filesystem's own block size.
 const statBlockSize = 512
 
 // allocatedUnknown stands in for a layer's allocated bytes when unpack
-// couldn't measure every entry, so no allocated file is written and the lazy
+// couldn't measure every entry. No allocated file is written, so the lazy
 // backfill measures the layer later.
 const allocatedUnknown = -1
 
@@ -189,7 +189,10 @@ func walkLayerSize(layerDir string) (int64, error) {
 
 // allocatedBytes sums the disk blocks allocated to every entry in root,
 // directories included. A file with several hard links counts once. GC
-// compares the result with statfs, so it sums allocated blocks.
+// compares the result with statfs, so it sums allocated blocks. It assumes
+// st_blocks counts blocks before writeback, as ext4, XFS and btrfs do. On
+// ZFS a file written moments ago can read low. On compressed btrfs st_blocks
+// counts uncompressed bytes, so the total reads high.
 //
 // It reads directories through root, because root.FS() rejects names that
 // are not valid UTF-8 and tar allows them. An entry it can't read is skipped,

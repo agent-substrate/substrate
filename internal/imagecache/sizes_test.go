@@ -76,8 +76,8 @@ func TestLayerSizeRecordedAndBackfilled(t *testing.T) {
 		t.Errorf("recorded size = %d, want >= 4096 (content bytes)", recorded)
 	}
 
-	// Backfill: delete the allocated file (simulating a layer from an older
-	// atelet) and backdate the dir, since the delete itself bumps its mtime.
+	// Simulate a layer from an older atelet. Delete the allocated file, then
+	// backdate the dir, since the delete itself bumps its mtime.
 	if err := os.Remove(sizePath); err != nil {
 		t.Fatal(err)
 	}
@@ -107,20 +107,20 @@ func TestLayerSizeRecordedAndBackfilled(t *testing.T) {
 		t.Errorf("SaveMeasuredSizes left the layer dir mtime at %v, want it bumped", after.ModTime())
 	}
 
-	// Corrupt size file: healed the same way as a missing one.
+	// A corrupt allocated file is healed the same way as a missing one.
 	if err := os.WriteFile(sizePath, []byte("not-a-number\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	repaired, err := store.layerSize(img.LayerDirs[0])
 	if err != nil {
-		t.Fatalf("layerSize on corrupt size file: %v", err)
+		t.Fatalf("layerSize on a corrupt allocated file: %v", err)
 	}
 	store.SaveMeasuredSizes()
 	if repaired < 4096 {
 		t.Errorf("layerSize = %d, want >= 4096: corrupt file not healed by backfill", repaired)
 	}
 	if b, _ := os.ReadFile(sizePath); strings.TrimSpace(string(b)) == "not-a-number" {
-		t.Error("backfill did not overwrite the corrupt size file")
+		t.Error("the backfill did not overwrite the corrupt allocated file")
 	}
 
 	if total, err := store.CacheSize(); err != nil || total < refilled {
@@ -222,6 +222,9 @@ func unpackAllocated(t *testing.T, entries []tarEntry) int64 {
 	_, allocated, err := unpackLayer(context.Background(), bytes.NewReader(buildTar(t, entries)), root)
 	if err != nil {
 		t.Fatalf("unpackLayer: %v", err)
+	}
+	if allocated == allocatedUnknown {
+		t.Fatal("unpackLayer could not measure the tree")
 	}
 	return allocated
 }
@@ -332,9 +335,10 @@ func writeOneByteFiles(t *testing.T, dir string, count int) {
 	}
 }
 
-// TestAllocatedBytesCountsBlocks checks that allocatedBytes counts allocated
-// blocks, not file sizes. Each 1-byte file takes a whole block, so the
-// allocated total is far above the bytes written.
+// TestAllocatedBytesCountsBlocks checks that allocatedBytes sums allocated
+// blocks. Each 1-byte file takes a whole block, so the total is far above
+// the bytes written. Matching statBlocks also checks directory blocks on
+// filesystems that allocate them.
 func TestAllocatedBytesCountsBlocks(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -386,11 +390,6 @@ func TestAllocatedBytesCountsBlocks(t *testing.T) {
 			}
 			if got <= written {
 				t.Errorf("allocatedBytes = %d, want more than the %d bytes written", got, written)
-			}
-			if dirs == 0 {
-				t.Log("this filesystem allocates no blocks for directories, so directory blocks aren't checked")
-			} else if got-files != dirs {
-				t.Errorf("directory blocks counted = %d, want %d", got-files, dirs)
 			}
 		})
 	}

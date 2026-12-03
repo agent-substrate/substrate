@@ -68,9 +68,12 @@ anywhere.
       fs/                            the unpacked layer tree (an overlay lowerdir)
       whiteouts.json                 whiteout state recorded at unpack time
       finalized                      marker written by FinalizeLayer (consumer side)
-      size                           byte count recorded at unpack (lazily
+      allocated                      disk blocks the fs tree allocates, in
+                                     bytes, recorded at unpack (lazily
                                      backfilled for older layers), so sizing
                                      the pool never walks trees
+      size                           tar-stream length, still written so an
+                                     older atelet finds it after a rollback
   layers/sha256/.tmp-*/              in-flight unpack (swept at startup)
   layers/sha256/.rm-*/               retired by eviction, awaiting async
                                      removal (swept at startup)
@@ -207,6 +210,14 @@ shared volume and an uncapped target would evict the whole cache trying
 to fix disk pressure it didn't cause. `--image-cache-gc-dry-run`
 computes and logs every decision while mutating nothing: the
 recommended way to soak the policy on a live fleet.
+
+The `allocated` files measure each layer's `fs` tree. They leave out the
+layer's own directory and metadata files, a few KiB per layer. They also leave
+out parent directories that `FinalizeLayer` creates later for whiteouts, a few
+KiB on a layer of only whiteouts. They assume `st_blocks` counts blocks before
+writeback, as ext4, XFS and btrfs do. On ZFS a layer measured right after
+unpack can read low. On compressed btrfs `st_blocks` counts uncompressed
+bytes, so a layer reads high.
 
 A layer with no `allocated` file, from an older atelet, is measured during
 the pass without writing, and its file is written after eviction. Writing

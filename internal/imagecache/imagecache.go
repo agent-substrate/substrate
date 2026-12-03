@@ -87,8 +87,8 @@ const (
 	layerWhiteoutsFileName   = "whiteouts.json"
 	layerFinalizedMarkerName = "finalized"
 	// layerSizeFileName holds the layer's tar-stream length. Only older
-	// atelets read it; it's still written so a rollback doesn't walk
-	// every layer.
+	// atelets read it. It's still written so a rollback doesn't walk every
+	// layer.
 	layerSizeFileName = "size"
 	// layerAllocatedFileName holds the disk blocks the layer's tree
 	// allocates, in bytes, recorded at unpack so sizing the pool never
@@ -839,18 +839,19 @@ func (s *Store) unpackLayerToPool(ctx context.Context, diffID v1.Hash, layer v1.
 		// unverified content never enters the pool.
 		return err
 	}
-	// Non-fatal: a missing allocated file is recovered by layerSize's
-	// backfill, so a metadata write must not discard a successful unpack.
+	// A failed write isn't fatal, because layerSize's backfill recovers a
+	// missing allocated file. A metadata write must not discard a successful
+	// unpack.
 	if allocated != allocatedUnknown {
 		if err := os.WriteFile(filepath.Join(tmp, layerAllocatedFileName), []byte(strconv.FormatInt(allocated, 10)+"\n"), 0o600); err != nil {
-			slog.WarnContext(ctx, "Failed to record layer's allocated bytes; will backfill lazily",
+			slog.WarnContext(ctx, "Failed to record a layer's allocated bytes. The next GC pass measures it",
 				slog.String("diffid", diffID.String()), slog.Any("err", err))
 		}
 	}
 	// Only older atelets read size, after a rollback. Without it they walk the
 	// layer once.
 	if err := os.WriteFile(filepath.Join(tmp, layerSizeFileName), []byte(strconv.FormatInt(size, 10)+"\n"), 0o600); err != nil {
-		slog.WarnContext(ctx, "Failed to record layer's tar-stream size for older atelets",
+		slog.WarnContext(ctx, "Failed to record a layer's tar-stream size for older atelets",
 			slog.String("diffid", diffID.String()), slog.Any("err", err))
 	}
 

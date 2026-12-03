@@ -375,11 +375,12 @@ func unpackLayer(ctx context.Context, tarData io.Reader, root *os.Root) (*whiteo
 	}
 
 	// Measure before the restore pass, which can leave directories
-	// unreadable to atelet. Every directory is readable here, so a skip
-	// means a failure, such as running out of file descriptors.
+	// unreadable to atelet. Every directory is readable here, so any skip is
+	// a failure. The temporary directory's name includes the diffID.
 	allocated, err := allocatedBytes(root)
 	if err != nil {
-		slog.WarnContext(ctx, "Could not measure every entry of the unpacked layer; its size will be measured on the next GC pass")
+		slog.WarnContext(ctx, "Could not measure every entry of an unpacked layer. The next GC pass measures it",
+			slog.String("dir", root.Name()), slog.Any("err", err))
 		allocated = allocatedUnknown
 	}
 
