@@ -158,7 +158,7 @@ func deleteUnprovisionedRecords(ctx context.Context, volumeStore externalVolumeS
 		volumeRef := provisionedExternalVolumeRef(actor, vol.GetName())
 		record, err := volumeStore.GetExternalVolume(ctx, volumeRef)
 		if err == nil && record.GetStatus().GetCsi() == nil {
-			_, err = volumeStore.DeleteExternalVolume(ctx, volumeRef, store.Precondition{UID: record.GetMetadata().GetUid()})
+			_, err = volumeStore.DeleteExternalVolume(ctx, volumeRef, store.PreconditionFrom(record))
 		}
 		if err != nil && !errors.Is(err, store.ErrNotFound) {
 			slog.WarnContext(ctx, "Could not delete the ExternalVolume recorded for a deleted actor", slog.String("external_volume", volumeRef.String()), slog.Any("error", err))
@@ -323,8 +323,9 @@ func deleteActorVolumes(ctx context.Context, registry VolumePluginRegistry, scLi
 				slog.WarnContext(ctx, "Volume not found during delete, assuming already deleted", slog.String("volume_id", volID))
 			}
 		}
-		// The UID keeps a namesake created since the read from being deleted.
-		if _, err := volumeStore.DeleteExternalVolume(ctx, volumeRef, store.Precondition{UID: record.GetMetadata().GetUid()}); err != nil && !errors.Is(err, store.ErrNotFound) {
+		// The precondition keeps a record changed or recreated since the read
+		// from being deleted.
+		if _, err := volumeStore.DeleteExternalVolume(ctx, volumeRef, store.PreconditionFrom(record)); err != nil && !errors.Is(err, store.ErrNotFound) {
 			errs = append(errs, fmt.Errorf("failed to delete ExternalVolume %s: %w", volumeRef, err))
 		}
 	}
