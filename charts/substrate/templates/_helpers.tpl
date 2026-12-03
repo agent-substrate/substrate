@@ -72,16 +72,6 @@ consumption as ATE_API_ENDPOINT / --ateapi-address:
 {{- printf "dns:///%s.%s.svc:443" (include "substrate.fullname" (list "api" .)) .Release.Namespace -}}
 {{- end -}}
 
-{{/*
-Plaintext HTTP URL that clients use to reach atenet-router.
-
-  {{ include "substrate.atenetRouter.url" . }}
-    -> http://<release>-atenet-router.<namespace>.svc:80
-*/}}
-{{- define "substrate.atenetRouter.url" -}}
-{{- printf "http://%s.%s.svc:80" (include "substrate.fullname" (list "atenet-router" .)) .Release.Namespace -}}
-{{- end -}}
-
 {{- define "substrate.postgres.readWriteSecretName" -}}
 {{- .Values.postgres.readWriteConnectionStringSecretRef.name -}}
 {{- end -}}
@@ -216,13 +206,13 @@ Use the "<none>" sentinel with a ko:// registry to emit refs without a tag, so
 {{/*
 Rewrite a full image reference ({registry}/{path}:{tag}) onto global.imageRegistry.
 
-The `images.*` values are single-string references, some digest-pinned, so the
-mirror knob has to edit the string. The first path segment is a registry only when
+Full image references, such as objectStorePlugin.image, are single strings,
+some digest-pinned, so the mirror knob has to edit the string. The first path segment is a registry only when
 it contains "." or ":" (the containerd rule); otherwise the reference is
 docker.io-implied and the mirror is prefixed. The repository path is preserved
 either way, so a mirror copies images under their existing paths.
 
-Usage: {{ include "substrate.thirdPartyImage" (list .Values.images.agentgateway .) }}
+Usage: {{ include "substrate.thirdPartyImage" (list .Values.objectStorePlugin.image .) }}
 */}}
 {{- define "substrate.thirdPartyImage" -}}
 {{- $ref := index . 0 -}}
@@ -261,70 +251,6 @@ definition so the fallback cannot drift between pods.
 {{- ((.Values.global).imagePullPolicy) | default "IfNotPresent" -}}
 {{- end -}}
 
-
-{{/*
-The egress gateway's credential providers as a JSON list of {name, address,
-cacheTtl}: the bundled k8s.io provider when credentialProvider.enabled, then
-atenetEgress.extraCredentialProviders, validated.
-*/}}
-{{- define "substrate.credentialProviderList" -}}
-{{- $providers := list -}}
-{{- if .Values.credentialProvider.enabled -}}
-{{- $providers = append $providers (dict "name" "k8s.io" "address" (printf "%s.%s.svc:50051" (include "substrate.fullname" (list "k8s-credential-provider" .)) .Release.Namespace)) -}}
-{{- end -}}
-{{- $seen := dict -}}
-{{- range .Values.atenetEgress.extraCredentialProviders -}}
-{{- if not .name -}}
-{{- fail "atenetEgress.extraCredentialProviders: each provider needs a name" -}}
-{{- end -}}
-{{- $unknown := omit . "name" "address" "cacheTtl" -}}
-{{- if $unknown -}}
-{{- fail (printf "atenetEgress.extraCredentialProviders: %s has unknown keys %s; allowed keys are name, address and cacheTtl" .name (keys $unknown | sortAlpha | join ", ")) -}}
-{{- end -}}
-{{- if eq .name "k8s.io" -}}
-{{- fail "atenetEgress.extraCredentialProviders: k8s.io is the bundled provider; set credentialProvider.enabled instead" -}}
-{{- end -}}
-{{- if hasKey $seen .name -}}
-{{- fail (printf "atenetEgress.extraCredentialProviders: duplicate name %q" .name) -}}
-{{- end -}}
-{{- if not (regexMatch "^[^:]+:[0-9]+$" (.address | default "")) -}}
-{{- fail (printf "atenetEgress.extraCredentialProviders: %s needs an address as host:port" .name) -}}
-{{- end -}}
-{{- if and (hasKey . "cacheTtl") (not (regexMatch "^([0-9]+(ns|us|ms|s|m|h))+$" (toString .cacheTtl))) -}}
-{{- fail (printf "atenetEgress.extraCredentialProviders: %s needs cacheTtl in whole ns, us, ms, s, m or h, like 30s or 0s" .name) -}}
-{{- end -}}
-{{- $_ := set $seen .name true -}}
-{{- if and (hasKey . "cacheTtl") (ne $.Values.atenetDataPlane "agentgateway") -}}
-{{- fail (printf "atenetEgress.extraCredentialProviders: %s sets cacheTtl, which only atenetDataPlane=agentgateway supports" .name) -}}
-{{- end -}}
-{{- $providers = append $providers (pick . "name" "address" "cacheTtl") -}}
-{{- end -}}
-{{- toJson $providers -}}
-{{- end -}}
-
-{{/*
-The agentgateway egress gateway's credentialProviders. Renders nothing when
-there are none, so every injection fails closed.
-*/}}
-{{- define "substrate.credentialProviders" -}}
-{{- $providers := include "substrate.credentialProviderList" . | fromJsonArray -}}
-{{- if $providers -}}
-credentialProviders:
-{{- range $providers }}
-- uriAuthority: {{ .name | quote }}
-  {{- if hasKey . "cacheTtl" }}
-  cacheTtl: {{ .cacheTtl | quote }}
-  {{- end }}
-  target:
-    host: {{ .address | quote }}
-    policies:
-      backendTLS:
-        cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-        key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-        root: /run/servicedns.podcert.ate.dev/trust-bundle.pem
-{{- end }}
-{{- end }}
-{{- end -}}
 
 {{/*
 The labels of a pod template: the app selector label, the chart-wide

@@ -15,7 +15,7 @@
 # limitations under the License.
 
 # Build the chart images into the local registry of a kind cluster that
-# hack/create-kind-cluster.sh created, and install the four charts with the
+# hack/create-kind-cluster.sh created, and install the three charts with the
 # values of one scenario in charts/scenarios, and optionally an overlay.
 set -o errexit -o nounset -o pipefail
 
@@ -32,8 +32,8 @@ usage() {
   echo "  DOCKER_BUILD_FLAGS  Extra docker buildx build flags for envoy-dataplane."
   echo "  VALUES_OVERLAY      Directory of values files applied after the scenario's,"
   echo "                      such as hack/e2e-chart-values (default: none)."
-  echo "  ATE_PREVIEW         Comma-separated preview gates for the substrate and"
-  echo "                      substrate-atelet releases, or ALL (default: none)."
+  echo "  ATE_PREVIEW         Comma-separated preview gates for the substrate-dataplane"
+  echo "                      and substrate releases, or ALL (default: none)."
 }
 if [[ $# -lt 1 || "$1" == -h || "$1" == --help ]]; then
   usage >&2
@@ -78,25 +78,26 @@ values() {
   done
 }
 
-helm upgrade --install substrate-crds ./charts/substrate-crds
 ate_setup create podcertificate-controller-cas
 # shellcheck disable=SC2046 # values prints whole flags, and paths have no spaces.
-helm upgrade --install substrate-podcert ./charts/substrate-podcert \
+helm upgrade --install substrate-base ./charts/substrate-base \
   --namespace podcertificate-controller-system --create-namespace --wait \
-  $(values substrate-podcert) "${IMAGE_FLAGS[@]}"
+  $(values substrate-base) "${IMAGE_FLAGS[@]}"
 
 hack/install-postgres.sh --kind
 hack/install-rustfs.sh
 
-# shellcheck disable=SC2046
-helm upgrade --install substrate-atelet ./charts/substrate-atelet --namespace ate-system \
-  $(values substrate-atelet) "${IMAGE_FLAGS[@]}" ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"}
-
+# The egress gateway in substrate-dataplane mounts the actor identity CA
+# certificates and the egress MITM CA, so these go first.
 ate_setup create actor-id-ca-pool
 ate_setup create actor-id-ca-certs
 ate_setup create jwt-authority-pool
 ate_setup create egress-mitm-ca-pool
 ate_setup create api-authentication-config
+
+# shellcheck disable=SC2046
+helm upgrade --install substrate-dataplane ./charts/substrate-dataplane --namespace ate-system \
+  $(values substrate-dataplane) "${IMAGE_FLAGS[@]}" ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"}
 
 # shellcheck disable=SC2046
 helm upgrade --install substrate ./charts/substrate --namespace ate-system \

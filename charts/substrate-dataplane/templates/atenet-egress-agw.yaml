@@ -1,0 +1,169 @@
+{{/*
+Copyright 2026 The Agent Substrate Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+
+{{- if eq (include "substrate.atenetDataPlane" .) "agentgateway" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+  namespace: {{ .Release.Namespace }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "substrate.fullname" (list "atenet-egress-agentgateway-substrate-config" .) }}
+  namespace: {{ .Release.Namespace }}
+# files/atenet-egress-agw-config.yaml holds the data, rendered with tpl.
+data:
+{{ tpl (.Files.Get "files/atenet-egress-agw-config.yaml") . | trimSuffix "\n" | indent 2 }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: atenet-egress
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: atenet-egress
+  template:
+    metadata:
+      labels:
+        {{- include "substrate.podLabels" (list "atenet-egress" dict .) | nindent 8 }}
+      {{- with include "substrate.podAnnotations" (list dict .) }}
+      annotations:
+        {{- . | nindent 8 }}
+      {{- end }}
+    spec:
+      serviceAccountName: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+      automountServiceAccountToken: false
+      securityContext:
+        sysctls:
+        - name: net.ipv4.ip_unprivileged_port_start
+          value: "0"
+      terminationGracePeriodSeconds: 60
+      {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
+      containers:
+      - name: agentgateway
+        image: {{ include "substrate.thirdPartyImage" (list .Values.images.agentgateway .) }}
+        resources:
+{{ toYaml .Values.atenetEgress.resources | indent 10 }}
+        args:
+        - -f
+        - /etc/agentgateway/config.yaml
+        env:
+        - name: POD_IP
+          valueFrom:
+            fieldRef:
+              fieldPath: status.podIP
+        - name: RUST_LOG
+          value: {{ .Values.atenetEgress.logLevel | quote }}
+        ports:
+        - name: https
+          containerPort: 8443
+        - name: readiness
+          containerPort: 15021
+        - name: stats
+          containerPort: 15020
+        readinessProbe:
+          httpGet:
+            path: /healthz/ready
+            port: readiness
+          periodSeconds: 10
+        startupProbe:
+          failureThreshold: 60
+          httpGet:
+            path: /healthz/ready
+            port: readiness
+          periodSeconds: 1
+        volumeMounts:
+        - name: egress-mitm
+          mountPath: /run/egress-mitm
+          readOnly: true
+        - name: config
+          mountPath: /etc/agentgateway
+          readOnly: true
+        - name: servicedns
+          mountPath: /run/servicedns.podcert.ate.dev
+          readOnly: true
+        - name: podidentity
+          mountPath: /run/podidentity.podcert.ate.dev
+          readOnly: true
+        - name: actor-id-ca-certs
+          mountPath: /run/actor-id-ca-certs
+          readOnly: true
+      volumes:
+      - name: egress-mitm
+        secret:
+          secretName: egress-mitm-ca-pool
+          items:
+          - key: tls.crt
+            path: tls.crt
+          - key: tls.key
+            path: tls.key
+      - name: config
+        configMap:
+          name: {{ include "substrate.fullname" (list "atenet-egress-agentgateway-substrate-config" .) }}
+      - name: servicedns
+        projected:
+          sources:
+          - podCertificate:
+              signerName: servicedns.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: credential-bundle.pem
+          - clusterTrustBundle:
+              signerName: servicedns.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: trust-bundle.pem
+      - name: podidentity
+        projected:
+          sources:
+          - podCertificate:
+              signerName: podidentity.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: credential-bundle.pem
+          - clusterTrustBundle:
+              signerName: podidentity.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: trust-bundle.pem
+      - name: actor-id-ca-certs
+        secret:
+          secretName: actor-id-ca-certs
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  type: ClusterIP
+  ipFamilyPolicy: PreferDualStack
+  selector:
+    app: atenet-egress
+  ports:
+  - name: https
+    port: 443
+    targetPort: https
+    protocol: TCP
+{{- end }}

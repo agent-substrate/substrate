@@ -19,40 +19,14 @@ templates:
 - ate-controller.yaml
 - ate-idp-server.yaml
 - k8s-credential-provider.yaml
-- atenet-router.yaml
-- atenet-egress.yaml
-- atenet-router-envoy.yaml
-- atenet-egress-envoy.yaml
 release:
   name: substrate
   namespace: ate-system
 set:
-  atenetDataPlane: envoy
   ateApi.snapshotLocation: gs://snapshots/
 tests:
-- it: adds podLabels and podAnnotations to every pod with the envoy data plane
+- it: adds podLabels and podAnnotations to every pod
   set:
-    podLabels:
-      example.com/tenant: team-a
-    podAnnotations:
-      example.com/owner: platform
-  documentSelector:
-    path: kind
-    value: Deployment
-    skipEmptyTemplates: true
-    matchMany: true
-  asserts:
-  - isSubset:
-      path: spec.template.metadata.labels
-      content:
-        example.com/tenant: team-a
-  - isSubset:
-      path: spec.template.metadata.annotations
-      content:
-        example.com/owner: platform
-- it: adds podLabels and podAnnotations to every pod with the agentgateway data plane
-  set:
-    atenetDataPlane: agentgateway
     podLabels:
       example.com/tenant: team-a
     podAnnotations:
@@ -107,7 +81,7 @@ tests:
   set:
     podAnnotations:
       prometheus.io/port: "9999"
-  template: atenet-router-envoy.yaml
+  template: ate-api-server.yaml
   documentSelector:
     path: kind
     value: Deployment
@@ -119,7 +93,7 @@ tests:
       path: spec.template.metadata.annotations["prometheus.io/scrape"]
       value: "true"
   - exists:
-      path: spec.template.metadata.annotations["checksum/envoy-config"]
+      path: spec.template.metadata.annotations["checksum/api-config"]
 - it: renders no annotations on a pod that has none by default
   template: ate-controller.yaml
   documentSelector:

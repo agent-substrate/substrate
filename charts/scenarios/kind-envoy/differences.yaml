@@ -323,6 +323,7 @@ Deployment/ate-system/atenet-router:
     ate-setup: []
     charts:
     - --otlp-collector-address=
+    - --parked-request-budget=5s
   spec.template.spec.containers[atenet-router].env[OTEL_LOGS_EXPORTER]:
     ate-setup: null
     charts:
@@ -414,6 +415,23 @@ Deployment/podcertificate-controller-system/podcertificate-controller:
     charts:
       cpu: 10m
       memory: 64Mi
+NetworkPolicy/ate-system/ate-system-observability:
+  spec.ingress[0].ports.TCP/gw-metrics:
+    ate-setup: null
+    charts:
+      port: gw-metrics
+      protocol: TCP
+NetworkPolicy/ate-system/atenet-router:
+  spec.ingress[0].ports.TCP/connect:
+    ate-setup: null
+    charts:
+      port: connect
+      protocol: TCP
+  spec.ingress[0].ports.TCP/http:
+    ate-setup: null
+    charts:
+      port: http
+      protocol: TCP
 ServiceAccount/podcertificate-controller-system/podcertificate-controller:
   metadata.labels:
     ate-setup: null

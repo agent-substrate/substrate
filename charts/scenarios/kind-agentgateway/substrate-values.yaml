@@ -19,8 +19,6 @@
 # Before the install, run hack/install-postgres.sh --kind and
 # hack/install-rustfs.sh.
 
-atenetDataPlane: agentgateway
-
 # Connect to the bundled PostgreSQL with the projected login certificates.
 postgres:
   clientCertificates:

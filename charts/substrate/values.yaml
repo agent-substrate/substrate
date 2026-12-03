@@ -17,15 +17,9 @@
 # The chart requires ClusterTrustBundle, ClusterTrustBundleProjection,
 # PodCertificateRequest, and the certificates.k8s.io/v1beta1 API.
 
-# Set to true to have the chart create the release namespace.
-# Off by default — most helm workflows expect the namespace to already exist
-# (helm install -n <ns> --create-namespace). Enable to install with
-# helm template and kubectl apply.
-createNamespace: false
-
 # Preview gates for every substrate component in this release, such as the API
-# server, the controller and the atenet router. Set the same gates in the
-# substrate-atelet release. ALL enables every gate.
+# server and the controller. Set the same gates in the substrate-dataplane
+# release. ALL enables every gate.
 # ExternalVolumes is required for external volume APIs and mounts.
 preview: []
 
@@ -61,7 +55,7 @@ sandboxConfigs:
 
 # The object-store plugin, a sidecar of the API server. The chart does not
 # model the object store: configure it through the plugin's environment. Set
-# the same credentialsSecret and extraEnv in the substrate-atelet release.
+# the same credentialsSecret and extraEnv in the substrate-dataplane release.
 objectStorePlugin:
   # Image of the plugin, as a full reference. Empty uses the in-tree
   # objectstore-plugin component image. global.imageRegistry replaces the
@@ -131,100 +125,11 @@ ateController:
       cpu: "1"
       memory: 512Mi
 
-# Required. Data plane of the router and the egress gateway: envoy or
-# agentgateway.
-atenetDataPlane: ""
-
-atenetRouter:
-  # agentgateway only: maximum time to wait for a suspended actor to become
-  # routable.
-  requestParking:
-    budget: "60s"
-  # agentgateway only: timeout for each Substrate ingress API call, including
-  # actor resolution.
-  requestTimeout: "60s"
-  # mTLS client identities allowed to reach actors. Empty denies all ingress.
-  ingressAllowedSPIFFEIDs: []
-  agentgateway:
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: "2"
-        memory: 1Gi
-  # envoy only: the atenet-router container, which serves Envoy its
-  # configuration and resolves actors.
-  router:
-    resources:
-      requests:
-        cpu: 50m
-        memory: 128Mi
-      limits:
-        cpu: "1"
-        memory: 512Mi
-  envoy:
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: "2"
-        memory: 1Gi
-
-atenetEgress:
-  # Credential providers you deploy, added after the bundled k8s.io provider
-  # when credentialProvider.enabled. name is the host of the ate-secret:// URIs
-  # the provider serves, and address is the host:port the gateway dials over
-  # mTLS. The provider's serving certificate must chain to the servicedns CA
-  # and name the address host. Optional cacheTtl, for atenetDataPlane
-  # agentgateway only, sets how long the gateway reuses a fetched credential,
-  # 5m by default. A grant the provider revokes keeps working until then. 0s
-  # sends every request to the provider.
-  extraCredentialProviders: []
-  # - name: vault.example.com
-  #   address: vault-provider.vault.svc:50051
-  #   cacheTtl: 30s
-  agentgateway:
-    logLevel: info
-    resources:
-      requests:
-        cpu: 50m
-        memory: 128Mi
-      limits:
-        cpu: "2"
-        memory: 1Gi
-  # envoy only: Envoy, the ext-proc container that authorizes actors and
-  # injects credentials, and sdsmint, which mints the certificates for HTTPS
-  # interception.
-  envoy:
-    resources:
-      requests:
-        cpu: 50m
-        memory: 128Mi
-      limits:
-        cpu: "2"
-        memory: 1Gi
-  extProc:
-    resources:
-      requests:
-        cpu: 50m
-        memory: 128Mi
-      limits:
-        cpu: "1"
-        memory: 512Mi
-  sdsmint:
-    resources:
-      requests:
-        cpu: 200m
-        memory: 512Mi
-      limits:
-        memory: 768Mi
-
-# Kubernetes Secret provider and AGW HTTP/HTTPS credential injection.
+# Kubernetes Secret provider for egress credential injection.
 # Includes get-only Secret RBAC. HTTPS requires egress-mitm-ca-pool and actor trust.
 credentialProvider:
-  # Deploy the Kubernetes Secret provider and route k8s.io credential URIs to it.
+  # Deploy the Kubernetes Secret provider. Set the same value in the
+  # substrate-dataplane release, which routes k8s.io credential URIs to it.
   enabled: true
   namespacePolicies: []
   # - atespace: team-a
@@ -246,11 +151,12 @@ ateApiServerEnvVarsConfigMap: ate-api-server-envvars
 # endpoint applies to every signal; a signal's own endpoint overrides it.
 # A signal exports only when it is enabled and resolves to an endpoint.
 #
-# metrics.enabled disables OTLP metrics push from the Go components and router.
-# traces.enabled disables OTLP trace push from the Go components and router.
-# logs.enabled gates OTLP actor events from ateapi and the ateworkers, plus the
-# router's access log. Actor events go to stdout when OTLP logs are disabled
-# or no endpoint resolves.
+# metrics.enabled disables OTLP metrics push from the components of this release.
+# traces.enabled disables OTLP trace push from the components of this release.
+# logs.enabled gates OTLP actor events from ateapi and the ateworkers. Actor
+# events go to stdout when OTLP logs are disabled or no endpoint resolves.
+# The substrate-dataplane release has its own otel values for atelet and the
+# router and the egress gateway.
 otel:
   endpoint: ""
   traces:
@@ -268,9 +174,9 @@ otel:
 # chart or an operator sets one value here instead of one value per chart.
 global:
   # -- Mirror registry that overrides where every image is pulled from. This is
-  # the air-gap knob. It wins over image.registry for component images. Each
-  # `images.*` reference has its registry segment replaced. Repository paths are
-  # preserved, so a mirror only has to copy images under their existing paths.
+  # the air-gap knob. It wins over image.registry for component images.
+  # Repository paths are preserved, so a mirror only has to copy images under
+  # their existing paths.
   # For control without the override, leave this unset and set image.registry.
   imageRegistry: ""
   # -- Pull secrets merged (union) into each pod's own imagePullSecrets list.
@@ -300,6 +206,3 @@ image:
   # images under this same path.
   repository: agent-substrate/substrate
   tag: ""
-
-images:
-  agentgateway: cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b

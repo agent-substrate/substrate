@@ -15,13 +15,14 @@
 # limitations under the License.
 
 # Writes the chart copies of files in manifests/ate-install:
-# - the generated CRDs, into charts/substrate-crds/templates, with the
+# - the generated CRDs, into charts/substrate-base/templates, with the
 #   helm.sh/resource-policy: keep annotation and without the leading document
 #   separator, which renders as a comment-only document in a chart template.
 # - the generated controller Role, into charts/substrate/templates, with a
 #   release-aware name and namespace.
-# - the data of the envoy router and egress gateway ConfigMaps, and the microVM
-#   SandboxConfig template, into charts/substrate/files.
+# - the data of the envoy router and egress gateway ConfigMaps, into
+#   charts/substrate-dataplane/files.
+# - the microVM SandboxConfig template, into charts/substrate/files.
 
 set -o errexit -o nounset -o pipefail
 
@@ -30,13 +31,13 @@ cd "${ROOT}"
 
 GENERATED=manifests/ate-install/generated
 
-rm -f charts/substrate-crds/templates/ate.dev_*.yaml
+rm -f charts/substrate-base/templates/ate.dev_*.yaml
 for file in "${GENERATED}"/ate.dev_*.yaml; do
   awk '
     /^---$/ && !removed { removed = 1; next }
     { print }
     /^  annotations:$/ { print "    helm.sh/resource-policy: keep" }
-  ' "${file}" > "charts/substrate-crds/templates/$(basename "${file}")"
+  ' "${file}" > "charts/substrate-base/templates/$(basename "${file}")"
 done
 
 sed \
@@ -64,7 +65,6 @@ write() {
   } > "$2"
 }
 
-FILES=charts/substrate/files
-write manifests/ate-install/atenet-router.yaml "${FILES}/atenet-router-envoy-config.yaml"
-write manifests/ate-install/atenet-egress.yaml "${FILES}/atenet-egress-envoy-config.yaml"
-cp manifests/ate-install/sandboxconfig-microvm.yaml.tmpl "${FILES}/sandboxconfig-microvm.yaml.tmpl"
+write manifests/ate-install/atenet-router.yaml charts/substrate-dataplane/files/atenet-router-envoy-config.yaml
+write manifests/ate-install/atenet-egress.yaml charts/substrate-dataplane/files/atenet-egress-envoy-config.yaml
+cp manifests/ate-install/sandboxconfig-microvm.yaml.tmpl charts/substrate/files/sandboxconfig-microvm.yaml.tmpl

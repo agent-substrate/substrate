@@ -138,7 +138,8 @@ spec:
 # admit any source. What can actually reach them is decided by the Service
 # type (ClusterIP by default), any Gateway or LoadBalancer in front of the
 # router, and the cluster's firewall rules; the router itself checks the target
-# actor of every request.
+# actor of every request. The plain http and connect ports exist only on the
+# agentgateway router, so the policy admits nothing on them with envoy.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -152,12 +153,10 @@ spec:
   - Ingress
   ingress:
   - ports:
-{{- if eq .Values.atenetDataPlane "agentgateway" }}
     - protocol: TCP
       port: http
     - protocol: TCP
       port: connect
-{{- end }}
     - protocol: TCP
       port: https
     - protocol: TCP
@@ -216,10 +215,9 @@ spec:
       port: metrics
     - protocol: TCP
       port: prometheus
-{{- if eq .Values.atenetDataPlane "agentgateway" }}
+    # Only agentgateway pods have this port.
     - protocol: TCP
       port: gw-metrics
-{{- end }}
     - protocol: TCP
       port: envoy-metrics
     - protocol: TCP

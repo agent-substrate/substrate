@@ -1,0 +1,117 @@
+{{/*
+Copyright 2026 The Agent Substrate Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+
+The data of the atenet-egress-agentgateway-substrate-config ConfigMap,
+rendered with tpl in templates/atenet-egress-agw.yaml.
+*/ -}}
+config.yaml: |
+  # yaml-language-server: $schema=https://agentgateway.dev/schema/config
+  frontendPolicies:
+    connect:
+      mode: tunnel
+    accessLog:
+      add:
+        substrate.connect.authority: 'destination.address + ":" + string(destination.port)'
+    # Authorize the actor identity at CONNECT-accept, before any tunnel
+    # (HTTP, TLS, or opaque TCP) is terminated. Fails closed when the
+    # control plane is unreachable.
+    substrateEgressActorResolution:
+      host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
+      policies:
+        backendTLS:
+          cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+          key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+          root: /run/servicedns.podcert.ate.dev/trust-bundle.pem
+
+  # Bind the CONNECT front door to the pod IP so tunnel re-entry selects
+  # the wildcard internal listener instead of this gateway again.
+  gateways:
+    egress:
+      port: 8443
+      bindAddress: $POD_IP
+      protocol: HTTPS
+      tls:
+        cert: /run/servicedns.podcert.ate.dev/credential-bundle.pem
+        key: /run/servicedns.podcert.ate.dev/credential-bundle.pem
+        root: /run/actor-id-ca-certs/ca.crt
+
+  binds:
+  - mode: internal
+    protocol: AUTO
+    listeners:
+    - protocol: HTTPS
+      tls:
+        mode: dynamicCa
+        cert: /run/egress-mitm/tls.crt
+        key: /run/egress-mitm/tls.key
+      routes:
+      - name: reject-websocket-upgrade
+        matches:
+        - headers:
+          - name: Connection
+            value:
+              regex: '(?i)(^|,)\s*upgrade\s*(,|$)'
+          - name: Upgrade
+            value:
+              regex: '(?i)(^|,)\s*websocket\s*(,|$)'
+        policies:
+          directResponse:
+            status: 403
+            body: WebSocket egress is not supported
+      - backends:
+        - dynamic: {}
+          policies:
+            backendTLS:
+              root: /etc/ssl/certs/ca-certificates.crt
+        policies:
+          substrateEgress:
+            host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
+            policies:
+              backendTLS:
+                cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                root: /run/servicedns.podcert.ate.dev/trust-bundle.pem
+{{- include "substrate.credentialProviders" . | nindent 12 }}
+    - protocol: HTTP
+      routes:
+      - name: reject-websocket-upgrade
+        matches:
+        - headers:
+          - name: Connection
+            value:
+              regex: '(?i)(^|,)\s*upgrade\s*(,|$)'
+          - name: Upgrade
+            value:
+              regex: '(?i)(^|,)\s*websocket\s*(,|$)'
+        policies:
+          directResponse:
+            status: 403
+            body: WebSocket egress is not supported
+      - backends:
+        - dynamic:
+            target: 'destination.address + ":" + string(destination.port)'
+        policies:
+          substrateEgress:
+            host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
+            policies:
+              backendTLS:
+                cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                root: /run/servicedns.podcert.ate.dev/trust-bundle.pem
+{{- include "substrate.credentialProviders" . | nindent 12 }}
+    - protocol: TLS
+      tcpRoutes:
+      - backends:
+        - dynamic: {}

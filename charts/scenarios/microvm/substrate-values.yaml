@@ -22,8 +22,6 @@
 # hack/install-rustfs.sh. The microVM assets must be in the RustFS bucket: see
 # "microVM sandboxes" in the substrate chart README.
 
-atenetDataPlane: envoy
-
 # Connect to the bundled PostgreSQL with the projected login certificates.
 postgres:
   clientCertificates:

@@ -59,7 +59,7 @@ ConfigMap/ate-system/atenet-router-agentgateway-config:
   data.config.yaml.binds[1].listeners[0].routes[substrate-actors-tunneled-grpc].policies.substrateIngress.requestParking:
     ate-setup: null
     charts:
-      budget: 60s
+      budget: 5s
   data.config.yaml.binds[1].listeners[0].routes[substrate-actors-tunneled].policies.substrateIngress.policies.http:
     ate-setup: null
     charts:
@@ -67,7 +67,7 @@ ConfigMap/ate-system/atenet-router-agentgateway-config:
   data.config.yaml.binds[1].listeners[0].routes[substrate-actors-tunneled].policies.substrateIngress.requestParking:
     ate-setup: null
     charts:
-      budget: 60s
+      budget: 5s
   data.config.yaml.frontendPolicies.tracing:
     ate-setup:
       host: $AGENTGATEWAY_OTLP_ADDRESS
@@ -81,7 +81,7 @@ ConfigMap/ate-system/atenet-router-agentgateway-config:
   data.config.yaml.routes[substrate-actors-grpc].policies.substrateIngress.requestParking:
     ate-setup: null
     charts:
-      budget: 60s
+      budget: 5s
   data.config.yaml.routes[substrate-actors].policies.substrateIngress.policies.http:
     ate-setup: null
     charts:
@@ -89,7 +89,7 @@ ConfigMap/ate-system/atenet-router-agentgateway-config:
   data.config.yaml.routes[substrate-actors].policies.substrateIngress.requestParking:
     ate-setup: null
     charts:
-      budget: 60s
+      budget: 5s
 DaemonSet/ate-system/atelet:
   spec.template.spec.containers[atelet].args:
     ate-setup: []

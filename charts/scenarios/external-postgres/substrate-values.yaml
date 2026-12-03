@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # substrate values for an external PostgreSQL that accepts the login
-# certificates of substrate-podcert. The other settings match the kind-envoy
+# certificates of substrate-base. The other settings match the kind-envoy
 # scenario.
 #
 # Before the install, run hack/install-rustfs.sh, prepare the database as
@@ -25,8 +25,6 @@
 #   connection string names the certificate of its user, for example:
 #   postgresql://substrate_readwrite_user@db.example.com:5432/substrate?sslmode=verify-ca&sslrootcert=/run/postgres-server-ca/server-ca.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem
 # - postgres-server-ca, with the CA of the database server in server-ca.pem.
-
-atenetDataPlane: envoy
 
 # Connect with the projected login certificates, to a schema and roles of
 # this install.

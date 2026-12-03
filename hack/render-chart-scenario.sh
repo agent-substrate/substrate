@@ -17,8 +17,7 @@
 # Renders the charts with the values of one scenario in charts/scenarios, and
 # prints the objects. Each chart gets <chart>-values.yaml from the scenario
 # directory when it exists, and its defaults otherwise. The release names are
-# the chart names. The substrate-crds chart is left out:
-# hack/verify/chart-files.sh checks the CRDs.
+# the chart names.
 #
 #   hack/render-chart-scenario.sh charts/scenarios/kind-envoy
 
@@ -41,6 +40,6 @@ render() {
   ./hack/run-tool.sh helm template "${1}" "charts/${1}" --namespace "${2}" ${values[@]+"${values[@]}"}
 }
 
-render substrate-podcert podcertificate-controller-system
-render substrate-atelet ate-system
+render substrate-base podcertificate-controller-system
+render substrate-dataplane ate-system
 render substrate ate-system
