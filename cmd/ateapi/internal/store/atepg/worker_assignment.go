@@ -75,7 +75,7 @@ func queueSaveWorker(w *writes, worker *ateapi.Worker) error {
 	// read. It is stated anyway so a caller that skipped the lock fails loudly
 	// instead of overwriting a newer Worker, and so a row that is gone is an
 	// error rather than an update of nothing.
-	w.exec(saveWorkerSQL, []any{meta.GetVersion(), protoBytes, meta.GetName(), currentUID, currentVersion}, func(tag pgconn.CommandTag) error {
+	w.exec(fmt.Sprintf("updating worker %s", meta.GetName()), saveWorkerSQL, []any{meta.GetVersion(), protoBytes, meta.GetName(), currentUID, currentVersion}, func(tag pgconn.CommandTag) error {
 		if tag.RowsAffected() != 1 {
 			return store.ErrVersionConflict
 		}
@@ -111,7 +111,7 @@ func (p *Persistence) BindActorToWorker(ctx context.Context, workerName string, 
 	_, err = p.writeAndAppendEventBatched(ctx, store.WorkerEventUpdated, func(ctx context.Context, tx pgx.Tx, w *writes) (*ateapi.Worker, error) {
 		reads := &pgx.Batch{}
 		reads.Queue(workerForUpdateSQL, workerName)
-		reads.Queue(actorForUpdateSQL, actorRef.Atespace, actorRef.Name)
+		reads.Queue(selectActorSQL, actorRef.Atespace, actorRef.Name)
 		results := tx.SendBatch(ctx, reads)
 		worker, err := scanWorkerForUpdate(results.QueryRow(), workerName)
 		if errors.Is(err, store.ErrNotFound) {
@@ -119,7 +119,7 @@ func (p *Persistence) BindActorToWorker(ctx context.Context, workerName string, 
 		}
 		var current readActor
 		if err == nil {
-			current, err = readActorForUpdate(results.QueryRow(), actorRef)
+			current, err = scanActor(results.QueryRow(), actorRef)
 		}
 		if closeErr := results.Close(); err == nil && closeErr != nil {
 			err = fmt.Errorf("reading worker %s and actor %s: %w", workerName, actorRef, closeErr)
@@ -143,8 +143,8 @@ func (p *Persistence) BindActorToWorker(ctx context.Context, workerName string, 
 		if err != nil {
 			return nil, err
 		}
-		w.exec(updateActorSQL, next.args(actorRef), func(tag pgconn.CommandTag) error { return next.check(actorRef, tag) })
-		w.exec(`
+		w.exec(fmt.Sprintf("updating actor %s/%s", actorRef.Atespace, actorRef.Name), updateActorSQL, next.args(actorRef), func(tag pgconn.CommandTag) error { return next.check(actorRef, tag) })
+		w.exec(fmt.Sprintf("binding actor %s to worker %s", actorUID, workerName), `
 			INSERT INTO worker_assignments (actor_uid, worker_name, proto)
 			VALUES ($1, $2, $3)`, []any{actorUID, workerName, assignmentBytes}, nil)
 		worker.Status.Allocated = resources.AddToAllocated(worker.Status.Allocated, assignment, +1)
@@ -155,9 +155,6 @@ func (p *Persistence) BindActorToWorker(ctx context.Context, workerName string, 
 		return worker, nil
 	})
 	if err != nil {
-		if isUniqueViolation(err) {
-			return nil, fmt.Errorf("binding actor %s to worker %s: %w", actorUID, workerName, err)
-		}
 		return nil, err
 	}
 	return updated, nil
@@ -179,12 +176,12 @@ func (p *Persistence) UpdateActorAndRelease(ctx context.Context, actorRef resour
 			DELETE FROM worker_assignments
 			WHERE actor_uid = $1
 			RETURNING worker_name, proto`, actorUID)
-		reads.Queue(actorForUpdateSQL, actorRef.Atespace, actorRef.Name)
+		reads.Queue(selectActorSQL, actorRef.Atespace, actorRef.Name)
 		results := tx.SendBatch(ctx, reads)
 		released, err := releaseActor(results, actorUID)
 		var current readActor
 		if err == nil {
-			current, err = readActorForUpdate(results.QueryRow(), actorRef)
+			current, err = scanActor(results.QueryRow(), actorRef)
 		}
 		if closeErr := results.Close(); err == nil && closeErr != nil {
 			err = fmt.Errorf("releasing actor %s: %w", actorUID, closeErr)
@@ -203,7 +200,7 @@ func (p *Persistence) UpdateActorAndRelease(ctx context.Context, actorRef resour
 		if err != nil {
 			return nil, err
 		}
-		w.exec(updateActorSQL, next.args(actorRef), func(tag pgconn.CommandTag) error { return next.check(actorRef, tag) })
+		w.exec(fmt.Sprintf("updating actor %s/%s", actorRef.Atespace, actorRef.Name), updateActorSQL, next.args(actorRef), func(tag pgconn.CommandTag) error { return next.check(actorRef, tag) })
 		updated = next.actor
 		return released, nil
 	})

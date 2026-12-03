@@ -94,7 +94,7 @@ func (p *Persistence) MarkActorForDeletion(ctx context.Context, actorRef resourc
 // updateActor applies mutate to the stored actor through q, which is the pool
 // or a transaction the write must commit with.
 func updateActor(ctx context.Context, q querier, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error, markForDeletion bool) (*ateapi.Actor, error) {
-	current, err := readActorForUpdate(q.QueryRow(ctx, actorForUpdateSQL, actorRef.Atespace, actorRef.Name), actorRef)
+	current, err := scanActor(q.QueryRow(ctx, selectActorSQL, actorRef.Atespace, actorRef.Name), actorRef)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +113,9 @@ func updateActor(ctx context.Context, q querier, actorRef resources.ActorRef, pr
 }
 
 const (
-	actorForUpdateSQL = `
+	// selectActorSQL reads an Actor without taking a row lock; updateActorSQL
+	// enforces optimistic concurrency via uid and version.
+	selectActorSQL = `
 			SELECT uid, version, proto FROM actors
 			WHERE atespace = $1 AND name = $2`
 	updateActorSQL = `
@@ -130,8 +132,8 @@ type readActor struct {
 	actor   *ateapi.Actor
 }
 
-// readActorForUpdate scans row, a result of actorForUpdateSQL.
-func readActorForUpdate(row pgx.Row, actorRef resources.ActorRef) (readActor, error) {
+// scanActor scans row, a result of selectActorSQL.
+func scanActor(row pgx.Row, actorRef resources.ActorRef) (readActor, error) {
 	var current readActor
 	var currentBytes []byte
 	if err := row.Scan(&current.uid, &current.version, &currentBytes); err != nil {

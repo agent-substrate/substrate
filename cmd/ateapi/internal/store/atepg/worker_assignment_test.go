@@ -22,6 +22,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/jackc/pgx/v5"
@@ -149,7 +150,7 @@ func (r *roundTripCounter) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBa
 // UpdateActorAndRelease each send their reads in one batch and their writes in
 // one batch, issuing zero standalone SQL statements inside the transaction.
 func TestBindAndRelease_StatementBatching(t *testing.T) {
-	pool := migratedPool(t, "batch-roundtrips")
+	migratedPool(t, "batch-roundtrips")
 	tracer := &roundTripCounter{}
 	tracedPool := openPool(t, "batch-roundtrips", tracer)
 
@@ -158,7 +159,6 @@ func TestBindAndRelease_StatementBatching(t *testing.T) {
 		t.Fatalf("NewPersistence failed: %v", err)
 	}
 	t.Cleanup(p.Close)
-	_ = pool
 	setTestPolicyManager(t, p)
 
 	ctx := t.Context()
@@ -312,5 +312,190 @@ func TestBindAndRelease_ConcurrentSameWorker(t *testing.T) {
 	}
 	if len(listed.Items) != wantRemaining {
 		t.Errorf("remaining assignments = %d, want %d", len(listed.Items), wantRemaining)
+	}
+}
+
+// TestUpdateActorAndRelease_AssignmentChangedBetweenLockAndDelete exercises
+// both conflict branches in releaseActor:
+//   - "moved": the locked Worker stays alive while the assignment moves to
+//     another Worker before the batch's DELETE runs.
+//   - "appeared": the locked Worker is deleted (so the FOR UPDATE returns no
+//     row) while an assignment for the actor exists on another Worker when the
+//     batch's DELETE runs.
+//
+// In both cases UpdateActorAndRelease must return ErrVersionConflict and roll
+// back so the other Worker's assignment and the Actor remain intact.
+func TestUpdateActorAndRelease_AssignmentChangedBetweenLockAndDelete(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		block func(ctx context.Context, tx pgx.Tx, actorUID string) error
+	}{
+		{
+			name: "moved",
+			block: func(ctx context.Context, tx pgx.Tx, actorUID string) error {
+				// Hold w1 FOR UPDATE without modifying it so the waiting
+				// SELECT ... FOR UPDATE still returns w1 after commit, while
+				// the batch's DELETE sees the moved row on w2.
+				var unused []byte
+				if err := tx.QueryRow(ctx, `SELECT proto FROM workers WHERE name = 'w1' FOR UPDATE`).Scan(&unused); err != nil {
+					return fmt.Errorf("locking w1: %w", err)
+				}
+				if _, err := tx.Exec(ctx, `UPDATE worker_assignments SET worker_name = 'w2' WHERE actor_uid = $1`, actorUID); err != nil {
+					return fmt.Errorf("moving assignment to w2: %w", err)
+				}
+				return nil
+			},
+		},
+		{
+			name: "appeared",
+			block: func(ctx context.Context, tx pgx.Tx, actorUID string) error {
+				// Move the assignment off w1 and delete w1 in the same
+				// transaction. The waiting SELECT ... FOR UPDATE blocks on
+				// w1's delete and returns no row once committed, while the
+				// batch's DELETE sees and deletes the row on w2.
+				if _, err := tx.Exec(ctx, `UPDATE worker_assignments SET worker_name = 'w2' WHERE actor_uid = $1`, actorUID); err != nil {
+					return fmt.Errorf("moving assignment to w2: %w", err)
+				}
+				if _, err := tx.Exec(ctx, `DELETE FROM workers WHERE name = 'w1'`); err != nil {
+					return fmt.Errorf("deleting w1: %w", err)
+				}
+				return nil
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := setupPostgresPersistence(t)
+			ctx := t.Context()
+
+			createTestAtespace(t, s, "ns")
+			for _, name := range []string{"w1", "w2"} {
+				if _, err := s.CreateWorker(ctx, &ateapi.Worker{
+					Metadata:        &ateapi.ResourceMetadata{Name: name},
+					WorkerNamespace: "ns", WorkerPool: "pool", WorkerPod: "pod-" + name,
+				}); err != nil {
+					t.Fatalf("CreateWorker(%q) failed: %v", name, err)
+				}
+			}
+			actor, err := s.CreateActor(ctx, &ateapi.Actor{
+				Metadata: &ateapi.ResourceMetadata{Atespace: "ns", Name: "a1"},
+				Status:   &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED},
+			})
+			if err != nil {
+				t.Fatalf("CreateActor failed: %v", err)
+			}
+			ref := resources.ActorRef{Atespace: "ns", Name: "a1"}
+			actorUID := actor.GetMetadata().GetUid()
+			bound, err := s.BindActorToWorker(ctx, "w1", &ateapi.ActorAssignment{
+				Actor:     &ateapi.ObjectRef{Atespace: ref.Atespace, Name: ref.Name},
+				ActorUid:  actorUID,
+				Resources: resources.CPUMemory(100, 1<<20),
+			}, nil, ref, store.PreconditionFrom(actor), func(a *ateapi.Actor) error {
+				a.Status = &ateapi.ActorStatus{
+					State:            ateapi.ActorState_ACTOR_STATE_RUNNING,
+					WorkerAssignment: &ateapi.WorkerAssignment{Worker: &ateapi.ObjectRef{Name: "w1"}},
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatalf("BindActorToWorker failed: %v", err)
+			}
+
+			blockerTx, err := s.pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("Begin blocker tx failed: %v", err)
+			}
+			defer blockerTx.Rollback(ctx)
+			var blockerPID int32
+			if err := blockerTx.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&blockerPID); err != nil {
+				t.Fatalf("reading blocker backend pid: %v", err)
+			}
+			if err := tc.block(ctx, blockerTx, actorUID); err != nil {
+				t.Fatalf("setting up blocker tx: %v", err)
+			}
+
+			releaseErr := make(chan error, 1)
+			go func() {
+				_, err := s.UpdateActorAndRelease(ctx, ref, store.PreconditionFrom(bound), func(a *ateapi.Actor) error {
+					a.Status = &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED}
+					return nil
+				})
+				releaseErr <- err
+			}()
+
+			// Wait until UpdateActorAndRelease's worker lock statement is blocked on blockerTx.
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				var blocked bool
+				if err := s.pool.QueryRow(ctx, `
+					SELECT EXISTS (
+						SELECT 1 FROM pg_stat_activity
+						WHERE $1 = ANY(pg_blocking_pids(pid))
+					)`, blockerPID).Scan(&blocked); err != nil {
+					t.Fatalf("checking pg_blocking_pids: %v", err)
+				}
+				if blocked {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("timed out waiting for UpdateActorAndRelease to block on w1")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+
+			if err := blockerTx.Commit(ctx); err != nil {
+				t.Fatalf("Commit blocker tx failed: %v", err)
+			}
+
+			if err := <-releaseErr; !errors.Is(err, store.ErrVersionConflict) {
+				t.Fatalf("UpdateActorAndRelease() error = %v, want ErrVersionConflict", err)
+			}
+
+			// Rollback must preserve w2's assignment and leave the Actor unchanged.
+			if _, err := s.GetWorkerAssignment(ctx, "w2", actorUID); err != nil {
+				t.Errorf("w2 assignment after conflict rollback: %v", err)
+			}
+			gotActor, err := s.GetActor(ctx, ref)
+			if err != nil {
+				t.Fatalf("GetActor failed: %v", err)
+			}
+			if gotActor.GetMetadata().GetVersion() != bound.GetMetadata().GetVersion() {
+				t.Errorf("actor version = %d, want %d (unchanged after rollback)", gotActor.GetMetadata().GetVersion(), bound.GetMetadata().GetVersion())
+			}
+		})
+	}
+}
+
+// TestWrites_WrapsStatementError verifies that writes.send labels server errors
+// with the failing statement's op while keeping the underlying error unwrappable.
+func TestWrites_WrapsStatementError(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := t.Context()
+
+	createTestAtespace(t, s, "ns")
+	if _, err := s.CreateWorker(ctx, &ateapi.Worker{
+		Metadata:        &ateapi.ResourceMetadata{Name: "w1"},
+		WorkerNamespace: "ns", WorkerPool: "pool", WorkerPod: "pod",
+	}); err != nil {
+		t.Fatalf("CreateWorker failed: %v", err)
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("Begin failed: %v", err)
+	}
+	defer tx.Rollback(ctx)
+
+	var w writes
+	w.exec("binding actor a1 to worker w1", `INSERT INTO worker_assignments (actor_uid, worker_name, proto) VALUES ($1, $2, $3)`, []any{"a1", "w1", []byte{}}, nil)
+	w.exec("binding duplicate actor a1 to worker w1", `INSERT INTO worker_assignments (actor_uid, worker_name, proto) VALUES ($1, $2, $3)`, []any{"a1", "w1", []byte{}}, nil)
+
+	err = w.send(ctx, tx)
+	if err == nil {
+		t.Fatal("writes.send() succeeded on duplicate primary key, want error")
+	}
+	if !strings.Contains(err.Error(), "binding duplicate actor a1 to worker w1:") {
+		t.Errorf("writes.send() error = %q, want statement label", err.Error())
+	}
+	if !isUniqueViolation(err) {
+		t.Errorf("writes.send() error = %v, want wrapped unique violation", err)
 	}
 }

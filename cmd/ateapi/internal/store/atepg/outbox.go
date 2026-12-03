@@ -78,66 +78,48 @@ func unmarshalWorkerEvent(payload []byte) (store.WorkerEvent, error) {
 // update only knows what it wrote once its mutation has run inside the
 // transaction.
 func (p *Persistence) writeAndAppendEvent(ctx context.Context, eventType store.WorkerEventType, fn func(ctx context.Context, tx pgx.Tx) (*ateapi.Worker, error)) (*ateapi.Worker, error) {
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("beginning transaction: %w", err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
+	return p.writeAndAppendEventBatched(ctx, eventType, func(ctx context.Context, tx pgx.Tx, _ *writes) (*ateapi.Worker, error) {
+		return fn(ctx, tx)
+	})
+}
 
-	worker, err := fn(ctx, tx)
-	if err != nil {
-		return nil, err
-	}
-
-	var payload []byte
-	if worker != nil {
-		payload, err = marshalWorkerEvent(eventType, worker)
-		if err != nil {
-			return nil, fmt.Errorf("marshaling worker event: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO worker_outbox (payload) VALUES ($1)`, payload); err != nil {
-			return nil, fmt.Errorf("appending worker outbox: %w", err)
-		}
-	}
-
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("committing transaction: %w", err)
-	}
-	if payload != nil {
-		p.publishLocally(ctx, payload)
-	}
-	return worker, nil
+type writeOp struct {
+	op    string
+	check func(pgconn.CommandTag) error
 }
 
 // writes collects the statements that end a transaction, so they go to the
 // server in one round trip instead of one per statement. A row lock the
 // transaction holds is held that much shorter.
 type writes struct {
-	batch  pgx.Batch
-	checks []func(pgconn.CommandTag) error
+	batch pgx.Batch
+	ops   []writeOp
 }
 
-// exec queues sql. check, if not nil, reads its command tag once the batch
-// has run; a statement whose row count the caller does not care about passes
-// nil.
-func (w *writes) exec(sql string, args []any, check func(pgconn.CommandTag) error) {
+// exec queues sql under op, which labels any server error returned by send.
+// check, if not nil, reads its command tag once the batch has run; a statement
+// whose row count the caller does not care about passes nil.
+func (w *writes) exec(op, sql string, args []any, check func(pgconn.CommandTag) error) {
 	w.batch.Queue(sql, args...)
-	w.checks = append(w.checks, check)
+	w.ops = append(w.ops, writeOp{op: op, check: check})
 }
 
 // send runs the queued statements on tx and returns the first error, from the
 // server or from a check. The server stops at the first failing statement
 // and the transaction is left aborted, so the caller rolls back.
 func (w *writes) send(ctx context.Context, tx pgx.Tx) error {
+	if len(w.ops) == 0 {
+		return nil
+	}
 	results := tx.SendBatch(ctx, &w.batch)
 	defer results.Close()
-	for _, check := range w.checks {
+	for _, s := range w.ops {
 		tag, err := results.Exec()
 		if err != nil {
-			return err
+			return fmt.Errorf("%s: %w", s.op, err)
 		}
-		if check != nil {
-			if err := check(tag); err != nil {
+		if s.check != nil {
+			if err := s.check(tag); err != nil {
 				return err
 			}
 		}
@@ -167,7 +149,7 @@ func (p *Persistence) writeAndAppendEventBatched(ctx context.Context, eventType 
 		if err != nil {
 			return nil, fmt.Errorf("marshaling worker event: %w", err)
 		}
-		w.exec(`INSERT INTO worker_outbox (payload) VALUES ($1)`, []any{payload}, nil)
+		w.exec("appending worker outbox", `INSERT INTO worker_outbox (payload) VALUES ($1)`, []any{payload}, nil)
 	}
 	if err := w.send(ctx, tx); err != nil {
 		return nil, err
