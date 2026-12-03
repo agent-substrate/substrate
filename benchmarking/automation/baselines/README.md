@@ -77,7 +77,7 @@ files row by row.
 | Steady state | `grpc_SuspendActor`, `grpc_ResumeActor` | |
 | Snapshot sizes | `server_summary` | `snapshot_size_p50_mb` … `snapshot_size_p99_mb`, `snapshot_size_avg_mb` |
 | Atelet restore and checkpoint | `server_summary` | `restore_p50_s` …, `checkpoint_p50_s` …, `checkpoint_mb_s` |
-| CPU | `server_summary` | `node_cpu_cores_*`, `psi_cpu_stall_*`, `pod_psi_cpu_stall_*` |
+| CPU | `server_summary` | `cpu_node_*_cores`, `cpu_worker_*_cores`, `cpu_atelet_*_cores`, `psi_cpu_stall_*`, `pod_psi_cpu_stall_*` |
 | Network | `server_summary` | `node_net_rx_mb_s_*`, `node_net_tx_mb_s_*` |
 | Storage | `server_summary` | `node_disk_<device>_read_*`, `node_disk_<device>_write_*`, `psi_io_stall_*` |
 | Memory | `server_summary` | `working_set_*`, `psi_mem_stall_*` |
