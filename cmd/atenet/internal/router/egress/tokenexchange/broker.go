@@ -56,8 +56,9 @@ type subjectMinter interface {
 // Broker exchanges actor JWTs for tokens and reuses each token until a third
 // of its lifetime, or 30 seconds, remains, whichever comes first, and for at
 // most an hour. Tokens are cached per actor (atespace and name, not UID) and
-// exchange configuration, so an actor recreated under the same name can get
-// its predecessor's token until then.
+// exchange configuration; because the subject JWT minter also caches by actor
+// name, a recreated actor can inherit its predecessor's identity for up to the
+// subject JWT cache window plus an hour.
 type Broker struct {
 	minter subjectMinter
 	client *Client
@@ -81,8 +82,8 @@ func NewBroker(minter subjectMinter, client *Client) *Broker {
 // Errors carry a gRPC status code as Client.Exchange's do, and a failed mint
 // also wraps ErrMint.
 func (b *Broker) Token(ctx context.Context, ref resources.ActorRef, src *ateapi.TokenExchangeSource) (string, error) {
-	if b.client == nil {
-		return "", status.Error(codes.FailedPrecondition, "token exchange client is not configured")
+	if b == nil || b.client == nil || b.minter == nil {
+		return "", status.Error(codes.FailedPrecondition, "token exchange broker is not configured")
 	}
 	if src.GetSubjectActorJwt() == nil {
 		return "", status.Error(codes.FailedPrecondition, "token exchange source has no subject_actor_jwt")
@@ -134,10 +135,15 @@ func (b *Broker) exchange(ctx context.Context, key string, ref resources.ActorRe
 	}
 	subject, err := b.minter.Token(ctx, ref, src.GetSubjectActorJwt())
 	if err != nil {
-		// Convert bare context errors from the minter so callers get a retryable
-		// gRPC code instead of Unknown.
-		if _, ok := status.FromError(err); !ok && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
-			err = status.FromContextError(err).Err()
+		// Convert bare context errors from the detached mint so callers get a
+		// retryable gRPC code rather than Unknown or caller-cancel Canceled.
+		if _, ok := status.FromError(err); !ok {
+			switch {
+			case errors.Is(err, context.DeadlineExceeded):
+				err = status.Error(codes.DeadlineExceeded, err.Error())
+			case errors.Is(err, context.Canceled):
+				err = status.Error(codes.Unavailable, err.Error())
+			}
 		}
 		return "", fmt.Errorf("%w: %w", ErrMint, err)
 	}
