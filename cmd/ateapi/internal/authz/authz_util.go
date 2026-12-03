@@ -20,7 +20,6 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
-	"sync"
 	"time"
 	"unicode"
 
@@ -211,28 +210,43 @@ const (
 	checkCacheLimit = 16_384
 )
 
-var serverCaches sync.Map // *server.Server -> *checkCache
+// splitCacheTTL divides the total peer-staleness budget across Authorizer's
+// scope-level Check cache and OpenFGA's tuple iterator cache so that even a
+// scope probe served from an iterator entry near expiry cannot extend
+// cross-replica staleness beyond total.
+func splitCacheTTL(total time.Duration) (scopeTTL, iteratorTTL time.Duration) {
+	if total <= 0 {
+		return 0, 0
+	}
+	iteratorTTL = total / 2
+	scopeTTL = total - iteratorTTL
+	return scopeTTL, iteratorTTL
+}
 
 // NewOpenFGAServer creates an embedded OpenFGA server backed by a transaction-aware
 // PostgreSQL datastore on pool with in-memory caching disabled. Calling Close on
 // the returned server stops OpenFGA's background workers without closing pool.
 func NewOpenFGAServer(pool *pgxpool.Pool) (*server.Server, error) {
-	return NewOpenFGAServerWithCache(pool, 0)
+	fgaServer, _, err := NewOpenFGAServerWithCache(pool, 0)
+	return fgaServer, err
 }
 
 // NewOpenFGAServerWithCache creates an embedded OpenFGA server on pool. When
-// cacheTTL > 0, it enables a bounded tuple iterator cache and coordinates
-// generation-invalidated scope-level positive Check caching in Authorizer.
-func NewOpenFGAServerWithCache(pool *pgxpool.Pool, cacheTTL time.Duration) (*server.Server, error) {
+// cacheTTL > 0, it enables a bounded tuple iterator cache and returns a
+// CheckCache handle to pass to New via WithCheckCache, splitting cacheTTL
+// evenly between the iterator cache and Authorizer's scope-level Check cache
+// so worst-case peer staleness stays within cacheTTL. When cacheTTL == 0, the
+// returned *CheckCache is nil.
+func NewOpenFGAServerWithCache(pool *pgxpool.Pool, cacheTTL time.Duration) (*server.Server, *CheckCache, error) {
 	if pool == nil {
-		return nil, fmt.Errorf("postgres pool must not be nil")
+		return nil, nil, fmt.Errorf("postgres pool must not be nil")
 	}
 	if cacheTTL < 0 {
-		return nil, fmt.Errorf("authz cache TTL must not be negative: %s", cacheTTL)
+		return nil, nil, fmt.Errorf("authz cache TTL must not be negative: %s", cacheTTL)
 	}
 	rawDatastore, err := postgres.NewWithDB(pool, nil, sqlcommon.NewConfig())
 	if err != nil {
-		return nil, fmt.Errorf("creating OpenFGA postgres adapter: %w", err)
+		return nil, nil, fmt.Errorf("creating OpenFGA postgres adapter: %w", err)
 	}
 	var cache *checkCache
 	opts := []server.OpenFGAServiceV1Option{
@@ -240,15 +254,18 @@ func NewOpenFGAServerWithCache(pool *pgxpool.Pool, cacheTTL time.Duration) (*ser
 		server.WithCacheControllerEnabled(false),
 	}
 	if cacheTTL > 0 {
-		cache, err = newCheckCache(checkCacheLimit, cacheTTL)
+		scopeTTL, iteratorTTL := splitCacheTTL(cacheTTL)
+		cache, err = newCheckCache(checkCacheLimit, scopeTTL)
 		if err != nil {
-			return nil, fmt.Errorf("creating OpenFGA check cache: %w", err)
+			return nil, nil, fmt.Errorf("creating OpenFGA check cache: %w", err)
 		}
-		opts = append(opts,
-			server.WithCheckCache(cache),
-			server.WithCheckIteratorCacheEnabled(true),
-			server.WithCheckIteratorCacheTTL(cacheTTL),
-		)
+		opts = append(opts, server.WithCheckCache(cache))
+		if iteratorTTL > 0 {
+			opts = append(opts,
+				server.WithCheckIteratorCacheEnabled(true),
+				server.WithCheckIteratorCacheTTL(iteratorTTL),
+			)
+		}
 	}
 	opts = append(opts, server.WithDatastore(newTransactionalDatastore(rawDatastore, cache)))
 	fgaServer, err := server.NewServerWithOpts(opts...)
@@ -256,13 +273,12 @@ func NewOpenFGAServerWithCache(pool *pgxpool.Pool, cacheTTL time.Duration) (*ser
 		if cache != nil {
 			cache.Stop()
 		}
-		return nil, fmt.Errorf("creating OpenFGA server: %w", err)
+		return nil, nil, fmt.Errorf("creating OpenFGA server: %w", err)
 	}
-	if cache != nil {
-		cache.onStop = func() { serverCaches.Delete(fgaServer) }
-		serverCaches.Store(fgaServer, cache)
+	if cache == nil {
+		return fgaServer, nil, nil
 	}
-	return fgaServer, nil
+	return fgaServer, &CheckCache{inner: cache}, nil
 }
 
 // EnsureStoreAndModel ensures the default OpenFGA store and checked-in authorization model
@@ -307,12 +323,35 @@ type SystemPrincipals struct {
 	APIServerSidecarSPIFFEID string
 }
 
+// Option configures New.
+type Option func(*newOptions)
+
+type newOptions struct {
+	cache *checkCache
+}
+
+// WithCheckCache wires the CheckCache returned by NewOpenFGAServerWithCache
+// into the Authorizer and PolicyManager created by New. Passing nil is a no-op.
+func WithCheckCache(cache *CheckCache) Option {
+	return func(o *newOptions) {
+		if cache != nil {
+			o.cache = cache.inner
+		}
+	}
+}
+
 // New provisions the default OpenFGA store and authorization model via
 // EnsureStoreAndModel and returns the read-path Authorizer and write-path
 // PolicyManager. bootstrapOwners are principal IDs (with or without the
 // "user:" prefix) that the Authorizer treats as owners of global:root on every
 // check, independent of any stored AccessPolicy.
-func New(ctx context.Context, pool *pgxpool.Pool, fgaServer *server.Server, bootstrapOwners []string, system SystemPrincipals) (*Authorizer, *PolicyManager, error) {
+func New(ctx context.Context, pool *pgxpool.Pool, fgaServer *server.Server, bootstrapOwners []string, system SystemPrincipals, opts ...Option) (*Authorizer, *PolicyManager, error) {
+	var cfg newOptions
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&cfg)
+		}
+	}
 	owners, err := parseBootstrapOwners(bootstrapOwners)
 	if err != nil {
 		return nil, nil, err
@@ -325,23 +364,19 @@ func New(ctx context.Context, pool *pgxpool.Pool, fgaServer *server.Server, boot
 	if err != nil {
 		return nil, nil, err
 	}
-	var cache *checkCache
-	if c, ok := serverCaches.Load(fgaServer); ok {
-		cache, _ = c.(*checkCache)
-	}
 	authorizer := &Authorizer{
 		fgaServer:        fgaServer,
 		storeID:          storeID,
 		modelID:          modelID,
 		bootstrapOwners:  owners,
 		systemPrincipals: systemPrincipals,
-		cache:            cache,
+		cache:            cfg.cache,
 	}
 	policyManager := &PolicyManager{
 		fgaServer: fgaServer,
 		storeID:   storeID,
 		modelID:   modelID,
-		cache:     cache,
+		cache:     cfg.cache,
 	}
 	return authorizer, policyManager, nil
 }
