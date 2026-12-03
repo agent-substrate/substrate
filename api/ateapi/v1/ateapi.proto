@@ -826,7 +826,20 @@ message ClientCertificateProviderBundle {
 }
 
 // ActorClientCertificateSource has ateapi sign a gateway-generated CSR.
-message ActorClientCertificateSource {}
+message ActorClientCertificateSource {
+  // Key type the gateway generates for the certificate.
+  //
+  // +k8s:required
+  // +k8s:minimum=1
+  // +k8s:maximum=1 # keep this in sync with the ActorCertificateKeyType enum
+  ActorCertificateKeyType key_type = 1;
+}
+
+// ActorCertificateKeyType selects the key type for an actor client certificate.
+enum ActorCertificateKeyType {
+  ACTOR_CERTIFICATE_KEY_TYPE_UNSPECIFIED = 0;
+  ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256 = 1;
+}
 
 // TlsPassthroughRule allows TLS that the gateway forwards without decryption.
 // It is evaluated once per connection at the ClientHello, on the SNI and
@@ -2553,9 +2566,6 @@ message MintActorJwtResponse {
 
 // Request message for MintActorCertificate.
 message MintActorCertificateRequest {
-  reserved 2;
-  reserved "actor_uid";
-
   // The actor for which the certificate should be issued.
   //
   // Must be a valid actor that currently exists according to the actor store.
@@ -2569,21 +2579,21 @@ message MintActorCertificateRequest {
   //
   // +k8s:required
   // +k8s:maxBytes=16384
-  bytes certificate_signing_request = 3;
+  bytes certificate_signing_request = 2;
 
   // Preconditions for issuing the certificate.
   //
   // +k8s:required
-  MintActorCertificateOptions options = 4;
+  MintActorCertificateOptions options = 3;
 }
 
 // MintActorCertificateOptions identifies the expected actor incarnation.
 message MintActorCertificateOptions {
-  // UID of the actor for which the certificate should be issued.
+  // UID of the actor referenced by MintActorCertificateRequest.actor.
   //
   // +k8s:required
   // +k8s:format=k8s-uuid
-  string actor_uid = 1;
+  string uid = 1;
 }
 
 // Response message for MintActorCertificate.
