@@ -1465,7 +1465,7 @@ func releaseContainers(actorDirs *ateworkerpb.ActorDirs) error {
 	if err := resetRunscStateAndPidFileDirs(actorDirs); err != nil {
 		errs = append(errs, fmt.Errorf("while resetting runsc state and pid file dirs: %w", err))
 	}
-	if err := imagecache.UnmountAllUnder(actorDirs.GetOciBundleDir()); err != nil {
+	if err := imagecache.UnmountBundlesUnder(actorDirs.GetOciBundleDir()); err != nil {
 		errs = append(errs, fmt.Errorf("while unmounting bundle rootfs overlays: %w", err))
 	}
 	return errors.Join(errs...)
