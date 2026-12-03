@@ -84,26 +84,12 @@ type Interface interface {
 	// empty.
 	ListActors(ctx context.Context, atespace string, opts ListOptions) (ListResponse[*ateapi.Actor], error)
 
-	// UpdateActor performs a transactional read-modify-write and returns the stored
-	// actor with advanced metadata (version, update_time).
-	//
-	// precondition guards the write against landing on unexpected state: it is
-	// checked against the stored actor before mutate runs. Both the uid and
-	// version guards are required.
-	//
-	// mutate receives the stored actor and edits it in place. The mutated actor is
-	// written iff mutate returns nil.
-	//
-	// mutate may run more than once, because the store retries when a concurrent
-	// write invalidates the transaction.
-	//
-	// Returns ErrPreconditionRequired if the precondition omits either guard,
-	// ErrNotFound if missing, ErrUIDConflict or ErrVersionConflict if the
-	// precondition no longer holds, ErrVersionConflict if the retry budget is
-	// exhausted, or the mutate's error verbatim otherwise. Immutable fields
-	// are not checked here; the service layer enforces them via declarative
-	// validation before the write.
-	UpdateActor(ctx context.Context, actorRef resources.ActorRef, precondition Precondition, mutate func(toUpdate *ateapi.Actor) error) (*ateapi.Actor, error)
+	// UpdateActor replaces current if its UID and version still match. The store
+	// takes the identity and server-owned metadata from current, advances the
+	// version and update time, and leaves both inputs unchanged.
+	// Returns ErrPreconditionRequired for missing guards, ErrNotFound for a
+	// missing actor, or ErrUIDConflict or ErrVersionConflict for a stale read.
+	UpdateActor(ctx context.Context, current, replacement *ateapi.Actor) (*ateapi.Actor, error)
 
 	// MarkActorForDeletion initiates the deletion of an actor. It sets
 	// metadata.delete_time if unset and applies mutate, if non-nil, so callers can

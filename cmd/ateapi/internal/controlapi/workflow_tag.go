@@ -345,17 +345,14 @@ func (w *ActorWorkflow) ensureTagSourceSnapshotDurable(ctx context.Context, acto
 	}
 	// The actor lease is held for the whole tag, so the actor cannot be resumed
 	// or suspended meanwhile and snap is still its newest snapshot here.
-	applied := proto.CloneOf(actor.GetStatus())
+	replacement := proto.CloneOf(actor)
+	applied := replacement.Status
 	// The request was valid, so a state that conflicts with the record is
 	// atelet breaking its contract.
 	if err := applyAteletResponseState(ctx, applied, resp.GetState()); err != nil {
 		return nil, apierror.Internal("atelet on node %q reported a state for Actor %s that conflicts with its record: %w", snap.GetLocality(), actorRef, err)
 	}
-	stored, err := w.store.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
-		// The precondition makes toUpdate the version applied was built from.
-		toUpdate.Status.Snapshots = applied.GetSnapshots()
-		return nil
-	})
+	stored, err := w.store.UpdateActor(ctx, actor, replacement)
 	if err != nil {
 		if errors.Is(err, store.ErrVersionConflict) {
 			return nil, apierror.Aborted("concurrent update conflict, please retry").WithCause(err)

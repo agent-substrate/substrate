@@ -534,10 +534,8 @@ func TestUpdateActor_NotFound(t *testing.T) {
 	}
 }
 
-// Updating an actor with the wrong UID fails with ABORTED, and with the
-// right UID but the wrong version fails with ABORTED; both leave it
-// unchanged. Updating it without a UID or a version fails with
-// INVALID_ARGUMENT.
+// A stale UID or version returns ABORTED. Omitting either guard returns
+// INVALID_ARGUMENT. In each case the stored actor stays unchanged.
 func TestUpdateActor_WithPreconditions(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t)
@@ -562,11 +560,17 @@ func TestUpdateActor_WithPreconditions(t *testing.T) {
 	if err := update(before.GetMetadata().GetUid(), before.GetMetadata().GetVersion()+1); status.Code(err) != codes.Aborted {
 		t.Errorf("UpdateActor with the right uid and the wrong version = %v, want Aborted", err)
 	}
-	if diff := cmp.Diff(before, h.GetActor(ref), protocmp.Transform()); diff != "" {
-		t.Errorf("actor after refused updates (-want +got):\n%s", diff)
+	if err := update("", before.GetMetadata().GetVersion()); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("UpdateActor without a uid = %v, want InvalidArgument", err)
+	}
+	if err := update(before.GetMetadata().GetUid(), 0); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("UpdateActor without a version = %v, want InvalidArgument", err)
 	}
 	if err := update("", 0); status.Code(err) != codes.InvalidArgument {
 		t.Errorf("UpdateActor without a uid or version = %v, want InvalidArgument", err)
+	}
+	if diff := cmp.Diff(before, h.GetActor(ref), protocmp.Transform()); diff != "" {
+		t.Errorf("actor after refused updates (-want +got):\n%s", diff)
 	}
 }
 

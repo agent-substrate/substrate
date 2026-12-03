@@ -662,10 +662,9 @@ func runActorContractTests(t *testing.T, setup func(t *testing.T) store.Interfac
 		if err != nil {
 			t.Fatalf("CreateActor failed: %v", err)
 		}
-		if _, err := s.UpdateActor(ctx, resources.ActorRefFromActor(created), store.PreconditionFrom(created), func(toUpdate *ateapi.Actor) error {
-			toUpdate.Status.Snapshots[0].DurableSnapshot.Object.SnapshotUri = malformedURI
-			return nil
-		}); err == nil {
+		replacement := proto.CloneOf(created)
+		replacement.Status.Snapshots[0].DurableSnapshot.Object.SnapshotUri = malformedURI
+		if _, err := s.UpdateActor(ctx, created, replacement); err == nil {
 			t.Errorf("UpdateActor to a malformed snapshot URI succeeded, want an error")
 		}
 	})
@@ -686,16 +685,14 @@ func runActorContractTests(t *testing.T, setup func(t *testing.T) store.Interfac
 			t.Fatalf("CreateActor failed: %v", err)
 		}
 
-		actorRef := resources.ActorRefFromActor(created)
-		updated, err := s.UpdateActor(ctx, actorRef, store.PreconditionFrom(created), func(dbActor *ateapi.Actor) error {
-			dbActor.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
-			// Server-owned metadata must be derived from the stored resource, not
-			// accepted from the mutation.
-			dbActor.Metadata.Uid = "client-supplied-uid"
-			dbActor.Metadata.CreateTime = timestamppb.New(time.Unix(1, 0))
-			dbActor.Metadata.Version = 99
-			return nil
-		})
+		replacement := proto.CloneOf(created)
+		replacement.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
+		// Server-owned metadata must be derived from the stored resource, not
+		// accepted from the mutation.
+		replacement.Metadata.Uid = "client-supplied-uid"
+		replacement.Metadata.CreateTime = timestamppb.New(time.Unix(1, 0))
+		replacement.Metadata.Version = 99
+		updated, err := s.UpdateActor(ctx, created, replacement)
 		if err != nil {
 			t.Fatalf("UpdateActor failed: %v", err)
 		}
@@ -750,18 +747,15 @@ func runActorContractTests(t *testing.T, setup func(t *testing.T) store.Interfac
 			t.Fatalf("GetActor failed: %v", err)
 		}
 
-		actorRef := resources.ActorRefFromActor(actor1)
-		if _, err := s.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor1), func(dbActor *ateapi.Actor) error {
-			dbActor.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
-			return nil
-		}); err != nil {
+		replacement1 := proto.CloneOf(actor1)
+		replacement1.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
+		if _, err := s.UpdateActor(ctx, actor1, replacement1); err != nil {
 			t.Fatalf("UpdateActor failed: %v", err)
 		}
 
-		_, err = s.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor2), func(dbActor *ateapi.Actor) error {
-			dbActor.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
-			return nil
-		})
+		replacement2 := proto.CloneOf(actor2)
+		replacement2.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+		_, err = s.UpdateActor(ctx, actor2, replacement2)
 		if !errors.Is(err, store.ErrVersionConflict) {
 			t.Errorf("expected ErrVersionConflict, got %v", err)
 		}
@@ -786,10 +780,9 @@ func runActorContractTests(t *testing.T, setup func(t *testing.T) store.Interfac
 		}
 		actorRef := resources.ActorRefFromActor(original)
 
-		if _, err := s.UpdateActor(ctx, actorRef, store.PreconditionFrom(original), func(dbActor *ateapi.Actor) error {
-			dbActor.Status.State = ateapi.ActorState_ACTOR_STATE_DELETING
-			return nil
-		}); err != nil {
+		replacement := proto.CloneOf(original)
+		replacement.Status.State = ateapi.ActorState_ACTOR_STATE_DELETING
+		if _, err := s.UpdateActor(ctx, original, replacement); err != nil {
 			t.Fatalf("marking actor deleting failed: %v", err)
 		}
 		if _, err := s.DeleteActor(ctx, actorRef, store.Precondition{}); err != nil {
@@ -803,12 +796,8 @@ func runActorContractTests(t *testing.T, setup func(t *testing.T) store.Interfac
 			t.Fatalf("recreated actor reused uid %s, want a fresh one", recreated.GetMetadata().GetUid())
 		}
 
-		// original and recreated have different UIDs, so the mutation must never run
-		_, err = s.UpdateActor(ctx, actorRef, store.PreconditionFrom(original), func(dbActor *ateapi.Actor) error {
-			t.Error("mutate ran past its precondition once the guarded incarnation was gone")
-			dbActor.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
-			return nil
-		})
+		// The stale replacement must never overwrite the new incarnation.
+		_, err = s.UpdateActor(ctx, original, original)
 		if !errors.Is(err, store.ErrUIDConflict) {
 			t.Errorf("UpdateActor error = %v, want one matching store.ErrUIDConflict", err)
 		}
@@ -819,37 +808,6 @@ func runActorContractTests(t *testing.T, setup func(t *testing.T) store.Interfac
 		}
 		if diff := cmp.Diff(recreated, got, protocmp.Transform()); diff != "" {
 			t.Errorf("rejected update changed the stored actor (-recreated +got):\n%s", diff)
-		}
-	})
-
-	t.Run("UpdateActor_MutateError", func(t *testing.T) {
-		s := setup(t)
-		ctx := context.Background()
-		mustCreateAtespace(t, s, testAtespace)
-
-		created, err := s.CreateActor(ctx, &ateapi.Actor{
-			Metadata:      &ateapi.ResourceMetadata{Name: "session-1", Atespace: testAtespace},
-			ActorTemplate: &ateapi.ObjectRef{Atespace: "default", Name: "test-template"},
-			Status:        &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED},
-		})
-		if err != nil {
-			t.Fatalf("CreateActor failed: %v", err)
-		}
-
-		mutateErr := errors.New("mutation rejected")
-		if _, err := s.UpdateActor(ctx, resources.ActorRefFromActor(created), store.PreconditionFrom(created), func(dbActor *ateapi.Actor) error {
-			dbActor.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
-			return fmt.Errorf("checking mutation: %w", mutateErr)
-		}); !errors.Is(err, mutateErr) {
-			t.Fatalf("UpdateActor error = %v, want one wrapping %v", err, mutateErr)
-		}
-
-		got, err := s.GetActor(ctx, resources.ActorRefFromActor(created))
-		if err != nil {
-			t.Fatalf("GetActor after rejected mutation failed: %v", err)
-		}
-		if diff := cmp.Diff(created, got, protocmp.Transform()); diff != "" {
-			t.Errorf("rejected mutation changed stored actor (-created +got):\n%s", diff)
 		}
 	})
 
@@ -866,36 +824,31 @@ func runActorContractTests(t *testing.T, setup func(t *testing.T) store.Interfac
 		if err != nil {
 			t.Fatalf("CreateActor failed: %v", err)
 		}
-		actorRef := resources.ActorRefFromActor(created)
 
 		tests := []struct {
 			name         string
-			actorRef     resources.ActorRef
 			precondition store.Precondition
 		}{
 			{
 				name:         "no precondition",
-				actorRef:     actorRef,
 				precondition: store.Precondition{},
 			},
 			{
 				name:         "guarding on only a uid",
-				actorRef:     actorRef,
 				precondition: store.Precondition{UID: created.GetMetadata().GetUid()},
 			},
 			{
 				name:         "guarding on only a version",
-				actorRef:     actorRef,
 				precondition: store.Precondition{Version: created.GetMetadata().GetVersion()},
 			},
 		}
 
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
-				_, err := s.UpdateActor(ctx, tt.actorRef, tt.precondition, func(dbActor *ateapi.Actor) error {
-					t.Fatal("mutate ran for a blind write")
-					return nil
-				})
+				current := proto.CloneOf(created)
+				current.Metadata.Uid = tt.precondition.UID
+				current.Metadata.Version = tt.precondition.Version
+				_, err := s.UpdateActor(ctx, current, created)
 				if !errors.Is(err, store.ErrPreconditionRequired) {
 					t.Errorf("UpdateActor error = %v, want one matching store.ErrPreconditionRequired", err)
 				}
@@ -911,8 +864,21 @@ func runActorContractTests(t *testing.T, setup func(t *testing.T) store.Interfac
 			input:  newTestSuspendedActor(testAtespace, "session-1"),
 			create: s.CreateActor,
 			get:    s.GetActor,
-			update: s.UpdateActor,
-			mark:   s.MarkActorForDeletion,
+			update: func(ctx context.Context, ref resources.ActorRef, pc store.Precondition, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
+				current, err := s.GetActor(ctx, ref)
+				if err != nil {
+					return nil, err
+				}
+				if err := pc.Check(current.Metadata); err != nil {
+					return nil, err
+				}
+				replacement := proto.CloneOf(current)
+				if err := mutate(replacement); err != nil {
+					return nil, err
+				}
+				return s.UpdateActor(ctx, current, replacement)
+			},
+			mark: s.MarkActorForDeletion,
 			mutate: func(toUpdate *ateapi.Actor) error {
 				toUpdate.Status.State = ateapi.ActorState_ACTOR_STATE_DELETING
 				return nil
@@ -2848,7 +2814,7 @@ func runWorkerAssignmentContractTests(t *testing.T, setup func(t *testing.T) sto
 		if err != nil {
 			t.Fatalf("GetActor failed: %v", err)
 		}
-		current, err := s.UpdateActor(ctx, ref, store.PreconditionFrom(stale), nil)
+		current, err := s.UpdateActor(ctx, stale, stale)
 		if err != nil {
 			t.Fatalf("UpdateActor failed: %v", err)
 		}
@@ -2962,7 +2928,7 @@ func runWorkerAssignmentContractTests(t *testing.T, setup func(t *testing.T) sto
 		if err != nil {
 			t.Fatalf("GetActor failed: %v", err)
 		}
-		if _, err := s.UpdateActor(ctx, ref, store.PreconditionFrom(stale), nil); err != nil {
+		if _, err := s.UpdateActor(ctx, stale, stale); err != nil {
 			t.Fatalf("UpdateActor failed: %v", err)
 		}
 
@@ -3844,10 +3810,7 @@ func runUnknownFieldContractTests(t *testing.T, setup func(t *testing.T) store.I
 		}
 		assertPruned(t, "ListActors", created, list.Items[0])
 
-		updated, err := s.UpdateActor(ctx, ref, store.PreconditionFrom(got), func(toUpdate *ateapi.Actor) error {
-			requireNoUnknownFields(t, "UpdateActor mutation input", toUpdate)
-			return nil
-		})
+		updated, err := s.UpdateActor(ctx, got, got)
 		if err != nil {
 			t.Fatalf("UpdateActor failed: %v", err)
 		}
