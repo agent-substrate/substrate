@@ -62,7 +62,7 @@ RUN python3 -m venv /opt/automation/venv \
  && /opt/automation/venv/bin/pip install --no-cache-dir -r /opt/automation/requirements.txt
 ENV PATH=/opt/automation/venv/bin:$PATH
 
-COPY orchestrator.py util.py workers.py controlplane.py /opt/automation/
+COPY orchestrator.py util.py workers.py actortemplates.py workload_env.py controlplane.py /opt/automation/
 COPY testtypes/ /opt/automation/testtypes/
 COPY workloads/ /opt/automation/workloads/
 COPY manifests/runner-job.yaml.tmpl \

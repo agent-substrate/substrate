@@ -24,9 +24,34 @@ sole owner of GluttonUser load.
 import os
 
 
+def _template(test):
+    """The test's --glutton-template. Like locust, the last one wins."""
+    flags = [str(f) for f in test.get("flags", [])]
+    template = "glutton"
+    for i, flag in enumerate(flags):
+        if flag == "--glutton-template":
+            if i + 1 == len(flags):
+                raise ValueError("glutton: --glutton-template needs a value")
+            template = flags[i + 1]
+        elif flag.startswith("--glutton-template="):
+            template = flag.split("=", 1)[1]
+    return template
+
+
 def workloads(test):
-    """deploy.sh's default workloads, sized from the test's tests.yaml entry."""
-    return [("deploy_sh", test)]
+    """The glutton_node workload for --glutton-template glutton-node, sized
+    from the test's tests.yaml entry. Otherwise deploy.sh's default
+    workloads, which include glutton."""
+    if _template(test) != "glutton-node":
+        return [("deploy_sh", test)]
+    config = {k: test[k] for k in ("actorCPU", "actorMemory") if k in test}
+    if "workerWaitTimeout" in test:
+        timeout = test["workerWaitTimeout"]
+        # The same check as workers.config: an int, or a string of digits.
+        if isinstance(timeout, bool) or not str(timeout).isdecimal():
+            raise ValueError(f"glutton: workerWaitTimeout must be a whole number of seconds, got {timeout!r}")
+        config["workerWaitTimeout"] = int(timeout)
+    return [("glutton_node", config)]
 
 
 # The orchestrator sets LOCUST_NO_USERS=1 to call workloads() without locust.

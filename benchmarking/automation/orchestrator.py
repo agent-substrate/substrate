@@ -32,7 +32,8 @@ contract). The flow, with the type hooks marked:
         [hook: workloads].
      c. Render the type's Job template [hooks: job_tmpl, job_subs],
         submit it, wait, tail logs, delete the Job.
-     d. Tear substrate + workloads down again [hook:
+     d. Uninstall the test's workloads [hook: uninstall_workloads], then
+        tear substrate + workloads down again [hook:
         teardown_workloads] so tests don't pollute each other, then drop
         the copied env file so the next test can't inherit this one's
         cluster.
@@ -58,6 +59,7 @@ from typing import Any
 import yaml
 
 from testtypes import TYPES
+from workloads import sweep_all as sweep_all_workloads
 from util import (
     isolate_block,
     isolate_install_args,
@@ -309,6 +311,33 @@ def run_metadata() -> dict[str, Any]:
     return md
 
 
+# ate-setup's pinned microVM releases, relative to the substrate checkout.
+MICROVM_STEPS_GO = "cmd/ate-setup/internal/steps/microvm.go"
+
+
+def microvm_versions(substrate_dir: str = ".") -> dict[str, str]:
+    """The Kata and Cloud Hypervisor releases ate-setup installs, read from
+    the checkout the orchestrator deployed."""
+    src = (Path(substrate_dir) / MICROVM_STEPS_GO).read_text()
+    out = {}
+    for key, const in (
+        ("kata_version", "defaultKataVersion"),
+        ("cloud_hypervisor_version", "defaultCloudHypervisorVersion"),
+    ):
+        m = re.search(rf'\b{const}\s*=\s*"([^"]+)"', src)
+        if not m:
+            raise ValueError(f"{const} not found in {MICROVM_STEPS_GO}")
+        out[key] = m.group(1)
+    return out
+
+
+def dataplane_metadata(test: dict[str, Any]) -> dict[str, Any]:
+    """The sandbox releases a test runs, for the runner's --metadata."""
+    if test.get("sandboxClass") == "microvm":
+        return microvm_versions()
+    return {}
+
+
 def split_metadata_flag(test: dict[str, Any]) -> tuple[list[Any], dict[str, Any]]:
     """Separates a test's own --metadata from the rest of its flags.
 
@@ -538,6 +567,18 @@ def teardown_substrate() -> None:
     run_no_check(["go", "run", "./cmd/ate-setup", "delete", "ate-system"])
 
 
+def uninstall_test_workloads(test: dict[str, Any]) -> str | None:
+    """Run the type's uninstall_workloads hook. Returns the failure, if any,
+    instead of raising it, so the teardown that follows and the remaining
+    tests still run."""
+    try:
+        TYPES[test_type(test)].uninstall_workloads(test)
+    except Exception as e:
+        print(f"Uninstalling workloads for {test['name']} failed: {e}", flush=True)
+        return f"uninstalling workloads failed: {e}"
+    return None
+
+
 def teardown_test_workloads(test_types: Iterable[str]) -> None:
     types = list(test_types)
     if any(TYPES[t].USES_SHARED_WORKLOADS for t in types):
@@ -573,7 +614,7 @@ def run_test(
     # flag; the test's keys win over the run's.
     if test_type(test) == "locust":
         flags, own = split_metadata_flag(test)
-        flags += ["--metadata", json.dumps({**run_metadata(), **own})]
+        flags += ["--metadata", json.dumps({**run_metadata(), **dataplane_metadata(test), **own})]
         # The whole entry, so runner features (such as observers or evaluations)
         # read what they need without adding a new flag per field.
         flags += ["--test-entry", json.dumps(test)]
@@ -733,6 +774,7 @@ def main() -> None:
             # state behind) would otherwise leak its substrate + workloads
             # into this run. All teardowns use --ignore-not-found, so
             # this is cheap on a clean cluster.
+            sweep_all_workloads()
             teardown_test_workloads(TYPES)
             teardown_substrate()
 
@@ -763,8 +805,19 @@ def main() -> None:
             finally:
                 # Always tear down, even if deploy or run failed, so the
                 # next test (and the next CronJob fire) starts clean.
+                uninstall_failure = uninstall_test_workloads(test)
+                if uninstall_failure:
+                    # Retry through every workload's sweep while the control
+                    # plane is still up; teardown_substrate removes it.
+                    sweep_all_workloads()
                 teardown_test_workloads([ttype])
                 teardown_substrate()
+            # A failed uninstall can leak state, such as templates and their
+            # snapshots, so the test is reported as failed, with the
+            # uninstall failure added to any failure it already had.
+            if uninstall_failure:
+                status = "error" if status == "complete" else status
+                failure_msg = f"{failure_msg}; {uninstall_failure}" if failure_msg else uninstall_failure
             duration = time.time() - start_time
             results.append((test["name"], status, duration, failure_msg))
         finally:

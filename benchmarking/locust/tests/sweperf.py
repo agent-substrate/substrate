@@ -25,11 +25,60 @@ sole owner of SweperfUser load.
 """
 
 import os
+from fnmatch import fnmatch
+
+# --sweperf-template's default in common/sweperf_config.py.
+DEFAULT_TEMPLATE = "sweperf-astropy-7336"
+
+
+def _template(test):
+    """The test's --sweperf-template, the one template boomer runs. Like
+    locust, the last one wins."""
+    flags = [str(f) for f in test.get("flags", [])]
+    template = DEFAULT_TEMPLATE
+    for i, flag in enumerate(flags):
+        if flag == "--sweperf-template":
+            if i + 1 == len(flags):
+                raise ValueError("sweperf: --sweperf-template needs a value")
+            template = flags[i + 1]
+        elif flag.startswith("--sweperf-template="):
+            template = flag.split("=", 1)[1]
+    if not template.startswith("sweperf-"):
+        raise ValueError(f"sweperf: --sweperf-template must name a sweperf-<task> template, got {template!r}")
+    return template
 
 
 def workloads(test):
-    """deploy.sh's default workloads, sized from the test's tests.yaml entry."""
-    return [("deploy_sh", test)]
+    """The sweperf tasks in the test's `workloads:` block, such as
+    `workloads: {tasks: [astropy-7336]}`. Without one, the task of the test's
+    --sweperf-template, which must be among the selected tasks. Golden
+    snapshots wait up to the test's workerWaitTimeout."""
+    block = test.get("workloads")
+    if block is None:
+        block = {}
+    if not isinstance(block, dict):
+        raise ValueError(f"sweperf: workloads must be a mapping such as {{tasks: [astropy-7336]}}, got {block!r}")
+    unknown = set(block) - {"tasks"}
+    if unknown:
+        raise ValueError(f"sweperf: the workloads block takes only tasks, got {sorted(unknown)}")
+    task = _template(test).removeprefix("sweperf-")
+    tasks = block.get("tasks", [task])
+    # A malformed tasks list is left to the sweperf workload's own check.
+    if (
+        isinstance(tasks, list)
+        and tasks
+        and all(isinstance(s, str) for s in tasks)
+        and not any(fnmatch(task, s) for s in tasks)
+    ):
+        raise ValueError(f"sweperf: the --sweperf-template task {task!r} is not among the selected tasks {tasks!r}")
+    config = {"tasks": tasks}
+    if "workerWaitTimeout" in test:
+        timeout = test["workerWaitTimeout"]
+        # The same check as workers.config: an int, or a string of digits.
+        if isinstance(timeout, bool) or not str(timeout).isdecimal():
+            raise ValueError(f"sweperf: workerWaitTimeout must be a whole number of seconds, got {timeout!r}")
+        config["workerWaitTimeout"] = int(timeout)
+    return [("sweperf", config)]
 
 
 # The orchestrator sets LOCUST_NO_USERS=1 to call workloads() without locust.

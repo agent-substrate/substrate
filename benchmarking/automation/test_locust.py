@@ -15,7 +15,9 @@
 """Unit tests for testtypes/locust.py:
 python3 benchmarking/automation/test_locust.py"""
 
+import glob
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -26,7 +28,9 @@ import yaml
 
 import controlplane
 import orchestrator
+import workers
 from testtypes import locust
+from workloads import deploy_sh, glutton_node, sweperf
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -129,10 +133,32 @@ class JobTest(unittest.TestCase):
 
 class TestsYamlTest(unittest.TestCase):
     def test_entries_validate(self):
-        path = os.path.join(os.path.dirname(__file__), "tests.yaml")
-        with open(path) as f:
-            tests = yaml.safe_load(f)["tests"]
-        orchestrator.validate_and_normalize_tests(tests)
+        here = os.path.dirname(__file__)
+        paths = [os.path.join(here, "tests.yaml"),
+                 *glob.glob(os.path.join(here, "baselines", "*.yaml"))]
+        for path in paths:
+            with self.subTest(path=os.path.relpath(path, here)), open(path) as f:
+                orchestrator.validate_and_normalize_tests(yaml.safe_load(f)["tests"])
+
+    def test_baseline_entries_name_their_version(self):
+        # A baseline file's results are compared by version, so each entry
+        # must carry the version of the file it is in.
+        here = os.path.dirname(__file__)
+        for path in glob.glob(os.path.join(here, "baselines", "*.yaml")):
+            version = re.search(r"-(v\d+)\.yaml$", path).group(1)
+            with open(path) as f:
+                tests = yaml.safe_load(f)["tests"]
+            for test in tests:
+                with self.subTest(test=test["name"]):
+                    _, md = orchestrator.split_metadata_flag(test)
+                    self.assertEqual(md.get("baseline_version"), version)
+                    self.assertIn(f"_{version}_", test["name"])
+
+
+class ValidateWorkersTest(unittest.TestCase):
+    def test_bad_worker_settings_fail_validate(self):
+        with self.assertRaisesRegex(ValueError, "workerCount"):
+            locust.validate(entry(workerCount="2"))
 
 
 class StubPathTest(unittest.TestCase):
@@ -156,11 +182,35 @@ class WorkloadsTest(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def calls(self, hook, test):
+        """What hook(test) asks of the workloads and workers, by name. The
+        order of the calls is left in self.order."""
+        self.order = []
+
+        def record(name):
+            return lambda *args: self.order.append(name)
+
+        with mock.patch.object(deploy_sh, "install", side_effect=record("deploy_sh.install")) as deploy, \
+             mock.patch.object(deploy_sh, "uninstall", side_effect=record("deploy_sh.uninstall")) as undeploy, \
+             mock.patch.object(glutton_node, "install", side_effect=record("glutton_node.install")) as node, \
+             mock.patch.object(sweperf, "install", side_effect=record("sweperf.install")) as swe, \
+             mock.patch.object(sweperf, "uninstall", side_effect=record("sweperf.uninstall")) as unswe, \
+             mock.patch.object(workers, "install", side_effect=record("workers.install")) as pool, \
+             mock.patch.object(workers, "teardown", side_effect=record("workers.teardown")) as unpool:
+            hook(test)
+        got = {
+            "deploy_sh.install": [c.args[0] for c in deploy.call_args_list],
+            "deploy_sh.uninstall": [c.args[0] for c in undeploy.call_args_list],
+            "glutton_node.install": [c.args[0] for c in node.call_args_list],
+            "sweperf.install": [c.args[0] for c in swe.call_args_list],
+            "sweperf.uninstall": [c.args[0] for c in unswe.call_args_list],
+            "workers.install": [c.args[0] for c in pool.call_args_list],
+            "workers.teardown": [c.args for c in unpool.call_args_list],
+        }
+        return {k: v for k, v in got.items() if v}
+
     def installed(self, test):
-        with mock.patch("testtypes.locust.install_all") as install_all:
-            locust.workloads(test)
-        install_all.assert_called_once()
-        return install_all.call_args.args[0]
+        return self.calls(locust.workloads, test)
 
     def test_every_tests_yaml_stub_loads_without_locust(self):
         with open(REPO_ROOT / "benchmarking/automation/tests.yaml") as f:
@@ -169,12 +219,109 @@ class WorkloadsTest(unittest.TestCase):
             if test["type"] != "locust":
                 continue
             with self.subTest(test=test["name"]):
-                self.assertEqual(self.installed(test), [("deploy_sh", test)])
+                # deploy.sh sets up and removes the WorkerPool itself.
+                self.assertEqual(self.installed(test), {"deploy_sh.install": [test]})
+                self.assertEqual(self.calls(locust.uninstall_workloads, test), {"deploy_sh.uninstall": [test]})
         self.assertNotIn(locust.NO_USERS_ENV, os.environ)
 
+    def test_sweperf_installs_workers_then_the_selected_tasks(self):
+        test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["astropy-7336"]}, workerWaitTimeout="900")
+        config = {"tasks": ["astropy-7336"], "workerWaitTimeout": 900}
+        self.assertEqual(self.installed(test), {"sweperf.install": [config], "workers.install": [test]})
+        self.assertEqual(self.order, ["workers.install", "sweperf.install"])
+        # The workers outlive the uninstall; teardown_workloads removes them.
+        self.assertEqual(self.calls(locust.uninstall_workloads, test), {"sweperf.uninstall": [config]})
+
+    def test_failed_uninstall_leaves_the_workers_for_the_retry(self):
+        test = entry(file="/app/tests/sweperf.py")
+        with mock.patch.object(sweperf, "uninstall", side_effect=RuntimeError("ate-api down")), \
+             mock.patch.object(workers, "teardown") as unpool:
+            with self.assertRaisesRegex(RuntimeError, "ate-api down"):
+                locust.uninstall_workloads(test)
+        unpool.assert_not_called()
+
+    def test_sweperf_invalid_workloads_block(self):
+        for block, want in (
+            ({"tasks": ["*"], "workerWaitTimeout": 1200}, r"takes only tasks, got \['workerWaitTimeout'\]"),
+            (5, "workloads must be a mapping"),
+            (["astropy-7336"], "workloads must be a mapping"),
+            ([], "workloads must be a mapping"),
+            (False, "workloads must be a mapping"),
+        ):
+            with self.subTest(block=block), self.assertRaisesRegex(ValueError, want):
+                locust.check_workloads(entry(file="/app/tests/sweperf.py", workloads=block))
+
+    def test_sweperf_invalid_template_or_timeout(self):
+        for fields, want in (
+            ({"flags": ["--sweperf-template", "django-11099"]}, "must name a sweperf-<task> template"),
+            ({"flags": ["--max-wait-time", "1", "--sweperf-template"]}, "--sweperf-template needs a value"),
+            ({"workerWaitTimeout": None}, "workerWaitTimeout must be a whole number"),
+            ({"workerWaitTimeout": "abc"}, "workerWaitTimeout must be a whole number"),
+            ({"workerWaitTimeout": 3.9}, "workerWaitTimeout must be a whole number"),
+            ({"workerWaitTimeout": True}, "workerWaitTimeout must be a whole number"),
+            ({"workerWaitTimeout": float("inf")}, "workerWaitTimeout must be a whole number"),
+            ({"workloads": {"tasks": []}}, "tasks must be a non-empty list"),
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, want):
+                locust.check_workloads(entry(file="/app/tests/sweperf.py", **fields))
+
+    def test_sweperf_defaults_to_the_template_task(self):
+        for flags, want in (
+            ([], ["astropy-7336"]),
+            (["--sweperf-template", "sweperf-django-11099"], ["django-11099"]),
+            (["--sweperf-template=sweperf-django-11099"], ["django-11099"]),
+            (["--sweperf-template", "sweperf-sympy-13647", "--sweperf-template=sweperf-django-11099"], ["django-11099"]),
+        ):
+            with self.subTest(flags=flags):
+                test = entry(file="/app/tests/sweperf.py", flags=flags)
+                self.assertEqual(self.installed(test)["sweperf.install"], [{"tasks": want}])
+
+    def test_glutton_template_picks_the_workload(self):
+        for fields, want in (
+            ({}, None),
+            ({"flags": ["--glutton-template", "glutton-durdir-data"]}, None),
+            (
+                {"flags": ["--glutton-template", "glutton-node"], "actorMemory": "1Gi", "workerWaitTimeout": "900"},
+                {"actorMemory": "1Gi", "workerWaitTimeout": 900},
+            ),
+            ({"flags": ["--glutton-template=glutton-node", "--mem-target", "512Mi"]}, {}),
+        ):
+            with self.subTest(fields=fields):
+                test = entry(file="/app/tests/glutton.py", **fields)
+                if want is None:
+                    # deploy.sh sets up the WorkerPool itself.
+                    self.assertEqual(self.installed(test), {"deploy_sh.install": [test]})
+                else:
+                    self.assertEqual(self.installed(test), {"glutton_node.install": [want], "workers.install": [test]})
+                    self.assertEqual(self.order, ["workers.install", "glutton_node.install"])
+
+    def test_glutton_invalid_template_or_timeout(self):
+        for fields, want in (
+            ({"flags": ["--glutton-template"]}, "--glutton-template needs a value"),
+            ({"flags": ["--glutton-template", "glutton-node"], "workerWaitTimeout": "abc"},
+             "workerWaitTimeout must be a whole number"),
+            ({"flags": ["--glutton-template", "glutton-node"], "actorMemory": "1GB"}, "actorMemory must be"),
+        ):
+            with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, want):
+                locust.check_workloads(entry(file="/app/tests/glutton.py", **fields))
+
+    def test_sweperf_template_task_must_be_selected(self):
+        test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["django-*"]})
+        with self.assertRaisesRegex(ValueError, "task 'astropy-7336' is not among the selected tasks"):
+            locust.check_workloads(test)
+
+    def test_invalid_config_fails_before_workers(self):
+        test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["astropy-7336", "no-such-task"]})
+        with mock.patch.object(workers, "install") as pool:
+            with self.assertRaisesRegex(ValueError, "no task matches 'no-such-task'"):
+                locust.workloads(test)
+        pool.assert_not_called()
+
     def test_check_workloads(self):
-        with open(REPO_ROOT / "benchmarking/automation/tests.yaml") as f:
-            tests = yaml.safe_load(f)["tests"]
+        tests = []
+        for path in ("tests.yaml", *glob.glob("baselines/*.yaml", root_dir=REPO_ROOT / "benchmarking/automation")):
+            with open(REPO_ROOT / "benchmarking/automation" / path) as f:
+                tests += yaml.safe_load(f)["tests"]
         for test in tests:
             if test["type"] == "locust":
                 with self.subTest(test=test["name"]):

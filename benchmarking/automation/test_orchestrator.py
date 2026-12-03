@@ -549,7 +549,9 @@ class NighthawkEgressTest(unittest.TestCase):
         self.assertEqual(server.args[0], ["benchmarking/nighthawk-egress/deploy.sh", "--deploy"])
         self.assertEqual(driver.args[0], ["benchmarking/nighthawk-egress/deploy-traffic-driver.sh", "--deploy"])
 
-    def test_main_deploys_shared_workloads_only_for_types_that_use_them(self):
+    # The sweep before each test runs locust's teardown_workloads.
+    @mock.patch("workers.teardown")
+    def test_main_deploys_shared_workloads_only_for_types_that_use_them(self, _):
         from testtypes import nighthawk_egress
 
         ingress_entry = {
@@ -601,6 +603,7 @@ class NighthawkEgressTest(unittest.TestCase):
                     mock.patch.dict(os.environ),
                     mock.patch.dict(orchestrator._ORIG_ENV),
                     mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
+                    mock.patch("orchestrator.sweep_all_workloads"),
                     mock.patch("orchestrator.deploy_substrate"),
                     mock.patch("orchestrator.teardown_substrate"),
                     mock.patch("orchestrator.run_test", return_value="complete"),
@@ -615,21 +618,34 @@ class NighthawkEgressTest(unittest.TestCase):
                 self.assertEqual(deploy_workloads.call_count, want_deploys)
                 self.assertEqual(egress_teardown.call_count, want_egress_teardowns)
 
+    @mock.patch("workers.run_no_check")
     @mock.patch("testtypes.nighthawk_egress.run_no_check")
     @mock.patch("orchestrator.run_no_check")
-    def test_teardown_workloads_contract(self, orch_run_no_check, egress_run_no_check):
-        # Locust-only teardown runs shared workloads delete and never touches nighthawk-egress.
+    def test_teardown_workloads_contract(self, orch_run_no_check, egress_run_no_check, workers_run_no_check):
+        # Locust-only teardown runs shared workloads delete, removes the locust
+        # workers, and never touches nighthawk-egress.
         orchestrator.teardown_test_workloads(["locust"])
         orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
+        self.assertEqual(
+            [c.args[0] for c in workers_run_no_check.call_args_list],
+            [
+                ["kubectl", "delete", "workerpool", "benchmark-worker",
+                 "--namespace=benchmark-workloads", "--ignore-not-found"],
+                ["kubectl", "delete", "namespace", "benchmark-workloads", "--ignore-not-found"],
+            ],
+        )
         egress_run_no_check.assert_not_called()
 
         orch_run_no_check.reset_mock()
         egress_run_no_check.reset_mock()
+        workers_run_no_check.reset_mock()
 
-        # nighthawk-ingress-only teardown runs shared workloads delete and never touches nighthawk-egress.
+        # nighthawk-ingress-only teardown runs shared workloads delete and never touches nighthawk-egress
+        # or the locust workers.
         orchestrator.teardown_test_workloads(["nighthawk-ingress"])
         orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
         egress_run_no_check.assert_not_called()
+        workers_run_no_check.assert_not_called()
 
         orch_run_no_check.reset_mock()
         egress_run_no_check.reset_mock()
@@ -768,16 +784,18 @@ class RunMetadataTest(unittest.TestCase):
                  self.assertRaisesRegex(ValueError, "BENCHMARK_METADATA"):
                 orchestrator.run_metadata()
 
-    def submitted_args(self, ttype, flags=("--x",)):
+    def submitted_args(self, ttype, flags=("--x",), **fields):
         """The extra args run_test hands to render_template for a test type."""
 
         class Rendered(Exception):
             pass
 
         fake = mock.Mock(job_tmpl=mock.Mock(return_value="t"), job_subs=mock.Mock(return_value={}))
-        test = {"name": "n", "type": ttype, "duration": "1m", "flags": list(flags)}
+        test = {"name": "n", "type": ttype, "duration": "1m", "flags": list(flags), **fields}
         with mock.patch.dict(orchestrator.TYPES, {ttype: fake}), \
              mock.patch.dict(os.environ, CLUSTER_ENV, clear=True), \
+             mock.patch.object(orchestrator, "dataplane_metadata",
+                               return_value={"kata_version": "4.3.1"}), \
              mock.patch.object(orchestrator, "render_template", side_effect=Rendered) as render, \
              self.assertRaises(Rendered):
             orchestrator.run_test(test, "img", "dest", "abcdef0123", 1700000000)
@@ -787,6 +805,10 @@ class RunMetadataTest(unittest.TestCase):
         args = self.submitted_args("locust")
         self.assertEqual(args[:2], ["--x", "--metadata"])
         self.assertEqual(json.loads(args[2])["cluster_name"], "c")
+
+    def test_locust_job_gets_dataplane_metadata(self):
+        args = self.submitted_args("locust")
+        self.assertEqual(json.loads(args[2])["kata_version"], "4.3.1")
 
     def test_other_types_do_not(self):
         self.assertEqual(self.submitted_args("nighthawk-ingress"), ["--x"])
@@ -820,17 +842,8 @@ class RunMetadataTest(unittest.TestCase):
             orchestrator.validate_and_normalize_tests([test])
 
     def test_locust_job_gets_the_whole_test_entry(self):
-        class Rendered(Exception):
-            pass
-
-        fake = mock.Mock(job_tmpl=mock.Mock(return_value="t"), job_subs=mock.Mock(return_value={}))
+        args = self.submitted_args("locust", observers=[{"name": "pprof"}])
         test = {"name": "n", "type": "locust", "duration": "1m", "flags": ["--x"], "observers": [{"name": "pprof"}]}
-        with mock.patch.dict(orchestrator.TYPES, {"locust": fake}), \
-             mock.patch.dict(os.environ, CLUSTER_ENV, clear=True), \
-             mock.patch.object(orchestrator, "render_template", side_effect=Rendered) as render, \
-             self.assertRaises(Rendered):
-            orchestrator.run_test(test, "img", "dest", "abcdef0123", 1700000000)
-        args = render.call_args.args[2]
         self.assertEqual(json.loads(args[args.index("--test-entry") + 1]), test)
 
     def test_every_job_gets_the_invocation_run_ts(self):
@@ -889,6 +902,106 @@ class CheckWorkloadsTest(unittest.TestCase):
                 orchestrator.main()
         self.assertEqual(exit_.exception.code, "bad stub")
         deploy_substrate.assert_not_called()
+
+
+class UninstallTestWorkloadsTest(unittest.TestCase):
+    TEST = {"name": "t", "type": "locust"}
+
+    def test_runs_the_type_hook_and_reports_no_failure(self):
+        with mock.patch.object(locust, "uninstall_workloads") as hook:
+            self.assertIsNone(orchestrator.uninstall_test_workloads(self.TEST))
+        hook.assert_called_once_with(self.TEST)
+
+    def test_failed_hook_returns_its_failure(self):
+        with mock.patch.object(locust, "uninstall_workloads", side_effect=ValueError("bad stub")):
+            self.assertEqual(orchestrator.uninstall_test_workloads(self.TEST), "uninstalling workloads failed: bad stub")
+
+    def run_main(self, run_status, uninstall_error):
+        """Run main for one nighthawk-ingress test whose run ends with
+        run_status and whose uninstall raises uninstall_error (or nothing).
+        Returns the exit code, the test's result row, and the order of the
+        teardown calls."""
+        entry = {
+            "name": "ingress_2cpu",
+            "type": "nighthawk-ingress",
+            "targetCluster": "dev",
+            "duration": "30m",
+            "workerCount": 50,
+            "nighthawk-ingress": {"envoyCpu": 2},
+        }
+        ttype = orchestrator.TYPES[entry["type"]]
+        order = mock.Mock()
+        order.uninstall.side_effect = uninstall_error
+        with tempfile.TemporaryDirectory() as tmp:
+            tests_path = os.path.join(tmp, "tests.yaml")
+            with open(tests_path, "w") as f:
+                yaml.safe_dump({"tests": [entry]}, f)
+            args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
+                                      dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      junit_output=os.path.join(tmp, "junit.xml"))
+            with (
+                mock.patch("orchestrator.parse_args", return_value=args),
+                mock.patch("orchestrator.wait_for_docker"),
+                mock.patch("orchestrator.run"),
+                mock.patch("orchestrator.run_no_check"),
+                mock.patch("orchestrator.os.chdir"),
+                mock.patch.multiple("orchestrator", build_tag=mock.DEFAULT, check_env_files=mock.DEFAULT,
+                                    apply_env_file=mock.DEFAULT, clear_env_file=mock.DEFAULT),
+                mock.patch.dict(os.environ),
+                mock.patch.dict(orchestrator._ORIG_ENV),
+                mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
+                mock.patch("orchestrator.sweep_all_workloads", order.sweep),
+                mock.patch("orchestrator.deploy_substrate"),
+                mock.patch("orchestrator.teardown_test_workloads", order.teardown_test_workloads),
+                mock.patch("orchestrator.teardown_substrate", order.teardown_substrate),
+                mock.patch("orchestrator.run_test", return_value=run_status),
+                mock.patch("orchestrator.write_junit_xml") as junit,
+                mock.patch("workloads.deploy_sh.install"),
+                mock.patch.object(ttype, "build_image", return_value="img"),
+                mock.patch.object(ttype, "pre_test"),
+                mock.patch.object(ttype, "uninstall_workloads", order.uninstall),
+                self.assertRaises(SystemExit) as exit_,
+            ):
+                orchestrator.main()
+        (_, status, _, failure_msg), = junit.call_args.args[1]
+        return exit_.exception.code, (status, failure_msg), [c[0] for c in order.mock_calls]
+
+    def test_failed_uninstall(self):
+        stuck = "uninstalling workloads failed: template stuck"
+        for run_status, want in (
+            ("complete", ("error", stuck)),
+            ("failed", ("failed", f"Test finished with status: failed; {stuck}")),
+        ):
+            with self.subTest(run_status=run_status):
+                code, result, order = self.run_main(run_status, RuntimeError("template stuck"))
+                self.assertEqual(code, 1)
+                self.assertEqual(result, want)
+                # The start-of-run sweep, then the retry after the uninstall
+                # and before the control plane goes.
+                self.assertEqual(
+                    order,
+                    ["sweep", "teardown_test_workloads", "teardown_substrate",
+                     "uninstall", "sweep", "teardown_test_workloads", "teardown_substrate"],
+                )
+
+    def test_clean_uninstall_does_not_sweep_again(self):
+        code, result, order = self.run_main("complete", None)
+        self.assertEqual((code, result), (0, ("complete", None)))
+        self.assertEqual(
+            order,
+            ["sweep", "teardown_test_workloads", "teardown_substrate",
+             "uninstall", "teardown_test_workloads", "teardown_substrate"],
+        )
+
+class DataplaneMetadataTest(unittest.TestCase):
+    def test_microvm_versions_reads_the_checkout(self):
+        root = Path(__file__).resolve().parents[2]
+        versions = orchestrator.microvm_versions(str(root))
+        self.assertRegex(versions["kata_version"], r"^\d+\.\d+")
+        self.assertRegex(versions["cloud_hypervisor_version"], r"^v\d+")
+
+    def test_gvisor_has_no_microvm_versions(self):
+        self.assertEqual(orchestrator.dataplane_metadata({"sandboxClass": "gvisor"}), {})
 
 
 if __name__ == "__main__":

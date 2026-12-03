@@ -29,10 +29,11 @@ To run the cold resume tests from your workstation instead, see
    `ateArgs`; passes `--sandbox-classes=<class>` so `deploy ate-system`
    installs the test's class and, for `microvm`, stages the microVM guest
    assets to `<BUCKET_NAME>-assets` and applies the cluster-wide `microvm`
-   `SandboxConfig`) + `benchmarking/workloads/deploy.sh
-   --deploy --sandbox-class <class>` (these build & push substrate / workload
-   images via `ko` as part of their deploy steps — there's no separate
-   image build step). The install sets `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` to
+   `SandboxConfig`) + the test's workloads: `benchmarking/workloads/deploy.sh
+   --deploy --sandbox-class <class>` unless the test's stub picks others,
+   such as the sweperf tasks in its `workloads:` block (these build & push
+   substrate / workload images via `ko` as part of their deploy steps;
+   there's no separate image build step). The install sets `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` to
    the `ate-client` and `benchmarking/benchmark-runner` ServiceAccounts so the
    runner's calls pass [authorization](../../docs/guides/authorization.md), and sets
    `ATE_INGRESS_ALLOWED_SPIFFE_IDS` to `benchmarking/benchmark-runner` for the
@@ -63,7 +64,8 @@ To run the cold resume tests from your workstation instead, see
      variable (a JSON object) if set. A `--metadata` in the test's own
      `flags` is merged in too, its keys winning on conflict.
    - Polls until complete/failed/timeout; tails logs; deletes the Job.
-   - Tears down workloads + substrate.
+   - Uninstalls the test's workloads, sweeping every workload if that
+     fails, then tears down workloads + substrate.
    - If not the last test, redeploys them so the next run starts clean.
 
 ## Choosing a sandbox class
@@ -153,7 +155,8 @@ benchmarking/automation/venv/bin/python -u benchmarking/automation/orchestrator.
 ```
 
 [ateapi-cold-resume.md](ateapi-cold-resume.md) walks through a complete run
-of the cold resume tests this way. For a quicker loop that only rebuilds the
+of the cold resume tests this way. [baselines/](baselines/README.md) runs the dataplane
+baseline this way, to compare a change against its base commit. For a quicker loop that only rebuilds the
 runner against a cluster that already has substrate, see
 [benchmarking/nighthawk-ingress/run-dev.sh](../nighthawk-ingress/run-dev.sh).
 
