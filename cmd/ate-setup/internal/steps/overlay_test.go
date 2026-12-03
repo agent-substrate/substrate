@@ -1540,6 +1540,7 @@ func TestRenderSkippedGateways(t *testing.T) {
 		dataplane    string
 		noRouter     bool
 		noEgress     bool
+		bundle       config.EgressUpstreamCABundle
 		render       func(*Env) ([]byte, error)
 		wantNoLookup []string
 	}{
@@ -1568,13 +1569,20 @@ func TestRenderSkippedGateways(t *testing.T) {
 			noEgress:  true,
 			render:    func(e *Env) ([]byte, error) { return e.renderAtenetRouterManifest(t.Context()) },
 		},
+		{
+			name:      "agentgateway egress manifest with CA bundle, no egress",
+			dataplane: config.RouterAgentgateway,
+			noEgress:  true,
+			bundle:    config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "roots.crt"},
+			render:    func(e *Env) ([]byte, error) { return e.renderAtenetEgressManifest(t.Context(), nil) },
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var looked []string
 			e := &Env{
 				Cfg: &config.Config{
 					Root: repoRoot(t), Router: tc.dataplane, Images: src,
-					NoAtenetRouter: tc.noRouter, NoAtenetEgress: tc.noEgress,
+					NoAtenetRouter: tc.noRouter, NoAtenetEgress: tc.noEgress, EgressUpstreamCABundle: tc.bundle,
 				},
 				resolver: images.NewPrebuilt(src, func(_ context.Context, ref string) (string, error) {
 					looked = append(looked, ref)
@@ -1814,6 +1822,85 @@ func TestRenderAtenetEgressManifestUpstreamCABundle(t *testing.T) {
 			var wantMounts []corev1.VolumeMount
 			if tc.wantVolume != nil {
 				wantMounts = []corev1.VolumeMount{{Name: "egress-upstream-ca", MountPath: tc.wantWatch, ReadOnly: true}}
+			}
+			if !reflect.DeepEqual(mounts, wantMounts) {
+				t.Errorf("bundle mounts = %+v, want %+v", mounts, wantMounts)
+			}
+		})
+	}
+}
+
+func TestRenderAgentgatewayEgressManifestUpstreamCABundle(t *testing.T) {
+	const digest = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	for _, tc := range []struct {
+		name       string
+		bundle     config.EgressUpstreamCABundle
+		wantRoot   string
+		wantVolume *corev1.ConfigMapVolumeSource
+	}{
+		{name: "unset trusts the image roots", wantRoot: "/etc/ssl/certs/ca-certificates.crt"},
+		{
+			name:     "set mounts the key as ca-bundle.pem",
+			bundle:   config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "roots.crt"},
+			wantRoot: "/run/egress-upstream-ca/ca-bundle.pem",
+			wantVolume: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "egress-roots"},
+				Items:                []corev1.KeyToPath{{Key: "roots.crt", Path: "ca-bundle.pem"}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Env{
+				Cfg: &config.Config{Root: repoRoot(t), Router: config.RouterAgentgateway, Images: src, EgressUpstreamCABundle: tc.bundle},
+				resolver: images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+					return digest, nil
+				}),
+			}
+			out, err := e.renderAtenetEgressManifest(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("renderAtenetEgressManifest() error = %v", err)
+			}
+
+			var gatewayConfig string
+			var dep appsv1.Deployment
+			for _, doc := range strings.Split(string(out), "\n---\n") {
+				var cm corev1.ConfigMap
+				if err := yaml.Unmarshal([]byte(doc), &cm); err == nil && cm.Kind == "ConfigMap" && cm.Name == "atenet-egress-agentgateway-substrate-config" {
+					gatewayConfig = cm.Data["config.yaml"]
+				}
+				var d appsv1.Deployment
+				if err := yaml.Unmarshal([]byte(doc), &d); err == nil && d.Kind == "Deployment" && d.Name == "atenet-egress" {
+					dep = d
+				}
+			}
+			if !strings.Contains(gatewayConfig, "root: "+tc.wantRoot) {
+				t.Errorf("AgentGateway config does not use root %q:\n%s", tc.wantRoot, gatewayConfig)
+			}
+
+			var volume *corev1.ConfigMapVolumeSource
+			for _, v := range dep.Spec.Template.Spec.Volumes {
+				if v.Name == "egress-upstream-ca" {
+					volume = v.ConfigMap
+				}
+			}
+			if !reflect.DeepEqual(volume, tc.wantVolume) {
+				t.Errorf("egress-upstream-ca volume = %+v, want %+v", volume, tc.wantVolume)
+			}
+			var mounts []corev1.VolumeMount
+			for _, c := range dep.Spec.Template.Spec.Containers {
+				for _, m := range c.VolumeMounts {
+					if m.Name == "egress-upstream-ca" {
+						if c.Name != "agentgateway" {
+							t.Errorf("container %q mounts the bundle, want only agentgateway", c.Name)
+						}
+						mounts = append(mounts, m)
+					}
+				}
+			}
+			var wantMounts []corev1.VolumeMount
+			if tc.wantVolume != nil {
+				wantMounts = []corev1.VolumeMount{{Name: "egress-upstream-ca", MountPath: egressUpstreamCABundleDir, ReadOnly: true}}
 			}
 			if !reflect.DeepEqual(mounts, wantMounts) {
 				t.Errorf("bundle mounts = %+v, want %+v", mounts, wantMounts)

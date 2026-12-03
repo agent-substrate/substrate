@@ -360,7 +360,7 @@ For an `https` rule the gateway opens its own TLS connection to the origin. It
 verifies the origin's certificate and hostname against the public roots in the
 gateway image, so a request to an origin signed by a private CA fails.
 
-On the Envoy dataplane, `--egress-upstream-ca-bundle-configmap` **replaces** those
+On either dataplane, `--egress-upstream-ca-bundle-configmap` **replaces** those
 roots with a PEM bundle from a ConfigMap in `ate-system`. It takes the
 ConfigMap's name and reads its `ca.crt` key, or takes `NAME/KEY` to read
 another key.
@@ -375,6 +375,8 @@ go run ./cmd/ate-setup deploy atenet --credential-provider='{"name":"k8s.io"}' \
   --egress-upstream-ca-bundle-configmap=egress-roots
 ```
 
+Use `-c agentgateway` instead of `-c envoy` when that dataplane is installed.
+
 The deploy checks the ConfigMap before it applies anything: the key must hold
 only PEM X.509 certificates. The check is stricter than Envoy. It refuses a
 certificate that Go's `crypto/x509` cannot parse, such as a root with a
@@ -384,7 +386,7 @@ create the `ate-system` namespace and the ConfigMap first.
 - The bundle replaces the public roots. Include them if actors also reach
   public origins through `https` rules.
 - The public roots in the bundle are a snapshot of the gateway image. After an
-  upgrade that changes the gateway's Envoy image, read them again with the
+  upgrade that changes the gateway image, read them again with the
   first command above, rebuild `ca.crt` and update the ConfigMap. A stale
   bundle lacks the roots the new image added and still trusts the ones it
   removed.
