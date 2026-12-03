@@ -167,7 +167,7 @@ func xfccHeaderDER(chain ...[]byte) string {
 // egressHandler builds a Handler with an allow-everything policy, so the
 // identity tests are about identity alone.
 func egressHandler(loadRoots func() (*x509.CertPool, error), actor *ateapi.Actor, err error) *Handler {
-	return New(&egressMockClient{actor: actor, err: err, policy: allowAllPolicy()}, loadRoots, DefaultPolicyCacheTTL, nil)
+	return New(&egressMockClient{actor: actor, err: err, policy: allowAllPolicy()}, loadRoots, DefaultPolicyCacheTTL, nil, nil, nil)
 }
 
 // egressMockClient is the slice of ateapi the egress handler talks to.
@@ -191,6 +191,9 @@ type egressMockClient struct {
 	mintCalls atomic.Int32
 	lastMint  atomic.Pointer[ateapi.MintActorJwtRequest]
 	mintErr   error
+	// mintGate, when non-nil, blocks each MintActorJwt until it is closed or
+	// its ctx ends.
+	mintGate chan struct{}
 }
 
 func (m *egressMockClient) GetActor(context.Context, *ateapi.GetActorRequest, ...grpc.CallOption) (*ateapi.Actor, error) {
@@ -221,9 +224,16 @@ func (m *egressMockClient) GetActorEgressPolicy(ctx context.Context, req *ateapi
 	return m.policy, nil
 }
 
-func (m *egressMockClient) MintActorJwt(_ context.Context, req *ateapi.MintActorJwtRequest, _ ...grpc.CallOption) (*ateapi.MintActorJwtResponse, error) {
+func (m *egressMockClient) MintActorJwt(ctx context.Context, req *ateapi.MintActorJwtRequest, _ ...grpc.CallOption) (*ateapi.MintActorJwtResponse, error) {
 	n := m.mintCalls.Add(1)
 	m.lastMint.Store(req)
+	if m.mintGate != nil {
+		select {
+		case <-m.mintGate:
+		case <-ctx.Done():
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
+	}
 	if m.mintErr != nil {
 		return nil, m.mintErr
 	}
@@ -409,7 +419,7 @@ func TestConnectLegOpensForAnyRules(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h := New(&egressMockClient{actor: runningActor(), policy: tc.policy}, ca.loadRoots, 0, nil)
+			h := New(&egressMockClient{actor: runningActor(), policy: tc.policy}, ca.loadRoots, 0, nil, nil, nil)
 			md := egressMetadata(xfccHeader(leaf))
 			md.Host = "93.184.216.34:443"
 			if tc.dialed != "" {
@@ -468,7 +478,7 @@ func TestConnectLegWithoutRequestLegs(t *testing.T) {
 	leaf := ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", actorCertOptions{})
 	certificate := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))
 
-	h := New(&egressMockClient{actor: runningActor(), policy: httpPolicy("api.example.com")}, ca.loadRoots, 0, nil)
+	h := New(&egressMockClient{actor: runningActor(), policy: httpPolicy("api.example.com")}, ca.loadRoots, 0, nil, nil, nil)
 	res, err := h.HandleRequestHeaders(context.Background(), agentgatewayEgressMetadata(certificate))
 	if err != nil {
 		t.Fatalf("HandleRequestHeaders() error = %v, want the tunnel to open", err)
@@ -476,7 +486,7 @@ func TestConnectLegWithoutRequestLegs(t *testing.T) {
 	if got := dialedPortOf(res); got != "80" {
 		t.Errorf("dialed port = %q, want %q", got, "80")
 	}
-	h = New(&egressMockClient{actor: runningActor()}, ca.loadRoots, 0, nil)
+	h = New(&egressMockClient{actor: runningActor()}, ca.loadRoots, 0, nil, nil, nil)
 	_, err = h.HandleRequestHeaders(context.Background(), agentgatewayEgressMetadata(certificate))
 	wantStatus(t, err, envoy_type.StatusCode_Forbidden)
 }
