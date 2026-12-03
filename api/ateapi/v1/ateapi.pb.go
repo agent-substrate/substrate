@@ -13432,7 +13432,7 @@ func file_api_ateapi_v1_ateapi_proto_init() {
 	if File_api_ateapi_v1_ateapi_proto != nil {
 		return
 	}
-	file_api_ateapi_v1_ateapi_proto_msgTypes[34].OneofWrappers = []any{}
+	file_api_ateapi_v1_ateapi_proto_msgTypes[39].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
