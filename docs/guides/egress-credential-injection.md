@@ -347,6 +347,11 @@ create the `ate-system` namespace and the ConfigMap first.
 
 - The bundle replaces the public roots. Include them if actors also reach
   public origins through `https` rules.
+- The public roots in the bundle are a snapshot of the gateway image. After an
+  upgrade that changes the gateway's Envoy image, read them again with the
+  first command above, rebuild `ca.crt` and update the ConfigMap. A stale
+  bundle lacks the roots the new image added and still trusts the ones it
+  removed.
 - The gateway trusts the bundle for every actor and every `https` origin.
   Whoever holds a CA in it can issue a certificate the gateway accepts for any
   hostname.
