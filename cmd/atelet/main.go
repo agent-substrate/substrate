@@ -1732,15 +1732,6 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 	localDir := ateletpath.LocalSnapshotDir(actorUID, req.GetSnapshot().GetSnapshotUuid())
 	directLocal := false
 
-	var registration *registeredActor
-	// Undo the Register if the restore fails. The errgroup join below happens
-	// before this defer can read registration, so the handoff is synchronized.
-	defer func() {
-		if err != nil && registration != nil {
-			s.systemInfoVolumes.DeregisterOwned(registration)
-		}
-	}()
-
 	// Three legs: the sandbox assets + OCI bundle prep, the snapshot manifest
 	// fetch, and the memory snapshot download. Only the download needs the
 	// manifest, and only the final worker.RestoreWorkload needs all of them,
@@ -1761,10 +1752,6 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 		dAssets = time.Since(tAssets)
 		if err != nil {
 			prepFailedPhase = ateattr.SnapshotPhaseSandboxAssets
-			return err
-		}
-		if registration, err = s.systemInfoVolumes.Register(actorUID, actorRef, systemInfoVolumesFor(actorUID, req.GetSpec())); err != nil {
-			prepFailedPhase = ateattr.SnapshotPhaseOCIUnpack
 			return err
 		}
 		t := time.Now()
@@ -1855,6 +1842,18 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 		if isCollateral(err, prepErr) {
 			dAssets, dBundles = assetsAfterCollateral(prepFailedPhase, dAssets), 0
 		}
+		return nil, err
+	}
+
+	// Register after the parallel legs join so a manifest or download failure
+	// does not rewrite the projection that ResetActorDirsKeepingVolumes removed.
+	var registration *registeredActor
+	defer func() {
+		if err != nil && registration != nil {
+			s.systemInfoVolumes.DeregisterOwned(registration)
+		}
+	}()
+	if registration, err = s.systemInfoVolumes.Register(actorUID, actorRef, systemInfoVolumesFor(actorUID, req.GetSpec())); err != nil {
 		return nil, err
 	}
 

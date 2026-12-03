@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -649,12 +651,16 @@ func TestActivationFailureBeforeRegistration(t *testing.T) {
 		// content in it, as a failed earlier attempt that published the
 		// volume would.
 		publishedVolume bool
+		// waitForPrep holds the manifest fetch until prepareOCIBundles hits
+		// the registry, after ensureSandboxAssets has finished.
+		waitForPrep bool
 	}{
 		{name: "Run asset failure preserves projection", failure: "asset", wantErr: "asset unavailable", wantPresent: true},
 		{name: "Run partial reset removes registration", failure: "reset", wantErr: "while creating volumes dir"},
 		{name: "Run record failure removes registration", failure: "record", wantErr: "while recording sandbox assets"},
 		{name: "Restore partial reset removes registration", restore: true, failure: "reset", wantErr: "while creating volumes dir"},
 		{name: "Restore manifest failure removes registration", restore: true, failure: "manifest", wantErr: "no uploaded copy"},
+		{name: "Restore manifest failure after assets removes registration", restore: true, failure: "manifest", waitForPrep: true, wantErr: "no uploaded copy"},
 		{name: "Restore asset failure removes registration", restore: true, failure: "asset", wantErr: "asset unavailable"},
 		{name: "Run retry keeps a published volume", failure: "record", publishedVolume: true, wantErr: "while recording sandbox assets"},
 		{name: "Restore retry keeps a published volume", restore: true, failure: "manifest", publishedVolume: true, wantErr: "no uploaded copy"},
@@ -727,7 +733,30 @@ func TestActivationFailureBeforeRegistration(t *testing.T) {
 			}
 			// The object store is empty: a restore with no local copy finds
 			// no uploaded copy either.
-			s := newPluginHerder(t, &recordingObjectStorage{})
+			var objStore objectstorage.ObjectStorage = &recordingObjectStorage{}
+			if tc.waitForPrep {
+				pullStarted := make(chan struct{})
+				releasePull := make(chan struct{})
+				signalPull := sync.OnceFunc(func() { close(pullStarted) })
+				srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					signalPull()
+					<-releasePull
+					http.NotFound(w, r)
+				}))
+				defer func() {
+					close(releasePull)
+					srv.Close()
+				}()
+				spec.Containers = []*ateletpb.Container{{
+					Name:  "app",
+					Image: srv.Listener.Addr().String() + "/app@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+				}}
+				objStore = gatedObjectStorage{ObjectStorage: objStore, gate: pullStarted}
+			}
+			s := newPluginHerder(t, objStore)
+			if tc.waitForPrep {
+				s.imageCache = newImageVolumeStore(t)
+			}
 			s.anonGCSClient = storage
 			s.systemInfoVolumes = refresher
 			rec := testSandboxRecord(release)
@@ -903,7 +932,6 @@ func TestRestoreFailureAfterRegistrationRemovesOwnRegistration(t *testing.T) {
 		actorUID     = "0f6c2b0e-1b7e-4b3f-9a6a-1d2c3e4f5a63"
 		snapshotName = "pause-snap-after"
 	)
-	image := missingImage(t)
 	store := newCTBStore(t)
 	store.set(t, string(testCertPEM(t)))
 	refresher := newSystemInfoVolumeRefresher(trustbundle.NewSource(store.lister.Get, nil), nil)
@@ -914,8 +942,10 @@ func TestRestoreFailureAfterRegistrationRemovesOwnRegistration(t *testing.T) {
 		SnapshotFiles: []string{"checkpoint.img"},
 	}, map[string]string{"checkpoint.img": "guest-memory"})
 
+	worker := &fakeWorker{restoreErr: status.Error(codes.Unavailable, "worker unavailable")}
+	serveFakeWorker(t, worker)
+
 	spec := &ateletpb.WorkloadSpec{
-		Containers: []*ateletpb.Container{{Name: "app", Image: image}},
 		Volumes: []*ateletpb.Volume{{
 			Name:       "trust",
 			SystemInfo: trustVolumeSpec("ca.pem"),
@@ -927,6 +957,7 @@ func TestRestoreFailureAfterRegistrationRemovesOwnRegistration(t *testing.T) {
 		imageCache:        newImageVolumeStore(t),
 		systemInfoVolumes: refresher,
 		snapshots:         snapshottracker.New(t.Context(), nil, clock.RealClock{}),
+		workerDialer:      newWorkerDialer(1),
 	}
 	rec := testSandboxRecord(release)
 	advertiseRuntime(t, s, rec)
@@ -939,11 +970,11 @@ func TestRestoreFailureAfterRegistrationRemovesOwnRegistration(t *testing.T) {
 		Spec:           spec,
 		Snapshot:       lifecycleSnapshot(actorUID, snapshotName, 1, ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY),
 	})
-	if err == nil || !strings.Contains(err.Error(), `while creating "app" OCI bundle`) {
-		t.Fatalf("Restore error = %v, want the post-registration OCI preparation failure", err)
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("Restore error = %v, want the post-registration worker failure", err)
 	}
 	if _, err := os.ReadFile(filepath.Join(ateletpath.SystemInfoVolumeRoot(actorUID, "trust"), "ca.pem")); err != nil {
-		t.Fatalf("Register did not write its projection before OCI preparation failed: %v", err)
+		t.Fatalf("Register did not write its projection before RestoreWorkload failed: %v", err)
 	}
 	if got := refresher.actors[actorUID]; got != nil {
 		t.Fatalf("failed Restore left its owned registration live: %p", got)
