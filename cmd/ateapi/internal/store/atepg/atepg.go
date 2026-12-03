@@ -28,6 +28,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -66,17 +67,20 @@ type Persistence struct {
 	// ownerPool applies migrations and maintains outbox partitions.
 	// probePool serves only Ping, so request traffic can never hold the
 	// connection a readiness probe needs.
-	watchPool             *pgxpool.Pool
-	ownerPool             *pgxpool.Pool
-	probePool             *pgxpool.Pool
-	ownsWatchPool         bool
-	ownsOwnerPool         bool
-	ownsProbePool         bool
-	policyManager         *authz.PolicyManager
-	leaseTTL              time.Duration
-	pollFailureCloseAfter time.Duration
-	stopMaintenance       context.CancelFunc
-	maintenanceDone       chan struct{}
+	watchPool                *pgxpool.Pool
+	ownerPool                *pgxpool.Pool
+	probePool                *pgxpool.Pool
+	ownsWatchPool            bool
+	ownsOwnerPool            bool
+	ownsProbePool            bool
+	policyManager            *authz.PolicyManager
+	leaseTTL                 time.Duration
+	pollFailureCloseAfter    time.Duration
+	outboxLockTimeout        time.Duration
+	outboxCreateLockTimeouts atomic.Int64
+	outboxDropLockTimeouts   atomic.Int64
+	stopMaintenance          context.CancelFunc
+	maintenanceDone          chan struct{}
 	// watchMu guards watchers, the live WatchWorkers channels.
 	watchMu  sync.Mutex
 	watchers map[chan store.WorkerEvent]struct{}
@@ -195,16 +199,7 @@ func Connect(ctx context.Context, config ConnectConfig) (*Persistence, error) {
 		return nil, err
 	}
 
-	watchConfig := resizedPoolConfig(readWriteConfig, watchPoolMaxConns, watchPoolMinConns)
-	// Partitions on worker_outbox disable autovacuum and autoanalyze, so empty
-	// or freshly rotated partitions carry zero or stale stats that can make
-	// PostgreSQL pick a Sort + Seq/Bitmap scan across millions of rows instead
-	// of an index-ordered Merge Append on worker_outbox_*_xid_idx. Disabling
-	// seqscan and bitmapscan on the dedicated watch pool pins WatchWorkers and
-	// expired-lease cleanup onto their B-tree indexes regardless of table stats.
-	watchConfig.ConnConfig.RuntimeParams["enable_seqscan"] = "off"
-	watchConfig.ConnConfig.RuntimeParams["enable_bitmapscan"] = "off"
-	watchPool, err := pgxpool.NewWithConfig(ctx, watchConfig)
+	watchPool, err := pgxpool.NewWithConfig(ctx, resizedPoolConfig(readWriteConfig, watchPoolMaxConns, watchPoolMinConns))
 	if err != nil {
 		ownerPool.Close()
 		pool.Close()
@@ -325,6 +320,7 @@ func newPersistence(ctx context.Context, pool, watchPool, ownerPool, probePool *
 		probePool:             probePool,
 		leaseTTL:              defaultLeaseTTL,
 		pollFailureCloseAfter: outboxPollFailureCloseAfter,
+		outboxLockTimeout:     outboxMaintenanceLockTimeout,
 		stopMaintenance:       stopMaintenance,
 		maintenanceDone:       make(chan struct{}),
 		watchers:              make(map[chan store.WorkerEvent]struct{}),
@@ -337,7 +333,10 @@ func newPersistence(ctx context.Context, pool, watchPool, ownerPool, probePool *
 		stopMaintenance()
 		return nil, err
 	}
-	if err := p.createWorkerOutboxPartitions(ctx, outboxPartitionLeadTimes(bootNow)...); err != nil {
+	// Boot waits without the short maintenance lock_timeout so a replica
+	// restarting under load does not fail Connect if a partition must be
+	// created (when lead partitions already exist, pg_inherits pre-check skips DDL).
+	if err := p.createWorkerOutboxPartitions(ctx, 0, outboxPartitionLeadTimes(bootNow)...); err != nil {
 		stopMaintenance()
 		return nil, err
 	}
