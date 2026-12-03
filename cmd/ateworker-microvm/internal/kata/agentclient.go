@@ -239,9 +239,9 @@ func (a *AgentClient) SignalProcess(ctx context.Context, containerID, execID str
 }
 
 // WaitProcess blocks until the identified guest process exits and returns its
-// exit status (mimics waitpid(2)). Used during graceful shutdown to confirm the
-// actor has stopped before ateworker tears the VM down. Mirrors
-// grpc.AgentService/WaitProcess.
+// exit status (mimics waitpid(2)). The graceful shutdown uses it to confirm the
+// actor has stopped before ateworker tears the VM down, and the container exit
+// watch uses it to read the exit code. Mirrors grpc.AgentService/WaitProcess.
 func (a *AgentClient) WaitProcess(ctx context.Context, containerID, execID string) (int32, error) {
 	resp := &agentpb.WaitProcessResponse{}
 	req := &agentpb.WaitProcessRequest{ContainerId: containerID, ExecId: execID}

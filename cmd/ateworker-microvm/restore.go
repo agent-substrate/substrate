@@ -477,11 +477,12 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 	}
 	tReseeded := time.Now()
 
-	// Re-attach stdout/stderr forwarding after CRNG reseed (the last retryable
-	// step) and before the wakeup probe so pre-probe logs are captured.
+	// Re-attach stdout/stderr forwarding and the exit watch after CRNG reseed
+	// (the last retryable step) and before the wakeup probe so pre-probe logs
+	// are captured.
 	attribution := p.actorAttribution()
 	for _, c := range ctrs {
-		guestAC.startLogForwarding(s.actorLogger, attribution, c.id, c.name)
+		s.watchContainer(guestAC, attribution, c.id, c.name)
 	}
 
 	// Block until every wakeup-probe-enabled container reports 200.
