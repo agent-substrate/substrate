@@ -254,28 +254,14 @@ func ValidateCustom_TokenExchangeSource_Scopes(_ context.Context, _ operation.Op
 	return errs
 }
 
-// reservedTokenExchangeParams are the RFC 8693 section 2.1 form parameters
-// managed by structured fields on TokenExchangeSource.
-var reservedTokenExchangeParams = map[string]bool{
-	"grant_type":           true,
-	"subject_token":        true,
-	"subject_token_type":   true,
-	"actor_token":          true,
-	"actor_token_type":     true,
-	"resource":             true,
-	"audience":             true,
-	"scope":                true,
-	"requested_token_type": true,
-}
-
 func ValidateCustom_TokenExchangeSource_AdditionalParameters(_ context.Context, _ operation.Operation, p *field.Path, params, _ []*ateapi.FormEntry) field.ErrorList {
 	var errs field.ErrorList
 	for i, entry := range params {
 		if entry == nil {
 			continue
 		}
-		if reservedTokenExchangeParams[entry.Key] {
-			errs = append(errs, field.Invalid(p.Index(i).Child("key"), entry.Key, "is a reserved RFC 8693 parameter name"))
+		if egresspolicy.IsReservedTokenExchangeParam(entry.Key) {
+			errs = append(errs, field.Invalid(p.Index(i).Child("key"), entry.Key, "is a reserved RFC 8693 or client-authentication parameter name"))
 		}
 	}
 	return errs

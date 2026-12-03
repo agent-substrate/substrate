@@ -523,7 +523,6 @@ func TestCacheEvictsLeastRecentlyUsed(t *testing.T) {
 		t.Errorf("%d exchanges, want 4 after LRU eviction", n)
 	}
 }
-
 func TestNilBrokerAndNilMinterReturnFailedPrecondition(t *testing.T) {
 	var nilBroker *Broker
 	if _, err := nilBroker.Token(t.Context(), testActor, testSource()); status.Code(err) != codes.FailedPrecondition {
@@ -554,18 +553,5 @@ func TestSemaphoreReleasedAfterError(t *testing.T) {
 	endpoint.status = http.StatusOK
 	if got := mustToken(t, b, testSource()); got != "at-2" {
 		t.Errorf("token after failed exchange = %q, want at-2", got)
-	}
-}
-
-func TestDoNotCacheOversizedTokens(t *testing.T) {
-	endpoint := &fakeEndpoint{
-		expiresIn: `,"expires_in":900`,
-		token:     strings.Repeat("a", maxCachedTokenBytes+1),
-	}
-	b := newTestBroker(&fakeMinter{}, endpoint)
-	mustToken(t, b, testSource())
-	mustToken(t, b, testSource())
-	if n := endpoint.calls.Load(); n != 2 {
-		t.Errorf("%d exchanges for oversized token, want 2 (uncached)", n)
 	}
 }

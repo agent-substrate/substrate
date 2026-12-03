@@ -227,9 +227,13 @@ rules:
 * `additionalParameters` is optional: up to 16 `{key, value}` form entries
   (`key` up to 128 characters, `value` up to 2048 characters) for non-secret
   endpoint-specific parameters such as Google Cloud STS `options`. Keys may
-  repeat; reserved RFC 8693 parameter names (`grant_type`, `subject_token`,
-  `subject_token_type`, `actor_token`, `actor_token_type`, `resource`,
-  `audience`, `scope`, `requested_token_type`) are rejected.
+  repeat; reserved RFC 8693 and client-authentication parameter names
+  (`grant_type`, `subject_token`, `subject_token_type`, `actor_token`,
+  `actor_token_type`, `resource`, `audience`, `scope`, `requested_token_type`,
+  `client_secret`, `client_assertion`, `client_assertion_type`) are rejected
+  case-insensitively. Values are stored unencrypted in the policy database and
+  returned verbatim on API/CLI reads (redaction only masks server logs), so
+  never place secrets in custom keys.
 
 The gateway posts an RFC 8693 request with
 `grant_type=urn:ietf:params:oauth:grant-type:token-exchange` and
@@ -240,13 +244,15 @@ also bounds how long the exchanged token lives. The gateway sends no client
 credentials and no `actor_token`, so it works only with endpoints that accept
 an unauthenticated exchange. Endpoints that require client authentication
 aren't supported, and neither are AWS STS and Microsoft Entra, which use their
-own protocols. The gateway follows no redirects and ignores proxy environment
-variables. It accepts a response only with a non-empty `access_token` of
-printable ASCII, an `issued_token_type` matching `requestedTokenType` when
-both are present, a `token_type` (when present) of `Bearer` (or `N_A` when a
-non-access token is requested or issued), and a positive `expires_in` when
-present. It verifies
-the endpoint against the system roots, plus any CA an admin adds (see
+own protocols. The gateway follows no redirects, ignores proxy environment
+variables, and refuses connections to loopback, unspecified, link-local,
+multicast, NAT64, broadcast, zoned IPv6, and cloud metadata IP addresses. It
+accepts a response only with a non-empty `access_token` of printable ASCII (up
+to 16 KiB, without leading or trailing spaces), an `issued_token_type` matching
+`requestedTokenType` when both are present, a `token_type` (when present) of
+`Bearer` (or `N_A` when a non-access token is requested or issued), and a
+positive `expires_in` when present. It verifies the endpoint against the system
+roots, plus any CA an admin adds (see
 [Private token endpoints](#private-token-endpoints)).
 
 The gateway reuses an exchanged token for the same actor and `tokenExchange`

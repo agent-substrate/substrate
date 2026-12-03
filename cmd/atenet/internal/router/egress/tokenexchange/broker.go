@@ -41,7 +41,6 @@ const (
 	unknownExpiryReuse     = 60 * time.Second
 	maxReuse               = time.Hour
 	maxCachedTokens        = 10_000
-	maxCachedTokenBytes    = 16 << 10
 	maxConcurrentExchanges = 64
 )
 
@@ -159,7 +158,7 @@ func (b *Broker) exchange(ctx context.Context, key string, ref resources.ActorRe
 	if err != nil {
 		return "", fmt.Errorf("exchanging a token for %s at %s: %w", ref, src.GetTokenUrl(), err)
 	}
-	if reuse := reuseFor(token); reuse > 0 && len(token.AccessToken) <= maxCachedTokenBytes {
+	if reuse := reuseFor(token); reuse > 0 {
 		b.tokens.Add(key, token.AccessToken, reuse)
 	}
 	return token.AccessToken, nil

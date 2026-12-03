@@ -17,20 +17,28 @@
 package tokenexchange
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"go.ate.dev/substrate/internal/egresspolicy"
 )
 
 const (
@@ -41,25 +49,37 @@ const (
 	tokenTypeNA            = "N_A"
 
 	maxResponseBytes = 1 << 20
+	maxCAFileBytes   = 1 << 20
+	// Kept below Envoy's default 60 KiB max_request_headers_kb so a token
+	// endpoint cannot return oversized headers or inflate the broker cache.
+	maxAccessTokenBytes = 16 << 10
 	// maxDetailBytes bounds the endpoint-supplied error fields an error carries.
 	maxDetailBytes = 200
 	// maxExpiresIn bounds expires_in so its conversion to a Duration can't
 	// overflow.
 	maxExpiresIn = 365 * 24 * 60 * 60
+
+	maxConnsPerHost       = 32
+	responseHeaderTimeout = 5 * time.Second
 )
 
-// reservedParams are the RFC 8693 section 2.1 form parameters managed by
-// structured fields on Request.
-var reservedParams = map[string]bool{
-	"grant_type":           true,
-	"subject_token":        true,
-	"subject_token_type":   true,
-	"actor_token":          true,
-	"actor_token_type":     true,
-	"resource":             true,
-	"audience":             true,
-	"scope":                true,
-	"requested_token_type": true,
+// blockedPrefixes covers special-purpose, loopback, link-local, NAT64,
+// broadcast/Class E, and cloud metadata ranges that dialControl refuses.
+// Keep in sync with resolved_address_filter in manifests/ate-install/atenet-egress.yaml.
+var blockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("127.0.0.0/8"),
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
+	netip.MustParsePrefix("192.0.0.192/32"),     // Oracle Cloud legacy metadata
+	netip.MustParsePrefix("240.0.0.0/4"),        // Reserved + 255.255.255.255/32 broadcast
+	netip.MustParsePrefix("::/96"),              // Unspecified, loopback, and deprecated IPv4-compatible IPv6
+	netip.MustParsePrefix("64:ff9b::/96"),       // NAT64 well-known (RFC 6052)
+	netip.MustParsePrefix("64:ff9b:1::/48"),     // NAT64 local-use (RFC 8215)
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("fd20:ce::254/128"),
+	netip.MustParsePrefix("fd00:ec2::254/128"),
+	netip.MustParsePrefix("fd00:ec2::23/128"),
 }
 
 // deniedErrors are the OAuth error codes that mean the endpoint refused this
@@ -102,13 +122,50 @@ type Client struct {
 }
 
 // New returns a Client that trusts the system roots plus the PEM certificates
-// in caFile, when set, which must hold at least one. The client ignores proxy
-// environment variables and does not follow redirects.
+// in caFile, when set, which must hold only valid CERTIFICATE blocks. The
+// client ignores proxy environment variables, does not follow redirects, and
+// refuses connections to loopback, unspecified, link-local, multicast, NAT64,
+// broadcast, zoned IPv6, and cloud metadata addresses.
 func New(caFile string) (*Client, error) {
+	return newClient(caFile, dialControl)
+}
+
+// NewForTest returns a Client that uses transport instead of the default
+// filtered transport, while still refusing redirects. It accepts testing.TB
+// structurally so production binaries do not link the testing package.
+func NewForTest(tb interface {
+	Helper()
+	Fatalf(string, ...any)
+}, transport http.RoundTripper) *Client {
+	if tb == nil {
+		panic("tokenexchange.NewForTest requires a non-nil testing.TB")
+	}
+	tb.Helper()
+	if transport == nil {
+		tb.Fatalf("tokenexchange.NewForTest requires a non-nil transport")
+	}
+	return &Client{httpClient: &http.Client{
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}}
+}
+
+func newClient(caFile string, control func(string, string, syscall.RawConn) error) (*Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	transport.MaxConnsPerHost = maxConnsPerHost
+	transport.ResponseHeaderTimeout = responseHeaderTimeout
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   control,
+	}
+	transport.DialContext = dialer.DialContext
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
 	if caFile != "" {
-		certs, err := os.ReadFile(caFile)
+		certs, err := readCAFile(caFile)
 		if err != nil {
 			return nil, fmt.Errorf("reading token exchange CA file: %w", err)
 		}
@@ -116,17 +173,90 @@ func New(caFile string) (*Client, error) {
 		if err != nil {
 			return nil, fmt.Errorf("loading system roots: %w", err)
 		}
-		if !roots.AppendCertsFromPEM(certs) {
-			return nil, fmt.Errorf("token exchange CA file %q contains no certificates", caFile)
+		if err := appendCertsFromPEM(roots, certs); err != nil {
+			return nil, fmt.Errorf("token exchange CA file %q: %w", caFile, err)
 		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+		tlsCfg.RootCAs = roots
 	}
+	transport.TLSClientConfig = tlsCfg
 	return &Client{httpClient: &http.Client{
 		Transport: transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		},
 	}}, nil
+}
+
+func readCAFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxCAFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxCAFileBytes {
+		return nil, fmt.Errorf("exceeds %d bytes", maxCAFileBytes)
+	}
+	return data, nil
+}
+
+func dialControl(_ string, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("parsing resolved address %q: %w", address, err)
+	}
+	if ap.Addr().Zone() != "" {
+		return fmt.Errorf("token endpoint resolved to zoned address %s", ap.Addr())
+	}
+	addr := ap.Addr().Unmap().WithZone("")
+	if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+		return fmt.Errorf("token endpoint resolved to blocked address %s", addr)
+	}
+	for _, p := range blockedPrefixes {
+		if p.Contains(addr) {
+			return fmt.Errorf("token endpoint resolved to blocked address %s", addr)
+		}
+	}
+	return nil
+}
+
+func appendCertsFromPEM(roots *x509.CertPool, raw []byte) error {
+	count := 0
+	rest := raw
+	for {
+		rest = bytes.TrimSpace(rest)
+		if len(rest) == 0 {
+			break
+		}
+		// pem.Decode skips arbitrary leading text before the next BEGIN line.
+		if !bytes.HasPrefix(rest, []byte("-----BEGIN ")) {
+			return fmt.Errorf("contains non-PEM data")
+		}
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			return fmt.Errorf("contains non-PEM data")
+		}
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("contains unexpected PEM block type %q (want CERTIFICATE)", block.Type)
+		}
+		if len(block.Headers) != 0 {
+			return fmt.Errorf("certificate #%d contains unexpected PEM headers", count+1)
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return fmt.Errorf("parsing certificate #%d: %w", count+1, err)
+		}
+		roots.AddCert(cert)
+		count++
+	}
+	if count == 0 {
+		return fmt.Errorf("contains no certificates")
+	}
+	return nil
 }
 
 // Exchange trades r.SubjectToken, a JWT, for a token at r.TokenURL within ctx.
@@ -138,6 +268,9 @@ func New(caFile string) (*Client, error) {
 // the response is read, and Unavailable for 429, 5xx, a failed connection, or
 // an unusable 200 response.
 func (c *Client) Exchange(ctx context.Context, r Request) (Token, error) {
+	if r.SubjectToken == "" {
+		return Token{}, status.Error(codes.FailedPrecondition, "subject_token must not be empty")
+	}
 	form := url.Values{
 		"grant_type":         {grantTypeTokenExchange},
 		"subject_token":      {r.SubjectToken},
@@ -156,30 +289,36 @@ func (c *Client) Exchange(ctx context.Context, r Request) (Token, error) {
 		form.Set("requested_token_type", r.RequestedTokenType)
 	}
 	for _, p := range r.AdditionalParameters {
-		if reservedParams[p.Key] {
-			return Token{}, status.Errorf(codes.FailedPrecondition, "additional parameter %q is a reserved RFC 8693 parameter", p.Key)
+		if p.Key == "" {
+			return Token{}, status.Error(codes.FailedPrecondition, "additional parameter key must not be empty")
+		}
+		if egresspolicy.IsReservedTokenExchangeParam(p.Key) {
+			return Token{}, status.Errorf(codes.FailedPrecondition, "additional parameter %q is a reserved RFC 8693 or client-authentication parameter", p.Key)
 		}
 		form.Add(p.Key, p.Value)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.TokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
-		return Token{}, status.Errorf(codes.FailedPrecondition, "building token exchange request: %v", err)
+		return Token{}, status.Errorf(codes.FailedPrecondition, "building token exchange request: %s", quoteClip(err.Error()))
 	}
 	// The form carries the subject token, which must not travel in cleartext
 	// (RFC 6749 section 3.2, RFC 8693 section 2.1).
 	if req.URL.Scheme != "https" {
 		return Token{}, status.Errorf(codes.FailedPrecondition, "token URL scheme is %q, want https", req.URL.Scheme)
 	}
+	if req.URL.Host == "" || req.URL.User != nil || req.URL.RawQuery != "" || req.URL.ForceQuery || strings.ContainsRune(r.TokenURL, '#') {
+		return Token{}, status.Error(codes.FailedPrecondition, "token URL must have a host and no userinfo, query, or fragment")
+	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
-		return Token{}, transportError(ctx, "token exchange request", err)
+		return Token{}, transportError(ctx, "token exchange request", r.SubjectToken, err)
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return Token{}, transportError(ctx, "reading token exchange response", err)
+		return Token{}, transportError(ctx, "reading token exchange response", r.SubjectToken, err)
 	}
 	if len(body) > maxResponseBytes {
 		return Token{}, status.Errorf(codes.Unavailable, "token exchange response exceeds %d bytes", maxResponseBytes)
@@ -202,11 +341,11 @@ func (c *Client) Exchange(ctx context.Context, r Request) (Token, error) {
 	case (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized) && deniedErrors[oauthErr.Error]:
 		code = codes.PermissionDenied
 	}
-	detail := oauthErr.detail()
-	if detail == "" && len(body) > 0 {
+	detail := oauthErr.detail(r.SubjectToken)
+	if detail == "" && len(body) > 0 && resp.StatusCode >= http.StatusBadRequest && !bytes.Contains(body, []byte("access_token")) {
 		// The body is not an OAuth error response, for example a proxy's
-		// plain-text page, so report the body itself.
-		detail = fmt.Sprintf(": body %q", clip(string(body)))
+		// plain-text page, so report the scrubbed body itself.
+		detail = fmt.Sprintf(": body %s", quoteClip(scrubSubjectToken(string(body), r.SubjectToken)))
 	}
 	return Token{}, status.Errorf(code, "token endpoint returned %d%s", resp.StatusCode, detail)
 }
@@ -215,12 +354,12 @@ func (c *Client) Exchange(ctx context.Context, r Request) (Token, error) {
 // response. When ctx has ended, that is the cause, reported as
 // DeadlineExceeded or Canceled; anything else, including a transport timeout
 // while ctx is live, is Unavailable.
-func transportError(ctx context.Context, what string, err error) error {
+func transportError(ctx context.Context, what, subjectToken string, err error) error {
 	code := codes.Unavailable
 	if ctx.Err() != nil {
 		code = status.FromContextError(ctx.Err()).Code()
 	}
-	return status.Errorf(code, "%s: %v", what, err)
+	return status.Errorf(code, "%s: %s", what, quoteClip(scrubSubjectToken(err.Error(), subjectToken)))
 }
 
 // parseToken reads a successful token exchange response.
@@ -232,10 +371,10 @@ func parseToken(body []byte, requestedTokenType string) (Token, error) {
 		ExpiresIn       *int64 `json:"expires_in"`
 	}
 	if err := json.Unmarshal(body, &r); err != nil {
-		return Token{}, status.Errorf(codes.Unavailable, "parsing token exchange response: %q", clip(err.Error()))
+		return Token{}, status.Errorf(codes.Unavailable, "parsing token exchange response: %s", quoteClip(err.Error()))
 	}
 	if requestedTokenType != "" && r.IssuedTokenType != "" && r.IssuedTokenType != requestedTokenType {
-		return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued token type %q, want %q", clip(r.IssuedTokenType), requestedTokenType)
+		return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued token type %s, want %q", quoteClip(r.IssuedTokenType), requestedTokenType)
 	}
 	// When token_type is present (case-insensitive per RFC 6749 section 7.1),
 	// require Bearer for access tokens, or Bearer/N_A for other token types;
@@ -244,14 +383,17 @@ func parseToken(body []byte, requestedTokenType string) (Token, error) {
 		(requestedTokenType == "" && (r.IssuedTokenType == "" || r.IssuedTokenType == tokenTypeAccessToken))
 	if r.TokenType != "" {
 		if expectBearer && !strings.EqualFold(r.TokenType, tokenTypeBearer) {
-			return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued token_type %q, want %q", clip(r.TokenType), tokenTypeBearer)
+			return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued token_type %s, want %q", quoteClip(r.TokenType), tokenTypeBearer)
 		}
 		if !expectBearer && !strings.EqualFold(r.TokenType, tokenTypeBearer) && !strings.EqualFold(r.TokenType, tokenTypeNA) {
-			return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued unsupported token_type %q", clip(r.TokenType))
+			return Token{}, status.Errorf(codes.Unavailable, "token endpoint issued unsupported token_type %s", quoteClip(r.TokenType))
 		}
 	}
 	if !isAccessToken(r.AccessToken) {
-		return Token{}, status.Error(codes.Unavailable, "token endpoint returned an empty access_token or one with characters outside VSCHAR")
+		return Token{}, status.Error(codes.Unavailable, "token endpoint returned an empty access_token, one with leading or trailing spaces, or characters outside VSCHAR")
+	}
+	if len(r.AccessToken) > maxAccessTokenBytes {
+		return Token{}, status.Errorf(codes.Unavailable, "token endpoint returned access_token exceeding %d bytes", maxAccessTokenBytes)
 	}
 	tok := Token{AccessToken: r.AccessToken}
 	if r.ExpiresIn != nil {
@@ -263,15 +405,19 @@ func parseToken(body []byte, requestedTokenType string) (Token, error) {
 	return tok, nil
 }
 
-// isAccessToken reports whether s is 1*VSCHAR, the access-token syntax of
-// RFC 6749 Appendix A.12: printable ASCII, space included.
+// isAccessToken reports whether s is 1*VSCHAR (RFC 6749 Appendix A.12) without
+// leading or trailing spaces, which HTTP/2 forbids in header values (RFC 9113
+// section 8.2.1).
 func isAccessToken(s string) bool {
+	if s == "" || s[0] == ' ' || s[len(s)-1] == ' ' {
+		return false
+	}
 	for i := 0; i < len(s); i++ {
 		if s[i] < ' ' || s[i] > '~' {
 			return false
 		}
 	}
-	return s != ""
+	return true
 }
 
 // oauthError is an OAuth 2.0 error response (RFC 6749 section 5.2).
@@ -280,19 +426,29 @@ type oauthError struct {
 	Description string `json:"error_description"`
 }
 
-// detail formats e for an error message, clipped and quoted, or "" when the
-// response carried neither field.
-func (e oauthError) detail() string {
+// detail formats e for an error message, scrubbed, clipped, and quoted, or ""
+// when the response carried neither field.
+func (e oauthError) detail(subjectToken string) string {
 	if e.Error == "" && e.Description == "" {
 		return ""
 	}
-	return fmt.Sprintf(": error %q, error_description %q", clip(e.Error), clip(e.Description))
+	return fmt.Sprintf(": error %s, error_description %s",
+		quoteClip(scrubSubjectToken(e.Error, subjectToken)),
+		quoteClip(scrubSubjectToken(e.Description, subjectToken)))
 }
 
-// clip caps s at maxDetailBytes for %q-formatted error messages.
-func clip(s string) string {
-	if len(s) <= maxDetailBytes {
+func scrubSubjectToken(s, subjectToken string) string {
+	if subjectToken == "" {
 		return s
 	}
-	return s[:maxDetailBytes]
+	return strings.ReplaceAll(s, subjectToken, "[REDACTED]")
+}
+
+// quoteClip caps s at maxDetailBytes and quotes it so error messages remain
+// bounded valid UTF-8.
+func quoteClip(s string) string {
+	if len(s) > maxDetailBytes {
+		s = s[:maxDetailBytes]
+	}
+	return strconv.Quote(s)
 }

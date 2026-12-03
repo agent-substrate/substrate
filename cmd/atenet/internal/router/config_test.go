@@ -556,3 +556,24 @@ func TestNewRouterServer_RequiresGates(t *testing.T) {
 		})
 	}
 }
+
+func TestRouterConfigRejectsTokenExchangeCAInIngressMode(t *testing.T) {
+	cfg := routerConfig{
+		Mode:                ModeIngress,
+		UpstreamConnect:     false,
+		EnvoyCertPath:       "/run/cert.pem",
+		HttpsPort:           8443,
+		IngressAuth:         ingressAuthConfig{ClientCAFile: "/run/ca.pem"},
+		TokenExchangeCAFile: "/run/token-exchange-ca/ca.crt",
+	}
+	if err := cfg.validate(); err == nil || !strings.Contains(err.Error(), "--token-exchange-ca-file") {
+		t.Errorf("validate() = %v, want error mentioning --token-exchange-ca-file", err)
+	}
+	egressCfg := routerConfig{
+		Mode:                ModeEgress,
+		TokenExchangeCAFile: "/run/token-exchange-ca/ca.crt",
+	}
+	if err := egressCfg.validate(); err != nil {
+		t.Errorf("egress validate() = %v, want nil", err)
+	}
+}

@@ -86,6 +86,7 @@ const (
 	tokenDeniedHost      = "token-denied.egresscredinject.invalid"
 	tokenBadRequestHost  = "token-badreq.egresscredinject.invalid"
 	tokenUnavailableHost = "token-unavailable.egresscredinject.invalid"
+	tokenLoopbackHost    = "token-loopback.egresscredinject.invalid"
 )
 
 // placeholder is the value the actor sends in each injected header.
@@ -269,20 +270,24 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 	}
 
 	t.Run("token exchange with a reserved additional parameter", func(t *testing.T) {
-		inj := tokenExchangeInjection("https://" + stsHost + "/token")
-		inj.TokenExchange.AdditionalParameters = []*ateapi.FormEntry{{Key: "subject_token", Value: "forged"}}
-		rule := e2e.EgressAllowHTTPS(stsHost)
-		rule.Https.Effects = &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{inj}}
-		ref := &ateapi.ObjectRef{Atespace: probeNamespace, Name: id + "-rejected"}
-		_, err := clients.SubstrateAPI.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{
-			Actor: ref,
-			EgressPolicy: &ateapi.EgressPolicy{
-				Metadata: &ateapi.ResourceMetadata{Atespace: probeNamespace, Name: resources.SingletonName},
-				Rules:    []*ateapi.EgressRule{rule},
-			},
-		})
-		if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "additional_parameters") {
-			t.Errorf("CreateActorEgressPolicy with reserved additional_parameters key: %v, want InvalidArgument mentioning additional_parameters", err)
+		for _, key := range []string{"subject_token", "client_secret", "client_assertion", "client_assertion_type", "Client_Secret"} {
+			t.Run(key, func(t *testing.T) {
+				inj := tokenExchangeInjection("https://" + stsHost + "/token")
+				inj.TokenExchange.AdditionalParameters = []*ateapi.FormEntry{{Key: key, Value: "forged"}}
+				rule := e2e.EgressAllowHTTPS(stsHost)
+				rule.Https.Effects = &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{inj}}
+				ref := &ateapi.ObjectRef{Atespace: probeNamespace, Name: id + "-rejected"}
+				_, err := clients.SubstrateAPI.CreateActorEgressPolicy(ctx, &ateapi.CreateActorEgressPolicyRequest{
+					Actor: ref,
+					EgressPolicy: &ateapi.EgressPolicy{
+						Metadata: &ateapi.ResourceMetadata{Atespace: probeNamespace, Name: resources.SingletonName},
+						Rules:    []*ateapi.EgressRule{rule},
+					},
+				})
+				if status.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), "additional_parameters") {
+					t.Errorf("CreateActorEgressPolicy with reserved additional_parameters key %q: %v, want InvalidArgument mentioning additional_parameters", key, err)
+				}
+			})
 		}
 	})
 
@@ -330,6 +335,12 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 		params:       withExchangePlaceholder,
 		wantStatuses: []string{"403", "503"},
 		forbidInBody: "sts overloaded",
+	}, {
+		name:         "token exchange loopback blocked",
+		host:         tokenLoopbackHost,
+		params:       withExchangePlaceholder,
+		wantStatuses: []string{"403", "503"},
+		forbidInBody: "127.0.0.1",
 	}}
 	for _, tt := range tests {
 		for _, leg := range legs {
@@ -536,14 +547,15 @@ func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Client
 		)
 	}
 	for _, failure := range []struct {
-		host string
-		path string
+		host     string
+		tokenURL string
 	}{
-		{tokenDeniedHost, "/token/invalid-grant"},
-		{tokenBadRequestHost, "/token/invalid-request"},
-		{tokenUnavailableHost, "/token/unavailable"},
+		{tokenDeniedHost, "https://" + stsHost + "/token/invalid-grant"},
+		{tokenBadRequestHost, "https://" + stsHost + "/token/invalid-request"},
+		{tokenUnavailableHost, "https://" + stsHost + "/token/unavailable"},
+		{tokenLoopbackHost, "https://localhost:15000/token"},
 	} {
-		effect := &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{tokenExchangeInjection("https://" + stsHost + failure.path)}}
+		effect := &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{tokenExchangeInjection(failure.tokenURL)}}
 		httpsRule, httpRule := e2e.EgressAllowHTTPS(failure.host), e2e.EgressAllowHTTP(failure.host)
 		httpsRule.Https.Effects = effect
 		httpRule.Http.Effects = effect

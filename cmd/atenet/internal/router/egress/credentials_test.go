@@ -30,8 +30,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -528,14 +526,12 @@ func tokenEndpointFunc(t *testing.T, handler http.HandlerFunc) (string, *tokenex
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
-	caFile := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	client, err := tokenexchange.New(caFile)
-	if err != nil {
-		t.Fatal(err)
-	}
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+	client := tokenexchange.NewForTest(t, transport)
 	u, err := url.Parse(srv.URL)
 	if err != nil {
 		t.Fatal(err)
@@ -718,30 +714,58 @@ func TestInjectionWithoutSourceDenied(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // A token endpoint that never answers must be a retryable 503 within the
 // 4-second injection budget, before Envoy's 5-second ext_proc message_timeout
-// turns it into a 504. The endpoint is a real server, so this runs in real
-// time.
+// turns it into a 504.
 func TestTokenExchangeEndpointHangs(t *testing.T) {
-	release := make(chan struct{})
-	tokenURL, tokenClient := tokenEndpointFunc(t, func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-release:
+	synctest.Test(t, func(t *testing.T) {
+		tokenClient := tokenexchange.NewForTest(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}))
+		leg := extproc.EgressTLSMITMFilterChainName
+		client := &egressMockClient{
+			actor:  runningActor(),
+			policy: replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", "https://sts.example.com/token")),
 		}
+		h := New(client, nil, 0, nil, tokenClient)
+		start := time.Now()
+		_, err := h.HandleRequestHeaders(context.Background(),
+			withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
+		wantStatus(t, err, envoy_type.StatusCode_ServiceUnavailable)
+		if took := time.Since(start); took >= 5*time.Second {
+			t.Errorf("denied after %v, want under the 5s ext_proc message_timeout", took)
+		}
+		// Let the detached broker exchange time out before exiting synctest.
+		time.Sleep(15 * time.Second)
 	})
-	// Registered after the server's Close, so it runs first and the hung
-	// handler can't hold up the close.
-	t.Cleanup(func() { close(release) })
+}
+
+func TestTokenExchangeBlocksLoopbackAddress(t *testing.T) {
+	tokenURL, _ := tokenEndpointFunc(t, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("loopback token endpoint should not have been contacted")
+		w.WriteHeader(http.StatusOK)
+	})
+	tokenClient, err := tokenexchange.New("")
+	if err != nil {
+		t.Fatal(err)
+	}
 	leg := extproc.EgressTLSMITMFilterChainName
-	client := &egressMockClient{actor: runningActor(), policy: replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", tokenURL))}
+	client := &egressMockClient{
+		actor:  runningActor(),
+		policy: replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", tokenURL)),
+	}
 	h := New(client, nil, 0, nil, tokenClient)
-	start := time.Now()
-	_, err := h.HandleRequestHeaders(context.Background(),
+	_, err = h.HandleRequestHeaders(context.Background(),
 		withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
 	wantStatus(t, err, envoy_type.StatusCode_ServiceUnavailable)
-	if took := time.Since(start); took >= 5*time.Second {
-		t.Errorf("denied after %v, want under the 5s ext_proc message_timeout", took)
+	var re *extproc.ReqError
+	if errors.As(err, &re) && re.Error() != deniedBody {
+		t.Errorf("denial body = %q, want %q", re.Error(), deniedBody)
 	}
 }
 

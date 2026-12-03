@@ -16,7 +16,9 @@ package tokenexchange
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -47,9 +49,9 @@ func newTestServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *C
 	mux.HandleFunc("/token", handler)
 	srv := httptest.NewTLSServer(mux)
 	t.Cleanup(srv.Close)
-	c, err := New(writeCAFile(t, srv))
+	c, err := newClient(writeCAFile(t, srv), nil)
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("newClient: %v", err)
 	}
 	return srv, c
 }
@@ -148,19 +150,55 @@ func TestExchangeSendsTokenExchangeForm(t *testing.T) {
 }
 
 func TestExchangeRejectsReservedAdditionalParameter(t *testing.T) {
-	var requests atomic.Int32
-	srv, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		respond(http.StatusOK, `{"access_token":"at"}`)(w, r)
-	})
-	req := testRequest(srv.URL + "/token")
-	req.AdditionalParameters = []FormEntry{{Key: "subject_token", Value: "forged"}}
-	_, err := c.Exchange(t.Context(), req)
-	if got := status.Code(err); got != codes.FailedPrecondition {
-		t.Errorf("Exchange error = %v (code %v), want code %v", err, got, codes.FailedPrecondition)
+	for _, key := range []string{
+		"", "grant_type", "subject_token", "subject_token_type",
+		"actor_token", "actor_token_type", "resource",
+		"audience", "scope", "requested_token_type",
+		"client_secret", "client_assertion", "client_assertion_type",
+		"Client_Secret", "CLIENT_ASSERTION", "Subject_Token", " grant_type ",
+	} {
+		t.Run(fmt.Sprintf("%q", key), func(t *testing.T) {
+			var requests atomic.Int32
+			srv, c := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				respond(http.StatusOK, `{"access_token":"at"}`)(w, r)
+			})
+			req := testRequest(srv.URL + "/token")
+			req.AdditionalParameters = []FormEntry{{Key: key, Value: "forged"}}
+			_, err := c.Exchange(t.Context(), req)
+			if got := status.Code(err); got != codes.FailedPrecondition {
+				t.Errorf("Exchange error = %v (code %v), want code %v", err, got, codes.FailedPrecondition)
+			}
+			if n := requests.Load(); n != 0 {
+				t.Errorf("the server got %d requests, want 0", n)
+			}
+		})
 	}
-	if n := requests.Load(); n != 0 {
-		t.Errorf("the server got %d requests, want 0", n)
+}
+
+func TestExchangeRejectsInvalidRequestInputs(t *testing.T) {
+	c, err := New("")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	for _, tt := range []struct {
+		name string
+		req  Request
+	}{
+		{"empty subject token", Request{TokenURL: "https://sts.example.com/token"}},
+		{"empty host", testRequest("https:///token")},
+		{"userinfo", testRequest("https://user:pass@sts.example.com/token")},
+		{"query", testRequest("https://sts.example.com/token?a=1")},
+		{"empty query", testRequest("https://sts.example.com/token?")},
+		{"fragment", testRequest("https://sts.example.com/token#frag")},
+		{"empty fragment", testRequest("https://sts.example.com/token#")},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := c.Exchange(t.Context(), tt.req)
+			if got := status.Code(err); got != codes.FailedPrecondition {
+				t.Errorf("Exchange error = %v (code %v), want FailedPrecondition", err, got)
+			}
+		})
 	}
 }
 
@@ -189,6 +227,10 @@ func TestExchangeReturnsToken(t *testing.T) {
 	}, {
 		name: "with token_type in another case",
 		body: `{"access_token":"fake.access.token","token_type":"bearer"}`,
+	}, {
+		name:      "at maxAccessTokenBytes boundary",
+		body:      `{"access_token":"` + strings.Repeat("a", maxAccessTokenBytes) + `"}`,
+		wantToken: strings.Repeat("a", maxAccessTokenBytes),
 	}, {
 		name:               "non-access requested_token_type with token_type N_A",
 		requestedTokenType: "urn:ietf:params:oauth:token-type:id-jag",
@@ -261,6 +303,10 @@ func TestExchangeErrors(t *testing.T) {
 		{"200 without access_token", http.StatusOK, `{"token_type":"Bearer","expires_in":600}`, codes.Unavailable},
 		{"200 with another issued_token_type", http.StatusOK, `{"access_token":"at","issued_token_type":"urn:ietf:params:oauth:token-type:jwt"}`, codes.Unavailable},
 		{"200 with a control character in access_token", http.StatusOK, `{"access_token":"at\r\nX-Injected: 1"}`, codes.Unavailable},
+		{"200 with leading space in access_token", http.StatusOK, `{"access_token":" at"}`, codes.Unavailable},
+		{"200 with trailing space in access_token", http.StatusOK, `{"access_token":"at "}`, codes.Unavailable},
+		{"200 with all spaces in access_token", http.StatusOK, `{"access_token":"   "}`, codes.Unavailable},
+		{"200 with oversized access_token", http.StatusOK, `{"access_token":"` + strings.Repeat("a", maxAccessTokenBytes+1) + `"}`, codes.Unavailable},
 		{"200 with non-ASCII in access_token", http.StatusOK, `{"access_token":"atÿ"}`, codes.Unavailable},
 		{"200 with DEL in access_token", http.StatusOK, `{"access_token":"at\u007f"}`, codes.Unavailable},
 		{"200 with token_type DPoP", http.StatusOK, `{"access_token":"at","token_type":"DPoP"}`, codes.Unavailable},
@@ -334,6 +380,10 @@ func TestExchangeReportsUnparsedErrorBody(t *testing.T) {
 		{"500 plain text", http.StatusInternalServerError, "upstream down", `: body "upstream down"`},
 		{"long body is clipped", http.StatusBadGateway, long, fmt.Sprintf(": body %q", long[:maxDetailBytes])},
 		{"empty body", http.StatusForbidden, "", ""},
+		{"201 body is suppressed to avoid leaking issued tokens", http.StatusCreated, `{"access_token":"live-bearer-secret"}`, ""},
+		{"400 JSON carrying access_token suppresses raw body", http.StatusBadRequest, `{"access_token":"live-bearer-secret"}`, ""},
+		{"echoed subject token is scrubbed from plain body", http.StatusBadRequest, "bad token " + subjectToken, `: body "bad token [REDACTED]"`},
+		{"echoed subject token is scrubbed from error_description", http.StatusBadRequest, `{"error":"invalid_grant","error_description":"rejected ` + subjectToken + `"}`, `: error "invalid_grant", error_description "rejected [REDACTED]"`},
 		{"OAuth error", http.StatusForbidden, `{"error":"access_denied"}`, `: error "access_denied", error_description ""`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -474,9 +524,9 @@ func TestNewTrustsCAFile(t *testing.T) {
 		t.Errorf("Exchange with the server's CA: %v", err)
 	}
 
-	systemOnly, err := New("")
+	systemOnly, err := newClient("", nil)
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("newClient: %v", err)
 	}
 	_, err = systemOnly.Exchange(t.Context(), testRequest(srv.URL+"/token"))
 	if got := status.Code(err); got != codes.Unavailable {
@@ -484,14 +534,96 @@ func TestNewTrustsCAFile(t *testing.T) {
 	}
 }
 
+func TestNewBlocksLoopbackAndMetadataAddresses(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		respond(http.StatusOK, `{"access_token":"at"}`)(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(writeCAFile(t, srv))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = c.Exchange(t.Context(), testRequest(srv.URL+"/token"))
+	if got := status.Code(err); got != codes.Unavailable {
+		t.Errorf("Exchange to loopback = %v (code %v), want code %v", err, got, codes.Unavailable)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("loopback server got %d requests, want 0", n)
+	}
+
+	for _, tc := range []struct {
+		addr    string
+		blocked bool
+	}{
+		{"0.0.0.1:443", true},
+		{"127.0.0.1:443", true},
+		{"169.254.169.254:443", true},
+		{"[::]:443", true},
+		{"[::1]:443", true},
+		{"[fe80::1]:443", true},
+		{"[::ffff:127.0.0.1]:443", true},
+		{"[::ffff:169.254.169.254]:443", true},
+		{"[fd20:ce::254]:443", true},
+		{"[fd00:ec2::254]:443", true},
+		{"[fd00:ec2::23]:443", true},
+		{"224.0.0.1:443", true},
+		{"[ff02::1]:443", true},
+		{"[fe80::1%eth0]:443", true},
+		{"[::1%lo]:443", true},
+		{"[fd00:ec2::254%eth0]:443", true},
+		{"[64:ff9b::169.254.169.254]:443", true},
+		{"[64:ff9b::127.0.0.1]:443", true},
+		{"[64:ff9b:1::127.0.0.1]:443", true},
+		{"255.255.255.255:443", true},
+		{"240.0.0.1:443", true},
+		{"100.100.100.200:443", true},
+		{"192.0.0.192:443", true},
+		{"[::127.0.0.1]:443", true},
+		{"not-an-addr", true},
+		{"93.184.216.34:443", false},
+		{"[2606:2800:220:1:248:1893:25c8:1946]:443", false},
+	} {
+		err := dialControl("tcp", tc.addr, nil)
+		if (err != nil) != tc.blocked {
+			t.Errorf("dialControl(%q) = %v, want blocked=%v", tc.addr, err, tc.blocked)
+		}
+	}
+}
+
 func TestNewRejectsUnusableCAFile(t *testing.T) {
-	noCerts := filepath.Join(t.TempDir(), "empty.pem")
-	if err := os.WriteFile(noCerts, []byte("not a certificate\n"), 0o600); err != nil {
-		t.Fatal(err)
+	srv := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(srv.Close)
+	validPEM := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	badCert := "-----BEGIN CERTIFICATE-----\nbm90IGEgY2VydA==\n-----END CERTIFICATE-----\n"
+	privKey := "-----BEGIN PRIVATE KEY-----\nAAAA\n-----END PRIVATE KEY-----\n"
+
+	write := func(name, content string) string {
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	// Multi-cert PEM bundle is accepted.
+	if _, err := New(write("multi.pem", validPEM+"\n"+validPEM)); err != nil {
+		t.Errorf("New(multi-cert) = %v, want nil", err)
 	}
 	for name, path := range map[string]string{
-		"missing file":        filepath.Join(t.TempDir(), "missing.pem"),
-		"file without a cert": noCerts,
+		"missing file":         filepath.Join(t.TempDir(), "missing.pem"),
+		"empty file":           write("zero.pem", ""),
+		"file without a cert":  write("empty.pem", "not a certificate\n"),
+		"whitespace only":      write("blank.pem", "   \n"),
+		"valid plus bad cert":  write("bad-second.pem", validPEM+badCert),
+		"valid plus key":       write("with-key.pem", validPEM+privKey),
+		"valid plus garbage":   write("trailing.pem", validPEM+"garbage\n"),
+		"leading garbage":      write("leading.pem", "garbage\n"+validPEM),
+		"interleaved garbage":  write("interleaved.pem", validPEM+"garbage\n"+validPEM),
+		"corrupt first header": write("corrupt-first.pem", "----BEGIN CERTIFICATE-----\nAAAA\n"+validPEM),
+		"PEM headers in cert":  write("headers.pem", strings.Replace(validPEM, "-----BEGIN CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\n\n", 1)),
+		"oversized CA file":    write("huge.pem", strings.Repeat("a", maxCAFileBytes+1)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := New(path); err == nil {
@@ -499,4 +631,66 @@ func TestNewRejectsUnusableCAFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNewTransportHardeningSettings(t *testing.T) {
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+	c, err := New("")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	tr, ok := c.httpClient.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("Transport type = %T, want *http.Transport", c.httpClient.Transport)
+	}
+	if tr.Proxy != nil {
+		t.Error("Transport.Proxy is non-nil; expected proxy env vars to be ignored")
+	}
+	if tr.MaxConnsPerHost != maxConnsPerHost {
+		t.Errorf("MaxConnsPerHost = %d, want %d", tr.MaxConnsPerHost, maxConnsPerHost)
+	}
+	if tr.ResponseHeaderTimeout != responseHeaderTimeout {
+		t.Errorf("ResponseHeaderTimeout = %v, want %v", tr.ResponseHeaderTimeout, responseHeaderTimeout)
+	}
+	if tr.TLSClientConfig == nil || tr.TLSClientConfig.MinVersion != tls.VersionTLS12 {
+		t.Errorf("TLSClientConfig.MinVersion = %v, want TLS 1.2", tr.TLSClientConfig)
+	}
+}
+
+func TestExchangeRejectsUnsupportedTokenTypeForNonAccessToken(t *testing.T) {
+	srv, c := newTestServer(t, respond(http.StatusOK, `{"access_token":"at","issued_token_type":"urn:ietf:params:oauth:token-type:jwt","token_type":"DPoP"}`))
+	req := testRequest(srv.URL + "/token")
+	req.RequestedTokenType = "urn:ietf:params:oauth:token-type:jwt"
+	if _, err := c.Exchange(t.Context(), req); status.Code(err) != codes.Unavailable {
+		t.Errorf("Exchange error = %v, want Unavailable", err)
+	}
+}
+
+func TestExchangeClipsAndScrubsTransportError(t *testing.T) {
+	longErr := errors.New(subjectToken + " " + strings.Repeat("x", maxDetailBytes+100))
+	c := NewForTest(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+		return nil, longErr
+	}))
+	_, err := c.Exchange(t.Context(), testRequest("https://sts.example/token"))
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("Exchange error = %v, want Unavailable", err)
+	}
+	if strings.Contains(err.Error(), subjectToken) {
+		t.Errorf("transport error %q leaked subjectToken", err)
+	}
+	if len(err.Error()) > 2*maxDetailBytes {
+		t.Errorf("transport error length = %d, want <= %d", len(err.Error()), 2*maxDetailBytes)
+	}
+}
+
+func TestExchangeResponseHeaderTimeoutWhileCallerLiveIsUnavailable(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c := NewForTest(t, roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return nil, context.DeadlineExceeded
+		}))
+		_, err := c.Exchange(t.Context(), testRequest("https://sts.example/token"))
+		if status.Code(err) != codes.Unavailable {
+			t.Errorf("Exchange error = %v (code %v), want Unavailable when caller ctx is still live", err, status.Code(err))
+		}
+	})
 }

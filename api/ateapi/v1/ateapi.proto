@@ -949,15 +949,17 @@ message TokenExchangeSource {
   string requested_token_type = 6;
 
   // Additional application/x-www-form-urlencoded parameters sent with the
-  // exchange request. Keys may repeat; reserved RFC 8693 parameter names
-  // (grant_type, subject_token, subject_token_type, actor_token,
-  // actor_token_type, resource, audience, scope, requested_token_type) are
-  // rejected. Intended for non-secret configuration (not client credentials).
+  // exchange request. Keys may repeat; reserved RFC 8693 and OAuth client
+  // authentication parameter names (grant_type, subject_token,
+  // subject_token_type, actor_token, actor_token_type, resource, audience,
+  // scope, requested_token_type, client_secret, client_assertion,
+  // client_assertion_type) are rejected. Intended for non-secret configuration
+  // (not client credentials).
   //
   // +k8s:optional
   // +k8s:maxItems=16
   // +k8s:listType=atomic
-  // +k8s:customValidation # reject reserved RFC 8693 parameter names
+  // +k8s:customValidation # reject reserved RFC 8693 and client auth parameter names
   repeated FormEntry additional_parameters = 7;
 }
 
@@ -974,7 +976,7 @@ message FormEntry {
   //
   // +k8s:required
   // +k8s:maxLength=2048
-  string value = 2;
+  string value = 2 [ debug_redact = true ];
 }
 
 // ActorJwtSource has the gateway mint a JWT for the Actor that sent the
