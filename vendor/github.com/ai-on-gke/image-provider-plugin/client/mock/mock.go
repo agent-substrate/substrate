@@ -1,0 +1,166 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Package mock provides an in-memory client.Client for tests that need no
+// live image provider plugin.
+package mock
+
+import (
+	"context"
+	"slices"
+	"sync"
+
+	imageprovider "github.com/ai-on-gke/image-provider-plugin/api/imageprovider/v1alpha1"
+	"github.com/ai-on-gke/image-provider-plugin/client"
+)
+
+// Client is a configurable client.Client. Set the Func fields before use.
+type Client struct {
+	mu sync.Mutex
+
+	ProviderName string
+	// PluginState is returned by Info. The zero value means SERVING.
+	PluginState imageprovider.PluginState
+	// InstanceID is returned by Info.
+	InstanceID       string
+	CanProvideFunc   func(ctx context.Context, req *client.PrepareRequest) (bool, error)
+	InfoFunc         func(ctx context.Context) (*client.PluginInfo, error)
+	PrepareImageFunc func(ctx context.Context, req *client.PrepareRequest) (*client.PrepareResult, error)
+	ReleaseImageFunc func(ctx context.Context, req *client.ReleaseRequest) error
+	ReconcileFunc    func(ctx context.Context, leaseIDs []string) (*client.ReconcileResult, error)
+	RefreshAuthFunc  func(ctx context.Context, req *client.RefreshRequest) (imageprovider.AuthRefresh, error)
+
+	PrepareCalls   []*client.PrepareRequest
+	ReleaseCalls   []*client.ReleaseRequest
+	ReconcileCalls [][]string
+	RefreshCalls   []*client.RefreshRequest
+}
+
+var _ client.Client = (*Client)(nil)
+
+// New returns a Client named providerName, or "mock" if it is empty.
+func New(providerName string) *Client {
+	if providerName == "" {
+		providerName = "mock"
+	}
+	return &Client{ProviderName: providerName}
+}
+
+// Name returns ProviderName.
+func (m *Client) Name() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.ProviderName
+}
+
+// CanProvide calls CanProvideFunc if set, and returns true otherwise.
+func (m *Client) CanProvide(ctx context.Context, req *client.PrepareRequest) (bool, error) {
+	m.mu.Lock()
+	fn := m.CanProvideFunc
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return true, nil
+}
+
+// Info calls InfoFunc if set. Otherwise it returns ProviderName,
+// PluginState and InstanceID, with PLUGIN_STATE_UNSPECIFIED reported as
+// PLUGIN_STATE_SERVING.
+func (m *Client) Info(ctx context.Context) (*client.PluginInfo, error) {
+	m.mu.Lock()
+	fn := m.InfoFunc
+	info := &client.PluginInfo{ProviderName: m.ProviderName, State: m.PluginState, InstanceID: m.InstanceID}
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
+	if info.State == imageprovider.PluginState_PLUGIN_STATE_UNSPECIFIED {
+		info.State = imageprovider.PluginState_PLUGIN_STATE_SERVING
+	}
+	return info, nil
+}
+
+// PrepareImage records a copy of req and calls PrepareImageFunc if set.
+// Otherwise it returns client.ErrNotSupported.
+func (m *Client) PrepareImage(ctx context.Context, req *client.PrepareRequest) (*client.PrepareResult, error) {
+	m.mu.Lock()
+	rec := clone(req)
+	if rec != nil {
+		rec.AuthConfig = clone(rec.AuthConfig)
+	}
+	m.PrepareCalls = append(m.PrepareCalls, rec)
+	fn := m.PrepareImageFunc
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return nil, client.ErrNotSupported
+}
+
+// ReleaseImage records a copy of req and calls ReleaseImageFunc if set.
+func (m *Client) ReleaseImage(ctx context.Context, req *client.ReleaseRequest) error {
+	m.mu.Lock()
+	m.ReleaseCalls = append(m.ReleaseCalls, clone(req))
+	fn := m.ReleaseImageFunc
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return nil
+}
+
+// ReconcileImages records a copy of leaseIDs and calls ReconcileFunc if set.
+// Otherwise it restores every lease.
+func (m *Client) ReconcileImages(ctx context.Context, leaseIDs []string) (*client.ReconcileResult, error) {
+	m.mu.Lock()
+	m.ReconcileCalls = append(m.ReconcileCalls, slices.Clone(leaseIDs))
+	fn := m.ReconcileFunc
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, leaseIDs)
+	}
+	return &client.ReconcileResult{}, nil
+}
+
+// RefreshAuth records a copy of req and calls RefreshAuthFunc if set.
+// Otherwise it returns client.ErrNotSupported.
+func (m *Client) RefreshAuth(ctx context.Context, req *client.RefreshRequest) (imageprovider.AuthRefresh, error) {
+	m.mu.Lock()
+	rec := clone(req)
+	if rec != nil {
+		rec.AuthConfig = clone(rec.AuthConfig)
+	}
+	m.RefreshCalls = append(m.RefreshCalls, rec)
+	fn := m.RefreshAuthFunc
+	m.mu.Unlock()
+	if fn != nil {
+		return fn(ctx, req)
+	}
+	return imageprovider.AuthRefresh_AUTH_REFRESH_UNSPECIFIED, client.ErrNotSupported
+}
+
+// clone returns a copy of *p, or nil.
+func clone[T any](p *T) *T {
+	if p == nil {
+		return nil
+	}
+	c := *p
+	return &c
+}
+
+// Close does nothing.
+func (m *Client) Close() error {
+	return nil
+}
