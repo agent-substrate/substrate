@@ -176,23 +176,23 @@ func (h *Handler) actorJWT(ctx context.Context, ref resources.ActorRef, dest egr
 func (h *Handler) exchangedToken(ctx context.Context, ref resources.ActorRef, dest egresspolicy.Destination, src *ateapi.TokenExchangeSource) ([]byte, error) {
 	if h.tokens == nil {
 		slog.ErrorContext(ctx, "egress denied: policy requires token exchange but no token exchange client is configured",
-			slog.Any("actor", ref), slog.String("host", dest.Hostname))
+			slog.Any("actor", ref), slog.String("host", dialHost(dest)))
 		return nil, extproc.NewReqError(envoy_type.StatusCode_InternalServerError, deniedBody)
 	}
 	if _, ok := egresspolicy.TokenURLDestination(src.GetTokenUrl()); !ok {
 		slog.ErrorContext(ctx, "egress denied: token exchange URL is invalid",
-			slog.Any("actor", ref), slog.String("host", dest.Hostname), slog.String("tokenURL", src.GetTokenUrl()))
+			slog.Any("actor", ref), slog.String("host", dialHost(dest)), slog.String("tokenURL", src.GetTokenUrl()))
 		return nil, extproc.NewReqError(envoy_type.StatusCode_InternalServerError, deniedBody)
 	}
 	token, err := h.tokens.Token(ctx, ref, src)
 	if err != nil {
-		if status.Code(err) == codes.Canceled {
+		if errors.Is(ctx.Err(), context.Canceled) && status.Code(err) == codes.Canceled && !errors.Is(err, tokenexchange.ErrMint) {
 			slog.DebugContext(ctx, "token exchange abandoned by the caller",
-				slog.Any("actor", ref), slog.String("host", dest.Hostname), slog.String("tokenURL", src.GetTokenUrl()))
+				slog.Any("actor", ref), slog.String("host", dialHost(dest)), slog.String("tokenURL", src.GetTokenUrl()))
 			return nil, extproc.WrapReqError(envoy_type.StatusCode_RequestTimeout, err, "egress request canceled")
 		}
 		slog.ErrorContext(ctx, "egress denied: token exchange failed",
-			slog.Any("actor", ref), slog.String("host", dest.Hostname), slog.String("tokenURL", src.GetTokenUrl()),
+			slog.Any("actor", ref), slog.String("host", dialHost(dest)), slog.String("tokenURL", src.GetTokenUrl()),
 			slog.Any("audiences", src.GetAudiences()), slog.Any("err", err))
 		return nil, mapTokenExchangeError(err)
 	}

@@ -435,7 +435,7 @@ func patchAtenetEgressTokenExchangeCA(raw []byte, configMap string) ([]byte, err
 
 // requireTokenExchangeCA fails when --token-exchange-ca-configmap names a
 // ConfigMap the install namespace lacks, or one whose ca.crt is missing,
-// under binaryData, or holds no PEM certificate: the egress gateway loads it
+// under binaryData, or holds invalid PEM: the egress gateway loads it
 // as PEM and would not start.
 func (e *Env) requireTokenExchangeCA(ctx context.Context) error {
 	name := e.Cfg.TokenExchangeCAConfigMap
@@ -471,6 +471,10 @@ func validateCAPEM(raw []byte) error {
 		if len(rest) == 0 {
 			break
 		}
+		// pem.Decode skips arbitrary leading text before the next BEGIN line.
+		if !bytes.HasPrefix(rest, []byte("-----BEGIN ")) {
+			return fmt.Errorf("contains non-PEM data")
+		}
 		var block *pem.Block
 		block, rest = pem.Decode(rest)
 		if block == nil {
@@ -478,6 +482,9 @@ func validateCAPEM(raw []byte) error {
 		}
 		if block.Type != "CERTIFICATE" {
 			return fmt.Errorf("contains unexpected PEM block type %q (want CERTIFICATE)", block.Type)
+		}
+		if len(block.Headers) != 0 {
+			return fmt.Errorf("certificate #%d contains unexpected PEM headers", count+1)
 		}
 		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
 			return fmt.Errorf("parsing certificate #%d: %w", count+1, err)

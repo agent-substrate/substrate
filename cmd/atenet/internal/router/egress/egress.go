@@ -102,9 +102,9 @@ type Handler struct {
 // the next tunnel. A nil loadActorIdentityRoots fails every CONNECT with 503.
 // policyCacheTTL of 0 fetches the policy on every callout.
 //
-// providers resolve an allowed rule's credential_uri injections on the
-// TLS-terminated MITM leg; none leaves them off, so a request that needs one is
-// denied. Actor JWT and token exchange injections need no provider. See
+// providers resolve an allowed rule's credential_uri injections on HTTP and
+// HTTPS rules; none leaves them off, so a request that needs one is denied.
+// Actor JWT and token exchange injections need no provider. See
 // Handler.providers for the map definition. tokenClient sends the exchanges of
 // token_exchange injections; nil leaves them off.
 func New(apiClient ateapi.ControlClient, loadActorIdentityRoots func() (*x509.CertPool, error), policyCacheTTL time.Duration, providers map[string]credprovider.CredentialProviderClient, tokenClient *tokenexchange.Client) *Handler {

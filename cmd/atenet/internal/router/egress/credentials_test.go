@@ -624,6 +624,7 @@ func TestTokenExchangeDenials(t *testing.T) {
 		{name: "endpoint rejects the request", status: http.StatusBadRequest, body: `{"error":"invalid_request"}`, want: envoy_type.StatusCode_InternalServerError},
 		{name: "actor deleted", status: http.StatusOK, body: issued, mintErr: status.Error(codes.NotFound, "actor not found"), want: envoy_type.StatusCode_Forbidden},
 		{name: "ateapi unavailable", status: http.StatusOK, body: issued, mintErr: status.Error(codes.Unavailable, "ateapi is down"), want: envoy_type.StatusCode_ServiceUnavailable},
+		{name: "ateapi canceled while caller live", status: http.StatusOK, body: issued, mintErr: status.Error(codes.Canceled, "server draining"), want: envoy_type.StatusCode_InternalServerError},
 		{name: "gateway may not mint", status: http.StatusOK, body: issued, mintErr: status.Error(codes.PermissionDenied, "denied"), want: envoy_type.StatusCode_InternalServerError},
 	}
 	for _, leg := range requestLegs {
@@ -636,6 +637,10 @@ func TestTokenExchangeDenials(t *testing.T) {
 					_, err := h.HandleRequestHeaders(context.Background(),
 						withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
 					wantStatus(t, err, tc.want)
+					var re *extproc.ReqError
+					if errors.As(err, &re) && re.Error() != deniedBody {
+						t.Errorf("denial body = %q, want %q", re.Error(), deniedBody)
+					}
 				})
 			}
 		})

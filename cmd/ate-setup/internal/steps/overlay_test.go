@@ -1703,8 +1703,32 @@ func TestRenderAtenetEgressManifestTokenExchangeCA(t *testing.T) {
 		}
 	})
 
-	if _, err := patchAtenetEgressTokenExchangeCA([]byte("kind: ConfigMap\n"), "corp-ca"); err == nil {
-		t.Error("patchAtenetEgressTokenExchangeCA accepted a manifest without the markers")
+	t.Run("agentgateway rejected", func(t *testing.T) {
+		e := &Env{
+			Cfg: &config.Config{Root: repoRoot(t), Router: config.RouterAgentgateway, Images: src, TokenExchangeCAConfigMap: "corp-ca"},
+			resolver: images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+				return digest, nil
+			}),
+		}
+		if _, err := e.renderAtenetEgressManifest(t.Context(), nil); err == nil {
+			t.Error("renderAtenetEgressManifest accepted TokenExchangeCAConfigMap with agentgateway")
+		}
+	})
+
+	for _, tc := range []struct {
+		name      string
+		manifest  string
+		configMap string
+	}{
+		{name: "no markers with configmap", manifest: "kind: ConfigMap\n", configMap: "corp-ca"},
+		{name: "no markers without configmap", manifest: "kind: ConfigMap\n"},
+		{name: "missing mount marker", manifest: "  #ATE_TOKEN_EXCHANGE_CA_FLAG\n  #ATE_TOKEN_EXCHANGE_CA_VOLUME\n", configMap: "corp-ca"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := patchAtenetEgressTokenExchangeCA([]byte(tc.manifest), tc.configMap); err == nil {
+				t.Errorf("patchAtenetEgressTokenExchangeCA(%q, %q) = nil, want error", tc.name, tc.configMap)
+			}
+		})
 	}
 }
 
@@ -1731,12 +1755,17 @@ func TestRequireTokenExchangeCA(t *testing.T) {
 		{name: "unset"},
 		{name: "present", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": validCA}, nil)}},
 		{name: "multiple certificates", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": validCA + "\n" + validCA}, nil)}},
+		{name: "empty string", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": ""}, nil)}, wantErr: true},
 		{name: "empty", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": "   \n"}, nil)}, wantErr: true},
 		{name: "not PEM", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": "pem"}, nil)}, wantErr: true},
 		{name: "a PEM block that is not a certificate", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": badCertBlock}, nil)}, wantErr: true},
 		{name: "valid cert followed by corrupt cert", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": validCA + badCertBlock}, nil)}, wantErr: true},
 		{name: "valid cert followed by private key", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": validCA + privateKeyBlock}, nil)}, wantErr: true},
 		{name: "valid cert followed by trailing garbage", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": validCA + "not-pem\n"}, nil)}, wantErr: true},
+		{name: "leading garbage before valid cert", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": "not-pem\n" + validCA}, nil)}, wantErr: true},
+		{name: "interleaved garbage between valid certs", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": validCA + "not-pem\n" + validCA}, nil)}, wantErr: true},
+		{name: "corrupt header before valid cert", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": "----BEGIN CERTIFICATE-----\nAAAA\n" + validCA}, nil)}, wantErr: true},
+		{name: "PEM headers in certificate block", configMap: "corp-ca", objects: []runtime.Object{configMap(map[string]string{"ca.crt": strings.Replace(validCA, "-----BEGIN CERTIFICATE-----\n", "-----BEGIN CERTIFICATE-----\nProc-Type: 4,ENCRYPTED\n\n", 1)}, nil)}, wantErr: true},
 		{name: "as binary data", configMap: "corp-ca", objects: []runtime.Object{configMap(nil, map[string]string{"ca.crt": "der"})}, wantErr: true},
 		{name: "PEM as binary data", configMap: "corp-ca", objects: []runtime.Object{configMap(nil, map[string]string{"ca.crt": validCA})}, wantErr: true},
 		{name: "missing", configMap: "corp-ca", wantErr: true},
