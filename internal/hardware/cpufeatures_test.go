@@ -152,6 +152,8 @@ func TestCPUFeatureTables(t *testing.T) {
 		{"amd64", "avx512_bf16", 8*32 + 5},
 		{"arm64", "fp", 0},
 		{"arm64", "asimdfhm", 23},
+		{"arm64", "dit", 24},
+		{"arm64", "flagm", 27},
 	} {
 		if got, ok := cpuFeatureTables[tc.arch].index[tc.name]; !ok || got != tc.bit {
 			t.Errorf("%s %q at bit %d (present=%v), want %d", tc.arch, tc.name, got, ok, tc.bit)
