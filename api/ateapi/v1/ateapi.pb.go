@@ -3032,13 +3032,11 @@ type CsiVolumeStatus struct {
 	// `driver_name` is the CSI driver name: a DNS-1123 subdomain of at most 63
 	// characters, as the CSI spec requires.
 	//
-	// (-- Internal volume plugins carry a `substrate.io/` prefix. --)
-	//
 	// +k8s:required
 	// +k8s:maxLength=63
 	// +k8s:update=NoModify
 	// +k8s:update=NoUnset
-	// +k8s:format=ate-volume-type-name
+	// +k8s:format=k8s-long-name
 	DriverName string `protobuf:"bytes,2,opt,name=driver_name,json=driverName,proto3" json:"driver_name,omitempty"`
 	// `volume_context` is the driver metadata the node plugin needs to mount
 	// the volume, such as an NFS server and export path. It is passed as the
