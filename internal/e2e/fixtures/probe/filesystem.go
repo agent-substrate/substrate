@@ -29,9 +29,9 @@ import (
 const (
 	filesystemContents = "worker filesystem state"
 	// deletedImageFile ships in the probe image's base layer
-	// (distroless static-debian13). Removing it creates a 0:0 overlay whiteout
-	// without CAP_MKNOD, and checking it stays absent after resume covers
-	// tarutil.createDevice restoring that whiteout.
+	// (distroless static-debian13). On microVM, removing it creates a 0:0
+	// overlay whiteout without CAP_MKNOD, and checking it stays absent after
+	// resume covers tarutil.createDevice restoring that whiteout.
 	deletedImageFile = "/usr/share/doc/ca-certificates/copyright"
 )
 
