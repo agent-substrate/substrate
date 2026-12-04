@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/jackc/pgx/v5"
 	"go.opentelemetry.io/otel/attribute"
@@ -26,13 +27,15 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// queryTracer is a pgx QueryTracer that opens one client span per statement,
-// so an RPC trace shows where its time went inside PostgreSQL. Statements are
-// parameterized ($1, $2, ...), so db.query.text carries no argument values.
+// queryTracer is a pgx QueryTracer and BatchTracer that opens one client span
+// per statement or batch, so an RPC trace shows where its time went inside
+// PostgreSQL. Statements are parameterized ($1, $2, ...), so db.query.text
+// carries no argument values.
 //
 // Spans follow the OpenTelemetry database semantic conventions: the span name
-// is the query summary ("SELECT actors", "UPDATE workers", "commit"), and the
-// connection-level attributes are computed once from the pool configuration.
+// is the query summary ("SELECT actors", "UPDATE workers", "commit", "BATCH"),
+// and the connection-level attributes are computed once from the pool
+// configuration.
 type queryTracer struct {
 	tracer trace.Tracer
 	// attrs holds db.system.name, server.address, server.port and
@@ -40,7 +43,10 @@ type queryTracer struct {
 	attrs []attribute.KeyValue
 }
 
-var _ pgx.QueryTracer = (*queryTracer)(nil)
+var (
+	_ pgx.QueryTracer = (*queryTracer)(nil)
+	_ pgx.BatchTracer = (*queryTracer)(nil)
+)
 
 // newQueryTracer builds the tracer for pools opened from cc. The tracer is
 // resolved once here rather than per statement.
@@ -60,6 +66,18 @@ func newQueryTracer(tp trace.TracerProvider, cc *pgx.ConnConfig) *queryTracer {
 // TraceQueryStart, so TraceQueryEnd never ends a span it did not start.
 type querySpanKey struct{}
 
+// batchSpanKey marks a context whose batch span was opened by
+// TraceBatchStart, so TraceBatchQuery and TraceBatchEnd never touch a span
+// they did not start.
+type batchSpanKey struct{}
+
+type batchSpanState struct {
+	span  trace.Span
+	mu    sync.Mutex
+	err   error
+	ended bool
+}
+
 func (t *queryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	// Join sampled traces only. Statements issued from background work
 	// (outbox polling, lease maintenance) carry no span, and opening a root
@@ -70,20 +88,7 @@ func (t *queryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx
 	if !trace.SpanContextFromContext(ctx).IsSampled() {
 		return ctx
 	}
-	operation, collection := querySummary(data.SQL)
-	attrs := make([]attribute.KeyValue, 0, len(t.attrs)+4)
-	attrs = append(attrs, t.attrs...)
-	attrs = append(attrs, semconv.DBQueryText(data.SQL))
-	name := "postgresql"
-	if operation != "" {
-		name = operation
-		attrs = append(attrs, semconv.DBOperationName(operation))
-		if collection != "" {
-			name += " " + collection
-			attrs = append(attrs, semconv.DBCollectionName(collection))
-		}
-		attrs = append(attrs, semconv.DBQuerySummary(name))
-	}
+	name, attrs := t.statementSpanAttributes(data.SQL)
 	ctx, span := t.tracer.Start(ctx, name,
 		trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(attrs...))
@@ -98,17 +103,170 @@ func (*queryTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.Tra
 	// pgx.ErrNoRows never arrives here: pgx synthesizes it for the caller
 	// after the rows are closed, so a lookup miss ends the span cleanly.
 	if data.Err != nil {
-		span.RecordError(data.Err)
-		span.SetStatus(codes.Error, data.Err.Error())
-		if code := pgErrCode(data.Err); code != "" {
-			// SQLSTATE is both the server's status code and the most
-			// useful low-cardinality error class.
-			span.SetAttributes(semconv.DBResponseStatusCode(code), semconv.ErrorTypeKey.String(code))
-		} else {
-			span.SetAttributes(semconv.ErrorTypeKey.String(fmt.Sprintf("%T", data.Err)))
-		}
+		recordSpanError(span, data.Err)
 	}
 	span.End()
+}
+
+func (t *queryTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if !trace.SpanContextFromContext(ctx).IsSampled() {
+		return ctx
+	}
+	var queries []*pgx.QueuedQuery
+	if data.Batch != nil {
+		queries = data.Batch.QueuedQueries
+	}
+	name, attrs := t.batchSpanAttributes(queries)
+	ctx, span := t.tracer.Start(ctx, name,
+		trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attrs...))
+	return context.WithValue(ctx, batchSpanKey{}, &batchSpanState{span: span})
+}
+
+func (*queryTracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if data.Err == nil {
+		return
+	}
+	state, ok := ctx.Value(batchSpanKey{}).(*batchSpanState)
+	if !ok {
+		return
+	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if !state.ended && state.err == nil {
+		state.err = data.Err
+	}
+}
+
+func (*queryTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	state, ok := ctx.Value(batchSpanKey{}).(*batchSpanState)
+	if !ok {
+		return
+	}
+	state.mu.Lock()
+	if state.ended {
+		state.mu.Unlock()
+		return
+	}
+	state.ended = true
+	// Prefer the first statement error captured in TraceBatchQuery (preserving
+	// SQLSTATE even if Close reports nil or a secondary transport error), and
+	// fall back to TraceBatchEndData.Err for early SendBatch/close failures.
+	err := state.err
+	if err == nil {
+		err = data.Err
+	}
+	state.mu.Unlock()
+
+	if err != nil {
+		recordSpanError(state.span, err)
+	}
+	state.span.End()
+}
+
+func (t *queryTracer) statementSpanAttributes(sql string) (string, []attribute.KeyValue) {
+	operation, collection := querySummary(sql)
+	attrs := make([]attribute.KeyValue, 0, len(t.attrs)+4)
+	attrs = append(attrs, t.attrs...)
+	attrs = append(attrs, semconv.DBQueryText(sql))
+	name := "postgresql"
+	if operation != "" {
+		name = formatQuerySummary(operation, collection)
+		attrs = append(attrs, semconv.DBOperationName(operation))
+		if collection != "" {
+			attrs = append(attrs, semconv.DBCollectionName(collection))
+		}
+		attrs = append(attrs, semconv.DBQuerySummary(name))
+	}
+	return name, attrs
+}
+
+func (t *queryTracer) batchSpanAttributes(queries []*pgx.QueuedQuery) (string, []attribute.KeyValue) {
+	// Per OTel DB semconv, db.operation.batch.size should never be 1; treat a
+	// single-statement batch identically to a single statement.
+	if len(queries) == 1 {
+		return t.statementSpanAttributes(queries[0].SQL)
+	}
+	attrs := make([]attribute.KeyValue, 0, len(t.attrs)+5)
+	attrs = append(attrs, t.attrs...)
+	if len(queries) == 0 {
+		attrs = append(attrs, semconv.DBOperationName("BATCH"), semconv.DBQuerySummary("BATCH"))
+		return "BATCH", attrs
+	}
+
+	firstSQL := queries[0].SQL
+	firstOp, firstColl := querySummary(firstSQL)
+	firstSummary := formatQuerySummary(firstOp, firstColl)
+	sameSQL := true
+	sameOp := firstOp != ""
+	sameColl := firstColl != ""
+	sameSummary := firstSummary != ""
+	sqls := make([]string, len(queries))
+	for i, q := range queries {
+		sqls[i] = q.SQL
+		if i == 0 {
+			continue
+		}
+		if q.SQL != firstSQL {
+			sameSQL = false
+		}
+		op, coll := querySummary(q.SQL)
+		if op != firstOp {
+			sameOp = false
+		}
+		if coll != firstColl {
+			sameColl = false
+		}
+		if formatQuerySummary(op, coll) != firstSummary {
+			sameSummary = false
+		}
+	}
+
+	queryText := firstSQL
+	if !sameSQL {
+		queryText = strings.Join(sqls, "; ")
+	}
+	attrs = append(attrs,
+		semconv.DBOperationBatchSize(len(queries)),
+		semconv.DBQueryText(queryText),
+	)
+
+	opName := "BATCH"
+	if sameOp {
+		opName = "BATCH " + firstOp
+	}
+	attrs = append(attrs, semconv.DBOperationName(opName))
+	if sameColl {
+		attrs = append(attrs, semconv.DBCollectionName(firstColl))
+	}
+	summary := "BATCH"
+	if sameSummary {
+		summary = "BATCH " + firstSummary
+	}
+	attrs = append(attrs, semconv.DBQuerySummary(summary))
+	return summary, attrs
+}
+
+func formatQuerySummary(operation, collection string) string {
+	if operation == "" {
+		return ""
+	}
+	if collection == "" {
+		return operation
+	}
+	return operation + " " + collection
+}
+
+func recordSpanError(span trace.Span, err error) {
+	span.RecordError(err)
+	span.SetStatus(codes.Error, err.Error())
+	if code := pgErrCode(err); code != "" {
+		// SQLSTATE is both the server's status code and the most
+		// useful low-cardinality error class.
+		span.SetAttributes(semconv.DBResponseStatusCode(code), semconv.ErrorTypeKey.String(code))
+	} else {
+		span.SetAttributes(semconv.ErrorTypeKey.String(fmt.Sprintf("%T", err)))
+	}
 }
 
 // querySummary extracts the db.operation.name and db.collection.name of a

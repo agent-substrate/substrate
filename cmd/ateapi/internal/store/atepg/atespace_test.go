@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -170,9 +171,7 @@ func TestAtespaceAdvisoryLocks_WithoutForeignKeys(t *testing.T) {
 		}
 		defer holder.Rollback(ctx) //nolint:errcheck // no-op once committed
 
-		if _, err := holder.Exec(ctx, `
-			SELECT pg_advisory_xact_lock(hashtext($1 || $2), s)
-			FROM generate_series(0, $3::int4 - 1) AS s`,
+		if _, err := holder.Exec(ctx, atespaceExclusiveLockSQL,
 			atespaceLockNamespacePrefix, "wait-ns", atespaceLockStripes); err != nil {
 			t.Fatalf("acquiring exclusive advisory locks failed: %v", err)
 		}
@@ -225,6 +224,86 @@ func TestAtespaceAdvisoryLocks_WithoutForeignKeys(t *testing.T) {
 			t.Fatalf("found %d orphan actors and %d orphan tags after committed delete", orphanActors, orphanTags)
 		}
 	})
+}
+
+// TestAtespaceAdvisoryLockSQLIncludesCurrentSchema verifies that both the
+// shared and exclusive advisory-lock statements include current_schema() in the
+// hashtext input so schemas sharing a database do not contend on identically
+// named atespaces.
+func TestAtespaceAdvisoryLockSQLIncludesCurrentSchema(t *testing.T) {
+	t.Parallel()
+	for name, sql := range map[string]string{
+		"shared":    atespaceSharedLockSQL,
+		"exclusive": atespaceExclusiveLockSQL,
+	} {
+		if !strings.Contains(sql, "hashtext($1 || current_schema() || ':' || $2)") {
+			t.Errorf("%s advisory lock SQL missing schema-scoped hashtext input: %q", name, sql)
+		}
+	}
+}
+
+// TestAtespaceAdvisoryLocks_SchemaScoped verifies that advisory locks for an
+// atespace in one schema do not block CreateActor, CreateTag, or DeleteAtespace
+// for an identically named atespace in another schema of the same database.
+func TestAtespaceAdvisoryLocks_SchemaScoped(t *testing.T) {
+	schemaA := setupPersistenceWithoutAtespaceFKs(t, "atespace-lock-schema-a")
+	schemaB := setupPersistenceWithoutAtespaceFKs(t, "atespace-lock-schema-b")
+	ctx := t.Context()
+
+	const sharedAtespace = "shared-ns"
+	createTestAtespace(t, schemaA, sharedAtespace)
+	createTestAtespace(t, schemaB, sharedAtespace)
+
+	// Hold all exclusive advisory lock stripes for shared-ns in schema A,
+	// simulating an in-progress DeleteAtespace in schema A.
+	holderA, err := schemaA.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("Begin holderA failed: %v", err)
+	}
+	defer holderA.Rollback(ctx) //nolint:errcheck // cleaned up on exit
+	if _, err := holderA.Exec(ctx, atespaceExclusiveLockSQL,
+		atespaceLockNamespacePrefix, sharedAtespace, atespaceLockStripes); err != nil {
+		t.Fatalf("acquiring exclusive advisory locks in schema A failed: %v", err)
+	}
+
+	// Operations on the same atespace name in schema B must not contend with
+	// schema A's advisory locks.
+	opCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	actor, err := schemaB.CreateActor(opCtx, &ateapi.Actor{
+		Metadata: &ateapi.ResourceMetadata{Atespace: sharedAtespace, Name: "a1"},
+		Status:   &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED},
+	})
+	if err != nil {
+		t.Fatalf("schema B CreateActor blocked or failed while schema A held exclusive lock: %v", err)
+	}
+	tag, err := schemaB.CreateTag(opCtx, &ateapi.Tag{
+		Metadata: &ateapi.ResourceMetadata{Atespace: sharedAtespace, Name: "t1"},
+	})
+	if err != nil {
+		t.Fatalf("schema B CreateTag blocked or failed while schema A held exclusive lock: %v", err)
+	}
+	if _, err := schemaB.DeleteActor(opCtx, resources.ActorRef{Atespace: sharedAtespace, Name: "a1"}, store.PreconditionFrom(actor)); err != nil {
+		t.Fatalf("schema B DeleteActor failed: %v", err)
+	}
+	if _, err := schemaB.DeleteTag(opCtx, resources.TagRef{Atespace: sharedAtespace, Name: "t1"}, store.PreconditionFrom(tag)); err != nil {
+		t.Fatalf("schema B DeleteTag failed: %v", err)
+	}
+	if _, err := schemaB.DeleteAtespace(opCtx, sharedAtespace, store.Precondition{}); err != nil {
+		t.Fatalf("schema B DeleteAtespace blocked or failed while schema A held exclusive lock: %v", err)
+	}
+
+	// Sanity check: schema A's own shared lock still blocks while holderA holds
+	// the exclusive stripes.
+	blockedCtx, blockedCancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer blockedCancel()
+	if _, err := schemaA.CreateActor(blockedCtx, &ateapi.Actor{
+		Metadata: &ateapi.ResourceMetadata{Atespace: sharedAtespace, Name: "a-blocked"},
+		Status:   &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED},
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("schema A CreateActor err = %v, want context.DeadlineExceeded while schema A holds exclusive lock", err)
+	}
 }
 
 // TestDeleteAtespace_ConcurrentCreateActorAndTagNoOrphans races concurrent

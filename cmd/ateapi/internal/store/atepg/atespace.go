@@ -36,6 +36,15 @@ const (
 	atespaceLockStripes         = 64
 	atespaceLockNamespacePrefix = "atespace:"
 
+	// Advisory locks are database-scoped, so include current_schema() in the
+	// hashtext input (matching migrationLockID / createSchema / setup.sql) to
+	// avoid cross-schema contention when multiple schemas share a database and
+	// use the same atespace name.
+	atespaceSharedLockSQL    = `SELECT pg_advisory_xact_lock_shared(hashtext($1 || current_schema() || ':' || $2), $3::int4)`
+	atespaceExclusiveLockSQL = `
+		SELECT pg_advisory_xact_lock(hashtext($1 || current_schema() || ':' || $2), s)
+		FROM generate_series(0, $3::int4 - 1) AS s`
+
 	atespaceHasActorsSQL = `SELECT EXISTS (SELECT 1 FROM actors WHERE atespace = $1)`
 )
 
@@ -61,8 +70,7 @@ func atespaceLockStripe() int32 {
 // orphaned rows.
 func (p *Persistence) insertIntoAtespace(ctx context.Context, atespace, insertSQL string, args ...any) (pgconn.CommandTag, error) {
 	var b pgx.Batch
-	b.Queue(`SELECT pg_advisory_xact_lock_shared(hashtext($1 || $2), $3::int4)`,
-		atespaceLockNamespacePrefix, atespace, atespaceLockStripe())
+	b.Queue(atespaceSharedLockSQL, atespaceLockNamespacePrefix, atespace, atespaceLockStripe())
 	b.Queue(insertSQL, args...)
 	br := p.pool.SendBatch(ctx, &b)
 	_, lockErr := br.Exec()
@@ -186,9 +194,7 @@ func (p *Persistence) DeleteAtespace(ctx context.Context, name string, precondit
 	// Lock all 64 stripes in ascending order so in-flight CreateActor/CreateTag
 	// statements on this atespace finish before the emptiness checks below, and
 	// new ones wait until this delete commits or rolls back.
-	if _, err := tx.Exec(ctx, `
-		SELECT pg_advisory_xact_lock(hashtext($1 || $2), s)
-		FROM generate_series(0, $3::int4 - 1) AS s`,
+	if _, err := tx.Exec(ctx, atespaceExclusiveLockSQL,
 		atespaceLockNamespacePrefix, name, atespaceLockStripes); err != nil {
 		return nil, fmt.Errorf("locking atespace %q for delete: %w", name, err)
 	}
