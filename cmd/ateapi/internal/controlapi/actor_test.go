@@ -1277,7 +1277,7 @@ func TestMintActorCertificate(t *testing.T) {
 
 	resp, err := svc.MintActorCertificate(ctx, &ateapi.MintActorCertificateRequest{
 		Actor:                     &ateapi.ObjectRef{Atespace: testAtespace, Name: testActorID},
-		Options:                   &ateapi.MintActorCertificateOptions{Uid: created.GetMetadata().GetUid()},
+		Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: created.GetMetadata().GetUid()},
 		CertificateSigningRequest: csr,
 	})
 	if err != nil {
@@ -1314,11 +1314,18 @@ func TestMintActorCertificate(t *testing.T) {
 		}
 	}
 
+	if _, err := svc.MintActorCertificate(ctx, &ateapi.MintActorCertificateRequest{
+		Actor:                     &ateapi.ObjectRef{Atespace: testAtespace, Name: testActorID},
+		CertificateSigningRequest: csr,
+	}); err != nil {
+		t.Errorf("MintActorCertificate() without a UID precondition: %v", err)
+	}
+
 	tamperedCSR := append([]byte(nil), csr...)
 	tamperedCSR[len(tamperedCSR)-1] ^= 1
 	_, err = svc.MintActorCertificate(ctx, &ateapi.MintActorCertificateRequest{
 		Actor:                     &ateapi.ObjectRef{Atespace: testAtespace, Name: testActorID},
-		Options:                   &ateapi.MintActorCertificateOptions{Uid: created.GetMetadata().GetUid()},
+		Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: created.GetMetadata().GetUid()},
 		CertificateSigningRequest: tamperedCSR,
 	})
 	if got := apierror.Code(err); got != codes.InvalidArgument {
@@ -1327,7 +1334,7 @@ func TestMintActorCertificate(t *testing.T) {
 
 	_, err = svc.MintActorCertificate(ctx, &ateapi.MintActorCertificateRequest{
 		Actor:                     &ateapi.ObjectRef{Atespace: testAtespace, Name: testActorID},
-		Options:                   &ateapi.MintActorCertificateOptions{Uid: "4c73e15c-e122-455f-8138-397f83668bd6"},
+		Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: "4c73e15c-e122-455f-8138-397f83668bd6"},
 		CertificateSigningRequest: csr,
 	})
 	if got := apierror.Code(err); got != codes.Aborted {
@@ -1339,7 +1346,7 @@ func TestMintActorCertificateRequiresVerifiedMTLS(t *testing.T) {
 	svc := &RPCService{gates: testGates}
 	req := &ateapi.MintActorCertificateRequest{
 		Actor:                     &ateapi.ObjectRef{Atespace: testAtespace, Name: testActorID},
-		Options:                   &ateapi.MintActorCertificateOptions{Uid: "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21"},
+		Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21"},
 		CertificateSigningRequest: []byte("csr"),
 	}
 

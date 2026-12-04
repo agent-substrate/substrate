@@ -75,8 +75,9 @@ certificate authenticated on its mTLS connection, rejecting a missing or
 mismatched certificate. JWTs sent without a rule-selected client certificate
 remain bearer tokens.
 
-Upgrade ateapi before enabling this combination with a gateway that sends
-the certificate digest. Older ateapi versions reject the new request field.
+Upgrade ateapi before enabling certificate binding. Older ateapi versions
+ignore the certificate digest and can mint a JWT without the `cnf` claim.
+An upstream that requires certificate binding will reject that token.
 
 The caller chooses the lifetime with `expiration_seconds`, which must be
 between 300 and 3600. The RPC also returns `expire_time`, equal to `exp`. A

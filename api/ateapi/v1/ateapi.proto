@@ -2566,6 +2566,16 @@ message MintActorJwtResponse {
 
 // Request message for MintActorCertificate.
 message MintActorCertificateRequest {
+  // Options identifies the expected actor incarnation.
+  message Options {
+    // UID of the actor referenced by MintActorCertificateRequest.actor.
+    // If unset, no UID precondition is applied.
+    //
+    // +k8s:optional
+    // +k8s:format=k8s-uuid
+    string uid = 1;
+  }
+
   // The actor for which the certificate should be issued.
   //
   // Must be a valid actor that currently exists according to the actor store.
@@ -2583,17 +2593,8 @@ message MintActorCertificateRequest {
 
   // Preconditions for issuing the certificate.
   //
-  // +k8s:required
-  MintActorCertificateOptions options = 3;
-}
-
-// MintActorCertificateOptions identifies the expected actor incarnation.
-message MintActorCertificateOptions {
-  // UID of the actor referenced by MintActorCertificateRequest.actor.
-  //
-  // +k8s:required
-  // +k8s:format=k8s-uuid
-  string uid = 1;
+  // +k8s:optional
+  Options options = 3;
 }
 
 // Response message for MintActorCertificate.

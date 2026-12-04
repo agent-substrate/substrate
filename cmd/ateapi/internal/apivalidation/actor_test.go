@@ -1133,14 +1133,14 @@ func TestValidateMintActorCertificateRequest(t *testing.T) {
 		"valid",
 		&ateapi.MintActorCertificateRequest{
 			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
-			Options:                   &ateapi.MintActorCertificateOptions{Uid: validUID},
+			Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
 			CertificateSigningRequest: []byte("csr"),
 		},
 		nil,
 	}, {
 		"missing actor",
 		&ateapi.MintActorCertificateRequest{
-			Options:                   &ateapi.MintActorCertificateOptions{Uid: validUID},
+			Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
 			CertificateSigningRequest: []byte("csr"),
 		},
 		field.ErrorList{field.Required(field.NewPath("actor"), "")},
@@ -1148,7 +1148,7 @@ func TestValidateMintActorCertificateRequest(t *testing.T) {
 		"missing atespace",
 		&ateapi.MintActorCertificateRequest{
 			Actor:                     &ateapi.ObjectRef{Name: "id1"},
-			Options:                   &ateapi.MintActorCertificateOptions{Uid: validUID},
+			Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
 			CertificateSigningRequest: []byte("csr"),
 		},
 		field.ErrorList{field.Required(field.NewPath("actor", "atespace"), "")},
@@ -1156,22 +1156,22 @@ func TestValidateMintActorCertificateRequest(t *testing.T) {
 		"missing uid",
 		&ateapi.MintActorCertificateRequest{
 			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
-			Options:                   &ateapi.MintActorCertificateOptions{},
+			Options:                   &ateapi.MintActorCertificateRequest_Options{},
 			CertificateSigningRequest: []byte("csr"),
 		},
-		field.ErrorList{field.Required(field.NewPath("options", "uid"), "")},
+		nil,
 	}, {
 		"missing options",
 		&ateapi.MintActorCertificateRequest{
 			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
 			CertificateSigningRequest: []byte("csr"),
 		},
-		field.ErrorList{field.Required(field.NewPath("options"), "")},
+		nil,
 	}, {
 		"missing csr",
 		&ateapi.MintActorCertificateRequest{
 			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
-			Options: &ateapi.MintActorCertificateOptions{Uid: validUID},
+			Options: &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
 		},
 		field.ErrorList{field.Required(field.NewPath("certificate_signing_request"), "")},
 	}}
