@@ -93,6 +93,51 @@ func TestClientDialContext(t *testing.T) {
 	}
 }
 
+func TestClientReloadsTrustBundleForNewConnections(t *testing.T) {
+	ca1, ca2 := newTestCA(t), newTestCA(t)
+	path := filepath.Join(t.TempDir(), "trust.pem")
+	if err := os.WriteFile(path, ca1.certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	certificate := ca1.issue(t, "spiffe://substrate-actor.local/worker-for-actor/team/actor", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
+	client, err := NewClient(ClientConfig{
+		GatewayAddress:       "127.0.0.1:1",
+		ServerName:           "egress.test",
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &certificate, nil },
+		TrustBundlePath:      path,
+	}, withDialer(func(context.Context, string, string) (net.Conn, error) {
+		return nil, errors.New("dial stopped after loading roots")
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := client.loadRootCAs
+	loaded := make(chan *x509.CertPool, 2)
+	client.loadRootCAs = func() (*x509.CertPool, error) {
+		pool, err := load()
+		loaded <- pool
+		return pool, err
+	}
+	if _, err := client.DialContext(context.Background(), "192.0.2.10:443"); err == nil {
+		t.Fatal("first DialContext succeeded")
+	}
+	before := <-loaded
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, ca2.certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.DialContext(context.Background(), "192.0.2.10:443"); err == nil {
+		t.Fatal("second DialContext succeeded")
+	}
+	after := <-loaded
+	if before.Equal(after) {
+		t.Fatal("trust pool did not change after the projected file rotated")
+	}
+}
+
 func TestClientDialContextHTTP2(t *testing.T) {
 	ca := newTestCA(t)
 	request := make(chan *http.Request, 1)

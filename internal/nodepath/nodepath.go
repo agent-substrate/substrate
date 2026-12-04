@@ -58,6 +58,13 @@ func ActorSandboxAssetsDir(actorUID string) string {
 	return filepath.Join(ActorsDir, actorUID, "sandbox-assets")
 }
 
+// ActorEgressGatewayTrustBundlePath is the stable PEM file atelet maintains
+// for the egress gateway used by an actor activation. Atunnel uses it when
+// present and otherwise uses the worker's legacy trust bundle.
+func ActorEgressGatewayTrustBundlePath(actorUID string) string {
+	return filepath.Join(ActorsDir, actorUID, "egress-gateway", "trust-bundle.pem")
+}
+
 // WorkerSupportSocket is the node-local atelet socket used by atunnel
 // to request credentials for the worker's current actor assignment.
 var WorkerSupportSocket = filepath.Join(BasePath, "worker-support.sock")

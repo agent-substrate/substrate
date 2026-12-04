@@ -624,6 +624,14 @@ message EgressGateway {
   // +k8s:maxLength=261 # a bracketed or 253-character host, ':' and a 5-digit port
   // +k8s:customValidation # host:port shape
   string address = 1;
+
+  // trust_bundle names the ClusterTrustBundle that verifies the gateway's
+  // serving certificate. Empty when called by an older API server; atelet then
+  // leaves the worker on its legacy trust bundle.
+  //
+  // +k8s:optional
+  // +k8s:maxLength=253
+  string trust_bundle = 2;
 }
 
 // WorkloadSpec parallels Pod, but with far fewer configurable fields.

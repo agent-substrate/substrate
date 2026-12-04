@@ -33,6 +33,8 @@ import (
 	"sync/atomic"
 	"syscall"
 	"time"
+
+	"go.ate.dev/substrate/internal/credbundle"
 )
 
 // TODO(liorlieberman): support/use CONNECT on Ingress as well.
@@ -90,6 +92,7 @@ func withDialer(dial dialFunc) clientOption {
 type Client struct {
 	gatewayAddress string
 	tlsConfig      *tls.Config
+	loadRootCAs    func() (*x509.CertPool, error)
 	dialContext    dialFunc
 
 	mu      sync.Mutex
@@ -115,18 +118,16 @@ func NewClient(cfg ClientConfig, opts ...clientOption) (*Client, error) {
 	if cfg.TrustBundlePath == "" {
 		return nil, fmt.Errorf("egress: trust bundle path is required")
 	}
-	trustPEM, err := os.ReadFile(cfg.TrustBundlePath)
+	loadRootCAs := credbundle.PoolLoader(cfg.TrustBundlePath)
+	rootCAs, err := loadRootCAs()
 	if err != nil {
-		return nil, fmt.Errorf("egress: reading trust bundle: %w", err)
-	}
-	rootCAs := x509.NewCertPool()
-	if !rootCAs.AppendCertsFromPEM(trustPEM) {
-		return nil, fmt.Errorf("egress: trust bundle %q contains no certificates", cfg.TrustBundlePath)
+		return nil, fmt.Errorf("egress: loading trust bundle: %w", err)
 	}
 
 	client := &Client{
 		gatewayAddress: cfg.GatewayAddress,
 		dialContext:    (&net.Dialer{Control: cfg.DialControl}).DialContext,
+		loadRootCAs:    loadRootCAs,
 		tlsConfig: &tls.Config{
 			MinVersion:           tls.VersionTLS12,
 			RootCAs:              rootCAs,
@@ -353,11 +354,16 @@ func (c *Client) runDial(dialCtx context.Context, call *dialCall) {
 		h1Conn *tls.Conn
 		err    error
 	)
-	rawConn, dialErr := c.dialContext(dialCtx, "tcp", c.gatewayAddress)
-	if dialErr != nil {
+	rootCAs, loadErr := c.loadRootCAs()
+	var rawConn net.Conn
+	if loadErr != nil {
+		err = fmt.Errorf("egress: loading trust bundle: %w", loadErr)
+	} else if rawConn, err = c.dialContext(dialCtx, "tcp", c.gatewayAddress); err != nil {
+		dialErr := err
 		err = fmt.Errorf("egress: connecting to egress gateway: %w", dialErr)
 	} else {
 		tlsConfig := c.tlsConfig.Clone()
+		tlsConfig.RootCAs = rootCAs
 		var presented *tls.Certificate
 		tlsConfig.GetClientCertificate = func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			cert, err := c.tlsConfig.GetClientCertificate(info)

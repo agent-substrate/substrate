@@ -875,7 +875,7 @@ func (w *ActorWorkflow) egressGateway() *ateletpb.EgressGateway {
 	if w.egressGatewayAddress == "" {
 		return nil
 	}
-	return &ateletpb.EgressGateway{Address: w.egressGatewayAddress}
+	return &ateletpb.EgressGateway{Address: w.egressGatewayAddress, TrustBundle: w.egressGatewayTrustBundle}
 }
 
 // finalizeRunning re-reads the actor for a fresh version and commits RUNNING,

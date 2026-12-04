@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"os"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
@@ -236,6 +237,10 @@ func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribu
 	if gateway.GetAddress() == "" {
 		return nil, fmt.Errorf("egress gateway address is required")
 	}
+	trustBundlePath, err := actorEgressTrustBundlePath(actor.UID, t.cfg.EgressTrustBundle)
+	if err != nil {
+		return nil, err
+	}
 	serverName, _, err := net.SplitHostPort(gateway.GetAddress())
 	if err != nil {
 		return nil, fmt.Errorf("invalid egress gateway address %q: %w", gateway.GetAddress(), err)
@@ -262,13 +267,23 @@ func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribu
 		GatewayAddress:       gateway.GetAddress(),
 		ServerName:           serverName,
 		GetClientCertificate: certificateSource.GetClientCertificate,
-		TrustBundlePath:      t.cfg.EgressTrustBundle,
+		TrustBundlePath:      trustBundlePath,
 		DialControl:          linuxsys.TCPNotSentLowatControl(tcpNotSentLowat),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("while configuring actor egress client: %w", err)
 	}
 	return &ActorEgress{client: gatewayClient, certificateSource: certificateSource, expiresAt: expiresAt}, nil
+}
+
+func actorEgressTrustBundlePath(actorUID, legacyPath string) (string, error) {
+	path := nodepath.ActorEgressGatewayTrustBundlePath(actorUID)
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("egress gateway trust bundle: %w", err)
+	}
+	return legacyPath, nil
 }
 
 // ActivateEgress starts tunneling the actor's outbound traffic. Call it before

@@ -136,6 +136,12 @@ func SandboxAssetsDir(actorUID string) string {
 	return nodepath.ActorSandboxAssetsDir(actorUID)
 }
 
+// EgressGatewayTrustBundlePath is the gateway CA file atelet refreshes for an
+// actor activation and atunnel reads when it prepares that actor's egress.
+func EgressGatewayTrustBundlePath(actorUID string) string {
+	return nodepath.ActorEgressGatewayTrustBundlePath(actorUID)
+}
+
 // SandboxAssetsStagingDir is where Run stages an activation's assets before
 // moving them into SandboxAssetsDir, so a failed fetch leaves whatever a
 // live activation has there untouched. Not among the directories

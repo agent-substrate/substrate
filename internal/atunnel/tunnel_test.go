@@ -36,6 +36,7 @@ import (
 
 	"github.com/spf13/pflag"
 	"go.ate.dev/substrate/internal/egresspolicy"
+	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/substratex509"
@@ -389,6 +390,27 @@ func TestPrepareEgress(t *testing.T) {
 				t.Errorf("PrepareEgress(%q) = %v, %v; want an error", address, got, err)
 			}
 		})
+	}
+}
+
+func TestActorEgressTrustBundlePath(t *testing.T) {
+	oldActorsDir := nodepath.ActorsDir
+	nodepath.ActorsDir = t.TempDir()
+	t.Cleanup(func() { nodepath.ActorsDir = oldActorsDir })
+
+	const legacy = "/legacy/trust-bundle.pem"
+	if got, err := actorEgressTrustBundlePath("uid", legacy); err != nil || got != legacy {
+		t.Fatalf("missing actor bundle = %q, %v; want %q, nil", got, err, legacy)
+	}
+	path := nodepath.ActorEgressGatewayTrustBundlePath("uid")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("bundle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := actorEgressTrustBundlePath("uid", legacy); err != nil || got != path {
+		t.Fatalf("projected actor bundle = %q, %v; want %q, nil", got, err, path)
 	}
 }
 

@@ -3705,3 +3705,17 @@ func TestAssignWorkerAttempt_RefusesChangedOverhead(t *testing.T) {
 		t.Errorf("assignment.Resources = %v, want %v", got, wantBooking)
 	}
 }
+
+func TestEgressGateway(t *testing.T) {
+	if got := (&ActorWorkflow{}).egressGateway(); got != nil {
+		t.Fatalf("egressGateway without an address = %v, want nil", got)
+	}
+	w := &ActorWorkflow{
+		egressGatewayAddress:     "egress.example:443",
+		egressGatewayTrustBundle: "example.com:signer:bundle",
+	}
+	want := &ateletpb.EgressGateway{Address: w.egressGatewayAddress, TrustBundle: w.egressGatewayTrustBundle}
+	if diff := cmp.Diff(want, w.egressGateway(), protocmp.Transform()); diff != "" {
+		t.Errorf("egressGateway mismatch (-want +got):\n%s", diff)
+	}
+}

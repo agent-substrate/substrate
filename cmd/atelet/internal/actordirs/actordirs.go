@@ -98,6 +98,9 @@ func ResetActorDirsKeepingVolumes(actorUID string) error {
 	if err := ResetDir("system-info volume roots dir", ateletpath.SystemInfoVolumeRootsDir(actorUID), os.RemoveAll, 0o755); err != nil {
 		return err
 	}
+	if err := ResetDir("egress gateway dir", filepath.Dir(ateletpath.EgressGatewayTrustBundlePath(actorUID)), os.RemoveAll, 0o700); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(ateletpath.ExternalVolumeMountsDir(actorUID), 0o755); err != nil {
 		return fmt.Errorf("while creating volumes dir: %w", err)
 	}

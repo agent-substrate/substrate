@@ -217,6 +217,12 @@ var Registry = []Setting{
 		Usage:   "Address (host:port) of the egress gateway that each actor's atunnel dials",
 	},
 	{
+		Key: "ateapi.defaultEgressGatewayTrustBundle", Env: "ATE_DEFAULT_EGRESS_GATEWAY_TRUST_BUNDLE",
+		Flag: "default-egress-gateway-trust-bundle", Kind: KindString,
+		Default: installdefaults.ServiceDNSTrustBundle,
+		Usage:   "ClusterTrustBundle that verifies the egress gateway's serving certificate",
+	},
+	{
 		// The egress gateway's credential providers: one JSON object, or a JSON array
 		// of them for several. A repeated flag would be ideal, but a Setting holds one
 		// string on every channel, so an array is the least worst option.

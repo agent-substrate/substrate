@@ -17,6 +17,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -57,9 +58,10 @@ type registeredActor struct {
 	ref resources.ActorRef
 
 	// mu covers the volumes' file writes and stale.
-	mu      sync.Mutex
-	stale   bool
-	volumes []*systemInfoVolume
+	mu                   sync.Mutex
+	stale                bool
+	volumes              []*systemInfoVolume
+	egGatewayTrustBundle string
 }
 
 // systemInfoVolumeRefresher writes system-info volumes when an actor starts
@@ -98,7 +100,17 @@ func newSystemInfoVolumeRefresher(bundles *trustbundle.Source, informer cache.Sh
 // registration is superseded, even if this registration's initial write fails.
 // The failed registration is removed without restoring the previous one.
 func (r *systemInfoVolumeRefresher) Register(actorUID string, ref resources.ActorRef, volumes []*systemInfoVolume) (*registeredActor, error) {
-	actor := &registeredActor{uid: actorUID, ref: ref, volumes: volumes}
+	return r.register(actorUID, ref, volumes, "")
+}
+
+// RegisterEgressGateway is Register with the ClusterTrustBundle atelet must
+// project for this activation's egress gateway.
+func (r *systemInfoVolumeRefresher) RegisterEgressGateway(actorUID string, ref resources.ActorRef, volumes []*systemInfoVolume, gateway *ateletpb.EgressGateway) (*registeredActor, error) {
+	return r.register(actorUID, ref, volumes, gateway.GetTrustBundle())
+}
+
+func (r *systemInfoVolumeRefresher) register(actorUID string, ref resources.ActorRef, volumes []*systemInfoVolume, gatewayTrustBundle string) (*registeredActor, error) {
+	actor := &registeredActor{uid: actorUID, ref: ref, volumes: volumes, egGatewayTrustBundle: gatewayTrustBundle}
 	// Held until the initial write finishes so a refresh cannot interleave.
 	actor.mu.Lock()
 	defer actor.mu.Unlock()
@@ -118,16 +130,31 @@ func (r *systemInfoVolumeRefresher) Register(actorUID string, ref resources.Acto
 
 	for _, v := range volumes {
 		if err := r.write(ref, actorUID, v); err != nil {
-			r.mu.Lock()
-			if r.actors[actorUID] == actor {
-				delete(r.actors, actorUID)
-				actor.stale = true
-			}
-			r.mu.Unlock()
+			r.removeFailedRegistration(actor)
 			return nil, fmt.Errorf("while populating system-info volume %q: %w", v.Name, err)
 		}
 	}
+	if gatewayTrustBundle != "" {
+		pemBundle, err := r.bundles.ClusterTrustBundle(gatewayTrustBundle)
+		if err != nil {
+			r.removeFailedRegistration(actor)
+			return nil, fmt.Errorf("egress gateway trust bundle: %w", err)
+		}
+		if _, err := writeEgressGatewayTrustBundle(actorUID, pemBundle); err != nil {
+			r.removeFailedRegistration(actor)
+			return nil, err
+		}
+	}
 	return actor, nil
+}
+
+func (r *systemInfoVolumeRefresher) removeFailedRegistration(actor *registeredActor) {
+	r.mu.Lock()
+	if r.actors[actor.uid] == actor {
+		delete(r.actors, actor.uid)
+		actor.stale = true
+	}
+	r.mu.Unlock()
 }
 
 // Deregister drops actorUID's registration. After Deregister returns, no more
@@ -283,6 +310,27 @@ func writeFileAtomicRoot(root *os.Root, relPath string, data []byte, perm os.Fil
 	return root.Rename(tmp, relPath)
 }
 
+func writeEgressGatewayTrustBundle(actorUID string, data []byte) (bool, error) {
+	path := ateletpath.EgressGatewayTrustBundlePath(actorUID)
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, fmt.Errorf("while creating egress gateway directory: %w", err)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return false, fmt.Errorf("while opening egress gateway directory: %w", err)
+	}
+	defer root.Close()
+	const name = "trust-bundle.pem"
+	if existing, err := root.ReadFile(name); err == nil && bytes.Equal(existing, data) {
+		return false, nil
+	}
+	if err := writeFileAtomicRoot(root, name, data, 0o600); err != nil {
+		return false, fmt.Errorf("while writing egress gateway trust bundle: %w", err)
+	}
+	return true, nil
+}
+
 // eventHandler enqueues the bundle names an event touches.
 func (r *systemInfoVolumeRefresher) eventHandler() cache.ResourceEventHandler {
 	enqueue := func(obj any) {
@@ -294,11 +342,7 @@ func (r *systemInfoVolumeRefresher) eventHandler() cache.ResourceEventHandler {
 			return
 		}
 
-		// Map clustertrustbundles to the particular Substrate trust bundle names they back.
-		switch ctb.GetName() {
-		case trustbundle.EgressCTB:
-			r.queue.Add(trustbundle.EgressName)
-		}
+		r.queue.Add(ctb.GetName())
 	}
 	return cache.ResourceEventHandlerFuncs{
 		AddFunc:    enqueue,
@@ -323,18 +367,61 @@ func (r *systemInfoVolumeRefresher) runWorker(ctx context.Context) {
 }
 
 func (r *systemInfoVolumeRefresher) processNextWorkItem(ctx context.Context) bool {
-	bundleName, shutdown := r.queue.Get()
+	clusterTrustBundleName, shutdown := r.queue.Get()
 	if shutdown {
 		return false
 	}
-	defer r.queue.Done(bundleName)
+	defer r.queue.Done(clusterTrustBundleName)
 
-	if err := r.refreshBundle(ctx, bundleName); err != nil {
-		r.queue.AddRateLimited(bundleName)
+	if err := r.refreshClusterTrustBundle(ctx, clusterTrustBundleName); err != nil {
+		r.queue.AddRateLimited(clusterTrustBundleName)
 		return true
 	}
-	r.queue.Forget(bundleName)
+	r.queue.Forget(clusterTrustBundleName)
 	return true
+}
+
+func (r *systemInfoVolumeRefresher) refreshClusterTrustBundle(ctx context.Context, name string) error {
+	var err error
+	if name == trustbundle.EgressCTB {
+		err = r.refreshBundle(ctx, trustbundle.EgressName)
+	}
+	return errors.Join(err, r.refreshEgressGatewayTrustBundle(ctx, name))
+}
+
+func (r *systemInfoVolumeRefresher) refreshEgressGatewayTrustBundle(ctx context.Context, name string) error {
+	targets := r.projectingEgressGatewayTrustBundle(name)
+	if len(targets) == 0 {
+		return nil
+	}
+	pemBundle, err := r.bundles.ClusterTrustBundle(name)
+	if err != nil {
+		for _, actor := range targets {
+			slog.WarnContext(ctx, "Egress gateway trust bundle unresolvable; projected file keeps its last contents", slog.String("actor_uid", actor.uid), slog.String("cluster_trust_bundle", name), slog.Any("err", err))
+		}
+		return nil
+	}
+	var writeErr error
+	refreshed := 0
+	for _, actor := range targets {
+		actor.mu.Lock()
+		if actor.stale {
+			actor.mu.Unlock()
+			continue
+		}
+		changed, err := writeEgressGatewayTrustBundle(actor.uid, pemBundle)
+		if err != nil {
+			slog.ErrorContext(ctx, "Failed to refresh egress gateway trust bundle", slog.String("actor_uid", actor.uid), slog.String("cluster_trust_bundle", name), slog.Any("err", err))
+			writeErr = errors.Join(writeErr, err)
+		} else if changed {
+			refreshed++
+		}
+		actor.mu.Unlock()
+	}
+	if refreshed > 0 {
+		slog.InfoContext(ctx, "Refreshed egress gateway trust bundle", slog.String("cluster_trust_bundle", name), slog.Int("actors", refreshed))
+	}
+	return writeErr
 }
 
 // refreshBundle rewrites every registered volume that projects bundleName and
@@ -402,6 +489,18 @@ func (r *systemInfoVolumeRefresher) projecting(bundleName string) []*registeredA
 				targets = append(targets, actor)
 				break
 			}
+		}
+	}
+	return targets
+}
+
+func (r *systemInfoVolumeRefresher) projectingEgressGatewayTrustBundle(name string) []*registeredActor {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var targets []*registeredActor
+	for _, actor := range r.actors {
+		if actor.egGatewayTrustBundle == name {
+			targets = append(targets, actor)
 		}
 	}
 	return targets
