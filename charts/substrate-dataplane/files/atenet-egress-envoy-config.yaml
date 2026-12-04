@@ -625,9 +625,16 @@ envoy.yaml: |
                     - { address_prefix: "::ffff:0.0.0.0", prefix_len: 104 }
                     - { address_prefix: "::ffff:127.0.0.0", prefix_len: 104 }
                     - { address_prefix: "::ffff:169.254.0.0", prefix_len: 112 }
+                    # NAT64 well-known prefix (RFC 6052) forms of the ranges above.
+                    # 64:ff9b::169.254.0.0/112 (64:ff9b::a9fe:0/112) covers GKE's DNS64 metadata address.
+                    - { address_prefix: "64:ff9b::0.0.0.0", prefix_len: 104 }
+                    - { address_prefix: "64:ff9b::127.0.0.0", prefix_len: 104 }
+                    - { address_prefix: "64:ff9b::169.254.0.0", prefix_len: 112 }
                     # IPv6 metadata servers.
                     # GCE: https://cloud.google.com/compute/docs/metadata/querying-metadata
                     - { address_prefix: "fd20:ce::254", prefix_len: 128 }
+                    # GKE gke-metadata-server listener.
+                    - { address_prefix: "fd20:ce::252", prefix_len: 128 }
                     # AWS: https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instancedata-data-retrieval.html
                     - { address_prefix: "fd00:ec2::254", prefix_len: 128 }
                     # EKS Pod Identity: https://docs.aws.amazon.com/eks/latest/userguide/pod-identities.html
