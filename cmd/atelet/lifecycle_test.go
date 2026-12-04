@@ -4060,3 +4060,121 @@ func TestCheckpointKeepsWorkerUnavailable(t *testing.T) {
 		t.Fatalf("Checkpoint with the worker back: code = %v, want %v", got, codes.OK)
 	}
 }
+
+// TestRestoreFinishesWhenCallerCancels verifies that once Restore has acquired
+// the actor's lock and called RestoreWorkload, canceling the caller's context
+// mid-flight does not abort the worker restore or release lockActor early, and
+// a retry waits on lockActor until the first attempt finishes.
+func TestRestoreFinishesWhenCallerCancels(t *testing.T) {
+	a := runPluginActor(t)
+	a.s.workloadTimeout = 10 * time.Millisecond
+	snap := a.checkpointed(t, "pause-snap-cancel", 1)
+	restoreReq := a.restoreRequest(t, snap)
+
+	var workerRestores atomic.Int32
+	started := make(chan struct{})
+	release := make(chan struct{})
+	a.worker.onRestore = func() {
+		if workerRestores.Add(1) == 1 {
+			close(started)
+			<-release
+		}
+	}
+
+	// Give the caller a deadline longer than workloadTimeout so the detached
+	// context preserves the caller's longer deadline.
+	callerCtx, cancelCaller := context.WithTimeout(t.Context(), time.Minute)
+	defer cancelCaller()
+
+	type restoreResult struct {
+		resp *ateletpb.RestoreResponse
+		err  error
+	}
+	resCh := make(chan restoreResult, 1)
+	go func() {
+		resp, err := a.s.Restore(callerCtx, restoreReq)
+		resCh <- restoreResult{resp, err}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for Restore to reach worker")
+	}
+
+	cancelCaller()
+
+	retryCh := make(chan restoreResult, 1)
+	go func() {
+		resp, err := a.s.Restore(t.Context(), restoreReq)
+		retryCh <- restoreResult{resp, err}
+	}()
+	// Wait past workloadTimeout while the retry is queued behind the first
+	// call's actor lock, verifying both that the retry blocks and that the
+	// caller's 1-minute deadline was not shortened to 10ms.
+	select {
+	case res := <-retryCh:
+		t.Fatalf("retried Restore returned (%v, %v) while first Restore was still in flight", res.resp, res.err)
+	case <-time.After(25 * time.Millisecond):
+	}
+
+	close(release)
+
+	for _, call := range []struct {
+		name string
+		ch   <-chan restoreResult
+	}{
+		{name: "first", ch: resCh},
+		{name: "retry", ch: retryCh},
+	} {
+		res := <-call.ch
+		if res.err != nil {
+			t.Fatalf("%s Restore: %v", call.name, res.err)
+		}
+	}
+
+	t.Run("bounded_by_workload_timeout", func(t *testing.T) {
+		a := runPluginActor(t)
+		a.s.workloadTimeout = 100 * time.Millisecond
+		snap := a.checkpointed(t, "pause-snap-timeout", 1)
+		restoreReq := a.restoreRequest(t, snap)
+
+		started := make(chan struct{})
+		release := make(chan struct{})
+		defer close(release)
+		a.worker.onRestore = func() {
+			close(started)
+			<-release
+		}
+
+		errCh := make(chan error, 1)
+		go func() {
+			_, err := a.s.Restore(t.Context(), restoreReq)
+			errCh <- err
+		}()
+
+		select {
+		case <-started:
+		case err := <-errCh:
+			t.Fatalf("Restore returned before reaching worker: %v", err)
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for Restore to reach worker")
+		}
+
+		var err error
+		select {
+		case err = <-errCh:
+		case <-time.After(10 * time.Second):
+			t.Fatal("timed out waiting for Restore to fail after workloadTimeout")
+		}
+		if !errors.Is(err, context.DeadlineExceeded) && status.Code(err) != codes.DeadlineExceeded {
+			t.Fatalf("Restore err = %v, want DeadlineExceeded", err)
+		}
+
+		unlock, err := a.s.lockActor(t.Context(), pluginActorUID)
+		if err != nil {
+			t.Fatalf("lockActor after timed-out Restore: %v", err)
+		}
+		unlock()
+	})
+}

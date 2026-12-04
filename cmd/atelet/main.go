@@ -770,12 +770,37 @@ type Atelet struct {
 	bootID string
 	// checkpointTimeout is defaultCheckpointTimeout. Shortened in tests.
 	checkpointTimeout time.Duration
+	// workloadTimeout is defaultWorkloadTimeout. Shortened in tests.
+	workloadTimeout time.Duration
 }
 
 // defaultCheckpointTimeout bounds a Checkpoint once it detaches from the
 // caller's context, so a hung worker or object-store upload cannot hold the
 // actor's lock forever.
 const defaultCheckpointTimeout = 5 * time.Minute
+
+// defaultWorkloadTimeout bounds RunWorkload and RestoreWorkload once they
+// detach from caller cancellation, keeping lockActor held until the worker
+// finishes or times out.
+const defaultWorkloadTimeout = 5 * time.Minute
+
+// detachedWorkloadContext detaches from caller cancellation while keeping at
+// least minTimeout (or the caller's deadline if later), so a canceled RPC
+// cannot release lockActor before the worker finishes.
+func detachedWorkloadContext(ctx context.Context, minTimeout time.Duration) (context.Context, context.CancelFunc) {
+	deadline := time.Now().Add(minTimeout)
+	if d, ok := ctx.Deadline(); ok && d.After(deadline) {
+		deadline = d
+	}
+	return context.WithDeadline(context.WithoutCancel(ctx), deadline)
+}
+
+func (s *Atelet) effectiveWorkloadTimeout() time.Duration {
+	if s.workloadTimeout > 0 {
+		return s.workloadTimeout
+	}
+	return defaultWorkloadTimeout
+}
 
 var _ ateletpb.AteletServer = (*Atelet)(nil)
 
@@ -827,6 +852,7 @@ func NewService(
 		workerActorJWTs:       newWorkerActorJWTs(workers),
 		bootID:                bootID,
 		checkpointTimeout:     defaultCheckpointTimeout,
+		workloadTimeout:       defaultWorkloadTimeout,
 	}
 	return wms
 }
@@ -934,10 +960,16 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 		return nil, apierror.InvalidArgument("invalid workload spec: %v", err)
 	}
 
+	// Detach from caller cancellation once RunWorkload starts so a caller
+	// timeout or disconnect does not release lockActor while the worker is
+	// still booting the workload.
+	opCtx, cancel := detachedWorkloadContext(ctx, s.effectiveWorkloadTimeout())
+	defer cancel()
+
 	// Tell worker to start the workload. gVisor uses RunscPath; the micro-VM
 	// runtime uses the full RuntimeAssetPaths set.
 	workerCalled = true
-	workerResp, err := client.RunWorkload(ctx, &ateworkerpb.RunWorkloadRequest{
+	workerResp, err := client.RunWorkload(opCtx, &ateworkerpb.RunWorkloadRequest{
 		ActivationUid:         req.GetActivationUid(),
 		Atespace:              actorRef.Atespace,
 		ActorName:             actorRef.Name,
@@ -1079,11 +1111,7 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 	// attempt to finish and commit. Keep the later of the caller's deadline
 	// and checkpointTimeout so a hung worker or upload cannot hold the
 	// actor's lock forever without shortening a longer caller deadline.
-	deadline := time.Now().Add(s.checkpointTimeout)
-	if d, ok := ctx.Deadline(); ok && d.After(deadline) {
-		deadline = d
-	}
-	opCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), deadline)
+	opCtx, cancel := detachedWorkloadContext(ctx, s.checkpointTimeout)
 	defer cancel()
 
 	// Checkpoint requests no longer carry the sandbox config; recover the
@@ -1885,11 +1913,17 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 	actorDirs := ateletpath.ActorDirs(actorUID)
 	actorDirs.RestoreDir = checkpointDir
 
+	// Detach from caller cancellation once RestoreWorkload starts so a
+	// canceled attempt finishes (or times out) under lockActor instead of
+	// letting an immediate retry race with the worker's boot or cleanup.
+	opCtx, cancel := detachedWorkloadContext(ctx, s.effectiveWorkloadTimeout())
+	defer cancel()
+
 	// The worker_restore phase is opaque from here; worker logs its own breakdown of
 	// this call as "Actor restore phases".
 	tWorker := time.Now()
 	workerCalled = true
-	workerResp, err := client.RestoreWorkload(ctx, &ateworkerpb.RestoreWorkloadRequest{
+	workerResp, err := client.RestoreWorkload(opCtx, &ateworkerpb.RestoreWorkloadRequest{
 		ActivationUid:         req.GetActivationUid(),
 		Atespace:              actorRef.Atespace,
 		ActorName:             actorRef.Name,
@@ -1907,7 +1941,11 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 	})
 	dWorker = time.Since(tWorker)
 	if err != nil {
-		return nil, s.boundRetryableRestoreError(actorUID, req.GetSnapshot().GetSnapshotUuid(), workerRestoreError(ctx, err))
+		errCtx := opCtx
+		if errCtx.Err() == nil && ctx.Err() != nil {
+			errCtx = ctx
+		}
+		return nil, s.boundRetryableRestoreError(actorUID, req.GetSnapshot().GetSnapshotUuid(), workerRestoreError(errCtx, err))
 	}
 
 	return &ateletpb.RestoreResponse{WorkerEpoch: workerResp.GetWorkerEpoch()}, nil
