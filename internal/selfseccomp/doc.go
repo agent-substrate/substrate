@@ -53,3 +53,8 @@
 // arm64_syscallnum.go. go test ./internal/selfseccomp/gen fails when they are
 // out of date.
 package selfseccomp
+
+// The directive sits here, in a file with no build constraint, so that
+// go generate also reaches this package on macOS.
+//
+//go:generate go run ./gen -out .

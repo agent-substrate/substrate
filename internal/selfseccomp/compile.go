@@ -16,8 +16,6 @@
 
 package selfseccomp
 
-//go:generate go run ./gen -out .
-
 import (
 	"fmt"
 	"slices"

@@ -37,8 +37,10 @@ const installedEnv = "_ATE_SELFSECCOMP_INSTALLED"
 // marker and skip installing a second one. The child then unsets the marker,
 // so the runtimes it starts never see it. Any other process installs the
 // filter. The marker is only trusted when the kernel reports the process is
-// already in seccomp filter mode, so setting it in the environment cannot
-// skip the filter.
+// already in seccomp filter mode, so setting it in the environment alone
+// cannot skip the filter. The kernel does not say whose filter it is: this
+// relies on worker pods running Unconfined, so that the only filter a worker
+// can inherit is its own.
 func InstallOnce() error {
 	marked := os.Getenv(installedEnv) == "1"
 	filtered := false
