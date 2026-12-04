@@ -32,6 +32,7 @@ import (
 	"go.ate.dev/substrate/internal/ocispec"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
+	"go.ate.dev/substrate/internal/workerstats"
 )
 
 type fakeCrashReporter struct {
@@ -186,6 +187,44 @@ func TestWatchSandboxCrashWritesFinal(t *testing.T) {
 	}
 	if got := rec.Value(0, string(ateattr.StatsMemoryPeakKey)); got == "" {
 		t.Error("final memory.peak absent, want the cgroup's high-water mark")
+	}
+}
+
+func TestWatchSandboxRetriesFailedCleanup(t *testing.T) {
+	s, hosted, _, _ := terminationFixture(t)
+	s.locks = actorlock.New()
+	hosted.usage = workerstats.NewActivation(time.Now(), false)
+	hosted.session = &workloadSession{}
+	rec := withUsageRecorder(s)
+	reporter := &fakeCrashReporter{reports: make(chan string, 1)}
+	s.crashReporter = reporter
+	uid := hosted.attribution.UID
+	actorDirs := exitingSandbox(t)
+	s.pinSandbox(t.Context(), hosted, actorDirs)
+	t.Cleanup(func() {
+		s.locks.Lock(context.Background(), uid)
+		defer s.locks.Unlock(uid)
+		if err := s.unhostActor(context.Background(), uid); err != nil {
+			t.Error(err)
+		}
+	})
+	leaf := s.sandboxLeaf(uid)
+	mustMkdir(t, leaf)
+	blocker := filepath.Join(leaf, "remaining")
+	mustWrite(t, blocker, "remaining")
+	s.watchSandbox(t.Context(), hosted, filepath.Join(t.TempDir(), "missing-runsc"), actorDirs, nil)
+	select {
+	case <-reporter.reports:
+	case <-time.After(5 * time.Second):
+		t.Fatal("crash not reported")
+	}
+	assertTerminationRetained(t, s, hosted, nil)
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	waitForCleanup(t, s, hosted)
+	if got := rec.Kinds(); len(got) != 1 || got[0] != ateattr.StatsKindFinal {
+		t.Errorf("usage records = %v, want one final record", got)
 	}
 }
 
