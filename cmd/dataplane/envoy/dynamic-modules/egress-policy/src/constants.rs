@@ -14,14 +14,14 @@
 
 //! Various constants used by multiple dynamic modules.
 
-/// Filter state key holding the initial timestamp of the policy retrieval.
-pub const ATE_EGRESS_POLICY_CREATED_AT: &[u8] = b"dev.ate.egress.policy.created_at";
+/// Filter state key holding the authenticated actor SPIFFE ID.
+pub const ATE_ACTOR_IDENTITY: &[u8] = b"dev.ate.actor.identity";
+
+/// Filter state key holding the outer CONNECT authority (`IP:port`).
+pub const ATE_CONNECT_AUTHORITY: &[u8] = b"dev.ate.connect.authority";
 
 /// Filter state holding the egress policy hash.
 pub const ATE_POLICY_EGRESS_HASH: &[u8] = b"dev.ate.policy.egress.hash";
 
 /// Filter state key where the unshared with upstream egress policy hash is written.
 pub const ATE_POLICY_EGRESS_HASH_NOT_SHARED: &[u8] = b"dev.ate.policy.egress.hash.not_shared";
-
-/// Mode of a rule whose match terminates the connection.
-pub const SNI_MODE_MITM: &str = "mitm";
