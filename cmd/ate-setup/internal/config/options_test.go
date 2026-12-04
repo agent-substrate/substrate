@@ -45,6 +45,7 @@ type Options struct {
 	AdditionalEgressExtprocService string
 	EgressUpstreamCABundle         string
 	CredentialProvider             string
+	TokenExchangeCAConfigMap       string
 	OtlpEndpoint                   string
 
 	// Image source selection.
@@ -95,6 +96,7 @@ func optionsFlagSet(opts Options) (*pflag.FlagSet, error) {
 		{"experimental-additional-egress-extproc-service", opts.AdditionalEgressExtprocService},
 		{"egress-upstream-ca-bundle-configmap", opts.EgressUpstreamCABundle},
 		{"credential-provider", opts.CredentialProvider},
+		{"token-exchange-ca-configmap", opts.TokenExchangeCAConfigMap},
 		{"otlp-endpoint", opts.OtlpEndpoint},
 		{"image-repo", opts.ImageRepo},
 		{"image-tag", opts.ImageTag},

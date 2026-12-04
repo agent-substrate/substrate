@@ -315,6 +315,9 @@ func (e *Env) renderAtenetEgressManifest(ctx context.Context, providers []config
 		if general {
 			return nil, fmt.Errorf("internal: additional ext_proc filter reached rendering with dataplane %s", config.RouterAgentgateway)
 		}
+		if e.Cfg.TokenExchangeCAConfigMap != "" {
+			return nil, fmt.Errorf("internal: token exchange CA ConfigMap reached rendering with dataplane %s", config.RouterAgentgateway)
+		}
 		raw, err := e.render(e.Cfg.Path(installDir + "/agentgateway-egress"))
 		if err != nil {
 			return nil, err
@@ -353,6 +356,10 @@ func (e *Env) renderAtenetEgressManifest(ctx context.Context, providers []config
 		return nil, err
 	}
 	raw, err = e.patchAtenetEgressInject(raw, providers)
+	if err != nil {
+		return nil, err
+	}
+	raw, err = patchAtenetEgressTokenExchangeCA(raw, e.Cfg.TokenExchangeCAConfigMap)
 	if err != nil {
 		return nil, err
 	}
@@ -538,6 +545,71 @@ func patchAgentgatewayEgressInject(raw []byte, providers []config.CredentialProv
         root: /run/servicedns-ca/trust-bundle.pem`, p.Name, p.Address, p.ServerName())
 	}
 	return replaceManifestMarker(raw, "#ATE_AGENTGATEWAY_CREDENTIAL_PROVIDERS", block)
+}
+
+const (
+	tokenExchangeCADir = "/run/token-exchange-ca"
+	tokenExchangeCAKey = "ca.crt"
+)
+
+// patchAtenetEgressTokenExchangeCA replaces the token exchange CA markers in
+// the egress sidecar with --token-exchange-ca-file and a mount of configMap's
+// ca.crt, or removes them when configMap is empty.
+func patchAtenetEgressTokenExchangeCA(raw []byte, configMap string) ([]byte, error) {
+	var flag, mount, volume string
+	if configMap != "" {
+		flag = fmt.Sprintf("- --token-exchange-ca-file=%s/%s", tokenExchangeCADir, tokenExchangeCAKey)
+		mount = fmt.Sprintf(`- name: token-exchange-ca
+  mountPath: %s
+  readOnly: true`, tokenExchangeCADir)
+		volume = fmt.Sprintf(`- name: token-exchange-ca
+  configMap:
+    name: %q
+    items:
+    - key: %s
+      path: %s`, configMap, tokenExchangeCAKey, tokenExchangeCAKey)
+	}
+	for _, splice := range []struct{ marker, block string }{
+		{"#ATE_TOKEN_EXCHANGE_CA_FLAG", flag},
+		{"#ATE_TOKEN_EXCHANGE_CA_MOUNT", mount},
+		{"#ATE_TOKEN_EXCHANGE_CA_VOLUME", volume},
+	} {
+		var err error
+		if raw, err = replaceManifestMarker(raw, splice.marker, splice.block); err != nil {
+			return nil, err
+		}
+	}
+	return raw, nil
+}
+
+// requireTokenExchangeCA fails when --token-exchange-ca-configmap names a
+// ConfigMap the install namespace lacks, or one whose ca.crt is missing,
+// under binaryData, or holds no PEM certificates: the egress gateway loads
+// it via AppendCertsFromPEM and would not start.
+func (e *Env) requireTokenExchangeCA(ctx context.Context) error {
+	name := e.Cfg.TokenExchangeCAConfigMap
+	if name == "" {
+		return nil
+	}
+	cm, err := e.Kube.GetConfigMap(ctx, e.Namespace(), name)
+	if err != nil {
+		return err
+	}
+	if cm == nil {
+		return fmt.Errorf("token exchange CA ConfigMap %s/%s does not exist; create it with the CA certificates under key %s",
+			e.Namespace(), name, tokenExchangeCAKey)
+	}
+	pemData, inData := cm.Data[tokenExchangeCAKey]
+	if _, inBinary := cm.BinaryData[tokenExchangeCAKey]; inBinary && !inData {
+		return fmt.Errorf("token exchange CA ConfigMap %s/%s has %s under binaryData; put PEM certificates under data", e.Namespace(), name, tokenExchangeCAKey)
+	}
+	if !inData {
+		return fmt.Errorf("token exchange CA ConfigMap %s/%s has no %s key", e.Namespace(), name, tokenExchangeCAKey)
+	}
+	if !x509.NewCertPool().AppendCertsFromPEM([]byte(pemData)) {
+		return fmt.Errorf("token exchange CA ConfigMap %s/%s key %s holds no PEM certificates", e.Namespace(), name, tokenExchangeCAKey)
+	}
+	return nil
 }
 
 func replaceManifestMarker(raw []byte, marker, block string) ([]byte, error) {
@@ -792,12 +864,20 @@ func (e *Env) applyAtenetEgress(ctx context.Context, providers []config.Credenti
 		return err
 	}
 
-	if running && (e.Cfg.AdditionalEgressExtprocService != "" || len(providers) > 0) {
+	if running && e.atenetEgressRestartOnApply(providers) {
 		if err := e.Kube.RolloutRestartDeployment(ctx, e.Namespace(), "atenet-egress", time.Now()); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// atenetEgressRestartOnApply reports whether a running atenet-egress must be
+// restarted after an apply, because it reads settings at startup that an
+// unchanged pod template would not roll: the external processors' config, and
+// the token exchange CA ConfigMap's content.
+func (e *Env) atenetEgressRestartOnApply(providers []config.CredentialProvider) bool {
+	return e.Cfg.AdditionalEgressExtprocService != "" || len(providers) > 0 || e.Cfg.TokenExchangeCAConfigMap != ""
 }
 
 // otelConfigPath returns the environment's ate-otel-config ConfigMap.

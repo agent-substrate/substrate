@@ -27,7 +27,9 @@ the secret, nor choose the value that leaves the cluster.
 
 The gateway can also inject an **actor JWT** in place of a stored secret: a
 token that ateapi mints for the actor making the request, which an upstream
-that trusts Substrate's issuer can verify. See [Actor JWTs](#actor-jwts).
+that trusts Substrate's issuer can verify. See [Actor JWTs](#actor-jwts). Or
+it can exchange that JWT at an OAuth 2.0 token endpoint and inject the access
+token it gets back. See [Token exchange](#token-exchange).
 
 
 ## When you need this
@@ -35,10 +37,12 @@ that trusts Substrate's issuer can verify. See [Actor JWTs](#actor-jwts).
 Actors call APIs that need bearer tokens or API keys, and those secrets must
 stay out of the actor's filesystem, environment, and snapshots. Other APIs
 need to know which actor is calling and accept a signed token that says so;
-for those, inject an actor JWT.
+for those, inject an actor JWT. APIs that take their own OAuth access tokens,
+such as Google Cloud's, can get one for the actor through token exchange.
 
 Injection is supported on HTTP and HTTPS requests allowed by an `http` or
-`https` rule with credential replacement effects. For HTTPS, the actor must
+`https` rule with credential replacement effects (for token exchange, the
+configured `tokenUrl` is always `https`). For HTTPS rules, the actor must
 trust the gateway CA — see [egress-trust-bundle.md](egress-trust-bundle.md).
 
 ## How it works
@@ -50,12 +54,14 @@ flowchart LR
     provider["Credential provider"]
     store[("Secret store")]
     ateapi["ateapi"]
+    sts["Token endpoint"]
     upstream["Upstream API"]
 
     actor -->|"HTTPS request,<br/>placeholder header"| gateway
     gateway -->|"credentialUri:<br/>fetch credential<br/>for this actor"| provider
     provider -->|"authorize, then read"| store
     gateway -->|"actorJwt:<br/>mint a JWT<br/>for this actor"| ateapi
+    gateway -->|"tokenExchange:<br/>exchange that JWT"| sts
     gateway -->|"request with<br/>the credential"| upstream
 ```
 
@@ -76,7 +82,8 @@ flowchart LR
 
 For an actor JWT, steps 2 and 3 go to ateapi instead of a credential provider:
 the gateway asks ateapi to mint a token for the actor, or reuses one it minted
-earlier.
+earlier. For a token exchange, the gateway then posts that JWT to the token
+endpoint and injects the access token it returns.
 
 The reference k8s secret provider, `cmd/credential-provider/kubernetes-secrets`, resolves
 Kubernetes Secrets and is the one [For cluster admins](#for-cluster-admins)
@@ -113,6 +120,9 @@ cluster admin grants its atespace access to the `ns1` namespace.
 * `prefix` is prepended verbatim to the credential — include the separator,
   e.g. `"Bearer "` with the trailing space.
 * `credentialUri` names the credential; see [Credential URIs](#credential-uris).
+* An entry sets exactly one of `credentialUri`, `actorJwt`
+  ([Actor JWTs](#actor-jwts)), and `tokenExchange`
+  ([Token exchange](#token-exchange)).
 
 ### Credential URIs
 
@@ -156,7 +166,6 @@ rules:
   against.
 * `expirationSeconds` is the token's lifetime, from 300 to 3600 seconds, with
   no default.
-* An entry sets exactly one of `credentialUri` and `actorJwt`.
 
 The token's `sub` is `actor/<atespace>/<actor-name>`, and its `iss` is the
 issuer the install gave ateapi (`ACTOR_JWT_ISSUER`). It also names the actor's
@@ -168,6 +177,144 @@ The gateway reuses a token for the same actor, audiences, and lifetime until a
 third of its lifetime is left, so the upstream always gets a token with at
 least that much time remaining: 300 seconds for the 900-second lifetime above.
 Concurrent requests that need the same token share one mint.
+
+### Token exchange
+
+An entry can set `tokenExchange` instead. The gateway mints an actor JWT,
+exchanges it at an OAuth 2.0 token exchange endpoint
+([RFC 8693](https://www.rfc-editor.org/rfc/rfc8693)), and puts the prefix and
+the returned token into the header. Like `actorJwt`, it needs no credential
+provider.
+
+```yaml
+rules:
+- https:
+    hostnames: ["storage.googleapis.com"]
+    effects:
+      replaceHeaders:
+      - header: Authorization
+        prefix: "Bearer "
+        tokenExchange:
+          tokenUrl: https://sts.googleapis.com/v1/token
+          subjectActorJwt:
+            audiences:
+            - https://iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/ate/providers/actors
+            expirationSeconds: 3600
+          audiences:
+          - //iam.googleapis.com/projects/123/locations/global/workloadIdentityPools/ate/providers/actors
+          scopes: ["https://www.googleapis.com/auth/cloud-platform"]
+          requestedTokenType: urn:ietf:params:oauth:token-type:access_token
+```
+
+* `tokenUrl` is the endpoint, up to 2048 characters: an `https` URL with a
+  DNS hostname and no userinfo, query, or fragment. The gateway dials it
+  directly on the actor's behalf, so the actor's policy does not need a rule
+  allowing the token endpoint.
+* `subjectActorJwt` configures the minted actor JWT sent as `subject_token`
+  (`audiences` and `expirationSeconds`, with the same rules as `actorJwt`).
+  Its `audiences` identify the token endpoint and are configured independently
+  of the exchange request's `audiences`.
+* `resources` is optional: up to 16 distinct absolute URIs without fragments
+  (up to 2048 characters each), each sent as a separate `resource` form
+  parameter.
+* `audiences` is optional: up to 16 distinct target service names (up to 512
+  characters each), each sent as a separate `audience` form parameter.
+* `scopes` is optional: up to 16 distinct values, each up to 256 printable
+  ASCII characters without spaces, `"`, or `\`. They go in one
+  space-separated `scope` parameter.
+* `requestedTokenType` is optional (up to 512 characters): the RFC 8693
+  `requested_token_type` parameter, omitted from the form post when empty.
+* `additionalParameters` is optional: up to 16 `{key, value}` form entries
+  (`key` up to 128 characters of printable ASCII without whitespace, `value` up
+  to 2048 characters) for non-secret endpoint-specific parameters such as Google
+  Cloud STS `options`. Keys may repeat; reserved RFC 8693 and
+  client-authentication parameter names (`grant_type`, `subject_token`,
+  `subject_token_type`, `actor_token`, `actor_token_type`, `resource`,
+  `audience`, `scope`, `requested_token_type`, `client_secret`,
+  `client_assertion`, `client_assertion_type`) are rejected case-insensitively.
+  Values are stored unencrypted in the policy database and returned verbatim on
+  API/CLI reads (redaction only masks server logs), so never place secrets in
+  custom keys.
+
+The gateway posts an RFC 8693 request with
+`grant_type=urn:ietf:params:oauth:grant-type:token-exchange` and
+`subject_token_type=urn:ietf:params:oauth:token-type:jwt`, plus the optional
+fields set in the policy. Some endpoints, such as Google Cloud STS, end the
+exchanged token when the subject JWT expires, so `subjectActorJwt.expirationSeconds`
+also bounds how long the exchanged token lives. The gateway sends no client
+credentials and no `actor_token`, so it works only with endpoints that accept
+an unauthenticated exchange. Endpoints that require client authentication
+aren't supported, and neither are AWS STS and Microsoft Entra, which use their
+own protocols. The gateway follows no redirects, ignores proxy environment
+variables, and refuses connections to loopback, unspecified, link-local, and
+cloud metadata IP addresses. It accepts a response only with a non-empty
+`access_token` of printable ASCII (up to 16 KiB), an `issued_token_type` matching
+`requestedTokenType` when both are present, a `token_type` (when present) of
+`Bearer` (or `N_A` when a non-access token is requested or issued), and a
+positive `expires_in` when present. It verifies
+the endpoint against the system roots, plus any CA an admin adds (see
+[Private token endpoints](#private-token-endpoints)).
+
+The gateway reuses an exchanged token for the same actor and `tokenExchange`
+configuration until a third of its lifetime or 30 seconds remains, whichever
+comes first, or for 60 seconds when the response has no `expires_in`. It
+doesn't cache a token with 30 seconds or less to live.
+Concurrent requests that need the same token share one exchange. A request
+waits at most four seconds for all its injections, including this one, but
+the exchange keeps going for up to ten, so a slow endpoint still fills the
+cache for the next request.
+
+#### Google Cloud Workload Identity Federation
+
+Google Cloud's Security Token Service accepts an unauthenticated exchange. To
+use the policy above, create a workload identity pool and an OIDC provider
+that trusts the actor JWT issuer and admits only actor tokens:
+
+```bash
+gcloud iam workload-identity-pools providers create-oidc PROVIDER \
+  --project=PROJECT --location=global --workload-identity-pool=POOL \
+  --issuer-uri="$ISSUER" \
+  --attribute-condition="assertion.sub.startsWith('actor/') && 'actor.ate.dev' in assertion" \
+  --attribute-mapping="google.subject=assertion.sub.extract('actor/{actor}'),attribute.atespace=assertion['actor.ate.dev'].atespace"
+```
+
+1. `$ISSUER` is the actor JWT issuer, set by the `actorJWT.issuer` install
+   setting (see [operator-install.md](operator-install.md)). Google Cloud
+   reads the signing keys through the issuer's discovery document; to serve
+   it publicly, see [actor-jwt-federation.md](actor-jwt-federation.md). If the
+   issuer isn't publicly reachable, as the default `https://idp.<namespace>.svc`
+   isn't, upload the JWK set from `<issuer>/openid/v1/jwks` instead with
+   `--jwk-json-path`. An upload holds at most 8 keys and replaces the previous
+   one, so upload it again after each `kubectl ate admin add-jwt-key` (before
+   the new key signs anything) and after each `kubectl ate admin remove-jwt-key`.
+   [actor-jwt-key-rotation.md](actor-jwt-key-rotation.md) has the rotation
+   steps and the waits between them.
+2. Set `subjectActorJwt.audiences` to the provider's default allowed audience,
+   `https://iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER`,
+   and `subjectActorJwt.expirationSeconds` to `3600` (STS caps the federated
+   token at the subject JWT's expiry). Set the exchange's `audiences` to the
+   provider's resource name without `https:`,
+   `//iam.googleapis.com/projects/PROJECT_NUMBER/locations/global/workloadIdentityPools/POOL/providers/PROVIDER`,
+   and set `requestedTokenType` to
+   `urn:ietf:params:oauth:token-type:access_token` (STS requires it).
+3. The attribute condition admits only actor tokens. The same issuer signs
+   tokens for workers acting for an actor, whose `sub` is
+   `worker-for-actor/<atespace>/<name>`; the condition keeps them out of the
+   pool. The mapping strips the `actor/` prefix from the `sub`,
+   `actor/<atespace>/<name>`, because Google Cloud limits `google.subject` to
+   127 characters. Atespace and actor names are each at most 63 characters, so
+   `<atespace>/<name>` always fits.
+4. Grant roles to
+   `principal://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<pool>/subject/<atespace>/<name>`
+   for one actor, or to
+   `principalSet://iam.googleapis.com/projects/<project-number>/locations/global/workloadIdentityPools/<pool>/attribute.atespace/<atespace>`
+   for an atespace. Don't grant the whole pool. Any atespace can have the
+   gateway mint its actors a JWT for any audience, so the audience doesn't
+   keep other tenants out.
+
+STS requires a scope, such as `https://www.googleapis.com/auth/cloud-platform`.
+It returns a federated token, which works with services that support direct
+resource access. The gateway doesn't impersonate a service account.
 
 ## What the gateway does
 
@@ -184,6 +331,11 @@ Concurrent requests that need the same token share one mint.
 | `actorJwt` entry, the actor no longer exists | **403**, fail closed |
 | `actorJwt` entry, ateapi unreachable or timed out | **503**, fail closed but retryable |
 | `actorJwt` entry, any other mint failure | **500** (Envoy) or **403** (agentgateway), fail closed |
+| Request decided by an `http` or `https` rule, carries the header of a `tokenExchange` entry, exchange succeeds | Header value replaced with the prefix and the exchanged token, with or without a provider |
+| `tokenExchange` entry, the actor no longer exists (once neither the exchanged token nor the subject JWT is cached), or the endpoint refuses the exchange (`invalid_grant`, `invalid_target`, `unauthorized_client`, or `invalid_scope` with a 400 or 401, or any 403) | **403**, fail closed |
+| `tokenExchange` entry, ateapi or the endpoint unreachable or timed out, including a TLS failure; the endpoint answers 429 or 5xx, or a 200 without a usable access token | **503**, fail closed but retryable |
+| `tokenExchange` entry, any other endpoint answer, including other 4xx errors, redirects, and access tokens over 16 KiB, or any other mint failure | **500**, fail closed |
+| `tokenExchange` entry on the agentgateway dataplane | **403**, fail closed; agentgateway doesn't exchange tokens |
 
 A request that does not carry the header skips injection. On an HTTP or HTTPS
 request that carries it, any failure to produce the credential, including
@@ -295,8 +447,38 @@ kubectl apply -f manifests/egress-credential-injection/sample-secret.yaml
 `http` or `https` rules, as described under [The policy](#the-policy). An
 actor with `https` rules also needs the projected egress trust bundle to do
 TLS through the gateway at all (see
-[egress-trust-bundle.md](egress-trust-bundle.md)). Actor JWT entries need no
-provider; ateapi signs them with a key that every install creates.
+[egress-trust-bundle.md](egress-trust-bundle.md)). Actor JWT and token
+exchange entries need no provider; ateapi signs the JWTs with a key that every
+install creates.
+
+### Private token endpoints
+
+The gateway verifies token exchange endpoints against the system roots. For
+an endpoint with a private certificate, put its CA certificates under key
+`ca.crt` in a ConfigMap in the install namespace and name it at install time:
+
+```bash
+kubectl -n ate-system create configmap token-exchange-ca --from-file=ca.crt=corp-root-ca.pem
+go run ./cmd/ate-setup deploy atenet \
+  --config ~/.cache/ate-setup/installs/<context>.yaml \
+  --token-exchange-ca-configmap=token-exchange-ca
+```
+
+`--config` passes the record of your last install, so the run keeps its other
+settings, such as `--credential-provider`, which `deploy atenet` requires. See
+[Install runs record what they used](operator-install.md#install-runs-record-what-they-used).
+
+The installer mounts the ConfigMap into the gateway, which trusts these
+certificates in addition to the system roots for every token exchange endpoint
+across all atespaces. Restrict write access on this ConfigMap to cluster
+administrators, and prefer a dedicated CA with X.509 Name Constraints scoped to
+your private STS domain over a broad corporate or cluster root CA. The
+installer doesn't create the ConfigMap, and the install fails if it is missing
+or if its `ca.crt` key is missing, under `binaryData`, or holds no PEM certificates.
+The setting needs the Envoy dataplane; see
+[commands.md](../../cmd/ate-setup/commands.md). The gateway reads the
+certificates at startup. Every deploy with the setting restarts it, so run the
+deploy again after changing the ConfigMap.
 
 ### Verify
 
@@ -373,10 +555,16 @@ and recreated, the channel can sit in connect backoff for up to a couple of
 minutes before re-resolving; injection fails closed with 503 (deliberately
 retryable) until it reconnects.
 
-**Actor JWTs follow the actor's name.** The gateway caches tokens by actor
-name. An actor that is deleted and recreated under the same name can get its
-predecessor's token until that token's refresh point, up to two thirds of its
-lifetime, and that token's UID claim names the old actor.
+**Actor JWTs and exchanged tokens follow the actor's name.** The gateway
+caches both by actor name. An actor that is deleted and recreated under the
+same name can get its predecessor's token until that token's refresh point:
+up to two thirds of its lifetime for an actor JWT (up to 40 minutes for a
+one-hour JWT), and up to two thirds of its lifetime (60 seconds without
+`expires_in`) for an exchanged token. Because a fresh exchange after the
+exchanged token expires can still reuse the predecessor's cached subject JWT,
+the combined stale-UID window for exchanged tokens is up to the subject JWT
+cache window plus the exchanged token cache window. An actor JWT's UID claim
+then names the old actor.
 
 **The reference provider caches Secrets.** It reuses each Secret it reads for
 `--secret-cache-ttl` (10s by default; 0 disables the cache). A rotated value,

@@ -17,6 +17,8 @@ package actorjwt
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"time"
@@ -28,6 +30,10 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/resources"
 )
+
+// Bounds a mint that outlives its caller so a hung RPC cannot hold its
+// singleflight key indefinitely.
+const mintTimeout = 10 * time.Second
 
 // Minter mints actor JWTs and reuses each token until a third of its lifetime
 // remains. Tokens are cached by actor name, so an actor recreated under the
@@ -60,12 +66,16 @@ func (m *Minter) Token(ctx context.Context, ref resources.ActorRef, src *ateapi.
 	if jwt, ok := m.cached(key); ok {
 		return jwt, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
 
-	// The mint outlives the caller: the leader of a flight going away must
-	// not fail the callers that joined it. It has no timeout of its own, so a
-	// slow mint still lands in the cache for the next request.
+	// Outlives the caller so a leader going away does not fail joined callers,
+	// while still bounded by mintTimeout.
 	ch := m.flight.DoChan(key, func() (any, error) {
-		return m.mint(context.WithoutCancel(ctx), key, ref, req)
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), mintTimeout)
+		defer cancel()
+		return m.mint(ctx, key, ref, req)
 	})
 	select {
 	case <-ctx.Done():
@@ -89,7 +99,9 @@ func (m *Minter) mint(ctx context.Context, key string, ref resources.ActorRef, r
 		return "", fmt.Errorf("minting an actor JWT for %s: %w", ref, err)
 	}
 	reuseFor := time.Until(resp.GetExpireTime().AsTime()) - time.Duration(req.GetExpirationSeconds())*time.Second/3
-	m.tokens.Set(key, resp.GetActorJwt(), reuseFor)
+	if reuseFor > 0 {
+		m.tokens.Set(key, resp.GetActorJwt(), reuseFor)
+	}
 	return resp.GetActorJwt(), nil
 }
 
@@ -99,12 +111,12 @@ func (m *Minter) cached(key string) (string, bool) {
 	return s, ok
 }
 
-// tokenKey identifies the token req mints by req's own encoding. Deterministic
-// encoding is stable within one binary, which is all an in-process cache needs.
+// tokenKey hashes req's deterministic encoding so cache keys stay fixed-size.
 func tokenKey(req *ateapi.MintActorJwtRequest) (string, error) {
 	b, err := proto.MarshalOptions{Deterministic: true}.Marshal(req)
 	if err != nil {
 		return "", fmt.Errorf("encoding the token key: %w", err)
 	}
-	return string(b), nil
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:]), nil
 }

@@ -202,3 +202,57 @@ func TestMintOutlivesCanceledCaller(t *testing.T) {
 		}
 	})
 }
+
+func TestAlreadyCanceledCallerDoesNotMint(t *testing.T) {
+	ctl := &fakeControl{}
+	m := newMinter(t, ctl)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := m.Token(ctx, testActor, jwtSource(900, "a")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Token = %v, want context.Canceled", err)
+	}
+	if calls := ctl.calls.Load(); calls != 0 {
+		t.Errorf("MintActorJwt calls = %d, want 0", calls)
+	}
+}
+
+func TestHungMintTimesOutAndRecovers(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctl := &fakeControl{gate: make(chan struct{})}
+		m := newMinter(t, ctl)
+		src := jwtSource(900, "a")
+
+		callerCtx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if _, err := m.Token(callerCtx, testActor, src); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("caller got %v, want context.DeadlineExceeded", err)
+		}
+
+		// Advance past mintTimeout so the detached flight times out and frees
+		// its singleflight key without unblocking ctl.gate.
+		time.Sleep(mintTimeout)
+		synctest.Wait()
+
+		close(ctl.gate)
+		wantToken(t, m, testActor, src, "jwt-2")
+		if calls := ctl.calls.Load(); calls != 2 {
+			t.Errorf("MintActorJwt calls = %d, want 2", calls)
+		}
+	})
+}
+
+func TestTokenKeyIsFixedLength(t *testing.T) {
+	req := &ateapi.MintActorJwtRequest{
+		Actor:             testActor.ToObjectRef(),
+		Audiences:         []string{string(make([]byte, 4096))},
+		ExpirationSeconds: 900,
+	}
+	key, err := tokenKey(req)
+	if err != nil {
+		t.Fatalf("tokenKey: %v", err)
+	}
+	if len(key) != 64 {
+		t.Fatalf("len(tokenKey) = %d, want 64", len(key))
+	}
+}
