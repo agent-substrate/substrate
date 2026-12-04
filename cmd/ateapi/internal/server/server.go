@@ -179,11 +179,16 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("invalid preview gate on a method: %w", err)
 	}
 
+	ateletAuthorizer, err := authz.NewAteletAuthorizer(cfg.AteletSPIFFEID, controlapi.ActorLocator{Store: cfg.Store})
+	if err != nil {
+		return nil, fmt.Errorf("creating the atelet authorizer: %w", err)
+	}
+
 	unaryInterceptors := []grpc.UnaryServerInterceptor{
 		apiauthn.UnaryServerInterceptor(cfg.Authn),
 		ateinterceptors.MaxDeadlineUnaryInterceptor(maxRPCDeadline),
 		ateinterceptors.NewServerUnaryInterceptor(cfg.IncludeErrorDebugInfo),
-		authz.UnaryServerInterceptor(cfg.Authorizer),
+		authz.UnaryServerInterceptor(cfg.Authorizer, ateletAuthorizer),
 		ateinterceptors.RejectUnknownFieldsUnaryInterceptor,
 		cfg.PreviewGates.UnaryServerInterceptor(methodGates),
 	}
