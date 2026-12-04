@@ -77,6 +77,7 @@ func TestInstallKernelHelper(t *testing.T) {
 	ready.Wait()
 
 	_, _, ioUringSetupErrno = unix.Syscall(unix.SYS_IO_URING_SETUP, 0, 0, 0)
+	_, _, bpfObjInfoErrno = unix.Syscall(unix.SYS_BPF, unix.BPF_OBJ_GET_INFO_BY_FD, 0, 0)
 	if err := Install(); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
@@ -95,12 +96,21 @@ func TestInstallKernelHelper(t *testing.T) {
 // ioUringSetupErrno is what io_uring_setup(0, NULL) returned before Install.
 var ioUringSetupErrno unix.Errno
 
+// bpfObjInfoErrno is what bpf(BPF_OBJ_GET_INFO_BY_FD, NULL, 0) returned before
+// Install.
+var bpfObjInfoErrno unix.Errno
+
 func checkFiltered() error {
 	if _, _, errno := unix.Syscall(unix.SYS_GETPID, 0, 0, 0); errno != 0 {
 		return fmt.Errorf("getpid returned %v, want 0", errno)
 	}
-	if _, _, errno := unix.Syscall(unix.SYS_BPF, 0, 0, 0); errno != unix.EPERM {
-		return fmt.Errorf("bpf returned %v, want EPERM", errno)
+	if _, _, errno := unix.Syscall(unix.SYS_BPF, unix.BPF_MAP_CREATE, 0, 0); errno != unix.EPERM {
+		return fmt.Errorf("bpf(BPF_MAP_CREATE) returned %v, want EPERM", errno)
+	}
+	// An allowed bpf command reaches the kernel, so it fails as it did before
+	// Install.
+	if _, _, errno := unix.Syscall(unix.SYS_BPF, unix.BPF_OBJ_GET_INFO_BY_FD, 0, 0); errno != bpfObjInfoErrno {
+		return fmt.Errorf("bpf(BPF_OBJ_GET_INFO_BY_FD) returned %v, want %v as before Install", errno, bpfObjInfoErrno)
 	}
 	// io_uring_setup reaches the kernel, so it fails as it did before Install
 	// (EINVAL for zero entries, or EPERM if kernel.io_uring_disabled is set).

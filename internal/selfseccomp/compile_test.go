@@ -174,13 +174,15 @@ func TestCompileConditionalSyscalls(t *testing.T) {
 			}
 
 			conds := conditionalSyscallsByArch[tt.goarch]
-			if len(conds) != 2 {
-				t.Fatalf("conditionalSyscallsByArch[%s] has %d entries, want 2 (socket, personality)", tt.goarch, len(conds))
+			if len(conds) != 3 {
+				t.Fatalf("conditionalSyscallsByArch[%s] has %d entries, want 3 (bpf, socket, personality)", tt.goarch, len(conds))
 			}
 
-			var socketNr, personalityNr uint32
+			var bpfNr, socketNr, personalityNr uint32
 			for _, c := range conds {
 				switch c.Name {
+				case "bpf":
+					bpfNr = c.Nr
 				case "socket":
 					socketNr = c.Nr
 				case "personality":
@@ -232,6 +234,38 @@ func TestCompileConditionalSyscalls(t *testing.T) {
 			}
 			if got := runFilter(t, vm, seccompDataWithArg0(int32(personalityNr), tt.arch, 0x8, 1)); got != retDeny {
 				t.Errorf("personality(PER_LINUX32 | 1<<32): got %#x, want EPERM (%#x)", got, retDeny)
+			}
+
+			// bpf: only the commands runsc uses for its cgroup v2 device filter.
+			for _, d := range []struct {
+				cmd  uint32
+				want uint32
+			}{
+				{unix.BPF_PROG_LOAD, retAllow},
+				{unix.BPF_PROG_ATTACH, retAllow},
+				{unix.BPF_PROG_GET_FD_BY_ID, retAllow},
+				{unix.BPF_OBJ_GET_INFO_BY_FD, retAllow},
+				{unix.BPF_MAP_CREATE, retDeny},
+				{unix.BPF_MAP_LOOKUP_ELEM, retDeny},
+				{unix.BPF_MAP_UPDATE_ELEM, retDeny},
+				{unix.BPF_OBJ_PIN, retDeny},
+				{unix.BPF_OBJ_GET, retDeny},
+				{unix.BPF_PROG_DETACH, retDeny},
+				{unix.BPF_PROG_TEST_RUN, retDeny},
+				{unix.BPF_MAP_GET_FD_BY_ID, retDeny},
+				{unix.BPF_PROG_QUERY, retDeny},
+				{unix.BPF_RAW_TRACEPOINT_OPEN, retDeny},
+				{unix.BPF_BTF_LOAD, retDeny},
+				{unix.BPF_LINK_CREATE, retDeny},
+				{unix.BPF_ENABLE_STATS, retDeny},
+				{0xffffffff, retDeny},
+			} {
+				if got := runFilter(t, vm, seccompDataWithArg0(int32(bpfNr), tt.arch, d.cmd, 0)); got != d.want {
+					t.Errorf("bpf(%d): got %#x, want %#x", d.cmd, got, d.want)
+				}
+			}
+			if got := runFilter(t, vm, seccompDataWithArg0(int32(bpfNr), tt.arch, unix.BPF_PROG_LOAD, 1)); got != retDeny {
+				t.Errorf("bpf(BPF_PROG_LOAD | 1<<32): got %#x, want EPERM (%#x)", got, retDeny)
 			}
 		})
 	}

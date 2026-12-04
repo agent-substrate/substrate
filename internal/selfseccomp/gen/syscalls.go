@@ -115,6 +115,17 @@ var socketFamilies = struct {
 	equal []uint64
 }{below: 38, equal: []uint64{39, 41, 42, 43, 44, 45}}
 
+// bpfCommands are the bpf(2) commands runsc uses to set a cgroup v2 device
+// filter, which gVisor nightly 2026-12-02 (google/gvisor@ce0884fa5472) does in
+// runsc create (runsc/cgroup/devices.go, cgroupV2.AllowDevices):
+// BPF_PROG_LOAD (5) for the BPF_PROG_TYPE_CGROUP_DEVICE program,
+// BPF_OBJ_GET_INFO_BY_FD (15) for its ID, BPF_PROG_GET_FD_BY_ID (13) to open
+// the filter it replaces and BPF_PROG_ATTACH (8) to attach it
+// (runsc/cgroup/devices_unsafe.go). Every other command, such as map
+// creation, links and detach, stays denied. The filter cannot see the
+// program type, which bpf(2) reads through a pointer.
+var bpfCommands = []uint64{5, 8, 13, 15}
+
 // personalities are the personality() arguments moby allows: PER_LINUX,
 // PER_LINUX32, UNAME26, UNAME26|PER_LINUX32 and the 0xffffffff query.
 var personalities = []uint64{0x0, 0x8, 0x20000, 0x20008, 0xffffffff}

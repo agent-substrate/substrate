@@ -350,6 +350,12 @@ const maxKnownSyscallAMD64 = 471
 
 // conditionalSyscallsAMD64 lists native amd64 syscalls allowed only for matching args[0] values.
 var conditionalSyscallsAMD64 = []conditionalSyscall{
+	{Name: "bpf", Nr: 321, Rules: []conditionalRule{
+		{Op: opEqual, Value: 5},
+		{Op: opEqual, Value: 8},
+		{Op: opEqual, Value: 13},
+		{Op: opEqual, Value: 15},
+	}},
 	{Name: "personality", Nr: 135, Rules: []conditionalRule{
 		{Op: opEqual, Value: 0},
 		{Op: opEqual, Value: 8},

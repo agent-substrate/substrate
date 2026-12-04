@@ -38,10 +38,14 @@
 //     stays denied.
 //   - socket for moby's address families, which exclude AF_ALG and AF_VSOCK,
 //     and personality with moby's arguments.
+//   - bpf for the four commands runsc uses to set a cgroup v2 device filter:
+//     BPF_PROG_LOAD, BPF_PROG_ATTACH, BPF_PROG_GET_FD_BY_ID and
+//     BPF_OBJ_GET_INFO_BY_FD. gVisor nightly 2026-12-02 needs them in
+//     runsc create. Other bpf commands stay denied.
 //
 // Compared with Unconfined, it denies module loading, kexec_load, the kernel
-// keyring, bpf, perf_event_open, io_uring_enter, userfaultfd and
-// open_by_handle_at, among others.
+// keyring, bpf maps, links and detach, perf_event_open, io_uring_enter,
+// userfaultfd and open_by_handle_at, among others.
 //
 // The worker image's filter limits which runsc, virtiofsd and cloud-hypervisor
 // versions a SandboxConfig can run on it. A newer runtime that needs a syscall

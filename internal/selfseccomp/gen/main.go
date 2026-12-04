@@ -69,7 +69,7 @@ func allowedNames(goarch string) ([]string, error) {
 			return nil, fmt.Errorf("syscall %s is listed twice", names[i])
 		}
 	}
-	for _, name := range []string{"socket", "personality"} {
+	for _, name := range []string{"bpf", "socket", "personality"} {
 		if slices.Contains(names, name) {
 			return nil, fmt.Errorf("%s is allowed unconditionally, but it has argument rules", name)
 		}
@@ -83,7 +83,7 @@ type rule struct {
 }
 
 // conditionalRules are the args[0] rules for socket and personality, as in
-// moby's profile.
+// moby's profile, and for bpf, limited to runsc's device filter commands.
 func conditionalRules() map[string][]rule {
 	socket := []rule{{"opLessThan", socketFamilies.below}}
 	for _, family := range socketFamilies.equal {
@@ -93,7 +93,11 @@ func conditionalRules() map[string][]rule {
 	for _, p := range personalities {
 		personality = append(personality, rule{"opEqual", p})
 	}
-	return map[string][]rule{"socket": socket, "personality": personality}
+	var bpfRules []rule
+	for _, cmd := range bpfCommands {
+		bpfRules = append(bpfRules, rule{"opEqual", cmd})
+	}
+	return map[string][]rule{"bpf": bpfRules, "socket": socket, "personality": personality}
 }
 
 // render returns the generated Go source of goarch's table.

@@ -27,9 +27,10 @@ const (
 	vendorDir    = "../../../vendor/golang.org/x/sys/unix"
 )
 
-// deniedSyscalls are syscalls the filter must not allow. io_uring_setup and
-// io_uring_register are allowed for runsc's pin ring, but io_uring_enter is
-// not.
+// deniedSyscalls are syscalls the filter must not allow unconditionally.
+// io_uring_setup and io_uring_register are allowed for runsc's pin ring, but
+// io_uring_enter is not. bpf is allowed only for runsc's device filter
+// commands (see bpfCommands).
 var deniedSyscalls = []string{
 	"add_key", "bpf", "delete_module", "finit_module", "init_module", "io_uring_enter",
 	"kexec_file_load", "kexec_load", "keyctl", "open_by_handle_at", "perf_event_open",

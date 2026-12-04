@@ -309,6 +309,12 @@ const maxKnownSyscallARM64 = 471
 
 // conditionalSyscallsARM64 lists native arm64 syscalls allowed only for matching args[0] values.
 var conditionalSyscallsARM64 = []conditionalSyscall{
+	{Name: "bpf", Nr: 280, Rules: []conditionalRule{
+		{Op: opEqual, Value: 5},
+		{Op: opEqual, Value: 8},
+		{Op: opEqual, Value: 13},
+		{Op: opEqual, Value: 15},
+	}},
 	{Name: "personality", Nr: 92, Rules: []conditionalRule{
 		{Op: opEqual, Value: 0},
 		{Op: opEqual, Value: 8},
