@@ -60,7 +60,9 @@ var (
 
 func TestMain(m *testing.M) {
 	// m.Run redirects os.Stderr in JSON mode while background controllers log.
-	klog.SetLogger(logr.FromSlogHandler(slog.NewTextHandler(os.Stdout, nil)))
+	logger := logr.FromSlogHandler(slog.NewTextHandler(os.Stdout, nil))
+	ctrl.SetLogger(logger)
+	klog.SetLogger(logger)
 
 	var stopEnv func()
 	cfg, stopEnv = testenv.Start()

@@ -64,7 +64,7 @@ func SetupTestStore(t *testing.T) (store.Interface, func()) {
 }
 
 // SetupPostgresPersistence returns an isolated atepg persistence instance.
-func SetupPostgresPersistence(t *testing.T) *atepg.Persistence {
+func SetupPostgresPersistence(t testing.TB) *atepg.Persistence {
 	t.Helper()
 	persistence := SetupPostgresPersistenceWithoutAuthz(t)
 	pool := persistence.Pool()
@@ -87,7 +87,7 @@ func SetupPostgresPersistence(t *testing.T) *atepg.Persistence {
 // does, before the store deletes an atespace or writes an access policy.
 //
 // TODO(#4041): Remove once atepg takes the PolicyManager in its constructor.
-func SetupPostgresPersistenceWithoutAuthz(t *testing.T) *atepg.Persistence {
+func SetupPostgresPersistenceWithoutAuthz(t testing.TB) *atepg.Persistence {
 	t.Helper()
 	ctx := context.Background()
 	admin := requireAdminPool(t)
@@ -265,7 +265,7 @@ func Shutdown() {
 	}
 }
 
-func requireAdminPool(t *testing.T) *pgxpool.Pool {
+func requireAdminPool(t testing.TB) *pgxpool.Pool {
 	t.Helper()
 	containerOnce.Do(func() {
 		ctx := context.Background()
