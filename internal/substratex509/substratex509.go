@@ -37,6 +37,10 @@ var (
 	oidPodIdentity = makeSubstrateOID(1)
 	// oidActorIdentity identifies the Substrate ActorIdentity X.509 extension specifically in substrate.
 	oidActorIdentity = makeSubstrateOID(2)
+	// oidEgressActorIdentity identifies the Substrate EgressActorIdentity X.509
+	// extension. It is separate from oidActorIdentity so that a verifier reading
+	// one cannot accept a certificate minted for the other.
+	oidEgressActorIdentity = makeSubstrateOID(3)
 )
 
 func makeSubstrateOID(subIDs ...int) asn1.ObjectIdentifier {
@@ -190,6 +194,79 @@ func ActorIdentityFromCertificate(cert *x509.Certificate) (*ActorIdentity, error
 }
 
 func validateActorIdentity(actor *ActorIdentity) error {
+	var empty []string
+	if actor.Atespace == "" {
+		empty = append(empty, "Atespace")
+	}
+	if actor.ActorName == "" {
+		empty = append(empty, "ActorName")
+	}
+	if actor.ActorUid == "" {
+		empty = append(empty, "ActorUid")
+	}
+	if len(empty) > 0 {
+		return fmt.Errorf("empty fields: %s", strings.Join(empty, ", "))
+	}
+	return nil
+}
+
+// EgressActorIdentity is the Substrate Actor Identity of an Actor, as embedded
+// in the oidEgressActorIdentity extension of certificates that
+// Control.MintActorCertificate signs.
+type EgressActorIdentity struct {
+	Atespace  string
+	ActorName string
+	ActorUid  string
+}
+
+func AddEgressActorIdentityToCertificate(actor *EgressActorIdentity, template *x509.Certificate) error {
+	if err := validateEgressActorIdentity(actor); err != nil {
+		return fmt.Errorf("while validating EgressActorIdentity input: %w", err)
+	}
+	actorIdentityBytes, err := json.Marshal(actor)
+	if err != nil {
+		return fmt.Errorf("while json-marshaling EgressActorIdentity extension: %w", err)
+	}
+
+	template.ExtraExtensions = append(template.ExtraExtensions, pkix.Extension{
+		Id:    oidEgressActorIdentity,
+		Value: actorIdentityBytes,
+	})
+
+	return nil
+}
+
+func EgressActorIdentityFromCertificate(cert *x509.Certificate) (*EgressActorIdentity, error) {
+	actorIdentityCount := 0
+
+	var actorIdentityValue []byte
+	for _, ext := range cert.Extensions {
+		if ext.Id.Equal(oidEgressActorIdentity) {
+			actorIdentityCount++
+			actorIdentityValue = ext.Value
+		}
+	}
+
+	if actorIdentityCount == 0 {
+		return nil, nil
+	}
+	if actorIdentityCount > 1 {
+		return nil, fmt.Errorf("certificate contains multiple EgressActorIdentity extensions")
+	}
+
+	actor := &EgressActorIdentity{}
+	if err := json.Unmarshal(actorIdentityValue, actor); err != nil {
+		return nil, fmt.Errorf("while json-unmarshaling EgressActorIdentity extension: %w", err)
+	}
+
+	if err := validateEgressActorIdentity(actor); err != nil {
+		return nil, fmt.Errorf("while validating EgressActorIdentity extension: %w", err)
+	}
+
+	return actor, nil
+}
+
+func validateEgressActorIdentity(actor *EgressActorIdentity) error {
 	var empty []string
 	if actor.Atespace == "" {
 		empty = append(empty, "Atespace")

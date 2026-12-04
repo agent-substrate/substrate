@@ -405,6 +405,50 @@ func Validate_Actor(
 	return errs
 }
 
+// Validate_ActorClientCertificateSource validates an instance of ActorClientCertificateSource according
+// to declarative validation rules in the API schema.
+func Validate_ActorClientCertificateSource(
+	ctx context.Context, op operation.Operation, fldPath *field.Path,
+	obj, oldObj *v1.ActorClientCertificateSource) (errs field.ErrorList) {
+
+	{ // field v1.ActorClientCertificateSource.KeyType
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *v1.ActorCertificateKeyType,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if obj == oldObj || (obj != nil && oldObj != nil && *obj == *oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.RequiredValue(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			if e := validate.Maximum(ctx, op, fldPath, obj, oldObj, 1); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			if e := validate.Minimum(ctx, op, fldPath, obj, oldObj, 1); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.ActorClientCertificateSource) *v1.ActorCertificateKeyType {
+				return &oldObj.KeyType
+			})
+		errs = append(errs, fn(fldPath.Child("key_type"), &obj.KeyType, oldVal, oldObj != nil)...)
+	}
+
+	return errs
+}
+
 // Validate_ActorCrash validates an instance of ActorCrash according
 // to declarative validation rules in the API schema.
 func Validate_ActorCrash(
@@ -1967,6 +2011,138 @@ func Validate_Capabilities(
 				return oldObj.Drop
 			})
 		errs = append(errs, fn(fldPath.Child("drop"), obj.Drop, oldVal, oldObj != nil)...)
+	}
+
+	return errs
+}
+
+// Validate_ClientCertificateProviderBundle validates an instance of ClientCertificateProviderBundle according
+// to declarative validation rules in the API schema.
+func Validate_ClientCertificateProviderBundle(
+	ctx context.Context, op operation.Operation, fldPath *field.Path,
+	obj, oldObj *v1.ClientCertificateProviderBundle) (errs field.ErrorList) {
+
+	{ // field v1.ClientCertificateProviderBundle.CredentialUri
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *string,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if obj == oldObj || (obj != nil && oldObj != nil && *obj == *oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.RequiredValue(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// custom validation
+			if e := ValidateCustom_ClientCertificateProviderBundle_CredentialUri(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			if e := validate.MaxLength(ctx, op, fldPath, obj, oldObj, 1024); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.ClientCertificateProviderBundle) *string {
+				return &oldObj.CredentialUri
+			})
+		errs = append(errs, fn(fldPath.Child("credential_uri"), &obj.CredentialUri, oldVal, oldObj != nil)...)
+	}
+
+	return errs
+}
+
+var unionMembershipFor_go_ate_dev_substrate_api_ateapi_v1_ClientCertificateSource_ = validate.NewUnionMembership(validate.NewUnionMember("actor_certificate"), validate.NewUnionMember("credential_provider_bundle"))
+
+// Validate_ClientCertificateSource validates an instance of ClientCertificateSource according
+// to declarative validation rules in the API schema.
+func Validate_ClientCertificateSource(
+	ctx context.Context, op operation.Operation, fldPath *field.Path,
+	obj, oldObj *v1.ClientCertificateSource) (errs field.ErrorList) {
+
+	if e := validate.Union(ctx, op, fldPath, obj, oldObj, unionMembershipFor_go_ate_dev_substrate_api_ateapi_v1_ClientCertificateSource_,
+		func(obj *v1.ClientCertificateSource) bool {
+			if obj == nil {
+				return false
+			}
+			return obj.ActorCertificate != nil
+		},
+		func(obj *v1.ClientCertificateSource) bool {
+			if obj == nil {
+				return false
+			}
+			return obj.CredentialProviderBundle != nil
+		}); len(e) != 0 {
+		errs = append(errs, e...)
+	}
+
+	{ // field v1.ClientCertificateSource.ActorCertificate
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *v1.ActorClientCertificateSource,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.OptionalPointer(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// call the type's validation function
+			errs = append(errs, Validate_ActorClientCertificateSource(ctx, op, fldPath, obj, oldObj)...)
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.ClientCertificateSource) *v1.ActorClientCertificateSource {
+				return oldObj.ActorCertificate
+			})
+		errs = append(errs, fn(fldPath.Child("actor_certificate"), obj.ActorCertificate, oldVal, oldObj != nil)...)
+	}
+
+	{ // field v1.ClientCertificateSource.CredentialProviderBundle
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *v1.ClientCertificateProviderBundle,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.OptionalPointer(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// call the type's validation function
+			errs = append(errs, Validate_ClientCertificateProviderBundle(ctx, op, fldPath, obj, oldObj)...)
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.ClientCertificateSource) *v1.ClientCertificateProviderBundle {
+				return oldObj.CredentialProviderBundle
+			})
+		errs = append(errs, fn(fldPath.Child("credential_provider_bundle"), obj.CredentialProviderBundle, oldVal, oldObj != nil)...)
 	}
 
 	return errs
@@ -5815,6 +5991,86 @@ func Validate_HttpsRule(
 		errs = append(errs, fn(fldPath.Child("effects"), obj.Effects, oldVal, oldObj != nil)...)
 	}
 
+	{ // field v1.HttpsRule.TlsEffects
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *v1.HttpsUpstreamTlsEffects,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.IfOption(ctx, op, fldPath, obj, oldObj, "EgressClientCertificates", false,
+				func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *v1.HttpsUpstreamTlsEffects) field.ErrorList {
+					return validate.ForbiddenPointer(ctx, op, fldPath, obj, oldObj)
+				}).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if e := validate.IfOption(ctx, op, fldPath, obj, oldObj, "EgressClientCertificates", false, validate.OptionalPointer).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if e := validate.OptionalPointer(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// call the type's validation function
+			errs = append(errs, Validate_HttpsUpstreamTlsEffects(ctx, op, fldPath, obj, oldObj)...)
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.HttpsRule) *v1.HttpsUpstreamTlsEffects {
+				return oldObj.TlsEffects
+			})
+		errs = append(errs, fn(fldPath.Child("tls_effects"), obj.TlsEffects, oldVal, oldObj != nil)...)
+	}
+
+	return errs
+}
+
+// Validate_HttpsUpstreamTlsEffects validates an instance of HttpsUpstreamTlsEffects according
+// to declarative validation rules in the API schema.
+func Validate_HttpsUpstreamTlsEffects(
+	ctx context.Context, op operation.Operation, fldPath *field.Path,
+	obj, oldObj *v1.HttpsUpstreamTlsEffects) (errs field.ErrorList) {
+
+	{ // field v1.HttpsUpstreamTlsEffects.ClientCertificate
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *v1.ClientCertificateSource,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.RequiredPointer(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// call the type's validation function
+			errs = append(errs, Validate_ClientCertificateSource(ctx, op, fldPath, obj, oldObj)...)
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.HttpsUpstreamTlsEffects) *v1.ClientCertificateSource {
+				return oldObj.ClientCertificate
+			})
+		errs = append(errs, fn(fldPath.Child("client_certificate"), obj.ClientCertificate, oldVal, oldObj != nil)...)
+	}
+
 	return errs
 }
 
@@ -6535,6 +6791,162 @@ func Validate_MarkWorkerUnavailableRequest(
 	return errs
 }
 
+// Validate_MintActorCertificateRequest validates an instance of MintActorCertificateRequest according
+// to declarative validation rules in the API schema.
+func Validate_MintActorCertificateRequest(
+	ctx context.Context, op operation.Operation, fldPath *field.Path,
+	obj, oldObj *v1.MintActorCertificateRequest) (errs field.ErrorList) {
+
+	{ // field v1.MintActorCertificateRequest.Actor
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *v1.ObjectRef,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.RequiredPointer(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			func() { // cohort = "atespace"
+				earlyReturn := false
+				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "atespace",
+					func(o *v1.ObjectRef) *string { return &o.Atespace }, validate.DirectEqual,
+					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *string) field.ErrorList {
+						return validate.RequiredValue(ctx, op, fldPath, obj, oldObj)
+					}).MarkShortCircuit(); len(e) != 0 {
+					errs = append(errs, e...)
+					earlyReturn = true
+				}
+				if earlyReturn {
+					return // do not proceed
+				}
+			}()
+			// call the type's validation function
+			errs = append(errs, Validate_ObjectRef(ctx, op, fldPath, obj, oldObj)...)
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.MintActorCertificateRequest) *v1.ObjectRef {
+				return oldObj.Actor
+			})
+		errs = append(errs, fn(fldPath.Child("actor"), obj.Actor, oldVal, oldObj != nil)...)
+	}
+
+	{ // field v1.MintActorCertificateRequest.CertificateSigningRequest
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj []byte,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.RequiredSlice(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			if e := validate.MaxBytesSlice(ctx, op, fldPath, obj, oldObj, 16384); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.MintActorCertificateRequest) []byte {
+				return oldObj.CertificateSigningRequest
+			})
+		errs = append(errs, fn(fldPath.Child("certificate_signing_request"), obj.CertificateSigningRequest, oldVal, oldObj != nil)...)
+	}
+
+	{ // field v1.MintActorCertificateRequest.Options
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *v1.MintActorCertificateRequest_Options,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.OptionalPointer(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// call the type's validation function
+			errs = append(errs, Validate_MintActorCertificateRequest_Options(ctx, op, fldPath, obj, oldObj)...)
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.MintActorCertificateRequest) *v1.MintActorCertificateRequest_Options {
+				return oldObj.Options
+			})
+		errs = append(errs, fn(fldPath.Child("options"), obj.Options, oldVal, oldObj != nil)...)
+	}
+
+	return errs
+}
+
+// Validate_MintActorCertificateRequest_Options validates an instance of MintActorCertificateRequest_Options according
+// to declarative validation rules in the API schema.
+func Validate_MintActorCertificateRequest_Options(
+	ctx context.Context, op operation.Operation, fldPath *field.Path,
+	obj, oldObj *v1.MintActorCertificateRequest_Options) (errs field.ErrorList) {
+
+	{ // field v1.MintActorCertificateRequest_Options.Uid
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *string,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if obj == oldObj || (obj != nil && oldObj != nil && *obj == *oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.OptionalValue(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			if e := validate.UUID(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.MintActorCertificateRequest_Options) *string {
+				return &oldObj.Uid
+			})
+		errs = append(errs, fn(fldPath.Child("uid"), &obj.Uid, oldVal, oldObj != nil)...)
+	}
+
+	return errs
+}
+
 // Validate_MintActorJwtRequest validates an instance of MintActorJwtRequest according
 // to declarative validation rules in the API schema.
 func Validate_MintActorJwtRequest(
@@ -6648,6 +7060,48 @@ func Validate_MintActorJwtRequest(
 				return &oldObj.ExpirationSeconds
 			})
 		errs = append(errs, fn(fldPath.Child("expiration_seconds"), &obj.ExpirationSeconds, oldVal, oldObj != nil)...)
+	}
+
+	{ // field v1.MintActorJwtRequest.ClientCertificateSha256
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj []byte,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.IfOption(ctx, op, fldPath, obj, oldObj, "EgressClientCertificates", false,
+				func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj []byte) field.ErrorList {
+					return validate.ForbiddenSlice(ctx, op, fldPath, obj, oldObj)
+				}).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if e := validate.IfOption(ctx, op, fldPath, obj, oldObj, "EgressClientCertificates", false, validate.OptionalSlice).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if e := validate.OptionalSlice(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// custom validation
+			if e := ValidateCustom_MintActorJwtRequest_ClientCertificateSha256(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.MintActorJwtRequest) []byte {
+				return oldObj.ClientCertificateSha256
+			})
+		errs = append(errs, fn(fldPath.Child("client_certificate_sha256"), obj.ClientCertificateSha256, oldVal, oldObj != nil)...)
 	}
 
 	return errs

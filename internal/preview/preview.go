@@ -43,6 +43,9 @@ const (
 	// GateActorIPv6 controls whether IPv6 is added to actor networks.
 	GateActorIPv6 Gate = "ActorIPv6"
 
+	// GateEgressClientCertificates controls HTTPS egress client authentication.
+	GateEgressClientCertificates Gate = "EgressClientCertificates"
+
 	// GateExternalVolumes controls whether external volumes are supported.
 	GateExternalVolumes Gate = "ExternalVolumes"
 
@@ -67,6 +70,7 @@ const All = "ALL"
 // default and enabled via the --preview flag.
 var realKnownGates = []Gate{
 	GateActorIPv6,
+	GateEgressClientCertificates,
 	GateExternalVolumes,
 	GateGoldenEgressPolicy,
 	GateIngressCache,

@@ -91,6 +91,20 @@ service Control {
     option (method).resource = "Actor";
   }
 
+  // Create a Substrate-issued SPIFFE client certificate asserting the actor
+  // identity.
+  //
+  // SPIFFE URI: `spiffe://<trust-domain>/actor/<atespace>/<name>`
+  //
+  // * Called by the egress gateway when actor client certificate injection is
+  // configured for outbound requests.
+  rpc MintActorCertificate(MintActorCertificateRequest) returns (MintActorCertificateResponse) {
+    option (method) = {
+      resource : "Actor"
+      preview_gate : {name : "EgressClientCertificates"}
+    };
+  }
+
   // Tag the external snapshot a suspended Actor holds. The tag gets its own
   // copy of that snapshot, so suspending or deleting the Actor afterwards
   // cannot collect it. When the Actor's latest snapshot is not uploaded yet,
@@ -745,11 +759,86 @@ message HttpsRule {
   // +k8s:optional
   Ports ports = 2;
 
+  // HTTP-related effects to apply to the intercepted request.
   // Effects do not authorize traffic. They are applied only when this is the
   // deciding rule.
   //
   // +k8s:optional
   HttpRuleEffects effects = 3;
+
+  // Configures gateway-to-destination TLS when this HTTPS rule is selected.
+  // They are applied only when this is the deciding rule.
+  //
+  // +k8s:optional
+  // +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
+  HttpsUpstreamTlsEffects tls_effects = 4
+      [ (field).preview_gate.name = "EgressClientCertificates" ];
+}
+
+// HttpsUpstreamTlsEffects configures upstream TLS for an HTTPS rule.
+message HttpsUpstreamTlsEffects {
+  // Selects the client certificate the gateway presents when it originates TLS
+  // to the request's destination.
+  //
+  // +k8s:required
+  ClientCertificateSource client_certificate = 1;
+}
+
+// ClientCertificateSource selects the client certificate the gateway presents when it originates TLS to the request's destination.
+message ClientCertificateSource {
+  // Dynamically mint a client certificate for the actor.
+  //
+  // +k8s:optional
+  // +k8s:unionMember
+  ActorClientCertificateSource actor_certificate = 1;
+
+  // Resolve the certificate chain and private key from a credential provider.
+  // Use of this field is discouraged as it involves sending private keys over the wire.
+  //
+  // +k8s:optional
+  // +k8s:unionMember
+  ClientCertificateProviderBundle credential_provider_bundle = 2;
+}
+
+// ClientCertificateProviderBundle fetches a client certificate bundle.
+message ClientCertificateProviderBundle {
+  // Reference in the form `ate-secret://<provider-class>/<provider-name>/<provider-specific-tail>`.
+  // The secret must contain a PEM-encoded private key and a PEM-encoded
+  // certificate chain. Put the leaf before any intermediates. For example:
+  //
+  // ```text
+  // -----BEGIN PRIVATE KEY-----  (PKCS#8 or PKCS#1 or SEC1)
+  // xxx
+  // -----END PRIVATE KEY-----
+  //
+  // -----BEGIN CERTIFICATE-----  (leaf)
+  // xxx
+  // -----END CERTIFICATE-----
+  // -----BEGIN CERTIFICATE-----  (intermediates, optional)
+  // xxx
+  // -----END CERTIFICATE-----
+  // ```
+  //
+  // +k8s:required
+  // +k8s:maxLength=1024
+  // +k8s:customValidation # format
+  string credential_uri = 1;
+}
+
+// ActorClientCertificateSource has ateapi sign a gateway-generated CSR.
+message ActorClientCertificateSource {
+  // Key type the gateway generates for the certificate.
+  //
+  // +k8s:required
+  // +k8s:minimum=1
+  // +k8s:maximum=1 # keep this in sync with the ActorCertificateKeyType enum
+  ActorCertificateKeyType key_type = 1;
+}
+
+// ActorCertificateKeyType selects the key type for an actor client certificate.
+enum ActorCertificateKeyType {
+  ACTOR_CERTIFICATE_KEY_TYPE_UNSPECIFIED = 0;
+  ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256 = 1;
 }
 
 // TlsPassthroughRule allows TLS that the gateway forwards without decryption.
@@ -800,7 +889,7 @@ message AllPorts {}
 
 // HttpRuleEffects contains effects applied by a matching HTTP or HTTPS rule.
 //
-// +k8s:customValidation # for "at least one" and duplicate headers
+// +k8s:customValidation # for "at least one" effect
 message HttpRuleEffects {
   // Replaces placeholder request headers with credentials. A header is
   // replaced only when the request from the Actor carries it; requests
@@ -2434,6 +2523,17 @@ message MintActorJwtRequest {
   // +k8s:minimum=300
   // +k8s:maximum=3600
   int64 expiration_seconds = 3;
+
+  // SHA-256 digest of the DER-encoded upstream leaf client certificate.
+  // When set, the JWT is bound to this certificate through `cnf.x5t#S256`.
+  //
+  // The custom validator enforces exactly 32 bytes when nonempty.
+  //
+  // +k8s:optional
+  // +k8s:customValidation # exact digest length
+  // +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
+  bytes client_certificate_sha256 = 4
+      [ (field).preview_gate.name = "EgressClientCertificates" ];
 }
 
 // Response message for MintActorJwt.
@@ -2452,6 +2552,7 @@ message MintActorJwtResponse {
   // * jti: A random token ID.
   // * `actor.ate.dev`: A JSON object with the actor's `atespace`,
   //   `actorName`, and `actorUID`.
+  // * `cnf.x5t#S256`: The unpadded base64url certificate digest, if requested.
   //
   // The subject and claim name say the token speaks for the actor itself.
   // A token minted for a Substrate component acting on the actor's behalf
@@ -2461,6 +2562,49 @@ message MintActorJwtResponse {
 
   // expire_time is when actor_jwt expires. Equal to its exp claim.
   google.protobuf.Timestamp expire_time = 2;
+}
+
+// Request message for MintActorCertificate.
+message MintActorCertificateRequest {
+  // Options identifies the expected actor incarnation.
+  message Options {
+    // UID of the actor referenced by MintActorCertificateRequest.actor.
+    // If unset, no UID precondition is applied.
+    //
+    // +k8s:optional
+    // +k8s:format=k8s-uuid
+    string uid = 1;
+  }
+
+  // The actor for which the certificate should be issued.
+  //
+  // Must be a valid actor that currently exists according to the actor store.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef actor = 1;
+
+  // Request contains DER encoded bytes of an X.509 certificate signing
+  // request. The signer verifies its signature and uses only its public key.
+  //
+  // +k8s:required
+  // +k8s:maxBytes=16384
+  bytes certificate_signing_request = 2;
+
+  // Preconditions for issuing the certificate.
+  //
+  // +k8s:optional
+  Options options = 3;
+}
+
+// Response message for MintActorCertificate.
+message MintActorCertificateResponse {
+  // Response contains DER encoded certificates. The first entry is the leaf,
+  // followed by any intermediates in leaf-to-root order.
+  // The leaf expires one hour after issuance and allows only client authentication.
+  // It carries the URI SAN `spiffe://<trust-domain>/actor/<atespace>/<name>`
+  // and the EgressActorIdentity extension with the actor's atespace, name, and UID.
+  repeated bytes actor_certificates = 1;
 }
 
 message ListTagsRequest {

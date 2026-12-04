@@ -43,6 +43,10 @@ This is the list of up-to-date description of current preview features.
 
 `ExternalVolumes` integrates Agent Substrate with Container Storage Interface (CSI) drivers to dynamically provision per-actor external volumes and attach or detach them as actors resume and suspend. Enable it when actors need larger or CSI-backed persistent filesystems whose state stays on external storage across suspends and resumes. Enable `--preview=ExternalVolumes` on the server, opt in on the client, register a `CSIDriverConfig` for each CSI driver, and configure volume capacity and `StorageClass` under `volumes[].external` on `ActorTemplate`. See full documentation at [CSI Volumes](../guides/csi-volumes.md) and [Deploying CSI Drivers](../guides/csi-deployment.md).
 
+### `EgressClientCertificates`
+
+`EgressClientCertificates` enables HTTPS upstream client certificates and certificate-bound actor JWTs. Enable `--preview=EgressClientCertificates` on the server and opt in on the client to set `tls_effects`, call `MintActorCertificate`, or supply `client_certificate_sha256` to `MintActorJwt`.
+
 ### `GoldenEgressPolicy`
 
 `GoldenEgressPolicy` lets an `ActorTemplate` define outbound network rules that the template controller applies to the temporary golden actor while building its golden snapshot. Actors later created from the template keep default-deny outbound networking until given their own `EgressPolicy`. Enable it when golden snapshot warmup must reach external endpoints, such as package registries or model stores, without granting that network access to actors at runtime. Enable `--preview=GoldenEgressPolicy` on the server, opt in on the client, and configure rules in `golden_egress_policy` on `ActorTemplate`. See full documentation at [Golden Egress Policy](api-guide.md#golden-egress-policy-goldenegresspolicy).

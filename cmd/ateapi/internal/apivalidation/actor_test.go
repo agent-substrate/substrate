@@ -1123,6 +1123,65 @@ func TestValidateRevertActorRequest(t *testing.T) {
 	}
 }
 
+func TestValidateMintActorCertificateRequest(t *testing.T) {
+	validUID := "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21"
+	tests := []struct {
+		name string
+		req  *ateapi.MintActorCertificateRequest
+		want field.ErrorList
+	}{{
+		"valid",
+		&ateapi.MintActorCertificateRequest{
+			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
+			CertificateSigningRequest: []byte("csr"),
+		},
+		nil,
+	}, {
+		"missing actor",
+		&ateapi.MintActorCertificateRequest{
+			Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
+			CertificateSigningRequest: []byte("csr"),
+		},
+		field.ErrorList{field.Required(field.NewPath("actor"), "")},
+	}, {
+		"missing atespace",
+		&ateapi.MintActorCertificateRequest{
+			Actor:                     &ateapi.ObjectRef{Name: "id1"},
+			Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
+			CertificateSigningRequest: []byte("csr"),
+		},
+		field.ErrorList{field.Required(field.NewPath("actor", "atespace"), "")},
+	}, {
+		"missing uid",
+		&ateapi.MintActorCertificateRequest{
+			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options:                   &ateapi.MintActorCertificateRequest_Options{},
+			CertificateSigningRequest: []byte("csr"),
+		},
+		nil,
+	}, {
+		"missing options",
+		&ateapi.MintActorCertificateRequest{
+			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			CertificateSigningRequest: []byte("csr"),
+		},
+		nil,
+	}, {
+		"missing csr",
+		&ateapi.MintActorCertificateRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
+		},
+		field.ErrorList{field.Required(field.NewPath("certificate_signing_request"), "")},
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertValidateErr(t, ValidateMintActorCertificateRequest(context.Background(), preview.NewForTest(t), tt.req), tt.want)
+		})
+	}
+}
+
 // validActor returns a minimal Actor which should pass input validation.
 func validActor(mods ...func(*ateapi.Actor)) *ateapi.Actor {
 	a := &ateapi.Actor{
@@ -1204,6 +1263,15 @@ func TestValidateMintActorJWTRequest(t *testing.T) {
 		}
 	}
 	path := field.NewPath("expiration_seconds")
+	withDigest := func(size int) *ateapi.MintActorJwtRequest {
+		req := withExpiration(300)
+		req.ClientCertificateSha256 = make([]byte, size)
+		return req
+	}
+	digestPath := field.NewPath("client_certificate_sha256")
+	if errs := ValidateMintActorJWTRequest(t.Context(), preview.NewForTest(t), withDigest(32)); len(errs) != 1 || errs[0].Type != field.ErrorTypeForbidden {
+		t.Fatalf("digest without preview: got %v, want one forbidden error", errs)
+	}
 	tests := []struct {
 		name string
 		req  *ateapi.MintActorJwtRequest
@@ -1211,12 +1279,15 @@ func TestValidateMintActorJWTRequest(t *testing.T) {
 	}{
 		{name: "minimum expiration", req: withExpiration(300)},
 		{name: "maximum expiration", req: withExpiration(3600)},
+		{name: "short digest", req: withDigest(31), want: field.ErrorList{field.Invalid(digestPath, 31, "")}},
+		{name: "exact digest", req: withDigest(32)},
+		{name: "oversized digest", req: withDigest(33), want: field.ErrorList{field.Invalid(digestPath, 33, "")}},
 		{name: "missing expiration", req: withExpiration(0), want: field.ErrorList{field.Required(path, "")}},
 		{name: "negative expiration", req: withExpiration(-1), want: field.ErrorList{field.Invalid(path, int64(-1), "").WithOrigin("minimum")}},
 		{name: "expiration below minimum", req: withExpiration(299), want: field.ErrorList{field.Invalid(path, int64(299), "").WithOrigin("minimum")}},
 		{name: "expiration above maximum", req: withExpiration(3601), want: field.ErrorList{field.Invalid(path, int64(3601), "").WithOrigin("maximum")}},
 	}
-	gates := preview.NewForTest(t)
+	gates := preview.NewForTest(t, string(preview.GateEgressClientCertificates))
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			assertValidateErr(t, ValidateMintActorJWTRequest(context.Background(), gates, tt.req), tt.want)

@@ -846,12 +846,14 @@ Query the physical resource pool.
 
 ate-api-server mints credentials that identify an actor to services outside Substrate. They name the logical actor, so they stay the same as the actor moves between workers. This is distinct from the `actorMetadata` data source described under [SystemInfo Volumes](#systeminfo-volumes), which only tells an actor its own identity fields (name, atespace, uid).
 
-`MintActorJwt` is on `substrate.ateapi.v1.Control`. Only the egress gateway may call it; see [authorization.md](../guides/authorization.md). It calls this RPC when an egress policy injects an actor JWT into a request.
+Both RPCs are on `substrate.ateapi.v1.Control`. Only the egress gateway may call them; see [authorization.md](../guides/authorization.md). It calls `MintActorJwt` to inject an actor JWT and `MintActorCertificate` when the selected HTTPS rule requests a Substrate-issued client certificate.
 
 ### `MintActorJwt`
 
 *   **Request:** `actor`, the actor's atespace and name; `audiences`, one to 16 values for the token's `aud`; and `expiration_seconds`, the lifetime, from 300 to 3600. The actor must exist, but it doesn't need to be running.
 *   **Response:** `actor_jwt`, the signed token, and `expire_time`, which equals its `exp` claim.
+
+To bind the token to a client certificate, set `client_certificate_sha256` to the raw 32-byte SHA-256 digest of the DER leaf certificate.
 
 The token's header carries `typ: JWT`, the algorithm of the pool's active signing key (ES256 or RS256), and that key's ID as `kid`. Its claims are:
 
@@ -861,8 +863,16 @@ The token's header carries `typ: JWT`, the algorithm of the pool's active signin
 *   `exp`, `nbf`, `iat`: Unix seconds. `nbf` is five minutes before `iat`, to allow for clock skew.
 *   `jti`: a random token ID.
 *   `actor.ate.dev`: an object with the actor's `atespace`, `actorName`, and `actorUID`.
+*   `cnf.x5t#S256`: the unpadded base64url certificate digest, present only for a certificate-bound token. Compare it to the digest of the client certificate authenticated on the TLS connection.
 
 Relying parties find the signing keys through OpenID Connect Discovery at `<iss>/.well-known/openid-configuration`, which ate-idp-server serves in every install.
+
+### `MintActorCertificate`
+
+*   **Request:** `actor`; `certificate_signing_request`, a DER-encoded CSR; and optional `options.uid`, which returns `ABORTED` if supplied and different from the actor's current UID. The signer checks the CSR's signature and uses only its public key.
+*   **Response:** `actor_certificates`, DER certificates with the leaf first, followed by any intermediates.
+
+The authorized egress gateway must connect with a verified client certificate; a bearer token is not enough. The leaf expires one hour after issuance, allows client authentication only, and carries the SPIFFE URI `spiffe://substrate-actor.local/actor/<atespace>/<name>`, and has the `EgressActorIdentity` X.509 extension (OID `1.3.6.1.4.1.11129.2.12.3`, a JSON object with `Atespace`, `ActorName`, and `ActorUid`). After verifying the chain, authorize the expected actor URI SAN. The same CA also signs worker-for-actor certificates, which carry the separate `ActorIdentity` extension instead.
 
 ---
 

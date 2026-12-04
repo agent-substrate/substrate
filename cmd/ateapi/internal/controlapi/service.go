@@ -23,6 +23,7 @@ import (
 	"go.ate.dev/substrate/api/objectstore/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/cmd/ateapi/internal/workercache"
+	"go.ate.dev/substrate/internal/localca"
 	"go.ate.dev/substrate/internal/localjwtauthority"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
@@ -53,6 +54,7 @@ type RPCService struct {
 
 	actorJWTIssuer string
 	actorIDJWTPool localjwtauthority.Pool
+	actorIDCAPool  localca.Pool
 }
 
 var _ ateapi.ControlServer = (*RPCService)(nil)
@@ -90,6 +92,7 @@ func NewRPCService(
 	objectStorePlugin objectstore.ControlProviderClient,
 	actorJWTIssuer string,
 	actorIDJWTPool localjwtauthority.Pool,
+	actorIDCAPool localca.Pool,
 	snapshotLocation string,
 	gates *preview.Gates,
 ) (*RPCService, *ServiceImpl) {
@@ -106,6 +109,7 @@ func NewRPCService(
 		actorJWTIssuer:      actorJWTIssuer,
 		actorIDJWTPool:      actorIDJWTPool,
 		gates:               gates,
+		actorIDCAPool:       actorIDCAPool,
 	}
 	s.actorWorkflow = NewActorWorkflow(impl, workerCache, dialer, storageClassLister, instruments, egressGatewayAddress, s, objectStorePlugin, gates)
 	s.actorWorkflow.clusterSnapshotLocation = snapshotLocation
