@@ -568,26 +568,34 @@ type outboxRow struct {
 }
 
 func (p *Persistence) pollWorkerOutbox(ctx context.Context, cursorXid, baselineXid string) ([]outboxRow, bool, string, error) {
-	tx, err := p.watchPool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	conn, err := p.watchPool.Acquire(ctx)
 	if err != nil {
 		return nil, false, "", err
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
+	defer conn.Release()
 
-	// Safety checks share the batch round trip but must remain separate
-	// queries so we can detect gaps and restarts even when no rows match.
+	// Pipeline BEGIN READ ONLY, SET LOCAL planner guards, both read queries,
+	// and COMMIT in a single SendBatch so steady-state polls stay at 1 RTT
+	// (instead of 3 for BeginTx + SendBatch + Commit), while keeping SET LOCAL
+	// scoped strictly to this read-only transaction. Safety checks stay a
+	// separate query so we still detect gaps and restarts when no rows match.
 	b := &pgx.Batch{}
+	b.Queue(`BEGIN TRANSACTION READ ONLY`)
 	for _, stmt := range pollWorkerOutboxPlannerSQL {
 		b.Queue(stmt)
 	}
 	b.Queue(pollWorkerOutboxSQL, cursorXid, outboxBatch)
 	b.Queue(pollSafetySQL, cursorXid, baselineXid)
-	br := tx.SendBatch(ctx, b)
+	b.Queue(`COMMIT`)
 
+	br := conn.SendBatch(ctx, b)
+
+	_, err = br.Exec() // BEGIN TRANSACTION READ ONLY
 	for range pollWorkerOutboxPlannerSQL {
-		if _, err = br.Exec(); err != nil {
+		if err != nil {
 			break
 		}
+		_, err = br.Exec()
 	}
 	var batch []outboxRow
 	if err == nil {
@@ -613,16 +621,56 @@ func (p *Persistence) pollWorkerOutbox(ctx context.Context, cursorXid, baselineX
 	if err == nil {
 		err = br.QueryRow().Scan(&fellBehind, &pmStart)
 	}
+	if err == nil {
+		ct, commitErr := br.Exec() // COMMIT
+		if commitErr != nil {
+			err = commitErr
+		} else if ct.String() == "ROLLBACK" {
+			err = pgx.ErrTxCommitRollback
+		}
+	}
 	if closeErr := br.Close(); err == nil {
 		err = closeErr
+	}
+	if cleanupErr := cleanupPollConn(ctx, conn.Conn()); err == nil {
+		err = cleanupErr
 	}
 	if err != nil {
 		return nil, false, "", err
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, false, "", err
-	}
 	return batch, fellBehind, pmStart, nil
+}
+
+// cleanupPollConn ensures conn is back in idle transaction state ('I') after a
+// pipelined poll batch. If an error caused PostgreSQL to discard COMMIT up to
+// Sync, the connection sits in an open or aborted transaction ('T'/'E'): roll
+// it back so watchPool can reuse it, or close it if rollback fails or the
+// connection remains busy/non-idle so a poisoned connection never returns to
+// the pool.
+func cleanupPollConn(ctx context.Context, conn *pgx.Conn) error {
+	if conn.IsClosed() {
+		return nil
+	}
+	raw := conn.PgConn()
+	if raw.IsBusy() {
+		closeCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		_ = conn.Close(closeCtx)
+		return errors.New("outbox poll left connection busy")
+	}
+	if raw.TxStatus() == 'I' {
+		return nil
+	}
+	if _, rbErr := conn.Exec(ctx, `ROLLBACK`); rbErr != nil || raw.TxStatus() != 'I' {
+		closeCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		_ = conn.Close(closeCtx)
+		if rbErr != nil {
+			return fmt.Errorf("rolling back failed outbox poll: %w", rbErr)
+		}
+		return fmt.Errorf("outbox poll rollback left tx status %q", raw.TxStatus())
+	}
+	return errors.New("outbox poll did not leave connection idle")
 }
 
 // WatchWorkers subscribes by polling the worker_outbox table using an xid cursor.

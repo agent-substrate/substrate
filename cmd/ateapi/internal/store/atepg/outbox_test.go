@@ -28,6 +28,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 
@@ -1197,18 +1198,36 @@ func TestPollQueryPlan_WatchPoolStaysOnIndexWithZeroStatsPartitions(t *testing.T
 		t.Fatalf("seeding un-analyzed outbox rows failed: %v", err)
 	}
 
-	tx, err := p.watchPool.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	conn, err := p.watchPool.Acquire(ctx)
 	if err != nil {
-		t.Fatalf("BeginTx on watchPool failed: %v", err)
+		t.Fatalf("Acquire on watchPool failed: %v", err)
 	}
-	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
+	defer conn.Release()
+
+	// Exercise the exact single-batch transaction pipeline used by
+	// pollWorkerOutbox so EXPLAIN verifies SET LOCAL takes effect within the
+	// extended-query batch and reverts on COMMIT.
+	b := &pgx.Batch{}
+	b.Queue(`BEGIN TRANSACTION READ ONLY`)
 	for _, stmt := range pollWorkerOutboxPlannerSQL {
-		if _, err := tx.Exec(ctx, stmt); err != nil {
-			t.Fatalf("applying %q failed: %v", stmt, err)
+		b.Queue(stmt)
+	}
+	b.Queue("EXPLAIN "+pollWorkerOutboxSQL, "100", outboxBatch)
+	b.Queue(`COMMIT`)
+	br := conn.SendBatch(ctx, b)
+	if _, err := br.Exec(); err != nil {
+		br.Close()
+		t.Fatalf("BEGIN in EXPLAIN batch failed: %v", err)
+	}
+	for _, stmt := range pollWorkerOutboxPlannerSQL {
+		if _, err := br.Exec(); err != nil {
+			br.Close()
+			t.Fatalf("applying %q in EXPLAIN batch failed: %v", stmt, err)
 		}
 	}
-	rows, err := tx.Query(ctx, "EXPLAIN "+pollWorkerOutboxSQL, "100", outboxBatch)
+	rows, err := br.Query()
 	if err != nil {
+		br.Close()
 		t.Fatalf("EXPLAIN on watchPool failed: %v", err)
 	}
 	var plan strings.Builder
@@ -1216,6 +1235,7 @@ func TestPollQueryPlan_WatchPoolStaysOnIndexWithZeroStatsPartitions(t *testing.T
 		var line string
 		if err := rows.Scan(&line); err != nil {
 			rows.Close()
+			br.Close()
 			t.Fatalf("scanning plan line: %v", err)
 		}
 		plan.WriteString(line)
@@ -1223,11 +1243,17 @@ func TestPollQueryPlan_WatchPoolStaysOnIndexWithZeroStatsPartitions(t *testing.T
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
+		br.Close()
 		t.Fatalf("reading plan rows: %v", err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("committing EXPLAIN transaction failed: %v", err)
+	if _, err := br.Exec(); err != nil {
+		br.Close()
+		t.Fatalf("COMMIT in EXPLAIN batch failed: %v", err)
 	}
+	if err := br.Close(); err != nil {
+		t.Fatalf("closing EXPLAIN batch failed: %v", err)
+	}
+	conn.Release()
 	got := plan.String()
 	if !strings.Contains(got, "Merge Append") {
 		t.Errorf("poll plan on zero-stats partitions is not Merge Append:\n%s", got)
@@ -1243,6 +1269,216 @@ func TestPollQueryPlan_WatchPoolStaysOnIndexWithZeroStatsPartitions(t *testing.T
 	}
 	if seqScan != "on" || bitmapScan != "on" {
 		t.Errorf("watchPool planner settings leaked after poll tx: enable_seqscan=%q enable_bitmapscan=%q, want both on", seqScan, bitmapScan)
+	}
+}
+
+type pollTraceRecorder struct {
+	mu      sync.Mutex
+	queries []string
+	batches [][]string
+}
+
+func (r *pollTraceRecorder) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.queries = nil
+	r.batches = nil
+}
+
+func (r *pollTraceRecorder) snapshot() (queries []string, batches [][]string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	queries = append([]string(nil), r.queries...)
+	for _, b := range r.batches {
+		batches = append(batches, append([]string(nil), b...))
+	}
+	return queries, batches
+}
+
+func (r *pollTraceRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.queries = append(r.queries, data.SQL)
+	return ctx
+}
+
+func (r *pollTraceRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *pollTraceRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var sqls []string
+	for _, q := range data.Batch.QueuedQueries {
+		sqls = append(sqls, q.SQL)
+	}
+	r.batches = append(r.batches, sqls)
+	return ctx
+}
+
+func (r *pollTraceRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (r *pollTraceRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
+// TestPollWorkerOutbox_SingleBatchAndRollbackCleanup verifies that
+// pollWorkerOutbox pipelines BEGIN READ ONLY, SET LOCAL planner guards, both
+// queries, and COMMIT in a single SendBatch (1 RTT in steady state), rolls back
+// cleanly on mid-batch server errors so the connection stays reusable and idle,
+// and closes the connection if rollback fails so a poisoned connection never
+// returns to watchPool.
+func TestPollWorkerOutbox_SingleBatchAndRollbackCleanup(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := context.Background()
+
+	// Dedicated 1-connection watchPool with a tracer so every round trip and
+	// connection reuse/replacement is directly observable.
+	cfg, err := pgxpool.ParseConfig(containerDSN)
+	if err != nil {
+		t.Fatalf("ParseConfig failed: %v", err)
+	}
+	cfg.MaxConns = 1
+	cfg.MinConns = 1
+	rec := &pollTraceRecorder{}
+	cfg.ConnConfig.Tracer = rec
+	watchPool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("creating traced watchPool failed: %v", err)
+	}
+	defer watchPool.Close()
+
+	origWatch := s.watchPool
+	s.watchPool = watchPool
+	defer func() { s.watchPool = origWatch }()
+
+	if _, err := s.CreateWorker(ctx, &ateapi.Worker{
+		Metadata:        &ateapi.ResourceMetadata{Name: "single-batch-worker"},
+		WorkerNamespace: "ns",
+		WorkerPool:      "pool",
+		WorkerPod:       "pod",
+	}); err != nil {
+		t.Fatalf("CreateWorker failed: %v", err)
+	}
+
+	// Warm statement cache on the single pooled connection.
+	if _, _, _, err := s.pollWorkerOutbox(ctx, "0", "0"); err != nil {
+		t.Fatalf("warm-up pollWorkerOutbox failed: %v", err)
+	}
+
+	var pidBefore int32
+	if err := watchPool.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pidBefore); err != nil {
+		t.Fatalf("reading backend pid: %v", err)
+	}
+
+	// 1. Steady-state poll must use exactly one SendBatch and zero standalone
+	// BeginTx/Commit queries, returning the seeded row while keeping session
+	// planner settings untouched.
+	rec.reset()
+	rows, fellBehind, pmStart, err := s.pollWorkerOutbox(ctx, "0", "0")
+	if err != nil {
+		t.Fatalf("steady-state pollWorkerOutbox failed: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("len(rows) = %d, want 1", len(rows))
+	}
+	if fellBehind {
+		t.Fatal("fellBehind = true, want false")
+	}
+	if pmStart == "" {
+		t.Fatal("pmStart is empty")
+	}
+	queries, batches := rec.snapshot()
+	if len(queries) != 0 {
+		t.Errorf("steady-state poll issued %d standalone queries %q, want 0", len(queries), queries)
+	}
+	if len(batches) != 1 {
+		t.Fatalf("steady-state poll issued %d batches, want 1", len(batches))
+	}
+	wantBatchLen := 1 + len(pollWorkerOutboxPlannerSQL) + 2 + 1
+	if len(batches[0]) != wantBatchLen {
+		t.Fatalf("batch len = %d, want %d", len(batches[0]), wantBatchLen)
+	}
+	if batches[0][0] != "BEGIN TRANSACTION READ ONLY" || batches[0][len(batches[0])-1] != "COMMIT" {
+		t.Errorf("batch boundaries = [%q ... %q], want [BEGIN TRANSACTION READ ONLY ... COMMIT]", batches[0][0], batches[0][len(batches[0])-1])
+	}
+
+	var pidAfter int32
+	var seqScan, bitmapScan string
+	if err := watchPool.QueryRow(ctx, `SELECT pg_backend_pid(), current_setting('enable_seqscan'), current_setting('enable_bitmapscan')`).Scan(&pidAfter, &seqScan, &bitmapScan); err != nil {
+		t.Fatalf("checking connection state after steady-state poll: %v", err)
+	}
+	if pidAfter != pidBefore {
+		t.Errorf("backend pid changed after steady-state poll: got %d, want %d", pidAfter, pidBefore)
+	}
+	if seqScan != "on" || bitmapScan != "on" {
+		t.Errorf("planner settings leaked after steady-state poll: enable_seqscan=%q enable_bitmapscan=%q", seqScan, bitmapScan)
+	}
+
+	// 2. Mid-batch server error: BEGIN + SET LOCAL succeed, then pollWorkerOutboxSQL
+	// fails with 22P02 (invalid xid8), so PostgreSQL discards COMMIT up to Sync
+	// and leaves the connection in TxStatus 'E'. pollWorkerOutbox must issue
+	// ROLLBACK so the same connection returns to the pool idle and clean.
+	rec.reset()
+	_, _, _, err = s.pollWorkerOutbox(ctx, "not-an-xid", "0")
+	if err == nil {
+		t.Fatal("expected error for invalid cursorXid, got nil")
+	}
+	if code := pgErrCode(err); code != "22P02" {
+		t.Fatalf("error SQLSTATE = %q (%v), want 22P02", code, err)
+	}
+	queries, batches = rec.snapshot()
+	if len(batches) != 1 {
+		t.Errorf("errored poll issued %d batches, want 1", len(batches))
+	}
+	if len(queries) != 1 || queries[0] != "ROLLBACK" {
+		t.Errorf("errored poll recovery queries = %q, want [ROLLBACK]", queries)
+	}
+
+	if err := watchPool.QueryRow(ctx, `SELECT pg_backend_pid(), current_setting('enable_seqscan'), current_setting('enable_bitmapscan')`).Scan(&pidAfter, &seqScan, &bitmapScan); err != nil {
+		t.Fatalf("checking connection state after errored poll: %v", err)
+	}
+	if pidAfter != pidBefore {
+		t.Errorf("backend pid changed after recoverable error: got %d, want %d", pidAfter, pidBefore)
+	}
+	if seqScan != "on" || bitmapScan != "on" {
+		t.Errorf("planner settings leaked after rolled-back poll: enable_seqscan=%q enable_bitmapscan=%q", seqScan, bitmapScan)
+	}
+	if rows, _, _, err := s.pollWorkerOutbox(ctx, "0", "0"); err != nil || len(rows) != 1 {
+		t.Fatalf("follow-up pollWorkerOutbox after rollback = (%d rows, %v), want (1, nil)", len(rows), err)
+	}
+
+	// 3. Rollback failure: if a connection is still inside a transaction and
+	// ROLLBACK fails (e.g. context canceled), cleanupPollConn must close it so
+	// Release destroys it and a poisoned connection never returns to watchPool.
+	conn, err := watchPool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("Acquire failed: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `BEGIN TRANSACTION READ ONLY`); err != nil {
+		conn.Release()
+		t.Fatalf("BEGIN failed: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+		conn.Release()
+		t.Fatalf("SET LOCAL failed: %v", err)
+	}
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := cleanupPollConn(canceledCtx, conn.Conn()); err == nil {
+		conn.Release()
+		t.Fatal("cleanupPollConn with canceled ctx returned nil, want error")
+	}
+	if !conn.Conn().IsClosed() {
+		conn.Release()
+		t.Fatal("cleanupPollConn did not close connection after failed ROLLBACK")
+	}
+	conn.Release()
+
+	if err := watchPool.QueryRow(ctx, `SELECT pg_backend_pid(), current_setting('enable_seqscan'), current_setting('enable_bitmapscan')`).Scan(&pidAfter, &seqScan, &bitmapScan); err != nil {
+		t.Fatalf("checking replacement connection after closed rollback: %v", err)
+	}
+	if pidAfter == pidBefore {
+		t.Errorf("pool reused poisoned backend pid %d instead of replacing closed connection", pidAfter)
+	}
+	if seqScan != "on" || bitmapScan != "on" {
+		t.Errorf("replacement connection planner settings = (%q, %q), want (on, on)", seqScan, bitmapScan)
 	}
 }
 
