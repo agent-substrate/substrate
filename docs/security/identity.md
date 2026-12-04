@@ -70,19 +70,19 @@ the need for the hop through the app frontend and is tracked in
 ![Actor to cloud flow](../assets/identity-actor-to-cloud.svg)
 
 1. Actor A sends a request with a placeholder header.
-2. The egress gateway asks a token exchange credential provider for a
-   credential.
-3. The provider exchanges A's actor JWT at the cloud STS, which
-   [trusts Substrate's issuer](../guides/actor-jwt-federation.md) through OIDC
-   federation.
-4. The gateway injects the cloud token.
+2. The egress gateway mints A's actor JWT and exchanges it at the cloud STS,
+   which [trusts Substrate's issuer](../guides/actor-jwt-federation.md) through
+   OIDC federation.
+3. The gateway injects the exchanged cloud token.
 
-Substrate will support native token exchange soon
-([#1661](https://github.com/agent-substrate/substrate/issues/1661)). In the
-meantime, you can write a token exchange credential provider using the
-[credential provider API](../guides/egress-credential-injection.md#the-plugin-api).
-The provider gets the actor JWT by calling `MintActorJwt` with its own
-SPIFFE ID, which needs the
+For RFC 8693 endpoints that accept unauthenticated exchanges (such as Google
+Cloud STS), configure `tokenExchange` directly on an egress policy rule — see
+[Token exchange](../guides/egress-credential-injection.md#token-exchange). For
+endpoints that require client authentication or use other protocols (such as
+AWS STS or Microsoft Entra), write a custom credential provider using the
+[credential provider API](../guides/egress-credential-injection.md#the-plugin-api);
+the provider gets the actor JWT by calling `MintActorJwt` with its own SPIFFE
+ID, which needs the
 [`egress_gateway` role](../guides/authorization.md#system-roles)
 (`--egress-gateway-spiffe-id`).
 
