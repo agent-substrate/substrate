@@ -48,25 +48,37 @@ const (
 	exitRecordTimeout = 30 * time.Second
 )
 
-// logLine is a line of a worker's log that contains an actor's uid. The fields
-// are the parts of an actor log record that the suite reads. The record's label
-// group has one of two names (see actorlog).
+// logLine is a line of a worker's log that contains an actor's uid.
 type logLine struct {
-	Message         string            `json:"message"`
-	Labels          map[string]string `json:"labels"`
-	GCELabels       map[string]string `json:"logging.googleapis.com/labels"`
-	ExitedContainer string            `json:"ate.actor.exited_container.name"`
-	ExitCode        *int32            `json:"process.exit.code"`
-
+	// fields is the line as a JSON object. It is nil for a line that is not
+	// one.
+	fields map[string]any
 	// text is the whole line, for a failure message.
 	text string
 }
 
-func (l logLine) labels() map[string]string {
-	if l.GCELabels != nil {
-		return l.GCELabels
+// str returns the value of a string field, or "" if the line has none.
+func (l logLine) str(key string) string {
+	s, _ := l.fields[key].(string)
+	return s
+}
+
+// labels returns the label group of an actor log record. The group has one of
+// two names (see actorlog).
+func (l logLine) labels() map[string]any {
+	for _, name := range []string{"logging.googleapis.com/labels", "labels"} {
+		if group, ok := l.fields[name].(map[string]any); ok {
+			return group
+		}
 	}
-	return l.Labels
+	return nil
+}
+
+// exitedContainer returns the container that an exit record names, or "" for
+// any other line. A worker removes each ate.* key from a container's lines, so
+// only a worker can write this key.
+func (l logLine) exitedContainer() string {
+	return l.str(string(ateattr.ActorExitedContainerNameKey))
 }
 
 // TestContainerExitIsLogged makes an actor's container exit while its sandbox
@@ -132,6 +144,10 @@ func TestContainerExitIsLogged(t *testing.T) {
 				if got := suspended.GetActor().GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
 					t.Fatalf("SuspendActor %q: state %v, want %v", ref.Name, got, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 				}
+				// A resume of an actor with no snapshot is a cold boot.
+				if len(suspended.GetActor().GetStatus().GetSnapshots()) == 0 {
+					t.Fatalf("suspended actor %q has no snapshot, want one for the restore", ref.Name)
+				}
 				uid, worker = resumeActor(t, ctx, clients, ref)
 				workers[worker.GetWorkerPod()] = worker
 			}
@@ -139,7 +155,7 @@ func TestContainerExitIsLogged(t *testing.T) {
 			want := 0
 			if !tc.running {
 				want = 1
-				exitProbe(t, ctx, clients, rc, ref, worker, uid)
+				exitProbe(t, ctx, clients, rc, tmpl, ref, worker, uid)
 			}
 
 			// A suspend and a terminate end the container's output as an exit
@@ -162,7 +178,7 @@ func TestContainerExitIsLogged(t *testing.T) {
 
 // exitProbe makes the actor's probe container exit, and checks the exit record
 // in the worker's log.
-func exitProbe(t *testing.T, ctx context.Context, clients *e2e.Clients, rc *e2e.RouterClient, ref *ateapi.ObjectRef, worker *ateapi.WorkerAssignment, uid string) {
+func exitProbe(t *testing.T, ctx context.Context, clients *e2e.Clients, rc *e2e.RouterClient, tmpl *ateapi.ActorTemplate, ref *ateapi.ObjectRef, worker *ateapi.WorkerAssignment, uid string) {
 	resp, err := rc.Get(ctx, resources.ActorRef{Atespace: ref.Atespace, Name: ref.Name}, fmt.Sprintf("/exit?code=%d", probeExitCode))
 	if err != nil {
 		t.Fatalf("GET /exit: %v", err)
@@ -174,31 +190,59 @@ func exitProbe(t *testing.T, ctx context.Context, clients *e2e.Clients, rc *e2e.
 	}
 
 	lines := waitForExitRecord(t, ctx, clients, worker, uid)
-	// The probe writes this line last.
+	// The probe writes a line that imitates the exit record, and then this
+	// line last.
 	lastLine := fmt.Sprintf("probe: exiting with code %d", probeExitCode)
-	last, exit := -1, -1
+	last, imitation, exit := -1, -1, -1
 	for i, l := range lines {
+		fromProbe := l.labels()[string(ateattr.ActorContainerNameKey)] == probeContainer
 		switch {
-		case l.ExitedContainer != "":
+		case l.exitedContainer() != "":
 			exit = i
-		case l.labels()[string(ateattr.ActorContainerNameKey)] == probeContainer && strings.HasSuffix(l.Message, lastLine):
+		case fromProbe && strings.HasSuffix(l.str("message"), lastLine):
 			last = i
+		case fromProbe && l.str("message") == actorlog.ContainerExitedMessage:
+			imitation = i
 		}
 	}
 	if last < 0 || last > exit {
 		t.Errorf("the container's last line %q is not before the exit record; the actor's last lines:\n%s", lastLine, tail(lines))
 	}
+	// The imitation must arrive as a line of the container. The count of the
+	// exit records then shows that the worker removed the key from it.
+	if imitation < 0 {
+		t.Errorf("the probe's imitation of the exit record is not a container line in the worker's log; the actor's last lines:\n%s", tail(lines))
+	}
+
 	record := lines[exit]
-	if record.Message != actorlog.ContainerExitedMessage {
-		t.Errorf("exit record message = %q, want %q", record.Message, actorlog.ContainerExitedMessage)
+	if got := record.str("message"); got != actorlog.ContainerExitedMessage {
+		t.Errorf("exit record message = %q, want %q", got, actorlog.ContainerExitedMessage)
 	}
-	if record.ExitedContainer != probeContainer {
-		t.Errorf("exit record names container %q, want %q", record.ExitedContainer, probeContainer)
+	if got := record.str("level"); got != "WARN" {
+		t.Errorf("exit record level = %q, want WARN", got)
 	}
-	if record.ExitCode == nil {
-		t.Errorf("exit record has no %s, want %d", ateattr.ProcessExitCodeKey, probeExitCode)
-	} else if *record.ExitCode != probeExitCode {
-		t.Errorf("exit record has %s %d, want %d", ateattr.ProcessExitCodeKey, *record.ExitCode, probeExitCode)
+	if got := record.exitedContainer(); got != probeContainer {
+		t.Errorf("exit record names container %q, want %q", got, probeContainer)
+	}
+	if got := record.fields[string(ateattr.ProcessExitCodeKey)]; got != float64(probeExitCode) {
+		t.Errorf("exit record %s = %v, want %d", ateattr.ProcessExitCodeKey, got, probeExitCode)
+	}
+	// kubectl ate logs classes a line by its label group. A container label
+	// there marks a line that the container wrote.
+	labels := record.labels()
+	for key, want := range map[string]string{
+		string(ateattr.AtespaceKey):         ref.GetAtespace(),
+		string(ateattr.ActorNameKey):        ref.GetName(),
+		string(ateattr.ActorUIDKey):         uid,
+		string(ateattr.TemplateAtespaceKey): tmpl.GetMetadata().GetAtespace(),
+		string(ateattr.TemplateNameKey):     tmpl.GetMetadata().GetName(),
+	} {
+		if got := labels[key]; got != want {
+			t.Errorf("exit record label %s = %v, want %q", key, got, want)
+		}
+	}
+	if got, ok := labels[string(ateattr.ActorContainerNameKey)]; ok {
+		t.Errorf("exit record has the label %s = %v, want no container label", ateattr.ActorContainerNameKey, got)
 	}
 }
 
@@ -232,21 +276,20 @@ func actorLogLines(t *testing.T, ctx context.Context, clients *e2e.Clients, work
 			continue
 		}
 		l := logLine{text: text}
-		// The worker's own records have other shapes. They keep only their text.
-		if json.Unmarshal([]byte(text), &l) != nil {
-			l = logLine{text: text}
+		// Not every line is a JSON object. Such a line keeps only its text.
+		if json.Unmarshal([]byte(text), &l.fields) != nil {
+			l.fields = nil
 		}
 		lines = append(lines, l)
 	}
 	return lines
 }
 
-// exitRecords returns the container exit records among lines. Only a worker can
-// write the key that selects them.
+// exitRecords returns the container exit records among lines.
 func exitRecords(lines []logLine) []logLine {
 	var records []logLine
 	for _, l := range lines {
-		if l.ExitedContainer != "" {
+		if l.exitedContainer() != "" {
 			records = append(records, l)
 		}
 	}

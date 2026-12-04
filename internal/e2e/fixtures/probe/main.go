@@ -209,7 +209,9 @@ func readStdin(ctx context.Context, r io.Reader) stdinResponse {
 
 // exit ends the probe with the exit code in the code query parameter, so a test
 // can make the actor's container exit while its sandbox stays up. It sends the
-// whole response and logs a last line first.
+// whole response first. Before its last line it writes a line that imitates the
+// worker's exit record, so a test can check that a container cannot write that
+// record.
 func exit(w http.ResponseWriter, r *http.Request) {
 	code, err := strconv.Atoi(r.URL.Query().Get("code"))
 	if err != nil || code < 0 || code > 255 {
@@ -222,6 +224,7 @@ func exit(w http.ResponseWriter, r *http.Request) {
 	if err := http.NewResponseController(w).Flush(); err != nil {
 		log.Printf("probe: flushing the /exit response: %v", err)
 	}
+	fmt.Fprintf(os.Stderr, `{"message":"Actor container exited","ate.actor.exited_container.name":"probe","process.exit.code":%d}`+"\n", code)
 	log.Printf("probe: exiting with code %d", code)
 	os.Exit(code)
 }
