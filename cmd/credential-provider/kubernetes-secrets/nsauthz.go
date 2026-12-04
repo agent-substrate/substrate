@@ -17,11 +17,12 @@ package main
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"os"
 	"slices"
-	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/validate/content"
@@ -96,6 +97,12 @@ type selectorGrant struct {
 // Kubernetes namespace. It is default-deny: an atespace absent from the mapping
 // can resolve nothing.
 type NamespaceAuthorizer struct {
+	mu               sync.Mutex
+	path             string
+	fileInfo         os.FileInfo
+	loadErr          error
+	namespaceContext context.Context
+	namespaceClient  kubernetes.Interface
 	// allowed maps atespace -> namespace -> the grants that apply there. Each
 	// policy contributes its own grant and they are OR-ed: a Secret is admitted
 	// when any one of them admits it. Within a grant the criteria are AND-ed,
@@ -108,9 +115,17 @@ type NamespaceAuthorizer struct {
 	namespaces corelisters.NamespaceLister
 }
 
-// LoadNamespaceAuthorizer reads the YAML policy file at path and builds an
-// authorizer, so a malformed file fails startup rather than the first request.
+// LoadNamespaceAuthorizer reads the policy and keeps the last valid policy
+// while subsequent file changes fail to load.
 func LoadNamespaceAuthorizer(path string) (*NamespaceAuthorizer, error) {
+	authorizer := &NamespaceAuthorizer{path: path}
+	if err := authorizer.reloadLocked(); err != nil {
+		return nil, err
+	}
+	return authorizer, nil
+}
+
+func readNamespacePolicy(path string) (*NamespaceAuthorizer, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, fmt.Errorf("reading namespace policy file %q: %w", path, err)
@@ -123,6 +138,52 @@ func LoadNamespaceAuthorizer(path string) (*NamespaceAuthorizer, error) {
 		return nil, fmt.Errorf("parsing namespace policy file %q: %w", path, err)
 	}
 	return newNamespaceAuthorizer(file)
+}
+
+func (a *NamespaceAuthorizer) reloadLocked() error {
+	if a.path == "" {
+		return nil
+	}
+	fileInfo, err := os.Stat(a.path)
+	if err != nil {
+		a.fileInfo = nil
+		return a.loadFailed(fmt.Errorf("reading namespace policy file %q: %w", a.path, err))
+	}
+	if a.fileInfo != nil && os.SameFile(a.fileInfo, fileInfo) && fileInfo.ModTime().Equal(a.fileInfo.ModTime()) && fileInfo.Size() == a.fileInfo.Size() {
+		return a.loadErr
+	}
+	a.fileInfo = fileInfo
+	next, err := readNamespacePolicy(a.path)
+	if err != nil {
+		return a.loadFailed(err)
+	}
+	if len(next.ownNamespace) > 0 && a.namespaces == nil && a.namespaceClient != nil {
+		if err := a.startNamespaceWatch(); err != nil {
+			a.fileInfo = nil
+			return a.loadFailed(err)
+		}
+	}
+	a.allowed, a.ownNamespace, a.loadErr = next.allowed, next.ownNamespace, nil
+	slog.Info("loaded namespace authorization policy", slog.String("file", a.path))
+	return nil
+}
+
+func (a *NamespaceAuthorizer) loadFailed(err error) error {
+	if a.allowed != nil && (a.loadErr == nil || a.loadErr.Error() != err.Error()) {
+		slog.Error("namespace policy file failed to load, keeping the last policy that loaded", slog.String("file", a.path), slog.Any("err", err))
+	}
+	a.loadErr = err
+	return err
+}
+
+// LoadError reports the failure loading the current policy file, if any.
+func (a *NamespaceAuthorizer) LoadError() error {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.reloadLocked()
 }
 
 // newNamespaceAuthorizer builds an authorizer over a parsed policy file,
@@ -208,14 +269,30 @@ const namespaceSyncTimeout = time.Minute
 // It does nothing when no policy selects namespaces, so a policy file without
 // one needs no access to namespaces.
 func (a *NamespaceAuthorizer) WatchNamespaces(ctx context.Context, client kubernetes.Interface) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.namespaceContext, a.namespaceClient = ctx, client
 	if len(a.ownNamespace) == 0 {
 		return nil
 	}
-	factory := informers.NewSharedInformerFactory(client, 0)
+	return a.startNamespaceWatch()
+}
+
+func (a *NamespaceAuthorizer) startNamespaceWatch() error {
+	if a.namespaces != nil {
+		return nil
+	}
+	watchContext, stopWatch := context.WithCancel(a.namespaceContext)
+	defer func() {
+		if a.namespaces == nil {
+			stopWatch()
+		}
+	}()
+	factory := informers.NewSharedInformerFactory(a.namespaceClient, 0)
 	namespaces := factory.Core().V1().Namespaces()
 	informer := namespaces.Informer()
-	factory.Start(ctx.Done())
-	syncCtx, cancel := context.WithTimeout(ctx, namespaceSyncTimeout)
+	factory.Start(watchContext.Done())
+	syncCtx, cancel := context.WithTimeout(watchContext, namespaceSyncTimeout)
 	defer cancel()
 	if !cache.WaitForCacheSync(syncCtx.Done(), informer.HasSynced) {
 		return fmt.Errorf("namespace cache did not sync within %s", namespaceSyncTimeout)
@@ -229,6 +306,12 @@ func (a *NamespaceAuthorizer) WatchNamespaces(ctx context.Context, client kubern
 // ownNamespaceSelector policies it matches now. The cache holds the labels of
 // its last watch event: while it cannot watch, a label change is not seen.
 func (a *NamespaceAuthorizer) grantsFor(atespace, namespace string) []grant {
+	if a == nil {
+		return nil
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_ = a.reloadLocked()
 	// Clipped so the append below allocates instead of writing into the
 	// policy's own slice, which concurrent requests share.
 	grants := slices.Clip(a.allowed[atespace][namespace])
@@ -265,6 +348,9 @@ func (a *NamespaceAuthorizer) Grants() map[string][]string {
 	if a == nil {
 		return nil
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_ = a.reloadLocked()
 	sets := make(map[string]map[string]bool, len(a.allowed))
 	add := func(atespace, namespace string) {
 		if sets[atespace] == nil {
@@ -291,7 +377,7 @@ func (a *NamespaceAuthorizer) Grants() map[string][]string {
 		for ns := range namespaces {
 			list = append(list, ns)
 		}
-		sort.Strings(list)
+		slices.Sort(list)
 		out[atespace] = list
 	}
 	return out
@@ -311,6 +397,9 @@ func (a *NamespaceAuthorizer) GrantDetails() map[string][]NamespaceGrant {
 	if a == nil {
 		return nil
 	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	_ = a.reloadLocked()
 	out := make(map[string][]NamespaceGrant, len(a.allowed))
 	add := func(atespace, namespace string, g grant) {
 		var matchLabels map[string]string
