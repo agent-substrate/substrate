@@ -247,9 +247,10 @@ with backoff for up to 60 seconds. A first attempt that fails with any other err
 retried once. An actor's first attempt is the `DeleteActor` row (with its `DeleteActor_rtt`),
 so `DeleteActor` has at most one request per actor and its failure ratio is the share of
 deletes that failed the first time. A retry that succeeds is a `DeleteActorRetry` success,
-which carries that delete's latency. A failed retry is recorded in Prometheus only, so it
-does not count against the run's failure ratio, and an actor the client gives up on is one
-`DeleteActorGiveUp` failure. While a delete is retried, its user starts no new task.
+whose latency is the total time from the first attempt to that retry. A failed retry is
+recorded in Prometheus only with that attempt's latency, so it does not count against the
+run's failure ratio, and an actor the client gives up on is one `DeleteActorGiveUp` failure.
+While a delete is retried, its user starts no new task.
 
 Once boomer starts to quit, sweperf records its samples in Prometheus only: boomer stops
 draining its stats channel then, and a send to it would block. Those samples never reach

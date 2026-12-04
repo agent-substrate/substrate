@@ -715,6 +715,9 @@ func (r *sweperfRuntime) deleteWithRetry(ctx context.Context, u *sweperfUser) er
 	for attempt := 1; ; attempt++ {
 		err := r.deleteOnce(ctx, u, attempt > 1)
 		if err == nil {
+			if attempt > 1 {
+				bmetrics.RecordSuccess("grpc", deleteActorRetryMetric, u.userClass, time.Since(start), 0)
+			}
 			r.liveActors.Add(-1)
 			return nil
 		}
@@ -750,9 +753,11 @@ func (r *sweperfRuntime) deleteWithRetry(ctx context.Context, u *sweperfUser) er
 	}
 }
 
-// deleteOnce makes one DeleteActor attempt: the first on the DeleteActor row,
-// a retry on DeleteActorRetry. Once shutdown has begun, the attempt holds one
-// of shutdownSlots.
+// deleteOnce makes one DeleteActor attempt. The first attempt goes through
+// tracedCall on DeleteActor. A failed retry records that attempt's latency in
+// Prometheus only on DeleteActorRetry; deleteWithRetry records a successful
+// retry with the total elapsed time from the first attempt. Once shutdown has
+// begun, the attempt holds one of shutdownSlots.
 func (r *sweperfRuntime) deleteOnce(ctx context.Context, u *sweperfUser, retry bool) error {
 	r.mu.Lock()
 	stopping := r.stopping
@@ -776,11 +781,8 @@ func (r *sweperfRuntime) deleteOnce(ctx context.Context, u *sweperfUser, retry b
 	start := time.Now()
 	var tr metadata.MD
 	err := u.deleteRPC(ctx, &tr)
-	latency, _ := boomerutil.ElapsedFromMD(tr, ateinterceptors.ServerElapsedTrailer, time.Since(start))
-	switch {
-	case err == nil:
-		bmetrics.RecordSuccess("grpc", deleteActorRetryMetric, u.userClass, latency, 0)
-	case !canceled(ctx):
+	if err != nil && !canceled(ctx) {
+		latency, _ := boomerutil.ElapsedFromMD(tr, ateinterceptors.ServerElapsedTrailer, time.Since(start))
 		bmetrics.RecordPromFailure("grpc", deleteActorRetryMetric, u.userClass, latency)
 	}
 	return err

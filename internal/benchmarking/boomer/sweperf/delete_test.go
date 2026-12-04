@@ -21,11 +21,14 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/ateinterceptors"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/boomerutil"
+	"go.ate.dev/substrate/internal/benchmarking/boomer/userclass"
+	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -231,4 +234,35 @@ func TestShutdownWaitsForIterationPastInflightWaitCap(t *testing.T) {
 	if end["actors_left"] != 0.0 {
 		t.Errorf("shutdown finished with actors_left = %v, want 0", end["actors_left"])
 	}
+}
+
+func TestDeleteRetrySuccessRecordsTotalWallTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fakeCtrl := &fakeControlClient{}
+		failDeletes(fakeCtrl, 2, status.Error(codes.Aborted, "busy"))
+		cfg := &userclass.Config{
+			APIStub:  trailerDeletes{fakeCtrl},
+			Atespace: "benchmark-test",
+			Tracer:   otel.Tracer("test-sweperf"),
+		}
+		r := newSweperfRuntime(cfg)
+		u := &sweperfUser{cfg: cfg, actorName: "act-1", userClass: sweperfUserClass}
+
+		before := readStats(t)
+		if err := r.deleteWithRetry(context.Background(), u); err != nil {
+			t.Fatalf("deleteWithRetry = %v, want nil", err)
+		}
+
+		// Two failed attempts sleep 100ms + 200ms = 300ms before the third succeeds.
+		wantTotalMs := float64((deleteRetryInitialBackoff + 2*deleteRetryInitialBackoff).Milliseconds())
+		gotOK := recordedSince(t, before, deleteActorRetryMetric, "success")
+		if gotOK.count != 1 || gotOK.sumMs < wantTotalMs {
+			t.Errorf("%s success = %+v, want count=1 and sumMs>=%v", deleteActorRetryMetric, gotOK, wantTotalMs)
+		}
+		// The failed retry (attempt 2) keeps its per-attempt 5ms server trailer latency.
+		gotFail := recordedSince(t, before, deleteActorRetryMetric, "failure")
+		if gotFail.count != 1 || gotFail.sumMs != 5 {
+			t.Errorf("%s failure = %+v, want count=1 and sumMs=5", deleteActorRetryMetric, gotFail)
+		}
+	})
 }
