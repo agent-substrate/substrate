@@ -4202,7 +4202,7 @@ func (x *Container) GetResources() *ResourceRequirements {
 }
 
 // SecurityContext holds security settings for a container's process,
-// modeling a subset of the Kubernetes container securityContext.
+// modeled on the Kubernetes securityContext.
 //
 // +k8s:customValidation # run_as_non_root forbids run_as_user 0
 type SecurityContext struct {
@@ -4225,8 +4225,8 @@ type SecurityContext struct {
 	// the group the image's `USER` or `run_as_user` would give it.
 	//
 	// Without `run_as_user`, the uid still comes from the image's `USER`, or is
-	// root when the image sets none. A group set here adds no memberships from
-	// the image's `/etc/group`.
+	// root when the image sets none. As in Kubernetes, the uid keeps its
+	// memberships from the image's `/etc/group`.
 	//
 	// +k8s:optional
 	// +k8s:minimum=0

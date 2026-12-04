@@ -260,8 +260,8 @@ func TestTemplateUserOverridesImageUser(t *testing.T) {
 	if got.UID != nonrootID || got.GID != runAsGroup {
 		t.Errorf("process runs as %d:%d, want %d:%d from runAsUser and runAsGroup", got.UID, got.GID, nonrootID, runAsGroup)
 	}
-	// Linux may list the primary group among the supplementary ones. An
-	// explicit runAsGroup adds no memberships from /etc/group.
+	// Linux may list the primary group among the supplementary ones. The
+	// image's /etc/group lists 65532 in no other group.
 	if !slices.Contains(got.Groups, supplementalGroup) || slices.ContainsFunc(got.Groups, func(g int) bool { return g != runAsGroup && g != supplementalGroup }) {
 		t.Errorf("supplementary groups = %v, want %d and at most %d besides", got.Groups, supplementalGroup, runAsGroup)
 	}

@@ -358,7 +358,7 @@ These fields override the image's `USER`, resolved against the image's `/etc/pas
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `securityContext.runAsUser` | `int32` | Optional. Process uid (`0` is root). Replaces the image's `USER` and its group, taking its login group and `/etc/group` memberships (or gid 0 without a passwd entry). |
-| `securityContext.runAsGroup` | `int32` | Optional. Primary gid. Adds no memberships from `/etc/group`. |
+| `securityContext.runAsGroup` | `int32` | Optional. Primary gid. Unlike a group in the image's `USER`, it keeps the uid's `/etc/group` memberships, as in Kubernetes. |
 | `securityContext.supplementalGroups` | `[]int32` | Optional. Up to 64 gids added to the supplementary groups. |
 | `securityContext.runAsNonRoot` | `bool` | Optional. Fails `Run`/`Restore` on uid 0, and rejects `runAsUser: 0` at admission. |
 
