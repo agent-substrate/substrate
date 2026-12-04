@@ -41,6 +41,7 @@ type Options struct {
 	CordonSystemInfraComponents    bool
 	FakeDataPlane                  bool
 	E2ETuning                      bool
+	Pprof                          string
 	AdditionalEgressExtprocService string
 	EgressUpstreamCABundle         string
 	CredentialProvider             string
@@ -90,6 +91,7 @@ func optionsFlagSet(opts Options) (*pflag.FlagSet, error) {
 		{"atenet-dataplane", opts.Router},
 		{"rollout-timeout", opts.RolloutTimeout},
 		{"cluster-size", opts.ClusterSize},
+		{"pprof", opts.Pprof},
 		{"experimental-additional-egress-extproc-service", opts.AdditionalEgressExtprocService},
 		{"egress-upstream-ca-bundle-configmap", opts.EgressUpstreamCABundle},
 		{"credential-provider", opts.CredentialProvider},
