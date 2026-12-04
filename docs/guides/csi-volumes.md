@@ -132,7 +132,10 @@ New files get the process's umask, `022` by default, so other users in the group
 The volume is provisioned on the actor's first resume. From then on each entry
 of the actor's `status.externalVolumes[]` references an
 `ExternalVolume` in the actor's atespace through `externalVolume`, and that
-`ExternalVolume` carries the CSI handle under `status.csi`:
+`ExternalVolume` carries the CSI handle under `status.csi`. Its
+`status.managementMode` says Substrate manages the volume, and
+`status.ownerActor` and `status.ownerActorUid` name the actor it was
+provisioned for:
 
 ```bash
 kubectl ate get actor producer-42 -a ate-demo -o json \

@@ -86,6 +86,21 @@ func bareRecord(name string) *ateapi.ExternalVolume {
 	return &ateapi.ExternalVolume{Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: name}}
 }
 
+// managedRecord is the ExternalVolume that recordActorVolumes creates for
+// actor: managed, owned by the actor, with csi as its CSI volume. csi is nil
+// until the volume is provisioned.
+func managedRecord(actor *ateapi.Actor, name string, csi *ateapi.CsiVolumeStatus) *ateapi.ExternalVolume {
+	return &ateapi.ExternalVolume{
+		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: name},
+		Status: &ateapi.ExternalVolumeStatus{
+			Csi:            csi,
+			ManagementMode: ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
+			OwnerActor:     &ateapi.ObjectRef{Atespace: actor.GetMetadata().GetAtespace(), Name: actor.GetMetadata().GetName()},
+			OwnerActorUid:  actor.GetMetadata().GetUid(),
+		},
+	}
+}
+
 // recordedVolume is the actor's status entry for the template volume name,
 // referencing the ExternalVolume the server derives for it.
 func recordedVolume(actor *ateapi.Actor, name string) *ateapi.ActorExternalVolume {
@@ -242,13 +257,13 @@ func TestRecordActorVolumes(t *testing.T) {
 			name:        "volume without a record gets one and references it",
 			volumes:     []*ateapi.ActorExternalVolume{{Name: "data-vol"}},
 			wantRes:     []*ateapi.ActorExternalVolume{recordedVolume(base, "data-vol")},
-			wantRecords: []*ateapi.ExternalVolume{bareRecord(dataRecord)},
+			wantRecords: []*ateapi.ExternalVolume{managedRecord(base, dataRecord, nil)},
 		},
 		{
 			name:        "volume that references a record is left alone",
 			volumes:     []*ateapi.ActorExternalVolume{kept, {Name: "data-vol"}},
 			wantRes:     []*ateapi.ActorExternalVolume{kept, recordedVolume(base, "data-vol")},
-			wantRecords: []*ateapi.ExternalVolume{bareRecord(dataRecord)},
+			wantRecords: []*ateapi.ExternalVolume{managedRecord(base, dataRecord, nil)},
 		},
 		{
 			// A crash between the record's write and the actor's leaves the
@@ -356,11 +371,11 @@ func TestProvisionActorVolumes(t *testing.T) {
 		{
 			name:        "volume is provisioned and recorded with the driver's volume context",
 			volumes:     []string{"data-vol"},
-			records:     []*ateapi.ExternalVolume{bareRecord(dataRecord)},
+			records:     []*ateapi.ExternalVolume{managedRecord(base, dataRecord, nil)},
 			parameters:  parameters,
 			wantRes:     []actorVolume{{name: "data-vol", csi: &ateapi.CsiVolumeStatus{VolumeId: dataVolumeID, DriverName: "mock-standard", VolumeContext: parameters}}},
 			wantCreates: 1,
-			wantRecords: []*ateapi.ExternalVolume{externalVolumeRecord(dataRecord, "mock-standard", dataVolumeID, parameters)},
+			wantRecords: []*ateapi.ExternalVolume{managedRecord(base, dataRecord, &ateapi.CsiVolumeStatus{VolumeId: dataVolumeID, DriverName: "mock-standard", VolumeContext: parameters})},
 		},
 		{
 			name:        "recorded volume is not created again",

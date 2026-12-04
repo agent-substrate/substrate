@@ -44,7 +44,8 @@ func provisionedExternalVolume(t *testing.T, actor *ateapi.Actor) *ateapi.Object
 
 // Gets the external volume that ate-api recorded for a running actor whose
 // template has an external volume. It returns the volume, in the actor's
-// atespace, with the CSI driver and the ID of the provisioned volume.
+// atespace, with the CSI driver and the ID of the provisioned volume, marked
+// managed and owned by the actor.
 func TestGetExternalVolume(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t, harness.WithPreviewClient())
@@ -60,10 +61,15 @@ func TestGetExternalVolume(t *testing.T) {
 	}
 	want := &ateapi.ExternalVolume{
 		Metadata: &ateapi.ResourceMetadata{Atespace: atespace, Name: ref.GetName()},
-		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{
-			VolumeId:   "vol-substrate-" + actor.GetMetadata().GetUid() + "-data",
-			DriverName: h.Volumes.Driver(),
-		}},
+		Status: &ateapi.ExternalVolumeStatus{
+			Csi: &ateapi.CsiVolumeStatus{
+				VolumeId:   "vol-substrate-" + actor.GetMetadata().GetUid() + "-data",
+				DriverName: h.Volumes.Driver(),
+			},
+			ManagementMode: ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
+			OwnerActor:     harness.ActorRef(actor),
+			OwnerActorUid:  actor.GetMetadata().GetUid(),
+		},
 	}
 	if diff := cmp.Diff(want, got, protocmp.Transform(), ignoreCreatedMetadata); diff != "" {
 		t.Errorf("GetExternalVolume (-want +got):\n%s", diff)

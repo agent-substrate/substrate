@@ -125,7 +125,14 @@ func recordActorVolumes(ctx context.Context, volumeStore externalVolumeStore, ac
 			continue
 		}
 		volumeRef := provisionedExternalVolumeRef(actor, vol.GetName())
-		record := &ateapi.ExternalVolume{Metadata: &ateapi.ResourceMetadata{Atespace: volumeRef.Atespace, Name: volumeRef.Name}}
+		record := &ateapi.ExternalVolume{
+			Metadata: &ateapi.ResourceMetadata{Atespace: volumeRef.Atespace, Name: volumeRef.Name},
+			Status: &ateapi.ExternalVolumeStatus{
+				ManagementMode: ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
+				OwnerActor:     &ateapi.ObjectRef{Atespace: actor.GetMetadata().GetAtespace(), Name: actor.GetMetadata().GetName()},
+				OwnerActorUid:  actor.GetMetadata().GetUid(),
+			},
+		}
 		_, err := volumeStore.CreateExternalVolume(ctx, record)
 		if errors.Is(err, store.ErrAlreadyExists) {
 			// Only a record this actor left behind is reused. That one has no
@@ -228,7 +235,10 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, s
 			return nil, resources.ToInternalError(errs)
 		}
 		_, err = volumeStore.UpdateExternalVolume(ctx, volumeRef, store.PreconditionFrom(record), func(toUpdate *ateapi.ExternalVolume) error {
-			toUpdate.Status = &ateapi.ExternalVolumeStatus{Csi: csi}
+			if toUpdate.Status == nil {
+				toUpdate.Status = &ateapi.ExternalVolumeStatus{}
+			}
+			toUpdate.Status.Csi = csi
 			return nil
 		})
 		if errors.Is(err, store.ErrVolumeRegistered) {

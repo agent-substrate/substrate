@@ -1276,6 +1276,45 @@ message ExternalVolumeStatus {
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
   CsiVolumeStatus csi = 1;
+
+  // `management_mode` says whether Substrate manages the storage volume. Set
+  // when the ExternalVolume is created, then never changed.
+  //
+  // +k8s:required
+  // +k8s:minimum=1
+  // +k8s:maximum=2 # keep this in sync with the ExternalVolumeManagementMode enum
+  // +k8s:update=NoModify
+  ExternalVolumeManagementMode management_mode = 2;
+
+  // `owner_actor` is the Actor a managed volume was provisioned for. Unset on
+  // an unmanaged volume. Set when the ExternalVolume is created, then never
+  // changed.
+  //
+  // +k8s:optional
+  // +k8s:subfield(atespace)=+k8s:required
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  ObjectRef owner_actor = 3;
+
+  // `owner_actor_uid` is the UID of `owner_actor`. It tells that Actor apart
+  // from a later one of the same name.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  string owner_actor_uid = 4;
+}
+
+// ExternalVolumeManagementMode says who manages an ExternalVolume's storage
+// volume.
+enum ExternalVolumeManagementMode {
+  EXTERNAL_VOLUME_MANAGEMENT_MODE_UNSPECIFIED = 0;
+  // Substrate provisioned the storage volume and deletes it with its owner.
+  EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED = 1;
+  // The storage volume exists outside Substrate, which never deletes it.
+  EXTERNAL_VOLUME_MANAGEMENT_MODE_UNMANAGED = 2;
+  // Keep this in sync with ExternalVolumeStatus.management_mode's maximum.
 }
 
 // CsiVolumeStatus is the CSI volume backing an ExternalVolume.

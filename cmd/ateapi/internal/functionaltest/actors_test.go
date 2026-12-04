@@ -1833,7 +1833,8 @@ func TestResumeActor_WithVolume(t *testing.T) {
 
 // Resumes an actor whose template has an external volume. The actor's status
 // names an ExternalVolume in the actor's atespace that records the volume's
-// ID and driver. Deleting the actor succeeds (OK), and getting that
+// ID and driver, and is marked managed and owned by the actor. Deleting the
+// actor succeeds (OK), and getting that
 // ExternalVolume then fails with NOT_FOUND. The resume retries while ate-api
 // catches up.
 func TestResumeActor_RecordsExternalVolume(t *testing.T) {
@@ -1859,10 +1860,15 @@ func TestResumeActor_RecordsExternalVolume(t *testing.T) {
 	}
 	want := &ateapi.ExternalVolume{
 		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: recordRef.GetName()},
-		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{
-			VolumeId:   "vol-substrate-" + resp.GetActor().GetMetadata().GetUid() + "-data",
-			DriverName: h.Volumes.Driver(),
-		}},
+		Status: &ateapi.ExternalVolumeStatus{
+			Csi: &ateapi.CsiVolumeStatus{
+				VolumeId:   "vol-substrate-" + resp.GetActor().GetMetadata().GetUid() + "-data",
+				DriverName: h.Volumes.Driver(),
+			},
+			ManagementMode: ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
+			OwnerActor:     ref,
+			OwnerActorUid:  resp.GetActor().GetMetadata().GetUid(),
+		},
 	}
 	if diff := cmp.Diff(want, record, protocmp.Transform(), ignoreCreatedMetadata); diff != "" {
 		t.Errorf("ExternalVolume of the provisioned volume (-want +got):\n%s", diff)
@@ -1967,8 +1973,9 @@ func TestResumeActor_VolumeAttachFails(t *testing.T) {
 
 // Resumes an actor whose template has two external volumes while the volume
 // plugin fails the second CreateVolume. The request fails with INTERNAL, and
-// the actor stays SUSPENDED, naming an ExternalVolume for each volume. Only the
-// first one records a CSI volume. Deleting the actor succeeds (OK) and leaves
+// the actor stays SUSPENDED, naming an ExternalVolume for each volume. Both are
+// managed and owned by the actor, and only the first records a CSI volume.
+// Deleting the actor succeeds (OK) and leaves
 // the volume plugin with no volumes and the atespace with no ExternalVolumes.
 // The resume retries while ate-api catches up.
 func TestResumeActor_VolumeCreateFailsThenDelete(t *testing.T) {
@@ -2006,11 +2013,20 @@ func TestResumeActor_VolumeCreateFailsThenDelete(t *testing.T) {
 	if len(volumes) != 2 || volumes[0].GetExternalVolume() == nil || volumes[1].GetExternalVolume() == nil {
 		t.Fatalf("actor volumes after a failed CreateVolume = %v, want two that each name an ExternalVolume", volumes)
 	}
+	managed := func(csi *ateapi.CsiVolumeStatus) *ateapi.ExternalVolumeStatus {
+		return &ateapi.ExternalVolumeStatus{
+			Csi:            csi,
+			ManagementMode: ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
+			OwnerActor:     ref,
+			OwnerActorUid:  actor.GetMetadata().GetUid(),
+		}
+	}
 	wantRecords := &ateapi.ListExternalVolumesResponse{ExternalVolumes: []*ateapi.ExternalVolume{{
 		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: volumes[0].GetExternalVolume().GetName()},
-		Status:   &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{VolumeId: "vol-" + dataVolume, DriverName: h.Volumes.Driver()}},
+		Status:   managed(&ateapi.CsiVolumeStatus{VolumeId: "vol-" + dataVolume, DriverName: h.Volumes.Driver()}),
 	}, {
 		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: volumes[1].GetExternalVolume().GetName()},
+		Status:   managed(nil),
 	}}}
 	listed, err := h.Control.ListExternalVolumes(t.Context(), &ateapi.ListExternalVolumesRequest{Atespace: as})
 	if err != nil {
