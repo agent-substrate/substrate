@@ -872,7 +872,7 @@ Relying parties find the signing keys through OpenID Connect Discovery at `<iss>
 *   **Request:** `actor`; `certificate_signing_request`, a DER-encoded CSR; and optional `options.uid`, which returns `ABORTED` if supplied and different from the actor's current UID. The signer checks the CSR's signature and uses only its public key.
 *   **Response:** `actor_certificates`, DER certificates with the leaf first, followed by any intermediates.
 
-The authorized egress gateway must connect with a verified client certificate; a bearer token is not enough. The leaf expires one hour after issuance, allows client authentication only, and carries the SPIFFE URI `spiffe://substrate-actor.local/actor/<atespace>/<name>`. It does not carry the `ActorIdentity` X.509 extension. After verifying the chain, authorize the expected actor URI SAN. The same CA also signs worker-for-actor certificates.
+The authorized egress gateway must connect with a verified client certificate; a bearer token is not enough. The leaf expires one hour after issuance, allows client authentication only, and carries the SPIFFE URI `spiffe://substrate-actor.local/actor/<atespace>/<name>`, and has the `EgressActorIdentity` X.509 extension (OID `1.3.6.1.4.1.11129.2.12.3`, a JSON object with `Atespace`, `ActorName`, and `ActorUid`). After verifying the chain, authorize the expected actor URI SAN. The same CA also signs worker-for-actor certificates, which carry the separate `ActorIdentity` extension instead.
 
 ---
 

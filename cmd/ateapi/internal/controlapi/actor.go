@@ -34,6 +34,7 @@ import (
 	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
+	"go.ate.dev/substrate/internal/substratex509"
 	"go.opentelemetry.io/otel/attribute"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/peer"
@@ -670,6 +671,18 @@ func (s *RPCService) MintActorCertificate(ctx context.Context, req *ateapi.MintA
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 		BasicConstraintsValid: true,
 		IsCA:                  false,
+	}
+
+	err = substratex509.AddEgressActorIdentityToCertificate(
+		&substratex509.EgressActorIdentity{
+			Atespace:  dbActor.GetMetadata().GetAtespace(),
+			ActorName: dbActor.GetMetadata().GetName(),
+			ActorUid:  dbActor.GetMetadata().GetUid(),
+		},
+		template,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("while adding Substrate extension: %w", err)
 	}
 
 	// Sign and return the actor cert.

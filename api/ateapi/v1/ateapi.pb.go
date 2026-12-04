@@ -7390,7 +7390,8 @@ type MintActorCertificateResponse struct {
 	// Response contains DER encoded certificates. The first entry is the leaf,
 	// followed by any intermediates in leaf-to-root order.
 	// The leaf expires one hour after issuance and allows only client authentication.
-	// It carries the URI SAN `spiffe://<trust-domain>/actor/<atespace>/<name>`.
+	// It carries the URI SAN `spiffe://<trust-domain>/actor/<atespace>/<name>`
+	// and the EgressActorIdentity extension with the actor's atespace, name, and UID.
 	ActorCertificates [][]byte `protobuf:"bytes,1,rep,name=actor_certificates,json=actorCertificates,proto3" json:"actor_certificates,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
