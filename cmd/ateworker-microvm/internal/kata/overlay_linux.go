@@ -35,6 +35,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -166,7 +167,13 @@ func StartVirtiofsd(ctx context.Context, o VirtiofsdOptions) (*child.Process, er
 	if err != nil {
 		return nil, fmt.Errorf("starting virtiofsd: %w", err)
 	}
-	if err := waitForSocket(ctx, o.SocketPath, virtiofsdSocketTimeout); err != nil {
+	if err := waitForSocket(ctx, o.SocketPath, virtiofsdSocketTimeout, proc.Done()); err != nil {
+		if errors.Is(err, errVirtiofsdExited) {
+			if tail := readLogTail(o.Log, virtiofsdLogTailBytes); tail != "" {
+				return nil, fmt.Errorf("virtiofsd exited (%s): %s", proc.Exit(), tail)
+			}
+			return nil, fmt.Errorf("virtiofsd exited (%s)", proc.Exit())
+		}
 		proc.Stop()
 		return nil, err
 	}
@@ -176,6 +183,9 @@ func StartVirtiofsd(ctx context.Context, o VirtiofsdOptions) (*child.Process, er
 const (
 	// virtiofsdSocketTimeout bounds how long we wait for virtiofsd to bind.
 	virtiofsdSocketTimeout = 10 * time.Second
+	// virtiofsdLogTailBytes caps how much of virtiofsd's log is included when
+	// it exits before binding its socket.
+	virtiofsdLogTailBytes = 4096
 	// socketPollInterval is how often we look for it. This sits on the restore
 	// path, ahead of the guest coming back, and virtiofsd binds in single-digit
 	// milliseconds — so the interval, not the work, decides what this costs. At
@@ -184,8 +194,39 @@ const (
 	socketPollInterval = 1 * time.Millisecond
 )
 
-// waitForSocket blocks until path exists, ctx is done, or timeout elapses.
-func waitForSocket(ctx context.Context, path string, timeout time.Duration) error {
+var errVirtiofsdExited = errors.New("virtiofsd exited before socket appeared")
+
+// readLogTail reads at most the last maxBytes from log when it is an *os.File.
+func readLogTail(log io.Writer, maxBytes int64) string {
+	f, ok := log.(*os.File)
+	if !ok || f == nil {
+		return ""
+	}
+	r, err := os.Open(f.Name())
+	if err != nil {
+		return ""
+	}
+	defer r.Close()
+	info, err := r.Stat()
+	if err != nil || info.Size() == 0 {
+		return ""
+	}
+	offset := int64(0)
+	if info.Size() > maxBytes {
+		offset = info.Size() - maxBytes
+	}
+	if _, err := r.Seek(offset, io.SeekStart); err != nil {
+		return ""
+	}
+	b, err := io.ReadAll(io.LimitReader(r, maxBytes))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// waitForSocket blocks until path exists, exited closes, ctx is done, or timeout elapses.
+func waitForSocket(ctx context.Context, path string, timeout time.Duration, exited <-chan struct{}) error {
 	deadline := time.Now().Add(timeout)
 	// One ticker rather than a timer per iteration: polling this finely, the
 	// allocations add up, and a ticker does not stretch the interval by however
@@ -200,6 +241,8 @@ func waitForSocket(ctx context.Context, path string, timeout time.Duration) erro
 			return fmt.Errorf("virtiofsd socket %q did not appear within %s", path, timeout)
 		}
 		select {
+		case <-exited:
+			return errVirtiofsdExited
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
