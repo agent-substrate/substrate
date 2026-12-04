@@ -86,6 +86,7 @@ func NewRPCService(
 	dialer *AteletDialer,
 	instruments *Instruments,
 	egressGatewayAddress string,
+	egressGatewayTrustBundle string,
 	volumePlugins map[string]volume.VolumePluginControlPlane,
 	objectStorePlugin objectstore.ControlProviderClient,
 	actorJWTIssuer string,
@@ -107,7 +108,7 @@ func NewRPCService(
 		actorIDJWTPool:      actorIDJWTPool,
 		gates:               gates,
 	}
-	s.actorWorkflow = NewActorWorkflow(impl, workerCache, dialer, storageClassLister, instruments, egressGatewayAddress, s, objectStorePlugin, gates)
+	s.actorWorkflow = NewActorWorkflow(impl, workerCache, dialer, storageClassLister, instruments, egressGatewayAddress, egressGatewayTrustBundle, s, objectStorePlugin, gates)
 	s.actorWorkflow.clusterSnapshotLocation = snapshotLocation
 	s.workerWorkflow = NewWorkerWorkflow(impl, dialer, gates)
 	return s, impl

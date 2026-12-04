@@ -86,9 +86,10 @@ var (
 	ingressRouterSPIFFEIDs   = pflag.StringSlice("ingress-router-spiffe-id", []string{installdefaults.RouterSPIFFEID(installdefaults.NamespaceFromPodEnv())}, "mTLS SPIFFE IDs of atenet-router and any other client that holds the ingress_router authz role, which resumes and lists actors. Repeat the flag for each ID.")
 	apiServerSidecarSPIFFEID = pflag.String("api-server-sidecar-spiffe-id", installdefaults.APIServerSPIFFEID(installdefaults.NamespaceFromPodEnv()), "mTLS SPIFFE ID of the ate-api-server pod, which its sidecars share. Holds the api_server_sidecar role, which reads actors so the objectstore control plugin can scope their storage credentials.")
 
-	actorIDJWTPoolFile          = pflag.String("actor-id-jwt-pool", "", "The file that contains the serialized JWT authority pool for signing actor JWTs")
-	actorJWTIssuer              = pflag.String("actor-jwt-issuer", "", "Issuer URL placed in the iss claim of actor JWTs. Relying parties fetch <issuer>/.well-known/openid-configuration to verify them. Must be https with no query or fragment. Required.")
-	defaultEgressGatewayAddress = pflag.String("default-egress-gateway-address", "", "Default address (host:port) of the egress PEP that each actor's atunnel dials. Sent on every atelet Run and Restore, so it takes effect at the actor's next activation. Empty leaves actors with no TCP egress.")
+	actorIDJWTPoolFile              = pflag.String("actor-id-jwt-pool", "", "The file that contains the serialized JWT authority pool for signing actor JWTs")
+	actorJWTIssuer                  = pflag.String("actor-jwt-issuer", "", "Issuer URL placed in the iss claim of actor JWTs. Relying parties fetch <issuer>/.well-known/openid-configuration to verify them. Must be https with no query or fragment. Required.")
+	defaultEgressGatewayAddress     = pflag.String("default-egress-gateway-address", "", "Default address (host:port) of the egress PEP that each actor's atunnel dials. Sent on every atelet Run and Restore, so it takes effect at the actor's next activation. Empty leaves actors with no TCP egress.")
+	defaultEgressGatewayTrustBundle = pflag.String("default-egress-gateway-trust-bundle", "", "ClusterTrustBundle that verifies the default egress PEP. Sent on every atelet Run and Restore. Empty keeps the worker's legacy trust bundle.")
 
 	actorIDCAPoolFile      = pflag.String("actor-id-ca-pool", "", "The file that contains the CA pool for signing actor JWTs")
 	podIdentityCACerts     = pflag.String("pod-identity-ca-certs", "", "The file that contains the pod-identity CA bundle, used both for verifying client certificates presented to the gRPC server and for verifying atelet serving certificates when dialing atelet. If empty, client-cert verification is disabled and atelet dials will fail.")
@@ -164,6 +165,9 @@ func main() {
 	// Restore; a value it would refuse must fail the rollout, not the actors.
 	if errs := resources.ValidateHostPort(field.NewPath("default-egress-gateway-address"), *defaultEgressGatewayAddress); len(errs) > 0 {
 		serverboot.Fatal(ctx, "Invalid --default-egress-gateway-address", errs.ToAggregate())
+	}
+	if len(*defaultEgressGatewayTrustBundle) > 253 {
+		serverboot.Fatal(ctx, "Invalid --default-egress-gateway-trust-bundle", errors.New("must be no longer than 253 characters"))
 	}
 	if *snapshotLocation != "" {
 		if err := resources.ValidateSnapshotLocation(*snapshotLocation); err != nil {
@@ -314,26 +318,27 @@ func main() {
 	cacheCtx, stopCaches := context.WithCancel(ctx)
 	defer stopCaches()
 	srv, err := server.New(cacheCtx, shutdownCtx, server.Config{
-		Store:                       persistence,
-		KubeClient:                  clientset,
-		AteletNamespace:             ateletNamespace,
-		AteletSPIFFEID:              ateletSPIFFEID,
-		AteletClientCredBundle:      *ateletClientCredBundle,
-		PodIdentityCACerts:          *podIdentityCACerts,
-		ServerCreds:                 serverCreds,
-		Authn:                       authCfg,
-		Authorizer:                  authorizer,
-		ObjectStorePlugin:           objectstore.NewControlProviderClient(objectStorePluginConn),
-		SnapshotLocation:            *snapshotLocation,
-		ActorJWTIssuer:              *actorJWTIssuer,
-		ActorJWTAuthorities:         actorIDJWTAuthorityPool,
-		ActorIDCAs:                  actorIDCAPool,
-		DefaultEgressGatewayAddress: *defaultEgressGatewayAddress,
-		TemplateResyncInterval:      *templateResyncInterval,
-		TemplateReconcilerWorkers:   *templateReconcilerWorkers,
-		IncludeErrorDebugInfo:       config.GetIncludeErrorDebugInfo(),
-		PreviewGates:                previewGates,
-		Meter:                       otel.Meter("ateapi"),
+		Store:                           persistence,
+		KubeClient:                      clientset,
+		AteletNamespace:                 ateletNamespace,
+		AteletSPIFFEID:                  ateletSPIFFEID,
+		AteletClientCredBundle:          *ateletClientCredBundle,
+		PodIdentityCACerts:              *podIdentityCACerts,
+		ServerCreds:                     serverCreds,
+		Authn:                           authCfg,
+		Authorizer:                      authorizer,
+		ObjectStorePlugin:               objectstore.NewControlProviderClient(objectStorePluginConn),
+		SnapshotLocation:                *snapshotLocation,
+		ActorJWTIssuer:                  *actorJWTIssuer,
+		ActorJWTAuthorities:             actorIDJWTAuthorityPool,
+		ActorIDCAs:                      actorIDCAPool,
+		DefaultEgressGatewayAddress:     *defaultEgressGatewayAddress,
+		DefaultEgressGatewayTrustBundle: *defaultEgressGatewayTrustBundle,
+		TemplateResyncInterval:          *templateResyncInterval,
+		TemplateReconcilerWorkers:       *templateReconcilerWorkers,
+		IncludeErrorDebugInfo:           config.GetIncludeErrorDebugInfo(),
+		PreviewGates:                    previewGates,
+		Meter:                           otel.Meter("ateapi"),
 	})
 	if err != nil {
 		serverboot.Fatal(ctx, "Failed to build the server", err)

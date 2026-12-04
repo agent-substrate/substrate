@@ -36,6 +36,7 @@ import (
 
 	"github.com/spf13/pflag"
 	"go.ate.dev/substrate/internal/egresspolicy"
+	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/substratex509"
@@ -374,7 +375,7 @@ func TestPrepareEgress(t *testing.T) {
 	tunnel := &Tunnel{}
 	actor := resources.ActorAttribution{Ref: resources.ActorRef{Atespace: "space", Name: "actor"}, UID: "uid"}
 
-	got, err := tunnel.PrepareEgress(context.Background(), actor, nil)
+	got, err := tunnel.PrepareEgress(context.Background(), actor, "activation", nil)
 	if err != nil || got != nil {
 		t.Errorf("PrepareEgress(nil gateway) = %v, %v; want nil, nil", got, err)
 	}
@@ -384,11 +385,42 @@ func TestPrepareEgress(t *testing.T) {
 		"unbalanced port": "[::1",
 	} {
 		t.Run(name, func(t *testing.T) {
-			got, err := tunnel.PrepareEgress(context.Background(), actor, &ateworkerpb.EgressGateway{Address: address})
+			got, err := tunnel.PrepareEgress(context.Background(), actor, "activation", &ateworkerpb.EgressGateway{Address: address})
 			if err == nil || got != nil {
 				t.Errorf("PrepareEgress(%q) = %v, %v; want an error", address, got, err)
 			}
 		})
+	}
+}
+
+func TestActorEgressTrustBundlePath(t *testing.T) {
+	oldActorsDir := nodepath.ActorsDir
+	nodepath.ActorsDir = t.TempDir()
+	t.Cleanup(func() { nodepath.ActorsDir = oldActorsDir })
+
+	const legacy = "/legacy/trust-bundle.pem"
+	if got, err := actorEgressTrustBundlePath("uid", "current", legacy); err != nil || got != legacy {
+		t.Fatalf("missing actor bundle = %q, %v; want %q, nil", got, err, legacy)
+	}
+	stalePath := nodepath.ActorEgressGatewayTrustBundlePath("uid", "previous")
+	if err := os.MkdirAll(filepath.Dir(stalePath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(stalePath, []byte("stale bundle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := actorEgressTrustBundlePath("uid", "current", legacy); err != nil || got != legacy {
+		t.Fatalf("previous activation bundle = %q, %v; want %q, nil", got, err, legacy)
+	}
+	path := nodepath.ActorEgressGatewayTrustBundlePath("uid", "current")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("bundle"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := actorEgressTrustBundlePath("uid", "current", legacy); err != nil || got != path {
+		t.Fatalf("projected actor bundle = %q, %v; want %q, nil", got, err, path)
 	}
 }
 

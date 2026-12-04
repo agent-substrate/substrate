@@ -103,7 +103,7 @@ func (h *Host) host(ctx context.Context, attribution resources.ActorAttribution,
 	if err := h.tunnel.Deactivate(ctx, attribution); err != nil {
 		return err
 	}
-	egress, err := h.tunnel.PrepareEgress(ctx, attribution, &ateworkerpb.EgressGateway{Address: gatewayAddress})
+	egress, err := h.tunnel.PrepareEgress(ctx, attribution, "benchmark", &ateworkerpb.EgressGateway{Address: gatewayAddress})
 	if err != nil {
 		return err
 	}

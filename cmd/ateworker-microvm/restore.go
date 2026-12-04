@@ -262,7 +262,7 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 	}
 
 	rr := s.resolveRuntime(p.assetPaths)
-	egress, err := s.tunnel.PrepareEgress(ctx, p.attribution(), p.egressGateway)
+	egress, err := s.tunnel.PrepareEgress(ctx, p.attribution(), p.activationUID, p.egressGateway)
 	if err != nil {
 		return err
 	}

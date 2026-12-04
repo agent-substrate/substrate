@@ -2211,7 +2211,14 @@ type EgressGateway struct {
 	// +k8s:required
 	// +k8s:maxLength=261 # a bracketed or 253-character host, ':' and a 5-digit port
 	// +k8s:customValidation # host:port shape
-	Address       string `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	Address string `protobuf:"bytes,1,opt,name=address,proto3" json:"address,omitempty"`
+	// trust_bundle names the ClusterTrustBundle that verifies the gateway's
+	// serving certificate. Empty when called by an older API server; atelet then
+	// leaves the worker on its legacy trust bundle.
+	//
+	// +k8s:optional
+	// +k8s:maxLength=253
+	TrustBundle   string `protobuf:"bytes,2,opt,name=trust_bundle,json=trustBundle,proto3" json:"trust_bundle,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2249,6 +2256,13 @@ func (*EgressGateway) Descriptor() ([]byte, []int) {
 func (x *EgressGateway) GetAddress() string {
 	if x != nil {
 		return x.Address
+	}
+	return ""
+}
+
+func (x *EgressGateway) GetTrustBundle() string {
+	if x != nil {
+		return x.TrustBundle
 	}
 	return ""
 }
@@ -4580,9 +4594,10 @@ const file_internal_proto_ateletpb_atelet_proto_rawDesc = "" +
 	" \x01(\v2\x1c.atelet.ResourceRequirementsR\tresources\x12D\n" +
 	"\x0fsandbox_runtime\x18\f \x01(\v2\x1b.atelet.ActorSandboxRuntimeR\x0esandboxRuntime\x12%\n" +
 	"\x0eactivation_uid\x18\r \x01(\tR\ractivationUidB\x11\n" +
-	"\x0f_egress_gateway\")\n" +
+	"\x0f_egress_gateway\"L\n" +
 	"\rEgressGateway\x12\x18\n" +
-	"\aaddress\x18\x01 \x01(\tR\aaddress\"k\n" +
+	"\aaddress\x18\x01 \x01(\tR\aaddress\x12!\n" +
+	"\ftrust_bundle\x18\x02 \x01(\tR\vtrustBundle\"k\n" +
 	"\fWorkloadSpec\x121\n" +
 	"\n" +
 	"containers\x18\x01 \x03(\v2\x11.atelet.ContainerR\n" +

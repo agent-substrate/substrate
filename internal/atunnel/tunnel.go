@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"os"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
@@ -229,12 +230,16 @@ type ActorEgress struct {
 
 // PrepareEgress mints the actor's certificate and builds its gateway client. A
 // nil gateway means the actor has no tunneled egress and yields a nil result.
-func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribution, gateway *ateworkerpb.EgressGateway) (*ActorEgress, error) {
+func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribution, activationUID string, gateway *ateworkerpb.EgressGateway) (*ActorEgress, error) {
 	if gateway == nil {
 		return nil, nil
 	}
 	if gateway.GetAddress() == "" {
 		return nil, fmt.Errorf("egress gateway address is required")
+	}
+	trustBundlePath, err := actorEgressTrustBundlePath(actor.UID, activationUID, t.cfg.EgressTrustBundle)
+	if err != nil {
+		return nil, err
 	}
 	serverName, _, err := net.SplitHostPort(gateway.GetAddress())
 	if err != nil {
@@ -262,13 +267,23 @@ func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribu
 		GatewayAddress:       gateway.GetAddress(),
 		ServerName:           serverName,
 		GetClientCertificate: certificateSource.GetClientCertificate,
-		TrustBundlePath:      t.cfg.EgressTrustBundle,
+		TrustBundlePath:      trustBundlePath,
 		DialControl:          linuxsys.TCPNotSentLowatControl(tcpNotSentLowat),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("while configuring actor egress client: %w", err)
 	}
 	return &ActorEgress{client: gatewayClient, certificateSource: certificateSource, expiresAt: expiresAt}, nil
+}
+
+func actorEgressTrustBundlePath(actorUID, activationUID, legacyPath string) (string, error) {
+	path := nodepath.ActorEgressGatewayTrustBundlePath(actorUID, activationUID)
+	if _, err := os.Stat(path); err == nil {
+		return path, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return "", fmt.Errorf("egress gateway trust bundle: %w", err)
+	}
+	return legacyPath, nil
 }
 
 // ActivateEgress starts tunneling the actor's outbound traffic. Call it before
