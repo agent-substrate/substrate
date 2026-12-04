@@ -149,15 +149,14 @@ Deleting the actor deletes the volume and its record, once every
 #### Upgrading from 1.0
 
 Release 1.0 kept a volume's CSI handle on the actor. Later releases keep it on
-the `ExternalVolume`, and the two store an actor's external volumes
-differently. Neither reads the other's:
+the `ExternalVolume`, and the two store an actor's external volumes in
+different fields. Each reads the other's actors as having no external volumes:
 
-* A later release reads a 1.0 actor's volumes as one entry with an unusable
-  name. The actor cannot be resumed, and deleting it leaves its volumes in the
-  storage system.
-* Release 1.0 misreads an actor that a later release gave external volumes.
-  For most volume names it cannot read the actor at all, so every call on that
-  actor fails, including delete.
+* On a later release, a 1.0 actor that mounts an external volume cannot be
+  resumed, and deleting it leaves its volumes in the storage system.
+* On release 1.0, deleting an actor that a later release gave external volumes
+  leaves its volumes in the storage system. It also leaves their
+  `ExternalVolume` records, which keep the atespace from being deleted.
 
 So when you upgrade from 1.0 with the `ExternalVolumes` preview gate on:
 
@@ -168,8 +167,6 @@ So when you upgrade from 1.0 with the `ExternalVolumes` preview gate on:
    finished rolling (step 4a of the [upgrade runbook](upgrade.md)). Until
    then a request can reach a replica of either release.
 3. Before a rollback to 1.0, delete the actors with external volumes again.
-   Otherwise 1.0 cannot delete them, and their `ExternalVolume` records keep
-   their atespace from being deleted.
 
 ---
 

@@ -1012,10 +1012,14 @@ message ActorStatus {
   // +k8s:maxItems=32 # matches the template's volumes bound
   // +k8s:listType=map
   // +k8s:listMapKey=name
-  repeated ActorExternalVolume external_volumes = 3 [ (field).preview_gate = {
+  repeated ActorExternalVolume external_volumes = 8 [ (field).preview_gate = {
     name : "ExternalVolumes"
     allow_when_disabled : true
   } ];
+
+  // Release 1.0 stored an actor's external volumes in field 3, in another
+  // shape.
+  reserved 3;
 
   // crash records why and when the Actor entered CRASHED. It is set with the
   // CRASHED state and cleared when a revert returns the Actor to SUSPENDED.
@@ -1284,7 +1288,7 @@ message ExternalVolumeStatus {
   // +k8s:minimum=1
   // +k8s:maximum=2 # keep this in sync with the ExternalVolumeManagementMode enum
   // +k8s:update=NoModify
-  ExternalVolumeManagementMode management_mode = 2;
+  ExternalVolumeManagementMode management_mode = 5;
 
   // `owner_actor` is the Actor a managed volume was provisioned for. Unset
   // when the volume is not owned by an actor (e.g. an unmanaged volume).
@@ -1294,7 +1298,7 @@ message ExternalVolumeStatus {
   // +k8s:subfield(atespace)=+k8s:required
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
-  ObjectRef owner_actor = 3;
+  ObjectRef owner_actor = 6;
 
   // `owner_actor_uid` is the UID of `owner_actor`. It tells that Actor apart
   // from a later one of the same name.
@@ -1303,7 +1307,11 @@ message ExternalVolumeStatus {
   // +k8s:format=k8s-uuid
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
-  string owner_actor_uid = 4;
+  string owner_actor_uid = 7;
+
+  // Release 1.0 used fields 2 to 4 in a message of this name, the actor's
+  // entry for an external volume.
+  reserved 2, 3, 4;
 }
 
 // ExternalVolumeManagementMode says who manages an ExternalVolume's storage
