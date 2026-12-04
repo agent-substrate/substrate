@@ -621,6 +621,12 @@ func TestScopeCheckCache_HitInvalidationExpiryAndIsolation(t *testing.T) {
 	if err := auth1.Check(aliceCtx, RelationCanUpdate, ActorObject("team-cache", "actor-0")); err != nil {
 		t.Fatalf("initial Check(actor-0) failed: %v", err)
 	}
+	// Let OpenFGA's short-circuited Union branch goroutines from actor-0 unwind
+	// before zeroing the pool-wide SQL counter.
+	for settleDeadline := time.Now().Add(time.Second); tracedPool.Stat().AcquiredConns() > 0 && time.Now().Before(settleDeadline); {
+		time.Sleep(time.Millisecond)
+	}
+	time.Sleep(20 * time.Millisecond)
 
 	// Checks across 50 distinct new actor names in team-cache must be served
 	// entirely from the scope cache with zero PostgreSQL queries.

@@ -15,7 +15,9 @@
 package authz
 
 import (
+	"container/list"
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -28,7 +30,11 @@ import (
 )
 
 const (
-	maxScopeCacheEntries = 4096
+	maxPositiveScopeCacheEntries = 4096
+	maxNegativeScopeCacheEntries = 4096
+	// defaultScopeProbeTimeout bounds a coalesced singleflight scope probe so
+	// a stalled OpenFGA/PostgreSQL check cannot hold waiters indefinitely.
+	defaultScopeProbeTimeout = 10 * time.Second
 	// scopeProbeSuffix is an underscore-delimited sentinel resource name used
 	// to probe whether a caller's permission holds across an entire atespace or
 	// global scope. Underscores are rejected in resource names, so no stored
@@ -63,10 +69,79 @@ type scopeFlightKey struct {
 	generation uint64
 }
 
-type scopeCheckEntry struct {
+type scopeLRUEntry struct {
+	key        scopeCheckKey
 	generation uint64
 	expiresAt  time.Time
-	allowed    bool
+}
+
+// scopeLRU is a bounded O(1) LRU cache for scope-level authorization decisions.
+// Callers must hold Authorizer.scopeMu.
+type scopeLRU struct {
+	cap     int
+	entries map[scopeCheckKey]*list.Element
+	order   list.List // front = most recently used, back = least recently used
+}
+
+func (c *scopeLRU) len() int {
+	return len(c.entries)
+}
+
+func (c *scopeLRU) get(key scopeCheckKey, gen uint64, now time.Time) bool {
+	elem, ok := c.entries[key]
+	if !ok {
+		return false
+	}
+	entry := elem.Value.(*scopeLRUEntry)
+	if entry.generation != gen || !now.Before(entry.expiresAt) {
+		c.order.Remove(elem)
+		delete(c.entries, key)
+		return false
+	}
+	c.order.MoveToFront(elem)
+	return true
+}
+
+func (c *scopeLRU) put(key scopeCheckKey, gen uint64, expiresAt time.Time, capacity int) {
+	if capacity <= 0 {
+		return
+	}
+	if c.entries == nil {
+		c.cap = capacity
+		c.entries = make(map[scopeCheckKey]*list.Element, min(capacity, 64))
+	}
+	if elem, ok := c.entries[key]; ok {
+		entry := elem.Value.(*scopeLRUEntry)
+		entry.generation = gen
+		entry.expiresAt = expiresAt
+		c.order.MoveToFront(elem)
+		return
+	}
+	if len(c.entries) >= c.cap {
+		if tail := c.order.Back(); tail != nil {
+			evicted := tail.Value.(*scopeLRUEntry)
+			delete(c.entries, evicted.key)
+			evicted.key = key
+			evicted.generation = gen
+			evicted.expiresAt = expiresAt
+			c.order.MoveToFront(tail)
+			c.entries[key] = tail
+			return
+		}
+	}
+	elem := c.order.PushFront(&scopeLRUEntry{
+		key:        key,
+		generation: gen,
+		expiresAt:  expiresAt,
+	})
+	c.entries[key] = elem
+}
+
+func (c *scopeLRU) delete(key scopeCheckKey) {
+	if elem, ok := c.entries[key]; ok {
+		c.order.Remove(elem)
+		delete(c.entries, key)
+	}
 }
 
 // Authorizer is the read-only policy decision point that evaluates runtime
@@ -95,17 +170,22 @@ type Authorizer struct {
 	// limited to its own relations, so it doesn't delete them.
 	systemPrincipals map[string][]string
 
-	cache      *checkCache
-	scopeMu    sync.RWMutex
-	scopeCache map[scopeCheckKey]scopeCheckEntry
-	flightMu   sync.Mutex
-	flights    map[scopeFlightKey]*scopeFlight
+	cache         *checkCache
+	scopeMu       sync.Mutex
+	posScopeCache scopeLRU
+	negScopeCache scopeLRU
+	flightMu      sync.Mutex
+	flights       map[scopeFlightKey]*scopeFlight
+	// scopeProbeTimeout overrides defaultScopeProbeTimeout in unit tests.
+	scopeProbeTimeout time.Duration
 	// checkRawOverride is set only by unit tests to inject a deterministic probe.
 	checkRawOverride func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error)
 }
 
 type scopeFlight struct {
 	done    chan struct{}
+	cancel  context.CancelFunc
+	waiters int // guarded by Authorizer.flightMu
 	allowed bool
 	err     error
 }
@@ -149,46 +229,33 @@ func scopeCanonicalObject(relation, object string) (scopeObj string, exact bool)
 }
 
 func (a *Authorizer) getScopeDecision(key scopeCheckKey, gen uint64, now time.Time) (allowed, hit bool) {
-	a.scopeMu.RLock()
-	entry, ok := a.scopeCache[key]
-	a.scopeMu.RUnlock()
-	if !ok || entry.generation != gen || !now.Before(entry.expiresAt) {
-		return false, false
+	a.scopeMu.Lock()
+	defer a.scopeMu.Unlock()
+	if a.posScopeCache.get(key, gen, now) {
+		return true, true
 	}
-	return entry.allowed, true
+	if a.negScopeCache.get(key, gen, now) {
+		return false, true
+	}
+	return false, false
 }
 
 func (a *Authorizer) putScopeDecision(key scopeCheckKey, gen uint64, allowed bool, now time.Time) {
+	if a.cache == nil {
+		return
+	}
 	a.scopeMu.Lock()
 	defer a.scopeMu.Unlock()
-	if a.scopeCache == nil {
-		a.scopeCache = make(map[scopeCheckKey]scopeCheckEntry, 64)
+	if a.cache.generation.Load() != gen {
+		return
 	}
-	if _, exists := a.scopeCache[key]; !exists && len(a.scopeCache) >= maxScopeCacheEntries {
-		var (
-			oldestKey scopeCheckKey
-			oldestExp time.Time
-			hasOldest bool
-		)
-		for k, e := range a.scopeCache {
-			if e.generation != gen || !now.Before(e.expiresAt) {
-				delete(a.scopeCache, k)
-				continue
-			}
-			if !hasOldest || e.expiresAt.Before(oldestExp) {
-				oldestKey = k
-				oldestExp = e.expiresAt
-				hasOldest = true
-			}
-		}
-		if len(a.scopeCache) >= maxScopeCacheEntries && hasOldest {
-			delete(a.scopeCache, oldestKey)
-		}
-	}
-	a.scopeCache[key] = scopeCheckEntry{
-		generation: gen,
-		expiresAt:  now.Add(a.cache.scopeTTL),
-		allowed:    allowed,
+	expiresAt := now.Add(a.cache.scopeTTL)
+	if allowed {
+		a.negScopeCache.delete(key)
+		a.posScopeCache.put(key, gen, expiresAt, maxPositiveScopeCacheEntries)
+	} else {
+		a.posScopeCache.delete(key)
+		a.negScopeCache.put(key, gen, expiresAt, maxNegativeScopeCacheEntries)
 	}
 }
 
@@ -360,49 +427,101 @@ func parentGlobalTuple(object string) *openfgav1.TupleKey {
 	}
 }
 
+func (a *Authorizer) probeTimeout() time.Duration {
+	if a.scopeProbeTimeout > 0 {
+		return a.scopeProbeTimeout
+	}
+	return defaultScopeProbeTimeout
+}
+
 // checkScopeSingleflight coalesces concurrent scope-level cache refreshes for
 // the same (principal, relation, scopeObj, generation) key so a TTL expiry
 // under high request concurrency triggers a single OpenFGA Check instead of a
 // thundering herd. Both positive and negative probe results are cached under
 // the same generation and TTL so denied and per-actor-only callers skip
 // repeated scope probes.
+//
+// The probe runs in its own goroutine backed by a refcounted background context
+// so both leader and followers honor their own ctx deadlines/cancellation, the
+// DB query cancels as soon as the last waiter leaves, panics cannot wedge the
+// flight map, and internal probe timeouts surface as Unavailable rather than
+// leaking DeadlineExceeded to callers whose own context is still live.
 func (a *Authorizer) checkScopeSingleflight(ctx context.Context, sKey scopeCheckKey, gen uint64, user, relation, scopeObj string, grants ...*openfgav1.TupleKey) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, fmt.Errorf("authz: %w", err)
+	}
 	fKey := scopeFlightKey{key: sKey, generation: gen}
 	a.flightMu.Lock()
 	if a.flights == nil {
 		a.flights = make(map[scopeFlightKey]*scopeFlight, 64)
 	}
-	if fl, ok := a.flights[fKey]; ok {
+	fl, ok := a.flights[fKey]
+	if ok {
+		fl.waiters++
 		a.flightMu.Unlock()
-		select {
-		case <-fl.done:
-			return fl.allowed, fl.err
-		case <-ctx.Done():
-			return false, fmt.Errorf("authz: %w", ctx.Err())
+	} else {
+		if allowed, hit := a.getScopeDecision(sKey, gen, time.Now()); hit {
+			a.flightMu.Unlock()
+			return allowed, nil
 		}
-	}
-	if allowed, hit := a.getScopeDecision(sKey, gen, time.Now()); hit {
+		bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), a.probeTimeout())
+		fl = &scopeFlight{
+			done:    make(chan struct{}),
+			cancel:  cancel,
+			waiters: 1,
+		}
+		a.flights[fKey] = fl
 		a.flightMu.Unlock()
-		return allowed, nil
-	}
-	fl := &scopeFlight{done: make(chan struct{})}
-	a.flights[fKey] = fl
-	a.flightMu.Unlock()
 
-	bgCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-	defer cancel()
-	ok, err := a.checkRaw(bgCtx, user, relation, scopeObj, grants...)
-	if err == nil {
-		a.putScopeDecision(sKey, gen, ok, time.Now())
+		go func() {
+			var (
+				allowed bool
+				err     error
+			)
+			defer func() {
+				if r := recover(); r != nil {
+					err = apierror.Internal("authz: scope check failed").WithCause(fmt.Errorf("panic: %v", r))
+				}
+				cancel()
+				fl.allowed = allowed
+				fl.err = err
+				a.flightMu.Lock()
+				if a.flights[fKey] == fl {
+					delete(a.flights, fKey)
+				}
+				a.flightMu.Unlock()
+				close(fl.done)
+			}()
+
+			allowed, err = a.checkRaw(bgCtx, user, relation, scopeObj, grants...)
+			if err == nil {
+				a.putScopeDecision(sKey, gen, allowed, time.Now())
+				return
+			}
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(bgCtx.Err(), context.DeadlineExceeded) {
+				err = apierror.Unavailable("authz: scope check timed out").WithCause(err)
+			} else if errors.Is(err, context.Canceled) || errors.Is(bgCtx.Err(), context.Canceled) {
+				err = apierror.Unavailable("authz: scope check canceled").WithCause(err)
+			}
+		}()
 	}
-	fl.allowed = ok
-	fl.err = err
-	a.flightMu.Lock()
-	delete(a.flights, fKey)
-	a.flightMu.Unlock()
-	close(fl.done)
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		return false, fmt.Errorf("authz: %w", ctxErr)
+
+	select {
+	case <-fl.done:
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return false, fmt.Errorf("authz: %w", ctxErr)
+		}
+		return fl.allowed, fl.err
+	case <-ctx.Done():
+		a.flightMu.Lock()
+		fl.waiters--
+		if fl.waiters == 0 {
+			if a.flights[fKey] == fl {
+				delete(a.flights, fKey)
+			}
+			fl.cancel()
+		}
+		a.flightMu.Unlock()
+		return false, fmt.Errorf("authz: %w", ctx.Err())
 	}
-	return ok, err
 }

@@ -494,15 +494,284 @@ func TestCheckScopeSingleflightLeaderCancelDoesNotAbortWaiters(t *testing.T) {
 		ok, err := a.checkScopeSingleflight(context.Background(), sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
 		waiterRes <- (err == nil && ok)
 	}()
-	time.Sleep(10 * time.Millisecond)
+	// Wait until the follower has registered on the flight before canceling the leader.
+	deadline := time.Now().Add(time.Second)
+	for {
+		a.flightMu.Lock()
+		fl := a.flights[scopeFlightKey{key: sKey, generation: gen}]
+		waiters := 0
+		if fl != nil {
+			waiters = fl.waiters
+		}
+		a.flightMu.Unlock()
+		if waiters == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for follower to join flight (waiters=%d)", waiters)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
 	cancelLeader()
+	// Leader must unblock promptly while the probe is still stalled on release.
+	select {
+	case err := <-leaderErr:
+		if apierror.Code(err) != codes.Canceled || !errors.Is(err, context.Canceled) {
+			t.Fatalf("expected Canceled for canceled leader, got %v (%v)", apierror.Code(err), err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("canceled leader blocked waiting on stalled probe")
+	}
+
 	close(release)
 	wg.Wait()
 	if !<-waiterRes {
 		t.Fatal("waiter failed after leader context canceled")
 	}
-	if err := <-leaderErr; apierror.Code(err) != codes.Canceled {
-		t.Fatalf("expected Canceled for canceled leader, got %v (%v)", apierror.Code(err), err)
+}
+
+func TestCheckScopeSingleflightLastWaiterCancelsProbe(t *testing.T) {
+	t.Run("solo_leader_short_deadline", func(t *testing.T) {
+		probeCtxCanceled := make(chan struct{})
+		a := &Authorizer{
+			cache:             &checkCache{scopeTTL: 10 * time.Second},
+			scopeProbeTimeout: 10 * time.Second,
+			checkRawOverride: func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error) {
+				<-ctx.Done()
+				close(probeCtxCanceled)
+				return false, ctx.Err()
+			},
+		}
+		sKey := scopeCheckKey{kind: "jwt", user: "user:solo", relation: RelationCanUpdate, scopeObj: "actor:ns/" + scopeProbeSuffix}
+		gen := a.cache.generation.Load()
+
+		leaderCtx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+		defer cancel()
+
+		start := time.Now()
+		_, err := a.checkScopeSingleflight(leaderCtx, sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+		elapsed := time.Since(start)
+		if apierror.Code(err) != codes.DeadlineExceeded || !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("expected DeadlineExceeded for short-deadline leader, got %v (%v)", apierror.Code(err), err)
+		}
+		if elapsed > time.Second {
+			t.Fatalf("short-deadline leader blocked for %v instead of honoring its deadline", elapsed)
+		}
+		select {
+		case <-probeCtxCanceled:
+		case <-time.After(time.Second):
+			t.Fatal("bgCtx was not canceled when solo leader left")
+		}
+	})
+
+	t.Run("leader_then_follower_cancel_cancels_probe_and_allows_fresh_retry", func(t *testing.T) {
+		var calls atomic.Int32
+		firstStarted := make(chan struct{})
+		firstProbeCanceled := make(chan struct{})
+		a := &Authorizer{
+			cache:             &checkCache{scopeTTL: 10 * time.Second},
+			scopeProbeTimeout: 10 * time.Second,
+			checkRawOverride: func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error) {
+				if calls.Add(1) == 1 {
+					close(firstStarted)
+					<-ctx.Done()
+					close(firstProbeCanceled)
+					return false, ctx.Err()
+				}
+				return true, nil
+			},
+		}
+		sKey := scopeCheckKey{kind: "jwt", user: "user:pair", relation: RelationCanUpdate, scopeObj: "actor:ns/" + scopeProbeSuffix}
+		gen := a.cache.generation.Load()
+
+		leaderCtx, cancelLeader := context.WithCancel(context.Background())
+		followerCtx, cancelFollower := context.WithCancel(context.Background())
+		leaderErr := make(chan error, 1)
+		followerErr := make(chan error, 1)
+
+		go func() {
+			_, err := a.checkScopeSingleflight(leaderCtx, sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+			leaderErr <- err
+		}()
+		<-firstStarted
+		go func() {
+			_, err := a.checkScopeSingleflight(followerCtx, sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+			followerErr <- err
+		}()
+
+		deadline := time.Now().Add(time.Second)
+		for {
+			a.flightMu.Lock()
+			fl := a.flights[scopeFlightKey{key: sKey, generation: gen}]
+			waiters := 0
+			if fl != nil {
+				waiters = fl.waiters
+			}
+			a.flightMu.Unlock()
+			if waiters == 2 {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("timed out waiting for follower (waiters=%d)", waiters)
+			}
+			time.Sleep(time.Millisecond)
+		}
+
+		// Canceling only the leader must NOT cancel bgCtx while follower is still waiting.
+		cancelLeader()
+		if err := <-leaderErr; apierror.Code(err) != codes.Canceled {
+			t.Fatalf("leader err = %v, want Canceled", err)
+		}
+		select {
+		case <-firstProbeCanceled:
+			t.Fatal("bgCtx canceled prematurely while follower was still waiting")
+		case <-time.After(20 * time.Millisecond):
+		}
+
+		// Canceling the last waiter must cancel bgCtx immediately and detach the flight.
+		cancelFollower()
+		if err := <-followerErr; apierror.Code(err) != codes.Canceled {
+			t.Fatalf("follower err = %v, want Canceled", err)
+		}
+		select {
+		case <-firstProbeCanceled:
+		case <-time.After(time.Second):
+			t.Fatal("bgCtx was not canceled after last waiter left")
+		}
+
+		// A fresh caller must immediately start a new flight and succeed.
+		ok, err := a.checkScopeSingleflight(context.Background(), sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+		if err != nil || !ok {
+			t.Fatalf("fresh retry after canceled flight = (%v, %v), want (true, nil)", ok, err)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("checkRaw calls = %d, want 2", got)
+		}
+	})
+}
+
+func TestCheckScopeSingleflightPanicDoesNotWedgeKey(t *testing.T) {
+	var calls atomic.Int32
+	started := make(chan struct{})
+	releasePanic := make(chan struct{})
+
+	a := &Authorizer{
+		cache: &checkCache{scopeTTL: 10 * time.Second},
+		checkRawOverride: func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error) {
+			if calls.Add(1) == 1 {
+				close(started)
+				<-releasePanic
+				panic("simulated checkRaw crash")
+			}
+			return true, nil
+		},
+	}
+	sKey := scopeCheckKey{kind: "jwt", user: "user:panic", relation: RelationCanUpdate, scopeObj: "actor:ns/" + scopeProbeSuffix}
+	gen := a.cache.generation.Load()
+
+	leaderErr := make(chan error, 1)
+	followerErr := make(chan error, 1)
+	go func() {
+		_, err := a.checkScopeSingleflight(context.Background(), sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+		leaderErr <- err
+	}()
+	<-started
+	go func() {
+		_, err := a.checkScopeSingleflight(context.Background(), sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+		followerErr <- err
+	}()
+
+	deadline := time.Now().Add(time.Second)
+	for {
+		a.flightMu.Lock()
+		fl := a.flights[scopeFlightKey{key: sKey, generation: gen}]
+		waiters := 0
+		if fl != nil {
+			waiters = fl.waiters
+		}
+		a.flightMu.Unlock()
+		if waiters == 2 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for follower (waiters=%d)", waiters)
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	close(releasePanic)
+	for name, ch := range map[string]chan error{"leader": leaderErr, "follower": followerErr} {
+		select {
+		case err := <-ch:
+			if apierror.Code(err) != codes.Internal {
+				t.Fatalf("%s err = %v (code %v), want Internal", name, err, apierror.Code(err))
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%s wedged after checkRaw panic", name)
+		}
+	}
+
+	// Subsequent call for the same key must not be wedged or cached as denied.
+	ok, err := a.checkScopeSingleflight(context.Background(), sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+	if err != nil || !ok {
+		t.Fatalf("retry after panic = (%v, %v), want (true, nil)", ok, err)
+	}
+	if got := calls.Load(); got != 2 {
+		t.Fatalf("checkRaw calls = %d, want 2", got)
+	}
+}
+
+func TestCheckScopeSingleflightProbeTimeoutMapsToUnavailable(t *testing.T) {
+	var calls atomic.Int32
+	started := make(chan struct{})
+
+	a := &Authorizer{
+		cache:             &checkCache{scopeTTL: 10 * time.Second},
+		scopeProbeTimeout: 40 * time.Millisecond,
+		checkRawOverride: func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error) {
+			if calls.Add(1) == 1 {
+				close(started)
+				<-ctx.Done()
+				return false, fmt.Errorf("authz: %w", ctx.Err())
+			}
+			return true, nil
+		},
+	}
+	sKey := scopeCheckKey{kind: "jwt", user: "user:slow", relation: RelationCanUpdate, scopeObj: "actor:ns/" + scopeProbeSuffix}
+	gen := a.cache.generation.Load()
+
+	leaderErr := make(chan error, 1)
+	followerErr := make(chan error, 1)
+	go func() {
+		_, err := a.checkScopeSingleflight(context.Background(), sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+		leaderErr <- err
+	}()
+	<-started
+	// Fresh waiter joins mid-flight with its own uncanceled context.
+	go func() {
+		_, err := a.checkScopeSingleflight(context.Background(), sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+		followerErr <- err
+	}()
+
+	for name, ch := range map[string]chan error{"leader": leaderErr, "follower": followerErr} {
+		select {
+		case err := <-ch:
+			if apierror.Code(err) != codes.Unavailable {
+				t.Fatalf("%s err = %v (code %v), want Unavailable", name, err, apierror.Code(err))
+			}
+			if errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("%s err leaked context.DeadlineExceeded: %v", name, err)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%s did not return after probe timeout", name)
+		}
+	}
+
+	// Timeout error must not be cached; next caller succeeds.
+	ok, err := a.checkScopeSingleflight(context.Background(), sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+	if err != nil || !ok {
+		t.Fatalf("retry after probe timeout = (%v, %v), want (true, nil)", ok, err)
 	}
 }
 
@@ -606,70 +875,216 @@ func TestAuthorizer_NegativeScopeCacheSkipsProbe(t *testing.T) {
 	}
 }
 
-func TestAuthorizer_ScopeCachePrunesExpiredBeforeEvictingLive(t *testing.T) {
-	a := &Authorizer{cache: &checkCache{scopeTTL: time.Minute}}
-	base := time.Now()
+func TestAuthorizer_ScopeCacheLRUBoundedAndNegativeFloodIsolated(t *testing.T) {
+	cache := &checkCache{scopeTTL: time.Minute}
 	const currentGen = uint64(2)
+	cache.generation.Store(currentGen)
+	a := &Authorizer{cache: cache}
+	base := time.Now()
 
-	// Fill to capacity with 2000 expired, 1000 stale-generation, and 1096 live entries.
-	a.scopeCache = make(map[scopeCheckKey]scopeCheckEntry, maxScopeCacheEntries)
-	for i := range 2000 {
-		k := scopeCheckKey{kind: "jwt", user: fmt.Sprintf("user:expired-%d", i), relation: RelationCanGet, scopeObj: "atespace:ns"}
-		a.scopeCache[k] = scopeCheckEntry{generation: currentGen, expiresAt: base.Add(-time.Second), allowed: true}
+	// Fill positive cache to capacity: entry 0 is inserted first, then touched so
+	// entry 1 becomes the least-recently-used key.
+	hotKey := scopeCheckKey{kind: "jwt", user: "user:pos-0", relation: RelationCanGet, scopeObj: "atespace:ns-0"}
+	coldKey := scopeCheckKey{kind: "jwt", user: "user:pos-1", relation: RelationCanGet, scopeObj: "atespace:ns-1"}
+	for i := range maxPositiveScopeCacheEntries {
+		k := scopeCheckKey{kind: "jwt", user: fmt.Sprintf("user:pos-%d", i), relation: RelationCanGet, scopeObj: fmt.Sprintf("atespace:ns-%d", i)}
+		a.putScopeDecision(k, currentGen, true, base)
 	}
-	for i := range 1000 {
-		k := scopeCheckKey{kind: "jwt", user: fmt.Sprintf("user:stale-%d", i), relation: RelationCanGet, scopeObj: "atespace:ns"}
-		a.scopeCache[k] = scopeCheckEntry{generation: currentGen - 1, expiresAt: base.Add(time.Minute), allowed: true}
-	}
-	liveCount := maxScopeCacheEntries - 3000
-	for i := range liveCount {
-		k := scopeCheckKey{kind: "jwt", user: fmt.Sprintf("user:live-%d", i), relation: RelationCanGet, scopeObj: "atespace:ns"}
-		a.scopeCache[k] = scopeCheckEntry{generation: currentGen, expiresAt: base.Add(time.Minute), allowed: true}
+	if allowed, hit := a.getScopeDecision(hotKey, currentGen, base); !hit || !allowed {
+		t.Fatalf("expected hot positive key to hit before overflow, got (allowed=%v, hit=%v)", allowed, hit)
 	}
 
-	newKey := scopeCheckKey{kind: "jwt", user: "user:new", relation: RelationCanGet, scopeObj: "atespace:ns"}
-	a.putScopeDecision(newKey, currentGen, true, base)
+	overflowPos := scopeCheckKey{kind: "jwt", user: "user:pos-overflow", relation: RelationCanGet, scopeObj: "atespace:ns-overflow"}
+	a.putScopeDecision(overflowPos, currentGen, true, base)
 
-	if got := len(a.scopeCache); got != liveCount+1 {
-		t.Fatalf("scopeCache len = %d after pruning expired/stale entries, want %d", got, liveCount+1)
+	a.scopeMu.Lock()
+	posLen := a.posScopeCache.len()
+	a.scopeMu.Unlock()
+	if posLen != maxPositiveScopeCacheEntries {
+		t.Fatalf("posScopeCache len = %d, want %d", posLen, maxPositiveScopeCacheEntries)
 	}
-	for i := range liveCount {
-		k := scopeCheckKey{kind: "jwt", user: fmt.Sprintf("user:live-%d", i), relation: RelationCanGet, scopeObj: "atespace:ns"}
+	if _, hit := a.getScopeDecision(coldKey, currentGen, base); hit {
+		t.Fatal("expected least-recently-used positive entry to be evicted at capacity")
+	}
+	if allowed, hit := a.getScopeDecision(hotKey, currentGen, base); !hit || !allowed {
+		t.Fatalf("expected recently-used hot positive entry to survive eviction, got (allowed=%v, hit=%v)", allowed, hit)
+	}
+	if allowed, hit := a.getScopeDecision(overflowPos, currentGen, base); !hit || !allowed {
+		t.Fatalf("expected newly inserted positive entry to hit, got (allowed=%v, hit=%v)", allowed, hit)
+	}
+
+	// Flood 5,000 negative/denied lookups for random atespace names; none of the
+	// positive entries may be evicted, and negScopeCache stays strictly bounded.
+	const floodCount = 5000
+	for i := range floodCount {
+		k := scopeCheckKey{kind: "jwt", user: "user:attacker", relation: RelationCanGet, scopeObj: fmt.Sprintf("atespace:rand-%d", i)}
+		a.putScopeDecision(k, currentGen, false, base)
+	}
+
+	a.scopeMu.Lock()
+	posLenAfterFlood := a.posScopeCache.len()
+	negLenAfterFlood := a.negScopeCache.len()
+	a.scopeMu.Unlock()
+	if posLenAfterFlood != maxPositiveScopeCacheEntries {
+		t.Fatalf("posScopeCache len = %d after negative flood, want %d", posLenAfterFlood, maxPositiveScopeCacheEntries)
+	}
+	if negLenAfterFlood != maxNegativeScopeCacheEntries {
+		t.Fatalf("negScopeCache len = %d after %d negative inserts, want %d", negLenAfterFlood, floodCount, maxNegativeScopeCacheEntries)
+	}
+	if allowed, hit := a.getScopeDecision(hotKey, currentGen, base); !hit || !allowed {
+		t.Fatalf("hot positive entry evicted by negative flood: (allowed=%v, hit=%v)", allowed, hit)
+	}
+	for i := 2; i < maxPositiveScopeCacheEntries; i++ {
+		k := scopeCheckKey{kind: "jwt", user: fmt.Sprintf("user:pos-%d", i), relation: RelationCanGet, scopeObj: fmt.Sprintf("atespace:ns-%d", i)}
 		if allowed, hit := a.getScopeDecision(k, currentGen, base); !hit || !allowed {
-			t.Fatalf("live entry %d was unexpectedly evicted during prune", i)
+			t.Fatalf("positive entry %d unexpectedly evicted by negative flood", i)
 		}
 	}
-	if allowed, hit := a.getScopeDecision(newKey, currentGen, base); !hit || !allowed {
-		t.Fatal("newly inserted key missing after prune")
+
+	// Flipping an existing key from positive to negative removes it from posScopeCache.
+	a.putScopeDecision(hotKey, currentGen, false, base)
+	if allowed, hit := a.getScopeDecision(hotKey, currentGen, base); !hit || allowed {
+		t.Fatalf("expected flipped key to read as negative hit, got (allowed=%v, hit=%v)", allowed, hit)
+	}
+	a.scopeMu.Lock()
+	_, stillInPos := a.posScopeCache.entries[hotKey]
+	a.scopeMu.Unlock()
+	if stillInPos {
+		t.Fatal("flipped key remained in posScopeCache after negative put")
+	}
+}
+
+func TestAuthorizer_NegativeCheckFloodDoesNotEvictPositiveEntries(t *testing.T) {
+	var tenantChecks atomic.Int32
+	a := &Authorizer{
+		cache: &checkCache{scopeTTL: time.Minute},
+		checkRawOverride: func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error) {
+			if user == "user:tenant" && object == AtespaceObject("prod") {
+				tenantChecks.Add(1)
+				return true, nil
+			}
+			return false, nil
+		},
 	}
 
-	// When all entries are live at capacity, evict only the soonest-expiring entry
-	// instead of dropping the whole map.
-	a.scopeCache = make(map[scopeCheckKey]scopeCheckEntry, maxScopeCacheEntries)
-	soonestKey := scopeCheckKey{kind: "jwt", user: "user:soonest", relation: RelationCanGet, scopeObj: "atespace:ns"}
-	a.scopeCache[soonestKey] = scopeCheckEntry{generation: currentGen, expiresAt: base.Add(time.Second), allowed: true}
-	for i := 1; i < maxScopeCacheEntries; i++ {
-		k := scopeCheckKey{kind: "jwt", user: fmt.Sprintf("user:long-%d", i), relation: RelationCanGet, scopeObj: "atespace:ns"}
-		a.scopeCache[k] = scopeCheckEntry{generation: currentGen, expiresAt: base.Add(time.Minute + time.Duration(i)*time.Millisecond), allowed: true}
+	tenantCtx := principal.InjectContext(context.Background(), principal.PrincipalInfo{ID: "tenant", Kind: principal.KindJWT})
+	attackerCtx := principal.InjectContext(context.Background(), principal.PrincipalInfo{ID: "attacker", Kind: principal.KindJWT})
+
+	// Warm legitimate tenant's positive scope entry.
+	if err := a.Check(tenantCtx, RelationCanGet, AtespaceObject("prod")); err != nil {
+		t.Fatalf("tenant Check failed: %v", err)
+	}
+	if got := tenantChecks.Load(); got != 1 {
+		t.Fatalf("tenantChecks = %d, want 1", got)
 	}
 
-	overflowKey := scopeCheckKey{kind: "jwt", user: "user:overflow", relation: RelationCanGet, scopeObj: "atespace:ns"}
-	a.putScopeDecision(overflowKey, currentGen, false, base)
+	// Attacker floods 5,000 denied checks against distinct atespaces.
+	for i := range 5000 {
+		err := a.Check(attackerCtx, RelationCanGet, AtespaceObject(fmt.Sprintf("probe-%d", i)))
+		if apierror.Code(err) != codes.PermissionDenied {
+			t.Fatalf("attacker check %d = %v, want PermissionDenied", i, err)
+		}
+	}
 
-	if got := len(a.scopeCache); got != maxScopeCacheEntries {
-		t.Fatalf("scopeCache len = %d after full-capacity eviction, want %d", got, maxScopeCacheEntries)
+	// Legitimate tenant's positive entry must still be cached (0 additional checks).
+	if err := a.Check(tenantCtx, RelationCanGet, AtespaceObject("prod")); err != nil {
+		t.Fatalf("tenant Check after flood failed: %v", err)
 	}
-	if _, hit := a.getScopeDecision(soonestKey, currentGen, base); hit {
-		t.Fatal("expected soonest-expiring entry to be evicted at full capacity")
+	if got := tenantChecks.Load(); got != 1 {
+		t.Fatalf("tenantChecks after negative flood = %d, want 1 (positive cache entry was evicted)", got)
 	}
-	if allowed, hit := a.getScopeDecision(overflowKey, currentGen, base); !hit || allowed {
-		t.Fatalf("expected overflow negative entry to be cached, got (allowed=%v, hit=%v)", allowed, hit)
-	}
-	// Spot-check that remaining live entries survived.
-	survivor := scopeCheckKey{kind: "jwt", user: "user:long-1", relation: RelationCanGet, scopeObj: "atespace:ns"}
-	if allowed, hit := a.getScopeDecision(survivor, currentGen, base); !hit || !allowed {
-		t.Fatal("surviving live entry was unexpectedly dropped")
-	}
+}
+
+func TestAuthorizer_StaleGenerationPutDoesNotOverwriteOrWipe(t *testing.T) {
+	t.Run("direct_put_at_capacity", func(t *testing.T) {
+		cache := &checkCache{scopeTTL: time.Minute}
+		const (
+			oldGen = uint64(5)
+			newGen = uint64(6)
+		)
+		cache.generation.Store(newGen)
+		a := &Authorizer{cache: cache}
+		base := time.Now()
+
+		// Fill posScopeCache to capacity with live gen=N+1 entries.
+		targetKey := scopeCheckKey{kind: "jwt", user: "user:alice", relation: RelationCanGet, scopeObj: "atespace:ns-0"}
+		a.putScopeDecision(targetKey, newGen, true, base)
+		for i := 1; i < maxPositiveScopeCacheEntries; i++ {
+			k := scopeCheckKey{kind: "jwt", user: fmt.Sprintf("user:u-%d", i), relation: RelationCanGet, scopeObj: "atespace:ns"}
+			a.putScopeDecision(k, newGen, true, base)
+		}
+
+		// A late gen=N completion must NOT overwrite targetKey or wipe/evict any N+1 entry.
+		a.putScopeDecision(targetKey, oldGen, false, base)
+		staleOther := scopeCheckKey{kind: "jwt", user: "user:stale", relation: RelationCanGet, scopeObj: "atespace:other"}
+		a.putScopeDecision(staleOther, oldGen, true, base)
+
+		a.scopeMu.Lock()
+		posLen := a.posScopeCache.len()
+		negLen := a.negScopeCache.len()
+		a.scopeMu.Unlock()
+		if posLen != maxPositiveScopeCacheEntries {
+			t.Fatalf("posScopeCache len = %d after stale put, want %d", posLen, maxPositiveScopeCacheEntries)
+		}
+		if negLen != 0 {
+			t.Fatalf("negScopeCache len = %d after stale put, want 0", negLen)
+		}
+		if allowed, hit := a.getScopeDecision(targetKey, newGen, base); !hit || !allowed {
+			t.Fatalf("targetKey at gen N+1 = (allowed=%v, hit=%v), want (true, true)", allowed, hit)
+		}
+		for i := 1; i < maxPositiveScopeCacheEntries; i++ {
+			k := scopeCheckKey{kind: "jwt", user: fmt.Sprintf("user:u-%d", i), relation: RelationCanGet, scopeObj: "atespace:ns"}
+			if allowed, hit := a.getScopeDecision(k, newGen, base); !hit || !allowed {
+				t.Fatalf("live gen N+1 entry %d was wiped or evicted by stale gen N put", i)
+			}
+		}
+	})
+
+	t.Run("inflight_singleflight_completes_after_invalidate", func(t *testing.T) {
+		cache := &checkCache{scopeTTL: time.Minute}
+		oldStarted := make(chan struct{})
+		releaseOld := make(chan struct{})
+		var calls atomic.Int32
+
+		a := &Authorizer{
+			cache: cache,
+			checkRawOverride: func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error) {
+				if calls.Add(1) == 1 {
+					close(oldStarted)
+					<-releaseOld
+					return false, nil // stale gen=N result
+				}
+				return true, nil // fresh gen=N+1 result
+			},
+		}
+
+		aliceCtx := principal.InjectContext(context.Background(), principal.PrincipalInfo{ID: "alice", Kind: principal.KindJWT})
+		oldDone := make(chan error, 1)
+		go func() {
+			oldDone <- a.Check(aliceCtx, RelationCanGet, AtespaceObject("ns"))
+		}()
+		<-oldStarted
+
+		// Policy mutation advances generation to N+1 and fresh check caches allow=true.
+		cache.Invalidate()
+		if err := a.Check(aliceCtx, RelationCanGet, AtespaceObject("ns")); err != nil {
+			t.Fatalf("fresh gen N+1 Check failed: %v", err)
+		}
+
+		// Now let the stale gen=N flight finish with allow=false.
+		close(releaseOld)
+		if err := <-oldDone; apierror.Code(err) != codes.PermissionDenied {
+			t.Fatalf("stale gen N Check = %v, want PermissionDenied", err)
+		}
+
+		// The gen=N+1 positive entry must still be intact (no additional checkRaw call).
+		if err := a.Check(aliceCtx, RelationCanGet, AtespaceObject("ns")); err != nil {
+			t.Fatalf("subsequent gen N+1 Check failed (overwritten by stale gen N?): %v", err)
+		}
+		if got := calls.Load(); got != 2 {
+			t.Fatalf("checkRaw calls = %d, want 2", got)
+		}
+	})
 }
 
 func TestAuthorizer_ContextCancellationAndDeadlineCodes(t *testing.T) {
