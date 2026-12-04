@@ -249,3 +249,99 @@ func TestCheckpointReachesVMMBeforeDeactivating(t *testing.T) {
 		})
 	}
 }
+
+func TestCheckpointWaitReadyCap(t *testing.T) {
+	exitedVM := func(t *testing.T) *runningActor {
+		t.Helper()
+		ra := fakeVM(t)
+		<-ra.chProc.Done()
+		return ra
+	}
+	newService := func(t *testing.T, ra *runningActor) (*AteWorkerService, *ateworkerpb.CheckpointWorkloadRequest) {
+		t.Helper()
+		s := &AteWorkerService{
+			locks:       actorlock.New(),
+			inFlight:    actorlock.NewInFlight(),
+			actors:      map[string]*hostedActor{testActor.UID: {attribution: testActor, usage: testActivation()}},
+			tunnel:      testTunnel(t),
+			actorLogger: actorlog.NewActorLogger(io.Discard, false),
+		}
+		s.setRunningVM(testActor.UID, ra)
+		req := &ateworkerpb.CheckpointWorkloadRequest{
+			Atespace:  testActor.Ref.Atespace,
+			ActorName: testActor.Ref.Name,
+			ActorUid:  testActor.UID,
+			Spec:      testSpec(),
+			ActorDirs: testDirs(),
+			Fidelity:  ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+		}
+		return s, req
+	}
+
+	type step struct {
+		answering bool
+		wantCode  codes.Code
+		wantMsg   string
+	}
+	for _, tc := range []struct {
+		name  string
+		vm    func(*testing.T) *runningActor
+		steps []step
+	}{
+		{
+			name: "gives up on third unanswered wait",
+			vm:   liveVM,
+			steps: []step{
+				{wantCode: codes.Unavailable, wantMsg: "while waiting for CH api-socket"},
+				{wantCode: codes.Unavailable, wantMsg: "while waiting for CH api-socket"},
+				{wantCode: codes.Internal, wantMsg: "3 times in a row"},
+				// Giving up resets the count.
+				{wantCode: codes.Unavailable, wantMsg: "while waiting for CH api-socket"},
+			},
+		},
+		{
+			name: "answering VMM resets count",
+			vm:   liveVM,
+			steps: []step{
+				{wantCode: codes.Unavailable, wantMsg: "while waiting for CH api-socket"},
+				{wantCode: codes.Unavailable, wantMsg: "while waiting for CH api-socket"},
+				// WaitReady succeeds and resets the count; Pause fails on the ping-only server.
+				{answering: true, wantCode: codes.Internal, wantMsg: "while pausing guest"},
+				{wantCode: codes.Unavailable, wantMsg: "while waiting for CH api-socket"},
+				{wantCode: codes.Unavailable, wantMsg: "while waiting for CH api-socket"},
+				{wantCode: codes.Internal, wantMsg: "3 times in a row"},
+			},
+		},
+		{
+			name: "exited VMM fails immediately",
+			vm:   exitedVM,
+			steps: []step{
+				{wantCode: codes.Internal, wantMsg: "while waiting for CH api-socket"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			deadSock := shortSocketPath(t)
+			liveSock := serveVMMPing(t)
+			ra := tc.vm(t)
+
+			synctest.Test(t, func(t *testing.T) {
+				s, req := newService(t, ra)
+				for i, st := range tc.steps {
+					if st.answering {
+						ra.apiSocket = liveSock
+					} else {
+						ra.apiSocket = deadSock
+					}
+					_, err := s.CheckpointWorkload(t.Context(), req)
+					if got := apierror.Code(err); got != st.wantCode {
+						t.Fatalf("attempt %d: code = %v, want %v (err: %v)", i+1, got, st.wantCode, err)
+					}
+					if err == nil || !strings.Contains(err.Error(), st.wantMsg) {
+						t.Fatalf("attempt %d: err = %v, want substring %q", i+1, err, st.wantMsg)
+					}
+				}
+			})
+		})
+	}
+}

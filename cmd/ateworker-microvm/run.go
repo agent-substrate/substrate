@@ -113,6 +113,11 @@ type runningActor struct {
 	// workloadIDs are the guest container ids of this actor's workloads, for the
 	// SIGTERM the graceful shutdown propagates into the guest (see shutdown.go).
 	workloadIDs []string
+
+	// checkpointWaitReadyFailures counts consecutive CheckpointWorkload calls
+	// where the VMM stayed alive and its api-socket did not answer. Guarded by
+	// AteWorkerService.locks for this actor.
+	checkpointWaitReadyFailures int
 }
 
 // baseIDFile is a tiny snapshot file (under the checkpoint/restore dir) holding

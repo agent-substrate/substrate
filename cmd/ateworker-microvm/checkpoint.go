@@ -159,6 +159,9 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	if _, err := client.WaitReady(ctx, 10*time.Second); err != nil {
 		return nil, checkpointWaitReadyError(ctx, ra, err)
 	}
+	if ra != nil {
+		ra.checkpointWaitReadyFailures = 0
+	}
 	if err := s.tunnel.Deactivate(ctx, attribution); err != nil {
 		return nil, err
 	}
@@ -280,14 +283,26 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	return resp, nil
 }
 
+// maxConsecutiveCheckpointWaitReadyFailures is the number of consecutive
+// unanswered CH api-socket waits on a live VMM at which CheckpointWorkload
+// gives up and returns Internal so the control plane crashes the actor.
+const maxConsecutiveCheckpointWaitReadyFailures = 3
+
 // checkpointWaitReadyError reports CheckpointWorkload's failure to reach the
-// CH api-socket. A live VMM that is slow to answer is Unavailable: nothing has
-// been touched yet, so a retry is safe. A VMM that exited stays an internal
-// error, since watchVM reports that crash. If the checkpoint deadline passes,
-// the wrapped error keeps the DeadlineExceeded code.
+// CH api-socket. A live VMM that does not answer returns Unavailable until it
+// hits maxConsecutiveCheckpointWaitReadyFailures in a row, then resets the
+// count and returns Internal. A VMM that exited stays Internal, since watchVM
+// reports that crash. If the checkpoint deadline passes, the wrapped error
+// keeps DeadlineExceeded.
 func checkpointWaitReadyError(ctx context.Context, ra *runningActor, err error) error {
 	if ctx.Err() == nil && errors.Is(err, ch.ErrNotReady) && vmmRunning(ra) {
-		return apierror.Unavailable("while waiting for CH api-socket: %w", err)
+		ra.checkpointWaitReadyFailures++
+		if ra.checkpointWaitReadyFailures < maxConsecutiveCheckpointWaitReadyFailures {
+			return apierror.Unavailable("while waiting for CH api-socket: %w", err)
+		}
+		n := ra.checkpointWaitReadyFailures
+		ra.checkpointWaitReadyFailures = 0
+		return apierror.Internal("CH api-socket did not answer %d times in a row, giving up: %w", n, err)
 	}
 	return fmt.Errorf("while waiting for CH api-socket: %w", err)
 }
