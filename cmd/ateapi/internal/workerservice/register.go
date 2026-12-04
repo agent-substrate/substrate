@@ -251,7 +251,7 @@ func sortAttributes(compat *ateapi.VersionedSandboxCompat) {
 
 // normalizeCapabilities sorts a sandbox class's declared capability tokens
 // and collapses an empty submessage to nil so reordered or empty reports match
-// stored state without writing and emit zero wire bytes when empty.
+// stored state without writing.
 func normalizeCapabilities(c *ateapi.WorkerSandboxClass) {
 	if c == nil || c.DeclaredCapabilities == nil {
 		return

@@ -3654,9 +3654,11 @@ type SnapshotReport struct {
 	// Capabilities required to restore this snapshot.
 	//
 	// TODO(#3949): Not populated by atelet yet. Before atelet sets this field,
-	// persist it per snapshot in snapshot-state.json (and carry it over in
-	// CommitPromoted) so retried Checkpoint responses return the same tokens,
-	// and wait until the minor release after ate-api-server learns it.
+	// persist it per snapshot in snapshot-state.json across CommitLocal,
+	// CommitDurable, CommitPromoted, and detach so retried Checkpoint responses
+	// return the same tokens. Wait until the minor release after ate-api-server
+	// learns it: SnapshotReport travels on responses, where an older
+	// ate-api-server does not reject unknown fields and silently drops it.
 	Capabilities  *SnapshotCapabilities `protobuf:"bytes,4,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

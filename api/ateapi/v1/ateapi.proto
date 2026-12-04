@@ -460,8 +460,10 @@ message Snapshot {
 // restore a snapshot. Callers must not parse or depend on token names as a
 // stable API contract.
 //
-// Matching is exact string equality against the worker's WorkerSandboxClass
-// entry for the snapshot's sandbox class.
+// A worker matches when the `declared_capabilities.supported` field on its
+// WorkerSandboxClass entry for the snapshot's sandbox class contains every
+// token in `required` by exact string equality. The worker may declare
+// additional tokens.
 message SnapshotCapabilities {
   // Set of opaque capability tokens required by the snapshot's data or format.
   // When unset or empty, any worker of the snapshot's sandbox class can
@@ -3313,10 +3315,11 @@ message WorkerSandboxClass {
 // a worker's sandbox class. Callers must not parse or depend on token names
 // as a stable API contract.
 //
-// Matching is exact string equality against Snapshot.capabilities.required
-// for snapshots of this sandbox class.
+// A worker matches a snapshot of this sandbox class when `supported` contains
+// every token in `Snapshot.capabilities.required` by exact string equality.
+// The worker may declare additional tokens.
 message WorkerCapabilities {
-  // Set of opaque capability tokens (for example, "erofs-v1"). When unset or
+  // Set of opaque capability tokens this worker can restore. When unset or
   // empty, the worker cannot restore any snapshot that requires capabilities.
   //
   // +k8s:optional
