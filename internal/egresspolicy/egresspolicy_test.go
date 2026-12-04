@@ -247,6 +247,25 @@ func TestTokenURLDestination(t *testing.T) {
 	}
 }
 
+func TestIsReservedTokenExchangeParam(t *testing.T) {
+	for _, key := range []string{
+		"grant_type", "subject_token", "subject_token_type",
+		"actor_token", "actor_token_type", "resource",
+		"audience", "scope", "requested_token_type",
+		"client_secret", "client_assertion", "client_assertion_type",
+		"Client_Secret", "CLIENT_ASSERTION", "Subject_Token",
+	} {
+		if !IsReservedTokenExchangeParam(key) {
+			t.Errorf("IsReservedTokenExchangeParam(%q) = false, want true", key)
+		}
+	}
+	for _, key := range []string{"options", "tenant", "identity_provider_id", "client_id"} {
+		if IsReservedTokenExchangeParam(key) {
+			t.Errorf("IsReservedTokenExchangeParam(%q) = true, want false", key)
+		}
+	}
+}
+
 func TestCompileReportsAndDropsInvalidEntries(t *testing.T) {
 	compiled, errs := Compile(policy(
 		httpRule("good.example.com", "BAD.example.com"),

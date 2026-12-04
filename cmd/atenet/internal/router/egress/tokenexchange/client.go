@@ -31,6 +31,8 @@ import (
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+
+	"go.ate.dev/substrate/internal/egresspolicy"
 )
 
 const (
@@ -50,20 +52,6 @@ const (
 	// overflow.
 	maxExpiresIn = 365 * 24 * 60 * 60
 )
-
-// reservedParams are the RFC 8693 section 2.1 form parameters managed by
-// structured fields on Request.
-var reservedParams = map[string]bool{
-	"grant_type":           true,
-	"subject_token":        true,
-	"subject_token_type":   true,
-	"actor_token":          true,
-	"actor_token_type":     true,
-	"resource":             true,
-	"audience":             true,
-	"scope":                true,
-	"requested_token_type": true,
-}
 
 // deniedErrors are the OAuth error codes that mean the endpoint refused this
 // actor's exchange: invalid_target from RFC 8693 section 2.2.2, the rest from
@@ -159,8 +147,8 @@ func (c *Client) Exchange(ctx context.Context, r Request) (Token, error) {
 		form.Set("requested_token_type", r.RequestedTokenType)
 	}
 	for _, p := range r.AdditionalParameters {
-		if reservedParams[p.Key] {
-			return Token{}, status.Errorf(codes.FailedPrecondition, "additional parameter %q is a reserved RFC 8693 parameter", p.Key)
+		if egresspolicy.IsReservedTokenExchangeParam(p.Key) {
+			return Token{}, status.Errorf(codes.FailedPrecondition, "additional parameter %q is a reserved RFC 8693 or client-authentication parameter", p.Key)
 		}
 		form.Add(p.Key, p.Value)
 	}
