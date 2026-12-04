@@ -29,9 +29,8 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-// csiVolumeContextMaxBytes is the CSI spec's size limit for a map field,
-// counting keys and values.
-const csiVolumeContextMaxBytes = 4096
+// csiVolumeContextMaxBytes bounds a volume context, counting keys and values.
+const csiVolumeContextMaxBytes = 1024
 
 func ValidateGetExternalVolumeRequest(ctx context.Context, gates *preview.Gates, req *ateapi.GetExternalVolumeRequest) field.ErrorList {
 	op := MakeCreateOp(ctx, gates)
@@ -80,18 +79,18 @@ func ValidateCSIVolume(ctx context.Context, fldPath *field.Path, csi *ateapi.Csi
 	}
 
 	volumeContext, contextPath := csi.GetVolumeContext(), fldPath.Child("volume_context")
-	if len(volumeContext) > 128 {
-		errs = append(errs, field.TooMany(contextPath, len(volumeContext), 128))
+	if len(volumeContext) > 16 {
+		errs = append(errs, field.TooMany(contextPath, len(volumeContext), 16))
 	}
 	for _, k := range slices.Sorted(maps.Keys(volumeContext)) {
 		switch {
 		case k == "":
 			errs = append(errs, field.Invalid(contextPath, k, "keys must not be empty"))
-		case len(k) > 256:
-			errs = append(errs, field.TooLong(contextPath, nil, 256))
+		case len(k) > 128:
+			errs = append(errs, field.TooLong(contextPath, nil, 128))
 		}
-		if len(volumeContext[k]) > 4095 {
-			errs = append(errs, field.TooLong(contextPath.Key(k), nil, 4095))
+		if len(volumeContext[k]) > 256 {
+			errs = append(errs, field.TooLong(contextPath.Key(k), nil, 256))
 		}
 	}
 	return append(errs, ValidateCSIVolumeContext(ctx, op, contextPath, volumeContext, nil)...)
@@ -117,7 +116,7 @@ func ValidateCSIVolumeID(_ context.Context, _ operation.Operation, fldPath *fiel
 // ValidateCSIVolumeContext is the custom validation of
 // CsiVolumeStatus.volume_context. Node plugins pass its entries to mount(2)
 // as C strings, so a NUL byte would truncate an option. The total size is
-// capped at the CSI spec's limit for map fields.
+// capped at 1 KiB.
 //
 // TODO: rename to ValidateCustom_CsiVolumeStatus_VolumeContext, as above.
 func ValidateCSIVolumeContext(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ map[string]string) field.ErrorList {
