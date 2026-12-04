@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
@@ -105,6 +106,7 @@ func (s *RPCService) UpdateCsiDriver(ctx context.Context, req *ateapi.UpdateCsiD
 	}
 	return s.impl.UpdateCSIDriver(ctx, in.GetMetadata().GetName(), store.PreconditionFrom(in), func(toUpdate *ateapi.CsiDriver) error {
 		metadata := toUpdate.GetMetadata()
+		metadata.Annotations = maps.Clone(in.GetMetadata().GetAnnotations())
 		proto.Reset(toUpdate)
 		proto.Merge(toUpdate, in)
 		toUpdate.Metadata = metadata

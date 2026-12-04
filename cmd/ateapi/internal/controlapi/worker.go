@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
@@ -165,8 +166,9 @@ func (s *RPCService) UpdateWorker(ctx context.Context, req *ateapi.UpdateWorkerR
 	}
 
 	return s.mutateWorker(ctx, inWorker.GetMetadata().GetName(), store.PreconditionFrom(inWorker), func(toUpdate *ateapi.Worker) error {
-		// Status and metadata are server-owned fields.
+		// Status and metadata timestamps are server-owned fields.
 		status, metadata := toUpdate.GetStatus(), toUpdate.GetMetadata()
+		metadata.Annotations = maps.Clone(inWorker.GetMetadata().GetAnnotations())
 		// Reset + merge from the input worker.
 		proto.Reset(toUpdate)
 		proto.Merge(toUpdate, inWorker)

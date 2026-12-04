@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
@@ -79,6 +80,7 @@ func (s *RPCService) UpdateActorEgressPolicy(ctx context.Context, req *ateapi.Up
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
 	return s.impl.UpdateEgressPolicy(ctx, actorRef, store.PreconditionFrom(policy), func(toUpdate *ateapi.EgressPolicy) error {
 		metadata := toUpdate.GetMetadata()
+		metadata.Annotations = maps.Clone(policy.GetMetadata().GetAnnotations())
 		proto.Reset(toUpdate)
 		proto.Merge(toUpdate, policy)
 		toUpdate.Metadata = metadata
