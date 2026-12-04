@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -499,4 +500,45 @@ func TestNewRejectsUnusableCAFile(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestExchangeAccessTokenSizeLimit(t *testing.T) {
+	exact := strings.Repeat("a", maxAccessTokenBytes)
+	srv, c := newTestServer(t, respond(http.StatusOK, fmt.Sprintf(`{"access_token":%q}`, exact)))
+	tok, err := c.Exchange(t.Context(), testRequest(srv.URL+"/token"))
+	if err != nil {
+		t.Fatalf("Exchange at exact limit: %v", err)
+	}
+	if tok.AccessToken != exact {
+		t.Errorf("AccessToken length = %d, want %d", len(tok.AccessToken), len(exact))
+	}
+
+	oversized := strings.Repeat("a", maxAccessTokenBytes+1)
+	srv2, c2 := newTestServer(t, respond(http.StatusOK, fmt.Sprintf(`{"access_token":%q}`, oversized)))
+	_, err = c2.Exchange(t.Context(), testRequest(srv2.URL+"/token"))
+	if got := status.Code(err); got != codes.FailedPrecondition {
+		t.Errorf("Exchange over limit: error = %v (code %v), want code %v", err, got, codes.FailedPrecondition)
+	}
+}
+
+func TestExchangeAnchorsExpiresAtBeforeRequest(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		c := &Client{httpClient: &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			time.Sleep(5 * time.Second)
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(strings.NewReader(`{"access_token":"at","expires_in":60}`)),
+				Header:     http.Header{},
+				Request:    r,
+			}, nil
+		})}}
+		tok, err := c.Exchange(t.Context(), testRequest("https://sts.example/token"))
+		if err != nil {
+			t.Fatalf("Exchange: %v", err)
+		}
+		if want := start.Add(60 * time.Second); !tok.ExpiresAt.Equal(want) {
+			t.Errorf("ExpiresAt = %v, want %v (anchored before the 5s round-trip)", tok.ExpiresAt, want)
+		}
+	})
 }

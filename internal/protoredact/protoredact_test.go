@@ -33,6 +33,7 @@ import (
 	"go.ate.dev/substrate/internal/proto/glutton"
 	"go.ate.dev/substrate/internal/proto/grpcechopb"
 	"go.ate.dev/substrate/internal/proto/objectstoreexchangepb"
+	"go.ate.dev/substrate/internal/proto/tokenexchangepb"
 	"go.ate.dev/substrate/internal/protoredact"
 	"go.ate.dev/substrate/pkg/proto/ateconfigpb"
 	"google.golang.org/protobuf/proto"
@@ -371,6 +372,7 @@ var ourProtoFiles = []protoreflect.FileDescriptor{
 	grpcechopb.File_internal_proto_grpcechopb_grpcecho_proto,
 	objectstoreexchangepb.File_internal_proto_objectstoreexchangepb_exchange_proto,
 	objectstore.File_api_objectstore_v1_objectstore_proto,
+	tokenexchangepb.File_internal_proto_tokenexchangepb_cachekey_proto,
 }
 
 // forEachField calls fn for every field of every message in ourProtoFiles,
@@ -449,6 +451,10 @@ func TestSecretLikeFieldsAreLabeled(t *testing.T) {
 		"substrate.ateapi.v1.TokenExchangeSource.token_url":            "endpoint URL without userinfo or query, so it holds no credential",
 		"substrate.ateapi.v1.TokenExchangeSource.subject_actor_jwt":    "ActorJwtSource: audiences and lifetime for minting the subject token, not a token",
 		"substrate.ateapi.v1.TokenExchangeSource.requested_token_type": "RFC 8693 token type identifier, not a token",
+		"tokenexchange.TokenCacheKey.token_url":                        "endpoint URL without userinfo or query, so it holds no credential",
+		"tokenexchange.TokenCacheKey.subject_jwt_audiences":            "audience strings for minting the subject token, not a token",
+		"tokenexchange.TokenCacheKey.subject_jwt_expiration_seconds":   "lifetime in seconds for minting the subject token, not a token",
+		"tokenexchange.TokenCacheKey.requested_token_type":             "RFC 8693 token type identifier, not a token",
 	}
 	forEachField(func(fd protoreflect.FieldDescriptor) {
 		if !secretLikeName.MatchString(string(fd.Name())) || isDebugRedact(fd) {
