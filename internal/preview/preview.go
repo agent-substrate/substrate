@@ -40,7 +40,7 @@ import (
 type Gate string
 
 // DocLink points to documentation for a preview gate, relative to
-// docs/reference/preview-gates.md.
+// docs/reference/.
 type DocLink struct {
 	Title string
 	Path  string

@@ -142,7 +142,9 @@ When implementing a non-API change behind a preview gate:
 - Soft-disable the feature on the read and restore path: if an existing
   snapshot or on-disk state already uses the new format or behavior, workers
   and `atelet` must still respect it and restore the actor even when the
-  preview gate is off.
+  preview gate is off. Workers also advertise the capability as supported while
+  soft-disabled so the scheduler can match snapshots that require it to
+  eligible workers.
 
 This ensures that once release N+1 graduates the feature to default-on, rolling
 back from N+1 to N with default preview flags off can still restore snapshots
