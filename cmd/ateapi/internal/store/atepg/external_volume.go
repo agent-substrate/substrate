@@ -164,13 +164,7 @@ func (p *Persistence) CreateExternalVolume(ctx context.Context, volume *ateapi.E
 		return nil, fmt.Errorf("marshaling external volume: %w", err)
 	}
 
-	tx, err := p.pool.Begin(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("beginning external volume create: %w", err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
-
-	_, err = tx.Exec(ctx, `
+	_, err = p.pool.Exec(ctx, `
 		INSERT INTO external_volumes (atespace, name, uid, version, proto)
 		VALUES ($1, $2, $3, $4, $5)`, atespace, name,
 		dbVolume.GetMetadata().GetUid(), dbVolume.GetMetadata().GetVersion(), protoBytes)
@@ -187,22 +181,6 @@ func (p *Persistence) CreateExternalVolume(ctx context.Context, volume *ateapi.E
 			}
 		}
 		return nil, fmt.Errorf("inserting external volume %s/%s: %w", atespace, name, err)
-	}
-	// The key row holds the one-record-per-volume rule; it goes when the
-	// record does. A record with no CSI volume yet has no key.
-	if csi := dbVolume.GetStatus().GetCsi(); csi != nil {
-		_, err = tx.Exec(ctx, `
-			INSERT INTO external_volume_keys (driver_name, volume_id, record_atespace, record_name)
-			VALUES ($1, $2, $3, $4)`, csi.GetDriverName(), csi.GetVolumeId(), atespace, name)
-		if err != nil {
-			if isUniqueViolation(err) {
-				return nil, store.ErrVolumeRegistered
-			}
-			return nil, fmt.Errorf("inserting external volume key for %s/%s: %w", atespace, name, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, fmt.Errorf("committing external volume create %s/%s: %w", atespace, name, err)
 	}
 	return dbVolume, nil
 }

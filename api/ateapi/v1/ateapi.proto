@@ -1327,8 +1327,7 @@ message CsiVolumeStatus {
   // `volume_id` is the volume's ID in the storage system, in the format the
   // CSI driver expects. Its format is the storage system's own: at most 256
   // bytes, with no control characters, tabs or line breaks, and no leading or
-  // trailing whitespace. Together with `driver_name` it is unique across all
-  // atespaces.
+  // trailing whitespace.
   //
   // (-- TODO(#2935): "/" stays allowed because CSI IDs such as GCE PD paths
   // contain it, so atelet must stop joining the raw ID into its staging path

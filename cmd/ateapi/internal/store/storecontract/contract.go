@@ -1855,55 +1855,22 @@ func runExternalVolumeContractTests(t *testing.T, setup func(t *testing.T) store
 
 	t.Run("CreateExternalVolume_ReusedVolume", func(t *testing.T) {
 		s := setup(t)
-		ctx := context.Background()
 		mustCreateAtespace(t, s, "team-a")
 		mustCreateAtespace(t, s, "team-b")
 		first := storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
 
+		// Two records may name the same driver_name and volume_id.
 		firstCSI := first.GetStatus().GetCsi()
-		same := newTestExternalVolume("team-b", "other")
-		same.Status.Csi.DriverName, same.Status.Csi.VolumeId = firstCSI.GetDriverName(), firstCSI.GetVolumeId()
-		if _, err := s.CreateExternalVolume(ctx, same); !errors.Is(err, store.ErrVolumeRegistered) {
-			t.Errorf("CreateExternalVolume naming a registered volume = %v, want ErrVolumeRegistered", err)
-		}
-		if _, err := s.GetExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-b", Name: "other"}); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("GetExternalVolume after the rejected create = %v, want ErrNotFound", err)
+		for _, atespace := range []string{"team-a", "team-b"} {
+			same := newTestExternalVolume(atespace, "other")
+			same.Status.Csi.DriverName, same.Status.Csi.VolumeId = firstCSI.GetDriverName(), firstCSI.GetVolumeId()
+			storeExternalVolume(t, s, same)
 		}
 
-		// The key is the pair, so sharing one half is fine.
-		sameDriver := newTestExternalVolume("team-b", "same-driver")
-		sameDriver.Status.Csi.DriverName = firstCSI.GetDriverName()
-		storeExternalVolume(t, s, sameDriver)
-		sameID := newTestExternalVolume("team-b", "same-id")
-		sameID.Status.Csi.DriverName, sameID.Status.Csi.VolumeId = "other.csi.example.com", firstCSI.GetVolumeId()
-		storeExternalVolume(t, s, sameID)
-
-		// Records with no CSI volume yet do not collide with each other.
 		for _, name := range []string{"unbound-1", "unbound-2"} {
 			unbound := newTestExternalVolume("team-b", name)
 			unbound.Status = nil
 			storeExternalVolume(t, s, unbound)
-		}
-
-		// Deleting the record frees the volume for another record.
-		if _, err := s.DeleteExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}, store.Precondition{}); err != nil {
-			t.Fatalf("DeleteExternalVolume failed: %v", err)
-		}
-		storeExternalVolume(t, s, same)
-	})
-
-	t.Run("CreateExternalVolume_EmptyCSIVolume", func(t *testing.T) {
-		s := setup(t)
-		ctx := context.Background()
-		mustCreateAtespace(t, s, "team-a")
-
-		empty := newTestExternalVolume("team-a", "scratch")
-		empty.Status.Csi = &ateapi.CsiVolumeStatus{}
-		if _, err := s.CreateExternalVolume(ctx, empty); err == nil {
-			t.Error("CreateExternalVolume with an empty CSI volume succeeded, want an error")
-		}
-		if _, err := s.GetExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("GetExternalVolume after the rejected create = %v, want ErrNotFound", err)
 		}
 	})
 

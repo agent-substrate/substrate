@@ -67,10 +67,6 @@ var (
 	// ErrPreconditionRequired indicates an update was called with a precondition
 	// missing either guard (uid or version). Blind writes are not accepted.
 	ErrPreconditionRequired = errors.New("persistence: precondition required")
-
-	// ErrVolumeRegistered indicates another ExternalVolume, in any atespace,
-	// already names the same driver_name and volume_id.
-	ErrVolumeRegistered = errors.New("persistence: volume already registered")
 )
 
 // Interface defines the contract for the persistence layer storing actor state.
@@ -189,9 +185,8 @@ type Interface interface {
 
 	// Stores a new external volume and returns the stored resource with
 	// server-assigned metadata. The input is not mutated. Returns
-	// ErrAlreadyExists if the name is taken, ErrVolumeRegistered if another
-	// external volume already names the same status.csi driver_name and
-	// volume_id, or ErrFailedPrecondition if the atespace does not exist.
+	// ErrAlreadyExists if the name is taken, or ErrFailedPrecondition if the
+	// atespace does not exist.
 	CreateExternalVolume(ctx context.Context, volume *ateapi.ExternalVolume) (*ateapi.ExternalVolume, error)
 
 	// Fetches an external volume by reference. Returns ErrNotFound if missing.
