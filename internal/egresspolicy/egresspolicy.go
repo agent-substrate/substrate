@@ -433,6 +433,27 @@ func TokenURLDestination(raw string) (Destination, bool) {
 	return Destination{Hostname: name, Port: port}, true
 }
 
+var reservedTokenExchangeParams = map[string]bool{
+	"grant_type":            true,
+	"subject_token":         true,
+	"subject_token_type":    true,
+	"actor_token":           true,
+	"actor_token_type":      true,
+	"resource":              true,
+	"audience":              true,
+	"scope":                 true,
+	"requested_token_type":  true,
+	"client_secret":         true,
+	"client_assertion":      true,
+	"client_assertion_type": true,
+}
+
+// IsReservedTokenExchangeParam reports whether key names a structured RFC 8693
+// or OAuth client-authentication form parameter (ASCII case-insensitive).
+func IsReservedTokenExchangeParam(key string) bool {
+	return reservedTokenExchangeParams[lowerASCII(key)]
+}
+
 // isHostname reports whether name is a lowercase DNS-1123 subdomain whose last
 // label is not all digits. RFC 1123 section 2.1 requires that, and it is what
 // keeps a dotted-decimal address from passing as a name, including spellings

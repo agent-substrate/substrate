@@ -287,6 +287,13 @@ func TestRedactedReturnsMessagesWithNothingToMaskWithoutCopying(t *testing.T) {
 		&ateapi.ActorTemplate{Containers: []*ateapi.Container{{Name: "c", Image: "img"}}},
 		&ateapi.ListActorTemplatesResponse{ActorTemplates: []*ateapi.ActorTemplate{{Containers: []*ateapi.Container{{Name: "c"}}}}},
 		&ateapi.MintActorJwtResponse{},
+		&ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{{Https: &ateapi.HttpsRule{
+			Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{{
+				TokenExchange: &ateapi.TokenExchangeSource{
+					AdditionalParameters: []*ateapi.FormEntry{{Key: "options"}},
+				},
+			}}},
+		}}}},
 		&ateletpb.RunRequest{Spec: &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{Env: []*ateletpb.EnvVar{{Name: "K"}}}}}},
 	} {
 		if protoredact.NeedsRedaction(m) {
@@ -299,6 +306,20 @@ func TestRedactedReturnsMessagesWithNothingToMaskWithoutCopying(t *testing.T) {
 	// A populated labeled field, however deep, forces a masked copy.
 	for _, m := range []proto.Message{
 		&ateapi.MintActorJwtResponse{ActorJwt: "t"},
+		&ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{{Https: &ateapi.HttpsRule{
+			Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{{
+				TokenExchange: &ateapi.TokenExchangeSource{
+					AdditionalParameters: []*ateapi.FormEntry{{Key: "options", Value: "v"}},
+				},
+			}}},
+		}}}},
+		&ateapi.EgressPolicy{Rules: []*ateapi.EgressRule{{Http: &ateapi.HttpRule{
+			Effects: &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{{
+				TokenExchange: &ateapi.TokenExchangeSource{
+					AdditionalParameters: []*ateapi.FormEntry{{Key: "options", Value: "v"}},
+				},
+			}}},
+		}}}},
 		&ateapi.ActorTemplate{Containers: []*ateapi.Container{{Env: []*ateapi.EnvVar{{Name: "K", Value: "v"}}}}},
 		&ateapi.ListActorTemplatesResponse{ActorTemplates: []*ateapi.ActorTemplate{{}, {Containers: []*ateapi.Container{{}, {Env: []*ateapi.EnvVar{{Name: "K", Value: "v"}}}}}}},
 		&ateletpb.RunRequest{Spec: &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{Env: []*ateletpb.EnvVar{{Name: "K", Value: "v"}}}}}},
@@ -405,6 +426,7 @@ func isDebugRedact(fd protoreflect.FieldDescriptor) bool {
 func TestDebugRedactFieldsArePinned(t *testing.T) {
 	want := map[string]bool{
 		"substrate.ateapi.v1.EnvVar.value":                           true,
+		"substrate.ateapi.v1.FormEntry.value":                        true,
 		"substrate.ateapi.v1.MintActorJwtResponse.actor_jwt":         true,
 		"substrate.ateapi.v1.MintWorkerActorJwtResponse.actor_jwt":   true,
 		"atelet.EnvVar.value":                                        true,
