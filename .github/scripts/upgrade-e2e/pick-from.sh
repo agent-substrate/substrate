@@ -33,6 +33,11 @@
 #                     newest final tag, else its newest pre-release tag, else
 #                     the release-X.Y branch tip. Fails if none exists.
 #
+# Each target also sets allow_controller_roll, which the workflow passes to the
+# suite as E2E_ALLOW_CONTROLLER_POOL_ROLL. It is false only for a patch upgrade
+# (TO is release-X.Y and FROM is a final vX.Y.Z tag), because patch releases
+# must not change the worker pod template.
+#
 # When targets is empty (only possible on release-X.0 before its first tag), a
 # push writes targets=[] so upgrade skips cleanly; a manual run fails.
 #
@@ -53,12 +58,27 @@ pick_newest() {
   printf '%s' "${picked}"
 }
 
+# Prints false for a patch upgrade from $1 to TO, true otherwise.
+allow_controller_roll() {
+  local from="$1"
+  if [[ "${TO}" =~ ^release-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+    local to_major="${BASH_REMATCH[1]}" to_minor="${BASH_REMATCH[2]}"
+    if [[ "${from}" =~ ^v${to_major}\.${to_minor}\.(0|[1-9][0-9]*)$ ]]; then
+      echo false
+      return
+    fi
+  fi
+  echo true
+}
+
 targets='[]'
 add_target() {
-  local lane="$1" from="$2"
-  echo "Planned ${from} -> ${TO} (${lane})"
+  local lane="$1" from="$2" allow
+  allow="$(allow_controller_roll "${from}")"
+  echo "Planned ${from} -> ${TO} (${lane}, allow_controller_roll=${allow})"
   targets="$(jq -cn --argjson arr "${targets}" --arg lane "${lane}" --arg from "${from}" \
-    '$arr + [{lane: $lane, from: $from}]')"
+    --argjson allow "${allow}" \
+    '$arr + [{lane: $lane, from: $from, allow_controller_roll: $allow}]')"
 }
 
 if [[ -n "${FROM:-}" ]]; then

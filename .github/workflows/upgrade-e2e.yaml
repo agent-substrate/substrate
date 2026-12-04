@@ -111,6 +111,9 @@ jobs:
       env:
         E2E_ATE_SETUP_CONFIG: ${{ github.workspace }}/new.yaml
         E2E_JUNIT_FILE: ${{ github.workspace }}/_artifacts/e2e-upgrade-${{ matrix.target.lane }}-${{ matrix.sandbox }}.xml
+        # A minor upgrade may roll the pool at ate-controller's step; a patch
+        # upgrade may not (see pick-from.sh).
+        E2E_ALLOW_CONTROLLER_POOL_ROLL: ${{ matrix.target.allow_controller_roll && '1' || '0' }}
       run: .github/scripts/upgrade-e2e/run-suite.sh
     # A suite that stops matching would otherwise leave the run green and empty.
     - name: Require the suite to have run tests
