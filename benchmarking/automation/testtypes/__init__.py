@@ -27,7 +27,11 @@ Each module implements the TestType hooks, called in lifecycle order:
   pre_test(test)        after deploy_substrate, before workloads: the
                         type's chance to shape the cluster.
   workloads(test)       installs the workloads the test needs (see
-                        workloads/) and waits until they are ready.
+                        workloads/) and waits until they are ready. locust
+                        sets up the test's workers first.
+  uninstall_workloads(test)
+                        after the test, even a failed one: uninstalls
+                        what workloads(test) installed.
   job_tmpl(manifests_dir)
                         path of the type's own Job template.
   job_subs(test)        the type's ${...} substitutions for it. The test
@@ -35,14 +39,17 @@ Each module implements the TestType hooks, called in lifecycle order:
                         orchestrator renders the template, submits the
                         Job, waits, tails logs, deletes it.
 
-  teardown_workloads()  cleans up type-specific workloads. The sweep
-                        before each test calls it for every type.
+  teardown_workloads()  cleans up what the type itself sets up: locust
+                        removes its workers, and nighthawk-egress deletes
+                        its own workloads. Runs after each test, after
+                        uninstall_workloads and any retry sweep, and for
+                        every type in the sweep before each test.
 
   USES_SHARED_WORKLOADS
-                        True when the type's workloads come from
-                        benchmarking/workloads/deploy.sh, so the shared
-                        delete runs at teardown. A type with False deletes
-                        its own workloads in teardown_workloads().
+                        True when the type's tests can get their workloads
+                        from benchmarking/workloads/deploy.sh, so the
+                        shared delete runs at teardown, before
+                        teardown_workloads().
 
 Adding a test type = one new module here + one entry in TYPES.
 """
@@ -63,6 +70,7 @@ class TestType(Protocol):
     def build_image(self, commit: str) -> str: ...
     def pre_test(self, test: dict[str, Any]) -> None: ...
     def workloads(self, test: dict[str, Any]) -> None: ...
+    def uninstall_workloads(self, test: dict[str, Any]) -> None: ...
     def job_tmpl(self, manifests_dir: str) -> str: ...
     def job_subs(self, test: dict[str, Any]) -> dict[str, Any]: ...
     def teardown_workloads(self) -> None: ...
@@ -85,6 +93,7 @@ for _name, _mod in TYPES.items():
         "build_image",
         "pre_test",
         "workloads",
+        "uninstall_workloads",
         "job_tmpl",
         "job_subs",
         "teardown_workloads",
