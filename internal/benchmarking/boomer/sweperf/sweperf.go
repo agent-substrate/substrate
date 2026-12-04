@@ -120,8 +120,9 @@ type knobs struct {
 	PollIntervalMs int    `json:"sweperf_poll_interval_ms"`
 	// ResumeRetryBudget bounds how long a cycle keeps retrying a ResumeActor
 	// the fleet had no room for (ResourceExhausted or Unavailable) before giving
-	// up on the cycle, with backoff from 50ms to 4s. 0 (the default) gives the
-	// resume one attempt.
+	// up on the cycle, with backoff from 50ms to 4s (plus up to 10% jitter). The
+	// retry stops when the next wait would pass the budget, up to one backoff
+	// (4.4s) early. 0 (the default) gives the resume one attempt.
 	ResumeRetryBudget dynconfig.Seconds `json:"sweperf_resume_retry_budget"`
 }
 
@@ -629,7 +630,7 @@ type resumeOutcome struct {
 	total   time.Duration // wall time from first attempt to completion, including retry wait
 	retries int           // number of retry attempts after the first (attempts - 1)
 	ok      bool          // whether ResumeActor succeeded
-	gaveUp  bool          // true when a capacity error ran out of the retry budget
+	gaveUp  bool          // true when a capacity error left no budget for another backoff
 }
 
 // isCapacityError reports whether err indicates the fleet or control plane had
@@ -646,10 +647,12 @@ func isCapacityError(err error) bool {
 // resume runs ResumeActor to wake the actor for the next cycle and, while it
 // fails with a capacity error (ResourceExhausted or Unavailable) and the next
 // attempt starts before sweperf_resume_retry_budget ends, backs off and
-// retries. Retried capacity refusals are recorded on ResumeActorRefused (grpc);
-// only the final attempt is recorded on ResumeActor and ResumeActor_rtt. Full
-// wall time is recorded on ResumeWithRetry, and capacity errors that run out of
-// a positive budget are recorded on ResumeRetryGiveUp.
+// retries. The loop stops once the next wait would pass the deadline, so
+// retries can end up to one backoff (4s plus up to 10% jitter) early. Retried
+// capacity refusals are recorded on ResumeActorRefused (grpc); only the final
+// attempt is recorded on ResumeActor and ResumeActor_rtt. Full wall time is
+// recorded on ResumeWithRetry, and capacity errors that stop for lack of
+// remaining budget are recorded on ResumeRetryGiveUp.
 func (u *sweperfUser) resume(ctx context.Context) resumeOutcome {
 	start := time.Now()
 	budget := dynconfig.Get[knobs](u.cfg.Dyn).ResumeRetryBudget.Duration()

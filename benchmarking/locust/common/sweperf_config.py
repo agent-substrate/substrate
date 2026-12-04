@@ -60,7 +60,8 @@ def add_sweperf_arguments(parser: LocustArgumentParser) -> None:
         help=(
             "Seconds a cycle retries ResumeActor on capacity errors "
             "(ResourceExhausted or Unavailable) before giving up "
-            "(default: 0, single attempt)"
+            "(default: 0, single attempt). Stops when the next backoff would "
+            "pass the budget, up to one backoff (4.4s) early"
         ),
         include_in_web_ui=True,
     )

@@ -215,11 +215,13 @@ and `LOCUST_SWEPERF_TOTAL_STEPS`. The client takes the step count from that opti
 from the template, so it must match the catalog.
 
 * `--sweperf-resume-retry-budget`: seconds a cycle keeps retrying a `ResumeActor` the fleet
-  had no room for (`ResourceExhausted` or `Unavailable`), with 50ms-to-4s backoff, before
-  giving the cycle up. Default `0` (off): every refusal fails the task, so overload shows up
-  as task failures. Keep it at `0` for goodput and host-scale sweeps. Set it (about the size
-  of the wake SLO) only to count completed tasks on a capacity-limited run; refusals then
-  become wake latency, so read `ResumeWithRetry` as the wake time.
+  had no room for (`ResourceExhausted` or `Unavailable`), with 50ms-to-4s backoff (plus up to
+  10% jitter), before giving the cycle up. The retry stops when the next wait would pass the
+  budget, so it can end up to one backoff (4.4s) early. Default `0` (off): every refusal
+  fails the task, so overload shows up as task failures. Keep it at `0` for goodput and
+  host-scale sweeps. Set it (about the size of the wake SLO) only to count completed tasks on
+  a capacity-limited run; refusals then become wake latency, so read `ResumeWithRetry` as the
+  wake time.
 
 #### Sweperf Reported Metrics
 
@@ -233,7 +235,8 @@ ran inside the sandbox, as reported by `replay.py`.
   retry budget); its requests/s is the refused attempt rate. These attempts are not recorded
   on `ResumeActor` or `ResumeActor_rtt`. Not on the dashboard yet.
 * `ResumeRetryGiveUp`: Resumes that still failed with `ResourceExhausted` or `Unavailable`
-  after `--sweperf-resume-retry-budget` expired.
+  when `--sweperf-resume-retry-budget` could no longer fit another backoff (up to 4.4s before
+  the budget ends).
 * `ResumeToFirstExec`: Resume RPC start until the sandbox accepts the cycle's `/execute`.
 * `CycleCEL`: CEL for one cycle.
 * `TaskCEL`: CEL summed over one task.
@@ -283,8 +286,8 @@ milliseconds.
   on the `ResumeWithRetry` row) and `resume_retries` (refused attempts retried), all three
   omitted for a no-op resume, and `ttfe_ms` (resume start to the asynchronous ack; omitted
   without one, and for a no-op resume even when its execute got one).
-* `ResumeActor failed in step`: also carries `wall_ms`, `resume_retries` and `gave_up` (the
-  retry budget ran out). The cycle is retried on the next iteration, and the failed
+* `ResumeActor failed in step`: also carries `wall_ms`, `resume_retries` and `gave_up` (no
+  budget left for another backoff). The cycle is retried on the next iteration, and the failed
   attempt's time counts toward the task's `wall_ms`.
 * `sweperf task record`, one per finished task: `v` (1), `user` (boomer goroutine ID, unique
   per boomer process), `actor`, `template`, `cycles` and `steps` (the cycle and trace step
