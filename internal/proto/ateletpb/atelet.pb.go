@@ -3083,12 +3083,14 @@ type SecurityContext struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// +k8s:optional
 	Capabilities *Capabilities `protobuf:"bytes,1,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
-	// run_as_user replaces the image's USER and the group it names.
+	// run_as_user replaces the image's USER and the group it names. Unset keeps
+	// the image's USER.
 	//
 	// +k8s:optional
 	// +k8s:minimum=0
 	RunAsUser *int32 `protobuf:"varint,2,opt,name=run_as_user,json=runAsUser,proto3,oneof" json:"run_as_user,omitempty"`
-	// run_as_group replaces the group of the image's USER or run_as_user.
+	// run_as_group replaces the group of the image's USER or run_as_user. Unset
+	// keeps that group.
 	//
 	// +k8s:optional
 	// +k8s:minimum=0

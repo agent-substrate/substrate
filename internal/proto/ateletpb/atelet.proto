@@ -871,13 +871,15 @@ message SecurityContext {
   // +k8s:optional
   Capabilities capabilities = 1;
 
-  // run_as_user replaces the image's USER and the group it names.
+  // run_as_user replaces the image's USER and the group it names. Unset keeps
+  // the image's USER.
   //
   // +k8s:optional
   // +k8s:minimum=0
   optional int32 run_as_user = 2;
 
-  // run_as_group replaces the group of the image's USER or run_as_user.
+  // run_as_group replaces the group of the image's USER or run_as_user. Unset
+  // keeps that group.
   //
   // +k8s:optional
   // +k8s:minimum=0

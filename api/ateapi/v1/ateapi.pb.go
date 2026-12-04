@@ -4095,7 +4095,7 @@ type Container struct {
 	// +k8s:customValidation # mounts must not nest
 	VolumeMounts []*VolumeMount `protobuf:"bytes,7,rep,name=volume_mounts,json=volumeMounts,proto3" json:"volume_mounts,omitempty"`
 	// security_context adjusts the container's security settings. Unset leaves
-	// the default capability set and the image's `USER`.
+	// the default capability set.
 	//
 	// +k8s:optional
 	SecurityContext *SecurityContext `protobuf:"bytes,8,opt,name=security_context,json=securityContext,proto3" json:"security_context,omitempty"`
@@ -4211,8 +4211,8 @@ type SecurityContext struct {
 	//
 	// +k8s:optional
 	Capabilities *Capabilities `protobuf:"bytes,1,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
-	// run_as_user is the uid the container's process runs as, in place of the
-	// image's `USER` and any group it names. `0` is root.
+	// run_as_user is the uid the container's process runs as. `0` is root. The
+	// image's `USER` is ignored, including any group it names.
 	//
 	// The uid takes its login group from the image's `/etc/passwd` and its
 	// memberships from `/etc/group`, or gid 0 without a passwd entry. A non-zero
@@ -4225,7 +4225,7 @@ type SecurityContext struct {
 	// the group the image's `USER` or `run_as_user` would give it.
 	//
 	// Without `run_as_user`, the uid still comes from the image's `USER`, or is
-	// root when the image sets none. As in Kubernetes, the uid keeps its
+	// 0 when the image sets none. As in Kubernetes, the uid keeps its
 	// memberships from the image's `/etc/group`.
 	//
 	// +k8s:optional
