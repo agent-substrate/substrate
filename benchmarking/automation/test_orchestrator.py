@@ -1068,6 +1068,7 @@ class TeardownFailureTest(unittest.TestCase):
                 mock.patch.dict(os.environ),
                 mock.patch.dict(orchestrator._ORIG_ENV),
                 mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
+                mock.patch("orchestrator.sweep_all_workloads"),
                 mock.patch("orchestrator.deploy_substrate"),
                 mock.patch("orchestrator.teardown_substrate"),
                 mock.patch("orchestrator.run_test", return_value="complete") as run_test,
@@ -1135,6 +1136,7 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
         ttype = orchestrator.TYPES[entry["type"]]
         order = mock.Mock()
         order.uninstall.side_effect = uninstall_error
+        order.teardown_test_workloads.return_value = []
         with tempfile.TemporaryDirectory() as tmp:
             tests_path = os.path.join(tmp, "tests.yaml")
             with open(tests_path, "w") as f:

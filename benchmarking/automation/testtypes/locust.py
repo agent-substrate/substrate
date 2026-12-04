@@ -221,13 +221,15 @@ def workloads(test: dict[str, Any]) -> None:
 
 def uninstall_workloads(test: dict[str, Any]) -> None:
     """Uninstall the test's workloads. Every uninstall runs even if an
-    earlier one fails, and the first failure is raised. The workers stay up
-    for the orchestrator's retry; teardown_workloads removes them."""
+    earlier one fails. Each failure is printed, and the first is raised. The
+    workers stay up for the orchestrator's retry; teardown_workloads removes
+    them."""
     errors = []
     for workload, config in reversed(resolve(_stub_workloads(test))):
         try:
             workload.uninstall(config)
         except Exception as e:
+            print(f"Uninstalling workload {workload.__name__} failed: {e}", flush=True)
             errors.append(e)
     if errors:
         raise errors[0]

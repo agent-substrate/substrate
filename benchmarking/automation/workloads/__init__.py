@@ -22,8 +22,10 @@ Each module implements:
                      installed.
   sweep()            removes anything the workload could have created,
                      without its config. The orchestrator runs it before
-                     each test, for a run that crashed, and to retry a
-                     failed uninstall. Safe when nothing is installed.
+                     each test, while the control plane is still up, so a
+                     crashed run's templates are deleted with their
+                     snapshots, and to retry a failed uninstall. Safe when
+                     nothing is installed.
 
 A test type's workloads(test) hook decides which workloads a test needs,
 as (name, config) pairs, and installs them; locust sets up the test's workers

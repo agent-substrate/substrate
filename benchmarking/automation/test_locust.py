@@ -15,6 +15,8 @@
 """Unit tests for testtypes/locust.py:
 python3 benchmarking/automation/test_locust.py"""
 
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -247,7 +249,7 @@ class WorkloadsTest(unittest.TestCase):
 
     def test_sweperf_installs_workers_then_the_selected_tasks(self):
         test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["astropy-7336"]}, workerWaitTimeout="900")
-        config = {"tasks": ["astropy-7336"], "workerWaitTimeout": 900}
+        config = {"tasks": ["astropy-7336"], "template": "sweperf-astropy-7336", "workerWaitTimeout": 900}
         self.assertEqual(self.installed(test), {"sweperf.install": [config], "workers.install": [test]})
         self.assertEqual(self.order, ["workers.install", "sweperf.install"])
         # The workers outlive the uninstall; teardown_workloads removes them.
@@ -261,6 +263,21 @@ class WorkloadsTest(unittest.TestCase):
                 locust.uninstall_workloads(test)
         unpool.assert_not_called()
 
+    def test_every_uninstall_failure_is_printed(self):
+        configs = [
+            {"tasks": ["astropy-7336"], "template": "sweperf-astropy-7336"},
+            {"tasks": ["django-11099"], "template": "sweperf-django-11099"},
+        ]
+        out = io.StringIO()
+        # Uninstalls run in reverse, so django's runs first.
+        with mock.patch.object(locust, "_stub_workloads", return_value=[("sweperf", c) for c in configs]), \
+             mock.patch.object(sweperf, "uninstall", side_effect=[RuntimeError("django down"), RuntimeError("astropy down")]), \
+             contextlib.redirect_stdout(out):
+            with self.assertRaisesRegex(RuntimeError, "django down"):
+                locust.uninstall_workloads(entry(file="/app/tests/sweperf.py"))
+        self.assertIn("workloads.sweperf failed: django down", out.getvalue())
+        self.assertIn("workloads.sweperf failed: astropy down", out.getvalue())
+
     def test_sweperf_invalid_workloads_block(self):
         for block, want in (
             ({"tasks": ["*"], "workerWaitTimeout": 1200}, r"takes only tasks, got \['workerWaitTimeout'\]"),
@@ -272,15 +289,10 @@ class WorkloadsTest(unittest.TestCase):
             with self.subTest(block=block), self.assertRaisesRegex(ValueError, want):
                 locust.check_workloads(entry(file="/app/tests/sweperf.py", workloads=block))
 
-    def test_sweperf_invalid_template_or_timeout(self):
+    def test_sweperf_invalid_template(self):
         for fields, want in (
             ({"flags": ["--sweperf-template", "django-11099"]}, "must name a sweperf-<task> template"),
             ({"flags": ["--max-wait-time", "1", "--sweperf-template"]}, "--sweperf-template needs a value"),
-            ({"workerWaitTimeout": None}, "workerWaitTimeout must be a whole number"),
-            ({"workerWaitTimeout": "abc"}, "workerWaitTimeout must be a whole number"),
-            ({"workerWaitTimeout": 3.9}, "workerWaitTimeout must be a whole number"),
-            ({"workerWaitTimeout": True}, "workerWaitTimeout must be a whole number"),
-            ({"workerWaitTimeout": float("inf")}, "workerWaitTimeout must be a whole number"),
             ({"workloads": {"tasks": []}}, "tasks must be a non-empty list"),
         ):
             with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, want):
@@ -295,12 +307,19 @@ class WorkloadsTest(unittest.TestCase):
         ):
             with self.subTest(flags=flags):
                 test = entry(file="/app/tests/sweperf.py", flags=flags)
-                self.assertEqual(self.installed(test)["sweperf.install"], [{"tasks": want}])
+                self.assertEqual(
+                    self.installed(test)["sweperf.install"], [{"tasks": want, "template": f"sweperf-{want[0]}"}]
+                )
 
     def test_sweperf_template_task_must_be_selected(self):
-        test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["django-*"]})
-        with self.assertRaisesRegex(ValueError, "task 'astropy-7336' is not among the selected tasks"):
-            locust.check_workloads(test)
+        for tasks, flags, want in (
+            (["django-*"], [], "task 'astropy-7336' is not among the selected tasks"),
+            # "*" selects only catalog tasks.
+            (["*"], ["--sweperf-template", "sweperf-no-such-task"], "task 'no-such-task' is not among the selected tasks"),
+        ):
+            test = entry(file="/app/tests/sweperf.py", workloads={"tasks": tasks}, flags=flags)
+            with self.subTest(tasks=tasks, flags=flags), self.assertRaisesRegex(ValueError, want):
+                locust.check_workloads(test)
 
     def test_invalid_config_fails_before_workers(self):
         test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["astropy-7336", "no-such-task"]})

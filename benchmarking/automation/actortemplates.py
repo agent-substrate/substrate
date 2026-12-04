@@ -14,10 +14,8 @@
 
 """Creates and deletes benchmark ActorTemplates.
 
-Callers fill in placeholders first (see workload_env). ko:// image
-references are built and resolved with ko resolve. Like
-benchmarking/workloads/deploy.sh, every template goes in
-the benchmark-workloads atespace through kubectl-ate, and an existing
+Like benchmarking/workloads/deploy.sh, every template goes in the
+benchmark-workloads atespace through kubectl-ate, and an existing
 template of the same name is deleted first, because templates are
 immutable. Deleting a template also deletes its golden actor and snapshot.
 Commands run from the substrate repo root. A command run with util.run,
@@ -25,12 +23,13 @@ such as the kubectl-ate build, raises subprocess.CalledProcessError when it
 fails, and its output is already in the log.
 """
 
-import contextlib
+import atexit
+import functools
 import json
+import shutil
 import subprocess
 import tempfile
 import time
-from collections.abc import Iterator
 from pathlib import Path
 
 import yaml
@@ -45,27 +44,23 @@ def apply(manifests: list[str], timeout_secs: int = 300) -> None:
     """Create each manifest's ActorTemplate and wait until every golden
     snapshot exists. Raises ValueError for a
     manifest outside the atespace, subprocess.CalledProcessError when
-    building kubectl-ate, ko resolve or a create fails, and RuntimeError when
+    building kubectl-ate or a create fails, and RuntimeError when
     another kubectl-ate call or a snapshot fails, or a snapshot times out."""
-    names = []
+    template_names = []
     for m in manifests:
         metadata = yaml.safe_load(m)["metadata"]
         if metadata.get("atespace") != ATESPACE:
             raise ValueError(f"actor template {metadata['name']!r} must be in atespace {ATESPACE!r}")
-        names.append(metadata["name"])
-    with _kubectl_ate() as kubectl_ate:
-        # The store enforces that a template's atespace exists at create time.
-        _run_unless(kubectl_ate, ["create", "atespace", ATESPACE], "AlreadyExists")
-        for name, manifest in zip(names, manifests):
-            if "ko://" in manifest:
-                manifest = run(
-                    ["hack/run-tool.sh", "ko", "resolve", "-f", "-"], input=manifest, stdout=subprocess.PIPE, text=True
-                ).stdout
-            _run_unless(kubectl_ate, ["delete", "actor-template", name, "-a", ATESPACE], "NotFound")
-            run([kubectl_ate, "create", "actor-template", "-f", "-"], input=manifest, text=True)
-        for name in names:
-            print(f"Waiting for the {ATESPACE}/{name} golden snapshot...", flush=True)
-            _wait_ready(kubectl_ate, name, timeout_secs)
+        template_names.append(metadata["name"])
+    kubectl_ate = _kubectl_ate()
+    # The store enforces that a template's atespace exists at create time.
+    _run_unless(kubectl_ate, ["create", "atespace", ATESPACE], "AlreadyExists")
+    for name, manifest in zip(template_names, manifests):
+        _run_unless(kubectl_ate, ["delete", "actor-template", name, "-a", ATESPACE], "NotFound")
+        run([kubectl_ate, "create", "actor-template", "-f", "-"], input=manifest, text=True)
+    for name in template_names:
+        print(f"Waiting for the {ATESPACE}/{name} golden snapshot...", flush=True)
+        _wait_ready(kubectl_ate, name, timeout_secs)
 
 
 def names() -> list[str]:
@@ -73,10 +68,9 @@ def names() -> list[str]:
     ate-api-server or the atespace doesn't exist."""
     if not _api_server_installed():
         return []
-    with _kubectl_ate() as kubectl_ate:
-        got = subprocess.run(
-            [kubectl_ate, "get", "actor-templates", "-a", ATESPACE, "-o", "json"], capture_output=True, text=True
-        )
+    got = subprocess.run(
+        [_kubectl_ate(), "get", "actor-templates", "-a", ATESPACE, "-o", "json"], capture_output=True, text=True
+    )
     if got.returncode:
         if "code = NotFound" in got.stderr:
             return []
@@ -84,14 +78,14 @@ def names() -> list[str]:
     return [t["metadata"]["name"] for t in json.loads(got.stdout).get("actorTemplates", [])]
 
 
-def delete(names: list[str]) -> None:
+def delete(template_names: list[str]) -> None:
     """Delete the named templates. A template that doesn't exist is fine, and
     so is a cluster without ate-api-server, which has no templates."""
-    if not names or not _api_server_installed():
+    if not template_names or not _api_server_installed():
         return
-    with _kubectl_ate() as kubectl_ate:
-        for name in names:
-            _run_unless(kubectl_ate, ["delete", "actor-template", name, "-a", ATESPACE], "NotFound")
+    kubectl_ate = _kubectl_ate()
+    for name in template_names:
+        _run_unless(kubectl_ate, ["delete", "actor-template", name, "-a", ATESPACE], "NotFound")
 
 
 def _api_server_installed() -> bool:
@@ -103,13 +97,16 @@ def _api_server_installed() -> bool:
     return bool(got.stdout.strip())
 
 
-@contextlib.contextmanager
-def _kubectl_ate() -> Iterator[str]:
-    """A kubectl-ate binary, built once because waiting polls it."""
-    with tempfile.TemporaryDirectory() as d:
-        path = str(Path(d, "kubectl-ate"))
-        run(["go", "build", "-o", path, "./cmd/kubectl-ate"])
-        yield path
+@functools.cache
+def _kubectl_ate() -> str:
+    """Build kubectl-ate from the checkout on first use and return its path.
+    The orchestrator uses one checkout for the whole run, so later calls
+    reuse the binary."""
+    d = tempfile.mkdtemp(prefix="kubectl-ate-")
+    atexit.register(shutil.rmtree, d, ignore_errors=True)
+    path = str(Path(d, "kubectl-ate"))
+    run(["go", "build", "-o", path, "./cmd/kubectl-ate"])
+    return path
 
 
 def _run_unless(kubectl_ate: str, args: list[str], code: str) -> None:

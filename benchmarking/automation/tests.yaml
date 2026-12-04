@@ -60,7 +60,8 @@
 #                  /app/tests/sweperf.py: {tasks: [<task name or glob>]}
 #                  from workloads/manifests/sweperf/sweperf-images.json,
 #                  default the task of the test's --sweperf-template,
-#                  which must be selected. Other stubs ignore it.
+#                  which must be selected. Other stubs ignore it. See
+#                  "Sweperf Benchmark" in docs/guides/benchmarking.md.
 #   ateArgs        Optional. List of strings appended verbatim to
 #                  `ate-setup deploy ate-system` when this
 #                  test's substrate is deployed (e.g. ["--atenet-dataplane=agentgateway"]).

@@ -25,7 +25,6 @@ sole owner of SweperfUser load.
 """
 
 import os
-from fnmatch import fnmatch
 
 # --sweperf-template's default in common/sweperf_config.py.
 DEFAULT_TEMPLATE = "sweperf-astropy-7336"
@@ -61,23 +60,11 @@ def workloads(test):
     unknown = set(block) - {"tasks"}
     if unknown:
         raise ValueError(f"sweperf: the workloads block takes only tasks, got {sorted(unknown)}")
-    task = _template(test).removeprefix("sweperf-")
-    tasks = block.get("tasks", [task])
-    # A malformed tasks list is left to the sweperf workload's own check.
-    if (
-        isinstance(tasks, list)
-        and tasks
-        and all(isinstance(s, str) for s in tasks)
-        and not any(fnmatch(task, s) for s in tasks)
-    ):
-        raise ValueError(f"sweperf: the --sweperf-template task {task!r} is not among the selected tasks {tasks!r}")
-    config = {"tasks": tasks}
+    template = _template(test)
+    config = {"tasks": block.get("tasks", [template.removeprefix("sweperf-")]), "template": template}
     if "workerWaitTimeout" in test:
-        timeout = test["workerWaitTimeout"]
-        # The same check as workers.config: an int, or a string of digits.
-        if isinstance(timeout, bool) or not str(timeout).isdecimal():
-            raise ValueError(f"sweperf: workerWaitTimeout must be a whole number of seconds, got {timeout!r}")
-        config["workerWaitTimeout"] = int(timeout)
+        # locust.validate checked it with workers.config.
+        config["workerWaitTimeout"] = int(test["workerWaitTimeout"])
     return [("sweperf", config)]
 
 

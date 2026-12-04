@@ -43,7 +43,8 @@ class KubectlAteTest(unittest.TestCase):
         prefix (after the binary) to its result. Records the commands, minus
         the kubectl-ate path, in self.cmds."""
         self.cmds = []
-        self.created = []
+        actortemplates._kubectl_ate.cache_clear()
+        self.addCleanup(actortemplates._kubectl_ate.cache_clear)
         polls = {name: iter(r) for name, r in (polls or {}).items()}
         results = results or {}
 
@@ -51,13 +52,9 @@ class KubectlAteTest(unittest.TestCase):
             if cmd[0] == "go":
                 self.cmds.append(cmd[:3])
                 return completed()
-            if cmd[0] in ("hack/run-tool.sh", "kubectl"):
+            if cmd[0] == "kubectl":
                 self.cmds.append(cmd)
-                if cmd[0] == "kubectl":
-                    return results.get(("kubectl",), completed(stdout="deployment.apps/ate-api-server"))
-                return completed(stdout=kwargs["input"].replace("ko://example/img", "registry/img@sha256:1"))
-            if cmd[1:4] == ["create", "actor-template", "-f"]:
-                self.created.append(kwargs["input"])
+                return results.get(("kubectl",), completed(stdout="deployment.apps/ate-api-server"))
             args = cmd[1:]
             self.cmds.append(args)
             if args[:2] == ["get", "actor-template"]:
@@ -141,13 +138,11 @@ class KubectlAteTest(unittest.TestCase):
         actortemplates.delete(["a"])
         self.assertFalse(any(c[0] in ("go", "delete") for c in self.cmds))
 
-    def test_ko_images_are_resolved(self):
-        manifest = MANIFEST_A + "containers:\n- image: ko://example/img\n"
-        self.fake(polls={"a": [snapshot("t1")], "b": [snapshot("t2")]})
-        actortemplates.apply([manifest, MANIFEST_B])
-        self.assertEqual(self.cmds.count(["hack/run-tool.sh", "ko", "resolve", "-f", "-"]), 1)
-        self.assertIn("registry/img@sha256:1", self.created[0])
-        self.assertEqual(self.created[1], MANIFEST_B)
+    def test_builds_kubectl_ate_once(self):
+        self.fake(results={("get", "actor-templates"): completed(stdout=json.dumps({"actorTemplates": []}))})
+        actortemplates.names()
+        actortemplates.delete(["a"])
+        self.assertEqual(self.cmds.count(["go", "build", "-o"]), 1)
 
     def test_names(self):
         listing = json.dumps({"actorTemplates": [{"metadata": {"name": "a"}}, {"metadata": {"name": "b"}}]})
