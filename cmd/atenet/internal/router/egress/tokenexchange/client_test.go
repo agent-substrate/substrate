@@ -48,9 +48,9 @@ func newTestServer(t *testing.T, handler http.HandlerFunc) (*httptest.Server, *C
 	mux.HandleFunc("/token", handler)
 	srv := httptest.NewTLSServer(mux)
 	t.Cleanup(srv.Close)
-	c, err := New(writeCAFile(t, srv))
+	c, err := newClient(writeCAFile(t, srv), nil)
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("newClient: %v", err)
 	}
 	return srv, c
 }
@@ -322,20 +322,22 @@ func TestExchangeRejectsPlainHTTP(t *testing.T) {
 	}
 }
 
-func TestExchangeReportsUnparsedErrorBody(t *testing.T) {
-	long := strings.Repeat("b", maxDetailBytes+50)
+func TestExchangeErrorDetails(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		status int
 		body   string
 		want   string // the error's suffix after "token endpoint returned <status>"
 	}{
-		{"403 plain text", http.StatusForbidden, "blocked by policy", `: body "blocked by policy"`},
-		{"403 with an error object", http.StatusForbidden, `{"error":{"code":403}}`, `: body "{\"error\":{\"code\":403}}"`},
-		{"500 plain text", http.StatusInternalServerError, "upstream down", `: body "upstream down"`},
-		{"long body is clipped", http.StatusBadGateway, long, fmt.Sprintf(": body %q", long[:maxDetailBytes])},
+		{"403 plain text body is omitted", http.StatusForbidden, "blocked by policy", ""},
+		{"403 with non-string error object is omitted", http.StatusForbidden, `{"error":{"code":403}}`, ""},
+		{"500 plain text body is omitted", http.StatusInternalServerError, "upstream down", ""},
+		{"201 with access_token is omitted", http.StatusCreated, `{"access_token":"live-bearer-secret"}`, ""},
+		{"400 with access_token is omitted", http.StatusBadRequest, `{"access_token":"live-bearer-secret"}`, ""},
+		{"400 with error_description only is omitted", http.StatusBadRequest, `{"error_description":"missing error code"}`, ""},
 		{"empty body", http.StatusForbidden, "", ""},
 		{"OAuth error", http.StatusForbidden, `{"error":"access_denied"}`, `: error "access_denied", error_description ""`},
+		{"echoed subject token is scrubbed from error_description", http.StatusBadRequest, `{"error":"invalid_grant","error_description":"rejected ` + subjectToken + `"}`, `: error "invalid_grant", error_description "rejected [REDACTED]"`},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			srv, c := newTestServer(t, respond(tt.status, tt.body))
@@ -475,13 +477,64 @@ func TestNewTrustsCAFile(t *testing.T) {
 		t.Errorf("Exchange with the server's CA: %v", err)
 	}
 
-	systemOnly, err := New("")
+	systemOnly, err := newClient("", nil)
 	if err != nil {
-		t.Fatalf("New: %v", err)
+		t.Fatalf("newClient: %v", err)
 	}
 	_, err = systemOnly.Exchange(t.Context(), testRequest(srv.URL+"/token"))
 	if got := status.Code(err); got != codes.Unavailable {
 		t.Errorf("Exchange without the server's CA: error = %v (code %v), want code %v", err, got, codes.Unavailable)
+	}
+}
+
+func TestNewBlocksLoopbackAndMetadataAddresses(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		respond(http.StatusOK, `{"access_token":"at"}`)(w, r)
+	}))
+	t.Cleanup(srv.Close)
+
+	c, err := New(writeCAFile(t, srv))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	_, err = c.Exchange(t.Context(), testRequest(srv.URL+"/token"))
+	if got := status.Code(err); got != codes.Unavailable {
+		t.Errorf("Exchange to loopback = %v (code %v), want code %v", err, got, codes.Unavailable)
+	}
+	if n := requests.Load(); n != 0 {
+		t.Errorf("loopback server got %d requests, want 0", n)
+	}
+
+	for _, tc := range []struct {
+		addr    string
+		blocked bool
+	}{
+		{"0.0.0.1:443", true},
+		{"127.0.0.1:443", true},
+		{"169.254.169.254:443", true},
+		{"[::]:443", true},
+		{"[::1]:443", true},
+		{"[fe80::1]:443", true},
+		{"[::ffff:0.0.0.1]:443", true},
+		{"[::ffff:127.0.0.1]:443", true},
+		{"[::ffff:169.254.169.254]:443", true},
+		{"[fd20:ce::254]:443", true},
+		{"[fd00:ec2::254]:443", true},
+		{"[fd00:ec2::23]:443", true},
+		{"[fe80::1%eth0]:443", true},
+		{"[::1%lo]:443", true},
+		{"[fd00:ec2::254%eth0]:443", true},
+		{"not-an-addr", true},
+		{"93.184.216.34:443", false},
+		{"[2606:2800:220:1:248:1893:25c8:1946]:443", false},
+		{"[64:ff9b::93.184.216.34]:443", false},
+	} {
+		err := dialControl("tcp", tc.addr, nil)
+		if (err != nil) != tc.blocked {
+			t.Errorf("dialControl(%q) = %v, want blocked=%v", tc.addr, err, tc.blocked)
+		}
 	}
 }
 
