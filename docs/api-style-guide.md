@@ -448,6 +448,9 @@ message ResourceMetadata {
 
   // delete_time is the time the resource started its deletion.
   google.protobuf.Timestamp delete_time = 7;
+
+  // annotations are decorative, non-queryable, immutable key-value metadata.
+  map<string, string> annotations = 8;
 }
 ```
 
@@ -498,6 +501,13 @@ on resource updates. Also establishes a total order on "snapshots" of a given re
 
 - Type: `google.protobuf.Timestamp`.
 - Records when the resource started its deletion.
+
+### 6.8 `annotations`
+
+- Type: `map<string, string>`.
+- Caller-specified at creation; immutable thereafter. Updates must echo the stored annotations.
+- Keys use Kubernetes label-key format. Keys in `ate.dev` and its subdomains are reserved.
+- At most 16 entries, at most 1024 bytes per value, and at most 2048 bytes of keys and values together.
 
 ---
 
