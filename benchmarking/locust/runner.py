@@ -29,9 +29,12 @@ class, thus this module finds the test in the list; see test_file().
 """
 
 import argparse
+from collections.abc import Iterator
+import contextlib
 import csv
 import functools
 import json
+import logging
 import os
 import re
 import shutil
@@ -53,6 +56,11 @@ from cluster_facts import (
     snapshot_worker_pods,
 )
 from common.boomer_config import build_config_json
+from common.observers import (
+    append_observer_stats_rows,
+    finish_observers,
+    start_observers,
+)
 from server_telemetry import extract_and_record_server_telemetry
 from phase_breakdown import append_phase_breakdown
 from ladder_steps import append_ladder_steps
@@ -220,7 +228,10 @@ def parse_args() -> argparse.Namespace:
             "reads its `evaluations` (see benchmarking/evaluate/README.md): "
             "their sources are set up before the run; after it they judge the "
             "run, and the verdicts are written to evaluation.json, plus rows "
-            "in stats.jsonl. They never change the exit code or status.json"
+            "in stats.jsonl (they never change the exit code or status.json). "
+            "It also reads `observers`: started before load and finalized after "
+            "teardown into <run>/<type>/, status.json[\"observers\"], and "
+            "stats.jsonl without failing the run"
         ),
     )
     p.add_argument(
@@ -598,12 +609,17 @@ def stats_to_jsonl(stats_csv: Path, jsonl_path: Path, timestamp: str, tag: str, 
     return rows_written
 
 
-def upload_to_gcs(local_path: Path, gcs_uri: str) -> None:
+@functools.lru_cache(maxsize=1)
+def _gcs_client() -> Any:
     # Imported here so non-GCS use doesn't require google-cloud-storage.
     from google.cloud import storage
 
+    return storage.Client()
+
+
+def upload_to_gcs(local_path: Path, gcs_uri: str) -> None:
     bucket_name, _, blob_path = gcs_uri[len("gs://"):].partition("/")
-    storage.Client().bucket(bucket_name).blob(blob_path).upload_from_filename(
+    _gcs_client().bucket(bucket_name).blob(blob_path).upload_from_filename(
         str(local_path)
     )
 
@@ -653,7 +669,38 @@ def read_evictions(
         return None
 
 
-def main() -> None:
+@contextlib.contextmanager
+def _attach_observer_logging(logs: TextIO) -> Iterator[None]:
+    """Attach INFO+ logging handlers for common.observers to logs.txt and stdout."""
+    obs_logger = logging.getLogger("common.observers")
+    prev_level = obs_logger.level
+    prev_propagate = obs_logger.propagate
+    formatter = logging.Formatter(
+        "[%(asctime)s] [%(name)s] %(levelname)s %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%SZ",
+    )
+    formatter.converter = time.gmtime
+    handlers = [logging.StreamHandler(logs), logging.StreamHandler(sys.stdout)]
+    for handler in handlers:
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(formatter)
+        obs_logger.addHandler(handler)
+    obs_logger.setLevel(logging.INFO)
+    obs_logger.propagate = False
+    try:
+        yield
+    finally:
+        obs_logger.setLevel(prev_level)
+        obs_logger.propagate = prev_propagate
+        for handler in handlers:
+            obs_logger.removeHandler(handler)
+            try:
+                handler.flush()
+            finally:
+                handler.close()
+
+
+def main(work_root: Path = Path("/tmp")) -> None:
     args = parse_args()
     now = datetime.now(timezone.utc)
     # Path-safe timestamp for the local work dir (no Hive semantics here).
@@ -670,7 +717,7 @@ def main() -> None:
         f"/run_tag={args.tag}"
     )
 
-    work_dir = Path(f"/tmp/{path_ts}-locust-runner")
+    work_dir = work_root / f"{path_ts}-locust-runner"
     # Everything in artifacts/ is uploaded under prefix, by the same name.
     artifacts = work_dir / "artifacts"
     artifacts.mkdir(parents=True, exist_ok=True)
@@ -685,14 +732,23 @@ def main() -> None:
     status_path = artifacts / "status.json"
     server_summary_json = artifacts / "server_summary.json"
 
-    with open(logs_path, "w") as logs, open(traces_path, "w") as traces:
+    with open(logs_path, "w") as logs, open(traces_path, "w") as traces, _attach_observer_logging(logs):
         traces.write("\t".join(TRACE_COLUMNS) + "\n")
         traces.flush()
         log_run_config(args, prefix, work_dir, logs)
         judge = prepare_evaluations(args, artifacts, prefix, work_dir / "evaluate", logs)
         # Worker pods around the run, for OOMKilled restarts and evictions.
         pods_before = read_worker_pods(args, logs)
-        exit_code = run_test(args, csv_prefix, logs, traces)
+        started_observers = start_observers(
+            args.test_entry.get("observers"), artifacts, lambda m: tee(logs, m)
+        )
+        try:
+            exit_code = run_test(args, csv_prefix, logs, traces)
+        except BaseException:
+            finish_observers(
+                started_observers, data_ts, args.tag, args.name, lambda m: tee(logs, m)
+            )
+            raise
         for csv_path in work_dir.glob(f"{csv_prefix.name}_*.csv"):
             csv_path.replace(artifacts / csv_path.name.removeprefix(f"{csv_prefix.name}_"))
         run_end_ts = int(datetime.now(timezone.utc).timestamp())
@@ -828,6 +884,14 @@ def main() -> None:
         elif stats_generated:
             tee(logs, "Skipping phase breakdown (--no-phase-breakdown)")
 
+        obs_status, obs_rows = finish_observers(
+            started_observers, data_ts, args.tag, args.name, lambda m: tee(logs, m)
+        )
+        try:
+            append_observer_stats_rows(jsonl_path, obs_rows)
+        except Exception as e:
+            tee(logs, f"Warning: Failed to append observer stats rows: {e}")
+
     # Evaluations come last: their sources read the finished logs.txt and
     # stats.jsonl, so they run once logs.txt is closed, and append their own
     # lines to it. Additive like the steps above: a failure here costs no
@@ -839,16 +903,29 @@ def main() -> None:
             except Exception as e:
                 tee(logs, f"Warning: Failed to run the evaluations: {e}")
 
-    status_path.write_text(
-        json.dumps(
-            {"locust_exit_code": exit_code, "stats_generated": stats_generated}
-        )
-    )
+    status_payload: dict[str, Any] = {
+        "locust_exit_code": exit_code,
+        "stats_generated": stats_generated,
+    }
+    if obs_status:
+        status_payload["observers"] = obs_status
+    status_path.write_text(json.dumps(status_payload))
 
-    for src in sorted(p for p in artifacts.rglob("*") if p.is_file()):
+    # Subdirectory files (observer output) upload after the run's own files, best-effort.
+    for src in sorted(
+        (p for p in artifacts.rglob("*") if p.is_file()),
+        key=lambda p: (p.parent != artifacts, p),
+    ):
         dest = f"{prefix}/{src.relative_to(artifacts).as_posix()}"
-        upload(src, dest)
-        print(f"Uploaded {src} -> {dest}", flush=True)
+        try:
+            upload(src, dest)
+        except Exception as exc:
+            if src.parent == artifacts:
+                raise
+            print(f"Warning: failed to upload {src}: {exc}", flush=True)
+            continue
+        if src.parent == artifacts:
+            print(f"Uploaded {src} -> {dest}", flush=True)
 
     if not stats_generated and not args.allow_empty_stats:
         sys.exit(1)

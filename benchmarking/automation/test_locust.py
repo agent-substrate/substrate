@@ -72,6 +72,47 @@ class ValidateTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "locust test 't': evaluations must"):
                 locust.validate(entry(**bad))
 
+    def test_observers_shape(self):
+        for ok_obs in (
+            None,
+            [],
+            [{"name": "cp", "type": "pprof"}],
+            [{"name": "cp", "type": "pprof", "config": None}],
+            [{"name": "cp_1", "type": "custom", "config": {"anything": True}}],
+        ):
+            with self.subTest(valid=ok_obs):
+                locust.validate(entry(observers=ok_obs))
+
+        with self.subTest(bad="non-list"), self.assertRaisesRegex(ValueError, "'observers' must be a list"):
+            locust.validate(entry(observers="pprof"))
+
+        bad_items = [
+            ("non-dict entry", ["bad"], r"observers\[0\] must be a mapping"),
+            ("missing name", [{"type": "pprof"}], r"observers\[0\]\.name must match"),
+            ("empty name", [{"name": "", "type": "pprof"}], r"observers\[0\]\.name must match"),
+            ("hyphenated name", [{"name": "cp-1", "type": "pprof"}], r"observers\[0\]\.name must match"),
+            (
+                "duplicate name",
+                [{"name": "cp", "type": "pprof"}, {"name": "cp", "type": "custom"}],
+                r"observers\[1\]\.name 'cp' is duplicated",
+            ),
+            ("missing type", [{"name": "cp"}], r"observers\[0\]\.type must be a non-empty string"),
+            ("empty type", [{"name": "cp", "type": ""}], r"observers\[0\]\.type must be a non-empty string"),
+            (
+                "unknown key",
+                [{"name": "cp", "type": "pprof", "namespace": "x"}],
+                r"observers\[0\] has unknown key 'namespace'; allowed keys are name, type, config",
+            ),
+            (
+                "non-mapping config",
+                [{"name": "cp", "type": "pprof", "config": ["a"]}],
+                r"observers\[0\]\.config must be a mapping",
+            ),
+        ]
+        for label, bad_obs, pattern in bad_items:
+            with self.subTest(bad=label), self.assertRaisesRegex(ValueError, pattern):
+                locust.validate(entry(observers=bad_obs))
+
 
 class PreTestTest(unittest.TestCase):
     def shaped(self, test):
