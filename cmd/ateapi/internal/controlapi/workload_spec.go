@@ -161,7 +161,7 @@ func appendExternalVolumes(workloadSpec *ateletpb.WorkloadSpec, template *ateapi
 				Name: vol.GetName(),
 				External: &ateletpb.ExternalVolumeSource{
 					StorageVolumeId: csi.GetVolumeId(),
-					VolumeType:      csi.GetDriverName(),
+					DriverName:      csi.GetDriverName(),
 					VolumeContext:   csi.GetVolumeContext(),
 					PublishContext:  volumePublishContexts[vol.GetName()],
 				},

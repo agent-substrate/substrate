@@ -598,9 +598,9 @@ func TestValidateRestoreRequest(t *testing.T) {
 		}
 		return r
 	}
-	withVolumeType := func(volumeType string) func(*ateletpb.RestoreRequest) {
+	withDriverName := func(driverName string) func(*ateletpb.RestoreRequest) {
 		return func(r *ateletpb.RestoreRequest) {
-			r.Spec = &ateletpb.WorkloadSpec{Volumes: []*ateletpb.Volume{{Name: "data", External: &ateletpb.ExternalVolumeSource{StorageVolumeId: "vol-1", VolumeType: volumeType}}}}
+			r.Spec = &ateletpb.WorkloadSpec{Volumes: []*ateletpb.Volume{{Name: "data", External: &ateletpb.ExternalVolumeSource{StorageVolumeId: "vol-1", DriverName: driverName}}}}
 		}
 	}
 
@@ -678,13 +678,13 @@ func TestValidateRestoreRequest(t *testing.T) {
 		}),
 		want: field.ErrorList{field.Invalid(field.NewPath("spec", "containers").Index(0).Child("name"), nil, "").WithOrigin("format=k8s-short-name")},
 	}, {
-		name: "external volume with a 64 character volume_type",
-		obj:  valid(withVolumeType(strings.Repeat("a", 64))),
-		want: field.ErrorList{field.TooLong(field.NewPath("spec", "volumes").Index(0).Child("external", "volume_type"), nil, 63).WithOrigin("maxLength")},
+		name: "external volume with a 64 character driver_name",
+		obj:  valid(withDriverName(strings.Repeat("a", 64))),
+		want: field.ErrorList{field.TooLong(field.NewPath("spec", "volumes").Index(0).Child("external", "driver_name"), nil, 63).WithOrigin("maxLength")},
 	}, {
-		name: "external volume with a substrate.io prefixed volume_type",
-		obj:  valid(withVolumeType("substrate.io/mock")),
-		want: field.ErrorList{field.Invalid(field.NewPath("spec", "volumes").Index(0).Child("external", "volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
+		name: "external volume with a substrate.io prefixed driver_name",
+		obj:  valid(withDriverName("substrate.io/mock")),
+		want: field.ErrorList{field.Invalid(field.NewPath("spec", "volumes").Index(0).Child("external", "driver_name"), nil, "").WithOrigin("format=k8s-long-name")},
 	}, {
 		name: "missing snapshot",
 		obj:  valid(func(r *ateletpb.RestoreRequest) { r.Snapshot = nil }),
@@ -1405,7 +1405,7 @@ func TestValidateVolume(t *testing.T) {
 	external := func(mutate ...func(*ateletpb.ExternalVolumeSource)) *ateletpb.Volume {
 		e := &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "projects/p/zones/z/disks/vol-1",
-			VolumeType:      "mock.ate.dev",
+			DriverName:      "mock.ate.dev",
 			VolumeContext:   map[string]string{"fsType": "ext4"},
 		}
 		for _, m := range mutate {
@@ -1481,27 +1481,27 @@ func TestValidateVolume(t *testing.T) {
 			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.StorageVolumeId = strings.Repeat("x", 257) }),
 			want: field.ErrorList{field.TooLong(extPath.Child("storage_volume_id"), nil, 256).WithOrigin("maxLength")},
 		}, {
-			name: "external: unset volume_type is allowed",
-			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.VolumeType = "" }),
+			name: "external: unset driver_name is allowed",
+			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.DriverName = "" }),
 		}, {
-			name: "external: volume_type with 63 characters",
-			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.VolumeType = strings.Repeat("a", 63) }),
+			name: "external: driver_name with 63 characters",
+			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.DriverName = strings.Repeat("a", 63) }),
 		}, {
-			name: "external: invalid volume_type: 64 characters",
-			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.VolumeType = strings.Repeat("a", 64) }),
-			want: field.ErrorList{field.TooLong(extPath.Child("volume_type"), nil, 63).WithOrigin("maxLength")},
+			name: "external: invalid driver_name: 64 characters",
+			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.DriverName = strings.Repeat("a", 64) }),
+			want: field.ErrorList{field.TooLong(extPath.Child("driver_name"), nil, 63).WithOrigin("maxLength")},
 		}, {
-			name: "external: invalid volume_type: ate.dev prefix",
-			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.VolumeType = "ate.dev/mock" }),
-			want: field.ErrorList{field.Invalid(extPath.Child("volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
+			name: "external: invalid driver_name: ate.dev prefix",
+			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.DriverName = "ate.dev/mock" }),
+			want: field.ErrorList{field.Invalid(extPath.Child("driver_name"), nil, "").WithOrigin("format=k8s-long-name")},
 		}, {
-			name: "external: invalid volume_type: substrate.io prefix",
-			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.VolumeType = "substrate.io/mock" }),
-			want: field.ErrorList{field.Invalid(extPath.Child("volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
+			name: "external: invalid driver_name: substrate.io prefix",
+			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.DriverName = "substrate.io/mock" }),
+			want: field.ErrorList{field.Invalid(extPath.Child("driver_name"), nil, "").WithOrigin("format=k8s-long-name")},
 		}, {
-			name: "external: invalid volume_type: uppercase",
-			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.VolumeType = "Mock" }),
-			want: field.ErrorList{field.Invalid(extPath.Child("volume_type"), nil, "").WithOrigin("format=k8s-long-name")},
+			name: "external: invalid driver_name: uppercase",
+			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.DriverName = "Mock" }),
+			want: field.ErrorList{field.Invalid(extPath.Child("driver_name"), nil, "").WithOrigin("format=k8s-long-name")},
 		}, {
 			name: "external: volume_context with one long value, as a CSI driver may return",
 			obj: external(func(e *ateletpb.ExternalVolumeSource) {

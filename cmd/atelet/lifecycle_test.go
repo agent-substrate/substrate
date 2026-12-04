@@ -3620,7 +3620,7 @@ func (a *pluginActor) withExternalVolumes(ids ...string) *fakeWorkerPlugin {
 			Name: "ext-" + id,
 			External: &ateletpb.ExternalVolumeSource{
 				StorageVolumeId: id,
-				VolumeType:      "mock-driver",
+				DriverName:      "mock-driver",
 			},
 		})
 	}

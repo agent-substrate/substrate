@@ -439,7 +439,7 @@ func TestAppendExternalVolumes(t *testing.T) {
 						Name: "vol-1",
 						External: &ateletpb.ExternalVolumeSource{
 							StorageVolumeId: "vol-gce-pd-123",
-							VolumeType:      "pd-standard",
+							DriverName:      "pd-standard",
 							VolumeContext:   map[string]string{"foo": "bar"},
 							PublishContext:  tt.wantPublishCtx,
 						},
@@ -470,7 +470,7 @@ func TestFallbackWorkloadSpec(t *testing.T) {
 		Name: "data",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "disk-data",
-			VolumeType:      "mock",
+			DriverName:      "mock",
 			VolumeContext:   map[string]string{"server": "nfs"},
 		},
 	}}}
