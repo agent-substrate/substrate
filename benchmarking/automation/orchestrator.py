@@ -742,9 +742,13 @@ def main() -> None:
             # fire that crashed mid-test (or any other process that left
             # state behind) would otherwise leak its substrate + workloads
             # into this run. All teardowns use --ignore-not-found, so
-            # this is cheap on a clean cluster.
-            teardown_test_workloads(TYPES)
+            # this is cheap on a clean cluster. A test run on a cluster the
+            # sweep couldn't clean can't be trusted, so it is skipped.
+            sweep_failures = teardown_test_workloads(TYPES)
             teardown_substrate()
+            if sweep_failures:
+                results.append((test["name"], "sweep-error", 0.0, "; ".join(["not run", *sweep_failures])))
+                continue
 
             status = "error"
             failure_msg = None
