@@ -98,8 +98,9 @@ type Placement struct {
 	// Requirement (it measures runtime compatibility, not the snapshot's own
 	// fidelity).
 	Fidelity ateapi.SnapshotFidelity
-	// Booking is the actor's limits plus the overhead of the runtime it runs
-	// under on Worker.
+	// Booking is the actor's requested resources (defaulting each unset
+	// dimension to limits) plus the overhead of the runtime it runs under on
+	// Worker.
 	Booking *ateapi.Resources
 }
 
@@ -175,8 +176,8 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 		if fidelity < minFidelity || fidelity < bestFidelity {
 			continue
 		}
-		booking, ok := bookingFor(constraints.Requests, constraints.Limits, rt.GetActorOverhead())
-		if !ok {
+		booking, limitBooking, ok := bookingsFor(constraints.Requests, constraints.Limits, rt.GetActorOverhead())
+		if !ok || !fitsEmpty(worker, limitBooking) {
 			continue
 		}
 		cand, ok := checkRoom(worker, booking)
@@ -240,9 +241,10 @@ func doesNotFit(workers []*ateapi.Worker, constraints Constraints) bool {
 			continue
 		}
 		eligible = true
-		// The worker meets the constraints. If the actor fits its whole
-		// capacity, it may fit once the worker frees room or becomes ACTIVE.
-		if booking, ok := bookingFor(constraints.Requests, constraints.Limits, rt.GetActorOverhead()); ok && fitsEmpty(worker, booking) {
+		// The worker meets the constraints. If both the actor's limits and its
+		// request booking fit the worker's whole capacity, it may fit once the
+		// worker frees room or becomes ACTIVE.
+		if booking, limitBooking, ok := bookingsFor(constraints.Requests, constraints.Limits, rt.GetActorOverhead()); ok && fitsEmpty(worker, limitBooking) && fitsEmpty(worker, booking) {
 			return false
 		}
 	}
@@ -356,12 +358,14 @@ func (s *scheduler) Applies(worker *ateapi.Worker, constraints Constraints) bool
 	return fidelity >= constraints.effectiveMinFidelity()
 }
 
-// HasRoom reports whether what the worker has left admits one more actor of
-// this size. A dimension the worker does not report is unconstrained, so
+// HasRoom reports whether worker's whole capacity can host the actor's limits
+// (plus runtime overhead) and its remaining capacity admits one more actor of
+// its booked size. A dimension the worker does not report is unconstrained, so
 // placement is never blocked by missing data.
 func (s *scheduler) HasRoom(worker *ateapi.Worker, constraints Constraints) bool {
-	booking, ok := Booking(worker, constraints)
-	if !ok {
+	overhead := constraints.SnapshotRuntime.WorkerRuntimeFor(worker.GetStatus()).GetActorOverhead()
+	booking, limitBooking, ok := bookingsFor(constraints.Requests, constraints.Limits, overhead)
+	if !ok || !fitsEmpty(worker, limitBooking) {
 		return false
 	}
 	_, ok = checkRoom(worker, booking)
@@ -375,6 +379,24 @@ func (s *scheduler) HasRoom(worker *ateapi.Worker, constraints Constraints) bool
 func Booking(worker *ateapi.Worker, constraints Constraints) (*ateapi.Resources, bool) {
 	overhead := constraints.SnapshotRuntime.WorkerRuntimeFor(worker.GetStatus()).GetActorOverhead()
 	return bookingFor(constraints.Requests, constraints.Limits, overhead)
+}
+
+// bookingsFor returns both the request booking (checked against remaining
+// worker capacity) and the limit booking (checked against the worker's whole
+// capacity so a single bursting actor cannot exceed the worker pod).
+func bookingsFor(requests, limits *ateapi.Resources, overhead *ateapi.RuntimeOverhead) (booking, limitBooking *ateapi.Resources, ok bool) {
+	booking, ok = bookingFor(requests, limits, overhead)
+	if !ok {
+		return nil, nil, false
+	}
+	if requests == nil {
+		return booking, booking, true
+	}
+	limitBooking, ok = bookingFor(nil, limits, overhead)
+	if !ok {
+		return nil, nil, false
+	}
+	return booking, limitBooking, true
 }
 
 func bookingFor(requests, limits *ateapi.Resources, overhead *ateapi.RuntimeOverhead) (*ateapi.Resources, bool) {

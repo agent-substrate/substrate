@@ -132,3 +132,29 @@ func TestWriteSnapshotRestoresGuardOnSnapshotError(t *testing.T) {
 		t.Errorf("ra.memory limit after failed writeSnapshot() = %d, want %d", got, uint64(limit))
 	}
 }
+
+func TestCacheBudgetUnderOvercommit(t *testing.T) {
+	const (
+		podLimit = 4 << 30
+		margin   = 32 << 20
+	)
+	s := &AteWorkerService{
+		actors: map[string]*hostedActor{
+			"a": {memoryBytes: 1 << 30, limitMemoryBytes: 2 << 30},
+			"b": {memoryBytes: 1 << 30, limitMemoryBytes: 3 << 30},
+		},
+	}
+	s.borrow = &memborrow.Ledger{
+		Unbooked:  s.unbookedMemory,
+		PodMemory: func() (int64, int64, error) { return podLimit, podLimit - (120<<20 + margin), nil },
+	}
+	// Peer actor B bursted above its request so only 120 MiB (after margin) is
+	// free in the pod. Actor A uses 400 MiB of its 1 GiB booking; CacheBudget
+	// must cap growth at 120 MiB rather than double-counting booked-used on top
+	// of borrowed.
+	budget, borrowed, gotLimit := s.borrow.CacheBudget(400<<20, s.actors["a"].memoryBytes, snapshotWriteHeadroom)
+	if budget != 120<<20 || borrowed != 120<<20 || gotLimit != podLimit {
+		t.Fatalf("CacheBudget() = (%d, %d, %d), want (%d, %d, %d)",
+			budget, borrowed, gotLimit, int64(120<<20), int64(120<<20), int64(podLimit))
+	}
+}

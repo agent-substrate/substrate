@@ -29,6 +29,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateworker-gvisor/internal/cgroupstats"
 	"go.ate.dev/substrate/internal/actorlock"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/ateworker/memborrow"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -208,5 +209,41 @@ func TestUnbookedMemory(t *testing.T) {
 	}}
 	if got, want := s.unbookedMemory(limit), int64(limit-memoryReservedBytes-1<<30-256<<20); got != want {
 		t.Errorf("unbookedMemory() = %d, want %d", got, want)
+	}
+}
+
+func TestCheckpointCacheLimitUnderOvercommit(t *testing.T) {
+	const (
+		podLimit = 4 << 30
+		margin   = 32 << 20
+	)
+	// Peer bursts above its request, leaving only 150 MiB of free pod memory
+	// (after the 32 MiB margin). Actor A booked 1 GiB and currently uses
+	// 400 MiB (624 MiB unused booking). checkpointCacheLimit must cap memory.high
+	// at actual free pod memory (150 MiB) instead of double-counting booked-used
+	// on top of borrowed (624 + 150 = 774 MiB).
+	s := &AteWorkerService{
+		actors: map[string]*hostedActor{
+			"a": {memoryBytes: 1 << 30},
+			"b": {memoryBytes: 1 << 30},
+		},
+		readActorLeafMemory: func(string) (int64, error) { return 400 << 20, nil },
+	}
+	s.borrow = &memborrow.Ledger{
+		Unbooked:  s.unbookedMemory,
+		PodMemory: func() (int64, int64, error) { return podLimit, podLimit - (150<<20 + margin), nil },
+	}
+	high, borrowed := s.checkpointCacheLimit(s.actors["a"], "a")
+	if high != 150<<20 || borrowed != 150<<20 {
+		t.Fatalf("checkpointCacheLimit() = (%d, %d), want (%d, %d)", high, borrowed, int64(150<<20), int64(150<<20))
+	}
+	s.borrow.Return(borrowed)
+
+	// When the pod has enough actual free memory and unbooked capacity to cover
+	// the entire checkpoint (used = 400 MiB), memory.high is left unset (0).
+	s.borrow.PodMemory = func() (int64, int64, error) { return podLimit, 1 << 30, nil }
+	high, borrowed = s.checkpointCacheLimit(s.actors["a"], "a")
+	if high != 0 || borrowed != 400<<20 {
+		t.Fatalf("checkpointCacheLimit() with ample pod memory = (%d, %d), want (0, %d)", high, borrowed, int64(400<<20))
 	}
 }

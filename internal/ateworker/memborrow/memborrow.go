@@ -72,6 +72,51 @@ func (l *Ledger) TakeAll(want int64) bool {
 	return l.take(want, true) == want
 }
 
+// CacheBudget borrows up to used from unbooked pod memory and returns the page
+// cache growth budget (0 for unlimited), the borrowed bytes to pass to Return,
+// and the pod's memory limit (0 when unlimited or unknown).
+//
+// When the pod can lend all of used (including when the pod has no memory
+// limit), budget is 0 so the caller leaves memory.high unset. Otherwise the
+// growth budget is max(headroom, booked-used)+borrowed capped by actual free
+// pod memory (limit - unreclaimable - margin, or limit - unreclaimable when
+// inside the margin), so peer actors bursting above their requests under memory
+// overcommit cannot double-count free pod memory or push memory.high above the
+// pod limit.
+func (l *Ledger) CacheBudget(used, booked, headroom int64) (budget, borrowed, podLimit int64) {
+	if l == nil {
+		return max(headroom, booked-used), 0, 0
+	}
+	limit, unreclaimable, err := l.podMemory()
+	if err != nil {
+		return headroom, 0, 0
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if limit == 0 {
+		n := max(used, 0)
+		l.bytes += n
+		return 0, n, 0
+	}
+	avail := limit - unreclaimable
+	podFree := avail - margin
+	borrowed = min(used, l.Unbooked(limit)-l.bytes, podFree)
+	if borrowed < 0 {
+		borrowed = 0
+	}
+	l.bytes += borrowed
+	if borrowed >= used {
+		return 0, borrowed, limit
+	}
+	want := max(headroom, booked-used) + borrowed
+	// Leave margin free when podFree covers headroom; when peers have already
+	// eaten into the margin, still keep growth within the remaining pod bytes.
+	// Clamp at 1 byte so callers that treat 0 as "unlimited" still cap the
+	// cgroup when the pod is already at memory.max.
+	capBytes := max(min(max(headroom, podFree), avail), 1)
+	return max(min(want, capBytes), 1), borrowed, limit
+}
+
 func (l *Ledger) take(want int64, all bool) int64 {
 	if l == nil {
 		return 0

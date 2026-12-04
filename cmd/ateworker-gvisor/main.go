@@ -436,6 +436,10 @@ type AteWorkerService struct {
 	// micro-VM runtime. nil means the real read.
 	readSandboxCgroup func(dir string) (cgroupstats.Sample, error)
 
+	// readActorLeafMemory overrides cgroup.ActorLeafMemory when set. Only tests
+	// set it; nil means the real read.
+	readActorLeafMemory func(leaf string) (int64, error)
+
 	// terminateDead overrides terminateWorkload for a sandbox that died, when
 	// set. Only tests set it: the real teardown needs the tunnel. nil means
 	// terminateWorkload.
@@ -731,7 +735,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		path:           req.GetRunscPath(),
 		actorUID:       req.GetActorUid(),
 		actorDirs:      req.GetActorDirs(),
-		size:           sizing.FromLimits(req.GetResources().GetLimits()),
+		size:           sizing.FromResources(req.GetResources()),
 		durableVolumes: durableVolumeNames(req.GetSpec()),
 		containers:     req.GetSpec().GetContainers(),
 		flags:          s.flags,
@@ -1202,7 +1206,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		path:           req.GetRunscPath(),
 		actorUID:       req.GetActorUid(),
 		actorDirs:      req.GetActorDirs(),
-		size:           sizing.FromLimits(req.GetResources().GetLimits()),
+		size:           sizing.FromResources(req.GetResources()),
 		durableVolumes: durableVolumeNames(req.GetSpec()),
 		containers:     req.GetSpec().GetContainers(),
 		flags:          s.flags,

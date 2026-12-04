@@ -133,7 +133,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		containers:        req.GetSpec().GetContainers(),
 		assetPaths:        req.GetRuntimeAssetPaths(),
 		egressGateway:     req.GetEgressGateway(),
-		size:              sizing.FromLimits(req.GetResources().GetLimits()),
+		size:              sizing.FromResources(req.GetResources()),
 		bookedMemoryBytes: sizing.BookedMemoryBytes(req.GetResources()),
 	}
 	restoreDir := p.actorDirs.GetRestoreDir()
@@ -319,7 +319,7 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 		return untarErr
 	}
 	tUpper := time.Now()
-	leaf, err := cgroup.OpenActorLeaf(actorUID, p.size.MilliCPU, s.leafMemoryHigh(p.size.MemoryBytes))
+	leaf, err := cgroup.OpenActorLeaf(actorUID, p.size.MilliCPU, p.size.CPUWeight(), s.leafMemoryHigh(p.size.MemoryBytes))
 	if err != nil {
 		return err
 	}

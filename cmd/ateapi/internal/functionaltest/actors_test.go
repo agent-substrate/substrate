@@ -4213,8 +4213,9 @@ func TestResumeActor_BooksRequestsAndForwardsLimits(t *testing.T) {
 	as := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	node := h.Node("a")
-	// Worker capacity (2000m, 1Gi) is half the template's limits (4000m, 2Gi)
-	// yet fits two actors at their requests (250m, 256Mi).
+	// Worker capacity (2000m, 1Gi) equals one actor's limits, so two actors
+	// would not fit if limits were booked, yet both fit at their requests
+	// (250m, 256Mi).
 	w := h.AddWorker(pool, node, harness.WithActorCapacity(2), harness.WithResourceCapacity("2", "1Gi"))
 
 	tmpl, err := h.Control.CreateActorTemplate(t.Context(), &ateapi.CreateActorTemplateRequest{
@@ -4230,7 +4231,7 @@ func TestResumeActor_BooksRequestsAndForwardsLimits(t *testing.T) {
 			}},
 			WorkerSelector: &ateapi.Selector{MatchLabels: pool.Labels},
 			Resources: &ateapi.ResourceRequirements{
-				Limits:   resources.CPUMemory(4000, 2<<30),
+				Limits:   resources.CPUMemory(2000, 1<<30),
 				Requests: resources.CPUMemory(250, 256<<20),
 			},
 		},
@@ -4257,7 +4258,7 @@ func TestResumeActor_BooksRequestsAndForwardsLimits(t *testing.T) {
 		}
 		runReq := onlyCall[*ateletpb.RunRequest](t, rec)
 		wantRes := &ateletpb.ResourceRequirements{
-			Limits:   &ateletpb.Resources{CpuMillicores: 4000, MemoryBytes: 2 << 30},
+			Limits:   &ateletpb.Resources{CpuMillicores: 2000, MemoryBytes: 1 << 30},
 			Requests: &ateletpb.Resources{CpuMillicores: 250, MemoryBytes: 256 << 20},
 		}
 		if diff := cmp.Diff(wantRes, runReq.GetResources(), protocmp.Transform()); diff != "" {

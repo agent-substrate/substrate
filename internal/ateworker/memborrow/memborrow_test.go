@@ -318,3 +318,124 @@ func TestTakeAll(t *testing.T) {
 		t.Errorf("Take() after TakeAll = %d, want the %d left", got, int64(128<<20))
 	}
 }
+
+func TestCacheBudget(t *testing.T) {
+	const (
+		limit    = 4 << 30
+		headroom = 16 << 20
+	)
+	for _, tc := range []struct {
+		name         string
+		l            *Ledger
+		used         int64
+		booked       int64
+		wantBudget   int64
+		wantBorrowed int64
+		wantPodLimit int64
+	}{
+		{
+			name:         "nil ledger uses booked minus used floored at headroom",
+			l:            nil,
+			used:         200 << 20,
+			booked:       1 << 30,
+			wantBudget:   1<<30 - 200<<20,
+			wantBorrowed: 0,
+			wantPodLimit: 0,
+		},
+		{
+			name: "pod memory read error falls back to headroom",
+			l: &Ledger{
+				Unbooked:  func(int64) int64 { return 1 << 30 },
+				PodMemory: func() (int64, int64, error) { return 0, 0, errors.New("boom") },
+			},
+			used:         200 << 20,
+			booked:       1 << 30,
+			wantBudget:   headroom,
+			wantBorrowed: 0,
+			wantPodLimit: 0,
+		},
+		{
+			name:         "no pod limit lends all of used",
+			l:            ledger(0, 1<<30, unbookedOf(0)),
+			used:         512 << 20,
+			booked:       1 << 30,
+			wantBudget:   0,
+			wantBorrowed: 512 << 20,
+			wantPodLimit: 0,
+		},
+		{
+			name:         "pod can lend all of used",
+			l:            ledger(limit, 1<<30, unbookedOf(2<<30)),
+			used:         512 << 20,
+			booked:       1 << 30,
+			wantBudget:   0,
+			wantBorrowed: 512 << 20,
+			wantPodLimit: limit,
+		},
+		{
+			name:         "no overcommit with partial unbooked",
+			l:            ledger(limit, 3699<<20, unbookedOf(141<<20)),
+			used:         800 << 20,
+			booked:       1024 << 20,
+			wantBudget:   (1024 - 800 + 141) << 20,
+			wantBorrowed: 141 << 20,
+			wantPodLimit: limit,
+		},
+		{
+			// Under memory overcommit, peers burst above their requests so Take is
+			// capped by podFree (150 MiB). Adding booked-used (624 MiB) on top of
+			// borrowed (150 MiB) would double-count free pod memory and risk pod OOM.
+			name:         "overcommit caps growth at podFree instead of double-counting",
+			l:            ledger(limit, limit-(150<<20+margin), unbookedOf(2<<30)),
+			used:         400 << 20,
+			booked:       1 << 30,
+			wantBudget:   150 << 20,
+			wantBorrowed: 150 << 20,
+			wantPodLimit: limit,
+		},
+		{
+			name:         "overcommit with zero unbooked still caps booked minus used by podFree",
+			l:            ledger(limit, limit-(50<<20+margin), unbookedOf(0)),
+			used:         500 << 20,
+			booked:       2 << 30,
+			wantBudget:   50 << 20,
+			wantBorrowed: 0,
+			wantPodLimit: limit,
+		},
+		{
+			name:         "full pod with margin intact keeps headroom",
+			l:            ledger(limit, limit-margin, unbookedOf(0)),
+			used:         500 << 20,
+			booked:       1 << 30,
+			wantBudget:   headroom,
+			wantBorrowed: 0,
+			wantPodLimit: limit,
+		},
+		{
+			name:         "severe overcommit inside margin caps at remaining pod bytes",
+			l:            ledger(limit, limit-10<<20, unbookedOf(1<<30)),
+			used:         500 << 20,
+			booked:       1 << 30,
+			wantBudget:   10 << 20,
+			wantBorrowed: 0,
+			wantPodLimit: limit,
+		},
+		{
+			name:         "pod at memory.max clamps budget to 1 byte rather than unlimited 0",
+			l:            ledger(limit, limit, unbookedOf(1<<30)),
+			used:         500 << 20,
+			booked:       1 << 30,
+			wantBudget:   1,
+			wantBorrowed: 0,
+			wantPodLimit: limit,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			budget, borrowed, podLimit := tc.l.CacheBudget(tc.used, tc.booked, headroom)
+			if budget != tc.wantBudget || borrowed != tc.wantBorrowed || podLimit != tc.wantPodLimit {
+				t.Errorf("CacheBudget() = (%d, %d, %d), want (%d, %d, %d)",
+					budget, borrowed, podLimit, tc.wantBudget, tc.wantBorrowed, tc.wantPodLimit)
+			}
+		})
+	}
+}

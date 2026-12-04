@@ -275,7 +275,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		containers:        req.GetSpec().GetContainers(),
 		assetPaths:        req.GetRuntimeAssetPaths(),
 		egressGateway:     req.GetEgressGateway(),
-		size:              sizing.FromLimits(req.GetResources().GetLimits()),
+		size:              sizing.FromResources(req.GetResources()),
 		bookedMemoryBytes: sizing.BookedMemoryBytes(req.GetResources()),
 	}
 
@@ -506,7 +506,7 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 	// host upper, mounted into the shared dir) + durable-dir and CSI volumes (if any),
 	// and start the ONE virtiofsd that serves them all. CH connects to it at vm.create
 	// and demand-pages for the actor's lifetime, so ateworker owns the process (killed in teardownActor).
-	leaf, err := cgroup.OpenActorLeaf(actorUID, p.size.MilliCPU, s.leafMemoryHigh(p.size.MemoryBytes))
+	leaf, err := cgroup.OpenActorLeaf(actorUID, p.size.MilliCPU, p.size.CPUWeight(), s.leafMemoryHigh(p.size.MemoryBytes))
 	if err != nil {
 		return err
 	}

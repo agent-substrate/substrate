@@ -15,10 +15,11 @@
 package sizing
 
 import (
-	"go.ate.dev/substrate/internal/proto/ateworkerpb"
+	"math"
 	"testing"
 
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 )
 
 func TestFromLimits(t *testing.T) {
@@ -76,19 +77,97 @@ func TestVCPUs(t *testing.T) {
 	}
 }
 
+func TestFromResources(t *testing.T) {
+	tests := []struct {
+		name string
+		in   *ateworkerpb.ResourceRequirements
+		want SandboxSize
+	}{
+		{name: "nil"},
+		{
+			name: "limits only defaults request CPU to limit",
+			in:   &ateworkerpb.ResourceRequirements{Limits: &ateworkerpb.Resources{CpuMillicores: 2000, MemoryBytes: 1 << 30}},
+			want: SandboxSize{MilliCPU: 2000, RequestMilliCPU: 2000, MemoryBytes: 1 << 30},
+		},
+		{
+			name: "explicit CPU request below limit",
+			in: &ateworkerpb.ResourceRequirements{
+				Limits:   &ateworkerpb.Resources{CpuMillicores: 2000, MemoryBytes: 1 << 30},
+				Requests: &ateworkerpb.Resources{CpuMillicores: 250, MemoryBytes: 256 << 20},
+			},
+			want: SandboxSize{MilliCPU: 2000, RequestMilliCPU: 250, MemoryBytes: 1 << 30},
+		},
+		{
+			name: "zero request CPU falls back to limit",
+			in: &ateworkerpb.ResourceRequirements{
+				Limits:   &ateworkerpb.Resources{CpuMillicores: 1000, MemoryBytes: 1 << 30},
+				Requests: &ateworkerpb.Resources{MemoryBytes: 256 << 20},
+			},
+			want: SandboxSize{MilliCPU: 1000, RequestMilliCPU: 1000, MemoryBytes: 1 << 30},
+		},
+		{
+			name: "negative values clamped",
+			in: &ateworkerpb.ResourceRequirements{
+				Limits:   &ateworkerpb.Resources{CpuMillicores: -5, MemoryBytes: -1},
+				Requests: &ateworkerpb.Resources{CpuMillicores: -2},
+			},
+			want: SandboxSize{},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := FromResources(tc.in); got != tc.want {
+				t.Errorf("FromResources() = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCPUSharesAndWeight(t *testing.T) {
+	cases := []struct {
+		milli      int64
+		wantShares uint64
+		wantWeight int64
+	}{
+		{-10, 0, 0},
+		{0, 0, 0},
+		{1, 2, 1},
+		{2, 2, 1},
+		{100, 102, 4},
+		{250, 256, 10},
+		{500, 512, 20},
+		{1000, 1024, 39},
+		{2000, 2048, 79},
+		{256000, 262144, 10000},
+		{math.MaxInt64, 262144, 10000},
+	}
+	for _, tc := range cases {
+		s := SandboxSize{RequestMilliCPU: tc.milli}
+		if got := s.CPUShares(); got != tc.wantShares {
+			t.Errorf("CPUShares(%d) = %d, want %d", tc.milli, got, tc.wantShares)
+		}
+		if got := s.CPUWeight(); got != tc.wantWeight {
+			t.Errorf("CPUWeight(%d) = %d, want %d", tc.milli, got, tc.wantWeight)
+		}
+	}
+}
+
 func TestApplyToOCISpec(t *testing.T) {
 	spec := &specs.Spec{}
-	(SandboxSize{MilliCPU: 2000, MemoryBytes: 1073741824}).ApplyToOCISpec(spec)
+	(SandboxSize{MilliCPU: 2000, RequestMilliCPU: 500, MemoryBytes: 1073741824}).ApplyToOCISpec(spec)
 
 	if spec.Linux == nil || spec.Linux.Resources == nil {
 		t.Fatal("resources not set")
 	}
 	cpu := spec.Linux.Resources.CPU
-	if cpu == nil || cpu.Quota == nil || cpu.Period == nil {
+	if cpu == nil || cpu.Quota == nil || cpu.Period == nil || cpu.Shares == nil {
 		t.Fatal("cpu not set")
 	}
 	if *cpu.Period != cpuQuotaPeriodMicros || *cpu.Quota != 2*cpuQuotaPeriodMicros {
 		t.Errorf("cpu = quota %d period %d", *cpu.Quota, *cpu.Period)
+	}
+	if *cpu.Shares != 512 {
+		t.Errorf("cpu shares = %d, want 512", *cpu.Shares)
 	}
 	mem := spec.Linux.Resources.Memory
 	if mem == nil || mem.Limit == nil || *mem.Limit != 1073741824 {

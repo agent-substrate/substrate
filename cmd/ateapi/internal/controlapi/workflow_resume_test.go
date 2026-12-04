@@ -3781,7 +3781,8 @@ func TestAssignWorkerAttempt_RefusesChangedOverhead(t *testing.T) {
 
 func TestAssignWorkerAttempt_BooksRequests(t *testing.T) {
 	cached := contendedWorker("pod-a")
-	cached.Status.Capacity = &ateapi.WorkerResources{Actors: 4, CpuMillicores: 1000, MemoryBytes: 1 << 30}
+	cached.Status.Capacity = &ateapi.WorkerResources{Actors: 4, CpuMillicores: 2000, MemoryBytes: 2 << 30}
+	cached.Status.Allocated = &ateapi.WorkerResources{Actors: 1, CpuMillicores: 1500, MemoryBytes: 1536 << 20}
 	w, actor, _ := newContendedWorkflow(t, &filledUpScheduler{workers: []*ateapi.Worker{cached}})
 	w.scheduler = scheduling.New(w.workerCache)
 
