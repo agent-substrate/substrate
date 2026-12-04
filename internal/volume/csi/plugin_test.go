@@ -1004,6 +1004,14 @@ func TestPlugin_Capabilities_DisableStageUnstageAfterUnimplemented(t *testing.T)
 	}
 }
 
+func TestNewCSINodePlugin_RejectsInvalidDriverName(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "../evil", "a/b", `a\b`} {
+		if _, err := NewCSINodePlugin(t.Context(), name); err == nil || !strings.Contains(err.Error(), "invalid CSI driver name") {
+			t.Errorf("NewCSINodePlugin(%q) error = %v, want invalid CSI driver name", name, err)
+		}
+	}
+}
+
 func TestNewCSIPlugin_CapabilityQueryFailureIsNotFatal(t *testing.T) {
 	for _, isController := range []bool{true, false} {
 		t.Run(fmt.Sprintf("isController=%t", isController), func(t *testing.T) {
@@ -1018,13 +1026,11 @@ func TestNewCSIPlugin_CapabilityQueryFailureIsNotFatal(t *testing.T) {
 			endpoint, cleanup := startMockCSIDriver(t, driver)
 			defer cleanup()
 
-			cfg := driverConfig(endpoint, nil)
-			cfg.Spec.NodeSocketOverride = endpoint
-			plugin, err := newCSIPlugin(t.Context(), &mockLister{cfg: cfg}, mockDriverName, isController, tlsPaths{})
+			plugin, err := dialCSIPlugin(t.Context(), endpoint, nil, mockDriverName, isController)
 			if err != nil {
-				t.Fatalf("newCSIPlugin failed: %v", err)
+				t.Fatalf("dialCSIPlugin failed: %v", err)
 			}
-			defer plugin.client.Close()
+			defer plugin.Close()
 
 			if plugin.driverName != mockDriverName {
 				t.Errorf("driverName = %q, want %q", plugin.driverName, mockDriverName)
@@ -1037,5 +1043,44 @@ func TestNewCSIPlugin_CapabilityQueryFailureIsNotFatal(t *testing.T) {
 				t.Errorf("expected STAGE_UNSTAGE_VOLUME to be true")
 			}
 		})
+	}
+}
+
+func TestPlugin_CloseAndNewCSIControllerPlugin(t *testing.T) {
+	var nilPlugin *Plugin
+	if err := nilPlugin.Close(); err != nil {
+		t.Fatalf("nilPlugin.Close() = %v, want nil", err)
+	}
+	if err := (&Plugin{}).Close(); err != nil {
+		t.Fatalf("emptyPlugin.Close() = %v, want nil", err)
+	}
+
+	ctx := t.Context()
+	if _, err := NewCSIControllerPlugin(ctx, nil, mockDriverName); err == nil || !strings.Contains(err.Error(), "missing CsiDriver") {
+		t.Fatalf("NewCSIControllerPlugin(nil) error = %v, want missing CsiDriver", err)
+	}
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := grpc.NewServer()
+	csi.RegisterIdentityServer(srv, &mockCSIDriver{})
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	cfg := driverConfig(lis.Addr().String(), nil)
+	plugin, err := NewCSIControllerPlugin(ctx, cfg, mockDriverName)
+	if err != nil {
+		t.Fatalf("NewCSIControllerPlugin() error = %v", err)
+	}
+	if got, err := plugin.DriverName(ctx); err != nil || got != mockDriverName {
+		t.Fatalf("DriverName() = (%q, %v), want %q", got, err, mockDriverName)
+	}
+	if err := plugin.Close(); err != nil {
+		t.Fatalf("plugin.Close() error = %v", err)
+	}
+	if _, err := plugin.DriverName(ctx); err == nil {
+		t.Fatal("DriverName() after Close() succeeded, want error")
 	}
 }

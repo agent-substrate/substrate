@@ -159,7 +159,7 @@ kubectl ate delete atespace <atespace>
 
 ### CSI Drivers
 
-A **CSI driver** (`CsiDriver`) is a global-scoped resource that records connection settings for a CSI driver (`driverName`): its controller gRPC endpoint (`controllerEndpoint`) and mTLS settings (`tls`). `driverName` is immutable after creation, while `controllerEndpoint` and `tls` can be replaced with `update`. Creating or updating a CSI driver requires the `ExternalVolumes` preview gate on the server and `--preview` on the CLI; `get` and `delete` work even when the gate is disabled so existing drivers can be inspected and removed.
+A **CSI driver** (`CsiDriver`) is a global-scoped resource that records connection settings for a CSI driver (`driverName`): its controller gRPC endpoint (`controllerEndpoint`) and mTLS settings (`tls`). `ate-api-server` reads this resource when resolving a CSI driver's controller endpoint (see [CSI Volumes](../guides/csi-volumes.md)). `driverName` is immutable after creation, while `controllerEndpoint` and `tls` can be replaced with `update`. Creating or updating a CSI driver requires the `ExternalVolumes` preview gate on the server and `--preview` on the CLI; `get` and `delete` work even when the gate is disabled so existing drivers can be inspected and removed.
 
 Example `csi-driver.yaml`:
 

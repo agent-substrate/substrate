@@ -259,6 +259,9 @@ type Interface interface {
 	// Fetches a CSIDriver by metadata.name. Returns ErrNotFound if missing.
 	GetCSIDriver(ctx context.Context, name string) (*ateapi.CsiDriver, error)
 
+	// Fetches a CSIDriver by driver_name. Returns ErrNotFound if missing.
+	GetCSIDriverByDriverName(ctx context.Context, driverName string) (*ateapi.CsiDriver, error)
+
 	// Lists CSIDrivers ordered by metadata.name.
 	ListCSIDrivers(ctx context.Context, opts ListOptions) (ListResponse[*ateapi.CsiDriver], error)
 

@@ -17,6 +17,8 @@ package steps
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -24,11 +26,18 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/proto"
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
 	"go.ate.dev/substrate/internal/ateclient"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -288,6 +297,515 @@ func TestCreateActorEgressPolicy(t *testing.T) {
 		client := &ateclient.Client{ControlClient: rec}
 		if err := CreateActorEgressPolicy(context.Background(), client, actorRef, rules); err != nil {
 			t.Fatalf("CreateActorEgressPolicy on AlreadyExists = %v, want nil", err)
+		}
+	})
+}
+
+func TestCSIDriverFromManifest(t *testing.T) {
+	root := repoRoot(t)
+
+	var nfsSvc, hpSvc corev1.Service
+	decodeYAML(t, "csiNFSControllerService", csiNFSControllerService, &nfsSvc)
+	decodeYAML(t, "csiHostpathControllerService", csiHostpathControllerService, &hpSvc)
+
+	for _, tc := range []struct {
+		relPath string
+		name    string
+		driver  string
+		svc     corev1.Service
+	}{
+		{
+			relPath: "hack/csi/csi-driver-nfs.yaml",
+			name:    "csi-nfs",
+			driver:  "nfs.csi.k8s.io",
+			svc:     nfsSvc,
+		},
+		{
+			relPath: "hack/csi/csi-driver-hostpath.yaml",
+			name:    "csi-hostpath",
+			driver:  "hostpath.csi.k8s.io",
+			svc:     hpSvc,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw, err := os.ReadFile(filepath.Join(root, tc.relPath))
+			if err != nil {
+				t.Fatalf("ReadFile(%s): %v", tc.relPath, err)
+			}
+			driver, err := CSIDriverFromManifest(raw)
+			if err != nil {
+				t.Fatalf("CSIDriverFromManifest(%s): %v", tc.relPath, err)
+			}
+			if driver.GetMetadata().GetName() != tc.name {
+				t.Errorf("metadata.name = %q, want %q", driver.GetMetadata().GetName(), tc.name)
+			}
+			if driver.GetDriverName() != tc.driver {
+				t.Errorf("driverName = %q, want %q", driver.GetDriverName(), tc.driver)
+			}
+			wantHost := tc.svc.Name + "." + tc.svc.Namespace + ".svc.cluster.local"
+			wantPort := tc.svc.Spec.Ports[0].Port
+			if driver.GetControllerEndpoint().GetHost() != wantHost || driver.GetControllerEndpoint().GetPort() != wantPort {
+				t.Errorf("controllerEndpoint = %v, want %s:%d", driver.GetControllerEndpoint(), wantHost, wantPort)
+			}
+			wantServer := tc.svc.Name + "." + tc.svc.Namespace + ".svc"
+			if driver.GetTls() == nil || driver.GetTls().GetServerName() != wantServer {
+				t.Errorf("tls = %+v, want serverName %q", driver.GetTls(), wantServer)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name string
+		raw  string
+	}{
+		{name: "empty", raw: ""},
+		{name: "invalid yaml", raw: ":\n  - [unclosed"},
+		{name: "unknown field", raw: "metadata:\n  name: csi-nfs\nunknownField: value\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := CSIDriverFromManifest([]byte(tc.raw)); err == nil {
+				t.Fatalf("CSIDriverFromManifest(%s) = nil, want error", tc.name)
+			}
+		})
+	}
+}
+
+func TestCSIDriversForDriver(t *testing.T) {
+	cfg := &config.Config{Root: repoRoot(t)}
+	for _, tc := range []struct {
+		driver string
+		want   []string
+	}{
+		{driver: "none", want: nil},
+		{driver: "nfs", want: []string{"csi-nfs"}},
+		{driver: "hostpath", want: []string{"csi-hostpath"}},
+		{driver: "both", want: []string{"csi-hostpath", "csi-nfs"}},
+	} {
+		t.Run(tc.driver, func(t *testing.T) {
+			drivers, err := csiDriversForDriver(cfg, csiDrivers[tc.driver])
+			if err != nil {
+				t.Fatalf("csiDriversForDriver(%q) = %v", tc.driver, err)
+			}
+			if len(drivers) != len(tc.want) {
+				t.Fatalf("len(drivers) = %d, want %d", len(drivers), len(tc.want))
+			}
+			for i, name := range tc.want {
+				if drivers[i].GetMetadata().GetName() != name {
+					t.Errorf("drivers[%d].name = %q, want %q", i, drivers[i].GetMetadata().GetName(), name)
+				}
+			}
+		})
+	}
+
+	t.Run("missing manifest returns error", func(t *testing.T) {
+		if _, err := csiDriversForDriver(&config.Config{Root: t.TempDir()}, csiDrivers["nfs"]); err == nil {
+			t.Fatal("csiDriversForDriver with empty root = nil, want error")
+		}
+	})
+}
+
+func TestRegisterCSIDriversEarlySkipsAndErrors(t *testing.T) {
+	root := repoRoot(t)
+
+	t.Run("unknown driver returns error", func(t *testing.T) {
+		env := &Env{Cfg: &config.Config{Root: root}}
+		if err := env.RegisterCSIDrivers(context.Background(), "bogus"); err == nil {
+			t.Fatal("RegisterCSIDrivers(bogus) = nil, want error")
+		}
+	})
+
+	t.Run("driver none skips", func(t *testing.T) {
+		env := &Env{Cfg: &config.Config{Root: root}}
+		if err := env.RegisterCSIDrivers(context.Background(), "none"); err != nil {
+			t.Fatalf("RegisterCSIDrivers(none) = %v, want nil", err)
+		}
+	})
+
+	for _, tc := range []struct {
+		name  string
+		gates []string
+	}{
+		{name: "empty gates"},
+		{name: "unrelated gate", gates: []string{"OtherGate"}},
+		{name: "ExternalVolumes", gates: []string{"ExternalVolumes"}},
+		{name: "ALL", gates: []string{"ALL"}},
+	} {
+		t.Run("skips without ate-api-server "+tc.name, func(t *testing.T) {
+			env := &Env{
+				Cfg:  &config.Config{Root: root, PreviewGates: tc.gates},
+				Kube: fakeKube(t),
+			}
+			if err := env.RegisterCSIDrivers(context.Background(), "both"); err != nil {
+				t.Fatalf("RegisterCSIDrivers(both) = %v, want nil", err)
+			}
+		})
+	}
+
+	for _, tc := range []struct {
+		name  string
+		gates []string
+	}{
+		{name: "empty gates"},
+		{name: "unrelated gate", gates: []string{"OtherGate"}},
+	} {
+		t.Run("attempts registration when ate-api-server is deployed with "+tc.name, func(t *testing.T) {
+			badKubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+			if err := os.WriteFile(badKubeconfig, []byte("invalid: ["), 0o600); err != nil {
+				t.Fatalf("WriteFile: %v", err)
+			}
+			apiDeployment := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: NamespaceAteSystem,
+					Name:      "ate-api-server",
+				},
+			}
+			env := &Env{
+				Cfg: &config.Config{
+					Root:         root,
+					PreviewGates: tc.gates,
+					Kubeconfig:   badKubeconfig,
+				},
+				Kube: fakeKube(t, apiDeployment),
+			}
+			if err := env.RegisterCSIDrivers(context.Background(), "nfs"); err == nil {
+				t.Fatal("RegisterCSIDrivers(nfs) = nil, want kubeconfig parse error proving client PreviewGates did not skip registration")
+			}
+		})
+	}
+}
+
+type fakeCSIDriverClient struct {
+	stored    map[string]*ateapi.CsiDriver
+	createErr error
+	getErr    error
+	updateErr error
+	creates   int
+	gets      int
+	updates   int
+	lastUpd   *ateapi.CsiDriver
+}
+
+func (f *fakeCSIDriverClient) CreateCsiDriver(_ context.Context, in *ateapi.CreateCsiDriverRequest, _ ...grpc.CallOption) (*ateapi.CsiDriver, error) {
+	f.creates++
+	if f.createErr != nil {
+		return nil, f.createErr
+	}
+	driver := in.GetCsiDriver()
+	name := driver.GetMetadata().GetName()
+	for existingName, existing := range f.stored {
+		if existingName == name {
+			return nil, status.Errorf(codes.AlreadyExists, "CsiDriver %q already exists", name)
+		}
+		if existing.GetDriverName() == driver.GetDriverName() {
+			return nil, status.Errorf(codes.FailedPrecondition, "CsiDriver for driver_name %q already exists", driver.GetDriverName())
+		}
+	}
+	f.stored[name] = proto.CloneOf(driver)
+	return driver, nil
+}
+
+func (f *fakeCSIDriverClient) GetCsiDriver(_ context.Context, in *ateapi.GetCsiDriverRequest, _ ...grpc.CallOption) (*ateapi.CsiDriver, error) {
+	f.gets++
+	if f.getErr != nil {
+		return nil, f.getErr
+	}
+	name := in.GetCsiDriver().GetName()
+	driver, ok := f.stored[name]
+	if !ok {
+		return nil, status.Errorf(codes.NotFound, "csi driver %q not found", name)
+	}
+	return proto.CloneOf(driver), nil
+}
+
+func (f *fakeCSIDriverClient) UpdateCsiDriver(_ context.Context, in *ateapi.UpdateCsiDriverRequest, _ ...grpc.CallOption) (*ateapi.CsiDriver, error) {
+	f.updates++
+	if f.updateErr != nil {
+		return nil, f.updateErr
+	}
+	driver := proto.CloneOf(in.GetCsiDriver())
+	f.lastUpd = driver
+	f.stored[driver.GetMetadata().GetName()] = driver
+	return driver, nil
+}
+
+// fakeCSIDriverServer wraps fakeCSIDriverClient behind a real gRPC
+// ControlServer with preview.UnaryServerInterceptor, matching ate-api-server's
+// preview header opt-in and ExternalVolumes gate rejection.
+type fakeCSIDriverServer struct {
+	ateapi.UnimplementedControlServer
+	gateEnabled bool
+	backend     *fakeCSIDriverClient
+}
+
+func (s *fakeCSIDriverServer) checkGate(ctx context.Context) error {
+	if !s.gateEnabled || preview.IsOptedOut(ctx) {
+		return status.Error(codes.FailedPrecondition, "/ateapi.v1.Control/CreateCsiDriver requires the ExternalVolumes preview gate and the Ate-Preview-Allowed header")
+	}
+	return nil
+}
+
+func (s *fakeCSIDriverServer) CreateCsiDriver(ctx context.Context, req *ateapi.CreateCsiDriverRequest) (*ateapi.CsiDriver, error) {
+	if err := s.checkGate(ctx); err != nil {
+		s.backend.creates++
+		return nil, err
+	}
+	return s.backend.CreateCsiDriver(ctx, req)
+}
+
+func (s *fakeCSIDriverServer) GetCsiDriver(ctx context.Context, req *ateapi.GetCsiDriverRequest) (*ateapi.CsiDriver, error) {
+	return s.backend.GetCsiDriver(ctx, req)
+}
+
+func (s *fakeCSIDriverServer) UpdateCsiDriver(ctx context.Context, req *ateapi.UpdateCsiDriverRequest) (*ateapi.CsiDriver, error) {
+	if err := s.checkGate(ctx); err != nil {
+		s.backend.updates++
+		return nil, err
+	}
+	return s.backend.UpdateCsiDriver(ctx, req)
+}
+
+func dialFakeCSIDriverServer(t *testing.T, gateEnabled bool, backend *fakeCSIDriverClient) ateapi.ControlClient {
+	t.Helper()
+	lis := bufconn.Listen(1 << 20)
+	srv := grpc.NewServer(grpc.UnaryInterceptor(preview.NewForTest(t).UnaryServerInterceptor(nil)))
+	ateapi.RegisterControlServer(srv, &fakeCSIDriverServer{
+		gateEnabled: gateEnabled,
+		backend:     backend,
+	})
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(func() {
+		srv.Stop()
+		_ = lis.Close()
+	})
+
+	// Dial without preview.DialOptionsWithOptIn to match RegisterCSIDrivers
+	// when the client did not pass --preview=ExternalVolumes.
+	conn, err := grpc.NewClient(
+		"passthrough:///bufnet",
+		grpc.WithContextDialer(func(context.Context, string) (net.Conn, error) {
+			return lis.Dial()
+		}),
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+	)
+	if err != nil {
+		t.Fatalf("grpc.NewClient: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	return ateapi.NewControlClient(conn)
+}
+
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	orig := os.Stderr
+	os.Stderr = w
+	defer func() { os.Stderr = orig }()
+
+	done := make(chan string, 1)
+	go func() {
+		data, _ := io.ReadAll(r)
+		done <- string(data)
+	}()
+
+	fn()
+	_ = w.Close()
+	out := <-done
+	_ = r.Close()
+	return out
+}
+
+func TestRegisterCSIDriversClient(t *testing.T) {
+	const storedUID = "11111111-2222-3333-4444-555555555555"
+	nfs := &ateapi.CsiDriver{
+		Metadata:           &ateapi.ResourceMetadata{Name: "csi-nfs"},
+		DriverName:         "nfs.csi.k8s.io",
+		ControllerEndpoint: &ateapi.CsiDriverEndpoint{Host: "csi-nfs-controller.kube-system.svc.cluster.local", Port: 50052},
+		Tls: &ateapi.CsiDriverTlsConfig{
+			ServerName: "csi-nfs-controller.kube-system.svc",
+		},
+	}
+	plain := &ateapi.CsiDriver{
+		Metadata:           &ateapi.ResourceMetadata{Name: "csi-plain"},
+		DriverName:         "plain.csi.k8s.io",
+		ControllerEndpoint: &ateapi.CsiDriverEndpoint{Host: "127.0.0.1", Port: 9000},
+	}
+
+	t.Run("succeeds without client preview gate when server accepts", func(t *testing.T) {
+		env := &Env{Cfg: &config.Config{Root: repoRoot(t)}} // PreviewGates is empty
+		drivers, err := csiDriversForDriver(env.Cfg, csiDrivers["both"])
+		if err != nil {
+			t.Fatalf("csiDriversForDriver(both) = %v", err)
+		}
+		backend := &fakeCSIDriverClient{stored: map[string]*ateapi.CsiDriver{}}
+		grpcClient := dialFakeCSIDriverServer(t, true, backend)
+		if err := registerCSIDrivers(context.Background(), grpcClient, drivers); err != nil {
+			t.Fatalf("registerCSIDrivers = %v, want nil", err)
+		}
+		if backend.creates != 2 || len(backend.stored) != 2 {
+			t.Errorf("creates=%d stored=%d, want 2/2", backend.creates, len(backend.stored))
+		}
+	})
+
+	t.Run("skips with warning when server rejects disabled ExternalVolumes gate", func(t *testing.T) {
+		t.Run("on create", func(t *testing.T) {
+			backend := &fakeCSIDriverClient{stored: map[string]*ateapi.CsiDriver{}}
+			grpcClient := dialFakeCSIDriverServer(t, false, backend)
+			var err error
+			stderr := captureStderr(t, func() {
+				err = registerCSIDrivers(context.Background(), grpcClient, []*ateapi.CsiDriver{nfs, plain})
+			})
+			if err != nil {
+				t.Fatalf("registerCSIDrivers = %v, want nil", err)
+			}
+			if backend.creates != 1 {
+				t.Errorf("creates = %d, want 1 (stop after first gate rejection)", backend.creates)
+			}
+			if !strings.Contains(stderr, "Warning:") || !strings.Contains(stderr, string(preview.GateExternalVolumes)) {
+				t.Errorf("stderr = %q, want warning naming %s", stderr, preview.GateExternalVolumes)
+			}
+		})
+
+		t.Run("on update", func(t *testing.T) {
+			drifted := proto.CloneOf(nfs)
+			drifted.ControllerEndpoint = &ateapi.CsiDriverEndpoint{Host: "10.0.0.9", Port: 50052}
+			client := &fakeCSIDriverClient{
+				stored:    map[string]*ateapi.CsiDriver{"csi-nfs": drifted},
+				updateErr: status.Error(codes.FailedPrecondition, "/ateapi.v1.Control/UpdateCsiDriver requires the ExternalVolumes preview gate and the Ate-Preview-Allowed header"),
+			}
+			var err error
+			stderr := captureStderr(t, func() {
+				err = registerCSIDrivers(context.Background(), client, []*ateapi.CsiDriver{nfs})
+			})
+			if err != nil {
+				t.Fatalf("registerCSIDrivers = %v, want nil", err)
+			}
+			if !strings.Contains(stderr, "Warning:") || !strings.Contains(stderr, string(preview.GateExternalVolumes)) {
+				t.Errorf("stderr = %q, want warning naming %s", stderr, preview.GateExternalVolumes)
+			}
+		})
+	})
+
+	t.Run("creates missing drivers", func(t *testing.T) {
+		client := &fakeCSIDriverClient{stored: map[string]*ateapi.CsiDriver{}}
+		if err := registerCSIDrivers(context.Background(), client, []*ateapi.CsiDriver{nfs, plain}); err != nil {
+			t.Fatalf("registerCSIDrivers = %v, want nil", err)
+		}
+		if client.creates != 2 || client.gets != 0 || client.updates != 0 {
+			t.Errorf("creates=%d gets=%d updates=%d, want 2/0/0", client.creates, client.gets, client.updates)
+		}
+	})
+
+	t.Run("AlreadyExists matching spec keeps existing without update", func(t *testing.T) {
+		existingNFS := proto.CloneOf(nfs)
+		existingNFS.Metadata = &ateapi.ResourceMetadata{Name: "csi-nfs", Uid: storedUID, Version: 4}
+		existingPlain := proto.CloneOf(plain)
+		existingPlain.Metadata = &ateapi.ResourceMetadata{Name: "csi-plain", Uid: storedUID, Version: 2}
+		client := &fakeCSIDriverClient{
+			stored: map[string]*ateapi.CsiDriver{"csi-nfs": existingNFS, "csi-plain": existingPlain},
+		}
+		if err := registerCSIDrivers(context.Background(), client, []*ateapi.CsiDriver{nfs, plain}); err != nil {
+			t.Fatalf("registerCSIDrivers = %v, want nil", err)
+		}
+		if client.gets != 2 || client.updates != 0 {
+			t.Errorf("gets=%d updates=%d, want 2/0", client.gets, client.updates)
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ateapi.CsiDriver)
+	}{
+		{name: "controllerEndpoint drift", mutate: func(d *ateapi.CsiDriver) {
+			d.ControllerEndpoint = &ateapi.CsiDriverEndpoint{Host: "10.0.0.9", Port: 50052}
+		}},
+		{name: "tls drift", mutate: func(d *ateapi.CsiDriver) { d.Tls = nil }},
+	} {
+		t.Run("AlreadyExists "+tc.name+" updates with stored uid and version", func(t *testing.T) {
+			existing := proto.CloneOf(nfs)
+			existing.Metadata = &ateapi.ResourceMetadata{Name: "csi-nfs", Uid: storedUID, Version: 7}
+			tc.mutate(existing)
+			client := &fakeCSIDriverClient{stored: map[string]*ateapi.CsiDriver{"csi-nfs": existing}}
+			if err := registerCSIDrivers(context.Background(), client, []*ateapi.CsiDriver{nfs}); err != nil {
+				t.Fatalf("registerCSIDrivers(%s) = %v, want nil", tc.name, err)
+			}
+			if client.updates != 1 {
+				t.Fatalf("updates = %d, want 1", client.updates)
+			}
+			if got := client.lastUpd.GetMetadata(); got.GetName() != "csi-nfs" || got.GetUid() != storedUID || got.GetVersion() != 7 {
+				t.Errorf("update metadata = %+v, want name=csi-nfs uid=%s version=7", got, storedUID)
+			}
+			if !csiDriverSpecEqual(client.lastUpd, nfs) {
+				t.Errorf("updated spec = %+v, want %+v", client.lastUpd, nfs)
+			}
+			if nfs.GetMetadata().GetUid() != "" {
+				t.Errorf("input driver mutated: uid = %q", nfs.GetMetadata().GetUid())
+			}
+		})
+	}
+
+	t.Run("AlreadyExists immutable driverName mismatch fails", func(t *testing.T) {
+		existing := proto.CloneOf(nfs)
+		existing.DriverName = "other.csi.k8s.io"
+		client := &fakeCSIDriverClient{stored: map[string]*ateapi.CsiDriver{"csi-nfs": existing}}
+		err := registerCSIDrivers(context.Background(), client, []*ateapi.CsiDriver{nfs})
+		if err == nil || !strings.Contains(err.Error(), "driverName") {
+			t.Fatalf("registerCSIDrivers = %v, want driverName mismatch error", err)
+		}
+		if client.updates != 0 {
+			t.Errorf("updates = %d, want 0", client.updates)
+		}
+	})
+
+	t.Run("FailedPrecondition for conflicting driver_name is not swallowed", func(t *testing.T) {
+		other := proto.CloneOf(nfs)
+		other.Metadata = &ateapi.ResourceMetadata{Name: "custom-nfs"}
+		client := &fakeCSIDriverClient{stored: map[string]*ateapi.CsiDriver{"custom-nfs": other}}
+		err := registerCSIDrivers(context.Background(), client, []*ateapi.CsiDriver{nfs})
+		if err == nil || status.Code(err) != codes.FailedPrecondition || !strings.Contains(err.Error(), "nfs.csi.k8s.io") {
+			t.Fatalf("registerCSIDrivers = %v, want FailedPrecondition naming driver nfs.csi.k8s.io", err)
+		}
+		if client.gets != 0 {
+			t.Errorf("gets = %d, want 0", client.gets)
+		}
+	})
+
+	t.Run("propagates non-preview-gate RPC errors", func(t *testing.T) {
+		for _, createErr := range []error{
+			status.Error(codes.Unavailable, "unavailable"),
+			status.Error(codes.PermissionDenied, "permission denied"),
+			status.Error(codes.Internal, "internal"),
+			status.Error(codes.InvalidArgument, "csi_driver.metadata.atespace: Forbidden"),
+			status.Error(codes.InvalidArgument, "csi_driver.tls.server_name: Invalid value: \"bad\""),
+		} {
+			if err := registerCSIDrivers(context.Background(), &fakeCSIDriverClient{
+				stored:    map[string]*ateapi.CsiDriver{},
+				createErr: createErr,
+			}, []*ateapi.CsiDriver{nfs}); err == nil {
+				t.Errorf("create error (%v) = nil, want error", createErr)
+			}
+		}
+		if err := registerCSIDrivers(context.Background(), &fakeCSIDriverClient{
+			stored: map[string]*ateapi.CsiDriver{"csi-nfs": nfs},
+			getErr: status.Error(codes.Internal, "internal"),
+		}, []*ateapi.CsiDriver{nfs}); err == nil {
+			t.Error("get error = nil, want error")
+		}
+		drifted := proto.CloneOf(nfs)
+		drifted.ControllerEndpoint = &ateapi.CsiDriverEndpoint{Host: "10.0.0.9", Port: 50052}
+		for _, updateErr := range []error{
+			status.Error(codes.Aborted, "conflict"),
+			status.Error(codes.PermissionDenied, "permission denied"),
+			status.Error(codes.InvalidArgument, "csi_driver.metadata.atespace: Forbidden"),
+		} {
+			if err := registerCSIDrivers(context.Background(), &fakeCSIDriverClient{
+				stored:    map[string]*ateapi.CsiDriver{"csi-nfs": drifted},
+				updateErr: updateErr,
+			}, []*ateapi.CsiDriver{nfs}); err == nil {
+				t.Errorf("update error (%v) = nil, want error", updateErr)
+			}
 		}
 	})
 }

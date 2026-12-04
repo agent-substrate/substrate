@@ -236,23 +236,25 @@ kubectl rollout status deployment/nfs-server -n default --timeout=120s
 kubectl rollout status deployment/csi-nfs-controller -n kube-system --timeout=120s
 kubectl rollout status daemonset/csi-nfs-node -n kube-system --timeout=120s
 
-# 8. Create the CSIDriverConfig for Substrate
-echo "Creating nfs.csi.k8s.io CSIDriverConfig..."
-cat <<EOF | kubectl apply -f -
-apiVersion: ate.dev/v1
-kind: CSIDriverConfig
-metadata:
-  name: nfs.csi.k8s.io
-spec:
-  driverName: nfs.csi.k8s.io
-  controllerEndpoint: tcp://csi-nfs-controller.kube-system.svc.cluster.local:50052
-  nodeSocketOverride: unix:///var/lib/kubelet/plugins/csi-nfsplugin/csi.sock
-  tls:
-    enabled: true
-    usePodIdentity: true
-    # The one DNS name servicednssigner puts in the proxy's certificate.
-    serverName: csi-nfs-controller.kube-system.svc
-EOF
+# 8. Register the canonical CsiDriver when ExternalVolumes preview is enabled.
+if kubectl get deployment/ate-api-server -n "${ATE_NAMESPACE}" >/dev/null 2>&1; then
+  kubectl rollout status deployment/ate-api-server -n "${ATE_NAMESPACE}" --timeout=120s
+  echo "Registering csi-nfs CsiDriver..."
+  if create_out="$(go -C "${ROOT}" run ./cmd/kubectl-ate --preview create csi-driver -f "${ROOT}/hack/csi/csi-driver-nfs.yaml" 2>&1)"; then
+    printf '%s\n' "${create_out}"
+  elif [[ "${create_out}" == *"code = FailedPrecondition"* && "${create_out}" == *"requires the ExternalVolumes preview gate"* ]]; then
+    echo "Warning: skipping csi-nfs CsiDriver registration: ate-api-server has ExternalVolumes preview gate disabled (deploy with --preview=ExternalVolumes to enable)." >&2
+  elif [[ "${create_out}" == *"AlreadyExists"* ]]; then
+    # Keep an existing csi-nfs for idempotence without duplicating manifest fields here.
+    # Run ate-setup setup csi to reconcile drifted mutable fields.
+    echo "CsiDriver csi-nfs already exists; keeping it."
+  else
+    printf '%s\n' "${create_out}" >&2
+    exit 1
+  fi
+else
+  echo "ate-api-server not found; skipping csi-nfs CsiDriver registration."
+fi
 
 # 9. Restart atelet to ensure it reconnects to the new CSI socket.
 echo "Restarting atelet DaemonSet (if present)..."

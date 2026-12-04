@@ -16,6 +16,7 @@ package controlapi
 
 import (
 	"context"
+	"maps"
 	"sync"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -26,8 +27,6 @@ import (
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/volume"
-	"go.ate.dev/substrate/internal/volume/csi"
-	atelisters "go.ate.dev/substrate/pkg/client/listers/ate/v1"
 	storagev1listers "k8s.io/client-go/listers/storage/v1"
 )
 
@@ -38,17 +37,19 @@ import (
 // ServiceImpl for business logic and invariants.
 type RPCService struct {
 	ateapi.UnimplementedControlServer
-	impl                  serviceStore
-	workerCache           *workercache.Cache
-	dialer                *AteletDialer
-	csiDriverConfigLister atelisters.CSIDriverConfigLister
-	actorWorkflow         *ActorWorkflow
-	workerWorkflow        *WorkerWorkflow
-	instruments           *Instruments
-	mu                    sync.RWMutex
-	volumePlugins         map[string]volume.VolumePluginControlPlane
-	objectStorePlugin     objectstore.ControlProviderClient
-	gates                 *preview.Gates
+	impl                serviceStore
+	workerCache         *workercache.Cache
+	dialer              *AteletDialer
+	actorWorkflow       *ActorWorkflow
+	workerWorkflow      *WorkerWorkflow
+	instruments         *Instruments
+	staticVolumePlugins map[string]volume.VolumePluginControlPlane
+	mu                  sync.RWMutex
+	closed              bool
+	csiPluginGen        uint64
+	csiPlugins          map[string]*csiPluginEntry
+	objectStorePlugin   objectstore.ControlProviderClient
+	gates               *preview.Gates
 
 	actorJWTIssuer string
 	actorIDJWTPool localjwtauthority.Pool
@@ -57,8 +58,9 @@ type RPCService struct {
 var _ ateapi.ControlServer = (*RPCService)(nil)
 
 // VolumePluginRegistry defines the interface for dynamic CSI plugin resolution.
+// Callers must invoke the returned release function when finished with the plugin.
 type VolumePluginRegistry interface {
-	GetPlugin(ctx context.Context, name string) (volume.VolumePluginControlPlane, error)
+	GetPlugin(ctx context.Context, name string) (volume.VolumePluginControlPlane, func(), error)
 }
 
 // NewRPCService creates an instance of the ControlServer service. This is what
@@ -80,7 +82,6 @@ type VolumePluginRegistry interface {
 func NewRPCService(
 	persistence store.Interface,
 	workerCache *workercache.Cache,
-	csiDriverConfigLister atelisters.CSIDriverConfigLister,
 	storageClassLister storagev1listers.StorageClassLister,
 	dialer *AteletDialer,
 	instruments *Instruments,
@@ -95,16 +96,16 @@ func NewRPCService(
 	impl := newServiceImpl(persistence, storageClassLister, gates)
 	impl.clusterSnapshotLocation = snapshotLocation
 	s := &RPCService{
-		impl:                  impl,
-		workerCache:           workerCache,
-		csiDriverConfigLister: csiDriverConfigLister,
-		dialer:                dialer,
-		instruments:           instruments,
-		volumePlugins:         volumePlugins,
-		objectStorePlugin:     objectStorePlugin,
-		actorJWTIssuer:        actorJWTIssuer,
-		actorIDJWTPool:        actorIDJWTPool,
-		gates:                 gates,
+		impl:                impl,
+		workerCache:         workerCache,
+		dialer:              dialer,
+		instruments:         instruments,
+		staticVolumePlugins: maps.Clone(volumePlugins),
+		csiPlugins:          make(map[string]*csiPluginEntry),
+		objectStorePlugin:   objectStorePlugin,
+		actorJWTIssuer:      actorJWTIssuer,
+		actorIDJWTPool:      actorIDJWTPool,
+		gates:               gates,
 	}
 	s.actorWorkflow = NewActorWorkflow(impl, workerCache, dialer, storageClassLister, instruments, egressGatewayAddress, s, objectStorePlugin, gates)
 	s.actorWorkflow.clusterSnapshotLocation = snapshotLocation
@@ -137,6 +138,7 @@ type serviceStore interface {
 	DeleteAtespace(ctx context.Context, name string, precondition store.Precondition) (*ateapi.Atespace, error)
 	CreateCSIDriver(ctx context.Context, driver *ateapi.CsiDriver) (*ateapi.CsiDriver, error)
 	GetCSIDriver(ctx context.Context, name string) (*ateapi.CsiDriver, error)
+	GetCSIDriverByDriverName(ctx context.Context, driverName string) (*ateapi.CsiDriver, error)
 	ListCSIDrivers(ctx context.Context, opts store.ListOptions) (store.ListResponse[*ateapi.CsiDriver], error)
 	UpdateCSIDriver(ctx context.Context, name string, precondition store.Precondition, mutate func(toUpdate *ateapi.CsiDriver) error) (*ateapi.CsiDriver, error)
 	DeleteCSIDriver(ctx context.Context, name string, precondition store.Precondition) (*ateapi.CsiDriver, error)
@@ -157,26 +159,6 @@ type serviceStore interface {
 	CreateWorker(ctx context.Context, worker *ateapi.Worker) (*ateapi.Worker, error)
 	UpdateWorker(ctx context.Context, name string, precondition store.Precondition, mutate func(toUpdate *ateapi.Worker) error) (*ateapi.Worker, error)
 	AcquireLease(ctx context.Context, key string) (*store.Lease, error)
-}
-
-// GetPlugin retrieves a CSI volume plugin by driver name, dynamically discovering it if not present.
-func (s *RPCService) GetPlugin(ctx context.Context, driverName string) (volume.VolumePluginControlPlane, error) {
-	s.mu.RLock()
-	plugin, ok := s.volumePlugins[driverName]
-	s.mu.RUnlock()
-	if ok {
-		return plugin, nil
-	}
-
-	csiPlugin, err := csi.NewCSIPlugin(ctx, s.csiDriverConfigLister, driverName, true /*isController*/)
-	if err != nil {
-		return nil, err
-	}
-
-	s.mu.Lock()
-	s.volumePlugins[driverName] = csiPlugin
-	s.mu.Unlock()
-	return csiPlugin, nil
 }
 
 // ServiceImpl implements store.Interface and provides the "middleware" layer

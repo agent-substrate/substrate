@@ -25,14 +25,11 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
-	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
 	"go.ate.dev/substrate/cmd/atelet/internal/actordirs"
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/volume"
-	"go.ate.dev/substrate/pkg/client/clientset/versioned/fake"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 type mountCall struct {
@@ -584,36 +581,6 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 		}
 	})
 }
-
-func TestDirectCSIDriverConfigGetter(t *testing.T) {
-	fakeClient := fake.NewSimpleClientset(&atev1.CSIDriverConfig{
-		ObjectMeta: metav1.ObjectMeta{
-			Name: "test.csi.k8s.io",
-		},
-		Spec: atev1.CSIDriverConfigSpec{
-			DriverName:         "test.csi.k8s.io",
-			ControllerEndpoint: "tcp://127.0.0.1:9000",
-		},
-	})
-
-	getter := &directCSIDriverConfigGetter{client: fakeClient}
-
-	// Existing config
-	cfg, err := getter.Get("test.csi.k8s.io")
-	if err != nil {
-		t.Fatalf("getter.Get failed: %v", err)
-	}
-	if cfg.Spec.DriverName != "test.csi.k8s.io" {
-		t.Errorf("expected driver name %q, got %q", "test.csi.k8s.io", cfg.Spec.DriverName)
-	}
-
-	// Missing config
-	_, err = getter.Get("missing.csi.k8s.io")
-	if err == nil {
-		t.Fatalf("expected error for missing driver, got nil")
-	}
-}
-
 func TestExternalVolumeGroups(t *testing.T) {
 	volumes := []*ateletpb.Volume{
 		{Name: "data", External: &ateletpb.ExternalVolumeSource{StorageVolumeId: "vol-1"}},
