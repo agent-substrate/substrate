@@ -128,6 +128,38 @@ func TestLayerSizeRecordedAndBackfilled(t *testing.T) {
 	}
 }
 
+func TestRecordedLayerSize(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string // empty means no file
+		want    int64
+		wantOK  bool
+	}{
+		{name: "recorded", content: "8192\n", want: 8192, wantOK: true},
+		{name: "zero", content: "0\n", want: 0, wantOK: true},
+		{name: "missing"},
+		{name: "not a number", content: "not-a-number\n"},
+		{name: "negative", content: "-100\n"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.content != "" {
+				if err := os.WriteFile(filepath.Join(dir, layerAllocatedFileName), []byte(tc.content), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, ok, err := recordedLayerSize(dir)
+			if err != nil {
+				t.Fatalf("recordedLayerSize() error = %v", err)
+			}
+			if got != tc.want || ok != tc.wantOK {
+				t.Errorf("recordedLayerSize() = %d, %t, want %d, %t", got, ok, tc.want, tc.wantOK)
+			}
+		})
+	}
+}
+
 func TestEnsureImageHitTouchesRecord(t *testing.T) {
 	_, host := newTestRegistry(t)
 	ref := host + "/test/touch:latest"

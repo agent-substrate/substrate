@@ -164,7 +164,7 @@ func recordedLayerSize(layerDir string) (n int64, ok bool, err error) {
 		return 0, false, fmt.Errorf("while reading layer size: %w", err)
 	}
 	n, perr := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
-	if perr != nil {
+	if perr != nil || n < 0 {
 		return 0, false, nil
 	}
 	return n, true, nil
