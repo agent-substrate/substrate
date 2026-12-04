@@ -48,7 +48,7 @@ flowchart TD
    If the `images` job or the binary build fails, no draft is created. If attaching the binaries fails, the draft exists without them. Either way, fix the cause and run the workflow again from the Actions tab with the tag as input.
 2. Edit the draft:
    - Write a summary at the top.
-   - Rewrite each breaking change with its upgrade step.
+   - Rewrite each breaking change with its upgrade step, and summarize any upgrade notes.
    - Optionally, group the feature sections under one `## Features` heading.
    - Remove Other Changes entries users do not need, and move entries that landed in the wrong section.
 3. Publish the release.
