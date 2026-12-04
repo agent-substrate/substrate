@@ -4217,10 +4217,12 @@ func checkCrashMessage(t *testing.T, actor *ateapi.Actor, parts ...string) {
 
 // Suspending an actor whose checkpoint reports required capabilities records
 // them normalized on the actor's snapshot. Resuming fails with
-// RESOURCE_EXHAUSTED when no worker advertises them, and succeeds on Pass 1
-// once a worker advertises a superset of those capabilities. The resume after
-// updating capabilities retries while ate-api catches up.
-func TestSuspendAndResumeActor_RequiredCapabilitiesPass1(t *testing.T) {
+// RESOURCE_EXHAUSTED, leaves the actor unchanged, and makes no Restore call
+// when no worker advertises them. Once a worker advertises a superset of those
+// capabilities, ResumeActor calls Restore once and transitions the actor to
+// RUNNING. The resume after updating capabilities retries while ate-api
+// catches up.
+func TestSuspendAndResumeActor_RequiredCapabilities(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t)
 	as := h.CreateAtespace("team-a")
@@ -4231,6 +4233,7 @@ func TestSuspendAndResumeActor_RequiredCapabilitiesPass1(t *testing.T) {
 	running := h.RunningActor(as, tmpl)
 	ref := harness.ActorRef(running)
 
+	beforeSuspend := h.GetActor(ref)
 	node.Atelet.SetCheckpointCapabilities("cap-b-v2", "cap-a-v1")
 	suspended, err := h.Control.SuspendActor(t.Context(), &ateapi.SuspendActorRequest{
 		Actor:   ref,
@@ -4239,13 +4242,24 @@ func TestSuspendAndResumeActor_RequiredCapabilitiesPass1(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SuspendActor: %v", err)
 	}
-	wantCaps := &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v2"}}
-	if diff := cmp.Diff(wantCaps, latestSnapshot(t, suspended.GetActor()).GetCapabilities(), protocmp.Transform()); diff != "" {
-		t.Fatalf("snapshot capabilities (-want +got):\n%s", diff)
+	gotSuspended := h.GetActor(ref)
+	uuid := latestSnapshot(t, gotSuspended).GetUuid()
+	wantSnap := actorSnapshot(beforeSuspend, uuid, 2, node.Name, ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED)
+	wantSnap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v2"}}
+	wantSuspended := mutated(beforeSuspend, func(a *ateapi.Actor) {
+		a.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
+		a.Status.WorkerAssignment = nil
+		a.Status.Snapshots = []*ateapi.Snapshot{wantSnap}
+		a.Status.LastAssignedGeneration = 2
+	})
+	if diff := cmp.Diff(wantSuspended, suspended.GetActor(), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("suspended actor (-want +got):\n%s", diff)
 	}
 
 	// Remove one required capability from the only worker; resume must refuse placement.
 	w.SetCapabilities("cap-a-v1")
+	beforeRefused := h.GetActor(ref)
+	rec := node.Atelet.RecordCalls()
 	err = harness.RetryAborted(t.Context(), func() error {
 		_, err := h.Control.ResumeActor(t.Context(), &ateapi.ResumeActorRequest{Actor: ref})
 		return err
@@ -4253,10 +4267,15 @@ func TestSuspendAndResumeActor_RequiredCapabilitiesPass1(t *testing.T) {
 	if status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("ResumeActor without required capabilities = %v, want ResourceExhausted", err)
 	}
+	if diff := cmp.Diff(beforeRefused, h.GetActor(ref), protocmp.Transform()); diff != "" {
+		t.Errorf("actor after a refused resume (-want +got):\n%s", diff)
+	}
+	assertCalls(t, rec)
 
-	// Advertise a superset of required capabilities; Pass 1 resumes the actor
-	// once ate-api's worker cache observes the update.
+	// Advertise a superset of required capabilities; resume succeeds once
+	// ate-api's worker cache observes the update.
 	w.SetCapabilities("cap-a-v1", "cap-b-v1", "cap-b-v2")
+	rec = node.Atelet.RecordCalls()
 	var resumed *ateapi.ResumeActorResponse
 	h.Eventually("ResumeActor to succeed once worker cache sees updated capabilities", func() bool {
 		var err error
@@ -4269,7 +4288,12 @@ func TestSuspendAndResumeActor_RequiredCapabilitiesPass1(t *testing.T) {
 		}
 		return false
 	})
-	if got := resumed.GetActor().GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_RUNNING {
-		t.Errorf("state = %v, want RUNNING", got)
+	wantResumed := mutated(beforeRefused, func(a *ateapi.Actor) {
+		a.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
+		a.Status.WorkerAssignment = workerAssignment(w)
+	})
+	if diff := cmp.Diff(wantResumed, resumed.GetActor(), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreActivationUID); diff != "" {
+		t.Errorf("resumed actor (-want +got):\n%s", diff)
 	}
+	assertCalls(t, rec, harness.AteletRestore)
 }

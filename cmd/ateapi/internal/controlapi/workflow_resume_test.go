@@ -3209,10 +3209,6 @@ func TestValidateAssignedWorker_RuntimeFallback(t *testing.T) {
 		st := newTestPersistence(t)
 		arm64RT := testRuntime("arm64", "")
 		seedRuntimeWorker(t, ctx, st, "arm-pod", "node-arm", arm64RT)
-		seedAssignment(t, st, testWorkerUID("arm-pod"), &ateapi.ActorAssignment{
-			Actor:    &ateapi.ObjectRef{Atespace: "team-a", Name: "id1"},
-			ActorUid: "own-actor-uid",
-		})
 		snap := durableMemorySnapshot(t, testSandboxRuntime())
 		snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}}
 		storetest.MustCreateActor(t, ctx, st, &ateapi.Actor{
@@ -3867,7 +3863,7 @@ func TestAssignWorkerAttempt_RequiredCapabilities(t *testing.T) {
 		wantOutcome  string
 	}{
 		{
-			name:         "pass 1 matches runtime and required capabilities",
+			name:         "matches runtime and required capabilities",
 			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
 			snapTmplUID:  "tmpl-1",
 			tmplUID:      "tmpl-1",
@@ -3877,7 +3873,7 @@ func TestAssignWorkerAttempt_RequiredCapabilities(t *testing.T) {
 			wantOutcome:  ateattr.SchedulerOutcomeAssigned,
 		},
 		{
-			name:         "pass 2 relaxes runtime while enforcing required capabilities",
+			name:         "relaxes runtime while enforcing required capabilities",
 			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
 			snapTmplUID:  "tmpl-1",
 			tmplUID:      "tmpl-1",
@@ -3887,7 +3883,7 @@ func TestAssignWorkerAttempt_RequiredCapabilities(t *testing.T) {
 			wantOutcome:  ateattr.SchedulerOutcomeAssigned,
 		},
 		{
-			name:         "pass 2 rejects worker lacking required capabilities",
+			name:         "rejects worker lacking required capabilities",
 			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
 			snapTmplUID:  "tmpl-1",
 			tmplUID:      "tmpl-1",

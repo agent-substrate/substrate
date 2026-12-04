@@ -556,7 +556,7 @@ func TestSchedule_RequiredCapabilities(t *testing.T) {
 		wantDoesNotFit bool
 	}{
 		{
-			name: "pass 1 selects worker matching both runtime and capabilities",
+			name: "selects worker matching both runtime and capabilities",
 			fleet: fleet{
 				worker("w-no-caps", "gvisor", "node-a", nil, withRuntimes(amd64A)),
 				worker("w-capable", "gvisor", "node-b", nil, withRuntimes(amd64A), withCapabilities("block-v2", "erofs-v1")),

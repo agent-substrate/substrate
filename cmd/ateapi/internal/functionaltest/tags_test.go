@@ -723,8 +723,11 @@ func TestUpdateTag_Deleting(t *testing.T) {
 
 // Creating a tag from a suspended actor whose snapshot requires capabilities
 // preserves them on the tag's snapshot. An actor created from that tag inherits
-// those required capabilities and enforces them on its first resume. The resume
-// after updating capabilities retries while ate-api catches up.
+// those required capabilities. Resuming it fails with RESOURCE_EXHAUSTED,
+// leaves it unchanged, and makes no Restore call when no worker advertises
+// them. Once a worker advertises them, ResumeActor calls Restore once and
+// transitions the clone to RUNNING. The resume after updating capabilities
+// retries while ate-api catches up.
 func TestCreateTag_PreservesSnapshotCapabilities(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t)
@@ -752,25 +755,64 @@ func TestCreateTag_PreservesSnapshotCapabilities(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateTag: %v", err)
 	}
-	wantCaps := &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}}
-	if diff := cmp.Diff(wantCaps, tag.GetStatus().GetSnapshot().GetCapabilities(), protocmp.Transform()); diff != "" {
-		t.Fatalf("tag snapshot capabilities (-want +got):\n%s", diff)
+	wantTag := &ateapi.Tag{
+		Metadata:    &ateapi.ResourceMetadata{Atespace: as, Name: "tag-caps"},
+		Scope:       ateapi.TagScope_TAG_SCOPE_ATESPACE,
+		SourceActor: sourceRef,
+		Status: &ateapi.TagStatus{
+			Snapshot: &ateapi.Snapshot{
+				Generation: 1,
+				Owner:      ateapi.SnapshotOwner_SNAPSHOT_OWNER_TAG,
+				Fidelity:   ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+				DurableSnapshot: &ateapi.SnapshotStorage{
+					State:  ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
+					Object: &ateapi.ObjectSnapshot{},
+				},
+				SandboxRuntime: harness.SandboxRuntime(),
+				Capabilities:   &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}},
+			},
+			ActorTemplateUid: tmpl.GetMetadata().GetUid(),
+		},
+	}
+	ignoreSnapshotName := cmp.Options{
+		protocmp.IgnoreFields(&ateapi.Snapshot{}, "uuid"),
+		protocmp.IgnoreFields(&ateapi.ObjectSnapshot{}, "snapshot_uri"),
+	}
+	if diff := cmp.Diff(wantTag, tag, protocmp.Transform(), ignoreCreatedMetadata, ignoreSnapshotName); diff != "" {
+		t.Errorf("created tag (-want +got):\n%s", diff)
 	}
 
+	tmplRef := &ateapi.ObjectRef{Atespace: as, Name: tmpl.GetMetadata().GetName()}
+	tagRef := &ateapi.ObjectRef{Atespace: as, Name: "tag-caps"}
 	clone, err := h.Control.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
 		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-from-tag"},
-		ActorTemplate: &ateapi.ObjectRef{Atespace: as, Name: tmpl.GetMetadata().GetName()},
-		SourceTag:     &ateapi.ObjectRef{Atespace: as, Name: "tag-caps"},
+		ActorTemplate: tmplRef,
+		SourceTag:     tagRef,
 	}})
 	if err != nil {
 		t.Fatalf("CreateActor from tag: %v", err)
 	}
-	if diff := cmp.Diff(wantCaps, latestSnapshot(t, clone).GetCapabilities(), protocmp.Transform()); diff != "" {
-		t.Fatalf("clone initial snapshot capabilities (-want +got):\n%s", diff)
+	wantCloneSnap := mutated(tag.GetStatus().GetSnapshot(), func(s *ateapi.Snapshot) {
+		s.ActorTemplateUid = tmpl.GetMetadata().GetUid()
+	})
+	wantClone := &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-from-tag"},
+		ActorTemplate: tmplRef,
+		SourceTag:     tagRef,
+		Status: &ateapi.ActorStatus{
+			State:                  ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+			Snapshots:              []*ateapi.Snapshot{wantCloneSnap},
+			LastAssignedGeneration: wantCloneSnap.GetGeneration(),
+		},
+	}
+	if diff := cmp.Diff(wantClone, clone, protocmp.Transform(), ignoreCreatedMetadata); diff != "" {
+		t.Errorf("created clone actor (-want +got):\n%s", diff)
 	}
 
 	w.SetCapabilities()
 	cloneRef := harness.ActorRef(clone)
+	beforeRefused := h.GetActor(cloneRef)
+	rec := node.Atelet.RecordCalls()
 	err = harness.RetryAborted(t.Context(), func() error {
 		_, err := h.Control.ResumeActor(t.Context(), &ateapi.ResumeActorRequest{Actor: cloneRef})
 		return err
@@ -778,10 +820,17 @@ func TestCreateTag_PreservesSnapshotCapabilities(t *testing.T) {
 	if status.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("ResumeActor clone without capable worker = %v, want ResourceExhausted", err)
 	}
+	if diff := cmp.Diff(beforeRefused, h.GetActor(cloneRef), protocmp.Transform()); diff != "" {
+		t.Errorf("clone actor after a refused resume (-want +got):\n%s", diff)
+	}
+	assertCalls(t, rec)
 
 	w.SetCapabilities("cap-a-v1")
+	rec = node.Atelet.RecordCalls()
+	var resumed *ateapi.ResumeActorResponse
 	h.Eventually("ResumeActor clone to succeed once worker cache sees updated capabilities", func() bool {
-		_, err := h.ResumeActorWithRetries(t.Context(), &ateapi.ResumeActorRequest{Actor: cloneRef})
+		var err error
+		resumed, err = h.ResumeActorWithRetries(t.Context(), &ateapi.ResumeActorRequest{Actor: cloneRef})
 		if err == nil {
 			return true
 		}
@@ -790,4 +839,13 @@ func TestCreateTag_PreservesSnapshotCapabilities(t *testing.T) {
 		}
 		return false
 	})
+	wantResumed := mutated(beforeRefused, func(a *ateapi.Actor) {
+		a.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
+		a.Status.WorkerAssignment = workerAssignment(w)
+		a.Status.AssignedNode = w.Node.Name
+	})
+	if diff := cmp.Diff(wantResumed, resumed.GetActor(), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, ignoreActivationUID); diff != "" {
+		t.Errorf("resumed clone actor (-want +got):\n%s", diff)
+	}
+	assertCalls(t, rec, harness.AteletRestore)
 }

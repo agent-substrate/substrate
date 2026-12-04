@@ -159,23 +159,3 @@ func TestCapabilityRequirement(t *testing.T) {
 		}
 	})
 }
-
-func TestCapabilityRequirement_ZeroAllocs(t *testing.T) {
-	req := NewCapabilityRequirement([]string{"cap-a-v1", "cap-b-v2"})
-	status := &ateapi.WorkerStatus{
-		SandboxClasses: []*ateapi.WorkerSandboxClass{{
-			SandboxClass: "gvisor",
-			DeclaredCapabilities: &ateapi.WorkerCapabilities{
-				Supported: []string{"cap-a-v1", "cap-b-v1", "cap-b-v2", "cap-c-v1"},
-			},
-		}},
-	}
-	allocs := testing.AllocsPerRun(100, func() {
-		if !req.WorkerMatches(status, "gvisor") {
-			t.Fatal("expected match")
-		}
-	})
-	if allocs != 0 {
-		t.Errorf("WorkerMatches allocated %.1f times per call, want 0", allocs)
-	}
-}

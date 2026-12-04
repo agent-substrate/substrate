@@ -73,9 +73,8 @@ type Atelet struct {
 	mu                      sync.Mutex
 	epochsByWorkerUID       map[string]int64
 	sandboxesByActorUID     map[string]Sandbox
-	localSnapshotByActorUID map[string]*ateletpb.Snapshot
+	localSnapshotByActorUID map[string]*ateletpb.SnapshotReport
 	checkpointCaps          []string
-	localCapsByActorUID     map[string][]string
 }
 
 func newAtelet(objectStore *ObjectStore) *Atelet {
@@ -84,8 +83,7 @@ func newAtelet(objectStore *ObjectStore) *Atelet {
 		fake:                    grpcfake.NewService(AteletRun, AteletCheckpoint, AteletRestore, AteletPromoteSnapshot, AteletDetachActor, AteletTerminate),
 		epochsByWorkerUID:       map[string]int64{},
 		sandboxesByActorUID:     map[string]Sandbox{},
-		localSnapshotByActorUID: map[string]*ateletpb.Snapshot{},
-		localCapsByActorUID:     map[string][]string{},
+		localSnapshotByActorUID: map[string]*ateletpb.SnapshotReport{},
 	}
 }
 
@@ -135,7 +133,7 @@ func (a *Atelet) SetCheckpointCapabilities(caps ...string) {
 func (a *Atelet) LocalSnapshot(actorUID string) string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.localSnapshotByActorUID[actorUID].GetSnapshotUuid()
+	return a.localSnapshotByActorUID[actorUID].GetSnapshot().GetSnapshotUuid()
 }
 
 // RecordCalls starts recording the calls a receives from now on.
@@ -188,33 +186,33 @@ func (s ateletServer) Checkpoint(_ context.Context, req *ateletpb.CheckpointRequ
 	uid := req.GetActorUid()
 	snap := req.GetSnapshot()
 	sandbox, ok := a.sandboxesByActorUID[uid]
-	retry := !ok && a.localSnapshotByActorUID[uid].GetSnapshotUuid() == snap.GetSnapshotUuid()
+	existing := a.localSnapshotByActorUID[uid]
+	retry := !ok && existing.GetSnapshot().GetSnapshotUuid() == snap.GetSnapshotUuid()
 	if !retry && (!ok || sandbox.WorkerUID != req.GetWorkerPodUid()) {
 		return nil, status.Errorf(codes.Internal, "while checkpointing the workload: actor %s is not running on worker %s", uid, req.GetWorkerPodUid())
 	}
-	var caps []string
+	var report *ateletpb.SnapshotReport
 	if retry {
-		caps = slices.Clone(a.localCapsByActorUID[uid])
+		report = proto.CloneOf(existing)
 	} else {
-		caps = slices.Clone(a.checkpointCaps)
-		a.localCapsByActorUID[uid] = slices.Clone(caps)
+		var respCaps *ateletpb.SnapshotCapabilities
+		if len(a.checkpointCaps) > 0 {
+			respCaps = &ateletpb.SnapshotCapabilities{Required: slices.Clone(a.checkpointCaps)}
+		}
+		report = &ateletpb.SnapshotReport{Snapshot: proto.CloneOf(snap), Capabilities: respCaps}
 	}
-	var respCaps *ateletpb.SnapshotCapabilities
-	if len(caps) > 0 {
-		respCaps = &ateletpb.SnapshotCapabilities{Required: caps}
-	}
-	state := &ateletpb.ActorSnapshotState{LatestLocal: &ateletpb.SnapshotReport{Snapshot: proto.CloneOf(snap), Capabilities: proto.CloneOf(respCaps)}}
+	state := &ateletpb.ActorSnapshotState{LatestLocal: proto.CloneOf(report)}
 	switch req.GetUploadConfig().GetMode() {
 	case ateletpb.UploadMode_UPLOAD_MODE_DEFERRED:
 	case ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE:
 		if err := a.objectStore.writeSnapshot(snap.GetObject().GetSnapshotUri(), snapshotObjects...); err != nil {
 			return nil, status.Errorf(codes.Internal, "while uploading the snapshot: %v", err)
 		}
-		state.LatestDurable = &ateletpb.SnapshotReport{Snapshot: proto.CloneOf(snap), Capabilities: proto.CloneOf(respCaps)}
+		state.LatestDurable = proto.CloneOf(report)
 	default:
 		return nil, status.Errorf(codes.InvalidArgument, "unsupported upload mode %v", req.GetUploadConfig().GetMode())
 	}
-	a.localSnapshotByActorUID[uid] = proto.CloneOf(snap)
+	a.localSnapshotByActorUID[uid] = report
 	delete(a.sandboxesByActorUID, uid)
 	return &ateletpb.CheckpointResponse{State: state}, nil
 }
@@ -255,11 +253,16 @@ func (s ateletServer) PromoteSnapshot(_ context.Context, req *ateletpb.PromoteSn
 	snap := req.GetSnapshot()
 	uri := snap.GetObject().GetSnapshotUri()
 	state := &ateletpb.ActorSnapshotState{LatestDurable: &ateletpb.SnapshotReport{Snapshot: proto.CloneOf(snap)}}
-	if a.LocalSnapshot(req.GetActorUid()) == snap.GetSnapshotUuid() {
+	a.mu.Lock()
+	local := proto.CloneOf(a.localSnapshotByActorUID[req.GetActorUid()])
+	a.mu.Unlock()
+	if local.GetSnapshot().GetSnapshotUuid() == snap.GetSnapshotUuid() {
 		if err := a.objectStore.writeSnapshot(uri, snapshotObjects...); err != nil {
 			return nil, status.Errorf(codes.Internal, "while uploading the snapshot: %v", err)
 		}
-		state.LatestLocal = &ateletpb.SnapshotReport{Snapshot: proto.CloneOf(snap)}
+		caps := local.GetCapabilities()
+		state.LatestDurable.Capabilities = proto.CloneOf(caps)
+		state.LatestLocal = &ateletpb.SnapshotReport{Snapshot: proto.CloneOf(snap), Capabilities: proto.CloneOf(caps)}
 		return &ateletpb.PromoteSnapshotResponse{State: state}, nil
 	}
 	names, err := a.objectStore.Snapshot(uri)
@@ -276,11 +279,12 @@ func (s ateletServer) PromoteSnapshot(_ context.Context, req *ateletpb.PromoteSn
 // local copy, as a background upload does. It returns the snapshot's UUID.
 func (a *Atelet) upload(uid string) (string, error) {
 	a.mu.Lock()
-	snap, ok := a.localSnapshotByActorUID[uid]
+	report, ok := a.localSnapshotByActorUID[uid]
 	a.mu.Unlock()
 	if !ok {
 		return "", fmt.Errorf("actor %s has no local snapshot on this node", uid)
 	}
+	snap := report.GetSnapshot()
 	if err := a.objectStore.writeSnapshot(snap.GetObject().GetSnapshotUri(), snapshotObjects...); err != nil {
 		return "", err
 	}
@@ -303,16 +307,15 @@ func (a *Atelet) detach(uid string) (*ateletpb.ActorSnapshotState, error) {
 	if _, ok := a.sandboxesByActorUID[uid]; ok {
 		return nil, status.Errorf(codes.Aborted, "actor %s is running on this node", uid)
 	}
-	snap, ok := a.localSnapshotByActorUID[uid]
+	report, ok := a.localSnapshotByActorUID[uid]
 	if !ok {
 		return &ateletpb.ActorSnapshotState{}, nil
 	}
-	if err := a.objectStore.writeSnapshot(snap.GetObject().GetSnapshotUri(), snapshotObjects...); err != nil {
+	if err := a.objectStore.writeSnapshot(report.GetSnapshot().GetObject().GetSnapshotUri(), snapshotObjects...); err != nil {
 		return nil, status.Errorf(codes.Internal, "while uploading the snapshot: %v", err)
 	}
 	delete(a.localSnapshotByActorUID, uid)
-	delete(a.localCapsByActorUID, uid)
-	return &ateletpb.ActorSnapshotState{LatestDurable: &ateletpb.SnapshotReport{Snapshot: snap}}, nil
+	return &ateletpb.ActorSnapshotState{LatestDurable: report}, nil
 }
 
 // Terminate stops the actor's sandbox, if any, and drops its local snapshot
@@ -323,6 +326,5 @@ func (s ateletServer) Terminate(_ context.Context, req *ateletpb.TerminateReques
 	defer a.mu.Unlock()
 	delete(a.sandboxesByActorUID, req.GetActorUid())
 	delete(a.localSnapshotByActorUID, req.GetActorUid())
-	delete(a.localCapsByActorUID, req.GetActorUid())
 	return &ateletpb.TerminateResponse{}, nil
 }

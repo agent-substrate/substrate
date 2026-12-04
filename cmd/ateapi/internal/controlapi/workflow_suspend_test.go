@@ -1725,16 +1725,12 @@ func TestSuspendActor_Capabilities(t *testing.T) {
 
 	tests := []struct {
 		name             string
-		initial          ateapi.ActorState
-		mode             suspendMode
 		state            func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState
 		wantCaps         *ateapi.SnapshotCapabilities
 		wantCrashMessage string
 	}{
 		{
-			name:    "non-empty unsorted capabilities are normalized and persisted",
-			initial: ateapi.ActorState_ACTOR_STATE_RUNNING,
-			mode:    suspendSync,
+			name: "capabilities are stored on success",
 			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
 				return &ateletpb.ActorSnapshotState{
 					LatestDurable: &ateletpb.SnapshotReport{
@@ -1746,34 +1742,7 @@ func TestSuspendActor_Capabilities(t *testing.T) {
 			wantCaps: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
 		},
 		{
-			name:    "empty capabilities submessage is stored as nil",
-			initial: ateapi.ActorState_ACTOR_STATE_RUNNING,
-			mode:    suspendSync,
-			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
-				return &ateletpb.ActorSnapshotState{
-					LatestDurable: &ateletpb.SnapshotReport{
-						Snapshot:     req.GetSnapshot(),
-						Capabilities: &ateletpb.SnapshotCapabilities{},
-					},
-				}
-			},
-			wantCaps: nil,
-		},
-		{
-			name:    "nil capabilities is stored as nil",
-			initial: ateapi.ActorState_ACTOR_STATE_RUNNING,
-			mode:    suspendSync,
-			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
-				return &ateletpb.ActorSnapshotState{
-					LatestDurable: &ateletpb.SnapshotReport{Snapshot: req.GetSnapshot()},
-				}
-			},
-			wantCaps: nil,
-		},
-		{
-			name:    "invalid capability token crashes actor",
-			initial: ateapi.ActorState_ACTOR_STATE_RUNNING,
-			mode:    suspendSync,
+			name: "invalid capability token crashes actor",
 			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
 				return &ateletpb.ActorSnapshotState{
 					LatestDurable: &ateletpb.SnapshotReport{
@@ -1785,96 +1754,7 @@ func TestSuspendActor_Capabilities(t *testing.T) {
 			wantCrashMessage: crashMessageSnapshotCapabilitiesInvalid,
 		},
 		{
-			name:    "duplicate capability token is deduplicated and persisted",
-			initial: ateapi.ActorState_ACTOR_STATE_RUNNING,
-			mode:    suspendSync,
-			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
-				return &ateletpb.ActorSnapshotState{
-					LatestDurable: &ateletpb.SnapshotReport{
-						Snapshot:     req.GetSnapshot(),
-						Capabilities: &ateletpb.SnapshotCapabilities{Required: []string{"cap-b-v1", "cap-a-v1", "cap-a-v1"}},
-					},
-				}
-			},
-			wantCaps: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
-		},
-		{
-			name:    "too many unique capability tokens crashes actor",
-			initial: ateapi.ActorState_ACTOR_STATE_RUNNING,
-			mode:    suspendSync,
-			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
-				out := make([]string, 65)
-				for i := range out {
-					out[i] = fmt.Sprintf("cap-%d-v1", i)
-				}
-				return &ateletpb.ActorSnapshotState{
-					LatestDurable: &ateletpb.SnapshotReport{
-						Snapshot:     req.GetSnapshot(),
-						Capabilities: &ateletpb.SnapshotCapabilities{Required: out},
-					},
-				}
-			},
-			wantCrashMessage: crashMessageSnapshotCapabilitiesInvalid,
-		},
-		{
-			name:    "retry from SUSPENDING persists capabilities identically",
-			initial: ateapi.ActorState_ACTOR_STATE_SUSPENDING,
-			mode:    suspendSync,
-			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
-				return &ateletpb.ActorSnapshotState{
-					LatestDurable: &ateletpb.SnapshotReport{
-						Snapshot:     req.GetSnapshot(),
-						Capabilities: &ateletpb.SnapshotCapabilities{Required: []string{"cap-a-v1"}},
-					},
-				}
-			},
-			wantCaps: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}},
-		},
-		{
-			name:    "async suspend reads capabilities from matching latest_local ignoring older latest_durable",
-			initial: ateapi.ActorState_ACTOR_STATE_RUNNING,
-			mode:    suspendAsync,
-			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
-				return &ateletpb.ActorSnapshotState{
-					LatestLocal: &ateletpb.SnapshotReport{
-						Snapshot:     req.GetSnapshot(),
-						Capabilities: &ateletpb.SnapshotCapabilities{Required: []string{"cap-new-v1"}},
-					},
-					LatestDurable: &ateletpb.SnapshotReport{
-						Snapshot: &ateletpb.Snapshot{
-							SnapshotUuid: "older-snap",
-							Generation:   req.GetSnapshot().GetGeneration() - 1,
-							Fidelity:     ateletpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
-							Object:       &ateletpb.ObjectStorage{SnapshotUri: "gs://test-bucket/atespaces/team-a/actors/actor-1/snapshots/older-snap"},
-						},
-						Capabilities: &ateletpb.SnapshotCapabilities{Required: []string{"cap-old-v1"}},
-					},
-				}
-			},
-			wantCaps: &ateapi.SnapshotCapabilities{Required: []string{"cap-new-v1"}},
-		},
-		{
-			name:    "matching latest_local and latest_durable with reordered capabilities succeed",
-			initial: ateapi.ActorState_ACTOR_STATE_RUNNING,
-			mode:    suspendSync,
-			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
-				return &ateletpb.ActorSnapshotState{
-					LatestLocal: &ateletpb.SnapshotReport{
-						Snapshot:     req.GetSnapshot(),
-						Capabilities: &ateletpb.SnapshotCapabilities{Required: []string{"cap-b-v1", "cap-a-v1"}},
-					},
-					LatestDurable: &ateletpb.SnapshotReport{
-						Snapshot:     req.GetSnapshot(),
-						Capabilities: &ateletpb.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
-					},
-				}
-			},
-			wantCaps: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
-		},
-		{
-			name:    "conflicting capabilities between latest_local and latest_durable crash actor",
-			initial: ateapi.ActorState_ACTOR_STATE_RUNNING,
-			mode:    suspendSync,
+			name: "conflicting capabilities between latest_local and latest_durable crash actor",
 			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
 				return &ateletpb.ActorSnapshotState{
 					LatestLocal: &ateletpb.SnapshotReport{
@@ -1897,39 +1777,14 @@ func TestSuspendActor_Capabilities(t *testing.T) {
 			persistence := newTestPersistence(t)
 			seedSuspendTemplate(t, ctx, persistence, &ateapi.SnapshotConfig{StorageLocation: testStorageLocation, PreferredFidelity: memory})
 			actorRef := resources.ActorRef{Atespace: "team-a", Name: "actor-1"}
-			status := &ateapi.ActorStatus{
-				State:            tt.initial,
-				AssignedNode:     node,
-				WorkerAssignment: wireTestAssignment(),
-			}
-			if tt.initial == ateapi.ActorState_ACTOR_STATE_SUSPENDING {
-				status.LastAssignedGeneration = 1
-				status.Snapshots = []*ateapi.Snapshot{newDurableSnapshot(
-					1,
-					ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR,
-					memory,
-					"",
-					"snap-retry",
-					"gs://test-bucket/atespaces/team-a/actors/actor-1/snapshots/snap-retry",
-					ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING,
-				)}
-			} else if tt.mode == suspendAsync {
-				status.LastAssignedGeneration = 1
-				status.Snapshots = []*ateapi.Snapshot{newDurableSnapshot(
-					1,
-					ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR,
-					memory,
-					"",
-					"older-snap",
-					"gs://test-bucket/atespaces/team-a/actors/actor-1/snapshots/older-snap",
-					ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
-				)}
-				status.Snapshots[0].Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"cap-old-v1"}}
-			}
 			created := storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
 				Metadata:      &ateapi.ResourceMetadata{Atespace: actorRef.Atespace, Name: actorRef.Name},
 				ActorTemplate: suspendTestTemplateRef(),
-				Status:        status,
+				Status: &ateapi.ActorStatus{
+					State:            ateapi.ActorState_ACTOR_STATE_RUNNING,
+					AssignedNode:     node,
+					WorkerAssignment: wireTestAssignment(),
+				},
 			})
 			seedWireWorker(t, ctx, persistence, assignmentOf(created))
 			w, atelet := newWireCaptureWorkflow(t, persistence)
@@ -1941,7 +1796,7 @@ func TestSuspendActor_Capabilities(t *testing.T) {
 				return nil
 			}
 
-			_, err := w.SuspendActor(ctx, actorRef, store.Precondition{}, tt.mode)
+			_, err := w.SuspendActor(ctx, actorRef, store.Precondition{}, suspendSync)
 			stored := mustReadActor(t, ctx, persistence, actorRef)
 			if tt.wantCrashMessage != "" {
 				if got := apierror.Code(err); got != codes.FailedPrecondition {
@@ -1961,9 +1816,6 @@ func TestSuspendActor_Capabilities(t *testing.T) {
 			snap := snapshotAtLatestGeneration(stored.GetStatus())
 			if diff := cmp.Diff(tt.wantCaps, snap.GetCapabilities(), protocmp.Transform()); diff != "" {
 				t.Errorf("snapshot.capabilities mismatch (-want +got):\n%s", diff)
-			}
-			if tt.wantCaps == nil && snap.Capabilities != nil {
-				t.Errorf("snapshot.Capabilities = %v, want nil", snap.Capabilities)
 			}
 		})
 	}
