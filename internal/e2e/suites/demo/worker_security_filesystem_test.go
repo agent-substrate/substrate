@@ -75,15 +75,21 @@ func assertWorkerProcessState(ctx context.Context, t *testing.T, clients *e2e.Cl
 	t.Helper()
 	// runsc sets these as the argv[0] of its gofer and sandbox
 	names := []string{"runsc-gofer", "runsc-sandbox"}
+	workerBinary := "ateworker-gvisor"
 	if e2e.IsMicroVM() {
 		names = []string{"virtiofsd", "cloud-hypervisor"}
+		workerBinary = "ateworker-microvm"
 	}
-	procs := e2e.ReadWorkerProcessStatus(ctx, t, clients, namespace, podName, names...)
+	procs := e2e.ReadWorkerProcessStatus(ctx, t, clients, namespace, podName, append(names, workerBinary)...)
 	i := slices.IndexFunc(procs, func(p procstatus.Process) bool { return p.PID == 1 })
 	if i < 0 {
 		t.Fatalf("procstatus did not report the worker (PID 1): %+v", procs)
 	}
 	worker := procs[i]
+	// PID 1 is a minimal init that re-executes the same binary as its only
+	// child, the worker that serves RPCs. The child inherits PID 1's filter and
+	// must not install a second one.
+	assertWorkerChildSeccomp(t, procs, workerBinary)
 	if worker.CapPrm != wantMask || worker.CapEff != wantMask || worker.CapBnd != wantMask || worker.CapAmb != 0 {
 		t.Errorf("worker capabilities prm=%#x eff=%#x bnd=%#x amb=%#x, want all %#x and no ambient", worker.CapPrm, worker.CapEff, worker.CapBnd, worker.CapAmb, wantMask)
 	}
@@ -105,6 +111,26 @@ func assertWorkerProcessState(ctx context.Context, t *testing.T, clients *e2e.Cl
 			if p.NoNewPrivs != 1 || p.Seccomp != 2 || p.SeccompFilters <= worker.SeccompFilters {
 				t.Errorf("%s %d NoNewPrivs=%d Seccomp=%d SeccompFilters=%d, want 1, 2 and > %d", name, p.PID, p.NoNewPrivs, p.Seccomp, p.SeccompFilters, worker.SeccompFilters)
 			}
+		}
+	}
+}
+
+// assertWorkerChildSeccomp checks the worker process that PID 1 starts: it
+// runs in seccomp filter mode with exactly one filter, the one it inherited.
+func assertWorkerChildSeccomp(t *testing.T, procs []procstatus.Process, workerBinary string) {
+	t.Helper()
+	var children []procstatus.Process
+	for _, p := range processesNamed(t, procs, workerBinary) {
+		if p.PID != 1 && p.PPID == 1 {
+			children = append(children, p)
+		}
+	}
+	if len(children) != 1 {
+		t.Errorf("found %d %s children of PID 1, want 1: %+v", len(children), workerBinary, children)
+	}
+	for _, p := range children {
+		if p.Seccomp != 2 || p.SeccompFilters != 1 {
+			t.Errorf("worker child %s %d Seccomp=%d SeccompFilters=%d, want 2 and 1", workerBinary, p.PID, p.Seccomp, p.SeccompFilters)
 		}
 	}
 }

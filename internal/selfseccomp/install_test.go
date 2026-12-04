@@ -76,6 +76,7 @@ func TestInstallKernelHelper(t *testing.T) {
 	}
 	ready.Wait()
 
+	_, _, ioUringSetupErrno = unix.Syscall(unix.SYS_IO_URING_SETUP, 0, 0, 0)
 	if err := Install(); err != nil {
 		t.Fatalf("Install: %v", err)
 	}
@@ -91,12 +92,28 @@ func TestInstallKernelHelper(t *testing.T) {
 	}
 }
 
+// ioUringSetupErrno is what io_uring_setup(0, NULL) returned before Install.
+var ioUringSetupErrno unix.Errno
+
 func checkFiltered() error {
 	if _, _, errno := unix.Syscall(unix.SYS_GETPID, 0, 0, 0); errno != 0 {
 		return fmt.Errorf("getpid returned %v, want 0", errno)
 	}
 	if _, _, errno := unix.Syscall(unix.SYS_BPF, 0, 0, 0); errno != unix.EPERM {
 		return fmt.Errorf("bpf returned %v, want EPERM", errno)
+	}
+	// io_uring_setup reaches the kernel, so it fails as it did before Install
+	// (EINVAL for zero entries, or EPERM if kernel.io_uring_disabled is set).
+	// io_uring_enter is denied.
+	if _, _, errno := unix.Syscall(unix.SYS_IO_URING_SETUP, 0, 0, 0); errno != ioUringSetupErrno {
+		return fmt.Errorf("io_uring_setup returned %v, want %v as before Install", errno, ioUringSetupErrno)
+	}
+	if _, _, errno := unix.Syscall6(unix.SYS_IO_URING_ENTER, ^uintptr(0), 0, 0, 0, 0, 0); errno != unix.EPERM {
+		return fmt.Errorf("io_uring_enter returned %v, want EPERM", errno)
+	}
+	// A syscall number above the highest known one gets ENOSYS.
+	if _, _, errno := unix.Syscall(uintptr(maxKnownSyscallByArch[runtime.GOARCH]+1), 0, 0, 0); errno != unix.ENOSYS {
+		return fmt.Errorf("syscall %d returned %v, want ENOSYS", maxKnownSyscallByArch[runtime.GOARCH]+1, errno)
 	}
 	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM, 0)
 	if err != nil {
@@ -111,4 +128,38 @@ func checkFiltered() error {
 		return fmt.Errorf("socket(AF_VSOCK) returned %v, want EPERM", err)
 	}
 	return nil
+}
+
+func TestPlan(t *testing.T) {
+	for _, tt := range []struct {
+		name                     string
+		isPID1, marked, filtered bool
+		install, keepMarker      bool
+	}{
+		{"PID 1 at start", true, false, false, true, true},
+		{"PID 1 after its GOMAXPROCS re-exec", true, true, true, false, true},
+		{"worker started by PID 1", false, true, true, false, false},
+		{"marker set without a filter", false, true, false, true, false},
+		{"PID 1 with a marker but no filter", true, true, false, true, true},
+		{"process outside a worker", false, false, false, true, false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			install, keep := plan(tt.isPID1, tt.marked, tt.filtered)
+			if install != tt.install || keep != tt.keepMarker {
+				t.Errorf("plan(%v, %v, %v) = %v, %v, want %v, %v", tt.isPID1, tt.marked, tt.filtered, install, keep, tt.install, tt.keepMarker)
+			}
+		})
+	}
+}
+
+func TestSeccompResult(t *testing.T) {
+	if err := seccompResult(0, 0); err != nil {
+		t.Errorf("seccompResult(0, 0) = %v, want nil", err)
+	}
+	if err := seccompResult(1234, 0); err == nil {
+		t.Error("seccompResult(1234, 0) = nil, want an error for the thread TSYNC could not sync")
+	}
+	if err := seccompResult(0, unix.EINVAL); err == nil {
+		t.Error("seccompResult(0, EINVAL) = nil, want an error")
+	}
 }

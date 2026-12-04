@@ -17,6 +17,8 @@
 package selfseccomp
 
 import (
+	"bufio"
+	"bytes"
 	"fmt"
 	"os"
 	"runtime"
@@ -27,24 +29,56 @@ import (
 
 const installedEnv = "_ATE_SELFSECCOMP_INSTALLED"
 
-// InstallOnce installs the worker seccomp filter unless a parent process
-// already installed it (tracked across pid1.RunIfPID1's re-exec via
-// installedEnv). PID 1 always installs regardless of the environment. Call
-// ClearMarker after pid1.RunIfPID1 returns so the marker is not leaked to
-// child runtimes.
+// InstallOnce installs the worker seccomp filter once per worker container.
+//
+// PID 1 installs the filter and sets installedEnv, which pid1.RunIfPID1 passes
+// to the child it starts from the same binary. That child, and PID 1 itself
+// if it re-executes to cap GOMAXPROCS, inherit the filter, so they find the
+// marker and skip installing a second one. The child then unsets the marker,
+// so the runtimes it starts never see it. Any other process installs the
+// filter. The marker is only trusted when the kernel reports the process is
+// already in seccomp filter mode, so setting it in the environment cannot
+// skip the filter.
 func InstallOnce() error {
-	if os.Getpid() != 1 && os.Getenv(installedEnv) == "1" {
-		return nil
+	marked := os.Getenv(installedEnv) == "1"
+	filtered := false
+	if marked {
+		var err error
+		if filtered, err = inFilterMode(); err != nil {
+			return err
+		}
 	}
-	if err := Install(); err != nil {
-		return err
+	install, keepMarker := plan(os.Getpid() == 1, marked, filtered)
+	if install {
+		if err := Install(); err != nil {
+			return err
+		}
 	}
-	return os.Setenv(installedEnv, "1")
+	if keepMarker {
+		return os.Setenv(installedEnv, "1")
+	}
+	return os.Unsetenv(installedEnv)
 }
 
-// ClearMarker removes the inheritance marker set by InstallOnce.
-func ClearMarker() {
-	_ = os.Unsetenv(installedEnv)
+// plan decides whether InstallOnce installs the filter and whether it leaves
+// installedEnv set: only PID 1 keeps the marker, for the child it starts.
+func plan(isPID1, marked, filtered bool) (install, keepMarker bool) {
+	return !(marked && filtered), isPID1
+}
+
+// inFilterMode reports whether /proc/self/status shows seccomp filter mode.
+func inFilterMode() (bool, error) {
+	status, err := os.ReadFile("/proc/self/status")
+	if err != nil {
+		return false, fmt.Errorf("reading /proc/self/status: %w", err)
+	}
+	sc := bufio.NewScanner(bytes.NewReader(status))
+	for sc.Scan() {
+		if v, ok := bytes.CutPrefix(sc.Bytes(), []byte("Seccomp:")); ok {
+			return string(bytes.TrimSpace(v)) == "2", nil
+		}
+	}
+	return false, fmt.Errorf("/proc/self/status has no Seccomp field")
 }
 
 // Install compiles and installs the seccomp-bpf filter for runtime.GOARCH
@@ -58,6 +92,10 @@ func Install() error {
 	if len(filter) > unix.BPF_MAXINSNS {
 		return fmt.Errorf("seccomp filter has %d instructions, limit is %d", len(filter), unix.BPF_MAXINSNS)
 	}
+	// PR_SET_NO_NEW_PRIVS is per thread and seccomp(2) checks it on the
+	// calling thread, so both calls must run on the same OS thread.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	if err := unix.Prctl(unix.PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0); err != nil {
 		return fmt.Errorf("prctl(PR_SET_NO_NEW_PRIVS): %w", err)
 	}
@@ -65,14 +103,25 @@ func Install() error {
 		Len:    uint16(len(filter)),
 		Filter: &filter[0],
 	}
-	_, _, errno := unix.Syscall(unix.SYS_SECCOMP,
+	r1, _, errno := unix.Syscall(unix.SYS_SECCOMP,
 		unix.SECCOMP_SET_MODE_FILTER,
 		unix.SECCOMP_FILTER_FLAG_TSYNC,
 		uintptr(unsafe.Pointer(&prog)))
 	runtime.KeepAlive(filter)
 	runtime.KeepAlive(prog)
+	return seccompResult(r1, errno)
+}
+
+// seccompResult turns the result of seccomp(SECCOMP_SET_MODE_FILTER, TSYNC)
+// into an error. When TSYNC cannot sync a thread, the kernel attaches
+// no filter, sets no errno and returns that thread's ID, so a nonzero r1 is a
+// failure too.
+func seccompResult(r1 uintptr, errno unix.Errno) error {
 	if errno != 0 {
 		return fmt.Errorf("seccomp(SECCOMP_SET_MODE_FILTER, TSYNC): %w", errno)
+	}
+	if r1 != 0 {
+		return fmt.Errorf("seccomp(SECCOMP_SET_MODE_FILTER, TSYNC): thread %d could not be synced, no filter installed", r1)
 	}
 	return nil
 }

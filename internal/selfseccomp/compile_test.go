@@ -103,9 +103,16 @@ func TestCompileAllowsExactlyTheProfileList(t *testing.T) {
 				}
 			}
 
-			for n := uint32(0); n <= maxN+50; n++ {
+			maxKnown := maxKnownSyscallByArch[tt.goarch]
+			if maxN > maxKnown {
+				t.Fatalf("highest allowed syscall %d is above maxKnownSyscall %d", maxN, maxKnown)
+			}
+			for n := uint32(0); n <= maxKnown+50; n++ {
 				want := uint32(retDeny)
-				if allowed[n] || allowedAtZeroArg[n] {
+				switch {
+				case n > maxKnown:
+					want = retNoSys
+				case allowed[n] || allowedAtZeroArg[n]:
 					want = retAllow
 				}
 				if got := runFilter(t, vm, seccompData(int32(n), tt.arch)); got != want {
@@ -113,9 +120,20 @@ func TestCompileAllowsExactlyTheProfileList(t *testing.T) {
 				}
 			}
 
-			for _, n := range []int32{1000, 4000, -1} {
-				if got := runFilter(t, vm, seccompData(n, tt.arch)); got != retDeny {
-					t.Errorf("nr=%d: got %#x, want EPERM (%#x)", n, got, retDeny)
+			// Syscall numbers above the highest known one get ENOSYS, so a
+			// newer runtime takes its fallback path.
+			for _, n := range []int32{int32(maxKnown) + 1, 1000, 4000} {
+				if got := runFilter(t, vm, seccompData(n, tt.arch)); got != retNoSys {
+					t.Errorf("nr=%d: got %#x, want ENOSYS (%#x)", n, got, retNoSys)
+				}
+			}
+			// On amd64, x32 syscalls (and -1, which has the x32 bit set) are
+			// denied with EPERM before the ENOSYS check.
+			if tt.goarch == "amd64" {
+				for _, n := range []int32{x32SyscallBit, x32SyscallBit | 1, -1} {
+					if got := runFilter(t, vm, seccompData(n, tt.arch)); got != retDeny {
+						t.Errorf("nr=%#x: got %#x, want EPERM (%#x)", uint32(n), got, retDeny)
+					}
 				}
 			}
 
@@ -214,6 +232,43 @@ func TestCompileConditionalSyscalls(t *testing.T) {
 			}
 			if got := runFilter(t, vm, seccompDataWithArg0(int32(personalityNr), tt.arch, 0x8, 1)); got != retDeny {
 				t.Errorf("personality(PER_LINUX32 | 1<<32): got %#x, want EPERM (%#x)", got, retDeny)
+			}
+		})
+	}
+}
+
+// TestPinRingSyscalls checks the syscalls runsc uses for its pin ring: setup
+// and register are allowed, enter is denied.
+func TestPinRingSyscalls(t *testing.T) {
+	for _, tt := range []struct {
+		goarch string
+		arch   uint32
+	}{
+		{"amd64", unix.AUDIT_ARCH_X86_64},
+		{"arm64", unix.AUDIT_ARCH_AARCH64},
+	} {
+		t.Run(tt.goarch, func(t *testing.T) {
+			insts, err := compileInstructions(tt.goarch)
+			if err != nil {
+				t.Fatal(err)
+			}
+			vm, err := bpf.NewVM(insts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// io_uring syscall numbers are the same on amd64 and arm64.
+			for _, c := range []struct {
+				name string
+				nr   int32
+				want uint32
+			}{
+				{"io_uring_setup", unix.SYS_IO_URING_SETUP, retAllow},
+				{"io_uring_register", unix.SYS_IO_URING_REGISTER, retAllow},
+				{"io_uring_enter", unix.SYS_IO_URING_ENTER, retDeny},
+			} {
+				if got := runFilter(t, vm, seccompData(c.nr, tt.arch)); got != c.want {
+					t.Errorf("%s: got %#x, want %#x", c.name, got, c.want)
+				}
 			}
 		})
 	}

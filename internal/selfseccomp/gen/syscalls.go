@@ -89,26 +89,22 @@ var archSyscalls = map[string][]string{
 	"arm64": {"arm_fadvise64_64", "arm_sync_file_range", "breakpoint", "cacheflush", "set_tls"},
 }
 
-// notOnArch are mobyDefault entries that none of a profile's seccomp
-// architectures has a number for in libseccomp's syscall table, so they are
-// left out of that profile.
-var notOnArch = map[string][]string{
-	"amd64": {"recv", "send"},
-	"arm64": {
-		"alarm", "epoll_ctl_old", "epoll_wait_old", "fadvise64_64", "get_thread_area", "ipc",
-		"select", "set_thread_area", "socketcall", "time", "uretprobe", "utime", "waitpid",
-	},
-}
-
 // workerSyscalls are the syscalls the worker needs that moby allows only with
 // CAP_SYS_ADMIN or CAP_SYS_CHROOT, or (pivot_root) never: runsc, the micro-VM
 // worker and virtiofsd create namespaces and mounts for their sandboxes, and
 // the worker joins actor network namespaces. The worker holds no
 // CAP_SYS_CHROOT, but runsc's gofer calls chroot inside its own user
 // namespace, and a seccomp filter applies there too.
+//
+// io_uring_setup and io_uring_register are here for runsc's pin ring, a
+// disabled io_uring that runsc creates for each sandbox to release kernel FDs
+// in parallel with its own teardown (the reason the gVisor worker holds
+// IPC_LOCK, see cmd/atecontroller/internal/controllers/workerpool_apply.go).
+// The ring is never enabled, so io_uring_enter stays denied.
 var workerSyscalls = []string{
-	"chroot", "clone", "clone3", "fsconfig", "fsmount", "fsopen", "mount", "mount_setattr",
-	"move_mount", "open_tree", "pivot_root", "setns", "umount2", "unshare",
+	"chroot", "clone", "clone3", "fsconfig", "fsmount", "fsopen", "io_uring_register",
+	"io_uring_setup", "mount", "mount_setattr", "move_mount", "open_tree", "pivot_root",
+	"setns", "umount2", "unshare",
 }
 
 // socketFamilies are the address families socket() accepts, as in moby's
