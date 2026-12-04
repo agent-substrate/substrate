@@ -27,6 +27,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // Short durations keep these tests well under a second.
@@ -60,7 +63,11 @@ func hang(ctx context.Context, _ []byte) error {
 
 func answer(context.Context, []byte) error { return nil }
 
-func busy(context.Context, []byte) error { return errors.New("agent busy") }
+func transportFail(context.Context, []byte) error { return errors.New("connection reset") }
+
+var errAgentFailed = fmt.Errorf("agent ReseedRandomDev: %w", status.Error(codes.Internal, "reseed refused"))
+
+func agentFail(context.Context, []byte) error { return errAgentFailed }
 
 // fakeDialer hands out fresh connections from next and records each one.
 type fakeDialer struct {
@@ -166,13 +173,21 @@ func TestReseedGuestCRNG(t *testing.T) {
 }
 
 func TestReseedWithRetries(t *testing.T) {
+	checkNoGiveUp := func(t *testing.T, err error, _ *fakeDialer, logs string) {
+		if strings.Contains(logs, "reseed gave up") || strings.Contains(err.Error(), "no successful answer") {
+			t.Errorf("a caller cancel was reported as the reseed giving up: %v\n%s", err, logs)
+		}
+	}
+
 	for _, tc := range []struct {
 		name string
 		// first is the caller's connection; next hands out fresh ones.
 		first func(context.Context, []byte) error
 		next  func(n int) (*fakeAgentConn, error)
 		// cancel makes the first attempt cancel the caller's context.
-		cancel                  bool
+		cancel bool
+		// cancelDuringPause cancels the caller's context during the retry pause after the first attempt.
+		cancelDuringPause       bool
 		attemptTimeout, budget  time.Duration
 		wantErr                 bool
 		wantErrIs, wantErrIsNot error
@@ -201,17 +216,27 @@ func TestReseedWithRetries(t *testing.T) {
 			name: "failed fresh connection, then success", first: hang,
 			next: func(n int) (*fakeAgentConn, error) {
 				if n == 1 {
-					return &fakeAgentConn{reseed: busy}, nil
+					return &fakeAgentConn{reseed: transportFail}, nil
 				}
 				return &fakeAgentConn{reseed: answer}, nil
 			},
 			wantDials: 2, winner: 2,
 		},
 		{
+			name: "agent error on attempt 1", first: agentFail, next: freshConns(answer),
+			wantErr: true, wantErrIs: errAgentFailed, wantDials: 0, winner: -1,
+			check: checkNoGiveUp,
+		},
+		{
+			name: "agent error on a fresh connection after a stall", first: hang, next: freshConns(agentFail),
+			wantErr: true, wantErrIs: errAgentFailed, wantDials: 1, winner: -1,
+			check: checkNoGiveUp,
+		},
+		{
 			name: "gives up after the budget", first: hang,
 			next: func(n int) (*fakeAgentConn, error) {
 				if n%2 == 0 {
-					return &fakeAgentConn{reseed: busy}, nil
+					return &fakeAgentConn{reseed: transportFail}, nil
 				}
 				return &fakeAgentConn{reseed: hang}, nil
 			},
@@ -223,7 +248,7 @@ func TestReseedWithRetries(t *testing.T) {
 			},
 		},
 		{
-			name: "dial error, then success", first: busy,
+			name: "dial error, then success", first: transportFail,
 			next: func(n int) (*fakeAgentConn, error) {
 				if n == 1 {
 					return nil, errors.New("connection refused")
@@ -242,21 +267,22 @@ func TestReseedWithRetries(t *testing.T) {
 			name: "caller cancels", first: hang, next: freshConns(hang), cancel: true,
 			attemptTimeout: time.Minute, budget: time.Minute,
 			wantErr: true, wantErrIs: context.Canceled, wantDials: 0, winner: -1,
-			check: func(t *testing.T, err error, _ *fakeDialer, logs string) {
-				// The caller gave up, not the guest: no give-up warning.
-				if strings.Contains(logs, "reseed gave up") || strings.Contains(err.Error(), "no successful answer") {
-					t.Errorf("a caller cancel was reported as the reseed giving up: %v\n%s", err, logs)
-				}
-			},
+			check: checkNoGiveUp,
+		},
+		{
+			name: "caller cancels during pause", first: transportFail, next: freshConns(answer),
+			cancelDuringPause: true,
+			wantErr:           true, wantErrIs: context.Canceled, wantDials: 0, winner: -1,
+			check: checkNoGiveUp,
 		},
 		{
 			// A stop during the reseed stays retryable for the caller, as before.
-			name: "guest stopped", first: busy, next: guestStoppedDial,
+			name: "guest stopped", first: transportFail, next: guestStoppedDial,
 			wantErr: true, wantErrIsNot: errGuestStopped, wantErrText: "guest stopped during the CRNG reseed",
 			wantDials: 1, winner: -1,
 		},
 		{
-			name: "pause between instant failures", first: busy, next: freshConns(busy),
+			name: "pause between instant failures", first: transportFail, next: freshConns(transportFail),
 			wantErr: true, wantDials: -1, winner: -1,
 			check: func(t *testing.T, _ error, d *fakeDialer, _ string) {
 				// With reseedRetryPause between attempts the budget fits at most
@@ -281,6 +307,12 @@ func TestReseedWithRetries(t *testing.T) {
 			if tc.cancel {
 				reseed = func(c context.Context, data []byte) error {
 					cancel()
+					return tc.first(c, data)
+				}
+			} else if tc.cancelDuringPause {
+				reseed = func(c context.Context, data []byte) error {
+					timer := time.AfterFunc(reseedRetryPause/2, cancel)
+					t.Cleanup(func() { timer.Stop() })
 					return tc.first(c, data)
 				}
 			}
@@ -319,7 +351,7 @@ func TestReseedWithRetries(t *testing.T) {
 // returns reseedWithRetries' error.
 func guestStoppedReseedErr(t *testing.T) error {
 	t.Helper()
-	first := &fakeAgentConn{reseed: busy}
+	first := &fakeAgentConn{reseed: transportFail}
 	d := &fakeDialer{next: guestStoppedDial}
 	got, err := reseedWithRetries(t.Context(), "actor-a", first, d.dial, testNonce, testAttemptTimeout, testBudget)
 	d.requireCloses(t, first, got, -1)

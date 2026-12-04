@@ -22,6 +22,8 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"google.golang.org/grpc/status"
 )
 
 // reseedTimeout bounds the whole reseed, across attempts. It needs to cover a whole
@@ -33,8 +35,8 @@ const reseedTimeout = 60 * time.Second
 // attempt is short and every attempt after the first goes out on a fresh connection.
 const (
 	reseedAttemptTimeout = 1500 * time.Millisecond
-	// The least time between attempts, so one that fails at once (an agent error, a
-	// refused dial) doesn't turn the budget into a busy loop.
+	// The least time between attempts, so one that fails at once (a transport error,
+	// a refused dial) doesn't turn the budget into a busy loop.
 	reseedRetryPause = 100 * time.Millisecond
 )
 
@@ -80,11 +82,12 @@ func reseedGuestCRNG[C agentReseeder](ctx context.Context, actorUID string, ac C
 }
 
 // reseedWithRetries sends nonce in attempts of at most attemptTimeout each until one
-// succeeds or budget runs out. Attempt 1 uses first. Every later attempt dials a fresh
-// connection inside its own attemptTimeout and closes it if the attempt fails. It returns
-// the connection that answered. When that is a fresh one, it closes first, which just
-// stalled or failed. On error first stays open. Re-sending is safe: mixing more entropy
-// into the CRNG is idempotent, and a late answer to an abandoned attempt is ignored.
+// succeeds, the agent returns an error status, or budget runs out. Attempt 1 uses
+// first. Every later attempt dials a fresh connection inside its own attemptTimeout
+// and closes it if the attempt fails. Only timeouts and dial or transport errors are
+// retried. It returns the connection that answered, closing first if a fresh
+// connection answered. On error first stays open. Re-sending is safe: more entropy
+// can't weaken the CRNG, and a late answer to an abandoned attempt is ignored.
 func reseedWithRetries[C agentReseeder](ctx context.Context, actorUID string, first C, dial func(context.Context) (C, error),
 	nonce []byte, attemptTimeout, budget time.Duration) (C, error) {
 	var zero C
@@ -113,12 +116,18 @@ func reseedWithRetries[C agentReseeder](ctx context.Context, actorUID string, fi
 			// The VMM is gone, so no later attempt can succeed. Wrapped with %v so the
 			// caller still sees a retryable error, as before (see restoreGuestReadyError).
 			return zero, fmt.Errorf("guest stopped during the CRNG reseed: %v", err)
+		case isAgentStatusError(err):
+			// The agent answered with an error status; fail at once like a single call.
+			return zero, err
 		}
 		if took < reseedRetryPause {
 			select {
 			case <-bctx.Done():
 			case <-time.After(reseedRetryPause - took):
 			}
+		}
+		if ctx.Err() != nil {
+			return zero, errors.Join(ctx.Err(), err)
 		}
 		if bctx.Err() != nil {
 			err = errors.Join(bctx.Err(), err)
@@ -152,6 +161,15 @@ func reseedAttempt[C agentReseeder](ctx context.Context, attempt int, first C,
 		return zero, attemptOutcome(ctx, actx, reseedOutcomeError), err
 	}
 	return r, reseedOutcomeOK, nil
+}
+
+// isAgentStatusError reports whether err carries a ttrpc status from the agent.
+func isAgentStatusError(err error) bool {
+	if err == nil {
+		return false
+	}
+	_, ok := status.FromError(err)
+	return ok
 }
 
 // attemptOutcome names a failed attempt: canceled when the caller's ctx was canceled,
