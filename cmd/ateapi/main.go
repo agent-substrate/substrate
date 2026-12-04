@@ -49,7 +49,6 @@ import (
 	"go.ate.dev/substrate/internal/serverboot"
 	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 	"go.ate.dev/substrate/internal/version"
-	"go.ate.dev/substrate/pkg/client/clientset/versioned"
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -274,9 +273,9 @@ func main() {
 	}
 	persistence.SetPolicyManager(policyManager)
 
-	clientset, ateClient, err := newKubeClients()
+	clientset, err := newKubeClient()
 	if err != nil {
-		serverboot.Fatal(ctx, "Failed to create Kubernetes clients", err)
+		serverboot.Fatal(ctx, "Failed to create Kubernetes client", err)
 	}
 
 	serverCreds, err := buildServerCreds(ctx)
@@ -317,7 +316,6 @@ func main() {
 	srv, err := server.New(cacheCtx, shutdownCtx, server.Config{
 		Store:                       persistence,
 		KubeClient:                  clientset,
-		SubstrateCRDClient:          ateClient,
 		AteletNamespace:             ateletNamespace,
 		AteletSPIFFEID:              ateletSPIFFEID,
 		AteletClientCredBundle:      *ateletClientCredBundle,
@@ -363,6 +361,7 @@ func main() {
 		serverboot.Fatal(ctx, "Failed to serve", err)
 	}
 	<-drainDone
+	srv.Close()
 	slog.InfoContext(ctx, "Shutdown complete")
 }
 
@@ -538,22 +537,17 @@ func connectPostgresWithRetries(ctx context.Context) (*atepg.Persistence, error)
 	return nil, fmt.Errorf("connect to PostgreSQL after %d attempts: %w", postgresConnectTries, connectErr)
 }
 
-// newKubeClients builds the standard Kubernetes clientset and the ate
-// (substrate CRD) clientset from in-cluster config.
-func newKubeClients() (*kubernetes.Clientset, versioned.Interface, error) {
+// newKubeClient builds the standard Kubernetes clientset from in-cluster config.
+func newKubeClient() (*kubernetes.Clientset, error) {
 	config, err := rest.InClusterConfig()
 	if err != nil {
-		return nil, nil, fmt.Errorf("get cluster config: %w", err)
+		return nil, fmt.Errorf("get cluster config: %w", err)
 	}
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
-		return nil, nil, fmt.Errorf("create clientset: %w", err)
+		return nil, fmt.Errorf("create clientset: %w", err)
 	}
-	ateClient, err := versioned.NewForConfig(config)
-	if err != nil {
-		return nil, nil, fmt.Errorf("create ate clientset: %w", err)
-	}
-	return clientset, ateClient, nil
+	return clientset, nil
 }
 
 // buildServerCreds composes gRPC TransportCredentials over the server bundle

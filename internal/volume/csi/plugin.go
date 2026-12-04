@@ -23,12 +23,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
-	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/credbundle"
 	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/volume"
@@ -53,7 +56,7 @@ var defaultTLSPaths = tlsPaths{
 	caCert:     DefaultCACertPath,
 }
 
-// Plugin implements volume.VolumePluginWorkerPlane using the CSI Client.
+// Plugin implements volume.VolumePluginControlPlane and volume.VolumePluginWorkerPlane using the CSI Client.
 type Plugin struct {
 	client           *Client
 	driverName       string
@@ -79,6 +82,14 @@ func NewPlugin(client *Client, driverName string) *Plugin {
 		driverName:       driverName,
 		stagingDirPrefix: filepath.Join(nodepath.BasePath, "staging"),
 	}
+}
+
+// Close closes the underlying CSI client connection.
+func (p *Plugin) Close() error {
+	if p == nil || p.client == nil {
+		return nil
+	}
+	return p.client.Close()
 }
 
 // SupportsControllerCapability reports whether the driver supports the given controller RPC.
@@ -546,47 +557,39 @@ func mountCapability(volumeMountGroup string) *csi.VolumeCapability {
 	return capability
 }
 
-// CSIDriverConfigGetter provides access to retrieve a CSIDriverConfig by name.
-// Both atelisters.CSIDriverConfigLister and direct client getters implement this interface.
-type CSIDriverConfigGetter interface {
-	Get(name string) (*atev1.CSIDriverConfig, error)
+// NewCSINodePlugin establishes a CSI node client over the kubelet plugin
+// unix socket for driverName and returns a verified Plugin instance.
+func NewCSINodePlugin(ctx context.Context, driverName string) (*Plugin, error) {
+	if driverName == "" || driverName == "." || driverName == ".." || strings.ContainsAny(driverName, `/\`) {
+		return nil, fmt.Errorf("invalid CSI driver name %q", driverName)
+	}
+	return dialCSIPlugin(ctx, "unix://"+kubeletPluginSocketPath(driverName), nil, driverName, false)
 }
 
-// NewCSIPlugin establishes a CSI client and returns a verified Plugin instance.
-func NewCSIPlugin(ctx context.Context, getter CSIDriverConfigGetter, driverName string, isController bool) (*Plugin, error) {
-	return newCSIPlugin(ctx, getter, driverName, isController, defaultTLSPaths)
+// NewCSIControllerPlugin establishes a CSI controller client from cfg and returns a verified Plugin instance.
+func NewCSIControllerPlugin(ctx context.Context, cfg *ateapi.CsiDriver, driverName string) (*Plugin, error) {
+	return newCSIControllerPlugin(ctx, cfg, driverName, defaultTLSPaths)
 }
 
-func newCSIPlugin(ctx context.Context, getter CSIDriverConfigGetter, driverName string, isController bool, paths tlsPaths) (*Plugin, error) {
-	if getter == nil {
-		return nil, fmt.Errorf("missing csiDriverConfigGetter")
+func newCSIControllerPlugin(ctx context.Context, cfg *ateapi.CsiDriver, driverName string, paths tlsPaths) (*Plugin, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("missing CsiDriver for %q", driverName)
+	}
+	ep := cfg.GetControllerEndpoint()
+	if ep.GetHost() == "" || ep.GetPort() <= 0 || ep.GetPort() > 65535 {
+		return nil, fmt.Errorf("invalid controller endpoint for %q: host=%q port=%d", driverName, ep.GetHost(), ep.GetPort())
 	}
 
-	cfg, err := getter.Get(driverName)
+	tlsCfg, err := resolveTLSConfig(cfg, paths)
 	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve CSIDriverConfig for %q: %w", driverName, err)
+		return nil, fmt.Errorf("failed to resolve TLS config for %q: %w", driverName, err)
 	}
 
-	var endpoint string
-	switch {
-	case isController:
-		endpoint = cfg.Spec.ControllerEndpoint
-	case cfg.Spec.NodeSocketOverride != "":
-		endpoint = cfg.Spec.NodeSocketOverride
-		slog.InfoContext(ctx, "Found CSIDriverConfig with NodeSocketOverride", slog.String("driver", driverName), slog.String("endpoint", endpoint))
-	default:
-		endpoint = "unix://" + kubeletPluginSocketPath(driverName)
-	}
+	endpoint := "tcp://" + net.JoinHostPort(ep.GetHost(), strconv.Itoa(int(ep.GetPort())))
+	return dialCSIPlugin(ctx, endpoint, tlsCfg, driverName, true)
+}
 
-	var tlsCfg *tls.Config
-	if isController {
-		var err error
-		tlsCfg, err = resolveTLSConfig(cfg, paths)
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve TLS config for %q: %w", driverName, err)
-		}
-	}
-
+func dialCSIPlugin(ctx context.Context, endpoint string, tlsCfg *tls.Config, driverName string, isController bool) (*Plugin, error) {
 	csiClient, err := NewCSIClient(endpoint, tlsCfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize CSI client from endpoint %q: %w", endpoint, err)
@@ -614,19 +617,14 @@ func newCSIPlugin(ctx context.Context, getter CSIDriverConfigGetter, driverName 
 	return csiPlugin, nil
 }
 
-func resolveTLSConfig(cfg *atev1.CSIDriverConfig, paths tlsPaths) (*tls.Config, error) {
-	if cfg == nil || cfg.Spec.TLS == nil || !cfg.Spec.TLS.Enabled {
+func resolveTLSConfig(cfg *ateapi.CsiDriver, paths tlsPaths) (*tls.Config, error) {
+	tlsCfg := cfg.GetTls()
+	if tlsCfg == nil {
 		return nil, nil
 	}
 
-	tlsCfg := cfg.Spec.TLS
-
-	if !tlsCfg.UsePodIdentity {
-		// TODO: Support manual certificates loaded from Secrets specified in the config.
-		return nil, fmt.Errorf("only pod identity TLS is supported in this configuration")
-	}
-
-	if tlsCfg.ServerName == "" {
+	serverName := tlsCfg.GetServerName()
+	if serverName == "" {
 		return nil, fmt.Errorf("tls.serverName is required when TLS is enabled")
 	}
 
@@ -639,7 +637,7 @@ func resolveTLSConfig(cfg *atev1.CSIDriverConfig, paths tlsPaths) (*tls.Config, 
 
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		ServerName: tlsCfg.ServerName,
+		ServerName: serverName,
 		// NextProtos configures ALPN h2 for gRPC over TLS.
 		NextProtos: []string{"h2"},
 		// Load Client Certificate dynamically.
@@ -674,7 +672,7 @@ func resolveTLSConfig(cfg *atev1.CSIDriverConfig, paths tlsPaths) (*tls.Config, 
 
 			leaf := state.PeerCertificates[0]
 			opts := x509.VerifyOptions{
-				DNSName:       tlsCfg.ServerName,
+				DNSName:       serverName,
 				Roots:         roots,
 				Intermediates: intermediates,
 				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},

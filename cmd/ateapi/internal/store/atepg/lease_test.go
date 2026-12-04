@@ -17,10 +17,13 @@ package atepg
 import (
 	"context"
 	"errors"
+	"net"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 )
 
@@ -226,5 +229,96 @@ func TestAcquireLease_ConcurrentTakeover(t *testing.T) {
 	}
 	for lease := range winners {
 		lease.Close()
+	}
+}
+
+// TestAcquireLease_CanceledLeavesNoLease cancels an acquire while its INSERT
+// waits on a row lock. Dials fail after the cancel, so pgx's cancel request
+// cannot stop the INSERT.
+func TestAcquireLease_CanceledLeavesNoLease(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := context.Background()
+
+	cfg, err := pgxpool.ParseConfig(containerDSN)
+	if err != nil {
+		t.Fatalf("parsing DSN: %v", err)
+	}
+	cfg.MaxConns = 1
+	var refuseDials atomic.Bool
+	var dialer net.Dialer
+	cfg.ConnConfig.DialFunc = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if refuseDials.Load() {
+			return nil, errors.New("dials refused")
+		}
+		return dialer.DialContext(ctx, network, addr)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("creating pool: %v", err)
+	}
+	t.Cleanup(pool.Close)
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquiring connection: %v", err)
+	}
+	pid := conn.Conn().PgConn().PID()
+	conn.Release()
+	p := &Persistence{pool: pool, leaseTTL: defaultLeaseTTL}
+
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO leases (key, token, expires_at) VALUES
+		('canceled', 'old', clock_timestamp() - interval '1 minute')`); err != nil {
+		t.Fatalf("seeding lease: %v", err)
+	}
+	holder, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("beginning holder transaction: %v", err)
+	}
+	defer holder.Rollback(ctx) //nolint:errcheck // no-op once committed
+	if _, err := holder.Exec(ctx, `SELECT 1 FROM leases WHERE key = 'canceled' FOR UPDATE`); err != nil {
+		t.Fatalf("locking row: %v", err)
+	}
+
+	acquireCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := p.AcquireLease(acquireCtx, "canceled")
+		done <- err
+	}()
+	waitForQuery(t, s, `SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND wait_event_type = 'Lock')`, pid)
+
+	refuseDials.Store(true)
+	cancel()
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatalf("releasing row lock: %v", err)
+	}
+	if err := <-done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("AcquireLease after cancel: got %v, want context.Canceled", err)
+	}
+	// The INSERT can outlive AcquireLease.
+	waitForQuery(t, s, `SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity WHERE pid = $1 AND state = 'active')`, pid)
+
+	if got := countLeases(t, s, "canceled"); got != 0 {
+		t.Errorf("lease rows after canceled AcquireLease = %d, want 0", got)
+	}
+}
+
+// waitForQuery polls query with $1 = pid until it returns true.
+func waitForQuery(t *testing.T, s *Persistence, query string, pid uint32) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		var ok bool
+		if err := s.pool.QueryRow(context.Background(), query, pid).Scan(&ok); err != nil {
+			t.Fatalf("polling %q: %v", query, err)
+		}
+		if ok {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out polling %q", query)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }

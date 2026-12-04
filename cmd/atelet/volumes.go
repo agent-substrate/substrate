@@ -201,7 +201,7 @@ func (s *Atelet) getPlugin(ctx context.Context, driverName string) (volume.Volum
 		return plugin, nil
 	}
 
-	csiPlugin, err := csi.NewCSIPlugin(ctx, s.csiDriverConfigGetter, driverName, false /*isController*/)
+	csiPlugin, err := csi.NewCSINodePlugin(ctx, driverName)
 	if err != nil {
 		return nil, err
 	}
