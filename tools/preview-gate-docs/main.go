@@ -84,10 +84,16 @@ func renderGates(gates []preview.GateInfo) string {
 	for _, g := range gates {
 		fmt.Fprintf(&b, "\n### `%s`\n\n", g.Name)
 		fmt.Fprintf(&b, "%s\n\n", strings.TrimSpace(g.Description))
-		if g.ClientOptIn {
-			fmt.Fprintf(&b, "- Enable: `--preview=%s` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).\n", g.Name)
+		if g.DefaultedIn != "" {
+			fmt.Fprintf(&b, "- Enable: on by default since %s (`--preview=%s` is still accepted for compatibility).\n", g.DefaultedIn, g.Name)
+			fmt.Fprintf(&b, "- Version: introduced in %s, default since %s.\n", g.IntroducedIn, g.DefaultedIn)
 		} else {
-			fmt.Fprintf(&b, "- Enable: `--preview=%s` on the server (no client opt-in required).\n", g.Name)
+			if g.ClientOptIn {
+				fmt.Fprintf(&b, "- Enable: `--preview=%s` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).\n", g.Name)
+			} else {
+				fmt.Fprintf(&b, "- Enable: `--preview=%s` on the server (no client opt-in required).\n", g.Name)
+			}
+			fmt.Fprintf(&b, "- Version: introduced in %s (off by default).\n", g.IntroducedIn)
 		}
 		if len(g.Docs) > 0 {
 			links := make([]string, len(g.Docs))

@@ -27,17 +27,25 @@ import (
 func TestRenderGates(t *testing.T) {
 	gates := []preview.GateInfo{
 		{
-			Name:        "ClientGate",
-			ClientOptIn: true,
-			Description: "Client-gated feature.",
+			Name:         "ClientGate",
+			IntroducedIn: "1.1",
+			ClientOptIn:  true,
+			Description:  "Client-gated feature.",
 			Docs: []preview.DocLink{
 				{Title: "Guide A", Path: "../guides/a.md"},
 				{Title: "Guide B", Path: "b.md#sec"},
 			},
 		},
 		{
-			Name:        "ServerGate",
-			Description: "Server-only feature.",
+			Name:         "GraduatedGate",
+			IntroducedIn: "1.1",
+			DefaultedIn:  "1.2",
+			Description:  "Graduated feature.",
+		},
+		{
+			Name:         "ServerGate",
+			IntroducedIn: "0.6",
+			Description:  "Server-only feature.",
 		},
 	}
 
@@ -46,10 +54,16 @@ func TestRenderGates(t *testing.T) {
 		"\n### `ClientGate`\n\n" +
 		"Client-gated feature.\n\n" +
 		"- Enable: `--preview=ClientGate` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).\n" +
+		"- Version: introduced in 1.1 (off by default).\n" +
 		"- Docs: [Guide A](../guides/a.md), [Guide B](b.md#sec)\n" +
+		"\n### `GraduatedGate`\n\n" +
+		"Graduated feature.\n\n" +
+		"- Enable: on by default since 1.2 (`--preview=GraduatedGate` is still accepted for compatibility).\n" +
+		"- Version: introduced in 1.1, default since 1.2.\n" +
 		"\n### `ServerGate`\n\n" +
 		"Server-only feature.\n\n" +
-		"- Enable: `--preview=ServerGate` on the server (no client opt-in required).\n"
+		"- Enable: `--preview=ServerGate` on the server (no client opt-in required).\n" +
+		"- Version: introduced in 0.6 (off by default).\n"
 
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("renderGates mismatch (-want +got):\n%s", diff)

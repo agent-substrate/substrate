@@ -17,6 +17,7 @@ package preview
 import (
 	"os"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -57,7 +58,23 @@ func TestNew(t *testing.T) {
 	}
 }
 
-var upperCamelCase = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*[a-z0-9]$`)
+var (
+	upperCamelCase = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*[a-z0-9]$`)
+	minorVersion   = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+)
+
+func parseMinorVersion(v string) (major, minor int, ok bool) {
+	if !minorVersion.MatchString(v) {
+		return 0, 0, false
+	}
+	majStr, minStr, _ := strings.Cut(v, ".")
+	maj, err1 := strconv.Atoi(majStr)
+	min, err2 := strconv.Atoi(minStr)
+	if err1 != nil || err2 != nil {
+		return 0, 0, false
+	}
+	return maj, min, true
+}
 
 func TestRealGatesAreUpperCamelCase(t *testing.T) {
 	// Sanity-check the pattern itself.
@@ -72,6 +89,17 @@ func TestRealGatesAreUpperCamelCase(t *testing.T) {
 		}
 	}
 
+	for _, s := range []string{"0.6", "1.0", "1.1", "2.10"} {
+		if _, _, ok := parseMinorVersion(s); !ok {
+			t.Errorf("parseMinorVersion rejected valid version %q", s)
+		}
+	}
+	for _, s := range []string{"", "v1.1", "1.1.0", "01.1", "1", "1.a"} {
+		if _, _, ok := parseMinorVersion(s); ok {
+			t.Errorf("parseMinorVersion accepted invalid version %q", s)
+		}
+	}
+
 	if len(realGateInfos) == 0 {
 		t.Fatal("no real gates defined")
 	}
@@ -82,6 +110,18 @@ func TestRealGatesAreUpperCamelCase(t *testing.T) {
 		}
 		if i > 0 && realGateInfos[i-1].Name >= g {
 			t.Errorf("realGateInfos not sorted: %q before %q", realGateInfos[i-1].Name, g)
+		}
+		introMaj, introMin, ok := parseMinorVersion(info.IntroducedIn)
+		if !ok {
+			t.Errorf("gate %q has invalid IntroducedIn %q (want X.Y)", g, info.IntroducedIn)
+		}
+		if info.DefaultedIn != "" {
+			defMaj, defMin, defOK := parseMinorVersion(info.DefaultedIn)
+			if !defOK {
+				t.Errorf("gate %q has invalid DefaultedIn %q (want X.Y)", g, info.DefaultedIn)
+			} else if ok && (defMaj < introMaj || (defMaj == introMaj && defMin < introMin)) {
+				t.Errorf("gate %q has DefaultedIn %q earlier than IntroducedIn %q", g, info.DefaultedIn, info.IntroducedIn)
+			}
 		}
 		if strings.TrimSpace(info.Description) == "" {
 			t.Errorf("gate %q has empty Description", g)
