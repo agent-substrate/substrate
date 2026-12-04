@@ -557,11 +557,14 @@ func main() {
 	reflection.Register(svr)
 	slog.InfoContext(ctx, "WorkersManagerService listening", slog.Any("address", lis.Addr()))
 
+	nodeLabelDone := startNodeLabeler(shutdownCtx, k8sClient.CoreV1().Nodes(), ateletIdentity.NodeName)
 	drainDone := drainOnShutdown(shutdownCtx, svr, readiness)
 	if err := svr.Serve(lis); err != nil {
 		serverboot.Fatal(ctx, "Failed to serve", err)
 	}
 	<-drainDone
+	<-nodeLabelDone
+
 	stopTracker()
 	// Workers stop once their operations see the cancellation. The bound keeps
 	// one that does not from holding atelet past its telemetry flushes.
