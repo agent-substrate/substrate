@@ -2945,7 +2945,7 @@ type ExternalVolumeStatus struct {
 	// +k8s:minimum=1
 	// +k8s:maximum=2 # keep this in sync with the ExternalVolumeManagementMode enum
 	// +k8s:update=NoModify
-	ManagementMode ExternalVolumeManagementMode `protobuf:"varint,5,opt,name=management_mode,json=managementMode,proto3,enum=substrate.ateapi.v1.ExternalVolumeManagementMode" json:"management_mode,omitempty"`
+	ManagementMode ExternalVolumeManagementMode `protobuf:"varint,2,opt,name=management_mode,json=managementMode,proto3,enum=substrate.ateapi.v1.ExternalVolumeManagementMode" json:"management_mode,omitempty"`
 	// `owner_actor` is the Actor a managed volume was provisioned for. Unset
 	// when the volume is not owned by an actor (e.g. an unmanaged volume).
 	// Set when the ExternalVolume is created, then never changed.
@@ -2954,7 +2954,7 @@ type ExternalVolumeStatus struct {
 	// +k8s:subfield(atespace)=+k8s:required
 	// +k8s:update=NoModify
 	// +k8s:update=NoUnset
-	OwnerActor *ObjectRef `protobuf:"bytes,6,opt,name=owner_actor,json=ownerActor,proto3" json:"owner_actor,omitempty"`
+	OwnerActor *ObjectRef `protobuf:"bytes,3,opt,name=owner_actor,json=ownerActor,proto3" json:"owner_actor,omitempty"`
 	// `owner_actor_uid` is the UID of `owner_actor`. It tells that Actor apart
 	// from a later one of the same name.
 	//
@@ -2962,7 +2962,7 @@ type ExternalVolumeStatus struct {
 	// +k8s:format=k8s-uuid
 	// +k8s:update=NoModify
 	// +k8s:update=NoUnset
-	OwnerActorUid string `protobuf:"bytes,7,opt,name=owner_actor_uid,json=ownerActorUid,proto3" json:"owner_actor_uid,omitempty"`
+	OwnerActorUid string `protobuf:"bytes,4,opt,name=owner_actor_uid,json=ownerActorUid,proto3" json:"owner_actor_uid,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -11665,13 +11665,13 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\fsource_actor\x18\x04 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\vsourceActor:\f\x82\xb5\x18\b\x18\x01\"\x04Tags\"\xaf\x01\n" +
 	"\x0eExternalVolume\x12A\n" +
 	"\bmetadata\x18\x01 \x01(\v2%.substrate.ateapi.v1.ResourceMetadataR\bmetadata\x12A\n" +
-	"\x06status\x18\x02 \x01(\v2).substrate.ateapi.v1.ExternalVolumeStatusR\x06status:\x17\x82\xb5\x18\x13\x18\x01\"\x0fExternalVolumes\"\xa5\x02\n" +
+	"\x06status\x18\x02 \x01(\v2).substrate.ateapi.v1.ExternalVolumeStatusR\x06status:\x17\x82\xb5\x18\x13\x18\x01\"\x0fExternalVolumes\"\x93\x02\n" +
 	"\x14ExternalVolumeStatus\x126\n" +
 	"\x03csi\x18\x01 \x01(\v2$.substrate.ateapi.v1.CsiVolumeStatusR\x03csi\x12Z\n" +
-	"\x0fmanagement_mode\x18\x05 \x01(\x0e21.substrate.ateapi.v1.ExternalVolumeManagementModeR\x0emanagementMode\x12?\n" +
-	"\vowner_actor\x18\x06 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\n" +
+	"\x0fmanagement_mode\x18\x02 \x01(\x0e21.substrate.ateapi.v1.ExternalVolumeManagementModeR\x0emanagementMode\x12?\n" +
+	"\vowner_actor\x18\x03 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\n" +
 	"ownerActor\x12&\n" +
-	"\x0fowner_actor_uid\x18\a \x01(\tR\rownerActorUidJ\x04\b\x02\x10\x03J\x04\b\x03\x10\x04J\x04\b\x04\x10\x05\"\xf1\x01\n" +
+	"\x0fowner_actor_uid\x18\x04 \x01(\tR\rownerActorUid\"\xf1\x01\n" +
 	"\x0fCsiVolumeStatus\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12\x1f\n" +
 	"\vdriver_name\x18\x02 \x01(\tR\n" +

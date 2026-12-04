@@ -36,8 +36,7 @@ breaking:
     FIELD_NO_DELETE:
       - api/ateapi/v1/ateapi.proto
     # The ExternalVolume resource's status reuses the name
-    # ExternalVolumeStatus, which v1.0.1 used for the actor-side entry. Its
-    # field 1 changed; fields 2 to 4 are reserved.
+    # ExternalVolumeStatus, which v1.0.1 used for the actor-side entry.
     FIELD_SAME_TYPE:
       - api/ateapi/v1/ateapi.proto
     FIELD_SAME_NAME:
