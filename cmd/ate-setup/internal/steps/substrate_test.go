@@ -103,16 +103,6 @@ func TestActorTemplateFromManifestDemos(t *testing.T) {
 			want:    resources.ActorTemplateRef{Atespace: "benchmark-workloads", Name: "glutton-durdir-full"},
 		},
 		{
-			relPath: "benchmarking/workloads/manifests/usermem-template.yaml.tmpl",
-			values:  benchmarkValues,
-			want:    resources.ActorTemplateRef{Atespace: "benchmark-workloads", Name: "usermem"},
-		},
-		{
-			relPath: "benchmarking/workloads/manifests/kernelmem-template.yaml.tmpl",
-			values:  benchmarkValues,
-			want:    resources.ActorTemplateRef{Atespace: "benchmark-workloads", Name: "kernelmem"},
-		},
-		{
 			relPath: "benchmarking/nighthawk-egress/traffic-driver-template.yaml.tmpl",
 			want:    resources.ActorTemplateRef{Atespace: "nighthawk", Name: "traffic-driver"},
 		},

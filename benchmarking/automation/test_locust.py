@@ -227,8 +227,11 @@ class WorkloadsTest(unittest.TestCase):
                     locust.check_workloads(entry(file="/app/tests/typo.py"))
 
     def test_stub_that_needs_locust_fails(self):
-        with self.assertRaisesRegex(ValueError, "must load without locust"):
-            self.installed(entry(file="/app/tests/sleep.py"))
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "pure.py").write_text("from locust import User\n")
+            with mock.patch.object(locust, "REPO_STUB_DIR", d):
+                with self.assertRaisesRegex(ValueError, "must load without locust"):
+                    self.installed(entry(file="/app/tests/pure.py"))
 
     def test_stub_without_workloads_fails(self):
         with tempfile.TemporaryDirectory() as d:

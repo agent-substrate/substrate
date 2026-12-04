@@ -101,16 +101,12 @@ flag, environment variable, and configuration document channels.
 * Run `kubectl port-forward svc/locust -n benchmarking 8089:8089`
 * Visit `http://localhost:8089` in your browser to configure and start the load test.
 
-The different user classes you can select are different types of load behaviors
-you can throw at the system. Note that the "CounterUser" load type requires
-that the counter demo be installed.
+You can configure things like the number of users, how quickly those users
+are spawned, the frequency with which requests are made and whether or not
+tracing is enabled through the Web UI.
 
-You can also configure things like the number of users, how quickly those users
-are spawned, the frequency with which requests are made and whether or not tracing is
-enabled.
-
-User classes implemented in boomer rather than Python are selected at deploy
-time — the stack runs one per deployment:
+Each user class is a different type of load you can throw at the system. The
+class is selected at deploy time, and the stack runs one per deployment:
 
 ```bash
 ./benchmarking/locust/deploy.sh --deploy --user-class durdir
@@ -801,9 +797,8 @@ that ConfigMap to exactly the given entries and restarts fake-atelet when it
 changes, before the WorkerPool is applied.
 
 Nothing answers behind the router, so the mode suits only a user class that
-sends the actors no requests, such as `ate_api.py`, which creates, gets,
-resumes and suspends actors. Every boomer user class pings its actors through
-the router. In `tests.yaml`, an `isolate` block selects the mode, and its
+sends the actors no requests, such as `resumepaused.py`, which resumes and
+pauses actors. In `tests.yaml`, an `isolate` block selects the mode, and its
 keys become `deploy.sh --fake-atelet-env` entries: `delay` sets
 `FAKE_ATELET_DELAY`, and so on.
 
@@ -1134,8 +1129,8 @@ Once installed:
 
 ### Generating gRPC Python clients
 
-The clients are not checked in. The locust and nighthawk-ingress images
-generate them at build time, and `hack/verify/python-protos.sh` compiles them
+The clients are not checked in. The nighthawk-ingress image generates them
+at build time, and `hack/verify/python-protos.sh` compiles them
 on every PR, so a proto change needs no extra step. For local use, such as
 editor completion, run `benchmarking/locust/codegen/generate.sh`. It manages
 its own virtual environment under `locust/codegen/venv`.

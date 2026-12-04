@@ -86,16 +86,6 @@ DEFAULT_PROMETHEUS_URL = "http://prometheus.benchmarking.svc.cluster.local:9090"
 # on \t and index positionally.
 TRACE_COLUMNS = ("time", "name", "duration_ms", "latency_source", "trace_id", "err")
 
-# Python locust per-trace log line. Emitted by common/grpc_tracing.py and
-# tests/counter_demo.py as:
-#   Traced {name}[ (failed)]: trace_id={32hex}, duration_ms={float} ({src})
-PY_TRACE_RE = re.compile(
-    r"Traced\s+(?P<name>\S+)(?:\s+\(failed\))?:\s*"
-    r"trace_id=(?P<trace_id>[0-9a-f]{32}),\s*"
-    r"duration_ms=(?P<duration>[0-9.]+)\s+"
-    r"\((?P<source>\w+)\)"
-)
-
 
 def json_object(value: str) -> dict[str, Any]:
     """argparse type for --metadata: a JSON object, checked before the run."""
@@ -261,41 +251,23 @@ def json_object(value: str) -> dict[str, Any]:
     return obj
 
 
-# Tests whose User class is implemented in Python. Closed set: new load
-# generators are written in boomer, so anything else runs on boomer. Remove
-# entries as these are retired; when empty, drop needs_boomer entirely.
-PYTHON_TESTS = frozenset({
-    "ate_api.py",
-    "counter_demo.py",
-    "sleep.py",
-    "usermem.py",
-    "kernelmem.py",
-})
-
-
 def test_file(files: str) -> str:
     """Return the one file of `files` that holds the user class.
 
     `files` is the value of -f, which is one path or a comma-separated list
     of paths. A load shape is a file in that list with no user class, thus
-    the name of the run does not come from it. Two values are wrong if this
-    function takes the last path: needs_boomer below, and the --user-class
-    of boomer.
+    the name of the run does not come from it. boomer's --user-class would
+    be wrong if this function took the last path.
 
     Each shape is a file in the shapes directory, thus remove those paths
-    first. A boomer test has no entry in PYTHON_TESTS, thus the test cannot
-    be found by that set alone. What stays is the test, and the result does
-    not change with the order of the paths.
+    first. What stays is the test, and the result does not change with the
+    order of the paths.
     """
     paths = [p for p in files.split(",") if p]
     tests = [p for p in paths if os.path.basename(os.path.dirname(p)) != "shapes"]
     if tests:
         return tests[0]
     return paths[0] if paths else files
-
-
-def needs_boomer(files: str) -> bool:
-    return os.path.basename(test_file(files)) not in PYTHON_TESTS
 
 
 def pair_flags(locust_extra: list[str]) -> list[str]:
@@ -337,7 +309,6 @@ def log_run_config(args: argparse.Namespace, dest_prefix: str, work_dir: Path, l
         f"  test_file:      {test_file(args.file)}",
         f"  duration:       {args.duration}",
         f"  users:          {args.users}",
-        f"  uses_boomer:    {needs_boomer(args.file)}",
         f"  empty stats ok: {args.allow_empty_stats}",
         f"  dest_prefix:    {dest_prefix}",
         f"  work_dir:       {work_dir}",
@@ -419,8 +390,7 @@ def run_evaluations(
 def extract_trace_record(prefix: str, line: str) -> dict[str, str] | None:
     """Parse `line` into a trace record dict (TRACE_COLUMNS keys) if it
     describes a sampled span, else return None. Handles boomer slog JSON
-    lines (msg starts with 'traced span') and Python locust 'Traced ...:'
-    free-form lines. Failed-span fields land in `err`."""
+    lines (msg starts with 'traced span'). Failed-span fields land in `err`."""
     if prefix == "boomer":
         if "trace_id" not in line:
             return None
@@ -441,17 +411,7 @@ def extract_trace_record(prefix: str, line: str) -> dict[str, str] | None:
             "trace_id": str(obj["trace_id"]),
             "err": str(obj.get("err", "")),
         }
-    m = PY_TRACE_RE.search(line)
-    if not m:
-        return None
-    return {
-        "time": "",
-        "name": m.group("name"),
-        "duration_ms": m.group("duration"),
-        "latency_source": m.group("source"),
-        "trace_id": m.group("trace_id"),
-        "err": "failed" if "(failed)" in line else "",
-    }
+    return None
 
 
 def pump_stream(prefix: str, stream: IO[str], logs: TextIO, traces: TextIO) -> None:
@@ -471,14 +431,12 @@ def pump_stream(prefix: str, stream: IO[str], logs: TextIO, traces: TextIO) -> N
 
 
 def run_test(args: argparse.Namespace, csv_prefix: Path, logs: TextIO, traces: TextIO) -> int:
-    """Run locust (and boomer, when needed). Returns locust's exit code.
+    """Run locust and boomer. Returns locust's exit code.
 
     Stdout from each subprocess is forwarded to logs.txt with a `[locust]` /
     `[boomer]` prefix so they're distinguishable; trace_id matches are
     siphoned into traces.txt as a deduped one-per-line list.
     """
-    with_boomer = needs_boomer(args.file)
-
     locust_cmd = [
         sys.executable, "-m", "locust",
         "--headless",
@@ -491,14 +449,13 @@ def run_test(args: argparse.Namespace, csv_prefix: Path, logs: TextIO, traces: T
         # here keep to the Aggregated rows.
         "--csv-full-history",
     ]
-    if with_boomer:
-        # Master mode so boomer can connect as a worker on localhost:5557.
-        # --expect-workers=1 makes locust wait for boomer before starting.
-        locust_cmd += ["--master", "--expect-workers", "1"]
-        # Serve /boomer-config for the worker. --config-json gives boomer the
-        # values one time, at its start, thus a run that changes a value while
-        # it runs needs the endpoint. A load shape is one such run.
-        locust_cmd += ["--boomer-config-port", str(BOOMER_CONFIG_PORT)]
+    # Master mode so boomer can connect as a worker on localhost:5557.
+    # --expect-workers=1 makes locust wait for boomer before starting.
+    locust_cmd += ["--master", "--expect-workers", "1"]
+    # Serve /boomer-config for the worker. --config-json gives boomer the
+    # values one time, at its start, thus a run that changes a value while
+    # it runs needs the endpoint. A load shape is one such run.
+    locust_cmd += ["--boomer-config-port", str(BOOMER_CONFIG_PORT)]
     locust_cmd += list(args.locust_extra)
 
     tee(logs, f"Running: {' '.join(locust_cmd)}")
@@ -517,38 +474,36 @@ def run_test(args: argparse.Namespace, csv_prefix: Path, logs: TextIO, traces: T
         daemon=True,
     ))
 
-    boomer_proc = None
-    if with_boomer:
-        boomer_cmd = [BOOMER_BINARY, "--user-class", Path(test_file(args.file)).stem]
-        cfg_json = build_config_json(args.locust_extra)
-        if cfg_json:
-            boomer_cmd += ["--config-json", cfg_json]
-        if args.actors_per_user is not None:
-            boomer_cmd += ["--actors-per-user", str(args.actors_per_user)]
-        if args.total_actors is not None:
-            boomer_cmd += ["--total-actors", str(args.total_actors)]
-        if args.spawn_concurrency is not None:
-            boomer_cmd += ["--spawn-concurrency", str(args.spawn_concurrency)]
-        if args.actor_deadline is not None:
-            boomer_cmd += ["--actor-deadline", str(args.actor_deadline)]
-        # Read the endpoint again at each spawn message. Thus a value that
-        # changes while the run continues, such as the sample rate of a load
-        # shape, reaches boomer at the change. boomer's --master-host default
-        # is the loopback address, where the server above listens.
-        boomer_cmd += ["--master-web-port", str(BOOMER_CONFIG_PORT)]
-        tee(logs, f"Running: {' '.join(boomer_cmd)}")
-        boomer_proc = subprocess.Popen(
-            boomer_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            bufsize=1,
-            text=True,
-        )
-        pumps.append(threading.Thread(
-            target=pump_stream,
-            args=("boomer", boomer_proc.stdout, logs, traces),
-            daemon=True,
-        ))
+    boomer_cmd = [BOOMER_BINARY, "--user-class", Path(test_file(args.file)).stem]
+    cfg_json = build_config_json(args.locust_extra)
+    if cfg_json:
+        boomer_cmd += ["--config-json", cfg_json]
+    if args.actors_per_user is not None:
+        boomer_cmd += ["--actors-per-user", str(args.actors_per_user)]
+    if args.total_actors is not None:
+        boomer_cmd += ["--total-actors", str(args.total_actors)]
+    if args.spawn_concurrency is not None:
+        boomer_cmd += ["--spawn-concurrency", str(args.spawn_concurrency)]
+    if args.actor_deadline is not None:
+        boomer_cmd += ["--actor-deadline", str(args.actor_deadline)]
+    # Read the endpoint again at each spawn message. Thus a value that
+    # changes while the run continues, such as the sample rate of a load
+    # shape, reaches boomer at the change. boomer's --master-host default
+    # is the loopback address, where the server above listens.
+    boomer_cmd += ["--master-web-port", str(BOOMER_CONFIG_PORT)]
+    tee(logs, f"Running: {' '.join(boomer_cmd)}")
+    boomer_proc = subprocess.Popen(
+        boomer_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
+        text=True,
+    )
+    pumps.append(threading.Thread(
+        target=pump_stream,
+        args=("boomer", boomer_proc.stdout, logs, traces),
+        daemon=True,
+    ))
 
     for t in pumps:
         t.start()
@@ -556,19 +511,18 @@ def run_test(args: argparse.Namespace, csv_prefix: Path, logs: TextIO, traces: T
     locust_exit = locust_proc.wait()
     tee(logs, f"Locust exited with code {locust_exit}")
 
-    if boomer_proc is not None:
-        # Locust finishing means the test window is over; let boomer drain
-        # its actor cleanup before tearing it down hard. The boomer process
-        # suspends+deletes every actor it created on SIGTERM.
-        tee(logs, "Stopping boomer...")
-        boomer_proc.send_signal(signal.SIGTERM)
-        try:
-            boomer_proc.wait(timeout=90)
-        except subprocess.TimeoutExpired:
-            tee(logs, "Boomer did not exit within 90s; killing")
-            boomer_proc.kill()
-            boomer_proc.wait()
-        tee(logs, f"Boomer exited with code {boomer_proc.returncode}")
+    # Locust finishing means the test window is over; let boomer drain
+    # its actor cleanup before tearing it down hard. The boomer process
+    # suspends+deletes every actor it created on SIGTERM.
+    tee(logs, "Stopping boomer...")
+    boomer_proc.send_signal(signal.SIGTERM)
+    try:
+        boomer_proc.wait(timeout=90)
+    except subprocess.TimeoutExpired:
+        tee(logs, "Boomer did not exit within 90s; killing")
+        boomer_proc.kill()
+        boomer_proc.wait()
+    tee(logs, f"Boomer exited with code {boomer_proc.returncode}")
 
     for t in pumps:
         t.join(timeout=5)
