@@ -326,7 +326,9 @@ func waitForQuery(t *testing.T, s *Persistence, query string, pid uint32) {
 
 // TestCleanupExpiredLeases_UsesExpiresAtIndex guards against regressing to a
 // VOLATILE timestamp predicate (such as clock_timestamp()), which PostgreSQL
-// cannot evaluate as an index condition on leases_expires_at_idx.
+// cannot evaluate as an index condition on leases_expires_at_idx, and against
+// subquery shapes (such as ctid IN (...)) that cause the outer DELETE to fall
+// back to a HashAggregate + Seq Scan instead of a Tid Scan.
 func TestCleanupExpiredLeases_UsesExpiresAtIndex(t *testing.T) {
 	s := setupPostgresPersistence(t)
 	ctx := context.Background()
@@ -334,8 +336,11 @@ func TestCleanupExpiredLeases_UsesExpiresAtIndex(t *testing.T) {
 	if _, err := s.pool.Exec(ctx, `
 		INSERT INTO leases (key, token, expires_at)
 		SELECT 'active-' || i, 'live', statement_timestamp() + interval '1 hour'
-		FROM generate_series(1, 2000) AS i`); err != nil {
-		t.Fatalf("seeding active leases: %v", err)
+		FROM generate_series(1, 2000) AS i
+		UNION ALL
+		SELECT 'expired-' || i, 'old', statement_timestamp() - interval '1 minute'
+		FROM generate_series(1, 100) AS i`); err != nil {
+		t.Fatalf("seeding leases: %v", err)
 	}
 	if _, err := s.pool.Exec(ctx, `ANALYZE leases`); err != nil {
 		t.Fatalf("analyzing leases: %v", err)
@@ -369,5 +374,11 @@ func TestCleanupExpiredLeases_UsesExpiresAtIndex(t *testing.T) {
 	got := plan.String()
 	if !strings.Contains(got, "leases_expires_at_idx") || !strings.Contains(got, "Index Cond:") {
 		t.Errorf("cleanupExpiredLeasesQuery plan did not use leases_expires_at_idx with an Index Cond:\n%s", got)
+	}
+	if !strings.Contains(got, "Tid Scan") {
+		t.Errorf("cleanupExpiredLeasesQuery plan did not use a Tid Scan on the outer DELETE:\n%s", got)
+	}
+	if strings.Contains(got, "Seq Scan") || strings.Contains(got, "HashAggregate") {
+		t.Errorf("cleanupExpiredLeasesQuery plan unexpectedly contained Seq Scan or HashAggregate:\n%s", got)
 	}
 }

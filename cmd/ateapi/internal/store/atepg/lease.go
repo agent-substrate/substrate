@@ -98,16 +98,18 @@ func (p *Persistence) AcquireLease(ctx context.Context, key string) (*store.Leas
 // leases_expires_at_idx. It uses statement_timestamp() (STABLE) rather than
 // clock_timestamp() (VOLATILE), because PostgreSQL cannot use a VOLATILE
 // expression as an index condition and otherwise falls back to a full-table
-// Seq Scan. Selecting ctid directly also avoids a redundant primary-key lookup
-// on the outer DELETE.
+// Seq Scan. Materializing the subquery via = ANY(ARRAY(...)) instead of IN
+// avoids a HashAggregate on ctid (for which PostgreSQL has no statistics and
+// therefore falls back to a Hash Join + outer Seq Scan on medium-sized tables)
+// and lets the outer DELETE execute as a single Tid Scan.
 const cleanupExpiredLeasesQuery = `
 	DELETE FROM leases
-	WHERE ctid IN (
+	WHERE ctid = ANY(ARRAY(
 		SELECT ctid FROM leases
 		WHERE expires_at <= statement_timestamp()
 		ORDER BY expires_at
 		LIMIT $1
-		FOR UPDATE SKIP LOCKED)`
+		FOR UPDATE SKIP LOCKED))`
 
 // Rows are taken in batches with SKIP LOCKED, so a pass never waits on a
 // concurrent acquire reclaiming a row or on another replica's pass, and two
