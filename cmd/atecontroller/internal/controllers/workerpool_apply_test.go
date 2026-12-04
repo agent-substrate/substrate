@@ -15,6 +15,7 @@
 package controllers
 
 import (
+	"encoding/json"
 	"regexp"
 	"strings"
 	"testing"
@@ -36,6 +37,7 @@ import (
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/preview"
+	"go.ate.dev/substrate/internal/testgolden"
 	"go.ate.dev/substrate/internal/workercapacity"
 )
 
@@ -1272,4 +1274,98 @@ func TestBuildDeploymentPreview(t *testing.T) {
 			t.Errorf("input slice mutated (-want +got):\n%s", diff)
 		}
 	})
+}
+
+// TestWorkerPodTemplateGolden pins the rendered worker pod template, so a change
+// to it shows up in review. A template change rolls WorkerPools on upgrade and
+// rollback; see docs/reference/version-skew-policy.md and the upgrade-note label
+// in docs/dev/release-notes.md.
+func TestWorkerPodTemplateGolden(t *testing.T) {
+	// What manifests/ate-install/ate-otel-config.yaml sets for a GKE install.
+	installedOTel := workerOTelSettings{
+		Endpoint: "http://opentelemetry-collector.gke-managed-otel.svc.cluster.local:4317",
+	}
+	populatedTemplate := &atev1.WorkerPoolPodTemplate{
+		Labels:             map[string]atev1.WorkerPoolLabelValue{"team": "agents"},
+		Annotations:        map[string]string{"example.com/owner": "agents"},
+		NodeSelector:       map[string]string{"workload": "substrate"},
+		PriorityClassName:  "interactive-workerpool",
+		ServiceAccountName: ptr.To("substrate-worker"),
+		Tolerations: []corev1.Toleration{{
+			Key:      "dedicated",
+			Operator: corev1.TolerationOpEqual,
+			Value:    "workerpool",
+			Effect:   corev1.TaintEffectNoSchedule,
+		}},
+		NodeAffinity: &corev1.NodeAffinity{
+			RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{
+				NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+					MatchExpressions: []corev1.NodeSelectorRequirement{{
+						Key:      "pool",
+						Operator: corev1.NodeSelectorOpIn,
+						Values:   []string{"agents"},
+					}},
+				}},
+			},
+		},
+		Resources: &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("500m"),
+				corev1.ResourceMemory: resource.MustParse("1Gi"),
+			},
+			Limits: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("1"),
+				corev1.ResourceMemory: resource.MustParse("2Gi"),
+			},
+		},
+	}
+
+	tests := []struct {
+		name         string
+		sandboxClass atev1.SandboxClass
+		template     *atev1.WorkerPoolPodTemplate
+		otel         workerOTelSettings
+		goldenFile   string
+	}{
+		{
+			name:         "gvisor",
+			sandboxClass: atev1.SandboxClassGvisor,
+			goldenFile:   "worker_pod_template_gvisor.golden.json",
+		},
+		{
+			name:         "microvm",
+			sandboxClass: atev1.SandboxClassMicroVM,
+			goldenFile:   "worker_pod_template_microvm.golden.json",
+		},
+		{
+			name:         "gvisor with install OTel and template",
+			sandboxClass: atev1.SandboxClassGvisor,
+			template:     populatedTemplate,
+			otel:         installedOTel,
+			goldenFile:   "worker_pod_template_gvisor_populated.golden.json",
+		},
+	}
+
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			workerPool := testWorkerPoolApplyConfig(testCase.template)
+			workerPool.Spec.SandboxClasses = []atev1.WorkerPoolSandboxClass{{Name: testCase.sandboxClass}}
+			deploymentConfig := buildDeploymentApplyConfig(
+				workerPool,
+				testCase.otel,
+				WorkerPprofSettings{},
+				installdefaults.SystemNamespace,
+				installdefaults.AteletServiceAccount,
+				installdefaults.RouterServiceAccount,
+				egresspolicy.DNSEgressPolicyEnforceInAtunnel,
+				nil,
+			)
+
+			renderedTemplate, err := json.MarshalIndent(deploymentConfig.Spec.Template, "", "  ")
+			if err != nil {
+				t.Fatalf("marshal rendered worker pod template: %v", err)
+			}
+			testgolden.Check(t, testCase.goldenFile, append(renderedTemplate, '\n'))
+		})
+	}
 }

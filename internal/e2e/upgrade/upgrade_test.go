@@ -34,7 +34,10 @@
 // install record, as the runbook does. Without it, ate-setup runs with --kind,
 // or with E2E_ATE_SETUP_FLAGS for another cluster, and the test's kube context.
 // A record of pre-built images has to name the new tag, as the runbook's
-// new.yaml does, and the pool rolls to the worker image at that tag.
+// new.yaml does, and the pool rolls to the worker image at that tag. Set
+// E2E_ALLOW_CONTROLLER_POOL_ROLL=1 when upgrading across a minor release that
+// may change the worker pod template; patch upgrades leave it unset so an
+// unexpected template roll still fails.
 // .github/workflows/upgrade-e2e.yaml runs the suite for every push to a
 // release branch, against the newest release on that branch.
 package upgrade
@@ -136,6 +139,7 @@ func (a *actor) routerRef() resources.ActorRef {
 
 func TestRollingUpgrade(t *testing.T) {
 	ctx := context.Background()
+	allowControllerRoll := allowControllerPoolRoll(t)
 	suffix := strconv.FormatUint(uint64(rand.Uint32()), 36)
 	api := &api{c: e2e.GetClients()}
 	t.Cleanup(api.close)
@@ -217,12 +221,22 @@ func TestRollingUpgrade(t *testing.T) {
 	runStep(ctx, t, api, harness, actors, pool, stepAPIServer)
 	templates := workerTemplates(ctx, t, k8s, pool)
 	runStep(ctx, t, api, harness, actors, pool, stepController)
-	// The worker pod template stays the same within a major, so the new
-	// ate-controller must not roll the pool. It would start only once the
-	// controller reconciles, so give it a minute.
+	// A minor release may change the worker pod template, which rolls the
+	// pool once the new ate-controller reconciles. Give it a minute to
+	// start, and if it rolls, wait for the roll to finish.
 	waitForPoolRoll(ctx, t, api.get(), fixture.PoolNamespace, fixture.PoolName, newImage, time.Minute)
+	controllerRolled := false
 	if got := workerTemplates(ctx, t, k8s, pool); got != templates {
-		t.Fatalf("%s rolled the pool: pod templates %s, then %s", stepController, templates, got)
+		if !allowControllerRoll {
+			t.Fatalf("%s rolled the pool: pod templates %s -> %s (set E2E_ALLOW_CONTROLLER_POOL_ROLL=1 for a minor upgrade that changes the worker pod template)", stepController, templates, got)
+		}
+		controllerRolled = true
+		t.Logf("%s rolled the pool: pod templates %s -> %s", stepController, templates, got)
+		waitForState(ctx, t, api, running[0], ateapi.ActorState_ACTOR_STATE_SUSPENDED, stateTimeout)
+		assertNoneCrashed(ctx, t, api, actors, stepController)
+		// Put running[0] back on a worker so one live actor still crosses
+		// atenet, SandboxConfig, and ate-system.
+		resumeActor(ctx, t, api, router, running[0])
 	}
 	runStep(ctx, t, api, harness, actors, pool, stepAtenet)
 	runStep(ctx, t, api, harness, actors, pool, stepSandboxConfig)
@@ -233,13 +247,15 @@ func TestRollingUpgrade(t *testing.T) {
 		evictions := harness.evictions(a)
 		t.Logf("actor %q: before %v, evicted during %q", a.name, a.before, evictions)
 		var want []string
-		for _, old := range onOldWorkers {
-			if old == a {
-				want = []string{stepPoolRoll}
-			}
+		if slices.Contains(onOldWorkers, a) {
+			want = append(want, stepPoolRoll)
 		}
-		// Only the pool roll may evict an actor.
-		if strings.Join(evictions, ",") != strings.Join(want, ",") {
+		if controllerRolled && a == running[0] {
+			want = append(want, stepController)
+		}
+		// Only the pool roll, and ate-controller when the pod template
+		// changes, may evict an actor.
+		if !slices.Equal(evictions, want) {
 			t.Errorf("actor %q was evicted during %q, want %q", a.name, evictions, want)
 		}
 	}
@@ -256,9 +272,10 @@ func TestRollingUpgrade(t *testing.T) {
 	verifyActor(ctx, t, api, router, k8s, running[0], newImage)
 }
 
-// runStep runs one ate-setup step and checks the actors afterwards. No step may
-// roll the workers. ate-controller would roll them only once it reconciles, so
-// its caller checks that step.
+// runStep runs one ate-setup step and checks the actors afterwards. Only
+// ate-controller may roll the workers (when a minor release changes the worker
+// pod template); its caller waits for that roll after the controller starts
+// reconciling.
 func runStep(ctx context.Context, t *testing.T, api *api, h *harness, actors []*actor, pool types.NamespacedName, step string) {
 	t.Helper()
 	ok := t.Run(step, func(t *testing.T) {
@@ -272,7 +289,10 @@ func runStep(ctx context.Context, t *testing.T, api *api, h *harness, actors []*
 		if step == stepAtelet {
 			atelet = daemonSetImage(ctx, t, h.k8s, "atelet")
 		}
-		templates := workerTemplates(ctx, t, h.k8s, pool)
+		var templates string
+		if step != stepController {
+			templates = workerTemplates(ctx, t, h.k8s, pool)
+		}
 		ateSetup(t, strings.Fields(step)...)
 		// deploy ate-system reapplies ate-api-server too.
 		if step == stepAPIServer || step == stepSystem {
@@ -793,6 +813,22 @@ func newWorkerImage(ctx context.Context, t *testing.T, class atev1.SandboxClass)
 		t.Fatalf("failed to resolve %s to a digest: %v", ref, err)
 	}
 	return ref + "@" + desc.Digest.String()
+}
+
+// allowControllerPoolRoll reports whether stepController may roll the worker
+// pool. Minor releases may change the worker pod template; patch releases may
+// not.
+func allowControllerPoolRoll(t *testing.T) bool {
+	t.Helper()
+	value := os.Getenv("E2E_ALLOW_CONTROLLER_POOL_ROLL")
+	if value == "" {
+		return false
+	}
+	allow, err := strconv.ParseBool(value)
+	if err != nil {
+		t.Fatalf("invalid E2E_ALLOW_CONTROLLER_POOL_ROLL %q: %v", value, err)
+	}
+	return allow
 }
 
 // prebuiltImages returns the image repository and tag of E2E_ATE_SETUP_CONFIG,
