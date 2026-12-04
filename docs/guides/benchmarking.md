@@ -261,6 +261,20 @@ does not include a final suspend. `DeleteActor` therefore times deleting a runni
 including its sandbox teardown, so it is not comparable with older runs that suspended the
 actor before deleting it.
 
+A `DeleteActor` that fails with `Aborted`, `Unavailable` or `DeadlineExceeded` is retried
+with backoff for up to 60 seconds. A first attempt that fails with any other error is
+retried once. An actor's first attempt is the `DeleteActor` row (with its `DeleteActor_rtt`),
+so `DeleteActor` has at most one request per actor and its failure ratio is the share of
+deletes that failed the first time. A retry that succeeds is a `DeleteActorRetry` success,
+whose latency is the total time from the first attempt to that retry. A failed retry is
+recorded in Prometheus only with that attempt's latency, so it does not count against the
+run's failure ratio, and an actor the client gives up on is one `DeleteActorGiveUp` failure.
+While a delete is retried, its user starts no new task.
+
+Once boomer starts to quit, boomer workers record samples in Prometheus only: boomer stops
+draining its stats channel then, and a send to it would block. Those samples never reach
+`stats.csv`, which the master has already written.
+
 `locust_users` counts live actors rather than virtual users: it rises when a user starts an
 actor and falls when that actor is deleted, so it dips between tasks while a user waits to
 start its next actor.
@@ -305,9 +319,16 @@ milliseconds.
 * `SuspendActorAsync failed` (`SuspendActor failed` in the sync lifecycle mode): `actor` and
   `err`. Like the other failure lines, it ties a task that never logged a record to its actor.
 * `sweperf on_start failed`: also carries `user`, to tie a failed start to its user.
+* `DeleteActor failed; the actor is leaked`: `actor`, `attempts` and `err`. The client gave
+  up on the delete and the actor was left behind.
 * `sweperf shutdown started`: the worker began tearing down. Startups and cycles in flight
   are canceled: interrupted tasks log no task record, and startup failures logged after it
   belong to the teardown, not the run.
+* `sweperf shutdown finished`: `actors_left` (actors this worker created and did not delete;
+  above zero means actors were leaked), and `delete_retries` and `delete_failures` (failed
+  `DeleteActor` attempts that were retried, and actors given up on, over the whole run).
+  Use `actors_left` for leaks: `delete_failures` misses deletes still retrying when shutdown
+  ran out of time.
 
 ### ate-env Benchmark
 

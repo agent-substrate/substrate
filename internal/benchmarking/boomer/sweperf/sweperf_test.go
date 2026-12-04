@@ -26,6 +26,7 @@ import (
 	"reflect"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -114,6 +115,9 @@ type fakeControlClient struct {
 	onResume func()
 	// beforeDelete, if set, runs at the start of each DeleteActor, outside mu.
 	beforeDelete func()
+	// deleteHook, if set, picks each DeleteActor's error by actor name,
+	// under mu.
+	deleteHook func(name string) error
 }
 
 func (f *fakeControlClient) CreateAtespace(ctx context.Context, in *ateapi.CreateAtespaceRequest, opts ...grpc.CallOption) (*ateapi.Atespace, error) {
@@ -192,6 +196,11 @@ func (f *fakeControlClient) DeleteActor(ctx context.Context, in *ateapi.DeleteAc
 	}
 	if f.deleteErr != nil {
 		return nil, f.deleteErr
+	}
+	if f.deleteHook != nil {
+		if err := f.deleteHook(in.GetActor().GetName()); err != nil {
+			return nil, err
+		}
 	}
 	return &ateapi.Actor{}, nil
 }
@@ -530,7 +539,7 @@ func TestAtespaceCreatedOncePerWorker(t *testing.T) {
 	}
 
 	for range 2 {
-		if _, err := r.startUser(context.Background()); err != nil {
+		if _, err := r.startUser(context.Background(), nil); err != nil {
 			t.Fatalf("startUser: %v", err)
 		}
 	}
@@ -541,11 +550,11 @@ func TestAtespaceCreatedOncePerWorker(t *testing.T) {
 	// A missing atespace comes back from CreateActor as FailedPrecondition;
 	// the next start recreates it.
 	fakeCtrl.createActorErr = status.Error(codes.FailedPrecondition, "Atespace benchmark-test not found")
-	if _, err := r.startUser(context.Background()); err == nil {
+	if _, err := r.startUser(context.Background(), nil); err == nil {
 		t.Fatalf("startUser succeeded despite CreateActor failing")
 	}
 	fakeCtrl.createActorErr = nil
-	if _, err := r.startUser(context.Background()); err != nil {
+	if _, err := r.startUser(context.Background(), nil); err != nil {
 		t.Fatalf("startUser: %v", err)
 	}
 	if n := countCreateAtespace(); n != 2 {
@@ -579,7 +588,7 @@ func TestControlClientErrors(t *testing.T) {
 		fakeCtrl.deleteErr = errors.New("delete failed")
 		u := &sweperfUser{cfg: cfg, actorName: "act"}
 
-		u.delete(context.Background())
+		_ = u.deleteRPC(context.Background(), &metadata.MD{})
 	})
 }
 
@@ -681,7 +690,7 @@ func TestStartupFailureLogsUserActorAndTemplate(t *testing.T) {
 	fakeCtrl.createActorErr = errors.New("quota exceeded")
 	r := newSweperfRuntime(cfg)
 
-	if _, err := r.startUser(context.Background()); err == nil {
+	if _, err := r.startUser(context.Background(), nil); err == nil {
 		t.Fatalf("startUser succeeded despite CreateActor failing")
 	}
 
@@ -831,7 +840,7 @@ func TestNoopFirstResumeNotRecorded(t *testing.T) {
 	cfg, _, fakeCtrl := newTestConfig(t, asyncJobHandler())
 	fakeCtrl.resumeElapsedUs = "5000"
 	rt := newSweperfRuntime(cfg)
-	u, err := rt.startUser(context.Background())
+	u, err := rt.startUser(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("startUser: %v", err)
 	}
@@ -892,7 +901,7 @@ func TestStartupFailureDeletesWithoutSuspend(t *testing.T) {
 	defer cancel()
 
 	rt := newSweperfRuntime(cfg)
-	_, err := rt.startUser(ctx)
+	_, err := rt.startUser(ctx, nil)
 	if err == nil {
 		t.Fatalf("startUser expected error on liveness failure, got nil")
 	}
@@ -1108,7 +1117,7 @@ func TestFinishedTrajectoryDeletesActorAndStartsFresh(t *testing.T) {
 
 func TestRetireRetriesFailedDeleteOnce(t *testing.T) {
 	cfg, _, fakeCtrl := newTestConfig(t, asyncJobHandler())
-	fakeCtrl.deleteErr = errors.New("unavailable")
+	fakeCtrl.deleteErr = errors.New("delete failed")
 	r := newSweperfRuntime(cfg)
 	u := &sweperfUser{cfg: cfg, actorName: "act-1", userClass: sweperfUserClass, chunks: []chunk{{0, 5}}}
 	r.users.Store(boomerutil.GoroutineID(), u)
@@ -1122,7 +1131,7 @@ func TestRetireRetriesFailedDeleteOnce(t *testing.T) {
 	}
 }
 
-func TestRetireRetryGetsFreshTeardownCtx(t *testing.T) {
+func TestRetireRetryGetsFreshTimeout(t *testing.T) {
 	prev := teardownTimeout
 	teardownTimeout = 50 * time.Millisecond
 	t.Cleanup(func() { teardownTimeout = prev })
@@ -1141,8 +1150,8 @@ func TestRetireRetryGetsFreshTeardownCtx(t *testing.T) {
 	if got := recordedSince(t, before, "DeleteActor", "failure"); got.count != 1 {
 		t.Errorf("DeleteActor recorded %d failures, want 1 for the timed-out first attempt", got.count)
 	}
-	if got := recordedSince(t, before, "DeleteActor", "success"); got.count != 1 {
-		t.Errorf("DeleteActor recorded %d successes, want the retry to succeed on a fresh context", got.count)
+	if got := recordedSince(t, before, deleteActorRetryMetric, "success"); got.count != 1 {
+		t.Errorf("%s recorded %d successes, want the retry to succeed on a fresh context", deleteActorRetryMetric, got.count)
 	}
 }
 
@@ -1170,7 +1179,7 @@ func TestShutdownAndRetireDeleteOnce(t *testing.T) {
 
 	// Shutdown claims the actor first; a late retire must not delete it again.
 	r.shutdown(context.Background())
-	r.retireUser(gid, u)
+	r.retireUser(gid, u, nil)
 
 	n := 0
 	for _, c := range fakeCtrl.recordedCalls() {
@@ -1305,7 +1314,7 @@ func TestPollLivenessFailureDecrementsUsersOnce(t *testing.T) {
 	defer cancel()
 
 	before := usersGauge(t)
-	if _, err := r.startUser(ctx); err == nil {
+	if _, err := r.startUser(ctx, nil); err == nil {
 		t.Fatalf("startUser expected error on liveness failure, got nil")
 	}
 	if got := usersGauge(t); got != before {
@@ -1469,6 +1478,7 @@ func TestShutdownWaitsForRetire(t *testing.T) {
 
 func TestTeardownClaimsOnce(t *testing.T) {
 	cfg, _, fakeCtrl := newTestConfig(t, http.HandlerFunc(nil))
+	r := newSweperfRuntime(cfg)
 	u := &sweperfUser{cfg: cfg, actorName: "act", userClass: sweperfUserClass}
 
 	// Shutdown's sweep and a goroutine it stopped waiting for may both try to
@@ -1478,7 +1488,7 @@ func TestTeardownClaimsOnce(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			u.teardown(context.Background())
+			r.teardown(context.Background(), u)
 		}()
 	}
 	wg.Wait()
@@ -1527,19 +1537,25 @@ func TestShutdownSweepsAfterInflightWaitCap(t *testing.T) {
 	t.Cleanup(func() { inflightWaitTimeout = prev })
 
 	cfg, _, fakeCtrl := newTestConfig(t, http.HandlerFunc(nil))
+	start := time.Now()
+	var deleteAfter atomic.Int64
+	fakeCtrl.beforeDelete = func() { deleteAfter.Store(int64(time.Since(start))) }
 	r := newSweperfRuntime(cfg)
 	r.users.Store(int64(1), &sweperfUser{cfg: cfg, actorName: "act-1", userClass: sweperfUserClass})
 	// An iteration that never finishes.
 	r.inflight.Add(1)
+	r.running.Add(1)
 	t.Cleanup(r.inflight.Done)
+	t.Cleanup(r.running.Done)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
-	start := time.Now()
 	r.shutdown(ctx)
 
-	if d := time.Since(start); d > time.Second {
-		t.Errorf("shutdown took %v; the in-flight wait used the whole budget", d)
+	if d := time.Duration(deleteAfter.Load()); d == 0 {
+		t.Errorf("the sweep sent no DeleteActor")
+	} else if d > 500*time.Millisecond {
+		t.Errorf("sweep deleted after %v; the in-flight wait used the whole budget", d)
 	}
 	if got, want := fakeCtrl.recordedCalls(), []string{"DeleteActor"}; !reflect.DeepEqual(got, want) {
 		t.Errorf("recordedCalls = %v, want the bound actor swept despite the stuck iteration", got)
