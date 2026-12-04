@@ -15,6 +15,9 @@ limitations under the License.
 */}}
 
 {{- if and .Values.atenetEgress.enabled (eq (include "substrate.atenetDataPlane" .) "agentgateway") }}
+{{- if .Values.atenetEgress.upstreamCABundle.configMap }}
+{{- fail "atenetEgress.upstreamCABundle.configMap needs atenetDataPlane=envoy" }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

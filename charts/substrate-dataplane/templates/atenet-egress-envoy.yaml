@@ -28,9 +28,24 @@ metadata:
   name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
   namespace: {{ .Release.Namespace }}
 # files/atenet-egress-envoy-config.yaml is generated from
-# manifests/ate-install/atenet-egress.yaml by hack/update/chart-files.sh.
+# manifests/ate-install/atenet-egress.yaml by hack/update/chart-files.sh, which
+# leaves out sds-egress-upstream-validation.yaml for this template to write.
 data:
 {{ .Files.Get "files/atenet-egress-envoy-config.yaml" | indent 2 }}
+  # The roots the forward proxy clusters trust when they open TLS to an origin:
+  # the public roots in the Envoy image, or atenetEgress.upstreamCABundle,
+  # which Envoy reloads when the ConfigMap changes.
+  sds-egress-upstream-validation.yaml: |
+    resources:
+    - "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+      name: egress_upstream_validation_context
+      validation_context:
+      {{- if .Values.atenetEgress.upstreamCABundle.configMap }}
+        trusted_ca: { filename: /run/egress-upstream-ca/ca-bundle.pem }
+        watched_directory: { path: /run/egress-upstream-ca }
+      {{- else }}
+        trusted_ca: { filename: /etc/ssl/certs/ca-certificates.crt }
+      {{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -48,7 +63,7 @@ spec:
     metadata:
       labels:
         {{- include "substrate.podLabels" (list "atenet-egress" dict .) | nindent 8 }}
-      {{- with include "substrate.podAnnotations" (list (dict "checksum/envoy-config" (.Files.Get "files/atenet-egress-envoy-config.yaml" | sha256sum)) .) }}
+      {{- with include "substrate.podAnnotations" (list (dict "checksum/envoy-config" (print (.Files.Get "files/atenet-egress-envoy-config.yaml") (toJson .Values.atenetEgress.upstreamCABundle) | sha256sum)) .) }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}
@@ -139,6 +154,12 @@ spec:
         - name: config
           mountPath: /etc/envoy
           readOnly: true
+        {{- if .Values.atenetEgress.upstreamCABundle.configMap }}
+        # A directory, not a subPath, so that the mount sees a ConfigMap update.
+        - name: egress-upstream-ca
+          mountPath: /run/egress-upstream-ca
+          readOnly: true
+        {{- end }}
         - name: servicedns
           mountPath: /run/servicedns.podcert.ate.dev
           readOnly: true
@@ -220,6 +241,17 @@ spec:
       - name: config
         configMap:
           name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+      {{- with .Values.atenetEgress.upstreamCABundle }}
+      {{- if .configMap }}
+      # The pod does not start without the key.
+      - name: egress-upstream-ca
+        configMap:
+          name: {{ .configMap }}
+          items:
+          - key: {{ .key | quote }}
+            path: ca-bundle.pem
+      {{- end }}
+      {{- end }}
       - name: drain-signal
         emptyDir: {}
       - name: sdsmint-sock

@@ -346,3 +346,23 @@ tests:
   asserts:
   - hasDocuments:
       count: 0
+- it: sends actors to the egress gateway of the release by default
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --default-egress-gateway-address=custom-atenet-egress.custom-system.svc:443
+- it: sends actors to another egress gateway
+  template: ate-api-server.yaml
+  set:
+    ateApi.defaultEgressGatewayAddress: pep.security.svc:8443
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --default-egress-gateway-address=pep.security.svc:8443

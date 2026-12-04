@@ -192,6 +192,7 @@ See `values.yaml` for the full set; the important keys:
 | `ateApi.snapshotLocation` | none, required | Cluster-wide snapshot URI, `gs://<bucket>/<prefix>` for both backends. Optional with the `PerTemplateSnapshotLocation` preview gate. See "Object store" |
 | `credentialProvider.enabled` | `true` | Deploy the Kubernetes Secret provider. Set the same value in the substrate-dataplane release, which routes `k8s.io` credential URIs to it. With no provider, every credential injection fails closed |
 | `credentialProvider.namespacePolicies` | `[]` | Default-deny atespace-to-namespace grants; the chart includes get-only Secret RBAC for the provider |
+| `ateApi.defaultEgressGatewayAddress` | the egress gateway of the release | Address (`host:port`) of the egress gateway that each actor's `atunnel` dials. Set it to use your own gateway with `atenetEgress.enabled=false` in the substrate-dataplane release |
 | `ateApi.actorJWTIssuer` | `https://<idp-service>.<namespace>.svc` | Issuer placed in actor JWTs; set a stable URL reachable by relying parties |
 | `objectStorePlugin.extraEnv` | `[]` | Environment of the object-store plugin, which selects and configures the object store. Set the same values in the substrate-dataplane release. See "Object store" |
 | `objectStorePlugin.credentialsSecret` | `""` | Secret whose keys the object-store plugin gets as environment variables. Set the same value in the substrate-dataplane release |

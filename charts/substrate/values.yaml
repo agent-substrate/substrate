@@ -104,6 +104,9 @@ ateApi:
     bootstrapOwners: []
   # Defaults to the in-cluster IdP URL; set a stable issuer for external consumers.
   actorJWTIssuer: ""
+  # Address (host:port) of the egress gateway that each actor's atunnel dials.
+  # Empty uses the egress gateway of the substrate-dataplane release.
+  defaultEgressGatewayAddress: ""
   extraArgs: []
   resources:
     requests:

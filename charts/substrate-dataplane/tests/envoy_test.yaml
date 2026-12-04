@@ -173,3 +173,66 @@ tests:
   asserts:
   - failedTemplate:
       errorMessage: "atenetEgress.extraCredentialProviders: vault.example.com sets cacheTtl, which only atenetDataPlane=agentgateway supports"
+- it: keeps the image roots for HTTPS origins by default
+  template: atenet-egress-envoy.yaml
+  documentSelector:
+    path: kind
+    value: ConfigMap
+  asserts:
+  # The template writes this key, and the generated envoy.yaml reads it.
+  - matchRegex:
+      path: data["envoy.yaml"]
+      pattern: 'path: /etc/envoy/sds-egress-upstream-validation.yaml'
+  - matchRegex:
+      path: data["sds-egress-upstream-validation.yaml"]
+      pattern: 'name: egress_upstream_validation_context'
+  - matchRegex:
+      path: data["sds-egress-upstream-validation.yaml"]
+      pattern: 'trusted_ca: \{ filename: /etc/ssl/certs/ca-certificates.crt \}'
+- it: trusts an upstream CA bundle from a ConfigMap and watches it
+  template: atenet-egress-envoy.yaml
+  set:
+    atenetEgress.upstreamCABundle.configMap: egress-roots
+    atenetEgress.upstreamCABundle.key: roots.pem
+  asserts:
+  - equal:
+      path: data["sds-egress-upstream-validation.yaml"]
+      value: |
+        resources:
+        - "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+          name: egress_upstream_validation_context
+          validation_context:
+            trusted_ca: { filename: /run/egress-upstream-ca/ca-bundle.pem }
+            watched_directory: { path: /run/egress-upstream-ca }
+    documentSelector:
+      path: kind
+      value: ConfigMap
+  - contains:
+      path: spec.template.spec.containers[?(@.name == "envoy")].volumeMounts
+      content:
+        name: egress-upstream-ca
+        mountPath: /run/egress-upstream-ca
+        readOnly: true
+    documentSelector:
+      path: kind
+      value: Deployment
+  - contains:
+      path: spec.template.spec.volumes
+      content:
+        name: egress-upstream-ca
+        configMap:
+          name: egress-roots
+          items:
+          - key: roots.pem
+            path: ca-bundle.pem
+    documentSelector:
+      path: kind
+      value: Deployment
+- it: refuses an upstream CA bundle with agentgateway
+  template: atenet-egress-agw.yaml
+  set:
+    atenetDataPlane: agentgateway
+    atenetEgress.upstreamCABundle.configMap: egress-roots
+  asserts:
+  - failedTemplate:
+      errorMessage: atenetEgress.upstreamCABundle.configMap needs atenetDataPlane=envoy

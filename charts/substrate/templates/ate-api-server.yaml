@@ -195,7 +195,7 @@ spec:
         - "--actor-jwt-issuer=@env"
         - "--actor-id-jwt-pool=/run/actor-id-jwt-pool/pool.json"
         - "--actor-id-ca-pool=/run/actor-id-ca-pool/pool.json"
-        - "--default-egress-gateway-address={{ include "substrate.fullname" (list "atenet-egress" .) }}.{{ .Release.Namespace }}.svc:443"
+        - "--default-egress-gateway-address={{ .Values.ateApi.defaultEgressGatewayAddress | default (printf "%s.%s.svc:443" (include "substrate.fullname" (list "atenet-egress" .)) .Release.Namespace) }}"
         - '--atelet-service-account={{ include "substrate.fullname" (list "atelet" .) }}'
         - '--controller-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate.fullname" (list "ate-controller" .) }}'
         - '--api-server-sidecar-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate.fullname" (list "ate-api-server" .) }}'

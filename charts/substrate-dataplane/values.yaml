@@ -81,6 +81,14 @@ atenetEgress:
   # - name: vault.example.com
   #   address: vault-provider.vault.svc:50051
   #   cacheTtl: 30s
+  # envoy only: a ConfigMap key in the release namespace with a PEM bundle
+  # that replaces the roots the gateway trusts for HTTPS origins. The bundle
+  # replaces the public roots, so add them to it if origins need them. A
+  # change to the ConfigMap reloads without a restart. Empty keeps the roots
+  # of the image. With agentgateway, a configMap fails the render.
+  upstreamCABundle:
+    configMap: ""
+    key: ca.crt
   # agentgateway only: the RUST_LOG filter of the proxy, such as debug or
   # info,agentgateway=debug.
   logLevel: info

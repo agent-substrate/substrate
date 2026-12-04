@@ -1287,15 +1287,6 @@ sds-actor-identity-validation.yaml: |
     validation_context:
       trusted_ca: { filename: /run/actor-id-ca-certs/ca.crt }
       watched_directory: { path: /run/actor-id-ca-certs }
-# SDS resource for the roots the forward proxy clusters trust when they open
-# TLS to an origin: the public roots in the Envoy image. ate-setup replaces
-# this key when --egress-upstream-ca-bundle-configmap is set.
-sds-egress-upstream-validation.yaml: |
-  resources:
-  - "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
-    name: egress_upstream_validation_context
-    validation_context:
-      trusted_ca: { filename: /etc/ssl/certs/ca-certificates.crt }
 # The next two keys are used only by the additional_egress_ext_proc cluster
 # spliced over the #ATE_MITM_EXTPROC_CLUSTER marker. They ship
 # unconditionally because the splice can only rewrite envoy.yaml, not add

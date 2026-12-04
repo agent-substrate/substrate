@@ -52,7 +52,9 @@ A value for one data plane is ignored by the other:
   the `cacheTtl` of `atenetEgress.extraCredentialProviders`. With envoy, a
   `cacheTtl` fails the render.
 - envoy only: `atenetRouter.atenet`, `atenetEgress.atenet` and
-  `atenetEgress.sdsmint`, which size the atenet and sdsmint sidecars.
+  `atenetEgress.sdsmint`, which size the atenet and sdsmint sidecars, and
+  `atenetEgress.upstreamCABundle`. With agentgateway, an
+  `atenetEgress.upstreamCABundle.configMap` fails the render.
 
 ## Optional gateways
 
@@ -61,7 +63,10 @@ to `false` to leave out the router or the egress gateway, for example to run
 your own. The substrate release does not change: ate-api-server and
 ate-controller still expect the gateway's name and identity, and ate-api-server
 still sends the egress gateway's address to each actor. With the egress gateway
-disabled, the TCP egress of actors fails until something serves that address.
+disabled, the TCP egress of actors fails until something serves that address:
+set `ateApi.defaultEgressGatewayAddress` in the substrate release to your own
+gateway. Also set `credentialProvider.enabled=false` in both releases, because
+only the egress gateway uses the credential provider.
 
 ## Values
 
@@ -92,7 +97,8 @@ the arguments and the startup probe of the in-tree plugin, for another plugin.
 | `atenetRouter.atenet.resources`, `atenetEgress.atenet.resources`, `atenetEgress.sdsmint.resources` | see `values.yaml` | envoy only. Resources of the atenet and sdsmint sidecars |
 | `atenetRouter.requestParking.budget` | `5s` | Maximum time the router holds a request while its actor resumes. See "Router timeouts" |
 | `atenetRouter.requestTimeout` | `60s` | agentgateway only. Timeout for each Substrate ingress API call, including actor resolution |
-| `atenetEgress.extraCredentialProviders` | `[]` | Credential providers you deploy, added after the bundled `k8s.io` provider, each `{name, address, cacheTtl}`. `name` is the host of the `ate-secret://` URIs it serves; `address` is the `host:port` the egress gateway dials over mTLS. Its serving certificate must chain to the servicedns CA. Optional `cacheTtl`, for agentgateway only, sets how long the gateway reuses a fetched credential (default `5m`; `0s` disables caching). See [egress credential injection](../../docs/guides/egress-credential-injection.md#the-plugin-api) |
+| `atenetEgress.extraCredentialProviders` | `[]` | Credential providers you deploy, added after the bundled `k8s.io` provider, each `{name, address, cacheTtl}`. `name` is the host of the `ate-secret://` URIs it serves; `address` is the `host:port` the egress gateway dials over mTLS. Its serving certificate must chain to the servicedns CA and, with agentgateway, name the host of `address`. Optional `cacheTtl`, for agentgateway only, sets how long the gateway reuses a fetched credential (default `5m`; `0s` disables caching). See [egress credential injection](../../docs/guides/egress-credential-injection.md#the-plugin-api) |
+| `atenetEgress.upstreamCABundle.configMap`, `atenetEgress.upstreamCABundle.key` | `""`, `ca.crt` | envoy only. A ConfigMap key in the release namespace with a PEM bundle that replaces the roots the egress gateway trusts for HTTPS origins. Add the public roots to the bundle if origins need them. A change to the ConfigMap reloads without a restart. See [origins signed by a private CA](../../docs/guides/egress-credential-injection.md#origins-signed-by-a-private-ca) |
 | `atenetEgress.logLevel` | `info` | agentgateway only. Egress proxy `RUST_LOG` filter, e.g. `debug` or `info,agentgateway=debug` when troubleshooting |
 
 Set `substrateReleaseName` to the substrate release's name. It defaults to
