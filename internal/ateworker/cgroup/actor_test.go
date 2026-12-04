@@ -40,6 +40,34 @@ func TestCPUMax(t *testing.T) {
 	}
 }
 
+// limitLeaf writes the caps, and max for those that are unset.
+func TestLimitLeaf(t *testing.T) {
+	for _, tc := range []struct {
+		milli, high       int64
+		wantCPU, wantHigh string
+	}{
+		{milli: 500, high: 1 << 30, wantCPU: "50000 100000", wantHigh: "1073741824"},
+		{milli: 0, high: 0, wantCPU: "max 100000", wantHigh: "max"},
+	} {
+		// A regular directory stands in for cgroupfs, which provides the files itself.
+		dir := t.TempDir()
+		for _, f := range []string{"cpu.max", "memory.high"} {
+			if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := limitLeaf(dir, tc.milli, tc.high); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "cpu.max")); string(got) != tc.wantCPU {
+			t.Errorf("limitLeaf(%d, %d): cpu.max = %q, want %q", tc.milli, tc.high, got, tc.wantCPU)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != tc.wantHigh {
+			t.Errorf("limitLeaf(%d, %d): memory.high = %q, want %q", tc.milli, tc.high, got, tc.wantHigh)
+		}
+	}
+}
+
 // A leaf left by an earlier incarnation is replaced, not reused.
 func TestOpenActorLeafReplacesALeftoverDir(t *testing.T) {
 	root := t.TempDir()

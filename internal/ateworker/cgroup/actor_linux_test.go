@@ -94,16 +94,15 @@ func TestKillActorLeaf(t *testing.T) {
 func TestOpenActorLeafReplacesALeftover(t *testing.T) {
 	roottest.Require(t, "creates cgroups")
 	root := ownCgroup(t)
-	const name = "cgroup-leftover-test"
 	for _, tc := range []struct {
 		name string
 		// leave prepares the leftover leaf and returns a func that stops
 		// anything it started.
-		leave   func(t *testing.T, leaf *ActorLeaf) func()
+		leave   func(t *testing.T, name string, leaf *ActorLeaf) func()
 		wantErr bool
 	}{{
 		name: "killed",
-		leave: func(t *testing.T, _ *ActorLeaf) func() {
+		leave: func(t *testing.T, name string, _ *ActorLeaf) func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if err := KillLeafUnder(ctx, root, name); err != nil {
@@ -113,7 +112,7 @@ func TestOpenActorLeafReplacesALeftover(t *testing.T) {
 		},
 	}, {
 		name: "busy",
-		leave: func(t *testing.T, leaf *ActorLeaf) func() {
+		leave: func(t *testing.T, _ string, leaf *ActorLeaf) func() {
 			cmd := exec.Command("sleep", "30")
 			cmd.SysProcAttr = leaf.SysProcAttr()
 			if err := cmd.Start(); err != nil {
@@ -127,11 +126,13 @@ func TestOpenActorLeafReplacesALeftover(t *testing.T) {
 		wantErr: true,
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
+			// A leaf per subtest, so one left busy cannot skip the next.
+			name := "cgroup-leftover-" + tc.name
 			leaf, err := openActorLeaf(root, name, 0, 0)
 			if err != nil {
 				t.Skipf("cannot create a cgroup here: %v", err)
 			}
-			stop := tc.leave(t, leaf)
+			stop := tc.leave(t, name, leaf)
 			_ = leaf.Close()
 			t.Cleanup(func() {
 				stop()
