@@ -673,3 +673,39 @@ func TestNetInfo(t *testing.T) {
 		t.Fatal("netinfo returned 0 interfaces")
 	}
 }
+
+func TestServeFilesystemWhiteout(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "copyright")
+	if err := os.WriteFile(target, []byte("shipped"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	call := func(method string) filesystemResponse {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		serveFilesystem(rec, httptest.NewRequest(method, "/filesystem", nil), nil, target)
+		var resp filesystemResponse
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatalf("decoding /filesystem response: %v", err)
+		}
+		return resp
+	}
+
+	if got := call(http.MethodPost); got.Error != "" || !slices.Equal(got.DeletedFiles, []string{target}) {
+		t.Fatalf("POST /filesystem = %+v, want %q in DeletedFiles", got, target)
+	}
+	if got := call(http.MethodGet); got.Error != "" || !slices.Equal(got.DeletedFiles, []string{target}) {
+		t.Fatalf("GET /filesystem after delete = %+v, want %q in DeletedFiles", got, target)
+	}
+	// If the file was missing before POST, POST fails rather than passing vacuously.
+	if got := call(http.MethodPost); got.Error == "" {
+		t.Fatalf("POST /filesystem on missing file = %+v, want error", got)
+	}
+	// If the file reappears after restore, GET fails.
+	if err := os.WriteFile(target, []byte("resurrected"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := call(http.MethodGet); got.Error == "" || len(got.DeletedFiles) != 0 {
+		t.Fatalf("GET /filesystem with resurrected file = %+v, want error", got)
+	}
+}

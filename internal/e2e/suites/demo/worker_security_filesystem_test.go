@@ -293,6 +293,7 @@ func assertWorkerFilesystem(t *testing.T, raw string) {
 			Path, Contents string
 			UID, GID, Mode uint32
 		}
+		DeletedFiles []string
 	}
 	if err := json.Unmarshal([]byte(raw), &response); err != nil {
 		t.Fatal(err)
@@ -310,5 +311,8 @@ func assertWorkerFilesystem(t *testing.T, raw string) {
 	}
 	if response.Files[0].Path == response.Files[1].Path {
 		t.Fatalf("rootfs and durable-directory checks returned the same path: %s", raw)
+	}
+	if !slices.Equal(response.DeletedFiles, []string{"/usr/share/doc/ca-certificates/copyright"}) {
+		t.Fatalf("deleted image file did not stay absent: %s", raw)
 	}
 }

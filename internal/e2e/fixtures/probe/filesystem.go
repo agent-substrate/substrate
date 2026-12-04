@@ -26,7 +26,14 @@ import (
 	"syscall"
 )
 
-const filesystemContents = "worker filesystem state"
+const (
+	filesystemContents = "worker filesystem state"
+	// deletedImageFile ships in the probe image's base layer
+	// (distroless static-debian13). Removing it creates a 0:0 overlay whiteout
+	// without CAP_MKNOD, and checking it stays absent after resume covers
+	// tarutil.createDevice restoring that whiteout.
+	deletedImageFile = "/usr/share/doc/ca-certificates/copyright"
+)
 
 var filesystemPaths = []string{
 	"/var/worker-security/owned",
@@ -42,28 +49,38 @@ type filesystemFile struct {
 }
 
 type filesystemResponse struct {
-	Files []filesystemFile `json:"files"`
-	Error string           `json:"error,omitempty"`
+	Files        []filesystemFile `json:"files"`
+	DeletedFiles []string         `json:"deletedFiles,omitempty"`
+	Error        string           `json:"error,omitempty"`
 }
 
-// filesystem creates non-root-owned files on POST and reports their actual
-// metadata on GET. The same paths survive the actor's checkpoint and restore.
+// filesystem creates non-root-owned files and deletes a lower-layer image file
+// on POST, and reports their state on GET. Both survive checkpoint and restore.
 func filesystem(w http.ResponseWriter, r *http.Request) {
+	serveFilesystem(w, r, filesystemPaths, deletedImageFile)
+}
+
+func serveFilesystem(w http.ResponseWriter, r *http.Request, paths []string, deletedPath string) {
 	response := filesystemResponse{}
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 	if r.Method == http.MethodPost {
-		for _, path := range filesystemPaths {
+		for _, path := range paths {
 			if err := initializeFilesystemFile(path); err != nil {
 				response.Error = err.Error()
 				writeJSON(w, response)
 				return
 			}
 		}
+		if err := os.Remove(deletedPath); err != nil {
+			response.Error = fmt.Sprintf("removing lower-layer file %s: %v", deletedPath, err)
+			writeJSON(w, response)
+			return
+		}
 	}
-	for _, path := range filesystemPaths {
+	for _, path := range paths {
 		file, err := readFilesystemFile(path)
 		if err != nil {
 			response.Error = err.Error()
@@ -72,6 +89,12 @@ func filesystem(w http.ResponseWriter, r *http.Request) {
 		}
 		response.Files = append(response.Files, file)
 	}
+	if err := checkImageFileDeleted(deletedPath); err != nil {
+		response.Error = err.Error()
+		writeJSON(w, response)
+		return
+	}
+	response.DeletedFiles = []string{deletedPath}
 	if r.URL.Query().Get("nonroot") == "1" {
 		if err := checkNonRootFilesystem(); err != nil {
 			response.Error = err.Error()
@@ -83,6 +106,17 @@ func filesystem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, response)
+}
+
+func checkImageFileDeleted(path string) error {
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		return fmt.Errorf("deleted lower-layer file %s still exists", path)
+	}
+	return fmt.Errorf("stat deleted lower-layer file %s: %w", path, err)
 }
 
 func initializeFilesystemFile(path string) error {
