@@ -94,3 +94,56 @@ func BenchmarkWorkersMatching(b *testing.B) {
 		cancel()
 	}
 }
+
+// BenchmarkForEachMatching times lock-free zero-copy visitor reads across
+// pinned node and narrow label buckets at production fleet sizes.
+func BenchmarkForEachMatching(b *testing.B) {
+	for _, n := range []int{1000, 10000, 60000} {
+		workers := make([]*ateapi.Worker, 0, n)
+		for i := range n {
+			w := makeWorker("ns", fmt.Sprintf("w-%d", i), 1)
+			w.NodeName = fmt.Sprintf("node-%d", i/4)
+			w.Labels = map[string]string{
+				"pool":   "p0",
+				"domain": fmt.Sprintf("d-%d", i/16),
+			}
+			workers = append(workers, w)
+		}
+		c := workercache.New(newFakeStore(workers...), time.Hour)
+		ctx, cancel := context.WithCancel(context.Background())
+		if err := c.Start(ctx); err != nil {
+			cancel()
+			b.Fatal(err)
+		}
+		targetNode := []string{fmt.Sprintf("node-%d", (n/2)/4)}
+		poolFilter := [][2]string{{"pool", "p0"}}
+		poolAndDomain := [][2]string{{"pool", "p0"}, {"domain", fmt.Sprintf("d-%d", (n/2)/16)}}
+		b.Run(fmt.Sprintf("pinned-node/n=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				count := 0
+				err := c.ForEachMatching(targetNode, poolFilter, func(*ateapi.Worker) bool {
+					count++
+					return true
+				})
+				if err != nil || count != 4 {
+					b.Fatalf("ForEachMatching() = (%d, %v), want (4, nil)", count, err)
+				}
+			}
+		})
+		b.Run(fmt.Sprintf("narrow-label/n=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				count := 0
+				err := c.ForEachMatching(nil, poolAndDomain, func(*ateapi.Worker) bool {
+					count++
+					return true
+				})
+				if err != nil || count != 16 {
+					b.Fatalf("ForEachMatching() = (%d, %v), want (16, nil)", count, err)
+				}
+			}
+		})
+		cancel()
+	}
+}

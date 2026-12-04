@@ -773,6 +773,15 @@ func TestCache_SecondaryIndices_NotReadyBeforeStart(t *testing.T) {
 	if _, err := c.WorkersMatching([]string{"node-a"}, [][2]string{{"pool", "p0"}}); err == nil {
 		t.Fatal("expected error from WorkersMatching before Start, got nil")
 	}
+	if err := c.ForEachByNode("node-a", func(*ateapi.Worker) bool { return true }); err == nil {
+		t.Fatal("expected error from ForEachByNode before Start, got nil")
+	}
+	if err := c.ForEachByLabel("pool", "p0", func(*ateapi.Worker) bool { return true }); err == nil {
+		t.Fatal("expected error from ForEachByLabel before Start, got nil")
+	}
+	if err := c.ForEachMatching([]string{"node-a"}, [][2]string{{"pool", "p0"}}, func(*ateapi.Worker) bool { return true }); err == nil {
+		t.Fatal("expected error from ForEachMatching before Start, got nil")
+	}
 }
 
 func TestCache_SecondaryIndices_Lifecycle(t *testing.T) {
@@ -982,9 +991,34 @@ func TestCache_SecondaryIndices_ConcurrentReadWrite(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					_, _ = c.WorkersByNode("node-a")
-					_, _ = c.WorkersByLabel("pool", "p0")
+					if ws, err := c.WorkersByNode("node-a"); err == nil {
+						for _, w := range ws {
+							if w.GetNodeName() != "node-a" {
+								t.Errorf("WorkersByNode(node-a) returned worker on %q", w.GetNodeName())
+							}
+						}
+					}
+					if ws, err := c.WorkersByLabel("pool", "p0"); err == nil {
+						for _, w := range ws {
+							if w.GetLabels()["pool"] != "p0" {
+								t.Errorf("WorkersByLabel(pool=p0) returned worker with pool=%q", w.GetLabels()["pool"])
+							}
+						}
+					}
 					_, _ = c.WorkersMatching([]string{"node-a"}, [][2]string{{"pool", "p0"}})
+					_ = c.ForEachByNode("node-a", func(w *ateapi.Worker) bool {
+						if w.GetNodeName() != "node-a" {
+							t.Errorf("ForEachByNode(node-a) yielded worker on %q", w.GetNodeName())
+						}
+						return true
+					})
+					_ = c.ForEachByLabel("pool", "p0", func(w *ateapi.Worker) bool {
+						if w.GetLabels()["pool"] != "p0" {
+							t.Errorf("ForEachByLabel(pool=p0) yielded worker with pool=%q", w.GetLabels()["pool"])
+						}
+						return true
+					})
+					_ = c.ForEachMatching([]string{"node-a"}, [][2]string{{"pool", "p0"}}, func(*ateapi.Worker) bool { return true })
 				}
 			}
 		}()
@@ -1005,4 +1039,83 @@ func TestCache_SecondaryIndices_ConcurrentReadWrite(t *testing.T) {
 	}, 2*time.Second)
 	close(stop)
 	wg.Wait()
+}
+
+func TestCache_ForEach_EarlyStopAndLiveStatusUpdates(t *testing.T) {
+	w1 := makeIndexedWorker("ns", "pod1", 1, "node-a", map[string]string{"pool": "p0", "domain": "d0"})
+	w2 := makeIndexedWorker("ns", "pod2", 1, "node-a", map[string]string{"pool": "p0", "domain": "d0"})
+	w3 := makeIndexedWorker("ns", "pod3", 1, "node-b", map[string]string{"pool": "p0", "domain": "d1"})
+	fs := newFakeStore(w1, w2, w3)
+	c := workercache.New(fs, time.Hour)
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// Early stop terminates iteration after the first worker.
+	visited := 0
+	if err := c.ForEachByNode("node-a", func(*ateapi.Worker) bool {
+		visited++
+		return false
+	}); err != nil {
+		t.Fatalf("ForEachByNode: %v", err)
+	}
+	if visited != 1 {
+		t.Fatalf("ForEachByNode early stop visited %d workers, want 1", visited)
+	}
+
+	visited = 0
+	if err := c.ForEachByLabel("pool", "p0", func(*ateapi.Worker) bool {
+		visited++
+		return false
+	}); err != nil {
+		t.Fatalf("ForEachByLabel: %v", err)
+	}
+	if visited != 1 {
+		t.Fatalf("ForEachByLabel early stop visited %d workers, want 1", visited)
+	}
+
+	visited = 0
+	if err := c.ForEachMatching([]string{"node-a", "node-b"}, nil, func(*ateapi.Worker) bool {
+		visited++
+		return false
+	}); err != nil {
+		t.Fatalf("ForEachMatching: %v", err)
+	}
+	if visited != 1 {
+		t.Fatalf("ForEachMatching early stop visited %d workers, want 1", visited)
+	}
+
+	// Warm all bucket snapshots, then apply a status-only update and verify
+	// visitors immediately observe the updated status.
+	_ = c.ForEachMatching([]string{"node-a"}, [][2]string{{"pool", "p0"}}, func(*ateapi.Worker) bool { return true })
+	_ = c.ForEachMatching([]string{"node-a", "node-b"}, nil, func(*ateapi.Worker) bool { return true })
+
+	w1Updated := makeIndexedWorker("ns", "pod1", 2, "node-a", map[string]string{"pool": "p0", "domain": "d0"})
+	w1Updated.Status.Allocated = &ateapi.WorkerResources{Actors: 7}
+	fs.send(store.WorkerEvent{Type: store.WorkerEventUpdated, Worker: w1Updated})
+
+	eventually(t, func() bool {
+		var got int32
+		err := c.ForEachByLabel("pool", "p0", func(w *ateapi.Worker) bool {
+			if w.GetWorkerPod() == "pod1" {
+				got = w.GetStatus().GetAllocated().GetActors()
+				return false
+			}
+			return true
+		})
+		return err == nil && got == 7
+	}, 2*time.Second)
+
+	var seenInMatching int32
+	if err := c.ForEachMatching([]string{"node-a"}, [][2]string{{"pool", "p0"}}, func(w *ateapi.Worker) bool {
+		if w.GetWorkerPod() == "pod1" {
+			seenInMatching = w.GetStatus().GetAllocated().GetActors()
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("ForEachMatching: %v", err)
+	}
+	if seenInMatching != 7 {
+		t.Fatalf("ForEachMatching observed actors=%d, want 7", seenInMatching)
+	}
 }
