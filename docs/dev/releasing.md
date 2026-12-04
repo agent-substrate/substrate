@@ -12,11 +12,36 @@ The ruleset limits tag pushes only. Anyone with write access can still publish i
 
 ## Release branches
 
-Releases should always be made from a release branch, named `release-X.Y`.
+Releases should always be made from a release branch, named `release-X.Y`. Before tagging the first release candidate, land at least one commit unique to `release-X.Y` (such as an initial branch-cut commit or a cherry-pick) so release tags do not appear in `main`'s history.
 
 ## Cut a release
 
-1. Tag the release commit and push the tag. The [`release`](../../.github/workflows/release.yaml) workflow does two things, in order:
+```mermaid
+flowchart TD
+    merge["PR merged to release-X.Y"]
+    ci["pr-workflow + upgrade-e2e"]
+    cut["cut-release.sh"]
+    images["release.yaml: images"]
+    draft["release.yaml: draft + binaries"]
+    publish["Edit notes and publish"]
+
+    merge --> ci
+    ci -->|green| cut
+    cut -->|"push vX.Y.Z[-rc.N] tag"| images
+    images --> draft
+    draft --> publish
+```
+
+1. Tag the release branch head with [`hack/release/cut-release.sh`](../../hack/release/cut-release.sh):
+
+   ```sh
+   hack/release/cut-release.sh --dry-run v1.1.0-rc.1 release-1.1   # vet only
+   hack/release/cut-release.sh v1.1.0-rc.1 release-1.1             # vet, confirm, and push tag
+   ```
+
+   The script checks that the version is `vX.Y.Z` or `vX.Y.Z-rc.N`, matches `release-X.Y`, is not an ancestor of `main`, and follows existing tag ordering without duplicating a tag or release. It refuses to reuse a tagged commit for a new release candidate or a newer patch, while allowing a final `vX.Y.Z` to tag the same commit as its `vX.Y.Z-rc.N`. It also requires completed, passing `pr-workflow` (`run-tests`, `verify`, `e2e-test`) and `upgrade-e2e` (`Upgrade e2e (gvisor)`, `Upgrade e2e (microvm)`) check suites on the branch head. After confirmation, it fetches the branch head, checks it has not moved, creates an annotated tag, and pushes it using your `git` credentials.
+
+   Pushing the tag starts the [`release`](../../.github/workflows/release.yaml) workflow, which does two things in order:
    1. The `images` job runs `ate-setup publish release-images`, which builds every release image for `linux/amd64` and `linux/arm64`, pushes it to `ghcr.io/agent-substrate/substrate/<image>:<tag>`, and then checks that every tag names the image just pushed, for both platforms. The ko images and `envoy-dataplane`, built from its Dockerfile with `docker buildx`, all cross-compile for arm64 without emulation.
    2. Once the images are verified, the `draft` job builds the `kubectl-ate` binaries with `ate-setup publish release-binaries`, then runs [`hack/release/draft-release.sh`](../../hack/release/draft-release.sh), which creates a draft release, and attaches the binaries to it. The notes cover every change since the previous `vX.Y.Z` release, say where the release images are published and link to the list below, give the command that installs them, give the steps to check and install `kubectl-ate`, and end with a list of committers. A release candidate is marked as a prerelease.
 
