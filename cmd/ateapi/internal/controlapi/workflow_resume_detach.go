@@ -152,7 +152,7 @@ func (w *ActorWorkflow) loadPinnedActor(ctx context.Context, actorRef resources.
 // state may be nil when atelet is unreachable.
 func (w *ActorWorkflow) recordDetach(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, node string, state *ateletpb.ActorSnapshotState) (*ateapi.Actor, error) {
 	applied := proto.CloneOf(actor.GetStatus())
-	if err := applyLatestDurable(ctx, applied, snapshotReportFromAtelet(state.GetLatestDurable())); err != nil {
+	if err := applyAteletResponseState(ctx, w.gates, actorRef, applied, state); err != nil {
 		return nil, apierror.Internal("atelet on node %q reported a state for Actor %s that conflicts with its record: %w", node, actorRef, err)
 	}
 	// Forget local copies only after the latest recorded generation is durable.

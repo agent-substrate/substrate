@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"testing"
 
@@ -1628,6 +1627,7 @@ func TestSuspendActor_Finalized_RecordsLocalCopyWhenKept(t *testing.T) {
 		name         string
 		state        func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState
 		wantLocality string
+		wantCrash    bool
 	}{{
 		name: "kept",
 		state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
@@ -1640,10 +1640,13 @@ func TestSuspendActor_Finalized_RecordsLocalCopyWhenKept(t *testing.T) {
 			return &ateletpb.ActorSnapshotState{LatestDurable: &ateletpb.SnapshotReport{Snapshot: req.GetSnapshot()}}
 		},
 	}, {
+		// Same generation with a different UUID is a state conflict rather than
+		// an unkept copy because LastAssignedGeneration is never reused.
 		name: "uuid mismatch",
 		state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
 			return localReport(variant(req, func(snap *ateletpb.Snapshot) { snap.SnapshotUuid = "another-snapshot" }))
 		},
+		wantCrash: true,
 	}, {
 		name: "generation mismatch",
 		state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
@@ -1682,10 +1685,23 @@ func TestSuspendActor_Finalized_RecordsLocalCopyWhenKept(t *testing.T) {
 				return nil
 			}
 
-			if _, err := w.SuspendActor(ctx, actorRef, store.Precondition{}, suspendSync); err != nil {
+			_, err := w.SuspendActor(ctx, actorRef, store.Precondition{}, suspendSync)
+			stored := mustReadActor(t, ctx, persistence, actorRef)
+			if tt.wantCrash {
+				if got := apierror.Code(err); got != codes.FailedPrecondition {
+					t.Fatalf("suspend = %v, want FailedPrecondition", err)
+				}
+				if got := stored.GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_CRASHED {
+					t.Errorf("state = %v, want CRASHED", got)
+				}
+				if got, want := stored.GetStatus().GetCrash().GetMessage(), "suspend failed: "+crashMessageSnapshotStateConflict; got != want {
+					t.Errorf("crash message = %q, want %q", got, want)
+				}
+				return
+			}
+			if err != nil {
 				t.Fatalf("suspend: %v", err)
 			}
-			stored := mustReadActor(t, ctx, persistence, actorRef)
 			if got := stored.GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
 				t.Errorf("state = %v, want SUSPENDED", got)
 			}
@@ -1698,136 +1714,6 @@ func TestSuspendActor_Finalized_RecordsLocalCopyWhenKept(t *testing.T) {
 			want := []snapshotOutcome{{generation: 1, fidelity: memory, locality: tt.wantLocality, durable: completed}}
 			if diff := cmp.Diff(want, describeSnapshots(stored.GetStatus()), cmp.AllowUnexported(snapshotOutcome{})); diff != "" {
 				t.Errorf("snapshots mismatch (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
-func TestNormalizeAndValidateSnapshotCapabilities(t *testing.T) {
-	makeTokens := func(n int) []string {
-		out := make([]string, n)
-		for i := range out {
-			out[i] = fmt.Sprintf("cap-%02d-v1", i)
-		}
-		return out
-	}
-
-	atLimit := makeTokens(64)
-	overLimitWithDups := append(slices.Clone(atLimit), atLimit[0], atLimit[1], atLimit[63])
-	maxLenToken := strings.Repeat("a", 63)
-
-	tests := []struct {
-		name    string
-		in      *ateletpb.SnapshotCapabilities
-		want    *ateapi.SnapshotCapabilities
-		wantErr bool
-	}{
-		{
-			name: "nil input returns nil",
-			in:   nil,
-			want: nil,
-		},
-		{
-			name: "empty message returns nil",
-			in:   &ateletpb.SnapshotCapabilities{},
-			want: nil,
-		},
-		{
-			name: "empty slice returns nil",
-			in:   &ateletpb.SnapshotCapabilities{Required: []string{}},
-			want: nil,
-		},
-		{
-			name: "already sorted unique tokens",
-			in:   &ateletpb.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
-			want: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
-		},
-		{
-			name: "unsorted tokens are sorted",
-			in:   &ateletpb.SnapshotCapabilities{Required: []string{"cap-c-v1", "cap-a-v1", "cap-b-v1"}},
-			want: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1", "cap-c-v1"}},
-		},
-		{
-			name: "duplicate tokens are deduplicated and sorted",
-			in:   &ateletpb.SnapshotCapabilities{Required: []string{"cap-b-v1", "cap-a-v1", "cap-b-v1"}},
-			want: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
-		},
-		{
-			name: "at maxItems bound",
-			in:   &ateletpb.SnapshotCapabilities{Required: atLimit},
-			want: &ateapi.SnapshotCapabilities{Required: atLimit},
-		},
-		{
-			name: "raw count above maxItems succeeds after deduplication",
-			in:   &ateletpb.SnapshotCapabilities{Required: overLimitWithDups},
-			want: &ateapi.SnapshotCapabilities{Required: atLimit},
-		},
-		{
-			name:    "unique count above maxItems fails",
-			in:      &ateletpb.SnapshotCapabilities{Required: makeTokens(65)},
-			wantErr: true,
-		},
-		{
-			name: "max short-name length token succeeds",
-			in:   &ateletpb.SnapshotCapabilities{Required: []string{maxLenToken}},
-			want: &ateapi.SnapshotCapabilities{Required: []string{maxLenToken}},
-		},
-		{
-			name:    "token exceeding short-name length fails",
-			in:      &ateletpb.SnapshotCapabilities{Required: []string{strings.Repeat("a", 64)}},
-			wantErr: true,
-		},
-		{
-			name:    "empty string token fails",
-			in:      &ateletpb.SnapshotCapabilities{Required: []string{""}},
-			wantErr: true,
-		},
-		{
-			name:    "invalid token format fails",
-			in:      &ateletpb.SnapshotCapabilities{Required: []string{"Bad_Token"}},
-			wantErr: true,
-		},
-		{
-			name:    "invalid token mixed with valid tokens fails",
-			in:      &ateletpb.SnapshotCapabilities{Required: []string{"cap-a-v1", "bad token"}},
-			wantErr: true,
-		},
-		{
-			name:    "duplicate invalid token still fails validation",
-			in:      &ateletpb.SnapshotCapabilities{Required: []string{"Bad_Token", "Bad_Token"}},
-			wantErr: true,
-		},
-	}
-
-	actorRef := resources.ActorRef{Atespace: "team-a", Name: "actor-1"}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var orig []string
-			if tt.in != nil {
-				orig = slices.Clone(tt.in.Required)
-			}
-
-			got, err := normalizeAndValidateSnapshotCapabilities(context.Background(), testGates, actorRef, tt.in)
-			if tt.wantErr {
-				if err == nil {
-					t.Fatalf("normalizeAndValidateSnapshotCapabilities() = (%v, nil), want error", got)
-				}
-				if got != nil {
-					t.Errorf("normalizeAndValidateSnapshotCapabilities() returned non-nil caps %v on error", got)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("normalizeAndValidateSnapshotCapabilities() unexpected error: %v", err)
-			}
-			if diff := cmp.Diff(tt.want, got, protocmp.Transform()); diff != "" {
-				t.Errorf("capabilities mismatch (-want +got):\n%s", diff)
-			}
-			if tt.want == nil && got != nil {
-				t.Errorf("got = %v, want nil", got)
-			}
-			if tt.in != nil && !slices.Equal(tt.in.Required, orig) {
-				t.Errorf("input slice mutated: got %v, want %v", tt.in.Required, orig)
 			}
 		})
 	}

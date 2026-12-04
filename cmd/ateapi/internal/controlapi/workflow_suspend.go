@@ -22,8 +22,6 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
-	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
-	"go.ate.dev/substrate/cmd/ateapi/internal/capabilities"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/ateattr"
@@ -430,28 +428,6 @@ func (w *ActorWorkflow) ensureSuspendedFinalized(ctx context.Context, actorRef r
 	w.releaseDroppedSnapshots(ctx, latestActor, storedActor)
 	dReleaseSnapshot = time.Since(t)
 	return storedActor, nil
-}
-
-// normalizeAndValidateSnapshotCapabilities converts, deduplicates, and
-// validates atelet's SnapshotCapabilities. Deduplicating before validation
-// avoids crashing an already-checkpointed actor on harmless duplicate tokens.
-func normalizeAndValidateSnapshotCapabilities(ctx context.Context, gates *preview.Gates, actorRef resources.ActorRef, in *ateletpb.SnapshotCapabilities) (*ateapi.SnapshotCapabilities, error) {
-	raw := in.GetRequired()
-	required := capabilities.Normalize(raw)
-	if len(required) == 0 {
-		return nil, nil
-	}
-	if len(required) < len(raw) {
-		slog.WarnContext(ctx, "Deduplicated snapshot capabilities returned by atelet",
-			slog.Any("actor", actorRef),
-			slog.Int("raw_count", len(raw)),
-			slog.Int("normalized_count", len(required)))
-	}
-	caps := &ateapi.SnapshotCapabilities{Required: required}
-	if errs := apivalidation.ValidateSnapshotCapabilities(ctx, gates, caps); len(errs) > 0 {
-		return nil, errs.ToAggregate()
-	}
-	return caps, nil
 }
 
 // ateletKeptLocal reports whether atelet retained this checkpoint.

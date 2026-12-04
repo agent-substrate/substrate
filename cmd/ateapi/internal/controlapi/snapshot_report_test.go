@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
@@ -666,6 +667,7 @@ func TestApplyAteletResponseState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	actorRef := resources.ActorRef{Atespace: reportAtespace, Name: "actor-1"}
 	tests := []struct {
 		name     string
 		status   *ateapi.ActorStatus
@@ -777,19 +779,32 @@ func TestApplyAteletResponseState(t *testing.T) {
 			withCaps(withDurable(t, 2, reportNode, completed), "cap-a-v1"),
 		}},
 	}, {
-		name: "capabilities other than the recorded ones are refused",
+		name: "capabilities other than the recorded ones are ignored",
 		status: &ateapi.ActorStatus{State: suspended, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
 			withCaps(withDurable(t, 2, reportNode, pending), "cap-a-v1"),
 		}},
-		state:    &ateletpb.ActorSnapshotState{LatestDurable: withReportedCaps(ateletReported(t, 2), "cap-b-v1")},
-		wantCode: codes.FailedPrecondition,
+		state: &ateletpb.ActorSnapshotState{LatestDurable: withReportedCaps(ateletReported(t, 2), "cap-b-v1")},
+		want: &ateapi.ActorStatus{State: suspended, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withCaps(withDurable(t, 2, reportNode, completed), "cap-a-v1"),
+		}},
 	}, {
-		name: "capabilities for a snapshot recorded without any are refused",
+		name: "capabilities for a snapshot recorded without any are ignored",
 		status: &ateapi.ActorStatus{State: suspended, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
 			withDurable(t, 2, reportNode, pending),
 		}},
-		state:    &ateletpb.ActorSnapshotState{LatestDurable: withReportedCaps(ateletReported(t, 2), "cap-a-v1")},
-		wantCode: codes.FailedPrecondition,
+		state: &ateletpb.ActorSnapshotState{LatestDurable: withReportedCaps(ateletReported(t, 2), "cap-a-v1")},
+		want: &ateapi.ActorStatus{State: suspended, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withDurable(t, 2, reportNode, completed),
+		}},
+	}, {
+		name: "invalid capabilities for an already-recorded snapshot are ignored",
+		status: &ateapi.ActorStatus{State: suspended, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withCaps(withDurable(t, 2, reportNode, pending), "cap-a-v1"),
+		}},
+		state: &ateletpb.ActorSnapshotState{LatestDurable: withReportedCaps(ateletReported(t, 2), "Bad_Token")},
+		want: &ateapi.ActorStatus{State: suspended, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withCaps(withDurable(t, 2, reportNode, completed), "cap-a-v1"),
+		}},
 	}, {
 		name: "two reports of a checkpoint with different capabilities are refused",
 		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
@@ -811,7 +826,16 @@ func TestApplyAteletResponseState(t *testing.T) {
 		},
 		wantCode: codes.FailedPrecondition,
 	}, {
-		name: "capabilities of a snapshot the actor does not record are ignored",
+		name: "capabilities of an unrecorded generation are ignored",
+		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withDurable(t, 2, "", pending),
+		}},
+		state: &ateletpb.ActorSnapshotState{LatestLocal: withReportedCaps(ateletReported(t, 1), "cap-a-v1")},
+		want: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withDurable(t, 2, "", pending),
+		}},
+	}, {
+		name: "a same-generation UUID mismatch is refused",
 		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
 			withDurable(t, 2, "", pending),
 		}},
@@ -820,9 +844,7 @@ func TestApplyAteletResponseState(t *testing.T) {
 			r.Snapshot.SnapshotUuid = snapName(9)
 			return r
 		}()},
-		want: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
-			withDurable(t, 2, "", pending),
-		}},
+		wantCode: codes.FailedPrecondition,
 	}, {
 		name: "invalid capabilities are refused",
 		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
@@ -841,7 +863,7 @@ func TestApplyAteletResponseState(t *testing.T) {
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := applyAteletResponseState(context.Background(), testGates, resources.ActorRef{}, tt.status, tt.state)
+			err := applyAteletResponseState(context.Background(), testGates, actorRef, tt.status, tt.state)
 			if tt.wantCode != codes.OK {
 				if got := apierror.Code(err); got != tt.wantCode {
 					t.Fatalf("applyAteletResponseState() error = %v, want code %v", err, tt.wantCode)
@@ -853,6 +875,103 @@ func TestApplyAteletResponseState(t *testing.T) {
 			}
 			if diff := cmp.Diff(tt.want, tt.status, protocmp.Transform()); diff != "" {
 				t.Errorf("status mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestNormalizeAndValidateSnapshotCapabilities(t *testing.T) {
+	makeTokens := func(n int) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = fmt.Sprintf("cap-%02d-v1", i)
+		}
+		return out
+	}
+
+	atLimit := makeTokens(64)
+	overLimitWithDups := append(slices.Clone(atLimit), atLimit[0], atLimit[1], atLimit[63])
+
+	tests := []struct {
+		name          string
+		in            *ateletpb.SnapshotCapabilities
+		want          *ateapi.SnapshotCapabilities
+		wantErr       bool
+		wantDedupWarn bool
+	}{
+		{
+			name: "nil input collapses to nil",
+			in:   nil,
+			want: nil,
+		},
+		{
+			name: "empty message collapses to nil",
+			in:   &ateletpb.SnapshotCapabilities{},
+			want: nil,
+		},
+		{
+			name: "empty slice collapses to nil",
+			in:   &ateletpb.SnapshotCapabilities{Required: []string{}},
+			want: nil,
+		},
+		{
+			name:          "deduplicates before validation including raw count over 64",
+			in:            &ateletpb.SnapshotCapabilities{Required: overLimitWithDups},
+			want:          &ateapi.SnapshotCapabilities{Required: atLimit},
+			wantDedupWarn: true,
+		},
+		{
+			name:          "duplicate invalid tokens fail without logging deduplication warning",
+			in:            &ateletpb.SnapshotCapabilities{Required: []string{"Bad_Token", "Bad_Token"}},
+			wantErr:       true,
+			wantDedupWarn: false,
+		},
+	}
+
+	actorRef := resources.ActorRef{Atespace: reportAtespace, Name: "actor-1"}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var orig []string
+			if tt.in != nil {
+				orig = slices.Clone(tt.in.Required)
+			}
+			dedupWarns := 0
+			prev := slog.Default()
+			slog.SetDefault(slog.New(slogHandlerFunc(func(r slog.Record) {
+				if r.Message == msgCapabilitiesDeduplicated {
+					dedupWarns++
+				}
+			})))
+			t.Cleanup(func() { slog.SetDefault(prev) })
+
+			got, err := normalizeAndValidateSnapshotCapabilities(context.Background(), testGates, actorRef, tt.in)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("normalizeAndValidateSnapshotCapabilities() = (%v, nil), want error", got)
+				}
+				if got != nil {
+					t.Errorf("normalizeAndValidateSnapshotCapabilities() returned non-nil caps %v on error", got)
+				}
+			} else {
+				if err != nil {
+					t.Fatalf("normalizeAndValidateSnapshotCapabilities() unexpected error: %v", err)
+				}
+				if diff := cmp.Diff(tt.want, got, protocmp.Transform()); diff != "" {
+					t.Errorf("caps mismatch (-want +got):\n%s", diff)
+				}
+				if tt.want == nil && got != nil {
+					t.Errorf("got = %v, want nil", got)
+				}
+			}
+			wantWarns := 0
+			if tt.wantDedupWarn {
+				wantWarns = 1
+			}
+			if dedupWarns != wantWarns {
+				t.Errorf("dedup warnings logged = %d, want %d", dedupWarns, wantWarns)
+			}
+			if tt.in != nil && !slices.Equal(tt.in.Required, orig) {
+				t.Errorf("input slice mutated: got %v, want %v", tt.in.Required, orig)
 			}
 		})
 	}
