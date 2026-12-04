@@ -2164,14 +2164,19 @@ func TestEnsureVolumesAttached_ReturnsPublishContext(t *testing.T) {
 	}
 }
 
-// createCountingVolumePlugin provisions volumes and counts the calls.
+// createCountingVolumePlugin provisions volumes and counts the calls. A
+// non-nil createErr fails them.
 type createCountingVolumePlugin struct {
 	volume.VolumePluginControlPlane
-	creates int
+	creates   int
+	createErr error
 }
 
 func (p *createCountingVolumePlugin) CreateVolume(ctx context.Context, req volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error) {
 	p.creates++
+	if p.createErr != nil {
+		return volume.CreateVolumeResponse{}, p.createErr
+	}
 	return volume.CreateVolumeResponse{VolumeID: "id-" + req.Name}, nil
 }
 
@@ -2190,9 +2195,8 @@ func TestEnsureVolumesCreated(t *testing.T) {
 		// provisioned starts the actor with its volume recorded and
 		// provisioned as "disk-1".
 		provisioned bool
-		// volumeTaken records the volume the plugin will create as another
-		// ExternalVolume beforehand.
-		volumeTaken bool
+		// createFails fails the plugin's CreateVolume.
+		createFails bool
 		// actorDeleted deletes the actor after the workflow read it, as a
 		// delete that won the actor lease would.
 		actorDeleted bool
@@ -2208,7 +2212,7 @@ func TestEnsureVolumesCreated(t *testing.T) {
 		{name: "suspended actor gets its volume", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, wantCreates: 1, wantVolumeID: "id-substrate-%s-data", wantRecorded: true},
 		{name: "deleting actor gets no volume", state: ateapi.ActorState_ACTOR_STATE_DELETING, wantCode: codes.FailedPrecondition},
 		{name: "provisioned volume is not created again", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, provisioned: true, wantVolumeID: "disk-1", wantRecorded: true},
-		{name: "a failed provisioning keeps the reference to the record", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, volumeTaken: true, wantCode: codes.FailedPrecondition, wantCreates: 1, wantRecorded: true},
+		{name: "a failed provisioning keeps the reference to the record", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, createFails: true, wantCode: codes.Internal, wantCreates: 1, wantRecorded: true},
 		{name: "a deleted actor leaves no record behind", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, actorDeleted: true, wantCode: codes.NotFound},
 	}
 	for _, tt := range tests {
@@ -2237,12 +2241,6 @@ func TestEnsureVolumesCreated(t *testing.T) {
 					s.ExternalVolumes[0] = recordedVolume(actor, "data")
 				})
 			}
-			if tt.volumeTaken {
-				if _, err := persistence.CreateExternalVolume(ctx, externalVolumeRecord("imported", "mock", "id-substrate-"+uid+"-data", nil)); err != nil {
-					t.Fatalf("CreateExternalVolume: %v", err)
-				}
-			}
-
 			if tt.actorDeleted {
 				if _, err := persistence.DeleteActor(ctx, actorRef, store.Precondition{}); err != nil {
 					t.Fatalf("DeleteActor: %v", err)
@@ -2250,6 +2248,9 @@ func TestEnsureVolumesCreated(t *testing.T) {
 			}
 
 			plugin := &createCountingVolumePlugin{}
+			if tt.createFails {
+				plugin.createErr = errors.New("out of capacity")
+			}
 			scLister := &fakeStorageClassLister{storageClasses: map[string]*storagev1.StorageClass{
 				"sc": {ObjectMeta: metav1.ObjectMeta{Name: "sc"}, Provisioner: "mock"},
 			}}

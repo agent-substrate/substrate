@@ -243,23 +243,6 @@ func (p *Persistence) UpdateExternalVolume(ctx context.Context, volumeRef resour
 	if commandTag.RowsAffected() == 0 {
 		return nil, store.ErrVersionConflict
 	}
-	// The key row follows status.csi: a record with no CSI volume has no key.
-	if _, err := tx.Exec(ctx, `
-		DELETE FROM external_volume_keys
-		WHERE record_atespace = $1 AND record_name = $2`, atespace, name); err != nil {
-		return nil, fmt.Errorf("deleting external volume key for %s/%s: %w", atespace, name, err)
-	}
-	if csi := dbVolume.GetStatus().GetCsi(); csi != nil {
-		_, err = tx.Exec(ctx, `
-			INSERT INTO external_volume_keys (driver_name, volume_id, record_atespace, record_name)
-			VALUES ($1, $2, $3, $4)`, csi.GetDriverName(), csi.GetVolumeId(), atespace, name)
-		if err != nil {
-			if isUniqueViolation(err) {
-				return nil, store.ErrVolumeRegistered
-			}
-			return nil, fmt.Errorf("inserting external volume key for %s/%s: %w", atespace, name, err)
-		}
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("committing external volume update %s/%s: %w", atespace, name, err)
 	}

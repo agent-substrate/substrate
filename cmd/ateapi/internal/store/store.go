@@ -198,9 +198,7 @@ type Interface interface {
 
 	// UpdateExternalVolume performs a read-modify-write on the external volume
 	// addressed by volumeRef, as UpdateTag does on a tag, and returns the
-	// stored resource. Both precondition guards are required. Besides
-	// UpdateTag's errors, it returns ErrVolumeRegistered if another external
-	// volume already names the same status.csi driver_name and volume_id.
+	// stored resource. Both precondition guards are required.
 	UpdateExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition, mutate func(toUpdate *ateapi.ExternalVolume) error) (*ateapi.ExternalVolume, error)
 
 	// Deletes an external volume record and returns it. Returns ErrNotFound if
