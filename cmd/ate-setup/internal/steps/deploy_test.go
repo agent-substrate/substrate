@@ -649,3 +649,43 @@ func TestDeployChecksEgressUpstreamCABundleFirst(t *testing.T) {
 		})
 	}
 }
+
+// deploy ate-system checks --component patches before its first API call.
+func TestDeployAteSystemChecksComponentsFirst(t *testing.T) {
+	silenceStepLog(t)
+	for _, tc := range []struct {
+		name    string
+		backend string
+		target  [2]string
+		wantErr string
+	}{
+		{name: "misspelled target", backend: config.StorageBackendGCS, target: [2]string{"Deployment", "ate-api-srever"}, wantErr: "matches no control plane resource"},
+		{name: "in-tree image under external", backend: config.StorageBackendExternal, target: [2]string{"DaemonSet", "atelet"}, wantErr: "still runs the in-tree image"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cs := fake.NewClientset()
+			cs.PrependReactor("*", "*", func(action ktesting.Action) (bool, runtime.Object, error) {
+				return true, nil, errors.New("unexpected API call")
+			})
+			e := &Env{
+				Cfg: &config.Config{
+					Root:                   repoRoot(t),
+					Kind:                   true,
+					Router:                 config.RouterEnvoy,
+					CredentialProviderJSON: `{"enabled":false}`,
+					SnapshotLocation:       "gs://example-bucket/",
+					StorageBackend:         tc.backend,
+					Components:             []string{providerImageComponent(t, tc.target)},
+				},
+				Kube: kube.NewFromClients(nil, cs, nil, cs.Discovery()),
+			}
+			err := e.DeployAteSystem(t.Context(), DeployOptions{SetupCSI: "none", SandboxClasses: "gvisor"})
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("DeployAteSystem() = %v, want an error containing %q", err, tc.wantErr)
+			}
+			if got := len(cs.Actions()); got != 0 {
+				t.Errorf("DeployAteSystem() made %d API calls before the component check failed, want 0", got)
+			}
+		})
+	}
+}
