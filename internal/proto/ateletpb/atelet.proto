@@ -885,16 +885,15 @@ message SecurityContext {
   // +k8s:minimum=0
   optional int32 run_as_group = 3;
 
+  // supplemental_groups are the supplementary groups of the process. Once
+  // run_as_user, run_as_group or supplemental_groups is set, the image's
+  // /etc/group adds none.
+  //
   // +k8s:optional
   // +k8s:maxItems=64 # matches the template's supplemental_groups bound
   // +k8s:listType=set
   // +k8s:eachVal=+k8s:minimum=0
   repeated int32 supplemental_groups = 4;
-
-  // run_as_non_root fails Run and Restore when the resolved uid is 0.
-  //
-  // +k8s:optional
-  bool run_as_non_root = 5;
 }
 
 // Capabilities adjusts a container's Linux capabilities relative to the default

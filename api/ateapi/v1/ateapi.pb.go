@@ -4203,8 +4203,6 @@ func (x *Container) GetResources() *ResourceRequirements {
 
 // SecurityContext holds security settings for a container's process,
 // modeled on the Kubernetes securityContext.
-//
-// +k8s:customValidation # run_as_non_root forbids run_as_user 0
 type SecurityContext struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// capabilities adjusts the Linux capabilities of the container's process.
@@ -4214,9 +4212,9 @@ type SecurityContext struct {
 	// run_as_user is the uid the container's process runs as. `0` is root. The
 	// image's `USER` is ignored, including any group it names.
 	//
-	// The uid takes its login group from the image's `/etc/passwd` and its
-	// memberships from `/etc/group`, or gid 0 without a passwd entry. A non-zero
-	// uid starts with no effective capabilities.
+	// The uid takes its login group from the image's `/etc/passwd`, or gid 0
+	// without a passwd entry. A non-zero uid starts with no effective
+	// capabilities.
 	//
 	// +k8s:optional
 	// +k8s:minimum=0
@@ -4225,27 +4223,25 @@ type SecurityContext struct {
 	// the group the image's `USER` or `run_as_user` would give it.
 	//
 	// Without `run_as_user`, the uid still comes from the image's `USER`, or is
-	// 0 when the image sets none. As in Kubernetes, the uid keeps its
-	// memberships from the image's `/etc/group`.
+	// 0 when the image sets none.
 	//
 	// +k8s:optional
 	// +k8s:minimum=0
 	RunAsGroup *int32 `protobuf:"varint,3,opt,name=run_as_group,json=runAsGroup,proto3,oneof" json:"run_as_group,omitempty"`
-	// supplemental_groups are gids added to the supplementary groups of the
-	// container's process.
+	// supplemental_groups are the supplementary groups of the container's
+	// process.
+	//
+	// Once `run_as_user`, `run_as_group` or `supplemental_groups` is set, the
+	// process has only these supplementary groups: the image's `/etc/group` adds
+	// none, as with the Kubernetes `Strict` supplemental groups policy.
 	//
 	// +k8s:optional
 	// +k8s:maxItems=64
 	// +k8s:listType=set
 	// +k8s:eachVal=+k8s:minimum=0
 	SupplementalGroups []int32 `protobuf:"varint,4,rep,packed,name=supplemental_groups,json=supplementalGroups,proto3" json:"supplemental_groups,omitempty"`
-	// run_as_non_root, if true, fails Run and Restore when the container's
-	// process would run as uid 0. It cannot be combined with `run_as_user` 0.
-	//
-	// +k8s:optional
-	RunAsNonRoot  bool `protobuf:"varint,5,opt,name=run_as_non_root,json=runAsNonRoot,proto3" json:"run_as_non_root,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *SecurityContext) Reset() {
@@ -4304,13 +4300,6 @@ func (x *SecurityContext) GetSupplementalGroups() []int32 {
 		return x.SupplementalGroups
 	}
 	return nil
-}
-
-func (x *SecurityContext) GetRunAsNonRoot() bool {
-	if x != nil {
-		return x.RunAsNonRoot
-	}
-	return false
 }
 
 // Capabilities adjusts a container's Linux capabilities relative to the
@@ -12282,14 +12271,13 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\fwakeup_probe\x18\x06 \x01(\v2 .substrate.ateapi.v1.WakeupProbeR\vwakeupProbe\x12E\n" +
 	"\rvolume_mounts\x18\a \x03(\v2 .substrate.ateapi.v1.VolumeMountR\fvolumeMounts\x12O\n" +
 	"\x10security_context\x18\b \x01(\v2$.substrate.ateapi.v1.SecurityContextR\x0fsecurityContext\x12G\n" +
-	"\tresources\x18\t \x01(\v2).substrate.ateapi.v1.ResourceRequirementsR\tresources\"\x9d\x02\n" +
+	"\tresources\x18\t \x01(\v2).substrate.ateapi.v1.ResourceRequirementsR\tresources\"\xf6\x01\n" +
 	"\x0fSecurityContext\x12E\n" +
 	"\fcapabilities\x18\x01 \x01(\v2!.substrate.ateapi.v1.CapabilitiesR\fcapabilities\x12#\n" +
 	"\vrun_as_user\x18\x02 \x01(\x05H\x00R\trunAsUser\x88\x01\x01\x12%\n" +
 	"\frun_as_group\x18\x03 \x01(\x05H\x01R\n" +
 	"runAsGroup\x88\x01\x01\x12/\n" +
-	"\x13supplemental_groups\x18\x04 \x03(\x05R\x12supplementalGroups\x12%\n" +
-	"\x0frun_as_non_root\x18\x05 \x01(\bR\frunAsNonRootB\x0e\n" +
+	"\x13supplemental_groups\x18\x04 \x03(\x05R\x12supplementalGroupsB\x0e\n" +
 	"\f_run_as_userB\x0f\n" +
 	"\r_run_as_group\"4\n" +
 	"\fCapabilities\x12\x10\n" +

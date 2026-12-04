@@ -1743,8 +1743,6 @@ message Container {
 
 // SecurityContext holds security settings for a container's process,
 // modeled on the Kubernetes securityContext.
-//
-// +k8s:customValidation # run_as_non_root forbids run_as_user 0
 message SecurityContext {
   // capabilities adjusts the Linux capabilities of the container's process.
   //
@@ -1754,9 +1752,9 @@ message SecurityContext {
   // run_as_user is the uid the container's process runs as. `0` is root. The
   // image's `USER` is ignored, including any group it names.
   //
-  // The uid takes its login group from the image's `/etc/passwd` and its
-  // memberships from `/etc/group`, or gid 0 without a passwd entry. A non-zero
-  // uid starts with no effective capabilities.
+  // The uid takes its login group from the image's `/etc/passwd`, or gid 0
+  // without a passwd entry. A non-zero uid starts with no effective
+  // capabilities.
   //
   // +k8s:optional
   // +k8s:minimum=0
@@ -1766,27 +1764,24 @@ message SecurityContext {
   // the group the image's `USER` or `run_as_user` would give it.
   //
   // Without `run_as_user`, the uid still comes from the image's `USER`, or is
-  // 0 when the image sets none. As in Kubernetes, the uid keeps its
-  // memberships from the image's `/etc/group`.
+  // 0 when the image sets none.
   //
   // +k8s:optional
   // +k8s:minimum=0
   optional int32 run_as_group = 3;
 
-  // supplemental_groups are gids added to the supplementary groups of the
-  // container's process.
+  // supplemental_groups are the supplementary groups of the container's
+  // process.
+  //
+  // Once `run_as_user`, `run_as_group` or `supplemental_groups` is set, the
+  // process has only these supplementary groups: the image's `/etc/group` adds
+  // none, as with the Kubernetes `Strict` supplemental groups policy.
   //
   // +k8s:optional
   // +k8s:maxItems=64
   // +k8s:listType=set
   // +k8s:eachVal=+k8s:minimum=0
   repeated int32 supplemental_groups = 4;
-
-  // run_as_non_root, if true, fails Run and Restore when the container's
-  // process would run as uid 0. It cannot be combined with `run_as_user` 0.
-  //
-  // +k8s:optional
-  bool run_as_non_root = 5;
 }
 
 // Capabilities adjusts a container's Linux capabilities relative to the

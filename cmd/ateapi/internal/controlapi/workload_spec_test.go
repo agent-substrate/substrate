@@ -512,7 +512,6 @@ func TestWorkloadSpecFromActorTemplatePropagatesSecurityContext(t *testing.T) {
 					RunAsUser:          proto.Int32(1000),
 					RunAsGroup:         proto.Int32(0),
 					SupplementalGroups: []int32{4000},
-					RunAsNonRoot:       true,
 				},
 			},
 			{
@@ -554,7 +553,6 @@ func TestWorkloadSpecFromActorTemplatePropagatesSecurityContext(t *testing.T) {
 					RunAsUser:          proto.Int32(1000),
 					RunAsGroup:         proto.Int32(0),
 					SupplementalGroups: []int32{4000},
-					RunAsNonRoot:       true,
 				},
 			},
 			{

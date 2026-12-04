@@ -227,7 +227,6 @@ func toAteletSecurityContext(in *ateapi.SecurityContext) *ateletpb.SecurityConte
 		RunAsUser:          in.RunAsUser,
 		RunAsGroup:         in.RunAsGroup,
 		SupplementalGroups: in.GetSupplementalGroups(),
-		RunAsNonRoot:       in.GetRunAsNonRoot(),
 	}
 	if caps := in.GetCapabilities(); len(caps.GetAdd()) > 0 || len(caps.GetDrop()) > 0 {
 		out.Capabilities = &ateletpb.Capabilities{

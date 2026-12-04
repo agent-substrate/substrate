@@ -781,7 +781,6 @@ func TestValidateActorTemplate(t *testing.T) {
 				RunAsUser:          proto.Int32(1000),
 				RunAsGroup:         proto.Int32(3000),
 				SupplementalGroups: []int32{3000, 2147483647},
-				RunAsNonRoot:       true,
 			}
 		},
 	}, {
@@ -815,12 +814,6 @@ func TestValidateActorTemplate(t *testing.T) {
 			tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{SupplementalGroups: groups}
 		},
 		want: field.ErrorList{field.TooMany(field.NewPath("containers").Index(0).Child("security_context", "supplemental_groups"), 65, 64).WithOrigin("maxItems")},
-	}, {
-		name: "run_as_non_root with run_as_user 0",
-		mutate: func(tmpl *ateapi.ActorTemplate) {
-			tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{RunAsUser: proto.Int32(0), RunAsNonRoot: true}
-		},
-		want: field.ErrorList{field.Invalid(field.NewPath("containers").Index(0).Child("security_context", "run_as_user"), nil, "")},
 	}, {
 		name: "valid wakeup probe",
 		mutate: func(tmpl *ateapi.ActorTemplate) {

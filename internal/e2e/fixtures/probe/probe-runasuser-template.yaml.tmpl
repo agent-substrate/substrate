@@ -32,7 +32,6 @@ containers:
     runAsUser: 65532
     runAsGroup: 3000
     supplementalGroups: [4000]
-    runAsNonRoot: true
   wakeupProbe:
     httpGet:
       path: /healthz

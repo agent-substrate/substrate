@@ -276,9 +276,8 @@ func TestPrepareOCIBundlesFillsContainerSpec(t *testing.T) {
 }
 
 // TestPrepareOCIBundlesResolvesUsers pins that a container runs as its image's
-// USER or runAsUser, resolved against the image's own passwd and group files;
-// a USER the image cannot resolve fails the run, and so does runAsNonRoot on an
-// image without USER.
+// USER or runAsUser, resolved against the image's own passwd and group files,
+// and that a USER the image cannot resolve fails the run.
 func TestPrepareOCIBundlesResolvesUsers(t *testing.T) {
 	useTempNodeDirs(t)
 	host := imageVolumeTestRegistry(t)
@@ -315,17 +314,10 @@ func TestPrepareOCIBundlesResolvesUsers(t *testing.T) {
 	if err != nil {
 		t.Fatalf("prepareOCIBundles with runAsUser: %v", err)
 	}
+	// The template sets the identity, so the image's /etc/group adds no groups.
+	want = &ateworkerpb.ProcessUser{Uid: 65532, Gid: 65532}
 	if diff := cmp.Diff(want, got[0].GetUser(), protocmp.Transform()); diff != "" {
 		t.Errorf("runAsUser on an image without USER: user mismatch (-want +got):\n%s", diff)
-	}
-
-	spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{
-		Name:            "app",
-		Image:           root,
-		SecurityContext: &ateletpb.SecurityContext{RunAsNonRoot: true},
-	}}}
-	if _, err := s.prepareOCIBundles(t.Context(), "actor-uid-4", spec); err == nil {
-		t.Error("prepareOCIBundles succeeded with runAsNonRoot on an image without USER, want an error")
 	}
 }
 

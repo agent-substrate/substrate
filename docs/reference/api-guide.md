@@ -353,20 +353,20 @@ The process starts in the image's `WORKDIR`, or in `/` when the image sets none.
 
 ### Container User (`securityContext.runAsUser`)
 
-These fields override the image's `USER`, resolved against the image's `/etc/passwd` and `/etc/group` as above. Ids are from 0 to 2147483647.
+These fields override the image's `USER`. Ids are from 0 to 2147483647.
+
+Once any of them is set, the process's supplementary groups are only `supplementalGroups`: the image's `/etc/group` adds none, as with the Kubernetes `Strict` supplemental groups policy. A container that sets none of them keeps the image's group memberships, as above.
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `securityContext.runAsUser` | `int32` | Optional. Process uid (`0` is root). Replaces the image's `USER` and its group, taking its login group and `/etc/group` memberships (or gid 0 without a passwd entry). |
-| `securityContext.runAsGroup` | `int32` | Optional. Primary gid. Unlike a group in the image's `USER`, it keeps the uid's `/etc/group` memberships, as in Kubernetes. |
-| `securityContext.supplementalGroups` | `[]int32` | Optional. Up to 64 gids added to the supplementary groups. |
-| `securityContext.runAsNonRoot` | `bool` | Optional. Fails `Run`/`Restore` on uid 0, and rejects `runAsUser: 0` at admission. |
+| `securityContext.runAsUser` | `int32` | Optional. Process uid (`0` is root). Replaces the image's `USER` and its group. The primary gid is the uid's login group in `/etc/passwd`, or 0 without an entry. |
+| `securityContext.runAsGroup` | `int32` | Optional. Primary gid. |
+| `securityContext.supplementalGroups` | `[]int32` | Optional. Up to 64 supplementary gids. |
 
 ```yaml
 securityContext:
   runAsUser: 1000
   runAsGroup: 1000
-  runAsNonRoot: true
 ```
 
 ### Container Capabilities (`securityContext.capabilities`)

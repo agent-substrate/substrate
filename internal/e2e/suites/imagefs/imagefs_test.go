@@ -215,8 +215,7 @@ const (
 
 // TestTemplateUserOverridesImageUser asserts that an ActorTemplate's
 // securityContext runs an image whose USER is root as the uid, primary group
-// and supplementary groups the template sets, with no effective capabilities,
-// and that runAsNonRoot admits that identity.
+// and supplementary groups the template sets, with no effective capabilities.
 //
 // The golden bake runs the probe as that identity and binds :80, and the actor
 // resumes from that golden snapshot. It runs against whichever sandbox class
@@ -261,7 +260,7 @@ func TestTemplateUserOverridesImageUser(t *testing.T) {
 		t.Errorf("process runs as %d:%d, want %d:%d from runAsUser and runAsGroup", got.UID, got.GID, nonrootID, runAsGroup)
 	}
 	// Linux may list the primary group among the supplementary ones. The
-	// image's /etc/group lists 65532 in no other group.
+	// template sets the groups, so the image's /etc/group adds none.
 	if !slices.Contains(got.Groups, supplementalGroup) || slices.ContainsFunc(got.Groups, func(g int) bool { return g != runAsGroup && g != supplementalGroup }) {
 		t.Errorf("supplementary groups = %v, want %d and at most %d besides", got.Groups, supplementalGroup, runAsGroup)
 	}
