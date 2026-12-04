@@ -18,12 +18,17 @@
 # its data plane, and the e2e values in hack/e2e-chart-values on top. As in the e2e job of
 # pr-workflow, the full suites run with the preview gates off and on, on
 # gVisor and on microVM, here with both data planes.
+#
+# The jobs run post-merge (push to main or release-*), on the weekly
+# schedule, and on demand. Pre-submit, they run only for release-* branches,
+# as the agentgateway e2e jobs of pr-workflow. helm-verify lints and unit
+# tests the charts on every PR.
 name: helm-e2e
 on:
-  pull_request:
-  merge_group:
   push:
     branches: [main, 'release-[0-9]+.[0-9]+']
+  pull_request:
+    branches: ['release-[0-9]+.[0-9]+']
   schedule:
   - cron: '23 5 * * 1'
   workflow_dispatch:
@@ -191,13 +196,3 @@ jobs:
           echo "=== logs: ${p} ==="
           kubectl --context kind-kind logs -n ate-system "${p}" --all-containers --tail=300 || true
         done
-  # The check to require, so the branch rules don't list each job. Passes only
-  # when every job passed.
-  helm-e2e-test:
-    needs: helm-e2e
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-    - name: Require every helm-e2e job to pass
-      run: test "${{ needs.helm-e2e.result }}" = success
