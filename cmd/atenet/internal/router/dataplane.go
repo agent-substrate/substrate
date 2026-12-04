@@ -130,7 +130,9 @@ func (s *RouterServer) newEnvoyXdsServer(ctx context.Context, parkCfg ingress.Pa
 	xdsSrv.SetIngressCache(ingressCache, s.cfg.IngressCache)
 	slog.InfoContext(ctx, "Ingress cache", slog.Bool("enabled", ingressCache),
 		slog.Duration("ttl", s.cfg.IngressCache.TTL),
-		slog.Int("max_cached_actors", s.cfg.IngressCache.MaxCachedActors))
+		slog.Int("max_cached_actors", s.cfg.IngressCache.MaxCachedActors),
+		slog.Int("max_body_bytes", s.cfg.IngressCache.MaxBodyBytes),
+		slog.Duration("body_buffer_timeout", s.cfg.IngressCache.BodyBufferTimeout))
 
 	// The snapshot is a pure function of the configuration applied above, so it
 	// is built exactly once; an Envoy that connects later is served from the

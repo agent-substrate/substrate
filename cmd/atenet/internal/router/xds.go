@@ -152,6 +152,17 @@ const (
 	DefaultIngressCacheTTL = 5 * time.Second
 	// DefaultIngressCacheMaxCachedActors is --ingress-cache-max-cached-actors's default.
 	DefaultIngressCacheMaxCachedActors = 10000
+	// DefaultIngressCacheMaxBodyBytes is --ingress-cache-max-body-bytes's
+	// default, which leaves body caching off.
+	DefaultIngressCacheMaxBodyBytes = 0
+	// MaxIngressCacheBodyBytes is the most --ingress-cache-max-body-bytes can
+	// be: Envoy's default per_connection_buffer_limit_bytes. The body is
+	// buffered before the cached route's request_body_buffer_limit applies,
+	// and Envoy stops reading a body at that limit, so a larger one would
+	// never be buffered whole.
+	MaxIngressCacheBodyBytes = 1 << 20
+	// DefaultIngressCacheBodyBufferTimeout is --ingress-cache-body-buffer-timeout's default.
+	DefaultIngressCacheBodyBufferTimeout = 10 * time.Millisecond
 
 	// The ingress-cache dynamic module sets this dynamic metadata on a cache hit
 	// so route selection picks the route that disables ext_proc. Clients can't
@@ -159,6 +170,10 @@ const (
 	cacheHitMetadataNamespace = "ate.ingress_cache"
 	cacheHitMetadataKey       = "hit"
 	cacheHitMetadataValue     = "true"
+
+	// ingressCacheReplayHeader marks a stream the ingress-cache filter
+	// recreated to replay a request through ext_proc.
+	ingressCacheReplayHeader = "x-ate-ingress-cache-replay"
 )
 
 // defaultExtProcMessageTimeout is Envoy's per-message ext_proc response timeout
@@ -470,6 +485,13 @@ type IngressCacheConfig struct {
 	// MaxCachedActors is the most actors cached per Envoy worker thread. Each
 	// thread has its own cache.
 	MaxCachedActors int
+	// MaxBodyBytes is the largest request body buffered so that a stale cache
+	// hit can be replayed. With 0, requests with a body skip the cache.
+	MaxBodyBytes int
+	// BodyBufferTimeout is how long a cache hit waits for its request body
+	// before the request goes through ext_proc. It's a whole number of
+	// milliseconds.
+	BodyBufferTimeout time.Duration
 }
 
 // validate checks the flags cfg comes from.
@@ -479,6 +501,12 @@ func (cfg IngressCacheConfig) validate() error {
 	}
 	if cfg.MaxCachedActors < 1 {
 		return fmt.Errorf("--ingress-cache-max-cached-actors must be at least 1, got %d", cfg.MaxCachedActors)
+	}
+	if cfg.MaxBodyBytes < 0 || cfg.MaxBodyBytes > MaxIngressCacheBodyBytes {
+		return fmt.Errorf("--ingress-cache-max-body-bytes must be between 0 and %d, got %d", MaxIngressCacheBodyBytes, cfg.MaxBodyBytes)
+	}
+	if cfg.BodyBufferTimeout < 0 || cfg.BodyBufferTimeout%time.Millisecond != 0 || (cfg.MaxBodyBytes > 0 && cfg.BodyBufferTimeout == 0) {
+		return fmt.Errorf("--ingress-cache-body-buffer-timeout must be a non-negative whole number of milliseconds, and at least 1ms with --ingress-cache-max-body-bytes set, got %s", cfg.BodyBufferTimeout)
 	}
 	return nil
 }
@@ -500,11 +528,15 @@ func (x *XdsServer) SetIngressCache(enabled bool, cfg IngressCacheConfig) {
 // Envoy passes a StringValue to the module without the wrapper.
 func (x *XdsServer) ingressCacheFilterConfig() *anypb.Any {
 	cfg, err := json.Marshal(struct {
-		CacheTTLSeconds int64 `json:"cache_ttl_seconds"`
-		MaxCachedActors int   `json:"max_cached_actors"`
+		CacheTTLSeconds     int64 `json:"cache_ttl_seconds"`
+		MaxCachedActors     int   `json:"max_cached_actors"`
+		MaxCachedBodyBytes  int   `json:"max_cached_body_bytes"`
+		BodyBufferTimeoutMs int64 `json:"body_buffer_timeout_ms"`
 	}{
-		CacheTTLSeconds: int64(x.ingressCacheConfig.TTL / time.Second),
-		MaxCachedActors: x.ingressCacheConfig.MaxCachedActors,
+		CacheTTLSeconds:     int64(x.ingressCacheConfig.TTL / time.Second),
+		MaxCachedActors:     x.ingressCacheConfig.MaxCachedActors,
+		MaxCachedBodyBytes:  x.ingressCacheConfig.MaxBodyBytes,
+		BodyBufferTimeoutMs: int64(x.ingressCacheConfig.BodyBufferTimeout / time.Millisecond),
 	})
 	if err != nil {
 		panic(fmt.Sprintf("marshaling the ingress-cache filter config: %v", err))
@@ -1142,6 +1174,9 @@ func (x *XdsServer) withCachedRoute(r *routev3.Route) []*routev3.Route {
 	if !x.ingressCache {
 		return []*routev3.Route{r}
 	}
+	// The filter removes the replay header from every request. Removing it on
+	// both routes too keeps it from an actor whatever the filter does.
+	r.RequestHeadersToRemove = append(r.RequestHeadersToRemove, ingressCacheReplayHeader)
 	cached := proto.Clone(r).(*routev3.Route)
 	cached.Match.DynamicMetadata = []*matcherv3.MetadataMatcher{{
 		Filter: cacheHitMetadataNamespace,
@@ -1162,6 +1197,16 @@ func (x *XdsServer) withCachedRoute(r *routev3.Route) []*routev3.Route {
 				Disabled: true,
 			},
 		}),
+	}
+	if limit := x.ingressCacheConfig.MaxBodyBytes; limit > 0 {
+		// The router keeps a request body, up to RequestBodyBufferLimit, only
+		// if it may have to send it again. An internal redirect policy makes
+		// it do so, and with no redirects allowed a 3xx still passes through.
+		// The ingress-cache filter replays the kept body with recreate_stream.
+		cached.RequestBodyBufferLimit = wrapperspb.UInt64(uint64(limit))
+		cached.GetRoute().InternalRedirectPolicy = &routev3.InternalRedirectPolicy{
+			MaxInternalRedirects: wrapperspb.UInt32(0),
+		}
 	}
 	return []*routev3.Route{cached, r}
 }

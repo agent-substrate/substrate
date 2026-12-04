@@ -1429,6 +1429,7 @@ func TestXdsServer_BuildRoutes_EndpointCachedRoute(t *testing.T) {
 	if !extProcPerRoute.GetDisabled() {
 		t.Errorf("cached route ExtProcPerRoute disabled = false, want true")
 	}
+	checkReplayBuffer(t, cachedRoute, 0)
 
 	fallbackRoute := routes[1]
 	if fallbackRoute.GetMatch().GetPrefix() != "/" {
@@ -1440,6 +1441,36 @@ func TestXdsServer_BuildRoutes_EndpointCachedRoute(t *testing.T) {
 	if _, exists := fallbackRoute.GetTypedPerFilterConfig()[httpExtProcFilterName]; exists {
 		t.Errorf("fallback route should not have per-filter config for %q", httpExtProcFilterName)
 	}
+	checkReplayBuffer(t, fallbackRoute, 0)
+	for _, r := range routes {
+		if got := r.GetRequestHeadersToRemove(); !slices.Contains(got, ingressCacheReplayHeader) {
+			t.Errorf("route removes %v, want %q included", got, ingressCacheReplayHeader)
+		}
+	}
+
+	// Only the cached route keeps the request body for a replay.
+	bodyCfg := defaultIngressCacheConfig
+	bodyCfg.MaxBodyBytes = 4096
+	x.SetIngressCache(true, bodyCfg)
+	routes = x.buildRoutes().GetVirtualHosts()[0].GetRoutes()
+	checkReplayBuffer(t, routes[0], 4096)
+	checkReplayBuffer(t, routes[1], 0)
+}
+
+// checkReplayBuffer checks that r keeps request bodies of up to limit bytes for
+// a replay without following redirects, or doesn't keep them if limit is 0.
+func checkReplayBuffer(t *testing.T, r *routev3.Route, limit uint64) {
+	t.Helper()
+	gotLimit, policy := r.GetRequestBodyBufferLimit(), r.GetRoute().GetInternalRedirectPolicy()
+	if limit == 0 {
+		if gotLimit != nil || policy != nil {
+			t.Errorf("route to %q: request_body_buffer_limit = %v, internal_redirect_policy = %v, want neither", r.GetRoute().GetCluster(), gotLimit, policy)
+		}
+		return
+	}
+	if gotLimit.GetValue() != limit || policy.GetMaxInternalRedirects() == nil || policy.GetMaxInternalRedirects().GetValue() != 0 {
+		t.Errorf("route to %q: request_body_buffer_limit = %v, internal_redirect_policy = %v, want %d and max_internal_redirects 0", r.GetRoute().GetCluster(), gotLimit, policy, limit)
+	}
 }
 
 // TestXdsServer_BuildHcm_IngressCacheFilter verifies that, with the ingress
@@ -1447,7 +1478,7 @@ func TestXdsServer_BuildRoutes_EndpointCachedRoute(t *testing.T) {
 // ext_proc in HCM.
 func TestXdsServer_BuildHcm_IngressCacheFilter(t *testing.T) {
 	x := NewXdsServer(18000)
-	x.SetIngressCache(true, IngressCacheConfig{TTL: 30 * time.Second, MaxCachedActors: 500})
+	x.SetIngressCache(true, IngressCacheConfig{TTL: 30 * time.Second, MaxCachedActors: 500, MaxBodyBytes: 8192, BodyBufferTimeout: 15 * time.Millisecond})
 	hcmAny := x.buildHcm("test_prefix", false)
 	hcm := &hcmv3.HttpConnectionManager{}
 	if err := hcmAny.UnmarshalTo(hcm); err != nil {
@@ -1492,7 +1523,7 @@ func TestXdsServer_BuildHcm_IngressCacheFilter(t *testing.T) {
 	if err := dmConfig.GetFilterConfig().UnmarshalTo(filterConfig); err != nil {
 		t.Fatalf("failed to unmarshal filter config: %v", err)
 	}
-	if got, want := filterConfig.GetValue(), `{"cache_ttl_seconds":30,"max_cached_actors":500}`; got != want {
+	if got, want := filterConfig.GetValue(), `{"cache_ttl_seconds":30,"max_cached_actors":500,"max_cached_body_bytes":8192,"body_buffer_timeout_ms":15}`; got != want {
 		t.Errorf("filter config = %s, want %s", got, want)
 	}
 }
@@ -1504,9 +1535,16 @@ func TestIngressCacheConfigValidate(t *testing.T) {
 		wantErr string // substring; empty means valid
 	}{
 		{name: "defaults", cfg: defaultIngressCacheConfig},
+		{name: "max body bytes at the limit", cfg: IngressCacheConfig{TTL: time.Second, MaxCachedActors: 1, MaxBodyBytes: MaxIngressCacheBodyBytes, BodyBufferTimeout: time.Millisecond}},
+		{name: "zero body buffer timeout without body caching", cfg: IngressCacheConfig{TTL: time.Second, MaxCachedActors: 1}},
 		{name: "zero TTL", cfg: IngressCacheConfig{TTL: 0, MaxCachedActors: 1}, wantErr: "--ingress-cache-ttl"},
 		{name: "fractional TTL", cfg: IngressCacheConfig{TTL: 1500 * time.Millisecond, MaxCachedActors: 1}, wantErr: "--ingress-cache-ttl"},
 		{name: "zero max cached actors", cfg: IngressCacheConfig{TTL: time.Second, MaxCachedActors: 0}, wantErr: "--ingress-cache-max-cached-actors"},
+		{name: "negative max body bytes", cfg: IngressCacheConfig{TTL: time.Second, MaxCachedActors: 1, MaxBodyBytes: -1}, wantErr: "--ingress-cache-max-body-bytes"},
+		{name: "max body bytes over the limit", cfg: IngressCacheConfig{TTL: time.Second, MaxCachedActors: 1, MaxBodyBytes: MaxIngressCacheBodyBytes + 1}, wantErr: "--ingress-cache-max-body-bytes"},
+		{name: "negative body buffer timeout", cfg: IngressCacheConfig{TTL: time.Second, MaxCachedActors: 1, BodyBufferTimeout: -time.Millisecond}, wantErr: "--ingress-cache-body-buffer-timeout"},
+		{name: "fractional body buffer timeout", cfg: IngressCacheConfig{TTL: time.Second, MaxCachedActors: 1, BodyBufferTimeout: 1500 * time.Microsecond}, wantErr: "--ingress-cache-body-buffer-timeout"},
+		{name: "zero body buffer timeout with body caching", cfg: IngressCacheConfig{TTL: time.Second, MaxCachedActors: 1, MaxBodyBytes: 4096}, wantErr: "--ingress-cache-body-buffer-timeout"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -1524,7 +1562,7 @@ func TestIngressCacheConfigValidate(t *testing.T) {
 	}
 }
 
-var defaultIngressCacheConfig = IngressCacheConfig{TTL: DefaultIngressCacheTTL, MaxCachedActors: DefaultIngressCacheMaxCachedActors}
+var defaultIngressCacheConfig = IngressCacheConfig{TTL: DefaultIngressCacheTTL, MaxCachedActors: DefaultIngressCacheMaxCachedActors, MaxBodyBytes: DefaultIngressCacheMaxBodyBytes, BodyBufferTimeout: DefaultIngressCacheBodyBufferTimeout}
 
 // matchesCacheHit reports whether r matches exactly the cache-hit dynamic metadata.
 func matchesCacheHit(r *routev3.Route) bool {

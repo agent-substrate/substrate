@@ -22,9 +22,11 @@
 //! * **stale**: the connection closed with `UF`, so the tunnel was never
 //!   established and no request bytes reached the actor;
 //! * **spoiled**: the tunnel was established and closed while request bytes were
-//!   waiting for a response, so that request may have reached the actor.
+//!   waiting for a response, so that request may have reached the actor. On a
+//!   multiplexed tunnel another request's response hides those bytes, so an
+//!   entry with a cache-hit request waiting for response headers is spoiled too.
 //!
-//! The HTTP filter replays a bodiless `503 UC` only if its entry is stale and
+//! The HTTP filter replays a `503 UC` only if its entry is stale and
 //! not spoiled. The marks are always in place before the router reports the
 //! `503`: the network filter's close callback runs inside `tcp_proxy`'s close,
 //! and the router only sees the close on the next event-loop iteration.
@@ -189,7 +191,7 @@ impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for TunnelWatcher {
       if cache::mark_stale(&actor, &worker_ip) > 0 {
         increment(envoy_filter, self.marked_stale);
       }
-    } else if self.request_outstanding && cache::mark_spoiled(&actor, &worker_ip) > 0 {
+    } else if cache::mark_spoiled(&actor, &worker_ip, self.request_outstanding) > 0 {
       increment(envoy_filter, self.marked_spoiled);
     }
   }
@@ -210,6 +212,13 @@ mod tests {
   const ACTOR: &str = "team-n/actor-1";
 
   fn mock_tunnel(worker: &'static str, flags: i64) -> MockEnvoyNetworkFilter {
+    let mut mock = mock_uncounted_tunnel(worker, flags);
+    mock.expect_increment_counter().returning(|_, _| Ok(()));
+    mock
+  }
+
+  /// Like `mock_tunnel`, but the test sets the counter expectations.
+  fn mock_uncounted_tunnel(worker: &'static str, flags: i64) -> MockEnvoyNetworkFilter {
     let mut mock = MockEnvoyNetworkFilter::default();
     mock
       .expect_get_filter_state_bytes()
@@ -223,7 +232,6 @@ mod tests {
       .expect_get_attribute_int()
       .withf(|id| *id == envoy_dynamic_module_type_attribute_id::ResponseFlags)
       .returning(move |_| Some(flags));
-    mock.expect_increment_counter().returning(|_, _| Ok(()));
     mock
   }
 
@@ -350,5 +358,26 @@ mod tests {
     let mut watcher = TunnelWatcher::new(Some(stale_id), Some(EnvoyCounterId(12)));
     watcher.on_new_connection(&mut mock);
     close(&mut watcher, &mut mock);
+  }
+
+  #[test]
+  fn test_multiplexed_tunnel_close_with_request_awaiting_response_marks_spoiled() {
+    let entry = held_entry("10.244.8.9");
+    let spoiled_id = EnvoyCounterId(13);
+    let mut mock = mock_uncounted_tunnel("10.244.8.9:443", RESPONSE_FLAG_UC);
+    mock
+      .expect_increment_counter()
+      .withf(move |id, val| *id == spoiled_id && *val == 1)
+      .times(1)
+      .returning(|_, _| Ok(()));
+    let mut watcher = TunnelWatcher::new(None, Some(spoiled_id));
+    watcher.on_new_connection(&mut mock);
+    // Another request's response clears request_outstanding on the shared tunnel.
+    watcher.on_read(&mut mock, 120, false);
+    watcher.on_write(&mut mock, 64, false);
+    let _awaiting = cache::AwaitingResponse::new(&entry);
+    close(&mut watcher, &mut mock);
+    assert!(entry.is_spoiled());
+    assert!(!entry.is_stale());
   }
 }
