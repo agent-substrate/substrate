@@ -36,7 +36,8 @@ requests through them fail until the substrate release is ready.
 ## Data plane
 
 `atenetDataPlane` selects the data plane of the router and the egress gateway:
-`envoy` or `agentgateway`. It has no default, and the render fails without it.
+`envoy` or `agentgateway`. It has no default, and the render fails without it
+unless both gateways are disabled.
 `ate-setup` installs envoy unless told otherwise. The envoy data plane uses the
 `envoy-dataplane` and `atenet` component images.
 
@@ -52,6 +53,15 @@ A value for one data plane is ignored by the other:
   `cacheTtl` fails the render.
 - envoy only: `atenetRouter.atenet`, `atenetEgress.atenet` and
   `atenetEgress.sdsmint`, which size the atenet and sdsmint sidecars.
+
+## Optional gateways
+
+atelet is always installed. Set `atenetRouter.enabled` or `atenetEgress.enabled`
+to `false` to leave out the router or the egress gateway, for example to run
+your own. The substrate release does not change: ate-api-server and
+ate-controller still expect the gateway's name and identity, and ate-api-server
+still sends the egress gateway's address to each actor. With the egress gateway
+disabled, the TCP egress of actors fails until something serves that address.
 
 ## Values
 
@@ -74,7 +84,8 @@ the arguments and the startup probe of the in-tree plugin, for another plugin.
 
 | Key | Default | Notes |
 |-----|---------|-------|
-| `atenetDataPlane` | none, required | Data plane of the router and the egress gateway: `envoy` or `agentgateway`. See "Data plane" |
+| `atenetDataPlane` | none, required | Data plane of the router and the egress gateway: `envoy` or `agentgateway`. Not required when both gateways are disabled. See "Data plane" |
+| `atenetRouter.enabled`, `atenetEgress.enabled` | `true` | Deploy the router and the egress gateway. See "Optional gateways" |
 | `substrateReleaseName` | `substrate` | Name of the substrate release. The objects of this release take their names from it |
 | `atenetRouter.ingressAllowedSPIFFEIDs` | `[]` | mTLS client identities allowed to reach actors through the router. Empty denies all ingress |
 | `atenetRouter.resources`, `atenetEgress.resources` | see `values.yaml` | Resources of the proxy container of each gateway, agentgateway or Envoy |

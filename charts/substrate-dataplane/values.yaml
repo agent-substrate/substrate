@@ -25,13 +25,15 @@ substrateReleaseName: substrate
 # the substrate release's preview gates.
 preview: []
 
-# Required. Data plane of the router and the egress gateway: envoy or
-# agentgateway.
+# Data plane of the router and the egress gateway: envoy or agentgateway.
+# Required unless both gateways are disabled.
 atenetDataPlane: ""
 
 # The router and the egress gateway read the same values for both data planes.
 # A value marked with one data plane is ignored by the other.
 atenetRouter:
+  # Deploy the router. Disabled, actors get no ingress through the router.
+  enabled: true
   # mTLS client identities allowed to reach actors. Empty denies all ingress.
   ingressAllowedSPIFFEIDs: []
   # Maximum time the router holds a request while its actor resumes or waits
@@ -64,6 +66,9 @@ atenetRouter:
         memory: 512Mi
 
 atenetEgress:
+  # Deploy the egress gateway. Disabled, actors still dial its address, so
+  # their TCP egress fails.
+  enabled: true
   # Credential providers you deploy, added after the bundled k8s.io provider
   # when credentialProvider.enabled. name is the host of the ate-secret:// URIs
   # the provider serves, and address is the host:port the gateway dials over

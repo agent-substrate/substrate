@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 
-{{- if eq (include "substrate.atenetDataPlane" .) "envoy" }}
+{{- if and .Values.atenetEgress.enabled (eq (include "substrate.atenetDataPlane" .) "envoy") }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:

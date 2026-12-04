@@ -317,3 +317,29 @@ tests:
       path: spec.template.spec.initContainers[?(@.name == "sdsmint")].resources.requests.cpu
       value: 132m
     template: atenet-egress-envoy.yaml
+- it: leaves out a disabled gateway on both data planes
+  set:
+    atenetRouter.enabled: false
+    atenetEgress.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: does not need atenetDataPlane when both gateways are disabled
+  set:
+    atenetDataPlane: ""
+    atenetRouter.enabled: false
+    atenetEgress.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: keeps the egress gateway when only the router is disabled
+  template: atenet-egress-agw.yaml
+  set:
+    atenetDataPlane: agentgateway
+    atenetRouter.enabled: false
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - isKind:
+      of: Deployment
