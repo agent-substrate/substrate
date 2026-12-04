@@ -98,8 +98,17 @@ func TestActorEgressMITMTrust(t *testing.T) {
 
 	probeNamespace, _ = e2e.DeployProbe(t, "egressmitm", e2e.WithTrustBundle(), e2e.WithSystemRoots())
 
+	// Naming only the origins lets the same actor show a denial. The
+	// passthrough origin's fully qualified alias is allowed on 8443 only,
+	// while the probe dials 443.
 	const id = "probe-mitm"
-	createAndResumeActor(t, ctx, clients, id, mitm, passthrough, clientCertOrigin)
+	createAndResumeActor(t, ctx, clients, id,
+		e2e.EgressAllowHTTP(mitm.SvcName(), mitm.SvcName()+".cluster.local"),
+		e2e.EgressAllowHTTPS(mitm.SvcName()),
+		e2e.EgressAllowPassthrough(passthrough.SvcName()),
+		e2e.EgressAllowPassthroughOnPorts([]int32{8443}, passthrough.SvcName()+".cluster.local"),
+		clientCertRule(clientCertOrigin),
+	)
 	waitForActorState(t, ctx, clients, probeNamespace, id, ateapi.ActorState_ACTOR_STATE_RUNNING)
 
 	rc, err := e2e.NewRouterClient(t, ctx)
@@ -403,11 +412,30 @@ func jwtCertificateDigest(t *testing.T, authorization string) string {
 	return claims.Cnf.X5tS256
 }
 
+// clientCertRule allows https to origin. With the EgressClientCertificates
+// preview gate, the gateway presents the actor's certificate there and injects
+// an actor JWT bound to it.
+func clientCertRule(origin e2e.Server) *ateapi.EgressRule {
+	// The probe resolves the name through the cluster.local search domain.
+	rule := e2e.EgressAllowHTTPS(origin.SvcName(), origin.SvcName()+".cluster.local")
+	if e2e.PreviewEnabled(preview.GateEgressClientCertificates) {
+		rule.Https.TlsEffects = &ateapi.HttpsUpstreamTlsEffects{ClientCertificate: &ateapi.ClientCertificateSource{
+			ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256},
+		}}
+		rule.Https.Effects = &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{{
+			Header:   "Authorization",
+			Prefix:   "Bearer ",
+			ActorJwt: &ateapi.ActorJwtSource{Audiences: []string{"https://" + origin.SvcName()}, ExpirationSeconds: 900},
+		}}}
+	}
+	return rule
+}
+
 // createAndResumeActor mirrors the identity suite's self-healing actor
 // lifecycle (actor records outlive the fixture namespace); DeployProbe has
-// already waited for the template's golden snapshot.
-
-func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Clients, id string, mitm, passthrough, clientCert e2e.Server) {
+// already waited for the template's golden snapshot. rules are the actor's
+// egress policy.
+func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Clients, id string, rules ...*ateapi.EgressRule) {
 	t.Helper()
 	ref := &ateapi.ObjectRef{Atespace: probeNamespace, Name: id}
 	_, _ = clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref})
@@ -418,29 +446,8 @@ func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Client
 	}}); err != nil {
 		t.Fatalf("CreateActor %q: %v", id, err)
 	}
-	// The gateway refuses every tunnel for an actor without a policy. Naming
-	// only the origins also lets the same actor show a denial. The
-	// passthrough origin's fully qualified alias is allowed on 8443 only,
-	// while the probe dials 443.
-	// The probe resolves the name through the cluster.local search domain.
-	clientCertRule := e2e.EgressAllowHTTPS(clientCert.SvcName(), clientCert.SvcName()+".cluster.local")
-	if e2e.PreviewEnabled(preview.GateEgressClientCertificates) {
-		clientCertRule.Https.TlsEffects = &ateapi.HttpsUpstreamTlsEffects{ClientCertificate: &ateapi.ClientCertificateSource{
-			ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256},
-		}}
-		clientCertRule.Https.Effects = &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{{
-			Header:   "Authorization",
-			Prefix:   "Bearer ",
-			ActorJwt: &ateapi.ActorJwtSource{Audiences: []string{"https://" + clientCert.SvcName()}, ExpirationSeconds: 900},
-		}}}
-	}
-	e2e.EnsureEgressPolicy(t, ctx, clients, ref,
-		e2e.EgressAllowHTTP(mitm.SvcName(), mitm.SvcName()+".cluster.local"),
-		e2e.EgressAllowHTTPS(mitm.SvcName()),
-		e2e.EgressAllowPassthrough(passthrough.SvcName()),
-		e2e.EgressAllowPassthroughOnPorts([]int32{8443}, passthrough.SvcName()+".cluster.local"),
-		clientCertRule,
-	)
+	// The gateway refuses every tunnel for an actor without a policy.
+	e2e.EnsureEgressPolicy(t, ctx, clients, ref, rules...)
 	t.Cleanup(func() {
 		_, _ = clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref})
 		if _, err := clients.SubstrateAPI.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: ref}); err != nil {
