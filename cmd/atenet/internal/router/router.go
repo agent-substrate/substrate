@@ -39,6 +39,7 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/api/credprovider/v1"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/egress"
+	"go.ate.dev/substrate/cmd/atenet/internal/router/egress/actorjwt"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/egress/tokenexchange"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/extproc"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/ingress"
@@ -261,13 +262,14 @@ func (s *RouterServer) Run(ctx context.Context) error {
 				slog.String("provider_name", providerName))
 		}
 
-		// TODO(#1661): pass the client to egress.New once the handler injects
-		// exchanged tokens.
-		if _, err := tokenexchange.New(s.cfg.TokenExchangeCAFile); err != nil {
+		tokenClient, err := tokenexchange.New(s.cfg.TokenExchangeCAFile)
+		if err != nil {
 			return fmt.Errorf("loading --token-exchange-ca-file: %w", err)
 		}
+		actorJWTs := actorjwt.New(s.apiClient)
+		tokenBroker := tokenexchange.NewBroker(actorJWTs, tokenClient)
 
-		egressHandler := egress.New(s.apiClient, loadActorIdentityRoots, s.cfg.EgressPolicyCacheTTL, providers)
+		egressHandler := egress.New(s.apiClient, loadActorIdentityRoots, s.cfg.EgressPolicyCacheTTL, providers, actorJWTs, tokenBroker)
 		handlers[egressHandler.Direction()] = egressHandler
 	}
 

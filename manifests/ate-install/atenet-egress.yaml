@@ -1591,6 +1591,9 @@ spec:
         # {"enabled":false}. Without a provider, a request matching a rule that
         # requires an injection is denied (see egress.applyEffects).
         #ATE_EGRESS_INJECT_FLAGS -- Don't modify this line.
+        # Extra roots trusted for RFC 8693 token exchange endpoints, projected
+        # from the optional atenet-token-exchange-ca ClusterTrustBundle below.
+        - --token-exchange-ca-file=/run/token-exchange-ca/ca.crt
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -1651,6 +1654,9 @@ spec:
           readOnly: true
         - name: drain-signal
           mountPath: /var/run/atenet
+        - name: token-exchange-ca
+          mountPath: /run/token-exchange-ca
+          readOnly: true
       volumes:
       - name: config
         configMap:
@@ -1696,6 +1702,13 @@ spec:
               items:
               - key: pool
                 path: mitm-pool.json
+      - name: token-exchange-ca
+        projected:
+          sources:
+          - clusterTrustBundle:
+              name: atenet-token-exchange-ca
+              optional: true
+              path: ca.crt
 ---
 apiVersion: v1
 kind: Service

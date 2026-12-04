@@ -44,6 +44,7 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/api/credprovider/v1"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/egress/actorjwt"
+	"go.ate.dev/substrate/cmd/atenet/internal/router/egress/tokenexchange"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/extproc"
 	"go.ate.dev/substrate/internal/egresspolicy"
 	"go.ate.dev/substrate/internal/resources"
@@ -85,6 +86,8 @@ type Handler struct {
 	policies *policyCache
 	// actorJWTs mints the actor JWTs that credential injections ask for.
 	actorJWTs *actorjwt.Minter
+	// tokens exchanges actor JWTs for the tokens token_exchange injections ask for.
+	tokens *tokenexchange.Broker
 	// providers is a map of provider name (from the URI) to the credential
 	// provider.
 	//
@@ -99,11 +102,19 @@ type Handler struct {
 // the next tunnel. A nil loadActorIdentityRoots fails every CONNECT with 503.
 // policyCacheTTL of 0 fetches the policy on every callout.
 //
-// providers resolve an allowed rule's credential_uri injections on the
-// TLS-terminated MITM leg; none leaves them off, so a request that needs one is
-// denied. Actor JWT injections need no provider. See Handler.providers for the
-// map definition.
-func New(apiClient ateapi.ControlClient, loadActorIdentityRoots func() (*x509.CertPool, error), policyCacheTTL time.Duration, providers map[string]credprovider.CredentialProviderClient) *Handler {
+// providers resolve an allowed rule's credential_uri injections on HTTP and
+// HTTPS rules; none leaves them off, so a request that needs one is denied.
+// Actor JWT and token exchange injections need no provider. See
+// Handler.providers for the map definition. actorJWTs and tokens must be
+// non-nil when rules use actor_jwt or token_exchange injections.
+func New(
+	apiClient ateapi.ControlClient,
+	loadActorIdentityRoots func() (*x509.CertPool, error),
+	policyCacheTTL time.Duration,
+	providers map[string]credprovider.CredentialProviderClient,
+	actorJWTs *actorjwt.Minter,
+	tokens *tokenexchange.Broker,
+) *Handler {
 	if loadActorIdentityRoots == nil {
 		loadActorIdentityRoots = func() (*x509.CertPool, error) {
 			return nil, errors.New("no actor-identity CA configured")
@@ -113,7 +124,8 @@ func New(apiClient ateapi.ControlClient, loadActorIdentityRoots func() (*x509.Ce
 		apiClient:              apiClient,
 		loadActorIdentityRoots: loadActorIdentityRoots,
 		policies:               newPolicyCache(apiClient, policyCacheTTL),
-		actorJWTs:              actorjwt.New(apiClient),
+		actorJWTs:              actorJWTs,
+		tokens:                 tokens,
 		providers:              providers,
 	}
 }

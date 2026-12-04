@@ -17,6 +17,7 @@
 package tokenexchange
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -104,8 +105,10 @@ type Client struct {
 	httpClient *http.Client
 }
 
-// New returns a Client that trusts the system roots plus the PEM certificates
-// in caFile, when set, which must hold at least one. The client ignores proxy
+// New returns a Client that trusts the system roots plus any PEM certificates
+// in caFile, when set. An empty caFile (such as an optional ClusterTrustBundle
+// volume when the bundle is absent) uses the system roots alone; non-empty
+// content must hold at least one certificate. The client ignores proxy
 // environment variables and does not follow redirects.
 func New(caFile string) (*Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -115,14 +118,16 @@ func New(caFile string) (*Client, error) {
 		if err != nil {
 			return nil, fmt.Errorf("reading token exchange CA file: %w", err)
 		}
-		roots, err := x509.SystemCertPool()
-		if err != nil {
-			return nil, fmt.Errorf("loading system roots: %w", err)
+		if len(bytes.TrimSpace(certs)) > 0 {
+			roots, err := x509.SystemCertPool()
+			if err != nil {
+				return nil, fmt.Errorf("loading system roots: %w", err)
+			}
+			if !roots.AppendCertsFromPEM(certs) {
+				return nil, fmt.Errorf("token exchange CA file %q contains no certificates", caFile)
+			}
+			transport.TLSClientConfig = &tls.Config{RootCAs: roots}
 		}
-		if !roots.AppendCertsFromPEM(certs) {
-			return nil, fmt.Errorf("token exchange CA file %q contains no certificates", caFile)
-		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots}
 	}
 	return &Client{httpClient: &http.Client{
 		Transport: transport,
