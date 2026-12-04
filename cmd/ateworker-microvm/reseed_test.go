@@ -64,6 +64,12 @@ var errAgentFailed = fmt.Errorf("agent ReseedRandomDev: %w", status.Error(codes.
 
 func agentFail(context.Context, []byte) error { return errAgentFailed }
 
+// agentDeadline is the status the agent returns when it ends a call at the deadline
+// ttrpc sent with it.
+func agentDeadline(context.Context, []byte) error {
+	return fmt.Errorf("agent ReseedRandomDev: %w", status.Error(codes.DeadlineExceeded, "timeout"))
+}
+
 // fakeDialer hands out fresh connections from next and records each one.
 type fakeDialer struct {
 	mu    sync.Mutex
@@ -172,7 +178,7 @@ func TestReseedGuestCRNG(t *testing.T) {
 func TestReseedWithRetries(t *testing.T) {
 	checkNoGiveUp := func(t *testing.T, err error, _ *fakeDialer, logs string) {
 		if strings.Contains(logs, "reseed gave up") || strings.Contains(err.Error(), "no successful answer") {
-			t.Errorf("a caller cancel was reported as the reseed giving up: %v\n%s", err, logs)
+			t.Errorf("an early return was reported as the reseed giving up: %v\n%s", err, logs)
 		}
 	}
 
@@ -229,6 +235,10 @@ func TestReseedWithRetries(t *testing.T) {
 			check: checkNoGiveUp,
 		},
 		{
+			name: "agent deadline status is retried", first: agentDeadline, next: freshConns(answer),
+			wantDials: 1, winner: 1,
+		},
+		{
 			name: "gives up after the budget", first: hang,
 			next: func(n int) (*fakeAgentConn, error) {
 				if n%2 == 0 {
@@ -280,7 +290,7 @@ func TestReseedWithRetries(t *testing.T) {
 			wantErr: true, wantDials: -1, winner: -1,
 			check: func(t *testing.T, _ error, d *fakeDialer, _ string) {
 				// With reseedRetryPause between attempts the budget fits at most
-				// budget/pause + 1 attempts; without it, instant failures would loop
+				// reseedTimeout/reseedRetryPause + 1 attempts; without it, instant failures would loop
 				// thousands of times.
 				attempts := d.calls() + 1
 				if maxAttempts := int(reseedTimeout/reseedRetryPause) + 1; attempts > maxAttempts {

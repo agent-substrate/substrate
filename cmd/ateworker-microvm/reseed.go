@@ -23,6 +23,7 @@ import (
 	"log/slog"
 	"time"
 
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
@@ -162,13 +163,16 @@ func reseedAttempt[C agentReseeder](ctx context.Context, attempt int, first C,
 	return r, reseedOutcomeOK, nil
 }
 
-// isAgentStatusError reports whether err carries a ttrpc status from the agent.
+// isAgentStatusError reports whether err carries an error status from the agent.
+// DeadlineExceeded is left out: ttrpc sends the attempt's deadline to the agent, so
+// the agent can end a stalled call with that status before the attempt's own
+// timeout fires, and a stall is retried.
 func isAgentStatusError(err error) bool {
 	if err == nil {
 		return false
 	}
-	_, ok := status.FromError(err)
-	return ok
+	st, ok := status.FromError(err)
+	return ok && st.Code() != codes.DeadlineExceeded
 }
 
 // attemptOutcome names a failed attempt: canceled when the caller's ctx was canceled,
