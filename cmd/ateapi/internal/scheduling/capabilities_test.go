@@ -104,14 +104,14 @@ func TestCapabilityRequirement(t *testing.T) {
 				t.Errorf("SatisfiedBy(%v) = %v, want %v", tt.supported, got, tt.want)
 			}
 
-			var caps *ateapi.WorkerRuntimeCapabilities
+			var caps *ateapi.WorkerCapabilities
 			if tt.supported != nil {
-				caps = &ateapi.WorkerRuntimeCapabilities{Supported: tt.supported}
+				caps = &ateapi.WorkerCapabilities{Supported: tt.supported}
 			}
 			status := &ateapi.WorkerStatus{
 				SandboxClasses: []*ateapi.WorkerSandboxClass{{
-					SandboxClass: "gvisor",
-					Capabilities: caps,
+					SandboxClass:         "gvisor",
+					DeclaredCapabilities: caps,
 				}},
 			}
 			if got := req.WorkerMatches(status, "gvisor"); got != tt.want {
@@ -139,12 +139,12 @@ func TestCapabilityRequirement(t *testing.T) {
 		status := &ateapi.WorkerStatus{
 			SandboxClasses: []*ateapi.WorkerSandboxClass{
 				{
-					SandboxClass: "gvisor",
-					Capabilities: &ateapi.WorkerRuntimeCapabilities{Supported: []string{"other-v1"}},
+					SandboxClass:         "gvisor",
+					DeclaredCapabilities: &ateapi.WorkerCapabilities{Supported: []string{"other-v1"}},
 				},
 				{
-					SandboxClass: "microvm",
-					Capabilities: &ateapi.WorkerRuntimeCapabilities{Supported: []string{"erofs-v1"}},
+					SandboxClass:         "microvm",
+					DeclaredCapabilities: &ateapi.WorkerCapabilities{Supported: []string{"erofs-v1"}},
 				},
 			},
 		}
@@ -165,7 +165,7 @@ func TestCapabilityRequirement_ZeroAllocs(t *testing.T) {
 	status := &ateapi.WorkerStatus{
 		SandboxClasses: []*ateapi.WorkerSandboxClass{{
 			SandboxClass: "gvisor",
-			Capabilities: &ateapi.WorkerRuntimeCapabilities{
+			DeclaredCapabilities: &ateapi.WorkerCapabilities{
 				Supported: []string{"cap-a-v1", "cap-b-v1", "cap-b-v2", "cap-c-v1"},
 			},
 		}},

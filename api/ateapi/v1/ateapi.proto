@@ -457,9 +457,15 @@ message Snapshot {
 }
 
 // SnapshotCapabilities declares opaque internal capability tokens required to
-// restore a snapshot.
+// restore a snapshot. Callers must not parse or depend on token names as a
+// stable API contract.
+//
+// Matching is exact string equality against the worker's WorkerSandboxClass
+// entry for the snapshot's sandbox class.
 message SnapshotCapabilities {
   // Set of opaque capability tokens required by the snapshot's data or format.
+  // When unset or empty, any worker of the snapshot's sandbox class can
+  // restore the snapshot.
   //
   // +k8s:optional
   // +k8s:maxItems=64
@@ -3297,18 +3303,21 @@ message WorkerSandboxClass {
   // +k8s:listType=atomic
   repeated WorkerSandboxRuntime restorable_runtimes = 3;
 
-  // Capabilities this worker can restore for this sandbox class.
+  // Capabilities this worker declares it can restore for this sandbox class.
   //
   // +k8s:optional
-  WorkerRuntimeCapabilities capabilities = 4;
+  WorkerCapabilities declared_capabilities = 4;
 }
 
-// WorkerRuntimeCapabilities declares opaque internal capability tokens
-// supported by a worker's sandbox class. Callers must not parse or depend on
-// token names as a stable API contract.
-message WorkerRuntimeCapabilities {
-  // Set of opaque capability tokens (for example, "erofs-v1"). Order as sent
-  // does not matter: ate-api-server sorts tokens before recording them.
+// WorkerCapabilities declares opaque internal capability tokens supported by
+// a worker's sandbox class. Callers must not parse or depend on token names
+// as a stable API contract.
+//
+// Matching is exact string equality against Snapshot.capabilities.required
+// for snapshots of this sandbox class.
+message WorkerCapabilities {
+  // Set of opaque capability tokens (for example, "erofs-v1"). When unset or
+  // empty, the worker cannot restore any snapshot that requires capabilities.
   //
   // +k8s:optional
   // +k8s:maxItems=64

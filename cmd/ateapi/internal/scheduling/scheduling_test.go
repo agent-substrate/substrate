@@ -959,7 +959,7 @@ func withCapabilities(caps ...string) func(*ateapi.Worker) {
 		if len(caps) == 0 {
 			return
 		}
-		w.Status.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{
+		w.Status.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{
 			Supported: caps,
 		}
 	}

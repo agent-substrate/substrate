@@ -336,11 +336,7 @@ func matchesStaticAnyState(worker *ateapi.Worker, constraints Constraints) bool 
 	if len(constraints.RequiredNodes) > 0 && !slices.Contains(constraints.RequiredNodes, worker.GetNodeName()) {
 		return false
 	}
-	class := constraints.SandboxClass
-	if class == "" {
-		class = workerClass
-	}
-	if !constraints.RequiredCapabilities.WorkerMatches(worker.GetStatus(), class) {
+	if !constraints.RequiredCapabilities.WorkerMatches(worker.GetStatus(), workerClass) {
 		return false
 	}
 	set := labels.Set(worker.GetLabels())

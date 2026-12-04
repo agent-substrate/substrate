@@ -446,7 +446,7 @@ func (w *Worker) reportSandboxRuntimes(rt *ateapi.ActorSandboxRuntime, restorabl
 		class.RestorableRuntimes = append(class.RestorableRuntimes, &ateapi.WorkerSandboxRuntime{Version: r.GetVersion()})
 	}
 	if normalized := capabilities.Normalize(caps); len(normalized) > 0 {
-		class.Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: normalized}
+		class.DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: normalized}
 	}
 	if err := RetryAborted(w.h.ctx, func() error {
 		_, err := w.Node.WorkerService().SetWorkerSandboxRuntimes(w.h.ctx, &ateapi.SetWorkerSandboxRuntimesRequest{

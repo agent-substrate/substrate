@@ -192,18 +192,6 @@ func (s ateletServer) Checkpoint(_ context.Context, req *ateletpb.CheckpointRequ
 	if !retry && (!ok || sandbox.WorkerUID != req.GetWorkerPodUid()) {
 		return nil, status.Errorf(codes.Internal, "while checkpointing the workload: actor %s is not running on worker %s", uid, req.GetWorkerPodUid())
 	}
-	state := &ateletpb.ActorSnapshotState{LatestLocal: &ateletpb.SnapshotReport{Snapshot: proto.CloneOf(snap)}}
-	switch req.GetUploadConfig().GetMode() {
-	case ateletpb.UploadMode_UPLOAD_MODE_DEFERRED:
-	case ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE:
-		if err := a.objectStore.writeSnapshot(snap.GetObject().GetSnapshotUri(), snapshotObjects...); err != nil {
-			return nil, status.Errorf(codes.Internal, "while uploading the snapshot: %v", err)
-		}
-		state.LatestDurable = &ateletpb.SnapshotReport{Snapshot: proto.CloneOf(snap)}
-	default:
-		return nil, status.Errorf(codes.InvalidArgument, "unsupported upload mode %v", req.GetUploadConfig().GetMode())
-	}
-	a.localSnapshotByActorUID[uid] = proto.CloneOf(snap)
 	var caps []string
 	if retry {
 		caps = slices.Clone(a.localCapsByActorUID[uid])
@@ -211,12 +199,24 @@ func (s ateletServer) Checkpoint(_ context.Context, req *ateletpb.CheckpointRequ
 		caps = slices.Clone(a.checkpointCaps)
 		a.localCapsByActorUID[uid] = slices.Clone(caps)
 	}
-	delete(a.sandboxesByActorUID, uid)
 	var respCaps *ateletpb.SnapshotCapabilities
 	if len(caps) > 0 {
 		respCaps = &ateletpb.SnapshotCapabilities{Required: caps}
 	}
-	return &ateletpb.CheckpointResponse{State: state, Capabilities: respCaps}, nil
+	state := &ateletpb.ActorSnapshotState{LatestLocal: &ateletpb.SnapshotReport{Snapshot: proto.CloneOf(snap), Capabilities: proto.CloneOf(respCaps)}}
+	switch req.GetUploadConfig().GetMode() {
+	case ateletpb.UploadMode_UPLOAD_MODE_DEFERRED:
+	case ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE:
+		if err := a.objectStore.writeSnapshot(snap.GetObject().GetSnapshotUri(), snapshotObjects...); err != nil {
+			return nil, status.Errorf(codes.Internal, "while uploading the snapshot: %v", err)
+		}
+		state.LatestDurable = &ateletpb.SnapshotReport{Snapshot: proto.CloneOf(snap), Capabilities: proto.CloneOf(respCaps)}
+	default:
+		return nil, status.Errorf(codes.InvalidArgument, "unsupported upload mode %v", req.GetUploadConfig().GetMode())
+	}
+	a.localSnapshotByActorUID[uid] = proto.CloneOf(snap)
+	delete(a.sandboxesByActorUID, uid)
+	return &ateletpb.CheckpointResponse{State: state}, nil
 }
 
 // Restore reads the snapshot's local copy if this node holds it, and its

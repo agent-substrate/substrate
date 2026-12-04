@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"slices"
 	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -82,10 +83,8 @@ func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.Act
 	var actor *ateapi.Actor
 	var actorTemplate *ateapi.ActorTemplate
 	var wireFidelity string
-	// ateletState and ateletCaps are what atelet returned from Checkpoint,
-	// which finalize applies.
+	// ateletState is what atelet returned from Checkpoint, which finalize applies.
 	var ateletState *ateletpb.ActorSnapshotState
-	var ateletCaps *ateletpb.SnapshotCapabilities
 	// Set just before finalize; nil until then, so earlier exits label
 	// themselves from the record they hold.
 	var finalAttrs []attribute.KeyValue
@@ -122,7 +121,7 @@ func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.Act
 		return nil, err
 	}
 	actor = marked
-	wireFidelity, ateletState, ateletCaps, err = w.ensureAteletSuspended(leaseCtx, actorRef, actor, actorTemplate, mode)
+	wireFidelity, ateletState, err = w.ensureAteletSuspended(leaseCtx, actorRef, actor, actorTemplate, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -135,7 +134,7 @@ func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.Act
 	// the one requested.
 	finalAttrs = lifecycleOpAttrs(actor, "", wireFidelity)
 	var finalized *ateapi.Actor
-	if finalized, err = w.ensureSuspendedFinalized(leaseCtx, actorRef, mode, ateletState, ateletCaps); err != nil {
+	if finalized, err = w.ensureSuspendedFinalized(leaseCtx, actorRef, mode, ateletState); err != nil {
 		return nil, err
 	}
 	actor = finalized
@@ -225,14 +224,14 @@ func (w *ActorWorkflow) ensureMarkedSuspending(ctx context.Context, actorRef res
 // ensureMarkedSuspending minted once, and atelet answers a Checkpoint of a
 // snapshot it already committed without checkpointing again, so a retry after
 // a lost response succeeds.
-func (w *ActorWorkflow) ensureAteletSuspended(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, mode suspendMode) (wireFidelity string, state *ateletpb.ActorSnapshotState, caps *ateletpb.SnapshotCapabilities, err error) {
+func (w *ActorWorkflow) ensureAteletSuspended(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, mode suspendMode) (wireFidelity string, state *ateletpb.ActorSnapshotState, err error) {
 	ctx, done := stepSpan(ctx, "CallAteletSuspend")
 	defer func() { err = done(err) }()
 
 	assignment := actor.GetStatus().GetWorkerAssignment()
 	ateletConn, err := w.dialer.DialForAteletOnNode(assignment.GetNodeName())
 	if err != nil {
-		return "", nil, nil, fmt.Errorf("while getting atelet conn for node %q: %w", assignment.GetNodeName(), err)
+		return "", nil, fmt.Errorf("while getting atelet conn for node %q: %w", assignment.GetNodeName(), err)
 	}
 	client := ateletpb.NewAteletClient(ateletConn)
 
@@ -242,7 +241,7 @@ func (w *ActorWorkflow) ensureAteletSuspended(ctx context.Context, actorRef reso
 	}
 	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, nil)
 	if err != nil {
-		return "", nil, nil, err
+		return "", nil, err
 	}
 
 	// Checkpoint does not carry the sandbox config: atelet uses the version the
@@ -276,11 +275,11 @@ func (w *ActorWorkflow) ensureAteletSuspended(ctx context.Context, actorRef reso
 	if err != nil {
 		// A snapshot conflict leaves the actor and its assignment intact for a retry.
 		if ctx.Err() == nil && status.Code(err) == codes.Aborted {
-			return wireFidelity, nil, nil, apierror.Aborted("while calling atelet Checkpoint: %w", err)
+			return wireFidelity, nil, apierror.Aborted("while calling atelet Checkpoint: %w", err)
 		}
-		return wireFidelity, nil, nil, handleAteletError(ctx, w.store, actorRef, ateattr.OperationSuspend, "Checkpoint", false, err)
+		return wireFidelity, nil, handleAteletError(ctx, w.store, actorRef, ateattr.OperationSuspend, "Checkpoint", false, err)
 	}
-	return wireFidelity, resp.GetState(), resp.GetCapabilities(), nil
+	return wireFidelity, resp.GetState(), nil
 }
 
 // newInProgressSnapshotURI is where the snapshot an actor is currently taking is
@@ -333,7 +332,7 @@ func (w *ActorWorkflow) ensureVolumesDetached(ctx context.Context, actor *ateapi
 // FailedPrecondition.
 // ateletState is the state atelet returned from Checkpoint, applied in the
 // same update. A state that conflicts with the record crashes the actor.
-func (w *ActorWorkflow) ensureSuspendedFinalized(ctx context.Context, actorRef resources.ActorRef, mode suspendMode, ateletState *ateletpb.ActorSnapshotState, ateletCaps *ateletpb.SnapshotCapabilities) (_ *ateapi.Actor, err error) {
+func (w *ActorWorkflow) ensureSuspendedFinalized(ctx context.Context, actorRef resources.ActorRef, mode suspendMode, ateletState *ateletpb.ActorSnapshotState) (_ *ateapi.Actor, err error) {
 	ctx, done := stepSpan(ctx, "FinalizeSuspended")
 	defer func() { err = done(err) }()
 
@@ -382,6 +381,14 @@ func (w *ActorWorkflow) ensureSuspendedFinalized(ctx context.Context, actorRef r
 	applied := proto.CloneOf(latestActor.GetStatus())
 	if err := applyAteletResponseState(ctx, applied, ateletState); err != nil {
 		slog.WarnContext(ctx, "Snapshot state atelet returned conflicts with the record",
+			slog.Any("actor", actorRef),
+			slog.Any("err", err))
+		return nil, crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationSuspend, crashMessageSnapshotStateConflict)
+	}
+
+	ateletCaps, err := checkpointSnapshotCapabilities(ateletState, snapshotAtLatestGeneration(applied))
+	if err != nil {
+		slog.WarnContext(ctx, "Snapshot capabilities atelet returned conflict across reports",
 			slog.Any("actor", actorRef),
 			slog.Any("err", err))
 		return nil, crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationSuspend, crashMessageSnapshotStateConflict)
@@ -459,14 +466,46 @@ func normalizeAndValidateSnapshotCapabilities(ctx context.Context, gates *previe
 	return caps, nil
 }
 
+// checkpointSnapshotCapabilities returns the capabilities atelet reported for
+// snap on the matching SnapshotReport in state (latest_local or latest_durable).
+// It fails if both reports name snap with different capability sets.
+func checkpointSnapshotCapabilities(state *ateletpb.ActorSnapshotState, snap *ateapi.Snapshot) (*ateletpb.SnapshotCapabilities, error) {
+	local := matchingSnapshotReport(state.GetLatestLocal(), snap)
+	durable := matchingSnapshotReport(state.GetLatestDurable(), snap)
+	switch {
+	case local != nil && durable != nil:
+		localNorm := capabilities.Normalize(local.GetCapabilities().GetRequired())
+		durableNorm := capabilities.Normalize(durable.GetCapabilities().GetRequired())
+		if !slices.Equal(localNorm, durableNorm) {
+			return nil, fmt.Errorf("latest_local capabilities %v conflict with latest_durable capabilities %v", localNorm, durableNorm)
+		}
+		return local.GetCapabilities(), nil
+	case local != nil:
+		return local.GetCapabilities(), nil
+	case durable != nil:
+		return durable.GetCapabilities(), nil
+	default:
+		return nil, nil
+	}
+}
+
+// matchingSnapshotReport returns rep when it names snap (same UUID, generation,
+// and object storage URI), or nil otherwise.
+func matchingSnapshotReport(rep *ateletpb.SnapshotReport, snap *ateapi.Snapshot) *ateletpb.SnapshotReport {
+	s := rep.GetSnapshot()
+	uri := snap.GetDurableSnapshot().GetObject().GetSnapshotUri()
+	if s == nil || uri == "" ||
+		s.GetSnapshotUuid() != snap.GetUuid() ||
+		s.GetGeneration() != snap.GetGeneration() ||
+		s.GetObject().GetSnapshotUri() != uri {
+		return nil
+	}
+	return rep
+}
+
 // ateletKeptLocal reports whether atelet retained this checkpoint.
 func ateletKeptLocal(state *ateletpb.ActorSnapshotState, snap *ateapi.Snapshot) bool {
-	local := state.GetLatestLocal().GetSnapshot()
-	uri := snap.GetDurableSnapshot().GetObject().GetSnapshotUri()
-	return local != nil && uri != "" &&
-		local.GetSnapshotUuid() == snap.GetUuid() &&
-		local.GetGeneration() == snap.GetGeneration() &&
-		local.GetObject().GetSnapshotUri() == uri
+	return matchingSnapshotReport(state.GetLatestLocal(), snap) != nil
 }
 
 // releaseDroppedSnapshots releases each external snapshot that before records

@@ -3651,8 +3651,15 @@ type SnapshotReport struct {
 	// object storage. Set only in ActorSnapshotState.latest_durable, and only
 	// when this atelet wrote it.
 	DurableCompleteTime *timestamppb.Timestamp `protobuf:"bytes,3,opt,name=durable_complete_time,json=durableCompleteTime,proto3" json:"durable_complete_time,omitempty"`
-	unknownFields       protoimpl.UnknownFields
-	sizeCache           protoimpl.SizeCache
+	// Capabilities required to restore this snapshot.
+	//
+	// TODO(#3949): Not populated by atelet yet. Before atelet sets this field,
+	// persist it per snapshot in snapshot-state.json (and carry it over in
+	// CommitPromoted) so retried Checkpoint responses return the same tokens,
+	// and wait until the minor release after ate-api-server learns it.
+	Capabilities  *SnapshotCapabilities `protobuf:"bytes,4,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *SnapshotReport) Reset() {
@@ -3706,6 +3713,61 @@ func (x *SnapshotReport) GetDurableCompleteTime() *timestamppb.Timestamp {
 	return nil
 }
 
+func (x *SnapshotReport) GetCapabilities() *SnapshotCapabilities {
+	if x != nil {
+		return x.Capabilities
+	}
+	return nil
+}
+
+// SnapshotCapabilities declares opaque internal capability tokens required to
+// restore a snapshot. Mirrors ateapi.SnapshotCapabilities; ate-api-server
+// validates these tokens on receipt via apivalidation.ValidateSnapshotCapabilities.
+type SnapshotCapabilities struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Set of opaque capability tokens required by the snapshot's data or format.
+	Required      []string `protobuf:"bytes,1,rep,name=required,proto3" json:"required,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *SnapshotCapabilities) Reset() {
+	*x = SnapshotCapabilities{}
+	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *SnapshotCapabilities) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*SnapshotCapabilities) ProtoMessage() {}
+
+func (x *SnapshotCapabilities) ProtoReflect() protoreflect.Message {
+	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use SnapshotCapabilities.ProtoReflect.Descriptor instead.
+func (*SnapshotCapabilities) Descriptor() ([]byte, []int) {
+	return file_internal_proto_ateletpb_atelet_proto_rawDescGZIP(), []int{53}
+}
+
+func (x *SnapshotCapabilities) GetRequired() []string {
+	if x != nil {
+		return x.Required
+	}
+	return nil
+}
+
 // ActorSnapshotState is what atelet holds for one actor on this node.
 // Returned by Checkpoint, PromoteSnapshot, DetachActor.
 type ActorSnapshotState struct {
@@ -3739,7 +3801,7 @@ type ActorSnapshotState struct {
 
 func (x *ActorSnapshotState) Reset() {
 	*x = ActorSnapshotState{}
-	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[53]
+	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[54]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3751,7 +3813,7 @@ func (x *ActorSnapshotState) String() string {
 func (*ActorSnapshotState) ProtoMessage() {}
 
 func (x *ActorSnapshotState) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[53]
+	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[54]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3764,7 +3826,7 @@ func (x *ActorSnapshotState) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ActorSnapshotState.ProtoReflect.Descriptor instead.
 func (*ActorSnapshotState) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ateletpb_atelet_proto_rawDescGZIP(), []int{53}
+	return file_internal_proto_ateletpb_atelet_proto_rawDescGZIP(), []int{54}
 }
 
 func (x *ActorSnapshotState) GetLatestLocal() *SnapshotReport {
@@ -3808,7 +3870,7 @@ type UploadConfig struct {
 
 func (x *UploadConfig) Reset() {
 	*x = UploadConfig{}
-	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[54]
+	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3820,7 +3882,7 @@ func (x *UploadConfig) String() string {
 func (*UploadConfig) ProtoMessage() {}
 
 func (x *UploadConfig) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[54]
+	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3833,7 +3895,7 @@ func (x *UploadConfig) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UploadConfig.ProtoReflect.Descriptor instead.
 func (*UploadConfig) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ateletpb_atelet_proto_rawDescGZIP(), []int{54}
+	return file_internal_proto_ateletpb_atelet_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *UploadConfig) GetMode() UploadMode {
@@ -3895,7 +3957,7 @@ type CheckpointRequest struct {
 
 func (x *CheckpointRequest) Reset() {
 	*x = CheckpointRequest{}
-	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[55]
+	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3907,7 +3969,7 @@ func (x *CheckpointRequest) String() string {
 func (*CheckpointRequest) ProtoMessage() {}
 
 func (x *CheckpointRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[55]
+	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3920,7 +3982,7 @@ func (x *CheckpointRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckpointRequest.ProtoReflect.Descriptor instead.
 func (*CheckpointRequest) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ateletpb_atelet_proto_rawDescGZIP(), []int{55}
+	return file_internal_proto_ateletpb_atelet_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *CheckpointRequest) GetWorkerPodUid() string {
@@ -3997,16 +4059,14 @@ type CheckpointResponse struct {
 	// object storage. atelet reports a background upload only when it records
 	// a newer durable snapshot, so an upload that a newer durable snapshot
 	// superseded while it ran leaves objects ateapi never learned were durable.
-	State *ActorSnapshotState `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
-	// Capabilities required to restore the committed snapshot.
-	Capabilities  *SnapshotCapabilities `protobuf:"bytes,2,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
+	State         *ActorSnapshotState `protobuf:"bytes,1,opt,name=state,proto3" json:"state,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CheckpointResponse) Reset() {
 	*x = CheckpointResponse{}
-	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[56]
+	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4018,7 +4078,7 @@ func (x *CheckpointResponse) String() string {
 func (*CheckpointResponse) ProtoMessage() {}
 
 func (x *CheckpointResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[56]
+	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4031,67 +4091,12 @@ func (x *CheckpointResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CheckpointResponse.ProtoReflect.Descriptor instead.
 func (*CheckpointResponse) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ateletpb_atelet_proto_rawDescGZIP(), []int{56}
+	return file_internal_proto_ateletpb_atelet_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *CheckpointResponse) GetState() *ActorSnapshotState {
 	if x != nil {
 		return x.State
-	}
-	return nil
-}
-
-func (x *CheckpointResponse) GetCapabilities() *SnapshotCapabilities {
-	if x != nil {
-		return x.Capabilities
-	}
-	return nil
-}
-
-// SnapshotCapabilities declares opaque internal capability tokens required to
-// restore a snapshot. Mirrors ateapi.SnapshotCapabilities; ate-api-server
-// validates these tokens on receipt via apivalidation.ValidateSnapshotCapabilities.
-type SnapshotCapabilities struct {
-	state protoimpl.MessageState `protogen:"open.v1"`
-	// Set of opaque capability tokens required by the snapshot's data or format.
-	Required      []string `protobuf:"bytes,1,rep,name=required,proto3" json:"required,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
-}
-
-func (x *SnapshotCapabilities) Reset() {
-	*x = SnapshotCapabilities{}
-	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[57]
-	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-	ms.StoreMessageInfo(mi)
-}
-
-func (x *SnapshotCapabilities) String() string {
-	return protoimpl.X.MessageStringOf(x)
-}
-
-func (*SnapshotCapabilities) ProtoMessage() {}
-
-func (x *SnapshotCapabilities) ProtoReflect() protoreflect.Message {
-	mi := &file_internal_proto_ateletpb_atelet_proto_msgTypes[57]
-	if x != nil {
-		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
-		if ms.LoadMessageInfo() == nil {
-			ms.StoreMessageInfo(mi)
-		}
-		return ms
-	}
-	return mi.MessageOf(x)
-}
-
-// Deprecated: Use SnapshotCapabilities.ProtoReflect.Descriptor instead.
-func (*SnapshotCapabilities) Descriptor() ([]byte, []int) {
-	return file_internal_proto_ateletpb_atelet_proto_rawDescGZIP(), []int{57}
-}
-
-func (x *SnapshotCapabilities) GetRequired() []string {
-	if x != nil {
-		return x.Required
 	}
 	return nil
 }
@@ -4789,11 +4794,14 @@ const file_internal_proto_ateletpb_atelet_proto_rawDesc = "" +
 	"generation\x18\x02 \x01(\x05R\n" +
 	"generation\x124\n" +
 	"\bfidelity\x18\x03 \x01(\x0e2\x18.atelet.SnapshotFidelityR\bfidelity\x12-\n" +
-	"\x06object\x18\x04 \x01(\v2\x15.atelet.ObjectStorageR\x06object\"\xd6\x01\n" +
+	"\x06object\x18\x04 \x01(\v2\x15.atelet.ObjectStorageR\x06object\"\x98\x02\n" +
 	"\x0eSnapshotReport\x12,\n" +
 	"\bsnapshot\x18\x01 \x01(\v2\x10.atelet.SnapshotR\bsnapshot\x12F\n" +
 	"\x11local_commit_time\x18\x02 \x01(\v2\x1a.google.protobuf.TimestampR\x0flocalCommitTime\x12N\n" +
-	"\x15durable_complete_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x13durableCompleteTime\"\x88\x02\n" +
+	"\x15durable_complete_time\x18\x03 \x01(\v2\x1a.google.protobuf.TimestampR\x13durableCompleteTime\x12@\n" +
+	"\fcapabilities\x18\x04 \x01(\v2\x1c.atelet.SnapshotCapabilitiesR\fcapabilities\"2\n" +
+	"\x14SnapshotCapabilities\x12\x1a\n" +
+	"\brequired\x18\x01 \x03(\tR\brequired\"\x88\x02\n" +
 	"\x12ActorSnapshotState\x129\n" +
 	"\flatest_local\x18\x01 \x01(\v2\x16.atelet.SnapshotReportR\vlatestLocal\x124\n" +
 	"\tuploading\x18\x02 \x01(\v2\x16.atelet.SnapshotReportR\tuploading\x12=\n" +
@@ -4811,12 +4819,9 @@ const file_internal_proto_ateletpb_atelet_proto_rawDesc = "" +
 	"\x13actor_template_name\x18\x06 \x01(\tR\x11actorTemplateName\x12(\n" +
 	"\x04spec\x18\a \x01(\v2\x14.atelet.WorkloadSpecR\x04spec\x12,\n" +
 	"\bsnapshot\x18\b \x01(\v2\x10.atelet.SnapshotR\bsnapshot\x129\n" +
-	"\rupload_config\x18\t \x01(\v2\x14.atelet.UploadConfigR\fuploadConfig\"\x88\x01\n" +
+	"\rupload_config\x18\t \x01(\v2\x14.atelet.UploadConfigR\fuploadConfig\"F\n" +
 	"\x12CheckpointResponse\x120\n" +
-	"\x05state\x18\x01 \x01(\v2\x1a.atelet.ActorSnapshotStateR\x05state\x12@\n" +
-	"\fcapabilities\x18\x02 \x01(\v2\x1c.atelet.SnapshotCapabilitiesR\fcapabilities\"2\n" +
-	"\x14SnapshotCapabilities\x12\x1a\n" +
-	"\brequired\x18\x01 \x03(\tR\brequired\"\xcd\x04\n" +
+	"\x05state\x18\x01 \x01(\v2\x1a.atelet.ActorSnapshotStateR\x05state\"\xcd\x04\n" +
 	"\x0eRestoreRequest\x12$\n" +
 	"\x0eworker_pod_uid\x18\x01 \x01(\tR\fworkerPodUid\x12\x1a\n" +
 	"\batespace\x18\x02 \x01(\tR\batespace\x12\x1d\n" +
@@ -4960,11 +4965,11 @@ var file_internal_proto_ateletpb_atelet_proto_goTypes = []any{
 	(*ObjectStorage)(nil),                    // 54: atelet.ObjectStorage
 	(*Snapshot)(nil),                         // 55: atelet.Snapshot
 	(*SnapshotReport)(nil),                   // 56: atelet.SnapshotReport
-	(*ActorSnapshotState)(nil),               // 57: atelet.ActorSnapshotState
-	(*UploadConfig)(nil),                     // 58: atelet.UploadConfig
-	(*CheckpointRequest)(nil),                // 59: atelet.CheckpointRequest
-	(*CheckpointResponse)(nil),               // 60: atelet.CheckpointResponse
-	(*SnapshotCapabilities)(nil),             // 61: atelet.SnapshotCapabilities
+	(*SnapshotCapabilities)(nil),             // 57: atelet.SnapshotCapabilities
+	(*ActorSnapshotState)(nil),               // 58: atelet.ActorSnapshotState
+	(*UploadConfig)(nil),                     // 59: atelet.UploadConfig
+	(*CheckpointRequest)(nil),                // 60: atelet.CheckpointRequest
+	(*CheckpointResponse)(nil),               // 61: atelet.CheckpointResponse
 	(*RestoreRequest)(nil),                   // 62: atelet.RestoreRequest
 	(*RestoreResponse)(nil),                  // 63: atelet.RestoreResponse
 	(*PromoteSnapshotRequest)(nil),           // 64: atelet.PromoteSnapshotRequest
@@ -5023,24 +5028,24 @@ var file_internal_proto_ateletpb_atelet_proto_depIdxs = []int32{
 	55, // 44: atelet.SnapshotReport.snapshot:type_name -> atelet.Snapshot
 	70, // 45: atelet.SnapshotReport.local_commit_time:type_name -> google.protobuf.Timestamp
 	70, // 46: atelet.SnapshotReport.durable_complete_time:type_name -> google.protobuf.Timestamp
-	56, // 47: atelet.ActorSnapshotState.latest_local:type_name -> atelet.SnapshotReport
-	56, // 48: atelet.ActorSnapshotState.uploading:type_name -> atelet.SnapshotReport
-	56, // 49: atelet.ActorSnapshotState.latest_durable:type_name -> atelet.SnapshotReport
-	70, // 50: atelet.ActorSnapshotState.upload_due_time:type_name -> google.protobuf.Timestamp
-	3,  // 51: atelet.UploadConfig.mode:type_name -> atelet.UploadMode
-	36, // 52: atelet.CheckpointRequest.spec:type_name -> atelet.WorkloadSpec
-	55, // 53: atelet.CheckpointRequest.snapshot:type_name -> atelet.Snapshot
-	58, // 54: atelet.CheckpointRequest.upload_config:type_name -> atelet.UploadConfig
-	57, // 55: atelet.CheckpointResponse.state:type_name -> atelet.ActorSnapshotState
-	61, // 56: atelet.CheckpointResponse.capabilities:type_name -> atelet.SnapshotCapabilities
+	57, // 47: atelet.SnapshotReport.capabilities:type_name -> atelet.SnapshotCapabilities
+	56, // 48: atelet.ActorSnapshotState.latest_local:type_name -> atelet.SnapshotReport
+	56, // 49: atelet.ActorSnapshotState.uploading:type_name -> atelet.SnapshotReport
+	56, // 50: atelet.ActorSnapshotState.latest_durable:type_name -> atelet.SnapshotReport
+	70, // 51: atelet.ActorSnapshotState.upload_due_time:type_name -> google.protobuf.Timestamp
+	3,  // 52: atelet.UploadConfig.mode:type_name -> atelet.UploadMode
+	36, // 53: atelet.CheckpointRequest.spec:type_name -> atelet.WorkloadSpec
+	55, // 54: atelet.CheckpointRequest.snapshot:type_name -> atelet.Snapshot
+	59, // 55: atelet.CheckpointRequest.upload_config:type_name -> atelet.UploadConfig
+	58, // 56: atelet.CheckpointResponse.state:type_name -> atelet.ActorSnapshotState
 	36, // 57: atelet.RestoreRequest.spec:type_name -> atelet.WorkloadSpec
 	55, // 58: atelet.RestoreRequest.snapshot:type_name -> atelet.Snapshot
 	35, // 59: atelet.RestoreRequest.egress_gateway:type_name -> atelet.EgressGateway
 	16, // 60: atelet.RestoreRequest.resources:type_name -> atelet.ResourceRequirements
 	12, // 61: atelet.RestoreRequest.sandbox_runtime:type_name -> atelet.ActorSandboxRuntime
 	55, // 62: atelet.PromoteSnapshotRequest.snapshot:type_name -> atelet.Snapshot
-	57, // 63: atelet.PromoteSnapshotResponse.state:type_name -> atelet.ActorSnapshotState
-	57, // 64: atelet.DetachActorResponse.state:type_name -> atelet.ActorSnapshotState
+	58, // 63: atelet.PromoteSnapshotResponse.state:type_name -> atelet.ActorSnapshotState
+	58, // 64: atelet.DetachActorResponse.state:type_name -> atelet.ActorSnapshotState
 	30, // 65: atelet.WorkerSupport.MintActorCertificate:input_type -> atelet.MintActorCertificateRequest
 	4,  // 66: atelet.WorkerSupport.AcquireWorkerEpoch:input_type -> atelet.AcquireWorkerEpochRequest
 	6,  // 67: atelet.WorkerSupport.RegisterWorker:input_type -> atelet.RegisterWorkerRequest
@@ -5049,7 +5054,7 @@ var file_internal_proto_ateletpb_atelet_proto_depIdxs = []int32{
 	23, // 70: atelet.WorkerSupport.GetActorEgressPolicy:input_type -> atelet.GetActorEgressPolicyRequest
 	21, // 71: atelet.WorkerSupport.ReportActorCrashed:input_type -> atelet.ReportActorCrashedRequest
 	34, // 72: atelet.Atelet.Run:input_type -> atelet.RunRequest
-	59, // 73: atelet.Atelet.Checkpoint:input_type -> atelet.CheckpointRequest
+	60, // 73: atelet.Atelet.Checkpoint:input_type -> atelet.CheckpointRequest
 	62, // 74: atelet.Atelet.Restore:input_type -> atelet.RestoreRequest
 	64, // 75: atelet.Atelet.PromoteSnapshot:input_type -> atelet.PromoteSnapshotRequest
 	66, // 76: atelet.Atelet.DetachActor:input_type -> atelet.DetachActorRequest
@@ -5062,7 +5067,7 @@ var file_internal_proto_ateletpb_atelet_proto_depIdxs = []int32{
 	24, // 83: atelet.WorkerSupport.GetActorEgressPolicy:output_type -> atelet.GetActorEgressPolicyResponse
 	22, // 84: atelet.WorkerSupport.ReportActorCrashed:output_type -> atelet.ReportActorCrashedResponse
 	53, // 85: atelet.Atelet.Run:output_type -> atelet.RunResponse
-	60, // 86: atelet.Atelet.Checkpoint:output_type -> atelet.CheckpointResponse
+	61, // 86: atelet.Atelet.Checkpoint:output_type -> atelet.CheckpointResponse
 	63, // 87: atelet.Atelet.Restore:output_type -> atelet.RestoreResponse
 	65, // 88: atelet.Atelet.PromoteSnapshot:output_type -> atelet.PromoteSnapshotResponse
 	67, // 89: atelet.Atelet.DetachActor:output_type -> atelet.DetachActorResponse

@@ -916,7 +916,7 @@ func TestResumeActor_DetachOnCapabilityMismatch(t *testing.T) {
 			if len(tt.node2Caps) > 0 {
 				var err error
 				w2, err = st.UpdateWorker(ctx, w2.GetMetadata().GetName(), store.PreconditionFrom(w2), func(toUpdate *ateapi.Worker) error {
-					toUpdate.Status.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: tt.node2Caps}
+					toUpdate.Status.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: tt.node2Caps}
 					return nil
 				})
 				if err != nil {

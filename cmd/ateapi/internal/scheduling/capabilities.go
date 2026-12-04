@@ -65,7 +65,7 @@ func (r CapabilityRequirement) WorkerMatches(status *ateapi.WorkerStatus, sandbo
 	}
 	for _, c := range status.GetSandboxClasses() {
 		if c.GetSandboxClass() == sandboxClass {
-			return r.SatisfiedBy(c.GetCapabilities().GetSupported())
+			return r.SatisfiedBy(c.GetDeclaredCapabilities().GetSupported())
 		}
 	}
 	return false

@@ -1215,9 +1215,8 @@ type capturingAtelet struct {
 	// whatever else happens while the workload checkpoints. Its error fails
 	// the RPC.
 	onCheckpoint func(ctx context.Context) error
-	// checkpointState and checkpointCapabilities are what Checkpoint returns.
-	checkpointState        *ateletpb.ActorSnapshotState
-	checkpointCapabilities *ateletpb.SnapshotCapabilities
+	// checkpointState is what Checkpoint returns.
+	checkpointState *ateletpb.ActorSnapshotState
 	// promoteState is the snapshot state PromoteSnapshot returns.
 	promoteState *ateletpb.ActorSnapshotState
 	// promoteErr, when set, fails PromoteSnapshot after it is recorded.
@@ -1265,8 +1264,7 @@ func (f *capturingAtelet) Checkpoint(ctx context.Context, req *ateletpb.Checkpoi
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return &ateletpb.CheckpointResponse{
-		State:        proto.CloneOf(f.checkpointState),
-		Capabilities: proto.CloneOf(f.checkpointCapabilities),
+		State: proto.CloneOf(f.checkpointState),
 	}, nil
 }
 
@@ -3846,10 +3844,10 @@ func TestAssignWorkerAttempt_RequiredCapabilities(t *testing.T) {
 		t.Helper()
 		updated, err := st.UpdateWorker(context.Background(), w.GetMetadata().GetName(), store.PreconditionFrom(w), func(toUpdate *ateapi.Worker) error {
 			if len(caps) == 0 {
-				toUpdate.Status.SandboxClasses[0].Capabilities = nil
+				toUpdate.Status.SandboxClasses[0].DeclaredCapabilities = nil
 				return nil
 			}
-			toUpdate.Status.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: caps}
+			toUpdate.Status.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: caps}
 			return nil
 		})
 		if err != nil {
@@ -3982,9 +3980,9 @@ func TestAssignWorkerAttempt_RequiredCapabilities(t *testing.T) {
 
 	t.Run("window 1 admit rejects worker that lost required capability before bind", func(t *testing.T) {
 		cached := contendedWorker("pod-a")
-		cached.Status.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: []string{"cap-a-v1"}}
+		cached.Status.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: []string{"cap-a-v1"}}
 		locked := proto.CloneOf(cached)
-		locked.Status.SandboxClasses[0].Capabilities = nil
+		locked.Status.SandboxClasses[0].DeclaredCapabilities = nil
 
 		realSched := scheduling.New(staticFleet{cached})
 		st := &contentionStore{

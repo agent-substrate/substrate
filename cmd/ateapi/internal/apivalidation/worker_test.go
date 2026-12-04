@@ -650,46 +650,46 @@ func TestValidateSetWorkerSandboxRuntimesRequest(t *testing.T) {
 		}),
 		want: field.ErrorList{field.TooMany(restorablePath, 33, 32).WithOrigin("maxItems")},
 	}, {
-		name: "valid capabilities",
+		name: "valid declared_capabilities",
 		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
-			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: []string{"erofs-v1", "block-vol-v2"}}
+			r.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: []string{"erofs-v1", "block-vol-v2"}}
 		}),
 	}, {
-		name: "empty capabilities submessage",
+		name: "empty declared_capabilities submessage",
 		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
-			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{}
+			r.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{}
 		}),
 	}, {
-		name: "capabilities at the bound",
+		name: "declared_capabilities at the bound",
 		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
-			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: capabilityTokens(64)}
+			r.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: capabilityTokens(64)}
 		}),
 	}, {
-		name: "too many capabilities",
+		name: "too many declared_capabilities",
 		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
-			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: capabilityTokens(65)}
+			r.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: capabilityTokens(65)}
 		}),
-		want: field.ErrorList{field.TooMany(classPath.Child("capabilities", "supported"), 65, 64).WithOrigin("maxItems")},
+		want: field.ErrorList{field.TooMany(classPath.Child("declared_capabilities", "supported"), 65, 64).WithOrigin("maxItems")},
 	}, {
 		name: "duplicate capability",
 		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
-			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: []string{"erofs-v1", "erofs-v1"}}
+			r.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: []string{"erofs-v1", "erofs-v1"}}
 		}),
-		want: field.ErrorList{field.Duplicate(classPath.Child("capabilities", "supported").Index(1), nil)},
+		want: field.ErrorList{field.Duplicate(classPath.Child("declared_capabilities", "supported").Index(1), nil)},
 	}, {
 		name: "empty capability token",
 		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
-			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: []string{""}}
+			r.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: []string{""}}
 		}),
 		want: field.ErrorList{
-			field.Invalid(classPath.Child("capabilities", "supported").Index(0), nil, "").WithOrigin("format=k8s-short-name"),
+			field.Invalid(classPath.Child("declared_capabilities", "supported").Index(0), nil, "").WithOrigin("format=k8s-short-name"),
 		},
 	}, {
 		name: "invalid capability token",
 		req: valid(func(r *ateapi.SetWorkerSandboxRuntimesRequest) {
-			r.SandboxClasses[0].Capabilities = &ateapi.WorkerRuntimeCapabilities{Supported: []string{"Bad_Cap"}}
+			r.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: []string{"Bad_Cap"}}
 		}),
-		want: field.ErrorList{field.Invalid(classPath.Child("capabilities", "supported").Index(0), nil, "").WithOrigin("format=k8s-short-name")},
+		want: field.ErrorList{field.Invalid(classPath.Child("declared_capabilities", "supported").Index(0), nil, "").WithOrigin("format=k8s-short-name")},
 	}}
 	gates := preview.NewForTest(t)
 	for _, tt := range tests {

@@ -953,10 +953,16 @@ func (x *Snapshot) GetCapabilities() *SnapshotCapabilities {
 }
 
 // SnapshotCapabilities declares opaque internal capability tokens required to
-// restore a snapshot.
+// restore a snapshot. Callers must not parse or depend on token names as a
+// stable API contract.
+//
+// Matching is exact string equality against the worker's WorkerSandboxClass
+// entry for the snapshot's sandbox class.
 type SnapshotCapabilities struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// Set of opaque capability tokens required by the snapshot's data or format.
+	// When unset or empty, any worker of the snapshot's sandbox class can
+	// restore the snapshot.
 	//
 	// +k8s:optional
 	// +k8s:maxItems=64
@@ -9750,12 +9756,12 @@ type WorkerSandboxClass struct {
 	// +k8s:maxItems=32
 	// +k8s:listType=atomic
 	RestorableRuntimes []*WorkerSandboxRuntime `protobuf:"bytes,3,rep,name=restorable_runtimes,json=restorableRuntimes,proto3" json:"restorable_runtimes,omitempty"`
-	// Capabilities this worker can restore for this sandbox class.
+	// Capabilities this worker declares it can restore for this sandbox class.
 	//
 	// +k8s:optional
-	Capabilities  *WorkerRuntimeCapabilities `protobuf:"bytes,4,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	DeclaredCapabilities *WorkerCapabilities `protobuf:"bytes,4,opt,name=declared_capabilities,json=declaredCapabilities,proto3" json:"declared_capabilities,omitempty"`
+	unknownFields        protoimpl.UnknownFields
+	sizeCache            protoimpl.SizeCache
 }
 
 func (x *WorkerSandboxClass) Reset() {
@@ -9809,20 +9815,23 @@ func (x *WorkerSandboxClass) GetRestorableRuntimes() []*WorkerSandboxRuntime {
 	return nil
 }
 
-func (x *WorkerSandboxClass) GetCapabilities() *WorkerRuntimeCapabilities {
+func (x *WorkerSandboxClass) GetDeclaredCapabilities() *WorkerCapabilities {
 	if x != nil {
-		return x.Capabilities
+		return x.DeclaredCapabilities
 	}
 	return nil
 }
 
-// WorkerRuntimeCapabilities declares opaque internal capability tokens
-// supported by a worker's sandbox class. Callers must not parse or depend on
-// token names as a stable API contract.
-type WorkerRuntimeCapabilities struct {
+// WorkerCapabilities declares opaque internal capability tokens supported by
+// a worker's sandbox class. Callers must not parse or depend on token names
+// as a stable API contract.
+//
+// Matching is exact string equality against Snapshot.capabilities.required
+// for snapshots of this sandbox class.
+type WorkerCapabilities struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Set of opaque capability tokens (for example, "erofs-v1"). Order as sent
-	// does not matter: ate-api-server sorts tokens before recording them.
+	// Set of opaque capability tokens (for example, "erofs-v1"). When unset or
+	// empty, the worker cannot restore any snapshot that requires capabilities.
 	//
 	// +k8s:optional
 	// +k8s:maxItems=64
@@ -9833,20 +9842,20 @@ type WorkerRuntimeCapabilities struct {
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *WorkerRuntimeCapabilities) Reset() {
-	*x = WorkerRuntimeCapabilities{}
+func (x *WorkerCapabilities) Reset() {
+	*x = WorkerCapabilities{}
 	mi := &file_api_ateapi_v1_ateapi_proto_msgTypes[134]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *WorkerRuntimeCapabilities) String() string {
+func (x *WorkerCapabilities) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*WorkerRuntimeCapabilities) ProtoMessage() {}
+func (*WorkerCapabilities) ProtoMessage() {}
 
-func (x *WorkerRuntimeCapabilities) ProtoReflect() protoreflect.Message {
+func (x *WorkerCapabilities) ProtoReflect() protoreflect.Message {
 	mi := &file_api_ateapi_v1_ateapi_proto_msgTypes[134]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -9858,12 +9867,12 @@ func (x *WorkerRuntimeCapabilities) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use WorkerRuntimeCapabilities.ProtoReflect.Descriptor instead.
-func (*WorkerRuntimeCapabilities) Descriptor() ([]byte, []int) {
+// Deprecated: Use WorkerCapabilities.ProtoReflect.Descriptor instead.
+func (*WorkerCapabilities) Descriptor() ([]byte, []int) {
 	return file_api_ateapi_v1_ateapi_proto_rawDescGZIP(), []int{134}
 }
 
-func (x *WorkerRuntimeCapabilities) GetSupported() []string {
+func (x *WorkerCapabilities) GetSupported() []string {
 	if x != nil {
 		return x.Supported
 	}
@@ -13146,13 +13155,13 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x0fsandbox_classes\x18\x05 \x03(\v2'.substrate.ateapi.v1.WorkerSandboxClassR\x0esandboxClasses\x12\x10\n" +
 	"\x03ips\x18\x06 \x03(\tR\x03ips\x12!\n" +
 	"\fissued_epoch\x18\a \x01(\x03R\vissuedEpoch\x12)\n" +
-	"\x10registered_epoch\x18\b \x01(\x03R\x0fregisteredEpoch\"\xbd\x02\n" +
+	"\x10registered_epoch\x18\b \x01(\x03R\x0fregisteredEpoch\"\xc7\x02\n" +
 	"\x12WorkerSandboxClass\x12#\n" +
 	"\rsandbox_class\x18\x01 \x01(\tR\fsandboxClass\x12R\n" +
 	"\x0fdefault_runtime\x18\x02 \x01(\v2).substrate.ateapi.v1.WorkerSandboxRuntimeR\x0edefaultRuntime\x12Z\n" +
-	"\x13restorable_runtimes\x18\x03 \x03(\v2).substrate.ateapi.v1.WorkerSandboxRuntimeR\x12restorableRuntimes\x12R\n" +
-	"\fcapabilities\x18\x04 \x01(\v2..substrate.ateapi.v1.WorkerRuntimeCapabilitiesR\fcapabilities\"9\n" +
-	"\x19WorkerRuntimeCapabilities\x12\x1c\n" +
+	"\x13restorable_runtimes\x18\x03 \x03(\v2).substrate.ateapi.v1.WorkerSandboxRuntimeR\x12restorableRuntimes\x12\\\n" +
+	"\x15declared_capabilities\x18\x04 \x01(\v2'.substrate.ateapi.v1.WorkerCapabilitiesR\x14declaredCapabilities\"2\n" +
+	"\x12WorkerCapabilities\x12\x1c\n" +
 	"\tsupported\x18\x01 \x03(\tR\tsupported\"\xaa\x01\n" +
 	"\x14WorkerSandboxRuntime\x12E\n" +
 	"\aversion\x18\x01 \x01(\v2+.substrate.ateapi.v1.VersionedSandboxCompatR\aversion\x12K\n" +
@@ -13636,7 +13645,7 @@ var file_api_ateapi_v1_ateapi_proto_goTypes = []any{
 	(*Worker)(nil),                              // 143: substrate.ateapi.v1.Worker
 	(*WorkerStatus)(nil),                        // 144: substrate.ateapi.v1.WorkerStatus
 	(*WorkerSandboxClass)(nil),                  // 145: substrate.ateapi.v1.WorkerSandboxClass
-	(*WorkerRuntimeCapabilities)(nil),           // 146: substrate.ateapi.v1.WorkerRuntimeCapabilities
+	(*WorkerCapabilities)(nil),                  // 146: substrate.ateapi.v1.WorkerCapabilities
 	(*WorkerSandboxRuntime)(nil),                // 147: substrate.ateapi.v1.WorkerSandboxRuntime
 	(*RuntimeOverhead)(nil),                     // 148: substrate.ateapi.v1.RuntimeOverhead
 	(*ActorSandboxRuntime)(nil),                 // 149: substrate.ateapi.v1.ActorSandboxRuntime
@@ -13876,7 +13885,7 @@ var file_api_ateapi_v1_ateapi_proto_depIdxs = []int32{
 	145, // 184: substrate.ateapi.v1.WorkerStatus.sandbox_classes:type_name -> substrate.ateapi.v1.WorkerSandboxClass
 	147, // 185: substrate.ateapi.v1.WorkerSandboxClass.default_runtime:type_name -> substrate.ateapi.v1.WorkerSandboxRuntime
 	147, // 186: substrate.ateapi.v1.WorkerSandboxClass.restorable_runtimes:type_name -> substrate.ateapi.v1.WorkerSandboxRuntime
-	146, // 187: substrate.ateapi.v1.WorkerSandboxClass.capabilities:type_name -> substrate.ateapi.v1.WorkerRuntimeCapabilities
+	146, // 187: substrate.ateapi.v1.WorkerSandboxClass.declared_capabilities:type_name -> substrate.ateapi.v1.WorkerCapabilities
 	150, // 188: substrate.ateapi.v1.WorkerSandboxRuntime.version:type_name -> substrate.ateapi.v1.VersionedSandboxCompat
 	148, // 189: substrate.ateapi.v1.WorkerSandboxRuntime.actor_overhead:type_name -> substrate.ateapi.v1.RuntimeOverhead
 	150, // 190: substrate.ateapi.v1.ActorSandboxRuntime.version:type_name -> substrate.ateapi.v1.VersionedSandboxCompat

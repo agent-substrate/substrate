@@ -249,17 +249,17 @@ func sortAttributes(compat *ateapi.VersionedSandboxCompat) {
 	})
 }
 
-// normalizeCapabilities sorts a sandbox class's supported capability tokens
+// normalizeCapabilities sorts a sandbox class's declared capability tokens
 // and collapses an empty submessage to nil so reordered or empty reports match
 // stored state without writing and emit zero wire bytes when empty.
 func normalizeCapabilities(c *ateapi.WorkerSandboxClass) {
-	if c == nil || c.Capabilities == nil {
+	if c == nil || c.DeclaredCapabilities == nil {
 		return
 	}
-	supported := capabilities.Normalize(c.Capabilities.GetSupported())
+	supported := capabilities.Normalize(c.DeclaredCapabilities.GetSupported())
 	if len(supported) == 0 {
-		c.Capabilities = nil
+		c.DeclaredCapabilities = nil
 		return
 	}
-	c.Capabilities.Supported = supported
+	c.DeclaredCapabilities.Supported = supported
 }
