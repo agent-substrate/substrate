@@ -278,7 +278,11 @@ func main() {
 	if err != nil {
 		serverboot.Fatal(ctx, "Failed to read the node's boot ID", err)
 	}
-	cleared, err := clearCachesAfterReboot(bootID, ateletpath.CacheBootIDFile, nodepath.ActorsDir, nodepath.WorkersDir(),
+	// kubelet creates the hostPath 0755.
+	if err := os.Chmod(ateletpath.AteletBasePath, 0o700); err != nil {
+		serverboot.Fatal(ctx, "Failed to make atelet's base path owner-only", err)
+	}
+	cleared, err := clearCachesAfterReboot(bootID, ateletpath.CacheBootIDFile, ateletpath.LegacyCacheBootIDFile, nodepath.ActorsDir, nodepath.WorkersDir(),
 		*imageCacheDir, *sandboxAssetCacheDir, *snapshotCacheDir)
 	if err != nil {
 		serverboot.Fatal(ctx, "Failed to clear the caches after a reboot", err)
