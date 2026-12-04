@@ -125,7 +125,8 @@ func writeLegacyCacheBootID(path, bootID string) {
 const maxCacheBootIDBytes = 64
 
 // readLegacyCacheBootID reads the worker-writable legacy marker, logging and
-// removing invalid entries so tampering cannot stop startup.
+// removing invalid entries. The rename that rewrites the marker cannot
+// replace a directory, and an earlier release fails to start on one.
 func readLegacyCacheBootID(path string) (string, bool) {
 	root, err := os.OpenRoot(filepath.Dir(path))
 	if err != nil {
