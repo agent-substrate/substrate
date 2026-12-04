@@ -1916,6 +1916,103 @@ func runExternalVolumeContractTests(t *testing.T, setup func(t *testing.T) store
 		}
 	})
 
+	t.Run("UpdateExternalVolume", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		taken := storeExternalVolume(t, s, newTestExternalVolume("team-a", "taken"))
+		unbound := newTestExternalVolume("team-a", "scratch")
+		csi := unbound.GetStatus().GetCsi()
+		csi.VolumeId = "vol-scratch"
+		unbound.Status = nil
+		created := storeExternalVolume(t, s, unbound)
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+		setCSI := func(csi *ateapi.CsiVolumeStatus) func(*ateapi.ExternalVolume) error {
+			return func(v *ateapi.ExternalVolume) error {
+				v.Status = &ateapi.ExternalVolumeStatus{Csi: csi}
+				return nil
+			}
+		}
+
+		if _, err := s.UpdateExternalVolume(ctx, volumeRef, store.Precondition{}, setCSI(csi)); !errors.Is(err, store.ErrPreconditionRequired) {
+			t.Errorf("UpdateExternalVolume without a precondition = %v, want ErrPreconditionRequired", err)
+		}
+		if _, err := s.UpdateExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-a", Name: "missing"}, store.PreconditionFrom(created), setCSI(csi)); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("UpdateExternalVolume of a missing volume = %v, want ErrNotFound", err)
+		}
+		stale := store.Precondition{UID: created.GetMetadata().GetUid(), Version: created.GetMetadata().GetVersion() + 1}
+		if _, err := s.UpdateExternalVolume(ctx, volumeRef, stale, setCSI(csi)); !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("stale UpdateExternalVolume = %v, want ErrVersionConflict", err)
+		}
+
+		// Naming a volume another record holds is refused and stores nothing.
+		if _, err := s.UpdateExternalVolume(ctx, volumeRef, store.PreconditionFrom(created), setCSI(taken.GetStatus().GetCsi())); !errors.Is(err, store.ErrVolumeRegistered) {
+			t.Errorf("UpdateExternalVolume naming a registered volume = %v, want ErrVolumeRegistered", err)
+		}
+		stored, err := s.GetExternalVolume(ctx, volumeRef)
+		if err != nil {
+			t.Fatalf("GetExternalVolume failed: %v", err)
+		}
+		if diff := cmp.Diff(created, stored, protocmp.Transform()); diff != "" {
+			t.Errorf("refused UpdateExternalVolume changed the volume (-before +after):\n%s", diff)
+		}
+
+		updated, err := s.UpdateExternalVolume(ctx, volumeRef, store.PreconditionFrom(created), setCSI(csi))
+		if err != nil {
+			t.Fatalf("UpdateExternalVolume failed: %v", err)
+		}
+		if updated.GetMetadata().GetVersion() != created.GetMetadata().GetVersion()+1 || updated.GetMetadata().GetUid() != created.GetMetadata().GetUid() {
+			t.Errorf("UpdateExternalVolume metadata = %v, want the same uid and the next version of %v", updated.GetMetadata(), created.GetMetadata())
+		}
+		stored, err = s.GetExternalVolume(ctx, volumeRef)
+		if err != nil {
+			t.Fatalf("GetExternalVolume failed: %v", err)
+		}
+		if diff := cmp.Diff(updated, stored, protocmp.Transform()); diff != "" {
+			t.Errorf("UpdateExternalVolume returned a different volume than it stored (-returned +stored):\n%s", diff)
+		}
+
+		// The update wrote the key, so another record cannot name the volume.
+		same := newTestExternalVolume("team-a", "other")
+		same.Status.Csi = csi
+		if _, err := s.CreateExternalVolume(ctx, same); !errors.Is(err, store.ErrVolumeRegistered) {
+			t.Errorf("CreateExternalVolume naming the updated volume = %v, want ErrVolumeRegistered", err)
+		}
+
+		// Naming another volume moves the key: the old volume is free again
+		// and the new one is taken.
+		moved := &ateapi.CsiVolumeStatus{VolumeId: "vol-moved", DriverName: csi.GetDriverName()}
+		updated, err = s.UpdateExternalVolume(ctx, volumeRef, store.PreconditionFrom(updated), setCSI(moved))
+		if err != nil {
+			t.Fatalf("UpdateExternalVolume to another volume failed: %v", err)
+		}
+		other := storeExternalVolume(t, s, same)
+		if _, err := s.UpdateExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-a", Name: "other"}, store.PreconditionFrom(other), setCSI(moved)); !errors.Is(err, store.ErrVolumeRegistered) {
+			t.Errorf("UpdateExternalVolume naming the moved volume = %v, want ErrVolumeRegistered", err)
+		}
+
+		// Clearing status.csi removes the key.
+		updated, err = s.UpdateExternalVolume(ctx, volumeRef, store.PreconditionFrom(updated), func(v *ateapi.ExternalVolume) error {
+			v.Status = nil
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UpdateExternalVolume clearing status.csi failed: %v", err)
+		}
+		third := newTestExternalVolume("team-a", "third")
+		third.Status.Csi = moved
+		storeExternalVolume(t, s, third)
+
+		// A nil mutate only advances the metadata.
+		touched, err := s.UpdateExternalVolume(ctx, volumeRef, store.PreconditionFrom(updated), nil)
+		if err != nil {
+			t.Fatalf("UpdateExternalVolume with a nil mutate failed: %v", err)
+		}
+		if touched.GetMetadata().GetVersion() != updated.GetMetadata().GetVersion()+1 || touched.GetStatus() != nil {
+			t.Errorf("UpdateExternalVolume with a nil mutate = %v, want the next version of %v", touched, updated)
+		}
+	})
+
 	t.Run("ListExternalVolumes_PaginationAndScope", func(t *testing.T) {
 		s := setup(t)
 		ctx := context.Background()

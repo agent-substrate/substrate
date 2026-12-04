@@ -233,7 +233,11 @@ func (w *ActorWorkflow) ensureAteletSuspended(ctx context.Context, actorRef reso
 	}
 	client := ateletpb.NewAteletClient(ateletConn)
 
-	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, actor, nil)
+	volumes, err := resolveActorVolumes(ctx, w.store, actor)
+	if err != nil {
+		return "", nil, err
+	}
+	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, nil)
 	if err != nil {
 		return "", nil, err
 	}
@@ -305,7 +309,11 @@ func (w *ActorWorkflow) ensureVolumesDetached(ctx context.Context, actor *ateapi
 	// disabling the gate while in use would be an orphaned volume
 	// attachment, we are NOT checking the ExternalVolumes gate in the
 	// delete/suspend path.
-	return detachActorVolumes(ctx, w.pluginRegistry, actor, actorTemplate, op)
+	volumes, err := resolveActorVolumes(ctx, w.store, actor)
+	if err != nil {
+		return err
+	}
+	return detachActorVolumes(ctx, w.pluginRegistry, actor, volumes, actorTemplate, op)
 }
 
 // ensureSuspendedFinalized releases the actor's worker (only when it is still

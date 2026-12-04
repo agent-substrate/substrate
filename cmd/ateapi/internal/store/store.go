@@ -201,6 +201,13 @@ type Interface interface {
 	// is empty.
 	ListExternalVolumes(ctx context.Context, atespace string, opts ListOptions) (ListResponse[*ateapi.ExternalVolume], error)
 
+	// UpdateExternalVolume performs a read-modify-write on the external volume
+	// addressed by volumeRef, as UpdateTag does on a tag, and returns the
+	// stored resource. Both precondition guards are required. Besides
+	// UpdateTag's errors, it returns ErrVolumeRegistered if another external
+	// volume already names the same status.csi driver_name and volume_id.
+	UpdateExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition, mutate func(toUpdate *ateapi.ExternalVolume) error) (*ateapi.ExternalVolume, error)
+
 	// Deletes an external volume record and returns it. Returns ErrNotFound if
 	// missing, and ErrUIDConflict or ErrVersionConflict when precondition does
 	// not match the stored record. The storage the record names is left alone.

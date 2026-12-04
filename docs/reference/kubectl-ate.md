@@ -314,7 +314,8 @@ kubectl ate delete tag <tag-name> -a <atespace>
 
 An `ExternalVolume` is an atespace-scoped record of a storage volume, named by
 its CSI driver and the volume ID in the format the driver expects. It is
-read-only: the server creates and deletes it, and nothing creates one yet.
+read-only: Substrate records one for each volume it provisions for an actor
+and deletes it with the actor.
 Reading one works with the `ExternalVolumes` preview gate off; see
 [CSI Volumes](../guides/csi-volumes.md#5-external-volume-records).
 

@@ -127,6 +127,47 @@ Non-root containers of one actor that mount the same volume must share a primary
 
 New files get the process's umask, `022` by default, so other users in the group can't modify them. Images whose users must modify each other's files set `umask 002` in their entrypoint.
 
+#### Provisioned volumes and `ExternalVolume` records
+
+The volume is provisioned on the actor's first resume. From then on each entry
+of the actor's `status.externalVolumes[]` references an
+`ExternalVolume` in the actor's atespace through `externalVolume`, and that
+`ExternalVolume` carries the CSI handle under `status.csi`. Its
+`status.managementMode` says Substrate manages the volume, and
+`status.ownerActor` and `status.ownerActorUid` name the actor it was
+provisioned for:
+
+```bash
+kubectl ate get actor producer-42 -a ate-demo -o json \
+  | jq -r '.status.externalVolumes[] | [.name, .externalVolume.name] | @tsv'
+kubectl ate get external-volumes -a ate-demo
+```
+
+Deleting the actor deletes the volume and its record, once every
+`ate-api-server` replica runs a release that keeps these records.
+
+#### Upgrading from 1.0
+
+Release 1.0 kept a volume's CSI handle on the actor. Later releases keep it on
+the `ExternalVolume`, and the two store an actor's external volumes in
+different fields. Each reads the other's actors as having no external volumes:
+
+* On a later release, a 1.0 actor that mounts an external volume cannot be
+  resumed, and deleting it leaves its volumes in the storage system.
+* On release 1.0, deleting an actor that a later release gave external volumes
+  leaves its volumes in the storage system. It also leaves their
+  `ExternalVolume` records, which keep the atespace from being deleted.
+
+So when you upgrade from 1.0 with the `ExternalVolumes` preview gate on:
+
+1. Before the upgrade, delete every actor whose template has an
+   `external.template` volume. Deleting the actor deletes its volumes, so copy
+   off any data you need first.
+2. Do not create actors from such templates until `ate-api-server` has
+   finished rolling (step 4a of the [upgrade runbook](upgrade.md)). Until
+   then a request can reach a replica of either release.
+3. Before a rollback to 1.0, delete the actors with external volumes again.
+
 ---
 
 ## 4. End-to-End Example
@@ -226,8 +267,10 @@ volumes:
 An `ExternalVolume` is an atespace-scoped record of a storage volume. Its
 `status.csi` names the volume the way the node plugin needs it: the CSI driver
 (`driverName`), the volume ID in the format the driver expects (`volumeId`),
-and the mount metadata passed to the node plugin (`volumeContext`). An
-atespace cannot be deleted while it holds one.
+and the mount metadata passed to the node plugin (`volumeContext`). Substrate
+records one for every volume it provisions for an actor, as described in
+[section 3](#provisioned-volumes-and-externalvolume-records). An atespace
+cannot be deleted while it holds one.
 
 The record is read-only: the server creates and deletes it. Reading one works
 with the `ExternalVolumes` preview gate off and needs no `--preview`:
@@ -236,6 +279,7 @@ with the `ExternalVolumes` preview gate off and needs no `--preview`:
 kubectl ate get external-volumes -a ate-demo
 ```
 
-Nothing creates an `ExternalVolume` yet. Every external volume an actor mounts
-is still provisioned for that actor from `volumes[].external.template`, as
-described above, and recorded on the actor.
+Actor templates cannot reference an `ExternalVolume` yet. Every external volume
+an actor mounts is still provisioned for that actor from
+`volumes[].external.template`, as described above, and recorded as an
+`ExternalVolume` of its own, which is deleted with the actor.

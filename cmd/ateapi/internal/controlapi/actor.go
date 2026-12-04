@@ -108,7 +108,7 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 	name := inActor.GetMetadata().GetName()
 
 	// Volume creation is completed asynchronously after the actor is recorded.
-	var initVols []*ateapi.ActorExternalVolumeStatus
+	var initVols []*ateapi.ActorExternalVolume
 	if iv, err := initialExternalVolumes(ctx, s.storageClassLister, template); err != nil {
 		return nil, err
 	} else if s.gates.IsEnabledFor(ctx, preview.GateExternalVolumes) {
@@ -125,7 +125,7 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 	outActor := proto.CloneOf(inActor)
 	outActor.Status = &ateapi.ActorStatus{
 		State:           ateapi.ActorState_ACTOR_STATE_SUSPENDED,
-		ExternalVolumes: externalVolumesStatus(initVols),
+		ExternalVolumes: initVols,
 	}
 	if sourceTag != nil {
 		// The Actor starts out borrowing the tag's snapshot rather than

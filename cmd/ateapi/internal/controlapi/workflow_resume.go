@@ -106,7 +106,8 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 		return actor, false, nil
 	}
 	var created *ateapi.Actor
-	if created, err = w.ensureVolumesCreated(leaseCtx, actorRef, actor, actorTemplate); err != nil {
+	var volumes []actorVolume
+	if created, volumes, err = w.ensureVolumesCreated(leaseCtx, actorRef, actor, actorTemplate); err != nil {
 		return nil, false, err
 	}
 	actor = created
@@ -125,13 +126,13 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 		return nil, false, err
 	}
 	actor = assigned
-	volumePublishContexts, err := w.ensureVolumesAttached(leaseCtx, actor, worker, actorTemplate)
+	volumePublishContexts, err := w.ensureVolumesAttached(leaseCtx, actor, volumes, worker, actorTemplate)
 	if err != nil {
 		return nil, false, err
 	}
 	var workerEpoch int64
 	var activationUID string
-	if tele, workerEpoch, activationUID, err = w.ensureAteletRestored(leaseCtx, actorRef, actor, actorTemplate, volumePublishContexts); err != nil {
+	if tele, workerEpoch, activationUID, err = w.ensureAteletRestored(leaseCtx, actorRef, actor, actorTemplate, volumes, volumePublishContexts); err != nil {
 		return nil, false, err
 	}
 	var running *ateapi.Actor
@@ -201,45 +202,67 @@ func snapshotSharing(owner ateapi.SnapshotOwner) ateletpb.SnapshotSharing {
 	return ateletpb.SnapshotSharing_SNAPSHOT_SHARING_PRIVATE
 }
 
-// ensureVolumesCreated provisions any actor volumes that have no storage
-// volume ID yet, persisting the resulting volume state (even when creation
-// partially failed, so progress is not lost) and returning the stored copy.
-// An actor being deleted gets no new volumes.
-func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate) (_ *ateapi.Actor, err error) {
+// ensureVolumesCreated provisions the actor's external volumes that are not
+// provisioned yet and returns the stored actor with its volumes. An actor
+// being deleted gets no new volumes.
+//
+// Each volume gets an ExternalVolume, which the actor references before the
+// volume is created, and the created volume is then recorded on it. So a
+// volume the actor does not reference has no storage.
+func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate) (_ *ateapi.Actor, _ []actorVolume, err error) {
 	ctx, done := stepSpan(ctx, "CreateVolumes")
 	defer func() { err = done(err) }()
 
-	pending := slices.ContainsFunc(actor.GetStatus().GetExternalVolumes().GetVolumes(), func(vol *ateapi.ActorExternalVolumeStatus) bool {
-		return vol.GetStorageVolumeId() == ""
-	})
-	if !pending {
+	volumes, err := resolveActorVolumes(ctx, w.store, actor)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !slices.ContainsFunc(volumes, func(vol actorVolume) bool { return vol.csi == nil }) {
 		markSkipped(ctx, "no volumes awaiting creation")
-		return actor, nil
+		return actor, volumes, nil
 	}
 	if st := actor.GetStatus().GetState(); st == ateapi.ActorState_ACTOR_STATE_DELETING {
-		return nil, apierror.FailedPrecondition("cannot create volumes for Actor %s in state %s", actorRef, st)
+		return nil, nil, apierror.FailedPrecondition("cannot create volumes for Actor %s in state %s", actorRef, st)
 	}
 
-	volumes, createErr := createActorVolumes(ctx, w.pluginRegistry, w.storageClassLister, actor.GetMetadata().GetUid(), actorTemplate, actor.GetStatus().GetExternalVolumes().GetVolumes())
-	// createActorVolumes reports the state it got to even when it fails, so both
-	// paths persist the same field.
-	updatePrecondition := store.PreconditionFrom(actor)
-	persistVolumes := func(toUpdate *ateapi.Actor) error {
-		toUpdate.Status.ExternalVolumes = externalVolumesStatus(volumes)
-		return nil
-	}
-	if createErr != nil {
-		// Even if volume creation failed, we still want to persist any updated volume state.
-		if _, updateErr := w.store.UpdateActor(ctx, actorRef, updatePrecondition, persistVolumes); updateErr != nil {
-			slog.ErrorContext(ctx, "failed to update actor volumes on volume creation failure in resume", slog.Any("error", updateErr))
+	unrecorded := slices.ContainsFunc(actor.GetStatus().GetExternalVolumes(), func(vol *ateapi.ActorExternalVolume) bool {
+		return vol.GetExternalVolume() == nil
+	})
+	if unrecorded {
+		recorded, err := recordActorVolumes(ctx, w.store, actor)
+		if err != nil {
+			return nil, nil, err
 		}
-		return nil, createErr
+		precondition := store.PreconditionFrom(actor)
+		stored, err := w.store.UpdateActor(ctx, actorRef, precondition, func(toUpdate *ateapi.Actor) error {
+			toUpdate.Status.ExternalVolumes = recorded
+			return nil
+		})
+		if err != nil {
+			// The actor is read again because the store behind the workflow
+			// maps the write's errors, so they do not say whether the actor
+			// is gone.
+			current, getErr := w.store.GetActor(ctx, actorRef)
+			if errors.Is(getErr, store.ErrNotFound) || (getErr == nil && current.GetMetadata().GetUid() != actor.GetMetadata().GetUid()) {
+				// The actor was deleted since it was read, which takes losing
+				// its lease. Nothing would delete the records just created
+				// for it, and they would block DeleteAtespace.
+				//
+				// TODO(#1637): this is best effort. A crash before it still
+				// leaves the records. Revisit once an ExternalVolume is tied
+				// to its actor in the store.
+				deleteUnprovisionedRecords(ctx, w.store, actor)
+			}
+			return nil, nil, fmt.Errorf("while updating actor volumes: %w", actorWriteError(actorRef, precondition.UID, err))
+		}
+		actor = stored
 	}
-	storedActor, updateErr := w.store.UpdateActor(ctx, actorRef, updatePrecondition, persistVolumes)
-	if updateErr != nil {
-		return nil, fmt.Errorf("while updating actor after volume creation: %w", actorWriteError(actorRef, updatePrecondition.UID, updateErr))
+
+	volumes, err = provisionActorVolumes(ctx, w.pluginRegistry, w.storageClassLister, w.store, actor, actorTemplate)
+	if err != nil {
+		return nil, nil, err
 	}
-	return storedActor, nil
+	return actor, volumes, nil
 }
 
 // ensureWorkerAssigned assigns a worker and leaves the actor RESUMING.
@@ -684,14 +707,14 @@ func canRelaxRuntime(actor *ateapi.Actor, snap *ateapi.Snapshot, required *ateap
 // ensureVolumesAttached attaches the actor's mounted external volumes to the
 // assigned worker's node and returns each driver's attachment metadata by
 // volume name, for the Restore call that follows. Every volume must be
-// provisioned with a storage volume ID; otherwise nothing is attached.
+// provisioned; otherwise nothing is attached.
 // Attachment is idempotent, so a re-entered workflow safely runs it again.
 // TODO replace re-execution with a proper check on the volumes' attach state.
-func (w *ActorWorkflow) ensureVolumesAttached(ctx context.Context, actor *ateapi.Actor, worker *ateapi.Worker, actorTemplate *ateapi.ActorTemplate) (_ map[string]map[string]string, err error) {
+func (w *ActorWorkflow) ensureVolumesAttached(ctx context.Context, actor *ateapi.Actor, volumes []actorVolume, worker *ateapi.Worker, actorTemplate *ateapi.ActorTemplate) (_ map[string]map[string]string, err error) {
 	ctx, done := stepSpan(ctx, "AttachVolumes")
 	defer func() { err = done(err) }()
 
-	if len(actor.GetStatus().GetExternalVolumes().GetVolumes()) > 0 && !w.gates.IsEnabled(preview.GateExternalVolumes) {
+	if len(actor.GetStatus().GetExternalVolumes()) > 0 && !w.gates.IsEnabled(preview.GateExternalVolumes) {
 		return nil, fmt.Errorf("external volumes are not supported unless the ExternalVolumes preview gate is enabled")
 	}
 
@@ -700,8 +723,7 @@ func (w *ActorWorkflow) ensureVolumesAttached(ctx context.Context, actor *ateapi
 		return nil, fmt.Errorf("assigned worker has no node name")
 	}
 
-	ref := &ateapi.ObjectRef{Atespace: actor.GetMetadata().GetAtespace(), Name: actor.GetMetadata().GetName()}
-	volumes := getMountedActorVolumes(ctx, ref, actor.GetStatus().GetExternalVolumes().GetVolumes(), actorTemplate)
+	volumes = getMountedActorVolumes(ctx, volumes, actorTemplate)
 	// Check every volume before attaching any, so a bad one cannot leave the
 	// ones before it published.
 	if err := checkVolumesAttachable(volumes); err != nil {
@@ -709,28 +731,28 @@ func (w *ActorWorkflow) ensureVolumesAttached(ctx context.Context, actor *ateapi
 	}
 	volumePublishContexts := make(map[string]map[string]string)
 	for _, vol := range volumes {
-		slog.InfoContext(ctx, "Attaching volume to node", slog.String("volume_id", vol.GetStorageVolumeId()), slog.String("node", node))
-		plugin, release, err := w.pluginRegistry.GetPlugin(ctx, vol.GetVolumeType())
+		slog.InfoContext(ctx, "Attaching volume to node", slog.String("volume_id", vol.csi.GetVolumeId()), slog.String("node", node))
+		plugin, release, err := w.pluginRegistry.GetPlugin(ctx, vol.csi.GetDriverName())
 		if err != nil {
-			return nil, fmt.Errorf("failed to get volume plugin for %q: %w", vol.GetVolumeType(), err)
+			return nil, fmt.Errorf("failed to get volume plugin for %q: %w", vol.csi.GetDriverName(), err)
 		}
-		resp, err := callAttachVolume(ctx, plugin, release, volume.AttachVolumeRequest{VolumeID: vol.GetStorageVolumeId(), Node: node})
+		resp, err := callAttachVolume(ctx, plugin, release, volume.AttachVolumeRequest{VolumeID: vol.csi.GetVolumeId(), Node: node})
 		if err != nil {
-			return nil, fmt.Errorf("failed to attach volume %q to node %q: %w", vol.GetStorageVolumeId(), node, err)
+			return nil, fmt.Errorf("failed to attach volume %q to node %q: %w", vol.csi.GetVolumeId(), node, err)
 		}
 		if len(resp.PublishContext) > 0 {
-			volumePublishContexts[vol.GetName()] = resp.PublishContext
+			volumePublishContexts[vol.name] = resp.PublishContext
 		}
 	}
 	return volumePublishContexts, nil
 }
 
-// checkVolumesAttachable returns FailedPrecondition unless every volume has a
-// storage volume ID.
-func checkVolumesAttachable(volumes []*ateapi.ActorExternalVolumeStatus) error {
+// checkVolumesAttachable returns FailedPrecondition unless every volume is
+// provisioned.
+func checkVolumesAttachable(volumes []actorVolume) error {
 	for _, vol := range volumes {
-		if vol.GetStorageVolumeId() == "" {
-			return apierror.FailedPrecondition("volume %q has no storage volume ID to attach", vol.GetName())
+		if vol.csi == nil {
+			return apierror.FailedPrecondition("volume %q is not provisioned and cannot be attached", vol.name)
 		}
 	}
 	return nil
@@ -740,7 +762,7 @@ func checkVolumesAttachable(volumes []*ateapi.ActorExternalVolumeStatus) error {
 // restoring snapshotToResume, or cold-booting from the template spec when the
 // actor has no snapshot. Each call starts a new activation, including when a
 // workflow re-enters after losing the previous call's response.
-func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, volumePublishContexts map[string]map[string]string) (tele restoreTelemetry, workerEpoch int64, activationUID string, err error) {
+func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, volumes []actorVolume, volumePublishContexts map[string]map[string]string) (tele restoreTelemetry, workerEpoch int64, activationUID string, err error) {
 	ctx, done := stepSpan(ctx, "CallAteletRestore")
 	defer func() { err = done(err) }()
 
@@ -756,7 +778,7 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 	}
 	client := ateletpb.NewAteletClient(ateletConn)
 
-	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, actor, volumePublishContexts)
+	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, volumePublishContexts)
 	if err != nil {
 		return tele, 0, "", err
 	}

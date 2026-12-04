@@ -28,15 +28,16 @@ breaking:
   # TODO(#4323): remove ignore_only once proto-breaking.sh can exempt single
   # findings.
   ignore_only:
-    # ExternalVolumeStatus is renamed to ActorExternalVolumeStatus.
+    # The actor-side ExternalVolumes and ExternalVolumeStatus messages are
+    # replaced by a list of ActorExternalVolume in a new ActorStatus field.
+    # The old field number is reserved.
     PACKAGE_MESSAGE_NO_DELETE:
       - api/ateapi/v1/ateapi.proto
-    FIELD_SAME_TYPE:
+    FIELD_NO_DELETE:
       - api/ateapi/v1/ateapi.proto
     # The ExternalVolume resource's status reuses the name
-    # ExternalVolumeStatus from v1.0.1, but has since been 
-    # renamed to ActorExternalVolumeStatus.
-    FIELD_NO_DELETE:
+    # ExternalVolumeStatus, which v1.0.1 used for the actor-side entry.
+    FIELD_SAME_TYPE:
       - api/ateapi/v1/ateapi.proto
     FIELD_SAME_NAME:
       - api/ateapi/v1/ateapi.proto

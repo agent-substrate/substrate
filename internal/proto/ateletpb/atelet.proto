@@ -651,7 +651,7 @@ message ExternalVolumeSource {
   // sends volumes that finished provisioning.
   //
   // +k8s:required
-  // +k8s:maxLength=256 # matches ActorExternalVolumeStatus.storage_volume_id's bound
+  // +k8s:maxLength=256 # matches CsiVolumeStatus.volume_id's bound
   // +k8s:format=ate-volume-storage-id
   string storage_volume_id = 1;
 

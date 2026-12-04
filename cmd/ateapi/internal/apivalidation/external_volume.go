@@ -17,12 +17,15 @@ package apivalidation
 import (
 	"context"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/preview"
 	"k8s.io/apimachinery/pkg/api/operation"
+	validate "k8s.io/apimachinery/pkg/api/validate"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -40,9 +43,63 @@ func ValidateListExternalVolumesRequest(ctx context.Context, gates *preview.Gate
 	return Validate_ListExternalVolumesRequest(ctx, op, nil, req, nil)
 }
 
-// ValidateCSIVolumeID is the custom validation of CsiVolumeStatus.volume_id.
-// It is stricter than ActorExternalVolumeStatus.storage_volume_id: tabs, line
-// breaks and surrounding whitespace are rejected too.
+// csiVolumeIDPattern is the pattern of the ate-volume-storage-id format.
+// validation-gen declares a format's pattern only for types it generates
+// code for.
+var csiVolumeIDPattern = regexp.MustCompile(`^[^\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\x9F]*$`)
+
+// ValidateCSIVolume checks a CsiVolumeStatus the server is about to store against
+// the rules on the message.
+//
+// TODO: replace with the generated Validate_CsiVolume once a request carries
+// a CsiVolumeStatus. validation-gen generates no code for the type until then.
+func ValidateCSIVolume(ctx context.Context, fldPath *field.Path, csi *ateapi.CsiVolumeStatus) field.ErrorList {
+	op := operation.Operation{Type: operation.Create}
+	var errs field.ErrorList
+
+	id, idPath := csi.GetVolumeId(), fldPath.Child("volume_id")
+	switch {
+	case id == "":
+		errs = append(errs, field.Required(idPath, ""))
+	case len(id) > 256:
+		errs = append(errs, field.TooLong(idPath, nil, 256))
+	case !csiVolumeIDPattern.MatchString(id):
+		errs = append(errs, field.Invalid(idPath, id, "must not contain control characters"))
+	default:
+		errs = append(errs, ValidateCSIVolumeID(ctx, op, idPath, &id, nil)...)
+	}
+
+	driver, driverPath := csi.GetDriverName(), fldPath.Child("driver_name")
+	switch {
+	case driver == "":
+		errs = append(errs, field.Required(driverPath, ""))
+	case utf8.RuneCountInString(driver) > 63:
+		errs = append(errs, field.TooLong(driverPath, nil, 63))
+	default:
+		errs = append(errs, validate.LongName(ctx, op, driverPath, &driver, nil)...)
+	}
+
+	volumeContext, contextPath := csi.GetVolumeContext(), fldPath.Child("volume_context")
+	if len(volumeContext) > 128 {
+		errs = append(errs, field.TooMany(contextPath, len(volumeContext), 128))
+	}
+	for _, k := range slices.Sorted(maps.Keys(volumeContext)) {
+		switch {
+		case k == "":
+			errs = append(errs, field.Invalid(contextPath, k, "keys must not be empty"))
+		case len(k) > 256:
+			errs = append(errs, field.TooLong(contextPath, nil, 256))
+		}
+		if len(volumeContext[k]) > 4095 {
+			errs = append(errs, field.TooLong(contextPath.Key(k), nil, 4095))
+		}
+	}
+	return append(errs, ValidateCSIVolumeContext(ctx, op, contextPath, volumeContext, nil)...)
+}
+
+// ValidateCSIVolumeID is the custom validation of CsiVolumeStatus.volume_id. It
+// rejects tabs, line breaks and surrounding whitespace, which the
+// ate-volume-storage-id format allows.
 //
 // TODO: rename to ValidateCustom_CsiVolumeStatus_VolumeId once a request
 // carries a CsiVolumeStatus. validation-gen generates no code for the type
