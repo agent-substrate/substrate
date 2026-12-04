@@ -93,7 +93,7 @@ var (
 const minUsageSampleInterval = 50 * time.Second
 
 func main() {
-	pid1.RunIfPID1()
+	pid1.RunIfPID1(pid1.Options{})
 	pflag.Parse()
 	if *showVersion {
 		fmt.Println(version.String())

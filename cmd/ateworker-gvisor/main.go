@@ -130,8 +130,14 @@ const minUsageSampleInterval = 50 * time.Second
 // kubelet SIGKILL of ateworker itself.
 const workloadGracePeriod = 30 * time.Minute
 
+// workerMaxProcs caps GOMAXPROCS of the worker on hosts with more CPUs, so it
+// holds few idle threads there (see pid1.Options). The worker waits for runsc
+// and proxies its actors' traffic. Procs are later scaled as actors get
+// created.
+const workerMaxProcs = 16
+
 func main() {
-	pid1.RunIfPID1()
+	pid1.RunIfPID1(pid1.Options{MaxProcs: workerMaxProcs})
 	pflag.Parse()
 	if *showVersion {
 		fmt.Println(version.String())
@@ -399,6 +405,8 @@ type AteWorkerService struct {
 	// Actors undergoing network cleanup still count against capacity.
 	draining  int
 	maxActors int
+	// procs resizes GOMAXPROCS. Nil if pid1 didn't cap it.
+	procs *procScaler
 
 	actorLogger *actorlog.ActorLogger
 	tunnel      *atunnel.Tunnel
@@ -457,6 +465,7 @@ func NewService(tunnel *atunnel.Tunnel, actorLogger *actorlog.ActorLogger, maxAc
 		inFlight:         actorlock.NewInFlight(),
 		actors:           map[string]*hostedActor{},
 		maxActors:        maxActors,
+		procs:            newProcScaler(),
 		tunnel:           tunnel,
 		actorLogger:      actorLogger,
 		cgroupRoot:       defaultCgroupRoot,
