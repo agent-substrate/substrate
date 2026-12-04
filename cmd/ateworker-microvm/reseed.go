@@ -34,6 +34,7 @@ const reseedTimeout = 60 * time.Second
 // A restored guest sometimes leaves a reseed request unanswered for seconds while a
 // new connection answers at once. A healthy guest answers in milliseconds, so each
 // attempt is short and every attempt after the first goes out on a fresh connection.
+// TODO(#4349): find why the existing connection stalls, then revisit this retry.
 const (
 	reseedAttemptTimeout = 1500 * time.Millisecond
 	// The least time between attempts, so one that fails at once (a transport error,
