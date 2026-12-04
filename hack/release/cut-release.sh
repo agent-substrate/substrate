@@ -37,12 +37,15 @@ SEMVER_RC='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.([1-9][0-9]*)
 
 # Required GitHub Actions suites on the release branch head commit:
 #   <label>|<comma-separated check-run names that identify and must pass in the suite>
+# A name ending in "*" matches every check run with that prefix: at least one
+# must exist, and each must pass. upgrade-e2e runs a different set of lanes for
+# each release (see .github/scripts/upgrade-e2e/pick-from.sh).
 # Inspecting check suites on head_branch (joined with their check runs) reads
 # directly from GitHub's primary store without Actions search-index lag, and
 # prevents an older green e2e-test check from masking an in-progress rerun.
 REQUIRED_SUITES=(
   "pr-workflow|run-tests,verify,e2e-test"
-  "upgrade-e2e|Upgrade e2e (gvisor),Upgrade e2e (microvm)"
+  "upgrade-e2e|Plan upgrade lanes,Upgrade e2e (*"
 )
 
 usage() {
@@ -397,9 +400,10 @@ for entry in "${REQUIRED_SUITES[@]}"; do
     jq -r --slurpfile runs_wrap "${runs_file}" --arg csv "${check_csv}" \
       '($runs_wrap[0]) as $runs
        | ($csv | split(",")) as $want
-       | [ .[] as $s
+       | def matches($w): if ($w | endswith("*")) then startswith($w[:-1]) else . == $w end;
+       [ .[] as $s
            | ($runs | map(select(.suite_id == $s.id))) as $sruns
-           | select($sruns | any(.name as $n | $want | index($n) != null))
+           | select($sruns | any(.name as $n | $want | any(. as $w | $n | matches($w))))
            | {suite: $s, runs: $sruns}
          ]
        | if length == 0 then
@@ -412,13 +416,13 @@ for entry in "${REQUIRED_SUITES[@]}"; do
                 "completed|" + ($latest.suite.conclusion // "none") + "|"
               else
                 ([ $want[] as $w
-                   | ($latest.runs | map(select(.name == $w))) as $m
+                   | ($latest.runs | map(select(.name | matches($w)))) as $m
                    | if ($m | length) == 0 then
                        ($w + ": missing")
                      else
-                       ($m | max_by(.id)
-                        | if .status != "completed" then ($w + ": " + (.status // "none"))
-                          elif .conclusion != "success" then ($w + ": " + (.conclusion // "none"))
+                       ($m | group_by(.name) | map(max_by(.id)) | .[]
+                        | if .status != "completed" then (.name + ": " + (.status // "none"))
+                          elif .conclusion != "success" then (.name + ": " + (.conclusion // "none"))
                           else empty
                           end)
                      end
