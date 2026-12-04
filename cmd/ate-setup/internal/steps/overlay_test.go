@@ -16,7 +16,13 @@ package steps
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"os"
 	"reflect"
 	"slices"
@@ -1704,6 +1710,200 @@ func TestRenderAtenetEgressManifestEnvoyConcurrency(t *testing.T) {
 			t.Errorf("envoy args = %v, want %v", args, want)
 		}
 	})
+}
+
+// The forward proxy clusters read their roots through one SDS resource. The
+// bundle setting has to move that resource and mount the ConfigMap key behind
+// it as a directory: Envoy reloads on kubelet's swap of the directory, which a
+// subPath mount never sees.
+func TestRenderAtenetEgressManifestUpstreamCABundle(t *testing.T) {
+	const digest = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+
+	type validation struct {
+		TrustedCA        struct{ Filename string } `json:"trusted_ca"`
+		WatchedDirectory struct{ Path string }     `json:"watched_directory"`
+	}
+	for _, tc := range []struct {
+		name       string
+		bundle     config.EgressUpstreamCABundle
+		wantRoots  string
+		wantWatch  string
+		wantVolume *corev1.ConfigMapVolumeSource
+	}{
+		{
+			name:      "unset trusts the image roots",
+			wantRoots: "/etc/ssl/certs/ca-certificates.crt",
+		},
+		{
+			name:      "set mounts the key as ca-bundle.pem",
+			bundle:    config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "roots.crt"},
+			wantRoots: "/run/egress-upstream-ca/ca-bundle.pem",
+			wantWatch: "/run/egress-upstream-ca",
+			wantVolume: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "egress-roots"},
+				Items:                []corev1.KeyToPath{{Key: "roots.crt", Path: "ca-bundle.pem"}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Env{
+				Cfg: &config.Config{Root: repoRoot(t), Router: config.RouterEnvoy, Images: src, EgressUpstreamCABundle: tc.bundle},
+				resolver: images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+					return digest, nil
+				}),
+			}
+			out, err := e.renderAtenetEgressManifest(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("renderAtenetEgressManifest() error = %v", err)
+			}
+
+			var sds string
+			var dep appsv1.Deployment
+			for _, doc := range strings.Split(string(out), "\n---\n") {
+				var cm corev1.ConfigMap
+				if err := yaml.Unmarshal([]byte(doc), &cm); err == nil && cm.Kind == "ConfigMap" && cm.Name == "atenet-egress" {
+					sds = cm.Data["sds-egress-upstream-validation.yaml"]
+				}
+				var d appsv1.Deployment
+				if err := yaml.Unmarshal([]byte(doc), &d); err == nil && d.Kind == "Deployment" && d.Name == "atenet-egress" {
+					dep = d
+				}
+			}
+
+			var resource struct {
+				Resources []struct {
+					Name              string     `json:"name"`
+					ValidationContext validation `json:"validation_context"`
+				} `json:"resources"`
+			}
+			if err := yaml.Unmarshal([]byte(sds), &resource); err != nil || len(resource.Resources) != 1 {
+				t.Fatalf("sds-egress-upstream-validation.yaml does not hold one resource (err %v):\n%s", err, sds)
+			}
+			got := resource.Resources[0]
+			if got.Name != "egress_upstream_validation_context" {
+				t.Errorf("SDS resource name = %q, want the one the forward proxy clusters reference", got.Name)
+			}
+			if got.ValidationContext.TrustedCA.Filename != tc.wantRoots {
+				t.Errorf("trusted_ca = %q, want %q", got.ValidationContext.TrustedCA.Filename, tc.wantRoots)
+			}
+			if got.ValidationContext.WatchedDirectory.Path != tc.wantWatch {
+				t.Errorf("watched_directory = %q, want %q", got.ValidationContext.WatchedDirectory.Path, tc.wantWatch)
+			}
+
+			var volume *corev1.ConfigMapVolumeSource
+			for _, v := range dep.Spec.Template.Spec.Volumes {
+				if v.Name == "egress-upstream-ca" {
+					volume = v.ConfigMap
+				}
+			}
+			if !reflect.DeepEqual(volume, tc.wantVolume) {
+				t.Errorf("egress-upstream-ca volume = %+v, want %+v", volume, tc.wantVolume)
+			}
+			var mounts []corev1.VolumeMount
+			for _, c := range dep.Spec.Template.Spec.Containers {
+				for _, m := range c.VolumeMounts {
+					if m.Name == "egress-upstream-ca" {
+						if c.Name != "envoy" {
+							t.Errorf("container %q mounts the bundle, want only envoy", c.Name)
+						}
+						mounts = append(mounts, m)
+					}
+				}
+			}
+			var wantMounts []corev1.VolumeMount
+			if tc.wantVolume != nil {
+				wantMounts = []corev1.VolumeMount{{Name: "egress-upstream-ca", MountPath: tc.wantWatch, ReadOnly: true}}
+			}
+			if !reflect.DeepEqual(mounts, wantMounts) {
+				t.Errorf("bundle mounts = %+v, want %+v", mounts, wantMounts)
+			}
+		})
+	}
+}
+
+func TestCheckEgressUpstreamCABundle(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKey := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
+	notACert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not DER")}))
+	withHeader := string(pem.EncodeToMemory(&pem.Block{
+		Type:    "CERTIFICATE",
+		Headers: map[string]string{"Comment": "private CA"},
+		Bytes:   der,
+	}))
+
+	setting := config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "ca.crt"}
+	bundle := func(data map[string]string) []runtime.Object {
+		return []runtime.Object{&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: NamespaceAteSystem, Name: "egress-roots"},
+			Data:       data,
+		}}
+	}
+	for _, tc := range []struct {
+		name    string
+		setting config.EgressUpstreamCABundle
+		objects []runtime.Object
+		wantErr string
+	}{
+		{name: "unset checks nothing"},
+		{name: "configmap missing", setting: setting, wantErr: "configmap ate-system/egress-roots not found"},
+		{name: "key missing", setting: setting, objects: bundle(map[string]string{"other.crt": cert}), wantErr: "has no key ca.crt"},
+		{name: "empty", setting: setting, objects: bundle(map[string]string{"ca.crt": ""}), wantErr: "holds no PEM certificate"},
+		{name: "not PEM", setting: setting, objects: bundle(map[string]string{"ca.crt": "not a certificate"}), wantErr: "holds no PEM certificate"},
+		{name: "private key", setting: setting, objects: bundle(map[string]string{"ca.crt": cert + privateKey}), wantErr: "PEM block 2 is a PRIVATE KEY"},
+		{name: "not X.509", setting: setting, objects: bundle(map[string]string{"ca.crt": cert + notACert}), wantErr: "PEM block 2 is not an X.509 certificate"},
+		{name: "PEM header", setting: setting, objects: bundle(map[string]string{"ca.crt": cert + withHeader}), wantErr: "PEM block 2 has headers"},
+		{
+			// cat of two files where the first has no final newline.
+			name:    "certificates joined without a newline",
+			setting: setting,
+			objects: bundle(map[string]string{"ca.crt": strings.TrimSuffix(cert, "\n") + cert}),
+			wantErr: "of 2 PEM blocks are malformed",
+		},
+		{name: "one certificate", setting: setting, objects: bundle(map[string]string{"ca.crt": cert})},
+		{name: "two certificates", setting: setting, objects: bundle(map[string]string{"ca.crt": cert + cert})},
+		{
+			name:    "another key",
+			setting: config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "roots.pem"},
+			objects: bundle(map[string]string{"roots.pem": cert}),
+		},
+		{
+			// kubectl stores a file that is not valid UTF-8 under binaryData.
+			name:    "key under binaryData",
+			setting: setting,
+			objects: []runtime.Object{&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Namespace: NamespaceAteSystem, Name: "egress-roots"},
+				BinaryData: map[string][]byte{"ca.crt": []byte("# caf\xe9\n" + cert)},
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Env{Cfg: &config.Config{EgressUpstreamCABundle: tc.setting}, Kube: fakeKube(t, tc.objects...)}
+			err := e.checkEgressUpstreamCABundle(t.Context())
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("checkEgressUpstreamCABundle() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("checkEgressUpstreamCABundle() error = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
 }
 
 // Without --fake-data-plane there is no fake-workersync rollout to wait for.

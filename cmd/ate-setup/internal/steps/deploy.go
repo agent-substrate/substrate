@@ -94,6 +94,11 @@ func (e *Env) DeployAteSystem(ctx context.Context, opts DeployOptions) error {
 	if _, err := clusterSnapshotLocation(e.Cfg.SnapshotLocation, e.Cfg.PreviewGates); err != nil {
 		return err
 	}
+	// Likewise the egress upstream CA bundle. The gateway that mounts it is
+	// applied last.
+	if err := e.checkEgressUpstreamCABundle(ctx); err != nil {
+		return err
+	}
 	if err := e.requireNoWorkerPods(ctx); err != nil {
 		return err
 	}
@@ -644,6 +649,11 @@ func (e *Env) DeployAtenet(ctx context.Context) error {
 
 	providers, err := e.credentialProviders()
 	if err != nil {
+		return err
+	}
+	// The router and the credential provider are applied ahead of the egress
+	// gateway, so check its upstream CA bundle before any of them.
+	if err := e.checkEgressUpstreamCABundle(ctx); err != nil {
 		return err
 	}
 	if err := e.EnsureCRDs(ctx); err != nil {

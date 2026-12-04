@@ -217,6 +217,30 @@ func TestEgressManifestsSendWebSocketUpstreamOverHTTP1(t *testing.T) {
 	}
 }
 
+// Every cluster that opens TLS to an origin reads its roots from one SDS
+// resource. ate-setup points that resource at an operator's bundle, and a
+// cluster with roots of its own would not follow it.
+func TestEgressManifestOriginClustersShareUpstreamRoots(t *testing.T) {
+	const resource = "egress_upstream_validation_context"
+	checked := 0
+	for _, cluster := range clusters(bootstrapTree(t)) {
+		tls := child(child(cluster, "transport_socket"), "typed_config")
+		if str(child(cluster, "cluster_type"), "name") != "envoy.clusters.dynamic_forward_proxy" || tls == nil {
+			continue
+		}
+		checked++
+		// The validation context is a oneof, so a cluster that names the SDS
+		// resource has no roots of its own.
+		common := child(tls, "common_tls_context")
+		if got := str(child(common, "validation_context_sds_secret_config"), "name"); got != resource {
+			t.Errorf("cluster %q common_tls_context = %s, want the %s SDS validation context", str(cluster, "name"), mustJSON(t, common), resource)
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no forward proxy cluster has a TLS transport socket")
+	}
+}
+
 // matchesWebSocket reports whether a route match requires an Upgrade header
 // naming websocket, compared the way Envoy's router compares it.
 func matchesWebSocket(match node) bool {

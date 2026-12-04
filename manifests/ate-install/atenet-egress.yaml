@@ -1097,9 +1097,9 @@ data:
             dns_cache_config: *egress_dns_cache
         # The MITM must not weaken upstream authentication. Envoy decrypted the
         # actor's TLS with a leaf of its own; it still sends the real SNI here
-        # and still validates the real origin's certificate against the public
-        # roots. Without this the re-originated request would leave the pod in
-        # plaintext.
+        # and still validates the real origin's certificate against the roots in
+        # sds-egress-upstream-validation.yaml. Without this the re-originated
+        # request would leave the pod in plaintext.
         #
         # Spelled through typed_extension_protocol_options because the
         # cluster-level upstream_http_protocol_options field is deprecated.
@@ -1122,9 +1122,12 @@ data:
           typed_config:
             "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
             common_tls_context:
-              validation_context:
-                trusted_ca:
-                  filename: /etc/ssl/certs/ca-certificates.crt
+              validation_context_sds_secret_config:
+                name: egress_upstream_validation_context
+                sds_config:
+                  resource_api_version: V3
+                  path_config_source:
+                    path: /etc/envoy/sds-egress-upstream-validation.yaml
 
       - name: egress_forward_proxy_grpc
         lb_policy: CLUSTER_PROVIDED
@@ -1164,9 +1167,12 @@ data:
           typed_config:
             "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
             common_tls_context:
-              validation_context:
-                trusted_ca:
-                  filename: /etc/ssl/certs/ca-certificates.crt
+              validation_context_sds_secret_config:
+                name: egress_upstream_validation_context
+                sds_config:
+                  resource_api_version: V3
+                  path_config_source:
+                    path: /etc/envoy/sds-egress-upstream-validation.yaml
 
       # The MITM leg's forward proxy for WebSocket handshakes. It is
       # egress_forward_proxy limited to HTTP/1.1, so ALPN cannot select h2.
@@ -1208,9 +1214,12 @@ data:
           typed_config:
             "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
             common_tls_context:
-              validation_context:
-                trusted_ca:
-                  filename: /etc/ssl/certs/ca-certificates.crt
+              validation_context_sds_secret_config:
+                name: egress_upstream_validation_context
+                sds_config:
+                  resource_api_version: V3
+                  path_config_source:
+                    path: /etc/envoy/sds-egress-upstream-validation.yaml
 
       # The cleartext chain's upstream. Identical to egress_forward_proxy but
       # without the TLS transport socket: the actor sent plaintext and this
@@ -1308,6 +1317,15 @@ data:
       validation_context:
         trusted_ca: { filename: /run/actor-id-ca-certs/ca.crt }
         watched_directory: { path: /run/actor-id-ca-certs }
+  # SDS resource for the roots the forward proxy clusters trust when they open
+  # TLS to an origin: the public roots in the Envoy image. ate-setup replaces
+  # this key when --egress-upstream-ca-bundle-configmap is set.
+  sds-egress-upstream-validation.yaml: |
+    resources:
+    - "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+      name: egress_upstream_validation_context
+      validation_context:
+        trusted_ca: { filename: /etc/ssl/certs/ca-certificates.crt }
   # The next two keys are used only by the additional_egress_ext_proc cluster
   # spliced over the #ATE_MITM_EXTPROC_CLUSTER marker. They ship
   # unconditionally because the splice can only rewrite envoy.yaml, not add

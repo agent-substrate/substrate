@@ -64,6 +64,7 @@ func loadEnv(t *testing.T) {
 		"ATE_CREDENTIAL_PROVIDER",
 		"ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS",
 		"ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS",
+		"ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP",
 		"ATE_IMAGE_REPO",
 		"ATE_IMAGE_TAG",
 		"ATE_INGRESS_ALLOWED_SPIFFE_IDS",
@@ -551,6 +552,47 @@ func TestLoadPreviewGates(t *testing.T) {
 			got, exported := scriptEnvMap(t, cfg)["ATE_PREVIEW"]
 			if want := strings.Join(tc.want, ","); got != want || exported != (want != "") {
 				t.Errorf("ScriptEnv() ATE_PREVIEW = %q (exported %v), want %q", got, exported, want)
+			}
+		})
+	}
+}
+
+// The bundle setting takes NAME or NAME/KEY, and needs the Envoy dataplane.
+func TestLoadEgressUpstreamCABundle(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		opts    Options
+		want    EgressUpstreamCABundle
+		wantErr bool
+	}{
+		{name: "name takes the default key", opts: Options{EgressUpstreamCABundle: "egress-roots"},
+			want: EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "ca.crt"}},
+		{name: "name and key", opts: Options{EgressUpstreamCABundle: "egress-roots/bundle.pem"},
+			want: EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "bundle.pem"}},
+		{name: "not a ConfigMap name", opts: Options{EgressUpstreamCABundle: "Egress_Roots"}, wantErr: true},
+		{name: "no name", opts: Options{EgressUpstreamCABundle: "/ca.crt"}, wantErr: true},
+		{name: "empty key", opts: Options{EgressUpstreamCABundle: "egress-roots/"}, wantErr: true},
+		{name: "key with a slash", opts: Options{EgressUpstreamCABundle: "egress-roots/certs/ca.crt"}, wantErr: true},
+		{name: "agentgateway", opts: Options{Router: RouterAgentgateway, EgressUpstreamCABundle: "egress-roots"}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loadEnv(t)
+			cfg, err := Load(tc.opts)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("Load() succeeded, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.EgressUpstreamCABundle != tc.want {
+				t.Errorf("EgressUpstreamCABundle = %+v, want %+v", cfg.EgressUpstreamCABundle, tc.want)
+			}
+			wantEnv := tc.want.ConfigMap + "/" + tc.want.Key
+			if got := scriptEnvMap(t, cfg)["ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP"]; got != wantEnv {
+				t.Errorf("ScriptEnv() ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP = %q, want %q", got, wantEnv)
 			}
 		})
 	}

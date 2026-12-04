@@ -179,6 +179,12 @@ var Registry = []Setting{
 		Kind: KindBool, Default: "false",
 		Usage: "Do not install atenet-egress. Not implemented yet: ate-setup rejects it",
 	},
+	{
+		Key: "atenet.egress.upstreamCABundleConfigMap", Env: "ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP",
+		Flag: "egress-upstream-ca-bundle-configmap", Kind: KindString,
+		Usage: "ConfigMap in ate-system, as NAME or NAME/KEY, whose key (default " + defaultEgressUpstreamCABundleKey +
+			") replaces the roots atenet-egress trusts for HTTPS origins (requires --atenet-dataplane=envoy)",
+	},
 
 	{
 		// No default: an unset level keeps the one an existing install has,
