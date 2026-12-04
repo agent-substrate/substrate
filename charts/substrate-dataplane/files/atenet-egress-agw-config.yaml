@@ -33,7 +33,7 @@ config.yaml: |
         backendTLS:
           cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
           key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-          root: /run/servicedns.podcert.ate.dev/trust-bundle.pem
+          root: /run/servicedns-ca/trust-bundle.pem
 
   # Bind the CONNECT front door to the pod IP so tunnel re-entry selects
   # the wildcard internal listener instead of this gateway again.
@@ -82,7 +82,7 @@ config.yaml: |
               backendTLS:
                 cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
                 key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-                root: /run/servicedns.podcert.ate.dev/trust-bundle.pem
+                root: /run/servicedns-ca/trust-bundle.pem
 {{- include "substrate.credentialProviders" . | nindent 12 }}
     - protocol: HTTP
       routes:
@@ -109,7 +109,7 @@ config.yaml: |
               backendTLS:
                 cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
                 key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-                root: /run/servicedns.podcert.ate.dev/trust-bundle.pem
+                root: /run/servicedns-ca/trust-bundle.pem
 {{- include "substrate.credentialProviders" . | nindent 12 }}
     - protocol: TLS
       tcpRoutes:

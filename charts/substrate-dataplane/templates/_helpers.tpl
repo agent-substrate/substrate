@@ -256,9 +256,11 @@ credentialProviders:
     host: {{ .address | quote }}
     policies:
       backendTLS:
+        # The name on the provider's serving certificate: the address host.
+        hostname: {{ regexReplaceAll ":[^:]*$" .address "" | quote }}
         cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
         key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-        root: /run/servicedns.podcert.ate.dev/trust-bundle.pem
+        root: /run/servicedns-ca/trust-bundle.pem
 {{- end }}
 {{- end }}
 {{- end -}}
