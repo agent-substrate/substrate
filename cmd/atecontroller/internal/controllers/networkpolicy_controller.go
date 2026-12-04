@@ -24,6 +24,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 	"k8s.io/client-go/tools/events"
@@ -38,6 +39,14 @@ import (
 const (
 	networkPolicyFieldOwner = "ate-networkpolicy"
 	atenetRouterAppName     = "atenet-router"
+	atenetEgressAppName     = "atenet-egress"
+
+	atunnelHTTPSPort       = 443
+	atunnelConnectPort     = 8443
+	egressEnvoyPort        = 443
+	egressAgentGatewayPort = 8443
+	dnsPort                = 53
+
 	// eventReasonNetworkPolicyConflict is the reason of the Warning event a
 	// pool emits when checkNetworkPolicyOwner refuses its NetworkPolicy.
 	eventReasonNetworkPolicyConflict = "NetworkPolicyConflict"
@@ -49,9 +58,10 @@ type NetworkPolicyReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
 
-	// SystemNamespace is the namespace atenet-router runs in. The generated
-	// ingress policy admits only that namespace, so a value that does not
-	// match the running router blocks every request to the worker pool.
+	// SystemNamespace is the namespace atenet-router and atenet-egress run in.
+	// The generated policy restricts worker ingress and gateway egress to that
+	// namespace, so a value that does not match the running gateways blocks
+	// traffic to or from the worker pool.
 	SystemNamespace string
 
 	// Recorder emits a Warning event on the pool when checkNetworkPolicyOwner
@@ -150,12 +160,16 @@ func (r *NetworkPolicyReconciler) buildNetworkPolicyApplyConfig(wp *atev1.Worker
 			WithController(true).
 			WithBlockOwnerDeletion(true))
 
-	// Ingress policy: only accept connections from the atenet-router, all ports.
+	// Ingress admits only atenet-router on atunnel's ports.
+	// Egress allows only atenet-egress (numeric ports cover both Envoy on 443
+	// and agentgateway on 8443 while avoiding Cilium named-port collisions
+	// across pods) and DNS to any destination (kube-dns, node-local cache, or
+	// custom resolvers in resolv.conf).
 	np.
 		WithSpec(networkingv1ac.NetworkPolicySpec().
 			WithPodSelector(metav1ac.LabelSelector().
 				WithMatchLabels(map[string]string{"ate.dev/worker-pool": wp.Name})).
-			WithPolicyTypes(networkingv1.PolicyTypeIngress).
+			WithPolicyTypes(networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress).
 			WithIngress(
 				networkingv1ac.NetworkPolicyIngressRule().
 					WithFrom(
@@ -164,12 +178,43 @@ func (r *NetworkPolicyReconciler) buildNetworkPolicyApplyConfig(wp *atev1.Worker
 								WithMatchLabels(map[string]string{"kubernetes.io/metadata.name": r.SystemNamespace})).
 							WithPodSelector(metav1ac.LabelSelector().
 								WithMatchLabels(map[string]string{"app": atenetRouterAppName})),
+					).
+					WithPorts(
+						networkingv1ac.NetworkPolicyPort().
+							WithProtocol(corev1.ProtocolTCP).
+							WithPort(intstr.FromInt32(atunnelHTTPSPort)),
+						networkingv1ac.NetworkPolicyPort().
+							WithProtocol(corev1.ProtocolTCP).
+							WithPort(intstr.FromInt32(atunnelConnectPort)),
+					),
+			).
+			WithEgress(
+				networkingv1ac.NetworkPolicyEgressRule().
+					WithTo(
+						networkingv1ac.NetworkPolicyPeer().
+							WithNamespaceSelector(metav1ac.LabelSelector().
+								WithMatchLabels(map[string]string{"kubernetes.io/metadata.name": r.SystemNamespace})).
+							WithPodSelector(metav1ac.LabelSelector().
+								WithMatchLabels(map[string]string{"app": atenetEgressAppName})),
+					).
+					WithPorts(
+						networkingv1ac.NetworkPolicyPort().
+							WithProtocol(corev1.ProtocolTCP).
+							WithPort(intstr.FromInt32(egressEnvoyPort)),
+						networkingv1ac.NetworkPolicyPort().
+							WithProtocol(corev1.ProtocolTCP).
+							WithPort(intstr.FromInt32(egressAgentGatewayPort)),
+					),
+				networkingv1ac.NetworkPolicyEgressRule().
+					WithPorts(
+						networkingv1ac.NetworkPolicyPort().
+							WithProtocol(corev1.ProtocolUDP).
+							WithPort(intstr.FromInt32(dnsPort)),
+						networkingv1ac.NetworkPolicyPort().
+							WithProtocol(corev1.ProtocolTCP).
+							WithPort(intstr.FromInt32(dnsPort)),
 					),
 			))
-
-	// Egress is left unmanaged by Kubernetes NetworkPolicy for now while waiting for
-	// further progress on Egress API designs and because some egress rules may not be
-	// expressible at the Kubernetes layer.
 
 	return np
 }
