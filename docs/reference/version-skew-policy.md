@@ -57,7 +57,12 @@ The skew rules above hold only if every release keeps the following.
 
 ### Worker pod template
 
-`ate-controller` upgrades after the workers and `ate-api-server`, and rolls back before them. So `ateworker` N+1 runs with the pod template `ate-controller` N renders, and `ate-api-server` N+1 talks to workers on either template. `ateworker` N+1 must accept the flags and environment variables from the N template, and work without anything that only the N+1 template adds (such as a new environment variable or volume mount). `ate-api-server` N+1 must work with workers on either template as well, so only the next minor release may rely on worker behavior that only the N+1 template enables. A rollback runs `ate-api-server` N before the pools finish rolling back to the N template, so the N+1 template must keep what `ate-api-server` N relies on.
+`ate-controller` upgrades after the workers and `ate-api-server`, and rolls back before them. So `ateworker` N+1 runs with the pod template `ate-controller` N renders. `ateworker` N+1 must accept the flags and environment variables from the N template, and work without anything that only the N+1 template adds (such as a new environment variable or volume mount).
+
+While a pool rolls from one template to the other at `ate-controller`'s step, in an upgrade or a rollback, other components at N or N+1 talk to workers on both templates. For example, `atenet` N reaches workers on the N+1 template until `atenet` upgrades, and a rollback runs `ate-api-server` N before the pools finish rolling back to the N template. So:
+
+* Components at N+1 must work with workers on the N template. Only the next minor release may rely on worker behavior that only the N+1 template enables.
+* The N+1 template must keep what components at N rely on, such as the atunnel ports and `--atunnel-client-identity`.
 
 A minor release may change the worker pod template `ate-controller` renders for a WorkerPool. Patch releases do not, because an upgrade can skip patch releases and a rollback can land on any of them. When a release changes the template, each WorkerPool whose template changes rolls a second time at `ate-controller`'s step, and rolls there again on rollback. Each roll [evicts](api-guide.md#eviction) the actors on the replaced workers, so the release notes call out the template change and which pools it affects.
 
@@ -136,7 +141,7 @@ To move from N to N+1, in this order, waiting for each step to finish:
 8. The rest of the substrate system bundle: what no step above deploys.
 9. Clients.
 
-Rollback from N+1 to N is the same list in reverse, with release N, except that the schema migration and step 8 are not undone. Clients stop sending N+1 fields before `ate-api-server` goes back, and `atelet` goes back only after every worker is back at N. Rolling back further than N is not supported.
+Rollback from N+1 to N is the same list in reverse, with release N, except that the schema migration and step 8 are not undone. Clients stop sending N+1 fields before `ate-api-server` goes back, and `atelet` goes back only after every worker is back at N. When N+1 changed the worker pod template, `ate-api-server` and the workers can go back before the pools finish rolling back to the N template at step 5. Rolling back further than N is not supported.
 
 ### Skipping releases
 

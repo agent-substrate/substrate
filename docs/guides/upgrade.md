@@ -175,7 +175,7 @@ Then move the pools, starting with a small pool of each CLASS that you can affor
 What to expect:
 
 - **Progress:** `kubectl -n $NS rollout status deployment/$WORKERPOOL` prints how many new workers are updated and available. Ctrl-C stops only the watch.
-- **Done:** Step 3 is done when every pool is done rolling with `kubectl get deploy -A -l ate.dev/worker-pool`. Go to Step 4 once done.
+- **Done:** Step 3 is done when every pool is done rolling with `kubectl get deploy -A -l ate.dev/worker-pool`, and every pool shows the new image in `kubectl get workerpools -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,IMAGE:.spec.workerImage'`. Go to Step 4 once done. From step 4 on, a pool left on the old image runs under a newer `ate-api-server`, which the skew policy does not support.
 - **Pace:** a WorkerPool replaces 10% of its workers per batch, rounded down, at least one. With spare capacity, every batch has its `SIGTERM` within minutes and the old workers drain in parallel. Without it, each batch waits up to 30 minutes for old workers to exit.
 - **Stuck:** rollout status fails with `exceeded its progress deadline` (the roll goes on), or a worker pod stays Terminating for more than 60 minutes, its grace period (a worker normally exits within about 30). Check `kubectl -n $NS get pods -l ate.dev/worker-pool=$WORKERPOOL`. A bad image stops the roll after the first batch: [roll back that pool](#roll-back-step-3).
 - **Actors:** each gets `SIGTERM` and 30 minutes to be suspended. Substrate does not suspend them. An actor that is not suspended by then becomes `CRASHED` and loses its work since its last snapshot. [Eviction](../reference/api-guide.md#eviction) in the API guide says what an actor needs to keep its state.
@@ -198,12 +198,6 @@ kubectl ate get actors -A
 - **API clients:** an API call can fail once with a retriable error while an API server pod restarts. Retry it.
 
 #### 4b. CRDs and ate-controller
-
-If the release notes say the release changes the worker pod template, first check that every pool is on the new worker image. A pool still on the old image gets the new template and can fail to start, so finish step 3 for it before you go on:
-
-```bash
-kubectl get workerpools -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,IMAGE:.spec.workerImage'
-```
 
 ```bash
 go run ./cmd/ate-setup deploy ate-controller --config ~/ate-upgrade/new.yaml
