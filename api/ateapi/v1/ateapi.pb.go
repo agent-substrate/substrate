@@ -4209,24 +4209,21 @@ type SecurityContext struct {
 	//
 	// +k8s:optional
 	Capabilities *Capabilities `protobuf:"bytes,1,opt,name=capabilities,proto3" json:"capabilities,omitempty"`
-	// run_as_user is the uid the container's process runs as. `0` is root. The
-	// image's `USER` is ignored, including any group it names.
-	//
-	// The uid takes its login group from the image's `/etc/passwd`, or gid 0
-	// without a passwd entry. A non-zero uid starts with no effective
+	// run_as_user is the uid the container's process runs as. `0` is root. It is
+	// set together with `run_as_group`, and the image's `USER` is then ignored,
+	// including any group it names. A non-zero uid starts with no effective
 	// capabilities.
 	//
 	// +k8s:optional
 	// +k8s:minimum=0
+	// +k8s:dependentRequired(run_as_group)
 	RunAsUser *int32 `protobuf:"varint,2,opt,name=run_as_user,json=runAsUser,proto3,oneof" json:"run_as_user,omitempty"`
-	// run_as_group is the primary gid of the container's process, in place of
-	// the group the image's `USER` or `run_as_user` would give it.
-	//
-	// Without `run_as_user`, the uid still comes from the image's `USER`, or is
-	// 0 when the image sets none.
+	// run_as_group is the primary gid of the container's process. It is set
+	// together with `run_as_user`.
 	//
 	// +k8s:optional
 	// +k8s:minimum=0
+	// +k8s:dependentRequired(run_as_user)
 	RunAsGroup *int32 `protobuf:"varint,3,opt,name=run_as_group,json=runAsGroup,proto3,oneof" json:"run_as_group,omitempty"`
 	// supplemental_groups are the supplementary groups of the container's
 	// process.

@@ -1893,6 +1893,12 @@ func TestValidateContainer(t *testing.T) {
 				c.SecurityContext = &ateletpb.SecurityContext{SupplementalGroups: []int32{100, 100}}
 			}),
 			want: field.ErrorList{field.Duplicate(field.NewPath("security_context", "supplemental_groups").Index(1), nil)},
+		}, {
+			name: "user without a group rejected",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{RunAsUser: proto.Int32(1000)}
+			}),
+			want: field.ErrorList{field.Required(field.NewPath("security_context", "run_as_group"), "").WithOrigin("dependentRequired")},
 		},
 
 		// Resources.

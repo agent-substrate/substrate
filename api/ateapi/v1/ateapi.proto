@@ -1749,25 +1749,22 @@ message SecurityContext {
   // +k8s:optional
   Capabilities capabilities = 1;
 
-  // run_as_user is the uid the container's process runs as. `0` is root. The
-  // image's `USER` is ignored, including any group it names.
-  //
-  // The uid takes its login group from the image's `/etc/passwd`, or gid 0
-  // without a passwd entry. A non-zero uid starts with no effective
+  // run_as_user is the uid the container's process runs as. `0` is root. It is
+  // set together with `run_as_group`, and the image's `USER` is then ignored,
+  // including any group it names. A non-zero uid starts with no effective
   // capabilities.
   //
   // +k8s:optional
   // +k8s:minimum=0
+  // +k8s:dependentRequired(run_as_group)
   optional int32 run_as_user = 2;
 
-  // run_as_group is the primary gid of the container's process, in place of
-  // the group the image's `USER` or `run_as_user` would give it.
-  //
-  // Without `run_as_user`, the uid still comes from the image's `USER`, or is
-  // 0 when the image sets none.
+  // run_as_group is the primary gid of the container's process. It is set
+  // together with `run_as_user`.
   //
   // +k8s:optional
   // +k8s:minimum=0
+  // +k8s:dependentRequired(run_as_user)
   optional int32 run_as_group = 3;
 
   // supplemental_groups are the supplementary groups of the container's

@@ -784,6 +784,18 @@ func TestValidateActorTemplate(t *testing.T) {
 			}
 		},
 	}, {
+		name: "run_as_user without run_as_group",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{RunAsUser: proto.Int32(1000)}
+		},
+		want: field.ErrorList{field.Required(field.NewPath("containers").Index(0).Child("security_context", "run_as_group"), "").WithOrigin("dependentRequired")},
+	}, {
+		name: "run_as_group without run_as_user",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{RunAsGroup: proto.Int32(0)}
+		},
+		want: field.ErrorList{field.Required(field.NewPath("containers").Index(0).Child("security_context", "run_as_user"), "").WithOrigin("dependentRequired")},
+	}, {
 		name: "run_as_user 0 is root",
 		mutate: func(tmpl *ateapi.ActorTemplate) {
 			tmpl.Containers[0].SecurityContext = &ateapi.SecurityContext{RunAsUser: proto.Int32(0), RunAsGroup: proto.Int32(0), SupplementalGroups: []int32{0}}

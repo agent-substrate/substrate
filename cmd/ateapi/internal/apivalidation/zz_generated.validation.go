@@ -8994,6 +8994,37 @@ func Validate_SecurityContext(
 	ctx context.Context, op operation.Operation, fldPath *field.Path,
 	obj, oldObj *v1.SecurityContext) (errs field.ErrorList) {
 
+	if e := validate.DependentRequired(ctx, op, fldPath, obj, oldObj, "run_as_user",
+		func(obj *v1.SecurityContext) bool {
+			if obj == nil {
+				return false
+			}
+			return obj.RunAsUser != nil
+		}, "run_as_group",
+		func(obj *v1.SecurityContext) bool {
+			if obj == nil {
+				return false
+			}
+			return obj.RunAsGroup != nil
+		}); len(e) != 0 {
+		errs = append(errs, e...)
+	}
+	if e := validate.DependentRequired(ctx, op, fldPath, obj, oldObj, "run_as_group",
+		func(obj *v1.SecurityContext) bool {
+			if obj == nil {
+				return false
+			}
+			return obj.RunAsGroup != nil
+		}, "run_as_user",
+		func(obj *v1.SecurityContext) bool {
+			if obj == nil {
+				return false
+			}
+			return obj.RunAsUser != nil
+		}); len(e) != 0 {
+		errs = append(errs, e...)
+	}
+
 	{ // field v1.SecurityContext.Capabilities
 		fn := func(
 			fldPath *field.Path,

@@ -308,7 +308,7 @@ func TestPrepareOCIBundlesResolvesUsers(t *testing.T) {
 	spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{
 		Name:            "app",
 		Image:           root,
-		SecurityContext: &ateletpb.SecurityContext{RunAsUser: proto.Int32(65532)},
+		SecurityContext: &ateletpb.SecurityContext{RunAsUser: proto.Int32(65532), RunAsGroup: proto.Int32(65532)},
 	}}}
 	got, err = s.prepareOCIBundles(t.Context(), "actor-uid-3", spec)
 	if err != nil {

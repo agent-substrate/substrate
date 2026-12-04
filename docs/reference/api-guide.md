@@ -355,12 +355,14 @@ The process starts in the image's `WORKDIR`, or in `/` when the image sets none.
 
 These fields override the image's `USER`. Ids are from 0 to 2147483647.
 
-Once any of them is set, the process's supplementary groups are only `supplementalGroups`: the image's `/etc/group` adds none, as with the Kubernetes `Strict` supplemental groups policy. A container that sets none of them keeps the image's group memberships, as above.
+`runAsUser` and `runAsGroup` are set together, and the image's `USER` is then ignored, including any group it names. Kubernetes lets either be set alone and fills the other in from the image; Substrate keeps the whole identity in the template.
+
+Once any of these fields is set, the process's supplementary groups are only `supplementalGroups`: the image's `/etc/group` adds none, as with the Kubernetes `Strict` supplemental groups policy. A container that sets none of them keeps the image's group memberships, as above.
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `securityContext.runAsUser` | `int32` | Optional. Process uid (`0` is root). Replaces the image's `USER` and its group. The primary gid is the uid's login group in `/etc/passwd`, or 0 without an entry. |
-| `securityContext.runAsGroup` | `int32` | Optional. Primary gid. |
+| `securityContext.runAsUser` | `int32` | Optional, set with `runAsGroup`. Process uid (`0` is root). |
+| `securityContext.runAsGroup` | `int32` | Optional, set with `runAsUser`. Primary gid. |
 | `securityContext.supplementalGroups` | `[]int32` | Optional. Up to 64 supplementary gids. |
 
 ```yaml
