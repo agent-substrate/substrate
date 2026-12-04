@@ -106,7 +106,7 @@ rejects that option with agentgateway rather than silently omitting it.
 - A k8s cluster with Agent Substrate installed as in the [Quickstart](../../README.md#quickstart-development)
   (with `ATE_INSTALL_KIND=true` exported in your shell) or [GKE Quickstart](../../README.md#gke-quickstart), with the dataplane
   [chosen above](#choose-a-dataplane). Egress is enabled by the ateapi flag above.
-- `kubectl` and `kubectl-ate` (`go install ./cmd/kubectl-ate`).
+- `kubectl` and `kubectl-ate` (`go install ./cmd/kubectl-ate`), plus `python3` for the automated test.
 
 ## Deploy the demo fixture
 
@@ -125,7 +125,7 @@ kubectl ate get actor-template egress -a ate-demo-egress
 ## Run the automated test (easiest)
 
 ```bash
-./demos/egress/test-egress.sh
+./demos/egress/test-egress.py
 ```
 
 It detects the deployed dataplane, deploys an in-cluster HTTP target, creates and resumes an Actor,
@@ -258,6 +258,6 @@ works for a manual run.
 ## Cleanup
 
 ```bash
-./demos/egress/test-egress.sh --cleanup
+./demos/egress/test-egress.py --cleanup
 go run ./cmd/ate-setup delete demo egress
 ```
