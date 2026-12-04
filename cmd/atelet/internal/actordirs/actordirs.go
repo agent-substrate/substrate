@@ -23,6 +23,7 @@ import (
 
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
 	"go.ate.dev/substrate/internal/imagecache"
+	"go.ate.dev/substrate/internal/nodepath"
 )
 
 // ResetDir empties dir with remove and recreates it with mode. what names the
@@ -98,7 +99,7 @@ func ResetActorDirsKeepingVolumes(actorUID string) error {
 	if err := ResetDir("system-info volume roots dir", ateletpath.SystemInfoVolumeRootsDir(actorUID), os.RemoveAll, 0o755); err != nil {
 		return err
 	}
-	if err := ResetDir("egress gateway dir", filepath.Dir(ateletpath.EgressGatewayTrustBundlePath(actorUID)), os.RemoveAll, 0o700); err != nil {
+	if err := ResetDir("egress gateway dir", nodepath.ActorEgressGatewayDir(actorUID), os.RemoveAll, 0o700); err != nil {
 		return err
 	}
 	if err := os.MkdirAll(ateletpath.ExternalVolumeMountsDir(actorUID), 0o755); err != nil {

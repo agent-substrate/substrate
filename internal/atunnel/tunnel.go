@@ -230,14 +230,14 @@ type ActorEgress struct {
 
 // PrepareEgress mints the actor's certificate and builds its gateway client. A
 // nil gateway means the actor has no tunneled egress and yields a nil result.
-func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribution, gateway *ateworkerpb.EgressGateway) (*ActorEgress, error) {
+func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribution, activationUID string, gateway *ateworkerpb.EgressGateway) (*ActorEgress, error) {
 	if gateway == nil {
 		return nil, nil
 	}
 	if gateway.GetAddress() == "" {
 		return nil, fmt.Errorf("egress gateway address is required")
 	}
-	trustBundlePath, err := actorEgressTrustBundlePath(actor.UID, t.cfg.EgressTrustBundle)
+	trustBundlePath, err := actorEgressTrustBundlePath(actor.UID, activationUID, t.cfg.EgressTrustBundle)
 	if err != nil {
 		return nil, err
 	}
@@ -276,8 +276,8 @@ func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribu
 	return &ActorEgress{client: gatewayClient, certificateSource: certificateSource, expiresAt: expiresAt}, nil
 }
 
-func actorEgressTrustBundlePath(actorUID, legacyPath string) (string, error) {
-	path := nodepath.ActorEgressGatewayTrustBundlePath(actorUID)
+func actorEgressTrustBundlePath(actorUID, activationUID, legacyPath string) (string, error) {
+	path := nodepath.ActorEgressGatewayTrustBundlePath(actorUID, activationUID)
 	if _, err := os.Stat(path); err == nil {
 		return path, nil
 	} else if !errors.Is(err, os.ErrNotExist) {

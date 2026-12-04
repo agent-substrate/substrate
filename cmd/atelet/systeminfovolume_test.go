@@ -22,6 +22,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -158,7 +159,6 @@ func TestSystemInfoVolumeRefresher_RefreshesRunningActorsOnChange(t *testing.T) 
 	ctx := context.Background()
 	certA, certB := string(testCertPEM(t)), string(testCertPEM(t))
 	store := newCTBStore(t)
-	store.name = "example.com:signer:bundle"
 	store.set(t, certA)
 	r := newSystemInfoVolumeRefresher(trustbundle.NewSource(store.lister.Get, nil), nil)
 	dir := t.TempDir()
@@ -244,14 +244,18 @@ func TestSystemInfoVolumeRefresher_EgressGatewayTrustBundle(t *testing.T) {
 	ctx := context.Background()
 	certA, certB := string(testCertPEM(t)), string(testCertPEM(t))
 	store := newCTBStore(t)
+	store.name = "example.com:signer:bundle"
 	store.set(t, certA)
 	r := newSystemInfoVolumeRefresher(trustbundle.NewSource(store.lister.Get, nil), nil)
-	const actorUID = "uid-gateway"
+	const (
+		actorUID      = "uid-gateway"
+		activationUID = "activation-a"
+	)
 	gateway := &ateletpb.EgressGateway{Address: "egress.example:443", TrustBundle: store.name}
-	if _, err := r.RegisterEgressGateway(actorUID, resources.ActorRef{Atespace: "team-a", Name: "actor"}, nil, gateway); err != nil {
+	if _, err := r.RegisterEgressGateway(actorUID, activationUID, resources.ActorRef{Atespace: "team-a", Name: "actor"}, nil, gateway); err != nil {
 		t.Fatalf("RegisterEgressGateway: %v", err)
 	}
-	path := ateletpath.EgressGatewayTrustBundlePath(actorUID)
+	path := ateletpath.EgressGatewayTrustBundlePath(actorUID, activationUID)
 	if got, err := os.ReadFile(path); err != nil || string(got) != certA {
 		t.Fatalf("initial gateway bundle = %q, %v; want %q", got, err, certA)
 	}
@@ -273,11 +277,58 @@ func TestSystemInfoVolumeRefresher_EgressGatewayTrustBundle(t *testing.T) {
 	}
 }
 
+func TestSystemInfoVolumeRefresher_RecoversEgressGatewayAfterRestart(t *testing.T) {
+	useTempNodeDirs(t)
+	ctx := context.Background()
+	certA, certB, certC := string(testCertPEM(t)), string(testCertPEM(t)), string(testCertPEM(t))
+	store := newCTBStore(t)
+	store.set(t, certA)
+	const (
+		actorUID      = "uid-gateway"
+		activationUID = "activation-a"
+	)
+	gateway := &ateletpb.EgressGateway{Address: "egress.example:443", TrustBundle: store.name}
+	beforeRestart := newSystemInfoVolumeRefresher(trustbundle.NewSource(store.lister.Get, nil), nil)
+	if _, err := beforeRestart.RegisterEgressGateway(actorUID, activationUID, resources.ActorRef{}, nil, gateway); err != nil {
+		t.Fatalf("RegisterEgressGateway: %v", err)
+	}
+
+	store.set(t, certB)
+	afterRestart := newSystemInfoVolumeRefresher(trustbundle.NewSource(store.lister.Get, nil), nil)
+	if err := afterRestart.initialize(ctx); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	path := ateletpath.EgressGatewayTrustBundlePath(actorUID, activationUID)
+	if got, err := os.ReadFile(path); err != nil || string(got) != certB {
+		t.Fatalf("gateway bundle after atelet restart = %q, %v; want %q", got, err, certB)
+	}
+
+	store.set(t, certC)
+	if err := afterRestart.refreshClusterTrustBundle(ctx, store.name); err != nil {
+		t.Fatalf("refresh rotated bundle: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != certC {
+		t.Fatalf("gateway bundle after later rotation = %q, %v; want %q", got, err, certC)
+	}
+
+	afterRestart.Deregister(actorUID)
+	if _, err := os.Stat(ateletpath.EgressGatewayRegistrationPath(actorUID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("registration after deregister: %v, want not found", err)
+	}
+	store.set(t, certA)
+	if err := afterRestart.refreshClusterTrustBundle(ctx, store.name); err != nil {
+		t.Fatalf("refresh after deregister: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != certC {
+		t.Fatalf("gateway bundle after deregister = %q, %v; want unchanged %q", got, err, certC)
+	}
+}
+
 func TestSystemInfoVolumeRefresher_EgressGatewayInitialResolutionFails(t *testing.T) {
 	useTempNodeDirs(t)
 	r := newSystemInfoVolumeRefresher(trustbundle.NewSource(ctbLister(t).Get, nil), nil)
 	gateway := &ateletpb.EgressGateway{Address: "egress.example:443", TrustBundle: "missing"}
-	if _, err := r.RegisterEgressGateway("uid-gateway", resources.ActorRef{}, nil, gateway); err == nil || !strings.Contains(err.Error(), `ClusterTrustBundle "missing" not found`) {
+	if _, err := r.RegisterEgressGateway("uid-gateway", "activation-a", resources.ActorRef{}, nil, gateway); err == nil || !strings.Contains(err.Error(), `ClusterTrustBundle "missing" not found`) {
 		t.Fatalf("RegisterEgressGateway error = %v", err)
 	}
 }

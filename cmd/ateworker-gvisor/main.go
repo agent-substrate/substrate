@@ -718,7 +718,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 	//   * Correct runsc version is downloaded and placed on disk.
 	//   * The OCI bundles of the application containers are set up.
 
-	egress, err := s.tunnel.PrepareEgress(ctx, workerstats.ActorAttributionFromRequest(req), req.GetEgressGateway())
+	egress, err := s.tunnel.PrepareEgress(ctx, workerstats.ActorAttributionFromRequest(req), req.GetActivationUid(), req.GetEgressGateway())
 	if err != nil {
 		return nil, err
 	}
@@ -1188,7 +1188,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	//   * The OCI bundles of the application containers are set up.
 	//   * Checkpoint downloaded and placed on disk
 
-	egress, err := s.tunnel.PrepareEgress(ctx, attribution, req.GetEgressGateway())
+	egress, err := s.tunnel.PrepareEgress(ctx, attribution, req.GetActivationUid(), req.GetEgressGateway())
 	timing.egressPrepare = lap(&tLast)
 	if err != nil {
 		return nil, err
