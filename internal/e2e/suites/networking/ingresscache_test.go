@@ -23,8 +23,10 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/util/wait"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -428,6 +430,74 @@ func TestIngressCache_GRPCBypassesCache(t *testing.T) {
 	}
 	if bypassAfter := e2e.RouterCacheCounterValue(scrapeAfter, "ate_ingress_cache_bypass"); bypassAfter <= bypassBefore {
 		t.Fatalf("expected ate_ingress_cache_bypass to increment, before=%.0f, after=%.0f", bypassBefore, bypassAfter)
+	}
+}
+
+// TestIngressCache_NoRouterReplay verifies that a gRPC call with
+// x-ate-no-router-replay: true uses the cache and is not replayed: after the
+// actor is suspended while idle, the call hits the stale entry and fails with
+// x-ate-not-delivered: true in its trailers. The client's retry resumes the
+// actor through ext_proc.
+func TestIngressCache_NoRouterReplay(t *testing.T) {
+	e2e.RequireIngressCache(t)
+	if _, err := e2e.CheckEnv("KO_DOCKER_REPO"); err != nil {
+		t.Fatalf("CheckEnv failed: %v", err)
+	}
+	ctx := context.Background()
+	clients := e2e.GetClients()
+
+	fixture := deployGRPCEchoTemplate(t, ctx)
+	_, actorName, _ := createAndResumeSubstrateActor(t, ctx, "cache-no-replay", fixture)
+	actorRef := resources.ActorRef{Atespace: networkingAtespace, Name: actorName}
+	ctx = metadata.AppendToOutgoingContext(ctx,
+		atenet.TargetActorHeader, actorRef.String(),
+		atenet.NoRouterReplayHeader, "true",
+	)
+
+	rc := mustRouterClient(t, ctx)
+	t.Cleanup(rc.Close)
+	conn, err := grpc.NewClient(rc.Address(), grpc.WithTransportCredentials(credentials.NewTLS(rc.TLSConfig())))
+	if err != nil {
+		t.Fatalf("creating gRPC client: %v", err)
+	}
+	defer conn.Close()
+	client := grpcechopb.NewEchoClient(conn)
+
+	// 1. A successful call resolves the route; its response is learned into the cache.
+	const message = "grpc uses the cache"
+	waitForGRPCRouteReady(t, ctx, client, message)
+
+	// 2. Suspend the actor while it is idle. The cache entry still points at its old worker.
+	if _, err := clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{
+		Actor: &ateapi.ObjectRef{Atespace: networkingAtespace, Name: actorName},
+	}); err != nil {
+		t.Fatalf("SuspendActor: %v", err)
+	}
+	waitForActorState(t, ctx, clients, networkingAtespace, actorName, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
+
+	// 3. The call is on the same connection, so it lands on the same Envoy worker
+	// thread and hits the stale entry. The old worker refuses it before it
+	// reaches the actor. Through ext_proc, or replayed, it would resume the
+	// actor and succeed.
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var trailer metadata.MD
+	_, err = client.Echo(callCtx, &grpcechopb.EchoRequest{Message: message}, grpc.Trailer(&trailer))
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("Echo on a stale entry returned %v, want Unavailable", err)
+	}
+	if got := trailer.Get(atenet.NotDeliveredHeader); len(got) != 1 || got[0] != "true" {
+		t.Fatalf("Echo on a stale entry has trailer %s=%v, want [true]", atenet.NotDeliveredHeader, got)
+	}
+
+	// 4. The retry keeps the header. The stale entry was evicted, so the retry
+	// goes through ext_proc, which resumes the actor.
+	resp, err := client.Echo(callCtx, &grpcechopb.EchoRequest{Message: message})
+	if err != nil {
+		t.Fatalf("Echo retry failed: %v", err)
+	}
+	if resp.GetMessage() != message {
+		t.Fatalf("Echo retry got %q, want %q", resp.GetMessage(), message)
 	}
 }
 

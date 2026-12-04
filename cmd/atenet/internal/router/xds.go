@@ -1121,6 +1121,10 @@ func (x *XdsServer) buildRoutes() *routev3.RouteConfiguration {
 					AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
 				},
 			},
+			RequestHeadersToRemove: []string{atenet.NoRouterReplayHeader},
+			// Strips the actor's header. The ingress-cache filter sets its own
+			// after the router has applied this.
+			ResponseHeadersToRemove: []string{atenet.NotDeliveredHeader},
 		})
 	}
 	return &routev3.RouteConfiguration{
@@ -1198,8 +1202,11 @@ func (x *XdsServer) buildActorTunnelRoutes() []*routev3.Route {
 			Action: &routev3.Route_Route{
 				Route: x.workloadRouteAction(cluster),
 			},
-			// Nothing past this point strips it before the actor.
-			RequestHeadersToRemove: []string{atenet.TargetActorHeader},
+			// Nothing past this point strips these before the actor.
+			RequestHeadersToRemove: []string{atenet.TargetActorHeader, atenet.NoRouterReplayHeader},
+			// atunnel can't strip these from a tunneled response. Its own
+			// rejections fail the CONNECT and never carry them here.
+			ResponseHeadersToRemove: []string{atenet.NotDeliveredHeader, atunnelingress.StaleAssignmentHeader},
 		}
 	}
 	grpcHeaders := []*routev3.HeaderMatcher{
@@ -1411,8 +1418,8 @@ func buildActorConnectListener(ingressCache bool) *listenerv3.Listener {
 }
 
 // ingressCacheTunnelWatcherFilter is the ingress-cache module's network filter for
-// actor_connect. It must run ahead of tcp_proxy to see the tunnel's bytes and
-// close; see ingressCacheTunnelWatcherFilterName.
+// actor_connect. It must run ahead of tcp_proxy to see the tunnel close; see
+// ingressCacheTunnelWatcherFilterName.
 func ingressCacheTunnelWatcherFilter() *listenerv3.Filter {
 	return &listenerv3.Filter{
 		Name: networkDynamicModulesFilterName,

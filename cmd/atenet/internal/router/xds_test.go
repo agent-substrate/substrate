@@ -57,6 +57,7 @@ import (
 
 	"go.ate.dev/substrate/cmd/atenet/internal/router/extproc"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/ingress"
+	"go.ate.dev/substrate/internal/atenet"
 	atunnelingress "go.ate.dev/substrate/internal/atunnel/ingress"
 )
 
@@ -1388,6 +1389,12 @@ func TestXdsServer_BuildRoutesWritesTargetPortHeader(t *testing.T) {
 				}
 				if got, want := header.GetAppendAction(), corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD; got != want {
 					t.Errorf("route[%d] append action = %v, want %v", i, got, want)
+				}
+				if got, want := route.GetRequestHeadersToRemove(), []string{atenet.NoRouterReplayHeader}; !slices.Equal(got, want) {
+					t.Errorf("route[%d] removes request headers %v, want %v", i, got, want)
+				}
+				if got, want := route.GetResponseHeadersToRemove(), []string{atenet.NotDeliveredHeader}; !slices.Equal(got, want) {
+					t.Errorf("route[%d] removes response headers %v, want %v", i, got, want)
 				}
 			}
 		})

@@ -21,17 +21,16 @@
 //!
 //! * **stale**: the connection closed with `UF`, so the tunnel was never
 //!   established and no request bytes reached the actor;
-//! * **spoiled**: the tunnel was established and closed while request bytes were
-//!   waiting for a response, so that request may have reached the actor.
+//! * **spoiled**: the tunnel was established and closed while a request routed
+//!   from the entry was waiting for its response headers, so that request may
+//!   have reached the actor. The HTTP filter counts those requests on the
+//!   entry, because the bytes on a tunnel don't show it: an HTTP/2 tunnel
+//!   carries several requests, and control frames in both directions.
 //!
 //! The HTTP filter replays a bodiless `503 UC` only if its entry is stale and
 //! not spoiled. The marks are always in place before the router reports the
 //! `503`: the network filter's close callback runs inside `tcp_proxy`'s close,
 //! and the router only sees the close on the next event-loop iteration.
-//!
-//! The filter never parses the bytes it sees; it only notes which direction
-//! they move. `tcp_proxy` keeps reads off until the tunnel is up, so request
-//! bytes only pass through once a tunnel is established.
 
 use std::net::SocketAddr;
 
@@ -91,13 +90,10 @@ impl<ENF: EnvoyNetworkFilter> NetworkFilterConfig<ENF> for TunnelWatcherConfig {
 pub struct TunnelWatcher {
   /// Counts tunnel connections that closed with `UF` and marked at least one entry stale.
   marked_stale: Option<EnvoyCounterId>,
-  /// Counts established tunnel connections that closed with a request outstanding and marked
-  /// at least one entry spoiled.
+  /// Counts established tunnel connections that closed and marked at least one entry spoiled.
   marked_spoiled: Option<EnvoyCounterId>,
   /// The `(actor, worker IP)` this connection tunnels to, once known.
   tunnel: Option<(String, String)>,
-  /// Whether request bytes went upstream with no response bytes back since.
-  request_outstanding: bool,
 }
 
 impl TunnelWatcher {
@@ -106,7 +102,6 @@ impl TunnelWatcher {
       marked_stale,
       marked_spoiled,
       tunnel: None,
-      request_outstanding: false,
     }
   }
 }
@@ -142,30 +137,6 @@ impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for TunnelWatcher {
     envoy_dynamic_module_type_on_network_filter_data_status::Continue
   }
 
-  fn on_read(
-    &mut self,
-    _envoy_filter: &mut ENF,
-    data_length: usize,
-    _end_stream: bool,
-  ) -> envoy_dynamic_module_type_on_network_filter_data_status {
-    if data_length > 0 {
-      self.request_outstanding = true;
-    }
-    envoy_dynamic_module_type_on_network_filter_data_status::Continue
-  }
-
-  fn on_write(
-    &mut self,
-    _envoy_filter: &mut ENF,
-    data_length: usize,
-    _end_stream: bool,
-  ) -> envoy_dynamic_module_type_on_network_filter_data_status {
-    if data_length > 0 {
-      self.request_outstanding = false;
-    }
-    envoy_dynamic_module_type_on_network_filter_data_status::Continue
-  }
-
   fn on_event(
     &mut self,
     envoy_filter: &mut ENF,
@@ -189,7 +160,7 @@ impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for TunnelWatcher {
       if cache::mark_stale(&actor, &worker_ip) > 0 {
         increment(envoy_filter, self.marked_stale);
       }
-    } else if self.request_outstanding && cache::mark_spoiled(&actor, &worker_ip) > 0 {
+    } else if cache::mark_spoiled(&actor, &worker_ip) > 0 {
       increment(envoy_filter, self.marked_spoiled);
     }
   }
@@ -247,7 +218,6 @@ mod tests {
     let mut mock = mock_tunnel("10.244.8.1:443", RESPONSE_FLAG_UF);
     let mut watcher = TunnelWatcher::new(None, None);
     watcher.on_new_connection(&mut mock);
-    // tcp_proxy keeps reads off until the tunnel is up, so a refused tunnel reads nothing.
     close(&mut watcher, &mut mock);
     assert!(entry.is_stale());
     assert!(!entry.is_spoiled());
@@ -255,12 +225,12 @@ mod tests {
   }
 
   #[test]
-  fn test_drop_with_request_outstanding_marks_entry_spoiled() {
+  fn test_drop_with_request_awaiting_response_marks_entry_spoiled() {
     let entry = held_entry("10.244.8.2");
+    let _awaiting = cache::AwaitingResponse::new(&entry);
     let mut mock = mock_tunnel("10.244.8.2:443", RESPONSE_FLAG_UC);
     let mut watcher = TunnelWatcher::new(None, None);
     watcher.on_new_connection(&mut mock);
-    watcher.on_read(&mut mock, 120, false);
     close(&mut watcher, &mut mock);
     assert!(entry.is_spoiled());
     assert!(!entry.is_stale());
@@ -269,11 +239,10 @@ mod tests {
   #[test]
   fn test_close_after_response_does_not_mark() {
     let entry = held_entry("10.244.8.3");
+    drop(cache::AwaitingResponse::new(&entry));
     let mut mock = mock_tunnel("10.244.8.3:443", 0);
     let mut watcher = TunnelWatcher::new(None, None);
     watcher.on_new_connection(&mut mock);
-    watcher.on_read(&mut mock, 120, false);
-    watcher.on_write(&mut mock, 512, false);
     close(&mut watcher, &mut mock);
     assert!(!entry.is_spoiled());
     assert!(!entry.is_stale());
@@ -319,7 +288,6 @@ mod tests {
     mock.expect_get_filter_state_bytes().returning(|_| None);
     let mut watcher = TunnelWatcher::new(None, None);
     watcher.on_new_connection(&mut mock);
-    watcher.on_read(&mut mock, 10, false);
     // get_attribute_int has no expectation: a close must not read anything.
     close(&mut watcher, &mut mock);
     assert!(!entry.is_stale());

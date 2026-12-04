@@ -42,9 +42,9 @@ const (
 	// mTLS CONNECT tunnels from the ingress router.
 	DefaultConnectPort = 8443
 
-	// staleAssignmentHeader distinguishes an atunnel routing rejection from a
+	// StaleAssignmentHeader distinguishes an atunnel routing rejection from a
 	// 421 returned by the actor application itself.
-	staleAssignmentHeader = "X-Ate-Assignment-Stale"
+	StaleAssignmentHeader = "X-Ate-Assignment-Stale"
 	// TargetPortHeader carries the port to reach on the actor: the CONNECT
 	// :authority's port for arbitrary-port ingress, or the default 80
 	// otherwise (see atenet-router's HandleRequestHeaders). cfg.Upstream is
@@ -192,9 +192,11 @@ func newActorProxy(upstream *url.URL, dial DialFunc) *httputil.ReverseProxy {
 			pr.SetXForwarded()
 		},
 		// Prevent untrusted actor responses from spoofing routing rejections
-		// to trigger cache evictions and stream restarts in the ingress router.
+		// to trigger cache evictions and stream restarts in the ingress router,
+		// or from claiming the request was not delivered.
 		ModifyResponse: func(resp *http.Response) error {
-			resp.Header.Del(staleAssignmentHeader)
+			resp.Header.Del(StaleAssignmentHeader)
+			resp.Header.Del(atenet.NotDeliveredHeader)
 			return nil
 		},
 		Transport: newProtocolMirrorTransport(dial),
@@ -599,7 +601,7 @@ func (s *Server) authorize(r *http.Request) (*activation, context.Context, func(
 var errActorDeactivated = errors.New("ingress: actor deactivated")
 
 func sendRejectResponse(w http.ResponseWriter) {
-	w.Header().Set(staleAssignmentHeader, "true")
+	w.Header().Set(StaleAssignmentHeader, "true")
 	http.Error(w, "misdirected request", http.StatusMisdirectedRequest)
 }
 
