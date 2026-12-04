@@ -27,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"go.ate.dev/substrate/internal/ateworker/cgroup"
 	"go.ate.dev/substrate/internal/ocispec"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/snapshotcache"
@@ -55,6 +56,7 @@ func newCkptFixture(t *testing.T, sandboxPID string) ckptFixture {
 	mustWrite(t, filepath.Join(f.leaf, "cgroup.procs"), "100\n"+sandboxPID+"\n")
 	mustWrite(t, filepath.Join(f.leaf, "memory.max"), "805306368\n")
 	mustWrite(t, filepath.Join(f.leaf, "cpu.max"), "200000 100000\n")
+	mustWrite(t, filepath.Join(f.leaf, "cpu.weight"), "100\n")
 
 	if sandboxPID != "" {
 		pidFile := pidFilePath(f.actorDirs, ocispec.SandboxID)
@@ -65,15 +67,16 @@ func newCkptFixture(t *testing.T, sandboxPID string) ckptFixture {
 	origMovePID := movePID
 	t.Cleanup(func() { movePID = origMovePID })
 	movePID = func(dir string, pid int) error {
+		ckptDir := checkpointCgroupDir(f.root, testActorUID)
 		if err := writeCgroupPID(dir, pid); err != nil {
 			return err
 		}
 		// Emulate cgroup2 migration out of the sibling checkpoint cgroup so rmdir
 		// succeeds once the sentry moves back into its sandbox leaf.
-		ckptDir := checkpointCgroupDir(f.root, testActorUID)
 		if dir != ckptDir {
 			_ = os.Remove(filepath.Join(ckptDir, "cgroup.procs"))
 			_ = os.Remove(filepath.Join(ckptDir, "cpu.max"))
+			_ = os.Remove(filepath.Join(ckptDir, "cpu.weight"))
 		}
 		return nil
 	}
@@ -105,17 +108,42 @@ func mustRead(t *testing.T, path string) string {
 
 func TestIsolateCheckpointCacheMovesOnlyTheSentry(t *testing.T) {
 	f := newCkptFixture(t, "101")
+	// cgroupfs provides cpu.weight itself when the checkpoint directory is created.
+	dir := checkpointCgroupDir(f.root, testActorUID)
+	mustMkdir(t, dir)
+	mustWrite(t, filepath.Join(dir, "cpu.weight"), "100\n")
+
+	baseMovePID := movePID
+	var ckptWeightAtMove, leafWeightAtMove string
+	movePID = func(target string, pid int) error {
+		if target == dir {
+			ckptWeightAtMove = mustRead(t, filepath.Join(dir, "cpu.weight"))
+			leafWeightAtMove = mustRead(t, filepath.Join(f.leaf, "cpu.weight"))
+		}
+		return baseMovePID(target, pid)
+	}
 
 	c, err := isolateCheckpointCache(f.root, f.actorDirs, testActorUID, 0)
 	if err != nil {
 		t.Fatalf("isolateCheckpointCache: %v", err)
 	}
-	dir := checkpointCgroupDir(f.root, testActorUID)
+	if ckptWeightAtMove != "1000" {
+		t.Errorf("checkpoint cpu.weight at movePID = %q, want \"1000\"", ckptWeightAtMove)
+	}
+	if strings.TrimSpace(leafWeightAtMove) != "100" {
+		t.Errorf("sandbox leaf cpu.weight at movePID = %q, want \"100\"", leafWeightAtMove)
+	}
 	if got := mustRead(t, filepath.Join(dir, "cgroup.procs")); got != "101" {
 		t.Errorf("checkpoint cgroup.procs = %q, want the sentry's PID 101", got)
 	}
 	if got := mustRead(t, filepath.Join(dir, "cpu.max")); got != "200000 100000\n" {
 		t.Errorf("checkpoint cpu.max = %q, want \"200000 100000\\n\"", got)
+	}
+	if got := mustRead(t, filepath.Join(dir, "cpu.weight")); got != "1000" {
+		t.Errorf("checkpoint cpu.weight = %q, want \"1000\"", got)
+	}
+	if got := mustRead(t, filepath.Join(f.leaf, "cpu.weight")); got != "1000" {
+		t.Errorf("sandbox leaf cpu.weight during checkpoint = %q, want \"1000\"", got)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "memory.max")); !os.IsNotExist(err) {
 		t.Errorf("checkpoint memory.max should not be set, stat err = %v", err)
@@ -127,8 +155,71 @@ func TestIsolateCheckpointCacheMovesOnlyTheSentry(t *testing.T) {
 	if got := mustRead(t, filepath.Join(f.leaf, "cgroup.procs")); got != "101" {
 		t.Errorf("sandbox leaf cgroup.procs after restore = %q, want 101", got)
 	}
+	if got := mustRead(t, filepath.Join(f.leaf, "cpu.weight")); got != "100" {
+		t.Errorf("sandbox leaf cpu.weight after restore = %q, want \"100\"", got)
+	}
 	if err := c.remove(); err != nil {
 		t.Fatalf("remove: %v", err)
+	}
+}
+
+func TestIsolateCheckpointCacheMovePIDFailureLeavesSandboxWeight(t *testing.T) {
+	f := newCkptFixture(t, "101")
+	dir := checkpointCgroupDir(f.root, testActorUID)
+	mustMkdir(t, dir)
+	mustWrite(t, filepath.Join(dir, "cpu.weight"), "100\n")
+
+	moveErr := errors.New("move failed")
+	movePID = func(target string, _ int) error {
+		// Remove synthetic interface files so os.Remove mimics cgroupfs rmdir on an empty cgroup.
+		_ = os.Remove(filepath.Join(target, "cpu.max"))
+		_ = os.Remove(filepath.Join(target, "cpu.weight"))
+		return moveErr
+	}
+
+	if _, err := isolateCheckpointCache(f.root, f.actorDirs, testActorUID, 0); !errors.Is(err, moveErr) {
+		t.Fatalf("isolateCheckpointCache err = %v, want %v", err, moveErr)
+	}
+	if got := strings.TrimSpace(mustRead(t, filepath.Join(f.leaf, "cpu.weight"))); got != "100" {
+		t.Errorf("sandbox leaf cpu.weight after movePID failure = %q, want \"100\"", got)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("checkpoint cgroup left behind after movePID failure: stat err = %v", err)
+	}
+}
+
+func TestSetSandboxCPUWeight(t *testing.T) {
+	f := newCkptFixture(t, "101")
+	s := &AteWorkerService{cgroupRoot: f.root}
+
+	// Transitions between TransitionCPUWeight and DefaultCPUWeight.
+	s.setSandboxCPUWeight(context.Background(), testActorUID, cgroup.TransitionCPUWeight)
+	if got := mustRead(t, filepath.Join(f.leaf, "cpu.weight")); got != "1000" {
+		t.Fatalf("sandbox cpu.weight after startup boost = %q, want \"1000\"", got)
+	}
+	s.setSandboxCPUWeight(context.Background(), testActorUID, cgroup.DefaultCPUWeight)
+	if got := mustRead(t, filepath.Join(f.leaf, "cpu.weight")); got != "100" {
+		t.Fatalf("sandbox cpu.weight after lowering to steady state = %q, want \"100\"", got)
+	}
+}
+
+func BenchmarkSetSandboxCPUWeight(b *testing.B) {
+	ctx := context.Background()
+	root := b.TempDir()
+	leaf := filepath.Join(root, ocispec.GVisorCgroupLeaf(testActorUID, ocispec.SandboxID))
+	if err := os.MkdirAll(leaf, 0o755); err != nil {
+		b.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(leaf, "cpu.weight"), []byte("100\n"), 0o644); err != nil {
+		b.Fatal(err)
+	}
+	s := &AteWorkerService{cgroupRoot: root}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for range b.N {
+		s.setSandboxCPUWeight(ctx, testActorUID, cgroup.TransitionCPUWeight)
+		s.setSandboxCPUWeight(ctx, testActorUID, cgroup.DefaultCPUWeight)
 	}
 }
 
@@ -232,6 +323,7 @@ func TestCheckpointIsolated(t *testing.T) {
 				terminated = true
 				// Emulate container teardown emptying the checkpoint cgroup so rmdir succeeds.
 				_ = os.Remove(filepath.Join(ckptDir, "cpu.max"))
+				_ = os.Remove(filepath.Join(ckptDir, "cpu.weight"))
 				return os.Remove(filepath.Join(ckptDir, "cgroup.procs"))
 			},
 		)
@@ -318,6 +410,7 @@ func TestCheckpointIsolated(t *testing.T) {
 			func() error {
 				terminated = true
 				_ = os.Remove(filepath.Join(ckptDir, "cpu.max"))
+				_ = os.Remove(filepath.Join(ckptDir, "cpu.weight"))
 				return os.Remove(filepath.Join(ckptDir, "cgroup.procs"))
 			},
 		)
@@ -349,6 +442,7 @@ func TestCheckpointIsolated(t *testing.T) {
 			func() error {
 				terminated = true
 				_ = os.Remove(filepath.Join(ckptDir, "cpu.max"))
+				_ = os.Remove(filepath.Join(ckptDir, "cpu.weight"))
 				return os.Remove(filepath.Join(ckptDir, "cgroup.procs"))
 			},
 		)
