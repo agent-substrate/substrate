@@ -1,0 +1,64 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: Pod labels and annotations
+templates:
+- atelet.yaml
+release:
+  name: substrate-dataplane
+  namespace: ate-system
+set:
+  podLabels:
+    example.com/tenant: team-a
+  podAnnotations:
+    example.com/owner: platform
+tests:
+- it: adds podLabels and podAnnotations to the atelet pods
+  documentSelector:
+    path: kind
+    value: DaemonSet
+  asserts:
+  - equal:
+      path: spec.template.metadata.labels
+      value:
+        app: atelet
+        example.com/tenant: team-a
+  - equal:
+      path: spec.template.metadata.annotations
+      value:
+        example.com/owner: platform
+        prometheus.io/port: "9090"
+        prometheus.io/scrape: "true"
+  - equal:
+      path: spec.selector.matchLabels
+      value:
+        app: atelet
+- it: lets atelet.podLabels win over podLabels
+  set:
+    atelet.podLabels:
+      example.com/tenant: node
+  documentSelector:
+    path: kind
+    value: DaemonSet
+  asserts:
+  - equal:
+      path: spec.template.metadata.labels["example.com/tenant"]
+      value: node
+- it: refuses app in podLabels
+  set:
+    podLabels:
+      app: other
+  asserts:
+  - failedTemplate:
+      errorMessage: "podLabels must not set app: the workloads select their pods by it"
