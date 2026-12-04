@@ -101,15 +101,12 @@ flag, environment variable, and configuration document channels.
 * Run `kubectl port-forward svc/locust -n benchmarking 8089:8089`
 * Visit `http://localhost:8089` in your browser to configure and start the load test.
 
-The different user classes you can select are different types of load behaviors
-you can throw at the system.
+You can configure things like the number of users, how quickly those users
+are spawned, the frequency with which requests are made and whether or not
+tracing is enabled through the Web UI.
 
-You can also configure things like the number of users, how quickly those users
-are spawned, the frequency with which requests are made and whether or not tracing is
-enabled.
-
-User classes implemented in boomer rather than Python are selected at deploy
-time — the stack runs one per deployment:
+Each user class is a different type of load you can throw at the system. The
+class is selected at deploy time, and the stack runs one per deployment:
 
 ```bash
 ./benchmarking/locust/deploy.sh --deploy --user-class durdir
