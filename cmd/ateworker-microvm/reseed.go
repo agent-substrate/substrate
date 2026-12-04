@@ -78,25 +78,24 @@ func reseedGuestCRNG[C agentReseeder](ctx context.Context, actorUID string, ac C
 		var zero C
 		return zero, err
 	}
-	return reseedWithRetries(ctx, actorUID, ac, dial, nonce, reseedAttemptTimeout, reseedTimeout)
+	return reseedWithRetries(ctx, actorUID, ac, dial, nonce)
 }
 
-// reseedWithRetries sends nonce in attempts of at most attemptTimeout each until one
-// succeeds, the agent returns an error status, or budget runs out. Attempt 1 uses
-// first. Every later attempt dials a fresh connection inside its own attemptTimeout
-// and closes it if the attempt fails. Only timeouts and dial or transport errors are
-// retried. It returns the connection that answered, closing first if a fresh
-// connection answered. On error first stays open. Re-sending is safe: more entropy
-// can't weaken the CRNG, and a late answer to an abandoned attempt is ignored.
-func reseedWithRetries[C agentReseeder](ctx context.Context, actorUID string, first C, dial func(context.Context) (C, error),
-	nonce []byte, attemptTimeout, budget time.Duration) (C, error) {
+// reseedWithRetries sends nonce in attempts of at most reseedAttemptTimeout each until
+// one succeeds, the agent returns an error status, or reseedTimeout runs out. Attempt 1
+// uses first. Every later attempt dials a fresh connection inside its own
+// reseedAttemptTimeout and closes it if the attempt fails. Only timeouts and dial or
+// transport errors are retried. It returns the connection that answered, closing first
+// if a fresh connection answered. On error first stays open. Re-sending is safe: more
+// entropy can't weaken the CRNG, and a late answer to an abandoned attempt is ignored.
+func reseedWithRetries[C agentReseeder](ctx context.Context, actorUID string, first C, dial func(context.Context) (C, error), nonce []byte) (C, error) {
 	var zero C
-	bctx, cancel := context.WithTimeout(ctx, budget)
+	bctx, cancel := context.WithTimeout(ctx, reseedTimeout)
 	defer cancel()
 	start := time.Now()
 	for attempt := 1; ; attempt++ {
 		sent := time.Now()
-		ac, outcome, err := reseedAttempt(bctx, attempt, first, dial, nonce, attemptTimeout)
+		ac, outcome, err := reseedAttempt(bctx, attempt, first, dial, nonce)
 		took := time.Since(sent)
 		if err == nil {
 			slog.InfoContext(ctx, "Guest CRNG reseeded", slog.String("id", actorUID),
@@ -133,18 +132,18 @@ func reseedWithRetries[C agentReseeder](ctx context.Context, actorUID string, fi
 			err = errors.Join(bctx.Err(), err)
 			slog.WarnContext(ctx, "Guest CRNG reseed gave up", slog.String("id", actorUID),
 				slog.Int("attempts", attempt), slog.Duration("total", time.Since(start)), slog.Any("err", err))
-			return zero, fmt.Errorf("no successful answer in %v over %d attempts: %w", budget, attempt, err)
+			return zero, fmt.Errorf("no successful answer in %v over %d attempts: %w", reseedTimeout, attempt, err)
 		}
 	}
 }
 
-// reseedAttempt makes one attempt, bounded by attemptTimeout and by ctx: on first for
-// attempt 1, otherwise on a connection it dials. It returns the connection that
+// reseedAttempt makes one attempt, bounded by reseedAttemptTimeout and by ctx: on first
+// for attempt 1, otherwise on a connection it dials. It returns the connection that
 // answered, and closes a dialed one if the attempt fails.
 func reseedAttempt[C agentReseeder](ctx context.Context, attempt int, first C,
-	dial func(context.Context) (C, error), nonce []byte, attemptTimeout time.Duration) (C, string, error) {
+	dial func(context.Context) (C, error), nonce []byte) (C, string, error) {
 	var zero C
-	actx, cancel := context.WithTimeout(ctx, attemptTimeout)
+	actx, cancel := context.WithTimeout(ctx, reseedAttemptTimeout)
 	defer cancel()
 	r := first
 	if attempt > 1 {

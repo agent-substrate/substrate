@@ -26,16 +26,11 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
-)
-
-// Short durations keep these tests well under a second.
-const (
-	testAttemptTimeout = 30 * time.Millisecond
-	testBudget         = 350 * time.Millisecond
 )
 
 var testNonce = []byte("nonce")
@@ -142,34 +137,36 @@ func guestStoppedDial(int) (*fakeAgentConn, error) {
 }
 
 func TestReseedGuestCRNG(t *testing.T) {
-	var calls int
-	var gotNonce []byte
-	var gotDeadline time.Time
-	start := time.Now()
-	first := &fakeAgentConn{reseed: func(ctx context.Context, data []byte) error {
-		calls++
-		gotNonce = append([]byte(nil), data...)
-		gotDeadline, _ = ctx.Deadline()
-		return nil
-	}}
-	d := &fakeDialer{next: freshConns(answer)}
-	got, err := reseedGuestCRNG(t.Context(), "actor-a", first, d.dial)
-	if err != nil {
-		t.Fatalf("reseedGuestCRNG: %v", err)
-	}
-	if calls != 1 {
-		t.Errorf("calls = %d, want 1", calls)
-	}
-	if n := d.calls(); n != 0 {
-		t.Errorf("dial calls = %d, want 0 after the first attempt succeeded", n)
-	}
-	if len(gotNonce) != 32 {
-		t.Errorf("nonce length = %d, want 32", len(gotNonce))
-	}
-	if gotDeadline.IsZero() || gotDeadline.Before(start.Add(reseedAttemptTimeout)) || gotDeadline.After(time.Now().Add(reseedAttemptTimeout)) {
-		t.Errorf("call deadline = %v, want about %v after the call started at %v", gotDeadline, reseedAttemptTimeout, start)
-	}
-	d.requireCloses(t, first, got, 0)
+	synctest.Test(t, func(t *testing.T) {
+		var calls int
+		var gotNonce []byte
+		var gotDeadline time.Time
+		start := time.Now()
+		first := &fakeAgentConn{reseed: func(ctx context.Context, data []byte) error {
+			calls++
+			gotNonce = append([]byte(nil), data...)
+			gotDeadline, _ = ctx.Deadline()
+			return nil
+		}}
+		d := &fakeDialer{next: freshConns(answer)}
+		got, err := reseedGuestCRNG(t.Context(), "actor-a", first, d.dial)
+		if err != nil {
+			t.Fatalf("reseedGuestCRNG: %v", err)
+		}
+		if calls != 1 {
+			t.Errorf("calls = %d, want 1", calls)
+		}
+		if n := d.calls(); n != 0 {
+			t.Errorf("dial calls = %d, want 0 after the first attempt succeeded", n)
+		}
+		if len(gotNonce) != 32 {
+			t.Errorf("nonce length = %d, want 32", len(gotNonce))
+		}
+		if !gotDeadline.Equal(start.Add(reseedAttemptTimeout)) {
+			t.Errorf("call deadline = %v, want %v", gotDeadline, start.Add(reseedAttemptTimeout))
+		}
+		d.requireCloses(t, first, got, 0)
+	})
 }
 
 func TestReseedWithRetries(t *testing.T) {
@@ -188,7 +185,6 @@ func TestReseedWithRetries(t *testing.T) {
 		cancel bool
 		// cancelDuringPause cancels the caller's context during the retry pause after the first attempt.
 		cancelDuringPause       bool
-		attemptTimeout, budget  time.Duration
 		wantErr                 bool
 		wantErrIs, wantErrIsNot error
 		wantErrText             string
@@ -263,9 +259,7 @@ func TestReseedWithRetries(t *testing.T) {
 			},
 		},
 		{
-			// A long attempt timeout and budget, so only the cancel ends the call quickly.
 			name: "caller cancels", first: hang, next: freshConns(hang), cancel: true,
-			attemptTimeout: time.Minute, budget: time.Minute,
 			wantErr: true, wantErrIs: context.Canceled, wantDials: 0, winner: -1,
 			check: checkNoGiveUp,
 		},
@@ -289,7 +283,7 @@ func TestReseedWithRetries(t *testing.T) {
 				// budget/pause + 1 attempts; without it, instant failures would loop
 				// thousands of times.
 				attempts := d.calls() + 1
-				if maxAttempts := int(testBudget/reseedRetryPause) + 1; attempts > maxAttempts {
+				if maxAttempts := int(reseedTimeout/reseedRetryPause) + 1; attempts > maxAttempts {
 					t.Errorf("attempts = %d, want at most %d with a %v pause", attempts, maxAttempts, reseedRetryPause)
 				}
 			},
@@ -301,48 +295,54 @@ func TestReseedWithRetries(t *testing.T) {
 			slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
 			t.Cleanup(func() { slog.SetDefault(old) })
 
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			reseed := tc.first
-			if tc.cancel {
-				reseed = func(c context.Context, data []byte) error {
-					cancel()
-					return tc.first(c, data)
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				reseed := tc.first
+				if tc.cancel {
+					reseed = func(c context.Context, data []byte) error {
+						cancel()
+						return tc.first(c, data)
+					}
+				} else if tc.cancelDuringPause {
+					reseed = func(c context.Context, data []byte) error {
+						done := make(chan struct{})
+						timer := time.AfterFunc(reseedRetryPause/2, func() {
+							defer close(done)
+							cancel()
+						})
+						t.Cleanup(func() {
+							if !timer.Stop() {
+								<-done
+							}
+						})
+						return tc.first(c, data)
+					}
 				}
-			} else if tc.cancelDuringPause {
-				reseed = func(c context.Context, data []byte) error {
-					timer := time.AfterFunc(reseedRetryPause/2, cancel)
-					t.Cleanup(func() { timer.Stop() })
-					return tc.first(c, data)
-				}
-			}
-			first := &fakeAgentConn{reseed: reseed}
-			d := &fakeDialer{next: tc.next}
-			attemptTimeout, budget := testAttemptTimeout, testBudget
-			if tc.attemptTimeout != 0 {
-				attemptTimeout, budget = tc.attemptTimeout, tc.budget
-			}
+				first := &fakeAgentConn{reseed: reseed}
+				d := &fakeDialer{next: tc.next}
 
-			got, err := reseedWithRetries(ctx, "actor-a", first, d.dial, testNonce, attemptTimeout, budget)
-			if (err != nil) != tc.wantErr {
-				t.Fatalf("reseedWithRetries error = %v, want error %v", err, tc.wantErr)
-			}
-			if tc.wantErrIs != nil && !errors.Is(err, tc.wantErrIs) {
-				t.Errorf("error = %v, want it to match %v", err, tc.wantErrIs)
-			}
-			if tc.wantErrIsNot != nil && errors.Is(err, tc.wantErrIsNot) {
-				t.Errorf("error = %v matches %v, want it not to", err, tc.wantErrIsNot)
-			}
-			if tc.wantErrText != "" && !strings.Contains(err.Error(), tc.wantErrText) {
-				t.Errorf("error = %q, want it to contain %q", err, tc.wantErrText)
-			}
-			if tc.wantDials >= 0 && d.calls() != tc.wantDials {
-				t.Errorf("dial calls = %d, want %d", d.calls(), tc.wantDials)
-			}
-			if tc.check != nil {
-				tc.check(t, err, d, logs.String())
-			}
-			d.requireCloses(t, first, got, tc.winner)
+				got, err := reseedWithRetries(ctx, "actor-a", first, d.dial, testNonce)
+				if (err != nil) != tc.wantErr {
+					t.Fatalf("reseedWithRetries error = %v, want error %v", err, tc.wantErr)
+				}
+				if tc.wantErrIs != nil && !errors.Is(err, tc.wantErrIs) {
+					t.Errorf("error = %v, want it to match %v", err, tc.wantErrIs)
+				}
+				if tc.wantErrIsNot != nil && errors.Is(err, tc.wantErrIsNot) {
+					t.Errorf("error = %v matches %v, want it not to", err, tc.wantErrIsNot)
+				}
+				if tc.wantErrText != "" && !strings.Contains(err.Error(), tc.wantErrText) {
+					t.Errorf("error = %q, want it to contain %q", err, tc.wantErrText)
+				}
+				if tc.wantDials >= 0 && d.calls() != tc.wantDials {
+					t.Errorf("dial calls = %d, want %d", d.calls(), tc.wantDials)
+				}
+				if tc.check != nil {
+					tc.check(t, err, d, logs.String())
+				}
+				d.requireCloses(t, first, got, tc.winner)
+			})
 		})
 	}
 }
@@ -351,9 +351,13 @@ func TestReseedWithRetries(t *testing.T) {
 // returns reseedWithRetries' error.
 func guestStoppedReseedErr(t *testing.T) error {
 	t.Helper()
-	first := &fakeAgentConn{reseed: transportFail}
-	d := &fakeDialer{next: guestStoppedDial}
-	got, err := reseedWithRetries(t.Context(), "actor-a", first, d.dial, testNonce, testAttemptTimeout, testBudget)
-	d.requireCloses(t, first, got, -1)
+	var err error
+	synctest.Test(t, func(t *testing.T) {
+		first := &fakeAgentConn{reseed: transportFail}
+		d := &fakeDialer{next: guestStoppedDial}
+		var got *fakeAgentConn
+		got, err = reseedWithRetries(t.Context(), "actor-a", first, d.dial, testNonce)
+		d.requireCloses(t, first, got, -1)
+	})
 	return err
 }
