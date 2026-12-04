@@ -88,14 +88,14 @@ func TestUnmountExternalVolumes(t *testing.T) {
 		Name: "vol-1",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "mock-vol-1",
-			VolumeType:      "mock-driver",
+			DriverName:      "mock-driver",
 		},
 	}
 	extVol2 := &ateletpb.Volume{
 		Name: "vol-2",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "mock-vol-2",
-			VolumeType:      "mock-driver",
+			DriverName:      "mock-driver",
 		},
 	}
 	durableVol := &ateletpb.Volume{
@@ -168,7 +168,7 @@ func TestMountExternalVolumes(t *testing.T) {
 		Name: "vol-1",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "mock-vol-1",
-			VolumeType:      "mock-driver",
+			DriverName:      "mock-driver",
 			VolumeContext:   map[string]string{"key": "val1"},
 		},
 	}
@@ -176,7 +176,7 @@ func TestMountExternalVolumes(t *testing.T) {
 		Name: "vol-2",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "mock-vol-2",
-			VolumeType:      "mock-driver",
+			DriverName:      "mock-driver",
 			VolumeContext:   map[string]string{"key": "val2"},
 		},
 	}
@@ -323,7 +323,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			Name: "vol-unknown",
 			External: &ateletpb.ExternalVolumeSource{
 				StorageVolumeId: "mock-vol-unknown",
-				VolumeType:      "unknown-driver",
+				DriverName:      "unknown-driver",
 			},
 		}
 
@@ -440,14 +440,14 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 		Name: "vol-1",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "mock-vol-1",
-			VolumeType:      "mock-driver",
+			DriverName:      "mock-driver",
 		},
 	}
 	extVol2 := &ateletpb.Volume{
 		Name: "vol-2",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "mock-vol-2",
-			VolumeType:      "mock-driver",
+			DriverName:      "mock-driver",
 		},
 	}
 

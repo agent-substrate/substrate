@@ -1311,7 +1311,7 @@ func Validate_ExternalVolumeSource(
 		errs = append(errs, fn(fldPath.Child("storage_volume_id"), &obj.StorageVolumeId, oldVal, oldObj != nil)...)
 	}
 
-	{ // field ateletpb.ExternalVolumeSource.VolumeType
+	{ // field ateletpb.ExternalVolumeSource.DriverName
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *string,
@@ -1340,9 +1340,9 @@ func Validate_ExternalVolumeSource(
 		}
 		oldVal := safe.Field(oldObj,
 			func(oldObj *ateletpb.ExternalVolumeSource) *string {
-				return &oldObj.VolumeType
+				return &oldObj.DriverName
 			})
-		errs = append(errs, fn(fldPath.Child("volume_type"), &obj.VolumeType, oldVal, oldObj != nil)...)
+		errs = append(errs, fn(fldPath.Child("driver_name"), &obj.DriverName, oldVal, oldObj != nil)...)
 	}
 
 	{ // field ateletpb.ExternalVolumeSource.VolumeContext

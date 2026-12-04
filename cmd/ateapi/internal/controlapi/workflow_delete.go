@@ -215,7 +215,7 @@ func fallbackWorkloadSpec(volumes []actorVolume) *ateletpb.WorkloadSpec {
 			Name: vol.name,
 			External: &ateletpb.ExternalVolumeSource{
 				StorageVolumeId: vol.csi.GetVolumeId(),
-				VolumeType:      vol.csi.GetDriverName(),
+				DriverName:      vol.csi.GetDriverName(),
 				VolumeContext:   vol.csi.GetVolumeContext(),
 			},
 		})

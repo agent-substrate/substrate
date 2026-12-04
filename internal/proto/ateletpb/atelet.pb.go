@@ -2369,7 +2369,7 @@ type ExternalVolumeSource struct {
 	// +k8s:optional
 	// +k8s:maxLength=63
 	// +k8s:format=k8s-long-name
-	VolumeType string `protobuf:"bytes,2,opt,name=volume_type,json=volumeType,proto3" json:"volume_type,omitempty"`
+	DriverName string `protobuf:"bytes,2,opt,name=driver_name,json=driverName,proto3" json:"driver_name,omitempty"`
 	// volume_context is the driver's provisioning metadata. Its entries are the
 	// driver's own, so the map is only bounded, not validated.
 	//
@@ -2423,9 +2423,9 @@ func (x *ExternalVolumeSource) GetStorageVolumeId() string {
 	return ""
 }
 
-func (x *ExternalVolumeSource) GetVolumeType() string {
+func (x *ExternalVolumeSource) GetDriverName() string {
 	if x != nil {
-		return x.VolumeType
+		return x.DriverName
 	}
 	return ""
 }
@@ -4591,8 +4591,8 @@ const file_internal_proto_ateletpb_atelet_proto_rawDesc = "" +
 	"\x16DurableDirVolumeSource\"\x9b\x03\n" +
 	"\x14ExternalVolumeSource\x12*\n" +
 	"\x11storage_volume_id\x18\x01 \x01(\tR\x0fstorageVolumeId\x12\x1f\n" +
-	"\vvolume_type\x18\x02 \x01(\tR\n" +
-	"volumeType\x12V\n" +
+	"\vdriver_name\x18\x02 \x01(\tR\n" +
+	"driverName\x12V\n" +
 	"\x0evolume_context\x18\x03 \x03(\v2/.atelet.ExternalVolumeSource.VolumeContextEntryR\rvolumeContext\x12Y\n" +
 	"\x0fpublish_context\x18\x04 \x03(\v20.atelet.ExternalVolumeSource.PublishContextEntryR\x0epublishContext\x1a@\n" +
 	"\x12VolumeContextEntry\x12\x10\n" +
