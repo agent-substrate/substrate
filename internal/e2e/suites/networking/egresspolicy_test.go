@@ -336,6 +336,312 @@ func isDeniedLookup(body, name string) bool {
 	return strings.Contains(body, "lookup "+name) && strings.Contains(body, "no such host")
 }
 
+// TestActorEgressHTTPSHostMismatchMITM verifies that a MITM HTTPS request
+// whose Host differs from the connection's TLS SNI falls back to ext_proc
+// rather than being decided locally by Envoy PEP, and is denied when the Host
+// is not allowed by the actor's EgressPolicy.
+func TestActorEgressHTTPSHostMismatchMITM(t *testing.T) {
+	ctx := context.Background()
+	dataplane := e2e.CurrentAtenetDataplane()
+	const mitmBody = "mitm origin"
+	mitm := e2e.DeployServerPod(t, ctx, egressHTTPSTarget("mitm-origin", mitmBody))
+	_, actorName, _ := createAndResumeActorWithEgress(
+		t, ctx, "egress-host-mismatch", e2e.EgressFixture(),
+		e2e.EgressAllowHTTPS(mitm.SvcName(), mitm.SvcName()+".cluster.local"),
+	)
+	router := mustRouterClient(t, ctx)
+	defer router.Close()
+	actorRef := resources.ActorRef{Atespace: networkingAtespace, Name: actorName}
+	waitForActorRoute(t, ctx, router, actorRef)
+
+	beforeScrape, err := dataplane.ScrapeMetrics(ctx)
+	if err != nil {
+		t.Fatalf("scraping egress metrics before request: %v", err)
+	}
+
+	mitmURL := "https://" + mitm.SvcName() + "/healthz"
+	payload := []byte(fmt.Sprintf(`{"url":%q,"host":%q}`, mitmURL, "foo.bar.com"))
+	status, body := postThroughEgressActorUntil(t, ctx, router, actorRef, "/", payload, notTransient)
+	if !dataplane.IsEgressPolicyDenied(status, string(body)) {
+		t.Fatalf("fetch of %s with Host foo.bar.com returned HTTP %d, want an egress-policy denial; body: %s", mitmURL, status, body)
+	}
+	if strings.Contains(string(body), "CONNECT egress is not supported") {
+		t.Fatalf("fetch of %s returned local CONNECT rejection instead of ext_proc Host mismatch denial: %s", mitmURL, body)
+	}
+
+	afterScrape, err := dataplane.ScrapeMetrics(ctx)
+	if err != nil {
+		t.Fatalf("scraping egress metrics after request: %v", err)
+	}
+	requestStatsDiff := dataplane.EgressRequestStats(beforeScrape, afterScrape)
+	if requestStatsDiff.EgressPolicyHits < 0 {
+		return
+	}
+	if requestStatsDiff.EgressPolicyHits < 1 {
+		t.Fatalf("ate_egress.cache_hit incremented by %d, want >= 1", requestStatsDiff.EgressPolicyHits)
+	}
+	if requestStatsDiff.MitmExtProcCalls < 1 {
+		t.Fatalf("MITM ext_proc streams_started incremented by %d, want >= 1", requestStatsDiff.MitmExtProcCalls)
+	}
+}
+
+// TestEgressStalePolicyWithNoPolicyChange verifies that a stale cached policy
+// triggers an ext_proc callout, and when the policy has not changed, freshness
+// is renewed so subsequent requests are enforced locally by Envoy again.
+func TestEgressStalePolicyWithNoPolicyChange(t *testing.T) {
+	ctx := context.Background()
+	dataplane := e2e.CurrentAtenetDataplane()
+	const mitmBody = "mitm origin"
+	mitm := e2e.DeployServerPod(t, ctx, egressHTTPSTarget("mitm-origin", mitmBody))
+	_, actorName, _ := createAndResumeActorWithEgress(
+		t, ctx, "egress-stale-unchanged", e2e.EgressFixture(),
+		e2e.EgressAllowHTTPS(mitm.SvcName(), mitm.SvcName()+".cluster.local"),
+	)
+	router := mustRouterClient(t, ctx)
+	defer router.Close()
+	actorRef := resources.ActorRef{Atespace: networkingAtespace, Name: actorName}
+	waitForActorRoute(t, ctx, router, actorRef)
+
+	beforeFirstScrape, err := dataplane.ScrapeMetrics(ctx)
+	if err != nil {
+		t.Fatalf("scraping egress metrics before first request: %v", err)
+	}
+
+	mitmURL := "https://" + mitm.SvcName() + "/healthz"
+	const burst = 3
+	for i := range burst {
+		status, body := fetchThroughEgressActorUntil(t, ctx, router, actorRef, mitmURL, reached)
+		if status != http.StatusOK {
+			t.Fatalf("fresh fetch %d of %s returned HTTP %d, want 200; body: %s", i, mitmURL, status, body)
+		}
+	}
+
+	afterFirstScrape, err := dataplane.ScrapeMetrics(ctx)
+	if err != nil {
+		t.Fatalf("scraping egress Envoy metrics after first request: %v", err)
+	}
+	requestStatsDiff := dataplane.EgressRequestStats(beforeFirstScrape, afterFirstScrape)
+	if requestStatsDiff.EgressPolicyHits < 0 {
+		return
+	}
+	if requestStatsDiff.EgressPolicyHits < burst || requestStatsDiff.EgressPolicyAllowed < burst {
+		t.Fatalf("fresh policy stats = %+v, want cache_hit >= %d and allowed >= %d", requestStatsDiff, burst, burst)
+	}
+
+	// Default cache_ttl in envoy_substrate_egress_pep is 5s; wait at least 5s so
+	// concurrent suites cannot satisfy the miss/ext_proc poll before this actor's
+	// cached policy expires.
+	policyWarmedAt := time.Now()
+	deadline := time.Now().Add(15 * time.Second)
+	var afterStaleScrape string
+	prevScrape := afterFirstScrape
+	for {
+		status, body := fetchThroughEgressActorUntil(t, ctx, router, actorRef, mitmURL, reached)
+		if status != http.StatusOK {
+			t.Fatalf("fetch of %s while waiting for policy TTL returned HTTP %d, want 200; body: %s", mitmURL, status, body)
+		}
+		afterStaleScrape, err = dataplane.ScrapeMetrics(ctx)
+		if err != nil {
+			t.Fatalf("scraping egress Envoy metrics after stale request: %v", err)
+		}
+		requestStatsDiff = dataplane.EgressRequestStats(prevScrape, afterStaleScrape)
+		if time.Since(policyWarmedAt) >= 5*time.Second &&
+			requestStatsDiff.EgressPolicyMisses >= 1 &&
+			requestStatsDiff.MitmExtProcCalls >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for stale policy callout; last stats diff = %+v", requestStatsDiff)
+		}
+		prevScrape = afterStaleScrape
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	// Subsequent requests should record local cache hits and allows again.
+	for i := range burst {
+		status, body := fetchThroughEgressActorUntil(t, ctx, router, actorRef, mitmURL, reached)
+		if status != http.StatusOK {
+			t.Fatalf("refreshed fetch %d of %s returned HTTP %d, want 200; body: %s", i, mitmURL, status, body)
+		}
+	}
+
+	afterRefreshedScrape, err := dataplane.ScrapeMetrics(ctx)
+	if err != nil {
+		t.Fatalf("scraping egress Envoy metrics after refreshed request: %v", err)
+	}
+	requestStatsDiff = dataplane.EgressRequestStats(afterStaleScrape, afterRefreshedScrape)
+	if requestStatsDiff.EgressPolicyHits < burst || requestStatsDiff.EgressPolicyAllowed < burst {
+		t.Fatalf("refreshed policy stats = %+v, want cache_hit >= %d and allowed >= %d", requestStatsDiff, burst, burst)
+	}
+}
+
+// TestActorEgressPolicyChangeToDenyAfterCacheExpiry verifies that changing an
+// actor's policy to deny a previously allowed destination takes effect once the
+// cached policy expires.
+func TestActorEgressPolicyChangeToDenyAfterCacheExpiry(t *testing.T) {
+	ctx := context.Background()
+	dataplane := e2e.CurrentAtenetDataplane()
+	const mitmBody = "mitm origin"
+	mitm := e2e.DeployServerPod(t, ctx, egressHTTPSTarget("mitm-origin", mitmBody))
+	_, actorName, _ := createAndResumeActorWithEgress(
+		t, ctx, "egress-policy-change", e2e.EgressFixture(),
+		e2e.EgressAllowHTTPS(mitm.SvcName(), mitm.SvcName()+".cluster.local"),
+	)
+	router := mustRouterClient(t, ctx)
+	defer router.Close()
+	actorRef := resources.ActorRef{Atespace: networkingAtespace, Name: actorName}
+	waitForActorRoute(t, ctx, router, actorRef)
+
+	beforeFirstScrape, err := dataplane.ScrapeMetrics(ctx)
+	if err != nil {
+		t.Fatalf("scraping egress metrics before first request: %v", err)
+	}
+
+	mitmURL := "https://" + mitm.SvcName() + "/healthz"
+	const burst = 3
+	for i := range burst {
+		status, body := fetchThroughEgressActorUntil(t, ctx, router, actorRef, mitmURL, reached)
+		if status != http.StatusOK {
+			t.Fatalf("fresh fetch %d of %s returned HTTP %d, want 200; body: %s", i, mitmURL, status, body)
+		}
+	}
+
+	afterFirstScrape, err := dataplane.ScrapeMetrics(ctx)
+	if err != nil {
+		t.Fatalf("scraping egress Envoy metrics after first request: %v", err)
+	}
+	requestStatsDiff := dataplane.EgressRequestStats(beforeFirstScrape, afterFirstScrape)
+	hasEnvoyStats := requestStatsDiff.EgressPolicyHits >= 0
+	if hasEnvoyStats && (requestStatsDiff.EgressPolicyHits < burst || requestStatsDiff.EgressPolicyAllowed < burst) {
+		t.Fatalf("fresh policy stats = %+v, want cache_hit >= %d and allowed >= %d", requestStatsDiff, burst, burst)
+	}
+
+	// Keep DNS authorized so the test verifies the gateway policy denial, not an atunnel NXDOMAIN.
+	e2e.EnsureEgressPolicy(
+		t, ctx, e2e.GetClients(), actorRef.ToObjectRef(),
+		e2e.EgressAllowHTTP(mitm.SvcName(), mitm.SvcName()+".cluster.local"),
+		e2e.EgressAllowHTTPS("foo.bar.baz"),
+	)
+
+	// Poll until the cached policy expires on both Envoy (5s) and ext_proc (10s)
+	// and the updated policy denies the request.
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		status, body := fetchThroughEgressActorUntil(t, ctx, router, actorRef, mitmURL, notTransient)
+		if isDeniedLookup(string(body), mitm.SvcName()) {
+			t.Fatalf("fetch of %s failed DNS lookup instead of gateway policy denial: %s", mitmURL, body)
+		}
+		if dataplane.IsEgressPolicyDenied(status, string(body)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("fetch of %s after policy change to deny still returned HTTP %d; body: %s", mitmURL, status, body)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	if hasEnvoyStats {
+		afterExpiredScrape, err := dataplane.ScrapeMetrics(ctx)
+		if err != nil {
+			t.Fatalf("scraping egress Envoy metrics after cache expiry: %v", err)
+		}
+		requestStatsDiff = dataplane.EgressRequestStats(afterFirstScrape, afterExpiredScrape)
+		if requestStatsDiff.MitmExtProcCalls < 1 {
+			t.Fatalf("expected >= 1 ext_proc call on the MITM filter chain after policy change, got %d", requestStatsDiff.MitmExtProcCalls)
+		}
+	}
+}
+
+// TestActorEgressPolicyChangeToStillAllowAfterCacheExpiry verifies that when
+// an actor's policy changes on an active connection (while still allowing the
+// destination), Envoy updates the actor's cached policy after cache expiry and
+// resumes local PEP enforcement on subsequent requests under the new policy.
+func TestActorEgressPolicyChangeToStillAllowAfterCacheExpiry(t *testing.T) {
+	ctx := context.Background()
+	dataplane := e2e.CurrentAtenetDataplane()
+	const mitmBody = "mitm origin"
+	mitm := e2e.DeployServerPod(t, ctx, egressHTTPSTarget("mitm-origin", mitmBody))
+	_, actorName, _ := createAndResumeActorWithEgress(
+		t, ctx, "egress-policy-change", e2e.EgressFixture(),
+		e2e.EgressAllowHTTPS(mitm.SvcName(), mitm.SvcName()+".cluster.local"),
+	)
+	router := mustRouterClient(t, ctx)
+	defer router.Close()
+	actorRef := resources.ActorRef{Atespace: networkingAtespace, Name: actorName}
+	waitForActorRoute(t, ctx, router, actorRef)
+
+	beforeFirstScrape, err := dataplane.ScrapeMetrics(ctx)
+	if err != nil {
+		t.Fatalf("scraping egress metrics before first request: %v", err)
+	}
+
+	mitmURL := "https://" + mitm.SvcName() + "/healthz"
+	const burst = 3
+	for i := range burst {
+		status, body := fetchThroughEgressActorUntil(t, ctx, router, actorRef, mitmURL, reached)
+		if status != http.StatusOK {
+			t.Fatalf("fresh fetch %d of %s returned HTTP %d, want 200; body: %s", i, mitmURL, status, body)
+		}
+	}
+
+	afterFirstScrape, err := dataplane.ScrapeMetrics(ctx)
+	if err != nil {
+		t.Fatalf("scraping egress Envoy metrics after first request: %v", err)
+	}
+	requestStatsDiff := dataplane.EgressRequestStats(beforeFirstScrape, afterFirstScrape)
+	if requestStatsDiff.EgressPolicyHits < 0 {
+		return
+	}
+	if requestStatsDiff.EgressPolicyHits < burst || requestStatsDiff.EgressPolicyAllowed < burst {
+		t.Fatalf("fresh policy stats = %+v, want cache_hit >= %d and allowed >= %d", requestStatsDiff, burst, burst)
+	}
+
+	e2e.EnsureEgressPolicy(
+		t, ctx, e2e.GetClients(), actorRef.ToObjectRef(),
+		e2e.EgressAllowHTTPS(mitm.SvcName(), mitm.SvcName()+".cluster.local", "foo.bar.baz"),
+	)
+
+	// Poll until the cached policy expires on both Envoy (5s) and ext_proc (10s)
+	// and policy_store_filter records the actor policy update.
+	var afterUpdateScrape string
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		status, body := fetchThroughEgressActorUntil(t, ctx, router, actorRef, mitmURL, reached)
+		if status != http.StatusOK {
+			t.Fatalf("fetch of %s after policy change returned HTTP %d, want 200; body: %s", mitmURL, status, body)
+		}
+		var err error
+		afterUpdateScrape, err = dataplane.ScrapeMetrics(ctx)
+		if err != nil {
+			t.Fatalf("scraping egress Envoy metrics after cache expiry: %v", err)
+		}
+		requestStatsDiff = dataplane.EgressRequestStats(afterFirstScrape, afterUpdateScrape)
+		if requestStatsDiff.EgressPolicyUpdated >= 1 && requestStatsDiff.MitmExtProcCalls >= 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for policy_updated; last stats diff = %+v", requestStatsDiff)
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+
+	// Verify local enforcement resumes on the active connection under the refreshed policy.
+	for i := range burst {
+		status, body := fetchThroughEgressActorUntil(t, ctx, router, actorRef, mitmURL, reached)
+		if status != http.StatusOK {
+			t.Fatalf("refreshed fetch %d of %s returned HTTP %d, want 200; body: %s", i, mitmURL, status, body)
+		}
+	}
+	afterBurstScrape, err := dataplane.ScrapeMetrics(ctx)
+	if err != nil {
+		t.Fatalf("scraping egress Envoy metrics after refreshed burst: %v", err)
+	}
+	burstDiff := dataplane.EgressRequestStats(afterUpdateScrape, afterBurstScrape)
+	if burstDiff.EgressPolicyHits < burst || burstDiff.EgressPolicyAllowed < burst {
+		t.Fatalf("refreshed policy stats = %+v, want cache_hit >= %d and allowed >= %d", burstDiff, burst, burst)
+	}
+}
+
 // fetchThroughEgressActorUntil is fetchThroughEgressActor with the caller
 // deciding which answer is final.
 func fetchThroughEgressActorUntil(t *testing.T, ctx context.Context, router *e2e.RouterClient, actorRef resources.ActorRef, url string, done func(status int, body []byte) bool) (int, []byte) {

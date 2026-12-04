@@ -64,6 +64,7 @@ func loadEnv(t *testing.T) {
 		"ATE_CREDENTIAL_PROVIDER",
 		"ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS",
 		"ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS",
+		"ATE_EGRESS_PEP_CACHE_TTL",
 		"ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP",
 		"ATE_IMAGE_REPO",
 		"ATE_IMAGE_TAG",
@@ -1445,6 +1446,53 @@ func TestLoadEnvoyConcurrency(t *testing.T) {
 			t.Setenv("E2E_ATE_ENVOY_CONCURRENCY", val)
 			if _, err := Load(Options{}); err == nil {
 				t.Fatalf("Load() with E2E_ATE_ENVOY_CONCURRENCY=%q succeeded, want an error", val)
+			}
+		})
+	}
+}
+
+func TestLoadEgressPEPCacheTTL(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		loadEnv(t)
+		cfg, err := Load(Options{})
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if cfg.EgressPEPCacheTTL != DefaultEgressPEPCacheTTL {
+			t.Errorf("EgressPEPCacheTTL = %v, want %v", cfg.EgressPEPCacheTTL, DefaultEgressPEPCacheTTL)
+		}
+		if cfg.EgressPEPCacheTTLSet {
+			t.Error("EgressPEPCacheTTLSet = true on default, want false")
+		}
+	})
+	for _, tc := range []struct {
+		name string
+		val  string
+		want time.Duration
+	}{
+		{name: "zero disables cache", val: "0s", want: 0},
+		{name: "custom seconds", val: "15s", want: 15 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loadEnv(t)
+			cfg, err := Load(Options{EgressPEPCacheTTL: tc.val})
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.EgressPEPCacheTTL != tc.want {
+				t.Errorf("EgressPEPCacheTTL = %v, want %v", cfg.EgressPEPCacheTTL, tc.want)
+			}
+			if !cfg.EgressPEPCacheTTLSet {
+				t.Error("EgressPEPCacheTTLSet = false, want true")
+			}
+		})
+	}
+	for _, val := range []string{"-1s", "500ms", "1500ms", "invalid"} {
+		t.Run("invalid_"+val, func(t *testing.T) {
+			loadEnv(t)
+			t.Setenv("ATE_EGRESS_PEP_CACHE_TTL", val)
+			if _, err := Load(Options{}); err == nil {
+				t.Fatalf("Load() with ATE_EGRESS_PEP_CACHE_TTL=%q succeeded, want an error", val)
 			}
 		})
 	}

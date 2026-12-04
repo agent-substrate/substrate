@@ -464,37 +464,51 @@ func httpsRuleOnPorts(ports *ateapi.Ports, patterns ...string) *ateapi.EgressRul
 	return &ateapi.EgressRule{Https: &ateapi.HttpsRule{Hostnames: patterns, Ports: ports}}
 }
 
-func TestSNIRules(t *testing.T) {
-	mitm := func(patterns ...string) []SNIRule {
-		rules := make([]SNIRule, len(patterns))
+func TestPolicyRules(t *testing.T) {
+	http := func(ports []uint16, patterns ...string) []Rule {
+		rules := make([]Rule, len(patterns))
 		for i, p := range patterns {
-			rules[i] = SNIRule{Pattern: p, Mode: SNIModeMITM}
+			rules[i] = Rule{Pattern: p, Protocol: ProtocolHTTP, Ports: ports}
 		}
 		return rules
 	}
-	passthrough := func(patterns ...string) []SNIRule {
-		rules := make([]SNIRule, len(patterns))
+	mitm := func(ports []uint16, patterns ...string) []Rule {
+		rules := make([]Rule, len(patterns))
 		for i, p := range patterns {
-			rules[i] = SNIRule{Pattern: p, Mode: SNIModePassthrough}
+			rules[i] = Rule{Pattern: p, Protocol: ProtocolHTTPS, Ports: ports}
 		}
 		return rules
+	}
+	passthrough := func(ports []uint16, patterns ...string) []Rule {
+		rules := make([]Rule, len(patterns))
+		for i, p := range patterns {
+			rules[i] = Rule{Pattern: p, Protocol: ProtocolTLSPassthrough, Ports: ports}
+		}
+		return rules
+	}
+	equalRules := func(a, b []Rule) bool {
+		return slices.EqualFunc(a, b, func(x, y Rule) bool {
+			return x.Pattern == y.Pattern &&
+				x.Protocol == y.Protocol &&
+				x.AnyPort == y.AnyPort &&
+				x.HasEffects == y.HasEffects &&
+				slices.Equal(x.Ports, y.Ports)
+		})
 	}
 	tests := []struct {
 		name   string
 		policy *ateapi.EgressPolicy
-		port   uint16
-		want   []SNIRule
+		want   []Rule
 	}{
-		{name: "no rules", policy: &ateapi.EgressPolicy{}, port: 443},
-		{name: "http rules decide requests, not connections", policy: policy(httpRule("api.example.com")), port: 80},
-		{name: "tls_passthrough on a named port", policy: policy(passthroughRule(ports(443), "tls.example.com", "*")), port: 443, want: passthrough("tls.example.com", "*")},
-		{name: "tls_passthrough on all ports", policy: policy(passthroughRule(allPorts(), "tls.example.com")), port: 8443, want: passthrough("tls.example.com")},
-		{name: "https on its default port", policy: policy(httpsRule("api.example.com", "*.example.org")), port: 443, want: mitm("api.example.com", "*.example.org")},
-		{name: "https default port covers no other", policy: policy(httpsRule("api.example.com")), port: 8443},
-		{name: "https on a named port", policy: policy(httpsRuleOnPorts(ports(8443, 9443), "api.example.com")), port: 9443, want: mitm("api.example.com")},
-		{name: "https on all ports", policy: policy(httpsRuleOnPorts(allPorts(), "api.example.com")), port: 12345, want: mitm("api.example.com")},
+		{name: "no rules", policy: &ateapi.EgressPolicy{}, want: []Rule{}},
+		{name: "http on its default port", policy: policy(httpRule("api.example.com")), want: http([]uint16{80}, "api.example.com")},
+		{name: "tls_passthrough on a named port", policy: policy(passthroughRule(ports(443), "tls.example.com", "*")), want: passthrough([]uint16{443}, "tls.example.com", "*")},
+		{name: "tls_passthrough on all ports", policy: policy(passthroughRule(allPorts(), "tls.example.com")), want: []Rule{{Pattern: "tls.example.com", Protocol: ProtocolTLSPassthrough, AnyPort: true}}},
+		{name: "https on its default port", policy: policy(httpsRule("api.example.com", "*.example.org")), want: mitm([]uint16{443}, "api.example.com", "*.example.org")},
+		{name: "https on named ports sorted and deduplicated", policy: policy(httpsRuleOnPorts(ports(9443, 8443, 9443), "api.example.com")), want: mitm([]uint16{8443, 9443}, "api.example.com")},
+		{name: "https on all ports", policy: policy(httpsRuleOnPorts(allPorts(), "api.example.com")), want: []Rule{{Pattern: "api.example.com", Protocol: ProtocolHTTPS, AnyPort: true}}},
 		{
-			name: "https and tls_passthrough rules for the dialed port",
+			name: "all protocols and ports included",
 			policy: policy(
 				httpsRule("api.example.com"),
 				httpsRuleOnPorts(ports(8443), "alt.example.com"),
@@ -502,60 +516,106 @@ func TestSNIRules(t *testing.T) {
 				passthroughRule(ports(443), "pinned.example.com"),
 				passthroughRule(ports(8443), "other-pinned.example.com"),
 			),
-			port: 443,
-			want: []SNIRule{
-				{Pattern: "api.example.com", Mode: SNIModeMITM},
-				{Pattern: "pinned.example.com", Mode: SNIModePassthrough},
+			want: []Rule{
+				{Pattern: "api.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}},
+				{Pattern: "alt.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{8443}},
+				{Pattern: "plain.example.com", Protocol: ProtocolHTTP, Ports: []uint16{80}},
+				{Pattern: "pinned.example.com", Protocol: ProtocolTLSPassthrough, Ports: []uint16{443}},
+				{Pattern: "other-pinned.example.com", Protocol: ProtocolTLSPassthrough, Ports: []uint16{8443}},
 			},
 		},
 		{
-			// Name specificity outranks port specificity across https and tls_passthrough.
-			name: "most specific first across https and tls_passthrough",
+			// Name specificity outranks port specificity across all protocols.
+			name: "most specific first across all protocols",
 			policy: policy(
 				httpsRule("*"),
 				passthroughRule(allPorts(), "a.example.com"),
-				httpsRule("*.example.com"),
+				httpRule("*.example.com"),
 				httpsRule("b.example.com"),
 				passthroughRule(ports(443), "*.example.org"),
 				httpsRuleOnPorts(allPorts(), "*.example.net"),
 			),
-			port: 443,
-			want: []SNIRule{
-				{Pattern: "b.example.com", Mode: SNIModeMITM},
-				{Pattern: "a.example.com", Mode: SNIModePassthrough},
-				{Pattern: "*.example.com", Mode: SNIModeMITM},
-				{Pattern: "*.example.org", Mode: SNIModePassthrough},
-				{Pattern: "*.example.net", Mode: SNIModeMITM},
-				{Pattern: "*", Mode: SNIModeMITM},
+			want: []Rule{
+				{Pattern: "b.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}},
+				{Pattern: "a.example.com", Protocol: ProtocolTLSPassthrough, AnyPort: true},
+				{Pattern: "*.example.com", Protocol: ProtocolHTTP, Ports: []uint16{80}},
+				{Pattern: "*.example.org", Protocol: ProtocolTLSPassthrough, Ports: []uint16{443}},
+				{Pattern: "*.example.net", Protocol: ProtocolHTTPS, AnyPort: true},
+				{Pattern: "*", Protocol: ProtocolHTTPS, Ports: []uint16{443}},
 			},
 		},
 		{
-			// Patterns rank individually, not per rule, matching
-			// EvaluateRequest.
+			// Patterns rank individually, not per rule, matching EvaluateRequest.
 			name:   "patterns of one rule are split by rank",
 			policy: policy(httpsRule("*", "api.google.com"), httpsRule("*.google.com")),
-			port:   443,
-			want:   mitm("api.google.com", "*.google.com", "*"),
+			want:   mitm([]uint16{443}, "api.google.com", "*.google.com", "*"),
 		},
 		{
 			name:   "ties keep policy order",
 			policy: policy(httpsRule("b.example.com", "a.example.com"), passthroughRule(ports(443), "c.example.com")),
-			port:   443,
-			want: []SNIRule{
-				{Pattern: "b.example.com", Mode: SNIModeMITM},
-				{Pattern: "a.example.com", Mode: SNIModeMITM},
-				{Pattern: "c.example.com", Mode: SNIModePassthrough},
+			want: []Rule{
+				{Pattern: "b.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}},
+				{Pattern: "a.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}},
+				{Pattern: "c.example.com", Protocol: ProtocolTLSPassthrough, Ports: []uint16{443}},
 			},
 		},
-		{name: "invalid patterns dropped", policy: policy(httpsRule("good.example.com", "not a hostname")), port: 443, want: mitm("good.example.com")},
+		{name: "invalid patterns dropped", policy: policy(httpsRule("good.example.com", "not a hostname")), want: mitm([]uint16{443}, "good.example.com")},
+		{name: "all invalid patterns yield non-nil empty slice", policy: policy(httpsRule("not a hostname")), want: []Rule{}},
+		{
+			name: "effects set HasEffects on http and https",
+			policy: policy(
+				&ateapi.EgressRule{Http: &ateapi.HttpRule{
+					Hostnames: []string{"plain-auth.example.com"},
+					Effects: &ateapi.HttpRuleEffects{
+						ReplaceHeaders: []*ateapi.CredentialHeader{{
+							Header:        "authorization",
+							Prefix:        "Bearer ",
+							CredentialUri: "ate-secret://k8s/default/token",
+						}},
+					},
+				}},
+				&ateapi.EgressRule{Https: &ateapi.HttpsRule{
+					Hostnames: []string{"api.example.com", "auth.example.com"},
+					Effects: &ateapi.HttpRuleEffects{
+						ReplaceHeaders: []*ateapi.CredentialHeader{{
+							Header:        "authorization",
+							Prefix:        "Bearer ",
+							CredentialUri: "ate-secret://k8s/default/token",
+						}},
+					},
+				}},
+				httpsRule("plain.example.com"),
+			),
+			want: []Rule{
+				{Pattern: "plain-auth.example.com", Protocol: ProtocolHTTP, Ports: []uint16{80}, HasEffects: true},
+				{Pattern: "api.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
+				{Pattern: "auth.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
+				{Pattern: "plain.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: false},
+			},
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			compiled, _ := Compile(tc.policy)
-			if got := compiled.SNIRules(tc.port); !slices.Equal(got, tc.want) {
-				t.Errorf("SNIRules(%d) = %v, want %v", tc.port, got, tc.want)
+			got := compiled.Rules()
+			if got == nil {
+				t.Fatal("Rules() returned nil slice, want non-nil")
+			}
+			if !equalRules(got, tc.want) {
+				t.Errorf("Rules() = %+v, want %+v", got, tc.want)
+			}
+			if len(got) > 0 && len(got[0].Ports) > 0 {
+				origPort := got[0].Ports[0]
+				got[0].Ports[0] = 65535
+				got[0].Pattern = "mutated.example.com"
+				if again := compiled.Rules(); again[0].Ports[0] != origPort || again[0].Pattern == "mutated.example.com" {
+					t.Errorf("mutating Rules() result leaked into Policy: %+v", again)
+				}
 			}
 		})
+	}
+	if got := (*Policy)(nil).Rules(); got == nil || len(got) != 0 {
+		t.Errorf("nil Policy.Rules() = %#v, want empty non-nil slice", got)
 	}
 }
 

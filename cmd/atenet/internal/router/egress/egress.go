@@ -15,7 +15,7 @@
 // Package egress implements the ext_proc handler for outbound actor traffic.
 // It authenticates the actor behind an egress CONNECT and authorizes what goes
 // through the tunnel against the actor's EgressPolicy. The dataplane decides
-// TLS at the ClientHello using the SNI rules returned on CONNECT.
+// TLS at the ClientHello using the compiled policy returned on CONNECT.
 //
 // Identity comes from the actor certificate presented in the mTLS handshake,
 // never from a request header. On the inner legs it arrives as filter state
@@ -26,6 +26,7 @@ package egress
 import (
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -139,7 +140,7 @@ func (h *Handler) HandleRequestHeaders(ctx context.Context, md *extproc.RequestM
 // certificate atunnel presented. Nothing the actor can write contributes to
 // the identity.
 //
-// It returns the SNI rules for the dialed port, and the port itself for the
+// It returns the full compiled policy and the dialed port for the
 // passthrough chain. Actors without policy rules are refused here.
 func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata, leg string) (extproc.Result, error) {
 	// Sanity check that we were called on the Egress listener filter chain with
@@ -188,44 +189,25 @@ func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata
 	if err != nil {
 		return extproc.Result{}, err
 	}
-	rules := policy.SNIRules(dest.Port)
+	rules := policy.Rules()
 	dynamicMetadata, err := connectMetadata(dest, rules)
 	if err != nil {
 		return extproc.Result{}, err
 	}
 	slog.InfoContext(ctx, "egress tunnel opened: requests inside it are decided one by one",
-		slog.Any("actor", ref), slog.String("leg", leg), slog.String("destination", md.Host), slog.Int("sniRules", len(rules)))
+		slog.Any("actor", ref), slog.String("leg", leg), slog.String("destination", md.Host), slog.Int("policyRules", len(rules)))
 	res := allow()
 	res.DynamicMetadata = dynamicMetadata
 	return res, nil
 }
 
-// connectMetadata encodes the SNI rules for EgressPolicyMetadataNamespace and
+// connectMetadata encodes the policy rules for EgressPolicyMetadataNamespace and
 // the dialed port for EgressMetadataNamespace. The port is always set: without
 // it the passthrough chain falls back to its configured port instead of closing.
-func connectMetadata(dest egresspolicy.Destination, rules []egresspolicy.SNIRule) (*structpb.Struct, error) {
-	values := make([]*structpb.Value, len(rules))
-	for i, rule := range rules {
-		values[i] = structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{
-			extproc.EgressSNIRulePatternKey: structpb.NewStringValue(rule.Pattern),
-			extproc.EgressSNIRuleModeKey:    structpb.NewStringValue(string(rule.Mode)),
-		}})
-	}
-	policyStruct := &structpb.Struct{Fields: map[string]*structpb.Value{
-		extproc.EgressSNIRulesKey: structpb.NewListValue(&structpb.ListValue{Values: values}),
-	}}
-	policyJSON, err := policyStruct.MarshalJSON()
-	if err != nil {
-		return nil, fmt.Errorf("marshaling egress policy metadata: %w", err)
-	}
-	return &structpb.Struct{Fields: map[string]*structpb.Value{
-		extproc.EgressMetadataNamespace: structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{
-			extproc.EgressDialedPortKey: structpb.NewStringValue(strconv.Itoa(int(dest.Port))),
-		}}),
-		extproc.EgressPolicyMetadataNamespace: structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{
-			extproc.EgressPolicyJSONKey: structpb.NewStringValue(string(policyJSON)),
-		}}),
-	}}, nil
+func connectMetadata(dest egresspolicy.Destination, rules []egresspolicy.Rule) (*structpb.Struct, error) {
+	return metadataAnswerWithRules(map[string]string{
+		extproc.EgressDialedPortKey: strconv.Itoa(int(dest.Port)),
+	}, rules)
 }
 
 // metadataAnswer is an answer in the egress metadata namespace.
@@ -237,6 +219,27 @@ func metadataAnswer(fields map[string]string) *structpb.Struct {
 	return &structpb.Struct{Fields: map[string]*structpb.Value{
 		extproc.EgressMetadataNamespace: structpb.NewStructValue(&structpb.Struct{Fields: values}),
 	}}
+}
+
+type policyJSONPayload struct {
+	Rules []egresspolicy.Rule `json:"rules"`
+}
+
+// metadataAnswerWithRules encodes fields for EgressMetadataNamespace and the
+// full egress policy rules for EgressPolicyMetadataNamespace.
+func metadataAnswerWithRules(fields map[string]string, rules []egresspolicy.Rule) (*structpb.Struct, error) {
+	out := metadataAnswer(fields)
+	if rules == nil {
+		rules = []egresspolicy.Rule{}
+	}
+	policyJSON, err := json.Marshal(policyJSONPayload{Rules: rules})
+	if err != nil {
+		return nil, fmt.Errorf("marshaling egress policy metadata: %w", err)
+	}
+	out.Fields[extproc.EgressPolicyMetadataNamespace] = structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{
+		extproc.EgressPolicyJSONKey: structpb.NewStringValue(string(policyJSON)),
+	}})
+	return out, nil
 }
 
 // allow is the response for a request the handler lets through unchanged.

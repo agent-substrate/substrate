@@ -118,16 +118,25 @@ func (h *Handler) handleRequest(ctx context.Context, md *extproc.RequestMetadata
 	if slog.Default().Enabled(ctx, slog.LevelDebug) {
 		slog.DebugContext(ctx, "egress allowed", append(attrs(decision), slog.Int("injectedHeaders", len(injected)))...)
 	}
+	dialFields := map[string]string{
+		extproc.EgressDialKey:     extproc.EgressDialName,
+		extproc.EgressDialHostKey: dialHost(dest),
+	}
 	res := allow()
 	// ext_proc only honors the clear when the response also carries a header
 	// mutation, on the assumption that nothing else can move a route, so an
 	// empty one goes along — carrying any injected credential headers.
 	res.Response.Response.ClearRouteCache = true
 	res.Response.Response.HeaderMutation = &extprocv3.HeaderMutation{SetHeaders: injected}
-	res.DynamicMetadata = metadataAnswer(map[string]string{
-		extproc.EgressDialKey:     extproc.EgressDialName,
-		extproc.EgressDialHostKey: dialHost(dest),
-	})
+	if decrypted {
+		dynamicMetadata, err := metadataAnswerWithRules(dialFields, policy.Rules())
+		if err != nil {
+			return extproc.Result{}, err
+		}
+		res.DynamicMetadata = dynamicMetadata
+	} else {
+		res.DynamicMetadata = metadataAnswer(dialFields)
+	}
 	return res, nil
 }
 

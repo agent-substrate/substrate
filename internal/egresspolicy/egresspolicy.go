@@ -16,8 +16,7 @@
 // destination. ateapi validates patterns with the same parser the gateway
 // matches with, so the two cannot drift.
 //
-// Requests are decided here; TLS connections are decided by the dataplane
-// against SNIRules.
+// Requests are decided here; the dataplane receives the full compiled policy via Rules().
 //
 // The package is pure: no I/O, no logging.
 package egresspolicy
@@ -68,7 +67,8 @@ type Decision struct {
 // Policy is an EgressPolicy with its patterns and ports parsed once, ready to
 // be evaluated many times.
 type Policy struct {
-	rules []compiledRule
+	rules          []compiledRule
+	dataplaneRules []Rule
 }
 
 type protocol int
@@ -153,6 +153,7 @@ func Compile(policy *ateapi.EgressPolicy) (*Policy, []error) {
 		}
 		compiled.rules = append(compiled.rules, cr)
 	}
+	compiled.dataplaneRules = buildDataplaneRules(compiled.rules)
 	return compiled, errs
 }
 
@@ -164,47 +165,64 @@ func (r compiledRule) matchesPort(port uint16) bool {
 	return r.anyPort || slices.Contains(r.ports, port)
 }
 
-// SNIMode is how a TLS connection is handled when an SNIRule matches. Values
-// must match cmd/dataplane/envoy/dynamic-modules/egress-policy.
-type SNIMode string
+// Protocol is the traffic class a Rule matches. Values must match
+// cmd/dataplane/envoy/dynamic-modules/egress-policy.
+type Protocol string
 
 const (
-	// SNIModeMITM terminates TLS and decides each request inside.
-	SNIModeMITM SNIMode = "mitm"
-	// SNIModePassthrough forwards TLS without decryption.
-	SNIModePassthrough SNIMode = "passthrough"
+	// ProtocolHTTP matches cleartext HTTP requests.
+	ProtocolHTTP Protocol = "http"
+	// ProtocolHTTPS matches TLS ClientHello for MITM and requests inside it.
+	ProtocolHTTPS Protocol = "https"
+	// ProtocolTLSPassthrough forwards TLS without decryption.
+	ProtocolTLSPassthrough Protocol = "tls_passthrough"
 )
 
-// SNIRule is an SNI pattern and the mode applied when it matches first.
-type SNIRule struct {
-	Pattern string
-	Mode    SNIMode
+// Rule is one flattened hostname pattern from a compiled Policy, ordered by
+// match specificity (exact before wildcard before "*", explicit ports before
+// any_port, ties in policy order).
+type Rule struct {
+	Pattern    string   `json:"pattern"`
+	Protocol   Protocol `json:"protocol"`
+	Ports      []uint16 `json:"ports,omitempty"`
+	AnyPort    bool     `json:"any_port,omitempty"`
+	HasEffects bool     `json:"has_effects,omitempty"`
 }
 
-// SNIRules returns the https and tls_passthrough rules for a dialed port,
-// sorted according to the API tie-breaking rules
-func (p *Policy) SNIRules(port uint16) []SNIRule {
+func buildDataplaneRules(compiled []compiledRule) []Rule {
 	type ranked struct {
-		rule SNIRule
+		rule Rule
 		rank matchRank
 	}
 	var entries []ranked
-	for _, rule := range p.rules {
-		if !rule.matchesPort(port) {
-			continue
-		}
-		var mode SNIMode
+	for _, rule := range compiled {
+		var proto Protocol
 		switch rule.protocol {
+		case protocolHTTP:
+			proto = ProtocolHTTP
 		case protocolHTTPS:
-			mode = SNIModeMITM
+			proto = ProtocolHTTPS
 		case protocolTLSPassthrough:
-			mode = SNIModePassthrough
+			proto = ProtocolTLSPassthrough
 		default:
 			continue
 		}
+		hasEffects := len(rule.effects.GetReplaceHeaders()) > 0
+		var ports []uint16
+		if !rule.anyPort && len(rule.ports) > 0 {
+			ports = slices.Clone(rule.ports)
+			slices.Sort(ports)
+			ports = slices.Compact(ports)
+		}
 		for _, pattern := range rule.patterns {
 			entries = append(entries, ranked{
-				rule: SNIRule{Pattern: pattern.String(), Mode: mode},
+				rule: Rule{
+					Pattern:    pattern.String(),
+					Protocol:   proto,
+					Ports:      ports,
+					AnyPort:    rule.anyPort,
+					HasEffects: hasEffects,
+				},
 				rank: matchRank{name: pattern.rank(), port: rule.portRank()},
 			})
 		}
@@ -218,11 +236,26 @@ func (p *Policy) SNIRules(port uint16) []SNIRule {
 		}
 		return 0
 	})
-	rules := make([]SNIRule, len(entries))
+	rules := make([]Rule, len(entries))
 	for i, e := range entries {
 		rules[i] = e.rule
 	}
 	return rules
+}
+
+// Rules returns all compiled rules across protocols and ports, sorted
+// according to the API tie-breaking rules. The returned slice is always
+// non-nil and independent of the Policy.
+func (p *Policy) Rules() []Rule {
+	if p == nil || len(p.dataplaneRules) == 0 {
+		return []Rule{}
+	}
+	out := make([]Rule, len(p.dataplaneRules))
+	for i, r := range p.dataplaneRules {
+		r.Ports = slices.Clone(r.Ports)
+		out[i] = r
+	}
+	return out
 }
 
 // EvaluateRequest decides one request the gateway can read, on the name or

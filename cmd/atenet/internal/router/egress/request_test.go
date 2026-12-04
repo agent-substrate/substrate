@@ -28,6 +28,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/extproc"
+	"go.ate.dev/substrate/internal/egresspolicy"
 )
 
 // testActorSPIFFEID is the identity filter state the CONNECT chain shares.
@@ -166,6 +167,36 @@ func wantDial(t *testing.T, res extproc.Result, err error, want string) {
 	}
 	if want == extproc.EgressDialName && hostOf(res) == "" {
 		t.Error("dial=name without a host; Envoy would dial the Host, port included")
+	}
+}
+
+func TestRequestLegReturnsPolicyMetadataOnlyOnMITM(t *testing.T) {
+	policy := combined(
+		httpPolicy("api.example.com"),
+		httpsPolicy("*.example.org", "api.example.com"),
+		credentialInjectionPolicySample("auth.example.com"),
+		passthroughPolicy(ports(443), "foo.bar.com"),
+	)
+	h := policyHandler(policy)
+
+	res, err := h.HandleRequestHeaders(context.Background(), innerMetadata(extproc.EgressTLSMITMFilterChainName, "GET", "api.example.com", nil))
+	wantDial(t, res, err, extproc.EgressDialName)
+	want := []egresspolicy.Rule{
+		{Pattern: "api.example.com", Protocol: egresspolicy.ProtocolHTTP, Ports: []uint16{80}},
+		{Pattern: "api.example.com", Protocol: egresspolicy.ProtocolHTTPS, Ports: []uint16{443}},
+		{Pattern: "auth.example.com", Protocol: egresspolicy.ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
+		{Pattern: "foo.bar.com", Protocol: egresspolicy.ProtocolTLSPassthrough, Ports: []uint16{443}},
+		{Pattern: "*.example.org", Protocol: egresspolicy.ProtocolHTTPS, Ports: []uint16{443}},
+	}
+	if got := policyRulesOf(t, res); !equalPolicyRules(got, want) {
+		t.Errorf("policy rules = %+v, want %+v", got, want)
+	}
+
+	// Plain HTTP chain does not consume policy metadata, so it must be omitted.
+	cleartextRes, err := h.HandleRequestHeaders(context.Background(), innerMetadata(extproc.EgressCleartextFilterChainName, "GET", "api.example.com", nil))
+	wantDial(t, cleartextRes, err, extproc.EgressDialName)
+	if _, ok := cleartextRes.DynamicMetadata.GetFields()[extproc.EgressPolicyMetadataNamespace]; ok {
+		t.Errorf("cleartext response unexpectedly included %q metadata", extproc.EgressPolicyMetadataNamespace)
 	}
 }
 
