@@ -728,31 +728,35 @@ func TestInjectionWithoutSourceDenied(t *testing.T) {
 	}
 }
 
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 // A token endpoint that never answers must be a retryable 503 within the
 // 4-second injection budget, before Envoy's 5-second ext_proc message_timeout
-// turns it into a 504. The endpoint is a real server, so this runs in real
-// time.
+// turns it into a 504.
 func TestTokenExchangeEndpointHangs(t *testing.T) {
-	release := make(chan struct{})
-	tokenURL, tokenClient := tokenEndpointFunc(t, func(_ http.ResponseWriter, r *http.Request) {
-		select {
-		case <-r.Context().Done():
-		case <-release:
+	synctest.Test(t, func(t *testing.T) {
+		tokenClient := tokenexchange.NewForTest(t, roundTripFunc(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}))
+		leg := extproc.EgressTLSMITMFilterChainName
+		client := &egressMockClient{
+			actor:  runningActor(),
+			policy: replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", "https://sts.example.com/token")),
 		}
+		h := New(client, nil, 0, nil, tokenClient)
+		start := time.Now()
+		_, err := h.HandleRequestHeaders(context.Background(),
+			withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
+		wantStatus(t, err, envoy_type.StatusCode_ServiceUnavailable)
+		if took := time.Since(start); took >= 5*time.Second {
+			t.Errorf("denied after %v, want under the 5s ext_proc message_timeout", took)
+		}
+		// Let the detached broker exchange time out before exiting synctest.
+		time.Sleep(15 * time.Second)
 	})
-	// Registered after the server's Close, so it runs first and the hung
-	// handler can't hold up the close.
-	t.Cleanup(func() { close(release) })
-	leg := extproc.EgressTLSMITMFilterChainName
-	client := &egressMockClient{actor: runningActor(), policy: replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", tokenURL))}
-	h := New(client, nil, 0, nil, tokenClient)
-	start := time.Now()
-	_, err := h.HandleRequestHeaders(context.Background(),
-		withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
-	wantStatus(t, err, envoy_type.StatusCode_ServiceUnavailable)
-	if took := time.Since(start); took >= 5*time.Second {
-		t.Errorf("denied after %v, want under the 5s ext_proc message_timeout", took)
-	}
 }
 
 func TestTokenExchangeBlocksLoopbackAddress(t *testing.T) {

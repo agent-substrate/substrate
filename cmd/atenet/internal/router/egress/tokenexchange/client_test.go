@@ -543,9 +543,14 @@ func TestNewRejectsUnusableCAFile(t *testing.T) {
 	if err := os.WriteFile(noCerts, []byte("not a certificate\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	oversized := filepath.Join(t.TempDir(), "huge.pem")
+	if err := os.WriteFile(oversized, []byte(strings.Repeat("a", maxCAFileBytes+1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	for name, path := range map[string]string{
 		"missing file":        filepath.Join(t.TempDir(), "missing.pem"),
 		"file without a cert": noCerts,
+		"oversized CA file":   oversized,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := New(path); err == nil {

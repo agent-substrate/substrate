@@ -44,6 +44,7 @@ const (
 	tokenTypeNA            = "N_A"
 
 	maxResponseBytes = 1 << 20
+	maxCAFileBytes   = 1 << 20
 	// maxAccessTokenBytes bounds the issued token so an oversized token cannot
 	// bloat caches or exceed HTTP header limits.
 	maxAccessTokenBytes = 16 * 1024
@@ -135,7 +136,7 @@ func newClient(caFile string, control func(string, string, syscall.RawConn) erro
 	}
 	transport.DialContext = dialer.DialContext
 	if caFile != "" {
-		certs, err := os.ReadFile(caFile)
+		certs, err := readCAFile(caFile)
 		if err != nil {
 			return nil, fmt.Errorf("reading token exchange CA file: %w", err)
 		}
@@ -154,6 +155,22 @@ func newClient(caFile string, control func(string, string, syscall.RawConn) erro
 			return http.ErrUseLastResponse
 		},
 	}}, nil
+}
+
+func readCAFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxCAFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxCAFileBytes {
+		return nil, fmt.Errorf("exceeds %d bytes", maxCAFileBytes)
+	}
+	return data, nil
 }
 
 func dialControl(_ string, address string, _ syscall.RawConn) error {
