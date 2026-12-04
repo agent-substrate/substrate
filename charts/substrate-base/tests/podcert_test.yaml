@@ -18,7 +18,7 @@ release:
   name: certificates
   namespace: certificate-system
 tests:
-- it: binds the signer role to the prefixed controller service account
+- it: keeps the manifest names under another release name
   documentSelector:
     path: kind
     value: ClusterRoleBinding
@@ -28,7 +28,7 @@ tests:
       value:
       - kind: ServiceAccount
         namespace: certificate-system
-        name: certificates-podcertificate-controller
+        name: podcertificate-controller
 - it: authorizes the API server service account for PostgreSQL logins by default
   documentSelector:
     path: kind

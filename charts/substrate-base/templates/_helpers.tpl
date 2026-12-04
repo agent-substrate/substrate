@@ -14,20 +14,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 
-{{/*
-Name of an object of this release. The release name substrate-base adds no
-prefix. Any other release name prefixes the name.
-*/}}
-{{- define "podcert.fullname" -}}
-{{- $name := index . 0 -}}
-{{- $ctx := index . 1 -}}
-{{- if eq $ctx.Release.Name "substrate-base" -}}
-{{- $name -}}
-{{- else -}}
-{{- printf "%s-%s" $ctx.Release.Name $name | trunc 63 | trimSuffix "-" -}}
-{{- end -}}
-{{- end -}}
-
 {{- define "podcert.componentImage" -}}
 {{- $name := index . 0 -}}
 {{- $ctx := index . 1 -}}

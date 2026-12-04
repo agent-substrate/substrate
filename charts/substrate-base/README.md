@@ -29,9 +29,9 @@ helm upgrade --install substrate-base ./charts/substrate-base \
 hack/install-postgres.sh --kind
 ```
 
-The release name `substrate-base` keeps the object names without a prefix.
-Another release name adds a prefix to the names of the ServiceAccount and the
-RBAC objects.
+The object names are those of `manifests/ate-install`, whatever the release
+name. A cluster has one release of this chart: it owns the CRDs, and the
+controller signs for cluster-wide signer names.
 
 Then prepare the application authentication resources, and install the
 `substrate-dataplane` and `substrate` charts. The controller's namespace is the Helm release namespace;

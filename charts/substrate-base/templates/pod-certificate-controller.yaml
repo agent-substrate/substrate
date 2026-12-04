@@ -17,7 +17,7 @@ limitations under the License.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "podcert.fullname" (list "podcertificate-controller" .) }}
+  name: podcertificate-controller
   namespace: {{ .Release.Namespace }}
   labels:
     app: podcertificate-controller
@@ -25,7 +25,7 @@ metadata:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "podcert.fullname" (list "podcert-ate-dev-signer" .) }}
+  name: podcert-ate-dev-signer
 rules:
 # The service signer needs to be able to read services and pods.
 - apiGroups:
@@ -84,15 +84,15 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "podcert.fullname" (list "podcert-ate-dev-signer" .) }}
+  name: podcert-ate-dev-signer
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "podcert.fullname" (list "podcert-ate-dev-signer" .) }}
+  name: podcert-ate-dev-signer
 subjects:
 - kind: ServiceAccount
   namespace: {{ .Release.Namespace }}
-  name: {{ include "podcert.fullname" (list "podcertificate-controller" .) }}
+  name: podcertificate-controller
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -124,7 +124,7 @@ roleRef:
 subjects:
 - kind: ServiceAccount
   namespace: {{ .Release.Namespace }}
-  name: {{ include "podcert.fullname" (list "podcertificate-controller" .) }}
+  name: podcertificate-controller
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -220,5 +220,5 @@ spec:
       restartPolicy: Always
       schedulerName: default-scheduler
       securityContext: {}
-      serviceAccountName: {{ include "podcert.fullname" (list "podcertificate-controller" .) }}
+      serviceAccountName: podcertificate-controller
       terminationGracePeriodSeconds: 30
