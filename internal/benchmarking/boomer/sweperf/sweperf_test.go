@@ -500,7 +500,7 @@ func TestAtespaceCreatedOncePerWorker(t *testing.T) {
 	}
 
 	for range 2 {
-		if _, err := r.startUser(context.Background()); err != nil {
+		if _, err := r.startUser(context.Background(), nil); err != nil {
 			t.Fatalf("startUser: %v", err)
 		}
 	}
@@ -511,11 +511,11 @@ func TestAtespaceCreatedOncePerWorker(t *testing.T) {
 	// A missing atespace comes back from CreateActor as FailedPrecondition;
 	// the next start recreates it.
 	fakeCtrl.createActorErr = status.Error(codes.FailedPrecondition, "Atespace benchmark-test not found")
-	if _, err := r.startUser(context.Background()); err == nil {
+	if _, err := r.startUser(context.Background(), nil); err == nil {
 		t.Fatalf("startUser succeeded despite CreateActor failing")
 	}
 	fakeCtrl.createActorErr = nil
-	if _, err := r.startUser(context.Background()); err != nil {
+	if _, err := r.startUser(context.Background(), nil); err != nil {
 		t.Fatalf("startUser: %v", err)
 	}
 	if n := countCreateAtespace(); n != 2 {
@@ -651,7 +651,7 @@ func TestStartupFailureLogsUserActorAndTemplate(t *testing.T) {
 	fakeCtrl.createActorErr = errors.New("quota exceeded")
 	r := newSweperfRuntime(cfg)
 
-	if _, err := r.startUser(context.Background()); err == nil {
+	if _, err := r.startUser(context.Background(), nil); err == nil {
 		t.Fatalf("startUser succeeded despite CreateActor failing")
 	}
 
@@ -801,7 +801,7 @@ func TestNoopFirstResumeNotRecorded(t *testing.T) {
 	cfg, _, fakeCtrl := newTestConfig(t, asyncJobHandler())
 	fakeCtrl.resumeElapsedUs = "5000"
 	rt := newSweperfRuntime(cfg)
-	u, err := rt.startUser(context.Background())
+	u, err := rt.startUser(context.Background(), nil)
 	if err != nil {
 		t.Fatalf("startUser: %v", err)
 	}
@@ -862,7 +862,7 @@ func TestStartupFailureDeletesWithoutSuspend(t *testing.T) {
 	defer cancel()
 
 	rt := newSweperfRuntime(cfg)
-	_, err := rt.startUser(ctx)
+	_, err := rt.startUser(ctx, nil)
 	if err == nil {
 		t.Fatalf("startUser expected error on liveness failure, got nil")
 	}
@@ -1140,7 +1140,7 @@ func TestShutdownAndRetireDeleteOnce(t *testing.T) {
 
 	// Shutdown claims the actor first; a late retire must not delete it again.
 	r.shutdown(context.Background())
-	r.retireUser(gid, u)
+	r.retireUser(gid, u, nil)
 
 	n := 0
 	for _, c := range fakeCtrl.recordedCalls() {
@@ -1275,7 +1275,7 @@ func TestPollLivenessFailureDecrementsUsersOnce(t *testing.T) {
 	defer cancel()
 
 	before := usersGauge(t)
-	if _, err := r.startUser(ctx); err == nil {
+	if _, err := r.startUser(ctx, nil); err == nil {
 		t.Fatalf("startUser expected error on liveness failure, got nil")
 	}
 	if got := usersGauge(t); got != before {
@@ -1505,7 +1505,9 @@ func TestShutdownSweepsAfterInflightWaitCap(t *testing.T) {
 	r.users.Store(int64(1), &sweperfUser{cfg: cfg, actorName: "act-1", userClass: sweperfUserClass})
 	// An iteration that never finishes.
 	r.inflight.Add(1)
+	r.running.Add(1)
 	t.Cleanup(r.inflight.Done)
+	t.Cleanup(r.running.Done)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()

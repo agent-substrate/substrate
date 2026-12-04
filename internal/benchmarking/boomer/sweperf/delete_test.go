@@ -27,6 +27,7 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/ateinterceptors"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/boomerutil"
+	"go.ate.dev/substrate/internal/benchmarking/boomer/dynconfig"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/userclass"
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
@@ -263,6 +264,105 @@ func TestDeleteRetrySuccessRecordsTotalWallTime(t *testing.T) {
 		gotFail := recordedSince(t, before, deleteActorRetryMetric, "failure")
 		if gotFail.count != 1 || gotFail.sumMs != 5 {
 			t.Errorf("%s failure = %+v, want count=1 and sumMs=5", deleteActorRetryMetric, gotFail)
+		}
+	})
+}
+
+type funcDeleteClient struct {
+	ateapi.ControlClient
+	onDelete func(ctx context.Context, name string) error
+}
+
+func (c funcDeleteClient) DeleteActor(ctx context.Context, in *ateapi.DeleteActorRequest, _ ...grpc.CallOption) (*ateapi.Actor, error) {
+	if err := c.onDelete(ctx, in.GetActor().GetName()); err != nil {
+		return nil, err
+	}
+	return &ateapi.Actor{}, nil
+}
+
+func TestShutdownSweepsWhileRetireDeleteRetries(t *testing.T) {
+	logs := captureLogs(t)
+	synctest.Test(t, func(t *testing.T) {
+		retiringRetrying := make(chan struct{})
+		releaseRetiring := make(chan struct{})
+		boundDeleted := make(chan struct{})
+		unblock := sync.OnceFunc(func() { close(releaseRetiring) })
+		defer unblock()
+
+		var retiringCalls, boundCalls atomic.Int32
+		cfg := &userclass.Config{
+			APIStub: funcDeleteClient{
+				onDelete: func(_ context.Context, name string) error {
+					switch name {
+					case "retiring":
+						if retiringCalls.Add(1) == 1 {
+							return status.Error(codes.Aborted, "busy")
+						}
+						close(retiringRetrying)
+						<-releaseRetiring
+						return nil
+					case "bound":
+						if boundCalls.Add(1) == 1 {
+							close(boundDeleted)
+						}
+						return nil
+					default:
+						return fmt.Errorf("unexpected actor %q", name)
+					}
+				},
+			},
+			Atespace: "benchmark-test",
+			Dyn:      dynconfig.Static(knobs{}),
+			Tracer:   otel.Tracer("test-sweperf"),
+		}
+		r := newSweperfRuntime(cfg)
+		r.liveActors.Store(2)
+
+		// Pre-completed session so iterate goes straight to retireUser without HTTP.
+		retiring := &sweperfUser{cfg: cfg, actorName: "retiring", userClass: sweperfUserClass, chunks: []chunk{{0, 5}}, cycleIndex: 1}
+		bound := &sweperfUser{cfg: cfg, actorName: "bound", userClass: sweperfUserClass, chunks: []chunk{{0, 5}}}
+		r.users.Store(int64(999999), bound)
+
+		go func() {
+			r.users.Store(boomerutil.GoroutineID(), retiring)
+			r.iterate()
+		}()
+		<-retiringRetrying
+
+		shutdownStart := time.Now()
+		shutdownDone := make(chan struct{})
+		go func() {
+			r.shutdown(context.Background())
+			close(shutdownDone)
+		}()
+		synctest.Wait()
+
+		select {
+		case <-boundDeleted:
+		default:
+			t.Fatal("sweep did not start while retiring delete was still retrying")
+		}
+		if d := time.Since(shutdownStart); d >= inflightWaitTimeout {
+			t.Errorf("sweep waited %v (>= inflightWaitTimeout %v)", d, inflightWaitTimeout)
+		}
+		select {
+		case <-shutdownDone:
+			t.Fatal("shutdown returned while retiring delete was still retrying")
+		default:
+		}
+
+		unblock()
+		<-shutdownDone
+
+		if got := boundCalls.Load(); got != 1 {
+			t.Errorf("bound DeleteActor calls = %d, want 1", got)
+		}
+		if got := retiringCalls.Load(); got != 2 {
+			t.Errorf("retiring DeleteActor calls = %d, want 2", got)
+		}
+		end := onlyLine(t, logs(), "sweperf shutdown finished")
+		if end["actors_left"] != 0.0 {
+			t.Errorf("shutdown finished with actors_left = %v, want 0", end["actors_left"])
 		}
 	})
 }

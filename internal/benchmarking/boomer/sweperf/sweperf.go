@@ -204,14 +204,18 @@ type sweperfRuntime struct {
 	// liveness poll or cycle does not hold up teardown.
 	runCtx    context.Context
 	cancelRun context.CancelFunc
-	// mu orders enter against shutdown, so no inflight.Add can race the
-	// inflight.Wait in shutdown.
+	// mu orders enter against shutdown, so no Add on inflight or running can
+	// race the Wait calls in shutdown.
 	mu sync.Mutex
 	// stopping is set once by shutdown, under mu, and never cleared.
 	stopping bool
-	// inflight counts iterate calls in progress, each of which may create or
-	// delete an actor. shutdown waits for them before sweeping users.
+	// inflight counts iterations still in startup or a cycle. An iteration
+	// leaves inflight before starting a detached delete, so shutdown can
+	// begin sweeping once canceled cycles return.
 	inflight sync.WaitGroup
+	// running counts iterations until runCycle returns, including detached
+	// deletes. shutdown waits on running after the sweep.
+	running sync.WaitGroup
 	// atespaceReady is set once CreateAtespace succeeds, so later actors skip
 	// it. Cleared when CreateActor reports the atespace missing, so the next
 	// start recreates it.
@@ -229,8 +233,8 @@ type sweperfRuntime struct {
 	liveActors atomic.Int64
 }
 
-// enter registers an iterate call with inflight, or reports false once
-// shutdown has begun. A true result must be paired with inflight.Done.
+// enter registers an iterate call with inflight and running, or reports false
+// once shutdown has begun. A true result must be paired with runCycle.
 func (r *sweperfRuntime) enter() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -238,6 +242,7 @@ func (r *sweperfRuntime) enter() bool {
 		return false
 	}
 	r.inflight.Add(1)
+	r.running.Add(1)
 	return true
 }
 
@@ -351,15 +356,17 @@ func (r *sweperfRuntime) iterate() {
 	time.Sleep(wait)
 }
 
-// runCycle is the part of iterate that shutdown waits for: it may start,
-// cycle or delete an actor, but excludes the think time.
+// runCycle is the part of iterate that shutdown tracks: it may start,
+// cycle or delete an actor, excluding the think time.
 func (r *sweperfRuntime) runCycle() {
-	defer r.inflight.Done()
+	defer r.running.Done()
+	releaseCycle := sync.OnceFunc(r.inflight.Done)
+	defer releaseCycle()
 	gid := boomerutil.GoroutineID()
 	val, loaded := r.users.Load(gid)
 	user, _ := val.(*sweperfUser)
 	if !loaded {
-		if user = r.bindUser(gid); user == nil {
+		if user = r.bindUser(gid, releaseCycle); user == nil {
 			return
 		}
 	}
@@ -373,15 +380,15 @@ func (r *sweperfRuntime) runCycle() {
 		if r.runCtx.Err() == nil { // a task finished as shutdown began records nothing
 			user.recordTaskMetrics()
 		}
-		r.retireUser(gid, user)
+		r.retireUser(gid, user, releaseCycle)
 	}
 }
 
 // bindUser starts a session and publishes it for goroutine gid. It returns
 // nil if the session failed to start. shutdown waits for the calling
 // runCycle, so it always sees a published session.
-func (r *sweperfRuntime) bindUser(gid int64) *sweperfUser {
-	u, err := r.startUser(r.runCtx)
+func (r *sweperfRuntime) bindUser(gid int64, onTeardown func()) *sweperfUser {
+	u, err := r.startUser(r.runCtx, onTeardown)
 	if err != nil {
 		return nil // startUser logged it
 	}
@@ -394,7 +401,7 @@ func (r *sweperfRuntime) bindUser(gid int64) *sweperfUser {
 // session, which lets a value changed mid-run apply to later sessions. On
 // failure it tears the actor down and logs the error with the user, actor and
 // template, so a failed start can be tied to its task.
-func (r *sweperfRuntime) startUser(ctx context.Context) (_ *sweperfUser, err error) {
+func (r *sweperfRuntime) startUser(ctx context.Context, onTeardown func()) (_ *sweperfUser, err error) {
 	tmpl, totalSteps, numCycles := r.resolveConfig()
 	chunks := generateDynamicChunks(totalSteps, numCycles)
 
@@ -454,6 +461,9 @@ func (r *sweperfRuntime) startUser(ctx context.Context) (_ *sweperfUser, err err
 	if err := u.pollLiveness(ctx); err != nil {
 		// ctx may be canceled by shutdown; tear down regardless.
 		// teardown also decrements the user gauge.
+		if onTeardown != nil {
+			onTeardown()
+		}
 		r.teardown(context.WithoutCancel(r.runCtx), u)
 		return nil, fmt.Errorf("pollLiveness: %w", err)
 	}
@@ -472,10 +482,13 @@ func (r *sweperfRuntime) startUser(ctx context.Context) (_ *sweperfUser, err err
 // state, so no suspend is sent first. The delete runs detached from the run
 // context so shutdown cannot cut it short, and is retried as deleteWithRetry
 // describes.
-func (r *sweperfRuntime) retireUser(gid int64, u *sweperfUser) {
+func (r *sweperfRuntime) retireUser(gid int64, u *sweperfUser, onDelete func()) {
 	r.users.CompareAndDelete(gid, u)
 	if !u.cleanedUp.CompareAndSwap(false, true) {
-		return // shutdown already owns this actor's teardown
+		return // shutdown already claimed this actor's teardown
+	}
+	if onDelete != nil {
+		onDelete()
 	}
 	bmetrics.UpdateUsers(u.userClass, -1)
 	if err := r.deleteWithRetry(context.WithoutCancel(r.runCtx), u); err != nil {
@@ -487,10 +500,10 @@ func (r *sweperfRuntime) retireUser(gid int64, u *sweperfUser) {
 	)
 }
 
-// inflightWaitTimeout caps how long shutdown waits for in-flight iterations
-// before it sweeps. A canceled cycle ends at once, but an iteration that is
-// retrying its actor's delete can take up to deleteRetryBudget; shutdown waits
-// for those again after the sweep. A var so tests can shorten it.
+// inflightWaitTimeout caps how long shutdown waits for in-flight startups and
+// cycles before it sweeps. Iterations already in a detached delete leave
+// inflight first, so they do not hold up the sweep; shutdown waits on running
+// for them after the sweep. A var so tests can shorten it.
 var inflightWaitTimeout = 10 * time.Second
 
 // shutdownConcurrency bounds how many DeleteActor calls are in flight at once
@@ -503,12 +516,11 @@ var inflightWaitTimeout = 10 * time.Second
 const shutdownConcurrency = 64
 
 // shutdown stops new iterations, cancels in-flight startups and cycles, waits
-// up to inflightWaitTimeout for them to finish, then deletes every actor still
-// bound to a goroutine, shutdownConcurrency at a time. It then waits for any
-// iteration still running, which may be deleting its own actor, and logs how
+// up to inflightWaitTimeout for them to leave inflight, then deletes every
+// actor still bound to a goroutine, shutdownConcurrency at a time. It then
+// waits on running for any iteration still deleting its actor, and logs how
 // many actors are left. All of it stops when ctx expires. Boomer has no per-VU
-// stop hook, so a mid-run decrease in user count leaks actors until this runs —
-// acceptable for a run that ramps up, holds, then tears down.
+// stop hook, so a mid-run decrease in user count leaks actors until this runs.
 func (r *sweperfRuntime) shutdown(ctx context.Context) {
 	slog.Info("sweperf shutdown started")
 	r.mu.Lock()
@@ -518,13 +530,13 @@ func (r *sweperfRuntime) shutdown(ctx context.Context) {
 
 	waitCtx, cancelWait := context.WithTimeout(ctx, inflightWaitTimeout)
 	defer cancelWait()
-	done := make(chan struct{})
+	cyclesDone := make(chan struct{})
 	go func() {
 		r.inflight.Wait()
-		close(done)
+		close(cyclesDone)
 	}()
 	select {
-	case <-done:
+	case <-cyclesDone:
 	case <-waitCtx.Done():
 		slog.Warn("shutdown timed out waiting for in-flight iterations; sweeping without them")
 	}
@@ -540,8 +552,13 @@ func (r *sweperfRuntime) shutdown(ctx context.Context) {
 	})
 	wg.Wait()
 
+	runningDone := make(chan struct{})
+	go func() {
+		r.running.Wait()
+		close(runningDone)
+	}()
 	select {
-	case <-done:
+	case <-runningDone:
 	case <-ctx.Done():
 		slog.Warn("shutdown ran out of time waiting for in-flight iterations")
 	}
