@@ -2038,6 +2038,7 @@ func TestSuspendActor_Capabilities(t *testing.T) {
 					"gs://test-bucket/atespaces/team-a/actors/actor-1/snapshots/older-snap",
 					ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
 				)}
+				status.Snapshots[0].Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"cap-old-v1"}}
 			}
 			created := storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
 				Metadata:      &ateapi.ResourceMetadata{Atespace: actorRef.Atespace, Name: actorRef.Name},

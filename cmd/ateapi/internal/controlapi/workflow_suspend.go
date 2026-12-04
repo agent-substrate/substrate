@@ -16,9 +16,9 @@ package controlapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
-	"slices"
 	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -376,30 +376,19 @@ func (w *ActorWorkflow) ensureSuspendedFinalized(ctx context.Context, actorRef r
 		return nil, crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationSuspend, crashMessageDurableSnapshotMissing)
 	}
 
-	// A state that conflicts with the record crashes the actor. Atelet has
-	// already destroyed the workload, so a retried Checkpoint can't succeed.
+	// A state that conflicts with the record, or carries invalid capabilities,
+	// crashes the actor. Atelet has already destroyed the workload, so a
+	// retried Checkpoint can't succeed.
 	applied := proto.CloneOf(latestActor.GetStatus())
-	if err := applyAteletResponseState(ctx, applied, ateletState); err != nil {
-		slog.WarnContext(ctx, "Snapshot state atelet returned conflicts with the record",
+	if err := applyAteletResponseState(ctx, w.gates, actorRef, applied, ateletState); err != nil {
+		slog.WarnContext(ctx, "Cannot apply the snapshot state atelet returned",
 			slog.Any("actor", actorRef),
 			slog.Any("err", err))
-		return nil, crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationSuspend, crashMessageSnapshotStateConflict)
-	}
-
-	ateletCaps, err := checkpointSnapshotCapabilities(ateletState, snapshotAtLatestGeneration(applied))
-	if err != nil {
-		slog.WarnContext(ctx, "Snapshot capabilities atelet returned conflict across reports",
-			slog.Any("actor", actorRef),
-			slog.Any("err", err))
-		return nil, crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationSuspend, crashMessageSnapshotStateConflict)
-	}
-
-	snapCaps, err := normalizeAndValidateSnapshotCapabilities(ctx, w.gates, actorRef, ateletCaps)
-	if err != nil {
-		slog.WarnContext(ctx, "Snapshot capabilities atelet returned are invalid",
-			slog.Any("actor", actorRef),
-			slog.Any("err", err))
-		return nil, crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationSuspend, crashMessageSnapshotCapabilitiesInvalid)
+		msg := crashMessageSnapshotStateConflict
+		if errors.Is(err, errSnapshotCapabilitiesInvalid) {
+			msg = crashMessageSnapshotCapabilitiesInvalid
+		}
+		return nil, crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationSuspend, msg)
 	}
 
 	// 1. Free the worker and finalize the actor in one write: record its new
@@ -412,7 +401,6 @@ func (w *ActorWorkflow) ensureSuspendedFinalized(ctx context.Context, actorRef r
 		// The precondition makes toUpdate the version applied was built from.
 		toUpdate.Status.Snapshots = applied.GetSnapshots()
 		snap := snapshotAtLatestGeneration(toUpdate.Status)
-		snap.Capabilities = proto.CloneOf(snapCaps)
 		if mode == suspendSync {
 			snap.GetDurableSnapshot().State = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
 		}
@@ -466,46 +454,14 @@ func normalizeAndValidateSnapshotCapabilities(ctx context.Context, gates *previe
 	return caps, nil
 }
 
-// checkpointSnapshotCapabilities returns the capabilities atelet reported for
-// snap on the matching SnapshotReport in state (latest_local or latest_durable).
-// It fails if both reports name snap with different capability sets.
-func checkpointSnapshotCapabilities(state *ateletpb.ActorSnapshotState, snap *ateapi.Snapshot) (*ateletpb.SnapshotCapabilities, error) {
-	local := matchingSnapshotReport(state.GetLatestLocal(), snap)
-	durable := matchingSnapshotReport(state.GetLatestDurable(), snap)
-	switch {
-	case local != nil && durable != nil:
-		localNorm := capabilities.Normalize(local.GetCapabilities().GetRequired())
-		durableNorm := capabilities.Normalize(durable.GetCapabilities().GetRequired())
-		if !slices.Equal(localNorm, durableNorm) {
-			return nil, fmt.Errorf("latest_local capabilities %v conflict with latest_durable capabilities %v", localNorm, durableNorm)
-		}
-		return local.GetCapabilities(), nil
-	case local != nil:
-		return local.GetCapabilities(), nil
-	case durable != nil:
-		return durable.GetCapabilities(), nil
-	default:
-		return nil, nil
-	}
-}
-
-// matchingSnapshotReport returns rep when it names snap (same UUID, generation,
-// and object storage URI), or nil otherwise.
-func matchingSnapshotReport(rep *ateletpb.SnapshotReport, snap *ateapi.Snapshot) *ateletpb.SnapshotReport {
-	s := rep.GetSnapshot()
-	uri := snap.GetDurableSnapshot().GetObject().GetSnapshotUri()
-	if s == nil || uri == "" ||
-		s.GetSnapshotUuid() != snap.GetUuid() ||
-		s.GetGeneration() != snap.GetGeneration() ||
-		s.GetObject().GetSnapshotUri() != uri {
-		return nil
-	}
-	return rep
-}
-
 // ateletKeptLocal reports whether atelet retained this checkpoint.
 func ateletKeptLocal(state *ateletpb.ActorSnapshotState, snap *ateapi.Snapshot) bool {
-	return matchingSnapshotReport(state.GetLatestLocal(), snap) != nil
+	local := state.GetLatestLocal().GetSnapshot()
+	uri := snap.GetDurableSnapshot().GetObject().GetSnapshotUri()
+	return local != nil && uri != "" &&
+		local.GetSnapshotUuid() == snap.GetUuid() &&
+		local.GetGeneration() == snap.GetGeneration() &&
+		local.GetObject().GetSnapshotUri() == uri
 }
 
 // releaseDroppedSnapshots releases each external snapshot that before records

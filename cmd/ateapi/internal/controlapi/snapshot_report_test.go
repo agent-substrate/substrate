@@ -633,6 +633,18 @@ func ateletReported(t *testing.T, gen int32) *ateletpb.SnapshotReport {
 	}}
 }
 
+// withReportedCaps sets the capabilities an atelet report carries.
+func withReportedCaps(r *ateletpb.SnapshotReport, caps ...string) *ateletpb.SnapshotReport {
+	r.Capabilities = &ateletpb.SnapshotCapabilities{Required: caps}
+	return r
+}
+
+// withCaps sets the capabilities a snapshot records.
+func withCaps(s *ateapi.Snapshot, caps ...string) *ateapi.Snapshot {
+	s.Capabilities = &ateapi.SnapshotCapabilities{Required: caps}
+	return s
+}
+
 func TestApplyAteletResponseState(t *testing.T) {
 	const (
 		pending    = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING
@@ -742,6 +754,83 @@ func TestApplyAteletResponseState(t *testing.T) {
 		}()},
 		wantCode: codes.InvalidArgument,
 	}, {
+		name: "a checkpoint's capabilities are recorded on its snapshot",
+		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withCaps(withDurable(t, 1, reportNode, pending), "cap-old-v1"),
+			withDurable(t, 2, "", pending),
+		}},
+		state: &ateletpb.ActorSnapshotState{
+			LatestLocal:   withReportedCaps(ateletReported(t, 2), "cap-b-v1", "cap-a-v1"),
+			LatestDurable: withReportedCaps(ateletReported(t, 1), "cap-old-v1"),
+		},
+		want: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withCaps(withDurable(t, 1, reportNode, completed), "cap-old-v1"),
+			withCaps(withDurable(t, 2, "", pending), "cap-a-v1", "cap-b-v1"),
+		}},
+	}, {
+		name: "a report without capabilities keeps the recorded ones",
+		status: &ateapi.ActorStatus{State: suspended, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withCaps(withDurable(t, 2, reportNode, pending), "cap-a-v1"),
+		}},
+		state: &ateletpb.ActorSnapshotState{LatestLocal: ateletReported(t, 2), LatestDurable: ateletReported(t, 2)},
+		want: &ateapi.ActorStatus{State: suspended, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withCaps(withDurable(t, 2, reportNode, completed), "cap-a-v1"),
+		}},
+	}, {
+		name: "capabilities other than the recorded ones are refused",
+		status: &ateapi.ActorStatus{State: suspended, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withCaps(withDurable(t, 2, reportNode, pending), "cap-a-v1"),
+		}},
+		state:    &ateletpb.ActorSnapshotState{LatestDurable: withReportedCaps(ateletReported(t, 2), "cap-b-v1")},
+		wantCode: codes.FailedPrecondition,
+	}, {
+		name: "capabilities for a snapshot recorded without any are refused",
+		status: &ateapi.ActorStatus{State: suspended, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withDurable(t, 2, reportNode, pending),
+		}},
+		state:    &ateletpb.ActorSnapshotState{LatestDurable: withReportedCaps(ateletReported(t, 2), "cap-a-v1")},
+		wantCode: codes.FailedPrecondition,
+	}, {
+		name: "two reports of a checkpoint with different capabilities are refused",
+		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withDurable(t, 2, "", pending),
+		}},
+		state: &ateletpb.ActorSnapshotState{
+			LatestLocal:   withReportedCaps(ateletReported(t, 2), "cap-a-v1"),
+			LatestDurable: withReportedCaps(ateletReported(t, 2), "cap-b-v1"),
+		},
+		wantCode: codes.FailedPrecondition,
+	}, {
+		name: "a checkpoint reported with and without capabilities is refused",
+		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withDurable(t, 2, "", pending),
+		}},
+		state: &ateletpb.ActorSnapshotState{
+			LatestLocal:   withReportedCaps(ateletReported(t, 2), "cap-a-v1"),
+			LatestDurable: ateletReported(t, 2),
+		},
+		wantCode: codes.FailedPrecondition,
+	}, {
+		name: "capabilities of a snapshot the actor does not record are ignored",
+		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withDurable(t, 2, "", pending),
+		}},
+		state: &ateletpb.ActorSnapshotState{LatestLocal: func() *ateletpb.SnapshotReport {
+			r := withReportedCaps(ateletReported(t, 2), "cap-a-v1")
+			r.Snapshot.SnapshotUuid = snapName(9)
+			return r
+		}()},
+		want: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withDurable(t, 2, "", pending),
+		}},
+	}, {
+		name: "invalid capabilities are refused",
+		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withDurable(t, 2, "", pending),
+		}},
+		state:    &ateletpb.ActorSnapshotState{LatestLocal: withReportedCaps(ateletReported(t, 2), "Bad_Token")},
+		wantCode: codes.InvalidArgument,
+	}, {
 		name: "an unset state changes nothing",
 		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
 			withDurable(t, 2, "", pending),
@@ -752,7 +841,7 @@ func TestApplyAteletResponseState(t *testing.T) {
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := applyAteletResponseState(context.Background(), tt.status, tt.state)
+			err := applyAteletResponseState(context.Background(), testGates, resources.ActorRef{}, tt.status, tt.state)
 			if tt.wantCode != codes.OK {
 				if got := apierror.Code(err); got != tt.wantCode {
 					t.Fatalf("applyAteletResponseState() error = %v, want code %v", err, tt.wantCode)

@@ -17,6 +17,7 @@ package controlapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"google.golang.org/protobuf/proto"
@@ -146,8 +147,61 @@ func applyActorSnapshotState(ctx context.Context, status *ateapi.ActorStatus, no
 // report. It records the fidelity atelet reports, which for both RPCs is the
 // one requested. Unlike a report, a state with no local snapshot is not a
 // detach. The workflow that made the call records where its snapshot lives.
-func applyAteletResponseState(ctx context.Context, status *ateapi.ActorStatus, state *ateletpb.ActorSnapshotState) error {
-	return applyLatestDurable(ctx, status, snapshotReportFromAtelet(state.GetLatestDurable()))
+// It also applies the capabilities the reports carry.
+func applyAteletResponseState(ctx context.Context, gates *preview.Gates, actorRef resources.ActorRef, status *ateapi.ActorStatus, state *ateletpb.ActorSnapshotState) error {
+	if err := applyLatestDurable(ctx, status, snapshotReportFromAtelet(state.GetLatestDurable())); err != nil {
+		return err
+	}
+	return applyReportedCapabilities(ctx, gates, actorRef, status, state)
+}
+
+// errSnapshotCapabilitiesInvalid marks capabilities in an atelet response that
+// fail validation.
+var errSnapshotCapabilitiesInvalid = errors.New("invalid snapshot capabilities")
+
+// applyReportedCapabilities checks the capabilities each report in state
+// carries against the snapshot the report names, and records them on the
+// snapshot a suspend is taking.
+//
+// A snapshot's capabilities are fixed by its checkpoint. Only the snapshot at a
+// SUSPENDING actor's latest generation has none recorded yet: the first report
+// that names it sets them, and every other report that names it must carry the
+// same ones. For any other snapshot, a report without capabilities changes
+// nothing, and a report with capabilities other than the recorded ones fails
+// with FailedPrecondition. A report that names no recorded snapshot changes
+// nothing.
+func applyReportedCapabilities(ctx context.Context, gates *preview.Gates, actorRef resources.ActorRef, status *ateapi.ActorStatus, state *ateletpb.ActorSnapshotState) error {
+	var checkpointing *ateapi.Snapshot
+	if status.GetState() == ateapi.ActorState_ACTOR_STATE_SUSPENDING {
+		checkpointing = snapshotAtLatestGeneration(status)
+	}
+	recorded := false
+	for _, rep := range []*ateletpb.SnapshotReport{state.GetLatestLocal(), state.GetUploading(), state.GetLatestDurable()} {
+		reported := rep.GetSnapshot()
+		if reported == nil {
+			continue
+		}
+		snap := findSnapshotByGeneration(status.GetSnapshots(), reported.GetGeneration())
+		if snap == nil || snap.GetUuid() != reported.GetSnapshotUuid() {
+			continue
+		}
+		caps, err := normalizeAndValidateSnapshotCapabilities(ctx, gates, actorRef, rep.GetCapabilities())
+		if err != nil {
+			return fmt.Errorf("%w: %w", errSnapshotCapabilitiesInvalid, apierror.InvalidArgument("snapshot generation %d: %v", reported.GetGeneration(), err))
+		}
+		if snap == checkpointing && !recorded {
+			snap.Capabilities = caps
+			recorded = true
+			continue
+		}
+		if snap != checkpointing && caps == nil {
+			continue
+		}
+		if !proto.Equal(snap.GetCapabilities(), caps) {
+			return apierror.FailedPrecondition("snapshot generation %d requires capabilities %v, but atelet reports %v", snap.GetGeneration(), snap.GetCapabilities().GetRequired(), caps.GetRequired())
+		}
+	}
+	return nil
 }
 
 // applyLatestDurable marks the reported durable snapshot COMPLETED, and records
