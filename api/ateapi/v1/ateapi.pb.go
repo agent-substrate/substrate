@@ -324,7 +324,8 @@ type ExternalVolumeManagementMode int32
 
 const (
 	ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_UNSPECIFIED ExternalVolumeManagementMode = 0
-	// Substrate provisioned the storage volume and deletes it with its owner.
+	// Substrate provisioned the storage volume and deletes it when the
+	// ExternalVolume is deleted.
 	ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED ExternalVolumeManagementMode = 1
 	// The storage volume exists outside Substrate, which never deletes it.
 	ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_UNMANAGED ExternalVolumeManagementMode = 2 // Keep this in sync with ExternalVolumeStatus.management_mode's maximum.
@@ -2945,9 +2946,9 @@ type ExternalVolumeStatus struct {
 	// +k8s:maximum=2 # keep this in sync with the ExternalVolumeManagementMode enum
 	// +k8s:update=NoModify
 	ManagementMode ExternalVolumeManagementMode `protobuf:"varint,2,opt,name=management_mode,json=managementMode,proto3,enum=substrate.ateapi.v1.ExternalVolumeManagementMode" json:"management_mode,omitempty"`
-	// `owner_actor` is the Actor a managed volume was provisioned for. Unset on
-	// an unmanaged volume. Set when the ExternalVolume is created, then never
-	// changed.
+	// `owner_actor` is the Actor a managed volume was provisioned for. Unset
+	// when the volume is not owned by an actor (e.g. an unmanaged volume).
+	// Set when the ExternalVolume is created, then never changed.
 	//
 	// +k8s:optional
 	// +k8s:subfield(atespace)=+k8s:required

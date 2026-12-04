@@ -1286,9 +1286,9 @@ message ExternalVolumeStatus {
   // +k8s:update=NoModify
   ExternalVolumeManagementMode management_mode = 2;
 
-  // `owner_actor` is the Actor a managed volume was provisioned for. Unset on
-  // an unmanaged volume. Set when the ExternalVolume is created, then never
-  // changed.
+  // `owner_actor` is the Actor a managed volume was provisioned for. Unset
+  // when the volume is not owned by an actor (e.g. an unmanaged volume).
+  // Set when the ExternalVolume is created, then never changed.
   //
   // +k8s:optional
   // +k8s:subfield(atespace)=+k8s:required
@@ -1310,7 +1310,8 @@ message ExternalVolumeStatus {
 // volume.
 enum ExternalVolumeManagementMode {
   EXTERNAL_VOLUME_MANAGEMENT_MODE_UNSPECIFIED = 0;
-  // Substrate provisioned the storage volume and deletes it with its owner.
+  // Substrate provisioned the storage volume and deletes it when the
+  // ExternalVolume is deleted.
   EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED = 1;
   // The storage volume exists outside Substrate, which never deletes it.
   EXTERNAL_VOLUME_MANAGEMENT_MODE_UNMANAGED = 2;
