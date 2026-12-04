@@ -57,6 +57,7 @@
 
 - Test new behavior in ways that help future changes. Update tests when you change existing behavior. Don't add tests just for coverage. Every test costs CI time on every PR.
 - Make sure each new test fails without your change. Follow the Testing section of `docs/code-style-guide.md`; prefer adding rows to an existing table test.
+- Keep cross-dataplane tests behavior-based. Don't encode Envoy-specific response bodies, log messages, or error strings when the same contract applies to agentgateway. Use dataplane-specific expectations only when the behavior intentionally differs.
 - Don't use fixed sleeps or wall-clock waits. Run new tests locally with `-count=3 -shuffle=on`.
 
 ## Project Overview
