@@ -40,7 +40,7 @@ func TestValidateCSIVolume(t *testing.T) {
 		return csi
 	}
 	manyEntries := map[string]string{}
-	for i := range 129 {
+	for i := range 17 {
 		manyEntries[strconv.Itoa(i)] = ""
 	}
 
@@ -87,32 +87,42 @@ func TestValidateCSIVolume(t *testing.T) {
 		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.DriverName = "NFS_Driver" }),
 		want: field.ErrorList{field.Invalid(driverPath, nil, "").WithOrigin("format=k8s-long-name")},
 	}, {
-		name: "volume context over 128 entries",
+		name: "volume context over 16 entries",
 		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = manyEntries }),
-		want: field.ErrorList{field.TooMany(contextPath, 129, 128)},
+		want: field.ErrorList{field.TooMany(contextPath, 17, 16)},
 	}, {
 		name: "volume context with an empty key",
 		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = map[string]string{"": "v"} }),
 		want: field.ErrorList{field.Invalid(contextPath, nil, "")},
 	}, {
-		name: "volume context key over 256 bytes",
-		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = map[string]string{strings.Repeat("k", 257): "v"} }),
-		want: field.ErrorList{field.TooLong(contextPath, nil, 256)},
+		name: "volume context key over 128 bytes",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = map[string]string{strings.Repeat("k", 129): "v"} }),
+		want: field.ErrorList{field.TooLong(contextPath, nil, 128)},
 	}, {
-		name: "volume context value over 4095 bytes",
-		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = map[string]string{"k": strings.Repeat("v", 4096)} }),
-		// The value alone also puts the map over its total bound.
-		want: field.ErrorList{field.TooLong(contextPath.Key("k"), nil, 4095), field.TooLong(contextPath, nil, 4096)},
+		name: "volume context value over 256 bytes",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = map[string]string{"k": strings.Repeat("v", 257)} }),
+		want: field.ErrorList{field.TooLong(contextPath.Key("k"), nil, 256)},
 	}, {
 		name: "volume context value with a NUL byte",
 		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = map[string]string{"k": "v\x00"} }),
 		want: field.ErrorList{field.Invalid(contextPath.Key("k"), nil, "")},
 	}, {
-		name: "volume context over 4 KiB in total",
+		name: "volume context at the entry, key and value bounds",
 		csi: valid(func(c *ateapi.CsiVolumeStatus) {
-			c.VolumeContext = map[string]string{"a": strings.Repeat("v", 2048), "b": strings.Repeat("v", 2048)}
+			c.VolumeContext = map[string]string{strings.Repeat("k", 128): strings.Repeat("v", 256)}
+			for i := range 15 {
+				c.VolumeContext[strconv.Itoa(i)] = ""
+			}
 		}),
-		want: field.ErrorList{field.TooLong(contextPath, nil, 4096)},
+	}, {
+		name: "volume context over 1 KiB in total",
+		csi: valid(func(c *ateapi.CsiVolumeStatus) {
+			c.VolumeContext = map[string]string{}
+			for _, k := range []string{"a", "b", "c", "d", "e"} {
+				c.VolumeContext[k] = strings.Repeat("v", 204)
+			}
+		}),
+		want: field.ErrorList{field.TooLong(contextPath, nil, 1024)},
 	}, {
 		name: "valid mount options",
 		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{"nfsvers=4.1", "noatime"} }),
@@ -218,14 +228,14 @@ func TestValidateCSIVolumeContext(t *testing.T) {
 		ctx:  map[string]string{"k": "v\x00alue"},
 		want: field.ErrorList{field.Invalid(path.Key("k"), nil, "")},
 	}, {
-		// A one-byte key and a 4095-byte value fill the 4096-byte total.
+		// A one-byte key and a 1023-byte value fill the 1024-byte total.
 		name: "at the size bound",
-		ctx:  map[string]string{"k": strings.Repeat("v", 4095)},
+		ctx:  map[string]string{"k": strings.Repeat("v", 1023)},
 	}, {
 		// Each entry is small; only the total is over.
 		name: "over the size bound",
-		ctx:  map[string]string{"a": strings.Repeat("v", 2048), "b": strings.Repeat("v", 2048)},
-		want: field.ErrorList{field.TooLong(path, nil, 4096)},
+		ctx:  map[string]string{"a": strings.Repeat("v", 512), "b": strings.Repeat("v", 512)},
+		want: field.ErrorList{field.TooLong(path, nil, 1024)},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

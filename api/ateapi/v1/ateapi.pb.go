@@ -3343,17 +3343,17 @@ type CsiVolumeStatus struct {
 	// `volume_context` is the driver metadata the node plugin needs to mount
 	// the volume, such as an NFS server and export path. It is passed as the
 	// volume context of the node plugin's stage and publish calls. Keys and
-	// values are the driver's own, so the map is only bounded: at most 128
-	// entries, keys of at most 256 bytes, values of at most 4095 bytes, 4 KiB
+	// values are the driver's own, so the map is only bounded: at most 16
+	// entries, keys of at most 128 bytes, values of at most 256 bytes, 1 KiB
 	// in total, and no NUL bytes. Attachment metadata is per node and not
 	// recorded here.
 	//
 	// +k8s:optional
-	// +k8s:maxProperties=128
+	// +k8s:maxProperties=16
 	// +k8s:eachKey=+k8s:minLength=1
-	// +k8s:eachKey=+k8s:maxBytes=256
-	// +k8s:eachVal=+k8s:maxBytes=4095
-	// +k8s:customValidation # at most 4 KiB in total, the CSI limit for map fields; no NUL bytes
+	// +k8s:eachKey=+k8s:maxBytes=128
+	// +k8s:eachVal=+k8s:maxBytes=256
+	// +k8s:customValidation # at most 1 KiB in total; no NUL bytes
 	VolumeContext map[string]string `protobuf:"bytes,3,rep,name=volume_context,json=volumeContext,proto3" json:"volume_context,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	// `mount_options` from the volume's class, passed to the CSI driver as
 	// `VolumeCapability.Mount.MountFlags` on create, attach, and mount: at most
