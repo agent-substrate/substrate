@@ -252,7 +252,7 @@ recorded in Prometheus only with that attempt's latency, so it does not count ag
 run's failure ratio, and an actor the client gives up on is one `DeleteActorGiveUp` failure.
 While a delete is retried, its user starts no new task.
 
-Once boomer starts to quit, sweperf records its samples in Prometheus only: boomer stops
+Once boomer starts to quit, boomer workers record samples in Prometheus only: boomer stops
 draining its stats channel then, and a send to it would block. Those samples never reach
 `stats.csv`, which the master has already written.
 

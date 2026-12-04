@@ -68,6 +68,11 @@ var (
 
 func init() {
 	prometheus.MustRegister(requestsTotal, requestDuration, serverDuration, activeUsers)
+	// SubscribeOnce removes handlers by a stale index in the vendored EventBus
+	// and can drop boomer.Run's own quit handler.
+	if err := boomer.Events.Subscribe(boomer.EVENT_QUIT, stopBoomerRecording); err != nil {
+		panic(err)
+	}
 }
 
 // Serve starts a /metrics HTTP server on addr. Returns when the server stops
@@ -93,19 +98,10 @@ func Serve(ctx context.Context, addr string) error {
 	}
 }
 
-// boomerStopped is set once boomer publishes EVENT_QUIT, if
-// PrometheusOnlyAfterQuit subscribed to it.
+// boomerStopped is set once boomer publishes EVENT_QUIT. boomer stops draining
+// its stats channel when it quits, and a send to it blocks once the buffer
+// fills.
 var boomerStopped atomic.Bool
-
-// PrometheusOnlyAfterQuit makes RecordSuccess and RecordFailure report to
-// Prometheus only once boomer publishes EVENT_QUIT. boomer stops draining its
-// stats channel when it quits, and a send to it then blocks once the
-// channel's buffer fills.
-func PrometheusOnlyAfterQuit() error {
-	// SubscribeOnce would leave boomer.Run's own once-handler on the topic:
-	// the vendored EventBus removes once-handlers by a stale index.
-	return boomer.Events.Subscribe(boomer.EVENT_QUIT, stopBoomerRecording)
-}
 
 func stopBoomerRecording() {
 	boomerStopped.Store(true)
@@ -113,7 +109,7 @@ func stopBoomerRecording() {
 
 // RecordSuccess reports a successful request to both boomer (→ locust master
 // via ZMQ) and the local Prometheus surface, or to Prometheus only once boomer
-// has quit (see PrometheusOnlyAfterQuit).
+// has quit.
 func RecordSuccess(method, name, userClass string, latency time.Duration, responseBytes int64) {
 	if !boomerStopped.Load() {
 		boomer.RecordSuccess(method, name, latency.Milliseconds(), responseBytes)

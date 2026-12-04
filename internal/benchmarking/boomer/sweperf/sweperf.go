@@ -30,7 +30,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -181,12 +180,6 @@ func initSweperf(cfg *userclass.Config) (taskFn func(), shutdown func(context.Co
 	}
 
 	rt := newSweperfRuntime(cfg)
-	// Deletes and cycles still running when boomer quits must not block on
-	// its stats channel.
-	if err := bmetrics.PrometheusOnlyAfterQuit(); err != nil {
-		slog.Error("fatal: sweperf cannot subscribe to boomer quit", slog.String("err", err.Error()))
-		os.Exit(1)
-	}
 	return rt.iterate, rt.shutdown
 }
 

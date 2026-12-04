@@ -75,11 +75,7 @@ func collectLines(t *testing.T, name string) string {
 
 // After boomer's quit event a sample still reaches Prometheus.
 func TestPrometheusOnlyAfterQuit(t *testing.T) {
-	if err := PrometheusOnlyAfterQuit(); err != nil {
-		t.Fatal(err)
-	}
 	t.Cleanup(func() {
-		_ = boomer.Events.Unsubscribe(boomer.EVENT_QUIT, stopBoomerRecording)
 		boomerStopped.Store(false)
 	})
 	requestsTotal.Reset()
