@@ -14,8 +14,8 @@
 
 # Installs the charts on kind and runs the e2e suites against the install: a
 # smoke subset on the older supported Kubernetes versions, and every suite on
-# the newest. Each job installs the kind scenario of its data plane, with the
-# e2e values in hack/e2e-chart-values on top. As in the e2e job of
+# the newest. Each job installs the kind values in hack/kind-chart-values with
+# its data plane, and the e2e values in hack/e2e-chart-values on top. As in the e2e job of
 # pr-workflow, the full suites run with the preview gates off and on, on
 # gVisor and on microVM, here with both data planes.
 name: helm-e2e
@@ -57,11 +57,7 @@ jobs:
         - kubernetes: '1.37'
           node-image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
           suites: all
-        - dataplane: envoy
-          scenario: kind-envoy
-        - dataplane: agentgateway
-          scenario: kind-agentgateway
-        # The settings of the microvm scenario, on top of either data plane.
+        # microVM sandboxes next to gVisor, on top of either data plane.
         - sandbox: microvm
           substrate-flags: >-
             --set sandboxConfigs.microvm.enabled=true
@@ -127,11 +123,11 @@ jobs:
     - name: Deploy the OpenTelemetry collector
       # The metrics suite reads it. hack/e2e-chart-values points the charts at it.
       run: kubectl --context kind-kind apply -f manifests/ate-install/kind/otel-collector.yaml
-    - name: Install the charts (${{ matrix.scenario }}, ${{ matrix.sandbox }})
+    - name: Install the charts (${{ matrix.dataplane }}, ${{ matrix.sandbox }})
       env:
-        SCENARIO: ${{ matrix.scenario }}
+        DATAPLANE: ${{ matrix.dataplane }}
         SUBSTRATE_FLAGS: ${{ matrix.substrate-flags }}
-      run: hack/install-charts-kind.sh "${SCENARIO}" ${SUBSTRATE_FLAGS}
+      run: hack/install-charts-kind.sh "${DATAPLANE}" ${SUBSTRATE_FLAGS}
     - name: Upload the microVM assets
       # As "microVM sandboxes" in the substrate chart README describes.
       if: matrix.sandbox == 'microvm'

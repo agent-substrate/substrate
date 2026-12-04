@@ -16,21 +16,22 @@
 
 # Build the chart images into the local registry of a kind cluster that
 # hack/create-kind-cluster.sh created, and install the three charts with the
-# values of one scenario in charts/scenarios, and optionally an overlay.
+# values in hack/kind-chart-values, and optionally an overlay.
 set -o errexit -o nounset -o pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 usage() {
-  echo "Usage: $0 SCENARIO [SUBSTRATE_HELM_FLAGS...]"
+  echo "Usage: $0 envoy|agentgateway [SUBSTRATE_HELM_FLAGS...]"
   echo "Build the chart images into the kind registry and install the charts with"
-  echo "the values in charts/scenarios/SCENARIO. Extra flags go to the substrate release."
+  echo "the values in hack/kind-chart-values and the given data plane. Extra flags"
+  echo "go to the substrate release."
   echo
   echo "Configured through the environment:"
   echo "  KIND_CLUSTER_NAME   Name of the cluster (default: kind)."
   echo "  KIND_REGISTRY_PORT  Port of the local registry (default: 5001)."
   echo "  IMAGE_TAG           Tag of the built images (default: dev)."
   echo "  DOCKER_BUILD_FLAGS  Extra docker buildx build flags for envoy-dataplane."
-  echo "  VALUES_OVERLAY      Directory of values files applied after the scenario's,"
+  echo "  VALUES_OVERLAY      Directory of values files applied after the kind values,"
   echo "                      such as hack/e2e-chart-values (default: none)."
   echo "  ATE_PREVIEW         Comma-separated preview gates for the substrate-dataplane"
   echo "                      and substrate releases, or ALL (default: none)."
@@ -39,12 +40,8 @@ if [[ $# -lt 1 || "$1" == -h || "$1" == --help ]]; then
   usage >&2
   exit 1
 fi
-SCENARIO="${ROOT}/charts/scenarios/$1"
+DATAPLANE="$1"
 shift
-if [[ ! -f "${SCENARIO}/substrate-values.yaml" ]]; then
-  echo "error: ${SCENARIO} has no substrate-values.yaml" >&2
-  exit 1
-fi
 
 KIND_CLUSTER_NAME="${KIND_CLUSTER_NAME:-kind}"
 export KUBECTL_CONTEXT="kind-${KIND_CLUSTER_NAME}"
@@ -68,10 +65,10 @@ ate_setup() { go run ./cmd/ate-setup --context "${KUBECTL_CONTEXT}" "$@"; }
 IMAGE_FLAGS=(--set image.registry="${REPO%/substrate}" --set image.repository=substrate --set image.tag="${TAG}")
 # Both releases get the same preview gates.
 PREVIEW_FLAGS=(${ATE_PREVIEW:+--set "preview={${ATE_PREVIEW}}"})
-# The values files of a chart: the scenario's, then the overlay's.
+# The values files of a chart: the kind values, then the overlay's.
 values() {
   local dir
-  for dir in "${SCENARIO}" ${VALUES_OVERLAY:+"${ROOT}/${VALUES_OVERLAY}"}; do
+  for dir in "${ROOT}/hack/kind-chart-values" ${VALUES_OVERLAY:+"${ROOT}/${VALUES_OVERLAY}"}; do
     if [[ -f "${dir}/$1-values.yaml" ]]; then
       echo "-f" "${dir}/$1-values.yaml"
     fi
@@ -97,7 +94,8 @@ ate_setup create api-authentication-config
 
 # shellcheck disable=SC2046
 helm upgrade --install substrate-dataplane ./charts/substrate-dataplane --namespace ate-system \
-  $(values substrate-dataplane) "${IMAGE_FLAGS[@]}" ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"}
+  $(values substrate-dataplane) --set atenetDataPlane="${DATAPLANE}" \
+  "${IMAGE_FLAGS[@]}" ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"}
 
 # shellcheck disable=SC2046
 helm upgrade --install substrate ./charts/substrate --namespace ate-system \

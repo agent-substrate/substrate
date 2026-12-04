@@ -13,23 +13,20 @@
 # limitations under the License.
 
 
-# substrate values for microVM sandboxes on a kind cluster that
-# hack/create-kind-cluster.sh creates on a host with /dev/kvm. The other
-# settings match the kind-envoy scenario. The microVM settings do not depend
-# on the data plane.
+# substrate-dataplane values for a kind cluster that hack/create-kind-cluster.sh
+# creates. The settings match the kind overlay in manifests/ate-install/kind.
 #
-# Before the install, run hack/install-postgres.sh --kind and
-# hack/install-rustfs.sh. The microVM assets must be in the RustFS bucket: see
-# "microVM sandboxes" in the substrate chart README.
+# Before the install, run hack/install-rustfs.sh. Set atenetDataPlane at
+# install time.
 
-# Connect to the bundled PostgreSQL with the projected login certificates.
-postgres:
-  clientCertificates:
-    enabled: true
+# Pull worker images through the kind registry, and log at debug level for
+# development and e2e tests.
+atelet:
+  extraArgs:
+  - --localhost-registry-replacement=kind-registry:5000
+  - --log-level=debug
 
-# Use the bundled RustFS. The S3 backend also takes gs:// URIs.
-ateApi:
-  snapshotLocation: gs://ate-snapshots/
+# Use the bundled RustFS.
 objectStorePlugin:
   credentialsSecret: rustfs-credentials
   extraEnv:
@@ -41,9 +38,3 @@ objectStorePlugin:
     value: http://rustfs.ate-system.svc:9000
   - name: AWS_S3_USE_PATH_STYLE
     value: "true"
-
-# atelet fetches the microVM assets from the RustFS bucket.
-sandboxConfigs:
-  microvm:
-    enabled: true
-    assetBucket: s3://ate-snapshots

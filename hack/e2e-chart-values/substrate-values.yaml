@@ -14,8 +14,8 @@
 
 
 # substrate values for the e2e suites in internal/e2e. Apply them after the
-# values of the kind-envoy or kind-agentgateway scenario in charts/scenarios, as
-# hack/install-charts-kind.sh does with VALUES_OVERLAY.
+# values in hack/kind-chart-values, as hack/install-charts-kind.sh does with
+# VALUES_OVERLAY.
 
 # The metrics suite reads the OpenTelemetry collector that
 # manifests/ate-install/kind/otel-collector.yaml deploys. Apply it before the

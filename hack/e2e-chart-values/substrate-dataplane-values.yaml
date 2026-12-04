@@ -14,8 +14,8 @@
 
 
 # substrate-dataplane values for the e2e suites in internal/e2e. Apply them after
-# the values of the kind-envoy or kind-agentgateway scenario in charts/scenarios, as
-# hack/install-charts-kind.sh does with VALUES_OVERLAY.
+# the values in hack/kind-chart-values, as hack/install-charts-kind.sh does with
+# VALUES_OVERLAY.
 
 atenetRouter:
   # The e2e suites reach actors through the router as this client.
@@ -28,7 +28,7 @@ atenetEgress:
   logLevel: debug
 
 atelet:
-  # Helm replaces lists, so these repeat the extraArgs of the kind scenarios.
+  # Helm replaces lists, so these repeat the extraArgs in hack/kind-chart-values.
   extraArgs:
   - --localhost-registry-replacement=kind-registry:5000
   - --log-level=debug
