@@ -15,7 +15,7 @@
 # limitations under the License.
 
 # Plans the upgrade-e2e matrix targets and writes them to GITHUB_OUTPUT as
-# targets=<json array of {"lane": ..., "from": ...}>.
+# targets=<json array of {"lane": ..., "from": ..., "allow_controller_roll": ...}>.
 #
 #   FROM=<tag or commit, may be empty> TO=<branch> EVENT=<event name> \
 #     .github/scripts/upgrade-e2e/pick-from.sh
@@ -60,7 +60,7 @@ pick_newest() {
 
 # Prints false for a patch upgrade from $1 to TO, true otherwise.
 allow_controller_roll() {
-  local from="$1"
+  local from="${1#refs/tags/}"
   if [[ "${TO}" =~ ^release-(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
     local to_major="${BASH_REMATCH[1]}" to_minor="${BASH_REMATCH[2]}"
     if [[ "${from}" =~ ^v${to_major}\.${to_minor}\.(0|[1-9][0-9]*)$ ]]; then

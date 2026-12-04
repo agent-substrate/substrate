@@ -237,6 +237,7 @@ func TestRollingUpgrade(t *testing.T) {
 		assertNoneCrashed(ctx, t, api, actors, stepController)
 		// Put running[0] back on a worker so one live actor still crosses
 		// atenet, SandboxConfig, and ate-system.
+		router = newRouter(ctx, t)
 		resumeActor(ctx, t, api, router, running[0])
 	}
 	runStep(ctx, t, api, harness, actors, pool, stepAtenet)

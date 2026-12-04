@@ -153,7 +153,7 @@ write_green_ci() {
 EOF
   cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
-  "total_count": 5,
+  "total_count": 6,
   "check_runs": [
     {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
@@ -333,7 +333,7 @@ cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
 EOF
 cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
-  "total_count": 6,
+  "total_count": 7,
   "check_runs": [
     {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
@@ -374,11 +374,39 @@ cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
 EOF
 expect_fail "cancelled suite fails" "- upgrade-e2e: cancelled" --dry-run v1.1.0-rc.1 release-1.1
 
+# A newer manual upgrade-e2e run with a from input does not hide a failed push run.
+reset_fixtures
+cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
+{
+  "total_count": 3,
+  "check_suites": [
+    {"id": 100, "app": {"slug": "github-actions"}, "head_branch": "release-1.1", "status": "completed", "conclusion": "success"},
+    {"id": 200, "app": {"slug": "github-actions"}, "head_branch": "release-1.1", "status": "completed", "conclusion": "failure"},
+    {"id": 300, "app": {"slug": "github-actions"}, "head_branch": "release-1.1", "status": "completed", "conclusion": "success"}
+  ]
+}
+EOF
+cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
+{
+  "total_count": 7,
+  "check_runs": [
+    {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "failure", "check_suite": {"id": 200}},
+    {"id": 15, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 300}},
+    {"id": 16, "name": "Upgrade e2e (from-input, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 300}}
+  ]
+}
+EOF
+expect_fail "manual from-input run does not hide failed push run" "- upgrade-e2e: failure" --dry-run v1.1.0-rc.1 release-1.1
+
 # Missing required check inside an otherwise passing suite fails.
 reset_fixtures
 cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
-  "total_count": 4,
+  "total_count": 5,
   "check_runs": [
     {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
@@ -441,7 +469,7 @@ cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
 EOF
 cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
-  "total_count": 2,
+  "total_count": 3,
   "check_runs": [
     {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
     {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
@@ -498,7 +526,7 @@ cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
 EOF
 cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
-  "total_count": 7,
+  "total_count": 8,
   "check_runs": [
     {"id": 1, "name": "e2e-test", "status": "completed", "conclusion": "failure", "check_suite": {"id": 90}},
     {"id": 2, "name": "e2e-test", "status": "completed", "conclusion": "failure", "check_suite": {"id": 95}},
@@ -506,7 +534,7 @@ cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
   ]
 }
 {
-  "total_count": 7,
+  "total_count": 8,
   "check_runs": [
     {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
