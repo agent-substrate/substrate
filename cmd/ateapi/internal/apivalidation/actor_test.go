@@ -153,6 +153,21 @@ func TestValidateCreateActorRequest(t *testing.T) {
 		"invalid actor.source_tag.name",
 		validReq(validActor(withSourceTag("as", "invalid value"))),
 		field.ErrorList{field.Invalid(field.NewPath("actor", "source_tag", "name"), nil, "").WithOrigin("format=k8s-short-name")},
+	}, {
+		"valid actor.metadata.annotations",
+		validReq(validActor(withMetadata(func(m *ateapi.ResourceMetadata) {
+			m.Annotations = map[string]string{
+				"owner":              "team-a",
+				"example.com/config": `{"url":"https://example.com:8443/path?a=1&b=2"}`,
+			}
+		}))),
+		nil,
+	}, {
+		"invalid actor.metadata.annotations",
+		validReq(validActor(withMetadata(func(m *ateapi.ResourceMetadata) {
+			m.Annotations = map[string]string{"ate.dev/internal": "v"}
+		}))),
+		field.ErrorList{field.Invalid(field.NewPath("actor", "metadata", "annotations"), "ate.dev/internal", "")},
 	}}
 	gates := preview.NewForTest(t)
 	for _, tt := range tests {
@@ -225,6 +240,28 @@ func TestValidateActorUpdate(t *testing.T) {
 		oldVal: validInput(),
 		newVal: validOutput(withMetadata(func(m *ateapi.ResourceMetadata) { m.Name = "invalid value" })),
 		want:   field.ErrorList{field.Invalid(field.NewPath("metadata", "name"), nil, "").WithOrigin("immutable")},
+	}, {
+		name:   "unchanged actor.metadata.annotations",
+		oldVal: validInput(withMetadata(func(m *ateapi.ResourceMetadata) { m.Annotations = map[string]string{"k": "v"} })),
+		newVal: validOutput(withMetadata(func(m *ateapi.ResourceMetadata) { m.Annotations = map[string]string{"k": "v"} })),
+	}, {
+		name:   "nil and empty actor.metadata.annotations are equal",
+		oldVal: validInput(),
+		newVal: validOutput(withMetadata(func(m *ateapi.ResourceMetadata) { m.Annotations = map[string]string{} })),
+	}, {
+		name:   "empty and nil actor.metadata.annotations are equal",
+		oldVal: validInput(withMetadata(func(m *ateapi.ResourceMetadata) { m.Annotations = map[string]string{} })),
+		newVal: validOutput(),
+	}, {
+		name:   "change actor.metadata.annotations",
+		oldVal: validInput(withMetadata(func(m *ateapi.ResourceMetadata) { m.Annotations = map[string]string{"k": "v1"} })),
+		newVal: validOutput(withMetadata(func(m *ateapi.ResourceMetadata) { m.Annotations = map[string]string{"k": "v2"} })),
+		want:   field.ErrorList{field.Invalid(field.NewPath("metadata", "annotations"), nil, "").WithOrigin("immutable")},
+	}, {
+		name:   "clear actor.metadata.annotations",
+		oldVal: validInput(withMetadata(func(m *ateapi.ResourceMetadata) { m.Annotations = map[string]string{"k": "v"} })),
+		newVal: validOutput(),
+		want:   field.ErrorList{field.Invalid(field.NewPath("metadata", "annotations"), nil, "").WithOrigin("immutable")},
 	}, {
 		name:   "change actor.actor_template is allowed",
 		oldVal: validInput(withActorTemplate("as1", "nm1")),

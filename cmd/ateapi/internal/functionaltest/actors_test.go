@@ -31,6 +31,7 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -163,6 +164,91 @@ func TestCreateActor(t *testing.T) {
 		t.Errorf("created actor (-want +got):\n%s", diff)
 	}
 	assertAssignedMetadata(t, created.GetMetadata())
+}
+
+// Creating an actor with metadata.annotations preserves them across List,
+// echoed Update, Get, and Delete, while Update rejects changing or omitting
+// them. Creating with an empty non-nil map succeeds.
+func TestActorAnnotationsLifecycle(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	tmpl := h.NewTemplate(as, pool)
+	templateRef := &ateapi.ObjectRef{Atespace: as, Name: tmpl.GetMetadata().GetName()}
+
+	// Empty non-nil map must be accepted as equal to nil during immutable check.
+	if _, err := h.Control.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-empty", Annotations: map[string]string{}},
+		ActorTemplate: templateRef,
+	}}); err != nil {
+		t.Fatalf("CreateActor with empty annotations: %v", err)
+	}
+
+	annotations := map[string]string{"example.com/env": "dev"}
+	created, err := h.Control.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:       &ateapi.ResourceMetadata{Atespace: as, Name: "actor-a", Annotations: annotations},
+		ActorTemplate:  templateRef,
+		WorkerSelector: &ateapi.Selector{MatchLabels: map[string]string{"tier": "free"}},
+	}})
+	if err != nil {
+		t.Fatalf("CreateActor: %v", err)
+	}
+	if diff := cmp.Diff(annotations, created.GetMetadata().GetAnnotations()); diff != "" {
+		t.Errorf("CreateActor annotations (-want +got):\n%s", diff)
+	}
+
+	list, err := h.Control.ListActors(t.Context(), &ateapi.ListActorsRequest{Atespace: as})
+	if err != nil {
+		t.Fatalf("ListActors: %v", err)
+	}
+	var listed *ateapi.Actor
+	for _, a := range list.GetActors() {
+		if a.GetMetadata().GetName() == "actor-a" {
+			listed = a
+		}
+	}
+	if listed == nil {
+		t.Fatalf("ListActors did not return actor-a")
+	}
+	if diff := cmp.Diff(annotations, listed.GetMetadata().GetAnnotations()); diff != "" {
+		t.Errorf("ListActors annotations (-want +got):\n%s", diff)
+	}
+
+	mutated := proto.CloneOf(created)
+	mutated.Metadata.Annotations = map[string]string{"example.com/env": "prod"}
+	if _, err := h.Control.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: mutated}); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("UpdateActor changing annotations = %v, want InvalidArgument", err)
+	}
+
+	omitted := proto.CloneOf(created)
+	omitted.Metadata.Annotations = nil
+	if _, err := h.Control.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: omitted}); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("UpdateActor omitting annotations = %v, want InvalidArgument", err)
+	}
+
+	created.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"tier": "paid"}}
+	updated, err := h.Control.UpdateActor(t.Context(), &ateapi.UpdateActorRequest{Actor: created})
+	if err != nil {
+		t.Fatalf("UpdateActor echoing annotations: %v", err)
+	}
+	if diff := cmp.Diff(annotations, updated.GetMetadata().GetAnnotations()); diff != "" {
+		t.Errorf("UpdateActor annotations (-want +got):\n%s", diff)
+	}
+
+	got := h.GetActor(harness.ActorRef(updated))
+	if diff := cmp.Diff(annotations, got.GetMetadata().GetAnnotations()); diff != "" {
+		t.Errorf("GetActor annotations (-want +got):\n%s", diff)
+	}
+
+	deleted, err := h.Control.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{Actor: harness.ActorRef(updated)})
+	if err != nil {
+		t.Fatalf("DeleteActor: %v", err)
+	}
+	if diff := cmp.Diff(annotations, deleted.GetMetadata().GetAnnotations()); diff != "" {
+		t.Errorf("DeleteActor annotations (-want +got):\n%s", diff)
+	}
 }
 
 // Creating an actor with the name of an existing one fails with

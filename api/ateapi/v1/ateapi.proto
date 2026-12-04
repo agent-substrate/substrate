@@ -516,6 +516,20 @@ message ResourceMetadata {
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
   google.protobuf.Timestamp delete_time = 7;
+
+  // `annotations` are decorative, non-queryable, immutable key-value metadata
+  // for the resource. An update that changes or omits them returns
+  // `INVALID_ARGUMENT`. Keys in `ate.dev` and its subdomains are reserved.
+  // Each value may not exceed 1024 bytes, and keys and values together may not
+  // exceed 2048 bytes.
+  //
+  // +k8s:optional
+  // +k8s:immutable
+  // +k8s:maxProperties=16
+  // +k8s:eachKey=+k8s:format=k8s-label-key
+  // +k8s:eachVal=+k8s:maxLength=1024
+  // +k8s:customValidation # reserved keys and total size
+  map<string, string> annotations = 8;
 }
 
 // ExternalVolumes is the external volume state recorded on an actor, wrapped
@@ -2484,9 +2498,10 @@ message ListTagsResponse {
 //
 // +k8s:customValidation # metadata.atespace must match source_actor.atespace
 message CreateTagRequest {
-  // The tag to create. metadata.atespace, metadata.name, scope and source_actor
-  // are honored; metadata.atespace must match source_actor's, and status is
-  // ignored on write.
+  // The tag to create. `metadata.atespace`, `metadata.name`,
+  // `metadata.annotations`, `scope` and `source_actor` are honored;
+  // `metadata.atespace` must match `source_actor`'s, and `status` is ignored on
+  // write.
   //
   // +k8s:required
   Tag tag = 1;

@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
@@ -160,6 +161,7 @@ func (s *ServiceImpl) DeleteAtespaceAccessPolicy(ctx context.Context, name strin
 func replaceAccessPolicy(policy *ateapi.AccessPolicy) func(*ateapi.AccessPolicy) error {
 	return func(toUpdate *ateapi.AccessPolicy) error {
 		metadata := toUpdate.GetMetadata()
+		metadata.Annotations = maps.Clone(policy.GetMetadata().GetAnnotations())
 		proto.Reset(toUpdate)
 		proto.Merge(toUpdate, policy)
 		toUpdate.Metadata = metadata

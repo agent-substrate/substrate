@@ -78,6 +78,44 @@ func TestCreateActorTemplate(t *testing.T) {
 	assertAssignedMetadata(t, created.GetMetadata())
 }
 
+// Creating an actor template with metadata.annotations persists them across
+// Create, Get, and List.
+func TestCreateActorTemplateAnnotations(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+
+	annotations := map[string]string{
+		"example.com/owner": "team-a",
+		"example.com/uri":   "spiffe://example.com/agent",
+	}
+	in := templateSpec(as, "tmpl-a")
+	in.Metadata.Annotations = annotations
+	created, err := h.Control.CreateActorTemplate(t.Context(), &ateapi.CreateActorTemplateRequest{ActorTemplate: in})
+	if err != nil {
+		t.Fatalf("CreateActorTemplate: %v", err)
+	}
+	want := createdTemplate(as)
+	want.Metadata.Annotations = annotations
+	if diff := cmp.Diff(want, created, protocmp.Transform(), ignoreCreatedMetadata); diff != "" {
+		t.Errorf("created actor template (-want +got):\n%s", diff)
+	}
+	got, err := h.Control.GetActorTemplate(t.Context(), &ateapi.GetActorTemplateRequest{ActorTemplate: &ateapi.ObjectRef{Atespace: as, Name: "tmpl-a"}})
+	if err != nil {
+		t.Fatalf("GetActorTemplate: %v", err)
+	}
+	if diff := cmp.Diff(created, got, protocmp.Transform()); diff != "" {
+		t.Errorf("GetActorTemplate mismatch (-want +got):\n%s", diff)
+	}
+	list, err := h.Control.ListActorTemplates(t.Context(), &ateapi.ListActorTemplatesRequest{Atespace: as})
+	if err != nil {
+		t.Fatalf("ListActorTemplates: %v", err)
+	}
+	if diff := cmp.Diff([]*ateapi.ActorTemplate{created}, list.GetActorTemplates(), protocmp.Transform()); diff != "" {
+		t.Errorf("ListActorTemplates mismatch (-want +got):\n%s", diff)
+	}
+}
+
 // Creating an actor template for an existing name fails with ALREADY_EXISTS
 // and leaves the existing one unchanged.
 func TestCreateActorTemplate_AlreadyExists(t *testing.T) {

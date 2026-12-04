@@ -19,6 +19,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -264,8 +265,9 @@ func (s *RPCService) UpdateActor(ctx context.Context, req *ateapi.UpdateActorReq
 		if toUpdate.GetMetadata().GetDeleteTime() != nil {
 			return apierror.FailedPrecondition("Actor %s is being deleted", actorRef)
 		}
-		// Status and Metadata are server-owned fields.
+		// Status and metadata timestamps are server-owned fields.
 		status, metadata := toUpdate.GetStatus(), toUpdate.GetMetadata()
+		metadata.Annotations = maps.Clone(inActor.GetMetadata().GetAnnotations())
 		// Whole-object replace: clear first, so a field the client left unset is
 		// cleared rather than kept from the stored actor.
 		// Merge cannot smuggle in unknown fields because validation already rejected them.
