@@ -93,7 +93,7 @@ if [[ "${gateway}" == envoy ]]; then
     exit 1
   fi
   args_lines="$(kubectl "${kubectl_args[@]}" get deployment atenet-egress -o jsonpath='{range .spec.template.spec.containers[?(@.name=="ext-proc")].args[*]}{@}{"\n"}{end}')"
-  if ! grep -qxF "${ca_flag}" <<<"${args_lines}"; then
+  if ! grep -qxF -- "${ca_flag}" <<<"${args_lines}"; then
     flag_index="$(grep -n '^--token-exchange-ca-file=' <<<"${args_lines}" | head -n1 | cut -d: -f1 || true)"
     if [[ -n "${flag_index}" ]]; then
       kubectl "${kubectl_args[@]}" patch deployment atenet-egress --type=json \
