@@ -58,26 +58,17 @@ const (
 	// actor dialed, set on every allowed CONNECT. The outer chain copies it
 	// into UpstreamDynamicPortFilterStateKey for the passthrough chain.
 	EgressDialedPortKey = "dialed_port"
-	// EgressPolicyMetadataNamespace holds the SNI rules returned on CONNECT, as
-	// JSON under EgressPolicyJSONKey: {"rules": [{"pattern": ..., "mode": ...}]},
-	// most specific first.
+	// EgressPolicyMetadataNamespace holds the actor's full egress policy rules as
+	// JSON under EgressPolicyJSONKey:
+	// {"rules": [{"pattern": ..., "protocol": ..., "ports": [...], "any_port": ..., "has_effects": ...}]},
+	// ordered most specific first.
 	EgressPolicyMetadataNamespace = "dev.ate.policy.egress"
 	// EgressPolicyHashFilterStateKey holds the hash the inner listener uses to
-	// find those rules in the egress-policy module's per-thread store.
+	// find the tunnel's policy in the egress-policy module's per-thread store.
 	EgressPolicyHashFilterStateKey = "dev.ate.policy.egress.hash"
-	// EgressPolicyCreatedAtFilterStateKey holds the initial timestamp of the
-	// policy retrieval on the outer CONNECT chain.
-	EgressPolicyCreatedAtFilterStateKey = "dev.ate.egress.policy.created_at"
 	// EgressPolicyJSONKey, under EgressPolicyMetadataNamespace, holds the
-	// JSON-serialized SNI rules.
+	// JSON-serialized egress policy rules.
 	EgressPolicyJSONKey = "policy_json"
-	// EgressSNIRulesKey, under EgressPolicyMetadataNamespace, is the ordered
-	// list of rules; EgressSNIRulePatternKey, EgressSNIRuleModeKey, and
-	// EgressSNIRuleHasEffectsKey are the fields of each.
-	EgressSNIRulesKey          = "rules"
-	EgressSNIRulePatternKey    = "pattern"
-	EgressSNIRuleModeKey       = "mode"
-	EgressSNIRuleHasEffectsKey = "has_effects"
 
 	// EgressFilterChainFilterStateKey holds the egress-policy module's verdict:
 	// the filter chain name the egress manifest's matcher selects on.

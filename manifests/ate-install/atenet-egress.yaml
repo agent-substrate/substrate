@@ -23,7 +23,7 @@
 # by the ext_proc sidecar. Cleartext HTTP and the TLS this gateway terminates
 # are decided per request, on the Host and the port the actor dialed, and the
 # request goes to the Host's name resolved here, on that port. Other TLS is
-# decided at the ClientHello by the SNI rules the sidecar returned on CONNECT,
+# decided at the ClientHello using the policy the sidecar returned on CONNECT,
 # and relayed unread to the resolved SNI. See
 # cmd/atenet/internal/router/README.md.
 apiVersion: v1
@@ -227,8 +227,8 @@ data:
                       omit_empty_values: true
               # The CONNECT leg. The sidecar authenticates the actor from its
               # certificate (see cmd/atenet/internal/router/egress) and returns
-              # the SNI rules in dev.ate.policy.egress and the dialed port in
-              # dev.ate.egress. Fails closed if the router is down.
+              # the full egress policy in dev.ate.policy.egress and the dialed port
+              # in dev.ate.egress. Fails closed if the router is down.
               - name: envoy.filters.http.ext_proc
                 typed_config:
                   "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
@@ -303,14 +303,6 @@ data:
                       text_format_source:
                         inline_string: "%FILTER_STATE(dev.ate.policy.egress.hash.not_shared:PLAIN)%"
                       omit_empty_values: true
-                  # Store initial Unix epoch timestamp (seconds) of the policy retrieval. Does not affect pool selection.
-                  - object_key: dev.ate.egress.policy.created_at
-                    factory_key: envoy.string
-                    skip_if_empty: true
-                    shared_with_upstream: ONCE
-                    format_string:
-                      text_format_source:
-                        inline_string: "%EMIT_TIME(%s)%"
               - name: envoy.filters.http.router
                 typed_config:
                   "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
@@ -333,9 +325,11 @@ data:
       #
       # The two HTTP chains are named so ext_proc can tell them apart
       # (xds.filter_chain_name; the names must match
-      # cmd/atenet/internal/router/extproc/dispatch.go), and each runs the
-      # policy ext_proc on every request. They also carry an
-      # #ATE_MITM_EXTPROC_FILTER marker, with a matching
+      # cmd/atenet/internal/router/extproc/dispatch.go). egress_cleartext runs
+      # ext_proc on every request; egress_tls_mitm evaluates effect-free https
+      # rules locally in envoy_substrate_egress_pep while cached and falls
+      # through to ext_proc on cache miss, upgrades, has_effects, or
+      # SNI/:authority mismatch. They also carry an #ATE_MITM_EXTPROC_FILTER marker, with a matching
       # #ATE_MITM_EXTPROC_CLUSTER in the cluster list: inert comments until
       # ate-setup is run with
       # --experimental-additional-egress-extproc-service, which replaces each
@@ -674,12 +668,6 @@ data:
                                   dynamic_module_config:
                                     name: envoy_substrate_egress_policy
                                   filter_name: envoy_substrate_egress_policy_store
-              - name: envoy.filters.http.dynamic_modules
-                typed_config:
-                  "@type": type.googleapis.com/envoy.extensions.filters.http.dynamic_modules.v3.DynamicModuleFilter
-                  dynamic_module_config:
-                    name: envoy_substrate_egress_policy
-                  filter_name: envoy_substrate_egress_policy_refresh
               # Envoy dials a port written in the Host unless the name to dial
               # comes from filter state too, so the name the request was
               # decided on goes there. Must stay after ext_proc.

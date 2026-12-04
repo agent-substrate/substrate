@@ -17,7 +17,6 @@ package egress
 import (
 	"context"
 	"maps"
-	"slices"
 	"testing"
 	"time"
 
@@ -182,17 +181,18 @@ func TestRequestLegReturnsPolicyMetadataOnlyOnMITM(t *testing.T) {
 
 	res, err := h.HandleRequestHeaders(context.Background(), innerMetadata(extproc.EgressTLSMITMFilterChainName, "GET", "api.example.com", nil))
 	wantDial(t, res, err, extproc.EgressDialName)
-	want := []egresspolicy.SNIRule{
-		{Pattern: "api.example.com", Mode: egresspolicy.SNIModeMITM},
-		{Pattern: "auth.example.com", Mode: egresspolicy.SNIModeMITM, HasEffects: true},
-		{Pattern: "foo.bar.com", Mode: egresspolicy.SNIModePassthrough},
-		{Pattern: "*.example.org", Mode: egresspolicy.SNIModeMITM},
+	want := []egresspolicy.Rule{
+		{Pattern: "api.example.com", Protocol: egresspolicy.ProtocolHTTP, Ports: []uint16{80}},
+		{Pattern: "api.example.com", Protocol: egresspolicy.ProtocolHTTPS, Ports: []uint16{443}},
+		{Pattern: "auth.example.com", Protocol: egresspolicy.ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
+		{Pattern: "foo.bar.com", Protocol: egresspolicy.ProtocolTLSPassthrough, Ports: []uint16{443}},
+		{Pattern: "*.example.org", Protocol: egresspolicy.ProtocolHTTPS, Ports: []uint16{443}},
 	}
-	if got := sniRulesOf(t, res); !slices.Equal(got, want) {
-		t.Errorf("SNI rules = %v, want %v", got, want)
+	if got := policyRulesOf(t, res); !equalPolicyRules(got, want) {
+		t.Errorf("policy rules = %+v, want %+v", got, want)
 	}
 
-	// Plain HTTP chain does not consume SNI rules metadata, so it must be omitted.
+	// Plain HTTP chain does not consume policy metadata, so it must be omitted.
 	cleartextRes, err := h.HandleRequestHeaders(context.Background(), innerMetadata(extproc.EgressCleartextFilterChainName, "GET", "api.example.com", nil))
 	wantDial(t, cleartextRes, err, extproc.EgressDialName)
 	if _, ok := cleartextRes.DynamicMetadata.GetFields()[extproc.EgressPolicyMetadataNamespace]; ok {

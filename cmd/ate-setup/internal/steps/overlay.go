@@ -819,7 +819,7 @@ func (e *Env) applyAtenetEgress(ctx context.Context, providers []config.Credenti
 		return err
 	}
 
-	if running && (e.Cfg.AdditionalEgressExtprocService != "" || len(providers) > 0) {
+	if running && (e.Cfg.AdditionalEgressExtprocService != "" || len(providers) > 0 || e.Cfg.EgressPEPCacheTTLSet) {
 		if err := e.Kube.RolloutRestartDeployment(ctx, e.Namespace(), "atenet-egress", time.Now()); err != nil {
 			return err
 		}

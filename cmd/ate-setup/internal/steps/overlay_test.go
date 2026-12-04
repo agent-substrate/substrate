@@ -40,6 +40,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	k8stesting "k8s.io/client-go/testing"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 	"sigs.k8s.io/yaml"
 
@@ -1666,6 +1667,68 @@ func TestPatchAtenetEgressPEPCacheTTL(t *testing.T) {
 			wantLine := fmt.Sprintf(`value: '%s'`, tc.wantValue)
 			if !strings.Contains(string(patched), wantLine) {
 				t.Errorf("patched manifest missing %q", wantLine)
+			}
+		})
+	}
+}
+
+func TestApplyAtenetEgressRestartsOnPEPCacheTTL(t *testing.T) {
+	const digest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	for _, tc := range []struct {
+		name        string
+		ttlSet      bool
+		wantRestart bool
+	}{
+		{name: "restarts when PEP cache TTL set", ttlSet: true, wantRestart: true},
+		{name: "no restart when unset", ttlSet: false, wantRestart: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			egress := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: NamespaceAteSystem,
+					Name:      "atenet-egress",
+				},
+			}
+			cs := fake.NewClientset(egress)
+			cs.Fake.Resources = []*metav1.APIResourceList{
+				{
+					GroupVersion: "v1",
+					APIResources: []metav1.APIResource{
+						{Name: "serviceaccounts", Kind: "ServiceAccount", Namespaced: true},
+						{Name: "configmaps", Kind: "ConfigMap", Namespaced: true},
+						{Name: "services", Kind: "Service", Namespaced: true},
+					},
+				},
+				{
+					GroupVersion: "apps/v1",
+					APIResources: []metav1.APIResource{
+						{Name: "deployments", Kind: "Deployment", Namespaced: true},
+					},
+				},
+			}
+			dc := dynamicfake.NewSimpleDynamicClient(clientgoscheme.Scheme)
+			dc.PrependReactor("patch", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, nil
+			})
+			e := &Env{
+				Cfg: &config.Config{
+					Root:                 repoRoot(t),
+					Router:               config.RouterEnvoy,
+					Images:               src,
+					EgressPEPCacheTTL:    0,
+					EgressPEPCacheTTLSet: tc.ttlSet,
+				},
+				Kube: kube.NewFromClients(nil, cs, dc, cs.Discovery()),
+				resolver: images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+					return digest, nil
+				}),
+			}
+			if err := e.applyAtenetEgress(t.Context(), nil); err != nil {
+				t.Fatalf("applyAtenetEgress() error = %v", err)
+			}
+			if got := restartedAt(t, e, "deployment", "atenet-egress"); got != tc.wantRestart {
+				t.Errorf("restartedAt(atenet-egress) = %v, want %v", got, tc.wantRestart)
 			}
 		})
 	}

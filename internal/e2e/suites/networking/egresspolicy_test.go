@@ -365,6 +365,9 @@ func TestActorEgressHTTPSHostMismatchMITM(t *testing.T) {
 	if !dataplane.IsEgressPolicyDenied(status, string(body)) {
 		t.Fatalf("fetch of %s with Host foo.bar.com returned HTTP %d, want an egress-policy denial; body: %s", mitmURL, status, body)
 	}
+	if strings.Contains(string(body), "CONNECT egress is not supported") {
+		t.Fatalf("fetch of %s returned local CONNECT rejection instead of ext_proc Host mismatch denial: %s", mitmURL, body)
+	}
 
 	afterScrape, err := dataplane.ScrapeMetrics(ctx)
 	if err != nil {
@@ -379,9 +382,6 @@ func TestActorEgressHTTPSHostMismatchMITM(t *testing.T) {
 	}
 	if requestStatsDiff.MitmExtProcCalls < 1 {
 		t.Fatalf("MITM ext_proc streams_started incremented by %d, want >= 1", requestStatsDiff.MitmExtProcCalls)
-	}
-	if requestStatsDiff.EgressPolicyRejected != 0 {
-		t.Fatalf("ate_egress.rejected incremented by %d, want 0 (mismatch defers to ext_proc)", requestStatsDiff.EgressPolicyRejected)
 	}
 }
 
@@ -428,8 +428,10 @@ func TestEgressStalePolicyWithNoPolicyChange(t *testing.T) {
 		t.Fatalf("fresh policy stats = %+v, want cache_hit >= %d and allowed >= %d", requestStatsDiff, burst, burst)
 	}
 
-	// Default cache_ttl in egress-policy-pep is 5s; poll until a request on the
-	// reused connection sees a stale cache entry and calls ext_proc.
+	// Default cache_ttl in envoy_substrate_egress_pep is 5s; wait at least 5s so
+	// concurrent suites cannot satisfy the miss/ext_proc poll before this actor's
+	// cached policy expires.
+	policyWarmedAt := time.Now()
 	deadline := time.Now().Add(15 * time.Second)
 	var afterStaleScrape string
 	prevScrape := afterFirstScrape
@@ -443,7 +445,9 @@ func TestEgressStalePolicyWithNoPolicyChange(t *testing.T) {
 			t.Fatalf("scraping egress Envoy metrics after stale request: %v", err)
 		}
 		requestStatsDiff = dataplane.EgressRequestStats(prevScrape, afterStaleScrape)
-		if requestStatsDiff.EgressPolicyMisses >= 1 && requestStatsDiff.MitmExtProcCalls >= 1 {
+		if time.Since(policyWarmedAt) >= 5*time.Second &&
+			requestStatsDiff.EgressPolicyMisses >= 1 &&
+			requestStatsDiff.MitmExtProcCalls >= 1 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -512,13 +516,21 @@ func TestActorEgressPolicyChangeToDenyAfterCacheExpiry(t *testing.T) {
 		t.Fatalf("fresh policy stats = %+v, want cache_hit >= %d and allowed >= %d", requestStatsDiff, burst, burst)
 	}
 
-	e2e.EnsureEgressPolicy(t, ctx, e2e.GetClients(), actorRef.ToObjectRef(), e2e.EgressAllowHTTPS("foo.bar.baz"))
+	// Keep DNS authorized so the test verifies the gateway policy denial, not an atunnel NXDOMAIN.
+	e2e.EnsureEgressPolicy(
+		t, ctx, e2e.GetClients(), actorRef.ToObjectRef(),
+		e2e.EgressAllowHTTP(mitm.SvcName(), mitm.SvcName()+".cluster.local"),
+		e2e.EgressAllowHTTPS("foo.bar.baz"),
+	)
 
 	// Poll until the cached policy expires on both Envoy (5s) and ext_proc (10s)
 	// and the updated policy denies the request.
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		status, body := fetchThroughEgressActorUntil(t, ctx, router, actorRef, mitmURL, notTransient)
+		if isDeniedLookup(string(body), mitm.SvcName()) {
+			t.Fatalf("fetch of %s failed DNS lookup instead of gateway policy denial: %s", mitmURL, body)
+		}
 		if dataplane.IsEgressPolicyDenied(status, string(body)) {
 			break
 		}
@@ -542,8 +554,8 @@ func TestActorEgressPolicyChangeToDenyAfterCacheExpiry(t *testing.T) {
 
 // TestActorEgressPolicyChangeToStillAllowAfterCacheExpiry verifies that when
 // an actor's policy changes on an active connection (while still allowing the
-// destination), Envoy detects the hash change on cache expiry and keeps
-// routing subsequent requests on that connection through ext_proc.
+// destination), Envoy updates the actor's cached policy after cache expiry and
+// resumes local PEP enforcement on subsequent requests under the new policy.
 func TestActorEgressPolicyChangeToStillAllowAfterCacheExpiry(t *testing.T) {
 	ctx := context.Background()
 	dataplane := e2e.CurrentAtenetDataplane()
@@ -590,25 +602,43 @@ func TestActorEgressPolicyChangeToStillAllowAfterCacheExpiry(t *testing.T) {
 	)
 
 	// Poll until the cached policy expires on both Envoy (5s) and ext_proc (10s)
-	// and policy_refresh_filter records the policy hash change.
+	// and policy_store_filter records the actor policy update.
+	var afterUpdateScrape string
 	deadline := time.Now().Add(20 * time.Second)
 	for {
 		status, body := fetchThroughEgressActorUntil(t, ctx, router, actorRef, mitmURL, reached)
 		if status != http.StatusOK {
 			t.Fatalf("fetch of %s after policy change returned HTTP %d, want 200; body: %s", mitmURL, status, body)
 		}
-		afterExpiredScrape, err := dataplane.ScrapeMetrics(ctx)
+		var err error
+		afterUpdateScrape, err = dataplane.ScrapeMetrics(ctx)
 		if err != nil {
 			t.Fatalf("scraping egress Envoy metrics after cache expiry: %v", err)
 		}
-		requestStatsDiff = dataplane.EgressRequestStats(afterFirstScrape, afterExpiredScrape)
-		if requestStatsDiff.EgressPolicyChangeForActiveConnection >= 1 && requestStatsDiff.MitmExtProcCalls >= 1 {
+		requestStatsDiff = dataplane.EgressRequestStats(afterFirstScrape, afterUpdateScrape)
+		if requestStatsDiff.EgressPolicyUpdated >= 1 && requestStatsDiff.MitmExtProcCalls >= 1 {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for policy_change_for_active_connection; last stats diff = %+v", requestStatsDiff)
+			t.Fatalf("timed out waiting for policy_updated; last stats diff = %+v", requestStatsDiff)
 		}
 		time.Sleep(500 * time.Millisecond)
+	}
+
+	// Verify local enforcement resumes on the active connection under the refreshed policy.
+	for i := range burst {
+		status, body := fetchThroughEgressActorUntil(t, ctx, router, actorRef, mitmURL, reached)
+		if status != http.StatusOK {
+			t.Fatalf("refreshed fetch %d of %s returned HTTP %d, want 200; body: %s", i, mitmURL, status, body)
+		}
+	}
+	afterBurstScrape, err := dataplane.ScrapeMetrics(ctx)
+	if err != nil {
+		t.Fatalf("scraping egress Envoy metrics after refreshed burst: %v", err)
+	}
+	burstDiff := dataplane.EgressRequestStats(afterUpdateScrape, afterBurstScrape)
+	if burstDiff.EgressPolicyHits < burst || burstDiff.EgressPolicyAllowed < burst {
+		t.Fatalf("refreshed policy stats = %+v, want cache_hit >= %d and allowed >= %d", burstDiff, burst, burst)
 	}
 }
 

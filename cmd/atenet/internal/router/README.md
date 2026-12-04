@@ -75,7 +75,7 @@ name (`xds.filter_chain_name`) tells the handler which leg it is on:
 | --- | --- | --- | --- |
 | `egress` | outer CONNECT | actor certificate, the `IP:port` the actor dialed | per TCP connection: identity, and that the actor has a policy with rules |
 | `egress_cleartext` | HTTP the actor sent in the clear | `Host`, method, headers, the dialed `IP:port` | **every request**, the `http` rules |
-| `egress_tls_mitm` | TLS the gateway terminated | same as cleartext, plus the connection's SNI | **every request**, the `https` rules |
+| `egress_tls_mitm` | TLS the gateway terminated | same as cleartext, plus the connection's SNI | cached effect-free `https` rules locally in `envoy_substrate_egress_pep`, or via `ext_proc` on cache miss, upgrades, `has_effects`, or SNI/`:authority` mismatch |
 
 A request leg decides the request on its `Host`, a DNS name or an IP literal,
 and the port the actor dialed: the `http` rules on the cleartext chain, the
@@ -95,16 +95,17 @@ the request legs match `ports` against it; a dataplane that does not share it
 gets no port enforcement.
 
 The CONNECT leg decides per connection: it refuses an actor without a policy
-with rules. For the rest it hashes the policy's SNI rules for the destination
-port, stores them in the thread-local store under that hash, and hands the
-inner listener the port the actor dialed, as `envoy.upstream.dynamic_port`,
-and the hash, as `dev.ate.policy.egress.hash`. At the ClientHello the
-egress-policy module reads the hash, fetches the rules from the thread-local
-store, and picks the chain: `egress_tls_mitm` under an `https`
-rule, `egress_passthrough` under a `tls_passthrough` rule, and `denied`, which
-matches no chain and closes the connection, when neither covers the SNI. The
-passthrough chain resolves the SNI and relays the bytes to it on the dialed
-port; the address the actor dialed plays no part (see
+with rules. For the rest it hashes the full compiled policy across all protocols
+and ports, stores it in the thread-local store under that hash and by actor
+identity, and hands the inner listener the port the actor dialed as
+`envoy.upstream.dynamic_port` and the hash as `dev.ate.policy.egress.hash`. At
+the ClientHello the egress-policy module reads the hash and the dialed port from
+`dev.ate.connect.authority`, fetches the policy from the thread-local store, and
+picks the chain: `egress_tls_mitm` under an `https` rule for that port,
+`egress_passthrough` under a `tls_passthrough` rule for that port, and `denied`,
+which matches no chain and closes the connection, when neither covers the SNI
+and dialed port. The passthrough chain resolves the SNI and relays the bytes to
+it on the dialed port; the address the actor dialed plays no part (see
 `docs/guides/egress-traffic.md`).
 
 Identity on the request legs is `dev.ate.actor.identity`, the actor's SPIFFE
@@ -116,13 +117,17 @@ when all three match, and no tunnel inherits another's identity, authority or
 rules. Nothing inside the
 tunnel can write any of this; a callout without an identity is refused.
 
-Policies are read through a per-actor cache (`--egress-policy-cache-ttl`, 10s
-by default; 0 disables it). The TTL is exactly how stale a decision can be: a
-create, update or delete is visible to new requests within one TTL, and a
-deleted policy becomes a deny. Entries are keyed by atespace and actor name,
-so an actor recreated under the same name is decided with its predecessor's
-policy until the entry expires. Every policy denial answers a fixed
-`egress denied` body; the reason is in the sidecar's log.
+Policies are read through a per-actor cache in the ext_proc server
+(`--egress-policy-cache-ttl`, 10s by default; 0 disables it), and Envoy's
+`envoy_substrate_egress_pep` filter caches effect-free `https` decisions
+per actor on `egress_tls_mitm` (`--egress-pep-cache-ttl` in `ate-setup`, 5s by
+default; 0s disables it). A policy create, update or delete is visible within
+the ext_proc TTL on cleartext HTTP and CONNECT handshakes, and within the
+combined TTL (`go_ttl + pep_cache_ttl`, 15s by default) on reused `egress_tls_mitm`
+connections. Entries are keyed by atespace and actor name, so an actor
+recreated under the same name is decided with its predecessor's policy until
+both entries expire. Every policy denial answers a fixed `egress denied` body;
+the reason is in the sidecar's log.
 
 Credential injection (`replace_headers`) runs on both request legs: a header
 the request carries is replaced with the credential from the provider, and a
@@ -140,8 +145,8 @@ keys only the router's generated Envoy config reads, which stay in `xds.go`.
 | `dev.ate.target.actor` | ingress | carries the actor routing target across CONNECT re-entry |
 | `dev.ate.connect.authority` | ingress, egress | carries the outer CONNECT authority across re-entry: target-port selection on ingress, the dialed port the request legs match `ports` against on egress |
 | `dev.ate.actor.identity` | egress | carries the authenticated actor identity to the policy ext_proc, the logs and additional ext_proc services |
-| `dev.ate.policy.egress` | egress | dynamic metadata: the CONNECT leg's SNI rules for the dialed port, which the egress-policy module stores by hash |
-| `dev.ate.policy.egress.hash` | egress | filter state: the hash the inner listener looks those SNI rules up by |
+| `dev.ate.policy.egress` | egress | dynamic metadata: the full compiled policy across protocols and ports, which the egress-policy module interns by hash and caches by actor identity |
+| `dev.ate.policy.egress.hash` | egress | filter state: the hash the inner listener looks that policy up by |
 | `dev.ate.egress:dialed_port` | egress | dynamic metadata: the CONNECT leg's answer, the port the passthrough chain dials the resolved SNI on |
 | `dev.ate.egress:dial` | egress | dynamic metadata: a request leg's answer, `name`, which picks the route |
 | `dev.ate.egress:host` | egress | dynamic metadata: the name the request was decided on, which the forward proxy dials on the port the actor dialed |

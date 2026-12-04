@@ -21,6 +21,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -360,23 +361,30 @@ func dialedPortOf(res extproc.Result) string {
 	return res.DynamicMetadata.GetFields()[extproc.EgressMetadataNamespace].GetStructValue().GetFields()[extproc.EgressDialedPortKey].GetStringValue()
 }
 
-// The CONNECT opens for any policy with rules and returns the https and
-// tls_passthrough SNI rules for the dialed port, most specific first.
+// The CONNECT opens for any policy with rules and returns the full egress
+// policy across all protocols and ports, most specific first.
 func TestConnectLegOpensForAnyRules(t *testing.T) {
 	ca := newTestCA(t, "actor-identity-ca")
 	leaf := ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", actorCertOptions{})
 
-	mitm := func(patterns ...string) []egresspolicy.SNIRule {
-		rules := make([]egresspolicy.SNIRule, len(patterns))
+	http := func(ports []uint16, patterns ...string) []egresspolicy.Rule {
+		rules := make([]egresspolicy.Rule, len(patterns))
 		for i, p := range patterns {
-			rules[i] = egresspolicy.SNIRule{Pattern: p, Mode: egresspolicy.SNIModeMITM}
+			rules[i] = egresspolicy.Rule{Pattern: p, Protocol: egresspolicy.ProtocolHTTP, Ports: ports}
 		}
 		return rules
 	}
-	passthrough := func(patterns ...string) []egresspolicy.SNIRule {
-		rules := make([]egresspolicy.SNIRule, len(patterns))
+	mitm := func(ports []uint16, patterns ...string) []egresspolicy.Rule {
+		rules := make([]egresspolicy.Rule, len(patterns))
 		for i, p := range patterns {
-			rules[i] = egresspolicy.SNIRule{Pattern: p, Mode: egresspolicy.SNIModePassthrough}
+			rules[i] = egresspolicy.Rule{Pattern: p, Protocol: egresspolicy.ProtocolHTTPS, Ports: ports}
+		}
+		return rules
+	}
+	passthrough := func(ports []uint16, patterns ...string) []egresspolicy.Rule {
+		rules := make([]egresspolicy.Rule, len(patterns))
+		for i, p := range patterns {
+			rules[i] = egresspolicy.Rule{Pattern: p, Protocol: egresspolicy.ProtocolTLSPassthrough, Ports: ports}
 		}
 		return rules
 	}
@@ -385,33 +393,41 @@ func TestConnectLegOpensForAnyRules(t *testing.T) {
 		policy *ateapi.EgressPolicy
 		// dialed is the CONNECT authority; port 443 unless set.
 		dialed string
-		want   []egresspolicy.SNIRule
+		want   []egresspolicy.Rule
 	}{
-		{name: "http", policy: httpPolicy("api.example.com")},
-		{name: "https", policy: httpsPolicy("api.example.com"), want: mitm("api.example.com")},
-		{name: "tls passthrough", policy: passthroughPolicy(ports(443), "*"), want: passthrough("*")},
-		{name: "allow all", policy: allowAllPolicy(), want: mitm("*")},
+		{name: "http", policy: httpPolicy("api.example.com"), want: http([]uint16{80}, "api.example.com")},
+		{name: "https", policy: httpsPolicy("api.example.com"), want: mitm([]uint16{443}, "api.example.com")},
+		{name: "tls passthrough", policy: passthroughPolicy(ports(443), "*"), want: passthrough([]uint16{443}, "*")},
 		{
-			name: "https and tls passthrough rules, most specific first",
+			name:   "allow all",
+			policy: allowAllPolicy(),
+			want: []egresspolicy.Rule{
+				{Pattern: "*", Protocol: egresspolicy.ProtocolHTTPS, Ports: []uint16{443}},
+				{Pattern: "*", Protocol: egresspolicy.ProtocolHTTP, AnyPort: true},
+			},
+		},
+		{
+			name: "all protocols and ports, most specific first",
 			policy: combined(
 				httpsPolicy("*.example.org", "api.example.com"),
 				httpPolicy("plain.example.com"),
 				passthroughPolicy(ports(443), "foo.bar.com"),
 			),
-			want: []egresspolicy.SNIRule{
-				{Pattern: "api.example.com", Mode: egresspolicy.SNIModeMITM},
-				{Pattern: "foo.bar.com", Mode: egresspolicy.SNIModePassthrough},
-				{Pattern: "*.example.org", Mode: egresspolicy.SNIModeMITM},
+			want: []egresspolicy.Rule{
+				{Pattern: "api.example.com", Protocol: egresspolicy.ProtocolHTTPS, Ports: []uint16{443}},
+				{Pattern: "plain.example.com", Protocol: egresspolicy.ProtocolHTTP, Ports: []uint16{80}},
+				{Pattern: "foo.bar.com", Protocol: egresspolicy.ProtocolTLSPassthrough, Ports: []uint16{443}},
+				{Pattern: "*.example.org", Protocol: egresspolicy.ProtocolHTTPS, Ports: []uint16{443}},
 			},
 		},
-		{name: "https rule on another port", policy: httpsPolicy("api.example.com"), dialed: "93.184.216.34:8443"},
-		{name: "https rule on the dialed port", policy: httpsPolicyOnPorts(ports(8443), "api.example.com"), dialed: "93.184.216.34:8443", want: mitm("api.example.com")},
+		{name: "https rule on another port still included", policy: httpsPolicy("api.example.com"), dialed: "93.184.216.34:8443", want: mitm([]uint16{443}, "api.example.com")},
+		{name: "https rule on the dialed port", policy: httpsPolicyOnPorts(ports(8443), "api.example.com"), dialed: "93.184.216.34:8443", want: mitm([]uint16{8443}, "api.example.com")},
 		{
 			name:   "https rule with effects",
 			policy: combined(credentialInjectionPolicySample("api.example.com"), httpsPolicy("plain.example.com")),
-			want: []egresspolicy.SNIRule{
-				{Pattern: "api.example.com", Mode: egresspolicy.SNIModeMITM, HasEffects: true},
-				{Pattern: "plain.example.com", Mode: egresspolicy.SNIModeMITM, HasEffects: false},
+			want: []egresspolicy.Rule{
+				{Pattern: "api.example.com", Protocol: egresspolicy.ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
+				{Pattern: "plain.example.com", Protocol: egresspolicy.ProtocolHTTPS, Ports: []uint16{443}, HasEffects: false},
 			},
 		},
 	}
@@ -432,15 +448,36 @@ func TestConnectLegOpensForAnyRules(t *testing.T) {
 			if got := dialedPortOf(res); got != wantPort {
 				t.Errorf("dialed port = %q, want %q", got, wantPort)
 			}
-			if got := sniRulesOf(t, res); !slices.Equal(got, tc.want) {
-				t.Errorf("SNI rules = %v, want %v", got, tc.want)
+			if got := policyRulesOf(t, res); !equalPolicyRules(got, tc.want) {
+				t.Errorf("policy rules = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
 }
 
-// sniRulesOf reads the SNI rules from a CONNECT result.
-func sniRulesOf(t *testing.T, res extproc.Result) []egresspolicy.SNIRule {
+func TestMetadataAnswerWithRulesEmptySlice(t *testing.T) {
+	md, err := metadataAnswerWithRules(map[string]string{extproc.EgressDialedPortKey: "443"}, nil)
+	if err != nil {
+		t.Fatalf("metadataAnswerWithRules(nil) error = %v", err)
+	}
+	got := md.GetFields()[extproc.EgressPolicyMetadataNamespace].GetStructValue().GetFields()[extproc.EgressPolicyJSONKey].GetStringValue()
+	if got != `{"rules":[]}` {
+		t.Errorf("empty rules JSON = %q, want %q", got, `{"rules":[]}`)
+	}
+}
+
+func equalPolicyRules(a, b []egresspolicy.Rule) bool {
+	return slices.EqualFunc(a, b, func(x, y egresspolicy.Rule) bool {
+		return x.Pattern == y.Pattern &&
+			x.Protocol == y.Protocol &&
+			x.AnyPort == y.AnyPort &&
+			x.HasEffects == y.HasEffects &&
+			slices.Equal(x.Ports, y.Ports)
+	})
+}
+
+// policyRulesOf reads the serialized policy rules from a CONNECT or MITM result.
+func policyRulesOf(t *testing.T, res extproc.Result) []egresspolicy.Rule {
 	t.Helper()
 	nsStruct := res.DynamicMetadata.GetFields()[extproc.EgressPolicyMetadataNamespace].GetStructValue()
 	if nsStruct == nil {
@@ -450,24 +487,14 @@ func sniRulesOf(t *testing.T, res extproc.Result) []egresspolicy.SNIRule {
 	if policyJSON == "" {
 		t.Fatalf("missing %q string in %q DynamicMetadata", extproc.EgressPolicyJSONKey, extproc.EgressPolicyMetadataNamespace)
 	}
-	var policyStruct structpb.Struct
-	if err := policyStruct.UnmarshalJSON([]byte(policyJSON)); err != nil {
+	var payload policyJSONPayload
+	if err := json.Unmarshal([]byte(policyJSON), &payload); err != nil {
 		t.Fatalf("unmarshaling %q in %q DynamicMetadata: %v", extproc.EgressPolicyJSONKey, extproc.EgressPolicyMetadataNamespace, err)
 	}
-	listVal := policyStruct.GetFields()[extproc.EgressSNIRulesKey].GetListValue()
-	if listVal == nil {
-		t.Fatalf("missing %q list in %q DynamicMetadata", extproc.EgressSNIRulesKey, extproc.EgressPolicyMetadataNamespace)
+	if payload.Rules == nil {
+		t.Fatalf("rules in %q is null or missing, want JSON array: %s", extproc.EgressPolicyJSONKey, policyJSON)
 	}
-	out := make([]egresspolicy.SNIRule, len(listVal.GetValues()))
-	for i, v := range listVal.GetValues() {
-		fields := v.GetStructValue().GetFields()
-		out[i] = egresspolicy.SNIRule{
-			Pattern:    fields[extproc.EgressSNIRulePatternKey].GetStringValue(),
-			Mode:       egresspolicy.SNIMode(fields[extproc.EgressSNIRuleModeKey].GetStringValue()),
-			HasEffects: fields[extproc.EgressSNIRuleHasEffectsKey].GetBoolValue(),
-		}
-	}
-	return out
+	return payload.Rules
 }
 
 // A callout with no filter chain name gets the same answer: the tunnel opens,

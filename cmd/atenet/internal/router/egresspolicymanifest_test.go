@@ -631,8 +631,8 @@ func TestEgressManifestsInnerListenerSelectsOnTheModuleVerdict(t *testing.T) {
 
 // The outer ext_proc must accept dev.ate.policy.egress, and the outer chain
 // must copy the policy's hash after ext_proc into filter state shared with the
-// inner listener, where the module looks the rules up by it.
-func TestEgressManifestsConnectLegHandsTheSNIRulesHashToTheInnerListener(t *testing.T) {
+// inner listener, where the module looks the policy up by it.
+func TestEgressManifestsConnectLegHandsThePolicyHashToTheInnerListener(t *testing.T) {
 	tree := bootstrapTree(t)
 	outer := outerChain(t, tree)
 	cfg, extProcAt, filters := extProcOf(outer)
@@ -642,6 +642,21 @@ func TestEgressManifestsConnectLegHandsTheSNIRulesHashToTheInnerListener(t *test
 	admitted := strs(child(child(cfg, "metadata_options"), "receiving_namespaces"), "untyped")
 	if !slices.Contains(admitted, extproc.EgressPolicyMetadataNamespace) {
 		t.Errorf("the CONNECT leg's ext_proc does not admit dynamic metadata in %q; the egress rules would be dropped and every ClientHello denied", extproc.EgressPolicyMetadataNamespace)
+	}
+
+	storeAt := -1
+	for i, f := range filters {
+		if str(f, "name") == "envoy.filters.http.dynamic_modules" &&
+			str(child(f, "typed_config"), "filter_name") == "envoy_substrate_egress_policy_store" {
+			storeAt = i
+			break
+		}
+	}
+	if storeAt < 0 {
+		t.Fatalf("outer chain %q has no envoy_substrate_egress_policy_store filter", extproc.EgressFilterChainName)
+	}
+	if storeAt <= extProcAt {
+		t.Errorf("outer chain %q runs envoy_substrate_egress_policy_store at [%d], want after ext_proc at [%d]", extproc.EgressFilterChainName, storeAt, extProcAt)
 	}
 
 	writers := filterStateWriters(tree, extproc.EgressPolicyHashFilterStateKey)
@@ -678,7 +693,6 @@ func TestEgressManifestsConnectLegHandsTheSNIRulesHashToTheInnerListener(t *test
 		extproc.ConnectAuthorityFilterStateKey,
 		extproc.UpstreamDynamicPortFilterStateKey,
 		extproc.EgressPolicyHashFilterStateKey,
-		extproc.EgressPolicyCreatedAtFilterStateKey,
 	}
 	if !slices.Equal(gotKeys, wantKeys) {
 		t.Errorf("outer chain set_filter_state actions write keys %v, want %v", gotKeys, wantKeys)
@@ -707,8 +721,8 @@ func TestEgressManifestsConnectLegHandsTheSNIRulesHashToTheInnerListener(t *test
 	if at < 0 {
 		t.Fatalf("the writer of %s is not on the outer chain, where the answer is", extproc.EgressPolicyHashFilterStateKey)
 	}
-	if at < extProcAt {
-		t.Errorf("%s is set at http_filters[%d], before ext_proc at [%d]; the metadata it reads does not exist yet", extproc.EgressPolicyHashFilterStateKey, at, extProcAt)
+	if at <= storeAt {
+		t.Errorf("%s is set at http_filters[%d], before envoy_substrate_egress_policy_store at [%d]; the not_shared hash filter state does not exist yet", extproc.EgressPolicyHashFilterStateKey, at, storeAt)
 	}
 	format := child(entry, "format_string")
 	if got := str(child(format, "text_format_source"), "inline_string"); got != extproc.EgressPolicyHashFormat {
@@ -914,27 +928,31 @@ func TestEgressManifestsMITMLegRefreshesEgressPolicy(t *testing.T) {
 	if !slices.Contains(admitted, extproc.EgressPolicyMetadataNamespace) {
 		t.Errorf("chain %q ext_proc does not admit dynamic metadata in %q", extproc.EgressTLSMITMFilterChainName, extproc.EgressPolicyMetadataNamespace)
 	}
-	storeAt, refreshAt := -1, -1
+	storeAt := -1
 	for i, f := range filters {
-		switch str(f, "name") {
-		case compositeFilter:
-			for _, m := range list(child(child(child(f, "typed_config"), "matcher"), "matcher_list"), "matchers") {
-				inner := child(child(child(child(m, "on_match"), "action"), "typed_config"), "typed_config")
-				if str(inner, "name") == "envoy.filters.http.dynamic_modules" &&
-					str(child(inner, "typed_config"), "filter_name") == "envoy_substrate_egress_policy_store" {
-					storeAt = i
+		if str(f, "name") != compositeFilter {
+			continue
+		}
+		matchers := list(child(child(child(f, "typed_config"), "matcher"), "matcher_list"), "matchers")
+		for _, m := range matchers {
+			inner := child(child(child(child(m, "on_match"), "action"), "typed_config"), "typed_config")
+			if str(inner, "name") == "envoy.filters.http.dynamic_modules" &&
+				str(child(inner, "typed_config"), "filter_name") == "envoy_substrate_egress_policy_store" {
+				if len(matchers) != 1 {
+					t.Fatalf("chain %q policy_store composite filter has %d matchers, want 1", extproc.EgressTLSMITMFilterChainName, len(matchers))
 				}
-			}
-		case "envoy.filters.http.dynamic_modules":
-			if str(child(f, "typed_config"), "filter_name") == "envoy_substrate_egress_policy_refresh" {
-				refreshAt = i
+				single := child(child(child(m, "predicate"), "not_matcher"), "single_predicate")
+				if got := str(child(child(single, "input"), "typed_config"), "key"); got != "dev.ate.policy.egress.skip_callout" {
+					t.Errorf("chain %q policy_store composite matcher keys on filter state %q, want %q", extproc.EgressTLSMITMFilterChainName, got, "dev.ate.policy.egress.skip_callout")
+				}
+				if got := str(child(single, "value_match"), "exact"); got != "true" {
+					t.Errorf("chain %q policy_store composite matcher value_match.exact = %q, want %q", extproc.EgressTLSMITMFilterChainName, got, "true")
+				}
+				storeAt = i
 			}
 		}
 	}
 	if storeAt <= extProcAt {
 		t.Errorf("chain %q runs envoy_substrate_egress_policy_store at [%d], want after ext_proc at [%d]", extproc.EgressTLSMITMFilterChainName, storeAt, extProcAt)
-	}
-	if refreshAt <= storeAt {
-		t.Errorf("chain %q runs envoy_substrate_egress_policy_refresh at [%d], want after policy store at [%d]", extproc.EgressTLSMITMFilterChainName, refreshAt, storeAt)
 	}
 }

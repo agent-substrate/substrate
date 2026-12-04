@@ -129,7 +129,7 @@ func (h *Handler) handleRequest(ctx context.Context, md *extproc.RequestMetadata
 	res.Response.Response.ClearRouteCache = true
 	res.Response.Response.HeaderMutation = &extprocv3.HeaderMutation{SetHeaders: injected}
 	if decrypted {
-		dynamicMetadata, err := metadataAnswerWithRules(dialFields, policy.SNIRules(dest.Port))
+		dynamicMetadata, err := metadataAnswerWithRules(dialFields, policy.Rules())
 		if err != nil {
 			return extproc.Result{}, err
 		}
