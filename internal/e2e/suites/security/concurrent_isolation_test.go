@@ -22,8 +22,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -192,7 +194,7 @@ func TestConcurrentActorIsolation(t *testing.T) {
 		if controlPod.Status.PodIP == "" {
 			t.Fatalf("control pod %s/%s has no PodIP", ns.a, controlName)
 		}
-		controlURL := fmt.Sprintf("http://%s:%d/healthz", controlPod.Status.PodIP, controlPort)
+		controlURL := fmt.Sprintf("http://%s/healthz", net.JoinHostPort(controlPod.Status.PodIP, strconv.Itoa(controlPort)))
 		controlResp := probeFetchUntilReached(t, ctx, rc, refA, controlURL)
 		if controlResp.Error != "" || controlResp.Status != "200" {
 			t.Fatalf("control: actor %s egress fetch to %s = %+v, want status 200 and no error — actor egress is not working, so the worker-pod dial check below would be vacuous",
@@ -218,7 +220,7 @@ func TestConcurrentActorIsolation(t *testing.T) {
 		// would be rejected at atenet-egress before any packet is sent toward
 		// worker B).
 		for _, port := range []int{443, 8443, 8080} {
-			targetURL := fmt.Sprintf("http://%s:%d/readyz", workerPodIP_B, port)
+			targetURL := fmt.Sprintf("http://%s/readyz", net.JoinHostPort(workerPodIP_B, strconv.Itoa(port)))
 			got := probeFetch(t, ctx, rc, refA, targetURL)
 			if !isBlockedWorkerDial(got) {
 				t.Errorf("actor %s reached worker B at %s (status %q, body %q, error %q) — NetworkPolicy did not block traffic to worker B across the pod network",

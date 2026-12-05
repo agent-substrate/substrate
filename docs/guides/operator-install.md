@@ -283,6 +283,7 @@ demos, the [benchmarks](benchmarking.md#settings), and the
 | `actorJWT.issuer`                            | `ACTOR_JWT_ISSUER`                              | `--actor-jwt-issuer`                               | —                     | (global)                                 |
 | `ateapi.authz.bootstrapOwners`               | `ATE_API_AUTHZ_BOOTSTRAP_OWNERS`                | `--ateapi-authz-bootstrap-owners`                  | `system:serviceaccount:<namespace>:ate-client` | (global)                                 |
 | `ateapi.authz.egressGatewayExtraSPIFFEIDs`   | `ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS`           | `--egress-gateway-extra-spiffe-ids`                | —                     | (global)                                 |
+| `ateapi.defaultEgressGatewayAddress`         | `ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS`            | `--default-egress-gateway-address`                 | `atenet-egress.ate-system.svc:443` | (global)                                 |
 | `ateapi.expectedJWTIssuer`                   | `EXPECTED_JWT_ISSUER`                           | `--ateapi-expected-jwt-issuer`                     | —                     | (global)                                 |
 | `ateapi.logLevel`                            | `ATE_API_LOG_LEVEL`                             | `--ateapi-log-level`                               | —                     | (global)                                 |
 | `ateapi.postgres.cloudsql.gsa`               | `ATE_API_POSTGRES_CLOUDSQL_GSA`                 | `--ateapi-postgres-cloudsql-gsa`                   | —                     | (global)                                 |
@@ -300,6 +301,9 @@ demos, the [benchmarks](benchmarking.md#settings), and the
 | `atenet.dataplane`                           | `ATE_ATENET_DATAPLANE`                          | `--atenet-dataplane`                               | `envoy`               | (global)                                 |
 | `atenet.egress.additionalExtprocService`     | `ATE_ADDITIONAL_EGRESS_EXTPROC_SERVICE`         | `--experimental-additional-egress-extproc-service` | —                     | (global)                                 |
 | `atenet.egress.credentialProvider`           | `ATE_CREDENTIAL_PROVIDER`                       | `--credential-provider`                            | —                     | (global)                                 |
+| `atenet.egress.skip`                         | `ATE_INSTALL_NO_ATENET_EGRESS`                  | `--no-atenet-egress`                               | `false`               | (global)                                 |
+| `atenet.egress.upstreamCABundleConfigMap`    | `ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP`       | `--egress-upstream-ca-bundle-configmap`            | —                     | (global)                                 |
+| `atenet.router.skip`                         | `ATE_INSTALL_NO_ATENET_ROUTER`                  | `--no-atenet-router`                               | `false`               | (global)                                 |
 | `clusterSize`                                | `ATE_INSTALL_CLUSTER_SIZE`                      | `--cluster-size`                                   | `size0`               | (global)                                 |
 | `context`                                    | `KUBECTL_CONTEXT`                               | `--context`                                        | —                     | (global)                                 |
 | `cordonSystemInfraComponents`                | `ATE_INSTALL_CORDON_SYSTEM_INFRA_COMPONENTS`    | `--cordon-system-infra-components`                 | `false`               | (global)                                 |
@@ -320,6 +324,7 @@ demos, the [benchmarks](benchmarking.md#settings), and the
 | `namespace`                                  | `ATE_NAMESPACE`                                 | `--namespace`                                      | `ate-system`          | (global)                                 |
 | `otlpEndpoint`                               | `ATE_OTLP_ENDPOINT`                             | `--otlp-endpoint`                                  | —                     | (global)                                 |
 | `podcert.workersPerSigner`                   | `ATE_INSTALL_PODCERT_WORKERS_PER_SIGNER`        | `--podcert-workers-per-signer`                     | `0`                   | (global)                                 |
+| `pprof`                                      | `ATE_INSTALL_PPROF`                             | `--pprof`                                          | `off`                 | (global)                                 |
 | `preview`                                    | `ATE_PREVIEW`                                   | `--preview`                                        | —                     | (global)                                 |
 | `publish.binariesDir`                        | `ATE_PUBLISH_BINARIES_DIR`                      | `--out`                                            | `bin/release`         | `publish release-binaries`               |
 | `publish.overwrite`                          | `ATE_PUBLISH_OVERWRITE`                         | `--overwrite`                                      | `false`               | `publish release-images`                 |
@@ -336,6 +341,11 @@ ate-api-server stores every actor and tag snapshot under a cluster-wide
 `--snapshot-location`, an object-storage URI such as `gs://BUCKET/PREFIX/`.
 Its path segments may contain only ASCII letters, digits, `_` and `-` (see
 [Snapshot Storage Layout](../reference/api-guide.md#snapshot-storage-layout)).
+Keep a `gs://` location's bucket name and path within 338 characters together.
+Under a longer one, ate-api-server logs a warning at startup, and an actor
+whose prefix does not fit the 512 bytes GCS accepts in a locally minted
+snapshot transfer token gets its token from STS, which counts against the STS
+quota.
 Set it with `SNAPSHOT_LOCATION` (or ate-setup's `--snapshot-location`). It has
 no default, and ate-setup fails before deploying without it unless the
 `PerTemplateSnapshotLocation` preview gate is enabled. Even with the gate, the

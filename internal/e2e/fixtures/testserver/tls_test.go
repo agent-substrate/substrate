@@ -27,7 +27,7 @@ func TestTLSConfigurationRejectsIncompleteOrUnreadableCredentials(t *testing.T) 
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := &http.Server{}
-			if err := configureTLSServer(server, paths[0], paths[1]); err == nil {
+			if err := configureTLSServer(server, paths[0], paths[1], httpNextProtos); err == nil {
 				t.Fatal("configureTLSServer succeeded, want error")
 			}
 		})

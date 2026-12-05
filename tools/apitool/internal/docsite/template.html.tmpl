@@ -44,8 +44,8 @@
           <thead><tr><th>Method</th><th>Description</th><th>Request</th><th>Response</th></tr></thead>
           <tbody>
             {{range .Methods}}
-            <tr>
-              <td class="mono"><a href="#{{methodAnchor .ServiceFullName .Name}}">{{.Name}}</a></td>
+            <tr{{if .PreviewGate}} class="preview-field"{{end}}>
+              <td class="mono"><a href="#{{methodAnchor .ServiceFullName .Name}}">{{.Name}}</a>{{if .PreviewGate}} <span class="tag tag-preview">preview: {{.PreviewGate}}</span>{{end}}</td>
               <td>{{summaryDoc .Comment}}</td>
               <td class="mono"><a href="#{{.InputAnchor}}">{{.InputName.Name}}</a></td>
               <td class="mono"><a href="#{{.OutputAnchor}}">{{.OutputName.Name}}</a></td>
@@ -80,9 +80,9 @@
 
     {{if .Methods}}<h1>Methods</h1>{{end}}
     {{range .Methods}}
-    <section class="page-section method-section" id="{{methodAnchor .ServiceFullName .Name}}">
+    <section class="page-section method-section{{if .PreviewGate}} preview-field{{end}}" id="{{methodAnchor .ServiceFullName .Name}}">
       <div class="section-main">
-        <h2 class="method-title mono">{{.Name}}{{template "anchorLink" (methodAnchor .ServiceFullName .Name)}}</h2>
+        <h2 class="method-title mono">{{.Name}}{{if .PreviewGate}} <span class="tag tag-preview">preview: {{.PreviewGate}}</span>{{end}}{{template "anchorLink" (methodAnchor .ServiceFullName .Name)}}</h2>
         {{if .Comment}}<div class="description">{{fullDoc .Comment}}</div>{{end}}
         <div class="attr-group">
           <h3 class="group-title">Request <span class="group-type mono">(<a href="#{{.InputAnchor}}">{{.InputName.Name}}</a>)</span></h3>
@@ -128,8 +128,8 @@
         <tbody>
           {{range .Fields}}
           {{$id := childAnchor $anchor .Name}}
-          <tr id="{{$id}}">
-            <td class="mono">{{.Name}}{{if .OneofName}} <span class="tag">oneof {{.OneofName}}</span>{{end}}{{if .Proto3Optional}} <span class="tag">optional</span>{{end}}{{template "anchorLink" $id}}</td>
+          <tr id="{{$id}}"{{if .PreviewGate}} class="preview-field"{{end}}>
+            <td class="mono">{{.Name}}{{if .PreviewGate}} <span class="tag tag-preview">preview: {{.PreviewGate.Name}}</span>{{end}}{{if .OneofName}} <span class="tag">oneof {{.OneofName}}</span>{{end}}{{if .Proto3Optional}} <span class="tag">optional</span>{{end}}{{template "anchorLink" $id}}</td>
             <td>{{fullDoc .Comment}}</td>
             <td class="mono">{{template "fieldType" .}}</td>
           </tr>
@@ -175,9 +175,9 @@
      description below, and a toggle revealing its Children, if any. */}}
 
 {{define "attrRow"}}
-<div class="attr-row" id="{{.ID}}">
+<div class="attr-row{{if .PreviewGate}} preview-field{{end}}" id="{{.ID}}">
   <div class="attr-head">
-    <span class="attr-name">{{.Name}}{{range .Tags}} <span class="tag">{{.}}</span>{{end}}</span>
+    <span class="attr-name">{{.Name}}{{if .PreviewGate}} <span class="tag tag-preview">preview: {{.PreviewGate}}</span>{{end}}{{range .Tags}} <span class="tag">{{.}}</span>{{end}}</span>
     <span class="attr-type">{{if .TypeAnchor}}<a href="#{{.TypeAnchor}}">{{.Type}}</a>{{else}}{{.Type}}{{end}}</span>
     {{- template "anchorLink" .ID}}
   </div>
@@ -212,7 +212,7 @@
 
 {{define "messageSource" -}}
 <span class="line" style="--indent: 0"><span class="tok-keyword">message</span> {{.Name}} <span class="tok-punct">{</span></span>
-{{- range .Fields}}<span class="line" style="--indent: 2">  {{template "fieldSource" .}}</span>{{end -}}
+{{- range .Fields}}<span class="line{{if .PreviewGate}} preview-field{{end}}" style="--indent: 2">  {{template "fieldSource" .}}</span>{{end -}}
 <span class="line" style="--indent: 0"><span class="tok-punct">}</span></span>
 {{- end}}
 

@@ -17,7 +17,7 @@
 // backs all of them and a new origin-style test adds a subcommand here rather
 // than a new image to build and push:
 //
-//	testserver grpc  --listen=:50051   a cleartext HTTP/2 gRPC echo origin
+//	testserver grpc  --listen=:50051   a gRPC echo origin, cleartext HTTP/2
 //	testserver http  --listen=:8080    an HTTP(S) origin serving /healthz, /echoheaders, POST /fetch and /dial
 //	testserver egressprobe --listen=:8080  a client that drives the egress gateway
 //	testserver websocket --listen=:8080  a websocket server that responds to PINGs
@@ -26,9 +26,9 @@
 //
 // Each pod runs exactly one subcommand, so the wire behavior of any given pod is
 // unchanged from when these were separate binaries -- the grpc pod still speaks
-// nothing but cleartext HTTP/2, for instance. Given --tls-cert and --tls-key,
-// http and websocket also serve HTTPS on :8443 beside their cleartext --listen,
-// so one pod answers both schemes for the same name.
+// nothing but gRPC, for instance. Given --tls-cert and --tls-key, http,
+// websocket and grpc also serve over TLS on :8443 beside their cleartext
+// --listen, so one pod answers both for the same name.
 //
 // The subcommand shape follows Kubernetes' test/images/agnhost: a single
 // extendable CLI whose modes are cobra subcommands, matching the rest of this

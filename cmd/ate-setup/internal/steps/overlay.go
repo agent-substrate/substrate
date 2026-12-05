@@ -17,13 +17,20 @@ package steps
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
+
+	"sigs.k8s.io/kustomize/kyaml/kio"
+	"sigs.k8s.io/kustomize/kyaml/yaml"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
@@ -53,6 +60,17 @@ const fakeDataPlaneComponent = installDir + "/components/fake-data-plane"
 
 const agentgatewayStaticMTLSComponent = installDir + "/components/agentgateway-static-mtls"
 
+// pprofComponent is the kustomize component that exposes :6060 pprof servers
+// on the instrumented ate-system workloads and propagates worker pprof through
+// ate-controller, layered over every control plane apply under --pprof=on or
+// --pprof=contention.
+const pprofComponent = installDir + "/components/pprof"
+
+// pprofContentionComponent is the kustomize component that enables Go mutex
+// and block contention sampling alongside pprofComponent, layered over every
+// control plane apply under --pprof=contention.
+const pprofContentionComponent = installDir + "/components/pprof-contention"
+
 // components lists the kustomize components every control plane apply is
 // composed with. Each patch targets its workloads by name, and kustomize leaves
 // a stream alone when nothing in it matches, so composing a manifest that
@@ -72,6 +90,12 @@ func (e *Env) components() []string {
 	}
 	if e.Cfg.CordonSystemInfraComponents {
 		components = append(components, e.Cfg.Path(cordonSystemInfraComponent))
+	}
+	if e.Cfg.Pprof == config.PprofOn || e.Cfg.Pprof == config.PprofContention {
+		components = append(components, e.Cfg.Path(pprofComponent))
+	}
+	if e.Cfg.Pprof == config.PprofContention {
+		components = append(components, e.Cfg.Path(pprofContentionComponent))
 	}
 	return components
 }
@@ -158,7 +182,12 @@ func (e *Env) renderSystemManifests(ctx context.Context) ([]byte, error) {
 	if manifest, err = e.setAgentgatewayIngressAllowedSPIFFEIDs(manifest); err != nil {
 		return nil, err
 	}
-	if e.Cfg.Router != config.RouterAgentgateway {
+	// Drop a skipped gateway before the image steps below, so that the
+	// deploy builds no image for it.
+	if manifest, err = e.withoutSkippedGateways(manifest); err != nil {
+		return nil, err
+	}
+	if e.Cfg.Router != config.RouterAgentgateway && !e.Cfg.NoAtenetRouter {
 		manifest, err = e.patchAtenetRouterAllowedSPIFFEIDs(manifest)
 		if err != nil {
 			return nil, err
@@ -172,6 +201,50 @@ func (e *Env) renderSystemManifests(ctx context.Context) ([]byte, error) {
 	return e.ResolveManifestBytes(ctx, manifest)
 }
 
+// withoutSkippedGateways drops the objects of each built-in gateway that the
+// install leaves out. Every object of a gateway carries the gateway's name,
+// alone or as a prefix.
+func (e *Env) withoutSkippedGateways(manifest []byte) ([]byte, error) {
+	skipped := e.skippedGateways()
+	if len(skipped) == 0 {
+		return manifest, nil
+	}
+	nodes, err := (&kio.ByteReader{
+		Reader:                bytes.NewReader(manifest),
+		OmitReaderAnnotations: true,
+	}).Read()
+	if err != nil {
+		return nil, fmt.Errorf("while parsing manifest: %w", err)
+	}
+	nodes = slices.DeleteFunc(nodes, func(node *yaml.RNode) bool {
+		return slices.ContainsFunc(skipped, func(gateway string) bool {
+			return ofGateway(node.GetName(), gateway)
+		})
+	})
+	var out bytes.Buffer
+	if err := (kio.ByteWriter{Writer: &out}).Write(nodes); err != nil {
+		return nil, fmt.Errorf("while writing manifest: %w", err)
+	}
+	return out.Bytes(), nil
+}
+
+// skippedGateways names the built-in gateways that the install leaves out.
+func (e *Env) skippedGateways() []string {
+	var skipped []string
+	if e.Cfg.NoAtenetRouter {
+		skipped = append(skipped, "atenet-router")
+	}
+	if e.Cfg.NoAtenetEgress {
+		skipped = append(skipped, "atenet-egress")
+	}
+	return skipped
+}
+
+// ofGateway reports whether name is the name of an object of gateway.
+func ofGateway(name, gateway string) bool {
+	return name == gateway || strings.HasPrefix(name, gateway+"-")
+}
+
 // renderAtenetRouterManifest produces the atenet router manifest for the
 // selected dataplane.
 func (e *Env) renderAtenetRouterManifest(ctx context.Context) ([]byte, error) {
@@ -181,6 +254,10 @@ func (e *Env) renderAtenetRouterManifest(ctx context.Context) ([]byte, error) {
 			return nil, err
 		}
 		manifest, err = e.setAgentgatewayIngressAllowedSPIFFEIDs(manifest)
+		if err != nil {
+			return nil, err
+		}
+		manifest, err = e.withoutSkippedGateways(manifest)
 		if err != nil {
 			return nil, err
 		}
@@ -250,6 +327,10 @@ func (e *Env) renderAtenetEgressManifest(ctx context.Context, providers []config
 		if err != nil {
 			return nil, err
 		}
+		raw, err = e.withoutSkippedGateways(raw)
+		if err != nil {
+			return nil, err
+		}
 		return e.ResolveManifestBytes(ctx, raw)
 	}
 
@@ -276,6 +357,12 @@ func (e *Env) renderAtenetEgressManifest(ctx context.Context, providers []config
 		return nil, err
 	}
 	raw = e.patchEnvoyDataplaneImage(raw, imageReference)
+	if e.Cfg.EgressUpstreamCABundle.ConfigMap != "" {
+		raw, err = patchAtenetEgressUpstreamCABundle(raw, e.Cfg.EgressUpstreamCABundle)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if e.Cfg.EnvoyConcurrency > 0 {
 		raw, err = patchAtenetEgressEnvoyConcurrency(raw, e.Cfg.EnvoyConcurrency)
 		if err != nil {
@@ -312,22 +399,8 @@ func (e *Env) patchAtenetRouterAllowedSPIFFEIDs(raw []byte) ([]byte, error) {
 // tests that the first container is the one named, so a reordered manifest
 // fails the render instead of patching the wrong container.
 func appendContainerArgs(raw []byte, deployment, container string, args ...string) ([]byte, error) {
-	dir, err := os.MkdirTemp("", "ate-setup-kustomize-")
-	if err != nil {
-		return nil, fmt.Errorf("while creating a scratch kustomization: %w", err)
-	}
-	defer func() { _ = os.RemoveAll(dir) }()
-
-	if err := os.WriteFile(filepath.Join(dir, "manifest.yaml"), raw, 0o600); err != nil {
-		return nil, fmt.Errorf("while staging a manifest for kustomize: %w", err)
-	}
-	var kustomization strings.Builder
-	fmt.Fprintf(&kustomization, `apiVersion: kustomize.config.k8s.io/v1beta1
-kind: Kustomization
-resources:
-  - manifest.yaml
-patches:
-  - target:
+	var patches strings.Builder
+	fmt.Fprintf(&patches, `  - target:
       group: apps
       version: v1
       kind: Deployment
@@ -339,15 +412,93 @@ patches:
         value: %q
 `, deployment, container)
 	for _, arg := range args {
-		fmt.Fprintf(&kustomization, `      - op: add
+		fmt.Fprintf(&patches, `      - op: add
         path: /spec/template/spec/containers/0/args/-
         value: %q
 `, arg)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(kustomization.String()), 0o600); err != nil {
+	return kustomizePatches(raw, patches.String())
+}
+
+// kustomizePatches builds raw through a scratch kustomization whose patches
+// list holds the given entries.
+func kustomizePatches(raw []byte, patches string) ([]byte, error) {
+	dir, err := os.MkdirTemp("", "ate-setup-kustomize-")
+	if err != nil {
+		return nil, fmt.Errorf("while creating a scratch kustomization: %w", err)
+	}
+	defer func() { _ = os.RemoveAll(dir) }()
+
+	if err := os.WriteFile(filepath.Join(dir, "manifest.yaml"), raw, 0o600); err != nil {
+		return nil, fmt.Errorf("while staging a manifest for kustomize: %w", err)
+	}
+	kustomization := `apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - manifest.yaml
+patches:
+` + patches
+	if err := os.WriteFile(filepath.Join(dir, "kustomization.yaml"), []byte(kustomization), 0o600); err != nil {
 		return nil, fmt.Errorf("while writing a scratch kustomization: %w", err)
 	}
 	return kustomize.Build(dir)
+}
+
+// The envoy container mounts the EgressUpstreamCABundle ConfigMap at
+// egressUpstreamCABundleDir, with its key as egressUpstreamCABundleFile.
+const (
+	egressUpstreamCABundleDir  = "/run/egress-upstream-ca"
+	egressUpstreamCABundleFile = "ca-bundle.pem"
+)
+
+// patchAtenetEgressUpstreamCABundle makes the bundle the roots the forward
+// proxy clusters trust. It mounts the ConfigMap key on the envoy container as
+// a directory, because a subPath mount never sees an update, and replaces the
+// SDS resource with one that watches that directory, so Envoy reloads the
+// bundle when kubelet swaps it. The volume names the key, so a ConfigMap
+// without it fails the mount.
+func patchAtenetEgressUpstreamCABundle(raw []byte, bundle config.EgressUpstreamCABundle) ([]byte, error) {
+	return kustomizePatches(raw, fmt.Sprintf(`  - target:
+      version: v1
+      kind: ConfigMap
+      name: atenet-egress
+      namespace: ate-system
+    patch: |
+      - op: replace
+        path: /data/sds-egress-upstream-validation.yaml
+        value: |
+          resources:
+          - "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret
+            name: egress_upstream_validation_context
+            validation_context:
+              trusted_ca: { filename: %[1]s/%[2]s }
+              watched_directory: { path: %[1]s }
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: atenet-egress
+      namespace: ate-system
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/name
+        value: envoy
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: egress-upstream-ca
+          mountPath: %[1]s
+          readOnly: true
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: egress-upstream-ca
+          configMap:
+            name: %[3]q
+            items:
+            - key: %[4]q
+              path: %[2]s
+`, egressUpstreamCABundleDir, egressUpstreamCABundleFile, bundle.ConfigMap, bundle.Key))
 }
 
 // patchEnvoyDataplaneImage replaces the ${ENVOY_DATAPLANE_IMAGE} placeholder in
@@ -558,6 +709,72 @@ func emitAdditionalEgressExtprocCluster(address, port, serverName string) string
             socket_address:
               address: %s
               port_value: %s`, additionalEgressExtprocCluster, serverName, serverName, additionalEgressExtprocCluster, address, port)
+}
+
+// checkEgressUpstreamCABundle refuses a bundle that is missing or is not a
+// PEM bundle of X.509 certificates. The gateway pod cannot start without the
+// ConfigMap key, and Envoy fails every HTTPS origin when it cannot load the
+// bundle. The deploys that apply the egress gateway call it before they apply
+// anything.
+func (e *Env) checkEgressUpstreamCABundle(ctx context.Context) error {
+	bundle := e.Cfg.EgressUpstreamCABundle
+	if bundle.ConfigMap == "" {
+		return nil
+	}
+	cm, err := e.Kube.GetConfigMap(ctx, e.Namespace(), bundle.ConfigMap)
+	if err != nil {
+		return err
+	}
+	if cm == nil {
+		return fmt.Errorf("egress upstream CA bundle: configmap %s/%s not found", e.Namespace(), bundle.ConfigMap)
+	}
+	// kubectl stores a file that is not valid UTF-8 under binaryData, and
+	// kubelet mounts a key from either map.
+	data, ok := cm.BinaryData[bundle.Key]
+	if text, found := cm.Data[bundle.Key]; found {
+		data, ok = []byte(text), true
+	}
+	if !ok {
+		return fmt.Errorf("egress upstream CA bundle: configmap %s/%s has no key %s", e.Namespace(), bundle.ConfigMap, bundle.Key)
+	}
+	if err := validateCertificateBundle(data); err != nil {
+		return fmt.Errorf("egress upstream CA bundle: configmap %s/%s key %s: %w", e.Namespace(), bundle.ConfigMap, bundle.Key, err)
+	}
+	return nil
+}
+
+// validateCertificateBundle checks that data is one or more PEM blocks, each
+// an X.509 certificate without PEM headers. It parses with crypto/x509, which
+// refuses some certificates Envoy loads, such as one with a negative serial
+// number.
+func validateCertificateBundle(data []byte) error {
+	// pem.Decode skips a block it cannot read, such as two certificates
+	// joined without a newline, so count the markers it should have found.
+	want := bytes.Count(data, []byte("-----BEGIN "))
+	if want == 0 {
+		return errors.New("holds no PEM certificate")
+	}
+	rest := data
+	for n := 1; ; n++ {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			if read := n - 1; read < want {
+				return fmt.Errorf("%d of %d PEM blocks are malformed", want-read, want)
+			}
+			return nil
+		}
+		if block.Type != "CERTIFICATE" {
+			return fmt.Errorf("PEM block %d is a %s, want only certificates", n, block.Type)
+		}
+		// Envoy loads nothing from a bundle in which a block has headers.
+		if len(block.Headers) != 0 {
+			return fmt.Errorf("PEM block %d has headers, which Envoy rejects", n)
+		}
+		if _, err := x509.ParseCertificate(block.Bytes); err != nil {
+			return fmt.Errorf("PEM block %d is not an X.509 certificate: %w", n, err)
+		}
+	}
 }
 
 func (e *Env) applyAtenetEgress(ctx context.Context, providers []config.CredentialProvider) error {

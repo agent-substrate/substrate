@@ -240,7 +240,7 @@ func (s *RPCService) DeleteWorker(ctx context.Context, req *ateapi.DeleteWorkerR
 	}
 	// The delete releases the Actor bound to this Worker before removing the
 	// record, so it is a workflow rather than a single store call.
-	return s.workerWorkflow.DeleteWorker(ctx, req.GetWorker().GetName(), toDeletePreconditions(req.GetOptions()))
+	return s.workerWorkflow.DeleteWorker(ctx, req.GetWorker().GetName(), toPreconditions(req.GetOptions()))
 }
 
 func (s *ServiceImpl) MarkWorkerForDeletion(ctx context.Context, name string, precondition store.Precondition, mutate func(*ateapi.Worker) error) (*ateapi.Worker, error) {

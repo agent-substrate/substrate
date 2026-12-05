@@ -32,7 +32,6 @@ import (
 var formatPattern_ate_singleton_name = regexp.MustCompile("(^$|^default$)")
 var formatPattern_ate_http_probe_path = regexp.MustCompile("(^$|^/([A-Za-z0-9\\-._~!$&'\\(\\)*+,;=:@/]|%[0-9A-Fa-f]{2})*$)")
 var formatPattern_ate_env_var_name = regexp.MustCompile("(^$|^[ -<>-~]+$)")
-var formatPattern_ate_volume_type_name = regexp.MustCompile("(^$|^(substrate\\.io/)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$)")
 var formatPattern_ate_volume_storage_id = regexp.MustCompile("^[^\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F-\\x9F]*$")
 var formatPattern_ate_http_header_name = regexp.MustCompile("(^$|^[-A-Za-z0-9!#$%&'*+.^_`|~]+$)")
 var formatPattern_ate_http_header_value = regexp.MustCompile("^[^\\x00-\\x08\\x0A-\\x1F\\x7F]*$")
@@ -134,37 +133,6 @@ func Validate_Child(
 				return &oldObj.EnvVarName
 			})
 		errs = append(errs, fn(fldPath.Child("envVarName"), &obj.EnvVarName, oldVal, oldObj != nil)...)
-	}
-
-	{ // field Child.VolumeTypeName
-		fn := func(
-			fldPath *field.Path,
-			obj, oldObj *string,
-			oldValueCorrelated bool) (errs field.ErrorList) {
-			// don't revalidate unchanged data
-			if oldValueCorrelated && op.Type == operation.Update {
-				if obj == oldObj || (obj != nil && oldObj != nil && *obj == *oldObj) {
-					return nil
-				}
-			}
-			// call field-attached validations
-			earlyReturn := false
-			if e := validate.OptionalValue(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
-				earlyReturn = true
-			}
-			if earlyReturn {
-				return // do not proceed
-			}
-			if e := validate.Matches(ctx, op, fldPath, obj, oldObj, formatPattern_ate_volume_type_name, "must be a DNS subdomain, optionally prefixed with \"substrate.io/\"", "format=ate-volume-type-name"); len(e) != 0 {
-				errs = append(errs, e...)
-			}
-			return
-		}
-		oldVal := safe.Field(oldObj,
-			func(oldObj *Child) *string {
-				return &oldObj.VolumeTypeName
-			})
-		errs = append(errs, fn(fldPath.Child("volumeTypeName"), &obj.VolumeTypeName, oldVal, oldObj != nil)...)
 	}
 
 	{ // field Child.VolumeStorageID
@@ -304,15 +272,6 @@ func Validate_Parent(
 					func(o *ChildWithoutTags) *string { return &o.EnvVarName }, validate.DirectEqual,
 					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *string) field.ErrorList {
 						return validate.Matches(ctx, op, fldPath, obj, oldObj, formatPattern_ate_env_var_name, "may contain any printable ASCII character except '='", "format=ate-env-var-name")
-					}); len(e) != 0 {
-					errs = append(errs, e...)
-				}
-			}()
-			func() { // cohort = "volumeTypeName"
-				if e := validate.Subfield(ctx, op, fldPath, obj, oldObj, "volumeTypeName",
-					func(o *ChildWithoutTags) *string { return &o.VolumeTypeName }, validate.DirectEqual,
-					func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *string) field.ErrorList {
-						return validate.Matches(ctx, op, fldPath, obj, oldObj, formatPattern_ate_volume_type_name, "must be a DNS subdomain, optionally prefixed with \"substrate.io/\"", "format=ate-volume-type-name")
 					}); len(e) != 0 {
 					errs = append(errs, e...)
 				}

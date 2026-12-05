@@ -18,9 +18,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -53,6 +57,8 @@ var (
 	containerNameLabel = string(ateattr.ActorContainerNameKey)
 	templateNSLabel    = string(ateattr.TemplateAtespaceKey)
 	templateNameLabel  = string(ateattr.TemplateNameKey)
+	logPartialKey      = string(ateattr.LogPartialKey)
+	logIostreamKey     = string(ateattr.LogIostreamKey)
 )
 
 // decodeLine parses the single record written to buf, preserving number literals
@@ -105,7 +111,7 @@ func identityLabels() map[string]string {
 func TestWrapContainerLogs(t *testing.T) {
 	var buf bytes.Buffer
 	al := NewActorLogger(&buf, false)
-	al.WrapContainerLogs(strings.NewReader("Test application log output\n"), testAttribution, testContainer)
+	al.WrapContainerLogs(strings.NewReader("Test application log output\n"), testAttribution, testContainer, "")
 
 	m := decodeLine(t, &buf)
 
@@ -126,7 +132,7 @@ func TestWrapContainerLogs_JSONInput(t *testing.T) {
 
 	var buf bytes.Buffer
 	al := NewActorLogger(&buf, false)
-	al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer)
+	al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer, "")
 
 	m := decodeLine(t, &buf)
 
@@ -161,7 +167,7 @@ func TestWrapContainerLogs_ActorTraceContextPassthrough(t *testing.T) {
 
 	var buf bytes.Buffer
 	al := NewActorLogger(&buf, false)
-	al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer)
+	al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer, "")
 
 	m := decodeLine(t, &buf)
 	if m[ateattr.LogTraceIDField] != traceID {
@@ -210,7 +216,7 @@ func TestWrapContainerLogs_MergeLabels(t *testing.T) {
 
 	var buf bytes.Buffer
 	al := NewActorLogger(&buf, false)
-	al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer)
+	al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer, "")
 
 	labels := labelGroup(t, al, decodeLine(t, &buf))
 
@@ -225,17 +231,21 @@ func TestWrapContainerLogs_MergeLabels(t *testing.T) {
 // other ate.* key that would read as platform-issued attribution downstream.
 func TestWrapContainerLogs_ReservedNamespace(t *testing.T) {
 	input := `{"level":"info","msg":"App log","` + actorNameLabel + `":"top-level-forgery","ate.tenant":"forged",` +
+		`"` + logPartialKey + `":true,"partial":true,` +
 		`"labels":{"` + actorNameLabel + `":"malicious-name","` + actorUIDLabel + `":"malicious-uid","ate.tenant":"forged","app":"my-app"}}` + "\n"
 
 	var buf bytes.Buffer
 	al := NewActorLogger(&buf, false)
-	al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer)
+	al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer, "")
 
 	m := decodeLine(t, &buf)
-	for _, k := range []string{actorNameLabel, "ate.tenant"} {
+	for _, k := range []string{actorNameLabel, "ate.tenant", logPartialKey} {
 		if v, ok := m[k]; ok {
 			t.Errorf("reserved top-level key %s survived with value %v", k, v)
 		}
+	}
+	if m["partial"] != true {
+		t.Errorf("actor field partial = %v, want true", m["partial"])
 	}
 
 	labels := labelGroup(t, al, m)
@@ -270,7 +280,7 @@ func TestWrapContainerLogs_ForeignLabelGroup(t *testing.T) {
 
 			var buf bytes.Buffer
 			al := NewActorLogger(&buf, tt.onGCE)
-			al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer)
+			al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer, "")
 
 			m := decodeLine(t, &buf)
 			if _, ok := m[tt.foreign]; ok {
@@ -299,7 +309,7 @@ func TestWrapContainerLogs_NonStringLabelValue(t *testing.T) {
 
 	var buf bytes.Buffer
 	al := NewActorLogger(&buf, false)
-	al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer)
+	al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer, "")
 
 	labels := labelGroup(t, al, decodeLine(t, &buf))
 	for k, v := range labels {
@@ -318,7 +328,7 @@ func TestWrapContainerLogs_NonStringLabelValue(t *testing.T) {
 func TestWrapContainerLogs_JSONNull(t *testing.T) {
 	var buf bytes.Buffer
 	al := NewActorLogger(&buf, false)
-	al.WrapContainerLogs(strings.NewReader("null\n"), testAttribution, testContainer)
+	al.WrapContainerLogs(strings.NewReader("null\n"), testAttribution, testContainer, "")
 
 	m := decodeLine(t, &buf)
 	if m["message"] != "null" {
@@ -332,13 +342,220 @@ func TestWrapContainerLogs_TrailingGarbage(t *testing.T) {
 
 	var buf bytes.Buffer
 	al := NewActorLogger(&buf, false)
-	al.WrapContainerLogs(strings.NewReader(line+"\n"), testAttribution, testContainer)
+	al.WrapContainerLogs(strings.NewReader(line+"\n"), testAttribution, testContainer, "")
 
 	m := decodeLine(t, &buf)
 	if m["message"] != line {
 		t.Errorf("got message = %v, want %q", m["message"], line)
 	}
 	assertLabels(t, labelGroup(t, al, m), identityLabels())
+}
+
+func TestWrapContainerLogs_LongLines(t *testing.T) {
+	const lineLimit = 32 << 10
+	long := func(n int) string { return strings.Repeat("a", n) }
+	longJSON := `{"msg":"` + long(lineLimit) + `"}`
+	cappedMessage := long(lineLimit - len(`{"msg":""}`))
+	cappedJSON := `{"msg":"` + cappedMessage + `"}`
+
+	type testCase struct {
+		name  string
+		input string
+		want  []string
+		field string
+		more  []int // indexes of non-final chunks
+	}
+	tests := []testCase{
+		{
+			name:  "exactly the cap with a newline is one record",
+			input: long(lineLimit) + "\n",
+			want:  []string{long(lineLimit)},
+		},
+		{
+			name:  "JSON at the cap with a newline stays structured",
+			input: cappedJSON + "\n",
+			want:  []string{cappedMessage},
+			field: "msg",
+		},
+		{
+			name:  "JSON at the cap ending at EOF stays structured",
+			input: cappedJSON,
+			want:  []string{cappedMessage},
+			field: "msg",
+		},
+		{
+			name:  "one byte over the cap splits",
+			input: long(lineLimit+1) + "\n",
+			want:  []string{long(lineLimit), "a"},
+			more:  []int{0},
+		},
+		{
+			name:  "newline-free stream ending at EOF",
+			input: long(2*lineLimit + 10),
+			want:  []string{long(lineLimit), long(lineLimit), long(10)},
+			more:  []int{0, 1},
+		},
+		{
+			name:  "final chunk at the cap ends the line",
+			input: long(lineLimit) + cappedJSON + "\n",
+			want:  []string{long(lineLimit), cappedJSON},
+			more:  []int{0},
+		},
+		{
+			name:  "short lines around a long one are untouched",
+			input: "before\n" + long(lineLimit+5) + "\nafter\n",
+			want:  []string{"before", long(lineLimit), long(5), "after"},
+			more:  []int{1},
+		},
+		{
+			name:  "oversized JSON is logged as text chunks",
+			input: longJSON + "\n",
+			want:  []string{longJSON[:lineLimit], longJSON[lineLimit:]},
+			more:  []int{0},
+		},
+	}
+	for _, text := range []string{"é", "界", "😀"} {
+		for offset := 1; offset < len(text); offset++ {
+			prefix := long(lineLimit - offset)
+			tests = append(tests, testCase{
+				name:  fmt.Sprintf("UTF-8 boundary %s byte %d", text, offset),
+				input: prefix + text + "\nafter\n",
+				want:  []string{prefix, text, "after"},
+				more:  []int{0},
+			})
+		}
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.field == "" {
+				tt.field = "message"
+			}
+			var buf bytes.Buffer
+			al := NewActorLogger(&buf, false)
+			al.WrapContainerLogs(strings.NewReader(tt.input), testAttribution, testContainer, "")
+
+			var got []string
+			for i, rec := range bytes.Split(bytes.TrimSuffix(buf.Bytes(), []byte("\n")), []byte("\n")) {
+				var m map[string]any
+				if err := json.Unmarshal(rec, &m); err != nil {
+					t.Fatalf("record is not JSON: %v", err)
+				}
+				msg, ok := m[tt.field].(string)
+				if !ok {
+					t.Fatalf("record has no %s: %.100s", tt.field, rec)
+				}
+				assertLabels(t, labelGroup(t, al, m), identityLabels())
+				partial, ok := m[logPartialKey]
+				if slices.Contains(tt.more, i) {
+					if partial != true {
+						t.Errorf("record %d: %s = %v, want true", i, logPartialKey, partial)
+					}
+				} else if ok {
+					t.Errorf("record %d: %s = %v, want field omitted", i, logPartialKey, partial)
+				}
+				got = append(got, msg)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got %d messages with lengths %v, want %d with lengths %v",
+					len(got), lengths(got), len(tt.want), lengths(tt.want))
+			}
+		})
+	}
+}
+
+func TestWrapContainerLogs_EmitsBeforeEOF(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, w := io.Pipe()
+		defer r.Close()
+		defer w.Close()
+
+		var buf bytes.Buffer
+		al := NewActorLogger(&buf, false)
+		go al.WrapContainerLogs(r, testAttribution, testContainer, "")
+
+		const half = maxLineBytes / 2
+		first := strings.Repeat("a", maxLineBytes)
+		second := strings.Repeat("b", maxLineBytes)
+		tail := strings.Repeat("c", half)
+		for i, step := range []struct{ write, want string }{
+			{first + second[:half], first},
+			{second[half:] + tail, second},
+			{"", tail}, // Close the pipe to flush the tail.
+		} {
+			if step.write == "" {
+				if err := w.Close(); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := io.WriteString(w, step.write); err != nil {
+				t.Fatalf("write log line: %v", err)
+			}
+			synctest.Wait()
+
+			var m map[string]any
+			if err := json.Unmarshal(buf.Bytes(), &m); err != nil {
+				t.Fatalf("step %d: want exactly one JSON record: %v", i, err)
+			}
+			buf.Reset()
+			if m["message"] != step.want {
+				t.Errorf("step %d: message differs from %d copies of %q", i, len(step.want), step.want[0])
+			}
+			if partial, ok := m[logPartialKey]; step.write != "" {
+				if partial != true {
+					t.Errorf("step %d: %s = %v, want true", i, logPartialKey, partial)
+				}
+			} else if ok {
+				t.Errorf("at EOF: %s = %v, want field omitted", logPartialKey, partial)
+			}
+		}
+	})
+}
+
+func TestWrapContainerLogs_IOStream(t *testing.T) {
+	input := "plain text\n" + `{"msg":"structured log","` + logIostreamKey + `":"application"}` + "\n" +
+		strings.Repeat("a", maxLineBytes+1) + "\n"
+	for _, tt := range []struct {
+		name   string
+		stream string
+		want   string
+	}{
+		{name: "stdout", stream: ateattr.LogIostreamStdout, want: "stdout"},
+		{name: "stderr", stream: ateattr.LogIostreamStderr, want: "stderr"},
+		{name: "combined"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			al := NewActorLogger(&buf, false)
+			al.WrapContainerLogs(strings.NewReader(input), testAttribution, testContainer, tt.stream)
+
+			records := bytes.Split(bytes.TrimSuffix(buf.Bytes(), []byte("\n")), []byte("\n"))
+			if len(records) != 4 {
+				t.Fatalf("got %d records, want 4", len(records))
+			}
+			for i, rec := range records {
+				var m map[string]any
+				if err := json.Unmarshal(rec, &m); err != nil {
+					t.Fatalf("decode record %d: %v", i, err)
+				}
+				got, ok := m[logIostreamKey]
+				if tt.want == "" {
+					if ok {
+						t.Errorf("record %d: %s = %v, want absent", i, logIostreamKey, got)
+					}
+				} else if got != tt.want {
+					t.Errorf("record %d: %s = %v, want %q", i, logIostreamKey, got, tt.want)
+				}
+				assertLabels(t, labelGroup(t, al, m), identityLabels())
+			}
+		})
+	}
+}
+
+func lengths(ss []string) []int {
+	n := make([]int, len(ss))
+	for i, s := range ss {
+		n[i] = len(s)
+	}
+	return n
 }
 
 func TestEmitLifecycleLog(t *testing.T) {

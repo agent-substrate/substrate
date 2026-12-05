@@ -26,6 +26,19 @@
 # buf's PACKAGE rules. Within a proto package, declarations may move between
 # .proto files, but messages, enums, services, RPCs, fields, enum values, and
 # reserved ranges cannot be deleted, renamed, renumbered, or retyped.
+#
+# The baseline is a release tag, including release candidates. Only protos
+# that shipped in a release can be in stored data or on a user's node. Main
+# gives no compatibility guarantee between commits, so protos added since the
+# last release may still change.
+#
+# Release tags are v1.0.0 or later and live on release-X.Y branches, which are
+# cut from main. On main, the newest release branch, or a newly cut one, the
+# baseline is the newest tag. On an older release branch, it is the newest tag
+# in HEAD's history. HEAD is on an older release branch when that tag is on an
+# older X.Y line and HEAD's merge base with the newest tag is at or before it.
+# This works for any local branch name, and for a tag on the commit a release
+# branch was cut from.
 
 set -o errexit -o nounset -o pipefail
 
@@ -34,33 +47,44 @@ cd "${ROOT}"
 
 if (( $# > 1 )); then
   echo "Usage: $0 [base-ref]" >&2
+  echo "  base-ref is compared as is. To compare against a branch point, pass" >&2
+  echo "  \"\$(git merge-base HEAD upstream/main)\"." >&2
   exit 2
 fi
 
-# Compare against the merge base, so a breaking change that landed on main
-# separately is not reported against this branch. When no ref is given, check
-# upstream/main, origin/main, and main, and keep the newest merge base so a
-# stale fork or local main does not win.
-BASELINE=""
 if (( $# == 1 )); then
-  BASELINE="$(git merge-base HEAD "$1")"
+  BASELINE="ref=$(git rev-parse --verify "${1}^{commit}")"
 else
-  for CANDIDATE in upstream/main origin/main main; do
-    if ! MB="$(git merge-base HEAD "${CANDIDATE}" 2>/dev/null)"; then
-      continue
-    fi
-    if [ -z "${BASELINE}" ] || git merge-base --is-ancestor "${BASELINE}" "${MB}"; then
-      BASELINE="${MB}"
-    fi
-  done
-  if [ -z "${BASELINE}" ]; then
-    echo "proto-breaking: no baseline; fetch main (git fetch origin main)" >&2
+  TAG_PATTERN='refs/tags/v[1-9]*.[0-9]*.[0-9]*'
+  # versionsort.suffix sorts v1.0.0-rc.3 below v1.0.0.
+  NEWEST="$(git -c versionsort.suffix=- for-each-ref --count=1 --sort=-v:refname \
+    --format='%(refname:lstrip=2)' "${TAG_PATTERN}")"
+  if [ -z "${NEWEST}" ]; then
+    echo "proto-breaking: no release tag found; fetch tags (git fetch upstream --tags)" >&2
     exit 1
   fi
+  MERGED="$(git -c versionsort.suffix=- for-each-ref --count=1 --sort=-v:refname \
+    --format='%(refname:lstrip=2)' --merged HEAD "${TAG_PATTERN}")"
+  # X.Y line of each tag: strip the release candidate, then the patch (v1.2.0-rc.1 -> v1.2).
+  MERGED_MINOR="${MERGED%%-*}"
+  MERGED_MINOR="${MERGED_MINOR%.*}"
+  NEWEST_MINOR="${NEWEST%%-*}"
+  NEWEST_MINOR="${NEWEST_MINOR%.*}"
+  if [ -n "${MERGED}" ] && [ "${MERGED_MINOR}" != "${NEWEST_MINOR}" ] && \
+     MB="$(git merge-base HEAD "refs/tags/${NEWEST}" 2>/dev/null)" && \
+     git merge-base --is-ancestor "${MB}" "refs/tags/${MERGED}"; then
+    # Older release branch: HEAD shares no history with NEWEST after MERGED.
+    TAG="${MERGED}"
+  else
+    # Main, the newest release branch, or a newly cut one.
+    TAG="${NEWEST}"
+  fi
+  echo "proto-breaking: comparing against ${TAG}" >&2
+  BASELINE="tag=${TAG}"
 fi
 
 # The input is the working tree, so an incompatible edit is reported before it
 # is ever committed. --against-config reads the baseline with the current
 # buf.yaml, so a baseline commit without one still builds.
 BIN="$("${ROOT}"/hack/run-tool.sh --print-bin-path buf)"
-"${BIN}" breaking --against ".git#ref=${BASELINE}" --against-config buf.yaml
+"${BIN}" breaking --against ".git#${BASELINE}" --against-config buf.yaml

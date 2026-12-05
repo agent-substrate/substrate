@@ -15,6 +15,7 @@ Each pull request is listed in the first section it matches, in this order:
 | Section | Labels |
 |---|---|
 | ⚠️ Breaking Changes | `breaking-change` |
+| Upgrade Notes | `upgrade-note` |
 | Bug Fixes | `kind/bug` |
 | Features: Networking and Egress | `area/network` |
 | Features: Security and Identity | `area/security`, `area/identity` |
@@ -37,4 +38,4 @@ The generated notes list each pull request as `<title> by @author in <link>`. Wr
 | `multi actor worker support` | `Run more than one actor on a worker` |
 | `Fix #1234` | `Fix the kind install on arm64 hosts` |
 
-For a breaking change, describe the upgrade step in the pull request description and add the `breaking-change` label. The release manager uses it to write the note.
+For a breaking change, describe the upgrade step in the pull request description and add the `breaking-change` label. For a non-breaking change that affects an upgrade, such as a worker pod template change that rolls affected WorkerPools at `ate-controller`'s step, describe the effect (including which pools are affected) and add the `upgrade-note` label. The release manager uses those descriptions to write the notes.

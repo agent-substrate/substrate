@@ -16,10 +16,16 @@ package controlapi
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/go-cmp/cmp"
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -28,9 +34,13 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/store/storetest"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/ateattr"
+	"go.ate.dev/substrate/internal/localca"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -797,6 +807,10 @@ func TestUpdateActor_DeleteRecreateRace(t *testing.T) {
 		t.Errorf("UpdateActor error = %v (code %v), want code Aborted: the actor holding uid %s was deleted mid-update",
 			err, code, original.GetMetadata().GetUid())
 	}
+	wantUIDMsg := fmt.Sprintf("Actor %s does not have uid %s", actorRef, original.GetMetadata().GetUid())
+	if err == nil || !strings.Contains(err.Error(), wantUIDMsg) {
+		t.Errorf("UpdateActor error = %v, want substring %q", err, wantUIDMsg)
+	}
 
 	stored, err := persistence.GetActor(ctx, actorRef)
 	if err != nil {
@@ -1055,7 +1069,7 @@ func TestCreateActor_GoldenTagDefault(t *testing.T) {
 			}
 			workflow := &ActorWorkflow{gates: testGates, store: persistence}
 			actorRef := resources.ActorRefFromActor(created)
-			loaded, _, err := workflow.loadActorForResume(ctx, actorRef)
+			loaded, _, err := workflow.loadActorForResume(ctx, actorRef, store.Precondition{})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1102,5 +1116,312 @@ func TestMarkActorForDeletion(t *testing.T) {
 
 	if _, err := impl.MarkActorForDeletion(ctx, ref, store.PreconditionFrom(marked), nil); err != nil {
 		t.Errorf("MarkActorForDeletion with a nil mutate failed: %v", err)
+	}
+}
+
+// TestActorCustomMethods_Preconditions checks that Suspend, Resume and Revert
+// refuse an actor that no longer matches the caller's guards with ABORTED, and
+// leave it untouched. The refused calls' lifecycle metric carries no labels
+// from the stored actor. Each seed state completes without atelet, so the
+// matching call succeeds.
+func TestActorCustomMethods_Preconditions(t *testing.T) {
+	const foreignUID = "1a7e4c83-6d20-4f95-b3c8-9e0a2f6d4b17"
+	actorRef := resources.ActorRef{Atespace: testAtespace, Name: testActorID}
+	ref := &ateapi.ObjectRef{Atespace: actorRef.Atespace, Name: actorRef.Name}
+
+	methods := []struct {
+		name  string
+		state ateapi.ActorState
+		call  func(ctx context.Context, svc *RPCService, p store.Precondition) error
+	}{
+		{
+			// SUSPENDED takes the shortcut that reports success without writing.
+			name:  "SuspendActor",
+			state: ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+			call: func(ctx context.Context, svc *RPCService, p store.Precondition) error {
+				_, err := svc.SuspendActor(ctx, &ateapi.SuspendActorRequest{
+					Actor: ref,
+					Options: &ateapi.SuspendOptions{
+						Mode:    ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS,
+						Uid:     p.UID,
+						Version: p.Version,
+					},
+				})
+				return err
+			},
+		},
+		{
+			// RUNNING takes the fast path that returns before the lease.
+			name:  "ResumeActor",
+			state: ateapi.ActorState_ACTOR_STATE_RUNNING,
+			call: func(ctx context.Context, svc *RPCService, p store.Precondition) error {
+				_, err := svc.ResumeActor(ctx, &ateapi.ResumeActorRequest{
+					Actor:   ref,
+					Options: &ateapi.ResumeActorRequest_Options{Uid: p.UID, Version: p.Version},
+				})
+				return err
+			},
+		},
+		{
+			// A CRASHED actor with no node reverts without atelet.
+			name:  "RevertActor",
+			state: ateapi.ActorState_ACTOR_STATE_CRASHED,
+			call: func(ctx context.Context, svc *RPCService, p store.Precondition) error {
+				_, err := svc.RevertActor(ctx, &ateapi.RevertActorRequest{
+					Actor:   ref,
+					Options: &ateapi.RevertActorRequest_Options{Uid: p.UID, Version: p.Version},
+				})
+				return err
+			},
+		},
+	}
+	for _, m := range methods {
+		t.Run(m.name, func(t *testing.T) {
+			ctx := context.Background()
+			st, cleanup := storetest.SetupTestStore(t)
+			t.Cleanup(cleanup)
+			w := newTestActorWorkflow(t, st, "ns", "tmpl1")
+			inst, reader := newTestInstruments(t)
+			w.instruments = inst
+			svc := &RPCService{gates: testGates, impl: newServiceImpl(st, nil, testGates), actorWorkflow: w}
+			seedWorkflowActor(t, ctx, st, actorRef, "ns", "tmpl1", m.state)
+			seeded := mustReadActor(t, ctx, st, actorRef)
+			md := seeded.GetMetadata()
+
+			for _, tc := range []struct {
+				name string
+				p    store.Precondition
+			}{
+				{"stale version", store.Precondition{Version: md.GetVersion() + 7}},
+				{"foreign uid", store.Precondition{UID: foreignUID}},
+				{"foreign uid, matching version", store.Precondition{UID: foreignUID, Version: md.GetVersion()}},
+			} {
+				if err := m.call(ctx, svc, tc.p); apierror.Code(err) != codes.Aborted {
+					t.Errorf("%s: code = %v (err %v), want %v", tc.name, apierror.Code(err), err, codes.Aborted)
+				}
+			}
+			if diff := cmp.Diff(seeded, mustReadActor(t, ctx, st, actorRef), protocmp.Transform()); diff != "" {
+				t.Errorf("refused calls changed the actor (-seeded +stored):\n%s", diff)
+			}
+			for _, dp := range mustMetric(t, reader, lifecycleOpDurationMetric).Data.(metricdata.Histogram[float64]).DataPoints {
+				if name, ok := attrString(dp, ateattr.TemplateNameKey); ok {
+					t.Errorf("refused call recorded template %q, want no template label", name)
+				}
+			}
+
+			if err := m.call(ctx, svc, store.Precondition{UID: md.GetUid(), Version: md.GetVersion()}); err != nil {
+				t.Errorf("matching preconditions failed: %v", err)
+			}
+		})
+	}
+}
+
+type fakeActorServiceStore struct {
+	serviceStore
+	actors map[resources.ActorRef]*ateapi.Actor
+}
+
+func (f *fakeActorServiceStore) GetActor(_ context.Context, actorRef resources.ActorRef) (*ateapi.Actor, error) {
+	a, ok := f.actors[actorRef]
+	if !ok {
+		return nil, store.ErrNotFound
+	}
+	return a, nil
+}
+
+func TestMintActorCertificate(t *testing.T) {
+	ctx := peer.NewContext(context.Background(), &peer.Peer{
+		AuthInfo: credentials.TLSInfo{
+			State: tls.ConnectionState{
+				PeerCertificates: []*x509.Certificate{{}},
+				VerifiedChains:   [][]*x509.Certificate{{{}}},
+			},
+		},
+	})
+
+	actorUID := "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21"
+	created := &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: testAtespace, Name: testActorID, Uid: actorUID},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: testAtespace, Name: "tmpl-1"},
+		Status:        &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_RUNNING},
+	}
+	fakeStore := &fakeActorServiceStore{
+		actors: map[resources.ActorRef]*ateapi.Actor{
+			{Atespace: testAtespace, Name: testActorID}: created,
+		},
+	}
+
+	ca, err := localca.GenerateCA("1", localca.KeyTypeECDSAP256, 24*time.Hour)
+	if err != nil {
+		t.Fatalf("GenerateCA: %v", err)
+	}
+	caPool := &localca.ConcretePool{
+		CAs:              []*localca.CA{ca},
+		ActiveForSigning: "1",
+	}
+
+	svc := &RPCService{
+		impl:          fakeStore,
+		actorIDCAPool: caPool,
+		gates:         testGates,
+	}
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	csr, err := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
+	if err != nil {
+		t.Fatalf("CreateCertificateRequest: %v", err)
+	}
+
+	resp, err := svc.MintActorCertificate(ctx, &ateapi.MintActorCertificateRequest{
+		Actor:                     &ateapi.ObjectRef{Atespace: testAtespace, Name: testActorID},
+		Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: created.GetMetadata().GetUid()},
+		CertificateSigningRequest: csr,
+	})
+	if err != nil {
+		t.Fatalf("MintActorCertificate() failed: %v", err)
+	}
+
+	chain := resp.GetActorCertificates()
+	if len(chain) == 0 {
+		t.Fatal("MintActorCertificate() returned empty chain")
+	}
+
+	leaf, err := x509.ParseCertificate(chain[0])
+	if err != nil {
+		t.Fatalf("ParseCertificate: %v", err)
+	}
+	if !key.PublicKey.Equal(leaf.PublicKey) {
+		t.Error("leaf public key does not match CSR key")
+	}
+	if diff := cmp.Diff([]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}, leaf.ExtKeyUsage); diff != "" {
+		t.Errorf("leaf extended key usages mismatch (-want +got):\n%s", diff)
+	}
+	if validity := leaf.NotAfter.Sub(leaf.NotBefore); validity != time.Hour+5*time.Minute {
+		t.Errorf("leaf validity = %s, want one hour plus five minutes of clock skew", validity)
+	}
+
+	wantURI := fmt.Sprintf("spiffe://substrate-actor.local/actor/%s/%s", testAtespace, testActorID)
+	if len(leaf.URIs) != 1 || leaf.URIs[0].String() != wantURI {
+		t.Errorf("leaf URIs = %v, want [%s]", leaf.URIs, wantURI)
+	}
+
+	for _, extension := range leaf.Extensions {
+		if extension.Id.String() == "1.3.6.1.4.1.11129.2.12.2" {
+			t.Error("leaf contains the ActorIdentity extension")
+		}
+	}
+
+	if _, err := svc.MintActorCertificate(ctx, &ateapi.MintActorCertificateRequest{
+		Actor:                     &ateapi.ObjectRef{Atespace: testAtespace, Name: testActorID},
+		CertificateSigningRequest: csr,
+	}); err != nil {
+		t.Errorf("MintActorCertificate() without a UID precondition: %v", err)
+	}
+
+	tamperedCSR := append([]byte(nil), csr...)
+	tamperedCSR[len(tamperedCSR)-1] ^= 1
+	_, err = svc.MintActorCertificate(ctx, &ateapi.MintActorCertificateRequest{
+		Actor:                     &ateapi.ObjectRef{Atespace: testAtespace, Name: testActorID},
+		Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: created.GetMetadata().GetUid()},
+		CertificateSigningRequest: tamperedCSR,
+	})
+	if got := apierror.Code(err); got != codes.InvalidArgument {
+		t.Errorf("MintActorCertificate() with tampered CSR code = %v, want %v (err: %v)", got, codes.InvalidArgument, err)
+	}
+
+	_, err = svc.MintActorCertificate(ctx, &ateapi.MintActorCertificateRequest{
+		Actor:                     &ateapi.ObjectRef{Atespace: testAtespace, Name: testActorID},
+		Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: "4c73e15c-e122-455f-8138-397f83668bd6"},
+		CertificateSigningRequest: csr,
+	})
+	if got := apierror.Code(err); got != codes.Aborted {
+		t.Errorf("MintActorCertificate() with replaced actor UID code = %v, want %v (err: %v)", got, codes.Aborted, err)
+	}
+}
+
+func TestMintActorCertificateRequiresVerifiedMTLS(t *testing.T) {
+	svc := &RPCService{gates: testGates}
+	req := &ateapi.MintActorCertificateRequest{
+		Actor:                     &ateapi.ObjectRef{Atespace: testAtespace, Name: testActorID},
+		Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21"},
+		CertificateSigningRequest: []byte("csr"),
+	}
+
+	tests := []struct {
+		name string
+		ctx  context.Context
+	}{
+		{
+			name: "no TLS information",
+			ctx:  context.Background(),
+		},
+		{
+			name: "unverified client certificate",
+			ctx: peer.NewContext(context.Background(), &peer.Peer{
+				AuthInfo: credentials.TLSInfo{
+					State: tls.ConnectionState{
+						PeerCertificates: []*x509.Certificate{{}},
+					},
+				},
+			}),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := svc.MintActorCertificate(tt.ctx, req)
+			if got := apierror.Code(err); got != codes.Unauthenticated {
+				t.Errorf("MintActorCertificate() code = %v, want %v (err: %v)", got, codes.Unauthenticated, err)
+			}
+		})
+	}
+}
+
+// replacingLeaseStore runs replace once, just before the first lease is taken.
+type replacingLeaseStore struct {
+	store.Interface
+	replace func()
+}
+
+func (s *replacingLeaseStore) AcquireLease(ctx context.Context, key string) (*store.Lease, error) {
+	if s.replace != nil {
+		s.replace()
+		s.replace = nil
+	}
+	return s.Interface.AcquireLease(ctx, key)
+}
+
+// TestResumeActor_PreconditionCheckedUnderLease covers an actor deleted and
+// recreated between ResumeActor's read before the lease and its read under it.
+func TestResumeActor_PreconditionCheckedUnderLease(t *testing.T) {
+	ctx := context.Background()
+	persistence, cleanup := storetest.SetupTestStore(t)
+	t.Cleanup(cleanup)
+	actorRef := resources.ActorRef{Atespace: testAtespace, Name: testActorID}
+	st := &replacingLeaseStore{Interface: persistence}
+	w := newTestActorWorkflow(t, st, "ns", "tmpl1")
+	seedWorkflowActor(t, ctx, persistence, actorRef, "ns", "tmpl1", ateapi.ActorState_ACTOR_STATE_SUSPENDED)
+	original := mustReadActor(t, ctx, persistence, actorRef)
+
+	var recreated *ateapi.Actor
+	st.replace = func() {
+		if _, err := persistence.MarkActorForDeletion(ctx, actorRef, store.Precondition{}, nil); err != nil {
+			t.Fatalf("MarkActorForDeletion: %v", err)
+		}
+		if _, err := persistence.DeleteActor(ctx, actorRef, store.Precondition{}); err != nil {
+			t.Fatalf("DeleteActor: %v", err)
+		}
+		seedWorkflowActor(t, ctx, persistence, actorRef, "ns", "tmpl1", ateapi.ActorState_ACTOR_STATE_SUSPENDED)
+		recreated = mustReadActor(t, ctx, persistence, actorRef)
+	}
+
+	_, _, err := w.ResumeActor(ctx, actorRef, store.Precondition{UID: original.GetMetadata().GetUid()})
+	if apierror.Code(err) != codes.Aborted {
+		t.Fatalf("ResumeActor code = %v (err %v), want %v", apierror.Code(err), err, codes.Aborted)
+	}
+	if diff := cmp.Diff(recreated, mustReadActor(t, ctx, persistence, actorRef), protocmp.Transform()); diff != "" {
+		t.Errorf("ResumeActor changed the recreated actor (-recreated +stored):\n%s", diff)
 	}
 }

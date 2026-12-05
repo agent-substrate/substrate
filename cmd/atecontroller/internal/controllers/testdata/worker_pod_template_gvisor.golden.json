@@ -1,0 +1,249 @@
+{
+  "metadata": {
+    "labels": {
+      "ate.dev/worker-pool": "pool"
+    }
+  },
+  "spec": {
+    "volumes": [
+      {
+        "name": "worker-capacity",
+        "downwardAPI": {
+          "items": [
+            {
+              "path": "cpu_millicores",
+              "resourceFieldRef": {
+                "containerName": "worker",
+                "resource": "limits.cpu",
+                "divisor": "1m"
+              }
+            },
+            {
+              "path": "memory_bytes",
+              "resourceFieldRef": {
+                "containerName": "worker",
+                "resource": "limits.memory",
+                "divisor": "1"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "ate-base",
+        "hostPath": {
+          "path": "/var/lib/ate",
+          "type": "DirectoryOrCreate"
+        }
+      },
+      {
+        "name": "atunnel-identity",
+        "projected": {
+          "sources": [
+            {
+              "podCertificate": {
+                "signerName": "podidentity.podcert.ate.dev/identity",
+                "keyType": "ECDSAP256",
+                "credentialBundlePath": "credential-bundle.pem"
+              }
+            },
+            {
+              "clusterTrustBundle": {
+                "signerName": "podidentity.podcert.ate.dev/identity",
+                "labelSelector": {
+                  "matchLabels": {
+                    "podcert.ate.dev/canarying": "live"
+                  }
+                },
+                "path": "trust-bundle.pem"
+              }
+            }
+          ]
+        }
+      },
+      {
+        "name": "atunnel-egress-trust",
+        "projected": {
+          "sources": [
+            {
+              "clusterTrustBundle": {
+                "signerName": "servicedns.podcert.ate.dev/identity",
+                "labelSelector": {
+                  "matchLabels": {
+                    "podcert.ate.dev/canarying": "live"
+                  }
+                },
+                "path": "trust-bundle.pem"
+              }
+            }
+          ]
+        }
+      }
+    ],
+    "containers": [
+      {
+        "name": "worker",
+        "image": "worker:v1",
+        "args": [
+          "--pod-uid=$(POD_UID)",
+          "--pod-ips=$(POD_IPS)",
+          "--atunnel-listen-address=:443",
+          "--atunnel-connect-listen-address=:8443",
+          "--atunnel-credential-bundle=/run/podidentity.podcert.ate.dev/credential-bundle.pem",
+          "--atunnel-trust-bundle=/run/podidentity.podcert.ate.dev/trust-bundle.pem",
+          "--atunnel-client-identity=spiffe://cluster.local/ns/ate-system/sa/atenet-router",
+          "--atunnel-egress-listen-address=0.0.0.0:15001",
+          "--atunnel-egress-trust-bundle=/run/servicedns.podcert.ate.dev/trust-bundle.pem",
+          "--dns-egress-policy=enforce-in-atunnel",
+          "--preview="
+        ],
+        "ports": [
+          {
+            "name": "https",
+            "containerPort": 443,
+            "protocol": "TCP"
+          },
+          {
+            "name": "connect",
+            "containerPort": 8443,
+            "protocol": "TCP"
+          },
+          {
+            "name": "readyz",
+            "containerPort": 8080,
+            "protocol": "TCP"
+          }
+        ],
+        "env": [
+          {
+            "name": "POD_UID",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "metadata.uid"
+              }
+            }
+          },
+          {
+            "name": "POD_NAMESPACE",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "metadata.namespace"
+              }
+            }
+          },
+          {
+            "name": "WORKER_POOL_NAME",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "metadata.labels['ate.dev/worker-pool']"
+              }
+            }
+          },
+          {
+            "name": "POD_NAME",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "metadata.name"
+              }
+            }
+          },
+          {
+            "name": "NODE_NAME",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "spec.nodeName"
+              }
+            }
+          },
+          {
+            "name": "POD_IPS",
+            "valueFrom": {
+              "fieldRef": {
+                "fieldPath": "status.podIPs"
+              }
+            }
+          },
+          {
+            "name": "OTEL_RESOURCE_ATTRIBUTES",
+            "value": "k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),k8s.node.name=$(NODE_NAME),service.instance.id=$(POD_UID)"
+          }
+        ],
+        "resources": {},
+        "volumeMounts": [
+          {
+            "name": "worker-capacity",
+            "readOnly": true,
+            "mountPath": "/run/worker-capacity"
+          },
+          {
+            "name": "ate-base",
+            "mountPath": "/var/lib/ate",
+            "mountPropagation": "HostToContainer"
+          },
+          {
+            "name": "atunnel-identity",
+            "readOnly": true,
+            "mountPath": "/run/podidentity.podcert.ate.dev"
+          },
+          {
+            "name": "atunnel-egress-trust",
+            "readOnly": true,
+            "mountPath": "/run/servicedns.podcert.ate.dev"
+          }
+        ],
+        "readinessProbe": {
+          "httpGet": {
+            "path": "/readyz",
+            "port": "readyz"
+          }
+        },
+        "securityContext": {
+          "capabilities": {
+            "add": [
+              "NET_ADMIN",
+              "SYS_ADMIN",
+              "SETUID",
+              "SETGID",
+              "DAC_OVERRIDE",
+              "FOWNER",
+              "CHOWN",
+              "NET_RAW",
+              "SETFCAP",
+              "IPC_LOCK"
+            ],
+            "drop": [
+              "ALL"
+            ]
+          },
+          "privileged": false,
+          "runAsUser": 0,
+          "runAsGroup": 0,
+          "allowPrivilegeEscalation": false,
+          "seccompProfile": {
+            "type": "Unconfined"
+          },
+          "appArmorProfile": {
+            "type": "Unconfined"
+          }
+        }
+      }
+    ],
+    "terminationGracePeriodSeconds": 3600,
+    "serviceAccountName": "ateworker",
+    "automountServiceAccountToken": false,
+    "securityContext": {
+      "runAsUser": 0,
+      "runAsGroup": 0
+    },
+    "affinity": {},
+    "tolerations": [
+      {
+        "key": "ate.dev/sandboxClass",
+        "operator": "Equal",
+        "value": "gvisor",
+        "effect": "NoSchedule"
+      }
+    ],
+    "priorityClassName": ""
+  }
+}

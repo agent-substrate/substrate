@@ -186,7 +186,7 @@ spec:
             readOnly: true
       volumes:
         - hostPath:
-            path: /var/lib/kubelet/plugins/csi-hostpath
+            path: /var/lib/kubelet/plugins/hostpath.csi.k8s.io
             type: DirectoryOrCreate
           name: socket-dir
         - name: envoy-config

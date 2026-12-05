@@ -522,12 +522,12 @@ func TestDeleteRunningActorWithExternalVolume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to get actor: %v", err)
 	}
-	if len(actor.GetStatus().GetExternalVolumes().GetVolumes()) == 0 {
+	if len(actor.GetStatus().GetExternalVolumes()) == 0 {
 		t.Fatalf("expected actor to have volumes, got 0")
 	}
-	for _, vol := range actor.GetStatus().GetExternalVolumes().GetVolumes() {
-		if vol.StorageVolumeId == "" {
-			t.Fatalf("expected volume %q to be provisioned, got no storage volume ID", vol.Name)
+	for _, vol := range actor.GetStatus().GetExternalVolumes() {
+		if vol.GetExternalVolume() == nil {
+			t.Fatalf("expected volume %q to be provisioned, got no ExternalVolume reference", vol.Name)
 		}
 	}
 

@@ -489,6 +489,32 @@ func TestDeleteTag(t *testing.T) {
 	}
 }
 
+// Deleting the golden tag of a live template fails with FAILED_PRECONDITION
+// and leaves the tag unchanged.
+func TestDeleteTag_GoldenTagOfLiveTemplate(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	ref := h.NewTemplate(as, pool).GetStatus().GetGoldenSnapshotStatus().GetGoldenTag()
+	before, err := h.Control.GetTag(t.Context(), &ateapi.GetTagRequest{Tag: ref})
+	if err != nil {
+		t.Fatalf("GetTag: %v", err)
+	}
+
+	if _, err := h.Control.DeleteTag(t.Context(), &ateapi.DeleteTagRequest{Tag: ref}); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("DeleteTag of the golden tag = %v, want FailedPrecondition", err)
+	}
+	got, err := h.Control.GetTag(t.Context(), &ateapi.GetTagRequest{Tag: ref})
+	if err != nil {
+		t.Fatalf("GetTag after a refused delete: %v", err)
+	}
+	if diff := cmp.Diff(before, got, protocmp.Transform()); diff != "" {
+		t.Errorf("tag after a refused delete (-want +got):\n%s", diff)
+	}
+}
+
 // Deleting a tag that doesn't exist fails with NOT_FOUND.
 func TestDeleteTag_NotFound(t *testing.T) {
 	t.Parallel()

@@ -274,12 +274,92 @@ func TestDefaultRPCPermissions(t *testing.T) {
 			want:       []check{{RelationCanListActorAssignments, "worker:w-1"}},
 		},
 
+		// CSI drivers.
+		{
+			name:       "CreateCsiDriver",
+			fullMethod: ateapi.Control_CreateCsiDriver_FullMethodName,
+			req:        &ateapi.CreateCsiDriverRequest{},
+			want:       []check{{relation: RelationCanCreateCSIDriver, object: GlobalRootObject}},
+		},
+		{
+			name:       "ListCsiDrivers",
+			fullMethod: ateapi.Control_ListCsiDrivers_FullMethodName,
+			req:        &ateapi.ListCsiDriversRequest{},
+			want:       []check{{relation: RelationCanListCSIDrivers, object: GlobalRootObject}},
+		},
+		{
+			name:       "GetCsiDriver",
+			fullMethod: ateapi.Control_GetCsiDriver_FullMethodName,
+			req:        &ateapi.GetCsiDriverRequest{CsiDriver: &ateapi.ObjectRef{Name: "csi-nfs"}},
+			want:       []check{{relation: RelationCanGet, object: "csi_driver:csi-nfs"}},
+		},
+		{
+			name:       "UpdateCsiDriver",
+			fullMethod: ateapi.Control_UpdateCsiDriver_FullMethodName,
+			req: &ateapi.UpdateCsiDriverRequest{CsiDriver: &ateapi.CsiDriver{
+				Metadata: &ateapi.ResourceMetadata{Name: "csi-nfs"},
+			}},
+			want: []check{{relation: RelationCanUpdate, object: "csi_driver:csi-nfs"}},
+		},
+		{
+			name:       "DeleteCsiDriver",
+			fullMethod: ateapi.Control_DeleteCsiDriver_FullMethodName,
+			req:        &ateapi.DeleteCsiDriverRequest{CsiDriver: &ateapi.ObjectRef{Name: "csi-nfs"}},
+			want:       []check{{relation: RelationCanDelete, object: "csi_driver:csi-nfs"}},
+		},
+
+		// External volume classes.
+		{
+			name:       "CreateExternalVolumeClass",
+			fullMethod: ateapi.Control_CreateExternalVolumeClass_FullMethodName,
+			req:        &ateapi.CreateExternalVolumeClassRequest{},
+			want:       []check{{RelationCanCreateExternalVolumeClass, GlobalRootObject}},
+		},
+		{
+			name:       "ListExternalVolumeClasses",
+			fullMethod: ateapi.Control_ListExternalVolumeClasses_FullMethodName,
+			req:        &ateapi.ListExternalVolumeClassesRequest{},
+			want:       []check{{RelationCanListExternalVolumeClasses, GlobalRootObject}},
+		},
+		{
+			name:       "GetExternalVolumeClass",
+			fullMethod: ateapi.Control_GetExternalVolumeClass_FullMethodName,
+			req:        &ateapi.GetExternalVolumeClassRequest{ExternalVolumeClass: &ateapi.ObjectRef{Name: "nfs-gold"}},
+			want:       []check{{RelationCanGet, "external_volume_class:nfs-gold"}},
+		},
+		{
+			name:       "DeleteExternalVolumeClass",
+			fullMethod: ateapi.Control_DeleteExternalVolumeClass_FullMethodName,
+			req:        &ateapi.DeleteExternalVolumeClassRequest{ExternalVolumeClass: &ateapi.ObjectRef{Name: "nfs-gold"}},
+			want:       []check{{RelationCanDelete, "external_volume_class:nfs-gold"}},
+		},
+
 		// Actor identity credentials.
 		{
 			name:       "MintActorJWT",
 			fullMethod: ateapi.Control_MintActorJwt_FullMethodName,
 			req:        &ateapi.MintActorJwtRequest{Actor: actorRef},
 			want:       []check{{RelationCanMintActorJWT, "actor:team-a/runner"}},
+		},
+		{
+			name:       "MintActorCertificate",
+			fullMethod: ateapi.Control_MintActorCertificate_FullMethodName,
+			req:        &ateapi.MintActorCertificateRequest{Actor: actorRef},
+			want:       []check{{RelationCanMintActorCertificate, "actor:team-a/runner"}},
+		},
+
+		// External volumes.
+		{
+			name:       "GetExternalVolume",
+			fullMethod: ateapi.Control_GetExternalVolume_FullMethodName,
+			req:        &ateapi.GetExternalVolumeRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},
+			want:       []check{{RelationCanGet, "external_volume:team-a/ctx"}},
+		},
+		{
+			name:       "ListExternalVolumes across all atespaces",
+			fullMethod: ateapi.Control_ListExternalVolumes_FullMethodName,
+			req:        &ateapi.ListExternalVolumesRequest{},
+			want:       []check{{RelationCanListExternalVolumes, GlobalRootObject}},
 		},
 
 		// Tags.
@@ -592,10 +672,54 @@ func TestDefaultRPCPermissions_MalformedIdentifierFailsClosed(t *testing.T) {
 			wantField:  "worker.name",
 		},
 		{
+			name:       "GetCsiDriver without a driver",
+			fullMethod: ateapi.Control_GetCsiDriver_FullMethodName,
+			req:        &ateapi.GetCsiDriverRequest{},
+			wantField:  "csi_driver.name",
+		},
+		{
+			name:       "UpdateCsiDriver without metadata",
+			fullMethod: ateapi.Control_UpdateCsiDriver_FullMethodName,
+			req:        &ateapi.UpdateCsiDriverRequest{CsiDriver: &ateapi.CsiDriver{}},
+			wantField:  "csi_driver.metadata.name",
+		},
+		{
+			name:       "UpdateCsiDriver with an invalid name",
+			fullMethod: ateapi.Control_UpdateCsiDriver_FullMethodName,
+			req: &ateapi.UpdateCsiDriverRequest{CsiDriver: &ateapi.CsiDriver{
+				Metadata: &ateapi.ResourceMetadata{Name: "csi/nfs"},
+			}},
+			wantField: "csi_driver.metadata.name",
+		},
+		{
+			name:       "DeleteCsiDriver with an invalid name",
+			fullMethod: ateapi.Control_DeleteCsiDriver_FullMethodName,
+			req:        &ateapi.DeleteCsiDriverRequest{CsiDriver: &ateapi.ObjectRef{Name: "csi/nfs"}},
+			wantField:  "csi_driver.name",
+		},
+		{
+			name:       "GetExternalVolumeClass without a class",
+			fullMethod: ateapi.Control_GetExternalVolumeClass_FullMethodName,
+			req:        &ateapi.GetExternalVolumeClassRequest{},
+			wantField:  "external_volume_class.name",
+		},
+		{
+			name:       "DeleteExternalVolumeClass with an invalid name",
+			fullMethod: ateapi.Control_DeleteExternalVolumeClass_FullMethodName,
+			req:        &ateapi.DeleteExternalVolumeClassRequest{ExternalVolumeClass: &ateapi.ObjectRef{Name: "nfs/gold"}},
+			wantField:  "external_volume_class.name",
+		},
+		{
 			name:       "MintActorJWT without an actor",
 			fullMethod: ateapi.Control_MintActorJwt_FullMethodName,
 			req:        &ateapi.MintActorJwtRequest{},
 			wantField:  "actor.atespace",
+		},
+		{
+			name:       "MintActorCertificate with an invalid name",
+			fullMethod: ateapi.Control_MintActorCertificate_FullMethodName,
+			req:        &ateapi.MintActorCertificateRequest{Actor: &ateapi.ObjectRef{Atespace: "team-a", Name: "a/b"}},
+			wantField:  "actor.name",
 		},
 		{
 			name:       "CreateTag without a source actor",

@@ -79,18 +79,21 @@ func newMinter(pool localca.Pool, opts minterOptions) (*minter, error) {
 	}, nil
 }
 
-// MintedCert is a freshly issued leaf plus its private key, in the PEM form
-// Envoy's Secret proto expects.
+// MintedCert is a leaf plus its private key, in the PEM form Envoy's Secret
+// proto expects.
 type MintedCert struct {
 	CertChainPEM  []byte // leaf, followed by any intermediates in leaf-to-root order.
 	PrivateKeyPEM []byte // leaf private key
 	NotAfter      time.Time
-	Serial        string // hex, for the issuance audit log
+	// ServeUntil, when set, is when Envoy drops the secret and asks again, if
+	// that is before NotAfter.
+	ServeUntil time.Time
+	Serial     string // hex, for the issuance audit log
 }
 
-// certificate mints a leaf for host. It returns an error wrapping
+// Certificate mints a leaf for host. It returns an error wrapping
 // errHostNotAllowed if host is not a name this will mint for.
-func (m *minter) certificate(ctx context.Context, host string) (*MintedCert, error) {
+func (m *minter) Certificate(ctx context.Context, host string) (*MintedCert, error) {
 	if err := checkHostSyntax(host); err != nil {
 		slog.WarnContext(ctx, "certificate request denied",
 			slog.String("host", host),

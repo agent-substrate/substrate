@@ -35,8 +35,12 @@ const (
 	kindActor         resourceKind = "actor"
 	kindActorTemplate resourceKind = "actor-template"
 	kindTag           resourceKind = "tag"
+	kindExternalVol   resourceKind = "external-volume"
 	kindWorker        resourceKind = "worker"
 	kindWorkerAssign  resourceKind = "worker-assignment"
+	kindCSIDriver     resourceKind = "csi-driver"
+
+	kindExternalVolumeClass resourceKind = "external-volume-class"
 )
 
 // pageToken is PostgreSQL's opaque keyset page token. It carries no database

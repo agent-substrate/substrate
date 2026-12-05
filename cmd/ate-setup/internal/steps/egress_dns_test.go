@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -105,25 +106,46 @@ func TestOverlayDiscoveryCoversTheInstaller(t *testing.T) {
 
 func requireDNSCacheSettings(t *testing.T, caches []map[string]any) {
 	t.Helper()
-	// A sample of the denied ranges: loopback and link-local in both families.
-	mustDeny := []string{"127.0.0.0/8", "169.254.0.0/16", "::1/128", "fe80::/10"}
+	// A sample of the denied ranges: loopback, link-local, NAT64 well-known
+	// prefix forms, and GCE/GKE IPv6 metadata addresses.
+	mustDeny := []netip.Prefix{
+		netip.MustParsePrefix("127.0.0.0/8"),
+		netip.MustParsePrefix("169.254.0.0/16"),
+		netip.MustParsePrefix("::1/128"),
+		netip.MustParsePrefix("fe80::/10"),
+		netip.MustParsePrefix("64:ff9b::0.0.0.0/104"),
+		netip.MustParsePrefix("64:ff9b::127.0.0.0/104"),
+		netip.MustParsePrefix("64:ff9b::169.254.0.0/112"),
+		netip.MustParsePrefix("fd20:ce::254/128"),
+		netip.MustParsePrefix("fd20:ce::252/128"),
+	}
 	for _, cache := range caches {
 		if got := cache["dns_lookup_family"]; got != "ALL" {
 			t.Errorf("dns_cache_config %v: dns_lookup_family = %v, want ALL", cache["name"], got)
 		}
-		var denied []string
+		var denied []netip.Prefix
 		filter, _ := cache["resolved_address_filter"].(map[string]any)
 		ranges, _ := filter["ranges"].([]any)
 		for _, r := range ranges {
 			r, _ := r.(map[string]any)
-			denied = append(denied, fmt.Sprintf("%v/%v", r["address_prefix"], r["prefix_len"]))
+			raw := fmt.Sprintf("%v/%v", r["address_prefix"], r["prefix_len"])
+			prefix, err := netip.ParsePrefix(raw)
+			if err != nil {
+				t.Errorf("dns_cache_config %v: invalid resolved_address_filter range %q: %v", cache["name"], raw, err)
+				continue
+			}
+			denied = append(denied, prefix.Masked())
 		}
 		if filter["invert_match"] == true {
 			t.Errorf("dns_cache_config %v: resolved_address_filter is inverted", cache["name"])
 		}
-		for _, cidr := range mustDeny {
-			if !slices.Contains(denied, cidr) {
-				t.Errorf("dns_cache_config %v: resolved_address_filter does not deny %s", cache["name"], cidr)
+		for _, want := range mustDeny {
+			want = want.Masked()
+			covered := slices.ContainsFunc(denied, func(d netip.Prefix) bool {
+				return d.Bits() <= want.Bits() && d.Contains(want.Addr())
+			})
+			if !covered {
+				t.Errorf("dns_cache_config %v: resolved_address_filter does not deny %s", cache["name"], want)
 			}
 		}
 	}

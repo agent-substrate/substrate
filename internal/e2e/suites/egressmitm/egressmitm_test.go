@@ -22,17 +22,21 @@ package egressmitm
 import (
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/e2e"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -86,12 +90,16 @@ func TestActorEgressMITMTrust(t *testing.T) {
 	passthroughSpec := originSpec("passthrough-origin")
 	passthroughSpec.Namespace = mitm.Namespace
 	passthrough := e2e.DeployServerPod(t, ctx, passthroughSpec)
+	clientCertSpec := originSpec("client-cert-origin")
+	clientCertSpec.Namespace = mitm.Namespace
+	clientCertSpec.Args = append(clientCertSpec.Args, "--request-client-cert")
+	clientCertOrigin := e2e.DeployServerPod(t, ctx, clientCertSpec)
 	originRoots := "ca=" + url.QueryEscape(e2e.ServiceDNSTrustBundle(t, ctx, clients))
 
 	probeNamespace, _ = e2e.DeployProbe(t, "egressmitm", e2e.WithTrustBundle(), e2e.WithSystemRoots())
 
 	const id = "probe-mitm"
-	createAndResumeActor(t, ctx, clients, id, mitm, passthrough)
+	createAndResumeActor(t, ctx, clients, id, mitm, passthrough, clientCertOrigin)
 	waitForActorState(t, ctx, clients, probeNamespace, id, ateapi.ActorState_ACTOR_STATE_RUNNING)
 
 	rc, err := e2e.NewRouterClient(t, ctx)
@@ -146,12 +154,13 @@ func TestActorEgressMITMTrust(t *testing.T) {
 	}
 
 	// The gateway dials the name the SNI claims.
-	bySNI := fetchUntilReached(t, ctx, rc, id, passthroughOrigin, "pem", originRoots, "dial="+url.QueryEscape(unreachableAddress))
+	unreachable := unreachableAddress(mitm.ClusterIP)
+	bySNI := fetchUntilReached(t, ctx, rc, id, passthroughOrigin, "pem", originRoots, "dial="+url.QueryEscape(unreachable))
 	switch {
 	case bySNI.Error != "":
-		t.Errorf("TLS passthrough to %s dialed at %s failed: %s — the gateway dialed the actor's address instead of resolving the SNI", passthroughOrigin, unreachableAddress, bySNI.Error)
+		t.Errorf("TLS passthrough to %s dialed at %s failed: %s — the gateway dialed the actor's address instead of resolving the SNI", passthroughOrigin, unreachable, bySNI.Error)
 	case bySNI.Status != "200":
-		t.Errorf("passthrough fetch %s dialed at %s: status %s, want 200", passthroughOrigin, unreachableAddress, bySNI.Status)
+		t.Errorf("passthrough fetch %s dialed at %s: status %s, want 200", passthroughOrigin, unreachable, bySNI.Status)
 	}
 
 	// Each name is an origin's fully qualified alias: only the wrong-port rule
@@ -169,6 +178,36 @@ func TestActorEgressMITMTrust(t *testing.T) {
 			}
 		})
 	}
+
+	// The rule for this origin presents an actor certificate and binds the
+	// injected actor JWT to it. The origin reports what it received.
+	t.Run("rule presents the actor's client certificate", func(t *testing.T) {
+		e2e.RequirePreview(t, preview.GateEgressClientCertificates)
+		if os.Getenv(e2e.AtenetDataplaneEnv) == "agentgateway" {
+			t.Log("upstream client certificates are only supported on the Envoy dataplane")
+			return
+		}
+		origin := "https://" + clientCertOrigin.SvcName() + "/clientcert"
+		res := fetchUntilReached(t, ctx, rc, id, origin, "bundle", "header="+url.QueryEscape("Authorization:placeholder"))
+		if res.Error != "" || res.Status != "200" {
+			t.Fatalf("fetch %s: status %q, error %q, body %q", origin, res.Status, res.Error, res.Body)
+		}
+		var got struct {
+			URIs          []string `json:"uris"`
+			SHA256        string   `json:"sha256"`
+			Authorization string   `json:"authorization"`
+		}
+		if err := json.Unmarshal([]byte(res.Body), &got); err != nil {
+			t.Fatalf("decoding %s: %v (body %q)", origin, err, res.Body)
+		}
+		want := resources.ActorSPIFFEID(resources.ActorRef{Atespace: probeNamespace, Name: id}).String()
+		if len(got.URIs) != 1 || got.URIs[0] != want {
+			t.Fatalf("origin saw a client certificate with URIs %q, want [%s]", got.URIs, want)
+		}
+		if bound := jwtCertificateDigest(t, got.Authorization); bound != got.SHA256 {
+			t.Errorf("actor JWT is bound to %q, want the presented certificate's %q", bound, got.SHA256)
+		}
+	})
 
 	// With every origin in the cluster, no fetch here verifies a public
 	// certificate, so check that atelet merged its WebPKI roots into the
@@ -190,12 +229,30 @@ func originSpec(name string) e2e.ServerPod {
 }
 
 const (
-	// unreachableAddress is in the reserved 240/4 block: a gateway that dialed
-	// it instead of the resolved SNI would reach nothing.
-	unreachableAddress = "240.0.0.1:443"
 	// systemRoot is the common name of a WebPKI root atelet's image ships.
 	systemRoot = "ISRG Root X1"
 )
+
+func unreachableAddress(originIP string) string {
+	if net.ParseIP(originIP).To4() == nil {
+		return "[2001:db8::1]:443"
+	}
+	return "240.0.0.1:443"
+}
+
+func TestUnreachableAddressMatchesOriginFamily(t *testing.T) {
+	for _, tc := range []struct {
+		origin string
+		want   string
+	}{
+		{origin: "10.96.0.1", want: "240.0.0.1:443"},
+		{origin: "fd00:10:96::1", want: "[2001:db8::1]:443"},
+	} {
+		if got := unreachableAddress(tc.origin); got != tc.want {
+			t.Errorf("unreachableAddress(%q) = %q, want %q", tc.origin, got, tc.want)
+		}
+	}
+}
 
 type fetchResponse struct {
 	Status       string `json:"status"`
@@ -321,11 +378,36 @@ func holdsCertificate(t *testing.T, bundle, commonName string) bool {
 	}
 }
 
+// jwtCertificateDigest returns the cnf.x5t#S256 claim of the bearer token in
+// authorization. The signature is not checked: the gateway minted the token,
+// and only the binding is under test.
+func jwtCertificateDigest(t *testing.T, authorization string) string {
+	t.Helper()
+	token, ok := strings.CutPrefix(authorization, "Bearer ")
+	parts := strings.Split(token, ".")
+	if !ok || len(parts) != 3 {
+		t.Fatalf("Authorization %q is not a bearer JWT", authorization)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decoding the JWT payload: %v", err)
+	}
+	var claims struct {
+		Cnf struct {
+			X5tS256 string `json:"x5t#S256"`
+		} `json:"cnf"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatalf("decoding the JWT claims: %v", err)
+	}
+	return claims.Cnf.X5tS256
+}
+
 // createAndResumeActor mirrors the identity suite's self-healing actor
 // lifecycle (actor records outlive the fixture namespace); DeployProbe has
 // already waited for the template's golden snapshot.
 
-func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Clients, id string, mitm, passthrough e2e.Server) {
+func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Clients, id string, mitm, passthrough, clientCert e2e.Server) {
 	t.Helper()
 	ref := &ateapi.ObjectRef{Atespace: probeNamespace, Name: id}
 	_, _ = clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref})
@@ -340,11 +422,24 @@ func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Client
 	// only the origins also lets the same actor show a denial. The
 	// passthrough origin's fully qualified alias is allowed on 8443 only,
 	// while the probe dials 443.
+	// The probe resolves the name through the cluster.local search domain.
+	clientCertRule := e2e.EgressAllowHTTPS(clientCert.SvcName(), clientCert.SvcName()+".cluster.local")
+	if e2e.PreviewEnabled(preview.GateEgressClientCertificates) {
+		clientCertRule.Https.TlsEffects = &ateapi.HttpsUpstreamTlsEffects{ClientCertificate: &ateapi.ClientCertificateSource{
+			ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256},
+		}}
+		clientCertRule.Https.Effects = &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{{
+			Header:   "Authorization",
+			Prefix:   "Bearer ",
+			ActorJwt: &ateapi.ActorJwtSource{Audiences: []string{"https://" + clientCert.SvcName()}, ExpirationSeconds: 900},
+		}}}
+	}
 	e2e.EnsureEgressPolicy(t, ctx, clients, ref,
 		e2e.EgressAllowHTTP(mitm.SvcName(), mitm.SvcName()+".cluster.local"),
 		e2e.EgressAllowHTTPS(mitm.SvcName()),
 		e2e.EgressAllowPassthrough(passthrough.SvcName()),
 		e2e.EgressAllowPassthroughOnPorts([]int32{8443}, passthrough.SvcName()+".cluster.local"),
+		clientCertRule,
 	)
 	t.Cleanup(func() {
 		_, _ = clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref})

@@ -127,8 +127,13 @@ one **atespace**.
 | Create, update, delete egress policies | ✅ | | ✅ | ✅ | |
 | Create, publish, delete tags | ✅ | | ✅ | ✅ | |
 | Create an actor from a tag (`sourceTag`) | ✅ | | ✅ | ✅ | |
+| Get and list external volumes | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Workers: get, list, list assignments | ✅ | ✅ | | | |
 | Workers: create, update, delete, drain | ✅ | | | | |
+| CSI drivers: get, list | ✅ | ✅ | | | |
+| CSI drivers: create, update, delete | ✅ | | | | |
+| External volume classes: get, list | ✅ | ✅ | | | |
+| External volume classes: create, delete | ✅ | | | | |
 
 ### System roles
 
@@ -137,14 +142,23 @@ through their pod certificates. `ate-api-server`'s `--controller-spiffe-id`,
 `--egress-gateway-spiffe-id`, `--ingress-router-spiffe-id` and
 `--api-server-sidecar-spiffe-id` flags bind them, defaulting to the install's;
 `atelet`'s comes from `--atelet-service-account`.
+An empty value of `--egress-gateway-spiffe-id` or `--ingress-router-spiffe-id`
+leaves that role with no holder.
 
 | Role | Held by | Allows |
 |---|---|---|
 | `controller` | `ate-controller` | Create, get, list, update, delete and drain workers |
-| `egress_gateway` | `atenet-egress`, and any other SPIFFE IDs passed with `--egress-gateway-spiffe-id`, which ate-setup sets from `ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS` | Get actors and their egress policies; list actors across all atespaces; mint actor JWTs |
+| `egress_gateway` | `atenet-egress`, and any other SPIFFE IDs passed with `--egress-gateway-spiffe-id`, which ate-setup sets from `ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS` | Get actors and their egress policies; list actors across all atespaces; mint actor JWTs and certificates |
+| `ingress_router` | `atenet-router`, and any other SPIFFE IDs passed with `--ingress-router-spiffe-id`. The flag replaces the default, so list `atenet-router` too | Resume actors; list actors across all atespaces |
 | `ingress_router` | `atenet-router` | Resume actors; list actors across all atespaces |
 | `atelet` | `atelet` | Get actors' egress policies, for the worker that enforces them |
 | `api_server_sidecar` | the `ate-api-server` pod identity, which its sidecars share, today the objectstore control plugin | Get actors, to derive the snapshot prefixes a per-actor storage credential may cover |
+
+With `--no-atenet-router`, ate-setup does not give `ingress_router` to
+`atenet-router`, so no client holds it. With `--no-atenet-egress`, it does not
+give `egress_gateway` to `atenet-egress`, so only the extra SPIFFE IDs hold it.
+Pass the flag on every `deploy ate-system` and `deploy apiserver`: a deploy
+without it gives the role back.
 
 Only `egress_gateway` can mint actor credentials: not even a global owner can,
 since a credential lets its holder act as the actor.
@@ -190,7 +204,7 @@ viewer, and a global role holds the same role in every atespace. So
 | `ResumeActor` | `can_resume`, the actor | Editor of its atespace; `atenet-router` |
 | `GetActorEgressPolicy` | `can_get_egress_policy`, the actor | Viewer of its atespace; `atenet-egress`; `atelet` |
 | `CreateActorEgressPolicy`, `UpdateActorEgressPolicy`, `DeleteActorEgressPolicy` | `can_create_egress_policy` / `can_update_egress_policy` / `can_delete_egress_policy`, the actor | Editor of its atespace |
-| `MintActorJwt` | `can_mint_actor_jwt`, the actor | `atenet-egress` only |
+| `MintActorJwt`, `MintActorCertificate` | `can_mint_actor_jwt` / `can_mint_actor_certificate`, the actor | `atenet-egress` only |
 
 ### Tags
 
@@ -201,6 +215,15 @@ viewer, and a global role holds the same role in every atespace. So
 | `UpdateTag` (including publishing) | `can_update`, the tag | Editor of its atespace |
 | `DeleteTag` | `can_delete`, the tag | Editor of its atespace |
 | `ListTags` | `can_list_tags`, the atespace, or global if none is given | Atespace viewer; global viewer for all atespaces |
+
+### External volumes
+
+An `ExternalVolume` is read-only: the server creates and deletes it.
+
+| RPC | Permission, on | Allowed for |
+|---|---|---|
+| `GetExternalVolume` | `can_get`, the external volume | Viewer of its atespace |
+| `ListExternalVolumes` | `can_list_external_volumes`, the atespace, or global if none is given | Atespace viewer; global viewer for all atespaces |
 
 ### Workers
 
@@ -215,6 +238,29 @@ Workers have no atespace; their permissions come from the global scope.
 | `DeleteWorker` | `can_delete`, the worker | Global owner; `ate-controller` |
 | `DrainWorker` | `can_drain`, the worker | Global owner; `ate-controller` |
 | `ListWorkerActorAssignments` | `can_list_actor_assignments`, the worker | Global viewer |
+
+### CSI drivers
+
+CSI drivers have no atespace; their permissions come from the global scope.
+
+| RPC | Permission, on | Allowed for |
+|---|---|---|
+| `CreateCsiDriver` | `can_create_csi_driver`, global | Global owner |
+| `ListCsiDrivers` | `can_list_csi_drivers`, global | Global viewer |
+| `GetCsiDriver` | `can_get`, the driver | Global viewer |
+| `UpdateCsiDriver` | `can_update`, the driver | Global owner |
+| `DeleteCsiDriver` | `can_delete`, the driver | Global owner |
+### External volume classes
+
+External volume classes have no atespace; their permissions come from the
+global scope.
+
+| RPC | Permission, on | Allowed for |
+|---|---|---|
+| `CreateExternalVolumeClass` | `can_create_external_volume_class`, global | Global owner |
+| `ListExternalVolumeClasses` | `can_list_external_volume_classes`, global | Global viewer |
+| `GetExternalVolumeClass` | `can_get`, the class | Global viewer |
+| `DeleteExternalVolumeClass` | `can_delete`, the class | Global owner |
 
 ### WorkerService
 

@@ -35,7 +35,7 @@ import (
 
 // DeltaSecrets is what DELTA_GRPC drives. It is a long-lived loop that mints
 // incrementally rather than serving a fixed snapshot.
-func (s *server) DeltaSecrets(stream secretservice.SecretDiscoveryService_DeltaSecretsServer) error {
+func (s *Server) DeltaSecrets(stream secretservice.SecretDiscoveryService_DeltaSecretsServer) error {
 	ctx := stream.Context()
 
 	// An arbitrary depth, and not a tuned one. One request yields at most one
@@ -105,7 +105,7 @@ func (s *server) DeltaSecrets(stream secretservice.SecretDiscoveryService_DeltaS
 
 // deltaStream is the per-connection plumbing for a DeltaSecrets stream.
 type deltaStream struct {
-	srv    *server
+	srv    *Server
 	stream secretservice.SecretDiscoveryService_DeltaSecretsServer
 
 	// sendCh queues responses for sendLoop.
@@ -144,9 +144,9 @@ func (d *deltaStream) logNACK(ctx context.Context, req *discovery.DeltaDiscovery
 	)
 }
 
-// handleSubscribe mints a leaf for every name the client asked for and sends
-// the batch. A name this stream already holds is minted again rather than
-// skipped. Envoy re-subscribes in two cases and both want a certificate: after
+// handleSubscribe looks up a certificate for every name the client asked for
+// and sends the batch. A name this stream already holds is looked up again
+// rather than skipped. Envoy re-subscribes in two cases and both want a certificate: after
 // a resource TTL dropped the secret and a handshake needs it back, and on the
 // first request of a new stream, where it re-subscribes to everything it holds.
 func (d *deltaStream) handleSubscribe(ctx context.Context, names []string) error {
@@ -159,11 +159,10 @@ func (d *deltaStream) handleSubscribe(ctx context.Context, names []string) error
 	var removed []string
 
 	for _, name := range names {
-		cert, err := d.srv.minter.certificate(ctx, name)
+		cert, err := d.srv.certs.Certificate(ctx, name)
 		if err != nil {
-			// Refused. Tell Envoy the name does not exist; the paused
-			// handshake for that SNI then fails, which is the intended
-			// outcome for something that is not a hostname.
+			// Refused. Tell Envoy the name does not exist, which fails the
+			// paused handshake.
 			removed = append(removed, name)
 			continue
 		}
@@ -180,22 +179,25 @@ func (d *deltaStream) handleSubscribe(ctx context.Context, names []string) error
 	return d.send(ctx, resources, removed)
 }
 
-// pack wraps a minted cert as a versioned delta Resource.
+// pack wraps a cert as a versioned delta Resource.
 func (d *deltaStream) pack(name string, cert *MintedCert) (*discovery.Resource, error) {
 	secret := toSecret(name, cert)
 	body, err := anypb.New(secret)
 	if err != nil {
 		return nil, fmt.Errorf("marshalling secret for %q: %w", name, err)
 	}
-	// The serial changes on every mint, so it is a natural resource version:
-	// every mint looks like a new version to Envoy.
+	// A new leaf has a new serial, so Envoy sees each one as a new version.
 	version := cert.Serial
 
-	// Measured against this leaf's own notAfter.
-	// --leaf-cert-ttl is refused below 2m, so the subtraction is positive on the
-	// ordinary path. The floor is for the clamp, where notAfter is the CA's and
-	// can be nearer than that.
-	ttl := max(time.Until(cert.NotAfter)-time.Minute, time.Second)
+	// A minute short of when the secret stops being usable. For a minted leaf,
+	// --leaf-cert-ttl is refused below 2m, so the subtraction is positive on
+	// the ordinary path. The floor is for the clamp, where notAfter is the
+	// CA's and can be nearer than that.
+	until := cert.NotAfter
+	if !cert.ServeUntil.IsZero() && cert.ServeUntil.Before(until) {
+		until = cert.ServeUntil
+	}
+	ttl := max(time.Until(until)-time.Minute, time.Second)
 
 	return &discovery.Resource{
 		Name:     name,
@@ -251,18 +253,17 @@ func (d *deltaStream) sendLoop(ctx context.Context) {
 	}
 }
 
-// inlineBytes wraps PEM bytes as an inline Envoy DataSource. Leaf material is
-// inlined rather than written to a path because it is per-connection and
-// short-lived; putting it on a filesystem would only widen exposure.
+// inlineBytes wraps PEM bytes as an inline Envoy DataSource. Keeping private
+// keys off the filesystem keeps their exposure narrow.
 func inlineBytes(b []byte) *corev3.DataSource {
 	return &corev3.DataSource{
 		Specifier: &corev3.DataSource_InlineBytes{InlineBytes: b},
 	}
 }
 
-// toSecret packs a minted cert into the Secret proto Envoy expects back. The
-// secret's name MUST equal the requested resource name (the SNI), or Envoy
-// will not match the response to its subscription.
+// toSecret packs a cert into the Secret proto Envoy expects back. The secret's
+// name MUST equal the requested resource name, or Envoy will not match the
+// response to its subscription.
 func toSecret(name string, c *MintedCert) *tlsv3.Secret {
 	return &tlsv3.Secret{
 		Name: name,

@@ -149,9 +149,13 @@ func ValidateCustom_Container_Image(_ context.Context, _ operation.Operation, fl
 
 // ValidateCustom_SnapshotConfig_StorageLocation checks an ActorTemplate's
 // snapshotConfig.storageLocation with resources.ValidateSnapshotLocation, so a
-// bad location fails fast.
+// bad location fails fast, and with resources.ValidateGCSLocationLength, so
+// actors under it get locally minted tokens.
 func ValidateCustom_SnapshotConfig_StorageLocation(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ *string) field.ErrorList {
 	if err := resources.ValidateSnapshotLocation(*value); err != nil {
+		return field.ErrorList{field.Invalid(fldPath, *value, err.Error())}
+	}
+	if err := resources.ValidateGCSLocationLength(*value); err != nil {
 		return field.ErrorList{field.Invalid(fldPath, *value, err.Error())}
 	}
 	return nil

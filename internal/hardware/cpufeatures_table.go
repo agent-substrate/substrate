@@ -25,8 +25,8 @@ package hardware
 // moves between gVisor versions, and a bit with no entry is one the hardware
 // reserves.
 //
-// The tables were produced once from gVisor's pkg/cpuid sources at
-// gvisor.dev/gvisor@v0.0.0-20261014212059-ddc37c698141: for every constant of
+// The tables were produced from gVisor's pkg/cpuid sources (updated through
+// google/gvisor@ce0884fa5472, nightly 2026-12-02): for every constant of
 // type Feature in features_amd64.go and features_arm64.go with an entry in
 // that file's allFeatures map, the constant's value (evaluated with go/types)
 // keyed to the entry's display name. To take features from a newer gVisor,
@@ -240,5 +240,9 @@ var (
 		21: "sha512",   // ARM64FeatureSHA512
 		22: "sve",      // ARM64FeatureSVE
 		23: "asimdfhm", // ARM64FeatureASIMDFHM
+		24: "dit",      // ARM64FeatureDIT
+		25: "uscat",    // ARM64FeatureUSCAT
+		26: "ilrcpc",   // ARM64FeatureILRCPC
+		27: "flagm",    // ARM64FeatureFLAGM
 	}
 )

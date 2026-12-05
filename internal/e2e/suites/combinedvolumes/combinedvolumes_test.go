@@ -183,7 +183,9 @@ func createTemplate(ctx context.Context, t *testing.T, clients *e2e.Clients, ns 
 	t.Helper()
 
 	// The probe supplies this suite's container image and resolved runtime.
-	probeAtespace, _ := e2e.DeployProbe(t, "combinedvolumes")
+	// It runs as a non-root user, so the external-volume cases need atelet to
+	// give the volume the container's group.
+	probeAtespace, _ := e2e.DeployProbe(t, "combinedvolumes", e2e.WithProbeImageUser("nonroot:nonroot"))
 	src := e2e.SubstrateFixture{
 		Atespace:      probeAtespace,
 		Name:          probeName,
@@ -424,6 +426,27 @@ func TestCombinedVolumes(t *testing.T) {
 	t.Run("SameExternalVolumeAtTwoPathsSharesWrites", func(t *testing.T) {
 		requireExternalVolume(t)
 		requireSharedWrite(ctx, t, router, actorRef, extPathA+"/multi.txt", extPathB+"/multi.txt")
+	})
+
+	// The provisioned volume is recorded as an ExternalVolume in the actor's
+	// atespace, under the name the actor's status carries.
+	t.Run("ExternalVolumeRecorded", func(t *testing.T) {
+		requireExternalVolume(t)
+		actor, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{Actor: actorRef.ToObjectRef()})
+		if err != nil {
+			t.Fatalf("GetActor: %v", err)
+		}
+		volumes := actor.GetStatus().GetExternalVolumes()
+		if len(volumes) != 1 || volumes[0].GetExternalVolume().GetName() == "" {
+			t.Fatalf("status.externalVolumes = %v, want one volume naming its ExternalVolume", volumes)
+		}
+		record, err := clients.SubstrateAPI.GetExternalVolume(ctx, &ateapi.GetExternalVolumeRequest{ExternalVolume: volumes[0].GetExternalVolume()})
+		if err != nil {
+			t.Fatalf("GetExternalVolume(%s): %v", volumes[0].GetExternalVolume(), err)
+		}
+		if csi := record.GetStatus().GetCsi(); csi.GetVolumeId() == "" || csi.GetDriverName() == "" {
+			t.Errorf("ExternalVolume status.csi = %v, want the provisioned volume's ID and driver", csi)
+		}
 	})
 
 	t.Run("SurvivesSuspendResume", func(t *testing.T) {

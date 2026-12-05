@@ -23,6 +23,7 @@ import (
 
 	"go.ate.dev/substrate/cmd/atenet/internal/router/ingress"
 	"go.ate.dev/substrate/internal/preview"
+	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 )
 
 type atenetRouter string
@@ -179,6 +180,10 @@ type routerConfig struct {
 	// EgressPolicy, and so how long a policy change takes to bite. 0 disables
 	// the cache.
 	EgressPolicyCacheTTL time.Duration
+	// ClientCertSDSPath is the unix socket the egress gateway serves upstream
+	// client certificates on, for its Envoy's on-demand SDS. Empty turns
+	// client certificates off: every request whose rule selects one is denied.
+	ClientCertSDSPath string
 
 	// Gates are the router's preview gates.
 	Gates *preview.Gates
@@ -192,10 +197,14 @@ type routerConfig struct {
 	// CredentialProvider with no Addresses leaves the injector disabled, so a
 	// request that needs an injection is denied. See egress.Handler.
 	CredentialProvider credentialProviderConfig
+	// TokenExchangeCAFile holds PEM certificates the egress gateway trusts for
+	// token exchange endpoints, in addition to the system roots.
+	TokenExchangeCAFile string
 
 	LogLevel    string
 	MetricsAddr string
 	HealthAddr  string
+	Pprof       *pprofserver.Config
 	// OtlpCollectorAddress is the OTLP gRPC collector that Envoy reports
 	// tracing spans to, as host:port or an http:// URL. It defaults to
 	// OTEL_EXPORTER_OTLP_ENDPOINT — Envoy gets its whole configuration over
@@ -315,6 +324,9 @@ func (c routerConfig) validate() error {
 	if err := c.CredentialProvider.validate(); err != nil {
 		return err
 	}
+	if err := c.Pprof.Validate(); err != nil {
+		return err
+	}
 
 	if c.ExtProcMaxRequests < 0 {
 		return fmt.Errorf("--extproc-max-requests must not be negative, got %d (0 derives it from --parked-request-max)", c.ExtProcMaxRequests)
@@ -329,6 +341,9 @@ func (c routerConfig) validate() error {
 	}
 	if c.EgressPolicyCacheTTL < 0 {
 		return fmt.Errorf("--egress-policy-cache-ttl must not be negative, got %s (0 disables the cache)", c.EgressPolicyCacheTTL)
+	}
+	if c.ClientCertSDSPath != "" && (!c.Mode.ServesEgress() || c.atenetRouter() != atenetRouterEnvoy) {
+		return fmt.Errorf("--client-cert-sds-uds-path only applies to the egress gateway with the Envoy dataplane")
 	}
 	if c.DrainDelay < 0 {
 		return fmt.Errorf("--drain-delay must not be negative, got %s", c.DrainDelay)

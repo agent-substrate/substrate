@@ -115,10 +115,6 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 			})
 	}()
 
-	if err := s.tunnel.Deactivate(ctx, attribution); err != nil {
-		return nil, err
-	}
-
 	actorUID := req.GetActorUid()
 	actorDirs := req.GetActorDirs()
 
@@ -158,8 +154,16 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 		chSocket = ra.apiSocket
 	}
 	client := ch.NewClient(chSocket)
+	// Reach the VMM before deactivating the actor's networking, so a failed
+	// wait leaves the actor serving and the checkpoint can be retried.
 	if _, err := client.WaitReady(ctx, 10*time.Second); err != nil {
-		return nil, fmt.Errorf("while waiting for CH api-socket: %w", err)
+		return nil, checkpointWaitReadyError(ctx, ra, err)
+	}
+	if ra != nil {
+		ra.checkpointWaitReadyFailures = 0
+	}
+	if err := s.tunnel.Deactivate(ctx, attribution); err != nil {
+		return nil, err
 	}
 	// Read before the pause: a paused guest cannot answer.
 	if hosted != nil {
@@ -277,6 +281,43 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 		slog.WarnContext(ctx, "Failed to record checkpoint completion marker", slog.String("actorUID", actorUID), slog.Any("err", err))
 	}
 	return resp, nil
+}
+
+// maxConsecutiveCheckpointWaitReadyFailures is the number of consecutive
+// unanswered CH api-socket waits on a live VMM at which CheckpointWorkload
+// gives up and returns Internal so the control plane crashes the actor.
+const maxConsecutiveCheckpointWaitReadyFailures = 3
+
+// checkpointWaitReadyError reports CheckpointWorkload's failure to reach the
+// CH api-socket. A live VMM that does not answer returns Unavailable until it
+// hits maxConsecutiveCheckpointWaitReadyFailures in a row, then resets the
+// count and returns Internal. A VMM that exited stays Internal, since watchVM
+// reports that crash. If the checkpoint deadline passes, the wrapped error
+// keeps DeadlineExceeded.
+func checkpointWaitReadyError(ctx context.Context, ra *runningActor, err error) error {
+	if ctx.Err() == nil && errors.Is(err, ch.ErrNotReady) && vmmRunning(ra) {
+		ra.checkpointWaitReadyFailures++
+		if ra.checkpointWaitReadyFailures < maxConsecutiveCheckpointWaitReadyFailures {
+			return apierror.Unavailable("while waiting for CH api-socket: %w", err)
+		}
+		n := ra.checkpointWaitReadyFailures
+		ra.checkpointWaitReadyFailures = 0
+		return apierror.Internal("CH api-socket did not answer %d times in a row, giving up: %w", n, err)
+	}
+	return fmt.Errorf("while waiting for CH api-socket: %w", err)
+}
+
+// vmmRunning reports whether ra's cloud-hypervisor process is still running.
+func vmmRunning(ra *runningActor) bool {
+	if ra == nil || ra.chProc == nil {
+		return false
+	}
+	select {
+	case <-ra.chProc.Done():
+		return false
+	default:
+		return true
+	}
 }
 
 // snapshotVMState captures the paused guest into checkpointDir: the CH snapshot
@@ -429,7 +470,9 @@ func (s *AteWorkerService) writeBackSnapshot(ctx context.Context, actorUID, chec
 			written = append(written, p)
 		}
 	}
-	if err := snapshotcache.StartWriteback(written, func() { s.borrow.Return(borrowed) }); err != nil {
+	// Pass nil for flush so write-out starts right away. Left dirty, the
+	// snapshot slows the next one's write.
+	if err := snapshotcache.StartWriteback(written, nil, func() { s.borrow.Return(borrowed) }); err != nil {
 		s.borrow.Return(borrowed)
 		slog.WarnContext(ctx, "Failed to start snapshot writeback", slog.String("id", actorUID), slog.Any("err", err))
 	}
@@ -476,10 +519,10 @@ func (s *AteWorkerService) teardownActor(ctx context.Context, id string, actorDi
 
 	var errs []error
 	if ra != nil {
-		// Close the kata-agent client kept open for stdout/stderr forwarding. This
-		// fails the forwarding goroutines' in-flight ReadStdout/ReadStderr calls, so
-		// they return io.EOF and exit (no goroutine leak). Guarded so a second
-		// teardown / a never-forwarded actor is a no-op.
+		// Close the kata-agent connection kept open for stdout/stderr forwarding
+		// and the container exit watch. This fails their in-flight calls and
+		// waits for the goroutines to exit. Guarded so a second teardown
+		// or a never-forwarded actor is a no-op.
 		s.actorsMu.Lock()
 		agent := ra.guestAgent
 		ra.guestAgent = nil
@@ -514,7 +557,7 @@ func (s *AteWorkerService) teardownActor(ctx context.Context, id string, actorDi
 
 	// Detach the bundle rootfs overlays composed in buildActorContainers, so
 	// atelet's bundle wipe doesn't strand live mounts in this namespace.
-	if err := imagecache.UnmountAllUnder(actorDirs.GetOciBundleDir()); err != nil {
+	if err := imagecache.UnmountBundlesUnder(actorDirs.GetOciBundleDir()); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, fmt.Errorf("while unmounting bundle rootfs overlays: %w", err))
 		}

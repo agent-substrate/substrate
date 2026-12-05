@@ -104,6 +104,14 @@
     "notes": "Invalidate cached assignments when actors move."
   },
   {
+    "threat_id": "T-44",
+    "priority": "Medium",
+    "threat": "Benchmark-only pprof listeners are enabled on a cluster that serves real actors.",
+    "mitigating_invariants": "Profiling endpoints are off by default. Enabling them is an explicit operator choice, and only the peers that collect profiles can reach them.",
+    "suggested_concrete_mitigations": "Leave `--pprof-listen-addr` and `--worker-pprof` unset outside benchmark clusters, and warn in their help text. Serve pprof on its own port. Admit only the profile scraper to that port with NetworkPolicy.",
+    "notes": "pprof has no authentication. Profiles hold call stacks, sizes and counts, and `/debug/pprof/cmdline` shows the daemon's flags. Profiles still show which operations a worker's actors run and when, and repeated goroutine dumps or long traces slow the process. The router can also reach a worker's pprof port, since the worker NetworkPolicy admits it on all ports. That adds little, because the router already carries all actor traffic to the worker."
+  },
+  {
     "threat_id": "T-15",
     "priority": "Critical",
     "threat": "Malicious actor gains access to the underlying node or other actors via container breakout (Linux local privilege escalation)",

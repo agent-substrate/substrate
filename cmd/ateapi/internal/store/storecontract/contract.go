@@ -336,8 +336,11 @@ func RunContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
 	runWorkerContractTests(t, setup)
 	runWorkerAssignmentContractTests(t, setup)
 	runAtespaceContractTests(t, setup)
+	runCSIDriverContractTests(t, setup)
+	runExternalVolumeClassContractTests(t, setup)
 	runActorTemplateContractTests(t, setup)
 	runTagContractTests(t, setup)
+	runExternalVolumeContractTests(t, setup)
 	runLeaseContractTests(t, setup)
 	runListOptionsContractTests(t, setup)
 	runUnknownFieldContractTests(t, setup)
@@ -529,7 +532,9 @@ func runListOptionsContractTests(t *testing.T, setup func(t *testing.T) store.In
 			{"actors", func(opts store.ListOptions) error { _, err := s.ListActors(ctx, "", opts); return err }},
 			{"actor templates", func(opts store.ListOptions) error { _, err := s.ListActorTemplates(ctx, "", opts); return err }},
 			{"tags", func(opts store.ListOptions) error { _, err := s.ListTags(ctx, "", opts); return err }},
+			{"external volumes", func(opts store.ListOptions) error { _, err := s.ListExternalVolumes(ctx, "", opts); return err }},
 			{"workers", func(opts store.ListOptions) error { _, err := s.ListWorkers(ctx, opts); return err }},
+			{"csi drivers", func(opts store.ListOptions) error { _, err := s.ListCSIDrivers(ctx, opts); return err }},
 		}
 		for _, call := range calls {
 			t.Run(call.name, func(t *testing.T) {
@@ -554,7 +559,9 @@ func runListOptionsContractTests(t *testing.T, setup func(t *testing.T) store.In
 			{"actors", func(opts store.ListOptions) error { _, err := s.ListActors(ctx, "", opts); return err }},
 			{"actor templates", func(opts store.ListOptions) error { _, err := s.ListActorTemplates(ctx, "", opts); return err }},
 			{"tags", func(opts store.ListOptions) error { _, err := s.ListTags(ctx, "", opts); return err }},
+			{"external volumes", func(opts store.ListOptions) error { _, err := s.ListExternalVolumes(ctx, "", opts); return err }},
 			{"workers", func(opts store.ListOptions) error { _, err := s.ListWorkers(ctx, opts); return err }},
+			{"csi drivers", func(opts store.ListOptions) error { _, err := s.ListCSIDrivers(ctx, opts); return err }},
 		}
 		for _, call := range calls {
 			t.Run(call.name, func(t *testing.T) {
@@ -1751,6 +1758,239 @@ func storeTag(t *testing.T, s store.Interface, tag *ateapi.Tag) *ateapi.Tag {
 		t.Fatalf("finalizing tag %q failed: %v", tag.GetMetadata().GetName(), err)
 	}
 	return stored
+}
+
+func newTestExternalVolume(atespace, name string) *ateapi.ExternalVolume {
+	return &ateapi.ExternalVolume{
+		Metadata: &ateapi.ResourceMetadata{Atespace: atespace, Name: name},
+		Status: &ateapi.ExternalVolumeStatus{Csi: &ateapi.CsiVolumeStatus{
+			VolumeId:      "filestore-" + atespace + "-" + name,
+			DriverName:    "filestore.csi.storage.gke.io",
+			VolumeContext: map[string]string{"ip": "10.0.0.2"},
+		}},
+	}
+}
+
+func storeExternalVolume(t *testing.T, s store.Interface, volume *ateapi.ExternalVolume) *ateapi.ExternalVolume {
+	t.Helper()
+	stored, err := s.CreateExternalVolume(context.Background(), volume)
+	if err != nil {
+		t.Fatalf("CreateExternalVolume(%q) failed: %v", volume.GetMetadata().GetName(), err)
+	}
+	return stored
+}
+
+func runExternalVolumeContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
+	t.Helper()
+
+	t.Run("ExternalVolume_Lifecycle", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+
+		input := newTestExternalVolume("team-a", "scratch")
+		created, err := s.CreateExternalVolume(ctx, input)
+		if err != nil {
+			t.Fatalf("CreateExternalVolume failed: %v", err)
+		}
+		if created.GetMetadata().GetVersion() != 1 || created.GetMetadata().GetUid() == "" {
+			t.Errorf("created volume metadata = %v, want server-owned uid and version 1", created.GetMetadata())
+		}
+		if input.GetMetadata().GetUid() != "" || input.GetMetadata().GetVersion() != 0 {
+			t.Errorf("CreateExternalVolume mutated its input metadata: %v", input.GetMetadata())
+		}
+
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+		volume, err := s.GetExternalVolume(ctx, volumeRef)
+		if err != nil {
+			t.Fatalf("GetExternalVolume failed: %v", err)
+		}
+		if diff := cmp.Diff(input, volume, protocmp.Transform(), ignoreUID, ignoreVersion, ignoreTimestamps); diff != "" {
+			t.Errorf("stored external volume mismatch (-want +got):\n%s", diff)
+		}
+		if _, err := s.GetExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-a", Name: "missing"}); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("missing GetExternalVolume = %v, want ErrNotFound", err)
+		}
+		if _, err := s.DeleteAtespace(ctx, "team-a", store.Precondition{}); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("DeleteAtespace with an external volume = %v, want ErrFailedPrecondition", err)
+		}
+
+		if _, err := s.DeleteExternalVolume(ctx, volumeRef, store.Precondition{Version: volume.GetMetadata().GetVersion() + 1}); !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("stale DeleteExternalVolume = %v, want ErrVersionConflict", err)
+		}
+		if _, err := s.DeleteExternalVolume(ctx, volumeRef, store.Precondition{UID: "another-lifecycle"}); !errors.Is(err, store.ErrUIDConflict) {
+			t.Errorf("DeleteExternalVolume with another uid = %v, want ErrUIDConflict", err)
+		}
+		deleted, err := s.DeleteExternalVolume(ctx, volumeRef, store.Precondition{UID: volume.GetMetadata().GetUid(), Version: volume.GetMetadata().GetVersion()})
+		if err != nil || !proto.Equal(deleted, volume) {
+			t.Errorf("DeleteExternalVolume = (%v, %v), want the stored volume", deleted, err)
+		}
+		if _, err := s.GetExternalVolume(ctx, volumeRef); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("deleted GetExternalVolume = %v, want ErrNotFound", err)
+		}
+		if _, err := s.DeleteExternalVolume(ctx, volumeRef, store.Precondition{}); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("DeleteExternalVolume on a missing volume = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("CreateExternalVolume_ReusedName", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		input := newTestExternalVolume("team-a", "scratch")
+		if _, err := s.CreateExternalVolume(ctx, input); err != nil {
+			t.Fatalf("CreateExternalVolume failed: %v", err)
+		}
+		if _, err := s.CreateExternalVolume(ctx, input); !errors.Is(err, store.ErrAlreadyExists) {
+			t.Errorf("duplicate CreateExternalVolume = %v, want ErrAlreadyExists", err)
+		}
+
+		stored, err := s.GetExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"})
+		if err != nil {
+			t.Fatalf("GetExternalVolume failed: %v", err)
+		}
+		if stored.GetMetadata().GetVersion() != 1 {
+			t.Errorf("volume version after rejected create = %d, want 1", stored.GetMetadata().GetVersion())
+		}
+	})
+
+	t.Run("CreateExternalVolume_ReusedVolume", func(t *testing.T) {
+		s := setup(t)
+		mustCreateAtespace(t, s, "team-a")
+		mustCreateAtespace(t, s, "team-b")
+		first := storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
+
+		// Two records may name the same driver_name and volume_id.
+		firstCSI := first.GetStatus().GetCsi()
+		for _, atespace := range []string{"team-a", "team-b"} {
+			same := newTestExternalVolume(atespace, "other")
+			same.Status.Csi.DriverName, same.Status.Csi.VolumeId = firstCSI.GetDriverName(), firstCSI.GetVolumeId()
+			storeExternalVolume(t, s, same)
+		}
+
+		for _, name := range []string{"unbound-1", "unbound-2"} {
+			unbound := newTestExternalVolume("team-b", name)
+			unbound.Status = nil
+			storeExternalVolume(t, s, unbound)
+		}
+	})
+
+	t.Run("CreateExternalVolume_UnknownAtespace", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+
+		if _, err := s.CreateExternalVolume(ctx, newTestExternalVolume("team-missing", "scratch")); !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("CreateExternalVolume in an unknown atespace = %v, want ErrFailedPrecondition", err)
+		}
+	})
+
+	t.Run("UpdateExternalVolume", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, "team-a")
+		unbound := newTestExternalVolume("team-a", "scratch")
+		csi := unbound.GetStatus().GetCsi()
+		unbound.Status = nil
+		created := storeExternalVolume(t, s, unbound)
+		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
+		setCSI := func(csi *ateapi.CsiVolumeStatus) func(*ateapi.ExternalVolume) error {
+			return func(v *ateapi.ExternalVolume) error {
+				v.Status = &ateapi.ExternalVolumeStatus{Csi: csi}
+				return nil
+			}
+		}
+
+		if _, err := s.UpdateExternalVolume(ctx, volumeRef, store.Precondition{}, setCSI(csi)); !errors.Is(err, store.ErrPreconditionRequired) {
+			t.Errorf("UpdateExternalVolume without a precondition = %v, want ErrPreconditionRequired", err)
+		}
+		if _, err := s.UpdateExternalVolume(ctx, resources.ExternalVolumeRef{Atespace: "team-a", Name: "missing"}, store.PreconditionFrom(created), setCSI(csi)); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("UpdateExternalVolume of a missing volume = %v, want ErrNotFound", err)
+		}
+		stale := store.Precondition{UID: created.GetMetadata().GetUid(), Version: created.GetMetadata().GetVersion() + 1}
+		if _, err := s.UpdateExternalVolume(ctx, volumeRef, stale, setCSI(csi)); !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("stale UpdateExternalVolume = %v, want ErrVersionConflict", err)
+		}
+
+		updated, err := s.UpdateExternalVolume(ctx, volumeRef, store.PreconditionFrom(created), setCSI(csi))
+		if err != nil {
+			t.Fatalf("UpdateExternalVolume failed: %v", err)
+		}
+		if updated.GetMetadata().GetVersion() != created.GetMetadata().GetVersion()+1 || updated.GetMetadata().GetUid() != created.GetMetadata().GetUid() {
+			t.Errorf("UpdateExternalVolume metadata = %v, want the same uid and the next version of %v", updated.GetMetadata(), created.GetMetadata())
+		}
+		stored, err := s.GetExternalVolume(ctx, volumeRef)
+		if err != nil {
+			t.Fatalf("GetExternalVolume failed: %v", err)
+		}
+		if diff := cmp.Diff(updated, stored, protocmp.Transform()); diff != "" {
+			t.Errorf("UpdateExternalVolume returned a different volume than it stored (-returned +stored):\n%s", diff)
+		}
+
+		updated, err = s.UpdateExternalVolume(ctx, volumeRef, store.PreconditionFrom(updated), func(v *ateapi.ExternalVolume) error {
+			v.Status = nil
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UpdateExternalVolume clearing status.csi failed: %v", err)
+		}
+
+		// A nil mutate only advances the metadata.
+		touched, err := s.UpdateExternalVolume(ctx, volumeRef, store.PreconditionFrom(updated), nil)
+		if err != nil {
+			t.Fatalf("UpdateExternalVolume with a nil mutate failed: %v", err)
+		}
+		if touched.GetMetadata().GetVersion() != updated.GetMetadata().GetVersion()+1 || touched.GetStatus() != nil {
+			t.Errorf("UpdateExternalVolume with a nil mutate = %v, want the next version of %v", touched, updated)
+		}
+	})
+
+	t.Run("ListExternalVolumes_PaginationAndScope", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		for _, atespace := range []string{"team-a", "team-b"} {
+			mustCreateAtespace(t, s, atespace)
+			for i := 0; i < 3; i++ {
+				storeExternalVolume(t, s, newTestExternalVolume(atespace, fmt.Sprintf("volume-%d", i)))
+			}
+		}
+
+		var scoped []*ateapi.ExternalVolume
+		for token := ""; ; {
+			page, err := s.ListExternalVolumes(ctx, "team-a", store.ListOptions{PageSize: 2, PageToken: token})
+			if err != nil {
+				t.Fatalf("scoped ListExternalVolumes failed: %v", err)
+			}
+			scoped = append(scoped, page.Items...)
+			if page.NextPageToken == "" {
+				break
+			}
+			token = page.NextPageToken
+		}
+		if len(scoped) != 3 {
+			t.Errorf("scoped ListExternalVolumes returned %d volumes, want 3", len(scoped))
+		}
+		for _, volume := range scoped {
+			if volume.GetMetadata().GetAtespace() != "team-a" {
+				t.Errorf("scoped ListExternalVolumes returned %s/%s", volume.GetMetadata().GetAtespace(), volume.GetMetadata().GetName())
+			}
+		}
+
+		var global []*ateapi.ExternalVolume
+		for token := ""; ; {
+			page, err := s.ListExternalVolumes(ctx, "", store.ListOptions{PageSize: 2, PageToken: token})
+			if err != nil {
+				t.Fatalf("global ListExternalVolumes failed: %v", err)
+			}
+			global = append(global, page.Items...)
+			if page.NextPageToken == "" {
+				break
+			}
+			token = page.NextPageToken
+		}
+		if len(global) != 6 {
+			t.Errorf("global ListExternalVolumes returned %d volumes, want 6", len(global))
+		}
+	})
 }
 
 func runWorkerContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
@@ -3531,6 +3771,365 @@ func runAtespaceContractTests(t *testing.T, setup func(t *testing.T) store.Inter
 	})
 }
 
+func newTestCSIDriver(name, driverName string) *ateapi.CsiDriver {
+	return &ateapi.CsiDriver{
+		Metadata:           &ateapi.ResourceMetadata{Name: name},
+		DriverName:         driverName,
+		ControllerEndpoint: &ateapi.CsiDriverEndpoint{Host: "csi-nfs-controller.csi-nfs.svc", Port: 12345},
+		Tls:                &ateapi.CsiDriverTlsConfig{ServerName: "csi-nfs-controller.csi-nfs.svc"},
+	}
+}
+
+func runCSIDriverContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
+	t.Helper()
+
+	t.Run("CreateAndGetCSIDriver", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+
+		input := newTestCSIDriver("csi-nfs", "nfs.csi.k8s.io")
+		input.Metadata = &ateapi.ResourceMetadata{
+			Name: "csi-nfs", Uid: "caller-uid", Version: 99,
+			CreateTime: timestamppb.New(time.Unix(1, 0)), UpdateTime: timestamppb.New(time.Unix(2, 0)), DeleteTime: timestamppb.New(time.Unix(3, 0)),
+		}
+		before := proto.CloneOf(input)
+		created, err := s.CreateCSIDriver(ctx, input)
+		if err != nil {
+			t.Fatalf("CreateCSIDriver failed: %v", err)
+		}
+		if diff := cmp.Diff(before, input, protocmp.Transform()); diff != "" {
+			t.Errorf("CreateCSIDriver mutated caller input (-before +after):\n%s", diff)
+		}
+		if md := created.GetMetadata(); md.GetUid() == "" || md.GetUid() == "caller-uid" || md.GetVersion() != 1 ||
+			md.GetCreateTime() == nil || md.GetCreateTime().AsTime().Unix() == 1 ||
+			md.GetUpdateTime() == nil || md.GetUpdateTime().AsTime().Unix() == 2 || md.GetDeleteTime() != nil {
+			t.Errorf("created metadata = %v; want fresh server-assigned metadata at version 1", md)
+		}
+		if diff := cmp.Diff(newTestCSIDriver("csi-nfs", "nfs.csi.k8s.io"), created, protocmp.Transform(), ignoreUID, ignoreTimestamps, ignoreVersion); diff != "" {
+			t.Errorf("CreateCSIDriver mismatch (-want +got):\n%s", diff)
+		}
+
+		got, err := s.GetCSIDriver(ctx, "csi-nfs")
+		if err != nil || !proto.Equal(created, got) {
+			t.Fatalf("GetCSIDriver = (%v, %v), want %v", got, err, created)
+		}
+		byDriver, err := s.GetCSIDriverByDriverName(ctx, "nfs.csi.k8s.io")
+		if err != nil || !proto.Equal(created, byDriver) {
+			t.Fatalf("GetCSIDriverByDriverName = (%v, %v), want %v", byDriver, err, created)
+		}
+		if _, err := s.GetCSIDriver(ctx, "nope"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetCSIDriver(missing) = %v, want ErrNotFound", err)
+		}
+		if _, err := s.GetCSIDriverByDriverName(ctx, "nope.csi.k8s.io"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetCSIDriverByDriverName(missing) = %v, want ErrNotFound", err)
+		}
+		if _, err := s.CreateCSIDriver(ctx, newTestCSIDriver("csi-nfs", "other.csi.k8s.io")); !errors.Is(err, store.ErrAlreadyExists) {
+			t.Errorf("duplicate name = %v, want ErrAlreadyExists", err)
+		}
+		if _, err := s.CreateCSIDriver(ctx, newTestCSIDriver("csi-nfs-2", "nfs.csi.k8s.io")); !errors.Is(err, store.ErrDriverNameAlreadyExists) || !errors.Is(err, store.ErrFailedPrecondition) {
+			t.Errorf("duplicate driver_name = %v, want ErrDriverNameAlreadyExists (wrapping ErrFailedPrecondition)", err)
+		}
+	})
+
+	t.Run("ListCSIDrivers_PaginationAndTokens", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+
+		if empty, err := s.ListCSIDrivers(ctx, store.ListOptions{PageSize: 1000}); err != nil || len(empty.Items) != 0 || empty.NextPageToken != "" {
+			t.Fatalf("empty ListCSIDrivers = (%v, %q, %v); want empty", empty.Items, empty.NextPageToken, err)
+		}
+		for _, idx := range []int{3, 1, 4, 0, 2} {
+			if _, err := s.CreateCSIDriver(ctx, newTestCSIDriver(fmt.Sprintf("drv-%d", idx), fmt.Sprintf("d%d.csi.k8s.io", idx))); err != nil {
+				t.Fatalf("CreateCSIDriver(drv-%d) failed: %v", idx, err)
+			}
+		}
+
+		var got []string
+		for pageToken := ""; ; {
+			page, err := s.ListCSIDrivers(ctx, store.ListOptions{PageSize: 2, PageToken: pageToken})
+			if err != nil {
+				t.Fatalf("ListCSIDrivers failed: %v", err)
+			}
+			for _, driver := range page.Items {
+				got = append(got, driver.GetMetadata().GetName())
+			}
+			if page.NextPageToken == "" {
+				break
+			}
+			pageToken = page.NextPageToken
+		}
+		if diff := cmp.Diff([]string{"drv-0", "drv-1", "drv-2", "drv-3", "drv-4"}, got); diff != "" {
+			t.Errorf("paged driver names mismatch (-want +got):\n%s", diff)
+		}
+
+		mustCreateAtespace(t, s, "team-a")
+		mustCreateAtespace(t, s, "team-b")
+		atespacePage, err := s.ListAtespaces(ctx, store.ListOptions{PageSize: 1})
+		if err != nil || atespacePage.NextPageToken == "" {
+			t.Fatalf("ListAtespaces page 1 = (%q, %v); want next page token", atespacePage.NextPageToken, err)
+		}
+		if _, err := s.ListCSIDrivers(ctx, store.ListOptions{PageSize: 1, PageToken: atespacePage.NextPageToken}); !errors.Is(err, store.ErrInvalidPageToken) {
+			t.Errorf("cross-resource page token = %v, want ErrInvalidPageToken", err)
+		}
+	})
+
+	t.Run("UpdateCSIDriver", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		noop := func(*ateapi.CsiDriver) error { return nil }
+
+		if _, err := s.UpdateCSIDriver(ctx, "nope", store.Precondition{UID: foreignUID, Version: 1}, noop); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("UpdateCSIDriver(missing) = %v, want ErrNotFound", err)
+		}
+		created, err := s.CreateCSIDriver(ctx, newTestCSIDriver("csi-nfs", "nfs.csi.k8s.io"))
+		if err != nil {
+			t.Fatalf("CreateCSIDriver failed: %v", err)
+		}
+
+		for _, pre := range []store.Precondition{{}, {UID: created.GetMetadata().GetUid()}, {Version: created.GetMetadata().GetVersion()}} {
+			if _, err := s.UpdateCSIDriver(ctx, "csi-nfs", pre, noop); !errors.Is(err, store.ErrPreconditionRequired) {
+				t.Errorf("UpdateCSIDriver(%+v) = %v, want ErrPreconditionRequired", pre, err)
+			}
+		}
+		if _, err := s.UpdateCSIDriver(ctx, "csi-nfs", store.Precondition{UID: foreignUID, Version: 1}, noop); !errors.Is(err, store.ErrUIDConflict) {
+			t.Errorf("wrong uid = %v, want ErrUIDConflict", err)
+		}
+		if _, err := s.UpdateCSIDriver(ctx, "csi-nfs", store.Precondition{UID: created.GetMetadata().GetUid(), Version: 99}, noop); !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("wrong version = %v, want ErrVersionConflict", err)
+		}
+
+		abortErr := errors.New("abort")
+		if _, err := s.UpdateCSIDriver(ctx, "csi-nfs", store.PreconditionFrom(created), func(driver *ateapi.CsiDriver) error {
+			driver.ControllerEndpoint = &ateapi.CsiDriverEndpoint{Host: "10.0.0.9", Port: 9999}
+			return abortErr
+		}); !errors.Is(err, abortErr) {
+			t.Errorf("mutate error = %v, want %v", err, abortErr)
+		}
+
+		updated, err := s.UpdateCSIDriver(ctx, "csi-nfs", store.PreconditionFrom(created), func(driver *ateapi.CsiDriver) error {
+			driver.ControllerEndpoint = &ateapi.CsiDriverEndpoint{Host: "10.0.0.2", Port: 9000}
+			driver.Tls = nil
+			driver.Metadata.Name = "other"
+			driver.Metadata.Atespace = "team-a"
+			driver.Metadata.UpdateTime = timestamppb.New(time.Unix(1, 0))
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UpdateCSIDriver failed: %v", err)
+		}
+		if updated.GetMetadata().GetName() != "csi-nfs" || updated.GetMetadata().GetAtespace() != "" ||
+			updated.GetMetadata().GetVersion() != 2 || updated.GetMetadata().GetUid() != created.GetMetadata().GetUid() ||
+			!updated.GetMetadata().GetCreateTime().AsTime().Equal(created.GetMetadata().GetCreateTime().AsTime()) ||
+			updated.GetMetadata().GetUpdateTime().AsTime().Before(created.GetMetadata().GetUpdateTime().AsTime()) {
+			t.Errorf("updated metadata = %v, created = %v", updated.GetMetadata(), created.GetMetadata())
+		}
+		got, err := s.GetCSIDriver(ctx, "csi-nfs")
+		if err != nil {
+			t.Fatalf("GetCSIDriver after update failed: %v", err)
+		}
+		if diff := cmp.Diff(updated, got, protocmp.Transform()); diff != "" {
+			t.Errorf("stored driver after update mismatch (-updated +got):\n%s", diff)
+		}
+		if got.GetControllerEndpoint().GetHost() != "10.0.0.2" || got.GetControllerEndpoint().GetPort() != 9000 || got.GetTls() != nil {
+			t.Errorf("updated fields did not persist: %v", got)
+		}
+	})
+
+	t.Run("DeleteCSIDriver_Preconditions", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+
+		for _, pre := range []store.Precondition{{}, {UID: foreignUID, Version: 1}} {
+			if _, err := s.DeleteCSIDriver(ctx, "csi-nfs", pre); !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("DeleteCSIDriver(missing, %+v) = %v, want ErrNotFound", pre, err)
+			}
+		}
+
+		created, err := s.CreateCSIDriver(ctx, newTestCSIDriver("csi-nfs", "nfs.csi.k8s.io"))
+		if err != nil {
+			t.Fatalf("CreateCSIDriver failed: %v", err)
+		}
+		uid, version := created.GetMetadata().GetUid(), created.GetMetadata().GetVersion()
+		if _, err := s.DeleteCSIDriver(ctx, "csi-nfs", store.Precondition{UID: uid, Version: version + 1}); !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("stale version = %v, want ErrVersionConflict", err)
+		}
+		if _, err := s.DeleteCSIDriver(ctx, "csi-nfs", store.Precondition{UID: foreignUID, Version: version}); !errors.Is(err, store.ErrUIDConflict) {
+			t.Errorf("foreign uid = %v, want ErrUIDConflict", err)
+		}
+
+		deleted, err := s.DeleteCSIDriver(ctx, "csi-nfs", store.Precondition{UID: uid, Version: version})
+		if err != nil {
+			t.Fatalf("DeleteCSIDriver failed: %v", err)
+		}
+		if deleted.GetMetadata().GetDeleteTime() == nil {
+			t.Error("deleted driver carries no delete_time")
+		}
+		if diff := cmp.Diff(created, deleted, protocmp.Transform(), ignoreTimestamps); diff != "" {
+			t.Errorf("DeleteCSIDriver mismatch (-created +deleted):\n%s", diff)
+		}
+		if _, err := s.GetCSIDriver(ctx, "csi-nfs"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetCSIDriver after delete = %v, want ErrNotFound", err)
+		}
+		if _, err := s.CreateCSIDriver(ctx, newTestCSIDriver("csi-nfs-2", "nfs.csi.k8s.io")); err != nil {
+			t.Errorf("reusing driver_name after delete failed: %v", err)
+		}
+	})
+}
+
+func newTestExternalVolumeClass(name string) *ateapi.ExternalVolumeClass {
+	return &ateapi.ExternalVolumeClass{
+		Metadata: &ateapi.ResourceMetadata{Name: name},
+		Csi: &ateapi.CsiExternalVolumeClass{
+			CsiDriver:  &ateapi.ObjectRef{Name: "csi-nfs"},
+			Parameters: map[string]string{"server": "nfs.example.com", "share": "/exports"},
+		},
+	}
+}
+
+func runExternalVolumeClassContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
+	t.Helper()
+
+	t.Run("CreateExternalVolumeClass_Success", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+
+		want := newTestExternalVolumeClass("nfs")
+		created, err := s.CreateExternalVolumeClass(ctx, want)
+		if err != nil {
+			t.Fatalf("CreateExternalVolumeClass failed: %v", err)
+		}
+		if created.GetMetadata().GetUid() == "" {
+			t.Errorf("CreateExternalVolumeClass returned empty uid; want server-assigned uid")
+		}
+		if created.GetMetadata().GetVersion() != 1 {
+			t.Errorf("CreateExternalVolumeClass returned version %d, want 1", created.GetMetadata().GetVersion())
+		}
+		if diff := cmp.Diff(want, created, protocmp.Transform(), ignoreUID, ignoreTimestamps, ignoreVersion); diff != "" {
+			t.Errorf("CreateExternalVolumeClass returned unexpected class (-want +got):\n%s", diff)
+		}
+
+		got, err := s.GetExternalVolumeClass(ctx, "nfs")
+		if err != nil {
+			t.Fatalf("GetExternalVolumeClass failed: %v", err)
+		}
+		if diff := cmp.Diff(created, got, protocmp.Transform()); diff != "" {
+			t.Errorf("CreateExternalVolumeClass return does not match stored state (-created +got):\n%s", diff)
+		}
+	})
+
+	t.Run("CreateExternalVolumeClass_AlreadyExists", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+
+		if _, err := s.CreateExternalVolumeClass(ctx, newTestExternalVolumeClass("nfs")); err != nil {
+			t.Fatalf("first CreateExternalVolumeClass failed: %v", err)
+		}
+		if _, err := s.CreateExternalVolumeClass(ctx, newTestExternalVolumeClass("nfs")); !errors.Is(err, store.ErrAlreadyExists) {
+			t.Errorf("second CreateExternalVolumeClass = %v, want ErrAlreadyExists", err)
+		}
+	})
+
+	t.Run("GetExternalVolumeClass_NotFound", func(t *testing.T) {
+		s := setup(t)
+
+		if _, err := s.GetExternalVolumeClass(context.Background(), "nope"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("GetExternalVolumeClass = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("ListExternalVolumeClasses_Pagination", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+
+		empty, err := s.ListExternalVolumeClasses(ctx, store.ListOptions{PageSize: 1000})
+		if err != nil || len(empty.Items) != 0 || empty.NextPageToken != "" {
+			t.Fatalf("empty ListExternalVolumeClasses = (%v, %q, %v); want empty", empty.Items, empty.NextPageToken, err)
+		}
+
+		var want []string
+		for i := range 5 {
+			name := fmt.Sprintf("class-%d", i)
+			if _, err := s.CreateExternalVolumeClass(ctx, newTestExternalVolumeClass(name)); err != nil {
+				t.Fatalf("CreateExternalVolumeClass(%s) failed: %v", name, err)
+			}
+			want = append(want, name)
+		}
+
+		var got []string
+		pageToken := ""
+		for {
+			page, err := s.ListExternalVolumeClasses(ctx, store.ListOptions{PageSize: 2, PageToken: pageToken})
+			if err != nil {
+				t.Fatalf("ListExternalVolumeClasses failed: %v", err)
+			}
+			for _, c := range page.Items {
+				got = append(got, c.GetMetadata().GetName())
+			}
+			pageToken = page.NextPageToken
+			if pageToken == "" {
+				break
+			}
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Errorf("paged class names mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("DeleteExternalVolumeClass", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+
+		created, err := s.CreateExternalVolumeClass(ctx, newTestExternalVolumeClass("nfs"))
+		if err != nil {
+			t.Fatalf("CreateExternalVolumeClass failed: %v", err)
+		}
+		deleted, err := s.DeleteExternalVolumeClass(ctx, "nfs", store.Precondition{})
+		if err != nil {
+			t.Fatalf("DeleteExternalVolumeClass failed: %v", err)
+		}
+		if deleted.GetMetadata().GetDeleteTime() == nil {
+			t.Error("the deleted class carries no delete_time")
+		}
+		if diff := cmp.Diff(created, deleted, protocmp.Transform(), ignoreTimestamps); diff != "" {
+			t.Errorf("DeleteExternalVolumeClass returned unexpected class (-created +deleted):\n%s", diff)
+		}
+		if _, err := s.GetExternalVolumeClass(ctx, "nfs"); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("after delete, GetExternalVolumeClass = %v, want ErrNotFound", err)
+		}
+	})
+
+	t.Run("DeleteExternalVolumeClass_Preconditions", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		del := func(precondition store.Precondition) error {
+			_, err := s.DeleteExternalVolumeClass(ctx, "nfs", precondition)
+			return err
+		}
+
+		if err := del(store.Precondition{UID: foreignUID, Version: 1}); !errors.Is(err, store.ErrNotFound) {
+			t.Errorf("guarded delete of a missing class = %v, want ErrNotFound", err)
+		}
+
+		created, err := s.CreateExternalVolumeClass(ctx, newTestExternalVolumeClass("nfs"))
+		if err != nil {
+			t.Fatalf("CreateExternalVolumeClass failed: %v", err)
+		}
+		uid, version := created.GetMetadata().GetUid(), created.GetMetadata().GetVersion()
+		if err := del(store.Precondition{UID: uid, Version: version + 1}); !errors.Is(err, store.ErrVersionConflict) {
+			t.Errorf("matching uid, stale version = %v, want ErrVersionConflict", err)
+		}
+		if err := del(store.Precondition{UID: foreignUID, Version: version}); !errors.Is(err, store.ErrUIDConflict) {
+			t.Errorf("foreign uid, matching version = %v, want ErrUIDConflict", err)
+		}
+		if _, err := s.GetExternalVolumeClass(ctx, "nfs"); err != nil {
+			t.Fatalf("a refused delete removed the class: %v", err)
+		}
+		if err := del(store.Precondition{UID: uid, Version: version}); err != nil {
+			t.Errorf("matching uid and version = %v, want nil", err)
+		}
+	})
+}
+
 func runLeaseContractTests(t *testing.T, setup func(t *testing.T) store.Interface) {
 	t.Helper()
 
@@ -3749,6 +4348,38 @@ func runUnknownFieldContractTests(t *testing.T, setup func(t *testing.T) store.I
 		assertPruned(t, "DeleteTag", created, deleted)
 	})
 
+	t.Run("UnknownFields_ExternalVolume", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		mustCreateAtespace(t, s, testAtespace)
+
+		volumeRef := resources.ExternalVolumeRef{Atespace: testAtespace, Name: "vol-1"}
+		volume := withUnknownField(newTestExternalVolume(testAtespace, volumeRef.Name))
+		withUnknownField(volume.Metadata)
+		created, err := s.CreateExternalVolume(ctx, volume)
+		if err != nil {
+			t.Fatalf("CreateExternalVolume failed: %v", err)
+		}
+
+		got, err := s.GetExternalVolume(ctx, volumeRef)
+		if err != nil {
+			t.Fatalf("GetExternalVolume failed: %v", err)
+		}
+		assertPruned(t, "GetExternalVolume", created, got)
+
+		list, err := s.ListExternalVolumes(ctx, testAtespace, store.ListOptions{})
+		if err != nil || len(list.Items) != 1 {
+			t.Fatalf("ListExternalVolumes = %d items, %v; want 1", len(list.Items), err)
+		}
+		assertPruned(t, "ListExternalVolumes", created, list.Items[0])
+
+		deleted, err := s.DeleteExternalVolume(ctx, volumeRef, store.Precondition{})
+		if err != nil {
+			t.Fatalf("DeleteExternalVolume failed: %v", err)
+		}
+		assertPruned(t, "DeleteExternalVolume", created, deleted)
+	})
+
 	t.Run("UnknownFields_Atespace", func(t *testing.T) {
 		s := setup(t)
 		ctx := context.Background()
@@ -3776,6 +4407,72 @@ func runUnknownFieldContractTests(t *testing.T, setup func(t *testing.T) store.I
 			t.Fatalf("DeleteAtespace failed: %v", err)
 		}
 		assertPruned(t, "DeleteAtespace", created, deleted)
+	})
+
+	t.Run("UnknownFields_CSIDriver", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		driver := withUnknownField(newTestCSIDriver("csi-nfs", "nfs.csi.k8s.io"))
+		withUnknownField(driver.Metadata)
+		withUnknownField(driver.ControllerEndpoint)
+		withUnknownField(driver.Tls)
+		created, err := s.CreateCSIDriver(ctx, driver)
+		if err != nil {
+			t.Fatalf("CreateCSIDriver failed: %v", err)
+		}
+		got, err := s.GetCSIDriver(ctx, "csi-nfs")
+		if err != nil {
+			t.Fatalf("GetCSIDriver failed: %v", err)
+		}
+		assertPruned(t, "GetCSIDriver", created, got)
+		list, err := s.ListCSIDrivers(ctx, store.ListOptions{})
+		if err != nil || len(list.Items) != 1 {
+			t.Fatalf("ListCSIDrivers = %d items, %v; want 1", len(list.Items), err)
+		}
+		assertPruned(t, "ListCSIDrivers", created, list.Items[0])
+		updated, err := s.UpdateCSIDriver(ctx, "csi-nfs", store.PreconditionFrom(got), func(toUpdate *ateapi.CsiDriver) error {
+			requireNoUnknownFields(t, "UpdateCSIDriver mutation input", toUpdate)
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UpdateCSIDriver failed: %v", err)
+		}
+		assertPruned(t, "UpdateCSIDriver", created, updated)
+		deleted, err := s.DeleteCSIDriver(ctx, "csi-nfs", store.Precondition{})
+		if err != nil {
+			t.Fatalf("DeleteCSIDriver failed: %v", err)
+		}
+		assertPruned(t, "DeleteCSIDriver", created, deleted)
+	})
+
+	t.Run("UnknownFields_ExternalVolumeClass", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		class := withUnknownField(newTestExternalVolumeClass("nfs"))
+		withUnknownField(class.Metadata)
+		withUnknownField(class.Csi.CsiDriver)
+		created, err := s.CreateExternalVolumeClass(ctx, class)
+		if err != nil {
+			t.Fatalf("CreateExternalVolumeClass failed: %v", err)
+		}
+
+		got, err := s.GetExternalVolumeClass(ctx, "nfs")
+		if err != nil {
+			t.Fatalf("GetExternalVolumeClass failed: %v", err)
+		}
+		assertPruned(t, "GetExternalVolumeClass", created, got)
+
+		list, err := s.ListExternalVolumeClasses(ctx, store.ListOptions{})
+		if err != nil || len(list.Items) != 1 {
+			t.Fatalf("ListExternalVolumeClasses = %d items, %v; want 1", len(list.Items), err)
+		}
+		assertPruned(t, "ListExternalVolumeClasses", created, list.Items[0])
+
+		deleted, err := s.DeleteExternalVolumeClass(ctx, "nfs", store.Precondition{})
+		if err != nil {
+			t.Fatalf("DeleteExternalVolumeClass failed: %v", err)
+		}
+		assertPruned(t, "DeleteExternalVolumeClass", created, deleted)
 	})
 
 	t.Run("UnknownFields_ActorTemplate", func(t *testing.T) {

@@ -20,16 +20,26 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"strconv"
+	"strings"
+	"syscall"
 
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
+	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
+	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/volume"
 	"go.ate.dev/substrate/internal/volume/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
 
-func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volumes []*ateletpb.Volume) error {
+// mountExternalVolumes mounts each external volume. groups maps a volume to
+// the primary group of the non-root containers that mount it, from
+// externalVolumeGroups. A driver that supports VOLUME_MOUNT_GROUP gets that
+// group at mount. Otherwise atelet sets it on the volume's top directory, and
+// logs a warning if that fails.
+func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volumes []*ateletpb.Volume, groups map[string]uint32) error {
 	for _, vol := range volumes {
 		// Given that external volumes has been in the codebase for a while and
 		// its preview-ness is solely around the API, and that the impact of
@@ -44,21 +54,112 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 		if err := os.MkdirAll(hostPath, 0o750); err != nil {
 			return fmt.Errorf("failed to create mount point %q: %w", hostPath, err)
 		}
-		slog.InfoContext(ctx, "Mounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("volume_type", ext.GetVolumeType()))
-		plugin, err := s.getPlugin(ctx, ext.GetVolumeType())
+		slog.InfoContext(ctx, "Mounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("driver_name", ext.GetDriverName()))
+		plugin, err := s.getPlugin(ctx, ext.GetDriverName())
 		if err != nil {
-			return fmt.Errorf("failed to get volume plugin for %q: %w", ext.GetVolumeType(), err)
+			return fmt.Errorf("failed to get volume plugin for %q: %w", ext.GetDriverName(), err)
 		}
-		if err := plugin.MountVolume(ctx, volume.MountVolumeRequest{
+		req := volume.MountVolumeRequest{
 			VolumeID:       ext.GetStorageVolumeId(),
 			TargetPath:     hostPath,
 			VolumeContext:  ext.GetVolumeContext(),
 			PublishContext: ext.GetPublishContext(),
-		}); err != nil {
+			MountOptions:   ext.GetMountOptions(),
+		}
+		gid, setGroup := groups[vol.GetName()]
+		if setGroup && plugin.SupportsVolumeMountGroup() {
+			req.VolumeMountGroup = strconv.FormatUint(uint64(gid), 10)
+			setGroup = false
+		}
+		if err := plugin.MountVolume(ctx, req); err != nil {
 			return fmt.Errorf("failed to mount volume %q to %q: %w", ext.GetStorageVolumeId(), hostPath, err)
+		}
+		if setGroup {
+			// A failure doesn't fail the mount. Filesystems like root_squash NFS
+			// or FUSE refuse chgrp, and atelet has no other way to grant access.
+			if err := setVolumeGroup(ctx, hostPath, gid); err != nil {
+				slog.WarnContext(ctx, "Could not set the group of an external volume, so non-root containers may not be able to write to it",
+					slog.String("volume", vol.GetName()), slog.Any("error", err))
+			}
 		}
 	}
 	return nil
+}
+
+// externalVolumeModeBits are the mode bits atelet adds to an external volume's
+// top directory when it sets its group, as Kubernetes fsGroup adds owner and
+// group rwx and setgid. The others bits stay as the driver created them.
+// Setgid makes new files and directories inherit the volume's group.
+const externalVolumeModeBits = os.ModeSetgid | 0o770
+
+// externalVolumeGroups maps each external volume that non-root containers
+// mount to their primary group. Volumes that only root containers mount are
+// left out. It fails if the non-root containers mounting a volume have
+// different primary groups.
+func externalVolumeGroups(spec *ateletpb.WorkloadSpec, containerSpecs []*ateworkerpb.ContainerSpec) (map[string]uint32, error) {
+	external := make(map[string]bool)
+	for _, vol := range spec.GetVolumes() {
+		if vol.GetExternal() != nil {
+			external[vol.GetName()] = true
+		}
+	}
+	groups := make(map[string]uint32)
+	mounters := make(map[string][]string)
+	conflicts := make(map[string]bool)
+	for i, ctr := range spec.GetContainers() {
+		user := containerSpecs[i].GetUser()
+		if user.GetUid() == 0 {
+			continue
+		}
+		seen := make(map[string]bool)
+		for _, vm := range ctr.GetVolumeMounts() {
+			name := vm.GetName()
+			if !external[name] || seen[name] {
+				continue
+			}
+			seen[name] = true
+			if gid, ok := groups[name]; ok && gid != user.GetGid() {
+				conflicts[name] = true
+			}
+			groups[name] = user.GetGid()
+			mounters[name] = append(mounters[name], fmt.Sprintf("%s (group %d)", ctr.GetName(), user.GetGid()))
+		}
+	}
+	for _, vol := range spec.GetVolumes() {
+		if name := vol.GetName(); conflicts[name] {
+			return nil, apierror.InvalidArgument("non-root containers that mount volume %q must share a primary group: %s", name, strings.Join(mounters[name], ", "))
+		}
+	}
+	return groups, nil
+}
+
+// setVolumeGroup sets the group of the directory at path to gid and adds
+// externalVolumeModeBits to its mode. The owner stays as the driver created it.
+func setVolumeGroup(ctx context.Context, path string, gid uint32) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return fmt.Errorf("no owner information for %q", path)
+	}
+	mode := info.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+	if stat.Gid == gid && mode&externalVolumeModeBits == externalVolumeModeBits {
+		return nil
+	}
+	if stat.Gid != 0 && stat.Gid != gid {
+		slog.WarnContext(ctx, "Changing the group of an external volume from another non-root group, so containers in the old group may lose write access",
+			slog.String("host_path", path), slog.Any("old_gid", stat.Gid), slog.Any("new_gid", gid))
+	}
+	if stat.Gid != gid {
+		// Owner -1 keeps the owner, so this is chgrp.
+		if err := os.Chown(path, -1, int(gid)); err != nil {
+			return err
+		}
+	}
+	// Chmod after Chown, which can clear the setgid bit.
+	return os.Chmod(path, mode|externalVolumeModeBits)
 }
 
 func (s *Atelet) unmountExternalVolumes(ctx context.Context, actorUID string, volumes []*ateletpb.Volume) error {
@@ -74,12 +175,12 @@ func (s *Atelet) unmountExternalVolumes(ctx context.Context, actorUID string, vo
 			continue
 		}
 		hostPath := ateletpath.ExternalVolumeHostPath(actorUID, vol.GetName())
-		slog.InfoContext(ctx, "Unmounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("volume_type", ext.GetVolumeType()))
+		slog.InfoContext(ctx, "Unmounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("driver_name", ext.GetDriverName()))
 		// TODO: Standardize volume plugin lookup and error handling across control plane
 		// and worker plane (e.g. via a shared helper).
-		plugin, err := s.getPlugin(ctx, ext.GetVolumeType())
+		plugin, err := s.getPlugin(ctx, ext.GetDriverName())
 		if err != nil {
-			errs = append(errs, fmt.Errorf("failed to get volume plugin for %q (volume %q): %w", ext.GetVolumeType(), ext.GetStorageVolumeId(), err))
+			errs = append(errs, fmt.Errorf("failed to get volume plugin for %q (volume %q): %w", ext.GetDriverName(), ext.GetStorageVolumeId(), err))
 			continue
 		}
 		if err := plugin.UnmountVolume(ctx, ext.GetStorageVolumeId(), hostPath); err != nil {
@@ -101,7 +202,7 @@ func (s *Atelet) getPlugin(ctx context.Context, driverName string) (volume.Volum
 		return plugin, nil
 	}
 
-	csiPlugin, err := csi.NewCSIPlugin(ctx, s.csiDriverConfigGetter, driverName, false /*isController*/)
+	csiPlugin, err := csi.NewCSINodePlugin(ctx, driverName)
 	if err != nil {
 		return nil, err
 	}

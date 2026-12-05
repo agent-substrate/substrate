@@ -17,15 +17,20 @@ package steps
 import (
 	"context"
 	"fmt"
+	"os"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/proto"
 	"sigs.k8s.io/yaml"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
 	"go.ate.dev/substrate/internal/ateclient"
 	"go.ate.dev/substrate/internal/preview"
@@ -56,23 +61,171 @@ func EnsureAtespace(ctx context.Context, client *ateclient.Client, atespace stri
 	return err
 }
 
+// unmarshalProtoManifest parses a single protojson-shaped YAML or JSON
+// document into dst. Parsing is strict so typos fail instead of being dropped.
+func unmarshalProtoManifest(manifest []byte, dst proto.Message) error {
+	jsonData, err := yaml.YAMLToJSON(manifest)
+	if err != nil {
+		return fmt.Errorf("invalid YAML: %w", err)
+	}
+	if string(jsonData) == "null" {
+		return fmt.Errorf("manifest is empty")
+	}
+	return protojson.Unmarshal(jsonData, dst)
+}
+
 // ActorTemplateFromManifest parses a single protojson-shaped YAML or JSON
 // document into an ActorTemplate, as `kubectl ate create actor-template`
 // does. Parsing is strict: unknown fields are an error, so typos don't
 // silently drop configuration.
 func ActorTemplateFromManifest(manifest []byte) (*ateapi.ActorTemplate, error) {
-	jsonData, err := yaml.YAMLToJSON(manifest)
-	if err != nil {
-		return nil, fmt.Errorf("invalid YAML: %w", err)
-	}
-	if string(jsonData) == "null" {
-		return nil, fmt.Errorf("manifest is empty")
-	}
 	template := &ateapi.ActorTemplate{}
-	if err := protojson.Unmarshal(jsonData, template); err != nil {
+	if err := unmarshalProtoManifest(manifest, template); err != nil {
 		return nil, err
 	}
 	return template, nil
+}
+
+// CSIDriverFromManifest parses a single protojson-shaped YAML or JSON
+// document into a CsiDriver, as `kubectl ate create csi-driver` does.
+func CSIDriverFromManifest(manifest []byte) (*ateapi.CsiDriver, error) {
+	driver := &ateapi.CsiDriver{}
+	if err := unmarshalProtoManifest(manifest, driver); err != nil {
+		return nil, err
+	}
+	return driver, nil
+}
+
+type csiDriverClient interface {
+	CreateCsiDriver(ctx context.Context, in *ateapi.CreateCsiDriverRequest, opts ...grpc.CallOption) (*ateapi.CsiDriver, error)
+	GetCsiDriver(ctx context.Context, in *ateapi.GetCsiDriverRequest, opts ...grpc.CallOption) (*ateapi.CsiDriver, error)
+	UpdateCsiDriver(ctx context.Context, in *ateapi.UpdateCsiDriverRequest, opts ...grpc.CallOption) (*ateapi.CsiDriver, error)
+}
+
+// RegisterCSIDrivers creates or updates the canonical CsiDriver resources for
+// the selected CSI driver when ate-api-server is deployed. If ate-api-server
+// rejects the request because the ExternalVolumes preview gate is disabled,
+// registration is skipped with a warning.
+func (e *Env) RegisterCSIDrivers(ctx context.Context, driver string) error {
+	if err := ValidateCSIDriver(driver); err != nil {
+		return err
+	}
+	spec := csiDrivers[driver]
+	if spec.installsNothing() {
+		return nil
+	}
+	drivers, err := csiDriversForDriver(e.Cfg, spec)
+	if err != nil {
+		return err
+	}
+	present, err := e.Kube.DeploymentExists(ctx, e.Namespace(), "ate-api-server")
+	if err != nil {
+		return err
+	}
+	if !present {
+		log.Step("ate-api-server not found; skipping CsiDriver registration")
+		return nil
+	}
+
+	client, err := e.AteClient(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	return registerCSIDrivers(ctx, client, drivers)
+}
+
+func csiDriversForDriver(cfg *config.Config, spec csiDriverSpec) ([]*ateapi.CsiDriver, error) {
+	var paths []string
+	if spec.hostpath {
+		paths = append(paths, cfg.Path("hack", "csi", "csi-driver-hostpath.yaml"))
+	}
+	if spec.nfs {
+		paths = append(paths, cfg.Path("hack", "csi", "csi-driver-nfs.yaml"))
+	}
+	drivers := make([]*ateapi.CsiDriver, 0, len(paths))
+	for _, p := range paths {
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return nil, fmt.Errorf("reading csi driver manifest %s: %w", p, err)
+		}
+		d, err := CSIDriverFromManifest(data)
+		if err != nil {
+			return nil, fmt.Errorf("parsing csi driver manifest %s: %w", p, err)
+		}
+		drivers = append(drivers, d)
+	}
+	return drivers, nil
+}
+
+// isExternalVolumesDisabledError reports whether err is ate-api-server's
+// rejection when the ExternalVolumes preview gate is disabled.
+func isExternalVolumesDisabledError(err error) bool {
+	st, ok := status.FromError(err)
+	return ok && st.Code() == codes.FailedPrecondition &&
+		strings.Contains(st.Message(), fmt.Sprintf("requires the %s preview gate", preview.GateExternalVolumes))
+}
+
+func registerCSIDrivers(ctx context.Context, client csiDriverClient, drivers []*ateapi.CsiDriver) error {
+	// Opt in on the request so ate-setup setup csi works without --preview
+	// against an ate-api-server deployed with --preview=ExternalVolumes.
+	ctx = metadata.AppendToOutgoingContext(ctx, preview.Header, "true")
+	for _, driver := range drivers {
+		name := driver.GetMetadata().GetName()
+		_, err := client.CreateCsiDriver(ctx, &ateapi.CreateCsiDriverRequest{CsiDriver: driver})
+		if err == nil {
+			log.Stepf("registered csi driver %q", name)
+			continue
+		}
+		if isExternalVolumesDisabledError(err) {
+			log.Warnf("Skipping CsiDriver registration: %s preview gate is disabled on ate-api-server.", preview.GateExternalVolumes)
+			return nil
+		}
+		if status.Code(err) != codes.AlreadyExists {
+			return fmt.Errorf("creating csi driver %q: %w", name, err)
+		}
+		existing, getErr := client.GetCsiDriver(ctx, &ateapi.GetCsiDriverRequest{
+			CsiDriver: &ateapi.ObjectRef{Name: name},
+		})
+		if getErr != nil {
+			return fmt.Errorf("getting existing csi driver %q: %w", name, getErr)
+		}
+		if existing.GetDriverName() != driver.GetDriverName() {
+			return fmt.Errorf("csi driver %q already exists with a different driverName (got %q, want %q); delete and recreate it",
+				name, existing.GetDriverName(), driver.GetDriverName())
+		}
+		if csiDriverSpecEqual(driver, existing) {
+			log.Stepf("csi driver %q already exists; keeping it", name)
+			continue
+		}
+		updated := proto.CloneOf(driver)
+		updated.Metadata = &ateapi.ResourceMetadata{
+			Name:    name,
+			Uid:     existing.GetMetadata().GetUid(),
+			Version: existing.GetMetadata().GetVersion(),
+		}
+		if _, err := client.UpdateCsiDriver(ctx, &ateapi.UpdateCsiDriverRequest{CsiDriver: updated}); err != nil {
+			if isExternalVolumesDisabledError(err) {
+				log.Warnf("Skipping CsiDriver registration: %s preview gate is disabled on ate-api-server.", preview.GateExternalVolumes)
+				return nil
+			}
+			return fmt.Errorf("updating csi driver %q: %w", name, err)
+		}
+		log.Stepf("updated csi driver %q", name)
+	}
+	return nil
+}
+
+func csiDriverSpecEqual(a, b *ateapi.CsiDriver) bool {
+	ac, bc := proto.CloneOf(a), proto.CloneOf(b)
+	if ac != nil {
+		ac.Metadata = nil
+	}
+	if bc != nil {
+		bc.Metadata = nil
+	}
+	return proto.Equal(ac, bc)
 }
 
 // CreateActorTemplate creates the template through the ate API. Actor

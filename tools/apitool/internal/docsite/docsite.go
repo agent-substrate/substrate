@@ -54,6 +54,7 @@ type indexEntry struct {
 	Name     string `json:"name"`
 	FullName string `json:"fullName"`
 	Anchor   string `json:"anchor"`
+	Preview  bool   `json:"preview,omitempty"`
 }
 
 type pageData struct {
@@ -273,6 +274,9 @@ type attrNode struct {
 	// TypeAnchor is the anchor Type links to, or "" if it links nowhere.
 	TypeAnchor string
 	Doc        string
+	// PreviewGate is the preview gate the field requires, or "" when it is
+	// not gated.
+	PreviewGate string
 	// Tags label the row, such as "optional" or a Kubernetes field's
 	// "required".
 	Tags     []string
@@ -299,6 +303,9 @@ func (b viewBuilder) attrNodes(fields []model.Field, idPrefix string, ancestors 
 			Type:       f.TypeDisplay,
 			TypeAnchor: b.anchors.fieldAnchor(f),
 			Doc:        f.Comment,
+		}
+		if f.PreviewGate != nil {
+			nodes[i].PreviewGate = f.PreviewGate.Name
 		}
 		if f.OneofName != "" {
 			nodes[i].Tags = append(nodes[i].Tags, "oneof "+string(f.OneofName))
@@ -487,7 +494,13 @@ func resourcePageEntries(page resourcePage) []indexEntry {
 	entries := []indexEntry{{Kind: "resource", Name: page.Message.Name, FullName: string(path), Anchor: anchor}}
 	entries = append(entries, fieldEntries(page.Message.Fields, path, anchor)...)
 	for _, m := range page.Methods {
-		entries = append(entries, indexEntry{Kind: "method", Name: string(m.Name), FullName: string(m.ServiceFullName.Append(m.Name)), Anchor: methodAnchor(m.ServiceFullName, m.Name)})
+		entries = append(entries, indexEntry{
+			Kind:     "method",
+			Name:     string(m.Name),
+			FullName: string(m.ServiceFullName.Append(m.Name)),
+			Anchor:   methodAnchor(m.ServiceFullName, m.Name),
+			Preview:  m.PreviewGate != "",
+		})
 	}
 	return entries
 }
@@ -502,7 +515,13 @@ func messageEntries(msg model.Message) []indexEntry {
 func fieldEntries(fields []model.Field, parentFullName protoreflect.FullName, parentAnchor string) []indexEntry {
 	var entries []indexEntry
 	for _, f := range fields {
-		entries = append(entries, indexEntry{Kind: "field", Name: string(f.Name), FullName: string(parentFullName.Append(f.Name)), Anchor: childAnchor(parentAnchor, f.Name)})
+		entries = append(entries, indexEntry{
+			Kind:     "field",
+			Name:     string(f.Name),
+			FullName: string(parentFullName.Append(f.Name)),
+			Anchor:   childAnchor(parentAnchor, f.Name),
+			Preview:  f.PreviewGate != nil,
+		})
 	}
 	return entries
 }

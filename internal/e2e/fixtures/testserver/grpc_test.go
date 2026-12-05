@@ -16,6 +16,8 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -27,6 +29,7 @@ import (
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/status"
@@ -163,6 +166,42 @@ func TestEchoBidi(t *testing.T) {
 	}
 	if _, err := stream.Recv(); !errors.Is(err, io.EOF) {
 		t.Errorf("EchoBidi Recv after CloseSend = %v, want io.EOF", err)
+	}
+}
+
+// With --tls-cert and --tls-key the fixture answers the same RPCs over TLS,
+// which is the listener an https egress test dials.
+func TestEchoOverTLS(t *testing.T) {
+	origin := writeOriginCertificate(t)
+	certificate, err := loadServerCertificate(origin.certFile, origin.keyFile)
+	if err != nil {
+		t.Fatalf("loading the origin certificate: %v", err)
+	}
+	listener := listenLoopback(t)
+	server := newTLSServer(*certificate)
+	go func() {
+		if err := server.Serve(listener); err != nil {
+			t.Logf("serving: %v", err)
+		}
+	}()
+	t.Cleanup(server.Stop)
+
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(origin.caPEM) {
+		t.Fatal("the origin CA is not a valid certificate")
+	}
+	conn, err := grpc.NewClient(listener.Addr().String(), grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12})))
+	if err != nil {
+		t.Fatalf("dialing %s: %v", listener.Addr(), err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+
+	response, err := grpcechopb.NewEchoClient(conn).Echo(testContext(t), &grpcechopb.EchoRequest{Message: "over tls"})
+	if err != nil {
+		t.Fatalf("Echo over TLS: %v", err)
+	}
+	if response.GetMessage() != "over tls" {
+		t.Errorf("Echo over TLS = %q, want the message back unchanged", response.GetMessage())
 	}
 }
 

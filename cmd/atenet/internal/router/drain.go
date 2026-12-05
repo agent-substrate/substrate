@@ -106,6 +106,10 @@ type drainParams struct {
 	// (xDS, controller, health checker, statusz) once no traffic depends on
 	// them.
 	stopRest func()
+	// abandon, when closed before ctx ends, stops the sequence from starting.
+	// Run closes it when it returns a subsystem failure: a drained dataplane
+	// would stay drained after the router's container restarts.
+	abandon <-chan struct{}
 }
 
 // drainOnShutdown drives graceful shutdown when ctx is cancelled (SIGTERM or
@@ -119,7 +123,11 @@ func drainOnShutdown(ctx context.Context, p drainParams) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		<-ctx.Done()
+		select {
+		case <-ctx.Done():
+		case <-p.abandon:
+			return
+		}
 		slog.InfoContext(ctx, "Shutdown signal received; draining")
 		p.readiness.MarkNotReady()
 		time.Sleep(p.delay)

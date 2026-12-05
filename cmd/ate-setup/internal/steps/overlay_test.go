@@ -16,7 +16,13 @@ package steps
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/pem"
 	"fmt"
+	"math/big"
 	"os"
 	"reflect"
 	"slices"
@@ -1524,6 +1530,80 @@ func TestRenderAtenetEgressManifestPrebuilt(t *testing.T) {
 	}
 }
 
+// Each render drops a skipped gateway itself, before it resolves images, so
+// the deploy applies no object of that gateway and asks for no image of it.
+func TestRenderSkippedGateways(t *testing.T) {
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	system := func(e *Env) ([]byte, error) { return e.renderSystemManifests(t.Context()) }
+	for _, tc := range []struct {
+		name         string
+		dataplane    string
+		noRouter     bool
+		noEgress     bool
+		render       func(*Env) ([]byte, error)
+		wantNoLookup []string
+	}{
+		{
+			name:         "envoy system bundle, no router",
+			dataplane:    config.RouterEnvoy,
+			noRouter:     true,
+			render:       system,
+			wantNoLookup: []string{"envoy-dataplane", "atenet"},
+		},
+		{
+			name:      "agentgateway system bundle, no router",
+			dataplane: config.RouterAgentgateway,
+			noRouter:  true,
+			render:    system,
+		},
+		{
+			name:      "agentgateway egress manifest, no router",
+			dataplane: config.RouterAgentgateway,
+			noRouter:  true,
+			render:    func(e *Env) ([]byte, error) { return e.renderAtenetEgressManifest(t.Context(), nil) },
+		},
+		{
+			name:      "agentgateway router manifest, no egress",
+			dataplane: config.RouterAgentgateway,
+			noEgress:  true,
+			render:    func(e *Env) ([]byte, error) { return e.renderAtenetRouterManifest(t.Context()) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var looked []string
+			e := &Env{
+				Cfg: &config.Config{
+					Root: repoRoot(t), Router: tc.dataplane, Images: src,
+					NoAtenetRouter: tc.noRouter, NoAtenetEgress: tc.noEgress,
+				},
+				resolver: images.NewPrebuilt(src, func(_ context.Context, ref string) (string, error) {
+					looked = append(looked, ref)
+					return "sha256:" + strings.Repeat("2", 64), nil
+				}),
+			}
+			out, err := tc.render(e)
+			if err != nil {
+				t.Fatalf("render() error = %v", err)
+			}
+			objs, err := kube.DecodeManifestBytes(out)
+			if err != nil {
+				t.Fatalf("DecodeManifestBytes() error = %v", err)
+			}
+			for _, obj := range objs {
+				name := obj.GetName()
+				if tc.noRouter && strings.HasPrefix(name, "atenet-router") || tc.noEgress && strings.HasPrefix(name, "atenet-egress") {
+					t.Errorf("render holds %s/%s of a skipped gateway", obj.GetKind(), name)
+				}
+			}
+			for _, image := range tc.wantNoLookup {
+				if ref := src.Repo + "/" + image + ":" + src.Tag; slices.Contains(looked, ref) {
+					t.Errorf("registry lookups = %v, want none for %s", looked, image)
+				}
+			}
+		})
+	}
+}
+
 // An install from an image repository without a readable envoy-dataplane fails
 // with a message saying how to proceed, rather than a bare registry error.
 func TestDockerfileImagePrebuiltNotPublished(t *testing.T) {
@@ -1630,6 +1710,200 @@ func TestRenderAtenetEgressManifestEnvoyConcurrency(t *testing.T) {
 			t.Errorf("envoy args = %v, want %v", args, want)
 		}
 	})
+}
+
+// The forward proxy clusters read their roots through one SDS resource. The
+// bundle setting has to move that resource and mount the ConfigMap key behind
+// it as a directory: Envoy reloads on kubelet's swap of the directory, which a
+// subPath mount never sees.
+func TestRenderAtenetEgressManifestUpstreamCABundle(t *testing.T) {
+	const digest = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+
+	type validation struct {
+		TrustedCA        struct{ Filename string } `json:"trusted_ca"`
+		WatchedDirectory struct{ Path string }     `json:"watched_directory"`
+	}
+	for _, tc := range []struct {
+		name       string
+		bundle     config.EgressUpstreamCABundle
+		wantRoots  string
+		wantWatch  string
+		wantVolume *corev1.ConfigMapVolumeSource
+	}{
+		{
+			name:      "unset trusts the image roots",
+			wantRoots: "/etc/ssl/certs/ca-certificates.crt",
+		},
+		{
+			name:      "set mounts the key as ca-bundle.pem",
+			bundle:    config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "roots.crt"},
+			wantRoots: "/run/egress-upstream-ca/ca-bundle.pem",
+			wantWatch: "/run/egress-upstream-ca",
+			wantVolume: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "egress-roots"},
+				Items:                []corev1.KeyToPath{{Key: "roots.crt", Path: "ca-bundle.pem"}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Env{
+				Cfg: &config.Config{Root: repoRoot(t), Router: config.RouterEnvoy, Images: src, EgressUpstreamCABundle: tc.bundle},
+				resolver: images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+					return digest, nil
+				}),
+			}
+			out, err := e.renderAtenetEgressManifest(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("renderAtenetEgressManifest() error = %v", err)
+			}
+
+			var sds string
+			var dep appsv1.Deployment
+			for _, doc := range strings.Split(string(out), "\n---\n") {
+				var cm corev1.ConfigMap
+				if err := yaml.Unmarshal([]byte(doc), &cm); err == nil && cm.Kind == "ConfigMap" && cm.Name == "atenet-egress" {
+					sds = cm.Data["sds-egress-upstream-validation.yaml"]
+				}
+				var d appsv1.Deployment
+				if err := yaml.Unmarshal([]byte(doc), &d); err == nil && d.Kind == "Deployment" && d.Name == "atenet-egress" {
+					dep = d
+				}
+			}
+
+			var resource struct {
+				Resources []struct {
+					Name              string     `json:"name"`
+					ValidationContext validation `json:"validation_context"`
+				} `json:"resources"`
+			}
+			if err := yaml.Unmarshal([]byte(sds), &resource); err != nil || len(resource.Resources) != 1 {
+				t.Fatalf("sds-egress-upstream-validation.yaml does not hold one resource (err %v):\n%s", err, sds)
+			}
+			got := resource.Resources[0]
+			if got.Name != "egress_upstream_validation_context" {
+				t.Errorf("SDS resource name = %q, want the one the forward proxy clusters reference", got.Name)
+			}
+			if got.ValidationContext.TrustedCA.Filename != tc.wantRoots {
+				t.Errorf("trusted_ca = %q, want %q", got.ValidationContext.TrustedCA.Filename, tc.wantRoots)
+			}
+			if got.ValidationContext.WatchedDirectory.Path != tc.wantWatch {
+				t.Errorf("watched_directory = %q, want %q", got.ValidationContext.WatchedDirectory.Path, tc.wantWatch)
+			}
+
+			var volume *corev1.ConfigMapVolumeSource
+			for _, v := range dep.Spec.Template.Spec.Volumes {
+				if v.Name == "egress-upstream-ca" {
+					volume = v.ConfigMap
+				}
+			}
+			if !reflect.DeepEqual(volume, tc.wantVolume) {
+				t.Errorf("egress-upstream-ca volume = %+v, want %+v", volume, tc.wantVolume)
+			}
+			var mounts []corev1.VolumeMount
+			for _, c := range dep.Spec.Template.Spec.Containers {
+				for _, m := range c.VolumeMounts {
+					if m.Name == "egress-upstream-ca" {
+						if c.Name != "envoy" {
+							t.Errorf("container %q mounts the bundle, want only envoy", c.Name)
+						}
+						mounts = append(mounts, m)
+					}
+				}
+			}
+			var wantMounts []corev1.VolumeMount
+			if tc.wantVolume != nil {
+				wantMounts = []corev1.VolumeMount{{Name: "egress-upstream-ca", MountPath: tc.wantWatch, ReadOnly: true}}
+			}
+			if !reflect.DeepEqual(mounts, wantMounts) {
+				t.Errorf("bundle mounts = %+v, want %+v", mounts, wantMounts)
+			}
+		})
+	}
+}
+
+func TestCheckEgressUpstreamCABundle(t *testing.T) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour)}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	keyDER, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privateKey := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: keyDER}))
+	notACert := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte("not DER")}))
+	withHeader := string(pem.EncodeToMemory(&pem.Block{
+		Type:    "CERTIFICATE",
+		Headers: map[string]string{"Comment": "private CA"},
+		Bytes:   der,
+	}))
+
+	setting := config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "ca.crt"}
+	bundle := func(data map[string]string) []runtime.Object {
+		return []runtime.Object{&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: NamespaceAteSystem, Name: "egress-roots"},
+			Data:       data,
+		}}
+	}
+	for _, tc := range []struct {
+		name    string
+		setting config.EgressUpstreamCABundle
+		objects []runtime.Object
+		wantErr string
+	}{
+		{name: "unset checks nothing"},
+		{name: "configmap missing", setting: setting, wantErr: "configmap ate-system/egress-roots not found"},
+		{name: "key missing", setting: setting, objects: bundle(map[string]string{"other.crt": cert}), wantErr: "has no key ca.crt"},
+		{name: "empty", setting: setting, objects: bundle(map[string]string{"ca.crt": ""}), wantErr: "holds no PEM certificate"},
+		{name: "not PEM", setting: setting, objects: bundle(map[string]string{"ca.crt": "not a certificate"}), wantErr: "holds no PEM certificate"},
+		{name: "private key", setting: setting, objects: bundle(map[string]string{"ca.crt": cert + privateKey}), wantErr: "PEM block 2 is a PRIVATE KEY"},
+		{name: "not X.509", setting: setting, objects: bundle(map[string]string{"ca.crt": cert + notACert}), wantErr: "PEM block 2 is not an X.509 certificate"},
+		{name: "PEM header", setting: setting, objects: bundle(map[string]string{"ca.crt": cert + withHeader}), wantErr: "PEM block 2 has headers"},
+		{
+			// cat of two files where the first has no final newline.
+			name:    "certificates joined without a newline",
+			setting: setting,
+			objects: bundle(map[string]string{"ca.crt": strings.TrimSuffix(cert, "\n") + cert}),
+			wantErr: "of 2 PEM blocks are malformed",
+		},
+		{name: "one certificate", setting: setting, objects: bundle(map[string]string{"ca.crt": cert})},
+		{name: "two certificates", setting: setting, objects: bundle(map[string]string{"ca.crt": cert + cert})},
+		{
+			name:    "another key",
+			setting: config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "roots.pem"},
+			objects: bundle(map[string]string{"roots.pem": cert}),
+		},
+		{
+			// kubectl stores a file that is not valid UTF-8 under binaryData.
+			name:    "key under binaryData",
+			setting: setting,
+			objects: []runtime.Object{&corev1.ConfigMap{
+				ObjectMeta: metav1.ObjectMeta{Namespace: NamespaceAteSystem, Name: "egress-roots"},
+				BinaryData: map[string][]byte{"ca.crt": []byte("# caf\xe9\n" + cert)},
+			}},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Env{Cfg: &config.Config{EgressUpstreamCABundle: tc.setting}, Kube: fakeKube(t, tc.objects...)}
+			err := e.checkEgressUpstreamCABundle(t.Context())
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("checkEgressUpstreamCABundle() error = %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("checkEgressUpstreamCABundle() error = %v, want it to contain %q", err, tc.wantErr)
+			}
+		})
+	}
 }
 
 // Without --fake-data-plane there is no fake-workersync rollout to wait for.
@@ -1775,8 +2049,15 @@ func fakeDeleteKube(t *testing.T, typed []runtime.Object, dyn []runtime.Object) 
 	t.Helper()
 	cs := fake.NewClientset(typed...)
 	cs.Fake.Resources = []*metav1.APIResourceList{
-		{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "serviceaccounts", Kind: "ServiceAccount", Namespaced: true}}},
+		{GroupVersion: "v1", APIResources: []metav1.APIResource{
+			{Name: "namespaces", Kind: "Namespace"},
+			{Name: "serviceaccounts", Kind: "ServiceAccount", Namespaced: true},
+			{Name: "configmaps", Kind: "ConfigMap", Namespaced: true},
+			{Name: "services", Kind: "Service", Namespaced: true},
+			{Name: "secrets", Kind: "Secret", Namespaced: true},
+		}},
 		{GroupVersion: "apps/v1", APIResources: []metav1.APIResource{{Name: "deployments", Kind: "Deployment", Namespaced: true}}},
+		{GroupVersion: "apiextensions.k8s.io/v1", APIResources: []metav1.APIResource{{Name: "customresourcedefinitions", Kind: "CustomResourceDefinition"}}},
 		{GroupVersion: "networking.k8s.io/v1", APIResources: []metav1.APIResource{{Name: "networkpolicies", Kind: "NetworkPolicy", Namespaced: true}}},
 		{GroupVersion: "rbac.authorization.k8s.io/v1", APIResources: []metav1.APIResource{
 			{Name: "clusterroles", Kind: "ClusterRole"},

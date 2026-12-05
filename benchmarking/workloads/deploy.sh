@@ -31,10 +31,9 @@ SWEPERF_TEMPLATE_DIR="${MANIFEST_DIR}/sweperf/generated"
 # The benchmark ActorTemplates: <name>-template.yaml.tmpl each, created
 # through the ate API in the benchmark-workloads atespace. sweperf-* names are
 # read from SWEPERF_TEMPLATE_DIR, the rest from MANIFEST_DIR. WORKLOAD_TEMPLATES
-# overrides the default set — the usermem and kernelmem templates (for the
-# matching locust tests) are not deployed by default. The glutton-storage
-# template is added when a StorageClass is set, because it needs a CSI driver
-# that not every cluster has; ate-env is added when ATE_ENV_IMAGE is set.
+# overrides the default set. The glutton-storage template is added when a
+# StorageClass is set, because it needs a CSI driver that not every cluster
+# has; ate-env is added when ATE_ENV_IMAGE is set.
 read -r -a TEMPLATES <<<"${WORKLOAD_TEMPLATES:-sleep glutton glutton-durdir-data glutton-durdir-full}"
 
 # template_manifest prints the manifest path for ActorTemplate NAME.
@@ -298,8 +297,6 @@ deploy() {
     echo "Error: --fake-atelet-env needs substrate installed with --fake-data-plane" >&2
     exit 1
   fi
-  ACTOR_CPU_MILLICORES="$(cpu_millicores "${ACTOR_CPU}")"
-  ACTOR_MEMORY_BYTES="$(memory_bytes "${ACTOR_MEMORY}")"
   echo "Deploying workloads (worker_count=${WORKER_COUNT}, actor_memory=${ACTOR_MEMORY}, actor_cpu=${ACTOR_CPU}, worker_memory=${WORKER_MEMORY:-unset}, storage_class=${STORAGE_CLASS_NAME:-none}, otlp_endpoint=${OTLP_ENDPOINT})..."
   substitute "${POOL_MANIFEST}" | hack/run-tool.sh ko apply -f -
   echo "Waiting for worker pool to be ready (timeout: ${WAIT_TIMEOUT_SECS}s)..."
@@ -488,6 +485,11 @@ for entry in "${FAKE_ATELET_ENV[@]}"; do
     exit 1
   fi
 done
+
+# substitute fills these into every manifest, the pool's included, so delete
+# needs them too.
+ACTOR_CPU_MILLICORES="$(cpu_millicores "${ACTOR_CPU}")"
+ACTOR_MEMORY_BYTES="$(memory_bytes "${ACTOR_MEMORY}")"
 
 if [[ "${action}" == "deploy" ]]; then
   build_kubectl_ate

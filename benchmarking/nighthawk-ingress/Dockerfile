@@ -86,8 +86,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=protogen /out/nighthawk.desc /app/nighthawk.desc
 
-# ateapi client reused from the locust harness (atespace.py excluded: it
-# imports locust).
+# ateapi client reused from the locust harness.
 COPY benchmarking/locust/common/__init__.py /app/common/__init__.py
 COPY benchmarking/locust/common/ateapi_channel.py /app/common/ateapi_channel.py
 COPY --from=ateprotos /out/ /app/common/

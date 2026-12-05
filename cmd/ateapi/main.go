@@ -47,8 +47,8 @@ import (
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/serverboot"
+	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 	"go.ate.dev/substrate/internal/version"
-	"go.ate.dev/substrate/pkg/client/clientset/versioned"
 	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -65,6 +65,7 @@ var (
 	listenAddr           = pflag.String("grpc-listen-addr", ":443", "Address and port the gRPC server should listen on.")
 	metricsListenAddr    = pflag.String("metrics-listen-addr", ":9090", "Address and port the prometheus metrics server should listen on.")
 	healthListenAddr     = pflag.String("health-listen-addr", ":9091", "Address and port the /readyz and /healthz probe server should listen on.")
+	pprofCfg             = pprofserver.RegisterFlags(pflag.CommandLine)
 	grpcServerCredBundle = pflag.String("grpc-server-cred-bundle", "", "File with the server TLS credential bundle.")
 
 	authenticationConfigFile          = pflag.String("authentication-config", "", "YAML file configuring trusted JWT providers.")
@@ -81,8 +82,8 @@ var (
 	// These SPIFFE IDs hold the matching system component role when they call
 	// over mTLS.
 	controllerSPIFFEID       = pflag.String("controller-spiffe-id", installdefaults.ControllerSPIFFEID(installdefaults.NamespaceFromPodEnv()), "mTLS SPIFFE ID of ate-controller. Holds the controller authz role, which manages workers.")
-	egressGatewaySPIFFEIDs   = pflag.StringArray("egress-gateway-spiffe-id", []string{installdefaults.EgressSPIFFEID(installdefaults.NamespaceFromPodEnv())}, "mTLS SPIFFE IDs of atenet-egress and any other client that holds the egress_gateway authz role, which reads and lists actors and reads their egress policies. Repeat the flag for each ID.")
-	ingressRouterSPIFFEID    = pflag.String("ingress-router-spiffe-id", installdefaults.RouterSPIFFEID(installdefaults.NamespaceFromPodEnv()), "mTLS SPIFFE ID of atenet-router. Holds the ingress_router authz role, which resumes and lists actors.")
+	egressGatewaySPIFFEIDs   = pflag.StringSlice("egress-gateway-spiffe-id", []string{installdefaults.EgressSPIFFEID(installdefaults.NamespaceFromPodEnv())}, "mTLS SPIFFE IDs of atenet-egress and any other client that holds the egress_gateway authz role, which reads and lists actors and reads their egress policies. Repeat the flag for each ID.")
+	ingressRouterSPIFFEIDs   = pflag.StringSlice("ingress-router-spiffe-id", []string{installdefaults.RouterSPIFFEID(installdefaults.NamespaceFromPodEnv())}, "mTLS SPIFFE IDs of atenet-router and any other client that holds the ingress_router authz role, which resumes and lists actors. Repeat the flag for each ID.")
 	apiServerSidecarSPIFFEID = pflag.String("api-server-sidecar-spiffe-id", installdefaults.APIServerSPIFFEID(installdefaults.NamespaceFromPodEnv()), "mTLS SPIFFE ID of the ate-api-server pod, which its sidecars share. Holds the api_server_sidecar role, which reads actors so the objectstore control plugin can scope their storage credentials.")
 
 	actorIDJWTPoolFile          = pflag.String("actor-id-jwt-pool", "", "The file that contains the serialized JWT authority pool for signing actor JWTs")
@@ -98,9 +99,10 @@ var (
 	drainTimeout = pflag.Duration("drain-timeout", 15*time.Second, "Deadline for the graceful gRPC drain on shutdown. In-flight RPCs still running past it are forcefully cancelled.")
 
 	objectStorePluginSocket = pflag.String("objectstore-plugin-socket", "/run/objectstore-plugin/control.sock", "Unix socket of the control object-store plugin that external snapshots are deleted and copied through.")
-	snapshotLocation        = pflag.String("snapshot-location", "", "Base object-storage URI (for example gs://BUCKET/PREFIX/) that actor snapshots are stored under. Required unless the PerTemplateSnapshotLocation preview gate is enabled; with the gate, an actor template's snapshotConfig.storageLocation overrides it.")
+	snapshotLocation        = pflag.String("snapshot-location", "", "Base object-storage URI (for example gs://BUCKET/PREFIX/) that actor snapshots are stored under. For gs://, keep BUCKET and PREFIX within 338 characters together, or actors under it may each get a token from STS instead of a locally minted one. Required unless the PerTemplateSnapshotLocation preview gate is enabled; with the gate, an actor template's snapshotConfig.storageLocation overrides it.")
 
-	templateResyncInterval = pflag.Duration("template-resync-interval", 20*time.Second, fmt.Sprintf("Interval between actor template resyncs. Must be at least %s.", minResyncInterval))
+	templateResyncInterval    = pflag.Duration("template-resync-interval", 20*time.Second, fmt.Sprintf("Interval between actor template resyncs. Must be at least %s.", minResyncInterval))
+	templateReconcilerWorkers = pflag.Int("template-reconciler-workers", controlapi.DefaultTemplateReconcilerWorkers, "Number of concurrent workers per replica reconciling actor templates. Must be at least 1.")
 
 	showVersion  = pflag.Bool("version", false, "Print version and exit.")
 	previewFlags = pflag.StringSlice("preview", nil, "Preview gates to enable.")
@@ -140,6 +142,9 @@ func main() {
 	if err != nil {
 		serverboot.Fatal(ctx, "Invalid --preview", err)
 	}
+	if err := pprofCfg.Validate(); err != nil {
+		serverboot.Fatal(ctx, "Invalid pprof configuration", err)
+	}
 
 	if err := rejectStorageEnv(); err != nil {
 		serverboot.Fatal(ctx, "Storage settings moved to the objectstore-plugin sidecar", err)
@@ -148,6 +153,9 @@ func main() {
 	slog.InfoContext(ctx, "ateapi starting", slog.String("version", version.Version))
 	if *templateResyncInterval < minResyncInterval {
 		serverboot.Fatal(ctx, "Invalid --template-resync-interval", fmt.Errorf("must be at least %s", minResyncInterval))
+	}
+	if *templateReconcilerWorkers < 1 {
+		serverboot.Fatal(ctx, "Invalid --template-reconciler-workers", errors.New("must be at least 1"))
 	}
 	if err := validateActorJWTIssuer(*actorJWTIssuer); err != nil {
 		serverboot.Fatal(ctx, "Invalid --actor-jwt-issuer", err)
@@ -160,6 +168,9 @@ func main() {
 	if *snapshotLocation != "" {
 		if err := resources.ValidateSnapshotLocation(*snapshotLocation); err != nil {
 			serverboot.Fatal(ctx, "Invalid --snapshot-location", err)
+		}
+		if err := resources.ValidateGCSLocationLength(*snapshotLocation); err != nil {
+			slog.WarnContext(ctx, "--snapshot-location is too long for locally minted GCS tokens. Actors whose prefix doesn't fit each get a token from STS, which counts against the STS quota", slog.Any("err", err))
 		}
 	} else if !previewGates.IsEnabled(preview.GatePerTemplateSnapshotLocation) {
 		serverboot.Fatal(ctx, "Missing --snapshot-location", fmt.Errorf("required unless the %s preview gate is enabled", preview.GatePerTemplateSnapshotLocation))
@@ -188,6 +199,7 @@ func main() {
 	// The probes have their own server, so /metrics starts here and serves
 	// during the store connect and the schema migrations.
 	go serverboot.StartMetricsServer(ctx, *metricsListenAddr)
+	go pprofserver.Start(ctx, pprofCfg)
 
 	lp, err := serverboot.InitLogging(ctx, serverboot.LoggingOptions{
 		ServiceName: "ateapi",
@@ -243,10 +255,16 @@ func main() {
 		serverboot.Fatal(ctx, "Failed to create OpenFGA server", err)
 	}
 	defer fgaServer.Close()
+	if len(*egressGatewaySPIFFEIDs) == 0 {
+		slog.InfoContext(ctx, "No client holds the gateway role", slog.String("role", authz.RoleEgressGateway))
+	}
+	if len(*ingressRouterSPIFFEIDs) == 0 {
+		slog.InfoContext(ctx, "No client holds the gateway role", slog.String("role", authz.RoleIngressRouter))
+	}
 	authorizer, policyManager, err := authz.New(shutdownCtx, pool, fgaServer, *authzBootstrapOwners, authz.SystemPrincipals{
 		ControllerSPIFFEID:       *controllerSPIFFEID,
 		EgressGatewaySPIFFEIDs:   *egressGatewaySPIFFEIDs,
-		IngressRouterSPIFFEID:    *ingressRouterSPIFFEID,
+		IngressRouterSPIFFEIDs:   *ingressRouterSPIFFEIDs,
 		AteletSPIFFEID:           ateletSPIFFEID,
 		APIServerSidecarSPIFFEID: *apiServerSidecarSPIFFEID,
 	})
@@ -255,9 +273,9 @@ func main() {
 	}
 	persistence.SetPolicyManager(policyManager)
 
-	clientset, ateClient, err := newKubeClients()
+	clientset, err := newKubeClient()
 	if err != nil {
-		serverboot.Fatal(ctx, "Failed to create Kubernetes clients", err)
+		serverboot.Fatal(ctx, "Failed to create Kubernetes client", err)
 	}
 
 	serverCreds, err := buildServerCreds(ctx)
@@ -298,7 +316,6 @@ func main() {
 	srv, err := server.New(cacheCtx, shutdownCtx, server.Config{
 		Store:                       persistence,
 		KubeClient:                  clientset,
-		SubstrateCRDClient:          ateClient,
 		AteletNamespace:             ateletNamespace,
 		AteletSPIFFEID:              ateletSPIFFEID,
 		AteletClientCredBundle:      *ateletClientCredBundle,
@@ -313,6 +330,7 @@ func main() {
 		ActorIDCAs:                  actorIDCAPool,
 		DefaultEgressGatewayAddress: *defaultEgressGatewayAddress,
 		TemplateResyncInterval:      *templateResyncInterval,
+		TemplateReconcilerWorkers:   *templateReconcilerWorkers,
 		IncludeErrorDebugInfo:       config.GetIncludeErrorDebugInfo(),
 		PreviewGates:                previewGates,
 		Meter:                       otel.Meter("ateapi"),
@@ -343,6 +361,7 @@ func main() {
 		serverboot.Fatal(ctx, "Failed to serve", err)
 	}
 	<-drainDone
+	srv.Close()
 	slog.InfoContext(ctx, "Shutdown complete")
 }
 
@@ -518,22 +537,17 @@ func connectPostgresWithRetries(ctx context.Context) (*atepg.Persistence, error)
 	return nil, fmt.Errorf("connect to PostgreSQL after %d attempts: %w", postgresConnectTries, connectErr)
 }
 
-// newKubeClients builds the standard Kubernetes clientset and the ate
-// (substrate CRD) clientset from in-cluster config.
-func newKubeClients() (*kubernetes.Clientset, versioned.Interface, error) {
+// newKubeClient builds the standard Kubernetes clientset from in-cluster config.
+func newKubeClient() (*kubernetes.Clientset, error) {
 	config, err := rest.InClusterConfig()
 	if err != nil {
-		return nil, nil, fmt.Errorf("get cluster config: %w", err)
+		return nil, fmt.Errorf("get cluster config: %w", err)
 	}
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
-		return nil, nil, fmt.Errorf("create clientset: %w", err)
+		return nil, fmt.Errorf("create clientset: %w", err)
 	}
-	ateClient, err := versioned.NewForConfig(config)
-	if err != nil {
-		return nil, nil, fmt.Errorf("create ate clientset: %w", err)
-	}
-	return clientset, ateClient, nil
+	return clientset, nil
 }
 
 // buildServerCreds composes gRPC TransportCredentials over the server bundle

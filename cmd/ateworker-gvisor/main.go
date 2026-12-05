@@ -59,6 +59,7 @@ import (
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/serverboot"
+	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 	"go.ate.dev/substrate/internal/sizing"
 	"go.ate.dev/substrate/internal/snapshotcache"
 	"go.ate.dev/substrate/internal/version"
@@ -105,6 +106,7 @@ var (
 	podIPs = pflag.String("pod-ips", "", "The comma-separated IPs of the current pod")
 
 	tunnelConfig = atunnel.RegisterFlags(pflag.CommandLine)
+	pprofCfg     = pprofserver.RegisterFlags(pflag.CommandLine)
 
 	readinessListenAddress = pflag.String("readiness-listen-address", "0.0.0.0:8080", "Address for the HTTP /readyz and /healthz probes")
 	maxActors              = pflag.Int("max-actors", 1000, "How many actors this worker will host at once")
@@ -128,8 +130,14 @@ const minUsageSampleInterval = 50 * time.Second
 // kubelet SIGKILL of ateworker itself.
 const workloadGracePeriod = 30 * time.Minute
 
+// workerMaxProcs caps GOMAXPROCS of the worker on hosts with more CPUs, so it
+// holds few idle threads there (see pid1.Options). The worker waits for runsc
+// and proxies its actors' traffic. Procs are later scaled as actors get
+// created.
+const workerMaxProcs = 16
+
 func main() {
-	pid1.RunIfPID1()
+	pid1.RunIfPID1(pid1.Options{MaxProcs: workerMaxProcs})
 	pflag.Parse()
 	if *showVersion {
 		fmt.Println(version.String())
@@ -153,8 +161,12 @@ func do(ctx context.Context) error {
 	if err := serverboot.SetLogLevel(*logLevelFlag); err != nil {
 		return err
 	}
-	if _, err := preview.New(*previewFlags...); err != nil {
+	previewGates, err := preview.New(*previewFlags...)
+	if err != nil {
 		return fmt.Errorf("invalid --preview: %w", err)
+	}
+	if err := pprofCfg.Validate(); err != nil {
+		return fmt.Errorf("invalid pprof configuration: %w", err)
 	}
 
 	slog.InfoContext(ctx, "ateworker booting", slog.String("version", version.Version))
@@ -208,6 +220,7 @@ func do(ctx context.Context) error {
 		serverboot.Fatal(ctx, "Failed to initialize metrics", err)
 	}
 	defer serverboot.ShutdownProvider("MeterProvider", mp.Shutdown)
+	go pprofserver.Start(ctx, pprofCfg)
 
 	lp, err := serverboot.InitLogging(ctx, serverboot.LoggingOptions{
 		ServiceName:  serviceName,
@@ -262,12 +275,18 @@ func do(ctx context.Context) error {
 		return err
 	}
 
+	workerPodIPs := register.ParsePodIPs(*podIPs)
+	ipv6ActorNetworking := previewGates.IsEnabled(preview.GateActorIPv6)
+	families, err := actornet.IPFamiliesForPodIPs(workerPodIPs, ipv6ActorNetworking)
+	if err != nil {
+		return err
+	}
 	actorLogger := actorlog.NewActorLogger(syncedWriter, metadata.OnGCE())
 	tunnel, err := atunnel.Start(ctx, *tunnelConfig, actornet.ActorHTTPUpstream, mp.Meter(serviceName))
 	if err != nil {
 		return err
 	}
-	ateworkerService := NewService(tunnel, actorLogger, *maxActors, flags, bootID)
+	ateworkerService := NewService(tunnel, actorLogger, *maxActors, flags, bootID, families)
 	ateworkerService.throttleMemory = cgroup.PSIEnabled(defaultCgroupRoot)
 	if !ateworkerService.throttleMemory {
 		slog.WarnContext(ctx, "Kernel has no cgroup memory pressure (PSI), so sandboxes keep memory.max and an OOM kill in one can restart the worker")
@@ -324,7 +343,7 @@ func do(ctx context.Context) error {
 		TrustBundlePath:      tunnelConfig.TrustBundle,
 		AteletSPIFFEID:       tunnelConfig.BrokerIdentity,
 		Actors:               *maxActors,
-		PodIPs:               register.ParsePodIPs(*podIPs),
+		PodIPs:               workerPodIPs,
 		MemoryReservedBytes:  memoryReservedBytes,
 		SandboxClass:         string(atev1.SandboxClassGvisor),
 		RuntimesFile:         nodepath.WorkerSandboxRuntimesPath(*podUID),
@@ -386,6 +405,8 @@ type AteWorkerService struct {
 	// Actors undergoing network cleanup still count against capacity.
 	draining  int
 	maxActors int
+	// procs resizes GOMAXPROCS. Nil if pid1 didn't cap it.
+	procs *procScaler
 
 	actorLogger *actorlog.ActorLogger
 	tunnel      *atunnel.Tunnel
@@ -421,12 +442,15 @@ type AteWorkerService struct {
 	terminateDead func(ctx context.Context, actorRef resources.ActorRef, actorUID, runscPath string, actorDirs *ateworkerpb.ActorDirs, containers []*ateworkerpb.Container, sandboxExited bool) error
 
 	// flags holds the watched JSON flag configuration.
-	flags *flagStore
+	flags    *flagStore
+	families actornet.IPFamilies
 
 	// checkpointWrites holds a slot per checkpoint writing its page cache,
 	// which memoryReservedBytes budgets for.
 	checkpointWrites chan struct{}
-	borrow           *memborrow.Ledger
+	// exitChecks holds a slot per container exit check that runs.
+	exitChecks chan struct{}
+	borrow     *memborrow.Ledger
 
 	// enableCoreTags indicates whether the host kernel supports core tagging.
 	enableCoreTags bool
@@ -435,17 +459,20 @@ type AteWorkerService struct {
 var _ ateworkerpb.WorkerServer = (*AteWorkerService)(nil)
 
 // NewService creates a new AteWorkerService.
-func NewService(tunnel *atunnel.Tunnel, actorLogger *actorlog.ActorLogger, maxActors int, flags *flagStore, bootID string) *AteWorkerService {
+func NewService(tunnel *atunnel.Tunnel, actorLogger *actorlog.ActorLogger, maxActors int, flags *flagStore, bootID string, families actornet.IPFamilies) *AteWorkerService {
 	s := &AteWorkerService{
 		locks:            actorlock.New(),
 		inFlight:         actorlock.NewInFlight(),
 		actors:           map[string]*hostedActor{},
 		maxActors:        maxActors,
+		procs:            newProcScaler(),
 		tunnel:           tunnel,
 		actorLogger:      actorLogger,
 		cgroupRoot:       defaultCgroupRoot,
 		flags:            flags,
+		families:         families,
 		checkpointWrites: make(chan struct{}, checkpointWriteSlots),
+		exitChecks:       make(chan struct{}, containerExitChecks),
 		bootID:           bootID,
 		enableCoreTags:   checkCoreTagsSupported(),
 	}
@@ -696,7 +723,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		return nil, err
 	}
 	// Publish attribution before boot so stats can include startup usage.
-	hosted, err := s.hostActor(ctx, attribution, req.GetExecutionUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
+	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -763,7 +790,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 	// capabilities, so ateworker mounts it, and runsc's gofer resolves the
 	// mount in this pod's mount namespace.
 	for _, ac := range req.GetSpec().GetContainers() {
-		pw, err := s.actorLogger.StartJSONLogPipe(attribution, ac.GetName())
+		pw, err := s.startContainerLogs(hosted, rcmd, ac.GetName())
 		if err != nil {
 			return nil, fmt.Errorf("while starting json log pipe for %q: %w", ac.GetName(), err)
 		}
@@ -919,8 +946,15 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 			return nil, fmt.Errorf("no durable-dir volumes found for VOLUMES snapshot")
 		}
 		checkpointFn = func(ctx context.Context) error {
+			// Set before the checkpoint stops the sandbox, as for MEMORY.
+			if hosted != nil {
+				hosted.stopping.Store(true)
+			}
 			err := rcmd.cmdFsCheckpoint(ctx, ocispec.SandboxID, checkpointPath, durablePaths)
 			if err != nil {
+				if hosted != nil {
+					hosted.stopping.Store(false)
+				}
 				timing.fsCheckpoint = lap(&tLast)
 				return fmt.Errorf("while checkpointing durable-dir volumes: %w", err)
 			}
@@ -930,8 +964,15 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 		}
 	case ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS:
 		checkpointFn = func(ctx context.Context) error {
+			// Set before the checkpoint stops the sandbox, as for MEMORY.
+			if hosted != nil {
+				hosted.stopping.Store(true)
+			}
 			err := rcmd.cmdFsCheckpoint(ctx, ocispec.SandboxID, checkpointPath, fsPaths)
 			if err != nil {
+				if hosted != nil {
+					hosted.stopping.Store(false)
+				}
 				timing.fsCheckpoint = lap(&tLast)
 				return fmt.Errorf("while checkpointing container filesystems: %w", err)
 			}
@@ -1002,7 +1043,7 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	for i, f := range snapshotFiles {
 		written[i] = filepath.Join(checkpointPath, f)
 	}
-	if err := snapshotcache.StartWriteback(written, func() { s.borrow.Return(borrowed) }); err != nil {
+	if err := snapshotcache.StartWriteback(written, s.checkpointFlush(cacheHigh, borrowed), func() { s.borrow.Return(borrowed) }); err != nil {
 		s.borrow.Return(borrowed)
 		slog.WarnContext(ctx, "Failed to start checkpoint writeback", slog.String("actorUID", req.GetActorUid()), slog.Any("err", err))
 	}
@@ -1152,7 +1193,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	if err != nil {
 		return nil, err
 	}
-	hosted, err := s.hostActor(ctx, attribution, req.GetExecutionUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
+	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
 	timing.netSetup = lap(&tLast)
 	if err != nil {
 		return nil, err
@@ -1246,7 +1287,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	// every line is tagged with the originating container (ate.actor.container.name).
 	// app_create includes starting that pipe.
 	for _, ac := range containers {
-		pw, err := s.actorLogger.StartJSONLogPipe(attribution, ac.GetName())
+		pw, err := s.startContainerLogs(hosted, rcmd, ac.GetName())
 		timing.appCreate += lap(&tLast)
 		if err != nil {
 			return nil, fmt.Errorf("while starting json log pipe for %q: %w", ac.GetName(), err)
@@ -1439,7 +1480,7 @@ func releaseContainers(actorDirs *ateworkerpb.ActorDirs) error {
 	if err := resetRunscStateAndPidFileDirs(actorDirs); err != nil {
 		errs = append(errs, fmt.Errorf("while resetting runsc state and pid file dirs: %w", err))
 	}
-	if err := imagecache.UnmountAllUnder(actorDirs.GetOciBundleDir()); err != nil {
+	if err := imagecache.UnmountBundlesUnder(actorDirs.GetOciBundleDir()); err != nil {
 		errs = append(errs, fmt.Errorf("while unmounting bundle rootfs overlays: %w", err))
 	}
 	return errors.Join(errs...)

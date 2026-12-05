@@ -42,8 +42,13 @@ type Ledger struct {
 
 	mu    sync.Mutex
 	bytes int64
+	// waiters is the number of Wait calls currently blocked on returned.
+	waiters int
 	// returned is closed and replaced whenever bytes drops
 	returned chan struct{}
+	// waiting is closed when Wait blocks a new actor, waking sleeping
+	// background writers so they start flushing right away.
+	waiting chan struct{}
 }
 
 func (l *Ledger) podMemory() (limit, unreclaimable int64, err error) {
@@ -102,6 +107,42 @@ func (l *Ledger) Return(n int64) {
 	l.returned = make(chan struct{})
 }
 
+// Tight reports whether a snapshot whose whole write was borrowed should flush
+// to disk now instead of staying in page cache. Without a pod memory limit it
+// returns false and lets the kernel flush lazily. When it returns false, the
+// returned channel is closed if Wait blocks an incoming actor so the caller
+// can wake up and re-check immediately.
+func (l *Ledger) Tight() (bool, <-chan struct{}) {
+	if l == nil {
+		return true, nil
+	}
+	limit, unreclaimable, err := l.podMemory()
+	if err != nil {
+		// Assume tight if cgroup stats fail: flushing early only costs disk
+		// bandwidth, while skipping a needed flush can OOM the pod.
+		return true, nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.waiters > 0 {
+		// Flush while a placement is blocked in Wait, even if unbooked rose since.
+		return true, nil
+	}
+	if limit == 0 {
+		return false, nil
+	}
+	// Flush once unbooked memory left after active loans drops to 1/3 of the
+	// pod limit, or free pod memory drops below margin (l.bytes and
+	// unreclaimable already include this snapshot).
+	if l.Unbooked(limit)-l.bytes <= limit/3 || limit-unreclaimable < margin {
+		return true, nil
+	}
+	if l.waiting == nil {
+		l.waiting = make(chan struct{})
+	}
+	return false, l.waiting
+}
+
 // Wait holds a newly hosted actor, already counted by Unbooked, until what is
 // borrowed fits in what is still unbooked, so it doesn't grow into dirty page
 // cache.
@@ -110,22 +151,38 @@ func (l *Ledger) Wait(ctx context.Context) error {
 		return nil
 	}
 	logged := false
+	waiting := false
 	for {
 		l.mu.Lock()
 		if l.bytes == 0 {
+			if waiting {
+				l.waiters--
+			}
 			l.mu.Unlock()
 			return nil
 		}
 		limit, _, err := l.podMemory()
 		if err != nil || limit == 0 || l.bytes <= l.Unbooked(limit) {
+			if waiting {
+				l.waiters--
+			}
 			l.mu.Unlock()
 			return nil
+		}
+		if !waiting {
+			l.waiters++
+			waiting = true
 		}
 		if l.returned == nil {
 			l.returned = make(chan struct{})
 		}
 		returned := l.returned
 		borrowed := l.bytes
+		// Wake sleeping background writers so they flush borrowed pages right away.
+		if l.waiting != nil {
+			close(l.waiting)
+			l.waiting = nil
+		}
 		l.mu.Unlock()
 		if !logged {
 			slog.InfoContext(ctx, "Waiting for snapshot writeback before booting", slog.Int64("borrowedBytes", borrowed))
@@ -134,6 +191,9 @@ func (l *Ledger) Wait(ctx context.Context) error {
 		select {
 		case <-returned:
 		case <-ctx.Done():
+			l.mu.Lock()
+			l.waiters--
+			l.mu.Unlock()
 			return fmt.Errorf("while waiting for snapshot writeback: %w", ctx.Err())
 		}
 	}

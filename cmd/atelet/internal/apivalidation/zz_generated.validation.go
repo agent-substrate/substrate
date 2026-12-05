@@ -1269,7 +1269,6 @@ func Validate_EnvVar(
 }
 
 var formatPattern_ate_volume_storage_id = regexp.MustCompile("^[^\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F-\\x9F]*$")
-var formatPattern_ate_volume_type_name = regexp.MustCompile("(^$|^(substrate\\.io/)?[a-z0-9]([-a-z0-9]*[a-z0-9])?(\\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$)")
 
 // Validate_ExternalVolumeSource validates an instance of ExternalVolumeSource according
 // to declarative validation rules in the API schema.
@@ -1312,7 +1311,7 @@ func Validate_ExternalVolumeSource(
 		errs = append(errs, fn(fldPath.Child("storage_volume_id"), &obj.StorageVolumeId, oldVal, oldObj != nil)...)
 	}
 
-	{ // field ateletpb.ExternalVolumeSource.VolumeType
+	{ // field ateletpb.ExternalVolumeSource.DriverName
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *string,
@@ -1331,19 +1330,19 @@ func Validate_ExternalVolumeSource(
 			if earlyReturn {
 				return // do not proceed
 			}
-			if e := validate.Matches(ctx, op, fldPath, obj, oldObj, formatPattern_ate_volume_type_name, "must be a DNS subdomain, optionally prefixed with \"substrate.io/\"", "format=ate-volume-type-name"); len(e) != 0 {
+			if e := validate.LongName(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
 				errs = append(errs, e...)
 			}
-			if e := validate.MaxLength(ctx, op, fldPath, obj, oldObj, 253); len(e) != 0 {
+			if e := validate.MaxLength(ctx, op, fldPath, obj, oldObj, 63); len(e) != 0 {
 				errs = append(errs, e...)
 			}
 			return
 		}
 		oldVal := safe.Field(oldObj,
 			func(oldObj *ateletpb.ExternalVolumeSource) *string {
-				return &oldObj.VolumeType
+				return &oldObj.DriverName
 			})
-		errs = append(errs, fn(fldPath.Child("volume_type"), &obj.VolumeType, oldVal, oldObj != nil)...)
+		errs = append(errs, fn(fldPath.Child("driver_name"), &obj.DriverName, oldVal, oldObj != nil)...)
 	}
 
 	{ // field ateletpb.ExternalVolumeSource.VolumeContext
@@ -1408,6 +1407,54 @@ func Validate_ExternalVolumeSource(
 				return oldObj.PublishContext
 			})
 		errs = append(errs, fn(fldPath.Child("publish_context"), obj.PublishContext, oldVal, oldObj != nil)...)
+	}
+
+	{ // field ateletpb.ExternalVolumeSource.MountOptions
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj []string,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.MaxItems(ctx, op, fldPath, obj, oldObj, 16).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if e := validate.OptionalSlice(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// custom validation
+			if e := ValidateCustom_ExternalVolumeSource_MountOptions(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			if e := validate.EachValSliceVal(ctx, op, fldPath, obj, oldObj, nil, nil,
+				func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *string) field.ErrorList {
+					return validate.MinLength(ctx, op, fldPath, obj, oldObj, 1)
+				}); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			if e := validate.EachValSliceVal(ctx, op, fldPath, obj, oldObj, nil, nil,
+				func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *string) field.ErrorList {
+					return validate.MaxBytes(ctx, op, fldPath, obj, oldObj, 256)
+				}); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *ateletpb.ExternalVolumeSource) []string {
+				return oldObj.MountOptions
+			})
+		errs = append(errs, fn(fldPath.Child("mount_options"), obj.MountOptions, oldVal, oldObj != nil)...)
 	}
 
 	return errs
@@ -2262,7 +2309,7 @@ func Validate_ReportActorCrashedRequest(
 		errs = append(errs, fn(fldPath.Child("message"), &obj.Message, oldVal, oldObj != nil)...)
 	}
 
-	{ // field ateletpb.ReportActorCrashedRequest.ExecutionUid
+	{ // field ateletpb.ReportActorCrashedRequest.ActivationUid
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *string,
@@ -2288,9 +2335,9 @@ func Validate_ReportActorCrashedRequest(
 		}
 		oldVal := safe.Field(oldObj,
 			func(oldObj *ateletpb.ReportActorCrashedRequest) *string {
-				return &oldObj.ExecutionUid
+				return &oldObj.ActivationUid
 			})
-		errs = append(errs, fn(fldPath.Child("execution_uid"), &obj.ExecutionUid, oldVal, oldObj != nil)...)
+		errs = append(errs, fn(fldPath.Child("activation_uid"), &obj.ActivationUid, oldVal, oldObj != nil)...)
 	}
 
 	return errs
@@ -2863,7 +2910,7 @@ func Validate_RestoreRequest(
 		errs = append(errs, fn(fldPath.Child("sandbox_runtime"), obj.SandboxRuntime, oldVal, oldObj != nil)...)
 	}
 
-	{ // field ateletpb.RestoreRequest.ExecutionUid
+	{ // field ateletpb.RestoreRequest.ActivationUid
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *string,
@@ -2889,9 +2936,9 @@ func Validate_RestoreRequest(
 		}
 		oldVal := safe.Field(oldObj,
 			func(oldObj *ateletpb.RestoreRequest) *string {
-				return &oldObj.ExecutionUid
+				return &oldObj.ActivationUid
 			})
-		errs = append(errs, fn(fldPath.Child("execution_uid"), &obj.ExecutionUid, oldVal, oldObj != nil)...)
+		errs = append(errs, fn(fldPath.Child("activation_uid"), &obj.ActivationUid, oldVal, oldObj != nil)...)
 	}
 
 	return errs
@@ -3215,7 +3262,7 @@ func Validate_RunRequest(
 		errs = append(errs, fn(fldPath.Child("sandbox_runtime"), obj.SandboxRuntime, oldVal, oldObj != nil)...)
 	}
 
-	{ // field ateletpb.RunRequest.ExecutionUid
+	{ // field ateletpb.RunRequest.ActivationUid
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *string,
@@ -3241,9 +3288,9 @@ func Validate_RunRequest(
 		}
 		oldVal := safe.Field(oldObj,
 			func(oldObj *ateletpb.RunRequest) *string {
-				return &oldObj.ExecutionUid
+				return &oldObj.ActivationUid
 			})
-		errs = append(errs, fn(fldPath.Child("execution_uid"), &obj.ExecutionUid, oldVal, oldObj != nil)...)
+		errs = append(errs, fn(fldPath.Child("activation_uid"), &obj.ActivationUid, oldVal, oldObj != nil)...)
 	}
 
 	return errs

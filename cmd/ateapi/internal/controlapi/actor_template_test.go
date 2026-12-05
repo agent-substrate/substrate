@@ -287,7 +287,8 @@ func TestDeleteActorTemplate(t *testing.T) {
 				}
 			}
 			if tt.tagDeleted {
-				if _, err := svc.DeleteTag(ctx, &ateapi.DeleteTagRequest{Tag: tagRef.ToObjectRef()}); err != nil {
+				// DeleteTag refuses the golden tag of a live template.
+				if _, err := workflow.DeleteTag(ctx, tagRef, store.Precondition{}); err != nil {
 					t.Fatal(err)
 				}
 			}
