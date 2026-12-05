@@ -210,11 +210,15 @@ class StorageTest(unittest.TestCase):
     def config(self, **kw):
         return {"storageClass": self.sc_manifest, "storageClassName": "sc", **kw}
 
-    def cmds(self, fn, config, deployment=None, storage_class=None, deployments=(), cdc=None, cdc_delete_err=None):
+    def cmds(
+        self, fn, config, deployment=None, storage_class=None, deployments=(), cdc=None, cdc_delete_err=None,
+        csi_driver=True,
+    ):
         """Run fn with every command faked, and return the commands. The CSI
         Deployment, the StorageClass and the CSIDriverConfig (cdc) are
-        missing if None. deployments are what listing every Deployment
-        returns. Deleting CSIDriverConfigs fails with cdc_delete_err."""
+        missing if None. The CSIDriver is missing unless csi_driver.
+        deployments are what listing every Deployment returns. Deleting
+        CSIDriverConfigs fails with cdc_delete_err."""
         self.inputs = []
         self.run_cmds = []
 
@@ -226,6 +230,8 @@ class StorageTest(unittest.TestCase):
                 out = json.dumps(deployment) if deployment is not None else ""
             elif cmd[:3] == ["kubectl", "get", "storageclass"]:
                 out = json.dumps(storage_class) if storage_class is not None else ""
+            elif cmd[:3] == ["kubectl", "get", "csidriver"]:
+                out = json.dumps({"metadata": {"name": cmd[3]}}) if csi_driver else ""
             elif cmd[:3] == ["kubectl", "get", storage.CSI_DRIVER_CONFIGS]:
                 out = json.dumps(cdc) if cdc is not None else ""
             elif cmd[:3] == ["kubectl", "delete", storage.CSI_DRIVER_CONFIGS] and cdc_delete_err:
@@ -318,23 +324,37 @@ class StorageTest(unittest.TestCase):
     def test_install_csi_driver_config(self):
         cmds = self.cmds(storage.install, self.config(csiDriverConfig=self.cdc_manifest), cdc=CDC_LABELED)
         self.assertEqual([c[:3] for c in cmds], [
+            ["kubectl", "get", "csidriver"],
             ["kubectl", "get", storage.CSI_DRIVER_CONFIGS],
             ["kubectl", "get", "storageclass"],
             ["kubectl", "apply", "-f"],
             ["kubectl", "apply", "-f"],
         ])
         self.assertEqual(cmds[0][3], "filestore.csi.storage.gke.io")
-        cdc = yaml.safe_load(self.inputs[2])
+        self.assertEqual(cmds[1][3], "filestore.csi.storage.gke.io")
+        cdc = yaml.safe_load(self.inputs[3])
         self.assertEqual(cdc["kind"], "CSIDriverConfig")
         self.assertEqual(cdc["metadata"]["labels"], storage.WORKLOAD_LABELS)
         self.assertEqual(cdc["spec"]["controllerEndpoint"], "tcp://csi.pool.svc:10000")
-        self.assertEqual(yaml.safe_load(self.inputs[3])["kind"], "StorageClass")
+        self.assertEqual(yaml.safe_load(self.inputs[4])["kind"], "StorageClass")
         self.apply.assert_called_once()
+
+    def test_install_needs_csi_driver(self):
+        with self.assertRaisesRegex(RuntimeError, "CSI driver filestore.csi.storage.gke.io is not installed"):
+            self.cmds(
+                storage.install, self.config(csiDriverConfig=self.cdc_manifest, csiController=CSI), PINNED,
+                csi_driver=False,
+            )
+        self.assertEqual([c[:3] for c in self.run_cmds], [["kubectl", "get", "csidriver"]])
+        self.apply.assert_not_called()
 
     def test_install_refuses_unlabeled_csi_driver_config(self):
         with self.assertRaisesRegex(RuntimeError, "CSIDriverConfig filestore.csi.storage.gke.io exists without"):
             self.cmds(storage.install, self.config(csiDriverConfig=self.cdc_manifest), cdc=CDC_UNLABELED)
-        self.assertEqual(len(self.run_cmds), 1)
+        self.assertEqual([c[:3] for c in self.run_cmds], [
+            ["kubectl", "get", "csidriver"],
+            ["kubectl", "get", storage.CSI_DRIVER_CONFIGS],
+        ])
         self.apply.assert_not_called()
 
     def test_install_csi_driver_config_named_after_driver(self):
