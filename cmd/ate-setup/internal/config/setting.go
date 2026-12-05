@@ -172,12 +172,13 @@ var Registry = []Setting{
 	{
 		Key: "atenet.router.skip", Env: "ATE_INSTALL_NO_ATENET_ROUTER", Flag: "no-atenet-router",
 		Kind: KindBool, Default: "false",
-		Usage: "Do not install atenet-router. Not implemented yet: ate-setup rejects it",
+		Usage: "Do not install atenet-router, and delete one that ate-setup installed",
 	},
 	{
 		Key: "atenet.egress.skip", Env: "ATE_INSTALL_NO_ATENET_EGRESS", Flag: "no-atenet-egress",
 		Kind: KindBool, Default: "false",
-		Usage: "Do not install atenet-egress. Not implemented yet: ate-setup rejects it",
+		Usage: "Do not install atenet-egress and the bundled credential provider, " +
+			"and delete those that ate-setup installed",
 	},
 	{
 		Key: "atenet.egress.upstreamCABundleConfigMap", Env: "ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP",
@@ -214,7 +215,7 @@ var Registry = []Setting{
 		Key: "ateapi.defaultEgressGatewayAddress", Env: "ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS",
 		Flag: "default-egress-gateway-address", Kind: KindString,
 		Default: atenetEgressAddress,
-		Usage:   "Address (host:port) of the egress gateway that each actor's atunnel dials",
+		Usage:   "Address (host:port) of the egress gateway that each actor's atunnel dials; none by default with --no-atenet-egress",
 	},
 	{
 		// The egress gateway's credential providers: one JSON object, or a JSON array
@@ -223,7 +224,7 @@ var Registry = []Setting{
 		Key: "atenet.egress.credentialProvider", Env: "ATE_CREDENTIAL_PROVIDER",
 		Flag: "credential-provider", Kind: KindString,
 		Usage: "Credential provider the egress gateway injects credentials from, as JSON; " +
-			"required by deploy ate-system and deploy atenet. " + credentialProviderUsage +
+			"required by deploy ate-system and deploy atenet, except with --no-atenet-egress. " + credentialProviderUsage +
 			". A provider requires --atenet-dataplane=envoy",
 	},
 	{

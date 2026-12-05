@@ -152,6 +152,12 @@ leaves that role with no holder.
 | `atelet` | `atelet` | Get actors' egress policies, for the worker that enforces them |
 | `api_server_sidecar` | the `ate-api-server` pod identity, which its sidecars share, today the objectstore control plugin | Get actors, to derive the snapshot prefixes a per-actor storage credential may cover |
 
+With `--no-atenet-router`, ate-setup does not give `ingress_router` to
+`atenet-router`, so no client holds it. With `--no-atenet-egress`, it does not
+give `egress_gateway` to `atenet-egress`, so only the extra SPIFFE IDs hold it.
+Pass the flag on every `deploy ate-system` and `deploy apiserver`: a deploy
+without it gives the role back.
+
 Only `egress_gateway` can mint actor credentials: not even a global owner can,
 since a credential lets its holder act as the actor.
 

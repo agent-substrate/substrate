@@ -300,6 +300,12 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 		resolved:                       r,
 	}
 
+	// Default --default-egress-gateway-address to empty when --no-atenet-egress
+	// is set.
+	if cfg.NoAtenetEgress && !r.Supplied("ateapi.defaultEgressGatewayAddress") {
+		cfg.DefaultEgressGatewayAddress = ""
+	}
+
 	if err := validateResolved(cfg, r); err != nil {
 		return nil, err
 	}
@@ -410,11 +416,8 @@ func validateResolved(cfg *Config, r *Resolved) error {
 	default:
 		return &InvalidError{Value: dataplane, Want: RouterEnvoy + " or " + RouterAgentgateway}
 	}
-	for _, key := range []string{"atenet.router.skip", "atenet.egress.skip"} {
-		if r.Bool(key) {
-			skip, _ := r.Value(key)
-			return &InvalidError{Value: skip, Want: "false, because ate-setup cannot skip a gateway yet"}
-		}
+	if err := validateSkippedGateways(cfg, r); err != nil {
+		return err
 	}
 
 	if ipType, _ := r.Value("ateapi.postgres.cloudsql.ipType"); ipType.Raw != "" {
@@ -518,6 +521,51 @@ func validateResolved(cfg *Config, r *Resolved) error {
 	if strings.Trim(cfg.APIAuthzBootstrapOwners, " ,") == "" {
 		owners, _ := r.Value("ateapi.authz.bootstrapOwners")
 		return &InvalidError{Value: owners, Want: "a list of at least one bootstrap owner"}
+	}
+	return nil
+}
+
+// validateSkippedGateways rejects a setting that only a skipped gateway reads.
+// Accepted, it would configure nothing.
+//
+// With --no-atenet-router:
+//   - --ingress-allowed-spiffe-ids with at least one ID
+//
+// With --no-atenet-egress:
+//   - --experimental-additional-egress-extproc-service with a value
+//   - --egress-upstream-ca-bundle-configmap with a value
+//   - --e2e-envoy-concurrency with any value
+//   - --credential-provider that selects a provider. {"enabled":false} passes
+func validateSkippedGateways(cfg *Config, r *Resolved) error {
+	conflict := func(key, skipKey, why string) error {
+		a, _ := r.Value(key)
+		b, _ := r.Value(skipKey)
+		return &ConflictError{A: a, B: b, Why: why}
+	}
+	if cfg.NoAtenetRouter && len(cfg.IngressAllowedSPIFFEIDs) > 0 {
+		return conflict("ingressAllowedSPIFFEIDs", "atenet.router.skip",
+			"without atenet-router, nothing reads the allowlist")
+	}
+	if !cfg.NoAtenetEgress {
+		return nil
+	}
+	const skipEgress = "atenet.egress.skip"
+	if cfg.AdditionalEgressExtprocService != "" {
+		return conflict("atenet.egress.additionalExtprocService", skipEgress,
+			"without atenet-egress, nothing takes the ext_proc filter")
+	}
+	if r.String("atenet.egress.upstreamCABundleConfigMap") != "" {
+		return conflict("atenet.egress.upstreamCABundleConfigMap", skipEgress,
+			"without atenet-egress, nothing mounts the upstream CA bundle")
+	}
+	if cfg.EnvoyConcurrency > 0 {
+		return conflict("e2e.envoyConcurrency", skipEgress,
+			"without atenet-egress, nothing reads the Envoy concurrency")
+	}
+	// validateResolved reports a provider that does not parse.
+	if providers, err := cfg.CredentialProviders(); err == nil && len(providers) > 0 {
+		return conflict(credentialProviderKey, skipEgress,
+			`without atenet-egress, nothing calls a credential provider; {"enabled":false} selects none`)
 	}
 	return nil
 }

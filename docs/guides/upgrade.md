@@ -219,7 +219,9 @@ kubectl -n ate-system rollout status deploy/atenet-router
 kubectl -n ate-system rollout status deploy/atenet-egress
 ```
 
-- **Done:** both print `successfully rolled out`.
+Skip the `rollout status` of a gateway that the install leaves out with `--no-atenet-router` or `--no-atenet-egress`.
+
+- **Done:** each prints `successfully rolled out`.
 - **Stuck:** rollout status does not finish, or a new pod keeps restarting. [Roll back step 4](#roll-back-step-4).
 - **Actors:** a request to an actor, or an outbound connection, still open about 15 seconds after its `atenet` pod starts draining can be cut once.
 

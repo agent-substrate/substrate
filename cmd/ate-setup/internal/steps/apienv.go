@@ -357,7 +357,10 @@ func (e *Env) applyWithAPIServerEnvHash(ctx context.Context, manifest []byte) er
 	if err := setAPIServerAuthzArgs(objs, e.Cfg.APIAuthzBootstrapOwners); err != nil {
 		return err
 	}
-	if err := setAPIServerEgressGatewayArgs(objs, e.Namespace(), e.Cfg.EgressGatewayExtraSPIFFEIDs); err != nil {
+	if err := setAPIServerEgressGatewayArgs(objs, e.Namespace(), e.Cfg.EgressGatewayExtraSPIFFEIDs, e.Cfg.NoAtenetEgress); err != nil {
+		return err
+	}
+	if err := setAPIServerIngressRouterArgs(objs, e.Cfg.NoAtenetRouter); err != nil {
 		return err
 	}
 	if err := setAPIServerEgressAddressArg(objs, e.Cfg.DefaultEgressGatewayAddress); err != nil {
@@ -389,16 +392,24 @@ const apiServerEgressGatewayFlag = "--egress-gateway-spiffe-id"
 // setAPIServerEgressGatewayArgs passes atenet-egress's SPIFFE ID and then each
 // of extras, without duplicates, to ate-api-server's egress gateway flag. With
 // no extras it drops the flag, leaving ate-api-server's default.
-func setAPIServerEgressGatewayArgs(objs []*unstructured.Unstructured, namespace string, extras []string) error {
+//
+// Without atenet-egress it passes only extras. With no extras it then passes
+// one empty value, which ate-api-server's string slice flag reads as no ID, so
+// no client holds the role.
+func setAPIServerEgressGatewayArgs(objs []*unstructured.Unstructured, namespace string, extras []string, noAtenetEgress bool) error {
 	var ids []string
-	if len(extras) > 0 {
+	if !noAtenetEgress && len(extras) > 0 {
 		// Passing the flag replaces ate-api-server's default.
 		ids = []string{installdefaults.EgressSPIFFEID(namespace)}
-		for _, id := range extras {
-			if !slices.Contains(ids, id) {
-				ids = append(ids, id)
-			}
+	}
+	for _, id := range extras {
+		if !slices.Contains(ids, id) {
+			ids = append(ids, id)
 		}
+	}
+	if noAtenetEgress && len(ids) == 0 {
+		// An empty value replaces the default with no ID.
+		ids = []string{""}
 	}
 	return setAPIServerFlag(objs, apiServerEgressGatewayFlag, ids)
 }
@@ -417,6 +428,20 @@ func setAPIServerEgressAddressArg(objs []*unstructured.Unstructured, address str
 		values = []string{address}
 	}
 	return setAPIServerFlag(objs, apiServerEgressAddressFlag, values)
+}
+
+// apiServerIngressRouterFlag is the ate-api-server flag
+// setAPIServerIngressRouterArgs owns.
+const apiServerIngressRouterFlag = "--ingress-router-spiffe-id"
+
+// setAPIServerIngressRouterArgs adds the flag with an empty value and gives
+// the role to no client, if there is no atenet-router.
+func setAPIServerIngressRouterArgs(objs []*unstructured.Unstructured, noAtenetRouter bool) error {
+	var ids []string
+	if noAtenetRouter {
+		ids = []string{""}
+	}
+	return setAPIServerFlag(objs, apiServerIngressRouterFlag, ids)
 }
 
 // setAPIServerFlag replaces every flag arg on ate-api-server's container in
