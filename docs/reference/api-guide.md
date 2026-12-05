@@ -445,6 +445,14 @@ How it behaves:
 
 If `wakeupProbe` is omitted from a container, `ResumeActor` returns as soon as the sandbox has started that container, which can be before the workload is listening.
 
+### Conditional Resume
+
+Set `ResumeActorRequest.options.uid` to the actor UID and set `options.snapshot_uuid` and `options.snapshot_generation` to the observed checkpoint. `options.version` can also pin the actor version. The request resumes only the newest held snapshot; it does not select an older checkpoint.
+
+A matching `RUNNING` actor returns `resumed=false`, so retrying after a lost response is safe. A `SUSPENDED` or retryable `RESUMING` actor resumes only when the selected restore source matches and its durable copy is complete. A matching pending upload returns `UNAVAILABLE`, unless its node was deleted. In that case resume attempts the upload on another node. A missing upload fails with `FAILED_PRECONDITION` and leaves the actor `CRASHED`; call `RevertActor` before resuming again.
+
+A guard mismatch, including a changed actor UID, version, snapshot UUID, or generation, returns `ABORTED`. Retry after reading the actor again. Omit all guards to retain unconditional resume behavior. The guards do not change restore fidelity.
+
 ### Example
 
 A protojson-shaped `ateapi.ActorTemplate`, created through the ate API with
@@ -796,9 +804,9 @@ Because the guards are required and only a read supplies them, an update is alwa
 Activates a suspended actor by restoring it onto a physical worker.
 *   **Request:** `ResumeActorRequest`
     *   `actor`: `ObjectRef` of the actor to resume.
-    *   `options`: (Optional) `version` and `uid` guards on the actor. A mismatch returns `ABORTED`. A call can change `version` before it fails, so read the actor again before a retry.
+    *   `options`: (Optional) `version` and `uid` actor guards, plus `snapshot_uuid` and `snapshot_generation` guards on the newest held snapshot. Set both snapshot fields together. A mismatch returns `ABORTED`. A call can change `version` before it fails, so read the actor again before a retry. See [Conditional Resume](#conditional-resume).
 *   **Response:** `ResumeActorResponse` containing the updated `Actor` object (including the physical worker placement in `status.worker_assignment`).
-*   **Errors:** `RESOURCE_EXHAUSTED` if no eligible worker has room. `FAILED_PRECONDITION` if the actor is `ACTOR_STATE_CRASHED`, or if at least one worker is eligible and the actor is larger than each of them, even when empty. Unavailable workers count, so a short outage gives `RESOURCE_EXHAUSTED`. A new worker counts once it first registers. When a suspended actor's node is deleted, resume restores its local snapshot on another node from the snapshot's upload, even if atelet never reported the upload complete. Resume does this once another node has room. If atelet finds no upload, resume moves the actor to `ACTOR_STATE_CRASHED` and returns `FAILED_PRECONDITION`. `RevertActor` then returns it to its last completed external snapshot. Revert deletes an upload that was never reported complete, so a snapshot is lost if its restore fails for another reason, or if the actor is reverted before it resumes.
+*   **Errors:** `RESOURCE_EXHAUSTED` if no eligible worker has room. `FAILED_PRECONDITION` if the actor is `ACTOR_STATE_CRASHED`, the guarded checkpoint has no completed durable copy, or at least one worker is eligible and the actor is larger than each of them, even when empty. Unavailable workers count, so a short outage gives `RESOURCE_EXHAUSTED`. A new worker counts once it first registers. When a suspended actor's node is deleted, resume restores its local snapshot on another node from the snapshot's upload, even if atelet never reported the upload complete. Resume does this once another node has room. If atelet finds no upload, resume moves the actor to `ACTOR_STATE_CRASHED` and returns `FAILED_PRECONDITION`. `RevertActor` then returns it to its last completed external snapshot. Revert deletes an upload that was never reported complete, so a snapshot is lost if its restore fails for another reason, or if the actor is reverted before it resumes.
 
 The API server assigns a new UUID to each Run or Restore call and stores it in
 `status.worker_assignment.actor_activation_uid` when the Actor becomes RUNNING.

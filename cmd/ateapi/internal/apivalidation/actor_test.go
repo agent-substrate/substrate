@@ -928,11 +928,41 @@ func TestValidateDeleteActorRequest(t *testing.T) {
 }
 
 func TestValidateResumeActorRequest(t *testing.T) {
+	withOptions := func(options *ateapi.ResumeActorRequest_Options) *ateapi.ResumeActorRequest {
+		return &ateapi.ResumeActorRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: options,
+		}
+	}
 	tests := []struct {
 		name string
 		req  *ateapi.ResumeActorRequest
 		want field.ErrorList
 	}{{
+		"valid snapshot options",
+		withOptions(&ateapi.ResumeActorRequest_Options{Uid: "c4652e88-7079-448b-94ce-55b45fa12c43", SnapshotUuid: "snap-1", SnapshotGeneration: 1}),
+		nil,
+	}, {
+		"empty options",
+		withOptions(&ateapi.ResumeActorRequest_Options{}),
+		nil,
+	}, {
+		"snapshot generation missing",
+		withOptions(&ateapi.ResumeActorRequest_Options{SnapshotUuid: "snap-1"}),
+		field.ErrorList{field.Required(field.NewPath("options", "snapshot_generation"), "")},
+	}, {
+		"snapshot UUID missing",
+		withOptions(&ateapi.ResumeActorRequest_Options{SnapshotGeneration: 1}),
+		field.ErrorList{field.Required(field.NewPath("options", "snapshot_uuid"), "")},
+	}, {
+		"negative snapshot generation",
+		withOptions(&ateapi.ResumeActorRequest_Options{SnapshotUuid: "snap-1", SnapshotGeneration: -1}),
+		field.ErrorList{field.Invalid(field.NewPath("options", "snapshot_generation"), nil, "").WithOrigin("minimum")},
+	}, {
+		"malformed snapshot UUID",
+		withOptions(&ateapi.ResumeActorRequest_Options{SnapshotUuid: "Bad/Snapshot", SnapshotGeneration: 1}),
+		field.ErrorList{field.Invalid(field.NewPath("options", "snapshot_uuid"), "Bad/Snapshot", "").WithOrigin("format=k8s-short-name")},
+	}, {
 		"valid",
 		&ateapi.ResumeActorRequest{Actor: &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"}},
 		nil,

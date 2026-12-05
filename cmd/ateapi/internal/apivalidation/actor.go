@@ -65,6 +65,20 @@ func ValidateResumeActorRequest(ctx context.Context, gates *preview.Gates, req *
 	return Validate_ResumeActorRequest(ctx, op, nil, req, nil)
 }
 
+func ValidateCustom_ResumeActorRequest_Options(_ context.Context, _ operation.Operation, fldPath *field.Path, options, _ *ateapi.ResumeActorRequest_Options) field.ErrorList {
+	if options == nil || options.GetSnapshotUuid() == "" && options.GetSnapshotGeneration() == 0 {
+		return nil
+	}
+	var errs field.ErrorList
+	if options.GetSnapshotUuid() == "" {
+		errs = append(errs, field.Required(fldPath.Child("snapshot_uuid"), ""))
+	}
+	if options.GetSnapshotGeneration() == 0 {
+		errs = append(errs, field.Required(fldPath.Child("snapshot_generation"), ""))
+	}
+	return errs
+}
+
 func ValidateSuspendActorRequest(ctx context.Context, gates *preview.Gates, req *ateapi.SuspendActorRequest) field.ErrorList {
 	// Call the generated validation.
 	op := MakeCreateOp(ctx, gates)
