@@ -97,6 +97,52 @@ func forEachStandardMethod(check func(method) []Finding, verbs ...model.Verb) fu
 	}
 }
 
+// customMethod is a custom (non-standard) method on a resource, with its
+// request and nested Options messages resolved.
+type customMethod struct {
+	rpc     model.Method
+	request model.Message
+	// options is the request's nested "{RequestName}.Options" message, or nil
+	// if none is declared.
+	options *model.Message
+}
+
+// findingf reports a finding about m.
+func (m customMethod) findingf(format string, args ...any) Finding {
+	return findingf(subjectOf(m.rpc), format, args...)
+}
+
+// forEachCustomMethod returns a Rule.Check running check on every custom
+// (non-standard) method on a resource.
+func forEachCustomMethod(check func(customMethod) []Finding) func(*model.API) ([]Finding, error) {
+	return func(api *model.API) ([]Finding, error) {
+		resources, err := model.Resources(api)
+		if err != nil {
+			return nil, err
+		}
+		messagesByName := api.MessagesByFullName()
+
+		var findings []Finding
+		for _, r := range resources {
+			for _, rpc := range r.Methods {
+				if _, ok := standardVerbPrefix(rpc.Name); ok {
+					continue
+				}
+				m := customMethod{rpc: rpc}
+				var ok bool
+				if m.request, ok = messagesByName[rpc.InputName]; !ok {
+					m.request = model.Message{FullName: rpc.InputName, Name: string(rpc.InputName.Name())}
+				}
+				if opts, ok := messagesByName[m.request.FullName.Append("Options")]; ok {
+					m.options = &opts
+				}
+				findings = append(findings, check(m)...)
+			}
+		}
+		return findings, nil
+	}
+}
+
 // forEachResource returns a Rule.Check running check on every resource.
 func forEachResource(check func(model.Resource) []Finding) func(*model.API) ([]Finding, error) {
 	return func(api *model.API) ([]Finding, error) {

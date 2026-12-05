@@ -365,6 +365,7 @@ Rules:
 - The request **must** identify the target resource using an `ObjectRef` field (for both atespace-scoped and global-scoped resources).
 - Response message name **must** match the RPC name with a `Response` suffix. A custom method **must not** return the resource directly; put it in a field of the response, so method-specific output can be added later (e.g., `ResumeActorResponse.resumed`).
 - Cross-cutting control fields (such as `version` and `uid` preconditions, dry-run, or idempotency controls) belong in an optional `options` field typed as a nested `message Options` inside the request message. Method-specific inputs stay at the top level of the request (e.g., `MintActorJwtRequest.audiences`). `SuspendActorRequest.options` is an exception for `v1.0.0` compatibility: it uses the top-level `SuspendOptions` message, which also keeps `mode` where it shipped.
+- A nested `Options` message **must** have a `uid` (`string`) field, may also have a `version` (`int64`) field, and **must** have no other fields. This list may be extended in the future with cross-cutting options such as `dry_run` or idempotency controls.
 
 ---
 
