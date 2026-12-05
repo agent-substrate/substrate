@@ -413,3 +413,37 @@ func TestGetFileToKeepsExecuteBits(t *testing.T) {
 		})
 	}
 }
+
+func TestTryGetFileTo(t *testing.T) {
+	s := newTestStore(t)
+	key := URIKey("gs://bucket/golden", "mem.img")
+
+	ok, err := s.TryGetFileTo(key, dstPath(t, s, "miss"))
+	if err != nil || ok {
+		t.Fatalf("TryGetFileTo on miss = (%v, %v), want (false, nil)", ok, err)
+	}
+	if _, err := s.TryGetFileTo(Key{}, dstPath(t, s, "zero")); err == nil {
+		t.Error("TryGetFileTo with zero key succeeded, want error")
+	}
+	if _, err := s.TryGetFileTo(key, "relative/dst"); err == nil {
+		t.Error("TryGetFileTo with relative dst succeeded, want error")
+	}
+
+	fetch, _ := countingFetcher("cached-bytes")
+	if err := s.GetFileTo(context.Background(), key, dstPath(t, s, "populate"), fetch); err != nil {
+		t.Fatal(err)
+	}
+
+	hit := dstPath(t, s, "hit")
+	ok, err = s.TryGetFileTo(key, hit)
+	if err != nil || !ok {
+		t.Fatalf("TryGetFileTo on hit = (%v, %v), want (true, nil)", ok, err)
+	}
+	got, err := os.ReadFile(hit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "cached-bytes" {
+		t.Errorf("linked file content = %q, want %q", got, "cached-bytes")
+	}
+}

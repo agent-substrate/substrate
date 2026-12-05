@@ -299,3 +299,31 @@ func TestGetKindMismatchIsAnError(t *testing.T) {
 		t.Errorf("fetches ran tree=%d file=%d times, want 1 each (a mismatch must not refetch)", treeCalls.Load(), fileCalls.Load())
 	}
 }
+
+func TestTryGetDirTo(t *testing.T) {
+	s := newTestStore(t)
+	key := URIKey("test://try-tree")
+
+	ok, err := s.TryGetDirTo(key, dstPath(t, s, "miss"))
+	if err != nil || ok {
+		t.Fatalf("TryGetDirTo on miss = (%v, %v), want (false, nil)", ok, err)
+	}
+
+	fetch, _ := treeFetcher(releaseTree)
+	if err := s.GetDirTo(context.Background(), key, dstPath(t, s, "populate"), fetch); err != nil {
+		t.Fatal(err)
+	}
+
+	hit := dstPath(t, s, "hit")
+	ok, err = s.TryGetDirTo(key, hit)
+	if err != nil || !ok {
+		t.Fatalf("TryGetDirTo on hit = (%v, %v), want (true, nil)", ok, err)
+	}
+	got, err := os.ReadFile(filepath.Join(hit, "runsc"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != releaseTree["runsc"].content {
+		t.Errorf("linked runsc content = %q, want %q", got, releaseTree["runsc"].content)
+	}
+}

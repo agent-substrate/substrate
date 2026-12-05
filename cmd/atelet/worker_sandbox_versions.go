@@ -79,6 +79,11 @@ var errIncomplete = errors.New("incomplete sandbox runtimes")
 // retries at syncMaxRetries.
 var errUnresolved = errors.New("unresolved sandbox config")
 
+// errFetchPending marks a sync that hit an uncached sandbox asset and started
+// or joined a background fetch for it. The sync worker returns without
+// blocking, and the background fetch re-enqueues the pod once it finishes.
+var errFetchPending = errors.New("sandbox asset fetch pending")
+
 // sandboxPlan is what one worker's sandbox runtimes file is built from.
 type sandboxPlan struct {
 	config       string
@@ -244,19 +249,17 @@ func hashVersions(plan *sandboxPlan) []hashedVersion {
 // restorable version whose attributes cannot be built is left out; when the
 // failure is transient the file is returned with an error wrapping
 // errIncomplete, so the caller writes the runtimes that resolved right away
-// and retries for the rest.
-//
-// TODO: write the file as soon as the default version's attributes are known
-// and add restorable runtimes on a later pass. On a fresh node the first
-// worker cannot register until every restorable version's assets have been
-// fetched and probed, serially.
+// and retries for the rest. On a cache miss for a restorable version,
+// buildFile starts a background fetch and returns the file with
+// errFetchPending so the default runtime is written right away and the
+// restorable version is added once its fetch completes.
 //
 // Every build stages the default version's assets into its directory under
-// the worker's (see defaultRuntimeDirsName), fetching what the cache lacks,
-// so promoting an evicted version to default verifies it in the cache, and
-// links it, before the previous default is unlinked; a re-sync with the same
-// default costs a stat per asset. A restorable version is staged into a
-// scratch directory, removed again, the first time this atelet process sees
+// the worker's (see defaultRuntimeDirsName), starting a background fetch on a
+// cache miss, so promoting an evicted version to default verifies it in the
+// cache, and links it, before the previous default is unlinked; a re-sync with
+// the same default costs a stat per asset. A restorable version is staged into
+// a scratch directory, removed again, the first time this atelet process sees
 // its bundle hash; Run and Restore fetch an evicted restorable version on
 // demand. The first time the process sees a gVisor runsc digest it runs the
 // binary for its cpu_features. A version with a bad sha256 fails
@@ -266,12 +269,20 @@ func (s *workerSandboxSyncer) buildFile(ctx context.Context, uid string, plan *s
 	class := sandboxruntimes.Class{SandboxClass: string(plan.sandboxClass)}
 	seen := make(map[string]bool, len(hashed))
 	var incomplete error
+	var pending bool
 	for _, v := range hashed {
 		if seen[v.hash] {
 			continue
 		}
 		attrs, err := s.versionAttrs(ctx, uid, plan.sandboxClass, v)
 		if err != nil {
+			if errors.Is(err, errFetchPending) {
+				if v.isDefault {
+					return nil, errFetchPending
+				}
+				pending = true
+				continue
+			}
 			err = fmt.Errorf("SandboxConfig %q, version %q: %w", plan.config, v.name, err)
 			if v.isDefault {
 				// Without the default no worker of the pool could start
@@ -297,6 +308,9 @@ func (s *workerSandboxSyncer) buildFile(ctx context.Context, uid string, plan *s
 	out := &sandboxruntimes.File{SandboxClasses: []sandboxruntimes.Class{class}}
 	if incomplete != nil {
 		return out, fmt.Errorf("%w: %w", errIncomplete, incomplete)
+	}
+	if pending {
+		return out, errFetchPending
 	}
 	return out, nil
 }
@@ -352,37 +366,158 @@ func (s *workerSandboxSyncer) hostCPUIdentity() (vendor, model string, err error
 	return s.hostCPU.vendor, s.hostCPU.model, nil
 }
 
-// stageDefault stages the default version v into its directory under the
-// worker pod's, through the cache, fetching what it lacks, so a default
-// whose assets cannot be fetched or fail SHA256 verification is not
-// advertised. The links stay and keep the assets cached while no actor runs
-// them; once the directory is filled this costs a stat per asset.
+// stageDefault links the default version v from the cache into its directory
+// under the worker pod's, starting a background fetch on a cache miss.
 func (s *workerSandboxSyncer) stageDefault(ctx context.Context, uid string, v hashedVersion) error {
-	// Backstop for the sync worker this runs on; see probeFetchTimeout.
-	ctx, cancel := context.WithTimeout(ctx, probeFetchTimeout)
-	defer cancel()
-	_, err := s.assets.ensureSandboxAssets(ctx, v.rec, s.defaultRuntimeDir(uid, v.hash))
+	_, err := s.stageFromCache(ctx, uid, v.rec, s.defaultRuntimeDir(uid, v.hash))
 	return err
 }
 
-// stageScratch stages rec's assets into a scratch directory, which done
-// removes, and returns the staged paths; the cache keeps the entry. This
-// verifies a restorable version's assets, and gives the gVisor probe a runsc
-// linked for it alone.
-func (s *workerSandboxSyncer) stageScratch(ctx context.Context, rec *sandboxAssetsRecord) (paths map[string]string, done func(), err error) {
-	ctx, cancel := context.WithTimeout(ctx, probeFetchTimeout)
-	defer cancel()
+// stageScratch links rec's cached assets into a scratch directory, which done
+// removes, starting a background fetch on a cache miss.
+func (s *workerSandboxSyncer) stageScratch(ctx context.Context, uid string, rec *sandboxAssetsRecord) (paths map[string]string, done func(), err error) {
 	scratch, err := os.MkdirTemp(s.scratchDir, "sandbox-assets-")
 	if err != nil {
 		return nil, nil, fmt.Errorf("while creating sandbox assets scratch dir: %w", err)
 	}
 	done = func() { _ = os.RemoveAll(scratch) }
-	paths, err = s.assets.ensureSandboxAssets(ctx, rec, scratch)
+	paths, err = s.stageFromCache(ctx, uid, rec, scratch)
 	if err != nil {
 		done()
 		return nil, nil, err
 	}
 	return paths, done, nil
+}
+
+// stageFromCache links rec's assets into dstDir if cached. On a miss it
+// returns any recorded error from a failed background fetch, or starts/joins a
+// background fetch and returns errFetchPending.
+func (s *workerSandboxSyncer) stageFromCache(ctx context.Context, uid string, rec *sandboxAssetsRecord, dstDir string) (map[string]string, error) {
+	pk := podFetchKey{uid: uid, key: assetFetchKey(rec)}
+	paths, cached, err := s.assets.tryEnsureSandboxAssets(ctx, rec, dstDir)
+	if err != nil {
+		return nil, err
+	}
+	if cached {
+		s.fetchMu.Lock()
+		delete(s.fetchErrors, pk)
+		s.fetchMu.Unlock()
+		return paths, nil
+	}
+	s.fetchMu.Lock()
+	fetchErr := s.fetchErrors[pk]
+	delete(s.fetchErrors, pk)
+	s.fetchMu.Unlock()
+	if fetchErr != nil {
+		return nil, fetchErr
+	}
+	s.startAssetFetch(ctx, uid, pk.key, rec)
+	return nil, errFetchPending
+}
+
+// assetFetchKey identifies a version's assets including URLs and SHA256s so
+// fixing a URL for the same SHA256 starts a fresh fetch.
+func assetFetchKey(rec *sandboxAssetsRecord) string {
+	lines := make([]string, 0, len(rec.Assets))
+	for name, a := range rec.Assets {
+		lines = append(lines, name+"="+a.URL+"@"+a.SHA256)
+	}
+	slices.Sort(lines)
+	return strings.Join(lines, "\n")
+}
+
+// prunePodFetches detaches uid from any in-flight fetches not in keep (or all
+// when keep is nil) and cancels any fetch left with no waiters.
+func (s *workerSandboxSyncer) prunePodFetches(uid string, keep map[string]struct{}) {
+	s.fetchMu.Lock()
+	defer s.fetchMu.Unlock()
+	for pk := range s.fetchErrors {
+		if pk.uid == uid {
+			if _, ok := keep[pk.key]; !ok {
+				delete(s.fetchErrors, pk)
+			}
+		}
+	}
+	for key, f := range s.fetches {
+		if _, ok := keep[key]; ok {
+			continue
+		}
+		if _, ok := f.waiters[uid]; ok {
+			delete(f.waiters, uid)
+			if len(f.waiters) == 0 {
+				delete(s.fetches, key)
+				f.cancel()
+			}
+		}
+	}
+}
+
+func (s *workerSandboxSyncer) startAssetFetch(ctx context.Context, uid, key string, rec *sandboxAssetsRecord) {
+	s.fetchMu.Lock()
+	if s.fetchClosed {
+		s.fetchMu.Unlock()
+		return
+	}
+	if f, ok := s.fetches[key]; ok {
+		f.waiters[uid] = struct{}{}
+		s.fetchMu.Unlock()
+		return
+	}
+	baseCtx := s.fetchBaseCtx
+	if baseCtx == nil {
+		baseCtx = ctx
+	}
+	fetchCtx, cancel := context.WithTimeout(baseCtx, probeFetchTimeout)
+	f := &assetFetch{cancel: cancel, waiters: map[string]struct{}{uid: {}}}
+	s.fetches[key] = f
+	s.fetchWG.Add(1)
+	s.fetchMu.Unlock()
+
+	go s.runAssetFetch(baseCtx, fetchCtx, cancel, key, f, rec)
+}
+
+func (s *workerSandboxSyncer) runAssetFetch(baseCtx, fetchCtx context.Context, cancel context.CancelFunc, key string, f *assetFetch, rec *sandboxAssetsRecord) {
+	defer s.fetchWG.Done()
+	defer cancel()
+
+	var err error
+	if err = fetchCtx.Err(); err == nil {
+		select {
+		case s.fetchSem <- struct{}{}:
+			defer func() { <-s.fetchSem }()
+			if err = fetchCtx.Err(); err == nil {
+				var scratch string
+				if scratch, err = os.MkdirTemp(s.scratchDir, "sandbox-assets-"); err == nil {
+					defer func() { _ = os.RemoveAll(scratch) }()
+					_, err = s.assets.ensureSandboxAssets(fetchCtx, rec, scratch)
+				} else {
+					err = fmt.Errorf("while creating sandbox assets scratch dir: %w", err)
+				}
+			}
+		case <-fetchCtx.Done():
+			err = fetchCtx.Err()
+		}
+	}
+
+	s.fetchMu.Lock()
+	if s.fetches[key] == f {
+		delete(s.fetches, key)
+	}
+	waiters := make([]string, 0, len(f.waiters))
+	for uid := range f.waiters {
+		waiters = append(waiters, uid)
+		if err != nil && baseCtx.Err() == nil {
+			s.fetchErrors[podFetchKey{uid: uid, key: key}] = err
+		}
+	}
+	closed := s.fetchClosed
+	s.fetchMu.Unlock()
+
+	if !closed {
+		for _, uid := range waiters {
+			s.queue.Add(uid)
+		}
+	}
 }
 
 // ensureMicroVMAssets stages a microVM version: the default on every sync
@@ -399,7 +534,7 @@ func (s *workerSandboxSyncer) ensureMicroVMAssets(ctx context.Context, uid strin
 			return err
 		}
 	case !verified:
-		_, done, err := s.stageScratch(ctx, v.rec)
+		_, done, err := s.stageScratch(ctx, uid, v.rec)
 		if err != nil {
 			return err
 		}
@@ -436,7 +571,7 @@ func (s *workerSandboxSyncer) gvisorCPUFeatures(ctx context.Context, uid string,
 		verified = true
 	}
 	if !verified || !probed {
-		paths, done, err := s.stageScratch(ctx, v.rec)
+		paths, done, err := s.stageScratch(ctx, uid, v.rec)
 		if err != nil {
 			return "", err
 		}
@@ -458,18 +593,17 @@ func (s *workerSandboxSyncer) gvisorCPUFeatures(ctx context.Context, uid string,
 	return mask, nil
 }
 
-// probeFetchTimeout bounds staging a version's assets during buildFile (a
-// gVisor version's runsc binary for its probe, or a microVM version's kernel,
-// guest image, Cloud Hypervisor and virtiofsd), from the first cache lookup to
-// the staged links. The asset cache bounds each individual download with its
-// own detached --sandbox-asset-fetch-timeout, and the exec below has
-// cpuFeaturesTimeout. This is the backstop for the whole version so a slow
-// bucket or a download another caller started cannot hold one of the syncer's
-// few workers for longer than this before the sync fails and retries. Twice
-// the flag's default: one guest image at the flag's bound, then the three
-// small binaries. Raising the flag past this makes a cold build time out and
-// retry; its downloads continue detached, so the retry finds them cached or
-// joins one still in flight.
+// probeFetchTimeout bounds one background asset fetch in runAssetFetch (a
+// gVisor release tarball, or a microVM version's kernel, guest image, Cloud
+// Hypervisor and virtiofsd), including waiting for a fetchSem slot. The asset
+// cache bounds each individual download with its own detached
+// --sandbox-asset-fetch-timeout, and the exec below has cpuFeaturesTimeout.
+// This is the backstop for the whole version so a slow bucket or a download
+// another caller started cannot hold a fetchSem slot longer than this before
+// the sync fails and retries. Twice the flag's default: one guest image at the
+// flag's bound, then the three small binaries. Raising the flag past this
+// makes a cold fetch time out and retry; its downloads continue detached, so
+// the retry finds them cached or joins one still in flight.
 const probeFetchTimeout = 10 * time.Minute
 
 // cpuFeaturesTimeout bounds one `runsc cpu-features` run, which takes
@@ -557,8 +691,13 @@ func (s *workerSandboxSyncer) syncPod(ctx context.Context, pod *corev1.Pod) (k8s
 		return related, err
 	}
 	uid := string(pod.UID)
+	keepFetches := make(map[string]struct{}, len(hashed))
+	for _, v := range hashed {
+		keepFetches[assetFetchKey(v.rec)] = struct{}{}
+	}
+	s.prunePodFetches(uid, keepFetches)
 	want, buildErr := s.buildFile(ctx, uid, plan, hashed)
-	if buildErr != nil && !errors.Is(buildErr, errIncomplete) {
+	if want == nil {
 		return related, buildErr
 	}
 	if err := s.write(ctx, uid, plan.config, want); err != nil {

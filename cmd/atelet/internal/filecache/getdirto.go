@@ -52,6 +52,13 @@ func (s *Store) GetDirTo(ctx context.Context, key Key, dst string, fetch DirFetc
 	return s.getTo(ctx, key, dst, fetchFunc(fetch), kindTree, s.linkTreeOut)
 }
 
+// TryGetDirTo links the cached directory tree for key to dst without starting
+// a fetch. It reports true if the entry was cached and linked, or false with a
+// nil error on a cache miss.
+func (s *Store) TryGetDirTo(key Key, dst string) (bool, error) {
+	return s.tryGetTo(key, dst, s.linkTreeOut)
+}
+
 // linkTreeOut mirrors key's published tree at dst, hard-linking every
 // regular file, and touches the entry's last-use clock. It reports false
 // (and no error) on a cache miss. The tree is built beside dst and renamed

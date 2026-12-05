@@ -90,10 +90,14 @@ const syncMaxJitter = 30 * time.Second
 // directory, since nothing enqueues the pod when those recover.
 const syncMaxRetries = 8
 
-// syncWorkers is how many goroutines drain the sync queue in run. More than
-// one keeps a slow asset fetch on one pod from blocking directory cleanup and
-// cached syncs for other pods on the node.
+// syncWorkers is how many goroutines drain the sync queue in run. Asset
+// downloads run asynchronously off these workers, so they only handle cache
+// hits, hard-linking, JSON writes, and directory removal.
 const syncWorkers = 2
+
+// maxConcurrentAssetFetches bounds how many uncached sandbox asset bundles
+// download at once in the background.
+const maxConcurrentAssetFetches = 4
 
 const (
 	// eventReasonSandboxRuntimeSyncFailed is the reason of the Warning
@@ -123,9 +127,9 @@ type workerSandboxSyncer struct {
 	// pods holds this node's worker pods, indexed by podUIDIndex.
 	pods   cache.Indexer
 	assets sandboxAssetFetcher
-	// scratchDir is where buildFile stages a restorable version's assets to
-	// verify them, and the runsc it probes for any version, read from
-	// ateletpath once here so a test can point a syncer elsewhere.
+	// scratchDir is where buildFile stages a restorable version's assets and
+	// the runsc it probes, and where runAssetFetch stages background downloads,
+	// read from ateletpath once here so a test can point a syncer elsewhere.
 	scratchDir string
 	// queue carries pod UIDs. A workqueue never hands the same key to two
 	// workers at once, so a pod's file is never written and its directory
@@ -151,6 +155,30 @@ type workerSandboxSyncer struct {
 	hostCPU         *cpuIdentity
 	cpuFeatures     map[string]string
 	verifiedBundles map[string]bool
+
+	// fetchSem bounds concurrent background asset downloads.
+	fetchSem chan struct{}
+	// fetchMu guards fetches, fetchErrors, fetchBaseCtx and fetchClosed.
+	fetchMu      sync.Mutex
+	fetches      map[string]*assetFetch
+	fetchErrors  map[podFetchKey]error
+	fetchBaseCtx context.Context
+	fetchClosed  bool
+	fetchWG      sync.WaitGroup
+}
+
+// assetFetch tracks one in-flight background asset download and the pod UIDs
+// waiting for it to finish.
+type assetFetch struct {
+	cancel  context.CancelFunc
+	waiters map[string]struct{}
+}
+
+// podFetchKey keys a recorded background fetch failure for one pod and asset
+// set until that pod's next sync attempt reports and backs off on it.
+type podFetchKey struct {
+	uid string
+	key string
 }
 
 func newWorkerSandboxSyncer(resolver *workerSandboxResolver, pods cache.Indexer, assets sandboxAssetFetcher, workersDir string, index *runtimeIndex, recorder events.EventRecorder) *workerSandboxSyncer {
@@ -173,6 +201,9 @@ func newWorkerSandboxSyncer(resolver *workerSandboxResolver, pods cache.Indexer,
 		runCPUFeatures:   runRunscCPUFeatures,
 		cpuFeatures:      make(map[string]string),
 		verifiedBundles:  make(map[string]bool),
+		fetchSem:         make(chan struct{}, maxConcurrentAssetFetches),
+		fetches:          make(map[string]*assetFetch),
+		fetchErrors:      make(map[podFetchKey]error),
 	}
 }
 
@@ -181,6 +212,7 @@ func newWorkerSandboxSyncer(resolver *workerSandboxResolver, pods cache.Indexer,
 // ever diverging on cache layout or validation.
 type sandboxAssetFetcher interface {
 	ensureSandboxAssets(ctx context.Context, rec *sandboxAssetsRecord, dstDir string) (map[string]string, error)
+	tryEnsureSandboxAssets(ctx context.Context, rec *sandboxAssetsRecord, dstDir string) (map[string]string, bool, error)
 }
 
 // defaultRuntimeDirsName is the directory under a worker's own that holds
@@ -284,15 +316,29 @@ func watch(ctx context.Context, kind string, inf cache.SharedIndexInformer, hand
 // initial list replays every existing pod as an Add, so a restarted atelet
 // rewrites every file from current state.
 func (s *workerSandboxSyncer) podHandler() cache.ResourceEventHandler {
-	enqueue := func(obj any) {
+	podUID := func(obj any) (string, bool) {
 		if d, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 			obj = d.Obj
 		}
-		if pod, ok := obj.(*corev1.Pod); ok {
-			s.queue.Add(string(pod.UID))
+		pod, ok := obj.(*corev1.Pod)
+		if !ok {
+			return "", false
 		}
+		return string(pod.UID), true
 	}
-	return cache.ResourceEventHandlerFuncs{AddFunc: enqueue, DeleteFunc: enqueue}
+	return cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) {
+			if uid, ok := podUID(obj); ok {
+				s.queue.Add(uid)
+			}
+		},
+		DeleteFunc: func(obj any) {
+			if uid, ok := podUID(obj); ok {
+				s.prunePodFetches(uid, nil)
+				s.queue.Add(uid)
+			}
+		},
+	}
 }
 
 // workerPoolHandler enqueues a pool's local pods when it appears and when the
@@ -421,6 +467,23 @@ func (s *workerSandboxSyncer) enqueueExistingDirs(ctx context.Context) {
 //   - before the WorkerPool and SandboxConfig caches sync, no pod resolves
 //     and each sync would spend a retry
 func (s *workerSandboxSyncer) run(ctx context.Context, synced ...cache.InformerSynced) {
+	fetchCtx, cancelFetches := context.WithCancel(ctx)
+	s.fetchMu.Lock()
+	s.fetchBaseCtx = fetchCtx
+	s.fetchClosed = false
+	s.fetchMu.Unlock()
+	defer func() {
+		s.fetchMu.Lock()
+		s.fetchClosed = true
+		for key, f := range s.fetches {
+			delete(s.fetches, key)
+			f.cancel()
+		}
+		s.fetchMu.Unlock()
+		cancelFetches()
+		s.fetchWG.Wait()
+	}()
+
 	go func() {
 		<-ctx.Done()
 		s.queue.ShutDown()
@@ -456,9 +519,11 @@ func (s *workerSandboxSyncer) process(ctx context.Context, uid string) {
 	switch {
 	case err != nil:
 	case pod == nil:
+		s.prunePodFetches(uid, nil)
 		err = s.removeDir(ctx, uid)
 	case pod.DeletionTimestamp != nil:
 		// The Delete event removes the directory.
+		s.prunePodFetches(uid, nil)
 	default:
 		related, err = s.syncPod(ctx, pod)
 	}
@@ -491,6 +556,8 @@ func (s *workerSandboxSyncer) finish(ctx context.Context, pod *corev1.Pod, relat
 	switch {
 	case err == nil:
 		s.queue.Forget(uid)
+	case errors.Is(err, errFetchPending):
+		// An async asset fetch will re-enqueue uid once it completes.
 	case errors.Is(err, errPermanent):
 		slog.WarnContext(ctx, "Cannot sync worker sandbox runtimes; not retrying until the pool's SandboxConfig changes or atelet restarts", slog.String("pod_uid", uid), slog.Any("err", err))
 		s.recordSyncFailure(pod, related, err)
