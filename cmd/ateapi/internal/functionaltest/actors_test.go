@@ -15,6 +15,7 @@
 package functionaltest
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -29,6 +30,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
+	"github.com/google/uuid"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -4170,4 +4172,215 @@ func checkCrashMessage(t *testing.T, actor *ateapi.Actor, parts ...string) {
 			t.Errorf("crash message %q does not contain %q", msg, part)
 		}
 	}
+}
+
+// A report delayed across RevertActor and ResumeActor is refused with NOT_FOUND
+// and leaves the new execution unchanged. A report for the current execution
+// crashes the actor and releases its assignment.
+func TestReportActorCrashed_AfterRecovery(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	w := h.AddWorker(pool, node)
+	actor := h.RunningActor(as, h.NewTemplate(as, pool))
+	report := executionCrashReport(actor)
+	if _, err := h.Control.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: report.Actor}); err != nil {
+		t.Fatalf("RevertActor: %v", err)
+	}
+	if _, err := h.ResumeActorWithRetries(t.Context(), &ateapi.ResumeActorRequest{Actor: report.Actor}); err != nil {
+		t.Fatalf("ResumeActor: %v", err)
+	}
+	assertStaleCrashReport(t, h, w, report)
+	assertCurrentCrashReport(t, h, w, executionCrashReport(h.GetActor(report.Actor)))
+}
+
+// A repeated crash report is refused after the first report, after reverting
+// the crashed actor, and after resuming it on the same worker. Each refusal
+// leaves the actor unchanged.
+func TestReportActorCrashed_RetriedAfterRecovery(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	w := h.AddWorker(pool, node)
+	actor := h.RunningActor(as, h.NewTemplate(as, pool))
+	report := executionCrashReport(actor)
+	assertCurrentCrashReport(t, h, w, report)
+	assertCrashReportRefused(t, h, w, report)
+	if _, err := h.Control.RevertActor(t.Context(), &ateapi.RevertActorRequest{Actor: report.Actor}); err != nil {
+		t.Fatalf("RevertActor: %v", err)
+	}
+	assertCrashReportRefused(t, h, w, report)
+	if _, err := h.ResumeActorWithRetries(t.Context(), &ateapi.ResumeActorRequest{Actor: report.Actor}); err != nil {
+		t.Fatalf("ResumeActor: %v", err)
+	}
+	assertStaleCrashReport(t, h, w, report)
+}
+
+// Losing a successful Run reply leaves the actor RESUMING. Retrying resumes
+// it with a new activation UID on the same assignment. The old execution's
+// crash report is refused and preserves the new execution.
+func TestReportActorCrashed_AfterRunRetry(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	w := h.AddWorker(pool, h.Node("a"))
+	tmpl := templateSpec(as, "tmpl-a")
+	tmpl.WorkerSelector = &ateapi.Selector{MatchLabels: pool.Labels}
+	tmpl.SnapshotConfig = &ateapi.SnapshotConfig{GoldenSnapshotConfig: &ateapi.GoldenSnapshotConfig{Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED}}
+	created, err := h.Control.CreateActorTemplate(t.Context(), &ateapi.CreateActorTemplateRequest{ActorTemplate: tmpl})
+	if err != nil {
+		t.Fatalf("CreateActorTemplate: %v", err)
+	}
+	actor := h.NewActor(as, created)
+	assertCrashReportAfterResumeRetry(t, h, w, actor, harness.AteletRun)
+}
+
+// Losing a successful Restore reply leaves the actor RESUMING. Retrying
+// restores the same snapshot with a new activation UID on the same assignment.
+// The old execution's crash report is refused and preserves the new execution.
+func TestReportActorCrashed_AfterRestoreRetry(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	w := h.AddWorker(pool, h.Node("a"))
+	actor := h.SuspendedActor(as, h.NewTemplate(as, pool))
+	assertCrashReportAfterResumeRetry(t, h, w, actor, harness.AteletRestore)
+}
+
+// executionCrashReport names the actor's current execution.
+func executionCrashReport(actor *ateapi.Actor) *ateapi.ReportActorCrashedRequest {
+	return &ateapi.ReportActorCrashedRequest{
+		Actor: harness.ActorRef(actor), ActorUid: actor.GetMetadata().GetUid(),
+		Worker:        actor.GetStatus().GetWorkerAssignment().GetWorker(),
+		ActivationUid: actor.GetStatus().GetWorkerAssignment().GetActorActivationUid(),
+		Message:       "sandbox exited",
+	}
+}
+
+// assertStaleCrashReport checks that an old report preserves the actor, its
+// worker allocation, and the replacement sandbox.
+func assertStaleCrashReport(t *testing.T, h *harness.Harness, w *harness.Worker, report *ateapi.ReportActorCrashedRequest) {
+	t.Helper()
+	before := h.GetActor(report.Actor)
+	if before.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_RUNNING ||
+		before.GetMetadata().GetUid() != report.GetActorUid() ||
+		before.GetStatus().GetWorkerAssignment().GetWorker().GetName() != report.GetWorker().GetName() ||
+		before.GetStatus().GetWorkerAssignment().GetActorActivationUid() == report.GetActivationUid() {
+		t.Fatalf("expected a new execution of the same actor on the same worker: %v", before)
+	}
+	assertCrashReportRefused(t, h, w, report)
+}
+
+// assertCrashReportRefused checks that the report changes no state.
+func assertCrashReportRefused(t *testing.T, h *harness.Harness, w *harness.Worker, report *ateapi.ReportActorCrashedRequest) {
+	t.Helper()
+	before := h.GetActor(report.Actor)
+	workerBefore := h.GetWorker(w)
+	sandboxesBefore := w.Node.Atelet.Sandboxes()
+	if _, err := w.Node.WorkerService().ReportActorCrashed(t.Context(), report); status.Code(err) != codes.NotFound {
+		t.Fatalf("old report = %v, want NotFound", err)
+	}
+	if diff := cmp.Diff(before, h.GetActor(report.Actor), protocmp.Transform()); diff != "" {
+		t.Errorf("actor after old report (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(workerBefore, h.GetWorker(w), protocmp.Transform()); diff != "" {
+		t.Errorf("worker after old report (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(sandboxesBefore, w.Node.Atelet.Sandboxes()); diff != "" {
+		t.Errorf("sandboxes after old report (-want +got):\n%s", diff)
+	}
+}
+
+// assertCurrentCrashReport checks the crash transition and assignment release.
+func assertCurrentCrashReport(t *testing.T, h *harness.Harness, w *harness.Worker, report *ateapi.ReportActorCrashedRequest) {
+	t.Helper()
+	before := h.GetActor(report.Actor)
+	resp, err := w.Node.WorkerService().ReportActorCrashed(t.Context(), report)
+	if err != nil {
+		t.Fatalf("current report: %v", err)
+	}
+	want := mutated(before, func(a *ateapi.Actor) {
+		a.Status.State = ateapi.ActorState_ACTOR_STATE_CRASHED
+		a.Status.WorkerAssignment = nil
+		a.Status.Crash = &ateapi.ActorCrash{Message: report.Message}
+	})
+	if diff := cmp.Diff(want, resp.GetActor(), protocmp.Transform(), ignoreVersion, ignoreUpdateTime, protocmp.IgnoreFields(&ateapi.ActorCrash{}, "crash_time")); diff != "" {
+		t.Errorf("crashed actor (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(resp.GetActor(), h.GetActor(report.Actor), protocmp.Transform()); diff != "" {
+		t.Errorf("stored actor (-response +get):\n%s", diff)
+	}
+	assignments, err := h.Control.ListWorkerActorAssignments(t.Context(), &ateapi.ListWorkerActorAssignmentsRequest{Worker: w.Ref()})
+	if err != nil {
+		t.Fatalf("ListWorkerActorAssignments: %v", err)
+	}
+	if diff := cmp.Diff(&ateapi.ListWorkerActorAssignmentsResponse{}, assignments, protocmp.Transform()); diff != "" {
+		t.Errorf("assignments after crash (-want +got):\n%s", diff)
+	}
+}
+
+// assertCrashReportAfterResumeRetry loses a reply after the fake starts the
+// workload and checks the replacement execution through public RPCs.
+func assertCrashReportAfterResumeRetry(t *testing.T, h *harness.Harness, w *harness.Worker, actor *ateapi.Actor, method harness.AteletMethod) {
+	t.Helper()
+	ref := harness.ActorRef(actor)
+	rec := w.Node.Atelet.RecordCalls()
+	gate := w.Node.Atelet.On(method).BlockReply()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	go func() {
+		_, err := h.ResumeActorWithRetries(ctx, &ateapi.ResumeActorRequest{Actor: ref})
+		finished <- err
+	}()
+	gate.Wait(t)
+	oldActivation := onlyCall[interface{ GetActivationUid() string }](t, rec).GetActivationUid()
+	if _, err := uuid.Parse(oldActivation); err != nil {
+		t.Fatalf("first activation UID = %q: %v", oldActivation, err)
+	}
+	cancel()
+	if err := <-finished; status.Code(err) != codes.Canceled {
+		t.Fatalf("lost reply = %v, want Canceled", err)
+	}
+	before := h.GetActor(ref)
+	if before.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_RESUMING {
+		t.Fatalf("actor after lost reply: %v", before.GetStatus())
+	}
+	assignmentsBefore, err := h.Control.ListWorkerActorAssignments(t.Context(), &ateapi.ListWorkerActorAssignmentsRequest{Worker: w.Ref()})
+	if err != nil {
+		t.Fatalf("ListWorkerActorAssignments: %v", err)
+	}
+	rec = w.Node.Atelet.RecordCalls()
+	resumed, err := h.ResumeActorWithRetries(t.Context(), &ateapi.ResumeActorRequest{Actor: ref})
+	if err != nil {
+		t.Fatalf("ResumeActor retry: %v", err)
+	}
+	newActivation := onlyCall[interface{ GetActivationUid() string }](t, rec).GetActivationUid()
+	if _, err := uuid.Parse(newActivation); err != nil || newActivation == oldActivation {
+		t.Fatalf("retry activation UID = %q, previous = %q, parse error = %v", newActivation, oldActivation, err)
+	}
+	want := mutated(before, func(a *ateapi.Actor) {
+		a.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
+		a.Status.WorkerAssignment.WorkerEpoch = w.Epoch
+		a.Status.WorkerAssignment.ActorActivationUid = newActivation
+	})
+	if diff := cmp.Diff(want, resumed.GetActor(), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("resumed actor (-want +got):\n%s", diff)
+	}
+	assignmentsAfter, err := h.Control.ListWorkerActorAssignments(t.Context(), &ateapi.ListWorkerActorAssignmentsRequest{Worker: w.Ref()})
+	if err != nil {
+		t.Fatalf("ListWorkerActorAssignments: %v", err)
+	}
+	if diff := cmp.Diff(assignmentsBefore, assignmentsAfter, protocmp.Transform()); diff != "" {
+		t.Errorf("assignment after retry (-want +got):\n%s", diff)
+	}
+	report := executionCrashReport(resumed.GetActor())
+	report.ActivationUid = oldActivation
+	assertStaleCrashReport(t, h, w, report)
 }

@@ -75,12 +75,12 @@ type appliedReport struct {
 
 // crashCall is one CrashActorReportedByWorker call.
 type crashCall struct {
-	ActorRef                      resources.ActorRef
-	ActorUID, WorkerName, Message string
+	ActorRef                                     resources.ActorRef
+	ActorUID, WorkerName, ActivationUID, Message string
 }
 
-func (f *fakeControl) CrashActorReportedByWorker(_ context.Context, actorRef resources.ActorRef, actorUID, workerName, message string) (*ateapi.Actor, error) {
-	f.crashCalls = append(f.crashCalls, crashCall{actorRef, actorUID, workerName, message})
+func (f *fakeControl) CrashActorReportedByWorker(_ context.Context, actorRef resources.ActorRef, actorUID, workerName, activationUID, message string) (*ateapi.Actor, error) {
+	f.crashCalls = append(f.crashCalls, crashCall{actorRef, actorUID, workerName, activationUID, message})
 	return f.crashResp, f.err
 }
 

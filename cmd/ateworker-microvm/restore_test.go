@@ -648,7 +648,7 @@ func TestRestoreVMMRunningError(t *testing.T) {
 			c.Close()
 		}
 	})
-	exited := fakeVM(t)
+	exited := fakeVM(t, "")
 	<-exited.chProc.Done()
 	for _, tc := range []struct {
 		name   string
