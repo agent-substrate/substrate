@@ -1524,6 +1524,15 @@ func TestCreateWorkerOutboxPartitions_BoundsLockWaitWhenParentBusy(t *testing.T)
 	s := setupPostgresPersistence(t)
 	ctx := context.Background()
 
+	future := time.Now().UTC().Add(24 * time.Hour)
+	futureTable := workerOutboxPartitionName(future)
+	if _, err := s.pool.Exec(ctx, `DROP TABLE IF EXISTS `+futureTable); err != nil {
+		t.Fatalf("dropping pre-existing future partition failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), `DROP TABLE IF EXISTS `+futureTable)
+	})
+
 	blocker, err := s.pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("Begin blocker failed: %v", err)
@@ -1533,7 +1542,6 @@ func TestCreateWorkerOutboxPartitions_BoundsLockWaitWhenParentBusy(t *testing.T)
 		t.Fatalf("locking worker_outbox failed: %v", err)
 	}
 
-	future := time.Now().UTC().Add(24 * time.Hour)
 	start := time.Now()
 	err = s.createWorkerOutboxPartitions(ctx, outboxMaintenanceLockTimeout, future)
 	elapsed := time.Since(start)
@@ -1555,6 +1563,15 @@ func TestCreateWorkerOutboxPartitions_ZeroLockTimeoutWaitsAtBoot(t *testing.T) {
 	s := setupPostgresPersistence(t)
 	ctx := context.Background()
 
+	future := time.Now().UTC().Add(24 * time.Hour)
+	futureTable := workerOutboxPartitionName(future)
+	if _, err := s.pool.Exec(ctx, `DROP TABLE IF EXISTS `+futureTable); err != nil {
+		t.Fatalf("dropping pre-existing future partition failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), `DROP TABLE IF EXISTS `+futureTable)
+	})
+
 	blocker, err := s.pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("Begin blocker failed: %v", err)
@@ -1566,7 +1583,6 @@ func TestCreateWorkerOutboxPartitions_ZeroLockTimeoutWaitsAtBoot(t *testing.T) {
 
 	// Verify the maintenance timeout fails fast under this blocker.
 	const shortTimeout = 150 * time.Millisecond
-	future := time.Now().UTC().Add(24 * time.Hour)
 	if err := s.createWorkerOutboxPartitions(ctx, shortTimeout, future); !isLockNotAvailable(err) {
 		t.Fatalf("bounded create error = %v, want 55P03", err)
 	}
@@ -1597,8 +1613,9 @@ func TestCreateWorkerOutboxPartitions_ZeroLockTimeoutWaitsAtBoot(t *testing.T) {
 
 // TestMaintainWorkerOutboxPartitions_ContinuesAndCountsOnLockTimeout verifies
 // that a 55P03 lock timeout during partition creation does not skip stray
-// cleanup or retention attempts, tracks consecutive timeouts so lead drain is
-// surfaced, and resets counters once a pass succeeds.
+// cleanup or retention attempts, tracks consecutive timeouts, preserves the
+// retention timeout streak across unelected ticks, and resets counters once an
+// elected pass succeeds.
 func TestMaintainWorkerOutboxPartitions_ContinuesAndCountsOnLockTimeout(t *testing.T) {
 	s := setupPostgresPersistence(t)
 	s.outboxLockTimeout = 150 * time.Millisecond
@@ -1659,10 +1676,35 @@ func TestMaintainWorkerOutboxPartitions_ContinuesAndCountsOnLockTimeout(t *testi
 		t.Fatal("stray row in worker_outbox_default was not cleaned up after creation lock_timeout")
 	}
 
-	// Release the blocker and run one more pass: both DDL steps succeed and
-	// reset their consecutive timeout counters.
+	// Release the parent table blocker, then hold the maintenance advisory lock
+	// to simulate another replica holding election. Creation is unelected so it
+	// succeeds and resets its counter, while unelected retention skips without
+	// clearing outboxDropLockTimeouts.
 	if err := blocker.Rollback(ctx); err != nil {
 		t.Fatalf("releasing blocker failed: %v", err)
+	}
+	holder, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("Begin holder failed: %v", err)
+	}
+	defer holder.Rollback(ctx) //nolint:errcheck // released below
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext(current_database() || ':' || $1))`, outboxMaintenanceLockKey); err != nil {
+		t.Fatalf("taking maintenance lock failed: %v", err)
+	}
+	if err := s.maintainWorkerOutboxPartitions(ctx); err != nil {
+		t.Fatalf("unelected pass failed: %v", err)
+	}
+	if got := s.outboxCreateLockTimeouts.Load(); got != 0 {
+		t.Errorf("outboxCreateLockTimeouts after unelected pass = %d, want 0", got)
+	}
+	if got := s.outboxDropLockTimeouts.Load(); got != 2 {
+		t.Errorf("outboxDropLockTimeouts after unelected pass = %d, want 2", got)
+	}
+
+	// Release the advisory lock and run one more pass: retention wins election,
+	// drops the expired partition, and resets outboxDropLockTimeouts.
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("releasing maintenance lock failed: %v", err)
 	}
 	if err := s.maintainWorkerOutboxPartitions(ctx); err != nil {
 		t.Fatalf("recovery pass failed: %v", err)

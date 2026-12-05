@@ -225,17 +225,7 @@ func (p *Persistence) maintainWorkerOutboxPartitions(ctx context.Context) error 
 		}
 	}
 	if err := p.dropExpiredOutboxRetention(ctx, now); err != nil {
-		if isLockNotAvailable(err) {
-			consecutive := p.outboxDropLockTimeouts.Add(1)
-			slog.WarnContext(ctx, "outbox partition retention skipped after lock_timeout; will retry next tick",
-				slog.Int64("consecutive_timeouts", consecutive),
-				slog.Duration("lock_timeout", p.outboxLockTimeout),
-				slog.Any("err", err))
-		} else {
-			errs = append(errs, err)
-		}
-	} else {
-		p.outboxDropLockTimeouts.Store(0)
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }
@@ -314,11 +304,20 @@ func (p *Persistence) dropExpiredOutboxRetention(ctx context.Context, now time.T
 	// Drops run last in the pass with commit immediately after, keeping the
 	// writer-blocking window minimal.
 	if err := p.dropExpiredWorkerOutboxPartitions(ctx, tx, now); err != nil {
+		if isLockNotAvailable(err) {
+			consecutive := p.outboxDropLockTimeouts.Add(1)
+			slog.WarnContext(ctx, "outbox partition retention skipped after lock_timeout; will retry next tick",
+				slog.Int64("consecutive_timeouts", consecutive),
+				slog.Duration("lock_timeout", p.outboxLockTimeout),
+				slog.Any("err", err))
+			return nil
+		}
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("committing outbox retention transaction: %w", err)
 	}
+	p.outboxDropLockTimeouts.Store(0)
 	return nil
 }
 
