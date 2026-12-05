@@ -1627,7 +1627,6 @@ func TestSuspendActor_Finalized_RecordsLocalCopyWhenKept(t *testing.T) {
 		name         string
 		state        func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState
 		wantLocality string
-		wantCrash    bool
 	}{{
 		name: "kept",
 		state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
@@ -1640,13 +1639,10 @@ func TestSuspendActor_Finalized_RecordsLocalCopyWhenKept(t *testing.T) {
 			return &ateletpb.ActorSnapshotState{LatestDurable: &ateletpb.SnapshotReport{Snapshot: req.GetSnapshot()}}
 		},
 	}, {
-		// Same generation with a different UUID is a state conflict rather than
-		// an unkept copy because LastAssignedGeneration is never reused.
 		name: "uuid mismatch",
 		state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
 			return localReport(variant(req, func(snap *ateletpb.Snapshot) { snap.SnapshotUuid = "another-snapshot" }))
 		},
-		wantCrash: true,
 	}, {
 		name: "generation mismatch",
 		state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
@@ -1685,23 +1681,10 @@ func TestSuspendActor_Finalized_RecordsLocalCopyWhenKept(t *testing.T) {
 				return nil
 			}
 
-			_, err := w.SuspendActor(ctx, actorRef, store.Precondition{}, suspendSync)
-			stored := mustReadActor(t, ctx, persistence, actorRef)
-			if tt.wantCrash {
-				if got := apierror.Code(err); got != codes.FailedPrecondition {
-					t.Fatalf("suspend = %v, want FailedPrecondition", err)
-				}
-				if got := stored.GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_CRASHED {
-					t.Errorf("state = %v, want CRASHED", got)
-				}
-				if got, want := stored.GetStatus().GetCrash().GetMessage(), "suspend failed: "+crashMessageSnapshotStateConflict; got != want {
-					t.Errorf("crash message = %q, want %q", got, want)
-				}
-				return
-			}
-			if err != nil {
+			if _, err := w.SuspendActor(ctx, actorRef, store.Precondition{}, suspendSync); err != nil {
 				t.Fatalf("suspend: %v", err)
 			}
+			stored := mustReadActor(t, ctx, persistence, actorRef)
 			if got := stored.GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
 				t.Errorf("state = %v, want SUSPENDED", got)
 			}

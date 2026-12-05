@@ -145,12 +145,11 @@ func applyActorSnapshotState(ctx context.Context, status *ateapi.ActorStatus, no
 }
 
 // applyAteletResponseState records an upload that atelet's state, as returned
-// by Checkpoint, PromoteSnapshot, or DetachActor, says finished, with the same
-// rules as a report. It records the fidelity atelet reports, which for
-// Checkpoint and PromoteSnapshot is the one requested. Unlike a report, a state
-// with no local snapshot is not a detach. The workflow that made the call
-// records where its snapshot lives. It also applies the capabilities the
-// reports carry.
+// by Checkpoint or PromoteSnapshot, says finished, with the same rules as a
+// report. It records the fidelity atelet reports, which for both RPCs is the
+// one requested. Unlike a report, a state with no local snapshot is not a
+// detach. The workflow that made the call records where its snapshot lives. It
+// also records the capabilities a Checkpoint reports.
 func applyAteletResponseState(ctx context.Context, gates *preview.Gates, actorRef resources.ActorRef, status *ateapi.ActorStatus, state *ateletpb.ActorSnapshotState) error {
 	if err := applyLatestDurable(ctx, status, snapshotReportFromAtelet(state.GetLatestDurable())); err != nil {
 		return err
@@ -166,39 +165,29 @@ var errSnapshotCapabilitiesInvalid = errors.New("invalid snapshot capabilities")
 // capability tokens on a snapshot being checkpointed.
 const msgCapabilitiesDeduplicated = "Deduplicated snapshot capabilities returned by atelet"
 
-// applyReportedCapabilities checks snapshot identity for every report in state
-// and records capabilities on the snapshot a suspend is taking.
+// applyReportedCapabilities records capabilities on the snapshot a suspend is
+// taking.
 //
-// A report naming an unrecorded generation is ignored, while a report naming a
-// recorded generation with a different UUID fails with FailedPrecondition.
-//
-// A snapshot's capabilities are fixed by its Checkpoint. Only the snapshot at a
-// SUSPENDING actor's latest generation has none recorded yet: invalid tokens
-// fail validation, the first report that names it sets them, and every other
-// report in the same CheckpointResponse that names it must carry the same ones.
-// Once recorded, the control plane's record is authoritative and capabilities
-// on later reports for that snapshot are ignored, so a stale older generation
-// does not crash a healthy newer suspend and corrupted atelet state does not
-// wedge PromoteSnapshot or DetachActor.
+// A snapshot's capabilities are fixed by its Checkpoint. Only the latest
+// generation snapshot of a SUSPENDING actor without recorded capabilities is
+// updated. Reports that do not match that snapshot's generation and UUID are
+// skipped. Among matching reports in the same CheckpointResponse, invalid
+// tokens fail validation, the first report sets the capabilities, and later
+// reports must carry the same normalized set.
 func applyReportedCapabilities(ctx context.Context, gates *preview.Gates, actorRef resources.ActorRef, status *ateapi.ActorStatus, state *ateletpb.ActorSnapshotState) error {
-	var checkpointing *ateapi.Snapshot
-	if status.GetState() == ateapi.ActorState_ACTOR_STATE_SUSPENDING {
-		checkpointing = snapshotAtLatestGeneration(status)
+	if status.GetState() != ateapi.ActorState_ACTOR_STATE_SUSPENDING {
+		return nil
+	}
+	checkpointing := snapshotAtLatestGeneration(status)
+	if checkpointing == nil || len(checkpointing.GetCapabilities().GetRequired()) > 0 {
+		return nil
 	}
 	recorded := false
 	for _, rep := range []*ateletpb.SnapshotReport{state.GetLatestLocal(), state.GetUploading(), state.GetLatestDurable()} {
 		reported := rep.GetSnapshot()
-		if reported == nil {
-			continue
-		}
-		snap := findSnapshotByGeneration(status.GetSnapshots(), reported.GetGeneration())
-		if snap == nil {
-			continue
-		}
-		if snap.GetUuid() != reported.GetSnapshotUuid() {
-			return apierror.FailedPrecondition("snapshot generation %d is recorded as %s, not %s", reported.GetGeneration(), snap.GetUuid(), reported.GetSnapshotUuid())
-		}
-		if snap != checkpointing {
+		if reported == nil ||
+			reported.GetGeneration() != checkpointing.GetGeneration() ||
+			reported.GetSnapshotUuid() != checkpointing.GetUuid() {
 			continue
 		}
 		caps, err := normalizeAndValidateSnapshotCapabilities(ctx, gates, actorRef, rep.GetCapabilities())
@@ -206,12 +195,12 @@ func applyReportedCapabilities(ctx context.Context, gates *preview.Gates, actorR
 			return fmt.Errorf("%w: %w", errSnapshotCapabilitiesInvalid, apierror.InvalidArgument("snapshot generation %d: %v", reported.GetGeneration(), err))
 		}
 		if !recorded {
-			snap.Capabilities = caps
+			checkpointing.Capabilities = caps
 			recorded = true
 			continue
 		}
-		if !proto.Equal(snap.GetCapabilities(), caps) {
-			return apierror.FailedPrecondition("snapshot generation %d requires capabilities %v, but atelet reports %v", snap.GetGeneration(), snap.GetCapabilities().GetRequired(), caps.GetRequired())
+		if !proto.Equal(checkpointing.GetCapabilities(), caps) {
+			return apierror.FailedPrecondition("snapshot generation %d requires capabilities %v, but atelet reports %v", checkpointing.GetGeneration(), checkpointing.GetCapabilities().GetRequired(), caps.GetRequired())
 		}
 	}
 	return nil

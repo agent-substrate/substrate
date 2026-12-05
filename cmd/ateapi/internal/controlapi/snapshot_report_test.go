@@ -835,7 +835,18 @@ func TestApplyAteletResponseState(t *testing.T) {
 			withDurable(t, 2, "", pending),
 		}},
 	}, {
-		name: "a same-generation UUID mismatch is refused",
+		name: "a suspending snapshot with recorded capabilities is not overwritten",
+		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withCaps(withDurable(t, 2, "", pending), "cap-a-v1"),
+		}},
+		state: &ateletpb.ActorSnapshotState{
+			LatestLocal: withReportedCaps(ateletReported(t, 2), "cap-b-v1"),
+		},
+		want: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withCaps(withDurable(t, 2, "", pending), "cap-a-v1"),
+		}},
+	}, {
+		name: "a same-generation UUID mismatch is ignored",
 		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
 			withDurable(t, 2, "", pending),
 		}},
@@ -844,7 +855,9 @@ func TestApplyAteletResponseState(t *testing.T) {
 			r.Snapshot.SnapshotUuid = snapName(9)
 			return r
 		}()},
-		wantCode: codes.FailedPrecondition,
+		want: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
+			withDurable(t, 2, "", pending),
+		}},
 	}, {
 		name: "invalid capabilities are refused",
 		status: &ateapi.ActorStatus{State: suspending, AssignedNode: reportNode, LastAssignedGeneration: 2, Snapshots: []*ateapi.Snapshot{
