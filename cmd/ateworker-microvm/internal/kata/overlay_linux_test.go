@@ -103,7 +103,7 @@ func TestVirtiofsdArgs(t *testing.T) {
 	if i := slices.Index(args, "--migration-on-error"); i < 0 || i+1 >= len(args) || args[i+1] != "guest-error" {
 		t.Errorf("args %v do not set --migration-on-error guest-error", args)
 	}
-	// The worker's capability set matches virtiofsd's child set without
+	// The worker's capability set includes virtiofsd's child set without
 	// DAC_READ_SEARCH (--inode-file-handles=never) or MKNOD (--modcaps=-mknod),
 	// so the arguments must never add a capability back (--modcaps=+...).
 	for _, arg := range args {

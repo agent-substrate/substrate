@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 )
 
@@ -54,13 +55,15 @@ type filesystemResponse struct {
 	Error        string           `json:"error,omitempty"`
 }
 
+var deletedImageFileRemoved atomic.Bool
+
 // filesystem creates non-root-owned files and deletes a lower-layer image file
 // on POST, and reports their state on GET. Both survive checkpoint and restore.
 func filesystem(w http.ResponseWriter, r *http.Request) {
-	serveFilesystem(w, r, filesystemPaths, deletedImageFile)
+	serveFilesystem(w, r, filesystemPaths, deletedImageFile, &deletedImageFileRemoved)
 }
 
-func serveFilesystem(w http.ResponseWriter, r *http.Request, paths []string, deletedPath string) {
+func serveFilesystem(w http.ResponseWriter, r *http.Request, paths []string, deletedPath string, deleted *atomic.Bool) {
 	response := filesystemResponse{}
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -75,9 +78,15 @@ func serveFilesystem(w http.ResponseWriter, r *http.Request, paths []string, del
 			}
 		}
 		if err := os.Remove(deletedPath); err != nil {
-			response.Error = fmt.Sprintf("removing lower-layer file %s: %v", deletedPath, err)
-			writeJSON(w, response)
-			return
+			// Tolerate ENOENT only after an earlier POST deleted the file so
+			// retries are idempotent without hiding a missing image file.
+			if !errors.Is(err, os.ErrNotExist) || !deleted.Load() {
+				response.Error = fmt.Sprintf("removing lower-layer file %s: %v", deletedPath, err)
+				writeJSON(w, response)
+				return
+			}
+		} else {
+			deleted.Store(true)
 		}
 	}
 	for _, path := range paths {
