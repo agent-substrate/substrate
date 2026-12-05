@@ -21,8 +21,9 @@ set -o errexit -o nounset -o pipefail
 # bundle is a copy of the roots file the gateway reads without the setting, so
 # the gateway trusts the same origins as before. Run it after
 # hack/setup-e2e-egress-tls-kind.sh, which adds the CA of the suites' local
-# origins to that file, and with the settings of the gateway's install in the
-# environment.
+# origins to that file, and with the settings of the install in the
+# environment. ate-setup deploy atenet re-applies the ingress router too, so
+# without ATE_INGRESS_ALLOWED_SPIFFE_IDS the router loses its allowlist.
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 context="${KUBECTL_CONTEXT:-kind-${KIND_CLUSTER_NAME:-kind}}"
 kubectl_args=(--context "${context}" -n ate-system)
@@ -36,9 +37,9 @@ trap 'rm -f "${bundle}"' EXIT
 kubectl "${kubectl_args[@]}" exec deployment/atenet-egress -c envoy -- \
   cat /etc/ssl/certs/ca-certificates.crt > "${bundle}"
 
-# A client-side apply would copy the bundle into an annotation with a size
-# limit that the public roots come close to. The test edits the bundle, and a
-# run that was interrupted leaves a field conflict behind.
+# A client-side apply would copy the bundle into the last-applied annotation,
+# and annotations are limited to 256 KiB per object. The test edits the
+# bundle, and a run that was interrupted leaves a field conflict behind.
 kubectl "${kubectl_args[@]}" create configmap "${configmap}" \
   --from-file=ca.crt="${bundle}" --dry-run=client -o yaml |
   kubectl "${kubectl_args[@]}" apply --server-side --force-conflicts -f -

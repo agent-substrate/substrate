@@ -119,7 +119,7 @@ func TestActorEgressMITMTrust(t *testing.T) {
 
 	origin := "https://" + mitm.SvcName() + "/healthz"
 
-	pos := fetchUntilReached(t, ctx, rc, id, origin, "bundle")
+	pos := fetchUntilReached(t, ctx, rc, id, origin, "bundle", reachWindow)
 	if pos.Error != "" {
 		t.Fatalf("TLS through the MITM egress gateway with the projected trust bundle failed: %s — the projected anchors did not validate the gateway's minted leaf (or interception/minting is broken)", pos.Error)
 	}
@@ -154,7 +154,7 @@ func TestActorEgressMITMTrust(t *testing.T) {
 	// certificate must validate against its CA alone. That is also the proof it
 	// was not intercepted.
 	passthroughOrigin := "https://" + passthrough.SvcName() + "/healthz"
-	pt := fetchUntilReached(t, ctx, rc, id, passthroughOrigin, "pem", originRoots)
+	pt := fetchUntilReached(t, ctx, rc, id, passthroughOrigin, "pem", reachWindow, originRoots)
 	if pt.Error != "" {
 		t.Fatalf("TLS passthrough to %s failed: %s — the origin's certificate did not validate against its CA, so the connection was intercepted, misrouted, or closed", passthroughOrigin, pt.Error)
 	}
@@ -164,7 +164,7 @@ func TestActorEgressMITMTrust(t *testing.T) {
 
 	// The gateway dials the name the SNI claims.
 	unreachable := unreachableAddress(mitm.ClusterIP)
-	bySNI := fetchUntilReached(t, ctx, rc, id, passthroughOrigin, "pem", originRoots, "dial="+url.QueryEscape(unreachable))
+	bySNI := fetchUntilReached(t, ctx, rc, id, passthroughOrigin, "pem", reachWindow, originRoots, "dial="+url.QueryEscape(unreachable))
 	switch {
 	case bySNI.Error != "":
 		t.Errorf("TLS passthrough to %s dialed at %s failed: %s — the gateway dialed the actor's address instead of resolving the SNI", passthroughOrigin, unreachable, bySNI.Error)
@@ -197,7 +197,7 @@ func TestActorEgressMITMTrust(t *testing.T) {
 			return
 		}
 		origin := "https://" + clientCertOrigin.SvcName() + "/clientcert"
-		res := fetchUntilReached(t, ctx, rc, id, origin, "bundle", "header="+url.QueryEscape("Authorization:placeholder"))
+		res := fetchUntilReached(t, ctx, rc, id, origin, "bundle", reachWindow, "header="+url.QueryEscape("Authorization:placeholder"))
 		if res.Error != "" || res.Status != "200" {
 			t.Fatalf("fetch %s: status %q, error %q, body %q", origin, res.Status, res.Error, res.Body)
 		}
@@ -274,8 +274,8 @@ type fetchResponse struct {
 const reachWindow = 2 * time.Minute
 
 // fetchUntilReached is probeFetch for a fetch that must return 200. It retries
-// transient failures for up to reachWindow, then returns the last result for
-// the caller to fail on. A denial or any other final status returns at once.
+// transient failures for up to window, then returns the last result for the
+// caller to fail on. A denial or any other final status returns at once.
 // The failures it rides out:
 //
 //   - a certificate error: the gateway signs with the pool mounted into its
@@ -284,14 +284,15 @@ const reachWindow = 2 * time.Minute
 //     but a LOCAL rerun can recreate the pool moments before this fetch (a
 //     prior run's cleanup deleted it), leaving the gateway briefly signing
 //     with the old CA;
-//   - any other transport error, and a 5xx: the actor's route, or the
-//     gateway's path to the origin, is still propagating.
+//   - any other transport error, and a 5xx: the actor's route, the gateway's
+//     path to the origin, or its trust in the origin's CA is still
+//     propagating.
 //
 // It never skips. Reaching the origins is part of what the lane proves, and a
 // skip would report that as a pass (docs/dev/best-practices/ci-fail-closed.md).
-func fetchUntilReached(t *testing.T, ctx context.Context, rc *e2e.RouterClient, id, origin, roots string, extraParams ...string) fetchResponse {
+func fetchUntilReached(t *testing.T, ctx context.Context, rc *e2e.RouterClient, id, origin, roots string, window time.Duration, extraParams ...string) fetchResponse {
 	t.Helper()
-	deadline := time.Now().Add(reachWindow)
+	deadline := time.Now().Add(window)
 	for {
 		resp := probeFetch(t, ctx, rc, id, origin, roots, extraParams...)
 		if !transientFailure(resp) || time.Now().After(deadline) {
