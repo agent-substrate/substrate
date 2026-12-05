@@ -25,19 +25,3 @@ CREATE TABLE external_volumes (
     CONSTRAINT external_volumes_atespace_fk
         FOREIGN KEY (atespace) REFERENCES atespaces(name) ON DELETE RESTRICT
 );
-
--- One record per storage volume across all atespaces. A table of its own,
--- because a unique key without the atespace cannot live on external_volumes
--- once that is partitioned by atespace (TestActorsTablePartitionable).
-CREATE TABLE external_volume_keys (
-    driver_name      text NOT NULL,
-    volume_id        text NOT NULL,
-    record_atespace  text NOT NULL,
-    record_name      text NOT NULL,
-    PRIMARY KEY (driver_name, volume_id),
-    UNIQUE (record_atespace, record_name),
-    CHECK (driver_name <> '' AND volume_id <> ''),
-    CONSTRAINT external_volume_keys_record_fk
-        FOREIGN KEY (record_atespace, record_name)
-        REFERENCES external_volumes(atespace, name) ON DELETE CASCADE
-);

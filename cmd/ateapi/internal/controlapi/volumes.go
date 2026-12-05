@@ -241,9 +241,6 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, s
 			toUpdate.Status.Csi = csi
 			return nil
 		})
-		if errors.Is(err, store.ErrVolumeRegistered) {
-			return nil, apierror.FailedPrecondition("%s volume %q provisioned for the actor is already recorded as another ExternalVolume", csi.GetDriverName(), csi.GetVolumeId())
-		}
 		if err != nil {
 			return nil, apierror.Internal("while recording the volume on ExternalVolume %s: %v", volumeRef, err)
 		}

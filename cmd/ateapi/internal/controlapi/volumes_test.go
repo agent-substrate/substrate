@@ -401,14 +401,6 @@ func TestProvisionActorVolumes(t *testing.T) {
 			wantRecords: []*ateapi.ExternalVolume{externalVolumeRecord(dataRecord, "mock-standard", dataVolumeID, nil), bareRecord(logsRecord)},
 		},
 		{
-			name:        "volume recorded by another ExternalVolume fails the volume",
-			volumes:     []string{"data-vol"},
-			records:     []*ateapi.ExternalVolume{bareRecord(dataRecord), externalVolumeRecord("imported", "mock-standard", dataVolumeID, nil)},
-			wantCode:    codes.FailedPrecondition,
-			wantCreates: 1,
-			wantRecords: []*ateapi.ExternalVolume{bareRecord(dataRecord), externalVolumeRecord("imported", "mock-standard", dataVolumeID, nil)},
-		},
-		{
 			// A StorageClass provisioner may be longer than a CSIVolume's
 			// driver_name.
 			name:        "CSI volume that is not valid fails the volume",
