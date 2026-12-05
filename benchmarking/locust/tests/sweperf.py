@@ -26,10 +26,46 @@ sole owner of SweperfUser load.
 
 import os
 
+# --sweperf-template's default in common/sweperf_config.py.
+DEFAULT_TEMPLATE = "sweperf-astropy-7336"
+
+
+def _template(test):
+    """The test's --sweperf-template, the one template boomer runs. Like
+    locust, the last one wins."""
+    flags = [str(f) for f in test.get("flags", [])]
+    template = DEFAULT_TEMPLATE
+    for i, flag in enumerate(flags):
+        if flag == "--sweperf-template":
+            if i + 1 == len(flags):
+                raise ValueError("sweperf: --sweperf-template needs a value")
+            template = flags[i + 1]
+        elif flag.startswith("--sweperf-template="):
+            template = flag.split("=", 1)[1]
+    if not template.startswith("sweperf-"):
+        raise ValueError(f"sweperf: --sweperf-template must name a sweperf-<task> template, got {template!r}")
+    return template
+
 
 def workloads(test):
-    """deploy.sh's default workloads, sized from the test's tests.yaml entry."""
-    return [("deploy_sh", test)]
+    """The sweperf tasks in the test's `workloads:` block, such as
+    `workloads: {tasks: [astropy-7336]}`. Without one, the task of the test's
+    --sweperf-template, which must be among the selected tasks. Golden
+    snapshots wait up to the test's workerWaitTimeout."""
+    block = test.get("workloads")
+    if block is None:
+        block = {}
+    if not isinstance(block, dict):
+        raise ValueError(f"sweperf: workloads must be a mapping such as {{tasks: [astropy-7336]}}, got {block!r}")
+    unknown = set(block) - {"tasks"}
+    if unknown:
+        raise ValueError(f"sweperf: the workloads block takes only tasks, got {sorted(unknown)}")
+    template = _template(test)
+    config = {"tasks": block.get("tasks", [template.removeprefix("sweperf-")]), "template": template}
+    if "workerWaitTimeout" in test:
+        # locust.validate checked it with workers.config.
+        config["workerWaitTimeout"] = int(test["workerWaitTimeout"])
+    return [("sweperf", config)]
 
 
 # The orchestrator sets LOCUST_NO_USERS=1 to call workloads() without locust.

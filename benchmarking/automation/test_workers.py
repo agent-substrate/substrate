@@ -68,6 +68,9 @@ class ConfigTest(unittest.TestCase):
             {"workerWaitTimeout": "5m"},
             {"workerWaitTimeout": "²"},
             {"workerWaitTimeout": True},
+            {"workerWaitTimeout": None},
+            {"workerWaitTimeout": 3.9},
+            {"workerWaitTimeout": float("inf")},
             {"isolate": {"bogus": "1s"}},
         ):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "test 't'"):

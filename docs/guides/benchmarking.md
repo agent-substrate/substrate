@@ -220,6 +220,38 @@ from the template, so it must match the catalog.
   a capacity-limited run; refusals then become wake latency, so read `ResumeWithRetry` as the
   wake time.
 
+To run sweperf from the orchestrator, add a `tests.yaml` entry with the sweperf
+stub. The orchestrator installs the selected tasks' templates and deletes them
+after the test:
+
+```yaml
+  - name: sweperf_django_150_users
+    type: locust
+    targetCluster: dev
+    file: /app/tests/sweperf.py
+    duration: 30m
+    users: 150
+    sandboxClass: microvm
+    workerWaitTimeout: 900
+    flags:
+      - "--sweperf-template"
+      - "sweperf-django-11099"
+      - "--sweperf-total-steps"
+      - "15"
+    workloads:
+      tasks: [django-11099]
+```
+
+* `workloads.tasks` lists task names or globs from the catalog, such as
+  `django-*`, or `"*"` for every task. Each must match at least one task.
+* Without a `workloads` block, the test installs only the task of its
+  `--sweperf-template` (default `sweperf-astropy-7336`).
+* The client runs only the `--sweperf-template` task, so it must be among the
+  selected tasks. Other selected tasks are installed but not run.
+* `workerWaitTimeout` also caps the wait for each golden snapshot.
+* A bad selection, an unknown task, or a template that isn't selected fails
+  before any cluster work.
+
 #### Sweperf Reported Metrics
 
 All rows are in milliseconds. CEL (command execution latency) is the time the trace commands
