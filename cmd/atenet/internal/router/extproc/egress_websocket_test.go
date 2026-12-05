@@ -21,6 +21,7 @@ import (
 
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
+	"go.opentelemetry.io/otel/metric/noop"
 	"google.golang.org/protobuf/types/known/structpb"
 
 	"go.ate.dev/substrate/cmd/atenet/internal/router/egress"
@@ -74,9 +75,13 @@ func TestProcessReturnsUpgradeDenialAsImmediateResponse(t *testing.T) {
 					}},
 				},
 			}
+			egressHandler, err := egress.New(nil, nil, 0, nil, nil, nil, nil, noop.Meter{})
+			if err != nil {
+				t.Fatalf("egress.New() error = %v", err)
+			}
 			stream := &websocketProcessStream{ctx: context.Background(), requests: []*extprocv3.ProcessingRequest{request}}
 			server := extproc.NewServer(0, nil, extproc.Handlers{
-				extproc.DirectionEgress: egress.New(nil, nil, 0, nil, nil, nil, nil),
+				extproc.DirectionEgress: egressHandler,
 			})
 
 			if err := server.Process(stream); err != nil {

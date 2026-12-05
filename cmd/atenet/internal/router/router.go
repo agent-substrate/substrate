@@ -275,7 +275,10 @@ func (s *RouterServer) Run(ctx context.Context) error {
 		if s.cfg.ClientCertSDSPath != "" {
 			clientCerts = egress.NewClientCertificates(s.apiClient)
 		}
-		egressHandler := egress.New(s.apiClient, loadActorIdentityRoots, s.cfg.EgressPolicyCacheTTL, providers, actorJWTs, tokenBroker, clientCerts)
+		egressHandler, err := egress.New(s.apiClient, loadActorIdentityRoots, s.cfg.EgressPolicyCacheTTL, providers, actorJWTs, tokenBroker, clientCerts, otel.Meter(serviceName))
+		if err != nil {
+			return fmt.Errorf("failed to create egress handler: %w", err)
+		}
 		handlers[egressHandler.Direction()] = egressHandler
 	}
 
