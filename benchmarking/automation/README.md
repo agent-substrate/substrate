@@ -145,7 +145,7 @@ in flags resolve against your current directory.
 
 ```bash
 python3 -m venv benchmarking/automation/venv
-benchmarking/automation/venv/bin/pip install -r benchmarking/automation/requirements.txt
+benchmarking/automation/venv/bin/pip install --require-hashes -r benchmarking/automation/requirements.txt
 benchmarking/automation/venv/bin/python -u benchmarking/automation/orchestrator.py \
   --substrate-dir . --env-file .ate-dev-env.sh \
   --dest gs://<DEST_BUCKET>/<PREFIX> \
