@@ -764,8 +764,7 @@ def main() -> None:
             # --ignore-not-found, so this is cheap on a clean cluster. A
             # test run on a cluster the sweep couldn't clean can't be
             # trusted, so it is skipped.
-            sweep_all_workloads()
-            sweep_failures = teardown_test_workloads(TYPES)
+            sweep_failures = sweep_all_workloads() + teardown_test_workloads(TYPES)
             teardown_substrate()
             if sweep_failures:
                 results.append((test["name"], "sweep-error", 0.0, "; ".join(["not run", *sweep_failures])))

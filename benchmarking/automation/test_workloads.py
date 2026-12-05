@@ -71,8 +71,9 @@ class SweepAllTest(unittest.TestCase):
         bad = mock.Mock(sweep=mock.Mock(side_effect=RuntimeError("down")))
         good = mock.Mock(sweep=lambda: swept.append("good"))
         with mock.patch.dict(workloads.WORKLOADS, {"bad": bad, "good": good}, clear=True):
-            workloads.sweep_all()
+            failures = workloads.sweep_all()
         self.assertEqual(swept, ["good"])
+        self.assertEqual(failures, ["sweeping workload 'bad' failed: down"])
 
 
 class SweperfTest(unittest.TestCase):

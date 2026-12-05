@@ -74,11 +74,14 @@ def install_all(entries: Iterable[tuple[str, dict[str, Any]]]) -> None:
         module.install(config)
 
 
-def sweep_all() -> None:
-    """Sweep every workload. A failure is logged and the sweep goes on, so the other
-    workloads are still swept."""
+def sweep_all() -> list[str]:
+    """Sweep every workload. A failure is logged and the sweep goes on, so
+    the other workloads are still swept. Returns the failures."""
+    failures = []
     for name, module in WORKLOADS.items():
         try:
             module.sweep()
         except Exception as e:
             print(f"Sweeping workload {name!r} failed: {e}", flush=True)
+            failures.append(f"sweeping workload {name!r} failed: {e}")
+    return failures

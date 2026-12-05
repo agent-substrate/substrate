@@ -661,7 +661,7 @@ class NighthawkEgressTest(unittest.TestCase):
                     mock.patch.dict(os.environ),
                     mock.patch.dict(orchestrator._ORIG_ENV),
                     mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
-                    mock.patch("orchestrator.sweep_all_workloads"),
+                    mock.patch("orchestrator.sweep_all_workloads", return_value=[]),
                     mock.patch("orchestrator.deploy_substrate"),
                     mock.patch("orchestrator.teardown_substrate"),
                     mock.patch("orchestrator.run_test", return_value="complete"),
@@ -1032,10 +1032,11 @@ class TeardownFailureTest(unittest.TestCase):
         self.assertEqual(failures, ["tearing down locust workloads failed: stuck"])
         ingress.assert_called_once_with()
 
-    def run_main(self, teardowns):
+    def run_main(self, teardowns, sweeps=None):
         """Run main over two nighthawk-ingress tests. Each call to the
         type's teardown_workloads takes the next item of teardowns and
-        raises it if it is an exception. Returns the results and the
+        raises it if it is an exception. Each workload sweep returns the
+        next item of sweeps, or no failures. Returns the results and the
         run_test mock."""
         from testtypes import nighthawk_egress, nighthawk_ingress
 
@@ -1068,7 +1069,7 @@ class TeardownFailureTest(unittest.TestCase):
                 mock.patch.dict(os.environ),
                 mock.patch.dict(orchestrator._ORIG_ENV),
                 mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
-                mock.patch("orchestrator.sweep_all_workloads"),
+                mock.patch("orchestrator.sweep_all_workloads", side_effect=sweeps, return_value=[]),
                 mock.patch("orchestrator.deploy_substrate"),
                 mock.patch("orchestrator.teardown_substrate"),
                 mock.patch("orchestrator.run_test", return_value="complete") as run_test,
@@ -1107,6 +1108,17 @@ class TeardownFailureTest(unittest.TestCase):
         )
         self.assertEqual(run_test.call_count, 1)
 
+    def test_main_skips_the_test_when_the_workload_sweep_fails(self):
+        results, run_test = self.run_main([None, None, None], sweeps=[["sweeping workload 'sweperf' failed: down"], []])
+        self.assertEqual(
+            results,
+            [
+                ("first", "sweep-error", "not run; sweeping workload 'sweperf' failed: down"),
+                ("second", "complete", None),
+            ],
+        )
+        self.assertEqual(run_test.call_count, 1)
+
 
 class UninstallTestWorkloadsTest(unittest.TestCase):
     TEST = {"name": "t", "type": "locust"}
@@ -1136,6 +1148,7 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
         ttype = orchestrator.TYPES[entry["type"]]
         order = mock.Mock()
         order.uninstall.side_effect = uninstall_error
+        order.sweep.return_value = []
         order.teardown_test_workloads.return_value = []
         with tempfile.TemporaryDirectory() as tmp:
             tests_path = os.path.join(tmp, "tests.yaml")
