@@ -23,6 +23,7 @@ package atepg
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -122,9 +123,16 @@ const (
 	// The outbox partition range width.
 	outboxPartitionInterval = 15 * time.Minute
 
-	// How many intervals ahead partitions are pre-created: creation must stall past
-	// lead-1 intervals before any write detours into the DEFAULT partition backstop.
-	outboxPartitionLead = 2
+	// How many intervals ahead partitions are pre-created (8 * 15m = 2h ahead):
+	// creation must stall past lead-1 intervals before any write detours into
+	// the DEFAULT partition backstop, and a 2h lead avoids mid-burst partition
+	// attach locks across multi-step runs.
+	outboxPartitionLead = 8
+
+	// Bounds ACCESS EXCLUSIVE lock waits on routine background partition DDL
+	// so maintenance aborts and retries on the next tick instead of queuing a
+	// lock convoy ahead of concurrent writers. Boot passes 0 (no timeout).
+	outboxMaintenanceLockTimeout = 3 * time.Second
 )
 
 // Bounds stale-serving during polling outages: after this duration of
@@ -146,9 +154,24 @@ func (p *Persistence) outboxNow(ctx context.Context) (time.Time, error) {
 // Database-scoped advisory lock used to elect a single replica to run the retention transaction (drops + trim).
 const outboxMaintenanceLockKey = "atepg-outbox-maintenance"
 
+// pollWorkerOutboxPlannerSQL pins outbox polls onto worker_outbox_*_xid_idx.
+// Partitions on worker_outbox disable autovacuum and autoanalyze, so empty or
+// freshly rotated partitions carry zero or stale stats that can make PostgreSQL
+// pick a Sort + Seq/Bitmap scan across millions of rows instead of an
+// index-ordered Merge Append. Applying these via SET LOCAL inside the poll's
+// read-only transaction keeps other watchPool queries (such as
+// cleanupExpiredLeases) on default planner settings.
+var pollWorkerOutboxPlannerSQL = []string{
+	`SET LOCAL enable_seqscan = off`,
+	`SET LOCAL enable_bitmapscan = off`,
+}
+
 // pollWorkerOutboxSQL is the watch's batch query. The xid::text cast MUST
 // carry an alias so that ORDER BY xid sorts numerically by the table's xid8
-// column instead of alphabetically by the string output.
+// column instead of alphabetically by the string output. Keep
+// pg_snapshot_xmin(pg_current_snapshot()) bare (not wrapped in a scalar
+// subquery) so PostgreSQL can constant-fold its STABLE bound during planning
+// for histogram selectivity while evaluating the Index Cond key once per scan.
 const pollWorkerOutboxSQL = `
 	SELECT xid::text AS xid_text, payload FROM worker_outbox
 	WHERE xid > $1::xid8
@@ -174,14 +197,37 @@ func (p *Persistence) maintainWorkerOutboxPartitions(ctx context.Context) error 
 	if err != nil {
 		return err
 	}
-	if err := p.createWorkerOutboxPartitions(ctx, outboxPartitionLeadTimes(now)...); err != nil {
-		return err
+
+	var errs []error
+	if err := p.createWorkerOutboxPartitions(ctx, p.outboxLockTimeout, outboxPartitionLeadTimes(now)...); err != nil {
+		if isLockNotAvailable(err) {
+			consecutive := p.outboxCreateLockTimeouts.Add(1)
+			slog.WarnContext(ctx, "outbox partition creation skipped after lock_timeout; will retry next tick",
+				slog.Int64("consecutive_timeouts", consecutive),
+				slog.Duration("lock_timeout", p.outboxLockTimeout),
+				slog.Any("err", err))
+			// Continue to stray cleanup and retention rather than skipping
+			// them when parent DDL timed out.
+		} else {
+			return err
+		}
+	} else {
+		p.outboxCreateLockTimeouts.Store(0)
 	}
 
 	if err := p.retireStrayedOutboxDefault(ctx); err != nil {
-		return err
+		if isLockNotAvailable(err) {
+			slog.WarnContext(ctx, "outbox stray cleanup skipped after lock_timeout; will retry next tick",
+				slog.Duration("lock_timeout", p.outboxLockTimeout),
+				slog.Any("err", err))
+		} else {
+			errs = append(errs, err)
+		}
 	}
-	return p.dropExpiredOutboxRetention(ctx, now)
+	if err := p.dropExpiredOutboxRetention(ctx, now); err != nil {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 // retireStrayedOutboxDefault truncates a non-empty DEFAULT partition in its
@@ -216,6 +262,11 @@ func (p *Persistence) retireStrayedOutboxDefault(ctx context.Context) error {
 		return nil
 	}
 	slog.WarnContext(ctx, "outbox DEFAULT partition is non-empty; partition creation has stalled and writes are detouring")
+	if p.outboxLockTimeout > 0 {
+		if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout', $1, true)`, formatPGMilliseconds(p.outboxLockTimeout)); err != nil {
+			return fmt.Errorf("setting stray-cleanup lock_timeout: %w", err)
+		}
+	}
 	if err := p.truncateWorkerOutboxDefault(ctx, tx); err != nil {
 		return err
 	}
@@ -243,14 +294,30 @@ func (p *Persistence) dropExpiredOutboxRetention(ctx context.Context, now time.T
 	if !elected {
 		return nil // another replica is maintaining; next tick retries
 	}
+	if p.outboxLockTimeout > 0 {
+		// Bound ACCESS EXCLUSIVE lock wait so retention DDL cannot queue an
+		// unbounded lock convoy ahead of concurrent INSERT INTO worker_outbox writers.
+		if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout', $1, true)`, formatPGMilliseconds(p.outboxLockTimeout)); err != nil {
+			return fmt.Errorf("setting retention lock_timeout: %w", err)
+		}
+	}
 	// Drops run last in the pass with commit immediately after, keeping the
 	// writer-blocking window minimal.
 	if err := p.dropExpiredWorkerOutboxPartitions(ctx, tx, now); err != nil {
+		if isLockNotAvailable(err) {
+			consecutive := p.outboxDropLockTimeouts.Add(1)
+			slog.WarnContext(ctx, "outbox partition retention skipped after lock_timeout; will retry next tick",
+				slog.Int64("consecutive_timeouts", consecutive),
+				slog.Duration("lock_timeout", p.outboxLockTimeout),
+				slog.Any("err", err))
+			return nil
+		}
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("committing outbox retention transaction: %w", err)
 	}
+	p.outboxDropLockTimeouts.Store(0)
 	return nil
 }
 
@@ -269,25 +336,102 @@ func outboxPartitionLeadTimes(now time.Time) []time.Time {
 	return times
 }
 
+// listWorkerOutboxPartitions returns the names of all partitions currently
+// attached to worker_outbox in the active schema.
+func listWorkerOutboxPartitions(ctx context.Context, q querier) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		SELECT child.relname FROM pg_inherits i
+		JOIN pg_class child ON child.oid = i.inhrelid
+		JOIN pg_class parent ON parent.oid = i.inhparent
+		WHERE i.inhparent = 'worker_outbox'::regclass
+		AND child.relnamespace = parent.relnamespace`)
+	if err != nil {
+		return nil, fmt.Errorf("listing outbox partitions: %w", err)
+	}
+	var names []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scanning outbox partition name: %w", err)
+		}
+		names = append(names, name)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("listing outbox partitions: %w", err)
+	}
+	return names, nil
+}
+
+// filterMissingOutboxPartitions returns the deduplicated, interval-aligned
+// instants whose partition is not yet attached to worker_outbox. Pre-checking
+// pg_inherits avoids redundant CREATE TABLE ... PARTITION OF worker_outbox DDL,
+// which otherwise takes ACCESS EXCLUSIVE on worker_outbox and invalidates
+// prepared plans on every maintenance tick.
+func filterMissingOutboxPartitions(ctx context.Context, q querier, instants ...time.Time) ([]time.Time, error) {
+	names, err := listWorkerOutboxPartitions(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	existing := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		existing[name] = struct{}{}
+	}
+	var missing []time.Time
+	seen := make(map[string]struct{}, len(instants))
+	for _, at := range instants {
+		start := at.UTC().Truncate(outboxPartitionInterval)
+		name := workerOutboxPartitionName(start)
+		if _, ok := existing[name]; ok {
+			continue
+		}
+		if _, dup := seen[name]; dup {
+			continue
+		}
+		seen[name] = struct{}{}
+		missing = append(missing, start)
+	}
+	return missing, nil
+}
+
 // createWorkerOutboxPartitions idempotently creates partitions.
+// When lockTimeout > 0, routine partition creation bounds its ACCESS EXCLUSIVE
+// lock wait via SET LOCAL lock_timeout so background ticks abort and retry
+// instead of queuing writers; boot passes 0 to wait normally.
 // If writes spilled into DEFAULT, CREATE PARTITION fails (23514). We catch
 // this, TRUNCATE the strays (triggering watcher resyncs), and run CREATE
 // PARTITION inside the SAME transaction to safely un-wedge the system.
-func (p *Persistence) createWorkerOutboxPartitions(ctx context.Context, instants ...time.Time) error {
-	err := p.tryCreateWorkerOutboxPartitions(ctx, false, instants...)
+func (p *Persistence) createWorkerOutboxPartitions(ctx context.Context, lockTimeout time.Duration, instants ...time.Time) error {
+	missing, err := filterMissingOutboxPartitions(ctx, p.ownerPool, instants...)
+	if err != nil {
+		return err
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	err = p.tryCreateWorkerOutboxPartitions(ctx, lockTimeout, false, missing...)
 	if err == nil || !isCheckViolation(err) {
 		return err
 	}
 	slog.WarnContext(ctx, "outbox DEFAULT partition holds rows in a range being created; truncating strays to un-wedge partition creation",
 		slog.Any("err", err))
-	return p.tryCreateWorkerOutboxPartitions(ctx, true, instants...)
+	return p.tryCreateWorkerOutboxPartitions(ctx, 0, true, missing...)
 }
 
 // isCheckViolation matches SQLSTATE 23514, which CREATE ... PARTITION OF
 // raises when the DEFAULT partition holds rows inside the new range.
 func isCheckViolation(err error) bool { return pgErrCode(err) == "23514" }
 
-func (p *Persistence) tryCreateWorkerOutboxPartitions(ctx context.Context, truncateStrays bool, instants ...time.Time) error {
+// isLockNotAvailable matches SQLSTATE 55P03, raised when SET LOCAL lock_timeout
+// expires while waiting on a conflicting table lock.
+func isLockNotAvailable(err error) bool { return pgErrCode(err) == "55P03" }
+
+func formatPGMilliseconds(d time.Duration) string {
+	return fmt.Sprintf("%dms", max(d.Milliseconds(), 1))
+}
+
+func (p *Persistence) tryCreateWorkerOutboxPartitions(ctx context.Context, lockTimeout time.Duration, truncateStrays bool, instants ...time.Time) error {
 	tx, err := p.ownerPool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("beginning outbox partition transaction: %w", err)
@@ -296,6 +440,28 @@ func (p *Persistence) tryCreateWorkerOutboxPartitions(ctx context.Context, trunc
 
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('agent-substrate-atepg-outbox-partitions'))`); err != nil {
 		return fmt.Errorf("locking outbox partition DDL: %w", err)
+	}
+	if !truncateStrays {
+		// Re-check inside the advisory lock so losing replicas that raced a
+		// boundary tick return without touching worker_outbox DDL.
+		stillMissing, err := filterMissingOutboxPartitions(ctx, tx, instants...)
+		if err != nil {
+			return err
+		}
+		if len(stillMissing) == 0 {
+			if err := tx.Commit(ctx); err != nil {
+				return fmt.Errorf("committing outbox partition check: %w", err)
+			}
+			return nil
+		}
+		instants = stillMissing
+		if lockTimeout > 0 {
+			// Bound ACCESS EXCLUSIVE lock wait on worker_outbox so normal partition
+			// pre-creation aborts and retries next tick rather than queuing writers.
+			if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout', $1, true)`, formatPGMilliseconds(lockTimeout)); err != nil {
+				return fmt.Errorf("setting partition lock_timeout: %w", err)
+			}
+		}
 	}
 	if truncateStrays {
 		// Parent BEFORE child: Writers lock parent-then-child, so locking DEFAULT
@@ -329,27 +495,9 @@ func (p *Persistence) tryCreateWorkerOutboxPartitions(ctx context.Context, trunc
 // dropExpiredWorkerOutboxPartitions drops every outbox partition whose
 // entire range is older than retention.
 func (p *Persistence) dropExpiredWorkerOutboxPartitions(ctx context.Context, q querier, now time.Time) error {
-	rows, err := q.Query(ctx, `
-		SELECT child.relname FROM pg_inherits i
-		JOIN pg_class child ON child.oid = i.inhrelid
-		JOIN pg_class parent ON parent.oid = i.inhparent
-		WHERE i.inhparent = 'worker_outbox'::regclass
-		AND child.relnamespace = parent.relnamespace`)
+	names, err := listWorkerOutboxPartitions(ctx, q)
 	if err != nil {
-		return fmt.Errorf("listing outbox partitions: %w", err)
-	}
-	var names []string
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			rows.Close()
-			return fmt.Errorf("scanning outbox partition name: %w", err)
-		}
-		names = append(names, name)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("listing outbox partitions: %w", err)
+		return err
 	}
 
 	for _, name := range names {
@@ -413,6 +561,117 @@ func (p *Persistence) truncateWorkerOutboxDefault(ctx context.Context, q querier
 	return nil
 }
 
+type outboxRow struct {
+	xid     string
+	payload []byte
+}
+
+func (p *Persistence) pollWorkerOutbox(ctx context.Context, cursorXid, baselineXid string) ([]outboxRow, bool, string, error) {
+	conn, err := p.watchPool.Acquire(ctx)
+	if err != nil {
+		return nil, false, "", err
+	}
+	defer conn.Release()
+
+	// Pipeline BEGIN READ ONLY, SET LOCAL planner guards, both read queries,
+	// and COMMIT in a single SendBatch so steady-state polls stay at 1 RTT
+	// (instead of 3 for BeginTx + SendBatch + Commit), while keeping SET LOCAL
+	// scoped strictly to this read-only transaction. Safety checks stay a
+	// separate query so we still detect gaps and restarts when no rows match.
+	b := &pgx.Batch{}
+	b.Queue(`BEGIN TRANSACTION READ ONLY`)
+	for _, stmt := range pollWorkerOutboxPlannerSQL {
+		b.Queue(stmt)
+	}
+	b.Queue(pollWorkerOutboxSQL, cursorXid, outboxBatch)
+	b.Queue(pollSafetySQL, cursorXid, baselineXid)
+	b.Queue(`COMMIT`)
+
+	br := conn.SendBatch(ctx, b)
+
+	_, err = br.Exec() // BEGIN TRANSACTION READ ONLY
+	for range pollWorkerOutboxPlannerSQL {
+		if err != nil {
+			break
+		}
+		_, err = br.Exec()
+	}
+	var batch []outboxRow
+	if err == nil {
+		var rows pgx.Rows
+		rows, err = br.Query()
+		if err == nil {
+			for rows.Next() {
+				var r outboxRow
+				if err = rows.Scan(&r.xid, &r.payload); err != nil {
+					batch = nil
+					break
+				}
+				batch = append(batch, r)
+			}
+			rows.Close()
+			if err == nil {
+				err = rows.Err()
+			}
+		}
+	}
+	var fellBehind bool
+	var pmStart string
+	if err == nil {
+		err = br.QueryRow().Scan(&fellBehind, &pmStart)
+	}
+	if err == nil {
+		ct, commitErr := br.Exec() // COMMIT
+		if commitErr != nil {
+			err = commitErr
+		} else if ct.String() == "ROLLBACK" {
+			err = pgx.ErrTxCommitRollback
+		}
+	}
+	if closeErr := br.Close(); err == nil {
+		err = closeErr
+	}
+	if cleanupErr := cleanupPollConn(ctx, conn.Conn()); err == nil {
+		err = cleanupErr
+	}
+	if err != nil {
+		return nil, false, "", err
+	}
+	return batch, fellBehind, pmStart, nil
+}
+
+// cleanupPollConn ensures conn is back in idle transaction state ('I') after a
+// pipelined poll batch. If an error caused PostgreSQL to discard COMMIT up to
+// Sync, the connection sits in an open or aborted transaction ('T'/'E'): roll
+// it back so watchPool can reuse it, or close it if rollback fails or the
+// connection remains busy/non-idle so a poisoned connection never returns to
+// the pool.
+func cleanupPollConn(ctx context.Context, conn *pgx.Conn) error {
+	if conn.IsClosed() {
+		return nil
+	}
+	raw := conn.PgConn()
+	if raw.IsBusy() {
+		closeCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		_ = conn.Close(closeCtx)
+		return errors.New("outbox poll left connection busy")
+	}
+	if raw.TxStatus() == 'I' {
+		return nil
+	}
+	if _, rbErr := conn.Exec(ctx, `ROLLBACK`); rbErr != nil || raw.TxStatus() != 'I' {
+		closeCtx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		_ = conn.Close(closeCtx)
+		if rbErr != nil {
+			return fmt.Errorf("rolling back failed outbox poll: %w", rbErr)
+		}
+		return fmt.Errorf("outbox poll rollback left tx status %q", raw.TxStatus())
+	}
+	return errors.New("outbox poll did not leave connection idle")
+}
+
 // WatchWorkers subscribes by polling the worker_outbox table using an xid cursor.
 // It fences reads behind pg_snapshot_xmin (the oldest in-flight transaction)
 // to guarantee gap-free delivery. Note that a long-running transaction anywhere
@@ -467,38 +726,7 @@ func (p *Persistence) WatchWorkers(ctx context.Context) (*store.WorkerWatch, err
 			// Drain until a batch is partial. Sleeping between full batches would
 			// cap throughput and cause unrecoverable lag during bursts.
 			for {
-				// Safety checks share the batch round trip but must remain separate
-				// queries so we can detect gaps and restarts even when no rows match.
-				b := &pgx.Batch{}
-				b.Queue(pollWorkerOutboxSQL, cursorXid, outboxBatch)
-				b.Queue(pollSafetySQL, cursorXid, baselineXid)
-				br := p.watchPool.SendBatch(watchCtx, b)
-
-				type feedRow struct {
-					xid     string
-					payload []byte
-				}
-				var batch []feedRow
-				rows, err := br.Query()
-				if err == nil {
-					for rows.Next() {
-						var r feedRow
-						if err = rows.Scan(&r.xid, &r.payload); err != nil {
-							batch = nil
-							break
-						}
-						batch = append(batch, r)
-					}
-					rows.Close()
-				}
-				var fellBehind bool
-				var pmStart string
-				if err == nil {
-					err = br.QueryRow().Scan(&fellBehind, &pmStart)
-				}
-				if closeErr := br.Close(); err == nil {
-					err = closeErr
-				}
+				batch, fellBehind, pmStart, err := p.pollWorkerOutbox(watchCtx, cursorXid, baselineXid)
 				if err != nil {
 					if watchCtx.Err() != nil {
 						return

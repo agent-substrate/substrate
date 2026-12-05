@@ -27,6 +27,8 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 
@@ -62,6 +64,13 @@ func TestConnect_DedicatedWatchPool(t *testing.T) {
 	}
 	if got := p.ownerPool.Config().MaxConns; got != ownerPoolMaxConns {
 		t.Fatalf("owner pool MaxConns = %d, want %d", got, ownerPoolMaxConns)
+	}
+	var watchSeqScan, watchBitmapScan string
+	if err := p.watchPool.QueryRow(ctx, `SELECT current_setting('enable_seqscan'), current_setting('enable_bitmapscan')`).Scan(&watchSeqScan, &watchBitmapScan); err != nil {
+		t.Fatalf("reading watchPool planner settings: %v", err)
+	}
+	if watchSeqScan != "on" || watchBitmapScan != "on" {
+		t.Fatalf("watchPool enable_seqscan=%q enable_bitmapscan=%q, want both on (planner overrides must be scoped to outbox polls)", watchSeqScan, watchBitmapScan)
 	}
 
 	clearAll(t, p)
@@ -254,7 +263,7 @@ func TestWorkerOutboxPartitionRetention(t *testing.T) {
 
 	// A partition two hours back, holding one aged event.
 	stale := time.Now().UTC().Add(-2 * time.Hour)
-	if err := s.createWorkerOutboxPartitions(ctx, stale); err != nil {
+	if err := s.createWorkerOutboxPartitions(ctx, 0, stale); err != nil {
 		t.Fatalf("creating stale partition failed: %v", err)
 	}
 	var staleXid string
@@ -308,7 +317,7 @@ func TestOutboxMaintenance_SingleMaintainer(t *testing.T) {
 	ctx := context.Background()
 
 	stale := time.Now().UTC().Add(-2 * time.Hour)
-	if err := s.createWorkerOutboxPartitions(ctx, stale); err != nil {
+	if err := s.createWorkerOutboxPartitions(ctx, 0, stale); err != nil {
 		t.Fatalf("creating stale partition failed: %v", err)
 	}
 
@@ -530,7 +539,7 @@ func TestOutboxMaintenance_ConcurrentPassesAreHarmless(t *testing.T) {
 	t.Cleanup(replica.Close)
 
 	stale := time.Now().UTC().Add(-2 * time.Hour)
-	if err := s.createWorkerOutboxPartitions(ctx, stale); err != nil {
+	if err := s.createWorkerOutboxPartitions(ctx, 0, stale); err != nil {
 		t.Fatalf("creating stale partition failed: %v", err)
 	}
 
@@ -731,7 +740,7 @@ func TestPartitionCreation_UnwedgesFromStrayedDefault(t *testing.T) {
 
 	// The stall clears: creation must dig itself out (pre-fix this returned
 	// SQLSTATE 23514 forever, and NewPersistence failed the same way).
-	if err := s.createWorkerOutboxPartitions(ctx, outboxPartitionLeadTimes(now)...); err != nil {
+	if err := s.createWorkerOutboxPartitions(ctx, 0, outboxPartitionLeadTimes(now)...); err != nil {
 		t.Fatalf("createWorkerOutboxPartitions did not un-wedge: %v", err)
 	}
 
@@ -779,7 +788,7 @@ func TestOutboxMaintenance_NoDeadlockWithConcurrentWriters(t *testing.T) {
 
 	// An aged-out partition with a row, so the drops leg has real work.
 	old := now.Add(-2*outboxRetentionAge - 2*outboxPartitionInterval)
-	if err := s.createWorkerOutboxPartitions(ctx, old); err != nil {
+	if err := s.createWorkerOutboxPartitions(ctx, 0, old); err != nil {
 		t.Fatalf("creating expired partition: %v", err)
 	}
 	if _, err := s.pool.Exec(ctx, `INSERT INTO worker_outbox (created_at, payload) VALUES ($1, $2)`,
@@ -1157,5 +1166,564 @@ func TestLocalPublishSurvivesWatchClose(t *testing.T) {
 			t.Fatalf("DeleteWorker failed: %v", err)
 		}
 		<-done
+	}
+}
+
+// TestPollQueryPlan_WatchPoolStaysOnIndexWithZeroStatsPartitions reproduces
+// the production autovacuum_enabled=off state: an empty partition is analyzed
+// (relpages=0, reltuples=0) and then receives thousands of rows without
+// autoanalyze running. With pollWorkerOutboxPlannerSQL applied via SET LOCAL
+// in the read-only poll transaction, pollWorkerOutboxSQL must still plan an
+// index-ordered Merge Append rather than falling back to Sort + Seq/Bitmap
+// scan, while leaving watchPool's session-level planner settings untouched for
+// other queries such as cleanupExpiredLeases.
+func TestPollQueryPlan_WatchPoolStaysOnIndexWithZeroStatsPartitions(t *testing.T) {
+	requirePool(t)
+	ctx := context.Background()
+
+	p, err := Connect(ctx, testConnectConfig("public"))
+	if err != nil {
+		t.Fatalf("Connect failed: %v", err)
+	}
+	defer p.pool.Close()
+	defer p.Close()
+	clearAll(t, p)
+
+	// ANALYZE while every outbox partition is empty stamps relpages=0,
+	// reltuples=0, matching freshly rotated autovacuum_enabled=off partitions.
+	if _, err := p.pool.Exec(ctx, `ANALYZE worker_outbox`); err != nil {
+		t.Fatalf("empty ANALYZE failed: %v", err)
+	}
+	if _, err := p.pool.Exec(ctx, `INSERT INTO worker_outbox (payload) SELECT 'x'::bytea FROM generate_series(1, 3000)`); err != nil {
+		t.Fatalf("seeding un-analyzed outbox rows failed: %v", err)
+	}
+
+	conn, err := p.watchPool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("Acquire on watchPool failed: %v", err)
+	}
+	defer conn.Release()
+
+	// Exercise the exact single-batch transaction pipeline used by
+	// pollWorkerOutbox so EXPLAIN verifies SET LOCAL takes effect within the
+	// extended-query batch and reverts on COMMIT.
+	b := &pgx.Batch{}
+	b.Queue(`BEGIN TRANSACTION READ ONLY`)
+	for _, stmt := range pollWorkerOutboxPlannerSQL {
+		b.Queue(stmt)
+	}
+	b.Queue("EXPLAIN "+pollWorkerOutboxSQL, "100", outboxBatch)
+	b.Queue(`COMMIT`)
+	br := conn.SendBatch(ctx, b)
+	if _, err := br.Exec(); err != nil {
+		br.Close()
+		t.Fatalf("BEGIN in EXPLAIN batch failed: %v", err)
+	}
+	for _, stmt := range pollWorkerOutboxPlannerSQL {
+		if _, err := br.Exec(); err != nil {
+			br.Close()
+			t.Fatalf("applying %q in EXPLAIN batch failed: %v", stmt, err)
+		}
+	}
+	rows, err := br.Query()
+	if err != nil {
+		br.Close()
+		t.Fatalf("EXPLAIN on watchPool failed: %v", err)
+	}
+	var plan strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			rows.Close()
+			br.Close()
+			t.Fatalf("scanning plan line: %v", err)
+		}
+		plan.WriteString(line)
+		plan.WriteString("\n")
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		br.Close()
+		t.Fatalf("reading plan rows: %v", err)
+	}
+	if _, err := br.Exec(); err != nil {
+		br.Close()
+		t.Fatalf("COMMIT in EXPLAIN batch failed: %v", err)
+	}
+	if err := br.Close(); err != nil {
+		t.Fatalf("closing EXPLAIN batch failed: %v", err)
+	}
+	conn.Release()
+	got := plan.String()
+	if !strings.Contains(got, "Merge Append") {
+		t.Errorf("poll plan on zero-stats partitions is not Merge Append:\n%s", got)
+	}
+	if strings.Contains(got, "Seq Scan") || strings.Contains(got, "Bitmap Heap Scan") || strings.Contains(got, "->  Sort") {
+		t.Errorf("poll plan fell back to non-index scan or explicit Sort:\n%s", got)
+	}
+
+	// Verify SET LOCAL did not leak onto the watchPool session.
+	var seqScan, bitmapScan string
+	if err := p.watchPool.QueryRow(ctx, `SELECT current_setting('enable_seqscan'), current_setting('enable_bitmapscan')`).Scan(&seqScan, &bitmapScan); err != nil {
+		t.Fatalf("checking watchPool planner settings after commit: %v", err)
+	}
+	if seqScan != "on" || bitmapScan != "on" {
+		t.Errorf("watchPool planner settings leaked after poll tx: enable_seqscan=%q enable_bitmapscan=%q, want both on", seqScan, bitmapScan)
+	}
+}
+
+type pollTraceRecorder struct {
+	mu      sync.Mutex
+	queries []string
+	batches [][]string
+}
+
+func (r *pollTraceRecorder) reset() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.queries = nil
+	r.batches = nil
+}
+
+func (r *pollTraceRecorder) snapshot() (queries []string, batches [][]string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	queries = append([]string(nil), r.queries...)
+	for _, b := range r.batches {
+		batches = append(batches, append([]string(nil), b...))
+	}
+	return queries, batches
+}
+
+func (r *pollTraceRecorder) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.queries = append(r.queries, data.SQL)
+	return ctx
+}
+
+func (r *pollTraceRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (r *pollTraceRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	var sqls []string
+	for _, q := range data.Batch.QueuedQueries {
+		sqls = append(sqls, q.SQL)
+	}
+	r.batches = append(r.batches, sqls)
+	return ctx
+}
+
+func (r *pollTraceRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+func (r *pollTraceRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData)     {}
+
+// TestPollWorkerOutbox_SingleBatchAndRollbackCleanup verifies that
+// pollWorkerOutbox pipelines BEGIN READ ONLY, SET LOCAL planner guards, both
+// queries, and COMMIT in a single SendBatch (1 RTT in steady state), rolls back
+// cleanly on mid-batch server errors so the connection stays reusable and idle,
+// and closes the connection if rollback fails so a poisoned connection never
+// returns to watchPool.
+func TestPollWorkerOutbox_SingleBatchAndRollbackCleanup(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := context.Background()
+
+	// Dedicated 1-connection watchPool with a tracer so every round trip and
+	// connection reuse/replacement is directly observable.
+	cfg, err := pgxpool.ParseConfig(containerDSN)
+	if err != nil {
+		t.Fatalf("ParseConfig failed: %v", err)
+	}
+	cfg.MaxConns = 1
+	cfg.MinConns = 1
+	rec := &pollTraceRecorder{}
+	cfg.ConnConfig.Tracer = rec
+	watchPool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		t.Fatalf("creating traced watchPool failed: %v", err)
+	}
+	defer watchPool.Close()
+
+	origWatch := s.watchPool
+	s.watchPool = watchPool
+	defer func() { s.watchPool = origWatch }()
+
+	if _, err := s.CreateWorker(ctx, &ateapi.Worker{
+		Metadata:        &ateapi.ResourceMetadata{Name: "single-batch-worker"},
+		WorkerNamespace: "ns",
+		WorkerPool:      "pool",
+		WorkerPod:       "pod",
+	}); err != nil {
+		t.Fatalf("CreateWorker failed: %v", err)
+	}
+
+	// Warm statement cache on the single pooled connection.
+	if _, _, _, err := s.pollWorkerOutbox(ctx, "0", "0"); err != nil {
+		t.Fatalf("warm-up pollWorkerOutbox failed: %v", err)
+	}
+
+	var pidBefore int32
+	if err := watchPool.QueryRow(ctx, `SELECT pg_backend_pid()`).Scan(&pidBefore); err != nil {
+		t.Fatalf("reading backend pid: %v", err)
+	}
+
+	// 1. Steady-state poll must use exactly one SendBatch and zero standalone
+	// BeginTx/Commit queries, returning the seeded row while keeping session
+	// planner settings untouched.
+	rec.reset()
+	rows, fellBehind, pmStart, err := s.pollWorkerOutbox(ctx, "0", "0")
+	if err != nil {
+		t.Fatalf("steady-state pollWorkerOutbox failed: %v", err)
+	}
+	if len(rows) != 1 {
+		t.Fatalf("len(rows) = %d, want 1", len(rows))
+	}
+	if fellBehind {
+		t.Fatal("fellBehind = true, want false")
+	}
+	if pmStart == "" {
+		t.Fatal("pmStart is empty")
+	}
+	queries, batches := rec.snapshot()
+	if len(queries) != 0 {
+		t.Errorf("steady-state poll issued %d standalone queries %q, want 0", len(queries), queries)
+	}
+	if len(batches) != 1 {
+		t.Fatalf("steady-state poll issued %d batches, want 1", len(batches))
+	}
+	wantBatchLen := 1 + len(pollWorkerOutboxPlannerSQL) + 2 + 1
+	if len(batches[0]) != wantBatchLen {
+		t.Fatalf("batch len = %d, want %d", len(batches[0]), wantBatchLen)
+	}
+	if batches[0][0] != "BEGIN TRANSACTION READ ONLY" || batches[0][len(batches[0])-1] != "COMMIT" {
+		t.Errorf("batch boundaries = [%q ... %q], want [BEGIN TRANSACTION READ ONLY ... COMMIT]", batches[0][0], batches[0][len(batches[0])-1])
+	}
+
+	var pidAfter int32
+	var seqScan, bitmapScan string
+	if err := watchPool.QueryRow(ctx, `SELECT pg_backend_pid(), current_setting('enable_seqscan'), current_setting('enable_bitmapscan')`).Scan(&pidAfter, &seqScan, &bitmapScan); err != nil {
+		t.Fatalf("checking connection state after steady-state poll: %v", err)
+	}
+	if pidAfter != pidBefore {
+		t.Errorf("backend pid changed after steady-state poll: got %d, want %d", pidAfter, pidBefore)
+	}
+	if seqScan != "on" || bitmapScan != "on" {
+		t.Errorf("planner settings leaked after steady-state poll: enable_seqscan=%q enable_bitmapscan=%q", seqScan, bitmapScan)
+	}
+
+	// 2. Mid-batch server error: BEGIN + SET LOCAL succeed, then pollWorkerOutboxSQL
+	// fails with 22P02 (invalid xid8), so PostgreSQL discards COMMIT up to Sync
+	// and leaves the connection in TxStatus 'E'. pollWorkerOutbox must issue
+	// ROLLBACK so the same connection returns to the pool idle and clean.
+	rec.reset()
+	_, _, _, err = s.pollWorkerOutbox(ctx, "not-an-xid", "0")
+	if err == nil {
+		t.Fatal("expected error for invalid cursorXid, got nil")
+	}
+	if code := pgErrCode(err); code != "22P02" {
+		t.Fatalf("error SQLSTATE = %q (%v), want 22P02", code, err)
+	}
+	queries, batches = rec.snapshot()
+	if len(batches) != 1 {
+		t.Errorf("errored poll issued %d batches, want 1", len(batches))
+	}
+	if len(queries) != 1 || queries[0] != "ROLLBACK" {
+		t.Errorf("errored poll recovery queries = %q, want [ROLLBACK]", queries)
+	}
+
+	if err := watchPool.QueryRow(ctx, `SELECT pg_backend_pid(), current_setting('enable_seqscan'), current_setting('enable_bitmapscan')`).Scan(&pidAfter, &seqScan, &bitmapScan); err != nil {
+		t.Fatalf("checking connection state after errored poll: %v", err)
+	}
+	if pidAfter != pidBefore {
+		t.Errorf("backend pid changed after recoverable error: got %d, want %d", pidAfter, pidBefore)
+	}
+	if seqScan != "on" || bitmapScan != "on" {
+		t.Errorf("planner settings leaked after rolled-back poll: enable_seqscan=%q enable_bitmapscan=%q", seqScan, bitmapScan)
+	}
+	if rows, _, _, err := s.pollWorkerOutbox(ctx, "0", "0"); err != nil || len(rows) != 1 {
+		t.Fatalf("follow-up pollWorkerOutbox after rollback = (%d rows, %v), want (1, nil)", len(rows), err)
+	}
+
+	// 3. Rollback failure: if a connection is still inside a transaction and
+	// ROLLBACK fails (e.g. context canceled), cleanupPollConn must close it so
+	// Release destroys it and a poisoned connection never returns to watchPool.
+	conn, err := watchPool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("Acquire failed: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `BEGIN TRANSACTION READ ONLY`); err != nil {
+		conn.Release()
+		t.Fatalf("BEGIN failed: %v", err)
+	}
+	if _, err := conn.Exec(ctx, `SET LOCAL enable_seqscan = off`); err != nil {
+		conn.Release()
+		t.Fatalf("SET LOCAL failed: %v", err)
+	}
+	canceledCtx, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := cleanupPollConn(canceledCtx, conn.Conn()); err == nil {
+		conn.Release()
+		t.Fatal("cleanupPollConn with canceled ctx returned nil, want error")
+	}
+	if !conn.Conn().IsClosed() {
+		conn.Release()
+		t.Fatal("cleanupPollConn did not close connection after failed ROLLBACK")
+	}
+	conn.Release()
+
+	if err := watchPool.QueryRow(ctx, `SELECT pg_backend_pid(), current_setting('enable_seqscan'), current_setting('enable_bitmapscan')`).Scan(&pidAfter, &seqScan, &bitmapScan); err != nil {
+		t.Fatalf("checking replacement connection after closed rollback: %v", err)
+	}
+	if pidAfter == pidBefore {
+		t.Errorf("pool reused poisoned backend pid %d instead of replacing closed connection", pidAfter)
+	}
+	if seqScan != "on" || bitmapScan != "on" {
+		t.Errorf("replacement connection planner settings = (%q, %q), want (on, on)", seqScan, bitmapScan)
+	}
+}
+
+// TestCreateWorkerOutboxPartitions_SkipsParentLockWhenPresent verifies that
+// steady-state maintenance ticks do not take ACCESS EXCLUSIVE on worker_outbox
+// when the lead partitions are already attached.
+func TestCreateWorkerOutboxPartitions_SkipsParentLockWhenPresent(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := context.Background()
+
+	now, err := s.outboxNow(ctx)
+	if err != nil {
+		t.Fatalf("outboxNow failed: %v", err)
+	}
+	if err := s.createWorkerOutboxPartitions(ctx, 0, outboxPartitionLeadTimes(now)...); err != nil {
+		t.Fatalf("initial createWorkerOutboxPartitions failed: %v", err)
+	}
+
+	// Hold SHARE UPDATE EXCLUSIVE on worker_outbox, which allows writers
+	// (ROW EXCLUSIVE) and readers (ACCESS SHARE) but conflicts with
+	// ACCESS EXCLUSIVE (CREATE ... PARTITION OF worker_outbox).
+	blocker, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("Begin blocker failed: %v", err)
+	}
+	defer blocker.Rollback(ctx) //nolint:errcheck // cleaned up on exit
+	if _, err := blocker.Exec(ctx, `LOCK TABLE worker_outbox IN SHARE UPDATE EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("locking worker_outbox failed: %v", err)
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := s.createWorkerOutboxPartitions(callCtx, outboxMaintenanceLockTimeout, outboxPartitionLeadTimes(now)...); err != nil {
+		t.Fatalf("createWorkerOutboxPartitions attempted parent DDL despite all lead partitions existing: %v", err)
+	}
+}
+
+// TestCreateWorkerOutboxPartitions_BoundsLockWaitWhenParentBusy verifies that
+// when a genuinely new partition must be attached while worker_outbox is held
+// in a conflicting mode, SET LOCAL lock_timeout aborts the DDL promptly so it
+// cannot queue an indefinite ACCESS EXCLUSIVE lock convoy ahead of writers.
+func TestCreateWorkerOutboxPartitions_BoundsLockWaitWhenParentBusy(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := context.Background()
+
+	future := time.Now().UTC().Add(24 * time.Hour)
+	futureTable := workerOutboxPartitionName(future)
+	if _, err := s.pool.Exec(ctx, `DROP TABLE IF EXISTS `+futureTable); err != nil {
+		t.Fatalf("dropping pre-existing future partition failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), `DROP TABLE IF EXISTS `+futureTable)
+	})
+
+	blocker, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("Begin blocker failed: %v", err)
+	}
+	defer blocker.Rollback(ctx) //nolint:errcheck // cleaned up on exit
+	if _, err := blocker.Exec(ctx, `LOCK TABLE worker_outbox IN SHARE UPDATE EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("locking worker_outbox failed: %v", err)
+	}
+
+	start := time.Now()
+	err = s.createWorkerOutboxPartitions(ctx, outboxMaintenanceLockTimeout, future)
+	elapsed := time.Since(start)
+	if err == nil {
+		t.Fatal("expected lock_timeout error while worker_outbox held a conflicting lock, got nil")
+	}
+	if !isLockNotAvailable(err) {
+		t.Fatalf("error SQLSTATE = %q (%v), want 55P03 (lock_not_available)", pgErrCode(err), err)
+	}
+	if elapsed > 10*time.Second {
+		t.Errorf("lock_timeout took %v, want bounded near %v", elapsed, outboxMaintenanceLockTimeout)
+	}
+}
+
+// TestCreateWorkerOutboxPartitions_ZeroLockTimeoutWaitsAtBoot verifies that the
+// boot path (lockTimeout == 0) waits for a transient conflicting lock instead
+// of failing Connect after a short maintenance lock_timeout.
+func TestCreateWorkerOutboxPartitions_ZeroLockTimeoutWaitsAtBoot(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := context.Background()
+
+	future := time.Now().UTC().Add(24 * time.Hour)
+	futureTable := workerOutboxPartitionName(future)
+	if _, err := s.pool.Exec(ctx, `DROP TABLE IF EXISTS `+futureTable); err != nil {
+		t.Fatalf("dropping pre-existing future partition failed: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = s.pool.Exec(context.Background(), `DROP TABLE IF EXISTS `+futureTable)
+	})
+
+	blocker, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("Begin blocker failed: %v", err)
+	}
+	defer blocker.Rollback(ctx) //nolint:errcheck // cleaned up on exit
+	if _, err := blocker.Exec(ctx, `LOCK TABLE worker_outbox IN SHARE UPDATE EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("locking worker_outbox failed: %v", err)
+	}
+
+	// Verify the maintenance timeout fails fast under this blocker.
+	const shortTimeout = 150 * time.Millisecond
+	if err := s.createWorkerOutboxPartitions(ctx, shortTimeout, future); !isLockNotAvailable(err) {
+		t.Fatalf("bounded create error = %v, want 55P03", err)
+	}
+
+	// Now run the boot path (lockTimeout == 0) while the blocker holds the lock
+	// longer than shortTimeout, then release and confirm creation succeeds.
+	done := make(chan error, 1)
+	go func() {
+		done <- s.createWorkerOutboxPartitions(ctx, 0, future)
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("boot create returned early while parent lock was held: %v", err)
+	case <-time.After(3 * shortTimeout):
+	}
+	if err := blocker.Rollback(ctx); err != nil {
+		t.Fatalf("releasing blocker failed: %v", err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("boot create failed after blocker released: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for boot create after blocker released")
+	}
+}
+
+// TestMaintainWorkerOutboxPartitions_ContinuesAndCountsOnLockTimeout verifies
+// that a 55P03 lock timeout during partition creation does not skip stray
+// cleanup or retention attempts, tracks consecutive timeouts, preserves the
+// retention timeout streak across unelected ticks, and resets counters once an
+// elected pass succeeds.
+func TestMaintainWorkerOutboxPartitions_ContinuesAndCountsOnLockTimeout(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	s.outboxLockTimeout = 150 * time.Millisecond
+	ctx := context.Background()
+
+	now, err := s.outboxNow(ctx)
+	if err != nil {
+		t.Fatalf("outboxNow failed: %v", err)
+	}
+	// Create an expired partition so retention has real work to attempt.
+	expired := now.Add(-2 * time.Hour)
+	if err := s.createWorkerOutboxPartitions(ctx, 0, expired); err != nil {
+		t.Fatalf("creating expired partition failed: %v", err)
+	}
+	// Drop the furthest lead partition so creation must attempt parent DDL.
+	leadTimes := outboxPartitionLeadTimes(now)
+	missingLead := leadTimes[len(leadTimes)-1]
+	if _, err := s.pool.Exec(ctx, `DROP TABLE IF EXISTS `+workerOutboxPartitionName(missingLead)); err != nil {
+		t.Fatalf("dropping lead partition failed: %v", err)
+	}
+	// Seed a stray in worker_outbox_default (outside all ranged partitions).
+	if _, err := s.pool.Exec(ctx, `INSERT INTO worker_outbox (payload, created_at) VALUES ($1, now() - interval '1 day')`, []byte("stray")); err != nil {
+		t.Fatalf("inserting stray row failed: %v", err)
+	}
+
+	blocker, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("Begin blocker failed: %v", err)
+	}
+	defer blocker.Rollback(ctx) //nolint:errcheck // cleaned up on exit
+	// Lock ONLY the parent table so CREATE ... PARTITION OF and DROP TABLE
+	// conflict (55P03), while retireStrayedOutboxDefault (which locks only
+	// worker_outbox_default) remains unblocked.
+	if _, err := blocker.Exec(ctx, `LOCK TABLE ONLY worker_outbox IN SHARE UPDATE EXCLUSIVE MODE`); err != nil {
+		t.Fatalf("locking worker_outbox failed: %v", err)
+	}
+
+	// Run two passes while worker_outbox is busy: creation and retention hit
+	// 55P03 and increment consecutive counters, while stray cleanup (which only
+	// locks worker_outbox_default) still runs and clears the stray row.
+	for want := int64(1); want <= 2; want++ {
+		if err := s.maintainWorkerOutboxPartitions(ctx); err != nil {
+			t.Fatalf("pass %d returned unexpected error on lock_timeout: %v", want, err)
+		}
+		if got := s.outboxCreateLockTimeouts.Load(); got != want {
+			t.Errorf("pass %d outboxCreateLockTimeouts = %d, want %d", want, got, want)
+		}
+		if got := s.outboxDropLockTimeouts.Load(); got != want {
+			t.Errorf("pass %d outboxDropLockTimeouts = %d, want %d", want, got, want)
+		}
+	}
+
+	var strays bool
+	if err := s.pool.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM worker_outbox_default)`).Scan(&strays); err != nil {
+		t.Fatalf("checking DEFAULT partition: %v", err)
+	}
+	if strays {
+		t.Fatal("stray row in worker_outbox_default was not cleaned up after creation lock_timeout")
+	}
+
+	// Release the parent table blocker, then hold the maintenance advisory lock
+	// to simulate another replica holding election. Creation is unelected so it
+	// succeeds and resets its counter, while unelected retention skips without
+	// clearing outboxDropLockTimeouts.
+	if err := blocker.Rollback(ctx); err != nil {
+		t.Fatalf("releasing blocker failed: %v", err)
+	}
+	holder, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("Begin holder failed: %v", err)
+	}
+	defer holder.Rollback(ctx) //nolint:errcheck // released below
+	if _, err := holder.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext(current_database() || ':' || $1))`, outboxMaintenanceLockKey); err != nil {
+		t.Fatalf("taking maintenance lock failed: %v", err)
+	}
+	if err := s.maintainWorkerOutboxPartitions(ctx); err != nil {
+		t.Fatalf("unelected pass failed: %v", err)
+	}
+	if got := s.outboxCreateLockTimeouts.Load(); got != 0 {
+		t.Errorf("outboxCreateLockTimeouts after unelected pass = %d, want 0", got)
+	}
+	if got := s.outboxDropLockTimeouts.Load(); got != 2 {
+		t.Errorf("outboxDropLockTimeouts after unelected pass = %d, want 2", got)
+	}
+
+	// Release the advisory lock and run one more pass: retention wins election,
+	// drops the expired partition, and resets outboxDropLockTimeouts.
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("releasing maintenance lock failed: %v", err)
+	}
+	if err := s.maintainWorkerOutboxPartitions(ctx); err != nil {
+		t.Fatalf("recovery pass failed: %v", err)
+	}
+	if got := s.outboxCreateLockTimeouts.Load(); got != 0 {
+		t.Errorf("outboxCreateLockTimeouts after recovery = %d, want 0", got)
+	}
+	if got := s.outboxDropLockTimeouts.Load(); got != 0 {
+		t.Errorf("outboxDropLockTimeouts after recovery = %d, want 0", got)
+	}
+	var leadExists, expiredExists bool
+	if err := s.pool.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL, to_regclass($2) IS NOT NULL`,
+		workerOutboxPartitionName(missingLead), workerOutboxPartitionName(expired)).Scan(&leadExists, &expiredExists); err != nil {
+		t.Fatalf("checking partition end state: %v", err)
+	}
+	if !leadExists {
+		t.Errorf("missing lead partition %s was not created on recovery pass", workerOutboxPartitionName(missingLead))
+	}
+	if expiredExists {
+		t.Errorf("expired partition %s was not dropped on recovery pass", workerOutboxPartitionName(expired))
 	}
 }
