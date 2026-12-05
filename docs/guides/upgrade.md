@@ -115,6 +115,7 @@ kubectl -n ate-system rollout status ds/atelet
 - **Done:** `daemon set "atelet" successfully rolled out`.
 - **Stuck:** the `N out of M` count does not move for more than about 6 minutes. A new atelet pod that cannot start stops the roll and leaves its node without atelet; if you cannot fix it quickly, [roll back step 2](#roll-back-step-2). A pod stuck in ContainerCreating usually means podcertificate-controller is not running. If `deploy atelet` times out, the roll still goes on; keep watching.
 - **Actors:** running actors keep running. A node's atelet is down for a few seconds while it restarts.
+- **External volumes (preview):** if you run with `--preview=ExternalVolumes`, `atelet` now dials `/var/lib/kubelet/plugins/<driverName>/csi.sock` directly instead of reading `CSIDriverConfig.spec.nodeSocketOverride`. Ensure each CSI node DaemonSet exposes its socket at that path before rolling `atelet`.
 
 ### Step 3. Move each WorkerPool to the new worker image
 
@@ -198,6 +199,7 @@ kubectl ate get actors -A
 - **Done:** both print `successfully rolled out` and `kubectl ate get actors -A` lists your actors.
 - **Stuck:** rollout status does not finish, or a new pod keeps restarting. [Roll back step 4](#roll-back-step-4).
 - **API clients:** an API call can fail once with a retriable error while an API server pod restarts. Retry it.
+- **External volumes (preview):** once `ate-api-server` rolls, it reads only PostgreSQL `CsiDriver` records (no CRD fallback), so external-volume controller operations fail until drivers are registered. Right after step 4a, install the new `kubectl ate` (`go install ./cmd/kubectl-ate`) and register each CSI driver with `kubectl ate --preview create csi-driver -f <manifest>` (or `kubectl ate --preview create csi-driver -f hack/csi/csi-driver-<driver>.yaml` for bundled drivers; do not re-run `ate-setup setup csi` on a live cluster). Keep the old `CSIDriverConfig` CRD objects until you no longer plan to roll back, then delete them.
 
 #### 4b. CRDs and ate-controller
 
@@ -249,7 +251,7 @@ This applies what the steps above do not, such as the ate-system NetworkPolicies
 - **Stuck:** the command fails. [Roll back step 4](#roll-back-step-4).
 - **API clients:** if the release changes the bundled PostgreSQL, it restarts once, and API calls fail until it is back.
 
-Then install the new `kubectl ate` with `go install ./cmd/kubectl-ate`. Actor owners can now use API fields and commands new in this release, and you can set WorkerPool, SandboxConfig and CSIDriverConfig fields new in this release.
+Then install the new `kubectl ate` with `go install ./cmd/kubectl-ate` (if not already installed after step 4a). Actor owners can now use API fields and commands new in this release, and you can set WorkerPool and SandboxConfig fields new in this release.
 
 The upgrade is done when step 4 is done and [Where am I?](#where-am-i) shows every component and pool moved, every pool done rolling and none paused. Keep `~/ate-upgrade` while you might still roll back, then delete it.
 
@@ -305,9 +307,9 @@ go install ./cmd/kubectl-ate
 
 `deploy sandboxconfig` removes a sandbox version new in this release, so actors suspended on it resume without their memory. `deploy ate-controller` restores the old CRDs, RBAC and `ate-controller`. No pool rolls, unless the release changed the worker pod template. When it did, each affected pool starts rolling back to the old template and actors on replaced workers get `SIGTERM` as in step 3. If you paused any pool in step 4b, resume it with `kubectl -n $NS rollout resume deployment/$WORKERPOOL` so it picks up the old template. You do not need to wait for that roll to finish before running `deploy apiserver` or [rolling back step 3](#roll-back-step-3). Rolling back step 3 replaces workers with the old image, so actors on pods already replaced for the template roll are evicted a second time, and you still wait for every pool to finish rolling before rolling back step 2. If you stop after rolling back step 4 and keep the new worker image, wait for each affected pool to finish rolling here.
 
-Fields that the new release added to WorkerPools, SandboxConfigs or CSIDriverConfigs are dropped from those objects. Remove them from your YAML files too, or `kubectl apply` rejects the files.
+Fields that the new release added to WorkerPools or SandboxConfigs are dropped from those objects. Remove them from your YAML files too, or `kubectl apply` rejects the files.
 
-The database schema stays new; the old API server drops fields it does not know when it rewrites a record. Step 4e is not undone either: the NetworkPolicies and the bundled PostgreSQL stay as the new release left them.
+The database schema stays new; the old API server drops fields it does not know when it rewrites a record. Step 4e is not undone either: the NetworkPolicies and the bundled PostgreSQL stay as the new release left them. If you run with `--preview=ExternalVolumes`, 1.0 `ate-api-server` and `atelet` read only `CSIDriverConfig` CRD objects and ignore database `CsiDriver` records, so keep the old `CSIDriverConfig` CRD objects until you no longer plan to roll back.
 
 #### Roll back step 3
 
