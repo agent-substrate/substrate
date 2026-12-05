@@ -514,9 +514,10 @@ storage:
     `COMPLETED`.
   * While the latest snapshot has `locality`, `ResumeActor` restores from the
     local files on that node. `--snapshot-detach-delay` after the suspend (or
-    during `ResumeActor` when that node has no room), `atelet` deletes the
-    local files (uploading the snapshot first if needed), clearing `locality`
-    and `status.assignedNode`.
+    during `ResumeActor` when that node has no room, or sooner when the
+    filesystem holding local snapshots passes its high watermark), `atelet`
+    deletes the local files (uploading the snapshot first if needed), clearing
+    `locality` and `status.assignedNode`.
 
 `SuspendActor` on a `SUSPENDED` actor returns it as it is, in either mode.
 

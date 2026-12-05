@@ -1474,7 +1474,8 @@ groups:
     brief: The time of deleting the local snapshots and node files of an actor during a background detach on atelet, excluding any snapshot upload.
     note: >
       atelet detaches an actor once it stays suspended on the node for the
-      detach delay. If object storage does not hold the latest local snapshot
+      detach delay, or sooner when the snapshots filesystem passes its high
+      watermark. If object storage does not hold the latest local snapshot
       yet, the detach uploads it first and records that upload on
       atelet.snapshot.upload.duration; a detach whose upload fails stops there
       and is not recorded here. Once the snapshot is durable, the detach deletes
@@ -1532,7 +1533,9 @@ groups:
     note: >
       This instrument has no labels. A detach is due the detach delay
       (--snapshot-detach-delay) after the latest checkpoint of the actor, or
-      when the retry delay ends after a failed detach. A fixed number of detach
+      when the retry delay ends after a failed detach. When the snapshots
+      filesystem passes its high watermark, atelet makes the detach of the
+      oldest suspended actors due at once. A fixed number of detach
       workers (--snapshot-detach-workers) runs detaches on each node, separate
       from the upload workers. The value stays near zero while a detach worker
       is free. It grows when every detach worker is busy, while an upload, Run,
