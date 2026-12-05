@@ -24,10 +24,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"google.golang.org/grpc/codes"
@@ -76,6 +79,16 @@ var deniedErrors = map[string]bool{
 	"invalid_scope":       true,
 }
 
+// blockedPrefixes covers the ranges in manifests/ate-install/atenet-egress.yaml's
+// resolved_address_filter that netip.Addr's loopback, link-local, and unspecified
+// methods do not already match.
+var blockedPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("0.0.0.0/8"),
+	netip.MustParsePrefix("fd20:ce::254/128"),  // GCE IPv6 metadata
+	netip.MustParsePrefix("fd00:ec2::254/128"), // AWS IPv6 metadata
+	netip.MustParsePrefix("fd00:ec2::23/128"),  // EKS Pod Identity
+}
+
 // FormEntry is a single key-value entry in the exchange form body.
 type FormEntry struct {
 	Key   string
@@ -109,10 +122,23 @@ type Client struct {
 // in caFile, when set. An empty caFile (such as an optional ClusterTrustBundle
 // volume when the bundle is absent) uses the system roots alone; non-empty
 // content must hold at least one certificate. The client ignores proxy
-// environment variables and does not follow redirects.
+// environment variables, does not follow redirects, and refuses connections to
+// loopback, unspecified, link-local, and cloud metadata addresses.
 func New(caFile string) (*Client, error) {
+	return newClient(caFile, dialControl)
+}
+
+func newClient(caFile string, control func(string, string, syscall.RawConn) error) (*Client, error) {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.Proxy = nil
+	// Match http.DefaultTransport's dialer settings when installing Control;
+	// Broker's context deadline still caps each exchange (10s).
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control:   control,
+	}
+	transport.DialContext = dialer.DialContext
 	if caFile != "" {
 		certs, err := os.ReadFile(caFile)
 		if err != nil {
@@ -135,6 +161,26 @@ func New(caFile string) (*Client, error) {
 			return http.ErrUseLastResponse
 		},
 	}}, nil
+}
+
+func dialControl(_ string, address string, _ syscall.RawConn) error {
+	ap, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return fmt.Errorf("parsing resolved address %q: %w", address, err)
+	}
+	if ap.Addr().Zone() != "" {
+		return fmt.Errorf("token endpoint resolved to zoned address %s", ap.Addr())
+	}
+	addr := ap.Addr().Unmap()
+	if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsUnspecified() {
+		return fmt.Errorf("token endpoint resolved to blocked address %s", addr)
+	}
+	for _, p := range blockedPrefixes {
+		if p.Contains(addr) {
+			return fmt.Errorf("token endpoint resolved to blocked address %s", addr)
+		}
+	}
+	return nil
 }
 
 // Exchange trades r.SubjectToken, a JWT, for a token at r.TokenURL within ctx.
@@ -211,13 +257,7 @@ func (c *Client) Exchange(ctx context.Context, r Request) (Token, error) {
 	case (resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnauthorized) && deniedErrors[oauthErr.Error]:
 		code = codes.PermissionDenied
 	}
-	detail := oauthErr.detail()
-	if detail == "" && len(body) > 0 {
-		// The body is not an OAuth error response, for example a proxy's
-		// plain-text page, so report the body itself.
-		detail = fmt.Sprintf(": body %q", clip(string(body)))
-	}
-	return Token{}, status.Errorf(code, "token endpoint returned %d%s", resp.StatusCode, detail)
+	return Token{}, status.Errorf(code, "token endpoint returned %d%s", resp.StatusCode, oauthErr.detail(r.SubjectToken))
 }
 
 // transportError maps an error from sending the request or reading the
@@ -293,13 +333,22 @@ type oauthError struct {
 	Description string `json:"error_description"`
 }
 
-// detail formats e for an error message, clipped and quoted, or "" when the
-// response carried neither field.
-func (e oauthError) detail() string {
-	if e.Error == "" && e.Description == "" {
+// detail formats e for an error message, scrubbed, clipped, and quoted, or ""
+// when the response did not carry an OAuth error code.
+func (e oauthError) detail(subjectToken string) string {
+	if e.Error == "" {
 		return ""
 	}
-	return fmt.Sprintf(": error %q, error_description %q", clip(e.Error), clip(e.Description))
+	return fmt.Sprintf(": error %q, error_description %q",
+		clip(scrubSubjectToken(e.Error, subjectToken)),
+		clip(scrubSubjectToken(e.Description, subjectToken)))
+}
+
+func scrubSubjectToken(s, subjectToken string) string {
+	if subjectToken == "" {
+		return s
+	}
+	return strings.ReplaceAll(s, subjectToken, "[REDACTED]")
 }
 
 // clip caps s at maxDetailBytes for %q-formatted error messages.

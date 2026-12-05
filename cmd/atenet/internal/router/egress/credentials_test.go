@@ -503,9 +503,9 @@ func tokenEndpoint(t *testing.T, status int, body string) (string, *tokenexchang
 	return tokenURL, client, &calls
 }
 
-// tokenEndpointFunc starts a TLS token endpoint at localhost served by
-// handler. It returns the endpoint's token URL and a client that trusts it.
-func tokenEndpointFunc(t *testing.T, handler http.HandlerFunc) (string, *tokenexchange.Client) {
+// tokenEndpointServer starts a localhost TLS server serving handler and
+// returns its token URL, PEM-encoded CA certificate, and a path to that CA.
+func tokenEndpointServer(t *testing.T, handler http.HandlerFunc) (string, []byte, string) {
 	t.Helper()
 	srv := httptest.NewUnstartedServer(handler)
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -530,19 +530,29 @@ func tokenEndpointFunc(t *testing.T, handler http.HandlerFunc) (string, *tokenex
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 
+	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 	caFile := filepath.Join(t.TempDir(), "ca.pem")
-	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	client, err := tokenexchange.New(caFile)
-	if err != nil {
+	if err := os.WriteFile(caFile, caPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	u, err := url.Parse(srv.URL)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return "https://localhost:" + u.Port() + "/token", client
+	return "https://localhost:" + u.Port() + "/token", caPEM, caFile
+}
+
+// tokenEndpointFunc starts a TLS token endpoint at localhost served by
+// handler and returns its token URL and a test client that trusts it.
+func tokenEndpointFunc(t *testing.T, handler http.HandlerFunc) (string, *tokenexchange.Client) {
+	t.Helper()
+	tokenURL, caPEM, _ := tokenEndpointServer(t, handler)
+	roots := x509.NewCertPool()
+	roots.AppendCertsFromPEM(caPEM)
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.Proxy = nil
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+	return tokenURL, tokenexchange.NewForTest(t, transport)
 }
 
 func tokenExchangeHeader(header, tokenURL string) *ateapi.CredentialHeader {
@@ -743,6 +753,30 @@ func TestTokenExchangeEndpointHangs(t *testing.T) {
 	wantStatus(t, err, envoy_type.StatusCode_ServiceUnavailable)
 	if took := time.Since(start); took >= 5*time.Second {
 		t.Errorf("denied after %v, want under the 5s ext_proc message_timeout", took)
+	}
+}
+
+func TestTokenExchangeBlocksLoopbackAddress(t *testing.T) {
+	tokenURL, _, caFile := tokenEndpointServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		t.Error("loopback token endpoint should not have been contacted")
+		w.WriteHeader(http.StatusOK)
+	})
+	tokenClient, err := tokenexchange.New(caFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leg := extproc.EgressTLSMITMFilterChainName
+	client := &egressMockClient{
+		actor:  runningActor(),
+		policy: replaceHeadersPolicy(leg, tokenExchangeHeader("authorization", tokenURL)),
+	}
+	h := newTokenExchangeHandler(client, tokenClient)
+	_, err = h.HandleRequestHeaders(context.Background(),
+		withAuthorization(innerMetadata(leg, "GET", "api.example.com", nil)))
+	wantStatus(t, err, envoy_type.StatusCode_ServiceUnavailable)
+	var re *extproc.ReqError
+	if errors.As(err, &re) && re.Error() != deniedBody {
+		t.Errorf("denial body = %q, want %q", re.Error(), deniedBody)
 	}
 }
 
