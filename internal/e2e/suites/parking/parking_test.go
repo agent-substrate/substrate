@@ -46,7 +46,7 @@ var parkingAtespace = e2e.FixtureName("ate-e2e") + "-parking"
 const routerParkBudget = 5 * time.Second
 
 func TestRequestParking(t *testing.T) {
-	ctx := context.Background()
+	ctx := t.Context()
 	clients := e2e.GetClients()
 
 	// One worker, two actors: the minimal deterministic oversubscription.
@@ -157,7 +157,7 @@ func TestRequestParking(t *testing.T) {
 	t.Run("BudgetExhaustion", func(t *testing.T) {
 		// State from the previous subtest: actor B runs on the only worker and
 		// nothing will free it; actor A is suspended. Requesting A must park
-		// for the full budget and surface the capacity error — from the
+		// for the full budget and surface the last retryable resume error from the
 		// router, not from an Envoy timeout.
 		start := time.Now()
 		resp, err := router.Get(ctx, resources.ActorRef{Atespace: parkingAtespace, Name: actorA}, "/whoami")
@@ -172,8 +172,8 @@ func TestRequestParking(t *testing.T) {
 		if resp.StatusCode != wantStatus {
 			t.Fatalf("status = %d (body %q), want %d", resp.StatusCode, string(body), wantStatus)
 		}
-		if wantStatus == http.StatusServiceUnavailable && !strings.Contains(string(body), "no worker has room for the actor") {
-			t.Errorf("body = %q, want the router's capacity verdict", string(body))
+		if wantStatus == http.StatusServiceUnavailable && !dataplane.IsRetryableParkingBudgetExhaustion(resp.StatusCode, string(body)) {
+			t.Errorf("body = %q, want the router's retryable parking verdict", string(body))
 		}
 		if wantStatus == http.StatusServiceUnavailable {
 			if ct := resp.Header.Get("content-type"); ct != "text/plain" {
