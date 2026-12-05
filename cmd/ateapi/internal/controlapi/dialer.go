@@ -30,7 +30,6 @@ import (
 	"github.com/spiffe/go-spiffe/v2/svid/x509svid"
 	"go.ate.dev/substrate/internal/atelet"
 	"go.ate.dev/substrate/internal/credbundle"
-	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/substratex509"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
@@ -214,12 +213,8 @@ func (d *AteletDialer) DialForAteletOnNode(nodeName string) (*grpc.ClientConn, e
 }
 
 func buildTLSConfig(ateletSPIFFEID, clientBundlePath, serverCAPath, expectedPodUID string) (*tls.Config, error) {
-	trustDomain, err := spiffeid.TrustDomainFromString(installdefaults.AteletTrustDomain)
-	if err != nil {
-		return nil, fmt.Errorf("while parsing trust domain %q: %w", installdefaults.AteletTrustDomain, err)
-	}
-	bundle, err := x509bundle.Load(trustDomain, serverCAPath)
-	if err != nil {
+	loadRoots := credbundle.PoolLoader(serverCAPath)
+	if _, err := loadRoots(); err != nil {
 		return nil, fmt.Errorf("while loading CA bundle from %s: %w", serverCAPath, err)
 	}
 	expectedID, err := spiffeid.FromString(ateletSPIFFEID)
@@ -227,7 +222,7 @@ func buildTLSConfig(ateletSPIFFEID, clientBundlePath, serverCAPath, expectedPodU
 		return nil, fmt.Errorf("while parsing expected atelet SPIFFE ID %q: %w", ateletSPIFFEID, err)
 	}
 
-	verify, err := verifyAteletServerCert(bundle, expectedID, expectedPodUID)
+	verify, err := verifyAteletServerCertWithRoots(loadRoots, expectedID, expectedPodUID)
 	if err != nil {
 		return nil, fmt.Errorf("while creating atelet server cert verifier: %w", err)
 	}
@@ -244,7 +239,25 @@ func buildTLSConfig(ateletSPIFFEID, clientBundlePath, serverCAPath, expectedPodU
 	return &tlsConfig, nil
 }
 
+func bundleToCertPool(bundle *x509bundle.Bundle) *x509.CertPool {
+	pool := x509.NewCertPool()
+	if bundle == nil {
+		return pool
+	}
+	for _, cert := range bundle.X509Authorities() {
+		pool.AddCert(cert)
+	}
+	return pool
+}
+
 func verifyAteletServerCert(bundle *x509bundle.Bundle, expectedID spiffeid.ID, expectedPodUID string) (func(tls.ConnectionState) error, error) {
+	pool := bundleToCertPool(bundle)
+	return verifyAteletServerCertWithRoots(func() (*x509.CertPool, error) {
+		return pool, nil
+	}, expectedID, expectedPodUID)
+}
+
+func verifyAteletServerCertWithRoots(loadRoots func() (*x509.CertPool, error), expectedID spiffeid.ID, expectedPodUID string) (func(tls.ConnectionState) error, error) {
 	if expectedPodUID == "" {
 		return nil, fmt.Errorf("expected pod UID must not be empty")
 	}
@@ -255,15 +268,30 @@ func verifyAteletServerCert(bundle *x509bundle.Bundle, expectedID spiffeid.ID, e
 		if len(cs.PeerCertificates) == 0 {
 			return fmt.Errorf("server presented no certificate")
 		}
-		id, _, err := x509svid.Verify(cs.PeerCertificates, bundle)
+		roots, err := loadRoots()
 		if err != nil {
+			return fmt.Errorf("reloading atelet CA bundle: %w", err)
+		}
+		intermediates := x509.NewCertPool()
+		for _, cert := range cs.PeerCertificates[1:] {
+			intermediates.AddCert(cert)
+		}
+		leaf := cs.PeerCertificates[0]
+		if _, err := leaf.Verify(x509.VerifyOptions{
+			Roots:         roots,
+			Intermediates: intermediates,
+			KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}); err != nil {
 			return fmt.Errorf("verifying server certificate chain: %w", err)
+		}
+		id, err := x509svid.IDFromCert(leaf)
+		if err != nil {
+			return fmt.Errorf("verifying server certificate SPIFFE ID: %w", err)
 		}
 		if id != expectedID {
 			return fmt.Errorf("server SPIFFE ID %q does not match expected %q", id, expectedID)
 		}
 
-		leaf := cs.PeerCertificates[0]
 		if !slices.Contains(leaf.ExtKeyUsage, x509.ExtKeyUsageServerAuth) {
 			return fmt.Errorf("server certificate lacks the serverAuth extended key usage")
 		}
