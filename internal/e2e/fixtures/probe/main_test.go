@@ -673,3 +673,44 @@ func TestNetInfo(t *testing.T) {
 		t.Fatal("netinfo returned 0 interfaces")
 	}
 }
+
+func TestServeFilesystemWhiteout(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "copyright")
+	if err := os.WriteFile(target, []byte("shipped"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var deleted atomic.Bool
+	call := func(method string, state *atomic.Bool) filesystemResponse {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		serveFilesystem(rec, httptest.NewRequest(method, "/filesystem", nil), nil, target, state)
+		var resp filesystemResponse
+		if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+			t.Fatalf("decoding /filesystem response: %v", err)
+		}
+		return resp
+	}
+
+	if got := call(http.MethodPost, &deleted); got.Error != "" || !slices.Equal(got.DeletedFiles, []string{target}) {
+		t.Fatalf("POST /filesystem = %+v, want %q in DeletedFiles", got, target)
+	}
+	// A retried POST in the same process is idempotent once the file has been deleted.
+	if got := call(http.MethodPost, &deleted); got.Error != "" || !slices.Equal(got.DeletedFiles, []string{target}) {
+		t.Fatalf("retried POST /filesystem = %+v, want %q in DeletedFiles", got, target)
+	}
+	if got := call(http.MethodGet, &deleted); got.Error != "" || !slices.Equal(got.DeletedFiles, []string{target}) {
+		t.Fatalf("GET /filesystem after delete = %+v, want %q in DeletedFiles", got, target)
+	}
+	// If the file was missing before the first POST, POST fails rather than passing vacuously.
+	if got := call(http.MethodPost, new(atomic.Bool)); got.Error == "" || len(got.DeletedFiles) != 0 {
+		t.Fatalf("POST /filesystem on missing file = %+v, want error", got)
+	}
+	// If the file reappears after restore, GET fails.
+	if err := os.WriteFile(target, []byte("resurrected"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := call(http.MethodGet, &deleted); got.Error == "" || len(got.DeletedFiles) != 0 {
+		t.Fatalf("GET /filesystem with resurrected file = %+v, want error", got)
+	}
+}
