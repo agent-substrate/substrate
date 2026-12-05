@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -320,5 +321,65 @@ func waitForQuery(t *testing.T, s *Persistence, query string, pid uint32) {
 			t.Fatalf("timed out polling %q", query)
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+// TestCleanupExpiredLeases_UsesExpiresAtIndex guards the plan of
+// cleanupExpiredLeasesQuery: statement_timestamp() keeps the predicate
+// indexable on leases_expires_at_idx, ORDER BY expires_at avoids an inner
+// Seq Scan when expired rows exceed leaseCleanupBatch, and ctid = ANY(ARRAY(...))
+// executes the outer DELETE as a Tid Scan instead of HashAggregate + Seq Scan.
+func TestCleanupExpiredLeases_UsesExpiresAtIndex(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := context.Background()
+
+	const expiredRows = leaseCleanupBatch + 500
+	if _, err := s.pool.Exec(ctx, `
+		INSERT INTO leases (key, token, expires_at)
+		SELECT 'active-' || i, 'live', statement_timestamp() + interval '1 hour'
+		FROM generate_series(1, 2000) AS i
+		UNION ALL
+		SELECT 'expired-' || i, 'old', statement_timestamp() - interval '1 minute'
+		FROM generate_series(1, $1) AS i`, expiredRows); err != nil {
+		t.Fatalf("seeding leases: %v", err)
+	}
+	if _, err := s.pool.Exec(ctx, `ANALYZE leases`); err != nil {
+		t.Fatalf("analyzing leases: %v", err)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("beginning explain tx: %v", err)
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // explain-only transaction
+
+	rows, err := tx.Query(ctx, "EXPLAIN "+cleanupExpiredLeasesQuery, leaseCleanupBatch)
+	if err != nil {
+		t.Fatalf("explaining cleanupExpiredLeasesQuery: %v", err)
+	}
+	defer rows.Close()
+
+	var plan strings.Builder
+	for rows.Next() {
+		var line string
+		if err := rows.Scan(&line); err != nil {
+			t.Fatalf("scanning explain row: %v", err)
+		}
+		plan.WriteString(line)
+		plan.WriteByte('\n')
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterating explain rows: %v", err)
+	}
+
+	got := plan.String()
+	if !strings.Contains(got, "leases_expires_at_idx") || !strings.Contains(got, "Index Cond:") {
+		t.Errorf("cleanupExpiredLeasesQuery plan did not use leases_expires_at_idx with an Index Cond:\n%s", got)
+	}
+	if !strings.Contains(got, "Tid Scan") {
+		t.Errorf("cleanupExpiredLeasesQuery plan did not use a Tid Scan on the outer DELETE:\n%s", got)
+	}
+	if strings.Contains(got, "Seq Scan") || strings.Contains(got, "HashAggregate") {
+		t.Errorf("cleanupExpiredLeasesQuery plan unexpectedly contained Seq Scan or HashAggregate:\n%s", got)
 	}
 }
