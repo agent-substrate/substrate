@@ -549,7 +549,7 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 		}
 
 		// actordirs.ResetActorDirs cleans up empty volume directories left after unmount.
-		if err := actordirs.ResetActorDirs(actorUID); err != nil {
+		if err := actordirs.New(nil).ResetActorDirs(t.Context(), actorUID); err != nil {
 			t.Fatalf("ResetActorDirs failed: %v", err)
 		}
 
@@ -591,7 +591,7 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 			t.Fatalf("writing test file: %v", err)
 		}
 
-		err := actordirs.ResetActorDirs(actorUID)
+		err := actordirs.New(nil).ResetActorDirs(t.Context(), actorUID)
 		if err == nil {
 			t.Fatal("expected ResetActorDirs to fail on non-empty volume dir, got nil")
 		}
@@ -608,7 +608,7 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 	t.Run("ResetActorDirs succeeds cleanly when volumes directory does not exist", func(t *testing.T) {
 		useTempNodeDirs(t)
 
-		if err := actordirs.ResetActorDirs(actorUID); err != nil {
+		if err := actordirs.New(nil).ResetActorDirs(t.Context(), actorUID); err != nil {
 			t.Fatalf("ResetActorDirs failed when volumes dir does not exist: %v", err)
 		}
 

@@ -266,3 +266,9 @@ blind_spots:
       that, as a checkpoint-when-idle agent, can show little or no CPU here.
       Its ate.actor.usage_sampled records keep it. Issue #2362 moves the
       counter to the ateworkers.
+  - area: background trash removal
+    code: cmd/atelet/internal/trash/reaper.go
+    brief: >
+      Background removal of retired actor directories and superseded local
+      snapshots (when --preview=AsyncTrash is enabled) has no metrics yet;
+      failures are logged.

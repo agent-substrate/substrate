@@ -26,15 +26,21 @@ import (
 
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
 	"go.ate.dev/substrate/cmd/atelet/internal/sparsefile"
+	"go.ate.dev/substrate/cmd/atelet/internal/trash"
 )
 
-// PruneLocalCheckpoints removes every local snapshot of the actor except those
-// named in keep. A missing directory is not an error, so retries are safe.
-func PruneLocalCheckpoints(ctx context.Context, actorUID string, keep ...string) error {
-	return pruneLocalCheckpointDir(ctx, ateletpath.LocalCheckpointsDir(actorUID), keep...)
+// PruneLocalCheckpoints retires every local snapshot of the actor except those
+// named in keep through the tracker's trash reaper (or synchronously when none
+// is configured). A missing directory is not an error, so retries are safe.
+func (t *Tracker) PruneLocalCheckpoints(ctx context.Context, actorUID string, keep ...string) error {
+	var r *trash.Reaper
+	if t != nil {
+		r = t.trash
+	}
+	return pruneLocalCheckpointDir(ctx, r, actorUID, ateletpath.LocalCheckpointsDir(actorUID), keep...)
 }
 
-func pruneLocalCheckpointDir(ctx context.Context, dir string, keep ...string) error {
+func pruneLocalCheckpointDir(ctx context.Context, r *trash.Reaper, actorUID, dir string, keep ...string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -46,14 +52,29 @@ func pruneLocalCheckpointDir(ctx context.Context, dir string, keep ...string) er
 	// others on disk.
 	var errs []error
 	kept := false
+	snapshotsTrash := ateletpath.SnapshotsTrashDir()
 	for _, entry := range entries {
 		if slices.Contains(keep, entry.Name()) {
 			kept = true
 			continue
 		}
 		path := filepath.Join(dir, entry.Name())
-		if err := os.RemoveAll(path); err != nil {
-			errs = append(errs, fmt.Errorf("while pruning local checkpoint %s: %w", path, err))
+		var rmErr error
+		if r != nil {
+			// A local snapshot directory holds only ~3-6 files (manifest,
+			// memory image, tarballs), so measuring allocated bytes here is
+			// a few stat calls.
+			size, _ := localSnapshotDirSize(path)
+			rmErr = r.Retire(ctx, snapshotsTrash, path, trash.RetireOptions{
+				ActorUID:       actorUID,
+				Category:       trash.CategoryLocalSnapshot,
+				EstimatedBytes: size,
+			})
+		} else {
+			rmErr = os.RemoveAll(path)
+		}
+		if rmErr != nil {
+			errs = append(errs, fmt.Errorf("while pruning local checkpoint %s: %w", path, rmErr))
 			continue
 		}
 		slog.InfoContext(ctx, "pruned local checkpoint", slog.String("path", path))
@@ -71,9 +92,21 @@ func pruneLocalCheckpointDir(ctx context.Context, dir string, keep ...string) er
 
 // removeLocalCheckpoint removes one local snapshot of the actor. A missing
 // snapshot is not an error.
-func removeLocalCheckpoint(ctx context.Context, actorUID, name string) error {
+func removeLocalCheckpoint(ctx context.Context, r *trash.Reaper, actorUID, name string, nonBlocking bool) error {
 	path := ateletpath.LocalSnapshotDir(actorUID, name)
-	if err := os.RemoveAll(path); err != nil {
+	var err error
+	if r != nil {
+		size, _ := localSnapshotDirSize(path)
+		err = r.Retire(ctx, ateletpath.SnapshotsTrashDir(), path, trash.RetireOptions{
+			ActorUID:       actorUID,
+			Category:       trash.CategoryLocalSnapshot,
+			EstimatedBytes: size,
+			NonBlocking:    nonBlocking,
+		})
+	} else {
+		err = os.RemoveAll(path)
+	}
+	if err != nil {
 		return fmt.Errorf("while removing local checkpoint %s: %w", path, err)
 	}
 	slog.InfoContext(ctx, "removed local checkpoint", slog.String("path", path))
@@ -87,8 +120,12 @@ func removeLocalCheckpoint(ctx context.Context, actorUID, name string) error {
 // vanishes during the walk, counts nothing. On error it returns what it
 // measured so far.
 func localSnapshotSize(actorUID, name string) (int64, error) {
+	return localSnapshotDirSize(ateletpath.LocalSnapshotDir(actorUID, name))
+}
+
+func localSnapshotDirSize(dir string) (int64, error) {
 	var size int64
-	err := filepath.WalkDir(ateletpath.LocalSnapshotDir(actorUID, name), func(_ string, d fs.DirEntry, err error) error {
+	err := filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
 		if err == nil && d.Type().IsRegular() {
 			var info fs.FileInfo
 			if info, err = d.Info(); err == nil {

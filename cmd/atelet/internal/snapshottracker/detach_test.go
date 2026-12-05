@@ -1113,7 +1113,7 @@ func TestTrackerDetachCleansUpActorDirectory(t *testing.T) {
 			t.Fatal(err)
 		}
 		// Runtime subdirs (bundles, durable-dir, etc.).
-		if err := actordirs.ResetActorDirs(actorUID); err != nil {
+		if err := actordirs.New(nil).ResetActorDirs(t.Context(), actorUID); err != nil {
 			t.Fatal(err)
 		}
 	}
