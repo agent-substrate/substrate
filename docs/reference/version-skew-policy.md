@@ -99,6 +99,8 @@ A kept version's assets must stay fetchable, so a release does not overwrite the
 
 An actor that starts without memory state, new or cold booting, gets the default version. An actor restoring memory state gets the version its snapshot was taken with, and stays on it until it next starts without memory state. If that version is gone, it cold boots, keeping its files and losing its memory. Rollback applies the N lists again, which removes the N+1 versions.
 
+The worker image installs a seccomp filter that `runsc`, `cloud-hypervisor` and `virtiofsd` inherit, and their own filters stack on top of it. A SandboxConfig version changes without rolling workers, so its runtime runs under the filter of whichever worker image a pool has. A sandbox version is only supported on worker images whose filter allows the syscalls it uses. A release that adds a sandbox version that needs a newly allowed syscall must say which worker image it needs, and the upgrade moves pools to that image (step 3) before the SandboxConfig points `defaultVersion` at it. A denied syscall returns `EPERM` with nothing in the error pointing at the worker's filter. Syscall numbers above the highest one the worker image knows return `ENOSYS`, so a newer runtime takes its fallback path for syscalls added to the kernel after the worker image was built.
+
 On gVisor, every restore without memory state runs under the worker's default `runsc`. After an upgrade or a rollback, that `runsc` may read `fscheckpoint` bundles that another `runsc` version wrote. Substrate does not check that it can, and a restore that fails crashes the actor.
 
 <!-- TODO: Link the SandboxConfig upgrade guide, which covers the details. -->

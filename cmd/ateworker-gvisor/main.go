@@ -58,6 +58,7 @@ import (
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
+	"go.ate.dev/substrate/internal/selfseccomp"
 	"go.ate.dev/substrate/internal/serverboot"
 	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 	"go.ate.dev/substrate/internal/sizing"
@@ -137,12 +138,20 @@ const workloadGracePeriod = 30 * time.Minute
 const workerMaxProcs = 16
 
 func main() {
-	pid1.RunIfPID1(pid1.Options{MaxProcs: workerMaxProcs})
 	pflag.Parse()
 	if *showVersion {
 		fmt.Println(version.String())
 		return
 	}
+	// Install before pid1.RunIfPID1 so PID 1 is filtered too. PID 1 marks the
+	// filter as installed for the child it starts, which inherits the filter,
+	// skips installing a second one and clears the marker (see
+	// selfseccomp.InstallOnce).
+	if err := selfseccomp.InstallOnce(); err != nil {
+		fmt.Fprintf(os.Stderr, "ateworker-gvisor: installing the seccomp filter: %v\n", err)
+		os.Exit(1)
+	}
+	pid1.RunIfPID1(pid1.Options{MaxProcs: workerMaxProcs})
 
 	ctx := context.Background()
 

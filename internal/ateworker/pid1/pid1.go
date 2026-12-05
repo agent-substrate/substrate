@@ -62,7 +62,9 @@ type Options struct {
 }
 
 // RunIfPID1 runs the init and exits if the process is PID 1, and otherwise
-// returns. Call it first thing in main.
+// returns. Call it early in main, before starting any work: the worker mains
+// only parse flags and install their seccomp filter (internal/selfseccomp)
+// first, so PID 1 and the child it starts run under that filter.
 func RunIfPID1(opts Options) {
 	if os.Getpid() != 1 {
 		return

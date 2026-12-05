@@ -81,9 +81,20 @@ guest filesystem operations. virtiofsd tracks guest inodes with `O_PATH` file
 descriptors instead of file handles, which is also what it falls back to by
 default on the worker's overlayfs rootfs. virtiofsd explicitly uses namespace
 isolation (`pivot_root`, not `chroot`) and its own seccomp filter.
-The outer worker's seccomp and AppArmor profiles remain `Unconfined` so the
-sandbox runtimes can set up their mounts; worker seccomp hardening is separate
-from these capability defaults.
+The worker pod spec keeps `seccompProfile: Unconfined` and `AppArmor:
+Unconfined` so the sandbox runtimes can set up their mounts, and `ateworker`
+installs a Substrate-owned seccomp-bpf filter on itself at startup (inherited
+by PID 1, `ateworker`, `runsc`, `virtiofsd`, and `cloud-hypervisor`; see the
+`internal/selfseccomp` package documentation for what it allows).
+
+The filter ships in the worker image, so it limits which `runsc`,
+`cloud-hypervisor` and `virtiofsd` versions a SandboxConfig can run on that
+image. A sandbox version that needs a syscall the filter denies gets `EPERM`
+from the worker's filter, even though the runtime's own filter allows it.
+Syscall numbers newer than the worker image knows return `ENOSYS`, so a
+runtime falls back as it would on an older kernel. See
+[SandboxConfig](version-skew-policy.md#sandboxconfig) in the version skew
+policy.
 
 #### Worker Capacity (`spec.template.resources`)
 
