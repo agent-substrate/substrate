@@ -51,6 +51,7 @@ import (
 	"go.ate.dev/substrate/internal/ateworkervalidation"
 	"go.ate.dev/substrate/internal/atunnel"
 	"go.ate.dev/substrate/internal/bootid"
+	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/imagecache"
 	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/ocispec"
@@ -346,6 +347,7 @@ func do(ctx context.Context) error {
 		PodIPs:               workerPodIPs,
 		MemoryReservedBytes:  memoryReservedBytes,
 		SandboxClass:         string(atev1.SandboxClassGvisor),
+		SchemaVersion:        hardware.SchemaVersionV1,
 		RuntimesFile:         nodepath.WorkerSandboxRuntimesPath(*podUID),
 	}
 	if reporter, err := register.NewCrashReporter(reportConfig); err != nil {

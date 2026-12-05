@@ -988,3 +988,54 @@ func TestHasRoomBooksRuntimeOverhead(t *testing.T) {
 		t.Error("HasRoom() = false with room for the actor and its overhead, want true")
 	}
 }
+
+// microVMRuntime is the runtime an ateworker-microvm worker reports under
+// schema: hardware.SchemaVersionV1 on KVM, hardware.SchemaVersionMSHV on MSHV.
+func microVMRuntime(schema string) *ateapi.ActorSandboxRuntime {
+	rt := sandboxRuntime("microvm", "amd64")
+	rt.Version.SchemaVersion = schema
+	return rt
+}
+
+// TestScheduleMixedHypervisorPool covers a microvm fleet with KVM and MSHV
+// workers: guest memory captured on one backend must only be placed on a
+// worker with the same backend, and with no such worker the scheduler reports
+// no capacity instead of choosing an incompatible one.
+func TestScheduleMixedHypervisorPool(t *testing.T) {
+	kvmRT := microVMRuntime(hardware.SchemaVersionV1)
+	mshvRT := microVMRuntime(hardware.SchemaVersionMSHV)
+	kvm := worker("w-kvm", "microvm", "node-kvm", nil, withRuntimes(kvmRT))
+	mshv := worker("w-mshv", "microvm", "node-mshv", nil, withRuntimes(mshvRT))
+	for _, tc := range []struct {
+		name     string
+		fleet    fleet
+		snapshot *ateapi.ActorSandboxRuntime
+		wantPod  string
+	}{
+		{name: "kvm snapshot", fleet: fleet{mshv, kvm}, snapshot: kvmRT, wantPod: "w-kvm"},
+		{name: "mshv snapshot", fleet: fleet{kvm, mshv}, snapshot: mshvRT, wantPod: "w-mshv"},
+		{name: "kvm snapshot without kvm workers", fleet: fleet{mshv}, snapshot: kvmRT},
+		{name: "mshv snapshot without mshv workers", fleet: fleet{kvm}, snapshot: mshvRT},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			constraints := Constraints{SandboxClass: "microvm", SnapshotRuntime: hardware.NewRequirement(tc.snapshot)}
+			s := New(tc.fleet, WithIntn(firstIntn))
+			for _, w := range tc.fleet {
+				want := w.GetWorkerPod() == tc.wantPod
+				if got := s.Applies(w, constraints); got != want {
+					t.Errorf("Applies(%s) = %v, want %v", w.GetWorkerPod(), got, want)
+				}
+			}
+			got, err := s.Schedule(context.Background(), constraints)
+			if tc.wantPod == "" {
+				if !errors.Is(err, ErrNoCapacity) {
+					t.Fatalf("Schedule() = %v, %v; want ErrNoCapacity", got.Worker.GetWorkerPod(), err)
+				}
+				return
+			}
+			if err != nil || got.Worker.GetWorkerPod() != tc.wantPod {
+				t.Fatalf("Schedule() = %q, %v; want %q", got.Worker.GetWorkerPod(), err, tc.wantPod)
+			}
+		})
+	}
+}

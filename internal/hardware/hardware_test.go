@@ -140,6 +140,9 @@ func TestMatchesCompat(t *testing.T) {
 		{"cpu_features non-canonical bitmask fails", compat("v1", amd64, cpuBits("07")), compat("v1", amd64, cpuBits("7")), false},
 		{"cpu_features uppercase hex fails", compat("v1", amd64, cpuBits("1F")), compat("v1", amd64, cpuBits("7")), false},
 		{"schema version differs", compat("v2", amd64), compat("v1", amd64), false},
+		{"KVM memory on an MSHV worker", compat(SchemaVersionMSHV, amd64), compat(SchemaVersionV1, amd64), false},
+		{"MSHV memory on a KVM worker", compat(SchemaVersionV1, amd64), compat(SchemaVersionMSHV, amd64), false},
+		{"MSHV memory on an MSHV worker", compat(SchemaVersionMSHV, amd64), compat(SchemaVersionMSHV, amd64), true},
 		{"both schema versions empty", compat("", amd64), compat("", amd64), false},
 		{"no attributes on either", compat("v1"), compat("v1"), true},
 		// Unlike Matches, a nil snapshot identity here is a stamped snapshot
@@ -382,6 +385,15 @@ func TestBestRuntime(t *testing.T) {
 	stamp := func(class string, c *ateapi.VersionedSandboxCompat) *ateapi.ActorSandboxRuntime {
 		return &ateapi.ActorSandboxRuntime{SandboxClass: class, Version: c}
 	}
+	// An MSHV worker serving the same bundle as status.
+	mshvDef := &ateapi.WorkerSandboxRuntime{Version: compat("v2")}
+	mshvDef.Version.SchemaVersion = SchemaVersionMSHV
+	mshvStatus := &ateapi.WorkerStatus{SandboxClasses: []*ateapi.WorkerSandboxClass{{
+		SandboxClass:   "microvm",
+		DefaultRuntime: mshvDef,
+	}}}
+	mshvStamp := compat("v2")
+	mshvStamp.SchemaVersion = SchemaVersionMSHV
 
 	for _, tc := range []struct {
 		name         string
@@ -424,6 +436,27 @@ func TestBestRuntime(t *testing.T) {
 			snap:         stamp("microvm", compat("gone")),
 			wantRuntime:  def,
 			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+		},
+		{
+			name:         "KVM snapshot on an MSHV worker falls back to ROOTFS",
+			status:       mshvStatus,
+			snap:         stamp("microvm", compat("v2")),
+			wantRuntime:  mshvDef,
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+		},
+		{
+			name:         "MSHV snapshot on a KVM worker falls back to ROOTFS",
+			status:       status,
+			snap:         stamp("microvm", mshvStamp),
+			wantRuntime:  def,
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+		},
+		{
+			name:         "MSHV snapshot on an MSHV worker matches at MEMORY",
+			status:       mshvStatus,
+			snap:         stamp("microvm", mshvStamp),
+			wantRuntime:  mshvDef,
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
 		},
 		{
 			name:         "different sandbox class returns nil and UNSPECIFIED",
