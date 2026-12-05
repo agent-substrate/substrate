@@ -46,6 +46,7 @@ const (
 	egressEnvoyPort        = 443
 	egressAgentGatewayPort = 8443
 	dnsPort                = 53
+	dnsUnprivilegedPort    = 5353
 
 	// eventReasonNetworkPolicyConflict is the reason of the Warning event a
 	// pool emits when checkNetworkPolicyOwner refuses its NetworkPolicy.
@@ -160,11 +161,8 @@ func (r *NetworkPolicyReconciler) buildNetworkPolicyApplyConfig(wp *atev1.Worker
 			WithController(true).
 			WithBlockOwnerDeletion(true))
 
-	// Ingress admits only atenet-router on atunnel's ports.
-	// Egress allows only atenet-egress (numeric ports cover both Envoy on 443
-	// and agentgateway on 8443 while avoiding Cilium named-port collisions
-	// across pods) and DNS to any destination (kube-dns, node-local cache, or
-	// custom resolvers in resolv.conf).
+	// Ingress admits only atenet-router on atunnel's ports. Egress allows only
+	// atenet-egress (numeric ports avoid Cilium named-port collisions) and DNS.
 	np.
 		WithSpec(networkingv1ac.NetworkPolicySpec().
 			WithPodSelector(metav1ac.LabelSelector().
@@ -213,6 +211,12 @@ func (r *NetworkPolicyReconciler) buildNetworkPolicyApplyConfig(wp *atev1.Worker
 						networkingv1ac.NetworkPolicyPort().
 							WithProtocol(corev1.ProtocolTCP).
 							WithPort(intstr.FromInt32(dnsPort)),
+						networkingv1ac.NetworkPolicyPort().
+							WithProtocol(corev1.ProtocolUDP).
+							WithPort(intstr.FromInt32(dnsUnprivilegedPort)),
+						networkingv1ac.NetworkPolicyPort().
+							WithProtocol(corev1.ProtocolTCP).
+							WithPort(intstr.FromInt32(dnsUnprivilegedPort)),
 					),
 			))
 

@@ -124,6 +124,8 @@ func TestWorkerPoolCreatesNetworkPolicy(t *testing.T) {
 		if !hasPorts(egressDNS.Ports,
 			portSpec{corev1.ProtocolUDP, dnsPort},
 			portSpec{corev1.ProtocolTCP, dnsPort},
+			portSpec{corev1.ProtocolUDP, dnsUnprivilegedPort},
+			portSpec{corev1.ProtocolTCP, dnsUnprivilegedPort},
 		) {
 			return false, nil
 		}

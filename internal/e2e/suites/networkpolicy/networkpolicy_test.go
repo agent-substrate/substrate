@@ -155,6 +155,8 @@ func TestNetworkPolicyLifecycleAndReconciliation(t *testing.T) {
 	checkPorts(t, "egress DNS", egressDNS.Ports,
 		portCheck{corev1.ProtocolUDP, 53},
 		portCheck{corev1.ProtocolTCP, 53},
+		portCheck{corev1.ProtocolUDP, 5353},
+		portCheck{corev1.ProtocolTCP, 5353},
 	)
 
 	// Verify Garbage Collection upon deletion
