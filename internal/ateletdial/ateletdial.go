@@ -99,7 +99,11 @@ func Dial(socketPath string, tlsConfig *tls.Config) (*grpc.ClientConn, error) {
 	bo.MaxDelay = redialMaxDelay
 	return grpc.NewClient("passthrough:///atelet",
 		grpc.WithTransportCredentials(credentials.NewTLS(tlsConfig)),
-		grpc.WithConnectParams(grpc.ConnectParams{Backoff: bo}),
+		grpc.WithConnectParams(grpc.ConnectParams{
+			Backoff: bo,
+			// WithConnectParams replaces gRPC's 20s default with this field.
+			MinConnectTimeout: 20 * time.Second,
+		}),
 		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
 			return (&net.Dialer{}).DialContext(ctx, "unix", socketPath)
 		}),
