@@ -13,8 +13,8 @@
 // limitations under the License.
 
 // Package imagefs checks the actor's view of its image's filesystem and
-// process identity against what the image records, and that a read from the
-// actor's stdin returns EOF.
+// process identity against what the image and the template record, and that a
+// read from the actor's stdin returns EOF.
 package imagefs
 
 import (
@@ -23,6 +23,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"testing"
 
@@ -202,6 +203,72 @@ func TestImageUserAndWorkdir(t *testing.T) {
 	}
 	if got.WriteError != "" {
 		t.Errorf("creating a file in the WORKDIR, /tmp, or /dev/shm as the image's USER: %s", got.WriteError)
+	}
+}
+
+// The probe-runasuser template's runAsGroup and supplementalGroups. Its
+// runAsUser is nonrootID.
+const (
+	runAsGroup        = 3000
+	supplementalGroup = 4000
+)
+
+// TestTemplateUserOverridesImageUser asserts that an ActorTemplate's
+// securityContext runs an image whose USER is root as the uid, primary group
+// and supplementary groups the template sets, with no effective capabilities.
+//
+// The golden bake runs the probe as that identity and binds :80, and the actor
+// resumes from that golden snapshot. It runs against whichever sandbox class
+// E2E_SANDBOX_CLASS selects, so CI covers both gVisor and microVM.
+func TestTemplateUserOverridesImageUser(t *testing.T) {
+	if _, err := e2e.CheckEnv("KO_DOCKER_REPO"); err != nil {
+		t.Fatalf("CheckEnv failed: %v", err)
+	}
+	ctx := context.Background()
+	clients := e2e.GetClients()
+
+	atespace, templates := e2e.DeploySubstrateFixture(t, ctx, clients, e2e.SubstrateFixtureManifests{
+		Pool:     "internal/e2e/fixtures/probe/probe.yaml.tmpl",
+		Template: "internal/e2e/fixtures/probe/probe-runasuser-template.yaml.tmpl",
+	}, "imagefs-runasuser", nil, e2e.WithImageUser("0"))
+	ref := &ateapi.ObjectRef{Atespace: atespace, Name: "imagefs-runasuser-actor"}
+	if _, err := clients.SubstrateAPI.CreateActor(ctx, &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: ref.Atespace, Name: ref.Name},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: templates[0].GetMetadata().GetName()},
+	}}); err != nil {
+		t.Fatalf("CreateActor %q: %v", ref.Name, err)
+	}
+	t.Cleanup(func() {
+		_, _ = clients.SubstrateAPI.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: ref})
+	})
+
+	rc, err := e2e.NewRouterClient(t, ctx)
+	if err != nil {
+		t.Fatalf("NewRouterClient: %v", err)
+	}
+	defer rc.Close()
+
+	if _, err := e2e.ResumeActorAwaitCapacity(t, ctx, clients, &ateapi.ResumeActorRequest{Actor: ref}); err != nil {
+		t.Fatalf("ResumeActor %q: %v", ref.Name, err)
+	}
+
+	got := probeIdentity(t, ctx, rc, ref)
+	if got.Error != "" {
+		t.Errorf("probe reported an error reading its identity: %s", got.Error)
+	}
+	if got.UID != nonrootID || got.GID != runAsGroup {
+		t.Errorf("process runs as %d:%d, want %d:%d from runAsUser and runAsGroup", got.UID, got.GID, nonrootID, runAsGroup)
+	}
+	// Linux may list the primary group among the supplementary ones. The
+	// template sets the groups, so the image's /etc/group adds none.
+	if !slices.Contains(got.Groups, supplementalGroup) || slices.ContainsFunc(got.Groups, func(g int) bool { return g != runAsGroup && g != supplementalGroup }) {
+		t.Errorf("supplementary groups = %v, want %d and at most %d besides", got.Groups, supplementalGroup, runAsGroup)
+	}
+	if capEff, err := strconv.ParseUint(got.CapEff, 16, 64); err != nil || capEff != 0 {
+		t.Errorf("CapEff = %q, want no effective capabilities for a non-zero runAsUser", got.CapEff)
+	}
+	if got.WriteError != "" {
+		t.Errorf("creating a file in the WORKDIR, /tmp, or /dev/shm as runAsUser: %s", got.WriteError)
 	}
 }
 

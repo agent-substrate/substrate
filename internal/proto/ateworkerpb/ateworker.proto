@@ -357,8 +357,9 @@ message ContainerSpec {
   // +k8s:optional
   ResourceRequirements resources = 4;
 
-  // user is the process identity, the image's USER resolved against its
-  // /etc/passwd and /etc/group. Unset is root.
+  // user is the process identity, the image's USER and the template's
+  // security_context resolved against the image's /etc/passwd and /etc/group.
+  // Unset is root.
   ProcessUser user = 5;
 
   // cwd is the process working directory, the image's WORKDIR. Empty is "/".

@@ -518,6 +518,21 @@ func TestWorkloadSpecFromActorTemplatePropagatesSecurityContext(t *testing.T) {
 				Image:           "third",
 				SecurityContext: &ateapi.SecurityContext{Capabilities: &ateapi.Capabilities{}},
 			},
+			{
+				Name:  "identity",
+				Image: "fourth",
+				SecurityContext: &ateapi.SecurityContext{
+					RunAsUser:          proto.Int32(1000),
+					RunAsGroup:         proto.Int32(0),
+					SupplementalGroups: []int32{4000},
+				},
+			},
+			{
+				// A user of 0 is set, not unset, so it is put on the wire.
+				Name:            "root",
+				Image:           "fifth",
+				SecurityContext: &ateapi.SecurityContext{RunAsUser: proto.Int32(0)},
+			},
 		},
 	}, nil, nil)
 	if err != nil {
@@ -543,6 +558,20 @@ func TestWorkloadSpecFromActorTemplatePropagatesSecurityContext(t *testing.T) {
 			{
 				Name:  "empty",
 				Image: "third",
+			},
+			{
+				Name:  "identity",
+				Image: "fourth",
+				SecurityContext: &ateletpb.SecurityContext{
+					RunAsUser:          proto.Int32(1000),
+					RunAsGroup:         proto.Int32(0),
+					SupplementalGroups: []int32{4000},
+				},
+			},
+			{
+				Name:            "root",
+				Image:           "fifth",
+				SecurityContext: &ateletpb.SecurityContext{RunAsUser: proto.Int32(0)},
 			},
 		},
 	}
