@@ -1021,8 +1021,10 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	if hosted != nil {
 		memoryLimit = hosted.memory.Pause()
 	}
-	cacheHigh, borrowed := s.checkpointCacheLimit(hosted, req.GetActorUid())
+	cacheHigh, borrowed, doneWrite := s.checkpointCacheLimit(hosted, req.GetActorUid())
+	defer doneWrite()
 	err = checkpointIsolated(ctx, s.cgroupRoot, req.GetActorUid(), cacheHigh, req.GetActorDirs(), checkpointFn, terminate)
+	doneWrite()
 	if s.checkpointWrites != nil {
 		<-s.checkpointWrites
 	}

@@ -441,7 +441,9 @@ func (s *AteWorkerService) writeSnapshot(ctx context.Context, client *ch.Client,
 		if ra != nil {
 			booked = ra.memoryBytes
 		}
-		budget, borrowed, podLimit = s.borrow.CacheBudget(current, booked, snapshotWriteHeadroom)
+		var doneWrite func()
+		budget, borrowed, podLimit, doneWrite = s.borrow.CacheBudget(current, booked, snapshotWriteHeadroom)
+		defer doneWrite()
 	}
 	if err == nil && budget == 0 && s.throttleMemory {
 		release, err := cgroup.LiftActorLeafMemory(actorUID)

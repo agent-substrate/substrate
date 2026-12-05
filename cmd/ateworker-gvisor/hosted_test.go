@@ -233,16 +233,24 @@ func TestCheckpointCacheLimitUnderOvercommit(t *testing.T) {
 		Unbooked:  s.unbookedMemory,
 		PodMemory: func() (int64, int64, error) { return podLimit, podLimit - (150<<20 + margin), nil },
 	}
-	high, borrowed := s.checkpointCacheLimit(s.actors["a"], "a")
+	high, borrowed, done := s.checkpointCacheLimit(s.actors["a"], "a")
 	if high != 150<<20 || borrowed != 150<<20 {
 		t.Fatalf("checkpointCacheLimit() = (%d, %d), want (%d, %d)", high, borrowed, int64(150<<20), int64(150<<20))
 	}
+	// A second concurrent checkpoint sees podFree exhausted and gets headroom.
+	high2, borrowed2, done2 := s.checkpointCacheLimit(s.actors["b"], "b")
+	if high2 != checkpointWriteHeadroom || borrowed2 != 0 {
+		t.Fatalf("concurrent checkpointCacheLimit() = (%d, %d), want (%d, 0)", high2, borrowed2, int64(checkpointWriteHeadroom))
+	}
+	done2()
+	done()
 	s.borrow.Return(borrowed)
 
 	// When the pod has enough actual free memory and unbooked capacity to cover
 	// the entire checkpoint (used = 400 MiB), memory.high is left unset (0).
 	s.borrow.PodMemory = func() (int64, int64, error) { return podLimit, 1 << 30, nil }
-	high, borrowed = s.checkpointCacheLimit(s.actors["a"], "a")
+	high, borrowed, done = s.checkpointCacheLimit(s.actors["a"], "a")
+	defer done()
 	if high != 0 || borrowed != 400<<20 {
 		t.Fatalf("checkpointCacheLimit() with ample pod memory = (%d, %d), want (0, %d)", high, borrowed, int64(400<<20))
 	}

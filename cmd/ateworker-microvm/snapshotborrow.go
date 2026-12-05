@@ -58,23 +58,27 @@ func actorBooking(bookedBytes, limitBytes int64) int64 {
 // On error the partial archive is removed and nothing stays borrowed.
 func (s *AteWorkerService) archiveDir(ctx context.Context, tarPath, srcDir string) error {
 	var size int64
+	var doneWrite func()
 	lent := false
 	if s.borrow != nil {
 		var err error
 		if size, err = dirSize(ctx, srcDir); err == nil {
-			lent = s.borrow.TakeAll(size)
+			lent, doneWrite = s.borrow.TakeAll(size)
 		}
 	}
 	if !lent {
 		return tarutil.CreateWithRoot(ctx, tarPath, srcDir)
 	}
+	defer doneWrite()
 	if err := tarutil.CreateWithRoot(ctx, tarPath, srcDir, tarutil.WriteBehind(0)); err != nil {
 		// create has closed it, so unlinking drops its dirty pages without
 		// writing them
 		_ = os.Remove(tarPath)
+		doneWrite()
 		s.borrow.Return(size)
 		return err
 	}
+	doneWrite()
 	if err := snapshotcache.StartWriteback([]string{tarPath}, nil, func() { s.borrow.Return(size) }); err != nil {
 		s.borrow.Return(size)
 		slog.WarnContext(ctx, "Failed to start archive writeback", slog.String("path", tarPath), slog.Any("err", err))

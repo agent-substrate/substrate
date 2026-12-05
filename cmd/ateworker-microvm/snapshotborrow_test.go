@@ -152,9 +152,16 @@ func TestCacheBudgetUnderOvercommit(t *testing.T) {
 	// free in the pod. Actor A uses 400 MiB of its 1 GiB booking; CacheBudget
 	// must cap growth at 120 MiB rather than double-counting booked-used on top
 	// of borrowed.
-	budget, borrowed, gotLimit := s.borrow.CacheBudget(400<<20, s.actors["a"].memoryBytes, snapshotWriteHeadroom)
+	budget, borrowed, gotLimit, done := s.borrow.CacheBudget(400<<20, s.actors["a"].memoryBytes, snapshotWriteHeadroom)
+	defer done()
 	if budget != 120<<20 || borrowed != 120<<20 || gotLimit != podLimit {
 		t.Fatalf("CacheBudget() = (%d, %d, %d), want (%d, %d, %d)",
 			budget, borrowed, gotLimit, int64(120<<20), int64(120<<20), int64(podLimit))
+	}
+	// A concurrent archiveDir (TakeAll) sees podFree already reserved by the
+	// in-flight snapshot write and falls back instead of double-counting.
+	if ok, doneTar := s.borrow.TakeAll(64 << 20); ok {
+		doneTar()
+		t.Fatal("TakeAll() succeeded while snapshot write reserved all podFree")
 	}
 }

@@ -141,54 +141,74 @@ func TestActorSizing_SandboxObservesDeclaredLimits(t *testing.T) {
 
 		createAndResumeActorFromTemplate(t, ctx, clients, reqActor, reqTemplate)
 
-		reqGot := getResources(t, ctx, rc, reqActor)
-		if reqGot.NumCPU != wantCPU {
-			t.Errorf("sandbox NumCPU with requests = %d, want %d", reqGot.NumCPU, wantCPU)
-		}
-		if reqGot.MemTotalError != "" {
-			t.Errorf("probe could not read MemTotal: %s", reqGot.MemTotalError)
-		} else if reqGot.MemTotalBytes > wantMemBytes*11/10 || reqGot.MemTotalBytes < wantMemBytes/2 {
-			t.Errorf("sandbox MemTotal with requests = %d bytes, want near 512Mi limit (%d)", reqGot.MemTotalBytes, wantMemBytes)
-		}
+		actorRef := &ateapi.ObjectRef{Atespace: sizingNamespace, Name: reqActor}
+		assertSandboxAndBooking := func(phase string) {
+			t.Helper()
+			reqGot := getResources(t, ctx, rc, reqActor)
+			if reqGot.NumCPU != wantCPU {
+				t.Errorf("%s: sandbox NumCPU with requests = %d, want %d", phase, reqGot.NumCPU, wantCPU)
+			}
+			if reqGot.MemTotalError != "" {
+				t.Errorf("%s: probe could not read MemTotal: %s", phase, reqGot.MemTotalError)
+			} else if reqGot.MemTotalBytes > wantMemBytes*11/10 || reqGot.MemTotalBytes < wantMemBytes/2 {
+				t.Errorf("%s: sandbox MemTotal with requests = %d bytes, want near 512Mi limit (%d)", phase, reqGot.MemTotalBytes, wantMemBytes)
+			}
 
-		actor, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{
-			Actor: &ateapi.ObjectRef{Atespace: sizingNamespace, Name: reqActor},
-		})
-		if err != nil {
-			t.Fatalf("GetActor %q: %v", reqActor, err)
-		}
-		workerRef := actor.GetStatus().GetWorkerAssignment().GetWorker()
-		assignments, err := clients.SubstrateAPI.ListWorkerActorAssignments(ctx, &ateapi.ListWorkerActorAssignmentsRequest{
-			Worker: workerRef,
-		})
-		if err != nil {
-			t.Fatalf("ListWorkerActorAssignments: %v", err)
-		}
-		var booked *ateapi.Resources
-		for _, a := range assignments.GetActorAssignments() {
-			if a.GetActorUid() == actor.GetMetadata().GetUid() {
-				booked = a.GetResources()
-				break
+			actor, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{Actor: actorRef})
+			if err != nil {
+				t.Fatalf("%s: GetActor %q: %v", phase, reqActor, err)
+			}
+			workerRef := actor.GetStatus().GetWorkerAssignment().GetWorker()
+			assignments, err := clients.SubstrateAPI.ListWorkerActorAssignments(ctx, &ateapi.ListWorkerActorAssignmentsRequest{
+				Worker: workerRef,
+			})
+			if err != nil {
+				t.Fatalf("%s: ListWorkerActorAssignments: %v", phase, err)
+			}
+			var booked *ateapi.Resources
+			for _, a := range assignments.GetActorAssignments() {
+				if a.GetActorUid() == actor.GetMetadata().GetUid() {
+					booked = a.GetResources()
+					break
+				}
+			}
+			if booked == nil {
+				t.Fatalf("%s: worker %v has no assignment for actor UID %q", phase, workerRef, actor.GetMetadata().GetUid())
+			}
+			if booked.GetCpuMillicores() != reqCPU {
+				t.Errorf("%s: booked cpu_millicores = %d, want %d", phase, booked.GetCpuMillicores(), reqCPU)
+			}
+			worker, err := clients.SubstrateAPI.GetWorker(ctx, &ateapi.GetWorkerRequest{Worker: workerRef})
+			if err != nil {
+				t.Fatalf("%s: GetWorker %v: %v", phase, workerRef, err)
+			}
+			var overhead *ateapi.RuntimeOverhead
+			if classes := worker.GetStatus().GetSandboxClasses(); len(classes) > 0 {
+				overhead = classes[0].GetDefaultRuntime().GetActorOverhead()
+			}
+			wantBookedMem := reqMemBytes + overhead.GetMemoryBytes() + wantMemBytes*overhead.GetMemoryBytesPerGib()/(1<<30)
+			if booked.GetMemoryBytes() != wantBookedMem {
+				t.Errorf("%s: booked memory_bytes = %d, want %d", phase, booked.GetMemoryBytes(), wantBookedMem)
 			}
 		}
-		if booked == nil {
-			t.Fatalf("worker %v has no assignment for actor UID %q", workerRef, actor.GetMetadata().GetUid())
-		}
-		if booked.GetCpuMillicores() != reqCPU {
-			t.Errorf("booked cpu_millicores = %d, want %d", booked.GetCpuMillicores(), reqCPU)
-		}
-		worker, err := clients.SubstrateAPI.GetWorker(ctx, &ateapi.GetWorkerRequest{Worker: workerRef})
+
+		assertSandboxAndBooking("cold boot")
+
+		suspended, err := clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: actorRef})
 		if err != nil {
-			t.Fatalf("GetWorker %v: %v", workerRef, err)
+			t.Fatalf("SuspendActor %q: %v", reqActor, err)
 		}
-		var overhead *ateapi.RuntimeOverhead
-		if classes := worker.GetStatus().GetSandboxClasses(); len(classes) > 0 {
-			overhead = classes[0].GetDefaultRuntime().GetActorOverhead()
+		if got := suspended.GetActor().GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_SUSPENDED {
+			t.Fatalf("SuspendActor %q: state %v, want %v", reqActor, got, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 		}
-		wantBookedMem := reqMemBytes + overhead.GetMemoryBytes() + wantMemBytes*overhead.GetMemoryBytesPerGib()/(1<<30)
-		if booked.GetMemoryBytes() != wantBookedMem {
-			t.Errorf("booked memory_bytes = %d, want %d", booked.GetMemoryBytes(), wantBookedMem)
+		if len(suspended.GetActor().GetStatus().GetSnapshots()) == 0 {
+			t.Fatalf("suspended actor %q has no snapshot, want one for restore", reqActor)
 		}
+		if _, err := e2e.ResumeActorAwaitCapacity(t, ctx, clients, &ateapi.ResumeActorRequest{Actor: actorRef}); err != nil {
+			t.Fatalf("ResumeActor after suspend %q: %v", reqActor, err)
+		}
+
+		assertSandboxAndBooking("restore")
 	})
 }
 
