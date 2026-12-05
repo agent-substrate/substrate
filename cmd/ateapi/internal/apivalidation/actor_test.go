@@ -637,6 +637,60 @@ func TestValidateActorUpdate(t *testing.T) {
 		})),
 		want: field.ErrorList{field.Invalid(field.NewPath("status", "snapshots").Index(0).Child("fidelity"), nil, "").WithOrigin("maximum")},
 	}, {
+		name:   "valid actor.status.snapshots.capabilities",
+		oldVal: validInput(),
+		newVal: validOutput(withStatus(func(s *ateapi.ActorStatus) {
+			s.Snapshots = []*ateapi.Snapshot{validSnapshot(func(snap *ateapi.Snapshot) {
+				snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"erofs-v1", "block-vol-v2"}}
+			})}
+		})),
+	}, {
+		name:   "empty actor.status.snapshots.capabilities",
+		oldVal: validInput(),
+		newVal: validOutput(withStatus(func(s *ateapi.ActorStatus) {
+			s.Snapshots = []*ateapi.Snapshot{validSnapshot(func(snap *ateapi.Snapshot) {
+				snap.Capabilities = &ateapi.SnapshotCapabilities{}
+			})}
+		})),
+	}, {
+		name:   "duplicate actor.status.snapshots.capabilities",
+		oldVal: validInput(),
+		newVal: validOutput(withStatus(func(s *ateapi.ActorStatus) {
+			s.Snapshots = []*ateapi.Snapshot{validSnapshot(func(snap *ateapi.Snapshot) {
+				snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"erofs-v1", "erofs-v1"}}
+			})}
+		})),
+		want: field.ErrorList{field.Duplicate(field.NewPath("status", "snapshots").Index(0).Child("capabilities", "required").Index(1), nil)},
+	}, {
+		name:   "too many actor.status.snapshots.capabilities",
+		oldVal: validInput(),
+		newVal: validOutput(withStatus(func(s *ateapi.ActorStatus) {
+			s.Snapshots = []*ateapi.Snapshot{validSnapshot(func(snap *ateapi.Snapshot) {
+				snap.Capabilities = &ateapi.SnapshotCapabilities{Required: capabilityTokens(65)}
+			})}
+		})),
+		want: field.ErrorList{field.TooMany(field.NewPath("status", "snapshots").Index(0).Child("capabilities", "required"), 65, 64).WithOrigin("maxItems")},
+	}, {
+		name:   "empty token in actor.status.snapshots.capabilities",
+		oldVal: validInput(),
+		newVal: validOutput(withStatus(func(s *ateapi.ActorStatus) {
+			s.Snapshots = []*ateapi.Snapshot{validSnapshot(func(snap *ateapi.Snapshot) {
+				snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{""}}
+			})}
+		})),
+		want: field.ErrorList{
+			field.Invalid(field.NewPath("status", "snapshots").Index(0).Child("capabilities", "required").Index(0), nil, "").WithOrigin("format=k8s-short-name"),
+		},
+	}, {
+		name:   "invalid token in actor.status.snapshots.capabilities",
+		oldVal: validInput(),
+		newVal: validOutput(withStatus(func(s *ateapi.ActorStatus) {
+			s.Snapshots = []*ateapi.Snapshot{validSnapshot(func(snap *ateapi.Snapshot) {
+				snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"Bad_Cap"}}
+			})}
+		})),
+		want: field.ErrorList{field.Invalid(field.NewPath("status", "snapshots").Index(0).Child("capabilities", "required").Index(0), nil, "").WithOrigin("format=k8s-short-name")},
+	}, {
 		// Status is written by the server, so it is not preview-gated: the
 		// volume cases below expect the same result with and without preview.
 		name:            "no volumes",
