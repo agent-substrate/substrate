@@ -324,22 +324,23 @@ func waitForQuery(t *testing.T, s *Persistence, query string, pid uint32) {
 	}
 }
 
-// TestCleanupExpiredLeases_UsesExpiresAtIndex guards against regressing to a
-// VOLATILE timestamp predicate (such as clock_timestamp()), which PostgreSQL
-// cannot evaluate as an index condition on leases_expires_at_idx, and against
-// subquery shapes (such as ctid IN (...)) that cause the outer DELETE to fall
-// back to a HashAggregate + Seq Scan instead of a Tid Scan.
+// TestCleanupExpiredLeases_UsesExpiresAtIndex guards the plan of
+// cleanupExpiredLeasesQuery: statement_timestamp() keeps the predicate
+// indexable on leases_expires_at_idx, ORDER BY expires_at avoids an inner
+// Seq Scan when expired rows exceed leaseCleanupBatch, and ctid = ANY(ARRAY(...))
+// executes the outer DELETE as a Tid Scan instead of HashAggregate + Seq Scan.
 func TestCleanupExpiredLeases_UsesExpiresAtIndex(t *testing.T) {
 	s := setupPostgresPersistence(t)
 	ctx := context.Background()
 
+	const expiredRows = leaseCleanupBatch + 500
 	if _, err := s.pool.Exec(ctx, `
 		INSERT INTO leases (key, token, expires_at)
 		SELECT 'active-' || i, 'live', statement_timestamp() + interval '1 hour'
 		FROM generate_series(1, 2000) AS i
 		UNION ALL
 		SELECT 'expired-' || i, 'old', statement_timestamp() - interval '1 minute'
-		FROM generate_series(1, 100) AS i`); err != nil {
+		FROM generate_series(1, $1) AS i`, expiredRows); err != nil {
 		t.Fatalf("seeding leases: %v", err)
 	}
 	if _, err := s.pool.Exec(ctx, `ANALYZE leases`); err != nil {

@@ -89,19 +89,15 @@ func (p *Persistence) AcquireLease(ctx context.Context, key string) (*store.Leas
 	return store.NewLease(leaseCtx, closeFn), nil
 }
 
-// cleanupExpiredLeases deletes expired lease rows and returns how many it
-// removed. Acquisition reclaims an expired row for its own key by itself, so
-// this only keeps rows for keys nobody asks for again from accumulating. It
-// runs from the maintenance loop.
-//
 // cleanupExpiredLeasesQuery deletes one batch of expired leases via
 // leases_expires_at_idx. It uses statement_timestamp() (STABLE) rather than
-// clock_timestamp() (VOLATILE), because PostgreSQL cannot use a VOLATILE
-// expression as an index condition and otherwise falls back to a full-table
-// Seq Scan. Materializing the subquery via = ANY(ARRAY(...)) instead of IN
-// avoids a HashAggregate on ctid (for which PostgreSQL has no statistics and
-// therefore falls back to a Hash Join + outer Seq Scan on medium-sized tables)
-// and lets the outer DELETE execute as a single Tid Scan.
+// clock_timestamp() (VOLATILE) because PostgreSQL cannot use a VOLATILE
+// expression as an index condition. ORDER BY expires_at keeps the inner scan
+// on the index when expired rows exceed leaseCleanupBatch. Without it,
+// PostgreSQL falls back to an inner Seq Scan. Materializing the subquery with
+// = ANY(ARRAY(...)) instead of IN avoids a HashAggregate on ctid (which lacks
+// statistics and triggers a Hash Join with an outer Seq Scan) and runs the
+// outer DELETE as a single Tid Scan.
 const cleanupExpiredLeasesQuery = `
 	DELETE FROM leases
 	WHERE ctid = ANY(ARRAY(
@@ -111,6 +107,11 @@ const cleanupExpiredLeasesQuery = `
 		LIMIT $1
 		FOR UPDATE SKIP LOCKED))`
 
+// cleanupExpiredLeases deletes expired lease rows and returns how many it
+// removed. Acquisition reclaims an expired row for its own key by itself, so
+// this only keeps rows for keys nobody asks for again from accumulating. It
+// runs from the maintenance loop.
+//
 // Rows are taken in batches with SKIP LOCKED, so a pass never waits on a
 // concurrent acquire reclaiming a row or on another replica's pass, and two
 // replicas cleaning at once delete disjoint rows. A pass keeps going while
