@@ -37,6 +37,10 @@ Both scenarios call the Substrate API through
 - For Filestore, get volume pool access for your project, as the
   [Filestore setup](manifests/backends/filestore/README.md) describes.
 
+- Use a cluster made for these benchmarks. The setup turns off the GKE
+  Filestore add-on and runs a privileged DaemonSet on every node except the
+  infra nodes.
+
 ### Get the guide
 
 Run every command from a clone of this repository:
