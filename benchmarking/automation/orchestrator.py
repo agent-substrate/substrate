@@ -541,12 +541,22 @@ def teardown_substrate() -> None:
     run_no_check(["go", "run", "./cmd/ate-setup", "delete", "ate-system"])
 
 
-def teardown_test_workloads(test_types: Iterable[str]) -> None:
+def teardown_test_workloads(test_types: Iterable[str]) -> list[str]:
+    """Delete the shared workloads if any of the types uses them, then run
+    each type's teardown_workloads hook. Returns the failures instead of
+    raising them, so the other types' teardowns and the remaining tests
+    still run."""
     types = list(test_types)
     if any(TYPES[t].USES_SHARED_WORKLOADS for t in types):
         run_no_check(["benchmarking/workloads/deploy.sh", "--delete"])
+    failures = []
     for t in types:
-        TYPES[t].teardown_workloads()
+        try:
+            TYPES[t].teardown_workloads()
+        except Exception as e:
+            print(f"Tearing down {t} workloads failed: {e}", flush=True)
+            failures.append(f"tearing down {t} workloads failed: {e}")
+    return failures
 
 
 def run_test(
@@ -735,9 +745,13 @@ def main() -> None:
             # fire that crashed mid-test (or any other process that left
             # state behind) would otherwise leak its substrate + workloads
             # into this run. All teardowns use --ignore-not-found, so
-            # this is cheap on a clean cluster.
-            teardown_test_workloads(TYPES)
+            # this is cheap on a clean cluster. A test run on a cluster the
+            # sweep couldn't clean can't be trusted, so it is skipped.
+            sweep_failures = teardown_test_workloads(TYPES)
             teardown_substrate()
+            if sweep_failures:
+                results.append((test["name"], "sweep-error", 0.0, "; ".join(["not run", *sweep_failures])))
+                continue
 
             status = "error"
             failure_msg = None
@@ -766,8 +780,14 @@ def main() -> None:
             finally:
                 # Always tear down, even if deploy or run failed, so the
                 # next test (and the next CronJob fire) starts clean.
-                teardown_test_workloads([ttype])
+                teardown_failures = teardown_test_workloads([ttype])
                 teardown_substrate()
+            # A failed teardown can leave state behind for the next test, so
+            # the test is reported as failed, with the teardown failure added
+            # to any failure it already had.
+            if teardown_failures:
+                status = "error" if status == "complete" else status
+                failure_msg = "; ".join(m for m in [failure_msg, *teardown_failures] if m)
             duration = time.time() - start_time
             results.append((test["name"], status, duration, failure_msg))
         finally:
