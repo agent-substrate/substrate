@@ -17,14 +17,19 @@ package scheduling
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"testing"
+	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/store"
+	"go.ate.dev/substrate/cmd/ateapi/internal/workercache"
 	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 )
 
 func TestSchedule(t *testing.T) {
@@ -986,5 +991,348 @@ func TestHasRoomBooksRuntimeOverhead(t *testing.T) {
 	}
 	if !s.HasRoom(roomy, constraints) {
 		t.Error("HasRoom() = false with room for the actor and its overhead, want true")
+	}
+}
+
+type staticCacheStore struct {
+	workers []*ateapi.Worker
+}
+
+func (s *staticCacheStore) WatchWorkers(context.Context) (*store.WorkerWatch, error) {
+	ch := make(chan store.WorkerEvent)
+	return store.NewWorkerWatch(ch, func() {}), nil
+}
+
+func (s *staticCacheStore) ListWorkers(context.Context, store.ListOptions) (store.ListResponse[*ateapi.Worker], error) {
+	return store.ListResponse[*ateapi.Worker]{Items: s.workers}, nil
+}
+
+func newIndexedCache(t testing.TB, workers []*ateapi.Worker) *workercache.Cache {
+	t.Helper()
+	named := make([]*ateapi.Worker, len(workers))
+	for i, w := range workers {
+		cloned := proto.Clone(w).(*ateapi.Worker)
+		if cloned.GetMetadata().GetName() == "" {
+			if cloned.Metadata == nil {
+				cloned.Metadata = &ateapi.ResourceMetadata{}
+			}
+			cloned.Metadata.Name = fmt.Sprintf("uid-%d-%s", i, cloned.GetWorkerPod())
+		}
+		named[i] = cloned
+	}
+	c := workercache.New(&staticCacheStore{workers: named}, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("workercache.Start: %v", err)
+	}
+	return c
+}
+
+type spyIndexedSource struct {
+	cache           *workercache.Cache
+	fullCalls       int
+	matchingCalls   int
+	lastNodes       []string
+	lastExactLabels [][2]string
+}
+
+func (s *spyIndexedSource) Workers() ([]*ateapi.Worker, error) {
+	s.fullCalls++
+	return s.cache.Workers()
+}
+
+func (s *spyIndexedSource) ForEachMatching(nodes []string, lbls [][2]string, fn func(*ateapi.Worker) bool) error {
+	s.matchingCalls++
+	s.lastNodes = append([]string(nil), nodes...)
+	s.lastExactLabels = append([][2]string(nil), lbls...)
+	return s.cache.ForEachMatching(nodes, lbls, fn)
+}
+
+func TestSchedule_UsesSecondaryIndexAndMatchesFullScan(t *testing.T) {
+	f := fleet{
+		worker("w-a1", "gvisor", "node-a", map[string]string{"pool": "p0", "domain": "d0"}, withCapacity(1000, 1<<30)),
+		worker("w-a2", "gvisor", "node-a", map[string]string{"pool": "p0", "domain": "d1"}, withCapacity(4000, 4<<30), withState(ateapi.WorkerState_WORKER_STATE_UNAVAILABLE)),
+		worker("w-b1", "gvisor", "node-b", map[string]string{"pool": "p0", "domain": "d0"}, withCapacity(4000, 4<<30)),
+		worker("w-b2", "gvisor", "node-b", map[string]string{"pool": "p1", "domain": "d1"}, withCapacity(4000, 4<<30)),
+		worker("w-c1", "gvisor", "node-c", map[string]string{"pool": "p0", "domain": "d1"}, withCapacity(1000, 1<<30), withState(ateapi.WorkerState_WORKER_STATE_DRAINING)),
+	}
+	mustParse := func(s string) labels.Selector {
+		t.Helper()
+		sel, err := labels.Parse(s)
+		if err != nil {
+			t.Fatalf("labels.Parse(%q): %v", s, err)
+		}
+		return sel
+	}
+
+	tests := []struct {
+		name              string
+		constraints       Constraints
+		wantPod           string
+		wantErr           error
+		wantMatchingCalls int
+		wantFullCalls     int
+	}{
+		{
+			name:              "pinned node uses index",
+			constraints:       Constraints{RequiredNodes: []string{"node-a"}},
+			wantPod:           "w-a1",
+			wantMatchingCalls: 1,
+		},
+		{
+			name: "double-equals and single-value In selectors use index",
+			constraints: Constraints{
+				TemplateSelector: mustParse("pool==p0"),
+				ActorSelector:    mustParse("domain in (d0),pool!=p1"),
+				RequiredNodes:    []string{"node-b"},
+			},
+			wantPod:           "w-b1",
+			wantMatchingCalls: 1,
+		},
+		{
+			name: "multi-value In uses full-fleet ForEachMatching without slice copy when no equality selector",
+			constraints: Constraints{
+				TemplateSelector: mustParse("pool in (p1,p2)"),
+			},
+			wantPod:           "w-b2",
+			wantMatchingCalls: 1,
+		},
+		{
+			name: "conflicting equality selectors return ErrNoCapacity via index",
+			constraints: Constraints{
+				TemplateSelector: mustParse("pool=p0"),
+				ActorSelector:    mustParse("pool=p1"),
+			},
+			wantErr:           ErrNoCapacity,
+			wantMatchingCalls: 1,
+		},
+		{
+			name: "labels.Nothing returns ErrNoCapacity",
+			constraints: Constraints{
+				TemplateSelector: labels.Nothing(),
+			},
+			wantErr:           ErrNoCapacity,
+			wantMatchingCalls: 1,
+		},
+		{
+			name: "indexed ErrDoesNotFit matches full scan",
+			constraints: Constraints{
+				RequiredNodes:    []string{"node-a"},
+				TemplateSelector: mustParse("domain=d0"),
+				Limits:           resources.CPUMemory(2000, 0),
+			},
+			wantErr:           ErrDoesNotFit,
+			wantMatchingCalls: 1,
+		},
+		{
+			name: "indexed ErrNoCapacity when UNAVAILABLE worker fits empty",
+			constraints: Constraints{
+				RequiredNodes:    []string{"node-a"},
+				TemplateSelector: mustParse("domain=d1"),
+				Limits:           resources.CPUMemory(2000, 0),
+			},
+			wantErr:           ErrNoCapacity,
+			wantMatchingCalls: 1,
+		},
+		{
+			name: "indexed missing label yields ErrNoCapacity",
+			constraints: Constraints{
+				TemplateSelector: mustParse("pool=missing"),
+			},
+			wantErr:           ErrNoCapacity,
+			wantMatchingCalls: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			spy := &spyIndexedSource{cache: newIndexedCache(t, f)}
+			sIndexed := New(spy, WithIntn(firstIntn))
+			sFull := New(f, WithIntn(firstIntn))
+
+			gotIndexed, errIndexed := sIndexed.Schedule(context.Background(), tc.constraints)
+			gotFull, errFull := sFull.Schedule(context.Background(), tc.constraints)
+
+			if tc.wantErr != nil {
+				if !errors.Is(errIndexed, tc.wantErr) {
+					t.Fatalf("indexed Schedule() err = %v, want %v", errIndexed, tc.wantErr)
+				}
+				if errors.Is(tc.wantErr, ErrDoesNotFit) != errors.Is(errIndexed, ErrDoesNotFit) {
+					t.Fatalf("indexed ErrDoesNotFit mismatch: err = %v, want %v", errIndexed, tc.wantErr)
+				}
+				if errors.Is(errFull, ErrDoesNotFit) != errors.Is(errIndexed, ErrDoesNotFit) || (errFull == nil) != (errIndexed == nil) {
+					t.Fatalf("indexed err = %v disagrees with full scan err = %v", errIndexed, errFull)
+				}
+			} else {
+				if errIndexed != nil {
+					t.Fatalf("indexed Schedule() unexpected err = %v", errIndexed)
+				}
+				if gotIndexed.Worker.GetWorkerPod() != tc.wantPod {
+					t.Fatalf("indexed Schedule() = %q, want %q", gotIndexed.Worker.GetWorkerPod(), tc.wantPod)
+				}
+				if errFull != nil || gotFull.Worker.GetWorkerPod() != tc.wantPod {
+					t.Fatalf("full scan Schedule() = (%v, %v), want %q", gotFull.Worker.GetWorkerPod(), errFull, tc.wantPod)
+				}
+			}
+
+			if spy.matchingCalls != tc.wantMatchingCalls || spy.fullCalls != tc.wantFullCalls {
+				t.Errorf("cache calls = (matching:%d, full:%d), want (matching:%d, full:%d)",
+					spy.matchingCalls, spy.fullCalls, tc.wantMatchingCalls, tc.wantFullCalls)
+			}
+		})
+	}
+}
+
+func TestSchedule_IndexedNotReadyPropagatesError(t *testing.T) {
+	mustParse := func(s string) labels.Selector {
+		t.Helper()
+		sel, err := labels.Parse(s)
+		if err != nil {
+			t.Fatalf("labels.Parse(%q): %v", s, err)
+		}
+		return sel
+	}
+
+	// Unstarted workercache.Cache is not ready; every Schedule call must
+	// propagate the readiness error instead of returning ErrNoCapacity.
+	unready := workercache.New(&staticCacheStore{}, time.Hour)
+	s := New(unready, WithIntn(firstIntn))
+
+	tests := map[string]Constraints{
+		"conflicting selectors": {
+			TemplateSelector: mustParse("pool=p0"),
+			ActorSelector:    mustParse("pool=p1"),
+		},
+		"labels.Nothing": {
+			TemplateSelector: labels.Nothing(),
+		},
+		"normal selector": {
+			TemplateSelector: mustParse("pool=p0"),
+		},
+	}
+
+	for name, constraints := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := s.Schedule(context.Background(), constraints)
+			if err == nil {
+				t.Fatal("Schedule() err = nil, want readiness error")
+			}
+			if errors.Is(err, ErrNoCapacity) {
+				t.Fatalf("Schedule() err = %v, want readiness error instead of ErrNoCapacity", err)
+			}
+		})
+	}
+}
+
+func TestExtractExactLabels_LazyAndValuesUnsorted(t *testing.T) {
+	// Empty / nil selectors must not allocate at all.
+	if got := extractExactLabels(nil, nil); got != nil {
+		t.Fatalf("extractExactLabels(nil, nil) = %v, want nil", got)
+	}
+	if got := extractExactLabels(labels.Everything(), labels.SelectorFromSet(nil)); got != nil {
+		t.Fatalf("extractExactLabels(Everything, empty) = %v, want nil", got)
+	}
+	allocs := testing.AllocsPerRun(100, func() {
+		if got := extractExactLabels(nil, labels.Everything()); got != nil {
+			t.Fatalf("unexpected %v", got)
+		}
+	})
+	if allocs != 0 {
+		t.Errorf("extractExactLabels(nil, Everything) allocs = %.1f, want 0", allocs)
+	}
+
+	// Non-equality requirements leave exactLabels nil.
+	nonEq, err := labels.Parse("pool!=p0,tier,domain in (d0,d1)")
+	if err != nil {
+		t.Fatalf("labels.Parse: %v", err)
+	}
+	if got := extractExactLabels(nonEq, nil); got != nil {
+		t.Fatalf("extractExactLabels(non-equality) = %v, want nil", got)
+	}
+
+	// Duplicate identical values in an In requirement still extract as exact.
+	dupReq, err := labels.NewRequirement("pool", selection.In, []string{"p0", "p0"})
+	if err != nil {
+		t.Fatalf("NewRequirement: %v", err)
+	}
+	dupSel := labels.NewSelector().Add(*dupReq)
+	got := extractExactLabels(dupSel, labels.SelectorFromSet(labels.Set{"pool": "p0", "domain": "d0"}))
+	if len(got) != 2 {
+		t.Fatalf("extractExactLabels(dupIn + actor) = %v, want 2 entries", got)
+	}
+
+	// Conflicting values for the same key are both retained for ForEachMatching.
+	conflict := extractExactLabels(
+		labels.SelectorFromSet(labels.Set{"pool": "p0"}),
+		labels.SelectorFromSet(labels.Set{"pool": "p1"}),
+	)
+	if len(conflict) != 2 {
+		t.Fatalf("extractExactLabels(conflict) = %v, want 2 entries", conflict)
+	}
+}
+
+type watchableCacheStore struct {
+	workers []*ateapi.Worker
+	ch      chan store.WorkerEvent
+}
+
+func (s *watchableCacheStore) WatchWorkers(context.Context) (*store.WorkerWatch, error) {
+	return store.NewWorkerWatch(s.ch, func() {}), nil
+}
+
+func (s *watchableCacheStore) ListWorkers(context.Context, store.ListOptions) (store.ListResponse[*ateapi.Worker], error) {
+	return store.ListResponse[*ateapi.Worker]{Items: s.workers}, nil
+}
+
+func TestSchedule_IndexedSeesLiveStatusUpdates(t *testing.T) {
+	w1 := worker("w-1", "gvisor", "node-a", map[string]string{"pool": "p0"}, withMaxActors(1))
+	w1.Metadata = &ateapi.ResourceMetadata{Name: "uid-w-1", Version: 1}
+	w2 := worker("w-2", "gvisor", "node-a", map[string]string{"pool": "p0"}, withMaxActors(1), assigned("demo", "a1"))
+	w2.Metadata = &ateapi.ResourceMetadata{Name: "uid-w-2", Version: 1}
+
+	st := &watchableCacheStore{
+		workers: []*ateapi.Worker{w1, w2},
+		ch:      make(chan store.WorkerEvent, 4),
+	}
+	c := workercache.New(st, time.Hour)
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	if err := c.Start(ctx); err != nil {
+		t.Fatalf("workercache.Start: %v", err)
+	}
+
+	s := New(c, WithIntn(firstIntn))
+	constraints := Constraints{
+		RequiredNodes:    []string{"node-a"},
+		TemplateSelector: labels.SelectorFromSet(labels.Set{"pool": "p0"}),
+	}
+
+	got, err := s.Schedule(ctx, constraints)
+	if err != nil {
+		t.Fatalf("initial Schedule: %v", err)
+	}
+	if got.Worker.GetWorkerPod() != "w-1" {
+		t.Fatalf("initial Schedule = %q, want w-1", got.Worker.GetWorkerPod())
+	}
+
+	// Flip capacities via status-only updates (same node and labels).
+	w1Full := worker("w-1", "gvisor", "node-a", map[string]string{"pool": "p0"}, withMaxActors(1), assigned("demo", "a2"))
+	w1Full.Metadata = &ateapi.ResourceMetadata{Name: "uid-w-1", Version: 2}
+	w2Free := worker("w-2", "gvisor", "node-a", map[string]string{"pool": "p0"}, withMaxActors(1))
+	w2Free.Metadata = &ateapi.ResourceMetadata{Name: "uid-w-2", Version: 2}
+	st.ch <- store.WorkerEvent{Type: store.WorkerEventUpdated, Worker: w1Full}
+	st.ch <- store.WorkerEvent{Type: store.WorkerEventUpdated, Worker: w2Free}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		got, err = s.Schedule(ctx, constraints)
+		if err == nil && got.Worker.GetWorkerPod() == "w-2" {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Schedule after status-only update = (%v, %v), want w-2", got.Worker.GetWorkerPod(), err)
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 }

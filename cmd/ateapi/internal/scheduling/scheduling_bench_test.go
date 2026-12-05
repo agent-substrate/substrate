@@ -273,3 +273,93 @@ func BenchmarkSchedule(b *testing.B) {
 		}
 	}
 }
+
+// BenchmarkScheduleWithCache compares scheduling backed by workercache.Cache
+// (using its node and label secondary indices) for pinned resumes and
+// label-partitioned pools at production fleet sizes.
+func BenchmarkScheduleWithCache(b *testing.B) {
+	for _, n := range []int{1000, 10000, 60000} {
+		// Pinned resume: 4 workers on the target node out of n workers.
+		pinnedFleet := benchFleet(n, benchFleetOpts{oldOnNode: benchPinnedNode(n)})
+		pinnedCache := newIndexedCache(b, pinnedFleet)
+		pinnedSched := New(pinnedCache)
+		pinnedConstraints := benchConstraints(benchScenarios[len(benchScenarios)-1], n)
+		b.Run(fmt.Sprintf("pinned/n=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := scheduleResume(context.Background(), pinnedSched, pinnedConstraints); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+
+		// Label-partitioned cold boot: every worker has workload=sandbox, pool=p0,
+		// and a narrow shard label domain=d-<i/16> (16 workers per bucket).
+		shardedFleet := benchFleet(n, benchFleetOpts{})
+		for i, w := range shardedFleet {
+			w.Labels["domain"] = fmt.Sprintf("d-%d", i/16)
+		}
+		shardedCache := newIndexedCache(b, shardedFleet)
+		shardedSched := New(shardedCache)
+		shardedConstraints := Constraints{
+			TemplateSelector: labels.SelectorFromSet(labels.Set{"workload": "sandbox", "pool": "p0"}),
+			ActorSelector:    labels.SelectorFromSet(labels.Set{"domain": fmt.Sprintf("d-%d", (n/2)/16)}),
+			Limits:           &ateapi.Resources{CpuMillicores: 500, MemoryBytes: benchGiB},
+		}
+		b.Run(fmt.Sprintf("label-narrow/n=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := shardedSched.Schedule(context.Background(), shardedConstraints); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+
+		// Pinned node with empty selectors: exercises lazy exactLabels allocation.
+		emptySelConstraints := Constraints{
+			RequiredNodes: []string{benchPinnedNode(n)},
+			Limits:        &ateapi.Resources{CpuMillicores: 500, MemoryBytes: benchGiB},
+		}
+		b.Run(fmt.Sprintf("pinned-empty-selectors/n=%d", n), func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := pinnedSched.Schedule(context.Background(), emptySelConstraints); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
+// BenchmarkExtractExactLabels measures selector extraction allocations for
+// empty, single-label, and multi-label selectors.
+func BenchmarkExtractExactLabels(b *testing.B) {
+	singleSel := labels.SelectorFromSet(labels.Set{"workload": "sandbox"})
+	multiTmpl := labels.SelectorFromSet(labels.Set{"workload": "sandbox", "pool": "p0"})
+	multiActor := labels.SelectorFromSet(labels.Set{"domain": "d-42"})
+
+	b.Run("empty", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if got := extractExactLabels(nil, labels.Everything()); len(got) != 0 {
+				b.Fatalf("extractExactLabels() = %v", got)
+			}
+		}
+	})
+	b.Run("single-label", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if got := extractExactLabels(singleSel, nil); len(got) != 1 {
+				b.Fatalf("extractExactLabels() = %v", got)
+			}
+		}
+	})
+	b.Run("multi-label", func(b *testing.B) {
+		b.ReportAllocs()
+		for b.Loop() {
+			if got := extractExactLabels(multiTmpl, multiActor); len(got) != 3 {
+				b.Fatalf("extractExactLabels() = %v", got)
+			}
+		}
+	})
+}
