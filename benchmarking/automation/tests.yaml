@@ -233,6 +233,8 @@
 #                     label. Without storageClass the StorageClass must
 #                     exist.
 #   csiDriverConfig   Optional. CSIDriverConfig manifest, like storageClass.
+#                     The test fails early if the cluster lacks its CSI
+#                     driver.
 #   csiController     Optional. <namespace>/<deployment> of the CSI
 #                     controller, pinned to the ate-system-infra nodes for
 #                     the test. The benchmarking.ate.dev/csi-pin annotation
@@ -888,12 +890,13 @@ tests:
       - "50:2m@20,50:2m@50"
   # Storage benchmark examples, commented out because every CronJob fire runs
   # each entry and not every target cluster has a CSI driver. Uncomment them
-  # for a target cluster that has the StorageClass. One worker node, with the
-  # control plane cordoned off it.
+  # for a target cluster with the CSI driver installed, volume pool access and
+  # the read ahead tuning. One worker node, with the control plane cordoned
+  # off it.
   # - name: storage_latency_gvisor
   #   type: wakestorm
   #   description: "Storage latency: one actor with an external volume through 30 lifecycle cycles, gvisor"
-  #   targetCluster: dev
+  #   targetCluster: storage
   #   duration: 1h
   #   scenario: latency
   #   storageClassName: filestore-nfs
@@ -905,7 +908,7 @@ tests:
   # - name: storage_density_gvisor
   #   type: wakestorm
   #   description: "Storage density: actors with external volumes added in steps until one fails to start, up to 1000, gvisor"
-  #   targetCluster: dev
+  #   targetCluster: storage
   #   duration: 3h
   #   scenario: density
   #   maxActors: 1000
