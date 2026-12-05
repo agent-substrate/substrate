@@ -341,24 +341,24 @@ func BenchmarkExtractExactLabels(b *testing.B) {
 	b.Run("empty", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if got, ok := extractExactLabels(nil, labels.Everything()); !ok || len(got) != 0 {
-				b.Fatalf("extractExactLabels() = (%v, %v)", got, ok)
+			if got := extractExactLabels(nil, labels.Everything()); len(got) != 0 {
+				b.Fatalf("extractExactLabels() = %v", got)
 			}
 		}
 	})
 	b.Run("single-label", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if got, ok := extractExactLabels(singleSel, nil); !ok || len(got) != 1 {
-				b.Fatalf("extractExactLabels() = (%v, %v)", got, ok)
+			if got := extractExactLabels(singleSel, nil); len(got) != 1 {
+				b.Fatalf("extractExactLabels() = %v", got)
 			}
 		}
 	})
 	b.Run("multi-label", func(b *testing.B) {
 		b.ReportAllocs()
 		for b.Loop() {
-			if got, ok := extractExactLabels(multiTmpl, multiActor); !ok || len(got) != 3 {
-				b.Fatalf("extractExactLabels() = (%v, %v)", got, ok)
+			if got := extractExactLabels(multiTmpl, multiActor); len(got) != 3 {
+				b.Fatalf("extractExactLabels() = %v", got)
 			}
 		}
 	})

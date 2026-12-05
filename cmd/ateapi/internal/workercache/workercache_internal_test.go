@@ -64,14 +64,14 @@ func TestCache_StatusOnlyUpdatesPreserveBucketSnapshots(t *testing.T) {
 	if err := c.ForEachMatching(nil, nil, func(*ateapi.Worker) bool { return true }); err != nil {
 		t.Fatalf("ForEachMatching(all): %v", err)
 	}
-	if err := c.ForEachByNode("node-a", func(*ateapi.Worker) bool { return true }); err != nil {
-		t.Fatalf("ForEachByNode: %v", err)
+	if err := c.ForEachMatching([]string{"node-a"}, nil, func(*ateapi.Worker) bool { return true }); err != nil {
+		t.Fatalf("ForEachMatching(node-a): %v", err)
 	}
-	if err := c.ForEachByLabel("pool", "p0", func(*ateapi.Worker) bool { return true }); err != nil {
-		t.Fatalf("ForEachByLabel(pool): %v", err)
+	if err := c.ForEachMatching(nil, [][2]string{{"pool", "p0"}}, func(*ateapi.Worker) bool { return true }); err != nil {
+		t.Fatalf("ForEachMatching(pool): %v", err)
 	}
-	if err := c.ForEachByLabel("domain", "d0", func(*ateapi.Worker) bool { return true }); err != nil {
-		t.Fatalf("ForEachByLabel(domain): %v", err)
+	if err := c.ForEachMatching(nil, [][2]string{{"domain", "d0"}}, func(*ateapi.Worker) bool { return true }); err != nil {
+		t.Fatalf("ForEachMatching(domain): %v", err)
 	}
 
 	c.mu.RLock()
@@ -142,8 +142,8 @@ func TestCache_StatusOnlyUpdatesPreserveBucketSnapshots(t *testing.T) {
 	c.mu.RUnlock()
 
 	// Node move: pool=p0 and domain=d2 must stay intact while node buckets update.
-	if err := c.ForEachByLabel("domain", "d2", func(*ateapi.Worker) bool { return true }); err != nil {
-		t.Fatalf("ForEachByLabel(d2): %v", err)
+	if err := c.ForEachMatching(nil, [][2]string{{"domain", "d2"}}, func(*ateapi.Worker) bool { return true }); err != nil {
+		t.Fatalf("ForEachMatching(d2): %v", err)
 	}
 	c.mu.RLock()
 	domainD2Snap := c.byLabel[labelKey{key: "domain", value: "d2"}].snapshot.Load()
@@ -166,6 +166,26 @@ func TestCache_StatusOnlyUpdatesPreserveBucketSnapshots(t *testing.T) {
 		t.Errorf("expected node-c bucket with 1 member after node move")
 	}
 	c.mu.RUnlock()
+}
+
+func TestCache_MatchingSlotsLocked_LabelWinsTieAgainstMultipleNodes(t *testing.T) {
+	// 3 workers total: node-a (1) + node-b (1) = 2 ties domain=d0 (2).
+	w1 := testWorker("w1", 1, "node-a", map[string]string{"domain": "d0"}, 0)
+	w2 := testWorker("w2", 1, "node-b", map[string]string{"domain": "d0"}, 0)
+	w3 := testWorker("w3", 1, "node-c", map[string]string{"domain": "d1"}, 0)
+	c := New(&staticStore{workers: []*ateapi.Worker{w1, w2, w3}}, time.Hour)
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	var buf [8][]*workerSlot
+	c.mu.RLock()
+	single, nodeBuckets := c.matchingSlotsLocked([]string{"node-a", "node-b"}, [][2]string{{"domain", "d0"}}, buf[:0])
+	c.mu.RUnlock()
+
+	if len(single) != 2 || len(nodeBuckets) != 0 {
+		t.Fatalf("matchingSlotsLocked tie = (single=%d, nodeBuckets=%d), want (2, 0)", len(single), len(nodeBuckets))
+	}
 }
 
 // BenchmarkForEachMatching_UnderStatusChurn interleaves status-only updates

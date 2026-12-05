@@ -13,10 +13,9 @@
 // limitations under the License.
 
 // Package workercache maintains an in-memory view of all workers, kept current
-// via store.Interface.WatchWorkers. It exposes Workers() as well as secondary
-// indices by node and label (WorkersByNode, WorkersByLabel, WorkersMatching,
-// ForEachByNode, ForEachByLabel, ForEachMatching) for fast narrowed reads
-// during actor scheduling.
+// via store.Interface.WatchWorkers. It exposes Workers() and ForEachMatching()
+// backed by secondary indices on node and label for fast narrowed reads during
+// actor scheduling.
 package workercache
 
 import (
@@ -219,110 +218,6 @@ func (c *Cache) Workers() ([]*ateapi.Worker, error) {
 	return out, nil
 }
 
-// WorkersByNode returns a snapshot of all currently known workers on node.
-// The returned slice and its elements must not be modified by the caller.
-func (c *Cache) WorkersByNode(node string) ([]*ateapi.Worker, error) {
-	if !c.ready.Load() {
-		return nil, fmt.Errorf("worker cache not ready")
-	}
-	if node == "" {
-		return nil, nil
-	}
-	c.mu.RLock()
-	var slots []*workerSlot
-	if b := c.byNode[node]; b != nil {
-		slots = b.slots()
-	}
-	c.mu.RUnlock()
-	if len(slots) == 0 {
-		return nil, nil
-	}
-	out := make([]*ateapi.Worker, 0, len(slots))
-	for _, slot := range slots {
-		if w := slot.worker.Load(); w.GetNodeName() == node {
-			out = append(out, w)
-		}
-	}
-	return out, nil
-}
-
-// ForEachByNode invokes fn for each worker currently indexed on node, stopping
-// early if fn returns false. The cache read lock is released before fn is
-// called; each worker pointer is loaded atomically from its stable slot.
-func (c *Cache) ForEachByNode(node string, fn func(*ateapi.Worker) bool) error {
-	if !c.ready.Load() {
-		return fmt.Errorf("worker cache not ready")
-	}
-	if node == "" {
-		return nil
-	}
-	c.mu.RLock()
-	var slots []*workerSlot
-	if b := c.byNode[node]; b != nil {
-		slots = b.slots()
-	}
-	c.mu.RUnlock()
-	for _, slot := range slots {
-		if w := slot.worker.Load(); w.GetNodeName() == node {
-			if !fn(w) {
-				return nil
-			}
-		}
-	}
-	return nil
-}
-
-// WorkersByLabel returns a snapshot of all currently known workers carrying
-// label key=value. The returned slice and its elements must not be modified by
-// the caller.
-func (c *Cache) WorkersByLabel(key, value string) ([]*ateapi.Worker, error) {
-	if !c.ready.Load() {
-		return nil, fmt.Errorf("worker cache not ready")
-	}
-	c.mu.RLock()
-	var slots []*workerSlot
-	if b := c.byLabel[labelKey{key: key, value: value}]; b != nil {
-		slots = b.slots()
-	}
-	c.mu.RUnlock()
-	if len(slots) == 0 {
-		return nil, nil
-	}
-	out := make([]*ateapi.Worker, 0, len(slots))
-	for _, slot := range slots {
-		w := slot.worker.Load()
-		if v, ok := w.GetLabels()[key]; ok && v == value {
-			out = append(out, w)
-		}
-	}
-	return out, nil
-}
-
-// ForEachByLabel invokes fn for each worker currently carrying label
-// key=value, stopping early if fn returns false. The cache read lock is
-// released before fn is called; each worker pointer is loaded atomically from
-// its stable slot.
-func (c *Cache) ForEachByLabel(key, value string, fn func(*ateapi.Worker) bool) error {
-	if !c.ready.Load() {
-		return fmt.Errorf("worker cache not ready")
-	}
-	c.mu.RLock()
-	var slots []*workerSlot
-	if b := c.byLabel[labelKey{key: key, value: value}]; b != nil {
-		slots = b.slots()
-	}
-	c.mu.RUnlock()
-	for _, slot := range slots {
-		w := slot.worker.Load()
-		if v, ok := w.GetLabels()[key]; ok && v == value {
-			if !fn(w) {
-				return nil
-			}
-		}
-	}
-	return nil
-}
-
 // matchingSlotsLocked selects the narrowest matching slot slice(s) while the
 // caller holds c.mu (RLock or Lock). Either single or nodeBuckets (or neither,
 // when any required filter is empty) is populated.
@@ -370,7 +265,7 @@ func (c *Cache) matchingSlotsLocked(requiredNodes []string, requiredLabels [][2]
 		if b == nil || len(b.members) == 0 {
 			return nil, nil
 		}
-		if len(b.members) < bestCount || (bestBucket == nil && !useNodes && len(b.members) == bestCount) {
+		if len(b.members) < bestCount || (bestBucket == nil && len(b.members) == bestCount) {
 			bestCount = len(b.members)
 			bestBucket = b
 			useNodes = false
@@ -398,20 +293,26 @@ func (c *Cache) matchingSlotsLocked(requiredNodes []string, requiredLabels [][2]
 // index matching requiredNodes and requiredLabels (or the full fleet when no
 // filter narrows it), stopping early if fn returns false.
 //
-// Every worker whose NodeName is in requiredNodes (when non-empty) and whose
-// labels contain every (key, value) pair in requiredLabels is guaranteed to be
-// visited. Because only the single narrowest index is consulted, fn may also
-// see workers that fail other requirements; callers must still evaluate their
-// full constraints.
+// Every worker matching requiredNodes (when non-empty) and every (key, value)
+// pair in requiredLabels at the time the read lock is held is visited unless fn
+// stops early. Because only the narrowest index is consulted, and because each
+// worker pointer is loaded from its slot after releasing the read lock, fn may
+// see workers that fail other requirements or whose node or labels changed
+// concurrently. Callers must still evaluate their full constraints.
 //
-// If any required filter matches zero workers, ForEachMatching returns nil
-// without invoking fn. Bucket membership is snapshotted under the cache read
-// lock, which is released before fn is called, and each worker pointer is
-// loaded atomically from its stable per-worker slot so status-only updates
-// never invalidate bucket snapshots.
+// If any required filter matches zero workers or requiredLabels contains
+// conflicting values for the same key, ForEachMatching returns nil without
+// invoking fn. Returns an error if the cache is not ready.
 func (c *Cache) ForEachMatching(requiredNodes []string, requiredLabels [][2]string, fn func(*ateapi.Worker) bool) error {
 	if !c.ready.Load() {
 		return fmt.Errorf("worker cache not ready")
+	}
+	for i, kv := range requiredLabels {
+		for _, prev := range requiredLabels[:i] {
+			if prev[0] == kv[0] && prev[1] != kv[1] {
+				return nil
+			}
+		}
 	}
 	var nodeBucketsBuf [8][]*workerSlot
 	c.mu.RLock()
@@ -431,50 +332,6 @@ func (c *Cache) ForEachMatching(requiredNodes []string, requiredLabels [][2]stri
 		}
 	}
 	return nil
-}
-
-// WorkersMatching returns a snapshot of cached workers narrowed by the smallest
-// secondary index matching requiredNodes and requiredLabels.
-//
-// Every worker whose NodeName is in requiredNodes (when non-empty) and whose
-// labels contain every (key, value) pair in requiredLabels is guaranteed to be
-// present in the returned slice. Because only the single narrowest index is
-// consulted, the returned slice may still contain workers that fail other
-// requirements; callers must still evaluate their full constraints.
-//
-// If any required filter matches zero workers, WorkersMatching returns nil, nil
-// without scanning the fleet. The returned slice and its elements must not be
-// modified by the caller.
-func (c *Cache) WorkersMatching(requiredNodes []string, requiredLabels [][2]string) ([]*ateapi.Worker, error) {
-	if !c.ready.Load() {
-		return nil, fmt.Errorf("worker cache not ready")
-	}
-	var nodeBucketsBuf [8][]*workerSlot
-	c.mu.RLock()
-	single, nodeBuckets := c.matchingSlotsLocked(requiredNodes, requiredLabels, nodeBucketsBuf[:0])
-	c.mu.RUnlock()
-
-	if len(single) > 0 {
-		out := make([]*ateapi.Worker, len(single))
-		for i, slot := range single {
-			out[i] = slot.worker.Load()
-		}
-		return out, nil
-	}
-	if len(nodeBuckets) == 0 {
-		return nil, nil
-	}
-	total := 0
-	for _, slots := range nodeBuckets {
-		total += len(slots)
-	}
-	out := make([]*ateapi.Worker, 0, total)
-	for _, slots := range nodeBuckets {
-		for _, slot := range slots {
-			out = append(out, slot.worker.Load())
-		}
-	}
-	return out, nil
 }
 
 // Worker returns the worker with the given name.

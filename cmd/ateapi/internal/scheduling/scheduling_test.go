@@ -1099,12 +1099,13 @@ func TestSchedule_UsesSecondaryIndexAndMatchesFullScan(t *testing.T) {
 			wantMatchingCalls: 1,
 		},
 		{
-			name: "conflicting equality selectors short-circuit without cache lookup",
+			name: "conflicting equality selectors return ErrNoCapacity via index",
 			constraints: Constraints{
 				TemplateSelector: mustParse("pool=p0"),
 				ActorSelector:    mustParse("pool=p1"),
 			},
-			wantErr: ErrNoCapacity,
+			wantErr:           ErrNoCapacity,
+			wantMatchingCalls: 1,
 		},
 		{
 			name: "labels.Nothing returns ErrNoCapacity",
@@ -1183,18 +1184,58 @@ func TestSchedule_UsesSecondaryIndexAndMatchesFullScan(t *testing.T) {
 	}
 }
 
+func TestSchedule_IndexedNotReadyPropagatesError(t *testing.T) {
+	mustParse := func(s string) labels.Selector {
+		t.Helper()
+		sel, err := labels.Parse(s)
+		if err != nil {
+			t.Fatalf("labels.Parse(%q): %v", s, err)
+		}
+		return sel
+	}
+
+	// Unstarted workercache.Cache is not ready; every Schedule call must
+	// propagate the readiness error instead of returning ErrNoCapacity.
+	unready := workercache.New(&staticCacheStore{}, time.Hour)
+	s := New(unready, WithIntn(firstIntn))
+
+	tests := map[string]Constraints{
+		"conflicting selectors": {
+			TemplateSelector: mustParse("pool=p0"),
+			ActorSelector:    mustParse("pool=p1"),
+		},
+		"labels.Nothing": {
+			TemplateSelector: labels.Nothing(),
+		},
+		"normal selector": {
+			TemplateSelector: mustParse("pool=p0"),
+		},
+	}
+
+	for name, constraints := range tests {
+		t.Run(name, func(t *testing.T) {
+			_, err := s.Schedule(context.Background(), constraints)
+			if err == nil {
+				t.Fatal("Schedule() err = nil, want readiness error")
+			}
+			if errors.Is(err, ErrNoCapacity) {
+				t.Fatalf("Schedule() err = %v, want readiness error instead of ErrNoCapacity", err)
+			}
+		})
+	}
+}
+
 func TestExtractExactLabels_LazyAndValuesUnsorted(t *testing.T) {
 	// Empty / nil selectors must not allocate at all.
-	if got, ok := extractExactLabels(nil, nil); !ok || got != nil {
-		t.Fatalf("extractExactLabels(nil, nil) = (%v, %v), want (nil, true)", got, ok)
+	if got := extractExactLabels(nil, nil); got != nil {
+		t.Fatalf("extractExactLabels(nil, nil) = %v, want nil", got)
 	}
-	if got, ok := extractExactLabels(labels.Everything(), labels.SelectorFromSet(nil)); !ok || got != nil {
-		t.Fatalf("extractExactLabels(Everything, empty) = (%v, %v), want (nil, true)", got, ok)
+	if got := extractExactLabels(labels.Everything(), labels.SelectorFromSet(nil)); got != nil {
+		t.Fatalf("extractExactLabels(Everything, empty) = %v, want nil", got)
 	}
 	allocs := testing.AllocsPerRun(100, func() {
-		got, ok := extractExactLabels(nil, labels.Everything())
-		if !ok || got != nil {
-			t.Fatalf("unexpected (%v, %v)", got, ok)
+		if got := extractExactLabels(nil, labels.Everything()); got != nil {
+			t.Fatalf("unexpected %v", got)
 		}
 	})
 	if allocs != 0 {
@@ -1206,8 +1247,8 @@ func TestExtractExactLabels_LazyAndValuesUnsorted(t *testing.T) {
 	if err != nil {
 		t.Fatalf("labels.Parse: %v", err)
 	}
-	if got, ok := extractExactLabels(nonEq, nil); !ok || got != nil {
-		t.Fatalf("extractExactLabels(non-equality) = (%v, %v), want (nil, true)", got, ok)
+	if got := extractExactLabels(nonEq, nil); got != nil {
+		t.Fatalf("extractExactLabels(non-equality) = %v, want nil", got)
 	}
 
 	// Duplicate identical values in an In requirement still extract as exact.
@@ -1216,17 +1257,18 @@ func TestExtractExactLabels_LazyAndValuesUnsorted(t *testing.T) {
 		t.Fatalf("NewRequirement: %v", err)
 	}
 	dupSel := labels.NewSelector().Add(*dupReq)
-	got, ok := extractExactLabels(dupSel, labels.SelectorFromSet(labels.Set{"pool": "p0", "domain": "d0"}))
-	if !ok || len(got) != 2 {
-		t.Fatalf("extractExactLabels(dupIn + actor) = (%v, %v), want 2 entries", got, ok)
+	got := extractExactLabels(dupSel, labels.SelectorFromSet(labels.Set{"pool": "p0", "domain": "d0"}))
+	if len(got) != 2 {
+		t.Fatalf("extractExactLabels(dupIn + actor) = %v, want 2 entries", got)
 	}
 
-	// Conflicting requirements across template and actor selectors report false.
-	if got, ok := extractExactLabels(
+	// Conflicting values for the same key are both retained for ForEachMatching.
+	conflict := extractExactLabels(
 		labels.SelectorFromSet(labels.Set{"pool": "p0"}),
 		labels.SelectorFromSet(labels.Set{"pool": "p1"}),
-	); ok || got != nil {
-		t.Fatalf("extractExactLabels(conflict) = (%v, %v), want (nil, false)", got, ok)
+	)
+	if len(conflict) != 2 {
+		t.Fatalf("extractExactLabels(conflict) = %v, want 2 entries", conflict)
 	}
 }
 

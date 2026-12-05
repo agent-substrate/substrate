@@ -180,10 +180,7 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 }
 
 func (s *scheduler) scheduleIndexed(idx indexedWorkerSource, constraints Constraints) (Placement, error) {
-	exactLabels, satisfiable := extractExactLabels(constraints.TemplateSelector, constraints.ActorSelector)
-	if !satisfiable {
-		return Placement{}, ErrNoCapacity
-	}
+	exactLabels := extractExactLabels(constraints.TemplateSelector, constraints.ActorSelector)
 	var state struct {
 		schedulePass
 		candBuf [8]candidate
@@ -289,31 +286,27 @@ func (p *schedulePass) consider(worker *ateapi.Worker) bool {
 
 // extractExactLabels extracts exact k=v equality requirements from templateSel
 // and actorSel, allocating lazily only when at least one exact requirement is
-// present. It reports false when the selectors impose conflicting values for
-// the same key.
-func extractExactLabels(templateSel, actorSel labels.Selector) ([][2]string, bool) {
+// present. Conflicting values for the same key are both kept so ForEachMatching
+// checks readiness before short-circuiting.
+func extractExactLabels(templateSel, actorSel labels.Selector) [][2]string {
 	extraCap := 0
 	if actorSel != nil && !actorSel.Empty() {
 		extraCap = 1
 	}
-	exactLabels, satisfiable := appendExactLabels(nil, templateSel, extraCap)
-	if !satisfiable {
-		return nil, false
-	}
+	exactLabels := appendExactLabels(nil, templateSel, extraCap)
 	return appendExactLabels(exactLabels, actorSel, 0)
 }
 
 // appendExactLabels extracts exact k=v equality requirements from sel and
 // appends them to dst, allocating dst lazily only when an exact requirement is
-// found. It reports false when sel introduces a value conflict with a
-// requirement already in dst, making the combined selector unsatisfiable.
-func appendExactLabels(dst [][2]string, sel labels.Selector, extraCap int) ([][2]string, bool) {
+// found.
+func appendExactLabels(dst [][2]string, sel labels.Selector, extraCap int) [][2]string {
 	if sel == nil || sel.Empty() {
-		return dst, true
+		return dst
 	}
 	reqs, selectable := sel.Requirements()
 	if !selectable {
-		return dst, true
+		return dst
 	}
 	for i := range reqs {
 		req := &reqs[i]
@@ -340,10 +333,7 @@ func appendExactLabels(dst [][2]string, sel labels.Selector, extraCap int) ([][2
 		key := req.Key()
 		dup := false
 		for _, existing := range dst {
-			if existing[0] == key {
-				if existing[1] != val {
-					return nil, false
-				}
+			if existing[0] == key && existing[1] == val {
 				dup = true
 				break
 			}
@@ -355,7 +345,7 @@ func appendExactLabels(dst [][2]string, sel labels.Selector, extraCap int) ([][2
 			dst = append(dst, [2]string{key, val})
 		}
 	}
-	return dst, true
+	return dst
 }
 
 // candidate pairs an eligible worker with its cached compute utilization.
