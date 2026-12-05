@@ -23,6 +23,7 @@ package preview
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 
@@ -49,12 +50,13 @@ type DocLink struct {
 // GateInfo describes a declared preview gate for runtime handling and
 // generated documentation.
 type GateInfo struct {
+	// Name is the gate's identifier, populated by KnownGates.
 	Name Gate
-	// IntroducedIn is the minor release (X.Y) that introduced this gate.
+	// IntroducedIn is the minor release (vX.Y) that introduced this gate.
 	IntroducedIn string
-	// DefaultedIn is the minor release (X.Y) in which the feature became
-	// default-on, or empty while the feature is still in preview.
-	DefaultedIn string
+	// GraduatedIn is the minor release (vX.Y) in which the feature graduated
+	// to default-on, or empty while the feature is still in preview.
+	GraduatedIn string
 	// ClientOptIn reports whether clients must opt in via the preview header.
 	ClientOptIn bool
 	Description string
@@ -90,22 +92,20 @@ const (
 // All is the pseudo-gate name that enables every known gate.
 const All = "ALL"
 
-// realGateInfos lists all declared preview gates, sorted alphabetically by
-// Name. Run hack/update/codegen.sh after changing this list to update
+// realGates maps all declared preview gates to their metadata. Run
+// hack/update/codegen.sh after changing this map to update
 // docs/reference/preview-gates.md.
-var realGateInfos = []GateInfo{
-	{
-		Name:         GateActorIPv6,
-		IntroducedIn: "1.1",
+var realGates = map[Gate]GateInfo{
+	GateActorIPv6: {
+		IntroducedIn: "v1.1",
 		Description: "Adds IPv6 to actor networks on workers whose Pods have an IPv6 address (required on IPv6-only clusters). " +
 			"Actor networks retain their private IPv4 link for ingress, DNS, and wakeup probes, so applications must listen on IPv4 or a dual-stack socket.",
 		Docs: []DocLink{
 			{Title: "Egress Traffic", Path: "../guides/egress-traffic.md"},
 		},
 	},
-	{
-		Name:         GateEgressClientCertificates,
-		IntroducedIn: "1.1",
+	GateEgressClientCertificates: {
+		IntroducedIn: "v1.1",
 		ClientOptIn:  true,
 		Description:  "Enables HTTPS upstream client certificates and certificate-bound actor JWTs (`tls_effects`, `MintActorCertificate`, and `client_certificate_sha256` on `MintActorJwt`).",
 		Docs: []DocLink{
@@ -113,9 +113,8 @@ var realGateInfos = []GateInfo{
 			{Title: "Actor JWTs", Path: "../guides/actor-jwts.md"},
 		},
 	},
-	{
-		Name:         GateExternalVolumes,
-		IntroducedIn: "0.6",
+	GateExternalVolumes: {
+		IntroducedIn: "v1.0",
 		ClientOptIn:  true,
 		Description:  "Integrates Agent Substrate with Container Storage Interface (CSI) drivers to dynamically provision per-actor external volumes whose state persists across suspends and resumes.",
 		Docs: []DocLink{
@@ -123,27 +122,24 @@ var realGateInfos = []GateInfo{
 			{Title: "Deploying CSI Drivers", Path: "../guides/csi-deployment.md"},
 		},
 	},
-	{
-		Name:         GateGoldenEgressPolicy,
-		IntroducedIn: "0.6",
+	GateGoldenEgressPolicy: {
+		IntroducedIn: "v1.0",
 		ClientOptIn:  true,
 		Description:  "Lets an `ActorTemplate` define outbound network rules (`golden_egress_policy`) for the temporary golden actor while building its golden snapshot, without granting that network access to actors at runtime.",
 		Docs: []DocLink{
 			{Title: "Golden Egress Policy", Path: "api-guide.md#golden-egress-policy-goldenegresspolicy"},
 		},
 	},
-	{
-		Name:         GateIngressCache,
-		IntroducedIn: "1.1",
+	GateIngressCache: {
+		IntroducedIn: "v1.1",
 		Description: "Caches `<atespace>/<actor>` to worker IP bindings in `atenet-router` (`--atenet-dataplane=envoy`) so bodiless HTTP requests to warm actors bypass `ext_proc`, " +
 			"lowering ingress latency and reducing `ResumeActor` load on `ate-api-server`.",
 		Docs: []DocLink{
 			{Title: "Envoy Substrate Ingress Cache", Path: "../../cmd/dataplane/envoy/dynamic-modules/ingress-cache/README.md"},
 		},
 	},
-	{
-		Name:         GatePerTemplateSnapshotLocation,
-		IntroducedIn: "0.6",
+	GatePerTemplateSnapshotLocation: {
+		IntroducedIn: "v1.0",
 		ClientOptIn:  true,
 		Description:  "Lets each `ActorTemplate` store actor snapshots under its own object-storage URI prefix (`snapshot_config.storage_location`) instead of `ate-api-server`'s cluster-wide `--snapshot-location`.",
 		Docs: []DocLink{
@@ -153,20 +149,15 @@ var realGateInfos = []GateInfo{
 	},
 }
 
-// realKnownGates lists all declared preview gate names, derived from
-// realGateInfos.
-var realKnownGates = func() []Gate {
-	names := make([]Gate, len(realGateInfos))
-	for i, g := range realGateInfos {
-		names[i] = g.Name
-	}
-	return names
-}()
+// realKnownGates lists all declared preview gate names, sorted alphabetically.
+var realKnownGates = slices.Sorted(maps.Keys(realGates))
 
 // KnownGates returns metadata for all declared preview gates, sorted by name.
 func KnownGates() []GateInfo {
-	out := make([]GateInfo, len(realGateInfos))
-	for i, g := range realGateInfos {
+	out := make([]GateInfo, len(realKnownGates))
+	for i, name := range realKnownGates {
+		g := realGates[name]
+		g.Name = name
 		g.Docs = slices.Clone(g.Docs)
 		out[i] = g
 	}

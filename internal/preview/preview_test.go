@@ -60,14 +60,14 @@ func TestNew(t *testing.T) {
 
 var (
 	upperCamelCase = regexp.MustCompile(`^[A-Z][A-Za-z0-9]*[a-z0-9]$`)
-	minorVersion   = regexp.MustCompile(`^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
+	minorVersion   = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 )
 
 func parseMinorVersion(v string) (major, minor int, ok bool) {
 	if !minorVersion.MatchString(v) {
 		return 0, 0, false
 	}
-	majStr, minStr, _ := strings.Cut(v, ".")
+	majStr, minStr, _ := strings.Cut(strings.TrimPrefix(v, "v"), ".")
 	maj, err1 := strconv.Atoi(majStr)
 	min, err2 := strconv.Atoi(minStr)
 	if err1 != nil || err2 != nil {
@@ -76,8 +76,8 @@ func parseMinorVersion(v string) (major, minor int, ok bool) {
 	return maj, min, true
 }
 
-func TestRealGatesAreUpperCamelCase(t *testing.T) {
-	// Sanity-check the pattern itself.
+func TestRealGates(t *testing.T) {
+	// Sanity-check the patterns themselves.
 	for _, s := range []string{"ExternalVolumes", "ActorIPv6", "Foo", "FooV2", "FooBar2Baz"} {
 		if !upperCamelCase.MatchString(s) {
 			t.Errorf("pattern rejected valid name %q", s)
@@ -89,38 +89,38 @@ func TestRealGatesAreUpperCamelCase(t *testing.T) {
 		}
 	}
 
-	for _, s := range []string{"0.6", "1.0", "1.1", "2.10"} {
+	for _, s := range []string{"v1.0", "v1.1", "v2.10"} {
 		if _, _, ok := parseMinorVersion(s); !ok {
 			t.Errorf("parseMinorVersion rejected valid version %q", s)
 		}
 	}
-	for _, s := range []string{"", "v1.1", "1.1.0", "01.1", "1", "1.a"} {
+	for _, s := range []string{"", "1.1", "v1.1.0", "v01.1", "v1", "v1.a"} {
 		if _, _, ok := parseMinorVersion(s); ok {
 			t.Errorf("parseMinorVersion accepted invalid version %q", s)
 		}
 	}
 
-	if len(realGateInfos) == 0 {
+	if len(realGates) == 0 {
 		t.Fatal("no real gates defined")
 	}
-	for i, info := range realGateInfos {
-		g := info.Name
+	for _, g := range realKnownGates {
+		info := realGates[g]
 		if !upperCamelCase.MatchString(string(g)) {
 			t.Errorf("gate %q is not UpperCamelCase", g)
 		}
-		if i > 0 && realGateInfos[i-1].Name >= g {
-			t.Errorf("realGateInfos not sorted: %q before %q", realGateInfos[i-1].Name, g)
+		if info.Name != "" {
+			t.Errorf("gate %q should not set GateInfo.Name redundantly in realGates", g)
 		}
 		introMaj, introMin, ok := parseMinorVersion(info.IntroducedIn)
 		if !ok {
-			t.Errorf("gate %q has invalid IntroducedIn %q (want X.Y)", g, info.IntroducedIn)
+			t.Errorf("gate %q has invalid IntroducedIn %q (want vX.Y)", g, info.IntroducedIn)
 		}
-		if info.DefaultedIn != "" {
-			defMaj, defMin, defOK := parseMinorVersion(info.DefaultedIn)
-			if !defOK {
-				t.Errorf("gate %q has invalid DefaultedIn %q (want X.Y)", g, info.DefaultedIn)
-			} else if ok && (defMaj < introMaj || (defMaj == introMaj && defMin < introMin)) {
-				t.Errorf("gate %q has DefaultedIn %q earlier than IntroducedIn %q", g, info.DefaultedIn, info.IntroducedIn)
+		if info.GraduatedIn != "" {
+			gradMaj, gradMin, gradOK := parseMinorVersion(info.GraduatedIn)
+			if !gradOK {
+				t.Errorf("gate %q has invalid GraduatedIn %q (want vX.Y)", g, info.GraduatedIn)
+			} else if ok && (gradMaj < introMaj || (gradMaj == introMaj && gradMin < introMin)) {
+				t.Errorf("gate %q has GraduatedIn %q earlier than IntroducedIn %q", g, info.GraduatedIn, info.IntroducedIn)
 			}
 		}
 		if strings.TrimSpace(info.Description) == "" {

@@ -41,27 +41,31 @@ Using a gated feature in the Control API requires enabling the gate on the serve
 Adds IPv6 to actor networks on workers whose Pods have an IPv6 address (required on IPv6-only clusters). Actor networks retain their private IPv4 link for ingress, DNS, and wakeup probes, so applications must listen on IPv4 or a dual-stack socket.
 
 - Enable: `--preview=ActorIPv6` on the server (no client opt-in required).
-- Version: introduced in 1.1 (off by default).
+- Version: introduced in v1.1 (off by default).
 - Docs: [Egress Traffic](../guides/egress-traffic.md)
+
+### `EgressClientCertificates`
+
+Enables HTTPS upstream client certificates and certificate-bound actor JWTs (`tls_effects`, `MintActorCertificate`, and `client_certificate_sha256` on `MintActorJwt`).
+
+- Enable: `--preview=EgressClientCertificates` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
+- Version: introduced in v1.1 (off by default).
+- Docs: [MintActorCertificate](api-guide.md#mintactorcertificate), [Actor JWTs](../guides/actor-jwts.md)
 
 ### `ExternalVolumes`
 
 Integrates Agent Substrate with Container Storage Interface (CSI) drivers to dynamically provision per-actor external volumes whose state persists across suspends and resumes.
 
 - Enable: `--preview=ExternalVolumes` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
-- Version: introduced in 0.6 (off by default).
+- Version: introduced in v1.0 (off by default).
 - Docs: [CSI Volumes](../guides/csi-volumes.md), [Deploying CSI Drivers](../guides/csi-deployment.md)
-
-### `EgressClientCertificates`
-
-`EgressClientCertificates` enables HTTPS upstream client certificates and certificate-bound actor JWTs. Enable `--preview=EgressClientCertificates` on the server and opt in on the client to set `tls_effects`, call `MintActorCertificate`, or supply `client_certificate_sha256` to `MintActorJwt`.
 
 ### `GoldenEgressPolicy`
 
 Lets an `ActorTemplate` define outbound network rules (`golden_egress_policy`) for the temporary golden actor while building its golden snapshot, without granting that network access to actors at runtime.
 
 - Enable: `--preview=GoldenEgressPolicy` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
-- Version: introduced in 0.6 (off by default).
+- Version: introduced in v1.0 (off by default).
 - Docs: [Golden Egress Policy](api-guide.md#golden-egress-policy-goldenegresspolicy)
 
 ### `IngressCache`
@@ -69,7 +73,7 @@ Lets an `ActorTemplate` define outbound network rules (`golden_egress_policy`) f
 Caches `<atespace>/<actor>` to worker IP bindings in `atenet-router` (`--atenet-dataplane=envoy`) so bodiless HTTP requests to warm actors bypass `ext_proc`, lowering ingress latency and reducing `ResumeActor` load on `ate-api-server`.
 
 - Enable: `--preview=IngressCache` on the server (no client opt-in required).
-- Version: introduced in 1.1 (off by default).
+- Version: introduced in v1.1 (off by default).
 - Docs: [Envoy Substrate Ingress Cache](../../cmd/dataplane/envoy/dynamic-modules/ingress-cache/README.md)
 
 ### `PerTemplateSnapshotLocation`
@@ -77,7 +81,7 @@ Caches `<atespace>/<actor>` to worker IP bindings in `atenet-router` (`--atenet-
 Lets each `ActorTemplate` store actor snapshots under its own object-storage URI prefix (`snapshot_config.storage_location`) instead of `ate-api-server`'s cluster-wide `--snapshot-location`.
 
 - Enable: `--preview=PerTemplateSnapshotLocation` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
-- Version: introduced in 0.6 (off by default).
+- Version: introduced in v1.0 (off by default).
 - Docs: [Snapshot Storage Layout](api-guide.md#snapshot-storage-layout), [Snapshot storage](../guides/operator-install.md#snapshot-storage)
 
 <!-- END GENERATED: preview-gates -->

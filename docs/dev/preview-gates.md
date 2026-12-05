@@ -22,11 +22,10 @@ const (
 	GateMyFeature       Gate = "MyFeature"
 )
 
-var realGateInfos = []GateInfo{
+var realGates = map[Gate]GateInfo{
 	...
-	{
-		Name:         GateMyFeature,
-		IntroducedIn: "1.2",
+	GateMyFeature: {
+		IntroducedIn: "v1.2",
 		ClientOptIn:  true,
 		Description:  "Short summary of what the gate enables.",
 		Docs: []DocLink{
@@ -36,9 +35,9 @@ var realGateInfos = []GateInfo{
 }
 ```
 
-Gate names must be UpperCamelCase and kept sorted alphabetically in
-`realGateInfos`. Set `IntroducedIn` to the minor release (`X.Y`) that adds the
-gate, and run `hack/update/codegen.sh` to regenerate the gate list in
+Gate names must be UpperCamelCase. Set `IntroducedIn` to the minor release
+(`vX.Y`) that adds the gate, and run `hack/update/codegen.sh` to regenerate
+the gate list in
 [`docs/reference/preview-gates.md`](../reference/preview-gates.md).
 
 ## Gating API fields
@@ -213,8 +212,8 @@ so N+1 ships the fixed soft-disabled restore path and N+2 can graduate, or
 introduce a new preview gate for the incompatible change.
 
 When the feature goes GA, or is removed, keep the gate name in
-`realGateInfos` for a while so existing `--preview` values still parse, set
-`DefaultedIn` to the graduating minor release (`X.Y`) when going GA, and make
+`realGates` for a while so existing `--preview` values still parse, set
+`GraduatedIn` to the graduating minor release (`vX.Y`) when going GA, and make
 the feature always on (GA) or always off (removed). Then delete the
 `preview_gate` options, `ifDisabled` tags, `IsEnabled`/`IsEnabledFor` checks,
 and `RequirePreview` calls, and run `hack/update/codegen.sh` to update
