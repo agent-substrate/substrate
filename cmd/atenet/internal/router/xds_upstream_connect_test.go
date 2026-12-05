@@ -471,11 +471,11 @@ func TestXdsServer_ActorTunnelClusters(t *testing.T) {
 	if got := protocolOptions(t, c).GetExplicitHttpConfig().GetHttp2ProtocolOptions(); got == nil {
 		t.Error("actor_connect is not HTTP/2; tunnels to one worker would each need a connection")
 	}
-	if got := protocolOptions(t, c).GetCommonHttpProtocolOptions().GetIdleTimeout().AsDuration(); got != actorConnectIdleTimeout {
-		t.Errorf("actor_connect idle timeout = %v, want %v", got, actorConnectIdleTimeout)
+	if got := protocolOptions(t, c).GetCommonHttpProtocolOptions().GetIdleTimeout().AsDuration(); got != workerClusterIdleTimeout {
+		t.Errorf("actor_connect idle timeout = %v, want %v", got, workerClusterIdleTimeout)
 	}
-	if got := c.GetCleanupInterval().AsDuration(); got != actorConnectCleanupInterval {
-		t.Errorf("actor_connect cleanup interval = %v, want %v", got, actorConnectCleanupInterval)
+	if got := c.GetCleanupInterval().AsDuration(); got != workerClusterCleanupInterval {
+		t.Errorf("actor_connect cleanup interval = %v, want %v", got, workerClusterCleanupInterval)
 	}
 	checkCircuitBreakers(t, c, actorConnectCircuitBreakerLimit)
 }

@@ -1308,17 +1308,47 @@ func TestXdsServer_BuildOriginalDstCluster_UsesMetadataKey(t *testing.T) {
 	}
 }
 
-// TestXdsServer_ActorClusterProtocolOptions pins where downstream-protocol
-// mirroring is allowed: only on the mTLS atunnel leg, where atunnel guards
+// TestXdsServer_ActorClusterProtocolOptions pins protocol selection and
+// ORIGINAL_DST idle/cleanup settings on actor_original_dst. Downstream-protocol
+// mirroring is allowed only on the mTLS atunnel leg, where atunnel guards
 // HTTP/1.1-only actors by downgrading non-gRPC HTTP/2 (see
-// atunnelingress.protocolMirrorTransport). The legacy plaintext cluster dials the
-// actor directly with no such guard, so it must carry no protocol options at
-// all — Envoy's implicit HTTP/1.1.
+// atunnelingress.protocolMirrorTransport). The legacy plaintext cluster dials
+// the actor directly with no such guard, so it pins explicit HTTP/1.1 while
+// still setting IdleTimeout and CleanupInterval.
 func TestXdsServer_ActorClusterProtocolOptions(t *testing.T) {
+	unmarshalHTTPProtocolOptions := func(t *testing.T, label string, c *clusterv3.Cluster) *httpv3.HttpProtocolOptions {
+		t.Helper()
+		if got := c.GetCleanupInterval().AsDuration(); got != workerClusterCleanupInterval {
+			t.Errorf("%s cleanup interval = %v, want %v", label, got, workerClusterCleanupInterval)
+		}
+		raw, ok := c.GetTypedExtensionProtocolOptions()[httpProtocolOptionsName]
+		if !ok {
+			t.Fatalf("%s is missing %q protocol options", label, httpProtocolOptionsName)
+		}
+		protoOpts := &httpv3.HttpProtocolOptions{}
+		if err := raw.UnmarshalTo(protoOpts); err != nil {
+			t.Fatalf("%s: unmarshal HttpProtocolOptions: %v", label, err)
+		}
+		if err := protoOpts.Validate(); err != nil {
+			t.Errorf("%s: HttpProtocolOptions.Validate() = %v, want nil", label, err)
+		}
+		if got := protoOpts.GetCommonHttpProtocolOptions().GetIdleTimeout().AsDuration(); got != workerClusterIdleTimeout {
+			t.Errorf("%s idle timeout = %v, want %v", label, got, workerClusterIdleTimeout)
+		}
+		return protoOpts
+	}
+
 	x := NewXdsServer(18000)
 
-	if opts := x.buildOriginalDstCluster().GetTypedExtensionProtocolOptions(); len(opts) != 0 {
-		t.Errorf("legacy plaintext actor cluster has protocol options %v, want none (implicit HTTP/1.1)", opts)
+	plaintextOpts := unmarshalHTTPProtocolOptions(t, "legacy plaintext actor cluster", x.buildOriginalDstCluster())
+	if plaintextOpts.GetUseDownstreamProtocolConfig() != nil {
+		t.Error("legacy plaintext actor cluster must not mirror downstream protocol")
+	}
+	if plaintextOpts.GetExplicitHttpConfig().GetHttpProtocolOptions() == nil {
+		t.Errorf("legacy plaintext actor cluster protocol options = %v, want explicit HTTP/1.1", plaintextOpts)
+	}
+	if plaintextOpts.GetExplicitHttpConfig().GetHttp2ProtocolOptions() != nil {
+		t.Error("legacy plaintext actor cluster must not enable HTTP/2")
 	}
 
 	x.SetUpstreamTls("/run/bundle.pem", "/run/trust.pem")
@@ -1340,14 +1370,7 @@ func TestXdsServer_ActorClusterProtocolOptions(t *testing.T) {
 	if alpn := upstreamTls.GetCommonTlsContext().GetAlpnProtocols(); len(alpn) != 0 {
 		t.Errorf("upstream TLS context ALPN = %v, want none (per-pool ALPN comes from use_downstream_protocol_config)", alpn)
 	}
-	raw, ok := cluster.GetTypedExtensionProtocolOptions()[httpProtocolOptionsName]
-	if !ok {
-		t.Fatalf("mTLS actor cluster is missing %q protocol options", httpProtocolOptionsName)
-	}
-	protoOpts := &httpv3.HttpProtocolOptions{}
-	if err := raw.UnmarshalTo(protoOpts); err != nil {
-		t.Fatalf("Failed to unmarshal HttpProtocolOptions: %v", err)
-	}
+	protoOpts := unmarshalHTTPProtocolOptions(t, "mTLS actor cluster", cluster)
 	downstream := protoOpts.GetUseDownstreamProtocolConfig()
 	if downstream == nil {
 		t.Fatalf("mTLS actor cluster protocol options = %v, want use_downstream_protocol_config", protoOpts)

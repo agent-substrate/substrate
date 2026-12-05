@@ -263,18 +263,17 @@ const actorConnectCircuitBreakerLimit = 1048576
 // tunnelIdleTimeout closes unused tunnels, which hold actor connections.
 const tunnelIdleTimeout = 60 * time.Second
 
-// actorConnectIdleTimeout closes idle HTTP/2 mTLS connections to workers on
-// actor_connect after all tunnels have closed. Kept much longer than
-// tunnelIdleTimeout so active workloads do not thrash ORIGINAL_DST host
-// membership and mTLS handshakes, while still reclaiming Envoy memory and
-// conntrack entries after idle or worker scale-down instead of Envoy's 1-hour
-// default.
-const actorConnectIdleTimeout = 10 * time.Minute
+// workerClusterIdleTimeout closes idle upstream connections to workers on
+// actor_connect and actor_original_dst. Kept much longer than tunnelIdleTimeout
+// so active workloads do not thrash ORIGINAL_DST hosts and mTLS handshakes,
+// while still reclaiming sockets, Envoy memory, and conntrack entries well
+// before Envoy's 1-hour default.
+const workerClusterIdleTimeout = 10 * time.Minute
 
-// actorConnectCleanupInterval bounds how often Envoy's ORIGINAL_DST cluster
-// sweeps unused worker hosts (default 5s), reducing PrioritySet broadcast
+// workerClusterCleanupInterval sets how often Envoy's ORIGINAL_DST worker
+// clusters sweep unused hosts (default 5s), reducing PrioritySet broadcast
 // churn on large worker fleets.
-const actorConnectCleanupInterval = 60 * time.Second
+const workerClusterCleanupInterval = 60 * time.Second
 
 // XdsServer implements an aggregated discovery service server for dynamic Envoy router nodes.
 type XdsServer struct {
@@ -978,9 +977,26 @@ func (x *XdsServer) buildMainInternalCluster() *clusterv3.Cluster {
 // not derive the destination from :authority. mTLS to atunnel is applied via
 // the shared upstream transport socket (SPIFFE URI validation).
 func (x *XdsServer) buildOriginalDstCluster() *clusterv3.Cluster {
+	httpOpts := &httpv3.HttpProtocolOptions{
+		CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{
+			IdleTimeout: durationpb.New(workerClusterIdleTimeout),
+		},
+		// Without upstream mTLS there is no atunnel leg to carry HTTP/2, so
+		// legacy plaintext stays on HTTP/1.1. Envoy requires an
+		// upstream_protocol_options oneof whenever HttpProtocolOptions is set.
+		UpstreamProtocolOptions: &httpv3.HttpProtocolOptions_ExplicitHttpConfig_{
+			ExplicitHttpConfig: &httpv3.HttpProtocolOptions_ExplicitHttpConfig{
+				ProtocolConfig: &httpv3.HttpProtocolOptions_ExplicitHttpConfig_HttpProtocolOptions{
+					HttpProtocolOptions: &corev3.Http1ProtocolOptions{},
+				},
+			},
+		},
+	}
+
 	cluster := &clusterv3.Cluster{
 		Name:               OriginalDstClusterName,
 		ConnectTimeout:     durationpb.New(5 * time.Second),
+		CleanupInterval:    durationpb.New(workerClusterCleanupInterval),
 		UpstreamBindConfig: notSentLowatBindConfig(),
 		ClusterDiscoveryType: &clusterv3.Cluster_Type{
 			Type: clusterv3.Cluster_ORIGINAL_DST,
@@ -1004,18 +1020,17 @@ func (x *XdsServer) buildOriginalDstCluster() *clusterv3.Cluster {
 		// HTTP/2 and gRPC keeps trailers and streaming end to end. atunnel
 		// gates its own actor leg: it forwards HTTP/2 only for gRPC and
 		// downgrades everything else, so an HTTP/2 client cannot break an
-		// HTTP/1.1-only actor. Without upstream mTLS there is no atunnel leg
-		// to carry HTTP/2, so that mode keeps Envoy's implicit HTTP/1.1.
-		cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{
-			httpProtocolOptionsName: newAny(&httpv3.HttpProtocolOptions{
-				UpstreamProtocolOptions: &httpv3.HttpProtocolOptions_UseDownstreamProtocolConfig{
-					UseDownstreamProtocolConfig: &httpv3.HttpProtocolOptions_UseDownstreamHttpConfig{
-						HttpProtocolOptions:  &corev3.Http1ProtocolOptions{},
-						Http2ProtocolOptions: &corev3.Http2ProtocolOptions{},
-					},
-				},
-			}),
+		// HTTP/1.1-only actor.
+		httpOpts.UpstreamProtocolOptions = &httpv3.HttpProtocolOptions_UseDownstreamProtocolConfig{
+			UseDownstreamProtocolConfig: &httpv3.HttpProtocolOptions_UseDownstreamHttpConfig{
+				HttpProtocolOptions:  &corev3.Http1ProtocolOptions{},
+				Http2ProtocolOptions: &corev3.Http2ProtocolOptions{},
+			},
 		}
+	}
+
+	cluster.TypedExtensionProtocolOptions = map[string]*anypb.Any{
+		httpProtocolOptionsName: newAny(httpOpts),
 	}
 
 	return cluster
@@ -1077,7 +1092,7 @@ func (x *XdsServer) buildActorConnectCluster() *clusterv3.Cluster {
 	return &clusterv3.Cluster{
 		Name:               ActorConnectName,
 		ConnectTimeout:     durationpb.New(5 * time.Second),
-		CleanupInterval:    durationpb.New(actorConnectCleanupInterval),
+		CleanupInterval:    durationpb.New(workerClusterCleanupInterval),
 		UpstreamBindConfig: notSentLowatBindConfig(),
 		ClusterDiscoveryType: &clusterv3.Cluster_Type{
 			Type: clusterv3.Cluster_ORIGINAL_DST,
@@ -1100,7 +1115,7 @@ func (x *XdsServer) buildActorConnectCluster() *clusterv3.Cluster {
 		TypedExtensionProtocolOptions: map[string]*anypb.Any{
 			httpProtocolOptionsName: newAny(&httpv3.HttpProtocolOptions{
 				CommonHttpProtocolOptions: &corev3.HttpProtocolOptions{
-					IdleTimeout: durationpb.New(actorConnectIdleTimeout),
+					IdleTimeout: durationpb.New(workerClusterIdleTimeout),
 				},
 				UpstreamProtocolOptions: &httpv3.HttpProtocolOptions_ExplicitHttpConfig_{
 					ExplicitHttpConfig: &httpv3.HttpProtocolOptions_ExplicitHttpConfig{
