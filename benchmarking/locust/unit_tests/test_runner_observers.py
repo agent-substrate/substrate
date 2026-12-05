@@ -163,7 +163,12 @@ class RunnerObserversWiringTest(unittest.TestCase):
             self.assertEqual(events, ["start:cp", "run_test", "finish"])
             self.assertEqual(
                 out["status"],
-                {"locust_exit_code": 0, "stats_generated": True, "observers": {"cp": {"status": "ok"}}},
+                {
+                    "locust_exit_code": 0,
+                    "stats_generated": True,
+                    "alerts": [],
+                    "observers": {"cp": {"status": "ok"}},
+                },
             )
             metrics = [json.loads(line) for line in out["jsonl"]]
             self.assertEqual(metrics[0], {"metric": "locust"})
@@ -193,7 +198,7 @@ class RunnerObserversWiringTest(unittest.TestCase):
     def test_status_omits_observers_when_unconfigured(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = self._run_main(Path(tmp), [])
-        self.assertEqual(out["status"], {"locust_exit_code": 0, "stats_generated": True})
+        self.assertEqual(out["status"], {"locust_exit_code": 0, "stats_generated": True, "alerts": []})
         self.assertNotIn("observers", out["status"])
 
     def test_observer_stats_and_upload_before_missing_stats_exit(self):
