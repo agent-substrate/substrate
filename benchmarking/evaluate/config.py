@@ -36,6 +36,7 @@ from pydantic import Field, JsonValue, PrivateAttr, TypeAdapter, ValidationError
 from . import cel_env
 from .sources import SOURCES
 from .sources.base import Model, Name, describe
+from .template import validate_template
 
 CelExpression = cel.Expression
 
@@ -72,9 +73,26 @@ class Variable(Model):
         return self
 
 
+NonEmptyStr = Annotated[str, Field(pattern=r"^\S(?:.*\S)?$")]
+
+
+class Alert(Model):
+    action: NonEmptyStr
+    message: str
+    contexts: list[NonEmptyStr] = Field(default_factory=lambda: ["*"], min_length=1)
+    config: dict[str, JsonValue] = Field(default_factory=dict)
+
+    @field_validator("message")
+    @classmethod
+    def _valid_template(cls, message: str) -> str:
+        validate_template(message)
+        return message
+
+
 class Condition(Model):
     name: Name
     cel: str
+    alerts: list[Alert] = Field(default_factory=list)
     _expr: CelExpression = PrivateAttr()  # compiled by the Evaluation, which knows the variables
 
     @property
@@ -94,6 +112,7 @@ class Evaluation(Model):
     def _compile(self) -> "Evaluation":
         _unique([v.name for v in self.variables], "variable")
         _unique([c.name for c in self.conditions], "condition")
+        var_names = {v.name for v in self.variables}
         env = cel_env.Env({v.name: cel.Type.Map(cel.Type.STRING, cel.Type.DYN) for v in self.variables},
                           functions=(cel_env.ROUND,))
         for c in self.conditions:
@@ -101,6 +120,12 @@ class Evaluation(Model):
             # result then makes the condition invalid when it runs.
             c._expr = env.compile(c.cel, f"condition {c.name!r}: cel",  # pylint: disable=protected-access
                                   gives=(cel.Type.BOOL, cel.Type.DYN))
+            for i, a in enumerate(c.alerts):
+                for var in validate_template(a.message):
+                    if var not in var_names:
+                        raise ValueError(
+                            f"condition {c.name!r}: alert {i}: message references unknown variable {var!r}"
+                        )
         return self
 
 
