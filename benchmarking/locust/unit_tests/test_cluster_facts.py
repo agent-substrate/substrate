@@ -17,7 +17,7 @@
 Run via: python3 benchmarking/locust/unit_tests/test_cluster_facts.py
 Never contacts a cluster. Nodes and pods are stand-in objects handed to a
 mocked CoreV1Api. Needs the kubernetes client:
-pip install -r benchmarking/locust/requirements.txt
+pip install --require-hashes -r benchmarking/locust/requirements.txt
 """
 
 import argparse

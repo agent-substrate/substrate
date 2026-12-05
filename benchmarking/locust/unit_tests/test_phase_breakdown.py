@@ -16,7 +16,7 @@
 
 Run via: python3 benchmarking/locust/unit_tests/test_phase_breakdown.py
 Never contacts a cluster: pod logs come from a mocked CoreV1Api. Needs the
-kubernetes client: pip install -r benchmarking/locust/requirements.txt
+kubernetes client: pip install --require-hashes -r benchmarking/locust/requirements.txt
 """
 
 import contextlib
