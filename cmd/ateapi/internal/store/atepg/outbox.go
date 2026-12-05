@@ -105,8 +105,10 @@ func (w *writes) exec(op, sql string, args []any, check func(pgconn.CommandTag) 
 }
 
 // send runs the queued statements on tx and returns the first error, from the
-// server or from a check. The server stops at the first failing statement
-// and the transaction is left aborted, so the caller rolls back.
+// server or from a check callback. A server error aborts tx and stops the
+// batch. A failing check does not abort tx, and later statements in the batch
+// may have executed on the server, so the caller must roll back tx to undo
+// them.
 func (w *writes) send(ctx context.Context, tx pgx.Tx) error {
 	if len(w.ops) == 0 {
 		return nil

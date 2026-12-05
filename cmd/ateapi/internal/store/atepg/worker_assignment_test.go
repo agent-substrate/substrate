@@ -436,6 +436,11 @@ func TestUpdateActorAndRelease_AssignmentChangedBetweenLockAndDelete(t *testing.
 				if blocked {
 					break
 				}
+				select {
+				case err := <-releaseErr:
+					t.Fatalf("UpdateActorAndRelease returned before blocking on w1: %v", err)
+				default:
+				}
 				if time.Now().After(deadline) {
 					t.Fatal("timed out waiting for UpdateActorAndRelease to block on w1")
 				}
