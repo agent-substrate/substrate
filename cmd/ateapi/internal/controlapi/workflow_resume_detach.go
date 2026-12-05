@@ -63,7 +63,7 @@ func (w *ActorWorkflow) detachFromFullNode(ctx context.Context, actorRef resourc
 	constraints.RequiredNodes = nil
 	constraints.MinFidelity = ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
 	start := time.Now()
-	_, err = w.scheduler.Schedule(ctx, constraints)
+	err = w.scheduler.CanSchedule(ctx, constraints)
 	switch {
 	case errors.Is(err, scheduling.ErrDoesNotFit):
 		err = apierror.FailedPrecondition("%w", errActorDoesNotFit).WithCause(err)

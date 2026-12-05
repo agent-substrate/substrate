@@ -2341,6 +2341,10 @@ func (s *filledUpScheduler) Schedule(_ context.Context, c scheduling.Constraints
 	return placementOf(s.workers[i], c), nil
 }
 
+func (s *filledUpScheduler) CanSchedule(_ context.Context, _ scheduling.Constraints) error {
+	return s.err
+}
+
 func (s *filledUpScheduler) Applies(*ateapi.Worker, scheduling.Constraints) bool { return true }
 
 func (s *filledUpScheduler) HasRoom(worker *ateapi.Worker, _ scheduling.Constraints) bool {
