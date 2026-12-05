@@ -195,12 +195,41 @@ func TestAtespaceAdvisoryLocks_WithoutForeignKeys(t *testing.T) {
 			tagErr <- err
 		}()
 
-		select {
-		case err := <-actorErr:
-			t.Fatalf("CreateActor returned while exclusive advisory locks were held: %v", err)
-		case err := <-tagErr:
-			t.Fatalf("CreateTag returned while exclusive advisory locks were held: %v", err)
-		case <-time.After(100 * time.Millisecond):
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		ticker := time.NewTicker(5 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case err := <-actorErr:
+				t.Fatalf("CreateActor returned while exclusive advisory locks were held: %v", err)
+			case err := <-tagErr:
+				t.Fatalf("CreateTag returned while exclusive advisory locks were held: %v", err)
+			default:
+			}
+
+			var waiters int
+			if err := holder.QueryRow(ctx, `
+				SELECT count(*)
+				FROM pg_locks
+				WHERE locktype = 'advisory'
+				  AND NOT granted
+				  AND pg_backend_pid() = ANY(pg_blocking_pids(pid))`).Scan(&waiters); err != nil {
+				t.Fatalf("querying pg_locks failed: %v", err)
+			}
+			if waiters == 2 {
+				break
+			}
+
+			select {
+			case err := <-actorErr:
+				t.Fatalf("CreateActor returned while exclusive advisory locks were held: %v", err)
+			case err := <-tagErr:
+				t.Fatalf("CreateTag returned while exclusive advisory locks were held: %v", err)
+			case <-deadline.C:
+				t.Fatalf("timed out waiting for 2 advisory lock waiters, saw %d", waiters)
+			case <-ticker.C:
+			}
 		}
 
 		if err := holder.Commit(ctx); err != nil {

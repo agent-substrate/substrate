@@ -239,6 +239,7 @@ func TestQuerySummary(t *testing.T) {
 		// No single table.
 		{"SELECT clock_timestamp()", "SELECT", ""},
 		{"SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", "SELECT", ""},
+		{atespaceExclusiveLockSQL, "SELECT", ""},
 		{"SELECT child.relname FROM pg_inherits i JOIN pg_class child ON child.oid = i.inhrelid", "SELECT", ""},
 		{"SELECT count(*) FROM (SELECT 1) AS sub", "SELECT", ""},
 		{"SELECT EXISTS(SELECT 1 FROM worker_outbox_default)", "SELECT", ""},

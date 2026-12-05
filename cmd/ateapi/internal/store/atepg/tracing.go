@@ -325,9 +325,10 @@ func opensSubquery(tok string) bool {
 }
 
 // collectionToken returns fields[i] stripped of surrounding punctuation, or
-// "" when it is absent or is not an identifier (a subquery, for instance).
+// "" when it is absent or is not a table identifier (a subquery or function
+// call).
 func collectionToken(fields []string, i int) string {
-	if i >= len(fields) {
+	if i >= len(fields) || strings.ContainsRune(fields[i], '(') {
 		return ""
 	}
 	tok := strings.Trim(fields[i], "(),;")
