@@ -37,9 +37,9 @@ Both drivers expose their controllers over TCP so atelet and ateapi can reach th
 the previous deployment first, which clears stale mounts left behind by an earlier install.
 
 When ate-api-server is deployed with the ExternalVolumes preview gate enabled,
-this also registers the matching CsiDriver (csi-nfs, csi-hostpath). Run
-"setup csi" after "deploy ate-system", or pass --setup-csi to "deploy ate-system",
-so the drivers are registered.`,
+this also registers the matching CsiDriver and ExternalVolumeClass (csi-nfs,
+csi-hostpath). Run "setup csi" after "deploy ate-system", or pass --setup-csi to
+"deploy ate-system", so the drivers and classes are registered.`,
 	// Rejecting an unknown driver here rather than in the step means it costs
 	// nothing: cobra validates arguments before the root command loads the
 	// configuration and connects to a cluster.
@@ -54,7 +54,10 @@ so the drivers are registered.`,
 		if err := env.SetupCSI(cmd.Context(), driver); err != nil {
 			return err
 		}
-		return env.RegisterCSIDrivers(cmd.Context(), driver)
+		if err := env.RegisterCSIDrivers(cmd.Context(), driver); err != nil {
+			return err
+		}
+		return env.RegisterExternalVolumeClasses(cmd.Context(), driver)
 	},
 }
 

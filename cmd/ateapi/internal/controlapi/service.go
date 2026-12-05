@@ -28,7 +28,6 @@ import (
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/volume"
-	storagev1listers "k8s.io/client-go/listers/storage/v1"
 )
 
 // RPCService implements ateapi.ControlServer and provides the implementation of
@@ -84,7 +83,6 @@ type VolumePluginRegistry interface {
 func NewRPCService(
 	persistence store.Interface,
 	workerCache *workercache.Cache,
-	storageClassLister storagev1listers.StorageClassLister,
 	dialer *AteletDialer,
 	instruments *Instruments,
 	egressGatewayAddress string,
@@ -96,7 +94,7 @@ func NewRPCService(
 	snapshotLocation string,
 	gates *preview.Gates,
 ) (*RPCService, *ServiceImpl) {
-	impl := newServiceImpl(persistence, storageClassLister, gates)
+	impl := newServiceImpl(persistence, gates)
 	impl.clusterSnapshotLocation = snapshotLocation
 	s := &RPCService{
 		impl:                impl,
@@ -111,7 +109,7 @@ func NewRPCService(
 		gates:               gates,
 		actorIDCAPool:       actorIDCAPool,
 	}
-	s.actorWorkflow = NewActorWorkflow(impl, workerCache, dialer, storageClassLister, instruments, egressGatewayAddress, s, objectStorePlugin, gates)
+	s.actorWorkflow = NewActorWorkflow(impl, workerCache, dialer, instruments, egressGatewayAddress, s, objectStorePlugin, gates)
 	s.actorWorkflow.clusterSnapshotLocation = snapshotLocation
 	s.workerWorkflow = NewWorkerWorkflow(impl, dialer, gates)
 	return s, impl
@@ -179,8 +177,6 @@ type ServiceImpl struct {
 	// methods we need to trap.
 	store store.Interface
 
-	storageClassLister storagev1listers.StorageClassLister
-
 	// clusterSnapshotLocation is ate-api-server's --snapshot-location; see
 	// resolveSnapshotLocation.
 	clusterSnapshotLocation string
@@ -194,13 +190,11 @@ var _ store.Interface = (*ServiceImpl)(nil)
 // implementation layer.
 func newServiceImpl(
 	persistence store.Interface,
-	storageClassLister storagev1listers.StorageClassLister,
 	gates *preview.Gates,
 ) *ServiceImpl {
 	s := &ServiceImpl{
-		store:              persistence,
-		storageClassLister: storageClassLister,
-		gates:              gates,
+		store: persistence,
+		gates: gates,
 	}
 	return s
 }

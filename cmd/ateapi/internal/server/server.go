@@ -45,7 +45,6 @@ import (
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
 )
@@ -60,7 +59,7 @@ const cacheSyncTimeout = time.Minute
 type Config struct {
 	Store store.Interface
 	// KubeClient is the clientset for built-in Kubernetes resources, such as
-	// atelet pods and StorageClasses.
+	// atelet pods.
 	KubeClient kubernetes.Interface
 
 	// AteletNamespace is where the atelet pods run.
@@ -121,13 +120,10 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	}
 
 	ateletPodInformerFactory, ateletPodInformer := controlapi.AteletInformer(cfg.KubeClient, cfg.AteletNamespace)
-	scInformerFactory := informers.NewSharedInformerFactory(cfg.KubeClient, 0)
-	storageClassLister := scInformerFactory.Storage().V1().StorageClasses().Lister()
 
 	ateletPodInformerFactory.Start(ctx.Done())
-	scInformerFactory.Start(ctx.Done())
 
-	if err := cachesync.WaitForCacheSync(startupCtx, cacheSyncTimeout, requiredKubernetesCaches(ateletPodInformer, scInformerFactory)); err != nil {
+	if err := cachesync.WaitForCacheSync(startupCtx, cacheSyncTimeout, requiredKubernetesCaches(ateletPodInformer)); err != nil {
 		return nil, fmt.Errorf("syncing required Kubernetes caches: %w", err)
 	}
 
@@ -153,7 +149,6 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	controlSrv, controlImpl := controlapi.NewRPCService(
 		cfg.Store,
 		workerCache,
-		storageClassLister,
 		ateletDialer,
 		instruments,
 		cfg.DefaultEgressGatewayAddress,
@@ -232,9 +227,8 @@ func (s *Server) Close() {
 	s.controlSrv.Close()
 }
 
-func requiredKubernetesCaches(ateletPods cache.SharedIndexInformer, scFactory informers.SharedInformerFactory) map[string]cache.InformerSynced {
+func requiredKubernetesCaches(ateletPods cache.SharedIndexInformer) map[string]cache.InformerSynced {
 	return map[string]cache.InformerSynced{
-		"atelet Pods":    ateletPods.HasSynced,
-		"StorageClasses": scFactory.Storage().V1().StorageClasses().Informer().HasSynced,
+		"atelet Pods": ateletPods.HasSynced,
 	}
 }

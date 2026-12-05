@@ -205,7 +205,7 @@ func TestGetAndListCSIDrivers(t *testing.T) {
 			break
 		}
 	}
-	if diff := cmp.Diff([]string{"drv-a", "drv-b", "drv-c", h.Volumes.StorageClass()}, got); diff != "" {
+	if diff := cmp.Diff([]string{"drv-a", "drv-b", "drv-c", h.Volumes.VolumeClass()}, got); diff != "" {
 		t.Errorf("listed drivers mismatch (-want +got):\n%s", diff)
 	}
 

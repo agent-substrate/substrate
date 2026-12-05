@@ -29,37 +29,12 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
+	"go.ate.dev/substrate/cmd/ateapi/internal/store/storetest"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/volume"
-	storagev1 "k8s.io/api/storage/v1"
-	k8serrors "k8s.io/apimachinery/pkg/api/errors"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	k8slabels "k8s.io/apimachinery/pkg/labels"
-	storagev1listers "k8s.io/client-go/listers/storage/v1"
 )
-
-type fakeStorageClassLister struct {
-	storageClasses map[string]*storagev1.StorageClass
-	getErr         error
-}
-
-func (f *fakeStorageClassLister) List(selector k8slabels.Selector) (ret []*storagev1.StorageClass, err error) {
-	return nil, nil
-}
-
-func (f *fakeStorageClassLister) Get(name string) (*storagev1.StorageClass, error) {
-	if f.getErr != nil {
-		return nil, f.getErr
-	}
-	sc, ok := f.storageClasses[name]
-	if !ok {
-		return nil, k8serrors.NewNotFound(storagev1.Resource("storageclass"), name)
-	}
-	return sc, nil
-}
-
-var _ storagev1listers.StorageClassLister = (*fakeStorageClassLister)(nil)
 
 // volumeTestActor is the actor the volume tests provision for, in the
 // atespace newTestPersistence creates.
@@ -132,68 +107,13 @@ func storedRecords(t *testing.T, ctx context.Context, persistence store.Interfac
 	return records.Items
 }
 
-func TestActorVolumesStorageClassErrors(t *testing.T) {
-	ctx := context.Background()
-	tmpl := &ateapi.ActorTemplate{
-		Volumes: []*ateapi.Volume{{
-			Name: "data-vol",
-			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-				StorageClassName: "standard",
-			}},
-		}},
-	}
-	actor := volumeTestActorWith(recordedVolume(volumeTestActor(), "data-vol"))
-
-	for _, tt := range []struct {
-		name     string
-		getErr   error
-		wantCode codes.Code
-	}{
-		{
-			name:     "missing StorageClass",
-			wantCode: codes.FailedPrecondition,
-		},
-		{
-			name:     "StorageClass lookup fails",
-			getErr:   errors.New("storage class cache unavailable"),
-			wantCode: codes.Internal,
-		},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			lister := &fakeStorageClassLister{getErr: tt.getErr}
-			t.Run("initial", func(t *testing.T) {
-				_, err := initialExternalVolumes(ctx, nil, lister, tmpl)
-				if got := apierror.Code(err); got != tt.wantCode {
-					t.Fatalf("initialExternalVolumes() code = %v, want %v; error = %v", got, tt.wantCode, err)
-				}
-				if !strings.Contains(err.Error(), `StorageClass "standard"`) {
-					t.Errorf("initialExternalVolumes() error does not name the StorageClass: %v", err)
-				}
-			})
-			t.Run("provision", func(t *testing.T) {
-				persistence := newTestPersistence(t)
-				if _, err := persistence.CreateExternalVolume(ctx, bareRecord(actor.GetStatus().GetExternalVolumes()[0].GetExternalVolume().GetName())); err != nil {
-					t.Fatalf("CreateExternalVolume failed: %v", err)
-				}
-				_, err := provisionActorVolumes(ctx, &mockPluginRegistry{}, nil, lister, persistence, actor, tmpl)
-				if got := apierror.Code(err); got != tt.wantCode {
-					t.Fatalf("provisionActorVolumes() code = %v, want %v; error = %v", got, tt.wantCode, err)
-				}
-				if !strings.Contains(err.Error(), `StorageClass "standard"`) {
-					t.Errorf("provisionActorVolumes() error does not name the StorageClass: %v", err)
-				}
-			})
-		})
-	}
-}
-
 func TestInitialActorVolumes(t *testing.T) {
 	tmpl := &ateapi.ActorTemplate{
 		Volumes: []*ateapi.Volume{
 			{
 				Name: "data-vol-1",
 				External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-					StorageClassName: "standard",
+					ExternalVolumeClass: &ateapi.ObjectRef{Name: "standard"},
 				}},
 			},
 			{
@@ -206,7 +126,7 @@ func TestInitialActorVolumes(t *testing.T) {
 			{
 				Name: "data-vol-2",
 				External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-					StorageClassName: "fast",
+					ExternalVolumeClass: &ateapi.ObjectRef{Name: "fast"},
 				}},
 			},
 		},
@@ -214,19 +134,17 @@ func TestInitialActorVolumes(t *testing.T) {
 
 	want := []*ateapi.ActorExternalVolume{{Name: "data-vol-1"}, {Name: "data-vol-2"}}
 
-	scLister := &fakeStorageClassLister{
-		storageClasses: map[string]*storagev1.StorageClass{
-			"standard": {
-				ObjectMeta:  metav1.ObjectMeta{Name: "standard"},
-				Provisioner: "mock-standard",
-			},
-			"fast": {
-				ObjectMeta:  metav1.ObjectMeta{Name: "fast"},
-				Provisioner: "mock-fast",
-			},
+	classes := &fakeExternalVolumeClassGetter{
+		classes: map[string]*ateapi.ExternalVolumeClass{
+			"standard": {Csi: &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-standard"}}},
+			"fast":     {Csi: &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-fast"}}},
+		},
+		drivers: map[string]*ateapi.CsiDriver{
+			"csi-standard": {DriverName: "mock-standard"},
+			"csi-fast":     {DriverName: "mock-fast"},
 		},
 	}
-	initVols, err := initialExternalVolumes(context.Background(), nil, scLister, tmpl)
+	initVols, err := initialExternalVolumes(context.Background(), classes, tmpl)
 	if err != nil {
 		t.Fatalf("initialExternalVolumes failed: %v", err)
 	}
@@ -339,8 +257,8 @@ func TestProvisionActorVolumes(t *testing.T) {
 	base := volumeTestActor()
 	tmpl := &ateapi.ActorTemplate{
 		Volumes: []*ateapi.Volume{
-			{Name: "data-vol", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{StorageClassName: "standard"}}},
-			{Name: "logs-vol", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{StorageClassName: "fast"}}},
+			{Name: "data-vol", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{ExternalVolumeClass: &ateapi.ObjectRef{Name: "standard"}}}},
+			{Name: "logs-vol", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{ExternalVolumeClass: &ateapi.ObjectRef{Name: "fast"}}}},
 		},
 	}
 	dataRecord := provisionedExternalVolumeName(base.GetMetadata().GetUid(), "data-vol")
@@ -460,12 +378,17 @@ func TestProvisionActorVolumes(t *testing.T) {
 				plugin = tt.plugin
 			}
 			registry := &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{provisioner: plugin}}
-			scLister := &fakeStorageClassLister{storageClasses: map[string]*storagev1.StorageClass{
-				"standard": {ObjectMeta: metav1.ObjectMeta{Name: "standard"}, Provisioner: provisioner, Parameters: tt.parameters},
-			}}
+			classes := &fakeExternalVolumeClassGetter{
+				classes: map[string]*ateapi.ExternalVolumeClass{
+					"standard": {Csi: &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-standard"}, Parameters: tt.parameters}},
+				},
+				drivers: map[string]*ateapi.CsiDriver{
+					"csi-standard": {DriverName: provisioner},
+				},
+			}
 			tt.store.externalVolumeStore = persistence
 
-			res, err := provisionActorVolumes(ctx, registry, nil, scLister, &tt.store, volumeTestActorWith(statuses...), tmpl)
+			res, err := provisionActorVolumes(ctx, registry, classes, &tt.store, volumeTestActorWith(statuses...), tmpl)
 			if got := apierror.Code(err); got != tt.wantCode {
 				t.Errorf("provisionActorVolumes() code = %v, want %v; error = %v", got, tt.wantCode, err)
 			}
@@ -579,7 +502,7 @@ func TestDeleteActorVolumes(t *testing.T) {
 	tmpl := &ateapi.ActorTemplate{
 		Volumes: []*ateapi.Volume{{
 			Name:     "vol1",
-			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{StorageClassName: "standard"}},
+			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{ExternalVolumeClass: &ateapi.ObjectRef{Name: "standard"}}},
 		}},
 	}
 	evcTmpl := &ateapi.ActorTemplate{
@@ -597,10 +520,10 @@ func TestDeleteActorVolumes(t *testing.T) {
 		classes  externalVolumeClassGetter
 		// noTemplate deletes as when the actor's template is gone.
 		noTemplate bool
-		// noStorageClass deletes as when the template's StorageClass is gone.
-		noStorageClass bool
-		// storageClassErr is what looking up the StorageClass returns.
-		storageClassErr error
+		// noClass deletes as when the template's ExternalVolumeClass is gone.
+		noClass bool
+		// classErr is what looking up the ExternalVolumeClass returns.
+		classErr error
 		// records are the ExternalVolumes in the store beforehand.
 		records []*ateapi.ExternalVolume
 		// storageErr is what the plugin's DeleteVolume returns.
@@ -640,19 +563,19 @@ func TestDeleteActorVolumes(t *testing.T) {
 			records:    []*ateapi.ExternalVolume{bareRecord(derived)},
 		},
 		{
-			name:           "leaves the storage of an unrecorded volume when the StorageClass is gone",
-			volumes:        referenced,
-			noStorageClass: true,
-			records:        []*ateapi.ExternalVolume{bareRecord(derived)},
+			name:    "leaves the storage of an unrecorded volume when the ExternalVolumeClass is gone",
+			volumes: referenced,
+			noClass: true,
+			records: []*ateapi.ExternalVolume{bareRecord(derived)},
 		},
 		{
 			// The lookup may work on a retry, so the record stays to try again.
-			name:            "keeps the record of an unrecorded volume when the StorageClass lookup fails",
-			volumes:         referenced,
-			storageClassErr: errors.New("storage class cache unavailable"),
-			records:         []*ateapi.ExternalVolume{bareRecord(derived)},
-			wantErr:         true,
-			wantRecords:     []string{derived},
+			name:        "keeps the record of an unrecorded volume when the ExternalVolumeClass lookup fails",
+			volumes:     referenced,
+			classErr:    errors.New("external volume class store unavailable"),
+			records:     []*ateapi.ExternalVolume{bareRecord(derived)},
+			wantErr:     true,
+			wantRecords: []string{derived},
 		},
 		{
 			name:    "a missing record is not an error",
@@ -732,11 +655,18 @@ func TestDeleteActorVolumes(t *testing.T) {
 				}
 			}
 			tt.store.externalVolumeStore = persistence
-			scLister := &fakeStorageClassLister{getErr: tt.storageClassErr}
-			if !tt.noStorageClass {
-				scLister.storageClasses = map[string]*storagev1.StorageClass{
-					"standard": {ObjectMeta: metav1.ObjectMeta{Name: "standard"}, Provisioner: "mock"},
+			classes := tt.classes
+			if classes == nil {
+				fg := &fakeExternalVolumeClassGetter{getErr: tt.classErr}
+				if !tt.noClass {
+					fg.classes = map[string]*ateapi.ExternalVolumeClass{
+						"standard": {Csi: &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-mock"}}},
+					}
+					fg.drivers = map[string]*ateapi.CsiDriver{
+						"csi-mock": {DriverName: "mock"},
+					}
 				}
+				classes = fg
 			}
 			template := tmpl
 			if tt.template != nil {
@@ -745,7 +675,7 @@ func TestDeleteActorVolumes(t *testing.T) {
 			if tt.noTemplate {
 				template = nil
 			}
-			if err := deleteActorVolumes(ctx, registry, tt.classes, scLister, &tt.store, volumeTestActorWith(tt.volumes...), template); (err != nil) != tt.wantErr {
+			if err := deleteActorVolumes(ctx, registry, classes, &tt.store, volumeTestActorWith(tt.volumes...), template); (err != nil) != tt.wantErr {
 				t.Fatalf("deleteActorVolumes() error = %v, wantErr %v", err, tt.wantErr)
 			}
 			if diff := cmp.Diff(tt.wantDeleted, plugin.deletedIDs); diff != "" {
@@ -1062,7 +992,6 @@ func TestResolveExternalVolumeClass(t *testing.T) {
 		name             string
 		tmpl             *ateapi.ExternalVolumeTemplate
 		classes          *fakeExternalVolumeClassGetter
-		scLister         storagev1listers.StorageClassLister
 		wantCode         codes.Code
 		wantErr          error
 		wantDriver       string
@@ -1141,31 +1070,13 @@ func TestResolveExternalVolumeClass(t *testing.T) {
 			wantErr: context.Canceled,
 		},
 		{
-			name: "StorageClass fallback forwards mount options",
-			tmpl: &ateapi.ExternalVolumeTemplate{StorageClassName: "legacy-sc"},
-			scLister: &fakeStorageClassLister{
-				storageClasses: map[string]*storagev1.StorageClass{
-					"legacy-sc": {
-						ObjectMeta:   metav1.ObjectMeta{Name: "legacy-sc"},
-						Provisioner:  "mock-legacy",
-						Parameters:   map[string]string{"server": "nfs.local"},
-						MountOptions: []string{"nfsvers=4.1"},
-					},
-				},
-			},
-			wantCode:         codes.OK,
-			wantDriver:       "mock-legacy",
-			wantParams:       map[string]string{"server": "nfs.local"},
-			wantMountOptions: []string{"nfsvers=4.1"},
-		},
-		{
-			name:     "template with neither class set returns FailedPrecondition",
+			name:     "template without external_volume_class returns FailedPrecondition",
 			tmpl:     &ateapi.ExternalVolumeTemplate{},
 			wantCode: codes.FailedPrecondition,
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := resolveVolumeClass(ctx, tt.classes, tt.scLister, tt.tmpl)
+			got, err := resolveVolumeClass(ctx, tt.classes, tt.tmpl)
 			if tt.wantErr != nil {
 				if !errors.Is(err, tt.wantErr) {
 					t.Fatalf("resolveVolumeClass() error = %v, want %v", err, tt.wantErr)
@@ -1218,7 +1129,7 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 	}
 
 	t.Run("initialExternalVolumes succeeds with ExternalVolumeClass", func(t *testing.T) {
-		got, err := initialExternalVolumes(ctx, classes, nil, tmpl)
+		got, err := initialExternalVolumes(ctx, classes, tmpl)
 		if err != nil {
 			t.Fatalf("initialExternalVolumes() failed: %v", err)
 		}
@@ -1238,7 +1149,7 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 		plugin := &trackingVolumePlugin{VolumePluginControlPlane: volume.NewMockVolumePlugin()}
 		registry := &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{"mock-standard": plugin}}
 
-		got, err := provisionActorVolumes(ctx, registry, classes, nil, persistence, actor, tmpl)
+		got, err := provisionActorVolumes(ctx, registry, classes, persistence, actor, tmpl)
 		if err != nil {
 			t.Fatalf("provisionActorVolumes() failed: %v", err)
 		}
@@ -1262,50 +1173,9 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 		}
 	})
 
-	t.Run("provisionActorVolumes forwards StorageClass mount options", func(t *testing.T) {
-		persistence := newTestPersistence(t)
-		actor := volumeTestActorWith(recordedVolume(volumeTestActor(), "data-vol"))
-		evName := actor.GetStatus().GetExternalVolumes()[0].GetExternalVolume().GetName()
-		if _, err := persistence.CreateExternalVolume(ctx, bareRecord(evName)); err != nil {
-			t.Fatalf("CreateExternalVolume failed: %v", err)
-		}
-		scTmpl := &ateapi.ActorTemplate{
-			Volumes: []*ateapi.Volume{{
-				Name: "data-vol",
-				External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-					StorageClassName: "legacy-sc",
-					CapacityBytes:    1024 * 1024 * 1024,
-				}},
-			}},
-		}
-		scLister := &fakeStorageClassLister{storageClasses: map[string]*storagev1.StorageClass{
-			"legacy-sc": {
-				ObjectMeta:   metav1.ObjectMeta{Name: "legacy-sc"},
-				Provisioner:  "mock-standard",
-				MountOptions: []string{"noatime"},
-			},
-		}}
-		plugin := &trackingVolumePlugin{VolumePluginControlPlane: volume.NewMockVolumePlugin()}
-		registry := &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{"mock-standard": plugin}}
-
-		got, err := provisionActorVolumes(ctx, registry, nil, scLister, persistence, actor, scTmpl)
-		if err != nil {
-			t.Fatalf("provisionActorVolumes() failed: %v", err)
-		}
-		if diff := cmp.Diff([]string{"noatime"}, got[0].csi.GetMountOptions()); diff != "" {
-			t.Errorf("CsiVolumeStatus MountOptions mismatch (-want +got):\n%s", diff)
-		}
-		if len(plugin.createdReqs) != 1 {
-			t.Fatalf("CreateVolume called %d times, want 1", len(plugin.createdReqs))
-		}
-		if diff := cmp.Diff([]string{"noatime"}, plugin.createdReqs[0].MountOptions); diff != "" {
-			t.Errorf("CreateVolume MountOptions mismatch (-want +got):\n%s", diff)
-		}
-	})
-
 	t.Run("missing class is a failed precondition", func(t *testing.T) {
 		missing := &fakeExternalVolumeClassGetter{}
-		if _, err := initialExternalVolumes(ctx, missing, nil, tmpl); apierror.Code(err) != codes.FailedPrecondition {
+		if _, err := initialExternalVolumes(ctx, missing, tmpl); apierror.Code(err) != codes.FailedPrecondition {
 			t.Errorf("initialExternalVolumes() error = %v, want FailedPrecondition", err)
 		}
 		persistence := newTestPersistence(t)
@@ -1314,8 +1184,110 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 		if _, err := persistence.CreateExternalVolume(ctx, bareRecord(evName)); err != nil {
 			t.Fatalf("CreateExternalVolume failed: %v", err)
 		}
-		if _, err := provisionActorVolumes(ctx, &mockPluginRegistry{}, missing, nil, persistence, actor, tmpl); apierror.Code(err) != codes.FailedPrecondition {
+		if _, err := provisionActorVolumes(ctx, &mockPluginRegistry{}, missing, persistence, actor, tmpl); apierror.Code(err) != codes.FailedPrecondition {
 			t.Errorf("provisionActorVolumes() error = %v, want FailedPrecondition", err)
 		}
 	})
+}
+
+func TestLegacyStorageClassTemplateLifecycle(t *testing.T) {
+	gates := preview.NewForTest(t, string(preview.GateExternalVolumes))
+	ctx := context.Background()
+	st, cleanup := storetest.SetupTestStore(t)
+	t.Cleanup(cleanup)
+
+	if _, err := st.CreateAtespace(ctx, &ateapi.Atespace{Metadata: &ateapi.ResourceMetadata{Name: "team-a"}}); err != nil {
+		t.Fatalf("CreateAtespace: %v", err)
+	}
+	legacyTmpl := &ateapi.ActorTemplate{
+		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "legacy-tmpl"},
+		Containers: []*ateapi.Container{{
+			Name:         "main",
+			Image:        "example.com/app:v1@sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+			VolumeMounts: []*ateapi.VolumeMount{{Name: "data", MountPath: "/data"}},
+		}},
+		Volumes: []*ateapi.Volume{{
+			Name: "data",
+			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
+				CapacityBytes: 1 << 30,
+			}},
+		}},
+		Resources: &ateapi.ResourceRequirements{Limits: resources.CPUMemory(1000, 512<<20)},
+	}
+	if _, err := st.CreateActorTemplate(ctx, legacyTmpl); err != nil {
+		t.Fatalf("CreateActorTemplate(legacy): %v", err)
+	}
+
+	mockPlugin := volume.NewMockVolumePlugin()
+	plugins := map[string]volume.VolumePluginControlPlane{"mock-driver": mockPlugin}
+	svc, _ := NewRPCService(st, nil, nil, nil, "", plugins, nil, "", nil, nil, "", gates)
+
+	// 1. Without preview opt-in, CreateActor must fail with the ExternalVolumes
+	// preview-gate error before checking external_volume_class.
+	_, err := svc.CreateActor(preview.ContextWithOptOut(ctx), &ateapi.CreateActorRequest{
+		Actor: &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "actor-no-optin"},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "legacy-tmpl"},
+		},
+	})
+	if apierror.Code(err) != codes.InvalidArgument || !strings.Contains(err.Error(), string(preview.GateExternalVolumes)) {
+		t.Fatalf("CreateActor without preview opt-in = %v, want InvalidArgument naming %s", err, preview.GateExternalVolumes)
+	}
+
+	// 2. With preview opt-in, CreateActor fails with FailedPrecondition wrapping
+	// errMissingExternalVolumeClass.
+	_, err = svc.CreateActor(preview.ContextWithOptIn(ctx), &ateapi.CreateActorRequest{
+		Actor: &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "actor-optin"},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "legacy-tmpl"},
+		},
+	})
+	if apierror.Code(err) != codes.FailedPrecondition || !errors.Is(err, errMissingExternalVolumeClass) || !strings.Contains(err.Error(), "external_volume_class") {
+		t.Fatalf("CreateActor with preview opt-in = %v, want FailedPrecondition wrapping errMissingExternalVolumeClass", err)
+	}
+
+	// 3. An actor whose volume was never provisioned fails during resume volume setup.
+	unprovisioned := storetest.MustCreateActor(t, ctx, st, &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "actor-unprovisioned"},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "legacy-tmpl"},
+		Status: &ateapi.ActorStatus{
+			State:           ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+			ExternalVolumes: []*ateapi.ActorExternalVolume{{Name: "data"}},
+		},
+	})
+	if _, _, err := svc.actorWorkflow.ensureVolumesCreated(ctx, resources.ActorRefFromActor(unprovisioned), unprovisioned, legacyTmpl); apierror.Code(err) != codes.FailedPrecondition || !errors.Is(err, errMissingExternalVolumeClass) {
+		t.Fatalf("ensureVolumesCreated(unprovisioned) = %v, want FailedPrecondition wrapping errMissingExternalVolumeClass", err)
+	}
+
+	// 4. An actor whose volume is already provisioned passes ensureVolumesCreated
+	// and can delete its volume without resolving storage_class_name.
+	provisioned := storetest.MustCreateActor(t, ctx, st, &ateapi.Actor{
+		Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "actor-provisioned"},
+		ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "legacy-tmpl"},
+		Status: &ateapi.ActorStatus{
+			State:           ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+			ExternalVolumes: []*ateapi.ActorExternalVolume{{Name: "data"}},
+		},
+	})
+	evRef := provisionedExternalVolumeRef(provisioned, "data")
+	if _, err := st.CreateExternalVolume(ctx, externalVolumeRecord(evRef.Name, "mock-driver", "vol-existing", nil)); err != nil {
+		t.Fatalf("CreateExternalVolume: %v", err)
+	}
+	provisioned = mustUpdateActorStatus(t, ctx, st, provisioned, func(s *ateapi.ActorStatus) {
+		s.ExternalVolumes[0] = recordedVolume(provisioned, "data")
+	})
+	gotActor, _, err := svc.actorWorkflow.ensureVolumesCreated(ctx, resources.ActorRefFromActor(provisioned), provisioned, legacyTmpl)
+	if err != nil {
+		t.Fatalf("ensureVolumesCreated(provisioned) = %v, want nil", err)
+	}
+	if err := deleteActorVolumes(ctx, svc, svc.impl, st, gotActor, legacyTmpl); err != nil {
+		t.Fatalf("deleteActorVolumes(provisioned) = %v, want nil", err)
+	}
+
+	// 5. DeleteActorTemplate succeeds on the legacy template (recovery path).
+	if _, err := svc.DeleteActorTemplate(ctx, &ateapi.DeleteActorTemplateRequest{
+		ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "legacy-tmpl"},
+	}); err != nil {
+		t.Fatalf("DeleteActorTemplate(legacy) = %v, want nil", err)
+	}
 }

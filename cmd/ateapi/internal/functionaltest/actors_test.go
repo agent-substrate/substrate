@@ -252,49 +252,6 @@ func TestCreateActor_TemplateNotFound(t *testing.T) {
 	}
 }
 
-// Creating an actor with an external volume whose storage class doesn't
-// exist fails with FAILED_PRECONDITION.
-func TestCreateActor_StorageClassNotFound(t *testing.T) {
-	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
-	as := h.CreateAtespace("team-a")
-	if _, err := h.Control.CreateActorTemplate(t.Context(), &ateapi.CreateActorTemplateRequest{ActorTemplate: &ateapi.ActorTemplate{
-		Metadata: &ateapi.ResourceMetadata{Atespace: as, Name: "tmpl-a"},
-		Containers: []*ateapi.Container{{
-			Name:         "main",
-			Image:        harness.Image,
-			Command:      []string{"/main"},
-			VolumeMounts: []*ateapi.VolumeMount{{Name: "data", MountPath: "/data"}},
-		}},
-		Volumes: []*ateapi.Volume{{
-			Name: "data",
-			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-				StorageClassName: "storage-class-missing",
-				CapacityBytes:    1 << 30,
-			}},
-		}},
-		WorkerSelector: &ateapi.Selector{MatchLabels: map[string]string{"pool": "pool1"}},
-		Resources:      &ateapi.ResourceRequirements{Limits: templateResources()},
-	}}); err != nil {
-		t.Fatalf("CreateActorTemplate: %v", err)
-	}
-
-	_, err := h.Control.CreateActor(t.Context(), &ateapi.CreateActorRequest{Actor: &ateapi.Actor{
-		Metadata:      &ateapi.ResourceMetadata{Atespace: as, Name: "actor-a"},
-		ActorTemplate: &ateapi.ObjectRef{Atespace: as, Name: "tmpl-a"},
-	}})
-	if status.Code(err) != codes.FailedPrecondition {
-		t.Errorf("CreateActor with a missing storage class = %v, want FailedPrecondition", err)
-	}
-	listed, err := h.Control.ListActors(t.Context(), &ateapi.ListActorsRequest{Atespace: as})
-	if err != nil {
-		t.Fatalf("ListActors: %v", err)
-	}
-	if diff := cmp.Diff(&ateapi.ListActorsResponse{}, listed, protocmp.Transform()); diff != "" {
-		t.Errorf("actors after a refused create (-want +got):\n%s", diff)
-	}
-}
-
 // Creating an actor in an atespace that doesn't exist fails with
 // FAILED_PRECONDITION.
 func TestCreateActor_AtespaceNotFound(t *testing.T) {
@@ -3924,7 +3881,7 @@ func TestActorLifecycle_WithExternalVolumeClass(t *testing.T) {
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "evc-gold"},
 			Csi: &ateapi.CsiExternalVolumeClass{
-				CsiDriver:    &ateapi.ObjectRef{Name: h.Volumes.StorageClass()},
+				CsiDriver:    &ateapi.ObjectRef{Name: h.Volumes.VolumeClass()},
 				Parameters:   map[string]string{"tier": "gold"},
 				MountOptions: []string{"nfsvers=4.1"},
 			},
@@ -4071,7 +4028,7 @@ func TestResumeActor_DeletedExternalVolumeClass(t *testing.T) {
 	if _, err := h.Control.CreateExternalVolumeClass(t.Context(), &ateapi.CreateExternalVolumeClassRequest{
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "evc-gone"},
-			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: h.Volumes.StorageClass()}},
+			Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: h.Volumes.VolumeClass()}},
 		},
 	}); err != nil {
 		t.Fatalf("CreateExternalVolumeClass: %v", err)
@@ -4125,7 +4082,7 @@ func TestActorLifecycle_DeleteExternalVolumeClassAfterProvisioning(t *testing.T)
 		ExternalVolumeClass: &ateapi.ExternalVolumeClass{
 			Metadata: &ateapi.ResourceMetadata{Name: "evc-ephemeral"},
 			Csi: &ateapi.CsiExternalVolumeClass{
-				CsiDriver:    &ateapi.ObjectRef{Name: h.Volumes.StorageClass()},
+				CsiDriver:    &ateapi.ObjectRef{Name: h.Volumes.VolumeClass()},
 				Parameters:   map[string]string{"tier": "gold"},
 				MountOptions: []string{"nfsvers=4.1"},
 			},

@@ -17,8 +17,9 @@ package steps
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
-	"strings"
+	"slices"
 	"time"
 
 	"google.golang.org/grpc"
@@ -162,9 +163,7 @@ func csiDriversForDriver(cfg *config.Config, spec csiDriverSpec) ([]*ateapi.CsiD
 // isExternalVolumesDisabledError reports whether err is ate-api-server's
 // rejection when the ExternalVolumes preview gate is disabled.
 func isExternalVolumesDisabledError(err error) bool {
-	st, ok := status.FromError(err)
-	return ok && st.Code() == codes.FailedPrecondition &&
-		strings.Contains(st.Message(), fmt.Sprintf("requires the %s preview gate", preview.GateExternalVolumes))
+	return preview.IsGateDisabledError(err, preview.GateExternalVolumes)
 }
 
 func registerCSIDrivers(ctx context.Context, client csiDriverClient, drivers []*ateapi.CsiDriver) error {
@@ -226,6 +225,154 @@ func csiDriverSpecEqual(a, b *ateapi.CsiDriver) bool {
 		bc.Metadata = nil
 	}
 	return proto.Equal(ac, bc)
+}
+
+// ExternalVolumeClassFromManifest parses a single protojson-shaped YAML or
+// JSON document into an ExternalVolumeClass, as `kubectl ate create
+// external-volume-class` does.
+func ExternalVolumeClassFromManifest(manifest []byte) (*ateapi.ExternalVolumeClass, error) {
+	class := &ateapi.ExternalVolumeClass{}
+	if err := unmarshalProtoManifest(manifest, class); err != nil {
+		return nil, err
+	}
+	return class, nil
+}
+
+type externalVolumeClassClient interface {
+	CreateExternalVolumeClass(ctx context.Context, in *ateapi.CreateExternalVolumeClassRequest, opts ...grpc.CallOption) (*ateapi.ExternalVolumeClass, error)
+	GetExternalVolumeClass(ctx context.Context, in *ateapi.GetExternalVolumeClassRequest, opts ...grpc.CallOption) (*ateapi.ExternalVolumeClass, error)
+	DeleteExternalVolumeClass(ctx context.Context, in *ateapi.DeleteExternalVolumeClassRequest, opts ...grpc.CallOption) (*ateapi.ExternalVolumeClass, error)
+}
+
+type canonicalExternalVolumeClass struct {
+	class    *ateapi.ExternalVolumeClass
+	recreate bool
+}
+
+// RegisterExternalVolumeClasses creates the canonical ExternalVolumeClass
+// resources for the selected CSI driver when ate-api-server is deployed and
+// has the ExternalVolumes preview gate enabled. The kind-only hostpath class
+// is recreated on each run; existing NFS classes with the same spec are kept
+// and differing specs return an error.
+func (e *Env) RegisterExternalVolumeClasses(ctx context.Context, driver string) error {
+	if err := ValidateCSIDriver(driver); err != nil {
+		return err
+	}
+	spec := csiDrivers[driver]
+	if spec.installsNothing() {
+		return nil
+	}
+	classes, err := externalVolumeClassesForDriver(e.Cfg, spec)
+	if err != nil {
+		return err
+	}
+	present, err := e.Kube.DeploymentExists(ctx, e.Namespace(), "ate-api-server")
+	if err != nil {
+		return err
+	}
+	if !present {
+		log.Step("ate-api-server not found; skipping ExternalVolumeClass registration")
+		return nil
+	}
+
+	client, err := e.AteClient(ctx)
+	if err != nil {
+		return err
+	}
+	defer client.Close()
+
+	return registerExternalVolumeClasses(ctx, client, classes)
+}
+
+func externalVolumeClassesForDriver(cfg *config.Config, spec csiDriverSpec) ([]canonicalExternalVolumeClass, error) {
+	type manifestEntry struct {
+		path     string
+		recreate bool
+	}
+	var entries []manifestEntry
+	if spec.hostpath {
+		entries = append(entries, manifestEntry{
+			path:     cfg.Path("hack", "csi", "external-volume-class-hostpath.yaml"),
+			recreate: true,
+		})
+	}
+	if spec.nfs {
+		entries = append(entries, manifestEntry{
+			path: cfg.Path("hack", "csi", "external-volume-class-nfs.yaml"),
+		})
+	}
+	classes := make([]canonicalExternalVolumeClass, 0, len(entries))
+	for _, entry := range entries {
+		data, err := os.ReadFile(entry.path)
+		if err != nil {
+			return nil, fmt.Errorf("reading external volume class manifest %s: %w", entry.path, err)
+		}
+		class, err := ExternalVolumeClassFromManifest(data)
+		if err != nil {
+			return nil, fmt.Errorf("parsing external volume class manifest %s: %w", entry.path, err)
+		}
+		classes = append(classes, canonicalExternalVolumeClass{class: class, recreate: entry.recreate})
+	}
+	return classes, nil
+}
+
+func registerExternalVolumeClasses(ctx context.Context, client externalVolumeClassClient, classes []canonicalExternalVolumeClass) error {
+	// Opt in on the request so ate-setup setup csi works without --preview
+	// against an ate-api-server deployed with --preview=ExternalVolumes.
+	ctx = metadata.AppendToOutgoingContext(ctx, preview.Header, "true")
+	for _, entry := range classes {
+		class := entry.class
+		name := class.GetMetadata().GetName()
+		_, err := client.CreateExternalVolumeClass(ctx, &ateapi.CreateExternalVolumeClassRequest{ExternalVolumeClass: class})
+		if err == nil {
+			log.Stepf("registered external volume class %q", name)
+			continue
+		}
+		if preview.IsGateDisabledError(err, preview.GateExternalVolumes) {
+			log.Warnf("Skipping ExternalVolumeClass registration: ate-api-server has %s preview gate disabled (deploy with --preview=%s to enable).", preview.GateExternalVolumes, preview.GateExternalVolumes)
+			return nil
+		}
+		if status.Code(err) != codes.AlreadyExists {
+			return fmt.Errorf("creating external volume class %q: %w", name, err)
+		}
+		if entry.recreate {
+			_, delErr := client.DeleteExternalVolumeClass(ctx, &ateapi.DeleteExternalVolumeClassRequest{
+				ExternalVolumeClass: &ateapi.ObjectRef{Name: name},
+			})
+			if delErr != nil && status.Code(delErr) != codes.NotFound {
+				return fmt.Errorf("deleting existing external volume class %q: %w", name, delErr)
+			}
+			if _, err := client.CreateExternalVolumeClass(ctx, &ateapi.CreateExternalVolumeClassRequest{ExternalVolumeClass: class}); err != nil {
+				return fmt.Errorf("recreating external volume class %q: %w", name, err)
+			}
+			log.Stepf("registered external volume class %q", name)
+			continue
+		}
+		existing, getErr := client.GetExternalVolumeClass(ctx, &ateapi.GetExternalVolumeClassRequest{
+			ExternalVolumeClass: &ateapi.ObjectRef{Name: name},
+		})
+		if getErr != nil {
+			return fmt.Errorf("getting existing external volume class %q: %w", name, getErr)
+		}
+		if !externalVolumeClassEqual(class, existing) {
+			return fmt.Errorf("external volume class %q already exists with a different spec (got csiDriver=%q parameters=%v mountOptions=%v, want csiDriver=%q parameters=%v mountOptions=%v); delete and recreate it",
+				name,
+				existing.GetCsi().GetCsiDriver().GetName(), existing.GetCsi().GetParameters(), existing.GetCsi().GetMountOptions(),
+				class.GetCsi().GetCsiDriver().GetName(), class.GetCsi().GetParameters(), class.GetCsi().GetMountOptions())
+		}
+		log.Stepf("external volume class %q already exists; keeping it", name)
+	}
+	return nil
+}
+
+func externalVolumeClassEqual(want, got *ateapi.ExternalVolumeClass) bool {
+	wantCSI, gotCSI := want.GetCsi(), got.GetCsi()
+	return want.GetMetadata().GetName() == got.GetMetadata().GetName() &&
+		(wantCSI == nil) == (gotCSI == nil) &&
+		wantCSI.GetCsiDriver().GetName() == gotCSI.GetCsiDriver().GetName() &&
+		wantCSI.GetCsiDriver().GetAtespace() == gotCSI.GetCsiDriver().GetAtespace() &&
+		maps.Equal(wantCSI.GetParameters(), gotCSI.GetParameters()) &&
+		slices.Equal(wantCSI.GetMountOptions(), gotCSI.GetMountOptions())
 }
 
 // CreateActorTemplate creates the template through the ate API. Actor

@@ -29,8 +29,9 @@ breaking:
   # findings.
   ignore_only:
     # The actor-side ExternalVolumes and ExternalVolumeStatus messages are
-    # replaced by a list of ActorExternalVolume in a new ActorStatus field.
-    # The old field number is reserved.
+    # replaced by a list of ActorExternalVolume in a new ActorStatus field,
+    # and ExternalVolumeTemplate.storage_class_name (preview) is removed.
+    # The old field numbers are reserved.
     PACKAGE_MESSAGE_NO_DELETE:
       - api/ateapi/v1/ateapi.proto
     FIELD_NO_DELETE:

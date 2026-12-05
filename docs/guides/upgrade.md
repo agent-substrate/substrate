@@ -253,6 +253,21 @@ Then install the new `kubectl ate` with `go install ./cmd/kubectl-ate`. Actor ow
 
 The upgrade is done when step 4 is done and [Where am I?](#where-am-i) shows every component and pool moved, every pool done rolling and none paused. Keep `~/ate-upgrade` while you might still roll back, then delete it.
 
+#### Templates that use the preview `storage_class_name` field
+
+This release removes the 1.0 preview field `ExternalVolumeTemplate.storage_class_name`. External volumes now name an `ExternalVolumeClass` with `external_volume_class`, and ate-api-server no longer reads Kubernetes StorageClasses. After the upgrade, for templates that still use `storage_class_name`:
+
+- `CreateActor` fails with `FailedPrecondition`.
+- `ResumeActor` fails with `FailedPrecondition` for actors whose external volumes were never provisioned. Actors whose volumes are already provisioned keep working.
+- Repointing an actor to a new template is rejected while its old template still exists, because the volumes differ.
+
+To recover:
+
+1. Create a `CsiDriver` with `driverName` set to the StorageClass `provisioner` (if one does not exist yet), then create an `ExternalVolumeClass` with `csi.csiDriver` pointing at that `CsiDriver` and copy the StorageClass `parameters` and mount options. See [External Volume Classes](../reference/kubectl-ate.md#external-volume-classes).
+2. Delete each affected template and create it again under the same name, with `external_volume_class` naming the new class in place of `storage_class_name`. Keeping the name keeps existing actors on the template, and keeping the same driver means the `driver_name` stored on each provisioned volume's `ExternalVolume` `status.csi` still matches. Recreating the template gives it a new UID, so existing actors on that template resume from their volumes only (their memory and root filesystem snapshots are discarded).
+
+Rolling back to the previous release breaks the recreated templates, because that release only reads `storage_class_name`. Recreate them with `storage_class_name` after a rollback.
+
 ## Something's wrong, or I need to roll back
 
 Stopping between steps is safe, and so is stopping partway through step 3. A pool you have patched keeps rolling unless you pause it.
