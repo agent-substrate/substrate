@@ -88,9 +88,21 @@ func withDialer(dial dialFunc) clientOption {
 
 // Client opens actor egress streams through an mTLS-authenticated gateway.
 type Client struct {
-	gatewayAddress string
-	tlsConfig      *tls.Config
-	dialContext    dialFunc
+	gatewayAddress  string
+	trustBundlePath string
+	initialRootCAs  *x509.CertPool
+	tlsConfig       *tls.Config
+	dialContext     dialFunc
+
+	// bundleMu guards the last trust bundle read from trustBundlePath. The
+	// bundle is re-read when its file changes, so an activation that outlives
+	// a servicedns CA rotation keeps verifying the gateway with the current CA
+	// instead of failing every outbound call until the actor is suspended and
+	// resumed.
+	bundleMu   sync.Mutex
+	bundle     *x509.CertPool
+	bundleMod  time.Time
+	bundleSize int64
 
 	mu      sync.Mutex
 	closed  bool
@@ -125,8 +137,10 @@ func NewClient(cfg ClientConfig, opts ...clientOption) (*Client, error) {
 	}
 
 	client := &Client{
-		gatewayAddress: cfg.GatewayAddress,
-		dialContext:    (&net.Dialer{Control: cfg.DialControl}).DialContext,
+		gatewayAddress:  cfg.GatewayAddress,
+		trustBundlePath: cfg.TrustBundlePath,
+		initialRootCAs:  rootCAs,
+		dialContext:     (&net.Dialer{Control: cfg.DialControl}).DialContext,
 		tlsConfig: &tls.Config{
 			MinVersion:           tls.VersionTLS12,
 			RootCAs:              rootCAs,
@@ -139,6 +153,49 @@ func NewClient(cfg ClientConfig, opts ...clientOption) (*Client, error) {
 		opt(client)
 	}
 	return client, nil
+}
+
+// rootCAsForDial returns the trust bundle to verify the next gateway
+// handshake with. The bundle is re-read when the file behind
+// TrustBundlePath changes, so a long-running activation follows a CA
+// rotation. A bundle that is missing, truncated, or empty mid-rotation keeps
+// the last known-good pool: a partial write must not take egress down for
+// every actor on the node.
+func (c *Client) rootCAsForDial() *x509.CertPool {
+	info, err := os.Stat(c.trustBundlePath)
+	if err != nil {
+		return c.lastGoodRootCAs()
+	}
+	c.bundleMu.Lock()
+	defer c.bundleMu.Unlock()
+	if c.bundle != nil && c.bundleMod.Equal(info.ModTime()) && c.bundleSize == info.Size() {
+		return c.bundle
+	}
+	trustPEM, err := os.ReadFile(c.trustBundlePath)
+	if err != nil {
+		return c.lastGoodRootCAsLocked()
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(trustPEM) {
+		// A half-written bundle reads as valid PEM only by accident; treat an
+		// empty result as "not ready yet" rather than trusting nothing.
+		return c.lastGoodRootCAsLocked()
+	}
+	c.bundle, c.bundleMod, c.bundleSize = pool, info.ModTime(), info.Size()
+	return pool
+}
+
+func (c *Client) lastGoodRootCAs() *x509.CertPool {
+	c.bundleMu.Lock()
+	defer c.bundleMu.Unlock()
+	return c.lastGoodRootCAsLocked()
+}
+
+func (c *Client) lastGoodRootCAsLocked() *x509.CertPool {
+	if c.bundle != nil {
+		return c.bundle
+	}
+	return c.initialRootCAs
 }
 
 // Close any pooled HTTP/2 connections to the egress gateway and cancels
@@ -358,6 +415,7 @@ func (c *Client) runDial(dialCtx context.Context, call *dialCall) {
 		err = fmt.Errorf("egress: connecting to egress gateway: %w", dialErr)
 	} else {
 		tlsConfig := c.tlsConfig.Clone()
+		tlsConfig.RootCAs = c.rootCAsForDial()
 		var presented *tls.Certificate
 		tlsConfig.GetClientCertificate = func(info *tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			cert, err := c.tlsConfig.GetClientCertificate(info)

@@ -1071,3 +1071,119 @@ func TestH2StreamConnWriteToHonorsReadDeadline(t *testing.T) {
 		t.Errorf("got %q, want delayed", got.String())
 	}
 }
+
+// TestClientReloadsTrustBundleAfterRotation covers #4207: an activation that
+// outlives a servicedns CA rotation must verify the gateway with the current
+// bundle. The client starts pointed at the wrong CA, so the first handshake
+// fails; rewriting the bundle and dialling again must succeed without
+// re-creating the Client.
+func TestClientReloadsTrustBundleAfterRotation(t *testing.T) {
+	gatewayCA := newTestCA(t)
+	staleCA := newTestCA(t)
+	gatewayAddress, _ := serveTestH2ConnectGateway(t, gatewayCA, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		_, _ = io.Copy(w, r.Body)
+	}))
+
+	dir := t.TempDir()
+	trustPath := filepath.Join(dir, "trust.pem")
+	if err := os.WriteFile(trustPath, staleCA.certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	certificate := gatewayCA.issue(t,
+		"spiffe://substrate-actor.local/worker-for-actor/team/actor",
+		[]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	)
+	client, err := NewClient(ClientConfig{
+		GatewayAddress:       "127.0.0.1:1",
+		ServerName:           "egress.test",
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &certificate, nil },
+		TrustBundlePath:      trustPath,
+	}, withDialer(dialFixedAddress(gatewayAddress)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+
+	if _, err := client.DialContext(context.Background(), "192.0.2.10:443"); err == nil {
+		t.Fatal("first DialContext succeeded with a bundle that does not contain the gateway CA")
+	}
+
+	if err := os.WriteFile(trustPath, gatewayCA.certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	conn, err := client.DialContext(context.Background(), "192.0.2.10:443")
+	if err != nil {
+		t.Fatalf("DialContext after rotating the trust bundle: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := io.WriteString(conn, "after-rotation"); err != nil {
+		t.Fatal(err)
+	}
+	if cw, ok := conn.(interface{ CloseWrite() error }); ok {
+		_ = cw.CloseWrite()
+	}
+	got, err := io.ReadAll(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "after-rotation" {
+		t.Errorf("echoed %q, want after-rotation", got)
+	}
+}
+
+// TestClientKeepsLastGoodTrustBundleOnPartialWrite pins the other half of
+// #4207: a bundle caught mid-rotation (truncated, empty, or unreadable) must
+// not take egress down. The last known-good pool keeps verifying.
+func TestClientKeepsLastGoodTrustBundleOnPartialWrite(t *testing.T) {
+	ca := newTestCA(t)
+	gatewayAddress, closeActiveConns := serveTestH2ConnectGateway(t, ca, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		_, _ = io.Copy(w, r.Body)
+	}))
+
+	dir := t.TempDir()
+	trustPath := filepath.Join(dir, "trust.pem")
+	if err := os.WriteFile(trustPath, ca.certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	certificate := ca.issue(t,
+		"spiffe://substrate-actor.local/worker-for-actor/team/actor",
+		[]x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+	)
+	client, err := NewClient(ClientConfig{
+		GatewayAddress:       "127.0.0.1:1",
+		ServerName:           "egress.test",
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &certificate, nil },
+		TrustBundlePath:      trustPath,
+	}, withDialer(dialFixedAddress(gatewayAddress)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = client.Close() }()
+
+	first, err := client.DialContext(context.Background(), "192.0.2.10:443")
+	if err != nil {
+		t.Fatalf("initial DialContext: %v", err)
+	}
+	_ = first.Close()
+
+	// A rotation that leaves the file empty must not invalidate the pool.
+	if err := os.WriteFile(trustPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	closeActiveConns()
+
+	second, err := client.DialContext(context.Background(), "192.0.2.10:443")
+	if err != nil {
+		t.Fatalf("DialContext with an empty bundle after a good read: %v", err)
+	}
+	_ = second.Close()
+}
