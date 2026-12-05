@@ -21,7 +21,7 @@ opentelemetry-sdk
 protobuf>=7.35.1
 grpcio>=1.84.1
 opentelemetry-exporter-otlp
-google-cloud-storage
+-r ../requirements.txt
 kubernetes
 # Run evaluations (benchmarking/evaluate/requirements.txt).
 cel-expr-python==0.1.3

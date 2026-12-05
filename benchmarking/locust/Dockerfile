@@ -18,8 +18,9 @@
 # Stage 1: Python dependency builder
 FROM python:3.11-slim AS pydeps
 WORKDIR /app
-COPY benchmarking/locust/requirements.txt .
-RUN pip install --no-cache-dir --target=/app/deps -r requirements.txt
+COPY benchmarking/requirements.txt /requirements/requirements.txt
+COPY benchmarking/locust/requirements.txt /requirements/locust/requirements.txt
+RUN pip install --no-cache-dir --target=/app/deps -r /requirements/locust/requirements.txt
 
 # Stage 2: Go build of the boomer-worker worker. Lives in the same image so
 # runner.py can spawn it as a subprocess during headless runs of glutton.
@@ -55,6 +56,8 @@ COPY benchmarking/analysis/phase_report.py /app/phase_report.py
 # The modules only: the directory also holds the tests and a local venv.
 COPY benchmarking/evaluate/*.py /app/evaluate/
 COPY benchmarking/evaluate/sources/ /app/evaluate/sources/
+
+COPY benchmarking/result_store.py /app/result_store.py
 
 ENV PYTHONPATH=/app:/app/deps
 ENV PYTHONUNBUFFERED=1

@@ -315,34 +315,6 @@ class RunnerObserversWiringTest(unittest.TestCase):
         ):
             self._run_main(Path(tmp), [])
 
-    def test_gcs_client_reused_across_uploads(self):
-        runner._gcs_client.cache_clear()
-        self.addCleanup(runner._gcs_client.cache_clear)
-
-        with (
-            tempfile.TemporaryDirectory() as tmp,
-            mock.patch("google.cloud.storage.Client") as mock_client,
-        ):
-            f1 = Path(tmp) / "a.txt"
-            f2 = Path(tmp) / "b.txt"
-            f1.write_text("a", encoding="utf-8")
-            f2.write_text("b", encoding="utf-8")
-
-            runner.upload_to_gcs(f1, "gs://my-bucket/runs/a.txt")
-            runner.upload_to_gcs(f2, "gs://my-bucket/runs/b.txt")
-
-            mock_client.assert_called_once_with()
-            mock_client.return_value.bucket.assert_has_calls(
-                [
-                    mock.call("my-bucket"),
-                    mock.call().blob("runs/a.txt"),
-                    mock.call().blob().upload_from_filename(str(f1)),
-                    mock.call("my-bucket"),
-                    mock.call().blob("runs/b.txt"),
-                    mock.call().blob().upload_from_filename(str(f2)),
-                ]
-            )
-
     def test_exception_in_run_test_still_finishes_observers_once(self):
         finish_calls = 0
 
