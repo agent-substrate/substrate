@@ -1634,11 +1634,13 @@ func extractScale(obj client.Object) (*autoscalingv1.Scale, error) {
 			selector = obj.Spec.Selector.String()
 		}
 		return &autoscalingv1.Scale{
-			Namespace:         obj.Namespace,
-			Name:              obj.Name,
-			UID:               obj.UID,
-			ResourceVersion:   obj.ResourceVersion,
-			CreationTimestamp: obj.CreationTimestamp,
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:         obj.Namespace,
+				Name:              obj.Name,
+				UID:               obj.UID,
+				ResourceVersion:   obj.ResourceVersion,
+				CreationTimestamp: obj.CreationTimestamp,
+			},
 			Spec: autoscalingv1.ScaleSpec{
 				Replicas: replicas,
 			},
@@ -1657,11 +1659,13 @@ func extractScale(obj client.Object) (*autoscalingv1.Scale, error) {
 			selector = obj.Spec.Selector.String()
 		}
 		return &autoscalingv1.Scale{
-			Namespace:         obj.Namespace,
-			Name:              obj.Name,
-			UID:               obj.UID,
-			ResourceVersion:   obj.ResourceVersion,
-			CreationTimestamp: obj.CreationTimestamp,
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:         obj.Namespace,
+				Name:              obj.Name,
+				UID:               obj.UID,
+				ResourceVersion:   obj.ResourceVersion,
+				CreationTimestamp: obj.CreationTimestamp,
+			},
 			Spec: autoscalingv1.ScaleSpec{
 				Replicas: replicas,
 			},
@@ -1676,11 +1680,13 @@ func extractScale(obj client.Object) (*autoscalingv1.Scale, error) {
 			replicas = *obj.Spec.Replicas
 		}
 		return &autoscalingv1.Scale{
-			Namespace:         obj.Namespace,
-			Name:              obj.Name,
-			UID:               obj.UID,
-			ResourceVersion:   obj.ResourceVersion,
-			CreationTimestamp: obj.CreationTimestamp,
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:         obj.Namespace,
+				Name:              obj.Name,
+				UID:               obj.UID,
+				ResourceVersion:   obj.ResourceVersion,
+				CreationTimestamp: obj.CreationTimestamp,
+			},
 			Spec: autoscalingv1.ScaleSpec{
 				Replicas: replicas,
 			},
@@ -1699,11 +1705,13 @@ func extractScale(obj client.Object) (*autoscalingv1.Scale, error) {
 			selector = obj.Spec.Selector.String()
 		}
 		return &autoscalingv1.Scale{
-			Namespace:         obj.Namespace,
-			Name:              obj.Name,
-			UID:               obj.UID,
-			ResourceVersion:   obj.ResourceVersion,
-			CreationTimestamp: obj.CreationTimestamp,
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace:         obj.Namespace,
+				Name:              obj.Name,
+				UID:               obj.UID,
+				ResourceVersion:   obj.ResourceVersion,
+				CreationTimestamp: obj.CreationTimestamp,
+			},
 			Spec: autoscalingv1.ScaleSpec{
 				Replicas: replicas,
 			},
