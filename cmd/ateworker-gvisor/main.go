@@ -436,6 +436,10 @@ type AteWorkerService struct {
 	// micro-VM runtime. nil means the real read.
 	readSandboxCgroup func(dir string) (cgroupstats.Sample, error)
 
+	// readActorLeafMemory overrides cgroup.ActorLeafMemory when set. Only tests
+	// set it; nil means the real read.
+	readActorLeafMemory func(leaf string) (int64, error)
+
 	// terminateDead overrides terminateWorkload for a sandbox that died, when
 	// set. Only tests set it: the real teardown needs the tunnel. nil means
 	// terminateWorkload.
@@ -723,7 +727,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		return nil, err
 	}
 	// Publish attribution before boot so stats can include startup usage.
-	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
+	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.BookedMemoryBytes(req.GetResources()))
 	if err != nil {
 		return nil, err
 	}
@@ -731,7 +735,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		path:           req.GetRunscPath(),
 		actorUID:       req.GetActorUid(),
 		actorDirs:      req.GetActorDirs(),
-		size:           sizing.FromLimits(req.GetResources().GetLimits()),
+		size:           sizing.FromResources(req.GetResources()),
 		durableVolumes: durableVolumeNames(req.GetSpec()),
 		containers:     req.GetSpec().GetContainers(),
 		flags:          s.flags,
@@ -1017,8 +1021,10 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	if hosted != nil {
 		memoryLimit = hosted.memory.Pause()
 	}
-	cacheHigh, borrowed := s.checkpointCacheLimit(hosted, req.GetActorUid())
+	cacheHigh, borrowed, doneWrite := s.checkpointCacheLimit(hosted, req.GetActorUid())
+	defer doneWrite()
 	err = checkpointIsolated(ctx, s.cgroupRoot, req.GetActorUid(), cacheHigh, req.GetActorDirs(), checkpointFn, terminate)
+	doneWrite()
 	if s.checkpointWrites != nil {
 		<-s.checkpointWrites
 	}
@@ -1193,7 +1199,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	if err != nil {
 		return nil, err
 	}
-	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
+	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.BookedMemoryBytes(req.GetResources()))
 	timing.netSetup = lap(&tLast)
 	if err != nil {
 		return nil, err
@@ -1202,7 +1208,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		path:           req.GetRunscPath(),
 		actorUID:       req.GetActorUid(),
 		actorDirs:      req.GetActorDirs(),
-		size:           sizing.FromLimits(req.GetResources().GetLimits()),
+		size:           sizing.FromResources(req.GetResources()),
 		durableVolumes: durableVolumeNames(req.GetSpec()),
 		containers:     req.GetSpec().GetContainers(),
 		flags:          s.flags,

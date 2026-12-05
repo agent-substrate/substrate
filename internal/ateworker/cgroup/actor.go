@@ -35,6 +35,10 @@ const (
 	cpuPeriodUS = 100000
 	// cpuMinQuotaUS is the smallest quota the kernel accepts.
 	cpuMinQuotaUS = 1000
+	// cpuDefaultWeight is the cgroup v2 default cpu.weight when unset.
+	cpuDefaultWeight = 100
+	// cpuMaxWeight is the largest cgroup v2 cpu.weight the kernel accepts.
+	cpuMaxWeight = 10000
 )
 
 // ActorLeaf is a cgroup of its own for one actor's host processes, so actors on
@@ -44,13 +48,14 @@ type ActorLeaf struct {
 }
 
 // OpenActorLeaf creates the actor's leaf under the delegated scope, or reuses a
-// leftover one, caps it at milliCPU and sets memory.high to memoryHigh bytes
-// when those are set. Close it once its processes are started.
-func OpenActorLeaf(actorUID string, milliCPU, memoryHigh int64) (*ActorLeaf, error) {
-	return openActorLeaf(Root, actorUID, milliCPU, memoryHigh)
+// leftover one, caps it at milliCPU, sets cpu.weight to cpuWeight (or the
+// kernel default 100 when <= 0), and sets memory.high to memoryHigh bytes when
+// those are set. Close it once its processes are started.
+func OpenActorLeaf(actorUID string, milliCPU, cpuWeight, memoryHigh int64) (*ActorLeaf, error) {
+	return openActorLeaf(Root, actorUID, milliCPU, cpuWeight, memoryHigh)
 }
 
-func openActorLeaf(root, actorUID string, milliCPU, memoryHigh int64) (*ActorLeaf, error) {
+func openActorLeaf(root, actorUID string, milliCPU, cpuWeight, memoryHigh int64) (*ActorLeaf, error) {
 	path, err := actorLeafPath(root, actorUID)
 	if err != nil {
 		return nil, err
@@ -62,6 +67,9 @@ func openActorLeaf(root, actorUID string, milliCPU, memoryHigh int64) (*ActorLea
 	// node that did not delegate the cpu controller has no cpu.max to write.
 	if err := writeExisting(filepath.Join(path, "cpu.max"), cpuMax(milliCPU)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("while limiting cgroup %q: %w", path, err)
+	}
+	if err := writeExisting(filepath.Join(path, "cpu.weight"), cpuWeightValue(cpuWeight)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, fmt.Errorf("while setting cgroup %q cpu weight: %w", path, err)
 	}
 	high := "max"
 	if memoryHigh > 0 {
@@ -96,6 +104,15 @@ func cpuMax(milliCPU int64) string {
 	return fmt.Sprintf("%d %d", max(milliCPU*cpuPeriodUS/1000, cpuMinQuotaUS), cpuPeriodUS)
 }
 
+// cpuWeightValue renders a cgroup v2 cpu.weight value, falling back to the
+// kernel default (100) when weight is unset.
+func cpuWeightValue(weight int64) string {
+	if weight <= 0 {
+		return strconv.Itoa(cpuDefaultWeight)
+	}
+	return strconv.FormatInt(min(weight, cpuMaxWeight), 10)
+}
+
 // SysProcAttr starts a process directly inside the leaf.
 func (l *ActorLeaf) SysProcAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{UseCgroupFD: true, CgroupFD: int(l.dir.Fd())}
@@ -107,21 +124,25 @@ func (l *ActorLeaf) Close() error {
 	return l.dir.Close()
 }
 
-// LimitActorLeafGrowth sets memory.high on the actor's leaf to ceiling bytes, or
-// to its current usage plus headroom bytes if that is more, plus borrow bytes,
-// and returns a func that puts back the memory.high it replaced. Past
-// memory.high the kernel reclaims the leaf's page cache and throttles whoever
-// is allocating, where at the worker pod's memory.max it may OOM-kill instead.
-func LimitActorLeafGrowth(actorUID string, headroom, ceiling, borrow int64) (func(), error) {
-	return limitLeafGrowth(Root, actorUID, headroom, ceiling, borrow)
+// LimitActorLeafGrowth sets memory.high on the actor's leaf to its current
+// usage plus growth bytes, capped at maxHigh when maxHigh > 0, and returns a
+// func that puts back the memory.high it replaced. Past memory.high the kernel
+// reclaims the leaf's page cache and throttles whoever is allocating, where at
+// the worker pod's memory.max it may OOM-kill instead.
+func LimitActorLeafGrowth(actorUID string, growth, maxHigh int64) (func(), error) {
+	return limitLeafGrowth(Root, actorUID, growth, maxHigh)
 }
 
-func limitLeafGrowth(root, actorUID string, headroom, ceiling, borrow int64) (func(), error) {
+func limitLeafGrowth(root, actorUID string, growth, maxHigh int64) (func(), error) {
 	current, err := actorLeafMemory(root, actorUID)
 	if err != nil {
 		return nil, err
 	}
-	return setLeafMemoryHigh(root, actorUID, strconv.FormatInt(max(current+headroom, ceiling)+borrow, 10))
+	high := current + max(growth, 0)
+	if maxHigh > 0 && high > maxHigh {
+		high = maxHigh
+	}
+	return setLeafMemoryHigh(root, actorUID, strconv.FormatInt(high, 10))
 }
 
 // LiftActorLeafMemory clears memory.high on the actor's leaf, and returns a

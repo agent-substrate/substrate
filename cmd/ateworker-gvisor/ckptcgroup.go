@@ -83,6 +83,11 @@ func isolateCheckpointCache(root string, actorDirs *ateworkerpb.ActorDirs, actor
 			slog.Debug("Failed to copy cpu.max to checkpoint cgroup", slog.String("cgroup", dir), slog.Any("err", err))
 		}
 	}
+	if cpuWeight, err := os.ReadFile(filepath.Join(leaf, "cpu.weight")); err == nil {
+		if err := writeExisting(filepath.Join(dir, "cpu.weight"), strings.TrimSpace(string(cpuWeight))); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			slog.Debug("Failed to copy cpu.weight to checkpoint cgroup", slog.String("cgroup", dir), slog.Any("err", err))
+		}
+	}
 	// written even when unset, so a leftover cgroup does not keep an old limit
 	high := "max"
 	if cacheHigh > 0 {
