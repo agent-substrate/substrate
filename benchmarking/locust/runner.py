@@ -47,8 +47,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import IO, TYPE_CHECKING, Any, Callable, TextIO
 
+from kubernetes import client
+
 from cluster_facts import (
     EMPTY_FACTS,
+    _load_kube_config,
     append_trial_summary,
     diff_worker_pods,
     get_cluster_hardware_facts,
@@ -218,7 +221,8 @@ def parse_args() -> argparse.Namespace:
             "reads its `evaluations` (see benchmarking/evaluate/README.md): "
             "their sources are set up before the run; after it they judge the "
             "run, and the verdicts are written to evaluation.json, plus rows "
-            "in stats.jsonl (they never change the exit code or status.json). "
+            "in stats.jsonl (they never change the exit code). Fired alerts "
+            "and evaluation errors are recorded in status.json. "
             "It also reads `observers`: started before load and finalized after "
             "teardown into <run>/<type>/, status.json[\"observers\"], and "
             "stats.jsonl without failing the run"
@@ -234,6 +238,11 @@ def parse_args() -> argparse.Namespace:
             "benchmarking/analysis/README.md). Pass --no-phase-breakdown to "
             "skip reading pod logs"
         ),
+    )
+    p.add_argument(
+        "--status-configmap",
+        default=None,
+        help="If set, write status.json to this ConfigMap in the benchmarking namespace.",
     )
     args, extra = p.parse_known_args()
     args.locust_extra = extra
@@ -330,7 +339,7 @@ def prepare_evaluations(
     args: argparse.Namespace, artifacts_dir: Path, uri: str, tmp: Path, logs: TextIO
 ) -> Callable[[], "evaluate.Report"] | None:
     """What judges the run once it has finished; None when the test entry
-    has no evaluations or the evaluate package can't be imported.
+    has no evaluations.
 
     Evaluations judge whether the run's results meet the test entry's
     conditions (benchmarking/evaluate/README.md).
@@ -352,8 +361,13 @@ def prepare_evaluations(
         import evaluate  # benchmarking/evaluate, at /app/evaluate in the image
         from evaluate import rundir
     except ImportError as e:
-        tee(logs, f"Warning: evaluations will not be judged: can't import evaluate: {e}")
-        return None
+        error = f"can't import evaluate: {e}"
+        tee(logs, f"Warning: evaluations will not be judged: {error}")
+
+        def _missing_evaluate() -> "evaluate.Report":
+            raise ImportError(error)
+
+        return _missing_evaluate
     run = evaluate.BenchmarkRunContext(
         rundir.identity_from_uri(uri),
         evaluate.LocalArtifacts(artifacts_dir),
@@ -375,7 +389,7 @@ def run_evaluations(
     stats_generated: bool,
     data_ts: str,
     logs: TextIO,
-) -> None:
+) -> "evaluate.Report":
     """Judges the finished run with judge from prepare_evaluations, and
     writes the report: evaluation.json, and rows in stats.jsonl when the run
     has stats."""
@@ -385,6 +399,7 @@ def run_evaluations(
         report.append_stats_rows(artifacts_dir / "stats.jsonl", data_ts)
     for line in report.summary_lines():
         tee(logs, line)
+    return report
 
 
 def extract_trace_record(prefix: str, line: str) -> dict[str, str] | None:
@@ -623,6 +638,26 @@ def read_evictions(
         return None
 
 
+STATUS_CONFIGMAP_NAMESPACE = "benchmarking"
+
+
+def write_status_configmap(cm_name: str, status_json: str) -> None:
+    """Write status.json to a ConfigMap in STATUS_CONFIGMAP_NAMESPACE."""
+    if not _load_kube_config():
+        raise RuntimeError("no Kubernetes credentials available")
+
+    v1 = client.CoreV1Api()
+    body = client.V1ConfigMap(
+        metadata=client.V1ObjectMeta(
+            name=cm_name,
+            namespace=STATUS_CONFIGMAP_NAMESPACE,
+            labels={"app": "substrate-benchmark-runner"},
+        ),
+        data={"status.json": status_json},
+    )
+    v1.create_namespaced_config_map(STATUS_CONFIGMAP_NAMESPACE, body, _request_timeout=15)
+
+
 @contextlib.contextmanager
 def _attach_observer_logging(logs: TextIO) -> Iterator[None]:
     """Attach INFO+ logging handlers for common.observers to logs.txt and stdout."""
@@ -850,20 +885,28 @@ def main(work_root: Path = Path("/tmp")) -> None:
     # stats.jsonl, so they run once logs.txt is closed, and append their own
     # lines to it. Additive like the steps above: a failure here costs no
     # measurement, and the rows are appended only to a run's stats.
+    eval_report = None
+    eval_error = None
     if judge is not None:
         with open(logs_path, "a") as logs:
             try:
-                run_evaluations(judge, artifacts, stats_generated, data_ts, logs)
+                eval_report = run_evaluations(judge, artifacts, stats_generated, data_ts, logs)
+                eval_error = eval_report.error
             except Exception as e:
+                eval_error = f"{type(e).__name__}: {e}"
                 tee(logs, f"Warning: Failed to run the evaluations: {e}")
 
     status_payload: dict[str, Any] = {
         "locust_exit_code": exit_code,
         "stats_generated": stats_generated,
+        "alerts": eval_report.fired_alerts() if eval_report is not None else [],
     }
     if obs_status:
         status_payload["observers"] = obs_status
-    status_path.write_text(json.dumps(status_payload))
+    if eval_error is not None:
+        status_payload["evaluation_error"] = eval_error
+    status_json = json.dumps(status_payload, indent=2) + "\n"
+    status_path.write_text(status_json, encoding="utf-8")
 
     # Subdirectory files (observer output) upload after the run's own files, best-effort.
     for src in sorted(
@@ -881,7 +924,24 @@ def main(work_root: Path = Path("/tmp")) -> None:
         if src.parent == artifacts:
             print(f"Uploaded {src} -> {dest}", flush=True)
 
-    if not stats_generated and not args.allow_empty_stats:
+    configmap_failed = False
+    if args.status_configmap:
+        try:
+            write_status_configmap(args.status_configmap, status_json)
+            print(
+                f"Wrote status ConfigMap {STATUS_CONFIGMAP_NAMESPACE}/{args.status_configmap}",
+                flush=True,
+            )
+        except Exception as e:
+            print(
+                f"Error: failed to write status ConfigMap "
+                f"{STATUS_CONFIGMAP_NAMESPACE}/{args.status_configmap}: {e}",
+                file=sys.stderr,
+                flush=True,
+            )
+            configmap_failed = True
+
+    if (not stats_generated and not args.allow_empty_stats) or configmap_failed:
         sys.exit(1)
 
 

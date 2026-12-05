@@ -17,12 +17,17 @@
 import argparse
 import contextlib
 import io
+import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from kubernetes.client.rest import ApiException
+
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.append(str(Path(__file__).resolve().parents[2]))
 
 import runner  # noqa: E402
 
@@ -72,6 +77,178 @@ class StoredArtifactsTest(unittest.TestCase):
         self.assertEqual(self.stored("--dest", "/dest", "--run-ts", "1791701190"), [
             f"{prefix}/{name}" for name in
             ("failures.csv", "logs.txt", "stats.csv", "stats.jsonl", "status.json", "traces.txt")])
+
+    def _run_with_uploads(self, *flags: str) -> tuple[dict[str, bytes], list[str]]:
+        uploaded: dict[str, bytes] = {}
+        order: list[str] = []
+
+        def fake_upload(src: Path, dest: str) -> None:
+            uploaded[Path(dest).name] = src.read_bytes()
+            order.append(f"upload:{Path(dest).name}")
+
+        with mock.patch.object(runner, "run_test", self.locust), \
+             mock.patch.object(runner, "upload", fake_upload), \
+             mock.patch.object(runner, "append_trial_summary"), \
+             mock.patch.object(runner, "extract_and_record_server_telemetry"), \
+             mock.patch.object(runner, "append_ladder_steps", return_value=0), \
+             mock.patch.object(sys, "argv", self.ARGV + list(flags)), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()):
+            runner.main()
+        return uploaded, order
+
+    def test_status_json_includes_alerts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = str(Path(tmp) / "dest")
+            evs_fail = [{
+                "name": "health",
+                "variables": [{"name": "r", "source": "run_results",
+                               "source_cfg": {"metric": "POST_CreateActor", "measurements": ["request_count"]}}],
+                "conditions": [{
+                    "name": "min_req",
+                    "cel": "r.request_count >= 10",
+                    "alerts": [{"action": "exit_err", "message": "count={{r.request_count}}"}],
+                }],
+            }]
+            uploaded, _ = self._run_with_uploads(
+                "--dest", dest, "--run-ts", "1791701190",
+                "--test-entry", json.dumps({"name": "unit-run", "evaluations": evs_fail}),
+            )
+            status = json.loads(uploaded["status.json"])
+            self.assertEqual(status["locust_exit_code"], 0)
+            self.assertTrue(status["stats_generated"])
+            self.assertNotIn("results_uri", status)
+            self.assertEqual(len(status["alerts"]), 1)
+            self.assertEqual(status["alerts"][0]["action"], "exit_err")
+            self.assertEqual(status["alerts"][0]["message"], "count=3")
+            self.assertNotIn("evaluation_error", status)
+
+            # Passing evaluations yield alerts: [].
+            evs_pass = [{
+                "name": "health",
+                "variables": [{"name": "r", "source": "run_results",
+                               "source_cfg": {"metric": "POST_CreateActor", "measurements": ["request_count"]}}],
+                "conditions": [{
+                    "name": "min_req",
+                    "cel": "r.request_count >= 1",
+                    "alerts": [{"action": "exit_err", "message": "count={{r.request_count}}"}],
+                }],
+            }]
+            uploaded_pass, _ = self._run_with_uploads(
+                "--dest", dest, "--run-ts", "1791701190",
+                "--test-entry", json.dumps({"name": "unit-run", "evaluations": evs_pass}),
+            )
+            self.assertEqual(json.loads(uploaded_pass["status.json"])["alerts"], [])
+
+            # Absent evaluations yield alerts: [].
+            uploaded_none, _ = self._run_with_uploads("--dest", dest, "--run-ts", "1791701190")
+            self.assertEqual(json.loads(uploaded_none["status.json"])["alerts"], [])
+
+    def test_status_json_includes_evaluation_error_on_config_error(self):
+        uploaded, _ = self._run_with_uploads(
+            "--dest", "/dest", "--run-ts", "1791701190",
+            "--test-entry", json.dumps({"name": "unit-run", "evaluations": [{"name": "Bad"}]}),
+        )
+        status = json.loads(uploaded["status.json"])
+        self.assertEqual(status["alerts"], [])
+        self.assertIn("evaluation_error", status)
+        self.assertTrue(status["evaluation_error"].startswith("config:"))
+
+    def test_status_json_includes_evaluation_error_on_import_error(self):
+        with mock.patch.dict(sys.modules, {"evaluate": None}):
+            uploaded, _ = self._run_with_uploads(
+                "--dest", "/dest", "--run-ts", "1791701190",
+                "--test-entry", json.dumps({"name": "unit-run", "evaluations": [{"name": "e"}]}),
+            )
+        status = json.loads(uploaded["status.json"])
+        self.assertEqual(status["alerts"], [])
+        self.assertIn("evaluation_error", status)
+        self.assertTrue(status["evaluation_error"].startswith("ImportError:"))
+
+    def test_status_json_includes_evaluation_error_on_runtime_exception(self):
+        with mock.patch.object(runner, "run_evaluations", side_effect=RuntimeError("eval crash")):
+            uploaded, _ = self._run_with_uploads(
+                "--dest", "/dest", "--run-ts", "1791701190",
+                "--test-entry", json.dumps({"name": "unit-run", "evaluations": [{"name": "e"}]}),
+            )
+        status = json.loads(uploaded["status.json"])
+        self.assertEqual(status["alerts"], [])
+        self.assertEqual(status["evaluation_error"], "RuntimeError: eval crash")
+
+    def test_omitting_status_configmap_makes_no_k8s_calls(self):
+        with mock.patch.object(runner, "write_status_configmap") as write_cm:
+            self._run_with_uploads("--dest", "/dest", "--run-ts", "1791701190")
+        write_cm.assert_not_called()
+
+    def test_status_configmap_writes_after_upload_and_exits_on_failure(self):
+        events: list[str] = []
+
+        def fake_upload(_src: Path, dest: str) -> None:
+            events.append(f"upload:{Path(dest).name}")
+
+        def fake_write(cm_name, status_json):
+            events.append(f"cm:{cm_name}")
+            raise RuntimeError("apiserver down")
+
+        with mock.patch.object(runner, "run_test", self.locust), \
+             mock.patch.object(runner, "upload", fake_upload), \
+             mock.patch.object(runner, "append_trial_summary"), \
+             mock.patch.object(runner, "extract_and_record_server_telemetry"), \
+             mock.patch.object(runner, "append_ladder_steps", return_value=0), \
+             mock.patch.object(runner, "write_status_configmap", fake_write), \
+             mock.patch.object(sys, "argv", [*self.ARGV, "--dest", "/dest", "--run-ts", "1791701190",
+                                             "--status-configmap", "job-1"]), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaises(SystemExit) as exit_:
+            runner.main()
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("upload:status.json", events)
+        self.assertEqual(events[-1], "cm:job-1")
+
+    def test_status_configmap_missing_kube_creds_exits_after_upload(self):
+        uploaded: list[str] = []
+
+        def fake_upload(_src: Path, dest: str) -> None:
+            uploaded.append(Path(dest).name)
+
+        with mock.patch.object(runner, "run_test", self.locust), \
+             mock.patch.object(runner, "upload", fake_upload), \
+             mock.patch.object(runner, "append_trial_summary"), \
+             mock.patch.object(runner, "extract_and_record_server_telemetry"), \
+             mock.patch.object(runner, "append_ladder_steps", return_value=0), \
+             mock.patch.object(runner, "_load_kube_config", return_value=False), \
+             mock.patch.object(sys, "argv", [*self.ARGV, "--dest", "/dest", "--run-ts", "1791701190",
+                                             "--status-configmap", "job-1"]), \
+             contextlib.redirect_stdout(io.StringIO()), \
+             contextlib.redirect_stderr(io.StringIO()), \
+             self.assertRaises(SystemExit) as exit_:
+            runner.main()
+        self.assertEqual(exit_.exception.code, 1)
+        self.assertIn("status.json", uploaded)
+
+
+class StatusConfigMapTest(unittest.TestCase):
+    def test_write_status_configmap_creates(self):
+        v1 = mock.MagicMock()
+        with mock.patch.object(runner, "_load_kube_config", return_value=True), \
+             mock.patch("kubernetes.client.CoreV1Api", return_value=v1):
+            runner.write_status_configmap("job-1", '{"ok": true}\n')
+            v1.create_namespaced_config_map.assert_called_once()
+            body = v1.create_namespaced_config_map.call_args.args[1]
+            self.assertEqual(body.metadata.name, "job-1")
+            self.assertEqual(body.metadata.namespace, "benchmarking")
+            self.assertEqual(body.metadata.labels, {"app": "substrate-benchmark-runner"})
+            self.assertEqual(body.data, {"status.json": '{"ok": true}\n'})
+
+            v1.create_namespaced_config_map.side_effect = ApiException(status=409)
+            with self.assertRaises(ApiException):
+                runner.write_status_configmap("job-1", '{"ok": true}\n')
+
+    def test_write_status_configmap_missing_kube_config_raises(self):
+        with mock.patch.object(runner, "_load_kube_config", return_value=False), \
+             self.assertRaisesRegex(RuntimeError, "no Kubernetes credentials"):
+            runner.write_status_configmap("job-1", '{"ok": true}\n')
 
 
 if __name__ == "__main__":

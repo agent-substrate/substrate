@@ -160,6 +160,32 @@ class JobTest(unittest.TestCase):
             {"name": "boomer-metrics", "containerPort": 8001},
             pod["containers"][0]["ports"],
         )
+        args = pod["containers"][0]["args"]
+        self.assertEqual(args[args.index("--status-configmap") + 1], "j")
+
+    def test_status_configmap_rbac_is_least_privilege(self):
+        subs = {
+            "JOB_NAME": "j", "NAME": "t", "TAG": "c", "IMAGE": "i", "DEST": "d", "RUN_TS": 1,
+            **locust.job_subs(entry()),
+        }
+        tmpl = locust.job_tmpl(os.path.join(os.path.dirname(__file__), "manifests"))
+        docs = [d for d in yaml.safe_load_all(orchestrator.render_template(tmpl, subs)) if d]
+        roles = [d for d in docs if d["kind"] == "Role" and d["metadata"]["name"] == "benchmark-runner-status"]
+        bindings = [
+            d for d in docs if d["kind"] == "RoleBinding" and d["metadata"]["name"] == "benchmark-runner-status"
+        ]
+        self.assertEqual(len(roles), 1)
+        self.assertEqual(roles[0]["metadata"]["namespace"], "benchmarking")
+        self.assertEqual(
+            roles[0]["rules"],
+            [{"apiGroups": [""], "resources": ["configmaps"], "verbs": ["create"]}],
+        )
+        self.assertEqual(len(bindings), 1)
+        self.assertEqual(bindings[0]["metadata"]["namespace"], "benchmarking")
+        self.assertEqual(
+            bindings[0]["subjects"],
+            [{"kind": "ServiceAccount", "name": "benchmark-runner", "namespace": "benchmarking"}],
+        )
 
     def test_sized_runner_renders(self):
         test = entry(runnerCpu="8", runnerMemory="2Gi", controlPlane=CONTROL_PLANE,
