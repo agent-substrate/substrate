@@ -20,6 +20,8 @@ Two releases are compatible when every change between them is compatible under t
 
 This policy applies from 1.0.0. From 1.0.0, the patch and minor releases of one major are compatible.
 
+Rollback is guaranteed only when all [preview gates](preview-gates.md) are off (the default). Enabling any preview gate (`--preview`) forfeits rollback guarantees, because preview features may write data, snapshots, or API fields that an earlier release cannot handle.
+
 Below, N and N+1 are two consecutive compatible releases. All components of a release are built from one commit and carry one version string.
 
 Patch releases add no API fields, public or internal, no schema migrations, and no worker pod template changes.
@@ -117,9 +119,10 @@ This section is about data one release writes and another release reads, whether
   * What N writes, N+1 can read. What N+1 writes, N can read.
   * So a layout change takes two minor releases: the first reads the old and the new layout but still writes the old one, and the next writes the new one. This keeps a rollback possible. Neither step can go in a patch release: an upgrade can skip patch releases, and a rollback can land on any of them.
   * `atelet` passes the per-actor directories to `ateworker` in the RPC. `ateworker` also reads some files `atelet` writes under the paths in `internal/nodepath`, such as `sandbox-runtimes.json`, and rejects fields it does not know in them. So a new field in those files follows the two-step rule of the RPC: `ateworker` learns it in one minor release, and `atelet` writes it from the next. The sockets `atelet` and `ateworker` use to reach each other do not change within a major.
-* Data in snapshots: `manifest.json`, which `atelet` writes and reads.
+* Data in snapshots: `manifest.json`, which `atelet` writes and reads, and the snapshot format `ateworker` produces.
   * Within a major, a release reads the snapshot data any earlier release of that major wrote.
-  * A new field must be safe to ignore. A release ignores manifest fields it does not know, so a snapshot taken at N+1 still restores after a rollback to N.
+  * A new manifest field must be safe to ignore. A release ignores manifest fields it does not know, so a snapshot taken at N+1 still restores after a rollback to N.
+  * Non-API changes to snapshot format, storage, or sandbox runtime behavior follow the two-minor-release rule using a [preview gate](../dev/preview-gates.md#non-api-changes). Release N ships the change soft-disabled (off by default for new actors and snapshots, while still recognizing and restoring snapshots that use it). Release N+1 or later may graduate the gate to default-on once N can safely restore what N+1 produces on rollback.
 
 ### System bundle
 

@@ -124,7 +124,7 @@ The dev entry points are the scripts under `hack/` and the `cmd/ate-setup` insta
 
 ## Version Skew
 
-From v1.0.0, changes must keep upgrades and rollbacks working under [docs/reference/version-skew-policy.md](docs/reference/version-skew-policy.md). Read it before you change an RPC, a CRD, the worker pod template, a database migration, or file(s) that `atelet` and `ateworker` share on a node.
+From v1.0.0, changes must keep upgrades and rollbacks working under [docs/reference/version-skew-policy.md](docs/reference/version-skew-policy.md). Read it before you change an RPC, a CRD, the worker pod template, a database migration, snapshot or sandbox runtime behavior, or file(s) that `atelet` and `ateworker` share on a node. Enabling preview gates forfeits rollback guarantees. Non-API runtime, storage, and snapshot changes that could break rollback must ship soft-disabled behind a preview gate for at least one minor release first (see [docs/dev/preview-gates.md](docs/dev/preview-gates.md)).
 
 ## Commit Messages
 
