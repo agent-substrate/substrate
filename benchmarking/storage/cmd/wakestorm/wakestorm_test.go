@@ -82,7 +82,8 @@ func TestSummarize(t *testing.T) {
 }
 
 func TestRetryPolicyNext(t *testing.T) {
-	aborted := status.Error(codes.Aborted, "concurrent update")
+	aborted := status.Error(codes.Aborted, "concurrent update conflict, please retry")
+	workerRestarted := status.Error(codes.Unavailable, "worker w restarted while actor a was being restored, please retry")
 	noRoom := status.Error(codes.ResourceExhausted, "no worker has room for the actor")
 	contention := status.Error(codes.Internal, "bind volume: 409 concurrency contention, please retry")
 	all := retryPolicy{maxConflict: 2, contention: true, noRoom: true}
@@ -99,6 +100,7 @@ func TestRetryPolicyNext(t *testing.T) {
 		{"aborted first retry", all, aborted, 1, false, 200 * time.Millisecond, true},
 		{"aborted last retry", all, aborted, 2, false, 400 * time.Millisecond, true},
 		{"aborted out of retries", all, aborted, 3, false, 0, false},
+		{"aborted out of retries on resume", all, aborted, 3, true, 0, false},
 		{"aborted backoff caps at 3s", retryPolicy{maxConflict: 50}, aborted, 40, false, 3 * time.Second, true},
 		{"no room on resume", all, noRoom, 7, true, time.Second, true},
 		{"no room off", retryPolicy{}, noRoom, 1, true, 0, false},
@@ -107,6 +109,7 @@ func TestRetryPolicyNext(t *testing.T) {
 		{"contention doubles", all, contention, 3, true, 200 * time.Millisecond, true},
 		{"contention caps at 1s", all, contention, 9, true, time.Second, true},
 		{"contention off", retryPolicy{}, contention, 1, true, 0, false},
+		{"other please retry error", all, workerRestarted, 1, true, 0, false},
 		{"other error", all, errors.New("boom"), 1, true, 0, false},
 	}
 	for _, tc := range tests {

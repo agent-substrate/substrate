@@ -39,8 +39,11 @@ func (p retryPolicy) next(err error, attempt int, resume bool) (time.Duration, b
 	if err == nil {
 		return 0, false
 	}
-	if status.Code(err) == codes.Aborted && attempt <= p.maxConflict {
-		return min(time.Duration(200*attempt)*time.Millisecond, 3*time.Second), true
+	if status.Code(err) == codes.Aborted {
+		if attempt <= p.maxConflict {
+			return min(time.Duration(200*attempt)*time.Millisecond, 3*time.Second), true
+		}
+		return 0, false
 	}
 	if !resume {
 		return 0, false
@@ -53,7 +56,8 @@ func (p retryPolicy) next(err error, attempt int, resume bool) (time.Duration, b
 	// The volume pool returns "concurrency contention ... please retry" when
 	// many first resumes bind volumes at once. Back off from 50 ms, doubling
 	// to 1 s, like the spawn retries in internal/benchmarking/boomer/glutton.
-	if p.contention && strings.Contains(err.Error(), "please retry") {
+	// Other errors also say "please retry", so match the contention text.
+	if p.contention && strings.Contains(err.Error(), "concurrency contention") {
 		return min(50*time.Millisecond<<min(attempt-1, 5), time.Second), true
 	}
 	return 0, false
