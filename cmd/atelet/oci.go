@@ -23,6 +23,7 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"slices"
 	"sort"
 	"strings"
 
@@ -270,22 +271,21 @@ func resolveProcessArgs(imageCfg *v1.Config, command, args []string) ([]string, 
 	return argv, nil
 }
 
-// resolveImageUser resolves the image's USER against the image's own
-// /etc/passwd and /etc/group, either of which may be absent. No USER is root,
-// reported as nil.
-func resolveImageUser(img *imagecache.Image) (*ateworkerpb.ProcessUser, error) {
-	if img.Config.User == "" {
-		return nil, nil
+// resolveImageUser resolves the container's process identity from the image's
+// USER and securityContext. The image's /etc/passwd and /etc/group, either of
+// which may be absent, are read only to resolve the image's USER.
+func resolveImageUser(img *imagecache.Image, securityContext *ateletpb.SecurityContext) (*ateworkerpb.ProcessUser, error) {
+	var passwd, group io.Reader
+	if img.Config.User != "" && (securityContext == nil || securityContext.RunAsUser == nil) {
+		var err error
+		if passwd, err = readOptionalImageFile(img, "etc/passwd"); err != nil {
+			return nil, err
+		}
+		if group, err = readOptionalImageFile(img, "etc/group"); err != nil {
+			return nil, err
+		}
 	}
-	passwd, err := readOptionalImageFile(img, "etc/passwd")
-	if err != nil {
-		return nil, err
-	}
-	group, err := readOptionalImageFile(img, "etc/group")
-	if err != nil {
-		return nil, err
-	}
-	return resolveUser(img.Config.User, passwd, group)
+	return resolveUser(img.Config.User, securityContext, passwd, group)
 }
 
 // readOptionalImageFile returns a nil reader for a file the image lacks.
@@ -300,21 +300,45 @@ func readOptionalImageFile(img *imagecache.Image, name string) (io.Reader, error
 	return bytes.NewReader(b), nil
 }
 
-// resolveUser follows Docker's rules for USER "user[:group]": numeric ids as
-// is, a bare uid with its login group from passwd (gid 0 without an entry),
-// names looked up or an error, group memberships as supplementary groups.
-// Ids are bounded to int32. A nil reader means the image lacks the file.
-func resolveUser(userSpec string, passwd, group io.Reader) (*ateworkerpb.ProcessUser, error) {
-	if strings.Count(userSpec, ":") > 1 {
-		return nil, fmt.Errorf("image User %q: want user[:group]", userSpec)
+// resolveUser returns the process identity. securityContext's run_as_user and
+// run_as_group, which validation requires together, replace the image's USER.
+// Otherwise the image's USER follows Docker's rules for "user[:group]":
+// numeric ids as is, a bare uid with its login group from passwd (gid 0
+// without an entry), names looked up or an error, group memberships as
+// supplementary groups. Once securityContext sets any of run_as_user,
+// run_as_group or supplemental_groups, the supplementary groups are only
+// supplemental_groups, as with the Kubernetes Strict policy. Ids are bounded to
+// int32. A nil reader means the image lacks the file. No USER and no security
+// settings is root, reported as nil.
+func resolveUser(imageUser string, securityContext *ateletpb.SecurityContext, passwd, group io.Reader) (*ateworkerpb.ProcessUser, error) {
+	var identity *ateworkerpb.ProcessUser
+	switch {
+	case securityContext != nil && securityContext.RunAsUser != nil:
+		identity = &ateworkerpb.ProcessUser{Uid: uint32(securityContext.GetRunAsUser()), Gid: uint32(securityContext.GetRunAsGroup())}
+	case imageUser != "":
+		if strings.Count(imageUser, ":") > 1 {
+			return nil, fmt.Errorf("image User %q: want user[:group]", imageUser)
+		}
+		u, err := user.GetExecUser(imageUser, nil, passwd, group)
+		if err != nil {
+			return nil, fmt.Errorf("image User %q: %w", imageUser, err)
+		}
+		identity = &ateworkerpb.ProcessUser{Uid: uint32(u.Uid), Gid: uint32(u.Gid)}
+		if len(securityContext.GetSupplementalGroups()) == 0 {
+			for _, gid := range u.Sgids {
+				identity.AdditionalGids = append(identity.AdditionalGids, uint32(gid))
+			}
+		}
 	}
-	u, err := user.GetExecUser(userSpec, nil, passwd, group)
-	if err != nil {
-		return nil, fmt.Errorf("image User %q: %w", userSpec, err)
-	}
-	identity := &ateworkerpb.ProcessUser{Uid: uint32(u.Uid), Gid: uint32(u.Gid)}
-	for _, gid := range u.Sgids {
-		identity.AdditionalGids = append(identity.AdditionalGids, uint32(gid))
+	if groups := securityContext.GetSupplementalGroups(); len(groups) > 0 {
+		if identity == nil {
+			identity = &ateworkerpb.ProcessUser{}
+		}
+		for _, gid := range groups {
+			if id := uint32(gid); id != identity.Gid && !slices.Contains(identity.AdditionalGids, id) {
+				identity.AdditionalGids = append(identity.AdditionalGids, id)
+			}
+		}
 	}
 	return identity, nil
 }

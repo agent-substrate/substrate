@@ -150,14 +150,21 @@ func TestKeySpellings(t *testing.T) {
 		{ActorNameKey, "ate.actor.name"},
 		{ActorUIDKey, "ate.actor.uid"},
 		{ActorContainerNameKey, "ate.actor.container.name"},
+		{ActorExitedContainerNameKey, "ate.actor.exited_container.name"},
+		{ProcessExitCodeKey, "process.exit.code"},
+		{LogIostreamKey, "log.iostream"},
 		{TemplateNameKey, "ate.template.name"},
 		{TemplateAtespaceKey, "ate.template.atespace"},
 		{ActorVersionKey, "ate.actor.version"},
 		{ActorStateKey, "ate.actor.state"},
+		{LogPartialKey, "ate.log.partial"},
 		{ActorOperationNameKey, "ate.actor.operation.name"},
 		{WorkerPoolNamespaceKey, "ate.workerpool.namespace"},
 		{WorkerPoolNameKey, "ate.workerpool.name"},
 		{WorkerStateKey, "ate.worker.state"},
+		{WorkerNameKey, "ate.worker.name"},
+		{K8sPodNameKey, "k8s.pod.name"},
+		{K8sNodeNameKey, "k8s.node.name"},
 		{SandboxClassKey, "ate.sandbox.class"},
 		{SnapshotKindKey, "ate.snapshot.kind"},
 		{SnapshotFidelityKey, "ate.snapshot.fidelity"},
@@ -567,6 +574,43 @@ func TestWorkerPoolAttributes(t *testing.T) {
 			t.Errorf("WorkerPoolAttributes(\"\", \"pool-a\") = %v, want no attributes", got)
 		}
 	})
+}
+
+func TestWorkerMetricAttributes(t *testing.T) {
+	const (
+		name = "0b6c1f6e-6d0a-4c43-9a43-8f4a2b0e7d11"
+		pod  = "pool-a-7c9d8"
+		node = "node-1"
+	)
+	tests := []struct {
+		name    string
+		classes []*ateapi.WorkerSandboxClass
+		want    string
+	}{
+		{"registered worker", []*ateapi.WorkerSandboxClass{{SandboxClass: "gvisor"}}, "gvisor"},
+		// Cleared when a new worker process registers, until it reports again.
+		{"class not reported yet", nil, SandboxClassUnknown},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := &ateapi.Worker{
+				Metadata:        &ateapi.ResourceMetadata{Name: name},
+				WorkerNamespace: "ate-workers",
+				WorkerPool:      "pool-a",
+				WorkerPod:       pod,
+				NodeName:        node,
+				Status:          &ateapi.WorkerStatus{SandboxClasses: tt.classes},
+			}
+			assertAttrs(t, toMap(WorkerMetricAttributes(w)), map[attribute.Key]any{
+				WorkerNameKey:          name,
+				K8sPodNameKey:          pod,
+				K8sNodeNameKey:         node,
+				WorkerPoolNamespaceKey: "ate-workers",
+				WorkerPoolNameKey:      "pool-a",
+				SandboxClassKey:        tt.want,
+			})
+		})
+	}
 }
 
 // TestSnapshotFidelityValue pins the enum-to-label mapping ateapi and atelet share.

@@ -14,16 +14,20 @@
 
 // Package preview manages preview feature gates enabled via the --preview flag.
 //
-// The gates are process-wide. A binary calls Init exactly once, before
-// anything calls IsEnabled or AsMap.
+// A binary calls New with its --preview values and passes the returned Gates
+// to the code that checks them.
 package preview
+
+//go:generate go run ../../tools/preview-gate-docs --out ../../docs/reference/preview-gates.md
 
 import (
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
-	"sync"
+
+	"k8s.io/apimachinery/pkg/api/operation"
 )
 
 // Gate identifies a gate-controlled preview feature.  Preview gates are
@@ -36,108 +40,176 @@ import (
 // enabled or totally disabled, respectively. Such gates are "vestigial".
 type Gate string
 
+// DocLink points to documentation for a preview gate, relative to
+// docs/reference/.
+type DocLink struct {
+	Title string
+	Path  string
+}
+
+// GateInfo describes a declared preview gate for runtime handling and
+// generated documentation.
+type GateInfo struct {
+	// Name is the gate's identifier, populated by KnownGates.
+	Name Gate
+	// IntroducedIn is the minor release (vX.Y) that introduced this gate.
+	IntroducedIn string
+	// GraduatedIn is the minor release (vX.Y) in which the feature graduated
+	// to default-on, or empty while the feature is still in preview.
+	GraduatedIn string
+	// ClientOptIn reports whether clients must opt in via the preview header.
+	ClientOptIn bool
+	Description string
+	Docs        []DocLink
+}
+
 // Gates should always be named in UpperCamelCase.  Please keep this list
 // sorted alphabetically by value.
 const (
+	// GateActorIPv6 controls whether IPv6 is added to actor networks.
+	GateActorIPv6 Gate = "ActorIPv6"
+
+	// GateEgressClientCertificates controls HTTPS egress client authentication.
+	GateEgressClientCertificates Gate = "EgressClientCertificates"
+
 	// GateExternalVolumes controls whether external volumes are supported.
 	GateExternalVolumes Gate = "ExternalVolumes"
 
 	// GateGoldenEgressPolicy controls configuring a golden actor's egress policy on its template.
 	GateGoldenEgressPolicy Gate = "GoldenEgressPolicy"
 
+	// GateIngressCache controls whether the ingress router caches actor to
+	// worker bindings and routes cache hits around ext_proc.
+	GateIngressCache Gate = "IngressCache"
+
 	// GatePerTemplateSnapshotLocation controls whether an ActorTemplate may
 	// set snapshotConfig.storage_location. When disabled, the API rejects the
 	// field and snapshots are stored under ate-api-server's
 	// --snapshot-location.
 	GatePerTemplateSnapshotLocation Gate = "PerTemplateSnapshotLocation"
-
-	// GateIngressCache controls whether the ingress router caches actor to
-	// worker bindings and routes cache hits around ext_proc.
-	GateIngressCache Gate = "IngressCache"
 )
 
 // All is the pseudo-gate name that enables every known gate.
 const All = "ALL"
 
-// realKnownGates lists all declared preview gates. Preview gates are disabled by
-// default and enabled via the --preview flag.
-var realKnownGates = []Gate{
-	GateExternalVolumes,
-	GateGoldenEgressPolicy,
-	GatePerTemplateSnapshotLocation,
-	GateIngressCache,
+// realGates maps all declared preview gates to their metadata. Run
+// hack/update/codegen.sh after changing this map to update
+// docs/reference/preview-gates.md.
+var realGates = map[Gate]GateInfo{
+	GateActorIPv6: {
+		IntroducedIn: "v1.1",
+		Description: "Adds IPv6 to actor networks on workers whose Pods have an IPv6 address (required on IPv6-only clusters). " +
+			"Actor networks retain their private IPv4 link for ingress, DNS, and wakeup probes, so applications must listen on IPv4 or a dual-stack socket.",
+		Docs: []DocLink{
+			{Title: "Egress Traffic", Path: "../guides/egress-traffic.md"},
+		},
+	},
+	GateEgressClientCertificates: {
+		IntroducedIn: "v1.1",
+		ClientOptIn:  true,
+		Description:  "Enables HTTPS upstream client certificates and certificate-bound actor JWTs (`tls_effects`, `MintActorCertificate`, and `client_certificate_sha256` on `MintActorJwt`).",
+		Docs: []DocLink{
+			{Title: "MintActorCertificate", Path: "api-guide.md#mintactorcertificate"},
+			{Title: "Actor JWTs", Path: "../guides/actor-jwts.md"},
+		},
+	},
+	GateExternalVolumes: {
+		IntroducedIn: "v1.0",
+		ClientOptIn:  true,
+		Description:  "Integrates Agent Substrate with Container Storage Interface (CSI) drivers to dynamically provision per-actor external volumes whose state persists across suspends and resumes.",
+		Docs: []DocLink{
+			{Title: "CSI Volumes", Path: "../guides/csi-volumes.md"},
+			{Title: "Deploying CSI Drivers", Path: "../guides/csi-deployment.md"},
+		},
+	},
+	GateGoldenEgressPolicy: {
+		IntroducedIn: "v1.0",
+		ClientOptIn:  true,
+		Description:  "Lets an `ActorTemplate` define outbound network rules (`golden_egress_policy`) for the temporary golden actor while building its golden snapshot, without granting that network access to actors at runtime.",
+		Docs: []DocLink{
+			{Title: "Golden Egress Policy", Path: "api-guide.md#golden-egress-policy-goldenegresspolicy"},
+		},
+	},
+	GateIngressCache: {
+		IntroducedIn: "v1.1",
+		Description: "Caches `<atespace>/<actor>` to worker IP bindings in `atenet-router` (`--atenet-dataplane=envoy`) so bodiless HTTP requests to warm actors bypass `ext_proc`, " +
+			"lowering ingress latency and reducing `ResumeActor` load on `ate-api-server`.",
+		Docs: []DocLink{
+			{Title: "Envoy Substrate Ingress Cache", Path: "../../cmd/dataplane/envoy/dynamic-modules/ingress-cache/README.md"},
+		},
+	},
+	GatePerTemplateSnapshotLocation: {
+		IntroducedIn: "v1.0",
+		ClientOptIn:  true,
+		Description:  "Lets each `ActorTemplate` store actor snapshots under its own object-storage URI prefix (`snapshot_config.storage_location`) instead of `ate-api-server`'s cluster-wide `--snapshot-location`.",
+		Docs: []DocLink{
+			{Title: "Snapshot Storage Layout", Path: "api-guide.md#snapshot-storage-layout"},
+			{Title: "Snapshot storage", Path: "../guides/operator-install.md#snapshot-storage"},
+		},
+	},
 }
 
-var globalKnownGates []Gate           // all known gates
-var globalStateMap map[string]bool    // gate-name -> enabled?
-var globalDisabledMap map[string]bool // gate-name -> false (all disabled)
-var globalInitialized bool            // true if Init has been called, false otherwise
-var globalInitLock sync.Mutex
+// realKnownGates lists all declared preview gate names, sorted alphabetically.
+var realKnownGates = slices.Sorted(maps.Keys(realGates))
 
-// init sets the globalStateMap to the default state of all known gates disabled. It
-// is called automatically on package initialization, but can be overridden by
-// calling Init.
-func init() {
-	globalInitLock.Lock()
-	defer globalInitLock.Unlock()
-	if globalStateMap != nil {
-		return
+// KnownGates returns metadata for all declared preview gates, sorted by name.
+func KnownGates() []GateInfo {
+	out := make([]GateInfo, len(realKnownGates))
+	for i, name := range realKnownGates {
+		g := realGates[name]
+		g.Name = name
+		g.Docs = slices.Clone(g.Docs)
+		out[i] = g
 	}
-
-	slices.Sort(realKnownGates)
-	if m, err := newGateMap(realKnownGates); err != nil {
-		panic(fmt.Sprintf("preview.init failed: %v", err))
-	} else {
-		globalKnownGates = realKnownGates
-		globalStateMap = m
-		globalDisabledMap = newDisabledMap(realKnownGates)
-	}
+	return out
 }
 
-// Init sets the process-wide preview gates from the --preview flag values.
-// The special value All enables all known gates. With no values, all gates are
-// disabled. It panics if called again after the first successful call.
-func Init(values ...string) error {
-	globalInitLock.Lock()
-	defer globalInitLock.Unlock()
-	if globalInitialized {
-		panic("preview.Init called more than once")
-	}
-	logFunc := func(state string) {
-		slog.Info("initializing preview gates", slog.String("state", state))
-	}
-	return doInit(globalKnownGates, logFunc, values...)
+// Gates holds the state of each known preview gate. Build one with New. It is
+// immutable, so one value may be shared freely.
+type Gates struct {
+	known    []Gate
+	enabled  map[string]bool // all gate-names -> enabled?
+	disabled map[string]bool // all gate-names -> false
 }
 
-// This allows tests to use fake gates.
-func doInit(knownGates []Gate, logFunc func(state string), values ...string) error {
-	if m, err := newGateMap(knownGates, values...); err != nil {
-		return err
-	} else {
-		globalKnownGates = knownGates
-		globalStateMap = m
-		globalDisabledMap = newDisabledMap(knownGates)
-		globalInitialized = true
+// New returns the preview gates set by the --preview flag values, and logs
+// their state. The special value All enables all known gates. With no values,
+// all gates are disabled.
+func New(values ...string) (*Gates, error) {
+	g, err := newGates(realKnownGates, values...)
+	if err != nil {
+		return nil, err
+	}
+	slog.Info("initializing preview gates", slog.String("state", g.String()))
+	return g, nil
+}
 
-		if logFunc != nil {
-			logStr := func() string {
-				en := make([]string, 0, len(knownGates))
-				for _, g := range knownGates {
-					k := string(g)
-					v := "off"
-					if m[k] {
-						v = "on"
-					}
-					en = append(en, fmt.Sprintf("%s=%s", k, v))
-				}
-				return fmt.Sprintf("[%s]", strings.Join(en, ", "))
-			}()
-			logFunc(logStr)
+// newGates is New with the known gates as a parameter, so tests can use fake
+// gates.
+func newGates(knownGates []Gate, values ...string) (*Gates, error) {
+	knownGates = slices.Sorted(slices.Values(knownGates))
+	m, err := newGateMap(knownGates, values...)
+	if err != nil {
+		return nil, err
+	}
+	return &Gates{known: knownGates, enabled: m, disabled: newDisabledMap(knownGates)}, nil
+}
+
+// String returns the state of every known gate, like "[A=on, B=off]".
+func (g *Gates) String() string {
+	en := make([]string, 0, len(g.known))
+	for _, k := range g.known {
+		v := "off"
+		if g.enabled[string(k)] {
+			v = "on"
 		}
+		en = append(en, fmt.Sprintf("%s=%s", k, v))
 	}
-	return nil
+	return fmt.Sprintf("[%s]", strings.Join(en, ", "))
 }
 
+// newGateMap creates a map of the gate states, or returns an error if any
+// value is not a known gate.
 func newGateMap(knownGates []Gate, values ...string) (map[string]bool, error) {
 	tmpMap := make(map[string]bool, len(knownGates))
 	all := false
@@ -169,32 +241,53 @@ func newDisabledMap(knownGates []Gate) map[string]bool {
 
 // Verify checks that the given values are all valid preview gates.
 func Verify(values ...string) error {
-	return doVerify(globalKnownGates, values...)
+	return verify(realKnownGates, values...)
 }
 
-func doVerify(knownGates []Gate, values ...string) error {
+// verify is Verify with the known gates as a parameter, so tests can use fake
+// gates.
+func verify(knownGates []Gate, values ...string) error {
 	_, err := newGateMap(knownGates, values...)
 	return err
 }
 
 // IsEnabled reports whether the given preview gate is enabled. Unknown gates
 // are always treated as disabled.
-func IsEnabled(gate Gate) bool {
-	return globalStateMap[string(gate)]
+func (g *Gates) IsEnabled(gate Gate) bool {
+	return g.enabled[string(gate)]
 }
 
-// AsMap returns the map of known gate names to their enabled state.
-// The returned map MUST NOT be modified.
-//
-// TODO: Fix this to use an interface when DV supports it.
-func AsMap() map[string]bool {
-	return globalStateMap
+// Enabled returns the names of the enabled gates, sorted.
+func (g *Gates) Enabled() []string {
+	var ret []string
+	for _, k := range g.known {
+		if g.enabled[string(k)] {
+			ret = append(ret, string(k))
+		}
+	}
+	return ret
 }
 
-// DisabledMap returns the map of known gate names, all disabled.
-// The returned map MUST NOT be modified.
-//
-// TODO: Fix this to use an interface when DV supports it.
-func DisabledMap() map[string]bool {
-	return globalDisabledMap
+// implement operation.OptionGetter
+type optionGetter struct {
+	gates map[string]bool
+}
+
+func (o optionGetter) Get(gate string) (enabled, defined bool) {
+	enabled, defined = o.gates[gate]
+	return enabled, defined
+}
+
+var _ operation.OptionGetter = optionGetter{}
+
+// OptionGetter returns an operation.OptionGetter that can be used to query
+// the enabled state of preview gates.
+func (g *Gates) OptionGetter() operation.OptionGetter {
+	return optionGetter{g.enabled}
+}
+
+// DisabledOptionGetter returns an operation.OptionGetter that can be used to
+// report all preview gates as disabled.
+func (g *Gates) DisabledOptionGetter() operation.OptionGetter {
+	return optionGetter{g.disabled}
 }

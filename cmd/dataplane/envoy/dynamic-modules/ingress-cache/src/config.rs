@@ -14,12 +14,14 @@
 
 //! Configuration types for the ingress-cache HTTP filter.
 
+use std::cell::RefCell;
+
 use envoy_proxy_dynamic_modules_rust_sdk::{
   EnvoyCounterId, EnvoyHttpFilter, HttpFilter, HttpFilterConfig,
 };
 use serde::Deserialize;
 
-use crate::filter::CacheFilter;
+use crate::filter::{CacheFilter, CacheFilterState};
 
 /// Default TTL in seconds for cached actor -> worker bindings.
 pub const DEFAULT_CACHE_TTL_SECONDS: u64 = 5;
@@ -88,12 +90,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilterConfig<EHF> for FilterConfig {
       cache_bypass: self.cache_bypass,
       cache_eviction: self.cache_eviction,
       cache_replay: self.cache_replay,
-      learn_key: None,
-      actor_key: None,
-      was_cache_hit: false,
-      has_request_body: false,
-      entry: None,
-      learned: None,
+      state: RefCell::new(CacheFilterState::default()),
     })
   }
 }

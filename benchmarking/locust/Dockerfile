@@ -21,18 +21,7 @@ WORKDIR /app
 COPY benchmarking/locust/requirements.txt .
 RUN pip install --no-cache-dir --target=/app/deps -r requirements.txt
 
-# Stage 2: Python gRPC clients, generated from the protos rather than checked
-# in. See codegen/generate.sh.
-FROM python:3.12-slim AS pyprotos
-WORKDIR /src
-COPY benchmarking/locust/codegen/requirements.txt benchmarking/locust/codegen/
-RUN pip install --no-cache-dir -r benchmarking/locust/codegen/requirements.txt
-COPY benchmarking/locust/codegen/generate.sh benchmarking/locust/codegen/
-COPY api api
-COPY internal/proto internal/proto
-RUN PYTHON=python3 OUT_DIR=/out benchmarking/locust/codegen/generate.sh
-
-# Stage 3: Go build of the boomer-worker worker. Lives in the same image so
+# Stage 2: Go build of the boomer-worker worker. Lives in the same image so
 # runner.py can spawn it as a subprocess during headless runs of glutton.
 # CGO_ENABLED=0 keeps us on boomer's pure-Go ZMQ (gomq), no libzmq needed.
 FROM golang:1.27.3-bookworm@sha256:5c3e9b43cfd3bb95c7937462e29d87ada57b481a96fa23ad0eb61778d7a00110 AS goboomer
@@ -46,14 +35,13 @@ COPY internal ./internal
 COPY pkg ./pkg
 RUN CGO_ENABLED=0 GOFLAGS=-mod=vendor go build -o /out/boomer-worker ./cmd/benchmarking/boomer-worker
 
-# Stage 4: Distroless runner. Carries the locust install AND the boomer
+# Stage 3: Distroless runner. Carries the locust install AND the boomer
 # binary; the manifest decides which to launch via the `args` field.
 FROM gcr.io/distroless/python3-debian12
 WORKDIR /app
 COPY --from=pydeps /app/deps /app/deps
 COPY --from=goboomer /out/boomer-worker /app/boomer-worker
 COPY benchmarking/locust/common/ /app/common/
-COPY --from=pyprotos /out/ /app/common/
 COPY benchmarking/locust/shapes/ /app/shapes/
 COPY benchmarking/locust/tests/ /app/tests/
 COPY benchmarking/locust/runner.py /app/runner.py
@@ -63,6 +51,10 @@ COPY benchmarking/locust/phase_breakdown.py /app/phase_breakdown.py
 COPY benchmarking/locust/ladder_steps.py /app/ladder_steps.py
 COPY benchmarking/locust/turnover_window.py /app/turnover_window.py
 COPY benchmarking/analysis/phase_report.py /app/phase_report.py
+# Run evaluations (the --test-entry's evaluations), imported by runner.py as the evaluate package.
+# The modules only: the directory also holds the tests and a local venv.
+COPY benchmarking/evaluate/*.py /app/evaluate/
+COPY benchmarking/evaluate/sources/ /app/evaluate/sources/
 
 ENV PYTHONPATH=/app:/app/deps
 ENV PYTHONUNBUFFERED=1

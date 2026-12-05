@@ -24,6 +24,7 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 
+	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
 
@@ -92,6 +93,9 @@ const (
 // how the emitting component reached the collector, not what the signal is about.
 // Only the components that have a relay to take or miss carry it.
 const OTLPRelayKey = attribute.Key("ate.otlp.relay")
+
+// LogPartialKey marks a non-final chunk of a container log line.
+const LogPartialKey = attribute.Key("ate.log.partial")
 
 // ActorStateKey is log-only. It is bounded, but it is only ever recorded beside
 // actor identity, which no metric may carry.
@@ -170,6 +174,19 @@ const (
 	DNSDecisionKey         = attribute.Key("ate.dns.decision")
 )
 
+// Worker identity, on the ate.worker.* resource instruments only. It breaks the
+// small value set rule above on purpose, like k8s.node.name on the k8s node
+// metrics: one value per live worker, so the series count follows the fleet and
+// not the actors. A Worker is named after its pod UID, thus a new pod starts new
+// series. The k8s keys are the registry's. Here they name the worker's pod and
+// node, the values the worker's own telemetry has as resource attributes, so
+// the two join.
+const (
+	WorkerNameKey  = attribute.Key("ate.worker.name")
+	K8sPodNameKey  = attribute.Key("k8s.pod.name")
+	K8sNodeNameKey = attribute.Key("k8s.node.name")
+)
+
 // Keys of the actor usage record. Logs only: the measurements are unbounded and
 // the epoch is per activation. The measurement names follow the
 // ate.actor.stats.* instruments and share their units, so a query works the
@@ -192,6 +209,28 @@ const (
 // the record ateworker-gvisor writes when a hosted actor's sandbox has no process
 // left. Logs only: it is only ever recorded beside actor identity.
 const SandboxOOMKillsKey = attribute.Key("ate.sandbox.oom_kills")
+
+// Keys of the record a worker writes when a container of an actor exits. Logs
+// only: they are only ever recorded beside actor identity.
+//
+// ActorExitedContainerNameKey selects the record. actorlog removes each ate.*
+// key from a container's line, so only a worker can write this key. The name
+// has its own key because ActorContainerNameKey marks a line that the container
+// wrote.
+//
+// ProcessExitCodeKey is the OTel registry attribute, reused verbatim. A
+// container can write it in its own lines.
+const (
+	ActorExitedContainerNameKey = attribute.Key("ate.actor.exited_container.name")
+	ProcessExitCodeKey          = attribute.Key("process.exit.code")
+)
+
+// LogIostreamKey identifies the container's stdout or stderr stream.
+const (
+	LogIostreamKey    = attribute.Key("log.iostream")
+	LogIostreamStdout = "stdout"
+	LogIostreamStderr = "stderr"
+)
 
 // Values for StatsKindKey. An initial or final sample brackets an activation; a
 // periodic one is the timer's.
@@ -448,6 +487,19 @@ func WorkerPoolAttributes(namespace, name string) []attribute.KeyValue {
 		WorkerPoolNamespaceKey.String(namespace),
 		WorkerPoolNameKey.String(name),
 	}
+}
+
+// WorkerMetricAttributes returns the labels of the per-worker instruments. The
+// Kubernetes coordinates of a Worker are required and immutable, so they are
+// always set.
+func WorkerMetricAttributes(w *ateapi.Worker) []attribute.KeyValue {
+	attrs := []attribute.KeyValue{
+		WorkerNameKey.String(w.GetMetadata().GetName()),
+		K8sPodNameKey.String(w.GetWorkerPod()),
+		K8sNodeNameKey.String(w.GetNodeName()),
+		SandboxClassAttribute(hardware.SandboxClass(w.GetStatus())),
+	}
+	return append(attrs, WorkerPoolAttributes(w.GetWorkerNamespace(), w.GetWorkerPool())...)
 }
 
 // ActorRefAttributes returns the subset knowable before the Actor record

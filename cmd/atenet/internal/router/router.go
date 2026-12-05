@@ -26,6 +26,7 @@ import (
 	"strconv"
 	"syscall"
 
+	secretservice "github.com/envoyproxy/go-control-plane/envoy/service/secret/v3"
 	"github.com/spf13/cobra"
 	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -39,13 +40,17 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/api/credprovider/v1"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/egress"
+	"go.ate.dev/substrate/cmd/atenet/internal/router/egress/actorjwt"
+	"go.ate.dev/substrate/cmd/atenet/internal/router/egress/tokenexchange"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/extproc"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/ingress"
+	"go.ate.dev/substrate/cmd/atenet/internal/sdsmint"
 	"go.ate.dev/substrate/internal/ateapiauth"
 	"go.ate.dev/substrate/internal/credbundle"
 	"go.ate.dev/substrate/internal/k8sresolver"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/serverboot"
+	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 	"go.ate.dev/substrate/internal/version"
 )
 
@@ -70,6 +75,9 @@ type RouterServer struct {
 }
 
 func NewRouterServer(cfg routerConfig) (*RouterServer, error) {
+	if cfg.Gates == nil {
+		return nil, errors.New("routerConfig.Gates must be set")
+	}
 	var clientset kubernetes.Interface
 
 	// Only ingress needs Kubernetes: the EndpointSlice resolver for the ateapi
@@ -166,6 +174,7 @@ func (s *RouterServer) Run(ctx context.Context) error {
 	// stays 200 for liveness.
 	readiness := &serverboot.Readiness{}
 	go serverboot.StartMetricsServer(ctx, s.cfg.MetricsAddr)
+	go pprofserver.Start(ctx, s.cfg.Pprof)
 	go serverboot.StartHealthServer(ctx, s.cfg.HealthAddr, readiness)
 
 	dialOpts, err := ateapiauth.DialOptions(ateapiauth.ClientConfig{
@@ -203,6 +212,7 @@ func (s *RouterServer) Run(ctx context.Context) error {
 	// refuses any direction missing from this map, so the mode is enforced here
 	// rather than merely advertised.
 	handlers := extproc.Handlers{}
+	var clientCerts *egress.ClientCertificates
 	if s.cfg.Mode.ServesIngress() {
 		parkMetrics, err := ingress.NewParkingMetrics()
 		if err != nil {
@@ -255,7 +265,17 @@ func (s *RouterServer) Run(ctx context.Context) error {
 				slog.String("provider_name", providerName))
 		}
 
-		egressHandler := egress.New(s.apiClient, loadActorIdentityRoots, s.cfg.EgressPolicyCacheTTL, providers)
+		tokenClient, err := tokenexchange.New(s.cfg.TokenExchangeCAFile)
+		if err != nil {
+			return fmt.Errorf("loading --token-exchange-ca-file: %w", err)
+		}
+		actorJWTs := actorjwt.New(s.apiClient)
+		tokenBroker := tokenexchange.NewBroker(actorJWTs, tokenClient)
+
+		if s.cfg.ClientCertSDSPath != "" {
+			clientCerts = egress.NewClientCertificates(s.apiClient)
+		}
+		egressHandler := egress.New(s.apiClient, loadActorIdentityRoots, s.cfg.EgressPolicyCacheTTL, providers, actorJWTs, tokenBroker, clientCerts)
 		handlers[egressHandler.Direction()] = egressHandler
 	}
 
@@ -299,6 +319,32 @@ func (s *RouterServer) Run(ctx context.Context) error {
 	// Start ExtProc Server. Driven by the drain sequence rather than context
 	// cancel: ext_proc is failClosed, so it must outlive the dataplane's drain.
 	extprocGRPC := s.extprocSrv.NewGRPCServer()
+
+	// The ext_proc answers name client certificates Envoy fetches here, so when
+	// this server fails ext_proc stops with it and Run returns the error.
+	if clientCerts != nil {
+		lis, err := sdsmint.Listen(s.cfg.ClientCertSDSPath)
+		if err != nil {
+			return fmt.Errorf("listen on ClientCertSDSPath: %w", err)
+		}
+		sdsServer := grpc.NewServer()
+		secretservice.RegisterSecretDiscoveryServiceServer(sdsServer, sdsmint.NewServer(clientCerts, sdsmint.ServerOptions{}))
+		slog.InfoContext(ctx, "serving upstream client certificates", slog.String("path", s.cfg.ClientCertSDSPath))
+		g.Go(func() error {
+			if err := sdsServer.Serve(lis); err != nil && !errors.Is(err, grpc.ErrServerStopped) {
+				extprocGRPC.Stop()
+				return fmt.Errorf("serving client certificates: %w", err)
+			}
+			return nil
+		})
+		g.Go(func() error {
+			// A hard stop: Envoy holds SDS streams open for as long as it
+			// runs, so a graceful stop would wait for Envoy to exit.
+			<-ctx.Done()
+			sdsServer.Stop()
+			return nil
+		})
+	}
 	g.Go(func() error {
 		// Bind the address the dataplane dials the ext_proc server on, which
 		// defaults to loopback (--extproc-address 127.0.0.1). The dataplane is
@@ -346,6 +392,7 @@ func (s *RouterServer) Run(ctx context.Context) error {
 	if s.cfg.atenetRouter() == atenetRouterEnvoy {
 		dataplane = newEnvoyDrainer(s.cfg.EnvoyAdminAddr)
 	}
+	abandonDrain := make(chan struct{})
 	drainDone := drainOnShutdown(shutdownCtx, drainParams{
 		readiness:       readiness,
 		delay:           s.cfg.DrainDelay,
@@ -360,9 +407,16 @@ func (s *RouterServer) Run(ctx context.Context) error {
 			writeDrainMarker(ctx, s.cfg.DrainCompleteFile)
 			cancelWork()
 		},
+		abandon: abandonDrain,
 	})
 
 	err = g.Wait()
+	if err != nil && shutdownCtx.Err() == nil {
+		// A subsystem failed with no shutdown under way.
+		close(abandonDrain)
+		<-drainDone
+		return err
+	}
 	<-drainDone
 	slog.InfoContext(ctx, "Shutdown complete")
 	return err

@@ -29,8 +29,12 @@ class, thus this module finds the test in the list; see test_file().
 """
 
 import argparse
+from collections.abc import Iterator
+import contextlib
 import csv
+import functools
 import json
+import logging
 import os
 import re
 import shutil
@@ -41,7 +45,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import IO, Any, TextIO
+from typing import IO, TYPE_CHECKING, Any, Callable, TextIO
 
 from cluster_facts import (
     EMPTY_FACTS,
@@ -52,10 +56,18 @@ from cluster_facts import (
     snapshot_worker_pods,
 )
 from common.boomer_config import build_config_json
+from common.observers import (
+    append_observer_stats_rows,
+    finish_observers,
+    start_observers,
+)
 from server_telemetry import extract_and_record_server_telemetry
 from phase_breakdown import append_phase_breakdown
 from ladder_steps import append_ladder_steps
 from turnover_window import append_turnover_window, fill_done_ts
+
+if TYPE_CHECKING:
+    import evaluate
 
 # Path inside the locust image to the boomer-worker binary baked in by
 # benchmarking/locust/Dockerfile.
@@ -73,16 +85,6 @@ DEFAULT_PROMETHEUS_URL = "http://prometheus.benchmarking.svc.cluster.local:9090"
 # Tab-separated columns written to traces.txt. Order matters — readers split
 # on \t and index positionally.
 TRACE_COLUMNS = ("time", "name", "duration_ms", "latency_source", "trace_id", "err")
-
-# Python locust per-trace log line. Emitted by common/grpc_tracing.py and
-# tests/counter_demo.py as:
-#   Traced {name}[ (failed)]: trace_id={32hex}, duration_ms={float} ({src})
-PY_TRACE_RE = re.compile(
-    r"Traced\s+(?P<name>\S+)(?:\s+\(failed\))?:\s*"
-    r"trace_id=(?P<trace_id>[0-9a-f]{32}),\s*"
-    r"duration_ms=(?P<duration>[0-9.]+)\s+"
-    r"\((?P<source>\w+)\)"
-)
 
 
 def json_object(value: str) -> dict[str, Any]:
@@ -105,12 +107,25 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--tag", required=True, help="Tag for this run")
     p.add_argument(
-        "--name", required=True, help="Name for this run; used as locust --csv prefix"
+        "--name", required=True, help="Name for this run (the test's name in tests.yaml)"
     )
     p.add_argument(
         "--dest",
         required=True,
         help="Root destination (gs://bucket/path or local path)",
+    )
+    p.add_argument(
+        "--run-ts",
+        type=int,
+        default=None,
+        help=(
+            "Unix seconds that name where the run is stored "
+            "(<dest>/runs/<name>/run_date=.../run_ts=.../run_tag=<tag>). The "
+            "orchestrator passes every run of one invocation the same value, so "
+            "a run finds another test's run of the invocation by it. Default: "
+            "now. Used for nothing else: time windows, such as the Prometheus "
+            "queries, use the runner's clock"
+        ),
     )
     p.add_argument(
         "--allow-empty-stats",
@@ -195,6 +210,21 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--test-entry",
+        type=json_object,
+        default={},
+        help=(
+            "The run's test entry from tests.yaml, as a JSON object. The runner "
+            "reads its `evaluations` (see benchmarking/evaluate/README.md): "
+            "their sources are set up before the run; after it they judge the "
+            "run, and the verdicts are written to evaluation.json, plus rows "
+            "in stats.jsonl (they never change the exit code or status.json). "
+            "It also reads `observers`: started before load and finalized after "
+            "teardown into <run>/<type>/, status.json[\"observers\"], and "
+            "stats.jsonl without failing the run"
+        ),
+    )
+    p.add_argument(
         "--phase-breakdown",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -210,16 +240,15 @@ def parse_args() -> argparse.Namespace:
     return args
 
 
-# Tests whose User class is implemented in Python. Closed set: new load
-# generators are written in boomer, so anything else runs on boomer. Remove
-# entries as these are retired; when empty, drop needs_boomer entirely.
-PYTHON_TESTS = frozenset({
-    "ate_api.py",
-    "counter_demo.py",
-    "sleep.py",
-    "usermem.py",
-    "kernelmem.py",
-})
+def json_object(value: str) -> dict[str, Any]:
+    """An argparse type: a JSON object."""
+    try:
+        obj = json.loads(value)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"not JSON: {e}") from None
+    if not isinstance(obj, dict):
+        raise argparse.ArgumentTypeError("not a JSON object")
+    return obj
 
 
 def test_file(files: str) -> str:
@@ -227,24 +256,18 @@ def test_file(files: str) -> str:
 
     `files` is the value of -f, which is one path or a comma-separated list
     of paths. A load shape is a file in that list with no user class, thus
-    the name of the run does not come from it. Two values are wrong if this
-    function takes the last path: needs_boomer below, and the --user-class
-    of boomer.
+    the name of the run does not come from it. boomer's --user-class would
+    be wrong if this function took the last path.
 
     Each shape is a file in the shapes directory, thus remove those paths
-    first. A boomer test has no entry in PYTHON_TESTS, thus the test cannot
-    be found by that set alone. What stays is the test, and the result does
-    not change with the order of the paths.
+    first. What stays is the test, and the result does not change with the
+    order of the paths.
     """
     paths = [p for p in files.split(",") if p]
     tests = [p for p in paths if os.path.basename(os.path.dirname(p)) != "shapes"]
     if tests:
         return tests[0]
     return paths[0] if paths else files
-
-
-def needs_boomer(files: str) -> bool:
-    return os.path.basename(test_file(files)) not in PYTHON_TESTS
 
 
 def pair_flags(locust_extra: list[str]) -> list[str]:
@@ -286,7 +309,6 @@ def log_run_config(args: argparse.Namespace, dest_prefix: str, work_dir: Path, l
         f"  test_file:      {test_file(args.file)}",
         f"  duration:       {args.duration}",
         f"  users:          {args.users}",
-        f"  uses_boomer:    {needs_boomer(args.file)}",
         f"  empty stats ok: {args.allow_empty_stats}",
         f"  dest_prefix:    {dest_prefix}",
         f"  work_dir:       {work_dir}",
@@ -296,16 +318,79 @@ def log_run_config(args: argparse.Namespace, dest_prefix: str, work_dir: Path, l
         "  extra flags:",
     ]
     lines += [f"    {flag}" for flag in pair_flags(args.locust_extra)] or ["    (none)"]
+    lines.append("  test entry:")
+    entry = json.dumps(args.test_entry, indent=2) if args.test_entry else "(none)"
+    lines += [f"    {line}" for line in entry.splitlines()]
     lines.append("====================")
     for line in lines:
+        tee(logs, line)
+
+
+def prepare_evaluations(
+    args: argparse.Namespace, artifacts_dir: Path, uri: str, tmp: Path, logs: TextIO
+) -> Callable[[], "evaluate.Report"] | None:
+    """What judges the run once it has finished; None when the test entry
+    has no evaluations or the evaluate package can't be imported.
+
+    Evaluations judge whether the run's results meet the test entry's
+    conditions (benchmarking/evaluate/README.md).
+
+    They are loaded here, before the run, so a config error is at the top of
+    logs.txt. An error is only logged: the run goes ahead, and the returned
+    callable gives the report saying why the run wasn't judged.
+
+    Their sources read the run's artifacts in artifacts_dir, under the names
+    they are stored under at uri, and the runs of other tests from the same
+    invocation, stored next to uri (evaluate/rundir.py). tmp holds what is
+    downloaded.
+    """
+    evaluations = args.test_entry.get("evaluations")
+    if evaluations is None:
+        return None
+    # Imported here, not at the top: the runner works without the package.
+    try:
+        import evaluate  # benchmarking/evaluate, at /app/evaluate in the image
+        from evaluate import rundir
+    except ImportError as e:
+        tee(logs, f"Warning: evaluations will not be judged: can't import evaluate: {e}")
+        return None
+    run = evaluate.BenchmarkRunContext(
+        rundir.identity_from_uri(uri),
+        evaluate.LocalArtifacts(artifacts_dir),
+        run_of=rundir.same_invocation(uri, tmp),
+    )
+    try:
+        return evaluate.prepare(evaluations, run).evaluate
+    except evaluate.ConfigError as e:
+        error = f"config: {e}"
+    except Exception as e:  # never cost the run its load test
+        error = f"evaluate failed to load or prepare the evaluations: {type(e).__name__}: {e}"
+    tee(logs, f"Warning: evaluations will not be judged: {error}")
+    return functools.partial(evaluate.error_report, run.identity, error)
+
+
+def run_evaluations(
+    judge: Callable[[], "evaluate.Report"],
+    artifacts_dir: Path,
+    stats_generated: bool,
+    data_ts: str,
+    logs: TextIO,
+) -> None:
+    """Judges the finished run with judge from prepare_evaluations, and
+    writes the report: evaluation.json, and rows in stats.jsonl when the run
+    has stats."""
+    report = judge()
+    report.write_json(artifacts_dir / "evaluation.json")
+    if stats_generated:
+        report.append_stats_rows(artifacts_dir / "stats.jsonl", data_ts)
+    for line in report.summary_lines():
         tee(logs, line)
 
 
 def extract_trace_record(prefix: str, line: str) -> dict[str, str] | None:
     """Parse `line` into a trace record dict (TRACE_COLUMNS keys) if it
     describes a sampled span, else return None. Handles boomer slog JSON
-    lines (msg starts with 'traced span') and Python locust 'Traced ...:'
-    free-form lines. Failed-span fields land in `err`."""
+    lines (msg starts with 'traced span'). Failed-span fields land in `err`."""
     if prefix == "boomer":
         if "trace_id" not in line:
             return None
@@ -326,17 +411,7 @@ def extract_trace_record(prefix: str, line: str) -> dict[str, str] | None:
             "trace_id": str(obj["trace_id"]),
             "err": str(obj.get("err", "")),
         }
-    m = PY_TRACE_RE.search(line)
-    if not m:
-        return None
-    return {
-        "time": "",
-        "name": m.group("name"),
-        "duration_ms": m.group("duration"),
-        "latency_source": m.group("source"),
-        "trace_id": m.group("trace_id"),
-        "err": "failed" if "(failed)" in line else "",
-    }
+    return None
 
 
 def pump_stream(prefix: str, stream: IO[str], logs: TextIO, traces: TextIO) -> None:
@@ -356,14 +431,12 @@ def pump_stream(prefix: str, stream: IO[str], logs: TextIO, traces: TextIO) -> N
 
 
 def run_test(args: argparse.Namespace, csv_prefix: Path, logs: TextIO, traces: TextIO) -> int:
-    """Run locust (and boomer, when needed). Returns locust's exit code.
+    """Run locust and boomer. Returns locust's exit code.
 
     Stdout from each subprocess is forwarded to logs.txt with a `[locust]` /
     `[boomer]` prefix so they're distinguishable; trace_id matches are
     siphoned into traces.txt as a deduped one-per-line list.
     """
-    with_boomer = needs_boomer(args.file)
-
     locust_cmd = [
         sys.executable, "-m", "locust",
         "--headless",
@@ -376,14 +449,13 @@ def run_test(args: argparse.Namespace, csv_prefix: Path, logs: TextIO, traces: T
         # here keep to the Aggregated rows.
         "--csv-full-history",
     ]
-    if with_boomer:
-        # Master mode so boomer can connect as a worker on localhost:5557.
-        # --expect-workers=1 makes locust wait for boomer before starting.
-        locust_cmd += ["--master", "--expect-workers", "1"]
-        # Serve /boomer-config for the worker. --config-json gives boomer the
-        # values one time, at its start, thus a run that changes a value while
-        # it runs needs the endpoint. A load shape is one such run.
-        locust_cmd += ["--boomer-config-port", str(BOOMER_CONFIG_PORT)]
+    # Master mode so boomer can connect as a worker on localhost:5557.
+    # --expect-workers=1 makes locust wait for boomer before starting.
+    locust_cmd += ["--master", "--expect-workers", "1"]
+    # Serve /boomer-config for the worker. --config-json gives boomer the
+    # values one time, at its start, thus a run that changes a value while
+    # it runs needs the endpoint. A load shape is one such run.
+    locust_cmd += ["--boomer-config-port", str(BOOMER_CONFIG_PORT)]
     locust_cmd += list(args.locust_extra)
 
     tee(logs, f"Running: {' '.join(locust_cmd)}")
@@ -402,38 +474,36 @@ def run_test(args: argparse.Namespace, csv_prefix: Path, logs: TextIO, traces: T
         daemon=True,
     ))
 
-    boomer_proc = None
-    if with_boomer:
-        boomer_cmd = [BOOMER_BINARY, "--user-class", Path(test_file(args.file)).stem]
-        cfg_json = build_config_json(args.locust_extra)
-        if cfg_json:
-            boomer_cmd += ["--config-json", cfg_json]
-        if args.actors_per_user is not None:
-            boomer_cmd += ["--actors-per-user", str(args.actors_per_user)]
-        if args.total_actors is not None:
-            boomer_cmd += ["--total-actors", str(args.total_actors)]
-        if args.spawn_concurrency is not None:
-            boomer_cmd += ["--spawn-concurrency", str(args.spawn_concurrency)]
-        if args.actor_deadline is not None:
-            boomer_cmd += ["--actor-deadline", str(args.actor_deadline)]
-        # Read the endpoint again at each spawn message. Thus a value that
-        # changes while the run continues, such as the sample rate of a load
-        # shape, reaches boomer at the change. boomer's --master-host default
-        # is the loopback address, where the server above listens.
-        boomer_cmd += ["--master-web-port", str(BOOMER_CONFIG_PORT)]
-        tee(logs, f"Running: {' '.join(boomer_cmd)}")
-        boomer_proc = subprocess.Popen(
-            boomer_cmd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            bufsize=1,
-            text=True,
-        )
-        pumps.append(threading.Thread(
-            target=pump_stream,
-            args=("boomer", boomer_proc.stdout, logs, traces),
-            daemon=True,
-        ))
+    boomer_cmd = [BOOMER_BINARY, "--user-class", Path(test_file(args.file)).stem]
+    cfg_json = build_config_json(args.locust_extra)
+    if cfg_json:
+        boomer_cmd += ["--config-json", cfg_json]
+    if args.actors_per_user is not None:
+        boomer_cmd += ["--actors-per-user", str(args.actors_per_user)]
+    if args.total_actors is not None:
+        boomer_cmd += ["--total-actors", str(args.total_actors)]
+    if args.spawn_concurrency is not None:
+        boomer_cmd += ["--spawn-concurrency", str(args.spawn_concurrency)]
+    if args.actor_deadline is not None:
+        boomer_cmd += ["--actor-deadline", str(args.actor_deadline)]
+    # Read the endpoint again at each spawn message. Thus a value that
+    # changes while the run continues, such as the sample rate of a load
+    # shape, reaches boomer at the change. boomer's --master-host default
+    # is the loopback address, where the server above listens.
+    boomer_cmd += ["--master-web-port", str(BOOMER_CONFIG_PORT)]
+    tee(logs, f"Running: {' '.join(boomer_cmd)}")
+    boomer_proc = subprocess.Popen(
+        boomer_cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        bufsize=1,
+        text=True,
+    )
+    pumps.append(threading.Thread(
+        target=pump_stream,
+        args=("boomer", boomer_proc.stdout, logs, traces),
+        daemon=True,
+    ))
 
     for t in pumps:
         t.start()
@@ -441,19 +511,18 @@ def run_test(args: argparse.Namespace, csv_prefix: Path, logs: TextIO, traces: T
     locust_exit = locust_proc.wait()
     tee(logs, f"Locust exited with code {locust_exit}")
 
-    if boomer_proc is not None:
-        # Locust finishing means the test window is over; let boomer drain
-        # its actor cleanup before tearing it down hard. The boomer process
-        # suspends+deletes every actor it created on SIGTERM.
-        tee(logs, "Stopping boomer...")
-        boomer_proc.send_signal(signal.SIGTERM)
-        try:
-            boomer_proc.wait(timeout=90)
-        except subprocess.TimeoutExpired:
-            tee(logs, "Boomer did not exit within 90s; killing")
-            boomer_proc.kill()
-            boomer_proc.wait()
-        tee(logs, f"Boomer exited with code {boomer_proc.returncode}")
+    # Locust finishing means the test window is over; let boomer drain
+    # its actor cleanup before tearing it down hard. The boomer process
+    # suspends+deletes every actor it created on SIGTERM.
+    tee(logs, "Stopping boomer...")
+    boomer_proc.send_signal(signal.SIGTERM)
+    try:
+        boomer_proc.wait(timeout=90)
+    except subprocess.TimeoutExpired:
+        tee(logs, "Boomer did not exit within 90s; killing")
+        boomer_proc.kill()
+        boomer_proc.wait()
+    tee(logs, f"Boomer exited with code {boomer_proc.returncode}")
 
     for t in pumps:
         t.join(timeout=5)
@@ -494,12 +563,17 @@ def stats_to_jsonl(stats_csv: Path, jsonl_path: Path, timestamp: str, tag: str, 
     return rows_written
 
 
-def upload_to_gcs(local_path: Path, gcs_uri: str) -> None:
+@functools.lru_cache(maxsize=1)
+def _gcs_client() -> Any:
     # Imported here so non-GCS use doesn't require google-cloud-storage.
     from google.cloud import storage
 
+    return storage.Client()
+
+
+def upload_to_gcs(local_path: Path, gcs_uri: str) -> None:
     bucket_name, _, blob_path = gcs_uri[len("gs://"):].partition("/")
-    storage.Client().bucket(bucket_name).blob(blob_path).upload_from_filename(
+    _gcs_client().bucket(bucket_name).blob(blob_path).upload_from_filename(
         str(local_path)
     )
 
@@ -549,43 +623,92 @@ def read_evictions(
         return None
 
 
-def main() -> None:
+@contextlib.contextmanager
+def _attach_observer_logging(logs: TextIO) -> Iterator[None]:
+    """Attach INFO+ logging handlers for common.observers to logs.txt and stdout."""
+    obs_logger = logging.getLogger("common.observers")
+    prev_level = obs_logger.level
+    prev_propagate = obs_logger.propagate
+    formatter = logging.Formatter(
+        "[%(asctime)s] [%(name)s] %(levelname)s %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%SZ",
+    )
+    formatter.converter = time.gmtime
+    handlers = [logging.StreamHandler(logs), logging.StreamHandler(sys.stdout)]
+    for handler in handlers:
+        handler.setLevel(logging.INFO)
+        handler.setFormatter(formatter)
+        obs_logger.addHandler(handler)
+    obs_logger.setLevel(logging.INFO)
+    obs_logger.propagate = False
+    try:
+        yield
+    finally:
+        obs_logger.setLevel(prev_level)
+        obs_logger.propagate = prev_propagate
+        for handler in handlers:
+            obs_logger.removeHandler(handler)
+            try:
+                handler.flush()
+            finally:
+                handler.close()
+
+
+def main(work_root: Path = Path("/tmp")) -> None:
     args = parse_args()
     now = datetime.now(timezone.utc)
     # Path-safe timestamp for the local work dir (no Hive semantics here).
     path_ts = now.strftime("%Y%m%dT%H%M%SZ")
     # RFC 3339 / ISO 8601 extended for the JSONL data column
     data_ts = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-    # Hive partition values for the GCS layout
-    run_date = now.strftime("%Y-%m-%d")
-    run_ts = int(now.timestamp())
-
-    work_dir = Path(f"/tmp/{path_ts}-locust-runner")
-    work_dir.mkdir(parents=True, exist_ok=True)
-    csv_prefix = work_dir / args.name
-    stats_csv = work_dir / f"{args.name}_stats.csv"
-    jsonl_path = work_dir / f"{args.name}.jsonl"
-    logs_path = work_dir / f"{args.name}_logs.txt"
-    traces_path = work_dir / f"{args.name}_traces.txt"
-    status_path = work_dir / f"{args.name}_status.json"
-    server_summary_json = work_dir / f"{args.name}_server_summary.json"
-
+    start_ts = int(now.timestamp())
+    # Hive partition values for the GCS layout, from the orchestrator's
+    # --run-ts, which every run of one invocation shares.
+    stored_at = now if args.run_ts is None else datetime.fromtimestamp(args.run_ts, timezone.utc)
     prefix = (
         f"{args.dest.rstrip('/')}/runs/{args.name}"
-        f"/run_date={run_date}/run_ts={run_ts}/run_tag={args.tag}"
+        f"/run_date={stored_at.strftime('%Y-%m-%d')}/run_ts={int(stored_at.timestamp())}"
+        f"/run_tag={args.tag}"
     )
 
-    with open(logs_path, "w") as logs, open(traces_path, "w") as traces:
+    work_dir = work_root / f"{path_ts}-locust-runner"
+    # Everything in artifacts/ is uploaded under prefix, by the same name.
+    artifacts = work_dir / "artifacts"
+    artifacts.mkdir(parents=True, exist_ok=True)
+    # locust names its CSVs <prefix>_stats.csv etc.; they are moved into
+    # artifacts/ under the stored names once it exits.
+    csv_prefix = work_dir / "locust"
+    stats_csv = artifacts / "stats.csv"
+    stats_history_csv = artifacts / "stats_history.csv"
+    jsonl_path = artifacts / "stats.jsonl"
+    logs_path = artifacts / "logs.txt"
+    traces_path = artifacts / "traces.txt"
+    status_path = artifacts / "status.json"
+    server_summary_json = artifacts / "server_summary.json"
+
+    with open(logs_path, "w") as logs, open(traces_path, "w") as traces, _attach_observer_logging(logs):
         traces.write("\t".join(TRACE_COLUMNS) + "\n")
         traces.flush()
         log_run_config(args, prefix, work_dir, logs)
+        judge = prepare_evaluations(args, artifacts, prefix, work_dir / "evaluate", logs)
         # Worker pods around the run, for OOMKilled restarts and evictions.
         pods_before = read_worker_pods(args, logs)
-        exit_code = run_test(args, csv_prefix, logs, traces)
+        started_observers = start_observers(
+            args.test_entry.get("observers"), artifacts, lambda m: tee(logs, m)
+        )
+        try:
+            exit_code = run_test(args, csv_prefix, logs, traces)
+        except BaseException:
+            finish_observers(
+                started_observers, data_ts, args.tag, args.name, lambda m: tee(logs, m)
+            )
+            raise
+        for csv_path in work_dir.glob(f"{csv_prefix.name}_*.csv"):
+            csv_path.replace(artifacts / csv_path.name.removeprefix(f"{csv_prefix.name}_"))
         run_end_ts = int(datetime.now(timezone.utc).timestamp())
         pods_after = read_worker_pods(args, logs)
         # Right after the run, as Evicted events expire after about 1h.
-        evicted_uids = read_evictions(args, run_ts, logs)
+        evicted_uids = read_evictions(args, start_ts, logs)
 
         stats_generated = False
         if stats_csv.exists():
@@ -613,7 +736,6 @@ def main() -> None:
         # Density frontiers and server-side telemetry are additive. They are
         # kept out of the block above so that a failure here cannot discard
         # the measurements the trial actually came for.
-        stats_history_csv = work_dir / f"{args.name}_stats_history.csv"
         # Seeded up front so that a discovery failure still leaves a usable
         # value for the frontier summary below.
         facts = dict(EMPTY_FACTS)
@@ -633,7 +755,7 @@ def main() -> None:
                     data_ts,
                     facts,
                     logs,
-                    run_start=run_ts,
+                    run_start=start_ts,
                     run_end=run_end_ts,
                 )
             except Exception as e:
@@ -657,7 +779,7 @@ def main() -> None:
         try:
             extract_and_record_server_telemetry(
                 prom_url=args.prometheus_url,
-                start_ts=run_ts,
+                start_ts=start_ts,
                 end_ts=run_end_ts,
                 stats_history_csv=stats_history_csv,
                 output_json_path=server_summary_json,
@@ -716,30 +838,48 @@ def main() -> None:
         elif stats_generated:
             tee(logs, "Skipping phase breakdown (--no-phase-breakdown)")
 
-    status_path.write_text(
-        json.dumps(
-            {"locust_exit_code": exit_code, "stats_generated": stats_generated}
+        obs_status, obs_rows = finish_observers(
+            started_observers, data_ts, args.tag, args.name, lambda m: tee(logs, m)
         )
-    )
+        try:
+            append_observer_stats_rows(jsonl_path, obs_rows)
+        except Exception as e:
+            tee(logs, f"Warning: Failed to append observer stats rows: {e}")
 
-    files: list[tuple[Path, str]] = [
-        (status_path, "status.json"),
-        (logs_path, "logs.txt"),
-        (traces_path, "traces.txt"),
-        (jsonl_path, "stats.jsonl"),
-        (stats_csv, "stats.csv"),
-        (work_dir / f"{args.name}_exceptions.csv", "exceptions.csv"),
-        (work_dir / f"{args.name}_failures.csv", "failures.csv"),
-        (work_dir / f"{args.name}_stats_history.csv", "stats_history.csv"),
-        (server_summary_json, "server_summary.json"),
-    ]
-    for src, basename in files:
-        if not src.exists():
-            print(f"Skipping {src}: not produced", flush=True)
+    # Evaluations come last: their sources read the finished logs.txt and
+    # stats.jsonl, so they run once logs.txt is closed, and append their own
+    # lines to it. Additive like the steps above: a failure here costs no
+    # measurement, and the rows are appended only to a run's stats.
+    if judge is not None:
+        with open(logs_path, "a") as logs:
+            try:
+                run_evaluations(judge, artifacts, stats_generated, data_ts, logs)
+            except Exception as e:
+                tee(logs, f"Warning: Failed to run the evaluations: {e}")
+
+    status_payload: dict[str, Any] = {
+        "locust_exit_code": exit_code,
+        "stats_generated": stats_generated,
+    }
+    if obs_status:
+        status_payload["observers"] = obs_status
+    status_path.write_text(json.dumps(status_payload))
+
+    # Subdirectory files (observer output) upload after the run's own files, best-effort.
+    for src in sorted(
+        (p for p in artifacts.rglob("*") if p.is_file()),
+        key=lambda p: (p.parent != artifacts, p),
+    ):
+        dest = f"{prefix}/{src.relative_to(artifacts).as_posix()}"
+        try:
+            upload(src, dest)
+        except Exception as exc:
+            if src.parent == artifacts:
+                raise
+            print(f"Warning: failed to upload {src}: {exc}", flush=True)
             continue
-        dest = f"{prefix}/{basename}"
-        upload(src, dest)
-        print(f"Uploaded {src} -> {dest}", flush=True)
+        if src.parent == artifacts:
+            print(f"Uploaded {src} -> {dest}", flush=True)
 
     if not stats_generated and not args.allow_empty_stats:
         sys.exit(1)

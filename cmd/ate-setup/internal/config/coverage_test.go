@@ -29,10 +29,18 @@ var notFromASetting = map[string]bool{
 	"CloudSQL":                 true, // assembled from the ateapi.postgres.cloudsql.* settings
 	"PostgresOwnerRoleSet":     true,
 	"PostgresReadWriteRoleSet": true,
+	"HasInstallRecord":         true, // derived from the --config document shape
+	"FailedInstallRecord":      true, // derived from cluster.outcome in --config
+	"RecordedSubstrateVersion": true, // read from --config record metadata
 
 	// kindCluster.enabled feeds Kind, but the fixture sets it false to reach
 	// the cloud path, so its zero value here says nothing.
 	"Kind": true,
+
+	// A true skip setting conflicts with the gateway settings that the fixture
+	// sets, so the fixture sets both false and these zero values say nothing.
+	"NoAtenetRouter": true,
+	"NoAtenetEgress": true,
 }
 
 // A Config field that no setting feeds stays at its zero value however the
@@ -48,7 +56,9 @@ func TestEveryConfigFieldIsFedBySomeSetting(t *testing.T) {
 		case KindBool:
 			// A Kind install clears the GCP coordinates by design, so the
 			// cloud path is the one that exercises every field.
-			env[s.Env] = strconv.FormatBool(s.Key != "kindCluster.enabled")
+			// A true skip setting conflicts with the gateway settings set here.
+			off := s.Key == "kindCluster.enabled" || s.Key == "atenet.router.skip" || s.Key == "atenet.egress.skip"
+			env[s.Env] = strconv.FormatBool(!off)
 		case KindInt:
 			env[s.Env] = "7"
 		case KindDuration:
@@ -90,12 +100,16 @@ func valueFor(key string) string {
 		return RouterEnvoy
 	case "clusterSize":
 		return ClusterSizeSize0
+	case "pprof":
+		return PprofOn
 	case "ingressAllowedSPIFFEIDs", "ateapi.authz.egressGatewayExtraSPIFFEIDs":
 		return "spiffe://cluster.local/ns/a/sa/b"
 	case "ateapi.postgres.cloudsql.ipType":
 		return CloudSQLIPTypePSC
 	case "atenet.egress.additionalExtprocService":
 		return "ns/svc:8080"
+	case "ateapi.defaultEgressGatewayAddress":
+		return "egress.example.svc:443"
 	case "atenet.egress.credentialProvider":
 		return `{"name":"k8s.io"}`
 	case "actorJWT.algorithm":

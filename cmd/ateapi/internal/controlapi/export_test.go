@@ -87,7 +87,7 @@ func ReleasingWorkflows() []ReleasingWorkflow {
 			// and its first actor update is the finalize commit.
 			Finalize: func(t *testing.T, ctx context.Context, st store.Interface, actorRef resources.ActorRef, _ *ateapi.Actor) error {
 				w, _ := newWireCaptureWorkflow(t, st)
-				_, err := w.SuspendActor(ctx, actorRef, suspendAsync)
+				_, err := w.SuspendActor(ctx, actorRef, store.Precondition{}, suspendAsync)
 				return err
 			},
 			WantRetry:      codes.OK,
@@ -102,7 +102,7 @@ func ReleasingWorkflows() []ReleasingWorkflow {
 			// As for the async suspend, the finalize commit is the first actor update.
 			Finalize: func(t *testing.T, ctx context.Context, st store.Interface, actorRef resources.ActorRef, _ *ateapi.Actor) error {
 				w, _ := newWireCaptureWorkflow(t, st)
-				_, err := w.SuspendActor(ctx, actorRef, suspendSync)
+				_, err := w.SuspendActor(ctx, actorRef, store.Precondition{}, suspendSync)
 				return err
 			},
 			WantRetry:      codes.OK,
@@ -123,7 +123,7 @@ func ReleasingWorkflows() []ReleasingWorkflow {
 			Name:  "resume onto an ineligible worker",
 			State: ateapi.ActorState_ACTOR_STATE_RESUMING,
 			Finalize: func(_ *testing.T, ctx context.Context, st store.Interface, actorRef resources.ActorRef, actor *ateapi.Actor) error {
-				_, err := (&ActorWorkflow{store: st, scheduler: scheduling.New(nil)}).validateAssignedWorker(ctx, actorRef, actor, ineligibleTemplate)
+				_, err := (&ActorWorkflow{gates: testGates, store: st, scheduler: scheduling.New(nil)}).validateAssignedWorker(ctx, actorRef, actor, ineligibleTemplate)
 				return err
 			},
 			WantRetry:      codes.Aborted,

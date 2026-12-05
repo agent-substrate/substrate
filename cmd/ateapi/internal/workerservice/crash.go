@@ -32,13 +32,13 @@ func (s *Server) ReportActorCrashed(ctx context.Context, req *ateapi.ReportActor
 	if err != nil {
 		return nil, err
 	}
-	if errs := apivalidation.ValidateReportActorCrashedRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateReportActorCrashedRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
 	workerName := req.GetWorker().GetName()
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
-	if err := s.authorizeHostedActor(ctx, caller, workerName, actorRef, req.GetActorUid()); err != nil {
+	if _, err := s.authorizeHostedActor(ctx, caller, workerName, actorRef, req.GetActorUid()); err != nil {
 		return nil, err
 	}
 	actor, err := s.control.CrashActorReportedByWorker(ctx, actorRef, req.GetActorUid(), workerName, req.GetMessage())

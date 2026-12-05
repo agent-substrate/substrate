@@ -72,8 +72,8 @@ func newWorkerAPIService(t *testing.T) (*RPCService, store.Interface) {
 	t.Helper()
 	persistence, cleanup := storetest.SetupTestStore(t)
 	t.Cleanup(cleanup)
-	impl := newServiceImpl(persistence, nil)
-	return &RPCService{impl: impl, workerWorkflow: NewWorkerWorkflow(persistence, newNodeAteletDialer(t, &capturingTerminator{}))}, persistence
+	impl := newServiceImpl(persistence, testGates)
+	return &RPCService{gates: testGates, impl: impl, workerWorkflow: NewWorkerWorkflow(persistence, newNodeAteletDialer(t, &capturingTerminator{}), testGates)}, persistence
 }
 
 // seedAPIWorker registers a worker directly through the store and returns it as
@@ -783,7 +783,7 @@ func TestServiceImplUpdateWorker_ImmutableFields(t *testing.T) {
 	ctx := context.Background()
 	persistence, cleanup := storetest.SetupTestStore(t)
 	defer cleanup()
-	impl := newServiceImpl(persistence, nil)
+	impl := newServiceImpl(persistence, testGates)
 
 	// Every case below is rejected, so nothing writes and this stays the
 	// current incarnation for all of them.
@@ -864,7 +864,7 @@ func TestServiceImplAssignmentWrites_ValidateActor(t *testing.T) {
 			ctx := context.Background()
 			persistence, cleanup := storetest.SetupTestStore(t)
 			defer cleanup()
-			impl := newServiceImpl(persistence, nil)
+			impl := newServiceImpl(persistence, testGates)
 			seedAPIWorker(t, ctx, persistence, validWorker(apiWorkerName))
 			actor := storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
 				Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "actor-1"},
@@ -943,5 +943,37 @@ func TestCreateWorker_HoldsNoCapacityUntilReported(t *testing.T) {
 	}
 	if capacity := got.GetStatus().GetCapacity(); capacity != nil {
 		t.Errorf("a request carrying a ceiling set capacity to %v, want none", capacity)
+	}
+}
+
+// TestMarkWorkerForDeletion checks that ServiceImpl validates the Worker a
+// mark-for-deletion writes, as it does for an update.
+func TestMarkWorkerForDeletion(t *testing.T) {
+	ctx := context.Background()
+	_, persistence := newWorkerAPIService(t)
+	impl := newServiceImpl(persistence, testGates)
+	worker := seedAPIWorker(t, ctx, persistence, validWorker(apiWorkerName))
+	precondition := store.PreconditionFrom(worker)
+
+	if _, err := impl.MarkWorkerForDeletion(ctx, apiWorkerName, precondition, func(toUpdate *ateapi.Worker) error {
+		toUpdate.WorkerPod = "worker-pod-2"
+		return nil
+	}); apierror.Code(err) != codes.InvalidArgument {
+		t.Errorf("MarkWorkerForDeletion changing worker_pod: error = %v, want code InvalidArgument", err)
+	}
+
+	marked, err := impl.MarkWorkerForDeletion(ctx, apiWorkerName, precondition, func(toUpdate *ateapi.Worker) error {
+		toUpdate.Status.State = ateapi.WorkerState_WORKER_STATE_DRAINING
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("MarkWorkerForDeletion failed: %v", err)
+	}
+	if marked.GetMetadata().GetDeleteTime() == nil || marked.GetStatus().GetState() != ateapi.WorkerState_WORKER_STATE_DRAINING {
+		t.Errorf("marked worker = %v, want delete_time set and state DRAINING", marked)
+	}
+
+	if _, err := impl.MarkWorkerForDeletion(ctx, apiWorkerName, store.PreconditionFrom(marked), nil); err != nil {
+		t.Errorf("MarkWorkerForDeletion with a nil mutate failed: %v", err)
 	}
 }

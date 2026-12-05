@@ -22,6 +22,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/defaults"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -55,6 +56,20 @@ func actorJWTHeader(audiences ...string) *ateapi.CredentialHeader {
 	}
 }
 
+// tokenExchangeHeader is an Authorization header replaced with a token
+// exchanged at tokenURL.
+func tokenExchangeHeader(tokenURL string, scopes ...string) *ateapi.CredentialHeader {
+	return &ateapi.CredentialHeader{
+		Header: "Authorization",
+		Prefix: "Bearer ",
+		TokenExchange: &ateapi.TokenExchangeSource{
+			TokenUrl:        tokenURL,
+			SubjectActorJwt: &ateapi.ActorJwtSource{Audiences: []string{"https://sts.example.com"}, ExpirationSeconds: 900},
+			Scopes:          scopes,
+		},
+	}
+}
+
 func TestValidateCreateActorEgressPolicyRequest(t *testing.T) {
 	validReq := func() *ateapi.CreateActorEgressPolicyRequest {
 		return &ateapi.CreateActorEgressPolicyRequest{
@@ -70,6 +85,18 @@ func TestValidateCreateActorEgressPolicyRequest(t *testing.T) {
 	}{{
 		name: "valid",
 		req:  validReq(),
+	}, {
+		name: "HTTPS client certificate",
+		req: func() *ateapi.CreateActorEgressPolicyRequest {
+			r := validReq()
+			r.EgressPolicy.Rules = []*ateapi.EgressRule{{Https: &ateapi.HttpsRule{
+				Hostnames: []string{"api.example.com"},
+				TlsEffects: &ateapi.HttpsUpstreamTlsEffects{
+					ClientCertificate: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256}},
+				},
+			}}}
+			return r
+		}(),
 	}, {
 		name: "missing actor",
 		req: func() *ateapi.CreateActorEgressPolicyRequest {
@@ -169,7 +196,7 @@ func TestValidateCreateActorEgressPolicyRequest(t *testing.T) {
 			return r
 		}(),
 		want: field.ErrorList{
-			field.Invalid(field.NewPath("egress_policy", "metadata", "name"), "other", `must be "default"`).WithOrigin("custom=default"),
+			field.Invalid(field.NewPath("egress_policy", "metadata", "name"), "other", `must be "default"`).WithOrigin("format=ate-singleton-name"),
 		},
 	}, {
 		name: "mismatched policy atespace",
@@ -182,9 +209,49 @@ func TestValidateCreateActorEgressPolicyRequest(t *testing.T) {
 			field.Invalid(field.NewPath("egress_policy", "metadata", "atespace"), "other", "must match actor.atespace"),
 		},
 	}}
+	gates := preview.NewForTest(t, string(preview.GateEgressClientCertificates))
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateCreateActorEgressPolicyRequest(context.Background(), tc.req), tc.want)
+			assertValidateErr(t, ValidateCreateActorEgressPolicyRequest(context.Background(), gates, tc.req), tc.want)
+		})
+	}
+}
+
+func TestValidateClientCertificateSource(t *testing.T) {
+	req := func(source *ateapi.ClientCertificateSource) *ateapi.CreateActorEgressPolicyRequest {
+		return &ateapi.CreateActorEgressPolicyRequest{
+			Actor: &ateapi.ObjectRef{Atespace: testAtespace, Name: "actor"},
+			EgressPolicy: &ateapi.EgressPolicy{
+				Metadata: &ateapi.ResourceMetadata{Atespace: testAtespace, Name: resources.SingletonName},
+				Rules: []*ateapi.EgressRule{{Https: &ateapi.HttpsRule{
+					Hostnames:  []string{"api.example.com"},
+					TlsEffects: &ateapi.HttpsUpstreamTlsEffects{ClientCertificate: source}}}},
+			},
+		}
+	}
+	for _, tt := range []struct {
+		name    string
+		source  *ateapi.ClientCertificateSource
+		wantErr bool
+	}{
+		{name: "actor certificate", source: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256}}},
+		{name: "missing actor certificate key type", source: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{}}, wantErr: true},
+		{name: "unknown actor certificate key type", source: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: 2}}, wantErr: true},
+		{name: "provider certificate", source: &ateapi.ClientCertificateSource{CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{CredentialUri: "ate-secret://k8s.io/default/ns/cert/client.pem"}}},
+		{name: "missing client certificate", wantErr: true},
+		{name: "missing source", source: &ateapi.ClientCertificateSource{}, wantErr: true},
+		{name: "both sources", source: &ateapi.ClientCertificateSource{
+			ActorCertificate:         &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256},
+			CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{CredentialUri: "ate-secret://k8s.io/default/ns/cert/client.pem"},
+		}, wantErr: true},
+		{name: "empty credential URI", source: &ateapi.ClientCertificateSource{CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{}}, wantErr: true},
+		{name: "invalid provider URI", source: &ateapi.ClientCertificateSource{CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{CredentialUri: "https://example.com/client.pem"}}, wantErr: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			errs := ValidateCreateActorEgressPolicyRequest(context.Background(), preview.NewForTest(t, string(preview.GateEgressClientCertificates)), req(tt.source))
+			if got := len(errs) != 0; got != tt.wantErr {
+				t.Fatalf("validation errors = %v, want error = %v", errs, tt.wantErr)
+			}
 		})
 	}
 }
@@ -267,12 +334,13 @@ func TestValidateGetActorEgressPolicyRequest(t *testing.T) {
 			return r
 		}(),
 		want: field.ErrorList{
-			field.Invalid(field.NewPath("name"), nil, "").WithOrigin("custom=default"),
+			field.Invalid(field.NewPath("name"), nil, "").WithOrigin("format=ate-singleton-name"),
 		},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateGetActorEgressPolicyRequest(context.Background(), tc.req), tc.want)
+			assertValidateErr(t, ValidateGetActorEgressPolicyRequest(context.Background(), gates, tc.req), tc.want)
 		})
 	}
 }
@@ -331,10 +399,22 @@ func TestValidateUpdateActorEgressPolicyRequest(t *testing.T) {
 		want: field.ErrorList{
 			field.Required(field.NewPath("egress_policy", "rules").Index(0).Child("http", "hostnames"), ""),
 		},
+	}, {
+		// An update has to fix an ill-formed URI, even one the policy already stores.
+		name: "ill-formed credential URI",
+		req: func() *ateapi.UpdateActorEgressPolicyRequest {
+			r := validReq()
+			r.EgressPolicy.Rules[0].Http.Effects.ReplaceHeaders[0].CredentialUri = "ATE-SECRET://kubernetes.io/provider/ns/name"
+			return r
+		}(),
+		want: field.ErrorList{
+			field.Invalid(field.NewPath("egress_policy", "rules").Index(0).Child("http", "effects", "replace_headers").Index(0).Child("credential_uri"), nil, ""),
+		},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateUpdateActorEgressPolicyRequest(context.Background(), tc.req), tc.want)
+			assertValidateErr(t, ValidateUpdateActorEgressPolicyRequest(context.Background(), gates, tc.req), tc.want)
 		})
 	}
 }
@@ -417,12 +497,13 @@ func TestValidateDeleteActorEgressPolicyRequest(t *testing.T) {
 			return r
 		}(),
 		want: field.ErrorList{
-			field.Invalid(field.NewPath("name"), nil, "").WithOrigin("custom=default"),
+			field.Invalid(field.NewPath("name"), nil, "").WithOrigin("format=ate-singleton-name"),
 		},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateDeleteActorEgressPolicyRequest(context.Background(), tc.req), tc.want)
+			assertValidateErr(t, ValidateDeleteActorEgressPolicyRequest(context.Background(), gates, tc.req), tc.want)
 		})
 	}
 }
@@ -435,6 +516,7 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 	pattern := httpRule.Child("hostnames").Index(0)
 	ports := httpRule.Child("ports")
 	staticHeader := httpRule.Child("effects", "replace_headers").Index(0)
+	httpsHeader := rule.Child("https", "effects", "replace_headers").Index(0)
 	const badPattern = `must be a DNS hostname, optionally with a complete leftmost-label wildcard, or "*"`
 	validReq := func() *ateapi.CreateActorEgressPolicyRequest {
 		return &ateapi.CreateActorEgressPolicyRequest{
@@ -454,6 +536,13 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 	}
 	portNumbers := func(numbers ...int32) *ateapi.Ports { return &ateapi.Ports{Numbers: numbers} }
 	allPorts := func() *ateapi.Ports { return &ateapi.Ports{All: &ateapi.AllPorts{}} }
+	// tokenExchangeRule is an https rule for api.example.com that replaces h.
+	tokenExchangeRule := func(h *ateapi.CredentialHeader) *ateapi.EgressRule {
+		return &ateapi.EgressRule{Https: &ateapi.HttpsRule{
+			Hostnames: []string{"api.example.com"},
+			Effects:   &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{h}},
+		}}
+	}
 
 	tests := []struct {
 		name   string
@@ -799,7 +888,7 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			p.Rules[0].Http.Effects.ReplaceHeaders[0].Header = "bad header"
 		},
 		want: field.ErrorList{
-			field.Invalid(staticHeader.Child("header"), "bad header", "must be an HTTP header name"),
+			field.Invalid(staticHeader.Child("header"), "bad header", "must be an HTTP header name").WithOrigin("format=ate-http-header-name"),
 		},
 	}, {
 		name: "duplicate header",
@@ -852,7 +941,7 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			p.Rules[0].Http.Effects.ReplaceHeaders[0].Prefix = "Bearer\r"
 		},
 		want: field.ErrorList{
-			field.Invalid(staticHeader.Child("prefix"), "Bearer\r", "must be a valid HTTP field value prefix"),
+			field.Invalid(staticHeader.Child("prefix"), "Bearer\r", "must be a valid HTTP field value").WithOrigin("format=ate-http-header-value"),
 		},
 	}, {
 		name: "no credential source",
@@ -869,6 +958,23 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 		},
 		want: field.ErrorList{
 			field.Invalid(staticHeader.Child("credential_uri"), "https://example.com/secret", "must be ate-secret://<provider-class>/<provider-name>/<provider-specific-tail>"),
+		},
+	}, {
+		name: "credential URI with an uppercase scheme",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Effects.ReplaceHeaders[0].CredentialUri = "ATE-SECRET://kubernetes.io/provider/ns/name"
+		},
+		want: field.ErrorList{
+			field.Invalid(staticHeader.Child("credential_uri"), nil, ""),
+		},
+	}, {
+		name: "credential URI too long",
+		mutate: func(p *ateapi.EgressPolicy) {
+			const prefix = "ate-secret://kubernetes.io/provider/"
+			p.Rules[0].Http.Effects.ReplaceHeaders[0].CredentialUri = prefix + strings.Repeat("x", 1025-len(prefix))
+		},
+		want: field.ErrorList{
+			field.TooLong(staticHeader.Child("credential_uri"), nil, 1024).WithOrigin("maxLength"),
 		},
 	}, {
 		name: "actor JWT on an http rule",
@@ -978,6 +1084,257 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			field.Invalid(staticHeader.Child("actor_jwt", "expiration_seconds"), 3601, "").WithOrigin("maximum"),
 		},
 	}, {
+		name: "token exchange in an http rule without an https rule for the token URL",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0].Http.Effects.ReplaceHeaders[0] = tokenExchangeHeader("https://sts.example.com/token")
+		},
+	}, {
+		name: "token exchange in an https rule without a separate rule for the token URL",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token", "read", "https://www.googleapis.com/auth/cloud-platform"))
+		},
+	}, {
+		name: "token exchange with an explicit port and uppercase trailing-dot host",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://STS.Example.com.:8443/token"))
+		},
+	}, {
+		name: "token exchange with an empty query",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token?"))
+		},
+		want: field.ErrorList{
+			field.Invalid(httpsHeader.Child("token_exchange", "token_url"), nil, ""),
+		},
+	}, {
+		name: "token exchange over http",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("http://sts.example.com/token"))
+		},
+		want: field.ErrorList{
+			field.Invalid(httpsHeader.Child("token_exchange", "token_url"), nil, ""),
+		},
+	}, {
+		name: "token exchange with a long token URL",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/" + strings.Repeat("a", 2025)))
+		},
+		want: field.ErrorList{
+			field.TooLong(httpsHeader.Child("token_exchange", "token_url"), "", 2048).WithOrigin("maxLength"),
+		},
+	}, {
+		name: "token exchange without a token URL",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader(""))
+		},
+		want: field.ErrorList{
+			field.Required(httpsHeader.Child("token_exchange", "token_url"), ""),
+		},
+	}, {
+		name: "token exchange with all optional fields and repeated additional parameter keys",
+		mutate: func(p *ateapi.EgressPolicy) {
+			h := tokenExchangeHeader("https://sts.example.com/token", "read")
+			h.TokenExchange.Resources = []string{"https://api.example.com/v1", "urn:example:service"}
+			h.TokenExchange.Audiences = []string{"https://api.example.com", "https://other.example.com"}
+			h.TokenExchange.RequestedTokenType = "urn:ietf:params:oauth:token-type:access_token"
+			h.TokenExchange.AdditionalParameters = []*ateapi.FormEntry{
+				{Key: "identity_provider_id", Value: "idp-1"},
+				{Key: "tag", Value: "a"},
+				{Key: "tag", Value: "b"},
+			}
+			p.Rules[0] = tokenExchangeRule(h)
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+	}, {
+		name: "token exchange without subject_actor_jwt",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
+			p.Rules[0].Https.Effects.ReplaceHeaders[0].TokenExchange.SubjectActorJwt = nil
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.Required(httpsHeader.Child("token_exchange", "subject_actor_jwt"), ""),
+		},
+	}, {
+		name: "token exchange with an invalid subject_actor_jwt",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
+			p.Rules[0].Https.Effects.ReplaceHeaders[0].TokenExchange.SubjectActorJwt.ExpirationSeconds = 60
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.Invalid(httpsHeader.Child("token_exchange", "subject_actor_jwt", "expiration_seconds"), 60, "").WithOrigin("minimum"),
+		},
+	}, {
+		name: "token exchange with a non-absolute resource URI",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
+			p.Rules[0].Https.Effects.ReplaceHeaders[0].TokenExchange.Resources = []string{"/relative/path"}
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.Invalid(httpsHeader.Child("token_exchange", "resources").Index(0), nil, ""),
+		},
+	}, {
+		name: "token exchange with a resource URI fragment",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
+			p.Rules[0].Https.Effects.ReplaceHeaders[0].TokenExchange.Resources = []string{"https://api.example.com/v1#frag"}
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.Invalid(httpsHeader.Child("token_exchange", "resources").Index(0), nil, ""),
+		},
+	}, {
+		name: "token exchange with a duplicate resource",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
+			p.Rules[0].Https.Effects.ReplaceHeaders[0].TokenExchange.Resources = []string{"https://api.example.com", "https://api.example.com"}
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.Duplicate(httpsHeader.Child("token_exchange", "resources").Index(1), "https://api.example.com"),
+		},
+	}, {
+		name: "token exchange with a long audience",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
+			p.Rules[0].Https.Effects.ReplaceHeaders[0].TokenExchange.Audiences = []string{strings.Repeat("a", 513)}
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.TooLong(httpsHeader.Child("token_exchange", "audiences").Index(0), "", 512).WithOrigin("maxLength"),
+		},
+	}, {
+		name: "token exchange with a duplicate audience",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
+			p.Rules[0].Https.Effects.ReplaceHeaders[0].TokenExchange.Audiences = []string{"aud", "aud"}
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.Duplicate(httpsHeader.Child("token_exchange", "audiences").Index(1), "aud"),
+		},
+	}, {
+		name: "token exchange with a long requested_token_type",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
+			p.Rules[0].Https.Effects.ReplaceHeaders[0].TokenExchange.RequestedTokenType = strings.Repeat("a", 513)
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.TooLong(httpsHeader.Child("token_exchange", "requested_token_type"), "", 512).WithOrigin("maxLength"),
+		},
+	}, {
+		name: "token exchange with a reserved additional parameter",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
+			p.Rules[0].Https.Effects.ReplaceHeaders[0].TokenExchange.AdditionalParameters = []*ateapi.FormEntry{
+				{Key: "subject_token", Value: "forged"},
+			}
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.Invalid(httpsHeader.Child("token_exchange", "additional_parameters").Index(0).Child("key"), nil, ""),
+		},
+	}, {
+		name: "token exchange with an empty additional parameter value",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
+			p.Rules[0].Https.Effects.ReplaceHeaders[0].TokenExchange.AdditionalParameters = []*ateapi.FormEntry{
+				{Key: "options", Value: ""},
+			}
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.Required(httpsHeader.Child("token_exchange", "additional_parameters").Index(0).Child("value"), ""),
+		},
+	}, {
+		name: "token exchange with too many additional parameters",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token"))
+			var params []*ateapi.FormEntry
+			for i := range 17 {
+				params = append(params, &ateapi.FormEntry{Key: fmt.Sprintf("k%d", i), Value: "v"})
+			}
+			p.Rules[0].Https.Effects.ReplaceHeaders[0].TokenExchange.AdditionalParameters = params
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.TooMany(httpsHeader.Child("token_exchange", "additional_parameters"), 17, 16).WithOrigin("maxItems"),
+		},
+	}, {
+		name: "token exchange with a scope containing a space",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token", "read write"))
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.Invalid(httpsHeader.Child("token_exchange", "scopes").Index(0), nil, ""),
+		},
+	}, {
+		name: "token exchange with an empty scope",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token", ""))
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.TooShort(httpsHeader.Child("token_exchange", "scopes").Index(0), "", 1).WithOrigin("minLength"),
+		},
+	}, {
+		name: "token exchange with a long scope",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token", strings.Repeat("a", 257)))
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.TooLong(httpsHeader.Child("token_exchange", "scopes").Index(0), "", 256).WithOrigin("maxLength"),
+		},
+	}, {
+		name: "token exchange with too many scopes",
+		mutate: func(p *ateapi.EgressPolicy) {
+			var scopes []string
+			for i := range 17 {
+				scopes = append(scopes, fmt.Sprintf("scope-%d", i))
+			}
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token", scopes...))
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.TooMany(httpsHeader.Child("token_exchange", "scopes"), 17, 16).WithOrigin("maxItems"),
+		},
+	}, {
+		name: "token exchange with a repeated scope",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tokenExchangeRule(tokenExchangeHeader("https://sts.example.com/token", "read", "read"))
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.Duplicate(httpsHeader.Child("token_exchange", "scopes").Index(1), "read"),
+		},
+	}, {
+		name: "more than 16 token exchanges across rules",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules = nil
+			for i := range 17 {
+				p.Rules = append(p.Rules, &ateapi.EgressRule{Https: &ateapi.HttpsRule{
+					Hostnames: []string{fmt.Sprintf("api-%d.example.com", i)},
+					Effects:   &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{tokenExchangeHeader("https://sts.example.com/token")}},
+				}})
+			}
+		},
+	}, {
+		name: "credential URI and token exchange in one header",
+		mutate: func(p *ateapi.EgressPolicy) {
+			h := tokenExchangeHeader("https://sts.example.com/token")
+			h.CredentialUri = "ate-secret://kubernetes.io/provider/ns/name"
+			p.Rules[0] = tokenExchangeRule(h)
+			p.Rules = append(p.Rules, httpsRule(nil, "sts.example.com"))
+		},
+		want: field.ErrorList{
+			field.Invalid(httpsHeader, nil, "one of").WithOrigin("union"),
+		},
+	}, {
 		name: "empty effects",
 		mutate: func(p *ateapi.EgressPolicy) {
 			p.Rules[0].Http.Effects = &ateapi.HttpRuleEffects{}
@@ -994,6 +1351,7 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			field.Required(rule.Child("https", "effects"), "at least one effect must be specified"),
 		},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			req := validReq()
@@ -1001,7 +1359,7 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 				tc.mutate(req.EgressPolicy)
 			}
 			defaults.Apply(req.EgressPolicy)
-			assertValidateErr(t, ValidateCreateActorEgressPolicyRequest(context.Background(), req), tc.want)
+			assertValidateErr(t, ValidateCreateActorEgressPolicyRequest(context.Background(), gates, req), tc.want)
 		})
 	}
 }
@@ -1017,41 +1375,59 @@ func TestCredentialURIValidation(t *testing.T) {
 	}
 	for _, uri := range []string{
 		"https://kubernetes.io/provider/ns/name",
+		"ATE-SECRET://kubernetes.io/provider/secret",
+		"Ate-Secret://kubernetes.io/provider/secret",
 		"ate-secret://kubernetes.io/provider",
 		"ate-secret://kubernetes.io//provider/secret",
 		"ate-secret://kubernetes.io/provider/secret/",
 		"ate-secret://kubernetes.io:443/provider/secret",
 		"ate-secret://kubernetes.io/provider/sec%2Fret", // percent-encoded separator
 		"ate-secret://kubernetes.io/provider/sec%2Dret", // percent-encoding of any kind
+		"ate-secret://kubernetes.io/provider/secret?",   // empty query
+		"ate-secret://kubernetes.io/provider/secret#",   // empty fragment
+		"ate-secret://kubernetes.io/provider/../secret", // dot segments
+		"ate-secret://kubernetes.io/./provider/secret",
+		"ate-secret://kubernetes.io/provider/..",
 	} {
 		if validCredentialURI(uri) {
 			t.Errorf("validCredentialURI(%q) = true", uri)
 		}
 	}
 }
-
-func TestHeaderValueValidation(t *testing.T) {
-	for _, value := range []string{"Bearer token", "value\tvalue", "\u0080\u0081"} {
-		if !validHeaderValue(value) {
-			t.Errorf("validHeaderValue(%q) = false", value)
+func TestScopeTokenValidation(t *testing.T) {
+	for _, scope := range []string{"read", "https://www.googleapis.com/auth/cloud-platform", "!#[]~"} {
+		if !validScopeToken(scope) {
+			t.Errorf("validScopeToken(%q) = false", scope)
 		}
 	}
-	for _, value := range []string{"a\rb", "a\nb", "a\x00b", "a\x1fb", "a\x7fb"} {
-		if validHeaderValue(value) {
-			t.Errorf("validHeaderValue(%q) = true", value)
+	for _, scope := range []string{"a b", `a"b`, `a\b`, "a\tb", "a\x7fb", "é"} {
+		if validScopeToken(scope) {
+			t.Errorf("validScopeToken(%q) = true", scope)
 		}
 	}
 }
 
-func TestHeaderNameValidation(t *testing.T) {
-	for _, value := range []string{"Authorization", "x-custom_header", "!#$%&'*+-.^_`|~"} {
-		if !validHeaderName(value) {
-			t.Errorf("validHeaderName(%q) = false", value)
+func TestResourceURIValidation(t *testing.T) {
+	for _, uri := range []string{
+		"https://api.example.com",
+		"https://api.example.com/v1?x=1",
+		"urn:example:service",
+	} {
+		if !validResourceURI(uri) {
+			t.Errorf("validResourceURI(%q) = false", uri)
 		}
 	}
-	for _, value := range []string{"", "bad header", "bad:header", "héader"} {
-		if validHeaderName(value) {
-			t.Errorf("validHeaderName(%q) = true", value)
+	for _, uri := range []string{
+		"",
+		"/relative/path",
+		"api.example.com",
+		"https:",
+		"https://api.example.com/v1#frag",
+		"https://api.example.com/v1#",
+		"https://api.example.com/a b",
+	} {
+		if validResourceURI(uri) {
+			t.Errorf("validResourceURI(%q) = true", uri)
 		}
 	}
 }

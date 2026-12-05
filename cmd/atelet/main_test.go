@@ -53,6 +53,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
@@ -258,7 +259,7 @@ func TestPrepareOCIBundlesFillsContainerSpec(t *testing.T) {
 	}
 
 	s := &Atelet{imageCache: newImageVolumeStore(t)}
-	got, err := s.prepareOCIBundles(t.Context(), "actor-uid-1", resources.ActorRef{}, spec)
+	got, err := s.prepareOCIBundles(t.Context(), "actor-uid-1", spec)
 	if err != nil {
 		t.Fatalf("prepareOCIBundles: %v", err)
 	}
@@ -275,8 +276,8 @@ func TestPrepareOCIBundlesFillsContainerSpec(t *testing.T) {
 }
 
 // TestPrepareOCIBundlesResolvesUsers pins that a container runs as its image's
-// USER, resolved against the image's own passwd and group files; a USER the
-// image cannot resolve fails the run.
+// USER or runAsUser, resolved against the image's own passwd and group files,
+// and that a USER the image cannot resolve fails the run.
 func TestPrepareOCIBundlesResolvesUsers(t *testing.T) {
 	useTempNodeDirs(t)
 	host := imageVolumeTestRegistry(t)
@@ -288,7 +289,7 @@ func TestPrepareOCIBundlesResolvesUsers(t *testing.T) {
 	s := &Atelet{imageCache: newImageVolumeStore(t)}
 
 	spec := &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{Name: "app", Image: app}}}
-	got, err := s.prepareOCIBundles(t.Context(), "actor-uid-1", resources.ActorRef{}, spec)
+	got, err := s.prepareOCIBundles(t.Context(), "actor-uid-1", spec)
 	if err != nil {
 		t.Fatalf("prepareOCIBundles: %v", err)
 	}
@@ -299,8 +300,24 @@ func TestPrepareOCIBundlesResolvesUsers(t *testing.T) {
 
 	unresolvable := pushTestImageWithConfig(t, host+"/nobody:v1", v1.Config{User: "nobody", Cmd: []string{"/bin/app"}})
 	spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{Name: "app", Image: unresolvable}}}
-	if _, err := s.prepareOCIBundles(t.Context(), "actor-uid-2", resources.ActorRef{}, spec); err == nil {
+	if _, err := s.prepareOCIBundles(t.Context(), "actor-uid-2", spec); err == nil {
 		t.Error("prepareOCIBundles succeeded with a USER the image has no passwd entry for, want an error")
+	}
+
+	root := pushTestImageWithConfig(t, host+"/root:v1", v1.Config{Cmd: []string{"/bin/app"}}, etc...)
+	spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{
+		Name:            "app",
+		Image:           root,
+		SecurityContext: &ateletpb.SecurityContext{RunAsUser: proto.Int32(65532), RunAsGroup: proto.Int32(65532)},
+	}}}
+	got, err = s.prepareOCIBundles(t.Context(), "actor-uid-3", spec)
+	if err != nil {
+		t.Fatalf("prepareOCIBundles with runAsUser: %v", err)
+	}
+	// The template sets the identity, so the image's /etc/group adds no groups.
+	want = &ateworkerpb.ProcessUser{Uid: 65532, Gid: 65532}
+	if diff := cmp.Diff(want, got[0].GetUser(), protocmp.Transform()); diff != "" {
+		t.Errorf("runAsUser on an image without USER: user mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -314,7 +331,7 @@ func TestPrepareOCIBundlesStartsInTheImageWorkdir(t *testing.T) {
 
 	const actorUID = "actor-uid-1"
 	s := &Atelet{imageCache: newImageVolumeStore(t)}
-	got, err := s.prepareOCIBundles(t.Context(), actorUID, resources.ActorRef{}, spec)
+	got, err := s.prepareOCIBundles(t.Context(), actorUID, spec)
 	if err != nil {
 		t.Fatalf("prepareOCIBundles: %v", err)
 	}

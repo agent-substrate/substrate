@@ -465,9 +465,9 @@ func TestEvictUnusedSkipsPassOnBadRecord(t *testing.T) {
 	}
 }
 
-// Dry-run must not write anything — including the size-file backfill for
-// layers unpacked before sizes were recorded, the exact population a
-// dry-run soak on upgraded nodes exists to observe.
+// Dry-run must not write anything. That includes the allocated-file
+// backfill for layers unpacked before sizes were recorded, the exact
+// population a dry-run soak on upgraded nodes exists to observe.
 func TestEvictUnusedDryRunDoesNotBackfillSizes(t *testing.T) {
 	_, host := newTestRegistry(t)
 	ref := host + "/test/nobackfill:latest"
@@ -477,7 +477,7 @@ func TestEvictUnusedDryRunDoesNotBackfillSizes(t *testing.T) {
 
 	store := newTestStore(t)
 	img := mustEnsure(t, store, ref)
-	sizePath := filepath.Join(img.LayerDirs[0], layerSizeFileName)
+	sizePath := filepath.Join(img.LayerDirs[0], layerAllocatedFileName)
 	if err := os.Remove(sizePath); err != nil {
 		t.Fatal(err)
 	}
@@ -488,10 +488,10 @@ func TestEvictUnusedDryRunDoesNotBackfillSizes(t *testing.T) {
 		t.Fatalf("EvictUnused(dry): %v", err)
 	}
 	if stats.FreedBytes <= 0 {
-		t.Errorf("FreedBytes = %d, want > 0 (walked size despite missing size file)", stats.FreedBytes)
+		t.Errorf("FreedBytes = %d, want > 0 (walked size despite a missing allocated file)", stats.FreedBytes)
 	}
 	if _, err := os.Stat(sizePath); !os.IsNotExist(err) {
-		t.Error("dry run wrote a size file into the layer pool")
+		t.Error("dry run wrote an allocated file into the layer pool")
 	}
 	if _, err := os.Stat(img.LayerDirs[0]); err != nil {
 		t.Errorf("dry run deleted the layer: %v", err)

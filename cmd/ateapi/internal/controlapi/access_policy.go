@@ -35,7 +35,7 @@ func (s *RPCService) CreateGlobalAccessPolicy(ctx context.Context, req *ateapi.C
 		scrubResourceMetadataForCreate(policy.Metadata)
 		defaults.Apply(policy)
 	}
-	if errs := apivalidation.ValidateCreateGlobalAccessPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateCreateGlobalAccessPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	return s.impl.CreateGlobalAccessPolicy(ctx, policy)
@@ -47,7 +47,7 @@ func (s *ServiceImpl) CreateGlobalAccessPolicy(ctx context.Context, policy *atea
 }
 
 func (s *RPCService) GetGlobalAccessPolicy(ctx context.Context, req *ateapi.GetGlobalAccessPolicyRequest) (*ateapi.AccessPolicy, error) {
-	if errs := apivalidation.ValidateGetGlobalAccessPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateGetGlobalAccessPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	return s.impl.GetGlobalAccessPolicy(ctx)
@@ -57,7 +57,7 @@ func (s *ServiceImpl) GetGlobalAccessPolicy(ctx context.Context) (*ateapi.Access
 	policy, err := s.store.GetGlobalAccessPolicy(ctx)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, apierror.NotFound("Global AccessPolicy not found")
+			return nil, apierror.NotFound("Global AccessPolicy not found").WithCause(err)
 		}
 		return nil, fmt.Errorf("while getting Global access policy: %w", err)
 	}
@@ -69,7 +69,7 @@ func (s *RPCService) UpdateGlobalAccessPolicy(ctx context.Context, req *ateapi.U
 	if policy != nil {
 		scrubResourceMetadataForUpdate(policy.Metadata)
 	}
-	if errs := apivalidation.ValidateUpdateGlobalAccessPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateUpdateGlobalAccessPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	return s.impl.UpdateGlobalAccessPolicy(ctx, store.PreconditionFrom(policy), replaceAccessPolicy(policy))
@@ -81,7 +81,7 @@ func (s *ServiceImpl) UpdateGlobalAccessPolicy(ctx context.Context, precondition
 		if err := mutate(toUpdate); err != nil {
 			return err
 		}
-		errs := apivalidation.ValidateGlobalAccessPolicyUpdate(ctx, field.NewPath("access_policy"), toUpdate, oldVal)
+		errs := apivalidation.ValidateGlobalAccessPolicyUpdate(ctx, s.gates, field.NewPath("access_policy"), toUpdate, oldVal)
 		return resources.ToAPIError(errs)
 	})
 	return mapAccessPolicyWrite(updated, err)
@@ -93,7 +93,7 @@ func (s *RPCService) CreateAtespaceAccessPolicy(ctx context.Context, req *ateapi
 		scrubResourceMetadataForCreate(policy.Metadata)
 		defaults.Apply(policy)
 	}
-	if errs := apivalidation.ValidateCreateAtespaceAccessPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateCreateAtespaceAccessPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	return s.impl.CreateAtespaceAccessPolicy(ctx, req.GetAtespace().GetName(), policy)
@@ -105,7 +105,7 @@ func (s *ServiceImpl) CreateAtespaceAccessPolicy(ctx context.Context, name strin
 }
 
 func (s *RPCService) GetAtespaceAccessPolicy(ctx context.Context, req *ateapi.GetAtespaceAccessPolicyRequest) (*ateapi.AccessPolicy, error) {
-	if errs := apivalidation.ValidateGetAtespaceAccessPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateGetAtespaceAccessPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	return s.impl.GetAtespaceAccessPolicy(ctx, req.GetAtespace().GetName())
@@ -115,7 +115,7 @@ func (s *ServiceImpl) GetAtespaceAccessPolicy(ctx context.Context, name string) 
 	policy, err := s.store.GetAtespaceAccessPolicy(ctx, name)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, apierror.NotFound("AccessPolicy for atespace %s not found", name)
+			return nil, apierror.NotFound("AccessPolicy for atespace %s not found", name).WithCause(err)
 		}
 		return nil, fmt.Errorf("while getting Atespace access policy: %w", err)
 	}
@@ -127,7 +127,7 @@ func (s *RPCService) UpdateAtespaceAccessPolicy(ctx context.Context, req *ateapi
 	if policy != nil {
 		scrubResourceMetadataForUpdate(policy.Metadata)
 	}
-	if errs := apivalidation.ValidateUpdateAtespaceAccessPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateUpdateAtespaceAccessPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	return s.impl.UpdateAtespaceAccessPolicy(ctx, req.GetAtespace().GetName(), store.PreconditionFrom(policy), replaceAccessPolicy(policy))
@@ -139,17 +139,17 @@ func (s *ServiceImpl) UpdateAtespaceAccessPolicy(ctx context.Context, name strin
 		if err := mutate(toUpdate); err != nil {
 			return err
 		}
-		errs := apivalidation.ValidateAtespaceAccessPolicyUpdate(ctx, field.NewPath("access_policy"), toUpdate, oldVal)
+		errs := apivalidation.ValidateAtespaceAccessPolicyUpdate(ctx, s.gates, field.NewPath("access_policy"), toUpdate, oldVal)
 		return resources.ToAPIError(errs)
 	})
 	return mapAccessPolicyWrite(updated, err)
 }
 
 func (s *RPCService) DeleteAtespaceAccessPolicy(ctx context.Context, req *ateapi.DeleteAtespaceAccessPolicyRequest) (*ateapi.AccessPolicy, error) {
-	if errs := apivalidation.ValidateDeleteAtespaceAccessPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateDeleteAtespaceAccessPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
-	return s.impl.DeleteAtespaceAccessPolicy(ctx, req.GetAtespace().GetName(), toDeletePreconditions(req.GetOptions()))
+	return s.impl.DeleteAtespaceAccessPolicy(ctx, req.GetAtespace().GetName(), toPreconditions(req.GetOptions()))
 }
 
 func (s *ServiceImpl) DeleteAtespaceAccessPolicy(ctx context.Context, name string, precondition store.Precondition) (*ateapi.AccessPolicy, error) {
@@ -173,17 +173,17 @@ func mapAccessPolicyWrite(policy *ateapi.AccessPolicy, err error) (*ateapi.Acces
 	case err == nil:
 		return policy, nil
 	case errors.Is(err, store.ErrNotFound):
-		return nil, apierror.NotFound("AccessPolicy not found")
+		return nil, apierror.NotFound("AccessPolicy not found").WithCause(err)
 	case errors.Is(err, store.ErrAlreadyExists):
-		return nil, apierror.AlreadyExists("AccessPolicy already exists")
+		return nil, apierror.AlreadyExists("AccessPolicy already exists").WithCause(err)
 	case errors.Is(err, store.ErrVersionConflict):
-		return nil, apierror.Aborted("AccessPolicy version conflict")
+		return nil, apierror.Aborted("AccessPolicy version conflict").WithCause(err)
 	case errors.Is(err, store.ErrUIDConflict):
-		return nil, apierror.Aborted("AccessPolicy UID conflict")
+		return nil, apierror.Aborted("AccessPolicy UID conflict").WithCause(err)
 	case errors.Is(err, store.ErrPreconditionRequired):
-		return nil, apierror.InvalidArgument("AccessPolicy UID and version are required")
+		return nil, apierror.InvalidArgument("AccessPolicy UID and version are required").WithCause(err)
 	case errors.Is(err, store.ErrFailedPrecondition):
-		return nil, apierror.FailedPrecondition("parent Atespace does not exist")
+		return nil, apierror.FailedPrecondition("parent Atespace does not exist").WithCause(err)
 	default:
 		return nil, fmt.Errorf("while writing AccessPolicy: %w", err)
 	}

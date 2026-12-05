@@ -22,11 +22,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/wait"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	ktesting "k8s.io/client-go/testing"
 )
 
 // Teardown walks a fixed list of manifests covering every install shape, so a
@@ -156,5 +163,104 @@ func TestApplyWithRetryStopsOnCancellation(t *testing.T) {
 	}
 	if ri.attempts != 1 {
 		t.Errorf("apply attempted %d times, want 1", ri.attempts)
+	}
+}
+
+// DeleteApplied deletes the objects that this tool applied, each by the UID
+// that it read. An object with no manager goes first, and only beside an
+// object that this tool applied.
+func TestDeleteApplied(t *testing.T) {
+	var (
+		applied    = metav1.ManagedFieldsEntry{Manager: FieldManager, Operation: metav1.ManagedFieldsOperationApply}
+		patched    = metav1.ManagedFieldsEntry{Manager: FieldManager, Operation: metav1.ManagedFieldsOperationUpdate}
+		otherTool  = metav1.ManagedFieldsEntry{Manager: "kubectl", Operation: metav1.ManagedFieldsOperationApply}
+		controller = metav1.ManagedFieldsEntry{Manager: "kube-controller-manager", Operation: metav1.ManagedFieldsOperationUpdate}
+	)
+	type managers = []metav1.ManagedFieldsEntry
+	// DeleteApplied gets ConfigMaps a, b and c, in that order.
+	for _, tc := range []struct {
+		name string
+		// cluster holds the managedFields of each ConfigMap that exists.
+		cluster    map[string]managers
+		failDelete bool
+		// want lists the deleted ConfigMaps, in the order of the deletes.
+		want    []string
+		wantErr bool
+	}{
+		{name: "applied", cluster: map[string]managers{"a": {applied}}, want: []string{"a"}},
+		{
+			name:    "applied, with other managers",
+			cluster: map[string]managers{"a": {otherTool, applied, controller}},
+			want:    []string{"a"},
+		},
+		{name: "applied by another tool", cluster: map[string]managers{"a": {otherTool, controller}}},
+		{name: "only patched by this tool", cluster: map[string]managers{"a": {patched}}},
+		{
+			name:    "kept, missing and applied",
+			cluster: map[string]managers{"a": {otherTool}, "c": {applied}},
+			want:    []string{"c"},
+		},
+		{
+			name:    "no manager, with an applied object",
+			cluster: map[string]managers{"a": {applied}, "b": nil},
+			want:    []string{"b", "a"},
+		},
+		{name: "no manager, with an object of another tool", cluster: map[string]managers{"a": {otherTool}, "b": nil}},
+		{name: "no manager, alone", cluster: map[string]managers{"b": nil}},
+		{name: "nothing exists"},
+		{name: "a delete fails", cluster: map[string]managers{"a": {applied}}, failDelete: true, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var objs []*unstructured.Unstructured
+			var existing []runtime.Object
+			for _, name := range []string{"a", "b", "c"} {
+				obj := &unstructured.Unstructured{}
+				obj.SetAPIVersion("v1")
+				obj.SetKind("ConfigMap")
+				obj.SetNamespace("ns")
+				obj.SetName(name)
+				objs = append(objs, obj)
+				if managed, ok := tc.cluster[name]; ok {
+					live := obj.DeepCopy()
+					live.SetUID(types.UID("uid-" + name))
+					live.SetManagedFields(managed)
+					existing = append(existing, live)
+				}
+			}
+			cs := fake.NewClientset()
+			cs.Fake.Resources = []*metav1.APIResourceList{
+				{GroupVersion: "v1", APIResources: []metav1.APIResource{{Name: "configmaps", Kind: "ConfigMap", Namespaced: true}}},
+			}
+			dc := dynamicfake.NewSimpleDynamicClient(clientgoscheme.Scheme, existing...)
+			if tc.failDelete {
+				dc.PrependReactor("delete", "configmaps", func(ktesting.Action) (bool, runtime.Object, error) {
+					return true, nil, errors.New("delete refused")
+				})
+			}
+			c := NewFromClients(nil, cs, dc, cs.Discovery())
+
+			err := c.DeleteApplied(context.Background(), objs)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("DeleteApplied() error = %v, want error %v", err, tc.wantErr)
+			}
+			if tc.wantErr {
+				return
+			}
+			var deleted []string
+			for _, action := range dc.Actions() {
+				del, ok := action.(ktesting.DeleteActionImpl)
+				if !ok {
+					continue
+				}
+				pre := del.DeleteOptions.Preconditions
+				if pre == nil || pre.UID == nil || *pre.UID != types.UID("uid-"+del.Name) {
+					t.Errorf("delete of %s has preconditions %+v, want UID uid-%s", del.Name, pre, del.Name)
+				}
+				deleted = append(deleted, del.Name)
+			}
+			if diff := cmp.Diff(tc.want, deleted); diff != "" {
+				t.Errorf("deleted ConfigMaps (-want +got):\n%s", diff)
+			}
+		})
 	}
 }

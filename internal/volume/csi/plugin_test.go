@@ -16,10 +16,13 @@ package csi
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
@@ -240,7 +243,21 @@ func startMockCSIDriver(t *testing.T, driver *mockCSIDriver) (string, func()) {
 }
 
 func TestPlugin_CreateVolume(t *testing.T) {
-	driver := &mockCSIDriver{}
+	wantMountOpts := []string{"nfsvers=4.1", "noatime"}
+	var gotMountFlags []string
+	driver := &mockCSIDriver{
+		createVolumeFunc: func(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
+			if len(req.GetVolumeCapabilities()) > 0 {
+				gotMountFlags = req.GetVolumeCapabilities()[0].GetMount().GetMountFlags()
+			}
+			return &csi.CreateVolumeResponse{
+				Volume: &csi.Volume{
+					VolumeId:      req.GetName(),
+					CapacityBytes: req.GetCapacityRange().GetRequiredBytes(),
+				},
+			}, nil
+		},
+	}
 	endpoint, cleanup := startMockCSIDriver(t, driver)
 	defer cleanup()
 
@@ -250,12 +267,13 @@ func TestPlugin_CreateVolume(t *testing.T) {
 	}
 	defer client.Close()
 
-	plugin := NewPlugin(client)
+	plugin := NewPlugin(client, mockDriverName)
 
 	ctx := context.Background()
 	resp, err := plugin.CreateVolume(ctx, volume.CreateVolumeRequest{
 		Name:          "test-vol",
 		CapacityBytes: 1 << 30,
+		MountOptions:  wantMountOpts,
 	})
 	if err != nil {
 		t.Fatalf("CreateVolume failed: %v", err)
@@ -263,6 +281,9 @@ func TestPlugin_CreateVolume(t *testing.T) {
 
 	if resp.VolumeID != "test-vol" {
 		t.Errorf("expected volume ID %q, got %q", "test-vol", resp.VolumeID)
+	}
+	if diff := cmp.Diff(wantMountOpts, gotMountFlags); diff != "" {
+		t.Errorf("CreateVolume mount flags mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -277,7 +298,7 @@ func TestPlugin_DeleteVolume(t *testing.T) {
 	}
 	defer client.Close()
 
-	plugin := NewPlugin(client)
+	plugin := NewPlugin(client, mockDriverName)
 
 	ctx := context.Background()
 	err = plugin.DeleteVolume(ctx, "test-vol")
@@ -297,7 +318,7 @@ func TestPlugin_AttachVolume(t *testing.T) {
 	}
 	defer client.Close()
 
-	plugin := NewPlugin(client)
+	plugin := NewPlugin(client, mockDriverName)
 
 	ctx := context.Background()
 	plugin.InitControllerCapabilities(ctx)
@@ -309,6 +330,7 @@ func TestPlugin_AttachVolume(t *testing.T) {
 		t.Errorf("expected no publish context from a driver that returns none, got %v", resp.PublishContext)
 	}
 
+	wantMountOpts := []string{"nfsvers=4.1", "noatime"}
 	driver.controllerPublishVolumeFunc = func(ctx context.Context, req *csi.ControllerPublishVolumeRequest) (*csi.ControllerPublishVolumeResponse, error) {
 		if req.GetNodeId() != "node-1" {
 			t.Errorf("ControllerPublishVolume received NodeId %q, want %q", req.GetNodeId(), "node-1")
@@ -316,11 +338,14 @@ func TestPlugin_AttachVolume(t *testing.T) {
 		if req.GetVolumeId() != "test-vol" {
 			t.Errorf("ControllerPublishVolume received VolumeId %q, want %q", req.GetVolumeId(), "test-vol")
 		}
+		if diff := cmp.Diff(wantMountOpts, req.GetVolumeCapability().GetMount().GetMountFlags()); diff != "" {
+			t.Errorf("ControllerPublishVolume mount flags mismatch (-want +got):\n%s", diff)
+		}
 		return &csi.ControllerPublishVolumeResponse{
 			PublishContext: map[string]string{"devicePath": "/dev/xvdba"},
 		}, nil
 	}
-	resp, err = plugin.AttachVolume(ctx, volume.AttachVolumeRequest{VolumeID: "test-vol", Node: "node-1"})
+	resp, err = plugin.AttachVolume(ctx, volume.AttachVolumeRequest{VolumeID: "test-vol", Node: "node-1", MountOptions: wantMountOpts})
 	if err != nil {
 		t.Fatalf("AttachVolume failed: %v", err)
 	}
@@ -356,7 +381,7 @@ func TestPlugin_DetachVolume(t *testing.T) {
 	}
 	defer client.Close()
 
-	plugin := NewPlugin(client)
+	plugin := NewPlugin(client, mockDriverName)
 
 	ctx := context.Background()
 	plugin.InitControllerCapabilities(ctx)
@@ -407,7 +432,7 @@ func TestPlugin_MountVolume(t *testing.T) {
 	}
 	defer client.Close()
 
-	plugin := NewPlugin(client)
+	plugin := NewPlugin(client, mockDriverName)
 	tmpDir, err := os.MkdirTemp("", "csi-mount-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
@@ -419,6 +444,17 @@ func TestPlugin_MountVolume(t *testing.T) {
 
 	ctx := context.Background()
 	plugin.InitNodeCapabilities(ctx)
+
+	var gotStageFlags, gotPublishFlags []string
+	driver.nodeStageVolumeFunc = func(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+		gotStageFlags = req.GetVolumeCapability().GetMount().GetMountFlags()
+		return &csi.NodeStageVolumeResponse{}, nil
+	}
+	driver.nodePublishVolumeFunc = func(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+		gotPublishFlags = req.GetVolumeCapability().GetMount().GetMountFlags()
+		return &csi.NodePublishVolumeResponse{}, nil
+	}
+
 	err = plugin.MountVolume(ctx, volume.MountVolumeRequest{
 		VolumeID:       "test-vol",
 		TargetPath:     targetPath,
@@ -427,9 +463,31 @@ func TestPlugin_MountVolume(t *testing.T) {
 	if err != nil {
 		t.Fatalf("MountVolume failed: %v", err)
 	}
+	if len(gotStageFlags) != 0 {
+		t.Errorf("NodeStageVolume MountFlags = %v, want empty", gotStageFlags)
+	}
+	if len(gotPublishFlags) != 0 {
+		t.Errorf("NodePublishVolume MountFlags = %v, want empty", gotPublishFlags)
+	}
+
+	wantMountOptions := []string{"nfsvers=4.1", "noatime"}
+	err = plugin.MountVolume(ctx, volume.MountVolumeRequest{
+		VolumeID:     "test-vol",
+		TargetPath:   targetPath,
+		MountOptions: wantMountOptions,
+	})
+	if err != nil {
+		t.Fatalf("MountVolume with MountOptions failed: %v", err)
+	}
+	if diff := cmp.Diff(wantMountOptions, gotStageFlags); diff != "" {
+		t.Errorf("NodeStageVolume MountFlags mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(wantMountOptions, gotPublishFlags); diff != "" {
+		t.Errorf("NodePublishVolume MountFlags mismatch (-want +got):\n%s", diff)
+	}
 
 	// Verify staging directory was created
-	stagingPath := filepath.Join(plugin.stagingDirPrefix, "test-vol")
+	stagingPath := plugin.stagingDir("test-vol")
 	if _, err := os.Stat(stagingPath); os.IsNotExist(err) {
 		t.Errorf("staging directory %q was not created", stagingPath)
 	}
@@ -448,6 +506,137 @@ func TestPlugin_MountVolume(t *testing.T) {
 	}
 }
 
+func TestPlugin_StagingDir(t *testing.T) {
+	// The layout is on-disk state shared across atelet builds, so pin it.
+	p := &Plugin{stagingDirPrefix: "/staging", driverName: "d.example.com"}
+	want := "/staging/d.example.com/d2e8363faaac7ae76def3b14091d8eb5755f6b92e9531627aeec833a8731cc49/mount"
+	if got := p.stagingDir("vol-1"); got != want {
+		t.Errorf("stagingDir(%q) = %q, want %q", "vol-1", got, want)
+	}
+
+	tests := []struct {
+		name     string
+		volumeID string
+	}{
+		{name: "plain", volumeID: "vol-1"},
+		{name: "slashes", volumeID: "projects/p/disks/d-1"},
+		{name: "parent", volumeID: "../x"},
+		{name: "dot-dot", volumeID: ".."},
+		{name: "absolute", volumeID: "/x"},
+		{name: "absolute root", volumeID: "/"},
+		{name: "dot", volumeID: "."},
+		{name: "longest", volumeID: strings.Repeat("a", 256)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var stagedAt, publishedFrom, unstagedAt string
+			driver := &mockCSIDriver{
+				nodeStageVolumeFunc: func(_ context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+					stagedAt = req.GetStagingTargetPath()
+					return &csi.NodeStageVolumeResponse{}, nil
+				},
+				nodePublishVolumeFunc: func(_ context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+					publishedFrom = req.GetStagingTargetPath()
+					return &csi.NodePublishVolumeResponse{}, nil
+				},
+				nodeUnstageVolumeFunc: func(_ context.Context, req *csi.NodeUnstageVolumeRequest) (*csi.NodeUnstageVolumeResponse, error) {
+					unstagedAt = req.GetStagingTargetPath()
+					return &csi.NodeUnstageVolumeResponse{}, nil
+				},
+			}
+			endpoint, cleanup := startMockCSIDriver(t, driver)
+			defer cleanup()
+			client, err := NewCSIClient(endpoint, nil)
+			if err != nil {
+				t.Fatalf("failed to create CSI client: %v", err)
+			}
+			defer client.Close()
+
+			root := t.TempDir()
+			plugin := NewPlugin(client, mockDriverName)
+			plugin.stagingDirPrefix = filepath.Join(root, "staging")
+			ctx := context.Background()
+			plugin.InitNodeCapabilities(ctx)
+
+			sum := sha256.Sum256([]byte(tc.volumeID))
+			driverDir := filepath.Join(plugin.stagingDirPrefix, mockDriverName)
+			wantPath := filepath.Join(driverDir, hex.EncodeToString(sum[:]), "mount")
+
+			req := volume.MountVolumeRequest{VolumeID: tc.volumeID, TargetPath: filepath.Join(root, "target")}
+			if err := plugin.MountVolume(ctx, req); err != nil {
+				t.Fatalf("MountVolume() error = %v", err)
+			}
+			if stagedAt != wantPath || publishedFrom != wantPath {
+				t.Errorf("staged at %q, published from %q, want both %q", stagedAt, publishedFrom, wantPath)
+			}
+			if !strings.HasPrefix(wantPath, plugin.stagingDirPrefix+string(os.PathSeparator)) {
+				t.Errorf("staging path %q is not under prefix %q", wantPath, plugin.stagingDirPrefix)
+			}
+			if err := plugin.UnmountVolume(ctx, tc.volumeID, req.TargetPath); err != nil {
+				t.Fatalf("UnmountVolume() error = %v", err)
+			}
+			if unstagedAt != wantPath {
+				t.Errorf("unstaged at %q, want %q", unstagedAt, wantPath)
+			}
+			// Unmount removes the per-volume directory, keeps the driver directory,
+			// and creates nothing outside the prefix.
+			if _, err := os.Stat(filepath.Dir(wantPath)); !os.IsNotExist(err) {
+				t.Errorf("per-volume directory %q was not removed, err: %v", filepath.Dir(wantPath), err)
+			}
+			if _, err := os.Stat(driverDir); err != nil {
+				t.Errorf("driver directory %q was not kept: %v", driverDir, err)
+			}
+			entries, err := os.ReadDir(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(entries) != 1 || entries[0].Name() != "staging" {
+				t.Errorf("unexpected entries under %q: %v", root, entries)
+			}
+		})
+	}
+
+	t.Run("non-empty mount directory is kept", func(t *testing.T) {
+		endpoint, cleanup := startMockCSIDriver(t, &mockCSIDriver{})
+		defer cleanup()
+		client, err := NewCSIClient(endpoint, nil)
+		if err != nil {
+			t.Fatalf("failed to create CSI client: %v", err)
+		}
+		defer client.Close()
+
+		plugin := NewPlugin(client, mockDriverName)
+		plugin.stagingDirPrefix = filepath.Join(t.TempDir(), "staging")
+		ctx := context.Background()
+		plugin.InitNodeCapabilities(ctx)
+
+		mount := plugin.stagingDir("vol-1")
+		if err := os.MkdirAll(mount, 0750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(mount, "data"), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := plugin.unstageVolume(ctx, "vol-1"); err != nil {
+			t.Fatalf("unstageVolume() error = %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(mount, "data")); err != nil {
+			t.Errorf("non-empty mount directory was removed: %v", err)
+		}
+	})
+
+	t.Run("volume IDs map to distinct directories per driver", func(t *testing.T) {
+		a := &Plugin{stagingDirPrefix: "/s", driverName: "d1"}
+		b := &Plugin{stagingDirPrefix: "/s", driverName: "d2"}
+		if a.stagingDir("a/b") == a.stagingDir("a//b") || a.stagingDir("a") == a.stagingDir("a/b") {
+			t.Error("different volume IDs share a staging directory")
+		}
+		if a.stagingDir("v") == b.stagingDir("v") {
+			t.Error("different drivers share a staging directory")
+		}
+	})
+}
+
 func TestPlugin_UnmountVolume(t *testing.T) {
 	driver := &mockCSIDriver{}
 	endpoint, cleanup := startMockCSIDriver(t, driver)
@@ -459,7 +648,7 @@ func TestPlugin_UnmountVolume(t *testing.T) {
 	}
 	defer client.Close()
 
-	plugin := NewPlugin(client)
+	plugin := NewPlugin(client, mockDriverName)
 	tmpDir, err := os.MkdirTemp("", "csi-unmount-test-*")
 	if err != nil {
 		t.Fatalf("failed to create temp dir: %v", err)
@@ -470,7 +659,7 @@ func TestPlugin_UnmountVolume(t *testing.T) {
 	targetPath := filepath.Join(tmpDir, "target")
 
 	// Pre-create staging directory to test cleanup
-	stagingPath := filepath.Join(plugin.stagingDirPrefix, "test-vol")
+	stagingPath := plugin.stagingDir("test-vol")
 	if err := os.MkdirAll(stagingPath, 0750); err != nil {
 		t.Fatalf("failed to create staging path: %v", err)
 	}
@@ -574,7 +763,7 @@ func TestPlugin_Capabilities_SkipAttachDetachWhenUnsupported(t *testing.T) {
 	}
 	defer client.Close()
 
-	plugin := NewPlugin(client)
+	plugin := NewPlugin(client, mockDriverName)
 	ctx := context.Background()
 
 	plugin.InitControllerCapabilities(ctx)
@@ -635,7 +824,7 @@ func TestPlugin_Capabilities_SkipStageUnstageWhenUnsupported(t *testing.T) {
 	}
 	defer client.Close()
 
-	plugin := NewPlugin(client)
+	plugin := NewPlugin(client, mockDriverName)
 	ctx := context.Background()
 
 	plugin.InitNodeCapabilities(ctx)
@@ -701,7 +890,7 @@ func TestPlugin_Capabilities_AllEnabledWhenQueryFailsOrEmpty(t *testing.T) {
 			}
 			defer client.Close()
 
-			plugin := NewPlugin(client)
+			plugin := NewPlugin(client, mockDriverName)
 			ctx := context.Background()
 			plugin.InitControllerCapabilities(ctx)
 			plugin.InitNodeCapabilities(ctx)
@@ -711,6 +900,9 @@ func TestPlugin_Capabilities_AllEnabledWhenQueryFailsOrEmpty(t *testing.T) {
 			}
 			if !plugin.SupportsNodeCapability(csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME) {
 				t.Errorf("expected STAGE_UNSTAGE_VOLUME to be true")
+			}
+			if plugin.SupportsVolumeMountGroup() {
+				t.Errorf("expected VOLUME_MOUNT_GROUP to be false")
 			}
 		})
 	}
@@ -737,7 +929,7 @@ func TestPlugin_Capabilities_DisableAttachDetachAfterUnimplemented(t *testing.T)
 	}
 	defer client.Close()
 
-	plugin := NewPlugin(client)
+	plugin := NewPlugin(client, mockDriverName)
 	ctx := context.Background()
 	plugin.InitControllerCapabilities(ctx)
 
@@ -758,6 +950,51 @@ func TestPlugin_Capabilities_DisableAttachDetachAfterUnimplemented(t *testing.T)
 	}
 	if unpublishCalled != 0 {
 		t.Errorf("expected 0 calls to ControllerUnpublishVolume, got %d", unpublishCalled)
+	}
+}
+
+func TestPlugin_MountVolume_VolumeMountGroup(t *testing.T) {
+	var stageGroup, publishGroup string
+	driver := &mockCSIDriver{
+		nodeGetCapabilitiesFunc: func(ctx context.Context, req *csi.NodeGetCapabilitiesRequest) (*csi.NodeGetCapabilitiesResponse, error) {
+			var caps []*csi.NodeServiceCapability
+			for _, rpc := range []csi.NodeServiceCapability_RPC_Type{csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME, csi.NodeServiceCapability_RPC_VOLUME_MOUNT_GROUP} {
+				caps = append(caps, &csi.NodeServiceCapability{Type: &csi.NodeServiceCapability_Rpc{Rpc: &csi.NodeServiceCapability_RPC{Type: rpc}}})
+			}
+			return &csi.NodeGetCapabilitiesResponse{Capabilities: caps}, nil
+		},
+		nodeStageVolumeFunc: func(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+			stageGroup = req.GetVolumeCapability().GetMount().GetVolumeMountGroup()
+			return &csi.NodeStageVolumeResponse{}, nil
+		},
+		nodePublishVolumeFunc: func(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+			publishGroup = req.GetVolumeCapability().GetMount().GetVolumeMountGroup()
+			return &csi.NodePublishVolumeResponse{}, nil
+		},
+	}
+	endpoint, cleanup := startMockCSIDriver(t, driver)
+	defer cleanup()
+
+	client, err := NewCSIClient(endpoint, nil)
+	if err != nil {
+		t.Fatalf("failed to create CSI client: %v", err)
+	}
+	defer client.Close()
+
+	plugin := NewPlugin(client, mockDriverName)
+	tmpDir := t.TempDir()
+	plugin.stagingDirPrefix = filepath.Join(tmpDir, "staging")
+	ctx := context.Background()
+	plugin.InitNodeCapabilities(ctx)
+	if !plugin.SupportsVolumeMountGroup() {
+		t.Fatal("SupportsVolumeMountGroup() = false, want true")
+	}
+
+	if err := plugin.MountVolume(ctx, volume.MountVolumeRequest{VolumeID: "test-vol", TargetPath: filepath.Join(tmpDir, "target"), VolumeMountGroup: "500"}); err != nil {
+		t.Fatalf("MountVolume failed: %v", err)
+	}
+	if stageGroup != "500" || publishGroup != "500" {
+		t.Errorf("volume_mount_group: NodeStageVolume %q, NodePublishVolume %q, want \"500\" for both", stageGroup, publishGroup)
 	}
 }
 
@@ -788,7 +1025,7 @@ func TestPlugin_Capabilities_DisableStageUnstageAfterUnimplemented(t *testing.T)
 	}
 	defer client.Close()
 
-	plugin := NewPlugin(client)
+	plugin := NewPlugin(client, mockDriverName)
 	tmpDir := t.TempDir()
 	plugin.stagingDirPrefix = filepath.Join(tmpDir, "staging")
 	targetPath := filepath.Join(tmpDir, "target")
@@ -806,9 +1043,12 @@ func TestPlugin_Capabilities_DisableStageUnstageAfterUnimplemented(t *testing.T)
 	if plugin.SupportsNodeCapability(csi.NodeServiceCapability_RPC_STAGE_UNSTAGE_VOLUME) {
 		t.Errorf("expected STAGE_UNSTAGE_VOLUME to be false after Unimplemented")
 	}
-	stagingPath := filepath.Join(plugin.stagingDirPrefix, "test-vol")
+	stagingPath := plugin.stagingDir("test-vol")
 	if _, err := os.Stat(stagingPath); !os.IsNotExist(err) {
 		t.Errorf("expected staging directory %q to be removed, got err: %v", stagingPath, err)
+	}
+	if _, err := os.Stat(filepath.Dir(stagingPath)); !os.IsNotExist(err) {
+		t.Errorf("expected per-volume hash directory %q to be removed, got err: %v", filepath.Dir(stagingPath), err)
 	}
 
 	if err := plugin.UnmountVolume(ctx, "test-vol", targetPath); err != nil {
@@ -816,6 +1056,14 @@ func TestPlugin_Capabilities_DisableStageUnstageAfterUnimplemented(t *testing.T)
 	}
 	if unstageCalled != 0 {
 		t.Errorf("expected 0 calls to NodeUnstageVolume, got %d", unstageCalled)
+	}
+}
+
+func TestNewCSINodePlugin_RejectsInvalidDriverName(t *testing.T) {
+	for _, name := range []string{"", ".", "..", "../evil", "a/b", `a\b`} {
+		if _, err := NewCSINodePlugin(t.Context(), name); err == nil || !strings.Contains(err.Error(), "invalid CSI driver name") {
+			t.Errorf("NewCSINodePlugin(%q) error = %v, want invalid CSI driver name", name, err)
+		}
 	}
 }
 
@@ -833,13 +1081,15 @@ func TestNewCSIPlugin_CapabilityQueryFailureIsNotFatal(t *testing.T) {
 			endpoint, cleanup := startMockCSIDriver(t, driver)
 			defer cleanup()
 
-			cfg := driverConfig(endpoint, nil)
-			cfg.Spec.NodeSocketOverride = endpoint
-			plugin, err := newCSIPlugin(t.Context(), &mockLister{cfg: cfg}, mockDriverName, isController, tlsPaths{})
+			plugin, err := dialCSIPlugin(t.Context(), endpoint, nil, mockDriverName, isController)
 			if err != nil {
-				t.Fatalf("newCSIPlugin failed: %v", err)
+				t.Fatalf("dialCSIPlugin failed: %v", err)
 			}
-			defer plugin.client.Close()
+			defer plugin.Close()
+
+			if plugin.driverName != mockDriverName {
+				t.Errorf("driverName = %q, want %q", plugin.driverName, mockDriverName)
+			}
 
 			if isController && !plugin.SupportsControllerCapability(csi.ControllerServiceCapability_RPC_PUBLISH_UNPUBLISH_VOLUME) {
 				t.Errorf("expected PUBLISH_UNPUBLISH_VOLUME to be true")
@@ -848,5 +1098,44 @@ func TestNewCSIPlugin_CapabilityQueryFailureIsNotFatal(t *testing.T) {
 				t.Errorf("expected STAGE_UNSTAGE_VOLUME to be true")
 			}
 		})
+	}
+}
+
+func TestPlugin_CloseAndNewCSIControllerPlugin(t *testing.T) {
+	var nilPlugin *Plugin
+	if err := nilPlugin.Close(); err != nil {
+		t.Fatalf("nilPlugin.Close() = %v, want nil", err)
+	}
+	if err := (&Plugin{}).Close(); err != nil {
+		t.Fatalf("emptyPlugin.Close() = %v, want nil", err)
+	}
+
+	ctx := t.Context()
+	if _, err := NewCSIControllerPlugin(ctx, nil, mockDriverName); err == nil || !strings.Contains(err.Error(), "missing CsiDriver") {
+		t.Fatalf("NewCSIControllerPlugin(nil) error = %v, want missing CsiDriver", err)
+	}
+
+	lis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	srv := grpc.NewServer()
+	csi.RegisterIdentityServer(srv, &mockCSIDriver{})
+	go func() { _ = srv.Serve(lis) }()
+	t.Cleanup(srv.Stop)
+
+	cfg := driverConfig(lis.Addr().String(), nil)
+	plugin, err := NewCSIControllerPlugin(ctx, cfg, mockDriverName)
+	if err != nil {
+		t.Fatalf("NewCSIControllerPlugin() error = %v", err)
+	}
+	if got, err := plugin.DriverName(ctx); err != nil || got != mockDriverName {
+		t.Fatalf("DriverName() = (%q, %v), want %q", got, err, mockDriverName)
+	}
+	if err := plugin.Close(); err != nil {
+		t.Fatalf("plugin.Close() error = %v", err)
+	}
+	if _, err := plugin.DriverName(ctx); err == nil {
+		t.Fatal("DriverName() after Close() succeeded, want error")
 	}
 }

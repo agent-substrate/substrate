@@ -120,9 +120,10 @@ A credential URI has the form
 `ate-secret://<provider-class>/<provider-specific-tail>`. The
 host names the provider that resolves it, and the provider interprets the
 path. The API requires the host to be a DNS-1123 subdomain and the path to
-have at least two non-empty segments. It rejects a port, userinfo, query, fragment,
-percent-encoding, or trailing slash. A URI the provider refuses denies the
-request with 403.
+have at least two non-empty segments, and allows at most 1024 characters. It
+rejects a port, userinfo, query, fragment, percent-encoding, `.` or `..`
+segment, or trailing slash. A URI the provider refuses denies the request with
+403.
 
 * **Kubernetes Secrets** (provider class `k8s.io`) — see
   [The reference provider](#the-reference-provider).
@@ -168,6 +169,37 @@ third of its lifetime is left, so the upstream always gets a token with at
 least that much time remaining: 300 seconds for the 900-second lifetime above.
 Concurrent requests that need the same token share one mint.
 
+### (Preview) Client certificates
+
+Preview gate: [`EgressClientCertificates`](../reference/preview-gates.md#egressclientcertificates)
+
+An `https` rule can set `tlsEffects.clientCertificate` to have the gateway
+present a client certificate when it opens TLS to the origin. Turn the gate on
+after the upgrade finishes: a gateway from an earlier release sends the request
+without the certificate.
+
+```yaml
+rules:
+- https:
+    hostnames: ["api.example.com"]
+    tlsEffects:
+      clientCertificate:
+        actorCertificate:
+          keyType: ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256
+```
+
+* `actorCertificate`: ateapi issues a certificate for a key the gateway
+  generates. It carries the actor's SPIFFE ID; see
+  [`MintActorCertificate`](../reference/api-guide.md#mintactorcertificate).
+  The gateway caches it per actor name and UID, and renews it before it
+  expires.
+* `credentialProviderBundle.credentialUri` fetches a PEM private key and
+  certificate chain, leaf first, from a credential provider, as for headers.
+
+When the same rule also injects an `actorJwt`, the token is bound to the
+certificate; see [actor JWTs](actor-jwts.md#claims). Requests that present
+different certificates never share a connection to the origin.
+
 ## What the gateway does
 
 | Situation | Outcome |
@@ -183,6 +215,11 @@ Concurrent requests that need the same token share one mint.
 | `actorJwt` entry, the actor no longer exists | **403**, fail closed |
 | `actorJwt` entry, ateapi unreachable or timed out | **503**, fail closed but retryable |
 | `actorJwt` entry, any other mint failure | **500** (Envoy) or **403** (agentgateway), fail closed |
+| Request decided by a rule with a client certificate, gateway started without `--client-cert-sds-uds-path` | **500**, fail closed |
+| `actorCertificate`, the actor no longer exists, or was deleted and recreated since the tunnel opened | **403**, fail closed |
+| `actorCertificate`, ateapi unreachable or timed out | **503**, fail closed but retryable |
+| `actorCertificate`, any other mint failure | **500**, fail closed |
+| `credentialProviderBundle` client certificate that is not a PEM key and chain, is outside its validity period, or has a key Envoy cannot load | **503**, fail closed |
 
 A request that does not carry the header skips injection. On an HTTP or HTTPS
 request that carries it, any failure to produce the credential, including
@@ -259,12 +296,29 @@ kubectl -n ate-system edit configmap k8s-credential-provider-namespace-policy
       - ns1
 ```
 
-The provider loads the policy **once at startup** and does not yet reload it,
-so after editing, restart the provider:
+The provider rereads the policy when the kubelet updates the mounted ConfigMap,
+which can take a minute or so; no restart is needed. If the edited policy fails
+to parse, the provider logs the error and keeps enforcing the previous one;
+`/statusz` on the provider shows the error and the grants in force.
+
+After an edit, check that the provider enforces the new policy. The `/statusz`
+page listens on the pod's loopback address, port 4040, so reach it through a
+port-forward:
 
 ```bash
-kubectl -n ate-system rollout restart deployment/k8s-credential-provider
+kubectl -n ate-system port-forward deployment/k8s-credential-provider 4040:4040
 ```
+
+Then, from another terminal, open `http://localhost:4040/statusz`, or read the
+JSON form:
+
+```bash
+curl -s 'http://localhost:4040/statusz?format=json' | jq '{policy_grant_details, policy_error}'
+```
+
+`policy_grant_details` lists the namespaces each atespace is granted, with any
+`secretSelector` labels. Once it shows your edit and `policy_error` is null,
+the new policy is in force.
 
 For a first smoke test, grant your actor's atespace `ns1` as above and apply a
 sample secret that the URI in the sample policy resolves to:
@@ -299,6 +353,53 @@ was denied:
 ```bash
 kubectl -n ate-system logs deployment/atenet-egress -c ext-proc | grep 'egress denied'
 ```
+
+### Origins signed by a private CA
+
+For an `https` rule the gateway opens its own TLS connection to the origin. It
+verifies the origin's certificate and hostname against the public roots in the
+gateway image, so a request to an origin signed by a private CA fails.
+
+On the Envoy dataplane, `--egress-upstream-ca-bundle-configmap` **replaces** those
+roots with a PEM bundle from a ConfigMap in `ate-system`. It takes the
+ConfigMap's name and reads its `ca.crt` key, or takes `NAME/KEY` to read
+another key.
+
+```bash
+# The public roots in the gateway image, read from a running install.
+kubectl -n ate-system exec deployment/atenet-egress -c envoy -- \
+  cat /etc/ssl/certs/ca-certificates.crt > public-roots.pem
+cat public-roots.pem private-ca.pem > ca.crt
+kubectl -n ate-system create configmap egress-roots --from-file=ca.crt
+go run ./cmd/ate-setup deploy atenet --credential-provider='{"name":"k8s.io"}' \
+  --egress-upstream-ca-bundle-configmap=egress-roots
+```
+
+The deploy checks the ConfigMap before it applies anything: the key must hold
+only PEM X.509 certificates. The check is stricter than Envoy. It refuses a
+certificate that Go's `crypto/x509` cannot parse, such as a root with a
+negative serial number in some operating systems' bundles. On a new install
+create the `ate-system` namespace and the ConfigMap first.
+
+- The bundle replaces the public roots. Include them if actors also reach
+  public origins through `https` rules.
+- The public roots in the bundle are a snapshot of the gateway image. After an
+  upgrade that changes the gateway's Envoy image, read them again with the
+  first command above, rebuild `ca.crt` and update the ConfigMap. A stale
+  bundle lacks the roots the new image added and still trusts the ones it
+  removed.
+- The gateway trusts the bundle for every actor and every `https` origin.
+  Whoever holds a CA in it can issue a certificate the gateway accepts for any
+  hostname.
+- To rotate a CA, update the ConfigMap. The gateway reloads it without a
+  restart once kubelet syncs the volume. Add the new CA before the origin
+  switches certificates, and remove the old one afterwards.
+- The deploy check does not run when the ConfigMap changes. A running gateway
+  keeps the previous bundle if the new one fails to load. A gateway pod that
+  starts on a bundle it cannot load fails every request under an `https` rule
+  until the ConfigMap holds one it can. Envoy skips a certificate it cannot
+  read, such as an indented block, without an error.
+- An API may replace this setting.
 
 ### Operational notes
 

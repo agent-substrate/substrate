@@ -22,33 +22,34 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/egresspolicy"
+	"go.ate.dev/substrate/internal/preview"
 	"k8s.io/apimachinery/pkg/api/operation"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-func ValidateCreateActorEgressPolicyRequest(ctx context.Context, req *ateapi.CreateActorEgressPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx)
+func ValidateCreateActorEgressPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.CreateActorEgressPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_CreateActorEgressPolicyRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateGetActorEgressPolicyRequest(ctx context.Context, req *ateapi.GetActorEgressPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx)
+func ValidateGetActorEgressPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.GetActorEgressPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_GetActorEgressPolicyRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateUpdateActorEgressPolicyRequest(ctx context.Context, req *ateapi.UpdateActorEgressPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx)
+func ValidateUpdateActorEgressPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.UpdateActorEgressPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_UpdateActorEgressPolicyRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateDeleteActorEgressPolicyRequest(ctx context.Context, req *ateapi.DeleteActorEgressPolicyRequest) field.ErrorList {
-	op := MakeCreateOp(ctx)
+func ValidateDeleteActorEgressPolicyRequest(ctx context.Context, gates *preview.Gates, req *ateapi.DeleteActorEgressPolicyRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
 	return Validate_DeleteActorEgressPolicyRequest(ctx, op, nil, req, nil)
 }
 
-func ValidateEgressPolicyUpdate(ctx context.Context, p *field.Path, newVal, oldVal *ateapi.EgressPolicy) field.ErrorList {
-	op := MakeUpdateOp(ctx)
+func ValidateEgressPolicyUpdate(ctx context.Context, gates *preview.Gates, p *field.Path, newVal, oldVal *ateapi.EgressPolicy) field.ErrorList {
+	op := MakeUpdateOp(ctx, gates)
 	return Validate_EgressPolicy(ctx, op, p, newVal, oldVal)
 }
 
@@ -75,18 +76,6 @@ func validateEgressPolicyParentAtespace(actor *ateapi.ObjectRef, policy *ateapi.
 		}
 	}
 	return nil
-}
-
-func ValidateCustom_EgressPolicy_Metadata(_ context.Context, _ operation.Operation, root *field.Path, meta, _ *ateapi.ResourceMetadata) field.ErrorList {
-	return validateSingletonName(root.Child("name"), meta.GetName())
-}
-
-func ValidateCustom_GetActorEgressPolicyRequest_Name(_ context.Context, _ operation.Operation, p *field.Path, name, _ *string) field.ErrorList {
-	return validateSingletonName(p, *name)
-}
-
-func ValidateCustom_DeleteActorEgressPolicyRequest_Name(_ context.Context, _ operation.Operation, p *field.Path, name, _ *string) field.ErrorList {
-	return validateSingletonName(p, *name)
 }
 
 // ValidateCustom_EgressPolicy_Rules rejects two rules that tie on a pattern
@@ -227,24 +216,6 @@ func validateHostnamePattern(raw string, p *field.Path) field.ErrorList {
 	return nil
 }
 
-func ValidateCustom_CredentialHeader_Header(_ context.Context, _ operation.Operation, p *field.Path, header, _ *string) field.ErrorList {
-	if !validHeaderName(*header) {
-		return field.ErrorList{
-			field.Invalid(p, *header, "must be an HTTP header name"),
-		}
-	}
-	return nil
-}
-
-func ValidateCustom_CredentialHeader_Prefix(_ context.Context, _ operation.Operation, p *field.Path, prefix, _ *string) field.ErrorList {
-	if !validHeaderValue(*prefix) {
-		return field.ErrorList{
-			field.Invalid(p, *prefix, "must be a valid HTTP field value prefix"),
-		}
-	}
-	return nil
-}
-
 func ValidateCustom_CredentialHeader_CredentialUri(_ context.Context, _ operation.Operation, p *field.Path, uri, _ *string) field.ErrorList {
 	if !validCredentialURI(*uri) {
 		return field.ErrorList{
@@ -254,7 +225,96 @@ func ValidateCustom_CredentialHeader_CredentialUri(_ context.Context, _ operatio
 	return nil
 }
 
+func ValidateCustom_TokenExchangeSource_TokenUrl(_ context.Context, _ operation.Operation, p *field.Path, raw, _ *string) field.ErrorList {
+	if _, ok := egresspolicy.TokenURLDestination(*raw); !ok {
+		return field.ErrorList{
+			field.Invalid(p, *raw, "must be an https URL with a DNS hostname and no userinfo, query, or fragment"),
+		}
+	}
+	return nil
+}
+
+func ValidateCustom_TokenExchangeSource_Resources(_ context.Context, _ operation.Operation, p *field.Path, resources, _ []string) field.ErrorList {
+	var errs field.ErrorList
+	for i, raw := range resources {
+		if !validResourceURI(raw) {
+			errs = append(errs, field.Invalid(p.Index(i), raw, "must be an absolute URI without a fragment"))
+		}
+	}
+	return errs
+}
+
+func ValidateCustom_TokenExchangeSource_Scopes(_ context.Context, _ operation.Operation, p *field.Path, scopes, _ []string) field.ErrorList {
+	var errs field.ErrorList
+	for i, scope := range scopes {
+		if !validScopeToken(scope) {
+			errs = append(errs, field.Invalid(p.Index(i), scope, `must be printable ASCII without spaces, '"', or '\'`))
+		}
+	}
+	return errs
+}
+
+// reservedTokenExchangeParams are the RFC 8693 section 2.1 form parameters
+// managed by structured fields on TokenExchangeSource.
+var reservedTokenExchangeParams = map[string]bool{
+	"grant_type":           true,
+	"subject_token":        true,
+	"subject_token_type":   true,
+	"actor_token":          true,
+	"actor_token_type":     true,
+	"resource":             true,
+	"audience":             true,
+	"scope":                true,
+	"requested_token_type": true,
+}
+
+func ValidateCustom_TokenExchangeSource_AdditionalParameters(_ context.Context, _ operation.Operation, p *field.Path, params, _ []*ateapi.FormEntry) field.ErrorList {
+	var errs field.ErrorList
+	for i, entry := range params {
+		if entry == nil {
+			continue
+		}
+		if reservedTokenExchangeParams[entry.Key] {
+			errs = append(errs, field.Invalid(p.Index(i).Child("key"), entry.Key, "is a reserved RFC 8693 parameter name"))
+		}
+	}
+	return errs
+}
+
+// validResourceURI reports whether raw is an RFC 3986 section 4.3 absolute URI
+// without a fragment (RFC 8693 section 2.1).
+func validResourceURI(raw string) bool {
+	if raw == "" || strings.ContainsRune(raw, '#') || strings.ContainsAny(raw, " \t\r\n") {
+		return false
+	}
+	u, err := url.Parse(raw)
+	if err != nil || u.Scheme == "" {
+		return false
+	}
+	return u.Host != "" || u.Path != "" || u.Opaque != ""
+}
+
+// validScopeToken reports whether scope holds only RFC 6749 scope-token
+// characters, which exclude the space that joins scopes in a request.
+func validScopeToken(scope string) bool {
+	for _, c := range []byte(scope) {
+		if c < 0x21 || c > 0x7e || c == '"' || c == '\\' {
+			return false
+		}
+	}
+	return true
+}
+
+func ValidateCustom_ClientCertificateProviderBundle_CredentialUri(ctx context.Context, op operation.Operation, p *field.Path, uri, oldURI *string) field.ErrorList {
+	return ValidateCustom_CredentialHeader_CredentialUri(ctx, op, p, uri, oldURI)
+}
+
 func validCredentialURI(raw string) bool {
+	// url.Parse lowercases the scheme and treats a bare ? or # as empty, so we
+	// check the raw string.
+	if !strings.HasPrefix(raw, "ate-secret://") || strings.ContainsAny(raw, "?#") {
+		return false
+	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Scheme != "ate-secret" || u.Host == "" || u.Host != u.Hostname() || u.User != nil || u.RawQuery != "" || u.Fragment != "" || len(validation.IsDNS1123Subdomain(u.Host)) != 0 {
 		return false
@@ -272,28 +332,8 @@ func validCredentialURI(raw string) bool {
 		return false
 	}
 	for _, part := range parts {
-		if part == "" {
-			return false
-		}
-	}
-	return true
-}
-
-func validHeaderName(value string) bool {
-	if value == "" {
-		return false
-	}
-	for _, c := range []byte(value) {
-		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || strings.ContainsRune("!#$%&'*+-.^_`|~", rune(c))) {
-			return false
-		}
-	}
-	return true
-}
-
-func validHeaderValue(value string) bool {
-	for _, c := range []byte(value) {
-		if c != '\t' && (c < ' ' || c == 0x7f) {
+		// We don't want a URI normalizer to resolve a dot segment to a different path.
+		if part == "" || part == "." || part == ".." {
 			return false
 		}
 	}

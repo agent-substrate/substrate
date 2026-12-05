@@ -48,6 +48,7 @@
 package imagecache
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -85,13 +86,16 @@ const (
 	layerFSDirName           = "fs"
 	layerWhiteoutsFileName   = "whiteouts.json"
 	layerFinalizedMarkerName = "finalized"
-	// layerSizeFileName holds the layer's byte count, recorded at unpack so
-	// sizing the pool never walks a tree. Absent for layers unpacked by
-	// older atelets (backfilled lazily, see layerSize). An estimate: the
-	// value is the tar-stream length when written at unpack, or the summed
-	// file sizes when backfilled, so it may differ from disk usage and
-	// across nodes.
+	// layerSizeFileName holds the layer's tar-stream length. Only older
+	// atelets read it. It's still written so a rollback doesn't walk every
+	// layer.
 	layerSizeFileName = "size"
+	// layerAllocatedFileName holds the disk blocks the layer's tree
+	// allocates, in bytes, recorded at unpack so sizing the pool never
+	// walks a tree. Absent for layers unpacked by older atelets
+	// (backfilled lazily, see layerSize). A backfill can't read
+	// directories the image made unreadable, so it may under-count.
+	layerAllocatedFileName = "allocated"
 
 	// defaultMinAge is the default eviction minimum age (see WithMinAge).
 	defaultMinAge = 2 * time.Minute
@@ -235,6 +239,13 @@ type Store struct {
 	// zero, so the map holds only layers pulls are using right now.
 	pinMu sync.Mutex
 	pins  map[string]int
+
+	// measured holds the allocated bytes layerSize walked for layers with
+	// no allocated file, by layer dir, until SaveMeasuredSizes writes them.
+	// Measuring never writes, because the write bumps the layer dir's mtime
+	// and would veto the layer's eviction in the same pass.
+	measuredMu sync.Mutex
+	measured   map[string]int64
 }
 
 // Option configures a Store.
@@ -634,7 +645,8 @@ func (s *Store) pullWith(ctx context.Context, parsedRef name.Reference, digest v
 	layerDirs := make([]string, len(layers))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(layerPullConcurrency)
-	for i, layer := range layers {
+	for _, i := range layerPullOrder(ctx, layers) {
+		layer := layers[i]
 		g.Go(func() error {
 			// This is the config's claim. Unpack hashes the content to check
 			// it, since a remote layer's DiffID() would just repeat the config.
@@ -692,6 +704,31 @@ func (s *Store) pullWith(ctx context.Context, parsedRef name.Reference, digest v
 		slog.Duration("took", time.Since(tStart)))
 
 	return &Image{Digest: digest, Config: cfgFile.Config, LayerDirs: layerDirs}, nil
+}
+
+// layerPullOrder returns layer indices by descending compressed size, so the
+// largest layers start first. Ties keep manifest order. The order only
+// schedules unpacks, so if a size can't be read it logs and returns manifest
+// order.
+func layerPullOrder(ctx context.Context, layers []v1.Layer) []int {
+	order := make([]int, len(layers))
+	for i := range order {
+		order[i] = i
+	}
+	sizes := make([]int64, len(layers))
+	for i, l := range layers {
+		size, err := l.Size()
+		if err != nil {
+			slog.WarnContext(ctx, "Failed to read image layer size, unpacking layers in manifest order",
+				slog.Int("layer", i), slog.Any("err", err))
+			return order
+		}
+		sizes[i] = size
+	}
+	slices.SortStableFunc(order, func(a, b int) int {
+		return cmp.Compare(sizes[b], sizes[a])
+	})
+	return order
 }
 
 // pinLayers marks the layers as in use by an in-flight pull and returns the
@@ -792,10 +829,9 @@ func (s *Store) unpackLayerToPool(ctx context.Context, diffID v1.Hash, layer v1.
 	defer root.Close()
 
 	var layerMetadata *whiteoutSet
-	// The tar bytes untar read are the recorded size: an optimistic
-	// estimate (tar framing vs. block rounding), cheap to capture here.
+	var allocated int64
 	size, err := readVerifiedLayer(layer, diffID, func(r io.Reader) (err error) {
-		layerMetadata, err = unpackLayer(ctx, r, root)
+		layerMetadata, allocated, err = unpackLayer(ctx, r, root)
 		return err
 	})
 	if err != nil {
@@ -803,10 +839,19 @@ func (s *Store) unpackLayerToPool(ctx context.Context, diffID v1.Hash, layer v1.
 		// unverified content never enters the pool.
 		return err
 	}
-	// Non-fatal: a missing size file is recovered by layerSize's backfill,
-	// so a metadata write must not discard a successful unpack.
+	// A failed write isn't fatal, because layerSize's backfill recovers a
+	// missing allocated file. A metadata write must not discard a successful
+	// unpack.
+	if allocated != allocatedUnknown {
+		if err := os.WriteFile(filepath.Join(tmp, layerAllocatedFileName), []byte(strconv.FormatInt(allocated, 10)+"\n"), 0o600); err != nil {
+			slog.WarnContext(ctx, "Failed to record a layer's allocated bytes. The next GC pass measures it",
+				slog.String("diffid", diffID.String()), slog.Any("err", err))
+		}
+	}
+	// Only older atelets read size, after a rollback. Without it they walk the
+	// layer once.
 	if err := os.WriteFile(filepath.Join(tmp, layerSizeFileName), []byte(strconv.FormatInt(size, 10)+"\n"), 0o600); err != nil {
-		slog.WarnContext(ctx, "Failed to record layer size; will backfill lazily",
+		slog.WarnContext(ctx, "Failed to record a layer's tar-stream size for older atelets",
 			slog.String("diffid", diffID.String()), slog.Any("err", err))
 	}
 

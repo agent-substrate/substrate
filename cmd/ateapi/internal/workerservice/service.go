@@ -23,6 +23,7 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/localca"
 	"go.ate.dev/substrate/internal/localjwtauthority"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -49,6 +50,8 @@ type Server struct {
 	// Control.MintActorJwt uses.
 	actorJWTIssuer string
 	actorIDJWTPool localjwtauthority.Pool
+
+	gates *preview.Gates
 }
 
 // actorControl is the in-process slice of the Control service this package
@@ -61,7 +64,7 @@ type actorControl interface {
 
 var _ ateapi.WorkerServiceServer = (*Server)(nil)
 
-func New(store store.Interface, control actorControl, ateletSPIFFEID string, actorIDCAPool localca.Pool, actorJWTIssuer string, actorIDJWTPool localjwtauthority.Pool) *Server {
+func New(store store.Interface, control actorControl, ateletSPIFFEID string, actorIDCAPool localca.Pool, actorJWTIssuer string, actorIDJWTPool localjwtauthority.Pool, gates *preview.Gates) *Server {
 	return &Server{
 		store:          store,
 		control:        control,
@@ -69,5 +72,6 @@ func New(store store.Interface, control actorControl, ateletSPIFFEID string, act
 		actorIDCAPool:  actorIDCAPool,
 		actorJWTIssuer: actorJWTIssuer,
 		actorIDJWTPool: actorIDJWTPool,
+		gates:          gates,
 	}
 }

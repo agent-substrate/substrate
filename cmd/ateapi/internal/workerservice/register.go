@@ -39,7 +39,7 @@ func (s *Server) AcquireWorkerEpoch(ctx context.Context, req *ateapi.AcquireWork
 	if err != nil {
 		return nil, err
 	}
-	if errs := apivalidation.ValidateAcquireWorkerEpochRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateAcquireWorkerEpochRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	name := req.GetWorker().GetName()
@@ -72,7 +72,7 @@ func (s *Server) RegisterWorker(ctx context.Context, req *ateapi.RegisterWorkerR
 	if err != nil {
 		return nil, err
 	}
-	if errs := apivalidation.ValidateRegisterWorkerRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateRegisterWorkerRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	name := req.GetWorker().GetName()
@@ -131,7 +131,7 @@ func (s *Server) SetWorkerSandboxRuntimes(ctx context.Context, req *ateapi.SetWo
 	if err != nil {
 		return nil, err
 	}
-	if errs := apivalidation.ValidateSetWorkerSandboxRuntimesRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateSetWorkerSandboxRuntimesRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	classes := req.GetSandboxClasses()
@@ -179,7 +179,7 @@ func (s *Server) workerOnCallerNode(ctx context.Context, name string, caller *at
 	worker, err := s.store.GetWorker(ctx, name)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
-			return nil, apierror.NotFound("Worker %s not found", name)
+			return nil, apierror.NotFound("Worker %s not found", name).WithCause(err)
 		}
 		return nil, fmt.Errorf("while fetching worker %s: %w", name, err)
 	}
@@ -204,9 +204,9 @@ func (s *Server) workerOnCallerNode(ctx context.Context, name string, caller *at
 func workerWriteError(name, doing string, err error) error {
 	switch {
 	case errors.Is(err, store.ErrNotFound):
-		return apierror.NotFound("Worker %s not found", name)
+		return apierror.NotFound("Worker %s not found", name).WithCause(err)
 	case errors.Is(err, store.ErrUIDConflict), errors.Is(err, store.ErrVersionConflict):
-		return apierror.Aborted("concurrent update conflict, please retry")
+		return apierror.Aborted("concurrent update conflict, please retry").WithCause(err)
 	default:
 		return fmt.Errorf("while %s for worker %s: %w", doing, name, err)
 	}

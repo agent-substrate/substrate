@@ -20,6 +20,7 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"google.golang.org/protobuf/reflect/protoreflect"
+	"k8s.io/gengo/v2/codetags"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/tools/apitool/internal/model"
@@ -186,6 +187,69 @@ message Widget {
 	}
 }
 
+func TestBuild_Tags(t *testing.T) {
+	got := buildAPI(t, `
+service Widgets {
+  // +k8s:customValidation
+  rpc GetWidget(Widget) returns (Widget);
+}
+
+// +k8s:customValidation
+message Widget {
+  // size is the size.
+  //
+  // +k8s:ifDisabled(Sizes)=+k8s:forbidden
+  // +k8s:optional
+  // +k8s:maximum=2 # keep this in sync with the Size enum
+  Size size = 1;
+}
+
+// +k8s:customValidation
+enum Size {
+  // +k8s:customValidation
+  SIZE_UNSPECIFIED = 0;
+}
+`)
+
+	custom := []codetags.Tag{{Name: "k8s:customValidation"}}
+	wantFieldTags := []codetags.Tag{
+		{
+			Name:      "k8s:ifDisabled",
+			Args:      []codetags.Arg{{Value: "Sizes", Type: codetags.ArgTypeString}},
+			ValueType: codetags.ValueTypeTag,
+			ValueTag:  &codetags.Tag{Name: "k8s:forbidden"},
+		},
+		{Name: "k8s:optional"},
+		{Name: "k8s:maximum", Value: "2", ValueType: codetags.ValueTypeInt},
+	}
+	checks := map[string]struct{ got, want []codetags.Tag }{
+		"method":     {got.Services[0].Methods[0].Tags, custom},
+		"message":    {got.Messages[0].Tags, custom},
+		"field":      {got.Messages[0].Fields[0].Tags, wantFieldTags},
+		"enum":       {got.Enums[0].Tags, custom},
+		"enum value": {got.Enums[0].Values[0].Tags, custom},
+	}
+	for elem, tc := range checks {
+		if diff := cmp.Diff(tc.want, tc.got); diff != "" {
+			t.Errorf("%s tags mismatch (-want +got):\n%s", elem, diff)
+		}
+	}
+}
+
+func TestBuild_InvalidTag(t *testing.T) {
+	source := `syntax = "proto3";
+package fixture;
+
+message Widget {
+  // +k8s:ifDisabled(Sizes=+k8s:forbidden
+  string size = 1;
+}
+`
+	if _, err := model.Build(t.Context(), source); err == nil {
+		t.Error("Build() error = nil, want an error for the unparseable directive")
+	}
+}
+
 func TestBuild_Proto3Optional(t *testing.T) {
 	got := buildAPI(t, `
 message Widget {
@@ -237,14 +301,17 @@ func TestBuild_Annotations(t *testing.T) {
 		}
 	}
 	wantResources := map[string]*model.ResourceAnnotation{
-		"Actor":           {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Actors"},
-		"EgressPolicy":    {Parents: []string{"Actor"}, Singleton: true, Plural: "EgressPolicies"},
-		"Tag":             {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Tags"},
-		"Atespace":        {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Atespaces"},
-		"ActorTemplate":   {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "ActorTemplates"},
-		"Worker":          {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Workers"},
-		"ActorAssignment": {Parents: []string{"Worker"}, Plural: "ActorAssignments"},
-		"AccessPolicy":    {Parents: []string{"Global", "Atespace"}, Singleton: true, Plural: "AccessPolicies"},
+		"Actor":               {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Actors"},
+		"EgressPolicy":        {Parents: []string{"Actor"}, Singleton: true, Plural: "EgressPolicies"},
+		"Tag":                 {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Tags"},
+		"ExternalVolume":      {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "ExternalVolumes"},
+		"Atespace":            {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Atespaces"},
+		"ActorTemplate":       {Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "ActorTemplates"},
+		"CsiDriver":           {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "CsiDrivers"},
+		"ExternalVolumeClass": {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "ExternalVolumeClasses"},
+		"Worker":              {Scope: ateapi.Scope_SCOPE_GLOBAL, Plural: "Workers"},
+		"ActorAssignment":     {Parents: []string{"Worker"}, Plural: "ActorAssignments"},
+		"AccessPolicy":        {Parents: []string{"Global", "Atespace"}, Singleton: true, Plural: "AccessPolicies"},
 	}
 	if diff := cmp.Diff(wantResources, gotResources); diff != "" {
 		t.Errorf("resource annotations mismatch (-want +got):\n%s", diff)
@@ -269,6 +336,26 @@ func TestBuild_Annotations(t *testing.T) {
 	if diff := cmp.Diff(wantMethods, gotMethods); diff != "" {
 		t.Errorf("method annotations mismatch (-want +got):\n%s", diff)
 	}
+
+	wantFieldGates := map[string]*model.FieldPreviewGate{
+		"ActorStatus.external_volumes":                  {Name: "ExternalVolumes", AllowWhenDisabled: true},
+		"ActorTemplate.golden_egress_policy":            {Name: "GoldenEgressPolicy"},
+		"HttpsRule.tls_effects":                         {Name: "EgressClientCertificates"},
+		"MintActorJwtRequest.client_certificate_sha256": {Name: "EgressClientCertificates"},
+		"SnapshotConfig.storage_location":               {Name: "PerTemplateSnapshotLocation"},
+		"Volume.external":                               {Name: "ExternalVolumes"},
+	}
+	gotFieldGates := map[string]*model.FieldPreviewGate{}
+	for _, m := range api.Messages {
+		for _, f := range m.Fields {
+			if f.PreviewGate != nil {
+				gotFieldGates[m.Name+"."+string(f.Name)] = f.PreviewGate
+			}
+		}
+	}
+	if diff := cmp.Diff(wantFieldGates, gotFieldGates); diff != "" {
+		t.Errorf("field preview gates mismatch (-want +got):\n%s", diff)
+	}
 }
 
 // Older releases declare the annotations in another package, so Build can't
@@ -283,6 +370,9 @@ extend google.protobuf.MessageOptions {
 extend google.protobuf.MethodOptions {
   MethodAnnotation method = 50000;
 }
+extend google.protobuf.FieldOptions {
+  FieldAnnotation field = 50000;
+}
 message ResourceAnnotation {
   repeated string parents = 1;
   bool singleton = 2;
@@ -291,6 +381,17 @@ message ResourceAnnotation {
 }
 message MethodAnnotation {
   string resource = 1;
+  MethodPreviewGate preview_gate = 2;
+}
+message MethodPreviewGate {
+  string name = 1;
+}
+message FieldAnnotation {
+  FieldPreviewGate preview_gate = 1;
+}
+message FieldPreviewGate {
+  string name = 1;
+  bool allow_when_disabled = 2;
 }
 enum Scope {
   SCOPE_UNSPECIFIED = 0;
@@ -299,7 +400,10 @@ enum Scope {
 
 service Svc {
   rpc GetWidget(Widget) returns (Widget) {
-    option (method).resource = "Widget";
+    option (method) = {
+      resource: "Widget"
+      preview_gate: { name: "Sizes" }
+    };
   }
 }
 message Widget {
@@ -307,22 +411,107 @@ message Widget {
     scope: SCOPE_ATESPACE
     plural: "Widgets"
   };
+  int32 size = 1 [ (field).preview_gate.name = "Sizes" ];
+  int32 color = 2 [ (field).preview_gate = { name: "Colors", allow_when_disabled: true } ];
 }
 `)
 
-	var gotResource *model.ResourceAnnotation
-	for _, m := range got.Messages {
-		if m.Name == "Widget" {
-			gotResource = m.ResourceAnnotation
-		}
-	}
+	widget := got.MessagesByFullName()["fixture.Widget"]
 	wantResource := &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Widgets"}
-	if diff := cmp.Diff(wantResource, gotResource); diff != "" {
+	if diff := cmp.Diff(wantResource, widget.ResourceAnnotation); diff != "" {
 		t.Errorf("Widget annotation mismatch (-want +got):\n%s", diff)
 	}
-	if got := got.Services[0].Methods[0].Resource; got != "Widget" {
-		t.Errorf("GetWidget resource = %q, want %q", got, "Widget")
+	wantFieldGates := []*model.FieldPreviewGate{
+		{Name: "Sizes"},
+		{Name: "Colors", AllowWhenDisabled: true},
 	}
+	gotFieldGates := []*model.FieldPreviewGate{widget.Fields[0].PreviewGate, widget.Fields[1].PreviewGate}
+	if diff := cmp.Diff(wantFieldGates, gotFieldGates); diff != "" {
+		t.Errorf("Widget field preview gates mismatch (-want +got):\n%s", diff)
+	}
+	method := got.Services[0].Methods[0]
+	if method.Resource != "Widget" {
+		t.Errorf("GetWidget resource = %q, want %q", method.Resource, "Widget")
+	}
+	if method.PreviewGate != "Sizes" {
+		t.Errorf("GetWidget preview gate = %q, want %q", method.PreviewGate, "Sizes")
+	}
+}
+
+func TestBuild_LegacyPreviewGate(t *testing.T) {
+	t.Run("parsed when proto has no field annotation extension", func(t *testing.T) {
+		got := buildAPI(t, `
+message Widget {
+  // Plain field.
+  string plain = 1;
+
+  // Gated field.
+  //
+  // +ate:preview=ExternalVolumes
+  // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
+  string gated = 2;
+
+  // Gated field with a directive note.
+  //
+  // +ate:preview=GoldenEgressPolicy # server and client opt-in
+  string gated_with_note = 3;
+
+  // Directive inside an internal note is ignored.
+  //
+  // (-- +ate:preview=Fake --)
+  string internal_note = 4;
+}
+`)
+		fields := got.MessagesByFullName()["fixture.Widget"].Fields
+		want := []*model.FieldPreviewGate{
+			nil,
+			{Name: "ExternalVolumes"},
+			{Name: "GoldenEgressPolicy"},
+			nil,
+		}
+		gotGates := make([]*model.FieldPreviewGate, len(fields))
+		for i, f := range fields {
+			gotGates[i] = f.PreviewGate
+		}
+		if diff := cmp.Diff(want, gotGates); diff != "" {
+			t.Errorf("legacy preview gates mismatch (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("ignored when proto declares field annotation extension", func(t *testing.T) {
+		got := buildAPI(t, `
+import "google/protobuf/descriptor.proto";
+
+extend google.protobuf.FieldOptions {
+  FieldAnnotation field = 50000;
+}
+message FieldAnnotation {
+  FieldPreviewGate preview_gate = 1;
+}
+message FieldPreviewGate {
+  string name = 1;
+  bool allow_when_disabled = 2;
+}
+message Widget {
+  // Legacy comment directive on a newer schema.
+  //
+  // +ate:preview=ExternalVolumes
+  string legacy_only = 1;
+
+  // Annotated field.
+  string annotated = 2 [ (field).preview_gate.name = "GoldenEgressPolicy" ];
+}
+`)
+		fields := got.MessagesByFullName()["fixture.Widget"].Fields
+		want := []*model.FieldPreviewGate{
+			nil,
+			{Name: "GoldenEgressPolicy"},
+		}
+		gotGates := []*model.FieldPreviewGate{fields[0].PreviewGate, fields[1].PreviewGate}
+		if diff := cmp.Diff(want, gotGates); diff != "" {
+			t.Errorf("preview gates mismatch (-want +got):\n%s", diff)
+		}
+	})
 }
 
 func TestBuild_UnknownAnnotation(t *testing.T) {
@@ -556,7 +745,7 @@ func TestPublicDoc(t *testing.T) {
 			want: "content_scope is what the snapshot captured.",
 		},
 		{
-			name: "ate directives are removed",
+			name: "ate directives from older releases are removed",
 			comment: "volumes are the actor's volumes.\n" +
 				"\n" +
 				"+ate:preview=ExternalVolumes\n" +

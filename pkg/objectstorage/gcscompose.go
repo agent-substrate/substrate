@@ -36,7 +36,8 @@ import (
 // measured on a GKE worker node at 8 streams, 334 MB/s shared against 518 MB/s with a
 // connection each. The same holds for the many small objects a node moves at once:
 // each snapshot below the part and range thresholds is a single request, so the
-// single-request paths draw on this pool too (see nextClient).
+// single-request paths draw on this pool too (see nextClient). Callers that pass
+// option.WithHTTPClient share that HTTP client across every pooled storage.Client.
 const uploadPoolSize = 8
 
 // newPool builds the uploadPoolSize clients transfers are spread over, from the

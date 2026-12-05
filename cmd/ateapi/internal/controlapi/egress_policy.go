@@ -37,7 +37,7 @@ func (s *RPCService) CreateActorEgressPolicy(ctx context.Context, req *ateapi.Cr
 		scrubResourceMetadataForCreate(policy.Metadata)
 		defaults.Apply(policy)
 	}
-	if errs := apivalidation.ValidateCreateActorEgressPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateCreateActorEgressPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
@@ -50,7 +50,7 @@ func (s *ServiceImpl) CreateEgressPolicy(ctx context.Context, actorRef resources
 }
 
 func (s *RPCService) GetActorEgressPolicy(ctx context.Context, req *ateapi.GetActorEgressPolicyRequest) (*ateapi.EgressPolicy, error) {
-	if errs := apivalidation.ValidateGetActorEgressPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateGetActorEgressPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
@@ -60,7 +60,7 @@ func (s *RPCService) GetActorEgressPolicy(ctx context.Context, req *ateapi.GetAc
 func (s *ServiceImpl) GetEgressPolicy(ctx context.Context, actorRef resources.ActorRef) (*ateapi.EgressPolicy, error) {
 	policy, err := s.store.GetEgressPolicy(ctx, actorRef)
 	if errors.Is(err, store.ErrNotFound) {
-		return nil, apierror.NotFound("EgressPolicy for actor %s not found", actorRef)
+		return nil, apierror.NotFound("EgressPolicy for actor %s not found", actorRef).WithCause(err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("while getting Actor egress policy: %w", err)
@@ -73,7 +73,7 @@ func (s *RPCService) UpdateActorEgressPolicy(ctx context.Context, req *ateapi.Up
 	if policy != nil {
 		scrubResourceMetadataForUpdate(policy.Metadata)
 	}
-	if errs := apivalidation.ValidateUpdateActorEgressPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateUpdateActorEgressPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 	actorRef := resources.ActorRefFromObjectRef(req.GetActor())
@@ -93,7 +93,7 @@ func (s *ServiceImpl) UpdateEgressPolicy(ctx context.Context, actorRef resources
 		if err := mutate(toUpdate); err != nil {
 			return err
 		}
-		if errs := apivalidation.ValidateEgressPolicyUpdate(ctx, field.NewPath("egress_policy"), toUpdate, oldVal); len(errs) > 0 {
+		if errs := apivalidation.ValidateEgressPolicyUpdate(ctx, s.gates, field.NewPath("egress_policy"), toUpdate, oldVal); len(errs) > 0 {
 			return resources.ToAPIError(errs)
 		}
 		// EgressPolicy has no status or other server-derived fields to verify.
@@ -103,11 +103,11 @@ func (s *ServiceImpl) UpdateEgressPolicy(ctx context.Context, actorRef resources
 }
 
 func (s *RPCService) DeleteActorEgressPolicy(ctx context.Context, req *ateapi.DeleteActorEgressPolicyRequest) (*ateapi.EgressPolicy, error) {
-	if errs := apivalidation.ValidateDeleteActorEgressPolicyRequest(ctx, req); len(errs) > 0 {
+	if errs := apivalidation.ValidateDeleteActorEgressPolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
 	}
 
-	return s.impl.DeleteEgressPolicy(ctx, resources.ActorRefFromObjectRef(req.GetActor()), toDeletePreconditions(req.GetOptions()))
+	return s.impl.DeleteEgressPolicy(ctx, resources.ActorRefFromObjectRef(req.GetActor()), toPreconditions(req.GetOptions()))
 }
 
 func (s *ServiceImpl) DeleteEgressPolicy(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition) (*ateapi.EgressPolicy, error) {
@@ -120,17 +120,17 @@ func mapEgressPolicyWrite(policy *ateapi.EgressPolicy, err error) (*ateapi.Egres
 	case err == nil:
 		return policy, nil
 	case errors.Is(err, store.ErrNotFound):
-		return nil, apierror.NotFound("EgressPolicy not found")
+		return nil, apierror.NotFound("EgressPolicy not found").WithCause(err)
 	case errors.Is(err, store.ErrAlreadyExists):
-		return nil, apierror.AlreadyExists("EgressPolicy already exists")
+		return nil, apierror.AlreadyExists("EgressPolicy already exists").WithCause(err)
 	case errors.Is(err, store.ErrVersionConflict):
-		return nil, apierror.Aborted("EgressPolicy version conflict")
+		return nil, apierror.Aborted("EgressPolicy version conflict").WithCause(err)
 	case errors.Is(err, store.ErrUIDConflict):
-		return nil, apierror.Aborted("EgressPolicy UID conflict")
+		return nil, apierror.Aborted("EgressPolicy UID conflict").WithCause(err)
 	case errors.Is(err, store.ErrPreconditionRequired):
-		return nil, apierror.InvalidArgument("EgressPolicy UID and version are required")
+		return nil, apierror.InvalidArgument("EgressPolicy UID and version are required").WithCause(err)
 	case errors.Is(err, store.ErrFailedPrecondition):
-		return nil, apierror.FailedPrecondition("parent Actor does not exist")
+		return nil, apierror.FailedPrecondition("parent Actor does not exist").WithCause(err)
 	default:
 		return nil, fmt.Errorf("while writing EgressPolicy: %w", err)
 	}

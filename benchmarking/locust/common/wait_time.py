@@ -12,9 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import random
-
-from locust import events, User
+from locust import events
 from locust.argument_parser import LocustArgumentParser
 
 _initialized = False
@@ -65,9 +63,3 @@ def init_wait_time() -> None:
         )
 
     _initialized = True
-
-def dynamic_wait_time(user_instance: User) -> float:
-    opts = user_instance.environment.parsed_options
-    min_wait = opts.min_wait_time if (opts and hasattr(opts, "min_wait_time") and opts.min_wait_time is not None) else 0.0
-    max_wait = opts.max_wait_time if (opts and hasattr(opts, "max_wait_time") and opts.max_wait_time is not None) else 0.5
-    return random.uniform(min_wait, max_wait)

@@ -71,10 +71,10 @@ spec:
               driverName:
                 description: |-
                   driverName is the standard CSI driver name (e.g. "hostpath.csi.k8s.io").
-                  Matches the StorageClass referenced in ActorTemplate volume definitions.
+                  Matches the driverName field on the CsiDriver resource.
                 maxLength: 63
                 minLength: 1
-                pattern: ^(substrate\.io/)?([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
                 type: string
               nodeSocketOverride:
                 description: |-

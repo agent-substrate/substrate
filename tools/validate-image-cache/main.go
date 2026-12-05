@@ -334,10 +334,9 @@ func shortRef(ref string) string {
 // shortfall below minFree. All engine protections apply, so in-flight
 // validations are never raced. Unlike atelet's loop, the target is not
 // capped at the pool size: on a dedicated validation disk an oversized
-// target just runs out of candidates. The statfs shortfall and the
-// engine's FreedBytes are different estimates (disk blocks vs recorded
-// sizes), so a "met" target can leave free space still short; the next
-// worker's re-check converges.
+// target just runs out of candidates. The engine's FreedBytes counts only the
+// retired layer trees, and statfs sees the whole disk, so a "met" target can
+// leave free space still short. The next worker's re-check converges.
 var (
 	evictMu sync.Mutex // one attempt per low-water episode; queued workers re-check and return
 	// lastFruitless backs off when a pass freed nothing — everything
@@ -375,7 +374,7 @@ func evictIfLow(ctx context.Context, store *imagecache.Store, cacheRoot string, 
 			stats.EvictedImages, stats.EvictedLayers, float64(stats.FreedBytes)/1e9, freeGB(cacheRoot))
 	}
 	// The same counters the log line above gates on — not bytes, which
-	// credit zero for a layer retired with an unreadable size file.
+	// credit zero for a layer retired with an unreadable allocated file.
 	if stats.EvictedImages == 0 && stats.EvictedLayers == 0 {
 		lastFruitless = time.Now()
 	}

@@ -16,6 +16,7 @@ package e2e
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"k8s.io/utils/ptr"
@@ -34,8 +35,7 @@ func TestSnapshotLocation(t *testing.T) {
 		{name: "gate on", gates: []string{string(preview.GatePerTemplateSnapshotLocation)}, want: "gs://test-bucket/ate-e2e-probe/"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			preview.InitForTest(t, tc.gates...)
-			if got := SnapshotLocation(t, "ate-e2e-probe"); got != tc.want {
+			if got := snapshotLocation(t, preview.NewForTest(t, tc.gates...), "ate-e2e-probe"); got != tc.want {
 				t.Errorf("SnapshotLocation() = %q, want %q", got, tc.want)
 			}
 		})
@@ -68,4 +68,21 @@ func TestPreviewGates(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPreviewEnabled_UninitializedPanics(t *testing.T) {
+	prev := installGates
+	installGates = nil
+	t.Cleanup(func() { installGates = prev })
+
+	defer func() {
+		r := recover()
+		if r == nil {
+			t.Fatal("PreviewEnabled() did not panic when installGates is nil")
+		}
+		if msg, _ := r.(string); !strings.Contains(msg, "RunTestMain") {
+			t.Fatalf("panic = %v, want one naming RunTestMain", r)
+		}
+	}()
+	PreviewEnabled(preview.GateExternalVolumes)
 }

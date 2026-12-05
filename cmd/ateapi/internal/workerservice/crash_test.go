@@ -26,16 +26,17 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/ateletauth/ateletauthtest"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store/storetest"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 )
 
 func crashRequest(actorUID string) *ateapi.ReportActorCrashedRequest {
 	return &ateapi.ReportActorCrashedRequest{
-		Worker:       &ateapi.ObjectRef{Name: testWorkerName},
-		Actor:        &ateapi.ObjectRef{Atespace: suspendAtespace, Name: suspendActor},
-		ActorUid:     actorUID,
-		Message:      "cloud-hypervisor exited: signal: killed",
-		ExecutionUid: "f91585ad-2435-4c49-bc02-1096554b774c",
+		Worker:        &ateapi.ObjectRef{Name: testWorkerName},
+		Actor:         &ateapi.ObjectRef{Atespace: suspendAtespace, Name: suspendActor},
+		ActorUid:      actorUID,
+		Message:       "cloud-hypervisor exited: signal: killed",
+		ActivationUid: "f91585ad-2435-4c49-bc02-1096554b774c",
 	}
 }
 
@@ -46,7 +47,7 @@ func TestReportActorCrashed(t *testing.T) {
 	actor := seedHostedActor(t, st, testWorkerName)
 	uid := actor.GetMetadata().GetUid()
 	control := &fakeControl{crashResp: actor}
-	s := New(st, control, testAteletSPIFFEID, nil, "", nil)
+	s := New(st, control, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 
 	if _, err := s.ReportActorCrashed(ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode)), crashRequest(uid)); err != nil {
 		t.Fatalf("ReportActorCrashed() failed: %v", err)
@@ -74,8 +75,8 @@ func TestReportActorCrashed_Refused(t *testing.T) {
 	noMessage.Message = ""
 	longMessage := crashRequest(uid)
 	longMessage.Message = strings.Repeat("x", 4097)
-	invalidExecution := crashRequest(uid)
-	invalidExecution.ExecutionUid = "invalid"
+	invalidActivation := crashRequest(uid)
+	invalidActivation.ActivationUid = "invalid"
 
 	tests := []struct {
 		name string
@@ -88,12 +89,12 @@ func TestReportActorCrashed_Refused(t *testing.T) {
 		{"stale actor incarnation", authed, crashRequest("3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21"), codes.NotFound},
 		{"no message", authed, noMessage, codes.InvalidArgument},
 		{"message too long", authed, longMessage, codes.InvalidArgument},
-		{"invalid execution UID", authed, invalidExecution, codes.InvalidArgument},
+		{"invalid activation UID", authed, invalidActivation, codes.InvalidArgument},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			control := &fakeControl{}
-			s := New(st, control, testAteletSPIFFEID, nil, "", nil)
+			s := New(st, control, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 			_, err := s.ReportActorCrashed(tc.ctx, tc.req)
 			if got := apierror.Code(err); got != tc.want {
 				t.Fatalf("code = %v (err %v), want %v", got, err, tc.want)

@@ -20,13 +20,27 @@ The runner Job wraps benchmarking/locust/runner.py, which drives locust
 An optional `controlPlane:` block shapes ate-api-server and Postgres for a
 capacity run (see controlplane.py); without it pre_test leaves the cluster
 as installed.
+
+The runner gets the whole entry (--test-entry), judges the run against its
+optional `evaluations:` (benchmarking/evaluate/README.md), and starts any
+optional `observers:` (benchmarking/locust/common/observers/). This image
+doesn't ship evaluate or common/observers, so validate checks their shape only;
+the runner checks the rest before its run, and `python -m evaluate
+--check-config` checks evaluations in a tests file offline.
+
+The test's stub (the /app/tests/ entry in `file`) says which workloads the
+test needs, through a workloads(test) function that returns (name, config)
+pairs for workloads.install_all.
 """
 
+import importlib.util
 import os
+import re
 from typing import Any
 
 import controlplane
 from util import build_and_push
+from workloads import install_all, resolve
 
 TEST_TYPE = "locust"
 USES_SHARED_WORKLOADS = True
@@ -34,6 +48,13 @@ USES_SHARED_WORKLOADS = True
 
 def teardown_workloads() -> None:
     pass
+
+# The runner image's stub directory, and where the stubs are in the repo.
+IMAGE_STUB_DIR = "/app/tests/"
+REPO_STUB_DIR = "benchmarking/locust/tests"
+# Set while the orchestrator loads a stub, so the stub skips its locust
+# imports and User class. The orchestrator image has no locust.
+NO_USERS_ENV = "LOCUST_NO_USERS"
 
 
 def control_plane_config(test: dict[str, Any]) -> dict[str, Any] | None:
@@ -43,11 +64,89 @@ def control_plane_config(test: dict[str, Any]) -> dict[str, Any] | None:
     return controlplane.config(test["controlPlane"])
 
 
+def validate_evaluations_shape(test: dict[str, Any]) -> None:
+    """Raises ValueError unless evaluations is a list of mappings with a name."""
+    name = test.get("name")
+    evaluations = test.get("evaluations", [])
+    if not isinstance(evaluations, list) or not all(
+        isinstance(e, dict) and isinstance(e.get("name"), str) and e["name"] for e in evaluations
+    ):
+        raise ValueError(f"locust test {name!r}: evaluations must be a list of mappings, each with a name")
+
+
+def stub_path(test: dict[str, Any]) -> str:
+    """The repo path of the test's stub. Raises ValueError unless `file`
+    has exactly one /app/tests/ entry."""
+    stubs = [f for f in str(test["file"]).split(",") if f.startswith(IMAGE_STUB_DIR)]
+    if len(stubs) != 1:
+        raise ValueError(
+            f"locust test {test.get('name')!r}: file needs one {IMAGE_STUB_DIR} entry, got {test['file']!r}"
+        )
+    return os.path.join(REPO_STUB_DIR, stubs[0].removeprefix(IMAGE_STUB_DIR))
+
+
+_OBSERVER_NAME_RE = re.compile(r"^[a-z0-9_]+$")
+_OBSERVER_ENTRY_KEYS = ("name", "type", "config")
+
+
+def validate_observers_shape(test: dict[str, Any]) -> None:
+    """Raises ValueError unless observers is a list of valid observer entries."""
+    name = test.get("name")
+    observers = test.get("observers")
+    if observers is None:
+        return
+    if not isinstance(observers, list):
+        raise ValueError(f"locust test {name!r}: 'observers' must be a list")
+
+    seen_names: set[str] = set()
+    allowed_keys = set(_OBSERVER_ENTRY_KEYS)
+    allowed_label = ", ".join(_OBSERVER_ENTRY_KEYS)
+    for idx, entry in enumerate(observers):
+        if not isinstance(entry, dict):
+            raise ValueError(
+                f"locust test {name!r}: observers[{idx}] must be a mapping"
+            )
+        unknown = sorted(set(entry) - allowed_keys, key=str)
+        if unknown:
+            raise ValueError(
+                f"locust test {name!r}: observers[{idx}] has unknown key {unknown[0]!r}; "
+                f"allowed keys are {allowed_label}"
+            )
+        obs_name = entry.get("name")
+        if not isinstance(obs_name, str) or not _OBSERVER_NAME_RE.fullmatch(obs_name):
+            raise ValueError(
+                f"locust test {name!r}: observers[{idx}].name must match "
+                f"{_OBSERVER_NAME_RE.pattern}; got {obs_name!r}"
+            )
+        if obs_name in seen_names:
+            raise ValueError(
+                f"locust test {name!r}: observers[{idx}].name {obs_name!r} is duplicated; "
+                "observer names must be unique"
+            )
+        seen_names.add(obs_name)
+        obs_type = entry.get("type")
+        if not isinstance(obs_type, str) or not obs_type:
+            raise ValueError(
+                f"locust test {name!r}: observers[{idx}].type must be a non-empty string"
+            )
+        if (
+            "config" in entry
+            and entry["config"] is not None
+            and not isinstance(entry["config"], dict)
+        ):
+            raise ValueError(
+                f"locust test {name!r}: observers[{idx}].config must be a mapping"
+            )
+
+
 def validate(test: dict[str, Any]) -> None:
     name = test.get("name")
     for field in ("file", "duration", "users"):
         if field not in test:
             raise ValueError(f"locust test {name!r} missing {field!r}")
+    validate_evaluations_shape(test)
+    validate_observers_shape(test)
+    stub_path(test)
     if "controlPlane" not in test:
         return
     try:
@@ -71,6 +170,41 @@ def pre_test(test: dict[str, Any]) -> None:
     if cfg is None:
         return
     controlplane.shape(cfg)
+
+
+def _stub_workloads(test: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    """The (name, config) pairs the test's stub returns. Runs from the repo
+    root of the branch under test, so the stub comes from that branch."""
+    path = stub_path(test)
+    spec = importlib.util.spec_from_file_location("locust_stub", path)
+    stub = importlib.util.module_from_spec(spec)
+    prev = os.environ.get(NO_USERS_ENV)
+    os.environ[NO_USERS_ENV] = "1"
+    try:
+        spec.loader.exec_module(stub)
+    except ImportError as e:
+        raise ValueError(f"{path} must load without locust when {NO_USERS_ENV}=1: {e}") from e
+    finally:
+        if prev is None:
+            del os.environ[NO_USERS_ENV]
+        else:
+            os.environ[NO_USERS_ENV] = prev
+    if not hasattr(stub, "workloads"):
+        raise ValueError(f"{path} does not define workloads(test)")
+    return list(stub.workloads(test))
+
+
+def check_workloads(test: dict[str, Any]) -> None:
+    """Load the test's stub and look up the workloads it names."""
+    try:
+        resolve(_stub_workloads(test))
+    except ValueError as e:
+        raise ValueError(f"locust test {test.get('name')!r}: {e}") from None
+
+
+def workloads(test: dict[str, Any]) -> None:
+    """Install the workloads the test's stub asks for."""
+    install_all(_stub_workloads(test))
 
 
 def job_tmpl(manifests_dir: str) -> str:

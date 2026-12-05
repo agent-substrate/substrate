@@ -21,12 +21,12 @@ import (
 // CSIDriverConfigSpec defines the desired state of CSIDriverConfig
 type CSIDriverConfigSpec struct {
 	// driverName is the standard CSI driver name (e.g. "hostpath.csi.k8s.io").
-	// Matches the StorageClass referenced in ActorTemplate volume definitions.
+	// Matches the driverName field on the CsiDriver resource.
 	//
 	// +required
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=63
-	// +kubebuilder:validation:Pattern=`^(substrate\.io/)?([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*)$`
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
 	DriverName string `json:"driverName"`
 
 	// controllerEndpoint is the gRPC endpoint for the CSI Controller service.

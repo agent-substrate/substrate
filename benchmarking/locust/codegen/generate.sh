@@ -14,16 +14,16 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Generates the Python gRPC clients the locust tests import into
-# benchmarking/locust/common. They are not checked in: protoc's Python output
-# puts the whole serialized descriptor on one line, so any two concurrent proto
-# changes conflict on it. The locust and nighthawk-ingress images run this
-# script at build time, and hack/verify/python-protos.sh runs it in CI.
+# Generates Python gRPC clients, by default into benchmarking/locust/common.
+# They are not checked in: protoc's Python output puts the whole serialized
+# descriptor on one line, so any two concurrent proto changes conflict on it.
+# The nighthawk-ingress image runs this script at build time, and
+# hack/verify/python-protos.sh runs it in CI.
 #
 # Usage: generate.sh [PROTO...]
 #
-# PROTO is a repo-relative .proto path; without arguments, every proto the
-# locust tests import is compiled. Set OUT_DIR to write somewhere other than
+# PROTO is a repo-relative .proto path; without arguments, ateapi.proto is
+# compiled. Set OUT_DIR to write somewhere other than
 # benchmarking/locust/common. Set PYTHON to an interpreter that already has
 # requirements.txt installed to skip the virtual environment, as the
 # Dockerfiles do.
@@ -37,7 +37,7 @@ CODEGEN_DIR="benchmarking/locust/codegen"
 OUT_DIR="${OUT_DIR:-benchmarking/locust/common}"
 
 if [[ $# -eq 0 ]]; then
-    set -- api/ateapi/v1/ateapi.proto internal/proto/glutton/glutton.proto
+    set -- api/ateapi/v1/ateapi.proto
 fi
 
 if [[ -z "${PYTHON:-}" ]]; then

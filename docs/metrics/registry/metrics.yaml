@@ -170,6 +170,16 @@ groups:
                 crashes because its worker is lost, or the operation is not in
                 this list. This is the default value.
 
+  - id: registry.ate.log
+    type: attribute_group
+    brief: Metadata of container log records.
+    attributes:
+      - id: ate.log.partial
+        stability: development
+        type: boolean
+        brief: Whether another chunk of the same log line follows.
+        note: Logs only. Set to true on non-final chunks and absent otherwise.
+
   - id: registry.ate.template
     type: attribute_group
     brief: >
@@ -244,6 +254,19 @@ groups:
               brief: >
                 The scheduler places no actor on the worker. It is not active,
                 or it has not reported an actor capacity yet.
+      - id: ate.worker.name
+        stability: development
+        type: string
+        brief: The name of the Worker. A Worker is named after the UID of its pod.
+        note: >
+          Only on the ate.worker.* resource instruments. It has one value for
+          each live worker, like k8s.node.name on the Kubernetes node metrics,
+          thus the series count follows the size of the fleet. A new pod is a
+          new Worker, so it starts new series. The OpenTelemetry SDK keeps
+          2000 series for each instrument by default and folds the rest into
+          one otel.metric.overflow series. A fleet of more than 2000 workers
+          must raise OTEL_GO_X_CARDINALITY_LIMIT on ateapi.
+        examples: [0b6c1f6e-6d0a-4c43-9a43-8f4a2b0e7d11]
 
   - id: registry.ate.sandbox
     type: attribute_group
@@ -285,6 +308,22 @@ groups:
           hosted actor's sandbox has no process left. A leaf left behind by an
           earlier activation of the same actor carries its count forward.
         examples: [0, 3]
+      - id: ate.actor.exited_container.name
+        stability: development
+        type: string
+        brief: >
+          The name of an actor container that exited while its sandbox stayed
+          up.
+        note: >
+          Logs only. It is only ever recorded beside actor identity, which no
+          metric may carry. ateworker-gvisor and ateworker-microvm set it on
+          the "Actor container exited" record. The record is not a line that
+          the container wrote, so it does not use ate.actor.container.name.
+          Select the record by this key. A container can write a top-level key
+          outside ate.* in its own lines, so it can write the same message and
+          a process.exit.code. ateworker removes each ate.* key that a
+          container writes, so only ateworker can write this key.
+        examples: ["counter"]
 
   - id: registry.ate.snapshot
     type: attribute_group
@@ -807,11 +846,55 @@ groups:
           code. On ate.imagecache.requests it holds the HTTP status of the
           registry.
         examples: ["ResourceExhausted", "404", "_OTHER"]
+      - id: process.exit.code
+        stability: development
+        type: int
+        brief: >
+          The exit code of the container named by
+          ate.actor.exited_container.name.
+        note: >
+          Logs only. ateworker-gvisor and ateworker-microvm set it on the
+          "Actor container exited" record. It is the value that the runtime
+          returned. Absent when the runtime gave no exit code.
+        examples: [0, 1, 137]
       - id: file.name
         stability: stable
         type: string
         brief: The name of one image in a snapshot.
         examples: [pages.img]
+      - id: k8s.node.name
+        stability: development
+        type: string
+        brief: >
+          The Kubernetes node of the worker pod that an ate.worker.* data point
+          describes. It is not the node of the component that sends it.
+        examples: [node-1]
+      - id: k8s.pod.name
+        stability: development
+        type: string
+        brief: >
+          The worker pod that an ate.worker.* data point describes. It is not
+          the pod of the component that sends it, which is on the resource.
+        note: >
+          The worker sends the same value as a resource attribute on its own
+          telemetry, thus the two join. A collector that copies resource
+          attributes into the labels of a series, such as
+          resource_to_telemetry_conversion, puts the ateapi pod on the same key.
+        examples: [pool-a-7c9d8]
+      - id: log.iostream
+        stability: development
+        brief: The container stream that produced the log record.
+        note: Logs only. Absent when stdout and stderr share a pipe.
+        type:
+          members:
+            - id: stdout
+              stability: development
+              value: stdout
+              brief: The container's standard output.
+            - id: stderr
+              stability: development
+              value: stderr
+              brief: The container's standard error.
       - id: rpc.method
         stability: stable
         type: string
@@ -954,6 +1037,225 @@ groups:
       - ref: ate.workerpool.name
         requirement_level: required
       - ref: ate.worker.state
+        requirement_level: required
+      - ref: ate.sandbox.class
+        requirement_level: required
+
+  - id: metric.ate.worker.cpu.capacity
+    type: metric
+    metric_name: ate.worker.cpu.capacity
+    instrument: updowncounter
+    unit: "{cpu}"
+    stability: development
+    brief: The CPU cores of a worker that actors can book.
+    note: >
+      The substrate form of k8s.node.cpu.allocatable. ateapi reads it with
+      a callback from WorkerStatus.capacity, one series for each worker. A
+      worker has this series only while the scheduler can place an actor on
+      it: it is active, its process registered, it has actor slots, and it
+      reported the resource.
+      Thus a draining worker, or one that just restarted, never reads as free
+      room. Divide ate.worker.cpu.allocated by this instrument for the utilization of
+      one worker. Each ateapi replica reports every worker; take the max by
+      ate.worker.name before you add workers together.
+      The unit is cores, not the millicores of the API.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [saturation]
+        code_anchor: cmd/ateapi/internal/controlapi/metrics.go
+        cuj: How much CPU can each worker in the pool still book?
+    attributes:
+      - ref: ate.worker.name
+        requirement_level: required
+      - ref: k8s.pod.name
+        requirement_level: required
+      - ref: k8s.node.name
+        requirement_level: required
+      - ref: ate.workerpool.namespace
+        requirement_level: required
+      - ref: ate.workerpool.name
+        requirement_level: required
+      - ref: ate.sandbox.class
+        requirement_level: required
+
+  - id: metric.ate.worker.cpu.allocated
+    type: metric
+    metric_name: ate.worker.cpu.allocated
+    instrument: updowncounter
+    unit: "{cpu}"
+    stability: development
+    brief: The CPU cores of a worker that its actors booked.
+    note: >
+      What the actors on a worker booked from WorkerStatus.allocated: their
+      limits plus the overhead of the runtime, not what they use. Every
+      worker has this series, at 0 when it holds nothing, so the ratio exists
+      and a worker that empties drops to 0 instead of leaving its last
+      bookings in the backend. It can exceed the capacity after the capacity
+      shrinks. Each ateapi replica reports every worker; take the max
+      by ate.worker.name before you add workers together.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [saturation]
+        code_anchor: cmd/ateapi/internal/controlapi/metrics.go
+        cuj: How much CPU can each worker in the pool still book?
+    attributes:
+      - ref: ate.worker.name
+        requirement_level: required
+      - ref: k8s.pod.name
+        requirement_level: required
+      - ref: k8s.node.name
+        requirement_level: required
+      - ref: ate.workerpool.namespace
+        requirement_level: required
+      - ref: ate.workerpool.name
+        requirement_level: required
+      - ref: ate.sandbox.class
+        requirement_level: required
+
+  - id: metric.ate.worker.memory.capacity
+    type: metric
+    metric_name: ate.worker.memory.capacity
+    instrument: updowncounter
+    unit: "By"
+    stability: development
+    brief: The memory of a worker that actors can book.
+    note: >
+      The substrate form of k8s.node.memory.allocatable. ateapi reads it with
+      a callback from WorkerStatus.capacity, one series for each worker. A
+      worker has this series only while the scheduler can place an actor on
+      it: it is active, its process registered, it has actor slots, and it
+      reported the resource.
+      Thus a draining worker, or one that just restarted, never reads as free
+      room. Divide ate.worker.memory.allocated by this instrument for the utilization of
+      one worker. Each ateapi replica reports every worker; take the max by
+      ate.worker.name before you add workers together.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [saturation]
+        code_anchor: cmd/ateapi/internal/controlapi/metrics.go
+        cuj: How much memory can each worker in the pool still book?
+    attributes:
+      - ref: ate.worker.name
+        requirement_level: required
+      - ref: k8s.pod.name
+        requirement_level: required
+      - ref: k8s.node.name
+        requirement_level: required
+      - ref: ate.workerpool.namespace
+        requirement_level: required
+      - ref: ate.workerpool.name
+        requirement_level: required
+      - ref: ate.sandbox.class
+        requirement_level: required
+
+  - id: metric.ate.worker.memory.allocated
+    type: metric
+    metric_name: ate.worker.memory.allocated
+    instrument: updowncounter
+    unit: "By"
+    stability: development
+    brief: The memory of a worker that its actors booked.
+    note: >
+      What the actors on a worker booked from WorkerStatus.allocated: their
+      limits plus the overhead of the runtime, not what they use. Every
+      worker has this series, at 0 when it holds nothing, so the ratio exists
+      and a worker that empties drops to 0 instead of leaving its last
+      bookings in the backend. It can exceed the capacity after the capacity
+      shrinks. Each ateapi replica reports every worker; take the max
+      by ate.worker.name before you add workers together.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [saturation]
+        code_anchor: cmd/ateapi/internal/controlapi/metrics.go
+        cuj: How much memory can each worker in the pool still book?
+    attributes:
+      - ref: ate.worker.name
+        requirement_level: required
+      - ref: k8s.pod.name
+        requirement_level: required
+      - ref: k8s.node.name
+        requirement_level: required
+      - ref: ate.workerpool.namespace
+        requirement_level: required
+      - ref: ate.workerpool.name
+        requirement_level: required
+      - ref: ate.sandbox.class
+        requirement_level: required
+
+  - id: metric.ate.worker.actor.capacity
+    type: metric
+    metric_name: ate.worker.actor.capacity
+    instrument: updowncounter
+    unit: "{actor}"
+    stability: development
+    brief: The number of actors that a worker can hold.
+    note: >
+      The substrate form of k8s.node.pod.allocatable. ateapi reads it with
+      a callback from WorkerStatus.capacity, one series for each worker. A
+      worker has this series only while the scheduler can place an actor on
+      it: it is active, its process registered, it has actor slots, and it
+      reported the resource.
+      Thus a draining worker, or one that just restarted, never reads as free
+      room. Divide ate.worker.actor.allocated by this instrument for the utilization of
+      one worker. Each ateapi replica reports every worker; take the max by
+      ate.worker.name before you add workers together.
+      The actor capacity is a safety limit, like the pod limit of a kubelet,
+      and not a target. CPU and memory are the better signals of a full worker.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [saturation]
+        code_anchor: cmd/ateapi/internal/controlapi/metrics.go
+        cuj: How many actors are in operation, and on which worker?
+    attributes:
+      - ref: ate.worker.name
+        requirement_level: required
+      - ref: k8s.pod.name
+        requirement_level: required
+      - ref: k8s.node.name
+        requirement_level: required
+      - ref: ate.workerpool.namespace
+        requirement_level: required
+      - ref: ate.workerpool.name
+        requirement_level: required
+      - ref: ate.sandbox.class
+        requirement_level: required
+
+  - id: metric.ate.worker.actor.allocated
+    type: metric
+    metric_name: ate.worker.actor.allocated
+    instrument: updowncounter
+    unit: "{actor}"
+    stability: development
+    brief: The number of actors assigned to a worker.
+    note: >
+      What the actors on a worker booked from WorkerStatus.allocated: their
+      limits plus the overhead of the runtime, not what they use. Every
+      worker has this series, at 0 when it holds nothing, so the ratio exists
+      and a worker that empties drops to 0 instead of leaving its last
+      bookings in the backend. It can exceed the capacity after the capacity
+      shrinks. Each ateapi replica reports every worker; take the max
+      by ate.worker.name before you add workers together.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [saturation]
+        code_anchor: cmd/ateapi/internal/controlapi/metrics.go
+        cuj: How many actors are in operation, and on which worker?
+    attributes:
+      - ref: ate.worker.name
+        requirement_level: required
+      - ref: k8s.pod.name
+        requirement_level: required
+      - ref: k8s.node.name
+        requirement_level: required
+      - ref: ate.workerpool.namespace
+        requirement_level: required
+      - ref: ate.workerpool.name
         requirement_level: required
       - ref: ate.sandbox.class
         requirement_level: required

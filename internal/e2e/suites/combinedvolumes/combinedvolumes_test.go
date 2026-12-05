@@ -41,7 +41,8 @@ import (
 	"go.ate.dev/substrate/internal/e2e"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 const (
@@ -155,35 +156,48 @@ func buildFixtureImage(t *testing.T, repo string) string {
 	return fmt.Sprintf("%s@%s", tag.Context().Name(), digest)
 }
 
-// storageClassOrEmpty returns the configured StorageClass if external volumes
-// are enabled and the cluster has the class, and "" if not. External volumes
-// are a preview feature and the CSI driver is optional, so either missing
-// drops the external volume from the template instead of failing every test
-// in the suite.
-func storageClassOrEmpty(ctx context.Context, t *testing.T, clients *e2e.Clients) string {
+// externalVolumeClassOrEmpty returns the configured ExternalVolumeClass if
+// external volumes are enabled and the class is registered, and "" if not.
+// External volumes are a preview feature and the CSI driver is optional, so
+// either missing drops the external volume from the template instead of
+// failing every test in the suite. The exception is a missing class with the
+// gate on when e2e.ExternalVolumeClassRequired (CI or
+// REQUIRE_EXTERNAL_VOLUME_CLASS): that fails the test, so the external-volume
+// cases cannot pass by skipping.
+func externalVolumeClassOrEmpty(ctx context.Context, t *testing.T, clients *e2e.Clients) string {
 	t.Helper()
 
-	if !preview.IsEnabled(preview.GateExternalVolumes) {
+	if !e2e.PreviewEnabled(preview.GateExternalVolumes) {
 		t.Logf("preview gate %q is not enabled; the external-volume cases will be skipped", preview.GateExternalVolumes)
 		return ""
 	}
-	if _, err := clients.K8s.StorageV1().StorageClasses().Get(ctx, e2e.StorageClass, metav1.GetOptions{}); err != nil {
-		t.Logf("StorageClass %q not found (%v); the external-volume case will be skipped", e2e.StorageClass, err)
-		return ""
+	if _, err := clients.SubstrateAPI.GetExternalVolumeClass(ctx, &ateapi.GetExternalVolumeClassRequest{
+		ExternalVolumeClass: &ateapi.ObjectRef{Name: e2e.ExternalVolumeClass},
+	}); err != nil {
+		if status.Code(err) == codes.NotFound {
+			if e2e.ExternalVolumeClassRequired() {
+				t.Fatalf("ExternalVolumeClass %q not found; register it with `go run ./cmd/ate-setup --kind setup csi nfs` (with ExternalVolumes enabled on ate-api-server) or pass --external-volume-class. This is fatal because CI or REQUIRE_EXTERNAL_VOLUME_CLASS is set", e2e.ExternalVolumeClass)
+			}
+			t.Logf("ExternalVolumeClass %q not found; the external-volume case will be skipped", e2e.ExternalVolumeClass)
+			return ""
+		}
+		t.Fatalf("GetExternalVolumeClass(%q): %v", e2e.ExternalVolumeClass, err)
 	}
-	return e2e.StorageClass
+	return e2e.ExternalVolumeClass
 }
 
 // createTemplate builds a probe ActorTemplate with the fixture attached as an
 // image volume, copying the resolved runtime from the shared probe template.
 // The template's name is suffixed per test run: it lives in the suite's
 // shared atespace, which outlives the per-test k8s namespace. A non-empty
-// storageClass adds the external volume.
-func createTemplate(ctx context.Context, t *testing.T, clients *e2e.Clients, ns *e2e.Namespace, fixtureImage, storageClass string) *ateapi.ActorTemplate {
+// externalVolumeClass adds the external volume.
+func createTemplate(ctx context.Context, t *testing.T, clients *e2e.Clients, ns *e2e.Namespace, fixtureImage, externalVolumeClass string) *ateapi.ActorTemplate {
 	t.Helper()
 
 	// The probe supplies this suite's container image and resolved runtime.
-	probeAtespace, _ := e2e.DeployProbe(t, "combinedvolumes")
+	// It runs as a non-root user, so the external-volume cases need atelet to
+	// give the volume the container's group.
+	probeAtespace, _ := e2e.DeployProbe(t, "combinedvolumes", e2e.WithProbeImageUser("nonroot:nonroot"))
 	src := e2e.SubstrateFixture{
 		Atespace:      probeAtespace,
 		Name:          probeName,
@@ -221,7 +235,7 @@ func createTemplate(ctx context.Context, t *testing.T, clients *e2e.Clients, ns 
 					Name:       "scratch",
 					DurableDir: &ateapi.DurableDirVolumeSource{},
 				})
-			if storageClass == "" {
+			if externalVolumeClass == "" {
 				return
 			}
 			tmpl.Containers[0].VolumeMounts = append(tmpl.Containers[0].VolumeMounts,
@@ -230,8 +244,8 @@ func createTemplate(ctx context.Context, t *testing.T, clients *e2e.Clients, ns 
 			tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{
 				Name: extVolume,
 				External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-					CapacityBytes:    extCapacity,
-					StorageClassName: storageClass,
+					CapacityBytes:       extCapacity,
+					ExternalVolumeClass: &ateapi.ObjectRef{Name: externalVolumeClass},
 				}},
 			})
 		},
@@ -358,8 +372,8 @@ func TestCombinedVolumes(t *testing.T) {
 
 	fixtureImage := buildFixtureImage(t, repo)
 	t.Logf("fixture image: %s", fixtureImage)
-	storageClass := storageClassOrEmpty(ctx, t, clients)
-	tmpl := createTemplate(ctx, t, clients, ns, fixtureImage, storageClass)
+	externalVolumeClass := externalVolumeClassOrEmpty(ctx, t, clients)
+	tmpl := createTemplate(ctx, t, clients, ns, fixtureImage, externalVolumeClass)
 
 	actorRef := resources.ActorRef{Atespace: atespace, Name: "cv-" + ns.Name}
 	if _, err := clients.SubstrateAPI.CreateActor(ctx, &ateapi.CreateActorRequest{
@@ -392,8 +406,8 @@ func TestCombinedVolumes(t *testing.T) {
 	requireExternalVolume := func(t *testing.T) {
 		t.Helper()
 		e2e.RequirePreview(t, preview.GateExternalVolumes)
-		if storageClass == "" {
-			t.Skipf("StorageClass %q is not installed", e2e.StorageClass)
+		if externalVolumeClass == "" {
+			t.Skipf("ExternalVolumeClass %q is not registered", e2e.ExternalVolumeClass)
 		}
 	}
 
@@ -424,6 +438,27 @@ func TestCombinedVolumes(t *testing.T) {
 	t.Run("SameExternalVolumeAtTwoPathsSharesWrites", func(t *testing.T) {
 		requireExternalVolume(t)
 		requireSharedWrite(ctx, t, router, actorRef, extPathA+"/multi.txt", extPathB+"/multi.txt")
+	})
+
+	// The provisioned volume is recorded as an ExternalVolume in the actor's
+	// atespace, under the name the actor's status carries.
+	t.Run("ExternalVolumeRecorded", func(t *testing.T) {
+		requireExternalVolume(t)
+		actor, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{Actor: actorRef.ToObjectRef()})
+		if err != nil {
+			t.Fatalf("GetActor: %v", err)
+		}
+		volumes := actor.GetStatus().GetExternalVolumes()
+		if len(volumes) != 1 || volumes[0].GetExternalVolume().GetName() == "" {
+			t.Fatalf("status.externalVolumes = %v, want one volume naming its ExternalVolume", volumes)
+		}
+		record, err := clients.SubstrateAPI.GetExternalVolume(ctx, &ateapi.GetExternalVolumeRequest{ExternalVolume: volumes[0].GetExternalVolume()})
+		if err != nil {
+			t.Fatalf("GetExternalVolume(%s): %v", volumes[0].GetExternalVolume(), err)
+		}
+		if csi := record.GetStatus().GetCsi(); csi.GetVolumeId() == "" || csi.GetDriverName() == "" {
+			t.Errorf("ExternalVolume status.csi = %v, want the provisioned volume's ID and driver", csi)
+		}
 	})
 
 	t.Run("SurvivesSuspendResume", func(t *testing.T) {
@@ -461,7 +496,7 @@ func TestCombinedVolumes(t *testing.T) {
 		// Written after the suspend above, so it is in no snapshot the revert
 		// can return the actor to.
 		requireWrite(ctx, t, router, actorRef, scratchPathA+"/"+postSnapshotName)
-		if storageClass != "" {
+		if externalVolumeClass != "" {
 			requireWrite(ctx, t, router, actorRef, extPathA+"/"+postSnapshotName)
 		}
 

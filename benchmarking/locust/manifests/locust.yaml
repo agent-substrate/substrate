@@ -12,14 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# The pod runs three containers sharing the network namespace:
+# The pod runs two containers sharing the network namespace:
 #   * locust-master: Python locust master, serves --class-picker UI on :8089
-#     and accepts worker connections on :5557. Aggregates stats from both
-#     workers and exposes them at /metrics on :8000.
-#   * locust-python-worker: Python locust worker for the non-glutton tests.
-#     LOCUST_NO_GLUTTON_USER=1 prevents tests/glutton.py from declaring the
-#     stub User on this worker so GluttonUser spawns are owned exclusively
-#     by the boomer container.
+#     and accepts worker connections on :5557. Aggregates stats from its
+#     workers.
 #   * boomer-worker: Go re-implementation of GluttonUser and DurdirUser. Connects to the
 #     master at localhost:5557 via the locust worker ZMQ protocol; exposes
 #     its own per-worker diagnostics at /metrics on :8001 (aggregate stats
@@ -40,9 +36,6 @@ spec:
     metadata:
       labels:
         app: locust
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: "8000"
     spec:
       containers:
       - name: locust-master
@@ -64,9 +57,6 @@ spec:
         - name: LOCUST_AGENTSESSION_SCRIPT_FILE
           value: "${AGENTSESSION_SCRIPT_FILE}"
         ports:
-        - name: prometheus
-          containerPort: 8000
-          protocol: TCP
         - name: web
           containerPort: 8089
           protocol: TCP
@@ -84,41 +74,6 @@ spec:
           requests:
             cpu: "500m"
             memory: "512Mi"
-      # Python and boomer workers do not play nicely together, leaving this in for reference.
-      # - name: locust-python-worker
-      #   image: ${LOCUST_IMAGE}
-      #   imagePullPolicy: ${LOCUST_IMAGE_PULL_POLICY}
-      #   args:
-      #   - "-m"
-      #   - "locust"
-      #   - "-f"
-      #   - "/app/tests"
-      #   - "--worker"
-      #   # Literal IPv4, not "localhost". The master binds 0.0.0.0:5557, which
-      #   # is IPv4-only; locust sets ZMQ_IPV6 on the worker socket whenever the
-      #   # master host resolves to anything AF_INET6, and the pod's /etc/hosts
-      #   # maps localhost to ::1 as well as 127.0.0.1. The worker would then
-      #   # dial [::1]:5557 and retry forever against a silent master.
-      #   - "--master-host=127.0.0.1"
-      #   env:
-      #   - name: OTEL_EXPORTER_OTLP_ENDPOINT
-      #     value: http://opentelemetry-collector.gke-managed-otel.svc.cluster.local:4317
-      #   # Skips the GluttonUser stub declaration so the master never assigns
-      #   # GluttonUser spawns to this worker — boomer owns that class.
-      #   - name: LOCUST_NO_GLUTTON_USER
-      #     value: "1"
-      #   volumeMounts:
-      #   - name: servicedns-ca
-      #     mountPath: /run/servicedns-ca
-      #     readOnly: true
-      #   - name: podidentity
-      #     mountPath: /run/podidentity.podcert.ate.dev
-      #     readOnly: true
-      #   resources:
-      #     requests:
-      #       cpu: "500m"
-      #       memory: "512Mi"
-
       - name: boomer-worker
         # Same image as the master/worker — the boomer-worker Go binary is
         # baked in at /app/boomer-worker by benchmarking/locust/Dockerfile.
@@ -200,10 +155,6 @@ spec:
     protocol: TCP
     port: 8089
     targetPort: 8089
-  - name: prometheus
-    protocol: TCP
-    port: 8000
-    targetPort: 8000
   - name: boomer-prom
     protocol: TCP
     port: 8001
