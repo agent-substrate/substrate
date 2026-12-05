@@ -14,8 +14,10 @@
 # limitations under the License.
 
 # Sets a 16 MiB read ahead (read_ahead_kb=16384) on every NFS backing device
-# (0:*) on the node. Each actor resume creates a new NFS mount with the kernel
-# default of 128 KiB, so this loop rechecks every 0.1 s using shell builtins.
+# (0:*) on the node. Other filesystems with an anonymous device, such as FUSE,
+# get it too. Each actor resume creates a new NFS mount with the kernel default
+# of 128 KiB, so this loop rechecks every 0.1 s using shell builtins. It uses
+# about 1 millicore per node.
 
 set -eu
 
@@ -26,7 +28,12 @@ while true; do
     [ -f "${f}" ] || continue
     cur=""
     if read -r cur < "${f}" 2>/dev/null && [ "${cur}" != "${target}" ]; then
-      printf '%s\n' "${target}" > "${f}" 2>/dev/null || true
+      # A mount can go away between the read and the write. Fail only if
+      # the device is still there.
+      if ! printf '%s\n' "${target}" > "${f}" && [ -e "${f}" ]; then
+        echo "failed to set ${f} to ${target}" >&2
+        exit 1
+      fi
     fi
   done
   sleep 0.1

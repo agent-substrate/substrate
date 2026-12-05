@@ -56,7 +56,9 @@ many free volumes as the most actors you run.
 ## 3. Install the Filestore CSI driver
 
 Substrate needs its own copy of the driver. Turn off the GKE Filestore add-on,
-then install the driver's Substrate overlay:
+then install the driver's Substrate overlay. Turning off the add-on removes the
+managed Filestore driver for the whole cluster, so use a cluster made for these
+benchmarks:
 
 ```bash
 gcloud container clusters update "${CLUSTER}" --location "${ZONE}" --project "${PROJECT_ID}" \
@@ -64,9 +66,16 @@ gcloud container clusters update "${CLUSTER}" --location "${ZONE}" --project "${
 git clone https://github.com/kubernetes-sigs/gcp-filestore-csi-driver.git /tmp/gcp-filestore-csi-driver
 /tmp/gcp-filestore-csi-driver/deploy/kubernetes/overlays/substrate/deploy.sh --project-id "${PROJECT_ID}"
 kubectl get pods -n gcp-filestore-csi-driver
+git -C /tmp/gcp-filestore-csi-driver rev-parse HEAD
+kubectl get deployment gcp-filestore-csi-controller -n gcp-filestore-csi-driver \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="gcp-filestore-driver")].image}'
 ```
 
-All pods should be `Running`. The overlay's
+All pods should be `Running`. Save the commit and the driver image with your
+results, so a change in the numbers can be traced to a driver update. The
+reference results used driver image
+`gcr.io/gke-release/gcp-filestore-csi-driver@sha256:e9d0230db57ed958cd0c4d79d68ce195debbd7ec39bef93f5d20fa6341803874`.
+The overlay's
 [README](https://github.com/kubernetes-sigs/gcp-filestore-csi-driver/tree/master/deploy/kubernetes/overlays/substrate)
 explains the service account and the `CSIDriverConfig` it creates.
 
