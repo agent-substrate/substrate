@@ -21,17 +21,22 @@ import (
 	"testing"
 
 	"go.ate.dev/substrate/cmd/ateapi/internal/apiauthn"
+	"go.ate.dev/substrate/internal/oidcjwt"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestNew_RequiresPreviewGates(t *testing.T) {
 	cfg := Config{
-		Authn: apiauthn.ServerConfig{JWTProviders: []apiauthn.JWTProvider{{
-			Name:   "test",
-			Issuer: "https://issuer.test",
-			Verify: func(context.Context, string) (string, error) {
-				return "", errors.New("unused")
-			},
-		}}},
+		Authn: apiauthn.ServerConfig{
+			JWTProviders: []apiauthn.JWTProvider{{
+				Name:   "test",
+				Issuer: "https://issuer.test",
+				Verify: func(context.Context, string) (*oidcjwt.Claims, error) {
+					return nil, errors.New("unused")
+				},
+			}},
+			TokenReviewer: apiauthn.NewTokenReviewer(fake.NewClientset().AuthenticationV1().TokenReviews(), "https://issuer.test"),
+		},
 	}
 	_, err := New(t.Context(), t.Context(), cfg)
 	if err == nil || !strings.Contains(err.Error(), "PreviewGates") {
