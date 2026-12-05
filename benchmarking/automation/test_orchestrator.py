@@ -22,6 +22,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from unittest import mock
 
@@ -76,6 +77,16 @@ class ParseArgsTest(unittest.TestCase):
         for name in ("substrate_dir", "env_file", "tests", "manifests_dir", "junit_output"):
             self.assertTrue(os.path.isabs(getattr(args, name)), name)
         self.assertTrue(os.path.isabs(self.parse("--repo", "r").target_cluster_dir))
+
+    def test_context_and_alarm_bells_flags(self):
+        args = self.parse(
+            "--repo", "r",
+            "--context", "BuildPrep",
+            "--alarm-bells", "./my_bells.py",
+            "--alarm-bells", "pkg.bells",
+        )
+        self.assertEqual(args.context, "BuildPrep")
+        self.assertEqual(args.alarm_bells, [os.path.abspath("./my_bells.py"), "pkg.bells"])
 
 
 ENV = (
@@ -641,6 +652,8 @@ class NighthawkEgressTest(unittest.TestCase):
                     env_file=None,
                     manifests_dir=tmp,
                     junit_output=None,
+                    context=None,
+                    alarm_bells=[],
                 )
                 ttype = orchestrator.TYPES[entry["type"]]
                 with (
@@ -664,7 +677,7 @@ class NighthawkEgressTest(unittest.TestCase):
                     mock.patch("orchestrator.sweep_all_workloads", return_value=[]),
                     mock.patch("orchestrator.deploy_substrate"),
                     mock.patch("orchestrator.teardown_substrate"),
-                    mock.patch("orchestrator.run_test", return_value="complete"),
+                    mock.patch("orchestrator.run_test", return_value=("complete", None)),
                     mock.patch("workloads.deploy_sh.install") as deploy_workloads,
                     mock.patch.object(ttype, "build_image", return_value="img"),
                     mock.patch.object(ttype, "pre_test"),
@@ -1001,7 +1014,7 @@ class CheckWorkloadsTest(unittest.TestCase):
                 yaml.safe_dump({"tests": [entry]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
                                       dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
-                                      junit_output=None)
+                                      junit_output=None, context=None, alarm_bells=[])
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
                 mock.patch("orchestrator.check_env_files"),
@@ -1057,7 +1070,7 @@ class TeardownFailureTest(unittest.TestCase):
                 yaml.safe_dump({"tests": [entry("first"), entry("second")]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
                                       dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
-                                      junit_output=os.path.join(tmp, "junit.xml"))
+                                      junit_output=os.path.join(tmp, "junit.xml"), context=None, alarm_bells=[])
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
                 mock.patch("orchestrator.wait_for_docker"),
@@ -1072,7 +1085,7 @@ class TeardownFailureTest(unittest.TestCase):
                 mock.patch("orchestrator.sweep_all_workloads", side_effect=sweeps, return_value=[]),
                 mock.patch("orchestrator.deploy_substrate"),
                 mock.patch("orchestrator.teardown_substrate"),
-                mock.patch("orchestrator.run_test", return_value="complete") as run_test,
+                mock.patch("orchestrator.run_test", return_value=("complete", None)) as run_test,
                 mock.patch("orchestrator.write_junit_xml") as junit,
                 mock.patch("workloads.deploy_sh.install"),
                 mock.patch.object(nighthawk_ingress, "build_image", return_value="img"),
@@ -1156,7 +1169,7 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
                 yaml.safe_dump({"tests": [entry]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
                                       dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
-                                      junit_output=os.path.join(tmp, "junit.xml"))
+                                      junit_output=os.path.join(tmp, "junit.xml"), context=None, alarm_bells=[])
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
                 mock.patch("orchestrator.wait_for_docker"),
@@ -1172,7 +1185,7 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
                 mock.patch("orchestrator.deploy_substrate"),
                 mock.patch("orchestrator.teardown_test_workloads", order.teardown_test_workloads),
                 mock.patch("orchestrator.teardown_substrate", order.teardown_substrate),
-                mock.patch("orchestrator.run_test", return_value=run_status),
+                mock.patch("orchestrator.run_test", return_value=(run_status, None)),
                 mock.patch("orchestrator.write_junit_xml") as junit,
                 mock.patch("workloads.deploy_sh.install"),
                 mock.patch.object(ttype, "build_image", return_value="img"),
@@ -1211,6 +1224,369 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
              "uninstall", "teardown_test_workloads", "teardown_substrate"],
         )
 
+
+class AlertingIntegrationTest(unittest.TestCase):
+    def test_run_test_reads_and_deletes_configmap_for_locust_only(self):
+        fake = mock.Mock(job_tmpl=mock.Mock(return_value="t"), job_subs=mock.Mock(return_value={}))
+        locust_test = {"name": "n", "type": "locust", "duration": "1m", "flags": []}
+        events: list[str] = []
+
+        def fake_read_cm(name):
+            events.append(f"read_cm:{name}")
+            return {"locust_exit_code": 0, "stats_generated": True, "alerts": []}
+
+        def fake_run_no_check(cmd):
+            if cmd[:3] == ["kubectl", "delete", "job"]:
+                events.append(f"del_job:{cmd[3]}")
+            elif cmd[:3] == ["kubectl", "delete", "configmap"]:
+                if "-l" in cmd:
+                    events.append("sweep_cm")
+                else:
+                    events.append(f"del_cm:{cmd[3]}")
+
+        with mock.patch.dict(orchestrator.TYPES, {"locust": fake}), \
+             mock.patch.dict(os.environ, CLUSTER_ENV, clear=True), \
+             mock.patch.object(orchestrator, "job_name", return_value="job-1"), \
+             mock.patch.object(orchestrator, "render_template", return_value="manifest"), \
+             mock.patch.object(orchestrator, "wait_for_no_active_runners", side_effect=lambda: events.append("wait_idle")), \
+             mock.patch.object(orchestrator.subprocess, "run"), \
+             mock.patch.object(orchestrator, "wait_for_job", return_value="complete"), \
+             mock.patch.object(orchestrator, "run_no_check", side_effect=fake_run_no_check), \
+             mock.patch.object(orchestrator, "read_status_configmap", side_effect=fake_read_cm):
+            status, data = orchestrator.run_test(locust_test, "img", "dest", "abcdef0", 1700000000)
+
+        self.assertEqual(status, "complete")
+        self.assertEqual(data, {"locust_exit_code": 0, "stats_generated": True, "alerts": []})
+        self.assertEqual(events, ["wait_idle", "sweep_cm", "read_cm:job-1", "del_job:job-1", "del_cm:job-1"])
+
+        # Cleanup runs in finally even when wait_for_job raises.
+        events.clear()
+        with mock.patch.dict(orchestrator.TYPES, {"locust": fake}), \
+             mock.patch.dict(os.environ, CLUSTER_ENV, clear=True), \
+             mock.patch.object(orchestrator, "job_name", return_value="job-2"), \
+             mock.patch.object(orchestrator, "render_template", return_value="manifest"), \
+             mock.patch.object(orchestrator, "wait_for_no_active_runners", side_effect=lambda: events.append("wait_idle")), \
+             mock.patch.object(orchestrator.subprocess, "run"), \
+             mock.patch.object(orchestrator, "wait_for_job", side_effect=RuntimeError("boom")), \
+             mock.patch.object(orchestrator, "run_no_check", side_effect=fake_run_no_check), \
+             self.assertRaises(RuntimeError):
+            orchestrator.run_test(locust_test, "img", "dest", "abcdef0", 1700000000)
+        self.assertEqual(events, ["wait_idle", "sweep_cm", "del_job:job-2", "del_cm:job-2"])
+
+        # Non-locust test types skip ConfigMap sweep, reads, and deletes.
+        events.clear()
+        nh_test = {"name": "nh", "type": "nighthawk-ingress", "duration": "1m"}
+        with mock.patch.dict(orchestrator.TYPES, {"nighthawk-ingress": fake}), \
+             mock.patch.dict(os.environ, CLUSTER_ENV, clear=True), \
+             mock.patch.object(orchestrator, "job_name", return_value="job-3"), \
+             mock.patch.object(orchestrator, "render_template", return_value="manifest"), \
+             mock.patch.object(orchestrator, "wait_for_no_active_runners", side_effect=lambda: events.append("wait_idle")), \
+             mock.patch.object(orchestrator.subprocess, "run"), \
+             mock.patch.object(orchestrator, "wait_for_job", return_value="complete"), \
+             mock.patch.object(orchestrator, "run_no_check", side_effect=fake_run_no_check), \
+             mock.patch.object(orchestrator, "read_status_configmap") as read_cm:
+            status, data = orchestrator.run_test(nh_test, "img", "dest", "abcdef0", 1700000000)
+        self.assertEqual((status, data), ("complete", None))
+        read_cm.assert_not_called()
+        self.assertEqual(events, ["wait_idle", "del_job:job-3"])
+
+    def _run_main(
+        self,
+        status_data=None,
+        context=None,
+        entries=None,
+        run_test_side_effect=None,
+    ):
+        if entries is None:
+            entries = [{
+                "name": "t1",
+                "type": "locust",
+                "targetCluster": "dev",
+                "file": "/app/tests/glutton.py",
+                "duration": "1m",
+                "users": 1,
+            }]
+        order: list[str] = []
+        with tempfile.TemporaryDirectory() as tmp:
+            tests_path = os.path.join(tmp, "tests.yaml")
+            junit_path = os.path.join(tmp, "junit.xml")
+            with open(tests_path, "w") as f:
+                yaml.safe_dump({"tests": entries}, f)
+            args = argparse.Namespace(
+                tests=tests_path,
+                test_name=None,
+                branch="b",
+                repo="r",
+                substrate_dir=None,
+                dest="gs://b/p",
+                target_cluster_dir=tmp,
+                env_file=None,
+                manifests_dir=tmp,
+                junit_output=junit_path,
+                context=context,
+                alarm_bells=[],
+            )
+            orig_dispatch = orchestrator.dispatch_alerts
+
+            def tracked_dispatch(*a, **kw):
+                order.append("dispatch")
+                return orig_dispatch(*a, **kw)
+
+            run_test_kwargs = (
+                {"side_effect": run_test_side_effect}
+                if run_test_side_effect is not None
+                else {"return_value": ("complete", status_data)}
+            )
+            out = io.StringIO()
+            with (
+                mock.patch("orchestrator.os.chdir"),
+                mock.patch.multiple(
+                    "orchestrator",
+                    parse_args=mock.Mock(return_value=args),
+                    wait_for_docker=mock.DEFAULT,
+                    run=mock.DEFAULT,
+                    run_no_check=mock.DEFAULT,
+                    build_tag=mock.DEFAULT,
+                    check_env_files=mock.DEFAULT,
+                    apply_env_file=mock.DEFAULT,
+                    clear_env_file=mock.DEFAULT,
+                    gcloud_setup_for_target_cluster=mock.DEFAULT,
+                    sweep_all_workloads=mock.Mock(return_value=[]),
+                    deploy_substrate=mock.DEFAULT,
+                ),
+                mock.patch.dict(os.environ),
+                mock.patch.dict(orchestrator._ORIG_ENV),
+                mock.patch("orchestrator.teardown_test_workloads", side_effect=lambda *_: order.append("teardown_wl") or []),
+                mock.patch("orchestrator.teardown_substrate", side_effect=lambda *_: order.append("teardown_sub")),
+                mock.patch("orchestrator.run_test", **run_test_kwargs),
+                mock.patch("orchestrator.dispatch_alerts", side_effect=tracked_dispatch),
+                mock.patch.object(locust, "check_workloads"),
+                mock.patch.object(locust, "build_image", return_value="img"),
+                mock.patch.object(locust, "pre_test"),
+                mock.patch.object(locust, "workloads"),
+                mock.patch.object(locust, "uninstall_workloads"),
+                contextlib.redirect_stdout(out),
+                self.assertRaises(SystemExit) as exit_,
+            ):
+                orchestrator.main()
+            xml_text = Path(junit_path).read_text() if Path(junit_path).exists() else ""
+        return exit_.exception.code, xml_text, order, out.getvalue()
+
+    def test_main_alert_dispatch_contexts_and_teardown_order(self):
+        fired_specific = {
+            "alerts": [{
+                "evaluation": "ev",
+                "condition": "c1",
+                "status": "fail",
+                "action": "exit_err",
+                "message": "ratio=0.5 > 0.01",
+                "contexts": ["Nightly"],
+                "config": {},
+            }],
+        }
+        # Matching context fails and writes failure to JUnit after teardown.
+        code, xml_text, order, _ = self._run_main(fired_specific, context="Nightly")
+        self.assertEqual(code, 1)
+        failure = ET.fromstring(xml_text).find("./testcase/failure")
+        self.assertIsNotNone(failure)
+        self.assertIn("ratio=0.5 > 0.01", failure.attrib["message"])
+        # Sweep teardown runs once before test, then post-test teardown runs before dispatch.
+        self.assertEqual(order[-3:], ["teardown_wl", "teardown_sub", "dispatch"])
+
+        # Unmatched context passes.
+        code, xml_text, _, _ = self._run_main(fired_specific, context="BuildPrep")
+        self.assertEqual(code, 0)
+        self.assertIsNone(ET.fromstring(xml_text).find("./testcase/failure"))
+
+        # Wildcard context matches omitted --context.
+        fired_wild = {
+            "alerts": [{
+                "evaluation": "ev",
+                "condition": "c1",
+                "status": "fail",
+                "action": "exit_err",
+                "message": "boom",
+                "contexts": ["*"],
+                "config": {},
+            }],
+        }
+        code, _, _, _ = self._run_main(fired_wild, context=None)
+        self.assertEqual(code, 1)
+
+        # Missing ConfigMap on completed locust job fails loudly.
+        code, xml_text, _, _ = self._run_main(None, context=None)
+        self.assertEqual(code, 1)
+        failure = ET.fromstring(xml_text).find("./testcase/failure")
+        self.assertIn("results ConfigMap", failure.attrib["message"])
+
+    def test_log_alert_validation_warnings_logs_without_raising(self):
+        tests = [{
+            "name": "t1",
+            "evaluations": [{
+                "name": "e",
+                "conditions": [{
+                    "name": "c",
+                    "alerts": [{"action": "nope"}, {"action": "exit_err"}],
+                }],
+            }],
+        }]
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            orchestrator.log_alert_validation_warnings(tests, {"exit_err": object()})
+        self.assertIn("unregistered action 'nope'", out.getvalue())
+
+    def test_read_status_configmap_handles_valid_and_malformed_inputs(self):
+        def cp(rc, stdout="", stderr=""):
+            return subprocess.CompletedProcess(args=[], returncode=rc, stdout=stdout, stderr=stderr)
+
+        with mock.patch("orchestrator.subprocess.run", return_value=cp(0, json.dumps({
+            "data": {"status.json": json.dumps({"alerts": [], "stats_generated": True})}
+        }))):
+            self.assertEqual(
+                orchestrator.read_status_configmap("cm-ok"),
+                {"alerts": [], "stats_generated": True},
+            )
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            with mock.patch("orchestrator.subprocess.run", return_value=cp(1, stderr="not found")):
+                self.assertIsNone(orchestrator.read_status_configmap("cm-missing"))
+            with mock.patch("orchestrator.subprocess.run", return_value=cp(0, json.dumps({"data": {}}))):
+                self.assertIsNone(orchestrator.read_status_configmap("cm-no-key"))
+            with mock.patch("orchestrator.subprocess.run", return_value=cp(0, json.dumps({
+                "data": {"status.json": "[]"}
+            }))):
+                self.assertIsNone(orchestrator.read_status_configmap("cm-list"))
+            with mock.patch("orchestrator.subprocess.run", return_value=cp(0, json.dumps({
+                "data": {"status.json": "{bad"}
+            }))), self.assertRaises(json.JSONDecodeError):
+                orchestrator.read_status_configmap("cm-bad-json")
+
+    def test_main_multi_test_continues_after_alert_failure_and_prints_summary_details(self):
+        entries = [
+            {
+                "name": "t1",
+                "type": "locust",
+                "targetCluster": "dev",
+                "file": "/app/tests/glutton.py",
+                "duration": "1m",
+                "users": 1,
+            },
+            {
+                "name": "t2",
+                "type": "locust",
+                "targetCluster": "dev",
+                "file": "/app/tests/glutton.py",
+                "duration": "1m",
+                "users": 1,
+            },
+        ]
+        fired = {
+            "alerts": [{
+                "evaluation": "ev",
+                "condition": "c1",
+                "status": "fail",
+                "action": "exit_err",
+                "message": "t1 boom",
+                "contexts": ["*"],
+                "config": {},
+            }],
+        }
+        code, xml_text, _, summary = self._run_main(
+            entries=entries,
+            run_test_side_effect=[("complete", fired), ("complete", {"alerts": []})],
+        )
+        root = ET.fromstring(xml_text)
+
+        self.assertEqual(code, 1)
+        self.assertIn("t1: alert-failed", summary)
+        self.assertIn("Alerts failed: ev/c1 (exit_err): t1 boom", summary)
+        self.assertIn("t2: complete", summary)
+        cases = {tc.attrib["name"]: tc for tc in root.findall("./testcase")}
+        self.assertEqual(set(cases), {"t1", "t2"})
+        self.assertIsNotNone(cases["t1"].find("failure"))
+        self.assertIsNone(cases["t2"].find("failure"))
+
+    def test_evaluation_error_fails_only_when_test_has_matching_alert(self):
+        def entry_with_alerts(alerts):
+            return [{
+                "name": "t1",
+                "type": "locust",
+                "targetCluster": "dev",
+                "file": "/app/tests/glutton.py",
+                "duration": "1m",
+                "users": 1,
+                "evaluations": [{
+                    "name": "ev",
+                    "conditions": [{"name": "c", "cel": "true", "alerts": alerts}],
+                }],
+            }]
+
+        err_status = {"alerts": [], "evaluation_error": "config: bad cel"}
+
+        # Matching named context fails with evaluation-error.
+        code, xml_text, _, out = self._run_main(
+            status_data=err_status,
+            context="BuildPrep",
+            entries=entry_with_alerts([{"action": "exit_err", "message": "m", "contexts": ["BuildPrep"]}]),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("t1: evaluation-error", out)
+        self.assertIn("Evaluation error: config: bad cel", out)
+        self.assertIn("Evaluation error: config: bad cel", ET.fromstring(xml_text).find("./testcase/failure").attrib["message"])
+
+        # Default omitted contexts (["*"]) also matches when --context is omitted.
+        code, _, _, out = self._run_main(
+            status_data=err_status,
+            context=None,
+            entries=entry_with_alerts([{"action": "exit_err", "message": "m"}]),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("t1: evaluation-error", out)
+
+        # Alerts only for another context stay warning-only and exit 0.
+        code, xml_text, _, out = self._run_main(
+            status_data=err_status,
+            context="BuildPrep",
+            entries=entry_with_alerts([{"action": "exit_err", "message": "m", "contexts": ["Nightly"]}]),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("Warning: evaluations failed to run for t1: config: bad cel", out)
+        self.assertIn("t1: complete", out)
+        self.assertIsNone(ET.fromstring(xml_text).find("./testcase/failure"))
+
+        # Passive evaluation with no alerts stays warning-only and exit 0.
+        code, xml_text, _, out = self._run_main(
+            status_data=err_status,
+            context=None,
+            entries=entry_with_alerts([]),
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("Warning: evaluations failed to run for t1: config: bad cel", out)
+        self.assertIsNone(ET.fromstring(xml_text).find("./testcase/failure"))
+
+        # Malformed alert shapes fail closed with evaluation-error.
+        malformed_cases = [
+            ("scalar contexts Nightly", [{"action": "exit_err", "message": "m", "contexts": "Nightly"}]),
+            ("scalar contexts *", [{"action": "exit_err", "message": "m", "contexts": "*"}]),
+            ("mapping alerts", {"action": "exit_err", "message": "m"}),
+            ("empty contexts list", [{"action": "exit_err", "message": "m", "contexts": []}]),
+            ("empty context string", [{"action": "exit_err", "message": "m", "contexts": [""]}]),
+            ("whitespace-padded context", [{"action": "exit_err", "message": "m", "contexts": [" Nightly"]}]),
+        ]
+        for label, alerts_cfg in malformed_cases:
+            with self.subTest(label=label):
+                code, xml_text, _, out = self._run_main(
+                    status_data=err_status,
+                    context="Nightly",
+                    entries=entry_with_alerts(alerts_cfg),
+                )
+                self.assertEqual(code, 1)
+                self.assertIn("t1: evaluation-error", out)
+                self.assertIn("Evaluation error: config: bad cel", out)
+                self.assertIn(
+                    "Evaluation error: config: bad cel",
+                    ET.fromstring(xml_text).find("./testcase/failure").attrib["message"],
+                )
 
 if __name__ == "__main__":
     unittest.main()

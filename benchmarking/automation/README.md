@@ -52,8 +52,9 @@ To run the cold resume tests from your workstation instead, see
    `hack/setup-e2e-egress-tls-kind.sh`, and deploys `nighthawk-server` and
    the `nighthawk/tester` actor. The teardown after each test deletes them.
 6. For each test in `tests.yaml`, or only those named by `--test-name`:
-   - Submits a Job using the just-built image for the test's type
-     (`runner-job.yaml.tmpl` for locust,
+   - For `locust` tests, deletes leftover `app=substrate-benchmark-runner`
+     ConfigMaps before submitting the Job. Submits a Job using the just-built
+     image for the test's type (`runner-job.yaml.tmpl` for locust,
      `nighthawk-ingress-runner-job.yaml.tmpl` for nighthawk-ingress,
      `nighthawk-egress-runner-job.yaml.tmpl` for nighthawk-egress).
      Every Job gets `--run-ts`, one timestamp for the whole invocation,
@@ -63,9 +64,13 @@ To run the cold resume tests from your workstation instead, see
      location and project, merged with the `BENCHMARK_METADATA` environment
      variable (a JSON object) if set. A `--metadata` in the test's own
      `flags` is merged in too, its keys winning on conflict.
-   - Polls until complete/failed/timeout; tails logs; deletes the Job.
+   - Polls until complete/failed/timeout; tails logs; for `locust` tests, reads
+     `status.json` from the `<job-name>` ConfigMap in `benchmarking`, and
+     deletes the Job and the ConfigMap.
    - Uninstalls the test's workloads, sweeping every workload if that
      fails, then tears down workloads + substrate.
+   - For `locust` tests, dispatches fired alerts from `status.json` matching
+     `--context` via `alerts/` (see [Alerts](#alerts)).
    - If not the last test, redeploys them so the next run starts clean.
 
 ## Choosing a sandbox class
@@ -246,3 +251,23 @@ gcloud storage buckets add-iam-policy-binding gs://<DEST_BUCKET> \
 `tests.yaml` is delivered to the orchestrator via a ConfigMap mounted at
 `/etc/orchestrator/tests.yaml`, so the image doesn't need to be rebuilt when
 the test list changes. Just reapply the config map.
+
+## Alerts
+
+`locust` runs write `status.json` (including fired evaluation alerts) to a
+per-job `ConfigMap` in the `benchmarking` namespace via `--status-configmap`.
+`runner-job.yaml.tmpl` grants the `benchmark-runner` ServiceAccount a
+namespace-scoped `Role` (`benchmark-runner-status`) with `create` on
+`configmaps` in `benchmarking`. The orchestrator reads and deletes
+that `ConfigMap` with the `Job`, then dispatches matching alerts after cluster
+teardown. A matching alert fails the test if its handler raises or names an
+unknown action. An `evaluation_error` fails the test as `evaluation-error`
+when the test has a matching alert, and logs a warning otherwise:
+
+- `--context CTX`: execution context matched against each alert's `contexts`
+  list (`*` always matches, including when `--context` is omitted).
+- `--alarm-bells PATH_OR_MODULE`: repeatable flag pointing to a `.py` file or
+  dotted Python module exporting `ALARM_BELLS` (a list of classes with `action`
+  and `@staticmethod def Act(message, config)`). Built-in action: `exit_err`,
+  which raises `AlertFailure` so the orchestrator marks the test failed in the
+  summary and JUnit XML and exits non-zero.
