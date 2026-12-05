@@ -34,9 +34,11 @@ import (
 )
 
 // upstreamCABundleEnv names the ConfigMap the egress gateway under test was
-// installed with, as ate-setup's --egress-upstream-ca-bundle-configmap takes
-// it: NAME or NAME/KEY.
+// installed with through ate-setup's --egress-upstream-ca-bundle-configmap.
 const upstreamCABundleEnv = "E2E_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP"
+
+// upstreamCABundleKey is the ConfigMap key the setting reads by default.
+const upstreamCABundleKey = "ca.crt"
 
 // bundleReloadWindow bounds the wait for the gateway to load an edited bundle.
 // Kubelet updates a ConfigMap mount on its own schedule, which can take over a
@@ -52,17 +54,15 @@ const bundleReloadWindow = 5 * time.Minute
 //
 // It needs a gateway installed with the setting, and skips unless
 // E2E_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP names the ConfigMap. CI installs one
-// Envoy lane that way (see pr-workflow.yaml). Locally:
+// Envoy lane that way (see pr-workflow.yaml). Locally, run the script with the
+// install's settings in the environment, as its header says:
 //
 //	hack/setup-e2e-egress-ca-bundle-kind.sh
 //	E2E_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP=e2e-egress-roots hack/run-e2e-kind.sh ./internal/e2e/suites/egressmitm -run TestEgressUpstreamCABundle -v -args --no-color
 func TestEgressUpstreamCABundle(t *testing.T) {
-	configMap, key, _ := strings.Cut(os.Getenv(upstreamCABundleEnv), "/")
+	configMap := os.Getenv(upstreamCABundleEnv)
 	if configMap == "" {
 		t.Skipf("%s is not set: it names the ConfigMap of a gateway installed with --egress-upstream-ca-bundle-configmap (hack/setup-e2e-egress-ca-bundle-kind.sh uses e2e-egress-roots)", upstreamCABundleEnv)
-	}
-	if key == "" {
-		key = "ca.crt"
 	}
 	if _, err := e2e.CheckEnv("KO_DOCKER_REPO"); err != nil {
 		t.Fatalf("CheckEnv failed: %v", err)
@@ -91,7 +91,7 @@ func TestEgressUpstreamCABundle(t *testing.T) {
 	// The cleartext fetch shows the gateway reaches the origin, so the 503
 	// after it is the gateway refusing the origin's certificate.
 	cleartext := "http://" + origin.SvcName() + "/healthz"
-	if res := fetchUntilReached(t, ctx, rc, id, cleartext, "bundle"); res.Error != "" || res.Status != "200" {
+	if res := fetchUntilReached(t, ctx, rc, id, cleartext, "bundle", reachWindow); res.Error != "" || res.Status != "200" {
 		t.Fatalf("fetch %s: status %q, error %q, want 200", cleartext, res.Status, res.Error)
 	}
 	encrypted := "https://" + origin.SvcName() + "/healthz"
@@ -100,28 +100,23 @@ func TestEgressUpstreamCABundle(t *testing.T) {
 	}
 
 	before := gatewayPodsRestartCount(t, ctx, clients)
-	editUpstreamCABundle(t, ctx, clients, configMap, key, func(bundle string) string {
+	editUpstreamCABundle(t, ctx, clients, configMap, func(bundle string) string {
 		return strings.TrimRight(bundle, "\n") + "\n" + ca
 	})
 	t.Cleanup(func() {
-		editUpstreamCABundle(t, ctx, clients, configMap, key, func(bundle string) string {
+		editUpstreamCABundle(t, ctx, clients, configMap, func(bundle string) string {
 			return strings.Replace(bundle, ca, "", 1)
 		})
 	})
 
+	// The gateway answers 503 until it loads the edited bundle.
 	edited := time.Now()
-	deadline := edited.Add(bundleReloadWindow)
-	for {
-		res := probeFetch(t, ctx, rc, id, encrypted, "bundle")
-		if res.Error == "" && res.Status == "200" {
-			t.Logf("the gateway accepted %s %v after its CA was added to the bundle", encrypted, time.Since(edited).Round(time.Second))
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("fetch %s %v after its CA was added to configmap %s key %s: status %q, error %q, want 200; is the gateway installed with --egress-upstream-ca-bundle-configmap=%s?", encrypted, bundleReloadWindow, configMap, key, res.Status, res.Error, os.Getenv(upstreamCABundleEnv))
-		}
-		time.Sleep(5 * time.Second)
+	res := fetchUntilReached(t, ctx, rc, id, encrypted, "bundle", bundleReloadWindow)
+	elapsed := time.Since(edited).Round(time.Second)
+	if res.Error != "" || res.Status != "200" {
+		t.Fatalf("fetch %s %v after its CA was added to configmap %s: status %q, error %q, want 200; is the gateway installed with --egress-upstream-ca-bundle-configmap=%s?", encrypted, elapsed, configMap, res.Status, res.Error, configMap)
 	}
+	t.Logf("the gateway accepted %s %v after its CA was added to the bundle", encrypted, elapsed)
 	if after := gatewayPodsRestartCount(t, ctx, clients); !maps.Equal(before, after) {
 		t.Errorf("the gateway restarted while it loaded the edited bundle: container restarts by pod UID were %v, now %v", before, after)
 	}
@@ -170,18 +165,18 @@ func deployPrivateCAOrigin(t *testing.T, ctx context.Context, clients *e2e.Clien
 }
 
 // editUpstreamCABundle rewrites the bundle in the gateway's ConfigMap.
-func editUpstreamCABundle(t *testing.T, ctx context.Context, clients *e2e.Clients, name, key string, edit func(bundle string) string) {
+func editUpstreamCABundle(t *testing.T, ctx context.Context, clients *e2e.Clients, name string, edit func(bundle string) string) {
 	t.Helper()
 	configMaps := clients.K8s.CoreV1().ConfigMaps(e2e.SystemNamespace())
 	configMap, err := configMaps.Get(ctx, name, metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("reading the gateway's CA bundle: %v", err)
 	}
-	bundle, ok := configMap.Data[key]
+	bundle, ok := configMap.Data[upstreamCABundleKey]
 	if !ok {
-		t.Fatalf("configmap %s/%s has no key %s in data", configMap.Namespace, name, key)
+		t.Fatalf("configmap %s/%s has no key %s in data", configMap.Namespace, name, upstreamCABundleKey)
 	}
-	configMap.Data[key] = edit(bundle)
+	configMap.Data[upstreamCABundleKey] = edit(bundle)
 	if _, err := configMaps.Update(ctx, configMap, metav1.UpdateOptions{}); err != nil {
 		t.Fatalf("updating the gateway's CA bundle: %v", err)
 	}
