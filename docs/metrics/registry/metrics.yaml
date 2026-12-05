@@ -1301,8 +1301,8 @@ groups:
       the outcome is error, and error.type is the code that the caller gets.
       If a pinned actor has no room on its node, ateapi tries to detach it from
       that node, and the attempt on that node gives no record. Before the
-      detach, ateapi asks the scheduler for a worker on any node. If there is
-      none, that check gives the record. If the detach fails after the check,
+      detach, ateapi checks whether a worker on any node has room. If none
+      has, that check gives the record. If the detach fails after the check,
       the resume gives no record. After a detach that succeeds, the next
       attempt gives the record.
       The buckets are smaller than the buckets of the lifecycle histogram.

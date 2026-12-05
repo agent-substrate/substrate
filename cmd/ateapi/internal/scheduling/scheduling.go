@@ -107,6 +107,11 @@ type Scheduler interface {
 	// them.
 	Schedule(ctx context.Context, constraints Constraints) (Placement, error)
 
+	// CanSchedule reports whether any worker meets constraints and has room.
+	// Returns nil if one does, ErrNoCapacity when none has room, or
+	// ErrDoesNotFit when the actor exceeds the capacity of each of them.
+	CanSchedule(ctx context.Context, constraints Constraints) error
+
 	// Applies reports whether worker is ACTIVE and satisfies non-capacity
 	// constraints. Capacity is excluded so an existing assignment does not make
 	// its Worker ineligible.
@@ -210,6 +215,37 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 	// candidate in the loop.
 	booking, _ := Booking(picked, constraints)
 	return Placement{Worker: picked, Fidelity: bestFidelity, Booking: booking}, nil
+}
+
+// CanSchedule stops at the first worker that meets constraints and has room.
+func (s *scheduler) CanSchedule(ctx context.Context, constraints Constraints) error {
+	workers, err := s.source.Workers()
+	if err != nil {
+		return fmt.Errorf("while listing workers: %w", err)
+	}
+
+	minFidelity := constraints.effectiveMinFidelity()
+	for _, worker := range workers {
+		if !matchesStatic(worker, constraints) {
+			continue
+		}
+		rt, fidelity := constraints.SnapshotRuntime.BestRuntime(worker.GetStatus())
+		if fidelity < minFidelity {
+			continue
+		}
+		booking, ok := bookingFor(constraints.Limits, rt.GetActorOverhead())
+		if !ok {
+			continue
+		}
+		if _, ok := checkRoom(worker, booking); ok {
+			return nil
+		}
+	}
+
+	if doesNotFit(workers, constraints) {
+		return ErrDoesNotFit
+	}
+	return ErrNoCapacity
 }
 
 // doesNotFit reports whether at least one registered worker meets constraints,
