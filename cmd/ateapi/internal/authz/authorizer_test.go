@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -773,6 +774,113 @@ func TestCheckScopeSingleflightProbeTimeoutMapsToUnavailable(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("retry after probe timeout = (%v, %v), want (true, nil)", ok, err)
 	}
+}
+
+func TestCheckScopeSingleflightProbeStartAndCancelRace(t *testing.T) {
+	t.Run("ttl_anchored_to_probe_start", func(t *testing.T) {
+		const ttl = time.Minute
+		var returnTime time.Time
+		a := &Authorizer{
+			cache: &checkCache{scopeTTL: ttl},
+			checkRawOverride: func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error) {
+				entered := time.Now()
+				for !time.Now().After(entered) {
+					runtime.Gosched()
+				}
+				returnTime = time.Now()
+				return true, nil
+			},
+		}
+		sKey := scopeCheckKey{kind: "jwt", user: "user:ttl", relation: RelationCanUpdate, scopeObj: "actor:ns/" + scopeProbeSuffix}
+		gen := a.cache.generation.Load()
+
+		beforeCall := time.Now()
+		ok, err := a.checkScopeSingleflight(context.Background(), sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+		if err != nil || !ok {
+			t.Fatalf("checkScopeSingleflight = (%v, %v), want (true, nil)", ok, err)
+		}
+
+		a.scopeMu.Lock()
+		elem, found := a.posScopeCache.entries[sKey]
+		var expiresAt time.Time
+		if found {
+			expiresAt = elem.Value.(*scopeLRUEntry).expiresAt
+		}
+		a.scopeMu.Unlock()
+		if !found {
+			t.Fatal("expected positive scope cache entry")
+		}
+		if expiresAt.Before(beforeCall.Add(ttl)) {
+			t.Fatalf("expiresAt %v is earlier than beforeCall+ttl %v", expiresAt, beforeCall.Add(ttl))
+		}
+		if !expiresAt.Before(returnTime.Add(ttl)) {
+			t.Fatalf("expiresAt %v is not anchored before checkRaw return %v (want < %v)", expiresAt, returnTime, returnTime.Add(ttl))
+		}
+	})
+
+	t.Run("detached_flight_does_not_overwrite_newer_flight", func(t *testing.T) {
+		var calls atomic.Int32
+		firstStarted := make(chan struct{})
+		releaseFirst := make(chan struct{})
+
+		a := &Authorizer{
+			cache:             &checkCache{scopeTTL: time.Minute},
+			scopeProbeTimeout: 10 * time.Second,
+			checkRawOverride: func(ctx context.Context, user, relation, object string, grants ...*openfgav1.TupleKey) (bool, error) {
+				if calls.Add(1) == 1 {
+					close(firstStarted)
+					<-ctx.Done()
+					<-releaseFirst
+					// Simulate checkRaw returning a stale result after bgCtx was canceled.
+					return false, nil
+				}
+				return true, nil
+			},
+		}
+		sKey := scopeCheckKey{kind: "jwt", user: "user:race", relation: RelationCanUpdate, scopeObj: "actor:ns/" + scopeProbeSuffix}
+		gen := a.cache.generation.Load()
+		fKey := scopeFlightKey{key: sKey, generation: gen}
+
+		firstCtx, cancelFirst := context.WithCancel(context.Background())
+		firstErr := make(chan error, 1)
+		go func() {
+			_, err := a.checkScopeSingleflight(firstCtx, sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+			firstErr <- err
+		}()
+		<-firstStarted
+
+		a.flightMu.Lock()
+		firstFlight := a.flights[fKey]
+		a.flightMu.Unlock()
+		if firstFlight == nil {
+			t.Fatal("expected first flight to be registered")
+		}
+
+		// Cancel the sole waiter so the first flight detaches and cancels bgCtx.
+		cancelFirst()
+		if err := <-firstErr; apierror.Code(err) != codes.Canceled {
+			t.Fatalf("first caller err = %v, want Canceled", err)
+		}
+
+		// Start and complete a newer flight that caches allow=true.
+		ok, err := a.checkScopeSingleflight(context.Background(), sKey, gen, sKey.user, sKey.relation, sKey.scopeObj)
+		if err != nil || !ok {
+			t.Fatalf("second flight = (%v, %v), want (true, nil)", ok, err)
+		}
+
+		// Let the detached first flight finish with (false, nil).
+		close(releaseFirst)
+		select {
+		case <-firstFlight.done:
+		case <-time.After(time.Second):
+			t.Fatal("detached first flight did not finish")
+		}
+
+		// The newer flight's allow=true entry must remain intact.
+		if allowed, hit := a.getScopeDecision(sKey, gen, time.Now()); !hit || !allowed {
+			t.Fatalf("getScopeDecision = (allowed=%v, hit=%v), want (true, true)", allowed, hit)
+		}
+	})
 }
 
 func TestAuthorizer_NegativeScopeCacheSkipsProbe(t *testing.T) {
