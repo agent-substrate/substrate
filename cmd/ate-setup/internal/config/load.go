@@ -492,11 +492,6 @@ func validateResolved(cfg *Config, r *Resolved) error {
 		if len(validation.IsDNS1123Subdomain(ref.ConfigMap)) > 0 || len(validation.IsConfigMapKey(ref.Key)) > 0 {
 			return &InvalidError{Value: bundle, Want: "a ConfigMap name, or NAME/KEY"}
 		}
-		// TODO: remove when the flag is also supported in agentgateway.
-		if cfg.Router != RouterEnvoy {
-			return &ConflictError{A: bundle, B: dataplane,
-				Why: "an egress upstream CA bundle requires dataplane " + RouterEnvoy}
-		}
 	}
 	// A gate the components do not know makes each of them refuse to start, so
 	// catch it here rather than as a failed rollout.

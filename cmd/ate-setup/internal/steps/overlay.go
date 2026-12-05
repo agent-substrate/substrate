@@ -327,6 +327,12 @@ func (e *Env) renderAtenetEgressManifest(ctx context.Context, providers []config
 		if err != nil {
 			return nil, err
 		}
+		if e.Cfg.EgressUpstreamCABundle.ConfigMap != "" {
+			raw, err = patchAgentgatewayEgressUpstreamCABundle(raw, e.Cfg.EgressUpstreamCABundle)
+			if err != nil {
+				return nil, err
+			}
+		}
 		raw, err = e.withoutSkippedGateways(raw)
 		if err != nil {
 			return nil, err
@@ -458,7 +464,7 @@ const (
 // bundle when kubelet swaps it. The volume names the key, so a ConfigMap
 // without it fails the mount.
 func patchAtenetEgressUpstreamCABundle(raw []byte, bundle config.EgressUpstreamCABundle) ([]byte, error) {
-	return kustomizePatches(raw, fmt.Sprintf(`  - target:
+	patches := fmt.Sprintf(`  - target:
       version: v1
       kind: ConfigMap
       name: atenet-egress
@@ -473,7 +479,21 @@ func patchAtenetEgressUpstreamCABundle(raw []byte, bundle config.EgressUpstreamC
             validation_context:
               trusted_ca: { filename: %[1]s/%[2]s }
               watched_directory: { path: %[1]s }
-  - target:
+`, egressUpstreamCABundleDir, egressUpstreamCABundleFile)
+	return kustomizePatches(raw, patches+egressUpstreamCABundleMountPatch(bundle, "envoy"))
+}
+
+func patchAgentgatewayEgressUpstreamCABundle(raw []byte, bundle config.EgressUpstreamCABundle) ([]byte, error) {
+	oldRoot := []byte("root: /etc/ssl/certs/ca-certificates.crt")
+	if count := bytes.Count(raw, oldRoot); count != 1 {
+		return nil, fmt.Errorf("expected 1 AgentGateway egress upstream root, found %d", count)
+	}
+	raw = bytes.Replace(raw, oldRoot, []byte("root: "+egressUpstreamCABundleDir+"/"+egressUpstreamCABundleFile), 1)
+	return kustomizePatches(raw, egressUpstreamCABundleMountPatch(bundle, "agentgateway"))
+}
+
+func egressUpstreamCABundleMountPatch(bundle config.EgressUpstreamCABundle, container string) string {
+	return fmt.Sprintf(`  - target:
       group: apps
       version: v1
       kind: Deployment
@@ -482,7 +502,7 @@ func patchAtenetEgressUpstreamCABundle(raw []byte, bundle config.EgressUpstreamC
     patch: |-
       - op: test
         path: /spec/template/spec/containers/0/name
-        value: envoy
+        value: %[5]s
       - op: add
         path: /spec/template/spec/containers/0/volumeMounts/-
         value:
@@ -498,7 +518,7 @@ func patchAtenetEgressUpstreamCABundle(raw []byte, bundle config.EgressUpstreamC
             items:
             - key: %[4]q
               path: %[2]s
-`, egressUpstreamCABundleDir, egressUpstreamCABundleFile, bundle.ConfigMap, bundle.Key))
+`, egressUpstreamCABundleDir, egressUpstreamCABundleFile, bundle.ConfigMap, bundle.Key, container)
 }
 
 // patchEnvoyDataplaneImage replaces the ${ENVOY_DATAPLANE_IMAGE} placeholder in

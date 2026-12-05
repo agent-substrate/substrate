@@ -262,7 +262,7 @@ type Config struct {
 	AdditionalEgressExtprocService string
 
 	// EgressUpstreamCABundle is the ConfigMap key in ate-system that replaces
-	// the roots the Envoy egress gateway trusts when it opens TLS to an
+	// the roots the egress gateway trusts when it opens TLS to an
 	// origin. The zero value keeps the roots in the gateway image.
 	EgressUpstreamCABundle EgressUpstreamCABundle
 
