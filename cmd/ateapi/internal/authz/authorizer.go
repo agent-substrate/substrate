@@ -493,9 +493,14 @@ func (a *Authorizer) checkScopeSingleflight(ctx context.Context, sKey scopeCheck
 				close(fl.done)
 			}()
 
+			probeStart := time.Now()
 			allowed, err = a.checkRaw(bgCtx, user, relation, scopeObj, grants...)
 			if err == nil {
-				a.putScopeDecision(sKey, gen, allowed, time.Now())
+				a.flightMu.Lock()
+				if bgCtx.Err() == nil && a.flights[fKey] == fl {
+					a.putScopeDecision(sKey, gen, allowed, probeStart)
+				}
+				a.flightMu.Unlock()
 				return
 			}
 			if errors.Is(err, context.DeadlineExceeded) || errors.Is(bgCtx.Err(), context.DeadlineExceeded) {
