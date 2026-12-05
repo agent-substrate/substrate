@@ -48,6 +48,7 @@ import (
 	"go.ate.dev/substrate/cmd/atenet/internal/router/extproc"
 	"go.ate.dev/substrate/internal/egresspolicy"
 	"go.ate.dev/substrate/internal/resources"
+	"go.ate.dev/substrate/internal/substratex509"
 )
 
 const (
@@ -94,6 +95,10 @@ type Handler struct {
 	// A special case of a map consisting of a single entry with empty string
 	// ("") key will match all provider URIs.
 	providers map[string]credprovider.CredentialProviderClient
+	// clientCerts holds the upstream client certificates the dataplane fetches
+	// over SDS. Nil when nothing serves them, and a request whose rule selects
+	// one is denied.
+	clientCerts *ClientCertificates
 }
 
 // New builds the egress handler. loadActorIdentityRoots yields the egress
@@ -107,6 +112,9 @@ type Handler struct {
 // Actor JWT and token exchange injections need no provider. See
 // Handler.providers for the map definition. actorJWTs and tokens must be
 // non-nil when rules use actor_jwt or token_exchange injections.
+//
+// clientCerts holds the client certificates https rules select. Nil denies a
+// request whose rule selects one.
 func New(
 	apiClient ateapi.ControlClient,
 	loadActorIdentityRoots func() (*x509.CertPool, error),
@@ -114,6 +122,7 @@ func New(
 	providers map[string]credprovider.CredentialProviderClient,
 	actorJWTs *actorjwt.Minter,
 	tokens *tokenexchange.Broker,
+	clientCerts *ClientCertificates,
 ) *Handler {
 	if loadActorIdentityRoots == nil {
 		loadActorIdentityRoots = func() (*x509.CertPool, error) {
@@ -127,6 +136,7 @@ func New(
 		actorJWTs:              actorJWTs,
 		tokens:                 tokens,
 		providers:              providers,
+		clientCerts:            clientCerts,
 	}
 }
 
@@ -169,7 +179,7 @@ func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata
 			"egress unavailable: actor-identity CA failed to load")
 	}
 
-	actorRef, err := authenticateActorCertificate(md, roots)
+	actorRef, actorUID, err := authenticateActorCertificate(md, roots)
 	if err != nil {
 		// The body stays generic on purpose: an actor that fails authentication
 		// has not proven it is anyone, so it gets no detail about why. The
@@ -201,7 +211,7 @@ func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata
 		return extproc.Result{}, err
 	}
 	rules := policy.SNIRules(dest.Port)
-	dynamicMetadata, err := connectMetadata(dest, rules)
+	dynamicMetadata, err := connectMetadata(dest, actorUID, rules)
 	if err != nil {
 		return extproc.Result{}, err
 	}
@@ -212,10 +222,11 @@ func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata
 	return res, nil
 }
 
-// connectMetadata encodes the SNI rules for EgressPolicyMetadataNamespace and
-// the dialed port for EgressMetadataNamespace. The port is always set: without
-// it the passthrough chain falls back to its configured port instead of closing.
-func connectMetadata(dest egresspolicy.Destination, rules []egresspolicy.SNIRule) (*structpb.Struct, error) {
+// connectMetadata encodes the SNI rules for EgressPolicyMetadataNamespace, and
+// the dialed port and the worker certificate's actor UID for
+// EgressMetadataNamespace. The port is always set: without it the passthrough
+// chain falls back to its configured port instead of closing.
+func connectMetadata(dest egresspolicy.Destination, actorUID string, rules []egresspolicy.SNIRule) (*structpb.Struct, error) {
 	values := make([]*structpb.Value, len(rules))
 	for i, rule := range rules {
 		values[i] = structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{
@@ -230,10 +241,14 @@ func connectMetadata(dest egresspolicy.Destination, rules []egresspolicy.SNIRule
 	if err != nil {
 		return nil, fmt.Errorf("marshaling egress policy metadata: %w", err)
 	}
+	answer := map[string]*structpb.Value{
+		extproc.EgressDialedPortKey: structpb.NewStringValue(strconv.Itoa(int(dest.Port))),
+	}
+	if actorUID != "" {
+		answer[extproc.EgressActorUIDKey] = structpb.NewStringValue(actorUID)
+	}
 	return &structpb.Struct{Fields: map[string]*structpb.Value{
-		extproc.EgressMetadataNamespace: structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{
-			extproc.EgressDialedPortKey: structpb.NewStringValue(strconv.Itoa(int(dest.Port))),
-		}}),
+		extproc.EgressMetadataNamespace: structpb.NewStructValue(&structpb.Struct{Fields: answer}),
 		extproc.EgressPolicyMetadataNamespace: structpb.NewStructValue(&structpb.Struct{Fields: map[string]*structpb.Value{
 			extproc.EgressPolicyJSONKey: structpb.NewStringValue(string(policyJSON)),
 		}}),
@@ -314,30 +329,31 @@ func (h *Handler) validateActor(ctx context.Context, actorRef resources.ActorRef
 }
 
 // authenticateActorCertificate turns the mTLS peer certificate Envoy recorded
-// on the request into a verified ActorRef, or an error describing why it
-// cannot be trusted.
-func authenticateActorCertificate(md *extproc.RequestMetadata, roots *x509.CertPool) (resources.ActorRef, error) {
+// on the request into a verified ActorRef and the actor UID the certificate
+// carries, or an error describing why it cannot be trusted.
+func authenticateActorCertificate(md *extproc.RequestMetadata, roots *x509.CertPool) (resources.ActorRef, string, error) {
 	if certificate := md.Attribute(agentgatewayClientCertificateAttribute); certificate != "" {
 		chain, err := parseCertificateChainPEM([]byte(certificate))
 		if err != nil {
-			return resources.ActorRef{}, err
+			return resources.ActorRef{}, "", err
 		}
 		return verifyActorCertificate(chain, roots)
 	}
 	header := md.Header(forwardedClientCertHeader)
 	if header == "" {
-		return resources.ActorRef{}, fmt.Errorf("request carries no %s header", forwardedClientCertHeader)
+		return resources.ActorRef{}, "", fmt.Errorf("request carries no %s header", forwardedClientCertHeader)
 	}
 	chain, err := parseXFCCChain(header)
 	if err != nil {
-		return resources.ActorRef{}, err
+		return resources.ActorRef{}, "", err
 	}
 	return verifyActorCertificate(chain, roots)
 }
 
 // verifyActorCertificate checks that chain[0] is a live, non-CA, client-auth
 // worker actor certificate issued by the actor-identity CA, and returns the
-// ActorRef from its SPIFFE URI.
+// ActorRef from its SPIFFE URI and the actor UID from its ActorIdentity
+// extension. The UID is empty for a certificate without the extension.
 //
 // The chain is verified here even though Envoy already did it at the handshake
 // (require_client_certificate with the actor-identity CA as trusted_ca). We have
@@ -346,7 +362,7 @@ func authenticateActorCertificate(md *extproc.RequestMetadata, roots *x509.CertP
 // It also keeps the handler safe if the Envoy config is ever loosened, and costs
 // one signature check per CONNECT rather than per request. The IsCA, ClientAuth-EKU,
 // and worker SPIFFE URI checks below have no Envoy-side equivalent at all.
-func verifyActorCertificate(chain []*x509.Certificate, roots *x509.CertPool) (resources.ActorRef, error) {
+func verifyActorCertificate(chain []*x509.Certificate, roots *x509.CertPool) (resources.ActorRef, string, error) {
 	leaf := chain[0]
 	intermediates := x509.NewCertPool()
 	for _, cert := range chain[1:] {
@@ -355,14 +371,14 @@ func verifyActorCertificate(chain []*x509.Certificate, roots *x509.CertPool) (re
 
 	now := time.Now()
 	if now.Before(leaf.NotBefore) || !now.Before(leaf.NotAfter) {
-		return resources.ActorRef{}, fmt.Errorf("actor certificate is outside its validity period (%s..%s)",
+		return resources.ActorRef{}, "", fmt.Errorf("actor certificate is outside its validity period (%s..%s)",
 			leaf.NotBefore.Format(time.RFC3339), leaf.NotAfter.Format(time.RFC3339))
 	}
 	// An actor certificate is an end-entity credential. Refusing IsCA here stops
 	// a leaked or mis-issued CA certificate from being replayed as a leaf: chain
 	// verification alone would happily accept one.
 	if leaf.IsCA {
-		return resources.ActorRef{}, fmt.Errorf("actor certificate is a CA certificate")
+		return resources.ActorRef{}, "", fmt.Errorf("actor certificate is a CA certificate")
 	}
 
 	if _, err := leaf.Verify(x509.VerifyOptions{
@@ -371,19 +387,29 @@ func verifyActorCertificate(chain []*x509.Certificate, roots *x509.CertPool) (re
 		CurrentTime:   now,
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}); err != nil {
-		return resources.ActorRef{}, fmt.Errorf("actor certificate is not signed by the actor-identity CA: %w", err)
+		return resources.ActorRef{}, "", fmt.Errorf("actor certificate is not signed by the actor-identity CA: %w", err)
 	}
 
 	// Check that this is a worker certificate --- the SPIFFE URI should be of
 	// the form `spiffe://${trustdomain}/worker-for-actor/${atespace}/${actor}`.
 	if len(leaf.URIs) != 1 {
-		return resources.ActorRef{}, fmt.Errorf("actor certificate has %d URI SANs, want 1", len(leaf.URIs))
+		return resources.ActorRef{}, "", fmt.Errorf("actor certificate has %d URI SANs, want 1", len(leaf.URIs))
 	}
 	ref, err := resources.ActorRefFromWorkerForActorSPIFFEURL(leaf.URIs[0])
 	if err != nil {
-		return resources.ActorRef{}, fmt.Errorf("while parsing actor from SPIFFE ID: %w", err)
+		return resources.ActorRef{}, "", fmt.Errorf("while parsing actor from SPIFFE ID: %w", err)
 	}
-	return ref, nil
+	identity, err := substratex509.ActorIdentityFromCertificate(leaf)
+	if err != nil {
+		return resources.ActorRef{}, "", fmt.Errorf("actor certificate: %w", err)
+	}
+	if identity == nil {
+		return ref, "", nil
+	}
+	if identity.Atespace != ref.Atespace || identity.ActorName != ref.Name {
+		return resources.ActorRef{}, "", fmt.Errorf("actor certificate's ActorIdentity extension names %s/%s, its SPIFFE ID %s", identity.Atespace, identity.ActorName, ref)
+	}
+	return ref, identity.ActorUid, nil
 }
 
 // parseXFCCChain extracts the presented certificate chain, leaf first, from an

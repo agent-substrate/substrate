@@ -169,6 +169,37 @@ third of its lifetime is left, so the upstream always gets a token with at
 least that much time remaining: 300 seconds for the 900-second lifetime above.
 Concurrent requests that need the same token share one mint.
 
+### (Preview) Client certificates
+
+Preview gate: [`EgressClientCertificates`](../reference/preview-gates.md#egressclientcertificates)
+
+An `https` rule can set `tlsEffects.clientCertificate` to have the gateway
+present a client certificate when it opens TLS to the origin. Turn the gate on
+after the upgrade finishes: a gateway from an earlier release sends the request
+without the certificate.
+
+```yaml
+rules:
+- https:
+    hostnames: ["api.example.com"]
+    tlsEffects:
+      clientCertificate:
+        actorCertificate:
+          keyType: ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256
+```
+
+* `actorCertificate`: ateapi issues a certificate for a key the gateway
+  generates. It carries the actor's SPIFFE ID; see
+  [`MintActorCertificate`](../reference/api-guide.md#mintactorcertificate).
+  The gateway caches it per actor name and UID, and renews it before it
+  expires.
+* `credentialProviderBundle.credentialUri` fetches a PEM private key and
+  certificate chain, leaf first, from a credential provider, as for headers.
+
+When the same rule also injects an `actorJwt`, the token is bound to the
+certificate; see [actor JWTs](actor-jwts.md#claims). Requests that present
+different certificates never share a connection to the origin.
+
 ## What the gateway does
 
 | Situation | Outcome |
@@ -184,6 +215,11 @@ Concurrent requests that need the same token share one mint.
 | `actorJwt` entry, the actor no longer exists | **403**, fail closed |
 | `actorJwt` entry, ateapi unreachable or timed out | **503**, fail closed but retryable |
 | `actorJwt` entry, any other mint failure | **500** (Envoy) or **403** (agentgateway), fail closed |
+| Request decided by a rule with a client certificate, gateway started without `--client-cert-sds-uds-path` | **500**, fail closed |
+| `actorCertificate`, the actor no longer exists, or was deleted and recreated since the tunnel opened | **403**, fail closed |
+| `actorCertificate`, ateapi unreachable or timed out | **503**, fail closed but retryable |
+| `actorCertificate`, any other mint failure | **500**, fail closed |
+| `credentialProviderBundle` client certificate that is not a PEM key and chain, is outside its validity period, or has a key Envoy cannot load | **503**, fail closed |
 
 A request that does not carry the header skips injection. On an HTTP or HTTPS
 request that carries it, any failure to produce the credential, including

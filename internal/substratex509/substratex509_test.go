@@ -76,12 +76,11 @@ func mintCertWithActorExtension(t *testing.T, value []byte) *x509.Certificate {
 	})
 }
 
-// The test OIDs spell out the intended extension OIDs to prevent accidental
-// modification to the values.
+// testPodIdentityOID and testActorIdentityOID spell out the intended extension
+// OIDs to prevent accidental modification to the values.
 var (
-	testPodIdentityOID         = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 12, 1}
-	testActorIdentityOID       = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 12, 2}
-	testEgressActorIdentityOID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 12, 3}
+	testPodIdentityOID   = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 12, 1}
+	testActorIdentityOID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 12, 2}
 )
 
 func TestPodIdentityFromCertificate(t *testing.T) {
@@ -272,22 +271,6 @@ func TestActorIdentityFromCertificate(t *testing.T) {
 			want: nil,
 		},
 		{
-			name: "EgressActorIdentityOnly",
-			cert: func(t *testing.T) *x509.Certificate {
-				template := &x509.Certificate{}
-				egress := EgressActorIdentity{
-					Atespace:  "team-a",
-					ActorName: "researcher",
-					ActorUid:  "actor-uid",
-				}
-				if err := AddEgressActorIdentityToCertificate(&egress, template); err != nil {
-					t.Fatalf("AddEgressActorIdentityToCertificate: %v", err)
-				}
-				return mintCert(t, template)
-			},
-			want: nil,
-		},
-		{
 			name: "Duplicate",
 			cert: func(t *testing.T) *x509.Certificate {
 				// Go's x509 parser rejects certificates with duplicate
@@ -339,76 +322,6 @@ func TestActorIdentityFromCertificate(t *testing.T) {
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("ActorIdentityFromCertificate = %+v, want %+v", got, tc.want)
-			}
-		})
-	}
-}
-
-func TestEgressActorIdentityFromCertificate(t *testing.T) {
-	fullEgressActorIdentity := EgressActorIdentity{
-		Atespace:  "team-a",
-		ActorName: "researcher",
-		ActorUid:  "actor-uid",
-	}
-	for _, tc := range []struct {
-		name    string
-		cert    func(t *testing.T) *x509.Certificate
-		want    *EgressActorIdentity
-		wantErr string // substring of the expected error; "" means no error
-	}{
-		{
-			name: "RoundTrip",
-			cert: func(t *testing.T) *x509.Certificate {
-				template := &x509.Certificate{}
-				if err := AddEgressActorIdentityToCertificate(&fullEgressActorIdentity, template); err != nil {
-					t.Fatalf("AddEgressActorIdentityToCertificate: %v", err)
-				}
-				return mintCert(t, template)
-			},
-			want: &fullEgressActorIdentity,
-		},
-		{
-			name: "ActorIdentityOnly",
-			cert: func(t *testing.T) *x509.Certificate {
-				template := &x509.Certificate{}
-				actor := ActorIdentity{
-					Atespace:  "team-a",
-					ActorName: "researcher",
-					ActorUid:  "actor-uid",
-				}
-				if err := AddActorIdentityToCertificate(&actor, template); err != nil {
-					t.Fatalf("AddActorIdentityToCertificate: %v", err)
-				}
-				return mintCert(t, template)
-			},
-			want: nil,
-		},
-		{
-			name: "Duplicate",
-			cert: func(t *testing.T) *x509.Certificate {
-				ext := pkix.Extension{Id: testEgressActorIdentityOID, Value: []byte(`{"ActorUid":"actor-uid"}`)}
-				return &x509.Certificate{Extensions: []pkix.Extension{ext, ext}}
-			},
-			wantErr: "multiple EgressActorIdentity extensions",
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := EgressActorIdentityFromCertificate(tc.cert(t))
-			if tc.wantErr != "" {
-				if err == nil {
-					t.Fatalf("EgressActorIdentityFromCertificate succeeded, want error containing %q", tc.wantErr)
-				}
-				if !strings.Contains(err.Error(), tc.wantErr) {
-					t.Errorf("EgressActorIdentityFromCertificate error = %q, want it to contain %q", err, tc.wantErr)
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("EgressActorIdentityFromCertificate: %v", err)
-			}
-			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("EgressActorIdentityFromCertificate = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
@@ -467,14 +380,6 @@ func TestExtensionValueIsJSON(t *testing.T) {
 	if err := AddActorIdentityToCertificate(&actor, template); err != nil {
 		t.Fatalf("AddActorIdentityToCertificate: %v", err)
 	}
-	egress := EgressActorIdentity{
-		Atespace:  "team-a",
-		ActorName: "researcher",
-		ActorUid:  "actor-uid",
-	}
-	if err := AddEgressActorIdentityToCertificate(&egress, template); err != nil {
-		t.Fatalf("AddEgressActorIdentityToCertificate: %v", err)
-	}
 	cert := mintCert(t, template)
 
 	for _, want := range []struct {
@@ -483,7 +388,6 @@ func TestExtensionValueIsJSON(t *testing.T) {
 	}{
 		{"PodIdentity", testPodIdentityOID},
 		{"ActorIdentity", testActorIdentityOID},
-		{"EgressActorIdentity", testEgressActorIdentityOID},
 	} {
 		found := false
 		for _, ext := range cert.Extensions {

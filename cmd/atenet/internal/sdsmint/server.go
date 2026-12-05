@@ -15,6 +15,7 @@
 package sdsmint
 
 import (
+	"context"
 	"log/slog"
 	"strconv"
 	"sync/atomic"
@@ -25,18 +26,18 @@ import (
 // secretTypeURL is the xDS type URL for SDS resources.
 const secretTypeURL = "type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.Secret"
 
-// server implements Envoy's Secret Discovery Service, minting a certificate
-// per requested resource name.
+// Server implements Envoy's Secret Discovery Service, serving a certificate
+// per requested resource name from a CertificateSource.
 //
 // DeltaSecrets is the only method of that service this server implements.
 // State-of-the-world SDS -- StreamSecrets and FetchSecrets -- is deliberately
 // left to the embedded Unimplemented, so an Envoy configured with anything
 // other than DELTA_GRPC fails immediately and visibly.
-type server struct {
+type Server struct {
 	secretservice.UnimplementedSecretDiscoveryServiceServer
 
-	minter *minter
-	log    *slog.Logger
+	certs CertificateSource
+	log   *slog.Logger
 
 	// nonce numbers the responses this server sends. Every xDS response needs
 	// one: the client echoes it back as response_nonce, which is what makes a
@@ -53,25 +54,31 @@ type server struct {
 	nonce atomic.Uint64
 }
 
-// serverOptions configures newServer.
-type serverOptions struct {
+// CertificateSource returns the certificate for an SDS resource name, or an
+// error when it has none. The server tells Envoy the name does not exist.
+type CertificateSource interface {
+	Certificate(ctx context.Context, name string) (*MintedCert, error)
+}
+
+// ServerOptions configures NewServer.
+type ServerOptions struct {
 	Logger *slog.Logger
 }
 
-// newServer builds an SDS server over m.
-func newServer(m *minter, opts serverOptions) *server {
+// NewServer builds an SDS server over certs.
+func NewServer(certs CertificateSource, opts ServerOptions) *Server {
 	if opts.Logger == nil {
 		opts.Logger = slog.Default()
 	}
-	return &server{
-		minter: m,
-		log:    opts.Logger,
+	return &Server{
+		certs: certs,
+		log:   opts.Logger,
 	}
 }
 
 // nextNonce returns the nonce to stamp on the next response. It increments
 // before formatting, so the first response is "1" and none ever goes out with
 // the empty nonce.
-func (s *server) nextNonce() string {
+func (s *Server) nextNonce() string {
 	return strconv.FormatUint(s.nonce.Add(1), 10)
 }

@@ -47,7 +47,7 @@ const (
 var ErrMint = errors.New("minting the subject token")
 
 type subjectMinter interface {
-	Token(ctx context.Context, ref resources.ActorRef, src *ateapi.ActorJwtSource) (string, error)
+	Token(ctx context.Context, ref resources.ActorRef, src *ateapi.ActorJwtSource, clientCertSHA256 []byte) (string, error)
 }
 
 // Broker exchanges actor JWTs for tokens and reuses each token until a third
@@ -130,7 +130,7 @@ func (b *Broker) exchange(ctx context.Context, key string, ref resources.ActorRe
 	if token, ok := b.cached(key); ok {
 		return token, nil
 	}
-	subject, err := b.minter.Token(ctx, ref, subj)
+	subject, err := b.minter.Token(ctx, ref, subj, nil)
 	if err != nil {
 		// Rewrite detached mint cancellations and bare context errors so
 		// codes.Canceled unambiguously means the caller canceled.

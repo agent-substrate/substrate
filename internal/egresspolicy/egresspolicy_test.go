@@ -275,9 +275,13 @@ func TestEvaluateRequest(t *testing.T) {
 			CredentialUri: "ate-secret://k8s/default/token",
 		}},
 	}
+	tlsEffects := &ateapi.HttpsUpstreamTlsEffects{
+		ClientCertificate: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256}},
+	}
 	withEffects := &ateapi.EgressRule{Https: &ateapi.HttpsRule{
-		Hostnames: []string{"api.example.com"},
-		Effects:   effects,
+		Hostnames:  []string{"api.example.com"},
+		Effects:    effects,
+		TlsEffects: tlsEffects,
 	}}
 
 	tests := []struct {
@@ -357,7 +361,7 @@ func TestEvaluateRequest(t *testing.T) {
 			name:   "https rule decides a decrypted request and carries its effects",
 			policy: policy(httpRule("api.example.com"), withEffects),
 			dest:   host("api.example.com"), decrypted: true,
-			want: Decision{Allowed: true, RuleIndex: 1, Effects: effects},
+			want: Decision{Allowed: true, RuleIndex: 1, Effects: effects, TLSEffects: tlsEffects},
 		},
 		{
 			name:   "passthrough rule never decides a request",
