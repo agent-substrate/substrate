@@ -15,11 +15,13 @@
 package controlapi
 
 import (
+	"errors"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 )
 
@@ -391,7 +393,7 @@ func TestAppendExternalVolumes(t *testing.T) {
 			{
 				Name: "vol-1",
 				External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-					StorageClassName: "pd-standard",
+					ExternalVolumeClass: &ateapi.ObjectRef{Name: "pd-standard"},
 				}},
 			},
 			{
@@ -401,33 +403,23 @@ func TestAppendExternalVolumes(t *testing.T) {
 			{
 				Name: "unmounted-vol",
 				External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{
-					StorageClassName: "pd-standard",
+					ExternalVolumeClass: &ateapi.ObjectRef{Name: "pd-standard"},
 				}},
 			},
 		},
 	}
 
-	actor := &ateapi.Actor{
-		Metadata: &ateapi.ResourceMetadata{
-			Atespace: "space-abc",
-			Name:     "actor-123",
-		},
-		Status: &ateapi.ActorStatus{
-			ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{
-				{
-					Name:            "vol-1",
-					StorageVolumeId: "vol-gce-pd-123",
-					VolumeType:      "pd-standard",
-					VolumeContext:   map[string]string{"foo": "bar"},
-				},
-			}},
-		},
-	}
+	volumes := []actorVolume{{
+		name: "vol-1",
+		csi:  &ateapi.CsiVolumeStatus{VolumeId: "vol-gce-pd-123", DriverName: "pd-standard", VolumeContext: map[string]string{"foo": "bar"}},
+	}}
 
 	for _, tt := range []struct {
 		name                  string
+		mountOptions          []string
 		volumePublishContexts map[string]map[string]string
 		wantPublishCtx        map[string]string
+		wantMountOptions      []string
 	}{
 		{
 			name:                  "with attachment metadata",
@@ -437,10 +429,20 @@ func TestAppendExternalVolumes(t *testing.T) {
 		{
 			name: "without attachment metadata",
 		},
+		{
+			name:             "with mount options",
+			mountOptions:     []string{"nfsvers=4.1", "noatime"},
+			wantMountOptions: []string{"nfsvers=4.1", "noatime"},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			testVols := []actorVolume{{
+				name: volumes[0].name,
+				csi:  proto.CloneOf(volumes[0].csi),
+			}}
+			testVols[0].csi.MountOptions = tt.mountOptions
 			workloadSpec := &ateletpb.WorkloadSpec{}
-			if err := appendExternalVolumes(workloadSpec, template, actor, tt.volumePublishContexts); err != nil {
+			if err := appendExternalVolumes(workloadSpec, template, testVols, tt.volumePublishContexts); err != nil {
 				t.Fatalf("appendExternalVolumes unexpected error: %v", err)
 			}
 
@@ -450,9 +452,10 @@ func TestAppendExternalVolumes(t *testing.T) {
 						Name: "vol-1",
 						External: &ateletpb.ExternalVolumeSource{
 							StorageVolumeId: "vol-gce-pd-123",
-							VolumeType:      "pd-standard",
+							DriverName:      "pd-standard",
 							VolumeContext:   map[string]string{"foo": "bar"},
 							PublishContext:  tt.wantPublishCtx,
+							MountOptions:    tt.wantMountOptions,
 						},
 					},
 				},
@@ -464,16 +467,29 @@ func TestAppendExternalVolumes(t *testing.T) {
 		})
 	}
 
-	// Test missing mounted volume returns an error
-	missingActor := &ateapi.Actor{
-		Metadata: &ateapi.ResourceMetadata{
-			Atespace: "space-abc",
-			Name:     "actor-123",
-		},
-		Status: &ateapi.ActorStatus{ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{}}},
+	// A mounted volume that is not provisioned returns an error.
+	if err := appendExternalVolumes(&ateletpb.WorkloadSpec{}, template, []actorVolume{{name: "vol-1"}}, nil); !errors.Is(err, errVolumeNotProvisioned) {
+		t.Errorf("appendExternalVolumes for an unprovisioned volume = %v, want errVolumeNotProvisioned", err)
 	}
-	if err := appendExternalVolumes(&ateletpb.WorkloadSpec{}, template, missingActor, nil); err == nil {
-		t.Errorf("appendExternalVolumes expected error for missing volume, got nil")
+}
+
+// The fallback spec carries every provisioned volume, whatever the
+// ExternalVolumes preview gate says, so atelet can unmount them.
+func TestFallbackWorkloadSpec(t *testing.T) {
+	got := fallbackWorkloadSpec([]actorVolume{
+		{name: "data", csi: &ateapi.CsiVolumeStatus{VolumeId: "disk-data", DriverName: "mock", VolumeContext: map[string]string{"server": "nfs"}}},
+		{name: "logs"},
+	})
+	want := &ateletpb.WorkloadSpec{Volumes: []*ateletpb.Volume{{
+		Name: "data",
+		External: &ateletpb.ExternalVolumeSource{
+			StorageVolumeId: "disk-data",
+			DriverName:      "mock",
+			VolumeContext:   map[string]string{"server": "nfs"},
+		},
+	}}}
+	if diff := cmp.Diff(want, got, protocmp.Transform()); diff != "" {
+		t.Errorf("fallbackWorkloadSpec mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -502,6 +518,21 @@ func TestWorkloadSpecFromActorTemplatePropagatesSecurityContext(t *testing.T) {
 				Image:           "third",
 				SecurityContext: &ateapi.SecurityContext{Capabilities: &ateapi.Capabilities{}},
 			},
+			{
+				Name:  "identity",
+				Image: "fourth",
+				SecurityContext: &ateapi.SecurityContext{
+					RunAsUser:          proto.Int32(1000),
+					RunAsGroup:         proto.Int32(0),
+					SupplementalGroups: []int32{4000},
+				},
+			},
+			{
+				// A user of 0 is set, not unset, so it is put on the wire.
+				Name:            "root",
+				Image:           "fifth",
+				SecurityContext: &ateapi.SecurityContext{RunAsUser: proto.Int32(0)},
+			},
 		},
 	}, nil, nil)
 	if err != nil {
@@ -527,6 +558,20 @@ func TestWorkloadSpecFromActorTemplatePropagatesSecurityContext(t *testing.T) {
 			{
 				Name:  "empty",
 				Image: "third",
+			},
+			{
+				Name:  "identity",
+				Image: "fourth",
+				SecurityContext: &ateletpb.SecurityContext{
+					RunAsUser:          proto.Int32(1000),
+					RunAsGroup:         proto.Int32(0),
+					SupplementalGroups: []int32{4000},
+				},
+			},
+			{
+				Name:            "root",
+				Image:           "fifth",
+				SecurityContext: &ateletpb.SecurityContext{RunAsUser: proto.Int32(0)},
 			},
 		},
 	}

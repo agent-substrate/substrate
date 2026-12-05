@@ -22,6 +22,8 @@ import (
 	"github.com/spf13/pflag"
 
 	"go.ate.dev/substrate/cmd/atenet/internal/router/ingress"
+	"go.ate.dev/substrate/internal/preview"
+	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 )
 
 func TestRouterConfigValidate(t *testing.T) {
@@ -46,6 +48,11 @@ func TestRouterConfigValidate(t *testing.T) {
 			name:    "unknown router rejected",
 			cfg:     routerConfig{Mode: ModeIngress, AtenetRouter: "blah"},
 			wantErr: "--atenet-dataplane must be",
+		},
+		{
+			name:    "negative pprof mutex fraction rejected",
+			cfg:     routerConfig{Mode: ModeIngress, Pprof: &pprofserver.Config{MutexFraction: -1}},
+			wantErr: "--pprof-mutex-fraction (ATE_PPROF_MUTEX_FRACTION) must not be negative",
 		},
 		{
 			name: "credential providers paired by position are valid",
@@ -154,6 +161,20 @@ func TestRouterConfigValidate(t *testing.T) {
 		{
 			name: "egress mode ignores upstream-connect",
 			cfg:  routerConfig{Mode: ModeEgress, UpstreamConnect: true},
+		},
+		{
+			name: "client certificate SDS on the Envoy egress gateway accepted",
+			cfg:  routerConfig{Mode: ModeEgress, ClientCertSDSPath: "/run/sds.sock"},
+		},
+		{
+			name:    "client certificate SDS on the ingress router rejected",
+			cfg:     routerConfig{Mode: ModeIngress, ParkedRequest: ingress.ParkedRequestConfig{Max: ingress.DefaultParkedRequestMax}, ClientCertSDSPath: "/run/sds.sock"},
+			wantErr: "--client-cert-sds-uds-path only applies",
+		},
+		{
+			name:    "client certificate SDS on agentgateway rejected",
+			cfg:     routerConfig{Mode: ModeEgress, AtenetRouter: string(atenetRouterAgentgateway), ClientCertSDSPath: "/run/sds.sock"},
+			wantErr: "--client-cert-sds-uds-path only applies",
 		},
 		{
 			name:    "negative drain-delay rejected",
@@ -414,7 +435,7 @@ func routerManifestFlags(t *testing.T) *pflag.FlagSet {
 		if c.Name != "atenet-router" {
 			continue
 		}
-		cmd := NewRouterCmd()
+		cmd := NewRouterCmd(nil)
 		if len(c.Args) == 0 || c.Args[0] != cmd.Name() {
 			t.Fatalf("the atenet-router container's args are %v; they should invoke the %q subcommand", c.Args, cmd.Name())
 		}
@@ -526,5 +547,32 @@ func TestSetOtlpCollectorClearsPreviousCollector(t *testing.T) {
 	}
 	if tr := x.buildTracing(); tr != nil {
 		t.Errorf("buildTracing() = %v, want nil after a rejected address", tr)
+	}
+}
+
+func TestNewRouterServer_RequiresGates(t *testing.T) {
+	t.Run("NewRouterServer", func(t *testing.T) {
+		_, err := NewRouterServer(routerConfig{Mode: ModeEgress})
+		if err == nil || !strings.Contains(err.Error(), "Gates") {
+			t.Fatalf("NewRouterServer() error = %v, want error naming Gates", err)
+		}
+	})
+	for _, tc := range []struct {
+		name  string
+		gates func() *preview.Gates
+	}{
+		{name: "nil getter"},
+		{name: "getter returns nil", gates: func() *preview.Gates { return nil }},
+	} {
+		t.Run("NewRouterCmd/"+tc.name, func(t *testing.T) {
+			cmd := NewRouterCmd(tc.gates)
+			cmd.SilenceUsage = true
+			cmd.SilenceErrors = true
+			cmd.SetArgs([]string{"--mode=egress"})
+			err := cmd.Execute()
+			if err == nil || !strings.Contains(err.Error(), "Gates") {
+				t.Fatalf("Execute() error = %v, want error naming Gates", err)
+			}
+		})
 	}
 }

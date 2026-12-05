@@ -17,6 +17,7 @@ package resources
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -27,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/distribution/reference"
 	"go.ate.dev/substrate/internal/apierror"
@@ -40,7 +42,6 @@ import (
 	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/validate/content"
 	"k8s.io/apimachinery/pkg/util/sets"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -130,6 +131,10 @@ func DeepEqual[T any](a, b T) bool {
 	}
 	return reflect.DeepEqual(a, b)
 }
+
+// maxResourceNameLength is the longest resource name ValidateResourceName
+// accepts.
+const maxResourceNameLength = content.DNS1123LabelMaxLength
 
 // ValidateResourceName checks that a string conforms to Agent Substrate's
 // rules for a resource name, which is a subset of the rules for an RFC-1123
@@ -269,6 +274,18 @@ func ValidateSandboxAssetsDir(actorUID, dir string, fldPath *field.Path) field.E
 // into another name.
 var snapshotLocationSegmentRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
+// MaxGCSResourceName is the longest object prefix, as GCSResourceName writes
+// it, that GCS accepts in the access boundary condition of a locally minted
+// token, in bytes. GCS refuses a token with a longer one with a 401 that does
+// not say why. We measured the limit. It is not documented.
+const MaxGCSResourceName = 512
+
+// GCSResourceName is the prefix an access boundary condition matches the
+// objects under path in bucket by. path must end in "/".
+func GCSResourceName(bucket, path string) string {
+	return "projects/_/buckets/" + bucket + "/objects/" + path
+}
+
 // ValidateSnapshotLocation checks ate-api-server's --snapshot-location, an
 // ActorTemplate's snapshotConfig.storageLocation on create, and the location a
 // tag is created under. The location must be a URI with a bucket, so a bad
@@ -300,6 +317,33 @@ func ValidateSnapshotLocation(location string) error {
 		if strings.EqualFold(segment, atespacesPathSegment) {
 			return fmt.Errorf("invalid snapshot location %q: must not contain an %q path segment; snapshots are stored under <location>/%s/", location, atespacesPathSegment, atespacesPathSegment)
 		}
+	}
+	return nil
+}
+
+// ValidateGCSLocationLength checks that every actor's prefix under a gs://
+// location fits within MaxGCSResourceName, so its tokens can be minted
+// locally. Under a longer location, the plugin gets a token from STS per
+// actor instead. Other schemes pass.
+func ValidateGCSLocationLength(location string) error {
+	// URL schemes are case-insensitive, and the prefixes built from a GS://
+	// location are gs:// ones.
+	if !strings.HasPrefix(strings.ToLower(location), "gs://") {
+		return nil
+	}
+	// The longest prefix under the location is an actor's whose atespace and
+	// UID are as long as a resource name can be.
+	longestName := strings.Repeat("a", maxResourceNameLength)
+	longest, err := ActorSnapshotOwner(longestName, longestName).Prefix(location)
+	if err != nil {
+		return err
+	}
+	lu, err := url.Parse(longest.String())
+	if err != nil {
+		return err
+	}
+	if name := GCSResourceName(lu.Host, strings.TrimPrefix(lu.Path, "/")+"/"); len(name) > MaxGCSResourceName {
+		return fmt.Errorf("the longest actor prefix under snapshot location %q is %d bytes, more than the %d GCS accepts in a locally minted token", location, len(name), MaxGCSResourceName)
 	}
 	return nil
 }
@@ -544,37 +588,6 @@ func ValidateNestedMountPathsAt(paths []string, at func(i int) *field.Path) fiel
 	return errs
 }
 
-// httpGetPathRE constrains wakeup probe paths to RFC 3986 path-segment
-// characters only, with well-formed percent-escapes, and no query string
-// or fragment.
-var httpGetPathRE = regexp.MustCompile(`^/([A-Za-z0-9\-._~!$&'()*+,;=:@/]|%[0-9A-Fa-f]{2})*$`)
-
-// ValidateHTTPGetPath checks a wakeup probe's HTTP path.
-func ValidateHTTPGetPath(fldPath *field.Path, p string) field.ErrorList {
-	if p == "" {
-		return nil
-	}
-	if !httpGetPathRE.MatchString(p) {
-		return field.ErrorList{field.Invalid(fldPath, p, "must be a URL path starting with '/', using only RFC 3986 path-segment characters, without query or fragment")}
-	}
-	return nil
-}
-
-// envVarNameRE constrains env var names to any printable ASCII character
-// except '='.
-var envVarNameRE = regexp.MustCompile(`^[ -<>-~]+$`)
-
-// ValidateEnvVarName checks an environment variable name.
-func ValidateEnvVarName(fldPath *field.Path, name string) field.ErrorList {
-	if name == "" {
-		return nil
-	}
-	if !envVarNameRE.MatchString(name) {
-		return field.ErrorList{field.Invalid(fldPath, name, "may contain any printable ASCII character except '='")}
-	}
-	return nil
-}
-
 // ValidateProjectedPath applies volumepath.ValidateProjected to a file path
 // projected into a system-info volume. atelet re-checks it before writing to
 // the host.
@@ -588,39 +601,64 @@ func ValidateProjectedPath(fldPath *field.Path, p string) field.ErrorList {
 	return nil
 }
 
-// ValidateStorageVolumeID rejects control characters (U+0000-U+0008, U+000B,
-// U+000C, U+000E-U+001F, U+007F-U+009F) in an external volume's storage ID.
-func ValidateStorageVolumeID(fldPath *field.Path, id string) field.ErrorList {
-	for _, r := range id {
-		if (r >= 0x0000 && r <= 0x0008) ||
-			r == 0x000B ||
-			r == 0x000C ||
-			(r >= 0x000E && r <= 0x001F) ||
-			(r >= 0x007F && r <= 0x009F) {
-			return field.ErrorList{field.Invalid(fldPath, id, "must not contain control characters (U+0000-U+0008, U+000B, U+000C, U+000E-U+001F, U+007F-U+009F)")}
-		}
-	}
-	return nil
-}
-
-// ValidateVolumeType allows an optional "substrate.io/" prefix, followed by a
-// valid DNS-1123 subdomain.
-func ValidateVolumeType(fldPath *field.Path, volumeType string) field.ErrorList {
-	if volumeType == "" {
-		return nil
-	}
-	var errs field.ErrorList
-	for _, msg := range validation.IsDNS1123Subdomain(strings.TrimPrefix(volumeType, "substrate.io/")) {
-		errs = append(errs, field.Invalid(fldPath, volumeType, msg))
-	}
-	return errs
-}
-
 // csiMapMaxBytes bounds a map a CSI driver produced. The CSI spec caps
 // map<string, string> fields at 4 KiB; this allows ten times that so a future
 // revision of the limit does not turn compliant drivers away. It is a
 // guardrail against unbounded input, not a contract drivers are held to.
 const csiMapMaxBytes = 40 * 1024
+
+// csiParametersMaxBytes bounds user-supplied CreateVolume parameter maps in
+// total (16 entries with up to 128-byte keys and 256-byte values).
+const csiParametersMaxBytes = 1024
+
+// csiMountOptionsMaxBytes bounds VolumeCapability.Mount.MountFlags in total
+// (16 options of up to 256 bytes each).
+const csiMountOptionsMaxBytes = 512
+
+// ValidateCSIParameters checks a user-supplied CSI CreateVolume parameter map:
+// no NUL bytes in keys or values, and at most 1 KiB in total across all keys
+// and values.
+func ValidateCSIParameters(fldPath *field.Path, m map[string]string) field.ErrorList {
+	var errs field.ErrorList
+	size := 0
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		v := m[k]
+		if strings.IndexByte(k, 0) >= 0 {
+			errs = append(errs, field.Invalid(fldPath.Key(k), k, "must not contain NUL bytes"))
+		}
+		if strings.IndexByte(v, 0) >= 0 {
+			errs = append(errs, field.Invalid(fldPath.Key(k), v, "must not contain NUL bytes"))
+		}
+		size += len(k) + len(v)
+	}
+	if size > csiParametersMaxBytes {
+		errs = append(errs, field.TooLong(fldPath, nil, csiParametersMaxBytes))
+	}
+	return errs
+}
+
+// ValidateMountOptions checks CSI VolumeCapability.Mount.MountFlags: at most
+// 512 bytes in total, with no control characters or surrounding whitespace.
+func ValidateMountOptions(fldPath *field.Path, options []string) field.ErrorList {
+	var errs field.ErrorList
+	size := 0
+	for i, opt := range options {
+		if strings.TrimSpace(opt) != opt {
+			errs = append(errs, field.Invalid(fldPath.Index(i), opt, "must not have leading or trailing whitespace"))
+		}
+		for _, r := range opt {
+			if unicode.IsControl(r) {
+				errs = append(errs, field.Invalid(fldPath.Index(i), opt, "must not contain control characters"))
+				break
+			}
+		}
+		size += len(opt)
+	}
+	if size > csiMountOptionsMaxBytes {
+		errs = append(errs, field.TooLong(fldPath, nil, csiMountOptionsMaxBytes))
+	}
+	return errs
+}
 
 // ValidateCSIMap bounds a map a CSI driver produced (a volume or publish
 // context) at csiMapMaxBytes, counting keys and values. The entries are the

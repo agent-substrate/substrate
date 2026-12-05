@@ -4,7 +4,7 @@ linkTitle: "CLI Reference"
 weight: 3
 card_icon: "fa-solid fa-terminal"
 description: >
-  Manage atespaces, actor templates, actors, snapshots, egress policies, and logs with the kubectl-ate plugin.
+  Manage atespaces, CSI drivers, external volume classes, actor templates, actors, snapshots, egress policies, and logs with the kubectl-ate plugin.
 ---
 
 # `kubectl-ate`
@@ -102,7 +102,7 @@ kubectl ate top workers
 
 > **Note:** `get actors` requires either `--atespace <name>` / `-a <name>` (one atespace) or `-A`/`--all-atespaces` (all atespaces) — there is no default atespace. Getting a single actor always requires `--atespace`/`-a`, since an actor is addressed by `(atespace, name)`. `-a` (lower-case) scopes to one atespace; `-A` (upper-case) spans all.
 
-> **Note:** Actors, workers, and actor templates are not Kubernetes CRDs — they live in the Substrate control plane's PostgreSQL database, not `etcd`. `kubectl get actor`, `kubectl get worker`, and `kubectl get actortemplate` will not return anything; only `kubectl ate get …` queries the control plane (see [Actor Templates](#actor-templates)). `kubectl get workerpool` *does* work, because pools are CRDs.
+> **Note:** Actors, workers, actor templates, CSI drivers, and external volume classes live in the Substrate control plane's PostgreSQL database, not `etcd`. `kubectl get actor`, `kubectl get worker`, `kubectl get actortemplate`, and `kubectl get externalvolumeclass` return nothing; only `kubectl ate get …` queries the control plane (see [Actor Templates](#actor-templates), [CSI Drivers](#csi-drivers), and [External Volume Classes](#external-volume-classes)). `kubectl get csidriverconfig` lists the `ate.dev/v1` `CSIDriverConfig` CRD objects, which are separate from the control-plane `CsiDriver` that `kubectl ate get csi-driver` shows. `kubectl get workerpool` *does* work, because pools are CRDs.
 
 #### `kubectl ate get actor` output columns
 
@@ -144,11 +144,11 @@ kubectl ate get atespaces
 # Get an atespace
 kubectl ate get atespace <atespace>
 
-# Delete an atespace (must be empty: fails if any actors, templates, or tags remain)
+# Delete an atespace (must be empty: fails if any actors, templates, tags, or external volumes remain)
 kubectl ate delete atespace <atespace>
 ```
 
-> **Note:** `create actor … -a <atespace>` requires the atespace to already exist, otherwise it fails with `FailedPrecondition`. `delete atespace` only removes an **empty** atespace. Delete its actors, actor templates, and tags first (cascade delete is not yet supported).
+> **Note:** `create actor … -a <atespace>` requires the atespace to already exist, otherwise it fails with `FailedPrecondition`. `delete atespace` only removes an **empty** atespace. Delete its actors, actor templates, tags, and external volumes first (cascade delete is not yet supported).
 
 #### `kubectl ate get atespace` output columns
 
@@ -156,6 +156,95 @@ kubectl ate delete atespace <atespace>
 |---|---|
 | `NAME` | The atespace name. Globally unique — atespaces are global-scoped. |
 | `AGE` | Time elapsed since the atespace was created. |
+
+### CSI Drivers
+
+A **CSI driver** (`CsiDriver`) is a global-scoped resource that records connection settings for a CSI driver (`driverName`): its controller gRPC endpoint (`controllerEndpoint`) and mTLS settings (`tls`). `ate-api-server` reads this resource when resolving a CSI driver's controller endpoint (see [CSI Volumes](../guides/csi-volumes.md)). `driverName` is immutable after creation, while `controllerEndpoint` and `tls` can be replaced with `update`. Creating or updating a CSI driver requires the `ExternalVolumes` preview gate on the server and `--preview` on the CLI; `get` and `delete` work even when the gate is disabled so existing drivers can be inspected and removed.
+
+Example `csi-driver.yaml`:
+
+```yaml
+metadata:
+  name: csi-nfs
+driverName: nfs.csi.k8s.io
+controllerEndpoint:
+  host: csi-nfs-controller.kube-system.svc.cluster.local
+  port: 50052
+tls:
+  serverName: csi-nfs-controller.kube-system.svc
+```
+
+```bash
+# Create a CSI driver from a manifest (protojson-shaped
+# ateapi.CsiDriver, a single YAML/JSON document; use -f - for stdin).
+kubectl ate create csi-driver -f csi-driver.yaml --preview
+
+# List all CSI drivers, or get one (also: -o yaml prints the re-applyable manifest).
+kubectl ate get csi-drivers
+kubectl ate get csi-driver <name> -o yaml
+
+# Replace a CSI driver: dump it (with metadata.uid and metadata.version),
+# edit mutable fields, and send it back.
+kubectl ate get csi-driver <name> -o yaml > csi-driver.yaml
+$EDITOR csi-driver.yaml
+kubectl ate update csi-driver -f csi-driver.yaml --preview
+
+# Delete a CSI driver (optionally guarded by --uid and/or --version).
+kubectl ate delete csi-driver <name>
+kubectl ate delete csi-driver <name> --uid <uid> --version <version>
+```
+
+#### `kubectl ate get csi-driver` output columns
+
+| Column | Meaning |
+|---|---|
+| `NAME` | The CSI driver resource name. Globally unique; CSI drivers are global-scoped. |
+| `DRIVER` | The unique CSI driver name (`driverName`) this resource binds to. |
+| `CONTROLLER-ENDPOINT` | The CSI controller gRPC endpoint (`host:port`). |
+| `TLS` | Controller connection TLS mode: `mtls (pod-identity)` or `disabled`. |
+| `AGE` | Time elapsed since the CSI driver was created. |
+
+### External Volume Classes
+
+An **external volume class** (`ExternalVolumeClass`) is a global-scoped resource that names the storage backend (currently `csi`, referencing a `CsiDriver` via `csiDriver`, plus `parameters` and `mountOptions`) used to provision external volumes for actors. External volume classes are immutable. To change one, delete and recreate it. Creating an external volume class requires the `ExternalVolumes` preview gate on the server and `--preview` on the CLI; `get` and `delete` work even when the gate is disabled so existing classes can be inspected and removed.
+
+Example `volume-class.yaml`:
+
+```yaml
+metadata:
+  name: csi-nfs
+csi:
+  csiDriver:
+    name: csi-nfs
+  parameters:
+    server: nfs-server.default.svc.cluster.local
+    share: /
+  mountOptions:
+    - nfsvers=4.1
+```
+
+```bash
+# Create an external volume class from a manifest (protojson-shaped
+# ateapi.ExternalVolumeClass, a single YAML/JSON document; use -f - for stdin).
+kubectl ate create external-volume-class -f volume-class.yaml --preview
+
+# List all external volume classes, or get one (also: -o yaml prints the re-applyable manifest).
+kubectl ate get external-volume-classes
+kubectl ate get external-volume-class <name> -o yaml
+
+# Delete an external volume class (optionally guarded by --uid and/or --version).
+kubectl ate delete external-volume-class <name>
+kubectl ate delete external-volume-class <name> --uid <uid> --version <version>
+```
+
+#### `kubectl ate get external-volume-class` output columns
+
+| Column | Meaning |
+|---|---|
+| `NAME` | The external volume class name. Globally unique; external volume classes are global-scoped. |
+| `DRIVER` | The `CsiDriver` resource name (`csi.csiDriver.name`) that provisions volumes of this class. |
+| `PARAMETERS` | Comma-separated `key=value` driver parameters sorted by key, cut to 40 characters with `...`; `-o yaml` shows them all. `-` when the class defines no parameters. |
+| `AGE` | Time elapsed since the external volume class was created. |
 
 ### Actor Templates
 
@@ -263,9 +352,35 @@ kubectl ate create actor <actor-name> -a <atespace> --template <template-name> -
 kubectl ate delete tag <tag-name> -a <atespace>
 ```
 
+### External Volumes
+
+An `ExternalVolume` is an atespace-scoped record of a storage volume, named by
+its CSI driver and the volume ID in the format the driver expects. It is
+read-only: Substrate records one for each volume it provisions for an actor
+and deletes it with the actor.
+Reading one works with the `ExternalVolumes` preview gate off; see
+[CSI Volumes](../guides/csi-volumes.md#5-external-volume-records).
+
+```bash
+# List an atespace's external volumes, all atespaces' external volumes, or resolve them by name.
+kubectl ate get external-volumes -a <atespace>
+kubectl ate get external-volumes -A
+kubectl ate get external-volume <volume-name> [<volume-name> ...] -a <atespace>
+```
+
+#### `kubectl ate get external-volume` output columns
+
+| Column | Meaning |
+|---|---|
+| `ATESPACE` | The atespace the external volume belongs to. |
+| `NAME` | The external volume's name, unique within its atespace. |
+| `DRIVER` | The CSI driver name, or `<none>` until the volume is provisioned. |
+| `VOLUME ID` | The volume's ID in the storage system, in the format the driver expects, or `<none>` until the volume is provisioned. |
+| `AGE` | Time elapsed since the external volume was created. |
+
 ### Egress Policies
 
-An actor has at most one egress policy. See [Egress Traffic](../guides/egress-traffic.md), [Network Egress](../guides/network-egress.md), [MITM Trust Bundle](../guides/egress-trust-bundle.md), and [Egress Credential Injection](../guides/egress-credential-injection.md) for how outbound traffic is mediated and how rules are evaluated.
+An actor has at most one egress policy. See [Egress Traffic](../guides/egress-traffic.md), [MITM Trust Bundle](../guides/egress-trust-bundle.md), and [Egress Credential Injection](../guides/egress-credential-injection.md) for how outbound traffic is mediated and how rules are evaluated.
 
 Example `policy.yaml`:
 

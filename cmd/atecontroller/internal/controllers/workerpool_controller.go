@@ -78,6 +78,8 @@ type WorkerPoolReconciler struct {
 	// OTelMetricsExporter is the OTEL_METRICS_EXPORTER propagated to worker pods.
 	// Empty keeps the ateworker binary's default.
 	OTelMetricsExporter string
+	// WorkerPprof is the pprof configuration propagated to worker pods.
+	WorkerPprof WorkerPprofSettings
 	// SystemNamespace is the namespace substrate's control plane runs in, and
 	// AteletServiceAccount / RouterServiceAccount are the ServiceAccounts those
 	// components run as. Together they name the SPIFFE identities that atunnel
@@ -89,6 +91,9 @@ type WorkerPoolReconciler struct {
 	RouterServiceAccount string
 	// DNSEgressPolicy is the --dns-egress-policy mode propagated to worker pods.
 	DNSEgressPolicy string
+	// PreviewGates are the names of the controller's enabled preview gates,
+	// propagated to worker pods.
+	PreviewGates []string
 	// Recorder emits a Normal event each time a pool's SandboxConfig
 	// changes, and a Warning event when a class stops resolving.
 	Recorder events.EventRecorder
@@ -340,7 +345,7 @@ func (r *WorkerPoolReconciler) applyDeployment(ctx context.Context, wp *atev1.Wo
 		LogsExporter:         r.OTelLogsExporter,
 		TracesExporter:       r.OTelTracesExporter,
 		MetricsExporter:      r.OTelMetricsExporter,
-	}, r.SystemNamespace, r.AteletServiceAccount, r.RouterServiceAccount, r.DNSEgressPolicy)
+	}, r.WorkerPprof, r.SystemNamespace, r.AteletServiceAccount, r.RouterServiceAccount, r.DNSEgressPolicy, r.PreviewGates)
 	if err := r.Apply(ctx, depAC, client.FieldOwner(workerPoolFieldOwner), client.ForceOwnership); err != nil {
 		return fmt.Errorf("failed to apply Deployment: %w", err)
 	}

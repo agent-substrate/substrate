@@ -16,6 +16,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -61,7 +62,9 @@ func loadEnv(t *testing.T) {
 		"ATE_API_POSTGRES_SERVER_CA_FILE",
 		"ATE_ATENET_DATAPLANE",
 		"ATE_CREDENTIAL_PROVIDER",
+		"ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS",
 		"ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS",
+		"ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP",
 		"ATE_IMAGE_REPO",
 		"ATE_IMAGE_TAG",
 		"ATE_INGRESS_ALLOWED_SPIFFE_IDS",
@@ -70,7 +73,10 @@ func loadEnv(t *testing.T) {
 		"ATE_INSTALL_E2E_TUNING",
 		"ATE_INSTALL_FAKE_DATA_PLANE",
 		"ATE_INSTALL_KIND",
+		"ATE_INSTALL_NO_ATENET_EGRESS",
+		"ATE_INSTALL_NO_ATENET_ROUTER",
 		"ATE_INSTALL_PODCERT_WORKERS_PER_SIGNER",
+		"ATE_INSTALL_PPROF",
 		"ATE_INSTALL_ROLLOUT_TIMEOUT",
 		"ATE_OTLP_ENDPOINT",
 		"ATE_PREVIEW",
@@ -133,6 +139,9 @@ func TestLoadDefaults(t *testing.T) {
 	}
 	if cfg.CordonSystemInfraComponents {
 		t.Error("CordonSystemInfraComponents = true, want false")
+	}
+	if cfg.Pprof != PprofOff {
+		t.Errorf("Pprof = %q, want %q", cfg.Pprof, PprofOff)
 	}
 }
 
@@ -278,6 +287,97 @@ func TestLoadE2ETuning(t *testing.T) {
 	}
 }
 
+func TestLoadPprof(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		opts      Options
+		env       string
+		wantPprof string
+	}{
+		{
+			name:      "default",
+			wantPprof: PprofOff,
+		},
+		{
+			name:      "flag on",
+			opts:      Options{Pprof: PprofOn},
+			wantPprof: PprofOn,
+		},
+		{
+			name:      "flag contention",
+			opts:      Options{Pprof: PprofContention},
+			wantPprof: PprofContention,
+		},
+		{
+			name:      "environment",
+			env:       PprofContention,
+			wantPprof: PprofContention,
+		},
+		{
+			name:      "flag beats the environment",
+			opts:      Options{Pprof: PprofOff},
+			env:       PprofOn,
+			wantPprof: PprofOff,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loadEnv(t)
+			if tc.env != "" {
+				t.Setenv("ATE_INSTALL_PPROF", tc.env)
+			}
+			cfg, err := Load(tc.opts)
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.Pprof != tc.wantPprof {
+				t.Errorf("Pprof = %q, want %q", cfg.Pprof, tc.wantPprof)
+			}
+			env := scriptEnvMap(t, cfg)
+			if tc.wantPprof != PprofOff {
+				if env["ATE_INSTALL_PPROF"] != tc.wantPprof {
+					t.Errorf("ScriptEnv()[ATE_INSTALL_PPROF] = %q, want %q", env["ATE_INSTALL_PPROF"], tc.wantPprof)
+				}
+			} else if _, ok := env["ATE_INSTALL_PPROF"]; ok {
+				t.Errorf("ScriptEnv() exports ATE_INSTALL_PPROF = %q for off, want it absent", env["ATE_INSTALL_PPROF"])
+			}
+		})
+	}
+}
+
+// Each skip setting reaches the field of its own gateway, and no other.
+func TestLoadSkipGateways(t *testing.T) {
+	const routerEnv, egressEnv = "ATE_INSTALL_NO_ATENET_ROUTER", "ATE_INSTALL_NO_ATENET_EGRESS"
+	for _, tc := range []struct {
+		name                   string
+		env                    string
+		provider               string
+		wantRouter, wantEgress bool
+	}{
+		{name: "neither by default"},
+		{name: "router", env: routerEnv, wantRouter: true},
+		{name: "egress", env: egressEnv, wantEgress: true},
+		{name: "egress, with credential injection off", env: egressEnv, provider: `{"enabled":false}`, wantEgress: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loadEnv(t)
+			if tc.env != "" {
+				t.Setenv(tc.env, "true")
+			}
+			if tc.provider != "" {
+				t.Setenv("ATE_CREDENTIAL_PROVIDER", tc.provider)
+			}
+			cfg, err := Load(Options{})
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.NoAtenetRouter != tc.wantRouter || cfg.NoAtenetEgress != tc.wantEgress {
+				t.Errorf("NoAtenetRouter, NoAtenetEgress = %v, %v, want %v, %v",
+					cfg.NoAtenetRouter, cfg.NoAtenetEgress, tc.wantRouter, tc.wantEgress)
+			}
+		})
+	}
+}
+
 func TestLoadIngressAllowedSPIFFEIDs(t *testing.T) {
 	const a, b = "spiffe://cluster.local/ns/a/sa/a", "spiffe://cluster.local/ns/b/sa/b"
 	for _, tc := range []struct {
@@ -355,6 +455,66 @@ func TestLoadEgressGatewayExtraSPIFFEIDs(t *testing.T) {
 	}
 }
 
+func TestLoadDefaultEgressGatewayAddress(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		set     bool
+		env     string
+		skip    bool
+		want    string
+		wantErr string
+	}{
+		{name: "unset", want: "atenet-egress.ate-system.svc:443"},
+		{name: "set is used as given", set: true, env: "egress.example.svc:8443", want: "egress.example.svc:8443"},
+		{name: "set to empty stays empty", set: true, want: ""},
+		{name: "unset without atenet-egress is empty", skip: true, want: ""},
+		{name: "set without atenet-egress is used as given", skip: true, set: true, env: "egress.example.svc:8443", want: "egress.example.svc:8443"},
+		{name: "no port", set: true, env: "egress.example.svc", wantErr: `ateapi.defaultEgressGatewayAddress: Invalid value: "egress.example.svc": must be host:port (from ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS)`},
+		{name: "port out of range", set: true, env: "egress.example.svc:99999", wantErr: "port must be a number between 1 and 65535"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loadEnv(t)
+			if tc.set {
+				t.Setenv("ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS", tc.env)
+			}
+			if tc.skip {
+				t.Setenv("ATE_INSTALL_NO_ATENET_EGRESS", "true")
+			}
+			cfg, err := Load(Options{})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("Load() error = %v, want one containing %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.DefaultEgressGatewayAddress != tc.want {
+				t.Errorf("DefaultEgressGatewayAddress = %q, want %q", cfg.DefaultEgressGatewayAddress, tc.want)
+			}
+		})
+	}
+}
+
+// ate-setup replaces the address in the manifest with its default, so both
+// must name the same Service.
+func TestDefaultEgressGatewayAddressMatchesManifest(t *testing.T) {
+	loadEnv(t)
+	cfg, err := Load(Options{})
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	manifest, err := os.ReadFile(cfg.Manifest("ate-api-server.yaml"))
+	if err != nil {
+		t.Fatalf("reading the ate-api-server manifest: %v", err)
+	}
+	want := fmt.Sprintf("--default-egress-gateway-address=%s\n", cfg.DefaultEgressGatewayAddress)
+	if !strings.Contains(string(manifest), want) {
+		t.Errorf("ate-api-server.yaml does not carry %q", strings.TrimSpace(want))
+	}
+}
+
 // The credential exchange impersonates the transfer account only on GCS, so
 // only a GKE deploy needs one, and its email needs both the name and the
 // project.
@@ -429,10 +589,20 @@ func TestLoadDockerBuildFlags(t *testing.T) {
 	}
 }
 
+func firstRealPreviewGate(t *testing.T) string {
+	t.Helper()
+	gates := preview.NewForTest(t, "ALL").Enabled()
+	if len(gates) == 0 {
+		t.Fatal("need a real gate to test parsing")
+	}
+	return gates[0]
+}
+
 // The preview gates arrive from any channel as one comma-separated value. An
 // explicitly empty one turns every gate off, even over a lower channel's.
 func TestLoadPreviewGates(t *testing.T) {
-	preview.InitForTestFake(t, []preview.Gate{"A", "B"})
+	// Real gate names, so the test survives gates graduating.
+	a, b := firstRealPreviewGate(t), preview.All
 
 	// nil leaves the channel out; a pointer to "" supplies it, empty.
 	val := func(s string) *string { return &s }
@@ -443,12 +613,12 @@ func TestLoadPreviewGates(t *testing.T) {
 	}{
 		{name: "default"},
 		{name: "flag all", flag: val("ALL"), want: []string{"ALL"}},
-		{name: "flag list", flag: val("A,B"), want: []string{"A", "B"}},
-		{name: "file", file: val("A, B"), want: []string{"A", "B"}},
+		{name: "flag list", flag: val(a + "," + b), want: []string{a, b}},
+		{name: "file", file: val(a + ", " + b), want: []string{a, b}},
 		{name: "environment", env: val("ALL"), want: []string{"ALL"}},
-		{name: "empty items dropped", env: val(",A,,"), want: []string{"A"}},
-		{name: "file beats environment", file: val("A"), env: val("ALL"), want: []string{"A"}},
-		{name: "flag beats file", flag: val("B"), file: val("A"), want: []string{"B"}},
+		{name: "empty items dropped", env: val("," + a + ",,"), want: []string{a}},
+		{name: "file beats environment", file: val(a), env: val("ALL"), want: []string{a}},
+		{name: "flag beats file", flag: val(b), file: val(a), want: []string{b}},
 		{name: "empty flag beats environment", flag: val(""), env: val("ALL")},
 		{name: "empty file beats environment", file: val(""), env: val("ALL")},
 	} {
@@ -488,15 +658,56 @@ func TestLoadPreviewGates(t *testing.T) {
 	}
 }
 
+// The bundle setting takes NAME or NAME/KEY, and needs the Envoy dataplane.
+func TestLoadEgressUpstreamCABundle(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		opts    Options
+		want    EgressUpstreamCABundle
+		wantErr bool
+	}{
+		{name: "name takes the default key", opts: Options{EgressUpstreamCABundle: "egress-roots"},
+			want: EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "ca.crt"}},
+		{name: "name and key", opts: Options{EgressUpstreamCABundle: "egress-roots/bundle.pem"},
+			want: EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "bundle.pem"}},
+		{name: "not a ConfigMap name", opts: Options{EgressUpstreamCABundle: "Egress_Roots"}, wantErr: true},
+		{name: "no name", opts: Options{EgressUpstreamCABundle: "/ca.crt"}, wantErr: true},
+		{name: "empty key", opts: Options{EgressUpstreamCABundle: "egress-roots/"}, wantErr: true},
+		{name: "key with a slash", opts: Options{EgressUpstreamCABundle: "egress-roots/certs/ca.crt"}, wantErr: true},
+		{name: "agentgateway", opts: Options{Router: RouterAgentgateway, EgressUpstreamCABundle: "egress-roots"}, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			loadEnv(t)
+			cfg, err := Load(tc.opts)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatal("Load() succeeded, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Load() error = %v", err)
+			}
+			if cfg.EgressUpstreamCABundle != tc.want {
+				t.Errorf("EgressUpstreamCABundle = %+v, want %+v", cfg.EgressUpstreamCABundle, tc.want)
+			}
+			wantEnv := tc.want.ConfigMap + "/" + tc.want.Key
+			if got := scriptEnvMap(t, cfg)["ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP"]; got != wantEnv {
+				t.Errorf("ScriptEnv() ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP = %q, want %q", got, wantEnv)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsUnknownPreviewGates(t *testing.T) {
-	preview.InitForTestFake(t, []preview.Gate{"Fake"})
+	known := firstRealPreviewGate(t)
 	for _, tc := range []struct {
 		name    string
 		env     string
 		wantErr string
 	}{
 		{name: "all", env: "ALL"},
-		{name: "known gate", env: "Fake"},
+		{name: "known gate", env: known},
 		{name: "unknown gate", env: "NoSuchGate", wantErr: "ATE_PREVIEW"},
 		{name: "unknown among known", env: "ALL,NoSuchGate", wantErr: "ATE_PREVIEW"},
 	} {
@@ -1040,6 +1251,7 @@ func TestLoadRejectsInvalidValues(t *testing.T) {
 		{"negative rollout timeout", Options{RolloutTimeout: "-30s"}},
 		{"podcert workers", Options{PodcertWorkersPerSigner: -1}},
 		{"cluster size", Options{ClusterSize: "size5"}},
+		{"pprof", Options{Pprof: "invalid"}},
 		{"extproc invalid format", Options{AdditionalEgressExtprocService: "extproc:50051"}},
 		{"extproc agentgateway", Options{Router: RouterAgentgateway, AdditionalEgressExtprocService: "ate-system/extproc:50051"}},
 		{"provider not JSON", Options{CredentialProvider: "k8s.io"}},

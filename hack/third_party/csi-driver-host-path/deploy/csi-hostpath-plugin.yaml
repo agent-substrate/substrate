@@ -299,7 +299,7 @@ spec:
           args:
             - --v=5
             - --csi-address=/csi/csi.sock
-            - --kubelet-registration-path=/var/lib/kubelet/plugins/csi-hostpath/csi.sock
+            - --kubelet-registration-path=/var/lib/kubelet/plugins/hostpath.csi.k8s.io/csi.sock
             - --http-endpoint=:9809
           securityContext:
             # This is necessary only for systems with SELinux, where
@@ -403,7 +403,7 @@ spec:
 
       volumes:
         - hostPath:
-            path: /var/lib/kubelet/plugins/csi-hostpath
+            path: /var/lib/kubelet/plugins/hostpath.csi.k8s.io
             type: DirectoryOrCreate
           name: socket-dir
         - hostPath:

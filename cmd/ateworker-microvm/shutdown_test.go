@@ -19,12 +19,16 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"reflect"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // fakeGuestAgent stands in for *kata.AgentClient. It records the signals
@@ -120,6 +124,33 @@ func TestStopGuestWorkload(t *testing.T) {
 			deadlineIn:  20 * time.Millisecond,
 			wantSignals: []syscall.Signal{syscall.SIGTERM, syscall.SIGKILL},
 			wantErr:     "failed to exit even after SIGKILL",
+		},
+		{
+			// The container exit watch collected the exit, so the agent has
+			// no record of the process. The error is wrapped as the agent
+			// client wraps it.
+			name:        "workload that exited before the shutdown is not an error",
+			signalErr:   map[syscall.Signal]error{syscall.SIGTERM: fmt.Errorf("agent SignalProcess: %w", status.Error(codes.NotFound, "InvalidExecId"))},
+			deadlineIn:  time.Minute,
+			wantSignals: []syscall.Signal{syscall.SIGTERM},
+		},
+		{
+			// The workload exits on SIGTERM, and the container exit watch
+			// collects the exit before this wait reaches the agent.
+			name:        "exit collected before the wait is not an error",
+			exitOn:      syscall.SIGTERM,
+			waitErr:     fmt.Errorf("agent WaitProcess: %w", status.Error(codes.NotFound, "InvalidExecId")),
+			deadlineIn:  time.Minute,
+			wantSignals: []syscall.Signal{syscall.SIGTERM},
+		},
+		{
+			// The agent gives InvalidArgument for a container id it does not
+			// know, which is not an exit.
+			name:        "unknown container is an error",
+			signalErr:   map[syscall.Signal]error{syscall.SIGTERM: fmt.Errorf("agent SignalProcess: %w", status.Error(codes.InvalidArgument, "InvalidContainerId"))},
+			deadlineIn:  time.Minute,
+			wantSignals: []syscall.Signal{syscall.SIGTERM},
+			wantErr:     "while propagating SIGTERM to workload",
 		},
 		{
 			name:        "undeliverable SIGTERM does not escalate",

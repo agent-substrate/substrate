@@ -55,13 +55,20 @@ func writeOriginCertificate(t *testing.T) originCertificate {
 	return originCertificate{caPEM: material.RootCA, certFile: certFile, keyFile: keyFile}
 }
 
-// startOriginServer serves handler the way serveHTTP does: in cleartext on one
-// loopback listener and, given a certificate, over TLS on a second. The URLs of
-// a scheme the server does not serve are empty.
+// startOriginServer serves handler the way the http subcommand does: in
+// cleartext on one loopback listener and, given a certificate, over TLS on a
+// second. The URLs of a scheme the server does not serve are empty.
 func startOriginServer(t *testing.T, handler http.Handler, certFile, keyFile string) originServer {
 	t.Helper()
+	return startOriginServerPreferring(t, handler, certFile, keyFile, httpNextProtos)
+}
+
+// startOriginServerPreferring is startOriginServer with another subcommand's
+// ALPN order.
+func startOriginServerPreferring(t *testing.T, handler http.Handler, certFile, keyFile string, nextProtos []string) originServer {
+	t.Helper()
 	server := &http.Server{Handler: handler}
-	if err := configureTLSServer(server, certFile, keyFile); err != nil {
+	if err := configureTLSServer(server, certFile, keyFile, nextProtos); err != nil {
 		t.Fatalf("configure TLS: %v", err)
 	}
 	cleartext := listenLoopback(t)

@@ -26,9 +26,9 @@
 registry_version: 1
 
 # The version of the upstream semantic conventions that Substrate borrows from.
-# Substrate takes error.type, file.name, the rpc.* attributes and server.port
-# from it. This is the only version that the code imports under cmd/, internal/
-# and pkg/.
+# Substrate takes error.type, file.name, k8s.node.name, k8s.pod.name,
+# log.iostream, process.exit.code, the rpc.* attributes and server.port from it.
+# This is the only version that the code imports under cmd/, internal/ and pkg/.
 # It is not the version of this registry: manifest.yaml holds that.
 upstream_semconv_version: 1.40.0
 
@@ -158,6 +158,11 @@ cardinality_rules:
       hold the literal "unknown" when the router has no template to name. The
       router sends that constant in place of the empty string. It does not send
       a value that the request gave.
+      A second exception: ate.worker.name on the ate.worker.* resource
+      instruments has one value for each live worker, like k8s.node.name on the
+      Kubernetes node metrics. The control plane names the Worker, not a
+      request, and the fleet bounds the count. Only those instruments carry it,
+      with k8s.pod.name and k8s.node.name of the same worker.
     enforced: false
     could_be_enforced_by: >
       A Weaver Rego policy can make each ate.* attribute of type string give a
@@ -218,8 +223,10 @@ blind_spots:
   - area: actor population
     brief: >
       Nothing counts the actors by state. These metrics count the operations and
-      not the actors. They can count one actor more than one time. Issue #433
-      has the ate.actors instrument. It does not exist at this time.
+      not the actors. They can count one actor more than one time. The sum of
+      ate.worker.actor.allocated counts the actors that hold a worker, but no
+      other state. Issue #433 has the ate.actors instrument. It does not exist
+      at this time.
   - area: image cache cost and eviction
     code: internal/imagecache
     brief: >
@@ -236,7 +243,8 @@ blind_spots:
       above, gRPC requests with a grpc-status other than OK, any response
       flag, and a 1% sample of the rest. The runtime keys
       access_log.min_status and access_log.sample on the admin port restore
-      full logging while you debug.
+      full logging while you debug. An override applies to one replica and
+      lasts until that pod restarts.
   - area: ate-idp-server
     code: cmd/ate-idp-server
     brief: >

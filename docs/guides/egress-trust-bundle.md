@@ -149,6 +149,7 @@ bundle did the validating.
 * Problems with trust bundles will block actor startup.  Error messages:
   - `... unknown trust bundle "foo"`: You tried to use an unknown trust bundle name.
   - `... trust bundle "egress-mitm.ate.dev": ClusterTrustBundle "egress-mitm.ate.dev:mitm:primary-bundle" not found`: Your substrate installation is misconfigured.
+    With `--no-atenet-egress`, a deploy creates no Secret `egress-mitm-ca-pool`, and without that Secret this bundle does not exist.
 * Certificate errors are likely problems with the actor, not the gateway: If you
   see an error message like `... certificate signed by unknown authority ...`,
   the most likely cause is that your actor is not configured to trust the MITM

@@ -89,12 +89,12 @@ func TestValidateRunWorkloadRequest(t *testing.T) {
 		name: "valid",
 		obj:  valid(),
 	}, {
-		name: "valid execution_uid",
-		obj:  valid(func(r *ateworkerpb.RunWorkloadRequest) { r.ExecutionUid = "754f3dc4-2996-41c4-8e5a-a1b79e6678d5" }),
+		name: "valid activation_uid",
+		obj:  valid(func(r *ateworkerpb.RunWorkloadRequest) { r.ActivationUid = "754f3dc4-2996-41c4-8e5a-a1b79e6678d5" }),
 	}, {
-		name: "invalid execution_uid",
-		obj:  valid(func(r *ateworkerpb.RunWorkloadRequest) { r.ExecutionUid = "invalid" }),
-		want: field.ErrorList{field.Invalid(field.NewPath("execution_uid"), nil, "").WithOrigin("format=k8s-uuid")},
+		name: "invalid activation_uid",
+		obj:  valid(func(r *ateworkerpb.RunWorkloadRequest) { r.ActivationUid = "invalid" }),
+		want: field.ErrorList{field.Invalid(field.NewPath("activation_uid"), nil, "").WithOrigin("format=k8s-uuid")},
 	}, {
 		name: "valid: gVisor shape, no assets, no egress, unset size",
 		obj: valid(func(r *ateworkerpb.RunWorkloadRequest) {
@@ -228,13 +228,13 @@ func TestValidateRunWorkloadRequest(t *testing.T) {
 	}, {
 		name: "http_get path without leading slash",
 		obj:  valid(func(r *ateworkerpb.RunWorkloadRequest) { r.Spec.Containers[0].WakeupProbe.HttpGet.Path = "healthz" }),
-		want: field.ErrorList{field.Invalid(probe.Child("http_get", "path"), nil, "")},
+		want: field.ErrorList{field.Invalid(probe.Child("http_get", "path"), nil, "").WithOrigin("format=ate-http-probe-path")},
 	}, {
 		name: "http_get path with query",
 		obj: valid(func(r *ateworkerpb.RunWorkloadRequest) {
 			r.Spec.Containers[0].WakeupProbe.HttpGet.Path = "/healthz?x=1"
 		}),
-		want: field.ErrorList{field.Invalid(probe.Child("http_get", "path"), nil, "")},
+		want: field.ErrorList{field.Invalid(probe.Child("http_get", "path"), nil, "").WithOrigin("format=ate-http-probe-path")},
 	}, {
 		name: "http_get path too long",
 		obj: valid(func(r *ateworkerpb.RunWorkloadRequest) {
@@ -626,12 +626,12 @@ func TestValidateRestoreWorkloadRequest(t *testing.T) {
 		name: "valid",
 		obj:  valid(),
 	}, {
-		name: "valid execution_uid",
-		obj:  valid(func(r *ateworkerpb.RestoreWorkloadRequest) { r.ExecutionUid = "754f3dc4-2996-41c4-8e5a-a1b79e6678d5" }),
+		name: "valid activation_uid",
+		obj:  valid(func(r *ateworkerpb.RestoreWorkloadRequest) { r.ActivationUid = "754f3dc4-2996-41c4-8e5a-a1b79e6678d5" }),
 	}, {
-		name: "invalid execution_uid",
-		obj:  valid(func(r *ateworkerpb.RestoreWorkloadRequest) { r.ExecutionUid = "invalid" }),
-		want: field.ErrorList{field.Invalid(field.NewPath("execution_uid"), nil, "").WithOrigin("format=k8s-uuid")},
+		name: "invalid activation_uid",
+		obj:  valid(func(r *ateworkerpb.RestoreWorkloadRequest) { r.ActivationUid = "invalid" }),
+		want: field.ErrorList{field.Invalid(field.NewPath("activation_uid"), nil, "").WithOrigin("format=k8s-uuid")},
 	}, {
 		name: "valid: memory fidelity",
 		obj: valid(func(r *ateworkerpb.RestoreWorkloadRequest) {

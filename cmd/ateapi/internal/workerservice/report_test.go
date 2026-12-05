@@ -25,6 +25,7 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/ateletauth/ateletauthtest"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -49,7 +50,7 @@ func reportRequest() *ateapi.ReportActorSnapshotStateRequest {
 // certificate. The handler reads nothing from the store.
 func TestReportActorSnapshotState(t *testing.T) {
 	control := &fakeControl{}
-	s := New(nil, control, testAteletSPIFFEID, nil, "", nil)
+	s := New(nil, control, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 
 	req := reportRequest()
 	if _, err := s.ReportActorSnapshotState(ateletauthtest.ContextWith(ateletauthtest.CertOn(t, testNode)), req); err != nil {
@@ -93,7 +94,7 @@ func TestReportActorSnapshotState_Refused(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			control := &fakeControl{reportErr: tt.controlErr}
-			s := New(nil, control, testAteletSPIFFEID, nil, "", nil)
+			s := New(nil, control, testAteletSPIFFEID, nil, "", nil, preview.NewForTest(t))
 			_, err := s.ReportActorSnapshotState(tt.ctx, tt.req)
 			if got := apierror.Code(err); got != tt.want {
 				t.Fatalf("ReportActorSnapshotState() error = %v, want code %v", err, tt.want)

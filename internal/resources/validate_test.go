@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -116,7 +117,8 @@ func TestIsValidResourceName(t *testing.T) {
 		{"valid start number", "1actor", true},
 		{"invalid end hyphen", "actor-", false},
 		{"invalid special chars", "actor@1", false},
-		{"invalid length", strings.Repeat("a", 64), false},
+		{"longest", strings.Repeat("a", maxResourceNameLength), true},
+		{"invalid length", strings.Repeat("a", maxResourceNameLength+1), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -204,6 +206,9 @@ func TestValidateSnapshotLocation(t *testing.T) {
 		{"escaped atespaces", "gs://snaps/root/%61tespaces/team-a", true},
 		{"escaped separators", "gs://snaps/root%2Fatespaces%2Fteam-a", true},
 		{"atespaces as part of a segment", "gs://snaps/root/my-atespaces/atespaces_old", false},
+
+		// Too long to mint locally, which ValidateGCSLocationLength checks.
+		{"long gs path", "gs://bucket/" + strings.Repeat("a", 333), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -217,6 +222,27 @@ func TestValidateSnapshotLocation(t *testing.T) {
 	const emptySegment = "gs://bucket/a//b"
 	if err := ValidateSnapshotLocation(emptySegment); err == nil || !strings.Contains(err.Error(), "must not contain an empty path segment") {
 		t.Errorf("ValidateSnapshotLocation(%q) err = %v, want an empty path segment error", emptySegment, err)
+	}
+}
+
+func TestValidateGCSLocationLength(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		location string
+		wantErr  bool
+	}{
+		{"longest gs path", "gs://bucket/" + strings.Repeat("a", 332), false},
+		{"gs path one byte too long", "gs://bucket/" + strings.Repeat("a", 333), true},
+		{"gs path too long with a trailing slash", "gs://bucket/" + strings.Repeat("a", 333) + "/", true},
+		{"gs bucket alone too long", "gs://" + strings.Repeat("b", 340), true},
+		{"upper-case GS path too long", "GS://bucket/" + strings.Repeat("a", 333), true},
+		{"long s3 path", "s3://bucket/" + strings.Repeat("a", 333), false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := ValidateGCSLocationLength(tt.location); (err != nil) != tt.wantErr {
+				t.Errorf("ValidateGCSLocationLength(%q) err = %v, wantErr %v", tt.location, err, tt.wantErr)
+			}
+		})
 	}
 }
 
@@ -512,56 +538,12 @@ func TestValidateMountPath(t *testing.T) {
 	})
 }
 
-func TestValidateHTTPGetPath(t *testing.T) {
-	runStringRule(t, ValidateHTTPGetPath, []stringRuleCase{
-		{"empty is left to tags", "", false},
-		{"simple", "/healthz", false},
-		{"percent escape", "/a%20b", false},
-		{"no leading slash", "healthz", true},
-		{"query", "/healthz?x=1", true},
-		{"fragment", "/healthz#x", true},
-		{"bad percent escape", "/a%2", true},
-	})
-}
-
-func TestValidateEnvVarName(t *testing.T) {
-	runStringRule(t, ValidateEnvVarName, []stringRuleCase{
-		{"empty is left to tags", "", false},
-		{"conventional", "HOME_DIR", false},
-		{"printable punctuation", "a.b-c", false},
-		{"equals sign", "A=B", true},
-		{"control character", "A\tB", true},
-		{"non-ASCII", "é", true},
-	})
-}
-
 func TestValidateProjectedPath(t *testing.T) {
 	runStringRule(t, ValidateProjectedPath, []stringRuleCase{
 		{"empty is left to tags", "", false},
 		{"relative file", "identity/name", false},
 		{"absolute", "/etc/name", true},
 		{"escape", "../name", true},
-	})
-}
-
-func TestValidateStorageVolumeID(t *testing.T) {
-	runStringRule(t, ValidateStorageVolumeID, []stringRuleCase{
-		{"empty", "", false},
-		{"plain", "projects/p/disks/d-1", false},
-		{"newline is allowed", "a\nb", false},
-		{"NUL", "a\x00b", true},
-		{"DEL", "a\x7fb", true},
-		{"C1 control", "a\u0085b", true},
-	})
-}
-
-func TestValidateVolumeType(t *testing.T) {
-	runStringRule(t, ValidateVolumeType, []stringRuleCase{
-		{"empty", "", false},
-		{"dns subdomain", "pd.csi.storage.gke.io", false},
-		{"substrate prefix", "substrate.io/gcs", false},
-		{"uppercase", "PD", true},
-		{"other prefix", "example.io/gcs", true},
 	})
 }
 
@@ -664,6 +646,51 @@ func TestValidateCSIMap(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			field.ErrorMatcher{}.ByType().ByField().Test(t, tt.want, ValidateCSIMap(path, tt.m))
+		})
+	}
+}
+
+func TestValidateCSIParameters(t *testing.T) {
+	path := field.NewPath("parameters")
+	tests := []struct {
+		name string
+		m    map[string]string
+		want field.ErrorList
+	}{
+		{name: "nil"},
+		{name: "valid", m: map[string]string{"server": "nfs.local", "share": "/"}},
+		{name: "exactly 1024 bytes", m: map[string]string{"k": strings.Repeat("v", 1023)}},
+		{name: "1025 bytes", m: map[string]string{"k": strings.Repeat("v", 1024)}, want: field.ErrorList{field.TooLong(path, nil, 1024)}},
+		{name: "NUL byte in key", m: map[string]string{"a\x00b": "v"}, want: field.ErrorList{field.Invalid(path.Key("a\x00b"), nil, "")}},
+		{name: "NUL byte in value", m: map[string]string{"k": "v\x00x"}, want: field.ErrorList{field.Invalid(path.Key("k"), nil, "")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			field.ErrorMatcher{}.ByType().ByField().Test(t, tt.want, ValidateCSIParameters(path, tt.m))
+		})
+	}
+}
+
+func TestValidateMountOptions(t *testing.T) {
+	path := field.NewPath("mount_options")
+	tests := []struct {
+		name    string
+		options []string
+		want    field.ErrorList
+	}{
+		{name: "nil"},
+		{name: "valid", options: []string{"nfsvers=4.1", "noatime"}},
+		{name: "exactly 512 bytes", options: slices.Repeat([]string{strings.Repeat("a", 256)}, 2)},
+		{name: "513 bytes", options: append(slices.Repeat([]string{strings.Repeat("a", 256)}, 2), "x"), want: field.ErrorList{field.TooLong(path, nil, 512)}},
+		{name: "leading whitespace", options: []string{" ro"}, want: field.ErrorList{field.Invalid(path.Index(0), nil, "")}},
+		{name: "trailing whitespace", options: []string{"ro "}, want: field.ErrorList{field.Invalid(path.Index(0), nil, "")}},
+		{name: "NUL byte", options: []string{"ro\x00"}, want: field.ErrorList{field.Invalid(path.Index(0), nil, "")}},
+		{name: "newline control char", options: []string{"ro\nnoatime"}, want: field.ErrorList{field.Invalid(path.Index(0), nil, "")}},
+		{name: "DEL control char", options: []string{"ro\x7f"}, want: field.ErrorList{field.Invalid(path.Index(0), nil, "")}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			field.ErrorMatcher{}.ByType().ByField().Test(t, tt.want, ValidateMountOptions(path, tt.options))
 		})
 	}
 }

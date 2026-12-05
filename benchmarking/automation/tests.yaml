@@ -114,6 +114,50 @@
 # seconds, or the step falls short of its rate. A resumepaused iteration is a
 # resume plus a pause, so size it by the p99 of both together.
 #
+# Optional `evaluations` judges the run against conditions on its results:
+# runner.py writes the verdicts to evaluation.json and adds rows to
+# stats.jsonl (evaluation_<name>, and evaluations for the summary); they never
+# fail the run. The orchestrator passes the whole entry to runner.py as
+# --test-entry. A cel input's `from_test` names another test of this file
+# (such as its 1-user test, listed earlier), whose run from the same
+# orchestrator invocation it reads. See benchmarking/evaluate/README.md; check
+# a file with `cd benchmarking && python3 -m evaluate --check-config --tests-file F`.
+#
+#   evaluations:
+#   - name: envelope
+#     variables:
+#     - name: trial
+#       source: run_results
+#       source_cfg: {metric: trial_summary, measurements: [aggregate_failure_ratio]}
+#     conditions:
+#     - {name: failure_ratio, cel: "trial.aggregate_failure_ratio <= 0.001"}
+#
+# An optional `observers:` list runs in-process observers in runner.py.
+# orchestrator.py forwards the entry via --test-entry to runner.py,
+# which starts observers before load, records per-observer status in status.json
+# and `observer_<type>_<name>` count rows in stats.jsonl, and uploads artifacts
+# under `<run>/<type>/` (e.g. `<run>/pprof/<namespace>/<pod>/<ts>.<profile>.pb.gz`)
+# without ever failing the run.
+#
+# `type: pprof` requires enabling pprof in `ateArgs` (`"--pprof=on"`, or
+# `"--pprof=contention"` when collecting `mutex`/`block` profiles) or via
+# `ATE_INSTALL_PPROF` in `.ate-dev-env.sh`; otherwise no pod exposes a `pprof`
+# port and the observer reports `no pods profiled`.
+# `pprof` `config` keys (all optional):
+#   namespace       Kubernetes namespace to list pods in (default: all namespaces).
+#   label_selector  K8s label selector filter (default: all matching pods).
+#   profiles        List of profile kinds (default: [profile, allocs, heap, goroutine]).
+#   interval        Periodic scrape interval (e.g. "60s", default: 60s).
+#   duration        Windowed profile duration (e.g. "15s", default: 15s; requires 1s <= duration <= interval).
+# Example:
+#   ateArgs: ["--pprof=on"]
+#   observers:
+#     - name: control_plane_pprof
+#       type: pprof
+#       config:
+#         namespace: ate-system
+#         profiles: [profile, heap]
+#
 # An optional `controlPlane:` block shapes the control plane for a capacity
 # run; pre_test applies it after the deploy. Its `apiServer:` section, which
 # is required, sizes ate-api-server:
@@ -149,8 +193,8 @@
 # Deploys its own gVisor rig (`USES_SHARED_WORKLOADS = False`), so `sandboxClass`
 # must be `gvisor` and shared-workload fields (`workerCount`, `actorMemory`,
 # `actorCPU`, `workerMemory`, `workerWaitTimeout`, `isolate`) are rejected.
-# The block takes `envoyCpu` and `mode` (`http`, `mitm` or `passthrough`).
-# Both are required. See the "Configuration knobs" table in
+# The block takes `mode` (`http`, `mitm` or `passthrough`), which is required.
+# The gateway runs at 1 CPU. See the "Configuration knobs" table in
 # benchmarking/nighthawk-egress/README.md.
 
 tests:
@@ -711,17 +755,24 @@ tests:
     nighthawk-ingress:
       envoyCpu: 16
       tailLatencySloMs: 25
-  # Not enabled yet: a run needs the runner image of benchmarking/nighthawk-egress.
-  # - name: egress_gatewaycap_http_1cpu
-  #   description: "Egress gateway capacity (cleartext HTTP): Nighthawk adaptive max-RPS search under a 25ms tail-latency SLO, Envoy at 1 CPU"
-  #   type: nighthawk-egress
-  #   targetCluster: dev
-  #   duration: 30m
-  #   ateArgs:
-  #     - "--cordon-system-infra-components"
-  #   nighthawk-egress:
-  #     mode: http
-  #     envoyCpu: 1
+  - name: egress_gatewaycap_http_1cpu
+    description: "Egress gateway capacity (cleartext HTTP): Nighthawk adaptive max-RPS search under a 25ms tail-latency SLO, Envoy at 1 CPU"
+    type: nighthawk-egress
+    targetCluster: dev
+    duration: 30m
+    ateArgs:
+      - "--cordon-system-infra-components"
+    nighthawk-egress:
+      mode: http
+  - name: egress_gatewaycap_mitm_1cpu
+    description: "Egress gateway capacity (TLS MITM): Nighthawk adaptive max-RPS search under a 25ms tail-latency SLO, Envoy at 1 CPU"
+    type: nighthawk-egress
+    targetCluster: dev
+    duration: 30m
+    ateArgs:
+      - "--cordon-system-infra-components"
+    nighthawk-egress:
+      mode: mitm
   # ate-api-server and Postgres cold resume ceiling on the fake data plane.
   # Each user owns one actor: its first iteration creates the actor and
   # makes it cold, in the step that adds the user, and every later one

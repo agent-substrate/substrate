@@ -21,6 +21,7 @@ import (
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/preview"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
@@ -153,9 +154,10 @@ func TestValidateCreateActorRequest(t *testing.T) {
 		validReq(validActor(withSourceTag("as", "invalid value"))),
 		field.ErrorList{field.Invalid(field.NewPath("actor", "source_tag", "name"), nil, "").WithOrigin("format=k8s-short-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateCreateActorRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateCreateActorRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -648,7 +650,7 @@ func TestValidateActorUpdate(t *testing.T) {
 		name:   "adding a volume",
 		oldVal: validActor(withActorStatus()),
 		newVal: validActor(withActorStatus(func(s *ateapi.ActorStatus) {
-			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "vol-a", VolumeType: "substrate.io/mock"}}}
+			s.ExternalVolumes = []*ateapi.ActorExternalVolume{{Name: "vol-a"}}
 		})),
 		want:            nil,
 		wantWithPreview: map[string]field.ErrorList{"ALL": nil},
@@ -656,22 +658,20 @@ func TestValidateActorUpdate(t *testing.T) {
 		name:   "adding a volume to an actor with no status",
 		oldVal: validActor(),
 		newVal: validActor(withActorStatus(func(s *ateapi.ActorStatus) {
-			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "vol-a", VolumeType: "substrate.io/mock"}}}
+			s.ExternalVolumes = []*ateapi.ActorExternalVolume{{Name: "vol-a"}}
 		})),
 		want:            nil,
 		wantWithPreview: map[string]field.ErrorList{"ALL": nil},
 	}, {
-		name: "provisioning transition on an existing volume",
+		name: "recording transition on an existing volume",
 		oldVal: validInput(withStatus(func(s *ateapi.ActorStatus) {
-			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{Name: "vol-a", VolumeType: "substrate.io/mock"}}}
+			s.ExternalVolumes = []*ateapi.ActorExternalVolume{{Name: "vol-a"}}
 		})),
 		newVal: validActor(withActorStatus(func(s *ateapi.ActorStatus) {
-			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{{
-				Name:            "vol-a",
-				VolumeType:      "substrate.io/mock",
-				StorageVolumeId: "csi-426d29b7",
-				VolumeContext:   map[string]string{"attachment": "iqn.2026-08.io.ate:vol-a"},
-			}}}
+			s.ExternalVolumes = []*ateapi.ActorExternalVolume{{
+				Name:           "vol-a",
+				ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "vol-a-8ba9b6ee2e1a4c0f"},
+			}}
 		})),
 		want:            nil,
 		wantWithPreview: map[string]field.ErrorList{"ALL": nil},
@@ -679,34 +679,34 @@ func TestValidateActorUpdate(t *testing.T) {
 		name:   "duplicate external_volumes volume_name",
 		oldVal: validActor(withActorStatus()),
 		newVal: validActor(withActorStatus(func(s *ateapi.ActorStatus) {
-			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{
-				{Name: "vol-a", VolumeType: "substrate.io/mock"},
-				{Name: "vol-a", VolumeType: "substrate.io/mock"},
-			}}
+			s.ExternalVolumes = []*ateapi.ActorExternalVolume{
+				{Name: "vol-a"},
+				{Name: "vol-a"},
+			}
 		})),
-		want: field.ErrorList{field.Duplicate(field.NewPath("status", "external_volumes", "volumes").Index(1), nil)},
+		want: field.ErrorList{field.Duplicate(field.NewPath("status", "external_volumes").Index(1), nil)},
 		wantWithPreview: map[string]field.ErrorList{
-			"ALL": {field.Duplicate(field.NewPath("status", "external_volumes", "volumes").Index(1), nil)},
+			"ALL": {field.Duplicate(field.NewPath("status", "external_volumes").Index(1), nil)},
 		},
 	}, {
 		name:   "too many external_volumes",
 		oldVal: validActor(withActorStatus()),
 		newVal: validActor(withActorStatus(func(s *ateapi.ActorStatus) {
-			vols := make([]*ateapi.ExternalVolumeStatus, 33)
+			vols := make([]*ateapi.ActorExternalVolume, 33)
 			for i := range vols {
-				vols[i] = &ateapi.ExternalVolumeStatus{Name: fmt.Sprintf("vol-%d", i), VolumeType: "substrate.io/mock"}
+				vols[i] = &ateapi.ActorExternalVolume{Name: fmt.Sprintf("vol-%d", i)}
 			}
-			s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: vols}
+			s.ExternalVolumes = vols
 		})),
-		want: field.ErrorList{field.TooMany(field.NewPath("status", "external_volumes", "volumes"), 33, 32).WithOrigin("maxItems")},
+		want: field.ErrorList{field.TooMany(field.NewPath("status", "external_volumes"), 33, 32).WithOrigin("maxItems")},
 		wantWithPreview: map[string]field.ErrorList{
-			"ALL": {field.TooMany(field.NewPath("status", "external_volumes", "volumes"), 33, 32).WithOrigin("maxItems")},
+			"ALL": {field.TooMany(field.NewPath("status", "external_volumes"), 33, 32).WithOrigin("maxItems")},
 		},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidate(t, func() field.ErrorList {
-				return ValidateActorUpdate(context.Background(), nil, tt.newVal, tt.oldVal, true)
+			assertValidate(t, func(gates *preview.Gates) field.ErrorList {
+				return ValidateActorUpdate(context.Background(), gates, nil, tt.newVal, tt.oldVal, true)
 			}, tt.want, tt.wantWithPreview)
 		})
 	}
@@ -742,9 +742,10 @@ func TestValidateGetActorRequest(t *testing.T) {
 		&ateapi.GetActorRequest{Actor: &ateapi.ObjectRef{Atespace: "ns1", Name: "ID1"}},
 		field.ErrorList{field.Invalid(field.NewPath("actor", "name"), "ID1", "").WithOrigin("format=k8s-short-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateGetActorRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateGetActorRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -784,9 +785,10 @@ func TestValidateListActorsRequest(t *testing.T) {
 		&ateapi.ListActorsRequest{Atespace: "ns1", Options: &ateapi.ListOptions{PageToken: strings.Repeat("x", 257)}},
 		field.ErrorList{field.TooLongCharacters(field.NewPath("options", "page_token"), "", 256).WithOrigin("maxLength")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateListActorsRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateListActorsRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -879,9 +881,10 @@ func TestValidateUpdateActorRequest(t *testing.T) {
 		}))),
 		nil,
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateUpdateActorRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateUpdateActorRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -916,9 +919,10 @@ func TestValidateDeleteActorRequest(t *testing.T) {
 		&ateapi.DeleteActorRequest{Actor: &ateapi.ObjectRef{Atespace: "ns1", Name: "ID1"}},
 		field.ErrorList{field.Invalid(field.NewPath("actor", "name"), "ID1", "").WithOrigin("format=k8s-short-name")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateDeleteActorRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateDeleteActorRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -952,10 +956,32 @@ func TestValidateResumeActorRequest(t *testing.T) {
 		"invalid actor.name",
 		&ateapi.ResumeActorRequest{Actor: &ateapi.ObjectRef{Atespace: "ns1", Name: "ID1"}},
 		field.ErrorList{field.Invalid(field.NewPath("actor", "name"), "ID1", "").WithOrigin("format=k8s-short-name")},
+	}, {
+		"valid options",
+		&ateapi.ResumeActorRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.ResumeActorRequest_Options{Uid: someActorUID, Version: 3},
+		},
+		nil,
+	}, {
+		"invalid options.uid",
+		&ateapi.ResumeActorRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.ResumeActorRequest_Options{Uid: "not-a-uuid"},
+		},
+		field.ErrorList{field.Invalid(field.NewPath("options", "uid"), nil, "").WithOrigin("format=k8s-uuid")},
+	}, {
+		"negative options.version",
+		&ateapi.ResumeActorRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.ResumeActorRequest_Options{Version: -1},
+		},
+		field.ErrorList{field.Invalid(field.NewPath("options", "version"), nil, "").WithOrigin("minimum")},
 	}}
+	gates := preview.NewForTest(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateResumeActorRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateResumeActorRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }
@@ -1024,10 +1050,134 @@ func TestValidateSuspendActorRequest(t *testing.T) {
 			Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode(3)},
 		},
 		field.ErrorList{field.Invalid(field.NewPath("options", "mode"), nil, "").WithOrigin("maximum")},
+	}, {
+		"valid options guards",
+		&ateapi.SuspendActorRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS, Uid: someActorUID, Version: 3},
+		},
+		nil,
+	}, {
+		"invalid options.uid",
+		&ateapi.SuspendActorRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.SuspendOptions{Uid: "not-a-uuid"},
+		},
+		field.ErrorList{field.Invalid(field.NewPath("options", "uid"), nil, "").WithOrigin("format=k8s-uuid")},
+	}, {
+		"negative options.version",
+		&ateapi.SuspendActorRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.SuspendOptions{Version: -1},
+		},
+		field.ErrorList{field.Invalid(field.NewPath("options", "version"), nil, "").WithOrigin("minimum")},
+	}}
+	gates := preview.NewForTest(t)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertValidateErr(t, ValidateSuspendActorRequest(context.Background(), gates, tt.req), tt.want)
+		})
+	}
+}
+
+func TestValidateRevertActorRequest(t *testing.T) {
+	tests := []struct {
+		name string
+		req  *ateapi.RevertActorRequest
+		want field.ErrorList
+	}{{
+		"valid",
+		&ateapi.RevertActorRequest{Actor: &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"}},
+		nil,
+	}, {
+		"missing actor",
+		&ateapi.RevertActorRequest{},
+		field.ErrorList{field.Required(field.NewPath("actor"), "")},
+	}, {
+		"valid options",
+		&ateapi.RevertActorRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.RevertActorRequest_Options{Uid: someActorUID, Version: 3},
+		},
+		nil,
+	}, {
+		"invalid options.uid",
+		&ateapi.RevertActorRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.RevertActorRequest_Options{Uid: "not-a-uuid"},
+		},
+		field.ErrorList{field.Invalid(field.NewPath("options", "uid"), nil, "").WithOrigin("format=k8s-uuid")},
+	}, {
+		"negative options.version",
+		&ateapi.RevertActorRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.RevertActorRequest_Options{Version: -1},
+		},
+		field.ErrorList{field.Invalid(field.NewPath("options", "version"), nil, "").WithOrigin("minimum")},
+	}}
+	gates := preview.NewForTest(t)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertValidateErr(t, ValidateRevertActorRequest(context.Background(), gates, tt.req), tt.want)
+		})
+	}
+}
+
+func TestValidateMintActorCertificateRequest(t *testing.T) {
+	validUID := "3b9f1e77-2c4d-4a80-91be-6d5c8f0a7e21"
+	tests := []struct {
+		name string
+		req  *ateapi.MintActorCertificateRequest
+		want field.ErrorList
+	}{{
+		"valid",
+		&ateapi.MintActorCertificateRequest{
+			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
+			CertificateSigningRequest: []byte("csr"),
+		},
+		nil,
+	}, {
+		"missing actor",
+		&ateapi.MintActorCertificateRequest{
+			Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
+			CertificateSigningRequest: []byte("csr"),
+		},
+		field.ErrorList{field.Required(field.NewPath("actor"), "")},
+	}, {
+		"missing atespace",
+		&ateapi.MintActorCertificateRequest{
+			Actor:                     &ateapi.ObjectRef{Name: "id1"},
+			Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
+			CertificateSigningRequest: []byte("csr"),
+		},
+		field.ErrorList{field.Required(field.NewPath("actor", "atespace"), "")},
+	}, {
+		"missing uid",
+		&ateapi.MintActorCertificateRequest{
+			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options:                   &ateapi.MintActorCertificateRequest_Options{},
+			CertificateSigningRequest: []byte("csr"),
+		},
+		nil,
+	}, {
+		"missing options",
+		&ateapi.MintActorCertificateRequest{
+			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			CertificateSigningRequest: []byte("csr"),
+		},
+		nil,
+	}, {
+		"missing csr",
+		&ateapi.MintActorCertificateRequest{
+			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			Options: &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
+		},
+		field.ErrorList{field.Required(field.NewPath("certificate_signing_request"), "")},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateSuspendActorRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateMintActorCertificateRequest(context.Background(), preview.NewForTest(t), tt.req), tt.want)
 		})
 	}
 }
@@ -1113,6 +1263,15 @@ func TestValidateMintActorJWTRequest(t *testing.T) {
 		}
 	}
 	path := field.NewPath("expiration_seconds")
+	withDigest := func(size int) *ateapi.MintActorJwtRequest {
+		req := withExpiration(300)
+		req.ClientCertificateSha256 = make([]byte, size)
+		return req
+	}
+	digestPath := field.NewPath("client_certificate_sha256")
+	if errs := ValidateMintActorJWTRequest(t.Context(), preview.NewForTest(t), withDigest(32)); len(errs) != 1 || errs[0].Type != field.ErrorTypeForbidden {
+		t.Fatalf("digest without preview: got %v, want one forbidden error", errs)
+	}
 	tests := []struct {
 		name string
 		req  *ateapi.MintActorJwtRequest
@@ -1120,14 +1279,18 @@ func TestValidateMintActorJWTRequest(t *testing.T) {
 	}{
 		{name: "minimum expiration", req: withExpiration(300)},
 		{name: "maximum expiration", req: withExpiration(3600)},
+		{name: "short digest", req: withDigest(31), want: field.ErrorList{field.Invalid(digestPath, 31, "")}},
+		{name: "exact digest", req: withDigest(32)},
+		{name: "oversized digest", req: withDigest(33), want: field.ErrorList{field.Invalid(digestPath, 33, "")}},
 		{name: "missing expiration", req: withExpiration(0), want: field.ErrorList{field.Required(path, "")}},
 		{name: "negative expiration", req: withExpiration(-1), want: field.ErrorList{field.Invalid(path, int64(-1), "").WithOrigin("minimum")}},
 		{name: "expiration below minimum", req: withExpiration(299), want: field.ErrorList{field.Invalid(path, int64(299), "").WithOrigin("minimum")}},
 		{name: "expiration above maximum", req: withExpiration(3601), want: field.ErrorList{field.Invalid(path, int64(3601), "").WithOrigin("maximum")}},
 	}
+	gates := preview.NewForTest(t, string(preview.GateEgressClientCertificates))
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assertValidateErr(t, ValidateMintActorJWTRequest(context.Background(), tt.req), tt.want)
+			assertValidateErr(t, ValidateMintActorJWTRequest(context.Background(), gates, tt.req), tt.want)
 		})
 	}
 }

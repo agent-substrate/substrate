@@ -46,6 +46,7 @@ import (
 	"go.ate.dev/substrate/cmd/atenet/internal/router/extproc"
 	"go.ate.dev/substrate/internal/egresspolicy"
 	"go.ate.dev/substrate/internal/resources"
+	"go.ate.dev/substrate/internal/substratex509"
 )
 
 const (
@@ -145,6 +146,16 @@ func (ca *testCA) issueActorCertDER(t *testing.T, spiffeURI string, opts actorCe
 	return der
 }
 
+// withActorIdentity adds the ActorIdentity extension ateapi puts in a worker
+// certificate.
+func withActorIdentity(t *testing.T, atespace, name, uid string) actorCertOptions {
+	return actorCertOptions{mutate: func(c *x509.Certificate) {
+		if err := substratex509.AddActorIdentityToCertificate(&substratex509.ActorIdentity{Atespace: atespace, ActorName: name, ActorUid: uid}, c); err != nil {
+			t.Fatalf("adding the ActorIdentity extension: %v", err)
+		}
+	}}
+}
+
 // xfccHeader renders chain the way Envoy's SANITIZE_SET +
 // set_current_client_cert_details{chain: true} does.
 func xfccHeader(chain ...*x509.Certificate) string {
@@ -167,7 +178,7 @@ func xfccHeaderDER(chain ...[]byte) string {
 // egressHandler builds a Handler with an allow-everything policy, so the
 // identity tests are about identity alone.
 func egressHandler(loadRoots func() (*x509.CertPool, error), actor *ateapi.Actor, err error) *Handler {
-	return New(&egressMockClient{actor: actor, err: err, policy: allowAllPolicy()}, loadRoots, DefaultPolicyCacheTTL, nil)
+	return New(&egressMockClient{actor: actor, err: err, policy: allowAllPolicy()}, loadRoots, DefaultPolicyCacheTTL, nil, nil, nil, nil)
 }
 
 // egressMockClient is the slice of ateapi the egress handler talks to.
@@ -191,6 +202,9 @@ type egressMockClient struct {
 	mintCalls atomic.Int32
 	lastMint  atomic.Pointer[ateapi.MintActorJwtRequest]
 	mintErr   error
+	// mintGate, when non-nil, blocks each MintActorJwt until it is closed or
+	// its ctx ends.
+	mintGate chan struct{}
 }
 
 func (m *egressMockClient) GetActor(context.Context, *ateapi.GetActorRequest, ...grpc.CallOption) (*ateapi.Actor, error) {
@@ -221,9 +235,16 @@ func (m *egressMockClient) GetActorEgressPolicy(ctx context.Context, req *ateapi
 	return m.policy, nil
 }
 
-func (m *egressMockClient) MintActorJwt(_ context.Context, req *ateapi.MintActorJwtRequest, _ ...grpc.CallOption) (*ateapi.MintActorJwtResponse, error) {
+func (m *egressMockClient) MintActorJwt(ctx context.Context, req *ateapi.MintActorJwtRequest, _ ...grpc.CallOption) (*ateapi.MintActorJwtResponse, error) {
 	n := m.mintCalls.Add(1)
 	m.lastMint.Store(req)
+	if m.mintGate != nil {
+		select {
+		case <-m.mintGate:
+		case <-ctx.Done():
+			return nil, status.FromContextError(ctx.Err()).Err()
+		}
+	}
 	if m.mintErr != nil {
 		return nil, m.mintErr
 	}
@@ -354,6 +375,37 @@ func TestHandleRequestHeadersAllowsVerifiedActor(t *testing.T) {
 	}
 }
 
+// The CONNECT answer carries the actor UID from the worker certificate's
+// ActorIdentity extension, for the MITM leg to mint a client certificate for.
+// A certificate without the extension still opens the tunnel.
+func TestConnectLegAnswersTheActorUID(t *testing.T) {
+	const workerID = "spiffe://substrate-actor.local/worker-for-actor/foo/bar"
+	ca := newTestCA(t, "actor-identity-ca")
+	for _, tc := range []struct {
+		name string
+		opts actorCertOptions
+		want string
+	}{
+		{name: "certificate with the extension", opts: withActorIdentity(t, "foo", "bar", testEgressActorUID), want: testEgressActorUID},
+		{name: "certificate without the extension", want: ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := egressHandler(ca.loadRoots, runningActor(), nil)
+			res, err := h.HandleRequestHeaders(context.Background(), egressMetadata(xfccHeader(ca.issueActorCert(t, workerID, tc.opts))))
+			if err != nil {
+				t.Fatalf("HandleRequestHeaders: %v", err)
+			}
+			answer := res.DynamicMetadata.GetFields()[extproc.EgressMetadataNamespace].GetStructValue().GetFields()
+			if got := answer[extproc.EgressActorUIDKey].GetStringValue(); got != tc.want {
+				t.Errorf("%s = %q, want %q", extproc.EgressActorUIDKey, got, tc.want)
+			}
+			if _, set := answer[extproc.EgressActorUIDKey]; set && tc.want == "" {
+				t.Errorf("%s is set to an empty value; Envoy would share an empty UID with the MITM leg", extproc.EgressActorUIDKey)
+			}
+		})
+	}
+}
+
 // dialedPortOf reads the port a CONNECT decision handed back for the
 // passthrough chain.
 func dialedPortOf(res extproc.Result) string {
@@ -409,7 +461,7 @@ func TestConnectLegOpensForAnyRules(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h := New(&egressMockClient{actor: runningActor(), policy: tc.policy}, ca.loadRoots, 0, nil)
+			h := New(&egressMockClient{actor: runningActor(), policy: tc.policy}, ca.loadRoots, 0, nil, nil, nil, nil)
 			md := egressMetadata(xfccHeader(leaf))
 			md.Host = "93.184.216.34:443"
 			if tc.dialed != "" {
@@ -468,7 +520,7 @@ func TestConnectLegWithoutRequestLegs(t *testing.T) {
 	leaf := ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", actorCertOptions{})
 	certificate := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: leaf.Raw}))
 
-	h := New(&egressMockClient{actor: runningActor(), policy: httpPolicy("api.example.com")}, ca.loadRoots, 0, nil)
+	h := New(&egressMockClient{actor: runningActor(), policy: httpPolicy("api.example.com")}, ca.loadRoots, 0, nil, nil, nil, nil)
 	res, err := h.HandleRequestHeaders(context.Background(), agentgatewayEgressMetadata(certificate))
 	if err != nil {
 		t.Fatalf("HandleRequestHeaders() error = %v, want the tunnel to open", err)
@@ -476,7 +528,7 @@ func TestConnectLegWithoutRequestLegs(t *testing.T) {
 	if got := dialedPortOf(res); got != "80" {
 		t.Errorf("dialed port = %q, want %q", got, "80")
 	}
-	h = New(&egressMockClient{actor: runningActor()}, ca.loadRoots, 0, nil)
+	h = New(&egressMockClient{actor: runningActor()}, ca.loadRoots, 0, nil, nil, nil, nil)
 	_, err = h.HandleRequestHeaders(context.Background(), agentgatewayEgressMetadata(certificate))
 	wantStatus(t, err, envoy_type.StatusCode_Forbidden)
 }
@@ -560,6 +612,13 @@ func TestHandleRequestHeadersRejectsBadCertificates(t *testing.T) {
 				return xfccHeader(ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", actorCertOptions{mutate: func(c *x509.Certificate) {
 					c.URIs = nil
 				}}))
+			},
+			want: envoy_type.StatusCode_Forbidden,
+		},
+		{
+			name: "ActorIdentity extension names another actor",
+			xfcc: func(t *testing.T) string {
+				return xfccHeader(ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", withActorIdentity(t, "foo", "other-actor", testEgressActorUID)))
 			},
 			want: envoy_type.StatusCode_Forbidden,
 		},

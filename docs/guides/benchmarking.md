@@ -23,6 +23,10 @@ scenario ladder, read [observability.md](observability.md).
 > Source the environment configuration file (e.g., `source .ate-dev-env.sh`)
 > first so `PROJECT_ID` etc. are set.
 >
+> The deploy scripts also source `.ate-dev-env.sh` themselves, which overrides
+> anything set in the shell. When driving a cluster other than the one that file
+> describes, set `NO_DEV_ENV=1` and export every setting explicitly instead.
+>
 > **For Local Kind Clusters**: Set `KO_DOCKER_REPO` to the local registry so images are pulled without remote cloud credentials:
 > ```bash
 > export KO_DOCKER_REPO="localhost:5001"
@@ -97,16 +101,12 @@ flag, environment variable, and configuration document channels.
 * Run `kubectl port-forward svc/locust -n benchmarking 8089:8089`
 * Visit `http://localhost:8089` in your browser to configure and start the load test.
 
-The different user classes you can select are different types of load behaviors
-you can throw at the system. Note that the "CounterUser" load type requires
-that the counter demo be installed.
+You can configure things like the number of users, how quickly those users
+are spawned, the frequency with which requests are made and whether or not
+tracing is enabled through the Web UI.
 
-You can also configure things like the number of users, how quickly those users
-are spawned, the frequency with which requests are made and whether or not tracing is
-enabled.
-
-User classes implemented in boomer rather than Python are selected at deploy
-time — the stack runs one per deployment:
+Each user class is a different type of load you can throw at the system. The
+class is selected at deploy time, and the stack runs one per deployment:
 
 ```bash
 ./benchmarking/locust/deploy.sh --deploy --user-class durdir
@@ -161,9 +161,10 @@ and state restoration latency when a durable directory is attached to the actor.
   * `glutton-durdir-full`: Attaches a durable data directory and performs a full memory snapshot restore.
   * `glutton-storage`: Attaches an external CSI volume instead of a durable
     directory. `deploy_locust.sh` and `workloads/deploy.sh` deploy it only
-    when `--storage-class-name` names an existing StorageClass. To run it on
-    NFS, install with `go run ./cmd/ate-setup setup csi nfs` and pass
-    `--storage-class-name csi-nfs-sc`, the class the e2e tests also use.
+    when `--external-volume-class` names an existing `ExternalVolumeClass`. To
+    run it on NFS, install with `go run ./cmd/ate-setup setup csi nfs` (with
+    `ExternalVolumes` enabled on `ate-api-server`) and pass
+    `--external-volume-class csi-nfs`, the class the e2e tests also use.
 
 #### DurDir Reported Metrics
 
@@ -210,11 +211,29 @@ Then start the run with `--sweperf-template sweperf-django-11099` and
 and `LOCUST_SWEPERF_TOTAL_STEPS`. The client takes the step count from that option, not
 from the template, so it must match the catalog.
 
+* `--sweperf-resume-retry-budget`: seconds a cycle keeps retrying a `ResumeActor` the fleet
+  had no room for (`ResourceExhausted` or `Unavailable`), with 50ms-to-4s backoff (plus up to
+  10% jitter), before giving the cycle up. The retry stops when the next wait would pass the
+  budget, so it can end up to one backoff (4.4s) early. Default `0` (off): every refusal
+  fails the task, so overload shows up as task failures. Keep it at `0` for goodput and
+  host-scale sweeps. Set it (about the size of the wake SLO) only to count completed tasks on
+  a capacity-limited run; refusals then become wake latency, so read `ResumeWithRetry` as the
+  wake time.
+
 #### Sweperf Reported Metrics
 
 All rows are in milliseconds. CEL (command execution latency) is the time the trace commands
 ran inside the sandbox, as reported by `replay.py`.
 
+* `ResumeWithRetry`: Full resume wall time from the first `ResumeActor` attempt until
+  `ResumeActor` finishes, including any capacity-retry backoff wait (only the final attempt
+  is recorded on `ResumeActor`; retried refusals are on `ResumeActorRefused`).
+* `ResumeActorRefused`: retried `ResumeActor` attempts the fleet had no room for (only with a
+  retry budget); its requests/s is the refused attempt rate. These attempts are not recorded
+  on `ResumeActor` or `ResumeActor_rtt`. Not on the dashboard yet.
+* `ResumeRetryGiveUp`: Resumes that still failed with `ResourceExhausted` or `Unavailable`
+  when `--sweperf-resume-retry-budget` could no longer fit another backoff (up to 4.4s before
+  the budget ends).
 * `ResumeToFirstExec`: Resume RPC start until the sandbox accepts the cycle's `/execute`.
 * `CycleCEL`: CEL for one cycle.
 * `TaskCEL`: CEL summed over one task.
@@ -230,13 +249,28 @@ ran inside the sandbox, as reported by `replay.py`.
 
 The liveness check on a new actor already has it running, so the first cycle of every task
 runs on a freshly started actor and its resume is a no-op. Its successful `ResumeActor`,
-`ResumeActor_rtt` and `ResumeToFirstExec` samples are not recorded; failures still are.
+`ResumeActor_rtt`, `ResumeWithRetry` and `ResumeToFirstExec` samples are not recorded;
+failures still are.
 
 The last cycle of a task is not suspended: the actor is deleted straight from running. A
 task of `n` cycles therefore records `n - 1` `SuspendActor` samples, and `TaskWallClock`
 does not include a final suspend. `DeleteActor` therefore times deleting a running actor,
 including its sandbox teardown, so it is not comparable with older runs that suspended the
 actor before deleting it.
+
+A `DeleteActor` that fails with `Aborted`, `Unavailable` or `DeadlineExceeded` is retried
+with backoff for up to 60 seconds. A first attempt that fails with any other error is
+retried once. An actor's first attempt is the `DeleteActor` row (with its `DeleteActor_rtt`),
+so `DeleteActor` has at most one request per actor and its failure ratio is the share of
+deletes that failed the first time. A retry that succeeds is a `DeleteActorRetry` success,
+whose latency is the total time from the first attempt to that retry. A failed retry is
+recorded in Prometheus only with that attempt's latency, so it does not count against the
+run's failure ratio, and an actor the client gives up on is one `DeleteActorGiveUp` failure.
+While a delete is retried, its user starts no new task.
+
+Once boomer starts to quit, boomer workers record samples in Prometheus only: boomer stops
+draining its stats channel then, and a send to it would block. Those samples never reach
+`stats.csv`, which the master has already written.
 
 `locust_users` counts live actors rather than virtual users: it rises when a user starts an
 actor and falls when that actor is deleted, so it dips between tasks while a user waits to
@@ -259,11 +293,13 @@ milliseconds.
 
 * `Completed sweperf cycle`: `actor`, `cycle`, `cel_ms` (0 when the execute failed),
   `wall_ms` (resume start to cycle end), `ok` (the execute succeeded, and so did the suspend
-  if there was one), `resume_ms` (as on the `ResumeActor` row; omitted for a no-op resume)
-  and `ttfe_ms` (resume start to the asynchronous ack; omitted without one, and for a no-op
-  resume even when its execute got one).
-* `ResumeActor failed in step`: also carries `wall_ms`. The cycle is retried on the next
-  iteration, and the failed attempt's time counts toward the task's `wall_ms`.
+  if there was one), `resume_ms` (as on the `ResumeActor` row), `resume_with_retry_ms` (as
+  on the `ResumeWithRetry` row) and `resume_retries` (refused attempts retried), all three
+  omitted for a no-op resume, and `ttfe_ms` (resume start to the asynchronous ack; omitted
+  without one, and for a no-op resume even when its execute got one).
+* `ResumeActor failed in step`: also carries `wall_ms`, `resume_retries` and `gave_up` (no
+  budget left for another backoff). The cycle is retried on the next iteration, and the failed
+  attempt's time counts toward the task's `wall_ms`.
 * `sweperf task record`, one per finished task: `v` (1), `user` (boomer goroutine ID, unique
   per boomer process), `actor`, `template`, `cycles` and `steps` (the cycle and trace step
   counts the task ran, resolved when it started, so a mid-run change to
@@ -271,16 +307,25 @@ milliseconds.
   capped at `steps`), `task_start` (when the session started) and `end`, `startup_ms`
   (`CreateActor` until the sandbox answers `/status`), `cel_ms` and `wall_ms` (as in `TaskCEL`
   and `TaskWallClock`), `think_ms` (think time between the task's cycles), `resume_max_ms`
-  (slowest non-no-op resume), `ttfe_max_ms` (slowest `ttfe_ms`; omitted when no cycle after
+  (slowest non-no-op resume: server time, or client wall time including capacity-retry waits
+  when the resume was retried), `ttfe_max_ms` (slowest `ttfe_ms`; omitted when no cycle after
   the no-op resume got an asynchronous ack, so always for a one-cycle task), `retries`
-  (failed resumes), `failed`, and the first failure's `fail_step` (`resume`, `execute` or
+  (failed resumes), `capacity_retries` (ResumeActor attempts refused for capacity and retried
+  within the budget), `failed`, and the first failure's `fail_step` (`resume`, `execute` or
   `suspend`) and `fail_cycle`.
 * `SuspendActorAsync failed` (`SuspendActor failed` in the sync lifecycle mode): `actor` and
   `err`. Like the other failure lines, it ties a task that never logged a record to its actor.
 * `sweperf on_start failed`: also carries `user`, to tie a failed start to its user.
+* `DeleteActor failed; the actor is leaked`: `actor`, `attempts` and `err`. The client gave
+  up on the delete and the actor was left behind.
 * `sweperf shutdown started`: the worker began tearing down. Startups and cycles in flight
   are canceled: interrupted tasks log no task record, and startup failures logged after it
   belong to the teardown, not the run.
+* `sweperf shutdown finished`: `actors_left` (actors this worker created and did not delete;
+  above zero means actors were leaked), and `delete_retries` and `delete_failures` (failed
+  `DeleteActor` attempts that were retried, and actors given up on, over the whole run).
+  Use `actors_left` for leaks: `delete_failures` misses deletes still retrying when shutdown
+  ran out of time.
 
 ### ate-env Benchmark
 
@@ -411,7 +456,7 @@ deployment fails loudly instead of showing up as OOM-flaky steps.
   the step up until its next think gap (default 60; `0` gives the wake one
   attempt). Each attempt is its own
   `ResumeActor` or `WakeFirstTouch` sample; the whole wait lands in
-  `TimeToWake`.
+  `TimeToWake` (for `sweperf`, see `--sweperf-resume-retry-budget`).
 * `--agentsession-awake` — turnover mode when above 0 (default 0, off). Each
   session registers by creating its actor, running step 1, and parking it.
   After registration is idle for 1 minute, the worker wakes this many sessions
@@ -682,7 +727,8 @@ gcloud storage cat "$RUN/stats.jsonl" | grep '"metric": "ladder_step_'
 ```
 
 `<dest>` is the orchestrator's `--dest`, and its log has the full `RUN` path
-on each `Uploaded ... -> gs://...` line.
+on each `Uploaded ... -> gs://...` line. All runs of one orchestrator invocation
+share its `run_ts`.
 
 ### Isolate Mode
 
@@ -752,9 +798,8 @@ that ConfigMap to exactly the given entries and restarts fake-atelet when it
 changes, before the WorkerPool is applied.
 
 Nothing answers behind the router, so the mode suits only a user class that
-sends the actors no requests, such as `ate_api.py`, which creates, gets,
-resumes and suspends actors. Every boomer user class pings its actors through
-the router. In `tests.yaml`, an `isolate` block selects the mode, and its
+sends the actors no requests, such as `resumepaused.py`, which resumes and
+pauses actors. In `tests.yaml`, an `isolate` block selects the mode, and its
 keys become `deploy.sh --fake-atelet-env` entries: `delay` sets
 `FAKE_ATELET_DELAY`, and so on.
 
@@ -851,6 +896,14 @@ them are checked into the repository.
   [analysis/README.md](../../benchmarking/analysis/README.md#automated-runs)).
 * `server_summary.json`: server-side telemetry harvested from Prometheus,
   including the per-sample bin-packing timeseries.
+* `evaluation.json`: for a test entry with `evaluations`, the run judged
+  against them: a summary verdict, and per evaluation each condition with its
+  CEL expression and verdict and every value its sources read. `stats.jsonl`
+  then also has one `evaluation_<name>` row per evaluation and an
+  `evaluations` row for the summary. Evaluations never change `status.json` or
+  the exit code. See [evaluate/README.md](../../benchmarking/evaluate/README.md);
+  to judge a stored run again, run `python3 -m evaluate <run> --from-run` from
+  `benchmarking/`.
 
 ### Density frontiers
 
@@ -927,6 +980,15 @@ actually did, independent of what the load generator reported.
 * `pod_psi.cpu_stall_pct`, `mem_stall_pct`, `io_stall_pct`: the same for each
   worker pod's cgroup slice, which also holds its gVisor sandbox, with every
   pod's samples pooled. `pod_psi.pods` is how many pods were seen.
+* `node_disk.read_mb_s`, `write_mb_s`: disk throughput in MiB/s per device
+  (such as `/dev/nvme0n1`) on the nodes hosting a worker pod, from cAdvisor's
+  `container_fs_{reads,writes}_bytes_total` on the root cgroup, with every
+  node's samples pooled per device. Every device cAdvisor reports is kept,
+  including `/dev/root`, which can read 0 while the disk holding it carries the
+  traffic. `node_disk.nodes` is how many nodes were seen. In `stats.jsonl` the
+  keys name the device without `/dev/`, as in
+  `node_disk_nvme0n1_write_p99_mb_s`. A device's keys are absent when it was
+  never seen, and `null` when it was seen only outside the steady-state window.
 * `snapshots.size_p50_mb` through `size_p99_mb`: actor memory image sizes.
 * `snapshots.size_avg_mb`: mean memory image size.
 * `snapshots.restore_p50_s` through `restore_p99_s`, `restore_mean_s`, and the
@@ -973,6 +1035,20 @@ actually did, independent of what the load generator reported.
   `--actor-stats-poll-interval` (default 1m), so these move in steps of a
   minute or more. `actor` matches one worker pod's actors only when the node
   runs one worker pod.
+* `cpu.node`, `worker`, `atelet`, `actor`: CPU cores used, in the shape of
+  `working_set` with `total_cores` and `max_cores`. `node`, `worker` and
+  `atelet` are one-minute rates from cAdvisor. `worker` is the whole worker
+  pod: its actors and the suspend, restore and sandbox work done for them.
+  `actor` is the actors' own CPU time as the atelet reports it
+  (`ate_actor_stats_cpu_time_seconds_total`), a three-minute rate per atelet
+  with every template summed. The longer window flattens short peaks, so
+  compare `actor` with the other blocks by p50, not by p99 or `max`. `actor`
+  can undercount: an activation loses the CPU it used after the atelet's last
+  sample of it, so a short one can lose most of it (see the note on
+  `ate.actor.stats.cpu.time` in
+  [`metrics.yaml`](../metrics/registry/metrics.yaml)). In a run with many
+  suspends and resumes, `worker` minus `actor` then overstates the work done
+  outside the actors.
 * `oom_events.node`, `pod`: OOM kills over the run, from cAdvisor's
   `container_oom_events_total`. `node` counts only global OOMs. `pod` counts
   kills inside a worker pod (actor sandboxes and the worker container) and is
@@ -1005,18 +1081,18 @@ starts when the fill ends instead (see
 [Analyzing a Turnover Run](#analyzing-a-turnover-run)).
 Counts, means and `checkpoint_mb_s` come from the growth of the histogram's sum
 and count across the window, and the size, restore and checkpoint percentiles
-are interpolated inside its buckets. PSI is a one-minute rolling average read
-every 10s.
+are interpolated inside its buckets. PSI and disk throughput are one-minute
+rolling averages read every 10s.
 
 The atelet exports before Prometheus scrapes it, so the harvest waits
 `--atelet-lag-s` seconds (default 70, enough for the OTel SDK's 60s default
-export and a 10s scrape) and reads the snapshot, `active_actors` and actor
-working set windows half that late, stamping `active_actors` and actor
-working set points back by the same amount. The window ends at the last
-full-load sample, so teardown suspends are left out.
+export and a 10s scrape) and reads the snapshot, `active_actors`, actor
+working set and actor CPU windows half that late, stamping `active_actors`,
+actor working set and actor CPU points back by the same amount. The window
+ends at the last full-load sample, so teardown suspends are left out.
 
 `metadata.start_ts` and `end_ts` bound the whole run, which the packing,
-`active_actors` and `working_set` timeseries cover. `steady_start_ts` and
+`active_actors`, `working_set` and `cpu` timeseries cover. `steady_start_ts` and
 `steady_end_ts` bound the steady-state window. A flat subset of the numbers
 also goes into a `server_summary` row in `stats.jsonl`.
 
@@ -1054,8 +1130,8 @@ Once installed:
 
 ### Generating gRPC Python clients
 
-The clients are not checked in. The locust and nighthawk-ingress images
-generate them at build time, and `hack/verify/python-protos.sh` compiles them
+The clients are not checked in. The nighthawk-ingress image generates them
+at build time, and `hack/verify/python-protos.sh` compiles them
 on every PR, so a proto change needs no extra step. For local use, such as
 editor completion, run `benchmarking/locust/codegen/generate.sh`. It manages
 its own virtual environment under `locust/codegen/venv`.

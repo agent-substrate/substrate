@@ -46,6 +46,10 @@ var substrateFixtures = []struct {
 	}, 1, nil},
 	{SubstrateFixtureManifests{
 		Pool:     "internal/e2e/fixtures/probe/probe.yaml.tmpl",
+		Template: "internal/e2e/fixtures/probe/probe-runasuser-template.yaml.tmpl",
+	}, 1, nil},
+	{SubstrateFixtureManifests{
+		Pool:     "internal/e2e/fixtures/probe/probe.yaml.tmpl",
 		Template: "internal/e2e/fixtures/probe/probe-bootfetch-template.yaml.tmpl",
 	}, 1, map[string]string{
 		"${BOOT_FETCH_HOST}": "origin.example",
@@ -54,6 +58,14 @@ var substrateFixtures = []struct {
 	{SubstrateFixtureManifests{
 		Pool:     "internal/e2e/fixtures/probe/probe-sized.yaml.tmpl",
 		Template: "internal/e2e/fixtures/probe/probe-sized-template.yaml.tmpl",
+	}, 1, nil},
+	{SubstrateFixtureManifests{
+		Pool:     "internal/e2e/fixtures/security/actor-isolation.yaml.tmpl",
+		Template: "internal/e2e/fixtures/security/actor-isolation-template.yaml.tmpl",
+	}, 1, nil},
+	{SubstrateFixtureManifests{
+		Pool:     "internal/e2e/fixtures/security/concurrent-a-pool.yaml.tmpl",
+		Template: "internal/e2e/fixtures/security/concurrent-template.yaml.tmpl",
 	}, 1, nil},
 	{SubstrateFixtureManifests{
 		Pool:     "internal/e2e/fixtures/security/atespace-a-pool.yaml.tmpl",

@@ -17,15 +17,24 @@ package main
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 )
 
-const filesystemContents = "worker filesystem state"
+const (
+	filesystemContents = "worker filesystem state"
+	// deletedImageFile ships in the probe image's base layer
+	// (distroless static-debian13). On microVM, removing it creates a 0:0
+	// overlay whiteout without CAP_MKNOD, and checking it stays absent after
+	// resume covers tarutil.createDevice restoring that whiteout.
+	deletedImageFile = "/usr/share/doc/ca-certificates/copyright"
+)
 
 var filesystemPaths = []string{
 	"/var/worker-security/owned",
@@ -41,28 +50,46 @@ type filesystemFile struct {
 }
 
 type filesystemResponse struct {
-	Files []filesystemFile `json:"files"`
-	Error string           `json:"error,omitempty"`
+	Files        []filesystemFile `json:"files"`
+	DeletedFiles []string         `json:"deletedFiles,omitempty"`
+	Error        string           `json:"error,omitempty"`
 }
 
-// filesystem creates non-root-owned files on POST and reports their actual
-// metadata on GET. The same paths survive the actor's checkpoint and restore.
+var deletedImageFileRemoved atomic.Bool
+
+// filesystem creates non-root-owned files and deletes a lower-layer image file
+// on POST, and reports their state on GET. Both survive checkpoint and restore.
 func filesystem(w http.ResponseWriter, r *http.Request) {
+	serveFilesystem(w, r, filesystemPaths, deletedImageFile, &deletedImageFileRemoved)
+}
+
+func serveFilesystem(w http.ResponseWriter, r *http.Request, paths []string, deletedPath string, deleted *atomic.Bool) {
 	response := filesystemResponse{}
 	if r.Method != http.MethodGet && r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 	if r.Method == http.MethodPost {
-		for _, path := range filesystemPaths {
+		for _, path := range paths {
 			if err := initializeFilesystemFile(path); err != nil {
 				response.Error = err.Error()
 				writeJSON(w, response)
 				return
 			}
 		}
+		if err := os.Remove(deletedPath); err != nil {
+			// Tolerate ENOENT only after an earlier POST deleted the file so
+			// retries are idempotent without hiding a missing image file.
+			if !errors.Is(err, os.ErrNotExist) || !deleted.Load() {
+				response.Error = fmt.Sprintf("removing lower-layer file %s: %v", deletedPath, err)
+				writeJSON(w, response)
+				return
+			}
+		} else {
+			deleted.Store(true)
+		}
 	}
-	for _, path := range filesystemPaths {
+	for _, path := range paths {
 		file, err := readFilesystemFile(path)
 		if err != nil {
 			response.Error = err.Error()
@@ -71,6 +98,12 @@ func filesystem(w http.ResponseWriter, r *http.Request) {
 		}
 		response.Files = append(response.Files, file)
 	}
+	if err := checkImageFileDeleted(deletedPath); err != nil {
+		response.Error = err.Error()
+		writeJSON(w, response)
+		return
+	}
+	response.DeletedFiles = []string{deletedPath}
 	if r.URL.Query().Get("nonroot") == "1" {
 		if err := checkNonRootFilesystem(); err != nil {
 			response.Error = err.Error()
@@ -82,6 +115,17 @@ func filesystem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, response)
+}
+
+func checkImageFileDeleted(path string) error {
+	_, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		return fmt.Errorf("deleted lower-layer file %s still exists", path)
+	}
+	return fmt.Errorf("stat deleted lower-layer file %s: %w", path, err)
 }
 
 func initializeFilesystemFile(path string) error {
@@ -119,9 +163,9 @@ func readFilesystemFile(path string) (filesystemFile, error) {
 	return filesystemFile{Path: path, UID: stat.Uid, GID: stat.Gid, Mode: uint32(stat.Mode) & 0o7777, Contents: string(data)}, nil
 }
 
-// checkNonRootFilesystem also exercises virtiofsd's credential switching and
-// checks that device-node creation is denied. The caller enables it only on
-// the microVM lane.
+// checkNonRootFilesystem also exercises virtiofsd's credential switching,
+// checks that device-node creation is denied, and confirms FIFO and Unix
+// socket creation still work. The caller enables it only on the microVM lane.
 func checkNonRootFilesystem() error {
 	self, err := os.Executable()
 	if err != nil {
@@ -152,6 +196,34 @@ func checkNonRootFilesystem() error {
 	}
 	if err := syscall.Mknod("/var/worker-security/null", syscall.S_IFCHR|0o600, (1<<8)|3); !errors.Is(err, syscall.EPERM) {
 		return fmt.Errorf("guest device-node creation: got %v, want EPERM", err)
+	}
+	// FIFOs and Unix domain sockets do not require CAP_MKNOD on Linux; verify
+	// both still work over the virtio-fs share without MKNOD on the worker.
+	const fifoPath = "/var/worker-security/pipe"
+	_ = os.Remove(fifoPath)
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		return fmt.Errorf("guest FIFO creation: %w", err)
+	}
+	defer func() { _ = os.Remove(fifoPath) }()
+	if st, err := os.Lstat(fifoPath); err != nil {
+		return fmt.Errorf("guest FIFO stat: %w", err)
+	} else if st.Mode()&os.ModeNamedPipe == 0 {
+		return fmt.Errorf("guest FIFO stat: mode=%v, want named pipe", st.Mode())
+	}
+	const sockPath = "/var/worker-security/sock"
+	_ = os.Remove(sockPath)
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		return fmt.Errorf("guest Unix socket creation: %w", err)
+	}
+	defer func() {
+		_ = ln.Close()
+		_ = os.Remove(sockPath)
+	}()
+	if st, err := os.Lstat(sockPath); err != nil {
+		return fmt.Errorf("guest Unix socket stat: %w", err)
+	} else if st.Mode()&os.ModeSocket == 0 {
+		return fmt.Errorf("guest Unix socket stat: mode=%v, want socket", st.Mode())
 	}
 	return nil
 }

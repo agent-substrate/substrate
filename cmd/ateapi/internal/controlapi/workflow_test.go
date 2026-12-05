@@ -78,7 +78,7 @@ func TestActorStateChangeRecords(t *testing.T) {
 				},
 			},
 			transition: func(t *testing.T, w *ActorWorkflow, ref resources.ActorRef, _ *ateapi.Actor, _ *ateapi.ActorTemplate) {
-				if _, err := w.SuspendActor(context.Background(), ref, suspendAsync); err != nil {
+				if _, err := w.SuspendActor(context.Background(), ref, store.Precondition{}, suspendAsync); err != nil {
 					t.Fatalf("SuspendActor: %v", err)
 				}
 			},
@@ -187,7 +187,7 @@ func markOnly(t *testing.T, w *ActorWorkflow, ref resources.ActorRef, actor *ate
 		t.Fatalf("UpdateActor: %v", err)
 	}
 	w.dialer = newDanglingDialer()
-	_, err := w.SuspendActor(ctx, ref, mode)
+	_, err := w.SuspendActor(ctx, ref, store.Precondition{}, mode)
 	assertStoppedAtDial(t, err)
 }
 
@@ -249,7 +249,7 @@ func TestActorDeletedRecord(t *testing.T) {
 		t.Fatalf("mark actor: %v", err)
 	}
 
-	w := &ActorWorkflow{store: persistence}
+	w := &ActorWorkflow{gates: testGates, store: persistence}
 	if _, err := w.finalizeDeleted(ctx, actor); err != nil {
 		t.Fatalf("finalizeDeleted: %v", err)
 	}
@@ -306,7 +306,7 @@ func TestActorStateChangeRecordSkippedOnConflict(t *testing.T) {
 		t.Fatalf("bump version: %v", err)
 	}
 
-	w := &ActorWorkflow{store: persistence}
+	w := &ActorWorkflow{gates: testGates, store: persistence}
 	if _, err := w.ensureMarkedDeleting(ctx, actorRef, store.Precondition{Version: stale.GetMetadata().GetVersion()}); apierror.Code(err) != codes.Aborted {
 		t.Fatalf("ensureMarkedDeleting with a stale guard = %v, want ABORTED", err)
 	}

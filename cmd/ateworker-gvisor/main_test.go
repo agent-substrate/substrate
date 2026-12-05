@@ -202,7 +202,7 @@ func TestSandboxLogAttribution(t *testing.T) {
 	}
 	const logTime = "2026-10-08T03:40:00Z"
 	const jsonMessage = "container.go:123] cannot start container"
-	const jsonLine = `{"msg":"container.go:123] cannot start container","level":"warning","time":"2026-10-08T03:40:00Z","ate.actor.name":"forged"}`
+	const jsonLine = `{"msg":"container.go:123] cannot start container","level":"warning","time":"2026-10-08T03:40:00Z","ate.actor.name":"forged","log.iostream":"stdout"}`
 	if _, err := fmt.Fprintln(pw, jsonLine); err != nil {
 		t.Fatalf("write json line: %v", err)
 	}
@@ -235,6 +235,9 @@ func TestSandboxLogAttribution(t *testing.T) {
 	actorName := string(ateattr.ActorNameKey)
 	containerName := string(ateattr.ActorContainerNameKey)
 	for name, record := range map[string]map[string]any{"json": jsonRecord, "plain": plainRecord} {
+		if v, ok := record["log.iostream"]; ok {
+			t.Errorf("%s record: log.iostream = %v, want absent for combined streams", name, v)
+		}
 		labels, ok := record["labels"].(map[string]any)
 		if !ok {
 			t.Fatalf("%s record has no labels group: %v", name, record)

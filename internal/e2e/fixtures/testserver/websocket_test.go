@@ -54,9 +54,40 @@ func TestWebsocketDefaultRespondsToPingWithPong(t *testing.T) {
 	}
 }
 
+// The websocket origin prefers HTTP/2 when a client offers it. The egress e2e
+// relies on that: a gateway that lets ALPN choose the protocol for a WebSocket
+// handshake reaches this origin over h2, where the handshake cannot succeed.
+func TestWebsocketOriginPrefersHTTP2(t *testing.T) {
+	cert := writeOriginCertificate(t)
+	server := startOriginServerPreferring(t, newWebsocketHandler(true), cert.certFile, cert.keyFile, websocketNextProtos)
+
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(cert.caPEM) {
+		t.Fatal("adding fixture CA to trust pool")
+	}
+	protocols := new(http.Protocols)
+	protocols.SetHTTP1(true)
+	protocols.SetHTTP2(true)
+	client := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			Protocols:       protocols,
+			TLSClientConfig: &tls.Config{RootCAs: roots, ServerName: "127.0.0.1"},
+		},
+	}
+	response, err := client.Get(server.httpsURL + "/readyz")
+	if err != nil {
+		t.Fatalf("GET /readyz over verified TLS: %v", err)
+	}
+	defer response.Body.Close()
+	if response.Proto != "HTTP/2.0" {
+		t.Errorf("response protocol with HTTP/2 offered = %q, want HTTP/2.0", response.Proto)
+	}
+}
+
 func TestWebsocketEchoPreservesMessageTypeAndPayload(t *testing.T) {
 	cert := writeOriginCertificate(t)
-	server := startOriginServer(t, newWebsocketHandler(true), cert.certFile, cert.keyFile)
+	server := startOriginServerPreferring(t, newWebsocketHandler(true), cert.certFile, cert.keyFile, websocketNextProtos)
 	roots := x509.NewCertPool()
 	if !roots.AppendCertsFromPEM(cert.caPEM) {
 		t.Fatal("adding fixture CA to trust pool")

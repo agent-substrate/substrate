@@ -36,9 +36,9 @@ import (
 const (
 	templateListPageSize = 100
 
-	// templateWorkerCount is the number of goroutines draining the work
-	// queue.
-	templateWorkerCount = 5
+	// DefaultTemplateReconcilerWorkers is the default number of goroutines
+	// draining the template work queue.
+	DefaultTemplateReconcilerWorkers = 5
 
 	// goldenSnapshotWarmup is the default wall-clock delay between resuming
 	// the golden actor and taking its snapshot, for templates without a
@@ -91,24 +91,35 @@ type ActorTemplateReconciler struct {
 	control        goldenActorControl
 	queue          workqueue.TypedRateLimitingInterface[resources.ActorTemplateRef]
 	resyncInterval time.Duration
+	workers        int
 }
 
-func NewActorTemplateReconciler(persistence templateReconcilerStore, control goldenActorControl, resyncInterval time.Duration) *ActorTemplateReconciler {
+// NewActorTemplateReconciler constructs a reconciler for stored ActorTemplates.
+// Both resyncInterval and workers must be positive.
+func NewActorTemplateReconciler(persistence templateReconcilerStore, control goldenActorControl, resyncInterval time.Duration, workers int) (*ActorTemplateReconciler, error) {
+	if resyncInterval <= 0 {
+		return nil, fmt.Errorf("resyncInterval must be positive, got %s", resyncInterval)
+	}
+	if workers < 1 {
+		return nil, fmt.Errorf("workers must be at least 1, got %d", workers)
+	}
 	return &ActorTemplateReconciler{
 		persistence:    persistence,
 		control:        control,
 		resyncInterval: resyncInterval,
+		workers:        workers,
 		// Create rate-limiting queue with exponential backoff
 		queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[resources.ActorTemplateRef]()),
-	}
+	}, nil
 }
 
 // Start launches the queue workers and the resync producer; there is no event
 // source for stored templates, so the periodic list is the event source.
 func (r *ActorTemplateReconciler) Start(ctx context.Context) {
+	slog.InfoContext(ctx, "Starting ActorTemplateReconciler", slog.Int("workers", r.workers), slog.Duration("resyncInterval", r.resyncInterval))
 	go func() {
 		defer r.queue.ShutDown()
-		for range templateWorkerCount {
+		for range r.workers {
 			go wait.UntilWithContext(ctx, r.runWorker, time.Second)
 		}
 		wait.UntilWithContext(ctx, r.resync, r.resyncInterval)
@@ -250,8 +261,8 @@ func (r *ActorTemplateReconciler) reconcileOne(ctx context.Context, ref resource
 
 		actor, err := r.ensureActorExists(ctx, tmpl, goldenActorRef)
 		if err != nil {
-			if apierror.Code(err) == codes.InvalidArgument {
-				// Invalid template spec; retrying can't help.
+			if apierror.Code(err) == codes.InvalidArgument || errors.Is(err, errMissingExternalVolumeClass) {
+				// Invalid or retired template spec; retrying can't help.
 				return 0, r.fail(ctx, tmpl, reasonGoldenActorInvalid, err.Error())
 			}
 			return 0, err
@@ -316,6 +327,9 @@ func (r *ActorTemplateReconciler) reconcileOne(ctx context.Context, ref resource
 				return 0, fmt.Errorf("while ensuring golden egress policy: %w", err)
 			}
 			if _, err := r.control.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: goldenActorRef}); err != nil {
+				if errors.Is(err, errMissingExternalVolumeClass) {
+					return 0, r.fail(ctx, tmpl, reasonGoldenActorInvalid, fmt.Sprintf("resuming golden actor: %v", err))
+				}
 				// A crash during resume is observed as CRASHED on the retry.
 				return 0, fmt.Errorf("while resuming golden actor: %w", err)
 			}
