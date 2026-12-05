@@ -27,7 +27,8 @@ Config:
   csiDriverConfig   optional. A CSIDriverConfig manifest, rendered as
                     storageClass is. install applies it after substrate is
                     deployed, because ate-setup delete ate-system deletes
-                    every CSIDriverConfig with the CRDs.
+                    every CSIDriverConfig with the CRDs. install fails if
+                    the cluster has no CSIDriver of that name.
   csiController     optional. <namespace>/<deployment> of a CSI controller
                     that install pins to the ate-system-infra nodes. The
                     driver must run its controller in the cluster as a
@@ -121,6 +122,9 @@ def install(config: dict[str, Any]) -> None:
             # ateapi and atelet look the CSIDriverConfig up by driver name.
             if kind == "CSIDriverConfig" and name != manifest.get("spec", {}).get("driverName"):
                 raise ValueError(f"storage: {key} {path} must be named after its spec.driverName")
+            # Otherwise the first resume fails with no available volumes.
+            if kind == "CSIDriverConfig" and _get("csidriver", name) is None:
+                raise RuntimeError(f"storage: CSI driver {name} is not installed in the cluster")
             if (existing := _get(resource, name)) and not _labeled(existing):
                 raise RuntimeError(f"storage: {kind} {name} exists without {WORKLOAD_LABELS}")
             manifests.append(manifest)
