@@ -167,6 +167,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	}
 
 	unaryInterceptors := []grpc.UnaryServerInterceptor{
+		ateinterceptors.RPCAudit(authz.ResourceOf),
 		apiauthn.UnaryServerInterceptor(cfg.Authn),
 		ateinterceptors.MaxDeadlineUnaryInterceptor(maxRPCDeadline),
 		ateinterceptors.NewServerUnaryInterceptor(cfg.IncludeErrorDebugInfo),
@@ -192,6 +193,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		}),
 		grpc.ChainUnaryInterceptor(unaryInterceptors...),
 		grpc.ChainStreamInterceptor(
+			ateinterceptors.RPCAuditStream(authz.ResourceOf),
 			apiauthn.StreamServerInterceptor(cfg.Authn),
 			authz.StreamServerInterceptor(),
 			preview.StreamServerInterceptor,
