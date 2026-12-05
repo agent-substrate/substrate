@@ -38,11 +38,23 @@ from . import cel_env
 from .config import Condition, Evaluation, to_json
 from .sources import SOURCES
 from .sources.base import BenchmarkRunContext, RunIdentity, Scalar, Source, SourceInvalid
+from .template import format_scalar, render_message
 
 Status = Literal["pass", "fail", "invalid"]
 PASS: Final = "pass"
 FAIL: Final = "fail"
 INVALID: Final = "invalid"
+
+
+@dataclass(frozen=True)
+class AlertResult:
+    evaluation: str
+    condition: str
+    status: Status  # "fail" or "invalid"
+    action: str
+    message: str  # rendered
+    contexts: tuple[str, ...]
+    config: Mapping[str, Any]
 
 
 @dataclass(frozen=True)
@@ -52,6 +64,7 @@ class ConditionResult:
     status: Status
     passed: bool
     reason: str  # why it failed or is invalid, "" when it passed
+    alerts: tuple[AlertResult, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -115,7 +128,7 @@ class Report:
         def row(metric: str, measurements: dict[str, Any]) -> dict[str, Any]:
             return {"timestamp": timestamp, "tag": self.run.get("tag", ""),
                     "test_name": self.run.get("test_name", ""), "metric": metric,
-                    "measurements": {k: _measurement(v) for k, v in measurements.items()}}
+                    "measurements": {k: format_scalar(v) for k, v in measurements.items()}}
 
         rows = []
         for ev in self.evaluations:
@@ -138,6 +151,15 @@ class Report:
         with open(path, "a", encoding="utf-8") as f:
             f.write("".join(json.dumps(r) + "\n" for r in self.stats_rows(timestamp)))
 
+    def fired_alerts(self) -> list[dict[str, Any]]:
+        """JSON-serializable list of every alert fired across all evaluations."""
+        return [
+            asdict(alert)
+            for ev in self.evaluations
+            for cond in ev.conditions
+            for alert in cond.alerts
+        ]
+
     def summary_lines(self) -> list[str]:
         """One line per evaluation, with failed or invalid condition reasons, for logs."""
         if self.error:
@@ -148,6 +170,11 @@ class Report:
             if ev.reason:
                 line += f" ({ev.reason})"
             details = list(dict.fromkeys(c.reason for c in ev.conditions if c.reason))
+            details += [
+                f"alert [{a.action}] ({','.join(a.contexts)}): {a.message}"
+                for c in ev.conditions
+                for a in c.alerts
+            ]
             lines.append(line + "".join(f"\n  {d}" for d in details))
         lines.append(f"summary: {self.summary.status} ({len(self.evaluations)} evaluations)")
         return lines
@@ -155,17 +182,6 @@ class Report:
 
 # The summary row's metric, which no evaluation_<name> can equal.
 SUMMARY_METRIC = "evaluations"
-
-
-def _measurement(v: Any) -> Optional[str]:
-    """v as a stats.jsonl measurement: a string, or None."""
-    if v is None:
-        return None
-    if isinstance(v, bool):
-        return "true" if v else "false"
-    if isinstance(v, float) and v.is_integer():
-        return str(int(v)) if abs(v) < 1e15 else repr(v)
-    return str(v)
 
 
 class ResolvedValues(NamedTuple):
@@ -207,7 +223,7 @@ class Evaluator:
                                                 invalid_reason=r.invalid_reason, values=r.values))
             data = {name: cel_env.to_cel(r.values) for name, r in resolved_variables.items()
                     if r.invalid_reason is None}
-            conditions = tuple(_condition(c, data) for c in ev.conditions)
+            conditions = tuple(_condition(ev.name, c, data, resolved_variables) for c in ev.conditions)
             status, failed, invalid = _combine(conditions)
             invalid_variables = [f"variable {v.name} is invalid: {v.invalid_reason}"
                                  for v in variables if v.status == INVALID]
@@ -262,10 +278,32 @@ def _combine(results: Sequence[ConditionResult | EvaluationResult]) -> tuple[Sta
     return (FAIL if failed else INVALID if invalid else PASS), failed, invalid
 
 
-def _condition(c: Condition, data: Mapping[str, Any]) -> ConditionResult:
+def _condition(
+    ev_name: str,
+    c: Condition,
+    data: Mapping[str, Any],
+    resolved: Mapping[str, ResolvedValues],
+) -> ConditionResult:
     try:
         passed = cel_env.evaluate_condition(c.expr, data)
+        status: Status = PASS if passed else FAIL
+        reason = "" if passed else f"{c.name}: {c.cel}"
     except ValueError as e:
-        return ConditionResult(name=c.name, cel=c.cel, status=INVALID, passed=False, reason=f"{c.name}: {e}")
-    return ConditionResult(name=c.name, cel=c.cel, status=PASS if passed else FAIL, passed=passed,
-                           reason="" if passed else f"{c.name}: {c.cel}")
+        passed = False
+        status = INVALID
+        reason = f"{c.name}: {e}"
+    fired: tuple[AlertResult, ...] = ()
+    if not passed:
+        fired = tuple(
+            AlertResult(
+                evaluation=ev_name,
+                condition=c.name,
+                status=status,
+                action=a.action,
+                message=render_message(a.message, resolved),
+                contexts=tuple(a.contexts),
+                config=a.config,
+            )
+            for a in c.alerts
+        )
+    return ConditionResult(name=c.name, cel=c.cel, status=status, passed=passed, reason=reason, alerts=fired)
