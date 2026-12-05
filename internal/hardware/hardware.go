@@ -27,6 +27,14 @@ const (
 	// SchemaVersionV1 is the initial compatibility schema version.
 	SchemaVersionV1 = "v1"
 
+	// SchemaVersionMSHV is SchemaVersionV1 for a microVM runtime on the MSHV
+	// hypervisor backend. Guest memory captured on MSHV cannot restore on KVM
+	// or the reverse, and a distinct schema version keeps every matcher,
+	// including released ones, from matching a snapshot across the two. A
+	// new schema version for SchemaVersionV1's attributes needs a new MSHV one
+	// too.
+	SchemaVersionMSHV = "v1-mshv"
+
 	// AttrActorIPFamilies identifies the address families configured in a
 	// microVM guest network.
 	AttrActorIPFamilies = "actor_ip_families"

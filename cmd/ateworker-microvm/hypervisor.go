@@ -25,6 +25,7 @@ import (
 	"strings"
 
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/hardware"
 )
 
 // hypervisor is the host hypervisor backend Cloud Hypervisor drives. Its value
@@ -73,6 +74,16 @@ func detectHypervisor(devRoot string) (hypervisor, error) {
 	}
 }
 
+// compatSchema returns the compatibility schema version the worker reports
+// for its runtimes. MSHV gets its own so the control plane never places a
+// MEMORY restore across backends.
+func (h hypervisor) compatSchema() string {
+	if h == hypervisorMSHV {
+		return hardware.SchemaVersionMSHV
+	}
+	return hardware.SchemaVersionV1
+}
+
 // writeSnapshotHypervisor records h in a MEMORY snapshot's checkpoint dir.
 func writeSnapshotHypervisor(dir string, h hypervisor) error {
 	path := filepath.Join(dir, hypervisorFile)
@@ -107,8 +118,10 @@ func snapshotHypervisor(dir string) (hypervisor, error) {
 
 // validateSnapshotHypervisor rejects restoring guest memory captured on a
 // different backend: Cloud Hypervisor's vCPU and device state is backend
-// specific. It is a precondition of the placement that no retry on this worker
-// can fix, hence FailedPrecondition rather than Internal.
+// specific. The control plane places a MEMORY restore only on a worker with
+// the snapshot's compat schema, so this guards placements that bypass it. It
+// is a precondition of the placement that no retry on this worker can fix,
+// hence FailedPrecondition rather than Internal.
 func validateSnapshotHypervisor(dir string, want hypervisor) error {
 	got, err := snapshotHypervisor(dir)
 	if err != nil {
