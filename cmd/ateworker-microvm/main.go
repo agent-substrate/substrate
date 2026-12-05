@@ -327,6 +327,7 @@ func do(ctx context.Context) error {
 		ActorOverhead:        actorOverhead,
 		RuntimeAttributes:    runtimeAttributes,
 		SandboxClass:         string(atev1.SandboxClassMicroVM),
+		SchemaVersion:        hypervisor.compatSchema(),
 		RuntimesFile:         nodepath.WorkerSandboxRuntimesPath(*podUID),
 	}
 	if reporter, err := register.NewCrashReporter(reportConfig); err != nil {

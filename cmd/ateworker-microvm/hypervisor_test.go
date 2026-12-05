@@ -25,6 +25,7 @@ import (
 
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/ch"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/hardware"
 	"google.golang.org/grpc/codes"
 )
 
@@ -64,6 +65,17 @@ func TestDetectHypervisor(t *testing.T) {
 				t.Errorf("detectHypervisor() = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestCompatSchema(t *testing.T) {
+	for h, want := range map[hypervisor]string{
+		hypervisorKVM:  hardware.SchemaVersionV1,
+		hypervisorMSHV: hardware.SchemaVersionMSHV,
+	} {
+		if got := h.compatSchema(); got != want {
+			t.Errorf("%s.compatSchema() = %q, want %q", h, got, want)
+		}
 	}
 }
 
