@@ -243,7 +243,21 @@ func startMockCSIDriver(t *testing.T, driver *mockCSIDriver) (string, func()) {
 }
 
 func TestPlugin_CreateVolume(t *testing.T) {
-	driver := &mockCSIDriver{}
+	wantMountOpts := []string{"nfsvers=4.1", "noatime"}
+	var gotMountFlags []string
+	driver := &mockCSIDriver{
+		createVolumeFunc: func(ctx context.Context, req *csi.CreateVolumeRequest) (*csi.CreateVolumeResponse, error) {
+			if len(req.GetVolumeCapabilities()) > 0 {
+				gotMountFlags = req.GetVolumeCapabilities()[0].GetMount().GetMountFlags()
+			}
+			return &csi.CreateVolumeResponse{
+				Volume: &csi.Volume{
+					VolumeId:      req.GetName(),
+					CapacityBytes: req.GetCapacityRange().GetRequiredBytes(),
+				},
+			}, nil
+		},
+	}
 	endpoint, cleanup := startMockCSIDriver(t, driver)
 	defer cleanup()
 
@@ -259,6 +273,7 @@ func TestPlugin_CreateVolume(t *testing.T) {
 	resp, err := plugin.CreateVolume(ctx, volume.CreateVolumeRequest{
 		Name:          "test-vol",
 		CapacityBytes: 1 << 30,
+		MountOptions:  wantMountOpts,
 	})
 	if err != nil {
 		t.Fatalf("CreateVolume failed: %v", err)
@@ -266,6 +281,9 @@ func TestPlugin_CreateVolume(t *testing.T) {
 
 	if resp.VolumeID != "test-vol" {
 		t.Errorf("expected volume ID %q, got %q", "test-vol", resp.VolumeID)
+	}
+	if diff := cmp.Diff(wantMountOpts, gotMountFlags); diff != "" {
+		t.Errorf("CreateVolume mount flags mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -312,6 +330,7 @@ func TestPlugin_AttachVolume(t *testing.T) {
 		t.Errorf("expected no publish context from a driver that returns none, got %v", resp.PublishContext)
 	}
 
+	wantMountOpts := []string{"nfsvers=4.1", "noatime"}
 	driver.controllerPublishVolumeFunc = func(ctx context.Context, req *csi.ControllerPublishVolumeRequest) (*csi.ControllerPublishVolumeResponse, error) {
 		if req.GetNodeId() != "node-1" {
 			t.Errorf("ControllerPublishVolume received NodeId %q, want %q", req.GetNodeId(), "node-1")
@@ -319,11 +338,14 @@ func TestPlugin_AttachVolume(t *testing.T) {
 		if req.GetVolumeId() != "test-vol" {
 			t.Errorf("ControllerPublishVolume received VolumeId %q, want %q", req.GetVolumeId(), "test-vol")
 		}
+		if diff := cmp.Diff(wantMountOpts, req.GetVolumeCapability().GetMount().GetMountFlags()); diff != "" {
+			t.Errorf("ControllerPublishVolume mount flags mismatch (-want +got):\n%s", diff)
+		}
 		return &csi.ControllerPublishVolumeResponse{
 			PublishContext: map[string]string{"devicePath": "/dev/xvdba"},
 		}, nil
 	}
-	resp, err = plugin.AttachVolume(ctx, volume.AttachVolumeRequest{VolumeID: "test-vol", Node: "node-1"})
+	resp, err = plugin.AttachVolume(ctx, volume.AttachVolumeRequest{VolumeID: "test-vol", Node: "node-1", MountOptions: wantMountOpts})
 	if err != nil {
 		t.Fatalf("AttachVolume failed: %v", err)
 	}
@@ -422,6 +444,17 @@ func TestPlugin_MountVolume(t *testing.T) {
 
 	ctx := context.Background()
 	plugin.InitNodeCapabilities(ctx)
+
+	var gotStageFlags, gotPublishFlags []string
+	driver.nodeStageVolumeFunc = func(ctx context.Context, req *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+		gotStageFlags = req.GetVolumeCapability().GetMount().GetMountFlags()
+		return &csi.NodeStageVolumeResponse{}, nil
+	}
+	driver.nodePublishVolumeFunc = func(ctx context.Context, req *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+		gotPublishFlags = req.GetVolumeCapability().GetMount().GetMountFlags()
+		return &csi.NodePublishVolumeResponse{}, nil
+	}
+
 	err = plugin.MountVolume(ctx, volume.MountVolumeRequest{
 		VolumeID:       "test-vol",
 		TargetPath:     targetPath,
@@ -429,6 +462,28 @@ func TestPlugin_MountVolume(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("MountVolume failed: %v", err)
+	}
+	if len(gotStageFlags) != 0 {
+		t.Errorf("NodeStageVolume MountFlags = %v, want empty", gotStageFlags)
+	}
+	if len(gotPublishFlags) != 0 {
+		t.Errorf("NodePublishVolume MountFlags = %v, want empty", gotPublishFlags)
+	}
+
+	wantMountOptions := []string{"nfsvers=4.1", "noatime"}
+	err = plugin.MountVolume(ctx, volume.MountVolumeRequest{
+		VolumeID:     "test-vol",
+		TargetPath:   targetPath,
+		MountOptions: wantMountOptions,
+	})
+	if err != nil {
+		t.Fatalf("MountVolume with MountOptions failed: %v", err)
+	}
+	if diff := cmp.Diff(wantMountOptions, gotStageFlags); diff != "" {
+		t.Errorf("NodeStageVolume MountFlags mismatch (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(wantMountOptions, gotPublishFlags); diff != "" {
+		t.Errorf("NodePublishVolume MountFlags mismatch (-want +got):\n%s", diff)
 	}
 
 	// Verify staging directory was created

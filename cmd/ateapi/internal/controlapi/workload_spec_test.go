@@ -21,6 +21,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 )
 
@@ -415,8 +416,10 @@ func TestAppendExternalVolumes(t *testing.T) {
 
 	for _, tt := range []struct {
 		name                  string
+		mountOptions          []string
 		volumePublishContexts map[string]map[string]string
 		wantPublishCtx        map[string]string
+		wantMountOptions      []string
 	}{
 		{
 			name:                  "with attachment metadata",
@@ -426,10 +429,20 @@ func TestAppendExternalVolumes(t *testing.T) {
 		{
 			name: "without attachment metadata",
 		},
+		{
+			name:             "with mount options",
+			mountOptions:     []string{"nfsvers=4.1", "noatime"},
+			wantMountOptions: []string{"nfsvers=4.1", "noatime"},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			testVols := []actorVolume{{
+				name: volumes[0].name,
+				csi:  proto.CloneOf(volumes[0].csi),
+			}}
+			testVols[0].csi.MountOptions = tt.mountOptions
 			workloadSpec := &ateletpb.WorkloadSpec{}
-			if err := appendExternalVolumes(workloadSpec, template, volumes, tt.volumePublishContexts); err != nil {
+			if err := appendExternalVolumes(workloadSpec, template, testVols, tt.volumePublishContexts); err != nil {
 				t.Fatalf("appendExternalVolumes unexpected error: %v", err)
 			}
 
@@ -442,6 +455,7 @@ func TestAppendExternalVolumes(t *testing.T) {
 							DriverName:      "pd-standard",
 							VolumeContext:   map[string]string{"foo": "bar"},
 							PublishContext:  tt.wantPublishCtx,
+							MountOptions:    tt.wantMountOptions,
 						},
 					},
 				},

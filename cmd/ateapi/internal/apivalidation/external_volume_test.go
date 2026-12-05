@@ -16,6 +16,7 @@ package apivalidation
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -28,7 +29,7 @@ import (
 
 func TestValidateCSIVolume(t *testing.T) {
 	path := field.NewPath("csi")
-	idPath, driverPath, contextPath := path.Child("volume_id"), path.Child("driver_name"), path.Child("volume_context")
+	idPath, driverPath, contextPath, mountPath := path.Child("volume_id"), path.Child("driver_name"), path.Child("volume_context"), path.Child("mount_options")
 	valid := func(mutate func(*ateapi.CsiVolumeStatus)) *ateapi.CsiVolumeStatus {
 		csi := &ateapi.CsiVolumeStatus{
 			VolumeId:      "nfs-server#exports#ctx",
@@ -112,6 +113,44 @@ func TestValidateCSIVolume(t *testing.T) {
 			c.VolumeContext = map[string]string{"a": strings.Repeat("v", 2048), "b": strings.Repeat("v", 2048)}
 		}),
 		want: field.ErrorList{field.TooLong(contextPath, nil, 4096)},
+	}, {
+		name: "valid mount options",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{"nfsvers=4.1", "noatime"} }),
+	}, {
+		name: "empty mount option",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{""} }),
+		want: field.ErrorList{field.TooShort(mountPath.Index(0), "", 1)},
+	}, {
+		name: "mount option at 256-byte bound",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{strings.Repeat("a", 256)} }),
+	}, {
+		name: "mount option over 256 bytes",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{strings.Repeat("a", 257)} }),
+		want: field.ErrorList{field.TooLong(mountPath.Index(0), nil, 256)},
+	}, {
+		name: "16 mount options (at bound)",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = slices.Repeat([]string{"ro"}, 16) }),
+	}, {
+		name: "too many mount options",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = slices.Repeat([]string{"ro"}, 17) }),
+		want: field.ErrorList{field.TooMany(mountPath, 17, 16)},
+	}, {
+		name: "mount options at 512-byte total bound",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = slices.Repeat([]string{strings.Repeat("a", 256)}, 2) }),
+	}, {
+		name: "mount options over 512-byte total",
+		csi: valid(func(c *ateapi.CsiVolumeStatus) {
+			c.MountOptions = append(slices.Repeat([]string{strings.Repeat("a", 256)}, 2), "x")
+		}),
+		want: field.ErrorList{field.TooLong(mountPath, nil, 512)},
+	}, {
+		name: "mount option with control character",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{"ro\x00"} }),
+		want: field.ErrorList{field.Invalid(mountPath.Index(0), nil, "")},
+	}, {
+		name: "mount option with surrounding whitespace",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{"ro "} }),
+		want: field.ErrorList{field.Invalid(mountPath.Index(0), nil, "")},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

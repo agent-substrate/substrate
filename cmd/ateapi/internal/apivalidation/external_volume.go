@@ -24,6 +24,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/preview"
+	"go.ate.dev/substrate/internal/resources"
 	"k8s.io/apimachinery/pkg/api/operation"
 	validate "k8s.io/apimachinery/pkg/api/validate"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -94,7 +95,21 @@ func ValidateCSIVolume(ctx context.Context, fldPath *field.Path, csi *ateapi.Csi
 			errs = append(errs, field.TooLong(contextPath.Key(k), nil, 4095))
 		}
 	}
-	return append(errs, ValidateCSIVolumeContext(ctx, op, contextPath, volumeContext, nil)...)
+	errs = append(errs, ValidateCSIVolumeContext(ctx, op, contextPath, volumeContext, nil)...)
+
+	mountOptions, mountPath := csi.GetMountOptions(), fldPath.Child("mount_options")
+	if len(mountOptions) > 16 {
+		errs = append(errs, field.TooMany(mountPath, len(mountOptions), 16))
+	}
+	for i, opt := range mountOptions {
+		switch {
+		case opt == "":
+			errs = append(errs, field.TooShort(mountPath.Index(i), opt, 1))
+		case len(opt) > 256:
+			errs = append(errs, field.TooLong(mountPath.Index(i), nil, 256))
+		}
+	}
+	return append(errs, resources.ValidateMountOptions(mountPath, mountOptions)...)
 }
 
 // ValidateCSIVolumeID is the custom validation of CsiVolumeStatus.volume_id. It

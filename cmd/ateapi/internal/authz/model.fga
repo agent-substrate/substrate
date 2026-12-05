@@ -69,6 +69,9 @@ type global
     # --- Volume Infrastructure ---
     define can_create_csi_driver: owner
     define can_list_csi_drivers: viewer
+    define can_create_external_volume_class: owner
+    define can_list_external_volume_classes: viewer
+
     # --- Policy Governance ---
     define can_create_access_policy: owner
     define can_get_access_policy: viewer
@@ -81,6 +84,14 @@ type csi_driver
 
     define can_get: viewer from parent_global
     define can_update: owner from parent_global
+    define can_delete: owner from parent_global
+
+# Global-scoped; inherits its roles from global.
+type external_volume_class
+  relations
+    define parent_global: [global]
+
+    define can_get: viewer from parent_global
     define can_delete: owner from parent_global
 type atespace
   relations

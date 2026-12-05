@@ -101,6 +101,12 @@ tuples:
   - user: global:root
     relation: parent_global
     object: csi_driver:csi-nfs
+
+  # External volume class (nfs-gold linked to global:root)
+  - user: global:root
+    relation: parent_global
+    object: external_volume_class:nfs-gold
+
 tests:
   - name: 1. Global Superadmin & Viewer Propagation
     check:
@@ -649,4 +655,37 @@ tests:
         assertions:
           can_get: false
           can_update: false
+          can_delete: false
+
+  - name: 11. External Volume Classes (Inherited from Global)
+    check:
+      - user: user:carol # Global owner
+        object: global:root
+        assertions:
+          can_create_external_volume_class: true
+          can_list_external_volume_classes: true
+      - user: user:frank # Global viewer
+        object: global:root
+        assertions:
+          can_create_external_volume_class: false
+          can_list_external_volume_classes: true
+      - user: user:bob # Atespace editor
+        object: global:root
+        assertions:
+          can_create_external_volume_class: false
+          can_list_external_volume_classes: false
+      - user: user:carol
+        object: external_volume_class:nfs-gold
+        assertions:
+          can_get: true
+          can_delete: true
+      - user: user:frank
+        object: external_volume_class:nfs-gold
+        assertions:
+          can_get: true
+          can_delete: false
+      - user: user:bob
+        object: external_volume_class:nfs-gold
+        assertions:
+          can_get: false
           can_delete: false

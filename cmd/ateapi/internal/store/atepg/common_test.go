@@ -33,7 +33,7 @@ import (
 // state, so the statement lives here rather than on Persistence.
 func clearAll(t *testing.T, p *Persistence) {
 	t.Helper()
-	if _, err := p.pool.Exec(context.Background(), `TRUNCATE atespaces, global_access_policy, atespace_access_policies, actors, actor_egress_policies, actor_templates, tags, external_volumes, workers, worker_assignments, leases, worker_outbox, worker_outbox_trim, csi_drivers, tuple, changelog`); err != nil {
+	if _, err := p.pool.Exec(context.Background(), `TRUNCATE atespaces, global_access_policy, atespace_access_policies, actors, actor_egress_policies, actor_templates, tags, external_volumes, workers, worker_assignments, leases, worker_outbox, worker_outbox_trim, csi_drivers, external_volume_classes, tuple, changelog`); err != nil {
 		t.Fatalf("truncating tables: %v", err)
 	}
 }

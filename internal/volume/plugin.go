@@ -24,8 +24,10 @@ type CreateVolumeRequest struct {
 	Name string
 	// CapacityBytes is the requested size in bytes.
 	CapacityBytes int64
-	// Parameters are the driver-specific parameters from the StorageClass.
+	// Parameters are the driver-specific parameters from the volume's class.
 	Parameters map[string]string
+	// MountOptions are filesystem mount flags from the volume's class.
+	MountOptions []string
 	// SourceSnapshotID seeds the new volume from an existing snapshot. Empty
 	// provisions an empty volume. The snapshot must belong to the same driver:
 	// a handle means nothing to any other one.
@@ -54,6 +56,8 @@ type AttachVolumeRequest struct {
 	VolumeID string
 	// Node is the node to attach the volume to.
 	Node string
+	// MountOptions are filesystem mount flags from the volume's class.
+	MountOptions []string
 }
 
 // AttachVolumeResponse describes a completed attachment.
@@ -81,6 +85,9 @@ type MountVolumeRequest struct {
 	// SupportsVolumeMountGroup reports true. Empty leaves ownership to the
 	// driver.
 	VolumeMountGroup string
+	// MountOptions are passed to the CSI driver as MountFlags in the
+	// VolumeCapability.
+	MountOptions []string
 }
 
 // CreateSnapshotRequest describes a snapshot to take.
