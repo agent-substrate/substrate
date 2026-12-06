@@ -533,26 +533,30 @@ func TestMicroVMArches(t *testing.T) {
 
 func TestParseSandboxClasses(t *testing.T) {
 	for _, tc := range []struct {
-		raw         string
-		wantGvisor  bool
-		wantMicroVM bool
-		wantErr     bool
+		raw             string
+		wantGvisor      bool
+		wantMicroVM     bool
+		wantFirecracker bool
+		wantErr         bool
 	}{
-		{raw: "", wantGvisor: true, wantMicroVM: true},
+		{raw: "", wantGvisor: true, wantMicroVM: true, wantFirecracker: true},
 		{raw: "gvisor,microvm", wantGvisor: true, wantMicroVM: true},
 		{raw: "microvm,gvisor", wantGvisor: true, wantMicroVM: true},
 		{raw: "gvisor", wantGvisor: true, wantMicroVM: false},
 		{raw: "microvm", wantGvisor: false, wantMicroVM: true},
+		{raw: "firecracker", wantFirecracker: true},
+		{raw: "gvisor,microvm,firecracker", wantGvisor: true, wantMicroVM: true, wantFirecracker: true},
 		{raw: "kata", wantErr: true},
 		{raw: "gvisor,", wantErr: true},
 	} {
 		t.Run(tc.raw, func(t *testing.T) {
-			gvisor, microvm, err := parseSandboxClasses(tc.raw)
+			gvisor, microvm, firecracker, err := parseSandboxClasses(tc.raw)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("parseSandboxClasses(%q) err = %v, wantErr %v", tc.raw, err, tc.wantErr)
 			}
-			if gvisor != tc.wantGvisor || microvm != tc.wantMicroVM {
-				t.Errorf("parseSandboxClasses(%q) = (%v, %v), want (%v, %v)", tc.raw, gvisor, microvm, tc.wantGvisor, tc.wantMicroVM)
+			if gvisor != tc.wantGvisor || microvm != tc.wantMicroVM || firecracker != tc.wantFirecracker {
+				t.Errorf("parseSandboxClasses(%q) = (%v, %v, %v), want (%v, %v, %v)",
+					tc.raw, gvisor, microvm, firecracker, tc.wantGvisor, tc.wantMicroVM, tc.wantFirecracker)
 			}
 		})
 	}

@@ -492,6 +492,60 @@ func TestPlanAndBuildMicroVM(t *testing.T) {
 	}
 }
 
+// TestPlanAndBuildFirecracker checks that SandboxClassFirecracker resolves
+// through the same versionAttrs case as SandboxClassMicroVM (host CPU
+// identity plus staged default asset), rather than through a copy that could
+// silently drift from it, and that the resulting file names the firecracker
+// class rather than microvm's. TestPlanAndBuildMicroVM above already covers
+// that shared case's fetch-failure and memoization behavior in depth, so this
+// does not repeat it.
+func TestPlanAndBuildFirecracker(t *testing.T) {
+	pool := resolvedPoolOf(atev1.SandboxClassFirecracker, "fc-pool", "fc-release")
+	cfg := &atev1.SandboxConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "fc-release"},
+		Spec: atev1.SandboxConfigSpec{
+			SandboxClass:   atev1.SandboxClassFirecracker,
+			DefaultVersion: "v1",
+			Versions: []atev1.SandboxVersionConfig{{
+				Name: "v1",
+				Assets: map[string]map[string]atev1.AssetFile{
+					runtime.GOARCH: {"firecracker": {URL: "gs://bucket/firecracker-v1", SHA256: "sha-fc-v1"}},
+				},
+			}},
+		},
+	}
+	wantFirecracker := func() sandboxruntimes.Attributes {
+		rec := &sandboxAssetsRecord{Assets: map[string]assetEntry{"firecracker": {SHA256: "sha-fc-v1"}}}
+		return sandboxruntimes.Attributes{
+			hardware.AttrArchitecture:      runtime.GOARCH,
+			hardware.AttrCPUVendor:         testCPUVendor,
+			hardware.AttrCPUModel:          testCPUModel,
+			hardware.AttrSandboxBundleHash: bundleHash(rec),
+		}
+	}
+
+	s := newTestSyncer(t, pool, cfg)
+	s.assets = newTestAssetFetcher()
+	s.probeCPUIdentity = func() (string, string, error) { return testCPUVendor, testCPUModel, nil }
+
+	got, err := planAndBuild(s, workerPod("pod-a", "fc-pool"))
+	if err != nil {
+		t.Fatalf("planAndBuild() error = %v", err)
+	}
+	if diff := cmp.Diff(classFile(atev1.SandboxClassFirecracker, wantFirecracker()), got); diff != "" {
+		t.Errorf("planAndBuild() mismatch (-want +got):\n%s", diff)
+	}
+
+	// A failed CPU-identity probe fails the build, same as microVM: proof this
+	// goes through the shared probe rather than skipping it for firecracker.
+	probeErr := errors.New("broken /proc/cpuinfo")
+	s.hostCPU = nil
+	s.probeCPUIdentity = func() (string, string, error) { return "", "", probeErr }
+	if _, err := planAndBuild(s, workerPod("pod-b", "fc-pool")); !errors.Is(err, probeErr) || errors.Is(err, errPermanent) {
+		t.Fatalf("planAndBuild() on probe failure = %v, want %v and not permanent", err, probeErr)
+	}
+}
+
 // TestSyncPodAssetCacheAndEviction runs syncPod for microVM and gVisor pools
 // against the real sandboxAssetCache, with no min age, so a directory's link
 // is all that keeps an entry:
