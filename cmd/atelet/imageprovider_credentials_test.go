@@ -357,3 +357,26 @@ func TestRunProviderAuthRefreshKick(t *testing.T) {
 	cancel()
 	<-done
 }
+
+func TestRefreshProviderAuthRewritesLocalhostRegistry(t *testing.T) {
+	actorsDir := t.TempDir()
+	writeTestBundle(t, actorsDir, "actor", "main", &imagecache.OverlaySpec{
+		ImageRef: "localhost:5001/app:1", ImageDigest: "sha256:aaa", HolderID: "actor/main", LowerDirs: []string{"/plugin/app/0"},
+	})
+	store, err := imagecache.New(t.TempDir(), imagecache.WithLocalhostRegistryReplacement("kind-registry:5000"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := providermock.New("nydus")
+	provider.SetCredentialsFunc = setCredentialsAnswer(imageprovider.AuthRefresh_AUTH_REFRESH_REQUIRED, nil)
+	s := &Atelet{imageCache: store, imageProvider: provider}
+	s.refreshProviderAuth(t.Context(), actorsDir)
+
+	if len(provider.SetCredentialsCalls) != 1 {
+		t.Fatalf("SetCredentials calls = %d, want 1", len(provider.SetCredentialsCalls))
+	}
+	got := provider.SetCredentialsCalls[0]
+	if got.AuthKey != "kind-registry:5000/app" || got.ImageRef != "kind-registry:5000/app:1" {
+		t.Errorf("SetCredentials = (%q, %q), want (kind-registry:5000/app, kind-registry:5000/app:1)", got.AuthKey, got.ImageRef)
+	}
+}
