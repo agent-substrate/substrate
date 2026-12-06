@@ -60,7 +60,7 @@ var fixtureK8sExamples = map[string]string{
 func fixtureAPI(t *testing.T) *model.API {
 	do := model.Method{Name: "Do", Comment: "Do it.\n\nIn detail.", InputName: "test.DoRequest", OutputName: "test.DoResponse", Resource: "Widget", ServiceFullName: "test.Svc", ServiceName: "Svc"}
 	getGlobalGadget := model.Method{Name: "GetGlobalGadget", InputName: "test.GetGlobalGadgetRequest", OutputName: "test.Gadget", Resource: "Gadget", ServiceFullName: "test.Svc", ServiceName: "Svc"}
-	getWidgetGadget := model.Method{Name: "GetWidgetGadget", InputName: "test.GetWidgetGadgetRequest", OutputName: "test.Gadget", Resource: "Gadget", PreviewGate: "MethodGate", ServiceFullName: "test.Svc", ServiceName: "Svc"}
+	getWidgetGadget := model.Method{Name: "GetWidgetGadget", InputName: "test.GetWidgetGadgetRequest", OutputName: "test.Gadget", Resource: "Gadget", Preview: &model.Preview{Features: []string{"MethodGate"}, RequireGate: "MethodGate"}, ServiceFullName: "test.Svc", ServiceName: "Svc"}
 	return &model.API{
 		Services: []model.Service{
 			{
@@ -76,13 +76,13 @@ func fixtureAPI(t *testing.T) *model.API {
 				Name:     "Foo",
 				Comment:  `Dangerous: <script>alert(1)</script> & "quotes"`,
 				Fields: []model.Field{
-					{Name: "scalar_field", TypeDisplay: "string", Kind: protoreflect.StringKind, PreviewGate: &model.FieldPreviewGate{Name: "MyGate"}},
+					{Name: "scalar_field", TypeDisplay: "string", Kind: protoreflect.StringKind, Preview: &model.Preview{Features: []string{"MyGate"}, RequireGate: "MyGate"}},
 					{Name: "message_field", TypeDisplay: "DoRequest", Kind: protoreflect.MessageKind, TypeFullName: "test.DoRequest"},
 					{Name: "enum_field", TypeDisplay: "Color", Kind: protoreflect.EnumKind, TypeFullName: "test.Color"},
 				},
 			},
 			{FullName: "test.DoRequest", Name: "DoRequest", Fields: []model.Field{
-				{Name: "token", Number: 1, TypeDisplay: "string", Kind: protoreflect.StringKind, Redacted: true, PreviewGate: &model.FieldPreviewGate{Name: "TokenGate"}},
+				{Name: "token", Number: 1, TypeDisplay: "string", Kind: protoreflect.StringKind, Redacted: true, Preview: &model.Preview{Features: []string{"TokenGate"}, RequireGate: "TokenGate"}},
 			}},
 			{FullName: "test.DoResponse", Name: "DoResponse"},
 			{FullName: "test.Widget", Name: "Widget", ResourceAnnotation: &model.ResourceAnnotation{Scope: ateapi.Scope_SCOPE_ATESPACE, Plural: "Widgets"}, Fields: []model.Field{

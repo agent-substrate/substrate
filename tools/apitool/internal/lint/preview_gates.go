@@ -26,40 +26,57 @@ import (
 
 var PreviewGates = Rule{
 	Name:        "preview-gates",
-	Description: "Every preview_gate names a gate in internal/preview, and a field has preview_gate set to <Gate> without allow_when_disabled exactly when it has +k8s:ifDisabled(<Gate>)=+k8s:forbidden.",
+	Description: "Every preview gate names a gate in internal/preview, and a field has preview.require_gate set to <Gate> exactly when it has +k8s:ifDisabled(<Gate>)=+k8s:forbidden.",
 	Check: allOf(
-		forEachMethod(checkMethodPreviewGate),
-		forEachField(checkFieldPreviewGate),
+		forEachMethod(checkMethodPreview),
+		forEachField(checkFieldPreview),
+		forEachMessage(checkMessagePreview),
+		forEachEnum(checkEnumPreview),
 	),
 }
 
-func checkMethodPreviewGate(rpc model.Method) []Finding {
-	if rpc.PreviewGate == "" {
-		return nil
-	}
-	return checkGateName(subjectOf(rpc), rpc.PreviewGate)
+func checkMethodPreview(rpc model.Method) []Finding {
+	return checkPreviewGates(subjectOf(rpc), rpc.Preview)
 }
 
-func checkFieldPreviewGate(m model.Message, f model.Field) []Finding {
+func checkMessagePreview(m model.Message) []Finding {
+	return checkPreviewGates(m.FullName, m.Preview)
+}
+
+func checkEnumPreview(e model.Enum) []Finding {
+	return checkPreviewGates(e.FullName, e.Preview)
+}
+
+func checkFieldPreview(m model.Message, f model.Field) []Finding {
 	subject := m.FullName.Append(f.Name)
 	tagGates := gatesFromTags(f.Tags)
 
-	var findings []Finding
-	// enforced is the gate the field's ifDisabled tag must name, if any.
+	findings := checkPreviewGates(subject, f.Preview)
 	var enforced string
-	if g := f.PreviewGate; g != nil {
-		findings = append(findings, checkGateName(subject, g.Name)...)
-		if !g.AllowWhenDisabled {
-			enforced = g.Name
-		}
+	if f.Preview != nil {
+		enforced = f.Preview.RequireGate
 	}
 	if enforced != "" && !slices.Contains(tagGates, enforced) {
-		findings = append(findings, findingf(subject, "has preview_gate %q, so it needs +k8s:ifDisabled(%s)=+k8s:forbidden or allow_when_disabled", enforced, enforced))
+		findings = append(findings, findingf(subject, "has preview.require_gate %q, so it needs +k8s:ifDisabled(%s)=+k8s:forbidden", enforced, enforced))
 	}
 	for _, gate := range tagGates {
 		if gate != enforced {
-			findings = append(findings, findingf(subject, "has +k8s:ifDisabled(%s)=+k8s:forbidden, so it needs preview_gate %q without allow_when_disabled", gate, gate))
+			findings = append(findings, findingf(subject, "has +k8s:ifDisabled(%s)=+k8s:forbidden, so it needs preview.require_gate %q", gate, gate))
 		}
+	}
+	return findings
+}
+
+func checkPreviewGates(subject protoreflect.FullName, p *model.Preview) []Finding {
+	if p == nil {
+		return nil
+	}
+	var findings []Finding
+	for _, gate := range p.Features {
+		findings = append(findings, checkGateName(subject, gate)...)
+	}
+	if p.RequireGate != "" {
+		findings = append(findings, checkGateName(subject, p.RequireGate)...)
 	}
 	return findings
 }
@@ -81,7 +98,7 @@ func gatesFromTags(tags []codetags.Tag) []string {
 
 func checkGateName(subject protoreflect.FullName, gate string) []Finding {
 	if gate == preview.All || preview.Verify(gate) != nil {
-		return []Finding{findingf(subject, "preview_gate %q is not a gate in internal/preview", gate)}
+		return []Finding{findingf(subject, "preview gate %q is not a gate in internal/preview", gate)}
 	}
 	return nil
 }

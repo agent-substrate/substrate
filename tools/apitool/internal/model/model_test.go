@@ -337,24 +337,109 @@ func TestBuild_Annotations(t *testing.T) {
 		t.Errorf("method annotations mismatch (-want +got):\n%s", diff)
 	}
 
-	wantFieldGates := map[string]*model.FieldPreviewGate{
-		"ActorStatus.external_volumes":                  {Name: "ExternalVolumes", AllowWhenDisabled: true},
-		"ActorTemplate.golden_egress_policy":            {Name: "GoldenEgressPolicy"},
-		"HttpsRule.tls_effects":                         {Name: "EgressClientCertificates"},
-		"MintActorJwtRequest.client_certificate_sha256": {Name: "EgressClientCertificates"},
-		"SnapshotConfig.storage_location":               {Name: "PerTemplateSnapshotLocation"},
-		"Volume.external":                               {Name: "ExternalVolumes"},
+	wantFieldPreview := map[string]*model.Preview{
+		"ActorStatus.external_volumes":                  {Features: []string{"ExternalVolumes"}},
+		"ActorTemplate.golden_egress_policy":            {Features: []string{"GoldenEgressPolicy"}, RequireGate: "GoldenEgressPolicy"},
+		"HttpsRule.tls_effects":                         {Features: []string{"EgressClientCertificates"}, RequireGate: "EgressClientCertificates"},
+		"MintActorJwtRequest.client_certificate_sha256": {Features: []string{"EgressClientCertificates"}, RequireGate: "EgressClientCertificates"},
+		"SnapshotConfig.storage_location":               {Features: []string{"PerTemplateSnapshotLocation"}, RequireGate: "PerTemplateSnapshotLocation"},
+		"Volume.external":                               {Features: []string{"ExternalVolumes"}, RequireGate: "ExternalVolumes"},
 	}
-	gotFieldGates := map[string]*model.FieldPreviewGate{}
+	gotFieldPreview := map[string]*model.Preview{}
 	for _, m := range api.Messages {
 		for _, f := range m.Fields {
-			if f.PreviewGate != nil {
-				gotFieldGates[m.Name+"."+string(f.Name)] = f.PreviewGate
+			if f.Preview != nil {
+				gotFieldPreview[m.Name+"."+string(f.Name)] = f.Preview
 			}
 		}
 	}
-	if diff := cmp.Diff(wantFieldGates, gotFieldGates); diff != "" {
-		t.Errorf("field preview gates mismatch (-want +got):\n%s", diff)
+	if diff := cmp.Diff(wantFieldPreview, gotFieldPreview); diff != "" {
+		t.Errorf("field preview annotations mismatch (-want +got):\n%s", diff)
+	}
+
+	wantMethodPreview := map[protoreflect.Name]*model.Preview{
+		"CreateCsiDriver":           {Features: []string{"ExternalVolumes"}, RequireGate: "ExternalVolumes"},
+		"GetCsiDriver":              {Features: []string{"ExternalVolumes"}},
+		"ListCsiDrivers":            {Features: []string{"ExternalVolumes"}},
+		"UpdateCsiDriver":           {Features: []string{"ExternalVolumes"}, RequireGate: "ExternalVolumes"},
+		"DeleteCsiDriver":           {Features: []string{"ExternalVolumes"}},
+		"CreateExternalVolumeClass": {Features: []string{"ExternalVolumes"}, RequireGate: "ExternalVolumes"},
+		"GetExternalVolumeClass":    {Features: []string{"ExternalVolumes"}},
+		"ListExternalVolumeClasses": {Features: []string{"ExternalVolumes"}},
+		"DeleteExternalVolumeClass": {Features: []string{"ExternalVolumes"}},
+		"GetExternalVolume":         {Features: []string{"ExternalVolumes"}},
+		"ListExternalVolumes":       {Features: []string{"ExternalVolumes"}},
+		"MintActorCertificate":      {Features: []string{"EgressClientCertificates"}, RequireGate: "EgressClientCertificates"},
+	}
+	gotMethodPreview := map[protoreflect.Name]*model.Preview{}
+	for _, s := range api.Services {
+		for _, m := range s.Methods {
+			if m.Preview != nil {
+				gotMethodPreview[m.Name] = m.Preview
+			}
+		}
+	}
+	if diff := cmp.Diff(wantMethodPreview, gotMethodPreview); diff != "" {
+		t.Errorf("method preview annotations mismatch (-want +got):\n%s", diff)
+	}
+
+	wantPreviewMessages := map[string]*model.Preview{
+		"ActorExternalVolume":                 {Features: []string{"ExternalVolumes"}},
+		"EgressPolicyTemplate":                {Features: []string{"GoldenEgressPolicy"}},
+		"HttpsUpstreamTlsEffects":             {Features: []string{"EgressClientCertificates"}},
+		"ClientCertificateSource":             {Features: []string{"EgressClientCertificates"}},
+		"ClientCertificateProviderBundle":     {Features: []string{"EgressClientCertificates"}},
+		"ActorClientCertificateSource":        {Features: []string{"EgressClientCertificates"}},
+		"MintActorCertificateRequest":         {Features: []string{"EgressClientCertificates"}},
+		"MintActorCertificateRequest.Options": {Features: []string{"EgressClientCertificates"}},
+		"MintActorCertificateResponse":        {Features: []string{"EgressClientCertificates"}},
+		"ExternalVolume":                      {Features: []string{"ExternalVolumes"}},
+		"ExternalVolumeStatus":                {Features: []string{"ExternalVolumes"}},
+		"CsiVolumeStatus":                     {Features: []string{"ExternalVolumes"}},
+		"GetExternalVolumeRequest":            {Features: []string{"ExternalVolumes"}},
+		"ListExternalVolumesRequest":          {Features: []string{"ExternalVolumes"}},
+		"ListExternalVolumesResponse":         {Features: []string{"ExternalVolumes"}},
+		"ExternalVolumeSource":                {Features: []string{"ExternalVolumes"}},
+		"ExternalVolumeTemplate":              {Features: []string{"ExternalVolumes"}},
+		"ExternalVolumeClass":                 {Features: []string{"ExternalVolumes"}},
+		"CsiExternalVolumeClass":              {Features: []string{"ExternalVolumes"}},
+		"CreateExternalVolumeClassRequest":    {Features: []string{"ExternalVolumes"}},
+		"GetExternalVolumeClassRequest":       {Features: []string{"ExternalVolumes"}},
+		"ListExternalVolumeClassesRequest":    {Features: []string{"ExternalVolumes"}},
+		"ListExternalVolumeClassesResponse":   {Features: []string{"ExternalVolumes"}},
+		"DeleteExternalVolumeClassRequest":    {Features: []string{"ExternalVolumes"}},
+		"CsiDriver":                           {Features: []string{"ExternalVolumes"}},
+		"CsiDriverEndpoint":                   {Features: []string{"ExternalVolumes"}},
+		"CsiDriverTlsConfig":                  {Features: []string{"ExternalVolumes"}},
+		"CreateCsiDriverRequest":              {Features: []string{"ExternalVolumes"}},
+		"GetCsiDriverRequest":                 {Features: []string{"ExternalVolumes"}},
+		"ListCsiDriversRequest":               {Features: []string{"ExternalVolumes"}},
+		"ListCsiDriversResponse":              {Features: []string{"ExternalVolumes"}},
+		"UpdateCsiDriverRequest":              {Features: []string{"ExternalVolumes"}},
+		"DeleteCsiDriverRequest":              {Features: []string{"ExternalVolumes"}},
+	}
+	gotPreviewMessages := map[string]*model.Preview{}
+	for _, m := range api.Messages {
+		if m.Preview != nil {
+			gotPreviewMessages[m.Name] = m.Preview
+		}
+	}
+	if diff := cmp.Diff(wantPreviewMessages, gotPreviewMessages); diff != "" {
+		t.Errorf("message preview annotations mismatch (-want +got):\n%s", diff)
+	}
+
+	wantPreviewEnums := map[string]*model.Preview{
+		"ActorCertificateKeyType":      {Features: []string{"EgressClientCertificates"}},
+		"ExternalVolumeManagementMode": {Features: []string{"ExternalVolumes"}},
+	}
+	gotPreviewEnums := map[string]*model.Preview{}
+	for _, e := range api.Enums {
+		if e.Preview != nil {
+			gotPreviewEnums[e.Name] = e.Preview
+		}
+	}
+	if diff := cmp.Diff(wantPreviewEnums, gotPreviewEnums); diff != "" {
+		t.Errorf("enum preview annotations mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -366,6 +451,10 @@ import "google/protobuf/descriptor.proto";
 
 extend google.protobuf.MessageOptions {
   ResourceAnnotation resource = 50000;
+  MessageAnnotation message = 50001;
+}
+extend google.protobuf.EnumOptions {
+  EnumAnnotation enum = 50000;
 }
 extend google.protobuf.MethodOptions {
   MethodAnnotation method = 50000;
@@ -379,30 +468,37 @@ message ResourceAnnotation {
   Scope scope = 3;
   string plural = 4;
 }
+message Preview {
+  repeated string features = 1;
+  string require_gate = 2;
+}
+message MessageAnnotation {
+  Preview preview = 1;
+}
+message EnumAnnotation {
+  Preview preview = 1;
+}
 message MethodAnnotation {
   string resource = 1;
-  MethodPreviewGate preview_gate = 2;
-}
-message MethodPreviewGate {
-  string name = 1;
+  Preview preview = 2;
 }
 message FieldAnnotation {
-  FieldPreviewGate preview_gate = 1;
-}
-message FieldPreviewGate {
-  string name = 1;
-  bool allow_when_disabled = 2;
+  Preview preview = 1;
 }
 enum Scope {
   SCOPE_UNSPECIFIED = 0;
   SCOPE_ATESPACE = 1;
+}
+enum Color {
+  option (enum).preview.features = "Colors";
+  COLOR_UNSPECIFIED = 0;
 }
 
 service Svc {
   rpc GetWidget(Widget) returns (Widget) {
     option (method) = {
       resource: "Widget"
-      preview_gate: { name: "Sizes" }
+      preview: { features: "Sizes" require_gate: "Sizes" }
     };
   }
 }
@@ -411,8 +507,9 @@ message Widget {
     scope: SCOPE_ATESPACE
     plural: "Widgets"
   };
-  int32 size = 1 [ (field).preview_gate.name = "Sizes" ];
-  int32 color = 2 [ (field).preview_gate = { name: "Colors", allow_when_disabled: true } ];
+  option (message).preview.features = "Sizes";
+  int32 size = 1 [ (field).preview = { features: "Sizes" require_gate: "Sizes" } ];
+  int32 color = 2 [ (field).preview = { features: ["Colors", "Sizes"] } ];
 }
 `)
 
@@ -421,20 +518,32 @@ message Widget {
 	if diff := cmp.Diff(wantResource, widget.ResourceAnnotation); diff != "" {
 		t.Errorf("Widget annotation mismatch (-want +got):\n%s", diff)
 	}
-	wantFieldGates := []*model.FieldPreviewGate{
-		{Name: "Sizes"},
-		{Name: "Colors", AllowWhenDisabled: true},
+	if diff := cmp.Diff(&model.Preview{Features: []string{"Sizes"}}, widget.Preview); diff != "" {
+		t.Errorf("Widget.Preview mismatch (-want +got):\n%s", diff)
 	}
-	gotFieldGates := []*model.FieldPreviewGate{widget.Fields[0].PreviewGate, widget.Fields[1].PreviewGate}
-	if diff := cmp.Diff(wantFieldGates, gotFieldGates); diff != "" {
-		t.Errorf("Widget field preview gates mismatch (-want +got):\n%s", diff)
+	wantFieldPreview := []*model.Preview{
+		{Features: []string{"Sizes"}, RequireGate: "Sizes"},
+		{Features: []string{"Colors", "Sizes"}},
+	}
+	gotFieldPreview := []*model.Preview{widget.Fields[0].Preview, widget.Fields[1].Preview}
+	if diff := cmp.Diff(wantFieldPreview, gotFieldPreview); diff != "" {
+		t.Errorf("Widget field preview mismatch (-want +got):\n%s", diff)
 	}
 	method := got.Services[0].Methods[0]
 	if method.Resource != "Widget" {
 		t.Errorf("GetWidget resource = %q, want %q", method.Resource, "Widget")
 	}
-	if method.PreviewGate != "Sizes" {
-		t.Errorf("GetWidget preview gate = %q, want %q", method.PreviewGate, "Sizes")
+	if diff := cmp.Diff(&model.Preview{Features: []string{"Sizes"}, RequireGate: "Sizes"}, method.Preview); diff != "" {
+		t.Errorf("GetWidget.Preview mismatch (-want +got):\n%s", diff)
+	}
+	var colorPreview *model.Preview
+	for _, e := range got.Enums {
+		if e.Name == "Color" {
+			colorPreview = e.Preview
+		}
+	}
+	if diff := cmp.Diff(&model.Preview{Features: []string{"Colors"}}, colorPreview); diff != "" {
+		t.Errorf("Color.Preview mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -463,17 +572,17 @@ message Widget {
 }
 `)
 		fields := got.MessagesByFullName()["fixture.Widget"].Fields
-		want := []*model.FieldPreviewGate{
+		want := []*model.Preview{
 			nil,
-			{Name: "ExternalVolumes"},
-			{Name: "GoldenEgressPolicy"},
+			{Features: []string{"ExternalVolumes"}},
+			{Features: []string{"GoldenEgressPolicy"}},
 			nil,
 		}
-		gotGates := make([]*model.FieldPreviewGate, len(fields))
+		gotPreviews := make([]*model.Preview, len(fields))
 		for i, f := range fields {
-			gotGates[i] = f.PreviewGate
+			gotPreviews[i] = f.Preview
 		}
-		if diff := cmp.Diff(want, gotGates); diff != "" {
+		if diff := cmp.Diff(want, gotPreviews); diff != "" {
 			t.Errorf("legacy preview gates mismatch (-want +got):\n%s", diff)
 		}
 	})
@@ -486,11 +595,11 @@ extend google.protobuf.FieldOptions {
   FieldAnnotation field = 50000;
 }
 message FieldAnnotation {
-  FieldPreviewGate preview_gate = 1;
+  Preview preview = 1;
 }
-message FieldPreviewGate {
-  string name = 1;
-  bool allow_when_disabled = 2;
+message Preview {
+  repeated string features = 1;
+  string require_gate = 2;
 }
 message Widget {
   // Legacy comment directive on a newer schema.
@@ -499,16 +608,16 @@ message Widget {
   string legacy_only = 1;
 
   // Annotated field.
-  string annotated = 2 [ (field).preview_gate.name = "GoldenEgressPolicy" ];
+  string annotated = 2 [ (field).preview.features = "GoldenEgressPolicy" ];
 }
 `)
 		fields := got.MessagesByFullName()["fixture.Widget"].Fields
-		want := []*model.FieldPreviewGate{
+		want := []*model.Preview{
 			nil,
-			{Name: "GoldenEgressPolicy"},
+			{Features: []string{"GoldenEgressPolicy"}},
 		}
-		gotGates := []*model.FieldPreviewGate{fields[0].PreviewGate, fields[1].PreviewGate}
-		if diff := cmp.Diff(want, gotGates); diff != "" {
+		gotPreviews := []*model.Preview{fields[0].Preview, fields[1].Preview}
+		if diff := cmp.Diff(want, gotPreviews); diff != "" {
 			t.Errorf("preview gates mismatch (-want +got):\n%s", diff)
 		}
 	})
@@ -518,7 +627,7 @@ func TestBuild_UnknownAnnotation(t *testing.T) {
 	for _, tc := range []struct {
 		name, extensionNumber, pluralNumber string
 	}{
-		{name: "renumbered extension", extensionNumber: "50001", pluralNumber: "4"},
+		{name: "renumbered extension", extensionNumber: "50099", pluralNumber: "4"},
 		{name: "renumbered annotation field", extensionNumber: "50000", pluralNumber: "5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

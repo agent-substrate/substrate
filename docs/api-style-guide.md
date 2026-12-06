@@ -753,35 +753,63 @@ Rules:
 - `resource` is the resource's message name, and that message **must** carry a `(resource)` option.
 - A subresource's method names the subresource, not its parent: `EgressPolicy` for `GetActorEgressPolicy`.
 
-### 11.3 Preview gates
+### 11.3 Preview API elements and gates
 
-A method or field that is part of a preview feature **must** name its gate:
+An API element is any RPC method, message, field, or enum declared in `ateapi.proto`. All unstable (preview) API elements **must** be annotated with a `Preview` option listing the preview `features` they belong to. Methods and fields may also set `require_gate` to enforce a runtime preview gate.
 
 ```proto
+// Preview RPC with a runtime gate.
 rpc ResizeActor(ResizeActorRequest) returns (ResizeActorResponse) {
   option (method) = {
     resource : "Actor"
-    preview_gate : { name : "MyFeature" }
+    preview : {
+      features : "MyFeature"
+      require_gate : "MyFeature"
+    }
   };
 }
 
+// Preview RPC without a runtime gate.
+rpc GetMyResource(GetMyResourceRequest) returns (MyResource) {
+  option (method) = {
+    resource : "MyResource"
+    preview : { features : "MyFeature" }
+  };
+}
+
+// Preview field on a GA message with a runtime gate (enforced via +k8s:ifDisabled).
 // +k8s:ifDisabled(MyFeature)=+k8s:forbidden
 // +k8s:optional
-MyFeatureConfig my_feature = 7 [ (field).preview_gate.name = "MyFeature" ];
-
-// +k8s:optional
-MyFeatureStatus my_feature_status = 4 [ (field).preview_gate = {
-  name : "MyFeature"
-  allow_when_disabled : true
+MyFeatureConfig my_feature = 7 [ (field).preview = {
+  features : "MyFeature"
+  require_gate : "MyFeature"
 } ];
+
+// Preview field on a GA message without a runtime gate.
+// +k8s:optional
+MyFeatureStatus my_feature_status = 4
+    [ (field).preview.features = "MyFeature" ];
+
+// Preview message and enum.
+message MyFeatureConfig {
+  option (message).preview.features = "MyFeature";
+  ...
+}
+
+enum MyFeatureMode {
+  option (enum).preview.features = "MyFeature";
+  MY_FEATURE_MODE_UNSPECIFIED = 0;
+}
 ```
 
 Rules:
-- The gate **must** be declared in `internal/preview`.
-- A field with preview gate `<Gate>` **must** also have `+k8s:ifDisabled(<Gate>)=+k8s:forbidden`, and vice versa, unless the gate sets `allow_when_disabled`.
-- A field the server writes, such as one in `status`, **must** set `allow_when_disabled` and **must not** have the `ifDisabled` tag.
+- Every gate **must** be declared in `internal/preview`.
+- Every unstable API element (method, field, message, or enum) **must** list at least one feature gate in `preview.features`. Fields inside an annotated preview message inherit its preview status and only need `(field).preview` if they declare a runtime gate or belong to another feature.
+- `preview.require_gate` is valid on methods and fields only, and **must** be listed in `preview.features`.
+- On fields, `preview.require_gate` and `+k8s:ifDisabled(<Gate>)=+k8s:forbidden` **must** match.
+- No GA method or GA field may reference a `preview` message or enum.
 
-See [Preview gates](dev/preview-gates.md) for how gates are enforced.
+See [Preview gates](dev/preview-gates.md) for how gates work and are enforced.
 
 ---
 

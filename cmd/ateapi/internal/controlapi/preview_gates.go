@@ -24,8 +24,8 @@ import (
 	"go.ate.dev/substrate/internal/preview"
 )
 
-// PreviewMethodGates maps each method of services whose (method) annotation
-// names a preview gate to that gate. The keys are gRPC full method names,
+// PreviewMethodGates maps each method of services whose (method).preview
+// sets require_gate to that gate. The keys are gRPC full method names,
 // such as "/substrate.ateapi.v1.Control/GetActor".
 func PreviewMethodGates(services protoreflect.ServiceDescriptors) (map[string]preview.Gate, error) {
 	gates := map[string]preview.Gate{}
@@ -53,13 +53,12 @@ func grpcFullMethodName(sd protoreflect.ServiceDescriptor, md protoreflect.Metho
 }
 
 func methodPreviewGate(md protoreflect.MethodDescriptor) (preview.Gate, error) {
-	g := proto.GetExtension(md.Options(), ateapi.E_Method).(*ateapi.MethodAnnotation).GetPreviewGate()
-	if g == nil {
+	gate := proto.GetExtension(md.Options(), ateapi.E_Method).(*ateapi.MethodAnnotation).GetPreview().GetRequireGate()
+	if gate == "" {
 		return "", nil
 	}
-	gate := g.GetName()
 	if md.IsStreamingClient() || md.IsStreamingServer() {
-		return "", fmt.Errorf("%s: streaming methods cannot use preview_gate", md.FullName())
+		return "", fmt.Errorf("%s: streaming methods cannot use preview.require_gate", md.FullName())
 	}
 	if gate == preview.All {
 		return "", fmt.Errorf("%s: preview gate %q names every gate", md.FullName(), gate)

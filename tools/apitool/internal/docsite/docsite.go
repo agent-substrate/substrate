@@ -274,8 +274,9 @@ type attrNode struct {
 	// TypeAnchor is the anchor Type links to, or "" if it links nowhere.
 	TypeAnchor string
 	Doc        string
-	// PreviewGate is the preview gate the field requires, or "" when it is
-	// not gated.
+	// Preview is true when the field is unstable.
+	Preview bool
+	// PreviewGate is the preview gate label shown in the badge, or "" if none.
 	PreviewGate string
 	// Tags label the row, such as "optional" or a Kubernetes field's
 	// "required".
@@ -298,14 +299,13 @@ func (b viewBuilder) attrNodes(fields []model.Field, idPrefix string, ancestors 
 	nodes := make([]attrNode, len(fields))
 	for i, f := range fields {
 		nodes[i] = attrNode{
-			Name:       string(f.Name),
-			ID:         childAnchor(idPrefix, f.Name),
-			Type:       f.TypeDisplay,
-			TypeAnchor: b.anchors.fieldAnchor(f),
-			Doc:        f.Comment,
-		}
-		if f.PreviewGate != nil {
-			nodes[i].PreviewGate = f.PreviewGate.Name
+			Name:        string(f.Name),
+			ID:          childAnchor(idPrefix, f.Name),
+			Type:        f.TypeDisplay,
+			TypeAnchor:  b.anchors.fieldAnchor(f),
+			Doc:         f.Comment,
+			Preview:     f.Preview != nil,
+			PreviewGate: f.Preview.Label(),
 		}
 		if f.OneofName != "" {
 			nodes[i].Tags = append(nodes[i].Tags, "oneof "+string(f.OneofName))
@@ -499,7 +499,7 @@ func resourcePageEntries(page resourcePage) []indexEntry {
 			Name:     string(m.Name),
 			FullName: string(m.ServiceFullName.Append(m.Name)),
 			Anchor:   methodAnchor(m.ServiceFullName, m.Name),
-			Preview:  m.PreviewGate != "",
+			Preview:  m.Preview != nil,
 		})
 	}
 	return entries
@@ -520,7 +520,7 @@ func fieldEntries(fields []model.Field, parentFullName protoreflect.FullName, pa
 			Name:     string(f.Name),
 			FullName: string(parentFullName.Append(f.Name)),
 			Anchor:   childAnchor(parentAnchor, f.Name),
-			Preview:  f.PreviewGate != nil,
+			Preview:  f.Preview != nil,
 		})
 	}
 	return entries

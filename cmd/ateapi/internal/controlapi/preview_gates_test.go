@@ -33,7 +33,7 @@ import (
 type testMethod struct {
 	name            string
 	resource        string
-	gate            *ateapi.MethodPreviewGate
+	preview         *ateapi.Preview
 	clientStreaming bool
 	serverStreaming bool
 }
@@ -43,9 +43,9 @@ func buildTestServices(t *testing.T, methods ...testMethod) protoreflect.Service
 	var protos []*descriptorpb.MethodDescriptorProto
 	for _, m := range methods {
 		var opts *descriptorpb.MethodOptions
-		if m.resource != "" || m.gate != nil {
+		if m.resource != "" || m.preview != nil {
 			opts = &descriptorpb.MethodOptions{}
-			proto.SetExtension(opts, ateapi.E_Method, &ateapi.MethodAnnotation{Resource: m.resource, PreviewGate: m.gate})
+			proto.SetExtension(opts, ateapi.E_Method, &ateapi.MethodAnnotation{Resource: m.resource, Preview: m.preview})
 		}
 		protos = append(protos, &descriptorpb.MethodDescriptorProto{
 			Name:            proto.String(m.name),
@@ -86,33 +86,29 @@ func TestPreviewMethodGates(t *testing.T) {
 			methods: []testMethod{
 				{name: "NoOptions"},
 				{name: "Ungated", resource: "Widget"},
-				{name: "Gated", resource: "Widget", gate: &ateapi.MethodPreviewGate{Name: known}},
+				{name: "PreviewUngated", resource: "Widget", preview: &ateapi.Preview{Features: []string{known}}},
+				{name: "Gated", resource: "Widget", preview: &ateapi.Preview{Features: []string{known}, RequireGate: known}},
 			},
 			want: map[string]preview.Gate{"/test.Svc/Gated": preview.Gate(known)},
 		},
 		{
 			name:    "unknown gate",
-			methods: []testMethod{{name: "Gated", gate: &ateapi.MethodPreviewGate{Name: "NoSuchGate"}}},
-			wantErr: "unknown preview gate",
-		},
-		{
-			name:    "gate without a name",
-			methods: []testMethod{{name: "Gated", gate: &ateapi.MethodPreviewGate{}}},
+			methods: []testMethod{{name: "Gated", preview: &ateapi.Preview{RequireGate: "NoSuchGate"}}},
 			wantErr: "unknown preview gate",
 		},
 		{
 			name:    "ALL pseudo-gate",
-			methods: []testMethod{{name: "Gated", gate: &ateapi.MethodPreviewGate{Name: preview.All}}},
+			methods: []testMethod{{name: "Gated", preview: &ateapi.Preview{RequireGate: preview.All}}},
 			wantErr: "names every gate",
 		},
 		{
 			name:    "client streaming",
-			methods: []testMethod{{name: "Stream", gate: &ateapi.MethodPreviewGate{Name: known}, clientStreaming: true}},
+			methods: []testMethod{{name: "Stream", preview: &ateapi.Preview{RequireGate: known}, clientStreaming: true}},
 			wantErr: "streaming methods",
 		},
 		{
 			name:    "server streaming",
-			methods: []testMethod{{name: "Stream", gate: &ateapi.MethodPreviewGate{Name: known}, serverStreaming: true}},
+			methods: []testMethod{{name: "Stream", preview: &ateapi.Preview{RequireGate: known}, serverStreaming: true}},
 			wantErr: "streaming methods",
 		},
 	}

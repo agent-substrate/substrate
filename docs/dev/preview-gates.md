@@ -40,25 +40,58 @@ Gate names must be UpperCamelCase. Set `IntroducedIn` to the minor release
 the gate list in
 [`docs/reference/preview-gates.md`](../reference/preview-gates.md).
 
+## Annotating unstable API elements
+
+An API element is any RPC method, message, field, or enum declared in
+`api/ateapi/v1/ateapi.proto`. All unstable (preview) API elements must carry a
+`preview` annotation listing the feature gate(s) they belong to in
+`preview.features`. Unannotated elements are treated as GA and subject to the
+GA compatibility policy.
+
+`preview.features` marks an element as unstable for readers, generated docs,
+and tools. It does not enforce access at runtime. Methods and fields can also
+be gated at runtime by setting `preview.require_gate`.
+
+Mark unstable messages and enums with `(message).preview.features` and
+`(enum).preview.features`:
+
+```proto
+message MyFeatureConfig {
+  option (message).preview.features = "MyFeature";
+  ...
+}
+
+enum MyFeatureMode {
+  option (enum).preview.features = "MyFeature";
+  MY_FEATURE_MODE_UNSPECIFIED = 0;
+}
+```
+
+Fields inside a preview message inherit its preview status and do not need
+`(field).preview` unless they declare a runtime gate or belong to another
+feature.
+
 ## Gating API fields
 
-Gate the fields a **user** sets with a declarative validation tag in the
-`.proto`, then regenerate (`hack/update/codegen.sh`):
+Fields can be gated at runtime using `(field).preview.require_gate` together
+with a `+k8s:ifDisabled(<Gate>)=+k8s:forbidden` declarative validation tag.
+Regenerate validators with `hack/update/codegen.sh` after changing validation
+tags:
 
 ```proto
   // +k8s:ifDisabled(MyFeature)=+k8s:forbidden
   // +k8s:optional
-  MyFeatureConfig my_feature = 7 [ (field).preview_gate.name = "MyFeature" ];
+  MyFeatureConfig my_feature = 7 [ (field).preview = {
+    features : "MyFeature"
+    require_gate : "MyFeature"
+  } ];
 ```
 
-- `(field).preview_gate` marks the field as part of a preview feature, for
-  readers and tools. It does not enforce anything.
-- `+k8s:ifDisabled(<Gate>)=+k8s:forbidden` rejects the field when the gate is
-  off for this request.
-
-`apitool validate` checks that the gate exists, and that a field has both or
-neither, with the same gate. A field whose preview gate sets
-`allow_when_disabled` must not have the tag.
+- `(field).preview.features` records which preview feature(s) the field belongs
+  to.
+- `(field).preview.require_gate` declares the runtime gate in proto metadata.
+- `+k8s:ifDisabled(<Gate>)=+k8s:forbidden` generates the validator check that
+  rejects the field when the gate is disabled for the request.
 
 The gate state reaches the validators through `operation.Operation`. Every
 `Validate*` wrapper in `cmd/ateapi/internal/apivalidation` takes `*preview.Gates`
@@ -68,35 +101,51 @@ and builds its operation with `MakeCreateOp(ctx, gates)` or
 Unchanged values are not re-validated on update, so an object created while a
 gate was on stays usable after the gate is turned off.
 
-**Do not reject fields the server writes**, such as `status`. The server writes
-them while doing system work, such as deleting an actor, and rejecting them can
-leave objects that cannot be cleaned up after a gate is turned off.  This is
-subtle and will require careful thinking when implementing a gated feature.
-Mark these fields with `allow_when_disabled` and no `ifDisabled` tag:
+Preview fields that remain accepted when the gate is disabled (for example,
+server-written fields like `status`) set `(field).preview.features` and omit
+both `require_gate` and `+k8s:ifDisabled`:
 
 ```proto
   // +k8s:optional
-  MyFeatureStatus my_feature_status = 4 [ (field).preview_gate = {
-    name : "MyFeature"
-    allow_when_disabled : true
-  } ];
+  MyFeatureStatus my_feature_status = 4
+      [ (field).preview.features = "MyFeature" ];
 ```
+
+`apitool validate` checks that every gate is declared in `internal/preview`,
+and that `preview.require_gate` and `+k8s:ifDisabled` match on fields.
 
 ## Gating RPC methods
 
-Name the gate in the method's annotation:
+RPC methods can be gated at runtime by setting `preview.require_gate` on the
+`(method)` option:
 
 ```proto
   rpc ResizeActor(ResizeActorRequest) returns (ResizeActorResponse) {
     option (method) = {
       resource : "Actor"
-      preview_gate : { name : "MyFeature" }
+      preview : {
+        features : "MyFeature"
+        require_gate : "MyFeature"
+      }
     };
   }
 ```
 
-Calls to a gated method fail with `FAILED_PRECONDITION` when the gate is off
-for the request. Streaming methods cannot be gated.
+When `require_gate` is set, `ate-api-server` reads the proto option via
+`controlapi.PreviewMethodGates` and rejects calls with `FAILED_PRECONDITION`
+when the gate is disabled for the request. Streaming methods cannot be gated.
+
+Preview methods that remain callable when the gate is disabled set
+`preview.features` and omit `require_gate`:
+
+```proto
+  rpc GetMyResource(GetMyResourceRequest) returns (MyResource) {
+    option (method) = {
+      resource : "MyResource"
+      preview : {features : "MyFeature"}
+    };
+  }
+```
 
 ## Gating behavior in code
 
@@ -215,7 +264,7 @@ When the feature goes GA, or is removed, keep the gate name in
 `realGates` for a while so existing `--preview` values still parse, set
 `GraduatedIn` to the graduating minor release (`vX.Y`) when going GA, and make
 the feature always on (GA) or always off (removed). Then delete the
-`preview_gate` options, `ifDisabled` tags, `IsEnabled`/`IsEnabledFor` checks,
+`preview` options, `ifDisabled` tags, `IsEnabled`/`IsEnabledFor` checks,
 and `RequirePreview` calls, and run `hack/update/codegen.sh` to update
 [`docs/reference/preview-gates.md`](../reference/preview-gates.md).
 

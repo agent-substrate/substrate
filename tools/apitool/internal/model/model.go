@@ -104,15 +104,38 @@ type Method struct {
 	// names, or "" if the method has none. For example, "Actor" for
 	// SuspendActor, or "EgressPolicy" for GetActorEgressPolicy.
 	Resource string
-	// PreviewGate is the preview gate the method annotation names, or "" if
-	// the method needs none. For example, "ExternalVolumes".
-	PreviewGate string
+	// Preview is non-nil when the method's (substrate.ateapi.v1.method)
+	// annotation marks it as part of a preview feature.
+	Preview *Preview
 
 	// ServiceFullName is the declaring service's full name. For example,
 	// "substrate.ateapi.v1.Control".
 	ServiceFullName protoreflect.FullName
 	// ServiceName is the declaring service's short name. For example, "Control".
 	ServiceName protoreflect.Name
+}
+
+// Preview is the preview metadata on a method, field, message, or enum
+// annotation.
+type Preview struct {
+	// Features lists the preview feature gate names from internal/preview
+	// that this element belongs to.
+	Features []string
+	// RequireGate is the runtime preview gate required to call this method or
+	// set this field, or "" when access is not runtime-gated.
+	RequireGate string
+}
+
+// Label formats Features for docs badges, falling back to RequireGate when
+// Features is empty.
+func (p *Preview) Label() string {
+	if p == nil {
+		return ""
+	}
+	if len(p.Features) > 0 {
+		return strings.Join(p.Features, ", ")
+	}
+	return p.RequireGate
 }
 
 // Message is one message declared in the file, top-level or nested.
@@ -142,6 +165,9 @@ type Message struct {
 	// nil if the message isn't a resource. For example, non-nil for
 	// "substrate.ateapi.v1.Actor"; nil for "substrate.ateapi.v1.ResourceMetadata".
 	ResourceAnnotation *ResourceAnnotation
+	// Preview is non-nil when the message's (substrate.ateapi.v1.message)
+	// annotation marks it as part of a preview feature.
+	Preview *Preview
 }
 
 // IsResource reports whether m is an API resource.
@@ -168,17 +194,6 @@ type ResourceAnnotation struct {
 	Plural string
 }
 
-// FieldPreviewGate is the preview gate of a field's
-// (substrate.ateapi.v1.field) annotation.
-type FieldPreviewGate struct {
-	// Name is the gate, as --preview spells it. For example,
-	// "ExternalVolumes".
-	Name string
-	// AllowWhenDisabled is true if the field may be set while the gate is
-	// disabled. For example, true for ActorStatus.external_volumes.
-	AllowWhenDisabled bool
-}
-
 // Field is one field declared on a Message.
 type Field struct {
 	// Name is the field's proto name. For example, "atespace" for
@@ -194,10 +209,9 @@ type Field struct {
 	// them. For example, Name "k8s:maxLength" and Value "1024" for
 	// "+k8s:maxLength=1024".
 	Tags []codetags.Tag
-	// PreviewGate is the preview gate the field's (substrate.ateapi.v1.field)
-	// annotation names, or nil if the field has none. For example, Name
-	// "ExternalVolumes" for Volume.external.
-	PreviewGate *FieldPreviewGate
+	// Preview is non-nil when the field's (substrate.ateapi.v1.field)
+	// annotation marks it as part of a preview feature.
+	Preview *Preview
 
 	// Repeated is true for a `repeated` field, not a map - see
 	// MapValueKind for those. For example, true for
@@ -282,6 +296,9 @@ type Enum struct {
 	// ActorState's ACTOR_STATE_UNSPECIFIED, ACTOR_STATE_RESUMING,
 	// ACTOR_STATE_RUNNING, and so on.
 	Values []EnumValue
+	// Preview is non-nil when the enum's (substrate.ateapi.v1.enum)
+	// annotation marks it as part of a preview feature.
+	Preview *Preview
 }
 
 // ValueByNumber returns e's value numbered number, or nil if none has that
@@ -490,7 +507,7 @@ func buildService(fd protoreflect.FileDescriptor, sd protoreflect.ServiceDescrip
 			InputName:       md.Input().FullName(),
 			OutputName:      md.Output().FullName(),
 			Resource:        annotation.GetResource(),
-			PreviewGate:     annotation.GetPreviewGate().GetName(),
+			Preview:         toPreview(annotation.GetPreview()),
 			ServiceFullName: svc.FullName,
 			ServiceName:     svc.Name,
 		})
@@ -499,7 +516,15 @@ func buildService(fd protoreflect.FileDescriptor, sd protoreflect.ServiceDescrip
 }
 
 func buildMessage(fd protoreflect.FileDescriptor, md protoreflect.MessageDescriptor) (Message, error) {
-	annotation, err := resourceAnnotation(md)
+	opts, err := sourceOptions(md)
+	if err != nil {
+		return Message{}, err
+	}
+	annotation, err := resourceAnnotation(md, opts)
+	if err != nil {
+		return Message{}, err
+	}
+	preview, err := messagePreview(md, opts)
 	if err != nil {
 		return Message{}, err
 	}
@@ -515,6 +540,7 @@ func buildMessage(fd protoreflect.FileDescriptor, md protoreflect.MessageDescrip
 		Comment:            c,
 		Tags:               tags,
 		ResourceAnnotation: annotation,
+		Preview:            preview,
 	}
 	fields := md.Fields()
 	for i := range fields.Len() {
@@ -550,6 +576,23 @@ func sourceOptions(d protoreflect.Descriptor) (proto.Message, error) {
 	return opts, nil
 }
 
+func toPreview(p *ateapi.Preview) *Preview {
+	if p == nil {
+		return nil
+	}
+	return &Preview{
+		Features:    p.GetFeatures(),
+		RequireGate: p.GetRequireGate(),
+	}
+}
+
+func checkPreviewUnknown(fullName protoreflect.FullName, p *ateapi.Preview) error {
+	if p != nil && len(p.ProtoReflect().GetUnknown()) > 0 {
+		return fmt.Errorf("%s has a preview annotation with fields this apitool doesn't know", fullName)
+	}
+	return nil
+}
+
 func methodAnnotation(md protoreflect.MethodDescriptor) (*ateapi.MethodAnnotation, error) {
 	opts, err := sourceOptions(md)
 	if err != nil {
@@ -559,35 +602,33 @@ func methodAnnotation(md protoreflect.MethodDescriptor) (*ateapi.MethodAnnotatio
 	if len(a.ProtoReflect().GetUnknown()) > 0 {
 		return nil, fmt.Errorf("%s has a method annotation with fields this apitool doesn't know", md.FullName())
 	}
-	if g := a.GetPreviewGate(); g != nil && len(g.ProtoReflect().GetUnknown()) > 0 {
-		return nil, fmt.Errorf("%s has a preview gate with fields this apitool doesn't know", md.FullName())
+	if err := checkPreviewUnknown(md.FullName(), a.GetPreview()); err != nil {
+		return nil, err
 	}
 	return a, nil
 }
 
-func fieldPreviewGate(field protoreflect.FieldDescriptor) (*FieldPreviewGate, error) {
+func fieldPreview(field protoreflect.FieldDescriptor) (*Preview, error) {
 	opts, err := sourceOptions(field)
 	if err != nil {
 		return nil, err
+	}
+	if !proto.HasExtension(opts, ateapi.E_Field) {
+		return nil, nil
 	}
 	a := proto.GetExtension(opts, ateapi.E_Field).(*ateapi.FieldAnnotation)
 	if len(a.ProtoReflect().GetUnknown()) > 0 {
 		return nil, fmt.Errorf("%s has a field annotation with fields this apitool doesn't know", field.FullName())
 	}
-	g := a.GetPreviewGate()
-	if g == nil {
-		return nil, nil
+	if err := checkPreviewUnknown(field.FullName(), a.GetPreview()); err != nil {
+		return nil, err
 	}
-	if len(g.ProtoReflect().GetUnknown()) > 0 {
-		return nil, fmt.Errorf("%s has a preview gate with fields this apitool doesn't know", field.FullName())
-	}
-	return &FieldPreviewGate{Name: g.GetName(), AllowWhenDisabled: g.GetAllowWhenDisabled()}, nil
+	return toPreview(a.GetPreview()), nil
 }
 
-// hasFieldAnnotation reports whether fd declares the (field) FieldOptions
-// extension introduced after v1.0.x.
-func hasFieldAnnotation(fd protoreflect.FileDescriptor) bool {
-	want := ateapi.E_Field.TypeDescriptor()
+// hasExtension reports whether fd declares extType.
+func hasExtension(fd protoreflect.FileDescriptor, extType protoreflect.ExtensionType) bool {
+	want := extType.TypeDescriptor()
 	exts := fd.Extensions()
 	for i := range exts.Len() {
 		ext := exts.Get(i)
@@ -599,9 +640,9 @@ func hasFieldAnnotation(fd protoreflect.FileDescriptor) bool {
 	return false
 }
 
-// legacyPreviewGate returns the gate from a v1.0.x "+ate:preview=<Gate>" doc
-// comment directive, or nil when comment has none.
-func legacyPreviewGate(comment string) *FieldPreviewGate {
+// legacyPreview returns the preview metadata from a v1.0.x
+// "+ate:preview=<Gate>" doc comment directive, or nil when comment has none.
+func legacyPreview(comment string) *Preview {
 	const prefix = "+ate:preview="
 	for line := range strings.SplitSeq(internalNote.ReplaceAllString(comment, ""), "\n") {
 		line = strings.TrimSpace(line)
@@ -610,18 +651,14 @@ func legacyPreviewGate(comment string) *FieldPreviewGate {
 				rest = rest[:i]
 			}
 			if name := strings.TrimSpace(rest); name != "" {
-				return &FieldPreviewGate{Name: name}
+				return &Preview{Features: []string{name}}
 			}
 		}
 	}
 	return nil
 }
 
-func resourceAnnotation(md protoreflect.MessageDescriptor) (*ResourceAnnotation, error) {
-	opts, err := sourceOptions(md)
-	if err != nil {
-		return nil, err
-	}
+func resourceAnnotation(md protoreflect.MessageDescriptor, opts proto.Message) (*ResourceAnnotation, error) {
 	if !proto.HasExtension(opts, ateapi.E_Resource) {
 		return nil, nil
 	}
@@ -637,28 +674,60 @@ func resourceAnnotation(md protoreflect.MessageDescriptor) (*ResourceAnnotation,
 	}, nil
 }
 
+func messagePreview(md protoreflect.MessageDescriptor, opts proto.Message) (*Preview, error) {
+	if !proto.HasExtension(opts, ateapi.E_Message) {
+		return nil, nil
+	}
+	a := proto.GetExtension(opts, ateapi.E_Message).(*ateapi.MessageAnnotation)
+	if len(a.ProtoReflect().GetUnknown()) > 0 {
+		return nil, fmt.Errorf("%s has a message annotation with fields this apitool doesn't know", md.FullName())
+	}
+	if err := checkPreviewUnknown(md.FullName(), a.GetPreview()); err != nil {
+		return nil, err
+	}
+	return toPreview(a.GetPreview()), nil
+}
+
+func enumPreview(ed protoreflect.EnumDescriptor) (*Preview, error) {
+	opts, err := sourceOptions(ed)
+	if err != nil {
+		return nil, err
+	}
+	if !proto.HasExtension(opts, ateapi.E_Enum) {
+		return nil, nil
+	}
+	a := proto.GetExtension(opts, ateapi.E_Enum).(*ateapi.EnumAnnotation)
+	if len(a.ProtoReflect().GetUnknown()) > 0 {
+		return nil, fmt.Errorf("%s has an enum annotation with fields this apitool doesn't know", ed.FullName())
+	}
+	if err := checkPreviewUnknown(ed.FullName(), a.GetPreview()); err != nil {
+		return nil, err
+	}
+	return toPreview(a.GetPreview()), nil
+}
+
 func buildField(fd protoreflect.FileDescriptor, field protoreflect.FieldDescriptor) (Field, error) {
 	c := comment(fd, field)
 	tags, err := parseTags(field, c)
 	if err != nil {
 		return Field{}, err
 	}
-	gate, err := fieldPreviewGate(field)
+	preview, err := fieldPreview(field)
 	if err != nil {
 		return Field{}, err
 	}
-	if gate == nil && !hasFieldAnnotation(fd) {
-		gate = legacyPreviewGate(c)
+	if preview == nil && !hasExtension(fd, ateapi.E_Field) {
+		preview = legacyPreview(c)
 	}
 	f := Field{
-		Name:        field.Name(),
-		Number:      int32(field.Number()),
-		Comment:     c,
-		Tags:        tags,
-		PreviewGate: gate,
-		Repeated:    field.IsList(),
-		Kind:        field.Kind(),
-		Redacted:    field.Options().(*descriptorpb.FieldOptions).GetDebugRedact(),
+		Name:     field.Name(),
+		Number:   int32(field.Number()),
+		Comment:  c,
+		Tags:     tags,
+		Preview:  preview,
+		Repeated: field.IsList(),
+		Kind:     field.Kind(),
+		Redacted: field.Options().(*descriptorpb.FieldOptions).GetDebugRedact(),
 	}
 
 	switch {
@@ -697,6 +766,10 @@ func buildField(fd protoreflect.FileDescriptor, field protoreflect.FieldDescript
 }
 
 func buildEnum(fd protoreflect.FileDescriptor, ed protoreflect.EnumDescriptor) (Enum, error) {
+	preview, err := enumPreview(ed)
+	if err != nil {
+		return Enum{}, err
+	}
 	c := comment(fd, ed)
 	tags, err := parseTags(ed, c)
 	if err != nil {
@@ -708,6 +781,7 @@ func buildEnum(fd protoreflect.FileDescriptor, ed protoreflect.EnumDescriptor) (
 		ParentFullName: parentFullName(ed),
 		Comment:        c,
 		Tags:           tags,
+		Preview:        preview,
 	}
 	values := ed.Values()
 	for i := range values.Len() {

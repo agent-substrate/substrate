@@ -101,7 +101,10 @@ service Control {
   rpc MintActorCertificate(MintActorCertificateRequest) returns (MintActorCertificateResponse) {
     option (method) = {
       resource : "Actor"
-      preview_gate : {name : "EgressClientCertificates"}
+      preview : {
+        features : "EgressClientCertificates"
+        require_gate : "EgressClientCertificates"
+      }
     };
   }
 
@@ -137,12 +140,18 @@ service Control {
 
   // Get an ExternalVolume.
   rpc GetExternalVolume(GetExternalVolumeRequest) returns (ExternalVolume) {
-    option (method).resource = "ExternalVolume";
+    option (method) = {
+      resource : "ExternalVolume"
+      preview : {features : "ExternalVolumes"}
+    };
   }
 
   // List ExternalVolumes.
   rpc ListExternalVolumes(ListExternalVolumesRequest) returns (ListExternalVolumesResponse) {
-    option (method).resource = "ExternalVolume";
+    option (method) = {
+      resource : "ExternalVolume"
+      preview : {features : "ExternalVolumes"}
+    };
   }
 
   // List Workers.
@@ -232,31 +241,46 @@ service Control {
   rpc CreateCsiDriver(CreateCsiDriverRequest) returns (CsiDriver) {
     option (method) = {
       resource : "CsiDriver"
-      preview_gate : {name : "ExternalVolumes"}
+      preview : {
+        features : "ExternalVolumes"
+        require_gate : "ExternalVolumes"
+      }
     };
   }
 
   // Get a CsiDriver by name.
   rpc GetCsiDriver(GetCsiDriverRequest) returns (CsiDriver) {
-    option (method).resource = "CsiDriver";
+    option (method) = {
+      resource : "CsiDriver"
+      preview : {features : "ExternalVolumes"}
+    };
   }
 
   // List CsiDrivers.
   rpc ListCsiDrivers(ListCsiDriversRequest) returns (ListCsiDriversResponse) {
-    option (method).resource = "CsiDriver";
+    option (method) = {
+      resource : "CsiDriver"
+      preview : {features : "ExternalVolumes"}
+    };
   }
 
   // Update a CsiDriver.
   rpc UpdateCsiDriver(UpdateCsiDriverRequest) returns (CsiDriver) {
     option (method) = {
       resource : "CsiDriver"
-      preview_gate : {name : "ExternalVolumes"}
+      preview : {
+        features : "ExternalVolumes"
+        require_gate : "ExternalVolumes"
+      }
     };
   }
 
   // Delete a CsiDriver.
   rpc DeleteCsiDriver(DeleteCsiDriverRequest) returns (CsiDriver) {
-    option (method).resource = "CsiDriver";
+    option (method) = {
+      resource : "CsiDriver"
+      preview : {features : "ExternalVolumes"}
+    };
   }
 
   // Create an ExternalVolumeClass.
@@ -264,20 +288,29 @@ service Control {
       returns (ExternalVolumeClass) {
     option (method) = {
       resource : "ExternalVolumeClass"
-      preview_gate : {name : "ExternalVolumes"}
+      preview : {
+        features : "ExternalVolumes"
+        require_gate : "ExternalVolumes"
+      }
     };
   }
 
   // Get an ExternalVolumeClass by name.
   rpc GetExternalVolumeClass(GetExternalVolumeClassRequest)
       returns (ExternalVolumeClass) {
-    option (method).resource = "ExternalVolumeClass";
+    option (method) = {
+      resource : "ExternalVolumeClass"
+      preview : {features : "ExternalVolumes"}
+    };
   }
 
   // List ExternalVolumeClasses.
   rpc ListExternalVolumeClasses(ListExternalVolumeClassesRequest)
       returns (ListExternalVolumeClassesResponse) {
-    option (method).resource = "ExternalVolumeClass";
+    option (method) = {
+      resource : "ExternalVolumeClass"
+      preview : {features : "ExternalVolumes"}
+    };
   }
 
   // Delete an ExternalVolumeClass. Delete does not check for ActorTemplates
@@ -285,7 +318,10 @@ service Control {
   // provision.
   rpc DeleteExternalVolumeClass(DeleteExternalVolumeClassRequest)
       returns (ExternalVolumeClass) {
-    option (method).resource = "ExternalVolumeClass";
+    option (method) = {
+      resource : "ExternalVolumeClass"
+      preview : {features : "ExternalVolumes"}
+    };
   }
 
   rpc CreateActorTemplate(CreateActorTemplateRequest) returns (ActorTemplate) {
@@ -589,6 +625,8 @@ message ResourceMetadata {
 // ActorExternalVolume names the ExternalVolume that backs one external volume
 // of an actor's template. The volume's CSI handle is on that ExternalVolume.
 message ActorExternalVolume {
+  option (message).preview.features = "ExternalVolumes";
+
   // Name of the volume specified in the actor template. Template volume
   // names are DNS labels.
   //
@@ -705,6 +743,8 @@ message EgressPolicy {
 // metadata. Each rule has the same defaults, validation, and semantics as
 // EgressPolicy.rules.
 message EgressPolicyTemplate {
+  option (message).preview.features = "GoldenEgressPolicy";
+
   // Rules are an unordered set of allows, with the same precedence and effects
   // as EgressPolicy.rules. At least one rule is required. Traffic is denied
   // when no rule matches.
@@ -825,12 +865,16 @@ message HttpsRule {
   //
   // +k8s:optional
   // +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
-  HttpsUpstreamTlsEffects tls_effects = 4
-      [ (field).preview_gate.name = "EgressClientCertificates" ];
+  HttpsUpstreamTlsEffects tls_effects = 4 [ (field).preview = {
+    features : "EgressClientCertificates"
+    require_gate : "EgressClientCertificates"
+  } ];
 }
 
 // HttpsUpstreamTlsEffects configures upstream TLS for an HTTPS rule.
 message HttpsUpstreamTlsEffects {
+  option (message).preview.features = "EgressClientCertificates";
+
   // Selects the client certificate the gateway presents when it originates TLS
   // to the request's destination.
   //
@@ -840,6 +884,8 @@ message HttpsUpstreamTlsEffects {
 
 // ClientCertificateSource selects the client certificate the gateway presents when it originates TLS to the request's destination.
 message ClientCertificateSource {
+  option (message).preview.features = "EgressClientCertificates";
+
   // Dynamically mint a client certificate for the actor.
   //
   // +k8s:optional
@@ -856,6 +902,8 @@ message ClientCertificateSource {
 
 // ClientCertificateProviderBundle fetches a client certificate bundle.
 message ClientCertificateProviderBundle {
+  option (message).preview.features = "EgressClientCertificates";
+
   // Reference in the form `ate-secret://<provider-class>/<provider-name>/<provider-specific-tail>`.
   // The secret must contain a PEM-encoded private key and a PEM-encoded
   // certificate chain. Put the leaf before any intermediates. For example:
@@ -881,6 +929,8 @@ message ClientCertificateProviderBundle {
 
 // ActorClientCertificateSource has ateapi sign a gateway-generated CSR.
 message ActorClientCertificateSource {
+  option (message).preview.features = "EgressClientCertificates";
+
   // Key type the gateway generates for the certificate.
   //
   // +k8s:required
@@ -891,6 +941,8 @@ message ActorClientCertificateSource {
 
 // ActorCertificateKeyType selects the key type for an actor client certificate.
 enum ActorCertificateKeyType {
+  option (enum).preview.features = "EgressClientCertificates";
+
   ACTOR_CERTIFICATE_KEY_TYPE_UNSPECIFIED = 0;
   ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256 = 1;
 }
@@ -1155,10 +1207,8 @@ message ActorStatus {
   // +k8s:maxItems=32 # matches the template's volumes bound
   // +k8s:listType=map
   // +k8s:listMapKey=name
-  repeated ActorExternalVolume external_volumes = 8 [ (field).preview_gate = {
-    name : "ExternalVolumes"
-    allow_when_disabled : true
-  } ];
+  repeated ActorExternalVolume external_volumes = 8
+      [ (field).preview.features = "ExternalVolumes" ];
 
   // Release 1.0 stored an actor's external volumes in field 3, in another
   // shape.
@@ -1399,6 +1449,7 @@ message ExternalVolume {
     scope : SCOPE_ATESPACE
     plural : "ExternalVolumes"
   };
+  option (message).preview.features = "ExternalVolumes";
 
   // Common resource metadata: `atespace`, `name`, `uid`, `version`,
   // timestamps.
@@ -1416,6 +1467,8 @@ message ExternalVolume {
 
 // ExternalVolumeStatus is the server-managed state of an ExternalVolume.
 message ExternalVolumeStatus {
+  option (message).preview.features = "ExternalVolumes";
+
   // `csi` is the CSI volume backing this ExternalVolume. Unset until the
   // server has provisioned it, then never changed.
   //
@@ -1456,6 +1509,8 @@ message ExternalVolumeStatus {
 // ExternalVolumeManagementMode says who manages an ExternalVolume's storage
 // volume.
 enum ExternalVolumeManagementMode {
+  option (enum).preview.features = "ExternalVolumes";
+
   EXTERNAL_VOLUME_MANAGEMENT_MODE_UNSPECIFIED = 0;
   // Substrate provisioned the storage volume and deletes it when the
   // ExternalVolume is deleted.
@@ -1467,6 +1522,7 @@ enum ExternalVolumeManagementMode {
 
 // CsiVolumeStatus is the CSI volume backing an ExternalVolume.
 message CsiVolumeStatus {
+  option (message).preview.features = "ExternalVolumes";
   // `volume_id` is the volume's ID in the storage system, in the format the
   // CSI driver expects. Its format is the storage system's own: at most 256
   // bytes, with no control characters, tabs or line breaks, and no leading or
@@ -1619,8 +1675,10 @@ message ActorTemplate {
   //
   // +k8s:ifDisabled(GoldenEgressPolicy)=+k8s:forbidden
   // +k8s:optional
-  EgressPolicyTemplate golden_egress_policy = 9
-      [ (field).preview_gate.name = "GoldenEgressPolicy" ];
+  EgressPolicyTemplate golden_egress_policy = 9 [ (field).preview = {
+    features : "GoldenEgressPolicy"
+    require_gate : "GoldenEgressPolicy"
+  } ];
 
   // +k8s:optional
   ActorTemplateStatus status = 7;
@@ -1693,8 +1751,10 @@ message SnapshotConfig {
   // +k8s:optional
   // +k8s:maxLength=1024
   // +k8s:customValidation # Validate URI
-  string storage_location = 1
-      [ (field).preview_gate.name = "PerTemplateSnapshotLocation" ];
+  string storage_location = 1 [ (field).preview = {
+    features : "PerTemplateSnapshotLocation"
+    require_gate : "PerTemplateSnapshotLocation"
+  } ];
 
   // preferred_fidelity is the highest fidelity the system packages when it
   // snapshots the actor.
@@ -1946,8 +2006,10 @@ message Volume {
   // +k8s:ifDisabled(ExternalVolumes)=+k8s:forbidden
   // +k8s:optional
   // +k8s:unionMember
-  ExternalVolumeSource external = 3
-      [ (field).preview_gate.name = "ExternalVolumes" ];
+  ExternalVolumeSource external = 3 [ (field).preview = {
+    features : "ExternalVolumes"
+    require_gate : "ExternalVolumes"
+  } ];
 
   // +k8s:optional
   // +k8s:unionMember
@@ -1962,6 +2024,8 @@ message Volume {
 
 // ExternalVolumeSource is a CSI volume provisioned for the actor from a template.
 message ExternalVolumeSource {
+  option (message).preview.features = "ExternalVolumes";
+
   // template provisions a volume for this actor alone; it is deleted with the
   // actor.
   //
@@ -1990,6 +2054,8 @@ message DurableDirVolumeSource {}
 // ExternalVolumeTemplate provisions an external volume per actor; the volume
 // lives only as long as the actor.
 message ExternalVolumeTemplate {
+  option (message).preview.features = "ExternalVolumes";
+
   // capacity_bytes is the size of the volume to create, in bytes. Required.
   //
   // +k8s:required
@@ -2016,6 +2082,7 @@ message ExternalVolumeClass {
     scope : SCOPE_GLOBAL
     plural : "ExternalVolumeClasses"
   };
+  option (message).preview.features = "ExternalVolumes";
 
   // Common resource metadata: name, uid, version, timestamps.
   //
@@ -2033,6 +2100,8 @@ message ExternalVolumeClass {
 // CsiExternalVolumeClass holds CSI-specific provisioning settings for an
 // ExternalVolumeClass.
 message CsiExternalVolumeClass {
+  option (message).preview.features = "ExternalVolumes";
+
   // `csi_driver` references the global-scoped CsiDriver that provisions
   // volumes of this class. `atespace` must be empty.
   //
@@ -2076,6 +2145,7 @@ message CsiDriver {
     scope : SCOPE_GLOBAL
     plural : "CsiDrivers"
   };
+  option (message).preview.features = "ExternalVolumes";
 
   // Common resource metadata: name, uid, version, timestamps.
   //
@@ -2107,6 +2177,8 @@ message CsiDriver {
 
 // CsiDriverEndpoint identifies the network address of a CSI Controller service.
 message CsiDriverEndpoint {
+  option (message).preview.features = "ExternalVolumes";
+
   // host is the DNS name or IP address (IPv4 or IPv6 without a zone ID) of the
   // CSI Controller service, e.g.
   // "csi-nfs-controller.kube-system.svc.cluster.local" or "127.0.0.1".
@@ -2127,6 +2199,8 @@ message CsiDriverEndpoint {
 // CsiDriverTlsConfig configures pod-identity mTLS for CSI controller gRPC
 // connections. Omit CsiDriver.tls for plaintext.
 message CsiDriverTlsConfig {
+  option (message).preview.features = "ExternalVolumes";
+
   // server_name is the expected TLS server name on the controller certificate.
   //
   // +k8s:required
@@ -2295,6 +2369,8 @@ message DeleteAtespaceRequest {
 
 // CreateCsiDriverRequest creates a CsiDriver.
 message CreateCsiDriverRequest {
+  option (message).preview.features = "ExternalVolumes";
+
   // The driver to create. metadata.name is required and metadata.atespace
   // must be empty.
   //
@@ -2304,6 +2380,8 @@ message CreateCsiDriverRequest {
 
 // GetCsiDriverRequest identifies the CsiDriver to get.
 message GetCsiDriverRequest {
+  option (message).preview.features = "ExternalVolumes";
+
   // The driver to get. atespace must be empty.
   //
   // +k8s:required
@@ -2313,6 +2391,8 @@ message GetCsiDriverRequest {
 
 // ListCsiDriversRequest asks for a page of CsiDrivers.
 message ListCsiDriversRequest {
+  option (message).preview.features = "ExternalVolumes";
+
   // Pagination controls.
   //
   // +k8s:optional
@@ -2321,6 +2401,8 @@ message ListCsiDriversRequest {
 
 // ListCsiDriversResponse is one page of CsiDrivers.
 message ListCsiDriversResponse {
+  option (message).preview.features = "ExternalVolumes";
+
   // The page of drivers. This list may be empty even if there are more results.
   repeated CsiDriver csi_drivers = 1;
 
@@ -2330,6 +2412,8 @@ message ListCsiDriversResponse {
 
 // UpdateCsiDriverRequest updates a CsiDriver.
 message UpdateCsiDriverRequest {
+  option (message).preview.features = "ExternalVolumes";
+
   // The driver to update. csi_driver.metadata.name identifies which
   // resource to update, and metadata.atespace must be empty.
   // csi_driver.metadata.uid and csi_driver.metadata.version are
@@ -2348,6 +2432,8 @@ message UpdateCsiDriverRequest {
 
 // DeleteCsiDriverRequest identifies the CsiDriver to delete.
 message DeleteCsiDriverRequest {
+  option (message).preview.features = "ExternalVolumes";
+
   // The driver to delete. atespace must be empty.
   //
   // +k8s:required
@@ -2362,6 +2448,8 @@ message DeleteCsiDriverRequest {
 
 // CreateExternalVolumeClassRequest creates an ExternalVolumeClass.
 message CreateExternalVolumeClassRequest {
+  option (message).preview.features = "ExternalVolumes";
+
   // The class to create. metadata.name is required and metadata.atespace
   // must be empty.
   //
@@ -2371,6 +2459,8 @@ message CreateExternalVolumeClassRequest {
 
 // GetExternalVolumeClassRequest identifies the ExternalVolumeClass to get.
 message GetExternalVolumeClassRequest {
+  option (message).preview.features = "ExternalVolumes";
+
   // The class to get. atespace must be empty.
   //
   // +k8s:required
@@ -2380,6 +2470,8 @@ message GetExternalVolumeClassRequest {
 
 // ListExternalVolumeClassesRequest asks for a page of ExternalVolumeClasses.
 message ListExternalVolumeClassesRequest {
+  option (message).preview.features = "ExternalVolumes";
+
   // Pagination controls.
   //
   // +k8s:optional
@@ -2388,6 +2480,8 @@ message ListExternalVolumeClassesRequest {
 
 // ListExternalVolumeClassesResponse is one page of ExternalVolumeClasses.
 message ListExternalVolumeClassesResponse {
+  option (message).preview.features = "ExternalVolumes";
+
   // The page of classes. This list may be empty even if there are more results.
   repeated ExternalVolumeClass external_volume_classes = 1;
 
@@ -2397,6 +2491,8 @@ message ListExternalVolumeClassesResponse {
 
 // DeleteExternalVolumeClassRequest identifies the ExternalVolumeClass to delete.
 message DeleteExternalVolumeClassRequest {
+  option (message).preview.features = "ExternalVolumes";
+
   // The class to delete. atespace must be empty.
   //
   // +k8s:required
@@ -2741,8 +2837,10 @@ message MintActorJwtRequest {
   // +k8s:optional
   // +k8s:customValidation # exact digest length
   // +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
-  bytes client_certificate_sha256 = 4
-      [ (field).preview_gate.name = "EgressClientCertificates" ];
+  bytes client_certificate_sha256 = 4 [ (field).preview = {
+    features : "EgressClientCertificates"
+    require_gate : "EgressClientCertificates"
+  } ];
 }
 
 // Response message for MintActorJwt.
@@ -2775,8 +2873,12 @@ message MintActorJwtResponse {
 
 // Request message for MintActorCertificate.
 message MintActorCertificateRequest {
+  option (message).preview.features = "EgressClientCertificates";
+
   // Options identifies the expected actor incarnation.
   message Options {
+    option (message).preview.features = "EgressClientCertificates";
+
     // UID of the actor referenced by MintActorCertificateRequest.actor.
     // If unset, no UID precondition is applied.
     //
@@ -2808,6 +2910,8 @@ message MintActorCertificateRequest {
 
 // Response message for MintActorCertificate.
 message MintActorCertificateResponse {
+  option (message).preview.features = "EgressClientCertificates";
+
   // Response contains DER encoded certificates. The first entry is the leaf,
   // followed by any intermediates in leaf-to-root order.
   // The leaf expires one hour after issuance and allows only client authentication.
@@ -2885,6 +2989,8 @@ message DeleteTagRequest {
 
 // GetExternalVolumeRequest identifies one ExternalVolume.
 message GetExternalVolumeRequest {
+  option (message).preview.features = "ExternalVolumes";
+
   // The volume to get.
   //
   // +k8s:required
@@ -2894,6 +3000,8 @@ message GetExternalVolumeRequest {
 
 // ListExternalVolumesRequest selects a page of ExternalVolumes.
 message ListExternalVolumesRequest {
+  option (message).preview.features = "ExternalVolumes";
+
   // The atespace to list from. Empty lists across all atespaces.
   //
   // +k8s:optional
@@ -2908,6 +3016,7 @@ message ListExternalVolumesRequest {
 
 // ListExternalVolumesResponse is one page of ExternalVolumes.
 message ListExternalVolumesResponse {
+  option (message).preview.features = "ExternalVolumes";
   // The volumes in this page.
   repeated ExternalVolume external_volumes = 1;
 
@@ -4107,8 +4216,6 @@ message ResourceAnnotation {
   // The resource's plural name, as List methods and their response fields
   // use it. For example, "AccessPolicies" for AccessPolicy.
   string plural = 4;
-
-  // TODO: add a preview gate to gate a whole resource.
 }
 
 // Scope is whether a top-level resource belongs to an atespace.
@@ -4121,44 +4228,59 @@ enum Scope {
   SCOPE_GLOBAL = 2;
 }
 
+// Preview marks an API element as part of one or more preview features,
+// outside the GA compatibility policy.
+message Preview {
+  // Preview feature gate name(s) from internal/preview that this element
+  // belongs to.
+  repeated string features = 1;
+
+  // The preview gate that must be enabled to call this method or set this
+  // field. Valid on methods and fields only; unset when access is not
+  // runtime-gated (such as read/cleanup methods or server-written fields).
+  // On fields, enforced through declarative validation (`+k8s:ifDisabled`).
+  string require_gate = 2;
+}
+
 // MethodAnnotation describes an RPC of the API.
 message MethodAnnotation {
   // The message name of the resource the method operates on. For example,
   // "Actor" for SuspendActor, or "EgressPolicy" for GetActorEgressPolicy.
   string resource = 1;
 
-  // The preview gate that must be enabled to call the method. Unset if the
-  // method is generally available.
-  MethodPreviewGate preview_gate = 2;
-}
-
-// MethodPreviewGate names the preview feature a method is part of.
-message MethodPreviewGate {
-  // The gate name.
-  string name = 1;
-
-  // TODO: add allow_when_disabled, as FieldPreviewGate has, when a method
-  // must stay callable while its gate is disabled.
+  // Present when the method is part of a preview feature (outside the GA
+  // compatibility policy).
+  Preview preview = 2;
 }
 
 // FieldAnnotation describes a field of the API.
 message FieldAnnotation {
-  // The preview feature the field is part of. Unset if the field is
-  // generally available.
-  FieldPreviewGate preview_gate = 1;
+  // Present when the field is part of a preview feature (outside the GA
+  // compatibility policy).
+  Preview preview = 1;
 }
 
-// FieldPreviewGate names the preview feature a field is part of.
-message FieldPreviewGate {
-  // The gate name.
-  string name = 1;
+// MessageAnnotation describes a message of the API.
+message MessageAnnotation {
+  // Present when the message is part of a preview feature (outside the GA
+  // compatibility policy).
+  Preview preview = 1;
+}
 
-  // allow_when_disabled allows setting the field while the gate is disabled.
-  bool allow_when_disabled = 2;
+// EnumAnnotation describes an enum of the API.
+message EnumAnnotation {
+  // Present when the enum is part of a preview feature (outside the GA
+  // compatibility policy).
+  Preview preview = 1;
 }
 
 extend google.protobuf.MessageOptions {
   ResourceAnnotation resource = 50000;
+  MessageAnnotation message = 50001;
+}
+
+extend google.protobuf.EnumOptions {
+  EnumAnnotation enum = 50000;
 }
 
 extend google.protobuf.MethodOptions {
