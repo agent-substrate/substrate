@@ -954,6 +954,103 @@ func TestBooking(t *testing.T) {
 	if got, ok := Booking(plain, Constraints{Limits: limits}); !ok || !proto.Equal(got, limits) {
 		t.Errorf("Booking() without overhead = %v, %v, want the limits %v", got, ok, limits)
 	}
+
+	requests := &ateapi.Resources{CpuMillicores: 100, MemoryBytes: gib / 4}
+	if got, ok := Booking(plain, Constraints{Limits: limits, Requests: requests}); !ok || !proto.Equal(got, requests) {
+		t.Errorf("Booking() with requests = %v, %v, want %v", got, ok, requests)
+	}
+	if got, ok := Booking(plain, Constraints{Limits: limits, Requests: &ateapi.Resources{CpuMillicores: 100}}); !ok || got.GetCpuMillicores() != 100 || got.GetMemoryBytes() != gib/2 {
+		t.Errorf("Booking() with cpu-only request = %v, %v, want 100m and %d bytes", got, ok, gib/2)
+	}
+	if got, ok := Booking(plain, Constraints{Limits: limits, Requests: &ateapi.Resources{MemoryBytes: gib / 4}}); !ok || got.GetCpuMillicores() != 500 || got.GetMemoryBytes() != gib/4 {
+		t.Errorf("Booking() with memory-only request = %v, %v, want 500m and %d bytes", got, ok, gib/4)
+	}
+	// Runtime overhead per GiB still scales with guest RAM (Limits.MemoryBytes),
+	// added on top of the requested memory.
+	wantWithOverhead := int64(gib/4 + 4<<20 + 4<<20)
+	if got, ok := Booking(w, Constraints{Limits: limits, Requests: requests}); !ok || got.GetCpuMillicores() != 100 || got.GetMemoryBytes() != wantWithOverhead {
+		t.Errorf("Booking() with requests and overhead = %v, %v, want 100m and %d bytes", got, ok, wantWithOverhead)
+	}
+}
+
+func TestScheduleBooksRequestsBelowLimits(t *testing.T) {
+	const gib = 1 << 30
+	w := worker("w", "gvisor", "node-a", nil,
+		withMaxActors(4),
+		withCapacity(1000, gib),
+		assignedFor("team-a", "a1", &ateapi.Resources{CpuMillicores: 750, MemoryBytes: 3 * gib / 4}))
+	s := New(fleet{w})
+
+	limits := &ateapi.Resources{CpuMillicores: 1000, MemoryBytes: gib}
+	if _, err := s.Schedule(context.Background(), Constraints{Limits: limits}); !errors.Is(err, ErrNoCapacity) {
+		t.Fatalf("Schedule(limits only) = %v, want ErrNoCapacity", err)
+	}
+	got, err := s.Schedule(context.Background(), Constraints{
+		Limits:   limits,
+		Requests: &ateapi.Resources{CpuMillicores: 250, MemoryBytes: gib / 4},
+	})
+	if err != nil || got.Worker.GetWorkerPod() != "w" {
+		t.Fatalf("Schedule(with requests) = %v, %v, want worker w", got, err)
+	}
+}
+
+func TestScheduleGatesOnLimitCapacity(t *testing.T) {
+	const gib = 1 << 30
+	overhead := withOverhead(&ateapi.RuntimeOverhead{MemoryBytes: 4 << 20, MemoryBytesPerGib: 8 << 20})
+
+	smallMem := worker("small-mem", "gvisor", "node-a", nil, withMaxActors(4), withCapacity(2000, gib))
+	smallCPU := worker("small-cpu", "gvisor", "node-b", nil, withMaxActors(4), withCapacity(1000, 4*gib))
+	// Fits limits alone (2 GiB), but not limits + overhead (2 GiB + 20 MiB).
+	smallOverhead := worker("small-ovh", "microvm", "node-c", nil, withMaxActors(4), withCapacity(2000, 2*gib), overhead)
+	// Fits limits (2000m, 2 GiB) + overhead, partially booked so only requests fit remaining.
+	large := worker("large", "gvisor", "node-d", nil,
+		withMaxActors(4),
+		withCapacity(2000, 2*gib),
+		assignedFor("team-a", "a1", &ateapi.Resources{CpuMillicores: 1500, MemoryBytes: 3 * gib / 2}))
+
+	constraints := Constraints{
+		Limits:   &ateapi.Resources{CpuMillicores: 2000, MemoryBytes: 2 * gib},
+		Requests: &ateapi.Resources{CpuMillicores: 500, MemoryBytes: gib / 2},
+	}
+
+	// Workers whose total capacity cannot fit limits are rejected with ErrDoesNotFit
+	// even though requests fit in their remaining capacity.
+	for _, w := range []*ateapi.Worker{smallMem, smallCPU, smallOverhead} {
+		t.Run(w.GetWorkerPod(), func(t *testing.T) {
+			s := New(fleet{w})
+			if s.HasRoom(w, constraints) {
+				t.Errorf("HasRoom(%s) = true, want false when limits exceed worker total capacity", w.GetWorkerPod())
+			}
+			if _, err := s.Schedule(context.Background(), constraints); !errors.Is(err, ErrDoesNotFit) {
+				t.Errorf("Schedule(%s) error = %v, want ErrDoesNotFit", w.GetWorkerPod(), err)
+			}
+		})
+	}
+
+	// Among small and large workers, Schedule skips the small ones and places on
+	// the large worker while booking requests against its remaining capacity.
+	s := New(fleet{smallMem, smallCPU, large}, WithIntn(firstIntn))
+	got, err := s.Schedule(context.Background(), constraints)
+	if err != nil {
+		t.Fatalf("Schedule() unexpected error: %v", err)
+	}
+	if got.Worker.GetWorkerPod() != "large" {
+		t.Fatalf("Schedule() = %q, want %q", got.Worker.GetWorkerPod(), "large")
+	}
+	if !proto.Equal(got.Booking, constraints.Requests) {
+		t.Errorf("Schedule() booking = %v, want requests %v", got.Booking, constraints.Requests)
+	}
+
+	// A worker whose total capacity covers limits, but whose remaining capacity
+	// cannot cover requests, returns ErrNoCapacity (not ErrDoesNotFit).
+	busyLarge := worker("busy-large", "gvisor", "node-e", nil,
+		withMaxActors(4),
+		withCapacity(2000, 2*gib),
+		assignedFor("team-a", "a1", &ateapi.Resources{CpuMillicores: 1800, MemoryBytes: 7 * gib / 4}))
+	_, err = New(fleet{busyLarge}).Schedule(context.Background(), constraints)
+	if !errors.Is(err, ErrNoCapacity) || errors.Is(err, ErrDoesNotFit) {
+		t.Errorf("Schedule(busyLarge) error = %v, want ErrNoCapacity (not ErrDoesNotFit)", err)
+	}
 }
 
 // A booking that overflows fits nowhere, rather than wrapping negative and

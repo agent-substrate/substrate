@@ -19,6 +19,7 @@ package memborrow
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -304,17 +305,307 @@ func TestWait(t *testing.T) {
 
 func TestTakeAll(t *testing.T) {
 	l := ledger(4<<30, 1<<30, unbookedOf(64<<20))
-	if l.TakeAll(128 << 20) {
+	if ok, done := l.TakeAll(128 << 20); ok {
+		done()
 		t.Error("TakeAll() lent more than is unbooked")
 	}
 	if got := l.Take(want); got != 64<<20 {
 		t.Errorf("Take() after a refused TakeAll = %d, want all %d still unbooked", got, int64(64<<20))
 	}
 	l = ledger(4<<30, 1<<30, unbookedOf(256<<20))
-	if !l.TakeAll(128 << 20) {
+	ok, done := l.TakeAll(128 << 20)
+	if !ok {
 		t.Fatal("TakeAll() refused what is unbooked")
 	}
+	defer done()
 	if got := l.Take(want); got != 128<<20 {
 		t.Errorf("Take() after TakeAll = %d, want the %d left", got, int64(128<<20))
+	}
+	if ok0, done0 := l.TakeAll(0); !ok0 {
+		t.Error("TakeAll(0) = false, want true")
+	} else {
+		done0()
+	}
+}
+
+func TestCacheBudget(t *testing.T) {
+	const (
+		limit    = 4 << 30
+		headroom = 16 << 20
+	)
+	for _, tc := range []struct {
+		name         string
+		l            *Ledger
+		used         int64
+		booked       int64
+		wantBudget   int64
+		wantBorrowed int64
+		wantPodLimit int64
+	}{
+		{
+			name:         "nil ledger uses booked minus used floored at headroom",
+			l:            nil,
+			used:         200 << 20,
+			booked:       1 << 30,
+			wantBudget:   1<<30 - 200<<20,
+			wantBorrowed: 0,
+			wantPodLimit: 0,
+		},
+		{
+			name: "pod memory read error falls back to headroom",
+			l: &Ledger{
+				Unbooked:  func(int64) int64 { return 1 << 30 },
+				PodMemory: func() (int64, int64, error) { return 0, 0, errors.New("boom") },
+			},
+			used:         200 << 20,
+			booked:       1 << 30,
+			wantBudget:   headroom,
+			wantBorrowed: 0,
+			wantPodLimit: 0,
+		},
+		{
+			name:         "no pod limit lends all of used",
+			l:            ledger(0, 1<<30, unbookedOf(0)),
+			used:         512 << 20,
+			booked:       1 << 30,
+			wantBudget:   0,
+			wantBorrowed: 512 << 20,
+			wantPodLimit: 0,
+		},
+		{
+			name:         "pod can lend all of used",
+			l:            ledger(limit, 1<<30, unbookedOf(2<<30)),
+			used:         512 << 20,
+			booked:       1 << 30,
+			wantBudget:   0,
+			wantBorrowed: 512 << 20,
+			wantPodLimit: limit,
+		},
+		{
+			name:         "no overcommit with partial unbooked",
+			l:            ledger(limit, 3699<<20, unbookedOf(141<<20)),
+			used:         800 << 20,
+			booked:       1024 << 20,
+			wantBudget:   (1024 - 800 + 141) << 20,
+			wantBorrowed: 141 << 20,
+			wantPodLimit: limit,
+		},
+		{
+			// Under memory overcommit, peers burst above their requests so Take is
+			// capped by podFree (150 MiB). Adding booked-used (624 MiB) on top of
+			// borrowed (150 MiB) would double-count free pod memory and risk pod OOM.
+			name:         "overcommit caps growth at podFree instead of double-counting",
+			l:            ledger(limit, limit-(150<<20+margin), unbookedOf(2<<30)),
+			used:         400 << 20,
+			booked:       1 << 30,
+			wantBudget:   150 << 20,
+			wantBorrowed: 150 << 20,
+			wantPodLimit: limit,
+		},
+		{
+			name:         "overcommit with zero unbooked still caps booked minus used by podFree",
+			l:            ledger(limit, limit-(50<<20+margin), unbookedOf(0)),
+			used:         500 << 20,
+			booked:       2 << 30,
+			wantBudget:   50 << 20,
+			wantBorrowed: 0,
+			wantPodLimit: limit,
+		},
+		{
+			name:         "full pod with margin intact keeps headroom",
+			l:            ledger(limit, limit-margin, unbookedOf(0)),
+			used:         500 << 20,
+			booked:       1 << 30,
+			wantBudget:   headroom,
+			wantBorrowed: 0,
+			wantPodLimit: limit,
+		},
+		{
+			name:         "severe overcommit inside margin caps at remaining pod bytes",
+			l:            ledger(limit, limit-10<<20, unbookedOf(1<<30)),
+			used:         500 << 20,
+			booked:       1 << 30,
+			wantBudget:   10 << 20,
+			wantBorrowed: 0,
+			wantPodLimit: limit,
+		},
+		{
+			name:         "pod at memory.max clamps budget to 1 byte rather than unlimited 0",
+			l:            ledger(limit, limit, unbookedOf(1<<30)),
+			used:         500 << 20,
+			booked:       1 << 30,
+			wantBudget:   1,
+			wantBorrowed: 0,
+			wantPodLimit: limit,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			budget, borrowed, podLimit, done := tc.l.CacheBudget(tc.used, tc.booked, headroom)
+			defer done()
+			if budget != tc.wantBudget || borrowed != tc.wantBorrowed || podLimit != tc.wantPodLimit {
+				t.Errorf("CacheBudget() = (%d, %d, %d), want (%d, %d, %d)",
+					budget, borrowed, podLimit, tc.wantBudget, tc.wantBorrowed, tc.wantPodLimit)
+			}
+		})
+	}
+}
+
+func TestInFlightWriteReservations(t *testing.T) {
+	const (
+		limit    = 4 << 30
+		headroom = 16 << 20
+	)
+
+	t.Run("concurrent CacheBudget calls do not double-count podFree", func(t *testing.T) {
+		// 300 MiB free after margin on an overcommitted pod with 2 GiB unbooked.
+		l := ledger(limit, limit-(300<<20+margin), unbookedOf(2<<30))
+
+		b1, bor1, _, done1 := l.CacheBudget(250<<20, 1<<30, headroom)
+		if b1 != 0 || bor1 != 250<<20 {
+			t.Fatalf("first CacheBudget() = (%d, %d), want (0, %d)", b1, bor1, int64(250<<20))
+		}
+
+		// Second actor checkpoints before the first write's dirty pages hit memory.stat.
+		b2, bor2, _, done2 := l.CacheBudget(250<<20, 1<<30, headroom)
+		if b2 != 50<<20 || bor2 != 50<<20 {
+			t.Fatalf("second CacheBudget() while first in flight = (%d, %d), want (%d, %d)",
+				b2, bor2, int64(50<<20), int64(50<<20))
+		}
+
+		// Releasing twice must be idempotent and restore podFree for the next writer.
+		done1()
+		done1()
+		l.Return(bor1)
+
+		b3, bor3, _, done3 := l.CacheBudget(250<<20, 1<<30, headroom)
+		if b3 != 0 || bor3 != 250<<20 {
+			t.Fatalf("CacheBudget() after first write released = (%d, %d), want (0, %d)",
+				b3, bor3, int64(250<<20))
+		}
+		done2()
+		done3()
+		l.Return(bor2)
+		l.Return(bor3)
+		if l.inFlight != 0 || l.bytes != 0 {
+			t.Errorf("after releasing all writes: inFlight=%d bytes=%d, want 0, 0", l.inFlight, l.bytes)
+		}
+	})
+
+	t.Run("concurrent bounded CacheBudget writers stay within pod memory", func(t *testing.T) {
+		l := ledger(limit, limit-(150<<20+margin), unbookedOf(0))
+
+		b1, bor1, _, done1 := l.CacheBudget(400<<20, 1<<30, headroom)
+		if b1 != 150<<20 || bor1 != 0 {
+			t.Fatalf("first CacheBudget() = (%d, %d), want (%d, 0)", b1, bor1, int64(150<<20))
+		}
+
+		// Remaining avail is margin (32 MiB), so the second writer gets headroom (16 MiB).
+		b2, bor2, _, done2 := l.CacheBudget(400<<20, 1<<30, headroom)
+		if b2 != headroom || bor2 != 0 {
+			t.Fatalf("second CacheBudget() = (%d, %d), want (%d, 0)", b2, bor2, int64(headroom))
+		}
+		done1()
+		done2()
+
+		// Inside margin: first writer takes remaining 10 MiB, second clamps to 1 byte.
+		tight := ledger(limit, limit-10<<20, unbookedOf(1<<30))
+		t1, _, _, d1 := tight.CacheBudget(500<<20, 1<<30, headroom)
+		t2, _, _, d2 := tight.CacheBudget(500<<20, 1<<30, headroom)
+		if t1 != 10<<20 || t2 != 1 {
+			t.Fatalf("inside-margin concurrent budgets = (%d, %d), want (%d, 1)", t1, t2, int64(10<<20))
+		}
+		d1()
+		d2()
+	})
+
+	t.Run("CacheBudget and TakeAll share in-flight podFree budget", func(t *testing.T) {
+		// writeSnapshot (CacheBudget) runs first, then archiveDir (TakeAll).
+		l := ledger(limit, limit-(300<<20+margin), unbookedOf(2<<30))
+		b1, bor1, _, done1 := l.CacheBudget(250<<20, 1<<30, headroom)
+		if b1 != 0 || bor1 != 250<<20 {
+			t.Fatalf("CacheBudget() = (%d, %d), want (0, %d)", b1, bor1, int64(250<<20))
+		}
+		if ok, doneTar := l.TakeAll(100 << 20); ok {
+			doneTar()
+			t.Fatal("TakeAll(100MiB) succeeded while 250MiB of 300MiB podFree was in flight")
+		}
+		done1()
+		l.Return(bor1)
+
+		// archiveDir (TakeAll) runs first, then writeSnapshot (CacheBudget).
+		ok, doneTar := l.TakeAll(100 << 20)
+		if !ok {
+			t.Fatal("TakeAll(100MiB) failed after previous write finished")
+		}
+		b2, bor2, _, done2 := l.CacheBudget(250<<20, 1<<30, headroom)
+		if b2 != 200<<20 || bor2 != 200<<20 {
+			t.Fatalf("CacheBudget() alongside TakeAll(100MiB) = (%d, %d), want (%d, %d)",
+				b2, bor2, int64(200<<20), int64(200<<20))
+		}
+		// A second concurrent archiveDir (e.g. durable volumes + rootfs upper) sees 0 podFree.
+		if ok2, doneTar2 := l.TakeAll(50 << 20); ok2 {
+			doneTar2()
+			t.Fatal("second TakeAll() succeeded with all podFree in flight")
+		}
+		doneTar()
+		done2()
+		l.Return(100 << 20)
+		l.Return(bor2)
+	})
+
+	t.Run("Tight accounts for in-flight writes", func(t *testing.T) {
+		l := ledger(limit, limit-(200<<20+margin), unbookedOf(3<<30))
+		l.bytes = 100 << 20
+		if tight, _ := l.Tight(); tight {
+			t.Fatal("Tight() before in-flight write = true, want false")
+		}
+		_, bor, _, done := l.CacheBudget(200<<20, 1<<30, headroom)
+		// Remaining free is margin; reserve another bounded write to cross below margin.
+		_, bor2, _, done2 := l.CacheBudget(200<<20, 1<<30, headroom)
+		if tight, _ := l.Tight(); !tight {
+			t.Error("Tight() with in-flight writes below margin = false, want true")
+		}
+		done()
+		done2()
+		l.Return(bor)
+		l.Return(bor2)
+		if tight, _ := l.Tight(); tight {
+			t.Error("Tight() after in-flight writes released = true, want false")
+		}
+	})
+}
+
+func TestInFlightConcurrentRace(t *testing.T) {
+	const (
+		limit    = 4 << 30
+		headroom = 16 << 20
+	)
+	l := ledger(limit, limit-(300<<20+margin), unbookedOf(2<<30))
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				_, borrowed, _, done := l.CacheBudget(200<<20, 1<<30, headroom)
+				_, _ = l.Tight()
+				done()
+				l.Return(borrowed)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			for range 50 {
+				ok, done := l.TakeAll(100 << 20)
+				done()
+				if ok {
+					l.Return(100 << 20)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if l.inFlight != 0 || l.bytes != 0 {
+		t.Errorf("after concurrent writes: inFlight=%d bytes=%d, want 0, 0", l.inFlight, l.bytes)
 	}
 }

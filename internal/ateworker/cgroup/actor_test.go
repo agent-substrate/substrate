@@ -39,6 +39,24 @@ func TestCPUMax(t *testing.T) {
 	}
 }
 
+func TestCPUWeightValue(t *testing.T) {
+	for _, tc := range []struct {
+		weight int64
+		want   string
+	}{
+		{-1, "100"},
+		{0, "100"},
+		{1, "1"},
+		{39, "39"},
+		{10000, "10000"},
+		{50000, "10000"},
+	} {
+		if got := cpuWeightValue(tc.weight); got != tc.want {
+			t.Errorf("cpuWeightValue(%d) = %q, want %q", tc.weight, got, tc.want)
+		}
+	}
+}
+
 // A leaf left by an earlier incarnation is reused, and its old cap replaced.
 func TestOpenActorLeafReusesAndResetsALeftover(t *testing.T) {
 	root := t.TempDir()
@@ -46,19 +64,20 @@ func TestOpenActorLeafReusesAndResetsALeftover(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "uid-a"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"cpu.max", "memory.high"} {
+	for _, f := range []string{"cpu.max", "cpu.weight", "memory.high"} {
 		if err := os.WriteFile(filepath.Join(root, "uid-a", f), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, tc := range []struct {
-		milli, high int64
-		wantHigh    string
+		milli, weight, high int64
+		wantWeight          string
+		wantHigh            string
 	}{
-		{milli: 500, high: 1 << 30, wantHigh: "1073741824"},
-		{milli: 0, high: 0, wantHigh: "max"},
+		{milli: 500, weight: 20, high: 1 << 30, wantWeight: "20", wantHigh: "1073741824"},
+		{milli: 0, weight: 0, high: 0, wantWeight: "100", wantHigh: "max"},
 	} {
-		leaf, err := openActorLeaf(root, "uid-a", tc.milli, tc.high)
+		leaf, err := openActorLeaf(root, "uid-a", tc.milli, tc.weight, tc.high)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,11 +91,14 @@ func TestOpenActorLeafReusesAndResetsALeftover(t *testing.T) {
 		if want := cpuMax(tc.milli); string(got) != want {
 			t.Errorf("cpu.max = %q, want %q", got, want)
 		}
+		if got, _ := os.ReadFile(filepath.Join(root, "uid-a", "cpu.weight")); string(got) != tc.wantWeight {
+			t.Errorf("cpu.weight = %q, want %q", got, tc.wantWeight)
+		}
 		if got, _ := os.ReadFile(filepath.Join(root, "uid-a", "memory.high")); string(got) != tc.wantHigh {
 			t.Errorf("memory.high = %q, want %q", got, tc.wantHigh)
 		}
 	}
-	for _, f := range []string{"cpu.max", "memory.high"} {
+	for _, f := range []string{"cpu.max", "cpu.weight", "memory.high"} {
 		if err := os.Remove(filepath.Join(root, "uid-a", f)); err != nil {
 			t.Fatal(err)
 		}
@@ -88,22 +110,24 @@ func TestOpenActorLeafReusesAndResetsALeftover(t *testing.T) {
 	}
 }
 
-// Without the cpu controller there is no cpu.max; the leaf still isolates.
+// Without the cpu controller there is no cpu.max or cpu.weight; the leaf still isolates.
 func TestOpenActorLeafWithoutTheCPUController(t *testing.T) {
 	root := t.TempDir()
-	leaf, err := openActorLeaf(root, "uid-a", 500, 0)
+	leaf, err := openActorLeaf(root, "uid-a", 500, 20, 0)
 	if err != nil {
 		t.Fatalf("openActorLeaf without cpu.max: %v", err)
 	}
 	_ = leaf.Close()
-	if _, err := os.Stat(filepath.Join(root, "uid-a", "cpu.max")); !os.IsNotExist(err) {
-		t.Errorf("cpu.max was created: %v", err)
+	for _, f := range []string{"cpu.max", "cpu.weight"} {
+		if _, err := os.Stat(filepath.Join(root, "uid-a", f)); !os.IsNotExist(err) {
+			t.Errorf("%s was created: %v", f, err)
+		}
 	}
 }
 
 func TestActorLeafRejectsUnsafeNames(t *testing.T) {
 	for _, name := range []string{"", ".", "..", "a/b", "../escape", workerLeaf, "nul\x00"} {
-		if _, err := openActorLeaf(t.TempDir(), name, 0, 0); err == nil {
+		if _, err := openActorLeaf(t.TempDir(), name, 0, 0, 0); err == nil {
 			t.Errorf("openActorLeaf(%q) succeeded, want an error", name)
 		}
 	}
@@ -122,24 +146,25 @@ func TestLimitLeafGrowth(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "memory.high"), []byte("max\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	release, err := limitLeafGrowth(root, "uid-a", 24, 0, 0)
+	release, err := limitLeafGrowth(root, "uid-a", 24, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "1024" {
 		t.Errorf("memory.high = %q, want %q", got, "1024")
 	}
-	if _, err := limitLeafGrowth(root, "uid-a", 24, 4096, 0); err != nil {
+	if _, err := limitLeafGrowth(root, "uid-a", 3096, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "4096" {
-		t.Errorf("memory.high with a ceiling = %q, want %q", got, "4096")
+		t.Errorf("memory.high without maxHigh = %q, want %q", got, "4096")
 	}
-	if _, err := limitLeafGrowth(root, "uid-a", 24, 4096, 100); err != nil {
+	// maxHigh caps memory.high at pod memory.max.
+	if _, err := limitLeafGrowth(root, "uid-a", 3096, 2048); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "4196" {
-		t.Errorf("memory.high with a borrow = %q, want %q", got, "4196")
+	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "2048" {
+		t.Errorf("memory.high capped by maxHigh = %q, want %q", got, "2048")
 	}
 	release()
 	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "max" {
@@ -164,7 +189,7 @@ func TestLimitLeafGrowthRestoresMemoryHigh(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	release, err := limitLeafGrowth(root, "uid-a", 24, 4096, 0)
+	release, err := limitLeafGrowth(root, "uid-a", 3096, 4096)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -180,7 +205,7 @@ func TestLimitLeafGrowthWithoutTheMemoryController(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "uid-a"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := limitLeafGrowth(root, "uid-a", 24, 0, 0); err == nil {
+	if _, err := limitLeafGrowth(root, "uid-a", 24, 0); err == nil {
 		t.Error("limitLeafGrowth succeeded without memory.current")
 	}
 }

@@ -33,6 +33,7 @@ import (
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/ocispec"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
+	"go.ate.dev/substrate/internal/sizing"
 )
 
 var testActorDirs = &ateworkerpb.ActorDirs{
@@ -84,6 +85,37 @@ func TestWriteSpec(t *testing.T) {
 	}
 	if err := r.writeSpec("missing"); err == nil {
 		t.Error("writeSpec() = nil for a container outside the workload spec")
+	}
+}
+
+func TestWriteSpecAppliesCPUSharesFromRequests(t *testing.T) {
+	root := t.TempDir()
+	actorDirs := &ateworkerpb.ActorDirs{RootDir: root, OciBundleDir: filepath.Join(root, "bundles")}
+	r := &runsc{
+		actorUID:  "uid-a",
+		actorDirs: actorDirs,
+		size: sizing.FromResources(&ateworkerpb.ResourceRequirements{
+			Limits:   &ateworkerpb.Resources{CpuMillicores: 2000, MemoryBytes: 1 << 30},
+			Requests: &ateworkerpb.Resources{CpuMillicores: 250, MemoryBytes: 256 << 20},
+		}),
+	}
+	if err := r.writeSpec(ocispec.SandboxID); err != nil {
+		t.Fatalf("writeSpec(_sandbox) = %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(ociBundlePath(actorDirs, ocispec.SandboxID), "config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var spec specs.Spec
+	if err := json.Unmarshal(b, &spec); err != nil {
+		t.Fatal(err)
+	}
+	cpu := spec.Linux.Resources.CPU
+	if cpu == nil || cpu.Quota == nil || *cpu.Quota != 200000 {
+		t.Fatalf("CPU quota = %+v, want 200000", cpu)
+	}
+	if cpu.Shares == nil || *cpu.Shares != 256 {
+		t.Fatalf("CPU shares = %+v, want 256 (from 250m request)", cpu.Shares)
 	}
 }
 
