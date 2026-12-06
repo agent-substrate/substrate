@@ -193,7 +193,7 @@ a task, edit the catalog and regenerate:
 
 ```bash
 SWEPERF=benchmarking/workloads/manifests/sweperf
-python3 -m venv "${SWEPERF}/venv" && "${SWEPERF}/venv/bin/pip" install -r "${SWEPERF}/requirements.txt"
+python3 -m venv "${SWEPERF}/venv" && "${SWEPERF}/venv/bin/pip" install --require-hashes -r "${SWEPERF}/requirements.txt"
 "${SWEPERF}/venv/bin/python" "${SWEPERF}/generate_sweperf_templates.py" '*'
 "${SWEPERF}/venv/bin/python" "${SWEPERF}/generate_sweperf_templates.py" --check   # fail if generated/ is missing or stale
 hack/verify/benchmarking-python.sh   # unit tests, as CI runs them
