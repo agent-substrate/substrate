@@ -1000,16 +1000,22 @@ func (s *Store) credentials(ctx context.Context, repo name.Repository) ([]authn.
 	}
 }
 
+// RewriteRef applies the localhost-registry replacement to ref, if configured.
+func (s *Store) RewriteRef(ref string) string {
+	if s.localhostRegistryReplacement == "" {
+		return ref
+	}
+	return s.rewriteLocalRegistry(ref)
+}
+
 // parseRef applies the localhost-registry rewrite (kind local registries) and
 // permits plain-HTTP pulls for localhost/loopback registries, matching docker
 // behavior so local development needs no TLS certs.
 func (s *Store) parseRef(ref string) (name.Reference, error) {
 	rewritten := false
-	if s.localhostRegistryReplacement != "" {
-		if newRef := s.rewriteLocalRegistry(ref); newRef != ref {
-			ref = newRef
-			rewritten = true
-		}
+	if newRef := s.RewriteRef(ref); newRef != ref {
+		ref = newRef
+		rewritten = true
 	}
 	var nameOpts []name.Option
 	if rewritten || isLocalRegistry(ref) {
@@ -1049,8 +1055,9 @@ func isLocalRegistry(ref string) bool {
 
 func (s *Store) rewriteLocalRegistry(ref string) string {
 	if isLocalRegistry(ref) {
-		parts := strings.SplitN(ref, "/", 2)
-		return s.localhostRegistryReplacement + "/" + parts[1]
+		if _, rest, ok := strings.Cut(ref, "/"); ok {
+			return s.localhostRegistryReplacement + "/" + rest
+		}
 	}
 	return ref
 }

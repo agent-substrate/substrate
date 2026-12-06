@@ -101,7 +101,7 @@ func (s imageSource) ensure(ctx context.Context, ref, holderID string) (*imageca
 	if img, err := s.cache.CachedImage(ctx, ref); err != nil || img != nil {
 		return img, err
 	}
-	img, d, err := s.prepare(ctx, ref, holderID)
+	img, d, err := s.prepare(ctx, s.cache.RewriteRef(ref), holderID)
 	if err != nil && ctx.Err() != nil {
 		// The caller gave up, for example because a sibling container
 		// failed. That is not a failure of the plugin.
