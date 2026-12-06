@@ -3,6 +3,7 @@
 /substratectl
 /kubectl-ate
 /atelet
+/ateworker-*
 /bin/
 
 # Python

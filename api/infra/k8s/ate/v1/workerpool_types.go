@@ -122,7 +122,7 @@ type WorkerPoolSandboxClass struct {
 	// from the SandboxConfig referenced by ConfigRef (or the class default).
 	//
 	// +required
-	// +kubebuilder:validation:Enum=gvisor;microvm;frecracker
+	// +kubebuilder:validation:Enum=gvisor;microvm;firecracker
 	Name SandboxClass `json:"name,omitempty"`
 
 	// configRef names a cluster-scoped SandboxConfig for this sandbox class.

@@ -1,0 +1,10 @@
+apiVersion: ate.dev/v1
+kind: WorkerPool
+metadata:
+  name: firecracker-test
+  namespace: ate-demo-firecracker
+spec:
+  replicas: 1
+  workerImage: localhost:5001/ateworker-firecracker@sha256:eff231ca38900a898e181a433a552a7408f1cf79be42175d5c35e99558717f80
+  sandboxClasses:
+  - name: firecracker

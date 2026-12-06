@@ -111,7 +111,6 @@ func (e *Env) DeployAteSystem(ctx context.Context, opts DeployOptions) error {
 		if err != nil {
 			return err
 		}
-		log.Infof("FC prepared", fcPrep)
 	}
 
 	// The namespace has to exist before RBAC or CRDs are applied.
@@ -198,6 +197,11 @@ func (e *Env) DeployAteSystem(ctx context.Context, opts DeployOptions) error {
 	}
 	if microvmPrep != nil {
 		if err := e.applyMicroVMSandboxConfig(ctx, microvmPrep); err != nil {
+			return err
+		}
+	}
+	if fcPrep != nil {
+		if err := e.applyFirecrackerSandboxConfig(ctx, fcPrep); err != nil {
 			return err
 		}
 	}
@@ -628,13 +632,13 @@ func (e *Env) DeploySandboxConfig(ctx context.Context, sandboxClasses string) er
 			return err
 		}
 	}
+	var fcPrep *FirecrackerPrepared
 	if firecracker {
 		log.Step("deploy_firecracker")
-		firecrackerPrep, err := e.PrepareFirecrackerVMDeps(ctx)
+		fcPrep, err = e.PrepareFirecrackerVMDeps(ctx)
 		if err != nil {
 			return err
 		}
-		log.Infof("firecracker prep is ", firecrackerPrep)
 	}
 
 	if err := e.EnsureCRDs(ctx); err != nil {
@@ -644,7 +648,14 @@ func (e *Env) DeploySandboxConfig(ctx context.Context, sandboxClasses string) er
 		return err
 	}
 	if microvmPrep != nil {
-		return e.applyMicroVMSandboxConfig(ctx, microvmPrep)
+		if err := e.applyMicroVMSandboxConfig(ctx, microvmPrep); err != nil {
+			return err
+		}
+	}
+	if fcPrep != nil {
+		if err := e.applyFirecrackerSandboxConfig(ctx, fcPrep); err != nil {
+			return err
+		}
 	}
 	return nil
 }

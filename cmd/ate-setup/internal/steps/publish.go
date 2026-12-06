@@ -120,7 +120,7 @@ func writeChecksum(path string) (string, error) {
 // workerImages are the worker images a WorkerPool points at through
 // workerImage, one per sandbox class. No manifest references them, so the
 // install never publishes them as a side effect.
-var workerImages = []string{"ateworker-gvisor", "ateworker-microvm"}
+var workerImages = []string{"ateworker-gvisor", "ateworker-microvm", "ateworker-firecracker"}
 
 // PublishWorkerImages builds and pushes the worker images for this build and
 // writes their pushed references to w, one "<binary>: <ref>" line per image,

@@ -1,0 +1,101 @@
+<svg viewBox="0 0 920 560" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Actor networking: atunnel ingress and egress around a per-actor network namespace, with a veth pair for gVisor or a tap device for a microVM guest">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#334155"/>
+    </marker>
+    <marker id="arrowAccent" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#0f766e"/>
+    </marker>
+  </defs>
+
+  <style>
+    text { font-family: -apple-system, Helvetica, Arial, sans-serif; fill: #1e293b; }
+    .box { fill: #f8fafc; stroke: #334155; stroke-width: 1.5; }
+    .worker { fill: #eef2ff; stroke: #334155; stroke-width: 1.5; }
+    .netns { fill: #ecfeff; stroke: #0f766e; stroke-width: 1.5; stroke-dasharray: 5 3; }
+    .label { font-size: 12px; }
+    .small { font-size: 10.5px; fill: #475569; }
+    .title { font-size: 13px; font-weight: 600; }
+    .mono { font-family: "SF Mono", Consolas, monospace; font-size: 10.5px; fill: #334155; }
+    .arrow { stroke: #334155; stroke-width: 1.5; fill: none; marker-end: url(#arrow); }
+    .arrowAccent { stroke: #0f766e; stroke-width: 1.5; fill: none; marker-end: url(#arrowAccent); }
+  </style>
+
+  <!-- Router -->
+  <rect x="20" y="40" width="130" height="50" rx="6" class="box"/>
+  <text x="85" y="70" text-anchor="middle" class="label">Router</text>
+
+  <!-- External egress gateway -->
+  <rect x="20" y="430" width="150" height="50" rx="6" class="box"/>
+  <text x="95" y="460" text-anchor="middle" class="label">Egress gateway</text>
+
+  <!-- atelet -->
+  <rect x="740" y="430" width="150" height="50" rx="6" class="box"/>
+  <text x="815" y="454" text-anchor="middle" class="label">atelet</text>
+  <text x="815" y="468" text-anchor="middle" class="small">credential + policy broker</text>
+
+  <!-- Worker process -->
+  <rect x="210" y="20" width="520" height="300" rx="8" class="worker"/>
+  <text x="228" y="42" class="title">Worker process (gVisor / microVM / Firecracker — identical here)</text>
+
+  <!-- atunnel block -->
+  <rect x="230" y="55" width="480" height="120" rx="6" class="box"/>
+  <text x="246" y="74" class="title">atunnel</text>
+
+  <rect x="246" y="84" width="200" height="30" rx="4" class="box"/>
+  <text x="346" y="104" text-anchor="middle" class="small">Ingress :443 / :8443 (mTLS CONNECT)</text>
+
+  <rect x="456" y="84" width="200" height="30" rx="4" class="box"/>
+  <text x="556" y="104" text-anchor="middle" class="small">Egress intercept :15001</text>
+
+  <rect x="246" y="120" width="200" height="30" rx="4" class="box"/>
+  <text x="346" y="140" text-anchor="middle" class="small">DNS relay</text>
+
+  <rect x="456" y="120" width="200" height="30" rx="4" class="box"/>
+  <text x="556" y="140" text-anchor="middle" class="small">atelet TLS client</text>
+
+  <!-- gateway side -->
+  <text x="246" y="210" class="label">Host-side gateway (in actor netns)</text>
+  <rect x="246" y="220" width="200" height="40" rx="4" class="box"/>
+  <text x="346" y="238" text-anchor="middle" class="mono">169.254.17.1/30</text>
+  <text x="346" y="252" text-anchor="middle" class="small">veth (gVisor) or tap (microVM)</text>
+
+  <!-- Actor netns -->
+  <rect x="520" y="200" width="190" height="100" rx="8" class="netns"/>
+  <text x="615" y="222" text-anchor="middle" class="title">Actor network namespace</text>
+  <rect x="540" y="235" width="150" height="40" rx="4" class="box"/>
+  <text x="615" y="253" text-anchor="middle" class="mono">169.254.17.2/30</text>
+  <text x="615" y="267" text-anchor="middle" class="small">:80 — ActorHTTPUpstream</text>
+
+  <!-- veth/tap link -->
+  <path class="arrow" d="M446,240 L536,240"/>
+  <text x="491" y="232" text-anchor="middle" class="small">veth pair or tap fds</text>
+
+  <!-- Router -> Ingress -->
+  <path class="arrow" d="M150,65 L246,95"/>
+  <text x="195" y="68" text-anchor="middle" class="small">HTTPS / CONNECT</text>
+
+  <!-- Ingress -> gateway -->
+  <path class="arrow" d="M346,114 L346,220"/>
+
+  <!-- gateway -> actor netns -->
+  <path class="arrow" d="M346,260 Q430,320 540,255"/>
+  <text x="430" y="330" text-anchor="middle" class="small">proxy dials 169.254.17.2:80</text>
+
+  <!-- actor netns -> egress intercept (outbound) -->
+  <path class="arrowAccent" d="M555,300 Q450,340 265,274"/>
+  <text x="430" y="358" text-anchor="middle" class="small" fill="#0f766e">actor's outbound TCP, transparently redirected</text>
+
+  <!-- egress intercept -> external gateway -->
+  <path class="arrowAccent" d="M470,160 Q260,280 150,430"/>
+  <text x="235" y="300" text-anchor="middle" class="small" fill="#0f766e">per-actor cert, original dest recovered</text>
+
+  <!-- atelet TLS -->
+  <path class="arrow" d="M656,150 Q760,280 790,430"/>
+  <text x="780" y="300" text-anchor="middle" class="small">mTLS: fetch/renew actor cert + DNS/egress policy</text>
+
+  <!-- Legend -->
+  <text x="228" y="345" class="small">Fixed point-to-point /30, identical for every actor. The gateway side is always a veth</text>
+  <text x="228" y="360" class="small">(gVisor, direct sandboxed process) or a tap device (microVM guest's own virtual NIC)</text>
+  <text x="228" y="375" class="small">backing whatever actually serves ActorHTTPUpstream on the actor side.</text>
+</svg>

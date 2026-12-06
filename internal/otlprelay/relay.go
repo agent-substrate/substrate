@@ -138,8 +138,9 @@ type Server struct {
 // Peer authentication, if needed, would require per-pod sockets or UDS peer
 // credentials (SO_PEERCRED) tied to #741.
 var workerServices = map[string]bool{
-	"ateworker-gvisor":  true,
-	"ateworker-microvm": true,
+	"ateworker-gvisor":      true,
+	"ateworker-microvm":     true,
+	"ateworker-firecracker": true,
 }
 
 // sourceGate applies the workerServices allowlist and reports the first

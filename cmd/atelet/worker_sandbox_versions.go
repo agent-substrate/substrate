@@ -312,12 +312,12 @@ func (s *workerSandboxSyncer) versionAttrs(ctx context.Context, uid string, clas
 		hardware.AttrSandboxBundleHash: v.hash,
 	}
 	switch class {
-	case atev1.SandboxClassMicroVM:
+	case atev1.SandboxClassMicroVM, atev1.SandboxClassFirecracker:
 		vendor, model, err := s.hostCPUIdentity()
 		if err != nil {
 			return nil, fmt.Errorf("while probing host CPU identity: %w", err)
 		}
-		if err := s.ensureMicroVMAssets(ctx, uid, v); err != nil {
+		if err := s.ensureDefaultAssets(ctx, uid, v); err != nil {
 			return nil, err
 		}
 		attrs[hardware.AttrCPUVendor], attrs[hardware.AttrCPUModel] = vendor, model
@@ -385,11 +385,11 @@ func (s *workerSandboxSyncer) stageScratch(ctx context.Context, rec *sandboxAsse
 	return paths, done, nil
 }
 
-// ensureMicroVMAssets stages a microVM version: the default on every sync
+// ensureDefaultAssets stages a microVM and firecracker version: the default on every sync
 // (see stageDefault), so promoting an evicted version to default verifies it
 // in the cache before the previous default is unlinked; a restorable version
 // once per atelet process (see stageScratch).
-func (s *workerSandboxSyncer) ensureMicroVMAssets(ctx context.Context, uid string, v hashedVersion) error {
+func (s *workerSandboxSyncer) ensureDefaultAssets(ctx context.Context, uid string, v hashedVersion) error {
 	s.mu.Lock()
 	verified := s.verifiedBundles[v.hash]
 	s.mu.Unlock()
@@ -414,7 +414,7 @@ func (s *workerSandboxSyncer) ensureMicroVMAssets(ctx context.Context, uid strin
 }
 
 // gvisorCPUFeatures returns the encoded cpu_features of v's runsc binary. It
-// stages the version like ensureMicroVMAssets, and runs `<runsc>
+// stages the version like ensureDefaultAssets, and runs `<runsc>
 // cpu-features` the first time this atelet process sees the binary's digest,
 // on a runsc linked into scratch for the probe alone, never on the one under
 // the worker's directory. The memo is per digest, so a bundle that adds an
