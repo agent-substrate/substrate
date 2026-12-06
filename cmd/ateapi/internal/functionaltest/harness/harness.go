@@ -201,7 +201,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 	h.listener = bufconn.Listen(bufSize)
 	go func() { _ = srv.GRPC.Serve(h.listener) }()
 	t.Cleanup(srv.Close)
-	t.Cleanup(srv.GRPC.Stop)
+	t.Cleanup(srv.Stop)
 
 	h.Control = h.ClientAs(clientName)
 	return h

@@ -822,6 +822,51 @@ func TestTagActorSnapshot_RacesDelete(t *testing.T) {
 	}
 }
 
+// actorLeaseLosingStore hands out leases whose contexts derive from the one
+// they were acquired under, as atepg does, and lets a test lose the actor's.
+type actorLeaseLosingStore struct {
+	store.Interface
+	loseActorLease context.CancelFunc
+}
+
+func (s *actorLeaseLosingStore) AcquireLease(ctx context.Context, key string) (*store.Lease, error) {
+	leaseCtx, cancel := context.WithCancel(ctx)
+	if strings.HasPrefix(key, "lease:actor:") {
+		s.loseActorLease = cancel
+	}
+	return store.NewLease(leaseCtx, cancel), nil
+}
+
+// TestTagActorSnapshot_ActorLeaseLost verifies that a create which loses the
+// actor's lease during the copy fails and leaves the tag pending: the next
+// holder of that lease may collect the snapshot being copied. The tag's lease
+// is taken under the actor's, so it must end with it.
+func TestTagActorSnapshot_ActorLeaseLost(t *testing.T) {
+	ctx := context.Background()
+	persistence := &actorLeaseLosingStore{Interface: newTestPersistence(t)}
+	template := seedSubstrateTemplate(t, ctx, persistence, "sub-tmpl")
+	w, objects := newFinalizeWorkflow(persistence)
+
+	actor, _ := seedTagSource(t, ctx, persistence, objects, template, "actor-1", "manifest.json", "memory.zst")
+	actorRef := resources.ActorRefFromActor(actor)
+
+	objects.OnCopy = func(_, _, _, _ string) error {
+		persistence.loseActorLease()
+		return nil
+	}
+
+	if _, err := w.TagActorSnapshot(ctx, tagToCreate(actorRef, "v1")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("TagActorSnapshot after losing the actor's lease = %v, want context.Canceled", err)
+	}
+	tag, err := persistence.GetTag(ctx, resources.TagRef{Atespace: "team-a", Name: "v1"})
+	if err != nil {
+		t.Fatalf("GetTag: %v", err)
+	}
+	if got := tagDurableSnapshotURI(tag, ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED); got != "" {
+		t.Errorf("the tag's snapshot %q is COMPLETED, want it left pending", got)
+	}
+}
+
 // TestTagActorSnapshot_NameTakenByAnotherActor verifies that a name held by a
 // pending tag is taken from every other actor's point of view too: the create
 // is refused and the pending copy is left exactly as it was, rather than a

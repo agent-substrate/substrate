@@ -50,7 +50,6 @@ import (
 	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 	"go.ate.dev/substrate/internal/version"
 	"go.opentelemetry.io/otel"
-	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/kubernetes"
@@ -355,7 +354,7 @@ func main() {
 	readiness.AddCheck("store", persistence.Ping)
 	go serverboot.StartHealthServer(ctx, *healthListenAddr, readiness)
 
-	drainDone := drainOnShutdown(shutdownCtx, mux, readiness)
+	drainDone := drainOnShutdown(shutdownCtx, srv, readiness)
 
 	if err := mux.Serve(lis); err != nil {
 		serverboot.Fatal(ctx, "Failed to serve", err)
@@ -365,7 +364,7 @@ func main() {
 	slog.InfoContext(ctx, "Shutdown complete")
 }
 
-func drainOnShutdown(ctx context.Context, srv *grpc.Server, readiness *serverboot.Readiness) <-chan struct{} {
+func drainOnShutdown(ctx context.Context, srv *server.Server, readiness *serverboot.Readiness) <-chan struct{} {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -376,7 +375,7 @@ func drainOnShutdown(ctx context.Context, srv *grpc.Server, readiness *serverboo
 		slog.InfoContext(ctx, "Starting gRPC drain")
 		drainComplete := make(chan struct{})
 		go func() {
-			srv.GracefulStop()
+			srv.GRPC.GracefulStop()
 			close(drainComplete)
 		}()
 		select {

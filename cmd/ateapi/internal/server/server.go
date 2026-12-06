@@ -49,6 +49,38 @@ import (
 	"k8s.io/client-go/tools/cache"
 )
 
+// maxRPCDeadline is the max deadline for all RPC methods exposed by this server.
+const maxRPCDeadline = 10 * time.Minute
+
+// callerDetachedMethods are the actor lifecycle RPCs. Each commits a
+// transitional state (RESUMING, SUSPENDING, REVERTING or DELETING) and then
+// calls atelet. A call that stopped there with its caller would leave the actor
+// in that state, with its worker, until a later call.
+var callerDetachedMethods = map[string]bool{
+	ateapi.Control_ResumeActor_FullMethodName:  true,
+	ateapi.Control_SuspendActor_FullMethodName: true,
+	ateapi.Control_RevertActor_FullMethodName:  true,
+	ateapi.Control_DeleteActor_FullMethodName:  true,
+}
+
+// detachCallerUnaryInterceptor runs the handlers of callerDetachedMethods
+// without the caller's cancellation and deadline. They end at maxRPCDeadline,
+// the longest a caller can wait for one, or when stop ends. In-process
+// callers, such as the ActorTemplateReconciler, do not pass through it and
+// keep their own context.
+func detachCallerUnaryInterceptor(stop context.Context) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if !callerDetachedMethods[info.FullMethod] {
+			return handler(ctx, req)
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), maxRPCDeadline)
+		defer cancel()
+		stopAfter := context.AfterFunc(stop, cancel)
+		defer stopAfter()
+		return handler(ctx, req)
+	}
+}
+
 // cacheSyncTimeout bounds the startup wait for required Kubernetes caches.
 const cacheSyncTimeout = time.Minute
 
@@ -94,6 +126,10 @@ type Config struct {
 // Server is ate-api's control plane server.
 type Server struct {
 	GRPC *grpc.Server
+
+	// stopDetached ends the handlers that detachCallerUnaryInterceptor keeps
+	// running after their callers.
+	stopDetached context.CancelFunc
 
 	controlSrv                 *controlapi.RPCService
 	templateReconciler         *controlapi.ActorTemplateReconciler
@@ -163,13 +199,16 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("invalid preview gate on a method: %w", err)
 	}
 
+	// Handlers that outlive their callers end with ctx, or earlier at Stop.
+	detachedCtx, stopDetached := context.WithCancel(ctx)
 	unaryInterceptors := []grpc.UnaryServerInterceptor{
 		apiauthn.UnaryServerInterceptor(cfg.Authn),
-		ateinterceptors.MaxDeadlineUnaryInterceptor(controlapi.MaxRPCDeadline),
+		ateinterceptors.MaxDeadlineUnaryInterceptor(maxRPCDeadline),
 		ateinterceptors.NewServerUnaryInterceptor(cfg.IncludeErrorDebugInfo),
 		authz.UnaryServerInterceptor(cfg.Authorizer),
 		ateinterceptors.RejectUnknownFieldsUnaryInterceptor,
 		cfg.PreviewGates.UnaryServerInterceptor(methodGates),
+		detachCallerUnaryInterceptor(detachedCtx),
 	}
 
 	mux := grpc.NewServer(
@@ -180,7 +219,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		// to eventually reobtain backend IPs. https://github.com/grpc/grpc/issues/12295
 		grpc.KeepaliveParams(keepalive.ServerParameters{
 			MaxConnectionAge:      1 * time.Hour,
-			MaxConnectionAgeGrace: controlapi.MaxRPCDeadline + time.Minute,
+			MaxConnectionAgeGrace: maxRPCDeadline + time.Minute,
 		}),
 		// Clients ping every minute while an RPC waits. The default
 		// MinTime of 5 minutes would close their connections during long RPCs.
@@ -201,11 +240,13 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 	// Drive stored ActorTemplates through the golden actor flow.
 	templateReconciler, err := controlapi.NewActorTemplateReconciler(controlImpl, controlSrv, cfg.TemplateResyncInterval, cfg.TemplateReconcilerWorkers)
 	if err != nil {
+		stopDetached()
 		return nil, fmt.Errorf("creating actor template reconciler: %w", err)
 	}
 
 	return &Server{
 		GRPC:               mux,
+		stopDetached:       stopDetached,
 		controlSrv:         controlSrv,
 		templateReconciler: templateReconciler,
 		// Crash the Actors lost when a Worker's worker restarts.
@@ -217,6 +258,14 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 func (s *Server) StartReconcilers(ctx context.Context) {
 	s.templateReconciler.Start(ctx)
 	s.workerAssignmentReconciler.Start(ctx)
+}
+
+// Stop stops the gRPC server without waiting for in-flight RPCs, as GRPC.Stop
+// does. It also ends the handlers that outlived their callers, which GRPC.Stop
+// does not cancel.
+func (s *Server) Stop() {
+	s.stopDetached()
+	s.GRPC.Stop()
 }
 
 // Close releases resources held by the server after gRPC serving stops.
