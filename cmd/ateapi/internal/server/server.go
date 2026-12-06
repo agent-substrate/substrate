@@ -64,10 +64,10 @@ var callerDetachedMethods = map[string]bool{
 }
 
 // detachCallerUnaryInterceptor runs the handlers of callerDetachedMethods
-// without the caller's cancellation and deadline. They end at maxRPCDeadline,
-// the longest a caller can wait for one, or when stop ends. In-process
-// callers, such as the ActorTemplateReconciler, do not pass through it and
-// keep their own context.
+// without the caller's cancellation and deadline. Their context ends at
+// maxRPCDeadline, the longest a caller can wait for one, or when stop ends.
+// In-process callers, such as the ActorTemplateReconciler, do not pass through
+// it and keep their own context.
 func detachCallerUnaryInterceptor(stop context.Context) grpc.UnaryServerInterceptor {
 	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
 		if !callerDetachedMethods[info.FullMethod] {
@@ -127,8 +127,8 @@ type Config struct {
 type Server struct {
 	GRPC *grpc.Server
 
-	// stopDetached ends the handlers that detachCallerUnaryInterceptor keeps
-	// running after their callers.
+	// stopDetached cancels the context of the handlers that
+	// detachCallerUnaryInterceptor keeps running after their callers.
 	stopDetached context.CancelFunc
 
 	controlSrv                 *controlapi.RPCService
@@ -199,7 +199,8 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("invalid preview gate on a method: %w", err)
 	}
 
-	// Handlers that outlive their callers end with ctx, or earlier at Stop.
+	// The context of the handlers that outlive their callers ends with ctx, or
+	// earlier at Stop.
 	detachedCtx, stopDetached := context.WithCancel(ctx)
 	unaryInterceptors := []grpc.UnaryServerInterceptor{
 		apiauthn.UnaryServerInterceptor(cfg.Authn),
@@ -260,9 +261,9 @@ func (s *Server) StartReconcilers(ctx context.Context) {
 	s.workerAssignmentReconciler.Start(ctx)
 }
 
-// Stop stops the gRPC server without waiting for in-flight RPCs, as GRPC.Stop
-// does. It also ends the handlers that outlived their callers, which GRPC.Stop
-// does not cancel.
+// Stop cancels the context of the handlers that outlived their callers, which
+// GRPC.Stop does not cancel, and then calls GRPC.Stop. It does not wait for
+// handlers to return.
 func (s *Server) Stop() {
 	s.stopDetached()
 	s.GRPC.Stop()

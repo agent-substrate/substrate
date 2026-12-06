@@ -46,7 +46,7 @@ func TestNew_RequiresPreviewGates(t *testing.T) {
 type callerValueKey struct{}
 
 // The handler of an actor lifecycle RPC keeps running when its caller cancels,
-// with the server's own deadline, and ends when the server stops.
+// with the server's own deadline. Its context ends when the server stops.
 func TestDetachCallerUnaryInterceptor(t *testing.T) {
 	for _, method := range []string{
 		ateapi.Control_ResumeActor_FullMethodName,

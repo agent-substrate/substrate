@@ -63,10 +63,9 @@ the router ends the wait and answers `503 "actor <id> is still resuming,
 retry"`.
 
 ateapi does the same for `ResumeActor`, `SuspendActor`, `RevertActor` and
-`DeleteActor`: a call whose client cancels or times out still runs to its end,
-for at most ateapi's maximum RPC deadline, so the client gets its error and the
-actor still reaches its next state. A retry meanwhile gets `Aborted` until that
-call ends. A forced stop of ateapi (`--drain-timeout`) cancels the call.
+`DeleteActor`: the call goes on after its client cancels or times out. ateapi
+cancels it at its maximum RPC deadline, or at a forced stop
+(`--drain-timeout`). While it holds the actor's lease, a retry gets `Aborted`.
 
 **Worst-case occupancy.** A parked request's lot slot is held until its caller
 stops waiting, which is at most `budget + 4s`. The resume attempt itself can
