@@ -690,3 +690,73 @@ func TestImageSourceSetCredentialsUnsupported(t *testing.T) {
 		t.Errorf("SetCredentials calls after reset = %d, want 2", got)
 	}
 }
+
+// ensure rewrites localhost refs with --localhost-registry-replacement before
+// calling the image provider plugin, and keeps the original ref on fallback so
+// imagecache still permits plain HTTP for the replaced registry.
+func TestImageSourceEnsureRewritesLocalhostRegistry(t *testing.T) {
+	host := imageVolumeTestRegistry(t)
+	pushedRef := pushTestImage(t, host+"/app:v1", singleFileLayer(t, "app-bin", "hello"))
+	_, digest, _ := strings.Cut(pushedRef, "@")
+	origRef := "localhost:5001/app@" + digest
+	wantPluginRef := host + "/app@" + digest
+	wantAuthKey := host + "/app"
+
+	for _, tc := range []struct {
+		name    string
+		decline bool
+	}{
+		{name: "plugin serves"},
+		{name: "plugin declines and cache falls back", decline: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, err := imagecache.New(t.TempDir(), imagecache.WithLocalhostRegistryReplacement(host))
+			if err != nil {
+				t.Fatal(err)
+			}
+			rootfs := streamedRootfs(t)
+			provider := providermock.New("nydus")
+			var canProvideRefs []string
+			provider.CanProvideFunc = func(_ context.Context, req *providerclient.PrepareRequest) (bool, error) {
+				canProvideRefs = append(canProvideRefs, req.ImageRef)
+				return true, nil
+			}
+			provider.PrepareImageFunc = func(_ context.Context, _ *providerclient.PrepareRequest) (*providerclient.PrepareResult, error) {
+				if tc.decline {
+					return nil, providerclient.ErrNotSupported
+				}
+				res := streamedResult(rootfs)
+				res.ImageDigest = digest
+				return res, nil
+			}
+
+			images := imageSource{
+				cache:    store,
+				provider: provider,
+				gates:    preview.NewForTest(t, string(preview.GateImageProviderPlugin)),
+				holders:  &providerHolderTracker{},
+				creds:    &providerCredentials{},
+			}
+			img, err := images.ensure(t.Context(), origRef, "actor-1/app")
+			if err != nil {
+				t.Fatalf("ensure: %v", err)
+			}
+			if !slices.Equal(canProvideRefs, []string{wantPluginRef}) {
+				t.Errorf("CanProvide refs = %v, want [%s]", canProvideRefs, wantPluginRef)
+			}
+			if len(provider.SetCredentialsCalls) != 1 || provider.SetCredentialsCalls[0].ImageRef != wantPluginRef || provider.SetCredentialsCalls[0].AuthKey != wantAuthKey {
+				t.Errorf("SetCredentials calls = %+v, want image %q authKey %q", provider.SetCredentialsCalls, wantPluginRef, wantAuthKey)
+			}
+			if len(provider.PrepareCalls) != 1 || provider.PrepareCalls[0].ImageRef != wantPluginRef || provider.PrepareCalls[0].AuthKey != wantAuthKey {
+				t.Errorf("PrepareImage calls = %+v, want image %q authKey %q", provider.PrepareCalls, wantPluginRef, wantAuthKey)
+			}
+			if tc.decline {
+				if img.ProviderRootfs != "" || len(img.LayerDirs) == 0 {
+					t.Errorf("fallback image = %+v, want cache layers", img)
+				}
+			} else if img.ProviderRootfs != rootfs {
+				t.Errorf("ProviderRootfs = %q, want %q", img.ProviderRootfs, rootfs)
+			}
+		})
+	}
+}
