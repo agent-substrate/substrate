@@ -815,6 +815,53 @@ func TestDeleteActor_TerminateFails(t *testing.T) {
 	}
 }
 
+// Deletes a running actor with a caller that cancels its request while the
+// atelet's Terminate is held. The request fails with CANCELED. Once the
+// Terminate is released, a Get of the actor eventually fails with NOT_FOUND,
+// without another delete. The atelet received exactly one Terminate and runs
+// no sandbox. The worker is left with no allocation.
+func TestDeleteActor_CallerCancels(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	as := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	w := h.AddWorker(pool, node)
+	ref := harness.ActorRef(h.RunningActor(as, h.NewTemplate(as, pool)))
+
+	workerBefore := h.GetWorker(w)
+	rec := node.Atelet.RecordCalls()
+	gate := node.Atelet.On(harness.AteletTerminate).Block()
+	callerCtx, cancelCaller := context.WithCancel(t.Context())
+	defer cancelCaller()
+	deleted := make(chan error, 1)
+	go func() {
+		_, err := h.Control.DeleteActor(callerCtx, &ateapi.DeleteActorRequest{Actor: ref})
+		deleted <- err
+	}()
+	gate.Wait(t)
+	cancelCaller()
+	if err := <-deleted; status.Code(err) != codes.Canceled {
+		t.Fatalf("DeleteActor of a caller that cancelled = %v, want Canceled", err)
+	}
+	gate.Release()
+
+	h.Eventually("the actor to be deleted", func() bool {
+		_, err := h.Control.GetActor(t.Context(), &ateapi.GetActorRequest{Actor: ref})
+		return status.Code(err) == codes.NotFound
+	})
+	assertCalls(t, rec, harness.AteletTerminate)
+	if diff := cmp.Diff([]harness.Sandbox{}, node.Atelet.Sandboxes()); diff != "" {
+		t.Errorf("sandboxes after the caller cancelled (-want +got):\n%s", diff)
+	}
+	wantWorker := mutated(workerBefore, func(wk *ateapi.Worker) {
+		wk.Status.Allocated = nil
+	})
+	if diff := cmp.Diff(wantWorker, h.GetWorker(w), protocmp.Transform(), ignoreVersion, ignoreUpdateTime); diff != "" {
+		t.Errorf("worker after the caller cancelled (-want +got):\n%s", diff)
+	}
+}
+
 // Deletes a running actor with an external volume while the atelet fails the
 // Terminate. The request fails with INTERNAL, and the actor becomes DELETING.
 // The volume plugin still holds the volume, detached, and the atespace still
