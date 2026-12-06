@@ -184,14 +184,18 @@ func (s *Atelet) refreshProviderAuth(ctx context.Context, actorsDir string) {
 	// keychain resolves credentials for.
 	refs := make(map[string]string)
 	for _, h := range holders {
-		key, err := providerclient.AuthKey(h.imageRef)
+		ref := h.imageRef
+		if s.imageCache != nil {
+			ref = s.imageCache.RewriteRef(ref)
+		}
+		key, err := providerclient.AuthKey(ref)
 		if err != nil {
 			slog.WarnContext(ctx, "Failed to find the auth key of an image provider holder",
 				slog.String("holder", h.holderID), slog.Any("err", err))
 			continue
 		}
 		if _, ok := refs[key]; !ok {
-			refs[key] = h.imageRef
+			refs[key] = ref
 		}
 	}
 	s.providerAuth.retain(refs)
