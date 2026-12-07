@@ -2779,9 +2779,6 @@ message MintActorJwtResponse {
 
 // Request message for MintActorCertificate.
 message MintActorCertificateRequest {
-  reserved 3;
-  reserved "options";
-
   // The actor for which the certificate should be issued.
   //
   // Must be a valid actor that currently exists according to the actor store.
@@ -2795,14 +2792,14 @@ message MintActorCertificateRequest {
   //
   // +k8s:required
   // +k8s:format=k8s-uuid
-  string actor_uid = 4;
+  string actor_uid = 2;
 
   // Request contains DER encoded bytes of an X.509 certificate signing
   // request. The signer verifies its signature and uses only its public key.
   //
   // +k8s:required
   // +k8s:maxBytes=16384
-  bytes certificate_signing_request = 2;
+  bytes certificate_signing_request = 3;
 }
 
 // Response message for MintActorCertificate.
