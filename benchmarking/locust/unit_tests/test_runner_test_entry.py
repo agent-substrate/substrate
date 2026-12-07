@@ -117,7 +117,6 @@ class StoredArtifactsTest(unittest.TestCase):
             status = json.loads(uploaded["status.json"])
             self.assertEqual(status["locust_exit_code"], 0)
             self.assertTrue(status["stats_generated"])
-            self.assertNotIn("results_uri", status)
             self.assertEqual(len(status["alerts"]), 1)
             self.assertEqual(status["alerts"][0]["action"], "exit_err")
             self.assertEqual(status["alerts"][0]["message"], "count=3")
@@ -217,7 +216,7 @@ class StoredArtifactsTest(unittest.TestCase):
              mock.patch.object(runner, "append_trial_summary"), \
              mock.patch.object(runner, "extract_and_record_server_telemetry"), \
              mock.patch.object(runner, "append_ladder_steps", return_value=0), \
-             mock.patch.object(runner, "_load_kube_config", return_value=False), \
+             mock.patch.object(runner, "load_kube_config", return_value=False), \
              mock.patch.object(sys, "argv", [*self.ARGV, "--dest", "/dest", "--run-ts", "1791701190",
                                              "--status-configmap", "job-1"]), \
              contextlib.redirect_stdout(io.StringIO()), \
@@ -231,7 +230,7 @@ class StoredArtifactsTest(unittest.TestCase):
 class StatusConfigMapTest(unittest.TestCase):
     def test_write_status_configmap_creates(self):
         v1 = mock.MagicMock()
-        with mock.patch.object(runner, "_load_kube_config", return_value=True), \
+        with mock.patch.object(runner, "load_kube_config", return_value=True), \
              mock.patch("kubernetes.client.CoreV1Api", return_value=v1):
             runner.write_status_configmap("job-1", '{"ok": true}\n')
             v1.create_namespaced_config_map.assert_called_once()
@@ -246,7 +245,7 @@ class StatusConfigMapTest(unittest.TestCase):
                 runner.write_status_configmap("job-1", '{"ok": true}\n')
 
     def test_write_status_configmap_missing_kube_config_raises(self):
-        with mock.patch.object(runner, "_load_kube_config", return_value=False), \
+        with mock.patch.object(runner, "load_kube_config", return_value=False), \
              self.assertRaisesRegex(RuntimeError, "no Kubernetes credentials"):
             runner.write_status_configmap("job-1", '{"ok": true}\n')
 

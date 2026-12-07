@@ -51,7 +51,7 @@ from kubernetes import client
 
 from cluster_facts import (
     EMPTY_FACTS,
-    _load_kube_config,
+    load_kube_config,
     append_trial_summary,
     diff_worker_pods,
     get_cluster_hardware_facts,
@@ -345,8 +345,10 @@ def prepare_evaluations(
     conditions (benchmarking/evaluate/README.md).
 
     They are loaded here, before the run, so a config error is at the top of
-    logs.txt. An error is only logged: the run goes ahead, and the returned
-    callable gives the report saying why the run wasn't judged.
+    logs.txt. An error is only logged: the run goes ahead, and a config or
+    source error returns a callable yielding an error Report. On ImportError,
+    the returned callable raises instead so status.json records
+    evaluation_error.
 
     Their sources read the run's artifacts in artifacts_dir, under the names
     they are stored under at uri, and the runs of other tests from the same
@@ -639,11 +641,12 @@ def read_evictions(
 
 
 STATUS_CONFIGMAP_NAMESPACE = "benchmarking"
+STATUS_CONFIGMAP_TIMEOUT_SECONDS = 15
 
 
 def write_status_configmap(cm_name: str, status_json: str) -> None:
     """Write status.json to a ConfigMap in STATUS_CONFIGMAP_NAMESPACE."""
-    if not _load_kube_config():
+    if not load_kube_config():
         raise RuntimeError("no Kubernetes credentials available")
 
     v1 = client.CoreV1Api()
@@ -655,7 +658,11 @@ def write_status_configmap(cm_name: str, status_json: str) -> None:
         ),
         data={"status.json": status_json},
     )
-    v1.create_namespaced_config_map(STATUS_CONFIGMAP_NAMESPACE, body, _request_timeout=15)
+    v1.create_namespaced_config_map(
+        STATUS_CONFIGMAP_NAMESPACE,
+        body,
+        _request_timeout=STATUS_CONFIGMAP_TIMEOUT_SECONDS,
+    )
 
 
 @contextlib.contextmanager

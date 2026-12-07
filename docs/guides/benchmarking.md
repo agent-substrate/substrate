@@ -912,9 +912,10 @@ from `kubectl logs`.
 A run writes the following to `--dest`. Each run produces them fresh; none of
 them are checked into the repository.
 
-* `status.json`: `locust_exit_code` and `stats_generated`. Deliberately just
-  those two keys, because it is what CI orchestration reads to decide whether a
-  trial ran at all.
+* `status.json`: `locust_exit_code`, `stats_generated`, `alerts` (empty when none
+  fired), optional `evaluation_error`, and optional `observers`. Runners also
+  write `status.json` to a per-Job `ConfigMap` in `benchmarking` when
+  `--status-configmap` is set, for the orchestrator to read.
 * `stats.csv`, `stats_history.csv`, `failures.csv`, `exceptions.csv`: Locust's
   own CSV output. `stats_history.csv` has a row per operation every second as
   well as the `Aggregated` row, so each operation's latency can be charted
@@ -932,8 +933,9 @@ them are checked into the repository.
   against them: a summary verdict, and per evaluation each condition with its
   CEL expression and verdict and every value its sources read. `stats.jsonl`
   then also has one `evaluation_<name>` row per evaluation and an
-  `evaluations` row for the summary. Evaluations never change `status.json` or
-  the exit code. See [evaluate/README.md](../../benchmarking/evaluate/README.md);
+  `evaluations` row for the summary. Evaluation verdicts never change the
+  runner exit code; fired alerts and any `evaluation_error` are recorded in
+  `status.json` for the orchestrator. See [evaluate/README.md](../../benchmarking/evaluate/README.md);
   to judge a stored run again, run `python3 -m evaluate <run> --from-run` from
   `benchmarking/`.
 
