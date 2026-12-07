@@ -48,6 +48,7 @@ import (
 	"go.ate.dev/substrate/internal/actoridjwt"
 	"go.ate.dev/substrate/internal/ateclient"
 	"go.ate.dev/substrate/internal/atenet"
+	atunnelingress "go.ate.dev/substrate/internal/atunnel/ingress"
 	"go.ate.dev/substrate/internal/e2e"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/localca"
@@ -111,11 +112,6 @@ const (
 	actorVethName = "eth0"
 	actorVethIP   = "169.254.17.2/30"
 	hostVethIP    = "169.254.17.1"
-
-	// staleAssignmentHeader is the response header atunnel's ingress sets on a
-	// 421 for an actor no longer assigned to the worker. It is unexported in
-	// internal/atunnel/ingress, so mirror the value here.
-	staleAssignmentHeader = "X-Ate-Assignment-Stale"
 
 	// Pod-identity CA pool secret used to sign workload mTLS certificates for
 	// atunnel and atenet-router.
@@ -1210,9 +1206,9 @@ func testWorkerTunnelForwardsOnlyToAssignedActor(t *testing.T, ctx context.Conte
 		t.Errorf("worker tunnel request for previous actor %s on reused worker %s/%s returned status %d (body %q), want %d Misdirected Request",
 			victimActor, wt.workerNS, wt.workerPod, staleResp.StatusCode, staleBody, http.StatusMisdirectedRequest)
 	}
-	if got := staleResp.Header.Get(staleAssignmentHeader); got != "true" {
+	if got := staleResp.Header.Get(atunnelingress.StaleAssignmentHeader); got != "true" {
 		t.Errorf("worker tunnel rejection for %s has %s=%q, want \"true\"",
-			victimActor, staleAssignmentHeader, got)
+			victimActor, atunnelingress.StaleAssignmentHeader, got)
 	}
 }
 

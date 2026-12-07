@@ -1200,6 +1200,10 @@ func (x *XdsServer) buildActorTunnelRoutes() []*routev3.Route {
 			},
 			// Nothing past this point strips it before the actor.
 			RequestHeadersToRemove: []string{atenet.TargetActorHeader},
+			// atunnel relays tunneled responses as raw bytes and can't strip
+			// this header. Its own rejections fail the CONNECT directly and
+			// never reach this route.
+			ResponseHeadersToRemove: []string{atunnelingress.StaleAssignmentHeader},
 		}
 	}
 	grpcHeaders := []*routev3.HeaderMatcher{
