@@ -320,7 +320,23 @@ type KeyType int
 const (
 	KeyTypeED25519 KeyType = iota
 	KeyTypeECDSAP256
+	KeyTypeECDSAP384
 )
+
+// IsLegacyKey reports whether pub is an Ed25519 key or an ECDSA key on a curve
+// smaller than P-384. NSA advisory PP-26-4956 flags both and accepts P-384
+// for ECDSA, per CNSA 1.0. NIST IR 8547 deprecates every ECDSA and EdDSA key
+// after 2030, including P-384.
+func IsLegacyKey(pub crypto.PublicKey) bool {
+	switch k := pub.(type) {
+	case ed25519.PublicKey:
+		return true
+	case *ecdsa.PublicKey:
+		return k.Curve.Params().BitSize < 384
+	default:
+		return false
+	}
+}
 
 // GenerateCA creates a self-signed CA with its own freshly generated key.
 func GenerateCA(id string, keyType KeyType, validity time.Duration) (*CA, error) {
@@ -336,6 +352,13 @@ func GenerateCA(id string, keyType KeyType, validity time.Duration) (*CA, error)
 		rootPubKey = pubKey
 	case KeyTypeECDSAP256:
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return nil, fmt.Errorf("while generating root key: %w", err)
+		}
+		rootPrivKey = key
+		rootPubKey = &key.PublicKey
+	case KeyTypeECDSAP384:
+		key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 		if err != nil {
 			return nil, fmt.Errorf("while generating root key: %w", err)
 		}

@@ -42,8 +42,8 @@ func TestMakeCAPoolDefaultKeyTypeIsECDSA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got != localca.KeyTypeECDSAP256 {
-		t.Errorf("default key type = %v, want KeyTypeECDSAP256", got)
+	if got != localca.KeyTypeECDSAP384 {
+		t.Errorf("default key type = %v, want KeyTypeECDSAP384", got)
 	}
 }
 

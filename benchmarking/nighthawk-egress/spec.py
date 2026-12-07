@@ -69,6 +69,7 @@ def build_egress_session_spec(mode: str, *, servicedns_ca_pem: str | None = None
                 "@type": UPSTREAM_TLS_TYPE_URL,
                 "sni": UPSTREAM_SNI,
                 "common_tls_context": {
+                    "tls_params": {"tls_maximum_protocol_version": "TLSv1_3"},
                     "alpn_protocols": ["http/1.1"],
                     "validation_context": {
                         "trusted_ca": trusted_ca,

@@ -304,6 +304,15 @@ func main() {
 	if err != nil {
 		serverboot.Fatal(ctx, "while loading the Actor ID certificate authority pool", err)
 	}
+	actorIDCARoots, err := actorIDCAPool.TrustAnchors()
+	if err != nil {
+		serverboot.Fatal(ctx, "while reading the Actor ID certificate authority pool", err)
+	}
+	for _, root := range actorIDCARoots {
+		if localca.IsLegacyKey(root.PublicKey) {
+			slog.WarnContext(ctx, "Actor ID CA uses a deprecated key type; rotate to ECDSAP384", slog.String("subject", root.Subject.String()))
+		}
+	}
 
 	actorIDJWTAuthorityPool, err := localjwtauthority.NewRefreshingPool(*actorIDJWTPoolFile)
 	if err != nil {

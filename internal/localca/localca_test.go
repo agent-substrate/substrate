@@ -17,7 +17,9 @@ package localca
 import (
 	"bytes"
 	"crypto"
+	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/x509"
 	"encoding/pem"
 	"os"
@@ -75,6 +77,57 @@ func TestGenerateED25519CA(t *testing.T) {
 	roots.AddCert(cert)
 	if _, err := cert.Verify(x509.VerifyOptions{Roots: roots}); err != nil {
 		t.Errorf("self-signed verification failed: %v", err)
+	}
+}
+
+func TestGenerateECDSACA(t *testing.T) {
+	for _, tc := range []struct {
+		keyType KeyType
+		curve   elliptic.Curve
+	}{
+		{KeyTypeECDSAP256, elliptic.P256()},
+		{KeyTypeECDSAP384, elliptic.P384()},
+	} {
+		t.Run(tc.curve.Params().Name, func(t *testing.T) {
+			ca, err := GenerateCA("test-ca", tc.keyType, time.Hour)
+			if err != nil {
+				t.Fatalf("GenerateCA() error = %v", err)
+			}
+			key, ok := ca.SigningKey.(*ecdsa.PrivateKey)
+			if !ok {
+				t.Fatalf("SigningKey type = %T, want *ecdsa.PrivateKey", ca.SigningKey)
+			}
+			if key.Curve != tc.curve {
+				t.Errorf("curve = %s, want %s", key.Curve.Params().Name, tc.curve.Params().Name)
+			}
+			roots := x509.NewCertPool()
+			roots.AddCert(ca.RootCertificate)
+			if _, err := ca.RootCertificate.Verify(x509.VerifyOptions{Roots: roots}); err != nil {
+				t.Errorf("self-signed verification failed: %v", err)
+			}
+		})
+	}
+}
+
+func TestIsLegacyKey(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		keyType KeyType
+		want    bool
+	}{
+		{"ed25519", KeyTypeED25519, true},
+		{"p256", KeyTypeECDSAP256, true},
+		{"p384", KeyTypeECDSAP384, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ca, err := GenerateCA("test-ca", tc.keyType, time.Hour)
+			if err != nil {
+				t.Fatalf("GenerateCA() error = %v", err)
+			}
+			if got := IsLegacyKey(ca.RootCertificate.PublicKey); got != tc.want {
+				t.Errorf("IsLegacyKey() = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

@@ -32,6 +32,11 @@ data:
     ssl_cert_file = '/run/servicedns.podcert.ate.dev/credential-bundle.pem'
     ssl_key_file = '/run/servicedns.podcert.ate.dev/credential-bundle.pem'
     ssl_ca_file = '/run/postgres.podcert.ate.dev/trust-bundle.pem'
+    # Prefer hybrid post-quantum key exchange, then P-384; classical groups
+    # remain as fallback. Each '/' starts a lower tier, so OpenSSL asks a
+    # client for a higher-tier key share before using one it sent from a
+    # lower tier. The PostgreSQL default is 'X25519:prime256v1'.
+    ssl_groups = 'X25519MLKEM768 / secp384r1 / X25519:prime256v1'
     hba_file = '/etc/postgresql/pg_hba.conf'
 
     # Memory: container holds 140 GiB. shared_buffers at 25 % is the standard
