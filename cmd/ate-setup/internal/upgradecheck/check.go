@@ -53,8 +53,56 @@ type Result struct {
 	Target                      Endpoint `json:"target"`
 	TargetRecordedSourceRelease string   `json:"targetRecordedSourceRelease"`
 	SelectedContext             string   `json:"selectedContext"`
+	Cluster                     *Cluster `json:"cluster,omitempty"`
+	NextStep                    Step     `json:"nextStep,omitempty"`
 	Reasons                     []string `json:"reasons,omitempty"`
 	MissingEvidence             []string `json:"missingEvidence,omitempty"`
+}
+
+// CheckCluster adds live prerequisite evidence to a record check.
+func CheckCluster(result Result, cluster Cluster) Result {
+	result.Cluster = &cluster
+	result.Reasons = append(result.Reasons, cluster.Blockers...)
+	result.MissingEvidence = append(result.MissingEvidence, cluster.MissingEvidence...)
+	if cluster.RequestedStep == StepAteSystem {
+		result.MissingEvidence = append(result.MissingEvidence, "completed sandboxconfig step")
+	}
+	for _, workload := range cluster.Prerequisites {
+		name := fmt.Sprintf("%s %s/%s", workload.Kind, workload.Namespace, workload.Name)
+		if workload.Namespace == "" {
+			name = workload.Kind + " " + workload.Name
+		}
+		switch workload.Version {
+		case stateSource:
+			result.Reasons = append(result.Reasons, name+" still runs the source release")
+		case stateUnknown:
+			result.MissingEvidence = append(result.MissingEvidence, name+" target release")
+		}
+		if workload.Paused {
+			result.Reasons = append(result.Reasons, name+" rollout is paused")
+		}
+		switch workload.Rollout {
+		case statePending:
+			reason := name + " rollout is incomplete"
+			if workload.Detail != "" {
+				reason += ": " + workload.Detail
+			}
+			result.Reasons = append(result.Reasons, reason)
+		case stateUnknown:
+			result.MissingEvidence = append(result.MissingEvidence, name+" rollout status")
+		}
+	}
+
+	switch {
+	case len(result.Reasons) > 0:
+		result.Decision = Blocked
+	case len(result.MissingEvidence) > 0:
+		result.Decision = Unknown
+	default:
+		result.Decision = Ready
+		result.NextStep = cluster.RequestedStep
+	}
+	return result
 }
 
 // Check compares the two records, the selected context, and the release

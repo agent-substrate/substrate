@@ -22,6 +22,8 @@ import (
 	"github.com/spf13/cobra"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
+	"go.ate.dev/substrate/cmd/ate-setup/internal/kube"
+	"go.ate.dev/substrate/cmd/ate-setup/internal/steps"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/upgradecheck"
 )
 
@@ -33,6 +35,7 @@ const (
 var (
 	upgradeFromConfig  string
 	upgradeCheckOutput = upgradeCheckOutputHuman
+	upgradeCheckStep   string
 )
 
 var upgradeCmd = &cobra.Command{
@@ -42,22 +45,28 @@ var upgradeCmd = &cobra.Command{
 
 var upgradeCheckCmd = &cobra.Command{
 	Annotations: map[string]string{
-		clusterAnnotation: "no",
-		reportAnnotation:  "no",
+		deferredClusterAnnotation: "yes",
+		reportAnnotation:          "no",
 	},
 	Use:   "check",
-	Short: "Check configuration records before starting an upgrade",
-	Long: `Check whether two configuration records describe a supported upgrade.
+	Short: "Check a manual upgrade step",
+	Long: `Check whether a manual upgrade step is safe to start.
 
-The check reads only local files and kubeconfig. It does not contact the
-cluster. Pass the unchanged installation record with --from-config and the
-copy prepared for the target release with --config.`,
+The check compares the records and selected context first. It then reads the
+Kubernetes workloads that must finish before --step. It makes no cluster
+changes.`,
 	Args: func(cmd *cobra.Command, args []string) error {
 		if err := cobra.NoArgs(cmd, args); err != nil {
 			return err
 		}
 		if upgradeFromConfig == "" {
 			return fmt.Errorf("--from-config is required")
+		}
+		if upgradeCheckStep == "" {
+			return fmt.Errorf("--step is required")
+		}
+		if _, err := upgradecheck.ParseStep(upgradeCheckStep); err != nil {
+			return err
 		}
 		switch upgradeCheckOutput {
 		case upgradeCheckOutputHuman, upgradeCheckOutputJSON:
@@ -90,6 +99,39 @@ copy prepared for the target release with --config.`,
 			TargetRecordedSourceRelease: env.Cfg.RecordedSubstrateVersion,
 			SelectedContext:             env.Cfg.Resolved().ClusterKey(),
 		})
+		step, _ := upgradecheck.ParseStep(upgradeCheckStep)
+		cluster := upgradecheck.Cluster{RequestedStep: step}
+		if result.Decision == upgradecheck.Ready {
+			if step != upgradecheck.StepPodCertificateController {
+				if err := env.Cfg.EnsureClusterCredentials(cmd.Context()); err != nil {
+					cluster.MissingEvidence = append(cluster.MissingEvidence, "cluster credentials: "+err.Error())
+				} else {
+					client, err := kube.New(env.Cfg.Kubeconfig, env.Cfg.Context)
+					if err != nil {
+						cluster.MissingEvidence = append(cluster.MissingEvidence, "cluster client: "+err.Error())
+					} else {
+						useK8sProvider, err := upgradeCheckUsesK8sCredentialProvider(env.Cfg, step)
+						if err != nil {
+							cluster.MissingEvidence = append(cluster.MissingEvidence, "credential provider configuration: "+err.Error())
+						} else {
+							cluster = upgradecheck.ObserveCluster(cmd.Context(), client.Typed, client.Dynamic, upgradecheck.ClusterOptions{
+								Step:                     step,
+								Namespace:                env.Namespace(),
+								PodCertificateNamespace:  steps.NamespacePodCert,
+								ImageRepo:                env.Cfg.Images.Repo,
+								SourceRelease:            source.SubstrateVersion,
+								TargetRelease:            targetRelease,
+								TrustBundleNames:         steps.PodCertificateTrustBundleNames(),
+								SkipAtenetRouter:         env.Cfg.NoAtenetRouter,
+								SkipAtenetEgress:         env.Cfg.NoAtenetEgress,
+								UseK8sCredentialProvider: useK8sProvider,
+							})
+						}
+					}
+				}
+			}
+		}
+		result = upgradecheck.CheckCluster(result, cluster)
 		if err := renderUpgradeCheck(cmd.OutOrStdout(), result, upgradeCheckOutput); err != nil {
 			return err
 		}
@@ -98,6 +140,14 @@ copy prepared for the target release with --config.`,
 		}
 		return nil
 	},
+}
+
+func upgradeCheckUsesK8sCredentialProvider(cfg *config.Config, step upgradecheck.Step) (bool, error) {
+	if cfg.NoAtenetEgress || (step != upgradecheck.StepSandboxConfig && step != upgradecheck.StepAteSystem) {
+		return false, nil
+	}
+	providers, err := cfg.CredentialProviders()
+	return config.HasKubernetesProvider(providers), err
 }
 
 func renderUpgradeCheck(w io.Writer, result upgradecheck.Result, output string) error {
@@ -118,6 +168,39 @@ func renderUpgradeCheck(w io.Writer, result upgradecheck.Result, output string) 
 	}
 	if _, err := fmt.Fprintf(w, "Selected context: %q\n", result.SelectedContext); err != nil {
 		return err
+	}
+	if result.Cluster != nil {
+		if _, err := fmt.Fprintf(w, "Requested step: %s\n", result.Cluster.RequestedStep); err != nil {
+			return err
+		}
+		for _, workload := range result.Cluster.Prerequisites {
+			if _, err := fmt.Fprintf(w, "- %s %s/%s: version %s, rollout %s", workload.Kind, workload.Namespace, workload.Name, workload.Version, workload.Rollout); err != nil {
+				return err
+			}
+			if workload.Paused {
+				if _, err := fmt.Fprint(w, ", paused"); err != nil {
+					return err
+				}
+			}
+			if workload.Image != "" {
+				if _, err := fmt.Fprintf(w, ", image %s", workload.Image); err != nil {
+					return err
+				}
+			}
+			if workload.Detail != "" {
+				if _, err := fmt.Fprintf(w, ", %s", workload.Detail); err != nil {
+					return err
+				}
+			}
+			if _, err := fmt.Fprintln(w); err != nil {
+				return err
+			}
+		}
+	}
+	if result.NextStep != "" {
+		if _, err := fmt.Fprintf(w, "Next step: %s\n", result.NextStep); err != nil {
+			return err
+		}
 	}
 	if len(result.Reasons) > 0 {
 		if _, err := fmt.Fprintln(w, "Reasons:"); err != nil {
@@ -146,5 +229,6 @@ func init() {
 	rootCmd.AddCommand(upgradeCmd)
 	upgradeCmd.AddCommand(upgradeCheckCmd)
 	upgradeCheckCmd.Flags().StringVar(&upgradeFromConfig, "from-config", "", "Path to the unchanged source installation record")
+	upgradeCheckCmd.Flags().StringVar(&upgradeCheckStep, "step", "", "Manual upgrade step to check")
 	upgradeCheckCmd.Flags().StringVarP(&upgradeCheckOutput, "output", "o", upgradeCheckOutputHuman, "Output format: human or json")
 }

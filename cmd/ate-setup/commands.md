@@ -108,15 +108,21 @@ that already names a manifest is used as written, and is not looked up.
 
 ## Upgrade
 
-- `upgrade check --from-config OLD --config NEW [-o human|json]`
+- `upgrade check --from-config OLD --config NEW --step STEP [-o human|json]`
 
 `upgrade check` reads the unchanged installation record in `OLD`, the target
 configuration in `NEW`, and the selected kubeconfig context. It checks that
 both records came from successful runs, that the records and selected context
 name the same cluster, that both records name the same source release, and that
 the source-to-target transition follows the [version skew
-policy](../../docs/reference/version-skew-policy.md). It does not contact the
-cluster.
+policy](../../docs/reference/version-skew-policy.md). It then reads the
+Kubernetes workloads that must finish before `STEP`. It checks their release,
+rollout status, and WorkerPool pause state without changing the cluster.
+
+`STEP` is `podcertificate-controller`, `atelet`, `worker-pools`, `apiserver`,
+`ate-controller`, `atenet`, `sandboxconfig`, or `ate-system`. An image without
+the configured release tag is `unknown`; the check does not infer a release
+from its digest.
 
 The decision is `ready`, `blocked`, or `unknown`. `ready` exits successfully;
 the other decisions produce their evidence and exit nonzero. `-o json` emits

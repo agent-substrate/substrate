@@ -70,6 +70,10 @@ const recordAnnotation = "record"
 // client, so it runs on a host with no kubeconfig.
 const clusterAnnotation = "cluster"
 
+// deferredClusterAnnotation says that a command validates local inputs before
+// it builds its own read-only Kubernetes client.
+const deferredClusterAnnotation = "deferred-cluster"
+
 // reportAnnotation says whether the root prints the resolved configuration.
 // Commands whose stdout is their result opt out so machine-readable output
 // remains a single document.
@@ -98,6 +102,11 @@ func recordsRun(cmd *cobra.Command) bool {
 func needsCluster(cmd *cobra.Command) bool {
 	v, _ := nearestAnnotation(cmd, clusterAnnotation)
 	return v != "no"
+}
+
+func defersCluster(cmd *cobra.Command) bool {
+	v, _ := nearestAnnotation(cmd, deferredClusterAnnotation)
+	return v == "yes"
 }
 
 func reportsConfig(cmd *cobra.Command) bool {
@@ -161,7 +170,7 @@ is present (skipped for --kind, and by NO_DEV_ENV=1).`,
 		// the source release and can bypass the same check on retry.
 		resolved = runResolved
 
-		if !needsCluster(cmd) {
+		if !needsCluster(cmd) || defersCluster(cmd) {
 			env = steps.NewLocalEnv(cfg)
 			return nil
 		}

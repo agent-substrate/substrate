@@ -28,10 +28,10 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/upgradecheck"
 )
 
-func TestUpgradeCheckUsesLocalRecords(t *testing.T) {
+func TestUpgradeCheckChecksTheFirstStepWithoutAClusterClient(t *testing.T) {
 	oldPath := writeUpgradeCheckRecord(t, "prod", config.Succeeded, "v1.2.3", "")
 	newPath := writeUpgradeCheckRecord(t, "prod", config.Succeeded, "v1.2.3", "v1.3.0")
-	result, err, configReport := runUpgradeCheckCommand(t, oldPath, newPath)
+	result, configReport, err := runUpgradeCheckCommand(t, oldPath, newPath)
 	if err != nil {
 		t.Fatalf("upgrade check: %v", err)
 	}
@@ -59,7 +59,7 @@ func TestUpgradeCheckDoesNotTrustFailedRecords(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			oldPath := writeUpgradeCheckRecord(t, "prod", test.sourceOutcome, "v1.2.3", "")
 			newPath := writeUpgradeCheckRecord(t, "prod", test.targetOutcome, "v1.2.3", "v1.3.0")
-			result, err, _ := runUpgradeCheckCommand(t, oldPath, newPath)
+			result, _, err := runUpgradeCheckCommand(t, oldPath, newPath)
 			if err == nil || !strings.Contains(err.Error(), "unknown") {
 				t.Fatalf("upgrade check error = %v, want unknown decision", err)
 			}
@@ -73,7 +73,34 @@ func TestUpgradeCheckDoesNotTrustFailedRecords(t *testing.T) {
 	}
 }
 
-func runUpgradeCheckCommand(t *testing.T, oldPath, newPath string) (upgradecheck.Result, error, string) {
+func TestUpgradeCheckParsesCredentialProvidersOnlyAfterAtenet(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     config.Config
+		step    upgradecheck.Step
+		want    bool
+		wantErr bool
+	}{
+		{name: "earlier step", step: upgradecheck.StepAtelet},
+		{name: "egress skipped", cfg: config.Config{NoAtenetEgress: true}, step: upgradecheck.StepSandboxConfig},
+		{name: "missing provider", step: upgradecheck.StepSandboxConfig, wantErr: true},
+		{name: "kubernetes provider", cfg: config.Config{CredentialProviderJSON: `{"name":"k8s.io"}`}, step: upgradecheck.StepSandboxConfig, want: true},
+		{name: "injection disabled", cfg: config.Config{CredentialProviderJSON: `{"enabled":false}`}, step: upgradecheck.StepAteSystem},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := upgradeCheckUsesK8sCredentialProvider(&test.cfg, test.step)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("error = %v, want error %t", err, test.wantErr)
+			}
+			if got != test.want {
+				t.Errorf("uses Kubernetes provider = %t, want %t", got, test.want)
+			}
+		})
+	}
+}
+
+func runUpgradeCheckCommand(t *testing.T, oldPath, newPath string) (upgradecheck.Result, string, error) {
 	t.Helper()
 
 	resetCommandFlags(t, rootCmd.PersistentFlags())
@@ -83,6 +110,7 @@ func runUpgradeCheckCommand(t *testing.T, oldPath, newPath string) (upgradecheck
 	rootCmd.SetArgs([]string{
 		"upgrade", "check", "--no-dev-env",
 		"--from-config", oldPath, "--config", newPath,
+		"--step", "podcertificate-controller",
 		"--output", "json",
 	})
 	rootCmd.SetOut(&out)
@@ -101,7 +129,7 @@ func runUpgradeCheckCommand(t *testing.T, oldPath, newPath string) (upgradecheck
 	if decodeErr := json.Unmarshal(out.Bytes(), &result); decodeErr != nil {
 		t.Fatalf("parsing JSON output %q: %v", out.String(), decodeErr)
 	}
-	return result, err, configReport.String()
+	return result, configReport.String(), err
 }
 
 func TestUpgradeCheckOutputFormatsReportTheSameDecision(t *testing.T) {

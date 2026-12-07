@@ -87,12 +87,17 @@ func (c *Client) deploymentRolledOut(ctx context.Context, namespace, name string
 	if err != nil {
 		return false, "", err
 	}
+	return DeploymentRolloutStatus(d)
+}
+
+// DeploymentRolloutStatus reports the same rollout state as kubectl.
+func DeploymentRolloutStatus(d *appsv1.Deployment) (bool, string, error) {
 	if d.Generation > d.Status.ObservedGeneration {
 		return false, "waiting for the controller to observe the update", nil
 	}
 	for _, cond := range d.Status.Conditions {
 		if cond.Type == appsv1.DeploymentProgressing && cond.Reason == "ProgressDeadlineExceeded" {
-			return false, "", fmt.Errorf("deployment %s/%s exceeded its progress deadline", namespace, name)
+			return false, "", fmt.Errorf("deployment %s/%s exceeded its progress deadline", d.Namespace, d.Name)
 		}
 	}
 	desired := int32(1)
@@ -116,6 +121,11 @@ func (c *Client) daemonSetRolledOut(ctx context.Context, namespace, name string)
 	if err != nil {
 		return false, "", err
 	}
+	return DaemonSetRolloutStatus(ds)
+}
+
+// DaemonSetRolloutStatus reports the same rollout state as kubectl.
+func DaemonSetRolloutStatus(ds *appsv1.DaemonSet) (bool, string, error) {
 	if ds.Spec.UpdateStrategy.Type != appsv1.RollingUpdateDaemonSetStrategyType {
 		return true, "not a rolling update strategy", nil
 	}
