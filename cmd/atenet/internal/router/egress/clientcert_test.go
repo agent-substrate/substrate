@@ -111,7 +111,7 @@ func clientCertPolicy(src *ateapi.ClientCertificateSource, entries ...*ateapi.Cr
 
 func actorCertSource() *ateapi.ClientCertificateSource {
 	return &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{
-		KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256,
+		KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384,
 	}}
 }
 

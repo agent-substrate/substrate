@@ -276,7 +276,7 @@ func TestEvaluateRequest(t *testing.T) {
 		}},
 	}
 	tlsEffects := &ateapi.HttpsUpstreamTlsEffects{
-		ClientCertificate: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256}},
+		ClientCertificate: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384}},
 	}
 	withEffects := &ateapi.EgressRule{Https: &ateapi.HttpsRule{
 		Hostnames:  []string{"api.example.com"},
