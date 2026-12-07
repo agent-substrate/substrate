@@ -194,6 +194,10 @@ def workloads(test: dict[str, Any]) -> None:
     install_all([("deploy_sh", test)])
 
 
+def uninstall_workloads(test: dict[str, Any]) -> None:
+    """The orchestrator runs deploy.sh --delete after every nighthawk-ingress test."""
+
+
 def job_subs(test: dict[str, Any]) -> dict[str, Any]:
     """Template substitutions specific to the nighthawk runner Job."""
     nh = config(test)
