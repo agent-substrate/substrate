@@ -153,13 +153,14 @@ write_green_ci() {
 EOF
   cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
-  "total_count": 5,
+  "total_count": 6,
   "check_runs": [
     {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 13, "name": "Upgrade e2e (gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
-    {"id": 14, "name": "Upgrade e2e (microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
+    {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 15, "name": "Upgrade e2e (previous-minor, microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
   ]
 }
 EOF
@@ -332,14 +333,15 @@ cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
 EOF
 cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
-  "total_count": 6,
+  "total_count": 7,
   "check_runs": [
     {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 20, "name": "run-tests", "status": "in_progress", "conclusion": null, "check_suite": {"id": 101}},
-    {"id": 13, "name": "Upgrade e2e (gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
-    {"id": 14, "name": "Upgrade e2e (microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
+    {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 15, "name": "Upgrade e2e (previous-minor, microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
   ]
 }
 EOF
@@ -372,7 +374,52 @@ cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
 EOF
 expect_fail "cancelled suite fails" "- upgrade-e2e: cancelled" --dry-run v1.1.0-rc.1 release-1.1
 
+# A newer manual upgrade-e2e run with a from input does not hide a failed push run.
+reset_fixtures
+cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
+{
+  "total_count": 3,
+  "check_suites": [
+    {"id": 100, "app": {"slug": "github-actions"}, "head_branch": "release-1.1", "status": "completed", "conclusion": "success"},
+    {"id": 200, "app": {"slug": "github-actions"}, "head_branch": "release-1.1", "status": "completed", "conclusion": "failure"},
+    {"id": 300, "app": {"slug": "github-actions"}, "head_branch": "release-1.1", "status": "completed", "conclusion": "success"}
+  ]
+}
+EOF
+cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
+{
+  "total_count": 7,
+  "check_runs": [
+    {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "failure", "check_suite": {"id": 200}},
+    {"id": 15, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 300}},
+    {"id": 16, "name": "Upgrade e2e (from-input, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 300}}
+  ]
+}
+EOF
+expect_fail "manual from-input run does not hide failed push run" "- upgrade-e2e: failure" --dry-run v1.1.0-rc.1 release-1.1
+
 # Missing required check inside an otherwise passing suite fails.
+reset_fixtures
+cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
+{
+  "total_count": 5,
+  "check_runs": [
+    {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 15, "name": "Upgrade e2e (previous-minor, microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
+  ]
+}
+EOF
+expect_fail "missing e2e-test check inside suite fails" "- pr-workflow: e2e-test: missing" --dry-run v1.1.0-rc.1 release-1.1
+
+# upgrade-e2e lanes: at least one "Upgrade e2e (" run must exist, each lane
+# passes on its latest run, and a skipped lane fails.
 reset_fixtures
 cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
@@ -380,12 +427,34 @@ cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
   "check_runs": [
     {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 13, "name": "Upgrade e2e (gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
-    {"id": 14, "name": "Upgrade e2e (microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
+    {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
   ]
 }
 EOF
-expect_fail "missing e2e-test check inside suite fails" "- pr-workflow: e2e-test: missing" --dry-run v1.1.0-rc.1 release-1.1
+expect_fail "no upgrade lane ran" "- upgrade-e2e: Upgrade e2e (*: missing" --dry-run v1.1.0-rc.1 release-1.1
+
+reset_fixtures
+cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
+{
+  "total_count": 8,
+  "check_runs": [
+    {"id": 10, "name": "run-tests", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
+    {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "failure", "check_suite": {"id": 200}},
+    {"id": 15, "name": "Upgrade e2e (previous-minor, microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 16, "name": "Upgrade e2e (same-minor, gvisor)", "status": "completed", "conclusion": "skipped", "check_suite": {"id": 200}},
+    {"id": 17, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
+  ]
+}
+EOF
+expect_fail "skipped upgrade lane fails, rerun lane passes" "- upgrade-e2e: Upgrade e2e (same-minor, gvisor): skipped" --dry-run v1.1.0-rc.1 release-1.1
+lane_out="$(run_cut --dry-run v1.1.0-rc.1 release-1.1 2>&1 || true)"
+if grep -Fq "previous-minor, gvisor" <<<"${lane_out}"; then
+  fail "rerun upgrade lane should pass on its latest run: ${lane_out}"
+fi
 
 # Queued suite with no check runs yet is still reported alongside a missing required suite.
 reset_fixtures
@@ -400,10 +469,11 @@ cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
 EOF
 cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
-  "total_count": 2,
+  "total_count": 3,
   "check_runs": [
-    {"id": 13, "name": "Upgrade e2e (gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
-    {"id": 14, "name": "Upgrade e2e (microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
+    {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 15, "name": "Upgrade e2e (previous-minor, microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
   ]
 }
 EOF
@@ -456,7 +526,7 @@ cat >"${FIXTURE_DIR}/check-suites.json" <<'EOF'
 EOF
 cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
 {
-  "total_count": 7,
+  "total_count": 8,
   "check_runs": [
     {"id": 1, "name": "e2e-test", "status": "completed", "conclusion": "failure", "check_suite": {"id": 90}},
     {"id": 2, "name": "e2e-test", "status": "completed", "conclusion": "failure", "check_suite": {"id": 95}},
@@ -464,12 +534,13 @@ cat >"${FIXTURE_DIR}/check-runs.json" <<'EOF'
   ]
 }
 {
-  "total_count": 7,
+  "total_count": 8,
   "check_runs": [
     {"id": 11, "name": "verify", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
     {"id": 12, "name": "e2e-test", "status": "completed", "conclusion": "success", "check_suite": {"id": 100}},
-    {"id": 13, "name": "Upgrade e2e (gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
-    {"id": 14, "name": "Upgrade e2e (microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
+    {"id": 13, "name": "Plan upgrade lanes", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 14, "name": "Upgrade e2e (previous-minor, gvisor)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}},
+    {"id": 15, "name": "Upgrade e2e (previous-minor, microvm)", "status": "completed", "conclusion": "success", "check_suite": {"id": 200}}
   ]
 }
 EOF
