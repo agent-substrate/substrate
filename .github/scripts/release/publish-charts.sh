@@ -54,7 +54,7 @@ published() {
   exit 1
 }
 
-for chart in substrate-base substrate-dataplane substrate; do
+for chart in substrate-base substrate-apiserver substrate; do
   if [[ "${OVERWRITE:-false}" != true ]] && published "${chart}"; then
     echo "${CHART_REPO}/${chart}:${chart_version} exists; not pushed. Set overwrite to replace it."
     continue

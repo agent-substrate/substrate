@@ -93,7 +93,7 @@ The images are built from the work tree, so it must hold the tag and nothing els
 
 ## Release charts
 
-After the images, the `images` job publishes `substrate-base`, `substrate-dataplane`, and `substrate` as `oci://ghcr.io/agent-substrate/charts/<chart>`. Each chart has the chart version `X.Y.Z` and the appVersion `vX.Y.Z`, so its image tags default to the images of the release. The charts in `charts/` keep version 0.1.0; [`publish-charts.sh`](../../.github/scripts/release/publish-charts.sh) sets the versions when it packages them.
+After the images, the `images` job publishes `substrate-base`, `substrate-apiserver`, and `substrate`, in their install order, as `oci://ghcr.io/agent-substrate/charts/<chart>`. Each chart has the chart version `X.Y.Z` and the appVersion `vX.Y.Z`, so its image tags default to the images of the release. The charts in `charts/` keep version 0.1.0; [`publish-charts.sh`](../../.github/scripts/release/publish-charts.sh) sets the versions when it packages them.
 
 A rerun skips a chart version that the registry already holds. With `overwrite` checked, it replaces it. Once the tag has a published release, the job publishes no charts, as for the images. A dry run pushes the charts to the registry inside the job.
 
