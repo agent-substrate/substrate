@@ -16,6 +16,7 @@ package controlapi
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -80,8 +81,7 @@ func (w *ActorWorkflow) SuspendActor(ctx context.Context, actorRef resources.Act
 	var actor *ateapi.Actor
 	var actorTemplate *ateapi.ActorTemplate
 	var wireFidelity string
-	// ateletState is the state atelet returned from Checkpoint, which
-	// finalize applies.
+	// ateletState is what atelet returned from Checkpoint, which finalize applies.
 	var ateletState *ateletpb.ActorSnapshotState
 	// Set just before finalize; nil until then, so earlier exits label
 	// themselves from the record they hold.
@@ -374,14 +374,19 @@ func (w *ActorWorkflow) ensureSuspendedFinalized(ctx context.Context, actorRef r
 		return nil, crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationSuspend, crashMessageDurableSnapshotMissing)
 	}
 
-	// A state that conflicts with the record crashes the actor. Atelet has
-	// already destroyed the workload, so a retried Checkpoint can't succeed.
+	// A state that conflicts with the record, or carries invalid capabilities,
+	// crashes the actor. Atelet has already destroyed the workload, so a
+	// retried Checkpoint can't succeed.
 	applied := proto.CloneOf(latestActor.GetStatus())
-	if err := applyAteletResponseState(ctx, applied, ateletState); err != nil {
-		slog.WarnContext(ctx, "Snapshot state atelet returned conflicts with the record",
+	if err := applyAteletResponseState(ctx, w.gates, actorRef, applied, ateletState); err != nil {
+		slog.WarnContext(ctx, "Cannot apply the snapshot state atelet returned",
 			slog.Any("actor", actorRef),
 			slog.Any("err", err))
-		return nil, crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationSuspend, crashMessageSnapshotStateConflict)
+		msg := crashMessageSnapshotStateConflict
+		if errors.Is(err, errSnapshotCapabilitiesInvalid) {
+			msg = crashMessageSnapshotCapabilitiesInvalid
+		}
+		return nil, crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationSuspend, msg)
 	}
 
 	// 1. Free the worker and finalize the actor in one write: record its new

@@ -449,6 +449,31 @@ message Snapshot {
   //
   // +k8s:optional
   ActorSandboxRuntime sandbox_runtime = 8;
+
+  // Capabilities required to restore this snapshot.
+  //
+  // +k8s:optional
+  SnapshotCapabilities capabilities = 9;
+}
+
+// SnapshotCapabilities declares opaque internal capability tokens required to
+// restore a snapshot. Callers must not parse or depend on token names as a
+// stable API contract.
+//
+// A worker matches when the `declared_capabilities.supported` field on its
+// WorkerSandboxClass entry for the snapshot's sandbox class contains every
+// token in `required` by exact string equality. The worker may declare
+// additional tokens.
+message SnapshotCapabilities {
+  // Set of opaque capability tokens required by the snapshot's data or format.
+  // When unset or empty, any worker of the snapshot's sandbox class can
+  // restore the snapshot.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=64
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:format=k8s-short-name
+  repeated string required = 1;
 }
 
 // SnapshotFidelity orders the state layers a snapshot can hold, lowest to
@@ -3270,6 +3295,29 @@ message WorkerSandboxClass {
   // +k8s:maxItems=32
   // +k8s:listType=atomic
   repeated WorkerSandboxRuntime restorable_runtimes = 3;
+
+  // Capabilities this worker declares it can restore for this sandbox class.
+  //
+  // +k8s:optional
+  WorkerCapabilities declared_capabilities = 4;
+}
+
+// WorkerCapabilities declares opaque internal capability tokens supported by
+// a worker's sandbox class. Callers must not parse or depend on token names
+// as a stable API contract.
+//
+// A worker matches a snapshot of this sandbox class when `supported` contains
+// every token in `Snapshot.capabilities.required` by exact string equality.
+// The worker may declare additional tokens.
+message WorkerCapabilities {
+  // Set of opaque capability tokens this worker can restore. When unset or
+  // empty, the worker cannot restore any snapshot that requires capabilities.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=64
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:format=k8s-short-name
+  repeated string supported = 1;
 }
 
 // WorkerSandboxRuntime is one runtime a Worker runs for the class of its

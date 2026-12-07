@@ -849,3 +849,117 @@ func TestDetachFromFullNode_ReentryRecordsAfterConflict(t *testing.T) {
 		t.Errorf("snapshots = %v, want pause-snap-1 durable only and COMPLETED", got)
 	}
 }
+
+func TestResumeActor_DetachOnCapabilityMismatch(t *testing.T) {
+	tests := []struct {
+		name         string
+		skipNode1Pod bool
+		node2Caps    []string
+		node2Full    bool
+		wantCode     codes.Code
+		wantNode     string
+		wantDetach   bool
+		wantOutcomes []string
+	}{
+		{
+			name:         "detaches from node-1 when node-2 advertises required capability",
+			node2Caps:    []string{"cap-a-v1"},
+			wantCode:     codes.OK,
+			wantNode:     "node-2",
+			wantDetach:   true,
+			wantOutcomes: []string{ateattr.SchedulerOutcomeAssigned},
+		},
+		{
+			name:         "stays pinned with ResourceExhausted when no worker advertises required capability",
+			node2Caps:    nil,
+			wantCode:     codes.ResourceExhausted,
+			wantNode:     "node-1",
+			wantDetach:   false,
+			wantOutcomes: []string{ateattr.SchedulerOutcomeNoCapacity},
+		},
+		{
+			name:         "pinned node lacks capability and cluster-wide capable worker is full returns ResourceExhausted",
+			node2Caps:    []string{"cap-a-v1"},
+			node2Full:    true,
+			wantCode:     codes.ResourceExhausted,
+			wantNode:     "node-1",
+			wantDetach:   false,
+			wantOutcomes: []string{ateattr.SchedulerOutcomeNoCapacity},
+		},
+		{
+			name:         "pinned node has no worker while cluster-wide workers lack capability returns ResourceExhausted",
+			skipNode1Pod: true,
+			node2Caps:    nil,
+			wantCode:     codes.ResourceExhausted,
+			wantNode:     "node-1",
+			wantDetach:   false,
+			wantOutcomes: []string{ateattr.SchedulerOutcomeNoCapacity},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := newTestPersistence(t)
+			actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
+			storetest.MustCreateAtespace(t, ctx, st, "ns")
+			if _, err := st.CreateActorTemplate(ctx, &ateapi.ActorTemplate{
+				Metadata:       &ateapi.ResourceMetadata{Atespace: "ns", Name: "tmpl1"},
+				SnapshotConfig: &ateapi.SnapshotConfig{StorageLocation: testStorageLocation},
+			}); err != nil {
+				t.Fatalf("create template: %v", err)
+			}
+			if !tt.skipNode1Pod {
+				seedRuntimeWorker(t, ctx, st, "pod-1", "node-1", testSandboxRuntime())
+			}
+			w2 := seedRuntimeWorker(t, ctx, st, "pod-2", "node-2", testSandboxRuntime())
+			if len(tt.node2Caps) > 0 {
+				var err error
+				w2, err = st.UpdateWorker(ctx, w2.GetMetadata().GetName(), store.PreconditionFrom(w2), func(toUpdate *ateapi.Worker) error {
+					toUpdate.Status.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: tt.node2Caps}
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("UpdateWorker(pod-2): %v", err)
+				}
+			}
+			if tt.node2Full {
+				fillWorker(t, st, w2)
+			}
+			snap := newPausedSnapshot(t, 1, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, "", "pause-snap-1", "node-1")
+			snap.DurableSnapshot.State = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
+			snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}}
+			seedWorkflowActor(t, ctx, st, actorRef, "ns", "tmpl1", ateapi.ActorState_ACTOR_STATE_SUSPENDED, func(a *ateapi.Actor) {
+				a.Status.AssignedNode = "node-1"
+				a.Status.LastAssignedGeneration = 1
+				a.Status.Snapshots = []*ateapi.Snapshot{proto.CloneOf(snap)}
+			})
+
+			w, atelet := newDetachTestWorkflow(t, ctx, st)
+			instruments, reader := newAssignmentReader(t)
+			w.instruments = instruments
+			addAteletOnNode(t, w, "node-2")
+			atelet.detachState = detachedState(snap)
+
+			got, _, err := w.ResumeActor(ctx, actorRef, store.Precondition{})
+			if code := apierror.Code(err); code != tt.wantCode {
+				t.Fatalf("ResumeActor() = %v (code %v), want code %v", err, code, tt.wantCode)
+			}
+			_, outcomes := assignmentObservations(t, reader)
+			if !slices.Equal(outcomes, tt.wantOutcomes) {
+				t.Errorf("recorded outcomes = %v, want %v", outcomes, tt.wantOutcomes)
+			}
+			if detached := atelet.detachRequest() != nil; detached != tt.wantDetach {
+				t.Errorf("DetachActor called = %v, want %v", detached, tt.wantDetach)
+			}
+			stored := mustReadActor(t, ctx, st, actorRef)
+			if tt.wantCode == codes.OK {
+				if got.GetStatus().GetAssignedNode() != tt.wantNode {
+					t.Errorf("AssignedNode = %q, want %q", got.GetStatus().GetAssignedNode(), tt.wantNode)
+				}
+			} else if stored.GetStatus().GetAssignedNode() != tt.wantNode {
+				t.Errorf("stored AssignedNode = %q, want pinned to %q", stored.GetStatus().GetAssignedNode(), tt.wantNode)
+			}
+		})
+	}
+}

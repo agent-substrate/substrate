@@ -1078,6 +1078,24 @@ message SnapshotReport {
   // object storage. Set only in ActorSnapshotState.latest_durable, and only
   // when this atelet wrote it.
   google.protobuf.Timestamp durable_complete_time = 3;
+
+  // Capabilities required to restore this snapshot.
+  //
+  // TODO(#3949): Not populated by atelet yet. Before atelet sets this field,
+  // persist it per snapshot in snapshot-state.json across CommitLocal,
+  // CommitDurable, CommitPromoted, and detach so retried Checkpoint responses
+  // return the same tokens. Wait until the minor release after ate-api-server
+  // learns it: SnapshotReport travels on responses, where an older
+  // ate-api-server does not reject unknown fields and silently drops it.
+  SnapshotCapabilities capabilities = 4;
+}
+
+// SnapshotCapabilities declares opaque internal capability tokens required to
+// restore a snapshot. Mirrors ateapi.SnapshotCapabilities; ate-api-server
+// validates these tokens on receipt via apivalidation.ValidateSnapshotCapabilities.
+message SnapshotCapabilities {
+  // Set of opaque capability tokens required by the snapshot's data or format.
+  repeated string required = 1;
 }
 
 // ActorSnapshotState is what atelet holds for one actor on this node.

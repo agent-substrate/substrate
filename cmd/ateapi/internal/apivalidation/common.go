@@ -104,6 +104,17 @@ func validateDualStackIPs(fldPath *field.Path, ips []string) field.ErrorList {
 	return errs
 }
 
+// ValidateSnapshotCapabilities validates a SnapshotCapabilities message
+// returned by atelet against the generated declarative validation rules.
+// A nil caps is valid.
+func ValidateSnapshotCapabilities(ctx context.Context, gates *preview.Gates, caps *ateapi.SnapshotCapabilities) field.ErrorList {
+	if caps == nil {
+		return nil
+	}
+	op := MakeCreateOp(ctx, gates)
+	return Validate_SnapshotCapabilities(ctx, op, field.NewPath("capabilities"), caps, nil)
+}
+
 // validateSPIFFEID checks that id is a SPIFFE ID. Presence and length are
 // enforced by tags.
 func validateSPIFFEID(fldPath *field.Path, id string) field.ErrorList {
