@@ -426,7 +426,7 @@ func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Client
 	clientCertRule := e2e.EgressAllowHTTPS(clientCert.SvcName(), clientCert.SvcName()+".cluster.local")
 	if e2e.PreviewEnabled(preview.GateEgressClientCertificates) {
 		clientCertRule.Https.TlsEffects = &ateapi.HttpsUpstreamTlsEffects{ClientCertificate: &ateapi.ClientCertificateSource{
-			ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256},
+			ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384},
 		}}
 		clientCertRule.Https.Effects = &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{{
 			Header:   "Authorization",

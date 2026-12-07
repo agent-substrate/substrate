@@ -185,7 +185,7 @@ rules:
     tlsEffects:
       clientCertificate:
         actorCertificate:
-          keyType: ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256
+          keyType: ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384
 ```
 
 * `actorCertificate`: ateapi issues a certificate for a key the gateway

@@ -892,7 +892,7 @@ message ActorClientCertificateSource {
 // ActorCertificateKeyType selects the key type for an actor client certificate.
 enum ActorCertificateKeyType {
   ACTOR_CERTIFICATE_KEY_TYPE_UNSPECIFIED = 0;
-  ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256 = 1;
+  ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384 = 1;
 }
 
 // TlsPassthroughRule allows TLS that the gateway forwards without decryption.

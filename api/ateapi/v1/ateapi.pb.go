@@ -259,18 +259,18 @@ type ActorCertificateKeyType int32
 
 const (
 	ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_UNSPECIFIED ActorCertificateKeyType = 0
-	ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256  ActorCertificateKeyType = 1
+	ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384  ActorCertificateKeyType = 1
 )
 
 // Enum value maps for ActorCertificateKeyType.
 var (
 	ActorCertificateKeyType_name = map[int32]string{
 		0: "ACTOR_CERTIFICATE_KEY_TYPE_UNSPECIFIED",
-		1: "ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256",
+		1: "ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384",
 	}
 	ActorCertificateKeyType_value = map[string]int32{
 		"ACTOR_CERTIFICATE_KEY_TYPE_UNSPECIFIED": 0,
-		"ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256":  1,
+		"ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384":  1,
 	}
 )
 
@@ -13299,7 +13299,7 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x13TAG_SCOPE_PUBLISHED\x10\x02*p\n" +
 	"\x17ActorCertificateKeyType\x12*\n" +
 	"&ACTOR_CERTIFICATE_KEY_TYPE_UNSPECIFIED\x10\x00\x12)\n" +
-	"%ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256\x10\x01*\xe1\x01\n" +
+	"%ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384\x10\x01*\xe1\x01\n" +
 	"\n" +
 	"ActorState\x12\x1b\n" +
 	"\x17ACTOR_STATE_UNSPECIFIED\x10\x00\x12\x18\n" +
