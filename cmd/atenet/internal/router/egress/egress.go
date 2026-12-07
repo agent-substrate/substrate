@@ -352,7 +352,7 @@ func authenticateActorCertificate(md *extproc.RequestMetadata, roots *x509.CertP
 
 // verifyActorCertificate checks that chain[0] is a live, non-CA, client-auth
 // worker actor certificate issued by the actor-identity CA, and returns the
-// ActorRef from its SPIFFE URI and the actor UID from its ActorIdentity
+// ActorRef from its SPIFFE URI and the actor UID from its WorkerForActorIdentity
 // extension. The UID is empty for a certificate without the extension.
 //
 // The chain is verified here even though Envoy already did it at the handshake
@@ -399,7 +399,7 @@ func verifyActorCertificate(chain []*x509.Certificate, roots *x509.CertPool) (re
 	if err != nil {
 		return resources.ActorRef{}, "", fmt.Errorf("while parsing actor from SPIFFE ID: %w", err)
 	}
-	identity, err := substratex509.ActorIdentityFromCertificate(leaf)
+	identity, err := substratex509.WorkerForActorIdentityFromCertificate(leaf)
 	if err != nil {
 		return resources.ActorRef{}, "", fmt.Errorf("actor certificate: %w", err)
 	}
@@ -407,7 +407,7 @@ func verifyActorCertificate(chain []*x509.Certificate, roots *x509.CertPool) (re
 		return ref, "", nil
 	}
 	if identity.Atespace != ref.Atespace || identity.ActorName != ref.Name {
-		return resources.ActorRef{}, "", fmt.Errorf("actor certificate's ActorIdentity extension names %s/%s, its SPIFFE ID %s", identity.Atespace, identity.ActorName, ref)
+		return resources.ActorRef{}, "", fmt.Errorf("actor certificate's WorkerForActorIdentity extension names %s/%s, its SPIFFE ID %s", identity.Atespace, identity.ActorName, ref)
 	}
 	return ref, identity.ActorUid, nil
 }

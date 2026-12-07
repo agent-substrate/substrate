@@ -65,22 +65,22 @@ func mintCertWithExtension(t *testing.T, value []byte) *x509.Certificate {
 }
 
 // mintCertWithActorExtension mints a certificate carrying a single
-// ActorIdentity extension with the given raw value, bypassing the validation in
-// AddActorIdentityToCertificate.
+// WorkerForActorIdentity extension with the given raw value, bypassing the validation in
+// AddWorkerForActorIdentityToCertificate.
 func mintCertWithActorExtension(t *testing.T, value []byte) *x509.Certificate {
 	t.Helper()
 	return mintCert(t, &x509.Certificate{
 		ExtraExtensions: []pkix.Extension{
-			{Id: testActorIdentityOID, Value: value},
+			{Id: testWorkerForActorIdentityOID, Value: value},
 		},
 	})
 }
 
-// testPodIdentityOID and testActorIdentityOID spell out the intended extension
+// testPodIdentityOID and testWorkerForActorIdentityOID spell out the intended extension
 // OIDs to prevent accidental modification to the values.
 var (
-	testPodIdentityOID   = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 12, 1}
-	testActorIdentityOID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 12, 2}
+	testPodIdentityOID            = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 12, 1}
+	testWorkerForActorIdentityOID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 11129, 2, 12, 2}
 )
 
 func TestPodIdentityFromCertificate(t *testing.T) {
@@ -217,10 +217,10 @@ func TestAddPodIdentityToCertificateEmptyField(t *testing.T) {
 	}
 }
 
-func TestActorIdentityFromCertificate(t *testing.T) {
-	// fullActorIdentity has every field populated, as required by
-	// AddActorIdentityToCertificate. Cases that mutate it copy it first.
-	fullActorIdentity := ActorIdentity{
+func TestWorkerForActorIdentityFromCertificate(t *testing.T) {
+	// fullWorkerForActorIdentity has every field populated, as required by
+	// AddWorkerForActorIdentityToCertificate. Cases that mutate it copy it first.
+	fullWorkerForActorIdentity := WorkerForActorIdentity{
 		Atespace:  "team-a",
 		ActorName: "researcher",
 		ActorUid:  "actor-uid",
@@ -228,19 +228,19 @@ func TestActorIdentityFromCertificate(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		cert    func(t *testing.T) *x509.Certificate
-		want    *ActorIdentity
+		want    *WorkerForActorIdentity
 		wantErr string // substring of the expected error; "" means no error
 	}{
 		{
 			name: "RoundTrip",
 			cert: func(t *testing.T) *x509.Certificate {
 				template := &x509.Certificate{}
-				if err := AddActorIdentityToCertificate(&fullActorIdentity, template); err != nil {
-					t.Fatalf("AddActorIdentityToCertificate: %v", err)
+				if err := AddWorkerForActorIdentityToCertificate(&fullWorkerForActorIdentity, template); err != nil {
+					t.Fatalf("AddWorkerForActorIdentityToCertificate: %v", err)
 				}
 				return mintCert(t, template)
 			},
-			want: &fullActorIdentity,
+			want: &fullWorkerForActorIdentity,
 		},
 		{
 			name: "Absent",
@@ -251,7 +251,7 @@ func TestActorIdentityFromCertificate(t *testing.T) {
 		},
 		{
 			// A PodIdentity extension must not be mistaken for an
-			// ActorIdentity one; the two extensions carry different OIDs.
+			// WorkerForActorIdentity one; the two extensions carry different OIDs.
 			name: "PodIdentityOnly",
 			cert: func(t *testing.T) *x509.Certificate {
 				template := &x509.Certificate{}
@@ -275,23 +275,23 @@ func TestActorIdentityFromCertificate(t *testing.T) {
 			cert: func(t *testing.T) *x509.Certificate {
 				// Go's x509 parser rejects certificates with duplicate
 				// extensions, so a duplicate can only reach
-				// ActorIdentityFromCertificate via a Certificate constructed
+				// WorkerForActorIdentityFromCertificate via a Certificate constructed
 				// by other means. Build one directly.
-				ext := pkix.Extension{Id: testActorIdentityOID, Value: []byte(`{"ActorUid":"actor-uid"}`)}
+				ext := pkix.Extension{Id: testWorkerForActorIdentityOID, Value: []byte(`{"ActorUid":"actor-uid"}`)}
 				return &x509.Certificate{Extensions: []pkix.Extension{ext, ext}}
 			},
-			wantErr: "multiple ActorIdentity extensions",
+			wantErr: "multiple WorkerForActorIdentity extensions",
 		},
 		{
 			name: "EmptyField",
 			cert: func(t *testing.T) *x509.Certificate {
-				actor := ActorIdentity{
+				actor := WorkerForActorIdentity{
 					Atespace:  "team-a",
 					ActorName: "researcher",
 				}
 				value, err := json.Marshal(actor)
 				if err != nil {
-					t.Fatalf("marshaling ActorIdentity: %v", err)
+					t.Fatalf("marshaling WorkerForActorIdentity: %v", err)
 				}
 				return mintCertWithActorExtension(t, value)
 			},
@@ -307,47 +307,47 @@ func TestActorIdentityFromCertificate(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got, err := ActorIdentityFromCertificate(tc.cert(t))
+			got, err := WorkerForActorIdentityFromCertificate(tc.cert(t))
 			if tc.wantErr != "" {
 				if err == nil {
-					t.Fatalf("ActorIdentityFromCertificate succeeded, want error containing %q", tc.wantErr)
+					t.Fatalf("WorkerForActorIdentityFromCertificate succeeded, want error containing %q", tc.wantErr)
 				}
 				if !strings.Contains(err.Error(), tc.wantErr) {
-					t.Errorf("ActorIdentityFromCertificate error = %q, want it to contain %q", err, tc.wantErr)
+					t.Errorf("WorkerForActorIdentityFromCertificate error = %q, want it to contain %q", err, tc.wantErr)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("ActorIdentityFromCertificate: %v", err)
+				t.Fatalf("WorkerForActorIdentityFromCertificate: %v", err)
 			}
 			if !reflect.DeepEqual(got, tc.want) {
-				t.Errorf("ActorIdentityFromCertificate = %+v, want %+v", got, tc.want)
+				t.Errorf("WorkerForActorIdentityFromCertificate = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
 }
 
-func TestAddActorIdentityToCertificateEmptyField(t *testing.T) {
+func TestAddWorkerForActorIdentityToCertificateEmptyField(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		mutate func(*ActorIdentity)
+		mutate func(*WorkerForActorIdentity)
 	}{
-		{"Atespace", func(a *ActorIdentity) { a.Atespace = "" }},
-		{"ActorName", func(a *ActorIdentity) { a.ActorName = "" }},
-		{"ActorUid", func(a *ActorIdentity) { a.ActorUid = "" }},
+		{"Atespace", func(a *WorkerForActorIdentity) { a.Atespace = "" }},
+		{"ActorName", func(a *WorkerForActorIdentity) { a.ActorName = "" }},
+		{"ActorUid", func(a *WorkerForActorIdentity) { a.ActorUid = "" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			actor := ActorIdentity{
+			actor := WorkerForActorIdentity{
 				Atespace:  "team-a",
 				ActorName: "researcher",
 				ActorUid:  "actor-uid",
 			}
 			tc.mutate(&actor)
-			err := AddActorIdentityToCertificate(&actor, &x509.Certificate{})
+			err := AddWorkerForActorIdentityToCertificate(&actor, &x509.Certificate{})
 			if err == nil {
-				t.Fatalf("AddActorIdentityToCertificate succeeded, want error for empty %s", tc.name)
+				t.Fatalf("AddWorkerForActorIdentityToCertificate succeeded, want error for empty %s", tc.name)
 			}
 			if !strings.Contains(err.Error(), tc.name) {
 				t.Errorf("error %q does not name the empty field %s", err, tc.name)
@@ -368,7 +368,7 @@ func TestExtensionValueIsJSON(t *testing.T) {
 		NodeName:           "node-1",
 		NodeUID:            "node-uid",
 	}
-	actor := ActorIdentity{
+	actor := WorkerForActorIdentity{
 		Atespace:  "team-a",
 		ActorName: "researcher",
 		ActorUid:  "actor-uid",
@@ -377,8 +377,8 @@ func TestExtensionValueIsJSON(t *testing.T) {
 	if err := AddPodIdentityToCertificate(&pod, template); err != nil {
 		t.Fatalf("AddPodIdentityToCertificate: %v", err)
 	}
-	if err := AddActorIdentityToCertificate(&actor, template); err != nil {
-		t.Fatalf("AddActorIdentityToCertificate: %v", err)
+	if err := AddWorkerForActorIdentityToCertificate(&actor, template); err != nil {
+		t.Fatalf("AddWorkerForActorIdentityToCertificate: %v", err)
 	}
 	cert := mintCert(t, template)
 
@@ -387,7 +387,7 @@ func TestExtensionValueIsJSON(t *testing.T) {
 		oid  asn1.ObjectIdentifier
 	}{
 		{"PodIdentity", testPodIdentityOID},
-		{"ActorIdentity", testActorIdentityOID},
+		{"WorkerForActorIdentity", testWorkerForActorIdentityOID},
 	} {
 		found := false
 		for _, ext := range cert.Extensions {
