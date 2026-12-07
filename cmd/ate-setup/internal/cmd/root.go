@@ -70,6 +70,11 @@ const recordAnnotation = "record"
 // client, so it runs on a host with no kubeconfig.
 const clusterAnnotation = "cluster"
 
+// reportAnnotation says whether the root prints the resolved configuration.
+// Commands whose stdout is their result opt out so machine-readable output
+// remains a single document.
+const reportAnnotation = "report"
+
 // nearestAnnotation returns the value of key on cmd or its nearest ancestor
 // that carries it.
 func nearestAnnotation(cmd *cobra.Command, key string) (string, bool) {
@@ -92,6 +97,11 @@ func recordsRun(cmd *cobra.Command) bool {
 // marked otherwise.
 func needsCluster(cmd *cobra.Command) bool {
 	v, _ := nearestAnnotation(cmd, clusterAnnotation)
+	return v != "no"
+}
+
+func reportsConfig(cmd *cobra.Command) bool {
+	v, _ := nearestAnnotation(cmd, reportAnnotation)
 	return v != "no"
 }
 
@@ -139,7 +149,9 @@ is present (skipped for --kind, and by NO_DEV_ENV=1).`,
 
 		// Reported before the cluster is touched, so the settings are on
 		// screen even when connecting fails.
-		runResolved.Report(log.Writer(), config.ReportOptions{OmitDefaults: noReportDefaults})
+		if reportsConfig(cmd) {
+			runResolved.Report(log.Writer(), config.ReportOptions{OmitDefaults: noReportDefaults})
+		}
 		if isDeployCommand(cmd) && recordsRun(cmd) {
 			if err := checkDeployUpgrade(cfg); err != nil {
 				return err
