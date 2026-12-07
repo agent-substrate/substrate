@@ -324,11 +324,7 @@ func waitForQuery(t *testing.T, s *Persistence, query string, pid uint32) {
 	}
 }
 
-// TestCleanupExpiredLeases_UsesExpiresAtIndex guards the plan of
-// cleanupExpiredLeasesQuery: statement_timestamp() keeps the predicate
-// indexable on leases_expires_at_idx, ORDER BY expires_at avoids an inner
-// Seq Scan when expired rows exceed leaseCleanupBatch, and ctid = ANY(ARRAY(...))
-// executes the outer DELETE as a Tid Scan instead of HashAggregate + Seq Scan.
+// TestCleanupExpiredLeases_UsesExpiresAtIndex guards cleanupExpiredLeasesQuery's query plan.
 func TestCleanupExpiredLeases_UsesExpiresAtIndex(t *testing.T) {
 	s := setupPostgresPersistence(t)
 	ctx := context.Background()
@@ -347,13 +343,7 @@ func TestCleanupExpiredLeases_UsesExpiresAtIndex(t *testing.T) {
 		t.Fatalf("analyzing leases: %v", err)
 	}
 
-	tx, err := s.pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("beginning explain tx: %v", err)
-	}
-	defer tx.Rollback(ctx) //nolint:errcheck // explain-only transaction
-
-	rows, err := tx.Query(ctx, "EXPLAIN "+cleanupExpiredLeasesQuery, leaseCleanupBatch)
+	rows, err := s.pool.Query(ctx, "EXPLAIN "+cleanupExpiredLeasesQuery, leaseCleanupBatch)
 	if err != nil {
 		t.Fatalf("explaining cleanupExpiredLeasesQuery: %v", err)
 	}
