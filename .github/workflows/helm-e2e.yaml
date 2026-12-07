@@ -76,9 +76,9 @@ jobs:
       IMAGE_TAG: ci
       VALUES_OVERLAY: hack/e2e-chart-values
       E2E_ATENET_DATAPLANE: ${{ matrix.dataplane }}
-      # install-charts-kind.sh sets these preview gates in both releases, and
-      # the test steps pass them to the suites, so tests of a disabled gate
-      # skip themselves.
+      # install-charts-kind.sh sets these preview gates in the
+      # substrate-apiserver and substrate releases, and the test steps pass them
+      # to the suites, so tests of a disabled gate skip themselves.
       ATE_PREVIEW: ${{ matrix.preview == 'on' && 'ALL' || '' }}
       ARTIFACTS: ${{ github.workspace }}/_artifacts
       # Read the envoy-dataplane build cache that pr-workflow writes on main.

@@ -19,12 +19,10 @@ templates:
 - atenet-router-agw.yaml
 - atenet-egress-agw.yaml
 release:
-  name: custom-dataplane
+  name: custom
   namespace: custom-system
-# The gateways take their names from the substrate release. atenetDataPlane is
-# required. Tests of agentgateway set it themselves.
+# atenetDataPlane is required. Tests of agentgateway set it themselves.
 set:
-  substrateReleaseName: custom
   atenetDataPlane: envoy
 tests:
 - it: renders only envoy when selected

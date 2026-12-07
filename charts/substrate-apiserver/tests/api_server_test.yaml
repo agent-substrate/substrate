@@ -1,0 +1,145 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: API server
+templates:
+- ate-api-server.yaml
+- ate-api-server-envvars.yaml
+- ate-api-config.yaml
+release:
+  name: custom-apiserver
+  namespace: custom-system
+# Object names follow the substrate release. The render requires a snapshot
+# location.
+set:
+  substrateReleaseName: custom
+  ateApi.snapshotLocation: gs://snapshots/
+tests:
+- it: probes the API health listener and resolves component identities
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].ports
+      content:
+        name: health
+        containerPort: 9091
+  - equal:
+      path: spec.template.spec.containers[0].readinessProbe.httpGet.port
+      value: health
+  - equal:
+      path: spec.template.spec.containers[0].startupProbe.httpGet.port
+      value: health
+  - equal:
+      path: spec.template.spec.containers[0].livenessProbe.httpGet.port
+      value: health
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --controller-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-ate-controller
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --egress-gateway-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-egress
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --ingress-router-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-router
+- it: supplies the required API config and bootstraps the release client
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --config-file=/run/apiconfig.ate.dev/apiconfig.textproto
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --authz-bootstrap-owners=system:serviceaccount:custom-system:custom-ate-client
+  - contains:
+      path: spec.template.spec.containers[0].volumeMounts
+      content:
+        name: api-config
+        mountPath: /run/apiconfig.ate.dev
+        readOnly: true
+  - contains:
+      path: spec.template.spec.volumes
+      content:
+        name: api-config
+        configMap:
+          name: custom-ate-api-config
+- it: configures operator ownership
+  template: ate-api-server.yaml
+  set:
+    ateApi.authorization.bootstrapOwners:
+    - system:serviceaccount:operators:admin
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --authz-bootstrap-owners=system:serviceaccount:operators:admin
+- it: configures API logging in textproto
+  template: ate-api-config.yaml
+  set:
+    ateApi.logLevel: debug
+  asserts:
+  - equal:
+      path: metadata.name
+      value: custom-ate-api-config
+  - equal:
+      path: data["apiconfig.textproto"]
+      value: |
+        logging: { level: "debug" }
+- it: rejects an invalid API log level
+  template: ate-api-config.yaml
+  set:
+    ateApi.logLevel: verbose
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.logLevel must be debug, info, warn, or error
+- it: limits API configuration reads to pools and CSI drivers
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: ClusterRole
+  asserts:
+  - equal:
+      path: rules[2]
+      value:
+        apiGroups: [ate.dev]
+        resources: [workerpools, csidriverconfigs]
+        verbs: [get, watch, list]
+
+- it: sends actors to the egress gateway of the release by default
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --default-egress-gateway-address=custom-atenet-egress.custom-system.svc:443
+- it: sends actors to another egress gateway
+  template: ate-api-server.yaml
+  set:
+    ateApi.defaultEgressGatewayAddress: pep.security.svc:8443
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --default-egress-gateway-address=pep.security.svc:8443

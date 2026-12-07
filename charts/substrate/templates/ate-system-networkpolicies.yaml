@@ -26,10 +26,11 @@
 # Policies only take effect on a cluster whose network plugin enforces them
 # (GKE Dataplane V2, Calico, Cilium, kindnet, ...).
 #
-# The substrate-dataplane chart has the policies of atelet, the router and the
-# egress gateway, so that each ships with the component it admits. The
-# substrate-dataplane release installs before this one, so the default deny
-# never lands without them. A policy whose pods do not exist selects nothing.
+# The substrate-apiserver chart has the policies of ate-api-server, the
+# bundled postgres and ate-idp-server, so that each ships with the component it
+# admits. The substrate-apiserver release installs before this one, so the
+# default deny never lands without them. A policy whose pods do not exist
+# selects nothing.
 #
 # Ports are named rather than numbered where the workloads name them, so the
 # policy follows the ports exposed by the chart workloads.
@@ -43,62 +44,18 @@ spec:
   policyTypes:
   - Ingress
 ---
-# The Substrate API. Admits control plane components and pods in namespaces
-# labeled ate.dev/api-access=true (e.g. benchmarks, dashboards). Worker pods
-# (ate.dev/worker-pool) are excluded. Requests are still authenticated and
-# authorized by ate-api-server; this restricts network-level ingress.
+# atelet's gRPC port is called only by ate-api-server, which dials the atelet
+# pod IP. Worker pods talk to atelet over its node-local Unix socket, not this
+# port.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+  name: {{ include "substrate.fullname" (list "atelet" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   podSelector:
     matchLabels:
-      app: ate-api-server
-  policyTypes:
-  - Ingress
-  ingress:
-  - from:
-    - podSelector:
-        matchExpressions:
-        - key: app
-          operator: In
-          values:
-          - ate-controller
-          - atelet
-          - atenet-egress
-          - atenet-router
-    - namespaceSelector:
-        matchLabels:
-          ate.dev/api-access: "true"
-      podSelector:
-        matchExpressions:
-        - key: ate.dev/worker-pool
-          operator: DoesNotExist
-    ports:
-    - protocol: TCP
-      port: 443
-  - from:
-    - podSelector:
-        matchLabels:
-          app: atelet
-    ports:
-    - protocol: TCP
-      port: exchange
----
-# The bundled postgres is reached only by ate-api-server. The installer runs
-# psql through `kubectl exec`, and the probes are exec probes, so neither needs
-# network access.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "substrate.fullname" (list "postgres" .) }}
-  namespace: {{ .Release.Namespace }}
-spec:
-  podSelector:
-    matchLabels:
-      app: postgres
+      app: atelet
   policyTypes:
   - Ingress
   ingress:
@@ -108,7 +65,65 @@ spec:
           app: ate-api-server
     ports:
     - protocol: TCP
-      port: postgres
+      port: grpc
+{{- if .Values.atenetRouter.enabled }}
+---
+# The router's data ports carry every request to an actor, from pods in any
+# namespace and from load balancers and Gateways outside the cluster, so they
+# admit any source. What can actually reach them is decided by the Service
+# type (ClusterIP by default), any Gateway or LoadBalancer in front of the
+# router, and the cluster's firewall rules; the router itself checks the target
+# actor of every request. The plain http and connect ports exist only on the
+# agentgateway router, so the policy admits nothing on them with envoy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "substrate.fullname" (list "atenet-router" .) }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: atenet-router
+  policyTypes:
+  - Ingress
+  ingress:
+  - ports:
+    - protocol: TCP
+      port: http
+    - protocol: TCP
+      port: connect
+    - protocol: TCP
+      port: https
+    - protocol: TCP
+      port: connect-tls
+{{- end }}
+{{- if .Values.atenetEgress.enabled }}
+---
+# The egress gateway is reached by atunnel in worker pods, which the
+# WorkerPool controller labels ate.dev/worker-pool, in whatever namespace the
+# WorkerPool lives in.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: atenet-egress
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - namespaceSelector: {}
+      podSelector:
+        matchExpressions:
+        - key: ate.dev/worker-pool
+          operator: Exists
+    ports:
+    - protocol: TCP
+      port: https
+{{- end }}
 ---
 # Metrics and health endpoints. Kubelet probes come from the node and scrapers
 # run in whatever namespace the monitoring stack uses (GKE Managed Prometheus,
@@ -151,23 +166,3 @@ spec:
       port: stats
     - protocol: TCP
       port: readiness
----
-# ate-idp-server serves the actor JWT discovery document and key set. Relying
-# parties fetch them from pods in any namespace and, through an Ingress or a
-# load balancer, from outside the cluster. Both documents are public, so the
-# port admits any source.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "substrate.fullname" (list "ate-idp-server" .) }}
-  namespace: {{ .Release.Namespace }}
-spec:
-  podSelector:
-    matchLabels:
-      app: ate-idp-server
-  policyTypes:
-  - Ingress
-  ingress:
-  - ports:
-    - protocol: TCP
-      port: https

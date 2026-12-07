@@ -16,12 +16,14 @@ suite: Actor JWT discovery
 templates:
 - ate-idp-server.yaml
 - ate-api-server-envvars.yaml
-- ate-system-networkpolicies.yaml
+- networkpolicies.yaml
 release:
-  name: custom
+  name: custom-apiserver
   namespace: custom-system
-# The render requires a snapshot location.
+# Object names follow the substrate release. The render requires a snapshot
+# location.
 set:
+  substrateReleaseName: custom
   ateApi.snapshotLocation: gs://snapshots/
 tests:
 - it: serves discovery with the API signing pool and a service certificate
@@ -127,7 +129,7 @@ tests:
       path: spec.template.spec.containers[0].args
       content: --issuer=https://actors.example
 - it: admits public HTTPS discovery through the default ingress deny
-  template: ate-system-networkpolicies.yaml
+  template: networkpolicies.yaml
   documentSelector:
     path: metadata.name
     value: custom-ate-idp-server

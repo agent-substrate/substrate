@@ -1,0 +1,10 @@
+substrate-apiserver {{ .Chart.AppVersion }} installed with mTLS and PostgreSQL
+
+REQUIRED Kubernetes feature gates:
+  - ClusterTrustBundle
+  - ClusterTrustBundleProjection
+  - PodCertificateRequest
+The certificates.k8s.io/v1beta1 API must also be enabled.
+
+Install the substrate chart next, in the same namespace. Its release name must
+be {{ .Values.substrateReleaseName | quote }}, the value of substrateReleaseName.

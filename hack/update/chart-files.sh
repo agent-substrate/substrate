@@ -21,7 +21,7 @@
 # - the generated controller Role, into charts/substrate/templates, with a
 #   release-aware name and namespace.
 # - the data of the envoy router and egress gateway ConfigMaps, into
-#   charts/substrate-dataplane/files.
+#   charts/substrate/files.
 # - the microVM SandboxConfig template, into charts/substrate/files.
 
 set -o errexit -o nounset -o pipefail
@@ -80,9 +80,9 @@ write() {
   } > "$2"
 }
 
-write manifests/ate-install/atenet-router.yaml charts/substrate-dataplane/files/atenet-router-envoy-config.yaml
+write manifests/ate-install/atenet-router.yaml charts/substrate/files/atenet-router-envoy-config.yaml
 # The chart template writes the SDS resource of the upstream roots, which
 # atenetEgress.upstreamCABundle changes.
-write manifests/ate-install/atenet-egress.yaml charts/substrate-dataplane/files/atenet-egress-envoy-config.yaml \
+write manifests/ate-install/atenet-egress.yaml charts/substrate/files/atenet-egress-envoy-config.yaml \
   sds-egress-upstream-validation.yaml
 cp manifests/ate-install/sandboxconfig-microvm.yaml.tmpl charts/substrate/files/sandboxconfig-microvm.yaml.tmpl

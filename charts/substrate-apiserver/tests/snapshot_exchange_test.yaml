@@ -16,12 +16,14 @@ suite: Snapshot storage and credential exchange
 templates:
 - ate-api-server.yaml
 - ate-api-server-envvars.yaml
-- ate-system-networkpolicies.yaml
-- ate-controller.yaml
+- networkpolicies.yaml
 release:
-  name: custom
+  name: custom-apiserver
   namespace: custom-system
+# Object names follow the substrate release. The render requires a snapshot
+# location.
 set:
+  substrateReleaseName: custom
   ateApi.snapshotLocation: gs://snapshots/
 tests:
 - it: uses the snapshot location
@@ -156,7 +158,7 @@ tests:
         port: 8445
         targetPort: exchange
 - it: admits only atelet to the credential exchange
-  template: ate-system-networkpolicies.yaml
+  template: networkpolicies.yaml
   documentSelector:
     path: metadata.name
     value: custom-ate-api-server
@@ -171,41 +173,6 @@ tests:
         ports:
         - protocol: TCP
           port: exchange
-- it: enables worker logs independently of control plane exporter settings
-  template: ate-controller.yaml
-  documentSelector:
-    path: kind
-    value: Deployment
-  set:
-    otel.endpoint: http://collector:4317
-    otel.metrics.enabled: false
-  asserts:
-  - contains:
-      path: spec.template.spec.containers[0].env
-      content:
-        name: ATE_WORKER_OTEL_LOGS_EXPORTER
-        value: otlp
-  - contains:
-      path: spec.template.spec.containers[0].env
-      content:
-        name: ATE_WORKER_OTEL_TRACES_EXPORTER
-        value: otlp
-  - contains:
-      path: spec.template.spec.containers[0].env
-      content:
-        name: ATE_WORKER_OTEL_METRICS_EXPORTER
-        value: none
-- it: leaves worker telemetry off without a configured endpoint
-  template: ate-controller.yaml
-  documentSelector:
-    path: kind
-    value: Deployment
-  asserts:
-  - contains:
-      path: spec.template.spec.containers[0].env
-      content:
-        name: ATE_WORKER_OTEL_LOGS_EXPORTER
-        value: none
 - it: annotates the API server ServiceAccount for workload identity
   template: ate-api-server.yaml
   documentSelector:

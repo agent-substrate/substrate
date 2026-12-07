@@ -16,10 +16,8 @@ suite: atelet
 templates:
 - atelet.yaml
 release:
-  name: custom-atelet
+  name: custom
   namespace: custom-system
-set:
-  substrateReleaseName: custom
 tests:
 - it: lets atelet watch the configs and pools of its workers
   template: atelet.yaml

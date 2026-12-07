@@ -12,46 +12,45 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-suite: NetworkPolicies
+suite: Data plane NetworkPolicies
 templates:
-- networkpolicies.yaml
+- ate-system-networkpolicies.yaml
 release:
-  name: custom-dataplane
+  name: custom
   namespace: custom-system
 set:
-  substrateReleaseName: custom
   atenetDataPlane: envoy
 tests:
 - it: admits the traffic of atelet and both gateways
   asserts:
   - hasDocuments:
-      count: 3
+      count: 5
   - equal:
       path: metadata.name
       value: custom-atelet
-    documentIndex: 0
+    documentIndex: 1
   - equal:
       path: metadata.namespace
       value: custom-system
-    documentIndex: 0
-  - equal:
-      path: metadata.name
-      value: custom-atenet-router
     documentIndex: 1
   - equal:
       path: metadata.name
-      value: custom-atenet-egress
+      value: custom-atenet-router
     documentIndex: 2
+  - equal:
+      path: metadata.name
+      value: custom-atenet-egress
+    documentIndex: 3
 - it: leaves out the policy of a disabled gateway
   set:
     atenetRouter.enabled: false
   asserts:
   - hasDocuments:
-      count: 2
+      count: 4
   - equal:
       path: metadata.name
       value: custom-atenet-egress
-    documentIndex: 1
+    documentIndex: 2
 - it: keeps the atelet policy when both gateways are disabled
   set:
     atenetDataPlane: null
@@ -59,7 +58,8 @@ tests:
     atenetEgress.enabled: false
   asserts:
   - hasDocuments:
-      count: 1
+      count: 3
   - equal:
       path: metadata.name
       value: custom-atelet
+    documentIndex: 1

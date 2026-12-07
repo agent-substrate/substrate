@@ -12,11 +12,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-suite: Pod labels and annotations
+suite: atelet pod labels and annotations
 templates:
 - atelet.yaml
 release:
-  name: substrate-dataplane
+  name: substrate
   namespace: ate-system
 set:
   podLabels:

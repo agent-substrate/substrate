@@ -1,6 +1,6 @@
 # substrate-base
 
-Install this chart once per cluster, before the `substrate-dataplane` and
+Install this chart once per cluster, before the `substrate-apiserver` and
 `substrate` releases. It installs the Agent Substrate CRDs and the certificate
 controller.
 
@@ -34,7 +34,7 @@ name. A cluster has one release of this chart: it owns the CRDs, and the
 controller signs for cluster-wide signer names.
 
 Then prepare the application authentication resources, and install the
-`substrate-dataplane` and `substrate` charts. The controller's namespace is the Helm release namespace;
+`substrate-apiserver` and `substrate` charts. The controller's namespace is the Helm release namespace;
 if selecting another namespace, provision all CA-pool Secrets there.
 
 Set `postgresClientNamespace` to the namespace containing the Substrate API

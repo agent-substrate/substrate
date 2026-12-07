@@ -34,19 +34,6 @@ Usage:
 {{- end -}}
 {{- end -}}
 
-{{/* The API signs actor JWTs with the issuer served by the discovery endpoint. */}}
-{{- define "substrate.actorJWTIssuer" -}}
-{{- .Values.ateApi.actorJWTIssuer | default (printf "https://%s.%s.svc" (include "substrate.fullname" (list "idp" .)) .Release.Namespace) -}}
-{{- end -}}
-
-{{- define "substrate.postgres.readWriteSecretName" -}}
-{{- .Values.postgres.readWriteConnectionStringSecretRef.name -}}
-{{- end -}}
-
-{{- define "substrate.postgres.ownerSecretName" -}}
-{{- .Values.postgres.ownerConnectionStringSecretRef.name -}}
-{{- end -}}
-
 {{/*
 OTLP endpoint a signal exports to: otel.endpoint, or empty when the signal is
 disabled or otel.endpoint is empty.
@@ -213,7 +200,6 @@ definition so the fallback cannot drift between pods.
 {{- ((.Values.global).imagePullPolicy) | default "IfNotPresent" -}}
 {{- end -}}
 
-
 {{/*
 The labels of a pod template: the app selector label, the chart-wide
 podLabels, and the component's own labels, which win over podLabels. Neither
@@ -247,4 +233,81 @@ Usage:
 {{- with mergeOverwrite (deepCopy (index . 0)) (deepCopy ($ctx.Values.podAnnotations | default dict)) -}}
 {{- toYaml . -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The data plane of the router and the egress gateway, envoy or agentgateway.
+Fails the render on any other value.
+*/}}
+{{- define "substrate.atenetDataPlane" -}}
+{{- if not (has .Values.atenetDataPlane (list "envoy" "agentgateway")) -}}
+{{- fail "atenetDataPlane is required: set envoy or agentgateway" -}}
+{{- end -}}
+{{- .Values.atenetDataPlane -}}
+{{- end -}}
+
+{{/*
+The egress gateway's credential providers as a JSON list of {name, address,
+cacheTtl}: the bundled k8s.io provider when credentialProvider.enabled, then
+atenetEgress.extraCredentialProviders, validated.
+*/}}
+{{- define "substrate.credentialProviderList" -}}
+{{- $providers := list -}}
+{{- if .Values.credentialProvider.enabled -}}
+{{- $providers = append $providers (dict "name" "k8s.io" "address" (printf "%s.%s.svc:50051" (include "substrate.fullname" (list "k8s-credential-provider" .)) .Release.Namespace)) -}}
+{{- end -}}
+{{- $seen := dict -}}
+{{- range .Values.atenetEgress.extraCredentialProviders -}}
+{{- if not .name -}}
+{{- fail "atenetEgress.extraCredentialProviders: each provider needs a name" -}}
+{{- end -}}
+{{- $unknown := omit . "name" "address" "cacheTtl" -}}
+{{- if $unknown -}}
+{{- fail (printf "atenetEgress.extraCredentialProviders: %s has unknown keys %s; allowed keys are name, address and cacheTtl" .name (keys $unknown | sortAlpha | join ", ")) -}}
+{{- end -}}
+{{- if eq .name "k8s.io" -}}
+{{- fail "atenetEgress.extraCredentialProviders: k8s.io is the bundled provider; set credentialProvider.enabled instead" -}}
+{{- end -}}
+{{- if hasKey $seen .name -}}
+{{- fail (printf "atenetEgress.extraCredentialProviders: duplicate name %q" .name) -}}
+{{- end -}}
+{{- if not (regexMatch "^[^:]+:[0-9]+$" (.address | default "")) -}}
+{{- fail (printf "atenetEgress.extraCredentialProviders: %s needs an address as host:port" .name) -}}
+{{- end -}}
+{{- if and (hasKey . "cacheTtl") (not (regexMatch "^([0-9]+(ns|us|ms|s|m|h))+$" (toString .cacheTtl))) -}}
+{{- fail (printf "atenetEgress.extraCredentialProviders: %s needs cacheTtl in whole ns, us, ms, s, m or h, like 30s or 0s" .name) -}}
+{{- end -}}
+{{- $_ := set $seen .name true -}}
+{{- if and (hasKey . "cacheTtl") (ne $.Values.atenetDataPlane "agentgateway") -}}
+{{- fail (printf "atenetEgress.extraCredentialProviders: %s sets cacheTtl, which only atenetDataPlane=agentgateway supports" .name) -}}
+{{- end -}}
+{{- $providers = append $providers (pick . "name" "address" "cacheTtl") -}}
+{{- end -}}
+{{- toJson $providers -}}
+{{- end -}}
+
+{{/*
+The agentgateway egress gateway's credentialProviders. Renders nothing when
+there are none, so every injection fails closed.
+*/}}
+{{- define "substrate.credentialProviders" -}}
+{{- $providers := include "substrate.credentialProviderList" . | fromJsonArray -}}
+{{- if $providers -}}
+credentialProviders:
+{{- range $providers }}
+- uriAuthority: {{ .name | quote }}
+  {{- if hasKey . "cacheTtl" }}
+  cacheTtl: {{ .cacheTtl | quote }}
+  {{- end }}
+  target:
+    host: {{ .address | quote }}
+    policies:
+      backendTLS:
+        # The name on the provider's serving certificate: the address host.
+        hostname: {{ regexReplaceAll ":[^:]*$" .address "" | quote }}
+        cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+        key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+        root: /run/servicedns-ca/trust-bundle.pem
+{{- end }}
+{{- end }}
 {{- end -}}

@@ -17,28 +17,15 @@
 # The chart requires ClusterTrustBundle, ClusterTrustBundleProjection,
 # PodCertificateRequest, and the certificates.k8s.io/v1beta1 API.
 
-# Preview gates for every substrate component in this release, such as the API
-# server and the controller. Set the same gates in the substrate-dataplane
-# release. ALL enables every gate.
+# Preview gates for every substrate component in this release, such as the
+# controller, atelet and the gateways. Set the same gates in the
+# substrate-apiserver release. ALL enables every gate.
 # ExternalVolumes is required for external volume APIs and mounts.
 preview: []
 
-postgres:
-  # Project database login certificates only when the connection strings use them.
-  clientCertificates:
-    enabled: false
-  # Read the read/write connection string from a pre-created Secret.
-  readWriteConnectionStringSecretRef:
-    name: substrate-postgres-readwrite
-    key: readWriteConnectionString
-  # Read the owner connection string from a pre-created Secret.
-  ownerConnectionStringSecretRef:
-    name: substrate-postgres-owner
-    key: ownerConnectionString
-  # Roles assumed on each connection. Use distinct roles for installs sharing a database.
-  readWriteRole: substrate_readwrite
-  ownerRole: substrate_owner
-  schema: substrate
+# Data plane of the router and the egress gateway: envoy or agentgateway.
+# Required unless both gateways are disabled.
+atenetDataPlane: ""
 
 # The class-default SandboxConfigs, which WorkerPools of each sandbox class
 # use unless they name another SandboxConfig.
@@ -53,71 +40,95 @@ sandboxConfigs:
     enabled: false
     assetBucket: ""
 
-# The object-store plugin, a sidecar of the API server. The chart does not
-# model the object store: configure it through the plugin's environment. Set
-# the same credentialsSecret and extraEnv in the substrate-dataplane release.
-objectStorePlugin:
-  # Image of the plugin, as a full reference. Empty uses the in-tree
-  # objectstore-plugin component image. global.imageRegistry replaces the
-  # registry of the reference. Another plugin also needs its own args and
-  # startupProbe.
-  image: ""
-  # Secret whose keys the plugin gets as environment variables, such as
-  # AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Empty adds none.
-  credentialsSecret: ""
-  # Environment of the plugin. ATE_STORAGE_BACKEND selects the store: gcs, the
-  # default, or s3. The S3 backend reads the AWS SDK settings, such as
-  # AWS_REGION, AWS_ENDPOINT_URL and AWS_S3_USE_PATH_STYLE.
-  extraEnv: []
-  # Required for GCS: the Google service account the exchange impersonates
-  # for actor-scoped snapshot transfers. Unused by S3.
-  transferServiceAccount: ""
-  # Volumes added to the pod, and mounts added to the plugin container.
-  extraVolumes: []
-  extraVolumeMounts: []
-  # The sidecar in the API server pods. It must serve the objectstore.v1
-  # ControlProvider API on /run/objectstore-plugin/control.sock.
-  control:
-    # Arguments of the plugin. Empty uses the in-tree plugin's arguments.
-    args: []
-    # Startup probe of the plugin. Empty uses the in-tree plugin's probe.
-    startupProbe: {}
-    resources: {}
-
-# Additional arguments appended to the ateapi defaults.
-ateApi:
-  # Cluster-wide snapshot URI, as gs://<bucket>/<prefix>. The S3 backend also
-  # uses gs:// URIs. Required unless the PerTemplateSnapshotLocation preview
-  # gate is enabled.
-  snapshotLocation: ""
-  # Annotations on the ate-api-server ServiceAccount, for workload identity
-  # such as EKS IAM roles for service accounts.
-  serviceAccount:
-    annotations: {}
-  # Labels added to the ate-api-server pods, for workload identity such as
-  # Azure Workload Identity. They win over the top-level podLabels.
-  podLabels: {}
-  logLevel: info
-  authorization:
-    # Empty defaults to the release's shared ate-client principal. Use explicit
-    # operator principals for shared installs; see docs/guides/authorization.md.
-    bootstrapOwners: []
-  # Defaults to the in-cluster IdP URL; set a stable issuer for external consumers.
-  actorJWTIssuer: ""
-  # Address (host:port) of the egress gateway that each actor's atunnel dials.
-  # Empty uses the egress gateway of the substrate-dataplane release.
-  defaultEgressGatewayAddress: ""
-  extraArgs: []
+# The router and the egress gateway read the same values for both data planes.
+# A value marked with one data plane is ignored by the other.
+atenetRouter:
+  # Deploy the router. Disabled, actors get no ingress through the router.
+  enabled: true
+  # mTLS client identities allowed to reach actors. Empty denies all ingress.
+  ingressAllowedSPIFFEIDs: []
+  # Maximum time the router holds a request while its actor resumes or waits
+  # for a worker with room. Then the request gets a retryable 503. With envoy,
+  # the router's drain timeout is this budget plus 15s, and the whole shutdown
+  # must fit in the pod's 60s termination grace period. Keep it at 15s or less
+  # with envoy.
+  requestParking:
+    budget: "5s"
+  # agentgateway only: timeout for each Substrate ingress API call, including
+  # actor resolution.
+  requestTimeout: "60s"
+  # The proxy container: agentgateway or Envoy.
   resources:
     requests:
       cpu: 100m
-      memory: 256Mi
+      memory: 128Mi
     limits:
       cpu: "2"
       memory: 1Gi
+  # envoy only: the atenet-router container, which serves Envoy its
+  # configuration and resolves actors.
+  atenet:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
 
-ateIdpServer:
-  resources: {}
+atenetEgress:
+  # Deploy the egress gateway. Disabled, actors still dial its address, so
+  # their TCP egress fails.
+  enabled: true
+  # Credential providers you deploy, added after the bundled k8s.io provider
+  # when credentialProvider.enabled. name is the host of the ate-secret:// URIs
+  # the provider serves, and address is the host:port the gateway dials over
+  # mTLS. The provider's serving certificate must chain to the servicedns CA
+  # and name the address host. Optional cacheTtl, for agentgateway only, sets
+  # how long the gateway reuses a fetched credential, 5m by default. A grant
+  # the provider revokes keeps working until then. 0s sends every request to
+  # the provider. With envoy, a cacheTtl fails the render.
+  extraCredentialProviders: []
+  # - name: vault.example.com
+  #   address: vault-provider.vault.svc:50051
+  #   cacheTtl: 30s
+  # envoy only: a ConfigMap key in the release namespace with a PEM bundle
+  # that replaces the roots the gateway trusts for HTTPS origins. The bundle
+  # replaces the public roots, so add them to it if origins need them. A
+  # change to the ConfigMap reloads without a restart. Empty keeps the roots
+  # of the image. With agentgateway, a configMap fails the render.
+  upstreamCABundle:
+    configMap: ""
+    key: ca.crt
+  # agentgateway only: the RUST_LOG filter of the proxy, such as debug or
+  # info,agentgateway=debug.
+  logLevel: info
+  # The proxy container: agentgateway or Envoy.
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+  # envoy only: the atenet ext-proc container, which authorizes actors and
+  # injects credentials.
+  atenet:
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
+      limits:
+        cpu: "1"
+        memory: 512Mi
+  # envoy only: sdsmint, which mints the certificates for HTTPS interception.
+  sdsmint:
+    resources:
+      requests:
+        cpu: 200m
+        memory: 512Mi
+      limits:
+        memory: 768Mi
 
 ateController:
   resources:
@@ -131,8 +142,8 @@ ateController:
 # Kubernetes Secret provider for egress credential injection.
 # Includes get-only Secret RBAC. HTTPS requires egress-mitm-ca-pool and actor trust.
 credentialProvider:
-  # Deploy the Kubernetes Secret provider. Set the same value in the
-  # substrate-dataplane release, which routes k8s.io credential URIs to it.
+  # Deploy the Kubernetes Secret provider, and route the k8s.io credential
+  # URIs of the egress gateway to it.
   enabled: true
   namespacePolicies: []
   # - atespace: team-a
@@ -145,10 +156,70 @@ credentialProvider:
       cpu: 500m
       memory: 256Mi
 
-# Name of a ConfigMap in the release namespace that supplies per-environment
-# overrides for ate-api-server (ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING, ...).
-# Mounted via envFrom with optional=true. Created by the chart from these values.
-ateApiServerEnvVarsConfigMap: ate-api-server-envvars
+# atelet daemonset overrides.
+# extraArgs / extraEnv are appended verbatim for installer-specific knobs
+# (e.g. registry replacement for kind).
+atelet:
+  # Host paths for the node's kubelet credential provider. Set both to enable
+  # private registry authentication (GKE: /etc/srv/kubernetes/cri_auth_config.yaml
+  # and /home/kubernetes/bin). Leave empty on nodes without a provider, like Kind.
+  imageCredentialProviderConfig: ""
+  # The config itself, rendered into a ConfigMap, for nodes whose image owns
+  # the kubelet's copy (EKS) and for a provider environment that has to differ
+  # from the kubelet's. Set this or imageCredentialProviderConfig, not both;
+  # either one still needs the bin directory.
+  imageCredentialProviderConfigYAML: ""
+  imageCredentialProviderBinDir: ""
+  # Restricts atelet to matching nodes. Every node that runs WorkerPool pods
+  # needs an atelet, so cover each pool's nodeSelector here.
+  nodeSelector: {}
+  # Annotations on the atelet ServiceAccount, for workload identity such as
+  # EKS IAM roles for service accounts.
+  serviceAccount:
+    annotations: {}
+  # Labels added to the atelet pods, for workload identity such as Azure
+  # Workload Identity. They win over the top-level podLabels.
+  podLabels: {}
+  extraArgs: []
+  extraEnv: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 256Mi
+    limits:
+      cpu: "2"
+      memory: 1Gi
+
+# The object-store plugin, a sidecar of atelet. The chart does not model the
+# object store: configure it through the plugin's environment. Use the same
+# credentialsSecret and extraEnv as the substrate-apiserver release.
+objectStorePlugin:
+  # Image of the plugin, as a full reference. Empty uses the in-tree
+  # objectstore-plugin component image. global.imageRegistry replaces the
+  # registry of the reference. Another plugin also needs its own args and
+  # startupProbe.
+  image: ""
+  # Secret whose keys the plugin gets as environment variables, such as
+  # AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY. Empty adds none.
+  credentialsSecret: ""
+  # Environment of the plugin. ATE_STORAGE_BACKEND selects the store: gcs, the
+  # default, or s3. The S3 backend reads the AWS SDK settings, such as
+  # AWS_REGION, AWS_ENDPOINT_URL and AWS_S3_USE_PATH_STYLE.
+  extraEnv: []
+  # Volumes added to the pod, and mounts added to the plugin container.
+  extraVolumes: []
+  extraVolumeMounts: []
+  # The sidecar in the atelet pods. It must serve the objectstore.v1
+  # NodeProvider and AssetProvider APIs on /run/objectstore-plugin/node.sock.
+  node:
+    # Arguments of the plugin. Empty uses the in-tree plugin's arguments.
+    args: []
+    # Startup probe of the plugin. Empty uses the in-tree plugin's probe.
+    startupProbe: {}
+    resources:
+      requests:
+        cpu: 50m
+        memory: 128Mi
 
 # OTLP export, following the OpenTelemetry SDK environment variable spec.
 # endpoint applies to every signal. A signal exports only when it is enabled
@@ -157,10 +228,9 @@ ateApiServerEnvVarsConfigMap: ate-api-server-envvars
 #
 # metrics.enabled: false turns off OTLP metrics push from the components of
 # this release. traces.enabled: false turns off OTLP trace push from them.
-# logs.enabled gates OTLP actor events from ateapi and the ateworkers. Actor
-# events go to stdout when OTLP logs are disabled or no endpoint resolves.
-# The substrate-dataplane release has its own otel values for atelet and the
-# router and the egress gateway.
+# logs.enabled gates OTLP actor events from the ateworkers. Actor events go to
+# stdout when OTLP logs are disabled or no endpoint resolves. The
+# substrate-apiserver release has its own otel values for the API server.
 otel:
   endpoint: ""
   traces:
@@ -207,3 +277,6 @@ image:
   # images under this same path.
   repository: agent-substrate/substrate
   tag: ""
+
+images:
+  agentgateway: cr.agentgateway.dev/agentgateway:v1.7.0@sha256:60216aafb03d37f94e952ff3d51d2f630a65b10ecaebdc0a864882f92610c45b

@@ -33,7 +33,7 @@ usage() {
   echo "  DOCKER_BUILD_FLAGS  Extra docker buildx build flags for envoy-dataplane."
   echo "  VALUES_OVERLAY      Directory of values files applied after the kind values,"
   echo "                      such as hack/e2e-chart-values (default: none)."
-  echo "  ATE_PREVIEW         Comma-separated preview gates for the substrate-dataplane"
+  echo "  ATE_PREVIEW         Comma-separated preview gates for the substrate-apiserver"
   echo "                      and substrate releases, or ALL (default: none)."
 }
 if [[ $# -lt 1 || "$1" == -h || "$1" == --help ]]; then
@@ -90,8 +90,7 @@ helm upgrade --install substrate-base ./charts/substrate-base \
 hack/install-postgres.sh --kind
 hack/install-rustfs.sh
 
-# The egress gateway in substrate-dataplane mounts the actor identity CA
-# certificates and the egress MITM CA, so these go first.
+# The API server and the egress gateway mount these, so they go first.
 ate_setup create actor-id-ca-pool
 ate_setup create actor-id-ca-certs
 ate_setup create jwt-authority-pool
@@ -99,15 +98,15 @@ ate_setup create egress-mitm-ca-pool
 ate_setup create api-authentication-config
 
 # shellcheck disable=SC2046
-helm upgrade --install substrate-dataplane ./charts/substrate-dataplane --namespace ate-system \
-  $(values substrate-dataplane) --set atenetDataPlane="${DATAPLANE}" \
-  "${IMAGE_FLAGS[@]}" ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"}
+helm upgrade --install substrate-apiserver ./charts/substrate-apiserver --namespace ate-system \
+  $(values substrate-apiserver) "${IMAGE_FLAGS[@]}" ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"} \
+  --set postgres.readWriteConnectionStringSecretRef.name=substrate-postgres-readwrite \
+  --set postgres.ownerConnectionStringSecretRef.name=substrate-postgres-owner
 
 # shellcheck disable=SC2046
 helm upgrade --install substrate ./charts/substrate --namespace ate-system \
-  $(values substrate) "${IMAGE_FLAGS[@]}" ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"} \
-  --set postgres.readWriteConnectionStringSecretRef.name=substrate-postgres-readwrite \
-  --set postgres.ownerConnectionStringSecretRef.name=substrate-postgres-owner \
+  $(values substrate) --set atenetDataPlane="${DATAPLANE}" \
+  "${IMAGE_FLAGS[@]}" ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"} \
   "$@"
 
 echo "Waiting for the rollouts..."

@@ -20,10 +20,11 @@ set -o errexit -o nounset -o pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "${ROOT}"
 
-# atenetDataPlane is required in the substrate-dataplane chart, and
-# ateApi.snapshotLocation in the substrate chart. The other charts ignore them.
-hack/run-tool.sh helm lint --set atenetDataPlane=envoy \
-  --set ateApi.snapshotLocation=gs://ate-snapshots/ \
-  charts/substrate-base charts/substrate-dataplane charts/substrate
-hack/run-tool.sh helm lint --set atenetDataPlane=agentgateway charts/substrate-dataplane
-hack/run-tool.sh helm-unittest charts/substrate-base charts/substrate-dataplane charts/substrate
+# ateApi.snapshotLocation is required in the substrate-apiserver chart, and
+# atenetDataPlane in the substrate chart. Lint the substrate chart with each data
+# plane.
+hack/run-tool.sh helm lint charts/substrate-base
+hack/run-tool.sh helm lint --set ateApi.snapshotLocation=gs://ate-snapshots/ charts/substrate-apiserver
+hack/run-tool.sh helm lint --set atenetDataPlane=envoy charts/substrate
+hack/run-tool.sh helm lint --set atenetDataPlane=agentgateway charts/substrate
+hack/run-tool.sh helm-unittest charts/substrate-base charts/substrate-apiserver charts/substrate

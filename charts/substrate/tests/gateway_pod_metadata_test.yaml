@@ -19,7 +19,7 @@ templates:
 - atenet-router-envoy.yaml
 - atenet-egress-envoy.yaml
 release:
-  name: substrate-dataplane
+  name: substrate
   namespace: ate-system
 set:
   atenetDataPlane: envoy

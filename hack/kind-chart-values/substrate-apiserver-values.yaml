@@ -13,20 +13,20 @@
 # limitations under the License.
 
 
-# substrate-dataplane values for a kind cluster that hack/create-kind-cluster.sh
+# substrate-apiserver values for a kind cluster that hack/create-kind-cluster.sh
 # creates. The settings match the kind overlay in manifests/ate-install/kind.
 #
-# Before the install, run hack/install-rustfs.sh. Set atenetDataPlane at
-# install time.
+# Before the install, run hack/install-postgres.sh --kind and
+# hack/install-rustfs.sh.
 
-# Pull worker images through the kind registry, and log at debug level for
-# development and e2e tests.
-atelet:
-  extraArgs:
-  - --localhost-registry-replacement=kind-registry:5000
-  - --log-level=debug
+# Connect to the bundled PostgreSQL with the projected login certificates.
+postgres:
+  clientCertificates:
+    enabled: true
 
-# Use the bundled RustFS.
+# Use the bundled RustFS. The S3 backend also takes gs:// URIs.
+ateApi:
+  snapshotLocation: gs://ate-snapshots/
 objectStorePlugin:
   credentialsSecret: rustfs-credentials
   extraEnv:

@@ -1,4 +1,4 @@
-substrate {{ .Chart.AppVersion }} installed with mTLS and PostgreSQL
+substrate {{ .Chart.AppVersion }} installed with mTLS
 
 REQUIRED Kubernetes feature gates:
   - ClusterTrustBundle

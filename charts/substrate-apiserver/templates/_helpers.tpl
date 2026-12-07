@@ -15,9 +15,16 @@ limitations under the License.
 */}}
 
 {{/*
-Name of a substrate component object. Copied from the substrate chart, but
-named after substrateReleaseName, so atelet's objects keep the names the
-substrate release references.
+Name of a substrate component object. Object names follow
+substrateReleaseName, the release name of the substrate chart, so the objects
+of both releases share one prefix. A substrate release named "substrate" keeps
+the names of manifests/ate-install ("ate-api-server", "ate-controller", ...).
+Any other name prefixes each object with it ("team-ate-api-server"). A cluster
+still runs one Substrate install: the CRDs, the SandboxConfigs and the
+podcertificate-controller signers are cluster-wide.
+
+Usage:
+  {{ include "substrate.fullname" (list "ate-api-server" .) }}
 */}}
 {{- define "substrate.fullname" -}}
 {{- $name := index . 0 -}}
@@ -30,18 +37,26 @@ substrate release references.
 {{- end -}}
 {{- end -}}
 
-{{/*
-The data plane of the router and the egress gateway, envoy or agentgateway.
-Fails the render on any other value.
-*/}}
-{{- define "substrate.atenetDataPlane" -}}
-{{- if not (has .Values.atenetDataPlane (list "envoy" "agentgateway")) -}}
-{{- fail "atenetDataPlane is required: set envoy or agentgateway" -}}
-{{- end -}}
-{{- .Values.atenetDataPlane -}}
+{{/* The API signs actor JWTs with the issuer served by the discovery endpoint. */}}
+{{- define "substrate.actorJWTIssuer" -}}
+{{- .Values.ateApi.actorJWTIssuer | default (printf "https://%s.%s.svc" (include "substrate.fullname" (list "idp" .)) .Release.Namespace) -}}
 {{- end -}}
 
-{{/* OTLP endpoint a signal exports to. Copied from the substrate chart. */}}
+{{- define "substrate.postgres.readWriteSecretName" -}}
+{{- .Values.postgres.readWriteConnectionStringSecretRef.name -}}
+{{- end -}}
+
+{{- define "substrate.postgres.ownerSecretName" -}}
+{{- .Values.postgres.ownerConnectionStringSecretRef.name -}}
+{{- end -}}
+
+{{/*
+OTLP endpoint a signal exports to: otel.endpoint, or empty when the signal is
+disabled or otel.endpoint is empty.
+
+Usage:
+  {{ include "substrate.otel.signalEndpoint" (list "traces" .) }}
+*/}}
 {{- define "substrate.otel.signalEndpoint" -}}
 {{- $signal := index . 0 -}}
 {{- $ctx := index . 1 -}}
@@ -51,7 +66,42 @@ Fails the render on any other value.
 {{- end -}}
 {{- end -}}
 
-{{/* OTEL_* env entries. Copied from the substrate chart. */}}
+{{/*
+Pod identity env entries and the OTel resource attributes built from them, for
+a Go component's main container. The POD_* names come first, because
+OTEL_RESOURCE_ATTRIBUTES refers to them.
+
+Usage:
+  env:
+  {{- include "substrate.otel.resourceEnv" . | nindent 8 }}
+*/}}
+{{- define "substrate.otel.resourceEnv" -}}
+- name: POD_NAME
+  valueFrom:
+    fieldRef:
+      fieldPath: metadata.name
+- name: POD_NAMESPACE
+  valueFrom:
+    fieldRef:
+      fieldPath: metadata.namespace
+- name: POD_UID
+  valueFrom:
+    fieldRef:
+      fieldPath: metadata.uid
+- name: OTEL_RESOURCE_ATTRIBUTES
+  value: k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),service.instance.id=$(POD_UID)
+{{- end -}}
+
+{{/*
+OTEL_* env entries for a Go component, as a list of "- name/value" items.
+Empty when nothing under .Values.otel is set, so callers can gate the env
+key on the result.
+
+Usage:
+  {{- with include "substrate.otel.env" . }}
+  {{- . | trim | nindent 8 }}
+  {{- end }}
+*/}}
 {{- define "substrate.otel.env" -}}
 {{- $otel := .Values.otel -}}
 {{- if $otel.endpoint }}
@@ -85,34 +135,19 @@ Fails the render on any other value.
 {{- end -}}
 
 {{/*
-Pod identity env entries and the OTel resource attributes built from them, for
-a Go component's main container. The POD_* names come first, because
-OTEL_RESOURCE_ATTRIBUTES refers to them.
-
-Copied from the substrate chart.
+Build an image reference for a substrate component binary.
 
 Usage:
-  env:
-  {{- include "substrate.otel.resourceEnv" . | nindent 8 }}
-*/}}
-{{- define "substrate.otel.resourceEnv" -}}
-- name: POD_NAME
-  valueFrom:
-    fieldRef:
-      fieldPath: metadata.name
-- name: POD_NAMESPACE
-  valueFrom:
-    fieldRef:
-      fieldPath: metadata.namespace
-- name: POD_UID
-  valueFrom:
-    fieldRef:
-      fieldPath: metadata.uid
-- name: OTEL_RESOURCE_ATTRIBUTES
-  value: k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),service.instance.id=$(POD_UID)
-{{- end -}}
+  {{ include "substrate.componentImage" (list "ateapi" .) }}
 
-{{/* Image reference for a substrate component. Copied from the substrate chart. */}}
+Produces  {image.registry}/{name}:{tag}  where tag is resolved as:
+  1. image.tag value, if set and not the sentinel "<none>"
+  2. .Chart.AppVersion, if image.tag is empty
+  3. no tag (no colon) when image.tag is the sentinel "<none>"
+
+Use the "<none>" sentinel with a ko:// registry to emit refs without a tag, so
+`ko resolve` supplies the digest at build time.
+*/}}
 {{- define "substrate.componentImage" -}}
 {{- $name := index . 0 -}}
 {{- $ctx := index . 1 -}}
@@ -133,7 +168,17 @@ Usage:
 {{- end -}}
 {{- end -}}
 
-{{/* A full image reference moved onto global.imageRegistry. Copied from the substrate chart. */}}
+{{/*
+Rewrite a full image reference ({registry}/{path}:{tag}) onto global.imageRegistry.
+
+Full image references, such as objectStorePlugin.image, are single strings,
+some digest-pinned, so the mirror knob has to edit the string. The first path segment is a registry only when
+it contains "." or ":" (the containerd rule); otherwise the reference is
+docker.io-implied and the mirror is prefixed. The repository path is preserved
+either way, so a mirror copies images under their existing paths.
+
+Usage: {{ include "substrate.thirdPartyImage" (list .Values.objectStorePlugin.image .) }}
+*/}}
 {{- define "substrate.thirdPartyImage" -}}
 {{- $ref := index . 0 -}}
 {{- $ctx := index . 1 -}}
@@ -151,7 +196,10 @@ Usage:
 {{- end -}}
 {{- end -}}
 
-{{/* imagePullSecrets for a pod spec. Copied from the substrate chart. */}}
+{{/*
+imagePullSecrets for a pod spec: the chart's own list merged (union) with
+global.imagePullSecrets. Renders nothing when both are empty.
+*/}}
 {{- define "substrate.imagePullSecrets" -}}
 {{- $merged := concat (.Values.imagePullSecrets | default list) (((.Values.global).imagePullSecrets) | default list) | uniq -}}
 {{- if $merged -}}
@@ -160,14 +208,13 @@ imagePullSecrets:
 {{- end -}}
 {{- end -}}
 
-
 {{/*
 The labels of a pod template: the app selector label, the chart-wide
 podLabels, and the component's own labels, which win over podLabels. Neither
 may set app, because the workload selects its pods by it.
 
 Usage:
-  {{- include "substrate.podLabels" (list "atelet" .Values.atelet.podLabels .) | nindent 8 }}
+  {{- include "substrate.podLabels" (list "ate-api-server" .Values.ateApi.podLabels .) | nindent 8 }}
 */}}
 {{- define "substrate.podLabels" -}}
 {{- $app := index . 0 -}}
@@ -194,70 +241,4 @@ Usage:
 {{- with mergeOverwrite (deepCopy (index . 0)) (deepCopy ($ctx.Values.podAnnotations | default dict)) -}}
 {{- toYaml . -}}
 {{- end -}}
-{{- end -}}
-
-{{/*
-The egress gateway's credential providers as a JSON list of {name, address,
-cacheTtl}: the bundled k8s.io provider when credentialProvider.enabled, then
-atenetEgress.extraCredentialProviders, validated.
-*/}}
-{{- define "substrate.credentialProviderList" -}}
-{{- $providers := list -}}
-{{- if .Values.credentialProvider.enabled -}}
-{{- $providers = append $providers (dict "name" "k8s.io" "address" (printf "%s.%s.svc:50051" (include "substrate.fullname" (list "k8s-credential-provider" .)) .Release.Namespace)) -}}
-{{- end -}}
-{{- $seen := dict -}}
-{{- range .Values.atenetEgress.extraCredentialProviders -}}
-{{- if not .name -}}
-{{- fail "atenetEgress.extraCredentialProviders: each provider needs a name" -}}
-{{- end -}}
-{{- $unknown := omit . "name" "address" "cacheTtl" -}}
-{{- if $unknown -}}
-{{- fail (printf "atenetEgress.extraCredentialProviders: %s has unknown keys %s; allowed keys are name, address and cacheTtl" .name (keys $unknown | sortAlpha | join ", ")) -}}
-{{- end -}}
-{{- if eq .name "k8s.io" -}}
-{{- fail "atenetEgress.extraCredentialProviders: k8s.io is the bundled provider; set credentialProvider.enabled instead" -}}
-{{- end -}}
-{{- if hasKey $seen .name -}}
-{{- fail (printf "atenetEgress.extraCredentialProviders: duplicate name %q" .name) -}}
-{{- end -}}
-{{- if not (regexMatch "^[^:]+:[0-9]+$" (.address | default "")) -}}
-{{- fail (printf "atenetEgress.extraCredentialProviders: %s needs an address as host:port" .name) -}}
-{{- end -}}
-{{- if and (hasKey . "cacheTtl") (not (regexMatch "^([0-9]+(ns|us|ms|s|m|h))+$" (toString .cacheTtl))) -}}
-{{- fail (printf "atenetEgress.extraCredentialProviders: %s needs cacheTtl in whole ns, us, ms, s, m or h, like 30s or 0s" .name) -}}
-{{- end -}}
-{{- $_ := set $seen .name true -}}
-{{- if and (hasKey . "cacheTtl") (ne $.Values.atenetDataPlane "agentgateway") -}}
-{{- fail (printf "atenetEgress.extraCredentialProviders: %s sets cacheTtl, which only atenetDataPlane=agentgateway supports" .name) -}}
-{{- end -}}
-{{- $providers = append $providers (pick . "name" "address" "cacheTtl") -}}
-{{- end -}}
-{{- toJson $providers -}}
-{{- end -}}
-
-{{/*
-The agentgateway egress gateway's credentialProviders. Renders nothing when
-there are none, so every injection fails closed.
-*/}}
-{{- define "substrate.credentialProviders" -}}
-{{- $providers := include "substrate.credentialProviderList" . | fromJsonArray -}}
-{{- if $providers -}}
-credentialProviders:
-{{- range $providers }}
-- uriAuthority: {{ .name | quote }}
-  {{- if hasKey . "cacheTtl" }}
-  cacheTtl: {{ .cacheTtl | quote }}
-  {{- end }}
-  target:
-    host: {{ .address | quote }}
-    policies:
-      backendTLS:
-        # The name on the provider's serving certificate: the address host.
-        hostname: {{ regexReplaceAll ":[^:]*$" .address "" | quote }}
-        cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-        key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-        root: /run/servicedns-ca/trust-bundle.pem
-{{- end }}
-{{- end }}
 {{- end -}}

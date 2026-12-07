@@ -12,10 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-
 apiVersion: v2
-name: substrate-dataplane
-description: Agent Substrate atelet, and the atenet router and egress gateway.
+name: substrate-apiserver
+description: Agent Substrate API server and actor JWT discovery server.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
@@ -26,5 +25,4 @@ keywords:
 - agent
 - actor
 - substrate
-- atelet
-- gateway
+- apiserver
