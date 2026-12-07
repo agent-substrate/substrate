@@ -54,8 +54,8 @@ const bundleReloadWindow = 5 * time.Minute
 //
 // It needs a gateway installed with the setting, and skips unless
 // E2E_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP names the ConfigMap. CI installs one
-// Envoy lane that way (see pr-workflow.yaml). Locally, run the script with the
-// install's settings in the environment, as its header says:
+// lane of each dataplane that way (see pr-workflow.yaml). Locally, run the
+// script with the install's settings in the environment, as its header says:
 //
 //	hack/setup-e2e-egress-ca-bundle-kind.sh
 //	E2E_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP=e2e-egress-roots hack/run-e2e-kind.sh ./internal/e2e/suites/egressmitm -run TestEgressUpstreamCABundle -v -args --no-color
