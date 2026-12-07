@@ -296,9 +296,17 @@ func testParkingWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clie
 		err  error
 	}
 	p3Ref := resources.ActorRef{Atespace: atespace, Name: "p3"}
+	reqCtx, cancelReq := context.WithCancel(ctx)
 	resCh := make(chan result, 1)
+	received := false
+	defer func() {
+		cancelReq()
+		if !received {
+			<-resCh
+		}
+	}()
 	go func() {
-		resp, err := router.Get(ctx, p3Ref, "/")
+		resp, err := router.Get(reqCtx, p3Ref, "/")
 		var body string
 		if err == nil {
 			b, _ := io.ReadAll(resp.Body)
@@ -309,11 +317,22 @@ func testParkingWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clie
 	}()
 
 	if last, err := parking.WaitForCount(ctx, func(active int) bool { return active >= 1 }); err != nil {
+		select {
+		case early := <-resCh:
+			received = true
+			if early.err != nil {
+				t.Logf("p3 request returned early with error: %v", early.err)
+			} else {
+				t.Logf("p3 request returned early with status %d (body %q)", early.resp.StatusCode, early.body)
+			}
+		default:
+		}
 		t.Fatalf("waiting for p3 request to park (last active=%d): %v", last, err)
 	}
 	suspendActor(t, ctx, clients, atespace, "p1", ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS)
 
 	res := <-resCh
+	received = true
 	if res.err != nil {
 		t.Fatalf("parked request for p3 failed transport-level: %v", res.err)
 	}
@@ -331,13 +350,14 @@ func testParkingWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clie
 }
 
 // deployDemo installs a bundled demo via `ate-setup deploy demo <name>` and
-// registers a cleanup to uninstall it via `ate-setup delete demo <name>`.
+// registers a cleanup beforehand to uninstall it via `ate-setup delete demo
+// <name>`, so a mid-deploy failure still cleans up partial resources.
 func deployDemo(t *testing.T, name string) {
 	t.Helper()
-	ateSetup(t, "deploy", "demo", name)
 	t.Cleanup(func() {
 		ateSetup(t, "delete", "demo", name)
 	})
+	ateSetup(t, "deploy", "demo", name)
 }
 
 // ateSetup runs this checkout's cmd/ate-setup with the same environment
@@ -462,13 +482,20 @@ func waitForActorState(t *testing.T, ctx context.Context, clients *e2e.Clients, 
 			if lastState == want {
 				return
 			}
-			if lastState == ateapi.ActorState_ACTOR_STATE_CRASHED && want != ateapi.ActorState_ACTOR_STATE_CRASHED {
+			if (lastState == ateapi.ActorState_ACTOR_STATE_CRASHED || lastState == ateapi.ActorState_ACTOR_STATE_DELETING) && lastState != want {
 				t.Fatalf("actor %s/%s entered %v while waiting for %v", atespace, name, lastState, want)
 			}
 		} else {
+			if status.Code(err) == codes.NotFound {
+				t.Fatalf("actor %s/%s not found while waiting for %v: %v", atespace, name, want, err)
+			}
 			lastErr = err
 		}
-		time.Sleep(1 * time.Second)
+		select {
+		case <-ctx.Done():
+			t.Fatalf("context canceled waiting for actor %s/%s to reach %v (last state=%v, last err=%v): %v", atespace, name, want, lastState, lastErr, ctx.Err())
+		case <-time.After(1 * time.Second):
+		}
 	}
 	t.Fatalf("timed out waiting for actor %s/%s to reach %v (last state=%v, last err=%v)", atespace, name, want, lastState, lastErr)
 }
