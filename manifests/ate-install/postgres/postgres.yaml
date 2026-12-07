@@ -155,8 +155,12 @@ spec:
               command:
               - /bin/sh
               - -ec
+              # Wait for the real server. The image's temporary initialization
+              # server is socket-only, and a createdb against it races with the
+              # image's own CREATE DATABASE for POSTGRES_DB.
               - |
-                until psql -U "${POSTGRES_USER}" -d postgres -Atc 'SELECT 1' >/dev/null 2>&1; do
+                until nc -z 127.0.0.1 5432 \
+                  && psql -U "${POSTGRES_USER}" -d postgres -Atc 'SELECT 1' >/dev/null 2>&1; do
                   sleep 1
                 done
                 if ! psql -U "${POSTGRES_USER}" -d postgres -Atc \
