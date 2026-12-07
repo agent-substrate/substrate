@@ -7873,8 +7873,9 @@ type MintActorCertificateRequest struct {
 	// +k8s:required
 	// +k8s:subfield(atespace)=+k8s:required
 	Actor *ObjectRef `protobuf:"bytes,1,opt,name=actor,proto3" json:"actor,omitempty"`
-	// UID of the actor. The request fails with `ABORTED` when the actor was
-	// deleted and recreated with the same name.
+	// UID of the actor for this Mint request. The request will fail with
+	// `ABORTED` if this does not match the current Actor referenced by the
+	// `actor` ObjectRef due to Actor name recycling.
 	//
 	// +k8s:required
 	// +k8s:format=k8s-uuid
