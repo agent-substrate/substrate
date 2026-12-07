@@ -150,6 +150,21 @@ if ! notes="$(api "generating notes" "repos/${REPO}/releases/generate-notes" \
   exit 1
 fi
 
+# The previous release gets its fixes on its own release-X.Y branch as
+# cherry-picks, which are new commits, so GitHub lists their pull requests on
+# main again. Drop the pull requests named in that branch's commit subjects
+# since it left main. For a patch release both tags are on one branch, so
+# nothing is dropped. Like the committer list below, this reads both tags
+# from the local clone.
+if [[ -n "${previous}" ]]; then
+  fork_point="$(git merge-base "${previous}" "${target}")"
+  shipped="$(git log --format=%s "${fork_point}..${previous}" \
+    | { grep -oE '#[0-9]+' || true; } | tr -d '#' | sort -u)"
+  if [[ -n "${shipped}" ]]; then
+    notes="$(grep -vE "/pull/($(paste -sd'|' - <<<"${shipped}"))\$" <<<"${notes}")"
+  fi
+fi
+
 # Only the upstream release workflow publishes images (see
 # .github/workflows/release.yaml), so only its notes say where they are.
 # docs/dev/releasing.md lists what they cover.
