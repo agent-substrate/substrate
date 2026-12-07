@@ -689,6 +689,13 @@ A `microvm` `SandboxConfig` supplies the [Kata Containers](https://katacontainer
 
 `go run ./cmd/ate-setup deploy ate-system` (and `deploy sandboxconfig`) assembles and stages these assets automatically; see [`docs/dev/microvm-local.md`](../dev/microvm-local.md) for local bring-up and a worked counter demo (`demos/counter/counter-microvm.yaml.tmpl`) that suspends and resumes an in-RAM counter across worker pods.
 
+Custom `microvm` `SandboxConfig` assets must meet the runtime's minimum requirements:
+
+- `cloud-hypervisor`: `v53.0` or later (`ateworker-microvm` rejects older VMMs at cold boot). Use `v53.1` or later to avoid GHSA-3r3x-6hgg-2m38.
+- `virtiofsd`: `v1.14.0` or later (bundled in Kata `4.1.0+`). Earlier versions hang Cloud Hypervisor's vhost-user `REPLY_ACK` snapshot-restore handshake.
+- `kata-image`: an ext4 rootfs image containing `/usr/bin/kata-agent` (booted as PID 1 with `init=/usr/bin/kata-agent`), sized to a multiple of 2 MiB, with partition 1 aligned to the guest page size and an ext4 block size equal to the guest page size for `virtio-pmem` DAX mounts.
+- `kata-kernel`: a Kata guest kernel matching the guest page size (4 KiB for `vmlinux.container`) with `virtio-pmem`, DAX, `ext4`, `virtio-fs`, and hybrid `vsock` support.
+
 ---
 
 ## 4. Operational Workflow
