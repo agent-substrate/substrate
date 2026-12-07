@@ -647,7 +647,7 @@ func (s *RPCService) MintActorCertificate(ctx context.Context, req *ateapi.MintA
 	} else if err != nil {
 		return nil, fmt.Errorf("while retrieving actor: %w", err)
 	}
-	if uid := req.GetOptions().GetUid(); uid != "" && dbActor.GetMetadata().GetUid() != uid {
+	if dbActor.GetMetadata().GetUid() != req.GetActorUid() {
 		return nil, apierror.Aborted("conflict; actor has been deleted and recreated")
 	}
 
