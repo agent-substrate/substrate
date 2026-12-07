@@ -191,20 +191,18 @@ objectStorePlugin:
         memory: 128Mi
 
 # OTLP export, following the OpenTelemetry SDK environment variable spec.
-# endpoint applies to every signal; a signal's own endpoint overrides it.
-# A signal exports only when it is enabled and resolves to an endpoint.
+# endpoint applies to every signal. A signal exports only when it is enabled
+# and endpoint is set. To send signals to different backends, route them in
+# the collector.
 otel:
   endpoint: ""
   traces:
     enabled: true
-    endpoint: ""
     samplingRatio: 0.01
   metrics:
     enabled: true
-    endpoint: ""
   logs:
     enabled: true
-    endpoint: ""
 
 # Values under `global` are visible to this chart and to every subchart.
 global:

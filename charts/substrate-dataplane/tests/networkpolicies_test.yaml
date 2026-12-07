@@ -1,0 +1,65 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: NetworkPolicies
+templates:
+- networkpolicies.yaml
+release:
+  name: custom-dataplane
+  namespace: custom-system
+set:
+  substrateReleaseName: custom
+  atenetDataPlane: envoy
+tests:
+- it: admits the traffic of atelet and both gateways
+  asserts:
+  - hasDocuments:
+      count: 3
+  - equal:
+      path: metadata.name
+      value: custom-atelet
+    documentIndex: 0
+  - equal:
+      path: metadata.namespace
+      value: custom-system
+    documentIndex: 0
+  - equal:
+      path: metadata.name
+      value: custom-atenet-router
+    documentIndex: 1
+  - equal:
+      path: metadata.name
+      value: custom-atenet-egress
+    documentIndex: 2
+- it: leaves out the policy of a disabled gateway
+  set:
+    atenetRouter.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 2
+  - equal:
+      path: metadata.name
+      value: custom-atenet-egress
+    documentIndex: 1
+- it: keeps the atelet policy when both gateways are disabled
+  set:
+    atenetDataPlane: null
+    atenetRouter.enabled: false
+    atenetEgress.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 1
+  - equal:
+      path: metadata.name
+      value: custom-atelet

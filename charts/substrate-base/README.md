@@ -45,7 +45,13 @@ release names prefix this name (for example, `team-ate-api-server`).
 Use `postgresClients` to authorize additional service accounts to request fixed
 PostgreSQL login identities. Entries use
 `namespace/service-account=username[,username]` form. The controller refuses
-the administrator login `postgres`.
+the administrator login `postgres` and the Substrate logins
+`substrate_owner_user` and `substrate_readwrite_user`.
+
+The chart passes `--postgres-client-service-account` only when
+`postgresClientServiceAccount` is not `ate-api-server`, and `--postgres-client`
+only for entries in `postgresClients`. These settings need a
+`podcertcontroller` image that has the flags.
 
 `podLabels` and `podAnnotations` add labels and annotations to the controller
 pod. `podLabels` cannot set `app`, the label that the Deployment selects the pod

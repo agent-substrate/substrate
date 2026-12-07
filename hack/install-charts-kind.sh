@@ -40,7 +40,13 @@ if [[ $# -lt 1 || "$1" == -h || "$1" == --help ]]; then
   usage >&2
   exit 1
 fi
-DATAPLANE="$1"
+case "$1" in
+  envoy|agentgateway) DATAPLANE="$1" ;;
+  *)
+    usage >&2
+    exit 1
+    ;;
+esac
 shift
 
 KIND_CLUSTER_NAME="${KIND_CLUSTER_NAME:-kind}"

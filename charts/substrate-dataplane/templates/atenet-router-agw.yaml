@@ -68,15 +68,14 @@ spec:
 {{- $traces := include "substrate.otel.signalEndpoint" (list "traces" .) }}
 {{- $logs := include "substrate.otel.signalEndpoint" (list "logs" .) }}
 {{- if or $traces $logs }}
-        # agentgateway takes host:port, not a URL, so the scheme is trimmed.
         env:
 {{- if $traces }}
         - name: AGENTGATEWAY_OTLP_TRACES_ADDRESS
-          value: {{ trimPrefix "http://" $traces | quote }}
+          value: {{ $traces | quote }}
 {{- end }}
 {{- if $logs }}
         - name: AGENTGATEWAY_OTLP_LOGS_ADDRESS
-          value: {{ trimPrefix "http://" $logs | quote }}
+          value: {{ $logs | quote }}
 {{- end }}
 {{- end }}
         ports:

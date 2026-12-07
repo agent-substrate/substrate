@@ -21,14 +21,15 @@
 #
 # The jobs run post-merge (push to main or release-*), on the weekly
 # schedule, and on demand. Pre-submit, they run only for release-* branches,
-# as the agentgateway e2e jobs of pr-workflow. helm-verify lints and unit
-# tests the charts on every PR.
+# in PRs and in the merge queue, as the agentgateway e2e jobs of pr-workflow.
+# hack/verify/helm.sh lints and unit tests the charts on every PR.
 name: helm-e2e
 on:
   push:
     branches: [main, 'release-[0-9]+.[0-9]+']
   pull_request:
     branches: ['release-[0-9]+.[0-9]+']
+  merge_group:
   schedule:
   - cron: '23 5 * * 1'
   workflow_dispatch:
@@ -39,6 +40,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   helm-e2e:
+    # In the merge queue, run only for release-* branches, as pr-workflow does.
+    if: github.event_name != 'merge_group' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release-')
     name: helm-e2e (${{ matrix.kubernetes }}, ${{ matrix.dataplane }}, ${{ matrix.sandbox }}, ${{ matrix.suites }}${{ matrix.preview == 'on' && ', preview' || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 120

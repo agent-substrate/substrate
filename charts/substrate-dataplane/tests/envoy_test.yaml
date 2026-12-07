@@ -107,13 +107,13 @@ tests:
   - notContains:
       path: spec.template.spec.containers[0].args
       content: --ingress-allowed-spiffe-ids=
-- it: sends Envoy's spans to the traces endpoint, and none without one
+- it: sends Envoy's spans to the OTLP endpoint
   template: atenet-router-envoy.yaml
   documentSelector:
     path: kind
     value: Deployment
   set:
-    otel.traces.endpoint: http://collector.otel.svc:4317
+    otel.endpoint: http://collector.otel.svc:4317
   asserts:
   - contains:
       path: spec.template.spec.containers[0].args

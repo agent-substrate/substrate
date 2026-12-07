@@ -15,23 +15,14 @@ limitations under the License.
 */}}
 
 {{/*
-Qualified resource name for a chart component.
+Name of a substrate component object. A release named "substrate" keeps the
+names of manifests/ate-install ("ate-api-server", "ate-controller", ...). Any
+other release name prefixes each object with the release name
+("team-ate-api-server"). A cluster still runs one Substrate install: the CRDs,
+the SandboxConfigs and the podcertificate-controller signers are cluster-wide.
 
 Usage:
   {{ include "substrate.fullname" (list "ate-api-server" .) }}
-
-When the release name is "substrate", this returns the bare component name,
-so the objects keep the names in manifests/ate-install/ ("ate-api-server",
-"ate-controller", ...).
-
-Otherwise resources are prefixed with the release name in the standard Helm
-style ("foo-ate-api-server", ...) so multiple releases coexist without
-colliding.
-
-The check is on the literal release name "substrate" rather than
-$ctx.Chart.Name so this helper is context-safe: a parent chart can invoke it
-with its own `.` (where .Chart.Name is the parent, not "substrate") and still
-get the same prefixed name that this subchart's own templates render.
 */}}
 {{- define "substrate.fullname" -}}
 {{- $name := index . 0 -}}
@@ -48,30 +39,6 @@ get the same prefixed name that this subchart's own templates render.
 {{- .Values.ateApi.actorJWTIssuer | default (printf "https://%s.%s.svc" (include "substrate.fullname" (list "idp" .)) .Release.Namespace) -}}
 {{- end -}}
 
-{{/*
-ServiceAccount name of ate-api-server, as this chart creates it. Parent
-charts that need to bind additional Roles to this SA (e.g. env-source
-Secret/ConfigMap reads for ActorTemplate resolution) should reference this
-helper instead of hardcoding "ate-api-server":
-
-  {{ include "substrate.ateApiServer.serviceAccountName" . }}
-*/}}
-{{- define "substrate.ateApiServer.serviceAccountName" -}}
-{{- include "substrate.fullname" (list "ate-api-server" .) -}}
-{{- end -}}
-
-{{/*
-gRPC endpoint that clients dial to reach ate-api-server. dns:/// scheme +
-release-prefixed Service name + release namespace + :443. Suitable for
-consumption as ATE_API_ENDPOINT / --ateapi-address:
-
-  {{ include "substrate.ateApi.endpoint" . }}
-    -> dns:///<release>-api.<namespace>.svc:443
-*/}}
-{{- define "substrate.ateApi.endpoint" -}}
-{{- printf "dns:///%s.%s.svc:443" (include "substrate.fullname" (list "api" .)) .Release.Namespace -}}
-{{- end -}}
-
 {{- define "substrate.postgres.readWriteSecretName" -}}
 {{- .Values.postgres.readWriteConnectionStringSecretRef.name -}}
 {{- end -}}
@@ -81,10 +48,8 @@ consumption as ATE_API_ENDPOINT / --ateapi-address:
 {{- end -}}
 
 {{/*
-OTLP endpoint a signal exports to, or empty when the signal is disabled or no
-endpoint resolves. The per-signal endpoint wins over the generic one, matching
-the precedence the OpenTelemetry SDK gives OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT
-over OTEL_EXPORTER_OTLP_ENDPOINT.
+OTLP endpoint a signal exports to: otel.endpoint, or empty when the signal is
+disabled or otel.endpoint is empty.
 
 Usage:
   {{ include "substrate.otel.signalEndpoint" (list "traces" .) }}
@@ -94,7 +59,7 @@ Usage:
 {{- $ctx := index . 1 -}}
 {{- $cfg := index $ctx.Values.otel $signal -}}
 {{- if $cfg.enabled -}}
-{{- $cfg.endpoint | default $ctx.Values.otel.endpoint -}}
+{{- $ctx.Values.otel.endpoint -}}
 {{- end -}}
 {{- end -}}
 
@@ -149,9 +114,6 @@ Usage:
        Actor events still go to stdout. */}}
 - name: OTEL_{{ upper $signal }}_EXPORTER
   value: {{ ternary "prometheus" "none" (and $cfg.enabled (eq $signal "metrics")) }}
-{{- else if $cfg.endpoint }}
-- name: OTEL_EXPORTER_OTLP_{{ upper $signal }}_ENDPOINT
-  value: {{ $cfg.endpoint | quote }}
 {{- end }}
 {{- end }}
 {{- if include "substrate.otel.signalEndpoint" (list "logs" .) }}

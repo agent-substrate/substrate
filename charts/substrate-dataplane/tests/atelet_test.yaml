@@ -269,3 +269,24 @@ tests:
   - contains:
       path: spec.template.spec.initContainers[0].args
       content: --preview=ExternalVolumes
+- it: rolls atelet when the image credential provider config changes
+  documentSelector:
+    path: kind
+    value: DaemonSet
+  set:
+    atelet.imageCredentialProviderConfigYAML: |
+      apiVersion: kubelet.config.k8s.io/v1
+      kind: CredentialProviderConfig
+      providers: []
+    atelet.imageCredentialProviderBinDir: /home/kubernetes/bin
+  asserts:
+  - matchRegex:
+      path: spec.template.metadata.annotations["checksum/credential-provider-config"]
+      pattern: ^[0-9a-f]{64}$
+- it: has no credential provider checksum without an inline config
+  documentSelector:
+    path: kind
+    value: DaemonSet
+  asserts:
+  - notExists:
+      path: spec.template.metadata.annotations["checksum/credential-provider-config"]

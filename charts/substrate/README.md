@@ -211,12 +211,9 @@ See `values.yaml` for the full set; the important keys:
 | `ateApi.extraArgs` | `[]` | Additional command-line arguments appended to the ateapi defaults |
 | `otel.endpoint` | `""` | Set to an OTLP endpoint to export traces, metrics and the actor lifecycle events. The substrate-dataplane release has its own `otel` values for atelet and the gateways |
 | `otel.traces.enabled` | `true` | Set to `false` to export no traces from the components of this release |
-| `otel.traces.endpoint` | `""` | OTLP endpoint for traces, overriding `otel.endpoint` |
 | `otel.traces.samplingRatio` | `0.01` | Fraction of parentless requests that start a trace, applied to the components of this release |
 | `otel.metrics.enabled` | `true` | Set to `false` to disable OTLP metrics push; Prometheus scraping remains available |
-| `otel.metrics.endpoint` | `""` | OTLP endpoint for metrics, overriding `otel.endpoint` |
 | `otel.logs.enabled` | `true` | Enable OTLP actor events from ateapi and the ateworkers. Actor events go to stdout when OTLP logs are disabled |
-| `otel.logs.endpoint` | `""` | OTLP endpoint for logs, overriding `otel.endpoint` |
 
 ## PostgreSQL setup
 

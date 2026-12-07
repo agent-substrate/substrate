@@ -37,16 +37,19 @@ tests:
   - contains:
       path: spec.template.spec.containers[0].args
       content: --postgres-client-namespace=ate-system
-  - contains:
+  - notContains:
       path: spec.template.spec.containers[0].args
       content: --postgres-client-service-account=ate-api-server
+  - notMatchRegex:
+      path: spec.template.spec.containers[0].args[*]
+      pattern: ^--postgres-client=
 - it: authorizes the configured PostgreSQL clients
   set:
     postgresClientNamespace: application-system
     postgresClientServiceAccount: application-api
     postgresClients:
-    - jobs/migrator=substrate_owner_user
-    - jobs/reader=substrate_readwrite_user
+    - jobs/migrator=app_owner
+    - jobs/reader=app_reader
   documentSelector:
     path: kind
     value: Deployment
@@ -59,10 +62,10 @@ tests:
       content: --postgres-client-service-account=application-api
   - contains:
       path: spec.template.spec.containers[0].args
-      content: --postgres-client=jobs/migrator=substrate_owner_user
+      content: --postgres-client=jobs/migrator=app_owner
   - contains:
       path: spec.template.spec.containers[0].args
-      content: --postgres-client=jobs/reader=substrate_readwrite_user
+      content: --postgres-client=jobs/reader=app_reader
 - it: pulls the controller image from the global registry
   set:
     global.imageRegistry: mirror.example

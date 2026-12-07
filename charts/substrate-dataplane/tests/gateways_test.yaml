@@ -317,6 +317,26 @@ tests:
       path: spec.template.spec.initContainers[?(@.name == "sdsmint")].resources.requests.cpu
       value: 132m
     template: atenet-egress-envoy.yaml
+- it: passes the OTLP endpoint to the agentgateway router as is
+  template: atenet-router-agw.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  set:
+    atenetDataPlane: agentgateway
+    otel.endpoint: http://collector.otel.svc:4317
+    otel.logs.enabled: false
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: AGENTGATEWAY_OTLP_TRACES_ADDRESS
+        value: http://collector.otel.svc:4317
+  - notContains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: AGENTGATEWAY_OTLP_LOGS_ADDRESS
+        value: http://collector.otel.svc:4317
 - it: leaves out a disabled gateway on both data planes
   set:
     atenetRouter.enabled: false

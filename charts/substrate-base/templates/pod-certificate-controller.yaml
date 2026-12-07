@@ -163,7 +163,10 @@ spec:
         - --pod-identity-ca-pool=/run/ca-state/pod-identity-pool.json
         - --postgres-ca-pool=/run/ca-state/postgres-pool.json
         - {{ printf "--postgres-client-namespace=%s" .Values.postgresClientNamespace | quote }}
+        {{- /* Only when set, so that a controller without these flags still starts. */}}
+        {{- if ne .Values.postgresClientServiceAccount "ate-api-server" }}
         - {{ printf "--postgres-client-service-account=%s" .Values.postgresClientServiceAccount | quote }}
+        {{- end }}
         {{- range .Values.postgresClients }}
         - {{ printf "--postgres-client=%s" . | quote }}
         {{- end }}

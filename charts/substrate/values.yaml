@@ -151,11 +151,12 @@ credentialProvider:
 ateApiServerEnvVarsConfigMap: ate-api-server-envvars
 
 # OTLP export, following the OpenTelemetry SDK environment variable spec.
-# endpoint applies to every signal; a signal's own endpoint overrides it.
-# A signal exports only when it is enabled and resolves to an endpoint.
+# endpoint applies to every signal. A signal exports only when it is enabled
+# and endpoint is set. To send signals to different backends, route them in
+# the collector.
 #
-# metrics.enabled disables OTLP metrics push from the components of this release.
-# traces.enabled disables OTLP trace push from the components of this release.
+# metrics.enabled: false turns off OTLP metrics push from the components of
+# this release. traces.enabled: false turns off OTLP trace push from them.
 # logs.enabled gates OTLP actor events from ateapi and the ateworkers. Actor
 # events go to stdout when OTLP logs are disabled or no endpoint resolves.
 # The substrate-dataplane release has its own otel values for atelet and the
@@ -164,14 +165,11 @@ otel:
   endpoint: ""
   traces:
     enabled: true
-    endpoint: ""
     samplingRatio: 0.01
   metrics:
     enabled: true
-    endpoint: ""
   logs:
     enabled: true
-    endpoint: ""
 
 # Values under `global` are visible to this chart and to every subchart. A parent
 # chart or an operator sets one value here instead of one value per chart.

@@ -47,7 +47,7 @@ Fails the render on any other value.
 {{- $ctx := index . 1 -}}
 {{- $cfg := index $ctx.Values.otel $signal -}}
 {{- if $cfg.enabled -}}
-{{- $cfg.endpoint | default $ctx.Values.otel.endpoint -}}
+{{- $ctx.Values.otel.endpoint -}}
 {{- end -}}
 {{- end -}}
 
@@ -67,9 +67,6 @@ Fails the render on any other value.
        Actor events still go to stdout. */}}
 - name: OTEL_{{ upper $signal }}_EXPORTER
   value: {{ ternary "prometheus" "none" (and $cfg.enabled (eq $signal "metrics")) }}
-{{- else if $cfg.endpoint }}
-- name: OTEL_EXPORTER_OTLP_{{ upper $signal }}_ENDPOINT
-  value: {{ $cfg.endpoint | quote }}
 {{- end }}
 {{- end }}
 {{- if include "substrate.otel.signalEndpoint" (list "logs" .) }}
