@@ -105,15 +105,15 @@ func (f *fakeDeltaStream) quiet(t *testing.T, whileDoing string) {
 	}
 }
 
-func testServer(t *testing.T, opts serverOptions) *server {
+func testServer(t *testing.T, opts ServerOptions) *Server {
 	t.Helper()
 	m := testMinter(t, minterOptions{TTL: defaultTTL})
-	return newServer(m, opts)
+	return NewServer(m, opts)
 }
 
 // startServer runs DeltaSecrets against a fake stream and returns the stream
 // plus a func that stops it and reports the server's error.
-func startServer(t *testing.T, srv *server) (*fakeDeltaStream, func() error) {
+func startServer(t *testing.T, srv *Server) (*fakeDeltaStream, func() error) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	stream := newFakeDeltaStream(ctx)
@@ -175,7 +175,7 @@ func leafFromResource(t *testing.T, res *discovery.Resource) *x509.Certificate {
 
 func TestDeltaSecretsMintsSubscribedName(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv := testServer(t, serverOptions{})
+		srv := testServer(t, ServerOptions{})
 		stream, stop := startServer(t, srv)
 		defer func() {
 			if err := stop(); err != nil {
@@ -229,7 +229,7 @@ func TestDeltaSecretsMintsSubscribedName(t *testing.T) {
 // its notAfter -- see poc/sdsmint/expiry, which measured both.
 func TestDeltaSecretsStampsResourceTTL(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv := testServer(t, serverOptions{})
+		srv := testServer(t, ServerOptions{})
 		stream, stop := startServer(t, srv)
 		defer func() {
 			if err := stop(); err != nil {
@@ -259,9 +259,40 @@ func TestDeltaSecretsStampsResourceTTL(t *testing.T) {
 	})
 }
 
+// fixedSource serves cert under every name.
+type fixedSource struct{ cert *MintedCert }
+
+func (f fixedSource) Certificate(context.Context, string) (*MintedCert, error) { return f.cert, nil }
+
+// A source that stops serving a name before the leaf expires has Envoy drop
+// the secret a minute before that instead.
+func TestDeltaSecretsTTLFollowsServeUntil(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		srv := NewServer(fixedSource{&MintedCert{
+			NotAfter:   time.Now().Add(time.Hour),
+			ServeUntil: time.Now().Add(10 * time.Minute),
+			Serial:     "1",
+		}}, ServerOptions{})
+		stream, stop := startServer(t, srv)
+		defer func() {
+			if err := stop(); err != nil {
+				t.Errorf("DeltaSecrets returned %v", err)
+			}
+		}()
+
+		stream.requests <- &discovery.DeltaDiscoveryRequest{
+			TypeUrl:                secretTypeURL,
+			ResourceNamesSubscribe: []string{"client-cert/a"},
+		}
+		if got, want := stream.nextResponse(t).GetResources()[0].GetTtl().AsDuration(), 9*time.Minute; got != want {
+			t.Errorf("ttl = %s, want %s", got, want)
+		}
+	})
+}
+
 func TestDeltaSecretsWithdrawsRefusedName(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv := testServer(t, serverOptions{})
+		srv := testServer(t, ServerOptions{})
 		stream, stop := startServer(t, srv)
 		defer func() {
 			if err := stop(); err != nil {
@@ -294,7 +325,7 @@ func TestDeltaSecretsWithdrawsRefusedName(t *testing.T) {
 
 func TestDeltaSecretsBareAckSendsNothing(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv := testServer(t, serverOptions{})
+		srv := testServer(t, ServerOptions{})
 		stream, stop := startServer(t, srv)
 		defer func() {
 			if err := stop(); err != nil {
@@ -329,7 +360,7 @@ func TestDeltaSecretsNeverPushesUnprompted(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// The TTL testServer's minter is built with.
 		const ttl = defaultTTL
-		srv := testServer(t, serverOptions{})
+		srv := testServer(t, ServerOptions{})
 		stream, stop := startServer(t, srv)
 		defer func() {
 			if err := stop(); err != nil {
@@ -356,7 +387,7 @@ func TestDeltaSecretsNeverPushesUnprompted(t *testing.T) {
 // treated as an error that tears down the stream.
 func TestDeltaSecretsIgnoresUnsubscribe(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv := testServer(t, serverOptions{})
+		srv := testServer(t, ServerOptions{})
 		stream, stop := startServer(t, srv)
 		defer func() {
 			if err := stop(); err != nil {
@@ -396,7 +427,7 @@ func TestDeltaSecretsIgnoresUnsubscribe(t *testing.T) {
 // and it arrives as an ordinary subscribe.
 func TestDeltaSecretsReplayOnlyRequestIsSilent(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv := testServer(t, serverOptions{})
+		srv := testServer(t, ServerOptions{})
 		stream, stop := startServer(t, srv)
 		defer func() {
 			if err := stop(); err != nil {
@@ -415,7 +446,7 @@ func TestDeltaSecretsReplayOnlyRequestIsSilent(t *testing.T) {
 
 func TestDeltaSecretsRejectsWrongTypeURL(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv := testServer(t, serverOptions{})
+		srv := testServer(t, ServerOptions{})
 
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -444,7 +475,7 @@ func TestDeltaSecretsRejectsWrongTypeURL(t *testing.T) {
 
 func TestDeltaSecretsSurvivesNack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv := testServer(t, serverOptions{})
+		srv := testServer(t, ServerOptions{})
 		stream, stop := startServer(t, srv)
 		defer func() {
 			if err := stop(); err != nil {
@@ -484,7 +515,7 @@ func TestDeltaSecretsSurvivesNack(t *testing.T) {
 // the only way a name ever gets a new leaf.
 func TestResubscribeIsMintedAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		srv := testServer(t, serverOptions{})
+		srv := testServer(t, ServerOptions{})
 		stream, stop := startServer(t, srv)
 		defer func() {
 			if err := stop(); err != nil {

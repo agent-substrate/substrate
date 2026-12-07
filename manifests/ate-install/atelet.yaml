@@ -28,6 +28,8 @@ rules:
 - apiGroups: [""]
   resources: ["pods"]
   verbs: ["get", "watch", "list"]
+# TODO(v1.2): Remove after v1.1; kept so v1.0 atelet pods retain RBAC
+# for per-mount CSIDriverConfig CRD reads while DaemonSet/atelet rolls.
 - apiGroups: ["ate.dev"]
   resources: ["csidriverconfigs"]
   verbs: ["get", "list", "watch"]
@@ -143,6 +145,9 @@ spec:
         prometheus.io/port: "9090"
     spec:
       serviceAccountName: atelet
+      # Only atelet calls the Kubernetes API, so only it mounts the token
+      # (kube-api-access below).
+      automountServiceAccountToken: false
       priorityClassName: system-cluster-critical
       # Budget for the full shutdown sequence: --drain-delay (0 for atelet) +
       # --drain-timeout (5m). Sized long because Checkpoint/Restore stream
@@ -270,8 +275,8 @@ spec:
         - --drain-timeout=5m
         - --objectstore-plugin-socket=/run/objectstore-plugin/node.sock
         # atelet does no mounts, netlink, device, or namespace operations (those
-        # live in the worker pod) — it only reads/writes the
-        # /var/lib/ate hostPath as root. These capabilities exist because
+        # live in the worker pod) — it only reads/writes the /var/lib/ate and
+        # /var/lib/atelet hostPaths as root. These capabilities exist because
         # atelet handles files that belong to other uids:
         # - CHOWN: unpacking image layers into the image cache gives each entry
         #   the owner its layer tar records, so image content owned by a
@@ -363,6 +368,8 @@ spec:
         - name: ate-base
           mountPath: /var/lib/ate
           mountPropagation: HostToContainer
+        - name: atelet-base
+          mountPath: /var/lib/atelet
         - name: objectstore-plugin
           mountPath: /run/objectstore-plugin
         - name: podidentity
@@ -383,6 +390,9 @@ spec:
         - name: image-credential-provider-config
           mountPath: /run/image-credential-provider/config.yaml
           readOnly: true
+        - name: kube-api-access
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
+          readOnly: true
       volumes:
       - name: objectstore-plugin
         emptyDir: {}
@@ -393,6 +403,11 @@ spec:
       - name: ate-base
         hostPath:
           path: /var/lib/ate
+          type: DirectoryOrCreate
+      # atelet-only state on the node; worker pods do not mount it.
+      - name: atelet-base
+        hostPath:
+          path: /var/lib/atelet
           type: DirectoryOrCreate
       # Mount Kubelet plugins directory to access CSI driver Unix domain sockets.
       - name: kubelet-plugins
@@ -454,3 +469,18 @@ spec:
                 matchLabels:
                   podcert.ate.dev/canarying: live
               path: trust-bundle.pem
+      - name: kube-api-access
+        projected:
+          sources:
+          - serviceAccountToken:
+              path: token
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+          - downwardAPI:
+              items:
+              - path: namespace
+                fieldRef:
+                  fieldPath: metadata.namespace

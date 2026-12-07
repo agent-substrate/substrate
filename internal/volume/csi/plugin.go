@@ -16,17 +16,22 @@ package csi
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/container-storage-interface/spec/lib/go/csi"
-	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/credbundle"
 	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/volume"
@@ -51,9 +56,10 @@ var defaultTLSPaths = tlsPaths{
 	caCert:     DefaultCACertPath,
 }
 
-// Plugin implements volume.VolumePluginWorkerPlane using the CSI Client.
+// Plugin implements volume.VolumePluginControlPlane and volume.VolumePluginWorkerPlane using the CSI Client.
 type Plugin struct {
 	client           *Client
+	driverName       string
 	stagingDirPrefix string
 
 	// capsMu guards controllerCaps and nodeCaps. The maps are built by
@@ -70,11 +76,20 @@ var _ volume.VolumePluginWorkerPlane = (*Plugin)(nil)
 
 // NewPlugin creates a new Plugin adapter. Call InitControllerCapabilities or
 // InitNodeCapabilities before use; until then, no optional RPC is reported as supported.
-func NewPlugin(client *Client) *Plugin {
+func NewPlugin(client *Client, driverName string) *Plugin {
 	return &Plugin{
 		client:           client,
+		driverName:       driverName,
 		stagingDirPrefix: filepath.Join(nodepath.BasePath, "staging"),
 	}
+}
+
+// Close closes the underlying CSI client connection.
+func (p *Plugin) Close() error {
+	if p == nil || p.client == nil {
+		return nil
+	}
+	return p.client.Close()
 }
 
 // SupportsControllerCapability reports whether the driver supports the given controller RPC.
@@ -135,7 +150,9 @@ func (p *Plugin) InitControllerCapabilities(ctx context.Context) {
 }
 
 // InitNodeCapabilities queries and caches NodeGetCapabilities from the driver.
-// If the query fails or reports no capabilities, every node RPC is assumed supported.
+// If the query fails or reports no capabilities, every node RPC is assumed
+// supported, but VOLUME_MOUNT_GROUP is not. A driver without it ignores or
+// rejects the group, and unlike an RPC it can't be turned off later.
 func (p *Plugin) InitNodeCapabilities(ctx context.Context) {
 	caps := make(map[csi.NodeServiceCapability_RPC_Type]bool)
 	resp, err := p.client.NodeGetCapabilities(ctx, &csi.NodeGetCapabilitiesRequest{})
@@ -145,9 +162,9 @@ func (p *Plugin) InitNodeCapabilities(ctx context.Context) {
 		}
 	}
 	if err != nil || len(caps) == 0 {
-		slog.WarnContext(ctx, "CSI NodeGetCapabilities failed or reported no capabilities; assuming all node RPCs are supported", slog.Any("error", err))
+		slog.WarnContext(ctx, "CSI NodeGetCapabilities failed or reported no capabilities; assuming all node RPCs except VOLUME_MOUNT_GROUP are supported", slog.Any("error", err))
 		for v := range csi.NodeServiceCapability_RPC_Type_name {
-			if rpc := csi.NodeServiceCapability_RPC_Type(v); rpc != csi.NodeServiceCapability_RPC_UNKNOWN {
+			if rpc := csi.NodeServiceCapability_RPC_Type(v); rpc != csi.NodeServiceCapability_RPC_UNKNOWN && rpc != csi.NodeServiceCapability_RPC_VOLUME_MOUNT_GROUP {
 				caps[rpc] = true
 			}
 		}
@@ -173,7 +190,7 @@ func (p *Plugin) CreateVolume(ctx context.Context, req volume.CreateVolumeReques
 		CapacityRange: &csi.CapacityRange{
 			RequiredBytes: req.CapacityBytes,
 		},
-		VolumeCapabilities: getStandardCapabilities(),
+		VolumeCapabilities: getStandardCapabilities(req.MountOptions),
 		Parameters:         req.Parameters,
 	}
 	if req.SourceSnapshotID != "" {
@@ -252,7 +269,7 @@ func (p *Plugin) AttachVolume(ctx context.Context, req volume.AttachVolumeReques
 	csiReq := &csi.ControllerPublishVolumeRequest{
 		VolumeId:         req.VolumeID,
 		NodeId:           req.Node,
-		VolumeCapability: getStandardCapabilities()[0], // Use primary capability
+		VolumeCapability: getStandardCapabilities(req.MountOptions)[0], // Use primary capability
 		Readonly:         false,
 	}
 
@@ -392,6 +409,12 @@ func snapshotFromCSI(snap *csi.Snapshot) volume.Snapshot {
 	}
 }
 
+// SupportsVolumeMountGroup reports whether the driver reports the
+// VOLUME_MOUNT_GROUP node capability.
+func (p *Plugin) SupportsVolumeMountGroup() bool {
+	return p.SupportsNodeCapability(csi.NodeServiceCapability_RPC_VOLUME_MOUNT_GROUP)
+}
+
 // MountVolume maps to CSI Node NodePublishVolume.
 // It also handles NodeStageVolume staging if required by the driver.
 func (p *Plugin) MountVolume(ctx context.Context, req volume.MountVolumeRequest) error {
@@ -404,7 +427,7 @@ func (p *Plugin) MountVolume(ctx context.Context, req volume.MountVolumeRequest)
 		VolumeId:          req.VolumeID,
 		StagingTargetPath: stagingPath,
 		TargetPath:        req.TargetPath,
-		VolumeCapability:  getStandardCapabilities()[0],
+		VolumeCapability:  mountCapability(req.VolumeMountGroup, req.MountOptions),
 		Readonly:          false,
 		VolumeContext:     req.VolumeContext,
 		PublishContext:    req.PublishContext,
@@ -423,15 +446,17 @@ func (p *Plugin) stageVolume(ctx context.Context, req volume.MountVolumeRequest)
 		return "", nil
 	}
 
-	stagingPath := filepath.Join(p.stagingDirPrefix, req.VolumeID)
+	stagingPath := p.stagingDir(req.VolumeID)
 	if err := os.MkdirAll(stagingPath, 0750); err != nil {
 		return "", fmt.Errorf("failed to create staging directory %q: %w", stagingPath, err)
 	}
 
+	// Staging dirs are named by a hash, so log which volume this one is for.
+	slog.InfoContext(ctx, "Staging CSI volume", slog.String("volume_id", req.VolumeID), slog.String("staging_path", stagingPath))
 	csiReq := &csi.NodeStageVolumeRequest{
 		VolumeId:          req.VolumeID,
 		StagingTargetPath: stagingPath,
-		VolumeCapability:  getStandardCapabilities()[0], // Use primary capability
+		VolumeCapability:  mountCapability(req.VolumeMountGroup, req.MountOptions),
 		VolumeContext:     req.VolumeContext,
 		PublishContext:    req.PublishContext,
 	}
@@ -471,7 +496,7 @@ func (p *Plugin) unstageVolume(ctx context.Context, volumeID string) error {
 		return nil
 	}
 
-	stagingPath := filepath.Join(p.stagingDirPrefix, volumeID)
+	stagingPath := p.stagingDir(volumeID)
 	req := &csi.NodeUnstageVolumeRequest{
 		VolumeId:          volumeID,
 		StagingTargetPath: stagingPath,
@@ -489,75 +514,89 @@ func (p *Plugin) unstageVolume(ctx context.Context, volumeID string) error {
 	return nil
 }
 
-// removeStagingDir removes an empty staging directory, logging any failure.
+// stagingDir returns the staging directory for volumeID. The directory is named
+// by a hash of the ID, which is the driver's own string, and is scoped to the
+// driver because IDs are only unique within one.
+func (p *Plugin) stagingDir(volumeID string) string {
+	sum := sha256.Sum256([]byte(volumeID))
+	return filepath.Join(p.stagingDirPrefix, p.driverName, hex.EncodeToString(sum[:]), "mount")
+}
+
+// removeStagingDir removes an empty staging directory and its per-volume
+// parent, logging any failure.
 func removeStagingDir(ctx context.Context, stagingPath string) {
-	if err := os.Remove(stagingPath); err != nil && !os.IsNotExist(err) {
-		slog.WarnContext(ctx, "failed to remove staging directory", slog.String("path", stagingPath), slog.Any("error", err))
+	for _, dir := range []string{stagingPath, filepath.Dir(stagingPath)} {
+		if err := os.Remove(dir); err != nil && !os.IsNotExist(err) {
+			slog.WarnContext(ctx, "failed to remove staging directory", slog.String("path", dir), slog.Any("error", err))
+			return // The parent cannot be empty either.
+		}
 	}
 }
 
 // Helper to provide standard capabilities for general volume operations.
 // TODO: Support and expose different volume access modes (e.g. ReadWriteMany, ReadOnlyMany)
 // instead of hardcoding SingleNodeWriter.
-func getStandardCapabilities() []*csi.VolumeCapability {
+func getStandardCapabilities(mountFlags []string) []*csi.VolumeCapability {
 	return []*csi.VolumeCapability{
 		{
 			AccessMode: &csi.VolumeCapability_AccessMode{
 				Mode: csi.VolumeCapability_AccessMode_SINGLE_NODE_WRITER,
 			},
 			AccessType: &csi.VolumeCapability_Mount{
-				Mount: &csi.VolumeCapability_MountVolume{},
+				Mount: &csi.VolumeCapability_MountVolume{
+					MountFlags: mountFlags,
+				},
 			},
 		},
 	}
 }
 
-// CSIDriverConfigGetter provides access to retrieve a CSIDriverConfig by name.
-// Both atelisters.CSIDriverConfigLister and direct client getters implement this interface.
-type CSIDriverConfigGetter interface {
-	Get(name string) (*atev1.CSIDriverConfig, error)
+// mountCapability is the primary standard capability with volumeMountGroup,
+// which NodeStageVolume and NodePublishVolume both take.
+func mountCapability(volumeMountGroup string, mountFlags []string) *csi.VolumeCapability {
+	capability := getStandardCapabilities(mountFlags)[0]
+	capability.GetMount().VolumeMountGroup = volumeMountGroup
+	return capability
 }
 
-// NewCSIPlugin establishes a CSI client and returns a verified Plugin instance.
-func NewCSIPlugin(ctx context.Context, getter CSIDriverConfigGetter, driverName string, isController bool) (*Plugin, error) {
-	return newCSIPlugin(ctx, getter, driverName, isController, defaultTLSPaths)
+// NewCSINodePlugin establishes a CSI node client over the kubelet plugin
+// unix socket for driverName and returns a verified Plugin instance.
+func NewCSINodePlugin(ctx context.Context, driverName string) (*Plugin, error) {
+	if driverName == "" || driverName == "." || driverName == ".." || strings.ContainsAny(driverName, `/\`) {
+		return nil, fmt.Errorf("invalid CSI driver name %q", driverName)
+	}
+	return dialCSIPlugin(ctx, "unix://"+kubeletPluginSocketPath(driverName), nil, driverName, false)
 }
 
-func newCSIPlugin(ctx context.Context, getter CSIDriverConfigGetter, driverName string, isController bool, paths tlsPaths) (*Plugin, error) {
-	if getter == nil {
-		return nil, fmt.Errorf("missing csiDriverConfigGetter")
+// NewCSIControllerPlugin establishes a CSI controller client from cfg and returns a verified Plugin instance.
+func NewCSIControllerPlugin(ctx context.Context, cfg *ateapi.CsiDriver, driverName string) (*Plugin, error) {
+	return newCSIControllerPlugin(ctx, cfg, driverName, defaultTLSPaths)
+}
+
+func newCSIControllerPlugin(ctx context.Context, cfg *ateapi.CsiDriver, driverName string, paths tlsPaths) (*Plugin, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("missing CsiDriver for %q", driverName)
+	}
+	ep := cfg.GetControllerEndpoint()
+	if ep.GetHost() == "" || ep.GetPort() <= 0 || ep.GetPort() > 65535 {
+		return nil, fmt.Errorf("invalid controller endpoint for %q: host=%q port=%d", driverName, ep.GetHost(), ep.GetPort())
 	}
 
-	cfg, err := getter.Get(driverName)
+	tlsCfg, err := resolveTLSConfig(cfg, paths)
 	if err != nil {
-		return nil, fmt.Errorf("failed to retrieve CSIDriverConfig for %q: %w", driverName, err)
+		return nil, fmt.Errorf("failed to resolve TLS config for %q: %w", driverName, err)
 	}
 
-	var endpoint string
-	switch {
-	case isController:
-		endpoint = cfg.Spec.ControllerEndpoint
-	case cfg.Spec.NodeSocketOverride != "":
-		endpoint = cfg.Spec.NodeSocketOverride
-		slog.InfoContext(ctx, "Found CSIDriverConfig with NodeSocketOverride", slog.String("driver", driverName), slog.String("endpoint", endpoint))
-	default:
-		endpoint = "unix://" + kubeletPluginSocketPath(driverName)
-	}
+	endpoint := "tcp://" + net.JoinHostPort(ep.GetHost(), strconv.Itoa(int(ep.GetPort())))
+	return dialCSIPlugin(ctx, endpoint, tlsCfg, driverName, true)
+}
 
-	var tlsCfg *tls.Config
-	if isController {
-		var err error
-		tlsCfg, err = resolveTLSConfig(cfg, paths)
-		if err != nil {
-			return nil, fmt.Errorf("failed to resolve TLS config for %q: %w", driverName, err)
-		}
-	}
-
+func dialCSIPlugin(ctx context.Context, endpoint string, tlsCfg *tls.Config, driverName string, isController bool) (*Plugin, error) {
 	csiClient, err := NewCSIClient(endpoint, tlsCfg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to initialize CSI client from endpoint %q: %w", endpoint, err)
 	}
-	csiPlugin := NewPlugin(csiClient)
+	csiPlugin := NewPlugin(csiClient, driverName)
 
 	// Verify CSI plugin reported name matches requested name.
 	reportedName, err := csiPlugin.DriverName(ctx)
@@ -580,19 +619,14 @@ func newCSIPlugin(ctx context.Context, getter CSIDriverConfigGetter, driverName 
 	return csiPlugin, nil
 }
 
-func resolveTLSConfig(cfg *atev1.CSIDriverConfig, paths tlsPaths) (*tls.Config, error) {
-	if cfg == nil || cfg.Spec.TLS == nil || !cfg.Spec.TLS.Enabled {
+func resolveTLSConfig(cfg *ateapi.CsiDriver, paths tlsPaths) (*tls.Config, error) {
+	tlsCfg := cfg.GetTls()
+	if tlsCfg == nil {
 		return nil, nil
 	}
 
-	tlsCfg := cfg.Spec.TLS
-
-	if !tlsCfg.UsePodIdentity {
-		// TODO: Support manual certificates loaded from Secrets specified in the config.
-		return nil, fmt.Errorf("only pod identity TLS is supported in this configuration")
-	}
-
-	if tlsCfg.ServerName == "" {
+	serverName := tlsCfg.GetServerName()
+	if serverName == "" {
 		return nil, fmt.Errorf("tls.serverName is required when TLS is enabled")
 	}
 
@@ -605,7 +639,7 @@ func resolveTLSConfig(cfg *atev1.CSIDriverConfig, paths tlsPaths) (*tls.Config, 
 
 	return &tls.Config{
 		MinVersion: tls.VersionTLS13,
-		ServerName: tlsCfg.ServerName,
+		ServerName: serverName,
 		// NextProtos configures ALPN h2 for gRPC over TLS.
 		NextProtos: []string{"h2"},
 		// Load Client Certificate dynamically.
@@ -640,7 +674,7 @@ func resolveTLSConfig(cfg *atev1.CSIDriverConfig, paths tlsPaths) (*tls.Config, 
 
 			leaf := state.PeerCertificates[0]
 			opts := x509.VerifyOptions{
-				DNSName:       tlsCfg.ServerName,
+				DNSName:       serverName,
 				Roots:         roots,
 				Intermediates: intermediates,
 				KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},

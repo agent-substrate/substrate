@@ -39,6 +39,103 @@ func TestDNSEgressPolicyFlagDefault(t *testing.T) {
 	}
 }
 
+func TestLoadFlagsFromEnvWorkerPprof(t *testing.T) {
+	tests := []struct {
+		name      string
+		env       map[string]string
+		setFlag   map[string]string
+		wantPprof bool
+		wantMut   int
+		wantBlk   int
+		wantErr   string
+	}{
+		{
+			name: "unset leaves defaults",
+		},
+		{
+			name: "all three env bindings populate flags",
+			env: map[string]string{
+				"ATE_WORKER_PPROF":                "true",
+				"ATE_WORKER_PPROF_MUTEX_FRACTION": "10",
+				"ATE_WORKER_PPROF_BLOCK_RATE":     "1000000",
+			},
+			wantPprof: true,
+			wantMut:   10,
+			wantBlk:   1000000,
+		},
+		{
+			name: "negative mutex fraction flag fails startup",
+			setFlag: map[string]string{
+				"worker-pprof-mutex-fraction": "-1",
+			},
+			wantErr: "--worker-pprof-mutex-fraction (ATE_WORKER_PPROF_MUTEX_FRACTION) must not be negative",
+		},
+		{
+			name: "negative mutex fraction env fails startup",
+			env: map[string]string{
+				"ATE_WORKER_PPROF_MUTEX_FRACTION": "-1",
+			},
+			wantErr: "--worker-pprof-mutex-fraction (ATE_WORKER_PPROF_MUTEX_FRACTION) must not be negative",
+		},
+		{
+			name: "negative block rate flag fails startup",
+			setFlag: map[string]string{
+				"worker-pprof-block-rate": "-1",
+			},
+			wantErr: "--worker-pprof-block-rate (ATE_WORKER_PPROF_BLOCK_RATE) must not be negative",
+		},
+		{
+			name: "negative block rate env fails startup",
+			env: map[string]string{
+				"ATE_WORKER_PPROF_BLOCK_RATE": "-1",
+			},
+			wantErr: "--worker-pprof-block-rate (ATE_WORKER_PPROF_BLOCK_RATE) must not be negative",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			oldPprof, oldMut, oldBlk := *workerPprof, *workerPprofMutexFraction, *workerPprofBlockRate
+			t.Cleanup(func() {
+				*workerPprof, *workerPprofMutexFraction, *workerPprofBlockRate = oldPprof, oldMut, oldBlk
+			})
+			*workerPprof, *workerPprofMutexFraction, *workerPprofBlockRate = false, 0, 0
+
+			for _, name := range []string{"worker-pprof", "worker-pprof-mutex-fraction", "worker-pprof-block-rate"} {
+				f := pflag.CommandLine.Lookup(name)
+				oldChanged := f.Changed
+				t.Cleanup(func() { f.Changed = oldChanged })
+				f.Changed = false
+			}
+			for name, val := range tt.setFlag {
+				if err := pflag.CommandLine.Set(name, val); err != nil {
+					t.Fatalf("Set(%q, %q): %v", name, val, err)
+				}
+			}
+
+			for _, k := range []string{"ATE_WORKER_PPROF", "ATE_WORKER_PPROF_MUTEX_FRACTION", "ATE_WORKER_PPROF_BLOCK_RATE"} {
+				t.Setenv(k, tt.env[k])
+			}
+
+			err := loadFlagsFromEnv()
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("loadFlagsFromEnv() error = %v, want substring %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("loadFlagsFromEnv() unexpected error: %v", err)
+			}
+			if *workerPprof != tt.wantPprof || *workerPprofMutexFraction != tt.wantMut || *workerPprofBlockRate != tt.wantBlk {
+				t.Errorf("got (%v, %d, %d), want (%v, %d, %d)",
+					*workerPprof, *workerPprofMutexFraction, *workerPprofBlockRate,
+					tt.wantPprof, tt.wantMut, tt.wantBlk)
+			}
+		})
+	}
+}
+
 func TestNewControllerRuntimeLoggerVerbosity(t *testing.T) {
 	const probe = "verbosity-probe"
 

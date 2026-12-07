@@ -31,8 +31,15 @@ rules:
 # applies this ClusterRole before rolling the Deployment. Keep workerpools
 # until the next minor release so older replicas still start during an upgrade.
 - apiGroups: ["ate.dev"]
-  resources: ["workerpools", "csidriverconfigs"]
+  resources: ["workerpools"]
   verbs: ["get", "watch", "list"]
+# TODO(v1.2): Remove after v1.1; kept so v1.0 ate-api-server pods retain RBAC
+# for the CSIDriverConfig informer's WaitForCacheSync while Deployment/ate-api-server rolls.
+- apiGroups: ["ate.dev"]
+  resources: ["csidriverconfigs"]
+  verbs: ["get", "watch", "list"]
+# TODO(v1.2): Remove after v1.1; kept so v1.0 ate-api-server pods retain RBAC
+# for scInformerFactory.WaitForCacheSync while Deployment/ate-api-server rolls.
 - apiGroups: ["storage.k8s.io"]
   resources: ["storageclasses"]
   verbs: ["get", "watch", "list"]
@@ -84,6 +91,9 @@ spec:
     spec:
       # TODO: Add topologySpreadConstraints to spread replicas across nodes and zones.
       serviceAccountName: ate-api-server
+      # Only ate-api-server calls the Kubernetes API, so only it mounts the
+      # token (kube-api-access below).
+      automountServiceAccountToken: false
       # Budget for the full shutdown sequence: --drain-delay (sized to cover
       # the readinessProbe below reaching NotReady, plus propagation) +
       # --drain-timeout.
@@ -197,6 +207,7 @@ spec:
           # Run/Restore, ateworker hands it to atunnel, and actor TCP egress is
           # transparently redirected (nftables) into atunnel, which wraps it in
           # mTLS + HTTP CONNECT to the egress gateway.
+          # ate-setup replaces the value with its --default-egress-gateway-address setting.
           - --default-egress-gateway-address=atenet-egress.ate-system.svc:443
           # Graceful shutdown knobs. The sum must fit within terminationGracePeriodSeconds.
           - --drain-delay=13s
@@ -279,6 +290,9 @@ spec:
         # itself.
         - name: "postgres-server-ca"
           mountPath: "/run/postgres-server-ca"
+          readOnly: true
+        - name: kube-api-access
+          mountPath: /var/run/secrets/kubernetes.io/serviceaccount
           readOnly: true
         ports:
         - containerPort: 443
@@ -389,6 +403,21 @@ spec:
         secret:
           secretName: "postgres-server-ca"
           optional: true
+      - name: kube-api-access
+        projected:
+          sources:
+          - serviceAccountToken:
+              path: token
+          - configMap:
+              name: kube-root-ca.crt
+              items:
+              - key: ca.crt
+                path: ca.crt
+          - downwardAPI:
+              items:
+              - path: namespace
+                fieldRef:
+                  fieldPath: metadata.namespace
 ---
 # Allow voluntary disruptions (node drains, cluster upgrades) to take
 # at most one API server pod at a time, at any replica count.

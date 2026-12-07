@@ -59,7 +59,7 @@ WORKDIR /opt/automation
 
 COPY requirements.txt /opt/automation/requirements.txt
 RUN python3 -m venv /opt/automation/venv \
- && /opt/automation/venv/bin/pip install --no-cache-dir -r /opt/automation/requirements.txt
+ && /opt/automation/venv/bin/pip install --no-cache-dir --require-hashes -r /opt/automation/requirements.txt
 ENV PATH=/opt/automation/venv/bin:$PATH
 
 COPY orchestrator.py util.py workers.py controlplane.py /opt/automation/

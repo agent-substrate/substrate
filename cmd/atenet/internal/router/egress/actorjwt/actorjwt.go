@@ -46,12 +46,14 @@ func New(client ateapi.ControlClient) *Minter {
 }
 
 // Token returns a JWT for the actor ref names, bound to src's audiences and
-// lifetime. MintActorJwt errors are returned wrapped.
-func (m *Minter) Token(ctx context.Context, ref resources.ActorRef, src *ateapi.ActorJwtSource) (string, error) {
+// lifetime. A non-empty clientCertSHA256 also binds it to that client
+// certificate. MintActorJwt errors are returned wrapped.
+func (m *Minter) Token(ctx context.Context, ref resources.ActorRef, src *ateapi.ActorJwtSource, clientCertSHA256 []byte) (string, error) {
 	req := &ateapi.MintActorJwtRequest{
-		Actor:             ref.ToObjectRef(),
-		Audiences:         slices.Sorted(slices.Values(src.GetAudiences())),
-		ExpirationSeconds: src.GetExpirationSeconds(),
+		Actor:                   ref.ToObjectRef(),
+		Audiences:               slices.Sorted(slices.Values(src.GetAudiences())),
+		ExpirationSeconds:       src.GetExpirationSeconds(),
+		ClientCertificateSha256: clientCertSHA256,
 	}
 	key, err := tokenKey(req)
 	if err != nil {

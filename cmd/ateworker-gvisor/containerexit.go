@@ -56,7 +56,7 @@ func (s *AteWorkerService) startContainerLogs(hosted *hostedActor, rcmd exitRead
 		return nil, err
 	}
 	go func() {
-		s.actorLogger.WrapContainerLogs(pr, hosted.attribution, containerName)
+		s.actorLogger.WrapContainerLogs(pr, hosted.attribution, containerName, "")
 		pr.Close()
 		s.containerOutputEnded(hosted, rcmd, containerName)
 	}()

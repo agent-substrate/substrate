@@ -25,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -54,8 +55,8 @@ import (
 // cloud-hypervisor process directly (booted by RunWorkload or relaunched by
 // RestoreWorkload), so it tracks that process and its api-socket for teardown.
 type runningActor struct {
-	// executionUID identifies this run or restore. Immutable once published.
-	executionUID string
+	// activationUID identifies this run or restore. Immutable once published.
+	activationUID string
 
 	// baseID is the FROZEN base sandbox id propagated across this actor's restore
 	// lineage. For a cold-run actor this is the actor's own id; for a restored
@@ -98,21 +99,26 @@ type runningActor struct {
 	// there is no delta to overlay onto restoreSourceDir.
 	snapshotIsSelfContained bool
 
-	// guestAgent is the kata-agent ttrpc client retained past boot. Two things
-	// share it: the stdout/stderr forwarding goroutines (they pump the
+	// guestAgent is the kata-agent ttrpc connection retained past boot. Three
+	// things share it: the stdout/stderr forwarding goroutines (they pump the
 	// container's output via ReadStdout/ReadStderr on this connection for the
-	// actor's lifetime) and GetWorkloadStats (via the hosted actor's guest
-	// stats target, which points at this same client). It is NOT closed when
-	// RunWorkload / RestoreWorkload return — teardownActor closes it, which
-	// makes the in-flight ReadStdout/ReadStderr calls fail and the forwarding
-	// goroutines exit (io.EOF). Both boot and restore fail if they cannot dial
-	// the agent, so a running actor always has one; nil only once teardown has
-	// closed it.
-	guestAgent *kata.AgentClient
+	// actor's lifetime), the container exit watch, and GetWorkloadStats (via
+	// the hosted actor's guest stats target, which points at this same
+	// client). It is NOT closed when RunWorkload / RestoreWorkload return;
+	// teardownActor closes it, which makes the in-flight calls fail and waits
+	// for those goroutines to exit. Both boot and restore fail if they cannot
+	// dial the agent, so a running actor always has one; nil only once
+	// teardown has closed it.
+	guestAgent *agentConn
 
 	// workloadIDs are the guest container ids of this actor's workloads, for the
 	// SIGTERM the graceful shutdown propagates into the guest (see shutdown.go).
 	workloadIDs []string
+
+	// checkpointWaitReadyFailures counts consecutive CheckpointWorkload calls
+	// where the VMM stayed alive and its api-socket did not answer. Guarded by
+	// AteWorkerService.locks for this actor.
+	checkpointWaitReadyFailures int
 }
 
 // baseIDFile is a tiny snapshot file (under the checkpoint/restore dir) holding
@@ -260,7 +266,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 	}
 
 	p := actorBootParams{
-		executionUID:     req.GetExecutionUid(),
+		activationUID:    req.GetActivationUid(),
 		actorRef:         resources.ActorRef{Atespace: req.GetAtespace(), Name: req.GetActorName()},
 		actorUID:         req.GetActorUid(),
 		actorDirs:        req.GetActorDirs(),
@@ -306,7 +312,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 // request, or from a Restore request whose snapshot fidelity covers only the
 // durable-dir volumes (the workload itself cold-starts).
 type actorBootParams struct {
-	executionUID     string
+	activationUID    string
 	actorRef         resources.ActorRef
 	actorUID         string
 	actorDirs        *ateworkerpb.ActorDirs
@@ -415,9 +421,12 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 			if cleanupErr := s.tunnel.Deactivate(cleanupCtx, p.attribution()); cleanupErr != nil {
 				slog.WarnContext(cleanupCtx, "Failed to deactivate actor networking after Run failure", slog.Any("err", cleanupErr))
 			}
+			// Kill what is left in the actor's leaf and clear its sandbox
+			// state, so unhostActor can remove the leaf.
+			s.cleanupSandboxState(cleanupCtx, actorUID)
 			// Detach any bundle rootfs overlays mounted by buildActorContainers
 			// before the failure, mirroring teardownActor's cleanup.
-			if err := imagecache.UnmountAllUnder(p.actorDirs.GetOciBundleDir()); err != nil {
+			if err := imagecache.UnmountBundlesUnder(p.actorDirs.GetOciBundleDir()); err != nil {
 				slog.WarnContext(ctx, "Failed to unmount bundle rootfs overlays after Run failure", slog.Any("err", err))
 			}
 		}
@@ -582,18 +591,20 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 		return fmt.Errorf("while dialing kata-agent: %w", err)
 	}
 	tDialed := time.Now()
-	// The agent client must stay open past this RPC: the stdout/stderr forwarding
-	// goroutines (started below) read over it for the actor's lifetime. It is stored
-	// on the runningActor and closed by teardownActor. Close it here only if Run
-	// fails after this point (no runningActor recorded).
+	// The agent connection must stay open past this RPC: the stdout/stderr
+	// forwarding goroutines (started below) read over it for the actor's
+	// lifetime. It is stored on the runningActor and closed by teardownActor.
+	// Close it here only if Run fails after this point (no runningActor
+	// recorded).
 	defer func() {
 		if retErr != nil {
 			_ = ac.Close()
 		}
 	}()
 
+	attribution := p.actorAttribution()
 	// Post-boot kata-agent setup: sandbox, guest networking, start each container.
-	if err := s.startActorContainers(ctx, ac, actorUID, vsockPath, ctrs); err != nil {
+	if err := s.startActorContainers(ctx, ac, attribution, vsockPath, ctrs); err != nil {
 		return err
 	}
 	tContainers := time.Now()
@@ -612,7 +623,7 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 		slog.Duration("wakeup_probe", time.Since(tContainers)),
 		slog.Duration("since_boot", time.Since(tBooted)))
 
-	ra := &runningActor{executionUID: p.executionUID, chProc: chProc, vfsdProc: vfsdProc, apiSocket: apiSocket, memoryBytes: p.size.MemoryBytes, baseID: actorUID, guestAgent: ac, workloadIDs: workloadIDs(ctrs)}
+	ra := &runningActor{activationUID: p.activationUID, chProc: chProc, vfsdProc: vfsdProc, apiSocket: apiSocket, memoryBytes: p.size.MemoryBytes, baseID: actorUID, guestAgent: ac, workloadIDs: workloadIDs(ctrs)}
 	if err := s.tunnel.ActivateIngress(p.attribution(), s.sandboxDialer(p.actorUID)); err != nil {
 		return err
 	}
@@ -620,22 +631,12 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 	s.setRunningVM(actorUID, ra)
 	go s.watchVM(p.attribution(), p.actorDirs, ra)
 
-	// Forward each container's stdout/stderr into the pod logs, keyed by the
-	// container id (see StartRootfsContainer). The goroutines read over ac for
-	// the actor's lifetime and exit (io.EOF) when teardownActor closes ac.
-	workloadIDs := make([]string, 0, len(ctrs))
-	attribution := p.actorAttribution()
-	for _, c := range ctrs {
-		s.startActorLogForwarding(ac, attribution, c.id, c.name)
-		workloadIDs = append(workloadIDs, c.id)
-	}
-
 	// Publish the guest to GetWorkloadStats, past every error return above: a
 	// failing attempt closes ac on its way out (and coldBootActorRetrying may
 	// then try the whole boot again), so a target published earlier would leave
 	// the handler polling a connection nobody owns. Same client the forwarding
 	// above reads over — ttrpc multiplexes, and teardownActor ends both.
-	s.setGuestStats(actorUID, &guestStatsTarget{actorUID: actorUID, agent: ac, workloadIDs: workloadIDs})
+	s.setGuestStats(actorUID, &guestStatsTarget{actorUID: actorUID, agent: ac, workloadIDs: ra.workloadIDs})
 	// Looked up while the caller holds the actor's lock, so it is this
 	// activation even if the read below outlives the RPC.
 	if hosted := s.lookupActor(actorUID); hosted != nil {
@@ -859,7 +860,8 @@ func buildFsConfigs(id string) []ch.FsConfig {
 // does at boot: establish the sandbox once (mounting the kataShared virtio-fs base),
 // configure guest networking (eth0 IP/MAC/MTU + routes) once, then start each
 // container on its own overlay rootfs. On failure it dumps guest diagnostics.
-func (s *AteWorkerService) startActorContainers(ctx context.Context, ac *kata.AgentClient, id, vsockPath string, ctrs []actorContainer) error {
+func (s *AteWorkerService) startActorContainers(ctx context.Context, ac *agentConn, attribution resources.ActorAttribution, vsockPath string, ctrs []actorContainer) error {
+	id := attribution.UID
 	// Establish the agent sandbox + the kataShared virtio-fs mount (every
 	// container's merged rootfs, durable volumes, CSI volumes, and system-info
 	// volumes). All containers share it, so use the first container's hostname.
@@ -878,7 +880,7 @@ func (s *AteWorkerService) startActorContainers(ctx context.Context, ac *kata.Ag
 	// Configure guest networking (the shim's job): eth0 IP/MAC/MTU, routes, ARP.
 	mtu := uint64(actorTapMTUOf(ctx, s.sandboxNetNS(id), "tap0_kata"))
 	netCtx, netCancel := context.WithTimeout(ctx, 20*time.Second)
-	err = s.configureGuestNetwork(netCtx, ac, mtu)
+	err = s.configureGuestNetwork(netCtx, ac.AgentClient, mtu)
 	netCancel()
 	if err != nil {
 		if s.guestDebug {
@@ -891,7 +893,7 @@ func (s *AteWorkerService) startActorContainers(ctx context.Context, ac *kata.Ag
 	tNetwork := time.Now()
 
 	for _, c := range ctrs {
-		if err := s.startRootfsContainer(ctx, ac, vsockPath, c); err != nil {
+		if err := s.startRootfsContainer(ctx, ac, attribution, vsockPath, c); err != nil {
 			return err
 		}
 	}
@@ -904,11 +906,12 @@ func (s *AteWorkerService) startActorContainers(ctx context.Context, ac *kata.Ag
 }
 
 // startRootfsContainer brings up one container on its host-merged rootfs (the
-// stock kata flow: create + start against shared/<id>/rootfs). On failure it
+// stock kata flow: create + start against shared/<id>/rootfs) and starts
+// forwarding its stdout and stderr and watching for its exit. On failure it
 // dumps the guest's view of the shared tree.
 //
 // Its spec binds every declared volume at its mount path.
-func (s *AteWorkerService) startRootfsContainer(ctx context.Context, ac *kata.AgentClient, vsockPath string, c actorContainer) error {
+func (s *AteWorkerService) startRootfsContainer(ctx context.Context, ac *agentConn, attribution resources.ActorAttribution, vsockPath string, c actorContainer) error {
 	cCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	err := ac.StartRootfsContainer(cCtx, c.id, c.spec)
 	cancel()
@@ -922,26 +925,30 @@ func (s *AteWorkerService) startRootfsContainer(ctx context.Context, ac *kata.Ag
 		}
 		return fmt.Errorf("while starting rootfs container %q: %w", c.name, err)
 	}
+	s.watchContainer(ac, attribution, c.id, c.name)
 	return nil
 }
 
-// startActorLogForwarding spawns two goroutines that pump the actor container's
-// stdout and stderr (read over the kata-agent ttrpc client ac via repeated
-// ReadStdout/ReadStderr) through the shared actorlog forwarder, which annotates
-// each line with the actor's ate.dev/* labels and writes it to the pod's stdout.
-//
-// The streams are keyed by streamID == the kata containerID==execID (the overlay
-// workload id); lines are tagged with actorName + containerName
-// (ate.actor.container.name) so a multi-container actor demultiplexes.
-// The reader contexts are context.Background() — the goroutines are NOT bound to the
-// RPC that started them; they terminate when ac is closed (by teardownActor), which
-// makes the in-flight ReadStdout/ReadStderr fail and the StreamReader return io.EOF,
-// ending WrapContainerLogs. This keeps the agent connection (which ttrpc allows
-// concurrent Calls on) alive for forwarding while guaranteeing no goroutine outlives
-// the connection.
-func (s *AteWorkerService) startActorLogForwarding(ac *kata.AgentClient, a resources.ActorAttribution, streamID, containerName string) {
-	go s.actorLogger.WrapContainerLogs(kata.NewStdioReader(context.Background(), ac, streamID, streamID, false), a, containerName)
-	go s.actorLogger.WrapContainerLogs(kata.NewStdioReader(context.Background(), ac, streamID, streamID, true), a, containerName)
+// agentConn pairs a guest's *kata.AgentClient with the WaitGroup for the
+// goroutines that forward and watch its containers over it (see
+// watchContainer). Close shuts the client and waits for those goroutines to
+// exit. Nothing starts a watch after Close begins: both run on the RPC
+// goroutine or under the actor's lock.
+type agentConn struct {
+	*kata.AgentClient
+	logWG sync.WaitGroup
+}
+
+func newAgentConn(ac *kata.AgentClient) *agentConn {
+	return &agentConn{AgentClient: ac}
+}
+
+// Close shuts the underlying AgentClient to unblock live stream reads and waits
+// for the forwarding goroutines to exit. Safe to call more than once.
+func (c *agentConn) Close() error {
+	err := c.AgentClient.Close()
+	c.logWG.Wait()
+	return err
 }
 
 // errGuestStopped reports that the micro-VM stopped before the kata-agent
@@ -975,7 +982,7 @@ const (
 // unlinks it when the VM stops (virtio-vsock device shutdown), so a socket that
 // has gone missing means the guest died. Polling on would only spend the rest
 // of the timeout to report a bare "no such file or directory".
-func dialAgentRetry(ctx context.Context, vsockPath string, timeout time.Duration) (*kata.AgentClient, error) {
+func dialAgentRetry(ctx context.Context, vsockPath string, timeout time.Duration) (*agentConn, error) {
 	deadline := time.Now().Add(timeout)
 	start := time.Now()
 	var lastErr error
@@ -986,7 +993,7 @@ func dialAgentRetry(ctx context.Context, vsockPath string, timeout time.Duration
 		if err == nil {
 			slog.InfoContext(ctx, "kata-agent answered", slog.Int("attempts", attempt),
 				slog.Duration("elapsed", time.Since(start)))
-			return ac, nil
+			return newAgentConn(ac), nil
 		}
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("%w (cloud-hypervisor removed %q): %w", errGuestStopped, vsockPath, err)

@@ -18,6 +18,8 @@
 # GitHub places each PR in the FIRST category it matches, and the labels
 # within a category are OR'd. Order is therefore significant:
 #   - Breaking Changes first, so a breaking PR is never listed elsewhere.
+#   - Upgrade Notes second, so PRs with upgrade impact (such as a worker pod
+#     template change) appear near the top rather than under a feature area.
 #   - Bug Fixes and Documentation before the feature sections, so a kind/bug
 #     or kind/docs PR with an area label is not listed as a feature.
 #   - Feature sections from the most specific area to the broadest. Workers
@@ -34,6 +36,9 @@ changelog:
     - title: "⚠️ Breaking Changes"
       labels:
         - breaking-change
+    - title: Upgrade Notes
+      labels:
+        - upgrade-note
     - title: Bug Fixes
       labels:
         - kind/bug

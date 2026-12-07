@@ -16,10 +16,10 @@ package apivalidation
 
 import (
 	"context"
+	"crypto/sha256"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/preview"
-	"go.ate.dev/substrate/internal/resources"
 	"k8s.io/apimachinery/pkg/api/operation"
 	"k8s.io/apimachinery/pkg/api/validate"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -83,6 +83,19 @@ func ValidateMintActorJWTRequest(ctx context.Context, gates *preview.Gates, req 
 	return Validate_MintActorJwtRequest(ctx, op, nil, req, nil)
 }
 
+func ValidateCustom_MintActorJwtRequest_ClientCertificateSha256(_ context.Context, _ operation.Operation, p *field.Path, digest, _ []byte) field.ErrorList {
+	if len(digest) != 0 && len(digest) != sha256.Size {
+		return field.ErrorList{field.Invalid(p, len(digest), "must be a 32-byte SHA-256 digest")}
+	}
+	return nil
+}
+
+func ValidateMintActorCertificateRequest(ctx context.Context, gates *preview.Gates, req *ateapi.MintActorCertificateRequest) field.ErrorList {
+	// Call the generated validation.
+	op := MakeCreateOp(ctx, gates)
+	return Validate_MintActorCertificateRequest(ctx, op, nil, req, nil)
+}
+
 func ValidateMintWorkerActorCertificateRequest(ctx context.Context, gates *preview.Gates, req *ateapi.MintWorkerActorCertificateRequest) field.ErrorList {
 	op := MakeCreateOp(ctx, gates)
 	return Validate_MintWorkerActorCertificateRequest(ctx, op, nil, req, nil)
@@ -127,8 +140,4 @@ func ValidateCustom_WorkerAssignment_WorkerPodIps(_ context.Context, _ operation
 // This is needed because DV doesn't have a format for SPIFFE IDs.
 func ValidateCustom_WorkerAssignment_WorkerSpiffeId(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ *string) field.ErrorList {
 	return validateSPIFFEID(fldPath, *value)
-}
-
-func ValidateCustom_ExternalVolumeStatus_VolumeContext(_ context.Context, _ operation.Operation, fldPath *field.Path, value, _ map[string]string) field.ErrorList {
-	return resources.ValidateCSIMap(fldPath, value)
 }

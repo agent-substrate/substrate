@@ -34,7 +34,12 @@ Driver options: nfs (default), hostpath, both, none. Note that hostpath is
 single-node Kind only, while NFS is not restricted to Kind.
 
 Both drivers expose their controllers over TCP so atelet and ateapi can reach them. Re-running this removes
-the previous deployment first, which clears stale mounts left behind by an earlier install.`,
+the previous deployment first, which clears stale mounts left behind by an earlier install.
+
+When ate-api-server is deployed with the ExternalVolumes preview gate enabled,
+this also registers the matching CsiDriver and ExternalVolumeClass (csi-nfs,
+csi-hostpath). Run "setup csi" after "deploy ate-system", or pass --setup-csi to
+"deploy ate-system", so the drivers and classes are registered.`,
 	// Rejecting an unknown driver here rather than in the step means it costs
 	// nothing: cobra validates arguments before the root command loads the
 	// configuration and connects to a cluster.
@@ -45,7 +50,14 @@ the previous deployment first, which clears stale mounts left behind by an earli
 		return steps.ValidateCSIDriver(csiDriver(args))
 	},
 	RunE: func(cmd *cobra.Command, args []string) error {
-		return env.SetupCSI(cmd.Context(), csiDriver(args))
+		driver := csiDriver(args)
+		if err := env.SetupCSI(cmd.Context(), driver); err != nil {
+			return err
+		}
+		if err := env.RegisterCSIDrivers(cmd.Context(), driver); err != nil {
+			return err
+		}
+		return env.RegisterExternalVolumeClasses(cmd.Context(), driver)
 	},
 }
 

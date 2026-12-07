@@ -38,7 +38,7 @@ ARG ENVOY_COMMIT
 COPY benchmarking/locust/codegen/requirements.txt /tmp/codegen-requirements.txt
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir -r /tmp/codegen-requirements.txt
+    && pip install --no-cache-dir --require-hashes -r /tmp/codegen-requirements.txt
 
 # Shallow-fetch each tree at its pin. nighthawk/envoy are pinned to bare
 # commits, which clone --branch can't fetch, hence init+fetch.
@@ -62,7 +62,7 @@ RUN bash /gen.sh /out/nighthawk.desc
 FROM python:3.12-slim AS ateprotos
 WORKDIR /src
 COPY benchmarking/locust/codegen/requirements.txt benchmarking/locust/codegen/
-RUN pip install --no-cache-dir -r benchmarking/locust/codegen/requirements.txt
+RUN pip install --no-cache-dir --require-hashes -r benchmarking/locust/codegen/requirements.txt
 COPY benchmarking/locust/codegen/generate.sh benchmarking/locust/codegen/
 COPY api api
 RUN PYTHON=python3 OUT_DIR=/out benchmarking/locust/codegen/generate.sh api/ateapi/v1/ateapi.proto
@@ -78,7 +78,7 @@ COPY benchmarking/nighthawk-ingress/requirements.txt /tmp/requirements.txt
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-pip ca-certificates \
     && python3 -m pip install --no-cache-dir --break-system-packages \
-        --target=/app/deps -r /tmp/requirements.txt \
+        --require-hashes --target=/app/deps -r /tmp/requirements.txt \
     && apt-get purge -y python3-pip \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/* /tmp/requirements.txt
@@ -86,8 +86,7 @@ RUN apt-get update \
 WORKDIR /app
 COPY --from=protogen /out/nighthawk.desc /app/nighthawk.desc
 
-# ateapi client reused from the locust harness (atespace.py excluded: it
-# imports locust).
+# ateapi client reused from the locust harness.
 COPY benchmarking/locust/common/__init__.py /app/common/__init__.py
 COPY benchmarking/locust/common/ateapi_channel.py /app/common/ateapi_channel.py
 COPY --from=ateprotos /out/ /app/common/

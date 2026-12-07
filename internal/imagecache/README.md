@@ -68,9 +68,12 @@ anywhere.
       fs/                            the unpacked layer tree (an overlay lowerdir)
       whiteouts.json                 whiteout state recorded at unpack time
       finalized                      marker written by FinalizeLayer (consumer side)
-      size                           byte count recorded at unpack (lazily
+      allocated                      disk blocks the fs tree allocates, in
+                                     bytes, recorded at unpack (lazily
                                      backfilled for older layers), so sizing
                                      the pool never walks trees
+      size                           tar-stream length, still written so an
+                                     older atelet finds it after a rollback
   layers/sha256/.tmp-*/              in-flight unpack (swept at startup)
   layers/sha256/.rm-*/               retired by eviction, awaiting async
                                      removal (swept at startup)
@@ -187,10 +190,10 @@ extraction. The microVM path is nearly untouched: it bind-mounts the (now
 overlay-composed) bundle rootfs into virtiofsd's shared dir and the guest
 keeps building its own tmpfs upper, as before.
 
-**Teardown**: `UnmountAllUnder(bundleDir)` lazily detaches every mount below
-an actor's bundle directory (via `/proc/self/mountinfo`) before atelet wipes
-it — called from the checkpoint cleanup path in ateworker-gvisor and
-`teardownActor` in ateworker-microvm.
+**Teardown**: `UnmountBundlesUnder(bundleDir)` lazily detaches the rootfs and
+image volume mounts in each of an actor's bundles (checked with `statx`
+`STATX_ATTR_MOUNT_ROOT`) before atelet wipes them. Both worker runtimes call it
+on teardown and setup failure paths.
 
 ## Garbage collection
 
@@ -198,7 +201,8 @@ it — called from the checkpoint cleanup path in ateworker-gvisor and
 (`--image-cache-gc-period`, default 5m; `0` disables the periodic pass,
 but startup orphan recovery still runs at every atelet start). Each tick
 measures the cache volume with `statfs` and the pool's own size from the
-per-layer `size` files, then computes a byte target: free down to
+per-layer `allocated` files (disk blocks, so they roughly compare with
+`statfs`), then computes a byte target: free down to
 `--image-cache-low-percent` when volume usage reaches
 `--image-cache-high-percent`, and/or down to `--image-cache-max-bytes` —
 **capped at the pool's own size**, because this cache is one tenant of a
@@ -206,6 +210,23 @@ shared volume and an uncapped target would evict the whole cache trying
 to fix disk pressure it didn't cause. `--image-cache-gc-dry-run`
 computes and logs every decision while mutating nothing: the
 recommended way to soak the policy on a live fleet.
+
+The `allocated` files measure each layer's `fs` tree. They leave out the
+layer's own directory and metadata files, a few KiB per layer. They also leave
+out parent directories that `FinalizeLayer` creates later for whiteouts, a few
+KiB on a layer of only whiteouts. They assume `st_blocks` counts blocks before
+writeback, as ext4, XFS and btrfs do. On ZFS a layer measured right after
+unpack can read low. On compressed btrfs `st_blocks` counts uncompressed
+bytes, so a layer reads high.
+
+A layer with no `allocated` file, from an older atelet, is measured during
+the pass without writing, and its file is written after eviction. Writing
+marks a layer as recently used for one min-age window, so writing first would
+keep every older layer from being evicted on the first pass after an upgrade.
+A dry run measures the same way and writes nothing. This assumes
+`--image-cache-gc-period` is at least `--image-cache-min-age`, as the defaults
+are. With a shorter period, the pass after a save finds the saved layers still
+fresh, and deletes and restores their image records once more.
 
 Two caveats on those numbers. The cap is the pool's *total* size, not
 the evictable subset (rooted and fresh layers can never be freed), so
@@ -299,9 +320,8 @@ restructuring.
 - Portable unit tests (run everywhere, including macOS): the unpack security
   suite (traversal, symlink/hardlink escape, whiteout capture, later-entry-
   wins, read-only dirs, missing parents), spec round-trips, overlay option
-  assembly (including duplicate-layer dedup), mountinfo parsing, ref
-  rewriting, options. End-to-end pull tests run against an in-memory
-  registry (`pkg/registry`).
+  assembly (including duplicate-layer dedup), ref rewriting, options.
+  End-to-end pull tests run against an in-memory registry (`pkg/registry`).
 - Linux-tagged tests (`bundle_linux_test.go`): unprivileged ones cover
   escape rejection and specless/zero-layer compose; root-gated ones execute
   the real `mknod`/xattr materialization and a full mount → write-isolation

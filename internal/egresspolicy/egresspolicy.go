@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -62,6 +63,9 @@ type Decision struct {
 	// Effects are the effects of the deciding rule, when it declares any.
 	// Nil otherwise.
 	Effects *ateapi.HttpRuleEffects
+	// TLSEffects are the deciding https rule's upstream TLS settings, when it
+	// declares any. Nil otherwise.
+	TLSEffects *ateapi.HttpsUpstreamTlsEffects
 }
 
 // Policy is an EgressPolicy with its patterns and ports parsed once, ready to
@@ -82,9 +86,10 @@ type compiledRule struct {
 	protocol protocol
 	patterns []HostnamePattern
 	// ports the rule names; anyPort when it names all of them.
-	ports   []uint16
-	anyPort bool
-	effects *ateapi.HttpRuleEffects
+	ports      []uint16
+	anyPort    bool
+	effects    *ateapi.HttpRuleEffects
+	tlsEffects *ateapi.HttpsUpstreamTlsEffects
 }
 
 // Ports read for an http or https rule that names none. ateapi fills these
@@ -116,7 +121,7 @@ func Compile(policy *ateapi.EgressPolicy) (*Policy, []error) {
 			member = "http"
 			raw, ports, defaultPort = rule.GetHttp().GetHostnames(), rule.GetHttp().GetPorts(), defaultHTTPPort
 		case rule.GetHttps() != nil:
-			cr.protocol, cr.effects = protocolHTTPS, rule.GetHttps().GetEffects()
+			cr.protocol, cr.effects, cr.tlsEffects = protocolHTTPS, rule.GetHttps().GetEffects(), rule.GetHttps().GetTlsEffects()
 			member = "https"
 			raw, ports, defaultPort = rule.GetHttps().GetHostnames(), rule.GetHttps().GetPorts(), defaultHTTPSPort
 		case rule.GetTlsPassthrough() != nil:
@@ -244,7 +249,7 @@ func (p *Policy) EvaluateRequest(dest Destination, decrypted bool) Decision {
 		}
 		rank := matchRank{name: name, port: rule.portRank()}
 		if best.RuleIndex == -1 || rank.beats(bestRank) {
-			best, bestRank = Decision{Allowed: true, RuleIndex: i, Effects: rule.effects}, rank
+			best, bestRank = Decision{Allowed: true, RuleIndex: i, Effects: rule.effects, TLSEffects: rule.tlsEffects}, rank
 		}
 	}
 	return best
@@ -405,6 +410,31 @@ func NormalizeHostname(raw string) (string, bool) {
 		return "", false
 	}
 	return name, true
+}
+
+// TokenURLDestination is the hostname and port a token exchange's token_url
+// names, the port defaulting to 443. The URL must be https with a DNS
+// hostname and no userinfo, query, or fragment.
+func TokenURLDestination(raw string) (Destination, bool) {
+	u, err := url.Parse(raw)
+	// ForceQuery and the '#' check catch an empty query or fragment, which
+	// url.Parse otherwise drops.
+	if err != nil || u.Scheme != "https" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.ContainsRune(raw, '#') {
+		return Destination{}, false
+	}
+	name, ok := NormalizeHostname(u.Hostname())
+	if !ok {
+		return Destination{}, false
+	}
+	port := defaultHTTPSPort
+	if p := u.Port(); p != "" {
+		n, err := strconv.ParseUint(p, 10, 16)
+		if err != nil || n == 0 {
+			return Destination{}, false
+		}
+		port = uint16(n)
+	}
+	return Destination{Hostname: name, Port: port}, true
 }
 
 // isHostname reports whether name is a lowercase DNS-1123 subdomain whose last

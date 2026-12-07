@@ -18,7 +18,7 @@ This runbook upgrades a running Agent Substrate install to a newer release.
 | A new major release, for example 1.x → 2.x | No. Reinstall |
 | A minor release before 1.0, for example 0.3.x → 0.4.y | No. Reinstall. Before 1.0, breakage still exists for minor versions |
 
-If an upgrade goes wrong, you can roll back to the release you upgraded from, and no further.
+If an upgrade goes wrong, you can roll back to the release you upgraded from, and no further. Enabling any [preview gate](../reference/preview-gates.md) (`--preview`) forfeits rollback guarantees.
 
 These rules and the step order below come from the [version skew policy](../reference/version-skew-policy.md).
 
@@ -27,7 +27,7 @@ These rules and the step order below come from the [version skew policy](../refe
 | 1 | podcertificate-controller | Nothing | A minute |
 | 2 | atelet, one node at a time | Nothing | Seconds to about 6 minutes per node |
 | 3 | workers | `SIGTERM`, then a 30-minute window to be suspended before `SIGKILL` | Seconds to hours per pool |
-| 4 | ate-api-server and ate-idp-server, the CRDs and ate-controller, atenet, SandboxConfig, then the rest of the system bundle | API calls, long requests and outbound connections can be cut once. See step 4 | A few minutes |
+| 4 | ate-api-server and ate-idp-server, the CRDs and ate-controller, atenet, SandboxConfig, then the rest of the system bundle | API calls, long requests and outbound connections can be cut once. If the release changes the worker pod template, affected workers get `SIGTERM` again in 4b. See step 4 | A few minutes, or seconds to hours if 4b rolls workers |
 
 Rollback is the same list in reverse, from the old release. An actor that crashes along the way goes back to its last snapshot with `kubectl ate revert actor <name> -a <atespace>`.
 
@@ -42,7 +42,7 @@ kubectl -n podcertificate-controller-system get rs
 kubectl -n ate-system get rs,controllerrevision
 ```
 
-The worker pools move in step 3, and their ReplicaSets read the same way. A pool is done rolling when `UP-TO-DATE` and `READY` equal `WANTED`:
+The worker pools move in step 3 (and again in step 4b if the release changes the worker pod template), and their ReplicaSets read the same way. A pool is done rolling when `UP-TO-DATE` and `READY` equal `WANTED`:
 
 ```bash
 kubectl get rs -A -l ate.dev/worker-pool
@@ -51,7 +51,9 @@ kubectl get deploy -A -l ate.dev/worker-pool -o custom-columns='NAMESPACE:.metad
 
 ## Before you start
 
-You need git, go and kubectl, and crane for prebuilt images. Agree on a time with actor owners: their running actors get `SIGTERM` in step 3.
+You need git, go and kubectl, and crane for prebuilt images. Agree on a time with actor owners: their running actors get `SIGTERM` in step 3, and again in step 4b if the release notes say the release changes the worker pod template.
+
+If you upgrade from 1.0 with the `ExternalVolumes` preview gate on, delete the actors that have external volumes first. See [Upgrading from 1.0](csi-volumes.md#upgrading-from-10).
 
 Every `ate-setup deploy` run records the settings it was given in `installs/` under the record directory: `ATE_RECORD_DIR` if set, by default `~/.cache/ate-setup` on Linux and `~/Library/Caches/ate-setup` on macOS. It prints the path as `recorded this configuration in <path>`.
 
@@ -113,6 +115,7 @@ kubectl -n ate-system rollout status ds/atelet
 - **Done:** `daemon set "atelet" successfully rolled out`.
 - **Stuck:** the `N out of M` count does not move for more than about 6 minutes. A new atelet pod that cannot start stops the roll and leaves its node without atelet; if you cannot fix it quickly, [roll back step 2](#roll-back-step-2). A pod stuck in ContainerCreating usually means podcertificate-controller is not running. If `deploy atelet` times out, the roll still goes on; keep watching.
 - **Actors:** running actors keep running. A node's atelet is down for a few seconds while it restarts.
+- **External volumes (preview):** if you run with `--preview=ExternalVolumes`, `atelet` now dials `/var/lib/kubelet/plugins/<driverName>/csi.sock` directly instead of reading `CSIDriverConfig.spec.nodeSocketOverride`. Ensure each CSI node DaemonSet exposes its socket at that path before rolling `atelet`.
 
 ### Step 3. Move each WorkerPool to the new worker image
 
@@ -175,7 +178,7 @@ Then move the pools, starting with a small pool of each CLASS that you can affor
 What to expect:
 
 - **Progress:** `kubectl -n $NS rollout status deployment/$WORKERPOOL` prints how many new workers are updated and available. Ctrl-C stops only the watch.
-- **Done:** Step 3 is done when every pool is done rolling with `kubectl get deploy -A -l ate.dev/worker-pool`. Go to Step 4 once done.
+- **Done:** Step 3 is done when every pool is done rolling with `kubectl get deploy -A -l ate.dev/worker-pool`, and every pool shows the new image in `kubectl get workerpools -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,IMAGE:.spec.workerImage'`. Go to Step 4 once done. From step 4 on, a pool left on the old image runs under a newer `ate-api-server`, which the skew policy does not support.
 - **Pace:** a WorkerPool replaces 10% of its workers per batch, rounded down, at least one. With spare capacity, every batch has its `SIGTERM` within minutes and the old workers drain in parallel. Without it, each batch waits up to 30 minutes for old workers to exit.
 - **Stuck:** rollout status fails with `exceeded its progress deadline` (the roll goes on), or a worker pod stays Terminating for more than 60 minutes, its grace period (a worker normally exits within about 30). Check `kubectl -n $NS get pods -l ate.dev/worker-pool=$WORKERPOOL`. A bad image stops the roll after the first batch: [roll back that pool](#roll-back-step-3).
 - **Actors:** each gets `SIGTERM` and 30 minutes to be suspended. Substrate does not suspend them. An actor that is not suspended by then becomes `CRASHED` and loses its work since its last snapshot. [Eviction](../reference/api-guide.md#eviction) in the API guide says what an actor needs to keep its state.
@@ -196,6 +199,7 @@ kubectl ate get actors -A
 - **Done:** both print `successfully rolled out` and `kubectl ate get actors -A` lists your actors.
 - **Stuck:** rollout status does not finish, or a new pod keeps restarting. [Roll back step 4](#roll-back-step-4).
 - **API clients:** an API call can fail once with a retriable error while an API server pod restarts. Retry it.
+- **External volumes (preview):** once `ate-api-server` rolls, it reads only PostgreSQL `CsiDriver` records (no CRD fallback), so external-volume controller operations fail until drivers are registered. Right after step 4a, install the new `kubectl ate` (`go install ./cmd/kubectl-ate`) and register each CSI driver with `kubectl ate --preview create csi-driver -f <manifest>` (or `kubectl ate --preview create csi-driver -f hack/csi/csi-driver-<driver>.yaml` for bundled drivers; do not re-run `ate-setup setup csi` on a live cluster). Keep the old `CSIDriverConfig` CRD objects until you no longer plan to roll back, then delete them.
 
 #### 4b. CRDs and ate-controller
 
@@ -203,10 +207,11 @@ kubectl ate get actors -A
 go run ./cmd/ate-setup deploy ate-controller --config ~/ate-upgrade/new.yaml
 ```
 
-This applies the new CRDs and ate-controller's RBAC, then deploys the new `ate-controller`. Rerunning is safe. Within a major the worker pod template stays the same, so no pool rolls.
+This applies the new CRDs and ate-controller's RBAC, then deploys the new `ate-controller`. Rerunning is safe. No pool rolls, unless the release changes the worker pod template. Then `ate-controller` updates every affected pool at once rather than one pool at a time as in step 3.
 
-- **Done:** the command exits 0, `kubectl -n ate-system get pods -l app=ate-controller` shows one pod, Running, with RESTARTS 0, and a minute later `kubectl get pods -A -l ate.dev/worker-pool` shows no worker pod younger than this step.
-- **Stuck:** the new ate-controller pod keeps restarting. [Roll back step 4](#roll-back-step-4).
+- **Done:** the command exits 0 and `kubectl -n ate-system get pods -l app=ate-controller` shows one pod, Running, with RESTARTS 0. If the release does not change the worker pod template, a minute later `kubectl get pods -A -l ate.dev/worker-pool` shows no worker pod younger than this step. If it changes the template, check that `kubectl get rs -A -l ate.dev/worker-pool` shows a new ReplicaSet for each affected pool first, then wait until each affected pool is done rolling with `kubectl get deploy -A -l ate.dev/worker-pool`.
+- **Stuck:** the new ate-controller pod keeps restarting, or worker pods fail to start on the new template (which stalls the first 10% batch of every affected pool at once). [Pause the affected pools](#pause-a-pools-roll) or [roll back step 4](#roll-back-step-4).
+- **Actors:** nothing, unless the release changes the worker pod template. Then actors on each affected pool get `SIGTERM` and 30 minutes to be suspended, as in step 3.
 
 #### 4c. atenet
 
@@ -216,7 +221,9 @@ kubectl -n ate-system rollout status deploy/atenet-router
 kubectl -n ate-system rollout status deploy/atenet-egress
 ```
 
-- **Done:** both print `successfully rolled out`.
+Skip the `rollout status` of a gateway that the install leaves out with `--no-atenet-router` or `--no-atenet-egress`.
+
+- **Done:** each prints `successfully rolled out`.
 - **Stuck:** rollout status does not finish, or a new pod keeps restarting. [Roll back step 4](#roll-back-step-4).
 - **Actors:** a request to an actor, or an outbound connection, still open about 15 seconds after its `atenet` pod starts draining can be cut once.
 
@@ -244,9 +251,24 @@ This applies what the steps above do not, such as the ate-system NetworkPolicies
 - **Stuck:** the command fails. [Roll back step 4](#roll-back-step-4).
 - **API clients:** if the release changes the bundled PostgreSQL, it restarts once, and API calls fail until it is back.
 
-Then install the new `kubectl ate` with `go install ./cmd/kubectl-ate`. Actor owners can now use API fields and commands new in this release, and you can set WorkerPool, SandboxConfig and CSIDriverConfig fields new in this release.
+Then install the new `kubectl ate` with `go install ./cmd/kubectl-ate` (if not already installed after step 4a). Actor owners can now use API fields and commands new in this release, and you can set WorkerPool and SandboxConfig fields new in this release.
 
 The upgrade is done when step 4 is done and [Where am I?](#where-am-i) shows every component and pool moved, every pool done rolling and none paused. Keep `~/ate-upgrade` while you might still roll back, then delete it.
+
+#### Templates that use the preview `storage_class_name` field
+
+This release removes the 1.0 preview field `ExternalVolumeTemplate.storage_class_name`. External volumes now name an `ExternalVolumeClass` with `external_volume_class`, and ate-api-server no longer reads Kubernetes StorageClasses. After the upgrade, for templates that still use `storage_class_name`:
+
+- `CreateActor` fails with `FailedPrecondition`.
+- `ResumeActor` fails with `FailedPrecondition` for actors whose external volumes were never provisioned. Actors whose volumes are already provisioned keep working.
+- Repointing an actor to a new template is rejected while its old template still exists, because the volumes differ.
+
+To recover:
+
+1. Create a `CsiDriver` with `driverName` set to the StorageClass `provisioner` (if one does not exist yet), then create an `ExternalVolumeClass` with `csi.csiDriver` pointing at that `CsiDriver` and copy the StorageClass `parameters` and mount options. See [External Volume Classes](../reference/kubectl-ate.md#external-volume-classes).
+2. Delete each affected template and create it again under the same name, with `external_volume_class` naming the new class in place of `storage_class_name`. Keeping the name keeps existing actors on the template, and keeping the same driver means the `driver_name` stored on each provisioned volume's `ExternalVolume` `status.csi` still matches. Recreating the template gives it a new UID, so existing actors on that template resume from their volumes only (their memory and root filesystem snapshots are discarded).
+
+Rolling back to the previous release breaks the recreated templates, because that release only reads `storage_class_name`. Recreate them with `storage_class_name` after a rollback.
 
 ## Something's wrong, or I need to roll back
 
@@ -261,11 +283,11 @@ kubectl -n $NS rollout pause deployment/$WORKERPOOL
 kubectl -n $NS rollout resume deployment/$WORKERPOOL
 ```
 
-Workers already removed still get their 30 minutes. Do not leave a pool paused, and do not start step 4 while one is: a paused pool ignores every later change to its workers.
+Workers already removed still get their 30 minutes. Do not leave a pool paused, and do not start step 4 or move past step 4b while one is: a paused pool ignores every later change to its workers.
 
 ### Roll back
 
-To go back to the old release, roll back every step you began, finished or not, starting with the last. To fix one pool, roll back only that pool. Rollback runs from the old checkout, with `old.yaml`:
+To go back to the old release, roll back every step you began, finished or not, starting with the last. During step 3, you can roll back a single pool on its own. Once step 4 has started, roll back step 4 first (a single-pool rollback after step 4b would run the old worker image under the new pod template). Rollback runs from the old checkout, with `old.yaml`:
 
 ```bash
 cd ~/ate-upgrade/old
@@ -283,11 +305,11 @@ go run ./cmd/ate-setup deploy apiserver --config ~/ate-upgrade/old.yaml
 go install ./cmd/kubectl-ate
 ```
 
-`deploy sandboxconfig` removes a sandbox version new in this release, so actors suspended on it resume without their memory. `deploy ate-controller` restores the old CRDs, RBAC and `ate-controller`. No pool rolls. 
+`deploy sandboxconfig` removes a sandbox version new in this release, so actors suspended on it resume without their memory. `deploy ate-controller` restores the old CRDs, RBAC and `ate-controller`. No pool rolls, unless the release changed the worker pod template. When it did, each affected pool starts rolling back to the old template and actors on replaced workers get `SIGTERM` as in step 3. If you paused any pool in step 4b, resume it with `kubectl -n $NS rollout resume deployment/$WORKERPOOL` so it picks up the old template. You do not need to wait for that roll to finish before running `deploy apiserver` or [rolling back step 3](#roll-back-step-3). Rolling back step 3 replaces workers with the old image, so actors on pods already replaced for the template roll are evicted a second time, and you still wait for every pool to finish rolling before rolling back step 2. If you stop after rolling back step 4 and keep the new worker image, wait for each affected pool to finish rolling here.
 
-Fields that the new release added to WorkerPools, SandboxConfigs or CSIDriverConfigs are dropped from those objects. Remove them from your YAML files too, or `kubectl apply` rejects the files.
+Fields that the new release added to WorkerPools or SandboxConfigs are dropped from those objects. Remove them from your YAML files too, or `kubectl apply` rejects the files.
 
-The database schema stays new; the old API server drops fields it does not know when it rewrites a record. Step 4e is not undone either: the NetworkPolicies and the bundled PostgreSQL stay as the new release left them.
+The database schema stays new; the old API server drops fields it does not know when it rewrites a record. Step 4e is not undone either: the NetworkPolicies and the bundled PostgreSQL stay as the new release left them. If you run with `--preview=ExternalVolumes`, 1.0 `ate-api-server` and `atelet` read only `CSIDriverConfig` CRD objects and ignore database `CsiDriver` records, so keep the old `CSIDriverConfig` CRD objects until you no longer plan to roll back.
 
 #### Roll back step 3
 

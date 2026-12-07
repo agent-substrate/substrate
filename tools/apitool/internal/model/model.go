@@ -584,6 +584,39 @@ func fieldPreviewGate(field protoreflect.FieldDescriptor) (*FieldPreviewGate, er
 	return &FieldPreviewGate{Name: g.GetName(), AllowWhenDisabled: g.GetAllowWhenDisabled()}, nil
 }
 
+// hasFieldAnnotation reports whether fd declares the (field) FieldOptions
+// extension introduced after v1.0.x.
+func hasFieldAnnotation(fd protoreflect.FileDescriptor) bool {
+	want := ateapi.E_Field.TypeDescriptor()
+	exts := fd.Extensions()
+	for i := range exts.Len() {
+		ext := exts.Get(i)
+		if ext.ContainingMessage().FullName() == want.ContainingMessage().FullName() &&
+			ext.Number() == want.Number() {
+			return true
+		}
+	}
+	return false
+}
+
+// legacyPreviewGate returns the gate from a v1.0.x "+ate:preview=<Gate>" doc
+// comment directive, or nil when comment has none.
+func legacyPreviewGate(comment string) *FieldPreviewGate {
+	const prefix = "+ate:preview="
+	for line := range strings.SplitSeq(internalNote.ReplaceAllString(comment, ""), "\n") {
+		line = strings.TrimSpace(line)
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
+			if i := strings.IndexByte(rest, '#'); i >= 0 {
+				rest = rest[:i]
+			}
+			if name := strings.TrimSpace(rest); name != "" {
+				return &FieldPreviewGate{Name: name}
+			}
+		}
+	}
+	return nil
+}
+
 func resourceAnnotation(md protoreflect.MessageDescriptor) (*ResourceAnnotation, error) {
 	opts, err := sourceOptions(md)
 	if err != nil {
@@ -613,6 +646,9 @@ func buildField(fd protoreflect.FileDescriptor, field protoreflect.FieldDescript
 	gate, err := fieldPreviewGate(field)
 	if err != nil {
 		return Field{}, err
+	}
+	if gate == nil && !hasFieldAnnotation(fd) {
+		gate = legacyPreviewGate(c)
 	}
 	f := Field{
 		Name:        field.Name(),
