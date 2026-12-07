@@ -16,24 +16,31 @@
 // the bundled demos under demos/ that are not already exercised as shared E2E
 // fixtures: jupyter, sandbox, multi-template, and parking.
 //
-// Each subtest deploys the demo's real manifests, drives the documented
-// workflow through SubstrateAPI and the ingress atenet-router, and tears the
-// demo down before the next subtest starts so single-node Kind clusters are
-// not oversubscribed by running all four demos at once.
+// Each subtest deploys the demo via `ate-setup deploy demo <name>`, drives the
+// documented workflow through SubstrateAPI and the ingress atenet-router, and
+// tears the demo down via `ate-setup delete demo <name>` before the next
+// subtest starts so single-node Kind clusters are not oversubscribed by
+// running all four demos at once.
 package demowalkthrough
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/atenet"
 	"go.ate.dev/substrate/internal/e2e"
 	"go.ate.dev/substrate/internal/resources"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 func TestDemoWalkthroughs(t *testing.T) {
@@ -41,7 +48,7 @@ func TestDemoWalkthroughs(t *testing.T) {
 		t.Skip("bundled demo manifests under demos/{jupyter,sandbox,multi-template,parking} currently target the gvisor sandbox class")
 	}
 
-	ctx := context.Background()
+	ctx := t.Context()
 	clients := e2e.GetClients()
 
 	router, err := e2e.NewRouterClient(t, ctx)
@@ -53,34 +60,33 @@ func TestDemoWalkthroughs(t *testing.T) {
 	// Run sequentially so each demo cleans up its WorkerPool before the next
 	// one deploys, keeping resource usage bounded on single-node Kind clusters.
 	t.Run("Jupyter", func(t *testing.T) {
-		testJupyterWalkthrough(t, ctx, clients, router)
+		testJupyterWalkthrough(t, t.Context(), clients, router)
 	})
 	t.Run("Sandbox", func(t *testing.T) {
-		testSandboxWalkthrough(t, ctx, clients, router)
+		testSandboxWalkthrough(t, t.Context(), clients, router)
 	})
 	t.Run("MultiTemplate", func(t *testing.T) {
-		testMultiTemplateWalkthrough(t, ctx, clients, router)
+		testMultiTemplateWalkthrough(t, t.Context(), clients, router)
 	})
 	t.Run("Parking", func(t *testing.T) {
-		testParkingWalkthrough(t, ctx, clients, router)
+		testParkingWalkthrough(t, t.Context(), clients, router)
 	})
 }
 
 // testJupyterWalkthrough follows demos/jupyter/README.md:
-// deploy -> create actor -> GET /api & /lab -> suspend -> GET /api auto-resumes.
+// deploy -> create actor -> GET /api & /lab -> write file via Contents API ->
+// suspend -> GET /api/contents/test.txt auto-resumes and verifies persisted state.
 func testJupyterWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clients, router *e2e.RouterClient) {
-	templates := e2e.DeploySubstrateDemo(
-		t, ctx, clients,
-		"demos/jupyter/jupyter.yaml.tmpl",
-		[]string{"demos/jupyter/jupyter-template.yaml.tmpl"},
-		"walkthrough-jupyter",
-	)
-	at := templates[0]
-	atespace := at.GetMetadata().GetAtespace()
-	actorName := "jupyter-notebook"
-	actorRef := resources.ActorRef{Atespace: atespace, Name: actorName}
+	deployDemo(t, "jupyter")
 
-	createActor(t, ctx, clients, at, actorName)
+	const (
+		atespace  = "ate-demo-jupyter"
+		template  = "jupyter"
+		actorName = "jupyter-notebook"
+		wantText  = "hello from jupyter"
+	)
+	actorRef := resources.ActorRef{Atespace: atespace, Name: actorName}
+	createActor(t, ctx, clients, atespace, template, actorName)
 
 	// Query /api to wake the actor and confirm Jupyter Server responds.
 	body := routerGetOK(t, ctx, router, actorRef, "/api")
@@ -95,18 +101,47 @@ func testJupyterWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clie
 	// Confirm the JupyterLab UI route serves HTTP 200 without a password.
 	_ = routerGetOK(t, ctx, router, actorRef, "/lab")
 
+	// Write a file via Jupyter's Contents API before suspending so we verify
+	// snapshot/restore state persistence rather than a cold-booted server.
+	putPayload, err := json.Marshal(map[string]string{
+		"type":    "file",
+		"format":  "text",
+		"content": wantText,
+	})
+	if err != nil {
+		t.Fatalf("marshaling Jupyter Contents API payload: %v", err)
+	}
+	putReq, err := http.NewRequestWithContext(ctx, http.MethodPut, router.BaseURL()+"/api/contents/test.txt", bytes.NewReader(putPayload))
+	if err != nil {
+		t.Fatalf("creating PUT /api/contents/test.txt request: %v", err)
+	}
+	putReq.Header.Set("Content-Type", "application/json")
+	putReq.Header.Set(atenet.TargetActorHeader, actorRef.String())
+	putResp, err := router.DoReq(putReq)
+	if err != nil {
+		t.Fatalf("PUT /api/contents/test.txt failed: %v", err)
+	}
+	putBody, _ := io.ReadAll(putResp.Body)
+	putResp.Body.Close()
+	if putResp.StatusCode != http.StatusCreated && putResp.StatusCode != http.StatusOK {
+		t.Fatalf("PUT /api/contents/test.txt status = %d (body %q), want 200 or 201", putResp.StatusCode, string(putBody))
+	}
+
 	// Checkpoint and suspend the actor.
-	suspendActor(t, ctx, clients, atespace, actorName)
+	suspendActor(t, ctx, clients, atespace, actorName, ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS)
 	waitForActorState(t, ctx, clients, atespace, actorName, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 
-	// Send /api while suspended: atenet-router should auto-resume from snapshot.
-	resumedBody := routerGetOK(t, ctx, router, actorRef, "/api")
-	var resumedAPI map[string]any
-	if err := json.Unmarshal([]byte(resumedBody), &resumedAPI); err != nil {
-		t.Fatalf("GET /api after suspend returned non-JSON body %q: %v", resumedBody, err)
+	// Read the file back while suspended: atenet-router should auto-resume
+	// from the snapshot and serve the persisted content.
+	contentsBody := routerGetOK(t, ctx, router, actorRef, "/api/contents/test.txt")
+	var contentsResp struct {
+		Content string `json:"content"`
 	}
-	if _, ok := resumedAPI["version"]; !ok {
-		t.Errorf("GET /api after suspend missing \"version\" field: %q", resumedBody)
+	if err := json.Unmarshal([]byte(contentsBody), &contentsResp); err != nil {
+		t.Fatalf("GET /api/contents/test.txt after resume returned non-JSON body %q: %v", contentsBody, err)
+	}
+	if contentsResp.Content != wantText {
+		t.Errorf("GET /api/contents/test.txt content after resume = %q, want %q", contentsResp.Content, wantText)
 	}
 	waitForActorState(t, ctx, clients, atespace, actorName, ateapi.ActorState_ACTOR_STATE_RUNNING)
 }
@@ -126,18 +161,15 @@ type sandboxProcessResponse struct {
 // deploy -> create actor -> POST /process writing test.txt -> suspend ->
 // resume via POST /process reading test.txt to verify state persisted.
 func testSandboxWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clients, router *e2e.RouterClient) {
-	templates := e2e.DeploySubstrateDemo(
-		t, ctx, clients,
-		"demos/sandbox/sandbox.yaml.tmpl",
-		[]string{"demos/sandbox/sandbox-template.yaml.tmpl"},
-		"walkthrough-sandbox",
-	)
-	at := templates[0]
-	atespace := at.GetMetadata().GetAtespace()
-	actorName := "my-sandbox-1"
-	actorRef := resources.ActorRef{Atespace: atespace, Name: actorName}
+	deployDemo(t, "sandbox")
 
-	createActor(t, ctx, clients, at, actorName)
+	const (
+		atespace  = "ate-demo-sandbox"
+		template  = "sandbox-template"
+		actorName = "my-sandbox-1"
+	)
+	actorRef := resources.ActorRef{Atespace: atespace, Name: actorName}
+	createActor(t, ctx, clients, atespace, template, actorName)
 
 	// Write a file inside the container and read it back.
 	writeResp := runSandboxCommand(t, ctx, router, actorRef, `echo "Hello" > test.txt && cat test.txt`)
@@ -149,7 +181,7 @@ func testSandboxWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clie
 	}
 
 	// Suspend the actor to checkpoint container filesystem and memory state.
-	suspendActor(t, ctx, clients, atespace, actorName)
+	suspendActor(t, ctx, clients, atespace, actorName, ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS)
 	waitForActorState(t, ctx, clients, atespace, actorName, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 
 	// Resume via a new /process request and verify test.txt survived.
@@ -167,26 +199,14 @@ func testSandboxWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clie
 // create c1 & f1 -> verify responses and shared pool placement -> suspend f1 ->
 // verify f1 history persists across snapshot/restore.
 func testMultiTemplateWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clients, router *e2e.RouterClient) {
-	templates := e2e.DeploySubstrateDemo(
-		t, ctx, clients,
-		"demos/multi-template/multi-template.yaml.tmpl",
-		[]string{
-			"demos/multi-template/counter-template.yaml.tmpl",
-			"demos/multi-template/fspersist-template.yaml.tmpl",
-		},
-		"walkthrough-multi-template",
+	deployDemo(t, "multi-template")
+
+	const (
+		counterAtespace   = "ate-demo-multi-template-counter"
+		fspersistAtespace = "ate-demo-multi-template-fspersist"
 	)
-	if len(templates) != 2 {
-		t.Fatalf("expected 2 templates from multi-template demo, got %d", len(templates))
-	}
-	counterTmpl := templates[0]
-	fspersistTmpl := templates[1]
-
-	counterAtespace := counterTmpl.GetMetadata().GetAtespace()
-	fspersistAtespace := fspersistTmpl.GetMetadata().GetAtespace()
-
-	createActor(t, ctx, clients, counterTmpl, "c1")
-	createActor(t, ctx, clients, fspersistTmpl, "f1")
+	createActor(t, ctx, clients, counterAtespace, "counter", "c1")
+	createActor(t, ctx, clients, fspersistAtespace, "fspersist", "f1")
 
 	c1Ref := resources.ActorRef{Atespace: counterAtespace, Name: "c1"}
 	f1Ref := resources.ActorRef{Atespace: fspersistAtespace, Name: "f1"}
@@ -228,7 +248,7 @@ func testMultiTemplateWalkthrough(t *testing.T, ctx context.Context, clients *e2
 	}
 
 	// Suspend f1 and re-request it to verify history persists and count climbs.
-	suspendActor(t, ctx, clients, fspersistAtespace, "f1")
+	suspendActor(t, ctx, clients, fspersistAtespace, "f1", ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS)
 	waitForActorState(t, ctx, clients, fspersistAtespace, "f1", ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 
 	f1Body2 := routerGetOK(t, ctx, router, f1Ref, "/")
@@ -240,21 +260,18 @@ func testMultiTemplateWalkthrough(t *testing.T, ctx context.Context, clients *e2
 }
 
 // testParkingWalkthrough follows demos/parking/README.md (section A):
-// deploy 2-worker parking demo -> create p1..p4 -> occupy both workers with
-// p1 and p2 -> request p3 so it parks -> suspend p1 -> verify p3 completes
-// with HTTP 200.
+// deploy 2-worker parking demo -> create p1..p3 -> occupy both workers with
+// p1 and p2 -> request p3 so it parks -> async-suspend p1 -> verify p3
+// completes with HTTP 200 and p1 reaches SUSPENDED.
 func testParkingWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clients, router *e2e.RouterClient) {
-	templates := e2e.DeploySubstrateDemo(
-		t, ctx, clients,
-		"demos/parking/parking.yaml.tmpl",
-		[]string{"demos/parking/parking-template.yaml.tmpl"},
-		"walkthrough-parking",
-	)
-	at := templates[0]
-	atespace := at.GetMetadata().GetAtespace()
+	deployDemo(t, "parking")
 
-	for _, name := range []string{"p1", "p2", "p3", "p4"} {
-		createActor(t, ctx, clients, at, name)
+	const (
+		atespace = "ate-demo-parking"
+		template = "parking"
+	)
+	for _, name := range []string{"p1", "p2", "p3"} {
+		createActor(t, ctx, clients, atespace, template, name)
 	}
 
 	// Occupy both workers in the 2-replica pool.
@@ -271,8 +288,8 @@ func testParkingWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clie
 	defer parking.Close()
 
 	// Request p3 while both workers are occupied so the request parks, then
-	// suspend p1 to free a worker. Retry if the first attempt exhausts the 5s
-	// park budget while p1's suspend is still completing under CI load.
+	// async-suspend p1 (matching `kubectl ate suspend actor p1` in the README)
+	// so the worker frees before snapshot upload within the 5s park budget.
 	type result struct {
 		resp *http.Response
 		body string
@@ -280,33 +297,25 @@ func testParkingWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clie
 	}
 	p3Ref := resources.ActorRef{Atespace: atespace, Name: "p3"}
 	resCh := make(chan result, 1)
-	var res result
-	for attempt := 1; ; attempt++ {
-		go func() {
-			resp, err := router.Get(ctx, p3Ref, "/")
-			var body string
-			if err == nil {
-				b, _ := io.ReadAll(resp.Body)
-				resp.Body.Close()
-				body = string(b)
-			}
-			resCh <- result{resp, body, err}
-		}()
-		if attempt == 1 {
-			if last, err := parking.WaitForCount(ctx, func(active int) bool { return active >= 1 }); err != nil {
-				t.Fatalf("waiting for p3 request to park (last active=%d): %v", last, err)
-			}
-			suspendActor(t, ctx, clients, atespace, "p1")
+	go func() {
+		resp, err := router.Get(ctx, p3Ref, "/")
+		var body string
+		if err == nil {
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			body = string(b)
 		}
-		res = <-resCh
-		if res.err != nil {
-			t.Fatalf("parked request for p3 failed transport-level: %v", res.err)
-		}
-		if dataplane.IsRetryableParkingBudgetExhaustion(res.resp.StatusCode, res.body) && attempt < 3 {
-			t.Logf("attempt %d budget-exhausted while p1 was still suspending (HTTP %d); retrying", attempt, res.resp.StatusCode)
-			continue
-		}
-		break
+		resCh <- result{resp, body, err}
+	}()
+
+	if last, err := parking.WaitForCount(ctx, func(active int) bool { return active >= 1 }); err != nil {
+		t.Fatalf("waiting for p3 request to park (last active=%d): %v", last, err)
+	}
+	suspendActor(t, ctx, clients, atespace, "p1", ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS)
+
+	res := <-resCh
+	if res.err != nil {
+		t.Fatalf("parked request for p3 failed transport-level: %v", res.err)
 	}
 	if res.resp.StatusCode != http.StatusOK {
 		t.Fatalf("parked request for p3: status = %d (body %q), want 200", res.resp.StatusCode, res.body)
@@ -314,10 +323,47 @@ func testParkingWalkthrough(t *testing.T, ctx context.Context, clients *e2e.Clie
 	if !strings.Contains(res.body, "preserved memory count: 1") {
 		t.Errorf("parked request for p3 body = %q, want counter output", res.body)
 	}
+	waitForActorState(t, ctx, clients, atespace, "p1", ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 	waitForActorState(t, ctx, clients, atespace, "p3", ateapi.ActorState_ACTOR_STATE_RUNNING)
 	if last, err := parking.WaitForCount(ctx, func(active int) bool { return active == 0 }); err != nil {
 		t.Fatalf("waiting for parking slot to clear (last active=%d): %v", last, err)
 	}
+}
+
+// deployDemo installs a bundled demo via `ate-setup deploy demo <name>` and
+// registers a cleanup to uninstall it via `ate-setup delete demo <name>`.
+func deployDemo(t *testing.T, name string) {
+	t.Helper()
+	ateSetup(t, "deploy", "demo", name)
+	t.Cleanup(func() {
+		ateSetup(t, "delete", "demo", name)
+	})
+}
+
+// ateSetup runs this checkout's cmd/ate-setup with the same environment
+// conventions as internal/e2e/upgrade: E2E_ATE_SETUP_CONFIG or
+// E2E_ATE_SETUP_FLAGS when set, otherwise --kind.
+func ateSetup(t *testing.T, args ...string) {
+	t.Helper()
+	root, err := e2e.FindRepoRoot()
+	if err != nil {
+		t.Fatalf("FindRepoRoot: %v", err)
+	}
+	cmd := []string{"run", filepath.Join(root, "cmd", "ate-setup")}
+	switch {
+	case os.Getenv("E2E_ATE_SETUP_CONFIG") != "":
+		cmd = append(cmd, "--config="+os.Getenv("E2E_ATE_SETUP_CONFIG"))
+	case os.Getenv("E2E_ATE_SETUP_FLAGS") != "":
+		cmd = append(cmd, strings.Fields(os.Getenv("E2E_ATE_SETUP_FLAGS"))...)
+	default:
+		cmd = append(cmd, "--kind")
+	}
+	if e2e.KubeContext != "" {
+		cmd = append(cmd, "--context="+e2e.KubeContext)
+	}
+	cmd = append(cmd, "--rollout-timeout=5m")
+	cmd = append(cmd, args...)
+	e2e.RunCmd(t, "go", cmd...)
 }
 
 func runSandboxCommand(t *testing.T, ctx context.Context, router *e2e.RouterClient, actorRef resources.ActorRef, shellCmd string) sandboxProcessResponse {
@@ -362,13 +408,12 @@ func routerGetOK(t *testing.T, ctx context.Context, router *e2e.RouterClient, ac
 	return string(body)
 }
 
-func createActor(t *testing.T, ctx context.Context, clients *e2e.Clients, at *ateapi.ActorTemplate, name string) {
+func createActor(t *testing.T, ctx context.Context, clients *e2e.Clients, atespace, templateName, name string) {
 	t.Helper()
-	atespace := at.GetMetadata().GetAtespace()
 	if _, err := clients.SubstrateAPI.CreateActor(ctx, &ateapi.CreateActorRequest{
 		Actor: &ateapi.Actor{
 			Metadata:      &ateapi.ResourceMetadata{Atespace: atespace, Name: name},
-			ActorTemplate: e2e.TemplateRef(at),
+			ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: templateName},
 		},
 	}); err != nil {
 		t.Fatalf("failed to create actor %s/%s: %v", atespace, name, err)
@@ -376,20 +421,25 @@ func createActor(t *testing.T, ctx context.Context, clients *e2e.Clients, at *at
 	t.Cleanup(func() {
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		_, _ = e2e.RetryAborted(t, cleanupCtx, clients.SubstrateAPI.SuspendActor, &ateapi.SuspendActorRequest{
-			Actor: &ateapi.ObjectRef{Atespace: atespace, Name: name},
-		})
-		_, _ = e2e.RetryAborted(t, cleanupCtx, clients.SubstrateAPI.DeleteActor, &ateapi.DeleteActorRequest{
-			Actor: &ateapi.ObjectRef{Atespace: atespace, Name: name},
-		})
+		ref := &ateapi.ObjectRef{Atespace: atespace, Name: name}
+		if _, err := e2e.RetryAborted(t, cleanupCtx, clients.SubstrateAPI.SuspendActor, &ateapi.SuspendActorRequest{
+			Actor: ref,
+		}); err != nil && status.Code(err) != codes.NotFound {
+			t.Logf("cleanup SuspendActor(%s/%s): %v", atespace, name, err)
+		}
+		if _, err := e2e.RetryAborted(t, cleanupCtx, clients.SubstrateAPI.DeleteActor, &ateapi.DeleteActorRequest{
+			Actor: ref,
+		}); err != nil && status.Code(err) != codes.NotFound {
+			t.Logf("cleanup DeleteActor(%s/%s): %v", atespace, name, err)
+		}
 	})
 }
 
-func suspendActor(t *testing.T, ctx context.Context, clients *e2e.Clients, atespace, name string) {
+func suspendActor(t *testing.T, ctx context.Context, clients *e2e.Clients, atespace, name string, mode ateapi.DurabilityMode) {
 	t.Helper()
 	if _, err := e2e.RetryAborted(t, ctx, clients.SubstrateAPI.SuspendActor, &ateapi.SuspendActorRequest{
 		Actor:   &ateapi.ObjectRef{Atespace: atespace, Name: name},
-		Options: &ateapi.SuspendOptions{Mode: ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS},
+		Options: &ateapi.SuspendOptions{Mode: mode},
 	}); err != nil {
 		t.Fatalf("failed to suspend actor %s/%s: %v", atespace, name, err)
 	}
@@ -398,14 +448,27 @@ func suspendActor(t *testing.T, ctx context.Context, clients *e2e.Clients, atesp
 func waitForActorState(t *testing.T, ctx context.Context, clients *e2e.Clients, atespace, name string, want ateapi.ActorState) {
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
+	var (
+		lastState ateapi.ActorState
+		lastErr   error
+	)
 	for time.Now().Before(deadline) {
 		resp, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{
 			Actor: &ateapi.ObjectRef{Atespace: atespace, Name: name},
 		})
-		if err == nil && resp.GetStatus().GetState() == want {
-			return
+		if err == nil {
+			lastErr = nil
+			lastState = resp.GetStatus().GetState()
+			if lastState == want {
+				return
+			}
+			if lastState == ateapi.ActorState_ACTOR_STATE_CRASHED && want != ateapi.ActorState_ACTOR_STATE_CRASHED {
+				t.Fatalf("actor %s/%s entered %v while waiting for %v", atespace, name, lastState, want)
+			}
+		} else {
+			lastErr = err
 		}
 		time.Sleep(1 * time.Second)
 	}
-	t.Fatalf("timed out waiting for actor %s/%s to reach %v", atespace, name, want)
+	t.Fatalf("timed out waiting for actor %s/%s to reach %v (last state=%v, last err=%v)", atespace, name, want, lastState, lastErr)
 }
