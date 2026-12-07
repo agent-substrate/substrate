@@ -450,19 +450,15 @@ patches:
 	return kustomize.Build(dir)
 }
 
-// The envoy container mounts the EgressUpstreamCABundle ConfigMap at
-// egressUpstreamCABundleDir, with its key as egressUpstreamCABundleFile.
+// The bundle uses a directory mount because subPath mounts do not observe ConfigMap updates.
 const (
 	egressUpstreamCABundleDir  = "/run/egress-upstream-ca"
 	egressUpstreamCABundleFile = "ca-bundle.pem"
 )
 
 // patchAtenetEgressUpstreamCABundle makes the bundle the roots the forward
-// proxy clusters trust. It mounts the ConfigMap key on the envoy container as
-// a directory, because a subPath mount never sees an update, and replaces the
-// SDS resource with one that watches that directory, so Envoy reloads the
-// bundle when kubelet swaps it. The volume names the key, so a ConfigMap
-// without it fails the mount.
+// proxy clusters trust. Its SDS resource watches the mounted directory so
+// Envoy reloads the bundle when kubelet swaps it.
 func patchAtenetEgressUpstreamCABundle(raw []byte, bundle config.EgressUpstreamCABundle) ([]byte, error) {
 	patches := fmt.Sprintf(`  - target:
       version: v1
