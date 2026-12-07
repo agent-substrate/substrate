@@ -78,8 +78,9 @@ func newDNSHandler(pending *pendingRequests, lim *limiter, allow queryPolicy, me
 }
 
 // onRequestCommon checks packet structure and policy, returning actionDrop,
-// actionReply (with a synthesized error response), or actionForward along with
-// the parsed header and canonicalized question.
+// actionReply (with a synthesized error response), or actionForward (with a
+// newly serialized uncompressed query) along with the parsed header and
+// canonicalized question.
 func (h *dnsHandler) onRequestCommon(raw []byte) (dnsmessage.Header, dnsmessage.Question, action) {
 	if !protocol.RequestSanityCheck(raw) {
 		return dnsmessage.Header{}, dnsmessage.Question{}, action{kind: actionDrop}
@@ -91,12 +92,10 @@ func (h *dnsHandler) onRequestCommon(raw []byte) (dnsmessage.Header, dnsmessage.
 		return hdr, dnsmessage.Question{}, errReplyAction(hdr, dnsmessage.RCodeFormatError, nil)
 	}
 
-	qdCount := protocol.QDCount(raw)
-
 	// OpCode must be QUERY (== 0).
 	if hdr.OpCode != 0 {
 		var qPtr *dnsmessage.Question
-		if qdCount == 1 {
+		if protocol.QDCount(raw) == 1 {
 			if q, qErr := p.Question(); qErr == nil {
 				qPtr = &q
 			}
@@ -104,39 +103,43 @@ func (h *dnsHandler) onRequestCommon(raw []byte) (dnsmessage.Header, dnsmessage.
 		return hdr, dnsmessage.Question{}, errReplyAction(hdr, dnsmessage.RCodeNotImplemented, qPtr)
 	}
 
-	// Must have one query.
-	if qdCount != 1 {
-		return hdr, dnsmessage.Question{}, errReplyAction(hdr, dnsmessage.RCodeFormatError, nil)
-	}
-
-	// Question is valid.
-	q, err := p.Question()
+	// Standard queries must have one uncompressed question, empty answer and
+	// authority sections, at most one root EDNS0 OPT additional record, and no
+	// trailing bytes.
+	query, err := protocol.ParseQuery(raw)
 	if err != nil {
 		return hdr, dnsmessage.Question{}, errReplyAction(hdr, dnsmessage.RCodeFormatError, nil)
 	}
 
 	// Question type must be supported.
-	if q.Type == dnsmessage.TypeAXFR || q.Type == protocol.TypeIXFR {
-		return hdr, dnsmessage.Question{}, errReplyAction(hdr, dnsmessage.RCodeNotImplemented, &q)
+	if query.Question.Type == dnsmessage.TypeAXFR || query.Question.Type == protocol.TypeIXFR {
+		return hdr, dnsmessage.Question{}, errReplyAction(hdr, dnsmessage.RCodeNotImplemented, &query.Question)
 	}
 
 	// Check with query policy callout. A disallowed name results in an NXDOMAIN.
 	//
 	// Note: NXDOMAIN seems to interact better with application stacks than other
 	// error codes such as REFUSED.
-	cq := canonicalizeQuestion(q)
+	cq := canonicalizeQuestion(query.Question)
 	allowed := h.allow(cq)
 	h.metrics.recordQuery(allowed)
 	if !allowed {
 		return hdr, dnsmessage.Question{}, action{
 			kind:    actionReply,
-			payload: protocol.NXDomainPacket(hdr, q),
+			payload: protocol.NXDomainPacket(hdr, query.Question),
 		}
+	}
+
+	// Re-serialize the validated query without compression so later transaction
+	// ID rewrites on bytes 0..1 cannot alter the question.
+	wire, err := protocol.QueryPacket(query)
+	if err != nil {
+		return hdr, dnsmessage.Question{}, errReplyAction(hdr, dnsmessage.RCodeFormatError, nil)
 	}
 
 	return hdr, cq, action{
 		kind:    actionForward,
-		payload: raw,
+		payload: wire,
 	}
 }
 
@@ -163,14 +166,14 @@ func (h *dnsHandler) onUDPRequest(raw []byte, clientAddr net.Addr, upstreams []s
 
 	// Set to true before calling record, which takes ownership of the in-flight slot.
 	forwarded = true
-	upstreamID, conn, ok := h.pending.record(raw, hdr.ID, cq, clientAddr, upstreams)
+	upstreamID, conn, ok := h.pending.record(act.payload, hdr.ID, cq, clientAddr, upstreams)
 	if !ok {
 		return action{kind: actionDrop}
 	}
 
 	return action{
 		kind:       actionForward,
-		payload:    raw,
+		payload:    act.payload,
 		upstreamID: upstreamID,
 		conn:       conn,
 	}
@@ -239,7 +242,7 @@ func (h *dnsHandler) onUDPResponse(raw []byte, from net.Addr, conn net.PacketCon
 
 // onTCPRequest inspects an incoming TCP DNS query frame from the actor and
 // returns whether to drop it, reply immediately with a synthesized error, or
-// forward it unmodified on the connection's dedicated upstream stream.
+// forward a newly serialized query on the connection's dedicated upstream stream.
 func (h *dnsHandler) onTCPRequest(raw []byte) action {
 	_, _, act := h.onRequestCommon(raw)
 	return act

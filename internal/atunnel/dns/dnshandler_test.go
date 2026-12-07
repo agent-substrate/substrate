@@ -150,6 +150,150 @@ func TestDNSHandlerOnRequestSynthesizedReplies(t *testing.T) {
 			wantRCode: dnsmessage.RCodeFormatError,
 		},
 		{
+			name: "compressed QNAME pointing into header -> FORMERR",
+			raw: []byte{
+				0x00, 0x00, 0x01, 0x00,
+				0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+				7, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+				0xc0, 0x00,
+				0x00, 0x01, 0x00, 0x01,
+			},
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name: "trailing bytes after question -> FORMERR",
+			raw: append(
+				buildTestMessage(t, dnsmessage.Header{
+					ID:               0x1009,
+					RecursionDesired: true,
+				}, []dnsmessage.Question{qExample}),
+				0x00,
+			),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name: "non-zero ANCOUNT -> FORMERR",
+			raw: func() []byte {
+				b := buildTestMessage(t, dnsmessage.Header{
+					ID:               0x100a,
+					RecursionDesired: true,
+				}, []dnsmessage.Question{qExample})
+				binary.BigEndian.PutUint16(b[6:8], 1)
+				return b
+			}(),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name: "non-zero NSCOUNT -> FORMERR",
+			raw: func() []byte {
+				b := buildTestMessage(t, dnsmessage.Header{
+					ID:               0x100b,
+					RecursionDesired: true,
+				}, []dnsmessage.Question{qExample})
+				binary.BigEndian.PutUint16(b[8:10], 1)
+				return b
+			}(),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name: "ARCOUNT == 2 -> FORMERR",
+			raw: func() []byte {
+				var optHdr dnsmessage.ResourceHeader
+				if err := optHdr.SetEDNS0(1232, dnsmessage.RCodeSuccess, false); err != nil {
+					t.Fatal(err)
+				}
+				b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 0x100c, RecursionDesired: true})
+				if err := b.StartQuestions(); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Question(qExample); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.StartAdditionals(); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.OPTResource(optHdr, dnsmessage.OPTResource{}); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.OPTResource(optHdr, dnsmessage.OPTResource{}); err != nil {
+					t.Fatal(err)
+				}
+				msg, err := b.Finish()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return msg
+			}(),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name: "non-OPT additional record -> FORMERR",
+			raw: func() []byte {
+				b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 0x100d, RecursionDesired: true})
+				if err := b.StartQuestions(); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Question(qExample); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.StartAdditionals(); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.AResource(
+					dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName("example.com."), Class: dnsmessage.ClassINET, TTL: 60},
+					dnsmessage.AResource{A: [4]byte{127, 0, 0, 1}},
+				); err != nil {
+					t.Fatal(err)
+				}
+				msg, err := b.Finish()
+				if err != nil {
+					t.Fatal(err)
+				}
+				return msg
+			}(),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name: "trailing bytes after OPT -> FORMERR",
+			raw: func() []byte {
+				var optHdr dnsmessage.ResourceHeader
+				if err := optHdr.SetEDNS0(1232, dnsmessage.RCodeSuccess, false); err != nil {
+					t.Fatal(err)
+				}
+				msg, err := protocol.QueryPacket(protocol.Query{
+					Header:   dnsmessage.Header{ID: 0x100e, RecursionDesired: true},
+					Question: qExample,
+					OPT:      &protocol.OPT{Header: optHdr},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				return append(msg, 0x00)
+			}(),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
+			name: "OPT option overflows RDLENGTH -> FORMERR",
+			raw: func() []byte {
+				msg := buildTestMessage(t, dnsmessage.Header{
+					ID:               0x100f,
+					RecursionDesired: true,
+				}, []dnsmessage.Question{qExample})
+				binary.BigEndian.PutUint16(msg[10:12], 1)
+				return append(msg,
+					0x00,       // root
+					0x00, 0x29, // TYPE=OPT
+					0x04, 0xd0, // UDP size=1232
+					0x00, 0x00, 0x00, 0x00,
+					0x00, 0x06, // RDLENGTH=6
+					0x00, 0x0a, // Code=10
+					0x00, 0x08, // Option len=8 (exceeds RDLENGTH)
+					0x01, 0x02,
+				)
+			}(),
+			wantRCode: dnsmessage.RCodeFormatError,
+		},
+		{
 			name: "non-zero OpCode -> NOTIMP",
 			raw: buildTestMessage(t, dnsmessage.Header{
 				ID:               0x1004,
@@ -395,4 +539,105 @@ func TestDNSHandlerTCPForwardAndResponseValidation(t *testing.T) {
 	if !bytes.Equal(deliverAct.payload, resp) {
 		t.Errorf("delivered TCP response differs from input")
 	}
+}
+
+func TestDNSHandlerForwardSanitizesAndPreservesEDNS0(t *testing.T) {
+	lim := newLimiter()
+	pending := newPendingRequests(lim, newFakeUDPConnPool())
+	h := newDNSHandler(pending, lim, nil, nil)
+
+	upstream1 := &net.UDPAddr{IP: net.ParseIP("10.96.0.10"), Port: 53}
+	upstream2 := &net.UDPAddr{IP: net.ParseIP("10.96.0.11"), Port: 53}
+	clientAddr := &net.UDPAddr{IP: net.ParseIP("169.254.0.2"), Port: 54321}
+
+	var optHdr dnsmessage.ResourceHeader
+	if err := optHdr.SetEDNS0(1232, dnsmessage.RCodeSuccess, true); err != nil {
+		t.Fatal(err)
+	}
+	wantCookie := []byte{1, 2, 3, 4, 5, 6, 7, 8}
+	wantQ := dnsmessage.Question{
+		Name:  dnsmessage.MustNewName("ExAmPlE.CoM."),
+		Type:  dnsmessage.TypeA,
+		Class: dnsmessage.ClassINET,
+	}
+
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{
+		ID:               0x4242,
+		Authoritative:    true,
+		Truncated:        true,
+		RecursionDesired: true,
+		AuthenticData:    true,
+		CheckingDisabled: true,
+	})
+	if err := b.StartQuestions(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Question(wantQ); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.StartAdditionals(); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.OPTResource(optHdr, dnsmessage.OPTResource{
+		Options: []dnsmessage.Option{{Code: 10, Data: wantCookie}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := b.Finish()
+	if err != nil {
+		t.Fatal(err)
+	}
+	origRaw := bytes.Clone(raw)
+
+	checkPacket := func(t *testing.T, pkt []byte, wantID uint16) {
+		t.Helper()
+		got, err := protocol.ParseQuery(pkt)
+		if err != nil {
+			t.Fatalf("forwarded packet failed ParseQuery: %v", err)
+		}
+		wantHdr := dnsmessage.Header{
+			ID:               wantID,
+			RecursionDesired: true,
+			AuthenticData:    true,
+			CheckingDisabled: true,
+		}
+		if got.Header != wantHdr {
+			t.Errorf("header = %+v, want %+v", got.Header, wantHdr)
+		}
+		if got.Question != wantQ {
+			t.Errorf("question = %+v, want %+v", got.Question, wantQ)
+		}
+		if got.OPT == nil {
+			t.Fatal("OPT = nil, want non-nil")
+		}
+		if got.OPT.Header.Class != 1232 || !got.OPT.Header.DNSSECAllowed() {
+			t.Errorf("OPT class=%d DO=%v, want 1232 true", got.OPT.Header.Class, got.OPT.Header.DNSSECAllowed())
+		}
+		if len(got.OPT.Body.Options) != 1 || got.OPT.Body.Options[0].Code != 10 || !bytes.Equal(got.OPT.Body.Options[0].Data, wantCookie) {
+			t.Errorf("OPT options = %+v, want cookie %x", got.OPT.Body.Options, wantCookie)
+		}
+	}
+
+	udpAct := h.onUDPRequest(raw, clientAddr, []string{upstream1.String(), upstream2.String()})
+	if udpAct.kind != actionForward {
+		t.Fatalf("onUDPRequest kind = %v, want actionForward", udpAct.kind)
+	}
+	if !bytes.Equal(raw, origRaw) {
+		t.Error("onUDPRequest mutated caller input slice")
+	}
+	checkPacket(t, udpAct.payload, udpAct.upstreamID)
+
+	// Failover on SERVFAIL must reuse the re-serialized EDNS0 query.
+	failoverAct := h.onUDPResponse(dnsAnswer(udpAct.payload, byte(dnsmessage.RCodeServerFailure)), upstream1, udpAct.conn)
+	if failoverAct.kind != actionFailover {
+		t.Fatalf("SERVFAIL failover kind = %v, want actionFailover", failoverAct.kind)
+	}
+	checkPacket(t, failoverAct.payload, udpAct.upstreamID)
+	pending.clearAll()
+
+	tcpAct := h.onTCPRequest(bytes.Clone(origRaw))
+	if tcpAct.kind != actionForward {
+		t.Fatalf("onTCPRequest kind = %v, want actionForward", tcpAct.kind)
+	}
+	checkPacket(t, tcpAct.payload, 0x4242)
 }

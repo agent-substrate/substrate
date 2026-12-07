@@ -40,7 +40,7 @@ Actor DNS relays DNS requests from the actor to the external world.
 - Dedicated upstream stream per connection (with pipelining and out-of-order response support per RFC 7766 §6.2.1.1):
   - Two goroutines per accepted TCP connection sharing a per-connection downstream write mutex:
     - **Downstream reader**: loops reading length-prefixed frames from the actor connection and calls `onTCPRequest()`.
-      - If forwarded: writes the unmodified frame directly to the dedicated upstream TCP connection.
+      - If forwarded: writes the re-serialized query frame to the dedicated upstream TCP connection.
       - If rejected with a synthesized reply (`FORMERR`, `NOTIMP`, `NXDOMAIN`): writes the framed error response directly to the actor connection under the write mutex without contacting upstream.
       - On client `EOF`: half-closes the upstream write side (`CloseWrite()`) so in-flight pipelined responses can finish draining.
     - **Upstream reader**: loops reading length-prefixed frames from the upstream TCP connection, validates each frame via `onTCPResponse()`, and writes valid responses back to the actor connection under the write mutex.
@@ -54,16 +54,17 @@ UDP and TCP call up to the DNS protocol layer (`golang.org/x/net/dns/dnsmessage`
 - Shared request validation (`onRequestCommon`):
   - **Drop**: packet `< 12` bytes or `QR == 1` (response bit set on a query).
   - **Reply** (synthesized response without upstream round-trip):
-    - `FORMERR` (`RCode = 1`): malformed header/question or `QDCOUNT != 1`.
+    - `FORMERR` (`RCode = 1`): malformed header or question, `QDCOUNT != 1`, compressed QNAME, non-empty answer or authority sections, additional records other than a single root EDNS0 `OPT` record, or trailing bytes.
     - `NOTIMP` (`RCode = 4`): `OpCode != 0` (non-standard query) or zone transfer `QTYPE` (`AXFR`, `IXFR`).
     - `NXDOMAIN` (`RCode = 3`): disallowed by the Actor's egress policy (see [Egress policy](#egress-policy)). `NXDOMAIN` rather than `REFUSED` so stub resolvers continue to the next `resolv.conf` search suffix; glibc and musl abort the lookup on `REFUSED`. The authority section carries a root `SOA` record with `TTL` and `MINIMUM` of 0, so resolvers do not cache the denial past a policy change (RFC 2308 §5).
+  - **Forward**: re-serializes the validated header, question, and optional EDNS0 `OPT` record without name compression so transaction ID rewrites on bytes `0..1` cannot alter the question.
 - `onUDPRequest(raw []byte, clientAddr net.Addr, upstreams []string)` -> `action`:
-  - Acquires an `inFlight` slot, runs `onRequestCommon()`, and on `actionForward` records the query in `pendingRequests` with a rewritten `upstreamID` and leased socket from `udpConnPool`.
+  - Acquires an `inFlight` slot, runs `onRequestCommon()`, and on `actionForward` records the re-serialized query in `pendingRequests` with a rewritten `upstreamID` and leased socket from `udpConnPool`.
 - `onUDPResponse(raw []byte, from net.Addr, conn net.PacketConn)` -> `action`:
   - Validates `QR == 1`, parses header + question, and matches against `pendingRequests` (verifying `upstreamID`, leased `conn`, expected upstream source, and matching `QNAME`/`QTYPE`/`QCLASS`).
   - Returns **Drop**, **Failover** (on `SERVFAIL`, `NOTIMP`, or `REFUSED` when fallback upstreams remain), or **Deliver** (restoring `clientRequestID` and returning `clientAddr`).
 - `onTCPRequest(raw []byte)` -> `action`:
-  - Runs `onRequestCommon()` and returns **Drop**, **Reply**, or **Forward** (unmodified frame).
+  - Runs `onRequestCommon()` and returns **Drop**, **Reply**, or **Forward** (re-serialized frame).
 - `onTCPResponse(raw []byte)` -> `action`:
   - Validates `QR == 1` and parses header + question, returning **Drop** or **Deliver**.
 
