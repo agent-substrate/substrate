@@ -360,15 +360,22 @@ For an `https` rule the gateway opens its own TLS connection to the origin. It
 verifies the origin's certificate and hostname against the public roots in the
 gateway image, so a request to an origin signed by a private CA fails.
 
-On the Envoy dataplane, `--egress-upstream-ca-bundle-configmap` **replaces** those
+On either dataplane, `--egress-upstream-ca-bundle-configmap` **replaces** those
 roots with a PEM bundle from a ConfigMap in `ate-system`. It takes the
 ConfigMap's name and reads its `ca.crt` key, or takes `NAME/KEY` to read
 another key.
 
 ```bash
-# The public roots in the gateway image, read from a running install.
+# Envoy: read the public roots from the running container.
 kubectl -n ate-system exec deployment/atenet-egress -c envoy -- \
   cat /etc/ssl/certs/ca-certificates.crt > public-roots.pem
+
+# AgentGateway: export the file from the installed image, which has no shell or cat.
+AGENTGATEWAY_IMAGE=$(kubectl -n ate-system get deployment/atenet-egress \
+  -o jsonpath='{.spec.template.spec.containers[?(@.name=="agentgateway")].image}')
+crane export "$AGENTGATEWAY_IMAGE" - \
+  | tar -xO etc/ssl/certs/ca-certificates.crt > public-roots.pem
+
 cat public-roots.pem private-ca.pem > ca.crt
 kubectl -n ate-system create configmap egress-roots --from-file=ca.crt
 go run ./cmd/ate-setup deploy atenet --credential-provider='{"name":"k8s.io"}' \
@@ -384,7 +391,7 @@ create the `ate-system` namespace and the ConfigMap first.
 - The bundle replaces the public roots. Include them if actors also reach
   public origins through `https` rules.
 - The public roots in the bundle are a snapshot of the gateway image. After an
-  upgrade that changes the gateway's Envoy image, read them again with the
+  upgrade that changes the gateway image, read them again with the
   first command above, rebuild `ca.crt` and update the ConfigMap. A stale
   bundle lacks the roots the new image added and still trusts the ones it
   removed.
@@ -395,10 +402,10 @@ create the `ate-system` namespace and the ConfigMap first.
   restart once kubelet syncs the volume. Add the new CA before the origin
   switches certificates, and remove the old one afterwards.
 - The deploy check does not run when the ConfigMap changes. A running gateway
-  keeps the previous bundle if the new one fails to load. A gateway pod that
-  starts on a bundle it cannot load fails every request under an `https` rule
-  until the ConfigMap holds one it can. Envoy skips a certificate it cannot
-  read, such as an indented block, without an error.
+  keeps its previous configuration when a reload fails. At startup, malformed
+  PEM prevents AgentGateway from starting; Envoy starts but cannot establish
+  affected `https` connections. AgentGateway and Envoy can also skip individual
+  certificates they cannot parse while loading the rest of the bundle.
 - An API may replace this setting.
 
 ### Operational notes
