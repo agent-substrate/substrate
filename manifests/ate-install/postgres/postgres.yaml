@@ -234,7 +234,7 @@ spec:
           sources:
           - podCertificate:
               signerName: servicedns.podcert.ate.dev/identity
-              keyType: ECDSAP256
+              keyType: ECDSAP384
               credentialBundlePath: credential-bundle.pem
       # The unix socket directory, shared so the sidecar can ask the running
       # server to reload. The image defaults both the server and its clients to
