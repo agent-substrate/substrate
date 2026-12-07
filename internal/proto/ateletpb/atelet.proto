@@ -146,6 +146,25 @@ message WorkerSandboxClass {
   // +k8s:maxItems=32
   // +k8s:listType=atomic
   repeated WorkerSandboxRuntime restorable_runtimes = 3;
+
+  // Capabilities this worker declares it can restore for this sandbox class.
+  //
+  // +k8s:optional
+  WorkerCapabilities declared_capabilities = 4;
+}
+
+// WorkerCapabilities declares opaque internal capability tokens supported by
+// a worker's sandbox class. Mirrors ateapi.WorkerCapabilities and is validated
+// by the same rules.
+message WorkerCapabilities {
+  // Set of opaque capability tokens (for example, "erofs-v1"). Order as sent
+  // does not matter: ate-api-server sorts tokens before recording them.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=64
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:format=k8s-short-name
+  repeated string supported = 1;
 }
 
 // WorkerSandboxRuntime is one runtime a worker runs for the class of its
@@ -1079,14 +1098,9 @@ message SnapshotReport {
   // when this atelet wrote it.
   google.protobuf.Timestamp durable_complete_time = 3;
 
-  // Capabilities required to restore this snapshot.
-  //
-  // TODO(#3949): Not populated by atelet yet. Before atelet sets this field,
-  // persist it per snapshot in snapshot-state.json across CommitLocal,
-  // CommitDurable, CommitPromoted, and detach so retried Checkpoint responses
-  // return the same tokens. Wait until the minor release after ate-api-server
-  // learns it: SnapshotReport travels on responses, where an older
-  // ate-api-server does not reject unknown fields and silently drops it.
+  // Capabilities required to restore this snapshot. Persisted per snapshot in
+  // snapshot-state.json across CommitLocal, CommitDurable, CommitPromoted, and
+  // detach so retried Checkpoint responses return the same tokens.
   SnapshotCapabilities capabilities = 4;
 }
 
