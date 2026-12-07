@@ -38,6 +38,10 @@ patches:
       kind: DaemonSet
       labelSelector: app=atelet
     patch: |-
+      # Lets component patches skip fake-atelet.
+      - op: add
+        path: /metadata/labels/ate.dev~1fake-atelet
+        value: "true"
       - op: add
         path: /spec/template/metadata/labels/ate.dev~1fake-atelet
         value: "true"
@@ -45,9 +49,6 @@ patches:
         path: /spec/template/metadata/annotations/prometheus.io~1scrape
       - op: remove
         path: /spec/template/metadata/annotations/prometheus.io~1port
-      - op: add
-        path: /spec/template/spec/automountServiceAccountToken
-        value: false
       # objectstore-plugin is atelet's only init container.
       - op: copy
         from: /spec/template/spec/initContainers/0/env

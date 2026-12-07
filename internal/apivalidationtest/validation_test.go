@@ -73,8 +73,6 @@ const (
 	pathChars = alnum + "-._~!$&'()*+,;=:@/"
 	// RFC 9110 tchar.
 	tchars = alnum + "!#$%&'*+-.^_`|~"
-	// DNS-1123 label characters.
-	labelChars = "abcdefghijklmnopqrstuvwxyz0123456789-"
 )
 
 var formatTests = []formatTest{{
@@ -160,44 +158,6 @@ var formatTests = []formatTest{{
 	},
 		sweep(0, 0x7f, between("A"), func(r rune) bool { return r >= ' ' && r <= '~' && r != '=' }),
 		sweep(0x80, 0xff, between("A"), func(rune) bool { return false }),
-	),
-}, {
-	format: "ate-volume-type-name",
-	field:  "volumeTypeName",
-	set:    func(c *ChildWithoutTags, v string) { c.VolumeTypeName = v },
-	cases: concat([]formatCase{
-		{"empty", "", true},
-		{"single letter", "a", true},
-		{"single digit", "0", true},
-		{"dns subdomain", "pd.csi.storage.gke.io", true},
-		{"hyphen", "a-b", true},
-		{"double hyphen", "a--b", true},
-		{"numeric labels", "1.2.3", true},
-		// maxLength bounds the length; the format does not.
-		{"long label", strings.Repeat("a", 300), true},
-		{"substrate prefix", "substrate.io/gcs", true},
-		{"substrate prefix with subdomain", "substrate.io/a.b-c", true},
-		{"upper", "PD", false},
-		{"mixed case", "Pd.io", false},
-		{"leading hyphen", "-a", false},
-		{"trailing hyphen", "a-", false},
-		{"label leading hyphen", "a.-b", false},
-		{"label trailing hyphen", "a-.b", false},
-		{"leading dot", ".a", false},
-		{"trailing dot", "a.", false},
-		{"empty label", "a..b", false},
-		{"other prefix", "example.io/gcs", false},
-		{"prefix only", "substrate.io/", false},
-		{"prefix with upper", "substrate.io/PD", false},
-		{"prefix twice", "substrate.io/substrate.io/a", false},
-		{"prefix double slash", "substrate.io//a", false},
-		{"prefix dot is literal", "substrateXio/gcs", false},
-		{"bare slash", "/gcs", false},
-		{"trailing slash", "gcs/", false},
-		{"trailing newline", "a\n", false},
-	},
-		sweep(0, 0x7f, between("a"), func(r rune) bool { return r == '.' || inSet(labelChars)(r) }),
-		sweep(0x80, 0xff, between("a"), func(rune) bool { return false }),
 	),
 }, {
 	format: "ate-volume-storage-id",

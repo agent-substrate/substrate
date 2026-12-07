@@ -345,11 +345,11 @@ message ReportActorCrashedRequest {
   // +k8s:maxLength=4096
   string message = 4;
 
-  // The API server-assigned identity of the execution that exited.
+  // The API server-assigned identity of the activation that exited.
   //
   // +k8s:optional
   // +k8s:format=k8s-uuid
-  string execution_uid = 5;
+  string activation_uid = 5;
 }
 
 message ReportActorCrashedResponse {
@@ -612,7 +612,7 @@ message RunRequest {
   //
   // +k8s:optional
   // +k8s:format=k8s-uuid
-  string execution_uid = 13;
+  string activation_uid = 13;
 }
 
 // EgressGateway configures tunneled egress for one actor activation.
@@ -651,14 +651,19 @@ message ExternalVolumeSource {
   // sends volumes that finished provisioning.
   //
   // +k8s:required
-  // +k8s:maxLength=256 # matches ExternalVolumeStatus.storage_volume_id's bound
+  // +k8s:maxLength=256 # matches CsiVolumeStatus.volume_id's bound
   // +k8s:format=ate-volume-storage-id
   string storage_volume_id = 1;
 
+  // CSI driver name. Must be a DNS subdomain of at most 63 characters.
+  //
+  // (-- Same rule as `CsiDriver.driver_name`, and the CSI spec's driver name
+  // limit. --)
+  //
   // +k8s:optional
-  // +k8s:maxLength=253 # matches ExternalVolumeStatus.volume_type's bound
-  // +k8s:format=ate-volume-type-name
-  string volume_type = 2;
+  // +k8s:maxLength=63
+  // +k8s:format=k8s-long-name
+  string driver_name = 2;
 
   // volume_context is the driver's provisioning metadata. Its entries are the
   // driver's own, so the map is only bounded, not validated.
@@ -673,6 +678,19 @@ message ExternalVolumeSource {
   // +k8s:optional
   // +k8s:customValidation # at most 40 KiB in total, ten times the CSI limit for map fields
   map<string, string> publish_context = 4;
+
+  // `mount_options` from the volume's class, passed to the CSI driver as
+  // `VolumeCapability.Mount.MountFlags` at mount time: at most 16 options of
+  // 1 to 256 bytes each, 512 bytes in total, with no control characters or
+  // surrounding whitespace.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=atomic
+  // +k8s:eachVal=+k8s:minLength=1
+  // +k8s:eachVal=+k8s:maxBytes=256
+  // +k8s:customValidation # at most 512 bytes in total; no control characters or surrounding whitespace
+  repeated string mount_options = 5;
 }
 
 message ImageVolumeSource {
@@ -865,6 +883,31 @@ message Container {
 message SecurityContext {
   // +k8s:optional
   Capabilities capabilities = 1;
+
+  // run_as_user replaces the image's USER. It is set together with
+  // run_as_group. Unset keeps the image's USER.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:dependentRequired(run_as_group)
+  optional int32 run_as_user = 2;
+
+  // run_as_group is the primary gid. It is set together with run_as_user.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:dependentRequired(run_as_user)
+  optional int32 run_as_group = 3;
+
+  // supplemental_groups are the supplementary groups of the process. Once
+  // run_as_user, run_as_group or supplemental_groups is set, the image's
+  // /etc/group adds none.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=64 # matches the template's supplemental_groups bound
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minimum=0
+  repeated int32 supplemental_groups = 4;
 }
 
 // Capabilities adjusts a container's Linux capabilities relative to the default
@@ -1242,7 +1285,7 @@ message RestoreRequest {
   //
   // +k8s:optional
   // +k8s:format=k8s-uuid
-  string execution_uid = 13;
+  string activation_uid = 13;
 }
 
 message RestoreResponse {

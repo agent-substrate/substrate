@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	mathrand "math/rand/v2"
 	"net/http"
 	"strings"
 	"sync"
@@ -68,15 +69,26 @@ const (
 	// defaultSweperfPollInterval trades CycleCEL-to-ack accuracy against
 	// /status load on the router; sympy cycles take roughly 1.5-15s.
 	defaultSweperfPollInterval = 100 * time.Millisecond
+
+	// Same initial backoff as agentsession's wake retry and glutton's spawn
+	// retry; the cap is higher because sweperf users wait for room much longer.
+	resumeRetryInitialBackoff = 50 * time.Millisecond
+	resumeRetryMaxBackoff     = 4 * time.Second
+	resumeRetryJitterFraction = 0.1
 )
 
 // Derived rows: each spans more than one call, hence the actor method.
 const (
-	resumeToFirstExecMetric = "ResumeToFirstExec"
-	cycleCELMetric          = "CycleCEL"
-	taskCELMetric           = "TaskCEL"
-	taskWallClockMetric     = "TaskWallClock"
-	derivedMetricMethod     = "actor"
+	resumeWithRetryMetric   = "ResumeWithRetry"
+	resumeRetryGiveUpMetric = "ResumeRetryGiveUp"
+	// resumeActorRefusedMetric is the grpc row for ResumeActor attempts the
+	// fleet had no room for that were retried within the budget.
+	resumeActorRefusedMetric = "ResumeActorRefused"
+	resumeToFirstExecMetric  = "ResumeToFirstExec"
+	cycleCELMetric           = "CycleCEL"
+	taskCELMetric            = "TaskCEL"
+	taskWallClockMetric      = "TaskWallClock"
+	derivedMetricMethod      = "actor"
 )
 
 // init registers the sweperf user class so the boomer worker can select it by
@@ -106,6 +118,12 @@ type knobs struct {
 	TotalSteps     int    `json:"sweperf_total_steps"`
 	NumCycles      int    `json:"sweperf_num_cycles"`
 	PollIntervalMs int    `json:"sweperf_poll_interval_ms"`
+	// ResumeRetryBudget bounds how long a cycle keeps retrying a ResumeActor
+	// the fleet had no room for (ResourceExhausted or Unavailable) before giving
+	// up on the cycle, with backoff from 50ms to 4s (plus up to 10% jitter). The
+	// retry stops when the next wait would pass the budget, up to one backoff
+	// (4.4s) early. 0 (the default) gives the resume one attempt.
+	ResumeRetryBudget dynconfig.Seconds `json:"sweperf_resume_retry_budget"`
 }
 
 var knobsCodec = dynconfig.Typed[knobs]{
@@ -121,6 +139,9 @@ var knobsCodec = dynconfig.Typed[knobs]{
 		}
 		if k.PollIntervalMs < 0 {
 			return fmt.Errorf("sweperf_poll_interval_ms cannot be negative: %d", k.PollIntervalMs)
+		}
+		if k.ResumeRetryBudget < 0 {
+			return fmt.Errorf("sweperf_resume_retry_budget cannot be negative: %v", k.ResumeRetryBudget)
 		}
 		if err := k.Lifecycle.Validate(); err != nil {
 			return err
@@ -186,7 +207,12 @@ func initSweperf(cfg *userclass.Config) (taskFn func(), shutdown func(context.Co
 // newSweperfRuntime returns a runtime whose run context lives until shutdown.
 func newSweperfRuntime(cfg *userclass.Config) *sweperfRuntime {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &sweperfRuntime{cfg: cfg, runCtx: ctx, cancelRun: cancel}
+	return &sweperfRuntime{
+		cfg:           cfg,
+		runCtx:        ctx,
+		cancelRun:     cancel,
+		shutdownSlots: make(chan struct{}, shutdownConcurrency),
+	}
 }
 
 // sweperfRuntime is the per-worker state shared by every boomer goroutine.
@@ -199,22 +225,37 @@ type sweperfRuntime struct {
 	// liveness poll or cycle does not hold up teardown.
 	runCtx    context.Context
 	cancelRun context.CancelFunc
-	// mu orders enter against shutdown, so no inflight.Add can race the
-	// inflight.Wait in shutdown.
+	// mu orders enter against shutdown, so no Add on inflight or running can
+	// race the Wait calls in shutdown.
 	mu sync.Mutex
 	// stopping is set once by shutdown, under mu, and never cleared.
 	stopping bool
-	// inflight counts iterate calls in progress, each of which may create or
-	// delete an actor. shutdown waits for them before sweeping users.
+	// inflight counts iterations still in startup or a cycle. An iteration
+	// leaves inflight before starting a detached delete, so shutdown can
+	// begin sweeping once canceled cycles return.
 	inflight sync.WaitGroup
+	// running counts iterations until runCycle returns, including detached
+	// deletes. shutdown waits on running after the sweep.
+	running sync.WaitGroup
 	// atespaceReady is set once CreateAtespace succeeds, so later actors skip
 	// it. Cleared when CreateActor reports the atespace missing, so the next
 	// start recreates it.
 	atespaceReady atomic.Bool
+	// deleteRetries counts DeleteActor attempts that failed and were retried;
+	// deleteFailures counts actors given up on, which are leaked.
+	deleteRetries  atomic.Int64
+	deleteFailures atomic.Int64
+	// shutdownSlots bounds the DeleteActor calls in flight once shutdown has
+	// begun, from the sweep and from iterations still running alike.
+	shutdownSlots chan struct{}
+	// liveActors counts actors this worker created and has not deleted, for
+	// the shutdown summary. It misses an actor whose CreateActor failed on
+	// this side but went through on the server.
+	liveActors atomic.Int64
 }
 
-// enter registers an iterate call with inflight, or reports false once
-// shutdown has begun. A true result must be paired with inflight.Done.
+// enter registers an iterate call with inflight and running, or reports false
+// once shutdown has begun. A true result must be paired with runCycle.
 func (r *sweperfRuntime) enter() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -222,14 +263,37 @@ func (r *sweperfRuntime) enter() bool {
 		return false
 	}
 	r.inflight.Add(1)
+	r.running.Add(1)
 	return true
 }
 
-// teardownTimeout bounds deleting an actor once the run context may already
-// be canceled. A var so tests can shorten it.
+// teardownTimeout bounds one CreateActor or DeleteActor call made when the run
+// context may already be canceled. A var so tests can shorten it.
 var teardownTimeout = 30 * time.Second
 
-// teardownCtx returns a context for deleting an actor that outlives the run
+// DeleteActor answers Aborted when it cannot take the actor's lease or its
+// update conflicts. deleteWithRetry retries that, and Unavailable and
+// DeadlineExceeded, with backoff for up to deleteRetryBudget. Vars so tests
+// can shorten them.
+var (
+	deleteRetryBudget         = 60 * time.Second
+	deleteRetryInitialBackoff = 100 * time.Millisecond
+	deleteRetryMaxBackoff     = 2 * time.Second
+)
+
+// Stats rows for DeleteActor retries. An actor's first attempt stays on the
+// DeleteActor row, so that row has at most one request per actor, which
+// cluster_facts.py counts live actors from. Later attempts go on
+// DeleteActorRetry: its successes reach locust, but its failures go to
+// Prometheus only, so an expected Aborted does not count against the run's
+// failure ratio. An actor the client gives up on is one failure on
+// DeleteActorGiveUp.
+const (
+	deleteActorRetryMetric  = "DeleteActorRetry"
+	deleteActorGiveUpMetric = "DeleteActorGiveUp"
+)
+
+// teardownCtx returns a context for a CreateActor call that outlives the run
 // context, so cancellation by shutdown does not strand the actor.
 func (r *sweperfRuntime) teardownCtx() (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(r.runCtx), teardownTimeout)
@@ -313,15 +377,17 @@ func (r *sweperfRuntime) iterate() {
 	time.Sleep(wait)
 }
 
-// runCycle is the part of iterate that shutdown waits for: it may start,
-// cycle or delete an actor, but excludes the think time.
+// runCycle is the part of iterate that shutdown tracks: it may start,
+// cycle or delete an actor, excluding the think time.
 func (r *sweperfRuntime) runCycle() {
-	defer r.inflight.Done()
+	defer r.running.Done()
+	releaseCycle := sync.OnceFunc(r.inflight.Done)
+	defer releaseCycle()
 	gid := boomerutil.GoroutineID()
 	val, loaded := r.users.Load(gid)
 	user, _ := val.(*sweperfUser)
 	if !loaded {
-		if user = r.bindUser(gid); user == nil {
+		if user = r.bindUser(gid, releaseCycle); user == nil {
 			return
 		}
 	}
@@ -335,15 +401,15 @@ func (r *sweperfRuntime) runCycle() {
 		if r.runCtx.Err() == nil { // a task finished as shutdown began records nothing
 			user.recordTaskMetrics()
 		}
-		r.retireUser(gid, user)
+		r.retireUser(gid, user, releaseCycle)
 	}
 }
 
 // bindUser starts a session and publishes it for goroutine gid. It returns
 // nil if the session failed to start. shutdown waits for the calling
 // runCycle, so it always sees a published session.
-func (r *sweperfRuntime) bindUser(gid int64) *sweperfUser {
-	u, err := r.startUser(r.runCtx)
+func (r *sweperfRuntime) bindUser(gid int64, onTeardown func()) *sweperfUser {
+	u, err := r.startUser(r.runCtx, onTeardown)
 	if err != nil {
 		return nil // startUser logged it
 	}
@@ -356,7 +422,7 @@ func (r *sweperfRuntime) bindUser(gid int64) *sweperfUser {
 // session, which lets a value changed mid-run apply to later sessions. On
 // failure it tears the actor down and logs the error with the user, actor and
 // template, so a failed start can be tied to its task.
-func (r *sweperfRuntime) startUser(ctx context.Context) (_ *sweperfUser, err error) {
+func (r *sweperfRuntime) startUser(ctx context.Context, onTeardown func()) (_ *sweperfUser, err error) {
 	tmpl, totalSteps, numCycles := r.resolveConfig()
 	chunks := generateDynamicChunks(totalSteps, numCycles)
 
@@ -410,14 +476,16 @@ func (r *sweperfRuntime) startUser(ctx context.Context) (_ *sweperfUser, err err
 		bmetrics.UpdateUsers(u.userClass, -1)
 		return nil, fmt.Errorf("createActor: %w", err)
 	}
+	r.liveActors.Add(1)
 
 	// poll status for liveness
 	if err := u.pollLiveness(ctx); err != nil {
 		// ctx may be canceled by shutdown; tear down regardless.
-		tctx, cancel := r.teardownCtx()
-		defer cancel()
 		// teardown also decrements the user gauge.
-		u.teardown(tctx)
+		if onTeardown != nil {
+			onTeardown()
+		}
+		r.teardown(context.WithoutCancel(r.runCtx), u)
 		return nil, fmt.Errorf("pollLiveness: %w", err)
 	}
 	u.startupDur = time.Since(startupStart)
@@ -433,28 +501,19 @@ func (r *sweperfRuntime) startUser(ctx context.Context) (_ *sweperfUser, err err
 // unbinds it from goroutine gid, so the next iterate starts a fresh actor. The
 // final cycle leaves the actor running, and DeleteActor removes it from any
 // state, so no suspend is sent first. The delete runs detached from the run
-// context so shutdown cannot cut it short. A failed delete is retried once,
-// with a fresh timeout; if that also fails the actor is left behind and
-// logged.
-func (r *sweperfRuntime) retireUser(gid int64, u *sweperfUser) {
+// context so shutdown cannot cut it short, and is retried as deleteWithRetry
+// describes.
+func (r *sweperfRuntime) retireUser(gid int64, u *sweperfUser, onDelete func()) {
 	r.users.CompareAndDelete(gid, u)
 	if !u.cleanedUp.CompareAndSwap(false, true) {
-		return // shutdown already owns this actor's teardown
+		return // shutdown already claimed this actor's teardown
+	}
+	if onDelete != nil {
+		onDelete()
 	}
 	bmetrics.UpdateUsers(u.userClass, -1)
-	deleteActor := func() error {
-		ctx, cancel := r.teardownCtx()
-		defer cancel()
-		return u.delete(ctx)
-	}
-	if err := deleteActor(); err != nil {
-		if err := deleteActor(); err != nil {
-			slog.Error("DeleteActor failed twice for finished actor; it is leaked",
-				slog.String("actor", u.actorName),
-				slog.String("err", err.Error()),
-			)
-			return
-		}
+	if err := r.deleteWithRetry(context.WithoutCancel(r.runCtx), u); err != nil {
+		return
 	}
 	slog.Info("Actor finished all cycles and was deleted; a new actor will run the trajectory next",
 		slog.String("actor", u.actorName),
@@ -462,23 +521,27 @@ func (r *sweperfRuntime) retireUser(gid int64, u *sweperfUser) {
 	)
 }
 
-// inflightWaitTimeout caps how long shutdown waits for in-flight iterations.
-// They are canceled and normally end at once; the cap leaves the rest of the
-// shutdown budget for the sweep. A var so tests can shorten it.
+// inflightWaitTimeout caps how long shutdown waits for in-flight startups and
+// cycles before it sweeps. Iterations already in a detached delete leave
+// inflight first, so they do not hold up the sweep; shutdown waits on running
+// for them after the sweep. A var so tests can shorten it.
 var inflightWaitTimeout = 10 * time.Second
 
-// shutdownConcurrency bounds how many actors shutdown deletes at once.
-// In-cluster the pod's 30s termination grace period, not boomer-worker's
-// 60s shutdown context, is the real budget, and a serial sweep over thousands
-// of sessions would overrun it.
+// shutdownConcurrency bounds how many DeleteActor calls are in flight at once
+// after shutdown has begun. A slot is held for one call and released before
+// the backoff, so actors that keep failing do not hold up the rest.
+// boomer-worker gives the shutdown 60s, and runner.py kills boomer if it has
+// not exited 90s after locust did. In the locust Deployment the pod's 30s
+// termination grace period is the limit. An actor still not deleted when the
+// time runs out is leaked.
 const shutdownConcurrency = 64
 
 // shutdown stops new iterations, cancels in-flight startups and cycles, waits
-// up to inflightWaitTimeout for them to finish, then deletes every actor still
-// bound to a goroutine, shutdownConcurrency at a time, until done or ctx
-// expires. Boomer has no per-VU stop hook, so a mid-run decrease in user
-// count leaks actors until this runs — acceptable for a run that ramps up,
-// holds, then tears down.
+// up to inflightWaitTimeout for them to leave inflight, then deletes every
+// actor still bound to a goroutine, shutdownConcurrency at a time. It then
+// waits on running for any iteration still deleting its actor, and logs how
+// many actors are left. All of it stops when ctx expires. Boomer has no per-VU
+// stop hook, so a mid-run decrease in user count leaks actors until this runs.
 func (r *sweperfRuntime) shutdown(ctx context.Context) {
 	slog.Info("sweperf shutdown started")
 	r.mu.Lock()
@@ -488,34 +551,43 @@ func (r *sweperfRuntime) shutdown(ctx context.Context) {
 
 	waitCtx, cancelWait := context.WithTimeout(ctx, inflightWaitTimeout)
 	defer cancelWait()
-	done := make(chan struct{})
+	cyclesDone := make(chan struct{})
 	go func() {
 		r.inflight.Wait()
-		close(done)
+		close(cyclesDone)
 	}()
 	select {
-	case <-done:
+	case <-cyclesDone:
 	case <-waitCtx.Done():
-		slog.Warn("shutdown timed out waiting for in-flight iterations; their actors may leak")
+		slog.Warn("shutdown timed out waiting for in-flight iterations; sweeping without them")
 	}
 
 	var wg sync.WaitGroup
-	sem := make(chan struct{}, shutdownConcurrency)
 	r.users.Range(func(_, val any) bool {
-		select {
-		case sem <- struct{}{}:
-		case <-ctx.Done():
-			return false
-		}
 		wg.Add(1)
 		go func(u *sweperfUser) {
 			defer wg.Done()
-			defer func() { <-sem }()
-			u.teardown(ctx)
+			r.teardown(ctx, u)
 		}(val.(*sweperfUser))
 		return true
 	})
 	wg.Wait()
+
+	runningDone := make(chan struct{})
+	go func() {
+		r.running.Wait()
+		close(runningDone)
+	}()
+	select {
+	case <-runningDone:
+	case <-ctx.Done():
+		slog.Warn("shutdown ran out of time waiting for in-flight iterations")
+	}
+	slog.Info("sweperf shutdown finished",
+		slog.Int64("actors_left", r.liveActors.Load()),
+		slog.Int64("delete_retries", r.deleteRetries.Load()),
+		slog.Int64("delete_failures", r.deleteFailures.Load()),
+	)
 }
 
 // sweperfUser is one benchmark session: a single actor, the cycle plan it
@@ -544,10 +616,15 @@ type sweperfUser struct {
 	startupDur  time.Duration // CreateActor until the sandbox answered /status
 	loopThink   time.Duration // think time between this task's cycles
 	loopRetries int           // failed resumes, each of which retries its cycle
-	resumeMax   time.Duration // slowest non-no-op ResumeActor, as recorded on its row
-	ttfeMax     time.Duration // slowest resume-to-ack; zero when no cycle after the no-op resume got an async ack
-	failStep    string        // first failed step: resume, execute or suspend
-	failCycle   int           // cycle of failStep
+	// capacityRetries counts ResumeActor attempts refused for capacity and
+	// retried within the budget.
+	capacityRetries int
+	// resumeMax is the slowest non-no-op resume: server time, or client wall
+	// time including waits when the resume was retried.
+	resumeMax time.Duration
+	ttfeMax   time.Duration // slowest resume-to-ack; zero when no cycle after the no-op resume got an async ack
+	failStep  string        // first failed step: resume, execute or suspend
+	failCycle int           // cycle of failStep
 }
 
 // ref is the control-plane reference to this user's actor.
@@ -598,21 +675,100 @@ func (u *sweperfUser) create(ctx context.Context) error {
 	})
 }
 
-// resume wakes the actor for the next cycle and reports the latency recorded
-// on its ResumeActor row and whether it worked. A failure is the caller's cue
-// to abandon the cycle rather than talk to a sandbox that is not running.
-func (u *sweperfUser) resume(ctx context.Context) (time.Duration, bool) {
-	latency, err := u.tracedCallRecord(ctx, "ResumeActor", !u.awake, func(callCtx context.Context, tr *metadata.MD) error {
-		_, err := u.cfg.APIStub.ResumeActor(callCtx, &ateapi.ResumeActorRequest{
-			Actor: u.ref(),
-		}, grpc.Trailer(tr))
-		return err
-	})
-	if err != nil {
-		slog.Error("ResumeActor failed", slog.String("actor", u.actorName), slog.String("err", err.Error()))
-		return latency, false
+// resumeOutcome holds the timing and retry counts of one cycle's resume.
+type resumeOutcome struct {
+	latency time.Duration // latency recorded on the last ResumeActor attempt
+	total   time.Duration // wall time from first attempt to completion, including retry wait
+	retries int           // number of retry attempts after the first (attempts - 1)
+	ok      bool          // whether ResumeActor succeeded
+	gaveUp  bool          // true when a capacity error left no budget for another backoff
+}
+
+// isCapacityError reports whether err indicates the fleet or control plane had
+// no room for the actor right now (ResourceExhausted or Unavailable). It is the
+// gRPC half of agentsession's isCapacityError (sweperf's resume is gRPC only).
+func isCapacityError(err error) bool {
+	switch status.Code(err) {
+	case codes.ResourceExhausted, codes.Unavailable:
+		return true
 	}
-	return latency, true
+	return false
+}
+
+// resume runs ResumeActor to wake the actor for the next cycle and, while it
+// fails with a capacity error (ResourceExhausted or Unavailable) and the next
+// attempt starts before sweperf_resume_retry_budget ends, backs off and
+// retries. The loop stops once the next wait would pass the deadline, so
+// retries can end up to one backoff (4s plus up to 10% jitter) early. Retried
+// capacity refusals are recorded on ResumeActorRefused (grpc); only the final
+// attempt is recorded on ResumeActor and ResumeActor_rtt. Full wall time is
+// recorded on ResumeWithRetry, and capacity errors that stop for lack of
+// remaining budget are recorded on ResumeRetryGiveUp.
+func (u *sweperfUser) resume(ctx context.Context) resumeOutcome {
+	start := time.Now()
+	budget := dynconfig.Get[knobs](u.cfg.Dyn).ResumeRetryBudget.Duration()
+	deadline := start.Add(budget)
+	var (
+		latency time.Duration
+		err     error
+		retries int
+		gaveUp  bool
+	)
+	delay := resumeRetryInitialBackoff
+	for {
+		var (
+			clientLatency time.Duration
+			source        string
+		)
+		latency, clientLatency, source, err = u.timedCall(ctx, "ResumeActor", func(callCtx context.Context, tr *metadata.MD) error {
+			_, err := u.cfg.APIStub.ResumeActor(callCtx, &ateapi.ResumeActorRequest{
+				Actor: u.ref(),
+			}, grpc.Trailer(tr))
+			return err
+		})
+		if err != nil && canceled(ctx) {
+			return resumeOutcome{latency: latency, total: time.Since(start), retries: retries}
+		}
+		if err != nil && isCapacityError(err) && budget > 0 {
+			wait := delay + time.Duration(mathrand.Float64()*resumeRetryJitterFraction*float64(delay))
+			if time.Now().Add(wait).Before(deadline) {
+				bmetrics.RecordFailure("grpc", resumeActorRefusedMetric, u.userClass, latency, err.Error())
+				select {
+				case <-time.After(wait):
+				case <-ctx.Done():
+					return resumeOutcome{latency: latency, total: time.Since(start), retries: retries}
+				}
+				retries++
+				delay = nextResumeBackoff(delay)
+				continue
+			}
+			gaveUp = true
+		}
+		u.recordRPC("ResumeActor", latency, clientLatency, source, err, !u.awake)
+		break
+	}
+
+	total := time.Since(start)
+	if err == nil {
+		if !u.awake {
+			bmetrics.RecordSuccess(derivedMetricMethod, resumeWithRetryMetric, u.userClass, total, 0)
+		}
+		return resumeOutcome{latency: latency, total: total, retries: retries, ok: true}
+	}
+	if canceled(ctx) {
+		return resumeOutcome{latency: latency, total: total, retries: retries}
+	}
+	bmetrics.RecordFailure(derivedMetricMethod, resumeWithRetryMetric, u.userClass, total, err.Error())
+	if gaveUp {
+		bmetrics.RecordFailure(derivedMetricMethod, resumeRetryGiveUpMetric, u.userClass, total, err.Error())
+	}
+	slog.Error("ResumeActor failed",
+		slog.String("actor", u.actorName),
+		slog.Int("retries", retries),
+		slog.Bool("gave_up", gaveUp),
+		slog.Duration("waited", total),
+		slog.String("err", err.Error()))
+	return resumeOutcome{latency: latency, total: total, retries: retries, gaveUp: gaveUp}
 }
 
 // suspend snapshots the actor and puts it to sleep, ending a cycle. It reports
@@ -638,26 +794,124 @@ func (u *sweperfUser) suspend(ctx context.Context) bool {
 	return true
 }
 
-// delete removes the actor. Errors are recorded as a failed DeleteActor row
-// and returned so the caller can retry.
-func (u *sweperfUser) delete(ctx context.Context) error {
-	return u.tracedCall(ctx, "DeleteActor", func(callCtx context.Context, tr *metadata.MD) error {
-		_, err := u.cfg.APIStub.DeleteActor(callCtx, &ateapi.DeleteActorRequest{
-			Actor: u.ref(),
-		}, grpc.Trailer(tr))
-		return err
-	})
+// deleteRPC sends DeleteActor. NotFound counts as success, so a retry after a
+// timed-out attempt that did remove the actor does not fail.
+func (u *sweperfUser) deleteRPC(ctx context.Context, tr *metadata.MD) error {
+	_, err := u.cfg.APIStub.DeleteActor(ctx, &ateapi.DeleteActorRequest{
+		Actor: u.ref(),
+	}, grpc.Trailer(tr))
+	if status.Code(err) == codes.NotFound {
+		return nil
+	}
+	return err
 }
 
-// teardown releases the actor and the worker it holds, and decrements the
+// retryableDeleteError reports whether DeleteActor failed in a way a later
+// attempt can get past: the server aborted it, the server was unavailable, or
+// the call ran out of time.
+func retryableDeleteError(err error) bool {
+	switch status.Code(err) {
+	case codes.Aborted, codes.Unavailable, codes.DeadlineExceeded:
+		return true
+	}
+	return errors.Is(err, context.DeadlineExceeded)
+}
+
+// deleteWithRetry deletes u's actor, each attempt bounded by teardownTimeout.
+// It retries a retryable error with backoff until deleteRetryBudget or ctx
+// runs out. Any other error is retried once, at once, and only when the first
+// attempt returns it. An actor it gives up on is logged and counted as leaked.
+// deleteActorRetryMetric describes how the attempts are recorded.
+func (r *sweperfRuntime) deleteWithRetry(ctx context.Context, u *sweperfUser) error {
+	ctx, cancel := context.WithTimeout(ctx, deleteRetryBudget)
+	defer cancel()
+	backoff := deleteRetryInitialBackoff
+	start := time.Now()
+	for attempt := 1; ; attempt++ {
+		err := r.deleteOnce(ctx, u, attempt > 1)
+		if err == nil {
+			if attempt > 1 {
+				bmetrics.RecordSuccess("grpc", deleteActorRetryMetric, u.userClass, time.Since(start), 0)
+			}
+			r.liveActors.Add(-1)
+			return nil
+		}
+		retryable := retryableDeleteError(err)
+		if ctx.Err() == nil && (retryable || attempt == 1) {
+			slog.Warn("DeleteActor failed; retrying",
+				slog.String("actor", u.actorName),
+				slog.Int("attempt", attempt),
+				slog.String("err", err.Error()),
+			)
+			if !retryable {
+				r.deleteRetries.Add(1)
+				continue
+			}
+			t := time.NewTimer(backoff)
+			select {
+			case <-t.C:
+				backoff = min(2*backoff, deleteRetryMaxBackoff)
+				r.deleteRetries.Add(1)
+				continue
+			case <-ctx.Done():
+				t.Stop()
+			}
+		}
+		r.deleteFailures.Add(1)
+		bmetrics.RecordFailure("grpc", deleteActorGiveUpMetric, u.userClass, time.Since(start), err.Error())
+		slog.Error("DeleteActor failed; the actor is leaked",
+			slog.String("actor", u.actorName),
+			slog.Int("attempts", attempt),
+			slog.String("err", err.Error()),
+		)
+		return err
+	}
+}
+
+// deleteOnce makes one DeleteActor attempt. The first attempt goes through
+// tracedCall on DeleteActor. A failed retry records that attempt's latency in
+// Prometheus only on DeleteActorRetry; deleteWithRetry records a successful
+// retry with the total elapsed time from the first attempt. Once shutdown has
+// begun, the attempt holds one of shutdownSlots.
+func (r *sweperfRuntime) deleteOnce(ctx context.Context, u *sweperfUser, retry bool) error {
+	r.mu.Lock()
+	stopping := r.stopping
+	r.mu.Unlock()
+	if stopping {
+		select {
+		case r.shutdownSlots <- struct{}{}:
+			defer func() { <-r.shutdownSlots }()
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, teardownTimeout)
+	defer cancel()
+	if !retry {
+		return u.tracedCall(ctx, "DeleteActor", u.deleteRPC)
+	}
+
+	ctx, span := u.cfg.Tracer.Start(ctx, deleteActorRetryMetric)
+	defer span.End()
+	start := time.Now()
+	var tr metadata.MD
+	err := u.deleteRPC(ctx, &tr)
+	if err != nil && !canceled(ctx) {
+		latency, _ := boomerutil.ElapsedFromMD(tr, ateinterceptors.ServerElapsedTrailer, time.Since(start))
+		bmetrics.RecordPromFailure("grpc", deleteActorRetryMetric, u.userClass, latency)
+	}
+	return err
+}
+
+// teardown releases u's actor and the worker it holds, and decrements the
 // user gauge. Like retireUser, it sends no suspend before deleting. Safe to
 // call more than once and from several goroutines: only the first call does
 // anything.
-func (u *sweperfUser) teardown(ctx context.Context) {
+func (r *sweperfRuntime) teardown(ctx context.Context, u *sweperfUser) {
 	if !u.cleanedUp.CompareAndSwap(false, true) {
 		return
 	}
-	_ = u.delete(ctx)
+	_ = r.deleteWithRetry(ctx, u)
 	bmetrics.UpdateUsers(u.userClass, -1)
 }
 
@@ -674,33 +928,58 @@ func (u *sweperfUser) tracedCall(ctx context.Context, name string, do func(conte
 // tracedCallRecord is tracedCall with optional success rows; failures are
 // always recorded. It also returns the latency it records.
 func (u *sweperfUser) tracedCallRecord(ctx context.Context, name string, recordSuccess bool, do func(context.Context, *metadata.MD) error) (time.Duration, error) {
+	latency, clientLatency, source, err := u.timedCall(ctx, name, do)
+	if err != nil && canceled(ctx) {
+		return latency, err
+	}
+	u.recordRPC(name, latency, clientLatency, source, err, recordSuccess)
+	return latency, err
+}
+
+// timedCall runs one control-plane RPC under a span named name and returns
+// its latency (server-measured when the trailer has it, else client), the
+// client latency, and whether latency is server- or client-measured. It
+// records no stats rows. A call cut short by ctx returns the client latency.
+func (u *sweperfUser) timedCall(ctx context.Context, name string, do func(context.Context, *metadata.MD) error) (latency, clientLatency time.Duration, source string, err error) {
 	ctx, span := u.cfg.Tracer.Start(ctx, name)
 	defer span.End()
 
 	start := time.Now()
 	var tr metadata.MD
-	err := do(ctx, &tr)
-	clientLatency := time.Since(start)
+	err = do(ctx, &tr)
+	clientLatency = time.Since(start)
 	if err != nil && canceled(ctx) {
-		return clientLatency, err
+		return clientLatency, clientLatency, boomerutil.SourceClient, err
 	}
 
-	latency, source := boomerutil.ElapsedFromMD(tr, ateinterceptors.ServerElapsedTrailer, clientLatency)
+	latency, source = boomerutil.ElapsedFromMD(tr, ateinterceptors.ServerElapsedTrailer, clientLatency)
 	if source == boomerutil.SourceServer {
 		span.SetAttributes(attribute.Float64("server.elapsed_ms", boomerutil.MsFloat(latency)))
-		if err != nil || recordSuccess {
-			u.recordClientRTT(name, clientLatency, err)
-		}
 	}
 	boomerutil.LogSampledTrace(span, name, latency, source, err)
+	return latency, clientLatency, source, err
+}
+
+// recordRPC records one control-plane RPC as a locust stats row of the same
+// name, plus a <name>_rtt row with the client latency when latency came from
+// the server. Failures are always recorded; successes only if recordSuccess.
+func (u *sweperfUser) recordRPC(name string, latency, clientLatency time.Duration, source string, err error, recordSuccess bool) {
+	if source == boomerutil.SourceServer && (err != nil || recordSuccess) {
+		u.recordClientRTT(name, clientLatency, err)
+	}
 	if err != nil {
 		bmetrics.RecordFailure("grpc", name, u.userClass, latency, err.Error())
-		return latency, err
+		return
 	}
 	if recordSuccess {
 		bmetrics.RecordSuccess("grpc", name, u.userClass, latency, 0)
 	}
-	return latency, nil
+}
+
+// nextResumeBackoff doubles a capacity-retry backoff, up to
+// resumeRetryMaxBackoff.
+func nextResumeBackoff(d time.Duration) time.Duration {
+	return min(d*2, resumeRetryMaxBackoff)
 }
 
 // recordClientRTT publishes the client wall clock for an RPC whose own row carries server time.
@@ -802,26 +1081,36 @@ func (u *sweperfUser) step(ctx context.Context) {
 	// Summed per cycle so the between-cycle think time stays out of the total.
 	defer func() { u.loopWall += time.Since(resumeStart) }()
 	// A cycle cut short by shutdown returns without recording or advancing.
-	resumeLatency, resumed := u.resume(ctx)
-	if !resumed {
+	res := u.resume(ctx)
+	if !res.ok {
 		if canceled(ctx) {
 			return
 		}
 		u.loopFailed = true
 		u.loopRetries++
+		u.capacityRetries += res.retries
 		u.noteFailure("resume", cycleNum)
 		bmetrics.RecordFailure(derivedMetricMethod, resumeToFirstExecMetric, u.userClass,
 			time.Since(resumeStart), "ResumeActor failed")
 		slog.Error("ResumeActor failed in step",
 			slog.String("actor", u.actorName),
 			slog.Int("cycle", cycleNum),
+			slog.Int("resume_retries", res.retries),
+			slog.Bool("gave_up", res.gaveUp),
 			slog.Float64("wall_ms", boomerutil.MsFloat(time.Since(resumeStart))),
 		)
 		return
 	}
+	resumeLatency := res.latency
 	u.awake = false
+	u.capacityRetries += res.retries
 	if !noopResume {
-		u.resumeMax = max(u.resumeMax, resumeLatency)
+		d := resumeLatency
+		if res.retries > 0 {
+			// Include the capacity-retry waits.
+			d = res.total
+		}
+		u.resumeMax = max(u.resumeMax, d)
 	}
 
 	// 2. Execute step range chunk inside sandbox
@@ -874,7 +1163,11 @@ func (u *sweperfUser) step(ctx context.Context) {
 	}
 	// A no-op resume and a reply without an async ack have nothing to report.
 	if !noopResume {
-		attrs = append(attrs, slog.Float64("resume_ms", boomerutil.MsFloat(resumeLatency)))
+		attrs = append(attrs,
+			slog.Float64("resume_ms", boomerutil.MsFloat(resumeLatency)),
+			slog.Float64("resume_with_retry_ms", boomerutil.MsFloat(res.total)),
+			slog.Int("resume_retries", res.retries),
+		)
 	}
 	if ttfe > 0 {
 		attrs = append(attrs, slog.Float64("ttfe_ms", boomerutil.MsFloat(ttfe)))
@@ -953,6 +1246,7 @@ func (u *sweperfUser) logTaskRecord() {
 		slog.Float64("think_ms", boomerutil.MsFloat(u.loopThink)),
 		slog.Float64("resume_max_ms", boomerutil.MsFloat(u.resumeMax)),
 		slog.Int("retries", u.loopRetries),
+		slog.Int("capacity_retries", u.capacityRetries),
 		slog.Bool("failed", u.loopFailed),
 		slog.String("fail_step", u.failStep),
 		slog.Int("fail_cycle", u.failCycle),

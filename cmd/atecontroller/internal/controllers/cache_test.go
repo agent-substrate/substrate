@@ -87,7 +87,7 @@ func TestNamespaceScopedCachesWithRBAC(t *testing.T) {
 	create(&rbacv1.ClusterRole{
 		ObjectMeta: metav1.ObjectMeta{Name: username},
 		Rules: []rbacv1.PolicyRule{
-			{APIGroups: []string{"ate.dev"}, Resources: []string{"sandboxconfigs", "csidriverconfigs"}, Verbs: []string{"get", "list", "watch"}},
+			{APIGroups: []string{"ate.dev"}, Resources: []string{"sandboxconfigs"}, Verbs: []string{"get", "list", "watch"}},
 			{APIGroups: []string{"certificates.k8s.io"}, Resources: []string{"clustertrustbundles"}, Verbs: []string{"get", "list", "watch"}},
 		},
 	})
@@ -133,7 +133,6 @@ func TestNamespaceScopedCachesWithRBAC(t *testing.T) {
 	ateFactory := externalversions.NewSharedInformerFactoryWithOptions(ac, 0, externalversions.WithNamespace(workloadNamespace))
 	ateFactory.Ate().V1().WorkerPools().Informer()
 	ateFactory.Ate().V1().SandboxConfigs().Informer()
-	ateFactory.Ate().V1().CSIDriverConfigs().Informer()
 	workerFactory.Start(ctx.Done())
 	ateFactory.Start(ctx.Done())
 	t.Cleanup(func() {

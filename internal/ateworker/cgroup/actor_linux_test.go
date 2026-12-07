@@ -89,6 +89,78 @@ func TestKillActorLeaf(t *testing.T) {
 	}
 }
 
+// A leftover leaf is replaced, so a process started in it survives even if the
+// leftover was killed. A leftover with processes in it is an error.
+func TestOpenActorLeafReplacesALeftover(t *testing.T) {
+	roottest.Require(t, "creates cgroups")
+	root := ownCgroup(t)
+	for _, tc := range []struct {
+		name string
+		// leave prepares the leftover leaf and returns a func that stops
+		// anything it started.
+		leave   func(t *testing.T, name string, leaf *ActorLeaf) func()
+		wantErr bool
+	}{{
+		name: "killed",
+		leave: func(t *testing.T, name string, _ *ActorLeaf) func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := KillLeafUnder(ctx, root, name); err != nil {
+				t.Fatalf("KillLeafUnder: %v", err)
+			}
+			return func() {}
+		},
+	}, {
+		name: "busy",
+		leave: func(t *testing.T, _ string, leaf *ActorLeaf) func() {
+			cmd := exec.Command("sleep", "30")
+			cmd.SysProcAttr = leaf.SysProcAttr()
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			return func() {
+				_ = cmd.Process.Kill()
+				_ = cmd.Wait()
+			}
+		},
+		wantErr: true,
+	}} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A leaf per subtest, so one left busy cannot skip the next.
+			name := "cgroup-leftover-" + tc.name
+			leaf, err := openActorLeaf(root, name, 0, 0)
+			if err != nil {
+				t.Skipf("cannot create a cgroup here: %v", err)
+			}
+			stop := tc.leave(t, name, leaf)
+			_ = leaf.Close()
+			t.Cleanup(func() {
+				stop()
+				_ = removeActorLeaf(root, name)
+			})
+
+			leaf, err = openActorLeaf(root, name, 0, 0)
+			if tc.wantErr {
+				if err == nil {
+					_ = leaf.Close()
+					t.Fatal("openActorLeaf over a leaf with a process in it succeeded, want an error")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := exec.Command("true")
+			next.SysProcAttr = leaf.SysProcAttr()
+			err = next.Run()
+			_ = leaf.Close()
+			if err != nil {
+				t.Errorf("process started in the replaced leaf: %v", err)
+			}
+		})
+	}
+}
+
 // ownCgroup is the test process's own cgroup, under which it may create leaves.
 func ownCgroup(t *testing.T) string {
 	t.Helper()

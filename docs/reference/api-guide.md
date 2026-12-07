@@ -65,7 +65,7 @@ permissions described in [Security](../security/security.md).
 | `SYS_CHROOT`, `SYS_PTRACE` | Not granted; runsc's sandbox user namespace supplies its own | Not granted |
 | `SETPCAP` | Not granted | Retained so virtiofsd's serving child can drop its bounding set (`PR_CAPBSET_DROP` needs `CAP_SETPCAP`) |
 | `CHOWN`, `FOWNER` | Retained for worker filesystem ownership and mode operations | Same; also used by virtiofsd for guest filesystem operations |
-| `MKNOD` | Not granted; since Linux 5.8, 0:0 overlay whiteouts do not require it | Retained for guest device-node creation |
+| `MKNOD` | Not granted; since Linux 5.8, 0:0 overlay whiteouts do not require it | Not granted; virtiofsd drops it with `--modcaps=-mknod` |
 | `DAC_READ_SEARCH` | Not granted | Not granted; virtiofsd runs with file handles off (`--inode-file-handles=never`) and needs it only to open them |
 | `FSETID` | Not granted | Retained for virtiofsd's setgid-file behavior |
 | `NET_RAW` | Needed to open the sandbox's raw socket | Not granted |
@@ -76,11 +76,11 @@ permissions described in [Security](../security/security.md).
 | `NET_ADMIN` | Needed to set up actor networking | Same |
 | `SYS_ADMIN` | Needed to set up the worker's mounts | Same |
 
-MicroVM workers retain virtiofsd's eight default child capabilities to preserve
-guest filesystem operations. virtiofsd tracks guest inodes with `O_PATH` file
-descriptors instead of file handles, which is also what it falls back to by
-default on the worker's overlayfs rootfs. virtiofsd explicitly uses namespace
-isolation (`pivot_root`, not `chroot`) and its own seccomp filter.
+MicroVM workers retain seven of virtiofsd's default child capabilities
+to preserve guest filesystem operations. virtiofsd tracks guest inodes with
+`O_PATH` file descriptors instead of file handles, which is also what it falls
+back to by default on the worker's overlayfs rootfs. virtiofsd explicitly uses
+namespace isolation (`pivot_root`, not `chroot`) and its own seccomp filter.
 The outer worker's seccomp and AppArmor profiles remain `Unconfined` so the
 sandbox runtimes can set up their mounts; worker seccomp hardening is separate
 from these capability defaults.
@@ -150,7 +150,7 @@ The `ActorTemplate` defines the code, environment, and state-management policies
 | `containers` | `[]Container` | **Required.** The workload definition — see [Container Fields](#container-fields) below. Each container may also declare an optional `wakeupProbe` HTTP probe — see [Container Wakeup Probe](#container-wakeup-probe-wakeupprobe). |
 | `workerSelector` | `*Selector` | Optional. Gates which `WorkerPool`s actors from this template may use, by matching against each pool's labels (`matchLabels`). If unset, all pools are eligible (subject to the actor's own `worker_selector`). The pool sets the sandbox class, so this is also how a template pins one: if your cluster has pools of more than one sandbox class and the workload needs a particular class, make sure the selector points only at pools of that class. An actor booting with no snapshot and no selector may run on any class, and keeps it from its first checkpoint on. An actor created from the golden snapshot or a `sourceTag` runs on that snapshot's class. See [Sandbox Classes](sandbox-classes.md) for what differs between classes. The pools a template selects must also share a CPU architecture; see `sandboxRuntime` under [Snapshot Storage Layout](#snapshot-storage-layout). |
 | `snapshotConfig` | `SnapshotConfig` | Optional; omitted fields take their defaults. The base object-storage location snapshots are written under (`storageLocation`; **Preview**, `PerTemplateSnapshotLocation` gate), the snapshot fidelity (`preferredFidelity`) every Suspend captures, and automated golden snapshot creation (`goldenSnapshotConfig.mode`). See [Snapshot Storage Layout](#snapshot-storage-layout). |
-| `volumes` | `[]Volume` | Optional. Volumes the containers may mount, each a `durableDir`, an `image` read-only OCI image volume (`image.reference`, pinned by digest), an `external` CSI volume source (**Preview**, `ExternalVolumes` gate; see [CSI Volumes Guide](../guides/csi-volumes.md)), or a `systemInfo` volume (see [SystemInfo Volumes](#systeminfo-volumes)). A declared volume need not be mounted by any container. A `durableDir` is created `0777`, as Kubernetes creates an emptyDir, so a container running as any user can write it. A snapshot restores it with the mode it had, so the container's own chmod survives suspend and resume. |
+| `volumes` | `[]Volume` | Optional. Volumes the containers may mount, each a `durableDir`, an `image` read-only OCI image volume (`image.reference`, pinned by digest), an `external` CSI volume source (**Preview**, `ExternalVolumes` gate; see [CSI Volumes Guide](../guides/csi-volumes.md), including how non-root containers get write access), or a `systemInfo` volume (see [SystemInfo Volumes](#systeminfo-volumes)). A declared volume need not be mounted by any container. A `durableDir` is created `0777`, as Kubernetes creates an emptyDir, so a container running as any user can write it. A snapshot restores it with the mode it had, so the container's own chmod survives suspend and resume. |
 | `resources` | `*ResourceRequirements` | Required. Declares each actor's compute size via `limits`, which must set both `cpuMillicores` and `memoryBytes` — see [Sandbox Right-Sizing](#sandbox-right-sizing-resources). Immutable, like the rest of the template. |
 | `goldenEgressPolicy` | `EgressPolicyTemplate` | **Preview** (`GoldenEgressPolicy` gate). Optional egress policy for the golden actor during initialization. Requires at least one rule, using the same rule defaults and validation as `EgressPolicy`. See [Golden Egress Policy](#golden-egress-policy-goldenegresspolicy). |
 
@@ -342,20 +342,40 @@ Each entry in `containers` describes one process to run in the actor's sandbox.
 | `env` | `[]EnvVar` | Optional. Literal `value` entries. |
 | `wakeupProbe` | `WakeupProbe` | Optional. HTTP wakeup probe — see [Container Wakeup Probe](#container-wakeup-probe-wakeupprobe). |
 | `volumeMounts` | `[]VolumeMount` | Optional. Mounts a `volumes` entry (e.g. `durableDir`) into this container. |
-| `securityContext` | `SecurityContext` | Optional. Security settings for the container process — see [Container Capabilities](#container-capabilities-securitycontextcapabilities). |
+| `securityContext` | `SecurityContext` | Optional. Security settings for the container process — see [Container User](#container-user-securitycontextrunasuser) and [Container Capabilities](#container-capabilities-securitycontextcapabilities). |
 | `resources` | `ResourceRequirements` | Optional. Compute limits for this container (`limits.cpuMillicores` and `limits.memoryBytes`), enforced inside the actor's sandbox. See [Per-container limits](#per-container-limits). |
 
 `command` and `args` resolve against the container image's `ENTRYPOINT`/`CMD` the same way [Kubernetes Pod `command`/`args`](https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/) resolve against `ENTRYPOINT`/`CMD`. If the resolved argv is empty — the image sets neither `ENTRYPOINT` nor `CMD`, and the container sets neither `command` nor `args` — `Run`/`Restore` fails.
 
-The process runs as the image's `USER`, resolved as Docker does against the image's own `/etc/passwd` and `/etc/group`: a numeric `uid:gid` as is; a bare uid with its login group, or gid 0 when it has no entry; a name must have an entry or `Run`/`Restore` fails. Group memberships become supplementary groups. Ids are at most 2147483647. No `USER` means root. There is no `runAsUser` field.
+The process runs as the image's `USER`, resolved as Docker does against the image's own `/etc/passwd` and `/etc/group`: a numeric `uid:gid` as is; a bare uid with its login group, or gid 0 when it has no entry; a name must have an entry or `Run`/`Restore` fails. Group memberships become supplementary groups. Ids are at most 2147483647. No `USER` means root. `securityContext` can override the image's `USER`; see [Container User](#container-user-securitycontextrunasuser).
 
 The process starts in the image's `WORKDIR`, or in `/` when the image sets none. A `WORKDIR` the image lacks is created in the actor's writable layer. There is no `workingDir` field.
+
+### Container User (`securityContext.runAsUser`)
+
+These fields override the image's `USER`. Ids are from 0 to 2147483647.
+
+`runAsUser` and `runAsGroup` are set together, and the image's `USER` is then ignored, including any group it names. Kubernetes lets either be set alone and fills the other in from the image; Substrate keeps the whole identity in the template.
+
+Once any of these fields is set, the process's supplementary groups are only `supplementalGroups`: the image's `/etc/group` adds none, as with the Kubernetes `Strict` supplemental groups policy. A container that sets none of them keeps the image's group memberships, as above.
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `securityContext.runAsUser` | `int32` | Optional, set with `runAsGroup`. Process uid (`0` is root). |
+| `securityContext.runAsGroup` | `int32` | Optional, set with `runAsUser`. Primary gid. |
+| `securityContext.supplementalGroups` | `[]int32` | Optional. Up to 64 supplementary gids. |
+
+```yaml
+securityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+```
 
 ### Container Capabilities (`securityContext.capabilities`)
 
 Each container runs with a default set of Linux capabilities — `AUDIT_WRITE`, `KILL` and `NET_BIND_SERVICE`. `securityContext.capabilities` adjusts that set, mirroring `securityContext.capabilities` on a Kubernetes Pod container.
 
-A container running as root has that set as its effective capabilities. A container whose image `USER` is not root starts with no effective capabilities, as under Kubernetes, because ambient capabilities are not supported. Its set then only limits what a setuid-root program can gain.
+A container running as root has that set as its effective capabilities. A container whose user, from its image `USER` or `runAsUser`, is not root starts with no effective capabilities, as under Kubernetes, because ambient capabilities are not supported. Its set then only limits what a setuid-root program can gain.
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
@@ -626,7 +646,7 @@ metadata:
     sandboxconfig.ate.dev/is-class-default: "true"
 spec:
   sandboxClass: gvisor
-  defaultVersion: v7
+  defaultVersion: v8
   versions:
   - name: v6
     state: Enabled
@@ -650,6 +670,17 @@ spec:
         gvisor:
           url: "gs://gvisor/releases/release/20261102.0/aarch64/gvisor.tar.zstd"
           sha256: "f702ae92ad7a0c4134be34ca23f52966dbb696db0c0f5b8ec439210ab2cd7c6a"
+  - name: v8
+    state: Enabled
+    assets:
+      amd64:
+        gvisor:
+          url: "gs://gvisor/releases/nightly/2026-12-02/x86_64/gvisor.tar.zstd"
+          sha256: "e4bb791370872192ea91211a5d9f0e7b3cb6d55248c1168ce82dd76ffef73e64"
+      arm64:
+        gvisor:
+          url: "gs://gvisor/releases/nightly/2026-12-02/aarch64/gvisor.tar.zstd"
+          sha256: "54c4357298d1f12122b6cc18078ecf7b5cc1ac2ee1ef7032f170cb6e7c5ef75d"
 ```
 
 ### MicroVM SandboxConfig
@@ -770,11 +801,11 @@ Activates a suspended actor by restoring it onto a physical worker.
 *   **Errors:** `RESOURCE_EXHAUSTED` if no eligible worker has room. `FAILED_PRECONDITION` if the actor is `ACTOR_STATE_CRASHED`, or if at least one worker is eligible and the actor is larger than each of them, even when empty. Unavailable workers count, so a short outage gives `RESOURCE_EXHAUSTED`. A new worker counts once it first registers. When a suspended actor's node is deleted, resume restores its local snapshot on another node from the snapshot's upload, even if atelet never reported the upload complete. Resume does this once another node has room. If atelet finds no upload, resume moves the actor to `ACTOR_STATE_CRASHED` and returns `FAILED_PRECONDITION`. `RevertActor` then returns it to its last completed external snapshot. Revert deletes an upload that was never reported complete, so a snapshot is lost if its restore fails for another reason, or if the actor is reverted before it resumes.
 
 The API server assigns a new UUID to each Run or Restore call and stores it in
-`status.worker_assignment.actor_execution_uid` when the Actor becomes RUNNING.
-Workers bind that UUID to the runtime they start. Executions started by an older
-API server can have an empty UID. Crash reports accept the execution UID field
-for protocol compatibility. Crash handling uses the Actor and Worker identities
-and will check the Actor execution UID in a future release.
+`status.worker_assignment.actor_activation_uid` when the Actor becomes RUNNING.
+Workers bind that UUID to the runtime they start. Activations started by an
+older API server can have an empty UID. Crash reports accept the activation UID
+field for protocol compatibility. Crash handling uses the Actor and Worker
+identities and will check the Actor activation UID in a future release.
 
 #### `SuspendActor`
 Hibernate a running actor, capturing its current RAM and disk state into a snapshot.
@@ -835,12 +866,14 @@ Query the physical resource pool.
 
 ate-api-server mints credentials that identify an actor to services outside Substrate. They name the logical actor, so they stay the same as the actor moves between workers. This is distinct from the `actorMetadata` data source described under [SystemInfo Volumes](#systeminfo-volumes), which only tells an actor its own identity fields (name, atespace, uid).
 
-`MintActorJwt` is on `substrate.ateapi.v1.Control`. Only the egress gateway may call it; see [authorization.md](../guides/authorization.md). It calls this RPC when an egress policy injects an actor JWT into a request.
+Both RPCs are on `substrate.ateapi.v1.Control`. Only the egress gateway may call them; see [authorization.md](../guides/authorization.md). It calls `MintActorJwt` to inject an actor JWT and `MintActorCertificate` when the selected HTTPS rule requests a Substrate-issued client certificate.
 
 ### `MintActorJwt`
 
 *   **Request:** `actor`, the actor's atespace and name; `audiences`, one to 16 values for the token's `aud`; and `expiration_seconds`, the lifetime, from 300 to 3600. The actor must exist, but it doesn't need to be running.
 *   **Response:** `actor_jwt`, the signed token, and `expire_time`, which equals its `exp` claim.
+
+To bind the token to a client certificate, set `client_certificate_sha256` to the raw 32-byte SHA-256 digest of the DER leaf certificate.
 
 The token's header carries `typ: JWT`, the algorithm of the pool's active signing key (ES256 or RS256), and that key's ID as `kid`. Its claims are:
 
@@ -850,8 +883,16 @@ The token's header carries `typ: JWT`, the algorithm of the pool's active signin
 *   `exp`, `nbf`, `iat`: Unix seconds. `nbf` is five minutes before `iat`, to allow for clock skew.
 *   `jti`: a random token ID.
 *   `actor.ate.dev`: an object with the actor's `atespace`, `actorName`, and `actorUID`.
+*   `cnf.x5t#S256`: the unpadded base64url certificate digest, present only for a certificate-bound token. Compare it to the digest of the client certificate authenticated on the TLS connection.
 
 Relying parties find the signing keys through OpenID Connect Discovery at `<iss>/.well-known/openid-configuration`, which ate-idp-server serves in every install.
+
+### `MintActorCertificate`
+
+*   **Request:** `actor`; `certificate_signing_request`, a DER-encoded CSR; and optional `options.uid`, which returns `ABORTED` if supplied and different from the actor's current UID. The signer checks the CSR's signature and uses only its public key.
+*   **Response:** `actor_certificates`, DER certificates with the leaf first, followed by any intermediates.
+
+The authorized egress gateway must connect with a verified client certificate; a bearer token is not enough. The leaf expires one hour after issuance, allows client authentication only, and carries the SPIFFE URI `spiffe://substrate-actor.local/actor/<atespace>/<name>`. It does not carry the `ActorIdentity` X.509 extension. After verifying the chain, authorize the expected actor URI SAN. The same CA also signs worker-for-actor certificates.
 
 ---
 

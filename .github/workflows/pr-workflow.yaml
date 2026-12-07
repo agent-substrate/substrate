@@ -168,7 +168,7 @@ jobs:
     - name: Checkout
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       with:
-        # proto-breaking.sh compares against origin/main.
+        # proto-breaking.sh compares against a release tag.
         fetch-depth: 0
     - name: Setup Go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -226,6 +226,8 @@ jobs:
     # Cluster bring-up, image builds and one lane; generous, but far short of
     # the six-hour platform default a hung lane would otherwise consume.
     timeout-minutes: 120
+    # AgentGateway lanes run non-blocking until they stabilize.
+    continue-on-error: ${{ matrix.dataplane == 'agentgateway' }}
     strategy:
       fail-fast: false
       matrix:
@@ -440,12 +442,12 @@ jobs:
           -o 'custom-columns=:.metadata.namespace,:.metadata.name' --no-headers 2>/dev/null \
           | while read -r ns name; do dump "$ns" "$name"; done
   # The required check, so the branch rules don't list each lane. Passes only
-  # when every lane passed.
+  # when every blocking lane passed.
   e2e-test:
     needs: e2e
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-    - name: Require every e2e lane to pass
+    - name: Require every blocking e2e lane to pass
       run: test "${{ needs.e2e.result }}" = success

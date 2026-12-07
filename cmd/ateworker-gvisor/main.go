@@ -59,6 +59,7 @@ import (
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/serverboot"
+	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 	"go.ate.dev/substrate/internal/sizing"
 	"go.ate.dev/substrate/internal/snapshotcache"
 	"go.ate.dev/substrate/internal/version"
@@ -105,6 +106,7 @@ var (
 	podIPs = pflag.String("pod-ips", "", "The comma-separated IPs of the current pod")
 
 	tunnelConfig = atunnel.RegisterFlags(pflag.CommandLine)
+	pprofCfg     = pprofserver.RegisterFlags(pflag.CommandLine)
 
 	readinessListenAddress = pflag.String("readiness-listen-address", "0.0.0.0:8080", "Address for the HTTP /readyz and /healthz probes")
 	maxActors              = pflag.Int("max-actors", 1000, "How many actors this worker will host at once")
@@ -128,8 +130,14 @@ const minUsageSampleInterval = 50 * time.Second
 // kubelet SIGKILL of ateworker itself.
 const workloadGracePeriod = 30 * time.Minute
 
+// workerMaxProcs caps GOMAXPROCS of the worker on hosts with more CPUs, so it
+// holds few idle threads there (see pid1.Options). The worker waits for runsc
+// and proxies its actors' traffic. Procs are later scaled as actors get
+// created.
+const workerMaxProcs = 16
+
 func main() {
-	pid1.RunIfPID1()
+	pid1.RunIfPID1(pid1.Options{MaxProcs: workerMaxProcs})
 	pflag.Parse()
 	if *showVersion {
 		fmt.Println(version.String())
@@ -156,6 +164,9 @@ func do(ctx context.Context) error {
 	previewGates, err := preview.New(*previewFlags...)
 	if err != nil {
 		return fmt.Errorf("invalid --preview: %w", err)
+	}
+	if err := pprofCfg.Validate(); err != nil {
+		return fmt.Errorf("invalid pprof configuration: %w", err)
 	}
 
 	slog.InfoContext(ctx, "ateworker booting", slog.String("version", version.Version))
@@ -209,6 +220,7 @@ func do(ctx context.Context) error {
 		serverboot.Fatal(ctx, "Failed to initialize metrics", err)
 	}
 	defer serverboot.ShutdownProvider("MeterProvider", mp.Shutdown)
+	go pprofserver.Start(ctx, pprofCfg)
 
 	lp, err := serverboot.InitLogging(ctx, serverboot.LoggingOptions{
 		ServiceName:  serviceName,
@@ -393,6 +405,8 @@ type AteWorkerService struct {
 	// Actors undergoing network cleanup still count against capacity.
 	draining  int
 	maxActors int
+	// procs resizes GOMAXPROCS. Nil if pid1 didn't cap it.
+	procs *procScaler
 
 	actorLogger *actorlog.ActorLogger
 	tunnel      *atunnel.Tunnel
@@ -451,6 +465,7 @@ func NewService(tunnel *atunnel.Tunnel, actorLogger *actorlog.ActorLogger, maxAc
 		inFlight:         actorlock.NewInFlight(),
 		actors:           map[string]*hostedActor{},
 		maxActors:        maxActors,
+		procs:            newProcScaler(),
 		tunnel:           tunnel,
 		actorLogger:      actorLogger,
 		cgroupRoot:       defaultCgroupRoot,
@@ -708,7 +723,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		return nil, err
 	}
 	// Publish attribution before boot so stats can include startup usage.
-	hosted, err := s.hostActor(ctx, attribution, req.GetExecutionUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
+	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -1028,7 +1043,7 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	for i, f := range snapshotFiles {
 		written[i] = filepath.Join(checkpointPath, f)
 	}
-	if err := snapshotcache.StartWriteback(written, func() { s.borrow.Return(borrowed) }); err != nil {
+	if err := snapshotcache.StartWriteback(written, s.checkpointFlush(cacheHigh, borrowed), func() { s.borrow.Return(borrowed) }); err != nil {
 		s.borrow.Return(borrowed)
 		slog.WarnContext(ctx, "Failed to start checkpoint writeback", slog.String("actorUID", req.GetActorUid()), slog.Any("err", err))
 	}
@@ -1178,7 +1193,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	if err != nil {
 		return nil, err
 	}
-	hosted, err := s.hostActor(ctx, attribution, req.GetExecutionUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
+	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
 	timing.netSetup = lap(&tLast)
 	if err != nil {
 		return nil, err
@@ -1465,7 +1480,7 @@ func releaseContainers(actorDirs *ateworkerpb.ActorDirs) error {
 	if err := resetRunscStateAndPidFileDirs(actorDirs); err != nil {
 		errs = append(errs, fmt.Errorf("while resetting runsc state and pid file dirs: %w", err))
 	}
-	if err := imagecache.UnmountAllUnder(actorDirs.GetOciBundleDir()); err != nil {
+	if err := imagecache.UnmountBundlesUnder(actorDirs.GetOciBundleDir()); err != nil {
 		errs = append(errs, fmt.Errorf("while unmounting bundle rootfs overlays: %w", err))
 	}
 	return errors.Join(errs...)

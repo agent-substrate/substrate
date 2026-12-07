@@ -31,6 +31,9 @@ import (
 	"syscall"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/kata"
 )
 
@@ -134,7 +137,7 @@ func (s *AteWorkerService) gracefulShutdown(ctx context.Context) {
 // down has no workload left for this path to stop.
 type drainTarget struct {
 	id          string
-	agent       *kata.AgentClient
+	agent       *agentConn
 	workloadIDs []string
 	// hosted is the activation the drain ends, for its final record.
 	hosted *hostedActor
@@ -154,11 +157,11 @@ type guestAgent interface {
 func gracefullyStopActor(ctx context.Context, t drainTarget, deadline time.Time) {
 	id := t.id
 
-	// Obtain a kata-agent client to signal the guest: reuse the log-forwarding
+	// Obtain a kata-agent client to signal the guest: reuse the actor's retained
 	// connection if it's open, else dial a fresh one (best-effort). A dial we open
-	// here is closed here; the snapshotted client belongs to the log forwarder.
+	// here is closed here; the snapshotted client belongs to the running actor.
 	agent := t.agent
-	var dialed *kata.AgentClient
+	var dialed *agentConn
 	if agent == nil {
 		a, err := dialAgentRetry(ctx, kata.VsockSocketPath(id), 15*time.Second)
 		if err != nil {
@@ -198,6 +201,12 @@ func stopGuestWorkload(ctx context.Context, agent guestAgent, id, wid string, de
 	// An actor that installed no handler terminates immediately.
 	slog.InfoContext(ctx, "Sending SIGTERM to guest workload", slog.String("id", id), slog.String("workload", wid))
 	if err := signalWorkload(ctx, agent, wid, syscall.SIGTERM); err != nil {
+		// The agent drops a process when a wait collects its exit, which the
+		// container exit watch does. The workload has stopped.
+		if status.Code(err) == codes.NotFound {
+			slog.InfoContext(ctx, "Guest workload exited before the shutdown", slog.String("id", id), slog.String("workload", wid), slog.Any("err", err))
+			return nil
+		}
 		return fmt.Errorf("while propagating SIGTERM to workload %q: %w", wid, err)
 	}
 
@@ -211,6 +220,11 @@ func stopGuestWorkload(ctx context.Context, agent guestAgent, id, wid string, de
 	done := make(chan error, 1)
 	go func() {
 		_, err := agent.WaitProcess(waitCtx, wid, wid)
+		// The container exit watch collected the exit first. The workload
+		// has stopped.
+		if status.Code(err) == codes.NotFound {
+			err = nil
+		}
 		done <- err
 	}()
 

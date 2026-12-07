@@ -168,6 +168,16 @@ groups:
                 crashes because its worker is lost, or the operation is not in
                 this list. This is the default value.
 
+  - id: registry.ate.log
+    type: attribute_group
+    brief: Metadata of container log records.
+    attributes:
+      - id: ate.log.partial
+        stability: development
+        type: boolean
+        brief: Whether another chunk of the same log line follows.
+        note: Logs only. Set to true on non-final chunks and absent otherwise.
+
   - id: registry.ate.template
     type: attribute_group
     brief: >
@@ -304,13 +314,13 @@ groups:
           up.
         note: >
           Logs only. It is only ever recorded beside actor identity, which no
-          metric may carry. ateworker-gvisor sets it on the "Actor container
-          exited" record. The record is not a line that the container wrote, so
-          it does not use ate.actor.container.name. Select the record by this
-          key. A container can write a top-level key outside ate.* in its own
-          lines, so it can write the same message and a process.exit.code.
-          ateworker removes each ate.* key that a container writes, so only
-          ateworker can write this key.
+          metric may carry. ateworker-gvisor and ateworker-microvm set it on
+          the "Actor container exited" record. The record is not a line that
+          the container wrote, so it does not use ate.actor.container.name.
+          Select the record by this key. A container can write a top-level key
+          outside ate.* in its own lines, so it can write the same message and
+          a process.exit.code. ateworker removes each ate.* key that a
+          container writes, so only ateworker can write this key.
         examples: ["counter"]
 
   - id: registry.ate.snapshot
@@ -841,9 +851,9 @@ groups:
           The exit code of the container named by
           ate.actor.exited_container.name.
         note: >
-          Logs only. ateworker-gvisor sets it on the "Actor container exited"
-          record. It is the value that the runtime returned. Absent when the
-          runtime gave no exit code.
+          Logs only. ateworker-gvisor and ateworker-microvm set it on the
+          "Actor container exited" record. It is the value that the runtime
+          returned. Absent when the runtime gave no exit code.
         examples: [0, 1, 137]
       - id: file.name
         stability: stable
@@ -869,6 +879,20 @@ groups:
           attributes into the labels of a series, such as
           resource_to_telemetry_conversion, puts the ateapi pod on the same key.
         examples: [pool-a-7c9d8]
+      - id: log.iostream
+        stability: development
+        brief: The container stream that produced the log record.
+        note: Logs only. Absent when stdout and stderr share a pipe.
+        type:
+          members:
+            - id: stdout
+              stability: development
+              value: stdout
+              brief: The container's standard output.
+            - id: stderr
+              stability: development
+              value: stderr
+              brief: The container's standard error.
       - id: rpc.method
         stability: stable
         type: string

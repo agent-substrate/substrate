@@ -70,6 +70,12 @@ func WithoutGoldenSnapshot() ProbeOption {
 	return func(c *probeConfig) { c.fixtureOpts = append(c.fixtureOpts, WithGoldenSnapshotDisabled()) }
 }
 
+// WithProbeImageUser builds the probe image with user as its USER, so the
+// probe runs as that user.
+func WithProbeImageUser(user string) ProbeOption {
+	return func(c *probeConfig) { c.fixtureOpts = append(c.fixtureOpts, WithImageUser(user)) }
+}
+
 // DeployProbe builds the probe fixture image and installs the fixture for the
 // sandbox class under test, removing it when the test ends. name
 // distinguishes the caller (by convention its suite name): each suite gets

@@ -17,8 +17,11 @@ package controlapi
 import (
 	"context"
 	"crypto/rand"
+	"crypto/x509"
 	"errors"
 	"fmt"
+	"log/slog"
+	"net/url"
 	"slices"
 	"time"
 
@@ -32,10 +35,14 @@ import (
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"go.opentelemetry.io/otel/attribute"
+	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
+
+const actorCredentialClockSkew = 5 * time.Minute
 
 func (s *RPCService) CreateActor(ctx context.Context, req *ateapi.CreateActorRequest) (created *ateapi.Actor, err error) {
 	// First scrub any fields that users are not allowed to set, then fill the
@@ -108,24 +115,27 @@ func (s *ServiceImpl) CreateActor(ctx context.Context, inActor *ateapi.Actor) (*
 	name := inActor.GetMetadata().GetName()
 
 	// Volume creation is completed asynchronously after the actor is recorded.
-	var initVols []*ateapi.ExternalVolumeStatus
-	if iv, err := initialExternalVolumes(ctx, s.storageClassLister, template); err != nil {
-		return nil, err
-	} else if s.gates.IsEnabledFor(ctx, preview.GateExternalVolumes) {
-		initVols = iv
-	} else if len(iv) > 0 {
-		errs := field.ErrorList{
-			field.Forbidden(field.NewPath("actor", "actor_template"),
-				"ActorTemplates with external volumes require the ExternalVolumes preview gate to be enabled on the server and the client to opt in to preview features (kubectl ate --preview, or the "+preview.Header+" header)"),
+	var initVols []*ateapi.ActorExternalVolume
+	if templateHasExternalVolumes(template) {
+		// Check the gate before resolving any ExternalVolumeClass, so a caller
+		// without preview access sees the gate error first.
+		if !s.gates.IsEnabledFor(ctx, preview.GateExternalVolumes) {
+			errs := field.ErrorList{
+				field.Forbidden(field.NewPath("actor", "actor_template"),
+					"ActorTemplates with external volumes require the ExternalVolumes preview gate to be enabled on the server and the client to opt in to preview features (kubectl ate --preview, or the "+preview.Header+" header)"),
+			}
+			return nil, resources.ToAPIError(errs)
 		}
-		return nil, resources.ToAPIError(errs)
+		if initVols, err = initialExternalVolumes(ctx, s, template); err != nil {
+			return nil, err
+		}
 	}
 
 	// Verify that the result is properly valid before storing it.
 	outActor := proto.CloneOf(inActor)
 	outActor.Status = &ateapi.ActorStatus{
 		State:           ateapi.ActorState_ACTOR_STATE_SUSPENDED,
-		ExternalVolumes: externalVolumesStatus(initVols),
+		ExternalVolumes: initVols,
 	}
 	if sourceTag != nil {
 		// The Actor starts out borrowing the tag's snapshot rather than
@@ -582,9 +592,11 @@ func (s *RPCService) MintActorJwt(ctx context.Context, req *ateapi.MintActorJwtR
 		Subject:    fmt.Sprintf("%s/%s/%s", actoridjwt.KindActor.SubjectPrefix(), dbActor.GetMetadata().GetAtespace(), dbActor.GetMetadata().GetName()),
 		Audiences:  req.GetAudiences(),
 		Expiration: expiresAt,
-		NotBefore:  now.Add(-5 * time.Minute),
+		NotBefore:  now.Add(-actorCredentialClockSkew),
 		IssuedAt:   now,
 		JTI:        rand.Text(),
+
+		ClientCertificateSHA256: req.GetClientCertificateSha256(),
 
 		Substrate: actoridjwt.SubstrateClaims{
 			Atespace:  dbActor.GetMetadata().GetAtespace(),
@@ -601,5 +613,75 @@ func (s *RPCService) MintActorJwt(ctx context.Context, req *ateapi.MintActorJwtR
 	return &ateapi.MintActorJwtResponse{
 		ActorJwt:   actorJWT,
 		ExpireTime: timestamppb.New(expiresAt),
+	}, nil
+}
+
+func (s *RPCService) MintActorCertificate(ctx context.Context, req *ateapi.MintActorCertificateRequest) (*ateapi.MintActorCertificateResponse, error) {
+	if errs := apivalidation.ValidateMintActorCertificateRequest(ctx, s.gates, req); len(errs) > 0 {
+		return nil, resources.ToAPIError(errs)
+	}
+
+	// The authorization interceptor requires can_mint_actor_certificate on the
+	// actor, which only the egress gateway holds.
+
+	// Do not bootstrap a proof-of-possession credential from a bearer
+	// credential. The authorization interceptor identifies an authorized
+	// egress gateway by its mTLS SPIFFE ID.
+	p, ok := peer.FromContext(ctx)
+	if !ok {
+		return nil, apierror.Unauthenticated("no peer transport information found")
+	}
+	tlsInfo, ok := p.AuthInfo.(credentials.TLSInfo)
+	if !ok {
+		return nil, apierror.Unauthenticated("unexpected peer transport credentials")
+	}
+	if len(tlsInfo.State.PeerCertificates) == 0 || len(tlsInfo.State.VerifiedChains) == 0 {
+		return nil, apierror.Unauthenticated("could not verify peer certificate")
+	}
+
+	// Verify that this actor exists in the store.  It doesn't need to be
+	// running, since we may need to issue certificates during actor boot / resume.
+	dbActor, err := s.impl.GetActor(ctx, resources.ActorRefFromObjectRef(req.GetActor()))
+	if errors.Is(err, store.ErrNotFound) {
+		return nil, apierror.NotFound("actor not found")
+	} else if err != nil {
+		return nil, fmt.Errorf("while retrieving actor: %w", err)
+	}
+	if uid := req.GetOptions().GetUid(); uid != "" && dbActor.GetMetadata().GetUid() != uid {
+		return nil, apierror.Aborted("conflict; actor has been deleted and recreated")
+	}
+
+	// Parse the CSR.
+	csr, err := x509.ParseCertificateRequest(req.GetCertificateSigningRequest())
+	if err != nil {
+		return nil, apierror.InvalidArgument("invalid certificate signing request")
+	}
+	if err := csr.CheckSignature(); err != nil {
+		slog.ErrorContext(ctx, "Failed to verify CSR signature", slog.Any("err", err))
+		return nil, apierror.InvalidArgument("Failed to verify CSR signature")
+	}
+
+	now := time.Now()
+	template := &x509.Certificate{
+		URIs: []*url.URL{resources.ActorSPIFFEID(resources.ActorRef{
+			Atespace: dbActor.GetMetadata().GetAtespace(),
+			Name:     dbActor.GetMetadata().GetName(),
+		})},
+		NotBefore:             now.Add(-actorCredentialClockSkew),
+		NotAfter:              now.Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  false,
+	}
+
+	// Sign and return the actor cert.
+	chain, err := s.actorIDCAPool.CreateCertificate(template, csr.PublicKey)
+	if err != nil {
+		return nil, fmt.Errorf("while signing certificate: %w", err)
+	}
+
+	return &ateapi.MintActorCertificateResponse{
+		ActorCertificates: chain,
 	}, nil
 }

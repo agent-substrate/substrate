@@ -12,16 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package metrics mirrors the Prometheus surface emitted by
-// benchmarking/locust/common/metrics.py — same metric names and labels so
-// dashboards built against the Python locust workers keep working when the
-// load source is a boomer-Go worker.
+// Package metrics exports boomer's request stats to Prometheus under the
+// locust metric names and labels that the benchmarking dashboards query.
 package metrics
 
 import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/myzhan/boomer"
@@ -67,6 +66,11 @@ var (
 
 func init() {
 	prometheus.MustRegister(requestsTotal, requestDuration, serverDuration, activeUsers)
+	// SubscribeOnce removes handlers by a stale index in the vendored EventBus
+	// and can drop boomer.Run's own quit handler.
+	if err := boomer.Events.Subscribe(boomer.EVENT_QUIT, stopBoomerRecording); err != nil {
+		panic(err)
+	}
 }
 
 // Serve starts a /metrics HTTP server on addr. Returns when the server stops
@@ -92,16 +96,31 @@ func Serve(ctx context.Context, addr string) error {
 	}
 }
 
+// boomerStopped is set once boomer publishes EVENT_QUIT. boomer stops draining
+// its stats channel when it quits, and a send to it blocks once the buffer
+// fills.
+var boomerStopped atomic.Bool
+
+func stopBoomerRecording() {
+	boomerStopped.Store(true)
+}
+
 // RecordSuccess reports a successful request to both boomer (→ locust master
-// via ZMQ) and the local Prometheus surface.
+// via ZMQ) and the local Prometheus surface, or to Prometheus only once boomer
+// has quit.
 func RecordSuccess(method, name, userClass string, latency time.Duration, responseBytes int64) {
-	boomer.RecordSuccess(method, name, latency.Milliseconds(), responseBytes)
+	if !boomerStopped.Load() {
+		boomer.RecordSuccess(method, name, latency.Milliseconds(), responseBytes)
+	}
 	RecordPromSuccess(method, name, userClass, latency)
 }
 
-// RecordFailure reports a failed request to both boomer and Prometheus.
+// RecordFailure reports a failed request to both boomer and Prometheus, or to
+// Prometheus only once boomer has quit.
 func RecordFailure(method, name, userClass string, latency time.Duration, errMsg string) {
-	boomer.RecordFailure(method, name, latency.Milliseconds(), errMsg)
+	if !boomerStopped.Load() {
+		boomer.RecordFailure(method, name, latency.Milliseconds(), errMsg)
+	}
 	RecordPromFailure(method, name, userClass, latency)
 }
 

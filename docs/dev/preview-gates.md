@@ -14,7 +14,7 @@ Process-level gates that do not change an API use only the server-side switch.
 
 ## Adding a gate
 
-Declare the gate in `internal/preview/preview.go`:
+Declare the gate and its metadata in `internal/preview/preview.go`:
 
 ```go
 const (
@@ -22,13 +22,22 @@ const (
 	GateMyFeature       Gate = "MyFeature"
 )
 
-var realKnownGates = []Gate{
-	GateExternalVolumes,
-	GateMyFeature,
+var realGates = map[Gate]GateInfo{
+	...
+	GateMyFeature: {
+		IntroducedIn: "v1.2",
+		ClientOptIn:  true,
+		Description:  "Short summary of what the gate enables.",
+		Docs: []DocLink{
+			{Title: "My Feature", Path: "../guides/my-feature.md"},
+		},
+	},
 }
 ```
 
-Gate should always be named in UpperCamelCase. Document every gate in
+Gate names must be UpperCamelCase. Set `IntroducedIn` to the minor release
+(`vX.Y`) that adds the gate, and run `hack/update/codegen.sh` to regenerate
+the gate list in
 [`docs/reference/preview-gates.md`](../reference/preview-gates.md).
 
 ## Gating API fields
@@ -114,6 +123,34 @@ feature is in use. Prefer to keep cleanup paths (delete, suspend, detach)
 working regardless of the gate, so that turning it off cannot strand
 resources.
 
+## Non-API changes
+
+Changes that do not alter the public API can still break rollback between minor
+releases. Examples include sandbox runtime changes, container rootfs or image
+layer formats (such as EROFS), on-node storage layouts, and snapshot formats.
+
+Enabling `--preview` forfeits rollback guarantees (see
+[Version Skew Policy](../reference/version-skew-policy.md#scope)). Gating
+non-API runtime, storage, and snapshot changes behind a preview gate lets us
+ship and test them without breaking rollback for clusters running with default
+flags.
+
+When implementing a non-API change behind a preview gate:
+
+- Keep the gate off by default for at least one minor release (release N).
+- Gate opting into the new behavior (for example, starting new actors or
+  writing new snapshots with it).
+- Soft-disable the feature on the read and restore path: if an existing
+  snapshot or on-disk state already uses the new format or behavior, workers
+  and `atelet` must still respect it and restore the actor even when the
+  preview gate is off. Workers also advertise the capability as supported while
+  soft-disabled so the scheduler can match snapshots that require it to
+  eligible workers.
+
+This ensures that once release N+1 graduates the feature to default-on, rolling
+back from N+1 to N with default preview flags off can still restore snapshots
+created on N+1.
+
 ## Request context and workflows
 
 ate-api's gRPC interceptor marks a request's context as opted out unless it
@@ -159,10 +196,27 @@ Test gated code both with and without the gate.
 
 ## Graduating or removing a gate
 
+A preview gate graduates only in a minor release, never in a patch release.
+
+For non-API runtime, storage, and snapshot changes, the earliest release that
+may graduate a gate to GA (default-on) is N+1, after release N shipped the
+soft-disabled read and restore path. Before graduating, verify that rollback
+from N+1 to N works with default preview flags off: actors cold-booted and
+snapshotted on N must restore on N+1, and actors cold-booted and snapshotted on
+N+1 must restore on N.
+
+If a feature cannot safely downgrade to N (for example, because bugfixes or
+format changes in N+1 broke compatibility with N's restore path), do not
+graduate it in N+1. Either keep the gate in preview for another minor release
+so N+1 ships the fixed soft-disabled restore path and N+2 can graduate, or
+introduce a new preview gate for the incompatible change.
+
 When the feature goes GA, or is removed, keep the gate name in
-`realKnownGates` for a while so existing `--preview` values still parse, but
-make the feature always on (GA) or always off (removed). Then delete the
+`realGates` for a while so existing `--preview` values still parse, set
+`GraduatedIn` to the graduating minor release (`vX.Y`) when going GA, and make
+the feature always on (GA) or always off (removed). Then delete the
 `preview_gate` options, `ifDisabled` tags, `IsEnabled`/`IsEnabledFor` checks,
-and `RequirePreview` calls, and update [`docs/reference/preview-gates.md`](../reference/preview-gates.md).
+and `RequirePreview` calls, and run `hack/update/codegen.sh` to update
+[`docs/reference/preview-gates.md`](../reference/preview-gates.md).
 
 <!-- TODO: how do we gate a new feature in the CLI? -->

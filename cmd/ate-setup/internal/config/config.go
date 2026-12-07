@@ -51,6 +51,11 @@ const (
 	// the podcertificate controller's API rate limits to match.
 	ClusterSizeSize0  = "size0"
 	ClusterSizeSize10 = "size10"
+
+	// Pprof profiling modes for ATE_INSTALL_PPROF (--pprof).
+	PprofOff        = "off"
+	PprofOn         = "on"
+	PprofContention = "contention"
 )
 
 // DefaultRolloutTimeout is the default wait timeout for workload rollouts.
@@ -126,6 +131,10 @@ type Config struct {
 	// next to atenet-egress (ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS).
 	EgressGatewayExtraSPIFFEIDs []string
 
+	// DefaultEgressGatewayAddress is ate-api-server's
+	// --default-egress-gateway-address.
+	DefaultEgressGatewayAddress string
+
 	// ActorJWTAlgorithm is the signing algorithm of the key in a new actor JWT
 	// pool (ACTOR_JWT_ALGORITHM): ES256 or RS256.
 	ActorJWTAlgorithm string
@@ -173,6 +182,10 @@ type Config struct {
 
 	// Router selects the atenet router dataplane.
 	Router string
+	// NoAtenetRouter and NoAtenetEgress leave that built-in gateway out of the
+	// install (ATE_INSTALL_NO_ATENET_ROUTER, ATE_INSTALL_NO_ATENET_EGRESS).
+	NoAtenetRouter bool
+	NoAtenetEgress bool
 	// The read/write and owner connections can use different login identities.
 	// With one configured connection, both pools use it. Both empty selects
 	// bundled PostgreSQL.
@@ -236,6 +249,10 @@ type Config struct {
 	// data plane applies (ATE_INSTALL_E2E_TUNING).
 	E2ETuning bool
 
+	// Pprof selects the opt-in Go pprof kustomize components (ATE_INSTALL_PPROF):
+	// off, on, or contention. Never enable it on a cluster that serves real actors.
+	Pprof string
+
 	// IngressAllowedSPIFFEIDs are the SPIFFE IDs the ingress router lets
 	// reach actors over its TLS listeners (ATE_INGRESS_ALLOWED_SPIFFE_IDS).
 	// Empty means no client may reach actors through the router.
@@ -243,6 +260,11 @@ type Config struct {
 
 	// AdditionalEgressExtprocService is the optional NS/SVC:PORT external processor filter.
 	AdditionalEgressExtprocService string
+
+	// EgressUpstreamCABundle is the ConfigMap key in ate-system that replaces
+	// the roots the Envoy egress gateway trusts when it opens TLS to an
+	// origin. The zero value keeps the roots in the gateway image.
+	EgressUpstreamCABundle EgressUpstreamCABundle
 
 	// CredentialProviderJSON is the --credential-provider value; see
 	// CredentialProviders for its schema.
@@ -365,6 +387,28 @@ type CloudSQLConfig struct {
 	// IPType selects which instance address the proxy dials: one of the
 	// CloudSQLIPType constants. Empty defaults to private.
 	IPType string
+}
+
+// EgressUpstreamCABundle names a ConfigMap key that holds a PEM bundle.
+type EgressUpstreamCABundle struct {
+	ConfigMap string
+	Key       string
+}
+
+// defaultEgressUpstreamCABundleKey is the key read when the setting names
+// only a ConfigMap.
+const defaultEgressUpstreamCABundleKey = "ca.crt"
+
+// parseEgressUpstreamCABundle splits the setting's NAME or NAME/KEY value.
+func parseEgressUpstreamCABundle(raw string) EgressUpstreamCABundle {
+	if raw == "" {
+		return EgressUpstreamCABundle{}
+	}
+	name, key, found := strings.Cut(raw, "/")
+	if !found {
+		key = defaultEgressUpstreamCABundleKey
+	}
+	return EgressUpstreamCABundle{ConfigMap: name, Key: key}
 }
 
 // extprocServiceForm and extprocServicePort describe the accepted value, for
@@ -528,6 +572,10 @@ func (c *Config) ScriptEnv() []string {
 	if c.E2ETuning {
 		merged["ATE_INSTALL_E2E_TUNING"] = "true"
 	}
+	delete(merged, "ATE_INSTALL_PPROF")
+	if c.Pprof != "" && c.Pprof != PprofOff {
+		merged["ATE_INSTALL_PPROF"] = c.Pprof
+	}
 	delete(merged, "ATE_INGRESS_ALLOWED_SPIFFE_IDS")
 	if len(c.IngressAllowedSPIFFEIDs) > 0 {
 		merged["ATE_INGRESS_ALLOWED_SPIFFE_IDS"] = strings.Join(c.IngressAllowedSPIFFEIDs, ",")
@@ -538,6 +586,9 @@ func (c *Config) ScriptEnv() []string {
 	}
 	if c.AdditionalEgressExtprocService != "" {
 		merged["ATE_ADDITIONAL_EGRESS_EXTPROC_SERVICE"] = c.AdditionalEgressExtprocService
+	}
+	if b := c.EgressUpstreamCABundle; b.ConfigMap != "" {
+		merged["ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP"] = b.ConfigMap + "/" + b.Key
 	}
 	if c.CredentialProviderJSON != "" {
 		merged["ATE_CREDENTIAL_PROVIDER"] = c.CredentialProviderJSON
@@ -581,6 +632,10 @@ const (
 	K8sCredentialProviderName    = "k8s.io"
 	K8sCredentialProviderAddress = "k8s-credential-provider." + installdefaults.SystemNamespace + ".svc:50051"
 )
+
+// atenetEgressAddress is the atenet-egress Service in
+// manifests/ate-install/atenet-egress.yaml.
+const atenetEgressAddress = "atenet-egress." + installdefaults.SystemNamespace + ".svc:443"
 
 // credentialProviderKey is the setting the provider JSON arrives on.
 const credentialProviderKey = "atenet.egress.credentialProvider"

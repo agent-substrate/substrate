@@ -1,0 +1,39 @@
+// Copyright 2026 The Agent Substrate Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package tokenexchange;
+
+option go_package = "go.ate.dev/substrate/internal/proto/tokenexchangepb";
+
+// TokenCacheKey is the canonical in-process cache key input for the egress
+// gateway's RFC 8693 token exchange broker.
+message TokenCacheKey {
+  message FormEntry {
+    string key = 1;
+    string value = 2;
+  }
+
+  string atespace = 1;
+  string actor_name = 2;
+  string token_url = 3;
+  repeated string subject_jwt_audiences = 4;
+  int64 subject_jwt_expiration_seconds = 5;
+  repeated string resources = 6;
+  repeated string audiences = 7;
+  repeated string scopes = 8;
+  string requested_token_type = 9;
+  repeated FormEntry additional_parameters = 10;
+}

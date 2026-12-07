@@ -48,10 +48,10 @@ type Volume struct {
 }
 
 // Volumes is a stateful fake of a CSI driver's Identity and Controller
-// services, which ate-api finds through a CSIDriverConfig.
+// services, which ate-api finds through a CsiDriver.
 type Volumes struct {
-	driver       string
-	storageClass string
+	driver      string
+	volumeClass string
 
 	fake *grpcfake.Service[VolumeMethod]
 
@@ -66,20 +66,21 @@ type volumeServer struct {
 	volumes *Volumes
 }
 
-func newVolumes(driver, storageClass string) *Volumes {
+func newVolumes(driver, volumeClass string) *Volumes {
 	return &Volumes{
-		driver:       driver,
-		storageClass: storageClass,
-		fake:         grpcfake.NewService(VolumeCreate, VolumeDelete, VolumePublish, VolumeUnpublish),
-		volumesByID:  map[string]*Volume{},
+		driver:      driver,
+		volumeClass: volumeClass,
+		fake:        grpcfake.NewService(VolumeCreate, VolumeDelete, VolumePublish, VolumeUnpublish),
+		volumesByID: map[string]*Volume{},
 	}
 }
 
 // Driver returns the CSI driver name the fake serves.
 func (v *Volumes) Driver() string { return v.driver }
 
-// StorageClass returns the name of the StorageClass the fake provisions.
-func (v *Volumes) StorageClass() string { return v.storageClass }
+// VolumeClass returns the name of the ExternalVolumeClass and CsiDriver
+// registered for the fake.
+func (v *Volumes) VolumeClass() string { return v.volumeClass }
 
 // On returns the Fault deciding how calls to method behave.
 func (v *Volumes) On(method VolumeMethod) *grpcfake.Fault {

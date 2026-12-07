@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"slices"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -185,11 +186,63 @@ func (c *Client) DeleteOne(ctx context.Context, obj *unstructured.Unstructured) 
 		}
 		return err
 	}
-	err = ri.Delete(ctx, obj.GetName(), metav1.DeleteOptions{})
+	// An object read from the cluster carries its UID. The precondition then
+	// keeps a same-named object that replaced it after the read.
+	var opts metav1.DeleteOptions
+	if uid := obj.GetUID(); uid != "" {
+		opts.Preconditions = metav1.NewUIDPreconditions(string(uid))
+	}
+	err = ri.Delete(ctx, obj.GetName(), opts)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("while deleting %s: %w", Describe(obj), err)
 	}
 	return nil
+}
+
+// DeleteApplied deletes the objects of objs that this tool applied. An object
+// with no managedFields goes with them, and stays when this tool applied none.
+func (c *Client) DeleteApplied(ctx context.Context, objs []*unstructured.Unstructured) error {
+	var applied, unmanaged []*unstructured.Unstructured
+	for _, obj := range objs {
+		ri, err := c.resourceFor(obj)
+		if err != nil {
+			return err
+		}
+		live, err := ri.Get(ctx, obj.GetName(), metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("while getting %s: %w", Describe(obj), err)
+		}
+		managed := live.GetManagedFields()
+		switch {
+		case len(managed) == 0:
+			// The API server records no manager for an object that sets no
+			// field, such as a ServiceAccount with only a name.
+			unmanaged = append(unmanaged, live)
+		case slices.ContainsFunc(managed, func(entry metav1.ManagedFieldsEntry) bool {
+			// A patch by this tool does not count: it also reaches objects of others.
+			return entry.Manager == FieldManager && entry.Operation == metav1.ManagedFieldsOperationApply
+		}):
+			applied = append(applied, live)
+		default:
+			logKept(live)
+		}
+	}
+	if len(applied) == 0 {
+		for _, obj := range unmanaged {
+			logKept(obj)
+		}
+		return nil
+	}
+	// The objects without a manager go first. After a failure, the next run
+	// then still finds an applied object beside them.
+	return c.Delete(ctx, append(unmanaged, applied...))
+}
+
+func logKept(obj *unstructured.Unstructured) {
+	log.Infof("Keeping %s: its managedFields hold no apply by %s", Describe(obj), FieldManager)
 }
 
 // DeletePath deletes the objects described by a manifest file or directory.

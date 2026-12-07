@@ -17,10 +17,12 @@ package apivalidation
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
 	"go.ate.dev/substrate/internal/proto/ateletpb"
+	"google.golang.org/protobuf/proto"
 	"k8s.io/apimachinery/pkg/api/operation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -251,12 +253,12 @@ func TestValidateRunRequest(t *testing.T) {
 		name: "valid",
 		obj:  valid(),
 	}, {
-		name: "valid execution_uid",
-		obj:  valid(func(r *ateletpb.RunRequest) { r.ExecutionUid = "754f3dc4-2996-41c4-8e5a-a1b79e6678d5" }),
+		name: "valid activation_uid",
+		obj:  valid(func(r *ateletpb.RunRequest) { r.ActivationUid = "754f3dc4-2996-41c4-8e5a-a1b79e6678d5" }),
 	}, {
-		name: "invalid execution_uid",
-		obj:  valid(func(r *ateletpb.RunRequest) { r.ExecutionUid = "invalid" }),
-		want: field.ErrorList{field.Invalid(field.NewPath("execution_uid"), nil, "").WithOrigin("format=k8s-uuid")},
+		name: "invalid activation_uid",
+		obj:  valid(func(r *ateletpb.RunRequest) { r.ActivationUid = "invalid" }),
+		want: field.ErrorList{field.Invalid(field.NewPath("activation_uid"), nil, "").WithOrigin("format=k8s-uuid")},
 	}, {
 		name: "missing worker_pod_uid",
 		obj:  valid(func(r *ateletpb.RunRequest) { r.WorkerPodUid = "" }),
@@ -598,6 +600,11 @@ func TestValidateRestoreRequest(t *testing.T) {
 		}
 		return r
 	}
+	withDriverName := func(driverName string) func(*ateletpb.RestoreRequest) {
+		return func(r *ateletpb.RestoreRequest) {
+			r.Spec = &ateletpb.WorkloadSpec{Volumes: []*ateletpb.Volume{{Name: "data", External: &ateletpb.ExternalVolumeSource{StorageVolumeId: "vol-1", DriverName: driverName}}}}
+		}
+	}
 
 	tests := []struct {
 		name string
@@ -607,12 +614,12 @@ func TestValidateRestoreRequest(t *testing.T) {
 		name: "valid",
 		obj:  valid(),
 	}, {
-		name: "valid execution_uid",
-		obj:  valid(func(r *ateletpb.RestoreRequest) { r.ExecutionUid = "754f3dc4-2996-41c4-8e5a-a1b79e6678d5" }),
+		name: "valid activation_uid",
+		obj:  valid(func(r *ateletpb.RestoreRequest) { r.ActivationUid = "754f3dc4-2996-41c4-8e5a-a1b79e6678d5" }),
 	}, {
-		name: "invalid execution_uid",
-		obj:  valid(func(r *ateletpb.RestoreRequest) { r.ExecutionUid = "invalid" }),
-		want: field.ErrorList{field.Invalid(field.NewPath("execution_uid"), nil, "").WithOrigin("format=k8s-uuid")},
+		name: "invalid activation_uid",
+		obj:  valid(func(r *ateletpb.RestoreRequest) { r.ActivationUid = "invalid" }),
+		want: field.ErrorList{field.Invalid(field.NewPath("activation_uid"), nil, "").WithOrigin("format=k8s-uuid")},
 	}, {
 		name: "missing object storage",
 		obj:  valid(func(r *ateletpb.RestoreRequest) { r.Snapshot.Object = nil }),
@@ -672,6 +679,14 @@ func TestValidateRestoreRequest(t *testing.T) {
 			r.Spec = &ateletpb.WorkloadSpec{Containers: []*ateletpb.Container{{Name: "_sandbox", Image: testDigestImage}}}
 		}),
 		want: field.ErrorList{field.Invalid(field.NewPath("spec", "containers").Index(0).Child("name"), nil, "").WithOrigin("format=k8s-short-name")},
+	}, {
+		name: "external volume with a 64 character driver_name",
+		obj:  valid(withDriverName(strings.Repeat("a", 64))),
+		want: field.ErrorList{field.TooLong(field.NewPath("spec", "volumes").Index(0).Child("external", "driver_name"), nil, 63).WithOrigin("maxLength")},
+	}, {
+		name: "external volume with a substrate.io prefixed driver_name",
+		obj:  valid(withDriverName("substrate.io/mock")),
+		want: field.ErrorList{field.Invalid(field.NewPath("spec", "volumes").Index(0).Child("external", "driver_name"), nil, "").WithOrigin("format=k8s-long-name")},
 	}, {
 		name: "missing snapshot",
 		obj:  valid(func(r *ateletpb.RestoreRequest) { r.Snapshot = nil }),
@@ -1392,7 +1407,7 @@ func TestValidateVolume(t *testing.T) {
 	external := func(mutate ...func(*ateletpb.ExternalVolumeSource)) *ateletpb.Volume {
 		e := &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "projects/p/zones/z/disks/vol-1",
-			VolumeType:      "substrate.io/mock",
+			DriverName:      "mock.ate.dev",
 			VolumeContext:   map[string]string{"fsType": "ext4"},
 		}
 		for _, m := range mutate {
@@ -1468,12 +1483,27 @@ func TestValidateVolume(t *testing.T) {
 			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.StorageVolumeId = strings.Repeat("x", 257) }),
 			want: field.ErrorList{field.TooLong(extPath.Child("storage_volume_id"), nil, 256).WithOrigin("maxLength")},
 		}, {
-			name: "external: unset volume_type is allowed",
-			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.VolumeType = "" }),
+			name: "external: unset driver_name is allowed",
+			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.DriverName = "" }),
 		}, {
-			name: "external: invalid volume_type: uppercase",
-			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.VolumeType = "substrate.io/Mock" }),
-			want: field.ErrorList{field.Invalid(extPath.Child("volume_type"), nil, "").WithOrigin("format=ate-volume-type-name")},
+			name: "external: driver_name with 63 characters",
+			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.DriverName = strings.Repeat("a", 63) }),
+		}, {
+			name: "external: invalid driver_name: 64 characters",
+			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.DriverName = strings.Repeat("a", 64) }),
+			want: field.ErrorList{field.TooLong(extPath.Child("driver_name"), nil, 63).WithOrigin("maxLength")},
+		}, {
+			name: "external: invalid driver_name: ate.dev prefix",
+			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.DriverName = "ate.dev/mock" }),
+			want: field.ErrorList{field.Invalid(extPath.Child("driver_name"), nil, "").WithOrigin("format=k8s-long-name")},
+		}, {
+			name: "external: invalid driver_name: substrate.io prefix",
+			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.DriverName = "substrate.io/mock" }),
+			want: field.ErrorList{field.Invalid(extPath.Child("driver_name"), nil, "").WithOrigin("format=k8s-long-name")},
+		}, {
+			name: "external: invalid driver_name: uppercase",
+			obj:  external(func(e *ateletpb.ExternalVolumeSource) { e.DriverName = "Mock" }),
+			want: field.ErrorList{field.Invalid(extPath.Child("driver_name"), nil, "").WithOrigin("format=k8s-long-name")},
 		}, {
 			name: "external: volume_context with one long value, as a CSI driver may return",
 			obj: external(func(e *ateletpb.ExternalVolumeSource) {
@@ -1499,6 +1529,68 @@ func TestValidateVolume(t *testing.T) {
 				e.PublishContext = map[string]string{"a": strings.Repeat("v", 20*1024), "b": strings.Repeat("v", 20*1024)}
 			}),
 			want: field.ErrorList{field.TooLong(extPath.Child("publish_context"), nil, 40*1024)},
+		}, {
+			name: "external: valid mount_options",
+			obj: external(func(e *ateletpb.ExternalVolumeSource) {
+				e.MountOptions = []string{"nfsvers=4.1", "noatime"}
+			}),
+		}, {
+			name: "external: empty mount_options item",
+			obj: external(func(e *ateletpb.ExternalVolumeSource) {
+				e.MountOptions = []string{""}
+			}),
+			want: field.ErrorList{field.TooShort(extPath.Child("mount_options").Index(0), "", 1).WithOrigin("minLength")},
+		}, {
+			name: "external: 256-byte mount_options item (at bound)",
+			obj: external(func(e *ateletpb.ExternalVolumeSource) {
+				e.MountOptions = []string{strings.Repeat("a", 256)}
+			}),
+		}, {
+			name: "external: 257-byte mount_options item",
+			obj: external(func(e *ateletpb.ExternalVolumeSource) {
+				e.MountOptions = []string{strings.Repeat("a", 257)}
+			}),
+			want: field.ErrorList{field.TooLong(extPath.Child("mount_options").Index(0), "", 256).WithOrigin("maxBytes")},
+		}, {
+			name: "external: multi-byte mount_options item over 256 bytes",
+			obj: external(func(e *ateletpb.ExternalVolumeSource) {
+				e.MountOptions = []string{strings.Repeat("é", 129)}
+			}),
+			want: field.ErrorList{field.TooLong(extPath.Child("mount_options").Index(0), "", 256).WithOrigin("maxBytes")},
+		}, {
+			name: "external: 16 mount_options (at bound)",
+			obj: external(func(e *ateletpb.ExternalVolumeSource) {
+				e.MountOptions = slices.Repeat([]string{"ro"}, 16)
+			}),
+		}, {
+			name: "external: too many mount_options",
+			obj: external(func(e *ateletpb.ExternalVolumeSource) {
+				e.MountOptions = slices.Repeat([]string{"ro"}, 17)
+			}),
+			want: field.ErrorList{field.TooMany(extPath.Child("mount_options"), 17, 16).WithOrigin("maxItems")},
+		}, {
+			name: "external: 512-byte mount_options total (at bound)",
+			obj: external(func(e *ateletpb.ExternalVolumeSource) {
+				e.MountOptions = slices.Repeat([]string{strings.Repeat("a", 256)}, 2)
+			}),
+		}, {
+			name: "external: 513-byte mount_options total",
+			obj: external(func(e *ateletpb.ExternalVolumeSource) {
+				e.MountOptions = append(slices.Repeat([]string{strings.Repeat("a", 256)}, 2), "x")
+			}),
+			want: field.ErrorList{field.TooLong(extPath.Child("mount_options"), nil, 512)},
+		}, {
+			name: "external: mount_options with control character",
+			obj: external(func(e *ateletpb.ExternalVolumeSource) {
+				e.MountOptions = []string{"ro\x00"}
+			}),
+			want: field.ErrorList{field.Invalid(extPath.Child("mount_options").Index(0), nil, "")},
+		}, {
+			name: "external: mount_options with surrounding whitespace",
+			obj: external(func(e *ateletpb.ExternalVolumeSource) {
+				e.MountOptions = []string{" ro"}
+			}),
+			want: field.ErrorList{field.Invalid(extPath.Child("mount_options").Index(0), nil, "")},
 		},
 
 		// ImageVolumeSource.
@@ -1843,6 +1935,33 @@ func TestValidateContainer(t *testing.T) {
 			name: "capabilities: duplicate rejected by the set",
 			obj:  caps([]string{"SETUID", "SETUID"}, nil),
 			want: field.ErrorList{field.Duplicate(capsPath.Child("add").Index(1), nil)},
+		}, {
+			name: "valid user and groups, including root",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{RunAsUser: proto.Int32(0), RunAsGroup: proto.Int32(3000), SupplementalGroups: []int32{0, 4000}}
+			}),
+		}, {
+			name: "negative user and group ids rejected",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{RunAsUser: proto.Int32(-1), RunAsGroup: proto.Int32(-1), SupplementalGroups: []int32{-1}}
+			}),
+			want: field.ErrorList{
+				field.Invalid(field.NewPath("security_context", "run_as_user"), nil, "").WithOrigin("minimum"),
+				field.Invalid(field.NewPath("security_context", "run_as_group"), nil, "").WithOrigin("minimum"),
+				field.Invalid(field.NewPath("security_context", "supplemental_groups").Index(0), nil, "").WithOrigin("minimum"),
+			},
+		}, {
+			name: "supplemental groups: duplicate rejected by the set",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{SupplementalGroups: []int32{100, 100}}
+			}),
+			want: field.ErrorList{field.Duplicate(field.NewPath("security_context", "supplemental_groups").Index(1), nil)},
+		}, {
+			name: "user without a group rejected",
+			obj: valid(func(c *ateletpb.Container) {
+				c.SecurityContext = &ateletpb.SecurityContext{RunAsUser: proto.Int32(1000)}
+			}),
+			want: field.ErrorList{field.Required(field.NewPath("security_context", "run_as_group"), "").WithOrigin("dependentRequired")},
 		},
 
 		// Resources.

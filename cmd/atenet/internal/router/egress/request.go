@@ -111,12 +111,27 @@ func (h *Handler) handleRequest(ctx context.Context, md *extproc.RequestMetadata
 		slog.WarnContext(ctx, "egress denied: no rule allows the destination", attrs(decision)...)
 		return extproc.Result{}, extproc.NewReqError(envoy_type.StatusCode_Forbidden, deniedBody)
 	}
-	injected, err := h.applyEffects(ctx, ref, dest, md.Headers, decision.Effects)
+	effectsCtx, cancel := context.WithTimeout(ctx, injectionTimeout)
+	defer cancel()
+	actorUID := md.Attribute(extproc.ActorUIDFilterStateAttribute)
+	clientCert, err := h.clientCertificate(effectsCtx, ref, actorUID, dest, decision.TLSEffects.GetClientCertificate())
 	if err != nil {
 		return extproc.Result{}, err
 	}
+	injected, err := h.applyEffects(effectsCtx, ref, dest, md.Headers, decision.Effects, clientCert)
+	if err != nil {
+		return extproc.Result{}, err
+	}
+	answer := map[string]string{
+		extproc.EgressDialKey:     extproc.EgressDialName,
+		extproc.EgressDialHostKey: dialHost(dest),
+	}
+	if clientCert != nil {
+		answer[extproc.EgressClientCertKey] = string(clientCert.name)
+	}
 	if slog.Default().Enabled(ctx, slog.LevelDebug) {
-		slog.DebugContext(ctx, "egress allowed", append(attrs(decision), slog.Int("injectedHeaders", len(injected)))...)
+		slog.DebugContext(ctx, "egress allowed", append(attrs(decision),
+			slog.Int("injectedHeaders", len(injected)), slog.String("clientCert", answer[extproc.EgressClientCertKey]))...)
 	}
 	res := allow()
 	// ext_proc only honors the clear when the response also carries a header
@@ -124,10 +139,7 @@ func (h *Handler) handleRequest(ctx context.Context, md *extproc.RequestMetadata
 	// empty one goes along — carrying any injected credential headers.
 	res.Response.Response.ClearRouteCache = true
 	res.Response.Response.HeaderMutation = &extprocv3.HeaderMutation{SetHeaders: injected}
-	res.DynamicMetadata = metadataAnswer(map[string]string{
-		extproc.EgressDialKey:     extproc.EgressDialName,
-		extproc.EgressDialHostKey: dialHost(dest),
-	})
+	res.DynamicMetadata = metadataAnswer(answer)
 	return res, nil
 }
 

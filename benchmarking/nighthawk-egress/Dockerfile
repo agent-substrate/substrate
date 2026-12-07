@@ -31,7 +31,7 @@ ARG ENVOY_COMMIT
 COPY benchmarking/locust/codegen/requirements.txt /tmp/codegen-requirements.txt
 RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
-    && pip install --no-cache-dir -r /tmp/codegen-requirements.txt
+    && pip install --no-cache-dir --require-hashes -r /tmp/codegen-requirements.txt
 
 RUN git clone --depth 1 https://github.com/cncf/xds /src/xds \
     && git clone --depth 1 https://github.com/bufbuild/protoc-gen-validate /src/pgv \
@@ -53,7 +53,7 @@ COPY benchmarking/nighthawk-egress/requirements.txt /tmp/requirements.txt
 RUN apt-get update \
     && apt-get install -y --no-install-recommends python3 python3-pip ca-certificates \
     && python3 -m pip install --no-cache-dir --break-system-packages \
-        --target=/app/deps -r /tmp/requirements.txt \
+        --require-hashes --target=/app/deps -r /tmp/requirements.txt \
     && apt-get purge -y python3-pip \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/* /tmp/requirements.txt

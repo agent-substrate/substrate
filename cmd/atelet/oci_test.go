@@ -24,6 +24,7 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 )
 
@@ -191,12 +192,14 @@ func TestResolveUser(t *testing.T) {
 		"video:x:44:nonroot,jovyan\n" +
 		"audio:x:29:nonroot\n"
 	tests := []struct {
-		name          string
-		user          string
-		passwd, group string // empty: the image lacks the file
-		want          *ateworkerpb.ProcessUser
-		wantErr       bool
+		name            string
+		user            string
+		securityContext *ateletpb.SecurityContext
+		passwd, group   string // empty: the image lacks the file
+		want            *ateworkerpb.ProcessUser
+		wantErr         bool
 	}{
+		{name: "no USER is root, reported as nil", user: "", passwd: passwd, group: group, want: nil},
 		{name: "bare uid, no passwd", user: "1000", want: &ateworkerpb.ProcessUser{Uid: 1000}},
 		{name: "bare uid takes its login group and memberships", user: "1000", passwd: passwd, group: group, want: &ateworkerpb.ProcessUser{Uid: 1000, Gid: 100, AdditionalGids: []uint32{44}}},
 		{name: "bare uid without a passwd entry", user: "1001", passwd: passwd, group: group, want: &ateworkerpb.ProcessUser{Uid: 1001}},
@@ -207,6 +210,11 @@ func TestResolveUser(t *testing.T) {
 		{name: "named group missing from group", user: "1000:staff", passwd: passwd, group: group, wantErr: true},
 		{name: "above int32", user: "2147483648", wantErr: true},
 		{name: "third field", user: "1000:1000:1", wantErr: true},
+		{name: "run_as_user and run_as_group replace the USER", user: "jovyan:video", securityContext: &ateletpb.SecurityContext{RunAsUser: proto.Int32(65532), RunAsGroup: proto.Int32(3000)}, passwd: passwd, group: group, want: &ateworkerpb.ProcessUser{Uid: 65532, Gid: 3000}},
+		{name: "run_as_user and run_as_group 0 is root", user: "nonroot", securityContext: &ateletpb.SecurityContext{RunAsUser: proto.Int32(0), RunAsGroup: proto.Int32(0)}, passwd: passwd, group: group, want: &ateworkerpb.ProcessUser{}},
+		{name: "run_as_user and run_as_group ignore a USER passwd cannot resolve", user: "nobody", securityContext: &ateletpb.SecurityContext{RunAsUser: proto.Int32(1001), RunAsGroup: proto.Int32(1001)}, passwd: passwd, group: group, want: &ateworkerpb.ProcessUser{Uid: 1001, Gid: 1001}},
+		{name: "supplemental_groups replace the image's memberships", user: "nonroot", securityContext: &ateletpb.SecurityContext{SupplementalGroups: []int32{29, 65532, 5000}}, passwd: passwd, group: group, want: &ateworkerpb.ProcessUser{Uid: 65532, Gid: 65532, AdditionalGids: []uint32{29, 5000}}},
+		{name: "supplemental_groups without a USER", user: "", securityContext: &ateletpb.SecurityContext{SupplementalGroups: []int32{5000}}, want: &ateworkerpb.ProcessUser{AdditionalGids: []uint32{5000}}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -217,7 +225,7 @@ func TestResolveUser(t *testing.T) {
 			if tc.group != "" {
 				groupR = strings.NewReader(tc.group)
 			}
-			got, err := resolveUser(tc.user, passwdR, groupR)
+			got, err := resolveUser(tc.user, tc.securityContext, passwdR, groupR)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("resolveUser(%q) = %v, %v; wantErr %v", tc.user, got, err, tc.wantErr)
 			}

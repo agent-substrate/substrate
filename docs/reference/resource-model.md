@@ -44,7 +44,10 @@ Global
 │   ├── ActorTemplate
 │   ├── Actor
 │   │   └── EgressPolicy "default" subresource (singleton)
-│   └── Tag
+│   ├── Tag
+│   └── ExternalVolume
+├── CsiDriver
+├── ExternalVolumeClass
 └── Worker
     └── ActorAssignment            subresource (one per hosted Actor, managed by Substrate)
 ```
@@ -57,6 +60,9 @@ Global
 | `ActorTemplate` | Atespace | 0..N | Clients |
 | `Actor` | Atespace | 0..N | Clients |
 | `Tag` | Atespace | 0..N | Clients |
+| `ExternalVolume` | Atespace | 0..N | Substrate |
+| `CsiDriver` | Global | 0..N | Clients |
+| `ExternalVolumeClass` | Global | 0..N | Clients |
 | `Worker` | Global | 0..N | Substrate |
 
 ## Subresources
@@ -74,7 +80,6 @@ Global
 | :--- | :--- |
 | `WorkerPool` | Namespaced |
 | `SandboxConfig` | Cluster |
-| `CSIDriverConfig` | Cluster |
 
 ## Relationships
 
@@ -97,14 +102,18 @@ classDiagram
         class Actor
         class EgressPolicy
         class Tag
+        class ExternalVolume
         class Worker
         class ActorAssignment
+        class CsiDriver
+        class ExternalVolumeClass
     }
 
     Atespace "1" *-- "0..1" AtespaceAccessPolicy
     Atespace "1" o-- "*" ActorTemplate
     Atespace "1" o-- "*" Actor
     Atespace "1" o-- "*" Tag
+    Atespace "1" o-- "*" ExternalVolume
     Actor "1" *-- "0..1" EgressPolicy
     Worker "1" *-- "*" ActorAssignment
     Actor "*" --> "1" ActorTemplate : actor_template
@@ -112,6 +121,7 @@ classDiagram
     Tag "*" --> "1" Actor : source_actor
     ActorAssignment "0..1" --> "1" Actor : actor
     ActorTemplate ..> WorkerPool : worker_selector
+    ExternalVolumeClass ..> CsiDriver : csi_driver
     WorkerPool ..> SandboxConfig : sandboxClasses
     WorkerPool "1" *-- "*" WorkerPod
     Worker "1" --> "1" WorkerPod
