@@ -279,6 +279,12 @@ jobs:
       # installs allowlist it, so the suites can reach actors through the
       # router's mTLS listeners.
       ATE_INGRESS_ALLOWED_SPIFFE_IDS: spiffe://cluster.local/ns/ate-e2e-router-client/sa/router-client
+      # One lane of each dataplane reinstalls the egress gateway with
+      # --egress-upstream-ca-bundle-configmap. This names its ConfigMap for
+      # TestEgressUpstreamCABundle.
+      E2E_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP: >-
+        ${{ matrix.preview == 'off' && matrix.sandbox == 'gvisor' && matrix.ip_family == 'ipv4'
+          && 'e2e-egress-roots' || '' }}
       # The lane name is also used for its JUnit file.
       LANE: >-
         ${{ format('e2e-{0}{1}{2}', matrix.sandbox,
@@ -386,6 +392,9 @@ jobs:
         go run ./cmd/ate-setup --kind deploy demo "egress${DEMO_SUFFIX}"
     - name: Trust local TLS origins in egress gateway
       run: hack/setup-e2e-egress-tls-kind.sh
+    - name: Reinstall egress gateway with a CA bundle ConfigMap
+      if: ${{ env.E2E_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP != '' }}
+      run: hack/setup-e2e-egress-ca-bundle-kind.sh
     - name: Run E2E tests (${{ matrix.sandbox }})
       # E2E_SANDBOX_CLASS repoints every fixture at its micro-VM variant (see
       # internal/e2e/sandbox.go). Empty selects gVisor.
