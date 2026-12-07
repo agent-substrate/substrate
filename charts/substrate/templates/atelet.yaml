@@ -28,9 +28,8 @@ kind: ServiceAccount
 metadata:
   name: {{ include "substrate.fullname" (list "atelet" .) }}
   namespace: {{ .Release.Namespace }}
-  {{- with .Values.atelet.serviceAccount.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
+  {{- with include "substrate.serviceAccountMetadata" (list "atelet" dict .) }}
+  {{- . | trim | nindent 2 }}
   {{- end }}
 {{- if .Values.atelet.imageCredentialProviderConfigYAML }}
 ---
@@ -52,6 +51,8 @@ rules:
 - apiGroups: [""]
   resources: ["pods"]
   verbs: ["get", "watch", "list"]
+# TODO(v1.2): Remove after v1.1; kept so v1.0 atelet pods retain RBAC
+# for per-mount CSIDriverConfig CRD reads while DaemonSet/atelet rolls.
 - apiGroups: ["ate.dev"]
   resources: ["csidriverconfigs"]
   verbs: ["get", "list", "watch"]
@@ -336,6 +337,8 @@ spec:
         - name: ate-base
           mountPath: /var/lib/ate
           mountPropagation: HostToContainer
+        - name: atelet-base
+          mountPath: /var/lib/atelet
         - name: podidentity
           mountPath: /run/podidentity.podcert.ate.dev
           readOnly: true
@@ -387,6 +390,11 @@ spec:
       - name: ate-base
         hostPath:
           path: /var/lib/ate
+          type: DirectoryOrCreate
+      # atelet-only state on the node; worker pods do not mount it.
+      - name: atelet-base
+        hostPath:
+          path: /var/lib/atelet
           type: DirectoryOrCreate
       - name: kubelet-plugins
         hostPath:

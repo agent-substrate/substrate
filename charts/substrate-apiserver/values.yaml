@@ -83,10 +83,11 @@ ateApi:
   # uses gs:// URIs. Required unless the PerTemplateSnapshotLocation preview
   # gate is enabled.
   snapshotLocation: ""
-  # Annotations on the ate-api-server ServiceAccount, for workload identity
-  # such as EKS IAM roles for service accounts.
+  # Labels and annotations on the ate-api-server ServiceAccount, for workload
+  # identity such as EKS IAM roles for service accounts.
   serviceAccount:
     annotations: {}
+    labels: {}
   # Labels added to the ate-api-server pods, for workload identity such as
   # Azure Workload Identity. They win over the top-level podLabels.
   podLabels: {}
@@ -102,6 +103,15 @@ ateApi:
   # Address (host:port) of the egress gateway that each actor's atunnel dials.
   # Empty uses the egress gateway of the substrate release.
   defaultEgressGatewayAddress: ""
+  # mTLS SPIFFE IDs of the clients that hold the ingress_router role, which
+  # resumes and lists actors, and the egress_gateway role, which reads and
+  # lists actors and reads their egress policies. Unset gives the role to the
+  # router or the egress gateway of the substrate release. [] gives the role to
+  # no client: set it when the substrate release disables that gateway. A list
+  # gives the role to those IDs only, so include the ID of the gateway of the
+  # substrate release if it runs.
+  # ingressRouterSPIFFEIDs: []
+  # egressGatewaySPIFFEIDs: []
   extraArgs: []
   resources:
     requests:
@@ -112,7 +122,18 @@ ateApi:
       memory: 1Gi
 
 ateIdpServer:
+  # Labels and annotations on the ServiceAccount.
+  serviceAccount:
+    annotations: {}
+    labels: {}
   resources: {}
+
+# The ate-client ServiceAccount, the default bootstrap owner of the API server.
+ateClient:
+  # Labels and annotations on the ServiceAccount.
+  serviceAccount:
+    annotations: {}
+    labels: {}
 
 # Name of a ConfigMap in the release namespace that supplies per-environment
 # overrides for ate-api-server (ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING, ...).

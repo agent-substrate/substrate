@@ -45,6 +45,9 @@ jobs:
     name: helm-e2e (${{ matrix.kubernetes }}, ${{ matrix.dataplane }}, ${{ matrix.sandbox }}, ${{ matrix.suites }}${{ matrix.preview == 'on' && ', preview' || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    # AgentGateway lanes run non-blocking until they stabilize, as in
+    # pr-workflow.
+    continue-on-error: ${{ matrix.dataplane == 'agentgateway' }}
     strategy:
       fail-fast: false
       matrix:

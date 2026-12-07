@@ -311,3 +311,35 @@ credentialProviders:
 {{- end }}
 {{- end }}
 {{- end -}}
+
+{{/*
+The labels and annotations of a component's ServiceAccount: the chart's own
+labels plus <component>.serviceAccount.labels, and
+<component>.serviceAccount.annotations. A label cannot replace a label of the
+chart.
+
+Usage:
+  {{- with include "substrate.serviceAccountMetadata" (list "ateController" (dict "apps" "ate-controller") .) }}
+  {{- . | trim | nindent 2 }}
+  {{- end }}
+*/}}
+{{- define "substrate.serviceAccountMetadata" -}}
+{{- $component := index . 0 -}}
+{{- $chartLabels := index . 1 -}}
+{{- $ctx := index . 2 -}}
+{{- $sa := (index $ctx.Values $component).serviceAccount | default dict -}}
+{{- $userLabels := $sa.labels | default dict -}}
+{{- range $key, $_ := $chartLabels -}}
+{{- if hasKey $userLabels $key -}}
+{{- fail (printf "%s.serviceAccount.labels must not set %s: the chart sets it" $component $key) -}}
+{{- end -}}
+{{- end -}}
+{{- with merge (dict) $chartLabels $userLabels }}
+labels:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with $sa.annotations }}
+annotations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}

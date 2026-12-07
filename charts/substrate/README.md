@@ -133,10 +133,20 @@ to `false` to leave out the router or the egress gateway, for example to run
 your own. ate-api-server and ate-controller still expect the gateway's name and
 identity, and ate-api-server still sends the egress gateway's address to each
 actor. With the egress gateway disabled, the TCP egress of actors fails until
-something serves that address: set `ateApi.defaultEgressGatewayAddress` in the
-substrate-apiserver release to your own gateway. Also set
-`credentialProvider.enabled=false`, because only the egress gateway uses the
-credential provider.
+something serves that address. Also set `credentialProvider.enabled=false`,
+because only the egress gateway uses the credential provider.
+
+With a gateway turned off, configure ate-api-server in the substrate-apiserver
+release:
+
+- `ateApi.defaultEgressGatewayAddress` sends actors to your own egress gateway.
+- `ateApi.extraArgs` sets everything else. The arguments come after the
+  chart's arguments.
+- `--default-egress-gateway-address=` (empty) in `ateApi.extraArgs` turns off
+  the TCP egress of actors.
+- `ateApi.ingressRouterSPIFFEIDs` and `ateApi.egressGatewaySPIFFEIDs` give the
+  gateway role to the identity of your gateway. `[]` gives it to no client.
+  Without them, the role stays with the identity of the disabled gateway.
 
 ## Router timeouts
 
@@ -252,6 +262,8 @@ applies them only to its own pods.
 
 `atelet.serviceAccount.annotations` and `atelet.podLabels` set annotations on
 the atelet ServiceAccount and labels on the atelet pods, for workload identity.
+Each component with a ServiceAccount takes `serviceAccount.labels` and
+`serviceAccount.annotations`.
 `objectStorePlugin.node.args` and `objectStorePlugin.node.startupProbe` replace
 the arguments and the startup probe of the in-tree plugin, for another plugin.
 
@@ -283,7 +295,7 @@ The important keys:
 | `objectStorePlugin.node.startupProbe` | `{}` | Startup probe of atelet's object-store plugin. Empty uses the in-tree plugin's probe |
 | `objectStorePlugin.extraVolumes` | `[]` | Volumes added to the atelet pods for the object-store plugin |
 | `objectStorePlugin.extraVolumeMounts` | `[]` | Volume mounts added to the object-store plugin container |
-| `atelet.serviceAccount.annotations` | `{}` | Annotations on the atelet ServiceAccount, for workload identity. See "Object store" |
+| `<component>.serviceAccount.labels`, `<component>.serviceAccount.annotations` | `{}` | Labels and annotations on the ServiceAccount of a component: `ateController`, `atelet`, `atenetRouter`, `atenetEgress` or `credentialProvider`. A label cannot replace a label of the chart. For workload identity, annotate `atelet` here and `ateApi` in the substrate-apiserver release. See "Object store" |
 | `atelet.podLabels` | `{}` | Labels on the atelet pods, for workload identity. They win over `podLabels`. See "Object store" |
 | `podLabels` | `{}` | Labels on every pod of the release, such as the tenant label of a telemetry collector. Cannot set `app`, which the workloads select their pods by. Set the same labels in the substrate-apiserver release |
 | `podAnnotations` | `{}` | Annotations on every pod of the release. They replace a chart annotation with the same key, such as `prometheus.io/port` |

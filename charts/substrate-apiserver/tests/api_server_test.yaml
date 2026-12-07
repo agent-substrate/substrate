@@ -55,6 +55,32 @@ tests:
   - contains:
       path: spec.template.spec.containers[0].args
       content: --ingress-router-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-router
+- it: gives a gateway role to no client, or to the listed clients only
+  template: ate-api-server.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  set:
+    ateApi.ingressRouterSPIFFEIDs: []
+    ateApi.egressGatewaySPIFFEIDs:
+    - spiffe://cluster.local/ns/pep/sa/gateway
+    - spiffe://cluster.local/ns/vault/sa/provider
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --ingress-router-spiffe-id=
+  - notContains:
+      path: spec.template.spec.containers[0].args
+      content: --ingress-router-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-router
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --egress-gateway-spiffe-id=spiffe://cluster.local/ns/pep/sa/gateway
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --egress-gateway-spiffe-id=spiffe://cluster.local/ns/vault/sa/provider
+  - notContains:
+      path: spec.template.spec.containers[0].args
+      content: --egress-gateway-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-egress
 - it: supplies the required API config and bootstraps the release client
   template: ate-api-server.yaml
   documentSelector:
@@ -120,7 +146,13 @@ tests:
       path: rules[2]
       value:
         apiGroups: [ate.dev]
-        resources: [workerpools, csidriverconfigs]
+        resources: [workerpools]
+        verbs: [get, watch, list]
+  - equal:
+      path: rules[3]
+      value:
+        apiGroups: [ate.dev]
+        resources: [csidriverconfigs]
         verbs: [get, watch, list]
 
 - it: sends actors to the egress gateway of the release by default

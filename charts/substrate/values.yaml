@@ -45,6 +45,10 @@ sandboxConfigs:
 atenetRouter:
   # Deploy the router. Disabled, actors get no ingress through the router.
   enabled: true
+  # Labels and annotations on the ServiceAccount.
+  serviceAccount:
+    annotations: {}
+    labels: {}
   # mTLS client identities allowed to reach actors. Empty denies all ingress.
   ingressAllowedSPIFFEIDs: []
   # Maximum time the router holds a request while its actor resumes or waits
@@ -80,6 +84,10 @@ atenetEgress:
   # Deploy the egress gateway. Disabled, actors still dial its address, so
   # their TCP egress fails.
   enabled: true
+  # Labels and annotations on the ServiceAccount.
+  serviceAccount:
+    annotations: {}
+    labels: {}
   # Credential providers you deploy, added after the bundled k8s.io provider
   # when credentialProvider.enabled. name is the host of the ate-secret:// URIs
   # the provider serves, and address is the host:port the gateway dials over
@@ -130,6 +138,10 @@ atenetEgress:
         memory: 768Mi
 
 ateController:
+  # Labels and annotations on the ServiceAccount.
+  serviceAccount:
+    annotations: {}
+    labels: {}
   resources:
     requests:
       cpu: 50m
@@ -144,6 +156,10 @@ credentialProvider:
   # Deploy the Kubernetes Secret provider, and route the k8s.io credential
   # URIs of the egress gateway to it.
   enabled: true
+  # Labels and annotations on the ServiceAccount.
+  serviceAccount:
+    annotations: {}
+    labels: {}
   namespacePolicies: []
   # - atespace: team-a
   #   allowedNamespaces: [team-a-secrets]
@@ -172,10 +188,11 @@ atelet:
   # Restricts atelet to matching nodes. Every node that runs WorkerPool pods
   # needs an atelet, so cover each pool's nodeSelector here.
   nodeSelector: {}
-  # Annotations on the atelet ServiceAccount, for workload identity such as
-  # EKS IAM roles for service accounts.
+  # Labels and annotations on the atelet ServiceAccount, for workload identity
+  # such as EKS IAM roles for service accounts.
   serviceAccount:
     annotations: {}
+    labels: {}
   # Labels added to the atelet pods, for workload identity such as Azure
   # Workload Identity. They win over the top-level podLabels.
   podLabels: {}

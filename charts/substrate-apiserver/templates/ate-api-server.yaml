@@ -29,8 +29,15 @@ rules:
   resources: ["nodes"]
   verbs: ["get"]
 - apiGroups: ["ate.dev"]
-  resources: ["workerpools", "csidriverconfigs"]
+  resources: ["workerpools"]
   verbs: ["get", "watch", "list"]
+# TODO(v1.2): Remove after v1.1; kept so v1.0 ate-api-server pods retain RBAC
+# for the CSIDriverConfig informer's WaitForCacheSync while Deployment/ate-api-server rolls.
+- apiGroups: ["ate.dev"]
+  resources: ["csidriverconfigs"]
+  verbs: ["get", "watch", "list"]
+# TODO(v1.2): Remove after v1.1; kept so v1.0 ate-api-server pods retain RBAC
+# for scInformerFactory.WaitForCacheSync while Deployment/ate-api-server rolls.
 - apiGroups: ["storage.k8s.io"]
   resources: ["storageclasses"]
   verbs: ["get", "watch", "list"]
@@ -45,9 +52,8 @@ kind: ServiceAccount
 metadata:
   name: {{ include "substrate.fullname" (list "ate-api-server" .) }}
   namespace: {{ .Release.Namespace }}
-  {{- with .Values.ateApi.serviceAccount.annotations }}
-  annotations:
-    {{- toYaml . | nindent 4 }}
+  {{- with include "substrate.serviceAccountMetadata" (list "ateApi" dict .) }}
+  {{- . | trim | nindent 2 }}
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -199,8 +205,13 @@ spec:
         - '--atelet-service-account={{ include "substrate.fullname" (list "atelet" .) }}'
         - '--controller-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate.fullname" (list "ate-controller" .) }}'
         - '--api-server-sidecar-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate.fullname" (list "ate-api-server" .) }}'
-        - '--egress-gateway-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate.fullname" (list "atenet-egress" .) }}'
-        - '--ingress-router-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate.fullname" (list "atenet-router" .) }}'
+        {{- range $flag, $ids := dict
+              "egress-gateway-spiffe-id" (include "substrate.gatewaySPIFFEIDs" (list .Values.ateApi.egressGatewaySPIFFEIDs "atenet-egress" .))
+              "ingress-router-spiffe-id" (include "substrate.gatewaySPIFFEIDs" (list .Values.ateApi.ingressRouterSPIFFEIDs "atenet-router" .)) }}
+        {{- range fromJsonArray $ids }}
+        - {{ printf "--%s=%s" $flag . | quote }}
+        {{- end }}
+        {{- end }}
         - "--atelet-client-cred-bundle=/run/podidentity.podcert.ate.dev/credential-bundle.pem"
         - "--pod-identity-ca-certs=/run/podidentity.podcert.ate.dev/trust-bundle.pem"
         - "--drain-delay=13s"

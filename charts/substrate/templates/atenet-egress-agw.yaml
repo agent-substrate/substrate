@@ -20,6 +20,9 @@ kind: ServiceAccount
 metadata:
   name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
   namespace: {{ .Release.Namespace }}
+  {{- with include "substrate.serviceAccountMetadata" (list "atenetEgress" dict .) }}
+  {{- . | trim | nindent 2 }}
+  {{- end }}
 automountServiceAccountToken: false
 ---
 apiVersion: v1

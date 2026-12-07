@@ -288,3 +288,21 @@ tests:
   asserts:
   - notExists:
       path: spec.template.metadata.annotations["checksum/credential-provider-config"]
+- it: keeps the atelet state in /var/lib/atelet on the node
+  template: atelet.yaml
+  documentSelector:
+    path: kind
+    value: DaemonSet
+  asserts:
+  - contains:
+      path: spec.template.spec.volumes
+      content:
+        name: atelet-base
+        hostPath:
+          path: /var/lib/atelet
+          type: DirectoryOrCreate
+  - contains:
+      path: spec.template.spec.containers[?(@.name == "atelet")].volumeMounts
+      content:
+        name: atelet-base
+        mountPath: /var/lib/atelet

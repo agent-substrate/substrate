@@ -19,6 +19,9 @@ kind: ServiceAccount
 metadata:
   name: {{ include "substrate.fullname" (list "ate-idp-server" .) }}
   namespace: {{ .Release.Namespace }}
+  {{- with include "substrate.serviceAccountMetadata" (list "ateIdpServer" dict .) }}
+  {{- . | trim | nindent 2 }}
+  {{- end }}
 automountServiceAccountToken: false
 ---
 apiVersion: apps/v1

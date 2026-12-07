@@ -20,6 +20,9 @@ kind: ServiceAccount
 metadata:
   name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
   namespace: {{ .Release.Namespace }}
+  {{- with include "substrate.serviceAccountMetadata" (list "atenetEgress" dict .) }}
+  {{- . | trim | nindent 2 }}
+  {{- end }}
 automountServiceAccountToken: false
 ---
 apiVersion: v1
@@ -174,6 +177,8 @@ spec:
           readOnly: true
         - name: sdsmint-sock
           mountPath: /var/run/sdsmint
+        - name: client-cert-sds
+          mountPath: /var/run/client-cert-sds
       - name: ext-proc
         image: {{ include "substrate.componentImage" (list "atenet" .) }}
         resources:
@@ -191,6 +196,9 @@ spec:
         - --actor-identity-ca-file=/run/actor-id-ca-certs/ca.crt
         - --otlp-collector-address=
         - --envoy-admin-address=127.0.0.1:15000
+        # Serves the upstream client certificates egress rules select to the
+        # client_cert_sds cluster.
+        - --client-cert-sds-uds-path=/var/run/client-cert-sds/sds.sock
         {{- $providers := include "substrate.credentialProviderList" . | fromJsonArray }}
         {{- range $providers }}
         - {{ printf "--credential-provider-name=%s" .name | quote }}
@@ -201,6 +209,9 @@ spec:
         - --credential-provider-ca-file=/run/servicedns.podcert.ate.dev/trust-bundle.pem
         - --credential-provider-client-cert=/run/podidentity.podcert.ate.dev/credential-bundle.pem
         {{- end }}
+        # Extra roots trusted for RFC 8693 token exchange endpoints, projected
+        # from the optional atenet-token-exchange-ca ClusterTrustBundle below.
+        - --token-exchange-ca-file=/run/token-exchange-ca/ca.crt
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
@@ -237,6 +248,11 @@ spec:
           readOnly: true
         - name: drain-signal
           mountPath: /var/run/atenet
+        - name: token-exchange-ca
+          mountPath: /run/token-exchange-ca
+          readOnly: true
+        - name: client-cert-sds
+          mountPath: /var/run/client-cert-sds
       volumes:
       - name: config
         configMap:
@@ -255,6 +271,8 @@ spec:
       - name: drain-signal
         emptyDir: {}
       - name: sdsmint-sock
+        emptyDir: {}
+      - name: client-cert-sds
         emptyDir: {}
       - name: servicedns
         projected:
@@ -293,6 +311,13 @@ spec:
               items:
               - key: pool
                 path: mitm-pool.json
+      - name: token-exchange-ca
+        projected:
+          sources:
+          - clusterTrustBundle:
+              name: atenet-token-exchange-ca
+              optional: true
+              path: ca.crt
 ---
 apiVersion: v1
 kind: Service

@@ -20,8 +20,9 @@ kind: ServiceAccount
 metadata:
   name: {{ include "substrate.fullname" (list "atenet-router" .) }}
   namespace: {{ .Release.Namespace }}
-  labels:
-    app: atenet-router
+  {{- with include "substrate.serviceAccountMetadata" (list "atenetRouter" (dict "app" "atenet-router") .) }}
+  {{- . | trim | nindent 2 }}
+  {{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
