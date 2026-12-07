@@ -333,16 +333,17 @@ backend setup also runs there.
 
 ### 3. Create a pool of 10 GiB volumes
 
-Each volume is the pool's `defaultVolumeQuotaMib`, so the coding scenarios
-need their own pool. Create it as in the
+The coding scenarios use 10 GiB volumes from a pool of their own, as the
+reference results did. Create it as in the
 [Filestore setup](manifests/backends/filestore/README.md#2-create-a-volume-pool)
-with `defaultVolumeQuotaMib` set to 10240, then its StorageClass:
+with `defaultVolumeQuotaMib` set to 10240, then its ExternalVolumeClass:
 
 ```bash
 export CODING_POOL=<coding-volume-pool-name>
-export CODING_STORAGE_CLASS=storage-bench-coding
-POOL="${CODING_POOL}" STORAGE_CLASS="${CODING_STORAGE_CLASS}" \
-  envsubst < benchmarking/storage/manifests/backends/filestore/storage_class.yaml | kubectl apply -f -
+export CODING_VOLUME_CLASS=storage-bench-coding
+POOL="${CODING_POOL}" EXTERNAL_VOLUME_CLASS="${CODING_VOLUME_CLASS}" \
+  envsubst < benchmarking/storage/manifests/backends/filestore/external_volume_class.yaml \
+  | kubectl ate --preview create external-volume-class -f -
 ```
 
 The reference results used one regional 4 TiB instance with up to 100
@@ -395,7 +396,7 @@ idle and resumes, and `git status` runs on the remounted volume.
 | Worker node | One `c3-standard-44` with one worker, from [coding setup](#coding-scenario-setup) |
 | Actors | 1, then 10 at once |
 | Actor resources | 3 vCPU, 8 GiB memory |
-| Volume | 10 GiB from `${CODING_STORAGE_CLASS}` |
+| Volume | 10 GiB from `${CODING_VOLUME_CLASS}` |
 | Repository | One commit of the Linux tree from the git mirror, served over dumb HTTP |
 | Steps | [build.steps](scenarios/build.steps): `git clone`, `make defconfig` and `make -j3`, edit and commit 10 files, `make -j3` again |
 | Git setting | `checkout.workers=20` (`CHECKOUT_WORKERS`) |
@@ -435,8 +436,8 @@ resume times barely change.
 
 Environment: Substrate at `94e0a26a` with `7be78c4c` applied, gVisor
 `release-20261102.0`, one `c3-standard-44` worker node in `us-west1-c`, and a
-Filestore pool of one regional 4 TiB instance with the StorageClass options
-and read ahead from scenario 1.
+Filestore pool of one regional 4 TiB instance with the mount options and read
+ahead from scenario 1.
 
 ## Troubleshooting
 
@@ -489,7 +490,7 @@ go run ./benchmarking/storage/cmd/wakestorm -phase delete -prefix density
 kubectl ate --preview delete actor-template coding-build -a benchmark-workloads
 kubectl delete -f benchmarking/storage/manifests/git-mirror/git-mirror.yaml
 kubectl delete configmap git-mirror-scripts -n benchmarking
-kubectl delete storageclass "${CODING_STORAGE_CLASS}"
+kubectl ate delete external-volume-class "${CODING_VOLUME_CLASS}"
 gcloud container node-pools delete coding --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT_ID}" --quiet
 kubectl ate delete atespace benchmark
 kubectl delete pod wakestorm-runner -n benchmarking

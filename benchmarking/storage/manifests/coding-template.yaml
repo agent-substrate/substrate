@@ -13,10 +13,9 @@
 # limitations under the License.
 
 # ActorTemplate for the coding scenarios. Fill it in with envsubst:
-#   TEMPLATE_NAME, CODING_IMAGE, CODING_STORAGE_CLASS,
+#   TEMPLATE_NAME, CODING_IMAGE, CODING_VOLUME_CLASS,
 #   ACTOR_CPU_MILLICORES, ACTOR_MEMORY_BYTES.
-# A Filestore volume pool gives every volume the pool's size, whatever
-# capacityBytes says.
+# capacityBytes matches the coding pool's defaultVolumeQuotaMib.
 metadata:
   atespace: benchmark-workloads
   name: ${TEMPLATE_NAME}
@@ -28,7 +27,8 @@ volumes:
   external:
     template:
       capacityBytes: 10737418240 # 10Gi
-      storageClassName: ${CODING_STORAGE_CLASS}
+      externalVolumeClass:
+        name: ${CODING_VOLUME_CLASS}
 containers:
 - name: coding
   image: ${CODING_IMAGE}
