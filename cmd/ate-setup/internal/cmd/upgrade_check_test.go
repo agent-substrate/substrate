@@ -100,6 +100,68 @@ func TestUpgradeCheckParsesCredentialProvidersOnlyAfterAtenet(t *testing.T) {
 	}
 }
 
+func TestParseWorkerPool(t *testing.T) {
+	for _, test := range []struct {
+		value         string
+		wantNamespace string
+		wantName      string
+		wantErr       bool
+	}{
+		{value: "actors/pool-a", wantNamespace: "actors", wantName: "pool-a"},
+		{value: "pool-a", wantErr: true},
+		{value: "/pool-a", wantErr: true},
+		{value: "actors/", wantErr: true},
+		{value: "actors/pool-a/extra", wantErr: true},
+	} {
+		t.Run(test.value, func(t *testing.T) {
+			namespace, name, err := parseWorkerPool(test.value)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("error = %v, want error %t", err, test.wantErr)
+			}
+			if namespace != test.wantNamespace || name != test.wantName {
+				t.Errorf("pool = %q/%q, want %q/%q", namespace, name, test.wantNamespace, test.wantName)
+			}
+		})
+	}
+}
+
+func TestUpgradeCheckWorkerImageFlags(t *testing.T) {
+	resetCommandFlags(t, upgradeCheckCmd.Flags())
+	previousFrom, previousStep := upgradeFromConfig, upgradeCheckStep
+	previousPool, previousImage := upgradeWorkerPool, upgradeWorkerImage
+	upgradeFromConfig = "old.yaml"
+	t.Cleanup(func() {
+		upgradeFromConfig, upgradeCheckStep = previousFrom, previousStep
+		upgradeWorkerPool, upgradeWorkerImage = previousPool, previousImage
+	})
+
+	for _, test := range []struct {
+		name    string
+		step    string
+		pool    string
+		image   string
+		wantErr string
+	}{
+		{name: "no image check", step: "worker-pools"},
+		{name: "worker image", step: "worker-pools", pool: "actors/pool-a", image: "worker@sha256:digest"},
+		{name: "image without pool", step: "worker-pools", image: "worker@sha256:digest", wantErr: "must be set together"},
+		{name: "pool without image", step: "worker-pools", pool: "actors/pool-a", wantErr: "must be set together"},
+		{name: "wrong step", step: "apiserver", pool: "actors/pool-a", image: "worker@sha256:digest", wantErr: "require --step worker-pools"},
+		{name: "bad pool", step: "worker-pools", pool: "pool-a", image: "worker@sha256:digest", wantErr: "want namespace/name"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			upgradeCheckStep, upgradeWorkerPool, upgradeWorkerImage = test.step, test.pool, test.image
+			err := upgradeCheckCmd.Args(upgradeCheckCmd, nil)
+			if test.wantErr == "" && err != nil {
+				t.Fatal(err)
+			}
+			if test.wantErr != "" && (err == nil || !strings.Contains(err.Error(), test.wantErr)) {
+				t.Errorf("error = %v, want text %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
 func runUpgradeCheckCommand(t *testing.T, oldPath, newPath string) (upgradecheck.Result, string, error) {
 	t.Helper()
 
@@ -139,14 +201,20 @@ func TestUpgradeCheckOutputFormatsReportTheSameDecision(t *testing.T) {
 		Target:                      upgradecheck.Endpoint{Context: "prod", Outcome: "succeeded", Release: "v1.4.0"},
 		TargetRecordedSourceRelease: "v1.2.3",
 		SelectedContext:             "prod",
-		Reasons:                     []string{"upgrade skips a minor release"},
+		Cluster: &upgradecheck.Cluster{
+			RequestedStep: upgradecheck.StepWorkerPools,
+			WorkerImage: &upgradecheck.WorkerImage{
+				WorkerPool: "actors/pool-a", SandboxClass: "gvisor", Image: "worker@sha256:bad", State: "invalid",
+			},
+		},
+		Reasons: []string{"upgrade skips a minor release"},
 	}
 
 	var human bytes.Buffer
 	if err := renderUpgradeCheck(&human, result, upgradeCheckOutputHuman); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(human.String(), "Decision: blocked") || !strings.Contains(human.String(), result.Reasons[0]) {
+	if !strings.Contains(human.String(), "Decision: blocked") || !strings.Contains(human.String(), result.Reasons[0]) || !strings.Contains(human.String(), "state invalid") {
 		t.Errorf("human output = %q", human.String())
 	}
 
@@ -160,6 +228,9 @@ func TestUpgradeCheckOutputFormatsReportTheSameDecision(t *testing.T) {
 	}
 	if decoded.Decision != result.Decision {
 		t.Errorf("JSON decision = %q, want %q", decoded.Decision, result.Decision)
+	}
+	if decoded.Cluster == nil || decoded.Cluster.WorkerImage == nil || decoded.Cluster.WorkerImage.State != "invalid" {
+		t.Errorf("JSON worker image = %#v, want invalid", decoded.Cluster)
 	}
 }
 

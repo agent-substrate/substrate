@@ -89,6 +89,65 @@ func TestCheckCluster(t *testing.T) {
 	}
 }
 
+func TestValidateWorkerImage(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("a", 64)
+	tests := []struct {
+		name    string
+		class   string
+		image   string
+		wantErr string
+	}{
+		{name: "gvisor", class: "gvisor", image: "registry.example/substrate/ateworker-gvisor:v1.3.0@" + digest},
+		{name: "microvm", class: "microvm", image: "registry.example/substrate/ateworker-microvm@" + digest},
+		{name: "tag only", class: "gvisor", image: "registry.example/substrate/ateworker-gvisor:v1.3.0", wantErr: "not pinned"},
+		{name: "short digest", class: "gvisor", image: "registry.example/substrate/ateworker-gvisor@sha256:abcd", wantErr: "not pinned"},
+		{name: "wrong worker", class: "microvm", image: "registry.example/substrate/ateworker-gvisor@" + digest, wantErr: "requires ateworker-microvm"},
+		{name: "unknown class", class: "kata", image: "registry.example/substrate/ateworker-kata@" + digest, wantErr: "not supported"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := validateWorkerImage(test.class, test.image)
+			if test.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != digest {
+					t.Errorf("digest = %q, want %q", got, digest)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), test.wantErr) {
+				t.Errorf("error = %v, want text %q", err, test.wantErr)
+			}
+		})
+	}
+}
+
+func TestObserveWorkerImage(t *testing.T) {
+	digest := "sha256:" + strings.Repeat("b", 64)
+	dynamic := fake.NewSimpleDynamicClient(runtime.NewScheme(), workerPool("actors", "pool-a", targetImage("ateworker-gvisor")))
+	cluster := Cluster{RequestedStep: StepWorkerPools}
+	ObserveWorkerImage(t.Context(), dynamic, "actors", "pool-a", "registry.example/substrate/ateworker-gvisor:v1.3.0@"+digest, &cluster)
+
+	result := CheckCluster(validRecordResult(), cluster)
+	if result.Decision != Ready {
+		t.Fatalf("result = %#v, want ready", result)
+	}
+	if cluster.WorkerImage == nil || cluster.WorkerImage.State != "valid" || cluster.WorkerImage.Digest != digest {
+		t.Errorf("WorkerImage = %#v, want valid with digest %s", cluster.WorkerImage, digest)
+	}
+}
+
+func TestObserveWorkerImageNeedsThePool(t *testing.T) {
+	cluster := Cluster{RequestedStep: StepWorkerPools}
+	ObserveWorkerImage(t.Context(), fake.NewSimpleDynamicClient(runtime.NewScheme()), "actors", "missing", "image", &cluster)
+
+	result := CheckCluster(validRecordResult(), cluster)
+	if result.Decision != Unknown || !strings.Contains(strings.Join(result.MissingEvidence, "\n"), "WorkerPool actors/missing") {
+		t.Errorf("result = %#v, want unknown WorkerPool", result)
+	}
+}
+
 func TestObserveClusterChecksTheRequestedStepsPrerequisites(t *testing.T) {
 	opts := ClusterOptions{
 		Step:                    StepAPIServer,
@@ -315,7 +374,10 @@ func workerPool(namespace, name, image string) *unstructured.Unstructured {
 		"apiVersion": "ate.dev/v1",
 		"kind":       "WorkerPool",
 		"metadata":   map[string]any{"namespace": namespace, "name": name},
-		"spec":       map[string]any{"workerImage": image},
+		"spec": map[string]any{
+			"workerImage":    image,
+			"sandboxClasses": []any{map[string]any{"name": "gvisor"}},
+		},
 	}}
 }
 

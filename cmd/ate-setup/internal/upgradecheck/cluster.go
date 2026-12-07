@@ -18,9 +18,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 
+	"github.com/google/go-containerregistry/pkg/name"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -31,6 +33,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kube"
+	"go.ate.dev/substrate/pkg/sandboxclass"
 )
 
 // Step is one manual step in the upgrade runbook.
@@ -101,10 +104,22 @@ type Workload struct {
 
 // Cluster is the live evidence used for a requested runbook step.
 type Cluster struct {
-	RequestedStep   Step       `json:"requestedStep"`
-	Prerequisites   []Workload `json:"prerequisites,omitempty"`
-	Blockers        []string   `json:"blockers,omitempty"`
-	MissingEvidence []string   `json:"missingEvidence,omitempty"`
+	RequestedStep   Step         `json:"requestedStep"`
+	Prerequisites   []Workload   `json:"prerequisites,omitempty"`
+	WorkerImage     *WorkerImage `json:"workerImage,omitempty"`
+	Blockers        []string     `json:"blockers,omitempty"`
+	MissingEvidence []string     `json:"missingEvidence,omitempty"`
+}
+
+// WorkerImage is the proposed image and the WorkerPool sandbox class it must
+// implement.
+type WorkerImage struct {
+	WorkerPool   string `json:"workerPool"`
+	SandboxClass string `json:"sandboxClass,omitempty"`
+	Image        string `json:"image"`
+	Digest       string `json:"digest,omitempty"`
+	State        string `json:"state"`
+	Detail       string `json:"detail,omitempty"`
 }
 
 // ClusterOptions selects the workloads and release references to inspect.
@@ -174,6 +189,60 @@ func ObserveCluster(ctx context.Context, typed kubernetes.Interface, dyn dynamic
 		observeAbsentDeployment(ctx, typed, opts.Namespace, "k8s-credential-provider", &cluster)
 	}
 	return cluster
+}
+
+// ObserveWorkerImage checks a proposed image against one live WorkerPool.
+func ObserveWorkerImage(ctx context.Context, dyn dynamic.Interface, namespace, poolName, image string, cluster *Cluster) {
+	evidence := &WorkerImage{WorkerPool: namespace + "/" + poolName, Image: image, State: "unknown"}
+	cluster.WorkerImage = evidence
+	pool, err := dyn.Resource(schema.GroupVersionResource{Group: "ate.dev", Version: "v1", Resource: "workerpools"}).Namespace(namespace).Get(ctx, poolName, metav1.GetOptions{})
+	if err != nil {
+		evidence.Detail = observationError(err)
+		cluster.MissingEvidence = append(cluster.MissingEvidence, "WorkerPool "+evidence.WorkerPool+": "+evidence.Detail)
+		return
+	}
+	classes, found, err := unstructured.NestedSlice(pool.Object, "spec", "sandboxClasses")
+	if err != nil || !found || len(classes) != 1 {
+		evidence.Detail = "sandbox class is not available"
+		cluster.MissingEvidence = append(cluster.MissingEvidence, "WorkerPool "+evidence.WorkerPool+" sandbox class")
+		return
+	}
+	class, ok := classes[0].(map[string]any)
+	if !ok {
+		evidence.Detail = "sandbox class is malformed"
+		cluster.MissingEvidence = append(cluster.MissingEvidence, "WorkerPool "+evidence.WorkerPool+" sandbox class")
+		return
+	}
+	evidence.SandboxClass, found, err = unstructured.NestedString(class, "name")
+	if err != nil || !found || evidence.SandboxClass == "" {
+		evidence.Detail = "sandbox class name is not available"
+		cluster.MissingEvidence = append(cluster.MissingEvidence, "WorkerPool "+evidence.WorkerPool+" sandbox class")
+		return
+	}
+	digest, err := validateWorkerImage(evidence.SandboxClass, image)
+	if err != nil {
+		evidence.State = "invalid"
+		evidence.Detail = err.Error()
+		cluster.Blockers = append(cluster.Blockers, "proposed worker image for "+evidence.WorkerPool+": "+err.Error())
+		return
+	}
+	evidence.Digest = digest
+	evidence.State = "valid"
+}
+
+func validateWorkerImage(class, image string) (string, error) {
+	if !sandboxclass.Valid(class) {
+		return "", fmt.Errorf("sandbox class %q is not supported", class)
+	}
+	digest, err := name.NewDigest(image)
+	if err != nil {
+		return "", fmt.Errorf("%q is not pinned by a valid sha256 digest: %w", image, err)
+	}
+	wantName := "ateworker-" + class
+	if got := path.Base(digest.Context().RepositoryStr()); got != wantName {
+		return "", fmt.Errorf("image %q is %s, but sandbox class %s requires %s", image, got, class, wantName)
+	}
+	return digest.DigestStr(), nil
 }
 
 func observeTrustBundles(ctx context.Context, typed kubernetes.Interface, names []string, cluster *Cluster) {

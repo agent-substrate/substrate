@@ -108,7 +108,7 @@ that already names a manifest is used as written, and is not looked up.
 
 ## Upgrade
 
-- `upgrade check --from-config OLD --config NEW --step STEP [-o human|json]`
+- `upgrade check --from-config OLD --config NEW --step STEP [--worker-pool NAMESPACE/NAME --worker-image IMAGE] [-o human|json]`
 
 `upgrade check` reads the unchanged installation record in `OLD`, the target
 configuration in `NEW`, and the selected kubeconfig context. It checks that
@@ -123,6 +123,12 @@ rollout status, and WorkerPool pause state without changing the cluster.
 `ate-controller`, `atenet`, `sandboxconfig`, or `ate-system`. An image without
 the configured release tag is `unknown`; the check does not infer a release
 from its digest.
+
+For `--step worker-pools`, pass `--worker-pool` and `--worker-image` together
+to check one proposed WorkerPool edit. The image must be named
+`ateworker-gvisor` or `ateworker-microvm` for the pool's sandbox class and must
+carry a valid `sha256` digest. The check reads the WorkerPool but does not edit
+it.
 
 The decision is `ready`, `blocked`, or `unknown`. `ready` exits successfully;
 the other decisions produce their evidence and exit nonzero. `-o json` emits

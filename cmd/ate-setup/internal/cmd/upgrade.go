@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -36,6 +37,8 @@ var (
 	upgradeFromConfig  string
 	upgradeCheckOutput = upgradeCheckOutputHuman
 	upgradeCheckStep   string
+	upgradeWorkerPool  string
+	upgradeWorkerImage string
 )
 
 var upgradeCmd = &cobra.Command{
@@ -65,8 +68,20 @@ changes.`,
 		if upgradeCheckStep == "" {
 			return fmt.Errorf("--step is required")
 		}
-		if _, err := upgradecheck.ParseStep(upgradeCheckStep); err != nil {
+		step, err := upgradecheck.ParseStep(upgradeCheckStep)
+		if err != nil {
 			return err
+		}
+		if (upgradeWorkerPool == "") != (upgradeWorkerImage == "") {
+			return fmt.Errorf("--worker-pool and --worker-image must be set together")
+		}
+		if upgradeWorkerPool != "" {
+			if step != upgradecheck.StepWorkerPools {
+				return fmt.Errorf("--worker-pool and --worker-image require --step worker-pools")
+			}
+			if _, _, err := parseWorkerPool(upgradeWorkerPool); err != nil {
+				return err
+			}
 		}
 		switch upgradeCheckOutput {
 		case upgradeCheckOutputHuman, upgradeCheckOutputJSON:
@@ -126,6 +141,10 @@ changes.`,
 								SkipAtenetEgress:         env.Cfg.NoAtenetEgress,
 								UseK8sCredentialProvider: useK8sProvider,
 							})
+							if upgradeWorkerImage != "" {
+								namespace, poolName, _ := parseWorkerPool(upgradeWorkerPool)
+								upgradecheck.ObserveWorkerImage(cmd.Context(), client.Dynamic, namespace, poolName, upgradeWorkerImage, &cluster)
+							}
 						}
 					}
 				}
@@ -140,6 +159,14 @@ changes.`,
 		}
 		return nil
 	},
+}
+
+func parseWorkerPool(value string) (string, string, error) {
+	namespace, name, found := strings.Cut(value, "/")
+	if !found || namespace == "" || name == "" || strings.ContainsRune(name, '/') {
+		return "", "", fmt.Errorf("invalid --worker-pool %q (want namespace/name)", value)
+	}
+	return namespace, name, nil
 }
 
 func upgradeCheckUsesK8sCredentialProvider(cfg *config.Config, step upgradecheck.Step) (bool, error) {
@@ -196,6 +223,24 @@ func renderUpgradeCheck(w io.Writer, result upgradecheck.Result, output string) 
 				return err
 			}
 		}
+		if image := result.Cluster.WorkerImage; image != nil {
+			if _, err := fmt.Fprintf(w, "Proposed worker image: pool %s, class %s, state %s, image %s", image.WorkerPool, image.SandboxClass, image.State, image.Image); err != nil {
+				return err
+			}
+			if image.Digest != "" {
+				if _, err := fmt.Fprintf(w, ", digest %s", image.Digest); err != nil {
+					return err
+				}
+			}
+			if image.Detail != "" {
+				if _, err := fmt.Fprintf(w, ", %s", image.Detail); err != nil {
+					return err
+				}
+			}
+			if _, err := fmt.Fprintln(w); err != nil {
+				return err
+			}
+		}
 	}
 	if result.NextStep != "" {
 		if _, err := fmt.Fprintf(w, "Next step: %s\n", result.NextStep); err != nil {
@@ -230,5 +275,7 @@ func init() {
 	upgradeCmd.AddCommand(upgradeCheckCmd)
 	upgradeCheckCmd.Flags().StringVar(&upgradeFromConfig, "from-config", "", "Path to the unchanged source installation record")
 	upgradeCheckCmd.Flags().StringVar(&upgradeCheckStep, "step", "", "Manual upgrade step to check")
+	upgradeCheckCmd.Flags().StringVar(&upgradeWorkerPool, "worker-pool", "", "WorkerPool to check as namespace/name")
+	upgradeCheckCmd.Flags().StringVar(&upgradeWorkerImage, "worker-image", "", "Proposed digest-pinned worker image")
 	upgradeCheckCmd.Flags().StringVarP(&upgradeCheckOutput, "output", "o", upgradeCheckOutputHuman, "Output format: human or json")
 }

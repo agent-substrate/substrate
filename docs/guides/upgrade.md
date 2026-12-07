@@ -184,6 +184,22 @@ Then move the pools, starting with a small pool of each CLASS that you can affor
    ```
 
 3. Check that `echo "$NS/$WORKERPOOL $CLASS $NEW_IMAGE"` shows `ateworker-` plus the pool's CLASS and a full `@sha256:` digest. A bad image still removes the pool's first old worker.
+
+   Have `ate-setup` check the proposed image against the live pool before
+   patching it:
+
+   ```bash
+   go run ./cmd/ate-setup upgrade check \
+     --from-config ~/ate-upgrade/old.yaml \
+     --config ~/ate-upgrade/new.yaml \
+     --step worker-pools \
+     --worker-pool "$NS/$WORKERPOOL" \
+     --worker-image "$NEW_IMAGE"
+   ```
+
+   The check blocks an image for the other sandbox class or one without a
+   valid SHA256 digest. It reads the WorkerPool and makes no changes.
+
 4. Patch the worker pool and wait until ate-controller moves its Deployment to the new image:
 
    ```bash
