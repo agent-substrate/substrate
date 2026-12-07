@@ -1310,7 +1310,7 @@ func TestMintActorCertificate(t *testing.T) {
 
 	for _, extension := range leaf.Extensions {
 		if extension.Id.String() == "1.3.6.1.4.1.11129.2.12.2" {
-			t.Error("leaf contains the ActorIdentity extension")
+			t.Error("leaf contains the WorkerForActorIdentity extension")
 		}
 	}
 

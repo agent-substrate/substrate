@@ -58,7 +58,7 @@ Apply all areas that are touched. Most issues need one or two; a few need more.
 | `area/scheduling` | WorkerPool sizing, actor placement, HPA, resource allocation |
 | `area/observability` | Metrics, tracing, logging, OTLP, OTel SDK integration |
 | `area/security` | Auth, mTLS, RBAC, threat detection, credential management, PodCertificate |
-| `area/identity` | Actor identity, token issuance, JWT auth, ActorIdentity extension |
+| `area/identity` | Actor identity, token issuance, JWT auth, WorkerForActorIdentity extension |
 | `area/dev-infra` | CI/CD, GitHub Actions, presubmit checks, tooling, proto generation |
 | `area/tests` | Test coverage, flaky tests, test infrastructure (not a bug in production code) |
 | `area/cli` | `kubectl-ate` CLI plugin |

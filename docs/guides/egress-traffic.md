@@ -183,7 +183,7 @@ scoped to the `atunnel` purpose.
 
 The PEP MUST verify the certificate chain and lifetime against the Actor Identity
 CA, require the client authentication usage, and require exactly one valid
-`ActorIdentity` extension whose atespace, actor name, actor UID, and purpose are
+`WorkerForActorIdentity` extension whose atespace, actor name, actor UID, and purpose are
 present. The current extension OID is `1.3.6.1.4.1.11129.2.12.2`; it is allocated
 under Google's enterprise number and will change after the CNCF donation. The
 purpose MUST be `atunnel`, and the certificate's actor URI SAN MUST identify the

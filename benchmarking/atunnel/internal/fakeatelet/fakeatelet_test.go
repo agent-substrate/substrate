@@ -83,7 +83,7 @@ func TestMintThroughAtunnelsClient(t *testing.T) {
 	if _, err := cert.Leaf.Verify(x509.VerifyOptions{Roots: roots, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}}); err != nil {
 		t.Errorf("minted certificate does not verify: %v", err)
 	}
-	id, err := substratex509.ActorIdentityFromCertificate(cert.Leaf)
+	id, err := substratex509.WorkerForActorIdentityFromCertificate(cert.Leaf)
 	if err != nil || id == nil || id.ActorName != "actor-0" {
 		t.Errorf("minted certificate actor identity = %+v, %v", id, err)
 	}

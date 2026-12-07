@@ -102,8 +102,8 @@ func (s *Server) MintWorkerActorCertificate(ctx context.Context, req *ateapi.Min
 		IsCA:                  false,
 	}
 
-	err = substratex509.AddActorIdentityToCertificate(
-		&substratex509.ActorIdentity{
+	err = substratex509.AddWorkerForActorIdentityToCertificate(
+		&substratex509.WorkerForActorIdentity{
 			Atespace:  dbActor.GetMetadata().GetAtespace(),
 			ActorName: dbActor.GetMetadata().GetName(),
 			ActorUid:  dbActor.GetMetadata().GetUid(),

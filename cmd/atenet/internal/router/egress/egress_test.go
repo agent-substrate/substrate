@@ -146,12 +146,12 @@ func (ca *testCA) issueActorCertDER(t *testing.T, spiffeURI string, opts actorCe
 	return der
 }
 
-// withActorIdentity adds the ActorIdentity extension ateapi puts in a worker
+// withWorkerForActorIdentity adds the WorkerForActorIdentity extension ateapi puts in a worker
 // certificate.
-func withActorIdentity(t *testing.T, atespace, name, uid string) actorCertOptions {
+func withWorkerForActorIdentity(t *testing.T, atespace, name, uid string) actorCertOptions {
 	return actorCertOptions{mutate: func(c *x509.Certificate) {
-		if err := substratex509.AddActorIdentityToCertificate(&substratex509.ActorIdentity{Atespace: atespace, ActorName: name, ActorUid: uid}, c); err != nil {
-			t.Fatalf("adding the ActorIdentity extension: %v", err)
+		if err := substratex509.AddWorkerForActorIdentityToCertificate(&substratex509.WorkerForActorIdentity{Atespace: atespace, ActorName: name, ActorUid: uid}, c); err != nil {
+			t.Fatalf("adding the WorkerForActorIdentity extension: %v", err)
 		}
 	}}
 }
@@ -376,7 +376,7 @@ func TestHandleRequestHeadersAllowsVerifiedActor(t *testing.T) {
 }
 
 // The CONNECT answer carries the actor UID from the worker certificate's
-// ActorIdentity extension, for the MITM leg to mint a client certificate for.
+// WorkerForActorIdentity extension, for the MITM leg to mint a client certificate for.
 // A certificate without the extension still opens the tunnel.
 func TestConnectLegAnswersTheActorUID(t *testing.T) {
 	const workerID = "spiffe://substrate-actor.local/worker-for-actor/foo/bar"
@@ -386,7 +386,7 @@ func TestConnectLegAnswersTheActorUID(t *testing.T) {
 		opts actorCertOptions
 		want string
 	}{
-		{name: "certificate with the extension", opts: withActorIdentity(t, "foo", "bar", testEgressActorUID), want: testEgressActorUID},
+		{name: "certificate with the extension", opts: withWorkerForActorIdentity(t, "foo", "bar", testEgressActorUID), want: testEgressActorUID},
 		{name: "certificate without the extension", want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -616,9 +616,9 @@ func TestHandleRequestHeadersRejectsBadCertificates(t *testing.T) {
 			want: envoy_type.StatusCode_Forbidden,
 		},
 		{
-			name: "ActorIdentity extension names another actor",
+			name: "WorkerForActorIdentity extension names another actor",
 			xfcc: func(t *testing.T) string {
-				return xfccHeader(ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", withActorIdentity(t, "foo", "other-actor", testEgressActorUID)))
+				return xfccHeader(ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", withWorkerForActorIdentity(t, "foo", "other-actor", testEgressActorUID)))
 			},
 			want: envoy_type.StatusCode_Forbidden,
 		},
