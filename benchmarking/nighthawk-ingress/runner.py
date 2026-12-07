@@ -75,6 +75,11 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Unix seconds that name where the run is stored, shared by every run of one invocation. Default: now",
     )
+    p.add_argument(
+        "--status-configmap",
+        default=None,
+        help="If set, write status.json to this ConfigMap in the benchmarking namespace.",
+    )
     p.add_argument("--envoy-cpu", required=True, type=int, dest="envoy_cpu")
     p.add_argument("--actors", type=int, default=100)
     # Event loops and per-loop pools are sized so the client never binds
@@ -326,15 +331,14 @@ def main() -> None:
                 )
 
     converged = adaptive_exit == 0 and testing_stage_parsed
-    status_path.write_text(
-        json.dumps(
-            {
-                "adaptive_client_exit_code": adaptive_exit,
-                "converged": converged,
-                "actors_created": len(actor_names),
-            }
-        )
+    status_json = json.dumps(
+        {
+            "adaptive_client_exit_code": adaptive_exit,
+            "converged": converged,
+            "actors_created": len(actor_names),
+        }
     )
+    status_path.write_text(status_json)
 
     upload_failures = output_mod.upload_files(
         [
@@ -349,7 +353,24 @@ def main() -> None:
         prefix,
     )
 
-    sys.exit(0 if (converged and not upload_failures) else 1)
+    configmap_failed = False
+    if args.status_configmap:
+        try:
+            output_mod.write_status_configmap(args.status_configmap, status_json)
+            print(
+                f"Wrote status ConfigMap {output_mod.STATUS_CONFIGMAP_NAMESPACE}/{args.status_configmap}",
+                flush=True,
+            )
+        except Exception as e:
+            print(
+                f"Error: failed to write status ConfigMap "
+                f"{output_mod.STATUS_CONFIGMAP_NAMESPACE}/{args.status_configmap}: {e}",
+                file=sys.stderr,
+                flush=True,
+            )
+            configmap_failed = True
+
+    sys.exit(0 if (converged and not upload_failures and not configmap_failed) else 1)
 
 
 if __name__ == "__main__":

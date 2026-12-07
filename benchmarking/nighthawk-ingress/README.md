@@ -168,7 +168,7 @@ Start with `capacity.json`, drill into `stats.jsonl`:
 | `stats.jsonl` | one record per stage: Nighthawk's builtin metrics under `metric_nighthawk.builtin_*` keys (note: `achieved_rps` counts requests *sent*, errors included), status counts, latency percentiles, and the stage's `failed_thresholds` |
 | `results.json` | full session, 1:1 with Nighthawk's output |
 | `spec.textproto`, `output.textproto` | exact Nighthawk input/output, for reproducibility |
-| `status.json`, `logs.txt` | run metadata + process logs |
+| `status.json`, `logs.txt` | run metadata (also written to the `--status-configmap` ConfigMap in `benchmarking` when set) + process logs |
 
 ## Tuning
 

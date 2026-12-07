@@ -390,6 +390,50 @@ class RunnerNamespaceTest(unittest.TestCase):
                 for k, v in want.items():
                     self.assertEqual(ns["metadata"].get("labels", {}).get(k), v)
 
+    def test_status_configmap_flag_and_rbac_in_all_templates(self):
+        for name in (
+            "runner-job.yaml.tmpl",
+            "nighthawk-ingress-runner-job.yaml.tmpl",
+            "nighthawk-egress-runner-job.yaml.tmpl",
+        ):
+            with self.subTest(template=name):
+                docs = [
+                    d
+                    for d in yaml.safe_load_all(open(os.path.join(self.HERE, "manifests", name)).read())
+                    if d
+                ]
+                job = next(d for d in docs if d["kind"] == "Job")
+                args = job["spec"]["template"]["spec"]["containers"][0]["args"]
+                self.assertIn("--status-configmap", args)
+                idx = args.index("--status-configmap")
+                self.assertEqual(args[idx + 1], "${JOB_NAME}")
+
+                roles = [
+                    d for d in docs if d["kind"] == "Role" and d["metadata"]["name"] == "benchmark-runner-status"
+                ]
+                self.assertEqual(len(roles), 1)
+                self.assertEqual(roles[0]["metadata"]["namespace"], "benchmarking")
+                self.assertEqual(
+                    roles[0]["rules"],
+                    [{"apiGroups": [""], "resources": ["configmaps"], "verbs": ["create"]}],
+                )
+
+                bindings = [
+                    d
+                    for d in docs
+                    if d["kind"] == "RoleBinding" and d["metadata"]["name"] == "benchmark-runner-status"
+                ]
+                self.assertEqual(len(bindings), 1)
+                self.assertEqual(bindings[0]["metadata"]["namespace"], "benchmarking")
+                self.assertEqual(
+                    bindings[0]["roleRef"],
+                    {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "benchmark-runner-status"},
+                )
+                self.assertEqual(
+                    bindings[0]["subjects"],
+                    [{"kind": "ServiceAccount", "name": "benchmark-runner", "namespace": "benchmarking"}],
+                )
+
 
 class NighthawkEgressTest(unittest.TestCase):
     def _entry(self, **overrides):
@@ -677,7 +721,7 @@ class NighthawkEgressTest(unittest.TestCase):
                     mock.patch("orchestrator.sweep_all_workloads", return_value=[]),
                     mock.patch("orchestrator.deploy_substrate"),
                     mock.patch("orchestrator.teardown_substrate"),
-                    mock.patch("orchestrator.run_test", return_value=("complete", None)),
+                    mock.patch("orchestrator.run_test", return_value=("complete", {})),
                     mock.patch("workloads.deploy_sh.install") as deploy_workloads,
                     mock.patch.object(ttype, "build_image", return_value="img"),
                     mock.patch.object(ttype, "pre_test"),
@@ -1085,7 +1129,7 @@ class TeardownFailureTest(unittest.TestCase):
                 mock.patch("orchestrator.sweep_all_workloads", side_effect=sweeps, return_value=[]),
                 mock.patch("orchestrator.deploy_substrate"),
                 mock.patch("orchestrator.teardown_substrate"),
-                mock.patch("orchestrator.run_test", return_value=("complete", None)) as run_test,
+                mock.patch("orchestrator.run_test", return_value=("complete", {})) as run_test,
                 mock.patch("orchestrator.write_junit_xml") as junit,
                 mock.patch("workloads.deploy_sh.install"),
                 mock.patch.object(nighthawk_ingress, "build_image", return_value="img"),
@@ -1185,7 +1229,7 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
                 mock.patch("orchestrator.deploy_substrate"),
                 mock.patch("orchestrator.teardown_test_workloads", order.teardown_test_workloads),
                 mock.patch("orchestrator.teardown_substrate", order.teardown_substrate),
-                mock.patch("orchestrator.run_test", return_value=(run_status, None)),
+                mock.patch("orchestrator.run_test", return_value=(run_status, {})),
                 mock.patch("orchestrator.write_junit_xml") as junit,
                 mock.patch("workloads.deploy_sh.install"),
                 mock.patch.object(ttype, "build_image", return_value="img"),
@@ -1226,13 +1270,15 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
 
 
 class AlertingIntegrationTest(unittest.TestCase):
-    def test_run_test_reads_and_deletes_configmap_for_locust_only(self):
+    def test_run_test_reads_and_deletes_configmap_for_all_types(self):
         fake = mock.Mock(job_tmpl=mock.Mock(return_value="t"), job_subs=mock.Mock(return_value={}))
         locust_test = {"name": "n", "type": "locust", "duration": "1m", "flags": []}
         events: list[str] = []
 
         def fake_read_cm(name):
             events.append(f"read_cm:{name}")
+            if name == "job-3":
+                return {"converged": True}
             return {"locust_exit_code": 0, "stats_generated": True, "alerts": []}
 
         def fake_run_no_check(cmd):
@@ -1273,7 +1319,7 @@ class AlertingIntegrationTest(unittest.TestCase):
             orchestrator.run_test(locust_test, "img", "dest", "abcdef0", 1700000000)
         self.assertEqual(events, ["wait_idle", "sweep_cm", "del_job:job-2", "del_cm:job-2"])
 
-        # Non-locust test types skip ConfigMap sweep, reads, and deletes.
+        # Non-locust test types also run ConfigMap sweep, reads, and deletes.
         events.clear()
         nh_test = {"name": "nh", "type": "nighthawk-ingress", "duration": "1m"}
         with mock.patch.dict(orchestrator.TYPES, {"nighthawk-ingress": fake}), \
@@ -1284,11 +1330,10 @@ class AlertingIntegrationTest(unittest.TestCase):
              mock.patch.object(orchestrator.subprocess, "run"), \
              mock.patch.object(orchestrator, "wait_for_job", return_value="complete"), \
              mock.patch.object(orchestrator, "run_no_check", side_effect=fake_run_no_check), \
-             mock.patch.object(orchestrator, "read_status_configmap") as read_cm:
+             mock.patch.object(orchestrator, "read_status_configmap", side_effect=fake_read_cm):
             status, data = orchestrator.run_test(nh_test, "img", "dest", "abcdef0", 1700000000)
-        self.assertEqual((status, data), ("complete", None))
-        read_cm.assert_not_called()
-        self.assertEqual(events, ["wait_idle", "del_job:job-3"])
+        self.assertEqual((status, data), ("complete", {"converged": True}))
+        self.assertEqual(events, ["wait_idle", "sweep_cm", "read_cm:job-3", "del_job:job-3", "del_cm:job-3"])
 
     def _run_main(
         self,
@@ -1360,14 +1405,17 @@ class AlertingIntegrationTest(unittest.TestCase):
                 mock.patch("orchestrator.teardown_substrate", side_effect=lambda *_: order.append("teardown_sub")),
                 mock.patch("orchestrator.run_test", **run_test_kwargs),
                 mock.patch("orchestrator.dispatch_alerts", side_effect=tracked_dispatch),
-                mock.patch.object(locust, "check_workloads"),
-                mock.patch.object(locust, "build_image", return_value="img"),
-                mock.patch.object(locust, "pre_test"),
-                mock.patch.object(locust, "workloads"),
-                mock.patch.object(locust, "uninstall_workloads"),
+                contextlib.ExitStack() as stack,
                 contextlib.redirect_stdout(out),
                 self.assertRaises(SystemExit) as exit_,
             ):
+                for tt in {orchestrator.test_type(e) for e in entries}:
+                    tmod = orchestrator.TYPES[tt]
+                    stack.enter_context(mock.patch.object(tmod, "check_workloads"))
+                    stack.enter_context(mock.patch.object(tmod, "build_image", return_value="img"))
+                    stack.enter_context(mock.patch.object(tmod, "pre_test"))
+                    stack.enter_context(mock.patch.object(tmod, "workloads"))
+                    stack.enter_context(mock.patch.object(tmod, "uninstall_workloads"))
                 orchestrator.main()
             xml_text = Path(junit_path).read_text() if Path(junit_path).exists() else ""
         return exit_.exception.code, xml_text, order, out.getvalue()
@@ -1418,6 +1466,27 @@ class AlertingIntegrationTest(unittest.TestCase):
         self.assertEqual(code, 1)
         failure = ET.fromstring(xml_text).find("./testcase/failure")
         self.assertIn("results ConfigMap", failure.attrib["message"])
+
+    def test_main_non_locust_status_configmap_missing_and_present_without_alerts(self):
+        nh_entries = [{
+            "name": "ingress_2cpu",
+            "type": "nighthawk-ingress",
+            "targetCluster": "dev",
+            "duration": "30m",
+            "workerCount": 10,
+            "nighthawk-ingress": {"envoyCpu": 2},
+        }]
+        code, xml_text, _, out = self._run_main(None, entries=nh_entries)
+        self.assertEqual(code, 1)
+        self.assertIn("ingress_2cpu: missing-status", out)
+        failure = ET.fromstring(xml_text).find("./testcase/failure")
+        self.assertIsNotNone(failure)
+        self.assertIn("results ConfigMap", failure.attrib["message"])
+
+        code, xml_text, _, out = self._run_main({"converged": True}, entries=nh_entries)
+        self.assertEqual(code, 0)
+        self.assertIn("ingress_2cpu: complete", out)
+        self.assertIsNone(ET.fromstring(xml_text).find("./testcase/failure"))
 
     def test_log_alert_validation_warnings_logs_without_raising(self):
         tests = [{
@@ -1587,6 +1656,14 @@ class AlertingIntegrationTest(unittest.TestCase):
                     "Evaluation error: config: bad cel",
                     ET.fromstring(xml_text).find("./testcase/failure").attrib["message"],
                 )
+
+        # Malformed conditions containers fail closed as matching.
+        self.assertTrue(
+            orchestrator.has_matching_alert(
+                {"name": "t1", "evaluations": [{"name": "ev", "conditions": {"c1": {"alerts": []}}}]},
+                "Nightly",
+            )
+        )
 
 if __name__ == "__main__":
     unittest.main()

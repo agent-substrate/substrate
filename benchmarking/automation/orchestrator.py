@@ -30,13 +30,14 @@ contract). The flow, with the type hooks marked:
      b. Sweep leftovers, deploy substrate, let the type shape the
         cluster [hook: pre_test], install the test's workloads
         [hook: workloads].
-     c. Render the type's Job template [hooks: job_tmpl, job_subs],
-        submit it, wait, tail logs, delete the Job.
+     c. Sweep leftover runner ConfigMaps, render the type's Job template
+        [hooks: job_tmpl, job_subs], submit it, wait, tail logs, read
+        status.json from the Job's ConfigMap, and delete the Job and ConfigMap.
      d. Uninstall the test's workloads [hook: uninstall_workloads], then
         tear substrate + workloads down again [hook:
-        teardown_workloads] so tests don't pollute each other, then drop
-        the copied env file so the next test can't inherit this one's
-        cluster.
+        teardown_workloads] so tests don't pollute each other, dispatch
+        matching alerts from status.json, and drop the copied env file so the
+        next test can't inherit this one's cluster.
   4. Exit non-zero if any test didn't complete.
 """
 
@@ -531,10 +532,16 @@ def validate_and_normalize_tests(tests: list[dict[str, Any]]) -> None:
 def _iter_alerts(test: dict[str, Any]) -> Iterable[Any]:
     for ev in test.get("evaluations") or []:
         conditions = ev.get("conditions")
+        if conditions is None:
+            continue
         if not isinstance(conditions, list):
+            yield conditions
             continue
         for cond in conditions:
-            if not isinstance(cond, dict) or "alerts" not in cond:
+            if not isinstance(cond, dict):
+                yield cond
+                continue
+            if "alerts" not in cond:
                 continue
             alerts = cond["alerts"]
             if isinstance(alerts, list):
@@ -544,7 +551,7 @@ def _iter_alerts(test: dict[str, Any]) -> Iterable[Any]:
 
 
 def has_matching_alert(test: dict[str, Any], run_context: str | None) -> bool:
-    """Return whether any alert in test's evaluations matches run_context."""
+    """Return whether any alert in test's evaluations matches run_context; malformed entries count as matching."""
     for alert in _iter_alerts(test):
         if not isinstance(alert, dict):
             return True
@@ -653,7 +660,7 @@ def teardown_test_workloads(test_types: Iterable[str]) -> list[str]:
 
 
 def read_status_configmap(name: str) -> dict[str, Any] | None:
-    """Read status.json from ConfigMap name in NAMESPACE, or None if absent/unreadable."""
+    """Read status.json from ConfigMap name in NAMESPACE, or None if absent or not a JSON object; raises json.JSONDecodeError on invalid JSON."""
     r = subprocess.run(
         ["kubectl", "get", "configmap", name, "-n", NAMESPACE, "-o", "json"],
         capture_output=True,
@@ -711,19 +718,18 @@ def run_test(
         flags += ["--test-entry", json.dumps(test)]
     manifest = render_template(tmpl, subs, flags)
     wait_for_no_active_runners()
-    if test_type(test) == "locust":
-        run_no_check(
-            [
-                "kubectl",
-                "delete",
-                "configmap",
-                "-n",
-                NAMESPACE,
-                "-l",
-                "app=substrate-benchmark-runner",
-                "--ignore-not-found",
-            ]
-        )
+    run_no_check(
+        [
+            "kubectl",
+            "delete",
+            "configmap",
+            "-n",
+            NAMESPACE,
+            "-l",
+            "app=substrate-benchmark-runner",
+            "--ignore-not-found",
+        ]
+    )
     print(f"Submitting Job {job}", flush=True)
     subprocess.run(
         ["kubectl", "apply", "-f", "-"], input=manifest, text=True, check=True
@@ -736,22 +742,20 @@ def run_test(
         run_no_check(
             ["kubectl", "logs", f"job/{job}", "-n", NAMESPACE, "--tail=500"]
         )
-        if test_type(test) == "locust":
-            try:
-                status_data = read_status_configmap(job)
-            except Exception as e:
-                print(
-                    f"Warning: failed to parse results ConfigMap {job}: {e}",
-                    flush=True,
-                )
+        try:
+            status_data = read_status_configmap(job)
+        except Exception as e:
+            print(
+                f"Warning: failed to parse results ConfigMap {job}: {e}",
+                flush=True,
+            )
     finally:
         run_no_check(
             ["kubectl", "delete", "job", job, "-n", NAMESPACE, "--ignore-not-found"]
         )
-        if test_type(test) == "locust":
-            run_no_check(
-                ["kubectl", "delete", "configmap", job, "-n", NAMESPACE, "--ignore-not-found"]
-            )
+        run_no_check(
+            ["kubectl", "delete", "configmap", job, "-n", NAMESPACE, "--ignore-not-found"]
+        )
     return result, status_data
 
 
@@ -926,7 +930,7 @@ def main() -> None:
                     )
                     if status != "complete":
                         failure_msg = f"Test finished with status: {status}"
-                    elif ttype == "locust" and status_data is None:
+                    elif status_data is None:
                         status = "missing-status"
                         failure_msg = "Runner completed without writing results ConfigMap"
                 except Exception as e:
