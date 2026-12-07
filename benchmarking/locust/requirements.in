@@ -26,3 +26,4 @@ kubernetes
 # Run evaluations (benchmarking/evaluate/requirements.in).
 cel-expr-python==0.1.3
 pydantic>=2
+jinja2>=3.1

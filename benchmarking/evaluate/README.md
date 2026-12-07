@@ -2,8 +2,9 @@
 
 `evaluate` judges a finished benchmark run against CEL conditions declared in
 its test entry, and returns the verdicts as a `Report`.
-Depends on [`cel-expr-python`](https://github.com/cel-expr/cel-python) and
-[pydantic](https://docs.pydantic.dev/) (`requirements.txt`, Python 3.11 or later).
+Depends on [`cel-expr-python`](https://github.com/cel-expr/cel-python),
+[pydantic](https://docs.pydantic.dev/), and [jinja2](https://jinja.palletsprojects.com/)
+(`requirements.txt`, Python 3.11 or later).
 
 ## Model
 
@@ -92,7 +93,7 @@ checks two envelope health gates:
 Each condition accepts an optional `alerts:` list of `{action, message, contexts?, config?}` items:
 
 - `action`: non-empty string naming an `AlarmBell` action in the orchestrator (for example `exit_err`, or a custom action loaded via `--alarm-bells`).
-- `message`: string template rendered once when the condition does not pass (`not passed`, covering both `fail` and `invalid`). Supported placeholders are `{{var.key}}` and `{{var["key"]}}` (or single-quoted `{{var['key']}}`) for keys with dots or special characters. Variable names and placeholder syntax are checked when evaluations load. At evaluation time, an invalid variable renders as `<invalid>` and a missing or null value renders as `<missing>`.
+- `message`: [Jinja2](https://jinja.palletsprojects.com/) template rendered once with the evaluation's variables (`{{var.key}}`, `{{var["key"]}}`, filters, and arithmetic; reference specific keys rather than bare `{{var}}`) when the condition does not pass (`not passed`). Syntax and referenced variable names are checked when evaluations load. `{%` and `{#` are Jinja2 delimiters, so escape them or wrap literal text in `{% raw %}...{% endraw %}`. At evaluation time, an invalid variable renders as `<invalid>` and a missing or null value renders as `<missing>`. Jinja2 filters like `default` treat invalid variables and absent keys (but not null values) as undefined, and a runtime render error falls back to `<template> (render error: ...)`.
 - `contexts`: non-empty list of context names matching `--context` in the orchestrator; defaults to `["*"]` (matches every context, including omitted `--context`).
 - `config`: optional JSON mapping passed to the action handler; defaults to `{}`.
 
@@ -399,7 +400,7 @@ if any had a config error). `--tests-file` needs PyYAML.
 | file | |
 |---|---|
 | `config.py` | loads and validates an `evaluations` block (pydantic models) |
-| `template.py` | alert message template validation and single-pass rendering |
+| `template.py` | Jinja2 alert message validation and rendering |
 | `cel_env.py` | shared CEL environment, helpers (`round`, `percentile`), and evaluation |
 | `evaluator.py` | runs the source hooks and judges a run into a `Report`, which writes `evaluation.json` and the `stats.jsonl` rows |
 | `sources/` | the hooks (`base.py`) and the sources |

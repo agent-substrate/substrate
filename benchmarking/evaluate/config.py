@@ -24,7 +24,8 @@
 
 The models below give the shape. Loading also checks what a shape can't: that
 names are unique, each variable's source_cfg (by its source's validate hook),
-and that each condition compiles, so a bad config fails before a run is read.
+that each condition compiles, and that each alert message template parses and
+references declared variables, so a bad config fails before a run is read.
 There is no version field while the schema is experimental.
 """
 

@@ -110,13 +110,15 @@ class AlertConfigTest(unittest.TestCase):
                     [{"action": "exit_err", "message": "m", "config": {"when": date(2026, 11, 11)}}],
                 ),
                 ("message references unknown variable 'nope'", [{"action": "exit_err", "message": "{{nope.x}}"}]),
-                ("invalid placeholder '{{v}}'", [{"action": "exit_err", "message": "{{v}}"}]),
-                ("invalid placeholder '{{v.}}'", [{"action": "exit_err", "message": "{{v.}}"}]),
-                ("invalid placeholder '{{v..}}'", [{"action": "exit_err", "message": "{{v..}}"}]),
-                ("invalid placeholder '{{v.a.}}'", [{"action": "exit_err", "message": "{{v.a.}}"}]),
-                ("invalid placeholder '{{v.-}}'", [{"action": "exit_err", "message": "{{v.-}}"}]),
-                ("invalid placeholder '{{123.x}}'", [{"action": "exit_err", "message": "{{123.x}}"}]),
-                ("unclosed '{{'", [{"action": "exit_err", "message": "{{v.x"}]),
+                ("invalid alert message template", [{"action": "exit_err", "message": "{{v.}}"}]),
+                ("invalid alert message template", [{"action": "exit_err", "message": "{{v..}}"}]),
+                ("invalid alert message template", [{"action": "exit_err", "message": "{{v.a.}}"}]),
+                ("invalid alert message template", [{"action": "exit_err", "message": "{{v.-}}"}]),
+                ("invalid alert message template", [{"action": "exit_err", "message": "{{v.x"}]),
+                ("invalid alert message template", [{"action": "exit_err", "message": "{% if v.ratio %}"}]),
+                ("invalid alert message template", [{"action": "exit_err", "message": "issue {#123"}]),
+                ("invalid alert message template", [{"action": "exit_err", "message": "{{ v.ratio | rond(2) }}"}]),
+                ("invalid alert message template", [{"action": "exit_err", "message": "{{ v.ratio is notatest }}"}]),
             ]
             for msg, alerts in cases:
                 with self.subTest(msg=msg, alerts=alerts), self.assertRaisesRegex(config.ConfigError, re.escape(msg)):
@@ -250,7 +252,19 @@ class AlertRuntimeTest(unittest.TestCase):
             "{{v.nan}} {{v.inf}} {{v.big}} {{v.none}} {{v.missing}} {{bad.x}} {{unknown.y}}",
             resolved,
         )
-        self.assertEqual(msg, "nan inf 1e+16 <missing> <missing> <invalid> <invalid>")
+        self.assertEqual(msg, "nan inf 1e+16 <missing> <missing> <invalid> <missing>")
+
+    def test_render_message_jinja2_expressions_colliding_keys_and_sandbox(self):
+        resolved = {
+            "v": ResolvedValues({"ratio": 0.042, "items": 7, "values": "ok"}, None),
+            "bad": ResolvedValues({"x": 1}, "failed"),
+        }
+        self.assertEqual(render_message("{{ (v.ratio * 100) | round(1) }}", resolved), "4.2")
+        self.assertEqual(render_message("items={{v.items}} values={{v.values}}", resolved), "items=7 values=ok")
+        self.assertEqual(render_message("{{v}}", {"v": ResolvedValues({"ratio": 0.5, "ok": True}, None)}), "{ratio=0.5, ok=true}")
+        self.assertEqual(render_message('{{ "".__class__ }} {{ v._values }}', resolved), "<missing> <missing>")
+        err_msg = render_message("{{ bad.x * 100 }}", resolved)
+        self.assertIn("{{ bad.x * 100 }} (render error:", err_msg)
 
 
 if __name__ == "__main__":

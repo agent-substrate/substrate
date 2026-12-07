@@ -14,14 +14,35 @@
 
 """Alert message template validation and rendering."""
 
-import re
 from typing import Any, Mapping, Optional
 
-PLACEHOLDER_RE = re.compile(
-    r"\{\{\s*(?P<var>[a-z][a-z0-9_]*)"
-    r"(?:\.(?P<dot>[A-Za-z_][A-Za-z0-9_]*)|\[(?P<quote>['\"])(?P<bracket>[^'\"\]]+)(?P=quote)\])"
-    r"\s*\}\}"
-)
+import jinja2
+from jinja2 import meta
+from jinja2.sandbox import SandboxedEnvironment
+
+
+class _Missing(jinja2.ChainableUndefined):
+    def __str__(self) -> str:
+        return "<missing>"
+
+
+class _Invalid(jinja2.ChainableUndefined):
+    def __str__(self) -> str:
+        return "<invalid>"
+
+
+class _Values:
+    """Read-only lookup proxy so metric names like 'items' don't collide with dict methods."""
+
+    def __init__(self, values: Mapping[str, Any]) -> None:
+        self._values = values
+
+    def __getitem__(self, key: str) -> Any:
+        return self._values[key]
+
+    def __str__(self) -> str:
+        parts = [f"{k}={'<missing>' if v is None else format_scalar(v)}" for k, v in self._values.items()]
+        return "{" + ", ".join(parts) + "}"
 
 
 def format_scalar(v: Any) -> Optional[str]:
@@ -35,38 +56,37 @@ def format_scalar(v: Any) -> Optional[str]:
     return str(v)
 
 
+def _finalize(v: Any) -> Any:
+    if v is None:
+        return "<missing>"
+    if isinstance(v, (bool, float)):
+        return format_scalar(v)
+    return v
+
+
+_ENV = SandboxedEnvironment(
+    autoescape=False,
+    undefined=_Missing,
+    finalize=_finalize,
+)
+
+
 def validate_template(template: str) -> list[str]:
-    """Validate all {{...}} placeholders in template and return referenced variable names."""
-    vars_used: list[str] = []
-    pos = 0
-    while True:
-        start = template.find("{{", pos)
-        if start == -1:
-            break
-        end = template.find("}}", start + 2)
-        if end == -1:
-            raise ValueError("unclosed '{{' in alert message template")
-        span = template[start : end + 2]
-        match = PLACEHOLDER_RE.fullmatch(span)
-        if match is None:
-            raise ValueError(f"invalid placeholder {span!r} in alert message template")
-        vars_used.append(match.group("var"))
-        pos = end + 2
-    return vars_used
+    """Validate alert message Jinja2 syntax and return referenced variable names."""
+    try:
+        ast = _ENV.parse(template)
+        return sorted(meta.find_undeclared_variables(ast))
+    except jinja2.TemplateSyntaxError as e:
+        raise ValueError(f"invalid alert message template: {e}") from None
 
 
 def render_message(template: str, resolved: Mapping[str, Any]) -> str:
     """Render an alert message template in a single pass against resolved variable values."""
-    def replace(match: re.Match[str]) -> str:
-        var = match.group("var")
-        key = match.group("dot") or match.group("bracket")
-        res = resolved.get(var)
-        if res is None or res.invalid_reason is not None:
-            return "<invalid>"
-        val = res.values.get(key)
-        formatted = format_scalar(val)
-        if formatted is None:
-            return "<missing>"
-        return formatted
-
-    return PLACEHOLDER_RE.sub(replace, template)
+    ctx = {
+        name: _Invalid() if res.invalid_reason is not None else _Values(res.values)
+        for name, res in resolved.items()
+    }
+    try:
+        return _ENV.from_string(template).render(ctx)
+    except (jinja2.TemplateError, TypeError, ValueError, LookupError, ArithmeticError) as e:
+        return f"{template} (render error: {e})"
