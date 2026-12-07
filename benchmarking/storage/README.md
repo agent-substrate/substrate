@@ -10,12 +10,12 @@ answers two questions:
    out first?
 
 The steps work with any CSI driver that Substrate supports. Only the
-StorageClass changes between backends. The example uses
+ExternalVolumeClass changes between backends. The example uses
 [Filestore agent volumes](https://docs.cloud.google.com/filestore/docs/agent-substrate).
 
-| Backend | Setup | StorageClass |
+| Backend | Setup | ExternalVolumeClass |
 |---|---|---|
-| Filestore agent volumes | [manifests/backends/filestore](manifests/backends/filestore/README.md) | [storage_class.yaml](manifests/backends/filestore/storage_class.yaml) |
+| Filestore agent volumes | [manifests/backends/filestore](manifests/backends/filestore/README.md) | [external_volume_class.yaml](manifests/backends/filestore/external_volume_class.yaml) |
 
 Both scenarios call the Substrate API through
 [`wakestorm`](cmd/wakestorm/README.md), which times every call.
@@ -57,7 +57,7 @@ export REGION=<region>            # for example us-west1
 export ZONE=<zone>                # for example us-west1-c
 export CLUSTER=<cluster>
 export POOL=<volume-pool-name>
-export STORAGE_CLASS=storage-bench
+export EXTERNAL_VOLUME_CLASS=storage-bench
 ```
 
 ## Installation Instructions
@@ -80,22 +80,20 @@ export CLUSTER_NAME="${CLUSTER}" CLUSTER_LOCATION="${ZONE}"
 export KO_DOCKER_REPO=<registry>             # where ko pushes the images it builds
 export SNAPSHOT_LOCATION=gs://<bucket>/      # the bucket setup-gcp created
 export SNAPSHOT_TRANSFER_GSA_NAME=ate-snapshot-transfer
-ATE_PREVIEW=ExternalVolumes go run ./cmd/ate-setup deploy ate-system \
+ATE_PREVIEW=ExternalVolumes KO_DEFAULTPLATFORMS=linux/amd64 go run ./cmd/ate-setup deploy ate-system \
   --sandbox-classes=gvisor --credential-provider='{"enabled":false}'
 ```
 
+`KO_DEFAULTPLATFORMS` builds the images for amd64 nodes only, which the default
+`docker` builder can do for the `envoy-dataplane` image.
 [ate-setup](../../cmd/ate-setup/README.md) lists the other install settings.
 
 ### 2. Set up the storage backend
 
-Follow the backend's README. It installs the CSI driver, creates the storage
-and applies `${STORAGE_CLASS}`. For Filestore, see
+Follow the backend's README. It installs the CSI driver, creates the storage,
+registers the driver with a `CsiDriver` and creates `${EXTERNAL_VOLUME_CLASS}`.
+For Filestore, see
 [manifests/backends/filestore](manifests/backends/filestore/README.md).
-
-> [!IMPORTANT]
-> Substrate passes only the StorageClass `parameters` to the CSI driver and
-> ignores `mountOptions`. Put NFS mount options in the driver's own parameter,
-> which for Filestore is `parameters.mount-options`.
 
 ### 3. Size the nodes
 
@@ -114,10 +112,11 @@ gcloud container clusters resize "${CLUSTER}" --node-pool "${NODE_POOL}" --num-n
 ### 4. Deploy the actor template and workers
 
 [`workloads/deploy.sh`](../workloads/deploy.sh) creates the `glutton-storage`
-actor template on your StorageClass and the `benchmark-worker` WorkerPool:
+actor template on your ExternalVolumeClass and the `benchmark-worker`
+WorkerPool:
 
 ```bash
-./benchmarking/workloads/deploy.sh --deploy --storage-class-name "${STORAGE_CLASS}" \
+./benchmarking/workloads/deploy.sh --deploy --external-volume-class "${EXTERNAL_VOLUME_CLASS}" \
   --actor-cpu 95m --actor-memory 256Mi --worker-count "${NODES}"
 ```
 
@@ -202,7 +201,7 @@ Each cycle uses a new actor, so every first resume creates a new volume.
 | Actors | 1 |
 | Cycles | 30 |
 | Actor resources | 95m CPU, 256 MiB memory |
-| Volume | 1 GiB from `${STORAGE_CLASS}` |
+| Volume | 1 GiB from `${EXTERNAL_VOLUME_CLASS}` |
 | Suspend mode | `DURABILITY_MODE_ASYNCHRONOUS`, which returns once the node has the snapshot |
 | Pause between steps | 15 s, excluded from the call times |
 | Retries | `-retry-contention`, for volume pool contention on first resume |
@@ -258,7 +257,7 @@ and the memory and CPU of the worker nodes.
 | Wait after each step | 20 s before sampling the nodes |
 | Stop when | a first resume fails, an actor stops running, or a worker node has less than 1 GiB free (`MIN_FREE_MIB`) |
 | Actor resources | 95m CPU, 256 MiB memory |
-| Volume | 1 GiB from `${STORAGE_CLASS}` |
+| Volume | 1 GiB from `${EXTERNAL_VOLUME_CLASS}` |
 | Retries | only for `Aborted` conflicts. Any other failed first resume ends the run |
 | Client | `wakestorm` on your machine, through `kubectl port-forward` |
 
@@ -299,7 +298,7 @@ The working set column shows the node filling up.
 
 Environment: Substrate at `94e0a26a` with `7be78c4c` applied, gVisor
 `release-20261102.0`, one worker on one `c3-standard-4` in `us-west1-c` plus two
-infra nodes, and the same pool, StorageClass and read ahead as scenario 1.
+infra nodes, and the same pool, mount options and read ahead as scenario 1.
 
 ## Troubleshooting
 
@@ -318,8 +317,9 @@ infra nodes, and the same pool, StorageClass and read ahead as scenario 1.
   is empty. If it never had volumes, your project is not set up for volume
   pools, so ask the Filestore team. Otherwise wait for it to refill or ask for
   more spare volumes.
-- **NFS mount options have no effect**: they are in `mountOptions`. Move them
-  to `parameters.mount-options`.
+- **NFS mount options have no effect**: check that they are in the
+  ExternalVolumeClass's `parameters.mount-options`, where the reference results
+  set them, and that `grep nfs /proc/mounts` on a worker node shows them.
 - **Changing `nconnect` has no effect on an existing node**: the Linux NFS
   client reuses the first active mount's connection count per Filestore IP.
   Suspend or delete running actors on the node before mounting with new options.

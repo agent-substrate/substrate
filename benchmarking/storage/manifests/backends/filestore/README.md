@@ -2,7 +2,7 @@
 
 This sets up [Filestore agent volumes](https://docs.cloud.google.com/filestore/docs/agent-substrate)
 as the storage backend: a volume pool, the Filestore CSI driver and the
-StorageClass that the scenarios use.
+ExternalVolumeClass that the scenarios use.
 
 ## Prerequisites
 
@@ -26,8 +26,8 @@ gcloud network-connectivity service-connection-policies create filestore-agent-p
 
 ## 2. Create a volume pool
 
-Each volume is `defaultVolumeQuotaMib` in size, so the 1 GiB volumes need a
-value of 1024:
+Set `defaultVolumeQuotaMib` to the volume size the scenarios use, 1024 for the
+1 GiB volumes:
 
 ```bash
 curl -s -X POST \
@@ -58,12 +58,17 @@ many free volumes as the most actors you run.
 Substrate needs its own copy of the driver. Turn off the GKE Filestore add-on,
 then install the driver's Substrate overlay. Turning off the add-on removes the
 managed Filestore driver for the whole cluster, so use a cluster made for these
-benchmarks:
+benchmarks.
+
+The overlay still registers the driver with a `CSIDriverConfig`, which
+Substrate no longer has, so remove that file from the overlay before you deploy
+it. Step 4 registers the driver with a `CsiDriver` instead.
 
 ```bash
 gcloud container clusters update "${CLUSTER}" --location "${ZONE}" --project "${PROJECT_ID}" \
   --update-addons GcpFilestoreCsiDriver=DISABLED --quiet
 git clone https://github.com/kubernetes-sigs/gcp-filestore-csi-driver.git /tmp/gcp-filestore-csi-driver
+sed -i.bak '/csi_driver_config.yaml/d' /tmp/gcp-filestore-csi-driver/deploy/kubernetes/overlays/substrate/kustomization.yaml
 /tmp/gcp-filestore-csi-driver/deploy/kubernetes/overlays/substrate/deploy.sh --project-id "${PROJECT_ID}"
 kubectl get pods -n gcp-filestore-csi-driver
 git -C /tmp/gcp-filestore-csi-driver rev-parse HEAD
@@ -77,17 +82,21 @@ reference results used driver image
 `gcr.io/gke-release/gcp-filestore-csi-driver@sha256:e9d0230db57ed958cd0c4d79d68ce195debbd7ec39bef93f5d20fa6341803874`.
 The overlay's
 [README](https://github.com/kubernetes-sigs/gcp-filestore-csi-driver/tree/master/deploy/kubernetes/overlays/substrate)
-explains the service account and the `CSIDriverConfig` it creates.
+explains the service account it creates.
 
-## 4. Create the StorageClass and set the read ahead
+## 4. Register the driver, create the ExternalVolumeClass and set the read ahead
 
-The StorageClass sets the recommended NFSv3 mount options: `nconnect=8`,
+The `CsiDriver` tells Substrate where the driver's controller is. The
+ExternalVolumeClass points at your pool and sets the recommended NFSv3 mount
+options in the driver's `mount-options` parameter: `nconnect=8`,
 `rsize=524288`, `wsize=524288` and `actimeo=60`. Read ahead is a node setting.
 Every resume makes a new mount with the kernel default of 128 KiB, so a
 DaemonSet raises it to 16 MiB on every worker node:
 
 ```bash
-envsubst < benchmarking/storage/manifests/backends/filestore/storage_class.yaml | kubectl apply -f -
+kubectl ate --preview create csi-driver -f benchmarking/storage/manifests/backends/filestore/csi_driver.yaml
+envsubst < benchmarking/storage/manifests/backends/filestore/external_volume_class.yaml \
+  | kubectl ate --preview create external-volume-class -f -
 kubectl create configmap nfs-readahead-tuner -n kube-system \
   --from-file=tune_readahead.sh=benchmarking/storage/manifests/backends/filestore/tune_readahead.sh \
   --dry-run=client -o yaml | kubectl apply -f -
@@ -96,13 +105,14 @@ kubectl apply -f benchmarking/storage/manifests/backends/filestore/readahead_dae
 
 ## Cleanup
 
-Delete the read ahead DaemonSet, the StorageClass and the volume pool once no
-actor uses them:
+Delete the read ahead DaemonSet, the ExternalVolumeClass, the `CsiDriver` and
+the volume pool once no actor uses them:
 
 ```bash
 kubectl delete -f benchmarking/storage/manifests/backends/filestore/readahead_daemonset.yaml
 kubectl delete configmap nfs-readahead-tuner -n kube-system
 curl -s -X DELETE -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "x-goog-user-project: ${PROJECT_ID}" \
   "https://file.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}/volumePools/${POOL}"
-kubectl delete storageclass "${STORAGE_CLASS}"
+kubectl ate delete external-volume-class "${EXTERNAL_VOLUME_CLASS}"
+kubectl ate delete csi-driver filestore
 ```
