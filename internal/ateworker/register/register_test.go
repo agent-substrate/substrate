@@ -356,12 +356,15 @@ func TestReconcilerSync(t *testing.T) {
 		hardware.AttrSandboxBundleHash: "sha256:v2",
 	}, v1.SandboxClasses[0].DefaultRuntime.Version)
 	workerAttrs := sandboxruntimes.Attributes{hardware.AttrActorIPFamilies: "ipv4,ipv6"}
-	reqV1 := buildRuntimesRequest(epoch, &v1.SandboxClasses[0], workerAttrs)
-	reqV2 := buildRuntimesRequest(epoch, &v2.SandboxClasses[0], workerAttrs)
+	reqV1 := buildRuntimesRequest(epoch, &v1.SandboxClasses[0], workerAttrs, nil)
+	reqV2 := buildRuntimesRequest(epoch, &v2.SandboxClasses[0], workerAttrs, nil)
+	caps := []string{"cap-a-v1", "cap-b-v1"}
+	reqV1WithCaps := buildRuntimesRequest(epoch, &v1.SandboxClasses[0], workerAttrs, caps)
 
 	tests := []struct {
 		name           string
 		setupFile      func(t *testing.T, path string)
+		capabilities   []string
 		registered     *ateletpb.SetWorkerSandboxRuntimesRequest
 		registerErr    error
 		wantRetry      bool
@@ -453,6 +456,17 @@ func TestReconcilerSync(t *testing.T) {
 			wantRegistered: reqV1,
 		},
 		{
+			name: "reports the configured capabilities",
+			setupFile: func(t *testing.T, path string) {
+				if _, err := sandboxruntimes.Write(path, v1); err != nil {
+					t.Fatal(err)
+				}
+			},
+			capabilities:   caps,
+			wantCalls:      []*ateletpb.SetWorkerSandboxRuntimesRequest{reqV1WithCaps},
+			wantRegistered: reqV1WithCaps,
+		},
+		{
 			name: "unchanged file is a no-op",
 			setupFile: func(t *testing.T, path string) {
 				if _, err := sandboxruntimes.Write(path, v1); err != nil {
@@ -482,7 +496,7 @@ func TestReconcilerSync(t *testing.T) {
 
 			var calls []*ateletpb.SetWorkerSandboxRuntimesRequest
 			r := newReconciler(
-				ReportConfig{SandboxClass: "gvisor", RuntimesFile: path, RuntimeAttributes: workerAttrs},
+				ReportConfig{SandboxClass: "gvisor", RuntimesFile: path, RuntimeAttributes: workerAttrs, Capabilities: tc.capabilities},
 				epoch,
 				func() (*sandboxruntimes.File, error) { return sandboxruntimes.Read(path) },
 				func(_ context.Context, req *ateletpb.SetWorkerSandboxRuntimesRequest) error {
@@ -823,7 +837,7 @@ func TestReconcilerRunWatchesFile(t *testing.T) {
 	}
 	select {
 	case req := <-got:
-		if diff := cmp.Diff(buildRuntimesRequest(r.epoch, &v1.SandboxClasses[0], nil), req, protocmp.Transform()); diff != "" {
+		if diff := cmp.Diff(buildRuntimesRequest(r.epoch, &v1.SandboxClasses[0], nil, nil), req, protocmp.Transform()); diff != "" {
 			t.Errorf("initial registration mismatch (-want +got):\n%s", diff)
 		}
 	case <-ctx.Done():
@@ -842,7 +856,7 @@ func TestReconcilerRunWatchesFile(t *testing.T) {
 	}
 	select {
 	case req := <-got:
-		if diff := cmp.Diff(buildRuntimesRequest(r.epoch, &v2.SandboxClasses[0], nil), req, protocmp.Transform()); diff != "" {
+		if diff := cmp.Diff(buildRuntimesRequest(r.epoch, &v2.SandboxClasses[0], nil, nil), req, protocmp.Transform()); diff != "" {
 			t.Errorf("updated registration mismatch (-want +got):\n%s", diff)
 		}
 	case <-ctx.Done():
@@ -955,5 +969,22 @@ func TestReconcilerSyncReportsActorOverhead(t *testing.T) {
 	}
 	if len(c.GetRestorableRuntimes()) != 1 {
 		t.Errorf("reported %d restorable runtimes, want 1", len(c.GetRestorableRuntimes()))
+	}
+}
+
+func TestBuildRuntimesRequestCapabilities(t *testing.T) {
+	f := gvisorFile(sandboxruntimes.Attributes{hardware.AttrSandboxBundleHash: "sha256:v1"})
+
+	req := buildRuntimesRequest(1, &f.SandboxClasses[0], nil, []string{"cap-a-v1", "cap-b-v1"})
+	want := &ateletpb.WorkerCapabilities{Supported: []string{"cap-a-v1", "cap-b-v1"}}
+	if diff := cmp.Diff(want, req.GetSandboxClasses()[0].GetDeclaredCapabilities(), protocmp.Transform()); diff != "" {
+		t.Errorf("declared capabilities mismatch (-want +got):\n%s", diff)
+	}
+
+	for _, caps := range [][]string{nil, {}} {
+		req := buildRuntimesRequest(1, &f.SandboxClasses[0], nil, caps)
+		if got := req.GetSandboxClasses()[0].GetDeclaredCapabilities(); got != nil {
+			t.Errorf("buildRuntimesRequest(caps=%#v) DeclaredCapabilities = %v, want nil", caps, got)
+		}
 	}
 }
