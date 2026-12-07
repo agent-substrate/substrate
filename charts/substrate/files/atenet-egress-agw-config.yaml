@@ -74,7 +74,11 @@ config.yaml: |
         - dynamic: {}
           policies:
             backendTLS:
+{{- if .Values.atenetEgress.upstreamCABundle.configMap }}
+              root: /run/egress-upstream-ca/ca-bundle.pem
+{{- else }}
               root: /etc/ssl/certs/ca-certificates.crt
+{{- end }}
         policies:
           substrateEgress:
             host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443

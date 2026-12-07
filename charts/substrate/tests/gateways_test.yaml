@@ -361,3 +361,57 @@ tests:
   asserts:
   - isKind:
       of: Deployment
+- it: trusts the public roots for HTTPS origins with agentgateway by default
+  template: atenet-egress-agw.yaml
+  set:
+    atenetDataPlane: agentgateway
+  documentSelector:
+    path: kind
+    value: ConfigMap
+  asserts:
+  - matchRegex:
+      path: data["config.yaml"]
+      pattern: "root: /etc/ssl/certs/ca-certificates.crt"
+  - notMatchRegex:
+      path: data["config.yaml"]
+      pattern: /run/egress-upstream-ca
+- it: trusts an upstream CA bundle for HTTPS origins with agentgateway
+  template: atenet-egress-agw.yaml
+  set:
+    atenetDataPlane: agentgateway
+    atenetEgress.upstreamCABundle.configMap: egress-roots
+    atenetEgress.upstreamCABundle.key: roots.pem
+  asserts:
+  - matchRegex:
+      path: data["config.yaml"]
+      pattern: "root: /run/egress-upstream-ca/ca-bundle.pem"
+    documentSelector:
+      path: kind
+      value: ConfigMap
+  - notMatchRegex:
+      path: data["config.yaml"]
+      pattern: ca-certificates.crt
+    documentSelector:
+      path: kind
+      value: ConfigMap
+  - contains:
+      path: spec.template.spec.containers[?(@.name == "agentgateway")].volumeMounts
+      content:
+        name: egress-upstream-ca
+        mountPath: /run/egress-upstream-ca
+        readOnly: true
+    documentSelector:
+      path: kind
+      value: Deployment
+  - contains:
+      path: spec.template.spec.volumes
+      content:
+        name: egress-upstream-ca
+        configMap:
+          name: egress-roots
+          items:
+          - key: roots.pem
+            path: ca-bundle.pem
+    documentSelector:
+      path: kind
+      value: Deployment

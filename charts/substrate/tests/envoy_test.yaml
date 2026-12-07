@@ -226,11 +226,3 @@ tests:
     documentSelector:
       path: kind
       value: Deployment
-- it: refuses an upstream CA bundle with agentgateway
-  template: atenet-egress-agw.yaml
-  set:
-    atenetDataPlane: agentgateway
-    atenetEgress.upstreamCABundle.configMap: egress-roots
-  asserts:
-  - failedTemplate:
-      errorMessage: atenetEgress.upstreamCABundle.configMap needs atenetDataPlane=envoy
