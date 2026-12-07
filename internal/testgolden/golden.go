@@ -15,11 +15,12 @@
 package testgolden
 
 import (
-	"bytes"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 // Check compares got with a golden file under the caller's testdata directory.
@@ -39,8 +40,8 @@ func Check(t testing.TB, name string, got []byte) []byte {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.Equal(got, want) {
-		t.Errorf("output differs from %s (run hack/verify-goldens.sh to regenerate):\n%s", path, got)
+	if diff := cmp.Diff(string(want), string(got)); diff != "" {
+		t.Errorf("output differs from %s (run hack/verify-goldens.sh to regenerate) (-want +got):\n%s", path, diff)
 	}
 	return want
 }

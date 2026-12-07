@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -49,7 +50,6 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	corev1 "k8s.io/api/core/v1"
-	storagev1 "k8s.io/api/storage/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/wait"
 )
@@ -1214,7 +1214,7 @@ type capturingAtelet struct {
 	// whatever else happens while the workload checkpoints. Its error fails
 	// the RPC.
 	onCheckpoint func(ctx context.Context) error
-	// checkpointState is the snapshot state Checkpoint returns.
+	// checkpointState is what Checkpoint returns.
 	checkpointState *ateletpb.ActorSnapshotState
 	// promoteState is the snapshot state PromoteSnapshot returns.
 	promoteState *ateletpb.ActorSnapshotState
@@ -1262,7 +1262,9 @@ func (f *capturingAtelet) Checkpoint(ctx context.Context, req *ateletpb.Checkpoi
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return &ateletpb.CheckpointResponse{State: proto.CloneOf(f.checkpointState)}, nil
+	return &ateletpb.CheckpointResponse{
+		State: proto.CloneOf(f.checkpointState),
+	}, nil
 }
 
 func (f *capturingAtelet) PromoteSnapshot(ctx context.Context, req *ateletpb.PromoteSnapshotRequest) (*ateletpb.PromoteSnapshotResponse, error) {
@@ -2028,7 +2030,7 @@ func TestResumeActor_AteletWireRequest(t *testing.T) {
 			actor, loadedTmpl, err := w.loadActorForResume(ctx, actorRef, store.Precondition{})
 			var tele restoreTelemetry
 			if err == nil {
-				tele, _, _, err = w.ensureAteletRestored(ctx, actorRef, actor, loadedTmpl, nil)
+				tele, _, _, err = w.ensureAteletRestored(ctx, actorRef, actor, loadedTmpl, nil, nil)
 			}
 			if got := apierror.Code(err); got != tt.want.code {
 				t.Fatalf("apierror.Code(err) = %v, want %v (err: %v)", got, tt.want.code, err)
@@ -2111,10 +2113,10 @@ func TestEnsureVolumesAttached_ReturnsPublishContext(t *testing.T) {
 		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1"},
 		Status: &ateapi.ActorStatus{
 			State: ateapi.ActorState_ACTOR_STATE_RESUMING,
-			ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{
-				{Name: "mounted", StorageVolumeId: "storage-mounted", VolumeType: "mock"},
-				{Name: "unmounted", StorageVolumeId: "storage-unmounted", VolumeType: "mock"},
-			}},
+			ExternalVolumes: []*ateapi.ActorExternalVolume{
+				{Name: "mounted"},
+				{Name: "unmounted"},
+			},
 		},
 	})
 	actor, err := persistence.GetActor(ctx, actorRef)
@@ -2133,15 +2135,16 @@ func TestEnsureVolumesAttached_ReturnsPublishContext(t *testing.T) {
 	worker := &ateapi.Worker{NodeName: "node-1"}
 	tmpl := &ateapi.ActorTemplate{
 		Volumes: []*ateapi.Volume{
-			{Name: "mounted", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{StorageClassName: "sc"}}},
-			{Name: "unmounted", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{StorageClassName: "sc"}}},
+			{Name: "mounted", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{ExternalVolumeClass: &ateapi.ObjectRef{Name: "sc"}}}},
+			{Name: "unmounted", External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{ExternalVolumeClass: &ateapi.ObjectRef{Name: "sc"}}}},
 		},
 		Containers: []*ateapi.Container{
 			{Name: "main", Image: "img", VolumeMounts: []*ateapi.VolumeMount{{Name: "mounted", MountPath: "/data"}}},
 		},
 	}
 
-	got, err := w.ensureVolumesAttached(ctx, actor, worker, tmpl)
+	volumes := []actorVolume{provisionedVolume("mounted", "mock", "storage-mounted"), provisionedVolume("unmounted", "mock", "storage-unmounted")}
+	got, err := w.ensureVolumesAttached(ctx, actor, volumes, worker, tmpl)
 	if err != nil {
 		t.Fatalf("ensureVolumesAttached: %v", err)
 	}
@@ -2163,74 +2166,150 @@ func TestEnsureVolumesAttached_ReturnsPublishContext(t *testing.T) {
 	}
 }
 
-// createCountingVolumePlugin provisions volumes and counts the calls.
+// createCountingVolumePlugin provisions volumes and counts the calls. A
+// non-nil createErr fails them.
 type createCountingVolumePlugin struct {
 	volume.VolumePluginControlPlane
-	creates int
+	creates   int
+	createErr error
 }
 
 func (p *createCountingVolumePlugin) CreateVolume(ctx context.Context, req volume.CreateVolumeRequest) (volume.CreateVolumeResponse, error) {
 	p.creates++
+	if p.createErr != nil {
+		return volume.CreateVolumeResponse{}, p.createErr
+	}
 	return volume.CreateVolumeResponse{VolumeID: "id-" + req.Name}, nil
 }
 
-// An actor being deleted gets no volume provisioned by a resume.
+// A resume records and provisions the actor's volumes. An actor being deleted
+// gets no volume.
 func TestEnsureVolumesCreated(t *testing.T) {
 	tmpl := &ateapi.ActorTemplate{
 		Volumes: []*ateapi.Volume{{
 			Name:     "data",
-			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{StorageClassName: "sc"}},
+			External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{ExternalVolumeClass: &ateapi.ObjectRef{Name: "sc"}}},
 		}},
 	}
 	tests := []struct {
-		name        string
-		state       ateapi.ActorState
-		wantCode    codes.Code
-		wantCreates int
+		name  string
+		state ateapi.ActorState
+		// provisioned starts the actor with its volume recorded and
+		// provisioned as "disk-1".
+		provisioned bool
+		// createFails fails the plugin's CreateVolume.
+		createFails bool
+		// actorDeleted deletes the actor after the workflow read it, as a
+		// delete that won the actor lease would.
+		actorDeleted bool
+		wantCode     codes.Code
+		wantCreates  int
+		// wantVolumeID is the volume ID on the actor's ExternalVolume
+		// afterwards. Empty means the record has no CSI volume.
+		wantVolumeID string
+		// wantRecorded is whether the stored actor references its
+		// ExternalVolume afterwards.
+		wantRecorded bool
 	}{
-		{"suspended actor gets its volume", ateapi.ActorState_ACTOR_STATE_SUSPENDED, codes.OK, 1},
-		{"deleting actor gets no volume", ateapi.ActorState_ACTOR_STATE_DELETING, codes.FailedPrecondition, 0},
+		{name: "suspended actor gets its volume", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, wantCreates: 1, wantVolumeID: "id-substrate-%s-data", wantRecorded: true},
+		{name: "deleting actor gets no volume", state: ateapi.ActorState_ACTOR_STATE_DELETING, wantCode: codes.FailedPrecondition},
+		{name: "provisioned volume is not created again", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, provisioned: true, wantVolumeID: "disk-1", wantRecorded: true},
+		{name: "a failed provisioning keeps the reference to the record", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, createFails: true, wantCode: codes.Internal, wantCreates: 1, wantRecorded: true},
+		{name: "a deleted actor leaves no record behind", state: ateapi.ActorState_ACTOR_STATE_SUSPENDED, actorDeleted: true, wantCode: codes.NotFound},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 			persistence := newTestPersistence(t)
+			if _, err := persistence.CreateCSIDriver(ctx, &ateapi.CsiDriver{
+				Metadata:   &ateapi.ResourceMetadata{Name: "csi-mock"},
+				DriverName: "mock",
+			}); err != nil {
+				t.Fatalf("CreateCSIDriver: %v", err)
+			}
+			if _, err := persistence.CreateExternalVolumeClass(ctx, &ateapi.ExternalVolumeClass{
+				Metadata: &ateapi.ResourceMetadata{Name: "sc"},
+				Csi:      &ateapi.CsiExternalVolumeClass{CsiDriver: &ateapi.ObjectRef{Name: "csi-mock"}},
+			}); err != nil {
+				t.Fatalf("CreateExternalVolumeClass: %v", err)
+			}
 			actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
 			storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
 				Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1"},
 				Status: &ateapi.ActorStatus{
 					State:           tt.state,
-					ExternalVolumes: &ateapi.ExternalVolumes{Volumes: []*ateapi.ActorExternalVolumeStatus{{Name: "data", VolumeType: "mock"}}},
+					ExternalVolumes: []*ateapi.ActorExternalVolume{{Name: "data"}},
 				},
 			})
 			actor, err := persistence.GetActor(ctx, actorRef)
 			if err != nil {
 				t.Fatalf("GetActor: %v", err)
 			}
-
-			plugin := &createCountingVolumePlugin{}
-			w := &ActorWorkflow{
-				gates:          testGates,
-				store:          persistence,
-				pluginRegistry: &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{"mock": plugin}},
-				storageClassLister: &fakeStorageClassLister{storageClasses: map[string]*storagev1.StorageClass{
-					"sc": {ObjectMeta: metav1.ObjectMeta{Name: "sc"}, Provisioner: "mock"},
-				}},
+			uid := actor.GetMetadata().GetUid()
+			recordRef := provisionedExternalVolumeRef(actor, "data")
+			if tt.provisioned {
+				if _, err := persistence.CreateExternalVolume(ctx, externalVolumeRecord(recordRef.Name, "mock", "disk-1", nil)); err != nil {
+					t.Fatalf("CreateExternalVolume: %v", err)
+				}
+				actor = mustUpdateActorStatus(t, ctx, persistence, actor, func(s *ateapi.ActorStatus) {
+					s.ExternalVolumes[0] = recordedVolume(actor, "data")
+				})
+			}
+			if tt.actorDeleted {
+				if _, err := persistence.DeleteActor(ctx, actorRef, store.Precondition{}); err != nil {
+					t.Fatalf("DeleteActor: %v", err)
+				}
 			}
 
-			_, err = w.ensureVolumesCreated(ctx, actorRef, actor, tmpl)
+			plugin := &createCountingVolumePlugin{}
+			if tt.createFails {
+				plugin.createErr = errors.New("out of capacity")
+			}
+			w := &ActorWorkflow{
+				gates: testGates,
+				// The store the server runs the workflow over. It maps the errors
+				// of an actor write, which the raw store does not.
+				store:          newServiceImpl(persistence, testGates),
+				pluginRegistry: &mockPluginRegistry{plugins: map[string]volume.VolumePluginControlPlane{"mock": plugin}},
+			}
+
+			_, volumes, err := w.ensureVolumesCreated(ctx, actorRef, actor, tmpl)
 			if code := apierror.Code(err); code != tt.wantCode {
 				t.Fatalf("ensureVolumesCreated code = %v, want %v; error = %v", code, tt.wantCode, err)
 			}
 			if plugin.creates != tt.wantCreates {
 				t.Errorf("CreateVolume calls = %d, want %d", plugin.creates, tt.wantCreates)
 			}
-			stored, err := persistence.GetActor(ctx, actorRef)
-			if err != nil {
-				t.Fatalf("GetActor: %v", err)
+			wantVolumeID := tt.wantVolumeID
+			if strings.Contains(wantVolumeID, "%s") {
+				wantVolumeID = fmt.Sprintf(wantVolumeID, uid)
 			}
-			if provisioned := stored.GetStatus().GetExternalVolumes().GetVolumes()[0].GetStorageVolumeId() != ""; provisioned != (tt.wantCreates > 0) {
-				t.Errorf("stored volume provisioned = %t, want %t", provisioned, tt.wantCreates > 0)
+			if tt.wantCode == codes.OK {
+				want := []actorVolume{provisionedVolume("data", "mock", wantVolumeID)}
+				if diff := cmp.Diff(want, volumes, cmpActorVolumes, protocmp.Transform()); diff != "" {
+					t.Errorf("ensureVolumesCreated volumes (-want +got):\n%s", diff)
+				}
+			}
+
+			if !tt.actorDeleted {
+				stored, err := persistence.GetActor(ctx, actorRef)
+				if err != nil {
+					t.Fatalf("GetActor: %v", err)
+				}
+				if recorded := stored.GetStatus().GetExternalVolumes()[0].GetExternalVolume() != nil; recorded != tt.wantRecorded {
+					t.Errorf("stored volume references an ExternalVolume = %t, want %t", recorded, tt.wantRecorded)
+				}
+			}
+			record, err := persistence.GetExternalVolume(ctx, recordRef)
+			if tt.wantRecorded {
+				if err != nil {
+					t.Fatalf("GetExternalVolume: %v", err)
+				}
+				if got := record.GetStatus().GetCsi().GetVolumeId(); got != wantVolumeID {
+					t.Errorf("ExternalVolume volume_id = %q, want %q", got, wantVolumeID)
+				}
+			} else if !errors.Is(err, store.ErrNotFound) {
+				t.Errorf("GetExternalVolume = %v, want ErrNotFound", err)
 			}
 		})
 	}
@@ -3131,6 +3210,56 @@ func TestValidateAssignedWorker_RuntimeFallback(t *testing.T) {
 			t.Errorf("validated worker = %q, want %q", got, "arm-pod")
 		}
 	})
+
+	t.Run("crashes actor on re-entry when assigned worker loses required capability", func(t *testing.T) {
+		ctx := context.Background()
+		st := newTestPersistence(t)
+		arm64RT := testRuntime("arm64", "")
+		seedRuntimeWorker(t, ctx, st, "arm-pod", "node-arm", arm64RT)
+		snap := durableMemorySnapshot(t, testSandboxRuntime())
+		snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}}
+		storetest.MustCreateActor(t, ctx, st, &ateapi.Actor{
+			Metadata:      &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1"},
+			ActorTemplate: &ateapi.ObjectRef{Atespace: "team-a", Name: "tmpl"},
+			Status: &ateapi.ActorStatus{
+				State:                  ateapi.ActorState_ACTOR_STATE_RESUMING,
+				AssignedNode:           "node-arm",
+				LastAssignedGeneration: 1,
+				Snapshots:              []*ateapi.Snapshot{snap},
+				WorkerAssignment: &ateapi.WorkerAssignment{
+					Worker:          &ateapi.ObjectRef{Name: testWorkerUID("arm-pod")},
+					WorkerNamespace: "worker-ns",
+					WorkerPool:      "pool",
+					WorkerPod:       "arm-pod",
+					WorkerPodUid:    testWorkerUID("arm-pod"),
+					NodeName:        "node-arm",
+					SandboxRuntime:  arm64RT,
+				},
+			},
+		})
+		resumingActor := mustReadActor(t, ctx, st, resources.ActorRef{Atespace: "team-a", Name: "id1"})
+		// Re-seed assignment with the real stored actor UID.
+		seedAssignment(t, st, testWorkerUID("arm-pod"), &ateapi.ActorAssignment{
+			Actor:    &ateapi.ObjectRef{Atespace: "team-a", Name: "id1"},
+			ActorUid: resumingActor.GetMetadata().GetUid(),
+		})
+
+		w := &ActorWorkflow{gates: testGates, store: st, scheduler: scheduling.New(nil)}
+		_, err := w.validateAssignedWorker(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, resumingActor, &ateapi.ActorTemplate{})
+		if got := apierror.Code(err); got != codes.Aborted {
+			t.Fatalf("validateAssignedWorker() = %v, want Aborted", err)
+		}
+		stored := mustReadActor(t, ctx, st, resources.ActorRef{Atespace: "team-a", Name: "id1"})
+		if got := stored.GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_CRASHED {
+			t.Errorf("state = %v, want CRASHED", got)
+		}
+		if got := stored.GetStatus().GetWorkerAssignment(); got != nil {
+			t.Errorf("WorkerAssignment = %v, want nil after crash", got)
+		}
+		if got, want := stored.GetStatus().GetCrash().GetMessage(), "resume failed: "+crashMessageWorkerIneligible; got != want {
+			t.Errorf("crash message = %q, want %q", got, want)
+		}
+	})
 }
 
 // TestRequiredSnapshotRuntime pins which snapshot a resume takes its sandbox
@@ -3275,9 +3404,13 @@ func TestRequiredSnapshotRuntime(t *testing.T) {
 	}
 }
 
-// mockVolume returns a volume served by the "mock" plugin.
-func mockVolume(name, storageID string) *ateapi.ActorExternalVolumeStatus {
-	return &ateapi.ActorExternalVolumeStatus{Name: name, StorageVolumeId: storageID, VolumeType: "mock"}
+// mockVolume returns a volume served by the "mock" plugin. An empty storageID
+// leaves it unprovisioned.
+func mockVolume(name, storageID string) actorVolume {
+	if storageID == "" {
+		return actorVolume{name: name}
+	}
+	return provisionedVolume(name, "mock", storageID)
 }
 
 // volumeTemplate returns a template that declares the volumes named in
@@ -3287,7 +3420,7 @@ func volumeTemplate(declared []string, mounted ...string) *ateapi.ActorTemplate 
 		Containers: []*ateapi.Container{{Name: "main", Image: "img"}},
 	}
 	for _, name := range declared {
-		tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{Name: name, External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{StorageClassName: "sc"}}})
+		tmpl.Volumes = append(tmpl.Volumes, &ateapi.Volume{Name: name, External: &ateapi.ExternalVolumeSource{Template: &ateapi.ExternalVolumeTemplate{ExternalVolumeClass: &ateapi.ObjectRef{Name: "sc"}}}})
 	}
 	for _, name := range mounted {
 		tmpl.Containers[0].VolumeMounts = append(tmpl.Containers[0].VolumeMounts, &ateapi.VolumeMount{Name: name, MountPath: "/" + name})
@@ -3298,8 +3431,12 @@ func volumeTemplate(declared []string, mounted ...string) *ateapi.ActorTemplate 
 // seedVolumeAssignFixture stores one free gvisor worker on node and a
 // SUSPENDED actor holding volumes, and returns the stored actor plus a
 // started worker cache.
-func seedVolumeAssignFixture(t *testing.T, ctx context.Context, persistence store.Interface, node string, volumes ...*ateapi.ActorExternalVolumeStatus) (*ateapi.Actor, *workercache.Cache) {
+func seedVolumeAssignFixture(t *testing.T, ctx context.Context, persistence store.Interface, node string, volumes ...actorVolume) (*ateapi.Actor, *workercache.Cache) {
 	t.Helper()
+	var statuses []*ateapi.ActorExternalVolume
+	for _, vol := range volumes {
+		statuses = append(statuses, &ateapi.ActorExternalVolume{Name: vol.name})
+	}
 	if _, err := persistence.CreateWorker(ctx, &ateapi.Worker{
 		Metadata:        &ateapi.ResourceMetadata{Name: testWorkerUID("pod-1")},
 		WorkerNamespace: "worker-ns",
@@ -3317,7 +3454,7 @@ func seedVolumeAssignFixture(t *testing.T, ctx context.Context, persistence stor
 	}
 	storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
 		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1"},
-		Status:   &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED, ExternalVolumes: &ateapi.ExternalVolumes{Volumes: volumes}},
+		Status:   &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_SUSPENDED, ExternalVolumes: statuses},
 	})
 	actor, err := persistence.GetActor(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"})
 	if err != nil {
@@ -3347,7 +3484,7 @@ func newVolumeAssignWorkflow(st store.Interface, wc *workercache.Cache, plugin v
 // TestResume_ChecksMountedVolumesBeforeAttach runs the assignment write and
 // the attach step together: the assignment write records AssignedNode on the
 // actor, and ensureVolumesAttached publishes only mounted volumes to it. A
-// selected volume without a storage volume ID fails the attach step with
+// selected volume that is not provisioned fails the attach step with
 // FailedPrecondition before any publish call, even when a valid volume
 // precedes it.
 func TestResume_ChecksMountedVolumesBeforeAttach(t *testing.T) {
@@ -3355,7 +3492,7 @@ func TestResume_ChecksMountedVolumesBeforeAttach(t *testing.T) {
 	tests := []struct {
 		name string
 		// last is the second mounted volume, placed after every other volume.
-		last *ateapi.ActorExternalVolumeStatus
+		last actorVolume
 		// wantErr is a substring of the expected FailedPrecondition; empty
 		// means the attach succeeds.
 		wantErr string
@@ -3363,21 +3500,17 @@ func TestResume_ChecksMountedVolumesBeforeAttach(t *testing.T) {
 		name: "all provisioned",
 		last: mockVolume("b", "id-b"),
 	}, {
-		name:    "mounted volume without storage ID",
+		name:    "mounted volume that is not provisioned",
 		last:    mockVolume("b", ""),
-		wantErr: `volume "b" has no storage volume ID`,
+		wantErr: `volume "b" is not provisioned`,
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
 			persistence := newTestPersistence(t)
 			actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
-			actor, wc := seedVolumeAssignFixture(t, ctx, persistence, "node-1",
-				mockVolume("a", "id-a"),
-				mockVolume("u", ""),
-				mockVolume("o", ""),
-				tt.last,
-			)
+			volumes := []actorVolume{mockVolume("a", "id-a"), mockVolume("u", ""), mockVolume("o", ""), tt.last}
+			actor, wc := seedVolumeAssignFixture(t, ctx, persistence, "node-1", volumes...)
 			plugin := &publishContextVolumePlugin{}
 			w := newVolumeAssignWorkflow(persistence, wc, plugin)
 			w.gates = gates
@@ -3391,11 +3524,11 @@ func TestResume_ChecksMountedVolumesBeforeAttach(t *testing.T) {
 			if got := assigned.GetStatus().GetAssignedNode(); got != "node-1" {
 				t.Errorf("assigned actor AssignedNode = %q, want node-1", got)
 			}
-			_, attachErr := w.ensureVolumesAttached(ctx, assigned, worker, tmpl)
+			_, attachErr := w.ensureVolumesAttached(ctx, assigned, volumes, worker, tmpl)
 
 			nameByID := make(map[string]string)
-			for _, vol := range assigned.GetStatus().GetExternalVolumes().GetVolumes() {
-				nameByID[vol.GetStorageVolumeId()] = vol.GetName()
+			for _, vol := range volumes {
+				nameByID[vol.csi.GetVolumeId()] = vol.name
 			}
 
 			if tt.wantErr != "" {
@@ -3705,3 +3838,179 @@ func TestAssignWorkerAttempt_RefusesChangedOverhead(t *testing.T) {
 		t.Errorf("assignment.Resources = %v, want %v", got, wantBooking)
 	}
 }
+
+func TestAssignWorkerAttempt_RequiredCapabilities(t *testing.T) {
+	amd64A := testRuntime("amd64", "bundle-a")
+	amd64B := testRuntime("amd64", "bundle-b")
+
+	setWorkerCaps := func(t *testing.T, st store.Interface, w *ateapi.Worker, caps ...string) *ateapi.Worker {
+		t.Helper()
+		updated, err := st.UpdateWorker(context.Background(), w.GetMetadata().GetName(), store.PreconditionFrom(w), func(toUpdate *ateapi.Worker) error {
+			if len(caps) == 0 {
+				toUpdate.Status.SandboxClasses[0].DeclaredCapabilities = nil
+				return nil
+			}
+			toUpdate.Status.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: caps}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("UpdateWorker(%s): %v", w.GetMetadata().GetName(), err)
+		}
+		return updated
+	}
+
+	tests := []struct {
+		name         string
+		fidelity     ateapi.SnapshotFidelity
+		snapTmplUID  string
+		tmplUID      string
+		workerRT     *ateapi.ActorSandboxRuntime
+		workerCaps   []string
+		wantAssigned bool
+		wantOutcome  string
+	}{
+		{
+			name:         "matches runtime and required capabilities",
+			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+			snapTmplUID:  "tmpl-1",
+			tmplUID:      "tmpl-1",
+			workerRT:     amd64A,
+			workerCaps:   []string{"cap-a-v1"},
+			wantAssigned: true,
+			wantOutcome:  ateattr.SchedulerOutcomeAssigned,
+		},
+		{
+			name:         "relaxes runtime while enforcing required capabilities",
+			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+			snapTmplUID:  "tmpl-1",
+			tmplUID:      "tmpl-1",
+			workerRT:     amd64B,
+			workerCaps:   []string{"cap-a-v1"},
+			wantAssigned: true,
+			wantOutcome:  ateattr.SchedulerOutcomeAssigned,
+		},
+		{
+			name:         "rejects worker lacking required capabilities",
+			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+			snapTmplUID:  "tmpl-1",
+			tmplUID:      "tmpl-1",
+			workerRT:     amd64B,
+			workerCaps:   nil,
+			wantAssigned: false,
+			wantOutcome:  ateattr.SchedulerOutcomeNoCapacity,
+		},
+		{
+			name:         "volumes restore enforces required capabilities",
+			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_VOLUMES,
+			snapTmplUID:  "tmpl-1",
+			tmplUID:      "tmpl-1",
+			workerRT:     amd64A,
+			workerCaps:   nil,
+			wantAssigned: false,
+			wantOutcome:  ateattr.SchedulerOutcomeNoCapacity,
+		},
+		{
+			name:         "rootfs restore enforces required capabilities",
+			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+			snapTmplUID:  "tmpl-1",
+			tmplUID:      "tmpl-1",
+			workerRT:     amd64A,
+			workerCaps:   nil,
+			wantAssigned: false,
+			wantOutcome:  ateattr.SchedulerOutcomeNoCapacity,
+		},
+		{
+			name:         "template replacement enforces required capabilities",
+			fidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+			snapTmplUID:  "tmpl-old",
+			tmplUID:      "tmpl-new",
+			workerRT:     amd64A,
+			workerCaps:   nil,
+			wantAssigned: false,
+			wantOutcome:  ateattr.SchedulerOutcomeNoCapacity,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			st := newTestPersistence(t)
+			actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
+			wkr := seedRuntimeWorker(t, ctx, st, "pod-1", "node-1", tt.workerRT)
+			wkr = setWorkerCaps(t, st, wkr, tt.workerCaps...)
+
+			snap := newDurableSnapshot(
+				1,
+				ateapi.SnapshotOwner_SNAPSHOT_OWNER_ACTOR,
+				tt.fidelity,
+				tt.snapTmplUID,
+				"snap-1",
+				"gs://bucket/atespaces/team-a/actors/actor-1/snapshots/snap-1",
+				ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
+			)
+			snap.SandboxRuntime = amd64A
+			snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}}
+			actor := seedActorWithSnapshot(t, ctx, st, ateapi.ActorState_ACTOR_STATE_SUSPENDED, "", snap)
+			tmpl := &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "tmpl", Uid: tt.tmplUID}}
+
+			instruments, reader := newAssignmentReader(t)
+			wf := &ActorWorkflow{
+				gates:       testGates,
+				store:       st,
+				scheduler:   scheduling.New(staticFleet{wkr}),
+				instruments: instruments,
+			}
+
+			_, assigned, err := wf.assignWorkerAttempt(ctx, actorRef, actor, tmpl, store.Precondition{})
+			_, outcomes := assignmentObservations(t, reader)
+			if !slices.Equal(outcomes, []string{tt.wantOutcome}) {
+				t.Errorf("outcomes = %v, want [%s]", outcomes, tt.wantOutcome)
+			}
+			if tt.wantAssigned {
+				if err != nil {
+					t.Fatalf("assignWorkerAttempt() = %v, want success", err)
+				}
+				if assigned.GetWorkerPod() != "pod-1" {
+					t.Errorf("assigned pod = %q, want pod-1", assigned.GetWorkerPod())
+				}
+				return
+			}
+			if got := apierror.Code(err); got != codes.ResourceExhausted {
+				t.Fatalf("assignWorkerAttempt() = %v (code %v), want ResourceExhausted", err, got)
+			}
+		})
+	}
+
+	t.Run("window 1 admit rejects worker that lost required capability before bind", func(t *testing.T) {
+		cached := contendedWorker("pod-a")
+		cached.Status.SandboxClasses[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: []string{"cap-a-v1"}}
+		locked := proto.CloneOf(cached)
+		locked.Status.SandboxClasses[0].DeclaredCapabilities = nil
+
+		realSched := scheduling.New(staticFleet{cached})
+		st := &contentionStore{
+			workers: map[string]*ateapi.Worker{locked.GetMetadata().GetName(): locked},
+		}
+		snap := durableMemorySnapshot(t, testSandboxRuntime())
+		snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1"}}
+		actor := &ateapi.Actor{
+			Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "id1", Uid: "uid-1", Version: 1},
+			Status: &ateapi.ActorStatus{
+				State:                  ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+				LastAssignedGeneration: 1,
+				Snapshots:              []*ateapi.Snapshot{snap},
+			},
+		}
+		st.actor = actor
+		wf := &ActorWorkflow{gates: testGates, store: st, scheduler: realSched}
+
+		_, _, err := wf.assignWorkerAttempt(context.Background(), resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, &ateapi.ActorTemplate{}, store.Precondition{})
+		if !errors.Is(err, errWorkerFilledUp) {
+			t.Fatalf("assignWorkerAttempt() = %v, want %v", err, errWorkerFilledUp)
+		}
+	})
+}
+
+type staticFleet []*ateapi.Worker
+
+func (f staticFleet) Workers() ([]*ateapi.Worker, error) { return f, nil }

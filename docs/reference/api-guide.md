@@ -65,7 +65,7 @@ permissions described in [Security](../security/security.md).
 | `SYS_CHROOT`, `SYS_PTRACE` | Not granted; runsc's sandbox user namespace supplies its own | Not granted |
 | `SETPCAP` | Not granted | Retained so virtiofsd's serving child can drop its bounding set (`PR_CAPBSET_DROP` needs `CAP_SETPCAP`) |
 | `CHOWN`, `FOWNER` | Retained for worker filesystem ownership and mode operations | Same; also used by virtiofsd for guest filesystem operations |
-| `MKNOD` | Not granted; since Linux 5.8, 0:0 overlay whiteouts do not require it | Retained for guest device-node creation |
+| `MKNOD` | Not granted; since Linux 5.8, 0:0 overlay whiteouts do not require it | Not granted; virtiofsd drops it with `--modcaps=-mknod` |
 | `DAC_READ_SEARCH` | Not granted | Not granted; virtiofsd runs with file handles off (`--inode-file-handles=never`) and needs it only to open them |
 | `FSETID` | Not granted | Retained for virtiofsd's setgid-file behavior |
 | `NET_RAW` | Needed to open the sandbox's raw socket | Not granted |
@@ -76,11 +76,11 @@ permissions described in [Security](../security/security.md).
 | `NET_ADMIN` | Needed to set up actor networking | Same |
 | `SYS_ADMIN` | Needed to set up the worker's mounts | Same |
 
-MicroVM workers retain virtiofsd's eight default child capabilities to preserve
-guest filesystem operations. virtiofsd tracks guest inodes with `O_PATH` file
-descriptors instead of file handles, which is also what it falls back to by
-default on the worker's overlayfs rootfs. virtiofsd explicitly uses namespace
-isolation (`pivot_root`, not `chroot`) and its own seccomp filter.
+MicroVM workers retain seven of virtiofsd's default child capabilities
+to preserve guest filesystem operations. virtiofsd tracks guest inodes with
+`O_PATH` file descriptors instead of file handles, which is also what it falls
+back to by default on the worker's overlayfs rootfs. virtiofsd explicitly uses
+namespace isolation (`pivot_root`, not `chroot`) and its own seccomp filter.
 The outer worker's seccomp and AppArmor profiles remain `Unconfined` so the
 sandbox runtimes can set up their mounts; worker seccomp hardening is separate
 from these capability defaults.
@@ -342,20 +342,40 @@ Each entry in `containers` describes one process to run in the actor's sandbox.
 | `env` | `[]EnvVar` | Optional. Literal `value` entries. |
 | `wakeupProbe` | `WakeupProbe` | Optional. HTTP wakeup probe — see [Container Wakeup Probe](#container-wakeup-probe-wakeupprobe). |
 | `volumeMounts` | `[]VolumeMount` | Optional. Mounts a `volumes` entry (e.g. `durableDir`) into this container. |
-| `securityContext` | `SecurityContext` | Optional. Security settings for the container process — see [Container Capabilities](#container-capabilities-securitycontextcapabilities). |
+| `securityContext` | `SecurityContext` | Optional. Security settings for the container process — see [Container User](#container-user-securitycontextrunasuser) and [Container Capabilities](#container-capabilities-securitycontextcapabilities). |
 | `resources` | `ResourceRequirements` | Optional. Compute limits for this container (`limits.cpuMillicores` and `limits.memoryBytes`), enforced inside the actor's sandbox. See [Per-container limits](#per-container-limits). |
 
 `command` and `args` resolve against the container image's `ENTRYPOINT`/`CMD` the same way [Kubernetes Pod `command`/`args`](https://kubernetes.io/docs/tasks/inject-data-application/define-command-argument-container/) resolve against `ENTRYPOINT`/`CMD`. If the resolved argv is empty — the image sets neither `ENTRYPOINT` nor `CMD`, and the container sets neither `command` nor `args` — `Run`/`Restore` fails.
 
-The process runs as the image's `USER`, resolved as Docker does against the image's own `/etc/passwd` and `/etc/group`: a numeric `uid:gid` as is; a bare uid with its login group, or gid 0 when it has no entry; a name must have an entry or `Run`/`Restore` fails. Group memberships become supplementary groups. Ids are at most 2147483647. No `USER` means root. There is no `runAsUser` field.
+The process runs as the image's `USER`, resolved as Docker does against the image's own `/etc/passwd` and `/etc/group`: a numeric `uid:gid` as is; a bare uid with its login group, or gid 0 when it has no entry; a name must have an entry or `Run`/`Restore` fails. Group memberships become supplementary groups. Ids are at most 2147483647. No `USER` means root. `securityContext` can override the image's `USER`; see [Container User](#container-user-securitycontextrunasuser).
 
 The process starts in the image's `WORKDIR`, or in `/` when the image sets none. A `WORKDIR` the image lacks is created in the actor's writable layer. There is no `workingDir` field.
+
+### Container User (`securityContext.runAsUser`)
+
+These fields override the image's `USER`. Ids are from 0 to 2147483647.
+
+`runAsUser` and `runAsGroup` are set together, and the image's `USER` is then ignored, including any group it names. Kubernetes lets either be set alone and fills the other in from the image; Substrate keeps the whole identity in the template.
+
+Once any of these fields is set, the process's supplementary groups are only `supplementalGroups`: the image's `/etc/group` adds none, as with the Kubernetes `Strict` supplemental groups policy. A container that sets none of them keeps the image's group memberships, as above.
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `securityContext.runAsUser` | `int32` | Optional, set with `runAsGroup`. Process uid (`0` is root). |
+| `securityContext.runAsGroup` | `int32` | Optional, set with `runAsUser`. Primary gid. |
+| `securityContext.supplementalGroups` | `[]int32` | Optional. Up to 64 supplementary gids. |
+
+```yaml
+securityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+```
 
 ### Container Capabilities (`securityContext.capabilities`)
 
 Each container runs with a default set of Linux capabilities — `AUDIT_WRITE`, `KILL` and `NET_BIND_SERVICE`. `securityContext.capabilities` adjusts that set, mirroring `securityContext.capabilities` on a Kubernetes Pod container.
 
-A container running as root has that set as its effective capabilities. A container whose image `USER` is not root starts with no effective capabilities, as under Kubernetes, because ambient capabilities are not supported. Its set then only limits what a setuid-root program can gain.
+A container running as root has that set as its effective capabilities. A container whose user, from its image `USER` or `runAsUser`, is not root starts with no effective capabilities, as under Kubernetes, because ambient capabilities are not supported. Its set then only limits what a setuid-root program can gain.
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
@@ -589,7 +609,7 @@ Each entry of `versions` (`SandboxVersionConfig`):
 | `state` | `string` | Optional. `Enabled` (default) or `Disabled`. The version named by `defaultVersion` cannot be `Disabled`. |
 | `assets` | `map[arch]map[name]AssetFile` | Content-addressed files atelet fetches, keyed by architecture (`amd64`, `arm64`) then asset name. gVisor expects a `gvisor` asset (the release's `gvisor.tar.zstd`), which atelet auto-extracts. A microVM backend expects several. Each `AssetFile` is a `{ url, sha256 }` pair; `url` is at most 2048 bytes. A `ValidatingAdmissionPolicy` enforces each class's required assets on every version. atelet holds no storage credentials: it fetches every URL through the node's object-store plugin (`AssetProvider`), with the plugin's credentials. Which schemes work depends on the plugin; the in-tree one serves only its storage backend's scheme, `gs://` on GCS and `s3://` on S3, as `<bucket>/<object>`, and rejects other schemes without reading them. A `gs://` URL the plugin cannot serve (it has no such object, rejects the URL, does not implement `AssetProvider`, is unreachable, or fails with an error it does not recognize, such as GCS refusing its credentials for a public bucket) is then read anonymously, which serves public buckets such as `gs://gvisor`; any other refusal by the plugin is final. The plugin returns an object only if its content matches `sha256`, and refuses any URL under a snapshot location (a snapshot location followed by `/atespaces/`), so assets must not be stored there. On GKE, substrate-gke's setup-gcp lets the plugin read only the asset bucket, `<BUCKET_NAME>-assets`, so keep assets there. atelet verifies the sha256 again before using an asset. Its logs and errors show an asset URL as `scheme://host/path`. |
 
-A cluster-wide gVisor `SandboxConfig` (`gvisor-default`, annotated as the class default) is installed with the platform, so gVisor `WorkerPool`s use it automatically without any extra setup.
+A cluster-wide gVisor `SandboxConfig` (`gvisor-default`, annotated as the class default) is installed with the platform, so gVisor `WorkerPool`s use it automatically without any extra setup. Custom `gvisor` `SandboxConfig`s require gVisor release `20261026.0` or newer (for `runsc cpu-features --bitmask` and `-no-root-container` restore).
 
 ### Class default
 
@@ -846,12 +866,14 @@ Query the physical resource pool.
 
 ate-api-server mints credentials that identify an actor to services outside Substrate. They name the logical actor, so they stay the same as the actor moves between workers. This is distinct from the `actorMetadata` data source described under [SystemInfo Volumes](#systeminfo-volumes), which only tells an actor its own identity fields (name, atespace, uid).
 
-`MintActorJwt` is on `substrate.ateapi.v1.Control`. Only the egress gateway may call it; see [authorization.md](../guides/authorization.md). It calls this RPC when an egress policy injects an actor JWT into a request.
+Both RPCs are on `substrate.ateapi.v1.Control`. Only the egress gateway may call them; see [authorization.md](../guides/authorization.md). It calls `MintActorJwt` to inject an actor JWT and `MintActorCertificate` when the selected HTTPS rule requests a Substrate-issued client certificate.
 
 ### `MintActorJwt`
 
 *   **Request:** `actor`, the actor's atespace and name; `audiences`, one to 16 values for the token's `aud`; and `expiration_seconds`, the lifetime, from 300 to 3600. The actor must exist, but it doesn't need to be running.
 *   **Response:** `actor_jwt`, the signed token, and `expire_time`, which equals its `exp` claim.
+
+To bind the token to a client certificate, set `client_certificate_sha256` to the raw 32-byte SHA-256 digest of the DER leaf certificate.
 
 The token's header carries `typ: JWT`, the algorithm of the pool's active signing key (ES256 or RS256), and that key's ID as `kid`. Its claims are:
 
@@ -861,8 +883,16 @@ The token's header carries `typ: JWT`, the algorithm of the pool's active signin
 *   `exp`, `nbf`, `iat`: Unix seconds. `nbf` is five minutes before `iat`, to allow for clock skew.
 *   `jti`: a random token ID.
 *   `actor.ate.dev`: an object with the actor's `atespace`, `actorName`, and `actorUID`.
+*   `cnf.x5t#S256`: the unpadded base64url certificate digest, present only for a certificate-bound token. Compare it to the digest of the client certificate authenticated on the TLS connection.
 
 Relying parties find the signing keys through OpenID Connect Discovery at `<iss>/.well-known/openid-configuration`, which ate-idp-server serves in every install.
+
+### `MintActorCertificate`
+
+*   **Request:** `actor`; `certificate_signing_request`, a DER-encoded CSR; and optional `options.uid`, which returns `ABORTED` if supplied and different from the actor's current UID. The signer checks the CSR's signature and uses only its public key.
+*   **Response:** `actor_certificates`, DER certificates with the leaf first, followed by any intermediates.
+
+The authorized egress gateway must connect with a verified client certificate; a bearer token is not enough. The leaf expires one hour after issuance, allows client authentication only, and carries the SPIFFE URI `spiffe://substrate-actor.local/actor/<atespace>/<name>`. It does not carry the `WorkerForActorIdentity` X.509 extension. After verifying the chain, authorize the expected actor URI SAN. The same CA also signs worker-for-actor certificates.
 
 ---
 

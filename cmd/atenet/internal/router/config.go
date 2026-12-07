@@ -180,6 +180,10 @@ type routerConfig struct {
 	// EgressPolicy, and so how long a policy change takes to bite. 0 disables
 	// the cache.
 	EgressPolicyCacheTTL time.Duration
+	// ClientCertSDSPath is the unix socket the egress gateway serves upstream
+	// client certificates on, for its Envoy's on-demand SDS. Empty turns
+	// client certificates off: every request whose rule selects one is denied.
+	ClientCertSDSPath string
 
 	// Gates are the router's preview gates.
 	Gates *preview.Gates
@@ -337,6 +341,9 @@ func (c routerConfig) validate() error {
 	}
 	if c.EgressPolicyCacheTTL < 0 {
 		return fmt.Errorf("--egress-policy-cache-ttl must not be negative, got %s (0 disables the cache)", c.EgressPolicyCacheTTL)
+	}
+	if c.ClientCertSDSPath != "" && (!c.Mode.ServesEgress() || c.atenetRouter() != atenetRouterEnvoy) {
+		return fmt.Errorf("--client-cert-sds-uds-path only applies to the egress gateway with the Envoy dataplane")
 	}
 	if c.DrainDelay < 0 {
 		return fmt.Errorf("--drain-delay must not be negative, got %s", c.DrainDelay)

@@ -730,9 +730,10 @@ spec:
 		b      = "spiffe://cluster.local/ns/plugins/sa/other"
 	)
 	for _, tc := range []struct {
-		name   string
-		extras []string
-		want   []string
+		name     string
+		extras   []string
+		noEgress bool
+		want     []string
 	}{
 		{
 			name:   "gateway first, then extras without duplicates",
@@ -748,13 +749,31 @@ spec:
 			name: "no extras drops the flag",
 			want: []string{"--config-file=/run/apiconfig.ate.dev/apiconfig.textproto"},
 		},
+		{
+			name:     "no atenet-egress and no extras passes an empty value",
+			noEgress: true,
+			want: []string{
+				"--config-file=/run/apiconfig.ate.dev/apiconfig.textproto",
+				"--egress-gateway-spiffe-id=",
+			},
+		},
+		{
+			name:     "no atenet-egress passes only the extras",
+			extras:   []string{a, b, a},
+			noEgress: true,
+			want: []string{
+				"--config-file=/run/apiconfig.ate.dev/apiconfig.textproto",
+				"--egress-gateway-spiffe-id=" + a,
+				"--egress-gateway-spiffe-id=" + b,
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			objs, err := kube.DecodeManifestBytes([]byte(manifest))
 			if err != nil {
 				t.Fatalf("DecodeManifestBytes() error = %v", err)
 			}
-			if err := setAPIServerEgressGatewayArgs(objs, "ate-system", tc.extras); err != nil {
+			if err := setAPIServerEgressGatewayArgs(objs, "ate-system", tc.extras, tc.noEgress); err != nil {
 				t.Fatalf("setAPIServerEgressGatewayArgs() error = %v", err)
 			}
 			containers, _, _ := unstructured.NestedSlice(objs[0].Object, "spec", "template", "spec", "containers")
@@ -767,8 +786,9 @@ spec:
 }
 
 // Both deploys of ate-api-server apply through applyWithAPIServerEnvHash, so
-// the configured address has to reach the Deployment there.
-func TestApplyWithAPIServerEnvHashSetsEgressAddress(t *testing.T) {
+// the configured address and the gateway roles have to reach the Deployment
+// there.
+func TestApplyWithAPIServerEnvHashSetsArgs(t *testing.T) {
 	const manifest = `apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -784,9 +804,10 @@ spec:
 `
 	const owners = "system:serviceaccount:ate-system:ate-client"
 	for _, tc := range []struct {
-		name    string
-		address string
-		want    []string
+		name               string
+		address            string
+		noRouter, noEgress bool
+		want               []string
 	}{
 		{
 			name:    "a set address replaces the manifest's",
@@ -799,6 +820,22 @@ spec:
 		{
 			name: "an empty address drops the flag",
 			want: []string{"--authz-bootstrap-owners=" + owners},
+		},
+		{
+			name:     "no atenet-router passes an empty router role",
+			noRouter: true,
+			want: []string{
+				"--authz-bootstrap-owners=" + owners,
+				"--ingress-router-spiffe-id=",
+			},
+		},
+		{
+			name:     "no atenet-egress passes an empty egress role",
+			noEgress: true,
+			want: []string{
+				"--authz-bootstrap-owners=" + owners,
+				"--egress-gateway-spiffe-id=",
+			},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -815,6 +852,8 @@ spec:
 			e := &Env{Kube: kc, Cfg: &config.Config{
 				APIAuthzBootstrapOwners:     owners,
 				DefaultEgressGatewayAddress: tc.address,
+				NoAtenetRouter:              tc.noRouter,
+				NoAtenetEgress:              tc.noEgress,
 			}}
 			if err := e.applyWithAPIServerEnvHash(t.Context(), []byte(manifest)); err != nil {
 				t.Fatalf("applyWithAPIServerEnvHash() error = %v", err)

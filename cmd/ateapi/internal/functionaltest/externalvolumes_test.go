@@ -27,12 +27,54 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/functionaltest/harness"
 )
 
-// The ExternalVolume RPCs are not behind the ExternalVolumes preview gate, and
-// the harness clients here do not opt in to preview features.
-//
-// TODO(#1637): Nothing creates an ExternalVolume yet, so these tests cover
-// only the missing and empty cases. Add tests that get and list existing
-// volumes once the server creates them.
+// The ExternalVolume RPCs are not behind the ExternalVolumes preview gate. A
+// harness client here opts in to preview features only to create a template
+// with an external volume.
+
+// provisionedExternalVolume returns the reference to the ExternalVolume that
+// records the one external volume of a running actor.
+func provisionedExternalVolume(t *testing.T, actor *ateapi.Actor) *ateapi.ObjectRef {
+	t.Helper()
+	volumes := actor.GetStatus().GetExternalVolumes()
+	if len(volumes) != 1 || volumes[0].GetExternalVolume() == nil {
+		t.Fatalf("actor volumes = %v, want exactly one that names an ExternalVolume", volumes)
+	}
+	return volumes[0].GetExternalVolume()
+}
+
+// Gets the external volume that ate-api recorded for a running actor whose
+// template has an external volume. It returns the volume, in the actor's
+// atespace, with the CSI driver and the ID of the provisioned volume, marked
+// managed and owned by the actor.
+func TestGetExternalVolume(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	atespace := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	actor := h.RunningActor(atespace, h.NewTemplate(atespace, pool, h.WithExternalVolume("data", "/data")))
+	ref := provisionedExternalVolume(t, actor)
+
+	got, err := h.Control.GetExternalVolume(t.Context(), &ateapi.GetExternalVolumeRequest{ExternalVolume: ref})
+	if err != nil {
+		t.Fatalf("GetExternalVolume: %v", err)
+	}
+	want := &ateapi.ExternalVolume{
+		Metadata: &ateapi.ResourceMetadata{Atespace: atespace, Name: ref.GetName()},
+		Status: &ateapi.ExternalVolumeStatus{
+			Csi: &ateapi.CsiVolumeStatus{
+				VolumeId:   "vol-substrate-" + actor.GetMetadata().GetUid() + "-data",
+				DriverName: h.Volumes.Driver(),
+			},
+			ManagementMode: ateapi.ExternalVolumeManagementMode_EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED,
+			OwnerActor:     harness.ActorRef(actor),
+			OwnerActorUid:  actor.GetMetadata().GetUid(),
+		},
+	}
+	if diff := cmp.Diff(want, got, protocmp.Transform(), ignoreCreatedMetadata); diff != "" {
+		t.Errorf("GetExternalVolume (-want +got):\n%s", diff)
+	}
+}
 
 // Getting an external volume that doesn't exist fails with NOT_FOUND.
 func TestGetExternalVolume_NotFound(t *testing.T) {
@@ -82,9 +124,50 @@ func TestGetExternalVolume_Authorization(t *testing.T) {
 	eventuallyAllowed(t, h, "GetExternalVolume holding viewer", codes.NotFound, get)
 }
 
-// Listing the external volumes of an atespace, and of every atespace,
-// returns an empty list.
+// Lists external volumes after an actor in each of two atespaces has had a
+// volume provisioned. Listing one atespace returns that atespace's volume.
+// Listing every atespace returns both.
 func TestListExternalVolumes(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	h.AddWorker(pool, h.Node("b"))
+	var records []*ateapi.ExternalVolume
+	for _, name := range []string{"team-a", "team-b"} {
+		atespace := h.CreateAtespace(name)
+		actor := h.RunningActor(atespace, h.NewTemplate(atespace, pool, h.WithExternalVolume("data", "/data")))
+		record, err := h.Control.GetExternalVolume(t.Context(), &ateapi.GetExternalVolumeRequest{ExternalVolume: provisionedExternalVolume(t, actor)})
+		if err != nil {
+			t.Fatalf("GetExternalVolume in %s: %v", atespace, err)
+		}
+		records = append(records, record)
+	}
+	byAtespace := protocmp.SortRepeated(func(a, b *ateapi.ExternalVolume) bool {
+		return a.GetMetadata().GetAtespace() < b.GetMetadata().GetAtespace()
+	})
+
+	atespace := records[0].GetMetadata().GetAtespace()
+	listed, err := h.Control.ListExternalVolumes(t.Context(), &ateapi.ListExternalVolumesRequest{Atespace: atespace})
+	if err != nil {
+		t.Fatalf("ListExternalVolumes(%s): %v", atespace, err)
+	}
+	if diff := cmp.Diff(&ateapi.ListExternalVolumesResponse{ExternalVolumes: records[:1]}, listed, protocmp.Transform()); diff != "" {
+		t.Errorf("ListExternalVolumes(%s) (-want +got):\n%s", atespace, diff)
+	}
+
+	listed, err = h.Control.ListExternalVolumes(t.Context(), &ateapi.ListExternalVolumesRequest{})
+	if err != nil {
+		t.Fatalf("ListExternalVolumes of every atespace: %v", err)
+	}
+	if diff := cmp.Diff(&ateapi.ListExternalVolumesResponse{ExternalVolumes: records}, listed, protocmp.Transform(), byAtespace); diff != "" {
+		t.Errorf("ListExternalVolumes of every atespace (-want +got):\n%s", diff)
+	}
+}
+
+// Listing the external volumes of an atespace that has none, and of every
+// atespace, returns an empty list.
+func TestListExternalVolumes_Empty(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t)
 	atespace := h.CreateAtespace("team-a")

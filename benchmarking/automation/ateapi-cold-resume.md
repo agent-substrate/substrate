@@ -53,7 +53,7 @@ You need the tools listed in
 
 ```bash
 python3 -m venv benchmarking/automation/venv
-benchmarking/automation/venv/bin/pip install -r benchmarking/automation/requirements.txt
+benchmarking/automation/venv/bin/pip install --require-hashes -r benchmarking/automation/requirements.txt
 gcloud auth login
 gcloud auth configure-docker gcr.io
 ```

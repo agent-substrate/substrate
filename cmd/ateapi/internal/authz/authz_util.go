@@ -80,9 +80,13 @@ const (
 	RelationCanUseTag               = "can_use_tag"
 	RelationCanListExternalVolumes  = "can_list_external_volumes"
 	RelationCanMintActorJWT         = "can_mint_actor_jwt"
+	RelationCanMintActorCertificate = "can_mint_actor_certificate"
 
-	RelationCanCreateCSIDriver = "can_create_csi_driver"
-	RelationCanListCSIDrivers  = "can_list_csi_drivers"
+	RelationCanCreateCSIDriver           = "can_create_csi_driver"
+	RelationCanListCSIDrivers            = "can_list_csi_drivers"
+	RelationCanCreateExternalVolumeClass = "can_create_external_volume_class"
+	RelationCanListExternalVolumeClasses = "can_list_external_volume_classes"
+
 	// maxTuplesPerWrite is OpenFGA's default maximum number of tuples allowed in a single Write request.
 	maxTuplesPerWrite = 100
 )
@@ -135,6 +139,12 @@ func WorkerObject(name string) string {
 // CSI drivers are global-scoped.
 func CSIDriverObject(name string) string {
 	return "csi_driver:" + objectIDReplacer.Replace(name)
+}
+
+// ExternalVolumeClassObject formats an external volume class name as an
+// OpenFGA object string. External volume classes are global-scoped.
+func ExternalVolumeClassObject(name string) string {
+	return "external_volume_class:" + objectIDReplacer.Replace(name)
 }
 
 // ActorObject formats an actor as an OpenFGA object string.

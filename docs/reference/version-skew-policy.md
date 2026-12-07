@@ -20,9 +20,11 @@ Two releases are compatible when every change between them is compatible under t
 
 This policy applies from 1.0.0. From 1.0.0, the patch and minor releases of one major are compatible.
 
+Rollback is guaranteed only when all [preview gates](preview-gates.md) are off (the default). Enabling any preview gate (`--preview`) forfeits rollback guarantees, because preview features may write data, snapshots, or API fields that an earlier release cannot handle.
+
 Below, N and N+1 are two consecutive compatible releases. All components of a release are built from one commit and carry one version string.
 
-Patch releases add no API fields, public or internal, and no schema migrations.
+Patch releases add no API fields, public or internal, no schema migrations, and no worker pod template changes.
 
 ## Components
 
@@ -57,9 +59,16 @@ The skew rules above hold only if every release keeps the following.
 
 ### Worker pod template
 
-`ate-controller` upgrades after the workers. So the workers start the `ateworker` N+1 image with the Deployment `ate-controller` N renders.
+`ate-controller` upgrades after the workers and `ate-api-server`, and rolls back before them. So `ateworker` N+1 runs with the pod template `ate-controller` N renders. `ateworker` N+1 must accept the flags and environment variables from the N template, and work without anything that only the N+1 template adds (such as a new environment variable or volume mount).
 
-Within a major, `ate-controller` renders the same worker pod template for the same WorkerPool. New `ateworker` behavior comes from the image or from a new WorkerPool field, not from the template. So `ateworker` accepts the flags and environment the template passes for the whole major, and no WorkerPool rolls at `ate-controller`'s step, in an upgrade or a rollback.
+While a pool rolls from one template to the other at `ate-controller`'s step, in an upgrade or a rollback, other components at N or N+1 talk to workers on both templates. For example, `atenet` N reaches workers on the N+1 template until `atenet` upgrades, and a rollback runs `ate-api-server` N before the pools finish rolling back to the N template. So:
+
+* Components at N+1 must work with workers on the N template. Only the next minor release may rely on worker behavior that only the N+1 template enables.
+* The N+1 template must keep what components at N rely on, such as the atunnel ports and `--atunnel-client-identity`.
+
+A minor release may change the worker pod template `ate-controller` renders for a WorkerPool. Patch releases do not, because an upgrade can skip patch releases and a rollback can land on any of them. When a release changes the template, each WorkerPool whose template changes rolls a second time at `ate-controller`'s step, and rolls there again on rollback. Each roll [evicts](api-guide.md#eviction) the actors on the replaced workers, so the release notes call out the template change and which pools it affects.
+
+When a release keeps the template unchanged, no WorkerPool rolls at `ate-controller`'s step in an upgrade or a rollback. Where possible, put new `ateworker` behavior in the image or a new WorkerPool field so the template does not change.
 
 ### API fields
 
@@ -110,9 +119,10 @@ This section is about data one release writes and another release reads, whether
   * What N writes, N+1 can read. What N+1 writes, N can read.
   * So a layout change takes two minor releases: the first reads the old and the new layout but still writes the old one, and the next writes the new one. This keeps a rollback possible. Neither step can go in a patch release: an upgrade can skip patch releases, and a rollback can land on any of them.
   * `atelet` passes the per-actor directories to `ateworker` in the RPC. `ateworker` also reads some files `atelet` writes under the paths in `internal/nodepath`, such as `sandbox-runtimes.json`, and rejects fields it does not know in them. So a new field in those files follows the two-step rule of the RPC: `ateworker` learns it in one minor release, and `atelet` writes it from the next. The sockets `atelet` and `ateworker` use to reach each other do not change within a major.
-* Data in snapshots: `manifest.json`, which `atelet` writes and reads.
+* Data in snapshots: `manifest.json`, which `atelet` writes and reads, and the snapshot format `ateworker` produces.
   * Within a major, a release reads the snapshot data any earlier release of that major wrote.
-  * A new field must be safe to ignore. A release ignores manifest fields it does not know, so a snapshot taken at N+1 still restores after a rollback to N.
+  * A new manifest field must be safe to ignore. A release ignores manifest fields it does not know, so a snapshot taken at N+1 still restores after a rollback to N.
+  * Non-API changes to snapshot format, storage, or sandbox runtime behavior follow the two-minor-release rule using a [preview gate](../dev/preview-gates.md#non-api-changes). Release N ships the change soft-disabled (off by default for new actors and snapshots, while still recognizing and restoring snapshots that use it). Release N+1 or later may graduate the gate to default-on once N can safely restore what N+1 produces on rollback.
 
 ### System bundle
 
@@ -134,7 +144,7 @@ To move from N to N+1, in this order, waiting for each step to finish:
 8. The rest of the substrate system bundle: what no step above deploys.
 9. Clients.
 
-Rollback from N+1 to N is the same list in reverse, with release N, except that the schema migration and step 8 are not undone. Clients stop sending N+1 fields before `ate-api-server` goes back, and `atelet` goes back only after every worker is back at N. Rolling back further than N is not supported.
+Rollback from N+1 to N is the same list in reverse, with release N, except that the schema migration and step 8 are not undone. Clients stop sending N+1 fields before `ate-api-server` goes back, and `atelet` goes back only after every worker is back at N. When N+1 changed the worker pod template, `ate-api-server` and the workers can go back before the pools finish rolling back to the N template at step 5. Rolling back further than N is not supported.
 
 ### Skipping releases
 

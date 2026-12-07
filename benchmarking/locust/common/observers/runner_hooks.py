@@ -1,0 +1,182 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Shared runner-side lifecycle, fail-open accounting, and stats rows."""
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import re
+from typing import Any, Callable
+
+from pydantic import Field, StrictStr, field_validator
+
+from .base import OBSERVERS, Model, Observer, parse
+
+_NAME_RE = re.compile(r"^[a-z0-9_]+$")
+
+
+class ObserverEntry(Model):
+    """Validated observer entry from test_entry."""
+
+    name: StrictStr
+    type: StrictStr
+    config: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("type")
+    @classmethod
+    def _check_type(cls, value: str) -> str:
+        if value not in OBSERVERS:
+            raise ValueError(f"observer type {value!r} is not one of {sorted(OBSERVERS)}")
+        return value
+
+    @field_validator("config", mode="before")
+    @classmethod
+    def _none_to_empty_dict(cls, value: Any) -> Any:
+        # YAML loads an empty `config:` block as None; treat it as empty mapping.
+        return {} if value is None else value
+
+
+@dataclass(frozen=True)
+class StartedObservers:
+    """Validation errors and started observer instances."""
+
+    status_map: dict[str, dict[str, Any]]
+    started: list[tuple[str, str, Observer]]
+
+
+def start_observers(
+    entries: Any,
+    artifacts_dir: Path,
+    log_fn: Callable[[str], None],
+) -> StartedObservers:
+    """Validate and start configured observers, isolating failures per entry."""
+    status_map: dict[str, dict[str, Any]] = {}
+    started: list[tuple[str, str, Observer]] = []
+
+    if entries is None or entries == []:
+        return StartedObservers(status_map=status_map, started=started)
+
+    if not isinstance(entries, list):
+        err = f"observers must be a list, got {type(entries).__name__}"
+        log_fn(f"Observer config error: {err}")
+        status_map["observers"] = {"status": "error", "error": err}
+        return StartedObservers(status_map=status_map, started=started)
+
+    seen_names: set[str] = set()
+    for idx, entry in enumerate(entries):
+        fallback_key = f"observers[{idx}]"
+        if not isinstance(entry, dict):
+            err = (
+                f"observer entry at index {idx} must be a mapping, "
+                f"got {type(entry).__name__}"
+            )
+            log_fn(f"Observer config error ({fallback_key}): {err}")
+            status_map[fallback_key] = {"status": "error", "error": err}
+            continue
+
+        raw_name = entry.get("name")
+        if not isinstance(raw_name, str) or not _NAME_RE.fullmatch(raw_name):
+            err = (
+                f"invalid observer name {raw_name!r}; "
+                "expected non-empty ^[a-z0-9_]+$"
+            )
+            log_fn(f"Observer config error ({fallback_key}): {err}")
+            status_map[fallback_key] = {"status": "error", "error": err}
+            continue
+        if raw_name in seen_names:
+            err = f"duplicate observer name {raw_name!r}"
+            log_fn(f"Observer config error ({fallback_key}): {err}")
+            status_map[fallback_key] = {"status": "error", "error": err}
+            continue
+        seen_names.add(raw_name)
+        name = raw_name
+
+        try:
+            parsed = parse(ObserverEntry, entry)
+        except ValueError as exc:
+            err = str(exc)
+            log_fn(f"Observer config error ({name}): {err}")
+            status_map[name] = {"status": "error", "error": err}
+            continue
+
+        out_dir = artifacts_dir / parsed.type
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        try:
+            obs = OBSERVERS[parsed.type]()
+            obs.start(parsed.name, parsed.config, out_dir)
+        except Exception as exc:
+            err = str(exc) or type(exc).__name__
+            log_fn(f"Observer {parsed.name} ({parsed.type}) failed to start: {err}")
+            status_map[parsed.name] = {"status": "error", "error": err}
+            continue
+
+        started.append((parsed.name, parsed.type, obs))
+
+    return StartedObservers(status_map=status_map, started=started)
+
+
+def finish_observers(
+    run: StartedObservers,
+    timestamp: str,
+    tag: str,
+    test_name: str,
+    log_fn: Callable[[str], None],
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Stop started observers and build status metadata plus stats.jsonl rows."""
+    status_map = dict(run.status_map)
+    stats_rows: list[dict[str, Any]] = []
+
+    for name, obs_type, obs in run.started:
+        try:
+            res = obs.final_observation()
+        except Exception as exc:
+            err = str(exc) or type(exc).__name__
+            log_fn(f"Observer {name} ({obs_type}) failed during final_observation: {err}")
+            status_map[name] = {"status": "error", "error": err}
+            continue
+
+        if res.status == "error":
+            err_msg = res.error or "unknown observer error"
+            status_map[name] = {"status": "error", "error": err_msg}
+            log_fn(f"Observer {name} ({obs_type}) reported error: {err_msg}")
+        else:
+            entry_status: dict[str, Any] = {"status": "ok"}
+            if res.error is not None:
+                entry_status["error"] = res.error
+            status_map[name] = entry_status
+
+        stats_rows.append(
+            {
+                "timestamp": timestamp,
+                "tag": tag,
+                "test_name": test_name,
+                "metric": f"observer_{obs_type}_{name}",
+                "measurements": {k: str(v) for k, v in res.counts.items()},
+            }
+        )
+
+    return status_map, stats_rows
+
+
+def append_observer_stats_rows(
+    jsonl_path: Path, rows: list[dict[str, Any]]
+) -> None:
+    """Append observer measurement rows to stats.jsonl when non-empty."""
+    if not rows:
+        return
+    with open(jsonl_path, "a", encoding="utf-8") as f:
+        for row in rows:
+            f.write(json.dumps(row) + "\n")

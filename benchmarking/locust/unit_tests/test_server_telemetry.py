@@ -858,8 +858,7 @@ class ServerTelemetryTest(unittest.TestCase):
         class Launched(Exception):
             pass
 
-        with mock.patch.object(runner, "needs_boomer", return_value=False), \
-             mock.patch.object(runner.subprocess, "Popen",
+        with mock.patch.object(runner.subprocess, "Popen",
                                side_effect=Launched) as popen, \
              contextlib.redirect_stdout(io.StringIO()), \
              self.assertRaises(Launched):

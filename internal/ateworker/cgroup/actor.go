@@ -43,9 +43,14 @@ type ActorLeaf struct {
 	dir *os.File
 }
 
-// OpenActorLeaf creates the actor's leaf under the delegated scope, or reuses a
-// leftover one, caps it at milliCPU and sets memory.high to memoryHigh bytes
-// when those are set. Close it once its processes are started.
+// OpenActorLeaf creates the actor's leaf under the delegated scope, caps it at
+// milliCPU and sets memory.high to memoryHigh bytes when those are set. Close it
+// once its processes are started.
+//
+// A leftover leaf is removed and created again rather than reused: it may have
+// been killed, and some kernels kill every process later cloned into a cgroup
+// once cgroup.kill was written. A leftover that still has processes is an
+// error.
 func OpenActorLeaf(actorUID string, milliCPU, memoryHigh int64) (*ActorLeaf, error) {
 	return openActorLeaf(Root, actorUID, milliCPU, memoryHigh)
 }
@@ -55,26 +60,41 @@ func openActorLeaf(root, actorUID string, milliCPU, memoryHigh int64) (*ActorLea
 	if err != nil {
 		return nil, err
 	}
-	if err := os.Mkdir(path, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
+	err = os.Mkdir(path, 0o755)
+	if errors.Is(err, fs.ErrExist) {
+		if err := os.Remove(path); err != nil {
+			return nil, fmt.Errorf("while removing leftover cgroup %q: %w", path, err)
+		}
+		err = os.Mkdir(path, 0o755)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("while creating cgroup %q: %w", path, err)
 	}
-	// Written even when unset, so a reused leaf does not keep an old cap. A
-	// node that did not delegate the cpu controller has no cpu.max to write.
-	if err := writeExisting(filepath.Join(path, "cpu.max"), cpuMax(milliCPU)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("while limiting cgroup %q: %w", path, err)
-	}
-	high := "max"
-	if memoryHigh > 0 {
-		high = strconv.FormatInt(memoryHigh, 10)
-	}
-	if err := writeExisting(filepath.Join(path, "memory.high"), high); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("while limiting cgroup %q: %w", path, err)
+	if err := limitLeaf(path, milliCPU, memoryHigh); err != nil {
+		return nil, err
 	}
 	dir, err := os.Open(path)
 	if err != nil {
 		return nil, fmt.Errorf("while opening cgroup %q: %w", path, err)
 	}
 	return &ActorLeaf{dir: dir}, nil
+}
+
+// limitLeaf caps the leaf at path at milliCPU and sets memory.high to
+// memoryHigh bytes, or to max when they are not set.
+func limitLeaf(path string, milliCPU, memoryHigh int64) error {
+	// A node that did not delegate the cpu controller has no cpu.max to write.
+	if err := writeExisting(filepath.Join(path, "cpu.max"), cpuMax(milliCPU)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("while limiting cgroup %q: %w", path, err)
+	}
+	high := "max"
+	if memoryHigh > 0 {
+		high = strconv.FormatInt(memoryHigh, 10)
+	}
+	if err := writeExisting(filepath.Join(path, "memory.high"), high); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("while limiting cgroup %q: %w", path, err)
+	}
+	return nil
 }
 
 // writeExisting writes a cgroup interface file without creating it: cgroupfs

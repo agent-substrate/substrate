@@ -17,6 +17,7 @@ package resources
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/netip"
 	"net/url"
@@ -27,6 +28,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/distribution/reference"
 	"go.ate.dev/substrate/internal/apierror"
@@ -604,6 +606,59 @@ func ValidateProjectedPath(fldPath *field.Path, p string) field.ErrorList {
 // revision of the limit does not turn compliant drivers away. It is a
 // guardrail against unbounded input, not a contract drivers are held to.
 const csiMapMaxBytes = 40 * 1024
+
+// csiParametersMaxBytes bounds user-supplied CreateVolume parameter maps in
+// total (16 entries with up to 128-byte keys and 256-byte values).
+const csiParametersMaxBytes = 1024
+
+// csiMountOptionsMaxBytes bounds VolumeCapability.Mount.MountFlags in total
+// (16 options of up to 256 bytes each).
+const csiMountOptionsMaxBytes = 512
+
+// ValidateCSIParameters checks a user-supplied CSI CreateVolume parameter map:
+// no NUL bytes in keys or values, and at most 1 KiB in total across all keys
+// and values.
+func ValidateCSIParameters(fldPath *field.Path, m map[string]string) field.ErrorList {
+	var errs field.ErrorList
+	size := 0
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		v := m[k]
+		if strings.IndexByte(k, 0) >= 0 {
+			errs = append(errs, field.Invalid(fldPath.Key(k), k, "must not contain NUL bytes"))
+		}
+		if strings.IndexByte(v, 0) >= 0 {
+			errs = append(errs, field.Invalid(fldPath.Key(k), v, "must not contain NUL bytes"))
+		}
+		size += len(k) + len(v)
+	}
+	if size > csiParametersMaxBytes {
+		errs = append(errs, field.TooLong(fldPath, nil, csiParametersMaxBytes))
+	}
+	return errs
+}
+
+// ValidateMountOptions checks CSI VolumeCapability.Mount.MountFlags: at most
+// 512 bytes in total, with no control characters or surrounding whitespace.
+func ValidateMountOptions(fldPath *field.Path, options []string) field.ErrorList {
+	var errs field.ErrorList
+	size := 0
+	for i, opt := range options {
+		if strings.TrimSpace(opt) != opt {
+			errs = append(errs, field.Invalid(fldPath.Index(i), opt, "must not have leading or trailing whitespace"))
+		}
+		for _, r := range opt {
+			if unicode.IsControl(r) {
+				errs = append(errs, field.Invalid(fldPath.Index(i), opt, "must not contain control characters"))
+				break
+			}
+		}
+		size += len(opt)
+	}
+	if size > csiMountOptionsMaxBytes {
+		errs = append(errs, field.TooLong(fldPath, nil, csiMountOptionsMaxBytes))
+	}
+	return errs
+}
 
 // ValidateCSIMap bounds a map a CSI driver produced (a volume or publish
 // context) at csiMapMaxBytes, counting keys and values. The entries are the

@@ -21,6 +21,7 @@ cd "${ROOT}"
 
 export REFRESH_GOLDENS=1
 
+go test -count=1 ./cmd/atecontroller/internal/controllers -run '^TestWorkerPodTemplateGolden$'
 go test ./cmd/benchmarking/egress/internal/cmd/actor -run '^TestStatsGolden$'
 
 if [[ "$(id -u)" -eq 0 ]]; then

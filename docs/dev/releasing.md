@@ -39,7 +39,7 @@ flowchart TD
    hack/release/cut-release.sh v1.1.0-rc.1 release-1.1             # vet, confirm, and push tag
    ```
 
-   The script checks that the version is `vX.Y.Z` or `vX.Y.Z-rc.N`, matches `release-X.Y`, is not an ancestor of `main`, and follows existing tag ordering without duplicating a tag or release. It refuses to reuse a tagged commit for a new release candidate or a newer patch, while allowing a final `vX.Y.Z` to tag the same commit as its `vX.Y.Z-rc.N`. It also requires completed, passing `pr-workflow` (`run-tests`, `verify`, `e2e-test`) and `upgrade-e2e` (`Upgrade e2e (gvisor)`, `Upgrade e2e (microvm)`) check suites on the branch head. After confirmation, it fetches the branch head, checks it has not moved, creates an annotated tag, and pushes it using your `git` credentials.
+   The script checks that the version is `vX.Y.Z` or `vX.Y.Z-rc.N`, matches `release-X.Y`, is not an ancestor of `main`, and follows existing tag ordering without duplicating a tag or release. It refuses to reuse a tagged commit for a new release candidate or a newer patch, while allowing a final `vX.Y.Z` to tag the same commit as its `vX.Y.Z-rc.N`. It also requires completed, passing `pr-workflow` (`run-tests`, `verify`, `e2e-test`) and `upgrade-e2e` (`Plan upgrade lanes` and every `Upgrade e2e (<lane>, <sandbox>)` job that ran) check suites on the branch head. After confirmation, it fetches the branch head, checks it has not moved, creates an annotated tag, and pushes it using your `git` credentials.
 
    Pushing the tag starts the [`release`](../../.github/workflows/release.yaml) workflow, which does two things in order:
    1. The `images` job runs `ate-setup publish release-images`, which builds every release image for `linux/amd64` and `linux/arm64`, pushes it to `ghcr.io/agent-substrate/substrate/<image>:<tag>`, and then checks that every tag names the image just pushed, for both platforms. The ko images and `envoy-dataplane`, built from its Dockerfile with `docker buildx`, all cross-compile for arm64 without emulation.
@@ -48,7 +48,7 @@ flowchart TD
    If the `images` job or the binary build fails, no draft is created. If attaching the binaries fails, the draft exists without them. Either way, fix the cause and run the workflow again from the Actions tab with the tag as input.
 2. Edit the draft:
    - Write a summary at the top.
-   - Rewrite each breaking change with its upgrade step.
+   - Rewrite each breaking change with its upgrade step, and summarize any upgrade notes.
    - Optionally, group the feature sections under one `## Features` heading.
    - Remove Other Changes entries users do not need, and move entries that landed in the wrong section.
 3. Publish the release.

@@ -16,14 +16,18 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -353,5 +357,40 @@ func TestHTTPRefusesCONNECTByDefault(t *testing.T) {
 	server := startOriginServer(t, newHTTPHandler(""), "", "")
 	if status := sendConnect(t, server.httpURL, "example.com:443"); status/100 == 2 {
 		t.Errorf("CONNECT status = %d, want the origin not to open a tunnel", status)
+	}
+}
+
+func TestHTTPHandlerReportsClientCertificate(t *testing.T) {
+	spiffe, _ := url.Parse("spiffe://substrate-actor.local/actor/default/a")
+	leaf := &x509.Certificate{Raw: []byte("leaf-der"), URIs: []*url.URL{spiffe}}
+	sum := sha256.Sum256(leaf.Raw)
+	tests := []struct {
+		name string
+		tls  *tls.ConnectionState
+		want clientCertificate
+	}{
+		{name: "cleartext", want: clientCertificate{URIs: []string{}, Authorization: "Bearer x"}},
+		{name: "no certificate", tls: &tls.ConnectionState{}, want: clientCertificate{URIs: []string{}, Authorization: "Bearer x"}},
+		{
+			name: "certificate",
+			tls:  &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}},
+			want: clientCertificate{URIs: []string{spiffe.String()}, SHA256: base64.RawURLEncoding.EncodeToString(sum[:]), Authorization: "Bearer x"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, "/clientcert", nil)
+			req.Header.Set("Authorization", "Bearer x")
+			req.TLS = tc.tls
+			rec := httptest.NewRecorder()
+			newHTTPHandler("").ServeHTTP(rec, req)
+			var got clientCertificate
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decoding /clientcert: %v (body %q)", err, rec.Body)
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("/clientcert = %+v, want %+v", got, tc.want)
+			}
+		})
 	}
 }

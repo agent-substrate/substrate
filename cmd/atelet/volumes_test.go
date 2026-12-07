@@ -37,6 +37,7 @@ type mountCall struct {
 	targetPath       string
 	attributes       map[string]string
 	volumeMountGroup string
+	mountOptions     []string
 }
 
 type fakeWorkerPlugin struct {
@@ -55,6 +56,7 @@ func (f *fakeWorkerPlugin) MountVolume(ctx context.Context, req volume.MountVolu
 		targetPath:       req.TargetPath,
 		attributes:       req.VolumeContext,
 		volumeMountGroup: req.VolumeMountGroup,
+		mountOptions:     req.MountOptions,
 	})
 	if f.mountErrs != nil {
 		if err, ok := f.mountErrs[req.VolumeID]; ok {
@@ -88,14 +90,14 @@ func TestUnmountExternalVolumes(t *testing.T) {
 		Name: "vol-1",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "mock-vol-1",
-			VolumeType:      "mock-driver",
+			DriverName:      "mock-driver",
 		},
 	}
 	extVol2 := &ateletpb.Volume{
 		Name: "vol-2",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "mock-vol-2",
-			VolumeType:      "mock-driver",
+			DriverName:      "mock-driver",
 		},
 	}
 	durableVol := &ateletpb.Volume{
@@ -168,7 +170,7 @@ func TestMountExternalVolumes(t *testing.T) {
 		Name: "vol-1",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "mock-vol-1",
-			VolumeType:      "mock-driver",
+			DriverName:      "mock-driver",
 			VolumeContext:   map[string]string{"key": "val1"},
 		},
 	}
@@ -176,7 +178,7 @@ func TestMountExternalVolumes(t *testing.T) {
 		Name: "vol-2",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "mock-vol-2",
-			VolumeType:      "mock-driver",
+			DriverName:      "mock-driver",
 			VolumeContext:   map[string]string{"key": "val2"},
 		},
 	}
@@ -323,7 +325,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			Name: "vol-unknown",
 			External: &ateletpb.ExternalVolumeSource{
 				StorageVolumeId: "mock-vol-unknown",
-				VolumeType:      "unknown-driver",
+				DriverName:      "unknown-driver",
 			},
 		}
 
@@ -430,6 +432,41 @@ func TestMountExternalVolumes(t *testing.T) {
 			t.Errorf("stat vol-2 mount path %q: %v", expectedPath2, err)
 		}
 	})
+
+	t.Run("forwards mount options to plugin", func(t *testing.T) {
+		useTempNodeDirs(t)
+
+		volWithOpts := &ateletpb.Volume{
+			Name: "vol-opts",
+			External: &ateletpb.ExternalVolumeSource{
+				StorageVolumeId: "mock-vol-opts",
+				DriverName:      "mock-driver",
+				MountOptions:    []string{"nfsvers=4.1", "noatime"},
+			},
+		}
+
+		fake := &fakeWorkerPlugin{}
+		s := &Atelet{
+			volumePlugins: map[string]volume.VolumePluginWorkerPlane{
+				"mock-driver": fake,
+			},
+		}
+
+		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{volWithOpts}, nil); err != nil {
+			t.Fatalf("mountExternalVolumes failed: %v", err)
+		}
+
+		wantCalls := []mountCall{
+			{
+				volumeID:     "mock-vol-opts",
+				targetPath:   ateletpath.ExternalVolumeHostPath(actorUID, "vol-opts"),
+				mountOptions: []string{"nfsvers=4.1", "noatime"},
+			},
+		}
+		if diff := cmp.Diff(wantCalls, fake.mountCalls, cmp.AllowUnexported(mountCall{})); diff != "" {
+			t.Errorf("mountCalls mismatch (-want +got):\n%s", diff)
+		}
+	})
 }
 
 func TestVolumeHostDirectoryCleanup(t *testing.T) {
@@ -440,14 +477,14 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 		Name: "vol-1",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "mock-vol-1",
-			VolumeType:      "mock-driver",
+			DriverName:      "mock-driver",
 		},
 	}
 	extVol2 := &ateletpb.Volume{
 		Name: "vol-2",
 		External: &ateletpb.ExternalVolumeSource{
 			StorageVolumeId: "mock-vol-2",
-			VolumeType:      "mock-driver",
+			DriverName:      "mock-driver",
 		},
 	}
 

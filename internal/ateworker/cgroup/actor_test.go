@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestCPUMax(t *testing.T) {
@@ -39,47 +40,57 @@ func TestCPUMax(t *testing.T) {
 	}
 }
 
-// A leaf left by an earlier incarnation is reused, and its old cap replaced.
-func TestOpenActorLeafReusesAndResetsALeftover(t *testing.T) {
+// limitLeaf writes the caps, and max for those that are unset.
+func TestLimitLeaf(t *testing.T) {
+	for _, tc := range []struct {
+		milli, high       int64
+		wantCPU, wantHigh string
+	}{
+		{milli: 500, high: 1 << 30, wantCPU: "50000 100000", wantHigh: "1073741824"},
+		{milli: 0, high: 0, wantCPU: "max 100000", wantHigh: "max"},
+	} {
+		// A regular directory stands in for cgroupfs, which provides the files itself.
+		dir := t.TempDir()
+		for _, f := range []string{"cpu.max", "memory.high"} {
+			if err := os.WriteFile(filepath.Join(dir, f), nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := limitLeaf(dir, tc.milli, tc.high); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "cpu.max")); string(got) != tc.wantCPU {
+			t.Errorf("limitLeaf(%d, %d): cpu.max = %q, want %q", tc.milli, tc.high, got, tc.wantCPU)
+		}
+		if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != tc.wantHigh {
+			t.Errorf("limitLeaf(%d, %d): memory.high = %q, want %q", tc.milli, tc.high, got, tc.wantHigh)
+		}
+	}
+}
+
+// A leaf left by an earlier incarnation is replaced, not reused.
+func TestOpenActorLeafReplacesALeftoverDir(t *testing.T) {
 	root := t.TempDir()
-	// A regular directory stands in for cgroupfs, which provides cpu.max itself.
-	if err := os.Mkdir(filepath.Join(root, "uid-a"), 0o755); err != nil {
+	leftover := filepath.Join(root, "uid-a")
+	if err := os.Mkdir(leftover, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for _, f := range []string{"cpu.max", "memory.high"} {
-		if err := os.WriteFile(filepath.Join(root, "uid-a", f), nil, 0o644); err != nil {
-			t.Fatal(err)
-		}
+	// The old mtime marks the leftover: a new leaf gets the current time.
+	old := time.Unix(0, 0)
+	if err := os.Chtimes(leftover, old, old); err != nil {
+		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		milli, high int64
-		wantHigh    string
-	}{
-		{milli: 500, high: 1 << 30, wantHigh: "1073741824"},
-		{milli: 0, high: 0, wantHigh: "max"},
-	} {
-		leaf, err := openActorLeaf(root, "uid-a", tc.milli, tc.high)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := leaf.Close(); err != nil {
-			t.Fatal(err)
-		}
-		got, err := os.ReadFile(filepath.Join(root, "uid-a", "cpu.max"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if want := cpuMax(tc.milli); string(got) != want {
-			t.Errorf("cpu.max = %q, want %q", got, want)
-		}
-		if got, _ := os.ReadFile(filepath.Join(root, "uid-a", "memory.high")); string(got) != tc.wantHigh {
-			t.Errorf("memory.high = %q, want %q", got, tc.wantHigh)
-		}
+	leaf, err := openActorLeaf(root, "uid-a", 500, 1<<30)
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, f := range []string{"cpu.max", "memory.high"} {
-		if err := os.Remove(filepath.Join(root, "uid-a", f)); err != nil {
-			t.Fatal(err)
-		}
+	_ = leaf.Close()
+	info, err := os.Stat(leftover)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.ModTime().Equal(old) {
+		t.Error("openActorLeaf reused the leftover leaf")
 	}
 	for range 2 {
 		if err := removeActorLeaf(root, "uid-a"); err != nil {

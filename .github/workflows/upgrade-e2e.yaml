@@ -15,28 +15,55 @@
 # Upgrades a cluster running a release to this checkout, with actors on it,
 # following docs/guides/upgrade.md, and checks that every actor survives (see
 # internal/e2e/upgrade). Two installs on one kind cluster take too long for
-# every PR, so this runs for every push to a release branch, before a patch
-# release is tagged from it, plus on demand for any branch.
+# every PR, so this runs on every push to a release branch (both same-minor
+# and, for Y > 0, previous-minor), nightly on main from the newest release,
+# and on demand for any branch.
 name: upgrade-e2e
 on:
   push:
     branches: ['release-[0-9]+.[0-9]+']
+  schedule:
+    - cron: '23 5 * * *'
   workflow_dispatch:
     inputs:
       from:
-        description: 'Tag or commit to upgrade from. Required except on a release branch, which defaults to its newest earlier release'
+        description: 'Tag or commit to upgrade from. Optional; defaults to the newest release for the branch'
         required: false
         default: ''
 permissions:
   contents: read
 jobs:
+  plan:
+    if: github.event_name != 'schedule' || github.repository == 'agent-substrate/substrate'
+    name: Plan upgrade lanes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      targets: ${{ steps.pick.outputs.targets }}
+    steps:
+    - name: Checkout the release under test
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      with:
+        # Full history brings the release tags and branches pick-from.sh reads.
+        fetch-depth: 0
+    - name: Pick the releases to upgrade from
+      id: pick
+      env:
+        FROM: ${{ inputs.from }}
+        TO: ${{ github.ref_name }}
+        EVENT: ${{ github.event_name }}
+      run: .github/scripts/upgrade-e2e/pick-from.sh
+
   upgrade:
-    name: Upgrade e2e (${{ matrix.sandbox }})
+    needs: plan
+    if: needs.plan.outputs.targets != '' && needs.plan.outputs.targets != '[]'
+    name: Upgrade e2e (${{ matrix.target.lane }}, ${{ matrix.sandbox }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
+        target: ${{ fromJSON(needs.plan.outputs.targets) }}
         sandbox: [gvisor, microvm]
     env:
       # Points the suite at the counter-microvm fixture. Empty means gVisor.
@@ -55,24 +82,12 @@ jobs:
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       with:
         path: new
-        # Full history brings the release tags the next step picks from.
-        fetch-depth: 0
-    - name: Pick the release to upgrade from
-      id: from
-      working-directory: new
-      env:
-        FROM: ${{ inputs.from }}
-        TO: ${{ github.ref_name }}
-        EVENT: ${{ github.event_name }}
-      run: .github/scripts/upgrade-e2e/pick-from.sh
-    - name: Checkout ${{ steps.from.outputs.tag }}
-      if: steps.from.outputs.tag != ''
+    - name: Checkout ${{ matrix.target.from }}
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       with:
-        ref: ${{ steps.from.outputs.tag }}
+        ref: ${{ matrix.target.from }}
         path: old
     - name: Setup Go
-      if: steps.from.outputs.tag != ''
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
         go-version-file: new/go.mod
@@ -80,41 +95,41 @@ jobs:
           new/go.sum
           old/go.sum
     - name: Enable KVM
-      if: steps.from.outputs.tag != '' && matrix.sandbox == 'microvm'
+      if: matrix.sandbox == 'microvm'
       run: new/.github/scripts/upgrade-e2e/enable-kvm.sh
     - name: Create cluster
-      if: steps.from.outputs.tag != ''
       working-directory: new
       run: hack/create-kind-cluster.sh
-    - name: Install ${{ steps.from.outputs.tag }}
-      if: steps.from.outputs.tag != ''
+    - name: Install ${{ matrix.target.from }}
       working-directory: old
       run: ../new/.github/scripts/upgrade-e2e/install-old.sh ${{ matrix.sandbox }}
     - name: Upgrade to ${{ github.ref_name }}
-      if: steps.from.outputs.tag != ''
       # The suite performs the upgrade with this checkout's ate-setup, in the
       # runbook's order and from a copy of the install record, and checks the
       # actors after every step.
       working-directory: new
       env:
         E2E_ATE_SETUP_CONFIG: ${{ github.workspace }}/new.yaml
-        E2E_JUNIT_FILE: ${{ github.workspace }}/_artifacts/e2e-upgrade-${{ matrix.sandbox }}.xml
+        E2E_JUNIT_FILE: ${{ github.workspace }}/_artifacts/e2e-upgrade-${{ matrix.target.lane }}-${{ matrix.sandbox }}.xml
+        # A minor upgrade may roll the pool at ate-controller's step; a patch
+        # upgrade may not (see pick-from.sh).
+        E2E_ALLOW_CONTROLLER_POOL_ROLL: ${{ matrix.target.allow_controller_roll && '1' || '0' }}
       run: .github/scripts/upgrade-e2e/run-suite.sh
     # A suite that stops matching would otherwise leave the run green and empty.
     - name: Require the suite to have run tests
-      if: always() && steps.from.outputs.tag != ''
+      if: always()
       working-directory: new
       run: go -C tools/junittool run . verify -manifest "${ARTIFACTS}/expected-junit.txt"
     - name: Upload test results
-      if: always() && steps.from.outputs.tag != ''
+      if: always()
       uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
       with:
-        name: test-results-upgrade-e2e-${{ matrix.sandbox }}
+        name: test-results-upgrade-e2e-${{ matrix.target.lane }}-${{ matrix.sandbox }}
         # The install records carry no secrets.
         path: |
           ${{ env.ARTIFACTS }}
           ${{ env.ATE_RECORD_DIR }}
         if-no-files-found: error
     - name: Dump diagnostics on failure
-      if: failure() && steps.from.outputs.tag != ''
+      if: failure()
       run: new/.github/scripts/upgrade-e2e/dump-diagnostics.sh

@@ -1701,3 +1701,105 @@ func TestSuspendActor_Finalized_RecordsLocalCopyWhenKept(t *testing.T) {
 		})
 	}
 }
+
+func TestSuspendActor_Capabilities(t *testing.T) {
+	const node = "node-1"
+	memory := ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY
+
+	tests := []struct {
+		name             string
+		state            func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState
+		wantCaps         *ateapi.SnapshotCapabilities
+		wantCrashMessage string
+	}{
+		{
+			name: "capabilities are stored on success",
+			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
+				return &ateletpb.ActorSnapshotState{
+					LatestDurable: &ateletpb.SnapshotReport{
+						Snapshot:     req.GetSnapshot(),
+						Capabilities: &ateletpb.SnapshotCapabilities{Required: []string{"cap-b-v1", "cap-a-v1"}},
+					},
+				}
+			},
+			wantCaps: &ateapi.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
+		},
+		{
+			name: "invalid capability token crashes actor",
+			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
+				return &ateletpb.ActorSnapshotState{
+					LatestDurable: &ateletpb.SnapshotReport{
+						Snapshot:     req.GetSnapshot(),
+						Capabilities: &ateletpb.SnapshotCapabilities{Required: []string{"Bad_Token"}},
+					},
+				}
+			},
+			wantCrashMessage: crashMessageSnapshotCapabilitiesInvalid,
+		},
+		{
+			name: "conflicting capabilities between latest_local and latest_durable crash actor",
+			state: func(req *ateletpb.CheckpointRequest) *ateletpb.ActorSnapshotState {
+				return &ateletpb.ActorSnapshotState{
+					LatestLocal: &ateletpb.SnapshotReport{
+						Snapshot:     req.GetSnapshot(),
+						Capabilities: &ateletpb.SnapshotCapabilities{Required: []string{"cap-a-v1"}},
+					},
+					LatestDurable: &ateletpb.SnapshotReport{
+						Snapshot:     req.GetSnapshot(),
+						Capabilities: &ateletpb.SnapshotCapabilities{Required: []string{"cap-b-v1"}},
+					},
+				}
+			},
+			wantCrashMessage: crashMessageSnapshotStateConflict,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			persistence := newTestPersistence(t)
+			seedSuspendTemplate(t, ctx, persistence, &ateapi.SnapshotConfig{StorageLocation: testStorageLocation, PreferredFidelity: memory})
+			actorRef := resources.ActorRef{Atespace: "team-a", Name: "actor-1"}
+			created := storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
+				Metadata:      &ateapi.ResourceMetadata{Atespace: actorRef.Atespace, Name: actorRef.Name},
+				ActorTemplate: suspendTestTemplateRef(),
+				Status: &ateapi.ActorStatus{
+					State:            ateapi.ActorState_ACTOR_STATE_RUNNING,
+					AssignedNode:     node,
+					WorkerAssignment: wireTestAssignment(),
+				},
+			})
+			seedWireWorker(t, ctx, persistence, assignmentOf(created))
+			w, atelet := newWireCaptureWorkflow(t, persistence)
+			atelet.onCheckpoint = func(context.Context) error {
+				req := atelet.checkpointRequest()
+				atelet.mu.Lock()
+				atelet.checkpointState = tt.state(req)
+				atelet.mu.Unlock()
+				return nil
+			}
+
+			_, err := w.SuspendActor(ctx, actorRef, store.Precondition{}, suspendSync)
+			stored := mustReadActor(t, ctx, persistence, actorRef)
+			if tt.wantCrashMessage != "" {
+				if got := apierror.Code(err); got != codes.FailedPrecondition {
+					t.Fatalf("SuspendActor() = %v, want FailedPrecondition", err)
+				}
+				if got := stored.GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_CRASHED {
+					t.Errorf("state = %v, want CRASHED", got)
+				}
+				if got, want := stored.GetStatus().GetCrash().GetMessage(), "suspend failed: "+tt.wantCrashMessage; got != want {
+					t.Errorf("crash message = %q, want %q", got, want)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("SuspendActor() failed: %v", err)
+			}
+			snap := snapshotAtLatestGeneration(stored.GetStatus())
+			if diff := cmp.Diff(tt.wantCaps, snap.GetCapabilities(), protocmp.Transform()); diff != "" {
+				t.Errorf("snapshot.capabilities mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
