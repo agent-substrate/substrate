@@ -458,7 +458,7 @@ and resumes. `git status` then runs twice, cold and warm, except before
 | Worker node | One `c3-standard-44` with one worker, from [coding setup](#coding-scenario-setup) |
 | Actors | 1 |
 | Actor resources | 4 vCPU, 8 GiB memory |
-| Volume | 10 GiB from `${CODING_STORAGE_CLASS}` |
+| Volume | 10 GiB from `${CODING_VOLUME_CLASS}` |
 | Repositories | Kubernetes (older release `release-1.28`, edits `*.go` files) and Linux (`v6.6`, `*.c` files), from the git mirror over smart HTTP |
 | Steps | [gitrepos.steps](scenarios/gitrepos.steps) |
 | Git settings | `checkout.workers=20` (`CHECKOUT_WORKERS`). `CHECK_STAT=minimal` adds `core.checkStat=minimal` |
@@ -495,7 +495,7 @@ The repositories are 1.4 GiB (Kubernetes) and 6.2 GiB (Linux) of git history.
 `core.checkStat=minimal` changes `git status` by about 10% at most, in both
 directions.
 
-Environment: the same cluster, node, worker and StorageClass as scenario 3.
+Environment: the same cluster, node, worker and volume pool as scenario 3.
 
 ## Troubleshooting
 
