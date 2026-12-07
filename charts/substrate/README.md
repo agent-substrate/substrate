@@ -140,6 +140,10 @@ With a gateway turned off, configure ate-api-server in the substrate-apiserver
 release:
 
 - `ateApi.defaultEgressGatewayAddress` sends actors to your own egress gateway.
+  The NetworkPolicy of each WorkerPool lets the worker pods reach only the
+  `app: atenet-egress` pods of the release namespace, on ports 443 and 8443,
+  and DNS on port 53. Add a NetworkPolicy that lets the worker pods reach your
+  gateway.
 - `ateApi.extraArgs` sets everything else. The arguments come after the
   chart's arguments.
 - `--default-egress-gateway-address=` (empty) in `ateApi.extraArgs` turns off

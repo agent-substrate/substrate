@@ -4,9 +4,11 @@ Install this chart once per cluster, before the `substrate-apiserver` and
 `substrate` releases. It installs the Agent Substrate CRDs and the certificate
 controller.
 
-The CRDs are WorkerPool, SandboxConfig and CSIDriverConfig. They have the
+The CRDs are WorkerPool and SandboxConfig. They have the
 `helm.sh/resource-policy: keep` annotation, so an uninstall leaves them and
-their custom resources in the cluster. The CRD YAMLs in `templates/` mirror
+their custom resources in the cluster. For the same reason, an upgrade from a
+release with the CSIDriverConfig CRD leaves that CRD and its custom resources in
+the cluster. Keep them until you no longer plan to roll back. The CRD YAMLs in `templates/` mirror
 `manifests/ate-install/generated/`. `hack/update/chart-files.sh` writes them,
 and `hack/verify/chart-files.sh` checks them.
 
