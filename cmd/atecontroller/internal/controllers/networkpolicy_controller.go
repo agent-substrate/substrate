@@ -46,7 +46,6 @@ const (
 	egressEnvoyPort        = 443
 	egressAgentGatewayPort = 8443
 	dnsPort                = 53
-	dnsUnprivilegedPort    = 5353
 
 	// eventReasonNetworkPolicyConflict is the reason of the Warning event a
 	// pool emits when checkNetworkPolicyOwner refuses its NetworkPolicy.
@@ -211,12 +210,6 @@ func (r *NetworkPolicyReconciler) buildNetworkPolicyApplyConfig(wp *atev1.Worker
 						networkingv1ac.NetworkPolicyPort().
 							WithProtocol(corev1.ProtocolTCP).
 							WithPort(intstr.FromInt32(dnsPort)),
-						networkingv1ac.NetworkPolicyPort().
-							WithProtocol(corev1.ProtocolUDP).
-							WithPort(intstr.FromInt32(dnsUnprivilegedPort)),
-						networkingv1ac.NetworkPolicyPort().
-							WithProtocol(corev1.ProtocolTCP).
-							WithPort(intstr.FromInt32(dnsUnprivilegedPort)),
 					),
 			))
 
