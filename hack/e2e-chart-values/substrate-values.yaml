@@ -17,6 +17,26 @@
 # values in hack/kind-chart-values, as hack/install-charts-kind.sh does with
 # VALUES_OVERLAY.
 
+atenetRouter:
+  # The e2e suites reach actors through the router as this client.
+  ingressAllowedSPIFFEIDs:
+  - spiffe://cluster.local/ns/ate-e2e-router-client/sa/router-client
+
+# TestActorEgressMultiplexing reads the debug log of the agentgateway egress
+# gateway. The envoy data plane does not use this value.
+atenetEgress:
+  logLevel: debug
+
+atelet:
+  # Helm replaces lists, so these repeat the extraArgs in hack/kind-chart-values.
+  extraArgs:
+  - --localhost-registry-replacement=kind-registry:5000
+  - --log-level=debug
+  # Upload asynchronous snapshots 2s after a suspend and detach suspended
+  # actors 30s after it, so the e2e suites see both within a run.
+  - --snapshot-upload-delay=2s
+  - --snapshot-detach-delay=30s
+
 # The metrics suite reads the OpenTelemetry collector that
 # manifests/ate-install/kind/otel-collector.yaml deploys. Apply it before the
 # install.

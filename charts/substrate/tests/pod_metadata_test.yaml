@@ -14,16 +14,11 @@
 
 suite: Pod labels and annotations
 templates:
-- ate-api-server.yaml
-- ate-api-server-envvars.yaml
 - ate-controller.yaml
-- ate-idp-server.yaml
 - k8s-credential-provider.yaml
 release:
   name: substrate
   namespace: ate-system
-set:
-  ateApi.snapshotLocation: gs://snapshots/
 tests:
 - it: adds podLabels and podAnnotations to every pod
   set:
@@ -63,37 +58,6 @@ tests:
       path: spec.selector.matchLabels
       value:
         app: ate-controller
-- it: lets the component labels win over podLabels
-  set:
-    podLabels:
-      example.com/tenant: team-a
-    ateApi.podLabels:
-      example.com/tenant: api
-  template: ate-api-server.yaml
-  documentSelector:
-    path: kind
-    value: Deployment
-  asserts:
-  - equal:
-      path: spec.template.metadata.labels["example.com/tenant"]
-      value: api
-- it: lets podAnnotations replace an annotation of the chart and keeps the others
-  set:
-    podAnnotations:
-      prometheus.io/port: "9999"
-  template: ate-api-server.yaml
-  documentSelector:
-    path: kind
-    value: Deployment
-  asserts:
-  - equal:
-      path: spec.template.metadata.annotations["prometheus.io/port"]
-      value: "9999"
-  - equal:
-      path: spec.template.metadata.annotations["prometheus.io/scrape"]
-      value: "true"
-  - exists:
-      path: spec.template.metadata.annotations["checksum/api-config"]
 - it: renders no annotations on a pod that has none by default
   template: ate-controller.yaml
   documentSelector:

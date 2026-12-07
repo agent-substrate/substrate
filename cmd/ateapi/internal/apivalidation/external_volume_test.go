@@ -16,6 +16,8 @@ package apivalidation
 
 import (
 	"context"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -24,6 +26,148 @@ import (
 	"k8s.io/apimachinery/pkg/api/operation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
+
+func TestValidateCSIVolume(t *testing.T) {
+	path := field.NewPath("csi")
+	idPath, driverPath, contextPath, mountPath := path.Child("volume_id"), path.Child("driver_name"), path.Child("volume_context"), path.Child("mount_options")
+	valid := func(mutate func(*ateapi.CsiVolumeStatus)) *ateapi.CsiVolumeStatus {
+		csi := &ateapi.CsiVolumeStatus{
+			VolumeId:      "nfs-server#exports#ctx",
+			DriverName:    "nfs.csi.k8s.io",
+			VolumeContext: map[string]string{"server": "nfs-server"},
+		}
+		mutate(csi)
+		return csi
+	}
+	manyEntries := map[string]string{}
+	for i := range 17 {
+		manyEntries[strconv.Itoa(i)] = ""
+	}
+
+	tests := []struct {
+		name string
+		csi  *ateapi.CsiVolumeStatus
+		want field.ErrorList
+	}{{
+		name: "valid",
+		csi:  valid(func(*ateapi.CsiVolumeStatus) {}),
+	}, {
+		name: "valid without a volume context",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = nil }),
+	}, {
+		name: "driver name with a prefix",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.DriverName = "substrate.io/mock" }),
+		want: field.ErrorList{field.Invalid(driverPath, nil, "").WithOrigin("format=k8s-long-name")},
+	}, {
+		name: "no volume ID",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeId = "" }),
+		want: field.ErrorList{field.Required(idPath, "")},
+	}, {
+		name: "volume ID over 256 bytes",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeId = strings.Repeat("v", 257) }),
+		want: field.ErrorList{field.TooLong(idPath, nil, 256)},
+	}, {
+		name: "volume ID with a control character",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeId = "vol\x01" }),
+		want: field.ErrorList{field.Invalid(idPath, nil, "")},
+	}, {
+		name: "volume ID with a trailing space",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeId = "vol-1 " }),
+		want: field.ErrorList{field.Invalid(idPath, nil, "")},
+	}, {
+		name: "no driver name",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.DriverName = "" }),
+		want: field.ErrorList{field.Required(driverPath, "")},
+	}, {
+		name: "driver name over 63 characters",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.DriverName = strings.Repeat("x", 60) + ".csi" }),
+		want: field.ErrorList{field.TooLong(driverPath, nil, 63)},
+	}, {
+		name: "driver name that is not a DNS subdomain",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.DriverName = "NFS_Driver" }),
+		want: field.ErrorList{field.Invalid(driverPath, nil, "").WithOrigin("format=k8s-long-name")},
+	}, {
+		name: "volume context over 16 entries",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = manyEntries }),
+		want: field.ErrorList{field.TooMany(contextPath, 17, 16)},
+	}, {
+		name: "volume context with an empty key",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = map[string]string{"": "v"} }),
+		want: field.ErrorList{field.Invalid(contextPath, nil, "")},
+	}, {
+		name: "volume context key over 128 bytes",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = map[string]string{strings.Repeat("k", 129): "v"} }),
+		want: field.ErrorList{field.TooLong(contextPath, nil, 128)},
+	}, {
+		name: "volume context value over 256 bytes",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = map[string]string{"k": strings.Repeat("v", 257)} }),
+		want: field.ErrorList{field.TooLong(contextPath.Key("k"), nil, 256)},
+	}, {
+		name: "volume context value with a NUL byte",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.VolumeContext = map[string]string{"k": "v\x00"} }),
+		want: field.ErrorList{field.Invalid(contextPath.Key("k"), nil, "")},
+	}, {
+		name: "volume context at the entry, key and value bounds",
+		csi: valid(func(c *ateapi.CsiVolumeStatus) {
+			c.VolumeContext = map[string]string{strings.Repeat("k", 128): strings.Repeat("v", 256)}
+			for i := range 15 {
+				c.VolumeContext[strconv.Itoa(i)] = ""
+			}
+		}),
+	}, {
+		name: "volume context over 1 KiB in total",
+		csi: valid(func(c *ateapi.CsiVolumeStatus) {
+			c.VolumeContext = map[string]string{}
+			for _, k := range []string{"a", "b", "c", "d", "e"} {
+				c.VolumeContext[k] = strings.Repeat("v", 204)
+			}
+		}),
+		want: field.ErrorList{field.TooLong(contextPath, nil, 1024)},
+	}, {
+		name: "valid mount options",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{"nfsvers=4.1", "noatime"} }),
+	}, {
+		name: "empty mount option",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{""} }),
+		want: field.ErrorList{field.TooShort(mountPath.Index(0), "", 1)},
+	}, {
+		name: "mount option at 256-byte bound",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{strings.Repeat("a", 256)} }),
+	}, {
+		name: "mount option over 256 bytes",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{strings.Repeat("a", 257)} }),
+		want: field.ErrorList{field.TooLong(mountPath.Index(0), nil, 256)},
+	}, {
+		name: "16 mount options (at bound)",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = slices.Repeat([]string{"ro"}, 16) }),
+	}, {
+		name: "too many mount options",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = slices.Repeat([]string{"ro"}, 17) }),
+		want: field.ErrorList{field.TooMany(mountPath, 17, 16)},
+	}, {
+		name: "mount options at 512-byte total bound",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = slices.Repeat([]string{strings.Repeat("a", 256)}, 2) }),
+	}, {
+		name: "mount options over 512-byte total",
+		csi: valid(func(c *ateapi.CsiVolumeStatus) {
+			c.MountOptions = append(slices.Repeat([]string{strings.Repeat("a", 256)}, 2), "x")
+		}),
+		want: field.ErrorList{field.TooLong(mountPath, nil, 512)},
+	}, {
+		name: "mount option with control character",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{"ro\x00"} }),
+		want: field.ErrorList{field.Invalid(mountPath.Index(0), nil, "")},
+	}, {
+		name: "mount option with surrounding whitespace",
+		csi:  valid(func(c *ateapi.CsiVolumeStatus) { c.MountOptions = []string{"ro "} }),
+		want: field.ErrorList{field.Invalid(mountPath.Index(0), nil, "")},
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertValidateErr(t, ValidateCSIVolume(context.Background(), path, tt.csi), tt.want)
+		})
+	}
+}
 
 func TestValidateCSIVolumeID(t *testing.T) {
 	path := field.NewPath("volume_id")
@@ -84,14 +228,14 @@ func TestValidateCSIVolumeContext(t *testing.T) {
 		ctx:  map[string]string{"k": "v\x00alue"},
 		want: field.ErrorList{field.Invalid(path.Key("k"), nil, "")},
 	}, {
-		// A one-byte key and a 4095-byte value fill the 4096-byte total.
+		// A one-byte key and a 1023-byte value fill the 1024-byte total.
 		name: "at the size bound",
-		ctx:  map[string]string{"k": strings.Repeat("v", 4095)},
+		ctx:  map[string]string{"k": strings.Repeat("v", 1023)},
 	}, {
 		// Each entry is small; only the total is over.
 		name: "over the size bound",
-		ctx:  map[string]string{"a": strings.Repeat("v", 2048), "b": strings.Repeat("v", 2048)},
-		want: field.ErrorList{field.TooLong(path, nil, 4096)},
+		ctx:  map[string]string{"a": strings.Repeat("v", 512), "b": strings.Repeat("v", 512)},
+		want: field.ErrorList{field.TooLong(path, nil, 1024)},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

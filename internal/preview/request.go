@@ -16,10 +16,14 @@ package preview
 
 import (
 	"context"
+	"fmt"
 	"strconv"
+	"strings"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 
 	"go.ate.dev/substrate/internal/apierror"
 )
@@ -91,6 +95,13 @@ func (g *Gates) UnaryServerInterceptor(methodGates map[string]Gate) grpc.UnarySe
 		}
 		return handler(ctx, req)
 	}
+}
+
+// IsGateDisabledError reports whether err is the FailedPrecondition rejection
+// returned by UnaryServerInterceptor when gate is disabled.
+func IsGateDisabledError(err error, gate Gate) bool {
+	return status.Code(err) == codes.FailedPrecondition &&
+		strings.Contains(status.Convert(err).Message(), fmt.Sprintf("requires the %s preview gate", gate))
 }
 
 // StreamServerInterceptor restricts each stream that did not send Header.

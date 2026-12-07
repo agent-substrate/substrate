@@ -63,6 +63,9 @@ type Decision struct {
 	// Effects are the effects of the deciding rule, when it declares any.
 	// Nil otherwise.
 	Effects *ateapi.HttpRuleEffects
+	// TLSEffects are the deciding https rule's upstream TLS settings, when it
+	// declares any. Nil otherwise.
+	TLSEffects *ateapi.HttpsUpstreamTlsEffects
 }
 
 // Policy is an EgressPolicy with its patterns and ports parsed once, ready to
@@ -83,9 +86,10 @@ type compiledRule struct {
 	protocol protocol
 	patterns []HostnamePattern
 	// ports the rule names; anyPort when it names all of them.
-	ports   []uint16
-	anyPort bool
-	effects *ateapi.HttpRuleEffects
+	ports      []uint16
+	anyPort    bool
+	effects    *ateapi.HttpRuleEffects
+	tlsEffects *ateapi.HttpsUpstreamTlsEffects
 }
 
 // Ports read for an http or https rule that names none. ateapi fills these
@@ -117,7 +121,7 @@ func Compile(policy *ateapi.EgressPolicy) (*Policy, []error) {
 			member = "http"
 			raw, ports, defaultPort = rule.GetHttp().GetHostnames(), rule.GetHttp().GetPorts(), defaultHTTPPort
 		case rule.GetHttps() != nil:
-			cr.protocol, cr.effects = protocolHTTPS, rule.GetHttps().GetEffects()
+			cr.protocol, cr.effects, cr.tlsEffects = protocolHTTPS, rule.GetHttps().GetEffects(), rule.GetHttps().GetTlsEffects()
 			member = "https"
 			raw, ports, defaultPort = rule.GetHttps().GetHostnames(), rule.GetHttps().GetPorts(), defaultHTTPSPort
 		case rule.GetTlsPassthrough() != nil:
@@ -245,7 +249,7 @@ func (p *Policy) EvaluateRequest(dest Destination, decrypted bool) Decision {
 		}
 		rank := matchRank{name: name, port: rule.portRank()}
 		if best.RuleIndex == -1 || rank.beats(bestRank) {
-			best, bestRank = Decision{Allowed: true, RuleIndex: i, Effects: rule.effects}, rank
+			best, bestRank = Decision{Allowed: true, RuleIndex: i, Effects: rule.effects, TLSEffects: rule.tlsEffects}, rank
 		}
 	}
 	return best

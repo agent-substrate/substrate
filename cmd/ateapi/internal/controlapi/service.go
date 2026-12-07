@@ -23,11 +23,11 @@ import (
 	"go.ate.dev/substrate/api/objectstore/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/cmd/ateapi/internal/workercache"
+	"go.ate.dev/substrate/internal/localca"
 	"go.ate.dev/substrate/internal/localjwtauthority"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/volume"
-	storagev1listers "k8s.io/client-go/listers/storage/v1"
 )
 
 // RPCService implements ateapi.ControlServer and provides the implementation of
@@ -53,6 +53,7 @@ type RPCService struct {
 
 	actorJWTIssuer string
 	actorIDJWTPool localjwtauthority.Pool
+	actorIDCAPool  localca.Pool
 }
 
 var _ ateapi.ControlServer = (*RPCService)(nil)
@@ -82,7 +83,6 @@ type VolumePluginRegistry interface {
 func NewRPCService(
 	persistence store.Interface,
 	workerCache *workercache.Cache,
-	storageClassLister storagev1listers.StorageClassLister,
 	dialer *AteletDialer,
 	instruments *Instruments,
 	egressGatewayAddress string,
@@ -90,10 +90,11 @@ func NewRPCService(
 	objectStorePlugin objectstore.ControlProviderClient,
 	actorJWTIssuer string,
 	actorIDJWTPool localjwtauthority.Pool,
+	actorIDCAPool localca.Pool,
 	snapshotLocation string,
 	gates *preview.Gates,
 ) (*RPCService, *ServiceImpl) {
-	impl := newServiceImpl(persistence, storageClassLister, gates)
+	impl := newServiceImpl(persistence, gates)
 	impl.clusterSnapshotLocation = snapshotLocation
 	s := &RPCService{
 		impl:                impl,
@@ -106,8 +107,9 @@ func NewRPCService(
 		actorJWTIssuer:      actorJWTIssuer,
 		actorIDJWTPool:      actorIDJWTPool,
 		gates:               gates,
+		actorIDCAPool:       actorIDCAPool,
 	}
-	s.actorWorkflow = NewActorWorkflow(impl, workerCache, dialer, storageClassLister, instruments, egressGatewayAddress, s, objectStorePlugin, gates)
+	s.actorWorkflow = NewActorWorkflow(impl, workerCache, dialer, instruments, egressGatewayAddress, s, objectStorePlugin, gates)
 	s.actorWorkflow.clusterSnapshotLocation = snapshotLocation
 	s.workerWorkflow = NewWorkerWorkflow(impl, dialer, gates)
 	return s, impl
@@ -142,6 +144,10 @@ type serviceStore interface {
 	ListCSIDrivers(ctx context.Context, opts store.ListOptions) (store.ListResponse[*ateapi.CsiDriver], error)
 	UpdateCSIDriver(ctx context.Context, name string, precondition store.Precondition, mutate func(toUpdate *ateapi.CsiDriver) error) (*ateapi.CsiDriver, error)
 	DeleteCSIDriver(ctx context.Context, name string, precondition store.Precondition) (*ateapi.CsiDriver, error)
+	CreateExternalVolumeClass(ctx context.Context, class *ateapi.ExternalVolumeClass) (*ateapi.ExternalVolumeClass, error)
+	GetExternalVolumeClass(ctx context.Context, name string) (*ateapi.ExternalVolumeClass, error)
+	ListExternalVolumeClasses(ctx context.Context, opts store.ListOptions) (store.ListResponse[*ateapi.ExternalVolumeClass], error)
+	DeleteExternalVolumeClass(ctx context.Context, name string, precondition store.Precondition) (*ateapi.ExternalVolumeClass, error)
 	CreateGlobalAccessPolicy(ctx context.Context, policy *ateapi.AccessPolicy) (*ateapi.AccessPolicy, error)
 	GetGlobalAccessPolicy(ctx context.Context) (*ateapi.AccessPolicy, error)
 	UpdateGlobalAccessPolicy(ctx context.Context, precondition store.Precondition, mutate func(*ateapi.AccessPolicy) error) (*ateapi.AccessPolicy, error)
@@ -171,8 +177,6 @@ type ServiceImpl struct {
 	// methods we need to trap.
 	store store.Interface
 
-	storageClassLister storagev1listers.StorageClassLister
-
 	// clusterSnapshotLocation is ate-api-server's --snapshot-location; see
 	// resolveSnapshotLocation.
 	clusterSnapshotLocation string
@@ -186,13 +190,11 @@ var _ store.Interface = (*ServiceImpl)(nil)
 // implementation layer.
 func newServiceImpl(
 	persistence store.Interface,
-	storageClassLister storagev1listers.StorageClassLister,
 	gates *preview.Gates,
 ) *ServiceImpl {
 	s := &ServiceImpl{
-		store:              persistence,
-		storageClassLister: storageClassLister,
-		gates:              gates,
+		store: persistence,
+		gates: gates,
 	}
 	return s
 }

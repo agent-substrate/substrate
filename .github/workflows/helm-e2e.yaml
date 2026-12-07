@@ -21,14 +21,15 @@
 #
 # The jobs run post-merge (push to main or release-*), on the weekly
 # schedule, and on demand. Pre-submit, they run only for release-* branches,
-# as the agentgateway e2e jobs of pr-workflow. helm-verify lints and unit
-# tests the charts on every PR.
+# in PRs and in the merge queue, as the agentgateway e2e jobs of pr-workflow.
+# hack/verify/helm.sh lints and unit tests the charts on every PR.
 name: helm-e2e
 on:
   push:
     branches: [main, 'release-[0-9]+.[0-9]+']
   pull_request:
     branches: ['release-[0-9]+.[0-9]+']
+  merge_group:
   schedule:
   - cron: '23 5 * * 1'
   workflow_dispatch:
@@ -39,9 +40,14 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   helm-e2e:
+    # In the merge queue, run only for release-* branches, as pr-workflow does.
+    if: github.event_name != 'merge_group' || startsWith(github.event.merge_group.base_ref, 'refs/heads/release-')
     name: helm-e2e (${{ matrix.kubernetes }}, ${{ matrix.dataplane }}, ${{ matrix.sandbox }}, ${{ matrix.suites }}${{ matrix.preview == 'on' && ', preview' || '' }})
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    # AgentGateway lanes run non-blocking until they stabilize, as in
+    # pr-workflow.
+    continue-on-error: ${{ matrix.dataplane == 'agentgateway' }}
     strategy:
       fail-fast: false
       matrix:
@@ -73,9 +79,9 @@ jobs:
       IMAGE_TAG: ci
       VALUES_OVERLAY: hack/e2e-chart-values
       E2E_ATENET_DATAPLANE: ${{ matrix.dataplane }}
-      # install-charts-kind.sh sets these preview gates in both releases, and
-      # the test steps pass them to the suites, so tests of a disabled gate
-      # skip themselves.
+      # install-charts-kind.sh sets these preview gates in the
+      # substrate-apiserver and substrate releases, and the test steps pass them
+      # to the suites, so tests of a disabled gate skip themselves.
       ATE_PREVIEW: ${{ matrix.preview == 'on' && 'ALL' || '' }}
       ARTIFACTS: ${{ github.workspace }}/_artifacts
       # Read the envoy-dataplane build cache that pr-workflow writes on main.

@@ -1,0 +1,109 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Ingress NetworkPolicies of ate-api-server, the bundled postgres and
+# ate-idp-server. The substrate release has the default deny of the namespace,
+# and the policies of the other components. Install this release before the
+# substrate release, so that the default deny never lands without these
+# policies. Policies take effect only where the network plugin enforces them.
+#
+# Ports are named rather than numbered where the workloads name them, so the
+# policy follows the ports exposed by the chart workloads.
+
+# The Substrate API. Admits control plane components and pods in namespaces
+# labeled ate.dev/api-access=true (e.g. benchmarks, dashboards). Worker pods
+# (ate.dev/worker-pool) are excluded. Requests are still authenticated and
+# authorized by ate-api-server; this restricts network-level ingress.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: ate-api-server
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchExpressions:
+        - key: app
+          operator: In
+          values:
+          - ate-controller
+          - atelet
+          - atenet-egress
+          - atenet-router
+    - namespaceSelector:
+        matchLabels:
+          ate.dev/api-access: "true"
+      podSelector:
+        matchExpressions:
+        - key: ate.dev/worker-pool
+          operator: DoesNotExist
+    ports:
+    - protocol: TCP
+      port: 443
+  - from:
+    - podSelector:
+        matchLabels:
+          app: atelet
+    ports:
+    - protocol: TCP
+      port: exchange
+---
+# The bundled postgres is reached only by ate-api-server. The installer runs
+# psql through `kubectl exec`, and the probes are exec probes, so neither needs
+# network access.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "substrate.fullname" (list "postgres" .) }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: ate-api-server
+    ports:
+    - protocol: TCP
+      port: postgres
+---
+# ate-idp-server serves the actor JWT discovery document and key set. Relying
+# parties fetch them from pods in any namespace and, through an Ingress or a
+# load balancer, from outside the cluster. Both documents are public, so the
+# port admits any source.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "substrate.fullname" (list "ate-idp-server" .) }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: ate-idp-server
+  policyTypes:
+  - Ingress
+  ingress:
+  - ports:
+    - protocol: TCP
+      port: https

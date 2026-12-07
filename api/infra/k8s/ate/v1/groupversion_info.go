@@ -37,7 +37,6 @@ var (
 
 func addKnownTypes(scheme *runtime.Scheme) error {
 	scheme.AddKnownTypes(GroupVersion,
-		&CSIDriverConfig{}, &CSIDriverConfigList{},
 		&SandboxConfig{}, &SandboxConfigList{},
 		&WorkerPool{}, &WorkerPoolList{},
 	)

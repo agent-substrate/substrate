@@ -14,7 +14,7 @@
 
 apiVersion: v2
 name: substrate
-description: Agent Substrate control plane, credential provider and SandboxConfigs.
+description: Agent Substrate controller, atelet, gateways, credential provider and SandboxConfigs.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

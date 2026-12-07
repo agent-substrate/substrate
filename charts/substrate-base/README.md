@@ -1,12 +1,14 @@
 # substrate-base
 
-Install this chart once per cluster, before the `substrate-dataplane` and
+Install this chart once per cluster, before the `substrate-apiserver` and
 `substrate` releases. It installs the Agent Substrate CRDs and the certificate
 controller.
 
-The CRDs are WorkerPool, SandboxConfig and CSIDriverConfig. They have the
+The CRDs are WorkerPool and SandboxConfig. They have the
 `helm.sh/resource-policy: keep` annotation, so an uninstall leaves them and
-their custom resources in the cluster. The CRD YAMLs in `templates/` mirror
+their custom resources in the cluster. For the same reason, an upgrade from a
+release with the CSIDriverConfig CRD leaves that CRD and its custom resources in
+the cluster. Keep them until you no longer plan to roll back. The CRD YAMLs in `templates/` mirror
 `manifests/ate-install/generated/`. `hack/update/chart-files.sh` writes them,
 and `hack/verify/chart-files.sh` checks them.
 
@@ -29,12 +31,12 @@ helm upgrade --install substrate-base ./charts/substrate-base \
 hack/install-postgres.sh --kind
 ```
 
-The release name `substrate-base` keeps the object names without a prefix.
-Another release name adds a prefix to the names of the ServiceAccount and the
-RBAC objects.
+The object names are those of `manifests/ate-install`, whatever the release
+name. A cluster has one release of this chart: it owns the CRDs, and the
+controller signs for cluster-wide signer names.
 
 Then prepare the application authentication resources, and install the
-`substrate-dataplane` and `substrate` charts. The controller's namespace is the Helm release namespace;
+`substrate-apiserver` and `substrate` charts. The controller's namespace is the Helm release namespace;
 if selecting another namespace, provision all CA-pool Secrets there.
 
 Set `postgresClientNamespace` to the namespace containing the Substrate API
@@ -45,7 +47,13 @@ release names prefix this name (for example, `team-ate-api-server`).
 Use `postgresClients` to authorize additional service accounts to request fixed
 PostgreSQL login identities. Entries use
 `namespace/service-account=username[,username]` form. The controller refuses
-the administrator login `postgres`.
+the administrator login `postgres` and the Substrate logins
+`substrate_owner_user` and `substrate_readwrite_user`.
+
+The chart passes `--postgres-client-service-account` only when
+`postgresClientServiceAccount` is not `ate-api-server`, and `--postgres-client`
+only for entries in `postgresClients`. These settings need a
+`podcertcontroller` image that has the flags.
 
 `podLabels` and `podAnnotations` add labels and annotations to the controller
 pod. `podLabels` cannot set `app`, the label that the Deployment selects the pod

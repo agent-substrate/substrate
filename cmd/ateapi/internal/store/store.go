@@ -67,10 +67,6 @@ var (
 	// ErrPreconditionRequired indicates an update was called with a precondition
 	// missing either guard (uid or version). Blind writes are not accepted.
 	ErrPreconditionRequired = errors.New("persistence: precondition required")
-
-	// ErrVolumeRegistered indicates another ExternalVolume, in any atespace,
-	// already names the same driver_name and volume_id.
-	ErrVolumeRegistered = errors.New("persistence: volume already registered")
 )
 
 // Interface defines the contract for the persistence layer storing actor state.
@@ -189,9 +185,8 @@ type Interface interface {
 
 	// Stores a new external volume and returns the stored resource with
 	// server-assigned metadata. The input is not mutated. Returns
-	// ErrAlreadyExists if the name is taken, ErrVolumeRegistered if another
-	// external volume already names the same status.csi driver_name and
-	// volume_id, or ErrFailedPrecondition if the atespace does not exist.
+	// ErrAlreadyExists if the name is taken, or ErrFailedPrecondition if the
+	// atespace does not exist.
 	CreateExternalVolume(ctx context.Context, volume *ateapi.ExternalVolume) (*ateapi.ExternalVolume, error)
 
 	// Fetches an external volume by reference. Returns ErrNotFound if missing.
@@ -200,6 +195,11 @@ type Interface interface {
 	// Lists external volumes in one atespace, or in all atespaces when atespace
 	// is empty.
 	ListExternalVolumes(ctx context.Context, atespace string, opts ListOptions) (ListResponse[*ateapi.ExternalVolume], error)
+
+	// UpdateExternalVolume performs a read-modify-write on the external volume
+	// addressed by volumeRef, as UpdateTag does on a tag, and returns the
+	// stored resource. Both precondition guards are required.
+	UpdateExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition, mutate func(toUpdate *ateapi.ExternalVolume) error) (*ateapi.ExternalVolume, error)
 
 	// Deletes an external volume record and returns it. Returns ErrNotFound if
 	// missing, and ErrUIDConflict or ErrVersionConflict when precondition does
@@ -271,6 +271,22 @@ type Interface interface {
 
 	// Removes a CSIDriver and returns the deleted resource.
 	DeleteCSIDriver(ctx context.Context, name string, precondition Precondition) (*ateapi.CsiDriver, error)
+
+	// Stores a new ExternalVolumeClass and returns the stored resource with
+	// server-assigned metadata (uid, version, timestamps). The input is not
+	// mutated. Returns ErrAlreadyExists if the name is taken.
+	CreateExternalVolumeClass(ctx context.Context, class *ateapi.ExternalVolumeClass) (*ateapi.ExternalVolumeClass, error)
+
+	// Fetches an ExternalVolumeClass by name. Returns ErrNotFound if missing.
+	GetExternalVolumeClass(ctx context.Context, name string) (*ateapi.ExternalVolumeClass, error)
+
+	// Lists ExternalVolumeClasses.
+	ListExternalVolumeClasses(ctx context.Context, opts ListOptions) (ListResponse[*ateapi.ExternalVolumeClass], error)
+
+	// Removes an ExternalVolumeClass and returns the deleted resource. Returns
+	// ErrNotFound if missing, or ErrUIDConflict/ErrVersionConflict if
+	// precondition does not describe the class the caller observed.
+	DeleteExternalVolumeClass(ctx context.Context, name string, precondition Precondition) (*ateapi.ExternalVolumeClass, error)
 
 	// Stores a new ActorTemplate and returns the stored resource with
 	// server-assigned metadata (uid, version, timestamps). The input is not

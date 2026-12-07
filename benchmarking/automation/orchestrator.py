@@ -32,7 +32,8 @@ contract). The flow, with the type hooks marked:
         [hook: workloads].
      c. Render the type's Job template [hooks: job_tmpl, job_subs],
         submit it, wait, tail logs, delete the Job.
-     d. Tear substrate + workloads down again [hook:
+     d. Uninstall the test's workloads [hook: uninstall_workloads], then
+        tear substrate + workloads down again [hook:
         teardown_workloads] so tests don't pollute each other, then drop
         the copied env file so the next test can't inherit this one's
         cluster.
@@ -58,6 +59,7 @@ from typing import Any
 import yaml
 
 from testtypes import TYPES
+from workloads import sweep_all as sweep_all_workloads
 from util import (
     isolate_block,
     isolate_install_args,
@@ -499,6 +501,9 @@ def validate_and_normalize_tests(tests: list[dict[str, Any]]) -> None:
         elif "evaluations" in t:
             # Only the locust runner judges evaluations (runner.py --test-entry).
             raise ValueError(f"test {name!r}: 'evaluations' is supported only for type locust")
+        elif "observers" in t:
+            # Only the locust runner starts observers (runner.py --test-entry).
+            raise ValueError(f"test {name!r}: 'observers' is supported only for type locust")
         isolate_block(t)
 
 
@@ -538,12 +543,34 @@ def teardown_substrate() -> None:
     run_no_check(["go", "run", "./cmd/ate-setup", "delete", "ate-system"])
 
 
-def teardown_test_workloads(test_types: Iterable[str]) -> None:
+def uninstall_test_workloads(test: dict[str, Any]) -> str | None:
+    """Run the type's uninstall_workloads hook. Returns the failure, if any,
+    instead of raising it, so the teardown that follows and the remaining
+    tests still run."""
+    try:
+        TYPES[test_type(test)].uninstall_workloads(test)
+    except Exception as e:
+        print(f"Uninstalling workloads for {test['name']} failed: {e}", flush=True)
+        return f"uninstalling workloads failed: {e}"
+    return None
+
+
+def teardown_test_workloads(test_types: Iterable[str]) -> list[str]:
+    """Delete the shared workloads if any of the types uses them, then run
+    each type's teardown_workloads hook. Returns the failures instead of
+    raising them, so the other types' teardowns and the remaining tests
+    still run."""
     types = list(test_types)
     if any(TYPES[t].USES_SHARED_WORKLOADS for t in types):
         run_no_check(["benchmarking/workloads/deploy.sh", "--delete"])
+    failures = []
     for t in types:
-        TYPES[t].teardown_workloads()
+        try:
+            TYPES[t].teardown_workloads()
+        except Exception as e:
+            print(f"Tearing down {t} workloads failed: {e}", flush=True)
+            failures.append(f"tearing down {t} workloads failed: {e}")
+    return failures
 
 
 def run_test(
@@ -731,10 +758,17 @@ def main() -> None:
             # Idempotent sweep before anything else: a previous CronJob
             # fire that crashed mid-test (or any other process that left
             # state behind) would otherwise leak its substrate + workloads
-            # into this run. All teardowns use --ignore-not-found, so
-            # this is cheap on a clean cluster.
-            teardown_test_workloads(TYPES)
+            # into this run. The sweperf sweep deletes its templates through
+            # the API, which also removes their golden snapshots; deleting
+            # Substrate would leave them behind. All teardowns use
+            # --ignore-not-found, so this is cheap on a clean cluster. A
+            # test run on a cluster the sweep couldn't clean can't be
+            # trusted, so it is skipped.
+            sweep_failures = sweep_all_workloads() + teardown_test_workloads(TYPES)
             teardown_substrate()
+            if sweep_failures:
+                results.append((test["name"], "sweep-error", 0.0, "; ".join(["not run", *sweep_failures])))
+                continue
 
             status = "error"
             failure_msg = None
@@ -763,8 +797,20 @@ def main() -> None:
             finally:
                 # Always tear down, even if deploy or run failed, so the
                 # next test (and the next CronJob fire) starts clean.
-                teardown_test_workloads([ttype])
+                uninstall_failure = uninstall_test_workloads(test)
+                if uninstall_failure:
+                    # Retry through every workload's sweep while the control
+                    # plane is still up; teardown_substrate removes it.
+                    sweep_all_workloads()
+                teardown_failures = teardown_test_workloads([ttype])
                 teardown_substrate()
+            # A failed uninstall or teardown can leave state behind, such as
+            # templates and their snapshots, so the test is reported as
+            # failed, with those failures added to any failure it already had.
+            failures = [m for m in [uninstall_failure, *teardown_failures] if m]
+            if failures:
+                status = "error" if status == "complete" else status
+                failure_msg = "; ".join(m for m in [failure_msg, *failures] if m)
             duration = time.time() - start_time
             results.append((test["name"], status, duration, failure_msg))
         finally:

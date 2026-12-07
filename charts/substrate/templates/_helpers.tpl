@@ -15,23 +15,14 @@ limitations under the License.
 */}}
 
 {{/*
-Qualified resource name for a chart component.
+Name of a substrate component object. A release named "substrate" keeps the
+names of manifests/ate-install ("ate-api-server", "ate-controller", ...). Any
+other release name prefixes each object with the release name
+("team-ate-api-server"). A cluster still runs one Substrate install: the CRDs,
+the SandboxConfigs and the podcertificate-controller signers are cluster-wide.
 
 Usage:
   {{ include "substrate.fullname" (list "ate-api-server" .) }}
-
-When the release name is "substrate", this returns the bare component name,
-so the objects keep the names in manifests/ate-install/ ("ate-api-server",
-"ate-controller", ...).
-
-Otherwise resources are prefixed with the release name in the standard Helm
-style ("foo-ate-api-server", ...) so multiple releases coexist without
-colliding.
-
-The check is on the literal release name "substrate" rather than
-$ctx.Chart.Name so this helper is context-safe: a parent chart can invoke it
-with its own `.` (where .Chart.Name is the parent, not "substrate") and still
-get the same prefixed name that this subchart's own templates render.
 */}}
 {{- define "substrate.fullname" -}}
 {{- $name := index . 0 -}}
@@ -43,48 +34,9 @@ get the same prefixed name that this subchart's own templates render.
 {{- end -}}
 {{- end -}}
 
-{{/* The API signs actor JWTs with the issuer served by the discovery endpoint. */}}
-{{- define "substrate.actorJWTIssuer" -}}
-{{- .Values.ateApi.actorJWTIssuer | default (printf "https://%s.%s.svc" (include "substrate.fullname" (list "idp" .)) .Release.Namespace) -}}
-{{- end -}}
-
 {{/*
-ServiceAccount name of ate-api-server, as this chart creates it. Parent
-charts that need to bind additional Roles to this SA (e.g. env-source
-Secret/ConfigMap reads for ActorTemplate resolution) should reference this
-helper instead of hardcoding "ate-api-server":
-
-  {{ include "substrate.ateApiServer.serviceAccountName" . }}
-*/}}
-{{- define "substrate.ateApiServer.serviceAccountName" -}}
-{{- include "substrate.fullname" (list "ate-api-server" .) -}}
-{{- end -}}
-
-{{/*
-gRPC endpoint that clients dial to reach ate-api-server. dns:/// scheme +
-release-prefixed Service name + release namespace + :443. Suitable for
-consumption as ATE_API_ENDPOINT / --ateapi-address:
-
-  {{ include "substrate.ateApi.endpoint" . }}
-    -> dns:///<release>-api.<namespace>.svc:443
-*/}}
-{{- define "substrate.ateApi.endpoint" -}}
-{{- printf "dns:///%s.%s.svc:443" (include "substrate.fullname" (list "api" .)) .Release.Namespace -}}
-{{- end -}}
-
-{{- define "substrate.postgres.readWriteSecretName" -}}
-{{- .Values.postgres.readWriteConnectionStringSecretRef.name -}}
-{{- end -}}
-
-{{- define "substrate.postgres.ownerSecretName" -}}
-{{- .Values.postgres.ownerConnectionStringSecretRef.name -}}
-{{- end -}}
-
-{{/*
-OTLP endpoint a signal exports to, or empty when the signal is disabled or no
-endpoint resolves. The per-signal endpoint wins over the generic one, matching
-the precedence the OpenTelemetry SDK gives OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT
-over OTEL_EXPORTER_OTLP_ENDPOINT.
+OTLP endpoint a signal exports to: otel.endpoint, or empty when the signal is
+disabled or otel.endpoint is empty.
 
 Usage:
   {{ include "substrate.otel.signalEndpoint" (list "traces" .) }}
@@ -94,7 +46,7 @@ Usage:
 {{- $ctx := index . 1 -}}
 {{- $cfg := index $ctx.Values.otel $signal -}}
 {{- if $cfg.enabled -}}
-{{- $cfg.endpoint | default $ctx.Values.otel.endpoint -}}
+{{- $ctx.Values.otel.endpoint -}}
 {{- end -}}
 {{- end -}}
 
@@ -149,9 +101,6 @@ Usage:
        Actor events still go to stdout. */}}
 - name: OTEL_{{ upper $signal }}_EXPORTER
   value: {{ ternary "prometheus" "none" (and $cfg.enabled (eq $signal "metrics")) }}
-{{- else if $cfg.endpoint }}
-- name: OTEL_EXPORTER_OTLP_{{ upper $signal }}_ENDPOINT
-  value: {{ $cfg.endpoint | quote }}
 {{- end }}
 {{- end }}
 {{- if include "substrate.otel.signalEndpoint" (list "logs" .) }}
@@ -251,7 +200,6 @@ definition so the fallback cannot drift between pods.
 {{- ((.Values.global).imagePullPolicy) | default "IfNotPresent" -}}
 {{- end -}}
 
-
 {{/*
 The labels of a pod template: the app selector label, the chart-wide
 podLabels, and the component's own labels, which win over podLabels. Neither
@@ -285,4 +233,113 @@ Usage:
 {{- with mergeOverwrite (deepCopy (index . 0)) (deepCopy ($ctx.Values.podAnnotations | default dict)) -}}
 {{- toYaml . -}}
 {{- end -}}
+{{- end -}}
+
+{{/*
+The data plane of the router and the egress gateway, envoy or agentgateway.
+Fails the render on any other value.
+*/}}
+{{- define "substrate.atenetDataPlane" -}}
+{{- if not (has .Values.atenetDataPlane (list "envoy" "agentgateway")) -}}
+{{- fail "atenetDataPlane is required: set envoy or agentgateway" -}}
+{{- end -}}
+{{- .Values.atenetDataPlane -}}
+{{- end -}}
+
+{{/*
+The egress gateway's credential providers as a JSON list of {name, address,
+cacheTtl}: the bundled k8s.io provider when credentialProvider.enabled, then
+atenetEgress.extraCredentialProviders, validated.
+*/}}
+{{- define "substrate.credentialProviderList" -}}
+{{- $providers := list -}}
+{{- if .Values.credentialProvider.enabled -}}
+{{- $providers = append $providers (dict "name" "k8s.io" "address" (printf "%s.%s.svc:50051" (include "substrate.fullname" (list "k8s-credential-provider" .)) .Release.Namespace)) -}}
+{{- end -}}
+{{- $seen := dict -}}
+{{- range .Values.atenetEgress.extraCredentialProviders -}}
+{{- if not .name -}}
+{{- fail "atenetEgress.extraCredentialProviders: each provider needs a name" -}}
+{{- end -}}
+{{- $unknown := omit . "name" "address" "cacheTtl" -}}
+{{- if $unknown -}}
+{{- fail (printf "atenetEgress.extraCredentialProviders: %s has unknown keys %s; allowed keys are name, address and cacheTtl" .name (keys $unknown | sortAlpha | join ", ")) -}}
+{{- end -}}
+{{- if eq .name "k8s.io" -}}
+{{- fail "atenetEgress.extraCredentialProviders: k8s.io is the bundled provider; set credentialProvider.enabled instead" -}}
+{{- end -}}
+{{- if hasKey $seen .name -}}
+{{- fail (printf "atenetEgress.extraCredentialProviders: duplicate name %q" .name) -}}
+{{- end -}}
+{{- if not (regexMatch "^[^:]+:[0-9]+$" (.address | default "")) -}}
+{{- fail (printf "atenetEgress.extraCredentialProviders: %s needs an address as host:port" .name) -}}
+{{- end -}}
+{{- if and (hasKey . "cacheTtl") (not (regexMatch "^([0-9]+(ns|us|ms|s|m|h))+$" (toString .cacheTtl))) -}}
+{{- fail (printf "atenetEgress.extraCredentialProviders: %s needs cacheTtl in whole ns, us, ms, s, m or h, like 30s or 0s" .name) -}}
+{{- end -}}
+{{- $_ := set $seen .name true -}}
+{{- if and (hasKey . "cacheTtl") (ne $.Values.atenetDataPlane "agentgateway") -}}
+{{- fail (printf "atenetEgress.extraCredentialProviders: %s sets cacheTtl, which only atenetDataPlane=agentgateway supports" .name) -}}
+{{- end -}}
+{{- $providers = append $providers (pick . "name" "address" "cacheTtl") -}}
+{{- end -}}
+{{- toJson $providers -}}
+{{- end -}}
+
+{{/*
+The agentgateway egress gateway's credentialProviders. Renders nothing when
+there are none, so every injection fails closed.
+*/}}
+{{- define "substrate.credentialProviders" -}}
+{{- $providers := include "substrate.credentialProviderList" . | fromJsonArray -}}
+{{- if $providers -}}
+credentialProviders:
+{{- range $providers }}
+- uriAuthority: {{ .name | quote }}
+  {{- if hasKey . "cacheTtl" }}
+  cacheTtl: {{ .cacheTtl | quote }}
+  {{- end }}
+  target:
+    host: {{ .address | quote }}
+    policies:
+      backendTLS:
+        # The name on the provider's serving certificate: the address host.
+        hostname: {{ regexReplaceAll ":[^:]*$" .address "" | quote }}
+        cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+        key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+        root: /run/servicedns-ca/trust-bundle.pem
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
+The labels and annotations of a component's ServiceAccount: the chart's own
+labels plus <component>.serviceAccount.labels, and
+<component>.serviceAccount.annotations. A label cannot replace a label of the
+chart.
+
+Usage:
+  {{- with include "substrate.serviceAccountMetadata" (list "ateController" (dict "apps" "ate-controller") .) }}
+  {{- . | trim | nindent 2 }}
+  {{- end }}
+*/}}
+{{- define "substrate.serviceAccountMetadata" -}}
+{{- $component := index . 0 -}}
+{{- $chartLabels := index . 1 -}}
+{{- $ctx := index . 2 -}}
+{{- $sa := (index $ctx.Values $component).serviceAccount | default dict -}}
+{{- $userLabels := $sa.labels | default dict -}}
+{{- range $key, $_ := $chartLabels -}}
+{{- if hasKey $userLabels $key -}}
+{{- fail (printf "%s.serviceAccount.labels must not set %s: the chart sets it" $component $key) -}}
+{{- end -}}
+{{- end -}}
+{{- with merge (dict) $chartLabels $userLabels }}
+labels:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with $sa.annotations }}
+annotations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
 {{- end -}}

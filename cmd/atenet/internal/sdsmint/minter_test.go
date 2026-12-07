@@ -53,11 +53,11 @@ func TestMinterMintsPerCall(t *testing.T) {
 	m := testMinter(t, minterOptions{TTL: time.Minute})
 	ctx := context.Background()
 
-	first, err := m.certificate(ctx, "a.example")
+	first, err := m.Certificate(ctx, "a.example")
 	if err != nil {
 		t.Fatalf("first certificate: %v", err)
 	}
-	second, err := m.certificate(ctx, "a.example")
+	second, err := m.Certificate(ctx, "a.example")
 	if err != nil {
 		t.Fatalf("second certificate: %v", err)
 	}
@@ -65,7 +65,7 @@ func TestMinterMintsPerCall(t *testing.T) {
 		t.Errorf("both calls returned serial %s; the minter is holding onto leaves", first.Serial)
 	}
 
-	other, err := m.certificate(ctx, "b.example")
+	other, err := m.Certificate(ctx, "b.example")
 	if err != nil {
 		t.Fatalf("certificate for a different host: %v", err)
 	}
@@ -83,11 +83,11 @@ func TestMinterRefusesNonHostnames(t *testing.T) {
 	ctx := context.Background()
 
 	// Nothing about this name is on a list; it just is a name.
-	if _, err := m.certificate(ctx, "anything.at.all.test"); err != nil {
+	if _, err := m.Certificate(ctx, "anything.at.all.test"); err != nil {
 		t.Fatalf("ordinary hostname was rejected: %v", err)
 	}
 
-	_, err := m.certificate(ctx, "*.evil.test")
+	_, err := m.Certificate(ctx, "*.evil.test")
 	if err == nil {
 		t.Fatal("a wildcard SNI was minted")
 	}
@@ -106,7 +106,7 @@ func TestMinterIsConcurrencySafe(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := m.certificate(ctx, fmt.Sprintf("h%d.example", i%16)); err != nil {
+			if _, err := m.Certificate(ctx, fmt.Sprintf("h%d.example", i%16)); err != nil {
 				errs <- err
 			}
 		}()

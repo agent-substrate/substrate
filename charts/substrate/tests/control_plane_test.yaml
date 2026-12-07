@@ -14,9 +14,6 @@
 
 suite: Control plane integration
 templates:
-- ate-api-server.yaml
-- ate-api-server-envvars.yaml
-- ate-api-config.yaml
 - ate-controller.yaml
 - role.yaml
 - k8s-credential-provider.yaml
@@ -24,38 +21,7 @@ templates:
 release:
   name: custom
   namespace: custom-system
-set:
-  ateApi.snapshotLocation: gs://snapshots/
 tests:
-- it: probes the API health listener and resolves component identities
-  template: ate-api-server.yaml
-  documentSelector:
-    path: kind
-    value: Deployment
-  asserts:
-  - contains:
-      path: spec.template.spec.containers[0].ports
-      content:
-        name: health
-        containerPort: 9091
-  - equal:
-      path: spec.template.spec.containers[0].readinessProbe.httpGet.port
-      value: health
-  - equal:
-      path: spec.template.spec.containers[0].startupProbe.httpGet.port
-      value: health
-  - equal:
-      path: spec.template.spec.containers[0].livenessProbe.httpGet.port
-      value: health
-  - contains:
-      path: spec.template.spec.containers[0].args
-      content: --controller-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-ate-controller
-  - contains:
-      path: spec.template.spec.containers[0].args
-      content: --egress-gateway-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-egress
-  - contains:
-      path: spec.template.spec.containers[0].args
-      content: --ingress-router-spiffe-id=spiffe://cluster.local/ns/custom-system/sa/custom-atenet-router
 - it: probes the credential provider on its health listener
   template: k8s-credential-provider.yaml
   documentSelector:
@@ -203,61 +169,6 @@ tests:
       content:
         protocol: TCP
         port: statusz
-- it: supplies the required API config and bootstraps the release client
-  template: ate-api-server.yaml
-  documentSelector:
-    path: kind
-    value: Deployment
-  asserts:
-  - contains:
-      path: spec.template.spec.containers[0].args
-      content: --config-file=/run/apiconfig.ate.dev/apiconfig.textproto
-  - contains:
-      path: spec.template.spec.containers[0].args
-      content: --authz-bootstrap-owners=system:serviceaccount:custom-system:custom-ate-client
-  - contains:
-      path: spec.template.spec.containers[0].volumeMounts
-      content:
-        name: api-config
-        mountPath: /run/apiconfig.ate.dev
-        readOnly: true
-  - contains:
-      path: spec.template.spec.volumes
-      content:
-        name: api-config
-        configMap:
-          name: custom-ate-api-config
-- it: configures operator ownership
-  template: ate-api-server.yaml
-  set:
-    ateApi.authorization.bootstrapOwners:
-    - system:serviceaccount:operators:admin
-  documentSelector:
-    path: kind
-    value: Deployment
-  asserts:
-  - contains:
-      path: spec.template.spec.containers[0].args
-      content: --authz-bootstrap-owners=system:serviceaccount:operators:admin
-- it: configures API logging in textproto
-  template: ate-api-config.yaml
-  set:
-    ateApi.logLevel: debug
-  asserts:
-  - equal:
-      path: metadata.name
-      value: custom-ate-api-config
-  - equal:
-      path: data["apiconfig.textproto"]
-      value: |
-        logging: { level: "debug" }
-- it: rejects an invalid API log level
-  template: ate-api-config.yaml
-  set:
-    ateApi.logLevel: verbose
-  asserts:
-  - failedTemplate:
-      errorMessage: ateApi.logLevel must be debug, info, warn, or error
 - it: lets the controller provision worker service accounts
   template: role.yaml
   documentSelector:
@@ -326,19 +237,6 @@ tests:
       - kind: ServiceAccount
         name: custom-ate-controller
         namespace: custom-system
-- it: limits API configuration reads to pools and CSI drivers
-  template: ate-api-server.yaml
-  documentSelector:
-    path: kind
-    value: ClusterRole
-  asserts:
-  - equal:
-      path: rules[2]
-      value:
-        apiGroups: [ate.dev]
-        resources: [workerpools, csidriverconfigs]
-        verbs: [get, watch, list]
-
 - it: deploys no credential provider when it is off
   template: k8s-credential-provider.yaml
   set:
@@ -346,23 +244,3 @@ tests:
   asserts:
   - hasDocuments:
       count: 0
-- it: sends actors to the egress gateway of the release by default
-  template: ate-api-server.yaml
-  documentSelector:
-    path: kind
-    value: Deployment
-  asserts:
-  - contains:
-      path: spec.template.spec.containers[0].args
-      content: --default-egress-gateway-address=custom-atenet-egress.custom-system.svc:443
-- it: sends actors to another egress gateway
-  template: ate-api-server.yaml
-  set:
-    ateApi.defaultEgressGatewayAddress: pep.security.svc:8443
-  documentSelector:
-    path: kind
-    value: Deployment
-  asserts:
-  - contains:
-      path: spec.template.spec.containers[0].args
-      content: --default-egress-gateway-address=pep.security.svc:8443

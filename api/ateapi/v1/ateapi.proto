@@ -91,6 +91,20 @@ service Control {
     option (method).resource = "Actor";
   }
 
+  // Create a Substrate-issued SPIFFE client certificate asserting the actor
+  // identity.
+  //
+  // SPIFFE URI: `spiffe://<trust-domain>/actor/<atespace>/<name>`
+  //
+  // * Called by the egress gateway when actor client certificate injection is
+  // configured for outbound requests.
+  rpc MintActorCertificate(MintActorCertificateRequest) returns (MintActorCertificateResponse) {
+    option (method) = {
+      resource : "Actor"
+      preview_gate : {name : "EgressClientCertificates"}
+    };
+  }
+
   // Tag the external snapshot a suspended Actor holds. The tag gets its own
   // copy of that snapshot, so suspending or deleting the Actor afterwards
   // cannot collect it. When the Actor's latest snapshot is not uploaded yet,
@@ -243,6 +257,35 @@ service Control {
   // Delete a CsiDriver.
   rpc DeleteCsiDriver(DeleteCsiDriverRequest) returns (CsiDriver) {
     option (method).resource = "CsiDriver";
+  }
+
+  // Create an ExternalVolumeClass.
+  rpc CreateExternalVolumeClass(CreateExternalVolumeClassRequest)
+      returns (ExternalVolumeClass) {
+    option (method) = {
+      resource : "ExternalVolumeClass"
+      preview_gate : {name : "ExternalVolumes"}
+    };
+  }
+
+  // Get an ExternalVolumeClass by name.
+  rpc GetExternalVolumeClass(GetExternalVolumeClassRequest)
+      returns (ExternalVolumeClass) {
+    option (method).resource = "ExternalVolumeClass";
+  }
+
+  // List ExternalVolumeClasses.
+  rpc ListExternalVolumeClasses(ListExternalVolumeClassesRequest)
+      returns (ListExternalVolumeClassesResponse) {
+    option (method).resource = "ExternalVolumeClass";
+  }
+
+  // Delete an ExternalVolumeClass. Delete does not check for ActorTemplates
+  // that still reference the class. Volumes from those templates then fail to
+  // provision.
+  rpc DeleteExternalVolumeClass(DeleteExternalVolumeClassRequest)
+      returns (ExternalVolumeClass) {
+    option (method).resource = "ExternalVolumeClass";
   }
 
   rpc CreateActorTemplate(CreateActorTemplateRequest) returns (ActorTemplate) {
@@ -406,6 +449,31 @@ message Snapshot {
   //
   // +k8s:optional
   ActorSandboxRuntime sandbox_runtime = 8;
+
+  // Capabilities required to restore this snapshot.
+  //
+  // +k8s:optional
+  SnapshotCapabilities capabilities = 9;
+}
+
+// SnapshotCapabilities declares opaque internal capability tokens required to
+// restore a snapshot. Callers must not parse or depend on token names as a
+// stable API contract.
+//
+// A worker matches when the `declared_capabilities.supported` field on its
+// WorkerSandboxClass entry for the snapshot's sandbox class contains every
+// token in `required` by exact string equality. The worker may declare
+// additional tokens.
+message SnapshotCapabilities {
+  // Set of opaque capability tokens required by the snapshot's data or format.
+  // When unset or empty, any worker of the snapshot's sandbox class can
+  // restore the snapshot.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=64
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:format=k8s-short-name
+  repeated string required = 1;
 }
 
 // SnapshotFidelity orders the state layers a snapshot can hold, lowest to
@@ -518,24 +586,9 @@ message ResourceMetadata {
   google.protobuf.Timestamp delete_time = 7;
 }
 
-// ExternalVolumes is the external volume state recorded on an actor, wrapped
-// so later additions do not reshape ActorStatus.
-message ExternalVolumes {
-  // volumes has one entry per external volume of the template. Each template
-  // volume appears at most once.
-  //
-  // +k8s:optional
-  // +k8s:maxItems=32 # matches the template's volumes bound
-  // +k8s:listType=map
-  // +k8s:listMapKey=name
-  repeated ActorExternalVolumeStatus volumes = 1;
-}
-
-// ActorExternalVolumeStatus is one actor's view of an external volume it mounts.
-//
-// (-- TODO(#1637): temporary rename to unblock ExternalVolume.status; delete
-// once ExternalVolume replaces ActorStatus.external_volumes. --)
-message ActorExternalVolumeStatus {
+// ActorExternalVolume names the ExternalVolume that backs one external volume
+// of an actor's template. The volume's CSI handle is on that ExternalVolume.
+message ActorExternalVolume {
   // Name of the volume specified in the actor template. Template volume
   // names are DNS labels.
   //
@@ -545,41 +598,17 @@ message ActorExternalVolumeStatus {
   // +k8s:update=NoUnset # set-once; immutable would reject the create ratchet's nil->set when the final object is validated as an update
   string name = 1;
 
-  // The globally unique volume_id returned from the storage system.
-  // This will be initially empty during volume creation. Its format is the
-  // storage system's own, so it is only bounded and checked for control
-  // characters (U+0000-U+0008, U+000B, U+000C, U+000E-U+001F, U+007F-U+009F).
-  // The CSI spec caps IDs at 128 bytes but does not require it, so allow
-  // some slack. Set once when provisioning completes, then never changed.
+  // `external_volume` is the ExternalVolume, in the actor's atespace, that
+  // records this volume. Unset until the actor first resumes, then never
+  // changed. Its `status.csi` is unset until the volume is provisioned. An
+  // ExternalVolume that Substrate provisioned for the actor is deleted with
+  // the actor.
   //
   // +k8s:optional
-  // +k8s:maxLength=256
+  // +k8s:subfield(atespace)=+k8s:required
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
-  // +k8s:format=ate-volume-storage-id
-  string storage_volume_id = 2;
-
-  // CSI driver name, from the StorageClass provisioner. Must be a DNS
-  // subdomain of at most 63 characters.
-  //
-  // (-- Same rule as `CsiDriver.driver_name`, and the CSI spec's driver name
-  // limit. --)
-  //
-  // +k8s:required
-  // +k8s:maxLength=63
-  // +k8s:update=NoModify
-  // +k8s:update=NoUnset # set-once, like name above
-  // +k8s:format=k8s-long-name
-  string volume_type = 3;
-
-  // volume_context contains metadata returned by the CSI driver during volume
-  // provisioning, needed by the node plugin for mounting, such as an NFS
-  // server and export path. Keys and values are the driver's own, so the map
-  // is only bounded, not validated.
-  //
-  // +k8s:optional
-  // +k8s:customValidation # at most 40 KiB in total, ten times the CSI limit for map fields
-  map<string, string> volume_context = 4;
+  ObjectRef external_volume = 2;
 }
 
 message Actor {
@@ -784,11 +813,86 @@ message HttpsRule {
   // +k8s:optional
   Ports ports = 2;
 
+  // HTTP-related effects to apply to the intercepted request.
   // Effects do not authorize traffic. They are applied only when this is the
   // deciding rule.
   //
   // +k8s:optional
   HttpRuleEffects effects = 3;
+
+  // Configures gateway-to-destination TLS when this HTTPS rule is selected.
+  // They are applied only when this is the deciding rule.
+  //
+  // +k8s:optional
+  // +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
+  HttpsUpstreamTlsEffects tls_effects = 4
+      [ (field).preview_gate.name = "EgressClientCertificates" ];
+}
+
+// HttpsUpstreamTlsEffects configures upstream TLS for an HTTPS rule.
+message HttpsUpstreamTlsEffects {
+  // Selects the client certificate the gateway presents when it originates TLS
+  // to the request's destination.
+  //
+  // +k8s:required
+  ClientCertificateSource client_certificate = 1;
+}
+
+// ClientCertificateSource selects the client certificate the gateway presents when it originates TLS to the request's destination.
+message ClientCertificateSource {
+  // Dynamically mint a client certificate for the actor.
+  //
+  // +k8s:optional
+  // +k8s:unionMember
+  ActorClientCertificateSource actor_certificate = 1;
+
+  // Resolve the certificate chain and private key from a credential provider.
+  // Use of this field is discouraged as it involves sending private keys over the wire.
+  //
+  // +k8s:optional
+  // +k8s:unionMember
+  ClientCertificateProviderBundle credential_provider_bundle = 2;
+}
+
+// ClientCertificateProviderBundle fetches a client certificate bundle.
+message ClientCertificateProviderBundle {
+  // Reference in the form `ate-secret://<provider-class>/<provider-name>/<provider-specific-tail>`.
+  // The secret must contain a PEM-encoded private key and a PEM-encoded
+  // certificate chain. Put the leaf before any intermediates. For example:
+  //
+  // ```text
+  // -----BEGIN PRIVATE KEY-----  (PKCS#8 or PKCS#1 or SEC1)
+  // xxx
+  // -----END PRIVATE KEY-----
+  //
+  // -----BEGIN CERTIFICATE-----  (leaf)
+  // xxx
+  // -----END CERTIFICATE-----
+  // -----BEGIN CERTIFICATE-----  (intermediates, optional)
+  // xxx
+  // -----END CERTIFICATE-----
+  // ```
+  //
+  // +k8s:required
+  // +k8s:maxLength=1024
+  // +k8s:customValidation # format
+  string credential_uri = 1;
+}
+
+// ActorClientCertificateSource has ateapi sign a gateway-generated CSR.
+message ActorClientCertificateSource {
+  // Key type the gateway generates for the certificate.
+  //
+  // +k8s:required
+  // +k8s:minimum=1
+  // +k8s:maximum=1 # keep this in sync with the ActorCertificateKeyType enum
+  ActorCertificateKeyType key_type = 1;
+}
+
+// ActorCertificateKeyType selects the key type for an actor client certificate.
+enum ActorCertificateKeyType {
+  ACTOR_CERTIFICATE_KEY_TYPE_UNSPECIFIED = 0;
+  ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384 = 1;
 }
 
 // TlsPassthroughRule allows TLS that the gateway forwards without decryption.
@@ -839,7 +943,7 @@ message AllPorts {}
 
 // HttpRuleEffects contains effects applied by a matching HTTP or HTTPS rule.
 //
-// +k8s:customValidation # for "at least one" and duplicate headers
+// +k8s:customValidation # for "at least one" effect
 message HttpRuleEffects {
   // Replaces placeholder request headers with credentials. A header is
   // replaced only when the request from the Actor carries it; requests
@@ -1043,15 +1147,22 @@ message ActorStatus {
   // +k8s:optional
   WorkerAssignment worker_assignment = 2;
 
-  // external_volumes is the state of the external volumes attached to the
-  // actor. These volumes only live as long as the actor and are deleted with
-  // it.
+  // external_volumes has one entry per external volume of the actor's
+  // template. Each template volume appears at most once. These volumes only
+  // live as long as the actor and are deleted with it.
   //
   // +k8s:optional
-  ExternalVolumes external_volumes = 3 [ (field).preview_gate = {
+  // +k8s:maxItems=32 # matches the template's volumes bound
+  // +k8s:listType=map
+  // +k8s:listMapKey=name
+  repeated ActorExternalVolume external_volumes = 8 [ (field).preview_gate = {
     name : "ExternalVolumes"
     allow_when_disabled : true
   } ];
+
+  // Release 1.0 stored an actor's external volumes in field 3, in another
+  // shape.
+  reserved 3;
 
   // crash records why and when the Actor entered CRASHED. It is set with the
   // CRASHED state and cleared when a revert returns the Actor to SUSPENDED.
@@ -1277,8 +1388,12 @@ message Tag {
 // creates and deletes it. An atespace cannot be deleted while it holds an
 // ExternalVolume.
 //
-// (-- Nothing creates an ExternalVolume yet. The server-side creation, the
-// actor template reference and an import RPC come in later changes. --)
+// Substrate records one for every volume it provisions for an actor from
+// `volumes[].external.template`, named in the actor's
+// `ActorExternalVolume.external_volume`, and deletes it with the actor.
+//
+// (-- Actor templates cannot reference an ExternalVolume yet. The template
+// reference and an import RPC come in later changes. --)
 message ExternalVolume {
   option (resource) = {
     scope : SCOPE_ATESPACE
@@ -1308,6 +1423,46 @@ message ExternalVolumeStatus {
   // +k8s:update=NoModify
   // +k8s:update=NoUnset
   CsiVolumeStatus csi = 1;
+
+  // `management_mode` says whether Substrate manages the storage volume. Set
+  // when the ExternalVolume is created, then never changed.
+  //
+  // +k8s:required
+  // +k8s:minimum=1
+  // +k8s:maximum=2 # keep this in sync with the ExternalVolumeManagementMode enum
+  // +k8s:update=NoModify
+  ExternalVolumeManagementMode management_mode = 2;
+
+  // `owner_actor` is the Actor a managed volume was provisioned for. Unset
+  // when the volume is not owned by an actor (e.g. an unmanaged volume).
+  // Set when the ExternalVolume is created, then never changed.
+  //
+  // +k8s:optional
+  // +k8s:subfield(atespace)=+k8s:required
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  ObjectRef owner_actor = 3;
+
+  // `owner_actor_uid` is the UID of `owner_actor`. It tells that Actor apart
+  // from a later one of the same name.
+  //
+  // +k8s:optional
+  // +k8s:format=k8s-uuid
+  // +k8s:update=NoModify
+  // +k8s:update=NoUnset
+  string owner_actor_uid = 4;
+}
+
+// ExternalVolumeManagementMode says who manages an ExternalVolume's storage
+// volume.
+enum ExternalVolumeManagementMode {
+  EXTERNAL_VOLUME_MANAGEMENT_MODE_UNSPECIFIED = 0;
+  // Substrate provisioned the storage volume and deletes it when the
+  // ExternalVolume is deleted.
+  EXTERNAL_VOLUME_MANAGEMENT_MODE_MANAGED = 1;
+  // The storage volume exists outside Substrate, which never deletes it.
+  EXTERNAL_VOLUME_MANAGEMENT_MODE_UNMANAGED = 2;
+  // Keep this in sync with ExternalVolumeStatus.management_mode's maximum.
 }
 
 // CsiVolumeStatus is the CSI volume backing an ExternalVolume.
@@ -1315,8 +1470,7 @@ message CsiVolumeStatus {
   // `volume_id` is the volume's ID in the storage system, in the format the
   // CSI driver expects. Its format is the storage system's own: at most 256
   // bytes, with no control characters, tabs or line breaks, and no leading or
-  // trailing whitespace. Together with `driver_name` it is unique across all
-  // atespaces.
+  // trailing whitespace.
   //
   // (-- TODO(#2935): "/" stays allowed because CSI IDs such as GCE PD paths
   // contain it, so atelet must stop joining the raw ID into its staging path
@@ -1343,18 +1497,31 @@ message CsiVolumeStatus {
   // `volume_context` is the driver metadata the node plugin needs to mount
   // the volume, such as an NFS server and export path. It is passed as the
   // volume context of the node plugin's stage and publish calls. Keys and
-  // values are the driver's own, so the map is only bounded: at most 128
-  // entries, keys of at most 256 bytes, values of at most 4095 bytes, 4 KiB
+  // values are the driver's own, so the map is only bounded: at most 16
+  // entries, keys of at most 128 bytes, values of at most 256 bytes, 1 KiB
   // in total, and no NUL bytes. Attachment metadata is per node and not
   // recorded here.
   //
   // +k8s:optional
-  // +k8s:maxProperties=128
+  // +k8s:maxProperties=16
   // +k8s:eachKey=+k8s:minLength=1
-  // +k8s:eachKey=+k8s:maxBytes=256
-  // +k8s:eachVal=+k8s:maxBytes=4095
-  // +k8s:customValidation # at most 4 KiB in total, the CSI limit for map fields; no NUL bytes
+  // +k8s:eachKey=+k8s:maxBytes=128
+  // +k8s:eachVal=+k8s:maxBytes=256
+  // +k8s:customValidation # at most 1 KiB in total; no NUL bytes
   map<string, string> volume_context = 3;
+
+  // `mount_options` from the volume's class, passed to the CSI driver as
+  // `VolumeCapability.Mount.MountFlags` on create, attach, and mount: at most
+  // 16 options of 1 to 256 bytes each, 512 bytes in total, with no control
+  // characters or surrounding whitespace.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=atomic
+  // +k8s:eachVal=+k8s:minLength=1
+  // +k8s:eachVal=+k8s:maxBytes=256
+  // +k8s:customValidation # at most 512 bytes in total; no control characters or surrounding whitespace
+  repeated string mount_options = 4;
 }
 
 // Atespace is the isolation boundary an Actor is created into. Global-scoped:
@@ -1641,12 +1808,43 @@ message Container {
 }
 
 // SecurityContext holds security settings for a container's process,
-// modeling a subset of the Kubernetes container securityContext.
+// modeled on the Kubernetes securityContext.
 message SecurityContext {
   // capabilities adjusts the Linux capabilities of the container's process.
   //
   // +k8s:optional
   Capabilities capabilities = 1;
+
+  // run_as_user is the uid the container's process runs as. `0` is root. It is
+  // set together with `run_as_group`, and the image's `USER` is then ignored,
+  // including any group it names. A non-zero uid starts with no effective
+  // capabilities.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:dependentRequired(run_as_group)
+  optional int32 run_as_user = 2;
+
+  // run_as_group is the primary gid of the container's process. It is set
+  // together with `run_as_user`.
+  //
+  // +k8s:optional
+  // +k8s:minimum=0
+  // +k8s:dependentRequired(run_as_user)
+  optional int32 run_as_group = 3;
+
+  // supplemental_groups are the supplementary groups of the container's
+  // process.
+  //
+  // Once `run_as_user`, `run_as_group` or `supplemental_groups` is set, the
+  // process has only these supplementary groups: the image's `/etc/group` adds
+  // none, as with the Kubernetes `Strict` supplemental groups policy.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=64
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:minimum=0
+  repeated int32 supplemental_groups = 4;
 }
 
 // Capabilities adjusts a container's Linux capabilities relative to the
@@ -1798,12 +1996,75 @@ message ExternalVolumeTemplate {
   // +k8s:minimum=1
   int64 capacity_bytes = 1;
 
-  // storage_class_name names the cluster-scoped Kubernetes StorageClass to
-  // create the volume from. Required.
+  // Release 1.0 (preview) stored a Kubernetes StorageClass name in field 2.
+  reserved 2;
+  reserved "storage_class_name";
+
+  // `external_volume_class` names the ExternalVolumeClass to create the volume
+  // from. `atespace` must be empty.
   //
   // +k8s:required
-  // +k8s:format=k8s-long-name
-  string storage_class_name = 2;
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ObjectRef external_volume_class = 3;
+}
+
+// ExternalVolumeClass names the storage backend that provisions external
+// volumes and its driver-specific provisioning parameters. Global-scoped and
+// immutable: `metadata.atespace` must be empty.
+message ExternalVolumeClass {
+  option (resource) = {
+    scope : SCOPE_GLOBAL
+    plural : "ExternalVolumeClasses"
+  };
+
+  // Common resource metadata: name, uid, version, timestamps.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ResourceMetadata metadata = 1;
+
+  // `csi` configures a CSI driver backend for this class.
+  //
+  // +k8s:optional
+  // +k8s:unionMember
+  CsiExternalVolumeClass csi = 2;
+}
+
+// CsiExternalVolumeClass holds CSI-specific provisioning settings for an
+// ExternalVolumeClass.
+message CsiExternalVolumeClass {
+  // `csi_driver` references the global-scoped CsiDriver that provisions
+  // volumes of this class. `atespace` must be empty.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ObjectRef csi_driver = 1;
+
+  // `parameters` are passed unchanged to the driver's CSI CreateVolume call.
+  // Keys and values are the driver's own, so the map is only bounded: at most
+  // 16 entries, keys of 1 to 128 bytes, values of at most 256 bytes, 1 KiB in
+  // total, and no NUL bytes.
+  //
+  // +k8s:optional
+  // +k8s:maxProperties=16
+  // +k8s:eachKey=+k8s:minLength=1
+  // +k8s:eachKey=+k8s:maxBytes=128
+  // +k8s:eachVal=+k8s:maxBytes=256
+  // +k8s:customValidation # at most 1 KiB in total; no NUL bytes
+  map<string, string> parameters = 2;
+
+  // `mount_options` are passed to the CSI driver as
+  // `VolumeCapability.Mount.MountFlags` on create, attach, and mount: at most
+  // 16 options of 1 to 256 bytes each, 512 bytes in total, with no control
+  // characters or surrounding whitespace.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=atomic
+  // +k8s:eachVal=+k8s:minLength=1
+  // +k8s:eachVal=+k8s:maxBytes=256
+  // +k8s:customValidation # at most 512 bytes in total; no control characters or surrounding whitespace
+  repeated string mount_options = 3;
 }
 
 // CsiDriver configures how the control plane connects to a CSI driver's
@@ -2092,6 +2353,55 @@ message DeleteCsiDriverRequest {
   // +k8s:required
   // +k8s:subfield(atespace)=+k8s:forbidden
   ObjectRef csi_driver = 1;
+
+  // Optional per-delete preconditions.
+  //
+  // +k8s:optional
+  DeleteOptions options = 2;
+}
+
+// CreateExternalVolumeClassRequest creates an ExternalVolumeClass.
+message CreateExternalVolumeClassRequest {
+  // The class to create. metadata.name is required and metadata.atespace
+  // must be empty.
+  //
+  // +k8s:required
+  ExternalVolumeClass external_volume_class = 1;
+}
+
+// GetExternalVolumeClassRequest identifies the ExternalVolumeClass to get.
+message GetExternalVolumeClassRequest {
+  // The class to get. atespace must be empty.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ObjectRef external_volume_class = 1;
+}
+
+// ListExternalVolumeClassesRequest asks for a page of ExternalVolumeClasses.
+message ListExternalVolumeClassesRequest {
+  // Pagination controls.
+  //
+  // +k8s:optional
+  ListOptions options = 1;
+}
+
+// ListExternalVolumeClassesResponse is one page of ExternalVolumeClasses.
+message ListExternalVolumeClassesResponse {
+  // The page of classes. This list may be empty even if there are more results.
+  repeated ExternalVolumeClass external_volume_classes = 1;
+
+  // Pagination token for the next page. Empty if this is the last page.
+  string next_page_token = 2;
+}
+
+// DeleteExternalVolumeClassRequest identifies the ExternalVolumeClass to delete.
+message DeleteExternalVolumeClassRequest {
+  // The class to delete. atespace must be empty.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ObjectRef external_volume_class = 1;
 
   // Optional per-delete preconditions.
   //
@@ -2422,6 +2732,17 @@ message MintActorJwtRequest {
   // +k8s:minimum=300
   // +k8s:maximum=3600
   int64 expiration_seconds = 3;
+
+  // SHA-256 digest of the DER-encoded upstream leaf client certificate.
+  // When set, the JWT is bound to this certificate through `cnf.x5t#S256`.
+  //
+  // The custom validator enforces exactly 32 bytes when nonempty.
+  //
+  // +k8s:optional
+  // +k8s:customValidation # exact digest length
+  // +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
+  bytes client_certificate_sha256 = 4
+      [ (field).preview_gate.name = "EgressClientCertificates" ];
 }
 
 // Response message for MintActorJwt.
@@ -2440,6 +2761,7 @@ message MintActorJwtResponse {
   // * jti: A random token ID.
   // * `actor.ate.dev`: A JSON object with the actor's `atespace`,
   //   `actorName`, and `actorUID`.
+  // * `cnf.x5t#S256`: The unpadded base64url certificate digest, if requested.
   //
   // The subject and claim name say the token speaks for the actor itself.
   // A token minted for a Substrate component acting on the actor's behalf
@@ -2449,6 +2771,48 @@ message MintActorJwtResponse {
 
   // expire_time is when actor_jwt expires. Equal to its exp claim.
   google.protobuf.Timestamp expire_time = 2;
+}
+
+// Request message for MintActorCertificate.
+message MintActorCertificateRequest {
+  // Options identifies the expected actor incarnation.
+  message Options {
+    // UID of the actor referenced by MintActorCertificateRequest.actor.
+    // If unset, no UID precondition is applied.
+    //
+    // +k8s:optional
+    // +k8s:format=k8s-uuid
+    string uid = 1;
+  }
+
+  // The actor for which the certificate should be issued.
+  //
+  // Must be a valid actor that currently exists according to the actor store.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef actor = 1;
+
+  // Request contains DER encoded bytes of an X.509 certificate signing
+  // request. The signer verifies its signature and uses only its public key.
+  //
+  // +k8s:required
+  // +k8s:maxBytes=16384
+  bytes certificate_signing_request = 2;
+
+  // Preconditions for issuing the certificate.
+  //
+  // +k8s:optional
+  Options options = 3;
+}
+
+// Response message for MintActorCertificate.
+message MintActorCertificateResponse {
+  // Response contains DER encoded certificates. The first entry is the leaf,
+  // followed by any intermediates in leaf-to-root order.
+  // The leaf expires one hour after issuance and allows only client authentication.
+  // It carries the URI SAN `spiffe://<trust-domain>/actor/<atespace>/<name>`.
+  repeated bytes actor_certificates = 1;
 }
 
 message ListTagsRequest {
@@ -2931,6 +3295,29 @@ message WorkerSandboxClass {
   // +k8s:maxItems=32
   // +k8s:listType=atomic
   repeated WorkerSandboxRuntime restorable_runtimes = 3;
+
+  // Capabilities this worker declares it can restore for this sandbox class.
+  //
+  // +k8s:optional
+  WorkerCapabilities declared_capabilities = 4;
+}
+
+// WorkerCapabilities declares opaque internal capability tokens supported by
+// a worker's sandbox class. Callers must not parse or depend on token names
+// as a stable API contract.
+//
+// A worker matches a snapshot of this sandbox class when `supported` contains
+// every token in `Snapshot.capabilities.required` by exact string equality.
+// The worker may declare additional tokens.
+message WorkerCapabilities {
+  // Set of opaque capability tokens this worker can restore. When unset or
+  // empty, the worker cannot restore any snapshot that requires capabilities.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=64
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:format=k8s-short-name
+  repeated string supported = 1;
 }
 
 // WorkerSandboxRuntime is one runtime a Worker runs for the class of its

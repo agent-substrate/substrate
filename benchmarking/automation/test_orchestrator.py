@@ -285,6 +285,64 @@ class RunnerSizingTest(unittest.TestCase):
         self.assertNotIn("${", orchestrator.render_template(self.TMPL, subs))
 
 
+class RunnerObserverPermissionsTest(unittest.TestCase):
+    """Locust runner RBAC and worker pprof NetworkPolicy match the rendered Job."""
+
+    def test_runner_template_declares_pod_list_rbac_and_worker_pprof_policy(self):
+        subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "DEST": "d", "RUN_TS": 1}
+        subs.update(locust.job_subs({"file": "f", "duration": "1m", "users": 1}))
+        text = orchestrator.render_template(RunnerSizingTest.TMPL, subs)
+        self.assertNotIn("${", text)
+        docs = [d for d in yaml.safe_load_all(text) if d]
+
+        by_kind = {(d.get("kind"), d.get("metadata", {}).get("name")): d for d in docs}
+        job = by_kind[("Job", "j")]
+        job_ns = job["metadata"]["namespace"]
+        job_app = job["spec"]["template"]["metadata"]["labels"]["app"]
+        job_sa = job["spec"]["template"]["spec"]["serviceAccountName"]
+        self.assertIn(("Namespace", job_ns), by_kind)
+
+        cr = by_kind[("ClusterRole", "benchmark-runner-pod-discovery")]
+        self.assertEqual(
+            cr["rules"],
+            [{"apiGroups": [""], "resources": ["pods"], "verbs": ["list"]}],
+        )
+        crb = by_kind[("ClusterRoleBinding", "benchmark-runner-pod-discovery")]
+        self.assertEqual(
+            crb["roleRef"],
+            {
+                "apiGroup": "rbac.authorization.k8s.io",
+                "kind": "ClusterRole",
+                "name": cr["metadata"]["name"],
+            },
+        )
+        self.assertEqual(
+            crb["subjects"],
+            [{"kind": "ServiceAccount", "name": job_sa, "namespace": job_ns}],
+        )
+
+        np = by_kind[("NetworkPolicy", "benchmark-runner-worker-pprof")]
+        self.assertEqual(np["metadata"]["namespace"], "benchmark-workloads")
+        self.assertEqual(
+            np["spec"]["podSelector"],
+            {"matchExpressions": [{"key": "ate.dev/worker-pool", "operator": "Exists"}]},
+        )
+        self.assertEqual(
+            np["spec"]["ingress"],
+            [
+                {
+                    "from": [
+                        {
+                            "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": job_ns}},
+                            "podSelector": {"matchLabels": {"app": job_app}},
+                        }
+                    ],
+                    "ports": [{"port": "pprof", "protocol": "TCP"}],
+                }
+            ],
+        )
+
+
 class RunnerNamespaceTest(unittest.TestCase):
     """Every runner Job's namespace carries the label ate-system's
     NetworkPolicy admits API clients by; without it the runner cannot reach
@@ -549,7 +607,9 @@ class NighthawkEgressTest(unittest.TestCase):
         self.assertEqual(server.args[0], ["benchmarking/nighthawk-egress/deploy.sh", "--deploy"])
         self.assertEqual(driver.args[0], ["benchmarking/nighthawk-egress/deploy-traffic-driver.sh", "--deploy"])
 
-    def test_main_deploys_shared_workloads_only_for_types_that_use_them(self):
+    # The sweep before each test runs locust's teardown_workloads.
+    @mock.patch("workers.teardown")
+    def test_main_deploys_shared_workloads_only_for_types_that_use_them(self, _):
         from testtypes import nighthawk_egress
 
         ingress_entry = {
@@ -601,6 +661,7 @@ class NighthawkEgressTest(unittest.TestCase):
                     mock.patch.dict(os.environ),
                     mock.patch.dict(orchestrator._ORIG_ENV),
                     mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
+                    mock.patch("orchestrator.sweep_all_workloads", return_value=[]),
                     mock.patch("orchestrator.deploy_substrate"),
                     mock.patch("orchestrator.teardown_substrate"),
                     mock.patch("orchestrator.run_test", return_value="complete"),
@@ -615,21 +676,34 @@ class NighthawkEgressTest(unittest.TestCase):
                 self.assertEqual(deploy_workloads.call_count, want_deploys)
                 self.assertEqual(egress_teardown.call_count, want_egress_teardowns)
 
+    @mock.patch("workers.run_no_check")
     @mock.patch("testtypes.nighthawk_egress.run_no_check")
     @mock.patch("orchestrator.run_no_check")
-    def test_teardown_workloads_contract(self, orch_run_no_check, egress_run_no_check):
-        # Locust-only teardown runs shared workloads delete and never touches nighthawk-egress.
+    def test_teardown_workloads_contract(self, orch_run_no_check, egress_run_no_check, workers_run_no_check):
+        # Locust-only teardown runs shared workloads delete, removes the locust
+        # workers, and never touches nighthawk-egress.
         orchestrator.teardown_test_workloads(["locust"])
         orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
+        self.assertEqual(
+            [c.args[0] for c in workers_run_no_check.call_args_list],
+            [
+                ["kubectl", "delete", "workerpool", "benchmark-worker",
+                 "--namespace=benchmark-workloads", "--ignore-not-found"],
+                ["kubectl", "delete", "namespace", "benchmark-workloads", "--ignore-not-found"],
+            ],
+        )
         egress_run_no_check.assert_not_called()
 
         orch_run_no_check.reset_mock()
         egress_run_no_check.reset_mock()
+        workers_run_no_check.reset_mock()
 
-        # nighthawk-ingress-only teardown runs shared workloads delete and never touches nighthawk-egress.
+        # nighthawk-ingress-only teardown runs shared workloads delete and never touches nighthawk-egress
+        # or the locust workers.
         orchestrator.teardown_test_workloads(["nighthawk-ingress"])
         orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
         egress_run_no_check.assert_not_called()
+        workers_run_no_check.assert_not_called()
 
         orch_run_no_check.reset_mock()
         egress_run_no_check.reset_mock()
@@ -854,6 +928,60 @@ class RunMetadataTest(unittest.TestCase):
              self.assertRaisesRegex(ValueError, "test 'n': 'evaluations' is supported only for type locust"):
             orchestrator.validate_and_normalize_tests([test])
 
+    def test_observers_only_on_locust(self):
+        cases = [
+            {
+                "name": "n",
+                "type": "nighthawk-ingress",
+                "targetCluster": "t",
+                "duration": "1m",
+                "workerCount": 1,
+                "nighthawk-ingress": {"envoyCpu": 2},
+                "observers": [{"name": "cp", "type": "pprof"}],
+            },
+            {
+                "name": "n",
+                "type": "nighthawk-egress",
+                "targetCluster": "t",
+                "duration": "1m",
+                "nighthawk-egress": {"mode": "mitm"},
+                "observers": [{"name": "cp", "type": "pprof"}],
+            },
+        ]
+        for test in cases:
+            with (
+                self.subTest(ttype=test["type"]),
+                self.assertRaisesRegex(
+                    ValueError, "test 'n': 'observers' is supported only for type locust"
+                ),
+            ):
+                orchestrator.validate_and_normalize_tests([test])
+
+    def test_locust_observers_shape_validated_via_orchestrator(self):
+        base = {
+            "name": "n",
+            "type": "locust",
+            "targetCluster": "t",
+            "file": "/app/tests/glutton.py",
+            "duration": "1m",
+            "users": 1,
+        }
+        orchestrator.validate_and_normalize_tests([{**base, "observers": None}])
+        orchestrator.validate_and_normalize_tests(
+            [{**base, "observers": [{"name": "cp", "type": "pprof", "config": None}]}]
+        )
+        for bad in ("pprof", {"name": "cp"}, 123):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "'observers' must be a list"):
+                orchestrator.validate_and_normalize_tests([{**base, "observers": bad}])
+        bad_entries = [
+            ([{"type": "pprof"}], r"observers\[0\]\.name must match"),
+            ([{"name": "cp-1", "type": "pprof"}], r"observers\[0\]\.name must match"),
+            ([{"name": "cp", "type": "pprof", "namespace": "x"}], r"observers\[0\] has unknown key 'namespace'"),
+        ]
+        for bad_obs, pattern in bad_entries:
+            with self.subTest(bad_obs=bad_obs), self.assertRaisesRegex(ValueError, pattern):
+                orchestrator.validate_and_normalize_tests([{**base, "observers": bad_obs}])
+
     def test_metadata_survives_yaml(self):
         md = json.dumps({"cluster_name": "c: d", "q": "\"'"})
         subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "DEST": "d", "RUN_TS": 1}
@@ -889,6 +1017,199 @@ class CheckWorkloadsTest(unittest.TestCase):
                 orchestrator.main()
         self.assertEqual(exit_.exception.code, "bad stub")
         deploy_substrate.assert_not_called()
+
+
+class TeardownFailureTest(unittest.TestCase):
+    @mock.patch("orchestrator.run_no_check")
+    def test_a_failed_type_does_not_stop_the_others(self, _):
+        from testtypes import nighthawk_ingress
+
+        with (
+            mock.patch.object(locust, "teardown_workloads", side_effect=RuntimeError("stuck")),
+            mock.patch.object(nighthawk_ingress, "teardown_workloads") as ingress,
+        ):
+            failures = orchestrator.teardown_test_workloads(["locust", "nighthawk-ingress"])
+        self.assertEqual(failures, ["tearing down locust workloads failed: stuck"])
+        ingress.assert_called_once_with()
+
+    def run_main(self, teardowns, sweeps=None):
+        """Run main over two nighthawk-ingress tests. Each call to the
+        type's teardown_workloads takes the next item of teardowns and
+        raises it if it is an exception. Each workload sweep returns the
+        next item of sweeps, or no failures. Returns the results and the
+        run_test mock."""
+        from testtypes import nighthawk_egress, nighthawk_ingress
+
+        def entry(name):
+            return {"name": name, "type": "nighthawk-ingress", "targetCluster": "dev", "duration": "30m",
+                    "workerCount": 1, "nighthawk-ingress": {"envoyCpu": 2}}
+
+        teardowns = iter(teardowns)
+
+        def ingress_teardown():
+            err = next(teardowns)
+            if err:
+                raise err
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tests_path = os.path.join(tmp, "tests.yaml")
+            with open(tests_path, "w") as f:
+                yaml.safe_dump({"tests": [entry("first"), entry("second")]}, f)
+            args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
+                                      dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      junit_output=os.path.join(tmp, "junit.xml"))
+            with (
+                mock.patch("orchestrator.parse_args", return_value=args),
+                mock.patch("orchestrator.wait_for_docker"),
+                mock.patch("orchestrator.run"),
+                mock.patch("orchestrator.run_no_check"),
+                mock.patch("orchestrator.os.chdir"),
+                mock.patch.multiple("orchestrator", build_tag=mock.DEFAULT, check_env_files=mock.DEFAULT,
+                                    apply_env_file=mock.DEFAULT, clear_env_file=mock.DEFAULT),
+                mock.patch.dict(os.environ),
+                mock.patch.dict(orchestrator._ORIG_ENV),
+                mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
+                mock.patch("orchestrator.sweep_all_workloads", side_effect=sweeps, return_value=[]),
+                mock.patch("orchestrator.deploy_substrate"),
+                mock.patch("orchestrator.teardown_substrate"),
+                mock.patch("orchestrator.run_test", return_value="complete") as run_test,
+                mock.patch("orchestrator.write_junit_xml") as junit,
+                mock.patch("workloads.deploy_sh.install"),
+                mock.patch.object(nighthawk_ingress, "build_image", return_value="img"),
+                mock.patch.object(nighthawk_ingress, "pre_test"),
+                mock.patch.object(nighthawk_ingress, "teardown_workloads", ingress_teardown),
+                mock.patch.object(nighthawk_egress, "teardown_workloads"),
+                self.assertRaises(SystemExit) as exit_,
+            ):
+                orchestrator.main()
+        self.assertEqual(exit_.exception.code, 1)
+        return [(name, status, msg) for name, status, _, msg in junit.call_args.args[1]], run_test
+
+    def test_main_reports_the_test_failed_and_runs_the_next(self):
+        # The first test's sweep, then its teardown fails.
+        results, _ = self.run_main([None, RuntimeError("stuck"), None, None])
+        self.assertEqual(
+            results,
+            [
+                ("first", "error", "tearing down nighthawk-ingress workloads failed: stuck"),
+                ("second", "complete", None),
+            ],
+        )
+
+    def test_main_skips_the_test_when_the_sweep_fails(self):
+        # The first test's sweep fails, so it has no teardown.
+        results, run_test = self.run_main([RuntimeError("stuck"), None, None])
+        self.assertEqual(
+            results,
+            [
+                ("first", "sweep-error", "not run; tearing down nighthawk-ingress workloads failed: stuck"),
+                ("second", "complete", None),
+            ],
+        )
+        self.assertEqual(run_test.call_count, 1)
+
+    def test_main_skips_the_test_when_the_workload_sweep_fails(self):
+        results, run_test = self.run_main([None, None, None], sweeps=[["sweeping workload 'sweperf' failed: down"], []])
+        self.assertEqual(
+            results,
+            [
+                ("first", "sweep-error", "not run; sweeping workload 'sweperf' failed: down"),
+                ("second", "complete", None),
+            ],
+        )
+        self.assertEqual(run_test.call_count, 1)
+
+
+class UninstallTestWorkloadsTest(unittest.TestCase):
+    TEST = {"name": "t", "type": "locust"}
+
+    def test_runs_the_type_hook_and_reports_no_failure(self):
+        with mock.patch.object(locust, "uninstall_workloads") as hook:
+            self.assertIsNone(orchestrator.uninstall_test_workloads(self.TEST))
+        hook.assert_called_once_with(self.TEST)
+
+    def test_failed_hook_returns_its_failure(self):
+        with mock.patch.object(locust, "uninstall_workloads", side_effect=ValueError("bad stub")):
+            self.assertEqual(orchestrator.uninstall_test_workloads(self.TEST), "uninstalling workloads failed: bad stub")
+
+    def run_main(self, run_status, uninstall_error):
+        """Run main for one nighthawk-ingress test whose run ends with
+        run_status and whose uninstall raises uninstall_error (or nothing).
+        Returns the exit code, the test's result row, and the order of the
+        teardown calls."""
+        entry = {
+            "name": "ingress_2cpu",
+            "type": "nighthawk-ingress",
+            "targetCluster": "dev",
+            "duration": "30m",
+            "workerCount": 50,
+            "nighthawk-ingress": {"envoyCpu": 2},
+        }
+        ttype = orchestrator.TYPES[entry["type"]]
+        order = mock.Mock()
+        order.uninstall.side_effect = uninstall_error
+        order.sweep.return_value = []
+        order.teardown_test_workloads.return_value = []
+        with tempfile.TemporaryDirectory() as tmp:
+            tests_path = os.path.join(tmp, "tests.yaml")
+            with open(tests_path, "w") as f:
+                yaml.safe_dump({"tests": [entry]}, f)
+            args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
+                                      dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      junit_output=os.path.join(tmp, "junit.xml"))
+            with (
+                mock.patch("orchestrator.parse_args", return_value=args),
+                mock.patch("orchestrator.wait_for_docker"),
+                mock.patch("orchestrator.run"),
+                mock.patch("orchestrator.run_no_check"),
+                mock.patch("orchestrator.os.chdir"),
+                mock.patch.multiple("orchestrator", build_tag=mock.DEFAULT, check_env_files=mock.DEFAULT,
+                                    apply_env_file=mock.DEFAULT, clear_env_file=mock.DEFAULT),
+                mock.patch.dict(os.environ),
+                mock.patch.dict(orchestrator._ORIG_ENV),
+                mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
+                mock.patch("orchestrator.sweep_all_workloads", order.sweep),
+                mock.patch("orchestrator.deploy_substrate"),
+                mock.patch("orchestrator.teardown_test_workloads", order.teardown_test_workloads),
+                mock.patch("orchestrator.teardown_substrate", order.teardown_substrate),
+                mock.patch("orchestrator.run_test", return_value=run_status),
+                mock.patch("orchestrator.write_junit_xml") as junit,
+                mock.patch("workloads.deploy_sh.install"),
+                mock.patch.object(ttype, "build_image", return_value="img"),
+                mock.patch.object(ttype, "pre_test"),
+                mock.patch.object(ttype, "uninstall_workloads", order.uninstall),
+                self.assertRaises(SystemExit) as exit_,
+            ):
+                orchestrator.main()
+        (_, status, _, failure_msg), = junit.call_args.args[1]
+        return exit_.exception.code, (status, failure_msg), [c[0] for c in order.mock_calls]
+
+    def test_failed_uninstall(self):
+        stuck = "uninstalling workloads failed: template stuck"
+        for run_status, want in (
+            ("complete", ("error", stuck)),
+            ("failed", ("failed", f"Test finished with status: failed; {stuck}")),
+        ):
+            with self.subTest(run_status=run_status):
+                code, result, order = self.run_main(run_status, RuntimeError("template stuck"))
+                self.assertEqual(code, 1)
+                self.assertEqual(result, want)
+                # The start-of-run sweep, then the retry after the uninstall
+                # and before the control plane goes.
+                self.assertEqual(
+                    order,
+                    ["sweep", "teardown_test_workloads", "teardown_substrate",
+                     "uninstall", "sweep", "teardown_test_workloads", "teardown_substrate"],
+                )
+
+    def test_clean_uninstall_does_not_sweep_again(self):
+        code, result, order = self.run_main("complete", None)
+        self.assertEqual((code, result), (0, ("complete", None)))
+        self.assertEqual(
+            order,
+            ["sweep", "teardown_test_workloads", "teardown_substrate",
+             "uninstall", "teardown_test_workloads", "teardown_substrate"],
+        )
 
 
 if __name__ == "__main__":

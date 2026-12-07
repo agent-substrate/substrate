@@ -66,7 +66,7 @@ type fakeMinter struct {
 	hang  bool
 }
 
-func (m *fakeMinter) Token(ctx context.Context, _ resources.ActorRef, src *ateapi.ActorJwtSource) (string, error) {
+func (m *fakeMinter) Token(ctx context.Context, _ resources.ActorRef, src *ateapi.ActorJwtSource, _ []byte) (string, error) {
 	n := m.calls.Add(1)
 	m.last.Store(src)
 	if m.hang {

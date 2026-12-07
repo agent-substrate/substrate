@@ -163,6 +163,20 @@ func TestRouterConfigValidate(t *testing.T) {
 			cfg:  routerConfig{Mode: ModeEgress, UpstreamConnect: true},
 		},
 		{
+			name: "client certificate SDS on the Envoy egress gateway accepted",
+			cfg:  routerConfig{Mode: ModeEgress, ClientCertSDSPath: "/run/sds.sock"},
+		},
+		{
+			name:    "client certificate SDS on the ingress router rejected",
+			cfg:     routerConfig{Mode: ModeIngress, ParkedRequest: ingress.ParkedRequestConfig{Max: ingress.DefaultParkedRequestMax}, ClientCertSDSPath: "/run/sds.sock"},
+			wantErr: "--client-cert-sds-uds-path only applies",
+		},
+		{
+			name:    "client certificate SDS on agentgateway rejected",
+			cfg:     routerConfig{Mode: ModeEgress, AtenetRouter: string(atenetRouterAgentgateway), ClientCertSDSPath: "/run/sds.sock"},
+			wantErr: "--client-cert-sds-uds-path only applies",
+		},
+		{
 			name:    "negative drain-delay rejected",
 			cfg:     routerConfig{Mode: ModeIngress, ParkedRequest: ingress.ParkedRequestConfig{Max: ingress.DefaultParkedRequestMax}, DrainDelay: -time.Second},
 			wantErr: "--drain-delay must not be negative",

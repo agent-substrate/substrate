@@ -196,13 +196,10 @@ Substrate introduces the following CRDs:
   creates and manages pods, and can be autoscaled via HPA.
 * `SandboxConfig`: declares sandbox types. Might be moved to the API server now
   that fine-grained auth is supported through OpenFGA. Read directly by atelets.
-* `CSIDriverConfig`: gives ATE direct access to CSI drivers without using
-  PV/PVCs. Read directly by atelets.
 
-In addition, ATE uses Secrets to project trust bundles into Actors,
-`StorageClass` to set up access to storage, and `PodCertificateRequest` to
-provision SPIFFE mTLS identities to workers. Finally, the atelet is deployed as
-a daemonset on all nodes.
+In addition, ATE uses Secrets to project trust bundles into Actors and
+`PodCertificateRequest` to provision SPIFFE mTLS identities to workers.
+Finally, the atelet is deployed as a daemonset on all nodes.
 
 While failure conditions may be displayed on CRD status fields, these are hard
 to monitor and do not cover all the cases listed above. As a result, the primary

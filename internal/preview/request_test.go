@@ -225,3 +225,31 @@ func TestDialOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestIsGateDisabledError(t *testing.T) {
+	g := NewForTestFake(t, []Gate{"A", "B"})
+	_, rawErr := g.UnaryServerInterceptor(map[string]Gate{"/test.Svc/GatedByA": "A"})(
+		t.Context(), nil, &grpc.UnaryServerInfo{FullMethod: "/test.Svc/GatedByA"},
+		func(context.Context, any) (any, error) { return nil, nil },
+	)
+	wireErr := status.Error(apierror.Code(rawErr), rawErr.Error())
+
+	for _, tc := range []struct {
+		name string
+		err  error
+		gate Gate
+		want bool
+	}{
+		{name: "nil error", err: nil, gate: "A", want: false},
+		{name: "matching gate from interceptor", err: wireErr, gate: "A", want: true},
+		{name: "different gate", err: wireErr, gate: "B", want: false},
+		{name: "unrelated FailedPrecondition", err: status.Error(codes.FailedPrecondition, "resource in use"), gate: "A", want: false},
+		{name: "wrong status code", err: status.Error(codes.InvalidArgument, "requires the A preview gate"), gate: "A", want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := IsGateDisabledError(tc.err, tc.gate); got != tc.want {
+				t.Errorf("IsGateDisabledError(%v, %q) = %v, want %v", tc.err, tc.gate, got, tc.want)
+			}
+		})
+	}
+}

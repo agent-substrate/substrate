@@ -1,0 +1,289 @@
+{{/*
+Copyright 2026 The Agent Substrate Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+
+{{/*
+Name of a substrate component object. Object names follow
+substrateReleaseName, the release name of the substrate chart, so the objects
+of both releases share one prefix. A substrate release named "substrate" keeps
+the names of manifests/ate-install ("ate-api-server", "ate-controller", ...).
+Any other name prefixes each object with it ("team-ate-api-server"). A cluster
+still runs one Substrate install: the CRDs, the SandboxConfigs and the
+podcertificate-controller signers are cluster-wide.
+
+Usage:
+  {{ include "substrate.fullname" (list "ate-api-server" .) }}
+*/}}
+{{- define "substrate.fullname" -}}
+{{- $name := index . 0 -}}
+{{- $ctx := index . 1 -}}
+{{- $release := $ctx.Values.substrateReleaseName -}}
+{{- if eq $release "substrate" -}}
+{{- $name -}}
+{{- else -}}
+{{- printf "%s-%s" $release $name | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+{{- end -}}
+
+{{/* The API signs actor JWTs with the issuer served by the discovery endpoint. */}}
+{{- define "substrate.actorJWTIssuer" -}}
+{{- .Values.ateApi.actorJWTIssuer | default (printf "https://%s.%s.svc" (include "substrate.fullname" (list "idp" .)) .Release.Namespace) -}}
+{{- end -}}
+
+{{- define "substrate.postgres.readWriteSecretName" -}}
+{{- .Values.postgres.readWriteConnectionStringSecretRef.name -}}
+{{- end -}}
+
+{{- define "substrate.postgres.ownerSecretName" -}}
+{{- .Values.postgres.ownerConnectionStringSecretRef.name -}}
+{{- end -}}
+
+{{/*
+OTLP endpoint a signal exports to: otel.endpoint, or empty when the signal is
+disabled or otel.endpoint is empty.
+
+Usage:
+  {{ include "substrate.otel.signalEndpoint" (list "traces" .) }}
+*/}}
+{{- define "substrate.otel.signalEndpoint" -}}
+{{- $signal := index . 0 -}}
+{{- $ctx := index . 1 -}}
+{{- $cfg := index $ctx.Values.otel $signal -}}
+{{- if $cfg.enabled -}}
+{{- $ctx.Values.otel.endpoint -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Pod identity env entries and the OTel resource attributes built from them, for
+a Go component's main container. The POD_* names come first, because
+OTEL_RESOURCE_ATTRIBUTES refers to them.
+
+Usage:
+  env:
+  {{- include "substrate.otel.resourceEnv" . | nindent 8 }}
+*/}}
+{{- define "substrate.otel.resourceEnv" -}}
+- name: POD_NAME
+  valueFrom:
+    fieldRef:
+      fieldPath: metadata.name
+- name: POD_NAMESPACE
+  valueFrom:
+    fieldRef:
+      fieldPath: metadata.namespace
+- name: POD_UID
+  valueFrom:
+    fieldRef:
+      fieldPath: metadata.uid
+- name: OTEL_RESOURCE_ATTRIBUTES
+  value: k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),service.instance.id=$(POD_UID)
+{{- end -}}
+
+{{/*
+OTEL_* env entries for a Go component, as a list of "- name/value" items.
+Empty when nothing under .Values.otel is set, so callers can gate the env
+key on the result.
+
+Usage:
+  {{- with include "substrate.otel.env" . }}
+  {{- . | trim | nindent 8 }}
+  {{- end }}
+*/}}
+{{- define "substrate.otel.env" -}}
+{{- $otel := .Values.otel -}}
+{{- if $otel.endpoint }}
+- name: OTEL_EXPORTER_OTLP_ENDPOINT
+  value: {{ $otel.endpoint | quote }}
+{{- end }}
+{{- range $signal := list "traces" "metrics" "logs" }}
+{{- $cfg := index $otel $signal }}
+{{- if not (include "substrate.otel.signalEndpoint" (list $signal $)) }}
+{{- /* Disabled, or enabled with no endpoint: request no OTLP export, since
+       otlp without one retries localhost:4317. Enabled metrics keep the
+       scraped endpoint with "prometheus"; otherwise the SDK name "none".
+       Actor events still go to stdout. */}}
+- name: OTEL_{{ upper $signal }}_EXPORTER
+  value: {{ ternary "prometheus" "none" (and $cfg.enabled (eq $signal "metrics")) }}
+{{- end }}
+{{- end }}
+{{- if include "substrate.otel.signalEndpoint" (list "logs" .) }}
+{{- /* Only logs need turning on: serverboot defaults actor events to stdout.
+       Traces and metrics default to OTLP, so they need no such branch.
+       Gated on an endpoint, since otlp without one retries localhost:4317. */}}
+- name: OTEL_LOGS_EXPORTER
+  value: otlp
+{{- end }}
+{{- if include "substrate.otel.signalEndpoint" (list "traces" .) }}
+- name: OTEL_TRACES_SAMPLER
+  value: parentbased_traceidratio
+- name: OTEL_TRACES_SAMPLER_ARG
+  value: {{ $otel.traces.samplingRatio | quote }}
+{{- end }}
+{{- end -}}
+
+{{/*
+Build an image reference for a substrate component binary.
+
+Usage:
+  {{ include "substrate.componentImage" (list "ateapi" .) }}
+
+Produces  {image.registry}/{name}:{tag}  where tag is resolved as:
+  1. image.tag value, if set and not the sentinel "<none>"
+  2. .Chart.AppVersion, if image.tag is empty
+  3. no tag (no colon) when image.tag is the sentinel "<none>"
+
+Use the "<none>" sentinel with a ko:// registry to emit refs without a tag, so
+`ko resolve` supplies the digest at build time.
+*/}}
+{{- define "substrate.componentImage" -}}
+{{- $name := index . 0 -}}
+{{- $ctx := index . 1 -}}
+{{/* image.registry is the registry host only, joined onto image.repository,
+     so one global.imageRegistry value redirects every image. A path in
+     registry would render a doubled prefix that fails only at pod start, so
+     it fails the render here instead and names the split. A ko:// registry is
+     an importpath prefix for `ko resolve`, so the guard lets it through. */}}
+{{- if and (contains "/" $ctx.Values.image.registry) (not (contains "://" $ctx.Values.image.registry)) -}}
+{{- fail (printf "image.registry (%q) carries a path. It is now the registry host only: keep the path in image.repository, e.g. registry: ghcr.io, repository: agent-substrate/substrate." $ctx.Values.image.registry) -}}
+{{- end -}}
+{{- $registry := printf "%s/%s" (default $ctx.Values.image.registry (($ctx.Values.global).imageRegistry)) $ctx.Values.image.repository -}}
+{{- $tag := $ctx.Values.image.tag | default $ctx.Chart.AppVersion -}}
+{{- if ne $tag "<none>" -}}
+{{- printf "%s/%s:%s" $registry $name $tag -}}
+{{- else -}}
+{{- printf "%s/%s" $registry $name -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+Rewrite a full image reference ({registry}/{path}:{tag}) onto global.imageRegistry.
+
+Full image references, such as objectStorePlugin.image, are single strings,
+some digest-pinned, so the mirror knob has to edit the string. The first path segment is a registry only when
+it contains "." or ":" (the containerd rule); otherwise the reference is
+docker.io-implied and the mirror is prefixed. The repository path is preserved
+either way, so a mirror copies images under their existing paths.
+
+Usage: {{ include "substrate.thirdPartyImage" (list .Values.objectStorePlugin.image .) }}
+*/}}
+{{- define "substrate.thirdPartyImage" -}}
+{{- $ref := index . 0 -}}
+{{- $ctx := index . 1 -}}
+{{- $mirror := (($ctx.Values.global).imageRegistry) -}}
+{{- if not $mirror -}}
+{{- $ref -}}
+{{- else -}}
+{{- $parts := splitList "/" $ref -}}
+{{- $first := first $parts -}}
+{{- if and (gt (len $parts) 1) (or (contains "." $first) (contains ":" $first)) -}}
+{{- printf "%s/%s" $mirror (join "/" (rest $parts)) -}}
+{{- else -}}
+{{- printf "%s/%s" $mirror $ref -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+imagePullSecrets for a pod spec: the chart's own list merged (union) with
+global.imagePullSecrets. Renders nothing when both are empty.
+*/}}
+{{- define "substrate.imagePullSecrets" -}}
+{{- $merged := concat (.Values.imagePullSecrets | default list) (((.Values.global).imagePullSecrets) | default list) | uniq -}}
+{{- if $merged -}}
+imagePullSecrets:
+{{- toYaml $merged | nindent 0 }}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The labels of a pod template: the app selector label, the chart-wide
+podLabels, and the component's own labels, which win over podLabels. Neither
+may set app, because the workload selects its pods by it.
+
+Usage:
+  {{- include "substrate.podLabels" (list "ate-api-server" .Values.ateApi.podLabels .) | nindent 8 }}
+*/}}
+{{- define "substrate.podLabels" -}}
+{{- $app := index . 0 -}}
+{{- $ctx := index . 2 -}}
+{{- $labels := merge (deepCopy (index . 1 | default dict)) (deepCopy ($ctx.Values.podLabels | default dict)) -}}
+{{- if hasKey $labels "app" -}}
+{{- fail "podLabels must not set app: the workloads select their pods by it" -}}
+{{- end -}}
+{{- toYaml (merge (dict "app" $app) $labels) -}}
+{{- end -}}
+
+{{/*
+The annotations of a pod template: the chart's own, with the chart-wide
+podAnnotations over them. Renders nothing when both are empty.
+
+Usage:
+  {{- with include "substrate.podAnnotations" (list (dict "prometheus.io/scrape" "true") .) }}
+      annotations:
+        {{- . | nindent 8 }}
+  {{- end }}
+*/}}
+{{- define "substrate.podAnnotations" -}}
+{{- $ctx := index . 1 -}}
+{{- with mergeOverwrite (deepCopy (index . 0)) (deepCopy ($ctx.Values.podAnnotations | default dict)) -}}
+{{- toYaml . -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The labels and annotations of a component's ServiceAccount: the chart's own
+labels plus <component>.serviceAccount.labels, and
+<component>.serviceAccount.annotations. A label cannot replace a label of the
+chart.
+
+Usage:
+  {{- with include "substrate.serviceAccountMetadata" (list "ateController" (dict "apps" "ate-controller") .) }}
+  {{- . | trim | nindent 2 }}
+  {{- end }}
+*/}}
+{{- define "substrate.gatewaySPIFFEIDs" -}}
+{{- $ids := index . 0 -}}
+{{- $name := index . 1 -}}
+{{- $ctx := index . 2 -}}
+{{- if kindIs "invalid" $ids -}}
+{{- $ids = list (printf "spiffe://cluster.local/ns/%s/sa/%s" $ctx.Release.Namespace (include "substrate.fullname" (list $name $ctx))) -}}
+{{- else if not $ids -}}
+{{- /* One empty value: ate-api-server reads it as no ID. */ -}}
+{{- $ids = list "" -}}
+{{- end -}}
+{{- toJson $ids -}}
+{{- end -}}
+
+{{- define "substrate.serviceAccountMetadata" -}}
+{{- $component := index . 0 -}}
+{{- $chartLabels := index . 1 -}}
+{{- $ctx := index . 2 -}}
+{{- $sa := (index $ctx.Values $component).serviceAccount | default dict -}}
+{{- $userLabels := $sa.labels | default dict -}}
+{{- range $key, $_ := $chartLabels -}}
+{{- if hasKey $userLabels $key -}}
+{{- fail (printf "%s.serviceAccount.labels must not set %s: the chart sets it" $component $key) -}}
+{{- end -}}
+{{- end -}}
+{{- with merge (dict) $chartLabels $userLabels }}
+labels:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with $sa.annotations }}
+annotations:
+  {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- end -}}

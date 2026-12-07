@@ -15,6 +15,9 @@
 package main
 
 import (
+	"crypto/sha256"
+	"crypto/tls"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -42,6 +45,18 @@ type dialResult struct {
 	Error string `json:"error,omitempty"`
 }
 
+// clientCertificate is the /clientcert response body.
+type clientCertificate struct {
+	// URIs are the URI SANs of the leaf the client presented, if it presented
+	// one.
+	URIs []string `json:"uris"`
+	// SHA256 is the unpadded base64url SHA-256 of the leaf's DER, the form a
+	// JWT's cnf.x5t#S256 claim takes.
+	SHA256 string `json:"sha256,omitempty"`
+	// Authorization is the request's Authorization header.
+	Authorization string `json:"authorization,omitempty"`
+}
+
 // httpNextProtos makes the http origin prefer HTTP/1.1 over TLS.
 var httpNextProtos = []string{"http/1.1"}
 
@@ -55,6 +70,8 @@ const defaultDialTimeout = 3 * time.Second
 // port. The optional body makes the same fixture useful for assertions about a
 // response inside the egress tunnel. /echoheaders returns the request headers as
 // they arrived, which is how a suite sees what the gateway put on the wire.
+// /clientcert reports the client certificate the request's TLS connection
+// presented, with --request-client-cert.
 // The /fetch handler for e2e tests that need test requests with bodies.
 // /dial reports whether this pod can open a TCP connection to an address; see
 // dial.
@@ -84,7 +101,27 @@ func newHTTPHandler(body string) http.Handler {
 		w.WriteHeader(http.StatusOK)
 	})
 	mux.HandleFunc("/dial", dial)
+	mux.HandleFunc("/clientcert", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if err := json.NewEncoder(w).Encode(clientCertificateOf(r)); err != nil {
+			log.Printf("testserver http: encoding /clientcert response: %v", err)
+		}
+	})
 	return mux
+}
+
+func clientCertificateOf(r *http.Request) clientCertificate {
+	cert := clientCertificate{URIs: []string{}, Authorization: r.Header.Get("Authorization")}
+	if r.TLS == nil || len(r.TLS.PeerCertificates) == 0 {
+		return cert
+	}
+	leaf := r.TLS.PeerCertificates[0]
+	for _, uri := range leaf.URIs {
+		cert.URIs = append(cert.URIs, uri.String())
+	}
+	sum := sha256.Sum256(leaf.Raw)
+	cert.SHA256 = base64.RawURLEncoding.EncodeToString(sum[:])
+	return cert
 }
 
 // acceptingConnect answers every CONNECT with 200, as a forward proxy does
@@ -141,15 +178,16 @@ func dial(w http.ResponseWriter, r *http.Request) {
 
 func newHTTPCmd() *cobra.Command {
 	var (
-		listenAddress string
-		certFile      string
-		keyFile       string
-		body          string
-		acceptConnect bool
+		listenAddress     string
+		certFile          string
+		keyFile           string
+		body              string
+		acceptConnect     bool
+		requestClientCert bool
 	)
 	cmd := &cobra.Command{
 		Use:   "http",
-		Short: "Serve an HTTP/1.1 origin answering /healthz, /echoheaders, POST /fetch and /dial, and with --accept-connect any CONNECT.",
+		Short: "Serve an HTTP/1.1 origin answering /healthz, /echoheaders, POST /fetch, /dial and /clientcert, and with --accept-connect any CONNECT.",
 		Args:  cobra.NoArgs,
 		RunE: func(_ *cobra.Command, _ []string) error {
 			handler := newHTTPHandler(body)
@@ -162,6 +200,12 @@ func newHTTPCmd() *cobra.Command {
 				ReadHeaderTimeout: 10 * time.Second,
 				WriteTimeout:      2 * time.Minute,
 			}
+			if requestClientCert {
+				if certFile == "" {
+					return fmt.Errorf("--request-client-cert requires --tls-cert and --tls-key")
+				}
+				server.TLSConfig = &tls.Config{ClientAuth: tls.RequestClientCert}
+			}
 			log.Printf("testserver http: listening on %s", listenAddress)
 			return serveHTTP(server, certFile, keyFile, httpNextProtos)
 		},
@@ -170,6 +214,7 @@ func newHTTPCmd() *cobra.Command {
 	cmd.Flags().StringVar(&certFile, "tls-cert", "", "PEM certificate file; with --tls-key, also serves HTTPS on :8443.")
 	cmd.Flags().StringVar(&keyFile, "tls-key", "", "PEM private key file; with --tls-cert, also serves HTTPS on :8443.")
 	cmd.Flags().StringVar(&body, "body", "", "Response body for /healthz.")
+	cmd.Flags().BoolVar(&requestClientCert, "request-client-cert", false, "Ask HTTPS clients for a certificate, without verifying it, for /clientcert to report.")
 	cmd.Flags().BoolVar(&acceptConnect, "accept-connect", false, "Answer CONNECT requests 200, as a forward proxy would, without relaying anything.")
 	return cmd
 }

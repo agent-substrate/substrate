@@ -50,6 +50,15 @@ const (
 	// evaluates to read ActorIdentityFilterStateKey back out.
 	ActorIdentityFilterStateAttribute = "filter_state['" + ActorIdentityFilterStateKey + "']"
 
+	// ActorUIDFilterStateKey holds the UID of the actor the worker
+	// certificate was minted for. The outer CONNECT chain copies it from
+	// EgressActorUIDKey and shares it with the MITM leg, which mints the
+	// actor's client certificate for that UID.
+	ActorUIDFilterStateKey = "dev.ate.actor.uid"
+	// ActorUIDFilterStateAttribute is the CEL expression ext_proc evaluates
+	// to read ActorUIDFilterStateKey back out.
+	ActorUIDFilterStateAttribute = "filter_state['" + ActorUIDFilterStateKey + "']"
+
 	// EgressMetadataNamespace is the dynamic-metadata namespace the CONNECT
 	// leg answers in. Envoy only keeps it when the outer ext_proc filter lists
 	// it under metadata_options.receiving_namespaces; the manifest tests check.
@@ -58,6 +67,10 @@ const (
 	// actor dialed, set on every allowed CONNECT. The outer chain copies it
 	// into UpstreamDynamicPortFilterStateKey for the passthrough chain.
 	EgressDialedPortKey = "dialed_port"
+	// EgressActorUIDKey, under EgressMetadataNamespace, is the actor UID the
+	// worker certificate carries, set on an allowed CONNECT when it carries
+	// one. The outer chain copies it into ActorUIDFilterStateKey.
+	EgressActorUIDKey = "actor_uid"
 	// EgressPolicyMetadataNamespace holds the SNI rules returned on CONNECT, as
 	// JSON under EgressPolicyJSONKey: {"rules": [{"pattern": ..., "mode": ...}]},
 	// most specific first.
@@ -98,6 +111,11 @@ const (
 	// port, which was never checked. The request chains copy it into
 	// UpstreamDynamicHostFilterStateKey, and their routes need it.
 	EgressDialHostKey = "host"
+	// EgressClientCertKey, under EgressMetadataNamespace, is the SDS secret
+	// name of the client certificate the gateway presents to the origin, set
+	// only when the deciding rule selects one. The MITM chain copies it into
+	// ClientCertFilterStateKey.
+	EgressClientCertKey = "client_cert"
 
 	// directionAttribute carries the Direction outright, for dataplanes that
 	// have no Envoy filter chain to name. It is set from a dataplane expression,
@@ -124,6 +142,10 @@ const FilterChainNameAttribute = "xds.filter_chain_name"
 // EgressDialedPortKey back out.
 const EgressDialedPortFormat = "%DYNAMIC_METADATA(" + EgressMetadataNamespace + ":" + EgressDialedPortKey + ")%"
 
+// EgressActorUIDFormat is the set_filter_state format string that reads
+// EgressActorUIDKey back out.
+const EgressActorUIDFormat = "%DYNAMIC_METADATA(" + EgressMetadataNamespace + ":" + EgressActorUIDKey + ")%"
+
 // UpstreamDynamicPortFilterStateKey is Envoy's filter-state key for the port a
 // dynamic forward proxy dials, read before it falls back to its configured
 // port. The outer CONNECT chain sets it from EgressDialedPortKey.
@@ -138,6 +160,19 @@ const EgressDialHostFormat = "%DYNAMIC_METADATA(" + EgressMetadataNamespace + ":
 // UpstreamDynamicPortFilterStateKey's port. Without it, a port written in the
 // Host wins. The request chains set it from EgressDialHostKey.
 const UpstreamDynamicHostFilterStateKey = "envoy.upstream.dynamic_host"
+
+// EgressClientCertFormat is the set_filter_state format string that reads
+// EgressClientCertKey back out.
+const EgressClientCertFormat = "%DYNAMIC_METADATA(" + EgressMetadataNamespace + ":" + EgressClientCertKey + ")%"
+
+// ClientCertFilterStateKey is the filter-state key Envoy's upstream
+// on-demand certificate selector reads the secret name from. It also picks
+// the client certificate transport socket on the forward proxy clusters.
+const ClientCertFilterStateKey = "envoy.tls.certificate_mappers.on_demand_secret"
+
+// ClientCertNamePrefix starts every EgressClientCertKey answer. The forward
+// proxy clusters pick the client certificate socket on it.
+const ClientCertNamePrefix = "client-cert/"
 
 // EgressPolicyHashFormat is the set_filter_state format string that
 // writes egress policy hash.

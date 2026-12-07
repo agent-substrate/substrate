@@ -39,7 +39,8 @@ func loadServerCertificate(certFile, keyFile string) (*tls.Certificate, error) {
 	return &certificate, nil
 }
 
-// configureTLSServer loads the origin certificate and key. nextProtos is the
+// configureTLSServer loads the origin certificate and key into
+// server.TLSConfig, keeping any other setting already there. nextProtos is the
 // ALPN order the server prefers; net/http appends h2 when it is missing.
 // Invalid credentials fail setup before the listener starts.
 func configureTLSServer(server *http.Server, certFile, keyFile string, nextProtos []string) error {
@@ -47,11 +48,12 @@ func configureTLSServer(server *http.Server, certFile, keyFile string, nextProto
 	if err != nil || certificate == nil {
 		return err
 	}
-	server.TLSConfig = &tls.Config{
-		Certificates: []tls.Certificate{*certificate},
-		MinVersion:   tls.VersionTLS12,
-		NextProtos:   nextProtos,
+	if server.TLSConfig == nil {
+		server.TLSConfig = &tls.Config{}
 	}
+	server.TLSConfig.Certificates = []tls.Certificate{*certificate}
+	server.TLSConfig.MinVersion = tls.VersionTLS12
+	server.TLSConfig.NextProtos = nextProtos
 	return nil
 }
 

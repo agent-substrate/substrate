@@ -5,8 +5,8 @@ The Helm charts install Agent Substrate, as an alternative to `ate-setup`. There
 | Chart | Contents | Namespace |
 |---|---|---|
 | [`substrate-base`](substrate-base/README.md) | The CRDs and the pod certificate controller. One release serves the cluster. | Its own, such as `podcertificate-controller-system` |
-| [`substrate-dataplane`](substrate-dataplane/README.md) | atelet, the atenet router and the atenet egress gateway. `atenetDataPlane` selects `envoy` or `agentgateway`. The router and the egress gateway are optional. | The namespace of the `substrate` release |
-| [`substrate`](substrate/README.md) | ate-api-server, ate-controller, ate-idp-server, the credential provider, the SandboxConfigs, the RBAC and the NetworkPolicies | Its own, such as `ate-system` |
+| [`substrate-apiserver`](substrate-apiserver/README.md) | ate-api-server and ate-idp-server, with their RBAC and NetworkPolicies, and the NetworkPolicy of the bundled PostgreSQL | The namespace of the `substrate` release, such as `ate-system` |
+| [`substrate`](substrate/README.md) | ate-controller, atelet, the atenet router, the atenet egress gateway, the credential provider, the SandboxConfigs, the RBAC and the other NetworkPolicies, including the default deny. `atenetDataPlane` selects `envoy` or `agentgateway`. The router and the egress gateway are optional. | Its own, such as `ate-system` |
 
 Each chart README has the install steps and the values.
 
@@ -17,7 +17,7 @@ Each chart has:
 - `Chart.yaml` and `values.yaml`.
 - `templates/`: the Kubernetes objects. `_helpers.tpl` holds the shared names, labels and image references.
 - `tests/`: [helm-unittest](https://github.com/helm-unittest/helm-unittest) suites, with snapshots in `tests/__snapshot__`.
-- `files/` (in `substrate-dataplane` and `substrate`): configs that the templates render with `tpl` or `.Files.Get`.
+- `files/` (in `substrate`): configs that the templates render with `tpl` or `.Files.Get`.
 
 ## Generated files
 
@@ -25,10 +25,10 @@ Each chart has:
 
 - The CRDs in `substrate-base/templates/ate.dev_*.yaml`.
 - The controller Role in `substrate/templates/role.yaml`.
-- The Envoy configs in `substrate-dataplane/files/atenet-*-envoy-config.yaml`.
+- The Envoy configs in `substrate/files/atenet-*-envoy-config.yaml`.
 - The microVM SandboxConfig template in `substrate/files/sandboxconfig-microvm.yaml.tmpl`.
 
-The agentgateway configs in `substrate-dataplane/files/atenet-*-agw-config.yaml` are maintained by hand.
+The agentgateway configs in `substrate/files/atenet-*-agw-config.yaml` are maintained by hand.
 
 When a change to `manifests/ate-install` touches these files, run `hack/update/chart-files.sh`. `hack/update/codegen.sh` also runs it. `hack/verify/chart-files.sh` fails when the copies are out of date.
 
@@ -36,6 +36,6 @@ Other changes to `manifests/ate-install` or `ate-setup`, such as new flags, RBAC
 
 ## Tests
 
-- `helm-verify` runs `helm lint` and `helm unittest` on every PR.
+- `hack/verify/helm.sh` runs `helm lint` and the helm-unittest suites with the versions in `hack/tools`. `hack/verify-all.sh` runs it, locally and on every PR.
 - `hack/install-charts-kind.sh envoy|agentgateway` installs the charts on a kind cluster from `hack/create-kind-cluster.sh`. It uses the values in `hack/kind-chart-values`. With `VALUES_OVERLAY=hack/e2e-chart-values`, it also uses the values that the e2e suites need.
 - `helm-e2e` installs the charts on kind and runs the e2e suites after merge, on the weekly schedule, and on PRs to release branches.

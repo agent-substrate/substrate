@@ -475,13 +475,24 @@ func TestNewTrustsCAFile(t *testing.T) {
 		t.Errorf("Exchange with the server's CA: %v", err)
 	}
 
-	systemOnly, err := New("")
-	if err != nil {
-		t.Fatalf("New: %v", err)
+	emptyCA := filepath.Join(t.TempDir(), "empty.pem")
+	if err := os.WriteFile(emptyCA, nil, 0o600); err != nil {
+		t.Fatal(err)
 	}
-	_, err = systemOnly.Exchange(t.Context(), testRequest(srv.URL+"/token"))
-	if got := status.Code(err); got != codes.Unavailable {
-		t.Errorf("Exchange without the server's CA: error = %v (code %v), want code %v", err, got, codes.Unavailable)
+	for name, caPath := range map[string]string{
+		"unset":      "",
+		"empty file": emptyCA,
+	} {
+		t.Run(name, func(t *testing.T) {
+			systemOnly, err := New(caPath)
+			if err != nil {
+				t.Fatalf("New(%q): %v", caPath, err)
+			}
+			_, err = systemOnly.Exchange(t.Context(), testRequest(srv.URL+"/token"))
+			if got := status.Code(err); got != codes.Unavailable {
+				t.Errorf("Exchange without the server's CA: error = %v (code %v), want code %v", err, got, codes.Unavailable)
+			}
+		})
 	}
 }
 
