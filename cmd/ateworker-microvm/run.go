@@ -421,6 +421,9 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 			if cleanupErr := s.tunnel.Deactivate(cleanupCtx, p.attribution()); cleanupErr != nil {
 				slog.WarnContext(cleanupCtx, "Failed to deactivate actor networking after Run failure", slog.Any("err", cleanupErr))
 			}
+			// Kill what is left in the actor's leaf and clear its sandbox
+			// state, so unhostActor can remove the leaf.
+			s.cleanupSandboxState(cleanupCtx, actorUID)
 			// Detach any bundle rootfs overlays mounted by buildActorContainers
 			// before the failure, mirroring teardownActor's cleanup.
 			if err := imagecache.UnmountBundlesUnder(p.actorDirs.GetOciBundleDir()); err != nil {
