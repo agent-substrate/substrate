@@ -481,10 +481,10 @@ func patchAtenetEgressUpstreamCABundle(raw []byte, bundle config.EgressUpstreamC
 
 func patchAgentgatewayEgressUpstreamCABundle(raw []byte, bundle config.EgressUpstreamCABundle) ([]byte, error) {
 	oldRoot := []byte("root: /etc/ssl/certs/ca-certificates.crt")
-	if count := bytes.Count(raw, oldRoot); count != 1 {
-		return nil, fmt.Errorf("expected 1 AgentGateway egress upstream root, found %d", count)
+	if count := bytes.Count(raw, oldRoot); count != 2 {
+		return nil, fmt.Errorf("expected 2 AgentGateway egress upstream roots, found %d", count)
 	}
-	raw = bytes.Replace(raw, oldRoot, []byte("root: "+egressUpstreamCABundleDir+"/"+egressUpstreamCABundleFile), 1)
+	raw = bytes.Replace(raw, oldRoot, []byte("root: "+egressUpstreamCABundleDir+"/"+egressUpstreamCABundleFile), -1)
 	return kustomizePatches(raw, egressUpstreamCABundleMountPatch(bundle, "agentgateway"))
 }
 
