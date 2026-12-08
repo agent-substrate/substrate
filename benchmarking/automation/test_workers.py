@@ -183,7 +183,7 @@ class RenderPoolTest(unittest.TestCase):
                     "WORKER_NODE_AFFINITY_JSON": json.dumps(cfg.node_affinity) if cfg.node_affinity else "",
                     **dict.fromkeys(
                         ["OTLP_ENDPOINT", "ACTOR_MEMORY", "ACTOR_MEMORY_BYTES", "ACTOR_CPU_MILLICORES",
-                         "STORAGE_CLASS_NAME"],
+                         "EXTERNAL_VOLUME_CLASS"],
                         "",
                     ),
                 }
