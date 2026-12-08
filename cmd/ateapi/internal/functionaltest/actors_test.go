@@ -3740,8 +3740,12 @@ func TestCreateActor_GoldenTagDeleting(t *testing.T) {
 	tmpl := h.NewTemplate(as, pool)
 	tmplRef := &ateapi.ObjectRef{Atespace: as, Name: tmpl.GetMetadata().GetName()}
 	h.ObjectStore.On(harness.ObjectStoreCleanupSnapshot).FailNext(harness.ErrStorageFailed)
-	if _, err := h.Control.DeleteActorTemplate(t.Context(), &ateapi.DeleteActorTemplateRequest{ActorTemplate: tmplRef}); err == nil {
-		t.Fatal("DeleteActorTemplate succeeded despite failing object storage")
+	// The Actor Template lease might still be held after the golden tag is written, so retry ABORTs
+	if err := harness.RetryAborted(t.Context(), func() error {
+		_, err := h.Control.DeleteActorTemplate(t.Context(), &ateapi.DeleteActorTemplateRequest{ActorTemplate: tmplRef})
+		return err
+	}); status.Code(err) != codes.Internal {
+		t.Fatalf("DeleteActorTemplate with failing object storage = %v, want Internal", err)
 	}
 	golden, err := h.Control.GetTag(t.Context(), &ateapi.GetTagRequest{Tag: tmpl.GetStatus().GetGoldenSnapshotStatus().GetGoldenTag()})
 	if err != nil {
