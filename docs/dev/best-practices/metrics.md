@@ -466,7 +466,7 @@ the code omits it on some path.
 Then run the check CI runs:
 
 ```sh
-hack/verify/metrics.sh      # local weaver only if it is exactly v0.25.1 (another version is an error), else the pinned image via docker
+hack/verify/metrics.sh      # local weaver only if it is exactly WEAVER_VERSION in the script (another version is an error), else the pinned image via docker
 ```
 
 ### `docs/metrics/substrate.yaml`
