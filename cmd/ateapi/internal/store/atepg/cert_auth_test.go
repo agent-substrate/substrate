@@ -88,7 +88,7 @@ func TestBundledPostgresCertificateAuthentication(t *testing.T) {
 	).Replace(cm.Data["postgresql.conf"])
 	configPath := filepath.Join(dir, "postgresql.conf")
 	writeCertTestFile(t, configPath, []byte(conf))
-	container, err := postgres.Run(t.Context(), "postgres:18-alpine",
+	container, err := postgres.Run(t.Context(), "docker.io/library/postgres:18-alpine",
 		postgres.WithDatabase("atepg"), postgres.WithUsername("postgres"), postgres.WithPassword("unused"),
 		postgres.WithSSLCert(clientRoot, serverCert, serverKey), postgres.WithConfigFile(configPath),
 		testcontainers.WithFiles(testcontainers.ContainerFile{Reader: strings.NewReader(cm.Data["pg_hba.conf"]), ContainerFilePath: "/tmp/testcontainers-go/postgres/pg_hba.conf", FileMode: 0644}),

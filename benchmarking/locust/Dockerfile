@@ -16,7 +16,7 @@
 # api/, cmd/, internal/, pkg/, and vendor/. build_and_push.sh sets this up.
 
 # Stage 1: Python dependency builder
-FROM python:3.11-slim AS pydeps
+FROM docker.io/library/python:3.11-slim AS pydeps
 WORKDIR /app
 COPY benchmarking/locust/requirements.txt .
 RUN pip install --no-cache-dir --require-hashes --target=/app/deps -r requirements.txt
@@ -24,7 +24,7 @@ RUN pip install --no-cache-dir --require-hashes --target=/app/deps -r requiremen
 # Stage 2: Go build of the boomer-worker worker. Lives in the same image so
 # runner.py can spawn it as a subprocess during headless runs of glutton.
 # CGO_ENABLED=0 keeps us on boomer's pure-Go ZMQ (gomq), no libzmq needed.
-FROM golang:1.27.3-bookworm@sha256:5c3e9b43cfd3bb95c7937462e29d87ada57b481a96fa23ad0eb61778d7a00110 AS goboomer
+FROM docker.io/library/golang:1.27.3-bookworm@sha256:5c3e9b43cfd3bb95c7937462e29d87ada57b481a96fa23ad0eb61778d7a00110 AS goboomer
 ENV GOTOOLCHAIN=auto
 WORKDIR /src
 COPY go.mod go.sum ./

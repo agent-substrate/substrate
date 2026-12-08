@@ -15,7 +15,7 @@
 # Build context = benchmarking/automation/.
 # Build with: docker build --platform=linux/amd64 -t <image> benchmarking/automation/
 
-FROM ubuntu:24.04
+FROM docker.io/library/ubuntu:24.04
 
 ENV DEBIAN_FRONTEND=noninteractive
 

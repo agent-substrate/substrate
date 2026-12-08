@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-FROM node:20-slim
+FROM docker.io/library/node:20-slim
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends ca-certificates curl \

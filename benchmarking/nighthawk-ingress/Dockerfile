@@ -31,7 +31,7 @@ ARG NIGHTHAWK_IMAGE_DIGEST=sha256:7729902afea9d83f593b240690ba7d6e8fff04f6215ada
 # from envoy, xds, protoc-gen-validate and googleapis. This stage compiles
 # that whole closure into one FileDescriptorSet, which spec.py/output.py load
 # at runtime.
-FROM python:3.12-slim AS protogen
+FROM docker.io/library/python:3.12-slim AS protogen
 ARG NIGHTHAWK_COMMIT
 ARG ENVOY_COMMIT
 # Same grpcio-tools pin as the ateapi client stage below.
@@ -59,7 +59,7 @@ RUN bash /gen.sh /out/nighthawk.desc
 # Generated from the protos rather than checked in; see
 # benchmarking/locust/codegen/generate.sh. Only ateapi: the ingress benchmark
 # never talks to glutton.
-FROM python:3.12-slim AS ateprotos
+FROM docker.io/library/python:3.12-slim AS ateprotos
 WORKDIR /src
 COPY benchmarking/locust/codegen/requirements.txt benchmarking/locust/codegen/
 RUN pip install --no-cache-dir --require-hashes -r benchmarking/locust/codegen/requirements.txt
@@ -70,7 +70,7 @@ RUN PYTHON=python3 OUT_DIR=/out benchmarking/locust/codegen/generate.sh api/atea
 # --- Stage 3: runtime -------------------------------------------------------
 # nighthawk-dev has no stable tags; pinned by digest so the pull is
 # immutable. Ships the nighthawk_* binaries in /usr/local/bin on ubuntu.
-FROM envoyproxy/nighthawk-dev@${NIGHTHAWK_IMAGE_DIGEST}
+FROM docker.io/envoyproxy/nighthawk-dev@${NIGHTHAWK_IMAGE_DIGEST}
 
 # Deps must be installed with this image's own interpreter: grpcio/protobuf
 # native extensions are python-version-specific.

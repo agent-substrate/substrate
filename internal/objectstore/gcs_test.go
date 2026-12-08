@@ -32,7 +32,7 @@ import (
 // emulatorStore returns a Store bound to a GCS emulator, or skips. The Go
 // client honors STORAGE_EMULATOR_HOST, so:
 //
-//	docker run -d -p 4443:4443 fsouza/fake-gcs-server -scheme http -public-host localhost:4443
+//	docker run -d -p 4443:4443 docker.io/fsouza/fake-gcs-server -scheme http -public-host localhost:4443
 //	STORAGE_EMULATOR_HOST=localhost:4443 go test ./internal/objectstore -run GCS
 func emulatorStore(t *testing.T) (objectstore.Store, *storage.Client, string) {
 	t.Helper()

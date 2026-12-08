@@ -46,7 +46,7 @@ spec:
           serviceAccountName: substrate-benchmark-orchestrator
           initContainers:
           - name: dind
-            image: docker:dind
+            image: docker.io/library/docker:dind
             restartPolicy: Always
             securityContext:
               privileged: true

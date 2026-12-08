@@ -68,7 +68,7 @@ if [ "$(docker inspect -f '{{.State.Running}}' "${reg_name}" 2>/dev/null || true
     -p "127.0.0.1:${reg_port}:5000" \
     -p "[::1]:${reg_port}:5000" \
     --network bridge --name "${reg_name}" \
-    registry:3
+    docker.io/library/registry:3
 fi
 
 # 2. Create kind configuration with containerdConfigPatches and feature gates.
@@ -79,7 +79,7 @@ fi
 # Without KVM the cluster still works for gVisor.
 echo "Probing for /dev/kvm in the Docker environment..."
 HAS_KVM=0
-if docker run --rm --device /dev/kvm busybox true >/dev/null 2>&1; then
+if docker run --rm --device /dev/kvm docker.io/library/busybox true >/dev/null 2>&1; then
   HAS_KVM=1
   echo "/dev/kvm found: micro-VM (kata + cloud-hypervisor) support will be enabled."
 else

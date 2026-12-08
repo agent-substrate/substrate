@@ -42,7 +42,7 @@ fi
 # this E2E test setup; production keeps the gateway's normal root behavior.
 root_image="${image}"
 if [[ "${gateway}" == agentgateway ]]; then
-  root_image="envoyproxy/envoy:v1.40.0@sha256:459f2a6404c340fe6afccd69d85527012d47f3c036765493e6f8f3113fa384de"
+  root_image="docker.io/envoyproxy/envoy:v1.40.0@sha256:459f2a6404c340fe6afccd69d85527012d47f3c036765493e6f8f3113fa384de"
 fi
 
 # The Envoy gateway's ext-proc unconditionally mounts the optional

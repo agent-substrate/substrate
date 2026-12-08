@@ -63,7 +63,7 @@ func requirePool(t *testing.T) *pgxpool.Pool {
 			containerErr = err
 			return
 		}
-		pgContainer, err := postgres.Run(ctx, "postgres:18-alpine",
+		pgContainer, err := postgres.Run(ctx, "docker.io/library/postgres:18-alpine",
 			postgres.WithDatabase("atepg"),
 			postgres.WithUsername("atepg"),
 			postgres.WithPassword("atepg"),
