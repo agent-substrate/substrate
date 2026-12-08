@@ -117,8 +117,11 @@ def density_steps(max_actors: int) -> list[int]:
 
 def step_result(summary: dict, added: int) -> str:
     """"ok" if the density step's actors all run, "limit" if a first resume
-    failed or an actor is not RUNNING, and "error" if wakestorm stopped
-    before it counted the actor states."""
+    failed or an actor is not RUNNING, and "error" if actor creation failed
+    or wakestorm stopped before it counted the actor states."""
+    create = next((p for p in summary["phases"] if p["phase"] == "create"), None)
+    if create is None or create["failed"] > 0:
+        return "error"
     fr = next((p for p in summary["phases"] if p["phase"] == "first-resume"), None)
     if fr is None:
         return "error"
@@ -225,11 +228,16 @@ def run_density(args: argparse.Namespace, work: Path, logs) -> tuple[bool, list[
             "-start", str(total), "-n", str(added), "-create-concurrency", str(added),
             "-settle", "5s", "-repair-rounds", "0",
         ]
-        # A step with failed calls exits 1, so its summary decides.
-        wakestorm(flags, out, args.extra, logs)
+        # A step with failed calls exits 1, so its summary decides. Any other
+        # nonzero exit (such as 130 on SIGTERM) is an error even with a
+        # partial summary.
+        rc = wakestorm(flags, out, args.extra, logs)
         total = target
         summary = out / "summary.json"
-        result = step_result(json.loads(summary.read_text()), added) if summary.exists() else "error"
+        if rc not in (0, 1) or not summary.exists():
+            result = "error"
+        else:
+            result = step_result(json.loads(summary.read_text()), added)
         tee(logs, f"step {target}: {result}")
         if result == "error":
             ok = False

@@ -51,6 +51,7 @@ class ValidateTest(unittest.TestCase):
             entry(ateArgs=["--preview=ALL"]),
             entry(ateArgs=["--preview=Other", "--preview=ExternalVolumes"]),
             entry(ateArgs=["--cordon-system-infra-components"]),
+            entry(flags=None, ateArgs=None),
         ):
             with self.subTest(test=test):
                 wakestorm.validate(test)

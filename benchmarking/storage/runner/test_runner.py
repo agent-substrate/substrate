@@ -25,11 +25,11 @@ from unittest import mock
 import runner
 
 
-def first_resume(failed=0, running=None):
+def first_resume(failed=0, running=None, create_failed=0):
     phase = {"phase": "first-resume", "failed": failed}
     if running is not None:
         phase["states_after"] = {"ACTOR_STATE_RUNNING": running}
-    return {"phases": [{"phase": "create", "failed": 0}, phase]}
+    return {"phases": [{"phase": "create", "failed": create_failed}, phase]}
 
 
 class ParseArgsTest(unittest.TestCase):
@@ -68,7 +68,9 @@ class StepResultTest(unittest.TestCase):
             ("limit", first_resume(failed=1)),
             ("limit", first_resume(running=19)),
             ("error", first_resume()),
+            ("error", first_resume(failed=20, create_failed=20)),
             ("error", {"phases": [{"phase": "create", "failed": 0}]}),
+            ("error", {"phases": [{"phase": "first-resume", "failed": 0, "states_after": {"ACTOR_STATE_RUNNING": 20}}]}),
         ]
         for want, summary in cases:
             with self.subTest(want=want, summary=summary):
@@ -100,11 +102,12 @@ class OpRecordsTest(unittest.TestCase):
 
 
 class RunDensityTest(unittest.TestCase):
-    def run_density(self, summaries, max_actors=100):
+    def run_density(self, summaries, max_actors=100, rcs=None):
         """Runs run_density with a fake wakestorm that writes summaries in
         order for the create steps. Returns (ok, the -phase of each call,
         the metric prefix of each call)."""
         calls = []
+        rcs = list(rcs) if rcs is not None else []
 
         def fake(flags, out, extra, logs):
             calls.append(flags[1])
@@ -113,6 +116,7 @@ class RunDensityTest(unittest.TestCase):
                 if summary is not None:
                     out.mkdir()
                     (out / "summary.json").write_text(json.dumps(summary))
+                return rcs.pop(0) if rcs else 0
             return 0
 
         args = runner.parse_args(["--name", "t", "--tag", "c", "--dest", "/d", "--scenario", "density", "--max-actors", str(max_actors)])
@@ -128,12 +132,22 @@ class RunDensityTest(unittest.TestCase):
         self.assertEqual(self.metrics, ["density_0040", "density_0050", "density_delete"])
 
     def test_limit_stops_and_still_passes(self):
-        ok, calls = self.run_density([first_resume(running=40), first_resume(failed=3)])
+        ok, calls = self.run_density([first_resume(running=40), first_resume(failed=3)], rcs=[0, 1])
         self.assertTrue(ok)
         self.assertEqual(calls, ["create", "create", "delete"])
 
     def test_missing_summary_fails_and_still_deletes(self):
         ok, calls = self.run_density([None])
+        self.assertFalse(ok)
+        self.assertEqual(calls, ["create", "delete"])
+
+    def test_create_failure_fails_and_still_deletes(self):
+        ok, calls = self.run_density([first_resume(failed=40, create_failed=40)], rcs=[1])
+        self.assertFalse(ok)
+        self.assertEqual(calls, ["create", "delete"])
+
+    def test_interrupted_wakestorm_fails_and_still_deletes(self):
+        ok, calls = self.run_density([first_resume(failed=3)], rcs=[130])
         self.assertFalse(ok)
         self.assertEqual(calls, ["create", "delete"])
 

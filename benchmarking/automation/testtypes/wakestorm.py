@@ -63,11 +63,11 @@ def validate(test: dict[str, Any]) -> None:
     if scenario == "latency" and max_actors is not None:
         raise ValueError(f"wakestorm test {name!r}: maxActors is for scenario 'density' only")
     reserved = RESERVED_FLAGS + (DENSITY_FLAGS if scenario == "density" else ())
-    for flag in map(str, test.get("flags", [])):
+    for flag in map(str, test.get("flags") or []):
         if flag.startswith("-") and flag.lstrip("-").partition("=")[0] in reserved:
             raise ValueError(f"wakestorm test {name!r}: flag {flag!r} is set by runner.py")
     # Without --preview in ateArgs, ATE_PREVIEW in the env file may set it.
-    gates = _preview_gates(test.get("ateArgs", []))
+    gates = _preview_gates(test.get("ateArgs") or [])
     if gates is not None and PREVIEW_GATE not in gates:
         raise ValueError(f"wakestorm test {name!r}: --preview in ateArgs must include {PREVIEW_GATE}")
     workers.config(test)
