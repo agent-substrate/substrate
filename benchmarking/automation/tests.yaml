@@ -222,24 +222,28 @@
 # template takes actorCPU and actorMemory.
 #   scenario          Required. "latency" or "density", described in
 #                     runner.py's docstring.
-#   storageClassName  Required. StorageClass for the glutton-storage
+#   externalVolumeClassName
+#                     Required. ExternalVolumeClass for the glutton-storage
 #                     template's external volume.
-#   storageClass      Optional. StorageClass manifest, relative to the repo
-#                     root, applied before the test and deleted after. It
-#                     gets ${STORAGE_CLASS_NAME} and the env file's
-#                     variables, and the label
-#                     benchmarking.ate.dev/workload=storage. The test fails
-#                     if a StorageClass of that name exists without the
-#                     label. Without storageClass the StorageClass must
-#                     exist.
-#   csiDriverConfig   Optional. CSIDriverConfig manifest, like storageClass.
-#                     The test fails early if the cluster lacks its CSI
-#                     driver.
+#   externalVolumeClass
+#                     Optional. ExternalVolumeClass manifest, relative to
+#                     the repo root, created after Substrate is deployed
+#                     and deleted after the test. It gets
+#                     ${EXTERNAL_VOLUME_CLASS} and the env file's
+#                     variables. The test fails if one of that name exists.
+#                     Without externalVolumeClass the ExternalVolumeClass
+#                     must exist once Substrate is deployed.
+#   csiDriver         Optional. CsiDriver manifest, like
+#                     externalVolumeClass. The test fails early if the
+#                     cluster lacks the Kubernetes CSIDriver it names.
 #   csiController     Optional. <namespace>/<deployment> of the CSI
 #                     controller, pinned to the ate-system-infra nodes for
 #                     the test. The benchmarking.ate.dev/csi-pin annotation
 #                     records what the pin changed, so the teardown reverts
-#                     only that.
+#                     only that. The pin restarts the controller, so set it
+#                     when the controller gets its certificates from
+#                     Substrate, as the Filestore overlay does: every test
+#                     deploys a new Substrate with new CAs.
 #   maxActors         Required for density, and only allowed there.
 #   flags             Optional. Appended to every wakestorm call, so they
 #                     override the scenario's flags (e.g. ["-repeat", "50"]).
@@ -891,15 +895,19 @@ tests:
   # Storage benchmark examples, commented out because every CronJob fire runs
   # each entry and not every target cluster has a CSI driver. Uncomment them
   # for a target cluster with the CSI driver installed, volume pool access and
-  # the read ahead tuning. One worker node, with the control plane cordoned
-  # off it.
+  # the read ahead tuning, whose env file sets PROJECT_ID, REGION and POOL
+  # for the ExternalVolumeClass. One worker node, with the control plane
+  # cordoned off it.
   # - name: storage_latency_gvisor
   #   type: wakestorm
   #   description: "Storage latency: one actor with an external volume through 30 lifecycle cycles, gvisor"
   #   targetCluster: storage
   #   duration: 1h
   #   scenario: latency
-  #   storageClassName: filestore-nfs
+  #   externalVolumeClassName: storage-bench
+  #   externalVolumeClass: benchmarking/storage/manifests/backends/filestore/external_volume_class.yaml
+  #   csiDriver: benchmarking/storage/manifests/backends/filestore/csi_driver.yaml
+  #   csiController: gcp-filestore-csi-driver/gcp-filestore-csi-controller
   #   workerCount: 1
   #   actorCPU: "95m"
   #   ateArgs:
@@ -912,7 +920,10 @@ tests:
   #   duration: 3h
   #   scenario: density
   #   maxActors: 1000
-  #   storageClassName: filestore-nfs
+  #   externalVolumeClassName: storage-bench
+  #   externalVolumeClass: benchmarking/storage/manifests/backends/filestore/external_volume_class.yaml
+  #   csiDriver: benchmarking/storage/manifests/backends/filestore/csi_driver.yaml
+  #   csiController: gcp-filestore-csi-driver/gcp-filestore-csi-controller
   #   workerCount: 1
   #   actorCPU: "95m"
   #   ateArgs:

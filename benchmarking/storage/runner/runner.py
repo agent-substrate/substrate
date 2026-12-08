@@ -63,6 +63,11 @@ LATENCY_FLAGS = [
     "-settle", "15s", "-retry-contention",
 ]
 
+# The orchestrator reads status.json from a ConfigMap here, and deletes
+# leftover ones by this label.
+STATUS_CONFIGMAP_NAMESPACE = "benchmarking"
+STATUS_CONFIGMAP_LABELS = {"app": "substrate-benchmark-runner"}
+
 DENSITY_PREFIX = "density"
 DENSITY_START = 40
 DENSITY_STEP = 20
@@ -81,6 +86,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Unix seconds that name where the run is stored, shared by every run of one orchestrator "
         "invocation. Default: now",
     )
+    p.add_argument("--status-configmap", help="If set, write status.json to this ConfigMap in benchmarking")
     p.add_argument("--scenario", required=True, choices=["latency", "density"])
     p.add_argument("--max-actors", type=int, default=0, help="density: the most actors to run")
     args = p.parse_args(argv[:i])
@@ -255,6 +261,22 @@ def upload(src: Path, dest: str) -> None:
         shutil.copy(src, dest_path)
 
 
+def write_status_configmap(name: str, status_json: str) -> None:
+    # Imported here so the tests don't need the kubernetes client. The runner
+    # only writes the ConfigMap from its Job, so it uses the in-cluster
+    # config.
+    from kubernetes import client, config
+
+    config.load_incluster_config()
+    body = client.V1ConfigMap(
+        metadata=client.V1ObjectMeta(
+            name=name, namespace=STATUS_CONFIGMAP_NAMESPACE, labels=STATUS_CONFIGMAP_LABELS
+        ),
+        data={"status.json": status_json},
+    )
+    client.CoreV1Api().create_namespaced_config_map(STATUS_CONFIGMAP_NAMESPACE, body, _request_timeout=15)
+
+
 def main() -> None:
     args = parse_args(sys.argv[1:])
     now = datetime.now(timezone.utc)
@@ -277,7 +299,8 @@ def main() -> None:
     with open(work / "stats.jsonl", "w") as f:
         for r in records:
             f.write(json.dumps(r) + "\n")
-    (work / "status.json").write_text(json.dumps({"ok": ok, "stats_generated": bool(records)}))
+    status_json = json.dumps({"ok": ok, "stats_generated": bool(records)})
+    (work / "status.json").write_text(status_json)
 
     upload_ok = True
     for src in sorted(p for p in work.rglob("*") if p.is_file()):
@@ -289,7 +312,16 @@ def main() -> None:
             print(f"Upload of {src} failed: {e}", flush=True)
             upload_ok = False
 
-    sys.exit(0 if ok and upload_ok else 1)
+    status_ok = True
+    if args.status_configmap:
+        try:
+            write_status_configmap(args.status_configmap, status_json)
+            print(f"Wrote status ConfigMap {STATUS_CONFIGMAP_NAMESPACE}/{args.status_configmap}", flush=True)
+        except Exception as e:
+            print(f"Writing status ConfigMap {args.status_configmap} failed: {e}", file=sys.stderr, flush=True)
+            status_ok = False
+
+    sys.exit(0 if ok and upload_ok and status_ok else 1)
 
 
 if __name__ == "__main__":

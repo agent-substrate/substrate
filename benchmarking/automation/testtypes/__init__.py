@@ -41,9 +41,10 @@ Each module implements the TestType hooks, called in lifecycle order:
 
   teardown_workloads()  cleans up what the type itself sets up: locust
                         and wakestorm remove their workers, and
-                        nighthawk-egress deletes its own workloads. Runs after each test, after
-                        uninstall_workloads and any retry sweep, and for
-                        every type in the sweep before each test.
+                        nighthawk-egress deletes its own workloads. Runs
+                        after each test, after uninstall_workloads and any
+                        retry sweep, and for every type in the sweep before
+                        each test.
 
   USES_SHARED_WORKLOADS
                         True when the type's tests can get their workloads

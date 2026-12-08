@@ -312,7 +312,7 @@ func fatal(err error) {
 }
 
 // exitCode returns 130 when err comes from an interrupt and 1 otherwise. A
-// canceled gRPC call returns a Canceled status that does not wrap
+// cancelled gRPC call returns a Canceled status that does not wrap
 // context.Canceled.
 func exitCode(err error) int {
 	if errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled {

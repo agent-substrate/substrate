@@ -56,10 +56,10 @@ To run the cold resume tests from your workstation instead, see
    `hack/setup-e2e-egress-tls-kind.sh`, and deploys `nighthawk-server` and
    the `nighthawk/tester` actor. The teardown after each test deletes them.
    For a `wakestorm` test `benchmarking/workloads/deploy.sh --deploy` does
-   not run either. The orchestrator applies the WorkerPool, the optional
-   StorageClass and CSI controller pin, and the `glutton-storage`
-   ActorTemplate. After the test it deletes the actors made from that
-   template, then the rest.
+   not run either. The orchestrator applies the WorkerPool, pins the
+   optional CSI controller, and creates the optional CsiDriver and
+   ExternalVolumeClass and the `glutton-storage` ActorTemplate. After the
+   test it deletes the actors made from that template, then the rest.
 6. For each test in `tests.yaml`, or only those named by `--test-name`:
    - Deletes leftover `app=substrate-benchmark-runner` ConfigMaps before
      submitting the Job. Submits a Job using the just-built image for the

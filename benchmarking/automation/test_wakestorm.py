@@ -17,12 +17,15 @@ python3 benchmarking/automation/test_wakestorm.py"""
 
 import os
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import yaml
 
 import orchestrator
 from testtypes import wakestorm
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def entry(**fields):
@@ -32,7 +35,7 @@ def entry(**fields):
         "targetCluster": "dev",
         "duration": "1h",
         "scenario": "latency",
-        "storageClassName": "sc",
+        "externalVolumeClassName": "evc",
         "ateArgs": ["--preview=ExternalVolumes"],
         **fields,
     }
@@ -54,9 +57,9 @@ class ValidateTest(unittest.TestCase):
 
     def test_invalid(self):
         latency = entry()
-        del latency["storageClassName"]
+        del latency["externalVolumeClassName"]
         cases = [
-            ("missing 'storageClassName'", latency),
+            ("missing 'externalVolumeClassName'", latency),
             ("scenario 'wsr'", entry(scenario="wsr")),
             ("scenario None", entry(scenario=None)),
             ("needs maxActors", entry(scenario="density")),
@@ -96,8 +99,8 @@ class WorkloadsTest(unittest.TestCase):
             self.order.attach_mock(self.enterContext(mock.patch(target)), name)
 
     def test_storage_fields_go_to_the_workload(self):
-        test = entry(actorCPU="95m", csiController="ns/csi", csiDriverConfig="c.yaml", workerCount=2)
-        want = {"storageClassName": "sc", "actorCPU": "95m", "csiController": "ns/csi", "csiDriverConfig": "c.yaml"}
+        test = entry(actorCPU="95m", csiController="ns/csi", csiDriver="c.yaml", workerCount=2)
+        want = {"externalVolumeClassName": "evc", "actorCPU": "95m", "csiController": "ns/csi", "csiDriver": "c.yaml"}
         wakestorm.workloads(test)
         self.assertEqual(
             self.order.mock_calls,
@@ -109,7 +112,10 @@ class WorkloadsTest(unittest.TestCase):
         wakestorm.uninstall_workloads(entry())
         self.assertEqual(
             self.order.mock_calls,
-            [mock.call.validate({"storageClassName": "sc"}), mock.call.uninstall({"storageClassName": "sc"})],
+            [
+                mock.call.validate({"externalVolumeClassName": "evc"}),
+                mock.call.uninstall({"externalVolumeClassName": "evc"}),
+            ],
         )
 
     def test_failed_uninstall_leaves_the_workers_for_the_retry(self):
@@ -123,9 +129,9 @@ class WorkloadsTest(unittest.TestCase):
         self.assertEqual(self.order.mock_calls, [mock.call.workers_teardown()])
 
     def test_check_workloads_names_the_test(self):
-        self.order.validate.side_effect = ValueError("storage: storageClass x.yaml not found")
-        with self.assertRaisesRegex(ValueError, "wakestorm test 't': storage: storageClass x.yaml not found"):
-            wakestorm.check_workloads(entry(storageClass="x.yaml"))
+        self.order.validate.side_effect = ValueError("storage: externalVolumeClass x.yaml not found")
+        with self.assertRaisesRegex(ValueError, "wakestorm test 't': storage: externalVolumeClass x.yaml not found"):
+            wakestorm.check_workloads(entry(externalVolumeClass="x.yaml"))
 
 
 class JobTest(unittest.TestCase):
@@ -142,7 +148,7 @@ class JobTest(unittest.TestCase):
             self.render(entry()),
             [
                 "--name", "t", "--tag", "c", "--dest", "gs://b/p", "--run-ts", "1700000000",
-                "--scenario", "latency", "--max-actors", "0", "--",
+                "--status-configmap", "j", "--scenario", "latency", "--max-actors", "0", "--",
             ],
         )
 
@@ -158,6 +164,10 @@ class TestsYamlTest(unittest.TestCase):
     def test_commented_storage_entries_validate(self):
         with open(os.path.join(os.path.dirname(__file__), "tests.yaml")) as f:
             text = f.read()
+        # The manifest paths are relative to the repo root.
+        cwd = os.getcwd()
+        os.chdir(REPO_ROOT)
+        self.addCleanup(os.chdir, cwd)
         block = text[text.index("  # - name: storage_latency_gvisor") :]
         tests = yaml.safe_load(block.replace("  # ", "  "))
         self.assertEqual([t["name"] for t in tests], ["storage_latency_gvisor", "storage_density_gvisor"])

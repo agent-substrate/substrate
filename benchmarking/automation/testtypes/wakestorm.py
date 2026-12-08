@@ -50,7 +50,7 @@ PREVIEW_GATE = "ExternalVolumes"
 
 def validate(test: dict[str, Any]) -> None:
     name = test.get("name")
-    for field in ("duration", "storageClassName"):
+    for field in ("duration", "externalVolumeClassName"):
         if field not in test:
             raise ValueError(f"wakestorm test {name!r} missing {field!r}")
     scenario = test.get("scenario")
@@ -113,7 +113,8 @@ def pre_test(test: dict[str, Any]) -> None:
 
 
 def workloads(test: dict[str, Any]) -> None:
-    """Set up workers, then the StorageClass and the glutton-storage template."""
+    """Set up workers, then the storage workload: the ExternalVolumeClass,
+    its CsiDriver and the glutton-storage template."""
     workers.install(test)
     install_all(_workloads(test))
 

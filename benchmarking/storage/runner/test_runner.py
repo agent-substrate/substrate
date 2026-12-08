@@ -138,5 +138,34 @@ class RunDensityTest(unittest.TestCase):
         self.assertEqual(calls, ["create", "delete"])
 
 
+class MainTest(unittest.TestCase):
+    def main(self, write_err=None):
+        """Runs main for a passing latency run into a temporary --dest, with
+        writing the status ConfigMap failing with write_err. Returns the
+        exit code."""
+        dest = self.enterContext(tempfile.TemporaryDirectory())
+        argv = ["runner.py", "--name", "t", "--tag", "c", "--dest", dest, "--status-configmap", "job-1",
+                "--scenario", "latency"]
+        self.write = self.enterContext(mock.patch("runner.write_status_configmap", side_effect=write_err))
+        with (
+            mock.patch("sys.argv", argv),
+            mock.patch("runner.run_latency", return_value=(True, [])),
+            # The run's own work directory, not the one under /tmp.
+            mock.patch("runner.Path", side_effect=lambda p: Path(dest, "work") if p.endswith("-runner") else Path(p)),
+            mock.patch("sys.stdout", io.StringIO()),
+            mock.patch("sys.stderr", io.StringIO()),
+            self.assertRaises(SystemExit) as exit_,
+        ):
+            runner.main()
+        return exit_.exception.code
+
+    def test_writes_the_status_configmap(self):
+        self.assertEqual(self.main(), 0)
+        self.write.assert_called_once_with("job-1", json.dumps({"ok": True, "stats_generated": False}))
+
+    def test_failed_status_configmap_fails_the_run(self):
+        self.assertEqual(self.main(RuntimeError("forbidden")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
