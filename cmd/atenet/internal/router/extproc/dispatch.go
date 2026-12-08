@@ -39,7 +39,8 @@ const (
 	// the dataplane here.
 	EgressFilterChainName = "egress"
 	// EgressTLSMITMFilterChainName is the gateway's chain for TLS it
-	// terminated with a minted leaf. The handler authorizes every request.
+	// terminated with a minted leaf. Envoy may authorize cached effect-free
+	// requests locally; requests that reach ext_proc are authorized here.
 	EgressTLSMITMFilterChainName = "egress_tls_mitm"
 	// EgressCleartextFilterChainName is the chain for HTTP the actor sent in
 	// the clear. The handler authorizes every request.

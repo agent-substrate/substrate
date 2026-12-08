@@ -126,8 +126,9 @@ the ext_proc TTL on cleartext HTTP and CONNECT handshakes, and within the
 combined TTL (`go_ttl + pep_cache_ttl`, 15s by default) on reused `egress_tls_mitm`
 connections. Entries are keyed by atespace and actor name, so an actor
 recreated under the same name is decided with its predecessor's policy until
-both entries expire. Every policy denial answers a fixed `egress denied` body;
-the reason is in the sidecar's log.
+both entries expire. Every sidecar policy denial answers a fixed `egress denied` body;
+the reason is in the sidecar's log. Nested `CONNECT` requests inside a MITM
+tunnel are rejected locally by `envoy_substrate_egress_pep` with `403`.
 
 Credential injection (`replace_headers`) runs on both request legs: a header
 the request carries is replaced with the credential from the provider, and a

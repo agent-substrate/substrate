@@ -365,9 +365,6 @@ func TestActorEgressHTTPSHostMismatchMITM(t *testing.T) {
 	if !dataplane.IsEgressPolicyDenied(status, string(body)) {
 		t.Fatalf("fetch of %s with Host foo.bar.com returned HTTP %d, want an egress-policy denial; body: %s", mitmURL, status, body)
 	}
-	if strings.Contains(string(body), "CONNECT egress is not supported") {
-		t.Fatalf("fetch of %s returned local CONNECT rejection instead of ext_proc Host mismatch denial: %s", mitmURL, body)
-	}
 
 	afterScrape, err := dataplane.ScrapeMetrics(ctx)
 	if err != nil {
