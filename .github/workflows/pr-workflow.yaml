@@ -220,11 +220,13 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      with:
+        fetch-depth: 0
     - name: Detect code changes
       id: diff
       env:
-        BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
-      run: .github/scripts/pr-workflow/detect-code-change.sh "${BASE_SHA}"
+        BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
+      run: .github/scripts/pr-workflow/detect-code-change.sh "${BASE_REF:+origin/${BASE_REF#refs/heads/}}"
   # Free x86-64 ubuntu-latest runners expose /dev/kvm (with a udev rule), so
   # create-kind-cluster.sh mounts it and the micro-VM (kata + cloud-hypervisor)
   # sandbox class works alongside gVisor.

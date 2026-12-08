@@ -15,8 +15,9 @@
 # limitations under the License.
 
 # Writes code=true to $GITHUB_OUTPUT if HEAD changes any file outside the
-# docs-only paths listed in CONTRIBUTING.md, and code=false otherwise. With no
-# base commit (push and schedule runs) it writes code=true.
+# docs-only paths listed in CONTRIBUTING.md, and code=false otherwise. $1 is the
+# base ref, such as origin/main. With no base ref (push and schedule runs) it
+# writes code=true.
 #
 # Used by .github/workflows/pr-workflow.yaml.
 
@@ -28,8 +29,7 @@ if [[ -z "${base}" ]]; then
   exit 0
 fi
 
-git fetch --quiet --no-tags --depth=1 origin "${base}"
-
+base="$(git merge-base HEAD "${base}")"
 files="$(git diff --name-only --no-renames "${base}" HEAD)"
 
 code=false
