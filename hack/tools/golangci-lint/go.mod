@@ -2,7 +2,7 @@ module go.ate.dev/substrate/hack/tools/golangci-lint
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 tool github.com/golangci/golangci-lint/v2/cmd/golangci-lint
 
