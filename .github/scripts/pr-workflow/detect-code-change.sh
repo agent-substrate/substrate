@@ -36,9 +36,7 @@ code=false
 while IFS= read -r f; do
   [[ -n "${f}" ]] || continue
   case "${f}" in
-    docs/* | site/* | demos/*/README.md) ;;
-    */*) code=true ;;
-    *.md) ;;
+    docs/* | site/* | *.md) ;;
     *) code=true ;;
   esac
   if [[ "${code}" == true ]]; then

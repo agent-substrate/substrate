@@ -371,8 +371,7 @@ A PR skips the e2e tests if it only changes these files:
 
 * `docs/**`
 * `site/**`
-* `*.md` at the repository root
-* `demos/*/README.md`
+* `**/*.md`
 
 These PRs still run the unit tests, `hack/verify-all.sh` and the PostgreSQL
 migration check.
