@@ -134,7 +134,7 @@ From v1.0.0, changes must keep upgrades and rollbacks working under [docs/refere
 
 ## Metrics
 
-`docs/metrics/registry/` is an [OpenTelemetry Weaver](https://github.com/open-telemetry/weaver) registry. `metrics.yaml` defines every metric instrument the ate system components emit, plus every attribute any signal uses and the permitted values of each. `events.yaml` defines the log events emitted over OTLP. Read them to find an instrument, an event, or their attributes.
+`docs/metrics/registry/` is an [OpenTelemetry Weaver](https://github.com/open-telemetry/weaver) registry. `metrics.yaml` defines every metric instrument the ate system components emit, plus every `ate.*` attribute any signal uses and the permitted values of each. Attributes from the OpenTelemetry semantic conventions, such as `error.type`, are imported through `manifest.yaml`, not defined: the `note` on each `ref` says what the value means in Substrate. `events.yaml` defines the log events emitted over OTLP. Read them to find an instrument, an event, or their attributes.
 
 If you add or rename an instrument or an event, or add an attribute, follow `docs/dev/best-practices/metrics.md`, update the registry, and run `hack/verify/metrics.sh`. `hack/verify-all.sh` runs the same check. Weaver reads the whole directory, so a new file in it is checked straight away.
 
