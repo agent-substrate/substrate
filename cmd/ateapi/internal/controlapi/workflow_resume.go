@@ -821,7 +821,7 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 		resp, err := client.Run(ctx, req)
 		if err != nil {
 			if ctx.Err() == nil && status.Code(err) == codes.ResourceExhausted {
-				return tele, 0, "", w.releaseRefusedResume(ctx, actorRef, actor.GetMetadata().GetUid(), actorTemplate, "Run", err)
+				return tele, 0, "", w.releaseRefusedResume(ctx, actorRef, actor.GetMetadata().GetUid(), assignment, actorTemplate, "Run", err)
 			}
 			return tele, 0, "", handleAteletError(ctx, w.store, actorRef, ateattr.OperationResume, "Run", false, err)
 		}
@@ -886,7 +886,7 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 			return tele, 0, "", crashActorAndFail(ctx, w.store, actorRef, ateattr.OperationResume, message)
 		}
 		if ctx.Err() == nil && status.Code(err) == codes.ResourceExhausted {
-			return tele, 0, "", w.releaseRefusedResume(ctx, actorRef, actor.GetMetadata().GetUid(), actorTemplate, "Restore", err)
+			return tele, 0, "", w.releaseRefusedResume(ctx, actorRef, actor.GetMetadata().GetUid(), assignment, actorTemplate, "Restore", err)
 		}
 		return tele, 0, "", handleAteletError(ctx, w.store, actorRef, ateattr.OperationResume, "Restore", false, err)
 	}
@@ -901,7 +901,7 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 // there, as it was before the resume bound it. It returns ResourceExhausted,
 // which the caller retries later, or the error of the detach or the write,
 // which leaves the actor RESUMING for a retried resume to finish.
-func (w *ActorWorkflow) releaseRefusedResume(ctx context.Context, actorRef resources.ActorRef, actorUID string, actorTemplate *ateapi.ActorTemplate, rpc string, refusal error) (err error) {
+func (w *ActorWorkflow) releaseRefusedResume(ctx context.Context, actorRef resources.ActorRef, actorUID string, assignment *ateapi.WorkerAssignment, actorTemplate *ateapi.ActorTemplate, rpc string, refusal error) (err error) {
 	ctx, done := stepSpan(ctx, "ReleaseRefusedResume")
 	defer func() { err = done(err) }()
 
@@ -915,11 +915,16 @@ func (w *ActorWorkflow) releaseRefusedResume(ctx context.Context, actorRef resou
 	if got := latestActor.GetStatus().GetState(); got != ateapi.ActorState_ACTOR_STATE_RESUMING {
 		return apierror.FailedPrecondition("ReleaseRefusedResume prerequisite not met for Actor: %s (got: %v, want %s)", actorRef, got, ateapi.ActorState_ACTOR_STATE_RESUMING)
 	}
+	// The whole assignment, so a newer resume that bound the actor to the same
+	// worker is not released.
+	workerName := assignment.GetWorker().GetName()
+	if !proto.Equal(latestActor.GetStatus().GetWorkerAssignment(), assignment) {
+		return apierror.Aborted("actor %s was assigned again since its %s on worker %s was refused", actorRef, rpc, workerName)
+	}
 	if err := w.ensureVolumesDetached(ctx, latestActor, actorTemplate, "DetachVolumesForRefusedResume", ateattr.OperationResume); err != nil {
 		return err
 	}
 
-	worker := latestActor.GetStatus().GetWorkerAssignment().GetWorker().GetName()
 	node := latestActor.GetStatus().GetAssignedNode()
 	storedActor, err := w.store.UpdateActorAndRelease(ctx, actorRef, store.PreconditionFrom(latestActor), func(toUpdate *ateapi.Actor) error {
 		toUpdate.Status.State = ateapi.ActorState_ACTOR_STATE_SUSPENDED
@@ -935,10 +940,10 @@ func (w *ActorWorkflow) releaseRefusedResume(ctx context.Context, actorRef resou
 	logActorStateChanged(ctx, storedActor, ateattr.OperationResume)
 	slog.InfoContext(ctx, "Released actor refused by its worker for lack of room",
 		slog.Any("actor", actorRef),
-		slog.String("worker", worker),
+		slog.String("worker", workerName),
 		slog.String("node", node),
 		slog.String("rpc", rpc))
-	return apierror.ResourceExhausted("atelet %s: worker %s has no room for actor %s, please retry", rpc, worker, actorRef).WithCause(refusal)
+	return apierror.ResourceExhausted("atelet %s: worker %s has no room for actor %s, please retry", rpc, workerName, actorRef).WithCause(refusal)
 }
 
 // logRuntimeFallback records a resume that restores without memory state

@@ -42,13 +42,13 @@ func (t *Tracker) beginDetachLocked(ctx context.Context, a *actorSnapshots, back
 // actor's local snapshots and its files on this node (keeping
 // snapshot-state.json until the detach is reported). It is a no-op when atelet
 // holds no local snapshot for the actor. It fails with Aborted once a Run or
-// Restore of the actor has begun since its latest local snapshot, and with
-// FailedPrecondition when no detach can make the snapshot durable. It starts
-// once the actor's operation in progress ends, and runs on the tracker's
-// context, not ctx. If ctx ends first, Detach returns ctx's error and the
-// detach runs on, recorded by its report. After Wait begins, Detach fails with
-// Unavailable. Callers serialize it with the actor's other lifecycle RPCs (see
-// Tracker).
+// Restore of the actor has begun since its latest local snapshot, unless
+// UndoStart undid it, and with FailedPrecondition when no detach can make the
+// snapshot durable. It starts once the actor's operation in progress ends, and
+// runs on the tracker's context, not ctx. If ctx ends first, Detach returns
+// ctx's error and the detach runs on, recorded by its report. After Wait
+// begins, Detach fails with Unavailable. Callers serialize it with the actor's
+// other lifecycle RPCs (see Tracker).
 func (t *Tracker) Detach(ctx context.Context, actorUID string) (*ateletpb.ActorSnapshotState, error) {
 	if t.store == nil {
 		return nil, apierror.Unimplemented("atelet has no snapshot store to detach actors with")

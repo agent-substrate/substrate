@@ -245,6 +245,46 @@ func TestFinalizeRunning_ReplacedWorkerProcess(t *testing.T) {
 	}
 }
 
+// A refused Run or Restore does not release an actor assigned again after this
+// resume lost its lease, whether to another worker or to the same worker by a
+// newer resume. It fails with Aborted and leaves the actor RESUMING on the
+// newer assignment.
+func TestReleaseRefusedResume_AssignmentChanged(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mutate func(*ateapi.WorkerAssignment)
+	}{
+		{name: "another worker", mutate: func(a *ateapi.WorkerAssignment) { a.Worker.Name = testWorkerUID("pod-other") }},
+		{name: "same worker, newer resume", mutate: func(a *ateapi.WorkerAssignment) { a.WorkerEpoch = 0 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			persistence := newTestPersistence(t)
+			ref := resources.ActorRef{Atespace: "team-a", Name: "id1"}
+			seedFinalizeActor(t, ctx, persistence, 1, []string{"10.0.0.1"})
+			before, err := persistence.GetActor(ctx, ref)
+			if err != nil {
+				t.Fatalf("GetActor: %v", err)
+			}
+			refused := proto.CloneOf(before.GetStatus().GetWorkerAssignment())
+			tc.mutate(refused)
+			w := &ActorWorkflow{gates: testGates, store: persistence}
+
+			err = w.releaseRefusedResume(ctx, ref, before.GetMetadata().GetUid(), refused, &ateapi.ActorTemplate{}, "Restore", status.Error(codes.ResourceExhausted, "worker is full: 1 actors"))
+			if got := apierror.Code(err); got != codes.Aborted {
+				t.Fatalf("releaseRefusedResume() code = %v (err: %v), want %v", got, err, codes.Aborted)
+			}
+			after, err := persistence.GetActor(ctx, ref)
+			if err != nil {
+				t.Fatalf("GetActor: %v", err)
+			}
+			if diff := cmp.Diff(before, after, protocmp.Transform()); diff != "" {
+				t.Errorf("actor after a refused release (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // A restore from the upload of a snapshot on a deleted node commits RUNNING
 // even when the record can't take the upload, since the workload already runs.
 func TestFinalizeRunning_UnrecordableUploadStillRuns(t *testing.T) {
