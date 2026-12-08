@@ -58,7 +58,7 @@ def apply(manifests: list[str], timeout_secs: int = 300, preview: bool = False) 
         if metadata.get("atespace") != ATESPACE:
             raise ValueError(f"actor template {metadata['name']!r} must be in atespace {ATESPACE!r}")
         template_names.append(metadata["name"])
-    kubectl_ate = _kubectl_ate()
+    kubectl_ate = build_kubectl_ate()
     # The store enforces that a template's atespace exists at create time.
     _run_unless(kubectl_ate, ["create", "atespace", ATESPACE], "AlreadyExists")
     _delete_actors(kubectl_ate, template_names)
@@ -74,10 +74,10 @@ def apply(manifests: list[str], timeout_secs: int = 300, preview: bool = False) 
 def names() -> list[str]:
     """The templates in the atespace. Empty when ate-system has no
     ate-api-server or the atespace doesn't exist."""
-    if not _api_server_installed():
+    if not api_server_installed():
         return []
     got = subprocess.run(
-        [_kubectl_ate(), "get", "actor-templates", "-a", ATESPACE, "-o", "json"], capture_output=True, text=True
+        [build_kubectl_ate(), "get", "actor-templates", "-a", ATESPACE, "-o", "json"], capture_output=True, text=True
     )
     if got.returncode:
         if "code = NotFound" in got.stderr:
@@ -94,15 +94,15 @@ def delete(template_names: list[str]) -> None:
     so is a cluster without ate-api-server, which has no templates. Raises
     RuntimeError when a command fails or actors remain DELETE_TIMEOUT_SECS
     after deletion."""
-    if not template_names or not _api_server_installed():
+    if not template_names or not api_server_installed():
         return
-    kubectl_ate = _kubectl_ate()
+    kubectl_ate = build_kubectl_ate()
     _delete_actors(kubectl_ate, template_names)
     for name in template_names:
         _run_unless(kubectl_ate, ["delete", "actor-template", name, "-a", ATESPACE], "NotFound")
 
 
-def _api_server_installed() -> bool:
+def api_server_installed() -> bool:
     got = run(
         ["kubectl", "get", "deployment", "ate-api-server", "-n", "ate-system", "-o", "name", "--ignore-not-found"],
         stdout=subprocess.PIPE,
@@ -167,7 +167,7 @@ def _list_actors(kubectl_ate: str) -> list[dict]:
 
 
 @functools.cache
-def _kubectl_ate() -> str:
+def build_kubectl_ate() -> str:
     """Build kubectl-ate from the checkout on first use and return its path.
     The orchestrator uses one checkout for the whole run, so later calls
     reuse the binary."""

@@ -48,8 +48,8 @@ class KubectlAteTest(unittest.TestCase):
         prefix (after the binary) to its result. Records the commands, minus
         the kubectl-ate path, in self.cmds."""
         self.cmds = []
-        actortemplates._kubectl_ate.cache_clear()
-        self.addCleanup(actortemplates._kubectl_ate.cache_clear)
+        actortemplates.build_kubectl_ate.cache_clear()
+        self.addCleanup(actortemplates.build_kubectl_ate.cache_clear)
         polls = {name: iter(r) for name, r in (polls or {}).items()}
         listings = iter(listings)
         results = results or {}

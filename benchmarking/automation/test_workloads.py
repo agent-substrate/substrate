@@ -156,28 +156,25 @@ class SweperfTest(unittest.TestCase):
             self.assertNotIn("${", m)
 
 
-SC_MANIFEST = """kind: StorageClass
-metadata:
-  name: ${STORAGE_CLASS_NAME}
-parameters:
-  volume-pool: projects/${PROJECT_ID}/locations/${REGION}/volumePools/${POOL}
+EVC_MANIFEST = """metadata:
+  name: ${EXTERNAL_VOLUME_CLASS}
+csi:
+  csiDriver:
+    name: filestore
+  parameters:
+    volume-pool: projects/${PROJECT_ID}/locations/${REGION}/volumePools/${POOL}
 """
-CDC_MANIFEST = """apiVersion: ate.dev/v1
-kind: CSIDriverConfig
-metadata:
-  name: filestore.csi.storage.gke.io
-spec:
-  driverName: filestore.csi.storage.gke.io
-  controllerEndpoint: tcp://csi.${POOL}.svc:10000
+DRIVER_MANIFEST = """metadata:
+  name: filestore
+driverName: filestore.csi.storage.gke.io
+controllerEndpoint:
+  host: csi.${POOL}.svc
+  port: 10000
 """
-CDC_LABELED = {"metadata": {"name": "filestore.csi.storage.gke.io", "labels": dict(storage.WORKLOAD_LABELS)}}
-CDC_UNLABELED = {"metadata": {"name": "filestore.csi.storage.gke.io"}}
-NO_CRD = 'error: the server doesn\'t have a resource type "csidriverconfigs"'
-SC_ENV = {"PROJECT_ID": "p", "REGION": "r", "POOL": "pool"}
+NOT_FOUND = "rpc error: code = NotFound desc = not found"
+EVC_ENV = {"PROJECT_ID": "p", "REGION": "r", "POOL": "pool"}
 CSI = "gcp-filestore-csi-driver/gcp-filestore-csi-controller"
 OTHER_TOLERATION = {"key": "other", "operator": "Exists"}
-LABELED = {"metadata": {"name": "sc", "labels": dict(storage.WORKLOAD_LABELS)}}
-UNLABELED = {"metadata": {"name": "sc", "labels": {"team": "x"}}}
 
 
 def deployment(node_selector, tolerations, record=None):
@@ -198,6 +195,8 @@ WE_PINNED = deployment(
     [OTHER_TOLERATION, storage.INFRA_TOLERATION],
     {"nodeSelector": None, "addedToleration": True},
 )
+# What a full install records.
+CREATED = [("csi-driver", "filestore", "uid-filestore"), ("external-volume-class", "evc", "uid-evc")]
 
 
 class StorageTest(unittest.TestCase):
@@ -206,54 +205,75 @@ class StorageTest(unittest.TestCase):
         cwd = os.getcwd()
         os.chdir(REPO_ROOT)
         self.addCleanup(os.chdir, cwd)
-        self.sc_manifest = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "sc.yaml")
-        Path(self.sc_manifest).write_text(SC_MANIFEST)
-        self.cdc_manifest = os.path.join(os.path.dirname(self.sc_manifest), "cdc.yaml")
-        Path(self.cdc_manifest).write_text(CDC_MANIFEST)
-        self.enterContext(mock.patch.dict(os.environ, SC_ENV))
+        self.evc_manifest = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "evc.yaml")
+        Path(self.evc_manifest).write_text(EVC_MANIFEST)
+        self.driver_manifest = os.path.join(os.path.dirname(self.evc_manifest), "driver.yaml")
+        Path(self.driver_manifest).write_text(DRIVER_MANIFEST)
+        self.enterContext(mock.patch.dict(os.environ, EVC_ENV))
+        self.enterContext(mock.patch.object(storage, "_created", []))
         self.apply = self.enterContext(mock.patch("actortemplates.apply"))
         self.delete = self.enterContext(mock.patch("actortemplates.delete"))
         self.names = self.enterContext(mock.patch("actortemplates.names", return_value=[]))
-        self.enterContext(
-            mock.patch("workload_env.cluster_values", return_value={"OTLP_ENDPOINT": "http://collector:4317"})
-        )
+        self.api_server = self.enterContext(mock.patch("actortemplates.api_server_installed", return_value=True))
 
     def config(self, **kw):
-        return {"storageClass": self.sc_manifest, "storageClassName": "sc", **kw}
+        return {
+            "externalVolumeClassName": "evc", "externalVolumeClass": self.evc_manifest,
+            "csiDriver": self.driver_manifest, **kw,
+        }
 
-    def cmds(
-        self, fn, config, deployment=None, storage_class=None, deployments=(), cdc=None, cdc_delete_err=None,
-        csi_driver=True,
-    ):
-        """Run fn with every command faked, and return the commands. The CSI
-        Deployment, the StorageClass and the CSIDriverConfig (cdc) are
-        missing if None. The CSIDriver is missing unless csi_driver.
-        deployments are what listing every Deployment returns. Deleting
-        CSIDriverConfigs fails with cdc_delete_err."""
-        self.inputs = []
+    def cmds(self, fn, config, deployment=None, deployments=(), existing=(), csi_driver=True, ate_errors=None):
+        """Run fn with every command faked, and return the kubectl and ko
+        commands. The CSI Deployment is missing if None. deployments are what
+        listing every Deployment returns. The Kubernetes CSIDriver is missing
+        unless csi_driver. existing names the ate resources, as (resource,
+        name), that get finds. ate_errors maps the start of a kubectl-ate
+        command to its stderr, which fails it. The kubectl-ate commands go
+        in self.ate_cmds and their input in self.ate_inputs."""
         self.run_cmds = []
+        self.ate_cmds = []
+        self.ate_inputs = []
+        ate_errors = ate_errors or {}
 
         def fake_run(cmd, **kwargs):
-            self.inputs.append(kwargs.get("input"))
             self.run_cmds.append(cmd)
             out = ""
             if cmd[:3] == ["kubectl", "get", "deployment"]:
                 out = json.dumps(deployment) if deployment is not None else ""
-            elif cmd[:3] == ["kubectl", "get", "storageclass"]:
-                out = json.dumps(storage_class) if storage_class is not None else ""
             elif cmd[:3] == ["kubectl", "get", "csidriver"]:
-                out = json.dumps({"metadata": {"name": cmd[3]}}) if csi_driver else ""
-            elif cmd[:3] == ["kubectl", "get", storage.CSI_DRIVER_CONFIGS]:
-                out = json.dumps(cdc) if cdc is not None else ""
-            elif cmd[:3] == ["kubectl", "delete", storage.CSI_DRIVER_CONFIGS] and cdc_delete_err:
-                raise subprocess.CalledProcessError(1, cmd, stderr=cdc_delete_err)
+                out = f"csidriver.storage.k8s.io/{cmd[3]}" if csi_driver else ""
+            elif cmd[:3] == ["kubectl", "get", "configmap"]:
+                out = "http://collector:4317"
             elif cmd[:3] == ["kubectl", "get", "deployments"]:
                 out = json.dumps({"items": list(deployments)})
+            elif cmd[0] == "hack/run-tool.sh":
+                # Like ko resolve, end the document with ---.
+                out = kwargs["input"].replace("ko://go.ate.dev/", "registry/") + "---\n"
             return subprocess.CompletedProcess(cmd, 0, stdout=out)
 
-        with mock.patch("workloads.storage.run", side_effect=fake_run) as run:
+        def fake_ate(*args, input=None):
+            self.ate_cmds.append(list(args))
+            self.ate_inputs.append(input)
+            for prefix, err in ate_errors.items():
+                if args[: len(prefix)] == prefix:
+                    return subprocess.CompletedProcess(args, 1, stdout="", stderr=err)
+            out = ""
+            if args[0] == "get":
+                if (args[1], args[2]) not in existing:
+                    return subprocess.CompletedProcess(args, 1, stdout="", stderr=NOT_FOUND)
+                out = json.dumps({"metadata": {"name": args[2]}})
+            elif args[1] == "create":
+                name = yaml.safe_load(input)["metadata"]["name"]
+                out = json.dumps({"metadata": {"name": name, "uid": f"uid-{name}"}})
+            return subprocess.CompletedProcess(args, 0, stdout=out, stderr="")
+
+        with (
+            mock.patch("workloads.storage.run", side_effect=fake_run),
+            mock.patch("workloads.storage.run_no_check", side_effect=fake_run),
+            mock.patch("workloads.storage._ate", side_effect=fake_ate),
+        ):
             fn(config)
-        return [c.args[0] for c in run.call_args_list]
+        return self.run_cmds
 
     def patch(self, cmds):
         """The JSON patch of the one kubectl patch in cmds, after checking
@@ -265,17 +285,18 @@ class StorageTest(unittest.TestCase):
 
     def test_invalid(self):
         for config, want in (
-            (self.config(storageClassName=""), "storageClassName"),
-            (self.config(storageClassName="Filestore_NFS"), "storageClassName"),
-            (self.config(storageClassName="a" * 254), "storageClassName"),
+            (self.config(externalVolumeClassName=""), "externalVolumeClassName"),
+            (self.config(externalVolumeClassName="Filestore_NFS"), "externalVolumeClassName"),
+            (self.config(externalVolumeClassName="a" * 64), "externalVolumeClassName"),
+            (self.config(externalVolumeClassName="a.b"), "externalVolumeClassName"),
             (self.config(templates=["glutton-storage"]), "unknown config"),
-            (self.config(storageClass="missing.yaml"), "missing.yaml not found"),
-            (self.config(csiDriverConfig="missing.yaml"), "csiDriverConfig missing.yaml not found"),
+            (self.config(externalVolumeClass="missing.yaml"), "externalVolumeClass missing.yaml not found"),
+            (self.config(csiDriver="missing.yaml"), "csiDriver missing.yaml not found"),
             (self.config(csiController="no-namespace"), "csiController"),
             (self.config(actorCPU="1 core"), "actorCPU"),
             (self.config(actorMemory="1GB"), "actorMemory"),
-            (self.config(timeoutSecs=900), "unknown config"),
-            (self.config(storageClassname="sc"), "unknown config"),
+            (self.config(storageClassName="sc"), "unknown config"),
+            (self.config(csiDriverConfig=self.driver_manifest), "unknown config"),
         ):
             with self.subTest(want=want), self.assertRaisesRegex(ValueError, f"storage: .*{want}"):
                 storage.validate(config)
@@ -295,115 +316,117 @@ class StorageTest(unittest.TestCase):
 
     def test_install(self):
         cmds = self.cmds(storage.install, self.config(actorCPU="95m"))
-        self.assertEqual([c[:3] for c in cmds], [
-            ["kubectl", "get", "storageclass"],
-            ["kubectl", "apply", "-f"],
+        self.assertEqual([c[:4] for c in cmds], [
+            ["kubectl", "get", "csidriver", "filestore.csi.storage.gke.io"],
+            ["kubectl", "get", "configmap", "ate-otel-config"],
+            ["hack/run-tool.sh", "ko", "resolve", "-f"],
         ])
-        self.assertEqual(yaml.safe_load(self.inputs[1]), {
-            "kind": "StorageClass",
-            "metadata": {"name": "sc", "labels": {"benchmarking.ate.dev/workload": "storage"}},
-            "parameters": {"volume-pool": "projects/p/locations/r/volumePools/pool"},
+        self.assertEqual(self.ate_cmds, [
+            ["get", "csi-driver", "filestore", "-o", "json"],
+            ["get", "external-volume-class", "evc", "-o", "json"],
+            ["--preview", "create", "csi-driver", "-f", "-", "-o", "json"],
+            ["--preview", "create", "external-volume-class", "-f", "-", "-o", "json"],
+        ])
+        self.assertEqual(yaml.safe_load(self.ate_inputs[2])["controllerEndpoint"]["host"], "csi.pool.svc")
+        self.assertEqual(yaml.safe_load(self.ate_inputs[3]), {
+            "metadata": {"name": "evc"},
+            "csi": {
+                "csiDriver": {"name": "filestore"},
+                "parameters": {"volume-pool": "projects/p/locations/r/volumePools/pool"},
+            },
         })
+        self.assertEqual(storage._created, CREATED)
         (manifests,) = self.apply.call_args.args
         self.assertEqual(self.apply.call_args.kwargs, {"preview": True})
         self.assertEqual(len(manifests), 1)
         self.assertNotIn("${", manifests[0])
         template = yaml.safe_load(manifests[0])
         self.assertEqual(template["metadata"]["name"], "glutton-storage")
-        self.assertEqual(template["volumes"][0]["external"]["template"]["storageClassName"], "sc")
+        self.assertEqual(template["volumes"][0]["external"]["template"]["externalVolumeClass"], {"name": "evc"})
         self.assertEqual(template["resources"]["limits"], {"cpuMillicores": "95", "memoryBytes": str(256 << 20)})
         self.assertEqual(template["containers"][0]["env"][0]["value"], "http://collector:4317")
+        self.assertEqual(template["containers"][0]["image"], "registry/substrate/cmd/benchmarking/glutton")
 
-    def test_install_keeps_storage_class_labels(self):
-        Path(self.sc_manifest).write_text(SC_MANIFEST.replace("metadata:\n", "metadata:\n  labels:\n    team: x\n"))
-        self.cmds(storage.install, self.config())
-        self.assertEqual(
-            yaml.safe_load(self.inputs[1])["metadata"]["labels"],
-            {"team": "x", "benchmarking.ate.dev/workload": "storage"},
-        )
+    def test_install_without_manifests_uses_existing_class(self):
+        config = {"externalVolumeClassName": "evc"}
+        self.cmds(storage.install, config, existing=[("external-volume-class", "evc")])
+        self.assertEqual(self.ate_cmds, [["get", "external-volume-class", "evc", "-o", "json"]])
+        self.assertEqual(storage._created, [])
+        self.apply.assert_called_once()
 
-    def test_install_reapplies_its_own_class(self):
-        cmds = self.cmds(storage.install, self.config(), storage_class=LABELED)
-        self.assertEqual(cmds[1][:2], ["kubectl", "apply"])
-
-    def test_install_refuses_unlabeled_class(self):
-        with self.assertRaisesRegex(RuntimeError, "StorageClass sc exists without"):
-            self.cmds(storage.install, self.config(csiController=CSI), PINNED, UNLABELED)
-        self.assertEqual(len(self.inputs), 1)
+    def test_install_without_manifests_needs_the_class(self):
+        with self.assertRaisesRegex(RuntimeError, "external-volume-class evc not found"):
+            self.cmds(storage.install, {"externalVolumeClassName": "evc", "csiController": CSI}, PINNED)
+        self.assertEqual(self.run_cmds, [])
         self.apply.assert_not_called()
 
-    def test_install_csi_driver_config(self):
-        cmds = self.cmds(storage.install, self.config(csiDriverConfig=self.cdc_manifest), cdc=CDC_LABELED)
-        self.assertEqual([c[:3] for c in cmds], [
-            ["kubectl", "get", "csidriver"],
-            ["kubectl", "get", storage.CSI_DRIVER_CONFIGS],
-            ["kubectl", "get", "storageclass"],
-            ["kubectl", "apply", "-f"],
-            ["kubectl", "apply", "-f"],
-        ])
-        self.assertEqual(cmds[0][3], "filestore.csi.storage.gke.io")
-        self.assertEqual(cmds[1][3], "filestore.csi.storage.gke.io")
-        cdc = yaml.safe_load(self.inputs[3])
-        self.assertEqual(cdc["kind"], "CSIDriverConfig")
-        self.assertEqual(cdc["metadata"]["labels"], storage.WORKLOAD_LABELS)
-        self.assertEqual(cdc["spec"]["controllerEndpoint"], "tcp://csi.pool.svc:10000")
-        self.assertEqual(yaml.safe_load(self.inputs[4])["kind"], "StorageClass")
-        self.apply.assert_called_once()
+    def test_install_refuses_existing_objects(self):
+        # A CsiDriver or ExternalVolumeClass has no labels, so install can't
+        # tell whether an existing one is its own.
+        for existing in (("csi-driver", "filestore"), ("external-volume-class", "evc")):
+            with self.subTest(existing=existing):
+                with self.assertRaisesRegex(RuntimeError, f"{existing[0]} {existing[1]} exists"):
+                    self.cmds(storage.install, self.config(csiController=CSI), PINNED, existing=[existing])
+                self.assertFalse(any(c[1] == "create" for c in self.ate_cmds))
+                self.assertEqual([c[:3] for c in self.run_cmds], [["kubectl", "get", "csidriver"]])
+                self.assertEqual(storage._created, [])
+                self.apply.assert_not_called()
+
+    def test_install_get_error(self):
+        with self.assertRaisesRegex(RuntimeError, "getting csi-driver filestore: code = Unavailable"):
+            self.cmds(storage.install, self.config(), ate_errors={("get", "csi-driver"): "code = Unavailable"})
+        self.assertFalse(any(c[1] == "create" for c in self.ate_cmds))
 
     def test_install_needs_csi_driver(self):
         with self.assertRaisesRegex(RuntimeError, "CSI driver filestore.csi.storage.gke.io is not installed"):
-            self.cmds(
-                storage.install, self.config(csiDriverConfig=self.cdc_manifest, csiController=CSI), PINNED,
-                csi_driver=False,
-            )
+            self.cmds(storage.install, self.config(csiController=CSI), PINNED, csi_driver=False)
         self.assertEqual([c[:3] for c in self.run_cmds], [["kubectl", "get", "csidriver"]])
+        self.assertEqual(self.ate_cmds, [])
         self.apply.assert_not_called()
 
-    def test_install_refuses_unlabeled_csi_driver_config(self):
-        with self.assertRaisesRegex(RuntimeError, "CSIDriverConfig filestore.csi.storage.gke.io exists without"):
-            self.cmds(storage.install, self.config(csiDriverConfig=self.cdc_manifest), cdc=CDC_UNLABELED)
-        self.assertEqual([c[:3] for c in self.run_cmds], [
-            ["kubectl", "get", "csidriver"],
-            ["kubectl", "get", storage.CSI_DRIVER_CONFIGS],
-        ])
-        self.apply.assert_not_called()
-
-    def test_install_csi_driver_config_named_after_driver(self):
-        Path(self.cdc_manifest).write_text(CDC_MANIFEST.replace("driverName: ", "driverName: other."))
-        with self.assertRaisesRegex(ValueError, "must be named after its spec.driverName"):
-            self.cmds(storage.install, self.config(csiDriverConfig=self.cdc_manifest))
+    def test_install_csi_driver_needs_driver_name(self):
+        with self.assertRaisesRegex(ValueError, "must be a CsiDriver with a driverName"):
+            self.cmds(storage.install, self.config(csiDriver=self.evc_manifest))
         self.assertEqual(self.run_cmds, [])
 
-    def test_install_csi_driver_config_wrong_kind(self):
-        with self.assertRaisesRegex(ValueError, "must be a CSIDriverConfig"):
-            self.cmds(storage.install, self.config(csiDriverConfig=self.sc_manifest))
+    def test_install_class_named_in_config(self):
+        Path(self.evc_manifest).write_text(EVC_MANIFEST.replace("${EXTERNAL_VOLUME_CLASS}", "other"))
+        with self.assertRaisesRegex(ValueError, "externalVolumeClass .* must be named evc"):
+            self.cmds(storage.install, self.config())
+        self.assertEqual(self.ate_cmds, [])
 
     def test_install_invalid_placeholder(self):
-        Path(self.sc_manifest).write_text(SC_MANIFEST + "  cost: $5\n")
-        with self.assertRaisesRegex(ValueError, "storage: .*sc.yaml: Invalid placeholder.*literal \\$ as \\$\\$"):
+        Path(self.evc_manifest).write_text(EVC_MANIFEST + "  cost: $5\n")
+        with self.assertRaisesRegex(ValueError, "storage: .*evc.yaml: Invalid placeholder.*literal \\$ as \\$\\$"):
             self.cmds(storage.install, self.config())
 
-    def test_install_storage_class_needs_its_environment(self):
+    def test_install_needs_its_environment(self):
         os.environ.pop("POOL")
         with self.assertRaisesRegex(ValueError, "needs POOL"):
             self.cmds(storage.install, self.config())
         self.apply.assert_not_called()
 
-    def test_install_without_manifest_uses_existing_class(self):
-        cmds = self.cmds(storage.install, {"storageClassName": "sc"}, storage_class=UNLABELED)
-        self.assertFalse(any(c[:3] in (["kubectl", "apply", "-f"], ["kubectl", "get", "storageclass"]) for c in cmds))
-        self.apply.assert_called_once()
+    def test_failed_create_keeps_the_earlier_record(self):
+        with self.assertRaisesRegex(RuntimeError, "creating external-volume-class evc: code = InvalidArgument"):
+            self.cmds(
+                storage.install, self.config(),
+                ate_errors={("--preview", "create", "external-volume-class"): "code = InvalidArgument"},
+            )
+        self.assertEqual(storage._created, CREATED[:1])
+        self.apply.assert_not_called()
+        self.cmds(storage.uninstall, self.config())
+        self.assertEqual(self.ate_cmds, [["delete", "csi-driver", "filestore", "--uid", "uid-filestore"]])
+        self.assertEqual(storage._created, [])
 
-    def test_install_pins_csi_controller_first(self):
+    def test_install_pins_csi_controller_before_creating(self):
         cmds = self.cmds(
             storage.install, self.config(csiController=CSI), deployment({"a": "b"}, [OTHER_TOLERATION])
         )
-        self.assertEqual([c[:3] for c in cmds[:5]], [
-            ["kubectl", "get", "storageclass"],
+        self.assertEqual([c[:3] for c in cmds[:4]], [
+            ["kubectl", "get", "csidriver"],
             ["kubectl", "get", "deployment"],
             ["kubectl", "patch", "deployment"],
             ["kubectl", "rollout", "status"],
-            ["kubectl", "apply", "-f"],
         ])
         record = json.dumps({"nodeSelector": None, "addedToleration": True})
         self.assertEqual(
@@ -442,16 +465,20 @@ class StorageTest(unittest.TestCase):
                 self.assertEqual(cmds[2][:3], ["kubectl", "rollout", "status"])
 
     def test_uninstall(self):
-        cmds = self.cmds(storage.uninstall, self.config(csiController=CSI), WE_PINNED, LABELED)
+        storage._created.extend(CREATED)
+        cmds = self.cmds(storage.uninstall, self.config(csiController=CSI), WE_PINNED)
         self.delete.assert_called_once_with(["glutton-storage"])
+        # The class goes before the driver it uses.
+        self.assertEqual(self.ate_cmds, [
+            ["delete", "external-volume-class", "evc", "--uid", "uid-evc"],
+            ["delete", "csi-driver", "filestore", "--uid", "uid-filestore"],
+        ])
+        self.assertEqual(storage._created, [])
         self.assertEqual([c[:4] for c in cmds], [
-            ["kubectl", "get", "storageclass", "sc"],
-            ["kubectl", "delete", "storageclass", "sc"],
             ["kubectl", "get", "deployment", "gcp-filestore-csi-controller"],
             ["kubectl", "patch", "deployment", "gcp-filestore-csi-controller"],
             ["kubectl", "rollout", "status", "deployment/gcp-filestore-csi-controller"],
         ])
-        self.assertIn("--ignore-not-found", cmds[1])
         self.assertEqual(
             self.patch(cmds),
             [
@@ -461,29 +488,44 @@ class StorageTest(unittest.TestCase):
             ],
         )
 
-    def test_uninstall_csi_driver_config(self):
-        # By label, so it needs no environment to render the name.
-        cmds = self.cmds(storage.uninstall, self.config(csiDriverConfig=self.cdc_manifest), storage_class=LABELED)
-        self.assertEqual(cmds[-1], [
-            "kubectl", "delete", storage.CSI_DRIVER_CONFIGS, "-l", "benchmarking.ate.dev/workload=storage",
-            "--ignore-not-found",
-        ])
+    def test_uninstall_deletes_only_what_install_created(self):
+        # As after an install that refused an existing CsiDriver, or with no
+        # manifests. It needs no environment either.
+        os.environ.pop("POOL")
+        self.assertEqual(self.cmds(storage.uninstall, self.config()), [])
+        self.delete.assert_called_once_with(["glutton-storage"])
+        self.assertEqual(self.ate_cmds, [])
 
-    def test_uninstall_csi_driver_config_without_crd(self):
-        for err, raises in ((NO_CRD, False), ("error: Unauthorized", True)):
+    def test_uninstall_already_deleted(self):
+        # Deleted, or replaced by an object with another UID.
+        for err in (NOT_FOUND, "rpc error: code = Aborted desc = CsiDriver filestore does not have uid u"):
             with self.subTest(err=err):
-                config = self.config(csiDriverConfig=self.cdc_manifest)
-                if raises:
-                    with self.assertRaisesRegex(RuntimeError, "Unauthorized"):
-                        self.cmds(storage.uninstall, config, cdc_delete_err=err)
-                else:
-                    self.cmds(storage.uninstall, config, cdc_delete_err=err)
+                storage._created[:] = CREATED
+                self.cmds(storage.uninstall, self.config(), ate_errors={("delete",): err})
+                self.assertEqual(len(self.ate_cmds), 2)
+                self.assertEqual(storage._created, [])
 
-    def test_uninstall_keeps_csi_driver_config_when_substrate_fails(self):
+    def test_uninstall_delete_error_keeps_the_record(self):
+        storage._created.extend(CREATED)
+        with self.assertRaisesRegex(RuntimeError, "deleting csi-driver filestore: code = FailedPrecondition"):
+            self.cmds(
+                storage.uninstall, self.config(), ate_errors={("delete", "csi-driver"): "code = FailedPrecondition"}
+            )
+        self.assertEqual(storage._created, CREATED[:1])
+
+    def test_uninstall_unpins_but_keeps_created_when_substrate_fails(self):
+        # Volumes of actors that weren't deleted may still need the driver.
+        storage._created.extend(CREATED)
         self.delete.side_effect = RuntimeError("code = Unavailable")
         with self.assertRaisesRegex(RuntimeError, "Unavailable"):
-            self.cmds(storage.uninstall, self.config(csiDriverConfig=self.cdc_manifest), storage_class=LABELED)
-        self.assertEqual(self.run_cmds, [])
+            self.cmds(storage.uninstall, self.config(csiController=CSI), WE_PINNED)
+        self.assertEqual(self.ate_cmds, [])
+        self.assertEqual(storage._created, CREATED)
+        self.assertEqual([c[:3] for c in self.run_cmds], [
+            ["kubectl", "get", "deployment"],
+            ["kubectl", "patch", "deployment"],
+            ["kubectl", "rollout", "status"],
+        ])
 
     def test_uninstall_restores_replaced_selector(self):
         pinned = deployment(
@@ -501,36 +543,11 @@ class StorageTest(unittest.TestCase):
 
     def test_uninstall_leaves_unrecorded_pin(self):
         cmds = self.cmds(storage.uninstall, self.config(csiController=CSI), PINNED)
-        self.assertEqual([c[:3] for c in cmds], [["kubectl", "get", "storageclass"], ["kubectl", "get", "deployment"]])
-
-    def test_uninstall_leaves_unlabeled_class(self):
-        cmds = self.cmds(storage.uninstall, self.config(), storage_class=UNLABELED)
-        self.assertEqual([c[:3] for c in cmds], [["kubectl", "get", "storageclass"]])
+        self.assertEqual([c[:3] for c in cmds], [["kubectl", "get", "deployment"]])
 
     def test_uninstall_without_csi_deployment(self):
         cmds = self.cmds(storage.uninstall, self.config(csiController=CSI))
-        self.assertEqual([c[:3] for c in cmds], [
-            ["kubectl", "get", "storageclass"],
-            ["kubectl", "get", "deployment"],
-        ])
-
-    def test_uninstall_unpins_but_keeps_class_when_substrate_fails(self):
-        # Volumes of actors that weren't deleted may still need the class.
-        self.delete.side_effect = RuntimeError("code = Unavailable")
-        with self.assertRaisesRegex(RuntimeError, "Unavailable"):
-            self.cmds(storage.uninstall, self.config(csiController=CSI), WE_PINNED, LABELED)
-        cmds = [c[:3] for c in self.run_cmds]
-        self.assertEqual(cmds, [
-            ["kubectl", "get", "deployment"],
-            ["kubectl", "patch", "deployment"],
-            ["kubectl", "rollout", "status"],
-        ])
-
-    def test_uninstall_keeps_class_it_did_not_apply(self):
-        # And it needs no environment, so it works when install failed early.
-        os.environ.pop("POOL")
-        self.assertEqual(self.cmds(storage.uninstall, {"storageClassName": "sc"}, storage_class=LABELED), [])
-        self.delete.assert_called_once_with(["glutton-storage"])
+        self.assertEqual([c[:3] for c in cmds], [["kubectl", "get", "deployment"]])
 
     def sweep(self, *listed, **kw):
         """Run sweep with listed as every Deployment, (namespace, name,
@@ -541,43 +558,43 @@ class StorageTest(unittest.TestCase):
 
     def test_sweep(self):
         self.names.return_value = ["glutton", "glutton-storage"]
+        storage._created.extend(CREATED)
         cmds = self.sweep(("default", "web", deployment({}, [])), ("kube-system", "csi", WE_PINNED))
         self.delete.assert_called_once_with(["glutton-storage"])
+        self.assertEqual([c[1:3] for c in self.ate_cmds], [["external-volume-class", "evc"], ["csi-driver", "filestore"]])
         self.assertEqual([c[:4] for c in cmds], [
-            ["kubectl", "delete", "storageclass", "-l"],
-            ["kubectl", "delete", storage.CSI_DRIVER_CONFIGS, "-l"],
             ["kubectl", "get", "deployments", "--all-namespaces"],
             ["kubectl", "get", "deployment", "csi"],
             ["kubectl", "patch", "deployment", "csi"],
             ["kubectl", "rollout", "status", "deployment/csi"],
         ])
-        self.assertEqual(cmds[0][4:], ["benchmarking.ate.dev/workload=storage", "--ignore-not-found"])
-        self.assertEqual(cmds[1][4:], ["benchmarking.ate.dev/workload=storage", "--ignore-not-found"])
-        self.assertIn("--namespace=kube-system", cmds[3])
+        self.assertIn("--namespace=kube-system", cmds[1])
 
     def test_sweep_clean_cluster(self):
         # names() is empty when ate-api-server isn't installed. An operator's
         # pin has no PIN_ANNOTATION, so it stays.
-        # Without substrate the CSIDriverConfig CRD is missing too.
-        cmds = self.sweep(("kube-system", "csi", PINNED), cdc_delete_err=NO_CRD)
+        cmds = self.sweep(("kube-system", "csi", PINNED))
         self.delete.assert_not_called()
-        self.assertEqual([c[:3] for c in cmds], [
-            ["kubectl", "delete", "storageclass"],
-            ["kubectl", "delete", storage.CSI_DRIVER_CONFIGS],
-            ["kubectl", "get", "deployments"],
-        ])
+        self.assertEqual(self.ate_cmds, [])
+        self.assertEqual([c[:3] for c in cmds], [["kubectl", "get", "deployments"]])
 
-    def test_sweep_raises_other_csi_driver_config_errors(self):
-        with self.assertRaisesRegex(RuntimeError, "deleting CSIDriverConfigs: error: Unauthorized"):
-            self.sweep(cdc_delete_err="error: Unauthorized")
-        # The pins are still reverted.
-        self.assertEqual(self.run_cmds[-1][:3], ["kubectl", "get", "deployments"])
+    def test_sweep_after_substrate_is_deleted(self):
+        # As in the sweep before the next test, after an uninstall and its
+        # retry failed. The objects went with Substrate's database.
+        storage._created.extend(CREATED)
+        self.api_server.return_value = False
+        self.sweep()
+        self.assertEqual(self.ate_cmds, [])
+        self.assertEqual(storage._created, [])
 
-    def test_sweep_unpins_but_keeps_classes_when_substrate_fails(self):
+    def test_sweep_unpins_but_keeps_created_when_substrate_fails(self):
         self.names.return_value = ["glutton-storage"]
+        storage._created.extend(CREATED)
         self.delete.side_effect = RuntimeError("code = Unavailable")
         with self.assertRaisesRegex(RuntimeError, "Unavailable"):
             self.sweep(("kube-system", "csi", WE_PINNED))
+        self.assertEqual(self.ate_cmds, [])
+        self.assertEqual(storage._created, CREATED)
         self.assertEqual([c[:3] for c in self.run_cmds], [
             ["kubectl", "get", "deployments"],
             ["kubectl", "get", "deployment"],
