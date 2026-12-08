@@ -127,9 +127,8 @@ var withPlaceholder = []string{
 //     (default-deny), 403 or 500 for a URI naming a provider this gateway
 //     does not serve — over HTTPS and plain HTTP alike.
 //   - token exchange: a fetch of the sts origin echoes the access token its
-//     /token issued for this actor's JWT, over HTTPS and plain HTTP. A
-//     dataplane without token exchange denies it with 403. ateapi rejects a
-//     policy with a reserved additional_parameters key.
+//     /token issued for this actor's JWT, over HTTPS and plain HTTP. ateapi
+//     rejects a policy with a reserved additional_parameters key.
 //
 // The echo and sts origins run in the cluster, so the gateway has to trust
 // the service-DNS signer their certificates come from, for HTTPS and for
@@ -210,16 +209,6 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 	for _, scheme := range []string{"https", "http"} {
 		t.Run("token exchange/"+scheme, func(t *testing.T) {
 			origin := scheme + "://" + stsHost + "/echoheaders"
-			if !e2e.CurrentAtenetDataplane().InjectsExchangedTokens() {
-				got := probeFetch(t, ctx, rc, id, origin, withExchangePlaceholder)
-				if got.Status != "403" {
-					t.Errorf("fetch of %s returned status %q (error %q), want 403 from a dataplane without token exchange", origin, got.Status, got.Error)
-				}
-				if strings.Contains(got.Body, "exchanged.") || strings.Contains(got.Body, stsHost) {
-					t.Errorf("403 body %q leaked token or token_url", got.Body)
-				}
-				return
-			}
 			echoed := assertEchoedHeaders(t, "token exchange fetch", fetchEcho(t, ctx, rc, id, origin, withExchangePlaceholder))
 			wantPrefix := wantExchangedTokenPrefix(actor.GetMetadata())
 			got := echoed[exchangedTokenHeader]
@@ -238,35 +227,33 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 		})
 	}
 
-	if e2e.CurrentAtenetDataplane().InjectsExchangedTokens() {
-		t.Run("token exchange/decoupled and cross-actor isolation", func(t *testing.T) {
-			const otherID = "probe-credinject-2"
-			echoHosts := []string{echoHost, echoHost + ".cluster.local"}
-			otherHTTPS, otherHTTP := e2e.EgressAllowHTTPS(echoHosts...), e2e.EgressAllowHTTP(echoHosts...)
-			otherEffect := &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{tokenExchangeInjection("https://" + stsHost + "/token")}}
-			otherHTTPS.Https.Effects = otherEffect
-			otherHTTP.Http.Effects = otherEffect
-			// No rule allows stsHost: token_url does not require a matching https rule.
-			createAndResumeActorWithRules(t, ctx, clients, otherID, []*ateapi.EgressRule{otherHTTPS, otherHTTP})
-			waitForActorState(t, ctx, clients, otherID, ateapi.ActorState_ACTOR_STATE_RUNNING)
-			otherActor, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{
-				Actor: &ateapi.ObjectRef{Atespace: probeNamespace, Name: otherID},
-			})
-			if err != nil {
-				t.Fatalf("GetActor %q: %v", otherID, err)
-			}
-			echoed := assertEchoedHeaders(t, "decoupled token exchange fetch",
-				fetchEcho(t, ctx, rc, otherID, "https://"+echoHost+"/echoheaders", withExchangePlaceholder))
-			got := echoed[exchangedTokenHeader]
-			wantPrefix := wantExchangedTokenPrefix(otherActor.GetMetadata())
-			if !strings.HasPrefix(got, wantPrefix) {
-				t.Errorf("upstream received %s %q, want prefix %q", exchangedTokenHeader, got, wantPrefix)
-			}
-			if firstExchangedToken != "" && got == firstExchangedToken {
-				t.Errorf("second actor received first actor's cached token %q", got)
-			}
+	t.Run("token exchange/decoupled and cross-actor isolation", func(t *testing.T) {
+		const otherID = "probe-credinject-2"
+		echoHosts := []string{echoHost, echoHost + ".cluster.local"}
+		otherHTTPS, otherHTTP := e2e.EgressAllowHTTPS(echoHosts...), e2e.EgressAllowHTTP(echoHosts...)
+		otherEffect := &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{tokenExchangeInjection("https://" + stsHost + "/token")}}
+		otherHTTPS.Https.Effects = otherEffect
+		otherHTTP.Http.Effects = otherEffect
+		// No rule allows stsHost: token_url does not require a matching https rule.
+		createAndResumeActorWithRules(t, ctx, clients, otherID, []*ateapi.EgressRule{otherHTTPS, otherHTTP})
+		waitForActorState(t, ctx, clients, otherID, ateapi.ActorState_ACTOR_STATE_RUNNING)
+		otherActor, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{
+			Actor: &ateapi.ObjectRef{Atespace: probeNamespace, Name: otherID},
 		})
-	}
+		if err != nil {
+			t.Fatalf("GetActor %q: %v", otherID, err)
+		}
+		echoed := assertEchoedHeaders(t, "decoupled token exchange fetch",
+			fetchEcho(t, ctx, rc, otherID, "https://"+echoHost+"/echoheaders", withExchangePlaceholder))
+		got := echoed[exchangedTokenHeader]
+		wantPrefix := wantExchangedTokenPrefix(otherActor.GetMetadata())
+		if !strings.HasPrefix(got, wantPrefix) {
+			t.Errorf("upstream received %s %q, want prefix %q", exchangedTokenHeader, got, wantPrefix)
+		}
+		if firstExchangedToken != "" && got == firstExchangedToken {
+			t.Errorf("second actor received first actor's cached token %q", got)
+		}
+	})
 
 	t.Run("token exchange with a reserved additional parameter", func(t *testing.T) {
 		inj := tokenExchangeInjection("https://" + stsHost + "/token")
@@ -322,13 +309,13 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 		name:         "token exchange invalid_request",
 		host:         tokenBadRequestHost,
 		params:       withExchangePlaceholder,
-		wantStatuses: []string{"403", "500"},
+		wantStatuses: []string{"500"},
 		forbidInBody: "bad exchange",
 	}, {
 		name:         "token exchange unavailable",
 		host:         tokenUnavailableHost,
 		params:       withExchangePlaceholder,
-		wantStatuses: []string{"403", "503"},
+		wantStatuses: []string{"503"},
 		forbidInBody: "sts overloaded",
 	}}
 	for _, tt := range tests {
@@ -340,16 +327,8 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 				if got.Error != "" {
 					t.Fatalf("fetch of %s failed at the transport (%s), want an HTTP denial %v from the gateway", origin, got.Error, tt.wantStatuses)
 				}
-				wantStatuses := tt.wantStatuses
-				if tt.forbidInBody != "" && e2e.CurrentAtenetDataplane().InjectsExchangedTokens() {
-					// On Envoy, assert the exact mapped code (last entry) and uniform body.
-					wantStatuses = tt.wantStatuses[len(tt.wantStatuses)-1:]
-					if got.Body != "egress denied" {
-						t.Errorf("fetch of %s body = %q, want %q", origin, got.Body, "egress denied")
-					}
-				}
-				if !slices.Contains(wantStatuses, got.Status) {
-					t.Errorf("fetch of %s returned status %s, want one of %v", origin, got.Status, wantStatuses)
+				if !slices.Contains(tt.wantStatuses, got.Status) {
+					t.Errorf("fetch of %s returned status %s, want one of %v", origin, got.Status, tt.wantStatuses)
 				}
 				if tt.forbidInBody != "" && (strings.Contains(got.Body, tt.forbidInBody) || strings.Contains(got.Body, stsHost)) {
 					t.Errorf("fetch of %s body %q leaked STS detail", origin, got.Body)
