@@ -120,9 +120,12 @@ def install(config: dict[str, Any]) -> None:
     manifests = []
     if path := config.get("csiDriver"):
         driver = yaml.safe_load(_substitute(path, env))
-        driver_name = driver.get("driverName")
-        if not isinstance(driver_name, str):
+        if not isinstance(driver, dict) or not isinstance(driver.get("driverName"), str):
             raise ValueError(f"storage: csiDriver {path} must be a CsiDriver with a driverName")
+        driver_meta = driver.get("metadata")
+        if not isinstance(driver_meta, dict) or not isinstance(driver_meta.get("name"), str):
+            raise ValueError(f"storage: csiDriver {path} must have metadata.name")
+        driver_name = driver["driverName"]
         # Without a Kubernetes CSIDriver the driver isn't installed, and the
         # first resume would fail.
         if not run(
@@ -134,7 +137,7 @@ def install(config: dict[str, Any]) -> None:
         manifests.append(("csi-driver", driver))
     if path := config.get("externalVolumeClass"):
         volume_class = yaml.safe_load(_substitute(path, env))
-        if volume_class.get("metadata", {}).get("name") != class_name:
+        if not isinstance(volume_class, dict) or (volume_class.get("metadata") or {}).get("name") != class_name:
             raise ValueError(f"storage: externalVolumeClass {path} must be named {class_name}")
         manifests.append(("external-volume-class", volume_class))
     for resource, manifest in manifests:
@@ -191,8 +194,7 @@ def sweep() -> None:
     As in uninstall, a failed template delete keeps the CsiDriver and
     ExternalVolumeClass but not the pins."""
     try:
-        if TEMPLATE in actortemplates.names():
-            actortemplates.delete([TEMPLATE])
+        actortemplates.delete([TEMPLATE])
         _delete_created()
     finally:
         # kubectl can't select by annotation.
@@ -327,6 +329,10 @@ def _pin_csi_controller(namespace: str, name: str) -> None:
                 "--type=json", "-p", json.dumps(patch),
             ]
         )
+    else:
+        # Already pinned (by an operator or after a failed unpin); restart
+        # anyway so the controller picks up fresh Substrate CAs.
+        run(["kubectl", "rollout", "restart", f"deployment/{name}", f"--namespace={namespace}"])
     _wait_rollout(namespace, name)
 
 

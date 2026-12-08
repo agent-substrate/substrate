@@ -213,7 +213,6 @@ class StorageTest(unittest.TestCase):
         self.enterContext(mock.patch.object(storage, "_created", []))
         self.apply = self.enterContext(mock.patch("actortemplates.apply"))
         self.delete = self.enterContext(mock.patch("actortemplates.delete"))
-        self.names = self.enterContext(mock.patch("actortemplates.names", return_value=[]))
         self.api_server = self.enterContext(mock.patch("actortemplates.api_server_installed", return_value=True))
 
     def config(self, **kw):
@@ -457,12 +456,14 @@ class StorageTest(unittest.TestCase):
 
     def test_install_csi_controller_already_pinned(self):
         # By an operator, or by a run whose uninstall failed. Either way the
-        # annotation, or its absence, stays.
+        # annotation, or its absence, stays, and the controller still restarts
+        # to pick up fresh Substrate CAs.
         for d in (PINNED, WE_PINNED):
             with self.subTest(d=d):
                 cmds = self.cmds(storage.install, self.config(csiController=CSI), d)
                 self.assertFalse(any(c[:2] == ["kubectl", "patch"] for c in cmds))
-                self.assertEqual(cmds[2][:3], ["kubectl", "rollout", "status"])
+                self.assertEqual(cmds[2][:3], ["kubectl", "rollout", "restart"])
+                self.assertEqual(cmds[3][:3], ["kubectl", "rollout", "status"])
 
     def test_uninstall(self):
         storage._created.extend(CREATED)
@@ -557,7 +558,6 @@ class StorageTest(unittest.TestCase):
         return self.cmds(lambda _: storage.sweep(), None, items[-1] if items else None, deployments=items, **kw)
 
     def test_sweep(self):
-        self.names.return_value = ["glutton", "glutton-storage"]
         storage._created.extend(CREATED)
         cmds = self.sweep(("default", "web", deployment({}, [])), ("kube-system", "csi", WE_PINNED))
         self.delete.assert_called_once_with(["glutton-storage"])
@@ -571,10 +571,11 @@ class StorageTest(unittest.TestCase):
         self.assertIn("--namespace=kube-system", cmds[1])
 
     def test_sweep_clean_cluster(self):
-        # names() is empty when ate-api-server isn't installed. An operator's
-        # pin has no PIN_ANNOTATION, so it stays.
+        # actortemplates.delete is always called so orphan actors are removed
+        # even if the template is already gone (and it is a no-op without
+        # ate-api-server). An operator's pin has no PIN_ANNOTATION, so it stays.
         cmds = self.sweep(("kube-system", "csi", PINNED))
-        self.delete.assert_not_called()
+        self.delete.assert_called_once_with(["glutton-storage"])
         self.assertEqual(self.ate_cmds, [])
         self.assertEqual([c[:3] for c in cmds], [["kubectl", "get", "deployments"]])
 
@@ -588,7 +589,6 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(storage._created, [])
 
     def test_sweep_unpins_but_keeps_created_when_substrate_fails(self):
-        self.names.return_value = ["glutton-storage"]
         storage._created.extend(CREATED)
         self.delete.side_effect = RuntimeError("code = Unavailable")
         with self.assertRaisesRegex(RuntimeError, "Unavailable"):
