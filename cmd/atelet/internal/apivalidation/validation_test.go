@@ -1084,11 +1084,24 @@ func TestValidateSetWorkerSandboxRuntimesRequest(t *testing.T) {
 		}
 		return withClass(c)
 	}
+	withCapabilities := func(caps *ateletpb.WorkerCapabilities) *ateletpb.SetWorkerSandboxRuntimesRequest {
+		c := testClass()
+		c.DeclaredCapabilities = caps
+		return withClass(c)
+	}
+	capabilityTokens := func(n int) []string {
+		out := make([]string, n)
+		for i := range n {
+			out[i] = fmt.Sprintf("cap-%d-v1", i)
+		}
+		return out
+	}
 	classesPath := field.NewPath("sandbox_classes")
 	classPath := classesPath.Index(0)
 	defaultRuntimePath := classPath.Child("default_runtime")
 	defaultVersionPath := defaultRuntimePath.Child("version")
 	restorablePath := classPath.Child("restorable_runtimes")
+	capabilitiesPath := classPath.Child("declared_capabilities", "supported")
 
 	tests := []struct {
 		name string
@@ -1227,6 +1240,21 @@ func TestValidateSetWorkerSandboxRuntimesRequest(t *testing.T) {
 		name: "too many restorable_runtimes",
 		obj:  withRestorable(sandboxCompats(33, testCompat)...),
 		want: field.ErrorList{field.TooMany(restorablePath, 33, 32).WithOrigin("maxItems")},
+	}, {
+		name: "declared_capabilities at the bound",
+		obj:  withCapabilities(&ateletpb.WorkerCapabilities{Supported: capabilityTokens(64)}),
+	}, {
+		name: "too many declared_capabilities",
+		obj:  withCapabilities(&ateletpb.WorkerCapabilities{Supported: capabilityTokens(65)}),
+		want: field.ErrorList{field.TooMany(capabilitiesPath, 65, 64).WithOrigin("maxItems")},
+	}, {
+		name: "duplicate capability",
+		obj:  withCapabilities(&ateletpb.WorkerCapabilities{Supported: []string{"erofs-v1", "erofs-v1"}}),
+		want: field.ErrorList{field.Duplicate(capabilitiesPath.Index(1), nil)},
+	}, {
+		name: "invalid capability token",
+		obj:  withCapabilities(&ateletpb.WorkerCapabilities{Supported: []string{"Bad_Cap"}}),
+		want: field.ErrorList{field.Invalid(capabilitiesPath.Index(0), nil, "").WithOrigin("format=k8s-short-name")},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

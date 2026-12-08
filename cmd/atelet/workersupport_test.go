@@ -345,6 +345,26 @@ func TestSetWorkerSandboxRuntimes(t *testing.T) {
 		req:           &ateletpb.SetWorkerSandboxRuntimesRequest{Epoch: 3, SandboxClasses: reqClasses(reqCompat("d547"))},
 		wantForwarded: forwarded(wantCompat("d547")),
 	}, {
+		name: "forwards worker declared capabilities",
+		req: func() *ateletpb.SetWorkerSandboxRuntimesRequest {
+			classes := reqClasses()
+			classes[0].DeclaredCapabilities = &ateletpb.WorkerCapabilities{Supported: []string{"cap-a-v1", "cap-b-v2"}}
+			return &ateletpb.SetWorkerSandboxRuntimesRequest{Epoch: 3, SandboxClasses: classes}
+		}(),
+		wantForwarded: func() []*ateapi.SetWorkerSandboxRuntimesRequest {
+			want := forwarded()
+			want[0].GetSandboxClasses()[0].DeclaredCapabilities = &ateapi.WorkerCapabilities{Supported: []string{"cap-a-v1", "cap-b-v2"}}
+			return want
+		}(),
+	}, {
+		name: "collapses empty capabilities submessage to nil when forwarding",
+		req: func() *ateletpb.SetWorkerSandboxRuntimesRequest {
+			classes := reqClasses()
+			classes[0].DeclaredCapabilities = &ateletpb.WorkerCapabilities{}
+			return &ateletpb.SetWorkerSandboxRuntimesRequest{Epoch: 3, SandboxClasses: classes}
+		}(),
+		wantForwarded: forwarded(),
+	}, {
 		name:     "rejects missing sandbox classes without forwarding",
 		req:      &ateletpb.SetWorkerSandboxRuntimesRequest{Epoch: 3},
 		wantCode: codes.InvalidArgument,
