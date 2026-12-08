@@ -1334,7 +1334,7 @@ func TestCollectDuringStopIsNever500(t *testing.T) {
 			}
 		})
 	}
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	stopLoop(t, h)
 	close(stopped)
 	wg.Wait()
