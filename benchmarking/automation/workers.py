@@ -173,9 +173,9 @@ def install(test: dict[str, Any]) -> Config:
         _tune_fake_atelet(cfg)
     elif cfg.fake_atelet_env:
         raise RuntimeError("an isolate block needs substrate installed with --fake-data-plane")
+    sizing = f"resources={json.dumps(cfg.resources)}" if cfg.resources else f"memory={cfg.memory or 'unset'}"
     print(
-        f"Installing workers (count={cfg.count}, sandbox_class={cfg.sandbox_class}, "
-        f"memory={cfg.memory or 'unset'})...",
+        f"Installing workers (count={cfg.count}, sandbox_class={cfg.sandbox_class}, {sizing})...",
         flush=True,
     )
     # ko resolves the ko:// worker image before kubectl sees it.
