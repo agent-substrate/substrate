@@ -22,6 +22,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/known/structpb"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 
@@ -44,9 +45,14 @@ func withUnknown[M proto.Message](m M, num protowire.Number) M {
 }
 
 func TestFindUnknownFields(t *testing.T) {
+	skipStatus := func(fd protoreflect.FieldDescriptor) bool {
+		return fd.Name() == "status"
+	}
+
 	tests := []struct {
 		name string
 		in   func() proto.Message
+		skip func(protoreflect.FieldDescriptor) bool
 		want field.ErrorList
 	}{
 		{
@@ -142,23 +148,57 @@ func TestFindUnknownFields(t *testing.T) {
 			},
 			want: nil,
 		},
+		{
+			name: "skipped field and its nested messages are ignored",
+			in: func() proto.Message {
+				return &ateapi.UpdateActorRequest{
+					Actor: &ateapi.Actor{
+						Status: withUnknown(&ateapi.ActorStatus{
+							WorkerAssignment: withUnknown(&ateapi.WorkerAssignment{}, 9998),
+							Snapshots:        []*ateapi.Snapshot{withUnknown(&ateapi.Snapshot{}, 9997)},
+						}, 9999),
+					},
+				}
+			},
+			skip: skipStatus,
+			want: nil,
+		},
+		{
+			name: "skipping one field still reports unknown fields on parent and siblings",
+			in: func() proto.Message {
+				return &ateapi.UpdateActorRequest{
+					Actor: withUnknown(&ateapi.Actor{
+						WorkerSelector: withUnknown(&ateapi.Selector{MatchLabels: map[string]string{"tier": "paid"}}, 9997),
+						Status: &ateapi.ActorStatus{
+							WorkerAssignment: withUnknown(&ateapi.WorkerAssignment{}, 9998),
+						},
+					}, 9999),
+				}
+			},
+			skip: skipStatus,
+			want: field.ErrorList{
+				field.Invalid(field.NewPath("actor"), field.OmitValueType{}, ""),
+				field.Invalid(field.NewPath("actor", "worker_selector"), field.OmitValueType{}, ""),
+			},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := findUnknownFields(tt.in())
+			got := findUnknownFields(tt.in(), tt.skip)
 			field.ErrorMatcher{}.ByType().ByField().ByOrigin().Test(t, tt.want, got)
 		})
 	}
 }
 
-func TestRejectUnknownFieldsUnaryInterceptor(t *testing.T) {
+func TestNewRejectUnknownFieldsUnaryInterceptor(t *testing.T) {
 	info := &grpc.UnaryServerInfo{FullMethod: "/test/Method"}
 	handler := func(ctx context.Context, req any) (any, error) {
 		return "handled", nil
 	}
+	strict := NewRejectUnknownFieldsUnaryInterceptor(nil)
 
 	t.Run("clean request reaches the handler", func(t *testing.T) {
-		resp, err := RejectUnknownFieldsUnaryInterceptor(context.Background(),
+		resp, err := strict(context.Background(),
 			&ateapi.CreateActorRequest{Actor: &ateapi.Actor{ActorTemplate: &ateapi.ObjectRef{Name: "tmpl1"}}}, info, handler)
 		if err != nil {
 			t.Fatalf("interceptor error = %v, want nil", err)
@@ -170,7 +210,7 @@ func TestRejectUnknownFieldsUnaryInterceptor(t *testing.T) {
 
 	t.Run("unknown field is rejected before the handler", func(t *testing.T) {
 		called := false
-		_, err := RejectUnknownFieldsUnaryInterceptor(context.Background(),
+		_, err := strict(context.Background(),
 			withUnknown(&ateapi.CreateActorRequest{}, 9999), info,
 			func(ctx context.Context, req any) (any, error) {
 				called = true
@@ -187,8 +227,31 @@ func TestRejectUnknownFieldsUnaryInterceptor(t *testing.T) {
 		}
 	})
 
+	t.Run("skipped field reaches the handler", func(t *testing.T) {
+		skipping := NewRejectUnknownFieldsUnaryInterceptor(func(fullMethod string, fd protoreflect.FieldDescriptor) bool {
+			return fullMethod == "/test/Update" && fd.Name() == "status"
+		})
+		req := &ateapi.UpdateActorRequest{
+			Actor: &ateapi.Actor{
+				Status: &ateapi.ActorStatus{
+					WorkerAssignment: withUnknown(&ateapi.WorkerAssignment{}, 9999),
+				},
+			},
+		}
+		resp, err := skipping(context.Background(), req, &grpc.UnaryServerInfo{FullMethod: "/test/Update"}, handler)
+		if err != nil {
+			t.Fatalf("interceptor error = %v, want nil", err)
+		}
+		if resp != "handled" {
+			t.Errorf("resp = %v, want %q", resp, "handled")
+		}
+		if _, err := skipping(context.Background(), req, info, handler); apierror.Code(err) != codes.InvalidArgument {
+			t.Errorf("non-matching method error = %v, want InvalidArgument", err)
+		}
+	})
+
 	t.Run("non-proto request passes through", func(t *testing.T) {
-		resp, err := RejectUnknownFieldsUnaryInterceptor(context.Background(), "not a proto", info, handler)
+		resp, err := strict(context.Background(), "not a proto", info, handler)
 		if err != nil {
 			t.Fatalf("interceptor error = %v, want nil", err)
 		}
