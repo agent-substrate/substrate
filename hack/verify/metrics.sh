@@ -88,9 +88,12 @@ EOF
   fi
 
   echo "Using the weaver ${WEAVER_VERSION} docker image."
+  # Weaver clones the dependency into $HOME/.weaver. The image's home belongs
+  # to its own weaver user, which another uid cannot write to.
   "${DOCKER}" run \
     --rm \
     --user "$(id -u):$(id -g)" \
+    --env HOME=/tmp \
     --volume "${ROOT}:/workspace:ro" \
     --workdir /workspace \
     "${WEAVER_IMAGE}" \
