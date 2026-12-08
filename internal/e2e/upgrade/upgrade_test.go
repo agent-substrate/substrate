@@ -21,10 +21,9 @@
 // workerImage edit is one ate-setup command. The suite stands in for the
 // actors' harness and suspends an actor as soon as its worker pod starts
 // terminating. It passes when no actor is CRASHED at any step and every actor
-// resumes on a new worker with its memory, or cold-boots at ROOTFS on the new
-// default runtime when the release retires the pre-upgrade SandboxConfig
-// version. Rollback reverses those steps but leaves the database schema and
-// system bundle at the new release.
+// resumes on a new worker with its memory, or cold-boots at ROOTFS when the
+// target SandboxConfig retires its snapshot runtime. Rollback reverses those
+// steps but leaves the database schema and system bundle at the new release.
 //
 // The suite upgrades the cluster it runs on, so it lives outside
 // internal/e2e/suites and the default e2e run leaves it out. The actors run on
@@ -65,6 +64,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -268,6 +268,7 @@ func TestRollingUpgrade(t *testing.T) {
 	resumeActor(ctx, t, api, router, running[0])
 
 	runStep(ctx, t, api, harness, actors, pool, phaseUpgrade, stepAPIServer)
+	preControllerTemplate := workerTemplate(ctx, t, k8s, pool)
 	templates := workerTemplates(ctx, t, k8s, pool)
 	runStep(ctx, t, api, harness, actors, pool, phaseUpgrade, stepController)
 	// A minor release may change the worker pod template, which rolls the
@@ -330,12 +331,32 @@ func TestRollingUpgrade(t *testing.T) {
 	// Roll back in reverse order. The database schema and system bundle stay
 	// at the new release, as the version skew policy requires.
 	router = newRouter(ctx, t)
-	resumeActor(ctx, t, api, router, running[0])
+	preRollbackAssignment := resumeActor(ctx, t, api, router, running[0]).GetStatus().GetWorkerAssignment()
+	preRollbackRuntime := preRollbackAssignment.GetSandboxRuntime()
+	preRollbackArch := runtimeAttribute(preRollbackRuntime, hardware.AttrArchitecture)
+	preRollbackBundleHash := runtimeAttribute(preRollbackRuntime, hardware.AttrSandboxBundleHash)
+	if preRollbackArch == "" || preRollbackBundleHash == "" {
+		t.Fatalf("pre-rollback sandbox runtime %v is missing %q or %q",
+			preRollbackRuntime, hardware.AttrArchitecture, hardware.AttrSandboxBundleHash)
+	}
+	preRollbackWorkerDefaultHash := workerDefaultBundleHash(ctx, t, api.get(), preRollbackAssignment.GetWorker())
+	preRollbackSandboxVersion, found := findSandboxVersion(afterConfig, preRollbackArch, preRollbackBundleHash, preRollbackWorkerDefaultHash)
+	if !found {
+		t.Fatalf("pre-rollback SandboxConfig %s has no enabled version matching %s bundle hash %q",
+			afterConfig.Name, preRollbackArch, preRollbackBundleHash)
+	}
 	runStep(ctx, t, api, harness, allActors, pool, phaseRollback, stepSandboxConfig)
+	rollbackConfig := poolSandboxConfig(ctx, t, api.get(), pool)
+	rollbackRetiresVersion := !sandboxConfigKeepsVersion(rollbackConfig, preRollbackSandboxVersion, preRollbackArch)
+	if rollbackRetiresVersion {
+		t.Logf("SandboxConfig %s retired version %s (%s) during rollback; expecting ROOTFS cold boots onto %s",
+			rollbackConfig.Name, preRollbackSandboxVersion.Name, preRollbackArch, rollbackConfig.Spec.DefaultVersion)
+	}
 	runStep(ctx, t, api, harness, allActors, pool, phaseRollback, stepAtenet)
 	templates = workerTemplates(ctx, t, k8s, pool)
 	runStep(ctx, t, api, harness, allActors, pool, phaseRollback, stepController)
 	rollbackControllerRolled := false
+	var rollbackControllerBundleHash string
 	waitForPoolRoll(ctx, t, api.get(), fixture.PoolNamespace, fixture.PoolName, newImage, time.Minute)
 	if got := workerTemplates(ctx, t, k8s, pool); got != templates {
 		if !allowControllerRoll {
@@ -346,7 +367,29 @@ func TestRollingUpgrade(t *testing.T) {
 		waitForState(ctx, t, api, running[0], ateapi.ActorState_ACTOR_STATE_SUSPENDED, stateTimeout)
 		assertNoneCrashed(ctx, t, api, allActors, phaseStep(phaseRollback, stepController))
 		router = newRouter(ctx, t)
-		resumeActor(ctx, t, api, router, running[0])
+		if rollbackRetiresVersion {
+			rollbackRuntime := waitForWorkersOffBundleHash(ctx, t, api.get(), pool, installed.workers, preRollbackBundleHash)
+			rollbackControllerBundleHash = runtimeAttribute(rollbackRuntime, hardware.AttrSandboxBundleHash)
+			assignment := resumeActor(ctx, t, api, router, running[0]).GetStatus().GetWorkerAssignment()
+			if got := runtimeAttribute(assignment.GetSandboxRuntime(), hardware.AttrSandboxBundleHash); got != rollbackControllerBundleHash {
+				t.Errorf("actor %q resumed under sandbox_bundle_hash %q, want %q", running[0].name, got, rollbackControllerBundleHash)
+			}
+			callCounter(ctx, t, router, running[0], "after rollback controller (ROOTFS cold boot)", true)
+		} else {
+			resumeActor(ctx, t, api, router, running[0])
+		}
+	}
+	rollbackControllerTemplate := workerTemplate(ctx, t, k8s, pool)
+	if !reflect.DeepEqual(preControllerTemplate, rollbackControllerTemplate) {
+		want, err := yaml.Marshal(preControllerTemplate)
+		if err != nil {
+			t.Fatalf("failed to marshal the worker pod template saved before the forward controller step: %v", err)
+		}
+		got, err := yaml.Marshal(rollbackControllerTemplate)
+		if err != nil {
+			t.Fatalf("failed to marshal the worker pod template restored by the rollback controller: %v", err)
+		}
+		t.Fatalf("rollback controller did not restore the worker pod template saved before the forward controller step\nwant:\n%s\ngot:\n%s", want, got)
 	}
 	runStep(ctx, t, api, harness, allActors, pool, phaseRollback, stepAPIServer)
 	ok = t.Run(phaseStep(phaseRollback, stepPoolRoll), func(t *testing.T) {
@@ -357,6 +400,11 @@ func TestRollingUpgrade(t *testing.T) {
 	})
 	if !ok {
 		t.FailNow()
+	}
+	var rollbackDefaultBundleHash string
+	if rollbackRetiresVersion {
+		rollbackRuntime := waitForWorkersOffBundleHash(ctx, t, api.get(), pool, installed.workers, preRollbackBundleHash)
+		rollbackDefaultBundleHash = runtimeAttribute(rollbackRuntime, hardware.AttrSandboxBundleHash)
 	}
 	runStep(ctx, t, api, harness, allActors, pool, phaseRollback, stepAtelet)
 	runStep(ctx, t, api, harness, allActors, pool, phaseRollback, stepPodcert)
@@ -384,7 +432,11 @@ func TestRollingUpgrade(t *testing.T) {
 	}
 	router = newRouter(ctx, t)
 	for _, a := range allActors {
-		verifyActor(ctx, t, api, router, k8s, a, installed.workerImage, "after rollback", false, false, "")
+		expectColdBoot := rollbackRetiresVersion
+		if a == running[0] && rollbackControllerBundleHash == rollbackDefaultBundleHash {
+			expectColdBoot = false
+		}
+		verifyActor(ctx, t, api, router, k8s, a, installed.workerImage, "after rollback", false, expectColdBoot, rollbackDefaultBundleHash)
 	}
 }
 
@@ -1326,4 +1378,13 @@ func workerTemplates(ctx context.Context, t *testing.T, k8s kubernetes.Interface
 	}
 	slices.Sort(hashes)
 	return strings.Join(slices.Compact(hashes), ",")
+}
+
+func workerTemplate(ctx context.Context, t *testing.T, k8s kubernetes.Interface, pool types.NamespacedName) corev1.PodTemplateSpec {
+	t.Helper()
+	deployment, err := k8s.AppsV1().Deployments(pool.Namespace).Get(ctx, pool.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("failed to get the worker Deployment of WorkerPool %s: %v", pool, err)
+	}
+	return *deployment.Spec.Template.DeepCopy()
 }
