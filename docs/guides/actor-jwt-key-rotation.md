@@ -78,7 +78,7 @@ POOL="--name actor-id-jwt-pool --secret-namespace ate-system"
 ## Changing the algorithm
 
 Follow the same steps and pass `--alg` to `add-jwt-key`, for example to move
-to RS256 for a relying party that doesn't accept ES256. Every relying party
+an ES256 or RS256 pool to ES384. ES256 and RS256 are insecure. Every relying party
 has to accept the new algorithm before step 4. During the overlap the
 discovery document's `id_token_signing_alg_values_supported` lists both.
 

@@ -44,7 +44,7 @@ type jwk struct {
 
 // JWKS returns the JWK set, as JSON, that publishes keys for signature
 // verification, sorted by key ID. Each key's algorithm must fit its type:
-// ES256 for a P-256 EC key, or RS256, RS384, or RS512 for an RSA key.
+// ES256 for a P-256 EC key, ES384 for a P-384 EC key, or RS256, RS384, or RS512 for an RSA key.
 func JWKS(keys []*VerificationKey) ([]byte, error) {
 	if len(keys) == 0 {
 		return nil, errors.New("no keys to publish")
@@ -83,20 +83,24 @@ func toJWK(key *VerificationKey) (jwk, error) {
 		j.N = base64.RawURLEncoding.EncodeToString(k.N.Bytes())
 		j.E = base64.RawURLEncoding.EncodeToString(big.NewInt(int64(k.E)).Bytes())
 	case *ecdsa.PublicKey:
+		var size int
 		switch k.Curve {
 		case elliptic.P256():
-			// Bytes returns 0x04 || x || y, with each coordinate padded to 32
-			// bytes, the fixed size of a P-256 coordinate.
-			point, err := k.Bytes()
-			if err != nil {
-				return jwk{}, err
-			}
-			j.KeyType, j.Curve = "EC", "P-256"
-			j.X = base64.RawURLEncoding.EncodeToString(point[1:33])
-			j.Y = base64.RawURLEncoding.EncodeToString(point[33:65])
+			j.Curve, size = "P-256", p256CoordSize
+		case elliptic.P384():
+			j.Curve, size = "P-384", p384CoordSize
 		default:
 			return jwk{}, errors.New("unsupported curve")
 		}
+		// Bytes returns 0x04 || x || y, with each coordinate padded to the
+		// curve's fixed coordinate size.
+		point, err := k.Bytes()
+		if err != nil {
+			return jwk{}, err
+		}
+		j.KeyType = "EC"
+		j.X = base64.RawURLEncoding.EncodeToString(point[1 : 1+size])
+		j.Y = base64.RawURLEncoding.EncodeToString(point[1+size:])
 	}
 	return j, nil
 }
@@ -104,7 +108,8 @@ func toJWK(key *VerificationKey) (jwk, error) {
 func algorithmFits(algorithm string, pub crypto.PublicKey) bool {
 	switch k := pub.(type) {
 	case *ecdsa.PublicKey:
-		return algorithm == "ES256" && k.Curve == elliptic.P256()
+		return (algorithm == "ES256" && k.Curve == elliptic.P256()) ||
+			(algorithm == "ES384" && k.Curve == elliptic.P384())
 	case *rsa.PublicKey:
 		return slices.Contains([]string{"RS256", "RS384", "RS512"}, algorithm)
 	default:

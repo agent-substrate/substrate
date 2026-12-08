@@ -228,6 +228,22 @@ func main() {
 		os.Exit(1)
 	}
 	postgresSignerController := signercontroller.New(clock.RealClock{}, postgressigner.NewImpl(*postgresClientNamespace, *postgresClientServiceAccount, postgresCAPool, pcrClient, additionalPostgresClients...), hasher, pcrClient, trustBundles)
+	for name, pool := range map[string]*localca.RefreshingPool{
+		"servicedns.podcert.ate.dev/identity":  serviceDNSCAPool,
+		"podidentity.podcert.ate.dev/identity": podIdentityCAPool,
+		"postgres.podcert.ate.dev/identity":    postgresCAPool,
+	} {
+		roots, err := pool.TrustAnchors()
+		if err != nil {
+			slog.ErrorContext(ctx, "Error reading CA pool", slog.String("signer", name), slog.Any("err", err))
+			os.Exit(1)
+		}
+		for _, root := range roots {
+			if localca.IsLegacyKey(root.PublicKey) {
+				slog.WarnContext(ctx, "CA uses an insecure key type; rotate to ECDSAP384", slog.String("signer", name), slog.String("subject", root.Subject.String()))
+			}
+		}
+	}
 	go postgresSignerController.Run(ctx, *workersPerSigner)
 	go pcrClient.Informer().Run(ctx.Done())
 	go serviceDNSSignerController.Run(ctx, *workersPerSigner)

@@ -69,8 +69,8 @@ func TestNewJWTPoolSecretWithFlagDefaults(t *testing.T) {
 		t.Fatalf("pool has %d authorities, want 1", len(pool.Authorities))
 	}
 	authority := pool.Authorities[0]
-	if authority.Algorithm != "ES256" {
-		t.Errorf("Algorithm = %q, want ES256", authority.Algorithm)
+	if authority.Algorithm != "ES384" {
+		t.Errorf("Algorithm = %q, want ES384", authority.Algorithm)
 	}
 	thumbprint, err := localjwtauthority.Thumbprint(authority.SigningKey.Public())
 	if err != nil {

@@ -304,7 +304,7 @@ demos, the [benchmarks](benchmarking.md#settings), and the
 
 | Key                                          | Environment variable                            | Flag                                               | Default               | Applies to                               |
 |----------------------------------------------|-------------------------------------------------|----------------------------------------------------|-----------------------|------------------------------------------|
-| `actorJWT.algorithm`                         | `ACTOR_JWT_ALGORITHM`                           | `--actor-jwt-algorithm`                            | `ES256`               | (global)                                 |
+| `actorJWT.algorithm`                         | `ACTOR_JWT_ALGORITHM`                           | `--actor-jwt-algorithm`                            | `ES384`               | (global)                                 |
 | `actorJWT.issuer`                            | `ACTOR_JWT_ISSUER`                              | `--actor-jwt-issuer`                               | —                     | (global)                                 |
 | `ateapi.authz.bootstrapOwners`               | `ATE_API_AUTHZ_BOOTSTRAP_OWNERS`                | `--ateapi-authz-bootstrap-owners`                  | `system:serviceaccount:<namespace>:ate-client` | (global)                                 |
 | `ateapi.authz.egressGatewayExtraSPIFFEIDs`   | `ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS`           | `--egress-gateway-extra-spiffe-ids`                | —                     | (global)                                 |

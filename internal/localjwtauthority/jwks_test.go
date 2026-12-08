@@ -134,7 +134,8 @@ func TestJWKSRejects(t *testing.T) {
 		"ES256 with RSA key":   {{KeyID: "k", Algorithm: "ES256", PublicKey: rsaKey}},
 		"RS256 with EC key":    {{KeyID: "k", Algorithm: "RS256", PublicKey: ecKey}},
 		"HMAC algorithm":       {{KeyID: "k", Algorithm: "HS256", PublicKey: rsaKey}},
-		"P-384 key":            {{KeyID: "k", Algorithm: "ES256", PublicKey: &p384.PublicKey}},
+		"ES256 with P-384 key": {{KeyID: "k", Algorithm: "ES256", PublicKey: &p384.PublicKey}},
+		"ES384 with P-256 key": {{KeyID: "k", Algorithm: "ES384", PublicKey: ecKey}},
 		"unsupported key type": {{KeyID: "k", Algorithm: "EdDSA", PublicKey: edKey}},
 	}
 	for name, keys := range tests {
@@ -145,12 +146,12 @@ func TestJWKSRejects(t *testing.T) {
 }
 
 func TestToJWKRejectsOtherCurves(t *testing.T) {
-	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	p521, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if j, err := toJWK(&VerificationKey{KeyID: "k", Algorithm: "ES384", PublicKey: &p384.PublicKey}); err == nil {
-		t.Errorf("toJWK(P-384 key) = %+v, want error", j)
+	if j, err := toJWK(&VerificationKey{KeyID: "k", Algorithm: "ES512", PublicKey: &p521.PublicKey}); err == nil {
+		t.Errorf("toJWK(P-521 key) = %+v, want error", j)
 	}
 }
 

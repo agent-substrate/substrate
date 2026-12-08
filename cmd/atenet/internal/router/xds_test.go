@@ -882,6 +882,9 @@ func TestUpstreamTransportSocket_DeliversCertsOverSds(t *testing.T) {
 	}
 	common := utc.GetCommonTlsContext()
 
+	if got := common.GetTlsParams().GetTlsMaximumProtocolVersion(); got != tlsv3.TlsParameters_TLSv1_3 {
+		t.Errorf("TlsMaximumProtocolVersion = %v, want TLSv1_3", got)
+	}
 	if got := common.GetTlsCertificates(); len(got) != 0 {
 		t.Errorf("Expected no inline TlsCertificates, got %d", len(got))
 	}

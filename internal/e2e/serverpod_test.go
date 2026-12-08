@@ -357,8 +357,8 @@ func TestServiceDNSTLS(t *testing.T) {
 		t.Fatalf("added volume = %+v, want a podCertificate projection", pod.Spec.Volumes[1])
 	}
 	cert := projected.Sources[0].PodCertificate
-	if cert.SignerName != "servicedns.podcert.ate.dev/identity" || cert.KeyType != "ECDSAP256" || cert.CredentialBundlePath != "credential-bundle.pem" {
-		t.Errorf("podCertificate = %+v, want an ECDSAP256 service-DNS credential bundle", cert)
+	if cert.SignerName != "servicedns.podcert.ate.dev/identity" || cert.KeyType != "ECDSAP384" || cert.CredentialBundlePath != "credential-bundle.pem" {
+		t.Errorf("podCertificate = %+v, want an ECDSAP384 service-DNS credential bundle", cert)
 	}
 	mount := container.VolumeMounts[1]
 	if mount.Name != pod.Spec.Volumes[1].Name || mount.MountPath+"/"+cert.CredentialBundlePath != serviceDNSBundle || !mount.ReadOnly {

@@ -68,7 +68,7 @@ var makeCaPoolCmd = &cobra.Command{
 			return fmt.Errorf("while generating CA: %w", err)
 		}
 		if localca.IsLegacyKey(ca.RootCertificate.PublicKey) {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: --key-type %s is deprecated; use ECDSAP384.\n", makeCaPoolKeyTypeFlag)
+			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: --key-type %s is insecure; use ECDSAP384.\n", makeCaPoolKeyTypeFlag)
 		}
 
 		kc, err := newKubeClient(cmd.ErrOrStderr())
@@ -124,6 +124,7 @@ var makeJwtPoolCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
 
+		warnInsecureJWTAlgorithm(cmd.ErrOrStderr(), jwtAlgFlag)
 		secret, keyID, err := newJWTPoolSecret(poolSecretNamespaceFlag, poolSecretNameFlag, jwtAlgFlag, jwtKeyIDFlag)
 		if err != nil {
 			return wrapUsageError(err)
@@ -172,6 +173,7 @@ makes it the signing key. Activate it only once relying parties have refetched
 the key set.`,
 	Args: noArgs("use --name to specify the secret name", "name"),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		warnInsecureJWTAlgorithm(cmd.ErrOrStderr(), jwtAlgFlag)
 		authority, err := localjwtauthority.GenerateAuthority(jwtAlgFlag, jwtKeyIDFlag)
 		if err != nil {
 			return wrapUsageError(fmt.Errorf("while generating JWT authority: %w", err))
@@ -191,6 +193,13 @@ the key set.`,
 		fmt.Printf("Added inactive %s key %s to JWT authority pool secret %s/%s\n", jwtAlgFlag, authority.ID, poolSecretNamespaceFlag, poolSecretNameFlag)
 		return nil
 	},
+}
+
+// warnInsecureJWTAlgorithm warns when alg is insecure.
+func warnInsecureJWTAlgorithm(w io.Writer, alg string) {
+	if localjwtauthority.IsLegacyAlgorithm(alg) {
+		fmt.Fprintf(w, "Warning: %s is insecure; use --alg ES384.\n", alg)
+	}
 }
 
 var activateJwtKeyCmd = &cobra.Command{
@@ -354,11 +363,11 @@ func init() {
 	makeCaPoolCmd.Flags().StringVar(&makeCaPoolIDFlag, "ca-id", "", "ID of the initial CA in the pool")
 	makeCaPoolCmd.Flags().StringVar(&poolSecretNamespaceFlag, "secret-namespace", "default", "namespace of the pool secret")
 	makeCaPoolCmd.Flags().StringVar(&poolSecretNameFlag, "name", "", "name of the pool secret")
-	makeCaPoolCmd.Flags().StringVar(&makeCaPoolKeyTypeFlag, "key-type", "ECDSAP384", "CA key type: ECDSAP384, ECDSAP256 or ED25519. ECDSAP256 and ED25519 are deprecated and should be avoided.")
+	makeCaPoolCmd.Flags().StringVar(&makeCaPoolKeyTypeFlag, "key-type", "ECDSAP384", "CA key type: ECDSAP384, ECDSAP256 or ED25519. ECDSAP256 and ED25519 are insecure.")
 	makeCaPoolCmd.Flags().DurationVar(&makeCaPoolValidityFlag, "validity", 365*24*time.Hour, "how long the CA certificate is valid for")
 	adminCmd.AddCommand(makeCaPoolCmd)
 
-	makeJwtPoolCmd.Flags().StringVar(&jwtAlgFlag, "alg", "ES256", "signing algorithm of the initial key: ES256 or RS256 (4096-bit RSA)")
+	makeJwtPoolCmd.Flags().StringVar(&jwtAlgFlag, "alg", "ES384", "signing algorithm of the initial key: ES384, ES256 or RS256 (4096-bit RSA)")
 	makeJwtPoolCmd.Flags().StringVar(&jwtKeyIDFlag, "key-id", "", "ID of the initial JWT signing key in the pool (defaults to the base64url SHA-256 of the key's PKIX encoding)")
 	makeJwtPoolCmd.Flags().StringVar(&poolSecretNamespaceFlag, "secret-namespace", "default", "namespace of the pool secret")
 	makeJwtPoolCmd.Flags().StringVar(&poolSecretNameFlag, "name", "", "name of the pool secret")
@@ -368,7 +377,7 @@ func init() {
 	listJwtKeysCmd.Flags().StringVar(&poolSecretNameFlag, "name", "", "name of the pool secret")
 	adminCmd.AddCommand(listJwtKeysCmd)
 
-	addJwtKeyCmd.Flags().StringVar(&jwtAlgFlag, "alg", "ES256", "signing algorithm of the new key: ES256 or RS256 (4096-bit RSA)")
+	addJwtKeyCmd.Flags().StringVar(&jwtAlgFlag, "alg", "ES384", "signing algorithm of the new key: ES384, ES256 or RS256 (4096-bit RSA)")
 	addJwtKeyCmd.Flags().StringVar(&jwtKeyIDFlag, "key-id", "", "ID of the new key (defaults to the base64url SHA-256 of the key's PKIX encoding)")
 	addJwtKeyCmd.Flags().StringVar(&poolSecretNamespaceFlag, "secret-namespace", "default", "namespace of the pool secret")
 	addJwtKeyCmd.Flags().StringVar(&poolSecretNameFlag, "name", "", "name of the pool secret")
