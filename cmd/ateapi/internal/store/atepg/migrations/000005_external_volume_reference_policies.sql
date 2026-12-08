@@ -15,19 +15,46 @@
 -- +goose Up
 
 -- An ExternalVolume's reference policy, keyed by the volume. Deleting the
--- volume deletes its policy. atespaces and all_atespaces copy the proto's
--- fields of the same names, so later migrations can index them in SQL.
+-- volume deletes its policy and, through the tables below, its grants.
 CREATE TABLE external_volume_reference_policies (
-    atespace       text NOT NULL,
-    volume_name    text NOT NULL,
-    uid            text NOT NULL,
-    version        bigint NOT NULL,
-    proto          bytea NOT NULL,
-    atespaces      text[] NOT NULL,
-    all_atespaces  boolean NOT NULL,
+    atespace     text NOT NULL,
+    volume_name  text NOT NULL,
+    uid          text NOT NULL,
+    version      bigint NOT NULL,
+    proto        bytea NOT NULL,
     PRIMARY KEY (atespace, volume_name),
-    CHECK (NOT (all_atespaces AND cardinality(atespaces) > 0)),
     CONSTRAINT external_volume_reference_policies_volume_fk
         FOREIGN KEY (atespace, volume_name)
         REFERENCES external_volumes(atespace, name) ON DELETE CASCADE
+);
+
+-- One row per atespace a policy lists in atespaces. atespace is the consumer,
+-- so finding what is shared with an atespace reads one partition. Rows match
+-- atespaces by name and have no foreign key to atespaces: deleting an
+-- atespace leaves them, and the policy, unchanged.
+CREATE TABLE external_volume_reference_grants (
+    atespace         text NOT NULL,
+    volume_atespace  text NOT NULL,
+    volume_name      text NOT NULL,
+    PRIMARY KEY (atespace, volume_atespace, volume_name),
+    CONSTRAINT external_volume_reference_grants_policy_fk
+        FOREIGN KEY (volume_atespace, volume_name)
+        REFERENCES external_volume_reference_policies(atespace, volume_name) ON DELETE CASCADE
+);
+
+-- Serves the cascade when a policy is deleted. The table is keyed by
+-- consumer, so with partitioning that cascade probes this index in every
+-- partition.
+CREATE INDEX external_volume_reference_grants_policy_idx
+    ON external_volume_reference_grants (volume_atespace, volume_name);
+
+-- One row per policy with all_atespaces set. It has no atespace column, so it
+-- is not partitioned and discovery reads it whole.
+CREATE TABLE external_volume_all_atespace_grants (
+    volume_atespace  text NOT NULL,
+    volume_name      text NOT NULL,
+    PRIMARY KEY (volume_atespace, volume_name),
+    CONSTRAINT external_volume_all_atespace_grants_policy_fk
+        FOREIGN KEY (volume_atespace, volume_name)
+        REFERENCES external_volume_reference_policies(atespace, volume_name) ON DELETE CASCADE
 );

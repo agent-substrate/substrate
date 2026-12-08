@@ -362,6 +362,12 @@ func TestDefaultRPCPermissions(t *testing.T) {
 			want:       []check{{RelationCanListExternalVolumes, GlobalRootObject}},
 		},
 		{
+			name:       "ListUsableExternalVolumes",
+			fullMethod: ateapi.Control_ListUsableExternalVolumes_FullMethodName,
+			req:        &ateapi.ListUsableExternalVolumesRequest{Atespace: &ateapi.ObjectRef{Name: "team-b"}},
+			want:       []check{{RelationCanListUsableExternalVolumes, "atespace:team-b"}},
+		},
+		{
 			name:       "GetExternalVolumeReferencePolicy",
 			fullMethod: ateapi.Control_GetExternalVolumeReferencePolicy_FullMethodName,
 			req:        &ateapi.GetExternalVolumeReferencePolicyRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},

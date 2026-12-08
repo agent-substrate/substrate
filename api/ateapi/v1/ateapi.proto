@@ -145,12 +145,20 @@ service Control {
     option (method).resource = "ExternalVolume";
   }
 
-  // Get the reference policy nested under an ExternalVolume.
-  rpc GetExternalVolumeReferencePolicy(GetExternalVolumeReferencePolicyRequest) returns (ReferencePolicy) {
+  // List the ExternalVolumes that resources in an atespace may reference:
+  // the ones it owns and the ones other atespaces share with it through a
+  // ReferencePolicy.
+  rpc ListUsableExternalVolumes(ListUsableExternalVolumesRequest) returns (ListUsableExternalVolumesResponse) {
     option (method) = {
-      resource : "ReferencePolicy"
+      resource : "ExternalVolume"
       preview_gate : {name : "ExternalVolumes"}
     };
+  }
+
+  // Get the reference policy nested under an ExternalVolume. Not preview
+  // gated, so a policy stays readable while ExternalVolumes is disabled.
+  rpc GetExternalVolumeReferencePolicy(GetExternalVolumeReferencePolicyRequest) returns (ReferencePolicy) {
+    option (method).resource = "ReferencePolicy";
   }
 
   // Create the reference policy nested under an ExternalVolume.
@@ -169,12 +177,10 @@ service Control {
     };
   }
 
-  // Delete the reference policy nested under an ExternalVolume.
+  // Delete the reference policy nested under an ExternalVolume. Not preview
+  // gated, so a policy stays revocable while ExternalVolumes is disabled.
   rpc DeleteExternalVolumeReferencePolicy(DeleteExternalVolumeReferencePolicyRequest) returns (ReferencePolicy) {
-    option (method) = {
-      resource : "ReferencePolicy"
-      preview_gate : {name : "ExternalVolumes"}
-    };
+    option (method).resource = "ReferencePolicy";
   }
 
   // List Workers.
@@ -1564,6 +1570,8 @@ message CsiVolumeStatus {
 // resources that reference its parent resource. A resource has at most one
 // reference policy, named "default". Resources in the parent's own atespace
 // need no policy, and a resource without one is not shared.
+//
+// +k8s:customValidation # atespaces excludes the parent's atespace and is empty when all_atespaces is set
 message ReferencePolicy {
   option (resource) = {
     parents : "ExternalVolume"
@@ -1580,14 +1588,14 @@ message ReferencePolicy {
   // +k8s:subfield(name)=+k8s:format=ate-singleton-name
   ResourceMetadata metadata = 1;
 
-  // Atespaces whose resources may reference the parent, besides the parent's
-  // own atespace. An empty list with all_atespaces unset shares the parent
-  // with no other atespace, the same as having no policy.
+  // Other atespaces whose resources may reference the parent. Each must
+  // exist when the policy is written, and the parent's own atespace may not
+  // be listed. An empty list with all_atespaces unset shares the parent with
+  // no other atespace, the same as having no policy.
   //
-  // Entries are matched by atespace name. They are not checked to exist, and
-  // deleting an atespace does not remove its entry. An atespace later created
-  // with the same name gets the same access, so remove the entry when you
-  // delete the atespace.
+  // Entries match atespaces by name. Deleting an atespace leaves its entry in
+  // place, so an atespace created later with the same name gets the same
+  // access. Remove the entry when you delete the atespace.
   //
   // +k8s:optional
   // +k8s:maxItems=1000
@@ -2981,6 +2989,39 @@ message ListExternalVolumesRequest {
 // ListExternalVolumesResponse is one page of ExternalVolumes.
 message ListExternalVolumesResponse {
   // The volumes in this page.
+  repeated ExternalVolume external_volumes = 1;
+
+  // Pagination token for the next page. Empty on the last page.
+  string next_page_token = 2;
+}
+
+// ListUsableExternalVolumesRequest selects a page of the ExternalVolumes an
+// atespace may reference.
+message ListUsableExternalVolumesRequest {
+  // The atespace whose resources would reference the volumes.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ObjectRef atespace = 1;
+
+  // Pagination controls.
+  //
+  // +k8s:optional
+  ListOptions options = 2;
+}
+
+// ListUsableExternalVolumesResponse is one page of the ExternalVolumes an
+// atespace may reference.
+message ListUsableExternalVolumesResponse {
+  // ExternalVolume names one volume the atespace may reference. It is not the
+  // ExternalVolume resource, so a shared volume's details stay readable only
+  // to those allowed to get it.
+  message ExternalVolume {
+    // The volume, as an ActorTemplate references it.
+    ObjectRef external_volume = 1;
+  }
+
+  // The volumes in this page, ordered by atespace, then name.
   repeated ExternalVolume external_volumes = 1;
 
   // Pagination token for the next page. Empty on the last page.

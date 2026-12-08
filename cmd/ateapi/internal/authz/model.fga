@@ -123,6 +123,7 @@ type atespace
     define can_create_tag: editor
     define can_list_tags: viewer
     define can_list_external_volumes: viewer
+    define can_list_usable_external_volumes: viewer
     define can_get: viewer
     define can_delete: owner
 

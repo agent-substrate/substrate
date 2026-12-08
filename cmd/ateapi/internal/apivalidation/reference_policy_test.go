@@ -97,6 +97,12 @@ func TestValidateCreateExternalVolumeReferencePolicyRequest(t *testing.T) {
 		mutate: func(r *ateapi.CreateExternalVolumeReferencePolicyRequest) { r.ReferencePolicy.AllAtespaces = true },
 		want:   field.ErrorList{field.Forbidden(atespacesPath, "")},
 	}, {
+		name: "own atespace listed",
+		mutate: func(r *ateapi.CreateExternalVolumeReferencePolicyRequest) {
+			r.ReferencePolicy.Atespaces = append(r.ReferencePolicy.Atespaces, &ateapi.ObjectRef{Name: testAtespace})
+		},
+		want: field.ErrorList{field.Invalid(atespacesPath.Index(2).Child("name"), testAtespace, "")},
+	}, {
 		name:   "too many atespaces",
 		mutate: func(r *ateapi.CreateExternalVolumeReferencePolicyRequest) { r.ReferencePolicy.Atespaces = tooMany },
 		want:   field.ErrorList{field.TooMany(atespacesPath, 1001, 1000).WithOrigin("maxItems")},

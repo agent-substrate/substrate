@@ -128,6 +128,7 @@ one **atespace**.
 | Create, publish, delete tags | ✅ | | ✅ | ✅ | |
 | Create an actor from a tag (`sourceTag`) | ✅ | | ✅ | ✅ | |
 | Get and list external volumes | ✅ | ✅ | ✅ | ✅ | ✅ |
+| List external volumes an atespace may use | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Get external volume reference policies | ✅ | ✅ | ✅ | ✅ | ✅ |
 | Create, update, delete external volume reference policies | ✅ | | ✅ | | |
 | Workers: get, list, list assignments | ✅ | ✅ | | | |
@@ -227,6 +228,7 @@ Its `ReferencePolicy` is written by owners of the volume's atespace.
 |---|---|---|
 | `GetExternalVolume` | `can_get`, the external volume | Viewer of its atespace |
 | `ListExternalVolumes` | `can_list_external_volumes`, the atespace, or global if none is given | Atespace viewer; global viewer for all atespaces |
+| `ListUsableExternalVolumes` | `can_list_usable_external_volumes`, the atespace whose resources would reference the volumes | Viewer of that atespace. No role in the volumes' atespaces is needed. |
 | `GetExternalVolumeReferencePolicy` | `can_get_reference_policy`, the external volume | Viewer of its atespace |
 | `CreateExternalVolumeReferencePolicy`, `UpdateExternalVolumeReferencePolicy`, `DeleteExternalVolumeReferencePolicy` | `can_create_reference_policy` / `can_update_reference_policy` / `can_delete_reference_policy`, the external volume | Owner of its atespace |
 

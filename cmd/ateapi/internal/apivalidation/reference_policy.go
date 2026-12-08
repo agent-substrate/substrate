@@ -44,25 +44,36 @@ func ValidateDeleteExternalVolumeReferencePolicyRequest(ctx context.Context, gat
 }
 
 func ValidateCustom_CreateExternalVolumeReferencePolicyRequest(_ context.Context, _ operation.Operation, p *field.Path, req, _ *ateapi.CreateExternalVolumeReferencePolicyRequest) field.ErrorList {
-	return validateReferencePolicyRequest(req.GetExternalVolume(), req.GetReferencePolicy(), p)
+	return validateReferencePolicyParentAtespace(req.GetExternalVolume(), req.GetReferencePolicy(), p)
 }
 
 func ValidateCustom_UpdateExternalVolumeReferencePolicyRequest(_ context.Context, _ operation.Operation, p *field.Path, req, _ *ateapi.UpdateExternalVolumeReferencePolicyRequest) field.ErrorList {
-	return validateReferencePolicyRequest(req.GetExternalVolume(), req.GetReferencePolicy(), p)
+	return validateReferencePolicyParentAtespace(req.GetExternalVolume(), req.GetReferencePolicy(), p)
 }
 
-// validateReferencePolicyRequest requires the policy's atespace to match the
-// parent's, and atespaces to be empty when all_atespaces is set.
-func validateReferencePolicyRequest(parent *ateapi.ObjectRef, policy *ateapi.ReferencePolicy, p *field.Path) field.ErrorList {
-	var errs field.ErrorList
+func validateReferencePolicyParentAtespace(parent *ateapi.ObjectRef, policy *ateapi.ReferencePolicy, p *field.Path) field.ErrorList {
 	parentAtespace := parent.GetAtespace()
 	policyAtespace := policy.GetMetadata().GetAtespace()
 	// Regular DV reports a missing atespace.
 	if parentAtespace != "" && policyAtespace != "" && parentAtespace != policyAtespace {
-		errs = append(errs, field.Invalid(p.Child("reference_policy", "metadata", "atespace"), policyAtespace, "must match external_volume.atespace"))
+		return field.ErrorList{field.Invalid(p.Child("reference_policy", "metadata", "atespace"), policyAtespace, "must match external_volume.atespace")}
 	}
+	return nil
+}
+
+// ValidateCustom_ReferencePolicy rejects the policy's own atespace in
+// atespaces, and atespaces together with all_atespaces.
+func ValidateCustom_ReferencePolicy(_ context.Context, _ operation.Operation, p *field.Path, policy, _ *ateapi.ReferencePolicy) field.ErrorList {
+	var errs field.ErrorList
 	if policy.GetAllAtespaces() && len(policy.GetAtespaces()) > 0 {
-		errs = append(errs, field.Forbidden(p.Child("reference_policy", "atespaces"), "must be empty when all_atespaces is set"))
+		errs = append(errs, field.Forbidden(p.Child("atespaces"), "must be empty when all_atespaces is set"))
+	}
+	if own := policy.GetMetadata().GetAtespace(); own != "" {
+		for i, ref := range policy.GetAtespaces() {
+			if ref.GetName() == own {
+				errs = append(errs, field.Invalid(p.Child("atespaces").Index(i).Child("name"), own, "must not be the parent's own atespace"))
+			}
+		}
 	}
 	return errs
 }

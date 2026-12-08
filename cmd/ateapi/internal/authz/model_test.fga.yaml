@@ -580,6 +580,7 @@ tests:
         object: atespace:space-1
         assertions:
           can_list_external_volumes: true
+          can_list_usable_external_volumes: true
       - user: user:dave
         object: external_volume:ctx
         assertions:
@@ -588,6 +589,7 @@ tests:
         object: atespace:space-1
         assertions:
           can_list_external_volumes: false
+          can_list_usable_external_volumes: false
       - user: user:eve
         object: external_volume:ctx
         assertions:

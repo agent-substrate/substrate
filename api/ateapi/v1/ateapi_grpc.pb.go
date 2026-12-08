@@ -53,6 +53,7 @@ const (
 	Control_DeleteTag_FullMethodName                           = "/substrate.ateapi.v1.Control/DeleteTag"
 	Control_GetExternalVolume_FullMethodName                   = "/substrate.ateapi.v1.Control/GetExternalVolume"
 	Control_ListExternalVolumes_FullMethodName                 = "/substrate.ateapi.v1.Control/ListExternalVolumes"
+	Control_ListUsableExternalVolumes_FullMethodName           = "/substrate.ateapi.v1.Control/ListUsableExternalVolumes"
 	Control_GetExternalVolumeReferencePolicy_FullMethodName    = "/substrate.ateapi.v1.Control/GetExternalVolumeReferencePolicy"
 	Control_CreateExternalVolumeReferencePolicy_FullMethodName = "/substrate.ateapi.v1.Control/CreateExternalVolumeReferencePolicy"
 	Control_UpdateExternalVolumeReferencePolicy_FullMethodName = "/substrate.ateapi.v1.Control/UpdateExternalVolumeReferencePolicy"
@@ -158,13 +159,19 @@ type ControlClient interface {
 	GetExternalVolume(ctx context.Context, in *GetExternalVolumeRequest, opts ...grpc.CallOption) (*ExternalVolume, error)
 	// List ExternalVolumes.
 	ListExternalVolumes(ctx context.Context, in *ListExternalVolumesRequest, opts ...grpc.CallOption) (*ListExternalVolumesResponse, error)
-	// Get the reference policy nested under an ExternalVolume.
+	// List the ExternalVolumes that resources in an atespace may reference:
+	// the ones it owns and the ones other atespaces share with it through a
+	// ReferencePolicy.
+	ListUsableExternalVolumes(ctx context.Context, in *ListUsableExternalVolumesRequest, opts ...grpc.CallOption) (*ListUsableExternalVolumesResponse, error)
+	// Get the reference policy nested under an ExternalVolume. Not preview
+	// gated, so a policy stays readable while ExternalVolumes is disabled.
 	GetExternalVolumeReferencePolicy(ctx context.Context, in *GetExternalVolumeReferencePolicyRequest, opts ...grpc.CallOption) (*ReferencePolicy, error)
 	// Create the reference policy nested under an ExternalVolume.
 	CreateExternalVolumeReferencePolicy(ctx context.Context, in *CreateExternalVolumeReferencePolicyRequest, opts ...grpc.CallOption) (*ReferencePolicy, error)
 	// Replace the reference policy nested under an ExternalVolume.
 	UpdateExternalVolumeReferencePolicy(ctx context.Context, in *UpdateExternalVolumeReferencePolicyRequest, opts ...grpc.CallOption) (*ReferencePolicy, error)
-	// Delete the reference policy nested under an ExternalVolume.
+	// Delete the reference policy nested under an ExternalVolume. Not preview
+	// gated, so a policy stays revocable while ExternalVolumes is disabled.
 	DeleteExternalVolumeReferencePolicy(ctx context.Context, in *DeleteExternalVolumeReferencePolicyRequest, opts ...grpc.CallOption) (*ReferencePolicy, error)
 	// List Workers.
 	ListWorkers(ctx context.Context, in *ListWorkersRequest, opts ...grpc.CallOption) (*ListWorkersResponse, error)
@@ -456,6 +463,16 @@ func (c *controlClient) ListExternalVolumes(ctx context.Context, in *ListExterna
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(ListExternalVolumesResponse)
 	err := c.cc.Invoke(ctx, Control_ListExternalVolumes_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *controlClient) ListUsableExternalVolumes(ctx context.Context, in *ListUsableExternalVolumesRequest, opts ...grpc.CallOption) (*ListUsableExternalVolumesResponse, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(ListUsableExternalVolumesResponse)
+	err := c.cc.Invoke(ctx, Control_ListUsableExternalVolumes_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -907,13 +924,19 @@ type ControlServer interface {
 	GetExternalVolume(context.Context, *GetExternalVolumeRequest) (*ExternalVolume, error)
 	// List ExternalVolumes.
 	ListExternalVolumes(context.Context, *ListExternalVolumesRequest) (*ListExternalVolumesResponse, error)
-	// Get the reference policy nested under an ExternalVolume.
+	// List the ExternalVolumes that resources in an atespace may reference:
+	// the ones it owns and the ones other atespaces share with it through a
+	// ReferencePolicy.
+	ListUsableExternalVolumes(context.Context, *ListUsableExternalVolumesRequest) (*ListUsableExternalVolumesResponse, error)
+	// Get the reference policy nested under an ExternalVolume. Not preview
+	// gated, so a policy stays readable while ExternalVolumes is disabled.
 	GetExternalVolumeReferencePolicy(context.Context, *GetExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error)
 	// Create the reference policy nested under an ExternalVolume.
 	CreateExternalVolumeReferencePolicy(context.Context, *CreateExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error)
 	// Replace the reference policy nested under an ExternalVolume.
 	UpdateExternalVolumeReferencePolicy(context.Context, *UpdateExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error)
-	// Delete the reference policy nested under an ExternalVolume.
+	// Delete the reference policy nested under an ExternalVolume. Not preview
+	// gated, so a policy stays revocable while ExternalVolumes is disabled.
 	DeleteExternalVolumeReferencePolicy(context.Context, *DeleteExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error)
 	// List Workers.
 	ListWorkers(context.Context, *ListWorkersRequest) (*ListWorkersResponse, error)
@@ -1070,6 +1093,9 @@ func (UnimplementedControlServer) GetExternalVolume(context.Context, *GetExterna
 }
 func (UnimplementedControlServer) ListExternalVolumes(context.Context, *ListExternalVolumesRequest) (*ListExternalVolumesResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method ListExternalVolumes not implemented")
+}
+func (UnimplementedControlServer) ListUsableExternalVolumes(context.Context, *ListUsableExternalVolumesRequest) (*ListUsableExternalVolumesResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method ListUsableExternalVolumes not implemented")
 }
 func (UnimplementedControlServer) GetExternalVolumeReferencePolicy(context.Context, *GetExternalVolumeReferencePolicyRequest) (*ReferencePolicy, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetExternalVolumeReferencePolicy not implemented")
@@ -1562,6 +1588,24 @@ func _Control_ListExternalVolumes_Handler(srv interface{}, ctx context.Context, 
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(ControlServer).ListExternalVolumes(ctx, req.(*ListExternalVolumesRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Control_ListUsableExternalVolumes_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ListUsableExternalVolumesRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ControlServer).ListUsableExternalVolumes(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: Control_ListUsableExternalVolumes_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ControlServer).ListUsableExternalVolumes(ctx, req.(*ListUsableExternalVolumesRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -2336,6 +2380,10 @@ var Control_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "ListExternalVolumes",
 			Handler:    _Control_ListExternalVolumes_Handler,
+		},
+		{
+			MethodName: "ListUsableExternalVolumes",
+			Handler:    _Control_ListUsableExternalVolumes_Handler,
 		},
 		{
 			MethodName: "GetExternalVolumeReferencePolicy",
