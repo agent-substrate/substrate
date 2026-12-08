@@ -100,8 +100,6 @@ Credential effects apply to the handshake.
   all of its connections. Reconnect when that happens.
 - Only the HTTP/1.1 handshake is supported. The gateway does not offer
   WebSocket over HTTP/2 (RFC 8441).
-- The agentgateway dataplane does not carry WebSocket yet. It answers the
-  handshake with `403 Forbidden`.
 
 ## UDP
 
