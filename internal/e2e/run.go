@@ -47,8 +47,20 @@ func FindRepoRoot() (string, error) {
 // to standard outputs, and fails the test if the command returns an error.
 func RunCmd(t *testing.T, name string, args ...string) {
 	t.Helper()
+	runCmd(t, "", name, args...)
+}
+
+// RunCmdInDir executes the given command from dir as RunCmd does.
+func RunCmdInDir(t *testing.T, dir, name string, args ...string) {
+	t.Helper()
+	runCmd(t, dir, name, args...)
+}
+
+func runCmd(t *testing.T, dir, name string, args ...string) {
+	t.Helper()
 	t.Logf("Running command: %s %s", name, strings.Join(args, " "))
 	cmd := exec.Command(name, args...)
+	cmd.Dir = dir
 	stdoutColor := &ColorWriter{W: os.Stdout, ANSI: ansiCyan}
 	cmd.Stdout = NewIndentWriter(stdoutColor, "        ")
 	stderrColor := &ColorWriter{W: os.Stderr, ANSI: ansiRed}
