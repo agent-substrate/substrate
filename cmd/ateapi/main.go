@@ -310,13 +310,22 @@ func main() {
 	}
 	for _, root := range actorIDCARoots {
 		if localca.IsLegacyKey(root.PublicKey) {
-			slog.WarnContext(ctx, "Actor ID CA uses a deprecated key type; rotate to ECDSAP384", slog.String("subject", root.Subject.String()))
+			slog.WarnContext(ctx, "Actor ID CA uses an insecure key type; rotate to ECDSAP384", slog.String("subject", root.Subject.String()))
 		}
 	}
 
 	actorIDJWTAuthorityPool, err := localjwtauthority.NewRefreshingPool(*actorIDJWTPoolFile)
 	if err != nil {
 		serverboot.Fatal(ctx, "while loading the Actor ID JWT authority pool", err)
+	}
+	actorIDJWTKeys, err := actorIDJWTAuthorityPool.VerificationKeys()
+	if err != nil {
+		serverboot.Fatal(ctx, "while reading the Actor ID JWT authority pool", err)
+	}
+	for _, key := range actorIDJWTKeys {
+		if localjwtauthority.IsLegacyAlgorithm(key.Algorithm) {
+			slog.WarnContext(ctx, "Actor ID JWT key uses an insecure algorithm; rotate to ES384", slog.String("kid", key.KeyID), slog.String("alg", key.Algorithm))
+		}
 	}
 
 	cacheCtx, stopCaches := context.WithCancel(ctx)

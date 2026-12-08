@@ -465,10 +465,10 @@ func validateResolved(cfg *Config, r *Resolved) error {
 	}
 
 	switch cfg.ActorJWTAlgorithm {
-	case "ES256", "RS256":
+	case "ES384", "ES256", "RS256":
 	default:
 		alg, _ := r.Value("actorJWT.algorithm")
-		return &InvalidError{Value: alg, Want: "ES256 or RS256"}
+		return &InvalidError{Value: alg, Want: "ES384, ES256 or RS256"}
 	}
 	if err := actoridjwt.ValidateIssuer(cfg.ActorJWTIssuer); err != nil {
 		issuer, _ := r.Value("actorJWT.issuer")

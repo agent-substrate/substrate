@@ -61,7 +61,7 @@ func newMinter(pool localca.Pool, opts minterOptions) (*minter, error) {
 		opts.TTL = defaultTTL
 	}
 
-	leafKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generating leaf key: %w", err)
 	}

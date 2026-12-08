@@ -369,6 +369,9 @@ func (e *Env) createJWTPool(ctx context.Context, namespace, name string) error {
 		return nil
 	}
 
+	if localjwtauthority.IsLegacyAlgorithm(e.Cfg.ActorJWTAlgorithm) {
+		log.Warnf("actorJWT.algorithm %s is insecure; use ES384", e.Cfg.ActorJWTAlgorithm)
+	}
 	data, err := newJWTPoolSecretData(e.Cfg.ActorJWTAlgorithm)
 	if err != nil {
 		return fmt.Errorf("while building the JWT pool for %s/%s: %w", namespace, name, err)

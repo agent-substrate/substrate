@@ -273,7 +273,7 @@ volumes:
     sources:
     - podCertificate:
         signerName: podidentity.podcert.ate.dev/identity
-        keyType: ECDSAP256
+        keyType: ECDSAP384
         credentialBundlePath: credential-bundle.pem
     - clusterTrustBundle:
         signerName: servicedns.podcert.ate.dev/identity

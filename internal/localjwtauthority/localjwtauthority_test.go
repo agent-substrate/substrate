@@ -307,7 +307,7 @@ func TestPoolActiveID(t *testing.T) {
 }
 
 func TestGenerateAuthority(t *testing.T) {
-	for _, alg := range []string{"RS256", "ES256"} {
+	for _, alg := range []string{"RS256", "ES256", "ES384"} {
 		t.Run(alg, func(t *testing.T) {
 			authority, err := GenerateAuthority(alg, "")
 			if err != nil {
@@ -329,8 +329,9 @@ func TestGenerateAuthority(t *testing.T) {
 					t.Errorf("got a %d-bit RSA key for %s, want 4096-bit for RS256", key.N.BitLen(), alg)
 				}
 			case *ecdsa.PrivateKey:
-				if alg != "ES256" || key.Curve != elliptic.P256() {
-					t.Errorf("got an EC key on %s for %s, want P-256 for ES256", key.Curve.Params().Name, alg)
+				want := map[string]elliptic.Curve{"ES256": elliptic.P256(), "ES384": elliptic.P384()}[alg]
+				if key.Curve != want {
+					t.Errorf("got an EC key on %s for %s", key.Curve.Params().Name, alg)
 				}
 			default:
 				t.Errorf("unexpected key type %T", key)
