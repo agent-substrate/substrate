@@ -174,6 +174,14 @@ const (
 	DNSDecisionKey         = attribute.Key("ate.dns.decision")
 )
 
+// The TokenReview keys label ate-api-server's reviews of the cluster's
+// ServiceAccount tokens. They carry no namespace or subject, so their series
+// stay bounded.
+const (
+	TokenReviewResultKey      = attribute.Key("ate.tokenreview.result")
+	TokenReviewCacheResultKey = attribute.Key("ate.tokenreview.cache.result")
+)
+
 // Worker identity, on the ate.worker.* resource instruments only. It breaks the
 // small value set rule above on purpose, like k8s.node.name on the k8s node
 // metrics: one value per live worker, so the series count follows the fleet and
@@ -277,6 +285,23 @@ const (
 	ImageCacheOutcomeError     = "error"
 	ImageCacheOutcomeCancelled = "cancelled"
 	ImageCacheOutcomeTimeout   = "timeout"
+)
+
+// Values for TokenReviewResultKey. The API server answered Accepted and
+// Rejected, and Error is a review that failed. RateLimited and InFlightFull
+// are reviews ate-api-server did not send.
+const (
+	TokenReviewResultAccepted     = "accepted"
+	TokenReviewResultRejected     = "rejected"
+	TokenReviewResultError        = "error"
+	TokenReviewResultRateLimited  = "rate_limited"
+	TokenReviewResultInFlightFull = "in_flight_full"
+)
+
+// Values for TokenReviewCacheResultKey.
+const (
+	TokenReviewCacheHit  = "hit"
+	TokenReviewCacheMiss = "miss"
 )
 
 // Values for DNSDecisionKey: whether the actor's egress policy let the sandbox

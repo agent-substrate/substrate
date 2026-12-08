@@ -162,6 +162,10 @@ func New(t *testing.T, opts ...Option) *Harness {
 		t.Fatal(err)
 	}
 
+	authn, err := noTokens()
+	if err != nil {
+		t.Fatal(err)
+	}
 	srv, err := server.New(ctx, ctx, server.Config{
 		Store:           persistence,
 		KubeClient:      h.k8s,
@@ -176,7 +180,7 @@ func New(t *testing.T, opts ...Option) *Harness {
 			controlapi.WithContextDialer(h.dialAtelet),
 		},
 		ServerCreds:               credentials.NewTLS(serverTLS),
-		Authn:                     noTokens(),
+		Authn:                     authn,
 		Authorizer:                authorizer,
 		ObjectStorePlugin:         objectstorev1.NewControlProviderClient(dialInMemory(t, serveInMemory(t, h.ObjectStore.grpcServer()))),
 		SnapshotLocation:          StorageLocation,

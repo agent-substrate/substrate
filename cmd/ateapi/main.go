@@ -51,11 +51,15 @@ import (
 	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 	"go.ate.dev/substrate/internal/version"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/kubernetes"
 	authenticationv1client "k8s.io/client-go/kubernetes/typed/authentication/v1"
+	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	"k8s.io/client-go/rest"
 )
 
@@ -283,7 +287,7 @@ func main() {
 	if err != nil {
 		serverboot.Fatal(ctx, "Failed to create Kubernetes client", err)
 	}
-	authCfg.TokenReviewer, err = newTokenReviewer(ctx, kubeConfig, authCfg.JWTProviders)
+	authCfg.TokenReviewer, err = newTokenReviewer(ctx, kubeConfig, authCfg.JWTProviders, otel.Meter("ateapi"), clientset.AuthorizationV1().SelfSubjectAccessReviews())
 	if err != nil {
 		serverboot.Fatal(ctx, "Failed to create TokenReviewer", err)
 	}
@@ -557,8 +561,10 @@ func newKubeClient(config *rest.Config) (*kubernetes.Clientset, error) {
 }
 
 // newTokenReviewer returns a TokenReviewer for the issuer of ate-api-server's
-// own ServiceAccount token, which the API server in config minted.
-func newTokenReviewer(ctx context.Context, config *rest.Config, providers []apiauthn.JWTProvider) (*apiauthn.TokenReviewer, error) {
+// own ServiceAccount token, which the API server in config minted. When a
+// provider trusts that issuer, it checks with ssar that ate-api-server can
+// create TokenReviews.
+func newTokenReviewer(ctx context.Context, config *rest.Config, providers []apiauthn.JWTProvider, meter metric.Meter, ssar authorizationv1client.SelfSubjectAccessReviewInterface) (*apiauthn.TokenReviewer, error) {
 	issuer, err := apiauthn.TokenFileIssuer(config.BearerTokenFile)
 	if err != nil {
 		return nil, fmt.Errorf("read the cluster's ServiceAccount issuer: %w", err)
@@ -571,9 +577,37 @@ func newTokenReviewer(ctx context.Context, config *rest.Config, providers []apia
 	if err != nil {
 		return nil, fmt.Errorf("create authentication client: %w", err)
 	}
-	trusted := slices.ContainsFunc(providers, func(p apiauthn.JWTProvider) bool { return p.Issuer == issuer })
-	slog.InfoContext(ctx, "Checking the cluster's ServiceAccount tokens with TokenReview", slog.String("issuer", issuer), slog.Bool("trusted", trusted))
-	return apiauthn.NewTokenReviewer(client.TokenReviews(), issuer), nil
+	if slices.ContainsFunc(providers, func(p apiauthn.JWTProvider) bool { return p.Issuer == issuer }) {
+		slog.InfoContext(ctx, "Checking the cluster's ServiceAccount tokens with TokenReview", slog.String("issuer", issuer))
+		checkTokenReviewAccess(ctx, ssar)
+	} else {
+		slog.WarnContext(ctx, "No JWT provider has the cluster's issuer, so its ServiceAccount tokens are rejected as from an untrusted issuer", slog.String("issuer", issuer))
+	}
+	return apiauthn.NewTokenReviewer(client.TokenReviews(), issuer, meter)
+}
+
+// tokenReviewRule is the ClusterRole rule ate-api-server needs to review the
+// cluster's ServiceAccount tokens.
+const tokenReviewRule = "apiGroups [authentication.k8s.io], resources [tokenreviews], verbs [create]"
+
+// checkTokenReviewAccess logs an Error when ate-api-server can't create
+// TokenReviews. Startup continues, since mTLS clients don't need them. The
+// check can delay startup by up to tokenReviewAccessTimeout.
+func checkTokenReviewAccess(ctx context.Context, ssar authorizationv1client.SelfSubjectAccessReviewInterface) {
+	const tokenReviewAccessTimeout = 10 * time.Second
+	reviewCtx, cancel := context.WithTimeout(ctx, tokenReviewAccessTimeout)
+	defer cancel()
+	res, err := ssar.Create(reviewCtx, &authorizationv1.SelfSubjectAccessReview{
+		Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Group: "authentication.k8s.io", Resource: "tokenreviews", Verb: "create"},
+		},
+	}, metav1.CreateOptions{})
+	switch {
+	case err != nil:
+		slog.ErrorContext(ctx, "Cannot check whether ate-api-server can create TokenReviews. If it can't, the cluster's ServiceAccount tokens fail with Unavailable. ate-api-server's ClusterRole needs the rule "+tokenReviewRule, slog.Any("err", err))
+	case !res.Status.Allowed:
+		slog.ErrorContext(ctx, "ate-api-server cannot create TokenReviews, so the cluster's ServiceAccount tokens fail with Unavailable. Add the rule "+tokenReviewRule+" to ate-api-server's ClusterRole", slog.String("reason", res.Status.Reason), slog.String("evaluationError", res.Status.EvaluationError))
+	}
 }
 
 // buildServerCreds composes gRPC TransportCredentials over the server bundle

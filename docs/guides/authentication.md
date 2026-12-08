@@ -440,7 +440,27 @@ work, and access policies that name it still apply to it.
   tokens from [another cluster](#pods-in-another-cluster).
 
 `ate-api-server` learns the cluster's issuer from its own ServiceAccount token
-and logs it at startup. Its ClusterRole allows it to create TokenReviews.
+and logs it at startup. If no JWT provider has that issuer, it logs a Warn,
+and these tokens are rejected as from an untrusted issuer. Otherwise it checks
+with a SelfSubjectAccessReview that it can create TokenReviews. Its
+ClusterRole allows that. If you manage RBAC yourself, add a rule with
+`apiGroups: [authentication.k8s.io]`, `resources: [tokenreviews]` and
+`verbs: [create]`. Without it, `ate-api-server` logs an Error at startup and
+these tokens fail with `Unavailable`. It still starts, since pod certificates
+don't need TokenReview.
+
+These metrics show how reviews go. Tune the limits above with them.
+
+- `ateapi.tokenreview.requests` counts reviews by `ate.tokenreview.result`:
+  `accepted` or `rejected` by Kubernetes, `error` when the call failed or
+  timed out, and `rate_limited` or `in_flight_full` when `ate-api-server`
+  didn't send it.
+- `ateapi.tokenreview.duration` is the time of each call to Kubernetes.
+- `ateapi.tokenreview.cache.requests` counts cache lookups by
+  `ate.tokenreview.cache.result`, `hit` or `miss`. A call that waits for the
+  same token's review in flight counts as a miss.
+
+See the [metrics table](observability.md#2-metrics) for the rest.
 
 ## Not yet supported
 

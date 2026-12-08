@@ -28,6 +28,8 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/internal/oidcjwt"
+	"go.opentelemetry.io/otel/metric"
+	"go.opentelemetry.io/otel/metric/noop"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -182,23 +184,39 @@ func (c *fakeCluster) reviewCount() int {
 }
 
 // clusterReviewer returns a TokenReviewer for clusterIssuer that sends
-// reviews to c. With a nil c, every review is rejected.
+// reviews to c and records no metrics. With a nil c, every review is
+// rejected.
 func clusterReviewer(c *fakeCluster) *TokenReviewer {
+	return meteredClusterReviewer(c, noop.NewMeterProvider().Meter(""))
+}
+
+// meteredClusterReviewer is clusterReviewer recording metrics to meter.
+func meteredClusterReviewer(c *fakeCluster, meter metric.Meter) *TokenReviewer {
 	if c == nil {
 		c = newFakeCluster()
 	}
-	return NewTokenReviewer(c, clusterIssuer)
+	r, err := NewTokenReviewer(c, clusterIssuer, meter)
+	if err != nil {
+		panic(err)
+	}
+	return r
 }
 
 // authenticator returns an authenticator trusting clusterIssuer and
 // otherIssuer, with c as the API server of clusterIssuer.
 func (c *fakeCluster) authenticator() jwtServerAuthenticator {
+	return c.meteredAuthenticator(noop.NewMeterProvider().Meter(""))
+}
+
+// meteredAuthenticator is authenticator with its TokenReviewer recording
+// metrics to meter.
+func (c *fakeCluster) meteredAuthenticator(meter metric.Meter) jwtServerAuthenticator {
 	return jwtServerAuthenticator{
 		providers: []JWTProvider{
 			{Name: "kubernetes", Issuer: clusterIssuer, Audiences: []string{apiAudience}, Verify: c.verify(clusterIssuer)},
 			{Name: "other-cluster", Issuer: otherIssuer, Audiences: []string{apiAudience}, Verify: c.verify(otherIssuer)},
 		},
-		tokenReviewer: clusterReviewer(c),
+		tokenReviewer: meteredClusterReviewer(c, meter),
 	}
 }
 

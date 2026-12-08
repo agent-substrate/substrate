@@ -24,7 +24,9 @@ import (
 	"sync"
 	"time"
 
+	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/oidcjwt"
+	"go.opentelemetry.io/otel/metric"
 	"golang.org/x/sync/singleflight"
 	"golang.org/x/time/rate"
 	"google.golang.org/grpc/codes"
@@ -85,6 +87,7 @@ type TokenReviewer struct {
 	results  *cache.LRUExpireCache
 	flights  singleflight.Group
 	inFlight chan struct{}
+	metrics  *reviewMetrics
 
 	mu       sync.Mutex
 	limiters *lru.Cache
@@ -93,17 +96,23 @@ type TokenReviewer struct {
 	failedLog  rate.Sometimes
 }
 
-// NewTokenReviewer returns a TokenReviewer for tokens whose iss is issuer.
-func NewTokenReviewer(client authenticationv1client.TokenReviewInterface, issuer string) *TokenReviewer {
+// NewTokenReviewer returns a TokenReviewer for tokens whose iss is issuer. It
+// records metrics to meter.
+func NewTokenReviewer(client authenticationv1client.TokenReviewInterface, issuer string, meter metric.Meter) (*TokenReviewer, error) {
+	metrics, err := newReviewMetrics(meter)
+	if err != nil {
+		return nil, err
+	}
 	return &TokenReviewer{
 		issuer:     issuer,
 		client:     client,
 		results:    cache.NewLRUExpireCache(reviewCacheSize),
 		inFlight:   make(chan struct{}, maxInFlightReviews),
+		metrics:    metrics,
 		limiters:   lru.New(maxReviewNamespaces),
 		limitedLog: rate.Sometimes{Interval: time.Minute},
 		failedLog:  rate.Sometimes{Interval: time.Minute},
-	}
+	}, nil
 }
 
 // TokenFileIssuer returns the iss claim of the token in path without
@@ -133,7 +142,10 @@ func (r *TokenReviewer) review(ctx context.Context, token string, claims *oidcjw
 		return errInvalidToken
 	}
 	key := sha256.Sum256([]byte(token))
-	if accepted, ok := r.results.Get(key); ok {
+	accepted, ok := r.results.Get(key)
+	// A miss that joins a review in flight counts as a miss.
+	r.metrics.recordCache(ctx, ok)
+	if ok {
 		return verdict(accepted.(bool))
 	}
 	results := r.flights.DoChan(string(key[:]), func() (any, error) {
@@ -158,12 +170,14 @@ func (r *TokenReviewer) create(ctx context.Context, key [sha256.Size]byte, token
 	case r.inFlight <- struct{}{}:
 		defer func() { <-r.inFlight }()
 	default:
+		r.metrics.recordReview(ctx, ateattr.TokenReviewResultInFlightFull)
 		r.limitedLog.Do(func() {
 			slog.WarnContext(ctx, "Too many TokenReviews in flight, failing tokens with Unavailable", slog.String("namespace", namespace))
 		})
 		return false, errCannotVerify
 	}
 	if !r.limiter(namespace).Allow() {
+		r.metrics.recordReview(ctx, ateattr.TokenReviewResultRateLimited)
 		r.limitedLog.Do(func() {
 			slog.WarnContext(ctx, "TokenReviews over the namespace's rate limit, failing tokens with Unavailable", slog.String("namespace", namespace))
 		})
@@ -172,10 +186,12 @@ func (r *TokenReviewer) create(ctx context.Context, key [sha256.Size]byte, token
 
 	ctx, cancel := context.WithTimeout(ctx, reviewTimeout)
 	defer cancel()
+	start := time.Now()
 	tr, err := r.client.Create(ctx, &authenticationv1.TokenReview{
 		Spec: authenticationv1.TokenReviewSpec{Token: token, Audiences: audiences},
 	}, metav1.CreateOptions{})
 	if err != nil {
+		r.metrics.recordCall(ctx, ateattr.TokenReviewResultError, start)
 		r.failedLog.Do(func() {
 			slog.WarnContext(ctx, "TokenReview failed, failing tokens with Unavailable", slog.String("namespace", namespace), slog.Any("err", err))
 		})
@@ -186,10 +202,12 @@ func (r *TokenReviewer) create(ctx context.Context, key [sha256.Size]byte, token
 	user := tr.Status.User
 	accepted := tr.Status.Authenticated && user.Username == claims.Subject && user.UID == claims.ServiceAccountUID
 	if !accepted {
+		r.metrics.recordCall(ctx, ateattr.TokenReviewResultRejected, start)
 		slog.DebugContext(ctx, "TokenReview rejected token", slog.String("subject", claims.Subject), slog.String("error", tr.Status.Error))
 		r.results.Add(key, false, reviewFailureTTL)
 		return false, nil
 	}
+	r.metrics.recordCall(ctx, ateattr.TokenReviewResultAccepted, start)
 	r.results.Add(key, true, reviewSuccessTTL)
 	return true, nil
 }
