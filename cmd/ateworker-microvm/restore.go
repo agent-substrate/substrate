@@ -22,10 +22,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"go.ate.dev/substrate/internal/apierror"
@@ -35,6 +37,7 @@ import (
 	"go.ate.dev/substrate/internal/workerstats"
 
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/ch"
+	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/child"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/kata"
 	"go.ate.dev/substrate/internal/ateworkervalidation"
 	"go.ate.dev/substrate/internal/imagecache"
@@ -66,31 +69,6 @@ func restoreMemMode(ctx context.Context, info ch.VMMInfo) string {
 			slog.String("mode", ch.MemRestoreEager))
 	}
 	return ch.MemRestoreEager
-}
-
-// reseedTimeout bounds ReseedRandomDev. It needs to cover a whole resume wave, not a
-// single quiet guest.
-const reseedTimeout = 60 * time.Second
-
-// randomDevReseeder is the part of *kata.AgentClient that reseedGuestCRNG
-// uses, so tests can fake it.
-type randomDevReseeder interface {
-	ReseedRandomDev(ctx context.Context, data []byte) error
-}
-
-// reseedGuestCRNG mixes fresh, per-restore entropy into the restored guest's kernel
-// CRNG through the kata-agent (see the call site in restoreMemoryFidelity for why a restore
-// needs this). The nonce is a throwaway; its only job is to differ between restores so
-// that clones of one snapshot diverge instead of producing identical randomness. The
-// caller owns ac: it stays open for log forwarding and guest stats.
-func reseedGuestCRNG(ctx context.Context, ac randomDevReseeder) error {
-	nonce, err := newReseedNonce()
-	if err != nil {
-		return err
-	}
-	rctx, cancel := context.WithTimeout(ctx, reseedTimeout)
-	defer cancel()
-	return ac.ReseedRandomDev(rctx, nonce)
 }
 
 // newReseedNonce returns 32 bytes of fresh entropy to mix into the guest CRNG.
@@ -394,7 +372,7 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 		SysProcAttr: leaf.SysProcAttr(),
 	})
 	if err != nil {
-		return fmt.Errorf("while launching VMM for restore: %w", err)
+		return restoreVMMError(ctx, "launching VMM for restore", err)
 	}
 	defer func() {
 		if retErr != nil {
@@ -416,7 +394,7 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 	slog.InfoContext(ctx, "restoring guest memory",
 		slog.String("mode", memMode), slog.String("vmm_version", client.Info().Version))
 	if err := client.RestoreWithNetFDs(ctx, restoreDir, restoredNets, memMode); err != nil {
-		return fmt.Errorf("while restoring VM with net FDs: %w", err)
+		return restoreVMMRunningError(ctx, chProc, "restoring VM with net FDs", err)
 	}
 	tVMRestore := time.Now()
 	// An eager restore has read the whole snapshot into guest memory, and nothing
@@ -433,9 +411,10 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 	}
 	tResume := time.Now()
 
-	// One kata-agent connection serves this whole activation: the CRNG reseed below,
-	// then log forwarding and guest stats. As on cold boot, not reaching the agent
-	// fails the restore. A failing restore closes the connection on its way out.
+	// guestAC serves the CRNG reseed below, then log forwarding and guest stats. If
+	// only a fresh connection answers the reseed, guestAC becomes that connection. As
+	// on cold boot, not reaching the agent fails the restore. A failing restore closes
+	// guestAC on its way out.
 	guestAC, err := dialAgentRetry(ctx, kata.VsockSocketPath(actorUID), 15*time.Second)
 	if err != nil {
 		return restoreGuestReadyError(ctx, "dialing kata-agent after resume", err)
@@ -469,9 +448,11 @@ func (s *AteWorkerService) restoreMemoryFidelity(ctx context.Context, p actorBoo
 	// failed reseed is still safe to retry (see restoreGuestReadyError). The
 	// restored workload is past its boot, so it needs egress only from the wakeup
 	// probe on. Ingress follows the wakeup probe, as in coldBootActor.
-	if err := reseedGuestCRNG(ctx, guestAC); err != nil {
+	activeAC, err := reseedGuestCRNG(ctx, actorUID, guestAC, agentDialer(kata.VsockSocketPath(actorUID)))
+	if err != nil {
 		return restoreGuestReadyError(ctx, "reseeding guest CRNG", err)
 	}
+	guestAC = activeAC
 	if err := s.tunnel.ActivateEgress(p.attribution(), egress); err != nil {
 		return err
 	}
@@ -625,6 +606,54 @@ func restoreGuestReadyError(ctx context.Context, step string, err error) error {
 		return fmt.Errorf("while %s: %w", step, err)
 	}
 	return apierror.Unavailable("while %s: %w", step, err)
+}
+
+// restoreVMMError classifies a failure to launch the restore VMM or to issue
+// vm.restore to it. When the VMM did not answer or its api-socket failed, the
+// snapshot has only been read and the restoreMemoryFidelity and
+// RestoreWorkload defers stop the VMM and undo the host state, so the failure
+// is Unavailable and safe to retry. An error CH itself returned, such as a
+// corrupt snapshot, would fail the same way again and stays an internal error.
+// As in restoreGuestReadyError, the caller's context ending is reported as
+// such.
+func restoreVMMError(ctx context.Context, step string, err error) error {
+	if !isVMMTransportError(err) {
+		return fmt.Errorf("while %s: %w", step, err)
+	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("while %s: %v: %w", step, err, ctx.Err())
+	}
+	return apierror.Unavailable("while %s: %w", step, err)
+}
+
+// restoreVMMRunningError is restoreVMMError for a VMM that was already
+// running. If chProc has exited, CH crashed, and the error stays internal.
+func restoreVMMRunningError(ctx context.Context, chProc *child.Process, step string, err error) error {
+	if chProc != nil {
+		select {
+		case <-chProc.Done():
+			return fmt.Errorf("while %s: %w", step, err)
+		default:
+		}
+	}
+	return restoreVMMError(ctx, step, err)
+}
+
+// isVMMTransportError reports whether err is the VMM not answering its
+// api-socket in time, or a failure of the socket itself.
+func isVMMTransportError(err error) bool {
+	if errors.Is(err, ch.ErrNotReady) {
+		return true
+	}
+	for _, target := range []error{
+		os.ErrDeadlineExceeded, io.EOF, io.ErrUnexpectedEOF,
+		syscall.ECONNREFUSED, syscall.ECONNRESET, syscall.EPIPE,
+	} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
 }
 
 // rewriteSnapshotPaths repoints the snapshot config.json's per-actor paths from

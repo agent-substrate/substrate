@@ -183,6 +183,29 @@ type Interface interface {
 	// Each precondition guard is optional: an unset one is not checked.
 	DeleteTag(ctx context.Context, tagRef resources.TagRef, precondition Precondition) (*ateapi.Tag, error)
 
+	// Stores a new external volume and returns the stored resource with
+	// server-assigned metadata. The input is not mutated. Returns
+	// ErrAlreadyExists if the name is taken, or ErrFailedPrecondition if the
+	// atespace does not exist.
+	CreateExternalVolume(ctx context.Context, volume *ateapi.ExternalVolume) (*ateapi.ExternalVolume, error)
+
+	// Fetches an external volume by reference. Returns ErrNotFound if missing.
+	GetExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef) (*ateapi.ExternalVolume, error)
+
+	// Lists external volumes in one atespace, or in all atespaces when atespace
+	// is empty.
+	ListExternalVolumes(ctx context.Context, atespace string, opts ListOptions) (ListResponse[*ateapi.ExternalVolume], error)
+
+	// UpdateExternalVolume performs a read-modify-write on the external volume
+	// addressed by volumeRef, as UpdateTag does on a tag, and returns the
+	// stored resource. Both precondition guards are required.
+	UpdateExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition, mutate func(toUpdate *ateapi.ExternalVolume) error) (*ateapi.ExternalVolume, error)
+
+	// Deletes an external volume record and returns it. Returns ErrNotFound if
+	// missing, and ErrUIDConflict or ErrVersionConflict when precondition does
+	// not match the stored record. The storage the record names is left alone.
+	DeleteExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition) (*ateapi.ExternalVolume, error)
+
 	// Stores a new atespace and returns the stored resource with server-assigned
 	// metadata (uid, version, timestamps). The input is not mutated. Returns
 	// ErrAlreadyExists if the name is taken.
@@ -236,6 +259,9 @@ type Interface interface {
 	// Fetches a CSIDriver by metadata.name. Returns ErrNotFound if missing.
 	GetCSIDriver(ctx context.Context, name string) (*ateapi.CsiDriver, error)
 
+	// Fetches a CSIDriver by driver_name. Returns ErrNotFound if missing.
+	GetCSIDriverByDriverName(ctx context.Context, driverName string) (*ateapi.CsiDriver, error)
+
 	// Lists CSIDrivers ordered by metadata.name.
 	ListCSIDrivers(ctx context.Context, opts ListOptions) (ListResponse[*ateapi.CsiDriver], error)
 
@@ -245,6 +271,22 @@ type Interface interface {
 
 	// Removes a CSIDriver and returns the deleted resource.
 	DeleteCSIDriver(ctx context.Context, name string, precondition Precondition) (*ateapi.CsiDriver, error)
+
+	// Stores a new ExternalVolumeClass and returns the stored resource with
+	// server-assigned metadata (uid, version, timestamps). The input is not
+	// mutated. Returns ErrAlreadyExists if the name is taken.
+	CreateExternalVolumeClass(ctx context.Context, class *ateapi.ExternalVolumeClass) (*ateapi.ExternalVolumeClass, error)
+
+	// Fetches an ExternalVolumeClass by name. Returns ErrNotFound if missing.
+	GetExternalVolumeClass(ctx context.Context, name string) (*ateapi.ExternalVolumeClass, error)
+
+	// Lists ExternalVolumeClasses.
+	ListExternalVolumeClasses(ctx context.Context, opts ListOptions) (ListResponse[*ateapi.ExternalVolumeClass], error)
+
+	// Removes an ExternalVolumeClass and returns the deleted resource. Returns
+	// ErrNotFound if missing, or ErrUIDConflict/ErrVersionConflict if
+	// precondition does not describe the class the caller observed.
+	DeleteExternalVolumeClass(ctx context.Context, name string, precondition Precondition) (*ateapi.ExternalVolumeClass, error)
 
 	// Stores a new ActorTemplate and returns the stored resource with
 	// server-assigned metadata (uid, version, timestamps). The input is not

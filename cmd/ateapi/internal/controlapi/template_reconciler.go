@@ -261,8 +261,8 @@ func (r *ActorTemplateReconciler) reconcileOne(ctx context.Context, ref resource
 
 		actor, err := r.ensureActorExists(ctx, tmpl, goldenActorRef)
 		if err != nil {
-			if apierror.Code(err) == codes.InvalidArgument {
-				// Invalid template spec; retrying can't help.
+			if apierror.Code(err) == codes.InvalidArgument || errors.Is(err, errMissingExternalVolumeClass) {
+				// Invalid or retired template spec; retrying can't help.
 				return 0, r.fail(ctx, tmpl, reasonGoldenActorInvalid, err.Error())
 			}
 			return 0, err
@@ -327,6 +327,9 @@ func (r *ActorTemplateReconciler) reconcileOne(ctx context.Context, ref resource
 				return 0, fmt.Errorf("while ensuring golden egress policy: %w", err)
 			}
 			if _, err := r.control.ResumeActor(ctx, &ateapi.ResumeActorRequest{Actor: goldenActorRef}); err != nil {
+				if errors.Is(err, errMissingExternalVolumeClass) {
+					return 0, r.fail(ctx, tmpl, reasonGoldenActorInvalid, fmt.Sprintf("resuming golden actor: %v", err))
+				}
 				// A crash during resume is observed as CRASHED on the retry.
 				return 0, fmt.Errorf("while resuming golden actor: %w", err)
 			}

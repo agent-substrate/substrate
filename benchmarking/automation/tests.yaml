@@ -48,11 +48,20 @@
 #                  The limit, less what the worker keeps for itself, is
 #                  the memory it reports as its actor capacity.
 #   workerWaitTimeout
-#                  Optional (default 300, set by workloads/deploy.sh).
-#                  Whole seconds to wait after the WorkerPool deploy for
-#                  the worker pods to become ready. Raise it for
-#                  large workerCount fleets whose image pulls or scheduling
-#                  outrun the default.
+#                  Optional (default 300). Whole seconds to wait after the
+#                  WorkerPool deploy for the worker pods to become ready,
+#                  whether workloads/deploy.sh or workers.py deploys it.
+#                  Raise it for large workerCount fleets whose image pulls
+#                  or scheduling outrun the default. For
+#                  /app/tests/sweperf.py it is also the wait for each
+#                  golden snapshot.
+#   workloads      Optional. Config for the workloads the test's stub
+#                  installs; the stub defines its shape. For
+#                  /app/tests/sweperf.py: {tasks: [<task name or glob>]}
+#                  from workloads/manifests/sweperf/sweperf-images.json,
+#                  default the task of the test's --sweperf-template,
+#                  which must be selected. Other stubs ignore it. See
+#                  "Sweperf Benchmark" in docs/guides/benchmarking.md.
 #   ateArgs        Optional. List of strings appended verbatim to
 #                  `ate-setup deploy ate-system` when this
 #                  test's substrate is deployed (e.g. ["--atenet-dataplane=agentgateway"]).
@@ -115,12 +124,15 @@
 # resume plus a pause, so size it by the p99 of both together.
 #
 # Optional `evaluations` judges the run against conditions on its results:
-# runner.py writes the verdicts to evaluation.json and adds rows to
-# stats.jsonl (evaluation_<name>, and evaluations for the summary); they never
-# fail the run. The orchestrator passes the whole entry to runner.py as
+# runner.py writes the verdicts to evaluation.json, adds rows to stats.jsonl
+# (evaluation_<name>, and evaluations for the summary), and records fired
+# alerts in status.json. When a condition does not pass (`fail` or `invalid`),
+# its alerts fire and the orchestrator dispatches matching actions after
+# cluster teardown. The orchestrator passes the whole entry to runner.py as
 # --test-entry. A cel input's `from_test` names another test of this file
 # (such as its 1-user test, listed earlier), whose run from the same
-# orchestrator invocation it reads. See benchmarking/evaluate/README.md.
+# orchestrator invocation it reads. See benchmarking/evaluate/README.md; check
+# a file with `cd benchmarking && python3 -m evaluate --check-config --tests-file F`.
 #
 #   evaluations:
 #   - name: envelope
@@ -129,7 +141,38 @@
 #       source: run_results
 #       source_cfg: {metric: trial_summary, measurements: [aggregate_failure_ratio]}
 #     conditions:
-#     - {name: failure_ratio, cel: "trial.aggregate_failure_ratio <= 0.001"}
+#     - name: failure_ratio
+#       cel: "trial.aggregate_failure_ratio <= 0.001"
+#       alerts:
+#       - action: exit_err
+#         contexts: ["*"]
+#         message: "failure ratio {{trial.aggregate_failure_ratio}} exceeded 0.001"
+#
+# An optional `observers:` list runs in-process observers in runner.py.
+# orchestrator.py forwards the entry via --test-entry to runner.py,
+# which starts observers before load, records per-observer status in status.json
+# and `observer_<type>_<name>` count rows in stats.jsonl, and uploads artifacts
+# under `<run>/<type>/` (e.g. `<run>/pprof/<namespace>/<pod>/<ts>.<profile>.pb.gz`)
+# without ever failing the run.
+#
+# `type: pprof` requires enabling pprof in `ateArgs` (`"--pprof=on"`, or
+# `"--pprof=contention"` when collecting `mutex`/`block` profiles) or via
+# `ATE_INSTALL_PPROF` in `.ate-dev-env.sh`; otherwise no pod exposes a `pprof`
+# port and the observer reports `no pods profiled`.
+# `pprof` `config` keys (all optional):
+#   namespace       Kubernetes namespace to list pods in (default: all namespaces).
+#   label_selector  K8s label selector filter (default: all matching pods).
+#   profiles        List of profile kinds (default: [profile, allocs, heap, goroutine]).
+#   interval        Periodic scrape interval (e.g. "60s", default: 60s).
+#   duration        Windowed profile duration (e.g. "15s", default: 15s; requires 1s <= duration <= interval).
+# Example:
+#   ateArgs: ["--pprof=on"]
+#   observers:
+#     - name: control_plane_pprof
+#       type: pprof
+#       config:
+#         namespace: ate-system
+#         profiles: [profile, heap]
 #
 # An optional `controlPlane:` block shapes the control plane for a capacity
 # run; pre_test applies it after the deploy. Its `apiServer:` section, which

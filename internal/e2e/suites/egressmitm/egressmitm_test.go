@@ -22,18 +22,21 @@ package egressmitm
 import (
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/e2e"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -87,12 +90,25 @@ func TestActorEgressMITMTrust(t *testing.T) {
 	passthroughSpec := originSpec("passthrough-origin")
 	passthroughSpec.Namespace = mitm.Namespace
 	passthrough := e2e.DeployServerPod(t, ctx, passthroughSpec)
+	clientCertSpec := originSpec("client-cert-origin")
+	clientCertSpec.Namespace = mitm.Namespace
+	clientCertSpec.Args = append(clientCertSpec.Args, "--request-client-cert")
+	clientCertOrigin := e2e.DeployServerPod(t, ctx, clientCertSpec)
 	originRoots := "ca=" + url.QueryEscape(e2e.ServiceDNSTrustBundle(t, ctx, clients))
 
 	probeNamespace, _ = e2e.DeployProbe(t, "egressmitm", e2e.WithTrustBundle(), e2e.WithSystemRoots())
 
+	// Naming only the origins lets the same actor show a denial. The
+	// passthrough origin's fully qualified alias is allowed on 8443 only,
+	// while the probe dials 443.
 	const id = "probe-mitm"
-	createAndResumeActor(t, ctx, clients, id, mitm, passthrough)
+	createAndResumeActor(t, ctx, clients, id,
+		e2e.EgressAllowHTTP(mitm.SvcName(), mitm.SvcName()+".cluster.local"),
+		e2e.EgressAllowHTTPS(mitm.SvcName()),
+		e2e.EgressAllowPassthrough(passthrough.SvcName()),
+		e2e.EgressAllowPassthroughOnPorts([]int32{8443}, passthrough.SvcName()+".cluster.local"),
+		clientCertRule(clientCertOrigin),
+	)
 	waitForActorState(t, ctx, clients, probeNamespace, id, ateapi.ActorState_ACTOR_STATE_RUNNING)
 
 	rc, err := e2e.NewRouterClient(t, ctx)
@@ -103,7 +119,7 @@ func TestActorEgressMITMTrust(t *testing.T) {
 
 	origin := "https://" + mitm.SvcName() + "/healthz"
 
-	pos := fetchUntilReached(t, ctx, rc, id, origin, "bundle")
+	pos := fetchUntilReached(t, ctx, rc, id, origin, "bundle", reachWindow)
 	if pos.Error != "" {
 		t.Fatalf("TLS through the MITM egress gateway with the projected trust bundle failed: %s — the projected anchors did not validate the gateway's minted leaf (or interception/minting is broken)", pos.Error)
 	}
@@ -138,7 +154,7 @@ func TestActorEgressMITMTrust(t *testing.T) {
 	// certificate must validate against its CA alone. That is also the proof it
 	// was not intercepted.
 	passthroughOrigin := "https://" + passthrough.SvcName() + "/healthz"
-	pt := fetchUntilReached(t, ctx, rc, id, passthroughOrigin, "pem", originRoots)
+	pt := fetchUntilReached(t, ctx, rc, id, passthroughOrigin, "pem", reachWindow, originRoots)
 	if pt.Error != "" {
 		t.Fatalf("TLS passthrough to %s failed: %s — the origin's certificate did not validate against its CA, so the connection was intercepted, misrouted, or closed", passthroughOrigin, pt.Error)
 	}
@@ -148,7 +164,7 @@ func TestActorEgressMITMTrust(t *testing.T) {
 
 	// The gateway dials the name the SNI claims.
 	unreachable := unreachableAddress(mitm.ClusterIP)
-	bySNI := fetchUntilReached(t, ctx, rc, id, passthroughOrigin, "pem", originRoots, "dial="+url.QueryEscape(unreachable))
+	bySNI := fetchUntilReached(t, ctx, rc, id, passthroughOrigin, "pem", reachWindow, originRoots, "dial="+url.QueryEscape(unreachable))
 	switch {
 	case bySNI.Error != "":
 		t.Errorf("TLS passthrough to %s dialed at %s failed: %s — the gateway dialed the actor's address instead of resolving the SNI", passthroughOrigin, unreachable, bySNI.Error)
@@ -171,6 +187,36 @@ func TestActorEgressMITMTrust(t *testing.T) {
 			}
 		})
 	}
+
+	// The rule for this origin presents an actor certificate and binds the
+	// injected actor JWT to it. The origin reports what it received.
+	t.Run("rule presents the actor's client certificate", func(t *testing.T) {
+		e2e.RequirePreview(t, preview.GateEgressClientCertificates)
+		if os.Getenv(e2e.AtenetDataplaneEnv) == "agentgateway" {
+			t.Log("upstream client certificates are only supported on the Envoy dataplane")
+			return
+		}
+		origin := "https://" + clientCertOrigin.SvcName() + "/clientcert"
+		res := fetchUntilReached(t, ctx, rc, id, origin, "bundle", reachWindow, "header="+url.QueryEscape("Authorization:placeholder"))
+		if res.Error != "" || res.Status != "200" {
+			t.Fatalf("fetch %s: status %q, error %q, body %q", origin, res.Status, res.Error, res.Body)
+		}
+		var got struct {
+			URIs          []string `json:"uris"`
+			SHA256        string   `json:"sha256"`
+			Authorization string   `json:"authorization"`
+		}
+		if err := json.Unmarshal([]byte(res.Body), &got); err != nil {
+			t.Fatalf("decoding %s: %v (body %q)", origin, err, res.Body)
+		}
+		want := resources.ActorSPIFFEID(resources.ActorRef{Atespace: probeNamespace, Name: id}).String()
+		if len(got.URIs) != 1 || got.URIs[0] != want {
+			t.Fatalf("origin saw a client certificate with URIs %q, want [%s]", got.URIs, want)
+		}
+		if bound := jwtCertificateDigest(t, got.Authorization); bound != got.SHA256 {
+			t.Errorf("actor JWT is bound to %q, want the presented certificate's %q", bound, got.SHA256)
+		}
+	})
 
 	// With every origin in the cluster, no fetch here verifies a public
 	// certificate, so check that atelet merged its WebPKI roots into the
@@ -228,8 +274,8 @@ type fetchResponse struct {
 const reachWindow = 2 * time.Minute
 
 // fetchUntilReached is probeFetch for a fetch that must return 200. It retries
-// transient failures for up to reachWindow, then returns the last result for
-// the caller to fail on. A denial or any other final status returns at once.
+// transient failures for up to window, then returns the last result for the
+// caller to fail on. A denial or any other final status returns at once.
 // The failures it rides out:
 //
 //   - a certificate error: the gateway signs with the pool mounted into its
@@ -238,14 +284,15 @@ const reachWindow = 2 * time.Minute
 //     but a LOCAL rerun can recreate the pool moments before this fetch (a
 //     prior run's cleanup deleted it), leaving the gateway briefly signing
 //     with the old CA;
-//   - any other transport error, and a 5xx: the actor's route, or the
-//     gateway's path to the origin, is still propagating.
+//   - any other transport error, and a 5xx: the actor's route, the gateway's
+//     path to the origin, or its trust in the origin's CA is still
+//     propagating.
 //
 // It never skips. Reaching the origins is part of what the lane proves, and a
 // skip would report that as a pass (docs/dev/best-practices/ci-fail-closed.md).
-func fetchUntilReached(t *testing.T, ctx context.Context, rc *e2e.RouterClient, id, origin, roots string, extraParams ...string) fetchResponse {
+func fetchUntilReached(t *testing.T, ctx context.Context, rc *e2e.RouterClient, id, origin, roots string, window time.Duration, extraParams ...string) fetchResponse {
 	t.Helper()
-	deadline := time.Now().Add(reachWindow)
+	deadline := time.Now().Add(window)
 	for {
 		resp := probeFetch(t, ctx, rc, id, origin, roots, extraParams...)
 		if !transientFailure(resp) || time.Now().After(deadline) {
@@ -341,11 +388,55 @@ func holdsCertificate(t *testing.T, bundle, commonName string) bool {
 	}
 }
 
+// jwtCertificateDigest returns the cnf.x5t#S256 claim of the bearer token in
+// authorization. The signature is not checked: the gateway minted the token,
+// and only the binding is under test.
+func jwtCertificateDigest(t *testing.T, authorization string) string {
+	t.Helper()
+	token, ok := strings.CutPrefix(authorization, "Bearer ")
+	parts := strings.Split(token, ".")
+	if !ok || len(parts) != 3 {
+		t.Fatalf("Authorization %q is not a bearer JWT", authorization)
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("decoding the JWT payload: %v", err)
+	}
+	var claims struct {
+		Cnf struct {
+			X5tS256 string `json:"x5t#S256"`
+		} `json:"cnf"`
+	}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		t.Fatalf("decoding the JWT claims: %v", err)
+	}
+	return claims.Cnf.X5tS256
+}
+
+// clientCertRule allows https to origin. With the EgressClientCertificates
+// preview gate, the gateway presents the actor's certificate there and injects
+// an actor JWT bound to it.
+func clientCertRule(origin e2e.Server) *ateapi.EgressRule {
+	// The probe resolves the name through the cluster.local search domain.
+	rule := e2e.EgressAllowHTTPS(origin.SvcName(), origin.SvcName()+".cluster.local")
+	if e2e.PreviewEnabled(preview.GateEgressClientCertificates) {
+		rule.Https.TlsEffects = &ateapi.HttpsUpstreamTlsEffects{ClientCertificate: &ateapi.ClientCertificateSource{
+			ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384},
+		}}
+		rule.Https.Effects = &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{{
+			Header:   "Authorization",
+			Prefix:   "Bearer ",
+			ActorJwt: &ateapi.ActorJwtSource{Audiences: []string{"https://" + origin.SvcName()}, ExpirationSeconds: 900},
+		}}}
+	}
+	return rule
+}
+
 // createAndResumeActor mirrors the identity suite's self-healing actor
 // lifecycle (actor records outlive the fixture namespace); DeployProbe has
-// already waited for the template's golden snapshot.
-
-func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Clients, id string, mitm, passthrough e2e.Server) {
+// already waited for the template's golden snapshot. rules are the actor's
+// egress policy.
+func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Clients, id string, rules ...*ateapi.EgressRule) {
 	t.Helper()
 	ref := &ateapi.ObjectRef{Atespace: probeNamespace, Name: id}
 	_, _ = clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref})
@@ -356,16 +447,8 @@ func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Client
 	}}); err != nil {
 		t.Fatalf("CreateActor %q: %v", id, err)
 	}
-	// The gateway refuses every tunnel for an actor without a policy. Naming
-	// only the origins also lets the same actor show a denial. The
-	// passthrough origin's fully qualified alias is allowed on 8443 only,
-	// while the probe dials 443.
-	e2e.EnsureEgressPolicy(t, ctx, clients, ref,
-		e2e.EgressAllowHTTP(mitm.SvcName(), mitm.SvcName()+".cluster.local"),
-		e2e.EgressAllowHTTPS(mitm.SvcName()),
-		e2e.EgressAllowPassthrough(passthrough.SvcName()),
-		e2e.EgressAllowPassthroughOnPorts([]int32{8443}, passthrough.SvcName()+".cluster.local"),
-	)
+	// The gateway refuses every tunnel for an actor without a policy.
+	e2e.EnsureEgressPolicy(t, ctx, clients, ref, rules...)
 	t.Cleanup(func() {
 		_, _ = clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref})
 		if _, err := clients.SubstrateAPI.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: ref}); err != nil {

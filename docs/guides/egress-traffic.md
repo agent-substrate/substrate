@@ -100,8 +100,6 @@ Credential effects apply to the handshake.
   all of its connections. Reconnect when that happens.
 - Only the HTTP/1.1 handshake is supported. The gateway does not offer
   WebSocket over HTTP/2 (RFC 8441).
-- The agentgateway dataplane does not carry WebSocket yet. It answers the
-  handshake with `403 Forbidden`.
 
 ## UDP
 
@@ -183,7 +181,7 @@ scoped to the `atunnel` purpose.
 
 The PEP MUST verify the certificate chain and lifetime against the Actor Identity
 CA, require the client authentication usage, and require exactly one valid
-`ActorIdentity` extension whose atespace, actor name, actor UID, and purpose are
+`WorkerForActorIdentity` extension whose atespace, actor name, actor UID, and purpose are
 present. The current extension OID is `1.3.6.1.4.1.11129.2.12.2`; it is allocated
 under Google's enterprise number and will change after the CNCF donation. The
 purpose MUST be `atunnel`, and the certificate's actor URI SAN MUST identify the

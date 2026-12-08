@@ -16,6 +16,7 @@ package controllers
 
 import (
 	"slices"
+	"strconv"
 	"strings"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -92,8 +93,18 @@ type workerOTelSettings struct {
 	MetricsExporter string
 }
 
+// WorkerPprofSettings is the pprof configuration propagated to worker pods.
+// Zero value disables worker pprof.
+type WorkerPprofSettings struct {
+	Enabled       bool
+	MutexFraction int
+	BlockRate     int
+}
+
 // workerPoolLabel names the WorkerPool on each of its worker pods.
 const workerPoolLabel = "ate.dev/worker-pool"
+
+const workerPprofPort = 6060
 
 const (
 	atunnelIdentityVolume       = "atunnel-identity"
@@ -105,9 +116,9 @@ const (
 
 // buildDeploymentApplyConfig constructs the SSA apply configuration for the
 // Deployment managed by a WorkerPool. Only fields owned by this controller
-// are declared here. otel is propagated to the worker container (see
-// workerContainerEnv).
-func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, systemNamespace, ateletServiceAccount, routerServiceAccount, dnsEgressPolicy string, previewGates []string) *appsv1ac.DeploymentApplyConfiguration {
+// are declared here. otel and pprof are propagated to the worker container
+// (see workerContainerEnv).
+func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, pprof WorkerPprofSettings, systemNamespace, ateletServiceAccount, routerServiceAccount, dnsEgressPolicy string, previewGates []string) *appsv1ac.DeploymentApplyConfiguration {
 	labels := map[string]string{}
 	annotations := map[string]string{}
 	if wp.Spec.Template != nil {
@@ -177,7 +188,7 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, s
 				WithPath("/readyz").
 				WithPort(intstr.FromString("readyz")))).
 		WithSecurityContext(workerSecurityContext(wp.Spec.DefaultSandboxClass())).
-		WithEnv(workerContainerEnv(otel)...).
+		WithEnv(workerContainerEnv(otel, pprof)...).
 		WithVolumeMounts(
 			corev1ac.VolumeMount().
 				WithName(workerCapacityVolume).
@@ -196,6 +207,12 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, s
 				WithMountPath(atunnelEgressTrustMountPath).
 				WithReadOnly(true),
 		)
+	if pprof.Enabled {
+		containerAC.WithPorts(corev1ac.ContainerPort().
+			WithName("pprof").
+			WithContainerPort(workerPprofPort).
+			WithProtocol(corev1.ProtocolTCP))
+	}
 
 	podSpecAC := corev1ac.PodSpec().
 		WithSecurityContext(corev1ac.PodSecurityContext().
@@ -281,7 +298,7 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, s
 // exports through atelet's relay whenever atelet has a collector, and adds the
 // OTLP endpoint only when one is configured. Every ref precedes
 // OTEL_RESOURCE_ATTRIBUTES so its $(...) substitutions resolve.
-func workerContainerEnv(otel workerOTelSettings) []*corev1ac.EnvVarApplyConfiguration {
+func workerContainerEnv(otel workerOTelSettings, pprof WorkerPprofSettings) []*corev1ac.EnvVarApplyConfiguration {
 	// The pool pair also labels every usage record. A worker pod runs in its
 	// WorkerPool's namespace.
 	envs := []*corev1ac.EnvVarApplyConfiguration{
@@ -332,6 +349,26 @@ func workerContainerEnv(otel workerOTelSettings) []*corev1ac.EnvVarApplyConfigur
 		envs = append(envs, corev1ac.EnvVar().
 			WithName("OTEL_METRICS_EXPORTER").
 			WithValue(otel.MetricsExporter))
+	}
+	if pprof.Enabled {
+		envs = append(envs,
+			corev1ac.EnvVar().
+				WithName("ATE_PPROF_LISTEN_ADDR").
+				WithValue(":"+strconv.Itoa(workerPprofPort)),
+			corev1ac.EnvVar().
+				WithName("GRPC_GO_SERVER_GOROUTINE_LABELS").
+				WithValue("grpc.method=true"),
+		)
+		if pprof.MutexFraction > 0 {
+			envs = append(envs, corev1ac.EnvVar().
+				WithName("ATE_PPROF_MUTEX_FRACTION").
+				WithValue(strconv.Itoa(pprof.MutexFraction)))
+		}
+		if pprof.BlockRate > 0 {
+			envs = append(envs, corev1ac.EnvVar().
+				WithName("ATE_PPROF_BLOCK_RATE").
+				WithValue(strconv.Itoa(pprof.BlockRate)))
+		}
 	}
 	return envs
 }
@@ -391,12 +428,14 @@ var workerGvisorCapabilities = []corev1.Capability{
 	"FOWNER", "CHOWN", "NET_RAW", "SETFCAP", "IPC_LOCK",
 }
 
-// workerMicroVMCapabilities retains virtiofsd's eight default child
-// capabilities, plus NET_ADMIN and SYS_ADMIN for worker networking and mounts.
-// MKNOD and FSETID preserve guest device-node creation and setgid files.
-// DAC_READ_SEARCH is not granted: virtiofsd only adds it to its child set to
-// open file handles, and virtiofsdArgs in cmd/ateworker-microvm/internal/kata
-// turns file handles off. Unlike gVisor, this runtime does not need NET_RAW.
+// workerMicroVMCapabilities retains virtiofsd's seven child capabilities
+// (virtiofsdArgs in cmd/ateworker-microvm/internal/kata drops MKNOD with
+// --modcaps=-mknod and turns file handles off so DAC_READ_SEARCH is not
+// requested), plus NET_ADMIN and SYS_ADMIN for worker networking and mounts.
+// FSETID preserves setgid files. MKNOD is not granted: guest containers cannot
+// add MKNOD, the virtio-fs share is mounted nodev, and 0:0 overlay whiteouts
+// have not required CAP_MKNOD since Linux 5.8. Unlike gVisor, this runtime
+// does not need NET_RAW.
 //
 // SETPCAP stays because virtiofsd's serving child drops its bounding set with
 // PR_CAPBSET_DROP, which libcap-ng only issues while CAP_SETPCAP is effective.
@@ -409,7 +448,7 @@ var workerGvisorCapabilities = []corev1.Capability{
 // plugin (see maybeApplyMicroVMPodShape).
 var workerMicroVMCapabilities = []corev1.Capability{
 	"NET_ADMIN", "SYS_ADMIN", "SETUID", "SETGID", "DAC_OVERRIDE",
-	"FOWNER", "CHOWN", "MKNOD", "SETFCAP", "FSETID", "SETPCAP",
+	"FOWNER", "CHOWN", "SETFCAP", "FSETID", "SETPCAP",
 }
 
 // workerSecurityContext returns the worker container security context for a sandbox
@@ -439,7 +478,7 @@ func workerSecurityContext(class atev1.SandboxClass) *corev1ac.SecurityContextAp
 		// requests from it, so its namespaces are part of the guest-to-host
 		// boundary, while the pod-wide profile mostly confines worker, which we
 		// trust. Both guest-facing processes confine themselves anyway, virtiofsd
-		// with its own seccomp filter and eight capabilities, cloud-hypervisor with
+		// with its own seccomp filter and seven capabilities, cloud-hypervisor with
 		// per-thread filters.
 		return sc.
 			WithCapabilities(corev1ac.Capabilities().

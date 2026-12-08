@@ -73,6 +73,10 @@ func (s *ServiceImpl) GetCSIDriver(ctx context.Context, name string) (*ateapi.Cs
 	return driver, nil
 }
 
+func (s *ServiceImpl) GetCSIDriverByDriverName(ctx context.Context, driverName string) (*ateapi.CsiDriver, error) {
+	return s.store.GetCSIDriverByDriverName(ctx, driverName)
+}
+
 func (s *RPCService) ListCsiDrivers(ctx context.Context, req *ateapi.ListCsiDriversRequest) (*ateapi.ListCsiDriversResponse, error) {
 	if errs := apivalidation.ValidateListCSIDriversRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)

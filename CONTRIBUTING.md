@@ -330,6 +330,10 @@ on it.
   version of the system. This means that we must design data formats and APIs
   in a way that allows for being extended, and that we must think about and
   test rollbacks.
+  - NOTE: Enabling [preview gates](./docs/dev/preview-gates.md) forfeits
+    rollback guarantees. Non-API runtime, storage, and snapshot changes ship
+    soft-disabled behind a preview gate for at least one minor release so
+    rollback stays safe once the feature graduates.
 
 More details are covered in the [version skew
 policy](docs/reference/version-skew-policy.md) and [schema
@@ -360,6 +364,17 @@ hack/run-root-tests.sh
 ```
 
 New privileged tests only need the `roottest.Require` call — no CI changes.
+
+### Docs-only changes
+
+A PR skips the e2e tests if it only changes these files:
+
+* `docs/**`
+* `site/**`
+* `**/*.md`
+
+These PRs still run the unit tests, `hack/verify-all.sh` and the PostgreSQL
+migration check.
 
 ### Copyright Headers
 

@@ -217,6 +217,37 @@ func TestEgressManifestsSendWebSocketUpstreamOverHTTP1(t *testing.T) {
 	}
 }
 
+// Every cluster that opens TLS to an origin reads its roots from one SDS
+// resource, on its client certificate socket too. ate-setup points that
+// resource at an operator's bundle, and a socket with roots of its own would
+// not follow it.
+func TestEgressManifestOriginClustersShareUpstreamRoots(t *testing.T) {
+	const resource = "egress_upstream_validation_context"
+	checked := 0
+	for _, cluster := range clusters(bootstrapTree(t)) {
+		tls := child(child(cluster, "transport_socket"), "typed_config")
+		if str(child(cluster, "cluster_type"), "name") != "envoy.clusters.dynamic_forward_proxy" || tls == nil {
+			continue
+		}
+		checked++
+		sockets := []node{tls}
+		for _, match := range list(cluster, "transport_socket_matches") {
+			sockets = append(sockets, child(child(match, "transport_socket"), "typed_config"))
+		}
+		for _, socket := range sockets {
+			// The validation context is a oneof, so a socket that names the
+			// SDS resource has no roots of its own.
+			common := child(socket, "common_tls_context")
+			if got := str(child(common, "validation_context_sds_secret_config"), "name"); got != resource {
+				t.Errorf("cluster %q common_tls_context = %s, want the %s SDS validation context", str(cluster, "name"), mustJSON(t, common), resource)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no forward proxy cluster has a TLS transport socket")
+	}
+}
+
 // matchesWebSocket reports whether a route match requires an Upgrade header
 // naming websocket, compared the way Envoy's router compares it.
 func matchesWebSocket(match node) bool {
@@ -247,7 +278,7 @@ func TestEgressManifestsExtProcFilters(t *testing.T) {
 	required := map[string][]string{
 		extproc.EgressFilterChainName:          {extproc.FilterChainNameAttribute},
 		extproc.EgressCleartextFilterChainName: {extproc.FilterChainNameAttribute, extproc.ActorIdentityFilterStateAttribute, extproc.ConnectAuthorityFilterStateAttribute},
-		extproc.EgressTLSMITMFilterChainName:   {extproc.FilterChainNameAttribute, extproc.ActorIdentityFilterStateAttribute, extproc.ConnectAuthorityFilterStateAttribute, extproc.RequestedServerNameAttribute},
+		extproc.EgressTLSMITMFilterChainName:   {extproc.FilterChainNameAttribute, extproc.ActorIdentityFilterStateAttribute, extproc.ActorUIDFilterStateAttribute, extproc.ConnectAuthorityFilterStateAttribute, extproc.RequestedServerNameAttribute},
 	}
 	prefixes := map[string]string{} // stat_prefix -> chain
 	for _, lc := range allChains(bootstrapTree(t)) {
@@ -521,6 +552,79 @@ func TestEgressManifestsRequestLegsDialTheAnsweredName(t *testing.T) {
 	}
 }
 
+// The MITM leg copies the answered client certificate name into the filter
+// state Envoy's upstream certificate selector reads, as a hashable value so
+// requests with different certificates never share an upstream connection.
+// Every cluster it routes to picks a client certificate socket on that name,
+// fetches the certificate over SDS, and never resumes a TLS session, which
+// would skip the certificate.
+func TestEgressManifestsPresentTheAnsweredClientCertificate(t *testing.T) {
+	tree := bootstrapTree(t)
+	writers := filterStateWriters(tree, extproc.ClientCertFilterStateKey)
+	if len(writers) != 1 {
+		t.Fatalf("%s is set by %d filters, want one, on the %s chain", extproc.ClientCertFilterStateKey, len(writers), extproc.EgressTLSMITMFilterChainName)
+	}
+	w := writers[0]
+	if got := str(w, "factory_key"); got != "envoy.hashable_string" {
+		t.Errorf("%s factory_key = %q, want envoy.hashable_string so it splits connection pools", extproc.ClientCertFilterStateKey, got)
+	}
+	if got := str(w, "shared_with_upstream"); got != "ONCE" {
+		t.Errorf("%s shared_with_upstream = %q, want ONCE", extproc.ClientCertFilterStateKey, got)
+	}
+	if got := str(child(child(w, "format_string"), "text_format_source"), "inline_string"); got != extproc.EgressClientCertFormat {
+		t.Errorf("%s is set from %q, want %q", extproc.ClientCertFilterStateKey, got, extproc.EgressClientCertFormat)
+	}
+
+	chain := byName(list(mitmListener(t, tree), "filter_chains"), extproc.EgressTLSMITMFilterChainName)
+	_, extProcAt, filters := extProcOf(chain)
+	at := -1
+	for i, f := range filters {
+		for _, v := range list(child(f, "typed_config"), "on_request_headers") {
+			if str(v, "object_key") == extproc.ClientCertFilterStateKey {
+				at = i
+			}
+		}
+	}
+	if at < extProcAt {
+		t.Errorf("chain %q sets %s at http_filters[%d], want it after ext_proc at [%d]", extproc.EgressTLSMITMFilterChainName, extproc.ClientCertFilterStateKey, at, extProcAt)
+	}
+
+	all := clusters(tree)
+	for _, vh := range list(child(hcm(chain), "route_config"), "virtual_hosts") {
+		for _, r := range list(vh, "routes") {
+			name := str(child(r, "route"), "cluster")
+			cluster := byName(all, name)
+			tree := child(child(cluster, "transport_socket_matcher"), "matcher_tree")
+			if got := str(child(child(tree, "input"), "typed_config"), "key"); got != extproc.ClientCertFilterStateKey {
+				t.Errorf("cluster %q picks its transport socket on %q, want %s", name, got, extproc.ClientCertFilterStateKey)
+				continue
+			}
+			match := child(child(child(tree, "prefix_match_map"), "map"), extproc.ClientCertNamePrefix)
+			socketName := str(child(child(match, "action"), "typed_config"), "name")
+			socket := child(child(byName(list(cluster, "transport_socket_matches"), socketName), "transport_socket"), "typed_config")
+			if socket == nil {
+				t.Errorf("cluster %q has no transport socket for names starting with %q", name, extproc.ClientCertNamePrefix)
+				continue
+			}
+			if keys, ok := socket["max_session_keys"].(float64); !ok || keys != 0 {
+				t.Errorf("cluster %q's client certificate socket resumes TLS sessions; a resumed session skips the client certificate", name)
+			}
+			if got := str(child(child(socket, "common_tls_context"), "tls_params"), "tls_maximum_protocol_version"); got != "TLSv1_3" {
+				t.Errorf("cluster %q's client certificate socket allows TLS up to %q, want TLSv1_3 so the certificate is sent encrypted", name, got)
+			}
+			selector := child(child(child(socket, "common_tls_context"), "custom_tls_certificate_selector"), "typed_config")
+			if got := str(child(child(selector, "certificate_mapper"), "typed_config"), "@type"); !strings.HasSuffix(got, "filter_state_override.v3.Config") {
+				t.Errorf("cluster %q's client certificate socket maps the secret name with %q, want filter_state_override", name, got)
+			}
+			for _, svc := range list(child(child(selector, "config_source"), "api_config_source"), "grpc_services") {
+				if sds := str(child(svc, "envoy_grpc"), "cluster_name"); byName(all, sds) == nil {
+					t.Errorf("cluster %q fetches client certificates from cluster %q, which does not exist", name, sds)
+				}
+			}
+		}
+	}
+}
+
 func mustJSON(t *testing.T, n node) string {
 	t.Helper()
 	b, err := yaml.Marshal(n)
@@ -643,6 +747,7 @@ func TestEgressManifestsConnectLegHandsTheSNIRulesHashToTheInnerListener(t *test
 		extproc.ActorIdentityFilterStateKey,
 		extproc.ConnectAuthorityFilterStateKey,
 		extproc.UpstreamDynamicPortFilterStateKey,
+		extproc.ActorUIDFilterStateKey,
 		extproc.EgressPolicyHashFilterStateKey,
 	}
 	if !slices.Equal(gotKeys, wantKeys) {
@@ -662,6 +767,7 @@ func TestEgressManifestsConnectLegHandsTheSNIRulesHashToTheInnerListener(t *test
 	for _, key := range []string{
 		extproc.ActorIdentityFilterStateKey,
 		extproc.ConnectAuthorityFilterStateKey,
+		extproc.ActorUIDFilterStateKey,
 		extproc.EgressPolicyHashFilterStateKey,
 	} {
 		// Make sure factory creates hashable filter state objects, so it impacts pool selection.
@@ -681,6 +787,46 @@ func TestEgressManifestsConnectLegHandsTheSNIRulesHashToTheInnerListener(t *test
 	}
 	if skip, _ := entry["skip_if_empty"].(bool); !skip {
 		t.Errorf("%s is not skip_if_empty; an absent hash would be written as an empty one", extproc.EgressPolicyHashFilterStateKey)
+	}
+}
+
+// The CONNECT leg copies the actor UID it answers into filter state for the
+// MITM leg, after ext_proc. The test above checks it is hashable: a tunnel
+// sharing a pool with an actor of the same name and another UID would carry
+// that actor's UID.
+func TestEgressManifestsConnectLegHandsTheActorUIDToTheMITMLeg(t *testing.T) {
+	tree := bootstrapTree(t)
+	writers := filterStateWriters(tree, extproc.ActorUIDFilterStateKey)
+	if len(writers) != 1 {
+		t.Fatalf("%s is set by %d filters, want exactly the CONNECT leg's copy of its answer", extproc.ActorUIDFilterStateKey, len(writers))
+	}
+	entry := writers[0]
+	_, extProcAt, filters := extProcOf(outerChain(t, tree))
+	at := -1
+	for i, f := range filters {
+		if str(f, "name") != setFilterStateFilter {
+			continue
+		}
+		for _, v := range list(child(f, "typed_config"), "on_request_headers") {
+			if str(v, "object_key") == extproc.ActorUIDFilterStateKey {
+				at = i
+			}
+		}
+	}
+	if at < 0 {
+		t.Fatalf("the writer of %s is not on the outer chain, where the answer is", extproc.ActorUIDFilterStateKey)
+	}
+	if at < extProcAt {
+		t.Errorf("%s is set at http_filters[%d], before ext_proc at [%d]; the metadata it reads does not exist yet", extproc.ActorUIDFilterStateKey, at, extProcAt)
+	}
+	if got := str(child(child(entry, "format_string"), "text_format_source"), "inline_string"); got != extproc.EgressActorUIDFormat {
+		t.Errorf("%s is set from %q, want %q", extproc.ActorUIDFilterStateKey, got, extproc.EgressActorUIDFormat)
+	}
+	if skip, _ := entry["skip_if_empty"].(bool); !skip {
+		t.Errorf("%s is not skip_if_empty; an absent UID would be written as an empty one", extproc.ActorUIDFilterStateKey)
+	}
+	if omit, _ := child(entry, "format_string")["omit_empty_values"].(bool); !omit {
+		t.Errorf("%s does not omit empty values; an absent UID would be written as \"-\"", extproc.ActorUIDFilterStateKey)
 	}
 }
 

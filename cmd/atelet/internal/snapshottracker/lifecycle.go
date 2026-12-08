@@ -16,6 +16,7 @@ package snapshottracker
 
 import (
 	"context"
+	"slices"
 	"time"
 
 	"go.ate.dev/substrate/internal/apierror"
@@ -160,11 +161,12 @@ func (t *Tracker) CommitPromoted(actorUID string, snap SnapshotRef) *ateletpb.Ac
 		}
 		return t.stateLocked(a)
 	}
-	// Carry over the checkpoint commit time when promoting the tracked
-	// local snapshot. snap.UploadTime is already set by the caller when
-	// it uploaded the snapshot.
+	// Carry over the checkpoint commit time and required capabilities when
+	// promoting the tracked local snapshot. snap.UploadTime is already set by
+	// the caller when it uploaded the snapshot.
 	if sameUUID(a.LatestLocal, &snap) {
 		snap.CommitTime = a.LatestLocal.CommitTime
+		snap.RequiredCapabilities = slices.Clone(a.LatestLocal.RequiredCapabilities)
 	}
 	a.LatestDurable = snap.clone()
 	// A promote with a local snapshot still on the node returns the latest

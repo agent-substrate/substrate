@@ -31,6 +31,9 @@ patches:
       metadata:
         name: atenet-egress
         namespace: ate-system
+        # Lets component patches skip the agentgateway dataplane.
+        labels:
+          ate.dev/dataplane: agentgateway
       spec:
         template:
           spec:
@@ -44,6 +47,8 @@ patches:
             - name: sdsmint-sock
               $patch: delete
             - name: ca-state
+              $patch: delete
+            - name: client-cert-sds
               $patch: delete
   - target:
       version: v1
@@ -63,7 +68,7 @@ patches:
               mode: tunnel
             accessLog:
               add:
-                substrate.connect.authority: 'destination.address + ":" + string(destination.port)'
+                substrate.connect.authority: '(destination.address.contains(":") ? "[" + destination.address + "]" : destination.address) + ":" + string(destination.port)'
             substrateEgressActorResolution:
               host: api.ate-system.svc:443
               policies:
@@ -95,7 +100,9 @@ patches:
                 cert: /run/egress-mitm/tls.crt
                 key: /run/egress-mitm/tls.key
               routes:
-              - name: reject-websocket-upgrade
+              # WebSocket upgrades need HTTP/1.1 to the origin, so offer only
+              # http/1.1 in ALPN.
+              - name: websocket-upgrade
                 matches:
                 - headers:
                   - name: Connection
@@ -104,15 +111,12 @@ patches:
                   - name: Upgrade
                     value:
                       regex: '(?i)(^|,)\s*websocket\s*(,|$)'
-                policies:
-                  directResponse:
-                    status: 403
-                    body: WebSocket egress is not supported
-              - backends:
+                backends:
                 - dynamic: {}
                   policies:
                     backendTLS:
                       root: /etc/ssl/certs/ca-certificates.crt
+                      alpn: [http/1.1]
                 policies:
                   substrateEgress: &egressPolicy
                     #ATE_AGENTGATEWAY_CREDENTIAL_PROVIDERS
@@ -122,24 +126,18 @@ patches:
                         cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
                         key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
                         root: /run/servicedns-ca/trust-bundle.pem
+              - backends:
+                - dynamic: {}
+                  policies:
+                    backendTLS:
+                      root: /etc/ssl/certs/ca-certificates.crt
+                policies:
+                  substrateEgress: *egressPolicy
             - protocol: HTTP
               routes:
-              - name: reject-websocket-upgrade
-                matches:
-                - headers:
-                  - name: Connection
-                    value:
-                      regex: '(?i)(^|,)\s*upgrade\s*(,|$)'
-                  - name: Upgrade
-                    value:
-                      regex: '(?i)(^|,)\s*websocket\s*(,|$)'
-                policies:
-                  directResponse:
-                    status: 403
-                    body: WebSocket egress is not supported
               - backends:
                 - dynamic:
-                    target: 'destination.address + ":" + string(destination.port)'
+                    target: '(destination.address.contains(":") ? "[" + destination.address + "]" : destination.address) + ":" + string(destination.port)'
                 policies:
                   substrateEgress: *egressPolicy
             - protocol: TLS

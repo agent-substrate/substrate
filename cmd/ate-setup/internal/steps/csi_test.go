@@ -16,9 +16,10 @@ package steps
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
+	"slices"
 	"strings"
 	"testing"
 
@@ -128,42 +129,153 @@ func TestTheHostpathControllerServiceIsCreatedBeforeTheDriver(t *testing.T) {
 	}
 }
 
-// The e2e tests, the demos and the benchmarks all provision from csi-nfs-sc, so
-// both NFS setups apply the one manifest that defines it rather than each
-// carrying a copy that can drift. The step wants a cluster, so which file it
-// applies is pinned in the source.
-func TestTheNFSSetupsApplyTheSharedStorageClass(t *testing.T) {
-	const manifest = "hack/third_party/csi-driver-nfs/deploy/example/storageclass-nfs.yaml"
+// The e2e tests, the demos and the benchmarks all provision from csi-nfs, so
+// both NFS setups register the one manifest that defines it rather than each
+// carrying a copy that can drift.
+func TestTheNFSSetupsRegisterTheSharedExternalVolumeClass(t *testing.T) {
+	const manifest = "hack/csi/external-volume-class-nfs.yaml"
 	root := repoRoot(t)
 
-	objs, err := kube.LoadPath(filepath.Join(root, manifest))
+	raw, err := os.ReadFile(filepath.Join(root, manifest))
 	if err != nil {
-		t.Fatalf("loading %s: %v", manifest, err)
+		t.Fatalf("reading %s: %v", manifest, err)
 	}
-	if len(objs) != 1 || objs[0].GetKind() != "StorageClass" || objs[0].GetName() != "csi-nfs-sc" {
-		t.Fatalf("%s holds %d object(s), want only the csi-nfs-sc StorageClass", manifest, len(objs))
+	class, err := ExternalVolumeClassFromManifest(raw)
+	if err != nil {
+		t.Fatalf("parsing %s: %v", manifest, err)
 	}
-	if p, _, _ := unstructured.NestedString(objs[0].Object, "provisioner"); p != "nfs.csi.k8s.io" {
-		t.Errorf("csi-nfs-sc provisioner = %q, want nfs.csi.k8s.io", p)
+	if class.GetMetadata().GetName() != "csi-nfs" {
+		t.Errorf("csi-nfs metadata.name = %q, want csi-nfs", class.GetMetadata().GetName())
+	}
+	if class.GetCsi().GetCsiDriver().GetName() != "csi-nfs" {
+		t.Errorf("csi-nfs csi.csiDriver.name = %q, want csi-nfs", class.GetCsi().GetCsiDriver().GetName())
+	}
+	if !slices.Equal(class.GetCsi().GetMountOptions(), []string{"nfsvers=4.1"}) {
+		t.Errorf("csi-nfs csi.mountOptions = %v, want [nfsvers=4.1]", class.GetCsi().GetMountOptions())
 	}
 
-	goSetup := functionBody(t, "csi.go", "func (e *Env) setupCSINFS(")
-	if !strings.Contains(goSetup, `deployDir+"/example/storageclass-nfs.yaml"`) {
-		t.Errorf("setupCSINFS no longer applies %s", manifest)
+	// Every ExternalVolumeClass that setup registers must reference a CsiDriver
+	// that setup also registers for the same --setup-csi mode.
+	cfg := &config.Config{Root: root}
+	for _, mode := range []string{"nfs", "hostpath", "both"} {
+		spec := csiDrivers[mode]
+		drivers, err := csiDriversForDriver(cfg, spec)
+		if err != nil {
+			t.Fatalf("csiDriversForDriver(%q): %v", mode, err)
+		}
+		registered := make(map[string]bool, len(drivers))
+		for _, d := range drivers {
+			registered[d.GetMetadata().GetName()] = true
+		}
+		classes, err := externalVolumeClassesForDriver(cfg, spec)
+		if err != nil {
+			t.Fatalf("externalVolumeClassesForDriver(%q): %v", mode, err)
+		}
+		for _, entry := range classes {
+			driverName := entry.class.GetCsi().GetCsiDriver().GetName()
+			if !registered[driverName] {
+				t.Errorf("mode %q: ExternalVolumeClass %q references CsiDriver %q, which csiDriversForDriver does not register", mode, entry.class.GetMetadata().GetName(), driverName)
+			}
+		}
+	}
+
+	goRegister := functionBody(t, "substrate.go", "func externalVolumeClassesForDriver(")
+	if !strings.Contains(goRegister, `"external-volume-class-nfs.yaml"`) {
+		t.Errorf("externalVolumeClassesForDriver no longer loads %s", manifest)
+	}
+	nfsBody := functionBody(t, "csi.go", "func (e *Env) setupCSINFS(")
+	if strings.Contains(nfsBody, "kind: StorageClass") {
+		t.Error("setupCSINFS still creates a Kubernetes StorageClass")
+	}
+	if !strings.Contains(nfsBody, `deleteStorageClass(ctx, "csi-nfs-sc")`) {
+		t.Error("setupCSINFS no longer cleans up legacy csi-nfs-sc StorageClass")
+	}
+	hpBody := functionBody(t, "csi.go", "func (e *Env) setupCSIHostpath(")
+	if strings.Contains(hpBody, "kind: StorageClass") {
+		t.Error("setupCSIHostpath still creates a Kubernetes StorageClass")
+	}
+	if !strings.Contains(hpBody, `deleteStorageClass(ctx, "csi-hostpath-sc")`) {
+		t.Error("setupCSIHostpath no longer cleans up legacy csi-hostpath-sc StorageClass")
 	}
 	script, err := os.ReadFile(filepath.Join(root, "hack", "setup-csi-nfs-kind.sh"))
 	if err != nil {
 		t.Fatalf("reading the shell setup: %v", err)
 	}
 	if !strings.Contains(string(script), manifest) {
-		t.Errorf("hack/setup-csi-nfs-kind.sh no longer applies %s", manifest)
+		t.Errorf("hack/setup-csi-nfs-kind.sh no longer registers %s", manifest)
+	}
+	if !strings.Contains(string(script), fmt.Sprintf(`.csi.csiDriver.name == %q`, class.GetCsi().GetCsiDriver().GetName())) {
+		t.Errorf("hack/setup-csi-nfs-kind.sh csiDriver check does not match %s (%q)", manifest, class.GetCsi().GetCsiDriver().GetName())
+	}
+	for k, v := range class.GetCsi().GetParameters() {
+		if !strings.Contains(string(script), fmt.Sprintf(`%q: %q`, k, v)) {
+			t.Errorf("hack/setup-csi-nfs-kind.sh parameters check does not match %s (%q=%q)", manifest, k, v)
+		}
+	}
+	for _, opt := range class.GetCsi().GetMountOptions() {
+		if !strings.Contains(string(script), fmt.Sprintf(`%q`, opt)) {
+			t.Errorf("hack/setup-csi-nfs-kind.sh mountOptions check does not match %s (%q)", manifest, opt)
+		}
 	}
 	for name, src := range map[string]string{
-		"setupCSINFS":                goSetup,
+		"externalVolumeClassesForDriver": goRegister,
+		"hack/setup-csi-nfs-kind.sh":     string(script),
+	} {
+		if strings.Contains(src, "\ncsi:") {
+			t.Errorf("%s defines an ExternalVolumeClass inline; register %s instead", name, manifest)
+		}
+	}
+}
+
+// Both NFS setups register the canonical csi-nfs CsiDriver from the
+// same checked-in manifest so neither carries an inline copy that can drift.
+func TestTheNFSSetupsRegisterTheSharedCSIDriver(t *testing.T) {
+	const manifest = "hack/csi/csi-driver-nfs.yaml"
+	root := repoRoot(t)
+
+	raw, err := os.ReadFile(filepath.Join(root, manifest))
+	if err != nil {
+		t.Fatalf("reading %s: %v", manifest, err)
+	}
+	driver, err := CSIDriverFromManifest(raw)
+	if err != nil {
+		t.Fatalf("parsing %s: %v", manifest, err)
+	}
+	if driver.GetMetadata().GetName() != "csi-nfs" {
+		t.Errorf("csi-nfs metadata.name = %q, want csi-nfs", driver.GetMetadata().GetName())
+	}
+	if driver.GetDriverName() != "nfs.csi.k8s.io" {
+		t.Errorf("csi-nfs driverName = %q, want nfs.csi.k8s.io", driver.GetDriverName())
+	}
+	var svc corev1.Service
+	decodeYAML(t, "csiNFSControllerService", csiNFSControllerService, &svc)
+	if driver.GetTls() == nil {
+		t.Fatalf("csi-nfs tls = nil, want non-nil")
+	}
+	if want := svc.Name + "." + svc.Namespace + ".svc"; driver.GetTls().GetServerName() != want {
+		t.Errorf("csi-nfs tls.serverName = %q, want %q", driver.GetTls().GetServerName(), want)
+	}
+	if wantHost, wantPort := svc.Name+"."+svc.Namespace+".svc.cluster.local", svc.Spec.Ports[0].Port; driver.GetControllerEndpoint().GetHost() != wantHost || driver.GetControllerEndpoint().GetPort() != wantPort {
+		t.Errorf("csi-nfs controllerEndpoint = %v, want %s:%d", driver.GetControllerEndpoint(), wantHost, wantPort)
+	}
+
+	goSetup := functionBody(t, "substrate.go", "func csiDriversForDriver(")
+	if !strings.Contains(goSetup, `"csi-driver-nfs.yaml"`) {
+		t.Errorf("csiDriversForDriver no longer loads %s", manifest)
+	}
+	script, err := os.ReadFile(filepath.Join(root, "hack", "setup-csi-nfs-kind.sh"))
+	if err != nil {
+		t.Fatalf("reading the shell setup: %v", err)
+	}
+	if !strings.Contains(string(script), manifest) {
+		t.Errorf("hack/setup-csi-nfs-kind.sh no longer registers %s", manifest)
+	}
+	for name, src := range map[string]string{
+		"csiDriversForDriver":        goSetup,
 		"hack/setup-csi-nfs-kind.sh": string(script),
 	} {
-		if strings.Contains(src, "kind: StorageClass") {
-			t.Errorf("%s defines a StorageClass inline; apply %s instead", name, manifest)
+		if strings.Contains(src, "\ndriverName:") {
+			t.Errorf("%s defines a CsiDriver inline; register %s instead", name, manifest)
 		}
 	}
 }
@@ -203,29 +315,28 @@ func decodeYAML(t *testing.T, name, src string, into any) {
 }
 
 // ateapi verifies tls.serverName, which must be the <service>.<namespace>.svc name servicednssigner issues.
-func TestTheNFSDriverConfigEnablesTLSAgainstTheControllerService(t *testing.T) {
+func TestTheNFSDriverEnablesTLSAgainstTheControllerService(t *testing.T) {
 	var svc corev1.Service
 	decodeYAML(t, "csiNFSControllerService", csiNFSControllerService, &svc)
-	var cfg struct {
-		Spec struct {
-			ControllerEndpoint string `json:"controllerEndpoint"`
-			TLS                *struct {
-				Enabled        bool   `json:"enabled"`
-				UsePodIdentity bool   `json:"usePodIdentity"`
-				ServerName     string `json:"serverName"`
-			} `json:"tls"`
-		} `json:"spec"`
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "hack", "csi", "csi-driver-nfs.yaml"))
+	if err != nil {
+		t.Fatalf("reading hack/csi/csi-driver-nfs.yaml: %v", err)
 	}
-	decodeYAML(t, "csiNFSDriverConfig", csiNFSDriverConfig, &cfg)
-
-	if cfg.Spec.TLS == nil || !cfg.Spec.TLS.Enabled || !cfg.Spec.TLS.UsePodIdentity {
-		t.Fatalf("csiNFSDriverConfig tls = %+v, want enabled with pod identity", cfg.Spec.TLS)
+	driver, err := CSIDriverFromManifest(data)
+	if err != nil {
+		t.Fatalf("CSIDriverFromManifest: %v", err)
 	}
-	if want := svc.Name + "." + svc.Namespace + ".svc"; cfg.Spec.TLS.ServerName != want {
-		t.Errorf("tls.serverName = %q, want %q, the name servicednssigner issues", cfg.Spec.TLS.ServerName, want)
+	if driver.GetTls() == nil {
+		t.Fatalf("csi-driver-nfs tls is nil, want enabled")
 	}
-	if want := "tcp://" + svc.Name + "." + svc.Namespace + ".svc.cluster.local:" + strconv.Itoa(int(svc.Spec.Ports[0].Port)); cfg.Spec.ControllerEndpoint != want {
-		t.Errorf("controllerEndpoint = %q, want %q", cfg.Spec.ControllerEndpoint, want)
+	if want := svc.Name + "." + svc.Namespace + ".svc"; driver.GetTls().GetServerName() != want {
+		t.Errorf("tls.serverName = %q, want %q, the name servicednssigner issues", driver.GetTls().GetServerName(), want)
+	}
+	if wantHost := svc.Name + "." + svc.Namespace + ".svc.cluster.local"; driver.GetControllerEndpoint().GetHost() != wantHost {
+		t.Errorf("controllerEndpoint.host = %q, want %q", driver.GetControllerEndpoint().GetHost(), wantHost)
+	}
+	if wantPort := svc.Spec.Ports[0].Port; driver.GetControllerEndpoint().GetPort() != wantPort {
+		t.Errorf("controllerEndpoint.port = %d, want %d", driver.GetControllerEndpoint().GetPort(), wantPort)
 	}
 }
 
@@ -246,7 +357,7 @@ func TestTheNFSShellSetupMatchesTheGoSetup(t *testing.T) {
 	}
 	src := string(script)
 
-	for _, forbidden := range []string{"socat:", "privileged: true"} {
+	for _, forbidden := range []string{"socat:", "privileged: true", "kind: CSIDriverConfig", "StorageClass"} {
 		if strings.Contains(src, forbidden) {
 			t.Errorf("hack/setup-csi-nfs-kind.sh still contains %q", forbidden)
 		}
@@ -254,9 +365,10 @@ func TestTheNFSShellSetupMatchesTheGoSetup(t *testing.T) {
 	for _, required := range []string{
 		`socket_address: { address: "::", ipv4_compat: true, port_value: 10000 }`,
 		"require_client_certificate: true",
-		"serverName: csi-nfs-controller.kube-system.svc\n",
-		"usePodIdentity: true",
 		"/sa/ate-api-server",
+		"ExternalVolumes",
+		"--preview create csi-driver -f",
+		"--preview create external-volume-class -f",
 	} {
 		if !strings.Contains(src, required) {
 			t.Errorf("hack/setup-csi-nfs-kind.sh no longer contains %q", required)
@@ -264,6 +376,12 @@ func TestTheNFSShellSetupMatchesTheGoSetup(t *testing.T) {
 	}
 	if service, driver := strings.Index(src, "name: csi-nfs-controller\n  namespace: kube-system"), strings.Index(src, "csi-nfs-controller.yaml"); service < 0 || driver < 0 || service > driver {
 		t.Error("hack/setup-csi-nfs-kind.sh deploys the NFS driver before creating the csi-nfs-controller Service")
+	}
+	if cd, restart := strings.Index(src, "csi-driver-nfs.yaml"), strings.Index(src, "rollout restart daemonset/atelet"); cd < 0 || restart < 0 || cd > restart {
+		t.Error("hack/setup-csi-nfs-kind.sh restarts atelet before registering the csi-nfs CsiDriver")
+	}
+	if cd, evc := strings.Index(src, "csi-driver-nfs.yaml"), strings.Index(src, "external-volume-class-nfs.yaml"); cd < 0 || evc < 0 || cd > evc {
+		t.Error("hack/setup-csi-nfs-kind.sh registers the csi-nfs ExternalVolumeClass before registering the csi-nfs CsiDriver")
 	}
 }
 

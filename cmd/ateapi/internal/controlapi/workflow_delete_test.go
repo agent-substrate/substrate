@@ -104,6 +104,55 @@ func TestDeleteActorWorkflow_ExecutionPaths(t *testing.T) {
 	}
 }
 
+// unreadableTemplateStore fails every ActorTemplate read.
+type unreadableTemplateStore struct {
+	store.Interface
+}
+
+func (unreadableTemplateStore) GetActorTemplate(context.Context, resources.ActorTemplateRef) (*ateapi.ActorTemplate, error) {
+	return nil, errors.New("connection reset")
+}
+
+// A delete that cannot read the actor's template fails and leaves the actor's
+// ExternalVolumes alone. An unread template is not a deleted one, and the
+// retry may need it to find the driver of a volume whose ID was not recorded.
+func TestDeleteActor_UnreadableTemplateKeepsVolumes(t *testing.T) {
+	ctx := context.Background()
+	st, cleanup := storetest.SetupTestStore(t)
+	defer cleanup()
+	w := newTestActorWorkflow(t, st, "ns", "tmpl1")
+	actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
+	seedWorkflowActor(t, ctx, st, actorRef, "ns", "tmpl1", ateapi.ActorState_ACTOR_STATE_SUSPENDED)
+	actor, err := st.GetActor(ctx, actorRef)
+	if err != nil {
+		t.Fatalf("get seeded actor: %v", err)
+	}
+	recordRef := provisionedExternalVolumeRef(actor, "vol1")
+	if _, err := st.CreateExternalVolume(ctx, bareRecord(recordRef.Name)); err != nil {
+		t.Fatalf("create ExternalVolume: %v", err)
+	}
+	mustUpdateActorStatus(t, ctx, st, actor, func(s *ateapi.ActorStatus) {
+		s.ExternalVolumes = []*ateapi.ActorExternalVolume{recordedVolume(actor, "vol1")}
+	})
+
+	readable := w.store
+	w.store = unreadableTemplateStore{Interface: st}
+	if _, err := w.DeleteActor(ctx, actorRef, store.Precondition{}); err == nil {
+		t.Fatal("DeleteActor with an unreadable template succeeded, want an error")
+	}
+	if _, err := st.GetExternalVolume(ctx, recordRef); err != nil {
+		t.Errorf("GetExternalVolume after the failed delete = %v, want the record kept", err)
+	}
+
+	w.store = readable
+	if _, err := w.DeleteActor(ctx, actorRef, store.Precondition{}); err != nil {
+		t.Fatalf("DeleteActor retry: %v", err)
+	}
+	if _, err := st.GetExternalVolume(ctx, recordRef); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("GetExternalVolume after the retry = %v, want ErrNotFound", err)
+	}
+}
+
 // A deleted Node object counts as the node being gone for good, so revert and
 // delete do not wait for its atelet. A node that is still there may get its
 // atelet back, and a failed lookup proves nothing, so both stay retryable.
@@ -203,6 +252,12 @@ func TestRevertAndDelete_AssignedNodeGone(t *testing.T) {
 				if err != nil {
 					t.Fatalf("get seeded actor: %v", err)
 				}
+				if tc.volume {
+					record := externalVolumeRecord(provisionedExternalVolumeName(actor.GetMetadata().GetUid(), "vol1"), "mock", "storage-vol-1", nil)
+					if _, err := st.CreateExternalVolume(ctx, record); err != nil {
+						t.Fatalf("create ExternalVolume: %v", err)
+					}
+				}
 				mustUpdateActorStatus(t, ctx, st, actor, func(s *ateapi.ActorStatus) {
 					s.AssignedNode = "node-1"
 					s.LastAssignedGeneration = 1
@@ -215,8 +270,7 @@ func TestRevertAndDelete_AssignedNodeGone(t *testing.T) {
 						s.Snapshots = append(s.Snapshots, local)
 					}
 					if tc.volume {
-						s.ExternalVolumes = &ateapi.ExternalVolumes{Volumes: []*ateapi.ExternalVolumeStatus{
-							{Name: "vol1", StorageVolumeId: "storage-vol-1", VolumeType: "mock"}}}
+						s.ExternalVolumes = []*ateapi.ActorExternalVolume{recordedVolume(actor, "vol1")}
 					}
 				})
 
@@ -455,7 +509,7 @@ func TestDeleteActor_CollectsInFlightSnapshotWithoutTemplate(t *testing.T) {
 	ctx := context.Background()
 	persistence := newTestPersistence(t)
 	objects := objectstoretest.New()
-	w := NewActorWorkflow(persistence, nil, nil, nil, nil, "", nil, objectstoreplugintest.ControlClient(objects), testGates)
+	w := NewActorWorkflow(persistence, nil, nil, nil, "", nil, objectstoreplugintest.ControlClient(objects), testGates)
 
 	actorRef := resources.ActorRef{Atespace: "team-a", Name: "actor-1"}
 	actor := storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
@@ -641,7 +695,7 @@ func TestDeleteActorWorkflow_RetryKeepsAdmission(t *testing.T) {
 	ctx := context.Background()
 	persistence := newTestPersistence(t)
 	objects := objectstoretest.New()
-	w := NewActorWorkflow(persistence, nil, nil, nil, nil, "", nil, objectstoreplugintest.ControlClient(objects), testGates)
+	w := NewActorWorkflow(persistence, nil, nil, nil, "", nil, objectstoreplugintest.ControlClient(objects), testGates)
 
 	actorRef := resources.ActorRef{Atespace: "team-a", Name: "actor-1"}
 	actor := storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{

@@ -48,7 +48,7 @@ intercepted and carried over mTLS to a gateway that verifies who is making the r
    which wraps it in mTLS + `CONNECT`.
 3. **Guide 3 — HTTP-only actors, identity carried by the certificate.** The Actor only dials plain
    HTTP. atunnel presents the actor's own certificate — minted per actor by ateapi off the
-   actor-identity CA, carrying an `ActorIdentity` X.509 extension — and sends a bare `CONNECT`
+   actor-identity CA, carrying a `WorkerForActorIdentity` X.509 extension — and sends a bare `CONNECT`
   with no actor routing header at all.
 4. **Identity authentication.** The gateway requires a client certificate signed by the
   actor-identity CA, so a non-actor client is refused at the handshake. It authorizes the
@@ -76,7 +76,7 @@ test, and manual walkthrough are otherwise the same.
 | Actor authentication | Co-located atenet `ext_proc` | Built-in `substrateEgress` policy |
 | Configuration | Envoy bootstrap in `atenet-egress.yaml` | Static agentgateway ConfigMap overlay |
 | Access log | Text beginning with `[egress]`, including actor SAN | Structured log including `substrate.connect.authority` |
-| WebSocket egress | Carried over HTTP/1.1 | Refused with `403 Forbidden` |
+| WebSocket egress | Carried over HTTP/1.1 | Carried over HTTP/1.1 |
 
 The experimental additional egress `ext_proc` service currently requires Envoy; the installer
 rejects that option with agentgateway rather than silently omitting it.
@@ -91,7 +91,7 @@ rejects that option with agentgateway rather than silently omitting it.
   container started with `--mode=egress`; agentgateway uses its built-in `substrateEgress` policy
   and does not need that sidecar. The installer renders the matching configuration and container.
 - **Egress opt-in** — `ate-api-server --default-egress-gateway-address=atenet-egress.ate-system.svc:443`
-  (set in `manifests/ate-install/ate-api-server.yaml`). ateapi stamps the address onto every
+  (the default of `ate-setup --default-egress-gateway-address`). ateapi stamps the address onto every
   atelet `Run`/`Restore`, which turns on tunneled egress cluster-wide.
 - **Egress policy** — the gateway denies by default, so the demo Actor needs an `EgressPolicy`
   before its fetches succeed. `kubectl ate create egress-policy` creates one from a manifest
@@ -251,7 +251,7 @@ works for a manual run.
   placeholder request header with an upstream credential on HTTPS an `https` rule allows — see
   [docs/guides/egress-credential-injection.md](../../docs/guides/egress-credential-injection.md).
 - Identity comes entirely from the actor certificate: the atespace, actor name, and UID are read
-  out of the `ActorIdentity` extension and the UID is matched against the live actor, so a
+  out of the `WorkerForActorIdentity` extension and the UID is matched against the live actor, so a
   certificate cannot survive its actor being deleted and recreated under the same name. Nothing
   the actor can write into the CONNECT contributes to the decision.
 

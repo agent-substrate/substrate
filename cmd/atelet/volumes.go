@@ -54,16 +54,17 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 		if err := os.MkdirAll(hostPath, 0o750); err != nil {
 			return fmt.Errorf("failed to create mount point %q: %w", hostPath, err)
 		}
-		slog.InfoContext(ctx, "Mounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("volume_type", ext.GetVolumeType()))
-		plugin, err := s.getPlugin(ctx, ext.GetVolumeType())
+		slog.InfoContext(ctx, "Mounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("driver_name", ext.GetDriverName()))
+		plugin, err := s.getPlugin(ctx, ext.GetDriverName())
 		if err != nil {
-			return fmt.Errorf("failed to get volume plugin for %q: %w", ext.GetVolumeType(), err)
+			return fmt.Errorf("failed to get volume plugin for %q: %w", ext.GetDriverName(), err)
 		}
 		req := volume.MountVolumeRequest{
 			VolumeID:       ext.GetStorageVolumeId(),
 			TargetPath:     hostPath,
 			VolumeContext:  ext.GetVolumeContext(),
 			PublishContext: ext.GetPublishContext(),
+			MountOptions:   ext.GetMountOptions(),
 		}
 		gid, setGroup := groups[vol.GetName()]
 		if setGroup && plugin.SupportsVolumeMountGroup() {
@@ -174,12 +175,12 @@ func (s *Atelet) unmountExternalVolumes(ctx context.Context, actorUID string, vo
 			continue
 		}
 		hostPath := ateletpath.ExternalVolumeHostPath(actorUID, vol.GetName())
-		slog.InfoContext(ctx, "Unmounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("volume_type", ext.GetVolumeType()))
+		slog.InfoContext(ctx, "Unmounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("driver_name", ext.GetDriverName()))
 		// TODO: Standardize volume plugin lookup and error handling across control plane
 		// and worker plane (e.g. via a shared helper).
-		plugin, err := s.getPlugin(ctx, ext.GetVolumeType())
+		plugin, err := s.getPlugin(ctx, ext.GetDriverName())
 		if err != nil {
-			errs = append(errs, fmt.Errorf("failed to get volume plugin for %q (volume %q): %w", ext.GetVolumeType(), ext.GetStorageVolumeId(), err))
+			errs = append(errs, fmt.Errorf("failed to get volume plugin for %q (volume %q): %w", ext.GetDriverName(), ext.GetStorageVolumeId(), err))
 			continue
 		}
 		if err := plugin.UnmountVolume(ctx, ext.GetStorageVolumeId(), hostPath); err != nil {
@@ -201,7 +202,7 @@ func (s *Atelet) getPlugin(ctx context.Context, driverName string) (volume.Volum
 		return plugin, nil
 	}
 
-	csiPlugin, err := csi.NewCSIPlugin(ctx, s.csiDriverConfigGetter, driverName, false /*isController*/)
+	csiPlugin, err := csi.NewCSINodePlugin(ctx, driverName)
 	if err != nil {
 		return nil, err
 	}

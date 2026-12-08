@@ -106,19 +106,22 @@ func TestMatchesCompat(t *testing.T) {
 		return &ateapi.AttributeEntry{Key: AttrCPUFeatures, Value: val}
 	}
 
-	// Build >64-bit masks so the subset check spans mask words.
-	highSnap, err := EncodeCPUFeatures("amd64", []string{"pni", "avx2", "avx512_bf16"})
-	if err != nil {
-		t.Fatal(err)
+	// Build >64-bit masks so the subset check spans mask words, from gVisor's
+	// blocks: 0 is CPUID.1:ECX (pni bit 0), 1 CPUID.1:EDX (sse2 bit 26), 2
+	// CPUID.7:EBX (avx2 bit 5), 8 CPUID.7.1:EAX (avx_vnni bit 4, avx512_bf16
+	// bit 5).
+	mask := func(blocks string) string {
+		t.Helper()
+		m, err := EncodeCPUFeatureMask(blocks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
 	}
-	highWorkerSuperset, err := EncodeCPUFeatures("amd64", []string{"pni", "sse2", "avx2", "avx_vnni", "avx512_bf16"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	highWorkerMissingOne, err := EncodeCPUFeatures("amd64", []string{"pni", "sse2", "avx2", "avx_vnni"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	const blocks3to7 = ",0x00000000,0x00000000,0x00000000,0x00000000,0x00000000"
+	highSnap := mask("0x00000001,0x00000000,0x00000020" + blocks3to7 + ",0x00000020")             // pni, avx2, avx512_bf16
+	highWorkerSuperset := mask("0x00000001,0x04000000,0x00000020" + blocks3to7 + ",0x00000030")   // and sse2, avx_vnni
+	highWorkerMissingOne := mask("0x00000001,0x04000000,0x00000020" + blocks3to7 + ",0x00000010") // without avx512_bf16
 
 	tests := []struct {
 		name         string
@@ -361,5 +364,83 @@ func TestWorkerRuntimeFor(t *testing.T) {
 	}
 	if got := NewRequirement(nil).WorkerRuntimeFor(&ateapi.WorkerStatus{}); got != nil {
 		t.Errorf("WorkerRuntimeFor() before registration = %v, want nil", got)
+	}
+}
+
+func TestBestRuntime(t *testing.T) {
+	compat := func(hash string) *ateapi.VersionedSandboxCompat {
+		return &ateapi.VersionedSandboxCompat{SchemaVersion: SchemaVersionV1, Attributes: []*ateapi.AttributeEntry{
+			{Key: AttrArchitecture, Value: "amd64"},
+			{Key: AttrSandboxBundleHash, Value: hash},
+		}}
+	}
+	def := &ateapi.WorkerSandboxRuntime{Version: compat("v2"), ActorOverhead: &ateapi.RuntimeOverhead{MemoryBytes: 4 << 20}}
+	restorable1 := &ateapi.WorkerSandboxRuntime{Version: compat("v1"), ActorOverhead: &ateapi.RuntimeOverhead{MemoryBytes: 8 << 20}}
+	restorable0 := &ateapi.WorkerSandboxRuntime{Version: compat("v0"), ActorOverhead: &ateapi.RuntimeOverhead{MemoryBytes: 16 << 20}}
+	status := &ateapi.WorkerStatus{SandboxClasses: []*ateapi.WorkerSandboxClass{{
+		SandboxClass:       "microvm",
+		DefaultRuntime:     def,
+		RestorableRuntimes: []*ateapi.WorkerSandboxRuntime{restorable1, restorable0},
+	}}}
+	stamp := func(class string, c *ateapi.VersionedSandboxCompat) *ateapi.ActorSandboxRuntime {
+		return &ateapi.ActorSandboxRuntime{SandboxClass: class, Version: c}
+	}
+
+	for _, tc := range []struct {
+		name         string
+		status       *ateapi.WorkerStatus
+		snap         *ateapi.ActorSandboxRuntime
+		wantRuntime  *ateapi.WorkerSandboxRuntime
+		wantFidelity ateapi.SnapshotFidelity
+	}{
+		{
+			name:         "zero requirement returns DefaultRuntime at MEMORY",
+			status:       status,
+			snap:         nil,
+			wantRuntime:  def,
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+		},
+		{
+			name:         "zero requirement before registration returns nil and UNSPECIFIED",
+			status:       &ateapi.WorkerStatus{},
+			snap:         nil,
+			wantRuntime:  nil,
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED,
+		},
+		{
+			name:         "matches DefaultRuntime at MEMORY",
+			status:       status,
+			snap:         stamp("microvm", compat("v2")),
+			wantRuntime:  def,
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+		},
+		{
+			name:         "matches RestorableRuntime at MEMORY over DefaultRuntime fallback",
+			status:       status,
+			snap:         stamp("microvm", compat("v0")),
+			wantRuntime:  restorable0,
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+		},
+		{
+			name:         "mismatched runtime of same class falls back to DefaultRuntime at ROOTFS",
+			status:       status,
+			snap:         stamp("microvm", compat("gone")),
+			wantRuntime:  def,
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+		},
+		{
+			name:         "different sandbox class returns nil and UNSPECIFIED",
+			status:       status,
+			snap:         stamp("gvisor", compat("v2")),
+			wantRuntime:  nil,
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_UNSPECIFIED,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gotRT, gotFidelity := NewRequirement(tc.snap).BestRuntime(tc.status)
+			if gotRT != tc.wantRuntime || gotFidelity != tc.wantFidelity {
+				t.Errorf("BestRuntime() = (%v, %v), want (%v, %v)", gotRT, gotFidelity, tc.wantRuntime, tc.wantFidelity)
+			}
+		})
 	}
 }

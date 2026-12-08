@@ -206,10 +206,10 @@ func addImageRoots(rs *RootSet, digest string, layers []string, bundle string, d
 
 // EvictStats reports what an eviction pass did (or, dry-run, would do).
 type EvictStats struct {
-	// FreedBytes sums retired layers' recorded sizes, read from the size
-	// files that rode along with the rename (walked read-only only when
-	// absent) — consistent with CacheSize's accounting. An estimate; the
-	// caller's next statfs self-corrects.
+	// FreedBytes sums retired layers' recorded allocated bytes, read from
+	// the allocated files that rode along with the rename (walked read-only
+	// only when absent), matching CacheSize's accounting. It's an estimate,
+	// and the caller's next statfs self-corrects.
 	FreedBytes int64
 	// EvictedImages / EvictedLayers count deleted records and retired layer
 	// dirs.
@@ -420,13 +420,13 @@ func (s *Store) retireCandidateLayers(ctx context.Context, cand evictionCandidat
 				continue
 			}
 			if st == retireRetired {
-				// Credit from the retired dir, whose size file rode along
-				// with the rename (O(1); walked only if absent, read-only
-				// either way). Sizing after the retire means the eviction
-				// path never writes a backfill into the live pool.
-				if size, rerr = s.layerSizeReadOnly(retiredPath); rerr != nil {
-					size = 0 // unknown size: still evicted, credit nothing
-				}
+				// Credit from the retired dir, whose allocated file rode
+				// along with the rename. Without one, a size CacheSize
+				// remembered is used, and only then the tree is walked,
+				// read-only. Sizing after the retire means the eviction path
+				// never writes a backfill into the live pool. A failed read
+				// or walk credits what it counted.
+				size, _ = s.layerSizeReadOnly(hex, retiredPath)
 			}
 		}
 		switch st {
@@ -561,11 +561,10 @@ func (s *Store) sweepOrphanLayers(ctx context.Context, roots RootSet, refcount m
 				continue
 			}
 			if st == retireRetired {
-				// See retireCandidateLayers: size file rode along with the
-				// rename; read-only, never a write into the live pool.
-				if size, rerr = s.layerSizeReadOnly(retiredPath); rerr != nil {
-					size = 0
-				}
+				// See retireCandidateLayers. The allocated file rode along
+				// with the rename, and reading it never writes into the
+				// live pool.
+				size, _ = s.layerSizeReadOnly(hex, retiredPath)
 			}
 		}
 		if st != retireRetired {
@@ -587,8 +586,8 @@ func (s *Store) sweepOrphanLayers(ctx context.Context, roots RootSet, refcount m
 }
 
 // dryRunRetire reports what retireLayer would do, without renaming.
-// Sizing is read-only: even a size-file backfill would break dry-run's
-// mutate-nothing contract.
+// Sizing is read-only, because even an allocated-file backfill would break
+// dry-run's mutate-nothing contract.
 func (s *Store) dryRunRetire(hex string, cutoff time.Time) (int64, retireStatus) {
 	// A pinned layer is not reclaimable, landed or not, so a dry run must
 	// not count it.
@@ -599,10 +598,7 @@ func (s *Store) dryRunRetire(hex string, cutoff time.Time) (int64, retireStatus)
 	if st, _, _ := retirable(dir, cutoff); st != retireRetired {
 		return 0, st
 	}
-	size, err := s.layerSizeReadOnly(dir)
-	if err != nil {
-		size = 0
-	}
+	size, _ := s.layerSizeReadOnly(hex, dir)
 	return size, retireRetired
 }
 

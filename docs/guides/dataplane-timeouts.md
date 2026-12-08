@@ -4,7 +4,9 @@ Substrate dataplane timeouts are tuned to support streaming or long running requ
 Timeouts for ingress and egress traffic are the same. On the ingress path timeouts are defined for
 connections and requests between client and actor, and on the egress path between actor and origin
 server. Internal CONNECT tunnels between Atunnel and Ingress or Egress gateways are transparent to
-the traffic and do not have configured timeouts.
+the traffic and do not have configured timeouts. One exception: Atunnel closes a connection from the
+Ingress gateway when a write to it makes no progress for 10 seconds, which ends every tunnel on that
+connection.
 
 | Timeout | Description | Default Value | User Configurable |
 |---|---|---|---|

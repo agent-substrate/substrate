@@ -26,6 +26,10 @@ from typing import Any
 from util import isolate_workload_args, run
 
 
+def validate(test: dict[str, Any]) -> None:
+    """deploy.sh checks its own arguments."""
+
+
 def install(test: dict[str, Any]) -> None:
     cmd = [
         "benchmarking/workloads/deploy.sh",
@@ -58,3 +62,12 @@ def install(test: dict[str, Any]) -> None:
     cmd += isolate_workload_args(test)
     # deploy.sh itself blocks until every template's golden snapshot exists.
     run(cmd)
+
+
+def uninstall(test: dict[str, Any]) -> None:
+    """orchestrator.teardown_test_workloads runs deploy.sh --delete after
+    every test of a type that uses the shared workloads."""
+
+
+def sweep() -> None:
+    """orchestrator.teardown_test_workloads runs deploy.sh --delete."""

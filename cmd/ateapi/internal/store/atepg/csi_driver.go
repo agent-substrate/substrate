@@ -67,16 +67,15 @@ func (p *Persistence) CreateCSIDriver(ctx context.Context, driver *ateapi.CsiDri
 	return dbDriver, nil
 }
 
-func (p *Persistence) GetCSIDriver(ctx context.Context, name string) (*ateapi.CsiDriver, error) {
+func (p *Persistence) getCSIDriver(ctx context.Context, query, arg string) (*ateapi.CsiDriver, error) {
 	var rowName, uid, driverName string
 	var version int64
 	var protoBytes []byte
-	if err := p.pool.QueryRow(ctx, `SELECT name, uid, version, driver_name, proto FROM csi_drivers WHERE name = $1`, name).Scan(
-		&rowName, &uid, &version, &driverName, &protoBytes); err != nil {
+	if err := p.pool.QueryRow(ctx, query, arg).Scan(&rowName, &uid, &version, &driverName, &protoBytes); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, store.ErrNotFound
 		}
-		return nil, fmt.Errorf("getting csi driver %q: %w", name, err)
+		return nil, fmt.Errorf("getting csi driver %q: %w", arg, err)
 	}
 	out := &ateapi.CsiDriver{}
 	if err := unmarshalStored(protoBytes, out); err != nil {
@@ -86,6 +85,14 @@ func (p *Persistence) GetCSIDriver(ctx context.Context, name string) (*ateapi.Cs
 		return nil, err
 	}
 	return out, nil
+}
+
+func (p *Persistence) GetCSIDriver(ctx context.Context, name string) (*ateapi.CsiDriver, error) {
+	return p.getCSIDriver(ctx, `SELECT name, uid, version, driver_name, proto FROM csi_drivers WHERE name = $1`, name)
+}
+
+func (p *Persistence) GetCSIDriverByDriverName(ctx context.Context, driverName string) (*ateapi.CsiDriver, error) {
+	return p.getCSIDriver(ctx, `SELECT name, uid, version, driver_name, proto FROM csi_drivers WHERE driver_name = $1`, driverName)
 }
 
 func (p *Persistence) ListCSIDrivers(ctx context.Context, opts store.ListOptions) (store.ListResponse[*ateapi.CsiDriver], error) {
