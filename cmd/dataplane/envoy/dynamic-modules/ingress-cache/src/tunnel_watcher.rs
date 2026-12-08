@@ -27,10 +27,14 @@
 //!   entry, because the bytes on a tunnel don't show it: an HTTP/2 tunnel
 //!   carries several requests, and control frames in both directions.
 //!
-//! The HTTP filter replays a bodiless `503 UC` only if its entry is stale and
-//! not spoiled. The marks are always in place before the router reports the
-//! `503`: the network filter's close callback runs inside `tcp_proxy`'s close,
-//! and the router only sees the close on the next event-loop iteration.
+//! The HTTP filter treats a `503 UC` (or Envoy's gRPC-translated `200` with
+//! `grpc-status: 14`) as zero-byte, for bodiless replay or `x-ate-not-delivered`,
+//! only if its entry is stale and not spoiled. The marks are always in place
+//! before the router reports the `503`: `tcp_proxy` closes this downstream
+//! internal connection locally (`LocalClose`), and the router sees the close on
+//! the next event-loop iteration. `RemoteClose` comes from Envoy's own upstream
+//! connection pool closing a tunnel (for example `Connection: close` or
+//! `tunnelIdleTimeout`) and is ignored.
 
 use std::net::SocketAddr;
 
@@ -142,12 +146,10 @@ impl<ENF: EnvoyNetworkFilter> NetworkFilter<ENF> for TunnelWatcher {
     envoy_filter: &mut ENF,
     event: envoy_dynamic_module_type_network_connection_event,
   ) {
-    let closed = matches!(
-      event,
-      envoy_dynamic_module_type_network_connection_event::LocalClose
-        | envoy_dynamic_module_type_network_connection_event::RemoteClose
-    );
-    if !closed {
+    // Only LocalClose comes from tcp_proxy propagating an upstream refusal or
+    // tunnel close. RemoteClose comes from Envoy's own upstream connection pool
+    // closing an internal connection (e.g. Connection: close or idle timeout).
+    if event != envoy_dynamic_module_type_network_connection_event::LocalClose {
       return;
     }
     let Some((actor, worker_ip)) = self.tunnel.take() else {
@@ -234,6 +236,31 @@ mod tests {
     close(&mut watcher, &mut mock);
     assert!(entry.is_spoiled());
     assert!(!entry.is_stale());
+    assert!(cache::current(ACTOR).is_none());
+  }
+
+  #[test]
+  fn test_remote_close_is_ignored() {
+    let entry = held_entry("10.244.8.9");
+    let _awaiting = cache::AwaitingResponse::new(&entry);
+    let mut mock = MockEnvoyNetworkFilter::default();
+    mock
+      .expect_get_filter_state_bytes()
+      .withf(|key| key == TUNNEL_ACTOR_FILTER_STATE_KEY.as_bytes())
+      .returning(|_| Some(EnvoyBuffer::new(ACTOR.as_bytes())));
+    mock
+      .expect_get_filter_state_bytes()
+      .withf(|key| key == TUNNEL_WORKER_FILTER_STATE_KEY.as_bytes())
+      .returning(|_| Some(EnvoyBuffer::new(b"10.244.8.9:443")));
+    let mut watcher = TunnelWatcher::new(None, None);
+    watcher.on_new_connection(&mut mock);
+    watcher.on_event(
+      &mut mock,
+      envoy_dynamic_module_type_network_connection_event::RemoteClose,
+    );
+    assert!(!entry.is_spoiled());
+    assert!(!entry.is_stale());
+    assert!(cache::current(ACTOR).is_some());
   }
 
   #[test]

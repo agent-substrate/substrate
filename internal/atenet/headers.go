@@ -36,8 +36,10 @@ const (
 
 	// NotDeliveredHeader is the response header the ingress cache sets to
 	// "true" on a stale hit it did not replay, when no byte of the request
-	// reached the actor. atunnel and the Envoy routes strip it from an
-	// actor's response headers, and the ingress cache from its trailers.
+	// reached the actor. Envoy strips it unconditionally from actor response
+	// headers (via route ResponseHeadersToRemove) and HTTP/2 response trailers
+	// (via envoy.filters.http.header_mutation), even when IngressCache is off;
+	// agentgateway neither emits nor strips it.
 	NotDeliveredHeader = "x-ate-not-delivered"
 )
 

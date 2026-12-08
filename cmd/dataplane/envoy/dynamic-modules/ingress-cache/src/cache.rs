@@ -248,17 +248,26 @@ pub fn mark_stale(actor: &str, worker_ip: &str) -> usize {
 }
 
 /// Marks spoiled every live entry for `(actor, worker_ip)` that a request
-/// waiting for response headers was routed from. Returns how many entries it
-/// marked.
+/// waiting for response headers was routed from, and removes the current
+/// binding if it was spoiled so new requests learn a fresh entry. Returns how
+/// many entries it marked.
 pub fn mark_spoiled(actor: &str, worker_ip: &str) -> usize {
   CACHE.with_borrow_mut(|cache| {
-    cache.mark(actor, worker_ip, |e| {
+    let marked = cache.mark(actor, worker_ip, |e| {
       let awaiting = e.has_awaiting_response();
       if awaiting {
         e.spoiled.set(true);
       }
       awaiting
-    })
+    });
+    if cache
+      .bindings
+      .get(actor)
+      .is_some_and(|current| current.worker_ip == worker_ip && current.is_spoiled())
+    {
+      cache.bindings.remove(actor);
+    }
+    marked
   })
 }
 
@@ -401,5 +410,22 @@ mod tests {
     drop(AwaitingResponse::new(&entry));
     assert_eq!(mark_spoiled("ns/a", "10.0.0.1"), 0);
     assert!(!entry.is_spoiled());
+    assert!(current("ns/a").is_some());
+  }
+
+  #[test]
+  fn test_mark_spoiled_evicts_spoiled_current_binding_but_keeps_unspoiled_newer_binding() {
+    let first = insert("ns/a".to_string(), "10.0.0.1".to_string(), None, Duration::from_secs(5), MAX);
+    let _awaiting = AwaitingResponse::new(&first);
+    assert_eq!(mark_spoiled("ns/a", "10.0.0.1"), 1);
+    assert!(first.is_spoiled());
+    assert!(current("ns/a").is_none());
+
+    // A newer unspoiled binding for the same worker stays when only an older
+    // held entry was awaiting a response.
+    let second = insert("ns/a".to_string(), "10.0.0.1".to_string(), None, Duration::from_secs(5), MAX);
+    assert_eq!(mark_spoiled("ns/a", "10.0.0.1"), 1);
+    assert!(!second.is_spoiled());
+    assert!(Rc::ptr_eq(&current("ns/a").unwrap(), &second));
   }
 }

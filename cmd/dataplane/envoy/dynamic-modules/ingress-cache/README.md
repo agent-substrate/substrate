@@ -62,14 +62,19 @@ thread).
 ## Client retries
 
 A client that sets the request header `x-ate-no-router-replay: true` retries
-stale hits itself. The router then serves the request from the cache even if it
-has a body, and never replays it. It removes the header before the request
-reaches the actor.
+stale hits itself. When `IngressCache` is enabled on Envoy, the router serves
+the request from the cache even if it has a body, and never replays it. It
+removes the header before the request reaches the actor. With `IngressCache`
+off, requests bypass the cache and go through `ext_proc` as usual, and the
+router never sets `x-ate-not-delivered`.
 
 On a stale hit the router evicts the entry and returns the error to the client.
 If no byte of the request reached the actor, by the conditions under stream
 replay below, the error has the response header `x-ate-not-delivered: true`.
-The router removes that header from an actor's response headers and trailers.
+Envoy strips `x-ate-not-delivered` from an actor's response headers (on the
+workload routes) and HTTP/2 response trailers (`envoy.filters.http.header_mutation`)
+unconditionally, even when `IngressCache` is disabled, so an actor cannot spoof
+it if a client sends the header to a cluster with the gate off.
 
 | Error | What happened | What the client can do |
 |---|---|---|
@@ -78,6 +83,9 @@ The router removes that header from an actor's response headers and trailers.
 
 - A gRPC client gets `UNAVAILABLE` with `x-ate-not-delivered` in the trailers:
   Envoy sends it the `503` as a `200` with `grpc-status: 14`.
+- `x-ate-no-router-replay` and `x-ate-not-delivered` only take effect on
+  `--atenet-dataplane=envoy` with `IngressCache` enabled. The `agentgateway`
+  dataplane neither emits nor strips `x-ate-not-delivered`.
 - A retry can keep `x-ate-no-router-replay: true`. The stale entry is already
   evicted, so the retry goes through `ext_proc` unless it lands on another
   Envoy worker thread that still caches the old worker.
@@ -107,10 +115,12 @@ The router removes that header from an actor's response headers and trailers.
   through `ext_proc`. With `x-ate-no-router-replay: true` the filter looks the
   request up in the cache instead.
 - **gRPC `UNAVAILABLE` (`on_response_headers` / `on_response_trailers`)**: A
-  response with gRPC status `14` is not learned from. If the status arrives in
-  the trailers, after the headers were learned from, the actor's binding is
-  removed. With upstream failure response flags it is the `503` below, which
-  Envoy sends a gRPC client as a `200`, and is handled as that `503`.
+  miss response with gRPC status `14` is not learned from, and if status `14`
+  arrives in the trailers after a miss's headers were learned from, that learned
+  binding is removed. An actor's own gRPC `UNAVAILABLE` (`response_flags == 0`)
+  leaves an existing cached hit intact, matching an actor's HTTP `503`. With
+  upstream failure response flags it is the `503` below, which Envoy sends a
+  gRPC client as a `200`, and is handled as that `503`.
 - **Stale binding eviction (`on_response_headers`)**: If a fast-path request
   fails with `421 Misdirected Request` (with `x-ate-assignment-stale: true`,
   the response header `atunnel` adds to its own refusals), or `503 Service
@@ -119,16 +129,24 @@ The router removes that header from an actor's response headers and trailers.
   requests resolve through `ext_proc`.
 - **Tunnel marks (`tunnel_watcher`)**: On each `actor_connect`
   connection, the network filter reads the actor and worker from the tunnel
-  filter state (`dev.ate.tunnel.actor`, `dev.ate.tunnel.worker`). When the
-  connection closes:
+  filter state (`dev.ate.tunnel.actor`, `dev.ate.tunnel.worker`). When
+  `tcp_proxy` closes the connection (`LocalClose`; `RemoteClose` from Envoy's
+  own upstream connection pool is ignored):
   - with `UF`, the tunnel was never established (refused CONNECT, failed dial,
     or connect timeout), so it marks every live entry for that actor and worker
     **stale** and removes the current binding;
   - after being established, it marks **spoiled** each of those entries that a
-    request still waiting for response headers was routed from, since that
-    request may have reached the actor. The HTTP filter counts those requests
-    on the entry. The bytes on a tunnel don't show them: an HTTP/2 tunnel
-    carries several requests, and control frames in both directions.
+    request still waiting for response headers was routed from, and removes the
+    current binding if it was spoiled so new requests learn a fresh entry. The
+    HTTP filter counts those requests on the entry. The bytes on a tunnel don't
+    show them: an HTTP/2 tunnel carries several requests, and control frames
+    in both directions. If the actor or worker itself closes an established
+    tunnel (`LocalClose`, e.g. an actor-initiated keep-alive close on one
+    HTTP/1.1 tunnel) while another cached request on the same entry is still
+    waiting for response headers on a different tunnel, that shared entry is
+    marked spoiled and evicted: new requests learn a fresh entry, while
+    concurrent requests already holding that entry fail safe (no replay and no
+    `x-ate-not-delivered` on a later `503 UC`).
   The marks are in place before the router reports the `503`: the close
   callback runs inside `tcp_proxy`'s close, and the router sees the close on the
   next event-loop iteration. A request routed from the cache holds its entry
@@ -172,10 +190,11 @@ The filter accepts an optional JSON configuration object in `filter_config`
 | Counter name | Description |
 |---|---|
 | `ate_ingress_cache.hit` | Incremented when an unexpired actor -> worker binding is served from cache |
-| `ate_ingress_cache.miss` | Incremented when a bodiless request finds no unexpired binding in the cache |
+| `ate_ingress_cache.miss` | Incremented when no valid cached binding exists for the target actor |
 | `ate_ingress_cache.bypass` | Incremented when a request with a body skips the cache lookup and is routed through `ext_proc` |
 | `ate_ingress_cache.eviction` | Incremented when an expired or stale cache entry is evicted |
 | `ate_ingress_cache.replay` | Incremented when a stale fast-path request is replayed via `recreate_stream` |
+| `ate_ingress_cache.not_delivered` | Incremented when a stale hit with `x-ate-no-router-replay: true` is marked `x-ate-not-delivered: true` |
 | `ate_ingress_cache.marked_stale` | Incremented when a tunnel closes with `UF` and marks at least one live entry stale (`tunnel_watcher`) |
 | `ate_ingress_cache.marked_spoiled` | Incremented when an established tunnel closes and marks at least one live entry spoiled (`tunnel_watcher`) |
 

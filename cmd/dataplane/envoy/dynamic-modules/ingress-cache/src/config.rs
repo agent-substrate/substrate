@@ -79,6 +79,7 @@ pub struct FilterConfig {
   pub cache_bypass: Option<EnvoyCounterId>,
   pub cache_eviction: Option<EnvoyCounterId>,
   pub cache_replay: Option<EnvoyCounterId>,
+  pub cache_not_delivered: Option<EnvoyCounterId>,
 }
 
 impl<EHF: EnvoyHttpFilter> HttpFilterConfig<EHF> for FilterConfig {
@@ -90,6 +91,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilterConfig<EHF> for FilterConfig {
       cache_bypass: self.cache_bypass,
       cache_eviction: self.cache_eviction,
       cache_replay: self.cache_replay,
+      cache_not_delivered: self.cache_not_delivered,
       state: RefCell::new(CacheFilterState::default()),
     })
   }

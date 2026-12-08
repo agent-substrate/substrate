@@ -46,6 +46,7 @@ import (
 	setfilterstatecommonv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/common/set_filter_state/v3"
 	httpdynamicmodulesv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/dynamic_modules/v3"
 	extprocv3filter "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/ext_proc/v3"
+	headermutationv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/header_mutation/v3"
 	setfilterstatev3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/http/set_filter_state/v3"
 	hcmv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/filters/network/http_connection_manager/v3"
 	tlsv3 "github.com/envoyproxy/go-control-plane/envoy/extensions/transport_sockets/tls/v3"
@@ -1462,7 +1463,7 @@ func TestXdsServer_BuildHcm_IngressCacheFilter(t *testing.T) {
 	}
 
 	filters := hcm.GetHttpFilters()
-	var dynamicModuleIdx, extProcIdx int = -1, -1
+	var dynamicModuleIdx, headerMutationIdx, extProcIdx int = -1, -1, -1
 	var dynamicModuleFilter *hcmv3.HttpFilter
 
 	for i, f := range filters {
@@ -1470,6 +1471,8 @@ func TestXdsServer_BuildHcm_IngressCacheFilter(t *testing.T) {
 		case httpDynamicModulesFilterName:
 			dynamicModuleIdx = i
 			dynamicModuleFilter = f
+		case httpHeaderMutationFilterName:
+			headerMutationIdx = i
 		case httpExtProcFilterName:
 			extProcIdx = i
 		}
@@ -1478,11 +1481,14 @@ func TestXdsServer_BuildHcm_IngressCacheFilter(t *testing.T) {
 	if dynamicModuleIdx == -1 {
 		t.Fatalf("HCM missing %q filter", httpDynamicModulesFilterName)
 	}
+	if headerMutationIdx == -1 {
+		t.Fatalf("HCM missing %q filter", httpHeaderMutationFilterName)
+	}
 	if extProcIdx == -1 {
 		t.Fatalf("HCM missing %q filter", httpExtProcFilterName)
 	}
-	if dynamicModuleIdx >= extProcIdx {
-		t.Errorf("dynamic modules filter (idx %d) must precede ext_proc filter (idx %d)", dynamicModuleIdx, extProcIdx)
+	if dynamicModuleIdx >= headerMutationIdx || headerMutationIdx >= extProcIdx {
+		t.Errorf("expected filter order dynamic_modules (%d) < header_mutation (%d) < ext_proc (%d)", dynamicModuleIdx, headerMutationIdx, extProcIdx)
 	}
 
 	dmConfig := &httpdynamicmodulesv3.DynamicModuleFilter{}
@@ -1555,10 +1561,25 @@ func TestXdsServer_IngressCacheDisabledByDefault(t *testing.T) {
 			if err := x.buildHcm("test_prefix", false).UnmarshalTo(hcm); err != nil {
 				t.Fatalf("failed to unmarshal HCM: %v", err)
 			}
+			var headerMutation *hcmv3.HttpFilter
 			for _, f := range hcm.GetHttpFilters() {
 				if f.GetName() == httpDynamicModulesFilterName {
 					t.Errorf("HCM has %q filter with the ingress cache disabled", httpDynamicModulesFilterName)
 				}
+				if f.GetName() == httpHeaderMutationFilterName {
+					headerMutation = f
+				}
+			}
+			if headerMutation == nil {
+				t.Fatalf("HCM missing %q filter with the ingress cache disabled", httpHeaderMutationFilterName)
+			}
+			hmCfg := &headermutationv3.HeaderMutation{}
+			if err := headerMutation.GetTypedConfig().UnmarshalTo(hmCfg); err != nil {
+				t.Fatalf("failed to unmarshal header_mutation config: %v", err)
+			}
+			trailers := hmCfg.GetMutations().GetResponseTrailersMutations()
+			if len(trailers) != 1 || trailers[0].GetRemove() != atenet.NotDeliveredHeader {
+				t.Errorf("header_mutation response_trailers_mutations = %v, want single remove of %q", trailers, atenet.NotDeliveredHeader)
 			}
 
 			for i, r := range x.buildRoutes().GetVirtualHosts()[0].GetRoutes() {

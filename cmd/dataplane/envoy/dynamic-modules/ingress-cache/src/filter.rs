@@ -55,6 +55,10 @@ pub const CACHE_EVICTION_COUNTER: &str = "ate_ingress_cache.eviction";
 /// Counter incremented when a stale fast-path request is replayed via `recreate_stream`.
 pub const CACHE_REPLAY_COUNTER: &str = "ate_ingress_cache.replay";
 
+/// Counter incremented when a stale fast-path request with `x-ate-no-router-replay: true`
+/// is marked `x-ate-not-delivered: true`.
+pub const CACHE_NOT_DELIVERED_COUNTER: &str = "ate_ingress_cache.not_delivered";
+
 /// Envoy core response flag: No healthy upstream (UH = 1 << 1).
 pub const RESPONSE_FLAG_UH: i64 = 1 << 1;
 
@@ -107,6 +111,9 @@ pub fn new_http_filter_config_fn<EC: EnvoyHttpFilterConfig, EHF: EnvoyHttpFilter
     cache_replay: envoy_filter_config
       .define_counter(CACHE_REPLAY_COUNTER)
       .ok(),
+    cache_not_delivered: envoy_filter_config
+      .define_counter(CACHE_NOT_DELIVERED_COUNTER)
+      .ok(),
     settings: config,
   }))
 }
@@ -129,10 +136,11 @@ pub fn new_http_filter_config_fn<EC: EnvoyHttpFilterConfig, EHF: EnvoyHttpFilter
 ///   the `tunnel_watcher` network filter marked the entry stale and not spoiled.
 ///   With `x-ate-no-router-replay: true` it never replays. If no byte of the request
 ///   reached the actor, it sets `x-ate-not-delivered: true` on the response instead.
-/// * **On gRPC UNAVAILABLE (`grpc-status: 14`)**: does not learn the binding, and removes
-///   it if the request used it or learned it from this response's headers. With upstream
-///   failure response flags, it is the `503` above, which Envoy sends a gRPC client as a
-///   `200`.
+/// * **On gRPC UNAVAILABLE (`grpc-status: 14`)**: does not learn the binding on a miss,
+///   and removes a binding learned from this miss's headers if status `14` arrives in
+///   trailers. An actor's own `UNAVAILABLE` (`response_flags == 0`) leaves an existing
+///   cached hit intact, like an actor's HTTP `503`. With upstream failure response flags,
+///   it is the `503` above, which Envoy sends a gRPC client as a `200`.
 
 /// Per-stream mutable state of [`CacheFilter`], stored behind a [`RefCell`]
 /// because Envoy 1.40's [`HttpFilter`] callbacks take `&self`.
@@ -165,6 +173,8 @@ pub struct CacheFilter {
   pub cache_eviction: Option<EnvoyCounterId>,
   /// Counts stale cache hits replayed through ext_proc with `recreate_stream`.
   pub cache_replay: Option<EnvoyCounterId>,
+  /// Counts stale cache hits with `x-ate-no-router-replay: true` marked `x-ate-not-delivered: true`.
+  pub cache_not_delivered: Option<EnvoyCounterId>,
   pub state: RefCell<CacheFilterState>,
 }
 
@@ -198,6 +208,7 @@ impl CacheFilter {
       cache_bypass: None,
       cache_eviction: None,
       cache_replay: None,
+      cache_not_delivered: None,
       state: RefCell::new(CacheFilterState::default()),
     }
   }
@@ -392,7 +403,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for CacheFilter {
       grpc_unavailable,
     );
 
-    if stale_rejection || grpc_unavailable {
+    if stale_rejection {
       let (was_cache_hit, has_request_body, no_router_replay, refused_and_unspoiled) = {
         let state = self.state.borrow();
         (
@@ -403,7 +414,6 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for CacheFilter {
         )
       };
       let zero_bytes = was_cache_hit
-        && stale_rejection
         && is_zero_byte_rejection(
           envoy_filter,
           refused_and_unspoiled,
@@ -415,6 +425,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for CacheFilter {
 
       if zero_bytes && no_router_replay {
         envoy_filter.set_response_header(NOT_DELIVERED_HEADER, b"true");
+        increment_counter(envoy_filter, self.cache_not_delivered);
       }
 
       // Only stale HTTP rejections (421 or 503 UF/UH/UC/UR) are replayed; gRPC UNAVAILABLE
@@ -460,13 +471,19 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for CacheFilter {
     &self,
     envoy_filter: &mut EHF,
   ) -> envoy_dynamic_module_type_on_http_filter_response_trailers_status {
-    // No route option removes a trailer, so an actor's x-ate-not-delivered is removed here.
+    // envoy.filters.http.header_mutation removes x-ate-not-delivered from response trailers
+    // unconditionally (even with IngressCache off); keep stripping here as defense in depth.
     envoy_filter.remove_response_trailer(NOT_DELIVERED_HEADER);
     if response_trailer_str(envoy_filter, GRPC_STATUS_HEADER)
       .as_deref()
       .is_some_and(is_grpc_unavailable)
     {
-      self.handle_eviction(envoy_filter);
+      // Only roll back a binding learned on this miss's headers. An actor's own
+      // UNAVAILABLE trailer on a cached hit leaves the valid binding intact.
+      let state = self.state.borrow();
+      if let (Some(key), Some(entry)) = (&state.actor_key, &state.learned) {
+        cache::remove_if_current(key, entry);
+      }
     }
 
     envoy_dynamic_module_type_on_http_filter_response_trailers_status::Continue
@@ -1602,22 +1619,26 @@ mod tests {
   #[test]
   fn test_no_router_replay_marks_undelivered_stale_hit_instead_of_replaying() {
     let (key, ip) = ("team-nr/actor-stale", "10.244.10.2");
+    let eviction_id = EnvoyCounterId(21);
+    let not_delivered_id = EnvoyCounterId(22);
     // (case, :status, has grpc-status 14, response flags, entry is stale, entry is spoiled,
-    // want x-ate-not-delivered)
-    let cases: [(&str, &'static [u8], bool, i64, bool, bool, bool); 9] = [
-      ("421 from atunnel", b"421", false, 0, false, false, true),
-      ("503 UF", b"503", false, RESPONSE_FLAG_UF, false, false, true),
-      ("gRPC 503 UH", b"200", true, RESPONSE_FLAG_UH, false, false, true),
-      ("gRPC 503 UC, refused tunnel", b"200", true, RESPONSE_FLAG_UC, true, false, true),
-      ("503 UC, refused tunnel, spoiled", b"503", false, RESPONSE_FLAG_UC, true, true, false),
-      ("503 UC, no refused tunnel", b"503", false, RESPONSE_FLAG_UC, false, false, false),
-      ("503 UR", b"503", false, RESPONSE_FLAG_UR, true, false, false),
-      ("503 from the actor", b"503", false, 0, false, false, false),
-      ("gRPC UNAVAILABLE from the actor", b"200", true, 0, false, false, false),
+    // want x-ate-not-delivered, want evicted)
+    let cases: [(&str, &'static [u8], bool, i64, bool, bool, bool, bool); 9] = [
+      ("421 from atunnel", b"421", false, 0, false, false, true, true),
+      ("503 UF", b"503", false, RESPONSE_FLAG_UF, false, false, true, true),
+      ("gRPC 503 UH", b"200", true, RESPONSE_FLAG_UH, false, false, true, true),
+      ("gRPC 503 UC, refused tunnel", b"200", true, RESPONSE_FLAG_UC, true, false, true, true),
+      ("503 UC, refused tunnel, spoiled", b"503", false, RESPONSE_FLAG_UC, true, true, false, true),
+      ("503 UC, no refused tunnel", b"503", false, RESPONSE_FLAG_UC, false, false, false, true),
+      ("503 UR", b"503", false, RESPONSE_FLAG_UR, true, false, false, true),
+      ("503 from the actor", b"503", false, 0, false, false, false, false),
+      ("gRPC UNAVAILABLE from the actor", b"200", true, 0, false, false, false, false),
     ];
-    for (case, status, grpc_unavailable, flags, stale, spoiled, want) in cases {
+    for (case, status, grpc_unavailable, flags, stale, spoiled, want, want_evicted) in cases {
       for has_request_body in [false, true] {
-        let (filter, entry) = hit_with_503(key, ip);
+        let (mut filter, entry) = hit_with_503(key, ip);
+        filter.cache_eviction = Some(eviction_id);
+        filter.cache_not_delivered = Some(not_delivered_id);
         filter.state.borrow_mut().no_router_replay = true;
         filter.state.borrow_mut().has_request_body = has_request_body;
         if stale {
@@ -1651,6 +1672,16 @@ mod tests {
           .withf(|k, v| k == NOT_DELIVERED_HEADER && v == b"true")
           .times(usize::from(want))
           .returning(|_, _| true);
+        mock
+          .expect_increment_counter()
+          .withf(move |id, val| *id == eviction_id && *val == 1)
+          .times(usize::from(want_evicted))
+          .returning(|_, _| Ok(()));
+        mock
+          .expect_increment_counter()
+          .withf(move |id, val| *id == not_delivered_id && *val == 1)
+          .times(usize::from(want))
+          .returning(|_, _| Ok(()));
 
         let status = filter.on_response_headers(&mut mock, false);
         assert_eq!(
@@ -1659,11 +1690,36 @@ mod tests {
           "{case}"
         );
         assert!(!entry.has_awaiting_response(), "{case}");
-        if want {
-          assert!(cache::current(key).is_none(), "{case}");
-        }
+        assert_eq!(cache::current(key).is_none(), want_evicted, "{case}");
       }
     }
+  }
+
+  #[test]
+  fn test_actor_grpc_unavailable_in_trailers_keeps_cached_hit() {
+    let key = "team-nr/actor-trailer-14";
+    let (mut filter, entry) = hit_with_503(key, "10.244.10.4");
+    filter.cache_eviction = Some(EnvoyCounterId(23));
+    filter.state.borrow_mut().no_router_replay = true;
+
+    // increment_counter has no expectation: actor UNAVAILABLE must not evict.
+    let mut mock = MockEnvoyHttpFilter::default();
+    mock
+      .expect_remove_response_trailer()
+      .withf(|k| k == NOT_DELIVERED_HEADER)
+      .times(1)
+      .returning(|_| true);
+    mock
+      .expect_get_response_trailer_value()
+      .withf(|k| k == GRPC_STATUS_HEADER)
+      .returning(|_| Some(EnvoyBuffer::new(b"14")));
+
+    let status = filter.on_response_trailers(&mut mock);
+    assert_eq!(
+      status,
+      envoy_dynamic_module_type_on_http_filter_response_trailers_status::Continue
+    );
+    assert!(Rc::ptr_eq(&cache::current(key).unwrap(), &entry));
   }
 
   #[test]
