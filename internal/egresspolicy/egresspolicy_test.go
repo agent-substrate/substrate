@@ -588,12 +588,23 @@ func TestPolicyRules(t *testing.T) {
 						}},
 					},
 				}},
+				&ateapi.EgressRule{Https: &ateapi.HttpsRule{
+					Hostnames: []string{"mtls.example.com"},
+					TlsEffects: &ateapi.HttpsUpstreamTlsEffects{
+						ClientCertificate: &ateapi.ClientCertificateSource{
+							ActorCertificate: &ateapi.ActorClientCertificateSource{
+								KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384,
+							},
+						},
+					},
+				}},
 				httpsRule("plain.example.com"),
 			),
 			want: []Rule{
 				{Pattern: "plain-auth.example.com", Protocol: ProtocolHTTP, Ports: []uint16{80}, HasEffects: true},
 				{Pattern: "api.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
 				{Pattern: "auth.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
+				{Pattern: "mtls.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
 				{Pattern: "plain.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: false},
 			},
 		},

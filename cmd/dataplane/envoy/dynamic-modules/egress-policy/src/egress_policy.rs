@@ -127,7 +127,7 @@ pub struct PolicyRule {
   pub ports: Vec<u16>,
   #[serde(default)]
   pub any_port: bool,
-  // Signifies that this rule has key injection actions and must go through ext_proc.
+  // True when this rule injects headers or a client certificate, so requests must go through ext_proc.
   #[serde(default)]
   pub has_effects: bool,
 }
