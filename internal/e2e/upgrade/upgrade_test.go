@@ -1162,11 +1162,31 @@ func deploymentImages(ctx context.Context, t *testing.T, k8s kubernetes.Interfac
 
 func podUsesImage(pod *corev1.Pod, image string) bool {
 	for _, c := range pod.Spec.Containers {
-		if c.Image == image {
-			return true
+		if c.Name == "worker" {
+			return c.Image == image
 		}
 	}
 	return false
+}
+
+func TestPodUsesImage(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		containers []corev1.Container
+		want       bool
+	}{
+		{name: "worker matches", containers: []corev1.Container{{Name: "worker", Image: "want"}}, want: true},
+		{name: "worker differs", containers: []corev1.Container{{Name: "worker", Image: "other"}}},
+		{name: "sidecar matches", containers: []corev1.Container{{Name: "worker", Image: "other"}, {Name: "sidecar", Image: "want"}}},
+		{name: "worker missing", containers: []corev1.Container{{Name: "sidecar", Image: "want"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: tt.containers}}
+			if got := podUsesImage(pod, "want"); got != tt.want {
+				t.Errorf("podUsesImage() = %t, want %t", got, tt.want)
+			}
+		})
+	}
 }
 
 // ateSetup runs the new checkout's ate-setup for an upgrade, or the previous
