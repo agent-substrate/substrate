@@ -23,10 +23,12 @@ import (
 	"github.com/google/go-cmp/cmp/cmpopts"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/functionaltest/harness"
+	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -708,5 +710,113 @@ func TestCreateActorTemplate_ExternalVolumeWithoutPreview(t *testing.T) {
 	}
 	if diff := cmp.Diff(&ateapi.ListActorTemplatesResponse{}, listed, protocmp.Transform()); diff != "" {
 		t.Errorf("actor templates after a refused create (-want +got):\n%s", diff)
+	}
+}
+
+// Retries a temporary mount failure from atelet with the same Actor and
+// provisioned volume, then publishes the golden snapshot.
+func TestActorTemplate_RetriesExternalVolumeMount(t *testing.T) {
+	t.Parallel()
+	checkGoldenAfterVolumeMountError(t, status.New(codes.Unavailable, "CSI mount temporarily unavailable"), true)
+}
+
+// A mount conflict preserves Aborted and follows the existing crash policy.
+func TestActorTemplate_FailsOnExternalVolumeMountConflict(t *testing.T) {
+	t.Parallel()
+	checkGoldenAfterVolumeMountError(t, status.New(codes.Aborted, "another CSI mount is pending"), false)
+}
+
+// A timed-out CSI call can be replayed with the same volume.
+func TestActorTemplate_RetriesExternalVolumeMountTimeout(t *testing.T) {
+	t.Parallel()
+	checkGoldenAfterVolumeMountError(t, status.New(codes.DeadlineExceeded, "CSI mount timed out"), true)
+}
+
+// A rejected mount stops the golden build and reports the configuration error.
+func TestActorTemplate_FailsOnInvalidExternalVolumeMount(t *testing.T) {
+	t.Parallel()
+	checkGoldenAfterVolumeMountError(t, status.New(codes.InvalidArgument, "invalid CSI mount options"), false)
+}
+
+func checkGoldenAfterVolumeMountError(t *testing.T, mountError *status.Status, retry bool) {
+	t.Helper()
+	ctx := t.Context()
+	h := harness.New(t, harness.WithPreviewClient())
+	as := h.CreateAtespace("storage")
+	pool := h.CreateWorkerPool("pool1", nil)
+	node := h.Node("a")
+	h.AddWorker(pool, node)
+	node.Atelet.On(harness.AteletRun).FailNext(mountError)
+	actorCalls, volumeCalls := node.Atelet.RecordCalls(), h.Volumes.RecordCalls()
+
+	template := templateSpec(as, "csi-mount")
+	template.WorkerSelector.MatchLabels = pool.Labels
+	template.Containers[0].WakeupProbe = &ateapi.WakeupProbe{HttpGet: &ateapi.HttpGetAction{Path: "/healthz", Port: 8080}}
+	h.WithExternalVolume("data", "/data")(template)
+	created, err := h.Control.CreateActorTemplate(ctx, &ateapi.CreateActorTemplateRequest{ActorTemplate: template})
+	if err != nil {
+		t.Fatalf("CreateActorTemplate: %v", err)
+	}
+	ref := &ateapi.ObjectRef{Atespace: as, Name: created.GetMetadata().GetName()}
+	var result *ateapi.GoldenSnapshotStatus
+	h.Eventually("golden build outcome", func() bool {
+		got, err := h.Control.GetActorTemplate(ctx, &ateapi.GetActorTemplateRequest{ActorTemplate: ref})
+		if err != nil {
+			return false
+		}
+		result = got.GetStatus().GetGoldenSnapshotStatus()
+		return result.GetGoldenTag() != nil || result.GetErrorMessage() != ""
+	})
+
+	wantAttempts := 1
+	if retry {
+		wantAttempts = 2
+		if result.GetGoldenTag() == nil || result.GetErrorMessage() != "" {
+			t.Fatalf("golden did not recover: %v", result)
+		}
+		tag, err := h.Control.GetTag(ctx, &ateapi.GetTagRequest{Tag: result.GetGoldenTag()})
+		if err != nil {
+			t.Fatalf("GetTag: %v", err)
+		}
+		uri := tag.GetStatus().GetSnapshot().GetDurableSnapshot().GetObject().GetSnapshotUri()
+		if names, err := h.ObjectStore.Snapshot(uri); err != nil || len(names) == 0 {
+			t.Fatalf("golden snapshot objects: %v, %v", names, err)
+		}
+	} else if result.GetGoldenTag() != nil ||
+		!strings.Contains(result.GetErrorMessage(), "GoldenActorCrashed") ||
+		!strings.Contains(result.GetErrorMessage(), mountError.Message()) {
+		t.Fatalf("golden did not report the CSI mount error: %v", result)
+	}
+
+	var runs []*ateletpb.RunRequest
+	for _, call := range actorCalls.Calls() {
+		if call.Method == harness.AteletRun {
+			runs = append(runs, call.Request.(*ateletpb.RunRequest))
+		}
+	}
+	if len(runs) != wantAttempts {
+		t.Fatalf("atelet Run calls = %d, want %d", len(runs), wantAttempts)
+	}
+	volumes := runs[0].GetSpec().GetVolumes()
+	if len(volumes) != 1 || volumes[0].GetExternal().GetStorageVolumeId() == "" {
+		t.Fatalf("first Run did not receive a provisioned volume: %v", volumes)
+	}
+	if retry {
+		next := runs[1].GetSpec().GetVolumes()
+		if runs[0].GetActorUid() != runs[1].GetActorUid() ||
+			runs[0].GetWorkerPodUid() != runs[1].GetWorkerPodUid() ||
+			len(next) != 1 || !proto.Equal(volumes[0], next[0]) {
+			t.Fatal("retry changed the Actor UID, worker, or provisioned volume")
+		}
+	}
+
+	var creates int
+	for _, call := range volumeCalls.Calls() {
+		if call.Method == harness.VolumeCreate {
+			creates++
+		}
+	}
+	if creates != 1 {
+		t.Errorf("CSI CreateVolume calls = %d, want 1", creates)
 	}
 }

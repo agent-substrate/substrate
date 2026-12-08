@@ -18,8 +18,8 @@
 // An apierror is not a gRPC status: it has no GRPCStatus method, so a status
 // received from an upstream service never decides the code a server returns,
 // however it is wrapped. To propagate an upstream code, check it at the call
-// site and construct the apierror that says what it means to this server's
-// caller. Anything that is neither an apierror nor a context error reaches the
+// site and choose it explicitly with PreserveStatus or an apierror constructor.
+// Anything that is neither an apierror nor a context error reaches the
 // caller as codes.Internal.
 //
 // There is one constructor per code a server chooses. OK and Unknown have none,
@@ -36,15 +36,15 @@ import (
 )
 
 // Error is a server-chosen error carrying a gRPC status code, a client-facing
-// message, and an optional internal cause.
+// message, and an optional internal cause or explicitly preserved status.
 type Error struct {
-	code  codes.Code
-	err   error
-	cause error
+	code      codes.Code
+	err       error
+	cause     error
+	rpcStatus *status.Status
 }
 
-// Error returns the client-facing message, with the cause appended when set so
-// server logs record the full context.
+// Error returns the error text for logs, with any internal cause appended.
 func (e *Error) Error() string {
 	if e == nil {
 		return ""
@@ -86,6 +86,12 @@ func (e *Error) WithCause(cause error) *Error {
 
 func newf(code codes.Code, format string, args ...any) *Error {
 	return &Error{code: code, err: fmt.Errorf(format, args...)}
+}
+
+// PreserveStatus explicitly chooses a non-OK response status. err is kept
+// for logging and unwrapping. Pass only status details intended for the caller.
+func PreserveStatus(st *status.Status, err error) *Error {
+	return &Error{err: err, rpcStatus: st}
 }
 
 // InvalidArgument reports a request that is malformed regardless of the
@@ -175,6 +181,9 @@ func FromError(err error) (s *status.Status, ok bool) {
 	}
 	var apiErr *Error
 	if errors.As(err, &apiErr) && apiErr != nil {
+		if apiErr.rpcStatus != nil {
+			return apiErr.rpcStatus, true
+		}
 		var msg string
 		if apiErr.err != nil {
 			msg = apiErr.err.Error()
