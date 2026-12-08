@@ -360,7 +360,6 @@ different certificates never share a connection to the origin.
 | `tokenExchange` entry, the actor no longer exists (once neither the exchanged token nor the subject JWT is cached), or the endpoint refuses the exchange (`invalid_grant`, `invalid_target`, `unauthorized_client`, or `invalid_scope` with a 400 or 401, or any 403) | **403**, fail closed |
 | `tokenExchange` entry, ateapi or the endpoint unreachable or timed out, including a TLS failure; the endpoint answers 429 or 5xx, or a 200 without a usable access token | **503**, fail closed but retryable |
 | `tokenExchange` entry, any other endpoint answer, including other 4xx errors, redirects, and access tokens over 16 KiB, or any other mint failure | **500**, fail closed |
-| `tokenExchange` entry on the agentgateway dataplane | **403**, fail closed; agentgateway doesn't exchange tokens |
 | Request decided by a rule with a client certificate, gateway started without `--client-cert-sds-uds-path` | **500**, fail closed |
 | `actorCertificate`, the actor no longer exists, or was deleted and recreated since the tunnel opened | **403**, fail closed |
 | `actorCertificate`, ateapi unreachable or timed out | **503**, fail closed but retryable |
