@@ -159,6 +159,9 @@ func TestRequestParking(t *testing.T) {
 		// nothing will free it; actor A is suspended. Requesting A must park
 		// for the full budget and surface the capacity error — from the
 		// router, not from an Envoy timeout.
+
+		// Wait for A's snapshot to be uploaded, otherwise, we get the wrong body.
+		waitForLatestSnapshotDurable(ctx, t, clients, actorA)
 		start := time.Now()
 		resp, err := router.Get(ctx, resources.ActorRef{Atespace: parkingAtespace, Name: actorA}, "/whoami")
 		elapsed := time.Since(start)
@@ -259,6 +262,32 @@ func waitForActorState(ctx context.Context, t *testing.T, clients *e2e.Clients, 
 		time.Sleep(1 * time.Second)
 	}
 	t.Fatalf("timed out waiting for actor %q to reach %v", name, want)
+}
+
+// waitForLatestSnapshotDurable waits until the control plane records the
+// upload of the actor's latest snapshot. atelet retries a rejected report
+// after 5s, then 10s, so allow for two rejections.
+func waitForLatestSnapshotDurable(ctx context.Context, t *testing.T, clients *e2e.Clients, name string) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		resp, err := clients.SubstrateAPI.GetActor(ctx, &ateapi.GetActorRequest{
+			Actor: &ateapi.ObjectRef{Atespace: parkingAtespace, Name: name},
+		})
+		if err == nil {
+			var latest *ateapi.Snapshot
+			for _, snap := range resp.GetStatus().GetSnapshots() {
+				if latest == nil || snap.GetGeneration() > latest.GetGeneration() {
+					latest = snap
+				}
+			}
+			if latest.GetDurableSnapshot().GetState() == ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED {
+				return
+			}
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for actor %q's latest snapshot to be durable", name)
 }
 
 // waitForParkedCount polls the dataplane's active-parking gauge until cond holds.
