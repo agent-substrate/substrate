@@ -55,6 +55,7 @@ func FuzzDNSHandlerRequest(f *testing.F) {
 	f.Add(uint16(0x0000), uint16(0x0100), uint16(0), uint16(0), uint16(0), compressedHeaderWire, []byte(nil))
 	f.Add(uint16(0x5678), uint16(0x0130), uint16(0), uint16(0), uint16(1), otherWire, emptyOPT)
 	f.Add(uint16(0x9abc), uint16(0x0100), uint16(0), uint16(0), uint16(1), exampleWire, cookieOPT)
+	f.Add(uint16(0xdef0), uint16(0x07f2), uint16(0), uint16(0), uint16(1), exampleWire, cookieOPT)
 
 	eval := newEvaluator(&ateletpb.EgressPolicy{
 		Rules: []*ateletpb.EgressRule{{
@@ -128,6 +129,9 @@ func FuzzDNSHandlerRequest(f *testing.F) {
 
 func checkForwardedQuery(t *testing.T, transport string, payload []byte, wantQ dnsmessage.Question, allow queryPolicy) {
 	t.Helper()
+	if len(payload) < 12 || payload[2]&^0x01 != 0 || payload[3]&^0x30 != 0 {
+		t.Fatalf("forwarded %s packet has non-query header flags: %x", transport, payload[:min(len(payload), 4)])
+	}
 	for _, txnID := range []uint16{binary.BigEndian.Uint16(payload[0:2]), 0xc000, 0xc02a} {
 		pkt := bytes.Clone(payload)
 		protocol.SetTxnID(pkt, txnID)
@@ -135,7 +139,7 @@ func checkForwardedQuery(t *testing.T, transport string, payload []byte, wantQ d
 		if err != nil {
 			t.Fatalf("forwarded %s packet (id=%#x) failed ParseQuery: %v", transport, txnID, err)
 		}
-		cq := canonicalizeQuestion(got.Question)
+		cq := canonicalizeQuestion(got.Question())
 		if cq != wantQ {
 			t.Fatalf("forwarded %s question mutated (id=%#x): got %q, want %q", transport, txnID, cq.Name.String(), wantQ.Name.String())
 		}

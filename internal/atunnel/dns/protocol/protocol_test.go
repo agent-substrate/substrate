@@ -200,6 +200,189 @@ func appendOPTWire(msg []byte, rdata []byte) []byte {
 	return append(msg, rdata...)
 }
 
+func parseOPTForTest(t *testing.T, raw []byte) (dnsmessage.ResourceHeader, dnsmessage.OPTResource) {
+	t.Helper()
+	var p dnsmessage.Parser
+	if _, err := p.Start(raw); err != nil {
+		t.Fatalf("p.Start() error = %v", err)
+	}
+	if err := p.SkipAllQuestions(); err != nil {
+		t.Fatalf("SkipAllQuestions() error = %v", err)
+	}
+	if err := p.SkipAllAnswers(); err != nil {
+		t.Fatalf("SkipAllAnswers() error = %v", err)
+	}
+	if err := p.SkipAllAuthorities(); err != nil {
+		t.Fatalf("SkipAllAuthorities() error = %v", err)
+	}
+	optHdr, err := p.AdditionalHeader()
+	if err != nil {
+		t.Fatalf("AdditionalHeader() error = %v", err)
+	}
+	optBody, err := p.OPTResource()
+	if err != nil {
+		t.Fatalf("OPTResource() error = %v", err)
+	}
+	return optHdr, optBody
+}
+
+// reserializeWithBuilder unpacks a validated query and rebuilds it from scratch
+// with dnsmessage.Builder (compression disabled) to cross-check Query.Wire.
+func reserializeWithBuilder(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	var p dnsmessage.Parser
+	hdr, err := p.Start(raw)
+	if err != nil {
+		t.Fatalf("p.Start() error = %v", err)
+	}
+	q, err := p.Question()
+	if err != nil {
+		t.Fatalf("p.Question() error = %v", err)
+	}
+	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{
+		ID:               hdr.ID,
+		RecursionDesired: hdr.RecursionDesired,
+		AuthenticData:    hdr.AuthenticData,
+		CheckingDisabled: hdr.CheckingDisabled,
+	})
+	if err := b.StartQuestions(); err != nil {
+		t.Fatalf("StartQuestions() error = %v", err)
+	}
+	if err := b.Question(q); err != nil {
+		t.Fatalf("Question() error = %v", err)
+	}
+	if arCount(raw) == 1 {
+		optHdr, optBody := parseOPTForTest(t, raw)
+		if err := b.StartAdditionals(); err != nil {
+			t.Fatalf("StartAdditionals() error = %v", err)
+		}
+		if err := b.OPTResource(optHdr, optBody); err != nil {
+			t.Fatalf("OPTResource() error = %v", err)
+		}
+	}
+	out, err := b.Finish()
+	if err != nil {
+		t.Fatalf("Finish() error = %v", err)
+	}
+	return out
+}
+
+func TestHeaderCountHelpers(t *testing.T) {
+	var raw [12]byte
+	binary.BigEndian.PutUint16(raw[4:6], 0x1111)
+	binary.BigEndian.PutUint16(raw[6:8], 0x2222)
+	binary.BigEndian.PutUint16(raw[8:10], 0x3333)
+	binary.BigEndian.PutUint16(raw[10:12], 0x4444)
+
+	if got := QDCount(raw[:]); got != 0x1111 {
+		t.Errorf("QDCount() = %#x, want 0x1111", got)
+	}
+	if got := anCount(raw[:]); got != 0x2222 {
+		t.Errorf("anCount() = %#x, want 0x2222", got)
+	}
+	if got := nsCount(raw[:]); got != 0x3333 {
+		t.Errorf("nsCount() = %#x, want 0x3333", got)
+	}
+	if got := arCount(raw[:]); got != 0x4444 {
+		t.Errorf("arCount() = %#x, want 0x4444", got)
+	}
+}
+
+func TestCheckQueryLabel(t *testing.T) {
+	hdr := make([]byte, dnsHeaderLen)
+
+	tests := []struct {
+		name     string
+		raw      []byte
+		offset   int
+		wantOff  int
+		wantDone bool
+		wantErr  bool
+	}{
+		{
+			name:     "valid label",
+			raw:      append(bytes.Clone(hdr), 3, 'c', 'o', 'm', 0),
+			offset:   dnsHeaderLen,
+			wantOff:  dnsHeaderLen + 4,
+			wantDone: false,
+		},
+		{
+			name:     "root terminator",
+			raw:      append(bytes.Clone(hdr), 0),
+			offset:   dnsHeaderLen,
+			wantOff:  dnsHeaderLen + 1,
+			wantDone: true,
+		},
+		{
+			name:     "root terminator at exact 255-octet boundary",
+			raw:      append(make([]byte, dnsHeaderLen+maxWireNameLen-1), 0),
+			offset:   dnsHeaderLen + maxWireNameLen - 1,
+			wantOff:  dnsHeaderLen + maxWireNameLen,
+			wantDone: true,
+		},
+		{
+			name:    "root terminator past 255-octet boundary",
+			raw:     append(make([]byte, dnsHeaderLen+maxWireNameLen), 0),
+			offset:  dnsHeaderLen + maxWireNameLen,
+			wantErr: true,
+		},
+		{
+			name:    "offset at end of slice",
+			raw:     bytes.Clone(hdr),
+			offset:  dnsHeaderLen,
+			wantErr: true,
+		},
+		{
+			name:    "indirect reference (0xC0)",
+			raw:     append(bytes.Clone(hdr), 0xc0, 0x00),
+			offset:  dnsHeaderLen,
+			wantErr: true,
+		},
+		{
+			name:    "reserved prefix (0x40)",
+			raw:     append(bytes.Clone(hdr), 0x41, 'a', 0),
+			offset:  dnsHeaderLen,
+			wantErr: true,
+		},
+		{
+			name:    "reserved prefix (0x80)",
+			raw:     append(bytes.Clone(hdr), 0x81, 'a', 0),
+			offset:  dnsHeaderLen,
+			wantErr: true,
+		},
+		{
+			name:    "truncated label bytes",
+			raw:     append(bytes.Clone(hdr), 5, 'a', 'b'),
+			offset:  dnsHeaderLen,
+			wantErr: true,
+		},
+		{
+			name:    "label extends past 255-octet wire limit",
+			raw:     append(make([]byte, dnsHeaderLen+maxWireNameLen-2), 2, 'a', 'b', 0),
+			offset:  dnsHeaderLen + maxWireNameLen - 2,
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotOff, gotDone, err := checkQueryLabel(tc.raw, tc.offset)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("checkQueryLabel() error = nil, want non-nil (off=%d, done=%v)", gotOff, gotDone)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("checkQueryLabel() unexpected error: %v", err)
+			}
+			if gotOff != tc.wantOff || gotDone != tc.wantDone {
+				t.Errorf("checkQueryLabel() = (%d, %v), want (%d, %v)", gotOff, gotDone, tc.wantOff, tc.wantDone)
+			}
+		})
+	}
+}
+
 func TestParseQuery(t *testing.T) {
 	nsidOpt := []byte{
 		0x00, 0x03, // Code=3 (NSID)
@@ -491,118 +674,282 @@ func TestParseQuery(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseQuery() unexpected error: %v", err)
 			}
-			if tc.wantQName != "" && got.Question.Name.String() != tc.wantQName {
-				t.Errorf("Question.Name = %q, want %q", got.Question.Name.String(), tc.wantQName)
+			if tc.wantQName != "" && got.Question().Name.String() != tc.wantQName {
+				t.Errorf("Question().Name = %q, want %q", got.Question().Name.String(), tc.wantQName)
 			}
-			if binary.BigEndian.Uint16(tc.raw[10:12]) == 1 {
-				if got.OPT == nil {
-					t.Fatal("OPT = nil, want non-nil")
+
+			// Fast path returns the retained slice without copying and must
+			// match a full dnsmessage.Builder re-serialization byte-for-byte.
+			wire := got.Wire()
+			if &wire[0] != &tc.raw[0] {
+				t.Error("Wire() allocated a new slice for an already well-formed query")
+			}
+			rebuilt := reserializeWithBuilder(t, tc.raw)
+			if !bytes.Equal(wire, rebuilt) {
+				t.Errorf("fast-path wire bytes differ from re-serialized query:\ngot:  %x\nwant: %x", wire, rebuilt)
+			}
+
+			if arCount(tc.raw) == 1 {
+				_, optBody := parseOPTForTest(t, wire)
+				if len(optBody.Options) != tc.wantOpts {
+					t.Errorf("len(OPT.Options) = %d, want %d", len(optBody.Options), tc.wantOpts)
 				}
-				if len(got.OPT.Body.Options) != tc.wantOpts {
-					t.Errorf("len(OPT.Options) = %d, want %d", len(got.OPT.Body.Options), tc.wantOpts)
-				}
-			} else if got.OPT != nil {
-				t.Errorf("OPT = %+v, want nil", got.OPT)
 			}
 		})
 	}
 }
 
-func TestQueryPacket(t *testing.T) {
+func TestQueryWire(t *testing.T) {
 	q := dnsmessage.Question{
 		Name:  dnsmessage.MustNewName("ExAmPlE.CoM."),
 		Type:  dnsmessage.TypeAAAA,
 		Class: dnsmessage.ClassINET,
 	}
+	wantCookie := []byte{1, 2, 3, 4, 5, 6, 7, 8}
 
-	t.Run("sanitizes header and preserves query flags and question case", func(t *testing.T) {
-		inHdr := dnsmessage.Header{
-			ID:                 0x4242,
-			Response:           true,
-			OpCode:             2,
-			Authoritative:      true,
-			Truncated:          true,
-			RecursionDesired:   true,
-			RecursionAvailable: true,
-			AuthenticData:      true,
-			CheckingDisabled:   true,
-			RCode:              dnsmessage.RCodeServerFailure,
+	buildQuery := func(t *testing.T, id uint16, byte2, byte3 byte, withOPT bool) []byte {
+		t.Helper()
+		b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: id})
+		if err := b.StartQuestions(); err != nil {
+			t.Fatal(err)
 		}
-
-		pkt, err := QueryPacket(Query{Header: inHdr, Question: q})
-		if err != nil {
-			t.Fatalf("QueryPacket() error = %v", err)
+		if err := b.Question(q); err != nil {
+			t.Fatal(err)
 		}
-
-		// Rewriting bytes 0..1 to a compression-pointer value must leave the
-		// parsed question unchanged.
-		SetTxnID(pkt, 0xc02a)
-
-		got, err := ParseQuery(pkt)
-		if err != nil {
-			t.Fatalf("ParseQuery() error = %v", err)
-		}
-		wantHdr := dnsmessage.Header{
-			ID:               0xc02a,
-			RecursionDesired: true,
-			AuthenticData:    true,
-			CheckingDisabled: true,
-		}
-		if got.Header != wantHdr {
-			t.Errorf("header = %+v, want %+v", got.Header, wantHdr)
-		}
-		if got.Question != q {
-			t.Errorf("question = %+v, want %+v", got.Question, q)
-		}
-		if got.OPT != nil {
-			t.Errorf("OPT = %+v, want nil", got.OPT)
-		}
-	})
-
-	t.Run("preserves EDNS0 OPT header and options", func(t *testing.T) {
-		var optHdr dnsmessage.ResourceHeader
-		if err := optHdr.SetEDNS0(1232, dnsmessage.RCodeSuccess, true); err != nil {
-			t.Fatalf("SetEDNS0() error = %v", err)
-		}
-		wantCookie := []byte{1, 2, 3, 4, 5, 6, 7, 8}
-		opt := &OPT{
-			Header: optHdr,
-			Body: dnsmessage.OPTResource{
+		if withOPT {
+			var optHdr dnsmessage.ResourceHeader
+			if err := optHdr.SetEDNS0(1232, dnsmessage.RCodeSuccess, true); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.StartAdditionals(); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.OPTResource(optHdr, dnsmessage.OPTResource{
 				Options: []dnsmessage.Option{{Code: 10, Data: wantCookie}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		pkt, err := b.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pkt[2] = byte2
+		pkt[3] = byte3
+		return pkt
+	}
+
+	t.Run("header flags", func(t *testing.T) {
+		tests := []struct {
+			name         string
+			byte2        byte
+			byte3        byte
+			wantZeroCopy bool
+			wantByte2    byte
+			wantByte3    byte
+		}{
+			{
+				name:         "none",
+				byte2:        0x00,
+				byte3:        0x00,
+				wantZeroCopy: true,
+				wantByte2:    0x00,
+				wantByte3:    0x00,
+			},
+			{
+				name:         "RD allowed",
+				byte2:        0x01,
+				byte3:        0x00,
+				wantZeroCopy: true,
+				wantByte2:    0x01,
+				wantByte3:    0x00,
+			},
+			{
+				name:         "AD allowed",
+				byte2:        0x00,
+				byte3:        0x20,
+				wantZeroCopy: true,
+				wantByte2:    0x00,
+				wantByte3:    0x20,
+			},
+			{
+				name:         "CD allowed",
+				byte2:        0x00,
+				byte3:        0x10,
+				wantZeroCopy: true,
+				wantByte2:    0x00,
+				wantByte3:    0x10,
+			},
+			{
+				name:         "RD+AD+CD allowed",
+				byte2:        0x01,
+				byte3:        0x30,
+				wantZeroCopy: true,
+				wantByte2:    0x01,
+				wantByte3:    0x30,
+			},
+			{
+				name:         "AA cleared",
+				byte2:        0x04,
+				byte3:        0x00,
+				wantZeroCopy: false,
+				wantByte2:    0x00,
+				wantByte3:    0x00,
+			},
+			{
+				name:         "TC cleared",
+				byte2:        0x02,
+				byte3:        0x00,
+				wantZeroCopy: false,
+				wantByte2:    0x00,
+				wantByte3:    0x00,
+			},
+			{
+				name:         "RA cleared",
+				byte2:        0x00,
+				byte3:        0x80,
+				wantZeroCopy: false,
+				wantByte2:    0x00,
+				wantByte3:    0x00,
+			},
+			{
+				name:         "Z cleared",
+				byte2:        0x00,
+				byte3:        0x40,
+				wantZeroCopy: false,
+				wantByte2:    0x00,
+				wantByte3:    0x00,
+			},
+			{
+				name:         "RCode 1 cleared",
+				byte2:        0x00,
+				byte3:        0x01,
+				wantZeroCopy: false,
+				wantByte2:    0x00,
+				wantByte3:    0x00,
+			},
+			{
+				name:         "RCode 0xf cleared",
+				byte2:        0x00,
+				byte3:        0x0f,
+				wantZeroCopy: false,
+				wantByte2:    0x00,
+				wantByte3:    0x00,
+			},
+			{
+				name:         "all disallowed bits cleared while preserving RD+AD+CD",
+				byte2:        0x07, // AA|TC|RD
+				byte3:        0xff, // RA|Z|AD|CD|RCode(0xf)
+				wantZeroCopy: false,
+				wantByte2:    0x01,
+				wantByte3:    0x30,
 			},
 		}
 
-		pkt, err := QueryPacket(Query{
-			Header:   dnsmessage.Header{ID: 0x1234, RecursionDesired: true},
-			Question: q,
-			OPT:      opt,
-		})
-		if err != nil {
-			t.Fatalf("QueryPacket() error = %v", err)
-		}
+		for _, withOPT := range []bool{false, true} {
+			optLabel := "no-OPT"
+			if withOPT {
+				optLabel = "with-OPT"
+			}
+			for _, tc := range tests {
+				t.Run(optLabel+"/"+tc.name, func(t *testing.T) {
+					raw := buildQuery(t, 0x4242, tc.byte2, tc.byte3, withOPT)
+					origRaw := bytes.Clone(raw)
 
-		got, err := ParseQuery(pkt)
-		if err != nil {
-			t.Fatalf("ParseQuery() error = %v", err)
-		}
-		if got.OPT == nil {
-			t.Fatal("OPT = nil, want non-nil")
-		}
-		if got.OPT.Header.Name.String() != "." || got.OPT.Header.Type != dnsmessage.TypeOPT {
-			t.Errorf("OPT header name/type = %v %v, want . TypeOPT", got.OPT.Header.Name, got.OPT.Header.Type)
-		}
-		if got.OPT.Header.Class != 1232 || !got.OPT.Header.DNSSECAllowed() {
-			t.Errorf("OPT class=%d DO=%v, want 1232 true", got.OPT.Header.Class, got.OPT.Header.DNSSECAllowed())
-		}
-		if len(got.OPT.Body.Options) != 1 || got.OPT.Body.Options[0].Code != 10 || !bytes.Equal(got.OPT.Body.Options[0].Data, wantCookie) {
-			t.Errorf("OPT options = %+v, want cookie %x", got.OPT.Body.Options, wantCookie)
+					parsed, err := ParseQuery(raw)
+					if err != nil {
+						t.Fatalf("ParseQuery() error = %v", err)
+					}
+
+					pkt := parsed.Wire()
+					if tc.wantZeroCopy {
+						if &pkt[0] != &raw[0] {
+							t.Fatal("Wire() copied an already well-formed query")
+						}
+					} else {
+						if &pkt[0] == &raw[0] {
+							t.Fatal("Wire() reused raw slice for query with non-query header flags")
+						}
+						if !bytes.Equal(raw, origRaw) {
+							t.Error("Wire() mutated caller input slice")
+						}
+					}
+
+					if pkt[2] != tc.wantByte2 || pkt[3] != tc.wantByte3 {
+						t.Errorf("Wire() header bytes 2..3 = %02x %02x, want %02x %02x", pkt[2], pkt[3], tc.wantByte2, tc.wantByte3)
+					}
+					if !hasCleanQueryFlags(pkt) {
+						t.Errorf("Wire() header bytes 2..3 = %02x %02x, want clean query flags", pkt[2], pkt[3])
+					}
+					if want := reserializeWithBuilder(t, origRaw); !bytes.Equal(pkt, want) {
+						t.Errorf("Wire() bytes differ from dnsmessage.Builder:\ngot:  %x\nwant: %x", pkt, want)
+					}
+				})
+			}
 		}
 	})
 
-	t.Run("rejects unencodable question", func(t *testing.T) {
-		badQ := dnsmessage.Question{Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}
-		if _, err := QueryPacket(Query{Header: dnsmessage.Header{ID: 0x1234}, Question: badQ}); err == nil {
-			t.Error("QueryPacket() error = nil, want non-nil for empty QNAME")
+	t.Run("txn ID rewrite preserves question and EDNS0 OPT", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			byte2 byte
+			byte3 byte
+		}{
+			{name: "well-formed", byte2: 0x01, byte3: 0x30},
+			{name: "dirty-flags", byte2: 0x07, byte3: 0xff},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				raw := buildQuery(t, 0x4242, tc.byte2, tc.byte3, true)
+				parsed, err := ParseQuery(raw)
+				if err != nil {
+					t.Fatalf("ParseQuery() error = %v", err)
+				}
+				pkt := parsed.Wire()
+
+				// Rewriting bytes 0..1 to a compression-pointer value must leave
+				// the parsed question and EDNS0 OPT unchanged.
+				SetTxnID(pkt, 0xc02a)
+
+				reparsed, err := ParseQuery(pkt)
+				if err != nil {
+					t.Fatalf("ParseQuery() after SetTxnID error = %v", err)
+				}
+				if reparsed.Question() != q {
+					t.Errorf("question = %+v, want %+v", reparsed.Question(), q)
+				}
+
+				var p dnsmessage.Parser
+				hdr, err := p.Start(pkt)
+				if err != nil {
+					t.Fatalf("p.Start() error = %v", err)
+				}
+				wantHdr := dnsmessage.Header{
+					ID:               0xc02a,
+					RecursionDesired: true,
+					AuthenticData:    true,
+					CheckingDisabled: true,
+				}
+				if hdr != wantHdr {
+					t.Errorf("header = %+v, want %+v", hdr, wantHdr)
+				}
+
+				optHdr, optBody := parseOPTForTest(t, pkt)
+				if optHdr.Name.String() != "." || optHdr.Type != dnsmessage.TypeOPT {
+					t.Errorf("OPT header name/type = %v %v, want . TypeOPT", optHdr.Name, optHdr.Type)
+				}
+				if optHdr.Class != 1232 || !optHdr.DNSSECAllowed() {
+					t.Errorf("OPT class=%d DO=%v, want 1232 true", optHdr.Class, optHdr.DNSSECAllowed())
+				}
+				if len(optBody.Options) != 1 || optBody.Options[0].Code != 10 || !bytes.Equal(optBody.Options[0].Data, wantCookie) {
+					t.Errorf("OPT options = %+v, want cookie %x", optBody.Options, wantCookie)
+				}
+			})
+		}
+	})
+
+	t.Run("zero-value query returns nil", func(t *testing.T) {
+		if got := (Query{}).Wire(); got != nil {
+			t.Errorf("Query{}.Wire() = %x, want nil", got)
 		}
 	})
 }

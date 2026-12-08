@@ -260,11 +260,20 @@ func TestDNSHandlerOnRequestSynthesizedReplies(t *testing.T) {
 				if err := optHdr.SetEDNS0(1232, dnsmessage.RCodeSuccess, false); err != nil {
 					t.Fatal(err)
 				}
-				msg, err := protocol.QueryPacket(protocol.Query{
-					Header:   dnsmessage.Header{ID: 0x100e, RecursionDesired: true},
-					Question: qExample,
-					OPT:      &protocol.OPT{Header: optHdr},
-				})
+				b := dnsmessage.NewBuilder(nil, dnsmessage.Header{ID: 0x100e, RecursionDesired: true})
+				if err := b.StartQuestions(); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.Question(qExample); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.StartAdditionals(); err != nil {
+					t.Fatal(err)
+				}
+				if err := b.OPTResource(optHdr, dnsmessage.OPTResource{}); err != nil {
+					t.Fatal(err)
+				}
+				msg, err := b.Finish()
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -561,33 +570,29 @@ func TestDNSHandlerForwardSanitizesAndPreservesEDNS0(t *testing.T) {
 		Class: dnsmessage.ClassINET,
 	}
 
-	b := dnsmessage.NewBuilder(nil, dnsmessage.Header{
-		ID:               0x4242,
-		Authoritative:    true,
-		Truncated:        true,
-		RecursionDesired: true,
-		AuthenticData:    true,
-		CheckingDisabled: true,
-	})
-	if err := b.StartQuestions(); err != nil {
-		t.Fatal(err)
+	buildEDNS0Query := func(t *testing.T, hdr dnsmessage.Header) []byte {
+		t.Helper()
+		b := dnsmessage.NewBuilder(nil, hdr)
+		if err := b.StartQuestions(); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.Question(wantQ); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.StartAdditionals(); err != nil {
+			t.Fatal(err)
+		}
+		if err := b.OPTResource(optHdr, dnsmessage.OPTResource{
+			Options: []dnsmessage.Option{{Code: 10, Data: wantCookie}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		raw, err := b.Finish()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return raw
 	}
-	if err := b.Question(wantQ); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.StartAdditionals(); err != nil {
-		t.Fatal(err)
-	}
-	if err := b.OPTResource(optHdr, dnsmessage.OPTResource{
-		Options: []dnsmessage.Option{{Code: 10, Data: wantCookie}},
-	}); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := b.Finish()
-	if err != nil {
-		t.Fatal(err)
-	}
-	origRaw := bytes.Clone(raw)
 
 	checkPacket := func(t *testing.T, pkt []byte, wantID uint16) {
 		t.Helper()
@@ -595,49 +600,131 @@ func TestDNSHandlerForwardSanitizesAndPreservesEDNS0(t *testing.T) {
 		if err != nil {
 			t.Fatalf("forwarded packet failed ParseQuery: %v", err)
 		}
+		if got.Question() != wantQ {
+			t.Errorf("question = %+v, want %+v", got.Question(), wantQ)
+		}
+		if pkt[2]&^0x01 != 0 || pkt[3]&^0x30 != 0 {
+			t.Errorf("forwarded header bytes 2..3 = %02x %02x, want clean query flags", pkt[2], pkt[3])
+		}
+
+		var p dnsmessage.Parser
+		hdr, err := p.Start(pkt)
+		if err != nil {
+			t.Fatalf("p.Start() error = %v", err)
+		}
 		wantHdr := dnsmessage.Header{
 			ID:               wantID,
 			RecursionDesired: true,
 			AuthenticData:    true,
 			CheckingDisabled: true,
 		}
-		if got.Header != wantHdr {
-			t.Errorf("header = %+v, want %+v", got.Header, wantHdr)
+		if hdr != wantHdr {
+			t.Errorf("header = %+v, want %+v", hdr, wantHdr)
 		}
-		if got.Question != wantQ {
-			t.Errorf("question = %+v, want %+v", got.Question, wantQ)
+		if err := p.SkipAllQuestions(); err != nil {
+			t.Fatalf("SkipAllQuestions() error = %v", err)
 		}
-		if got.OPT == nil {
-			t.Fatal("OPT = nil, want non-nil")
+		if err := p.SkipAllAnswers(); err != nil {
+			t.Fatalf("SkipAllAnswers() error = %v", err)
 		}
-		if got.OPT.Header.Class != 1232 || !got.OPT.Header.DNSSECAllowed() {
-			t.Errorf("OPT class=%d DO=%v, want 1232 true", got.OPT.Header.Class, got.OPT.Header.DNSSECAllowed())
+		if err := p.SkipAllAuthorities(); err != nil {
+			t.Fatalf("SkipAllAuthorities() error = %v", err)
 		}
-		if len(got.OPT.Body.Options) != 1 || got.OPT.Body.Options[0].Code != 10 || !bytes.Equal(got.OPT.Body.Options[0].Data, wantCookie) {
-			t.Errorf("OPT options = %+v, want cookie %x", got.OPT.Body.Options, wantCookie)
+		gotOptHdr, err := p.AdditionalHeader()
+		if err != nil {
+			t.Fatalf("AdditionalHeader() error = %v", err)
+		}
+		if gotOptHdr.Class != 1232 || !gotOptHdr.DNSSECAllowed() {
+			t.Errorf("OPT class=%d DO=%v, want 1232 true", gotOptHdr.Class, gotOptHdr.DNSSECAllowed())
+		}
+		gotOptBody, err := p.OPTResource()
+		if err != nil {
+			t.Fatalf("OPTResource() error = %v", err)
+		}
+		if len(gotOptBody.Options) != 1 || gotOptBody.Options[0].Code != 10 || !bytes.Equal(gotOptBody.Options[0].Data, wantCookie) {
+			t.Errorf("OPT options = %+v, want cookie %x", gotOptBody.Options, wantCookie)
 		}
 	}
 
-	udpAct := h.onUDPRequest(raw, clientAddr, []string{upstream1.String(), upstream2.String()})
-	if udpAct.kind != actionForward {
-		t.Fatalf("onUDPRequest kind = %v, want actionForward", udpAct.kind)
-	}
-	if !bytes.Equal(raw, origRaw) {
-		t.Error("onUDPRequest mutated caller input slice")
-	}
-	checkPacket(t, udpAct.payload, udpAct.upstreamID)
+	t.Run("well-formed query forwards without copying", func(t *testing.T) {
+		origRaw := buildEDNS0Query(t, dnsmessage.Header{
+			ID:               0x4242,
+			RecursionDesired: true,
+			AuthenticData:    true,
+			CheckingDisabled: true,
+		})
 
-	// Failover on SERVFAIL must reuse the re-serialized EDNS0 query.
-	failoverAct := h.onUDPResponse(dnsAnswer(udpAct.payload, byte(dnsmessage.RCodeServerFailure)), upstream1, udpAct.conn)
-	if failoverAct.kind != actionFailover {
-		t.Fatalf("SERVFAIL failover kind = %v, want actionFailover", failoverAct.kind)
-	}
-	checkPacket(t, failoverAct.payload, udpAct.upstreamID)
-	pending.clearAll()
+		udpRaw := bytes.Clone(origRaw)
+		udpAct := h.onUDPRequest(udpRaw, clientAddr, []string{upstream1.String(), upstream2.String()})
+		if udpAct.kind != actionForward {
+			t.Fatalf("onUDPRequest kind = %v, want actionForward", udpAct.kind)
+		}
+		if &udpAct.payload[0] != &udpRaw[0] {
+			t.Error("onUDPRequest copied an already well-formed query")
+		}
+		checkPacket(t, udpAct.payload, udpAct.upstreamID)
 
-	tcpAct := h.onTCPRequest(bytes.Clone(origRaw))
-	if tcpAct.kind != actionForward {
-		t.Fatalf("onTCPRequest kind = %v, want actionForward", tcpAct.kind)
-	}
-	checkPacket(t, tcpAct.payload, 0x4242)
+		failoverAct := h.onUDPResponse(dnsAnswer(udpAct.payload, byte(dnsmessage.RCodeServerFailure)), upstream1, udpAct.conn)
+		if failoverAct.kind != actionFailover {
+			t.Fatalf("SERVFAIL failover kind = %v, want actionFailover", failoverAct.kind)
+		}
+		checkPacket(t, failoverAct.payload, udpAct.upstreamID)
+		pending.clearAll()
+
+		tcpRaw := bytes.Clone(origRaw)
+		tcpAct := h.onTCPRequest(tcpRaw)
+		if tcpAct.kind != actionForward {
+			t.Fatalf("onTCPRequest kind = %v, want actionForward", tcpAct.kind)
+		}
+		if &tcpAct.payload[0] != &tcpRaw[0] {
+			t.Error("onTCPRequest copied an already well-formed query")
+		}
+		checkPacket(t, tcpAct.payload, 0x4242)
+	})
+
+	t.Run("non-query header flags are cleared on a copy", func(t *testing.T) {
+		origRaw := buildEDNS0Query(t, dnsmessage.Header{
+			ID:               0x4242,
+			Authoritative:    true,
+			Truncated:        true,
+			RecursionDesired: true,
+			AuthenticData:    true,
+			CheckingDisabled: true,
+		})
+		origRaw[3] |= 0x40 // reserved Z bit
+
+		udpRaw := bytes.Clone(origRaw)
+		udpAct := h.onUDPRequest(udpRaw, clientAddr, []string{upstream1.String(), upstream2.String()})
+		if udpAct.kind != actionForward {
+			t.Fatalf("onUDPRequest kind = %v, want actionForward", udpAct.kind)
+		}
+		if &udpAct.payload[0] == &udpRaw[0] {
+			t.Error("onUDPRequest reused caller slice when clearing header flags")
+		}
+		if !bytes.Equal(udpRaw, origRaw) {
+			t.Error("onUDPRequest mutated caller input slice when clearing header flags")
+		}
+		checkPacket(t, udpAct.payload, udpAct.upstreamID)
+
+		// Failover on SERVFAIL must reuse the sanitized EDNS0 query.
+		failoverAct := h.onUDPResponse(dnsAnswer(udpAct.payload, byte(dnsmessage.RCodeServerFailure)), upstream1, udpAct.conn)
+		if failoverAct.kind != actionFailover {
+			t.Fatalf("SERVFAIL failover kind = %v, want actionFailover", failoverAct.kind)
+		}
+		checkPacket(t, failoverAct.payload, udpAct.upstreamID)
+		pending.clearAll()
+
+		tcpRaw := bytes.Clone(origRaw)
+		tcpAct := h.onTCPRequest(tcpRaw)
+		if tcpAct.kind != actionForward {
+			t.Fatalf("onTCPRequest kind = %v, want actionForward", tcpAct.kind)
+		}
+		if &tcpAct.payload[0] == &tcpRaw[0] {
+			t.Error("onTCPRequest reused caller slice when clearing header flags")
+		}
+		if !bytes.Equal(tcpRaw, origRaw) {
+			t.Error("onTCPRequest mutated caller input slice when clearing header flags")
+		}
+		checkPacket(t, tcpAct.payload, 0x4242)
+	})
 }
