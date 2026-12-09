@@ -16,6 +16,10 @@ limitations under the License.
 The data of the atenet-egress-agentgateway-substrate-config ConfigMap,
 rendered with tpl in templates/atenet-egress-agw.yaml.
 */ -}}
+{{- $upstreamRoot := "/etc/ssl/certs/ca-certificates.crt" }}
+{{- if .Values.atenetEgress.upstreamCABundle.configMap }}
+{{- $upstreamRoot = "/run/egress-upstream-ca/ca-bundle.pem" }}
+{{- end }}
 config.yaml: |
   # yaml-language-server: $schema=https://agentgateway.dev/schema/config
   frontendPolicies:
@@ -57,7 +61,9 @@ config.yaml: |
         cert: /run/egress-mitm/tls.crt
         key: /run/egress-mitm/tls.key
       routes:
-      - name: reject-websocket-upgrade
+      # WebSocket upgrades need HTTP/1.1 to the origin, so offer only
+      # http/1.1 in ALPN.
+      - name: websocket-upgrade
         matches:
         - headers:
           - name: Connection
@@ -66,55 +72,35 @@ config.yaml: |
           - name: Upgrade
             value:
               regex: '(?i)(^|,)\s*websocket\s*(,|$)'
+        backends:
+        - dynamic: {}
+          policies:
+            backendTLS:
+              root: {{ $upstreamRoot }}
+              alpn: [http/1.1]
         policies:
-          directResponse:
-            status: 403
-            body: WebSocket egress is not supported
+          substrateEgress: &egressPolicy
+            host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
+            policies:
+              backendTLS:
+                cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                root: /run/servicedns-ca/trust-bundle.pem
+{{- include "substrate.credentialProviders" . | nindent 12 }}
       - backends:
         - dynamic: {}
           policies:
             backendTLS:
-{{- if .Values.atenetEgress.upstreamCABundle.configMap }}
-              root: /run/egress-upstream-ca/ca-bundle.pem
-{{- else }}
-              root: /etc/ssl/certs/ca-certificates.crt
-{{- end }}
+              root: {{ $upstreamRoot }}
         policies:
-          substrateEgress:
-            host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
-            policies:
-              backendTLS:
-                cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-                key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-                root: /run/servicedns-ca/trust-bundle.pem
-{{- include "substrate.credentialProviders" . | nindent 12 }}
+          substrateEgress: *egressPolicy
     - protocol: HTTP
       routes:
-      - name: reject-websocket-upgrade
-        matches:
-        - headers:
-          - name: Connection
-            value:
-              regex: '(?i)(^|,)\s*upgrade\s*(,|$)'
-          - name: Upgrade
-            value:
-              regex: '(?i)(^|,)\s*websocket\s*(,|$)'
-        policies:
-          directResponse:
-            status: 403
-            body: WebSocket egress is not supported
       - backends:
         - dynamic:
             target: '(destination.address.contains(":") ? "[" + destination.address + "]" : destination.address) + ":" + string(destination.port)'
         policies:
-          substrateEgress:
-            host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
-            policies:
-              backendTLS:
-                cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-                key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-                root: /run/servicedns-ca/trust-bundle.pem
-{{- include "substrate.credentialProviders" . | nindent 12 }}
+          substrateEgress: *egressPolicy
     - protocol: TLS
       tcpRoutes:
       - backends:

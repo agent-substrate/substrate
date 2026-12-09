@@ -156,7 +156,7 @@ tests:
       content:
         name: RUST_LOG
         value: "info,agentgateway=debug"
-- it: routes k8s.io credentials to the bundled provider on both listeners
+- it: routes k8s.io credentials to the bundled provider on every route
   template: atenet-egress-agw.yaml
   set:
     atenetDataPlane: agentgateway
@@ -166,7 +166,10 @@ tests:
   asserts:
   - matchRegex:
       path: data["config.yaml"]
-      pattern: '(?s)credentialProviders:\n\s+- uriAuthority: "?k8s.io"?\n\s+target:\n\s+host: "?custom-k8s-credential-provider.custom-system.svc:50051"?.*credentialProviders:\n\s+- uriAuthority: "?k8s.io"?'
+      pattern: '(?s)substrateEgress: &egressPolicy\n.*credentialProviders:\n\s+- uriAuthority: "?k8s.io"?\n\s+target:\n\s+host: "?custom-k8s-credential-provider.custom-system.svc:50051"?'
+  - matchRegex:
+      path: data["config.yaml"]
+      pattern: '(?s)substrateEgress: \*egressPolicy\n.*- protocol: HTTP\n.*substrateEgress: \*egressPolicy\n'
 - it: routes credentials only to extra providers when the bundled one is off
   template: atenet-egress-agw.yaml
   set:
@@ -217,7 +220,7 @@ tests:
   asserts:
   - failedTemplate:
       errorMessage: "atenetEgress.extraCredentialProviders: vault.example.com needs an address as host:port"
-- it: passes an extra provider's cacheTtl to both listeners
+- it: passes an extra provider's cacheTtl
   template: atenet-egress-agw.yaml
   set:
     atenetDataPlane: agentgateway
@@ -231,7 +234,7 @@ tests:
   asserts:
   - matchRegex:
       path: data["config.yaml"]
-      pattern: '(?s)uriAuthority: "vault.example.com"\n\s+cacheTtl: "0s"\n\s+target:.*uriAuthority: "vault.example.com"\n\s+cacheTtl: "0s"\n\s+target:'
+      pattern: 'uriAuthority: "vault.example.com"\n\s+cacheTtl: "0s"\n\s+target:'
 - it: rejects an extra provider with a misspelled key
   template: atenet-egress-agw.yaml
   set:
