@@ -55,7 +55,18 @@ SAMPLE_OUTPUT = {
 }
 
 
-def _run_main(work_dir: Path, mode: str, *, output=None, client_exit=0, failed_uploads=(), wait_error=None, parse_error=None):
+def _run_main(
+    work_dir: Path,
+    mode: str,
+    *,
+    output=None,
+    client_exit=0,
+    failed_uploads=(),
+    wait_error=None,
+    parse_error=None,
+    status_configmap=None,
+    cm_error=None,
+):
     """Runs runner.main with Nighthawk mocked out. The client writes its
     output file only when output is given. Returns the exit code and the mocks.
     sent holds the text of each file at its upload."""
@@ -64,22 +75,34 @@ def _run_main(work_dir: Path, mode: str, *, output=None, client_exit=0, failed_u
     if output is not None:
         (work_dir / "output.textproto").write_text("fake output textproto")
     sent = {}
+    events = []
 
     def fake_upload(src, dest):
+        events.append(f"upload:{src.name}")
         sent[src.name] = src.read_text()
         if src.name in failed_uploads:
             raise OSError("bucket gone")
 
+    def fake_write_cm(cm_name, status_json):
+        events.append(f"cm:{cm_name}")
+        if cm_error is not None:
+            raise cm_error
+
+    argv = [*ARGS, "--mode", mode]
+    if status_configmap is not None:
+        argv += ["--status-configmap", status_configmap]
+
     with (
         patch("runner.Path", return_value=work_dir),
         patch("nighthawk_common.output.upload", side_effect=fake_upload) as upload,
+        patch("runner.write_status_configmap", side_effect=fake_write_cm) as write_cm,
         patch("subprocess.Popen", return_value=proc) as popen,
         patch("runner.wait_for_tcp", side_effect=wait_error) as wait,
         patch("nighthawk_common.output.parse_output_textproto", return_value=output, side_effect=parse_error),
         patch("runner.spec_dict_to_textproto", return_value="fake textproto") as spec,
     ):
-        got = runner.main([*ARGS, "--mode", mode])
-    return got, {"upload": upload, "popen": popen, "wait": wait, "spec": spec, "sent": sent}
+        got = runner.main(argv)
+    return got, {"upload": upload, "write_cm": write_cm, "popen": popen, "wait": wait, "spec": spec, "sent": sent, "events": events}
 
 
 class TestRunner(unittest.TestCase):
@@ -234,6 +257,32 @@ class TestRunner(unittest.TestCase):
         ):
             runner.wait_for_tcp("127.0.0.1", 19980, timeout_s=30.0)
         self.assertGreaterEqual(clock[0], 30.0)
+
+    def test_status_configmap_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            got, mocks = _run_main(Path(tmp), "http", output=SAMPLE_OUTPUT)
+        self.assertEqual(got, 0)
+        mocks["write_cm"].assert_not_called()
+
+        with tempfile.TemporaryDirectory() as tmp:
+            got, mocks = _run_main(Path(tmp), "http", output=SAMPLE_OUTPUT, status_configmap="job-1")
+        self.assertEqual(got, 0)
+        mocks["write_cm"].assert_called_once()
+        self.assertEqual(mocks["write_cm"].call_args.args[0], "job-1")
+        self.assertEqual(json.loads(mocks["write_cm"].call_args.args[1])["slo_max_rps"], 750.0)
+        self.assertGreater(mocks["events"].index("cm:job-1"), mocks["events"].index("upload:status.json"))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            got, mocks = _run_main(
+                Path(tmp),
+                "http",
+                output=SAMPLE_OUTPUT,
+                status_configmap="job-1",
+                cm_error=RuntimeError("forbidden"),
+            )
+        self.assertEqual(got, 1)
+        self.assertIn("status.json", mocks["sent"])
+        self.assertGreater(mocks["events"].index("cm:job-1"), mocks["events"].index("upload:status.json"))
 
 
 if __name__ == "__main__":

@@ -2,7 +2,7 @@ module go.ate.dev/substrate/hack/tools/helm-unittest
 
 go 1.27.0
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 // helm-unittest builds against this fork, and Go applies only the main
 // module's replace directives. Keep it in step with helm-unittest's go.mod

@@ -182,8 +182,8 @@ func TestActorClientCertificate(t *testing.T) {
 	if got := req.GetActor(); got.GetAtespace() != testEgressAtespace || got.GetName() != testEgressActor {
 		t.Errorf("MintActorCertificate actor = %v, want %s/%s", got, testEgressAtespace, testEgressActor)
 	}
-	if got := req.GetOptions().GetUid(); got != testEgressActorUID {
-		t.Errorf("MintActorCertificate options.uid = %q, want %q", got, testEgressActorUID)
+	if got := req.GetActorUid(); got != testEgressActorUID {
+		t.Errorf("MintActorCertificate actor_uid = %q, want %q", got, testEgressActorUID)
 	}
 	leafSum := sha256.Sum256(leaf.Raw)
 	if got := client.lastMint.Load().GetClientCertificateSha256(); !bytes.Equal(got, leafSum[:]) {
@@ -227,8 +227,8 @@ func TestActorClientCertificatePerActorUID(t *testing.T) {
 	if recreated == first {
 		t.Errorf("the recreated actor presents %q, the certificate minted for the actor before it", first)
 	}
-	if got := client.lastCert.Load().GetOptions().GetUid(); got != recreatedUID {
-		t.Errorf("MintActorCertificate options.uid = %q, want the tunnel's %q", got, recreatedUID)
+	if got := client.lastCert.Load().GetActorUid(); got != recreatedUID {
+		t.Errorf("MintActorCertificate actor_uid = %q, want the tunnel's %q", got, recreatedUID)
 	}
 	if got := request(testEgressActorUID); got != first {
 		t.Errorf("the first actor now presents %q, want its own certificate %q", got, first)

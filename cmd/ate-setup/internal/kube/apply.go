@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"io/fs"
 	"slices"
+	"strings"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -34,8 +35,16 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
 )
 
-// crdKind is the kind whose creation invalidates discovery for later objects.
-const crdKind = "CustomResourceDefinition"
+const (
+	// crdKind is the kind whose creation invalidates discovery for later objects.
+	crdKind = "CustomResourceDefinition"
+
+	// jobRecreateTimeout bounds how long ApplyOne waits for a replaced Job to
+	// finish terminating before applying its replacement.
+	jobRecreateTimeout = 2 * time.Minute
+)
+
+var jobGroupKind = schema.GroupKind{Group: "batch", Kind: "Job"}
 
 // Apply server-side applies every object in order.
 //
@@ -95,19 +104,79 @@ func (c *Client) ApplyOne(ctx context.Context, obj *unstructured.Unstructured) e
 }
 
 func applyWithRetry(ctx context.Context, ri dynamicResource, obj *unstructured.Unstructured) error {
+	err := serverSideApply(ctx, ri, obj)
+	if err != nil && isImmutableJobError(obj, err) {
+		if recreateErr := deleteAndWaitForJob(ctx, ri, obj); recreateErr != nil {
+			return recreateErr
+		}
+		err = serverSideApply(ctx, ri, obj)
+	}
+	if err != nil {
+		return fmt.Errorf("while applying %s: %w", Describe(obj), err)
+	}
+	return nil
+}
+
+func serverSideApply(ctx context.Context, ri dynamicResource, obj *unstructured.Unstructured) error {
 	retryable := func(err error) bool {
 		// A cancelled context will not get better by being asked again.
 		return ctx.Err() == nil && retryableApplyError(err)
 	}
-	err := retry.OnError(applyBackoff, retryable, func() error {
+	return retry.OnError(applyBackoff, retryable, func() error {
 		_, err := ri.Apply(ctx, obj.GetName(), obj, metav1.ApplyOptions{
 			FieldManager: FieldManager,
 			Force:        true,
 		})
 		return err
 	})
+}
+
+// isImmutableJobError reports whether err is Kubernetes rejecting an in-place
+// update to immutable fields on a batch Job, with no other validation errors.
+func isImmutableJobError(obj *unstructured.Unstructured, err error) bool {
+	if obj.GroupVersionKind().GroupKind() != jobGroupKind {
+		return false
+	}
+	if !apierrors.IsInvalid(err) {
+		return false
+	}
+	var statusErr apierrors.APIStatus
+	if !errors.As(err, &statusErr) {
+		return false
+	}
+	details := statusErr.Status().Details
+	if details == nil || len(details.Causes) == 0 {
+		return false
+	}
+	for _, cause := range details.Causes {
+		if cause.Type != metav1.CauseTypeFieldValueInvalid || !strings.Contains(cause.Message, "field is immutable") {
+			return false
+		}
+	}
+	return true
+}
+
+// deleteAndWaitForJob deletes an existing Job whose immutable fields changed
+// and waits until the apiserver stops serving it, so the subsequent apply
+// creates the replacement cleanly.
+func deleteAndWaitForJob(ctx context.Context, ri dynamicResource, obj *unstructured.Unstructured) error {
+	log.Infof("Recreating %s: its immutable spec changed", Describe(obj))
+	propagation := metav1.DeletePropagationForeground
+	if err := ri.Delete(ctx, obj.GetName(), metav1.DeleteOptions{PropagationPolicy: &propagation}); err != nil && !apierrors.IsNotFound(err) {
+		return fmt.Errorf("while deleting %s for recreate: %w", Describe(obj), err)
+	}
+	err := poll(ctx, jobRecreateTimeout, func(ctx context.Context) (bool, error) {
+		_, err := ri.Get(ctx, obj.GetName(), metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return false, nil
+	})
 	if err != nil {
-		return fmt.Errorf("while applying %s: %w", Describe(obj), err)
+		return fmt.Errorf("waiting for %s to delete: %w", Describe(obj), err)
 	}
 	return nil
 }

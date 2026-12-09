@@ -153,7 +153,7 @@ func (c *ClientCertificates) mintActorCert(ctx context.Context, id actorID) (*cl
 	}
 	resp, err := c.client.MintActorCertificate(ctx, &ateapi.MintActorCertificateRequest{
 		Actor:                     ref.ToObjectRef(),
-		Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: id.uid},
+		ActorUid:                  id.uid,
 		CertificateSigningRequest: csr,
 	})
 	if err != nil {

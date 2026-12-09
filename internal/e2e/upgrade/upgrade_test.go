@@ -20,7 +20,9 @@
 // workerImage edit is one ate-setup command. The suite stands in for the
 // actors' harness and suspends an actor as soon as its worker pod starts
 // terminating. It passes when no actor is CRASHED at any step and every actor
-// resumes on a new worker with its memory.
+// resumes on a new worker with its memory, or cold-boots at ROOTFS on the new
+// default runtime when the release retires the pre-upgrade SandboxConfig
+// version.
 //
 // The suite upgrades the cluster it runs on, so it lives outside
 // internal/e2e/suites and the default e2e run leaves it out. The actors run on
@@ -45,6 +47,8 @@ package upgrade
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -73,6 +77,7 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
 	"go.ate.dev/substrate/internal/e2e"
+	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/portforward"
 	"go.ate.dev/substrate/internal/resources"
 )
@@ -105,9 +110,10 @@ const (
 // podcertNamespace is where podcertificate-controller runs.
 const podcertNamespace = "podcertificate-controller-system"
 
-// counterResponse matches the counter demo's reply. Every call bumps both
-// counters, and the template's snapshots carry both over across every resume.
-var counterResponse = regexp.MustCompile(`preserved memory count: (\d+) \| preserved file counter: (\d+)`)
+// counterResponse matches the counter demo's reply. Every call bumps all three
+// counters. Under MEMORY restores all three carry over; under a ROOTFS cold
+// boot memory resets while file and rootfs carry over.
+var counterResponse = regexp.MustCompile(`preserved memory count: (\d+) \| preserved file counter: (\d+) \| preserved rootfs counter: (\d+)`)
 
 // startState is how seedActor leaves an actor ahead of the upgrade. A paused
 // actor is suspended asynchronously: SUSPENDED, with its snapshot on the node
@@ -126,8 +132,11 @@ type actor struct {
 	atespace, name string
 	// before is how the actor is left ahead of the upgrade.
 	before startState
-	// calls is the counter value the actor last reported.
-	calls int
+	// memoryCalls, fileCalls, and rootfsCalls are the counters the actor last
+	// reported.
+	memoryCalls int
+	fileCalls   int
+	rootfsCalls int
 }
 
 func (a *actor) ref() *ateapi.ObjectRef {
@@ -149,7 +158,9 @@ func TestRollingUpgrade(t *testing.T) {
 	pool := types.NamespacedName{Namespace: fixture.PoolNamespace, Name: fixture.PoolName}
 
 	installed := describeInstall(ctx, t, api.get(), fixture)
-	t.Logf("installed: atelet %s, %d %s workers on %s", installed.atelet, installed.workers, installed.sandboxClass, installed.workerImage)
+	t.Logf("installed: atelet %s, %d %s workers on %s (sandbox %s)",
+		installed.atelet, installed.workers, installed.sandboxClass, installed.workerImage,
+		installed.sandboxConfig.Name)
 	if installed.workers < 2 {
 		t.Fatalf("WorkerPool %s has %d workers, want at least 2", pool, installed.workers)
 	}
@@ -167,10 +178,29 @@ func TestRollingUpgrade(t *testing.T) {
 	suspended := newActor("suspended", startSuspended)
 	actors := append(slices.Clone(running), paused, suspended)
 	router := newRouter(ctx, t)
+	var preUpgradeAssignment *ateapi.WorkerAssignment
 	for _, a := range actors {
 		createActor(ctx, t, api, fixture, a)
-		seedActor(ctx, t, api, router, a)
+		assignment := seedActor(ctx, t, api, router, a)
+		if preUpgradeAssignment == nil {
+			preUpgradeAssignment = assignment
+		}
 	}
+	preUpgradeRuntime := preUpgradeAssignment.GetSandboxRuntime()
+	workerArch := runtimeAttribute(preUpgradeRuntime, hardware.AttrArchitecture)
+	preUpgradeBundleHash := runtimeAttribute(preUpgradeRuntime, hardware.AttrSandboxBundleHash)
+	if workerArch == "" || preUpgradeBundleHash == "" {
+		t.Fatalf("pre-upgrade sandbox runtime %v is missing %q or %q",
+			preUpgradeRuntime, hardware.AttrArchitecture, hardware.AttrSandboxBundleHash)
+	}
+	preUpgradeWorkerDefaultHash := workerDefaultBundleHash(ctx, t, api.get(), preUpgradeAssignment.GetWorker())
+	preUpgradeSandboxVersion, found := findSandboxVersion(installed.sandboxConfig, workerArch, preUpgradeBundleHash, preUpgradeWorkerDefaultHash)
+	if !found {
+		t.Fatalf("pre-upgrade SandboxConfig %s has no enabled version matching %s bundle hash %q",
+			installed.sandboxConfig.Name, workerArch, preUpgradeBundleHash)
+	}
+	t.Logf("pre-upgrade actors running on SandboxConfig %s version %s (%s, %s)",
+		installed.sandboxConfig.Name, preUpgradeSandboxVersion.Name, workerArch, preUpgradeBundleHash)
 
 	harness := startHarness(t, api, k8s, actors)
 	defer harness.stop()
@@ -185,10 +215,10 @@ func TestRollingUpgrade(t *testing.T) {
 		if got := state(ctx, t, api, a); got != ateapi.ActorState_ACTOR_STATE_RUNNING {
 			t.Fatalf("actor %q is %v after %s, want it still running", a.name, got, stepAtelet)
 		}
-		callCounter(ctx, t, router, a, "after "+stepAtelet)
+		callCounter(ctx, t, router, a, "after "+stepAtelet, false)
 	}
 	resumeActor(ctx, t, api, router, suspended)
-	callCounter(ctx, t, router, suspended, "after "+stepAtelet)
+	callCounter(ctx, t, router, suspended, "after "+stepAtelet, false)
 
 	// These run on old workers, so the pool roll has to evict them.
 	onOldWorkers := append(slices.Clone(running), suspended)
@@ -262,16 +292,41 @@ func TestRollingUpgrade(t *testing.T) {
 		}
 	}
 
-	// Every actor resumes on a new worker with its memory, and so does one
-	// created after the upgrade from the old golden snapshot.
+	afterConfig := poolSandboxConfig(ctx, t, api.get(), pool)
+	versionRetired := !sandboxConfigKeepsVersion(afterConfig, preUpgradeSandboxVersion, workerArch)
+	var newDefaultBundleHash string
+	if versionRetired {
+		t.Logf("SandboxConfig %s retired version %s (%s); expecting ROOTFS cold boots onto %s",
+			afterConfig.Name, preUpgradeSandboxVersion.Name, workerArch, afterConfig.Spec.DefaultVersion)
+		newDefaultRuntime := waitForWorkersOffBundleHash(ctx, t, api.get(), pool, installed.workers, preUpgradeBundleHash)
+		newDefaultBundleHash = runtimeAttribute(newDefaultRuntime, hardware.AttrSandboxBundleHash)
+	}
+
+	// Every actor resumes on a new worker with its memory (or cold-boots at
+	// ROOTFS on the new default runtime when its pre-upgrade SandboxConfig
+	// version was retired), and so does one created after the upgrade from the
+	// old golden snapshot.
 	fresh := newActor("fresh", startSuspended)
 	createActor(ctx, t, api, fixture, fresh)
 	router = newRouter(ctx, t)
 	for _, a := range append(actors, fresh) {
-		verifyActor(ctx, t, api, router, k8s, a, newImage)
+		if a == running[0] {
+			// running[0] stayed in its pre-upgrade sandbox across
+			// stepSandboxConfig and stepSystem.
+			verifyActor(ctx, t, api, router, k8s, a, newImage, true, false, preUpgradeBundleHash)
+			continue
+		}
+		verifyActor(ctx, t, api, router, k8s, a, newImage, false, versionRetired, newDefaultBundleHash)
 	}
 	// Once more, so a snapshot the new build wrote restores on the new build.
-	verifyActor(ctx, t, api, router, k8s, running[0], newImage)
+	// When the pre-upgrade sandbox version was retired, running[0] stayed in
+	// its pre-upgrade sandbox during the loop above, so this resume cold-boots
+	// it onto the new default runtime and the third resume checks MEMORY
+	// restore on that runtime.
+	verifyActor(ctx, t, api, router, k8s, running[0], newImage, false, versionRetired, newDefaultBundleHash)
+	if versionRetired {
+		verifyActor(ctx, t, api, router, k8s, running[0], newImage, false, false, newDefaultBundleHash)
+	}
 }
 
 // runStep runs one ate-setup step and checks the actors afterwards. Only
@@ -341,11 +396,13 @@ func createActor(ctx context.Context, t *testing.T, api *api, fixture e2e.Substr
 	waitForState(ctx, t, api, a, ateapi.ActorState_ACTOR_STATE_SUSPENDED, stateTimeout)
 }
 
-// seedActor runs a once and leaves it in its before state.
-func seedActor(ctx context.Context, t *testing.T, api *api, router *e2e.RouterClient, a *actor) {
+// seedActor runs a once, returns its initial worker assignment, and leaves it
+// in its before state.
+func seedActor(ctx context.Context, t *testing.T, api *api, router *e2e.RouterClient, a *actor) *ateapi.WorkerAssignment {
 	t.Helper()
-	resumeActor(ctx, t, api, router, a)
-	callCounter(ctx, t, router, a, "before upgrade")
+	act := resumeActor(ctx, t, api, router, a)
+	assignment := act.GetStatus().GetWorkerAssignment()
+	callCounter(ctx, t, router, a, "before upgrade", false)
 	switch a.before {
 	case startRunning:
 	case startPaused:
@@ -355,12 +412,23 @@ func seedActor(ctx context.Context, t *testing.T, api *api, router *e2e.RouterCl
 	default:
 		t.Fatalf("actor %q: unsupported starting state %v", a.name, a.before)
 	}
+	return assignment
 }
 
-// verifyActor has a running on a worker with image, checks the counter
-// carried over, and suspends it again to free the worker for the next one.
-func verifyActor(ctx context.Context, t *testing.T, api *api, router *e2e.RouterClient, k8s kubernetes.Interface, a *actor, image string) {
+// verifyActor checks that a starts in the expected state (RUNNING when
+// expectRunning, SUSPENDED otherwise), runs it on a worker with image, checks
+// its sandbox runtime and counters, and suspends it again to free the worker
+// for the next one.
+func verifyActor(ctx context.Context, t *testing.T, api *api, router *e2e.RouterClient, k8s kubernetes.Interface, a *actor, image string, expectRunning, expectColdBoot bool, wantBundleHash string) {
 	t.Helper()
+	wantBeforeState := ateapi.ActorState_ACTOR_STATE_SUSPENDED
+	if expectRunning {
+		wantBeforeState = ateapi.ActorState_ACTOR_STATE_RUNNING
+	}
+	if got := state(ctx, t, api, a); got != wantBeforeState {
+		t.Fatalf("actor %q is %v before verification, want %v", a.name, got, wantBeforeState)
+	}
+
 	running := resumeActor(ctx, t, api, router, a)
 	wa := running.GetStatus().GetWorkerAssignment()
 	pod, err := k8s.CoreV1().Pods(wa.GetWorkerNamespace()).Get(ctx, wa.GetWorkerPod(), metav1.GetOptions{})
@@ -370,7 +438,16 @@ func verifyActor(ctx context.Context, t *testing.T, api *api, router *e2e.Router
 	if !podUsesImage(pod, image) {
 		t.Errorf("actor %q resumed on worker pod %s, which does not run %s", a.name, pod.Name, image)
 	}
-	callCounter(ctx, t, router, a, "after upgrade")
+	if wantBundleHash != "" {
+		if got := runtimeAttribute(wa.GetSandboxRuntime(), hardware.AttrSandboxBundleHash); got != wantBundleHash {
+			t.Errorf("actor %q resumed under sandbox_bundle_hash %q, want %q", a.name, got, wantBundleHash)
+		}
+	}
+	stage := "after upgrade"
+	if expectColdBoot {
+		stage = "after upgrade (ROOTFS cold boot)"
+	}
+	callCounter(ctx, t, router, a, stage, expectColdBoot)
 	suspendActor(ctx, t, api, a, ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS)
 }
 
@@ -426,6 +503,19 @@ func assertSnapshotPending(ctx context.Context, t *testing.T, api *api, a *actor
 	}
 }
 
+func compatAttribute(compat *ateapi.VersionedSandboxCompat, key string) string {
+	for _, attribute := range compat.GetAttributes() {
+		if attribute.GetKey() == key {
+			return attribute.GetValue()
+		}
+	}
+	return ""
+}
+
+func runtimeAttribute(sandboxRuntime *ateapi.ActorSandboxRuntime, key string) string {
+	return compatAttribute(sandboxRuntime.GetVersion(), key)
+}
+
 func state(ctx context.Context, t *testing.T, api *api, a *actor) ateapi.ActorState {
 	t.Helper()
 	return getActor(ctx, t, api, a).GetStatus().GetState()
@@ -465,22 +555,46 @@ func assertNoneCrashed(ctx context.Context, t *testing.T, api *api, actors []*ac
 	}
 }
 
-// callCounter bumps a's counter through the router and checks both counters
-// continued from the last call. A retried request may already have counted
-// before its response was lost, so the value may run ahead by the retries.
-func callCounter(ctx context.Context, t *testing.T, router *e2e.RouterClient, a *actor, stage string) {
+// callCounter bumps a's counter through the router and checks all three
+// counters against the last call. Under an expected ROOTFS cold boot, memory
+// resets to 0 before the call while file and rootfs continue from the last
+// call. A retried request may already have counted before its response was
+// lost, so the counters may run ahead by the retries.
+func callCounter(ctx context.Context, t *testing.T, router *e2e.RouterClient, a *actor, stage string, expectColdBoot bool) {
 	t.Helper()
 	body, attempts := routerCallAttempts(ctx, t, router, a, http.MethodPost, "/")
-	m := counterResponse.FindStringSubmatch(body)
-	if m == nil {
+	memory, file, rootfs, ok := parseCounterResponse(body)
+	if !ok {
 		t.Fatalf("[%s] actor %q: unexpected response: %s", stage, a.name, body)
 	}
-	memory, _ := strconv.Atoi(m[1])
-	file, _ := strconv.Atoi(m[2])
-	if memory != file || memory <= a.calls || memory > a.calls+attempts {
-		t.Errorf("[%s] actor %q: counters %d/%d after %d calls and %d attempts: %s", stage, a.name, memory, file, a.calls, attempts, strings.TrimSpace(body))
+	if err := validateCounters(a.memoryCalls, a.fileCalls, a.rootfsCalls, memory, file, rootfs, attempts, expectColdBoot); err != nil {
+		t.Errorf("[%s] actor %q: %v: %s", stage, a.name, err, strings.TrimSpace(body))
 	}
-	a.calls = memory
+	a.memoryCalls, a.fileCalls, a.rootfsCalls = memory, file, rootfs
+}
+
+func parseCounterResponse(body string) (memory, file, rootfs int, ok bool) {
+	match := counterResponse.FindStringSubmatch(body)
+	if match == nil {
+		return 0, 0, 0, false
+	}
+	memory, _ = strconv.Atoi(match[1])
+	file, _ = strconv.Atoi(match[2])
+	rootfs, _ = strconv.Atoi(match[3])
+	return memory, file, rootfs, true
+}
+
+func validateCounters(prevMemory, prevFile, prevRootfs, memory, file, rootfs, attempts int, expectColdBoot bool) error {
+	delta := file - prevFile
+	wantMemoryBase := prevMemory
+	if expectColdBoot {
+		wantMemoryBase = 0
+	}
+	if delta < 1 || delta > attempts || memory != wantMemoryBase+delta || rootfs != prevRootfs+delta {
+		return fmt.Errorf("counters memory=%d file=%d rootfs=%d after prev=%d/%d/%d, %d attempts, expectColdBoot=%t",
+			memory, file, rootfs, prevMemory, prevFile, prevRootfs, attempts, expectColdBoot)
+	}
+	return nil
 }
 
 // routerCallRetry calls a through the router, retrying for a minute: the
@@ -687,10 +801,11 @@ func (h *harness) check(ctx context.Context, a *actor) {
 
 // install is what the cluster ran before the upgrade.
 type install struct {
-	atelet       string
-	workerImage  string
-	sandboxClass atev1.SandboxClass
-	workers      int
+	atelet        string
+	workerImage   string
+	sandboxClass  atev1.SandboxClass
+	sandboxConfig *atev1.SandboxConfig
+	workers       int
 }
 
 func describeInstall(ctx context.Context, t *testing.T, clients *e2e.Clients, fixture e2e.SubstrateFixture) install {
@@ -699,16 +814,192 @@ func describeInstall(ctx context.Context, t *testing.T, clients *e2e.Clients, fi
 	if err != nil || len(dss.Items) != 1 {
 		t.Fatalf("expected one atelet DaemonSet, found %d (err %v)", len(dss.Items), err)
 	}
-	pool, err := clients.SubstrateK8s.AteV1().WorkerPools(fixture.PoolNamespace).Get(ctx, fixture.PoolName, metav1.GetOptions{})
+	poolRef := types.NamespacedName{Namespace: fixture.PoolNamespace, Name: fixture.PoolName}
+	pool, err := clients.SubstrateK8s.AteV1().WorkerPools(poolRef.Namespace).Get(ctx, poolRef.Name, metav1.GetOptions{})
 	if err != nil {
-		t.Fatalf("failed to get WorkerPool %s/%s (deploy with: %s): %v", fixture.PoolNamespace, fixture.PoolName, fixture.DeployWith, err)
+		t.Fatalf("failed to get WorkerPool %s (deploy with: %s): %v", poolRef, fixture.DeployWith, err)
 	}
+	sandboxConfig := poolSandboxConfig(ctx, t, clients, poolRef)
 	return install{
-		atelet:       dss.Items[0].Spec.Template.Spec.Containers[0].Image,
-		workerImage:  pool.Spec.WorkerImage,
-		sandboxClass: pool.Spec.DefaultSandboxClass(),
-		workers:      int(pool.Spec.Replicas),
+		atelet:        dss.Items[0].Spec.Template.Spec.Containers[0].Image,
+		workerImage:   pool.Spec.WorkerImage,
+		sandboxClass:  pool.Spec.DefaultSandboxClass(),
+		sandboxConfig: sandboxConfig.DeepCopy(),
+		workers:       int(pool.Spec.Replicas),
 	}
+}
+
+func poolSandboxConfig(ctx context.Context, t *testing.T, clients *e2e.Clients, pool types.NamespacedName) *atev1.SandboxConfig {
+	t.Helper()
+	workerPool, err := clients.SubstrateK8s.AteV1().WorkerPools(pool.Namespace).Get(ctx, pool.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("failed to get WorkerPool %s: %v", pool, err)
+	}
+	name := workerPool.ResolvedSandboxConfig()
+	if name == "" {
+		t.Fatalf("WorkerPool %s has no resolved SandboxConfig", pool)
+	}
+	sandboxConfig, err := clients.SubstrateK8s.AteV1().SandboxConfigs().Get(ctx, name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("failed to get SandboxConfig %q for WorkerPool %s: %v", name, pool, err)
+	}
+	return sandboxConfig
+}
+
+func workerDefaultBundleHash(ctx context.Context, t *testing.T, clients *e2e.Clients, workerRef *ateapi.ObjectRef) string {
+	t.Helper()
+	if workerRef.GetName() == "" {
+		return ""
+	}
+	worker, err := clients.SubstrateAPI.GetWorker(ctx, &ateapi.GetWorkerRequest{Worker: workerRef})
+	if err != nil {
+		t.Fatalf("failed to get Worker %q: %v", workerRef.GetName(), err)
+	}
+	return runtimeAttribute(hardware.ColdBootRuntime(worker.GetStatus()), hardware.AttrSandboxBundleHash)
+}
+
+// sandboxBundleHash matches atelet's sandbox_bundle_hash for one version's
+// per-architecture assets.
+func sandboxBundleHash(assets map[string]atev1.AssetFile) string {
+	lines := make([]string, 0, len(assets))
+	for name, asset := range assets {
+		lines = append(lines, "asset/"+name+"="+asset.SHA256)
+	}
+	slices.Sort(lines)
+	sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// findSandboxVersion returns the enabled version of sandboxConfig whose assets
+// for arch produce bundleHash. It falls back to DefaultVersionConfig when
+// bundleHash matches workerDefaultHash so a future hash-format change does not
+// break fresh-install upgrades.
+func findSandboxVersion(sandboxConfig *atev1.SandboxConfig, arch, bundleHash, workerDefaultHash string) (*atev1.SandboxVersionConfig, bool) {
+	for i := range sandboxConfig.Spec.Versions {
+		version := &sandboxConfig.Spec.Versions[i]
+		if version.State != nil && *version.State == atev1.SandboxVersionStateDisabled {
+			continue
+		}
+		if assets := version.Assets[arch]; len(assets) > 0 && sandboxBundleHash(assets) == bundleHash {
+			return version, true
+		}
+	}
+	if workerDefaultHash != "" && bundleHash == workerDefaultHash {
+		return sandboxConfig.Spec.DefaultVersionConfig()
+	}
+	return nil, false
+}
+
+// sandboxConfigKeepsVersion reports whether after still offers an enabled
+// version with the same asset digests for arch as beforeVersion. Version names
+// and URLs do not affect compatibility, matching atelet's sandbox_bundle_hash.
+func sandboxConfigKeepsVersion(after *atev1.SandboxConfig, beforeVersion *atev1.SandboxVersionConfig, arch string) bool {
+	wantAssets := beforeVersion.Assets[arch]
+	if len(wantAssets) == 0 {
+		return false
+	}
+	for i := range after.Spec.Versions {
+		version := &after.Spec.Versions[i]
+		if version.State != nil && *version.State == atev1.SandboxVersionStateDisabled {
+			continue
+		}
+		if sameArchAssetDigests(version.Assets[arch], wantAssets) {
+			return true
+		}
+	}
+	return false
+}
+
+func sameArchAssetDigests(a, b map[string]atev1.AssetFile) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for name, fileA := range a {
+		fileB, ok := b[name]
+		if !ok || fileA.SHA256 != fileB.SHA256 {
+			return false
+		}
+	}
+	return true
+}
+
+// waitForWorkersOffBundleHash polls ListWorkers until every active worker of
+// pool (at least wantWorkers) has moved its default runtime off retiredHash and
+// no longer advertises retiredHash in restorable_runtimes. It returns the
+// converged default runtime.
+func waitForWorkersOffBundleHash(ctx context.Context, t *testing.T, clients *e2e.Clients, pool types.NamespacedName, wantWorkers int, retiredHash string) *ateapi.ActorSandboxRuntime {
+	t.Helper()
+	deadline := time.Now().Add(stateTimeout)
+	var last string
+	for time.Now().Before(deadline) {
+		resp, err := clients.SubstrateAPI.ListWorkers(ctx, &ateapi.ListWorkersRequest{})
+		if err == nil {
+			converged, summary := poolConvergedOffBundleHash(resp.GetWorkers(), pool, wantWorkers, retiredHash)
+			if converged != nil {
+				t.Logf("WorkerPool %s workers moved off %s: %s", pool, retiredHash, summary)
+				return converged
+			}
+			last = summary
+		} else {
+			last = fmt.Sprintf("ListWorkers error: %v", err)
+		}
+		time.Sleep(pollInterval)
+	}
+	t.Fatalf("timed out after %v waiting for %d active workers of WorkerPool %s to move off %s; last: %s",
+		stateTimeout, wantWorkers, pool, retiredHash, last)
+	return nil
+}
+
+func poolConvergedOffBundleHash(workers []*ateapi.Worker, pool types.NamespacedName, wantWorkers int, retiredHash string) (*ateapi.ActorSandboxRuntime, string) {
+	var states []string
+	var converged *ateapi.ActorSandboxRuntime
+	convergedHash := ""
+	active := 0
+	allMoved := true
+	for _, worker := range workers {
+		if worker.GetWorkerNamespace() != pool.Namespace || worker.GetWorkerPool() != pool.Name {
+			continue
+		}
+		status := worker.GetStatus()
+		if status.GetState() != ateapi.WorkerState_WORKER_STATE_ACTIVE {
+			states = append(states, fmt.Sprintf("%s=%v", worker.GetWorkerPod(), status.GetState()))
+			continue
+		}
+		active++
+		cold := hardware.ColdBootRuntime(status)
+		defaultHash := runtimeAttribute(cold, hardware.AttrSandboxBundleHash)
+		stillHasRetired := workerHasBundleHash(status, retiredHash)
+		states = append(states, fmt.Sprintf("%s=ACTIVE(default=%s,hasRetired=%t)", worker.GetWorkerPod(), defaultHash, stillHasRetired))
+		if defaultHash == "" || defaultHash == retiredHash || stillHasRetired {
+			allMoved = false
+			continue
+		}
+		if convergedHash == "" {
+			converged = cold
+			convergedHash = defaultHash
+		} else if defaultHash != convergedHash {
+			allMoved = false
+		}
+	}
+	summary := strings.Join(states, "; ")
+	if active < wantWorkers || !allMoved || converged == nil {
+		return nil, summary
+	}
+	return converged, summary
+}
+
+func workerHasBundleHash(status *ateapi.WorkerStatus, bundleHash string) bool {
+	for _, sandboxClass := range status.GetSandboxClasses() {
+		if compatAttribute(sandboxClass.GetDefaultRuntime().GetVersion(), hardware.AttrSandboxBundleHash) == bundleHash {
+			return true
+		}
+		for _, restorable := range sandboxClass.GetRestorableRuntimes() {
+			if compatAttribute(restorable.GetVersion(), hardware.AttrSandboxBundleHash) == bundleHash {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func daemonSetImage(ctx context.Context, t *testing.T, k8s kubernetes.Interface, app string) string {

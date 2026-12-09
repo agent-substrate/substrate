@@ -61,10 +61,6 @@ func TestActorEgressWebSocket(t *testing.T) {
 		t.Fatalf("splitting origin address %q: %v", address, err)
 	}
 	actorName, router, actorRef := prepareEgressWebSocketActor(t, ctx, "ws", e2e.EgressAllowHTTP(host))
-	if e2e.IsAgentGateway() {
-		assertEgressWebSocketRefused(t, ctx, router, actorRef, "ws://"+address+"/ws")
-		return
-	}
 	since := metav1.NewTime(time.Now().Add(-time.Minute))
 	assertEgressWebSocket(t, ctx, router, actorRef, "ws://"+address+"/ws", false)
 	assertProtocolGateway(t, ctx, since, actorName, target.Address())
@@ -90,10 +86,6 @@ func TestActorEgressSecureWebSocket(t *testing.T) {
 		t.Fatalf("splitting origin address %q: %v", address, err)
 	}
 	actorName, router, actorRef := prepareEgressWebSocketActor(t, ctx, "wss", e2e.EgressAllowHTTPS(host))
-	if e2e.IsAgentGateway() {
-		assertEgressWebSocketRefused(t, ctx, router, actorRef, "wss://"+address+"/ws")
-		return
-	}
 	since := metav1.NewTime(time.Now().Add(-time.Minute))
 	assertEgressWebSocket(t, ctx, router, actorRef, "wss://"+address+"/ws", true)
 	assertProtocolGateway(t, ctx, since, actorName, target.TLSAddress())
@@ -142,17 +134,5 @@ func assertEgressWebSocket(t *testing.T, ctx context.Context, router *e2e.Router
 	}
 	if !slices.Equal(got.Messages, want) {
 		t.Errorf("WebSocket echoes from %s = %+v, want %+v", url, got.Messages, want)
-	}
-}
-
-// assertEgressWebSocketRefused opens a WebSocket from the actor to url on
-// agentgateway, which does not carry WebSocket: the handshake must get 403
-// before the origin sees a message.
-// TODO: Run the rest of each test on agentgateway once it carries WebSocket.
-func assertEgressWebSocketRefused(t *testing.T, ctx context.Context, router *e2e.RouterClient, actorRef resources.ActorRef, url string) {
-	t.Helper()
-	got := openEgressWebSocket(t, ctx, router, actorRef, url, http.StatusBadGateway)
-	if got.StatusCode != http.StatusForbidden || got.HandshakeBody != "WebSocket egress is not supported" || got.Error == "" || len(got.Messages) != 0 {
-		t.Errorf("WebSocket to %s = %+v; want a handshake refused with 403 and no echoes", url, got)
 	}
 }

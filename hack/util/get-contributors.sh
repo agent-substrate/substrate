@@ -21,6 +21,9 @@
 # Defaults to HEAD, including all history reachable from it.
 # Optional environment variables:
 # - ORG / REPO -- GitHub repository (defaults to agent-substrate/substrate)
+# - SKIP_PRS -- pull request numbers, one per line, whose commits are not
+#   counted. A commit belongs to the pull request whose number ends its
+#   subject, as in "Fix the flake (#123)".
 set -o errexit
 set -o nounset
 set -o pipefail
@@ -37,12 +40,19 @@ if [[ -n "${GITHUB_OAUTH_TOKEN:-}" ]]; then
     export GH_TOKEN="${GITHUB_OAUTH_TOKEN}"
 fi
 
-commits="$(git log --format='%H%x09%aN <%aE>%n%(trailers:key=Co-authored-by,valueonly)' "${revision}" -- | awk '
+commits="$(git log --format='%H%x09%aN <%aE>%x09%s%n%(trailers:key=Co-authored-by,valueonly)' "${revision}" -- | awk -v skip_prs="${SKIP_PRS:-}" '
+    BEGIN {
+        n = split(skip_prs, prs, "\n")
+        for (i = 1; i <= n; i++) skip[prs[i]] = 1
+    }
     index($0, "\t") {
         commit = substr($0, 1, index($0, "\t") - 1)
         $0 = substr($0, index($0, "\t") + 1)
+        subject = substr($0, index($0, "\t") + 1)
+        $0 = substr($0, 1, index($0, "\t") - 1)
+        skipped = match(subject, /\(#[0-9]+\)$/) && (substr(subject, RSTART + 2, RLENGTH - 3) in skip)
     }
-    NF && !authors[$0]++ && !commits[commit]++ { print commit }
+    !skipped && NF && !authors[$0]++ && !commits[commit]++ { print commit }
 ')"
 
 query="$(cat <<'GRAPHQL'

@@ -31,11 +31,31 @@ REGISTRY_DIR="docs/metrics/registry"
 # The version of weaver that this script accepts. It gates the local binary,
 # and it names the release to install. The digest below is what CI actually
 # pulls; keep this in sync with WEAVER_IMAGE.
-WEAVER_VERSION="v0.25.1"
-WEAVER_IMAGE="docker.io/otel/weaver:v0.25.1@sha256:9ad46ca9cd4fa5974b121f886aa3e9946a8ef8ea905001a96c018d21f9db87ca"
+#
+# v0.25.1 refuses the definition_manifest/2.0 file_format of manifest.yaml.
+# Weaver clones the semantic conventions that the manifest depends on, thus the
+# check needs access to github.com.
+WEAVER_VERSION="v0.27.0"
+WEAVER_IMAGE="docker.io/otel/weaver:v0.27.0@sha256:3049b4079049d4abb1b5632f511ada2c33505a1c60f3f8535e93f87f0696f056"
 
 # Allow overriding the docker CLI, as hack/third_party/kubernetes does.
 DOCKER="${DOCKER:-docker}"
+
+# The registry imports the semantic conventions at upstream_semconv_version.
+# Weaver cannot read substrate.yaml, thus this script holds the two in step.
+SEMCONV_VERSION="$(awk '/^upstream_semconv_version:/ {print $2}' docs/metrics/substrate.yaml)"
+if [[ -z "${SEMCONV_VERSION}" ]] \
+  || ! grep -qxF "  - schema_url: https://opentelemetry.io/schemas/${SEMCONV_VERSION}" "${REGISTRY_DIR}/manifest.yaml" \
+  || ! grep -qxF "    registry_path: https://github.com/open-telemetry/semantic-conventions.git@v${SEMCONV_VERSION}[model]" "${REGISTRY_DIR}/manifest.yaml"; then
+  cat >&2 <<EOF
+FAIL: ${REGISTRY_DIR}/manifest.yaml does not depend on the semantic conventions
+  at upstream_semconv_version (${SEMCONV_VERSION:-missing}) of docs/metrics/substrate.yaml.
+
+  Change the schema_url and the registry_path of the dependency, or the
+  version in substrate.yaml, so that the three name the same version.
+EOF
+  exit 1
+fi
 
 run_weaver() {
   if command -v weaver >/dev/null 2>&1; then
@@ -68,9 +88,12 @@ EOF
   fi
 
   echo "Using the weaver ${WEAVER_VERSION} docker image."
+  # Weaver clones the dependency into $HOME/.weaver. The image's home belongs
+  # to its own weaver user, which another uid cannot write to.
   "${DOCKER}" run \
     --rm \
     --user "$(id -u):$(id -g)" \
+    --env HOME=/tmp \
     --volume "${ROOT}:/workspace:ro" \
     --workdir /workspace \
     "${WEAVER_IMAGE}" \

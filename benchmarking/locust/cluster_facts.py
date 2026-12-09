@@ -70,7 +70,7 @@ def _log(logs: TextIO | None, msg: str) -> None:
         logs.flush()
 
 
-def _load_kube_config(logs: TextIO | None = None) -> bool:
+def load_kube_config(logs: TextIO | None = None) -> bool:
     """Loads in-cluster credentials, falling back to a local kubeconfig."""
     try:
         config.load_incluster_config()
@@ -198,7 +198,7 @@ def get_cluster_hardware_facts(logs: TextIO | None = None) -> dict[str, Any]:
     unreadable, so any failure leaves the affected facts as None.
     """
     facts: dict[str, Any] = dict(EMPTY_FACTS)
-    if not _load_kube_config(logs):
+    if not load_kube_config(logs):
         return facts
 
     v1 = client.CoreV1Api()
@@ -427,7 +427,7 @@ def snapshot_worker_pods(
     An evicted pod is usually gone by now; read_evicted_pods covers it. None if
     the read failed.
     """
-    if not _load_kube_config(logs):
+    if not load_kube_config(logs):
         return None
     try:
         # Consistent read, so the snapshot right after the run is exact.
@@ -466,7 +466,7 @@ def read_evicted_pods(
     label, so this covers every pod in the namespace, where only workers run.
     None if the read failed.
     """
-    if not _load_kube_config(logs):
+    if not load_kube_config(logs):
         return None
     try:
         events = client.CoreV1Api().list_namespaced_event(

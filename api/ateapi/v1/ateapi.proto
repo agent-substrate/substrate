@@ -820,8 +820,9 @@ message HttpsRule {
   // +k8s:optional
   HttpRuleEffects effects = 3;
 
-  // Configures gateway-to-destination TLS when this HTTPS rule is selected.
-  // They are applied only when this is the deciding rule.
+  // TLS settings the gateway uses when it originates TLS to the destination.
+  // Like effects, they do not authorize traffic and apply only when this is
+  // the deciding rule.
   //
   // +k8s:optional
   // +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
@@ -891,8 +892,11 @@ message ActorClientCertificateSource {
 
 // ActorCertificateKeyType selects the key type for an actor client certificate.
 enum ActorCertificateKeyType {
+  // Not set and rejected.
   ACTOR_CERTIFICATE_KEY_TYPE_UNSPECIFIED = 0;
+  // ECDSA on the NIST P-384 curve.
   ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384 = 1;
+  // Keep this in sync with ActorClientCertificateSource.key_type's maximum.
 }
 
 // TlsPassthroughRule allows TLS that the gateway forwards without decryption.
@@ -2775,16 +2779,6 @@ message MintActorJwtResponse {
 
 // Request message for MintActorCertificate.
 message MintActorCertificateRequest {
-  // Options identifies the expected actor incarnation.
-  message Options {
-    // UID of the actor referenced by MintActorCertificateRequest.actor.
-    // If unset, no UID precondition is applied.
-    //
-    // +k8s:optional
-    // +k8s:format=k8s-uuid
-    string uid = 1;
-  }
-
   // The actor for which the certificate should be issued.
   //
   // Must be a valid actor that currently exists according to the actor store.
@@ -2793,17 +2787,20 @@ message MintActorCertificateRequest {
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
 
+  // UID of the actor for this Mint request. The request will fail with
+  // `ABORTED` if this does not match the current Actor referenced by the
+  // `actor` ObjectRef due to Actor name recycling.
+  //
+  // +k8s:required
+  // +k8s:format=k8s-uuid
+  string actor_uid = 2;
+
   // Request contains DER encoded bytes of an X.509 certificate signing
   // request. The signer verifies its signature and uses only its public key.
   //
   // +k8s:required
   // +k8s:maxBytes=16384
-  bytes certificate_signing_request = 2;
-
-  // Preconditions for issuing the certificate.
-  //
-  // +k8s:optional
-  Options options = 3;
+  bytes certificate_signing_request = 3;
 }
 
 // Response message for MintActorCertificate.
@@ -3700,8 +3697,9 @@ message MintWorkerActorCertificateRequest {
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
 
-  // The UID of the actor --- used to guard against deletion and recreation of
-  // an actor with the same name.
+  // UID of the actor for this Mint request. The request will fail with
+  // `ABORTED` if this does not match the current Actor referenced by the
+  // `actor` ObjectRef due to Actor name recycling.
   //
   // +k8s:required
   // +k8s:format=k8s-uuid

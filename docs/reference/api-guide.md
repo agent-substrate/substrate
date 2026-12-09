@@ -689,6 +689,13 @@ A `microvm` `SandboxConfig` supplies the [Kata Containers](https://katacontainer
 
 `go run ./cmd/ate-setup deploy ate-system` (and `deploy sandboxconfig`) assembles and stages these assets automatically; see [`docs/dev/microvm-local.md`](../dev/microvm-local.md) for local bring-up and a worked counter demo (`demos/counter/counter-microvm.yaml.tmpl`) that suspends and resumes an in-RAM counter across worker pods.
 
+Custom `microvm` `SandboxConfig` assets must meet the runtime's minimum requirements:
+
+- `cloud-hypervisor`: `v53.0` or later (`ateworker-microvm` rejects older VMMs at cold boot). Use `v53.1` or later to avoid GHSA-3r3x-6hgg-2m38.
+- `virtiofsd`: `v1.14.0` or later (bundled in Kata `4.1.0+`). Earlier versions hang Cloud Hypervisor's vhost-user `REPLY_ACK` snapshot-restore handshake.
+- `kata-image`: an ext4 rootfs image containing `/usr/bin/kata-agent` (booted as PID 1 with `init=/usr/bin/kata-agent`), sized to a multiple of 2 MiB, with partition 1 aligned to the guest page size and an ext4 block size equal to the guest page size for `virtio-pmem` DAX mounts.
+- `kata-kernel`: a Kata guest kernel matching the guest page size (4 KiB for `vmlinux.container`) with `virtio-pmem`, DAX, `ext4`, `virtio-fs`, and hybrid `vsock` support.
+
 ---
 
 ## 4. Operational Workflow
@@ -866,7 +873,7 @@ Query the physical resource pool.
 
 ate-api-server mints credentials that identify an actor to services outside Substrate. They name the logical actor, so they stay the same as the actor moves between workers. This is distinct from the `actorMetadata` data source described under [SystemInfo Volumes](#systeminfo-volumes), which only tells an actor its own identity fields (name, atespace, uid).
 
-Both RPCs are on `substrate.ateapi.v1.Control`. Only the egress gateway may call them; see [authorization.md](../guides/authorization.md). It calls `MintActorJwt` to inject an actor JWT and `MintActorCertificate` when the selected HTTPS rule requests a Substrate-issued client certificate.
+Both RPCs are on `substrate.ateapi.v1.Control`. Only the egress gateway may call them; see [authorization.md](../guides/authorization.md). It calls `MintActorJwt` when an egress policy injects an actor JWT or exchanges one for an access token, and `MintActorCertificate` when the selected HTTPS rule requests a Substrate-issued client certificate.
 
 ### `MintActorJwt`
 
@@ -889,7 +896,7 @@ Relying parties find the signing keys through OpenID Connect Discovery at `<iss>
 
 ### `MintActorCertificate`
 
-*   **Request:** `actor`; `certificate_signing_request`, a DER-encoded CSR; and optional `options.uid`, which returns `ABORTED` if supplied and different from the actor's current UID. The signer checks the CSR's signature and uses only its public key.
+*   **Request:** `actor`; `actor_uid`, which returns `ABORTED` if it differs from the actor's current UID; and `certificate_signing_request`, a DER-encoded CSR. The signer checks the CSR's signature and uses only its public key.
 *   **Response:** `actor_certificates`, DER certificates with the leaf first, followed by any intermediates.
 
 The authorized egress gateway must connect with a verified client certificate; a bearer token is not enough. The leaf expires one hour after issuance, allows client authentication only, and carries the SPIFFE URI `spiffe://substrate-actor.local/actor/<atespace>/<name>`. It does not carry the `WorkerForActorIdentity` X.509 extension. After verifying the chain, authorize the expected actor URI SAN. The same CA also signs worker-for-actor certificates.
