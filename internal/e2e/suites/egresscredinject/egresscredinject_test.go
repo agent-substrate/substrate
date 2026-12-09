@@ -217,8 +217,10 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 			}
 			if firstExchangedToken == "" {
 				firstExchangedToken = got
-			} else if got != firstExchangedToken {
-				t.Errorf("second fetch received %q, want cached %q", got, firstExchangedToken)
+			}
+			cached := assertEchoedHeaders(t, "cached token exchange fetch", fetchEcho(t, ctx, rc, id, origin, withExchangePlaceholder))
+			if cachedGot := cached[exchangedTokenHeader]; cachedGot != got {
+				t.Errorf("second %s fetch received %q, want cached %q", scheme, cachedGot, got)
 			}
 			unasked := assertEchoedHeaders(t, "token exchange fetch without placeholder", fetchEcho(t, ctx, rc, id, origin, nil))
 			if got, ok := unasked[exchangedTokenHeader]; ok {
