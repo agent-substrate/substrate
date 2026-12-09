@@ -47,9 +47,11 @@ class that consumes it.
 import argparse
 import json
 import logging
+import os
 import threading
 from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -101,24 +103,52 @@ def _attr(flag: str) -> str:
     return flag.lstrip("-").replace("-", "_")
 
 
-def build_config_json(argv: Iterable[str]) -> str:
+def parse_workload_config(raw: str | None) -> dict[str, Any]:
+    """Parse the WORKLOAD_CONFIG JSON object.
+
+    Returns {} when raw is None or empty.
+    """
+    if not raw or not raw.strip():
+        return {}
+    try:
+        obj = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"WORKLOAD_CONFIG is not valid JSON: {e}") from e
+    if not isinstance(obj, dict):
+        raise ValueError("WORKLOAD_CONFIG must be a JSON object")
+    return obj
+
+
+def build_config_json(
+    argv: Iterable[str], workload_config: dict[str, Any] | None = None
+) -> str:
     """Parse `argv` and return the JSON config payload for boomer-worker's
     --config-json flag. Unknown args are ignored; unset flags are omitted so
-    boomer falls back to its own defaults."""
+    boomer falls back to its own defaults. Any keys in workload_config are
+    copied wholesale into the payload."""
     p = argparse.ArgumentParser(add_help=False)
     for flag, type_func in _FLAGS.items():
         p.add_argument(flag, type=type_func)
     parsed, _ = p.parse_known_args(argv)
-    cfg = {
+    cfg: dict[str, Any] = {
         _attr(f): getattr(parsed, _attr(f))
         for f in _FLAGS
         if getattr(parsed, _attr(f)) is not None
     }
+    if workload_config:
+        cfg.update(workload_config)
     return json.dumps(cfg) if cfg else ""
 
 
-def _payload(parsed_options) -> dict[str, float | int | str | None]:
-    return {_attr(f): getattr(parsed_options, _attr(f), None) for f in _FLAGS}
+def _payload(
+    parsed_options, workload_config: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        _attr(f): getattr(parsed_options, _attr(f), None) for f in _FLAGS
+    }
+    if workload_config:
+        payload.update(workload_config)
+    return payload
 
 
 def serve_config_headless(environment, port: int) -> None:
@@ -139,12 +169,14 @@ def serve_config_headless(environment, port: int) -> None:
     on the network.
     """
 
+    workload_config = parse_workload_config(os.environ.get("WORKLOAD_CONFIG"))
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 - name comes from the library
             if self.path.split("?", 1)[0] != "/boomer-config":
                 self.send_error(404)
                 return
-            body = json.dumps(_payload(environment.parsed_options)).encode()
+            body = json.dumps(_payload(environment.parsed_options, workload_config)).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -213,8 +245,10 @@ def init_boomer_config() -> None:
                 serve_config_headless(environment, port)
             return
 
+        workload_config = parse_workload_config(os.environ.get("WORKLOAD_CONFIG"))
+
         @environment.web_ui.app.route("/boomer-config")
-        def boomer_config() -> dict[str, float | int | str | None]:
-            return _payload(environment.parsed_options)
+        def boomer_config() -> dict[str, Any]:
+            return _payload(environment.parsed_options, workload_config)
 
         logger.info("Registered /boomer-config endpoint for boomer workers")
