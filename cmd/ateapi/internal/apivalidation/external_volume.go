@@ -43,6 +43,11 @@ func ValidateListExternalVolumesRequest(ctx context.Context, gates *preview.Gate
 	return Validate_ListExternalVolumesRequest(ctx, op, nil, req, nil)
 }
 
+func ValidateListUsableExternalVolumesRequest(ctx context.Context, gates *preview.Gates, req *ateapi.ListUsableExternalVolumesRequest) field.ErrorList {
+	op := MakeCreateOp(ctx, gates)
+	return Validate_ListUsableExternalVolumesRequest(ctx, op, nil, req, nil)
+}
+
 // csiVolumeIDPattern is the pattern of the ate-volume-storage-id format.
 // validation-gen declares a format's pattern only for types it generates
 // code for.
