@@ -109,6 +109,14 @@ S3-compatible service. A lane that is meant to be GCS sets
 `E2E_REQUIRE_GCS=true`, which turns that skip into a failure, so a lane
 misconfigured as S3 cannot pass by running nothing.
 
+## Multi-node tests
+
+Tests that move an actor between nodes start with `e2e.RequireMultiNode`, which
+skips unless at least two eligible same-architecture worker nodes are ready. A
+multi-node lane sets `E2E_REQUIRE_MULTI_NODE=true`, turning that skip into a
+failure so a single-node misconfiguration cannot pass by skipping them; see
+[nodes.go](nodes.go).
+
 ## After a failure
 
 A suite deletes the namespaces it created only when it passed. A failed run
