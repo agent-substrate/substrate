@@ -57,7 +57,9 @@ pub const NO_ROUTER_REPLAY_HEADER: &str = "x-ate-no-router-replay";
 
 /// Response header the filter sets to `true` on a stale hit it did not replay, when no
 /// byte of the request reached the actor. The route removes it from an actor's response
-/// headers, and the filter from its trailers.
+/// headers, and `envoy.filters.http.header_mutation` removes it from response trailers
+/// unconditionally (even with `IngressCache` off), with this filter also stripping it
+/// from trailers as defense in depth.
 pub const NOT_DELIVERED_HEADER: &str = "x-ate-not-delivered";
 
 /// Response header or trailer carrying the gRPC status code.
