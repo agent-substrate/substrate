@@ -149,12 +149,17 @@ and state restoration latency when a durable directory is attached to the actor.
 
 #### DurDir Configuration Knobs
 
-* `--durdir-file-size-bytes`: Size in bytes of the data file (default `8388608` = 8 MiB).
-* `--durdir-churn-bytes`: Bytes overwritten each cycle after bootstrap using a rotating cursor (default `0` = rewrite the full file). Glutton still computes and returns the whole-file SHA-256 after each overwrite so subsequent reads can verify durability, so `DurDirOverwrite` latency includes reading and hashing the full file.
+* `--durdir-file-size-bytes`: Size in bytes of each data file (default `8388608` = 8 MiB). Fixed per VU at bootstrap in multi-file mode.
+* `--durdir-read-bytes`: Bytes read each cycle after bootstrap in multi-file mode, rounded up to whole files (default `0` = read all files; requires `--durdir-num-files > 1`).
+* `--durdir-churn-bytes`: Bytes overwritten each cycle after bootstrap (default `0` = rewrite all data). Single-file mode uses a rotating cursor, and glutton computes and returns the whole-file SHA-256 after each overwrite so subsequent reads can verify durability (`DurDirOverwrite` latency includes reading and hashing the full file). Multi-file mode rounds up to whole files.
+* `--durdir-num-files`: Number of files written and read via `/runscript` (default `1` = single-file mode; max `65536`; fixed per VU at bootstrap). Because `/runscript` returns aggregated stats only, multi-file mode always streams reads server-side with `READ_MODE_DIGEST_ONLY` and verifies file counts and total byte counts rather than per-file SHA-256 digests.
+* `--durdir-access-mode`: Multi-file access pattern:
+  * `sequential` (default): Steps through files in order and rewrites with `WRITE_MODE_TRUNCATE`.
+  * `random`: Samples a uniform random subset of files each cycle and overwrites them in-place with `WRITE_MODE_OVERWRITE` (requires `--durdir-num-files > 1`).
 * `--resume-mode`: Resume trigger mode:
   * `explicit` (default): Client invokes the `ResumeActor` RPC before sending traffic.
   * `implicit`: Client sends traffic through the router without an explicit wake RPC, testing traffic-triggered resume.
-* `--durdir-read-mode`: Verification read mode:
+* `--durdir-read-mode`: Verification read mode for single-file mode (`--durdir-num-files=1`; multi-file `/runscript` mode always uses server-side `digest` reads):
   * `data` (default): Server returns full payload bytes for client-side SHA-256 verification.
   * `digest`: Server hashes the file and returns size and digest, reducing network transfer.
 * `--durdir-template`: ActorTemplate name:
@@ -175,7 +180,7 @@ and state restoration latency when a durable directory is attached to the actor.
 * `ResumeActor`: Actor resume latency.
 * `DurDirServeAfterResume`: First read after resume (measures page faults / lazy load overhead on restored volume).
 * `DurDirServeWarm`: Subsequent read within the same active cycle (cached state baseline).
-* `DurDirOverwrite`: File overwrite (full truncate-write, or rotating partial write when `--durdir-churn-bytes` is set) with whole-file SHA-256 verification.
+* `DurDirOverwrite`: File overwrite (full truncate-write, rotating partial write in single-file mode, or file-subset write in multi-file mode when `--durdir-churn-bytes` is set). Single-file mode verifies whole-file SHA-256; multi-file mode verifies file count and total written bytes via `/runscript`.
 
 ### Sweperf Benchmark
 
