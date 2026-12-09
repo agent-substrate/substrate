@@ -21,9 +21,10 @@ ExternalVolumeClass changes between backends. The example uses
 |---|---|---|
 | Filestore agent volumes | [manifests/backends/filestore](manifests/backends/filestore/README.md) | [external_volume_class.yaml](manifests/backends/filestore/external_volume_class.yaml) |
 
-Scenarios 1 and 2 call the Substrate API through
-[`wakestorm`](cmd/wakestorm/README.md), which times every call. Scenarios 3
-and 4 also run commands in the actors with `wakestorm -phase script`.
+All four scenarios run through Locust and `boomer-worker`
+(`internal/benchmarking/boomer/storage`), which drives the Substrate API and
+records per-phase latencies. Scenarios 3 and 4 also run commands inside the
+actors through `atenet-router` (`--storage-mode script`).
 
 ## Supported runtimes
 
@@ -78,8 +79,7 @@ Then create the snapshot bucket and the snapshot transfer service account with
 [substrate-gke](https://github.com/ai-on-gke/substrate-gke/tree/main/tools/setup-gcp).
 
 Install Substrate from this checkout with the `ExternalVolumes` preview gate
-on. The install makes the `ate-client` ServiceAccount an owner, and
-`wakestorm` calls the API as that account.
+on:
 
 ```bash
 gcloud container clusters get-credentials "${CLUSTER}" --location "${ZONE}" --project "${PROJECT_ID}"
@@ -159,16 +159,15 @@ kubectl get pods -n benchmark-workloads -l ate.dev/worker-pool=benchmark-worker 
 Each worker pod should run on its own node, and no worker should run on an
 infra node.
 
-### 6. Set up the runner
+### 6. Deploy Locust with the `storage` user class
 
-The latency scenario runs `wakestorm` in a pod on an infra node, so call times
-do not include a port forward from your machine:
+The scenarios run inside the cluster through Locust and `boomer-worker`, so
+call times do not include a port forward from your machine:
 
 ```bash
-benchmarking/storage/scenarios/runner_setup.sh
+benchmarking/locust/build_and_push.sh
+benchmarking/locust/deploy.sh --deploy --user-class storage
 ```
-
-The runner's token lasts 6 hours. Run the script again to renew it.
 
 ## Verification
 
@@ -209,17 +208,16 @@ Each cycle uses a new actor, so every first resume creates a new volume.
 | Cycles | 30 |
 | Actor resources | 95m CPU, 256 MiB memory |
 | Volume | 1 GiB from `${EXTERNAL_VOLUME_CLASS}` |
-| Suspend mode | `DURABILITY_MODE_ASYNCHRONOUS`, which returns once the node has the snapshot |
+| Suspend mode | `DURABILITY_MODE_SYNCHRONOUS`, which returns once the snapshot is in durable storage |
 | Pause between steps | 15 s, excluded from the call times |
-| Retries | `-retry-contention`, for volume pool contention on first resume |
-| Client | `wakestorm` in the runner pod |
+| Retries | `--storage-retry-contention false` by default (pass `true` for volume pool contention) |
+| Client | Locust / `boomer-worker` (`--user-class storage`) |
 
 ```bash
 benchmarking/storage/scenarios/latency.sh /tmp/latency 30
 ```
 
-The script prints P50, P90 and max for each call. `/tmp/latency/calls.csv`
-lists every call.
+The script copies Locust's CSV and `stats.jsonl` output into `/tmp/latency`.
 
 ### Reference results
 
@@ -266,15 +264,15 @@ and the memory and CPU of the worker nodes.
 | Actor resources | 95m CPU, 256 MiB memory |
 | Volume | 1 GiB from `${EXTERNAL_VOLUME_CLASS}` |
 | Retries | only for `Aborted` conflicts. Any other failed first resume ends the run |
-| Client | `wakestorm` on your machine, through `kubectl port-forward` |
+| Client | Locust / `boomer-worker` (`--storage-mode density`) |
 
 ```bash
 benchmarking/storage/scenarios/density.sh /tmp/density 1000
-go run ./benchmarking/storage/cmd/wakestorm -phase delete -prefix density   # clean up
 ```
 
-`/tmp/density/steps.csv` has one row per step. The last row and the stop
-message show what ran out.
+`boomer-worker` deletes all created actors when the run finishes (or on
+shutdown) and records `StorageDensityMaxActors` in Locust's stats output under
+`/tmp/density`.
 
 ### Reference results
 
@@ -312,14 +310,7 @@ infra nodes, and the same pool, mount options and read ahead as scenario 1.
 Scenarios 3 and 4 run a coding agent's commands in actors with 10 GiB volumes
 on a `c3-standard-44` node. Do these steps after the installation steps above.
 
-### 1. Let wakestorm reach the actors
-
-`wakestorm -phase script` runs commands through `atenet-router`, the way
-`kubectl ate proxy actor` does. Run the install command from
-[step 1](#1-install-agent-substrate) again with this flag added:
-`--ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/ate-system/sa/atenet-client`.
-
-### 2. Add the node and move the worker
+### 1. Add the node and move the worker
 
 ```bash
 gcloud container node-pools create coding --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT_ID}" \
@@ -408,17 +399,16 @@ idle and resumes, and `git status` runs on the remounted volume.
 | Git setting | `checkout.workers=20` (`CHECKOUT_WORKERS`) |
 | Suspend mode | `DURABILITY_MODE_SYNCHRONOUS`, which returns once the snapshot is in durable storage |
 | Idle between suspend and resume | 60 s (`IDLE`) |
-| Client | `wakestorm` on your machine |
+| Client | Locust / `boomer-worker` (`--storage-mode script --storage-script build`) |
 
 ```bash
 benchmarking/storage/scenarios/build.sh /tmp/build 1
 benchmarking/storage/scenarios/build.sh /tmp/build-10 10
 ```
 
-The script prints P50, P90 and max for each step. Step times come from the
-process start and exit times in the actor. `wakestorm` deletes its actors at
-the end, also after Ctrl-C. If it is killed first, run
-`go run ./benchmarking/storage/cmd/wakestorm -phase delete -prefix build`.
+Step times come from the process start and exit times in the actor and are
+recorded in Locust's output under `/tmp/build`. `boomer-worker` deletes its
+actors at the end and on shutdown.
 
 ### Reference results
 
@@ -464,16 +454,13 @@ and resumes. `git status` then runs twice, cold and warm, except before
 | Git settings | `checkout.workers=20` (`CHECKOUT_WORKERS`). `CHECK_STAT=minimal` adds `core.checkStat=minimal` |
 | Suspend mode | `DURABILITY_MODE_SYNCHRONOUS` |
 | Idle between suspend and resume | 30 s (`IDLE`) |
-| Client | `wakestorm` on your machine |
+| Client | Locust / `boomer-worker` (`--storage-mode script --storage-script gitrepos`) |
 
 ```bash
 benchmarking/storage/scenarios/gitrepos.sh /tmp/git-kubernetes kubernetes
 benchmarking/storage/scenarios/gitrepos.sh /tmp/git-linux linux
 CHECK_STAT=minimal benchmarking/storage/scenarios/gitrepos.sh /tmp/git-linux-checkstat linux
 ```
-
-If `wakestorm` is killed before it deletes its actor, run
-`go run ./benchmarking/storage/cmd/wakestorm -phase delete -prefix git-<repo>`.
 
 ### Reference results
 
@@ -525,26 +512,17 @@ Environment: the same cluster, node, worker and volume pool as scenario 3.
 - **Volume calls fail with `Unavailable` after you reinstall Substrate**: the
   Filestore CSI controller still trusts the old install's CA. Restart
   `gcp-filestore-csi-controller`.
-- **`wsr.sh` fails with `Unauthenticated`**: the runner token expired after
-  6 hours. Run `runner_setup.sh` again.
 - **Cleanup fails with `ResourceExhausted` from `DeleteVolume`**: Filestore
   limits how fast volumes are deleted. Wait a minute and run the delete again.
 - **Every actor on a node crashes at once during density**: this is the limit.
   Kubelet evicted the worker for low memory, and the step before is the
   result.
-- **`wakestorm -phase script` fails with `spec.pkixPublicKey: Invalid value`**:
-  the cluster runs Kubernetes older than 1.36, which Substrate requires.
-- **Script steps fail with `guest not reachable` and `router rejected
-  CONNECT`**: the router doesn't allow `wakestorm`. Check the flag from
-  [coding setup step 1](#1-let-wakestorm-reach-the-actors).
-- **A script step fails**: the `err` column of `calls.csv` has the end of the
-  command's stderr.
+- **A script step fails**: the Locust failure log under the output directory
+  includes the tail of the command's stderr.
 
 ## Cleanup
 
 ```bash
-go run ./benchmarking/storage/cmd/wakestorm -phase delete -prefix lat
-go run ./benchmarking/storage/cmd/wakestorm -phase delete -prefix density
 kubectl ate --preview delete actor-template coding-build -a benchmark-workloads
 kubectl ate --preview delete actor-template coding-git -a benchmark-workloads
 kubectl delete -f benchmarking/storage/manifests/git-mirror/git-mirror.yaml
@@ -552,10 +530,7 @@ kubectl delete configmap git-mirror-scripts -n benchmarking
 kubectl ate delete external-volume-class "${CODING_VOLUME_CLASS}"
 gcloud container node-pools delete coding --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT_ID}" --quiet
 kubectl ate delete atespace benchmark
-kubectl delete pod wakestorm-runner -n benchmarking
-kubectl delete secret wakestorm-token -n benchmarking   # an ate-client token
-kubectl delete serviceaccount wakestorm -n benchmarking
-kubectl delete clusterrolebinding,clusterrole wakestorm-trust-bundles
+./benchmarking/locust/deploy.sh --delete
 ./benchmarking/workloads/deploy.sh --delete
 benchmarking/storage/scenarios/isolate_infra.sh --undo
 ```

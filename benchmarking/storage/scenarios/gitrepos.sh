@@ -16,19 +16,18 @@
 # Git repository scenario: one actor clones REPO (kubernetes or linux) with
 # full history from the git mirror, checks out an older release, edits and
 # commits 10 files and runs git grep, with a suspend and resume between steps
-# (gitrepos.steps). It runs wakestorm from this machine.
+# via Locust / boomer-worker.
 #
 # Usage: gitrepos.sh <out_dir> <kubernetes|linux>
 # Env: CHECK_STAT (default default; set minimal for core.checkStat=minimal),
-#   TEMPLATE (default coding-git), ATESPACE (default benchmark),
-#   CHECKOUT_WORKERS (default 20), IDLE (default 30s).
+#   TEMPLATE (default coding-git), CHECKOUT_WORKERS (default 20),
+#   IDLE (default 30), DURATION (default 6h).
 
 set -o errexit -o nounset -o pipefail
 
 out="${1:?usage: gitrepos.sh <out_dir> <kubernetes|linux>}"
 repo="${2:?usage: gitrepos.sh <out_dir> <kubernetes|linux>}"
 S="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(git rev-parse --show-toplevel)"
 mirror=git-mirror.benchmarking.svc.cluster.local
 
 case "${repo}" in
@@ -37,21 +36,19 @@ case "${repo}" in
   *) echo "repo must be kubernetes or linux, got ${repo}" >&2; exit 1 ;;
 esac
 
-git_config=(-env GIT_CONFIG_KEY_0=checkout.workers -env "GIT_CONFIG_VALUE_0=${CHECKOUT_WORKERS:-20}")
+env_csv="MIRROR=http://${mirror},REPO=${repo},OLD_REF=${old_ref},SRC_GLOB=${glob},GIT_CONFIG_KEY_0=checkout.workers,GIT_CONFIG_VALUE_0=${CHECKOUT_WORKERS:-20}"
 if [[ "${CHECK_STAT:-default}" == minimal ]]; then
-  git_config+=(-env GIT_CONFIG_COUNT=2 -env GIT_CONFIG_KEY_1=core.checkStat -env GIT_CONFIG_VALUE_1=minimal)
+  env_csv="${env_csv},GIT_CONFIG_COUNT=2,GIT_CONFIG_KEY_1=core.checkStat,GIT_CONFIG_VALUE_1=minimal"
 else
-  git_config+=(-env GIT_CONFIG_COUNT=1)
+  env_csv="${env_csv},GIT_CONFIG_COUNT=1"
 fi
 
-mkdir -p "${out}"
-# The ate-client token wakestorm mints by default lasts 1 hour, and a run can
-# take longer.
-token="$(mktemp)"
-trap 'rm -f "${token}"' EXIT
-kubectl create token ate-client -n ate-system --audience api.ate-system.svc --duration 6h > "${token}"
-go run "${ROOT}/benchmarking/storage/cmd/wakestorm" -phase script -n 1 -prefix "git-${repo}" \
-  -template "${TEMPLATE:-coding-git}" -atespace "${ATESPACE:-benchmark}" \
-  -script "${S}/gitrepos.steps" -idle "${IDLE:-30s}" -allow-http "${mirror}:80" -retry-contention \
-  -env "MIRROR=http://${mirror}" -env "REPO=${repo}" -env "OLD_REF=${old_ref}" -env "SRC_GLOB=${glob}" \
-  "${git_config[@]}" -token-file "${token}" -out "${out}"
+"${S}/run_locust.sh" "${out}" "${DURATION:-6h}" "storage_git_${repo}" \
+  --storage-mode script \
+  --storage-script gitrepos \
+  --storage-actors 1 \
+  --storage-template "${TEMPLATE:-coding-git}" \
+  --storage-idle "${IDLE:-30}" \
+  --storage-allow-http "${mirror}:80" \
+  --storage-retry-contention true \
+  --storage-env "${env_csv}"

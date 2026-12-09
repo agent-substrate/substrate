@@ -12,8 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Scenario 4: common git commands on a real repository. wakestorm -phase
-# script runs each line in the actor with sh -c. gitrepos.sh sets MIRROR,
+# Scenario 4: common git commands on a real repository. boomer-worker
+# (--storage-mode script) runs each line in the actor with sh -c. gitrepos.sh sets MIRROR,
 # REPO, OLD_REF and SRC_GLOB. After clone, checkout, edit-commit and the
 # second grep, the actor suspends, stays idle and resumes. git status then
 # runs twice, cold and warm, except before git grep, so grep starts on a cold

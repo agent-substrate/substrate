@@ -15,29 +15,26 @@
 
 # Build scenario: ACTORS actors at once, each cloning the Linux kernel from the
 # git mirror, building it, editing 10 files and building again, with a suspend
-# and resume between steps (build.steps). It runs wakestorm from this machine.
+# and resume between steps via Locust / boomer-worker.
 #
 # Usage: build.sh <out_dir> [actors]
-# Env: TEMPLATE (default coding-build), ATESPACE (default benchmark),
-#   CHECKOUT_WORKERS (default 20), JOBS (default 3), IDLE (default 60s).
+# Env: TEMPLATE (default coding-build), CHECKOUT_WORKERS (default 20),
+#   JOBS (default 3), IDLE (default 60), DURATION (default 6h).
 
 set -o errexit -o nounset -o pipefail
 
 out="${1:?usage: build.sh <out_dir> [actors]}"
 actors="${2:-1}"
 S="$(cd "$(dirname "$0")" && pwd)"
-ROOT="$(git rev-parse --show-toplevel)"
 mirror=git-mirror.benchmarking.svc.cluster.local
+env_csv="MIRROR=http://${mirror},JOBS=${JOBS:-3},GIT_CONFIG_COUNT=1,GIT_CONFIG_KEY_0=checkout.workers,GIT_CONFIG_VALUE_0=${CHECKOUT_WORKERS:-20}"
 
-mkdir -p "${out}"
-# The ate-client token wakestorm mints by default lasts 1 hour, and a run can
-# take longer.
-token="$(mktemp)"
-trap 'rm -f "${token}"' EXIT
-kubectl create token ate-client -n ate-system --audience api.ate-system.svc --duration 6h > "${token}"
-go run "${ROOT}/benchmarking/storage/cmd/wakestorm" -phase script -n "${actors}" -prefix build \
-  -template "${TEMPLATE:-coding-build}" -atespace "${ATESPACE:-benchmark}" \
-  -script "${S}/build.steps" -idle "${IDLE:-60s}" -allow-http "${mirror}:80" -retry-contention \
-  -env "MIRROR=http://${mirror}" -env "JOBS=${JOBS:-3}" \
-  -env GIT_CONFIG_COUNT=1 -env GIT_CONFIG_KEY_0=checkout.workers -env "GIT_CONFIG_VALUE_0=${CHECKOUT_WORKERS:-20}" \
-  -token-file "${token}" -out "${out}"
+"${S}/run_locust.sh" "${out}" "${DURATION:-6h}" "storage_build_${actors}" \
+  --storage-mode script \
+  --storage-script build \
+  --storage-actors "${actors}" \
+  --storage-template "${TEMPLATE:-coding-build}" \
+  --storage-idle "${IDLE:-60}" \
+  --storage-allow-http "${mirror}:80" \
+  --storage-retry-contention true \
+  --storage-env "${env_csv}"

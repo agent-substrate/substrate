@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # Actor image for the coding scenarios: git and a Linux kernel toolchain, with
-# ate-env-guest serving the process API that wakestorm -phase script uses.
+# ate-env-guest serving the process API that boomer-worker (--storage-mode script) uses.
 # ate-env-guest comes from the agent-substrate/env commit that
 # benchmarking/workloads/manifests/ate-env-template.yaml.tmpl also uses.
 #
