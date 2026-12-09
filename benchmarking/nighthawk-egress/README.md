@@ -102,7 +102,7 @@ The runner uploads these files to `<dest>/runs/<name>/run_date=<date>/run_ts=<ts
 | File | Content |
 |---|---|
 | `capacity.json` | The verdict. `slo_max_rps` is the achieved rate of the highest stage that passed every threshold, and `slo_max_stage` names that stage. `binding_threshold` lists the thresholds that failed in any stage. The other keys are those of the [nighthawk-ingress](../nighthawk-ingress/README.md) summary, plus `mode`. The runner writes this file only when the search succeeds. |
-| `status.json` | `adaptive_client_exit_code`, `slo_max_rps`, and `failures`, the reasons why the run does not count. A failed upload of `status.json` itself is in the Job log only. |
+| `status.json` | `adaptive_client_exit_code`, `slo_max_rps`, and `failures`, the reasons why the run does not count (also written to the `--status-configmap` ConfigMap in `benchmarking` when set). A failed upload of `status.json` itself is in the Job log only. |
 | `stats.jsonl`, `results.json` | One record for each stage, and the Nighthawk output as JSON. |
 | `spec.textproto`, `output.textproto`, `logs.txt` | The load spec, the raw Nighthawk output, and the client log. |
 

@@ -19,5 +19,10 @@ set -o errexit -o nounset -o pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "${ROOT}"
 
-go mod vendor
 go mod tidy
+go mod vendor
+
+for mod in tools/*/go.mod; do
+  [ -f "${mod}" ] || continue
+  go -C "$(dirname "${mod}")" mod tidy
+done

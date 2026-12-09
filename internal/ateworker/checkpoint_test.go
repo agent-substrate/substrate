@@ -43,6 +43,7 @@ func TestRecordAndReuseCheckpoint(t *testing.T) {
 
 	wantResp := &ateworkerpb.CheckpointWorkloadResponse{
 		SnapshotFiles: []string{"checkpoint.img"},
+		Capabilities:  &ateworkerpb.SnapshotCapabilities{Required: []string{"cap-a-v1", "cap-b-v1"}},
 	}
 	if err := RecordCheckpoint(checkpointDir, testBootID, ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, wantResp); err != nil {
 		t.Fatalf("RecordCheckpoint: %v", err)
@@ -50,7 +51,7 @@ func TestRecordAndReuseCheckpoint(t *testing.T) {
 
 	// Reusing with matching fidelity and intact file succeeds.
 	got := ReuseCheckpoint(checkpointDir, testBootID, ateworkerpb.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY)
-	if got == nil || !slices.Equal(got.GetSnapshotFiles(), wantResp.GetSnapshotFiles()) {
+	if got == nil || !slices.Equal(got.GetSnapshotFiles(), wantResp.GetSnapshotFiles()) || !slices.Equal(got.GetCapabilities().GetRequired(), wantResp.GetCapabilities().GetRequired()) {
 		t.Fatalf("ReuseCheckpoint() = %v, want %v", got, wantResp)
 	}
 

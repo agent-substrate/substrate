@@ -539,13 +539,16 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 		}
 	}()
 
+	if err := requireGuestClockAdvance(client.Info()); err != nil {
+		return err
+	}
+
 	// Assemble the CH VmConfig (kata-compatible cmdline, RO kata image on /dev/pmem0 +
 	// the virtio-fs device; no actor virtio-blk disks — rootfs writes land in the
 	// host-side overlay upper through the shared mount). The console log is also read
 	// on a failed agent dial below, so keep it here.
 	consoleLog := kata.ConsoleLogPath(actorUID)
-	vmCfg := buildVMConfig(actorUID, kernel, image, kparams, consoleLog, memMiB, vcpus,
-		agentInit(ctx, client.Info()), s.guestDebug)
+	vmCfg := buildVMConfig(actorUID, kernel, image, kparams, consoleLog, memMiB, vcpus, s.guestDebug)
 	if err := client.CreateVM(ctx, vmCfg); err != nil {
 		return fmt.Errorf("while creating VM: %w", err)
 	}
@@ -575,10 +578,9 @@ func (s *AteWorkerService) coldBootActor(ctx context.Context, p actorBootParams)
 	}
 	slog.InfoContext(ctx, "Micro-VM booted", slog.String("id", actorUID), slog.String("api", apiSocket))
 
-	// Dial the kata-agent over hybrid-vsock. The agent only starts listening once
-	// the guest's init reaches kata-containers.target — well after CH creates the
-	// vsock socket file — so poll the CONNECT until it answers (as the kata shim
-	// does), rather than dialing once.
+	// Dial the kata-agent over hybrid-vsock. The agent starts listening once
+	// the guest boots, well after CH creates the vsock socket file, so poll
+	// the CONNECT until it answers rather than dialing once.
 	tBooted := time.Now()
 	vsockPath := kata.VsockSocketPath(actorUID)
 	if !waitForFile(vsockPath, 15*time.Second) {
@@ -761,33 +763,16 @@ func resolveGuestMemMiB(declaredBytes int64) (int, error) {
 	return m, nil
 }
 
-// agentInit reports whether to boot the kata agent as the guest's PID 1, from what
-// the VMM just told us about itself over vmm.ping.
-//
-// Booting the agent directly skips systemd entirely, which is most of what the guest
-// reads at boot and most of what its snapshot carries. The catch is that it also drops
-// chronyd (kata-containers.target wants it), and chronyd is what repairs the guest
-// clock after a resume — so this is only safe on a VMM that advances the guest clock
-// across a restore itself. On an older or unreadable version, boot systemd instead and
-// keep the guest correct at the cost of the memory.
-func agentInit(ctx context.Context, info ch.VMMInfo) bool {
+// requireGuestClockAdvance rejects a VMM that does not advance the guest clock
+// across a restore. The guest image boots kata-agent as PID 1 without systemd
+// or chronyd, so an older or unparseable VMM would leave restored guests with a
+// stale wall clock.
+func requireGuestClockAdvance(info ch.VMMInfo) error {
 	if info.AdvancesGuestClockOnRestore() {
-		return true
+		return nil
 	}
-	slog.InfoContext(ctx, "VMM does not advance the guest clock on restore; booting systemd to keep chronyd",
-		slog.String("vmm_version", info.Version), slog.String("vmm_build_version", info.BuildVersion))
-	return false
-}
-
-// initParams returns the kernel cmdline parameters that select the guest's PID 1.
-// The systemd path must name kata's target (else the guest powers off ~6s in) and
-// mask systemd-networkd, since the agent owns eth0.
-func initParams(agentInit bool) string {
-	if agentInit {
-		return "init=" + kataAgentPath
-	}
-	return "systemd.unit=kata-containers.target " +
-		"systemd.mask=systemd-networkd.service systemd.mask=systemd-networkd.socket"
+	return fmt.Errorf("VMM %q (build %q) does not advance the guest clock on restore: Cloud Hypervisor v53.0 or later is required",
+		info.Version, info.BuildVersion)
 }
 
 // buildVMConfig assembles the cloud-hypervisor VmConfig.
@@ -804,10 +789,10 @@ func initParams(agentInit bool) string {
 // with earlycon (and pays the ~800ms) for diagnosing a guest that dies before then.
 //
 // swiotlb=noforce skips the software bounce buffer.
-func buildVMConfig(id, kernel, image, kparams, consoleLog string, memMiB, vcpus int, agentInit, debug bool) ch.VmConfig {
+func buildVMConfig(id, kernel, image, kparams, consoleLog string, memMiB, vcpus int, debug bool) ch.VmConfig {
 	cmdline := "root=/dev/pmem0p1 rootflags=dax,data=ordered,errors=remount-ro ro rootfstype=ext4 " +
 		"panic=1 no_timer_check noreplace-smp console=hvc0 swiotlb=noforce " +
-		initParams(agentInit)
+		"init=" + kataAgentPath
 	if kparams != "" {
 		cmdline += " " + kparams
 	}

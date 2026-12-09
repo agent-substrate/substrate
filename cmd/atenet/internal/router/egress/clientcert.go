@@ -143,7 +143,7 @@ func (c *ClientCertificates) mintActorCert(ctx context.Context, id actorID) (*cl
 		return v.(*clientCert), nil
 	}
 	ref := id.ref
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generating a client certificate key: %w", err)
 	}
@@ -153,7 +153,7 @@ func (c *ClientCertificates) mintActorCert(ctx context.Context, id actorID) (*cl
 	}
 	resp, err := c.client.MintActorCertificate(ctx, &ateapi.MintActorCertificateRequest{
 		Actor:                     ref.ToObjectRef(),
-		Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: id.uid},
+		ActorUid:                  id.uid,
 		CertificateSigningRequest: csr,
 	})
 	if err != nil {

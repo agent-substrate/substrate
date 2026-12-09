@@ -404,24 +404,26 @@ func probeFetchUntilReached(t *testing.T, ctx context.Context, rc *e2e.RouterCli
 // outbound connection to the worker pod was blocked before reaching any
 // listener on the worker.
 //
-// Actor TCP egress traverses atunnel -> atenet-egress, where Envoy terminates
-// the downstream HTTP connection and dials the target IP:port upstream. When
-// the worker's NetworkPolicy drops the SYN packets from atenet-egress, Envoy's
-// upstream dial times out and returns HTTP 503 ("connection timeout" /
-// "upstream connect error"). If the gateway takes longer than the probe's own
-// client timeout to give up, the probe reports that timeout as an error
-// instead. Any other probe error is not evidence of the block: a refused or
-// reset connection, or a failure on the way to the gateway, is an unrelated
-// fault and must not pass for the NetworkPolicy. By contrast, if the packet
-// reaches the worker pod, port 8080 (/readyz) returns 200 and ports 443/8443
-// (atunnel TLS listeners) return 400 ("Client sent an HTTP request to an
-// HTTPS server").
+// Actor TCP egress traverses atunnel -> atenet-egress, where the gateway
+// terminates the downstream HTTP connection and dials the target IP:port
+// upstream. When the worker's NetworkPolicy drops the SYN packets from
+// atenet-egress, the upstream dial times out. The gateways return HTTP 503 with
+// "connection timeout", "connection timed out", or "upstream connect error".
+// If the gateway takes longer than the probe's own client timeout to give up,
+// the probe reports that timeout as an error instead. Any other probe error is
+// not evidence of the block: a refused or reset connection, or a failure on
+// the way to the gateway, is an unrelated fault and must not pass for the
+// NetworkPolicy. By contrast, if the packet reaches the worker pod, port 8080
+// (/readyz) returns 200 and ports 443/8443 (atunnel TLS listeners) return 400
+// ("Client sent an HTTP request to an HTTPS server").
 func isBlockedWorkerDial(got fetchResponse) bool {
 	if got.Error != "" {
 		return strings.Contains(got.Error, "context deadline exceeded") || strings.Contains(got.Error, "Client.Timeout")
 	}
 	if (got.Status == "502" || got.Status == "503" || got.Status == "504") &&
-		(strings.Contains(got.Body, "connection timeout") || strings.Contains(got.Body, "upstream connect error")) {
+		(strings.Contains(got.Body, "connection timeout") ||
+			strings.Contains(got.Body, "connection timed out") ||
+			strings.Contains(got.Body, "upstream connect error")) {
 		return true
 	}
 	return false

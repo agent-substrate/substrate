@@ -30,12 +30,14 @@ contract). The flow, with the type hooks marked:
      b. Sweep leftovers, deploy substrate, let the type shape the
         cluster [hook: pre_test], install the test's workloads
         [hook: workloads].
-     c. Render the type's Job template [hooks: job_tmpl, job_subs],
-        submit it, wait, tail logs, delete the Job.
-     d. Tear substrate + workloads down again [hook:
-        teardown_workloads] so tests don't pollute each other, then drop
-        the copied env file so the next test can't inherit this one's
-        cluster.
+     c. Sweep leftover runner ConfigMaps, render the type's Job template
+        [hooks: job_tmpl, job_subs], submit it, wait, tail logs, read
+        status.json from the Job's ConfigMap, and delete the Job and ConfigMap.
+     d. Uninstall the test's workloads [hook: uninstall_workloads], then
+        tear substrate + workloads down again [hook:
+        teardown_workloads] so tests don't pollute each other, dispatch
+        matching alerts from status.json, and drop the copied env file so the
+        next test can't inherit this one's cluster.
   4. Exit non-zero if any test didn't complete.
 """
 
@@ -57,7 +59,9 @@ from typing import Any
 
 import yaml
 
+from alerts import context_matches, dispatch_alerts, load_alarm_bells
 from testtypes import TYPES
+from workloads import sweep_all as sweep_all_workloads
 from util import (
     isolate_block,
     isolate_install_args,
@@ -130,6 +134,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--junit-output",
         help="Path to write a JUnit XML report summarizing test results and durations",
     )
+    p.add_argument(
+        "--context",
+        default=None,
+        help="Execution context for alert matching (e.g. BuildPrep, Nightly). "
+        "Alerts with context '*' always match.",
+    )
+    p.add_argument(
+        "--alarm-bells",
+        action="append",
+        default=[],
+        metavar="PATH_OR_MODULE",
+        help="Python file path or dotted module import path defining ALARM_BELLS "
+        "with AlarmBell plugin classes; repeatable.",
+    )
     args = p.parse_args(argv)
     # Reject flags the chosen mode would ignore.
     if args.substrate_dir:
@@ -159,6 +177,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ):
         if getattr(args, name):
             setattr(args, name, os.path.abspath(getattr(args, name)))
+    args.alarm_bells = [
+        os.path.abspath(spec)
+        if (spec.endswith(".py") or os.sep in spec or Path(spec).is_file())
+        else spec
+        for spec in args.alarm_bells
+    ]
     return args
 
 
@@ -505,6 +529,70 @@ def validate_and_normalize_tests(tests: list[dict[str, Any]]) -> None:
         isolate_block(t)
 
 
+def _iter_alerts(test: dict[str, Any]) -> Iterable[Any]:
+    for ev in test.get("evaluations") or []:
+        conditions = ev.get("conditions")
+        if conditions is None:
+            continue
+        if not isinstance(conditions, list):
+            yield conditions
+            continue
+        for cond in conditions:
+            if not isinstance(cond, dict):
+                yield cond
+                continue
+            if "alerts" not in cond:
+                continue
+            alerts = cond["alerts"]
+            if isinstance(alerts, list):
+                yield from alerts
+            else:
+                yield alerts
+
+
+def has_matching_alert(test: dict[str, Any], run_context: str | None) -> bool:
+    """Return whether any alert in test's evaluations matches run_context; malformed entries count as matching."""
+    for alert in _iter_alerts(test):
+        if not isinstance(alert, dict):
+            return True
+        contexts = alert.get("contexts", ["*"])
+        if (
+            not isinstance(contexts, list)
+            or not contexts
+            or not all(isinstance(c, str) and c and c == c.strip() for c in contexts)
+        ):
+            return True
+        if context_matches(contexts, run_context):
+            return True
+    return False
+
+
+def log_alert_validation_warnings(
+    tests: list[dict[str, Any]], registry: dict[str, Any]
+) -> None:
+    """Log warnings for test alerts referencing unregistered actions."""
+    for t in tests:
+        name = t.get("name")
+        for alert in _iter_alerts(t):
+            if not isinstance(alert, dict):
+                print(
+                    f"Warning: test {name!r} has malformed alert entry {alert!r}",
+                    flush=True,
+                )
+                continue
+            action = alert.get("action")
+            if not isinstance(action, str) or not action:
+                print(
+                    f"Warning: test {name!r} alert missing valid 'action'",
+                    flush=True,
+                )
+            elif action not in registry:
+                print(
+                    f"Warning: test {name!r} alert references unregistered action {action!r}",
+                    flush=True,
+                )
+
+
 def substrate_args(test: dict[str, Any]) -> list[str]:
     """Return the ate-setup deploy ate-system arguments for a
     tests.yaml entry: its ateArgs, the fake data plane flag its isolate block
@@ -541,6 +629,18 @@ def teardown_substrate() -> None:
     run_no_check(["go", "run", "./cmd/ate-setup", "delete", "ate-system"])
 
 
+def uninstall_test_workloads(test: dict[str, Any]) -> str | None:
+    """Run the type's uninstall_workloads hook. Returns the failure, if any,
+    instead of raising it, so the teardown that follows and the remaining
+    tests still run."""
+    try:
+        TYPES[test_type(test)].uninstall_workloads(test)
+    except Exception as e:
+        print(f"Uninstalling workloads for {test['name']} failed: {e}", flush=True)
+        return f"uninstalling workloads failed: {e}"
+    return None
+
+
 def teardown_test_workloads(test_types: Iterable[str]) -> list[str]:
     """Delete the shared workloads if any of the types uses them, then run
     each type's teardown_workloads hook. Returns the failures instead of
@@ -559,6 +659,32 @@ def teardown_test_workloads(test_types: Iterable[str]) -> list[str]:
     return failures
 
 
+def read_status_configmap(name: str) -> dict[str, Any] | None:
+    """Read status.json from ConfigMap name in NAMESPACE, or None if absent or not a JSON object; raises json.JSONDecodeError on invalid JSON."""
+    r = subprocess.run(
+        ["kubectl", "get", "configmap", name, "-n", NAMESPACE, "-o", "json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if r.returncode != 0:
+        print(
+            f"Notice: could not read results ConfigMap {name}: {r.stderr.strip()}",
+            flush=True,
+        )
+        return None
+    cm = json.loads(r.stdout)
+    raw = cm.get("data", {}).get("status.json")
+    if raw is None:
+        print(f"Warning: ConfigMap {name} missing status.json key", flush=True)
+        return None
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        print(f"Warning: ConfigMap {name} status.json is not a JSON object", flush=True)
+        return None
+    return parsed
+
+
 def run_test(
     test: dict[str, Any],
     image: str,
@@ -566,7 +692,7 @@ def run_test(
     commit: str,
     run_ts: int,
     manifests_dir: str = MANIFESTS_DIR,
-) -> str:
+) -> tuple[str, dict[str, Any] | None]:
     name = test["name"]
     job = job_name(name, commit)
     subs = {
@@ -592,18 +718,45 @@ def run_test(
         flags += ["--test-entry", json.dumps(test)]
     manifest = render_template(tmpl, subs, flags)
     wait_for_no_active_runners()
+    run_no_check(
+        [
+            "kubectl",
+            "delete",
+            "configmap",
+            "-n",
+            NAMESPACE,
+            "-l",
+            "app=substrate-benchmark-runner",
+            "--ignore-not-found",
+        ]
+    )
     print(f"Submitting Job {job}", flush=True)
     subprocess.run(
         ["kubectl", "apply", "-f", "-"], input=manifest, text=True, check=True
     )
     timeout = parse_duration_seconds(test["duration"]) + 1800
-    result = wait_for_job(job, timeout)
-    print(f"Job {job} result: {result}", flush=True)
-    run_no_check(
-        ["kubectl", "logs", f"job/{job}", "-n", NAMESPACE, "--tail=500"]
-    )
-    run_no_check(["kubectl", "delete", "job", job, "-n", NAMESPACE])
-    return result
+    status_data = None
+    try:
+        result = wait_for_job(job, timeout)
+        print(f"Job {job} result: {result}", flush=True)
+        run_no_check(
+            ["kubectl", "logs", f"job/{job}", "-n", NAMESPACE, "--tail=500"]
+        )
+        try:
+            status_data = read_status_configmap(job)
+        except Exception as e:
+            print(
+                f"Warning: failed to parse results ConfigMap {job}: {e}",
+                flush=True,
+            )
+    finally:
+        run_no_check(
+            ["kubectl", "delete", "job", job, "-n", NAMESPACE, "--ignore-not-found"]
+        )
+        run_no_check(
+            ["kubectl", "delete", "configmap", job, "-n", NAMESPACE, "--ignore-not-found"]
+        )
+    return result, status_data
 
 
 def write_junit_xml(
@@ -652,13 +805,15 @@ def main() -> None:
     substrate_dir = args.substrate_dir or SUBSTRATE_DIR
     tests = yaml.safe_load(Path(args.tests).read_text())["tests"]
     try:
+        alarm_bells = load_alarm_bells(args.alarm_bells)
         tests = select_tests(tests, args.test_name)
         print(f"Running {len(tests)} test(s)", flush=True)
         validate_and_normalize_tests(tests)
+        log_alert_validation_warnings(tests, alarm_bells)
         # Checks BENCHMARK_METADATA only; cluster vars may not be set yet.
         run_metadata()
         check_env_files(tests, args, substrate_dir)
-    except ValueError as e:
+    except (ValueError, ImportError) as e:
         sys.exit(str(e))
 
     # gcloud get-credentials writes the cluster into KUBECONFIG and makes it
@@ -744,10 +899,13 @@ def main() -> None:
             # Idempotent sweep before anything else: a previous CronJob
             # fire that crashed mid-test (or any other process that left
             # state behind) would otherwise leak its substrate + workloads
-            # into this run. All teardowns use --ignore-not-found, so
-            # this is cheap on a clean cluster. A test run on a cluster the
-            # sweep couldn't clean can't be trusted, so it is skipped.
-            sweep_failures = teardown_test_workloads(TYPES)
+            # into this run. The sweperf sweep deletes its templates through
+            # the API, which also removes their golden snapshots; deleting
+            # Substrate would leave them behind. All teardowns use
+            # --ignore-not-found, so this is cheap on a clean cluster. A
+            # test run on a cluster the sweep couldn't clean can't be
+            # trusted, so it is skipped.
+            sweep_failures = sweep_all_workloads() + teardown_test_workloads(TYPES)
             teardown_substrate()
             if sweep_failures:
                 results.append((test["name"], "sweep-error", 0.0, "; ".join(["not run", *sweep_failures])))
@@ -755,13 +913,14 @@ def main() -> None:
 
             status = "error"
             failure_msg = None
+            status_data = None
             start_time = time.time()
             try:
                 deploy_substrate(substrate_args(test))
                 TYPES[ttype].pre_test(test)
                 TYPES[ttype].workloads(test)
                 try:
-                    status = run_test(
+                    status, status_data = run_test(
                         test,
                         images[ttype],
                         args.dest,
@@ -771,6 +930,9 @@ def main() -> None:
                     )
                     if status != "complete":
                         failure_msg = f"Test finished with status: {status}"
+                    elif status_data is None:
+                        status = "missing-status"
+                        failure_msg = "Runner completed without writing results ConfigMap"
                 except Exception as e:
                     print(f"Test {test['name']} crashed: {e}", flush=True)
                     failure_msg = str(e)
@@ -780,14 +942,45 @@ def main() -> None:
             finally:
                 # Always tear down, even if deploy or run failed, so the
                 # next test (and the next CronJob fire) starts clean.
+                uninstall_failure = uninstall_test_workloads(test)
+                if uninstall_failure:
+                    # Retry through every workload's sweep while the control
+                    # plane is still up; teardown_substrate removes it.
+                    sweep_all_workloads()
                 teardown_failures = teardown_test_workloads([ttype])
                 teardown_substrate()
-            # A failed teardown can leave state behind for the next test, so
-            # the test is reported as failed, with the teardown failure added
-            # to any failure it already had.
-            if teardown_failures:
+            # A failed uninstall or teardown can leave state behind, such as
+            # templates and their snapshots, so the test is reported as
+            # failed, with those failures added to any failure it already had.
+            failures = [m for m in [uninstall_failure, *teardown_failures] if m]
+            if failures:
                 status = "error" if status == "complete" else status
-                failure_msg = "; ".join(m for m in [failure_msg, *teardown_failures] if m)
+                failure_msg = "; ".join(m for m in [failure_msg, *failures] if m)
+
+            if status_data is not None:
+                eval_error = status_data.get("evaluation_error")
+                if eval_error:
+                    print(
+                        f"Warning: evaluations failed to run for {test['name']}: {eval_error}",
+                        flush=True,
+                    )
+                    if has_matching_alert(test, args.context):
+                        err_msg = f"Evaluation error: {eval_error}"
+                        if status == "complete":
+                            status = "evaluation-error"
+                            failure_msg = err_msg
+                        else:
+                            failure_msg = f"{failure_msg}; {err_msg}"
+                alert_errors = dispatch_alerts(
+                    status_data.get("alerts") or [], args.context, alarm_bells
+                )
+                if alert_errors:
+                    joined = "; ".join(alert_errors)
+                    if status == "complete":
+                        status = "alert-failed"
+                        failure_msg = f"Alerts failed: {joined}"
+                    else:
+                        failure_msg = f"{failure_msg}; Alerts failed: {joined}"
             duration = time.time() - start_time
             results.append((test["name"], status, duration, failure_msg))
         finally:
@@ -798,8 +991,9 @@ def main() -> None:
 
     print("\n=== summary ===", flush=True)
     failed = 0
-    for name, status, duration, _ in results:
-        print(f"  {name}: {status} ({duration:.2f}s)", flush=True)
+    for name, status, duration, failure_msg in results:
+        detail = f": {failure_msg}" if failure_msg else ""
+        print(f"  {name}: {status} ({duration:.2f}s){detail}", flush=True)
         if status != "complete":
             failed += 1
 

@@ -17,11 +17,14 @@ package controlapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 
 	"google.golang.org/protobuf/proto"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
+	"go.ate.dev/substrate/cmd/ateapi/internal/capabilities"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/preview"
@@ -145,9 +148,84 @@ func applyActorSnapshotState(ctx context.Context, status *ateapi.ActorStatus, no
 // by Checkpoint or PromoteSnapshot, says finished, with the same rules as a
 // report. It records the fidelity atelet reports, which for both RPCs is the
 // one requested. Unlike a report, a state with no local snapshot is not a
-// detach. The workflow that made the call records where its snapshot lives.
-func applyAteletResponseState(ctx context.Context, status *ateapi.ActorStatus, state *ateletpb.ActorSnapshotState) error {
-	return applyLatestDurable(ctx, status, snapshotReportFromAtelet(state.GetLatestDurable()))
+// detach. The workflow that made the call records where its snapshot lives. It
+// also records the capabilities a Checkpoint reports.
+func applyAteletResponseState(ctx context.Context, gates *preview.Gates, actorRef resources.ActorRef, status *ateapi.ActorStatus, state *ateletpb.ActorSnapshotState) error {
+	if err := applyLatestDurable(ctx, status, snapshotReportFromAtelet(state.GetLatestDurable())); err != nil {
+		return err
+	}
+	return applyReportedCapabilities(ctx, gates, actorRef, status, state)
+}
+
+// errSnapshotCapabilitiesInvalid marks capabilities in an atelet response that
+// fail validation.
+var errSnapshotCapabilitiesInvalid = errors.New("invalid snapshot capabilities")
+
+// msgCapabilitiesDeduplicated is logged when atelet returns duplicate
+// capability tokens on a snapshot being checkpointed.
+const msgCapabilitiesDeduplicated = "Deduplicated snapshot capabilities returned by atelet"
+
+// applyReportedCapabilities records capabilities on the snapshot a suspend is
+// taking.
+//
+// A snapshot's capabilities are fixed by its Checkpoint. Only the latest
+// generation snapshot of a SUSPENDING actor without recorded capabilities is
+// updated. Reports that do not match that snapshot's generation and UUID are
+// skipped. Among matching reports in the same CheckpointResponse, invalid
+// tokens fail validation, the first report sets the capabilities, and later
+// reports must carry the same normalized set.
+func applyReportedCapabilities(ctx context.Context, gates *preview.Gates, actorRef resources.ActorRef, status *ateapi.ActorStatus, state *ateletpb.ActorSnapshotState) error {
+	if status.GetState() != ateapi.ActorState_ACTOR_STATE_SUSPENDING {
+		return nil
+	}
+	checkpointing := snapshotAtLatestGeneration(status)
+	if checkpointing == nil || len(checkpointing.GetCapabilities().GetRequired()) > 0 {
+		return nil
+	}
+	recorded := false
+	for _, rep := range []*ateletpb.SnapshotReport{state.GetLatestLocal(), state.GetUploading(), state.GetLatestDurable()} {
+		reported := rep.GetSnapshot()
+		if reported == nil ||
+			reported.GetGeneration() != checkpointing.GetGeneration() ||
+			reported.GetSnapshotUuid() != checkpointing.GetUuid() {
+			continue
+		}
+		caps, err := normalizeAndValidateSnapshotCapabilities(ctx, gates, actorRef, rep.GetCapabilities())
+		if err != nil {
+			return fmt.Errorf("%w: %w", errSnapshotCapabilitiesInvalid, apierror.InvalidArgument("snapshot generation %d: %v", reported.GetGeneration(), err))
+		}
+		if !recorded {
+			checkpointing.Capabilities = caps
+			recorded = true
+			continue
+		}
+		if !proto.Equal(checkpointing.GetCapabilities(), caps) {
+			return apierror.FailedPrecondition("snapshot generation %d requires capabilities %v, but atelet reports %v", checkpointing.GetGeneration(), checkpointing.GetCapabilities().GetRequired(), caps.GetRequired())
+		}
+	}
+	return nil
+}
+
+// normalizeAndValidateSnapshotCapabilities converts, deduplicates, and
+// validates atelet's SnapshotCapabilities. Deduplicating before validation
+// avoids crashing an already-checkpointed actor on harmless duplicate tokens.
+func normalizeAndValidateSnapshotCapabilities(ctx context.Context, gates *preview.Gates, actorRef resources.ActorRef, in *ateletpb.SnapshotCapabilities) (*ateapi.SnapshotCapabilities, error) {
+	raw := in.GetRequired()
+	required := capabilities.Normalize(raw)
+	if len(required) == 0 {
+		return nil, nil
+	}
+	caps := &ateapi.SnapshotCapabilities{Required: required}
+	if errs := apivalidation.ValidateSnapshotCapabilities(ctx, gates, caps); len(errs) > 0 {
+		return nil, errs.ToAggregate()
+	}
+	if len(required) < len(raw) {
+		slog.WarnContext(ctx, msgCapabilitiesDeduplicated,
+			slog.Any("actor", actorRef),
+			slog.Int("raw_count", len(raw)),
+			slog.Int("normalized_count", len(required)))
+	}
+	return caps, nil
 }
 
 // applyLatestDurable marks the reported durable snapshot COMPLETED, and records

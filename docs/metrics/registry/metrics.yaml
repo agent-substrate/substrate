@@ -827,26 +827,14 @@ groups:
               value: error
               brief: The resume failed.
 
-  - id: registry.external
+  - id: attributes.ate.actor.container_log
     type: attribute_group
-    brief: The attributes of the upstream OpenTelemetry registry. Substrate uses them without a change of name.
-    annotations:
-      substrate:
-        owner: opentelemetry
+    brief: >
+      The upstream attributes that only the logs of an actor container carry.
+      The semantic conventions that manifest.yaml imports define them, and no
+      metric refers to them.
     attributes:
-      - id: error.type
-        stability: stable
-        type: string
-        brief: >
-          The class of a failure, on the same instrument. If this key is absent,
-          the operation was correct. Substrate does not add a separate counter
-          for the failures. At an RPC boundary this key holds the gRPC status
-          code. On ate.imagecache.requests it holds the HTTP status of the
-          registry.
-        examples: ["ResourceExhausted", "404", "_OTHER"]
-      - id: process.exit.code
-        stability: development
-        type: int
+      - ref: process.exit.code
         brief: >
           The exit code of the container named by
           ate.actor.exited_container.name.
@@ -855,64 +843,8 @@ groups:
           "Actor container exited" record. It is the value that the runtime
           returned. Absent when the runtime gave no exit code.
         examples: [0, 1, 137]
-      - id: file.name
-        stability: stable
-        type: string
-        brief: The name of one image in a snapshot.
-        examples: [pages.img]
-      - id: k8s.node.name
-        stability: development
-        type: string
-        brief: >
-          The Kubernetes node of the worker pod that an ate.worker.* data point
-          describes. It is not the node of the component that sends it.
-        examples: [node-1]
-      - id: k8s.pod.name
-        stability: development
-        type: string
-        brief: >
-          The worker pod that an ate.worker.* data point describes. It is not
-          the pod of the component that sends it, which is on the resource.
-        note: >
-          The worker sends the same value as a resource attribute on its own
-          telemetry, thus the two join. A collector that copies resource
-          attributes into the labels of a series, such as
-          resource_to_telemetry_conversion, puts the ateapi pod on the same key.
-        examples: [pool-a-7c9d8]
-      - id: log.iostream
-        stability: development
-        brief: The container stream that produced the log record.
+      - ref: log.iostream
         note: Logs only. Absent when stdout and stderr share a pipe.
-        type:
-          members:
-            - id: stdout
-              stability: development
-              value: stdout
-              brief: The container's standard output.
-            - id: stderr
-              stability: development
-              value: stderr
-              brief: The container's standard error.
-      - id: rpc.method
-        stability: stable
-        type: string
-        brief: The gRPC method of the request.
-        examples: ["substrate.ateapi.v1.Control/ResumeActor"]
-      - id: rpc.response.status_code
-        stability: stable
-        type: string
-        brief: The gRPC status that the server returned.
-        examples: ["OK", "RESOURCE_EXHAUSTED"]
-      - id: rpc.system.name
-        stability: stable
-        type: string
-        brief: The RPC system. otelgrpc always sets the value grpc.
-        examples: ["grpc"]
-      - id: server.port
-        stability: stable
-        type: int
-        brief: The TCP port of the server that a gRPC client called.
-        examples: [21998]
 
   # ---------------------------------------------------------------------------
   # Metrics. ateapi
@@ -1041,8 +973,17 @@ groups:
         requirement_level: required
       - ref: k8s.pod.name
         requirement_level: required
+        note: >
+          The worker pod that the data point describes, and not the pod of
+          ateapi that sends it. The worker sends the same value as a resource
+          attribute on its own telemetry, thus the two join. A collector that
+          copies resource attributes into the labels of a series, such as
+          resource_to_telemetry_conversion, puts the ateapi pod on this key.
+        examples: [pool-a-7c9d8]
       - ref: k8s.node.name
         requirement_level: required
+        note: The node of the worker pod, and not the node of ateapi that sends the data point.
+        examples: [node-1]
       - ref: ate.workerpool.namespace
         requirement_level: required
       - ref: ate.workerpool.name
@@ -1076,8 +1017,17 @@ groups:
         requirement_level: required
       - ref: k8s.pod.name
         requirement_level: required
+        note: >
+          The worker pod that the data point describes, and not the pod of
+          ateapi that sends it. The worker sends the same value as a resource
+          attribute on its own telemetry, thus the two join. A collector that
+          copies resource attributes into the labels of a series, such as
+          resource_to_telemetry_conversion, puts the ateapi pod on this key.
+        examples: [pool-a-7c9d8]
       - ref: k8s.node.name
         requirement_level: required
+        note: The node of the worker pod, and not the node of ateapi that sends the data point.
+        examples: [node-1]
       - ref: ate.workerpool.namespace
         requirement_level: required
       - ref: ate.workerpool.name
@@ -1113,8 +1063,17 @@ groups:
         requirement_level: required
       - ref: k8s.pod.name
         requirement_level: required
+        note: >
+          The worker pod that the data point describes, and not the pod of
+          ateapi that sends it. The worker sends the same value as a resource
+          attribute on its own telemetry, thus the two join. A collector that
+          copies resource attributes into the labels of a series, such as
+          resource_to_telemetry_conversion, puts the ateapi pod on this key.
+        examples: [pool-a-7c9d8]
       - ref: k8s.node.name
         requirement_level: required
+        note: The node of the worker pod, and not the node of ateapi that sends the data point.
+        examples: [node-1]
       - ref: ate.workerpool.namespace
         requirement_level: required
       - ref: ate.workerpool.name
@@ -1148,8 +1107,17 @@ groups:
         requirement_level: required
       - ref: k8s.pod.name
         requirement_level: required
+        note: >
+          The worker pod that the data point describes, and not the pod of
+          ateapi that sends it. The worker sends the same value as a resource
+          attribute on its own telemetry, thus the two join. A collector that
+          copies resource attributes into the labels of a series, such as
+          resource_to_telemetry_conversion, puts the ateapi pod on this key.
+        examples: [pool-a-7c9d8]
       - ref: k8s.node.name
         requirement_level: required
+        note: The node of the worker pod, and not the node of ateapi that sends the data point.
+        examples: [node-1]
       - ref: ate.workerpool.namespace
         requirement_level: required
       - ref: ate.workerpool.name
@@ -1187,8 +1155,17 @@ groups:
         requirement_level: required
       - ref: k8s.pod.name
         requirement_level: required
+        note: >
+          The worker pod that the data point describes, and not the pod of
+          ateapi that sends it. The worker sends the same value as a resource
+          attribute on its own telemetry, thus the two join. A collector that
+          copies resource attributes into the labels of a series, such as
+          resource_to_telemetry_conversion, puts the ateapi pod on this key.
+        examples: [pool-a-7c9d8]
       - ref: k8s.node.name
         requirement_level: required
+        note: The node of the worker pod, and not the node of ateapi that sends the data point.
+        examples: [node-1]
       - ref: ate.workerpool.namespace
         requirement_level: required
       - ref: ate.workerpool.name
@@ -1222,8 +1199,17 @@ groups:
         requirement_level: required
       - ref: k8s.pod.name
         requirement_level: required
+        note: >
+          The worker pod that the data point describes, and not the pod of
+          ateapi that sends it. The worker sends the same value as a resource
+          attribute on its own telemetry, thus the two join. A collector that
+          copies resource attributes into the labels of a series, such as
+          resource_to_telemetry_conversion, puts the ateapi pod on this key.
+        examples: [pool-a-7c9d8]
       - ref: k8s.node.name
         requirement_level: required
+        note: The node of the worker pod, and not the node of ateapi that sends the data point.
+        examples: [node-1]
       - ref: ate.workerpool.namespace
         requirement_level: required
       - ref: ate.workerpool.name
@@ -1287,6 +1273,11 @@ groups:
       - ref: error.type
         requirement_level:
           conditionally_required: The operation failed. If this key is absent, the operation was correct.
+        note: >
+          The gRPC status code that the caller of ateapi gets. Substrate has
+          no separate counter for the failures: the records with this key are
+          the failures.
+        examples: ["ResourceExhausted", "NotFound"]
 
   - id: metric.ate.scheduler.assignment.duration
     type: metric
@@ -1333,6 +1324,11 @@ groups:
       - ref: error.type
         requirement_level:
           conditionally_required: The outcome is error.
+        note: >
+          The gRPC status code that the caller of ateapi gets. Substrate has
+          no separate counter for the failures: the records with this key are
+          the failures.
+        examples: ["ResourceExhausted", "NotFound"]
 
   # ---------------------------------------------------------------------------
   # Metrics. atelet
@@ -1428,6 +1424,8 @@ groups:
     attributes:
       - ref: file.name
         requirement_level: required
+        note: The name of one image in a snapshot.
+        examples: [pages.img]
       - ref: ate.template.atespace
         requirement_level: required
       - ref: ate.template.name
@@ -1464,6 +1462,13 @@ groups:
       - ref: error.type
         requirement_level:
           conditionally_required: The upload failed. If this key is absent, the upload was correct.
+        note: >
+          The gRPC status code of the failed upload. It is Canceled or
+          DeadlineExceeded when the upload was stopped, as the note of this
+          metric says. Otherwise it is the code of the error, or Internal
+          when the error has no code. Substrate has no separate counter for
+          the failures.
+        examples: ["Canceled", "DeadlineExceeded", "Internal"]
 
   - id: metric.atelet.snapshot.detach.duration
     type: metric
@@ -1496,6 +1501,13 @@ groups:
       - ref: error.type
         requirement_level:
           conditionally_required: The detach failed. If this key is absent, the detach was correct.
+        note: >
+          The gRPC status code of the failed detach. It is Canceled or
+          DeadlineExceeded when the detach was stopped, as the note of this
+          metric says. Otherwise it is the code of the error, or Internal
+          when the error has no code. Substrate has no separate counter for
+          the failures.
+        examples: ["Canceled", "DeadlineExceeded", "Internal"]
 
   - id: metric.atelet.snapshot.upload.overdue.duration
     type: metric
@@ -1724,10 +1736,13 @@ groups:
         requirement_level: required
       - ref: error.type
         requirement_level:
-          conditionally_required: >
-            The outcome is error. The key holds the HTTP status of the registry.
-            The permitted values are 401, 403, 404, 429, 500, 502, 503 and 504.
-            Each other status, and each failure with no status, reports _OTHER.
+          conditionally_required: The outcome is error.
+        note: >
+          The HTTP status of the image registry, and not a gRPC status code as
+          on the other metrics of Substrate. The permitted values are 401, 403,
+          404, 429, 500, 502, 503 and 504. Each other status, and each failure
+          with no status, reports _OTHER.
+        examples: ["404", "429", "_OTHER"]
 
   - id: metric.ate.filecache.size
     type: metric
@@ -2007,10 +2022,16 @@ groups:
     attributes:
       - ref: rpc.system.name
         requirement_level: required
+        note: otelgrpc always sets the value grpc.
+        examples: ["grpc"]
       - ref: rpc.method
         requirement_level: required
+        note: The full name of the gRPC method.
+        examples: ["substrate.ateapi.v1.Control/ResumeActor"]
       - ref: rpc.response.status_code
         requirement_level: required
+        note: The gRPC status that the server returned.
+        examples: ["OK", "RESOURCE_EXHAUSTED"]
 
   - id: metric.rpc.client.call.duration
     type: metric
@@ -2038,13 +2059,21 @@ groups:
     attributes:
       - ref: rpc.system.name
         requirement_level: required
+        note: otelgrpc always sets the value grpc.
+        examples: ["grpc"]
       - ref: rpc.method
         requirement_level: required
+        note: The full name of the gRPC method.
+        examples: ["substrate.ateapi.v1.Control/ResumeActor"]
       - ref: rpc.response.status_code
         requirement_level: required
+        note: The gRPC status that the client got.
+        examples: ["OK", "RESOURCE_EXHAUSTED"]
       - ref: server.port
         requirement_level:
           conditionally_required: The client called the server over TCP. A call on a unix socket has no port.
+        note: The TCP port of the gRPC server that the client called.
+        examples: [21998]
   # ---------------------------------------------------------------------------
   # The metrics that Substrate exports but does not define
   #
