@@ -637,6 +637,60 @@ func TestValidateActorUpdate(t *testing.T) {
 		})),
 		want: field.ErrorList{field.Invalid(field.NewPath("status", "snapshots").Index(0).Child("fidelity"), nil, "").WithOrigin("maximum")},
 	}, {
+		name:   "valid actor.status.snapshots.capabilities",
+		oldVal: validInput(),
+		newVal: validOutput(withStatus(func(s *ateapi.ActorStatus) {
+			s.Snapshots = []*ateapi.Snapshot{validSnapshot(func(snap *ateapi.Snapshot) {
+				snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"erofs-v1", "block-vol-v2"}}
+			})}
+		})),
+	}, {
+		name:   "empty actor.status.snapshots.capabilities",
+		oldVal: validInput(),
+		newVal: validOutput(withStatus(func(s *ateapi.ActorStatus) {
+			s.Snapshots = []*ateapi.Snapshot{validSnapshot(func(snap *ateapi.Snapshot) {
+				snap.Capabilities = &ateapi.SnapshotCapabilities{}
+			})}
+		})),
+	}, {
+		name:   "duplicate actor.status.snapshots.capabilities",
+		oldVal: validInput(),
+		newVal: validOutput(withStatus(func(s *ateapi.ActorStatus) {
+			s.Snapshots = []*ateapi.Snapshot{validSnapshot(func(snap *ateapi.Snapshot) {
+				snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"erofs-v1", "erofs-v1"}}
+			})}
+		})),
+		want: field.ErrorList{field.Duplicate(field.NewPath("status", "snapshots").Index(0).Child("capabilities", "required").Index(1), nil)},
+	}, {
+		name:   "too many actor.status.snapshots.capabilities",
+		oldVal: validInput(),
+		newVal: validOutput(withStatus(func(s *ateapi.ActorStatus) {
+			s.Snapshots = []*ateapi.Snapshot{validSnapshot(func(snap *ateapi.Snapshot) {
+				snap.Capabilities = &ateapi.SnapshotCapabilities{Required: capabilityTokens(65)}
+			})}
+		})),
+		want: field.ErrorList{field.TooMany(field.NewPath("status", "snapshots").Index(0).Child("capabilities", "required"), 65, 64).WithOrigin("maxItems")},
+	}, {
+		name:   "empty token in actor.status.snapshots.capabilities",
+		oldVal: validInput(),
+		newVal: validOutput(withStatus(func(s *ateapi.ActorStatus) {
+			s.Snapshots = []*ateapi.Snapshot{validSnapshot(func(snap *ateapi.Snapshot) {
+				snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{""}}
+			})}
+		})),
+		want: field.ErrorList{
+			field.Invalid(field.NewPath("status", "snapshots").Index(0).Child("capabilities", "required").Index(0), nil, "").WithOrigin("format=k8s-short-name"),
+		},
+	}, {
+		name:   "invalid token in actor.status.snapshots.capabilities",
+		oldVal: validInput(),
+		newVal: validOutput(withStatus(func(s *ateapi.ActorStatus) {
+			s.Snapshots = []*ateapi.Snapshot{validSnapshot(func(snap *ateapi.Snapshot) {
+				snap.Capabilities = &ateapi.SnapshotCapabilities{Required: []string{"Bad_Cap"}}
+			})}
+		})),
+		want: field.ErrorList{field.Invalid(field.NewPath("status", "snapshots").Index(0).Child("capabilities", "required").Index(0), nil, "").WithOrigin("format=k8s-short-name")},
+	}, {
 		// Status is written by the server, so it is not preview-gated: the
 		// volume cases below expect the same result with and without preview.
 		name:            "no volumes",
@@ -1133,14 +1187,14 @@ func TestValidateMintActorCertificateRequest(t *testing.T) {
 		"valid",
 		&ateapi.MintActorCertificateRequest{
 			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
-			Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
+			ActorUid:                  validUID,
 			CertificateSigningRequest: []byte("csr"),
 		},
 		nil,
 	}, {
 		"missing actor",
 		&ateapi.MintActorCertificateRequest{
-			Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
+			ActorUid:                  validUID,
 			CertificateSigningRequest: []byte("csr"),
 		},
 		field.ErrorList{field.Required(field.NewPath("actor"), "")},
@@ -1148,7 +1202,7 @@ func TestValidateMintActorCertificateRequest(t *testing.T) {
 		"missing atespace",
 		&ateapi.MintActorCertificateRequest{
 			Actor:                     &ateapi.ObjectRef{Name: "id1"},
-			Options:                   &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
+			ActorUid:                  validUID,
 			CertificateSigningRequest: []byte("csr"),
 		},
 		field.ErrorList{field.Required(field.NewPath("actor", "atespace"), "")},
@@ -1156,22 +1210,22 @@ func TestValidateMintActorCertificateRequest(t *testing.T) {
 		"missing uid",
 		&ateapi.MintActorCertificateRequest{
 			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
-			Options:                   &ateapi.MintActorCertificateRequest_Options{},
 			CertificateSigningRequest: []byte("csr"),
 		},
-		nil,
+		field.ErrorList{field.Required(field.NewPath("actor_uid"), "")},
 	}, {
-		"missing options",
+		"invalid uid",
 		&ateapi.MintActorCertificateRequest{
 			Actor:                     &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			ActorUid:                  "not-a-uid",
 			CertificateSigningRequest: []byte("csr"),
 		},
-		nil,
+		field.ErrorList{field.Invalid(field.NewPath("actor_uid"), nil, "").WithOrigin("format=k8s-uuid")},
 	}, {
 		"missing csr",
 		&ateapi.MintActorCertificateRequest{
-			Actor:   &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
-			Options: &ateapi.MintActorCertificateRequest_Options{Uid: validUID},
+			Actor:    &ateapi.ObjectRef{Atespace: "ns1", Name: "id1"},
+			ActorUid: validUID,
 		},
 		field.ErrorList{field.Required(field.NewPath("certificate_signing_request"), "")},
 	}}

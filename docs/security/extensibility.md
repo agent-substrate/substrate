@@ -27,6 +27,9 @@ You can add your own [`ext_proc`](https://www.envoyproxy.io/docs/envoy/latest/co
 - **Egress:** you can point actors at your own policy enforcement point (PEP) instead of `atenet-egress`. Your PEP must meet the [egress PEP contract](../guides/egress-traffic.md#egress-pep-contract): it must verify the actor's certificate and reject any traffic it can't attribute to a running actor. Honoring Substrate's `EgressPolicy` is encouraged but not required. To install without `atenet-egress`, pass `--no-atenet-egress` and set `--default-egress-gateway-address` to your PEP (see [Operator install](../guides/operator-install.md#settings)).
 - **Ingress:** planned. `atenet-router` does more than filter traffic: it wakes suspended actors and routes requests to their workers. A replacement router will need to call Substrate, either through the Substrate ext_proc or via the Substrate API, for those steps.
 
+> [!NOTE]
+> Because per-`WorkerPool` `NetworkPolicy` objects restrict worker egress to `app: atenet-egress` in the system namespace (ports 443 and 8443) and DNS, a custom PEP outside that selector needs an additive `NetworkPolicy` allowing worker pods to reach it.
+
 If you replace a gateway, the authentication and authorization it enforced become your responsibility.
 
 ## Get help with integrations

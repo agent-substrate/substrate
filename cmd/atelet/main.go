@@ -1126,7 +1126,12 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 	}
 	// The snapshot commits on this node once worker has written it, in either
 	// upload mode.
-	snap := snapshottracker.SnapshotRef{Snapshot: req.GetSnapshot(), CommitTime: time.Now(), Actor: actorRef}
+	snap := snapshottracker.SnapshotRef{
+		Snapshot:             req.GetSnapshot(),
+		CommitTime:           time.Now(),
+		Actor:                actorRef,
+		RequiredCapabilities: resp.GetCapabilities().GetRequired(),
+	}
 
 	s.systemInfoVolumes.Deregister(actorUID)
 

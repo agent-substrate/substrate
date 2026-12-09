@@ -609,7 +609,7 @@ Each entry of `versions` (`SandboxVersionConfig`):
 | `state` | `string` | Optional. `Enabled` (default) or `Disabled`. The version named by `defaultVersion` cannot be `Disabled`. |
 | `assets` | `map[arch]map[name]AssetFile` | Content-addressed files atelet fetches, keyed by architecture (`amd64`, `arm64`) then asset name. gVisor expects a `gvisor` asset (the release's `gvisor.tar.zstd`), which atelet auto-extracts. A microVM backend expects several. Each `AssetFile` is a `{ url, sha256 }` pair; `url` is at most 2048 bytes. A `ValidatingAdmissionPolicy` enforces each class's required assets on every version. atelet holds no storage credentials: it fetches every URL through the node's object-store plugin (`AssetProvider`), with the plugin's credentials. Which schemes work depends on the plugin; the in-tree one serves only its storage backend's scheme, `gs://` on GCS and `s3://` on S3, as `<bucket>/<object>`, and rejects other schemes without reading them. A `gs://` URL the plugin cannot serve (it has no such object, rejects the URL, does not implement `AssetProvider`, is unreachable, or fails with an error it does not recognize, such as GCS refusing its credentials for a public bucket) is then read anonymously, which serves public buckets such as `gs://gvisor`; any other refusal by the plugin is final. The plugin returns an object only if its content matches `sha256`, and refuses any URL under a snapshot location (a snapshot location followed by `/atespaces/`), so assets must not be stored there. On GKE, substrate-gke's setup-gcp lets the plugin read only the asset bucket, `<BUCKET_NAME>-assets`, so keep assets there. atelet verifies the sha256 again before using an asset. Its logs and errors show an asset URL as `scheme://host/path`. |
 
-A cluster-wide gVisor `SandboxConfig` (`gvisor-default`, annotated as the class default) is installed with the platform, so gVisor `WorkerPool`s use it automatically without any extra setup.
+A cluster-wide gVisor `SandboxConfig` (`gvisor-default`, annotated as the class default) is installed with the platform, so gVisor `WorkerPool`s use it automatically without any extra setup. Custom `gvisor` `SandboxConfig`s require gVisor release `20261026.0` or newer (for `runsc cpu-features --bitmask` and `-no-root-container` restore).
 
 ### Class default
 
@@ -688,6 +688,13 @@ spec:
 A `microvm` `SandboxConfig` supplies the [Kata Containers](https://katacontainers.io/) + [Cloud Hypervisor](https://www.cloudhypervisor.org/) toolchain instead of `runsc`. Each architecture of each version must define the full asset set — `cloud-hypervisor`, `virtiofsd`, `kata-kernel`, and `kata-image` — which a `ValidatingAdmissionPolicy` enforces at apply time. Worker pods for a microVM pool require `/dev/kvm` and nested-virtualization-capable nodes. The controller requests those devices on the pod automatically, and atelet advertises them only where they exist, so placement follows the hardware rather than a node label. Clusters that reserve nested-virt nodes with an `ate.dev/sandboxClass=microvm` taint are still tolerated: advertising a device attracts these pods to capable nodes but repels nothing else from them. The same convention applies to every class: worker pods of a pool tolerate `ate.dev/sandboxClass=<its class>:NoSchedule`, so a cluster can reserve a node pool per sandbox class with that taint, and the atelet DaemonSet tolerates the key for any value. On GKE, a pool can also select a ComputeClass with `template.nodeSelector` (`cloud.google.com/compute-class: <class>`): GKE taints the nodes it creates for the class `cloud.google.com/compute-class=<class>:NoSchedule` and adds the matching toleration to the worker pods, and the atelet DaemonSet tolerates that key as well.
 
 `go run ./cmd/ate-setup deploy ate-system` (and `deploy sandboxconfig`) assembles and stages these assets automatically; see [`docs/dev/microvm-local.md`](../dev/microvm-local.md) for local bring-up and a worked counter demo (`demos/counter/counter-microvm.yaml.tmpl`) that suspends and resumes an in-RAM counter across worker pods.
+
+Custom `microvm` `SandboxConfig` assets must meet the runtime's minimum requirements:
+
+- `cloud-hypervisor`: `v53.0` or later (`ateworker-microvm` rejects older VMMs at cold boot). Use `v53.1` or later to avoid GHSA-3r3x-6hgg-2m38.
+- `virtiofsd`: `v1.14.0` or later (bundled in Kata `4.1.0+`). Earlier versions hang Cloud Hypervisor's vhost-user `REPLY_ACK` snapshot-restore handshake.
+- `kata-image`: an ext4 rootfs image containing `/usr/bin/kata-agent` (booted as PID 1 with `init=/usr/bin/kata-agent`), sized to a multiple of 2 MiB, with partition 1 aligned to the guest page size and an ext4 block size equal to the guest page size for `virtio-pmem` DAX mounts.
+- `kata-kernel`: a Kata guest kernel matching the guest page size (4 KiB for `vmlinux.container`) with `virtio-pmem`, DAX, `ext4`, `virtio-fs`, and hybrid `vsock` support.
 
 ---
 
@@ -866,7 +873,7 @@ Query the physical resource pool.
 
 ate-api-server mints credentials that identify an actor to services outside Substrate. They name the logical actor, so they stay the same as the actor moves between workers. This is distinct from the `actorMetadata` data source described under [SystemInfo Volumes](#systeminfo-volumes), which only tells an actor its own identity fields (name, atespace, uid).
 
-Both RPCs are on `substrate.ateapi.v1.Control`. Only the egress gateway may call them; see [authorization.md](../guides/authorization.md). It calls `MintActorJwt` to inject an actor JWT and `MintActorCertificate` when the selected HTTPS rule requests a Substrate-issued client certificate.
+Both RPCs are on `substrate.ateapi.v1.Control`. Only the egress gateway may call them; see [authorization.md](../guides/authorization.md). It calls `MintActorJwt` when an egress policy injects an actor JWT or exchanges one for an access token, and `MintActorCertificate` when the selected HTTPS rule requests a Substrate-issued client certificate.
 
 ### `MintActorJwt`
 
@@ -889,10 +896,10 @@ Relying parties find the signing keys through OpenID Connect Discovery at `<iss>
 
 ### `MintActorCertificate`
 
-*   **Request:** `actor`; `certificate_signing_request`, a DER-encoded CSR; and optional `options.uid`, which returns `ABORTED` if supplied and different from the actor's current UID. The signer checks the CSR's signature and uses only its public key.
+*   **Request:** `actor`; `actor_uid`, which returns `ABORTED` if it differs from the actor's current UID; and `certificate_signing_request`, a DER-encoded CSR. The signer checks the CSR's signature and uses only its public key.
 *   **Response:** `actor_certificates`, DER certificates with the leaf first, followed by any intermediates.
 
-The authorized egress gateway must connect with a verified client certificate; a bearer token is not enough. The leaf expires one hour after issuance, allows client authentication only, and carries the SPIFFE URI `spiffe://substrate-actor.local/actor/<atespace>/<name>`. It does not carry the `ActorIdentity` X.509 extension. After verifying the chain, authorize the expected actor URI SAN. The same CA also signs worker-for-actor certificates.
+The authorized egress gateway must connect with a verified client certificate; a bearer token is not enough. The leaf expires one hour after issuance, allows client authentication only, and carries the SPIFFE URI `spiffe://substrate-actor.local/actor/<atespace>/<name>`. It does not carry the `WorkerForActorIdentity` X.509 extension. After verifying the chain, authorize the expected actor URI SAN. The same CA also signs worker-for-actor certificates.
 
 ---
 

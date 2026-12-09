@@ -449,6 +449,31 @@ message Snapshot {
   //
   // +k8s:optional
   ActorSandboxRuntime sandbox_runtime = 8;
+
+  // Capabilities required to restore this snapshot.
+  //
+  // +k8s:optional
+  SnapshotCapabilities capabilities = 9;
+}
+
+// SnapshotCapabilities declares opaque internal capability tokens required to
+// restore a snapshot. Callers must not parse or depend on token names as a
+// stable API contract.
+//
+// A worker matches when the `declared_capabilities.supported` field on its
+// WorkerSandboxClass entry for the snapshot's sandbox class contains every
+// token in `required` by exact string equality. The worker may declare
+// additional tokens.
+message SnapshotCapabilities {
+  // Set of opaque capability tokens required by the snapshot's data or format.
+  // When unset or empty, any worker of the snapshot's sandbox class can
+  // restore the snapshot.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=64
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:format=k8s-short-name
+  repeated string required = 1;
 }
 
 // SnapshotFidelity orders the state layers a snapshot can hold, lowest to
@@ -795,8 +820,9 @@ message HttpsRule {
   // +k8s:optional
   HttpRuleEffects effects = 3;
 
-  // Configures gateway-to-destination TLS when this HTTPS rule is selected.
-  // They are applied only when this is the deciding rule.
+  // TLS settings the gateway uses when it originates TLS to the destination.
+  // Like effects, they do not authorize traffic and apply only when this is
+  // the deciding rule.
   //
   // +k8s:optional
   // +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
@@ -866,8 +892,11 @@ message ActorClientCertificateSource {
 
 // ActorCertificateKeyType selects the key type for an actor client certificate.
 enum ActorCertificateKeyType {
+  // Not set and rejected.
   ACTOR_CERTIFICATE_KEY_TYPE_UNSPECIFIED = 0;
-  ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256 = 1;
+  // ECDSA on the NIST P-384 curve.
+  ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384 = 1;
+  // Keep this in sync with ActorClientCertificateSource.key_type's maximum.
 }
 
 // TlsPassthroughRule allows TLS that the gateway forwards without decryption.
@@ -1472,17 +1501,17 @@ message CsiVolumeStatus {
   // `volume_context` is the driver metadata the node plugin needs to mount
   // the volume, such as an NFS server and export path. It is passed as the
   // volume context of the node plugin's stage and publish calls. Keys and
-  // values are the driver's own, so the map is only bounded: at most 128
-  // entries, keys of at most 256 bytes, values of at most 4095 bytes, 4 KiB
+  // values are the driver's own, so the map is only bounded: at most 16
+  // entries, keys of at most 128 bytes, values of at most 256 bytes, 1 KiB
   // in total, and no NUL bytes. Attachment metadata is per node and not
   // recorded here.
   //
   // +k8s:optional
-  // +k8s:maxProperties=128
+  // +k8s:maxProperties=16
   // +k8s:eachKey=+k8s:minLength=1
-  // +k8s:eachKey=+k8s:maxBytes=256
-  // +k8s:eachVal=+k8s:maxBytes=4095
-  // +k8s:customValidation # at most 4 KiB in total, the CSI limit for map fields; no NUL bytes
+  // +k8s:eachKey=+k8s:maxBytes=128
+  // +k8s:eachVal=+k8s:maxBytes=256
+  // +k8s:customValidation # at most 1 KiB in total; no NUL bytes
   map<string, string> volume_context = 3;
 
   // `mount_options` from the volume's class, passed to the CSI driver as
@@ -2750,16 +2779,6 @@ message MintActorJwtResponse {
 
 // Request message for MintActorCertificate.
 message MintActorCertificateRequest {
-  // Options identifies the expected actor incarnation.
-  message Options {
-    // UID of the actor referenced by MintActorCertificateRequest.actor.
-    // If unset, no UID precondition is applied.
-    //
-    // +k8s:optional
-    // +k8s:format=k8s-uuid
-    string uid = 1;
-  }
-
   // The actor for which the certificate should be issued.
   //
   // Must be a valid actor that currently exists according to the actor store.
@@ -2768,17 +2787,20 @@ message MintActorCertificateRequest {
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
 
+  // UID of the actor for this Mint request. The request will fail with
+  // `ABORTED` if this does not match the current Actor referenced by the
+  // `actor` ObjectRef due to Actor name recycling.
+  //
+  // +k8s:required
+  // +k8s:format=k8s-uuid
+  string actor_uid = 2;
+
   // Request contains DER encoded bytes of an X.509 certificate signing
   // request. The signer verifies its signature and uses only its public key.
   //
   // +k8s:required
   // +k8s:maxBytes=16384
-  bytes certificate_signing_request = 2;
-
-  // Preconditions for issuing the certificate.
-  //
-  // +k8s:optional
-  Options options = 3;
+  bytes certificate_signing_request = 3;
 }
 
 // Response message for MintActorCertificate.
@@ -3270,6 +3292,29 @@ message WorkerSandboxClass {
   // +k8s:maxItems=32
   // +k8s:listType=atomic
   repeated WorkerSandboxRuntime restorable_runtimes = 3;
+
+  // Capabilities this worker declares it can restore for this sandbox class.
+  //
+  // +k8s:optional
+  WorkerCapabilities declared_capabilities = 4;
+}
+
+// WorkerCapabilities declares opaque internal capability tokens supported by
+// a worker's sandbox class. Callers must not parse or depend on token names
+// as a stable API contract.
+//
+// A worker matches a snapshot of this sandbox class when `supported` contains
+// every token in `Snapshot.capabilities.required` by exact string equality.
+// The worker may declare additional tokens.
+message WorkerCapabilities {
+  // Set of opaque capability tokens this worker can restore. When unset or
+  // empty, the worker cannot restore any snapshot that requires capabilities.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=64
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:format=k8s-short-name
+  repeated string supported = 1;
 }
 
 // WorkerSandboxRuntime is one runtime a Worker runs for the class of its
@@ -3652,8 +3697,9 @@ message MintWorkerActorCertificateRequest {
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
 
-  // The UID of the actor --- used to guard against deletion and recreation of
-  // an actor with the same name.
+  // UID of the actor for this Mint request. The request will fail with
+  // `ABORTED` if this does not match the current Actor referenced by the
+  // `actor` ObjectRef due to Actor name recycling.
   //
   // +k8s:required
   // +k8s:format=k8s-uuid

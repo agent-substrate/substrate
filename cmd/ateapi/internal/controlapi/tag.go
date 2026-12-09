@@ -138,10 +138,10 @@ func (s *RPCService) UpdateTag(ctx context.Context, req *ateapi.UpdateTagRequest
 		metadata, tagStatus := toUpdate.GetMetadata(), toUpdate.GetStatus()
 		// Whole-object replace: clear first, so a field the client left unset is
 		// cleared rather than kept from the stored tag. Merge cannot smuggle in
-		// unknown fields because validation already rejected them, and a source
-		// the client did not echo back is caught by the immutability check the
-		// impl runs on the merged tag: a tag never moves between snapshots, so
-		// it never moves between sources either.
+		// unknown fields because the interceptor rejected them outside status
+		// and in.Status is nil. A source the client did not echo back is caught
+		// by the immutability check the impl runs on the merged tag: a tag never
+		// moves between snapshots, so it never moves between sources either.
 		proto.Reset(toUpdate)
 		proto.Merge(toUpdate, in)
 		// Restore the server-owned fields, discarding whatever the request

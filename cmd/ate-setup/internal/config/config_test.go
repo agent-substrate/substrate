@@ -658,7 +658,7 @@ func TestLoadPreviewGates(t *testing.T) {
 	}
 }
 
-// The bundle setting takes NAME or NAME/KEY, and needs the Envoy dataplane.
+// The bundle setting takes NAME or NAME/KEY on either dataplane.
 func TestLoadEgressUpstreamCABundle(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -674,7 +674,8 @@ func TestLoadEgressUpstreamCABundle(t *testing.T) {
 		{name: "no name", opts: Options{EgressUpstreamCABundle: "/ca.crt"}, wantErr: true},
 		{name: "empty key", opts: Options{EgressUpstreamCABundle: "egress-roots/"}, wantErr: true},
 		{name: "key with a slash", opts: Options{EgressUpstreamCABundle: "egress-roots/certs/ca.crt"}, wantErr: true},
-		{name: "agentgateway", opts: Options{Router: RouterAgentgateway, EgressUpstreamCABundle: "egress-roots"}, wantErr: true},
+		{name: "agentgateway", opts: Options{Router: RouterAgentgateway, EgressUpstreamCABundle: "egress-roots"},
+			want: EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "ca.crt"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			loadEnv(t)

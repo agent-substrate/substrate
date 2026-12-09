@@ -44,10 +44,11 @@ const checkpointDoneFile = ".checkpoint-done.json"
 type checkpointRecord struct {
 	// BootID is the node's boot ID when the checkpoint finished. The worker
 	// does not sync the snapshot files, so after a reboot they may be torn.
-	BootID            string                       `json:"boot_id"`
-	Fidelity          ateworkerpb.SnapshotFidelity `json:"fidelity"`
-	SnapshotFiles     []string                     `json:"snapshot_files,omitempty"`
-	DataSnapshotFiles []string                     `json:"data_snapshot_files,omitempty"`
+	BootID               string                       `json:"boot_id"`
+	Fidelity             ateworkerpb.SnapshotFidelity `json:"fidelity"`
+	SnapshotFiles        []string                     `json:"snapshot_files,omitempty"`
+	DataSnapshotFiles    []string                     `json:"data_snapshot_files,omitempty"`
+	RequiredCapabilities []string                     `json:"required_capabilities,omitempty"`
 }
 
 // RecordCheckpoint writes the completion marker into checkpointDir so a retry
@@ -55,10 +56,11 @@ type checkpointRecord struct {
 // finished CheckpointWorkloadResponse.
 func RecordCheckpoint(checkpointDir, bootID string, fidelity ateworkerpb.SnapshotFidelity, resp *ateworkerpb.CheckpointWorkloadResponse) error {
 	b, err := json.Marshal(checkpointRecord{
-		BootID:            bootID,
-		Fidelity:          fidelity,
-		SnapshotFiles:     resp.GetSnapshotFiles(),
-		DataSnapshotFiles: resp.GetDataSnapshotFiles(),
+		BootID:               bootID,
+		Fidelity:             fidelity,
+		SnapshotFiles:        resp.GetSnapshotFiles(),
+		DataSnapshotFiles:    resp.GetDataSnapshotFiles(),
+		RequiredCapabilities: resp.GetCapabilities().GetRequired(),
 	})
 	if err != nil {
 		return err
@@ -108,8 +110,12 @@ func ReuseCheckpoint(checkpointDir, bootID string, fidelity ateworkerpb.Snapshot
 			return nil
 		}
 	}
-	return &ateworkerpb.CheckpointWorkloadResponse{
+	resp := &ateworkerpb.CheckpointWorkloadResponse{
 		SnapshotFiles:     rec.SnapshotFiles,
 		DataSnapshotFiles: rec.DataSnapshotFiles,
 	}
+	if len(rec.RequiredCapabilities) > 0 {
+		resp.Capabilities = &ateworkerpb.SnapshotCapabilities{Required: rec.RequiredCapabilities}
+	}
+	return resp
 }

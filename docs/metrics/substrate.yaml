@@ -25,11 +25,20 @@
 
 registry_version: 1
 
-# The version of the upstream semantic conventions that Substrate borrows from.
+# The version of the upstream semantic conventions that the registry imports.
 # Substrate takes error.type, file.name, k8s.node.name, k8s.pod.name,
 # log.iostream, process.exit.code, the rpc.* attributes and server.port from it.
-# This is the only version that the code imports under cmd/, internal/ and pkg/.
-# It is not the version of this registry: manifest.yaml holds that.
+# The code that sends these attributes imports this version. serverboot imports
+# a newer one only for the schema URL of the resource, which has to match the
+# SDK.
+#
+# The dependencies entry of registry/manifest.yaml names the same version in
+# its schema_url and its registry_path. Change all three together:
+# hack/verify/metrics.sh fails when they differ. A bump can change what the
+# imported attributes are, so run that script after it.
+#
+# It is not the version of this registry: the schema_url of manifest.yaml holds
+# that.
 upstream_semconv_version: 1.40.0
 
 # -----------------------------------------------------------------------------

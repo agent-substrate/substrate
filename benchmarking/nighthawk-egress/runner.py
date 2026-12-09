@@ -38,7 +38,12 @@ import sys
 import time
 import traceback
 
-from nighthawk_common.output import upload_files, write_artifacts
+from nighthawk_common.output import (
+    STATUS_CONFIGMAP_NAMESPACE,
+    upload_files,
+    write_artifacts,
+    write_status_configmap,
+)
 from nighthawk_common.spec import spec_dict_to_textproto
 from spec import (
     DEFAULT_CONCURRENCY,
@@ -73,6 +78,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         type=int,
         default=None,
         help="Unix seconds that name where the run is stored, shared by every run of one invocation. Default: now",
+    )
+    p.add_argument(
+        "--status-configmap",
+        default=None,
+        help="If set, write status.json to this ConfigMap in the benchmarking namespace.",
     )
     p.add_argument("--mode", required=True, choices=sorted(MODE_URIS))
     p.add_argument("--envoy-cpu", required=True, type=int, dest="envoy_cpu")
@@ -183,7 +193,7 @@ def main(argv: list[str] | None = None) -> int:
         prefix,
     )
     # status.json is last, so it names the uploads that failed before it.
-    status_path.write_text(
+    status_json = (
         json.dumps(
             {
                 "adaptive_client_exit_code": adaptive_exit,
@@ -194,7 +204,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         + "\n"
     )
+    status_path.write_text(status_json)
     failures += upload_files([status_path], prefix)
+    if args.status_configmap:
+        try:
+            write_status_configmap(args.status_configmap, status_json)
+            print(
+                f"Wrote status ConfigMap {STATUS_CONFIGMAP_NAMESPACE}/{args.status_configmap}",
+                flush=True,
+            )
+        except Exception as e:
+            failures.append(f"failed to write status ConfigMap: {e}")
 
     for reason in failures:
         print(f"Run failed: {reason}", flush=True)

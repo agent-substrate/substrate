@@ -220,6 +220,38 @@ from the template, so it must match the catalog.
   a capacity-limited run; refusals then become wake latency, so read `ResumeWithRetry` as the
   wake time.
 
+To run sweperf from the orchestrator, add a `tests.yaml` entry with the sweperf
+stub. The orchestrator installs the selected tasks' templates and deletes them
+after the test:
+
+```yaml
+  - name: sweperf_django_150_users
+    type: locust
+    targetCluster: dev
+    file: /app/tests/sweperf.py
+    duration: 30m
+    users: 150
+    sandboxClass: microvm
+    workerWaitTimeout: 900
+    flags:
+      - "--sweperf-template"
+      - "sweperf-django-11099"
+      - "--sweperf-total-steps"
+      - "15"
+    workloads:
+      tasks: [django-11099]
+```
+
+* `workloads.tasks` lists task names or globs from the catalog, such as
+  `django-*`, or `"*"` for every task. Each must match at least one task.
+* Without a `workloads` block, the test installs only the task of its
+  `--sweperf-template` (default `sweperf-astropy-7336`).
+* The client runs only the `--sweperf-template` task, so it must be among the
+  selected tasks. Other selected tasks are installed but not run.
+* `workerWaitTimeout` also caps the wait for each golden snapshot.
+* A bad selection, an unknown task, or a template that isn't selected fails
+  before any cluster work.
+
 #### Sweperf Reported Metrics
 
 All rows are in milliseconds. CEL (command execution latency) is the time the trace commands
@@ -880,9 +912,10 @@ from `kubectl logs`.
 A run writes the following to `--dest`. Each run produces them fresh; none of
 them are checked into the repository.
 
-* `status.json`: `locust_exit_code` and `stats_generated`. Deliberately just
-  those two keys, because it is what CI orchestration reads to decide whether a
-  trial ran at all.
+* `status.json`: `locust_exit_code`, `stats_generated`, `alerts` (empty when none
+  fired), optional `evaluation_error`, and optional `observers`. Runners also
+  write `status.json` to a per-Job `ConfigMap` in `benchmarking` when
+  `--status-configmap` is set, for the orchestrator to read.
 * `stats.csv`, `stats_history.csv`, `failures.csv`, `exceptions.csv`: Locust's
   own CSV output. `stats_history.csv` has a row per operation every second as
   well as the `Aggregated` row, so each operation's latency can be charted
@@ -900,8 +933,9 @@ them are checked into the repository.
   against them: a summary verdict, and per evaluation each condition with its
   CEL expression and verdict and every value its sources read. `stats.jsonl`
   then also has one `evaluation_<name>` row per evaluation and an
-  `evaluations` row for the summary. Evaluations never change `status.json` or
-  the exit code. See [evaluate/README.md](../../benchmarking/evaluate/README.md);
+  `evaluations` row for the summary. Evaluation verdicts never change the
+  runner exit code; fired alerts and any `evaluation_error` are recorded in
+  `status.json` for the orchestrator. See [evaluate/README.md](../../benchmarking/evaluate/README.md);
   to judge a stored run again, run `python3 -m evaluate <run> --from-run` from
   `benchmarking/`.
 

@@ -80,6 +80,7 @@ var testActor = resources.ActorRef{Atespace: "ate-demo", Name: "counter"}
 func TestSnapshotRefJSONKeepsTheActor(t *testing.T) {
 	ref := testRef("s1", 1, time.Unix(1_700_000_000, 0).UTC())
 	ref.Actor = testActor
+	ref.RequiredCapabilities = []string{"cap-a-v1", "cap-b-v2"}
 	data, err := json.Marshal(ref)
 	if err != nil {
 		t.Fatal(err)
@@ -88,7 +89,7 @@ func TestSnapshotRefJSONKeepsTheActor(t *testing.T) {
 	if err := json.Unmarshal(data, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got.Actor != testActor || !proto.Equal(got.Snapshot, ref.Snapshot) || !got.CommitTime.Equal(ref.CommitTime) {
+	if got.Actor != testActor || !proto.Equal(got.Snapshot, ref.Snapshot) || !got.CommitTime.Equal(ref.CommitTime) || !slices.Equal(got.RequiredCapabilities, ref.RequiredCapabilities) {
 		t.Errorf("round trip = %+v, want %+v", got, ref)
 	}
 }
@@ -1102,5 +1103,54 @@ func TestTrackerCommitsSkipOlderGenerations(t *testing.T) {
 	}
 	if got := timeOf(st.GetUploadDueTime()); !got.Equal(wantRetry) {
 		t.Errorf("upload_due_time after CommitDurable(s5) during backoff = %v, want %v", got, wantRetry)
+	}
+}
+
+func TestTrackerRequiredCapabilities(t *testing.T) {
+	useTempNodeDirs(t)
+	if err := os.MkdirAll(ateletpath.ActorPath(trackedActorUID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1_700_000_000, 0).UTC()
+	tr := New(t.Context(), &fakeSnapshotStore{}, clocktesting.NewFakeClock(t0))
+
+	// CommitLocal preserves RequiredCapabilities and persists to snapshot-state.json.
+	s1 := testRef("s1", 1, t0)
+	s1.RequiredCapabilities = []string{"cap-a-v1", "cap-b-v1"}
+	st := tr.CommitLocal(trackedActorUID, s1)
+	if got := st.GetLatestLocal().GetCapabilities().GetRequired(); !slices.Equal(got, s1.RequiredCapabilities) {
+		t.Fatalf("after CommitLocal: latest_local capabilities = %v, want %v", got, s1.RequiredCapabilities)
+	}
+
+	// CommitPromoted carries over RequiredCapabilities from LatestLocal when
+	// promoting a deferred checkpoint (e.g. deferred-to-immediate retry).
+	promoted := testRef("s1", 1, time.Time{})
+	promoted.UploadTime = t0.Add(time.Second)
+	st = tr.CommitPromoted(trackedActorUID, promoted)
+	if got := st.GetLatestDurable().GetCapabilities().GetRequired(); !slices.Equal(got, s1.RequiredCapabilities) {
+		t.Fatalf("after CommitPromoted: latest_durable capabilities = %v, want %v", got, s1.RequiredCapabilities)
+	}
+
+	// Reload from disk via a fresh Tracker to verify snapshot-state.json kept
+	// RequiredCapabilities on both LatestLocal and LatestDurable.
+	reloaded := New(t.Context(), &fakeSnapshotStore{}, clocktesting.NewFakeClock(t0))
+	st = reloaded.State(trackedActorUID)
+	if got := st.GetLatestLocal().GetCapabilities().GetRequired(); !slices.Equal(got, s1.RequiredCapabilities) {
+		t.Fatalf("after reload: latest_local capabilities = %v, want %v", got, s1.RequiredCapabilities)
+	}
+	if got := st.GetLatestDurable().GetCapabilities().GetRequired(); !slices.Equal(got, s1.RequiredCapabilities) {
+		t.Fatalf("after reload: latest_durable capabilities = %v, want %v", got, s1.RequiredCapabilities)
+	}
+
+	// CommitDurable preserves RequiredCapabilities even without a local copy.
+	s2 := testRef("s2", 2, t0.Add(time.Minute))
+	s2.UploadTime = t0.Add(time.Minute)
+	s2.RequiredCapabilities = []string{"cap-c-v1"}
+	st = reloaded.CommitDurable(trackedActorUID, s2)
+	if got := st.GetLatestDurable().GetCapabilities().GetRequired(); !slices.Equal(got, s2.RequiredCapabilities) {
+		t.Fatalf("after CommitDurable: latest_durable capabilities = %v, want %v", got, s2.RequiredCapabilities)
+	}
+	if st.GetLatestLocal() != nil {
+		t.Errorf("after CommitDurable: latest_local = %v, want nil", st.GetLatestLocal())
 	}
 }

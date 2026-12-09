@@ -278,7 +278,8 @@ func (s *RPCService) UpdateActor(ctx context.Context, req *ateapi.UpdateActorReq
 		status, metadata := toUpdate.GetStatus(), toUpdate.GetMetadata()
 		// Whole-object replace: clear first, so a field the client left unset is
 		// cleared rather than kept from the stored actor.
-		// Merge cannot smuggle in unknown fields because validation already rejected them.
+		// Merge cannot smuggle in unknown fields because the interceptor rejected
+		// them outside status and inActor.Status is nil.
 		proto.Reset(toUpdate)
 		proto.Merge(toUpdate, inActor)
 		// Restore status and metadata from the server.
@@ -647,7 +648,7 @@ func (s *RPCService) MintActorCertificate(ctx context.Context, req *ateapi.MintA
 	} else if err != nil {
 		return nil, fmt.Errorf("while retrieving actor: %w", err)
 	}
-	if uid := req.GetOptions().GetUid(); uid != "" && dbActor.GetMetadata().GetUid() != uid {
+	if dbActor.GetMetadata().GetUid() != req.GetActorUid() {
 		return nil, apierror.Aborted("conflict; actor has been deleted and recreated")
 	}
 

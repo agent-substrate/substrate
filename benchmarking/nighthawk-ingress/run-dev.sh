@@ -198,6 +198,7 @@ if [[ "${STATUS}" == "complete" ]]; then
     gcloud storage cat "${CAPACITY}"
   fi
   kubectl delete job "${JOB}" -n "${NAMESPACE}" >/dev/null
+  kubectl delete configmap "${JOB}" -n "${NAMESPACE}" --ignore-not-found >/dev/null
   echo ">>> ${NAME}: complete (tag ${TAG})"
 else
   echo ">>> ${NAME}: ${STATUS} — job/${JOB} kept for debugging:" >&2
