@@ -31,6 +31,7 @@ Commands run from the substrate repo root, like the rest of the orchestrator.
 """
 
 import json
+import math
 from dataclasses import dataclass, field
 from string import Template
 from typing import Any
@@ -129,7 +130,12 @@ def _resources(name: Any, resources: Any) -> dict[str, dict[str, str]]:
         if not isinstance(quantities, dict):
             raise err
         for k, v in quantities.items():
-            if not isinstance(k, str) or isinstance(v, bool) or not isinstance(v, (str, int)):
+            if (
+                not isinstance(k, str)
+                or isinstance(v, bool)
+                or not isinstance(v, (str, int, float))
+                or (isinstance(v, float) and not math.isfinite(v))
+            ):
                 raise err
         out[kind] = {k: str(v) for k, v in quantities.items()}
     return out
@@ -152,9 +158,6 @@ def render_pool(cfg: Config) -> str:
     node_affinity = ""
     if cfg.node_affinity:
         node_affinity = f"nodeAffinity: {json.dumps(cfg.node_affinity)}"
-    else:
-        # Like deploy.sh, drop the line.
-        manifest = manifest.replace("    ${WORKER_NODE_AFFINITY}\n", "")
     return Template(manifest).substitute(
         WORKER_COUNT=cfg.count,
         SANDBOX_CLASS=cfg.sandbox_class,

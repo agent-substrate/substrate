@@ -198,10 +198,10 @@ substitute() {
   elif [[ -n "${WORKER_RESOURCES_JSON}" ]]; then
     worker_resources="resources: $(sed_replacement "${WORKER_RESOURCES_JSON}")"
   fi
-  # An unset node affinity drops its line.
-  local node_affinity_expr="/^ *\\\${WORKER_NODE_AFFINITY}\$/d"
+  # One flow-style line, so an unset node affinity leaves only a blank line.
+  local worker_node_affinity=""
   if [[ -n "${WORKER_NODE_AFFINITY_JSON}" ]]; then
-    node_affinity_expr="s|\${WORKER_NODE_AFFINITY}|nodeAffinity: $(sed_replacement "${WORKER_NODE_AFFINITY_JSON}")|g"
+    worker_node_affinity="nodeAffinity: $(sed_replacement "${WORKER_NODE_AFFINITY_JSON}")"
   fi
   sed -e "s|\${WORKER_COUNT}|${WORKER_COUNT}|g" \
       -e "s|\${SANDBOX_CLASS}|${SANDBOX_CLASS}|g" \
@@ -210,7 +210,7 @@ substitute() {
       -e "s|\${ACTOR_MEMORY_BYTES}|${ACTOR_MEMORY_BYTES}|g" \
       -e "s|\${ACTOR_CPU_MILLICORES}|${ACTOR_CPU_MILLICORES}|g" \
       -e "s|\${WORKER_RESOURCES}|${worker_resources}|g" \
-      -e "${node_affinity_expr}" \
+      -e "s|\${WORKER_NODE_AFFINITY}|${worker_node_affinity}|g" \
       -e "s|\${ATE_ENV_IMAGE}|${ATE_ENV_IMAGE:-}|g" \
       -e "s|\${EXTERNAL_VOLUME_CLASS}|${EXTERNAL_VOLUME_CLASS}|g" \
       "${manifest}"
@@ -323,7 +323,11 @@ deploy() {
     echo "Error: --fake-atelet-env needs substrate installed with --fake-data-plane" >&2
     exit 1
   fi
-  echo "Deploying workloads (worker_count=${WORKER_COUNT}, actor_memory=${ACTOR_MEMORY}, actor_cpu=${ACTOR_CPU}, worker_memory=${WORKER_MEMORY:-unset}, external_volume_class=${EXTERNAL_VOLUME_CLASS:-none}, otlp_endpoint=${OTLP_ENDPOINT})..."
+  local worker_sizing="worker_memory=${WORKER_MEMORY:-unset}"
+  if [[ -n "${WORKER_RESOURCES_JSON}" ]]; then
+    worker_sizing="worker_resources=${WORKER_RESOURCES_JSON}"
+  fi
+  echo "Deploying workloads (worker_count=${WORKER_COUNT}, actor_memory=${ACTOR_MEMORY}, actor_cpu=${ACTOR_CPU}, ${worker_sizing}, external_volume_class=${EXTERNAL_VOLUME_CLASS:-none}, otlp_endpoint=${OTLP_ENDPOINT})..."
   substitute "${POOL_MANIFEST}" | hack/run-tool.sh ko apply -f -
   echo "Waiting for worker pool to be ready (timeout: ${WAIT_TIMEOUT_SECS}s)..."
   if fake_data_plane; then

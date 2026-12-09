@@ -98,7 +98,8 @@ class ConfigTest(unittest.TestCase):
             {"workerResources": {"request": {"memory": "1Gi"}}},
             {"workerResources": {"requests": "1Gi"}},
             {"workerResources": {"requests": {"cpu": True}}},
-            {"workerResources": {"requests": {"cpu": 1.5}}},
+            {"workerResources": {"requests": {"cpu": float("nan")}}},
+            {"workerResources": {"requests": {"cpu": float("inf")}}},
             {"workerResources": {"requests": {"memory": None}}},
             {"workerMemory": "8Gi", "workerResources": {"limits": {"memory": "8Gi"}}},
             {"workerNodeAffinity": ["pool"]},
@@ -114,6 +115,10 @@ class ConfigTest(unittest.TestCase):
         ):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "test 't'"):
                 workers.config({"name": "t", **bad})
+
+    def test_worker_resources_float_quantity(self):
+        cfg = workers.config({"name": "t", "workerResources": {"requests": {"cpu": 0.5}}})
+        self.assertEqual(cfg.resources, {"requests": {"cpu": "0.5"}})
 
 
 class RenderPoolTest(unittest.TestCase):
