@@ -198,7 +198,8 @@ func lockConsumerAtespaces(ctx context.Context, tx pgx.Tx, names []string) error
 // syncPolicyGrants makes the grant rows of volumeRef match newPolicy, given
 // that they match oldPolicy, which is nil on create. The caller holds the
 // policy row and a lock on every consumer newPolicy adds. Each statement on
-// external_volume_reference_grants touches one consumer partition.
+// external_volume_reference_grants is keyed by one consumer, so it stays in
+// one partition if the table is partitioned.
 func syncPolicyGrants(ctx context.Context, tx pgx.Tx, volumeRef resources.ExternalVolumeRef, oldPolicy, newPolicy *ateapi.ReferencePolicy) error {
 	oldNames := referencePolicyAtespaceNames(oldPolicy)
 	newNames := referencePolicyAtespaceNames(newPolicy)

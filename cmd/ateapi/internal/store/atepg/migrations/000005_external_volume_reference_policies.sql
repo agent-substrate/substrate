@@ -28,9 +28,10 @@ CREATE TABLE external_volume_reference_policies (
         REFERENCES external_volumes(atespace, name) ON DELETE CASCADE
 );
 
--- One row per atespace a policy lists in atespaces. atespace is the consumer,
--- so finding what is shared with an atespace reads one partition. Rows match
--- atespaces by name and have no foreign key to atespaces: deleting an
+-- One row per atespace a policy lists in atespaces, keyed by the consumer
+-- atespace, so finding what is shared with an atespace is one key range. That
+-- range stays in one partition if tables are partitioned by atespace. Rows
+-- match atespaces by name and have no foreign key to atespaces: deleting an
 -- atespace leaves them, and the policy, unchanged.
 CREATE TABLE external_volume_reference_grants (
     atespace         text NOT NULL,
@@ -48,8 +49,8 @@ CREATE TABLE external_volume_reference_grants (
 CREATE INDEX external_volume_reference_grants_policy_idx
     ON external_volume_reference_grants (volume_atespace, volume_name);
 
--- One row per policy with all_atespaces set. It has no atespace column, so it
--- is not partitioned and discovery reads it whole.
+-- One row per policy with all_atespaces set. It has no atespace column, so
+-- partitioning by atespace leaves it whole.
 CREATE TABLE external_volume_all_atespace_grants (
     volume_atespace  text NOT NULL,
     volume_name      text NOT NULL,
