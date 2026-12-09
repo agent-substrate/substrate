@@ -29,15 +29,10 @@ import (
 )
 
 // Every write to reference policies takes row locks in one order, so that no
-// two of them can deadlock:
-//
-//  1. atespaces rows: FOR KEY SHARE on the consumers a write adds.
-//  2. external_volume_reference_policies rows.
-//  3. external_volume_reference_grants and external_volume_all_atespace_grants
-//     rows, written by syncPolicyGrants or deleted by a cascade.
-//
-// Deleting a policy or its volume locks the policy, then its grants through
-// the cascade, which fits the same order.
+// two of them can deadlock: the external_volume_reference_policies row, then
+// its external_volume_reference_grants and external_volume_all_atespace_grants
+// rows, written by syncPolicyGrants or deleted by a cascade. Deleting a volume
+// locks its policy, then the grants, in the same order.
 
 func (p *Persistence) CreateExternalVolumeReferencePolicy(ctx context.Context, volumeRef resources.ExternalVolumeRef, policy *ateapi.ReferencePolicy) (*ateapi.ReferencePolicy, error) {
 	dbPolicy := proto.CloneOf(policy)
@@ -52,7 +47,7 @@ func (p *Persistence) CreateExternalVolumeReferencePolicy(ctx context.Context, v
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
 
-	if err := lockConsumerAtespaces(ctx, tx, referencePolicyAtespaceNames(dbPolicy)); err != nil {
+	if err := checkAtespacesExist(ctx, tx, referencePolicyAtespaceNames(dbPolicy)); err != nil {
 		return nil, err
 	}
 	_, err = tx.Exec(ctx, `
@@ -90,8 +85,8 @@ func (p *Persistence) UpdateExternalVolumeReferencePolicy(ctx context.Context, v
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
 
-	// Read without a lock: the consumers to lock come from mutate's result,
-	// and they must be locked before the policy.
+	// Read without a lock, so that none is held while mutate runs. The policy
+	// is locked and checked again below.
 	dbPolicy, err := getReferencePolicyRow(ctx, tx, volumeRef)
 	if err != nil {
 		return nil, err
@@ -111,7 +106,7 @@ func (p *Persistence) UpdateExternalVolumeReferencePolicy(ctx context.Context, v
 
 	oldNames := referencePolicyAtespaceNames(oldPolicy)
 	added := slices.DeleteFunc(referencePolicyAtespaceNames(dbPolicy), func(name string) bool { return slices.Contains(oldNames, name) })
-	if err := lockConsumerAtespaces(ctx, tx, added); err != nil {
+	if err := checkAtespacesExist(ctx, tx, added); err != nil {
 		return nil, err
 	}
 	// Lock the policy and check that it is still the one mutate saw.
@@ -171,21 +166,20 @@ func (p *Persistence) DeleteExternalVolumeReferencePolicy(ctx context.Context, v
 	return deleted, nil
 }
 
-// lockConsumerAtespaces takes FOR KEY SHARE locks on the atespaces named, in
-// name order, so none of them can be deleted before the caller commits. It
-// returns ErrFailedPrecondition if one does not exist.
-func lockConsumerAtespaces(ctx context.Context, tx pgx.Tx, names []string) error {
+// checkAtespacesExist returns ErrFailedPrecondition if one of the atespaces
+// named does not exist. It takes no lock: an atespace deleted before the
+// caller commits stays listed, as one deleted afterwards does.
+func checkAtespacesExist(ctx context.Context, tx pgx.Tx, names []string) error {
 	if len(names) == 0 {
 		return nil
 	}
-	rows, err := tx.Query(ctx, `
-		SELECT name FROM atespaces WHERE name = ANY($1) ORDER BY name FOR KEY SHARE`, names)
+	rows, err := tx.Query(ctx, `SELECT name FROM atespaces WHERE name = ANY($1)`, names)
 	if err != nil {
-		return fmt.Errorf("locking atespaces: %w", err)
+		return fmt.Errorf("reading atespaces: %w", err)
 	}
 	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return fmt.Errorf("locking atespaces: %w", err)
+		return fmt.Errorf("reading atespaces: %w", err)
 	}
 	for _, name := range slices.Sorted(slices.Values(names)) {
 		if !slices.Contains(found, name) {
@@ -197,7 +191,7 @@ func lockConsumerAtespaces(ctx context.Context, tx pgx.Tx, names []string) error
 
 // syncPolicyGrants makes the grant rows of volumeRef match newPolicy, given
 // that they match oldPolicy, which is nil on create. The caller holds the
-// policy row and a lock on every consumer newPolicy adds. Each statement on
+// policy row. Each statement on
 // external_volume_reference_grants is keyed by one consumer, so it stays in
 // one partition if the table is partitioned.
 func syncPolicyGrants(ctx context.Context, tx pgx.Tx, volumeRef resources.ExternalVolumeRef, oldPolicy, newPolicy *ateapi.ReferencePolicy) error {
