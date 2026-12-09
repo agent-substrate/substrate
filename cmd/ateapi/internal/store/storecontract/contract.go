@@ -2131,6 +2131,89 @@ func runReferencePolicyContractTests(t *testing.T, setup func(t *testing.T) stor
 		}
 	})
 
+	t.Run("ListUsableExternalVolumes", func(t *testing.T) {
+		s := setup(t)
+		ctx := context.Background()
+		for _, atespace := range []string{"team-a", "team-b", "team-c", "team-d"} {
+			mustCreateAtespace(t, s, atespace)
+		}
+		volumes := map[string]resources.ExternalVolumeRef{}
+		for _, ref := range []resources.ExternalVolumeRef{
+			{Atespace: "team-a", Name: "shared"},
+			{Atespace: "team-a", Name: "private"},
+			{Atespace: "team-b", Name: "owned"},
+			{Atespace: "team-b", Name: "owned-public"},
+			{Atespace: "team-c", Name: "public"},
+		} {
+			storeExternalVolume(t, s, newTestExternalVolume(ref.Atespace, ref.Name))
+			volumes[ref.Atespace+"/"+ref.Name] = ref
+		}
+		sharedPolicy, err := s.CreateExternalVolumeReferencePolicy(ctx, volumes["team-a/shared"], newTestReferencePolicy("team-a", "team-b", "team-d"))
+		if err != nil {
+			t.Fatalf("CreateExternalVolumeReferencePolicy failed: %v", err)
+		}
+		for _, key := range []string{"team-b/owned-public", "team-c/public"} {
+			policy := newTestReferencePolicy(volumes[key].Atespace)
+			policy.AllAtespaces = true
+			if _, err := s.CreateExternalVolumeReferencePolicy(ctx, volumes[key], policy); err != nil {
+				t.Fatalf("CreateExternalVolumeReferencePolicy(%s) failed: %v", key, err)
+			}
+		}
+
+		list := func(atespace string) []resources.ExternalVolumeRef {
+			t.Helper()
+			var all []resources.ExternalVolumeRef
+			for token := ""; ; {
+				page, err := s.ListUsableExternalVolumes(ctx, atespace, store.ListOptions{PageSize: 1, PageToken: token})
+				if err != nil {
+					t.Fatalf("ListUsableExternalVolumes(%s) failed: %v", atespace, err)
+				}
+				all = append(all, page.Items...)
+				if token = page.NextPageToken; token == "" {
+					return all
+				}
+			}
+		}
+		check := func(atespace string, want ...string) {
+			t.Helper()
+			var wantRefs []resources.ExternalVolumeRef
+			for _, key := range want {
+				wantRefs = append(wantRefs, volumes[key])
+			}
+			if diff := cmp.Diff(wantRefs, list(atespace)); diff != "" {
+				t.Errorf("ListUsableExternalVolumes(%s) mismatch (-want +got):\n%s", atespace, diff)
+			}
+		}
+		// Owned, listed and all-atespaces volumes, each once, in order.
+		check("team-b", "team-a/shared", "team-b/owned", "team-b/owned-public", "team-c/public")
+		check("team-c", "team-b/owned-public", "team-c/public")
+		check("team-d", "team-a/shared", "team-b/owned-public", "team-c/public")
+
+		// A page token is bound to the atespace and the list it came from.
+		teamBPage, err := s.ListUsableExternalVolumes(ctx, "team-b", store.ListOptions{PageSize: 1})
+		if err != nil || teamBPage.NextPageToken == "" {
+			t.Fatalf("ListUsableExternalVolumes(team-b) = token %q, %v, want a next page token", teamBPage.NextPageToken, err)
+		}
+		if _, err := s.ListUsableExternalVolumes(ctx, "team-d", store.ListOptions{PageSize: 1, PageToken: teamBPage.NextPageToken}); !errors.Is(err, store.ErrInvalidPageToken) {
+			t.Errorf("page token from another atespace = %v, want ErrInvalidPageToken", err)
+		}
+		if _, err := s.ListExternalVolumes(ctx, "team-b", store.ListOptions{PageSize: 1, PageToken: teamBPage.NextPageToken}); !errors.Is(err, store.ErrInvalidPageToken) {
+			t.Errorf("page token used with ListExternalVolumes = %v, want ErrInvalidPageToken", err)
+		}
+
+		if _, err := s.UpdateExternalVolumeReferencePolicy(ctx, volumes["team-a/shared"], store.PreconditionFrom(sharedPolicy), func(p *ateapi.ReferencePolicy) error {
+			p.Atespaces = []*ateapi.ObjectRef{{Name: "team-d"}}
+			return nil
+		}); err != nil {
+			t.Fatalf("UpdateExternalVolumeReferencePolicy failed: %v", err)
+		}
+		check("team-b", "team-b/owned", "team-b/owned-public", "team-c/public")
+		if _, err := s.DeleteExternalVolumeReferencePolicy(ctx, volumes["team-c/public"], store.Precondition{}); err != nil {
+			t.Fatalf("DeleteExternalVolumeReferencePolicy failed: %v", err)
+		}
+		check("team-d", "team-a/shared", "team-b/owned-public")
+	})
+
 	t.Run("ReferencePolicy_DeletedWithVolume", func(t *testing.T) {
 		s := setup(t)
 		ctx := context.Background()

@@ -312,3 +312,32 @@ func TestValidateListExternalVolumesRequest(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateListUsableExternalVolumesRequest(t *testing.T) {
+	atespacePath := field.NewPath("atespace")
+	tests := []struct {
+		name string
+		req  *ateapi.ListUsableExternalVolumesRequest
+		want field.ErrorList
+	}{{
+		name: "valid",
+		req:  &ateapi.ListUsableExternalVolumesRequest{Atespace: &ateapi.ObjectRef{Name: "team-b"}},
+	}, {
+		name: "missing atespace",
+		req:  &ateapi.ListUsableExternalVolumesRequest{},
+		want: field.ErrorList{field.Required(atespacePath, "")},
+	}, {
+		name: "atespace.atespace set",
+		req:  &ateapi.ListUsableExternalVolumesRequest{Atespace: &ateapi.ObjectRef{Atespace: "team-a", Name: "team-b"}},
+		want: field.ErrorList{field.Forbidden(atespacePath.Child("atespace"), "")},
+	}, {
+		name: "invalid atespace name",
+		req:  &ateapi.ListUsableExternalVolumesRequest{Atespace: &ateapi.ObjectRef{Name: "Team B"}},
+		want: field.ErrorList{field.Invalid(atespacePath.Child("name"), nil, "").WithOrigin("format=k8s-short-name")},
+	}}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertValidateErr(t, ValidateListUsableExternalVolumesRequest(context.Background(), preview.NewForTest(t), tt.req), tt.want)
+		})
+	}
+}

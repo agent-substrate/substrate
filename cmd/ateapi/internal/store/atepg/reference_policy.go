@@ -166,6 +166,58 @@ func (p *Persistence) DeleteExternalVolumeReferencePolicy(ctx context.Context, v
 	return deleted, nil
 }
 
+func (p *Persistence) ListUsableExternalVolumes(ctx context.Context, atespace string, opts store.ListOptions) (store.ListResponse[resources.ExternalVolumeRef], error) {
+	opts, err := store.NormalizeListOptions(opts)
+	if err != nil {
+		return store.ListResponse[resources.ExternalVolumeRef]{}, err
+	}
+	token, err := decodePageToken(opts.PageToken, kindUsableExtVol, atespace, 2)
+	if err != nil {
+		return store.ListResponse[resources.ExternalVolumeRef]{}, err
+	}
+	var lastAtespace, lastName *string
+	if len(token.Last) > 0 {
+		lastAtespace, lastName = &token.Last[0], &token.Last[1]
+	}
+	// Each source reads one key range, in key order, past the page token.
+	// UNION drops a volume that comes from more than one source, such as an
+	// owned volume shared with all atespaces.
+	rows, err := p.pool.Query(ctx, `
+		SELECT atespace, name FROM (
+			(SELECT atespace, name FROM external_volumes
+			 WHERE atespace = $1 AND ($2::text IS NULL OR (atespace, name) > ($2, $3))
+			 ORDER BY atespace, name LIMIT $4)
+			UNION
+			(SELECT volume_atespace, volume_name FROM external_volume_atespace_grants
+			 WHERE atespace = $1 AND ($2::text IS NULL OR (volume_atespace, volume_name) > ($2, $3))
+			 ORDER BY volume_atespace, volume_name LIMIT $4)
+			UNION
+			(SELECT volume_atespace, volume_name FROM external_volume_all_atespace_grants
+			 WHERE $2::text IS NULL OR (volume_atespace, volume_name) > ($2, $3)
+			 ORDER BY volume_atespace, volume_name LIMIT $4)
+		) usable
+		ORDER BY atespace, name
+		LIMIT $4`, atespace, lastAtespace, lastName, int64(opts.PageSize)+1)
+	if err != nil {
+		return store.ListResponse[resources.ExternalVolumeRef]{}, fmt.Errorf("listing external volumes usable from %q: %w", atespace, err)
+	}
+	refs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (resources.ExternalVolumeRef, error) {
+		var ref resources.ExternalVolumeRef
+		err := row.Scan(&ref.Atespace, &ref.Name)
+		return ref, err
+	})
+	if err != nil {
+		return store.ListResponse[resources.ExternalVolumeRef]{}, fmt.Errorf("listing external volumes usable from %q: %w", atespace, err)
+	}
+	var next string
+	if len(refs) > int(opts.PageSize) {
+		refs = refs[:opts.PageSize]
+		last := refs[len(refs)-1]
+		next = encodePageToken(kindUsableExtVol, atespace, []string{last.Atespace, last.Name})
+	}
+	return store.ListResponse[resources.ExternalVolumeRef]{Items: refs, NextPageToken: next}, nil
+}
+
 // checkAtespacesExist returns ErrFailedPrecondition if one of the atespaces
 // named does not exist. It takes no lock: an atespace deleted before the
 // caller commits stays listed, as one deleted afterwards does.

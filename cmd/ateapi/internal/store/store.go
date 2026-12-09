@@ -225,6 +225,11 @@ type Interface interface {
 	// precondition does not describe the policy the caller observed.
 	// Each precondition guard is optional: an unset one is not checked.
 	DeleteExternalVolumeReferencePolicy(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition) (*ateapi.ReferencePolicy, error)
+	// Lists the external volumes resources in atespace may reference: the
+	// ones in atespace, and the ones whose reference policy lists atespace or
+	// sets all_atespaces. Ordered by atespace, then name. It does not check
+	// that atespace exists.
+	ListUsableExternalVolumes(ctx context.Context, atespace string, opts ListOptions) (ListResponse[resources.ExternalVolumeRef], error)
 
 	// Stores a new atespace and returns the stored resource with server-assigned
 	// metadata (uid, version, timestamps). The input is not mutated. Returns
