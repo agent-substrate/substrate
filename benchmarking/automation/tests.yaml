@@ -67,12 +67,13 @@
 #                  for each ActorTemplate golden snapshot to complete. Raise
 #                  it for large workerCount fleets whose image pulls or
 #                  scheduling outrun the default.
-#   workloads      Optional. Config for the workloads the test's stub
-#                  installs; the stub defines its shape. For
-#                  /app/tests/sweperf.py: {tasks: [<task name or glob>]}
-#                  from workloads/manifests/sweperf/sweperf-images.json,
-#                  default the task of the test's --sweperf-template,
-#                  which must be selected. Other stubs ignore it. See
+#   workloads      Config for the workloads the test's stub installs; the
+#                  stub defines its shape. Required for /app/tests/sweperf.py:
+#                  {tasks: [<task name or glob>]} from
+#                  workloads/manifests/sweperf/sweperf-images.json (use ["*"]
+#                  for every catalog task). The orchestrator passes the
+#                  selected tasks and step counts to the runner via
+#                  WORKLOAD_CONFIG. Optional (ignored) for other stubs. See
 #                  "Sweperf Benchmark" in docs/guides/benchmarking.md.
 #   ateArgs        Optional. List of strings appended verbatim to
 #                  `ate-setup deploy ate-system` when this
