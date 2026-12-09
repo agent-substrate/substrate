@@ -30,14 +30,15 @@ import (
 // FileName is the snapshot file a table is saved in.
 const FileName = "dns-fake-addresses.json"
 
-// fileVersion is the format of the snapshot file. A worker starts with an
-// empty table when it finds a version it does not know.
+// fileVersion is the format of the snapshot file. Load rejects a version it
+// does not know.
 const fileVersion = 1
 
 // savedTable is the content of the snapshot file.
 type savedTable struct {
 	Version int          `json:"version"`
 	Pool    netip.Prefix `json:"pool"`
+	Pool6   netip.Prefix `json:"pool6"`
 	Next    uint32       `json:"next"`
 	Left    uint32       `json:"left"`
 	// Names go from the one used longest ago to the one used last.
@@ -59,6 +60,7 @@ func (t *Table) Save(dir string) (string, error) {
 	content := savedTable{
 		Version: fileVersion,
 		Pool:    pool,
+		Pool6:   pool6,
 		Next:    t.next,
 		Left:    t.left,
 		Names:   make([]savedName, 0, t.recent.Len()),
@@ -102,6 +104,9 @@ func Load(dir string, log *slog.Logger) (*Table, error) {
 	if content.Pool != pool {
 		return nil, fmt.Errorf("fakeip: the saved table uses addresses from %s, this worker uses %s", content.Pool, pool)
 	}
+	if content.Pool6 != pool6 {
+		return nil, fmt.Errorf("fakeip: the saved table uses IPv6 addresses from %s, this worker uses %s", content.Pool6, pool6)
+	}
 	if content.Next >= poolSize || content.Left > poolSize {
 		return nil, fmt.Errorf("fakeip: the saved table's next position %d with %d left is outside the pool", content.Next, content.Left)
 	}
@@ -114,10 +119,10 @@ func Load(dir string, log *slog.Logger) (*Table, error) {
 		if name, ok := egresspolicy.NormalizeHostname(saved.Name); !ok || name != saved.Name {
 			return nil, fmt.Errorf("fakeip: the saved table holds %q, which is not a hostname", saved.Name)
 		}
-		if !Contains(saved.Address) || !usable(indexOf(saved.Address)) {
+		index, ok := indexOf(saved.Address)
+		if !ok || !pool.Contains(saved.Address) || !usable(index) {
 			return nil, fmt.Errorf("fakeip: the saved table holds %s, which is not a fake address", saved.Address)
 		}
-		index := indexOf(saved.Address)
 		// The table gives out the next content.Left positions from
 		// content.Next on, so none of them can belong to a name already.
 		if (index+poolSize-content.Next)%poolSize < content.Left {

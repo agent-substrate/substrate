@@ -414,10 +414,13 @@ message EgressRule {
 
   // TLS to the named servers, forwarded without decryption.
   EgressDestinations tls_passthrough = 3;
+
+  // Plain TCP to the named hosts, relayed without inspection.
+  EgressDestinations tcp = 4;
 }
 
 // EgressDestinations is the hostnames and ports a rule allows, copied from the
-// control plane's HTTPRule, HTTPSRule, or TLSPassthroughRule.
+// control plane's HttpRule, HttpsRule, TlsPassthroughRule, or TcpRule.
 message EgressDestinations {
   // Hostnames as the control plane's rule has them, wildcards included.
   repeated string hostnames = 1;

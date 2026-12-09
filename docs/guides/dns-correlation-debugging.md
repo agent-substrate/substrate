@@ -19,14 +19,14 @@ not reach the gateway by name.
 ## Where to look
 
 * **What the actor resolved.** Look the name up from inside the actor. An
-  address in `198.18.0.0/15` is a fake address. Anything else is the real
-  answer, which the relay passed through.
+  address in `198.18.0.0/15` or `2001:2::/111` is a fake address. Anything else
+  is the real answer, which the relay passed through.
 * **What the gateway received.** The egress gateway logs the CONNECT
   authority: `authority` on the Envoy `[egress]` line, and
   `substrate.connect.authority` on agentgateway.
   * A name means the connection was tunneled by name.
-  * A `198.18.x.y` address means the actor dialed a fake address the table has
-    no name for.
+  * A `198.18.x.y` or `2001:2::...` address means the actor dialed a fake
+    address the table has no name for.
   * Any other address means the actor dialed a real address.
 * **What the worker did.** The actor's worker pod logs these. The first two
   carry the actor's `ate.actor.uid` (see
@@ -46,21 +46,23 @@ not reach the gateway by name.
 
 | Symptom | Likely cause | How to tell |
 |---|---|---|
-| A name resolves to its real address | The gate is off on this worker. | The worker pod's `--preview` flag does not list `DnsCorrelationInWorker`. |
+| A name resolves to its real address | No `tcp` rule in the actor's egress policy matches the name. | Check the actor's policy (`kubectl ate get egress-policy <actor> -a <atespace> -o yaml`); only names matched by a `tcp` rule get fake addresses. |
+| | The gate is off on this worker. | The worker pod's `--preview` flag does not list `DnsCorrelationInWorker`. |
 | | The actor used up its addresses. | The "used up" warning. |
 | | The name resolves to a loopback, link-local, or unspecified address. | This is by design: those connections never leave the sandbox. |
-| | The address came from an `AAAA` answer, an `HTTPS` record hint, DoH/DoT, or `/etc/hosts`. | The relay rewrites only `A` answers it sees. |
+| | The address came from an `HTTPS` record hint, DoH/DoT, or `/etc/hosts`. | The relay rewrites only `A` and `AAAA` answers it sees. |
 | A restore fails with `loading the actor's fake addresses: ...` | The table in the snapshot is corrupt, has an unknown format version, or a bug in `Save` wrote it. | The restore error. Turning the gate off doesn't help, because every worker loads the table. The fix is to recreate the actor, which loses its memory and rootfs, or to repair the snapshot in object storage by hand. |
 | A lookup returns `NXDOMAIN` | The policy does not allow the name. | `ate.dns.queries` with `denied`. |
 | | The name does not exist upstream. | The same lookup fails from the worker pod. |
 | | It is an `SRV` name, such as `_mongodb._tcp.example.com`. | Underscore labels fail the policy check today, with or without DNS correlation. |
-| The gateway logs `CONNECT <real IP>:port` | The actor got the IP without a lookup through the relay: a hardcoded IP, `/etc/hosts`, DoH/DoT, or an `AAAA` or `HTTPS` record. | The app's configuration and how it resolves names. |
+| The gateway logs `CONNECT <real IP>:port` | No `tcp` rule matches the name, or a `tcp` rule was added after the client cached the real address. | Expected for HTTP/HTTPS-only names. After adding a `tcp` rule, the client has to look the name up again. |
+| | The actor got the IP without a lookup through the relay: a hardcoded IP, `/etc/hosts`, DoH/DoT, or an `HTTPS` record. | The app's configuration and how it resolves names. |
 | | The server handed out IPs, like Redis Cluster `MOVED` replies, MongoDB replica-set members configured by IP, Kafka advertised listeners, or FTP passive mode. | The first connection went by name and the follow-up ones by IP. |
-| The gateway logs `CONNECT 198.18.x.y:port` | The actor kept an address whose name the table no longer has. | See [Kept addresses](#kept-addresses). |
+| The gateway logs `CONNECT 198.18.x.y:port` or `CONNECT [2001:2::...]:port` | The actor kept an address whose name the table no longer has. | See [Kept addresses](#kept-addresses). |
 | | The gate is off on this worker. | As above. |
-| The gateway logs a longer name than the app used, like `api.example.com.svc.cluster.local` | A name with a search domain appended resolved, so it got the fake address. | Only under a policy that allows that name, like `*`. CoreDNS `autopath` and wildcard records in a search domain do this. |
 | Connections to fake addresses fail right after the gate is turned on | `atenet` is older than this release and refuses a name in the CONNECT. | The "failed to open egress tunnel" warning shows a 403. Upgrade `atenet` first. |
-| The client refuses the address or the answer | An SSRF guard that blocks private ranges, or a client that validates DNSSEC. | The client's own error. Python's `ipaddress` counts `198.18.0.0/15` as private. |
+| A `tcp` rule name resolves to its real address and the gateway refuses the connection | The gate is off on this worker while the actor's policy has a `tcp` rule. | The worker pod's `--preview` flag does not list `DnsCorrelationInWorker`; the DNS relay still allows the name, so lookups return the real address and the gateway refuses `CONNECT <real IP>:port`. |
+| The client refuses the address or the answer | An SSRF guard that blocks private ranges, a client that validates DNSSEC, or Chrome's Local Network Access check when a page from a real address calls a `tcp` host. | The client's own error. Python's `ipaddress` counts `198.18.0.0/15` and `2001:2::/48` as private; Chrome needs `--ip-address-space-overrides=198.18.0.0/15=public,[2001:2::]/111=public`. |
 | Lookups hang for about 5 seconds | More than 64 queries from one actor were in flight, and the relay dropped the rest. | Debug log `dns relay dropped query; too many in flight`. |
 
 HTTP and TLS reach the right host in every case above, because the gateway
@@ -89,9 +91,9 @@ then goes out as `CONNECT that-name:port`.
 
 ## Running out of addresses
 
-Each actor can be given 130,048 addresses in its life, which lasts until the
-actor is deleted. The count carries across every suspend and resume. A name
-that was evicted takes a new address on its next lookup, so an actor that
-looks up many different names, like random names under a wildcard zone, can
-use them up quickly. After that, names it has not looked up before get their
-real addresses. Deleting and recreating the actor starts a new table.
+Each actor can be given fake addresses for 130,048 names in its life (each with
+one IPv4 and one IPv6 address), which lasts until the actor is deleted. The
+count carries across every suspend and resume. Only names matched by a `tcp`
+rule take slots, and a name that was evicted takes a new slot on its next
+lookup. After the pool runs out, names the actor has not looked up before get
+their real addresses. Deleting and recreating the actor starts a new table.

@@ -76,15 +76,32 @@ func newTable(log *slog.Logger, capacity int, next, left uint32) *Table {
 	}
 }
 
-// Address returns the fake address of name, giving it one if it has none.
-// When the table is full, the name used longest ago loses its address. It
-// reports false once every address in the pool has been given out.
+// Address returns the fake IPv4 address of name, allocating a shared pool
+// position if it has none. It reports false once the pool is exhausted.
 func (t *Table) Address(name string) (netip.Addr, bool) {
+	index, ok := t.indexFor(name)
+	if !ok {
+		return netip.Addr{}, false
+	}
+	return addressAt(index), true
+}
+
+// Address6 returns the fake IPv6 address of name, sharing the same pool
+// position as Address. It reports false once the pool is exhausted.
+func (t *Table) Address6(name string) (netip.Addr, bool) {
+	index, ok := t.indexFor(name)
+	if !ok {
+		return netip.Addr{}, false
+	}
+	return address6At(index), true
+}
+
+func (t *Table) indexFor(name string) (uint32, bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if element, ok := t.byName[name]; ok {
 		t.recent.MoveToFront(element)
-		return addressAt(element.Value.(entry).index), true
+		return element.Value.(entry).index, true
 	}
 	index, ok := t.unusedIndex()
 	if !ok {
@@ -97,7 +114,7 @@ func (t *Table) Address(name string) (netip.Addr, bool) {
 			t.ranOut = true
 			t.log.Warn("The actor has used up its fake DNS addresses; names it has not looked up before now resolve to their real addresses")
 		}
-		return netip.Addr{}, false
+		return 0, false
 	}
 	if t.recent.Len() >= t.capacity {
 		oldest := t.recent.Remove(t.recent.Back()).(entry)
@@ -105,18 +122,19 @@ func (t *Table) Address(name string) (netip.Addr, bool) {
 		delete(t.byIndex, oldest.index)
 	}
 	t.add(name, index)
-	return addressAt(index), true
+	return index, true
 }
 
-// Name returns the name addr was given to. It reports false for an address
-// that belongs to no name, which includes one whose name lost it.
+// Name returns the name addr was given to, for either its IPv4 or IPv6 fake
+// address. It reports false for an unknown or evicted address.
 func (t *Table) Name(addr netip.Addr) (string, bool) {
-	if !Contains(addr) {
+	index, ok := indexOf(addr)
+	if !ok {
 		return "", false
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	element, ok := t.byIndex[indexOf(addr)]
+	element, ok := t.byIndex[index]
 	if !ok {
 		return "", false
 	}

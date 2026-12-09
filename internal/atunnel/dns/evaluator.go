@@ -20,9 +20,10 @@ import (
 )
 
 // evaluator decides whether a DNS hostname is allowed by an EgressPolicy's
-// rules.
+// rules, and whether a tcp rule matches it for fake-address correlation.
 type evaluator struct {
-	patterns []egresspolicy.HostnamePattern
+	patterns    []egresspolicy.HostnamePattern
+	tcpPatterns []egresspolicy.HostnamePattern
 }
 
 // newEvaluator compiles the hostname patterns allowed by policy's rules. A nil
@@ -30,9 +31,10 @@ type evaluator struct {
 // ignored so they fail closed without breaking valid patterns alongside them.
 func newEvaluator(policy *ateletpb.EgressPolicy) *evaluator {
 	e := &evaluator{}
-	var seen map[string]struct{}
+	var seen, seenTCP map[string]struct{}
 	for _, rule := range policy.GetRules() {
 		var dest *ateletpb.EgressDestinations
+		isTCP := false
 		switch {
 		case rule.GetHttp() != nil:
 			dest = rule.GetHttp()
@@ -40,22 +42,40 @@ func newEvaluator(policy *ateletpb.EgressPolicy) *evaluator {
 			dest = rule.GetHttps()
 		case rule.GetTlsPassthrough() != nil:
 			dest = rule.GetTlsPassthrough()
+		case rule.GetTcp() != nil:
+			dest = rule.GetTcp()
+			isTCP = true
 		default:
 			continue
 		}
+		parse := egresspolicy.ParseHostnamePattern
+		if isTCP {
+			parse = egresspolicy.ParseTCPHostname
+		}
 		for _, raw := range dest.GetHostnames() {
-			if _, ok := seen[raw]; ok {
+			_, inSeen := seen[raw]
+			_, inSeenTCP := seenTCP[raw]
+			if inSeen && (!isTCP || inSeenTCP) {
 				continue
 			}
-			pattern, err := egresspolicy.ParseHostnamePattern(raw)
+			pattern, err := parse(raw)
 			if err != nil {
 				continue
 			}
-			if seen == nil {
-				seen = make(map[string]struct{})
+			if isTCP && !inSeenTCP {
+				if seenTCP == nil {
+					seenTCP = make(map[string]struct{})
+				}
+				seenTCP[raw] = struct{}{}
+				e.tcpPatterns = append(e.tcpPatterns, pattern)
 			}
-			seen[raw] = struct{}{}
-			e.patterns = append(e.patterns, pattern)
+			if !inSeen {
+				if seen == nil {
+					seen = make(map[string]struct{})
+				}
+				seen[raw] = struct{}{}
+				e.patterns = append(e.patterns, pattern)
+			}
 		}
 	}
 	return e
@@ -64,14 +84,30 @@ func newEvaluator(policy *ateletpb.EgressPolicy) *evaluator {
 // allowsHostname reports whether qname is a valid DNS hostname matched by at
 // least one rule in the policy.
 func (e *evaluator) allowsHostname(qname string) bool {
-	if e == nil || len(e.patterns) == 0 {
+	if e == nil {
+		return false
+	}
+	return matchesAny(e.patterns, qname)
+}
+
+// fakesHostname reports whether qname is a valid DNS hostname matched by a tcp
+// rule in the policy.
+func (e *evaluator) fakesHostname(qname string) bool {
+	if e == nil {
+		return false
+	}
+	return matchesAny(e.tcpPatterns, qname)
+}
+
+func matchesAny(patterns []egresspolicy.HostnamePattern, qname string) bool {
+	if len(patterns) == 0 {
 		return false
 	}
 	host, ok := egresspolicy.NormalizeHostname(qname)
 	if !ok {
 		return false
 	}
-	for _, p := range e.patterns {
+	for _, p := range patterns {
 		if p.Matches(host) {
 			return true
 		}

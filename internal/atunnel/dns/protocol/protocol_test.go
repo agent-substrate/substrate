@@ -17,6 +17,7 @@ package protocol
 import (
 	"bytes"
 	"encoding/binary"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -1158,22 +1159,27 @@ func TestNXDomainPacketUnencodableQuestion(t *testing.T) {
 
 func TestAddressPacket(t *testing.T) {
 	longName := strings.Repeat(strings.Repeat("a", 63)+".", 3) + strings.Repeat("b", 61) + "."
+	addr4 := netip.MustParseAddr("198.18.0.5")
+	addr6 := netip.MustParseAddr("2001:2::5")
 	tests := []struct {
 		name  string
 		qname string
+		qtype dnsmessage.Type
+		addr  netip.Addr
 	}{
-		{name: "short name", qname: "db.example.com."},
+		{name: "IPv4 short name", qname: "db.example.com.", qtype: dnsmessage.TypeA, addr: addr4},
 		// Resolvers that randomize the case of a query expect it back as sent.
-		{name: "mixed case name", qname: "Db.ExAmPlE.cOm."},
-		{name: "longest name", qname: longName},
+		{name: "IPv4 mixed case name", qname: "Db.ExAmPlE.cOm.", qtype: dnsmessage.TypeA, addr: addr4},
+		{name: "IPv4 longest name", qname: longName, qtype: dnsmessage.TypeA, addr: addr4},
+		{name: "IPv6 short name", qname: "db.example.com.", qtype: dnsmessage.TypeAAAA, addr: addr6},
+		{name: "IPv6 longest name", qname: longName, qtype: dnsmessage.TypeAAAA, addr: addr6},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			q := dnsmessage.Question{Name: dnsmessage.MustNewName(tc.qname), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}
+			q := dnsmessage.Question{Name: dnsmessage.MustNewName(tc.qname), Type: tc.qtype, Class: dnsmessage.ClassINET}
 			// The header of an upstream response the answer replaces.
 			hdr := dnsmessage.Header{ID: 0xabcd, Response: true, RecursionDesired: true, Authoritative: true, AuthenticData: true, Truncated: true}
-			addr := [4]byte{198, 18, 0, 5}
-			pkt := AddressPacket(hdr, q, addr, 30)
+			pkt := AddressPacket(hdr, q, tc.addr, 30)
 
 			if len(pkt) > 512 {
 				t.Errorf("response is %d bytes, want at most 512", len(pkt))
@@ -1199,14 +1205,24 @@ func TestAddressPacket(t *testing.T) {
 				t.Fatalf("p.AllAnswers() unexpected error: %v", err)
 			}
 			if len(answers) != 1 {
-				t.Fatalf("answers = %+v, want one A record", answers)
+				t.Fatalf("answers = %+v, want one address record", answers)
 			}
-			wantAnswerHdr := dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 30, Length: 4}
-			if answers[0].Header != wantAnswerHdr {
-				t.Errorf("answer header = %+v, want %+v", answers[0].Header, wantAnswerHdr)
-			}
-			if a, ok := answers[0].Body.(*dnsmessage.AResource); !ok || a.A != addr {
-				t.Errorf("answer = %+v, want the A record %v", answers[0].Body, addr)
+			if tc.addr.Is4() {
+				wantAnswerHdr := dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 30, Length: 4}
+				if answers[0].Header != wantAnswerHdr {
+					t.Errorf("answer header = %+v, want %+v", answers[0].Header, wantAnswerHdr)
+				}
+				if a, ok := answers[0].Body.(*dnsmessage.AResource); !ok || a.A != tc.addr.As4() {
+					t.Errorf("answer = %+v, want the A record %v", answers[0].Body, tc.addr)
+				}
+			} else {
+				wantAnswerHdr := dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeAAAA, Class: dnsmessage.ClassINET, TTL: 30, Length: 16}
+				if answers[0].Header != wantAnswerHdr {
+					t.Errorf("answer header = %+v, want %+v", answers[0].Header, wantAnswerHdr)
+				}
+				if aaaa, ok := answers[0].Body.(*dnsmessage.AAAAResource); !ok || aaaa.AAAA != tc.addr.As16() {
+					t.Errorf("answer = %+v, want the AAAA record %v", answers[0].Body, tc.addr)
+				}
 			}
 			authorities, err := p.AllAuthorities()
 			if err != nil {
@@ -1224,17 +1240,32 @@ func TestAddressPacket(t *testing.T) {
 }
 
 func TestAddressPacketUnencodableQuestion(t *testing.T) {
-	// A zero-value Name cannot be encoded; the reply is SERVFAIL, never an
-	// answer for another name.
+	// A zero-value Name, invalid address, or mismatched family cannot be
+	// encoded; reply SERVFAIL.
 	badQ := dnsmessage.Question{Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}
-	pkt := AddressPacket(dnsmessage.Header{ID: 0x4321}, badQ, [4]byte{198, 18, 0, 5}, 30)
-
-	var p dnsmessage.Parser
-	gotHdr, err := p.Start(pkt)
-	if err != nil {
-		t.Fatalf("p.Start() unexpected error: %v", err)
-	}
-	if gotHdr.ID != 0x4321 || gotHdr.RCode != dnsmessage.RCodeServerFailure {
-		t.Errorf("header = %+v, want ID 0x4321 and SERVFAIL", gotHdr)
+	goodA := dnsmessage.Question{Name: dnsmessage.MustNewName("db.example.com."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}
+	goodAAAA := dnsmessage.Question{Name: dnsmessage.MustNewName("db.example.com."), Type: dnsmessage.TypeAAAA, Class: dnsmessage.ClassINET}
+	for _, tc := range []struct {
+		name string
+		q    dnsmessage.Question
+		addr netip.Addr
+	}{
+		{name: "unencodable question", q: badQ, addr: netip.MustParseAddr("198.18.0.5")},
+		{name: "invalid address", q: goodA, addr: netip.Addr{}},
+		{name: "IPv6 address for A question", q: goodA, addr: netip.MustParseAddr("2001:2::5")},
+		{name: "IPv4 address for AAAA question", q: goodAAAA, addr: netip.MustParseAddr("198.18.0.5")},
+		{name: "IPv4-mapped address for AAAA question", q: goodAAAA, addr: netip.MustParseAddr("::ffff:198.18.0.5")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pkt := AddressPacket(dnsmessage.Header{ID: 0x4321}, tc.q, tc.addr, 30)
+			var p dnsmessage.Parser
+			gotHdr, err := p.Start(pkt)
+			if err != nil {
+				t.Fatalf("p.Start() unexpected error: %v", err)
+			}
+			if gotHdr.ID != 0x4321 || gotHdr.RCode != dnsmessage.RCodeServerFailure {
+				t.Errorf("header = %+v, want ID 0x4321 and SERVFAIL", gotHdr)
+			}
+		})
 	}
 }

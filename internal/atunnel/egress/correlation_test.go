@@ -25,12 +25,22 @@ import (
 	"go.ate.dev/substrate/internal/atunnel/fakeip"
 )
 
-// fakeAddress returns the fake address table gives name.
+// fakeAddress returns the fake IPv4 address table gives name.
 func fakeAddress(t *testing.T, table *fakeip.Table, name string) netip.Addr {
 	t.Helper()
 	addr, ok := table.Address(name)
 	if !ok {
 		t.Fatalf("no fake address left for %q", name)
+	}
+	return addr
+}
+
+// fakeAddress6 returns the fake IPv6 address table gives name.
+func fakeAddress6(t *testing.T, table *fakeip.Table, name string) netip.Addr {
+	t.Helper()
+	addr, ok := table.Address6(name)
+	if !ok {
+		t.Fatalf("no fake IPv6 address left for %q", name)
 	}
 	return addr
 }
@@ -51,17 +61,21 @@ func unusedFakeAddress(t *testing.T, table *fakeip.Table, used netip.Addr) netip
 func TestNamedDestination(t *testing.T) {
 	names := fakeip.New(slog.Default())
 	fake := fakeAddress(t, names, "db.example.com")
+	fake6 := fakeAddress6(t, names, "db.example.com")
 	unused := net.JoinHostPort(unusedFakeAddress(t, names, fake).String(), "5432")
+	unused6 := net.JoinHostPort(unusedFakeAddress(t, names, fake6).String(), "5432")
 
 	tests := []struct {
 		name    string
 		address string
 		want    string
 	}{
-		{name: "fake address", address: net.JoinHostPort(fake.String(), "5432"), want: "db.example.com:5432"},
-		{name: "fake address that belongs to no name", address: unused, want: unused},
+		{name: "fake IPv4 address", address: net.JoinHostPort(fake.String(), "5432"), want: "db.example.com:5432"},
+		{name: "fake IPv6 address", address: net.JoinHostPort(fake6.String(), "5432"), want: "db.example.com:5432"},
+		{name: "fake IPv4 address that belongs to no name", address: unused, want: unused},
+		{name: "fake IPv6 address that belongs to no name", address: unused6, want: unused6},
 		{name: "real address", address: "93.184.216.34:443", want: "93.184.216.34:443"},
-		{name: "IPv6 address", address: "[2001:db8::1]:443", want: "[2001:db8::1]:443"},
+		{name: "real IPv6 address", address: "[2001:db8::1]:443", want: "[2001:db8::1]:443"},
 		{name: "not an address", address: "db.example.com:5432", want: "db.example.com:5432"},
 	}
 	for _, tc := range tests {
@@ -76,8 +90,11 @@ func TestNamedDestination(t *testing.T) {
 func TestEgressTunnelsFakeAddressToItsName(t *testing.T) {
 	names := fakeip.New(slog.Default())
 	fakeAddr := fakeAddress(t, names, "db.example.com")
+	fakeAddr6 := fakeAddress6(t, names, "db.example.com")
 	fake := net.JoinHostPort(fakeAddr.String(), "5432")
+	fake6 := net.JoinHostPort(fakeAddr6.String(), "5432")
 	unused := net.JoinHostPort(unusedFakeAddress(t, names, fakeAddr).String(), "5432")
+	unused6 := net.JoinHostPort(unusedFakeAddress(t, names, fakeAddr6).String(), "5432")
 
 	tests := []struct {
 		name string
@@ -88,10 +105,13 @@ func TestEgressTunnelsFakeAddressToItsName(t *testing.T) {
 		// wantTunnels are the destinations the proxy tries, in order.
 		wantTunnels []string
 	}{
-		{name: "fake address", names: names, dialed: fake, wantTunnels: []string{"db.example.com:5432"}},
-		{name: "fake address that belongs to no name", names: names, dialed: unused, wantTunnels: []string{unused}},
+		{name: "fake IPv4 address", names: names, dialed: fake, wantTunnels: []string{"db.example.com:5432"}},
+		{name: "fake IPv6 address", names: names, dialed: fake6, wantTunnels: []string{"db.example.com:5432"}},
+		{name: "fake IPv4 address that belongs to no name", names: names, dialed: unused, wantTunnels: []string{unused}},
+		{name: "fake IPv6 address that belongs to no name", names: names, dialed: unused6, wantTunnels: []string{unused6}},
 		{name: "real address", names: names, dialed: "93.184.216.34:443", wantTunnels: []string{"93.184.216.34:443"}},
 		{name: "address in the fake range without a table", dialed: fake, wantTunnels: []string{fake}},
+		{name: "IPv6 address in the fake range without a table", dialed: fake6, wantTunnels: []string{fake6}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

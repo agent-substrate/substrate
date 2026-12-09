@@ -29,8 +29,8 @@ import (
 // usableAddresses is how many pool addresses a table can hand out.
 const usableAddresses = poolSize - 2*(poolSize/256)
 
-// mustAddress returns the address table gives name, failing the test if the
-// table has none left.
+// mustAddress returns the IPv4 address table gives name, failing the test if
+// the table has none left.
 func mustAddress(t *testing.T, table *Table, name string) netip.Addr {
 	t.Helper()
 	addr, ok := table.Address(name)
@@ -40,19 +40,41 @@ func mustAddress(t *testing.T, table *Table, name string) netip.Addr {
 	return addr
 }
 
+// mustAddress6 returns the IPv6 address table gives name, failing the test if
+// the table has none left.
+func mustAddress6(t *testing.T, table *Table, name string) netip.Addr {
+	t.Helper()
+	addr, ok := table.Address6(name)
+	if !ok {
+		t.Fatalf("Address6(%q) found no address left", name)
+	}
+	return addr
+}
+
 func TestAddressIsStablePerName(t *testing.T) {
 	table := newTable(slog.Default(), 8, 0, poolSize)
 	first := mustAddress(t, table, "api.example.com")
+	first6 := mustAddress6(t, table, "api.example.com")
+	other6 := mustAddress6(t, table, "db.example.com")
 	other := mustAddress(t, table, "db.example.com")
-	if first == other {
-		t.Fatalf("two names share the address %s", first)
+	if first == other || first6 == other6 {
+		t.Fatalf("two names share an address: v4=%s/%s v6=%s/%s", first, other, first6, other6)
 	}
 	if again := mustAddress(t, table, "api.example.com"); again != first {
 		t.Fatalf("the address of api.example.com changed from %s to %s", first, again)
 	}
-	for _, addr := range []netip.Addr{first, other} {
-		if !Contains(addr) || !usable(indexOf(addr)) {
-			t.Errorf("%s is not a usable fake address", addr)
+	if again6 := mustAddress6(t, table, "api.example.com"); again6 != first6 {
+		t.Fatalf("the IPv6 address of api.example.com changed from %s to %s", first6, again6)
+	}
+	// IPv4 and IPv6 addresses for the same name share one pool position.
+	for _, pair := range [][2]netip.Addr{{first, first6}, {other, other6}} {
+		idx4, ok4 := indexOf(pair[0])
+		idx6, ok6 := indexOf(pair[1])
+		if !ok4 || !ok6 || idx4 != idx6 || !usable(idx4) {
+			t.Errorf("pair (%s, %s) indices = (%d,%v) (%d,%v), want equal usable index", pair[0], pair[1], idx4, ok4, idx6, ok6)
+		}
+		if !Contains(pair[0]) || !Contains(pair[1]) {
+			t.Errorf("Contains(%s)=%v, Contains(%s)=%v, want both true", pair[0], Contains(pair[0]), pair[1], Contains(pair[1]))
 		}
 	}
 }
@@ -60,6 +82,7 @@ func TestAddressIsStablePerName(t *testing.T) {
 func TestName(t *testing.T) {
 	table := newTable(slog.Default(), 8, 0, poolSize)
 	addr := mustAddress(t, table, "api.example.com")
+	addr6 := mustAddress6(t, table, "api.example.com")
 
 	tests := []struct {
 		name     string
@@ -67,11 +90,15 @@ func TestName(t *testing.T) {
 		wantName string
 		wantOK   bool
 	}{
-		{name: "known address", addr: addr, wantName: "api.example.com", wantOK: true},
-		{name: "known address, IPv4-mapped", addr: netip.AddrFrom16(addr.As16()), wantName: "api.example.com", wantOK: true},
-		{name: "fake address no name holds", addr: addr.Next()},
-		{name: "address outside the pool", addr: netip.MustParseAddr("93.184.216.34")},
-		{name: "IPv6 address", addr: netip.MustParseAddr("2001:db8::1")},
+		{name: "known IPv4 address", addr: addr, wantName: "api.example.com", wantOK: true},
+		{name: "known IPv4 address, IPv4-mapped", addr: netip.AddrFrom16(addr.As16()), wantName: "api.example.com", wantOK: true},
+		{name: "known IPv6 address", addr: addr6, wantName: "api.example.com", wantOK: true},
+		{name: "IPv6 address with zone", addr: addr6.WithZone("eth0")},
+		{name: "fake IPv4 address no name holds", addr: addr.Next()},
+		{name: "fake IPv6 address no name holds", addr: addr6.Next()},
+		{name: "address outside the IPv4 pool", addr: netip.MustParseAddr("93.184.216.34")},
+		{name: "address outside the IPv6 pool", addr: netip.MustParseAddr("2001:db8::1")},
+		{name: "IPv6 address past the /111 slice", addr: netip.MustParseAddr("2001:2::2:1")},
 		{name: "zero address", addr: netip.Addr{}},
 	}
 	for _, tc := range tests {
@@ -88,33 +115,39 @@ func TestFullTableForgetsNameUsedLongestAgo(t *testing.T) {
 	tests := []struct {
 		name string
 		// touch uses an entry after a, b and c were added in that order.
-		touch      func(table *Table, a netip.Addr)
+		touch      func(table *Table, a, a6 netip.Addr)
 		wantForgot string
 	}{
-		{name: "nothing used since", touch: func(*Table, netip.Addr) {}, wantForgot: "a.example.com"},
-		{name: "lookup of the name", touch: func(table *Table, _ netip.Addr) { table.Address("a.example.com") }, wantForgot: "b.example.com"},
-		{name: "connection to the address", touch: func(table *Table, a netip.Addr) { table.Name(a) }, wantForgot: "b.example.com"},
+		{name: "nothing used since", touch: func(*Table, netip.Addr, netip.Addr) {}, wantForgot: "a.example.com"},
+		{name: "IPv4 lookup of the name", touch: func(table *Table, _, _ netip.Addr) { table.Address("a.example.com") }, wantForgot: "b.example.com"},
+		{name: "IPv6 lookup of the name", touch: func(table *Table, _, _ netip.Addr) { table.Address6("a.example.com") }, wantForgot: "b.example.com"},
+		{name: "connection to the IPv4 address", touch: func(table *Table, a, _ netip.Addr) { table.Name(a) }, wantForgot: "b.example.com"},
+		{name: "connection to the IPv6 address", touch: func(table *Table, _, a6 netip.Addr) { table.Name(a6) }, wantForgot: "b.example.com"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			table := newTable(slog.Default(), 3, 0, poolSize)
 			addresses := map[string]netip.Addr{}
+			addresses6 := map[string]netip.Addr{}
 			for _, name := range []string{"a.example.com", "b.example.com", "c.example.com"} {
 				addresses[name] = mustAddress(t, table, name)
+				addresses6[name] = mustAddress6(t, table, name)
 			}
-			tc.touch(table, addresses["a.example.com"])
+			tc.touch(table, addresses["a.example.com"], addresses6["a.example.com"])
 			mustAddress(t, table, "d.example.com")
 
 			for name, addr := range addresses {
+				addr6 := addresses6[name]
 				got, ok := table.Name(addr)
+				got6, ok6 := table.Name(addr6)
 				if name == tc.wantForgot {
-					if ok {
-						t.Errorf("Name(%s) = %q, want it forgotten", addr, got)
+					if ok || ok6 {
+						t.Errorf("Name(%s)=%q,%v Name(%s)=%q,%v, want both forgotten", addr, got, ok, addr6, got6, ok6)
 					}
 					continue
 				}
-				if !ok || got != name {
-					t.Errorf("Name(%s) = %q, %v, want %q", addr, got, ok, name)
+				if !ok || got != name || !ok6 || got6 != name {
+					t.Errorf("Name(%s)=%q,%v Name(%s)=%q,%v, want %q", addr, got, ok, addr6, got6, ok6, name)
 				}
 			}
 		})
@@ -143,7 +176,8 @@ func TestAddressIsGivenOutOnce(t *testing.T) {
 		if seen[addr] {
 			t.Fatalf("name %d got %s, which an earlier name had", i, addr)
 		}
-		if !usable(indexOf(addr)) {
+		idx, ok := indexOf(addr)
+		if !ok || !usable(idx) {
 			t.Fatalf("name %d got the unusable address %s", i, addr)
 		}
 		seen[addr] = true

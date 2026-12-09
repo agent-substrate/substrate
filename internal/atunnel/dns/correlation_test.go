@@ -27,9 +27,15 @@ import (
 
 	"go.ate.dev/substrate/internal/atunnel/dns/protocol"
 	"go.ate.dev/substrate/internal/atunnel/fakeip"
+	"go.ate.dev/substrate/internal/proto/ateletpb"
 )
 
-var realAddress = [4]byte{93, 184, 216, 34}
+var fakeAll fakeAddressPolicy = func(string) bool { return true }
+
+var (
+	realAddress  = [4]byte{93, 184, 216, 34}
+	realAddress6 = [16]byte{0x20, 0x01, 0x0d, 0xb8, 15: 1}
+)
 
 func question(name string, qtype dnsmessage.Type) dnsmessage.Question {
 	return dnsmessage.Question{Name: dnsmessage.MustNewName(name), Type: qtype, Class: dnsmessage.ClassINET}
@@ -49,10 +55,10 @@ func cnameRecord(name, target string) dnsmessage.Resource {
 	}
 }
 
-func aaaaRecord(name string) dnsmessage.Resource {
+func aaaaRecord(name string, addr [16]byte) dnsmessage.Resource {
 	return dnsmessage.Resource{
 		Header: dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName(name), Type: dnsmessage.TypeAAAA, Class: dnsmessage.ClassINET, TTL: 300},
-		Body:   &dnsmessage.AAAAResource{AAAA: [16]byte{0x20, 0x01, 0x0d, 0xb8, 15: 1}},
+		Body:   &dnsmessage.AAAAResource{AAAA: addr},
 	}
 }
 
@@ -70,8 +76,8 @@ func upstreamResponse(t *testing.T, hdr dnsmessage.Header, q dnsmessage.Question
 	return raw
 }
 
-// fakeAnswer fails the test unless raw answers q with exactly one A record,
-// and returns that record's address.
+// fakeAnswer fails the test unless raw answers q with exactly one A or AAAA
+// record matching q.Type, and returns that record's address.
 func fakeAnswer(t *testing.T, raw []byte, id uint16, q dnsmessage.Question) netip.Addr {
 	t.Helper()
 	var msg dnsmessage.Message
@@ -90,6 +96,17 @@ func fakeAnswer(t *testing.T, raw []byte, id uint16, q dnsmessage.Question) neti
 			len(msg.Answers), len(msg.Authorities), len(msg.Additionals))
 	}
 	answer := msg.Answers[0]
+	if q.Type == dnsmessage.TypeAAAA {
+		wantAnswerHdr := dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeAAAA, Class: dnsmessage.ClassINET, TTL: fakeAddressTTL, Length: 16}
+		if answer.Header != wantAnswerHdr {
+			t.Errorf("answer record header = %+v, want %+v", answer.Header, wantAnswerHdr)
+		}
+		aaaa, ok := answer.Body.(*dnsmessage.AAAAResource)
+		if !ok {
+			t.Fatalf("answer record = %T, want an AAAA record", answer.Body)
+		}
+		return netip.AddrFrom16(aaaa.AAAA)
+	}
 	wantAnswerHdr := dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: fakeAddressTTL, Length: 4}
 	if answer.Header != wantAnswerHdr {
 		t.Errorf("answer record header = %+v, want %+v", answer.Header, wantAnswerHdr)
@@ -200,9 +217,51 @@ func TestUpstreamAnswerGetsFakeAddress(t *testing.T) {
 			hdr:  dnsmessage.Header{RCode: dnsmessage.RCodeServerFailure},
 		},
 		{
-			name:    "AAAA query",
-			q:       question("db.example.com.", dnsmessage.TypeAAAA),
-			answers: []dnsmessage.Resource{aaaaRecord("db.example.com.")},
+			name:     "AAAA record",
+			q:        question("db.example.com.", dnsmessage.TypeAAAA),
+			answers:  []dnsmessage.Resource{aaaaRecord("db.example.com.", realAddress6)},
+			wantName: "db.example.com",
+		},
+		{
+			name: "AAAA record behind a CNAME",
+			q:    question("www.example.com.", dnsmessage.TypeAAAA),
+			answers: []dnsmessage.Resource{
+				cnameRecord("www.example.com.", "cdn.example.net."),
+				aaaaRecord("cdn.example.net.", realAddress6),
+			},
+			wantName: "www.example.com",
+		},
+		{
+			name:    "AAAA that resolves to loopback",
+			q:       question("app.localtest.me.", dnsmessage.TypeAAAA),
+			answers: []dnsmessage.Resource{aaaaRecord("app.localtest.me.", [16]byte{15: 1})},
+		},
+		{
+			name:    "AAAA that resolves to link-local",
+			q:       question("fe80.example.com.", dnsmessage.TypeAAAA),
+			answers: []dnsmessage.Resource{aaaaRecord("fe80.example.com.", [16]byte{0xfe, 0x80, 15: 1})},
+		},
+		{
+			name:    "AAAA that resolves to unspecified",
+			q:       question("zero.example.com.", dnsmessage.TypeAAAA),
+			answers: []dnsmessage.Resource{aaaaRecord("zero.example.com.", [16]byte{})},
+		},
+		{
+			name:    "AAAA that resolves to IPv4-mapped loopback",
+			q:       question("mapped.example.com.", dnsmessage.TypeAAAA),
+			answers: []dnsmessage.Resource{aaaaRecord("mapped.example.com.", netip.MustParseAddr("::ffff:127.0.0.1").As16())},
+		},
+		{
+			name: "AAAA loopback among other addresses",
+			q:    question("mixed6.example.com.", dnsmessage.TypeAAAA),
+			answers: []dnsmessage.Resource{
+				aaaaRecord("mixed6.example.com.", realAddress6),
+				aaaaRecord("mixed6.example.com.", [16]byte{15: 1}),
+			},
+		},
+		{
+			name: "AAAA query with no AAAA record",
+			q:    question("v4only.example.com.", dnsmessage.TypeAAAA),
 		},
 		{
 			name:    "query for every record type",
@@ -220,7 +279,7 @@ func TestUpstreamAnswerGetsFakeAddress(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			fakeIPs := fakeip.New(slog.Default())
-			h := newDNSHandler(nil, newLimiter(), nil, nil, fakeIPs)
+			h := newDNSHandler(nil, newLimiter(), nil, fakeAll, nil, fakeIPs)
 			tc.hdr.ID = 0x4242
 			raw := upstreamResponse(t, tc.hdr, tc.q, tc.answers...)
 
@@ -243,13 +302,25 @@ func TestUpstreamAnswerGetsFakeAddress(t *testing.T) {
 }
 
 func TestUpstreamAnswerKeepsRealAddressWithoutFakeIPs(t *testing.T) {
-	h := newDNSHandler(nil, newLimiter(), nil, nil, nil)
 	q := question("db.example.com.", dnsmessage.TypeA)
 	raw := upstreamResponse(t, dnsmessage.Header{ID: 0x4242}, q, aRecord("db.example.com.", realAddress))
 
-	act := h.onTCPResponse(bytes.Clone(raw))
-	if act.kind != actionDeliver || !bytes.Equal(act.payload, raw) {
-		t.Fatalf("action = %v with a changed payload, want the upstream response delivered as it is", act.kind)
+	for _, tc := range []struct {
+		name    string
+		useFake fakeAddressPolicy
+		fakeIPs *fakeip.Table
+	}{
+		{name: "gate off (nil table)", useFake: fakeAll, fakeIPs: nil},
+		{name: "nil useFake policy", useFake: nil, fakeIPs: fakeip.New(slog.Default())},
+		{name: "non-tcp hostname", useFake: func(string) bool { return false }, fakeIPs: fakeip.New(slog.Default())},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newDNSHandler(nil, newLimiter(), nil, tc.useFake, nil, tc.fakeIPs)
+			act := h.onTCPResponse(bytes.Clone(raw))
+			if act.kind != actionDeliver || !bytes.Equal(act.payload, raw) {
+				t.Fatalf("action = %v with a changed payload, want the upstream response delivered as it is", act.kind)
+			}
+		})
 	}
 }
 
@@ -289,7 +360,7 @@ func TestUpstreamAnswerWithoutFakeAddressIsKept(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newDNSHandler(nil, newLimiter(), nil, nil, tc.fakeIPs)
+			h := newDNSHandler(nil, newLimiter(), nil, fakeAll, nil, tc.fakeIPs)
 			act := h.onTCPResponse(bytes.Clone(tc.raw))
 			if act.kind != actionDeliver || !bytes.Equal(act.payload, tc.raw) {
 				t.Fatalf("action = %v with a changed payload, want the upstream response delivered as it is", act.kind)
@@ -300,7 +371,7 @@ func TestUpstreamAnswerWithoutFakeAddressIsKept(t *testing.T) {
 
 func TestFakeAddressIsStablePerName(t *testing.T) {
 	fakeIPs := fakeip.New(slog.Default())
-	h := newDNSHandler(nil, newLimiter(), nil, nil, fakeIPs)
+	h := newDNSHandler(nil, newLimiter(), nil, fakeAll, nil, fakeIPs)
 	answerFor := func(name string) netip.Addr {
 		t.Helper()
 		q := question(name, dnsmessage.TypeA)
@@ -325,7 +396,7 @@ func TestUDPResponseGetsFakeAddress(t *testing.T) {
 	lim := newLimiter()
 	pending := newPendingRequests(lim, newFakeUDPConnPool())
 	fakeIPs := fakeip.New(slog.Default())
-	h := newDNSHandler(pending, lim, nil, nil, fakeIPs)
+	h := newDNSHandler(pending, lim, nil, fakeAll, nil, fakeIPs)
 	upstream := "10.96.0.10:53"
 	clientAddr := &net.UDPAddr{IP: net.IPv4(169, 254, 17, 2), Port: 40000}
 
@@ -351,6 +422,45 @@ func TestUDPResponseGetsFakeAddress(t *testing.T) {
 	}
 }
 
+// singleAddress fails the test unless raw is a NOERROR answer carrying one A
+// or AAAA record matching wantType, and returns its address.
+func singleAddress(t *testing.T, raw []byte, id uint16, wantType dnsmessage.Type) netip.Addr {
+	t.Helper()
+	var msg dnsmessage.Message
+	if err := msg.Unpack(raw); err != nil {
+		t.Fatalf("parsing answer: %v", err)
+	}
+	if msg.Header.ID != id || msg.Header.RCode != dnsmessage.RCodeSuccess || len(msg.Answers) != 1 {
+		t.Fatalf("answer header=%+v answers=%d, want id=%#x NOERROR with 1 record", msg.Header, len(msg.Answers), id)
+	}
+	if wantType == dnsmessage.TypeAAAA {
+		aaaa, ok := msg.Answers[0].Body.(*dnsmessage.AAAAResource)
+		if !ok {
+			t.Fatalf("answer record = %T, want AAAA", msg.Answers[0].Body)
+		}
+		return netip.AddrFrom16(aaaa.AAAA)
+	}
+	a, ok := msg.Answers[0].Body.(*dnsmessage.AResource)
+	if !ok {
+		t.Fatalf("answer record = %T, want A", msg.Answers[0].Body)
+	}
+	return netip.AddrFrom4(a.A)
+}
+
+func dnsQueryForType(t *testing.T, id uint16, name string, qtype dnsmessage.Type) ([]byte, dnsmessage.Question) {
+	t.Helper()
+	q := dnsmessage.Question{
+		Name:  dnsmessage.MustNewName(name),
+		Type:  qtype,
+		Class: dnsmessage.ClassINET,
+	}
+	raw := buildTestMessage(t, dnsmessage.Header{
+		ID:               id,
+		RecursionDesired: true,
+	}, []dnsmessage.Question{q})
+	return raw, q
+}
+
 func TestRelayAnswersWithFakeAddresses(t *testing.T) {
 	respond := func(query []byte) []byte {
 		var p dnsmessage.Parser
@@ -362,10 +472,17 @@ func TestRelayAnswersWithFakeAddresses(t *testing.T) {
 		if err != nil {
 			return nil
 		}
+		var answers []dnsmessage.Resource
+		switch q.Type {
+		case dnsmessage.TypeA:
+			answers = []dnsmessage.Resource{aRecord(q.Name.String(), realAddress)}
+		case dnsmessage.TypeAAAA:
+			answers = []dnsmessage.Resource{aaaaRecord(q.Name.String(), realAddress6)}
+		}
 		msg := dnsmessage.Message{
 			Header:    dnsmessage.Header{ID: hdr.ID, Response: true, RecursionDesired: true, RecursionAvailable: true},
 			Questions: []dnsmessage.Question{q},
-			Answers:   []dnsmessage.Resource{aRecord(q.Name.String(), realAddress)},
+			Answers:   answers,
 		}
 		raw, err := msg.Pack()
 		if err != nil {
@@ -376,11 +493,10 @@ func TestRelayAnswersWithFakeAddresses(t *testing.T) {
 	udpUpstream := newFakeResolver(t, respond)
 	tcpUpstream, _ := newTCPResolver(t, respond)
 
-	tests := []struct {
+	transports := []struct {
 		name     string
 		upstream string
-		// ask sends query to the relay and returns its answer.
-		ask func(t *testing.T, udpAddr, tcpAddr net.Addr, query []byte) []byte
+		ask      func(t *testing.T, udpAddr, tcpAddr net.Addr, query []byte) []byte
 	}{
 		{
 			name:     "UDP",
@@ -417,23 +533,162 @@ func TestRelayAnswersWithFakeAddresses(t *testing.T) {
 			},
 		},
 	}
-	for _, tc := range tests {
+
+	policy := staticPolicy{policy: &ateletpb.EgressPolicy{Rules: []*ateletpb.EgressRule{
+		{Http: &ateletpb.EgressDestinations{Hostnames: []string{"http.example.com"}}},
+		{Https: &ateletpb.EgressDestinations{Hostnames: []string{"https.example.com", "github.com"}, Ports: &ateletpb.EgressPorts{Numbers: []int32{443}}}},
+		{TlsPassthrough: &ateletpb.EgressDestinations{Hostnames: []string{"tls.example.com"}}},
+		{Tcp: &ateletpb.EgressDestinations{Hostnames: []string{"db.example.com"}, Ports: &ateletpb.EgressPorts{Numbers: []int32{5432}}}},
+		{Tcp: &ateletpb.EgressDestinations{Hostnames: []string{"github.com"}, Ports: &ateletpb.EgressPorts{Numbers: []int32{22}}}},
+	}}}
+
+	wantReal := netip.AddrFrom4(realAddress)
+	wantReal6 := netip.AddrFrom16(realAddress6)
+
+	for _, tc := range transports {
 		t.Run(tc.name, func(t *testing.T) {
 			relay, err := NewRelayForUpstreams([]string{tc.upstream})
 			if err != nil {
 				t.Fatal(err)
 			}
 			fakeIPs := fakeip.New(slog.Default())
-			_, udpAddr, tcpAddr := serveLoopbackWithFakeIPs(t, relay, withPolicy, fakeIPs)
+			_, udpAddr, tcpAddr := serveLoopbackWithFakeIPs(t, relay, policy, fakeIPs)
 
-			query, q := dnsQueryForName(t, 0x2222, "db.example.com.")
-			addr := fakeAnswer(t, tc.ask(t, udpAddr, tcpAddr, query), 0x2222, q)
-			if !fakeip.Contains(addr) {
-				t.Errorf("answer address %s is not a fake address", addr)
+			// tcp-matched names resolve to fake IPv4 and IPv6 addresses.
+			for _, name := range []string{"db.example.com", "github.com"} {
+				for _, qtype := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+					query, q := dnsQueryForType(t, 0x2222, name+".", qtype)
+					addr := fakeAnswer(t, tc.ask(t, udpAddr, tcpAddr, query), 0x2222, q)
+					if !fakeip.Contains(addr) {
+						t.Errorf("%s (%v) resolved to %s, want a fake address", name, qtype, addr)
+					}
+					if gotName, ok := fakeIPs.Name(addr); !ok || gotName != name {
+						t.Errorf("fake address %s belongs to %q, %v, want %q", addr, gotName, ok, name)
+					}
+				}
 			}
-			if name, ok := fakeIPs.Name(addr); !ok || name != "db.example.com" {
-				t.Errorf("the answer's address %s belongs to %q, %v, want db.example.com", addr, name, ok)
+
+			// Non-tcp allowed names keep their real IPv4 and IPv6 addresses.
+			for _, name := range []string{"http.example.com", "https.example.com", "tls.example.com"} {
+				query, _ := dnsQueryForType(t, 0x2223, name+".", dnsmessage.TypeA)
+				if addr := singleAddress(t, tc.ask(t, udpAddr, tcpAddr, query), 0x2223, dnsmessage.TypeA); addr != wantReal {
+					t.Errorf("%s (A) resolved to %s, want real address %s", name, addr, wantReal)
+				}
+				query6, _ := dnsQueryForType(t, 0x2225, name+".", dnsmessage.TypeAAAA)
+				if addr6 := singleAddress(t, tc.ask(t, udpAddr, tcpAddr, query6), 0x2225, dnsmessage.TypeAAAA); addr6 != wantReal6 {
+					t.Errorf("%s (AAAA) resolved to %s, want real address %s", name, addr6, wantReal6)
+				}
 			}
+
+			// Gate off (nil table): tcp names still resolve, to their real addresses.
+			_, offUDP, offTCP := serveLoopbackWithFakeIPs(t, relay, policy, nil)
+			query, _ := dnsQueryForType(t, 0x2224, "db.example.com.", dnsmessage.TypeA)
+			if addr := singleAddress(t, tc.ask(t, offUDP, offTCP, query), 0x2224, dnsmessage.TypeA); addr != wantReal {
+				t.Errorf("gate off: db.example.com (A) resolved to %s, want real address %s", addr, wantReal)
+			}
+			query6, _ := dnsQueryForType(t, 0x2226, "db.example.com.", dnsmessage.TypeAAAA)
+			if addr6 := singleAddress(t, tc.ask(t, offUDP, offTCP, query6), 0x2226, dnsmessage.TypeAAAA); addr6 != wantReal6 {
+				t.Errorf("gate off: db.example.com (AAAA) resolved to %s, want real address %s", addr6, wantReal6)
+			}
+		})
+	}
+}
+
+func TestRelayOptionCPolicyChanges(t *testing.T) {
+	respond := func(query []byte) []byte {
+		var p dnsmessage.Parser
+		hdr, err := p.Start(query)
+		if err != nil {
+			return nil
+		}
+		q, err := p.Question()
+		if err != nil {
+			return nil
+		}
+		msg := dnsmessage.Message{
+			Header:    dnsmessage.Header{ID: hdr.ID, Response: true, RecursionDesired: true, RecursionAvailable: true},
+			Questions: []dnsmessage.Question{q},
+			Answers:   []dnsmessage.Resource{aRecord(q.Name.String(), realAddress)},
+		}
+		raw, err := msg.Pack()
+		if err != nil {
+			return nil
+		}
+		return raw
+	}
+	wantReal := netip.AddrFrom4(realAddress)
+
+	for _, tc := range []struct {
+		name     string
+		upstream func(*testing.T) string
+		ask      func(*testing.T, net.Addr, net.Addr, []byte) []byte
+	}{
+		{
+			name:     "UDP",
+			upstream: func(t *testing.T) string { return newFakeResolver(t, respond) },
+			ask: func(t *testing.T, udpAddr, _ net.Addr, query []byte) []byte {
+				conn := dialRelay(t, "udp", udpAddr)
+				return askUDP(t, conn, query)
+			},
+		},
+		{
+			name: "TCP",
+			upstream: func(t *testing.T) string {
+				addr, _ := newTCPResolver(t, respond)
+				return addr
+			},
+			ask: func(t *testing.T, _, tcpAddr net.Addr, query []byte) []byte {
+				conn := dialRelay(t, "tcp", tcpAddr)
+				return askTCP(t, conn, query)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			relay, err := NewRelayForUpstreams([]string{tc.upstream(t)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var policy switchablePolicy
+			fakeIPs := fakeip.New(slog.Default())
+			_, udpAddr, tcpAddr := serveLoopbackWithFakeIPs(t, relay, &policy, fakeIPs)
+
+			policy.policy.Store(&ateletpb.EgressPolicy{Rules: []*ateletpb.EgressRule{
+				{Http: &ateletpb.EgressDestinations{Hostnames: []string{"app.example.com"}}},
+			}})
+			q1, _ := dnsQueryForName(t, 1, "app.example.com.")
+			if addr := singleAddress(t, tc.ask(t, udpAddr, tcpAddr, q1), 1, dnsmessage.TypeA); addr != wantReal {
+				t.Fatalf("http only: got %s, want real %s", addr, wantReal)
+			}
+
+			policy.policy.Store(&ateletpb.EgressPolicy{Rules: []*ateletpb.EgressRule{
+				{Http: &ateletpb.EgressDestinations{Hostnames: []string{"app.example.com"}}},
+				{Tcp: &ateletpb.EgressDestinations{Hostnames: []string{"app.example.com"}}},
+			}})
+			q2, q := dnsQueryForName(t, 2, "app.example.com.")
+			fakeAddr := fakeAnswer(t, tc.ask(t, udpAddr, tcpAddr, q2), 2, q)
+			if !fakeip.Contains(fakeAddr) {
+				t.Fatalf("with tcp rule: got %s, want fake address", fakeAddr)
+			}
+
+			policy.policy.Store(&ateletpb.EgressPolicy{Rules: []*ateletpb.EgressRule{
+				{Http: &ateletpb.EgressDestinations{Hostnames: []string{"app.example.com"}}},
+			}})
+			q3, _ := dnsQueryForName(t, 3, "app.example.com.")
+			if addr := singleAddress(t, tc.ask(t, udpAddr, tcpAddr, q3), 3, dnsmessage.TypeA); addr != wantReal {
+				t.Fatalf("after removing tcp rule: got %s, want real %s", addr, wantReal)
+			}
+
+			policy.policy.Store(&ateletpb.EgressPolicy{Rules: []*ateletpb.EgressRule{
+				{Tcp: &ateletpb.EgressDestinations{Hostnames: []string{"app.example.com"}}},
+			}})
+			q4, q := dnsQueryForName(t, 4, "app.example.com.")
+			if again := fakeAnswer(t, tc.ask(t, udpAddr, tcpAddr, q4), 4, q); again != fakeAddr {
+				t.Fatalf("after re-adding tcp rule: got %s, want %s", again, fakeAddr)
+			}
+
+			policy.policy.Store(nil)
+			q5, q := dnsQueryForName(t, 5, "app.example.com.")
+			checkAnswerForQuestion(t, tc.ask(t, udpAddr, tcpAddr, q5), 5, q, dnsmessage.RCodeNameError)
 		})
 	}
 }

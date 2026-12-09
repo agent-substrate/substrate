@@ -40,16 +40,19 @@ import (
 // the port they connect to. No rule type reads either from the connection.
 const (
 	correlationName = "db.example.com"
+	httpOnlyName    = "api.example.com"
 	correlationPort = 5432
 )
 
-// allowAllDNS is an egress policy that lets an actor look up every name.
-type allowAllDNS struct{}
+// correlationPolicy allows correlationName under a tcp rule and httpOnlyName
+// under an http rule.
+type correlationPolicy struct{}
 
-func (allowAllDNS) EgressPolicy(context.Context) (*ateletpb.EgressPolicy, error) {
-	return &ateletpb.EgressPolicy{Rules: []*ateletpb.EgressRule{{
-		Http: &ateletpb.EgressDestinations{Hostnames: []string{"*"}},
-	}}}, nil
+func (correlationPolicy) EgressPolicy(context.Context) (*ateletpb.EgressPolicy, error) {
+	return &ateletpb.EgressPolicy{Rules: []*ateletpb.EgressRule{
+		{Tcp: &ateletpb.EgressDestinations{Hostnames: []string{correlationName}}},
+		{Http: &ateletpb.EgressDestinations{Hostnames: []string{httpOnlyName}}},
+	}}, nil
 }
 
 // recordingGateway stands in for the egress gateway: it records the
@@ -96,10 +99,16 @@ func serveUpstreamDNS(t *testing.T) string {
 				Header:    dnsmessage.Header{ID: query.ID, Response: true, RecursionDesired: true, RecursionAvailable: true},
 				Questions: query.Questions,
 			}
-			if q.Type == dnsmessage.TypeA {
+			switch q.Type {
+			case dnsmessage.TypeA:
 				answer.Answers = []dnsmessage.Resource{{
 					Header: dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET, TTL: 300},
 					Body:   &dnsmessage.AResource{A: [4]byte{93, 184, 216, 34}},
+				}}
+			case dnsmessage.TypeAAAA:
+				answer.Answers = []dnsmessage.Resource{{
+					Header: dnsmessage.ResourceHeader{Name: q.Name, Type: dnsmessage.TypeAAAA, Class: dnsmessage.ClassINET, TTL: 300},
+					Body:   &dnsmessage.AAAAResource{AAAA: [16]byte{0x20, 0x01, 0x0d, 0xb8, 15: 1}},
 				}}
 			}
 			packed, err := answer.Pack()
@@ -122,11 +131,11 @@ type correlatedActor struct {
 
 // hostCorrelatedActor serves an actor's network with table as its fake
 // addresses, the way a worker hosts an actor.
-func hostCorrelatedActor(t *testing.T, uid string, proxy *egress.Proxy, relay *dns.Relay, table *fakeip.Table) *correlatedActor {
+func hostCorrelatedActor(t *testing.T, uid string, families IPFamilies, proxy *egress.Proxy, relay *dns.Relay, table *fakeip.Table) *correlatedActor {
 	t.Helper()
 	ctx := context.Background()
 	session, err := ServeSandbox(ctx, SandboxNetworkConfig{
-		ActorUID: uid, Veth: true, EgressPort: testEgressPort, DNSPolicy: allowAllDNS{}, FakeIPs: table,
+		ActorUID: uid, Families: families, Veth: true, EgressPort: testEgressPort, DNSPolicy: correlationPolicy{}, FakeIPs: table,
 	}, proxy, relay)
 	if err != nil {
 		t.Fatalf("ServeSandbox: %v", err)
@@ -156,8 +165,8 @@ func (a *correlatedActor) unhost(t *testing.T, proxy *egress.Proxy) {
 	a.session = nil
 }
 
-// lookup resolves name from inside the actor, through the sandbox's DNS.
-func (a *correlatedActor) lookup(t *testing.T, name string) netip.Addr {
+// lookup resolves name for qtype (A or AAAA) from inside the actor.
+func (a *correlatedActor) lookup(t *testing.T, name string, qtype dnsmessage.Type) netip.Addr {
 	t.Helper()
 	var conn net.Conn
 	if err := netns.Do(context.Background(), a.session.Network.RuntimeNetNS, func(context.Context) error {
@@ -171,7 +180,7 @@ func (a *correlatedActor) lookup(t *testing.T, name string) netip.Addr {
 
 	query := dnsmessage.Message{
 		Header:    dnsmessage.Header{ID: 7, RecursionDesired: true},
-		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(name + "."), Type: dnsmessage.TypeA, Class: dnsmessage.ClassINET}},
+		Questions: []dnsmessage.Question{{Name: dnsmessage.MustNewName(name + "."), Type: qtype, Class: dnsmessage.ClassINET}},
 	}
 	packed, err := query.Pack()
 	if err != nil {
@@ -193,7 +202,14 @@ func (a *correlatedActor) lookup(t *testing.T, name string) netip.Addr {
 		t.Fatalf("parsing the answer for %s: %v", name, err)
 	}
 	if answer.RCode != dnsmessage.RCodeSuccess || len(answer.Answers) != 1 {
-		t.Fatalf("answer for %s has rcode %v and %d records, want one A record", name, answer.RCode, len(answer.Answers))
+		t.Fatalf("answer for %s has rcode %v and %d records, want one record", name, answer.RCode, len(answer.Answers))
+	}
+	if qtype == dnsmessage.TypeAAAA {
+		a6, ok := answer.Answers[0].Body.(*dnsmessage.AAAAResource)
+		if !ok {
+			t.Fatalf("answer for %s holds a %T, want an AAAA record", name, answer.Answers[0].Body)
+		}
+		return netip.AddrFrom16(a6.AAAA)
 	}
 	a4, ok := answer.Answers[0].Body.(*dnsmessage.AResource)
 	if !ok {
@@ -243,23 +259,41 @@ func TestActorConnectionIsTunneledByName(t *testing.T) {
 	named := net.JoinHostPort(correlationName, strconv.Itoa(correlationPort))
 
 	table := fakeip.New(slog.Default())
-	actor := hostCorrelatedActor(t, "correlated-a", proxy, relay, table)
-	fake := actor.lookup(t, correlationName)
-	if !fakeip.Contains(fake) {
-		t.Fatalf("%s resolved to %s, want a fake address", correlationName, fake)
+	actor := hostCorrelatedActor(t, "correlated-a", IPv4|IPv6, proxy, relay, table)
+	fake := actor.lookup(t, correlationName, dnsmessage.TypeA)
+	if !fakeip.Contains(fake) || !fake.Is4() {
+		t.Fatalf("%s (A) resolved to %s, want a fake IPv4 address", correlationName, fake)
 	}
 	if got := actor.connect(t, fake); got != named {
 		t.Fatalf("the connection to %s was tunneled to %q, want %q", fake, got, named)
 	}
+	fake6 := actor.lookup(t, correlationName, dnsmessage.TypeAAAA)
+	if !fakeip.Contains(fake6) || !fake6.Is6() {
+		t.Fatalf("%s (AAAA) resolved to %s, want a fake IPv6 address", correlationName, fake6)
+	}
+	if got := actor.connect(t, fake6); got != named {
+		t.Fatalf("the IPv6 connection to %s was tunneled to %q, want %q", fake6, got, named)
+	}
+	// A name with only an http rule keeps its real addresses and tunnels by IP.
+	for _, qtype := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
+		realAddr := actor.lookup(t, httpOnlyName, qtype)
+		if fakeip.Contains(realAddr) {
+			t.Fatalf("%s (%v) resolved to fake address %s without a tcp rule", httpOnlyName, qtype, realAddr)
+		}
+		wantReal := netip.AddrPortFrom(realAddr, correlationPort).String()
+		if got := actor.connect(t, realAddr); got != wantReal {
+			t.Fatalf("the connection to %s was tunneled to %q, want %q", realAddr, got, wantReal)
+		}
+	}
 
 	// Another actor on the worker has its own table: the first actor's
 	// address is nothing to it, and its own lookups do not depend on it.
-	other := hostCorrelatedActor(t, "correlated-b", proxy, relay, fakeip.New(slog.Default()))
+	other := hostCorrelatedActor(t, "correlated-b", IPv4|IPv6, proxy, relay, fakeip.New(slog.Default()))
 	literal := netip.AddrPortFrom(fake, correlationPort).String()
 	if got := other.connect(t, fake); got != literal {
 		t.Fatalf("another actor's connection to %s was tunneled to %q, want %q", fake, got, literal)
 	}
-	otherFake := other.lookup(t, correlationName)
+	otherFake := other.lookup(t, correlationName, dnsmessage.TypeA)
 	if got := other.connect(t, otherFake); got != named {
 		t.Fatalf("another actor's connection to %s was tunneled to %q, want %q", otherFake, got, named)
 	}
@@ -275,13 +309,19 @@ func TestActorConnectionIsTunneledByName(t *testing.T) {
 	if err != nil {
 		t.Fatalf("loading the table: %v", err)
 	}
-	actor = hostCorrelatedActor(t, "correlated-a", proxy, relay, restored)
+	actor = hostCorrelatedActor(t, "correlated-a", IPv4|IPv6, proxy, relay, restored)
 
-	// The actor connects to the address it kept, without looking it up again.
+	// The actor connects to the addresses it kept, without looking them up again.
 	if got := actor.connect(t, fake); got != named {
 		t.Fatalf("after a restore, the connection to %s was tunneled to %q, want %q", fake, got, named)
 	}
-	if again := actor.lookup(t, correlationName); again != fake {
-		t.Fatalf("after a restore, %s resolved to %s, want %s as before", correlationName, again, fake)
+	if got := actor.connect(t, fake6); got != named {
+		t.Fatalf("after a restore, the IPv6 connection to %s was tunneled to %q, want %q", fake6, got, named)
+	}
+	if again := actor.lookup(t, correlationName, dnsmessage.TypeA); again != fake {
+		t.Fatalf("after a restore, %s (A) resolved to %s, want %s as before", correlationName, again, fake)
+	}
+	if again6 := actor.lookup(t, correlationName, dnsmessage.TypeAAAA); again6 != fake6 {
+		t.Fatalf("after a restore, %s (AAAA) resolved to %s, want %s as before", correlationName, again6, fake6)
 	}
 }

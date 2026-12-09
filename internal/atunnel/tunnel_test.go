@@ -36,6 +36,7 @@ import (
 
 	"github.com/spf13/pflag"
 	"go.ate.dev/substrate/internal/egresspolicy"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/substratex509"
@@ -297,6 +298,27 @@ func TestStart(t *testing.T) {
 			t.Fatalf("nothing is serving %s: %v", address, err)
 		}
 		conn.Close()
+	}
+}
+
+func TestStartDNSCorrelationGate(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	off, err := Start(ctx, testConfig(t), "http://169.254.17.2:80", noop.Meter{}, preview.NewForTest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.NewFakeIPs(testActor) != nil {
+		t.Errorf("NewFakeIPs returned a table with %s disabled", preview.GateDNSCorrelationInWorker)
+	}
+
+	on, err := Start(ctx, testConfig(t), "http://169.254.17.2:80", noop.Meter{}, preview.NewForTest(t, string(preview.GateDNSCorrelationInWorker)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if on.NewFakeIPs(testActor) == nil {
+		t.Errorf("NewFakeIPs returned nil with %s enabled", preview.GateDNSCorrelationInWorker)
 	}
 }
 

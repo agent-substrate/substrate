@@ -28,6 +28,11 @@ func TestContains(t *testing.T) {
 		{"198.18.0.1", true},
 		{"198.19.255.255", true},
 		{"::ffff:198.18.0.1", true},
+		{"2001:2::", true},
+		{"2001:2::1", true},
+		{"2001:2::1:ffff", true},
+		{"2001:2::2:0", false},
+		{"2001:2::1%eth0", false},
 		{"198.17.255.255", false},
 		{"198.20.0.0", false},
 		{"169.254.17.1", false},
@@ -50,12 +55,13 @@ func TestAddressAtAndIndexOf(t *testing.T) {
 	tests := []struct {
 		index uint32
 		addr  string
+		addr6 string
 	}{
-		{0, "198.18.0.0"},
-		{1, "198.18.0.1"},
-		{256, "198.18.1.0"},
-		{1 << 16, "198.19.0.0"},
-		{poolSize - 1, "198.19.255.255"},
+		{0, "198.18.0.0", "2001:2::"},
+		{1, "198.18.0.1", "2001:2::1"},
+		{256, "198.18.1.0", "2001:2::100"},
+		{1 << 16, "198.19.0.0", "2001:2::1:0"},
+		{poolSize - 1, "198.19.255.255", "2001:2::1:ffff"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.addr, func(t *testing.T) {
@@ -63,8 +69,15 @@ func TestAddressAtAndIndexOf(t *testing.T) {
 			if got := addressAt(tc.index); got != addr {
 				t.Errorf("addressAt(%d) = %s, want %s", tc.index, got, addr)
 			}
-			if got := indexOf(addr); got != tc.index {
-				t.Errorf("indexOf(%s) = %d, want %d", addr, got, tc.index)
+			if got, ok := indexOf(addr); !ok || got != tc.index {
+				t.Errorf("indexOf(%s) = %d, %v; want %d, true", addr, got, ok, tc.index)
+			}
+			addr6 := netip.MustParseAddr(tc.addr6)
+			if got := address6At(tc.index); got != addr6 {
+				t.Errorf("address6At(%d) = %s, want %s", tc.index, got, addr6)
+			}
+			if got, ok := indexOf(addr6); !ok || got != tc.index {
+				t.Errorf("indexOf(%s) = %d, %v; want %d, true", addr6, got, ok, tc.index)
 			}
 		})
 	}
@@ -76,6 +89,12 @@ func TestPoolSizeMatchesPrefix(t *testing.T) {
 	}
 	if last := addressAt(poolSize - 1); !pool.Contains(last) || pool.Contains(last.Next()) {
 		t.Fatalf("the pool's last address is %s, which is not the end of %s", last, pool)
+	}
+	if want := uint32(1) << (128 - pool6.Bits()); poolSize != want {
+		t.Fatalf("poolSize = %d, want %d for %s", poolSize, want, pool6)
+	}
+	if last6 := address6At(poolSize - 1); !pool6.Contains(last6) || pool6.Contains(last6.Next()) {
+		t.Fatalf("the IPv6 pool's last address is %s, which is not the end of %s", last6, pool6)
 	}
 }
 

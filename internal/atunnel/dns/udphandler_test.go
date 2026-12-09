@@ -47,7 +47,7 @@ func startTestUDPHandler(t *testing.T, upstreams []string, configure func(*udpHa
 		return net.ListenPacket(network, "127.0.0.1:0")
 	})
 	pending := newPendingRequests(lim, pool)
-	dnsH := newDNSHandler(pending, lim, nil, nil, nil)
+	dnsH := newDNSHandler(pending, lim, nil, nil, nil, nil)
 	h := newUDPHandler(ingress, pool, udpAddrs, dnsH, pending)
 	if configure != nil {
 		configure(h, dnsH)

@@ -27,7 +27,7 @@ import (
 )
 
 // Serve serves UDP and TCP DNS in the sandbox's local gateway namespace. With
-// fakeIPs, A queries are answered with the name's fake address.
+// fakeIPs, A and AAAA queries for names matched by a tcp rule get a fake address.
 func (r *Relay) Serve(ctx context.Context, ns netns.Handle, policy PolicySource, fakeIPs *fakeip.Table) (*Server, error) {
 	// Bind the wildcard because the microVM tap's gateway address is added later.
 	address := net.JoinHostPort("0.0.0.0", strconv.Itoa(dnsPort))

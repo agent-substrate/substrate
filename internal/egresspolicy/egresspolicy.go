@@ -80,6 +80,7 @@ const (
 	protocolHTTP protocol = iota + 1
 	protocolHTTPS
 	protocolTLSPassthrough
+	protocolTCP
 )
 
 type compiledRule struct {
@@ -128,12 +129,20 @@ func Compile(policy *ateapi.EgressPolicy) (*Policy, []error) {
 			cr.protocol = protocolTLSPassthrough
 			member = "tls_passthrough"
 			raw, ports = rule.GetTlsPassthrough().GetHostnames(), rule.GetTlsPassthrough().GetPorts()
+		case rule.GetTcp() != nil:
+			cr.protocol = protocolTCP
+			member = "tcp"
+			raw, ports = rule.GetTcp().GetHostnames(), rule.GetTcp().GetPorts()
 		default:
 			compiled.rules = append(compiled.rules, cr)
 			continue
 		}
+		parse := ParseHostnamePattern
+		if cr.protocol == protocolTCP {
+			parse = ParseTCPHostname
+		}
 		for _, entry := range raw {
-			pattern, err := ParseHostnamePattern(entry)
+			pattern, err := parse(entry)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("rules[%d].%s.hostnames: %w", i, member, err))
 				continue
@@ -232,7 +241,7 @@ func (p *Policy) SNIRules(port uint16) []SNIRule {
 // EvaluateRequest decides one request the gateway can read, on the name or
 // address in its authority and the port the actor dialed. decrypted selects
 // the https rules, for a request the gateway terminated TLS for; otherwise
-// the http rules apply. A tls_passthrough rule never decides a request.
+// the http rules apply. A tls_passthrough or tcp rule never decides a request.
 func (p *Policy) EvaluateRequest(dest Destination, decrypted bool) Decision {
 	want := protocolHTTP
 	if decrypted {
@@ -325,6 +334,19 @@ func ParseHostnamePattern(raw string) (HostnamePattern, error) {
 	pattern := HostnamePattern{name: name, wildcard: wildcard}
 	if wildcard {
 		pattern.dotSuffix = "." + name
+	}
+	return pattern, nil
+}
+
+// ParseTCPHostname parses a tcp rule's hostname: an exact name, as
+// ParseHostnamePattern accepts it, without wildcards.
+func ParseTCPHostname(raw string) (HostnamePattern, error) {
+	pattern, err := ParseHostnamePattern(raw)
+	if err != nil {
+		return HostnamePattern{}, err
+	}
+	if pattern.rank() != rankExact {
+		return HostnamePattern{}, fmt.Errorf("%q is a wildcard; tcp rules take exact names only", raw)
 	}
 	return pattern, nil
 }

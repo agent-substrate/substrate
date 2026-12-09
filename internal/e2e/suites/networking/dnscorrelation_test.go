@@ -59,6 +59,9 @@ func TestActorDNSCorrelation(t *testing.T) {
 	origin := egressHTTPTarget()
 	target := e2e.DeployServerPod(t, ctx, origin)
 	name := fmt.Sprintf("%s.%s.svc.cluster.local", origin.Name, target.Namespace)
+	// A distinct cluster name with only an http rule, so search-list expansion
+	// cannot match the tcp rule for name.
+	const httpOnlyName = "kubernetes.default.svc.cluster.local"
 	originURL := "http://" + name + "/healthz"
 	authority := net.JoinHostPort(name, "80")
 
@@ -77,7 +80,12 @@ func TestActorDNSCorrelation(t *testing.T) {
 		_, _ = clients.SubstrateAPI.DeleteActor(context.Background(), &ateapi.DeleteActorRequest{Actor: ref})
 	})
 	// Before the resume, so the actor's first lookup already finds the policy.
-	e2e.EnsureEgressPolicy(t, ctx, clients, ref, e2e.EgressAllowHTTP(name))
+	// The tcp rule is on port 22 to avoid tying with http on port 80 while still
+	// triggering a fake address for name on every port.
+	e2e.EnsureEgressPolicy(t, ctx, clients, ref,
+		e2e.EgressAllowHTTP(name, httpOnlyName),
+		e2e.EgressAllowTCP([]int32{22}, name),
+	)
 	if _, err := e2e.ResumeActorAwaitCapacity(t, ctx, clients, &ateapi.ResumeActorRequest{Actor: ref}); err != nil {
 		t.Fatalf("ResumeActor: %v", err)
 	}
@@ -114,6 +122,10 @@ func TestActorDNSCorrelation(t *testing.T) {
 	fake := lookupFromProbe(t, ctx, router, actorRef, name)
 	if !fakeAddresses.Contains(fake) {
 		t.Fatalf("%s resolved to %s inside the actor, want an address in %s", name, fake, fakeAddresses)
+	}
+	realAddr := lookupFromProbe(t, ctx, router, actorRef, httpOnlyName)
+	if fakeAddresses.Contains(realAddr) {
+		t.Fatalf("%s resolved to fake address %s without a tcp rule, want its real address", httpOnlyName, realAddr)
 	}
 	if status := fetchFromProbe(t, ctx, router, actorRef, originURL, ""); status != "200" {
 		t.Fatalf("fetch of %s returned status %q, want 200", originURL, status)

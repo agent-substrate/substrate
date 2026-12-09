@@ -46,9 +46,9 @@ Adds IPv6 to actor networks on workers whose Pods have an IPv6 address (required
 
 ### `DnsCorrelationInWorker`
 
-Answers actor DNS lookups with fake addresses so connections are tunneled to the egress gateway by name.
+Enables `tcp` egress rules, and answers actor DNS lookups for their names with fake addresses so connections are tunneled to the egress gateway by name.
 
-- Enable: `--preview=DnsCorrelationInWorker` on the server (no client opt-in required).
+- Enable: `--preview=DnsCorrelationInWorker` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
 - Version: introduced in v1.1 (off by default).
 - Docs: [DNS Correlation](../guides/dns-correlation.md)
 

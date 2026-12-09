@@ -28,9 +28,14 @@ import (
 func TestSaveAndLoad(t *testing.T) {
 	saved := newTable(slog.Default(), capacity, 1000, poolSize)
 	addresses := map[string]netip.Addr{}
-	for _, name := range []string{"a.example.com", "b.example.com", "c.example.com"} {
+	addresses6 := map[string]netip.Addr{}
+	for _, name := range []string{"a.example.com", "b.example.com"} {
 		addresses[name] = mustAddress(t, saved, name)
+		addresses6[name] = mustAddress6(t, saved, name)
 	}
+	// Allocate c.example.com via IPv6 only to confirm both families survive restore.
+	addresses6["c.example.com"] = mustAddress6(t, saved, "c.example.com")
+	addresses["c.example.com"] = mustAddress(t, saved, "c.example.com")
 
 	dir := t.TempDir()
 	file, err := saved.Save(dir)
@@ -48,11 +53,17 @@ func TestSaveAndLoad(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load: %v", err)
 	}
-	// Checked through Address, which would hand out a new address for a name
-	// the loaded table did not know.
+	// Checked through Address/Address6, which would hand out a new address for a
+	// name the loaded table did not know.
 	for name, want := range addresses {
 		if got := mustAddress(t, loaded, name); got != want {
 			t.Errorf("address of %s after Load = %s, want %s", name, got, want)
+		}
+		if got6, want6 := mustAddress6(t, loaded, name), addresses6[name]; got6 != want6 {
+			t.Errorf("IPv6 address of %s after Load = %s, want %s", name, got6, want6)
+		}
+		if gotName, ok := loaded.Name(addresses6[name]); !ok || gotName != name {
+			t.Errorf("Name(%s) after Load = %q, %v, want %q", addresses6[name], gotName, ok, name)
 		}
 	}
 	// A new name gets the same address in both, so the loaded table cannot
@@ -190,7 +201,7 @@ func TestLoadKeepsMostRecentNamesOverCapacity(t *testing.T) {
 		}
 	}
 	dir := t.TempDir()
-	writeSavedTable(t, dir, savedTable{Version: fileVersion, Pool: pool, Next: next, Left: poolSize - next, Names: names})
+	writeSavedTable(t, dir, savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Next: next, Left: poolSize - next, Names: names})
 
 	table, err := Load(dir, slog.Default())
 	if err != nil {
@@ -209,7 +220,7 @@ func TestLoadKeepsMostRecentNamesOverCapacity(t *testing.T) {
 
 func TestLoadIgnoresUnknownFields(t *testing.T) {
 	dir := t.TempDir()
-	content := `{"version":1,"pool":"198.18.0.0/15","next":7,"left":100,"added_later":true,"names":[{"name":"a.example.com","address":"198.18.0.5","added_later":1}]}`
+	content := `{"version":1,"pool":"198.18.0.0/15","pool6":"2001:2::/111","next":7,"left":100,"added_later":true,"names":[{"name":"a.example.com","address":"198.18.0.5","added_later":1}]}`
 	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -230,24 +241,27 @@ func TestLoadRejectsInvalidTable(t *testing.T) {
 		wantErr string
 	}{
 		{name: "not JSON", content: "{", wantErr: "decoding"},
-		{name: "no version", content: savedTable{Pool: pool, Names: []savedName{valid}}, wantErr: "version 0"},
-		{name: "version from a newer worker", content: savedTable{Version: fileVersion + 1, Pool: pool, Names: []savedName{valid}}, wantErr: "version 2"},
-		{name: "another address range", content: savedTable{Version: fileVersion, Pool: netip.MustParsePrefix("100.64.0.0/10"), Names: []savedName{valid}}, wantErr: "100.64.0.0/10"},
-		{name: "no address range", content: savedTable{Version: fileVersion, Names: []savedName{valid}}, wantErr: "uses addresses from"},
-		{name: "next position outside the pool", content: savedTable{Version: fileVersion, Pool: pool, Next: poolSize, Names: []savedName{valid}}, wantErr: "outside the pool"},
-		{name: "more positions left than the pool has", content: savedTable{Version: fileVersion, Pool: pool, Left: poolSize + 1, Names: []savedName{valid}}, wantErr: "outside the pool"},
-		{name: "address the table has not given out yet", content: savedTable{Version: fileVersion, Pool: pool, Next: 3, Left: 10, Names: []savedName{valid}}, wantErr: "not given out yet"},
-		{name: "address outside the range", content: savedTable{Version: fileVersion, Pool: pool, Names: []savedName{{Name: "a.example.com", Address: netip.MustParseAddr("10.0.0.1")}}}, wantErr: "not a fake address"},
-		{name: "address a table never hands out", content: savedTable{Version: fileVersion, Pool: pool, Names: []savedName{{Name: "a.example.com", Address: netip.MustParseAddr("198.18.1.0")}}}, wantErr: "not a fake address"},
-		{name: "missing address", content: savedTable{Version: fileVersion, Pool: pool, Names: []savedName{{Name: "a.example.com"}}}, wantErr: "not a fake address"},
-		{name: "name with a line break", content: savedTable{Version: fileVersion, Pool: pool, Names: []savedName{{Name: "a.example.com\r\nHost: evil.example", Address: valid.Address}}}, wantErr: "not a hostname"},
-		{name: "name with a port", content: savedTable{Version: fileVersion, Pool: pool, Names: []savedName{{Name: "a.example.com:22", Address: valid.Address}}}, wantErr: "not a hostname"},
-		{name: "name in upper case", content: savedTable{Version: fileVersion, Pool: pool, Names: []savedName{{Name: "A.example.com", Address: valid.Address}}}, wantErr: "not a hostname"},
-		{name: "name with a trailing dot", content: savedTable{Version: fileVersion, Pool: pool, Names: []savedName{{Name: "a.example.com.", Address: valid.Address}}}, wantErr: "not a hostname"},
-		{name: "IP address as a name", content: savedTable{Version: fileVersion, Pool: pool, Names: []savedName{{Name: "169.254.169.254", Address: valid.Address}}}, wantErr: "not a hostname"},
-		{name: "empty name", content: savedTable{Version: fileVersion, Pool: pool, Names: []savedName{{Address: valid.Address}}}, wantErr: "not a hostname"},
-		{name: "name twice", content: savedTable{Version: fileVersion, Pool: pool, Names: []savedName{valid, {Name: valid.Name, Address: netip.MustParseAddr("198.18.0.6")}}}, wantErr: "twice"},
-		{name: "address twice", content: savedTable{Version: fileVersion, Pool: pool, Names: []savedName{valid, {Name: "b.example.com", Address: valid.Address}}}, wantErr: "twice"},
+		{name: "no version", content: savedTable{Pool: pool, Pool6: pool6, Names: []savedName{valid}}, wantErr: "version 0"},
+		{name: "version from a newer worker", content: savedTable{Version: fileVersion + 1, Pool: pool, Pool6: pool6, Names: []savedName{valid}}, wantErr: "version 2"},
+		{name: "another address range", content: savedTable{Version: fileVersion, Pool: netip.MustParsePrefix("100.64.0.0/10"), Pool6: pool6, Names: []savedName{valid}}, wantErr: "100.64.0.0/10"},
+		{name: "no address range", content: savedTable{Version: fileVersion, Pool6: pool6, Names: []savedName{valid}}, wantErr: "uses addresses from"},
+		{name: "another IPv6 address range", content: savedTable{Version: fileVersion, Pool: pool, Pool6: netip.MustParsePrefix("2001:db8::/111"), Names: []savedName{valid}}, wantErr: "2001:db8::/111"},
+		{name: "no IPv6 address range", content: savedTable{Version: fileVersion, Pool: pool, Names: []savedName{valid}}, wantErr: "uses IPv6 addresses from"},
+		{name: "next position outside the pool", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Next: poolSize, Names: []savedName{valid}}, wantErr: "outside the pool"},
+		{name: "more positions left than the pool has", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Left: poolSize + 1, Names: []savedName{valid}}, wantErr: "outside the pool"},
+		{name: "address the table has not given out yet", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Next: 3, Left: 10, Names: []savedName{valid}}, wantErr: "not given out yet"},
+		{name: "address outside the range", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Names: []savedName{{Name: "a.example.com", Address: netip.MustParseAddr("10.0.0.1")}}}, wantErr: "not a fake address"},
+		{name: "IPv6 address stored in entry", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Names: []savedName{{Name: "a.example.com", Address: netip.MustParseAddr("2001:2::5")}}}, wantErr: "not a fake address"},
+		{name: "address a table never hands out", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Names: []savedName{{Name: "a.example.com", Address: netip.MustParseAddr("198.18.1.0")}}}, wantErr: "not a fake address"},
+		{name: "missing address", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Names: []savedName{{Name: "a.example.com"}}}, wantErr: "not a fake address"},
+		{name: "name with a line break", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Names: []savedName{{Name: "a.example.com\r\nHost: evil.example", Address: valid.Address}}}, wantErr: "not a hostname"},
+		{name: "name with a port", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Names: []savedName{{Name: "a.example.com:22", Address: valid.Address}}}, wantErr: "not a hostname"},
+		{name: "name in upper case", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Names: []savedName{{Name: "A.example.com", Address: valid.Address}}}, wantErr: "not a hostname"},
+		{name: "name with a trailing dot", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Names: []savedName{{Name: "a.example.com.", Address: valid.Address}}}, wantErr: "not a hostname"},
+		{name: "IP address as a name", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Names: []savedName{{Name: "169.254.169.254", Address: valid.Address}}}, wantErr: "not a hostname"},
+		{name: "empty name", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Names: []savedName{{Address: valid.Address}}}, wantErr: "not a hostname"},
+		{name: "name twice", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Names: []savedName{valid, {Name: valid.Name, Address: netip.MustParseAddr("198.18.0.6")}}}, wantErr: "twice"},
+		{name: "address twice", content: savedTable{Version: fileVersion, Pool: pool, Pool6: pool6, Names: []savedName{valid, {Name: "b.example.com", Address: valid.Address}}}, wantErr: "twice"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

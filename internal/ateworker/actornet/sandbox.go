@@ -77,9 +77,8 @@ type SandboxNetworkConfig struct {
 	// against. Nil refuses every query.
 	DNSPolicy dns.PolicySource
 
-	// FakeIPs makes the actor's DNS answer with a fake address per name, and
-	// its egress tunnel a connection to one to that name. Nil answers with
-	// real addresses.
+	// FakeIPs assigns fake addresses to names matched by a tcp rule and tunnels
+	// connections to them by name. Nil answers every query with real addresses.
 	FakeIPs *fakeip.Table
 }
 

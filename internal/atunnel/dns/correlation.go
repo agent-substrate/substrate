@@ -29,38 +29,43 @@ import (
 // TTL makes a client that honors it pick up the new address soon after that.
 const fakeAddressTTL = 30
 
-// withFakeAddress returns what the actor gets for the upstream response raw,
-// whose header and question are hdr and q, with p positioned after q.
-//
-// An answer to an A query gets the queried name's fake address in place of the
-// real ones, so atunnel can tunnel a connection to it by name. Any other
-// response is returned as it is.
-//
-// There is no policy check here: the relay checked the query before forwarding
-// it, and the gateway checks the connection.
+// withFakeAddress replaces an upstream A or AAAA response with a fake address
+// when the name matches a tcp rule, so atunnel can tunnel connections by name.
 func (h *dnsHandler) withFakeAddress(raw []byte, hdr dnsmessage.Header, q dnsmessage.Question, p *dnsmessage.Parser) []byte {
-	if h.fakeIPs == nil || hdr.RCode != dnsmessage.RCodeSuccess || q.Class != dnsmessage.ClassINET || q.Type != dnsmessage.TypeA {
+	if h.fakeIPs == nil || h.useFake == nil || hdr.RCode != dnsmessage.RCodeSuccess || q.Class != dnsmessage.ClassINET {
 		return raw
 	}
-	tunneled, err := resolvesToTunneledAddress(p)
+	if q.Type != dnsmessage.TypeA && q.Type != dnsmessage.TypeAAAA {
+		return raw
+	}
 	name, isHostname := egresspolicy.NormalizeHostname(q.Name.String())
-	if err != nil || !tunneled || !isHostname {
+	if !isHostname || !h.useFake(name) {
 		return raw
 	}
-	addr, ok := h.fakeIPs.Address(name)
+	tunneled, err := resolvesToTunneledAddress(p, q.Type)
+	if err != nil || !tunneled {
+		return raw
+	}
+	var (
+		addr netip.Addr
+		ok   bool
+	)
+	if q.Type == dnsmessage.TypeAAAA {
+		addr, ok = h.fakeIPs.Address6(name)
+	} else {
+		addr, ok = h.fakeIPs.Address(name)
+	}
 	if !ok {
-		// No fake address left: answer as without DNS correlation. The actor's
-		// connections to the real addresses are tunneled by address.
+		// Connections to the real addresses are tunneled by address instead.
 		return raw
 	}
-	return protocol.AddressPacket(hdr, q, addr.As4(), fakeAddressTTL)
+	return protocol.AddressPacket(hdr, q, addr, fakeAddressTTL)
 }
 
 // resolvesToTunneledAddress reports whether the answers p is about to read
-// hold A records, all with addresses the actor's connections are tunneled
-// for. A connection to a loopback or link-local address never leaves the
-// sandbox, so a name that resolves to one has to keep resolving to it.
-func resolvesToTunneledAddress(p *dnsmessage.Parser) (bool, error) {
+// hold qtype records whose addresses are all tunneled. Loopback, link-local,
+// and unspecified addresses never leave the sandbox, so they keep real answers.
+func resolvesToTunneledAddress(p *dnsmessage.Parser, qtype dnsmessage.Type) (bool, error) {
 	if err := p.SkipAllQuestions(); err != nil {
 		return false, err
 	}
@@ -73,17 +78,29 @@ func resolvesToTunneledAddress(p *dnsmessage.Parser) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if answer.Type != dnsmessage.TypeA {
+		if answer.Type != qtype {
 			if err := p.SkipAnswer(); err != nil {
 				return false, err
 			}
 			continue
 		}
-		record, err := p.AResource()
-		if err != nil {
-			return false, err
+		var addr netip.Addr
+		switch qtype {
+		case dnsmessage.TypeA:
+			record, err := p.AResource()
+			if err != nil {
+				return false, err
+			}
+			addr = netip.AddrFrom4(record.A)
+		case dnsmessage.TypeAAAA:
+			record, err := p.AAAAResource()
+			if err != nil {
+				return false, err
+			}
+			// Unmap so IPv4-mapped loopback or link-local records are skipped too.
+			addr = netip.AddrFrom16(record.AAAA).Unmap()
 		}
-		if addr := netip.AddrFrom4(record.A); addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsUnspecified() {
+		if addr.IsLoopback() || addr.IsLinkLocalUnicast() || addr.IsUnspecified() {
 			return false, nil
 		}
 		found = true

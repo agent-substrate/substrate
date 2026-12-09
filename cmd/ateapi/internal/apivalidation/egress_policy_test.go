@@ -534,6 +534,9 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 	passthroughRule := func(ports *ateapi.Ports, patterns ...string) *ateapi.EgressRule {
 		return &ateapi.EgressRule{TlsPassthrough: &ateapi.TlsPassthroughRule{Hostnames: patterns, Ports: ports}}
 	}
+	tcpRule := func(ports *ateapi.Ports, names ...string) *ateapi.EgressRule {
+		return &ateapi.EgressRule{Tcp: &ateapi.TcpRule{Hostnames: names, Ports: ports}}
+	}
 	portNumbers := func(numbers ...int32) *ateapi.Ports { return &ateapi.Ports{Numbers: numbers} }
 	allPorts := func() *ateapi.Ports { return &ateapi.Ports{All: &ateapi.AllPorts{}} }
 	// tokenExchangeRule is an https rule for api.example.com that replaces h.
@@ -615,6 +618,107 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 		},
 		want: field.ErrorList{
 			field.Required(rule.Child("tls_passthrough", "ports"), ""),
+		},
+	}, {
+		name: "tcp rule",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tcpRule(portNumbers(22, 5432), "github.com", "db.example.com")
+		},
+	}, {
+		name: "tcp rule on every port",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tcpRule(allPorts(), "db.example.com")
+		},
+	}, {
+		name: "tcp rule without ports",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tcpRule(nil, "db.example.com")
+		},
+		want: field.ErrorList{
+			field.Required(rule.Child("tcp", "ports"), ""),
+		},
+	}, {
+		name: "tcp rule without names",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tcpRule(portNumbers(22))
+		},
+		want: field.ErrorList{
+			field.Required(rule.Child("tcp", "hostnames"), ""),
+		},
+	}, {
+		name: "tcp rule with an empty name",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tcpRule(portNumbers(22), "")
+		},
+		want: field.ErrorList{
+			field.Required(rule.Child("tcp", "hostnames").Index(0), ""),
+		},
+	}, {
+		name: "tcp rule with a repeated name",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tcpRule(portNumbers(22), "github.com", "github.com")
+		},
+		want: field.ErrorList{
+			field.Duplicate(rule.Child("tcp", "hostnames").Index(1), "github.com"),
+		},
+	}, {
+		name: "tcp rule with wildcards",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tcpRule(portNumbers(5432), "db.example.com", "*.example.com", "*")
+		},
+		want: field.ErrorList{
+			field.Invalid(rule.Child("tcp", "hostnames").Index(1), "*.example.com", ""),
+			field.Invalid(rule.Child("tcp", "hostnames").Index(2), "*", ""),
+		},
+	}, {
+		name: "tcp rule with invalid names",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules[0] = tcpRule(portNumbers(22), "10.0.0.1", "ssh://github.com", "GitHub.com", "github.com.")
+		},
+		want: field.ErrorList{
+			field.Invalid(rule.Child("tcp", "hostnames").Index(0), "10.0.0.1", ""),
+			field.Invalid(rule.Child("tcp", "hostnames").Index(1), "ssh://github.com", ""),
+			field.Invalid(rule.Child("tcp", "hostnames").Index(2), "GitHub.com", ""),
+			field.Invalid(rule.Child("tcp", "hostnames").Index(3), "github.com.", ""),
+		},
+	}, {
+		name: "tcp and https rules tie on a name and port",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules = append(p.Rules, httpsRule(nil, "api.example.com"), tcpRule(portNumbers(443), "api.example.com"))
+		},
+		want: field.ErrorList{
+			field.Invalid(rules.Index(2).Child("tcp", "hostnames").Index(0), "api.example.com", ""),
+		},
+	}, {
+		name: "tcp and tls passthrough rules tie on every port",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules = append(p.Rules, passthroughRule(allPorts(), "db.example.com"), tcpRule(allPorts(), "db.example.com"))
+		},
+		want: field.ErrorList{
+			field.Invalid(rules.Index(2).Child("tcp", "hostnames").Index(0), "db.example.com", ""),
+		},
+	}, {
+		name: "two tcp rules tie on a name and port",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules = append(p.Rules, tcpRule(portNumbers(22), "github.com"), tcpRule(portNumbers(22, 2222), "github.com"))
+		},
+		want: field.ErrorList{
+			field.Invalid(rules.Index(2).Child("tcp", "hostnames").Index(0), "github.com", ""),
+		},
+	}, {
+		name: "tcp and https rules on one name, different ports",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules = append(p.Rules, httpsRule(nil, "github.com"), tcpRule(portNumbers(22), "github.com"))
+		},
+	}, {
+		name: "tcp on every port and https on 443 for one name",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules = append(p.Rules, httpsRule(nil, "db.example.com"), tcpRule(allPorts(), "db.example.com"))
+		},
+	}, {
+		name: "tcp on a name a wildcard https rule covers",
+		mutate: func(p *ateapi.EgressPolicy) {
+			p.Rules = append(p.Rules, httpsRule(nil, "*.example.com"), tcpRule(portNumbers(443), "db.example.com"))
 		},
 	}, {
 		name: "empty pattern list",
@@ -1351,7 +1455,7 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			field.Required(rule.Child("https", "effects"), "at least one effect must be specified"),
 		},
 	}}
-	gates := preview.NewForTest(t)
+	gates := preview.NewForTest(t, string(preview.GateDNSCorrelationInWorker))
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			req := validReq()
@@ -1362,6 +1466,56 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			assertValidateErr(t, ValidateCreateActorEgressPolicyRequest(context.Background(), gates, req), tc.want)
 		})
 	}
+}
+
+func TestTcpRulePreviewGate(t *testing.T) {
+	gate := string(preview.GateDNSCorrelationInWorker)
+	tcp := field.NewPath("egress_policy", "rules").Index(1).Child("tcp")
+	withTCP := func() *ateapi.EgressPolicy {
+		p := validEgressPolicy()
+		p.Rules = append(p.Rules, &ateapi.EgressRule{Tcp: &ateapi.TcpRule{
+			Hostnames: []string{"github.com"},
+			Ports:     &ateapi.Ports{Numbers: []int32{22}},
+		}})
+		return p
+	}
+	create := func(ctx context.Context, gates *preview.Gates) field.ErrorList {
+		req := &ateapi.CreateActorEgressPolicyRequest{
+			Actor:        &ateapi.ObjectRef{Atespace: testAtespace, Name: "actor"},
+			EgressPolicy: withTCP(),
+		}
+		return ValidateCreateActorEgressPolicyRequest(ctx, gates, req)
+	}
+
+	t.Run("create", func(t *testing.T) {
+		assertValidate(t, func(gates *preview.Gates) field.ErrorList {
+			return create(context.Background(), gates)
+		}, field.ErrorList{field.Forbidden(tcp, "")}, map[string]field.ErrorList{gate: nil, "ALL": nil})
+	})
+	t.Run("create, opted out", func(t *testing.T) {
+		ctx := preview.ContextWithOptOut(context.Background())
+		assertValidateErr(t, create(ctx, previewForTest(t, gate)), field.ErrorList{field.Forbidden(tcp, "")})
+	})
+	t.Run("update keeps an unchanged policy with the gate off", func(t *testing.T) {
+		errs := ValidateEgressPolicyUpdate(context.Background(), previewForTest(t, ""), field.NewPath("egress_policy"), withTCP(), withTCP())
+		assertValidateErr(t, errs, nil)
+	})
+	t.Run("update adds a tcp rule with the gate off", func(t *testing.T) {
+		errs := ValidateEgressPolicyUpdate(context.Background(), previewForTest(t, ""), field.NewPath("egress_policy"), withTCP(), validEgressPolicy())
+		assertValidateErr(t, errs, field.ErrorList{field.Forbidden(tcp, "")})
+	})
+	t.Run("golden egress policy", func(t *testing.T) {
+		req := &ateapi.CreateActorTemplateRequest{ActorTemplate: validActorTemplate(func(tmpl *ateapi.ActorTemplate) {
+			tmpl.GoldenEgressPolicy = &ateapi.EgressPolicyTemplate{Rules: withTCP().Rules}
+		})}
+		golden := field.NewPath("actor_template", "golden_egress_policy", "rules").Index(1).Child("tcp")
+		assertValidate(t, func(gates *preview.Gates) field.ErrorList {
+			return ValidateCreateActorTemplateRequest(context.Background(), gates, req)
+		}, field.ErrorList{field.Forbidden(field.NewPath("actor_template", "golden_egress_policy"), "")}, map[string]field.ErrorList{
+			"GoldenEgressPolicy":         {field.Forbidden(golden, "")},
+			"GoldenEgressPolicy," + gate: nil,
+		})
+	})
 }
 
 func TestCredentialURIValidation(t *testing.T) {

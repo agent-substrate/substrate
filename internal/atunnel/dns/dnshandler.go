@@ -57,19 +57,23 @@ type action struct {
 // queryPolicy decides whether a parsed DNS question is permitted.
 type queryPolicy func(q dnsmessage.Question) bool
 
+// fakeAddressPolicy reports whether a resolved hostname should get a fake address.
+type fakeAddressPolicy func(hostname string) bool
+
 // dnsHandler inspects DNS requests and responses and returns transport-agnostic
 // routing decisions.
 type dnsHandler struct {
 	pending *pendingRequests
 	limiter *limiter
 	allow   queryPolicy
+	useFake fakeAddressPolicy
 	metrics *metrics
-	// fakeIPs holds the fake addresses A queries are answered with. Nil
-	// answers with real addresses.
+	// fakeIPs holds fake addresses for names matched by a tcp rule. Nil
+	// answers every query with real addresses.
 	fakeIPs *fakeip.Table
 }
 
-func newDNSHandler(pending *pendingRequests, lim *limiter, allow queryPolicy, metrics *metrics, fakeIPs *fakeip.Table) *dnsHandler {
+func newDNSHandler(pending *pendingRequests, lim *limiter, allow queryPolicy, useFake fakeAddressPolicy, metrics *metrics, fakeIPs *fakeip.Table) *dnsHandler {
 	if allow == nil {
 		allow = func(dnsmessage.Question) bool { return true }
 	}
@@ -77,6 +81,7 @@ func newDNSHandler(pending *pendingRequests, lim *limiter, allow queryPolicy, me
 		pending: pending,
 		limiter: lim,
 		allow:   allow,
+		useFake: useFake,
 		metrics: metrics,
 		fakeIPs: fakeIPs,
 	}
