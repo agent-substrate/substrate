@@ -46,6 +46,15 @@ class InstallAllTest(unittest.TestCase):
             workloads.install_all([("a", {}), ("nope", {})])
         self.assertEqual(self.installed, [])
 
+    def test_merges_runner_config_and_rejects_conflicts(self):
+        w1 = mock.Mock(install=mock.Mock(return_value={"a": 1}))
+        w2 = mock.Mock(install=mock.Mock(return_value={"b": 2}))
+        w3 = mock.Mock(install=mock.Mock(return_value={"a": 3}))
+        with mock.patch.dict(workloads.WORKLOADS, {"w1": w1, "w2": w2, "w3": w3}, clear=True):
+            self.assertEqual(workloads.install_all([("w1", {}), ("w2", {})]), {"a": 1, "b": 2})
+            with self.assertRaisesRegex(ValueError, "conflicting runner config keys"):
+                workloads.install_all([("w1", {}), ("w3", {})])
+
 
 class ResolveTest(unittest.TestCase):
     def setUp(self):
@@ -90,35 +99,30 @@ class SweperfTest(unittest.TestCase):
 
     def test_selection(self):
         first, second = self.all_names[:2]
-        template = f"sweperf-{first}"
         for config, want in (
-            ({"tasks": ["*"], "template": template}, self.all_names),
-            ({"tasks": [first], "template": template}, [first]),
+            ({"tasks": ["*"]}, self.all_names),
+            ({"tasks": [first]}, [first]),
             # Catalog order, whatever the selector order.
-            ({"tasks": [second, first], "template": template}, [first, second]),
-            ({"tasks": [first.split("-")[0] + "-*"], "template": template}, [first]),
+            ({"tasks": [second, first]}, [first, second]),
+            ({"tasks": [first.split("-")[0] + "-*"]}, [first]),
         ):
             with self.subTest(config=config):
                 self.assertEqual(self.names(config), want)
 
     def test_invalid(self):
-        first, second = self.all_names[:2]
-        template = f"sweperf-{first}"
+        first = self.all_names[0]
         for config in (
-            {"tasks": ["no-such-task"], "template": template},
-            {"tasks": [first, "no-such-task"], "template": template},
-            {"template": template},
-            {"tasks": [], "template": template},
-            {"tasks": "*", "template": template},
-            {"tasks": [1], "template": template},
-            {"tasks": [1, first], "template": template},
-            {"task": ["*"], "template": template},
-            {"tasks": ["*"]},
-            {"tasks": ["*"], "template": 1},
-            {"tasks": [second], "template": template},
-            {"tasks": ["*"], "template": "sweperf-no-such-task"},
-            {"tasks": [first], "template": template, "workerWaitTimeout": 0},
-            {"tasks": [first], "template": template, "workerWaitTimeout": "600"},
+            {"tasks": ["no-such-task"]},
+            {"tasks": [first, "no-such-task"]},
+            {},
+            {"tasks": []},
+            {"tasks": "*"},
+            {"tasks": [1]},
+            {"tasks": [1, first]},
+            {"task": ["*"]},
+            {"tasks": ["*"], "template": f"sweperf-{first}"},
+            {"tasks": [first], "workerWaitTimeout": 0},
+            {"tasks": [first], "workerWaitTimeout": "600"},
         ):
             with self.subTest(config=config), self.assertRaisesRegex(ValueError, "sweperf: "):
                 sweperf.validate(config)
@@ -127,7 +131,7 @@ class SweperfTest(unittest.TestCase):
         with mock.patch.object(sweperf, "SWEPERF_DIR", Path(self.enterContext(tempfile.TemporaryDirectory()))):
             (sweperf.SWEPERF_DIR / "sweperf-images.json").write_text('[{"name": "x-1", "steps": 1}]')
             with self.assertRaisesRegex(ValueError, "sweperf-x-1-template.yaml.tmpl not found"):
-                sweperf.validate({"tasks": ["*"], "template": "sweperf-x-1"})
+                sweperf.validate({"tasks": ["*"]})
 
     def test_sweep_deletes_every_sweperf_template(self):
         with mock.patch("actortemplates.names", return_value=["sleep", "sweperf-a-1", "sweperf-b-2"]), \
@@ -137,14 +141,13 @@ class SweperfTest(unittest.TestCase):
 
     def test_uninstall_deletes_the_selected_templates(self):
         with mock.patch("actortemplates.delete") as delete:
-            sweperf.uninstall({"tasks": self.all_names[:1], "template": f"sweperf-{self.all_names[0]}"})
+            sweperf.uninstall({"tasks": self.all_names[:1]})
         delete.assert_called_once_with([f"sweperf-{self.all_names[0]}"])
 
     def test_install_applies_the_generated_templates(self):
+        catalog = json.loads((sweperf.SWEPERF_DIR / "sweperf-images.json").read_text())
         with mock.patch("actortemplates.apply") as apply:
-            sweperf.install(
-                {"tasks": self.all_names[:2], "template": f"sweperf-{self.all_names[0]}", "workerWaitTimeout": 900}
-            )
+            runner_config = sweperf.install({"tasks": self.all_names[:2], "workerWaitTimeout": 900})
         self.assertEqual(apply.call_args.args[1], 900)
         manifests = apply.call_args.args[0]
         self.assertEqual(
@@ -153,6 +156,15 @@ class SweperfTest(unittest.TestCase):
         )
         for m in manifests:
             self.assertNotIn("${", m)
+        self.assertEqual(
+            runner_config,
+            {
+                "sweperf_tasks": [
+                    {"template": f"sweperf-{t['name']}", "steps": t["steps"]}
+                    for t in catalog[:2]
+                ]
+            },
+        )
 
 
 class DeployShTest(unittest.TestCase):

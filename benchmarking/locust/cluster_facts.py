@@ -318,8 +318,8 @@ def append_trial_summary(
                         create_actor_successes = max(requests - failures, 0)
                     elif name == "DeleteActor":
                         delete_actor_requests = requests
-                    elif name == "TaskWallClock":
-                        retired_task_requests = requests
+                    elif name == "TaskWallClock" or name.startswith("TaskWallClock "):
+                        retired_task_requests += requests
                     key = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name)
                     key = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", key)
                     key = re.sub(r"[^a-z0-9]+", "_", key.lower()).strip("_")

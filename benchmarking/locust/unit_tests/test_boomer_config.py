@@ -14,10 +14,13 @@
 
 """Unit tests for common/boomer_config.py."""
 
+import argparse
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -84,6 +87,64 @@ class TestBoomerConfig(unittest.TestCase):
         parsed = json.loads(raw)
         self.assertEqual(parsed["target_rps"], 200.0)
         self.assertEqual(parsed["burst_size"], 50)
+
+    def test_parse_workload_config_valid(self):
+        self.assertEqual(boomer_config.parse_workload_config(None), {})
+        self.assertEqual(boomer_config.parse_workload_config(""), {})
+        self.assertEqual(boomer_config.parse_workload_config("{}"), {})
+        tasks = [
+            {"template": "sweperf-astropy-7336", "steps": 21},
+            {"template": "sweperf-django-11099", "steps": 15},
+        ]
+        self.assertEqual(
+            boomer_config.parse_workload_config(json.dumps({"sweperf_tasks": tasks})),
+            {"sweperf_tasks": tasks},
+        )
+
+    def test_parse_workload_config_invalid(self):
+        for raw, pattern in (
+            ("{bad", "not valid JSON"),
+            ("[]", "must be a JSON object"),
+            ('{"sweperf_tasks": []}', "non-empty list"),
+            ('{"sweperf_tasks": "bad"}', "non-empty list"),
+            ('{"sweperf_tasks": ["bad"]}', "must be a JSON object"),
+            ('{"sweperf_tasks": [{"template": "", "steps": 5}]}', "non-empty string"),
+            ('{"sweperf_tasks": [{"template": "sweperf-a", "steps": 0}]}', "positive integer"),
+            ('{"sweperf_tasks": [{"template": "sweperf-a", "steps": -1}]}', "positive integer"),
+            ('{"sweperf_tasks": [{"template": "sweperf-a", "steps": true}]}', "positive integer"),
+            (
+                '{"sweperf_tasks": [{"template": "sweperf-a", "steps": 5}, {"template": "sweperf-a", "steps": 6}]}',
+                "duplicate template",
+            ),
+        ):
+            with self.subTest(raw=raw), self.assertRaisesRegex(ValueError, pattern):
+                boomer_config.parse_workload_config(raw)
+
+    def test_build_config_json_merges_sweperf_tasks(self):
+        tasks = [
+            {"template": "sweperf-astropy-7336", "steps": 21},
+            {"template": "sweperf-django-11099", "steps": 15},
+        ]
+        raw = boomer_config.build_config_json(
+            ["--sweperf-num-cycles", "4"],
+            workload_config={"sweperf_tasks": tasks},
+        )
+        parsed = json.loads(raw)
+        self.assertEqual(parsed["sweperf_num_cycles"], 4)
+        self.assertEqual(parsed["sweperf_tasks"], tasks)
+
+        # Works when argv has no boomer flags at all.
+        raw_only = boomer_config.build_config_json([], workload_config={"sweperf_tasks": tasks})
+        self.assertEqual(json.loads(raw_only), {"sweperf_tasks": tasks})
+
+    def test_payload_includes_sweperf_tasks_from_env(self):
+        tasks = [{"template": "sweperf-django-11099", "steps": 15}]
+        opts = argparse.Namespace()
+        with mock.patch.dict(os.environ, {"WORKLOAD_CONFIG": json.dumps({"sweperf_tasks": tasks})}):
+            self.assertEqual(boomer_config._payload(opts)["sweperf_tasks"], tasks)
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("WORKLOAD_CONFIG", None)
+            self.assertNotIn("sweperf_tasks", boomer_config._payload(opts))
 
 
 if __name__ == "__main__":

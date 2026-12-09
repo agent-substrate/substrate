@@ -18,6 +18,7 @@ import argparse
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -47,6 +48,60 @@ class TestEntryTest(unittest.TestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             runner.log_run_config(a, "d", Path("w"), logs)
         self.assertIn('  test entry:\n    {\n      "name": "t",\n      "evaluations": [\n', logs.getvalue())
+
+    def test_run_test_forwards_workload_config_to_boomer(self):
+        tasks = [
+            {"template": "sweperf-astropy-7336", "steps": 21},
+            {"template": "sweperf-django-11099", "steps": 15},
+        ]
+        args = argparse.Namespace(
+            file="/app/tests/sweperf.py",
+            duration="1m",
+            users=2,
+            locust_extra=["--sweperf-num-cycles", "4"],
+            actors_per_user=None,
+            total_actors=None,
+            spawn_concurrency=None,
+            actor_deadline=None,
+        )
+        launched = []
+
+        def fake_popen(cmd, **_kwargs):
+            launched.append(cmd)
+            proc = mock.Mock()
+            proc.stdout = io.StringIO("")
+            proc.wait.return_value = 0
+            proc.returncode = 0
+            return proc
+
+        with mock.patch.dict(os.environ, {"WORKLOAD_CONFIG": json.dumps({"sweperf_tasks": tasks})}), \
+             mock.patch.object(runner.subprocess, "Popen", side_effect=fake_popen), \
+             contextlib.redirect_stdout(io.StringIO()):
+            rc = runner.run_test(args, Path("/tmp/c"), io.StringIO(), io.StringIO())
+        self.assertEqual(rc, 0)
+        boomer_cmd = launched[1]
+        cfg_idx = boomer_cmd.index("--config-json") + 1
+        self.assertEqual(
+            json.loads(boomer_cmd[cfg_idx]),
+            {"sweperf_num_cycles": 4, "sweperf_tasks": tasks},
+        )
+
+    def test_run_test_rejects_malformed_workload_config_before_spawning(self):
+        args = argparse.Namespace(
+            file="/app/tests/sweperf.py",
+            duration="1m",
+            users=2,
+            locust_extra=[],
+            actors_per_user=None,
+            total_actors=None,
+            spawn_concurrency=None,
+            actor_deadline=None,
+        )
+        with mock.patch.dict(os.environ, {"WORKLOAD_CONFIG": '{"sweperf_tasks": []}'}), \
+             mock.patch.object(runner.subprocess, "Popen") as popen:
+            with self.assertRaisesRegex(ValueError, "non-empty list"):
+                runner.run_test(args, Path("/tmp/c"), io.StringIO(), io.StringIO())
+        popen.assert_not_called()
 
 
 class StoredArtifactsTest(unittest.TestCase):

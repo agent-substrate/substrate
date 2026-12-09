@@ -78,6 +78,9 @@ const (
 )
 
 // Derived rows: each spans more than one call, hence the actor method.
+// Task-dependent rows (ResumeToFirstExec, CycleCEL, TaskCEL, TaskWallClock
+// and Workload_Cycle_<n>) are suffixed with the template name in multi-task
+// runs via taskMetric.
 const (
 	resumeWithRetryMetric   = "ResumeWithRetry"
 	resumeRetryGiveUpMetric = "ResumeRetryGiveUp"
@@ -103,10 +106,18 @@ func init() {
 	})
 }
 
+// taskSpec is one SWE-perf task from sweperf_tasks: its ActorTemplate name
+// and the number of replay steps in its trace.
+type taskSpec struct {
+	Template string `json:"template"`
+	Steps    int    `json:"steps"`
+}
+
 // knobs is the SweperfUser slice of the runtime config. Each zero falls
 // back to the default above; the master populates the keys from the
-// --sweperf-* locust flags (common/sweperf_config.py) and the shared
-// --lifecycle-mode flag (common/lifecycle_mode.py).
+// --sweperf-* locust flags (common/sweperf_config.py), WORKLOAD_CONFIG's
+// sweperf_tasks, and the shared --lifecycle-mode flag (common/lifecycle_mode.py).
+// When Tasks is set, it supersedes Template and TotalSteps.
 type knobs struct {
 	dynconfig.WaitTime
 	// Lifecycle picks how each cycle ends: lifecycle_mode "async" (or
@@ -114,10 +125,11 @@ type knobs struct {
 	// "none" and resume_mode "implicit" are refused, since every sweperf
 	// cycle ends in a suspend and resumes with ResumeActor.
 	dynconfig.Lifecycle
-	Template       string `json:"sweperf_template"`
-	TotalSteps     int    `json:"sweperf_total_steps"`
-	NumCycles      int    `json:"sweperf_num_cycles"`
-	PollIntervalMs int    `json:"sweperf_poll_interval_ms"`
+	Template       string     `json:"sweperf_template"`
+	TotalSteps     int        `json:"sweperf_total_steps"`
+	Tasks          []taskSpec `json:"sweperf_tasks"`
+	NumCycles      int        `json:"sweperf_num_cycles"`
+	PollIntervalMs int        `json:"sweperf_poll_interval_ms"`
 	// ResumeRetryBudget bounds how long a cycle keeps retrying a ResumeActor
 	// the fleet had no room for (ResourceExhausted or Unavailable) before giving
 	// up on the cycle, with backoff from 50ms to 4s (plus up to 10% jitter). The
@@ -130,6 +142,24 @@ var knobsCodec = dynconfig.Typed[knobs]{
 	Validate: func(k knobs) error {
 		if err := k.WaitTime.Validate(); err != nil {
 			return err
+		}
+		if k.Tasks != nil {
+			if len(k.Tasks) == 0 {
+				return fmt.Errorf("sweperf_tasks cannot be empty")
+			}
+			seen := make(map[string]bool, len(k.Tasks))
+			for i, t := range k.Tasks {
+				if strings.TrimSpace(t.Template) == "" {
+					return fmt.Errorf("sweperf_tasks[%d]: template cannot be empty", i)
+				}
+				if t.Steps <= 0 {
+					return fmt.Errorf("sweperf_tasks[%d] (%s): steps must be positive: %d", i, t.Template, t.Steps)
+				}
+				if seen[t.Template] {
+					return fmt.Errorf("sweperf_tasks: duplicate template %q", t.Template)
+				}
+				seen[t.Template] = true
+			}
 		}
 		if k.TotalSteps < 0 {
 			return fmt.Errorf("sweperf_total_steps cannot be negative: %d", k.TotalSteps)
@@ -252,6 +282,9 @@ type sweperfRuntime struct {
 	// the shutdown summary. It misses an actor whose CreateActor failed on
 	// this side but went through on the server.
 	liveActors atomic.Int64
+	// nextTask assigns tasks from sweperf_tasks in round-robin across new
+	// sessions so users spread evenly across the configured task list.
+	nextTask atomic.Uint64
 }
 
 // enter registers an iterate call with inflight and running, or reports false
@@ -308,12 +341,25 @@ func canceled(ctx context.Context) bool {
 	return errors.Is(ctx.Err(), context.Canceled)
 }
 
-// resolveConfig returns the template, total step count and cycle count for a
-// new session. Values come from dynconfig, which the master populates from
-// the --sweperf-* locust flags (common/sweperf_config.py); an unset field
-// falls back to the built-in default below.
-func (r *sweperfRuntime) resolveConfig() (string, int, int) {
+// resolveConfig returns the template, total step count, cycle count, and
+// whether task-dependent metrics should be suffixed with the template name
+// for a new session. When sweperf_tasks is configured, sessions take tasks
+// in round-robin order with each task's configured step count; otherwise
+// values fall back to sweperf_template, sweperf_total_steps, and built-in
+// defaults.
+func (r *sweperfRuntime) resolveConfig() (string, int, int, bool) {
 	dyn := dynconfig.Get[knobs](r.cfg.Dyn)
+
+	numCycles := dyn.NumCycles
+	if numCycles <= 0 {
+		numCycles = defaultSweperfNumCycles
+	}
+
+	if len(dyn.Tasks) > 0 {
+		idx := r.nextTask.Add(1) - 1
+		task := dyn.Tasks[idx%uint64(len(dyn.Tasks))]
+		return task.Template, task.Steps, numCycles, len(dyn.Tasks) > 1
+	}
 
 	template := dyn.Template
 	if template == "" {
@@ -325,12 +371,7 @@ func (r *sweperfRuntime) resolveConfig() (string, int, int) {
 		totalSteps = defaultSweperfTotalSteps
 	}
 
-	numCycles := dyn.NumCycles
-	if numCycles <= 0 {
-		numCycles = defaultSweperfNumCycles
-	}
-
-	return template, totalSteps, numCycles
+	return template, totalSteps, numCycles, false
 }
 
 // pollInterval is the /status poll interval from dynconfig
@@ -423,16 +464,17 @@ func (r *sweperfRuntime) bindUser(gid int64, onTeardown func()) *sweperfUser {
 // failure it tears the actor down and logs the error with the user, actor and
 // template, so a failed start can be tied to its task.
 func (r *sweperfRuntime) startUser(ctx context.Context, onTeardown func()) (_ *sweperfUser, err error) {
-	tmpl, totalSteps, numCycles := r.resolveConfig()
+	tmpl, totalSteps, numCycles, perTask := r.resolveConfig()
 	chunks := generateDynamicChunks(totalSteps, numCycles)
 
 	u := &sweperfUser{
-		cfg:          r.cfg,
-		actorName:    "sb-" + uuid.NewString(),
-		templateName: tmpl,
-		userClass:    sweperfUserClass,
-		chunks:       chunks,
-		cycleIndex:   0,
+		cfg:            r.cfg,
+		actorName:      "sb-" + uuid.NewString(),
+		templateName:   tmpl,
+		perTaskMetrics: perTask,
+		userClass:      sweperfUserClass,
+		chunks:         chunks,
+		cycleIndex:     0,
 		// bindUser and every cycle of this session run on this goroutine.
 		userID:    boomerutil.GoroutineID(),
 		taskStart: time.Now(),
@@ -597,9 +639,12 @@ type sweperfUser struct {
 	cfg          *userclass.Config
 	actorName    string
 	templateName string
-	userClass    string
-	chunks       []chunk
-	cycleIndex   int
+	// perTaskMetrics suffixes task-dependent rows with templateName when
+	// sweperf_tasks configures more than one task.
+	perTaskMetrics bool
+	userClass      string
+	chunks         []chunk
+	cycleIndex     int
 	// cleanedUp is claimed by whichever of the owning goroutine or shutdown
 	// tears the actor down first, so the actor is deleted once.
 	cleanedUp atomic.Bool
@@ -625,6 +670,16 @@ type sweperfUser struct {
 	ttfeMax   time.Duration // slowest resume-to-ack; zero when no cycle after the no-op resume got an async ack
 	failStep  string        // first failed step: resume, execute or suspend
 	failCycle int           // cycle of failStep
+}
+
+// taskMetric returns the stats row name for a task-dependent metric. In a
+// multi-task run it appends a space and the session's template name (e.g.
+// "TaskCEL sweperf-django-11099"); single-task runs keep the bare name.
+func (u *sweperfUser) taskMetric(name string) string {
+	if !u.perTaskMetrics {
+		return name
+	}
+	return name + " " + u.templateName
 }
 
 // ref is the control-plane reference to this user's actor.
@@ -1090,7 +1145,7 @@ func (u *sweperfUser) step(ctx context.Context) {
 		u.loopRetries++
 		u.capacityRetries += res.retries
 		u.noteFailure("resume", cycleNum)
-		bmetrics.RecordFailure(derivedMetricMethod, resumeToFirstExecMetric, u.userClass,
+		bmetrics.RecordFailure(derivedMetricMethod, u.taskMetric(resumeToFirstExecMetric), u.userClass,
 			time.Since(resumeStart), "ResumeActor failed")
 		slog.Error("ResumeActor failed in step",
 			slog.String("actor", u.actorName),
@@ -1187,12 +1242,12 @@ var errSyncExit = errors.New("synchronous exec failed")
 func (u *sweperfUser) recordResumeToFirstExec(resumeStart, ackAt time.Time, err error) {
 	switch {
 	case !ackAt.IsZero():
-		bmetrics.RecordSuccess(derivedMetricMethod, resumeToFirstExecMetric, u.userClass,
+		bmetrics.RecordSuccess(derivedMetricMethod, u.taskMetric(resumeToFirstExecMetric), u.userClass,
 			ackAt.Sub(resumeStart), 0)
 	case errors.Is(err, errSyncExit):
 		return
 	case err != nil:
-		bmetrics.RecordFailure(derivedMetricMethod, resumeToFirstExecMetric, u.userClass,
+		bmetrics.RecordFailure(derivedMetricMethod, u.taskMetric(resumeToFirstExecMetric), u.userClass,
 			time.Since(resumeStart), err.Error())
 	}
 }
@@ -1202,9 +1257,9 @@ func (u *sweperfUser) recordResumeToFirstExec(resumeStart, ackAt time.Time, err 
 func (u *sweperfUser) recordCycleCEL(execDur time.Duration, err error) {
 	switch {
 	case err != nil:
-		bmetrics.RecordFailure(derivedMetricMethod, cycleCELMetric, u.userClass, execDur, err.Error())
+		bmetrics.RecordFailure(derivedMetricMethod, u.taskMetric(cycleCELMetric), u.userClass, execDur, err.Error())
 	case execDur > 0:
-		bmetrics.RecordSuccess(derivedMetricMethod, cycleCELMetric, u.userClass, execDur, 0)
+		bmetrics.RecordSuccess(derivedMetricMethod, u.taskMetric(cycleCELMetric), u.userClass, execDur, 0)
 	}
 }
 
@@ -1213,13 +1268,13 @@ func (u *sweperfUser) recordCycleCEL(execDur time.Duration, err error) {
 func (u *sweperfUser) recordTaskMetrics() {
 	u.logTaskRecord()
 	if u.loopFailed {
-		bmetrics.RecordFailure(derivedMetricMethod, taskCELMetric, u.userClass,
+		bmetrics.RecordFailure(derivedMetricMethod, u.taskMetric(taskCELMetric), u.userClass,
 			u.loopCEL, "cycle failure in trajectory")
-		bmetrics.RecordFailure(derivedMetricMethod, taskWallClockMetric, u.userClass,
+		bmetrics.RecordFailure(derivedMetricMethod, u.taskMetric(taskWallClockMetric), u.userClass,
 			u.loopWall, "cycle failure in trajectory")
 	} else {
-		bmetrics.RecordSuccess(derivedMetricMethod, taskCELMetric, u.userClass, u.loopCEL, 0)
-		bmetrics.RecordSuccess(derivedMetricMethod, taskWallClockMetric, u.userClass, u.loopWall, 0)
+		bmetrics.RecordSuccess(derivedMetricMethod, u.taskMetric(taskCELMetric), u.userClass, u.loopCEL, 0)
+		bmetrics.RecordSuccess(derivedMetricMethod, u.taskMetric(taskWallClockMetric), u.userClass, u.loopWall, 0)
 	}
 	u.loopCEL = 0
 	u.loopWall = 0
@@ -1353,7 +1408,7 @@ func (u *sweperfUser) pollJobCompletion(ctx context.Context, jobID string, cycle
 // instant an asynchronous job was accepted, or zero when none was, and the
 // duration is the chunk's in-container command time, or zero when unreported.
 func (u *sweperfUser) execute(ctx context.Context, cycleNum int, startIdx int, endIdx int) (time.Time, time.Duration, error) {
-	metricName := fmt.Sprintf("Workload_Cycle_%d", cycleNum)
+	metricName := u.taskMetric(fmt.Sprintf("Workload_Cycle_%d", cycleNum))
 
 	reqPayload := executeRequest{
 		StartStep: startIdx + 1,

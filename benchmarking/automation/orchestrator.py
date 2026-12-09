@@ -824,6 +824,7 @@ def run_test(
     commit: str,
     run_ts: int,
     manifests_dir: str = MANIFESTS_DIR,
+    runner_config: dict[str, Any] | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
     name = test["name"]
     job = job_name(name, commit)
@@ -837,7 +838,7 @@ def run_test(
     }
     mod = TYPES[test_type(test)]
     tmpl = mod.job_tmpl(manifests_dir)
-    subs.update(mod.job_subs(test))
+    subs.update(mod.job_subs(test, runner_config))
     flags = list(test.get("flags", []))
     # Only the locust runner knows --metadata. It keeps only the last one it
     # is given, so a test's own --metadata is folded into a single merged
@@ -1080,7 +1081,7 @@ def run_tests(
             try:
                 deploy_substrate([*substrate_args(test), *cluster_args])
                 TYPES[ttype].pre_test(test)
-                TYPES[ttype].workloads(test)
+                runner_config = TYPES[ttype].workloads(test) or {}
                 try:
                     status, status_data = run_test(
                         test,
@@ -1089,6 +1090,7 @@ def run_tests(
                         tag,
                         run_ts,
                         args.manifests_dir,
+                        runner_config=runner_config,
                     )
                     if status != "complete":
                         failure_msg = f"Test finished with status: {status}"
