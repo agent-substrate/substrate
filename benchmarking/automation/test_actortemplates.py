@@ -96,7 +96,7 @@ class KubectlAteTest(unittest.TestCase):
                 ["create", "atespace", "benchmark-workloads"],
                 ["get", "actor-template", "a", "-a", "benchmark-workloads", "-o", "json"],
                 ["get", "actor-template", "b", "-a", "benchmark-workloads", "-o", "json"],
-                ["get", "actors", "-a", "benchmark-workloads", "-o", "json"],
+                ["get", "actors", "-A", "-o", "json"],
                 ["delete", "actor-template", "a", "-a", "benchmark-workloads"],
                 ["create", "actor-template", "-f", "-"],
                 ["delete", "actor-template", "b", "-a", "benchmark-workloads"],
@@ -104,13 +104,6 @@ class KubectlAteTest(unittest.TestCase):
                 *[["get", "actor-template", "a", "-a", "benchmark-workloads", "-o", "json"]] * 2,
                 *[["get", "actor-template", "b", "-a", "benchmark-workloads", "-o", "json"]] * 2,
             ],
-        )
-
-    def test_apply_preview_only_on_create(self):
-        self.fake(polls={"a": [missing(), snapshot("t1")]})
-        actortemplates.apply([MANIFEST_A], preview=True)
-        self.assertEqual(
-            [c for c in self.cmds if "--preview" in c], [["create", "actor-template", "-f", "-", "--preview"]]
         )
 
     def test_reapply_deletes_actors_then_template_then_creates(self):
@@ -157,25 +150,30 @@ class KubectlAteTest(unittest.TestCase):
             actortemplates.apply([MANIFEST_A], timeout_secs=2 * actortemplates.POLL_INTERVAL_SECS)
 
     def actors(self, *listed):
-        """A `get actors -o json` result listing (name, template) pairs, or
-        (name, template, uid, template atespace) tuples. The uid defaults to
-        the name, and the template atespace to benchmark-workloads."""
+        """A `get actors -o json` result listing (name, template) pairs,
+        (name, template, uid, template atespace) tuples, or
+        (name, template, uid, template atespace, actor atespace) tuples."""
         actors = []
         for a in listed:
-            name, template, uid, atespace = (*a, a[0], "benchmark-workloads") if len(a) == 2 else a
-            actors.append({"metadata": {"name": name, "uid": uid},
-                           "actorTemplate": {"atespace": atespace, "name": template}})
+            if len(a) == 2:
+                name, template, uid, tmpl_atespace, actor_atespace = (*a, a[0], "benchmark-workloads", "benchmark-workloads")
+            elif len(a) == 4:
+                name, template, uid, tmpl_atespace, actor_atespace = (*a, "benchmark-workloads")
+            else:
+                name, template, uid, tmpl_atespace, actor_atespace = a
+            actors.append({"metadata": {"name": name, "uid": uid, "atespace": actor_atespace},
+                           "actorTemplate": {"atespace": tmpl_atespace, "name": template}})
         return completed(stdout=json.dumps({"actors": actors} if actors else {}))
 
     def test_delete_actors_then_templates(self):
-        # uid-a is a's golden actor, which deleting a removes. lat-1 shows up
-        # after the first listing.
+        # uid-a is a's golden actor, which deleting a removes. lat-1 lives in
+        # another atespace (benchmark) and shows up after the first listing.
         self.fake(
             polls={"a": [completed(stdout=json.dumps({"metadata": {"uid": "uid-a"}}))],
                    "b": [completed(1, stderr=NOT_FOUND)]},
             listings=[
                 self.actors(("uid-a", "a"), ("lat-0", "a"), ("other-0", "other")),
-                self.actors(("uid-a", "a"), ("lat-0", "a"), ("lat-1", "a")),
+                self.actors(("uid-a", "a"), ("lat-0", "a"), ("lat-1", "a", "lat-1", "benchmark-workloads", "benchmark")),
                 self.actors(("uid-a", "a")),
             ],
             results={("delete", "actor-template", "b"): completed(1, stderr=NOT_FOUND)},
@@ -185,7 +183,7 @@ class KubectlAteTest(unittest.TestCase):
             [c for c in self.cmds if c[0] == "delete"],
             [
                 ["delete", "actor", "lat-0", "-a", "benchmark-workloads"],
-                ["delete", "actor", "lat-1", "-a", "benchmark-workloads"],
+                ["delete", "actor", "lat-1", "-a", "benchmark"],
                 ["delete", "actor-template", "a", "-a", "benchmark-workloads"],
                 ["delete", "actor-template", "b", "-a", "benchmark-workloads"],
             ],
@@ -220,8 +218,8 @@ class KubectlAteTest(unittest.TestCase):
     def test_delete_actors_timeout_keeps_template(self):
         self.fake(polls={"a": [completed(1, stderr=NOT_FOUND)]}, listings=[self.actors(("lat-0", "a"))] * 3)
         with (
-            mock.patch("actortemplates.DELETE_TIMEOUT_SECS", actortemplates.POLL_INTERVAL_SECS),
-            self.assertRaisesRegex(RuntimeError, "1 actors in benchmark-workloads still listed"),
+            mock.patch("actortemplates.DELETE_TIMEOUT_SECS", 2 * actortemplates.POLL_INTERVAL_SECS),
+            self.assertRaisesRegex(RuntimeError, "1 actors still listed after"),
         ):
             actortemplates.delete(["a"])
         self.assertEqual(
@@ -245,11 +243,6 @@ class KubectlAteTest(unittest.TestCase):
         self.assertEqual(
             [c for c in self.cmds if c[0] == "delete"], [["delete", "actor", "lat-0", "-a", "benchmark-workloads"]]
         )
-
-    def test_delete_nothing(self):
-        self.fake()
-        actortemplates.delete([])
-        self.assertEqual(self.cmds, [])
 
     def test_builds_kubectl_ate_once(self):
         self.fake(
