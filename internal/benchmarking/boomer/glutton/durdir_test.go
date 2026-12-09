@@ -15,10 +15,14 @@
 package glutton
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"regexp"
 	"slices"
@@ -28,8 +32,10 @@ import (
 	"go.ate.dev/substrate/internal/benchmarking/boomer/boomerutil"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/dynconfig"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/userclass"
+	gluttonsvc "go.ate.dev/substrate/internal/benchmarking/glutton"
 	"go.ate.dev/substrate/internal/benchmarking/glutton/fake"
 	gluttonpb "go.ate.dev/substrate/internal/proto/glutton"
+	"go.opentelemetry.io/otel/trace/noop"
 )
 
 func TestDurDirLoopSequence(t *testing.T) {
@@ -313,5 +319,243 @@ func TestDurDirShutdownHibernatesBeforeDelete(t *testing.T) {
 				t.Errorf("suspend mode = %v, want %v", got, tc.wantMode)
 			}
 		})
+	}
+}
+
+func TestDurDirSingleFileRotatingChurn(t *testing.T) {
+	tempDir := t.TempDir()
+	startGlutton := func() (*gluttonsvc.Service, *httptest.Server) {
+		t.Helper()
+		svc, err := gluttonsvc.New(tempDir)
+		if err != nil {
+			t.Fatalf("glutton.New: %v", err)
+		}
+		h, err := gluttonsvc.Handler(gluttonsvc.ModeHTTP, svc)
+		if err != nil {
+			svc.Close()
+			t.Fatalf("glutton.Handler: %v", err)
+		}
+		return svc, httptest.NewServer(h)
+	}
+
+	svc1, ts1 := startGlutton()
+	defer svc1.Close()
+	defer ts1.Close()
+
+	fakeCtrl := &fakeControlClient{}
+	knobs := durDirKnobs{
+		FileSize:  8192,
+		ChurnSize: 4096,
+		ReadMode:  readModeDigest,
+		Lifecycle: dynconfig.Lifecycle{
+			ResumeMode:    dynconfig.ResumeModeExplicit,
+			LifecycleMode: dynconfig.LifecycleModeAsync,
+		},
+	}
+	cfg := &userclass.Config{
+		Atespace:   "test-atespace",
+		RouterURL:  ts1.URL,
+		HTTPClient: ts1.Client(),
+		APIStub:    fakeCtrl,
+		Tracer:     noop.NewTracerProvider().Tracer("test"),
+		Dyn:        dynconfig.Static(knobs),
+	}
+
+	assertDigest := func(label string, u *durDirUser, data []byte) {
+		t.Helper()
+		sum := sha256.Sum256(data)
+		if got, want := u.expectedDigest, hex.EncodeToString(sum[:]); got != want {
+			t.Errorf("%s: expectedDigest = %q, want %q", label, got, want)
+		}
+	}
+
+	rt := &durDirRuntime{cfg: cfg}
+	u, err := rt.startUser(context.Background(), knobs)
+	if err != nil {
+		t.Fatalf("startUser failed: %v", err)
+	}
+	path := filepath.Join(tempDir, durDirTestFile)
+	afterBootstrap, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read after bootstrap: %v", err)
+	}
+	if len(afterBootstrap) != 8192 {
+		t.Fatalf("file size after bootstrap = %d, want 8192", len(afterBootstrap))
+	}
+	assertDigest("bootstrap", u, afterBootstrap)
+
+	u.step(context.Background(), knobs)
+	afterStep1, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read after step 1: %v", err)
+	}
+	if len(afterStep1) != 8192 {
+		t.Fatalf("file size after step 1 = %d, want 8192", len(afterStep1))
+	}
+	if bytes.Equal(afterBootstrap[:4096], afterStep1[:4096]) {
+		t.Error("step 1 churn left [0,4Ki) unchanged")
+	}
+	if !bytes.Equal(afterBootstrap[4096:], afterStep1[4096:]) {
+		t.Error("step 1 churn touched [4Ki,8Ki)")
+	}
+	assertDigest("step 1", u, afterStep1)
+
+	// Simulate a cold-boot resume (SNAPSHOT_FIDELITY_VOLUMES): a brand-new
+	// glutton service with empty in-memory state backed by the same durable
+	// directory must still advance to [4Ki,8Ki) via the client-tracked offset.
+	svc2, ts2 := startGlutton()
+	defer svc2.Close()
+	defer ts2.Close()
+	cfg.RouterURL = ts2.URL
+	cfg.HTTPClient = ts2.Client()
+
+	u.step(context.Background(), knobs)
+	afterStep2, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read after step 2: %v", err)
+	}
+	if !bytes.Equal(afterStep1[:4096], afterStep2[:4096]) {
+		t.Error("step 2 churn touched [0,4Ki); want advancing window across cold-boot restart")
+	}
+	if bytes.Equal(afterStep1[4096:], afterStep2[4096:]) {
+		t.Error("step 2 churn left [4Ki,8Ki) unchanged")
+	}
+	assertDigest("step 2", u, afterStep2)
+
+	// Verify final digest matches an explicit ReadDisk against the restarted server.
+	if err := u.readDisk(context.Background(), "DurDirVerifyFinal", gluttonpb.ReadMode_READ_MODE_DIGEST_ONLY); err != nil {
+		t.Fatalf("final readDisk verification failed: %v", err)
+	}
+}
+
+func TestDurDirSingleFileChurnExceedsFileSize(t *testing.T) {
+	tempDir := t.TempDir()
+	svc, err := gluttonsvc.New(tempDir)
+	if err != nil {
+		t.Fatalf("glutton.New: %v", err)
+	}
+	defer svc.Close()
+
+	h, err := gluttonsvc.Handler(gluttonsvc.ModeHTTP, svc)
+	if err != nil {
+		t.Fatalf("glutton.Handler: %v", err)
+	}
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	knobs := durDirKnobs{
+		FileSize:  4096,
+		ChurnSize: 16384, // larger than FileSize: glutton clamps to 4096
+		ReadMode:  readModeDigest,
+		Lifecycle: dynconfig.Lifecycle{
+			ResumeMode:    dynconfig.ResumeModeExplicit,
+			LifecycleMode: dynconfig.LifecycleModeAsync,
+		},
+	}
+	cfg := &userclass.Config{
+		Atespace:   "test-atespace",
+		RouterURL:  ts.URL,
+		HTTPClient: ts.Client(),
+		APIStub:    &fakeControlClient{},
+		Tracer:     noop.NewTracerProvider().Tracer("test"),
+		Dyn:        dynconfig.Static(knobs),
+	}
+
+	rt := &durDirRuntime{cfg: cfg}
+	u, err := rt.startUser(context.Background(), knobs)
+	if err != nil {
+		t.Fatalf("startUser failed: %v", err)
+	}
+	path := filepath.Join(tempDir, durDirTestFile)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read before: %v", err)
+	}
+
+	u.step(context.Background(), knobs)
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read after: %v", err)
+	}
+	if len(after) != 4096 {
+		t.Fatalf("file size = %d, want 4096", len(after))
+	}
+	if bytes.Equal(before, after) {
+		t.Error("oversized churn left file unchanged")
+	}
+	sum := sha256.Sum256(after)
+	if got, want := u.expectedDigest, hex.EncodeToString(sum[:]); got != want {
+		t.Errorf("expectedDigest = %q, want %q (overwrite likely failed size check)", got, want)
+	}
+}
+
+func TestDurDirSingleFileDynamicResizeWithChurn(t *testing.T) {
+	tempDir := t.TempDir()
+	svc, err := gluttonsvc.New(tempDir)
+	if err != nil {
+		t.Fatalf("glutton.New: %v", err)
+	}
+	defer svc.Close()
+
+	h, err := gluttonsvc.Handler(gluttonsvc.ModeHTTP, svc)
+	if err != nil {
+		t.Fatalf("glutton.Handler: %v", err)
+	}
+	ts := httptest.NewServer(h)
+	defer ts.Close()
+
+	knobs := durDirKnobs{
+		FileSize:  4096,
+		ChurnSize: 2048,
+		ReadMode:  readModeDigest,
+		Lifecycle: dynconfig.Lifecycle{
+			ResumeMode:    dynconfig.ResumeModeExplicit,
+			LifecycleMode: dynconfig.LifecycleModeAsync,
+		},
+	}
+	cfg := &userclass.Config{
+		Atespace:   "test-atespace",
+		RouterURL:  ts.URL,
+		HTTPClient: ts.Client(),
+		APIStub:    &fakeControlClient{},
+		Tracer:     noop.NewTracerProvider().Tracer("test"),
+		Dyn:        dynconfig.Static(knobs),
+	}
+
+	rt := &durDirRuntime{cfg: cfg}
+	u, err := rt.startUser(context.Background(), knobs)
+	if err != nil {
+		t.Fatalf("startUser failed: %v", err)
+	}
+	u.step(context.Background(), knobs) // advances diskCursor to 2048
+
+	// Dynamically raise FileSize: next step must truncate to the new size and
+	// reset diskCursor, then the following step rotates on the resized file.
+	resized := knobs
+	resized.FileSize = 8192
+	u.step(context.Background(), resized)
+
+	path := filepath.Join(tempDir, durDirTestFile)
+	afterResize, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read after resize: %v", err)
+	}
+	if len(afterResize) != 8192 {
+		t.Fatalf("file size after dynamic resize = %d, want 8192", len(afterResize))
+	}
+	if u.diskCursor != 0 {
+		t.Errorf("diskCursor after resize = %d, want 0", u.diskCursor)
+	}
+
+	u.step(context.Background(), resized)
+	afterRotate, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read after rotate: %v", err)
+	}
+	if bytes.Equal(afterResize[:2048], afterRotate[:2048]) {
+		t.Error("rotate after resize left [0,2Ki) unchanged")
+	}
+	if !bytes.Equal(afterResize[2048:], afterRotate[2048:]) {
+		t.Error("rotate after resize touched [2Ki,8Ki)")
 	}
 }

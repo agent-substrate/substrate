@@ -157,6 +157,7 @@ type durDirUser struct {
 	userClass      string
 	expectedDigest string
 	expectedSize   int64
+	diskCursor     int64
 }
 
 func (u *durDirUser) ref() *ateapi.ObjectRef {
@@ -318,8 +319,15 @@ func (u *durDirUser) step(ctx context.Context, dynCfg durDirKnobs) {
 		return
 	}
 
-	// 5. Overwrite file with fresh random bytes
-	if err := u.writeDisk(ctx, "DurDirOverwrite", fileSize, gluttonpb.WriteMode_WRITE_MODE_TRUNCATE); err != nil {
+	// 5. Overwrite file with fresh random bytes. If fileSize changed dynamically
+	// via /boomer-config, truncate once to resize before resuming rotation.
+	writeSize := fileSize
+	writeMode := gluttonpb.WriteMode_WRITE_MODE_TRUNCATE
+	if dynCfg.ChurnSize > 0 && fileSize == u.expectedSize {
+		writeSize = dynCfg.ChurnSize
+		writeMode = gluttonpb.WriteMode_WRITE_MODE_OVERWRITE_ROTATE
+	}
+	if err := u.writeDisk(ctx, "DurDirOverwrite", writeSize, writeMode); err != nil {
 		return
 	}
 }
@@ -350,10 +358,23 @@ func (u *durDirUser) writeDisk(ctx context.Context, metricName string, size int6
 		Size:      int32(size),
 		WriteMode: mode,
 	}
+	if mode == gluttonpb.WriteMode_WRITE_MODE_OVERWRITE_ROTATE {
+		req.Offset = proto.Int64(u.diskCursor)
+	}
 	body, err := proto.Marshal(req)
 	if err != nil {
 		bmetrics.RecordFailure("http", metricName, u.userClass, 0, err.Error())
 		return err
+	}
+
+	wantSize := size
+	switch mode {
+	case gluttonpb.WriteMode_WRITE_MODE_OVERWRITE_ROTATE:
+		wantSize = u.expectedSize
+	case gluttonpb.WriteMode_WRITE_MODE_OVERWRITE:
+		if u.expectedSize > size {
+			wantSize = u.expectedSize
+		}
 	}
 
 	var newDigest string
@@ -363,8 +384,8 @@ func (u *durDirUser) writeDisk(ctx context.Context, metricName string, size int6
 		if err := proto.Unmarshal(respBytes, &resp); err != nil {
 			return fmt.Errorf("unmarshal WriteDiskResponse: %w", err)
 		}
-		if resp.GetSize() != size {
-			return fmt.Errorf("WriteDisk size mismatch: got %d, want %d", resp.GetSize(), size)
+		if resp.GetSize() != wantSize {
+			return fmt.Errorf("WriteDisk size mismatch: got %d, want %d", resp.GetSize(), wantSize)
 		}
 		if len(resp.GetSha256()) == 0 {
 			return fmt.Errorf("WriteDisk sha256 is empty")
@@ -379,6 +400,14 @@ func (u *durDirUser) writeDisk(ctx context.Context, metricName string, size int6
 	}
 	u.expectedDigest = newDigest
 	u.expectedSize = newSize
+	switch mode {
+	case gluttonpb.WriteMode_WRITE_MODE_TRUNCATE:
+		u.diskCursor = 0
+	case gluttonpb.WriteMode_WRITE_MODE_OVERWRITE_ROTATE:
+		if newSize > 0 {
+			u.diskCursor = (u.diskCursor + min(size, newSize)) % newSize
+		}
+	}
 	return nil
 }
 

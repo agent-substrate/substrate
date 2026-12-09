@@ -192,9 +192,14 @@ func (s *Service) runRequest(ctx context.Context, request *gluttonpb.Request) (*
 		resp, err = s.ReadRAM(ctx, kind.ReadRam)
 		stats.RamBytesRead = resp.GetSize()
 	case *gluttonpb.Request_WriteDisk:
-		_, err = s.WriteDisk(ctx, kind.WriteDisk)
+		var resp *gluttonpb.WriteDiskResponse
+		resp, err = s.WriteDisk(ctx, kind.WriteDisk)
 		if err == nil {
-			stats.DiskBytesWritten = int64(kind.WriteDisk.GetSize())
+			written := int64(kind.WriteDisk.GetSize())
+			if kind.WriteDisk.GetWriteMode() == gluttonpb.WriteMode_WRITE_MODE_OVERWRITE_ROTATE {
+				written = min(written, resp.GetSize())
+			}
+			stats.DiskBytesWritten = written
 		}
 	case *gluttonpb.Request_ReadDisk:
 		var resp *gluttonpb.ReadDiskResponse

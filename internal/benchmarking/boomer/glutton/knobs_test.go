@@ -83,6 +83,7 @@ func TestClassCodecs(t *testing.T) {
 				"min_wait_time": 0.1, "max_wait_time": 0.5,
 				"resume_mode": "implicit", "lifecycle_mode": "sync",
 				"durdir_file_size_bytes": 1048576,
+				"durdir_churn_bytes": 65536,
 				"durdir_read_mode": "digest",
 				"durdir_template": "glutton-durdir-data"
 			}`,
@@ -90,12 +91,15 @@ func TestClassCodecs(t *testing.T) {
 				WaitTime:  window,
 				Lifecycle: dynconfig.Lifecycle{ResumeMode: dynconfig.ResumeModeImplicit, LifecycleMode: dynconfig.LifecycleModeSync},
 				FileSize:  1048576,
+				ChurnSize: 65536,
 				ReadMode:  readModeDigest,
 				Template:  "glutton-durdir-data",
 			},
 			invalid: map[string]string{
 				"negative file size":      `{"durdir_file_size_bytes": -100}`,
 				"file size over 2 GiB":    `{"durdir_file_size_bytes": 2147483648}`,
+				"negative churn size":     `{"durdir_churn_bytes": -1}`,
+				"churn size over 2 GiB":   `{"durdir_churn_bytes": 2147483648}`,
 				"invalid read mode":       `{"durdir_read_mode": "invalid_read"}`,
 				"invalid lifecycle mode":  `{"lifecycle_mode": "invalid_lifecycle"}`,
 				"max wait below min wait": `{"min_wait_time": 2, "max_wait_time": 1}`,
