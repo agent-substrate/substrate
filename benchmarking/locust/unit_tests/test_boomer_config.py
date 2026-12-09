@@ -85,6 +85,26 @@ class TestBoomerConfig(unittest.TestCase):
         self.assertEqual(parsed["target_rps"], 200.0)
         self.assertEqual(parsed["burst_size"], 50)
 
+    def test_build_config_json_storage(self):
+        raw = boomer_config.build_config_json([
+            "--storage-mode",
+            "density",
+            "--storage-density-start",
+            "20",
+            "--storage-density-step",
+            "10",
+            "--storage-density-max",
+            "100",
+            "--storage-retry-contention",
+            "true",
+        ])
+        parsed = json.loads(raw)
+        self.assertEqual(parsed["storage_mode"], "density")
+        self.assertEqual(parsed["storage_density_start"], 20)
+        self.assertEqual(parsed["storage_density_step"], 10)
+        self.assertEqual(parsed["storage_density_max"], 100)
+        self.assertEqual(parsed["storage_retry_contention"], "true")
+
 
 if __name__ == "__main__":
     unittest.main()

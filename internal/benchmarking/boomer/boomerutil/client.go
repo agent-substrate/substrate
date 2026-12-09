@@ -17,7 +17,10 @@ package boomerutil
 import (
 	"crypto/tls"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
+	"strings"
 	"sync"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -78,6 +81,32 @@ func RouterTLSConfig() (*tls.Config, error) {
 		return nil, err
 	}
 	return cfg.Clone(), nil
+}
+
+// RouterGRPCTarget converts an HTTPS router URL into a dns:/// gRPC dial target.
+func RouterGRPCTarget(rawURL string) (string, error) {
+	if rawURL == "" {
+		rawURL = DefaultRouterURL
+	}
+	if !strings.Contains(rawURL, "://") {
+		rawURL = "https://" + rawURL
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+	if !strings.EqualFold(u.Scheme, "https") {
+		return "", fmt.Errorf("router URL %q uses %s, want https", rawURL, u.Scheme)
+	}
+	host := u.Hostname()
+	if host == "" {
+		return "", fmt.Errorf("router URL %q has empty host", rawURL)
+	}
+	port := u.Port()
+	if port == "" {
+		port = "443"
+	}
+	return "dns:///" + net.JoinHostPort(host, port), nil
 }
 
 // DialControl opens an authenticated gRPC connection to ateapi.

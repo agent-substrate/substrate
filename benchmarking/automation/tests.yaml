@@ -854,3 +854,56 @@ tests:
       - "50"
       - "--ladder"
       - "50:2m@20,50:2m@50"
+
+  # Storage benchmarks: require a cluster with a CSI driver installed and an
+  # ExternalVolumeClass (see benchmarking/storage/README.md).
+  # - name: storage_latency_gvisor
+  #   type: locust
+  #   description: "Storage latency: one actor with an external volume through 30 lifecycle cycles, gvisor"
+  #   targetCluster: storage
+  #   file: /app/tests/storage.py,/app/shapes/storage_shape.py
+  #   duration: 1h
+  #   users: 1
+  #   workerCount: 1
+  #   workloads:
+  #     externalVolumeClassName: storage-bench
+  #     externalVolumeClass: benchmarking/storage/manifests/backends/filestore/external_volume_class.yaml
+  #     csiDriver: benchmarking/storage/manifests/backends/filestore/csi_driver.yaml
+  #     csiController: gcp-filestore-csi-driver/gcp-filestore-csi-controller
+  #     actorCPU: "95m"
+  #   ateArgs:
+  #     - "--preview=ExternalVolumes"
+  #     - "--cordon-system-infra-components"
+  #   flags:
+  #     - "--storage-mode"
+  #     - "lifecycle"
+  #     - "--storage-actors"
+  #     - "1"
+  #     - "--storage-repeat"
+  #     - "30"
+  # - name: storage_density_gvisor
+  #   type: locust
+  #   description: "Storage density: actors with external volumes added in steps until one fails to start, up to 1000, gvisor"
+  #   targetCluster: storage
+  #   file: /app/tests/storage.py,/app/shapes/storage_shape.py
+  #   duration: 3h
+  #   users: 1
+  #   workerCount: 1
+  #   workloads:
+  #     externalVolumeClassName: storage-bench
+  #     externalVolumeClass: benchmarking/storage/manifests/backends/filestore/external_volume_class.yaml
+  #     csiDriver: benchmarking/storage/manifests/backends/filestore/csi_driver.yaml
+  #     csiController: gcp-filestore-csi-driver/gcp-filestore-csi-controller
+  #     actorCPU: "95m"
+  #   ateArgs:
+  #     - "--preview=ExternalVolumes"
+  #     - "--cordon-system-infra-components"
+  #   flags:
+  #     - "--storage-mode"
+  #     - "density"
+  #     - "--storage-density-start"
+  #     - "40"
+  #     - "--storage-density-step"
+  #     - "20"
+  #     - "--storage-density-max"
+  #     - "1000"
