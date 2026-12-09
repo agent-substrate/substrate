@@ -19,16 +19,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
+	"go.ate.dev/substrate/cmd/atelet/internal/sparsefile"
 	"go.ate.dev/substrate/cmd/atelet/internal/trash"
 	"go.ate.dev/substrate/internal/imagecache"
 )
 
 // Manager resets and removes per-actor directories, retiring them through
-// trash when configured or removing them synchronously when nil.
+// trash when configured or removing them synchronously when nil. A nil Manager
+// is safe to use and removes directories synchronously.
 type Manager struct {
 	trash *trash.Reaper
 }
@@ -143,14 +146,16 @@ func (m *Manager) RemoveActorFilesExceptState(ctx context.Context, actorUID stri
 	if m != nil {
 		r = m.trash
 	}
+	snapshotPath := ateletpath.ActorSnapshotPath(actorUID)
 	if r != nil {
-		if err := r.Retire(ctx, ateletpath.SnapshotsTrashDir(), ateletpath.ActorSnapshotPath(actorUID), trash.RetireOptions{
-			ActorUID: actorUID,
-			Category: trash.CategoryLocalSnapshot,
+		if err := r.Retire(ctx, ateletpath.SnapshotsTrashDir(), snapshotPath, trash.RetireOptions{
+			ActorUID:       actorUID,
+			Category:       trash.CategoryLocalSnapshot,
+			EstimatedBytes: dirAllocatedBytes(snapshotPath),
 		}); err != nil {
 			return fmt.Errorf("while deleting actor snapshot dir: %w", err)
 		}
-	} else if err := os.RemoveAll(ateletpath.ActorSnapshotPath(actorUID)); err != nil {
+	} else if err := os.RemoveAll(snapshotPath); err != nil {
 		return fmt.Errorf("while deleting actor snapshot dir: %w", err)
 	}
 	actorDir := ateletpath.ActorPath(actorUID)
@@ -169,6 +174,12 @@ func (m *Manager) RemoveActorFilesExceptState(ctx context.Context, actorUID stri
 			continue
 		}
 		entryPath := filepath.Join(actorDir, entry.Name())
+		if !entry.IsDir() {
+			if err := os.Remove(entryPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("while deleting actor dir: %w", err)
+			}
+			continue
+		}
 		// Remove sandbox-assets synchronously: it holds only a handful of
 		// hard-linked binaries, and renaming it into .trash would rewrite
 		// /proc/<pid>/exe for any orphaned microVM process so isSandboxProcess
@@ -210,4 +221,23 @@ func (m *Manager) RemoveActorDirs(ctx context.Context, actorUID string) error {
 		return fmt.Errorf("while deleting actor dir: %w", err)
 	}
 	return nil
+}
+
+// dirAllocatedBytes sums allocated bytes of regular files under dir. Local
+// snapshot trees hold only a handful of files per snapshot, so this walk is a
+// few stat calls. Missing files are skipped.
+func dirAllocatedBytes(dir string) int64 {
+	var size int64
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.Type().IsRegular() {
+			if info, infoErr := d.Info(); infoErr == nil {
+				size += sparsefile.AllocatedBytes(info)
+			}
+		}
+		return nil
+	})
+	return size
 }

@@ -33,6 +33,7 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/internal/imagecache"
+	"golang.org/x/sys/unix"
 )
 
 const (
@@ -98,13 +99,14 @@ type Reaper struct {
 	maxPendingBytes int64
 	maxRetries      int
 	baseRetryDelay  time.Duration
-	removeFunc      func(string) error
+	removeItemFunc  func(root *os.Root, name, fullPath string) error
 
 	seq atomic.Uint64
 	wg  sync.WaitGroup
 
 	mu       sync.Mutex
 	started  bool
+	sweeping bool
 	closing  bool
 	closeCh  chan struct{}
 	queue    []*item
@@ -124,7 +126,7 @@ func New(ctx context.Context) *Reaper {
 		maxPendingBytes: defaultMaxPendingBytes,
 		maxRetries:      defaultMaxRetries,
 		baseRetryDelay:  defaultBaseRetryDelay,
-		removeFunc:      removeAll,
+		removeItemFunc:  defaultRemoveItem,
 		closeCh:         make(chan struct{}),
 		byDev:           map[uint64]*devAccounting{},
 		workCh:          make(chan struct{}, 1),
@@ -139,17 +141,17 @@ func (r *Reaper) Start(trashDirs ...string) {
 		return
 	}
 	r.mu.Lock()
+	defer r.mu.Unlock()
 	if r.started || r.closing {
-		r.mu.Unlock()
 		return
 	}
 	r.started = true
-	r.mu.Unlock()
 
 	for range r.workers {
 		r.wg.Go(r.runWorker)
 	}
 	if len(trashDirs) > 0 {
+		r.sweeping = true
 		dirs := append([]string(nil), trashDirs...)
 		r.wg.Go(func() {
 			r.sweepStartup(dirs)
@@ -197,7 +199,7 @@ func (r *Reaper) WaitIdle(ctx context.Context) error {
 		for _, acc := range r.byDev {
 			pending += acc.pendingItems
 		}
-		if pending == 0 {
+		if !r.sweeping && pending == 0 {
 			r.mu.Unlock()
 			return nil
 		}
@@ -252,7 +254,7 @@ func (r *Reaper) Retire(ctx context.Context, trashDir, path string, opts RetireO
 		}
 		slog.WarnContext(ctx, "Failed to open trash directory; removing synchronously",
 			slog.String("path", path), slog.String("trashDir", trashDir), slog.Any("err", err))
-		return r.removeFunc(path)
+		return removeAll(path)
 	}
 	_ = root.Close()
 
@@ -271,7 +273,7 @@ func (r *Reaper) Retire(ctx context.Context, trashDir, path string, opts RetireO
 	}
 	name := fmt.Sprintf("%s%s-%s-%d-%d", r.instancePrefix, safeNamePart(opts.ActorUID), category, time.Now().UnixNano(), r.seq.Add(1))
 	dst := filepath.Join(trashDir, name)
-	if err := os.Rename(path, dst); err != nil {
+	if err := renameIntoTrash(trashDir, path, name); err != nil {
 		if reserved {
 			r.releaseReservation(dev, estimatedBytes)
 		}
@@ -287,7 +289,7 @@ func (r *Reaper) Retire(ctx context.Context, trashDir, path string, opts RetireO
 		}
 		slog.WarnContext(ctx, "Failed to move directory to trash; removing synchronously",
 			slog.String("path", path), slog.String("trashDir", trashDir), slog.Any("err", err))
-		return r.removeFunc(path)
+		return removeAll(path)
 	}
 
 	r.enqueue(&item{
@@ -334,7 +336,23 @@ func openTrashRoot(trashDir string, create bool) (*os.Root, uint64, error) {
 		_ = root.Close()
 		return nil, 0, err
 	}
+	if !os.SameFile(info, rootInfo) {
+		_ = root.Close()
+		return nil, 0, fmt.Errorf("trash path %s changed while opening", trashDir)
+	}
 	return root, fileInfoDev(rootInfo), nil
+}
+
+// renameIntoTrash opens trashDir without following symlinks and renames srcPath
+// into it by directory fd so a concurrent symlink swap on trashDir cannot
+// redirect the rename.
+func renameIntoTrash(trashDir, srcPath, name string) error {
+	fd, err := unix.Open(trashDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return fmt.Errorf("while opening trash directory %s: %w", trashDir, err)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	return unix.Renameat(unix.AT_FDCWD, srcPath, fd, name)
 }
 
 func (r *Reaper) canFitLocked(acc *devAccounting, incomingBytes int64) bool {
@@ -434,7 +452,7 @@ func (r *Reaper) wakeWaitersLocked(acc *devAccounting) {
 		close(w.ch)
 	}
 	if len(acc.waiters) == 0 {
-		acc.waiters = acc.waiters[:0]
+		acc.waiters = nil
 	}
 }
 
@@ -475,14 +493,14 @@ func (r *Reaper) broadcastLocked() {
 func (r *Reaper) pop() *item {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.closing || len(r.queue) == 0 {
+	if r.closing || r.ctx.Err() != nil || len(r.queue) == 0 {
 		return nil
 	}
 	it := r.queue[0]
 	r.queue[0] = nil
 	r.queue = r.queue[1:]
 	if len(r.queue) == 0 {
-		r.queue = r.queue[:0]
+		r.queue = nil
 	} else {
 		r.signalWork()
 	}
@@ -566,19 +584,45 @@ func (r *Reaper) processItem(it *item) {
 }
 
 func (r *Reaper) removeItem(it *item) error {
-	// Re-verify trashDir is still a real directory before unlinking, in case
-	// a compromised worker replaced .trash with a symlink while queued.
-	if it.trashDir != "" {
-		root, _, err := openTrashRoot(it.trashDir, false)
-		if err != nil {
-			if errors.Is(err, os.ErrNotExist) {
-				return nil
-			}
-			return err
+	// Keep the verified trash root open for the entire removal so a compromised
+	// worker replacing .trash with a symlink cannot redirect deletion or chmod
+	// outside .trash.
+	root, _, err := openTrashRoot(it.trashDir, false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
 		}
-		_ = root.Close()
+		return err
 	}
-	return r.removeFunc(it.path)
+	defer func() { _ = root.Close() }()
+	return r.removeItemFunc(root, it.name, it.path)
+}
+
+func defaultRemoveItem(root *os.Root, name, _ string) error {
+	return removeInRoot(root, name)
+}
+
+// removeInRoot removes name inside root, falling back to making directories
+// writable through root on permission errors (such as read-only directories in
+// unpacked images or guest-chmodded workspaces).
+func removeInRoot(root *os.Root, name string) error {
+	err := root.RemoveAll(name)
+	if err == nil || !errors.Is(err, os.ErrPermission) {
+		return err
+	}
+	_ = fs.WalkDir(root.FS(), name, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrPermission) {
+				_ = root.Chmod(p, 0o700)
+			}
+			return nil
+		}
+		if d.IsDir() {
+			_ = root.Chmod(p, 0o700)
+		}
+		return nil
+	})
+	return root.RemoveAll(name)
 }
 
 func (r *Reaper) finishItem(it *item) {
@@ -593,6 +637,12 @@ func (r *Reaper) finishItem(it *item) {
 }
 
 func (r *Reaper) sweepStartup(trashDirs []string) {
+	defer func() {
+		r.mu.Lock()
+		r.sweeping = false
+		r.broadcastLocked()
+		r.mu.Unlock()
+	}()
 	for _, dir := range trashDirs {
 		if r.ctx.Err() != nil {
 			return
@@ -657,5 +707,9 @@ func safeNamePart(s string) string {
 	if s == "" {
 		return "unknown"
 	}
-	return filepath.Base(s)
+	base := filepath.Base(s)
+	if base == "." || base == ".." || base == string(filepath.Separator) {
+		return "unknown"
+	}
+	return base
 }

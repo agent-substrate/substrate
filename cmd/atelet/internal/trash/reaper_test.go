@@ -76,10 +76,10 @@ func TestRetireAsync(t *testing.T) {
 
 	r := New(t.Context())
 	r.workers = 1
-	r.removeFunc = func(p string) error {
+	r.removeItemFunc = func(root *os.Root, name, p string) error {
 		started <- p
 		<-release
-		return removeAll(p)
+		return removeInRoot(root, name)
 	}
 	r.Start()
 	t.Cleanup(func() {
@@ -185,7 +185,7 @@ func TestRetryExhaustionClearsDevAccounting(t *testing.T) {
 	r.workers = 1
 	r.maxRetries = 2
 	r.baseRetryDelay = 5 * time.Millisecond
-	r.removeFunc = func(string) error {
+	r.removeItemFunc = func(*os.Root, string, string) error {
 		attempts.Add(1)
 		return errors.New("immutable")
 	}
@@ -230,10 +230,10 @@ func TestFIFOHeadroomPreventsOversizedStarvationAndOversubscription(t *testing.T
 	r := New(t.Context())
 	r.workers = 1
 	r.maxPendingBytes = 100
-	r.removeFunc = func(p string) error {
+	r.removeItemFunc = func(root *os.Root, name, p string) error {
 		started <- p
 		<-release
-		return removeAll(p)
+		return removeInRoot(root, name)
 	}
 	r.Start()
 	t.Cleanup(func() {
@@ -374,12 +374,12 @@ func TestStartupSweepSkipsLiveInstanceEntries(t *testing.T) {
 	releaseWorker := make(chan struct{})
 	r := New(t.Context())
 	r.workers = 1
-	r.removeFunc = func(p string) error {
+	r.removeItemFunc = func(root *os.Root, name, p string) error {
 		<-releaseWorker
 		if filepath.Dir(p) == trash1 && filepath.Base(p) != "old-actor-1" {
 			liveRemoves.Add(1)
 		}
-		err := removeAll(p)
+		err := removeInRoot(root, name)
 		removed <- p
 		return err
 	}
@@ -430,5 +430,251 @@ func TestNilReaperRemovesSynchronously(t *testing.T) {
 	}
 	if _, err := os.Stat(src); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("src still exists after nil Retire: %v", err)
+	}
+}
+
+func TestCancelHeadroomWaiterUnblocksLaterWaiter(t *testing.T) {
+	root := t.TempDir()
+	trashDir := filepath.Join(root, ".trash")
+	src1 := filepath.Join(root, "a1", "snap")
+	src2 := filepath.Join(root, "a2", "snap")
+	src3 := filepath.Join(root, "a3", "snap")
+	createFile(t, filepath.Join(src1, "img"), "1")
+	createFile(t, filepath.Join(src2, "img"), "2")
+	createFile(t, filepath.Join(src3, "img"), "3")
+
+	started := make(chan string, 3)
+	release := make(chan struct{})
+
+	r := New(t.Context())
+	r.workers = 1
+	r.maxPendingBytes = 100
+	r.removeItemFunc = func(root *os.Root, name, p string) error {
+		started <- p
+		<-release
+		return removeInRoot(root, name)
+	}
+	r.Start()
+	t.Cleanup(func() {
+		_ = r.Wait(context.Background())
+	})
+
+	// Item 1 (50 bytes) occupies the worker.
+	if err := r.Retire(t.Context(), trashDir, src1, RetireOptions{
+		ActorUID:       "a1",
+		Category:       CategoryLocalSnapshot,
+		EstimatedBytes: 50,
+	}); err != nil {
+		t.Fatalf("Retire(src1): %v", err)
+	}
+	<-started
+	dev := devOf(t, trashDir)
+
+	// Waiter 2 (oversized 150 bytes) blocks at the head of the FIFO queue.
+	ctx2, cancel2 := context.WithCancel(t.Context())
+	defer cancel2()
+	retire2Done := make(chan error, 1)
+	go func() {
+		retire2Done <- r.Retire(ctx2, trashDir, src2, RetireOptions{
+			ActorUID:       "a2",
+			Category:       CategoryLocalSnapshot,
+			EstimatedBytes: 150,
+		})
+	}()
+	waitCond(t, r, "src2 queued as waiter 1", func() bool {
+		return len(r.byDev[dev].waiters) == 1
+	})
+
+	// Waiter 3 (20 bytes) would fit (50+20 <= 100), but waits behind src2 in FIFO order.
+	retire3Done := make(chan error, 1)
+	go func() {
+		retire3Done <- r.Retire(t.Context(), trashDir, src3, RetireOptions{
+			ActorUID:       "a3",
+			Category:       CategoryLocalSnapshot,
+			EstimatedBytes: 20,
+		})
+	}()
+	waitCond(t, r, "src3 queued as waiter 2", func() bool {
+		return len(r.byDev[dev].waiters) == 2
+	})
+
+	// Canceling waiter 2 should return context.Canceled and immediately wake waiter 3.
+	cancel2()
+	if err := <-retire2Done; !errors.Is(err, context.Canceled) {
+		t.Fatalf("Retire(src2) = %v, want context.Canceled", err)
+	}
+	if err := <-retire3Done; err != nil {
+		t.Fatalf("Retire(src3) = %v, want nil", err)
+	}
+
+	r.mu.Lock()
+	acc := r.byDev[dev]
+	gotItems, gotBytes, gotWaiters := acc.pendingItems, acc.pendingBytes, len(acc.waiters)
+	r.mu.Unlock()
+	if gotItems != 2 || gotBytes != 70 || gotWaiters != 0 {
+		t.Fatalf("accounting after cancel = (items=%d, bytes=%d, waiters=%d), want (2, 70, 0)",
+			gotItems, gotBytes, gotWaiters)
+	}
+
+	close(release)
+	if err := r.WaitIdle(t.Context()); err != nil {
+		t.Fatalf("WaitIdle: %v", err)
+	}
+	r.mu.Lock()
+	gotItems, gotBytes = r.byDev[dev].pendingItems, r.byDev[dev].pendingBytes
+	r.mu.Unlock()
+	if gotItems != 0 || gotBytes != 0 {
+		t.Fatalf("accounting after drain = (items=%d, bytes=%d), want (0, 0)", gotItems, gotBytes)
+	}
+}
+
+func TestContextCancelAndWaitLeaveQueuedItemsInTrash(t *testing.T) {
+	root := t.TempDir()
+	trashDir := filepath.Join(root, ".trash")
+	src1 := filepath.Join(root, "a1", "dir")
+	src2 := filepath.Join(root, "a2", "dir")
+	createFile(t, filepath.Join(src1, "f"), "1")
+	createFile(t, filepath.Join(src2, "f"), "2")
+
+	started := make(chan string, 2)
+	release := make(chan struct{})
+	var removedCount atomic.Int32
+
+	reaperCtx, cancelReaper := context.WithCancel(t.Context())
+	defer cancelReaper()
+
+	r := New(reaperCtx)
+	r.workers = 1
+	r.removeItemFunc = func(root *os.Root, name, p string) error {
+		removedCount.Add(1)
+		started <- p
+		<-release
+		return removeInRoot(root, name)
+	}
+	r.Start()
+
+	if err := r.Retire(t.Context(), trashDir, src1, RetireOptions{ActorUID: "a1"}); err != nil {
+		t.Fatalf("Retire(src1): %v", err)
+	}
+	<-started
+	if err := r.Retire(t.Context(), trashDir, src2, RetireOptions{ActorUID: "a2"}); err != nil {
+		t.Fatalf("Retire(src2): %v", err)
+	}
+
+	// Canceling the reaper's context must prevent workers from dequeuing src2
+	// even before Wait is called.
+	cancelReaper()
+	close(release)
+
+	if err := r.Wait(t.Context()); err != nil {
+		t.Fatalf("Wait: %v", err)
+	}
+	if got := removedCount.Load(); got != 1 {
+		t.Fatalf("removedCount = %d, want 1 (src2 should remain queued in .trash)", got)
+	}
+	entries, err := os.ReadDir(trashDir)
+	if err != nil {
+		t.Fatalf("ReadDir(trashDir): %v", err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("trashDir has %d entries, want 1 leftover queued item", len(entries))
+	}
+}
+
+func TestRenameFailureReleasesHeadroomReservation(t *testing.T) {
+	root := t.TempDir()
+	trashDir := filepath.Join(root, ".trash")
+	oldTrash := filepath.Join(root, ".trash-old")
+	victim := filepath.Join(root, "victim")
+	src1 := filepath.Join(root, "a1", "dir")
+	src2 := filepath.Join(root, "a2", "dir")
+	createFile(t, filepath.Join(victim, "keep.txt"), "important")
+	createFile(t, filepath.Join(src1, "f"), "1")
+	createFile(t, filepath.Join(src2, "f"), "2")
+
+	started := make(chan string, 2)
+	release := make(chan struct{})
+
+	r := New(t.Context())
+	r.workers = 1
+	r.maxPendingItems = 1
+	r.removeItemFunc = func(root *os.Root, name, p string) error {
+		started <- p
+		<-release
+		return removeInRoot(root, name)
+	}
+	r.Start()
+	t.Cleanup(func() {
+		_ = r.Wait(context.Background())
+	})
+
+	if err := r.Retire(t.Context(), trashDir, src1, RetireOptions{
+		ActorUID:       "a1",
+		Category:       CategoryLocalSnapshot,
+		EstimatedBytes: 100,
+	}); err != nil {
+		t.Fatalf("Retire(src1): %v", err)
+	}
+	<-started
+	dev := devOf(t, trashDir)
+
+	// Block src2 in reserveHeadroom, then swap .trash for a symlink to victim.
+	retire2Done := make(chan error, 1)
+	go func() {
+		retire2Done <- r.Retire(t.Context(), trashDir, src2, RetireOptions{
+			ActorUID:       "a2",
+			Category:       CategoryLocalSnapshot,
+			EstimatedBytes: 250,
+		})
+	}()
+	waitCond(t, r, "src2 waiting for headroom", func() bool {
+		return len(r.byDev[dev].waiters) == 1
+	})
+
+	if err := os.Rename(trashDir, oldTrash); err != nil {
+		t.Fatalf("Rename(.trash): %v", err)
+	}
+	if err := os.Symlink(victim, trashDir); err != nil {
+		t.Fatalf("Symlink(.trash): %v", err)
+	}
+
+	// Release item 1: src2 wakes with a reserved slot, renameIntoTrash refuses
+	// the symlink, releases its reservation, and falls back to sync removal.
+	close(release)
+	if err := <-retire2Done; err != nil {
+		t.Fatalf("Retire(src2): %v", err)
+	}
+	if _, err := os.Stat(src2); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("src2 still exists after sync fallback: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(victim, "keep.txt")); err != nil {
+		t.Fatalf("victim was touched through symlinked .trash: %v", err)
+	}
+
+	r.mu.Lock()
+	acc := r.byDev[dev]
+	gotItems, gotBytes := acc.pendingItems, acc.pendingBytes
+	r.mu.Unlock()
+	if gotItems != 0 || gotBytes != 0 {
+		t.Fatalf("accounting after rename failure = (items=%d, bytes=%d), want (0, 0)", gotItems, gotBytes)
+	}
+}
+
+func TestSafeNamePart(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", "unknown"},
+		{"/", "unknown"},
+		{".", "unknown"},
+		{"..", "unknown"},
+		{"actor-1", "actor-1"},
+		{"nested/actor-2", "actor-2"},
+	}
+	for _, tc := range cases {
+		if got := safeNamePart(tc.in); got != tc.want {
+			t.Errorf("safeNamePart(%q) = %q, want %q", tc.in, got, tc.want)
+		}
 	}
 }
