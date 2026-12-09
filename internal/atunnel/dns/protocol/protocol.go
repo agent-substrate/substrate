@@ -15,13 +15,29 @@
 package protocol
 
 import (
+	"bytes"
 	"encoding/binary"
+	"errors"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
 
 const (
 	dnsHeaderLen = 12
+	// maxWireNameLen is the maximum wire length of a DNS domain name in octets
+	// (RFC 1035 section 2.3.4).
+	maxWireNameLen = 255
+	// optHeaderLen is the fixed wire length of an EDNS0 OPT record header
+	// before RDATA: 1-byte root name, 2-byte type, 2-byte UDP payload size,
+	// 4-byte extended RCODE and flags, and 2-byte RDLENGTH (RFC 6891 section 6.1.2).
+	optHeaderLen = 11
+
+	// Allowed query header flag bits in bytes 2 and 3 (RFC 1035 section 4.1.1,
+	// RFC 4035 section 3.2.2, RFC 6840 section 5.7):
+	//   byte 2: QR(0x80) OpCode(0x78) AA(0x04) TC(0x02) RD(0x01) -> RD only
+	//   byte 3: RA(0x80) Z(0x40)      AD(0x20) CD(0x10) RCode(0x0f) -> AD, CD
+	queryFlagsByte2Mask = 0x01
+	queryFlagsByte3Mask = 0x30
 
 	// TypeIXFR is the incremental zone transfer QTYPE (RFC 1995).
 	TypeIXFR dnsmessage.Type = 251
@@ -36,6 +52,17 @@ func qrFlag(raw []byte) int {
 		return 0
 	}
 	return 1
+}
+
+// opCode returns the 4-bit header opcode from byte 2 of raw.
+func opCode(raw []byte) dnsmessage.OpCode {
+	return dnsmessage.OpCode((raw[2] >> 3) & 0x0f)
+}
+
+// hasCleanQueryFlags reports whether header bytes 2..3 contain only standard
+// query flags (RD, AD, CD), with QR, OpCode, AA, TC, RA, Z, and RCode all zero.
+func hasCleanQueryFlags(raw []byte) bool {
+	return raw[2]&^queryFlagsByte2Mask == 0 && raw[3]&^queryFlagsByte3Mask == 0
 }
 
 // RequestSanityCheck filters out obviously invalid packets.
@@ -71,12 +98,206 @@ func SetTxnID(raw []byte, id uint16) {
 	binary.BigEndian.PutUint16(raw[0:2], id)
 }
 
-// qdCountFromRaw from the raw packet.
+// QDCount returns the header question count from the raw packet.
 func QDCount(raw []byte) uint16 {
 	// +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
-	// |                  QDCOUNT = 0                  |  bytes 4..5
+	// |                  QDCOUNT                      |  bytes 4..5
 	// +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
 	return binary.BigEndian.Uint16(raw[4:6])
+}
+
+// anCount returns the header answer count from the raw packet.
+func anCount(raw []byte) uint16 {
+	// +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+	// |                  ANCOUNT                      |  bytes 6..7
+	// +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+	return binary.BigEndian.Uint16(raw[6:8])
+}
+
+// nsCount returns the header authority (name server) count from the raw packet.
+func nsCount(raw []byte) uint16 {
+	// +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+	// |                  NSCOUNT                      |  bytes 8..9
+	// +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+	return binary.BigEndian.Uint16(raw[8:10])
+}
+
+// arCount returns the header additional record count from the raw packet.
+func arCount(raw []byte) uint16 {
+	// +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+	// |                  ARCOUNT                      |  bytes 10..11
+	// +--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+--+
+	return binary.BigEndian.Uint16(raw[10:12])
+}
+
+// Query holds a validated standard single-question DNS query.
+type Query struct {
+	question dnsmessage.Question
+	raw      []byte
+}
+
+// Question returns the parsed DNS question.
+func (q Query) Question() dnsmessage.Question {
+	return q.question
+}
+
+// Wire returns the query in uncompressed wire format.
+//
+// When q was parsed from a packet with clean query header flags (only RD, AD,
+// and CD may be set), Wire returns the retained input slice without copying.
+// Otherwise it returns a copy with disallowed header flags cleared.
+func (q Query) Wire() []byte {
+	if len(q.raw) < dnsHeaderLen {
+		return nil
+	}
+	if hasCleanQueryFlags(q.raw) {
+		return q.raw
+	}
+	out := bytes.Clone(q.raw)
+	out[2] &= queryFlagsByte2Mask
+	out[3] &= queryFlagsByte3Mask
+	return out
+}
+
+// ParseQuery validates and unpacks a standard single-question DNS query.
+//
+// It rejects responses, non-zero opcodes, non-unit question counts, compressed
+// or overlong QNAMEs, non-empty answer or authority sections, additional
+// records other than a single root EDNS0 OPT record with valid TLV framing,
+// and trailing bytes. The returned Query retains raw; callers must not modify
+// raw before calling Wire.
+func ParseQuery(raw []byte) (Query, error) {
+	if err := validateQueryWire(raw); err != nil {
+		return Query{}, err
+	}
+
+	var p dnsmessage.Parser
+	if _, err := p.Start(raw); err != nil {
+		return Query{}, err
+	}
+	q, err := p.Question()
+	if err != nil {
+		return Query{}, err
+	}
+
+	return Query{
+		question: q,
+		raw:      raw,
+	}, nil
+}
+
+// checkQueryLabel checks that the QNAME label segment at offset is valid and
+// returns the next offset and whether the root terminator was reached.
+//
+// A label is valid if:
+// - It is within bounds and keeps the QNAME within RFC 1035's 255-octet wire limit.
+// - It is not an indirect reference (0xC0) or reserved label prefix (0x40, 0x80).
+func checkQueryLabel(raw []byte, offset int) (int, bool, error) {
+	if offset >= len(raw) {
+		return 0, false, errors.New("truncated QNAME")
+	}
+	labelLen := int(raw[offset])
+	offset++
+	if labelLen == 0 {
+		if offset-dnsHeaderLen > maxWireNameLen {
+			return 0, false, errors.New("QNAME exceeds maximum wire length")
+		}
+		return offset, true, nil
+	}
+	if labelLen&0xC0 != 0 {
+		return 0, false, errors.New("QNAME contains compressed or reserved label")
+	}
+	offset += labelLen
+	if offset > len(raw) {
+		return 0, false, errors.New("truncated QNAME label")
+	}
+	if offset-dnsHeaderLen > maxWireNameLen {
+		return 0, false, errors.New("QNAME exceeds maximum wire length")
+	}
+	return offset, false, nil
+}
+
+// validateQueryWire checks the wire layout of a standard single-question DNS
+// query before unpacking it with dnsmessage.Parser.
+func validateQueryWire(raw []byte) error {
+	if len(raw) < dnsHeaderLen {
+		return errors.New("packet shorter than DNS header")
+	}
+	if qrFlag(raw) != flagQuery {
+		return errors.New("packet is not a DNS query")
+	}
+	// DNS query MUST have opcode == 0.
+	if opCode(raw) != 0 {
+		return errors.New("query has non-zero opcode")
+	}
+	// https://www.rfc-editor.org/info/rfc9619/#name-updates-to-rfc-1035
+	if QDCount(raw) != 1 {
+		return errors.New("query must have exactly one question")
+	}
+	// Standard queries carry no answer or authority records.
+	if anCount(raw) != 0 || nsCount(raw) != 0 {
+		return errors.New("query has non-empty answer or authority section")
+	}
+	additionalCount := arCount(raw)
+	if additionalCount > 1 {
+		return errors.New("query has more than one additional record")
+	}
+
+	// Walk QNAME from byte 12 and reject compressed, reserved, or overlong names.
+	off := dnsHeaderLen
+	for {
+		var done bool
+		var err error
+		off, done, err = checkQueryLabel(raw, off)
+		if err != nil {
+			return err
+		}
+		if done {
+			break
+		}
+	}
+
+	// QTYPE (2 bytes) + QCLASS (2 bytes).
+	off += 4
+	if off > len(raw) {
+		return errors.New("truncated question type or class")
+	}
+	if additionalCount == 0 {
+		if off != len(raw) {
+			return errors.New("trailing bytes after question")
+		}
+		return nil
+	}
+
+	// ARCOUNT == 1 carries a single EDNS0 OPT pseudo-record (RFC 6891) in the
+	// additional section.
+	if off+optHeaderLen > len(raw) {
+		return errors.New("truncated OPT record header")
+	}
+	if raw[off] != 0 {
+		return errors.New("OPT owner name must be root")
+	}
+	if dnsmessage.Type(binary.BigEndian.Uint16(raw[off+1:off+3])) != dnsmessage.TypeOPT {
+		return errors.New("additional record is not OPT")
+	}
+	rdLen := int(binary.BigEndian.Uint16(raw[off+9 : off+11]))
+	off += optHeaderLen
+	if off+rdLen != len(raw) {
+		return errors.New("OPT RDLENGTH does not match remaining packet length")
+	}
+
+	// Validate each EDNS0 option TLV inside RDATA (RFC 6891 section 6.1.2).
+	for off < len(raw) {
+		if off+4 > len(raw) {
+			return errors.New("truncated EDNS0 option header")
+		}
+		optLen := int(binary.BigEndian.Uint16(raw[off+2 : off+4]))
+		off += 4 + optLen
+		if off > len(raw) {
+			return errors.New("EDNS0 option exceeds OPT RDLENGTH")
+		}
+	}
+	return nil
 }
 
 // responseHeader returns the header of a synthesized response to a request
