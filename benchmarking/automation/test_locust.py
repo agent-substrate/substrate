@@ -160,6 +160,8 @@ class JobTest(unittest.TestCase):
             {"name": "boomer-metrics", "containerPort": 8001},
             pod["containers"][0]["ports"],
         )
+        args = pod["containers"][0]["args"]
+        self.assertEqual(args[args.index("--status-configmap") + 1], "j")
 
     def test_sized_runner_renders(self):
         test = entry(runnerCpu="8", runnerMemory="2Gi", controlPlane=CONTROL_PLANE,

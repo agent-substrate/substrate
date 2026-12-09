@@ -29,6 +29,30 @@ metadata:
   name: benchmark-runner
   namespace: benchmarking
 ---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: benchmark-runner-status
+  namespace: benchmarking
+rules:
+- apiGroups: [""]
+  resources: ["configmaps"]
+  verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: benchmark-runner-status
+  namespace: benchmarking
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: benchmark-runner-status
+subjects:
+- kind: ServiceAccount
+  name: benchmark-runner
+  namespace: benchmarking
+---
 # Config of the `invoker` sidecar in the Job below, which runs as benchmark-runner:
 # In-cluster Envoy proxy that listens for plaintext HTTP/1.1 and HTTP/2
 # (h2c/gRPC) on 127.0.0.1:19980, injects `ate-target-actor: nighthawk/tester` on every
@@ -230,6 +254,8 @@ spec:
         - "${DEST}"
         - "--run-ts"
         - "${RUN_TS}"
+        - "--status-configmap"
+        - "${JOB_NAME}"
         - "--envoy-cpu"
         - "${ENVOY_CPU}"
         - "--mode"
