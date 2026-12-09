@@ -57,19 +57,19 @@ func TestUpdateExternalVolumeReferencePolicy_DiscardsMetadataEdits(t *testing.T)
 		})
 }
 
-// referenceGrants returns the consumers in the grant rows of testVolumeRef,
+// policyGrants returns the consumers in the grant rows of testVolumeRef,
 // and whether its all-atespaces row exists.
-func referenceGrants(t *testing.T, s *Persistence) ([]string, bool) {
+func policyGrants(t *testing.T, s *Persistence) ([]string, bool) {
 	t.Helper()
 	rows, err := s.pool.Query(t.Context(), `
-		SELECT atespace FROM external_volume_reference_grants
+		SELECT atespace FROM external_volume_atespace_grants
 		WHERE volume_atespace = $1 AND volume_name = $2 ORDER BY atespace`, testVolumeRef.Atespace, testVolumeRef.Name)
 	if err != nil {
-		t.Fatalf("reading reference grants: %v", err)
+		t.Fatalf("reading policy grants: %v", err)
 	}
 	consumers, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		t.Fatalf("reading reference grants: %v", err)
+		t.Fatalf("reading policy grants: %v", err)
 	}
 	var all bool
 	if err := s.pool.QueryRow(t.Context(), `
@@ -80,9 +80,9 @@ func referenceGrants(t *testing.T, s *Persistence) ([]string, bool) {
 	return consumers, all
 }
 
-func checkReferenceGrants(t *testing.T, s *Persistence, wantConsumers []string, wantAll bool) {
+func checkPolicyGrants(t *testing.T, s *Persistence, wantConsumers []string, wantAll bool) {
 	t.Helper()
-	if consumers, all := referenceGrants(t, s); !slices.Equal(consumers, wantConsumers) || all != wantAll {
+	if consumers, all := policyGrants(t, s); !slices.Equal(consumers, wantConsumers) || all != wantAll {
 		t.Errorf("grants = %v, all = %v; want %v, %v", consumers, all, wantConsumers, wantAll)
 	}
 }
@@ -112,7 +112,7 @@ func setupReferencePolicy(t *testing.T, atespaces []string, consumers ...string)
 func TestExternalVolumeReferencePolicy_Grants(t *testing.T) {
 	s, policy := setupReferencePolicy(t, []string{"team-b", "team-c", "team-d"}, "team-b", "team-c")
 	ctx := t.Context()
-	checkReferenceGrants(t, s, []string{"team-b", "team-c"}, false)
+	checkPolicyGrants(t, s, []string{"team-b", "team-c"}, false)
 
 	update := func(mutate func(*ateapi.ReferencePolicy)) {
 		t.Helper()
@@ -126,19 +126,19 @@ func TestExternalVolumeReferencePolicy_Grants(t *testing.T) {
 		}
 	}
 	update(func(p *ateapi.ReferencePolicy) { p.Atespaces = []*ateapi.ObjectRef{{Name: "team-c"}, {Name: "team-d"}} })
-	checkReferenceGrants(t, s, []string{"team-c", "team-d"}, false)
+	checkPolicyGrants(t, s, []string{"team-c", "team-d"}, false)
 	update(func(p *ateapi.ReferencePolicy) { p.Atespaces = nil; p.AllAtespaces = true })
-	checkReferenceGrants(t, s, nil, true)
+	checkPolicyGrants(t, s, nil, true)
 	update(func(p *ateapi.ReferencePolicy) {
 		p.AllAtespaces = false
 		p.Atespaces = []*ateapi.ObjectRef{{Name: "team-b"}}
 	})
-	checkReferenceGrants(t, s, []string{"team-b"}, false)
+	checkPolicyGrants(t, s, []string{"team-b"}, false)
 
 	if _, err := s.DeleteExternalVolumeReferencePolicy(ctx, testVolumeRef, store.Precondition{}); err != nil {
 		t.Fatalf("DeleteExternalVolumeReferencePolicy failed: %v", err)
 	}
-	checkReferenceGrants(t, s, nil, false)
+	checkPolicyGrants(t, s, nil, false)
 }
 
 // TestUpdateExternalVolumeReferencePolicy_ConcurrentUpdate commits a second
@@ -161,19 +161,19 @@ func TestUpdateExternalVolumeReferencePolicy_ConcurrentUpdate(t *testing.T) {
 	if !errors.Is(err, store.ErrVersionConflict) {
 		t.Fatalf("UpdateExternalVolumeReferencePolicy racing another update = %v, want ErrVersionConflict", err)
 	}
-	checkReferenceGrants(t, s, []string{"team-c"}, false)
+	checkPolicyGrants(t, s, []string{"team-c"}, false)
 	got, err := s.GetExternalVolumeReferencePolicy(ctx, testVolumeRef)
 	if err != nil || got.GetMetadata().GetVersion() != 2 || len(got.GetAtespaces()) != 1 || got.GetAtespaces()[0].GetName() != "team-c" {
 		t.Errorf("GetExternalVolumeReferencePolicy = %v, %v; want team-c at version 2", got, err)
 	}
 }
 
-// TestDeleteAtespace_LeavesReferenceGrants checks that deleting a consumer
+// TestDeleteAtespace_LeavesPolicyGrants checks that deleting a consumer
 // atespace leaves its grant rows, since entries match atespaces by name.
-func TestDeleteAtespace_LeavesReferenceGrants(t *testing.T) {
+func TestDeleteAtespace_LeavesPolicyGrants(t *testing.T) {
 	s, _ := setupReferencePolicy(t, []string{"team-b", "team-c"}, "team-b", "team-c")
 	if _, err := s.DeleteAtespace(t.Context(), "team-b", store.Precondition{}); err != nil {
 		t.Fatalf("DeleteAtespace failed: %v", err)
 	}
-	checkReferenceGrants(t, s, []string{"team-b", "team-c"}, false)
+	checkPolicyGrants(t, s, []string{"team-b", "team-c"}, false)
 }

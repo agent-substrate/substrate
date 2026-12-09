@@ -33,12 +33,12 @@ CREATE TABLE external_volume_reference_policies (
 -- range stays in one partition if tables are partitioned by atespace. Rows
 -- match atespaces by name and have no foreign key to atespaces: deleting an
 -- atespace leaves them, and the policy, unchanged.
-CREATE TABLE external_volume_reference_grants (
+CREATE TABLE external_volume_atespace_grants (
     atespace         text NOT NULL,
     volume_atespace  text NOT NULL,
     volume_name      text NOT NULL,
     PRIMARY KEY (atespace, volume_atespace, volume_name),
-    CONSTRAINT external_volume_reference_grants_policy_fk
+    CONSTRAINT external_volume_atespace_grants_policy_fk
         FOREIGN KEY (volume_atespace, volume_name)
         REFERENCES external_volume_reference_policies(atespace, volume_name) ON DELETE CASCADE
 );
@@ -46,8 +46,8 @@ CREATE TABLE external_volume_reference_grants (
 -- Serves the cascade when a policy is deleted. The table is keyed by
 -- consumer, so with partitioning that cascade probes this index in every
 -- partition.
-CREATE INDEX external_volume_reference_grants_policy_idx
-    ON external_volume_reference_grants (volume_atespace, volume_name);
+CREATE INDEX external_volume_atespace_grants_policy_idx
+    ON external_volume_atespace_grants (volume_atespace, volume_name);
 
 -- One row per policy with all_atespaces set. It has no atespace column, so
 -- partitioning by atespace leaves it whole.

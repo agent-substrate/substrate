@@ -30,7 +30,7 @@ import (
 
 // Every write to reference policies takes row locks in one order, so that no
 // two of them can deadlock: the external_volume_reference_policies row, then
-// its external_volume_reference_grants and external_volume_all_atespace_grants
+// its external_volume_atespace_grants and external_volume_all_atespace_grants
 // rows, written by syncPolicyGrants or deleted by a cascade. Deleting a volume
 // locks its policy, then the grants, in the same order.
 
@@ -192,7 +192,7 @@ func checkAtespacesExist(ctx context.Context, tx pgx.Tx, names []string) error {
 // syncPolicyGrants makes the grant rows of volumeRef match newPolicy, given
 // that they match oldPolicy, which is nil on create. The caller holds the
 // policy row. Each statement on
-// external_volume_reference_grants is keyed by one consumer, so it stays in
+// external_volume_atespace_grants is keyed by one consumer, so it stays in
 // one partition if the table is partitioned.
 func syncPolicyGrants(ctx context.Context, tx pgx.Tx, volumeRef resources.ExternalVolumeRef, oldPolicy, newPolicy *ateapi.ReferencePolicy) error {
 	oldNames := referencePolicyAtespaceNames(oldPolicy)
@@ -201,14 +201,14 @@ func syncPolicyGrants(ctx context.Context, tx pgx.Tx, volumeRef resources.Extern
 	for _, name := range oldNames {
 		if !slices.Contains(newNames, name) {
 			batch.Queue(`
-				DELETE FROM external_volume_reference_grants
+				DELETE FROM external_volume_atespace_grants
 				WHERE atespace = $1 AND volume_atespace = $2 AND volume_name = $3`, name, volumeRef.Atespace, volumeRef.Name)
 		}
 	}
 	for _, name := range newNames {
 		if !slices.Contains(oldNames, name) {
 			batch.Queue(`
-				INSERT INTO external_volume_reference_grants (atespace, volume_atespace, volume_name)
+				INSERT INTO external_volume_atespace_grants (atespace, volume_atespace, volume_name)
 				VALUES ($1, $2, $3)`, name, volumeRef.Atespace, volumeRef.Name)
 		}
 	}
@@ -226,7 +226,7 @@ func syncPolicyGrants(ctx context.Context, tx pgx.Tx, volumeRef resources.Extern
 		return nil
 	}
 	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-		return fmt.Errorf("writing reference grants for %s: %w", volumeRef, err)
+		return fmt.Errorf("writing policy grants for %s: %w", volumeRef, err)
 	}
 	return nil
 }
