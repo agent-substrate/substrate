@@ -179,6 +179,8 @@ type actorSnapshotsRecord struct {
 	// It is set or updated:
 	//   - After committing a local snapshot (CommitLocal).
 	//   - After a failed detach.
+	//   - To now, when the snapshots filesystem passes its high watermark and
+	//     the latest local snapshot is durable (FreeDurableLocal).
 	//
 	// It is cleared:
 	//   - When a Run or Restore of the actor begins (markStarted), whether or
