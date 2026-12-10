@@ -142,6 +142,28 @@ Four flags control the optional post-run measurements described in
 
 Test-specific flags are appended to the same command; see the sections below.
 
+### Glutton Benchmark
+
+`tests/glutton.py` runs `GluttonUser`. Each user creates actors and cycles each
+one through resume, pings and suspend.
+
+* `--glutton-template`: the ActorTemplate actors are created from (default
+  `glutton`). `glutton-node` serves the same ping and memory routes from
+  Node.js, but not `--cpu-cores`. The orchestrator installs it through the
+  `glutton_node` workload.
+
+#### Glutton Reported Metrics
+
+* `CreateAtespace`, `CreateActor`, `ResumeActor`, `SuspendActor` (or
+  `SuspendActorAsync`), `DeleteActor`: client latency of each call.
+* `ResumeActorFirstResume`: an actor's first resume, from the golden snapshot.
+* `SuspendActorFirstSuspend` (or `SuspendActorAsyncFirstSuspend`) and
+  `ResumeActorAfterFirstSuspend`: an actor's first suspend and the resume
+  after it, the first from the actor's own snapshot. They are left out of the
+  `SuspendActor` and `ResumeActor` rows.
+* `ColdStart`: client latency of `CreateActor` plus the first resume.
+* `GluttonPing`: latency of each ping.
+
 ### DurDir Benchmark
 
 The DurDir benchmark evaluates actor suspend/resume performance, disk persistence overhead,
@@ -1042,10 +1064,8 @@ actually did, independent of what the load generator reported.
 * `node_system.net_rx_mb_s`, `net_tx_mb_s`: network throughput (MiB/s),
   from cAdvisor's root cgroup on the nodes hosting a worker pod, with every
   node's samples pooled and `max` added.
-  A one-minute rate read every 10s. Network sums every host interface cAdvisor
-  reports, so where pod veths are not named `veth*`, as on GKE, pod traffic
-  counts on the veth and on the NIC. Compare it between runs on the same
-  cluster type.
+  A one-minute rate read every 10s. It sums only interfaces named `eth*` or
+  `en*`: the node's NICs, without the host side of each pod's interface.
 * `snapshots.size_p50_mb` through `size_p99_mb`: actor memory image sizes.
 * `snapshots.size_avg_mb`: mean memory image size.
 * `snapshots.restore_p50_s` through `restore_p99_s`, `restore_mean_s`, and the

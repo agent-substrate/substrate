@@ -113,10 +113,13 @@ def summarize(prom: str, s: dict[str, Any]) -> dict[str, Any]:
     a, b = s["start"] + SETTLE, s["end"] - TAIL
     secs = b - a
     d = f"{secs}s"
-    req = 'locust_requests_total{name="%s",status="%s"}'
-    hist = 'histogram_quantile(%s, sum by (le) (increase(%s_bucket{name="%s"%s}[%s])))'
-    mean = ('sum(increase(%s_sum{name="%s"%s}[%s]))'
-            '/sum(increase(%s_count{name="%s"%s}[%s]))')
+    # Each name is a regex over locust request names.
+    req = 'locust_requests_total{name=~"%s",status="%s"}'
+    hist = 'histogram_quantile(%s, sum by (le) (increase(%s_bucket{name=~"%s"%s}[%s])))'
+    mean = ('sum(increase(%s_sum{name=~"%s"%s}[%s]))'
+            '/sum(increase(%s_count{name=~"%s"%s}[%s]))')
+    # GluttonUser records each actor's first pause on a row of its own.
+    pause = "SuspendActorAsync|SuspendActorAsyncFirstSuspend"
     cpu = 'sum(increase(container_cpu_usage_seconds_total{namespace="ate-system",container="%s"}[%s]))/%d'
     thr = ('sum(increase(container_cpu_cfs_throttled_periods_total{namespace="ate-system",container="ate-api-server"}[%s]))'
            '/sum(increase(container_cpu_cfs_periods_total{namespace="ate-system",container="ate-api-server"}[%s]))')
@@ -143,7 +146,7 @@ def summarize(prom: str, s: dict[str, Any]) -> dict[str, Any]:
         "target_rps": s["target_rps"],
         "window": [a, b],
         "resume_rps": q(f"sum(increase({req % ('ResumeActorCold', 'success')}[{d}]))/{secs}"),
-        "pause_rps": q(f"sum(increase({req % ('SuspendActorAsync', 'success')}[{d}]))/{secs}"),
+        "pause_rps": q(f"sum(increase({req % (pause, 'success')}[{d}]))/{secs}"),
         "failures": by_label(prom, f'sum by (name) (increase(locust_requests_total{{status="failure"}}[{d}]))', b, "name"),
         "resume_client_p50_ms": latency(client, "ResumeActorCold", ok, 0.5),
         "resume_client_p90_ms": latency(client, "ResumeActorCold", ok, 0.9),
@@ -152,13 +155,13 @@ def summarize(prom: str, s: dict[str, Any]) -> dict[str, Any]:
         "resume_server_p90_ms": latency(server, "ResumeActorCold", "", 0.9),
         "resume_server_p95_ms": latency(server, "ResumeActorCold", "", 0.95),
         "resume_server_p99_ms": latency(server, "ResumeActorCold", "", 0.99),
-        "pause_client_p50_ms": latency(client, "SuspendActorAsync", ok, 0.5),
-        "pause_client_p90_ms": latency(client, "SuspendActorAsync", ok, 0.9),
-        "pause_client_p99_ms": latency(client, "SuspendActorAsync", ok, 0.99),
+        "pause_client_p50_ms": latency(client, pause, ok, 0.5),
+        "pause_client_p90_ms": latency(client, pause, ok, 0.9),
+        "pause_client_p99_ms": latency(client, pause, ok, 0.99),
         "resume_client_mean_ms": mean_ms(client, "ResumeActorCold", ok),
         "resume_server_mean_ms": mean_ms(server, "ResumeActorCold", ""),
-        "pause_client_mean_ms": mean_ms(client, "SuspendActorAsync", ok),
-        "pause_server_mean_ms": mean_ms(server, "SuspendActorAsync", ""),
+        "pause_client_mean_ms": mean_ms(client, pause, ok),
+        "pause_server_mean_ms": mean_ms(server, pause, ""),
         "ateapi_cores": q(cpu % ("ate-api-server", d, secs)),
         # Each replica's cores, busiest first.
         "ateapi_cores_per_replica": sorted(per_replica.values(), reverse=True),

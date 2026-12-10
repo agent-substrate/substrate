@@ -12,9 +12,9 @@ request a second, so control plane queueing does not show up in the numbers.
 ## Versions
 
 Each `dataplane-v<N>.yaml` is one version. Results from the same version are
-comparable with each other, whichever commit or cluster they came from. To
-change a workload, a size or the load, copy the latest file to the next version
-and edit the copy. Leave the old file in place, so old results can still be
+comparable with each other when they ran on the same cluster. To change a
+workload, a size or the load, copy the latest file to the next version and edit
+the copy. Leave the old file in place, so old results can still be
 reproduced. Every entry names its version in its test name and in its
 `baseline_version` metadata, and `test_locust.py` checks that.
 
