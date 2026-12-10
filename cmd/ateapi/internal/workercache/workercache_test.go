@@ -214,6 +214,34 @@ func TestCache_Forget(t *testing.T) {
 	}
 }
 
+func TestCache_Workers_ReusesSliceUntilWrite(t *testing.T) {
+	c := workercache.New(newFakeStore(makeWorker("ns", "pod1", 1), makeWorker("ns", "pod2", 1)), time.Hour)
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	a, err := c.Workers()
+	if err != nil {
+		t.Fatalf("Workers: %v", err)
+	}
+	b, err := c.Workers()
+	if err != nil {
+		t.Fatalf("Workers: %v", err)
+	}
+	if &a[0] != &b[0] {
+		t.Errorf("Workers() with no write between calls returned different slices")
+	}
+
+	c.Forget(workerName("ns", "pod1"))
+
+	got, err := c.Workers()
+	if err != nil {
+		t.Fatalf("Workers: %v", err)
+	}
+	if &got[0] == &a[0] {
+		t.Errorf("Workers() after a write returned the old slice")
+	}
+}
+
 func TestCache_Disconnect_ResyncsWithFreshSnapshot(t *testing.T) {
 	w1 := makeWorker("ns", "pod1", 1)
 	fs := newFakeStore(w1)
