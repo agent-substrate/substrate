@@ -902,7 +902,11 @@ func (w *ActorWorkflow) egressGateway() *ateletpb.EgressGateway {
 	if w.egressGatewayAddress == "" {
 		return nil
 	}
-	return &ateletpb.EgressGateway{Address: w.egressGatewayAddress}
+	gateway := &ateletpb.EgressGateway{Address: w.egressGatewayAddress}
+	if w.gates.IsEnabled(preview.GateEgressGatewayTrustBundles) {
+		gateway.TrustBundle = w.egressGatewayTrustBundle
+	}
+	return gateway
 }
 
 // finalizeRunning re-reads the actor for a fresh version and commits RUNNING,

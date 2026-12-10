@@ -134,6 +134,9 @@ type Config struct {
 	// DefaultEgressGatewayAddress is ate-api-server's
 	// --default-egress-gateway-address.
 	DefaultEgressGatewayAddress string
+	// DefaultEgressGatewayTrustBundle is ate-api-server's
+	// --default-egress-gateway-trust-bundle.
+	DefaultEgressGatewayTrustBundle string
 
 	// ActorJWTAlgorithm is the signing algorithm of the key in a new actor JWT
 	// pool (ACTOR_JWT_ALGORITHM): ES256 or RS256.

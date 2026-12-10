@@ -235,9 +235,10 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 		ClusterLocation:   r.String("gcp.clusterLocation"),
 		ExpectedJWTIssuer: r.String("ateapi.expectedJWTIssuer"),
 
-		APIAuthzBootstrapOwners:     bootstrapOwners,
-		EgressGatewayExtraSPIFFEIDs: splitList(r.String("ateapi.authz.egressGatewayExtraSPIFFEIDs")),
-		DefaultEgressGatewayAddress: r.String("ateapi.defaultEgressGatewayAddress"),
+		APIAuthzBootstrapOwners:         bootstrapOwners,
+		EgressGatewayExtraSPIFFEIDs:     splitList(r.String("ateapi.authz.egressGatewayExtraSPIFFEIDs")),
+		DefaultEgressGatewayAddress:     r.String("ateapi.defaultEgressGatewayAddress"),
+		DefaultEgressGatewayTrustBundle: r.String("ateapi.defaultEgressGatewayTrustBundle"),
 
 		BucketName:         r.String("storage.bucketName"),
 		SnapshotLocation:   r.String("storage.snapshotLocation"),
@@ -455,6 +456,10 @@ func validateResolved(cfg *Config, r *Resolved) error {
 	if errs := resources.ValidateHostPort(field.NewPath("ateapi.defaultEgressGatewayAddress"), cfg.DefaultEgressGatewayAddress); len(errs) > 0 {
 		address, _ := r.Value("ateapi.defaultEgressGatewayAddress")
 		return fmt.Errorf("%w (from %s)", errs.ToAggregate(), address.From.Describe(address.Setting))
+	}
+	if len(cfg.DefaultEgressGatewayTrustBundle) > 253 {
+		bundle, _ := r.Value("ateapi.defaultEgressGatewayTrustBundle")
+		return &InvalidError{Value: bundle, Want: "a ClusterTrustBundle name no longer than 253 characters"}
 	}
 
 	switch cfg.APILogLevel {

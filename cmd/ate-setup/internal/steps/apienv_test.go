@@ -801,20 +801,24 @@ spec:
       - name: ate-api-server
         args:
         - --default-egress-gateway-address=atenet-egress.ate-system.svc:443
+        - --default-egress-gateway-trust-bundle=servicedns.podcert.ate.dev:identity:primary-bundle
 `
 	const owners = "system:serviceaccount:ate-system:ate-client"
 	for _, tc := range []struct {
 		name               string
 		address            string
+		bundle             string
 		noRouter, noEgress bool
 		want               []string
 	}{
 		{
 			name:    "a set address replaces the manifest's",
 			address: "egress.example.svc:8443",
+			bundle:  "example.com:signer:bundle",
 			want: []string{
 				"--authz-bootstrap-owners=" + owners,
 				"--default-egress-gateway-address=egress.example.svc:8443",
+				"--default-egress-gateway-trust-bundle=example.com:signer:bundle",
 			},
 		},
 		{
@@ -850,10 +854,11 @@ spec:
 				return true, dep, nil
 			})
 			e := &Env{Kube: kc, Cfg: &config.Config{
-				APIAuthzBootstrapOwners:     owners,
-				DefaultEgressGatewayAddress: tc.address,
-				NoAtenetRouter:              tc.noRouter,
-				NoAtenetEgress:              tc.noEgress,
+				APIAuthzBootstrapOwners:         owners,
+				DefaultEgressGatewayAddress:     tc.address,
+				DefaultEgressGatewayTrustBundle: tc.bundle,
+				NoAtenetRouter:                  tc.noRouter,
+				NoAtenetEgress:                  tc.noEgress,
 			}}
 			if err := e.applyWithAPIServerEnvHash(t.Context(), []byte(manifest)); err != nil {
 				t.Fatalf("applyWithAPIServerEnvHash() error = %v", err)
