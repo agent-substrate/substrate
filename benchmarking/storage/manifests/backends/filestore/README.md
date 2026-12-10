@@ -109,8 +109,8 @@ the volume pool once no actor uses them:
 ```bash
 kubectl delete -f benchmarking/storage/manifests/backends/filestore/readahead_daemonset.yaml
 kubectl delete configmap nfs-readahead-tuner -n kube-system
-curl -s -X DELETE -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "x-goog-user-project: ${PROJECT_ID}" \
-  "https://file.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}/volumePools/${POOL}"
 kubectl ate delete external-volume-class "${EXTERNAL_VOLUME_CLASS}"
 kubectl ate delete csi-driver csi-filestore
+curl -s -X DELETE -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "x-goog-user-project: ${PROJECT_ID}" \
+  "https://file.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}/volumePools/${POOL}"
 ```

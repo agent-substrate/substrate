@@ -171,7 +171,13 @@ call times do not include a port forward from your machine:
 ```bash
 benchmarking/locust/build_and_push.sh
 benchmarking/locust/deploy.sh --deploy --user-class storage
+kubectl patch deployment locust -n benchmarking --type merge \
+  -p '{"spec":{"template":{"spec":{"nodeSelector":{"bench-role":"infra"}}}}}'
 ```
+
+The patch keeps Locust on the infra nodes, so it doesn't use memory on the
+measured worker nodes. `run_locust.sh` runs its pod with the same node
+selector.
 
 Grant the `benchmarking/default` pod identity owner access so `boomer-worker`
 can create and delete actors:
@@ -584,6 +590,8 @@ kubectl ate --preview delete actor-template coding-git -a benchmark-workloads
 kubectl delete -f benchmarking/storage/manifests/git-mirror/git-mirror.yaml
 kubectl delete configmap git-mirror-scripts -n benchmarking
 kubectl ate delete external-volume-class "${CODING_VOLUME_CLASS}"
+curl -s -X DELETE -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "x-goog-user-project: ${PROJECT_ID}" \
+  "https://file.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}/volumePools/${CODING_POOL}"
 gcloud container node-pools delete coding --cluster "${CLUSTER}" --zone "${ZONE}" --project "${PROJECT_ID}" --quiet
 kubectl ate delete atespace benchmark
 ./benchmarking/locust/deploy.sh --delete
@@ -591,5 +599,14 @@ kubectl ate delete atespace benchmark
 benchmarking/storage/scenarios/isolate_infra.sh --undo
 ```
 
-Then delete the backend's storage as its README describes, including the
-coding pool, and scale the node pool back down.
+Then delete the backend's storage as its
+[README](manifests/backends/filestore/README.md#cleanup) describes, and scale
+the node pool back down.
+
+If you delete the cluster too, delete the Postgres volume first. Deleting the
+cluster leaves its 500 GiB disk behind:
+
+```bash
+kubectl scale statefulset postgres -n ate-system --replicas=0
+kubectl delete pvc data-postgres-0 -n ate-system
+```
