@@ -19,9 +19,10 @@ suspends it and tags the snapshot. The template's status records the end of
 the warmup as snapshot_time, which for a template without a wakeup probe
 includes a fixed wait. The status write that saves the tag follows deleting
 the golden actor and is the template's last update, so update_time marks the
-tag. Both are read against the template's create_time. workloads/deploy.sh
-creates the templates in benchmark-workloads just before the run, so they have
-no later writes, and they are the templates the run uses.
+tag. Both are read against the template's create_time. The test's workloads
+create the templates in benchmark-workloads just before the run, through
+workloads/deploy.sh or automation/actortemplates.py, so they have no later
+writes, and they are the templates the run uses.
 """
 
 import json

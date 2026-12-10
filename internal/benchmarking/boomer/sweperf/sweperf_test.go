@@ -2066,29 +2066,44 @@ func TestNextResumeBackoff(t *testing.T) {
 }
 
 // TestResumeAfterFailedFirstSuspend checks that a resume gets the
-// ResumeActorAfterFirstSuspend row only after cycle 1's suspend succeeded.
+// ResumeActorAfterFirstSuspend row only after cycle 1's suspend succeeded,
+// and keeps it until a resume succeeds.
 func TestResumeAfterFailedFirstSuspend(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
 		suspendErr error
+		resumeErrs []error
 		want       string
 	}{
-		{"suspended", nil, "ResumeActorAfterFirstSuspend"},
-		{"suspend failed", errors.New("suspend failed"), "ResumeActor"},
+		{"suspended", nil, nil, "ResumeActorAfterFirstSuspend"},
+		{"suspend failed", errors.New("suspend failed"), nil, "ResumeActor"},
+		{"resume retried", nil, []error{errors.New("resume failed")}, "ResumeActorAfterFirstSuspend"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			logs := captureLogs(t)
 			cfg, _, fakeCtrl := newTestConfig(t, asyncJobHandler())
 			fakeCtrl.suspendErr = tt.suspendErr
 			u := &sweperfUser{cfg: cfg, actorName: "test-actor", userClass: sweperfUserClass,
 				chunks: []chunk{{0, 5}, {5, 10}, {10, 15}}, awake: true}
 			u.step(context.Background())
+			if tt.suspendErr != nil {
+				// The log line keeps the base name, so it matches later cycles'.
+				onlyLine(t, logs(), "SuspendActorAsync failed")
+			}
 			fakeCtrl.mu.Lock()
 			fakeCtrl.suspendErr = nil
+			fakeCtrl.resumeErrs = tt.resumeErrs
 			fakeCtrl.mu.Unlock()
 			before := readStats(t)
-			u.step(context.Background())
+			// Each failed resume fails its step, and the next step retries it.
+			for range len(tt.resumeErrs) + 1 {
+				u.step(context.Background())
+			}
 			if got := recordedSince(t, before, tt.want, "success"); got.count != 1 {
-				t.Errorf("%s recorded %d samples, want 1", tt.want, got.count)
+				t.Errorf("%s recorded %d successes, want 1", tt.want, got.count)
+			}
+			if got := recordedSince(t, before, tt.want, "failure"); got.count != uint64(len(tt.resumeErrs)) {
+				t.Errorf("%s recorded %d failures, want %d", tt.want, got.count, len(tt.resumeErrs))
 			}
 		})
 	}

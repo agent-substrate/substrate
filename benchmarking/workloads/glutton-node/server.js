@@ -142,11 +142,12 @@ function encode(fields) {
 // doubles, and cursor is where the next rotate starts.
 const ram = new Map();
 
-// randomChunk builds the chunk with push, so V8 keeps it a packed double
-// array rather than a holey or dictionary one.
+// randomChunk preallocates the chunk, so its backing store holds exactly n
+// doubles. Growing it with push leaves spare capacity. CHUNK_ELEMS is small
+// enough that V8 keeps a preallocated array in fast double elements.
 function randomChunk(n) {
-  const chunk = [];
-  for (let j = 0; j < n; j++) chunk.push(Math.random());
+  const chunk = new Array(n);
+  for (let j = 0; j < n; j++) chunk[j] = Math.random();
   return chunk;
 }
 
@@ -173,11 +174,14 @@ function writeRAM(req) {
   const mode = req[3] || WRITE_MODE_TRUNCATE;
   switch (mode) {
     case WRITE_MODE_TRUNCATE:
+      // Drop the old array first, so a refill never holds both.
+      ram.delete(key);
       ram.set(key, newArray(elems));
       break;
     case WRITE_MODE_OVERWRITE: {
       const arr = ram.get(key);
       if (!arr || elems > arr.elems) {
+        ram.delete(key);
         ram.set(key, newArray(elems));
       } else {
         randomize(arr, 0, elems);

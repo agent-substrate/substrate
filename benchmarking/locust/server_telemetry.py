@@ -709,15 +709,17 @@ CPU_KEYS = (*CPU_QUERIES, "actor")
 BYTES_PER_GIB = 2**30
 
 # Worker node network throughput in MiB/s, from cAdvisor's root cgroup
-# (container="node"). Only nodes with a live worker.
+# (container="node"). Only nodes with a live worker. Only NIC names count:
+# pod traffic also crosses a pod's host-side interface, such as GKE's gke*.
 _WORKER_NODES = f"and on (instance) count by (instance) ({WORKER_PODS})"
+_NODE_NICS = 'container="node",interface=~"eth.*|en.*"'
 NODE_SYSTEM_QUERIES = {
     "net_rx_mb_s": (
-        'sum by (instance) (rate(container_network_receive_bytes_total{container="node"}[1m]))'
+        f"sum by (instance) (rate(container_network_receive_bytes_total{{{_NODE_NICS}}}[1m]))"
         " / 2^20"
     ),
     "net_tx_mb_s": (
-        'sum by (instance) (rate(container_network_transmit_bytes_total{container="node"}[1m]))'
+        f"sum by (instance) (rate(container_network_transmit_bytes_total{{{_NODE_NICS}}}[1m]))"
         " / 2^20"
     ),
 }

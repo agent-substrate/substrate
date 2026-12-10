@@ -618,7 +618,8 @@ type sweperfUser struct {
 	taskStart  time.Time     // when startUser began
 	startupDur time.Duration // CreateActor until the sandbox answered /status
 	// firstSuspended is set by cycle 1's successful suspend and cleared by
-	// the next resume, which gets a row of its own.
+	// the next successful resume. Resumes while it is set get a row of their
+	// own.
 	firstSuspended bool
 	loopThink      time.Duration // think time between this task's cycles
 	loopRetries    int           // failed resumes, each of which retries its cycle
@@ -718,7 +719,6 @@ func (u *sweperfUser) resume(ctx context.Context) resumeOutcome {
 	name := "ResumeActor"
 	if u.firstSuspended {
 		name = "ResumeActorAfterFirstSuspend"
-		u.firstSuspended = false
 	}
 	start := time.Now()
 	budget := dynconfig.Get[knobs](u.cfg.Dyn).ResumeRetryBudget.Duration()
@@ -765,6 +765,7 @@ func (u *sweperfUser) resume(ctx context.Context) resumeOutcome {
 
 	total := time.Since(start)
 	if err == nil {
+		u.firstSuspended = false
 		if !u.awake {
 			bmetrics.RecordSuccess(derivedMetricMethod, resumeWithRetryMetric, u.userClass, total, 0)
 		}
@@ -777,7 +778,7 @@ func (u *sweperfUser) resume(ctx context.Context) resumeOutcome {
 	if gaveUp {
 		bmetrics.RecordFailure(derivedMetricMethod, resumeRetryGiveUpMetric, u.userClass, total, err.Error())
 	}
-	slog.Error(name+" failed",
+	slog.Error("ResumeActor failed",
 		slog.String("actor", u.actorName),
 		slog.Int("retries", retries),
 		slog.Bool("gave_up", gaveUp),
@@ -789,16 +790,18 @@ func (u *sweperfUser) resume(ctx context.Context) resumeOutcome {
 // suspend snapshots the actor and puts it to sleep, ending a cycle. It reports
 // whether the suspend succeeded, like resume. By default (async lifecycle mode)
 // the suspend is asynchronous and recorded as SuspendActorAsync; in sync
-// lifecycle mode it is synchronous and recorded as SuspendActor.
+// lifecycle mode it is synchronous and recorded as SuspendActor. Cycle 1's
+// suspend is recorded on the same row name plus FirstSuspend.
 func (u *sweperfUser) suspend(ctx context.Context) bool {
 	name, mode := "SuspendActorAsync", ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS
 	if dynconfig.Get[knobs](u.cfg.Dyn).LifecycleMode == dynconfig.LifecycleModeSync {
 		name, mode = "SuspendActor", ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS
 	}
+	row := name
 	if u.cycleIndex == 0 {
-		name += "FirstSuspend"
+		row += "FirstSuspend"
 	}
-	err := u.tracedCall(ctx, name, func(callCtx context.Context, tr *metadata.MD) error {
+	err := u.tracedCall(ctx, row, func(callCtx context.Context, tr *metadata.MD) error {
 		_, err := u.cfg.APIStub.SuspendActor(callCtx, &ateapi.SuspendActorRequest{
 			Actor:   u.ref(),
 			Options: &ateapi.SuspendOptions{Mode: mode},
