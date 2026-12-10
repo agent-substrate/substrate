@@ -39,6 +39,12 @@
 # older X.Y line and HEAD's merge base with the newest tag is at or before it.
 # This works for any local branch name, and for a tag on the commit a release
 # branch was cut from.
+#
+# proto-breaking-allowed.txt lists findings to accept. Entries are only for
+# APIs behind a preview gate, which docs/reference/preview-gates.md puts
+# outside the compatibility policy. Each entry is buf's message without the
+# path:line:col: prefix, under a comment naming the gate. An entry that matches
+# no finding fails the check, unless a base-ref is given.
 
 set -o errexit -o nounset -o pipefail
 
@@ -87,4 +93,44 @@ fi
 # is ever committed. --against-config reads the baseline with the current
 # buf.yaml, so a baseline commit without one still builds.
 BIN="$("${ROOT}"/hack/run-tool.sh --print-bin-path buf)"
-"${BIN}" breaking --against ".git#${BASELINE}" --against-config buf.yaml
+RC=0
+FINDINGS="$("${BIN}" breaking --against ".git#${BASELINE}" --against-config buf.yaml)" || RC=$?
+# buf exits 100 and prints to stdout when it reports findings. Anything else
+# is a build or usage error.
+if (( RC != 0 )) && { (( RC != 100 )) || [ -z "${FINDINGS}" ]; }; then
+  if [ -n "${FINDINGS}" ]; then
+    echo "${FINDINGS}"
+  fi
+  exit "${RC}"
+fi
+
+ALLOWED="hack/verify/proto-breaking-allowed.txt"
+ENTRIES="$(sed -e '/^[[:space:]]*$/d' -e '/^#/d' "${ALLOWED}")"
+
+STATUS=0
+MESSAGES=""
+while IFS= read -r FINDING; do
+  if [ -z "${FINDING}" ]; then
+    continue
+  fi
+  MESSAGE="${FINDING#*:*:*:}"
+  MESSAGES+="${MESSAGE}"$'\n'
+  if ! grep -qxF -e "${MESSAGE}" <<<"${ENTRIES}"; then
+    echo "${FINDING}"
+    STATUS=1
+  fi
+done <<<"${FINDINGS}"
+
+# The entries describe the release tag baseline, so they can be stale against a base-ref.
+if (( $# == 0 )); then
+  while IFS= read -r ENTRY; do
+    if [ -z "${ENTRY}" ]; then
+      continue
+    fi
+    if ! grep -qxF -e "${ENTRY}" <<<"${MESSAGES}"; then
+      echo "proto-breaking: ${ALLOWED} entry matches no finding, remove it: ${ENTRY}" >&2
+      STATUS=1
+    fi
+  done <<<"${ENTRIES}"
+fi
+exit "${STATUS}"
