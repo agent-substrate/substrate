@@ -169,6 +169,19 @@ benchmarking/locust/build_and_push.sh
 benchmarking/locust/deploy.sh --deploy --user-class storage
 ```
 
+Grant the `benchmarking/default` pod identity owner access so `boomer-worker`
+can create and delete actors:
+
+```bash
+cat <<'EOF' | kubectl ate create access-policy --global -f -
+bindings:
+- role: owner
+  members:
+  - user:system:serviceaccount:ate-system:ate-client
+  - user:spiffe://cluster.local/ns/benchmarking/sa/default
+EOF
+```
+
 ## Verification
 
 ### 1. One actor suspends and resumes
