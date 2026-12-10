@@ -26,8 +26,19 @@ import (
 
 // BenchmarkWorkers times the Workers() call every Schedule makes, on its own,
 // so the scheduling benchmarks can be read as filter cost and this one as
-// cache cost.
+// cache cost. No write happens between calls, so every call after the first
+// reuses the snapshot.
 func BenchmarkWorkers(b *testing.B) {
+	benchmarkWorkers(b, func(*workercache.Cache) {})
+}
+
+// BenchmarkWorkersAfterWrite times Workers() when a write precedes every call,
+// as when a placement updates a worker between two Schedule calls.
+func BenchmarkWorkersAfterWrite(b *testing.B) {
+	benchmarkWorkers(b, func(c *workercache.Cache) { c.Forget("absent") })
+}
+
+func benchmarkWorkers(b *testing.B, beforeEach func(*workercache.Cache)) {
 	for _, n := range []int{100, 1000, 10000} {
 		workers := make([]*ateapi.Worker, 0, n)
 		for i := range n {
@@ -42,6 +53,7 @@ func BenchmarkWorkers(b *testing.B) {
 		b.Run(fmt.Sprintf("n=%d", n), func(b *testing.B) {
 			b.ReportAllocs()
 			for b.Loop() {
+				beforeEach(c)
 				if _, err := c.Workers(); err != nil {
 					b.Fatal(err)
 				}
