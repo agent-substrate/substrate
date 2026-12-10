@@ -88,6 +88,10 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "substrate.fullname" (list "atenet-router" .) }}
+      {{- with .Values.atenetRouter.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       # Only the atenet-router container calls the Kubernetes API, so only it
       # mounts the token (kube-api-access below).
       automountServiceAccountToken: false

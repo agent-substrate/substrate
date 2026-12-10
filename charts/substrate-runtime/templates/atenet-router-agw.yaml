@@ -55,6 +55,10 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "substrate.fullname" (list "atenet-router" .) }}
+      {{- with .Values.atenetRouter.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       # Nothing in this pod calls the Kubernetes API.
       automountServiceAccountToken: false
       {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}

@@ -23,6 +23,10 @@ resources:
     cpu: 500m
     memory: 256Mi
 
+# Runs the certificate controller only on nodes that have these labels.
+nodeSelector:
+  kubernetes.io/os: linux
+
 # Namespace containing the Substrate API server.
 postgresClientNamespace: ate-system
 # Service account used by the Substrate API server.

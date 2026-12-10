@@ -97,6 +97,10 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+      {{- with .Values.ateApi.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       # Only the ate-api-server container calls the Kubernetes API, so only it
       # mounts the token (kube-api-access below).
       automountServiceAccountToken: false
