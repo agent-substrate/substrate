@@ -93,6 +93,77 @@ func TestClientDialContext(t *testing.T) {
 	}
 }
 
+func TestClientReloadsTrustBundleForNewConnections(t *testing.T) {
+	serverCA1, serverCA2, clientCA := newTestCA(t), newTestCA(t), newTestCA(t)
+	echo := func(conn net.Conn, _ *http.Request) {
+		if _, err := io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n"); err != nil {
+			return
+		}
+		_, _ = io.Copy(conn, conn)
+	}
+	gateway1 := serveTestConnectGatewayWithClientCA(t, serverCA1, clientCA, echo)
+	gateway2 := serveTestConnectGatewayWithClientCA(t, serverCA2, clientCA, echo)
+	path := filepath.Join(t.TempDir(), "trust.pem")
+	if err := os.WriteFile(path, serverCA1.certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	certificate := clientCA.issue(t, "spiffe://substrate-actor.local/worker-for-actor/team/actor", []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})
+	var gateway atomic.Value
+	gateway.Store(gateway1)
+	client, err := NewClient(ClientConfig{
+		GatewayAddress:       "127.0.0.1:1",
+		ServerName:           "egress.test",
+		GetClientCertificate: func(*tls.CertificateRequestInfo) (*tls.Certificate, error) { return &certificate, nil },
+		TrustBundlePath:      path,
+	}, withDialer(func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, network, gateway.Load().(string))
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn1, err := client.DialContext(context.Background(), "192.0.2.10:443")
+	if err != nil {
+		t.Fatalf("first DialContext: %v", err)
+	}
+	defer conn1.Close()
+	assertEcho(t, conn1, "before rotation")
+
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, serverCA2.certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+	gateway.Store(gateway2)
+	conn2, err := client.DialContext(context.Background(), "192.0.2.11:443")
+	if err != nil {
+		t.Fatalf("DialContext after rotation: %v", err)
+	}
+	defer conn2.Close()
+	assertEcho(t, conn2, "new connection")
+	assertEcho(t, conn1, "existing connection")
+
+	gateway.Store(serveTestTLSHandshakeGateway(t, serverCA1, clientCA))
+	if _, err := client.DialContext(context.Background(), "192.0.2.12:443"); !errors.Is(err, ErrGatewayHandshake) {
+		t.Fatalf("DialContext with the rotated-out CA error = %v, want gateway handshake error", err)
+	}
+}
+
+func assertEcho(t *testing.T, conn net.Conn, message string) {
+	t.Helper()
+	if _, err := io.WriteString(conn, message); err != nil {
+		t.Fatalf("write %q: %v", message, err)
+	}
+	got := make([]byte, len(message))
+	if _, err := io.ReadFull(conn, got); err != nil {
+		t.Fatalf("read %q: %v", message, err)
+	}
+	if string(got) != message {
+		t.Fatalf("echo = %q, want %q", got, message)
+	}
+}
+
 func TestClientDialContextHTTP2(t *testing.T) {
 	ca := newTestCA(t)
 	request := make(chan *http.Request, 1)
@@ -749,14 +820,18 @@ func newTestClient(t *testing.T, ca *testCA, opts ...clientOption) *Client {
 }
 
 func serveTestConnectGateway(t *testing.T, ca *testCA, handle func(net.Conn, *http.Request)) string {
+	return serveTestConnectGatewayWithClientCA(t, ca, ca, handle)
+}
+
+func serveTestConnectGatewayWithClientCA(t *testing.T, serverCA, clientCA *testCA, handle func(net.Conn, *http.Request)) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	serverCert := issueDNSCertificate(t, ca, "egress.test")
+	serverCert := issueDNSCertificate(t, serverCA, "egress.test")
 	clientCAs := x509.NewCertPool()
-	clientCAs.AppendCertsFromPEM(ca.certPEM)
+	clientCAs.AppendCertsFromPEM(clientCA.certPEM)
 	tlsListener := tls.NewListener(listener, &tls.Config{
 		MinVersion:   tls.VersionTLS12,
 		Certificates: []tls.Certificate{serverCert},
@@ -781,6 +856,37 @@ func serveTestConnectGateway(t *testing.T, ca *testCA, handle func(net.Conn, *ht
 			return
 		}
 		handle(conn, req)
+	}()
+	return listener.Addr().String()
+}
+
+func serveTestTLSHandshakeGateway(t *testing.T, serverCA, clientCA *testCA) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	serverCert := issueDNSCertificate(t, serverCA, "egress.test")
+	clientCAs := x509.NewCertPool()
+	clientCAs.AppendCertsFromPEM(clientCA.certPEM)
+	tlsListener := tls.NewListener(listener, &tls.Config{
+		MinVersion:   tls.VersionTLS12,
+		Certificates: []tls.Certificate{serverCert},
+		ClientAuth:   tls.RequireAndVerifyClientCert,
+		ClientCAs:    clientCAs,
+	})
+	t.Cleanup(func() { _ = tlsListener.Close() })
+
+	go func() {
+		conn, err := tlsListener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return
+		}
+		_ = conn.(*tls.Conn).Handshake()
 	}()
 	return listener.Addr().String()
 }
