@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"os"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
@@ -229,7 +230,7 @@ type ActorEgress struct {
 
 // PrepareEgress mints the actor's certificate and builds its gateway client. A
 // nil gateway means the actor has no tunneled egress and yields a nil result.
-func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribution, gateway *ateworkerpb.EgressGateway) (*ActorEgress, error) {
+func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribution, activationUID string, gateway *ateworkerpb.EgressGateway) (*ActorEgress, error) {
 	if gateway == nil {
 		return nil, nil
 	}
@@ -239,6 +240,10 @@ func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribu
 	serverName, _, err := net.SplitHostPort(gateway.GetAddress())
 	if err != nil {
 		return nil, fmt.Errorf("invalid egress gateway address %q: %w", gateway.GetAddress(), err)
+	}
+	trustBundlePath, err := t.egressTrustBundlePath(actor.UID, activationUID, gateway)
+	if err != nil {
+		return nil, err
 	}
 	certificateSource, err := egress.NewBrokerCertificateSource(egress.BrokerConfig{
 		SocketPath:           nodepath.WorkerSupportSocket,
@@ -262,13 +267,28 @@ func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribu
 		GatewayAddress:       gateway.GetAddress(),
 		ServerName:           serverName,
 		GetClientCertificate: certificateSource.GetClientCertificate,
-		TrustBundlePath:      t.cfg.EgressTrustBundle,
+		TrustBundlePath:      trustBundlePath,
 		DialControl:          linuxsys.TCPNotSentLowatControl(tcpNotSentLowat),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("while configuring actor egress client: %w", err)
 	}
 	return &ActorEgress{client: gatewayClient, certificateSource: certificateSource, expiresAt: expiresAt}, nil
+}
+
+func actorEgressTrustBundlePath(actorUID, activationUID string) (string, error) {
+	path := nodepath.ActorEgressGatewayTrustBundlePath(actorUID, activationUID)
+	if _, err := os.Stat(path); err != nil {
+		return "", fmt.Errorf("egress gateway trust bundle: %w", err)
+	}
+	return path, nil
+}
+
+func (t *Tunnel) egressTrustBundlePath(actorUID, activationUID string, gateway *ateworkerpb.EgressGateway) (string, error) {
+	if gateway.GetTrustBundle() == "" {
+		return t.cfg.EgressTrustBundle, nil
+	}
+	return actorEgressTrustBundlePath(actorUID, activationUID)
 }
 
 // ActivateEgress starts tunneling the actor's outbound traffic. Call it before

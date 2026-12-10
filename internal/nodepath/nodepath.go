@@ -65,8 +65,7 @@ func ActorEgressGatewayDir(actorUID string) string {
 }
 
 // ActorEgressGatewayTrustBundlePath is the PEM file atelet maintains for an
-// actor activation. Atunnel uses it when present and otherwise uses the
-// worker's legacy trust bundle.
+// actor activation and atunnel requires for its egress gateway.
 func ActorEgressGatewayTrustBundlePath(actorUID, activationUID string) string {
 	return filepath.Join(ActorEgressGatewayDir(actorUID), activationUID, "trust-bundle.pem")
 }

@@ -22,6 +22,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -38,6 +39,25 @@ import (
 	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/roottest"
 )
+
+func TestMaterializeEgressTrustBundle(t *testing.T) {
+	saved := nodepath.ActorsDir
+	nodepath.ActorsDir = t.TempDir()
+	t.Cleanup(func() { nodepath.ActorsDir = saved })
+
+	want := []byte("benchmark trust bundle")
+	if err := materializeEgressTrustBundle("actor-uid", want); err != nil {
+		t.Fatal(err)
+	}
+	path := nodepath.ActorEgressGatewayTrustBundlePath("actor-uid", "benchmark")
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(want) {
+		t.Errorf("projected trust bundle = %q, want %q", got, want)
+	}
+}
 
 // TestHostsActorsWithTheWorkersCode starts atunnel with two actors, then sends
 // ingress to an ingress actor in a sandbox and egress out of it, through the
