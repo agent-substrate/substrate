@@ -306,7 +306,7 @@ data:
                         inline_string: "%DYNAMIC_METADATA(dev.ate.egress:actor_uid)%"
                       omit_empty_values: true
                   # Workaround for dynamic module inability to store filter state that is shared with the upstream.
-                  # TODO(yanavlasov): Remove after Envoy v1.40 is released.
+                  # TODO(yanavlasov): Remove after envoy/#48661 is fixed in the Envoy release.
                   - object_key: dev.ate.policy.egress.hash
                     factory_key: envoy.hashable_string
                     skip_if_empty: true
