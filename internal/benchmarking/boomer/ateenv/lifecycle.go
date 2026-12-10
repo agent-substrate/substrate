@@ -24,10 +24,7 @@ import (
 	"io"
 	"log/slog"
 	"math/rand/v2"
-	"net"
-	"net/url"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -102,32 +99,6 @@ func init() {
 		Config:     ateEnvCodec,
 		Init:       initAteEnv,
 	})
-}
-
-// routerGRPCTarget converts an HTTPS router URL into a dns:/// gRPC dial target.
-func routerGRPCTarget(rawURL string) (string, error) {
-	if rawURL == "" {
-		rawURL = boomerutil.DefaultRouterURL
-	}
-	if !strings.Contains(rawURL, "://") {
-		rawURL = "https://" + rawURL
-	}
-	u, err := url.Parse(rawURL)
-	if err != nil {
-		return "", err
-	}
-	if !strings.EqualFold(u.Scheme, "https") {
-		return "", fmt.Errorf("router URL %q uses %s, want https", rawURL, u.Scheme)
-	}
-	host := u.Hostname()
-	if host == "" {
-		return "", fmt.Errorf("router URL %q has empty host", rawURL)
-	}
-	port := u.Port()
-	if port == "" {
-		port = "443"
-	}
-	return "dns:///" + net.JoinHostPort(host, port), nil
 }
 
 // initAteEnv creates a runtime tied to cfg and returns a boomer-compatible task
@@ -329,7 +300,7 @@ func (r *taskRuntime) startUser(ctx context.Context) (*ateEnvUser, error) {
 
 	dialFn := r.dialProcessClient
 	if dialFn == nil {
-		target, err := routerGRPCTarget(r.cfg.RouterURL)
+		target, err := boomerutil.RouterGRPCTarget(r.cfg.RouterURL)
 		if err != nil {
 			return nil, err
 		}

@@ -103,6 +103,19 @@ func TestParseAllowHTTPValidation(t *testing.T) {
 	}
 }
 
+func TestParseScriptTabsAndBuiltinEnv(t *testing.T) {
+	steps, err := loadScriptSteps("run\tstep1\techo\thi\ncycle", "")
+	if err != nil || len(steps) != 2 || steps[0].name != "step1" {
+		t.Fatalf("tab-separated script: steps=%+v err=%v", steps, err)
+	}
+	if err := validateBuiltinEnv("build", "", map[string]string{"MIRROR": "http://m"}); err == nil {
+		t.Error("expected missing JOBS error for builtin build script")
+	}
+	if err := validateBuiltinEnv("build", "", map[string]string{"MIRROR": "http://m", "JOBS": "3"}); err != nil {
+		t.Errorf("unexpected error for valid build env: %v", err)
+	}
+}
+
 func TestScriptModeHappyPath(t *testing.T) {
 	stub := &fakeControlClient{}
 	guest := &fakeProcessClient{}
@@ -151,7 +164,7 @@ func TestScriptModeHappyPath(t *testing.T) {
 	}{
 		{"grpc:CreateActor", 2},
 		{"grpc:CreateActorEgressPolicy", 2},
-		{"grpc:FirstResume", 2},
+		{"grpc:ResumeActorFirstResume", 2},
 		{"grpc:SuspendActor", 2},
 		{"grpc:ResumeActor", 2},
 		{"grpc:DeleteActor", 2},

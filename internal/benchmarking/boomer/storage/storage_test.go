@@ -44,6 +44,7 @@ type fakeControlClient struct {
 
 	resumeErrFn func(name string, attempt int) error
 	createErrFn func(name string) error
+	deleteErrFn func(name string) error
 	resumeCount map[string]int
 }
 
@@ -108,7 +109,13 @@ func (f *fakeControlClient) DeleteActor(ctx context.Context, req *ateapi.DeleteA
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.recordPreview(ctx)
-	f.deleted = append(f.deleted, req.GetActor().GetName())
+	name := req.GetActor().GetName()
+	if f.deleteErrFn != nil {
+		if err := f.deleteErrFn(name); err != nil {
+			return nil, err
+		}
+	}
+	f.deleted = append(f.deleted, name)
 	return &ateapi.Actor{}, nil
 }
 
@@ -253,8 +260,8 @@ func TestLifecycleHappyPathAndPreviewHeader(t *testing.T) {
 		count int
 	}{
 		{"grpc:CreateActor", 4},
-		{"grpc:FirstResume", 4},
-		{"grpc:SuspendActor", 4},
+		{"grpc:ResumeActorFirstResume", 4},
+		{"grpc:SuspendActorAsync", 4},
 		{"grpc:ResumeActor", 4},
 		{"grpc:DeleteActor", 4},
 		{"summary:StorageRunDone", 1},
@@ -348,22 +355,56 @@ func TestRetryPolicy(t *testing.T) {
 		sleep:       func(context.Context, time.Duration) error { return nil },
 	}
 
-	if _, ok := p.next(status.Error(codes.Aborted, "concurrent update"), 1, false); !ok {
-		t.Error("expected Aborted conflict to retry")
+	var c retryCounts
+	if _, ok := p.next(status.Error(codes.Aborted, "concurrent update conflict, please retry"), &c, false); !ok {
+		t.Error("expected Aborted please retry conflict to retry")
 	}
-	if _, ok := p.next(status.Error(codes.Aborted, "actor is crashed"), 1, true); ok {
+	if _, ok := p.next(status.Error(codes.Aborted, "actor is crashed"), &c, true); ok {
 		t.Error("expected crashed Aborted not to retry")
 	}
-	if _, ok := p.next(status.Error(codes.Aborted, "concurrent update"), 3, false); ok {
-		t.Error("expected Aborted above maxConflict not to retry")
+	if _, ok := p.next(status.Error(codes.Aborted, "worker is gone"), &c, true); ok {
+		t.Error("expected terminal Aborted without please retry not to retry")
 	}
-	if _, ok := p.next(status.Error(codes.Internal, "concurrency contention, please retry"), 1, true); !ok {
-		t.Error("expected contention error on resume to retry")
+	// Separate counters: many contention retries must not exhaust conflict retries.
+	for range 5 {
+		if _, ok := p.next(status.Error(codes.Internal, "concurrency contention, please retry"), &c, true); !ok {
+			t.Fatal("expected contention error on resume to retry")
+		}
 	}
-	if _, ok := p.next(status.Error(codes.Internal, "concurrency contention, please retry"), 1, false); ok {
+	if _, ok := p.next(status.Error(codes.Aborted, "concurrent update conflict, please retry"), &c, false); !ok {
+		t.Error("expected second Aborted conflict retry after contention retries")
+	}
+	if _, ok := p.next(status.Error(codes.Aborted, "concurrent update conflict, please retry"), &c, false); ok {
+		t.Error("expected third Aborted conflict above maxConflict not to retry")
+	}
+	if _, ok := p.next(status.Error(codes.Internal, "concurrency contention, please retry"), &c, false); ok {
 		t.Error("expected contention error on non-resume not to retry")
 	}
-	if _, ok := p.next(status.Error(codes.ResourceExhausted, "no worker has room"), 1, true); !ok {
+	if _, ok := p.next(status.Error(codes.ResourceExhausted, "no worker has room"), &c, true); !ok {
 		t.Error("expected no-room error on resume to retry")
+	}
+}
+
+func TestDeleteBatchNotFoundNotRecordedAsSuccess(t *testing.T) {
+	stub := &fakeControlClient{
+		deleteErrFn: func(_ string) error {
+			return status.Error(codes.NotFound, "not found")
+		},
+	}
+	rt, events, mu := newTestRuntime(t, stub, nil)
+	rt.trackActor("missing-actor")
+
+	if err := rt.deleteBatch(rt.runCtx, []string{"missing-actor"}, rt.knobs(), retryPolicy{sleep: rt.sleep}, true); err != nil {
+		t.Fatalf("deleteBatch unexpected err: %v", err)
+	}
+	if len(rt.trackedActors()) != 0 {
+		t.Fatalf("expected actor to be untracked on NotFound")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, e := range *events {
+		if e.name == "DeleteActor" {
+			t.Fatalf("unexpected DeleteActor sample recorded for NotFound: %+v", e)
+		}
 	}
 }

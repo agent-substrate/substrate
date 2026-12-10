@@ -16,19 +16,27 @@ package storage
 
 import (
 	"context"
+	"math/rand/v2"
 	"strings"
 	"time"
 
-	"go.ate.dev/substrate/internal/benchmarking/boomer/boomerutil"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
+
+const retryJitterMax = 5 * time.Millisecond
 
 type retryPolicy struct {
 	maxConflict int
 	contention  bool
 	noRoom      bool
 	sleep       func(context.Context, time.Duration) error
+}
+
+type retryCounts struct {
+	conflict   int
+	contention int
+	noRoom     int
 }
 
 func defaultSleep(ctx context.Context, d time.Duration) error {
@@ -45,16 +53,18 @@ func defaultSleep(ctx context.Context, d time.Duration) error {
 	}
 }
 
-// next reports whether to retry after err on the given attempt (1 for the
-// first retry), and how long to wait first. Only ResumeActor uses contention
-// and noRoom.
-func (p retryPolicy) next(err error, attempt int, resume bool) (time.Duration, bool) {
+// next reports whether to retry after err, updating per-reason counters, and
+// returns the wait duration (plus small random jitter) before the next attempt.
+// Only ResumeActor uses contention and noRoom.
+func (p retryPolicy) next(err error, counts *retryCounts, resume bool) (time.Duration, bool) {
 	if err == nil {
 		return 0, false
 	}
-	if status.Code(err) == codes.Aborted && !boomerutil.IsCrashed(err) {
-		if attempt <= p.maxConflict {
-			return min(time.Duration(200*attempt)*time.Millisecond, 3*time.Second), true
+	jitter := time.Duration(rand.Float64() * float64(retryJitterMax))
+	if status.Code(err) == codes.Aborted && strings.Contains(err.Error(), "please retry") {
+		counts.conflict++
+		if counts.conflict <= p.maxConflict {
+			return min(time.Duration(200*counts.conflict)*time.Millisecond, 3*time.Second) + jitter, true
 		}
 		return 0, false
 	}
@@ -62,10 +72,12 @@ func (p retryPolicy) next(err error, attempt int, resume bool) (time.Duration, b
 		return 0, false
 	}
 	if p.noRoom && status.Code(err) == codes.ResourceExhausted && strings.Contains(err.Error(), "no worker has room") {
-		return time.Second, true
+		counts.noRoom++
+		return time.Second + jitter, true
 	}
 	if p.contention && strings.Contains(err.Error(), "concurrency contention") {
-		return min(50*time.Millisecond<<min(attempt-1, 5), time.Second), true
+		counts.contention++
+		return min(50*time.Millisecond<<min(counts.contention-1, 5), time.Second) + jitter, true
 	}
 	return 0, false
 }
@@ -76,9 +88,10 @@ func (p retryPolicy) do(ctx context.Context, resume bool, fn func() error) error
 	if sleepFn == nil {
 		sleepFn = defaultSleep
 	}
-	for attempt := 1; ; attempt++ {
+	var counts retryCounts
+	for {
 		err := fn()
-		wait, ok := p.next(err, attempt, resume)
+		wait, ok := p.next(err, &counts, resume)
 		if !ok {
 			return err
 		}

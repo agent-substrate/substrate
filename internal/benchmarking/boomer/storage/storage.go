@@ -29,11 +29,16 @@ import (
 
 	"github.com/google/uuid"
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/ateinterceptors"
+	"go.ate.dev/substrate/internal/benchmarking/boomer/boomerutil"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/dynconfig"
 	bmetrics "go.ate.dev/substrate/internal/benchmarking/boomer/metrics"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/userclass"
 	"go.ate.dev/substrate/internal/preview"
 	ateenvv1alpha "go.ate.dev/substrate/internal/proto/ateenv/v1alpha"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
@@ -60,6 +65,7 @@ const (
 )
 
 type storageKnobs struct {
+	dynconfig.Lifecycle
 	Mode               string            `json:"storage_mode"`
 	Template           string            `json:"storage_template"`
 	TemplateAtespace   string            `json:"storage_template_atespace"`
@@ -94,6 +100,25 @@ func parseBoolFlag(name, v string, def bool) (bool, error) {
 	return b, nil
 }
 
+// suspendConfig picks the SuspendActor durability mode and metric name.
+// When --lifecycle-mode is unset, lifecycle defaults to async (matching the
+// storage guide's Scenario 1) and script defaults to sync (matching Scenarios 3
+// and 4).
+func suspendConfig(k storageKnobs) (ateapi.DurabilityMode, string) {
+	mode := k.LifecycleMode
+	if mode == "" {
+		if k.Mode == modeScript {
+			mode = dynconfig.LifecycleModeSync
+		} else {
+			mode = dynconfig.LifecycleModeAsync
+		}
+	}
+	if mode == dynconfig.LifecycleModeSync {
+		return ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS, "SuspendActor"
+	}
+	return ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS, "SuspendActorAsync"
+}
+
 var storageCodec = dynconfig.Typed[storageKnobs]{
 	Defaults: storageKnobs{
 		Mode:               modeLifecycle,
@@ -114,6 +139,12 @@ var storageCodec = dynconfig.Typed[storageKnobs]{
 		Idle:               dynconfig.Seconds(defaultIdle),
 	},
 	Validate: func(k storageKnobs) error {
+		if err := k.Lifecycle.Validate(); err != nil {
+			return err
+		}
+		if k.LifecycleMode == dynconfig.LifecycleModeNone {
+			return fmt.Errorf("lifecycle_mode %q is not supported by storage", k.LifecycleMode)
+		}
 		switch k.Mode {
 		case modeLifecycle, modeDensity, modeScript:
 		default:
@@ -167,7 +198,8 @@ var storageCodec = dynconfig.Typed[storageKnobs]{
 		if k.Idle < 0 {
 			return fmt.Errorf("storage_idle cannot be negative: %v", k.Idle.Duration())
 		}
-		if _, err := parseEnvCSV(k.Env); err != nil {
+		env, err := parseEnvCSV(k.Env)
+		if err != nil {
 			return err
 		}
 		if _, err := parseAllowHTTP(k.AllowHTTP); err != nil {
@@ -175,6 +207,9 @@ var storageCodec = dynconfig.Typed[storageKnobs]{
 		}
 		if k.Mode == modeScript {
 			if _, err := loadScriptSteps(k.Script, k.ScriptFile); err != nil {
+				return err
+			}
+			if err := validateBuiltinEnv(k.Script, k.ScriptFile, env); err != nil {
 				return err
 			}
 		}
@@ -193,6 +228,9 @@ func init() {
 }
 
 func initStorage(cfg *userclass.Config) (taskFn func(), shutdown func(context.Context)) {
+	if cfg.Tracer == nil {
+		cfg.Tracer = otel.Tracer("substrate-boomer/storage")
+	}
 	runCtx, cancelRun := context.WithCancel(context.Background())
 	rt := &storageRuntime{
 		cfg:       cfg,
@@ -269,6 +307,26 @@ func (r *storageRuntime) recordFailure(category, name string, latency time.Durat
 	if r.recordFailureFn != nil {
 		r.recordFailureFn(category, name, latency, errMsg)
 	}
+}
+
+func (r *storageRuntime) tracedCall(ctx context.Context, name string, do func(context.Context, *metadata.MD) error) (time.Duration, error) {
+	tracer := r.cfg.Tracer
+	if tracer == nil {
+		tracer = otel.Tracer("substrate-boomer/storage")
+	}
+	ctx, span := tracer.Start(ctx, name)
+	defer span.End()
+
+	start := time.Now()
+	var tr metadata.MD
+	err := do(ctx, &tr)
+	latency := time.Since(start)
+
+	if serverLatency, source := boomerutil.ElapsedFromMD(tr, ateinterceptors.ServerElapsedTrailer, 0); source == boomerutil.SourceServer {
+		span.SetAttributes(attribute.Float64("server.elapsed_ms", boomerutil.MsFloat(serverLatency)))
+	}
+	boomerutil.LogSampledTrace(span, name, latency, boomerutil.SourceClient, err)
+	return latency, err
 }
 
 func (r *storageRuntime) sleep(ctx context.Context, d time.Duration) error {
@@ -407,7 +465,7 @@ func (r *storageRuntime) runLifecycle(ctx context.Context, k storageKnobs, polic
 			return err
 		}
 
-		resumed, err := r.resumeBatch(ctx, created, "FirstResume", k, policy, usePreview)
+		resumed, err := r.resumeBatch(ctx, created, "ResumeActorFirstResume", k, policy, usePreview)
 		if err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -499,7 +557,7 @@ func (r *storageRuntime) runDensity(ctx context.Context, k storageKnobs, policy 
 			break
 		}
 
-		resumed, resumeErr := r.resumeBatch(ctx, created, "FirstResume", k, policy, usePreview)
+		resumed, resumeErr := r.resumeBatch(ctx, created, "ResumeActorFirstResume", k, policy, usePreview)
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -508,14 +566,17 @@ func (r *storageRuntime) runDensity(ctx context.Context, k storageKnobs, policy 
 			if stopErr == nil {
 				stopErr = fmt.Errorf("only %d of %d actors resumed", len(resumed), len(created))
 			}
-			slog.Info("storage density: stopping after FirstResume failure",
+			slog.Info("storage density: stopping after ResumeActorFirstResume failure",
 				slog.Int("target", target), slog.Int("resumed", len(resumed)), slog.String("err", stopErr.Error()))
 			break
 		}
 
 		total = target
 		maxReached = total
-		r.recordSuccess("summary", "DensityStep", time.Since(stepStart), int64(total))
+		stepElapsed := time.Since(stepStart)
+		slog.Info("storage density: step completed",
+			slog.Int("actors", total), slog.Duration("elapsed", stepElapsed))
+		r.recordSuccess("summary", "DensityStep", stepElapsed, 0)
 
 		if total >= k.DensityMax {
 			break
@@ -526,6 +587,8 @@ func (r *storageRuntime) runDensity(ctx context.Context, k storageKnobs, policy 
 		target += k.DensityStep
 	}
 
+	slog.Info("storage density: finished", slog.Int("max_actors", maxReached))
+	// Single summary row; average_content_size in Locust stats.csv carries maxReached.
 	r.recordSuccess("summary", "StorageDensityMaxActors", 0, int64(maxReached))
 	if maxReached == 0 && stopErr != nil {
 		return stopErr
@@ -571,22 +634,22 @@ func (r *storageRuntime) createBatch(ctx context.Context, names []string, k stor
 		r.trackActor(name)
 		callCtx, cancel := context.WithTimeout(r.withPreview(ctx, usePreview), k.CallTimeout.Duration())
 		defer cancel()
-		start := time.Now()
 		attempt := 0
-		err := policy.do(callCtx, false, func() error {
-			attempt++
-			_, err := r.cfg.APIStub.CreateActor(callCtx, &ateapi.CreateActorRequest{
-				Actor: &ateapi.Actor{
-					Metadata:      &ateapi.ResourceMetadata{Atespace: r.cfg.Atespace, Name: name},
-					ActorTemplate: &ateapi.ObjectRef{Atespace: k.TemplateAtespace, Name: k.Template},
-				},
+		elapsed, err := r.tracedCall(callCtx, "CreateActor", func(tctx context.Context, tr *metadata.MD) error {
+			return policy.do(tctx, false, func() error {
+				attempt++
+				_, err := r.cfg.APIStub.CreateActor(tctx, &ateapi.CreateActorRequest{
+					Actor: &ateapi.Actor{
+						Metadata:      &ateapi.ResourceMetadata{Atespace: r.cfg.Atespace, Name: name},
+						ActorTemplate: &ateapi.ObjectRef{Atespace: k.TemplateAtespace, Name: k.Template},
+					},
+				}, grpc.Trailer(tr))
+				if attempt > 1 && status.Code(err) == codes.AlreadyExists {
+					return nil
+				}
+				return err
 			})
-			if attempt > 1 && status.Code(err) == codes.AlreadyExists {
-				return nil
-			}
-			return err
 		})
-		elapsed := time.Since(start)
 		if err != nil {
 			r.recordFailure("grpc", "CreateActor", elapsed, err.Error())
 			mu.Lock()
@@ -616,15 +679,18 @@ func (r *storageRuntime) resumeBatch(ctx context.Context, names []string, metric
 	runConcurrent(ctx, names, k.CreateConcurrency, func(ctx context.Context, name string) {
 		callCtx, cancel := context.WithTimeout(r.withPreview(ctx, usePreview), k.CallTimeout.Duration())
 		defer cancel()
-		start := time.Now()
-		err := policy.do(callCtx, true, func() error {
-			_, err := r.cfg.APIStub.ResumeActor(callCtx, &ateapi.ResumeActorRequest{
-				Actor: &ateapi.ObjectRef{Atespace: r.cfg.Atespace, Name: name},
+		elapsed, err := r.tracedCall(callCtx, metricName, func(tctx context.Context, tr *metadata.MD) error {
+			return policy.do(tctx, true, func() error {
+				_, err := r.cfg.APIStub.ResumeActor(tctx, &ateapi.ResumeActorRequest{
+					Actor: &ateapi.ObjectRef{Atespace: r.cfg.Atespace, Name: name},
+				}, grpc.Trailer(tr))
+				return err
 			})
-			return err
 		})
-		elapsed := time.Since(start)
 		if err != nil {
+			if boomerutil.IsCrashed(err) {
+				r.recordFailure("actor", "CrashCount", 0, err.Error())
+			}
 			r.recordFailure("grpc", metricName, elapsed, err.Error())
 			mu.Lock()
 			if firstErr == nil {
@@ -645,6 +711,7 @@ func (r *storageRuntime) resumeBatch(ctx context.Context, names []string, metric
 }
 
 func (r *storageRuntime) suspendBatch(ctx context.Context, names []string, k storageKnobs, policy retryPolicy, usePreview bool) ([]string, error) {
+	durability, metricName := suspendConfig(k)
 	var (
 		mu        sync.Mutex
 		suspended []string
@@ -653,19 +720,19 @@ func (r *storageRuntime) suspendBatch(ctx context.Context, names []string, k sto
 	runConcurrent(ctx, names, k.CreateConcurrency, func(ctx context.Context, name string) {
 		callCtx, cancel := context.WithTimeout(r.withPreview(ctx, usePreview), k.CallTimeout.Duration())
 		defer cancel()
-		start := time.Now()
-		err := policy.do(callCtx, false, func() error {
-			_, err := r.cfg.APIStub.SuspendActor(callCtx, &ateapi.SuspendActorRequest{
-				Actor: &ateapi.ObjectRef{Atespace: r.cfg.Atespace, Name: name},
-				Options: &ateapi.SuspendOptions{
-					Mode: ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS,
-				},
+		elapsed, err := r.tracedCall(callCtx, metricName, func(tctx context.Context, tr *metadata.MD) error {
+			return policy.do(tctx, false, func() error {
+				_, err := r.cfg.APIStub.SuspendActor(tctx, &ateapi.SuspendActorRequest{
+					Actor: &ateapi.ObjectRef{Atespace: r.cfg.Atespace, Name: name},
+					Options: &ateapi.SuspendOptions{
+						Mode: durability,
+					},
+				}, grpc.Trailer(tr))
+				return err
 			})
-			return err
 		})
-		elapsed := time.Since(start)
 		if err != nil {
-			r.recordFailure("grpc", "SuspendActor", elapsed, err.Error())
+			r.recordFailure("grpc", metricName, elapsed, err.Error())
 			mu.Lock()
 			if firstErr == nil {
 				firstErr = err
@@ -673,7 +740,7 @@ func (r *storageRuntime) suspendBatch(ctx context.Context, names []string, k sto
 			mu.Unlock()
 			return
 		}
-		r.recordSuccess("grpc", "SuspendActor", elapsed, 0)
+		r.recordSuccess("grpc", metricName, elapsed, 0)
 		mu.Lock()
 		suspended = append(suspended, name)
 		mu.Unlock()
@@ -692,17 +759,20 @@ func (r *storageRuntime) deleteBatch(ctx context.Context, names []string, k stor
 	runConcurrent(ctx, names, k.DeleteConcurrency, func(ctx context.Context, name string) {
 		callCtx, cancel := context.WithTimeout(r.withPreview(ctx, usePreview), k.CallTimeout.Duration())
 		defer cancel()
-		start := time.Now()
-		err := policy.do(callCtx, false, func() error {
-			_, err := r.cfg.APIStub.DeleteActor(callCtx, &ateapi.DeleteActorRequest{
-				Actor: &ateapi.ObjectRef{Atespace: r.cfg.Atespace, Name: name},
+		notFound := false
+		elapsed, err := r.tracedCall(callCtx, "DeleteActor", func(tctx context.Context, tr *metadata.MD) error {
+			return policy.do(tctx, false, func() error {
+				notFound = false
+				_, err := r.cfg.APIStub.DeleteActor(tctx, &ateapi.DeleteActorRequest{
+					Actor: &ateapi.ObjectRef{Atespace: r.cfg.Atespace, Name: name},
+				}, grpc.Trailer(tr))
+				if status.Code(err) == codes.NotFound {
+					notFound = true
+					return nil
+				}
+				return err
 			})
-			if status.Code(err) == codes.NotFound {
-				return nil
-			}
-			return err
 		})
-		elapsed := time.Since(start)
 		if err != nil {
 			r.recordFailure("grpc", "DeleteActor", elapsed, err.Error())
 			mu.Lock()
@@ -713,7 +783,11 @@ func (r *storageRuntime) deleteBatch(ctx context.Context, names []string, k stor
 			return
 		}
 		r.untrackActor(name)
-		r.recordSuccess("grpc", "DeleteActor", elapsed, 0)
+		// Do not record NotFound as a DeleteActor latency sample; actors whose
+		// CreateActor failed would otherwise inject fast ~1ms samples.
+		if !notFound {
+			r.recordSuccess("grpc", "DeleteActor", elapsed, 0)
+		}
 	})
 	if firstErr == nil && ctx.Err() != nil {
 		firstErr = ctx.Err()

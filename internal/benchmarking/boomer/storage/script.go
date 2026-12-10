@@ -28,12 +28,14 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/atenet"
 	"go.ate.dev/substrate/internal/benchmarking/boomer/boomerutil"
 	ateenvv1alpha "go.ate.dev/substrate/internal/proto/ateenv/v1alpha"
 	"go.ate.dev/substrate/internal/resources"
+	"go.opentelemetry.io/otel"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -90,9 +92,23 @@ var builtinScripts = map[string]string{
 	}, "\n"),
 }
 
+var builtinRequiredEnv = map[string][]string{
+	"build":    {"MIRROR", "JOBS"},
+	"gitrepos": {"MIRROR", "REPO", "OLD_REF", "SRC_GLOB"},
+}
+
 type scriptStep struct {
 	name    string // empty for a suspend/idle/resume cycle
 	command string
+}
+
+func splitFirstField(s string) (string, string) {
+	s = strings.TrimLeftFunc(s, unicode.IsSpace)
+	idx := strings.IndexFunc(s, unicode.IsSpace)
+	if idx < 0 {
+		return s, ""
+	}
+	return s[:idx], strings.TrimLeftFunc(s[idx:], unicode.IsSpace)
 }
 
 func parseScript(in io.Reader) ([]scriptStep, error) {
@@ -103,22 +119,22 @@ func parseScript(in io.Reader) ([]scriptStep, error) {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		verb, rest, _ := strings.Cut(line, " ")
+		verb, rest := splitFirstField(line)
 		switch verb {
 		case "cycle":
-			if strings.TrimSpace(rest) != "" {
+			if rest != "" {
 				return nil, fmt.Errorf("line %d: cycle takes no arguments", n)
 			}
 			steps = append(steps, scriptStep{})
 		case "run":
-			name, cmd, _ := strings.Cut(strings.TrimSpace(rest), " ")
-			if name == "" || strings.TrimSpace(cmd) == "" {
+			name, cmd := splitFirstField(rest)
+			if name == "" || cmd == "" {
 				return nil, fmt.Errorf("line %d: want \"run NAME COMMAND\"", n)
 			}
 			if apiPhaseNames[name] {
 				return nil, fmt.Errorf("line %d: step name %q is reserved for API calls", n, name)
 			}
-			steps = append(steps, scriptStep{name: name, command: strings.TrimSpace(cmd)})
+			steps = append(steps, scriptStep{name: name, command: cmd})
 		default:
 			return nil, fmt.Errorf("line %d: unknown step %q", n, verb)
 		}
@@ -149,6 +165,26 @@ func loadScriptSteps(scriptName, scriptFile string) ([]scriptStep, error) {
 		return nil, fmt.Errorf("script mode requires storage_script or storage_script_file")
 	}
 	return parseScript(strings.NewReader(name))
+}
+
+func validateBuiltinEnv(scriptName, scriptFile string, env map[string]string) error {
+	if strings.TrimSpace(scriptFile) != "" {
+		return nil
+	}
+	req, ok := builtinRequiredEnv[strings.TrimSpace(scriptName)]
+	if !ok {
+		return nil
+	}
+	var missing []string
+	for _, k := range req {
+		if strings.TrimSpace(env[k]) == "" {
+			missing = append(missing, k)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("storage_script %q requires storage_env keys: %s", strings.TrimSpace(scriptName), strings.Join(missing, ", "))
+	}
+	return nil
 }
 
 func parseEnvCSV(raw string) (map[string]string, error) {
@@ -231,6 +267,9 @@ func (r *storageRuntime) runScriptMode(ctx context.Context, k storageKnobs, poli
 	if err != nil {
 		return err
 	}
+	if err := validateBuiltinEnv(k.Script, k.ScriptFile, env); err != nil {
+		return err
+	}
 	rules, err := parseAllowHTTP(k.AllowHTTP)
 	if err != nil {
 		return err
@@ -300,23 +339,27 @@ func (r *storageRuntime) runOneScriptActor(
 
 	if len(rules) > 0 {
 		callCtx, cancel := context.WithTimeout(r.withPreview(ctx, usePreview), k.CallTimeout.Duration())
-		start := time.Now()
-		_, err := r.cfg.APIStub.CreateActorEgressPolicy(callCtx, &ateapi.CreateActorEgressPolicyRequest{
-			Actor: &ateapi.ObjectRef{Atespace: r.cfg.Atespace, Name: name},
-			EgressPolicy: &ateapi.EgressPolicy{
-				Metadata: &ateapi.ResourceMetadata{Atespace: r.cfg.Atespace, Name: resources.SingletonName},
-				Rules:    rules,
-			},
+		elapsed, err := r.tracedCall(callCtx, "CreateActorEgressPolicy", func(tctx context.Context, tr *metadata.MD) error {
+			return policy.do(tctx, false, func() error {
+				_, err := r.cfg.APIStub.CreateActorEgressPolicy(tctx, &ateapi.CreateActorEgressPolicyRequest{
+					Actor: &ateapi.ObjectRef{Atespace: r.cfg.Atespace, Name: name},
+					EgressPolicy: &ateapi.EgressPolicy{
+						Metadata: &ateapi.ResourceMetadata{Atespace: r.cfg.Atespace, Name: resources.SingletonName},
+						Rules:    rules,
+					},
+				}, grpc.Trailer(tr))
+				return err
+			})
 		})
 		cancel()
 		if err != nil {
-			r.recordFailure("grpc", "CreateActorEgressPolicy", time.Since(start), err.Error())
+			r.recordFailure("grpc", "CreateActorEgressPolicy", elapsed, err.Error())
 			return err
 		}
-		r.recordSuccess("grpc", "CreateActorEgressPolicy", time.Since(start), 0)
+		r.recordSuccess("grpc", "CreateActorEgressPolicy", elapsed, 0)
 	}
 
-	if _, err := r.resumeBatch(ctx, []string{name}, "FirstResume", k, policy, usePreview); err != nil {
+	if _, err := r.resumeBatch(ctx, []string{name}, "ResumeActorFirstResume", k, policy, usePreview); err != nil {
 		return err
 	}
 
@@ -343,8 +386,32 @@ func (r *storageRuntime) runOneScriptActor(
 	return nil
 }
 
+type mdCarrier metadata.MD
+
+func (c mdCarrier) Get(key string) string {
+	vals := metadata.MD(c).Get(key)
+	if len(vals) == 0 {
+		return ""
+	}
+	return vals[0]
+}
+
+func (c mdCarrier) Set(key, value string) {
+	metadata.MD(c).Set(key, value)
+}
+
+func (c mdCarrier) Keys() []string {
+	keys := make([]string, 0, len(c))
+	for k := range c {
+		keys = append(keys, k)
+	}
+	return keys
+}
+
 func (r *storageRuntime) actorGuestCtx(ctx context.Context, name string) context.Context {
-	md := metadata.Pairs(atenet.TargetActorHeader, r.cfg.Atespace+"/"+name)
+	md := metadata.MD{}
+	otel.GetTextMapPropagator().Inject(ctx, mdCarrier(md))
+	md.Set(atenet.TargetActorHeader, r.cfg.Atespace+"/"+name)
 	return metadata.NewOutgoingContext(ctx, md)
 }
 
@@ -426,7 +493,9 @@ func (r *storageRuntime) runGuestStep(
 
 	elapsed := time.Since(start)
 	if proc.GetStartedAt() != nil && proc.GetFinishedAt() != nil {
-		elapsed = proc.GetFinishedAt().AsTime().Sub(proc.GetStartedAt().AsTime())
+		if d := proc.GetFinishedAt().AsTime().Sub(proc.GetStartedAt().AsTime()); d > 0 {
+			elapsed = d
+		}
 	}
 	if code := proc.GetExitCode(); code != 0 {
 		tail := r.stderrTail(ctx, guest, name, proc.GetProcessId())
