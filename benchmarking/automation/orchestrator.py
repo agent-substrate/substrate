@@ -69,6 +69,7 @@ from util import (
     run,
     run_no_check,
 )
+import workers
 from workers import SANDBOX_CLASSES
 
 
@@ -527,6 +528,7 @@ def validate_and_normalize_tests(tests: list[dict[str, Any]]) -> None:
             # Only the locust runner starts observers (runner.py --test-entry).
             raise ValueError(f"test {name!r}: 'observers' is supported only for type locust")
         isolate_block(t)
+        workers.config(t)
 
 
 def _iter_alerts(test: dict[str, Any]) -> Iterable[Any]:
