@@ -252,6 +252,11 @@ func TestCache_Disconnect_ResyncsWithFreshSnapshot(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
+	// Build the snapshot so the relist has to clear it.
+	if _, err := c.Workers(); err != nil {
+		t.Fatalf("Workers: %v", err)
+	}
+
 	// Add a worker to the store snapshot and disconnect to trigger resync.
 	w2 := makeWorker("ns", "pod2", 1)
 	fs.setWorkers(w1, w2)
@@ -362,6 +367,11 @@ func TestCache_Relist_RecoversFromMissedCreate(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 
+	// Build the snapshot so the relist has to clear it.
+	if _, err := c.Workers(); err != nil {
+		t.Fatalf("Workers: %v", err)
+	}
+
 	// Add a worker directly to the store without sending a watch event,
 	// simulating a silent PUBLISH failure.
 	w2 := makeWorker("ns", "pod2", 1)
@@ -386,6 +396,11 @@ func TestCache_Relist_RecoversFromMissedDelete(t *testing.T) {
 
 	if err := c.Start(t.Context()); err != nil {
 		t.Fatalf("Start: %v", err)
+	}
+
+	// Build the snapshot so the relist has to clear it.
+	if _, err := c.Workers(); err != nil {
+		t.Fatalf("Workers: %v", err)
 	}
 
 	// Remove a worker from the store without a watch event,
