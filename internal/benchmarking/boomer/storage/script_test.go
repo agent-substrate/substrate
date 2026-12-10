@@ -24,6 +24,11 @@ import (
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/atenet"
 	ateenvv1alpha "go.ate.dev/substrate/internal/proto/ateenv/v1alpha"
+	"go.opentelemetry.io/otel"
+	otelcodes "go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -41,13 +46,23 @@ func (f *fakeControlClient) CreateActorEgressPolicy(ctx context.Context, req *at
 type fakeProcessClient struct {
 	ateenvv1alpha.ProcessServiceClient
 
-	mu       sync.Mutex
-	commands [][]string
-	targets  []string
-	exitCode int32
+	mu           sync.Mutex
+	commands     [][]string
+	targets      []string
+	getMD        []metadata.MD
+	startMD      []metadata.MD
+	startRunning bool
+	startErr     error
+	exitCode     int32
 }
 
 func (f *fakeProcessClient) GetProcess(ctx context.Context, req *ateenvv1alpha.GetProcessRequest, _ ...grpc.CallOption) (*ateenvv1alpha.Process, error) {
+	f.mu.Lock()
+	md, _ := metadata.FromOutgoingContext(ctx)
+	f.getMD = append(f.getMD, md.Copy())
+	exitCode := f.exitCode
+	f.mu.Unlock()
+
 	if req.GetProcessId() == "storage-ready-check" {
 		return nil, status.Error(codes.NotFound, "not found")
 	}
@@ -55,7 +70,7 @@ func (f *fakeProcessClient) GetProcess(ctx context.Context, req *ateenvv1alpha.G
 	return &ateenvv1alpha.Process{
 		ProcessId:  req.GetProcessId(),
 		State:      ateenvv1alpha.ProcessState_PROCESS_STATE_EXITED,
-		ExitCode:   f.exitCode,
+		ExitCode:   exitCode,
 		StartedAt:  timestamppb.New(now.Add(-50 * time.Millisecond)),
 		FinishedAt: timestamppb.New(now),
 	}, nil
@@ -65,14 +80,22 @@ func (f *fakeProcessClient) StartProcess(ctx context.Context, req *ateenvv1alpha
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	md, _ := metadata.FromOutgoingContext(ctx)
+	f.startMD = append(f.startMD, md.Copy())
 	if vals := md.Get(atenet.TargetActorHeader); len(vals) > 0 {
 		f.targets = append(f.targets, vals[0])
 	}
 	f.commands = append(f.commands, req.GetCommand())
+	if f.startErr != nil {
+		return nil, f.startErr
+	}
+	state := ateenvv1alpha.ProcessState_PROCESS_STATE_EXITED
+	if f.startRunning {
+		state = ateenvv1alpha.ProcessState_PROCESS_STATE_RUNNING
+	}
 	now := time.Now()
 	return &ateenvv1alpha.Process{
 		ProcessId:  "proc-1",
-		State:      ateenvv1alpha.ProcessState_PROCESS_STATE_EXITED,
+		State:      state,
 		ExitCode:   f.exitCode,
 		StartedAt:  timestamppb.New(now.Add(-50 * time.Millisecond)),
 		FinishedAt: timestamppb.New(now),
@@ -105,7 +128,7 @@ func TestParseAllowHTTPValidation(t *testing.T) {
 
 func TestParseScriptTabsAndBuiltinEnv(t *testing.T) {
 	steps, err := loadScriptSteps("run\tstep1\techo\thi\ncycle", "")
-	if err != nil || len(steps) != 2 || steps[0].name != "step1" {
+	if err != nil || len(steps) != 2 || steps[0].name != "step1" || steps[0].command != "echo\thi" {
 		t.Fatalf("tab-separated script: steps=%+v err=%v", steps, err)
 	}
 	if err := validateBuiltinEnv("build", "", map[string]string{"MIRROR": "http://m"}); err == nil {
@@ -138,6 +161,11 @@ func TestScriptModeHappyPath(t *testing.T) {
 	if len(stub.created) != 2 || len(stub.resumed) != 4 || len(stub.suspended) != 2 || len(stub.deleted) != 2 {
 		t.Fatalf("unexpected counts: created=%d resumed=%d suspended=%d deleted=%d",
 			len(stub.created), len(stub.resumed), len(stub.suspended), len(stub.deleted))
+	}
+	for i, mode := range stub.suspendModes {
+		if mode != ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS {
+			t.Fatalf("suspend call %d: got mode %v, want %v", i, mode, ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS)
+		}
 	}
 	if len(guest.commands) != 4 {
 		t.Fatalf("commands=%d, want 4 (2 actors x 2 steps)", len(guest.commands))
@@ -175,5 +203,153 @@ func TestScriptModeHappyPath(t *testing.T) {
 		if counts[want.key] != want.count {
 			t.Errorf("%s: got %d, want %d", want.key, counts[want.key], want.count)
 		}
+	}
+}
+
+func TestScriptSuspendDurabilityMode(t *testing.T) {
+	tests := []struct {
+		name       string
+		cfg        map[string]any
+		wantMode   ateapi.DurabilityMode
+		wantMetric string
+	}{
+		{
+			name: "default sync",
+			cfg: map[string]any{
+				"storage_mode":   "script",
+				"storage_actors": 1,
+				"storage_script": "run step1 echo hi\ncycle",
+				"storage_idle":   0,
+			},
+			wantMode:   ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS,
+			wantMetric: "grpc:SuspendActor",
+		},
+		{
+			name: "explicit async",
+			cfg: map[string]any{
+				"storage_mode":   "script",
+				"storage_actors": 1,
+				"storage_script": "run step1 echo hi\ncycle",
+				"storage_idle":   0,
+				"lifecycle_mode": "async",
+			},
+			wantMode:   ateapi.DurabilityMode_DURABILITY_MODE_ASYNCHRONOUS,
+			wantMetric: "grpc:SuspendActorAsync",
+		},
+		{
+			name: "null lifecycle_mode from /boomer-config defaults sync",
+			cfg: map[string]any{
+				"storage_mode":   "script",
+				"storage_actors": 1,
+				"storage_script": "run step1 echo hi\ncycle",
+				"storage_idle":   0,
+				"lifecycle_mode": nil,
+			},
+			wantMode:   ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS,
+			wantMetric: "grpc:SuspendActor",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stub := &fakeControlClient{}
+			guest := &fakeProcessClient{}
+			rt, events, mu := newTestRuntime(t, stub, tc.cfg)
+			rt.pollInterval = time.Millisecond
+			rt.dialProcessClient = func() (ateenvv1alpha.ProcessServiceClient, io.Closer, error) {
+				return guest, nil, nil
+			}
+
+			rt.run(rt.runCtx)
+
+			if len(stub.suspendModes) != 1 || stub.suspendModes[0] != tc.wantMode {
+				t.Fatalf("suspendModes=%v, want [%v]", stub.suspendModes, tc.wantMode)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			var gotMetric bool
+			for _, e := range *events {
+				if e.category+":"+e.name == tc.wantMetric && e.errMsg == "" {
+					gotMetric = true
+				}
+			}
+			if !gotMetric {
+				t.Errorf("missing expected metric %q in events: %+v", tc.wantMetric, *events)
+			}
+		})
+	}
+}
+
+func TestRunGuestStepPropagatesTraceparent(t *testing.T) {
+	prevProp := otel.GetTextMapPropagator()
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() {
+		otel.SetTextMapPropagator(prevProp)
+	})
+
+	sr := tracetest.NewSpanRecorder()
+	tp := sdktrace.NewTracerProvider(
+		sdktrace.WithSampler(sdktrace.AlwaysSample()),
+		sdktrace.WithSpanProcessor(sr),
+	)
+	t.Cleanup(func() {
+		_ = tp.Shutdown(context.Background())
+	})
+
+	stub := &fakeControlClient{}
+	rt, _, _ := newTestRuntime(t, stub, nil)
+	rt.cfg.Tracer = tp.Tracer("test-sampled")
+	rt.pollInterval = time.Millisecond
+
+	guest := &fakeProcessClient{startRunning: true}
+	step := scriptStep{name: "clone", command: "echo hi"}
+	if err := rt.runGuestStep(rt.runCtx, guest, "actor-1", step, nil); err != nil {
+		t.Fatalf("runGuestStep unexpected err: %v", err)
+	}
+
+	guest.mu.Lock()
+	getMD := append([]metadata.MD(nil), guest.getMD...)
+	startMD := append([]metadata.MD(nil), guest.startMD...)
+	guest.mu.Unlock()
+
+	if len(getMD) != 2 {
+		t.Fatalf("GetProcess calls=%d, want 2 (ready-check + poll)", len(getMD))
+	}
+	if len(startMD) != 1 {
+		t.Fatalf("StartProcess calls=%d, want 1", len(startMD))
+	}
+
+	var wantTraceparent string
+	for i, md := range append(getMD, startMD...) {
+		vals := md.Get("traceparent")
+		if len(vals) != 1 || vals[0] == "" {
+			t.Fatalf("call %d: missing traceparent in outgoing metadata: %v", i, md)
+		}
+		if wantTraceparent == "" {
+			wantTraceparent = vals[0]
+		} else if vals[0] != wantTraceparent {
+			t.Errorf("call %d: traceparent=%q, want same step span %q", i, vals[0], wantTraceparent)
+		}
+	}
+
+	ended := sr.Ended()
+	if len(ended) != 1 || ended[0].Name() != "clone" {
+		t.Fatalf("ended spans=%d, want 1 named %q", len(ended), "clone")
+	}
+	if ended[0].Status().Code == otelcodes.Error {
+		t.Errorf("successful step span has Error status: %+v", ended[0].Status())
+	}
+
+	// Verify failure path records error status on the span.
+	failGuest := &fakeProcessClient{startErr: status.Error(codes.Internal, "boom")}
+	if err := rt.runGuestStep(rt.runCtx, failGuest, "actor-1", scriptStep{name: "build", command: "make"}, nil); err == nil {
+		t.Fatal("expected error when StartProcess fails, got nil")
+	}
+	ended = sr.Ended()
+	if len(ended) != 2 || ended[1].Name() != "build" {
+		t.Fatalf("ended spans=%d, want 2 with second named %q", len(ended), "build")
+	}
+	if ended[1].Status().Code != otelcodes.Error {
+		t.Errorf("failed step span status=%v, want %v", ended[1].Status().Code, otelcodes.Error)
 	}
 }

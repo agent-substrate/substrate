@@ -36,6 +36,7 @@ import (
 	ateenvv1alpha "go.ate.dev/substrate/internal/proto/ateenv/v1alpha"
 	"go.ate.dev/substrate/internal/resources"
 	"go.opentelemetry.io/otel"
+	otelcodes "go.opentelemetry.io/otel/codes"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
@@ -323,6 +324,9 @@ func (r *storageRuntime) runOneScriptActor(
 			err = r.cleanupActors([]string{name}, k, policy, usePreview)
 		} else {
 			err = r.deleteBatch(ctx, []string{name}, k, policy, usePreview)
+			if err != nil && ctx.Err() != nil {
+				err = r.cleanupActors([]string{name}, k, policy, usePreview)
+			}
 		}
 		if err != nil && retErr == nil {
 			retErr = err
@@ -341,6 +345,7 @@ func (r *storageRuntime) runOneScriptActor(
 		callCtx, cancel := context.WithTimeout(r.withPreview(ctx, usePreview), k.CallTimeout.Duration())
 		elapsed, err := r.tracedCall(callCtx, "CreateActorEgressPolicy", func(tctx context.Context, tr *metadata.MD) error {
 			return policy.do(tctx, false, func() error {
+				*tr = nil
 				_, err := r.cfg.APIStub.CreateActorEgressPolicy(tctx, &ateapi.CreateActorEgressPolicyRequest{
 					Actor: &ateapi.ObjectRef{Atespace: r.cfg.Atespace, Name: name},
 					EgressPolicy: &ateapi.EgressPolicy{
@@ -440,8 +445,22 @@ func (r *storageRuntime) runGuestStep(
 	name string,
 	s scriptStep,
 	env map[string]string,
-) error {
+) (stepErr error) {
+	ctx, span := r.tracer().Start(ctx, s.name)
 	start := time.Now()
+	var elapsed time.Duration
+	defer func() {
+		if elapsed == 0 {
+			elapsed = time.Since(start)
+		}
+		if stepErr != nil {
+			span.RecordError(stepErr)
+			span.SetStatus(otelcodes.Error, stepErr.Error())
+		}
+		boomerutil.LogSampledTrace(span, s.name, elapsed, boomerutil.SourceClient, stepErr)
+		span.End()
+	}()
+
 	poll := r.pollInterval
 	if poll <= 0 {
 		poll = defaultPoll
@@ -456,7 +475,8 @@ func (r *storageRuntime) runGuestStep(
 		}
 		return err
 	}); err != nil {
-		r.recordFailure("script", s.name, time.Since(start), err.Error())
+		elapsed = time.Since(start)
+		r.recordFailure("script", s.name, elapsed, err.Error())
 		return fmt.Errorf("guest not reachable for %s: %w", s.name, err)
 	}
 
@@ -469,13 +489,15 @@ func (r *storageRuntime) runGuestStep(
 	})
 	cancel()
 	if err != nil {
-		r.recordFailure("script", s.name, time.Since(start), err.Error())
+		elapsed = time.Since(start)
+		r.recordFailure("script", s.name, elapsed, err.Error())
 		return fmt.Errorf("StartProcess %s: %w", s.name, err)
 	}
 
 	for proc.GetState() != ateenvv1alpha.ProcessState_PROCESS_STATE_EXITED {
 		if err := r.sleep(ctx, poll); err != nil {
-			r.recordFailure("script", s.name, time.Since(start), err.Error())
+			elapsed = time.Since(start)
+			r.recordFailure("script", s.name, elapsed, err.Error())
 			return err
 		}
 		id := proc.GetProcessId()
@@ -486,12 +508,13 @@ func (r *storageRuntime) runGuestStep(
 			})
 			return getErr
 		}); err != nil {
-			r.recordFailure("script", s.name, time.Since(start), err.Error())
+			elapsed = time.Since(start)
+			r.recordFailure("script", s.name, elapsed, err.Error())
 			return fmt.Errorf("GetProcess %s: %w", s.name, err)
 		}
 	}
 
-	elapsed := time.Since(start)
+	elapsed = time.Since(start)
 	if proc.GetStartedAt() != nil && proc.GetFinishedAt() != nil {
 		if d := proc.GetFinishedAt().AsTime().Sub(proc.GetStartedAt().AsTime()); d > 0 {
 			elapsed = d

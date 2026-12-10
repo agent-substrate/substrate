@@ -60,8 +60,17 @@ func (p retryPolicy) next(err error, counts *retryCounts, resume bool) (time.Dur
 	if err == nil {
 		return 0, false
 	}
+	msg := err.Error()
 	jitter := time.Duration(rand.Float64() * float64(retryJitterMax))
-	if status.Code(err) == codes.Aborted && strings.Contains(err.Error(), "please retry") {
+	if strings.Contains(msg, "concurrency contention") {
+		if !resume || !p.contention {
+			return 0, false
+		}
+		counts.contention++
+		return min(50*time.Millisecond<<min(counts.contention-1, 5), time.Second) + jitter, true
+	}
+	if status.Code(err) == codes.Aborted &&
+		(strings.Contains(msg, "please retry") || strings.Contains(msg, "another operation is in progress")) {
 		counts.conflict++
 		if counts.conflict <= p.maxConflict {
 			return min(time.Duration(200*counts.conflict)*time.Millisecond, 3*time.Second) + jitter, true
@@ -71,13 +80,9 @@ func (p retryPolicy) next(err error, counts *retryCounts, resume bool) (time.Dur
 	if !resume {
 		return 0, false
 	}
-	if p.noRoom && status.Code(err) == codes.ResourceExhausted && strings.Contains(err.Error(), "no worker has room") {
+	if p.noRoom && status.Code(err) == codes.ResourceExhausted && strings.Contains(msg, "no worker has room") {
 		counts.noRoom++
 		return time.Second + jitter, true
-	}
-	if p.contention && strings.Contains(err.Error(), "concurrency contention") {
-		counts.contention++
-		return min(50*time.Millisecond<<min(counts.contention-1, 5), time.Second) + jitter, true
 	}
 	return 0, false
 }
