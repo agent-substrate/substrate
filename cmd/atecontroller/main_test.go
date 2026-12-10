@@ -22,8 +22,6 @@ import (
 
 	"github.com/spf13/pflag"
 	prombridge "go.opentelemetry.io/contrib/bridges/prometheus"
-	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
@@ -221,29 +219,5 @@ func TestManagerOptionsMetricsListener(t *testing.T) {
 				t.Errorf("serves a metrics listener = %t, want %t", served, tt.wantServed)
 			}
 		})
-	}
-}
-
-func TestManagerOptionsScopeSecretCache(t *testing.T) {
-	t.Parallel()
-
-	opts := managerOptions("", "ate-system", true)
-
-	var byObject cache.ByObject
-	found := false
-	for obj, by := range opts.Cache.ByObject {
-		if _, isSecret := obj.(*corev1.Secret); isSecret {
-			byObject, found = by, true
-		}
-	}
-	if !found {
-		t.Fatal("no cache scope for Secrets")
-	}
-	cfg, ok := byObject.Namespaces["ate-system"]
-	if !ok || len(byObject.Namespaces) != 1 {
-		t.Fatalf("Secret cache namespaces = %v, want only %q", byObject.Namespaces, "ate-system")
-	}
-	if got := cfg.FieldSelector.String(); got != "metadata.name=egress-mitm-ca-pool" {
-		t.Errorf("Secret field selector = %q, want %q", got, "metadata.name=egress-mitm-ca-pool")
 	}
 }

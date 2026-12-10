@@ -15,15 +15,28 @@
 package controllers
 
 import (
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
+// hasWorkerPoolLabel selects objects that carry workerPoolLabel. The key is a
+// constant, so the requirement cannot fail.
+var hasWorkerPoolLabel = func() labels.Selector {
+	r, err := labels.NewRequirement(workerPoolLabel, selection.Exists, nil)
+	utilruntime.Must(err)
+	return labels.NewSelector().Add(*r)
+}()
+
 // CacheOptions scopes workload resources to watchNamespace. An empty namespace
 // watches all workloads. The CA pool stays in the system namespace, and
 // cluster-scoped resources such as ClusterTrustBundles remain cluster-scoped.
+// Deployments are cached only when they carry workerPoolLabel.
 func CacheOptions(watchNamespace, systemNamespace string) cache.Options {
 	pool := EgressMITMCAPoolRef(systemNamespace)
 	opts := cache.Options{
@@ -35,6 +48,7 @@ func CacheOptions(watchNamespace, systemNamespace string) cache.Options {
 					},
 				},
 			},
+			&appsv1.Deployment{}: {Label: hasWorkerPoolLabel},
 		},
 	}
 	if watchNamespace != "" {
