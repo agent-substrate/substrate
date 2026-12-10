@@ -310,6 +310,41 @@ STS requires a scope, such as `https://www.googleapis.com/auth/cloud-platform`.
 It returns a federated token, which works with services that support direct
 resource access. The gateway doesn't impersonate a service account.
 
+### Credentials for part of a host
+
+`pathEffects` replaces headers only on the requests whose path lies under a
+prefix. Use it when one host takes different credentials on different paths,
+or when a credential must not reach the rest of its host:
+
+```yaml
+effects:
+  replaceHeaders:
+  - header: Authorization
+    prefix: "Basic "
+    credentialUri: ate-secret://k8s.io/default/ns1/gitlab/basic
+  pathEffects:
+  - pathPrefix: /api/
+    replaceHeaders:
+    - header: Authorization
+      prefix: "Bearer "
+      credentialUri: ate-secret://k8s.io/default/ns1/gitlab/token
+```
+
+For each header, the entry with the longest matching `pathPrefix` applies,
+and `replaceHeaders` applies where no prefix matches. With no `replaceHeaders`
+entry for the header, a request outside every prefix keeps its placeholder. To
+keep a credential on one part of a host, put it only in `pathEffects`.
+
+A prefix matches the path without its query, byte for byte, at a segment
+boundary: `/api` matches `/api` and `/api/v4` but not `/apis`. A request path
+with a dot segment, two slashes in a row, a backslash, or a percent-encoded `.`
+or `\` matches no prefix, because an origin may resolve it outside the prefix.
+The check assumes the origin decodes the path once. Don't scope a credential
+to an origin that decodes it twice.
+
+A gateway older than `pathEffects` ignores it. Requests then get only the
+`replaceHeaders` entries.
+
 ### (Preview) Client certificates
 
 Preview gate: [`EgressClientCertificates`](../reference/preview-gates.md#egressclientcertificates)

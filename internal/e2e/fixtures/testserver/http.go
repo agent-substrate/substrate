@@ -71,8 +71,9 @@ const defaultDialTimeout = 3 * time.Second
 // rather than defaulted from the URL scheme: the actor fetches its /healthz on a
 // non-standard port, and the gateway's access log is expected to carry that
 // port. The optional body makes the same fixture useful for assertions about a
-// response inside the egress tunnel. /echoheaders returns the request headers as
-// they arrived, which is how a suite sees what the gateway put on the wire.
+// response inside the egress tunnel. /echoheaders and every path under it
+// return the request headers as they arrived, which is how a suite sees what
+// the gateway put on the wire.
 // /clientcert reports the client certificate the request's TLS connection
 // presented, with --request-client-cert.
 // The /fetch handler for e2e tests that need test requests with bodies.
@@ -86,7 +87,7 @@ func newHTTPHandler(body string) http.Handler {
 			_, _ = io.WriteString(w, body)
 		}
 	})
-	mux.HandleFunc("/echoheaders", func(w http.ResponseWriter, r *http.Request) {
+	echoHeaders := func(w http.ResponseWriter, r *http.Request) {
 		echoed := echoedHeaders{Headers: make(map[string]string, len(r.Header))}
 		for name, values := range r.Header {
 			echoed.Headers[name] = strings.Join(values, ",")
@@ -95,7 +96,9 @@ func newHTTPHandler(body string) http.Handler {
 		if err := json.NewEncoder(w).Encode(echoed); err != nil {
 			log.Printf("testserver http: encoding /echoheaders response: %v", err)
 		}
-	})
+	}
+	mux.HandleFunc("/echoheaders", echoHeaders)
+	mux.HandleFunc("/echoheaders/", echoHeaders)
 	mux.HandleFunc("POST /fetch", func(w http.ResponseWriter, r *http.Request) {
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
 			http.Error(w, fmt.Sprintf("reading request body: %v", err), http.StatusBadRequest)

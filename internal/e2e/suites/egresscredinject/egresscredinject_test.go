@@ -101,6 +101,15 @@ const (
 	actorJWTLifetime = 600
 )
 
+// The echo rules replace scopedHeader only on the requests under
+// scopedPathPrefix.
+const (
+	scopedHeader     = "X-Scoped-Token"
+	scopedPathPrefix = "/echoheaders/scoped/"
+)
+
+var withScopedPlaceholder = []string{"header=" + url.QueryEscape(scopedHeader+":"+placeholder)}
+
 var withPlaceholder = []string{
 	"header=" + url.QueryEscape("Authorization:"+placeholder),
 	"header=" + url.QueryEscape(actorJWTHeader+":"+placeholder),
@@ -193,6 +202,17 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 				t.Errorf("upstream received Authorization %q, want the injected %q", got, wantHeader)
 			}
 			checkActorJWT(t, replaced[actorJWTHeader], actor.GetMetadata())
+
+			// The path-scoped header is replaced only under its prefix.
+			scoped := assertEchoedHeaders(t, "fetch under the path prefix",
+				fetchEcho(t, ctx, rc, id, leg.scheme+"://"+echoHost+scopedPathPrefix+"x", withScopedPlaceholder))
+			if got := scoped[scopedHeader]; got != wantHeader {
+				t.Errorf("upstream received %s %q under %s, want the injected %q", scopedHeader, got, scopedPathPrefix, wantHeader)
+			}
+			unscoped := assertEchoedHeaders(t, "fetch outside the path prefix", fetchEcho(t, ctx, rc, id, origin, withScopedPlaceholder))
+			if got := unscoped[scopedHeader]; got != placeholder {
+				t.Errorf("upstream received %s %q outside %s, want the placeholder", scopedHeader, got, scopedPathPrefix)
+			}
 
 			// No header is added when the actor did not send one.
 			unasked := assertEchoedHeaders(t, "fetch without the headers", fetchEcho(t, ctx, rc, id, origin, nil))
@@ -494,6 +514,12 @@ func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Client
 	echoHTTPSRule.Https.Effects.ReplaceHeaders = append(echoHTTPSRule.Https.Effects.ReplaceHeaders, actorJWTInjection())
 	echoHTTPRule := e2e.EgressInjectHeaderHTTP("Authorization", "Bearer ", e2e.CredentialInjectionURI, echoHost, echoHost+".cluster.local")
 	echoHTTPRule.Http.Effects.ReplaceHeaders = append(echoHTTPRule.Http.Effects.ReplaceHeaders, actorJWTInjection())
+	scopedEffects := []*ateapi.HttpPathEffects{{
+		PathPrefix:     scopedPathPrefix,
+		ReplaceHeaders: []*ateapi.CredentialHeader{{Header: scopedHeader, Prefix: "Bearer ", CredentialUri: e2e.CredentialInjectionURI}},
+	}}
+	echoHTTPSRule.Https.Effects.PathEffects = scopedEffects
+	echoHTTPRule.Http.Effects.PathEffects = scopedEffects
 	// Both the https and http rules exchange at sts's /token.
 	// The .cluster.local name is what the actor's resolver asks for through the
 	// cluster DNS search path, and actor DNS answers only names a rule allows.
