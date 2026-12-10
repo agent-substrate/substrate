@@ -177,8 +177,8 @@ if [[ "${REPO}" == "${UPSTREAM_REPO}" ]]; then
   notes+=" for \`linux/amd64\` and \`linux/arm64\`. The images a release publishes are listed in"
   notes+=" [Release images](https://github.com/${REPO}/blob/${tag}/docs/dev/releasing.md#release-images)."
   notes+=$'\n\n## Charts\n\n'
-  notes+="The Helm charts \`substrate-base\`, \`substrate-apiserver\`, and \`substrate\` are published as \`${RELEASE_CHART_REPO}/<chart>\` with the version \`${tag#v}\`."
-  notes+=" The [substrate chart README](https://github.com/${REPO}/blob/${tag}/charts/substrate/README.md) gives the install steps."
+  notes+="The Helm charts \`substrate-base\`, \`substrate-apiserver\`, and \`substrate-runtime\` are published as \`${RELEASE_CHART_REPO}/<chart>\` with the version \`${tag#v}\`."
+  notes+=" The [substrate-runtime chart README](https://github.com/${REPO}/blob/${tag}/charts/substrate-runtime/README.md) gives the install steps."
   notes+=$'\n\n## Install\n\n'
   notes+="From a checkout of \`${tag}\`, with Go, install the release images into the current kubectl context."
   notes+=" On GKE, the default \`--sandbox-classes=gvisor,microvm\` downloads microVM guest assets from GitHub and uploads them with \`gcloud\` to \`gs://<bucket>-assets\` (created with atelet read access by \`tools/setup-gcp create bucket\` and \`create iam\` in https://github.com/ai-on-gke/substrate-gke)."
