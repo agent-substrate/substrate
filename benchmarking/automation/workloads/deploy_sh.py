@@ -17,12 +17,15 @@
 deploy.sh sets up the WorkerPool and its default ActorTemplates and waits
 for their golden snapshots. Its config is the test's whole tests.yaml
 entry, because deploy.sh sizes the pool and the actors from the entry's
-workerCount, sandboxClass, workerMemory, workerWaitTimeout, actorMemory,
-actorCPU and isolate fields.
+workerCount, sandboxClass, workerMemory, workerResources,
+workerNodeAffinity, workerWaitTimeout, actorMemory, actorCPU and isolate
+fields.
 """
 
+import json
 from typing import Any
 
+import workers
 from util import isolate_workload_args, run
 
 
@@ -53,6 +56,13 @@ def install(test: dict[str, Any]) -> None:
     # control how many workers the scheduler packs onto a node.
     if worker_memory := test.get("workerMemory", ""):
         cmd += ["--worker-memory", worker_memory]
+    # workerResources sets requests below limits; workerNodeAffinity picks
+    # the worker nodes. workers.config checks both.
+    cfg = workers.config(test)
+    if cfg.resources:
+        cmd += ["--worker-resources", json.dumps(cfg.resources)]
+    if cfg.node_affinity:
+        cmd += ["--worker-node-affinity", json.dumps(cfg.node_affinity)]
     # Empty keeps deploy.sh's own default; large fleets set workerWaitTimeout
     # (whole seconds).
     wait_timeout_secs = test.get("workerWaitTimeout", "")

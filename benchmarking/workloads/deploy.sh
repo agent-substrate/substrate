@@ -63,6 +63,13 @@ ACTOR_CPU="1"
 # and limit. Empty leaves the pod unsized. The limit, less what the worker
 # keeps for itself, is the memory it reports as its actor capacity.
 WORKER_MEMORY=""
+# Worker pod requests and limits (WorkerPool spec.template.resources), as one
+# line of JSON. Use it instead of WORKER_MEMORY when requests differ from
+# limits. Empty leaves the pod unsized.
+WORKER_RESOURCES_JSON=""
+# Worker pod node affinity (WorkerPool spec.template.nodeAffinity), as one
+# line of JSON. Empty leaves it unset.
+WORKER_NODE_AFFINITY_JSON=""
 # The ExternalVolumeClass for the glutton-storage external volume. Empty means
 # the template is not deployed.
 EXTERNAL_VOLUME_CLASS="${EXTERNAL_VOLUME_CLASS:-}"
@@ -92,6 +99,9 @@ usage() {
   echo "  --actor-cpu CPU             CPU limit for the benchmark ActorTemplates (default: 1)"
   echo "  --worker-memory SIZE        Memory request and limit for each WorkerPool pod"
   echo "                              (default: unset, the pod is unsized)"
+  echo "  --worker-resources JSON     Requests and limits for each WorkerPool pod, as one line of JSON"
+  echo "                              (default: unset). Excludes --worker-memory"
+  echo "  --worker-node-affinity JSON Node affinity for the WorkerPool pods, as one line of JSON"
   echo "  --external-volume-class NAME"
   echo "                              ExternalVolumeClass for the glutton-storage external volume. Setting"
   echo "                              it deploys glutton-storage (default: not deployed)."
@@ -173,12 +183,25 @@ memory_bytes() {
   fi
 }
 
+# sed_replacement escapes $1 for the replacement side of a s|...|...| command.
+sed_replacement() {
+  printf '%s' "$1" | sed -e 's/[\\&|]/\\&/g'
+}
+
 substitute() {
   local manifest="$1"
   local worker_resources=""
-  # One flow-style line, so an unset WORKER_MEMORY leaves only a blank line.
+  # One flow-style line, so an unsized pod leaves only a blank line. JSON is
+  # YAML flow style.
   if [[ -n "${WORKER_MEMORY}" ]]; then
     worker_resources="resources: {requests: {memory: \"${WORKER_MEMORY}\"}, limits: {memory: \"${WORKER_MEMORY}\"}}"
+  elif [[ -n "${WORKER_RESOURCES_JSON}" ]]; then
+    worker_resources="resources: $(sed_replacement "${WORKER_RESOURCES_JSON}")"
+  fi
+  # One flow-style line, so an unset node affinity leaves only a blank line.
+  local worker_node_affinity=""
+  if [[ -n "${WORKER_NODE_AFFINITY_JSON}" ]]; then
+    worker_node_affinity="nodeAffinity: $(sed_replacement "${WORKER_NODE_AFFINITY_JSON}")"
   fi
   sed -e "s|\${WORKER_COUNT}|${WORKER_COUNT}|g" \
       -e "s|\${SANDBOX_CLASS}|${SANDBOX_CLASS}|g" \
@@ -187,6 +210,7 @@ substitute() {
       -e "s|\${ACTOR_MEMORY_BYTES}|${ACTOR_MEMORY_BYTES}|g" \
       -e "s|\${ACTOR_CPU_MILLICORES}|${ACTOR_CPU_MILLICORES}|g" \
       -e "s|\${WORKER_RESOURCES}|${worker_resources}|g" \
+      -e "s|\${WORKER_NODE_AFFINITY}|${worker_node_affinity}|g" \
       -e "s|\${ATE_ENV_IMAGE}|${ATE_ENV_IMAGE:-}|g" \
       -e "s|\${EXTERNAL_VOLUME_CLASS}|${EXTERNAL_VOLUME_CLASS}|g" \
       "${manifest}"
@@ -299,7 +323,11 @@ deploy() {
     echo "Error: --fake-atelet-env needs substrate installed with --fake-data-plane" >&2
     exit 1
   fi
-  echo "Deploying workloads (worker_count=${WORKER_COUNT}, actor_memory=${ACTOR_MEMORY}, actor_cpu=${ACTOR_CPU}, worker_memory=${WORKER_MEMORY:-unset}, external_volume_class=${EXTERNAL_VOLUME_CLASS:-none}, otlp_endpoint=${OTLP_ENDPOINT})..."
+  local worker_sizing="worker_memory=${WORKER_MEMORY:-unset}"
+  if [[ -n "${WORKER_RESOURCES_JSON}" ]]; then
+    worker_sizing="worker_resources=${WORKER_RESOURCES_JSON}"
+  fi
+  echo "Deploying workloads (worker_count=${WORKER_COUNT}, actor_memory=${ACTOR_MEMORY}, actor_cpu=${ACTOR_CPU}, ${worker_sizing}, external_volume_class=${EXTERNAL_VOLUME_CLASS:-none}, otlp_endpoint=${OTLP_ENDPOINT})..."
   substitute "${POOL_MANIFEST}" | hack/run-tool.sh ko apply -f -
   echo "Waiting for worker pool to be ready (timeout: ${WAIT_TIMEOUT_SECS}s)..."
   if fake_data_plane; then
@@ -413,6 +441,20 @@ while [[ "$#" -gt 0 ]]; do
     --worker-memory=*)
       WORKER_MEMORY="${1#*=}"
       ;;
+    --worker-resources)
+      shift
+      WORKER_RESOURCES_JSON="$1"
+      ;;
+    --worker-resources=*)
+      WORKER_RESOURCES_JSON="${1#*=}"
+      ;;
+    --worker-node-affinity)
+      shift
+      WORKER_NODE_AFFINITY_JSON="$1"
+      ;;
+    --worker-node-affinity=*)
+      WORKER_NODE_AFFINITY_JSON="${1#*=}"
+      ;;
     --external-volume-class)
       shift
       EXTERNAL_VOLUME_CLASS="$1"
@@ -454,6 +496,11 @@ case "${SANDBOX_CLASS}" in
     exit 1
     ;;
 esac
+
+if [[ -n "${WORKER_MEMORY}" ]] && [[ -n "${WORKER_RESOURCES_JSON}" ]]; then
+  echo "Error: set --worker-memory or --worker-resources, not both" >&2
+  exit 1
+fi
 
 if ! [[ "${WAIT_TIMEOUT_SECS}" =~ ^[0-9]+$ ]]; then
   echo "Error: --wait-timeout must be a whole number of seconds like 300, got '${WAIT_TIMEOUT_SECS}'" >&2

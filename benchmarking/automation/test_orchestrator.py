@@ -979,6 +979,13 @@ class RunMetadataTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "test names must be unique: n$"):
             orchestrator.validate_and_normalize_tests([test, dict(test)])
 
+    def test_worker_memory_and_resources_conflict(self):
+        test = {"name": "n", "type": "nighthawk-ingress", "targetCluster": "t", "workerCount": 1,
+                "workerMemory": "8Gi", "workerResources": {"requests": {"cpu": "2"}}}
+        with mock.patch.object(orchestrator.TYPES["nighthawk-ingress"], "validate"), \
+                self.assertRaisesRegex(ValueError, "test 'n': set workerMemory or workerResources, not both"):
+            orchestrator.validate_and_normalize_tests([test])
+
     def test_evaluations_only_on_locust(self):
         test = {"name": "n", "type": "nighthawk-ingress", "targetCluster": "t", "evaluations": [{"name": "e"}]}
         with mock.patch.object(orchestrator.TYPES["nighthawk-ingress"], "validate"), \

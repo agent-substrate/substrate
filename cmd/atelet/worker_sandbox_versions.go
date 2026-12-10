@@ -267,11 +267,17 @@ func (s *workerSandboxSyncer) buildFile(ctx context.Context, uid string, plan *s
 	seen := make(map[string]bool, len(hashed))
 	var incomplete error
 	for _, v := range hashed {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if seen[v.hash] {
 			continue
 		}
 		attrs, err := s.versionAttrs(ctx, uid, plan.sandboxClass, v)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			err = fmt.Errorf("SandboxConfig %q, version %q: %w", plan.config, v.name, err)
 			if v.isDefault {
 				// Without the default no worker of the pool could start
@@ -358,7 +364,10 @@ func (s *workerSandboxSyncer) hostCPUIdentity() (vendor, model string, err error
 // advertised. The links stay and keep the assets cached while no actor runs
 // them; once the directory is filled this costs a stat per asset.
 func (s *workerSandboxSyncer) stageDefault(ctx context.Context, uid string, v hashedVersion) error {
-	// Backstop for the sync worker this runs on; see probeFetchTimeout.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// Backstop for staging a version's assets; see probeFetchTimeout.
 	ctx, cancel := context.WithTimeout(ctx, probeFetchTimeout)
 	defer cancel()
 	_, err := s.assets.ensureSandboxAssets(ctx, v.rec, s.defaultRuntimeDir(uid, v.hash))
@@ -370,6 +379,9 @@ func (s *workerSandboxSyncer) stageDefault(ctx context.Context, uid string, v ha
 // verifies a restorable version's assets, and gives the gVisor probe a runsc
 // linked for it alone.
 func (s *workerSandboxSyncer) stageScratch(ctx context.Context, rec *sandboxAssetsRecord) (paths map[string]string, done func(), err error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	ctx, cancel := context.WithTimeout(ctx, probeFetchTimeout)
 	defer cancel()
 	scratch, err := os.MkdirTemp(s.scratchDir, "sandbox-assets-")
@@ -435,24 +447,86 @@ func (s *workerSandboxSyncer) gvisorCPUFeatures(ctx context.Context, uid string,
 		}
 		verified = true
 	}
-	if !verified || !probed {
-		paths, done, err := s.stageScratch(ctx, v.rec)
+	if !probed {
+		var err error
+		mask, err = s.probeCPUFeatures(ctx, digest, v.rec.Assets[gvisorAssetName])
+		if err != nil {
+			return "", err
+		}
+		s.mu.Lock()
+		verified = verified || s.verifiedBundles[v.hash]
+		s.mu.Unlock()
+	}
+	if !verified {
+		_, done, err := s.stageScratch(ctx, v.rec)
+		if err != nil {
+			return "", err
+		}
+		done()
+	}
+	s.mu.Lock()
+	s.verifiedBundles[v.hash] = true
+	s.mu.Unlock()
+	return mask, nil
+}
+
+// probeCPUFeatures stages the gVisor asset into scratch and runs
+// s.runCPUFeatures at most once concurrently per gVisor asset digest. The
+// flight runs on stopCtx (canceled on syncer shutdown), bounded by the stage
+// and probe timeouts, so a deleted or reconfigured pod unblocks immediately
+// without aborting the probe or removing its scratch directory underneath
+// another pod waiting on the same digest.
+func (s *workerSandboxSyncer) probeCPUFeatures(ctx context.Context, digest string, entry assetEntry) (string, error) {
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	s.probeWG.Add(1)
+	ch := s.probeSF.DoChan(digest, func() (any, error) {
+		s.mu.Lock()
+		if mask, ok := s.cpuFeatures[digest]; ok {
+			s.mu.Unlock()
+			return mask, nil
+		}
+		s.mu.Unlock()
+		// Stage only the gVisor asset inside the digest-keyed flight so peers
+		// sharing the same runsc digest stay isolated from extra assets on
+		// another bundle.
+		gvisorRec := &sandboxAssetsRecord{
+			SandboxClass: string(atev1.SandboxClassGvisor),
+			Assets:       map[string]assetEntry{gvisorAssetName: entry},
+		}
+		paths, done, err := s.stageScratch(s.stopCtx, gvisorRec)
 		if err != nil {
 			return "", err
 		}
 		defer done()
-		if !probed {
-			mask, err = s.runCPUFeatures(ctx, runscPathFor(paths))
-			if err != nil {
-				return "", err
-			}
+		mask, err := s.runCPUFeatures(s.stopCtx, runscPathFor(paths))
+		if err != nil {
+			return "", err
 		}
+		s.mu.Lock()
+		s.cpuFeatures[digest] = mask
+		// Record the single-asset bundle hash so restorable bundles with only
+		// the gVisor asset skip a second stageScratch in gvisorCPUFeatures,
+		// while multi-asset bundles still verify their extra assets.
+		s.verifiedBundles[bundleHash(gvisorRec)] = true
+		s.mu.Unlock()
+		return mask, nil
+	})
+	select {
+	case res := <-ch:
+		s.probeWG.Done()
+		if res.Err != nil {
+			return "", res.Err
+		}
+		return res.Val.(string), nil
+	case <-ctx.Done():
+		go func() {
+			defer s.probeWG.Done()
+			<-ch
+		}()
+		return "", ctx.Err()
 	}
-	s.mu.Lock()
-	s.cpuFeatures[digest] = mask
-	s.verifiedBundles[v.hash] = true
-	s.mu.Unlock()
-	return mask, nil
 }
 
 // probeFetchTimeout bounds staging a version's assets during buildFile (a
@@ -461,17 +535,17 @@ func (s *workerSandboxSyncer) gvisorCPUFeatures(ctx context.Context, uid string,
 // the staged links. The asset cache bounds each individual download with its
 // own detached --sandbox-asset-fetch-timeout, and the exec below has
 // cpuFeaturesTimeout. This is the backstop for the whole version so a slow
-// bucket or a download another caller started cannot hold one of the syncer's
-// few workers for longer than this before the sync fails and retries. Twice
-// the flag's default: one guest image at the flag's bound, then the three
-// small binaries. Raising the flag past this makes a cold build time out and
-// retry; its downloads continue detached, so the retry finds them cached or
-// joins one still in flight.
+// bucket or a download another caller started cannot hold a pod's sync for
+// longer than this before the sync fails and retries. Twice the flag's default:
+// one guest image at the flag's bound, then the three small binaries. Raising
+// the flag past this makes a cold build time out and retry; its downloads
+// continue detached, so the retry finds them cached or joins one still in
+// flight.
 const probeFetchTimeout = 10 * time.Minute
 
 // cpuFeaturesTimeout bounds one `runsc cpu-features --bitmask` run, which
-// takes milliseconds. A runsc that hangs would hold a sync worker. A var so
-// tests can shorten it.
+// takes milliseconds. A runsc that hangs would stall the syncs waiting on its
+// digest. A var so tests can shorten it.
 var cpuFeaturesTimeout = 30 * time.Second
 
 // runRunscCPUFeatures executes `<runscPath> cpu-features --bitmask` and
@@ -568,6 +642,9 @@ func (s *workerSandboxSyncer) syncPod(ctx context.Context, pod *corev1.Pod) (k8s
 	want, buildErr := s.buildFile(ctx, uid, plan, hashed)
 	if buildErr != nil && !errors.Is(buildErr, errIncomplete) {
 		return related, buildErr
+	}
+	if ctx.Err() != nil {
+		return related, ctx.Err()
 	}
 	if err := s.write(ctx, uid, plan.config, want); err != nil {
 		return related, err

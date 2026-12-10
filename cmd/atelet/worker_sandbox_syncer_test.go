@@ -16,11 +16,17 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -39,6 +45,8 @@ import (
 	"k8s.io/client-go/util/workqueue"
 
 	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
+	"go.ate.dev/substrate/cmd/atelet/internal/filecache"
+	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/sandboxruntimes"
 	atefake "go.ate.dev/substrate/pkg/client/clientset/versioned/fake"
 	"go.ate.dev/substrate/pkg/client/informers/externalversions"
@@ -144,6 +152,12 @@ func resolvedPoolOf(class atev1.SandboxClass, name, config string) *atev1.Worker
 // TestRunRunscCPUFeatures covers the real probe.
 func newTestSyncer(t *testing.T, objs ...any) *workerSandboxSyncer {
 	t.Helper()
+	s, _ := newTestSyncerWithConfigs(t, objs...)
+	return s
+}
+
+func newTestSyncerWithConfigs(t *testing.T, objs ...any) (*workerSandboxSyncer, cache.Indexer) {
+	t.Helper()
 	newIndexer := func() cache.Indexer {
 		return cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 	}
@@ -172,14 +186,19 @@ func newTestSyncer(t *testing.T, objs ...any) *workerSandboxSyncer {
 		workerPools: atelisters.NewWorkerPoolLister(pools),
 		configs:     atelisters.NewSandboxConfigLister(configs),
 	}, pods, newTestAssetFetcher(), t.TempDir(), newRuntimeIndex(), events.NewFakeRecorder(64))
-	// The queue starts a goroutine; stop it with the test.
-	t.Cleanup(s.queue.ShutDown)
 	s.scratchDir = t.TempDir() // buildFile stages assets there
+	// Register after scratchDir so LIFO cleanup waits for probes before
+	// TempDir removes scratchDir.
+	t.Cleanup(func() {
+		s.cancelStop()
+		s.queue.ShutDown()
+		s.probeWG.Wait()
+	})
 	s.probeCPUIdentity = func() (string, string, error) { return testCPUVendor, testCPUModel, nil }
 	s.runCPUFeatures = func(context.Context, string) (string, error) { return testCPUFeaturesMask, nil }
 	// Tests that check the jitter set it.
 	s.maxJitter = 0
-	return s
+	return s, configs
 }
 
 // drain returns the UIDs waiting in the syncer's queue, sorted.
@@ -988,5 +1007,827 @@ func TestWorkerSandboxSyncerRunIndexesExistingPods(t *testing.T) {
 	waitFor(t, "pod-orphan to be retried", func() bool { return s.queue.NumRequeues("pod-orphan") > 0 })
 	if _, ok := s.index.worker("pod-orphan"); ok {
 		t.Error("a pod whose pool does not exist was indexed")
+	}
+}
+
+func newGate(t *testing.T) (<-chan struct{}, func()) {
+	t.Helper()
+	ch := make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(ch) })
+	t.Cleanup(unblock)
+	return ch, unblock
+}
+
+func startSyncerForTest(t *testing.T, s *workerSandboxSyncer) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		s.run(ctx, func() bool { return true })
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-stopped
+	})
+}
+
+func assertNoEvent(t *testing.T, recorder *events.FakeRecorder) {
+	t.Helper()
+	select {
+	case ev := <-recorder.Events:
+		t.Errorf("unexpected event %q", ev)
+	default:
+	}
+}
+
+func assertRuntimesFile(t *testing.T, s *workerSandboxSyncer, uid string, want *sandboxruntimes.File) {
+	t.Helper()
+	got, err := sandboxruntimes.Read(s.runtimesFile(uid))
+	if err != nil {
+		t.Fatalf("sandboxruntimes.Read(%s) error = %v", uid, err)
+	}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("sandbox-runtimes.json for %s mismatch (-want +got):\n%s", uid, diff)
+	}
+}
+
+// TestWorkerSandboxSyncerDoesNotStarveOnSlowFetches verifies that more than
+// two pods blocked on slow downloads do not starve cached gVisor pods, cached
+// microVM pods, or deleted-pod directory removals.
+func TestWorkerSandboxSyncerDoesNotStarveOnSlowFetches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		slowCfg := gvisorConfig("gvisor-slow", "gs://bucket/slow", "sha-slow")
+		fastGVisor := gvisorConfig("gvisor-fast", "gs://bucket/fast", "sha-fast")
+		fastMicroVM := singleVersionConfig(atev1.SandboxClassMicroVM, "microvm-fast", "kernel", "gs://bucket/kernel", "sha-kernel")
+		s := newTestSyncer(t,
+			workerPod("pod-slow-1", "pool-slow"),
+			workerPod("pod-slow-2", "pool-slow"),
+			workerPod("pod-slow-3", "pool-slow"),
+			workerPod("pod-fast-gvisor", "pool-fast-gvisor"),
+			workerPod("pod-fast-microvm", "pool-fast-microvm"),
+			resolvedPool("pool-slow", slowCfg.Name),
+			resolvedPool("pool-fast-gvisor", fastGVisor.Name),
+			resolvedPoolOf(atev1.SandboxClassMicroVM, "pool-fast-microvm", fastMicroVM.Name),
+			slowCfg, fastGVisor, fastMicroVM,
+		)
+		deletedDir := s.podDir("pod-deleted")
+		if err := os.MkdirAll(deletedDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+
+		releaseSlow, unblockSlow := newGate(t)
+		baseFetcher := newTestAssetFetcher()
+		s.assets = &fakeAssetFetcher{
+			fn: func(ctx context.Context, rec *sandboxAssetsRecord) (map[string]string, error) {
+				if rec.Assets[gvisorAssetName].SHA256 == "sha-slow" {
+					select {
+					case <-releaseSlow:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
+				}
+				return baseFetcher.ensureSandboxAssets(ctx, rec, "")
+			},
+		}
+		startSyncerForTest(t, s)
+
+		for _, uid := range []string{"pod-slow-1", "pod-slow-2", "pod-slow-3", "pod-fast-gvisor", "pod-fast-microvm", "pod-deleted"} {
+			s.queue.Add(uid)
+		}
+		synctest.Wait()
+
+		if !exists(s.runtimesFile("pod-fast-gvisor")) {
+			t.Error("cached gVisor pod was starved while slow pods downloaded")
+		}
+		if !exists(s.runtimesFile("pod-fast-microvm")) {
+			t.Error("cached microVM pod was starved while slow pods downloaded")
+		}
+		if exists(deletedDir) {
+			t.Error("deleted pod directory removal was starved while slow pods downloaded")
+		}
+		for _, uid := range []string{"pod-slow-1", "pod-slow-2", "pod-slow-3"} {
+			if exists(s.runtimesFile(uid)) {
+				t.Errorf("%s wrote its file before its slow download finished", uid)
+			}
+		}
+
+		unblockSlow()
+		synctest.Wait()
+
+		for _, uid := range []string{"pod-slow-1", "pod-slow-2", "pod-slow-3"} {
+			if !exists(s.runtimesFile(uid)) {
+				t.Errorf("%s did not write its file after slow download finished", uid)
+			}
+		}
+	})
+}
+
+// TestWorkerSandboxSyncerCancelsInFlightSync checks per-pod sync cancellation
+// on pod delete, termination, and SandboxConfig updates.
+func TestWorkerSandboxSyncerCancelsInFlightSync(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		wantRemoved bool
+		trigger     func(t *testing.T, s *workerSandboxSyncer, pod *corev1.Pod)
+	}{
+		{
+			name:        "pod deleted",
+			wantRemoved: true,
+			trigger: func(t *testing.T, s *workerSandboxSyncer, pod *corev1.Pod) {
+				if err := s.pods.Delete(pod); err != nil {
+					t.Fatal(err)
+				}
+				s.podHandler().OnDelete(pod)
+			},
+		},
+		{
+			name: "pod terminating",
+			trigger: func(t *testing.T, s *workerSandboxSyncer, pod *corev1.Pod) {
+				now := metav1.Now()
+				terminating := pod.DeepCopy()
+				terminating.DeletionTimestamp = &now
+				if err := s.pods.Update(terminating); err != nil {
+					t.Fatal(err)
+				}
+				s.podHandler().OnUpdate(pod, terminating)
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				pod := workerPod("pod-a", "pool")
+				cfg := gvisorConfig("gvisor-slow", "gs://bucket/slow", "sha-slow")
+				s := newTestSyncer(t, pod, resolvedPool("pool", cfg.Name), cfg)
+				recorder := s.recorder.(*events.FakeRecorder)
+				if err := os.MkdirAll(s.podDir("pod-a"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+
+				fetchStarted := make(chan struct{})
+				fetchCanceled := make(chan struct{})
+				s.assets = &fakeAssetFetcher{
+					fn: func(ctx context.Context, _ *sandboxAssetsRecord) (map[string]string, error) {
+						close(fetchStarted)
+						<-ctx.Done()
+						close(fetchCanceled)
+						return nil, ctx.Err()
+					},
+				}
+				startSyncerForTest(t, s)
+
+				s.queue.Add("pod-a")
+				<-fetchStarted
+
+				tc.trigger(t, s, pod)
+				synctest.Wait()
+
+				select {
+				case <-fetchCanceled:
+				default:
+					t.Fatalf("in-flight fetch was not canceled on %s", tc.name)
+				}
+				if got := !exists(s.podDir("pod-a")); got != tc.wantRemoved {
+					t.Errorf("pod directory removed = %v, want %v", got, tc.wantRemoved)
+				}
+				if got := s.queue.NumRequeues("pod-a"); got != 0 {
+					t.Errorf("NumRequeues(pod-a) = %d, want 0", got)
+				}
+				assertNoEvent(t, recorder)
+			})
+		})
+	}
+
+	t.Run("sandbox config updated", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			jitter time.Duration
+		}{
+			{name: "no jitter", jitter: 0},
+			{name: "with jitter", jitter: syncMaxJitter},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					pod := workerPod("pod-a", "pool")
+					oldCfg := gvisorConfig("gvisor-release", "gs://bucket/slow", "sha-slow")
+					oldCfg.Generation = 1
+					s, configs := newTestSyncerWithConfigs(t, pod, resolvedPool("pool", oldCfg.Name), oldCfg)
+					s.maxJitter = tc.jitter
+					recorder := s.recorder.(*events.FakeRecorder)
+
+					slowStarted := make(chan struct{})
+					slowCanceled := make(chan struct{})
+					s.assets = &fakeAssetFetcher{
+						fn: func(ctx context.Context, rec *sandboxAssetsRecord) (map[string]string, error) {
+							sha := rec.Assets[gvisorAssetName].SHA256
+							if sha == "sha-slow" {
+								close(slowStarted)
+								<-ctx.Done()
+								close(slowCanceled)
+								return nil, ctx.Err()
+							}
+							return map[string]string{gvisorAssetName: "/cache/" + sha + "/runsc"}, nil
+						},
+					}
+					startSyncerForTest(t, s)
+
+					s.queue.Add("pod-a")
+					<-slowStarted
+
+					newCfg := gvisorConfig("gvisor-release", "gs://bucket/fast", "sha-fast")
+					newCfg.Generation = 2
+					if err := configs.Update(newCfg); err != nil {
+						t.Fatal(err)
+					}
+					s.sandboxConfigHandler().OnUpdate(oldCfg, newCfg)
+					synctest.Wait()
+
+					select {
+					case <-slowCanceled:
+					default:
+						t.Fatal("in-flight fetch on old config was not canceled on SandboxConfig update")
+					}
+					if tc.jitter > 0 {
+						time.Sleep(tc.jitter)
+						synctest.Wait()
+					}
+					assertRuntimesFile(t, s, "pod-a", gvisorFile(wantRuntime("fast")))
+					if got := s.queue.NumRequeues("pod-a"); got != 0 {
+						t.Errorf("NumRequeues(pod-a) = %d, want 0", got)
+					}
+					assertNoEvent(t, recorder)
+				})
+			})
+		}
+	})
+
+	t.Run("sandbox config update resets stale backoff with jitter", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			pod := workerPod("pod-a", "pool")
+			oldCfg := gvisorConfig("gvisor-release", "gs://bucket/bad", "sha-bad")
+			oldCfg.Generation = 1
+			s, configs := newTestSyncerWithConfigs(t, pod, resolvedPool("pool", oldCfg.Name), oldCfg)
+			s.maxJitter = syncMaxJitter
+
+			var newAttempts atomic.Int32
+			firstNewFailed := make(chan struct{})
+			s.assets = &fakeAssetFetcher{
+				fn: func(_ context.Context, rec *sandboxAssetsRecord) (map[string]string, error) {
+					sha := rec.Assets[gvisorAssetName].SHA256
+					if sha == "sha-bad" {
+						return nil, errors.New("broken old URL")
+					}
+					if newAttempts.Add(1) == 1 {
+						close(firstNewFailed)
+						return nil, errors.New("transient new error")
+					}
+					return map[string]string{gvisorAssetName: "/cache/" + sha + "/runsc"}, nil
+				},
+			}
+			startSyncerForTest(t, s)
+
+			// Drive oldCfg past syncMaxJitter (1+2+4+8+16 = 31s -> 6th failure queues 32s backoff).
+			s.queue.Add("pod-a")
+			synctest.Wait()
+			for _, d := range []time.Duration{time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second} {
+				time.Sleep(d)
+				synctest.Wait()
+			}
+			if got := s.queue.NumRequeues("pod-a"); got < 6 {
+				t.Fatalf("NumRequeues(pod-a) before config update = %d, want >= 6", got)
+			}
+
+			// Update SandboxConfig: stale 32s backoff must be forgotten and
+			// the new config must sync inside the jitter window with retry count 1.
+			newCfg := gvisorConfig("gvisor-release", "gs://bucket/good", "sha-good")
+			newCfg.Generation = 2
+			if err := configs.Update(newCfg); err != nil {
+				t.Fatal(err)
+			}
+			updateTime := time.Now()
+			s.sandboxConfigHandler().OnUpdate(oldCfg, newCfg)
+			<-firstNewFailed
+			synctest.Wait()
+
+			if elapsed := time.Since(updateTime); elapsed >= s.maxJitter {
+				t.Errorf("new config ran after %v, want < %v", elapsed, s.maxJitter)
+			}
+			if got := s.queue.NumRequeues("pod-a"); got != 1 {
+				t.Errorf("NumRequeues(pod-a) after first new-config failure = %d, want 1", got)
+			}
+			// The retry fires after the initial 1s backoff.
+			time.Sleep(time.Second)
+			synctest.Wait()
+			if !exists(s.runtimesFile("pod-a")) {
+				t.Error("pod-a did not recover after initial 1s retry on updated config")
+			}
+		})
+	})
+
+	t.Run("enqueuePool on idle pod does not cancel newly dispatched sync", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			pod := workerPod("pod-a", "pool")
+			pool := resolvedPool("pool", "gvisor-release")
+			cfg := gvisorConfig("gvisor-release", "gs://bucket/v1", "sha-v1")
+			s := newTestSyncer(t, pod, pool, cfg)
+			recorder := s.recorder.(*events.FakeRecorder)
+
+			releaseFetch, unblockFetch := newGate(t)
+			fetchStarted, markStarted := newGate(t)
+			// Wait for the newly dispatched sync to enter ensureSandboxAssets
+			// before Add returns, so a reversed Add-before-cancelPod order
+			// cancels it deterministically.
+			s.queue = &addHookQueue{
+				TypedRateLimitingInterface: s.queue,
+				onAdd:                      func(string) { <-fetchStarted },
+			}
+			var canceled atomic.Bool
+			baseFetcher := newTestAssetFetcher()
+			s.assets = &fakeAssetFetcher{
+				fn: func(ctx context.Context, rec *sandboxAssetsRecord) (map[string]string, error) {
+					markStarted()
+					select {
+					case <-releaseFetch:
+					case <-ctx.Done():
+						canceled.Store(true)
+						return nil, ctx.Err()
+					}
+					return baseFetcher.ensureSandboxAssets(ctx, rec, "")
+				},
+			}
+			startSyncerForTest(t, s)
+
+			// WorkerPool Add calls enqueuePool(pool, 0) while pod-a is idle.
+			s.workerPoolHandler().OnAdd(pool, false)
+			synctest.Wait()
+			if canceled.Load() {
+				t.Fatal("enqueuePool canceled the sync it just dispatched for an idle pod")
+			}
+
+			unblockFetch()
+			synctest.Wait()
+			assertRuntimesFile(t, s, "pod-a", gvisorFile(wantRuntime("v1")))
+			assertNoEvent(t, recorder)
+		})
+	})
+
+	t.Run("cancel during restorable version preserves existing file", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			pod := workerPod("pod-a", "pool")
+			cfg := multiVersionConfig()
+			s := newTestSyncer(t, pod, resolvedPool("pool", cfg.Name), cfg)
+			recorder := s.recorder.(*events.FakeRecorder)
+			if err := os.MkdirAll(s.podDir("pod-a"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sandboxruntimes.Write(s.runtimesFile("pod-a"), wantVersions()); err != nil {
+				t.Fatal(err)
+			}
+
+			v1Blocked := make(chan struct{})
+			s.assets = &fakeAssetFetcher{
+				fn: func(ctx context.Context, rec *sandboxAssetsRecord) (map[string]string, error) {
+					sha := rec.Assets[gvisorAssetName].SHA256
+					if sha == "sha-v1" {
+						close(v1Blocked)
+						<-ctx.Done()
+						return nil, ctx.Err()
+					}
+					return map[string]string{gvisorAssetName: "/cache/" + sha + "/runsc"}, nil
+				},
+			}
+			startSyncerForTest(t, s)
+
+			s.queue.Add("pod-a")
+			<-v1Blocked
+
+			// Cancel via per-pod terminating update (syncer stays running).
+			now := metav1.Now()
+			terminating := pod.DeepCopy()
+			terminating.DeletionTimestamp = &now
+			if err := s.pods.Update(terminating); err != nil {
+				t.Fatal(err)
+			}
+			s.podHandler().OnUpdate(pod, terminating)
+			synctest.Wait()
+
+			assertRuntimesFile(t, s, "pod-a", wantVersions())
+			if got := s.queue.NumRequeues("pod-a"); got != 0 {
+				t.Errorf("NumRequeues(pod-a) = %d, want 0", got)
+			}
+			assertNoEvent(t, recorder)
+		})
+	})
+}
+
+// TestWorkerSandboxSyncerDeduplicatesGVisorProbe checks singleflight probing
+// of gVisor runsc digests, extra-asset isolation, and shutdown scratch cleanup.
+func TestWorkerSandboxSyncerDeduplicatesGVisorProbe(t *testing.T) {
+	t.Run("shared digest survives leader deletion", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			pod1 := workerPod("pod-probe-1", "pool-gvisor")
+			pod2 := workerPod("pod-probe-2", "pool-gvisor")
+			gvCfg := gvisorConfig("gvisor-release", "gs://bucket/v1", "sha-v1")
+			mvCfg := singleVersionConfig(atev1.SandboxClassMicroVM, "microvm-release", "kernel", "gs://bucket/kernel", "sha-k")
+			s := newTestSyncer(t,
+				pod1, pod2,
+				workerPod("pod-other", "pool-microvm"),
+				resolvedPool("pool-gvisor", gvCfg.Name),
+				resolvedPoolOf(atev1.SandboxClassMicroVM, "pool-microvm", mvCfg.Name),
+				gvCfg, mvCfg,
+			)
+			recorder := s.recorder.(*events.FakeRecorder)
+			deletedDir := s.podDir("pod-deleted")
+			if err := os.MkdirAll(deletedDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			var probeCalls atomic.Int32
+			probeEntered := make(chan struct{})
+			releaseProbe, unblockProbe := newGate(t)
+			var probedScratchDir atomic.Value
+			s.runCPUFeatures = func(ctx context.Context, _ string) (string, error) {
+				if probeCalls.Add(1) == 1 {
+					if entries, err := os.ReadDir(s.scratchDir); err == nil && len(entries) > 0 {
+						probedScratchDir.Store(filepath.Join(s.scratchDir, entries[0].Name()))
+					}
+					close(probeEntered)
+				}
+				select {
+				case <-releaseProbe:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+				return testCPUFeaturesMask, nil
+			}
+			startSyncerForTest(t, s)
+
+			s.queue.Add("pod-probe-1")
+			<-probeEntered
+			s.queue.Add("pod-probe-2")
+			s.queue.Add("pod-other")
+			s.queue.Add("pod-deleted")
+			synctest.Wait()
+
+			if got := probeCalls.Load(); got != 1 {
+				t.Errorf("runCPUFeatures calls while probe in flight = %d, want 1", got)
+			}
+			if !exists(s.runtimesFile("pod-other")) {
+				t.Error("microVM pod was starved while gVisor probe ran")
+			}
+			if exists(deletedDir) {
+				t.Error("deleted pod directory removal was starved while gVisor probe ran")
+			}
+
+			// Delete the leader pod mid-probe: its directory must be removed
+			// right away while the shared probe keeps its scratch directory
+			// alive for pod-probe-2.
+			if err := s.pods.Delete(pod1); err != nil {
+				t.Fatal(err)
+			}
+			s.podHandler().OnDelete(pod1)
+			synctest.Wait()
+
+			if exists(s.podDir("pod-probe-1")) {
+				t.Error("leader pod directory was not removed while shared probe ran")
+			}
+			scratchPath, _ := probedScratchDir.Load().(string)
+			if scratchPath == "" || !exists(scratchPath) {
+				t.Errorf("shared probe scratch dir %q disappeared when leader pod was deleted", scratchPath)
+			}
+
+			unblockProbe()
+			synctest.Wait()
+
+			if got := probeCalls.Load(); got != 1 {
+				t.Errorf("total runCPUFeatures calls = %d, want 1", got)
+			}
+			assertRuntimesFile(t, s, "pod-probe-2", gvisorFile(wantRuntime("v1")))
+			if left, err := os.ReadDir(s.scratchDir); err != nil || len(left) != 0 {
+				t.Errorf("scratchDir entries after probe = %v, %v; want empty", left, err)
+			}
+			assertNoEvent(t, recorder)
+		})
+	})
+
+	t.Run("restorable bundle with extra asset verified post-probe and isolated from peers", func(t *testing.T) {
+		v0Attr := wantRuntime("v0")
+		v3Rec := &sandboxAssetsRecord{Assets: map[string]assetEntry{
+			gvisorAssetName: {SHA256: "sha-v1"},
+			"extra":         {SHA256: "sha-extra"},
+		}}
+		v3Attr := sandboxruntimes.Attributes{
+			hardware.AttrArchitecture:      runtime.GOARCH,
+			hardware.AttrCPUFeatures:       testCPUFeaturesMask,
+			hardware.AttrSandboxBundleHash: bundleHash(v3Rec),
+		}
+		for _, tc := range []struct {
+			name      string
+			extraErr  error
+			leadExtra bool
+			wantV3    *sandboxruntimes.File
+		}{
+			{
+				name:   "single-asset leads, restorable extra asset verified after probe",
+				wantV3: gvisorFile(v0Attr, v3Attr),
+			},
+			{
+				name:      "multi-asset leads with failing extra asset, single-asset peer unaffected",
+				extraErr:  errors.New("extra asset unreachable"),
+				leadExtra: true,
+				wantV3:    gvisorFile(v0Attr),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					cfgV1 := gvisorConfig("gvisor-v1", "gs://bucket/v1", "sha-v1")
+					cfgV3 := gvisorConfig("gvisor-v3", "gs://bucket/v0", "sha-v0")
+					cfgV3.Spec.DefaultVersion = "v0"
+					cfgV3.Spec.Versions[0].Name = "v0"
+					cfgV3.Spec.Versions = append(cfgV3.Spec.Versions, atev1.SandboxVersionConfig{
+						Name: "v3",
+						Assets: map[string]map[string]atev1.AssetFile{
+							runtime.GOARCH: {
+								gvisorAssetName: {URL: "gs://bucket/v1", SHA256: "sha-v1"},
+								"extra":         {URL: "gs://bucket/extra", SHA256: "sha-extra"},
+							},
+						},
+					})
+					s := newTestSyncer(t,
+						workerPod("pod-v1", "pool-v1"),
+						workerPod("pod-v3", "pool-v3"),
+						resolvedPool("pool-v1", cfgV1.Name),
+						resolvedPool("pool-v3", cfgV3.Name),
+						cfgV1, cfgV3,
+					)
+
+					var extraStaged atomic.Int32
+					baseFetcher := newTestAssetFetcher()
+					s.assets = &fakeAssetFetcher{
+						fn: func(ctx context.Context, rec *sandboxAssetsRecord) (map[string]string, error) {
+							if _, ok := rec.Assets["extra"]; ok {
+								extraStaged.Add(1)
+								if tc.extraErr != nil {
+									return nil, tc.extraErr
+								}
+							}
+							return baseFetcher.ensureSandboxAssets(ctx, rec, "")
+						},
+					}
+
+					var v1ProbeCalls atomic.Int32
+					probeEntered := make(chan struct{})
+					releaseProbe, unblockProbe := newGate(t)
+					s.runCPUFeatures = func(ctx context.Context, runscPath string) (string, error) {
+						if strings.Contains(runscPath, "sha-v1") {
+							if v1ProbeCalls.Add(1) == 1 {
+								close(probeEntered)
+							}
+							select {
+							case <-releaseProbe:
+							case <-ctx.Done():
+								return "", ctx.Err()
+							}
+						}
+						return testCPUFeaturesMask, nil
+					}
+					startSyncerForTest(t, s)
+
+					first, second := "pod-v1", "pod-v3"
+					if tc.leadExtra {
+						first, second = "pod-v3", "pod-v1"
+					}
+					s.queue.Add(first)
+					<-probeEntered
+					s.queue.Add(second)
+					synctest.Wait()
+
+					unblockProbe()
+					synctest.Wait()
+
+					if got := v1ProbeCalls.Load(); got != 1 {
+						t.Errorf("runCPUFeatures calls for sha-v1 = %d, want 1", got)
+					}
+					if got := extraStaged.Load(); got == 0 {
+						t.Error("restorable bundle extra asset was never staged post-probe")
+					}
+					assertRuntimesFile(t, s, "pod-v1", gvisorFile(wantRuntime("v1")))
+					assertRuntimesFile(t, s, "pod-v3", tc.wantV3)
+				})
+			})
+		}
+	})
+
+	t.Run("shutdown waits for detached probe scratch cleanup", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			pod := workerPod("pod-a", "pool")
+			cfg := gvisorConfig("gvisor-release", "gs://bucket/v1", "sha-v1")
+			s := newTestSyncer(t, pod, resolvedPool("pool", cfg.Name), cfg)
+
+			probeEntered := make(chan struct{})
+			probeCtxCanceled := make(chan struct{})
+			releaseProbe, unblockProbe := newGate(t)
+			s.runCPUFeatures = func(ctx context.Context, _ string) (string, error) {
+				close(probeEntered)
+				<-ctx.Done()
+				close(probeCtxCanceled)
+				<-releaseProbe
+				return "", ctx.Err()
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				s.run(ctx, func() bool { return true })
+			}()
+			t.Cleanup(func() {
+				cancel()
+				unblockProbe()
+				<-stopped
+			})
+
+			s.queue.Add("pod-a")
+			<-probeEntered
+
+			// Delete pod-a so the probe is detached from any pod goroutine.
+			if err := s.pods.Delete(pod); err != nil {
+				t.Fatal(err)
+			}
+			s.podHandler().OnDelete(pod)
+			synctest.Wait()
+
+			// Cancel run's ctx: the detached probe's stopCtx cancels, and run
+			// must wait for the probe to exit and remove its scratch dir.
+			cancel()
+			<-probeCtxCanceled
+			synctest.Wait()
+
+			select {
+			case <-stopped:
+				t.Fatal("run returned before detached probe finished cleaning up scratch")
+			default:
+			}
+
+			unblockProbe()
+			<-stopped
+
+			if left, err := os.ReadDir(s.scratchDir); err != nil || len(left) != 0 {
+				t.Errorf("scratchDir entries after shutdown = %v, %v; want empty", left, err)
+			}
+		})
+	})
+}
+
+type addHookQueue struct {
+	workqueue.TypedRateLimitingInterface[string]
+	onAdd func(string)
+}
+
+func (q *addHookQueue) Add(item string) {
+	q.TypedRateLimitingInterface.Add(item)
+	if q.onAdd != nil {
+		q.onAdd(item)
+	}
+}
+
+type gatedBucketStorage struct {
+	*bucketStorage
+	blockedKey string
+	started    chan struct{}
+	startOnce  sync.Once
+	release    <-chan struct{}
+	attempts   atomic.Int64
+}
+
+func (g *gatedBucketStorage) GetObject(ctx context.Context, bucket, object string) (io.ReadCloser, error) {
+	g.attempts.Add(1)
+	if bucket+"/"+object == g.blockedKey {
+		g.startOnce.Do(func() { close(g.started) })
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return g.bucketStorage.GetObject(ctx, bucket, object)
+}
+
+// TestWorkerSandboxSyncerRealFileCacheDeduplicatesAndUnblocksDelete runs the
+// syncer against a real filecache.Store for microVM and gVisor. Two pods
+// sharing a slow asset trigger one download, another pod proceeds, and
+// deleting one waiting pod removes its directory while the surviving pod
+// finishes.
+func TestWorkerSandboxSyncerRealFileCacheDeduplicatesAndUnblocksDelete(t *testing.T) {
+	for _, tc := range []struct {
+		class     atev1.SandboxClass
+		assetName string
+		urlSuffix string
+		slowBytes []byte
+		fastBytes []byte
+	}{
+		{
+			class:     atev1.SandboxClassMicroVM,
+			assetName: "kernel",
+			slowBytes: []byte("slow kernel bytes"),
+			fastBytes: []byte("fast kernel bytes"),
+		},
+		{
+			class:     atev1.SandboxClassGvisor,
+			assetName: gvisorAssetName,
+			urlSuffix: ".tar",
+			slowBytes: gvisorReleaseTarballWith(t, "runsc slow"),
+			fastBytes: gvisorReleaseTarballWith(t, "runsc fast"),
+		},
+	} {
+		t.Run(string(tc.class), func(t *testing.T) {
+			root := t.TempDir()
+			synctest.Test(t, func(t *testing.T) {
+				slowSHA := fmt.Sprintf("%x", sha256.Sum256(tc.slowBytes))
+				fastSHA := fmt.Sprintf("%x", sha256.Sum256(tc.fastBytes))
+				slowKey := "assets/slow" + tc.urlSuffix
+				fastKey := "assets/fast" + tc.urlSuffix
+
+				slowCfg := singleVersionConfig(tc.class, "slow-cfg", tc.assetName, "gs://"+slowKey, slowSHA)
+				fastCfg := singleVersionConfig(tc.class, "fast-cfg", tc.assetName, "gs://"+fastKey, fastSHA)
+				podSlow1 := workerPod("pod-slow-1", "pool-slow")
+				podSlow2 := workerPod("pod-slow-2", "pool-slow")
+				podFast := workerPod("pod-fast", "pool-fast")
+
+				started := make(chan struct{})
+				release, unblock := newGate(t)
+
+				storage := &gatedBucketStorage{
+					bucketStorage: &bucketStorage{
+						objects: map[string][]byte{
+							slowKey: tc.slowBytes,
+							fastKey: tc.fastBytes,
+						},
+					},
+					blockedKey: slowKey,
+					started:    started,
+					release:    release,
+				}
+				herder := &Atelet{
+					sandboxAssetCache: newTestAssetCacheAt(t, root, filecache.WithMinAge(0)),
+					anonGCSClient:     storage,
+				}
+
+				s := newTestSyncer(t,
+					podSlow1, podSlow2, podFast,
+					resolvedPoolOf(tc.class, "pool-slow", slowCfg.Name),
+					resolvedPoolOf(tc.class, "pool-fast", fastCfg.Name),
+					slowCfg, fastCfg,
+				)
+				s.assets = herder
+				s.workersDir = filepath.Join(root, "workers")
+				s.scratchDir = filepath.Join(root, "scratch")
+				if err := os.MkdirAll(s.scratchDir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				recorder := s.recorder.(*events.FakeRecorder)
+				startSyncerForTest(t, s)
+
+				s.queue.Add("pod-slow-1")
+				<-started
+				s.queue.Add("pod-slow-2")
+				s.queue.Add("pod-fast")
+				synctest.Wait()
+
+				if !exists(s.runtimesFile("pod-fast")) {
+					t.Fatal("pod-fast was starved while slow download was blocked")
+				}
+				if !exists(s.podDir("pod-slow-1")) || !exists(s.podDir("pod-slow-2")) {
+					t.Fatal("expected both slow pods to be waiting in stageDefault before delete")
+				}
+
+				// Delete pod-slow-1 while its download is blocked: its
+				// fetchFlight wait must cancel and remove its directory while
+				// pod-slow-2 stays parked on the shared flight.
+				if err := s.pods.Delete(podSlow1); err != nil {
+					t.Fatal(err)
+				}
+				s.podHandler().OnDelete(podSlow1)
+				synctest.Wait()
+
+				if exists(s.podDir("pod-slow-1")) {
+					t.Fatal("pod-slow-1 directory was not removed while slow download was blocked")
+				}
+				if exists(s.runtimesFile("pod-slow-2")) {
+					t.Fatal("pod-slow-2 finished before slow download unblocked")
+				}
+
+				unblock()
+				synctest.Wait()
+
+				if !exists(s.runtimesFile("pod-slow-2")) {
+					t.Fatal("pod-slow-2 file was not written after slow download completed")
+				}
+				// One GetObject for fastKey and one deduplicated GetObject for slowKey.
+				if got := storage.attempts.Load(); got != 2 {
+					t.Errorf("total bucket GetObject attempts = %d, want 2 (one fast, one deduplicated slow)", got)
+				}
+				assertNoEvent(t, recorder)
+			})
+		})
 	}
 }
