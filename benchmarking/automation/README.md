@@ -30,11 +30,10 @@ To run the cold resume tests from your workstation instead, see
    `ateArgs`; passes `--sandbox-classes=<class>` so `deploy ate-system`
    installs the test's class and, for `microvm`, stages the microVM guest
    assets to `<BUCKET_NAME>-assets` and applies the cluster-wide `microvm`
-   `SandboxConfig`) + the test's workloads: `benchmarking/workloads/deploy.sh
-   --deploy --sandbox-class <class>` unless the test's stub picks others,
-   such as the sweperf tasks in its `workloads:` block (these build & push
-   substrate / workload images via `ko` as part of their deploy steps;
-   there's no separate image build step). The install sets `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` to
+   `SandboxConfig`) + the test's workers (`workers.py`) and workloads
+   (`workloads/`, such as `glutton`, `ate_env`, or the `sweperf` tasks in
+   its `workloads:` block), resolving `ko://` images via `ko` as part of
+   their deploy steps (there's no separate image build step). The install sets `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` to
    the `ate-client` and `benchmarking/benchmark-runner` ServiceAccounts so the
    runner's calls pass [authorization](../../docs/guides/authorization.md), and sets
    `ATE_INGRESS_ALLOWED_SPIFFE_IDS` to `benchmarking/benchmark-runner` for the
@@ -46,8 +45,8 @@ To run the cold resume tests from your workstation instead, see
    requests=limits and Envoy's thread count to its own `envoyCpu`, then
    waits for the rollout before deploying workloads. The teardown after
    each test redeploys substrate, so the pin never outlives its run.
-   For a `nighthawk-egress` test `benchmarking/workloads/deploy.sh --deploy`
-   does not run (`USES_SHARED_WORKLOADS = False`). The orchestrator pins
+   For a `nighthawk-egress` test the shared `benchmark-workloads` worker pool
+   and ActorTemplates are not deployed. The orchestrator pins
    `deployment/atenet-egress` to 1 replica with the cpu requests=limits of
    `envoy` and `ext-proc` and Envoy's thread count at 1, runs
    `hack/setup-e2e-egress-tls-kind.sh`, and deploys `nighthawk-server` and
@@ -136,9 +135,9 @@ Two flags replace the CronJob's clone and ConfigMap:
   removed after it, and the run refuses to start if that would overwrite the
   checkout's own file.
 
-Every test runs `ate-setup delete ate-system` and
-`benchmarking/workloads/deploy.sh --delete` on the cluster the env file
-names, both before and after the test. Use a dedicated test cluster. Set up
+Every test sweeps benchmark workloads, tears down test-type resources, and
+runs `ate-setup delete ate-system` on the cluster the env file names, both
+before and after the test. Use a dedicated test cluster. Set up
 Docker auth for the env file's `KO_DOCKER_REPO` registry before you run it.
 
 You need Python 3.10 or newer, Docker, Git, Go, and `kubectl` on the PATH.

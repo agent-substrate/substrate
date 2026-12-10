@@ -105,6 +105,8 @@ class ConfigTest(unittest.TestCase):
             {"workerNodeAffinity": ["pool"]},
             {"workerNodeAffinity": ""},
             {"workerNodeAffinity": {"key": datetime.date(2026, 1, 1)}},
+            {"workerWaitTimeout": 0},
+            {"workerWaitTimeout": "0"},
             {"workerWaitTimeout": "5m"},
             {"workerWaitTimeout": "²"},
             {"workerWaitTimeout": True},

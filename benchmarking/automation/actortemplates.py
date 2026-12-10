@@ -15,11 +15,12 @@
 """Creates and deletes benchmark ActorTemplates, and the actors made from
 them.
 
-Like benchmarking/workloads/deploy.sh, every template goes in the
-benchmark-workloads atespace through kubectl-ate, and an existing
-template of the same name is deleted first, because templates are
-immutable. The actors made from that template are deleted before it.
-Deleting a template also deletes its golden actor and snapshot.
+Every template goes in the benchmark-workloads atespace through kubectl-ate,
+and an existing template of the same name is deleted first, because templates
+are immutable. The actors made from that template are deleted before it.
+Deleting a template also deletes its golden actor and snapshot. Manifests
+with ko:// container images are resolved through `ko resolve` before they
+reach kubectl-ate.
 Commands run from the substrate repo root. A command run with util.run,
 such as the kubectl-ate build, raises subprocess.CalledProcessError when it
 fails, and its output is already in the log.
@@ -33,7 +34,6 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path
-
 import yaml
 
 from util import run
@@ -43,30 +43,69 @@ POLL_INTERVAL_SECS = 5
 DELETE_TIMEOUT_SECS = 600
 
 
-def apply(manifests: list[str], timeout_secs: int = 300) -> None:
+def otlp_endpoint() -> str:
+    """Read OTEL_EXPORTER_OTLP_ENDPOINT from the ate-otel-config ConfigMap
+    in ate-system, the same collector endpoint the control plane uses."""
+    got = subprocess.run(
+        [
+            "kubectl",
+            "get",
+            "configmap",
+            "ate-otel-config",
+            "--namespace=ate-system",
+            "-o",
+            "jsonpath={.data.OTEL_EXPORTER_OTLP_ENDPOINT}",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    endpoint = got.stdout.strip()
+    if got.returncode or not endpoint:
+        detail = f": {got.stderr.strip()}" if got.stderr.strip() else ""
+        raise RuntimeError(
+            "cannot read OTEL_EXPORTER_OTLP_ENDPOINT from the ate-otel-config "
+            f"ConfigMap in ate-system{detail}"
+        )
+    return endpoint
+
+
+def apply(manifests: list[str], timeout_secs: int = 300, *, preview: bool = False) -> None:
     """Create each manifest's ActorTemplate and wait until every golden
-    snapshot exists. Raises ValueError for a manifest outside the atespace,
-    subprocess.CalledProcessError when building kubectl-ate or a create
-    fails, and RuntimeError when another kubectl-ate call or a snapshot
-    fails, a snapshot times out, or actors of an existing template remain
-    DELETE_TIMEOUT_SECS after deletion."""
+    snapshot exists. Resolves ko:// container images through ko resolve before
+    mutating cluster state. Raises ValueError for a manifest outside the
+    atespace, subprocess.CalledProcessError when building kubectl-ate,
+    resolving images, or a create fails, and RuntimeError when another
+    kubectl-ate call or a snapshot fails, a snapshot times out, or actors of
+    an existing template remain DELETE_TIMEOUT_SECS after deletion."""
     template_names = []
     for m in manifests:
         metadata = yaml.safe_load(m)["metadata"]
         if metadata.get("atespace") != ATESPACE:
             raise ValueError(f"actor template {metadata['name']!r} must be in atespace {ATESPACE!r}")
         template_names.append(metadata["name"])
+    resolved = [_resolve_images(m) if "ko://" in m else m for m in manifests]
     kubectl_ate = _kubectl_ate()
     # The store enforces that a template's atespace exists at create time.
     _run_unless(kubectl_ate, ["create", "atespace", ATESPACE], "AlreadyExists")
     if template_names:
         _delete_actors(kubectl_ate, template_names)
-    for name, manifest in zip(template_names, manifests):
+    create_args = (["--preview"] if preview else []) + ["create", "actor-template", "-f", "-"]
+    for name, manifest in zip(template_names, resolved):
         _run_unless(kubectl_ate, ["delete", "actor-template", name, "-a", ATESPACE], "NotFound")
-        run([kubectl_ate, "create", "actor-template", "-f", "-"], input=manifest, text=True)
+        run([kubectl_ate, *create_args], input=manifest, text=True)
     for name in template_names:
         print(f"Waiting for the {ATESPACE}/{name} golden snapshot...", flush=True)
         _wait_ready(kubectl_ate, name, timeout_secs)
+
+
+def _resolve_images(manifest: str) -> str:
+    """Resolve ko:// image references to pushed digests via ko resolve."""
+    return run(
+        ["hack/run-tool.sh", "ko", "resolve", "-f", "-"],
+        input=manifest,
+        stdout=subprocess.PIPE,
+        text=True,
+    ).stdout
 
 
 def names() -> list[str]:

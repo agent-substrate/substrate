@@ -23,6 +23,14 @@ import actortemplates
 
 MANIFEST_A = "metadata:\n  atespace: benchmark-workloads\n  name: a\n"
 MANIFEST_B = "metadata:\n  atespace: benchmark-workloads\n  name: b\n"
+MANIFEST_KO = (
+    "metadata:\n  atespace: benchmark-workloads\n  name: g\n"
+    "containers:\n- name: g\n  image: ko://go.ate.dev/substrate/cmd/benchmarking/glutton\n"
+)
+MANIFEST_RESOLVED = (
+    "metadata:\n  atespace: benchmark-workloads\n  name: g\n"
+    "containers:\n- name: g\n  image: gcr.io/p/glutton@sha256:deadbeef\n"
+)
 NOT_FOUND = "failed to delete actor template: rpc error: code = NotFound desc = not found"
 EXISTS = "failed to create atespace: rpc error: code = AlreadyExists desc = exists"
 
@@ -48,6 +56,7 @@ class KubectlAteTest(unittest.TestCase):
         prefix (after the binary) to its result. Records the commands, minus
         the kubectl-ate path, in self.cmds."""
         self.cmds = []
+        self.inputs = []
         actortemplates._kubectl_ate.cache_clear()
         self.addCleanup(actortemplates._kubectl_ate.cache_clear)
         polls = {name: iter(r) for name, r in (polls or {}).items()}
@@ -58,11 +67,20 @@ class KubectlAteTest(unittest.TestCase):
             if cmd[0] == "go":
                 self.cmds.append(cmd[:3])
                 return completed()
+            if cmd[0] == "hack/run-tool.sh":
+                self.cmds.append(cmd)
+                self.inputs.append(kwargs.get("input"))
+                res = results.get(("ko",), completed(stdout=MANIFEST_RESOLVED))
+                if isinstance(res, Exception):
+                    raise res
+                return res
             if cmd[0] == "kubectl":
                 self.cmds.append(cmd)
                 return results.get(("kubectl",), completed(stdout="deployment.apps/ate-api-server"))
             args = cmd[1:]
             self.cmds.append(args)
+            if "input" in kwargs:
+                self.inputs.append(kwargs["input"])
             if args[:2] == ["get", "actor-template"]:
                 return next(polls[args[2]])
             if args[:2] == ["get", "actors"]:
@@ -105,6 +123,48 @@ class KubectlAteTest(unittest.TestCase):
                 *[["get", "actor-template", "b", "-a", "benchmark-workloads", "-o", "json"]] * 2,
             ],
         )
+
+    def test_apply_resolves_ko_images_only_when_present(self):
+        self.fake(polls={"a": [missing(), snapshot("t1")], "g": [missing(), snapshot("t2")]})
+        actortemplates.apply([MANIFEST_A, MANIFEST_KO])
+        ko_cmds = [c for c in self.cmds if c[0] == "hack/run-tool.sh"]
+        self.assertEqual(ko_cmds, [["hack/run-tool.sh", "ko", "resolve", "-f", "-"]])
+        # ko runs before cluster mutation; create receives the resolved manifest.
+        self.assertLess(
+            self.cmds.index(["hack/run-tool.sh", "ko", "resolve", "-f", "-"]),
+            self.cmds.index(["create", "atespace", "benchmark-workloads"]),
+        )
+        self.assertEqual(self.inputs, [MANIFEST_KO, MANIFEST_A, MANIFEST_RESOLVED])
+
+    def test_apply_ko_resolve_failure_stops_before_cluster_changes(self):
+        err = subprocess.CalledProcessError(1, ["hack/run-tool.sh", "ko", "resolve", "-f", "-"])
+        self.fake(results={("ko",): err})
+        with self.assertRaises(subprocess.CalledProcessError):
+            actortemplates.apply([MANIFEST_KO])
+        self.assertEqual(self.cmds, [["hack/run-tool.sh", "ko", "resolve", "-f", "-"]])
+
+    def test_apply_preview_flag(self):
+        self.fake(polls={"a": [missing(), snapshot("t1")]})
+        actortemplates.apply([MANIFEST_A], preview=True)
+        self.assertIn(["--preview", "create", "actor-template", "-f", "-"], self.cmds)
+
+    def test_otlp_endpoint(self):
+        self.fake(results={("kubectl",): completed(stdout="otel-collector.otel-system:4317\n")})
+        self.assertEqual(actortemplates.otlp_endpoint(), "otel-collector.otel-system:4317")
+        self.assertEqual(
+            self.cmds,
+            [[
+                "kubectl", "get", "configmap", "ate-otel-config",
+                "--namespace=ate-system", "-o", "jsonpath={.data.OTEL_EXPORTER_OTLP_ENDPOINT}",
+            ]],
+        )
+
+    def test_otlp_endpoint_errors(self):
+        for res in (completed(stdout=""), completed(1, stderr="not found")):
+            with self.subTest(res=res):
+                self.fake(results={("kubectl",): res})
+                with self.assertRaisesRegex(RuntimeError, "ate-otel-config"):
+                    actortemplates.otlp_endpoint()
 
     def test_reapply_deletes_actors_then_template_then_creates(self):
         uid = completed(stdout=json.dumps({"metadata": {"uid": "uid-a"}}))

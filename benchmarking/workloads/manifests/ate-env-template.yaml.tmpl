@@ -13,7 +13,7 @@
 # limitations under the License.
 
 # ActorTemplate (protojson-shaped ateapi.ActorTemplate) for the ate-env
-# benchmark workload, created through the ate API by workloads/deploy.sh.
+# benchmark workload, created through the ate API by benchmarking/automation/workloads/ (and workloads/deploy.sh).
 metadata:
   atespace: benchmark-workloads
   name: ate-env
@@ -29,7 +29,7 @@ containers:
   #
   #   KO_DOCKER_REPO="gcr.io/<PROJECT_ID>/ate-env-guest" ko build --bare --platform=linux/amd64 ./cmd/ate-env-guest
   #
-  # Substituted from ATE_ENV_IMAGE by benchmarking/workloads/deploy.sh.
+  # Substituted from ATE_ENV_IMAGE by workloads/ate_env.py (and workloads/deploy.sh).
   image: "${ATE_ENV_IMAGE}"
   command:
   - "/ko-app/ate-env-guest"

@@ -253,7 +253,7 @@ class SubstrateArgsTest(unittest.TestCase):
                 "ateArgs": ["--cluster-size=size10"],
                 "isolate": {"delay": "500ms"},
             }),
-            # The delay tunes fake-atelet through deploy.sh, not the install.
+            # The delay tunes fake-atelet through workers.py, not the install.
             ["--cluster-size=size10", "--fake-data-plane", "--sandbox-classes=gvisor"],
         )
 
@@ -711,6 +711,9 @@ class NighthawkEgressTest(unittest.TestCase):
     @mock.patch("workers.teardown")
     def test_main_deploys_shared_workloads_only_for_types_that_use_them(self, _):
         from testtypes import nighthawk_egress
+        cwd = os.getcwd()
+        os.chdir(Path(__file__).resolve().parents[2])
+        self.addCleanup(os.chdir, cwd)
 
         ingress_entry = {
             "name": "ingress_2cpu",
@@ -767,14 +770,21 @@ class NighthawkEgressTest(unittest.TestCase):
                     mock.patch("orchestrator.deploy_substrate"),
                     mock.patch("orchestrator.teardown_substrate"),
                     mock.patch("orchestrator.run_test", return_value=("complete", {})),
-                    mock.patch("workloads.deploy_sh.install") as deploy_workloads,
-                    mock.patch.object(ttype, "build_image", return_value="img"),
-                    mock.patch.object(ttype, "pre_test"),
+                    mock.patch("workers.install") as install_workers,
+                    mock.patch("workloads.glutton.install") as deploy_workloads,
+                    mock.patch("workloads.glutton.uninstall"),
+                    mock.patch.multiple(
+                        ttype,
+                        check_workloads=mock.DEFAULT,
+                        build_image=mock.Mock(return_value="img"),
+                        pre_test=mock.DEFAULT,
+                    ),
                     mock.patch.object(nighthawk_egress, "teardown_workloads") as egress_teardown,
                     self.assertRaises(SystemExit) as exit_,
                 ):
                     orchestrator.main()
                 self.assertEqual(exit_.exception.code, 0)
+                self.assertEqual(install_workers.call_count, want_deploys)
                 self.assertEqual(deploy_workloads.call_count, want_deploys)
                 self.assertEqual(egress_teardown.call_count, want_egress_teardowns)
 
@@ -782,39 +792,34 @@ class NighthawkEgressTest(unittest.TestCase):
     @mock.patch("testtypes.nighthawk_egress.run_no_check")
     @mock.patch("orchestrator.run_no_check")
     def test_teardown_workloads_contract(self, orch_run_no_check, egress_run_no_check, workers_run_no_check):
-        # Locust-only teardown runs shared workloads delete, removes the locust
-        # workers, and never touches nighthawk-egress.
+        worker_delete_cmds = [
+            ["kubectl", "delete", "workerpool", "benchmark-worker",
+             "--namespace=benchmark-workloads", "--ignore-not-found"],
+            ["kubectl", "delete", "namespace", "benchmark-workloads", "--ignore-not-found"],
+        ]
+        # Locust-only teardown removes workers and never touches nighthawk-egress or deploy.sh.
         orchestrator.teardown_test_workloads(["locust"])
-        orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
-        self.assertEqual(
-            [c.args[0] for c in workers_run_no_check.call_args_list],
-            [
-                ["kubectl", "delete", "workerpool", "benchmark-worker",
-                 "--namespace=benchmark-workloads", "--ignore-not-found"],
-                ["kubectl", "delete", "namespace", "benchmark-workloads", "--ignore-not-found"],
-            ],
-        )
+        orch_run_no_check.assert_not_called()
+        self.assertEqual([c.args[0] for c in workers_run_no_check.call_args_list], worker_delete_cmds)
         egress_run_no_check.assert_not_called()
 
-        orch_run_no_check.reset_mock()
         egress_run_no_check.reset_mock()
         workers_run_no_check.reset_mock()
 
-        # nighthawk-ingress-only teardown runs shared workloads delete and never touches nighthawk-egress
-        # or the locust workers.
+        # nighthawk-ingress-only teardown removes workers and never touches nighthawk-egress or deploy.sh.
         orchestrator.teardown_test_workloads(["nighthawk-ingress"])
-        orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
+        orch_run_no_check.assert_not_called()
+        self.assertEqual([c.args[0] for c in workers_run_no_check.call_args_list], worker_delete_cmds)
         egress_run_no_check.assert_not_called()
-        workers_run_no_check.assert_not_called()
 
-        orch_run_no_check.reset_mock()
         egress_run_no_check.reset_mock()
+        workers_run_no_check.reset_mock()
 
         # The sweep over every type skips deploy-traffic-driver.sh --delete when namespace/nighthawk does not exist,
         # so locust / nighthawk-ingress runs do not need kubectl-ate.
         egress_run_no_check.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="")
         orchestrator.teardown_test_workloads(orchestrator.TYPES)
-        orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
+        orch_run_no_check.assert_not_called()
         egress_run_no_check.assert_called_once_with(
             ["kubectl", "get", "namespace", "nighthawk", "-o", "name", "--ignore-not-found"],
             stdout=subprocess.PIPE,
@@ -1442,9 +1447,14 @@ class TeardownFailureTest(unittest.TestCase):
                 mock.patch("orchestrator.teardown_substrate"),
                 mock.patch("orchestrator.run_test", return_value=("complete", {})) as run_test,
                 mock.patch("orchestrator.write_junit_xml") as junit,
-                mock.patch("workloads.deploy_sh.install"),
-                mock.patch.object(nighthawk_ingress, "build_image", return_value="img"),
-                mock.patch.object(nighthawk_ingress, "pre_test"),
+                mock.patch.multiple(
+                    nighthawk_ingress,
+                    check_workloads=mock.DEFAULT,
+                    workloads=mock.DEFAULT,
+                    uninstall_workloads=mock.DEFAULT,
+                    build_image=mock.Mock(return_value="img"),
+                    pre_test=mock.DEFAULT,
+                ),
                 mock.patch.object(nighthawk_ingress, "teardown_workloads", ingress_teardown),
                 mock.patch.object(nighthawk_egress, "teardown_workloads"),
                 self.assertRaises(SystemExit) as exit_,
@@ -1543,9 +1553,13 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
                 mock.patch("orchestrator.teardown_substrate", order.teardown_substrate),
                 mock.patch("orchestrator.run_test", return_value=(run_status, {})),
                 mock.patch("orchestrator.write_junit_xml") as junit,
-                mock.patch("workloads.deploy_sh.install"),
-                mock.patch.object(ttype, "build_image", return_value="img"),
-                mock.patch.object(ttype, "pre_test"),
+                mock.patch.multiple(
+                    ttype,
+                    check_workloads=mock.DEFAULT,
+                    workloads=mock.DEFAULT,
+                    build_image=mock.Mock(return_value="img"),
+                    pre_test=mock.DEFAULT,
+                ),
                 mock.patch.object(ttype, "uninstall_workloads", order.uninstall),
                 self.assertRaises(SystemExit) as exit_,
             ):
@@ -1979,6 +1993,50 @@ class AlertingIntegrationTest(unittest.TestCase):
                 "Nightly",
             )
         )
+
+class NighthawkIngressWorkloadsTest(unittest.TestCase):
+    ENTRY = {
+        "name": "ingress_2cpu",
+        "type": "nighthawk-ingress",
+        "targetCluster": "dev",
+        "duration": "30m",
+        "workerCount": 50,
+        "nighthawk-ingress": {"envoyCpu": 2},
+    }
+
+    def setUp(self):
+        cwd = os.getcwd()
+        os.chdir(Path(__file__).resolve().parents[2])
+        self.addCleanup(os.chdir, cwd)
+
+    def test_workloads_installs_workers_then_glutton(self):
+        order = []
+        test = {**self.ENTRY, "actorMemory": "512Mi", "actorCPU": "500m", "workerWaitTimeout": "600"}
+        want_cfg = {"actorMemory": "512Mi", "actorCPU": "500m", "workerWaitTimeout": 600}
+        with (
+            mock.patch("workers.install", side_effect=lambda t: order.append(("workers.install", t))),
+            mock.patch("workloads.glutton.install", side_effect=lambda c: order.append(("glutton.install", c))),
+            mock.patch("workloads.glutton.uninstall", side_effect=lambda c: order.append(("glutton.uninstall", c))),
+        ):
+            orchestrator.TYPES["nighthawk-ingress"].workloads(test)
+            orchestrator.TYPES["nighthawk-ingress"].uninstall_workloads(test)
+        self.assertEqual(
+            order,
+            [
+                ("workers.install", test),
+                ("glutton.install", want_cfg),
+                ("glutton.uninstall", want_cfg),
+            ],
+        )
+
+    def test_invalid_sizing_fails_before_workers(self):
+        bad = {**self.ENTRY, "actorMemory": "not-a-size"}
+        with mock.patch("workers.install") as pool, self.assertRaisesRegex(ValueError, "glutton: "):
+            orchestrator.TYPES["nighthawk-ingress"].workloads(bad)
+        pool.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "nighthawk-ingress test 'ingress_2cpu': glutton: "):
+            orchestrator.TYPES["nighthawk-ingress"].check_workloads(bad)
+
 
 if __name__ == "__main__":
     unittest.main()
