@@ -6177,6 +6177,98 @@ func Validate_HttpGetAction(
 	return errs
 }
 
+// Validate_HttpPathEffects validates an instance of HttpPathEffects according
+// to declarative validation rules in the API schema.
+func Validate_HttpPathEffects(
+	ctx context.Context, op operation.Operation, fldPath *field.Path,
+	obj, oldObj *v1.HttpPathEffects) (errs field.ErrorList) {
+
+	{ // field v1.HttpPathEffects.PathPrefix
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *string,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if obj == oldObj || (obj != nil && oldObj != nil && *obj == *oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.RequiredValue(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// custom validation
+			if e := ValidateCustom_HttpPathEffects_PathPrefix(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			if e := validate.MaxLength(ctx, op, fldPath, obj, oldObj, 1024); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.HttpPathEffects) *string {
+				return &oldObj.PathPrefix
+			})
+		errs = append(errs, fn(fldPath.Child("path_prefix"), &obj.PathPrefix, oldVal, oldObj != nil)...)
+	}
+
+	{ // field v1.HttpPathEffects.ReplaceHeaders
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj []*v1.CredentialHeader,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// Uniqueness validation is implemented via custom, handwritten validation
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.PtrSliceNoNils[v1.CredentialHeader](ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if e := validate.MaxItems(ctx, op, fldPath, obj, oldObj, 16).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if e := validate.RequiredSlice(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// custom validation
+			if e := ValidateCustom_HttpPathEffects_ReplaceHeaders(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			// iterate the list and call the type's validation function
+			if e := validate.EachPtrSliceVal(ctx, op, fldPath, obj, oldObj,
+				func(a *v1.CredentialHeader, b *v1.CredentialHeader) bool { return a.Header == b.Header }, ateDeepEqual, Validate_CredentialHeader); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.HttpPathEffects) []*v1.CredentialHeader {
+				return oldObj.ReplaceHeaders
+			})
+		errs = append(errs, fn(fldPath.Child("replace_headers"), obj.ReplaceHeaders, oldVal, oldObj != nil)...)
+	}
+
+	return errs
+}
+
 // Validate_HttpRule validates an instance of HttpRule according
 // to declarative validation rules in the API schema.
 func Validate_HttpRule(
@@ -6342,6 +6434,52 @@ func Validate_HttpRuleEffects(
 				return oldObj.ReplaceHeaders
 			})
 		errs = append(errs, fn(fldPath.Child("replace_headers"), obj.ReplaceHeaders, oldVal, oldObj != nil)...)
+	}
+
+	{ // field v1.HttpRuleEffects.PathEffects
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj []*v1.HttpPathEffects,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.PtrSliceNoNils[v1.HttpPathEffects](ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if e := validate.MaxItems(ctx, op, fldPath, obj, oldObj, 16).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if e := validate.OptionalSlice(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// lists with map semantics require unique keys
+			if e := validate.PtrSliceUnique(ctx, op, fldPath, obj, oldObj,
+				func(a *v1.HttpPathEffects, b *v1.HttpPathEffects) bool { return a.PathPrefix == b.PathPrefix }); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			// iterate the list and call the type's validation function
+			if e := validate.EachPtrSliceVal(ctx, op, fldPath, obj, oldObj,
+				func(a *v1.HttpPathEffects, b *v1.HttpPathEffects) bool { return a.PathPrefix == b.PathPrefix }, ateDeepEqual, Validate_HttpPathEffects); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *v1.HttpRuleEffects) []*v1.HttpPathEffects {
+				return oldObj.PathEffects
+			})
+		errs = append(errs, fn(fldPath.Child("path_effects"), obj.PathEffects, oldVal, oldObj != nil)...)
 	}
 
 	return errs

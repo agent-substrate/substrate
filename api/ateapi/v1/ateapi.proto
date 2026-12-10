@@ -969,6 +969,48 @@ message HttpRuleEffects {
   // +k8s:customUnique # case-insensitive
   // +k8s:customValidation # for duplicate headers
   repeated CredentialHeader replace_headers = 1;
+
+  // Effects applied only to requests whose path lies under a prefix. For each
+  // header name, the entry with the longest matching path_prefix that
+  // replaces the header applies. When no prefix matches, replace_headers
+  // applies. Path prefixes must be unique.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=map
+  // +k8s:listMapKey=path_prefix
+  repeated HttpPathEffects path_effects = 2;
+}
+
+// HttpPathEffects contains effects applied to the requests under a path
+// prefix.
+message HttpPathEffects {
+  // The path prefix. It matches the request path without its query, byte for
+  // byte, at a segment boundary: "/api" matches "/api" and "/api/v4" but not
+  // "/apis", and "/api/" matches "/api/v4" but not "/api". A request path
+  // with a dot segment, two slashes in a row, a backslash, or a
+  // percent-encoded "." or "\" matches no prefix, because an origin that
+  // decodes the path once may resolve it outside the prefix it starts with. A
+  // percent-encoded "/" is matched as written.
+  //
+  // The prefix must start with "/" and be printable ASCII without a query, a
+  // fragment, any of the forms above, or a percent-encoded "/".
+  //
+  // +k8s:required
+  // +k8s:maxLength=1024
+  // +k8s:customValidation # format
+  string path_prefix = 1;
+
+  // Replaces placeholder request headers with credentials, as
+  // HttpRuleEffects.replace_headers does, on the requests under path_prefix.
+  //
+  // +k8s:required
+  // +k8s:maxItems=16
+  // +k8s:listType=map
+  // +k8s:listMapKey=header
+  // +k8s:customUnique # case-insensitive
+  // +k8s:customValidation # for duplicate headers
+  repeated CredentialHeader replace_headers = 2;
 }
 
 // CredentialHeader replaces the value of an HTTP request header with a

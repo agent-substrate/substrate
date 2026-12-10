@@ -172,13 +172,28 @@ func ValidateCustom_TlsPassthroughRule_Hostnames(_ context.Context, _ operation.
 
 func ValidateCustom_HttpRuleEffects(_ context.Context, _ operation.Operation, p *field.Path, effects, _ *ateapi.HttpRuleEffects) field.ErrorList {
 	var errs field.ErrorList
-	if len(effects.GetReplaceHeaders()) == 0 {
+	if len(effects.GetReplaceHeaders()) == 0 && len(effects.GetPathEffects()) == 0 {
 		errs = append(errs, field.Required(p, "at least one effect must be specified"))
 	}
 	return errs
 }
 
 func ValidateCustom_HttpRuleEffects_ReplaceHeaders(_ context.Context, _ operation.Operation, p *field.Path, injections, _ []*ateapi.CredentialHeader) field.ErrorList {
+	return validateUniqueHeaders(p, injections)
+}
+
+func ValidateCustom_HttpPathEffects_ReplaceHeaders(_ context.Context, _ operation.Operation, p *field.Path, injections, _ []*ateapi.CredentialHeader) field.ErrorList {
+	return validateUniqueHeaders(p, injections)
+}
+
+func ValidateCustom_HttpPathEffects_PathPrefix(_ context.Context, _ operation.Operation, p *field.Path, prefix, _ *string) field.ErrorList {
+	if err := egresspolicy.ValidatePathPrefix(*prefix); err != nil {
+		return field.ErrorList{field.Invalid(p, *prefix, err.Error())}
+	}
+	return nil
+}
+
+func validateUniqueHeaders(p *field.Path, injections []*ateapi.CredentialHeader) field.ErrorList {
 	var errs field.ErrorList
 	seenHeaders := map[string]bool{}
 	for i, inj := range injections {
