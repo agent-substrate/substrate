@@ -22,10 +22,13 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
 	"math/big"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"sync"
@@ -547,4 +550,52 @@ func TestDialForAteletOnNode(t *testing.T) {
 			t.Errorf("evicted conn state = %v, want %v (closed on eviction)", got, connectivity.Shutdown)
 		}
 	})
+}
+
+func TestBuildTLSConfigReloadsRotatedServerCA(t *testing.T) {
+	ca1, ca1Key, _ := makeTestCA(t)
+	ca2, ca2Key, _ := makeTestCA(t)
+
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "trust-bundle.pem")
+	writePEM := func(path string, certs ...*x509.Certificate) {
+		t.Helper()
+		var data []byte
+		for _, c := range certs {
+			data = append(data, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+		}
+		tmp := path + ".tmp"
+		if err := os.WriteFile(tmp, data, 0o600); err != nil {
+			t.Fatalf("writing temp bundle: %v", err)
+		}
+		if err := os.Rename(tmp, path); err != nil {
+			t.Fatalf("renaming temp bundle: %v", err)
+		}
+	}
+
+	writePEM(caPath, ca1)
+
+	podUID := "pod-uid-123"
+	tlsCfg, err := buildTLSConfig(testAteletSPIFFEID, filepath.Join(dir, "client.pem"), caPath, podUID)
+	if err != nil {
+		t.Fatalf("buildTLSConfig: %v", err)
+	}
+
+	leaf1 := makeLeafCert(t, ca1, ca1Key, leafOpts{podUID: podUID, spiffeID: testAteletSPIFFEID})
+	leaf2 := makeLeafCert(t, ca2, ca2Key, leafOpts{podUID: podUID, spiffeID: testAteletSPIFFEID})
+
+	if err := tlsCfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf1}}); err != nil {
+		t.Fatalf("VerifyConnection(leaf1) before rotation = %v, want nil", err)
+	}
+	if err := tlsCfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf2}}); err == nil {
+		t.Fatal("VerifyConnection(leaf2) before rotation = nil, want error")
+	}
+
+	// Rotate the trust bundle atomically on disk; the existing tls.Config must
+	// pick up ca2 on the next handshake without rebuilding the dialer.
+	writePEM(caPath, ca1, ca2)
+
+	if err := tlsCfg.VerifyConnection(tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf2}}); err != nil {
+		t.Fatalf("VerifyConnection(leaf2) after rotation = %v, want nil", err)
+	}
 }
