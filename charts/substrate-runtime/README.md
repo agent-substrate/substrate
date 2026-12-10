@@ -17,11 +17,15 @@ deploy it. Then install the
 ate-api-server and ate-idp-server, in the namespace of this chart. Install this
 chart last.
 
+Set `<tag>` to the release tag of your checkout, for example `v1.1.0`. The
+images and the charts must come from the same release.
+
 ```bash
 # Create CA pools, then install the CRDs and the certificate controller
 go run ./cmd/ate-setup create podcertificate-controller-cas
 helm upgrade --install substrate-base ./charts/substrate-base \
-  --namespace podcertificate-controller-system --create-namespace --wait
+  --namespace podcertificate-controller-system --create-namespace --wait \
+  --set image.tag=<tag>
 
 # Create the key pools and the API server authentication config. The API
 # server and the egress gateway mount them.
@@ -37,8 +41,9 @@ go run ./cmd/ate-setup create api-authentication-config
 # object-store.yaml holds the objectStorePlugin values for your object store:
 # see "Object store".
 helm upgrade --install substrate-apiserver ./charts/substrate-apiserver \
-  --namespace ate-system \
+  --namespace ate-system --wait \
   -f object-store.yaml \
+  --set image.tag=<tag> \
   --set ateApi.snapshotLocation=gs://<bucket>/ \
   --set objectStorePlugin.transferServiceAccount=<account>@<project>.iam.gserviceaccount.com \
   --set postgres.readWriteConnectionStringSecretRef.name=substrate-postgres-readwrite \
@@ -48,6 +53,7 @@ helm upgrade --install substrate-apiserver ./charts/substrate-apiserver \
 helm upgrade --install substrate-runtime ./charts/substrate-runtime \
   --namespace ate-system \
   -f object-store.yaml \
+  --set image.tag=<tag> \
   --set atenetDataPlane=<envoy|agentgateway>
 ```
 
@@ -65,13 +71,13 @@ using the chart `appVersion` as the tag. Each release publishes the three charts
 to `oci://ghcr.io/agent-substrate/charts` with the chart version `X.Y.Z` and the
 `appVersion` `vX.Y.Z`, so a published chart pulls the images of its release. To
 install release `vX.Y.Z`, replace each `./charts/<chart>` above with
-`oci://ghcr.io/agent-substrate/charts/<chart> --version X.Y.Z`, and run the
-`ate-setup create` steps from a checkout of `vX.Y.Z`.
+`oci://ghcr.io/agent-substrate/charts/<chart> --version X.Y.Z`, leave out
+`--set image.tag`, and run the `ate-setup create` steps from a checkout of
+`vX.Y.Z`.
 
 The charts in the repository have `appVersion` 0.1.0, which names no image, so
-set `image.tag` to a release tag when you install from the repository. Override
-`image.registry` and `image.tag` to install from a different image repository
-or tag.
+the commands above set `image.tag`. Override `image.registry` to install from a
+different image repository.
 
 ## Object store
 
@@ -243,34 +249,33 @@ Namespace grants default to an empty list, denying credential access.
 
 ## Uninstall
 
-The class-default SandboxConfigs have a finalizer that keeps them while a
-WorkerPool uses them. ate-controller removes it only while a SandboxConfig is
-being deleted, and `helm uninstall substrate-runtime` deletes ate-controller and
-the SandboxConfigs together. Without the steps below, the uninstall waits on the
-SandboxConfigs.
+A SandboxConfig has a finalizer that keeps it while a WorkerPool uses it.
+ate-controller removes the finalizer from a SandboxConfig that is being deleted
+once no WorkerPool uses it. `helm uninstall substrate-runtime` deletes
+ate-controller and the SandboxConfigs together, so delete the SandboxConfigs
+first, while ate-controller runs.
 
 1. Delete the WorkerPools while the control plane runs. This stops every actor
    on them.
-2. Remove the WorkerPool protection finalizer from the SandboxConfigs.
+2. Delete every SandboxConfig while ate-controller runs.
 3. Uninstall the releases in the reverse order of the install.
 
 ```bash
 kubectl delete workerpools --all --all-namespaces --wait
-for sc in $(kubectl get sandboxconfigs -o name); do
-  kubectl patch "${sc}" --type json -p '[{"op": "remove", "path": "/metadata/finalizers"}]'
-done
+kubectl delete sandboxconfigs --all --wait
 helm uninstall substrate-runtime --namespace ate-system
 helm uninstall substrate-apiserver --namespace ate-system
 helm uninstall substrate-base --namespace podcertificate-controller-system
 ```
 
-The patch removes every finalizer of each SandboxConfig. The CRDs, the Secrets
-from `ate-setup create` and the namespaces stay.
+Step 2 also deletes the SandboxConfigs that are not in the chart. The CRDs, the
+Secrets from `ate-setup create` and the namespaces stay.
 
 ## Render manifests without applying
 
 ```bash
-helm template substrate-runtime ./charts/substrate-runtime --set atenetDataPlane=envoy
+helm template substrate-runtime ./charts/substrate-runtime \
+  --set image.tag=<tag> --set atenetDataPlane=envoy
 ```
 
 The CRDs are in the substrate-base chart, and the API server is in the

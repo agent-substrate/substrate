@@ -14,10 +14,13 @@ Install the [substrate-base](../substrate-base/README.md) chart first. Then inst
 
 Before the install, prepare PostgreSQL (see "PostgreSQL setup") and run the `ate-setup create` steps of the substrate-runtime chart README. The API server does not start until these objects exist. The chart reads them by their fixed names: `actor-id-ca-pool`, `actor-id-jwt-pool` and `ate-api-authentication`.
 
+Set `<tag>` to the release tag of your checkout, for example `v1.1.0`. The images and the charts must come from the same release. `--wait` keeps the substrate-runtime install from starting before the API server is ready.
+
 ```bash
 helm upgrade --install substrate-apiserver ./charts/substrate-apiserver \
-  --namespace ate-system \
+  --namespace ate-system --wait \
   -f object-store.yaml \
+  --set image.tag=<tag> \
   --set ateApi.snapshotLocation=gs://<bucket>/ \
   --set objectStorePlugin.transferServiceAccount=<account>@<project>.iam.gserviceaccount.com \
   --set postgres.readWriteConnectionStringSecretRef.name=substrate-postgres-readwrite \
@@ -33,7 +36,10 @@ Set `substrateReleaseName` to the release name of the substrate-runtime chart. I
 ## Render manifests without applying
 
 ```bash
-helm template substrate-apiserver ./charts/substrate-apiserver --set ateApi.snapshotLocation=gs://<bucket>/
+helm template substrate-apiserver ./charts/substrate-apiserver \
+  --set image.tag=<tag> \
+  --set ateApi.snapshotLocation=gs://<bucket>/ \
+  --set objectStorePlugin.transferServiceAccount=<account>@<project>.iam.gserviceaccount.com
 ```
 
 ## Values
