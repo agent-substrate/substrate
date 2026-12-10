@@ -229,20 +229,29 @@ func TestParZstdReaderReportsCorruption(t *testing.T) {
 	}
 }
 
-// Close must return the decode tokens of a reader left part read, and a reader
-// must make progress on its own token while others hold every shared one.
+// Close must not wait for a splitter stalled on src, the decode tokens of a
+// reader left part read must come back once src is closed, and a reader must
+// make progress on its own token while others hold every shared one.
 func TestParZstdReaderCloseEarly(t *testing.T) {
 	stream := parFrames(t, compressibleData(t, 3*parZstdChunk))
-	r := newParZstdReader(bytes.NewReader(stream))
+	first, second := parFrames(t, compressibleData(t, parZstdChunk)), parFrames(t, compressibleData(t, parZstdChunk))
+	pr, pw := io.Pipe()
+	go func() {
+		// The second frame never finishes arriving.
+		_, _ = pw.Write(append(append([]byte{}, first...), second[:len(second)/2]...))
+	}()
+	r := newParZstdReader(pr)
 	if _, err := r.Read(make([]byte, 10)); err != nil {
 		t.Fatal(err)
 	}
 	r.Close()
-	if n := len(parZstdDecodeTokens); n != 0 {
-		t.Errorf("%d shared decode tokens still held after Close", n)
-	}
 	if _, err := r.Read(make([]byte, 10)); err == nil {
 		t.Error("Read after Close returned no error")
+	}
+	pw.CloseWithError(errors.New("download canceled"))
+	r.wg.Wait()
+	if n := len(parZstdDecodeTokens); n != 0 {
+		t.Errorf("%d shared decode tokens still held after Close", n)
 	}
 
 	for range parZstdDecoders {
@@ -289,7 +298,7 @@ func TestParZstdReaderFallsBackForLargeFrames(t *testing.T) {
 	oversized[4] = 1 << 6 // two-byte content size
 	oversized = slices.Insert(oversized, 6, 300-256, 0)
 	// A block larger than any block may be.
-	bigBlock := rawFrame(wd32MiB, compressibleData(t, 2*zstdMaxBlockOut))
+	bigBlock := rawFrame(wd128KiB, compressibleData(t, 2*zstdMaxBlockOut))
 
 	for _, tc := range []struct {
 		name   string
