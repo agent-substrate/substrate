@@ -362,9 +362,11 @@ Reading one works with the `ExternalVolumes` preview gate off; see
 [CSI Volumes](../guides/csi-volumes.md#5-external-volume-records).
 
 ```bash
-# List an atespace's external volumes, all atespaces' external volumes, or resolve them by name.
+# List an atespace's external volumes, all atespaces' external volumes,
+# volumes usable by an atespace, or resolve them by name.
 kubectl ate get external-volumes -a <atespace>
 kubectl ate get external-volumes -A
+kubectl ate get external-volumes --usable-by <atespace> --preview
 kubectl ate get external-volume <volume-name> [<volume-name> ...] -a <atespace>
 ```
 
@@ -377,6 +379,39 @@ kubectl ate get external-volume <volume-name> [<volume-name> ...] -a <atespace>
 | `DRIVER` | The CSI driver name, or `<none>` until the volume is provisioned. |
 | `VOLUME ID` | The volume's ID in the storage system, in the format the driver expects, or `<none>` until the volume is provisioned. |
 | `AGE` | Time elapsed since the external volume was created. |
+
+With `--usable-by <atespace>`, the command calls `ListUsableExternalVolumes` and prints only `ATESPACE` and `NAME` (volumes owned by `<atespace>`, shared with it by name, or shared with all atespaces).
+
+### Reference Policies
+
+An `ExternalVolume` has at most one `ReferencePolicy` (named `default`) that lists the other atespaces allowed to reference it. No policy, or an empty `atespaces` list with `allAtespaces: false`, means the volume is not shared. `create` and `update` require `--preview` while `ExternalVolumes` is a preview feature; `get` and `delete` do not.
+
+Example `reference-policy.yaml`:
+
+```yaml
+atespaces:
+  - name: team-b
+  - name: team-c
+```
+
+```bash
+# Create, read, replace, or delete an external volume's reference policy.
+kubectl ate create reference-policy -a <atespace> --external-volume <volume-name> -f reference-policy.yaml --preview
+kubectl ate get reference-policy -a <atespace> --external-volume <volume-name>
+kubectl ate get reference-policy -a <atespace> --external-volume <volume-name> -o yaml > policy.yaml
+kubectl ate update reference-policy -a <atespace> --external-volume <volume-name> -f policy.yaml --preview
+kubectl ate delete reference-policy -a <atespace> --external-volume <volume-name>
+kubectl ate delete reference-policy -a <atespace> --external-volume <volume-name> --uid <uid> --version <version>
+```
+
+#### `kubectl ate get reference-policy` output columns
+
+| Column | Meaning |
+|---|---|
+| `ATESPACE` | The external volume's atespace. |
+| `EXTERNAL VOLUME` | The external volume's name. |
+| `ALL ATESPACES` | `true` when every atespace may reference the volume, otherwise `false`. |
+| `ATESPACES` | Comma-separated consumer atespace names, or `<none>`. |
 
 ### Egress Policies
 
