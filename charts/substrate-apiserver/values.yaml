@@ -115,6 +115,8 @@ ateApi:
   # ingressRouterSPIFFEIDs: []
   # egressGatewaySPIFFEIDs: []
   extraArgs: []
+  # Runs the pods only on nodes that have these labels.
+  nodeSelector: {}
   resources:
     requests:
       cpu: 100m
@@ -128,6 +130,8 @@ ateIdpServer:
   serviceAccount:
     annotations: {}
     labels: {}
+  # Runs the pods only on nodes that have these labels.
+  nodeSelector: {}
   resources: {}
 
 # The ate-client ServiceAccount, the default bootstrap owner of the API server.

@@ -62,6 +62,8 @@ atenetRouter:
   # actor resolution.
   requestTimeout: "60s"
   # The proxy container: agentgateway or Envoy.
+  # Runs the pods only on nodes that have these labels.
+  nodeSelector: {}
   resources:
     requests:
       cpu: 100m
@@ -111,6 +113,8 @@ atenetEgress:
   # info,agentgateway=debug.
   logLevel: info
   # The proxy container: agentgateway or Envoy.
+  # Runs the pods only on nodes that have these labels.
+  nodeSelector: {}
   resources:
     requests:
       cpu: 50m
@@ -142,6 +146,8 @@ ateController:
   serviceAccount:
     annotations: {}
     labels: {}
+  # Runs the pods only on nodes that have these labels.
+  nodeSelector: {}
   resources:
     requests:
       cpu: 50m
@@ -163,6 +169,8 @@ credentialProvider:
   namespacePolicies: []
   # - atespace: team-a
   #   allowedNamespaces: [team-a-secrets]
+  # Runs the pods only on nodes that have these labels.
+  nodeSelector: {}
   resources:
     requests:
       cpu: 10m
