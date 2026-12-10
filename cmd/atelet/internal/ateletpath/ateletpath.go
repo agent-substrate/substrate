@@ -149,6 +149,12 @@ func EgressGatewayTrustBundlePath(actorUID, activationUID string) string {
 	return nodepath.ActorEgressGatewayTrustBundlePath(actorUID, activationUID)
 }
 
+// EgressGatewayRegistrationPath persists the ClusterTrustBundle selected for
+// an actor's current activation.
+func EgressGatewayRegistrationPath(actorUID string) string {
+	return nodepath.ActorEgressGatewayRegistrationPath(actorUID)
+}
+
 // SandboxAssetsStagingDir is where Run stages an activation's assets before
 // moving them into SandboxAssetsDir, so a failed fetch leaves whatever a
 // live activation has there untouched. Not among the directories
