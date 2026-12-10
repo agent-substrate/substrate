@@ -153,7 +153,7 @@ and runs the HTTP, HTTPS, WebSocket, and delayed-restore tests.
 ```bash
 # 1. An in-cluster target the Actor will fetch (any HTTP server works).
 kubectl create namespace egress-target
-kubectl -n egress-target create deployment whoami --image=docker.io/traefik/whoami
+kubectl -n egress-target create deployment whoami --image=traefik/whoami
 kubectl -n egress-target expose deployment whoami --port=80
 TARGET_IP=$(kubectl -n egress-target get svc whoami -o jsonpath='{.spec.clusterIP}')
 

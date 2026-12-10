@@ -93,7 +93,7 @@ info "dataplane = ${DATAPLANE}"
 
 log "deploy an in-cluster HTTP target (whoami)"
 ${K} create namespace "${TARGET_NS}" >/dev/null 2>&1 || true
-${K} -n "${TARGET_NS}" create deployment whoami --image=docker.io/traefik/whoami >/dev/null 2>&1 || true
+${K} -n "${TARGET_NS}" create deployment whoami --image=traefik/whoami >/dev/null 2>&1 || true
 ${K} -n "${TARGET_NS}" expose deployment whoami --port="${TARGET_PORT}" --target-port=80 >/dev/null 2>&1 || true
 ${K} -n "${TARGET_NS}" rollout status deployment/whoami --timeout=120s
 TARGET_IP=$(${K} -n "${TARGET_NS}" get svc whoami -o jsonpath='{.spec.clusterIP}')
@@ -168,7 +168,7 @@ metadata:
 spec:
   containers:
   - name: curl
-    image: docker.io/curlimages/curl:latest
+    image: curlimages/curl:latest
     command: ["sleep", "600"]
     volumeMounts:
     - { name: podidentity, mountPath: /run/podidentity.podcert.ate.dev, readOnly: true }

@@ -25,7 +25,7 @@ ARG ENVOY_COMMIT=ad01ae36a702169140334ebadb2d0fc3be56327e
 ARG NIGHTHAWK_IMAGE_DIGEST=sha256:7729902afea9d83f593b240690ba7d6e8fff04f6215ada538cfb4c1452b2553e
 
 # --- Stage 1: proto descriptor set -----------------------------------------
-FROM docker.io/library/python:3.12-slim@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30 AS protogen
+FROM python:3.12-slim@sha256:b18b261e1b4974b4f321451ad5251ded85abb22c2b8b262da527dda1d031ab30 AS protogen
 ARG NIGHTHAWK_COMMIT
 ARG ENVOY_COMMIT
 COPY benchmarking/locust/codegen/requirements.txt /tmp/codegen-requirements.txt
@@ -47,7 +47,7 @@ COPY benchmarking/nighthawk_common/protogen/generate_descriptor.sh /gen.sh
 RUN bash /gen.sh /out/nighthawk.desc
 
 # --- Stage 2: runtime -------------------------------------------------------
-FROM docker.io/envoyproxy/nighthawk-dev@${NIGHTHAWK_IMAGE_DIGEST}
+FROM envoyproxy/nighthawk-dev@${NIGHTHAWK_IMAGE_DIGEST}
 
 COPY benchmarking/nighthawk-egress/requirements.txt /tmp/requirements.txt
 RUN apt-get update \

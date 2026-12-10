@@ -303,7 +303,7 @@ spec:
       - operator: Exists
       containers:
       - name: otel-collector
-        image: docker.io/otel/opentelemetry-collector-contrib:0.153.0@sha256:93aad750175cbf1a973ae1c5886c3371f4d800f61be25cdd26870b8441ffe9fa
+        image: otel/opentelemetry-collector-contrib:0.153.0@sha256:93aad750175cbf1a973ae1c5886c3371f4d800f61be25cdd26870b8441ffe9fa
         args:
         - --config=/conf/otel-collector-config.yaml
         env:

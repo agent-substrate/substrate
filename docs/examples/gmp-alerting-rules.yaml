@@ -45,7 +45,7 @@
 #
 # 1. Create an HTTP-to-stdout pod (use this pod image at your own risk):
 #
-#   kubectl run alert-logger --image=docker.io/mendhak/http-https-echo:42 --port=8080 -n gmp-public
+#   kubectl run alert-logger --image=mendhak/http-https-echo:42 --port=8080 -n gmp-public
 #   kubectl expose pod alert-logger --port=8080 --target-port=8080 -n gmp-public
 #
 # 2. Create an alertmanager configuration:

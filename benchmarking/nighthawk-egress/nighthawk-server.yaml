@@ -242,7 +242,7 @@ spec:
       containers:
       - name: nighthawk-server
         # Same envoyproxy/nighthawk-dev digest as benchmarking/nighthawk-ingress/Dockerfile.
-        image: docker.io/envoyproxy/nighthawk-dev@sha256:7729902afea9d83f593b240690ba7d6e8fff04f6215ada538cfb4c1452b2553e
+        image: envoyproxy/nighthawk-dev@sha256:7729902afea9d83f593b240690ba7d6e8fff04f6215ada538cfb4c1452b2553e
         command:
         - /usr/local/bin/nighthawk_test_server
         args:

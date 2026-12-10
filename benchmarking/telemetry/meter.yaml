@@ -185,7 +185,7 @@ spec:
     spec:
       containers:
       - name: collector
-        image: docker.io/otel/opentelemetry-collector-contrib:0.152.0
+        image: otel/opentelemetry-collector-contrib:0.152.0
         args: ["--config=/conf/config.yaml"]
         env:
         # The Go runtime does not read the cgroup limit; without this it sizes
