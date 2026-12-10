@@ -16,6 +16,7 @@
 
 from .base import OBSERVERS, Observer, ObserverResult
 from .pprof import PprofObserver
+from .prometheus import PrometheusObserver
 from .runner_hooks import (
     StartedObservers,
     append_observer_stats_rows,
@@ -28,6 +29,7 @@ __all__ = [
     "Observer",
     "ObserverResult",
     "PprofObserver",
+    "PrometheusObserver",
     "StartedObservers",
     "append_observer_stats_rows",
     "finish_observers",
