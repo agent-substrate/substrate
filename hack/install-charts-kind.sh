@@ -98,7 +98,7 @@ ate_setup create egress-mitm-ca-pool
 ate_setup create api-authentication-config
 
 # shellcheck disable=SC2046
-helm upgrade --install substrate-apiserver ./charts/substrate-apiserver --namespace ate-system \
+helm upgrade --install substrate-apiserver ./charts/substrate-apiserver --namespace ate-system --wait \
   $(values substrate-apiserver) "${IMAGE_FLAGS[@]}" ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"} \
   --set postgres.readWriteConnectionStringSecretRef.name=substrate-postgres-readwrite \
   --set postgres.ownerConnectionStringSecretRef.name=substrate-postgres-owner

@@ -21,13 +21,14 @@ and `PodCertificateRequest`, including the `certificates.k8s.io/v1beta1` API.
 Create `service-dns-ca-pool`, `pod-identity-ca-pool`, and `postgres-ca-pool`
 Secrets in the controller's namespace before installation. Each Secret must
 contain a signing pool in its `pool` key. The existing setup command creates
-these in the default namespace:
+these in the default namespace. Set `<tag>` to the release tag of your
+checkout, for example `v1.1.0`:
 
 ```sh
 go run ./cmd/ate-setup create podcertificate-controller-cas
 helm upgrade --install substrate-base ./charts/substrate-base \
   --namespace podcertificate-controller-system --create-namespace \
-  --wait --timeout=5m
+  --wait --timeout=5m --set image.tag=<tag>
 hack/install-postgres.sh --kind
 ```
 
