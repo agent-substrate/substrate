@@ -2388,7 +2388,7 @@ func toWorkerEgressGateway(gateway *ateletpb.EgressGateway) *ateworkerpb.EgressG
 	if gateway == nil {
 		return nil
 	}
-	return &ateworkerpb.EgressGateway{Address: gateway.GetAddress()}
+	return &ateworkerpb.EgressGateway{Address: gateway.GetAddress(), TrustBundle: gateway.GetTrustBundle()}
 }
 
 // toWorkerWakeupProbe converts an ateletpb wakeup probe into the ateworkerpb wire
