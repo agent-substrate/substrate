@@ -77,7 +77,10 @@ type parZstdReader struct {
 
 	stop     chan struct{}
 	stopOnce sync.Once
-	wg       sync.WaitGroup
+	// wg tracks the splitter, which waits for workers. Only tests wait on it, to
+	// check that a closed reader returns its decode tokens.
+	wg      sync.WaitGroup
+	workers sync.WaitGroup
 }
 
 // parZstdResult is one frame's output, or the reader to decode the rest of the
@@ -134,7 +137,7 @@ func newParZstdReader(src io.Reader) *parZstdReader {
 	}
 	jobs := make(chan parZstdDecodeJob, workers)
 	for range workers {
-		r.wg.Add(1)
+		r.workers.Add(1)
 		go r.decodeWorker(jobs)
 	}
 	r.wg.Add(1)
@@ -143,7 +146,7 @@ func newParZstdReader(src io.Reader) *parZstdReader {
 }
 
 func (r *parZstdReader) decodeWorker(jobs <-chan parZstdDecodeJob) {
-	defer r.wg.Done()
+	defer r.workers.Done()
 	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1),
 		zstd.WithDecoderMaxMemory(parZstdMaxFrame))
 	if err != nil {
@@ -210,11 +213,19 @@ func (r *parZstdReader) send(out chan parZstdResult) bool {
 
 // split reads src one frame at a time and dispatches each, in order. At the first
 // frame that cannot be decoded in parallel, it hands the rest of the stream to
-// the reader as a tail.
+// the reader as a tail. Once it is done and the reader is closed, it returns the
+// decode tokens and buffers of the frames Read did not take.
 func (r *parZstdReader) split(src io.Reader, jobs chan<- parZstdDecodeJob) {
 	defer r.wg.Done()
-	defer close(r.ordered)
-	defer close(jobs)
+	defer func() {
+		close(jobs)
+		r.workers.Wait()
+		close(r.ordered)
+		<-r.stop
+		for out := range r.ordered {
+			(<-out).release()
+		}
+	}()
 	for {
 		sem := r.acquire()
 		if sem == nil {
@@ -280,20 +291,15 @@ func (r *parZstdReader) Read(p []byte) (int, error) {
 	return n, nil
 }
 
-// Close stops the splitter and the workers, and returns the decode tokens of
-// frames not yet read. It waits for the splitter to finish reading the frame it
-// is on from src, but does not close src.
+// Close stops the splitter and the workers. It does not wait for them or close
+// src: a splitter still reading a frame from src returns the remaining decode
+// tokens once that read ends, which closing src makes prompt.
 func (r *parZstdReader) Close() error {
 	r.stopOnce.Do(func() { close(r.stop) })
-	r.wg.Wait()
 	r.held.release()
 	r.held = parZstdResult{}
 	r.cur = nil
 	r.err = zstd.ErrDecoderClosed
-	// Every job has a result by now: the workers drained jobs before exiting.
-	for out := range r.ordered {
-		(<-out).release()
-	}
 	if r.serialD != nil {
 		r.serialD.Close()
 		r.serialD = nil
