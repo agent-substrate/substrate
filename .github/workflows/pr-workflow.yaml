@@ -228,8 +228,8 @@ jobs:
         BASE_REF: ${{ github.base_ref || github.event.merge_group.base_ref }}
       run: .github/scripts/pr-workflow/detect-code-change.sh "${BASE_REF:+origin/${BASE_REF#refs/heads/}}"
   # Free x86-64 ubuntu-latest runners expose /dev/kvm (with a udev rule), so
-  # create-kind-cluster.sh mounts it and the micro-VM (kata + cloud-hypervisor)
-  # sandbox class works alongside gVisor.
+  # create-kind-cluster.sh's KVM probe passes, the nodes carry the device, and
+  # the microVM (kata + cloud-hypervisor) sandbox class works alongside gVisor.
   #
   # Each matrix entry is an independent job on a fresh cluster, so the steps
   # below are written once and run for every dataplane, sandbox class and
@@ -366,8 +366,8 @@ jobs:
         path: bin/microvm-assets
         key: microvm-assets-${{ hashFiles('manifests/ate-install/sandboxconfig-microvm.yaml.tmpl') }}
     - name: Enable KVM
-      # Grant the runner access to /dev/kvm so create-kind-cluster.sh mounts it into
-      # the node and labels it for the micro-VM sandbox class.
+      # Grant the runner access to /dev/kvm so create-kind-cluster.sh's KVM probe
+      # passes and the nodes carry the device for the microVM sandbox class.
       run: |
         echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
           | sudo tee /etc/udev/rules.d/99-kvm4all.rules
