@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -32,26 +33,44 @@ import (
 	"go.ate.dev/substrate/internal/volume/csi"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+type externalVolumeMount struct {
+	name    string
+	source  *ateletpb.ExternalVolumeSource
+	secrets map[string]string
+}
+
+// prepareExternalVolumeMounts reads the credentials for one Run or Restore
+// before it changes actor state or publishes any volumes. Existing attachments
+// still need their mount lifecycle when the ExternalVolumes preview gate is off.
+func (s *Atelet) prepareExternalVolumeMounts(ctx context.Context, volumes []*ateletpb.Volume) ([]externalVolumeMount, error) {
+	var mounts []externalVolumeMount
+	for _, vol := range volumes {
+		ext := vol.GetExternal()
+		if ext == nil {
+			continue
+		}
+		secrets, err := s.nodePublishSecrets(ctx, ext)
+		if err != nil {
+			return nil, err
+		}
+		mounts = append(mounts, externalVolumeMount{name: vol.GetName(), source: ext, secrets: secrets})
+	}
+	return mounts, nil
+}
 
 // mountExternalVolumes mounts each external volume. groups maps a volume to
 // the primary group of the non-root containers that mount it, from
 // externalVolumeGroups. A driver that supports VOLUME_MOUNT_GROUP gets that
 // group at mount. Otherwise atelet sets it on the volume's top directory, and
 // logs a warning if that fails.
-func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volumes []*ateletpb.Volume, groups map[string]uint32) error {
-	for _, vol := range volumes {
-		// Given that external volumes has been in the codebase for a while and
-		// its preview-ness is solely around the API, and that the impact of
-		// disabling the gate while in use would be an orphaned volume
-		// attachment, we are NOT checking the ExternalVolumes gate in the
-		// mount/unmount logic.
-		ext := vol.GetExternal()
-		if ext == nil {
-			continue
-		}
-		hostPath := ateletpath.ExternalVolumeHostPath(actorUID, vol.GetName())
+func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, mounts []externalVolumeMount, groups map[string]uint32) error {
+	for _, mount := range mounts {
+		ext := mount.source
+		hostPath := ateletpath.ExternalVolumeHostPath(actorUID, mount.name)
 		if err := os.MkdirAll(hostPath, 0o750); err != nil {
 			return fmt.Errorf("failed to create mount point %q: %w", hostPath, err)
 		}
@@ -60,19 +79,15 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 		if err != nil {
 			return fmt.Errorf("failed to get volume plugin for %q: %w", ext.GetDriverName(), err)
 		}
-		secrets, err := s.nodePublishSecrets(ctx, ext)
-		if err != nil {
-			return err
-		}
 		req := volume.MountVolumeRequest{
-			NodePublishSecrets: secrets,
+			NodePublishSecrets: mount.secrets,
 			VolumeID:           ext.GetStorageVolumeId(),
 			TargetPath:         hostPath,
 			VolumeContext:      ext.GetVolumeContext(),
 			PublishContext:     ext.GetPublishContext(),
 			MountOptions:       ext.GetMountOptions(),
 		}
-		gid, setGroup := groups[vol.GetName()]
+		gid, setGroup := groups[mount.name]
 		if setGroup && plugin.SupportsVolumeMountGroup() {
 			req.VolumeMountGroup = strconv.FormatUint(uint64(gid), 10)
 			setGroup = false
@@ -85,7 +100,7 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 			// or FUSE refuse chgrp, and atelet has no other way to grant access.
 			if err := setVolumeGroup(ctx, hostPath, gid); err != nil {
 				slog.WarnContext(ctx, "Could not set the group of an external volume, so non-root containers may not be able to write to it",
-					slog.String("volume", vol.GetName()), slog.Any("error", err))
+					slog.String("volume", mount.name), slog.Any("error", err))
 			}
 		}
 	}
@@ -104,6 +119,12 @@ func (s *Atelet) nodePublishSecrets(ctx context.Context, ext *ateletpb.ExternalV
 	}
 	secret, err := s.volumeSecrets.Secrets(ref.Namespace).Get(ctx, ref.Name, metav1.GetOptions{})
 	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if retryableSecretReadError(err) {
+			return nil, apierror.Unavailable("could not read node publish Secret %s/%s", ref.Namespace, ref.Name).WithCause(err)
+		}
 		return nil, fmt.Errorf("get node publish Secret %s/%s: %w", ref.Namespace, ref.Name, err)
 	}
 	if driver, scoped := secret.Annotations["ate.dev/csi-driver"]; scoped && driver != ext.GetDriverName() {
@@ -114,6 +135,18 @@ func (s *Atelet) nodePublishSecrets(ctx context.Context, ext *ateletpb.ExternalV
 		data[k] = string(v)
 	}
 	return data, nil
+}
+
+func retryableSecretReadError(err error) bool {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		// Transport errors and client-side throttling can fail a read before
+		// Kubernetes responds. A later resume can try the same reference.
+		return true
+	}
+	code := status.Status().Code
+	return code == http.StatusRequestTimeout || code == http.StatusTooManyRequests ||
+		(code >= http.StatusInternalServerError && code < 600)
 }
 
 // externalVolumeModeBits are the mode bits atelet adds to an external volume's

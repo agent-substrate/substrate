@@ -844,6 +844,10 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 		return nil, err
 	}
 	defer unlockActor()
+	mounts, err := s.prepareExternalVolumeMounts(ctx, req.GetSpec().GetVolumes())
+	if err != nil {
+		return nil, err
+	}
 	endStart, err := s.snapshots.BeginStart(ctx, actorUID)
 	if err != nil {
 		return nil, err
@@ -913,7 +917,7 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 	if err != nil {
 		return nil, err
 	}
-	if err := s.mountExternalVolumes(ctx, actorUID, req.GetSpec().GetVolumes(), groups); err != nil {
+	if err := s.mountExternalVolumes(ctx, actorUID, mounts, groups); err != nil {
 		return nil, err
 	}
 
@@ -1694,6 +1698,11 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 		}
 	}()
 
+	mounts, err := s.prepareExternalVolumeMounts(ctx, req.GetSpec().GetVolumes())
+	if err != nil {
+		return nil, err
+	}
+
 	// A detach in progress finishes first. If it ran, its local copy is gone,
 	// and the restore reads snapshot.object.
 	endStart, err := s.snapshots.BeginStart(ctx, actorUID)
@@ -1855,7 +1864,7 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 		return nil, err
 	}
 	tMount := time.Now()
-	mountErr := s.mountExternalVolumes(ctx, actorUID, req.GetSpec().GetVolumes(), groups)
+	mountErr := s.mountExternalVolumes(ctx, actorUID, mounts, groups)
 	dMount = time.Since(tMount)
 	if mountErr != nil {
 		return nil, mountErr

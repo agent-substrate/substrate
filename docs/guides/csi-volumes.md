@@ -111,8 +111,10 @@ include `${pv.name}` in the name. It expands to `substrate-<actor UID>-<volume n
 
 Create the referenced Kubernetes Secrets and grant the atelet ServiceAccount
 `get` on them with a namespaced Role using `resourceNames` and a RoleBinding.
-Atelet reads the current Secret for each `NodePublishVolume` call. If the Secret
-has an `ate.dev/csi-driver` annotation, its value must match the CSI driver name.
+On each Run or Restore, atelet reads the Secrets before mounting any volumes.
+If a Secret read returns a transient error, the actor stays in RESUMING and
+the caller can retry. A Secret's `ate.dev/csi-driver` annotation, when set,
+must match the CSI driver name.
 Upgrade atelet and ate-api-server before using these parameters.
 
 #### `containers[].volumeMounts[]`
@@ -155,6 +157,38 @@ kubectl ate get external-volumes -a ate-demo
 
 Deleting the actor deletes the volume and its record, once every
 `ate-api-server` replica runs a release that keeps these records.
+
+#### Migrating existing volumes that need mount credentials
+
+For an existing `ExternalVolume`, use the record name from the actor's
+`status.externalVolumes[]` and inspect the recorded driver, handle and Secret
+references:
+
+```bash
+kubectl ate get external-volume "$record" -a "$atespace" -o json |
+  jq '.status.csi | {driverName, volumeId, nodePublishSecretRef,
+    legacyName: .volumeContext["csi.storage.k8s.io/node-publish-secret-name"],
+    legacyNamespace: .volumeContext["csi.storage.k8s.io/node-publish-secret-namespace"]}'
+```
+
+A stored `nodePublishSecretRef` identifies the Secret atelet reads. If only
+the two legacy parameters are present, ate-api-server checks the recorded
+driver and resolved Secret against the template's class. If the driver needs
+credentials and all three reference fields above are absent, changing the
+template cannot supply credentials for that handle. Migrate its data:
+
+1. Have the storage administrator match the recorded `driverName` and
+   `volumeId` to the source volume and confirm which Secret the destination
+   should use. Stop application writes, back up the external data with the
+   storage provider's or application's tools, and verify the backup.
+2. Create a replacement actor from a template that uses the approved
+   `ExternalVolumeClass`. If the Secret name contains `${pv.name}`, use the
+   replacement actor's UID and template volume name to resolve it. Create the
+   Secret and grant atelet access before the replacement actor's first resume.
+3. Keep application writes paused and resume the replacement actor to provision
+   its volume. Inspect its record with the command above. Confirm the driver,
+   the new volume ID and the resolved Secret namespace and name. Restore the
+   backup to that volume, verify the data through the mount and switch traffic.
 
 #### Upgrading from 1.0
 

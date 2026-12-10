@@ -53,7 +53,7 @@ kubectl get deploy -A -l ate.dev/worker-pool -o custom-columns='NAMESPACE:.metad
 
 You need git, go and kubectl, and crane for prebuilt images. Agree on a time with actor owners: their running actors get `SIGTERM` in step 3, and again in step 4b if the release notes say the release changes the worker pod template.
 
-If you upgrade from 1.0 with the `ExternalVolumes` preview gate on, delete the actors that have external volumes first. See [Upgrading from 1.0](csi-volumes.md#upgrading-from-10).
+If you upgrade from 1.0 with the `ExternalVolumes` preview gate on, back up and verify any external data you need, then delete every actor with external volumes before the upgrade. See [Upgrading from 1.0](csi-volumes.md#upgrading-from-10).
 
 Every `ate-setup deploy` run records the settings it was given in `installs/` under the record directory: `ATE_RECORD_DIR` if set, by default `~/.cache/ate-setup` on Linux and `~/Library/Caches/ate-setup` on macOS. It prints the path as `recorded this configuration in <path>`.
 
@@ -266,7 +266,8 @@ This release removes the 1.0 preview field `ExternalVolumeTemplate.storage_class
 To recover:
 
 1. Create a `CsiDriver` with `driverName` set to the StorageClass `provisioner` (if one does not exist yet), then create an `ExternalVolumeClass` with `csi.csiDriver` pointing at that `CsiDriver` and copy the StorageClass `parameters` and mount options. For volumes with mount credentials, copy both node publish Secret parameters and grant atelet access to the named Secrets as described in [CSI Volumes](csi-volumes.md). See [External Volume Classes](../reference/kubectl-ate.md#external-volume-classes).
-2. Delete each affected template and create it again under the same name, with `external_volume_class` naming the new class in place of `storage_class_name`. Keeping the name keeps existing actors on the template, and keeping the same driver means the `driver_name` stored on each provisioned volume's `ExternalVolume` `status.csi` still matches. Recreating the template gives it a new UID, so existing actors on that template resume from their volumes only (their memory and root filesystem snapshots are discarded).
+2. For provisioned volumes that need mount credentials, inspect their records before changing templates. If a record has neither a Secret reference nor the two legacy Secret parameters, follow [Migrating existing volumes that need mount credentials](csi-volumes.md#migrating-existing-volumes-that-need-mount-credentials).
+3. For actors that will keep their volumes, delete each affected template and create it again under the same name, with `external_volume_class` naming the new class in place of `storage_class_name`. Keeping the name keeps existing actors on the template, and keeping the same driver means the `driver_name` stored on each provisioned volume's `ExternalVolume` `status.csi` still matches. Recreating the template gives it a new UID, so existing actors on that template resume from their volumes only (their memory and root filesystem snapshots are discarded).
 
 Rolling back to the previous release breaks the recreated templates, because that release only reads `storage_class_name`. Recreate them with `storage_class_name` after a rollback.
 

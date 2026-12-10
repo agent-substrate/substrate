@@ -1196,6 +1196,31 @@ func TestActorVolumesFromExternalVolumeClass(t *testing.T) {
 		}
 	})
 
+	t.Run("a replacement class cannot grant a Secret to an existing handle without a recorded reference", func(t *testing.T) {
+		persistence := newTestPersistence(t)
+		actor := volumeTestActorWith(recordedVolume(volumeTestActor(), "data-vol"))
+		evName := actor.GetStatus().GetExternalVolumes()[0].GetExternalVolume().GetName()
+		source := externalVolumeRecord(evName, "mock-standard", "original-id", map[string]string{"tier": "gold"})
+		if _, err := persistence.CreateExternalVolume(ctx, source); err != nil {
+			t.Fatal(err)
+		}
+		volumes, err := provisionActorVolumes(ctx, &mockPluginRegistry{}, classes, persistence, actor, tmpl)
+		if err != nil {
+			t.Fatal(err)
+		}
+		spec, err := workloadSpecFromActorTemplate(tmpl, volumes, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := resolveLegacyPublishSecrets(ctx, classes, tmpl, actor.GetMetadata().GetUid(), spec); err != nil {
+			t.Fatal(err)
+		}
+		ext := spec.GetVolumes()[0].GetExternal()
+		if ext.GetStorageVolumeId() != "original-id" || ext.GetNodePublishSecretRef() != nil {
+			t.Errorf("existing handle = %q, Secret ref = %v", ext.GetStorageVolumeId(), ext.GetNodePublishSecretRef())
+		}
+	})
+
 	t.Run("missing class is a failed precondition", func(t *testing.T) {
 		missing := &fakeExternalVolumeClassGetter{}
 		if _, err := initialExternalVolumes(ctx, missing, tmpl); apierror.Code(err) != codes.FailedPrecondition {

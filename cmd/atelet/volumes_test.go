@@ -20,20 +20,27 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 	"go.ate.dev/substrate/cmd/atelet/internal/actordirs"
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
+	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/volume"
+	"google.golang.org/grpc/codes"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	kubefake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 type mountCall struct {
@@ -168,6 +175,70 @@ func TestUnmountExternalVolumes(t *testing.T) {
 	})
 }
 
+func mountTestVolumes(ctx context.Context, s *Atelet, actorUID string, volumes []*ateletpb.Volume, groups map[string]uint32) error {
+	mounts, err := s.prepareExternalVolumeMounts(ctx, volumes)
+	if err != nil {
+		return err
+	}
+	return s.mountExternalVolumes(ctx, actorUID, mounts, groups)
+}
+
+func TestRunAndRestoreRetryNodePublishSecretRead(t *testing.T) {
+	actor := runPluginActor(t)
+	snap := actor.checkpointed(t, "snap-1", 1)
+	plugin := actor.withExternalVolumes("first", "second")
+	ref := &ateletpb.NodePublishSecretRef{Namespace: "storage", Name: "workspace"}
+	actor.spec.Volumes[1].External.NodePublishSecretRef = ref
+	client := kubefake.NewSimpleClientset(&corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: ref.Namespace, Name: ref.Name},
+		Data:       map[string][]byte{"config": []byte("current")},
+	})
+	actor.s.volumeSecrets = client.CoreV1()
+	var readErr error
+	client.PrependReactor("get", "secrets", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return readErr != nil, nil, readErr
+	})
+
+	restore := actor.restoreRequest(t, snap)
+	run := &ateletpb.RunRequest{
+		ActorName: restore.ActorName, ActorUid: restore.ActorUid, Atespace: restore.Atespace,
+		WorkerPodUid: restore.WorkerPodUid, SandboxRuntime: restore.SandboxRuntime, Spec: actor.spec,
+	}
+	for _, tc := range []struct {
+		name string
+		err  error
+		code codes.Code
+	}{
+		{"unavailable", apierrors.NewServiceUnavailable("unavailable"), codes.Unavailable},
+		{"throttled", apierrors.NewTooManyRequests("retry later", 1), codes.Unavailable},
+		{"connection reset", syscall.ECONNRESET, codes.Unavailable},
+		{"network unreachable", &url.Error{Op: "Get", Err: syscall.ENETUNREACH}, codes.Unavailable},
+		{"client-side throttling", errors.New("client rate limiter Wait would exceed context deadline"), codes.Unavailable},
+		{"forbidden", apierrors.NewForbidden(corev1.Resource("secrets"), ref.Name, errors.New("denied")), codes.Internal},
+		{"missing", apierrors.NewNotFound(corev1.Resource("secrets"), ref.Name), codes.Internal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readErr = tc.err
+			if _, err := actor.s.Run(t.Context(), run); apierror.Code(err) != tc.code {
+				t.Errorf("Run error = %v, want %v", err, tc.code)
+			}
+			if _, err := actor.s.Restore(t.Context(), restore); apierror.Code(err) != tc.code {
+				t.Errorf("Restore error = %v, want %v", err, tc.code)
+			}
+			if len(plugin.mountCalls) != 0 {
+				t.Fatalf("published %d volumes before credentials were available", len(plugin.mountCalls))
+			}
+		})
+	}
+	readErr = nil
+	if _, err := actor.s.Restore(t.Context(), restore); err != nil {
+		t.Fatalf("retry Restore: %v", err)
+	}
+	if len(plugin.mountCalls) != 2 || plugin.mountCalls[1].secrets["config"] != "current" {
+		t.Error("retry did not publish both volumes with the requested credentials")
+	}
+}
+
 func TestMountExternalVolumes(t *testing.T) {
 	ctx := context.Background()
 	actorUID := "test-actor-456"
@@ -214,7 +285,7 @@ func TestMountExternalVolumes(t *testing.T) {
 				NodePublishSecretRef: &ateletpb.NodePublishSecretRef{Namespace: ns, Name: name},
 			},
 		}
-		mount := func() error { return node.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{ext}, nil) }
+		mount := func() error { return mountTestVolumes(ctx, node, actorUID, []*ateletpb.Volume{ext}, nil) }
 		mountWith := func(value string) {
 			t.Helper()
 			if err := mount(); err != nil {
@@ -263,7 +334,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			},
 		}
 
-		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, durableVol, extVol2}, nil)
+		err := mountTestVolumes(ctx, s, actorUID, []*ateletpb.Volume{extVol1, durableVol, extVol2}, nil)
 		if err != nil {
 			t.Fatalf("mountExternalVolumes failed unexpectedly: %v", err)
 		}
@@ -310,7 +381,7 @@ func TestMountExternalVolumes(t *testing.T) {
 					},
 				}
 				groups := map[string]uint32{"vol-1": gid}
-				if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}, groups); err != nil {
+				if err := mountTestVolumes(ctx, s, actorUID, []*ateletpb.Volume{extVol1, extVol2}, groups); err != nil {
 					t.Fatalf("mountExternalVolumes failed unexpectedly: %v", err)
 				}
 
@@ -352,7 +423,7 @@ func TestMountExternalVolumes(t *testing.T) {
 		}
 		// A group the test user isn't in, so chgrp fails with EPERM.
 		groups := map[string]uint32{"vol-1": math.MaxInt32 - 1}
-		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1}, groups); err != nil {
+		if err := mountTestVolumes(ctx, s, actorUID, []*ateletpb.Volume{extVol1}, groups); err != nil {
 			t.Fatalf("mountExternalVolumes failed unexpectedly: %v", err)
 		}
 		if len(fake.mountCalls) != 1 {
@@ -375,7 +446,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			},
 		}
 
-		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1}, nil)
+		err := mountTestVolumes(ctx, s, actorUID, []*ateletpb.Volume{extVol1}, nil)
 		if err != nil {
 			t.Fatalf("mountExternalVolumes with existing directory failed: %v", err)
 		}
@@ -399,7 +470,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			volumePlugins: map[string]volume.VolumePluginWorkerPlane{},
 		}
 
-		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{unknownVol}, nil)
+		err := mountTestVolumes(ctx, s, actorUID, []*ateletpb.Volume{unknownVol}, nil)
 		if err == nil {
 			t.Fatal("expected mountExternalVolumes to fail with unknown plugin, got nil")
 		}
@@ -420,7 +491,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			},
 		}
 
-		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1}, nil)
+		err := mountTestVolumes(ctx, s, actorUID, []*ateletpb.Volume{extVol1}, nil)
 		if err == nil {
 			t.Fatal("expected mountExternalVolumes to fail, got nil")
 		}
@@ -441,7 +512,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			},
 		}
 
-		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}, nil)
+		err := mountTestVolumes(ctx, s, actorUID, []*ateletpb.Volume{extVol1, extVol2}, nil)
 		if err == nil {
 			t.Fatal("expected mountExternalVolumes to fail, got nil")
 		}
@@ -467,7 +538,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			},
 		}
 
-		err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}, nil)
+		err := mountTestVolumes(ctx, s, actorUID, []*ateletpb.Volume{extVol1, extVol2}, nil)
 		if err == nil {
 			t.Fatal("expected mountExternalVolumes to fail when vol-2 fails, got nil")
 		}
@@ -518,7 +589,7 @@ func TestMountExternalVolumes(t *testing.T) {
 			},
 		}
 
-		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{volWithOpts}, nil); err != nil {
+		if err := mountTestVolumes(ctx, s, actorUID, []*ateletpb.Volume{volWithOpts}, nil); err != nil {
 			t.Fatalf("mountExternalVolumes failed: %v", err)
 		}
 
@@ -564,7 +635,7 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 			},
 		}
 
-		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}, nil); err != nil {
+		if err := mountTestVolumes(ctx, s, actorUID, []*ateletpb.Volume{extVol1, extVol2}, nil); err != nil {
 			t.Fatalf("mountExternalVolumes failed: %v", err)
 		}
 
@@ -599,7 +670,7 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 		}
 
 		// Mount and then unmount external volumes.
-		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}, nil); err != nil {
+		if err := mountTestVolumes(ctx, s, actorUID, []*ateletpb.Volume{extVol1, extVol2}, nil); err != nil {
 			t.Fatalf("mountExternalVolumes failed: %v", err)
 		}
 		if err := s.unmountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1, extVol2}); err != nil {
@@ -646,7 +717,7 @@ func TestVolumeHostDirectoryCleanup(t *testing.T) {
 			},
 		}
 
-		if err := s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1}, nil); err != nil {
+		if err := mountTestVolumes(ctx, s, actorUID, []*ateletpb.Volume{extVol1}, nil); err != nil {
 			t.Fatalf("mountExternalVolumes failed: %v", err)
 		}
 
