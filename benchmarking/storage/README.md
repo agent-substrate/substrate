@@ -243,7 +243,15 @@ benchmarking/storage/scenarios/latency.sh /tmp/latency 30
 A local output directory saves `logs.txt` with the Locust summary table and
 `[boomer]` logs. Passing a `gs://...` path also uploads `stats.csv`,
 `stats_history.csv`, `failures.csv`, `stats.jsonl`, `traces.txt`, `status.json`,
-and `logs.txt`.
+and `logs.txt`. Local directories need no GCS grant. To write to a GCS bucket,
+grant `benchmarking/default` object creator access on it first:
+
+```bash
+PROJECT_NUMBER="$(gcloud projects describe "${PROJECT_ID}" --format='value(projectNumber)')"
+gcloud storage buckets add-iam-policy-binding gs://<bucket> \
+  --role=roles/storage.objectCreator \
+  --member="principal://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/${PROJECT_ID}.svc.id.goog/subject/ns/benchmarking/sa/default"
+```
 
 ### Reference results
 
@@ -253,7 +261,7 @@ P50 / P90 over 30 cycles:
 |---|---|
 | CreateActor | 0.01 / 0.09 s |
 | First ResumeActor, which creates the volume | 0.28 / 0.41 s |
-| SuspendActor | 0.23 / 0.28 s |
+| SuspendActorAsync | 0.23 / 0.28 s |
 | ResumeActor | 0.15 / 0.20 s |
 | DeleteActor | 0.20 / 0.22 s |
 
@@ -296,15 +304,19 @@ the target maximum is reached. Each step records `CreateActor`,
 benchmarking/storage/scenarios/density.sh /tmp/density 1000
 ```
 
-`boomer-worker` deletes all created actors when the run finishes or on shutdown.
-Each completed step and the final `max_actors` count are logged in
+`boomer-worker` deletes all created actors when the run finishes. If you stop
+`run_locust.sh` early, delete the runner pod and any remaining `storage-*`
+actors in atespace `benchmark` (see [Troubleshooting](#troubleshooting)). Each
+completed step and the final `max_actors` count are logged in
 `/tmp/density/logs.txt`. Passing a `gs://...` path also saves
 `StorageDensityMaxActors` in `stats.csv` (in the `Average Content Size` column).
 
 ### Reference results
 
-One `c3-standard-4` worker node with 16 GiB of memory (the NFS mounts and node
-memory columns came from node sampling during the reference run):
+One `c3-standard-4` worker node with 16 GiB of memory. The NFS mounts and node
+memory columns came from node sampling during the reference run. These
+historical reference results were recorded over a local port forward, while
+`run_locust.sh` runs inside the cluster:
 
 | Running actors | First resume P50 / P90 | NFS mounts | Node memory free | Worker node working set |
 |---|---|---|---|---|
@@ -326,8 +338,7 @@ while the new actors resumed. Kubelet evicted the worker pod, which held about
 the mount count nor the mount time was a limit.
 
 The free memory that the kubelet summary API reports stopped falling at about
-3.2 GiB after 600 actors, so the `MIN_FREE_MIB` check never stopped the run.
-The working set column shows the node filling up.
+3.2 GiB after 600 actors. The working set column shows the node filling up.
 
 Environment: Substrate at `94e0a26a` with `7be78c4c` applied, gVisor
 `release-20261102.0`, one worker on one `c3-standard-4` in `us-west1-c` plus two
@@ -436,7 +447,9 @@ benchmarking/storage/scenarios/build.sh /tmp/build-10 10
 
 Step times come from the process start and exit times in the actor and are
 recorded in Locust's output under `/tmp/build`. `boomer-worker` deletes its
-actors at the end and on shutdown.
+actors when the run finishes. If you stop `run_locust.sh` early, delete the
+runner pod and any remaining `storage-*` actors in atespace `benchmark` (see
+[Troubleshooting](#troubleshooting)).
 
 ### Reference results
 
@@ -494,7 +507,9 @@ CHECK_STAT=minimal benchmarking/storage/scenarios/gitrepos.sh /tmp/git-linux-che
 ### Reference results
 
 One run per column. Suspend, resume and `git status` show the P50 of the 3 or
-4 times each ran in that run. The other steps ran once.
+4 times each ran in that run. The other steps ran once. These historical
+reference results were recorded over a local port forward, while `run_locust.sh`
+runs inside the cluster.
 
 | Step | Kubernetes | Kubernetes, `checkStat=minimal` | Linux | Linux, `checkStat=minimal` |
 |---|---|---|---|---|
@@ -524,9 +539,9 @@ Environment: the same cluster, node, worker and volume pool as scenario 3.
   an external volume, which needs the `ExternalVolumes` gate on the server and
   `--preview` on the client.
 - **First resume fails with `concurrency contention ... please retry`**: many
-  first resumes are claiming volumes from the pool at once. Pass
-  `--storage-retry-contention true` to `latency.sh` to retry it. Density counts
-  it as a failure.
+  first resumes are claiming volumes from the pool at once. Run
+  `benchmarking/storage/scenarios/latency.sh /tmp/latency 30 --storage-retry-contention true`
+  to retry it (extra flags come after `repeat`). Density counts it as a failure.
 - **First resume fails with `429` or `no available volumes`**: the volume pool
   is empty. If it never had volumes, your project is not set up for volume
   pools, so ask the Filestore team. Otherwise wait for it to refill or ask for
@@ -550,6 +565,16 @@ Environment: the same cluster, node, worker and volume pool as scenario 3.
 - **A script step fails**: `logs.txt` under the output directory (and
   `failures.csv` when using a `gs://...` path) includes the tail of the
   command's stderr.
+- **Leftover `storage-*` actors after stopping a run early**: if you interrupt
+  `run_locust.sh` and delete the running pod before `boomer-worker` finishes
+  cleanup, list and delete the remaining actors in atespace `benchmark`:
+
+  ```bash
+  kubectl ate get actors -a benchmark
+  kubectl ate get actors -a benchmark -o json \
+    | jq -r '.actors[]?.metadata.name // empty | select(startswith("storage-"))' \
+    | while IFS= read -r actor; do kubectl ate delete actor "${actor}" -a benchmark; done
+  ```
 
 ## Cleanup
 

@@ -18,6 +18,8 @@
 # (see benchmarking/locust/deploy.sh --user-class storage).
 #
 # Usage: run_locust.sh <out_dir|gs://...> <duration> <tag> [locust_flags...]
+# Env: LOCUST_NAMESPACE (default benchmarking), LOCUST_IMAGE (optional image
+#   override).
 
 set -o errexit -o nounset -o pipefail
 
@@ -27,9 +29,46 @@ tag="${3:?usage: run_locust.sh <out_dir|gs://...> <duration> <tag> [locust_flags
 shift 3
 
 ns="${LOCUST_NAMESPACE:-benchmarking}"
-deploy_json="$(kubectl get deployment locust -n "${ns}" -o json 2>/dev/null || true)"
-if [[ -z "${deploy_json}" ]]; then
-  echo "locust deployment not found in namespace ${ns}; deploy with: benchmarking/locust/deploy.sh --deploy --user-class storage" >&2
+pod=""
+pod_created=0
+pod_finished=0
+tmp_log=""
+err_file=""
+
+cleanup() {
+  local rc=$?
+  if [[ -n "${err_file}" ]]; then
+    rm -f "${err_file}"
+  fi
+  if [[ "${pod_created}" -eq 1 ]]; then
+    if [[ "${pod_finished}" -eq 1 ]]; then
+      kubectl delete pod "${pod}" -n "${ns}" --ignore-not-found >/dev/null 2>&1 || true
+    else
+      echo "leaving unfinished runner pod ${pod} in namespace ${ns}" >&2
+      echo "delete it with: kubectl delete pod ${pod} -n ${ns}" >&2
+      echo "deleting a running pod stops boomer-worker before cleanup and may leave storage-* actors in atespace benchmark" >&2
+    fi
+  fi
+  if [[ -n "${tmp_log}" ]]; then
+    if [[ "${rc}" -eq 0 ]]; then
+      rm -f "${tmp_log}"
+    else
+      echo "kept run log at ${tmp_log}" >&2
+    fi
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+err_file="$(mktemp)"
+if ! deploy_json="$(kubectl get deployment locust -n "${ns}" -o json 2>"${err_file}")"; then
+  deploy_err="$(cat "${err_file}")"
+  if [[ "${deploy_err}" == *"NotFound"* ]]; then
+    echo "locust deployment not found in namespace ${ns}; deploy with: benchmarking/locust/deploy.sh --deploy --user-class storage" >&2
+  else
+    echo "failed to get locust deployment in namespace ${ns}: ${deploy_err}" >&2
+  fi
   exit 1
 fi
 
@@ -43,7 +82,6 @@ safe_tag="$(printf '%s' "${tag}" | tr '[:upper:]_' '[:lower:]-' | tr -cd 'a-z0-9
 safe_tag="${safe_tag:0:40}"
 pod="storage-runner-${safe_tag}-$$"
 
-tmp_log=""
 if [[ "${out}" == gs://* ]]; then
   dest="${out}"
   tmp_log="$(mktemp)"
@@ -54,14 +92,6 @@ else
   log_file="${out}/logs.txt"
   : > "${log_file}"
 fi
-
-cleanup() {
-  kubectl delete pod "${pod}" -n "${ns}" --ignore-not-found >/dev/null 2>&1 || true
-  if [[ -n "${tmp_log}" ]]; then
-    rm -f "${tmp_log}"
-  fi
-}
-trap cleanup EXIT
 
 args_json="$(jq -cn \
   --arg duration "${duration}" \
@@ -116,6 +146,7 @@ printf '%s' "${deploy_json}" | jq \
       }]
     }
   }' | kubectl create -f - >/dev/null
+pod_created=1
 
 # Wait up to 120s for the pod to start or exit.
 phase=""
@@ -128,6 +159,10 @@ for i in $(seq 1 61); do
     sleep 2
   fi
 done
+
+if [[ "${phase}" == "Succeeded" || "${phase}" == "Failed" ]]; then
+  pod_finished=1
+fi
 
 if [[ "${phase}" != "Running" && "${phase}" != "Succeeded" && "${phase}" != "Failed" ]]; then
   echo "runner pod ${pod} did not start within 120s (phase=${phase:-unknown})" >&2
@@ -146,19 +181,21 @@ while true; do
   else
     kubectl logs -f -n "${ns}" "${pod}" | tee -a "${log_file}" || log_rc=$?
   fi
+  drop_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   bytes_after="$(wc -c < "${log_file}")"
   got_bytes=0
   if [[ $((bytes_after)) -gt $((bytes_before)) ]]; then
     got_bytes=1
   fi
 
-  if phase="$(kubectl get pod "${pod}" -n "${ns}" -o jsonpath='{.status.phase}' 2>&1)"; then
+  if phase="$(kubectl get pod "${pod}" -n "${ns}" -o jsonpath='{.status.phase}' 2>"${err_file}")"; then
     missing=0
   else
-    pod_err="${phase}"
+    pod_err="$(cat "${err_file}")"
     phase=""
     if [[ "${pod_err}" == *"NotFound"* ]]; then
       echo "runner pod ${pod} disappeared: ${pod_err}" >&2
+      pod_created=0
       break
     fi
     missing=$((missing + 1))
@@ -169,6 +206,7 @@ while true; do
   fi
 
   if [[ "${phase}" == "Succeeded" || "${phase}" == "Failed" ]]; then
+    pod_finished=1
     if [[ "${log_rc}" -ne 0 ]]; then
       if [[ "${got_bytes}" -eq 1 ]]; then
         kubectl logs --since=60s -n "${ns}" "${pod}" | tee -a "${log_file}" || true
@@ -182,7 +220,7 @@ while true; do
   fi
 
   if [[ "${log_rc}" -eq 0 || "${got_bytes}" -eq 1 ]]; then
-    since_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    since_time="${drop_time}"
   fi
   sleep 2
 done

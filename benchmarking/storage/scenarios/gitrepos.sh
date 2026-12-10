@@ -18,15 +18,16 @@
 # commits 10 files and runs git grep, with a suspend and resume between steps
 # via Locust / boomer-worker.
 #
-# Usage: gitrepos.sh <out_dir> <kubernetes|linux>
+# Usage: gitrepos.sh <out_dir|gs://...> <kubernetes|linux> [locust_flags...]
 # Env: CHECK_STAT (default default; set minimal for core.checkStat=minimal),
 #   TEMPLATE (default coding-git), CHECKOUT_WORKERS (default 20),
 #   IDLE (default 30), DURATION (default 6h).
 
 set -o errexit -o nounset -o pipefail
 
-out="${1:?usage: gitrepos.sh <out_dir> <kubernetes|linux>}"
-repo="${2:?usage: gitrepos.sh <out_dir> <kubernetes|linux>}"
+out="${1:?usage: gitrepos.sh <out_dir|gs://...> <kubernetes|linux> [locust_flags...]}"
+repo="${2:?usage: gitrepos.sh <out_dir|gs://...> <kubernetes|linux> [locust_flags...]}"
+shift 2
 S="$(cd "$(dirname "$0")" && pwd)"
 mirror=git-mirror.benchmarking.svc.cluster.local
 
@@ -58,4 +59,5 @@ esac
   --storage-idle "${IDLE:-30}" \
   --storage-allow-http "${mirror}:80" \
   --storage-retry-contention true \
-  --storage-env "${env_csv}"
+  --storage-env "${env_csv}" \
+  ${1+"$@"}

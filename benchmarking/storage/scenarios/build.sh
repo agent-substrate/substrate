@@ -17,14 +17,15 @@
 # git mirror, building it, editing 10 files and building again, with a suspend
 # and resume between steps via Locust / boomer-worker.
 #
-# Usage: build.sh <out_dir> [actors]
+# Usage: build.sh <out_dir|gs://...> [actors] [locust_flags...]
 # Env: TEMPLATE (default coding-build), CHECKOUT_WORKERS (default 20),
 #   JOBS (default 3), IDLE (default 60), DURATION (default 6h).
 
 set -o errexit -o nounset -o pipefail
 
-out="${1:?usage: build.sh <out_dir> [actors]}"
+out="${1:?usage: build.sh <out_dir|gs://...> [actors] [locust_flags...]}"
 actors="${2:-1}"
+shift $(( $# >= 2 ? 2 : $# ))
 S="$(cd "$(dirname "$0")" && pwd)"
 mirror=git-mirror.benchmarking.svc.cluster.local
 env_csv="MIRROR=http://${mirror},JOBS=${JOBS:-3},GIT_CONFIG_COUNT=1,GIT_CONFIG_KEY_0=checkout.workers,GIT_CONFIG_VALUE_0=${CHECKOUT_WORKERS:-20}"
@@ -37,4 +38,5 @@ env_csv="MIRROR=http://${mirror},JOBS=${JOBS:-3},GIT_CONFIG_COUNT=1,GIT_CONFIG_K
   --storage-idle "${IDLE:-60}" \
   --storage-allow-http "${mirror}:80" \
   --storage-retry-contention true \
-  --storage-env "${env_csv}"
+  --storage-env "${env_csv}" \
+  ${1+"$@"}

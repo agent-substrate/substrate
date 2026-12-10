@@ -32,5 +32,6 @@ S="$(cd "$(dirname "$0")" && pwd)"
   --storage-density-start "${START:-40}" \
   --storage-density-step "${STEP:-20}" \
   --storage-density-max "${max}" \
+  --storage-create-concurrency 0 \
   --storage-template "${TEMPLATE:-glutton-storage}" \
   ${1+"$@"}

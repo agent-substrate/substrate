@@ -18,7 +18,7 @@ metadata:
   name: csi-filestore
 driverName: filestore.csi.storage.gke.io
 controllerEndpoint:
-  host: csi-filestore-controller.gcp-filestore-csi-driver.svc
+  host: csi-filestore-controller.gcp-filestore-csi-driver.svc.cluster.local
   port: 10000
 tls:
   serverName: csi-filestore-controller.gcp-filestore-csi-driver.svc

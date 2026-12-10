@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Reference copy compiled into internal/benchmarking/boomer/storage/script.go.
+# Mirrors internal/benchmarking/boomer/storage/scripts/gitrepos.steps.
 #
 # Scenario 4: common git commands on a real repository. boomer-worker
 # (--storage-mode script) runs each line in the actor with sh -c. gitrepos.sh

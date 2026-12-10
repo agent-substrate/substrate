@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Reference copy compiled into internal/benchmarking/boomer/storage/script.go.
+# Mirrors internal/benchmarking/boomer/storage/scripts/build.steps.
 #
 # Scenario 3: a coding agent builds the Linux kernel. boomer-worker
 # (--storage-mode script) runs each line in the actor with sh -c. build.sh sets
