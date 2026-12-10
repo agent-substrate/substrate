@@ -75,7 +75,10 @@ func (envoyAtenetDataplane) NewParkingObserver(ctx context.Context) (ParkingObse
 }
 
 func (envoyAtenetDataplane) IsRetryableParkingBudgetExhaustion(status int, body string) bool {
-	return status == http.StatusServiceUnavailable && strings.Contains(body, "no worker has room for the actor")
+	return status == http.StatusServiceUnavailable &&
+		(strings.Contains(body, "no worker has room for the actor") ||
+			strings.Contains(body, "another operation is in progress for this actor") ||
+			strings.Contains(body, "concurrent update conflict, please retry"))
 }
 
 func (envoyAtenetDataplane) ParkingBudgetStatus() int { return http.StatusServiceUnavailable }
