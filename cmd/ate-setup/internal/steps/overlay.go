@@ -395,17 +395,12 @@ func patchAtenetEgressPEPCacheTTL(raw []byte, ttl time.Duration) ([]byte, error)
 	if ttl == config.DefaultEgressPEPCacheTTL {
 		return raw, nil
 	}
-	const defaultLine = `value: '{"cache_enabled":true,"cache_ttl":"5s"}'`
+	const defaultLine = `value: '{"cache_ttl":"5s"}'`
 	marker := []byte(defaultLine)
 	if count := bytes.Count(raw, marker); count != 1 {
 		return nil, fmt.Errorf("expected 1 egress PEP filter_config marker, found %d", count)
 	}
-	var replacement string
-	if ttl == 0 {
-		replacement = `value: '{"cache_enabled":false,"cache_ttl":"0s"}'`
-	} else {
-		replacement = fmt.Sprintf(`value: '{"cache_enabled":true,"cache_ttl":"%ds"}'`, int64(ttl/time.Second))
-	}
+	replacement := fmt.Sprintf(`value: '{"cache_ttl":"%ds"}'`, int64(ttl/time.Second))
 	return bytes.Replace(raw, marker, []byte(replacement), 1), nil
 }
 

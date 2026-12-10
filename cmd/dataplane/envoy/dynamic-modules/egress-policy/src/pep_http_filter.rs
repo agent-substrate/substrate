@@ -197,7 +197,7 @@ impl<EHF: EnvoyHttpFilter> HttpFilter<EHF> for EgressPolicyPepFilter {
       "egress policy pep: on_request_headers end_of_stream={}",
       end_of_stream
     );
-    if !self.config.cache_enabled {
+    if !self.config.is_cache_enabled() {
       return envoy_dynamic_module_type_on_http_filter_request_headers_status::Continue;
     }
     match self.get_policy(envoy_filter) {
@@ -660,7 +660,7 @@ mod tests {
   fn test_on_request_headers_cache_disabled_skips_lookup_and_counters() {
     clear_store();
     let mut filter = test_filter();
-    filter.config.cache_enabled = false;
+    filter.config.cache_ttl = Duration::ZERO;
     let mut mock_filter = MockEnvoyHttpFilter::new();
     mock_filter.expect_get_filter_state_bytes().times(0);
     mock_filter.expect_increment_counter().times(0);
@@ -808,11 +808,18 @@ mod tests {
     // Seed an already-expired entry to confirm cache_miss fires on expiry too.
     let policy = Rc::new(EgressPolicy::from_rules(Vec::new()));
     let mut ttl_filter = test_filter();
-    ttl_filter.config.cache_ttl = Duration::ZERO;
+    let (expired_at, ttl) = match Instant::now().checked_sub(Duration::from_secs(10)) {
+      Some(past) => (past, Duration::from_secs(5)),
+      None => (
+        Instant::now().checked_sub(Duration::from_millis(2)).unwrap(),
+        Duration::from_millis(1),
+      ),
+    };
+    ttl_filter.config.cache_ttl = ttl;
     {
       let mut store = GlobalEgressPolicyStore::get_local_store();
       let (canon, _) = store.intern(policy).unwrap();
-      store.upsert_actor(actor.to_string(), canon, Instant::now(), DEFAULT_MAX_CACHED_ACTORS);
+      store.upsert_actor(actor.to_string(), canon, expired_at, DEFAULT_MAX_CACHED_ACTORS);
     }
     let mut expired_mock = MockEnvoyHttpFilter::new();
     expired_mock

@@ -1663,9 +1663,9 @@ func TestPatchAtenetEgressPEPCacheTTL(t *testing.T) {
 		ttl       time.Duration
 		wantValue string
 	}{
-		{name: "default 5s", ttl: config.DefaultEgressPEPCacheTTL, wantValue: `{"cache_enabled":true,"cache_ttl":"5s"}`},
-		{name: "zero disables cache", ttl: 0, wantValue: `{"cache_enabled":false,"cache_ttl":"0s"}`},
-		{name: "custom 15s", ttl: 15 * time.Second, wantValue: `{"cache_enabled":true,"cache_ttl":"15s"}`},
+		{name: "default 5s", ttl: config.DefaultEgressPEPCacheTTL, wantValue: `{"cache_ttl":"5s"}`},
+		{name: "zero disables cache", ttl: 0, wantValue: `{"cache_ttl":"0s"}`},
+		{name: "custom 15s", ttl: 15 * time.Second, wantValue: `{"cache_ttl":"15s"}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			patched, err := patchAtenetEgressPEPCacheTTL(base, tc.ttl)

@@ -587,7 +587,7 @@ data:
                   filter_name: envoy_substrate_egress_pep
                   filter_config:
                     "@type": type.googleapis.com/google.protobuf.StringValue
-                    value: '{"cache_enabled":true,"cache_ttl":"5s"}'
+                    value: '{"cache_ttl":"5s"}'
               # Requests not handled locally by envoy_substrate_egress_pep
               # (stale policy, rules with effects, upgrades, or Host != SNI)
               # are authorized against the actor's EgressPolicy by the sidecar;

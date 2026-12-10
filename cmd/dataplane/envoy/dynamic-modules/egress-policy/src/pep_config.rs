@@ -23,9 +23,6 @@ use serde::{de, Deserialize, Deserializer};
 
 use crate::EgressPolicyPepFilter;
 
-/// Default value for `cache_enabled`.
-pub const DEFAULT_CACHE_ENABLED: bool = true;
-
 /// Default value for `cache_ttl` (5 seconds).
 pub const DEFAULT_CACHE_TTL: Duration = Duration::from_secs(5);
 
@@ -48,7 +45,6 @@ pub const HAS_EFFECTS_COUNTER_NAME: &str = "ate_egress.has_effects";
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(default)]
 pub struct Config {
-  pub cache_enabled: bool,
   #[serde(deserialize_with = "deserialize_duration")]
   pub cache_ttl: Duration,
 }
@@ -56,13 +52,17 @@ pub struct Config {
 impl Default for Config {
   fn default() -> Self {
     Self {
-      cache_enabled: DEFAULT_CACHE_ENABLED,
       cache_ttl: DEFAULT_CACHE_TTL,
     }
   }
 }
 
 impl Config {
+  /// Returns whether local egress policy caching is enabled (`cache_ttl > 0`).
+  pub fn is_cache_enabled(&self) -> bool {
+    !self.cache_ttl.is_zero()
+  }
+
   /// Parses filter configuration from raw config bytes, returning defaults when
   /// the configuration slice is empty.
   pub fn from_config(config: &[u8]) -> Result<Self, serde_json::Error> {
@@ -176,22 +176,30 @@ mod tests {
   #[test]
   fn test_filter_config_defaults() {
     let cfg = Config::from_config(b"").unwrap();
-    assert!(cfg.cache_enabled);
+    assert!(cfg.is_cache_enabled());
     assert_eq!(cfg.cache_ttl, Duration::from_secs(5));
 
     let empty_obj = Config::from_config(b"{}").unwrap();
-    assert!(empty_obj.cache_enabled);
+    assert!(empty_obj.is_cache_enabled());
     assert_eq!(empty_obj.cache_ttl, Duration::from_secs(5));
   }
 
   #[test]
   fn test_filter_config_custom_values() {
-    let cfg = Config::from_config(br#"{"cache_enabled":false,"cache_ttl":"10s"}"#).unwrap();
-    assert!(!cfg.cache_enabled);
+    let disabled_cfg = Config::from_config(br#"{"cache_ttl":"0s"}"#).unwrap();
+    assert!(!disabled_cfg.is_cache_enabled());
+    assert_eq!(disabled_cfg.cache_ttl, Duration::ZERO);
+
+    let zero_secs_cfg = Config::from_config(br#"{"cache_ttl":0}"#).unwrap();
+    assert!(!zero_secs_cfg.is_cache_enabled());
+    assert_eq!(zero_secs_cfg.cache_ttl, Duration::ZERO);
+
+    let cfg = Config::from_config(br#"{"cache_ttl":"10s"}"#).unwrap();
+    assert!(cfg.is_cache_enabled());
     assert_eq!(cfg.cache_ttl, Duration::from_secs(10));
 
     let secs_cfg = Config::from_config(br#"{"cache_ttl":15}"#).unwrap();
-    assert!(secs_cfg.cache_enabled);
+    assert!(secs_cfg.is_cache_enabled());
     assert_eq!(secs_cfg.cache_ttl, Duration::from_secs(15));
   }
 
