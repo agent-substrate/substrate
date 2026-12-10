@@ -211,6 +211,61 @@ func TestSandboxConfigValidation(t *testing.T) {
 		wantErr: true,
 		errMsg:  "sha256",
 	}, {
+		name: "asset valid archivePath",
+		sc: sandboxConfig("ok-archive-path", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.URL = "https://example.com/kata-static.tar.zst"
+			a.ArchivePath = ptr.To("opt/kata/libexec/virtiofsd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: false,
+	}, {
+		name: "asset archivePath leading slash",
+		sc: sandboxConfig("bad-archive-abs", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.ArchivePath = ptr.To("/opt/kata/libexec/virtiofsd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "archivePath",
+	}, {
+		name: "asset archivePath dotdot",
+		sc: sandboxConfig("bad-archive-dotdot", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.ArchivePath = ptr.To("opt/../etc/passwd")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "archivePath",
+	}, {
+		name: "asset archivePath trailing slash",
+		sc: sandboxConfig("bad-archive-trailing", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.ArchivePath = ptr.To("opt/kata/")
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "archivePath",
+	}, {
+		name: "asset archivePath backslash",
+		sc: sandboxConfig("bad-archive-backslash", SandboxClassMicroVM, map[string]map[string]AssetFile{"amd64": func() map[string]AssetFile {
+			m := microVMAssets()
+			a := m["virtiofsd"]
+			a.ArchivePath = ptr.To(`opt\kata\virtiofsd`)
+			m["virtiofsd"] = a
+			return m
+		}()}),
+		wantErr: true,
+		errMsg:  "archivePath",
+	}, {
 		name:    "valid gvisor with two versions",
 		sc:      withVersions(sandboxConfig("ok-two-versions", SandboxClassGvisor, gvisorAssets()), sandboxVersion("v2", gvisorAssets())),
 		wantErr: false,
@@ -352,14 +407,13 @@ func TestShippedSandboxConfigManifests(t *testing.T) {
 
 	for _, path := range []string{
 		"../../../../../manifests/ate-install/sandboxconfig-gvisor.yaml",
-		"../../../../../manifests/ate-install/sandboxconfig-microvm.yaml.tmpl",
+		"../../../../../manifests/ate-install/sandboxconfig-microvm.yaml",
 	} {
 		t.Run(path, func(t *testing.T) {
 			raw, err := os.ReadFile(path)
 			if err != nil {
 				t.Fatalf("read manifest: %v", err)
 			}
-			raw = []byte(strings.NewReplacer("${BUCKET_SCHEME}", "s3", "${BUCKET_NAME}", "test-bucket", "${ASSET_BUCKET_NAME}", "test-bucket").Replace(string(raw)))
 			sc := &SandboxConfig{}
 			if err := yaml.UnmarshalStrict(raw, sc); err != nil {
 				t.Fatalf("decode manifest: %v", err)
