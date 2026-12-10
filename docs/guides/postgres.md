@@ -17,25 +17,22 @@ External databases are never provisioned by `ateapi` or `ate-setup`. Their opera
 
 ## Bundled database authentication
 
-The API server connects without a password using two Kubernetes projected Pod
-Certificates from `postgres.podcert.ate.dev/identity`. This signer only issues
-client certificates to pods using the `ate-api-server` service account in the
-namespace configured by the controller's `--postgres-client-namespace` flag
-(default: `ate-system`). Set this flag to the API server's namespace when
-relocating an installation; the certificate controller runs in a separate
-namespace. Each projection sets `userAnnotations.postgres.podcert.ate.dev/username`
-to either `substrate_owner_user` or `substrate_readwrite_user`; the signer rejects
-missing annotations, unknown keys, and every other username. It sets the
-certificate Common Name (CN) to that authorized login. Each connection pool
-presents its own certificate.
+The API server connects without a password using two Kubernetes projected Pod Certificates from `postgres.podcert.ate.dev/identity`. The signer issues client certificates for `substrate_owner_user` and `substrate_readwrite_user` only to pods that use one service account in one namespace:
 
-The namespace and service account are the authorization boundary. Kubernetes
-validates those identity fields in each PodCertificateRequest; the username
-annotation only selects between the two logins authorized for that identity.
-Anyone allowed to create pods using `ate-api-server` in that namespace can
-request either login, so operators must restrict that capability to trusted control-plane
-administrators. Both credentials are available to the API-server process;
-separate logins do not isolate the owner role from a compromised API server.
+- `--postgres-client-namespace` sets the namespace (default: `ate-system`). Set it to the API server's namespace when you relocate an installation. The certificate controller runs in a separate namespace.
+- `--postgres-client-service-account` sets the service account (default: `ate-api-server`). Set it when the API server runs under a different service account name.
+
+Each projection sets `userAnnotations.postgres.podcert.ate.dev/username` to either `substrate_owner_user` or `substrate_readwrite_user`. The signer rejects missing annotations, unknown keys, and every username that the requesting identity is not authorized for. It sets the certificate Common Name (CN) to that authorized login. Each connection pool presents its own certificate.
+
+The namespace and service account are the authorization boundary. Kubernetes validates those identity fields in each PodCertificateRequest; the username annotation only selects between the logins authorized for that identity. Anyone allowed to create pods using the configured service account in that namespace can request either login, so operators must restrict that capability to trusted control-plane administrators. Both credentials are available to the API-server process; separate logins do not isolate the owner role from a compromised API server.
+
+### Additional clients
+
+Other workloads can share the bundled database with their own logins. Each `--postgres-client` flag lets one service account request certificates for a fixed set of logins, in the form `namespace/service-account=username[,username]`. Repeat the flag for more clients. For example, `--postgres-client=app/controller=app_owner,app_rw` lets pods that use the `controller` service account in the `app` namespace request certificates for `app_owner` and `app_rw`.
+
+- The controller refuses to start when a client names `postgres`, `substrate_owner_user` or `substrate_readwrite_user`. Only the service account in `--postgres-client-service-account` gets Substrate's logins.
+- The signer only issues the certificate. Create each login and its database in PostgreSQL yourself, and grant it only what the workload needs. Also add a `hostssl <database> <login> all cert` rule to the server's `pg_hba.conf`: the bundled `pg_hba.conf` accepts certificates only for Substrate's logins on the `atepg` database.
+- As for the API server, anyone allowed to create pods that use the client's service account in its namespace can request its logins.
 
 The bundled PostgreSQL server trusts only this signer's dedicated CA for client
 certificates. Its `hostssl ... cert` rule requires the certificate CN to match
