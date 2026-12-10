@@ -118,6 +118,8 @@ var (
 
 	otlpRelaySocket = pflag.String("otlp-relay-socket", nodepath.AteletOTLPSocketPath(),
 		"Unix socket of atelet's OTLP relay to export telemetry through, keeping it off the pod network. Empty, or absent at startup, exports directly to OTEL_EXPORTER_OTLP_ENDPOINT instead.")
+	enableCoreTagsFlag = pflag.Bool("enable-core-tags", true,
+		"Enable Linux core scheduling tags (runsc --enable-core-tags) when supported by the host kernel. Disable only on single-tenant clusters where cross-sandbox SMT isolation is not required.")
 )
 
 // minUsageSampleInterval is the floor of --usage-sample-interval, the same as
@@ -287,6 +289,10 @@ func do(ctx context.Context) error {
 		return err
 	}
 	ateworkerService := NewService(tunnel, actorLogger, *maxActors, flags, bootID, families)
+	if !*enableCoreTagsFlag {
+		ateworkerService.enableCoreTags = false
+		slog.WarnContext(ctx, "Linux core scheduling tags disabled via --enable-core-tags=false; sandboxes may share SMT sibling hyperthreads")
+	}
 	ateworkerService.throttleMemory = cgroup.PSIEnabled(defaultCgroupRoot)
 	if !ateworkerService.throttleMemory {
 		slog.WarnContext(ctx, "Kernel has no cgroup memory pressure (PSI), so sandboxes keep memory.max and an OOM kill in one can restart the worker")

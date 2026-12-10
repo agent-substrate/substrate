@@ -62,7 +62,7 @@ func (r *runsc) buildArgs(command, containerName string, extraArgs ...string) []
 	args := make([]string, 0,
 		len(globalFlags)+1+2+1+len(subcommandFlags)+len(extraArgs)+1)
 	args = append(args, globalFlags...)
-	if r.enableCoreTags {
+	if r.enableCoreTags && !hasCoreTagsFlag(globalFlags) {
 		args = append(args, "--enable-core-tags")
 	}
 	args = append(args, "-root", runscStateDir(r.actorDirs))
@@ -73,6 +73,20 @@ func (r *runsc) buildArgs(command, containerName string, extraArgs ...string) []
 		args = append(args, containerName)
 	}
 	return args
+}
+
+// hasCoreTagsFlag reports whether globalFlags explicitly configures runsc's
+// enable-core-tags flag (in either single-dash or double-dash form), so an
+// operator override such as --enable-core-tags=false in the flags file is not
+// clobbered by the auto-detected default.
+func hasCoreTagsFlag(globalFlags []string) bool {
+	for _, f := range globalFlags {
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-")
+		if trimmed == "enable-core-tags" || strings.HasPrefix(trimmed, "enable-core-tags=") {
+			return true
+		}
+	}
+	return false
 }
 
 // command returns a command object that executes runsc with args.

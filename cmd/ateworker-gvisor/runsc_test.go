@@ -257,6 +257,36 @@ func TestBuildArgsEnableCoreTags(t *testing.T) {
 	}
 }
 
+func TestBuildArgsCoreTagsOverrideInGlobalFlags(t *testing.T) {
+	for _, override := range []string{"--enable-core-tags=false", "-enable-core-tags=false", "--enable-core-tags"} {
+		t.Run(override, func(t *testing.T) {
+			r := &runsc{
+				path:      "/usr/bin/runsc",
+				actorUID:  "test-actor-123",
+				actorDirs: testActorDirs,
+				flags: &flagStore{
+					cfg: &flagConfig{
+						GlobalFlags: []string{"-global1", override},
+					},
+				},
+				enableCoreTags: true,
+			}
+
+			got := r.buildArgs("wait", "my-container")
+			want := []string{
+				"-global1",
+				override,
+				"-root", "/node/actors/test-actor-123/runsc-state",
+				"wait",
+				"my-container",
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("buildArgs(\"wait\", \"my-container\") = %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestCheckpointArgs(t *testing.T) {
 	r := &runsc{
 		path:      "/usr/bin/runsc",
