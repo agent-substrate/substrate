@@ -33,6 +33,7 @@ import (
 	"time"
 
 	envoy_type "github.com/envoyproxy/go-control-plane/envoy/type/v3"
+	"go.opentelemetry.io/otel/metric/noop"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -42,6 +43,16 @@ import (
 	"go.ate.dev/substrate/cmd/atenet/internal/router/egress/actorjwt"
 	"go.ate.dev/substrate/cmd/atenet/internal/router/extproc"
 )
+
+// mustCertHandler builds a Handler with a no-op meter, since these tests
+// assert on certificates and JWTs, not on metrics.
+func mustCertHandler(apiClient ateapi.ControlClient, providers map[string]credprovider.CredentialProviderClient, actorJWTs *actorjwt.Minter, clientCerts *ClientCertificates) *Handler {
+	h, err := New(apiClient, nil, 0, providers, actorJWTs, nil, clientCerts, noop.Meter{})
+	if err != nil {
+		panic(err)
+	}
+	return h
+}
 
 // certMockClient signs MintActorCertificate CSRs off ca for an hour, backdated
 // by actorCertSkew as ateapi does. certErr, when set, is returned instead.
@@ -165,7 +176,7 @@ func served(t *testing.T, certs *ClientCertificates, name string) *x509.Certific
 func TestActorClientCertificate(t *testing.T) {
 	client := newCertMockClient(t, clientCertPolicy(actorCertSource(), actorJWTHeader("authorization")))
 	certs := NewClientCertificates(client)
-	h := New(client, nil, 0, nil, actorjwt.New(client), nil, certs)
+	h := mustCertHandler(client, nil, actorjwt.New(client), certs)
 
 	res, err := h.HandleRequestHeaders(context.Background(),
 		withAuthorization(innerMetadata(extproc.EgressTLSMITMFilterChainName, "GET", "api.example.com", nil)))
@@ -211,7 +222,7 @@ const recreatedUID = "6ba7b810-9dad-11d1-80b4-00c04fd430c8"
 // certificate of its own. Each mint carries the UID of the request's tunnel.
 func TestActorClientCertificatePerActorUID(t *testing.T) {
 	client := newCertMockClient(t, clientCertPolicy(actorCertSource()))
-	h := New(client, nil, 0, nil, actorjwt.New(client), nil, NewClientCertificates(client))
+	h := mustCertHandler(client, nil, actorjwt.New(client), NewClientCertificates(client))
 	request := func(uid string) string {
 		t.Helper()
 		res, err := h.HandleRequestHeaders(context.Background(),
@@ -244,7 +255,7 @@ func TestActorClientCertificateMintsPerActorUID(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := newCertMockClient(t, clientCertPolicy(actorCertSource()))
 		client.gate = make(chan struct{})
-		h := New(client, nil, 0, nil, actorjwt.New(client), nil, NewClientCertificates(client))
+		h := mustCertHandler(client, nil, actorjwt.New(client), NewClientCertificates(client))
 		uids := []string{testEgressActorUID, recreatedUID}
 		names := make([]string, len(uids))
 		var wg sync.WaitGroup
@@ -278,7 +289,7 @@ func TestActorClientCertificateRenewsUnderANewName(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := newCertMockClient(t, clientCertPolicy(actorCertSource()))
 		certs := NewClientCertificates(client)
-		h := New(client, nil, 0, nil, actorjwt.New(client), nil, certs)
+		h := mustCertHandler(client, nil, actorjwt.New(client), certs)
 		request := func() string {
 			t.Helper()
 			res, err := h.HandleRequestHeaders(context.Background(),
@@ -348,7 +359,7 @@ func TestCredentialClientCertificate(t *testing.T) {
 	provider := &fakeProvider{resp: &credprovider.FetchSecretResponse{OpaqueBytes: bundle}}
 	client := newCertMockClient(t, clientCertPolicy(credentialCertSource(uri)))
 	certs := NewClientCertificates(client)
-	h := New(client, nil, 0, map[string]credprovider.CredentialProviderClient{injectionProviderName: provider}, actorjwt.New(client), nil, certs)
+	h := mustCertHandler(client, map[string]credprovider.CredentialProviderClient{injectionProviderName: provider}, actorjwt.New(client), certs)
 
 	var names []string
 	for range 2 {
@@ -416,7 +427,7 @@ func TestClientCertificateDenials(t *testing.T) {
 				certs = NewClientCertificates(client)
 			}
 			provider := &fakeProvider{resp: &credprovider.FetchSecretResponse{OpaqueBytes: tc.bundle}}
-			h := New(client, nil, 0, map[string]credprovider.CredentialProviderClient{injectionProviderName: provider}, actorjwt.New(client), nil, certs)
+			h := mustCertHandler(client, map[string]credprovider.CredentialProviderClient{injectionProviderName: provider}, actorjwt.New(client), certs)
 			var attrs map[string]string
 			if tc.noUID {
 				attrs = map[string]string{extproc.ActorUIDFilterStateAttribute: ""}
@@ -437,7 +448,7 @@ func TestActorClientCertificateMintOutlastsTheRequest(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		client := newCertMockClient(t, clientCertPolicy(actorCertSource()))
 		client.block = true
-		h := New(client, nil, 0, nil, actorjwt.New(client), nil, NewClientCertificates(client))
+		h := mustCertHandler(client, nil, actorjwt.New(client), NewClientCertificates(client))
 		_, err := h.HandleRequestHeaders(context.Background(),
 			innerMetadata(extproc.EgressTLSMITMFilterChainName, "GET", "api.example.com", nil))
 		wantStatus(t, err, envoy_type.StatusCode_ServiceUnavailable)
