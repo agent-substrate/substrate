@@ -70,7 +70,7 @@ files row by row.
 | Software | `trial_summary` | `kubernetes_version`, `os_image`, `kernel_version`, `container_runtime_version`, `node_architecture`, `worker_image` |
 | microVM | `trial_summary` | `metadata_kata_version`, `metadata_cloud_hypervisor_version`, `microvm_assets` |
 | Baseline | `trial_summary` | `metadata_baseline_version`, `metadata_workload`, and the commit in `tag` |
-| Golden snapshot | `golden_snapshot` | `warmup_s`, `golden_snapshot_s` |
+| Golden snapshot | `golden_snapshot` | `template`, `warmup_s`, `golden_snapshot_s` |
 | Cold start | `actor_ColdStart` | glutton: `CreateActor` plus the first `ResumeActor`. sweperf: `CreateActor` until the sandbox answers |
 | First suspend | `grpc_SuspendActorFirstSuspend` | |
 | First resume from the actor's own snapshot | `grpc_ResumeActorAfterFirstSuspend` | |
@@ -87,6 +87,15 @@ Locust rows hold latencies in milliseconds, with `median_response_time`,
 client wall clock for each RPC. sweperf records the server's elapsed time from
 the response trailer, and the client wall clock in a `<name>_rtt` row, so
 compare a Python row with a Go or Node.js row through its `_rtt` row.
+
+There is one `golden_snapshot` row per template in benchmark-workloads: read
+the `glutton`, `glutton-node` or `sweperf-astropy-7336` row. The Go test
+installs deploy.sh's default templates, whose goldens build together on the
+one worker, so its `golden_snapshot_s` is not comparable with the others.
+
+A glutton actor lives for the whole run, so each Go and Node.js run records
+one `ColdStart`, first suspend and first resume sample. Repeat the run to
+compare them. sweperf starts a new actor every 4 cycles and records several.
 
 `warmup_s` runs to the end of the golden actor's warmup. A template without a
 wakeup probe, such as sweperf's, waits a fixed 20s there. `golden_snapshot_s`

@@ -609,20 +609,20 @@ type sweperfUser struct {
 	// awake is set while the actor is still running from pollLiveness; the
 	// next resume is then a no-op and its success samples are not recorded.
 	awake bool
+	// firstSuspended is set by cycle 1's successful suspend and cleared by
+	// the next successful resume. Resumes while it is set get a row of their
+	// own.
+	firstSuspended bool
 	// Container compute and per-cycle wall clock so far, and whether any cycle failed.
 	loopCEL    time.Duration
 	loopWall   time.Duration
 	loopFailed bool
 	// Facts for the task record (logTaskRecord).
-	userID     int64         // boomer goroutine ID, unique per boomer process
-	taskStart  time.Time     // when startUser began
-	startupDur time.Duration // CreateActor until the sandbox answered /status
-	// firstSuspended is set by cycle 1's successful suspend and cleared by
-	// the next successful resume. Resumes while it is set get a row of their
-	// own.
-	firstSuspended bool
-	loopThink      time.Duration // think time between this task's cycles
-	loopRetries    int           // failed resumes, each of which retries its cycle
+	userID      int64         // boomer goroutine ID, unique per boomer process
+	taskStart   time.Time     // when startUser began
+	startupDur  time.Duration // CreateActor until the sandbox answered /status
+	loopThink   time.Duration // think time between this task's cycles
+	loopRetries int           // failed resumes, each of which retries its cycle
 	// capacityRetries counts ResumeActor attempts refused for capacity and
 	// retried within the budget.
 	capacityRetries int
