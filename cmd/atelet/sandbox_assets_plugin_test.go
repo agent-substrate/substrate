@@ -452,7 +452,7 @@ func TestFetchAssetAnonymousFallback(t *testing.T) {
 			f.assertNotCached()
 		})
 
-		for _, u := range []string{"s3://" + object, "https://storage.example/" + object} {
+		for _, u := range []string{"s3://" + object, "az://storage.example/" + object, "https://user:pass@storage.example/" + object} {
 			t.Run(code.String()+" "+u+" does not fall back", func(t *testing.T) {
 				f := newAssetHerderFixture(t, "s3")
 				f.anon.objects[object] = content

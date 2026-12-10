@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -728,10 +729,12 @@ type Atelet struct {
 	runtimes *runtimeIndex
 	// anonGCSClient reads gs:// assets the plugin cannot serve, without credentials.
 	anonGCSClient objectstorage.ObjectStorage
+	// httpClient reads http:// and https:// assets the plugin cannot serve, without credentials.
+	httpClient *http.Client
 	// objectStorePlugin moves external snapshot files between the node and storage.
 	objectStorePlugin objectstore.NodeProviderClient
-	// assetPlugin fetches every sandbox asset first; anonGCSClient reads a gs://
-	// asset it cannot serve.
+	// assetPlugin fetches every sandbox asset first; anonGCSClient and
+	// httpClient read public assets it cannot serve.
 	assetPlugin objectstore.AssetProviderClient
 	// pluginSocket is the object-store plugin's socket, for error messages.
 	pluginSocket string
@@ -804,6 +807,7 @@ func NewService(
 		snapshotCache:      snapshotCache,
 		runtimes:           runtimes,
 		anonGCSClient:      anonGCSClient,
+		httpClient:         newAssetHTTPClient(),
 		objectStorePlugin:  objectStorePlugin,
 		assetPlugin:        assetPlugin,
 		pluginSocket:       pluginSocket,
