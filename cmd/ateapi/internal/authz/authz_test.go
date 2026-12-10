@@ -75,7 +75,7 @@ func startPostgres(t *testing.T) *pgxpool.Pool {
 	}
 
 	pgContainer, err := postgres.Run(ctx,
-		"postgres:18-alpine",
+		"mirror.gcr.io/library/postgres:18-alpine@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15",
 		postgres.WithDatabase("testdb"),
 		postgres.WithUsername("postgres"),
 		postgres.WithPassword("postgres"),
