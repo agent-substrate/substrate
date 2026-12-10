@@ -15,8 +15,9 @@
 """The glutton_node workload: the glutton-node ActorTemplate, the Node.js
 counterpart of glutton.
 
-install builds benchmarking/workloads/glutton-node, pushes it to
-KO_DOCKER_REPO tagged by a hash of its sources, and creates the template
+install builds benchmarking/workloads/glutton-node for the architecture of a
+worker pod's node, pushes it to KO_DOCKER_REPO tagged by a hash of its
+sources and that architecture, and creates the template
 from manifests/glutton-node-template.yaml.tmpl with the pushed digest,
 because ActorTemplate images must be pinned by digest. Config:
 
@@ -62,7 +63,10 @@ def validate(config: dict[str, Any]) -> None:
 def install(config: dict[str, Any]) -> None:
     validate(config)
     repo = f"{os.environ['KO_DOCKER_REPO']}/{TEMPLATE}"
-    tag = build_and_push(f"{repo}:{source_hash()}", str(SOURCE_DIR / "Dockerfile"))
+    arch = worker_arch()
+    tag = build_and_push(
+        f"{repo}:{source_hash()}-{arch}", str(SOURCE_DIR / "Dockerfile"), platform=f"linux/{arch}"
+    )
     image = pushed_digest(repo, tag)
     mem = memory_bytes(config.get("actorMemory", DEFAULT_ACTOR_MEMORY))
     manifest = Template(MANIFEST.read_text()).substitute(
@@ -80,6 +84,19 @@ def uninstall(config: dict[str, Any]) -> None:
 
 def sweep() -> None:
     actortemplates.delete([TEMPLATE])
+
+
+def worker_arch() -> str:
+    """The architecture of the node running the first worker pod."""
+    node = run(
+        ["kubectl", "get", "pods", "--namespace=benchmark-workloads", "-l", "ate.dev/worker-pool",
+         "-o", "jsonpath={.items[0].spec.nodeName}"],
+        stdout=subprocess.PIPE, text=True,
+    ).stdout.strip()
+    return run(
+        ["kubectl", "get", "node", node, "-o", "jsonpath={.status.nodeInfo.architecture}"],
+        stdout=subprocess.PIPE, text=True,
+    ).stdout.strip()
 
 
 def pushed_digest(repo: str, tag: str) -> str:

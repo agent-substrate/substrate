@@ -177,13 +177,16 @@ class GluttonNodeTest(unittest.TestCase):
 
     def test_install_builds_the_image_and_applies_the_template(self):
         with mock.patch.dict(os.environ, {"KO_DOCKER_REPO": "repo"}), \
-             mock.patch.object(glutton_node, "build_and_push", side_effect=lambda image, _: image) as build, \
+             mock.patch.object(glutton_node, "build_and_push", side_effect=lambda image, *_, **__: image) as build, \
+             mock.patch.object(glutton_node, "worker_arch", return_value="arm64"), \
              mock.patch.object(glutton_node, "run", return_value=mock.Mock(
                  stdout="other/glutton-node@sha256:aa\nrepo/glutton-node@sha256:bb\n")), \
              mock.patch("actortemplates.apply") as apply:
             glutton_node.install({"actorMemory": "1Gi", "actorCPU": "1.5", "workerWaitTimeout": 900})
         build.assert_called_once_with(
-            f"repo/glutton-node:{glutton_node.source_hash()}", "benchmarking/workloads/glutton-node/Dockerfile"
+            f"repo/glutton-node:{glutton_node.source_hash()}-arm64",
+            "benchmarking/workloads/glutton-node/Dockerfile",
+            platform="linux/arm64",
         )
         (manifest,), timeout = apply.call_args.args
         self.assertEqual(timeout, 900)
