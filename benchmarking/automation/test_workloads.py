@@ -176,6 +176,21 @@ class DeployShTest(unittest.TestCase):
         cmd = self.cmd({"isolate": {"delay": "500ms"}})
         self.assertEqual(cmd[cmd.index("--fake-atelet-env") + 1], "FAKE_ATELET_DELAY=500ms")
 
+    def test_worker_resources_and_node_affinity_are_json(self):
+        cmd = self.cmd(
+            {
+                "workerResources": {"requests": {"cpu": 2}, "limits": {"cpu": "128"}},
+                "workerNodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": []}},
+            }
+        )
+        self.assertEqual(
+            cmd[cmd.index("--worker-resources") + 1], '{"requests": {"cpu": "2"}, "limits": {"cpu": "128"}}'
+        )
+        self.assertEqual(
+            cmd[cmd.index("--worker-node-affinity") + 1],
+            '{"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": []}}',
+        )
+
     def test_all_options(self):
         self.assertEqual(
             self.cmd(

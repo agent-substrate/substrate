@@ -20,11 +20,12 @@ templates:
 release:
   name: custom-apiserver
   namespace: custom-system
-# Object names follow the substrate release. The render requires a snapshot
-# location.
+# Object names follow the substrate-runtime release. The render requires a
+# snapshot location and, on GCS, a transfer service account.
 set:
   substrateReleaseName: custom
   ateApi.snapshotLocation: gs://snapshots/
+  objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
 tests:
 - it: serves discovery with the API signing pool and a service certificate
   template: ate-idp-server.yaml

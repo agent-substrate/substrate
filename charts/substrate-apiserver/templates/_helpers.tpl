@@ -15,9 +15,9 @@ limitations under the License.
 */}}
 
 {{/*
-Name of a substrate component object. Object names follow
-substrateReleaseName, the release name of the substrate chart, so the objects
-of both releases share one prefix. A substrate release named "substrate" keeps
+Name of a substrate component object. Object names follow substrateReleaseName,
+the release name of the substrate-runtime chart, so the objects of both releases
+share one prefix. A substrate-runtime release named "substrate-runtime" keeps
 the names of manifests/ate-install ("ate-api-server", "ate-controller", ...).
 Any other name prefixes each object with it ("team-ate-api-server"). A cluster
 still runs one Substrate install: the CRDs, the SandboxConfigs and the
@@ -30,7 +30,7 @@ Usage:
 {{- $name := index . 0 -}}
 {{- $ctx := index . 1 -}}
 {{- $release := $ctx.Values.substrateReleaseName -}}
-{{- if eq $release "substrate" -}}
+{{- if eq $release "substrate-runtime" -}}
 {{- $name -}}
 {{- else -}}
 {{- printf "%s-%s" $release $name | trunc 63 | trimSuffix "-" -}}

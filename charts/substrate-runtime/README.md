@@ -1,4 +1,6 @@
-# substrate
+# substrate-runtime
+
+**Preview:** these charts support new installs only. Upgrades across minor releases are not supported yet, and the split into charts can change in 1.2.
 
 Helm chart for installing Agent Substrate: ate-controller, atelet, the atenet
 router and egress gateway, the credential provider and the SandboxConfigs.
@@ -38,22 +40,23 @@ helm upgrade --install substrate-apiserver ./charts/substrate-apiserver \
   --namespace ate-system \
   -f object-store.yaml \
   --set ateApi.snapshotLocation=gs://<bucket>/ \
+  --set objectStorePlugin.transferServiceAccount=<account>@<project>.iam.gserviceaccount.com \
   --set postgres.readWriteConnectionStringSecretRef.name=substrate-postgres-readwrite \
   --set postgres.ownerConnectionStringSecretRef.name=substrate-postgres-owner
 
 # Install the controller, atelet, the router and the egress gateway
-helm upgrade --install substrate ./charts/substrate \
+helm upgrade --install substrate-runtime ./charts/substrate-runtime \
   --namespace ate-system \
   -f object-store.yaml \
   --set atenetDataPlane=<envoy|agentgateway>
 ```
 
-Install and upgrade the releases in this order: substrate-base,
-substrate-apiserver, substrate.
+Install the releases in this order: substrate-base,
+substrate-apiserver, substrate-runtime.
 
 The release name of this chart sets the names of its objects. A release named
-`substrate` keeps the names of `manifests/ate-install`. Any other name prefixes
-each object with the release name, for example `team-atelet`. Set
+`substrate-runtime` keeps the names of `manifests/ate-install`. Any other name
+prefixes each object with the release name, for example `team-atelet`. Set
 `substrateReleaseName` in the substrate-apiserver release to the name of this
 release.
 
@@ -72,10 +75,10 @@ or tag.
 
 ## Object store
 
-The charts do not include an object store. The object-store plugin, a sidecar
-of the API server and of atelet, connects to one. Configure the plugin through
-its environment, with the same values in the substrate-apiserver and substrate
-releases:
+The charts do not include an object store. The object-store plugin, a sidecar of
+the API server and of atelet, connects to one. Configure the plugin through its
+environment, with the same values in the substrate-apiserver and
+substrate-runtime releases:
 
 - `objectStorePlugin.extraEnv`: `ATE_STORAGE_BACKEND` selects `gcs`, the
   default, or `s3`. The S3 backend reads the AWS SDK settings, such as
@@ -83,6 +86,12 @@ releases:
 - `objectStorePlugin.credentialsSecret`: a Secret whose keys the plugin gets as
   environment variables, such as `AWS_ACCESS_KEY_ID` and
   `AWS_SECRET_ACCESS_KEY`.
+- `objectStorePlugin.transferServiceAccount`, in the substrate-apiserver
+  release: on GCS, the Google service account that the plugin impersonates for
+  actor-scoped snapshot transfers. The render fails on GCS when it is empty.
+  The chart reads the backend from `objectStorePlugin.extraEnv` only, so set
+  `ATE_STORAGE_BACKEND` there and not in the Secret. S3 does not use this
+  value.
 
 `ateApi.snapshotLocation` in the substrate-apiserver release names the bucket,
 as `gs://<bucket>/<prefix>` for both backends.
@@ -216,6 +225,12 @@ A `microvm` SandboxConfig that `ate-setup` applied before the chart managed it
 is not part of the release, and the install refuses to replace it. Let Helm
 adopt it with `helm upgrade --take-ownership`, which needs Helm 3.17 or later.
 
+`ate-setup deploy sandboxconfig` also applies the `microvm` SandboxConfig and
+the `sandboxconfig-assets` ValidatingAdmissionPolicy and binding, with
+server-side apply. After it runs, Helm and `ate-setup` both manage these
+objects. A later `helm upgrade` that changes them can then fail with a field
+conflict.
+
 ## Egress credential injection
 
 The egress gateway does not start until the `actor-id-ca-certs` and
@@ -230,8 +245,8 @@ Namespace grants default to an empty list, denying credential access.
 
 The class-default SandboxConfigs have a finalizer that keeps them while a
 WorkerPool uses them. ate-controller removes it only while a SandboxConfig is
-being deleted, and `helm uninstall substrate` deletes ate-controller and the
-SandboxConfigs together. Without the steps below, the uninstall waits on the
+being deleted, and `helm uninstall substrate-runtime` deletes ate-controller and
+the SandboxConfigs together. Without the steps below, the uninstall waits on the
 SandboxConfigs.
 
 1. Delete the WorkerPools while the control plane runs. This stops every actor
@@ -244,7 +259,7 @@ kubectl delete workerpools --all --all-namespaces --wait
 for sc in $(kubectl get sandboxconfigs -o name); do
   kubectl patch "${sc}" --type json -p '[{"op": "remove", "path": "/metadata/finalizers"}]'
 done
-helm uninstall substrate --namespace ate-system
+helm uninstall substrate-runtime --namespace ate-system
 helm uninstall substrate-apiserver --namespace ate-system
 helm uninstall substrate-base --namespace podcertificate-controller-system
 ```
@@ -255,7 +270,7 @@ from `ate-setup create` and the namespaces stay.
 ## Render manifests without applying
 
 ```bash
-helm template substrate ./charts/substrate --set atenetDataPlane=envoy
+helm template substrate-runtime ./charts/substrate-runtime --set atenetDataPlane=envoy
 ```
 
 The CRDs are in the substrate-base chart, and the API server is in the

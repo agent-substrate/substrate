@@ -18,11 +18,11 @@
 # - the generated CRDs, into charts/substrate-base/templates, with the
 #   helm.sh/resource-policy: keep annotation and without the leading document
 #   separator, which renders as a comment-only document in a chart template.
-# - the generated controller Role, into charts/substrate/templates, with a
+# - the generated controller Role, into charts/substrate-runtime/templates, with a
 #   release-aware name and namespace.
 # - the data of the envoy router and egress gateway ConfigMaps, into
-#   charts/substrate/files.
-# - the microVM SandboxConfig template, into charts/substrate/files.
+#   charts/substrate-runtime/files.
+# - the microVM SandboxConfig template, into charts/substrate-runtime/files.
 
 set -o errexit -o nounset -o pipefail
 
@@ -43,7 +43,7 @@ done
 sed \
   -e 's|^  name: ate-controller$|  name: {{ include "substrate.fullname" (list "ate-controller" .) }}|' \
   -e 's|^  namespace: ate-system$|  namespace: {{ .Release.Namespace }}|' \
-  "${GENERATED}/role.yaml" > charts/substrate/templates/role.yaml
+  "${GENERATED}/role.yaml" > charts/substrate-runtime/templates/role.yaml
 
 # Prints the data section of the ConfigMap in the manifest, unindented: the
 # lines after "data:", up to the next document. It leaves out the key named
@@ -80,9 +80,9 @@ write() {
   } > "$2"
 }
 
-write manifests/ate-install/atenet-router.yaml charts/substrate/files/atenet-router-envoy-config.yaml
+write manifests/ate-install/atenet-router.yaml charts/substrate-runtime/files/atenet-router-envoy-config.yaml
 # The chart template writes the SDS resource of the upstream roots, which
 # atenetEgress.upstreamCABundle changes.
-write manifests/ate-install/atenet-egress.yaml charts/substrate/files/atenet-egress-envoy-config.yaml \
+write manifests/ate-install/atenet-egress.yaml charts/substrate-runtime/files/atenet-egress-envoy-config.yaml \
   sds-egress-upstream-validation.yaml
-cp manifests/ate-install/sandboxconfig-microvm.yaml.tmpl charts/substrate/files/sandboxconfig-microvm.yaml.tmpl
+cp manifests/ate-install/sandboxconfig-microvm.yaml.tmpl charts/substrate-runtime/files/sandboxconfig-microvm.yaml.tmpl

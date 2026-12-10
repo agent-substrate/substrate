@@ -41,6 +41,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"golang.org/x/sync/singleflight"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
@@ -90,11 +91,6 @@ const syncMaxJitter = 30 * time.Second
 // directory, since nothing enqueues the pod when those recover.
 const syncMaxRetries = 8
 
-// syncWorkers is how many goroutines drain the sync queue in run. More than
-// one keeps a slow asset fetch on one pod from blocking directory cleanup and
-// cached syncs for other pods on the node.
-const syncWorkers = 2
-
 const (
 	// eventReasonSandboxRuntimeSyncFailed is the reason of the Warning
 	// event emitted on a worker pod when its sandbox runtimes file cannot
@@ -128,7 +124,7 @@ type workerSandboxSyncer struct {
 	// ateletpath once here so a test can point a syncer elsewhere.
 	scratchDir string
 	// queue carries pod UIDs. A workqueue never hands the same key to two
-	// workers at once, so a pod's file is never written and its directory
+	// goroutines at once, so a pod's file is never written and its directory
 	// removed at the same time.
 	queue      workqueue.TypedRateLimitingInterface[string]
 	workersDir string // nodepath.WorkersDir(); a temp dir in tests
@@ -139,21 +135,33 @@ type workerSandboxSyncer struct {
 	probeCPUIdentity func() (vendor, model string, err error)
 	// runCPUFeatures is runRunscCPUFeatures. Overridable in tests.
 	runCPUFeatures func(ctx context.Context, runscPath string) (string, error)
-	// mu guards hostCPU, cpuFeatures and verifiedBundles across the
-	// syncWorkers in run: hostCPU is the probed host CPU identity, nil until
-	// a probe succeeds; cpuFeatures is the encoded cpu_features of each
-	// runsc binary by its gVisor asset's SHA256 digest; and verifiedBundles
-	// holds the bundle hashes of versions whose assets have been verified in
-	// this atelet process. A restorable version is verified once per atelet
-	// process (except when two workers meet a version before either
-	// memoizes it); the default version is staged on every sync.
-	mu              sync.Mutex
-	hostCPU         *cpuIdentity
-	cpuFeatures     map[string]string
+	// mu guards the fields below across concurrent per-pod sync goroutines
+	// in run.
+	mu sync.Mutex
+	// hostCPU is the probed host CPU identity, nil until a probe succeeds.
+	hostCPU *cpuIdentity
+	// cpuFeatures maps each gVisor asset SHA256 digest to its encoded
+	// cpu_features mask.
+	cpuFeatures map[string]string
+	// verifiedBundles holds bundle hashes whose assets have been verified in
+	// this atelet process.
 	verifiedBundles map[string]bool
+	// podCancel maps each currently syncing pod UID to its cancel function
+	// so pod deletion or a config change can unblock it.
+	podCancel map[string]context.CancelFunc
+
+	// probeSF deduplicates concurrent runCPUFeatures probes per gVisor
+	// asset SHA256 digest, and probeWG tracks in-flight probes so run
+	// waits for scratch cleanup on shutdown. stopCtx is canceled on
+	// shutdown to abort detached probe flights.
+	probeSF    singleflight.Group
+	probeWG    sync.WaitGroup
+	stopCtx    context.Context
+	cancelStop context.CancelFunc
 }
 
 func newWorkerSandboxSyncer(resolver *workerSandboxResolver, pods cache.Indexer, assets sandboxAssetFetcher, workersDir string, index *runtimeIndex, recorder events.EventRecorder) *workerSandboxSyncer {
+	stopCtx, cancelStop := context.WithCancel(context.Background())
 	return &workerSandboxSyncer{
 		resolver:   resolver,
 		pods:       pods,
@@ -173,6 +181,18 @@ func newWorkerSandboxSyncer(resolver *workerSandboxResolver, pods cache.Indexer,
 		runCPUFeatures:   runRunscCPUFeatures,
 		cpuFeatures:      make(map[string]string),
 		verifiedBundles:  make(map[string]bool),
+		podCancel:        make(map[string]context.CancelFunc),
+		stopCtx:          stopCtx,
+		cancelStop:       cancelStop,
+	}
+}
+
+func (s *workerSandboxSyncer) cancelPod(uid string) {
+	s.mu.Lock()
+	cancel := s.podCancel[uid]
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
 	}
 }
 
@@ -280,19 +300,43 @@ func watch(ctx context.Context, kind string, inf cache.SharedIndexInformer, hand
 	return nil
 }
 
-// podHandler enqueues a pod when it is bound here and when it is gone. The
-// initial list replays every existing pod as an Add, so a restarted atelet
-// rewrites every file from current state.
+// podHandler enqueues a pod when it is bound here and when it is gone, and
+// cancels any in-flight sync when the pod begins terminating or is deleted so
+// a stalled download does not delay cleanup. The initial list replays every
+// existing pod as an Add, so a restarted atelet rewrites every file from
+// current state.
 func (s *workerSandboxSyncer) podHandler() cache.ResourceEventHandler {
-	enqueue := func(obj any) {
+	uidOf := func(obj any) (string, bool) {
 		if d, ok := obj.(cache.DeletedFinalStateUnknown); ok {
 			obj = d.Obj
 		}
-		if pod, ok := obj.(*corev1.Pod); ok {
-			s.queue.Add(string(pod.UID))
+		pod, ok := obj.(*corev1.Pod)
+		if !ok {
+			return "", false
 		}
+		return string(pod.UID), true
 	}
-	return cache.ResourceEventHandlerFuncs{AddFunc: enqueue, DeleteFunc: enqueue}
+	return cache.ResourceEventHandlerFuncs{
+		AddFunc: func(obj any) {
+			if uid, ok := uidOf(obj); ok {
+				s.queue.Add(uid)
+			}
+		},
+		UpdateFunc: func(oldObj, newObj any) {
+			oldPod, oldOK := oldObj.(*corev1.Pod)
+			newPod, newOK := newObj.(*corev1.Pod)
+			if oldOK && newOK && oldPod.DeletionTimestamp == nil && newPod.DeletionTimestamp != nil {
+				s.cancelPod(string(newPod.UID))
+			}
+		},
+		DeleteFunc: func(obj any) {
+			if uid, ok := uidOf(obj); ok {
+				s.cancelPod(uid)
+				s.queue.Forget(uid)
+				s.queue.Add(uid)
+			}
+		},
+	}
 }
 
 // workerPoolHandler enqueues a pool's local pods when it appears and when the
@@ -346,7 +390,9 @@ func (s *workerSandboxSyncer) sandboxConfigHandler() cache.ResourceEventHandler 
 }
 
 // enqueuePool enqueues every local worker pod of pool, each after a random
-// delay below maxDelay when it is not zero.
+// delay below maxDelay when it is not zero. It resets any prior rate-limit
+// backoff and cancels any in-flight sync for those pods so a changed config
+// does not inherit stale backoff or wait for a stalled download.
 //
 // A delayed pool has its runtimes registered first, so the index knows a
 // config's runtimes as soon as the listers do rather than once the files
@@ -362,11 +408,14 @@ func (s *workerSandboxSyncer) enqueuePool(pool *atev1.WorkerPool, maxDelay time.
 		s.registerAhead(pool)
 	}
 	for _, pod := range pods {
+		uid := string(pod.UID)
+		s.cancelPod(uid)
+		s.queue.Forget(uid)
 		if maxDelay > 0 {
-			s.queue.AddAfter(string(pod.UID), rand.N(maxDelay))
-			continue
+			s.queue.AddAfter(uid, rand.N(maxDelay))
+		} else {
+			s.queue.Add(uid)
 		}
-		s.queue.Add(string(pod.UID))
 	}
 }
 
@@ -415,14 +464,19 @@ func (s *workerSandboxSyncer) enqueueExistingDirs(ctx context.Context) {
 	}
 }
 
-// run drains the queue until ctx ends. It starts only once every cache in
-// synced has synced:
+// run drains the queue until ctx ends, dispatching one goroutine per popped
+// pod UID so a slow asset download or runsc probe on one pod never blocks
+// cached syncs or directory removals for other pods. The workqueue prevents
+// two goroutines from processing the same UID concurrently. It starts only
+// once every cache in synced has synced:
 //   - before the pod cache syncs, every pod looks gone
 //   - before the WorkerPool and SandboxConfig caches sync, no pod resolves
 //     and each sync would spend a retry
 func (s *workerSandboxSyncer) run(ctx context.Context, synced ...cache.InformerSynced) {
+	defer s.cancelStop()
 	go func() {
 		<-ctx.Done()
+		s.cancelStop()
 		s.queue.ShutDown()
 	}()
 	if !cache.WaitForCacheSync(ctx.Done(), synced...) {
@@ -430,27 +484,41 @@ func (s *workerSandboxSyncer) run(ctx context.Context, synced ...cache.InformerS
 	}
 	s.enqueueExistingDirs(ctx)
 	var wg sync.WaitGroup
-	for range syncWorkers {
+	for {
+		uid, shutdown := s.queue.Get()
+		if shutdown {
+			break
+		}
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for {
-				uid, shutdown := s.queue.Get()
-				if shutdown {
-					return
-				}
-				s.process(ctx, uid)
-			}
+			s.process(ctx, uid)
 		}()
 	}
 	wg.Wait()
+	s.probeWG.Wait()
 }
 
 // process brings the directory of the pod with the given UID up to date:
 // written from its pool's current config while the pod exists, removed once
 // it is gone.
 func (s *workerSandboxSyncer) process(ctx context.Context, uid string) {
+	// Keep queue.Done before the podCancel cleanup defer so LIFO deletes
+	// podCancel[uid] before the workqueue can dispatch uid again. Register
+	// podCancel[uid] before podByUID so a concurrent delete or termination
+	// update cannot slip between reading the indexer and registering cancel.
 	defer s.queue.Done(uid)
+	podCtx, cancel := context.WithCancel(ctx)
+	s.mu.Lock()
+	s.podCancel[uid] = cancel
+	s.mu.Unlock()
+	defer func() {
+		s.mu.Lock()
+		delete(s.podCancel, uid)
+		s.mu.Unlock()
+		cancel()
+	}()
+
 	var related k8sruntime.Object
 	pod, err := s.podByUID(uid)
 	switch {
@@ -460,7 +528,13 @@ func (s *workerSandboxSyncer) process(ctx context.Context, uid string) {
 	case pod.DeletionTimestamp != nil:
 		// The Delete event removes the directory.
 	default:
-		related, err = s.syncPod(ctx, pod)
+		related, err = s.syncPod(podCtx, pod)
+		if err != nil && podCtx.Err() != nil && ctx.Err() == nil {
+			// The pod began terminating, was deleted, or changed config while
+			// syncing. Skip recording a failure or backing off; the handler
+			// already re-enqueued uid when needed.
+			return
+		}
 	}
 	s.finish(ctx, pod, related, uid, err)
 }

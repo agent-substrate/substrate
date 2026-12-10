@@ -17,14 +17,14 @@
 # The chart requires ClusterTrustBundle, ClusterTrustBundleProjection,
 # PodCertificateRequest, and the certificates.k8s.io/v1beta1 API.
 
-# Release name of the substrate chart that this release serves. Install this
-# chart in the namespace of that release. Object names follow the substrate
-# release, so that the API server and the components of the substrate release
-# find each other by name.
-substrateReleaseName: substrate
+# Release name of the substrate-runtime chart that this release serves.
+# Install this chart in the namespace of that release. Object names follow the
+# substrate-runtime release, so that the API server and the components of the
+# substrate-runtime release find each other by name.
+substrateReleaseName: substrate-runtime
 
 # Preview gates for the API server, its object-store plugin and ate-idp-server.
-# Set the same gates in the substrate release. ALL enables every gate.
+# Set the same gates in the substrate-runtime release. ALL enables every gate.
 # ExternalVolumes is required for external volume APIs and mounts.
 preview: []
 
@@ -45,9 +45,9 @@ postgres:
   ownerRole: substrate_owner
   schema: substrate
 
-# The object-store plugin, a sidecar of the API server. The chart does not
-# model the object store: configure it through the plugin's environment. Set
-# the same credentialsSecret and extraEnv in the substrate release, for the
+# The object-store plugin, a sidecar of the API server. The chart does not model
+# the object store: configure it through the plugin's environment. Set the same
+# credentialsSecret and extraEnv in the substrate-runtime release, for the
 # plugin in the atelet pods.
 objectStorePlugin:
   # Image of the plugin, as a full reference. Empty uses the in-tree
@@ -63,7 +63,9 @@ objectStorePlugin:
   # AWS_REGION, AWS_ENDPOINT_URL and AWS_S3_USE_PATH_STYLE.
   extraEnv: []
   # Required for GCS: the Google service account the exchange impersonates
-  # for actor-scoped snapshot transfers. Unused by S3.
+  # for actor-scoped snapshot transfers. The render fails when it is empty and
+  # ATE_STORAGE_BACKEND in extraEnv is not s3, unless control.args is set.
+  # Unused by S3.
   transferServiceAccount: ""
   # Volumes added to the pod, and mounts added to the plugin container.
   extraVolumes: []
@@ -101,15 +103,15 @@ ateApi:
   # external consumers.
   actorJWTIssuer: ""
   # Address (host:port) of the egress gateway that each actor's atunnel dials.
-  # Empty uses the egress gateway of the substrate release.
+  # Empty uses the egress gateway of the substrate-runtime release.
   defaultEgressGatewayAddress: ""
   # mTLS SPIFFE IDs of the clients that hold the ingress_router role, which
-  # resumes and lists actors, and the egress_gateway role, which reads and
-  # lists actors and reads their egress policies. Unset gives the role to the
-  # router or the egress gateway of the substrate release. [] gives the role to
-  # no client: set it when the substrate release disables that gateway. A list
-  # gives the role to those IDs only, so include the ID of the gateway of the
-  # substrate release if it runs.
+  # resumes and lists actors, and the egress_gateway role, which reads and lists
+  # actors and reads their egress policies. Unset gives the role to the router
+  # or the egress gateway of the substrate-runtime release. [] gives the role to
+  # no client: set it when the substrate-runtime release disables that gateway.
+  # A list gives the role to those IDs only, so include the ID of the gateway of
+  # the substrate-runtime release if it runs.
   # ingressRouterSPIFFEIDs: []
   # egressGatewaySPIFFEIDs: []
   extraArgs: []
@@ -148,8 +150,8 @@ ateApiServerEnvVarsConfigMap: ate-api-server-envvars
 # metrics.enabled: false turns off OTLP metrics push from the API server and
 # its object-store plugin. traces.enabled: false turns off OTLP trace push from
 # them. logs.enabled gates OTLP actor events from ateapi. Actor events go to
-# stdout when OTLP logs are disabled or no endpoint resolves. The substrate
-# release has its own otel values.
+# stdout when OTLP logs are disabled or no endpoint resolves. The
+# substrate-runtime release has its own otel values.
 otel:
   endpoint: ""
   traces:

@@ -132,7 +132,7 @@ var realGates = map[Gate]GateInfo{
 	},
 	GateIngressCache: {
 		IntroducedIn: "v1.1",
-		Description: "Caches `<atespace>/<actor>` to worker IP bindings in `atenet-router` (`--atenet-dataplane=envoy`) so bodiless HTTP requests to warm actors bypass `ext_proc`, " +
+		Description: "Caches `<atespace>/<actor>` to worker IP bindings in `atenet-router` (`--atenet-dataplane=envoy`) so bodiless HTTP requests—and requests with a body that opt in via `x-ate-no-router-replay: true`—bypass `ext_proc`, " +
 			"lowering ingress latency and reducing `ResumeActor` load on `ate-api-server`.",
 		Docs: []DocLink{
 			{Title: "Envoy Substrate Ingress Cache", Path: "../../cmd/dataplane/envoy/dynamic-modules/ingress-cache/README.md"},

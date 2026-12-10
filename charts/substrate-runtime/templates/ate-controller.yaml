@@ -100,8 +100,9 @@ spec:
 {{ toYaml .Values.ateController.resources | indent 10 }}
         args:
         - {{ printf "--preview=%s" (join "," .Values.preview) | quote }}
-        # The binary default names the api Service for release "substrate" in
-        # namespace "ate-system". k8s:/// watches the Service's EndpointSlices.
+        # The binary default names the api Service for release
+        # "substrate-runtime" in namespace "ate-system". k8s:/// watches the
+        # Service's EndpointSlices.
         - "--ateapi-conn-spec=k8s:///{{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443"
         - '--atelet-service-account={{ include "substrate.fullname" (list "atelet" .) }}'
         - '--router-service-account={{ include "substrate.fullname" (list "atenet-router" .) }}'

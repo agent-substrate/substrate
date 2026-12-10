@@ -24,6 +24,16 @@ limitations under the License.
 {{- if and (not $snapshotLocation) (not (has "PerTemplateSnapshotLocation" .Values.preview)) (not (has "ALL" .Values.preview)) }}
 {{- fail "ateApi.snapshotLocation is required unless the PerTemplateSnapshotLocation preview is enabled" }}
 {{- end }}
+{{- /* The in-tree plugin does not start on GCS without a transfer service account.
+The backend is read from extraEnv only. A value from valueFrom or from
+credentialsSecret skips the check. */}}
+{{- $backend := "gcs" }}
+{{- range .Values.objectStorePlugin.extraEnv }}
+{{- if eq .name "ATE_STORAGE_BACKEND" }}{{ $backend = .value | default "" }}{{ end }}
+{{- end }}
+{{- if and (eq $backend "gcs") (not .Values.objectStorePlugin.transferServiceAccount) (not .Values.objectStorePlugin.control.args) }}
+{{- fail "objectStorePlugin.transferServiceAccount is required on GCS. Set it, or set ATE_STORAGE_BACKEND=s3 in objectStorePlugin.extraEnv" }}
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:

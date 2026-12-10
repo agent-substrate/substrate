@@ -16,7 +16,7 @@ suite: atelet pod labels and annotations
 templates:
 - atelet.yaml
 release:
-  name: substrate
+  name: substrate-runtime
   namespace: ate-system
 set:
   podLabels:

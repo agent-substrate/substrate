@@ -70,7 +70,7 @@ Lets an `ActorTemplate` define outbound network rules (`golden_egress_policy`) f
 
 ### `IngressCache`
 
-Caches `<atespace>/<actor>` to worker IP bindings in `atenet-router` (`--atenet-dataplane=envoy`) so bodiless HTTP requests to warm actors bypass `ext_proc`, lowering ingress latency and reducing `ResumeActor` load on `ate-api-server`.
+Caches `<atespace>/<actor>` to worker IP bindings in `atenet-router` (`--atenet-dataplane=envoy`) so bodiless HTTP requests—and requests with a body that opt in via `x-ate-no-router-replay: true`—bypass `ext_proc`, lowering ingress latency and reducing `ResumeActor` load on `ate-api-server`.
 
 - Enable: `--preview=IngressCache` on the server (no client opt-in required).
 - Version: introduced in v1.1 (off by default).

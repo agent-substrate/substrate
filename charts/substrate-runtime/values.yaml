@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Default values for the substrate chart.
+# Default values for the substrate-runtime chart.
 #
 # The chart requires ClusterTrustBundle, ClusterTrustBundleProjection,
 # PodCertificateRequest, and the certificates.k8s.io/v1beta1 API.
@@ -198,13 +198,12 @@ atelet:
   podLabels: {}
   extraArgs: []
   extraEnv: []
+  # No limits by default, so that atelet can grow with the actors on its node.
+  # Set limits here when an admission policy requires them.
   resources:
     requests:
       cpu: 50m
       memory: 256Mi
-    limits:
-      cpu: "2"
-      memory: 1Gi
 
 # The object-store plugin, a sidecar of atelet. The chart does not model the
 # object store: configure it through the plugin's environment. Use the same

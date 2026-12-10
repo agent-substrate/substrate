@@ -23,8 +23,10 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/util/wait"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -428,6 +430,188 @@ func TestIngressCache_GRPCBypassesCache(t *testing.T) {
 	}
 	if bypassAfter := e2e.RouterCacheCounterValue(scrapeAfter, "ate_ingress_cache_bypass"); bypassAfter <= bypassBefore {
 		t.Fatalf("expected ate_ingress_cache_bypass to increment, before=%.0f, after=%.0f", bypassBefore, bypassAfter)
+	}
+}
+
+// TestIngressCache_NoRouterReplay verifies that a gRPC call with
+// x-ate-no-router-replay: true uses the cache and is not replayed: after the
+// actor is suspended while idle, the call hits the stale entry and fails with
+// x-ate-not-delivered: true in its trailers. The client's retry resumes the
+// actor through ext_proc.
+func TestIngressCache_NoRouterReplay(t *testing.T) {
+	e2e.RequireIngressCache(t)
+	if _, err := e2e.CheckEnv("KO_DOCKER_REPO"); err != nil {
+		t.Fatalf("CheckEnv failed: %v", err)
+	}
+	ctx := context.Background()
+	clients := e2e.GetClients()
+
+	fixture := deployGRPCEchoTemplate(t, ctx)
+	_, actorName, _ := createAndResumeSubstrateActor(t, ctx, "cache-no-replay", fixture)
+	actorRef := resources.ActorRef{Atespace: networkingAtespace, Name: actorName}
+	ctx = metadata.AppendToOutgoingContext(ctx,
+		atenet.TargetActorHeader, actorRef.String(),
+		atenet.NoRouterReplayHeader, "true",
+	)
+
+	rc := mustRouterClient(t, ctx)
+	t.Cleanup(rc.Close)
+	conn, err := grpc.NewClient(rc.Address(), grpc.WithTransportCredentials(credentials.NewTLS(rc.TLSConfig())))
+	if err != nil {
+		t.Fatalf("creating gRPC client: %v", err)
+	}
+	defer conn.Close()
+	client := grpcechopb.NewEchoClient(conn)
+
+	// 1. A successful call resolves the route; its response is learned into the cache.
+	const message = "grpc uses the cache"
+	waitForGRPCRouteReady(t, ctx, client, message)
+
+	scrapeBefore, err := e2e.ScrapeRouterEnvoyMetrics(ctx)
+	if err != nil {
+		t.Fatalf("ScrapeRouterEnvoyMetrics before suspend: %v", err)
+	}
+	notDeliveredBefore := e2e.RouterCacheCounterValue(scrapeBefore, "ate_ingress_cache_not_delivered")
+
+	// 2. Suspend the actor while it is idle. The cache entry still points at its old worker.
+	if _, err := clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{
+		Actor: &ateapi.ObjectRef{Atespace: networkingAtespace, Name: actorName},
+	}); err != nil {
+		t.Fatalf("SuspendActor: %v", err)
+	}
+	waitForActorState(t, ctx, clients, networkingAtespace, actorName, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
+
+	// 3. The call is on the same connection, so it lands on the same Envoy worker
+	// thread and hits the stale entry. The old worker refuses it before it
+	// reaches the actor. Through ext_proc, or replayed, it would resume the
+	// actor and succeed.
+	callCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	var trailer metadata.MD
+	_, err = client.Echo(callCtx, &grpcechopb.EchoRequest{Message: message}, grpc.Trailer(&trailer))
+	if status.Code(err) != codes.Unavailable {
+		t.Fatalf("Echo on a stale entry returned %v, want Unavailable", err)
+	}
+	if got := trailer.Get(atenet.NotDeliveredHeader); len(got) != 1 || got[0] != "true" {
+		t.Fatalf("Echo on a stale entry has trailer %s=%v, want [true]", atenet.NotDeliveredHeader, got)
+	}
+
+	scrapeAfter, err := e2e.ScrapeRouterEnvoyMetrics(ctx)
+	if err != nil {
+		t.Fatalf("ScrapeRouterEnvoyMetrics after stale Echo: %v", err)
+	}
+	if notDeliveredAfter := e2e.RouterCacheCounterValue(scrapeAfter, "ate_ingress_cache_not_delivered"); notDeliveredAfter <= notDeliveredBefore {
+		t.Fatalf("expected ate_ingress_cache_not_delivered to increment, before=%.0f, after=%.0f", notDeliveredBefore, notDeliveredAfter)
+	}
+
+	// 4. The retry keeps the header. The stale entry was evicted, so the retry
+	// goes through ext_proc, which resumes the actor.
+	resp, err := client.Echo(callCtx, &grpcechopb.EchoRequest{Message: message})
+	if err != nil {
+		t.Fatalf("Echo retry failed: %v", err)
+	}
+	if resp.GetMessage() != message {
+		t.Fatalf("Echo retry got %q, want %q", resp.GetMessage(), message)
+	}
+}
+
+// TestIngressCache_NoRouterReplayMidFlightSuspend verifies the negative case
+// for x-ate-no-router-replay: true: an opt-in request with a body that hits the
+// cache and is cut off by a suspend after reaching the actor returns 503
+// without x-ate-not-delivered, so the client will not retry a non-idempotent
+// call that may have executed.
+func TestIngressCache_NoRouterReplayMidFlightSuspend(t *testing.T) {
+	e2e.RequireIngressCache(t)
+	ctx := context.Background()
+	clients := e2e.GetClients()
+	fixture := deployWebsocketFixture(t, ctx)
+	_, actorName, _ := createAndResumeSubstrateActor(t, ctx, "cache-nr-spoil", fixture)
+	router := mustRouterClient(t, ctx)
+	defer router.Close()
+
+	actorRef := resources.ActorRef{Atespace: networkingAtespace, Name: actorName}
+
+	// 1. Warm the cache. The router client reuses this connection for the next
+	// request, so it lands on the same Envoy worker thread and hits the entry.
+	waitForRouteReady(t, "Warm up actor route", func() (*http.Response, error) {
+		return router.Get(ctx, actorRef, "/readyz")
+	})
+
+	scrapeBefore, err := e2e.ScrapeRouterEnvoyMetrics(ctx)
+	if err != nil {
+		t.Fatalf("ScrapeRouterEnvoyMetrics before request: %v", err)
+	}
+	spoiledBefore := e2e.RouterCacheCounterValue(scrapeBefore, "ate_ingress_cache_marked_spoiled")
+
+	// 2. Send an opt-in request with a body that the actor never answers.
+	type result struct {
+		status       int
+		notDelivered string
+		err          error
+	}
+	done := make(chan result, 1)
+	go func() {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, router.BaseURL()+"/hang", strings.NewReader("work"))
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		req.Header.Set(atenet.TargetActorHeader, actorRef.String())
+		req.Header.Set(atenet.NoRouterReplayHeader, "true")
+		resp, err := router.DoReq(req)
+		if err != nil {
+			done <- result{err: err}
+			return
+		}
+		resp.Body.Close()
+		done <- result{
+			status:       resp.StatusCode,
+			notDelivered: resp.Header.Get(atenet.NotDeliveredHeader),
+		}
+	}()
+
+	// 3. Wait until it reached the actor.
+	err = wait.PollUntilContextTimeout(ctx, 200*time.Millisecond, 30*time.Second, true, func(ctx context.Context) (bool, error) {
+		resp, err := router.Get(ctx, actorRef, "/hanging")
+		if err != nil {
+			return false, err
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			return false, err
+		}
+		return resp.StatusCode == http.StatusOK && strings.TrimSpace(string(body)) != "0", nil
+	})
+	if err != nil {
+		t.Fatalf("waiting for POST /hang to reach the actor: %v", err)
+	}
+
+	// 4. Suspend the actor with the request in flight.
+	if _, err := clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{
+		Actor: &ateapi.ObjectRef{Atespace: networkingAtespace, Name: actorName},
+	}); err != nil {
+		t.Fatalf("SuspendActor: %v", err)
+	}
+
+	// 5. The request must fail with 503 and without x-ate-not-delivered.
+	res := <-done
+	if res.err != nil {
+		t.Fatalf("POST /hang failed: %v", res.err)
+	}
+	if res.status != http.StatusServiceUnavailable {
+		t.Fatalf("POST /hang returned status %d, want 503", res.status)
+	}
+	if res.notDelivered != "" {
+		t.Fatalf("POST /hang cut off mid-flight has %s=%q, want empty", atenet.NotDeliveredHeader, res.notDelivered)
+	}
+
+	scrapeAfter, err := e2e.ScrapeRouterEnvoyMetrics(ctx)
+	if err != nil {
+		t.Fatalf("ScrapeRouterEnvoyMetrics after request: %v", err)
+	}
+	if spoiledAfter := e2e.RouterCacheCounterValue(scrapeAfter, "ate_ingress_cache_marked_spoiled"); spoiledAfter <= spoiledBefore {
+		t.Fatalf("expected ate_ingress_cache_marked_spoiled to increment, before=%.0f, after=%.0f", spoiledBefore, spoiledAfter)
 	}
 }
 

@@ -13,8 +13,8 @@
 # limitations under the License.
 
 
-# substrate values for the e2e suites in internal/e2e. Apply them after the
-# values in hack/kind-chart-values, as hack/install-charts-kind.sh does with
+# substrate-runtime values for the e2e suites in internal/e2e. Apply them after
+# the values in hack/kind-chart-values, as hack/install-charts-kind.sh does with
 # VALUES_OVERLAY.
 
 atenetRouter:

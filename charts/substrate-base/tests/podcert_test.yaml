@@ -37,7 +37,7 @@ tests:
   - contains:
       path: spec.template.spec.containers[0].args
       content: --postgres-client-namespace=ate-system
-  - notContains:
+  - contains:
       path: spec.template.spec.containers[0].args
       content: --postgres-client-service-account=ate-api-server
   - notMatchRegex:

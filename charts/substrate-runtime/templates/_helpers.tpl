@@ -15,9 +15,9 @@ limitations under the License.
 */}}
 
 {{/*
-Name of a substrate component object. A release named "substrate" keeps the
-names of manifests/ate-install ("ate-api-server", "ate-controller", ...). Any
-other release name prefixes each object with the release name
+Name of a substrate component object. A release named "substrate-runtime"
+keeps the names of manifests/ate-install ("ate-api-server", "ate-controller",
+...). Any other release name prefixes each object with the release name
 ("team-ate-api-server"). A cluster still runs one Substrate install: the CRDs,
 the SandboxConfigs and the podcertificate-controller signers are cluster-wide.
 
@@ -27,7 +27,7 @@ Usage:
 {{- define "substrate.fullname" -}}
 {{- $name := index . 0 -}}
 {{- $ctx := index . 1 -}}
-{{- if eq $ctx.Release.Name "substrate" -}}
+{{- if eq $ctx.Release.Name "substrate-runtime" -}}
 {{- $name -}}
 {{- else -}}
 {{- printf "%s-%s" $ctx.Release.Name $name | trunc 63 | trimSuffix "-" -}}
