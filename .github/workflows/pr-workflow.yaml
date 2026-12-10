@@ -334,18 +334,6 @@ jobs:
           for (const [key, value] of Object.entries(process.env)) {
             if (key.startsWith('ACTIONS_')) core.exportVariable(key, value);
           }
-    - name: Restore microVM assets
-      id: microvm-assets
-      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      with:
-        # Assembling the assets (download kata-static + cloud-hypervisor) is
-        # pinned by the SHA-256 digests in
-        # manifests/ate-install/sandboxconfig-microvm.yaml.tmpl, so key the
-        # cache on its hash. The push-to-main run populates the default-branch
-        # cache PRs inherit; the weekly schedule refreshes it. ate-setup skips
-        # assembling when these are present.
-        path: bin/microvm-assets
-        key: microvm-assets-${{ hashFiles('manifests/ate-install/sandboxconfig-microvm.yaml.tmpl') }}
     - name: Enable KVM
       # Grant the runner access to /dev/kvm so create-kind-cluster.sh mounts it into
       # the node and labels it for the micro-VM sandbox class.
@@ -365,15 +353,9 @@ jobs:
     - name: Stage gVisor assets for IPv6-only CI
       if: ${{ matrix.ip_family == 'ipv6' && matrix.sandbox == 'gvisor' }}
       run: .github/scripts/stage-gvisor-assets-kind.sh
-    - name: Save microVM assets
-      if: >-
-        ${{ github.ref == 'refs/heads/main' && steps.microvm-assets.outputs.cache-hit != 'true'
-          && matrix.dataplane == 'envoy' && matrix.preview == 'off' && matrix.sandbox == 'microvm'
-          && matrix.ip_family == 'ipv4' }}
-      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-      with:
-        path: bin/microvm-assets
-        key: ${{ steps.microvm-assets.outputs.cache-primary-key }}
+    - name: Stage microVM assets for IPv6-only CI
+      if: ${{ matrix.ip_family == 'ipv6' && matrix.sandbox == 'microvm' }}
+      run: .github/scripts/stage-microvm-assets-kind.sh
     - name: Enable NFS
       # Load NFS kernel modules so in-cluster NFS server and CSI driver can run.
       run: |

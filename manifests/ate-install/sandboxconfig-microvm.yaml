@@ -1,0 +1,69 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Cluster-wide SandboxConfig for the microVM (kata + cloud-hypervisor) sandbox
+# class, shipped with the platform as the class default so microvm WorkerPools
+# resolve it unless they pin a specific configRef. atelet fetches each asset
+# directly over HTTPS (extracting the Kata binaries from their upstream release
+# tarballs via archivePath) and caches them by sha256.
+#
+# A bump adds a version and points defaultVersion at it. Keep the previous
+# version unless it has a known vulnerability: an actor restores its memory
+# only on the version its snapshot was taken with.
+apiVersion: ate.dev/v1
+kind: SandboxConfig
+metadata:
+  name: microvm
+  annotations:
+    sandboxconfig.ate.dev/is-class-default: "true"
+spec:
+  sandboxClass: microvm
+  defaultVersion: v3
+  versions:
+  # Kata 4.4.0 (kata-static-substrate guest bundle + kata-static virtiofsd) + Cloud Hypervisor v53.1
+  - name: v3
+    state: Enabled
+    assets:
+      arm64:
+        cloud-hypervisor:
+          url: "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v53.1/cloud-hypervisor-static-aarch64"
+          sha256: "2ce78f5cb82ff88c7244be050495fa6b61711ce4787d5d248e7dcd7af3672fca"
+        virtiofsd:
+          url: "https://github.com/kata-containers/kata-containers/releases/download/4.4.0/kata-static-4.4.0-arm64.tar.zst"
+          archivePath: "opt/kata/libexec/virtiofsd"
+          sha256: "4b43f4f6de6500203b01214a790314eea4182f5f110594ddb28ae2805622f06f"
+        kata-kernel:
+          url: "https://github.com/kata-containers/kata-containers/releases/download/4.4.0/kata-static-substrate-4.4.0-arm64.tar.zst"
+          archivePath: "opt/kata/share/kata-containers/vmlinux.container"
+          sha256: "daa09cde28472ee6afad203a20c94a6ce1c96c9d8dffafdd4c0e87c59262d64a"
+        kata-image:
+          url: "https://github.com/kata-containers/kata-containers/releases/download/4.4.0/kata-static-substrate-4.4.0-arm64.tar.zst"
+          archivePath: "opt/kata/share/kata-containers/kata-containers-substrate.img"
+          sha256: "6362419bd8e8a5be77d30d9a7ad520ac0cbe923caf49d39ccbae0d0226a39ab4"
+      amd64:
+        cloud-hypervisor:
+          url: "https://github.com/cloud-hypervisor/cloud-hypervisor/releases/download/v53.1/cloud-hypervisor-static"
+          sha256: "417d50ed34c1b7b7ec064c16f0dacb5e14124237ee235dee4d6e08e95fbd6e22"
+        virtiofsd:
+          url: "https://github.com/kata-containers/kata-containers/releases/download/4.4.0/kata-static-4.4.0-amd64.tar.zst"
+          archivePath: "opt/kata/libexec/virtiofsd"
+          sha256: "15b2e72a78cc08a9bd8a6943e89fb69c88cb3cbeb63069efceade835342ac7d4"
+        kata-kernel:
+          url: "https://github.com/kata-containers/kata-containers/releases/download/4.4.0/kata-static-substrate-4.4.0-amd64.tar.zst"
+          archivePath: "opt/kata/share/kata-containers/vmlinux.container"
+          sha256: "011100a36d401b7eff9c4ab132bd570c9a4f9bd7a70550d32b0aaa6cb1455027"
+        kata-image:
+          url: "https://github.com/kata-containers/kata-containers/releases/download/4.4.0/kata-static-substrate-4.4.0-amd64.tar.zst"
+          archivePath: "opt/kata/share/kata-containers/kata-containers-substrate.img"
+          sha256: "aa68ad3e59041b00ccaf02a67ad5a40b142eb3c3dec2e1856f73a391b3c8c220"

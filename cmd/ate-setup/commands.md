@@ -77,10 +77,8 @@ ate-setup deploy ate-system \
 installs images already published to `REPO` instead, and never invokes `ko`.
 The manifests still come from the checkout, so this needs one; what it removes
 is the build and write access to a registry. Releases ship no `ate-setup`
-binary, so running it from the checkout still needs Go. On non-Kind clusters,
-the default `--sandbox-classes=gvisor,microvm` also stages the microVM guest
-assets in the `<BUCKET>-assets` bucket; pass `--sandbox-classes=gvisor` to
-install gVisor only.
+binary, so running it from the checkout still needs Go. Pass
+`--sandbox-classes=gvisor` to install only the gVisor `SandboxConfig`.
 
 `REPO` has to hold every image the install deploys, all under `TAG`, including
 `envoy-dataplane`, which a build from source builds from a Dockerfile with
@@ -123,8 +121,7 @@ that already names a manifest is used as written, and is not looked up.
 apiserver, the controller, atenet, and atelet. By default
 (`--sandbox-classes=gvisor,microvm`, also accepted by `deploy sandboxconfig`),
 it installs the cluster-wide `gvisor-default` and `microvm` `SandboxConfig`
-resources, staging the microVM guest assets into the asset bucket (`rustfs` on
-Kind, `<BUCKET_NAME>-assets` on GKE). It creates every `create` resource below
+resources. It creates every `create` resource below
 on the way, so those subcommands are only needed to redo one on a running
 cluster.
 

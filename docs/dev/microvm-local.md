@@ -27,15 +27,11 @@ asset set is four files per architecture (`amd64` and `arm64`):
 - `rootfs.img` — the guest rootfs image (from `kata-static-substrate`)
 
 `go run ./cmd/ate-setup deploy ate-system` (and `deploy sandboxconfig`)
-assembles the guest assets into `bin/microvm-assets/<arch>/` (the host
-architecture on kind, and both `amd64` and `arm64` on non-kind), verifies
-their SHA-256 digests against `manifests/ate-install/sandboxconfig-microvm.yaml.tmpl`,
-stages them into the cluster's object store under `microvm-assets/<arch>/<sha256>`
-(the shared `rustfs` bucket on kind, and `<BUCKET_NAME>-assets` on GKE, the only
-bucket substrate-gke's `setup-gcp` lets nodes read), and applies the cluster-wide `microvm`
-`SandboxConfig`. Assets must not be stored under a snapshot location (an
-ActorTemplate's `snapshotConfig.location` followed by `/atespaces/`), as the
-node's object-store plugin refuses to serve anything there as an asset.
+applies the static cluster-wide `microvm` `SandboxConfig` from
+`manifests/ate-install/sandboxconfig-microvm.yaml`, pointing at upstream
+GitHub Releases over HTTPS with pinned SHA-256 digests and `archivePath`
+entries for the Kata tarballs. `atelet` downloads, extracts, verifies, and
+caches the assets directly on each node with no install-time upload step.
 
 ## Option A: Linux host with KVM
 
