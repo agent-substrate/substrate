@@ -17,6 +17,7 @@ package storage
 import (
 	"bufio"
 	"context"
+	_ "embed"
 	"errors"
 	"fmt"
 	"io"
@@ -59,38 +60,17 @@ var apiPhaseNames = map[string]bool{
 	"suspend": true, "resume": true, "delete": true,
 }
 
-// builtinScripts holds the standard coding workload scripts (Scenarios 3 and 4)
-// so callers can select them by name via --storage-script without mounting a file.
+//go:embed scripts/build.steps
+var builtinBuildScript string
+
+//go:embed scripts/gitrepos.steps
+var builtinGitreposScript string
+
+// builtinScripts holds the built-in coding workload scripts so callers can
+// select them by name via --storage-script without mounting a file.
 var builtinScripts = map[string]string{
-	"build": strings.Join([]string{
-		`run clone git clone --quiet "$MIRROR/linux-head.git" /data/linux`,
-		`cycle`,
-		`run git-status-after-resume git -C /data/linux status --porcelain > /dev/null`,
-		`run build make -s -C /data/linux O=/data/build defconfig && make -s -C /data/linux O=/data/build -j"$JOBS"`,
-		`cycle`,
-		`run git-status-after-resume git -C /data/linux status --porcelain > /dev/null`,
-		`run edit-commit for f in kernel/fork.c mm/mmap.c fs/namei.c net/core/dev.c drivers/base/core.c block/blk-core.c ipc/msg.c lib/string.c init/main.c security/commoncap.c; do echo '/* bench edit */' >> "/data/linux/$f"; done && git -C /data/linux commit -q -am 'bench edit'`,
-		`cycle`,
-		`run git-status-after-resume git -C /data/linux status --porcelain > /dev/null`,
-		`run incremental-build make -s -C /data/linux O=/data/build -j"$JOBS"`,
-	}, "\n"),
-	"gitrepos": strings.Join([]string{
-		`run clone git clone --quiet "$MIRROR/$REPO.git" "/data/$REPO"`,
-		`cycle`,
-		`run git-status-after-resume git -C "/data/$REPO" status --porcelain > /dev/null`,
-		`run git-status-again git -C "/data/$REPO" status --porcelain > /dev/null`,
-		`run checkout git -C "/data/$REPO" checkout -q -B bench-old "$OLD_REF"`,
-		`cycle`,
-		`run git-status-after-resume git -C "/data/$REPO" status --porcelain > /dev/null`,
-		`run git-status-again git -C "/data/$REPO" status --porcelain > /dev/null`,
-		`run edit-commit cd "/data/$REPO" && git ls-files "$SRC_GLOB" | awk 'NR % 997 == 0' | head -10 | while read -r f; do echo '// bench edit' >> "$f"; done && git commit -q -am 'bench edit'`,
-		`cycle`,
-		`run git-grep-after-resume git -C "/data/$REPO" grep -I -c TODO > /dev/null`,
-		`run git-grep-again git -C "/data/$REPO" grep -I -c TODO > /dev/null`,
-		`cycle`,
-		`run git-status-after-resume git -C "/data/$REPO" status --porcelain > /dev/null`,
-		`run git-status-again git -C "/data/$REPO" status --porcelain > /dev/null`,
-	}, "\n"),
+	"build":    builtinBuildScript,
+	"gitrepos": builtinGitreposScript,
 }
 
 var builtinRequiredEnv = map[string][]string{
@@ -450,9 +430,6 @@ func (r *storageRuntime) runGuestStep(
 	start := time.Now()
 	var elapsed time.Duration
 	defer func() {
-		if elapsed == 0 {
-			elapsed = time.Since(start)
-		}
 		if stepErr != nil {
 			span.RecordError(stepErr)
 			span.SetStatus(otelcodes.Error, stepErr.Error())

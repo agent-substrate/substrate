@@ -49,7 +49,7 @@ def add_storage_arguments(parser: LocustArgumentParser) -> None:
         type=int,
         default=1,
         env_var="LOCUST_STORAGE_ACTORS",
-        help="Actors per cycle in lifecycle mode, or concurrent actors in script mode (default: 1)",
+        help="Actors per cycle in lifecycle mode, or total actors in script mode (bounded by --storage-create-concurrency) (default: 1)",
         include_in_web_ui=True,
     )
     parser.add_argument(
@@ -65,7 +65,7 @@ def add_storage_arguments(parser: LocustArgumentParser) -> None:
         type=int,
         default=20,
         env_var="LOCUST_STORAGE_CREATE_CONCURRENCY",
-        help="Concurrent calls in create/resume/suspend phases; 0 means all at once (default: 20)",
+        help="Concurrent calls in create/resume/suspend phases and concurrent actors in script mode; 0 means all at once (default: 20)",
         include_in_web_ui=True,
     )
     parser.add_argument(

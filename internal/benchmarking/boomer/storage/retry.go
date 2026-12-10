@@ -62,6 +62,7 @@ func (p retryPolicy) next(err error, counts *retryCounts, resume bool) (time.Dur
 	}
 	msg := err.Error()
 	jitter := time.Duration(rand.Float64() * float64(retryJitterMax))
+	// Returned by CSI volume pool contention during first resume.
 	if strings.Contains(msg, "concurrency contention") {
 		if !resume || !p.contention {
 			return 0, false

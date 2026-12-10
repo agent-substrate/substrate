@@ -103,13 +103,37 @@ func (f *fakeProcessClient) StartProcess(ctx context.Context, req *ateenvv1alpha
 }
 
 func TestBuiltinScriptsParse(t *testing.T) {
-	for _, name := range []string{"build", "gitrepos"} {
+	want := map[string][]string{
+		"build": {
+			"clone", "", "git-status-after-resume", "build", "",
+			"git-status-after-resume", "edit-commit", "",
+			"git-status-after-resume", "incremental-build",
+		},
+		"gitrepos": {
+			"clone", "", "git-status-after-resume", "git-status-again",
+			"checkout", "", "git-status-after-resume", "git-status-again",
+			"edit-commit", "", "git-grep-after-resume", "git-grep-again",
+			"", "git-status-after-resume", "git-status-again",
+		},
+	}
+	for name, wantNames := range want {
 		steps, err := loadScriptSteps(name, "")
 		if err != nil {
 			t.Fatalf("builtin script %q failed to parse: %v", name, err)
 		}
-		if len(steps) < 5 {
-			t.Fatalf("builtin script %q has too few steps: %d", name, len(steps))
+		if len(steps) != len(wantNames) {
+			t.Fatalf("builtin script %q: got %d steps, want %d", name, len(steps), len(wantNames))
+		}
+		for i, wantName := range wantNames {
+			if steps[i].name != wantName {
+				t.Errorf("builtin script %q step %d: got name %q, want %q", name, i, steps[i].name, wantName)
+			}
+			if wantName == "" && steps[i].command != "" {
+				t.Errorf("builtin script %q step %d: cycle has command %q", name, i, steps[i].command)
+			}
+			if wantName != "" && steps[i].command == "" {
+				t.Errorf("builtin script %q step %d (%s): empty command", name, i, wantName)
+			}
 		}
 	}
 }

@@ -103,9 +103,8 @@ func parseBoolFlag(name, v string, def bool) (bool, error) {
 }
 
 // suspendConfig picks the SuspendActor durability mode and metric name.
-// When --lifecycle-mode is unset, lifecycle defaults to async (matching the
-// storage guide's Scenario 1) and script defaults to sync (matching Scenarios 3
-// and 4).
+// When --lifecycle-mode is unset, lifecycle and density modes default to
+// async while script mode defaults to sync.
 func suspendConfig(k storageKnobs) (ateapi.DurabilityMode, string) {
 	mode := k.LifecycleMode
 	if mode == "" {
@@ -655,7 +654,8 @@ func (r *storageRuntime) runDensity(ctx context.Context, k storageKnobs, policy 
 		target += k.DensityStep
 	}
 
-	// Single summary row; average_content_size in Locust stats.csv carries maxReached.
+	// Single summary row; average_content_size in Locust stats.csv carries
+	// maxReached.
 	r.recordSuccess("summary", "StorageDensityMaxActors", 0, int64(maxReached))
 	if maxReached == 0 && stopErr != nil {
 		return stopErr
