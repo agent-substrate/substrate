@@ -89,7 +89,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/lru"
@@ -372,7 +371,9 @@ func main() {
 	stopCh := make(chan struct{})
 	defer close(stopCh)
 	go trustBundles.Informer().Run(stopCh)
-	cache.WaitForCacheSync(stopCh, trustBundles.Informer().HasSynced)
+	if err := systemInfoVolumes.initialize(ctx); err != nil {
+		serverboot.Fatal(ctx, "Failed to initialize system-info volume refreshes", err)
+	}
 
 	objectStorePluginConn, err := pluginsocket.Dial(*objectStorePluginSocket, pluginsocket.ReadyWait)
 	if err != nil {

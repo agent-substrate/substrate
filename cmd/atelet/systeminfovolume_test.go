@@ -21,7 +21,9 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"os"
@@ -35,6 +37,7 @@ import (
 	"go.ate.dev/substrate/cmd/atelet/internal/trustbundle"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
+	"golang.org/x/sys/unix"
 	certsv1 "k8s.io/api/certificates/v1"
 	certsv1beta1 "k8s.io/api/certificates/v1beta1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -293,11 +296,139 @@ func TestSystemInfoVolumeRefresher_EgressGatewayStaysLegacyForOldAPIServer(t *te
 		actorUID      = "uid-gateway"
 		activationUID = "activation-legacy"
 	)
+	if _, err := r.RegisterEgressGateway(actorUID, "activation-selected", resources.ActorRef{}, nil, &ateletpb.EgressGateway{Address: "egress.example:443", TrustBundle: store.name}); err != nil {
+		t.Fatalf("RegisterEgressGateway selected bundle: %v", err)
+	}
 	if _, err := r.RegisterEgressGateway(actorUID, activationUID, resources.ActorRef{}, nil, &ateletpb.EgressGateway{Address: "egress.example:443"}); err != nil {
 		t.Fatalf("RegisterEgressGateway legacy bundle: %v", err)
 	}
 	if _, err := os.Stat(ateletpath.EgressGatewayTrustBundlePath(actorUID, activationUID)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("projected gateway bundle = %v, want not found", err)
+	}
+	if _, err := os.Stat(ateletpath.EgressGatewayRegistrationPath(actorUID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("persisted gateway registration = %v, want not found", err)
+	}
+	store.remove(t)
+	afterRestart := newSystemInfoVolumeRefresher(trustbundle.NewSource(store.lister.Get, nil), nil)
+	if err := afterRestart.initialize(context.Background()); err != nil {
+		t.Fatalf("initialize after legacy activation: %v", err)
+	}
+	if _, recovered := afterRestart.actors[actorUID]; recovered {
+		t.Fatal("selected gateway registration recovered after legacy activation")
+	}
+}
+
+func TestSystemInfoVolumeRefresher_RecoversEgressGatewayAfterRestart(t *testing.T) {
+	useTempNodeDirs(t)
+	ctx := context.Background()
+	certA, certB, certC := string(testCertPEM(t)), string(testCertPEM(t)), string(testCertPEM(t))
+	store := newCTBStore(t)
+	store.set(t, certA)
+	const (
+		actorUID      = "uid-gateway"
+		activationUID = "activation-a"
+	)
+	gateway := &ateletpb.EgressGateway{Address: "egress.example:443", TrustBundle: store.name}
+	beforeRestart := newSystemInfoVolumeRefresher(trustbundle.NewSource(store.lister.Get, nil), nil)
+	if _, err := beforeRestart.RegisterEgressGateway(actorUID, activationUID, resources.ActorRef{}, nil, gateway); err != nil {
+		t.Fatalf("RegisterEgressGateway: %v", err)
+	}
+
+	store.set(t, certB)
+	afterRestart := newSystemInfoVolumeRefresher(trustbundle.NewSource(store.lister.Get, nil), nil)
+	if err := afterRestart.initialize(ctx); err != nil {
+		t.Fatalf("initialize: %v", err)
+	}
+	path := ateletpath.EgressGatewayTrustBundlePath(actorUID, activationUID)
+	if got, err := os.ReadFile(path); err != nil || string(got) != certB {
+		t.Fatalf("gateway bundle after atelet restart = %q, %v; want %q", got, err, certB)
+	}
+
+	store.set(t, certC)
+	if err := afterRestart.refreshClusterTrustBundle(ctx, store.name); err != nil {
+		t.Fatalf("refresh rotated bundle: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != certC {
+		t.Fatalf("gateway bundle after later rotation = %q, %v; want %q", got, err, certC)
+	}
+
+	afterRestart.Deregister(actorUID)
+	if _, err := os.Stat(ateletpath.EgressGatewayRegistrationPath(actorUID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("registration after deregister: %v, want not found", err)
+	}
+	store.set(t, certA)
+	if err := afterRestart.refreshClusterTrustBundle(ctx, store.name); err != nil {
+		t.Fatalf("refresh after deregister: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != certC {
+		t.Fatalf("gateway bundle after deregister = %q, %v; want unchanged %q", got, err, certC)
+	}
+}
+
+func TestSystemInfoVolumeRefresher_StaleEgressGatewayCleanupPreservesNewRegistration(t *testing.T) {
+	useTempNodeDirs(t)
+	r := newSystemInfoVolumeRefresher(trustbundle.NewSource(ctbLister(t).Get, nil), nil)
+	old := &registeredActor{uid: "uid-gateway", activationUID: "old", egGatewayTrustBundle: "old-bundle"}
+	newer := &registeredActor{uid: old.uid, activationUID: "new", egGatewayTrustBundle: "new-bundle"}
+	path := ateletpath.EgressGatewayRegistrationPath(old.uid)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := unix.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	removeDone := make(chan struct{})
+	go func() {
+		r.removeEgressGatewayRegistration(old)
+		close(removeDone)
+	}()
+	fifo, err := os.OpenFile(path, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.egressGatewayRegistrationMu.TryLock() {
+		r.egressGatewayRegistrationMu.Unlock()
+		t.Fatal("registration cleanup did not hold the persistence lock while reading")
+	}
+	oldData, err := json.Marshal(egressGatewayRegistration{ActivationUID: old.activationUID, TrustBundle: old.egGatewayTrustBundle})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fifo.Write(append(oldData, '\n')); err != nil {
+		t.Fatal(err)
+	}
+
+	writeStarted := make(chan struct{})
+	writeDone := make(chan error, 1)
+	go func() {
+		close(writeStarted)
+		writeDone <- r.writeEgressGatewayRegistration(newer)
+	}()
+	<-writeStarted
+	if r.egressGatewayRegistrationMu.TryLock() {
+		r.egressGatewayRegistrationMu.Unlock()
+		t.Fatal("registration replacement was not serialized with cleanup")
+	}
+	if err := fifo.Close(); err != nil {
+		t.Fatal(err)
+	}
+	<-removeDone
+	if err := <-writeDone; err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got egressGatewayRegistration
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := egressGatewayRegistration{ActivationUID: newer.activationUID, TrustBundle: newer.egGatewayTrustBundle}
+	if got != want {
+		t.Fatalf("registration after stale cleanup = %+v, want %+v", got, want)
 	}
 }
 

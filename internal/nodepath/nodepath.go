@@ -70,6 +70,12 @@ func ActorEgressGatewayTrustBundlePath(actorUID, activationUID string) string {
 	return filepath.Join(ActorEgressGatewayDir(actorUID), activationUID, "trust-bundle.pem")
 }
 
+// ActorEgressGatewayRegistrationPath records which ClusterTrustBundle atelet
+// must refresh for the actor's current activation.
+func ActorEgressGatewayRegistrationPath(actorUID string) string {
+	return filepath.Join(ActorEgressGatewayDir(actorUID), "registration.json")
+}
+
 // WorkerSupportSocket is the node-local atelet socket used by atunnel
 // to request credentials for the worker's current actor assignment.
 var WorkerSupportSocket = filepath.Join(BasePath, "worker-support.sock")
