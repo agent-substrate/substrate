@@ -72,6 +72,9 @@ const (
 	// GateEgressClientCertificates controls HTTPS egress client authentication.
 	GateEgressClientCertificates Gate = "EgressClientCertificates"
 
+	// GateEgressGatewayTrustBundles controls activation-scoped gateway trust bundles.
+	GateEgressGatewayTrustBundles Gate = "EgressGatewayTrustBundles"
+
 	// GateExternalVolumes controls whether external volumes are supported.
 	GateExternalVolumes Gate = "ExternalVolumes"
 
@@ -111,6 +114,13 @@ var realGates = map[Gate]GateInfo{
 		Docs: []DocLink{
 			{Title: "MintActorCertificate", Path: "api-guide.md#mintactorcertificate"},
 			{Title: "Actor JWTs", Path: "../guides/actor-jwts.md"},
+		},
+	},
+	GateEgressGatewayTrustBundles: {
+		IntroducedIn: "v1.1",
+		Description:  "Lets ate-api-server select the ClusterTrustBundle that workers use to verify the egress gateway.",
+		Docs: []DocLink{
+			{Title: "Installation settings", Path: "../guides/operator-install.md#settings"},
 		},
 	},
 	GateExternalVolumes: {

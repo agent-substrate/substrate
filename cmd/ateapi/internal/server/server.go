@@ -88,11 +88,12 @@ type Config struct {
 	ActorJWTAuthorities localjwtauthority.Pool
 	ActorIDCAs          localca.Pool
 
-	DefaultEgressGatewayAddress string
-	TemplateResyncInterval      time.Duration
-	TemplateReconcilerWorkers   int
-	IncludeErrorDebugInfo       bool
-	PreviewGates                *preview.Gates
+	DefaultEgressGatewayAddress     string
+	DefaultEgressGatewayTrustBundle string
+	TemplateResyncInterval          time.Duration
+	TemplateReconcilerWorkers       int
+	IncludeErrorDebugInfo           bool
+	PreviewGates                    *preview.Gates
 
 	Meter metric.Meter
 }
@@ -155,6 +156,7 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		ateletDialer,
 		instruments,
 		cfg.DefaultEgressGatewayAddress,
+		cfg.DefaultEgressGatewayTrustBundle,
 		make(map[string]volume.VolumePluginControlPlane),
 		cfg.ObjectStorePlugin,
 		cfg.ActorJWTIssuer,
