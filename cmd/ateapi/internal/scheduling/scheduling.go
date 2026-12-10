@@ -151,9 +151,9 @@ func New(source WorkerSource, opts ...Option) Scheduler {
 	return s
 }
 
-// Schedule filters the fleet in a single pass for the highest-fidelity
-// candidates with room, samples two at random (power of two choices), and
-// returns the less-loaded one, where load is the higher of actor-slot and
+// Schedule filters the fleet for the highest-fidelity candidates with room
+// (see scan), samples two at random (power of two choices), and returns the
+// less-loaded one, where load is the higher of actor-slot and
 // compute-resource utilization. Spreading across the warm pool avoids hotspots
 // until autoscaling reclaims idle workers.
 func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Placement, error) {
@@ -162,7 +162,37 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 		return Placement{}, fmt.Errorf("while listing workers: %w", err)
 	}
 
-	minFidelity := constraints.effectiveMinFidelity()
+	candidates, bestFidelity := scan(workers, constraints, constraints.effectiveMinFidelity())
+	if len(candidates) == 0 {
+		if doesNotFit(workers, constraints) {
+			return Placement{}, ErrDoesNotFit
+		}
+		return Placement{}, ErrNoCapacity
+	}
+	var picked *ateapi.Worker
+	if len(candidates) == 1 {
+		picked = candidates[0].worker
+	} else {
+		i := s.intn(len(candidates))
+		j := s.intn(len(candidates) - 1)
+		if j >= i {
+			j++
+		}
+		picked = candidates[i].worker
+		if lessLoaded(&candidates[j], &candidates[i]) {
+			picked = candidates[j].worker
+		}
+	}
+	// Computing Booking once on the picked worker avoids storing it on every
+	// candidate in the loop.
+	booking, _ := Booking(picked, constraints)
+	return Placement{Worker: picked, Fidelity: bestFidelity, Booking: booking}, nil
+}
+
+// scan returns the workers that meet constraints at minFidelity or higher, and
+// have room. It keeps only those at the highest fidelity found, and returns
+// that fidelity.
+func scan(workers []*ateapi.Worker, constraints Constraints, minFidelity ateapi.SnapshotFidelity) ([]candidate, ateapi.SnapshotFidelity) {
 	var (
 		bestFidelity ateapi.SnapshotFidelity
 		candidates   []candidate
@@ -189,31 +219,7 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 		}
 		candidates = append(candidates, cand)
 	}
-
-	if len(candidates) == 0 {
-		if doesNotFit(workers, constraints) {
-			return Placement{}, ErrDoesNotFit
-		}
-		return Placement{}, ErrNoCapacity
-	}
-	var picked *ateapi.Worker
-	if len(candidates) == 1 {
-		picked = candidates[0].worker
-	} else {
-		i := s.intn(len(candidates))
-		j := s.intn(len(candidates) - 1)
-		if j >= i {
-			j++
-		}
-		picked = candidates[i].worker
-		if lessLoaded(&candidates[j], &candidates[i]) {
-			picked = candidates[j].worker
-		}
-	}
-	// Computing Booking once on the picked worker avoids storing it on every
-	// candidate in the loop.
-	booking, _ := Booking(picked, constraints)
-	return Placement{Worker: picked, Fidelity: bestFidelity, Booking: booking}, nil
+	return candidates, bestFidelity
 }
 
 // doesNotFit reports whether at least one registered worker meets constraints,
