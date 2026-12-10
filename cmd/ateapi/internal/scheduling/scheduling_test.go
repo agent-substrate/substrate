@@ -90,15 +90,6 @@ func TestSchedule(t *testing.T) {
 			wantPod: "w-2",
 		},
 		{
-			name: "node restriction is a hard constraint",
-			fleet: fleet{
-				worker("w-a", "gvisor", "node-a", tierTwo),
-				worker("w-b", "gvisor", "node-b", tierTwo),
-			},
-			constraints: Constraints{RequiredNodes: []string{"node-b"}},
-			wantPod:     "w-b",
-		},
-		{
 			name: "preferred node wins over a less loaded worker elsewhere",
 			fleet: fleet{
 				worker("w-a", "gvisor", "node-a", tierTwo, withMaxActors(4)),
@@ -785,7 +776,7 @@ func TestApplies(t *testing.T) {
 		{
 			name:   "satisfies all constraints",
 			worker: worker("w", "gvisor", "node-a", map[string]string{"tier": "1", "workload": "a"}),
-			constraints: Constraints{TemplateSelector: tierSel, RequiredNodes: []string{"node-a"},
+			constraints: Constraints{TemplateSelector: tierSel,
 				ActorSelector: workloadSel},
 			want: true,
 		},
@@ -840,10 +831,10 @@ func TestApplies(t *testing.T) {
 			want:        false,
 		},
 		{
-			name:        "node restriction excludes",
+			name:        "preferred node does not exclude another node",
 			worker:      worker("w", "gvisor", "node-b", nil),
-			constraints: Constraints{RequiredNodes: []string{"node-a"}},
-			want:        false,
+			constraints: Constraints{PreferredNode: "node-a"},
+			want:        true,
 		},
 		{
 			name:   "AND of template and actor selectors match",

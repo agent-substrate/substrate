@@ -199,8 +199,8 @@ func TestTagCloneOnDisabledVersion(t *testing.T) {
 //     rootfs=4).
 //  3. The SandboxConfig disables v1 while the actor runs on it. The worker
 //     re-registers without v1 and the actor keeps running.
-//  4. The actor suspends asynchronously on v1. A pinned checkpoint cannot
-//     relax the runtime, so ResumeActor detaches it to durable storage first
+//  4. The actor suspends asynchronously on v1. No worker on its node restores
+//     v1 at MEMORY, so ResumeActor detaches the checkpoint to durable storage
 //     and then restores at ROOTFS on v2 (memory=1, file=5, rootfs=5), the
 //     same checks TestSandboxConfigEdit makes after a synchronous suspend.
 func TestAsyncSuspendSandboxRuntime(t *testing.T) {

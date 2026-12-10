@@ -22,7 +22,6 @@ import (
 	"math"
 	"math/bits"
 	"math/rand"
-	"slices"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/hardware"
@@ -59,11 +58,6 @@ type Constraints struct {
 	// TemplateSelector and ActorSelector must both match the worker's labels.
 	TemplateSelector labels.Selector
 	ActorSelector    labels.Selector
-
-	// RequiredNodes, when non-empty, restricts placement to workers running
-	// on one of these nodes. Used when the actor's latest snapshot is local
-	// to specific node VMs.
-	RequiredNodes []string
 
 	// PreferredNode, when non-empty, is the node that holds the actor's
 	// latest local snapshot. Schedule picks a worker on it that restores
@@ -356,16 +350,13 @@ func Registered(worker *ateapi.Worker) bool {
 }
 
 // matchesStaticAnyState reports whether a registered worker satisfies the
-// non-runtime, non-capacity constraints in any state.
+// non-node, non-runtime, non-capacity constraints in any state.
 func matchesStaticAnyState(worker *ateapi.Worker, constraints Constraints) bool {
 	if !Registered(worker) {
 		return false
 	}
 	workerClass := hardware.SandboxClass(worker.GetStatus())
 	if constraints.SandboxClass != "" && workerClass != constraints.SandboxClass {
-		return false
-	}
-	if len(constraints.RequiredNodes) > 0 && !slices.Contains(constraints.RequiredNodes, worker.GetNodeName()) {
 		return false
 	}
 	if !constraints.RequiredCapabilities.WorkerMatches(worker.GetStatus(), workerClass) {
