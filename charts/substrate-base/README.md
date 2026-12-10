@@ -3,8 +3,8 @@
 **Preview:** these charts support new installs only. Upgrades across minor releases are not supported yet, and the split into charts can change in 1.2.
 
 Install this chart once per cluster, before the `substrate-apiserver` and
-`substrate` releases. It installs the Agent Substrate CRDs and the certificate
-controller.
+`substrate-runtime` releases. It installs the Agent Substrate CRDs and the
+certificate controller.
 
 The CRDs are WorkerPool and SandboxConfig. They have the
 `helm.sh/resource-policy: keep` annotation, so an uninstall leaves them and
@@ -36,8 +36,9 @@ name. A cluster has one release of this chart: it owns the CRDs, and the
 controller signs for cluster-wide signer names.
 
 Then prepare the application authentication resources, and install the
-`substrate-apiserver` and `substrate` charts. The controller's namespace is the Helm release namespace;
-if selecting another namespace, provision all CA-pool Secrets there.
+`substrate-apiserver` and `substrate-runtime` charts. The controller's namespace
+is the Helm release namespace; if selecting another namespace, provision all
+CA-pool Secrets there.
 
 Set `postgresClientNamespace` to the namespace containing the Substrate API
 server. It defaults to `ate-system`. Set `postgresClientServiceAccount` to the API

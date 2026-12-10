@@ -12,15 +12,19 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-suite: Pod labels and annotations
+suite: Gateway pod labels and annotations
 templates:
-- ate-controller.yaml
-- k8s-credential-provider.yaml
+- atenet-router-agw.yaml
+- atenet-egress-agw.yaml
+- atenet-router-envoy.yaml
+- atenet-egress-envoy.yaml
 release:
-  name: substrate
+  name: substrate-runtime
   namespace: ate-system
+set:
+  atenetDataPlane: envoy
 tests:
-- it: adds podLabels and podAnnotations to every pod
+- it: adds podLabels and podAnnotations to every gateway pod with the envoy data plane
   set:
     podLabels:
       example.com/tenant: team-a
@@ -40,29 +44,41 @@ tests:
       path: spec.template.metadata.annotations
       content:
         example.com/owner: platform
-- it: keeps the app label and the selector
+- it: adds podLabels and podAnnotations to every gateway pod with the agentgateway data plane
   set:
+    atenetDataPlane: agentgateway
     podLabels:
       example.com/tenant: team-a
-  template: ate-controller.yaml
+    podAnnotations:
+      example.com/owner: platform
   documentSelector:
     path: kind
     value: Deployment
+    skipEmptyTemplates: true
+    matchMany: true
   asserts:
-  - equal:
+  - isSubset:
       path: spec.template.metadata.labels
-      value:
-        app: ate-controller
+      content:
         example.com/tenant: team-a
-  - equal:
-      path: spec.selector.matchLabels
-      value:
-        app: ate-controller
-- it: renders no annotations on a pod that has none by default
-  template: ate-controller.yaml
+  - isSubset:
+      path: spec.template.metadata.annotations
+      content:
+        example.com/owner: platform
+- it: lets podAnnotations replace an annotation of the chart and keeps the others
+  set:
+    podAnnotations:
+      prometheus.io/port: "9999"
+  template: atenet-router-envoy.yaml
   documentSelector:
     path: kind
     value: Deployment
   asserts:
-  - notExists:
-      path: spec.template.metadata.annotations
+  - equal:
+      path: spec.template.metadata.annotations["prometheus.io/port"]
+      value: "9999"
+  - equal:
+      path: spec.template.metadata.annotations["prometheus.io/scrape"]
+      value: "true"
+  - exists:
+      path: spec.template.metadata.annotations["checksum/envoy-config"]

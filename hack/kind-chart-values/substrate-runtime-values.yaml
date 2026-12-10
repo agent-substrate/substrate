@@ -13,8 +13,8 @@
 # limitations under the License.
 
 
-# substrate values for a kind cluster that hack/create-kind-cluster.sh creates.
-# The settings match the kind overlay in manifests/ate-install/kind.
+# substrate-runtime values for a kind cluster that hack/create-kind-cluster.sh
+# creates. The settings match the kind overlay in manifests/ate-install/kind.
 #
 # Before the install, run hack/install-rustfs.sh. Set atenetDataPlane at
 # install time.

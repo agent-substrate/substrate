@@ -20,8 +20,8 @@ templates:
 release:
   name: custom-apiserver
   namespace: custom-system
-# Object names follow the substrate release. The render requires a snapshot
-# location and, on GCS, a transfer service account.
+# Object names follow the substrate-runtime release. The render requires a
+# snapshot location and, on GCS, a transfer service account.
 set:
   substrateReleaseName: custom
   ateApi.snapshotLocation: gs://snapshots/

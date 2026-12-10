@@ -70,7 +70,7 @@ jobs:
           suites: all
         # microVM sandboxes next to gVisor, on top of either data plane.
         - sandbox: microvm
-          substrate-flags: >-
+          substrate-runtime-flags: >-
             --set sandboxConfigs.microvm.enabled=true
             --set sandboxConfigs.microvm.assetBucket=s3://ate-snapshots
           demo-suffix: -microvm
@@ -80,7 +80,7 @@ jobs:
       VALUES_OVERLAY: hack/e2e-chart-values
       E2E_ATENET_DATAPLANE: ${{ matrix.dataplane }}
       # install-charts-kind.sh sets these preview gates in the
-      # substrate-apiserver and substrate releases, and the test steps pass them
+      # substrate-apiserver and substrate-runtime releases, and the test steps pass them
       # to the suites, so tests of a disabled gate skip themselves.
       ATE_PREVIEW: ${{ matrix.preview == 'on' && 'ALL' || '' }}
       ARTIFACTS: ${{ github.workspace }}/_artifacts
@@ -137,10 +137,10 @@ jobs:
     - name: Install the charts (${{ matrix.dataplane }}, ${{ matrix.sandbox }})
       env:
         DATAPLANE: ${{ matrix.dataplane }}
-        SUBSTRATE_FLAGS: ${{ matrix.substrate-flags }}
-      run: hack/install-charts-kind.sh "${DATAPLANE}" ${SUBSTRATE_FLAGS}
+        SUBSTRATE_RUNTIME_FLAGS: ${{ matrix.substrate-runtime-flags }}
+      run: hack/install-charts-kind.sh "${DATAPLANE}" ${SUBSTRATE_RUNTIME_FLAGS}
     - name: Upload the microVM assets
-      # As "microVM sandboxes" in the substrate chart README describes.
+      # As "microVM sandboxes" in the substrate-runtime chart README describes.
       if: matrix.sandbox == 'microvm'
       run: go run ./cmd/ate-setup --kind deploy sandboxconfig --sandbox-classes=microvm
     - name: Enable NFS

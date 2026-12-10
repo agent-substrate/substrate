@@ -13,10 +13,11 @@
 # limitations under the License.
 
 # Ingress NetworkPolicies of ate-api-server, the bundled postgres and
-# ate-idp-server. The substrate release has the default deny of the namespace,
-# and the policies of the other components. Install this release before the
-# substrate release, so that the default deny never lands without these
-# policies. Policies take effect only where the network plugin enforces them.
+# ate-idp-server. The substrate-runtime release has the default deny of the
+# namespace, and the policies of the other components. Install this release
+# before the substrate-runtime release, so that the default deny never lands
+# without these policies. Policies take effect only where the network plugin
+# enforces them.
 #
 # Ports are named rather than numbered where the workloads name them, so the
 # policy follows the ports exposed by the chart workloads.

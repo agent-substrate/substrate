@@ -21,10 +21,10 @@ set -o errexit -o nounset -o pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 usage() {
-  echo "Usage: $0 envoy|agentgateway [SUBSTRATE_HELM_FLAGS...]"
+  echo "Usage: $0 envoy|agentgateway [SUBSTRATE_RUNTIME_HELM_FLAGS...]"
   echo "Build the chart images into the kind registry and install the charts with"
   echo "the values in hack/kind-chart-values and the given data plane. Extra flags"
-  echo "go to the substrate release."
+  echo "go to the substrate-runtime release."
   echo
   echo "Configured through the environment:"
   echo "  KIND_CLUSTER_NAME   Name of the cluster (default: kind)."
@@ -34,7 +34,7 @@ usage() {
   echo "  VALUES_OVERLAY      Directory of values files applied after the kind values,"
   echo "                      such as hack/e2e-chart-values (default: none)."
   echo "  ATE_PREVIEW         Comma-separated preview gates for the substrate-apiserver"
-  echo "                      and substrate releases, or ALL (default: none)."
+  echo "                      and substrate-runtime releases, or ALL (default: none)."
 }
 if [[ $# -lt 1 || "$1" == -h || "$1" == --help ]]; then
   usage >&2
@@ -104,8 +104,8 @@ helm upgrade --install substrate-apiserver ./charts/substrate-apiserver --namesp
   --set postgres.ownerConnectionStringSecretRef.name=substrate-postgres-owner
 
 # shellcheck disable=SC2046
-helm upgrade --install substrate ./charts/substrate --namespace ate-system \
-  $(values substrate) --set atenetDataPlane="${DATAPLANE}" \
+helm upgrade --install substrate-runtime ./charts/substrate-runtime --namespace ate-system \
+  $(values substrate-runtime) --set atenetDataPlane="${DATAPLANE}" \
   "${IMAGE_FLAGS[@]}" ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"} \
   "$@"
 

@@ -22,9 +22,9 @@ cd "${ROOT}"
 
 # ateApi.snapshotLocation and, on GCS, objectStorePlugin.transferServiceAccount
 # are required in the substrate-apiserver chart, and atenetDataPlane in the
-# substrate chart. Lint the substrate chart with each data plane.
+# substrate-runtime chart. Lint the substrate-runtime chart with each data plane.
 hack/run-tool.sh helm lint charts/substrate-base
 hack/run-tool.sh helm lint --set ateApi.snapshotLocation=gs://ate-snapshots/ --set objectStorePlugin.transferServiceAccount=snapshot-transfer@example.iam.gserviceaccount.com charts/substrate-apiserver
-hack/run-tool.sh helm lint --set atenetDataPlane=envoy charts/substrate
-hack/run-tool.sh helm lint --set atenetDataPlane=agentgateway charts/substrate
-hack/run-tool.sh helm-unittest charts/substrate-base charts/substrate-apiserver charts/substrate
+hack/run-tool.sh helm lint --set atenetDataPlane=envoy charts/substrate-runtime
+hack/run-tool.sh helm lint --set atenetDataPlane=agentgateway charts/substrate-runtime
+hack/run-tool.sh helm-unittest charts/substrate-base charts/substrate-apiserver charts/substrate-runtime
