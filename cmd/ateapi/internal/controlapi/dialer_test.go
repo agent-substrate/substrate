@@ -189,10 +189,11 @@ func TestDialForAteletOnNodeTarget(t *testing.T) {
 			}
 
 			d := dialerWithAtelets(t, ateletPod)
-			conn, err := d.DialForAteletOnNode("node-1")
+			conn, release, err := d.DialForAteletOnNode("node-1")
 			if err != nil {
 				t.Fatalf("DialForAteletOnNode returned error: %v", err)
 			}
+			defer release()
 			t.Cleanup(func() { conn.Close() })
 
 			if got := conn.Target(); got != tc.wantTarget {
@@ -208,7 +209,7 @@ func TestDialForAteletOnNodeNoIPs(t *testing.T) {
 		Spec:       corev1.PodSpec{NodeName: "node-1"},
 	}
 	d := dialerWithAtelets(t, ateletPod)
-	if _, err := d.DialForAteletOnNode("node-1"); err == nil {
+	if _, _, err := d.DialForAteletOnNode("node-1"); err == nil {
 		t.Fatal("DialForAteletOnNode succeeded, want error for atelet with no IPs")
 	}
 }
@@ -372,7 +373,7 @@ func TestDialForAteletOnNode(t *testing.T) {
 
 	t.Run("no atelet on node", func(t *testing.T) {
 		d := NewAteletDialer(newTestAteletIndexer(t), installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "", "")
-		if _, err := d.DialForAteletOnNode("node1"); !errors.Is(err, ErrNoAteletOnNode) {
+		if _, _, err := d.DialForAteletOnNode("node1"); !errors.Is(err, ErrNoAteletOnNode) {
 			t.Fatalf("DialForAteletOnNode = %v, want ErrNoAteletOnNode", err)
 		}
 	})
@@ -382,7 +383,7 @@ func TestDialForAteletOnNode(t *testing.T) {
 			ateletPod("atelet-1", "uid-1", "node1", "10.0.0.1"),
 			ateletPod("atelet-2", "uid-2", "node1", "10.0.0.2"),
 		), installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "", "")
-		_, err := d.DialForAteletOnNode("node1")
+		_, _, err := d.DialForAteletOnNode("node1")
 		if err == nil || errors.Is(err, ErrNoAteletOnNode) {
 			t.Fatalf("DialForAteletOnNode = %v, want a non-ErrNoAteletOnNode error", err)
 		}
@@ -392,23 +393,29 @@ func TestDialForAteletOnNode(t *testing.T) {
 		d := NewAteletDialer(newTestAteletIndexer(t,
 			ateletPod("atelet-1", "uid-1", "node1", "10.0.0.1"),
 		), installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "", "")
+		if d.poolSize != DefaultAteletConnPoolSize {
+			t.Errorf("default poolSize = %d, want %d", d.poolSize, DefaultAteletConnPoolSize)
+		}
 		var credsUID string
 		d.dialCredentials = func(expectedPodUID string) (credentials.TransportCredentials, error) {
 			credsUID = expectedPodUID
 			return insecure.NewCredentials(), nil
 		}
 
-		conn, err := d.DialForAteletOnNode("node1")
+		conn, release1, err := d.DialForAteletOnNode("node1")
 		if err != nil {
 			t.Fatalf("DialForAteletOnNode: %v", err)
 		}
+		defer release1()
+		t.Cleanup(func() { conn.Close() })
 		if credsUID != "uid-1" {
 			t.Errorf("credentials pinned to pod UID %q, want %q", credsUID, "uid-1")
 		}
-		again, err := d.DialForAteletOnNode("node1")
+		again, release2, err := d.DialForAteletOnNode("node1")
 		if err != nil {
 			t.Fatalf("DialForAteletOnNode (cached): %v", err)
 		}
+		defer release2()
 		if again != conn {
 			t.Error("second DialForAteletOnNode returned a different connection, want the cached one")
 		}
@@ -421,19 +428,21 @@ func TestDialForAteletOnNode(t *testing.T) {
 				return insecure.NewCredentials(), nil
 			}))
 
-		old, err := d.DialForAteletOnNode("node1")
+		old, releaseOld, err := d.DialForAteletOnNode("node1")
 		if err != nil {
 			t.Fatalf("DialForAteletOnNode: %v", err)
 		}
+		releaseOld()
 
 		// Same pod UID, new IP, as after a node restart.
 		if err := idx.Update(ateletPod("atelet-1", "uid-1", "node1", "10.0.0.9")); err != nil {
 			t.Fatalf("updating pod in indexer: %v", err)
 		}
-		fresh, err := d.DialForAteletOnNode("node1")
+		fresh, releaseFresh, err := d.DialForAteletOnNode("node1")
 		if err != nil {
 			t.Fatalf("DialForAteletOnNode after IP change: %v", err)
 		}
+		defer releaseFresh()
 		t.Cleanup(func() { fresh.Close() })
 
 		if fresh == old {
@@ -443,13 +452,47 @@ func TestDialForAteletOnNode(t *testing.T) {
 			t.Errorf("dial target = %q, want %q", got, want)
 		}
 		if got := old.GetState(); got != connectivity.Shutdown {
-			t.Errorf("stale conn state = %v, want %v", got, connectivity.Shutdown)
+			t.Errorf("idle stale conn state = %v, want %v", got, connectivity.Shutdown)
 		}
 		if d.ateletConns.Len() != 1 {
-			t.Errorf("cache holds %d conns, want 1", d.ateletConns.Len())
+			t.Errorf("pool holds %d conns, want 1", d.ateletConns.Len())
 		}
-		if again, err := d.DialForAteletOnNode("node1"); err != nil || again != fresh {
+		again, releaseAgain, err := d.DialForAteletOnNode("node1")
+		if err != nil || again != fresh {
 			t.Errorf("DialForAteletOnNode = %v, %v, want the new cached connection", again, err)
+		}
+		if releaseAgain != nil {
+			releaseAgain()
+		}
+	})
+
+	t.Run("drains active conn on stale IP replacement until released", func(t *testing.T) {
+		idx := newTestAteletIndexer(t, ateletPod("atelet-1", "uid-1", "node1", "10.0.0.1"))
+		d := NewAteletDialer(idx, installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "", "",
+			WithDialCredentials(func(string) (credentials.TransportCredentials, error) {
+				return insecure.NewCredentials(), nil
+			}))
+
+		old, releaseOld, err := d.DialForAteletOnNode("node1")
+		if err != nil {
+			t.Fatalf("DialForAteletOnNode: %v", err)
+		}
+		if err := idx.Update(ateletPod("atelet-1", "uid-1", "node1", "10.0.0.9")); err != nil {
+			t.Fatalf("updating pod in indexer: %v", err)
+		}
+		fresh, releaseFresh, err := d.DialForAteletOnNode("node1")
+		if err != nil {
+			t.Fatalf("DialForAteletOnNode after IP change: %v", err)
+		}
+		defer releaseFresh()
+		t.Cleanup(func() { fresh.Close() })
+
+		if got := old.GetState(); got == connectivity.Shutdown {
+			t.Fatal("active stale conn was closed before caller released it")
+		}
+		releaseOld()
+		if got := old.GetState(); got != connectivity.Shutdown {
+			t.Errorf("evicted stale conn state after release = %v, want %v", got, connectivity.Shutdown)
 		}
 	})
 
@@ -459,9 +502,11 @@ func TestDialForAteletOnNode(t *testing.T) {
 			WithDialCredentials(func(string) (credentials.TransportCredentials, error) {
 				return insecure.NewCredentials(), nil
 			}))
-		if _, err := d.DialForAteletOnNode("node1"); err != nil {
+		_, releaseInit, err := d.DialForAteletOnNode("node1")
+		if err != nil {
 			t.Fatalf("DialForAteletOnNode: %v", err)
 		}
+		releaseInit()
 		if err := idx.Update(ateletPod("atelet-1", "uid-1", "node1", "10.0.0.9")); err != nil {
 			t.Fatalf("updating pod in indexer: %v", err)
 		}
@@ -473,10 +518,12 @@ func TestDialForAteletOnNode(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				conn, err := d.DialForAteletOnNode("node1")
+				conn, release, err := d.DialForAteletOnNode("node1")
 				if err != nil {
 					t.Errorf("DialForAteletOnNode: %v", err)
+					return
 				}
+				defer release()
 				conns[i] = conn
 			}()
 		}
@@ -487,11 +534,12 @@ func TestDialForAteletOnNode(t *testing.T) {
 				t.Fatalf("caller %d got a different conn than caller 0", i)
 			}
 		}
+		t.Cleanup(func() { conns[0].Close() })
 		if got := conns[0].GetState(); got == connectivity.Shutdown {
 			t.Error("shared conn was closed by a concurrent caller")
 		}
 		if d.ateletConns.Len() != 1 {
-			t.Errorf("cache holds %d conns, want 1", d.ateletConns.Len())
+			t.Errorf("pool holds %d conns, want 1", d.ateletConns.Len())
 		}
 	})
 
@@ -509,10 +557,11 @@ func TestDialForAteletOnNode(t *testing.T) {
 			return nil, errors.New("refused by test")
 		}))
 
-		conn, err := d.DialForAteletOnNode("node1")
+		conn, release, err := d.DialForAteletOnNode("node1")
 		if err != nil {
 			t.Fatalf("DialForAteletOnNode: %v", err)
 		}
+		defer release()
 		t.Cleanup(func() { conn.Close() })
 		conn.Connect()
 
@@ -526,25 +575,83 @@ func TestDialForAteletOnNode(t *testing.T) {
 		}
 	})
 
-	t.Run("closes conns evicted from the cache", func(t *testing.T) {
+	t.Run("closes idle conns evicted from the pool", func(t *testing.T) {
 		d := NewAteletDialer(newTestAteletIndexer(t,
 			ateletPod("atelet-1", "uid-1", "node1", "10.0.0.1"),
 			ateletPod("atelet-2", "uid-2", "node2", "10.0.0.2"),
-		), installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "", "", WithDialCredentials(func(string) (credentials.TransportCredentials, error) {
-			return insecure.NewCredentials(), nil
-		}))
-		d.ateletConns = newAteletConnCache(1)
+		), installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "", "",
+			WithDialCredentials(func(string) (credentials.TransportCredentials, error) {
+				return insecure.NewCredentials(), nil
+			}),
+			WithConnPoolSize(1),
+		)
 
-		first, err := d.DialForAteletOnNode("node1")
+		first, releaseFirst, err := d.DialForAteletOnNode("node1")
 		if err != nil {
 			t.Fatalf("DialForAteletOnNode(node1): %v", err)
 		}
-		if _, err := d.DialForAteletOnNode("node2"); err != nil {
+		releaseFirst()
+
+		second, releaseSecond, err := d.DialForAteletOnNode("node2")
+		if err != nil {
 			t.Fatalf("DialForAteletOnNode(node2): %v", err)
 		}
+		defer releaseSecond()
+		t.Cleanup(func() { second.Close() })
 
 		if got := first.GetState(); got != connectivity.Shutdown {
-			t.Errorf("evicted conn state = %v, want %v (closed on eviction)", got, connectivity.Shutdown)
+			t.Errorf("idle evicted conn state = %v, want %v (closed on eviction)", got, connectivity.Shutdown)
+		}
+	})
+
+	t.Run("drains active conns evicted for capacity until all callers release", func(t *testing.T) {
+		d := NewAteletDialer(newTestAteletIndexer(t,
+			ateletPod("atelet-1", "uid-1", "node1", "10.0.0.1"),
+			ateletPod("atelet-2", "uid-2", "node2", "10.0.0.2"),
+		), installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "", "",
+			WithDialCredentials(func(string) (credentials.TransportCredentials, error) {
+				return insecure.NewCredentials(), nil
+			}),
+			WithConnPoolSize(1),
+			WithConnPoolSize(0), // non-positive ignored
+		)
+
+		first, release1, err := d.DialForAteletOnNode("node1")
+		if err != nil {
+			t.Fatalf("DialForAteletOnNode(node1) #1: %v", err)
+		}
+		firstAgain, release2, err := d.DialForAteletOnNode("node1")
+		if err != nil {
+			t.Fatalf("DialForAteletOnNode(node1) #2: %v", err)
+		}
+		if firstAgain != first {
+			t.Fatal("second checkout of node1 did not reuse pooled conn")
+		}
+
+		// Dialing node2 evicts node1 from the 1-slot pool, but node1 must stay
+		// open while callers hold references.
+		second, releaseSecond, err := d.DialForAteletOnNode("node2")
+		if err != nil {
+			t.Fatalf("DialForAteletOnNode(node2): %v", err)
+		}
+		defer releaseSecond()
+		t.Cleanup(func() { second.Close() })
+
+		if got := first.GetState(); got == connectivity.Shutdown {
+			t.Fatal("evicted conn closed while 2 callers still held references")
+		}
+
+		// Calling release1 twice must be idempotent and leave release2's ref intact.
+		release1()
+		release1()
+		if got := first.GetState(); got == connectivity.Shutdown {
+			t.Fatal("evicted conn closed while 1 caller still held a reference")
+		}
+
+		// Last release drains and closes the evicted connection.
+		release2()
+		if got := first.GetState(); got != connectivity.Shutdown {
+			t.Errorf("evicted conn state after final release = %v, want %v", got, connectivity.Shutdown)
 		}
 	})
 }

@@ -59,7 +59,7 @@ func (w *ActorWorkflow) detachFromNode(ctx context.Context, actorRef resources.A
 
 	// The worker Schedule picked is not claimed first, so two actors detached
 	// for it race in their assignments. The loser is left durable-only.
-	ateletConn, err := w.dialer.DialForAteletOnNode(node)
+	ateletConn, release, err := w.dialer.DialForAteletOnNode(node)
 	if err != nil {
 		if canDetachWithoutAtelet(ctx, actor, err) {
 			return w.recordDetach(ctx, actorRef, actor, node, nil)
@@ -79,6 +79,7 @@ func (w *ActorWorkflow) detachFromNode(ctx context.Context, actorRef resources.A
 		}
 		return nil, apierror.Unavailable("while getting atelet conn for node %q: %w", node, err)
 	}
+	defer release()
 	resp, err := ateletpb.NewAteletClient(ateletConn).DetachActor(ctx, &ateletpb.DetachActorRequest{
 		Atespace:  actor.GetMetadata().GetAtespace(),
 		ActorName: actor.GetMetadata().GetName(),

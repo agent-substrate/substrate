@@ -795,10 +795,11 @@ func (w *ActorWorkflow) ensureAteletRestored(ctx context.Context, actorRef resou
 	}
 
 	assignment := actor.GetStatus().GetWorkerAssignment()
-	ateletConn, err := w.dialer.DialForAteletOnNode(assignment.GetNodeName())
+	ateletConn, release, err := w.dialer.DialForAteletOnNode(assignment.GetNodeName())
 	if err != nil {
 		return tele, 0, "", err
 	}
+	defer release()
 	client := ateletpb.NewAteletClient(ateletConn)
 
 	workloadSpec, err := workloadSpecFromActorTemplate(actorTemplate, volumes, volumePublishContexts)
