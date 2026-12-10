@@ -453,6 +453,33 @@ def run_metadata() -> dict[str, Any]:
     return md
 
 
+# ate-setup's pinned microVM releases, relative to the substrate checkout.
+MICROVM_STEPS_GO = "cmd/ate-setup/internal/steps/microvm.go"
+
+
+def microvm_versions(substrate_dir: str = ".") -> dict[str, str]:
+    """The Kata and Cloud Hypervisor releases ate-setup installs, read from
+    the checkout the orchestrator deployed."""
+    src = (Path(substrate_dir) / MICROVM_STEPS_GO).read_text()
+    out = {}
+    for key, const in (
+        ("kata_version", "defaultKataVersion"),
+        ("cloud_hypervisor_version", "defaultCloudHypervisorVersion"),
+    ):
+        m = re.search(rf'\b{const}\s*=\s*"([^"]+)"', src)
+        if not m:
+            raise ValueError(f"{const} not found in {MICROVM_STEPS_GO}")
+        out[key] = m.group(1)
+    return out
+
+
+def dataplane_metadata(test: dict[str, Any]) -> dict[str, Any]:
+    """The sandbox releases a test runs, for the runner's --metadata."""
+    if test.get("sandboxClass") == "microvm":
+        return microvm_versions()
+    return {}
+
+
 def split_metadata_flag(test: dict[str, Any]) -> tuple[list[Any], dict[str, Any]]:
     """Separates a test's own --metadata from the rest of its flags.
 
@@ -844,7 +871,7 @@ def run_test(
     # flag; the test's keys win over the run's.
     if test_type(test) == "locust":
         flags, own = split_metadata_flag(test)
-        flags += ["--metadata", json.dumps({**run_metadata(), **own})]
+        flags += ["--metadata", json.dumps({**run_metadata(), **dataplane_metadata(test), **own})]
         # The whole entry, so runner features (such as observers or evaluations)
         # read what they need without adding a new flag per field.
         flags += ["--test-entry", json.dumps(test)]

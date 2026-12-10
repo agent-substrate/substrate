@@ -105,6 +105,10 @@ class SummarizeTest(unittest.TestCase):
         got = self.summarize(answers)
         self.assertEqual(got["ateapi_cores_per_replica"], [435.0, 290.0])
 
+    def test_pause_includes_the_first_suspend(self):
+        got = self.summarize([('name=~"SuspendActorAsync|SuspendActorAsyncFirstSuspend",status="success"', value(290))])
+        self.assertEqual(got["pause_rps"], 290.0)
+
     def test_atelet_cores_come_from_the_atelet_container(self):
         got = self.summarize([('container="atelet"', value(0.25))])
         self.assertEqual(got["atelet_cores"], 0.25)

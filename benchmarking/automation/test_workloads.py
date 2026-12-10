@@ -24,7 +24,7 @@ from unittest import mock
 import yaml
 
 import workloads
-from workloads import deploy_sh, sweperf
+from workloads import deploy_sh, glutton_node, sweperf
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -153,6 +153,61 @@ class SweperfTest(unittest.TestCase):
         )
         for m in manifests:
             self.assertNotIn("${", m)
+
+
+class GluttonNodeTest(unittest.TestCase):
+    def setUp(self):
+        # The sources and template are read relative to the repo root.
+        cwd = os.getcwd()
+        os.chdir(REPO_ROOT)
+        self.addCleanup(os.chdir, cwd)
+
+    def test_invalid(self):
+        for config in (
+            {"actorMemory": "1GB"},
+            {"actorMemory": 512},
+            {"actorCPU": "1.2345"},
+            {"actorCPU": True},
+            {"workerWaitTimeout": 0},
+            {"workerWaitTimeout": "600"},
+            {"tasks": ["*"]},
+        ):
+            with self.subTest(config=config), self.assertRaisesRegex(ValueError, "glutton_node: "):
+                glutton_node.validate(config)
+
+    def test_install_builds_the_image_and_applies_the_template(self):
+        with mock.patch.dict(os.environ, {"KO_DOCKER_REPO": "repo"}), \
+             mock.patch.object(glutton_node, "build_and_push", side_effect=lambda image, *_, **__: image) as build, \
+             mock.patch.object(glutton_node, "worker_arch", return_value="arm64"), \
+             mock.patch.object(glutton_node, "run", return_value=mock.Mock(
+                 stdout="other/glutton-node@sha256:aa\nrepo/glutton-node@sha256:bb\n")), \
+             mock.patch("actortemplates.apply") as apply:
+            glutton_node.install({"actorMemory": "1Gi", "actorCPU": "1.5", "workerWaitTimeout": 900})
+        build.assert_called_once_with(
+            f"repo/glutton-node:{glutton_node.source_hash()}-arm64",
+            "benchmarking/workloads/glutton-node/Dockerfile",
+            platform="linux/arm64",
+        )
+        (manifest,), timeout = apply.call_args.args
+        self.assertEqual(timeout, 900)
+        self.assertNotIn("${", manifest)
+        template = yaml.safe_load(manifest)
+        self.assertEqual(template["metadata"]["name"], "glutton-node")
+        container = template["containers"][0]
+        self.assertEqual(container["image"], "repo/glutton-node@sha256:bb")
+        self.assertIn("--max-old-space-size=1024", container["command"])
+        self.assertEqual(template["resources"]["limits"], {"cpuMillicores": "1500", "memoryBytes": str(2**30)})
+
+    def test_no_pushed_digest(self):
+        with mock.patch.object(glutton_node, "run", return_value=mock.Mock(stdout="")), \
+             self.assertRaisesRegex(RuntimeError, "no repo/glutton-node digest"):
+            glutton_node.pushed_digest("repo/glutton-node", "repo/glutton-node:t")
+
+    def test_uninstall_and_sweep_delete_the_template(self):
+        for call in (lambda: glutton_node.uninstall({}), glutton_node.sweep):
+            with mock.patch("actortemplates.delete") as delete:
+                call()
+            delete.assert_called_once_with(["glutton-node"])
 
 
 class DeployShTest(unittest.TestCase):
