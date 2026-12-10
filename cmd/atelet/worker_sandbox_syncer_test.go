@@ -1052,36 +1052,6 @@ func assertRuntimesFile(t *testing.T, s *workerSandboxSyncer, uid string, want *
 	}
 }
 
-func gvisorAttrsFor(assets map[string]string) sandboxruntimes.Attributes {
-	rec := &sandboxAssetsRecord{Assets: make(map[string]assetEntry, len(assets))}
-	for name, sha := range assets {
-		rec.Assets[name] = assetEntry{SHA256: sha}
-	}
-	return sandboxruntimes.Attributes{
-		hardware.AttrArchitecture:      runtime.GOARCH,
-		hardware.AttrCPUFeatures:       testCPUFeaturesMask,
-		hardware.AttrSandboxBundleHash: bundleHash(rec),
-	}
-}
-
-func microVMConfig(name, url, sha string) *atev1.SandboxConfig {
-	return &atev1.SandboxConfig{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: atev1.SandboxConfigSpec{
-			SandboxClass:   atev1.SandboxClassMicroVM,
-			DefaultVersion: "v1",
-			Versions: []atev1.SandboxVersionConfig{{
-				Name: "v1",
-				Assets: map[string]map[string]atev1.AssetFile{
-					runtime.GOARCH: {
-						"kernel": {URL: url, SHA256: sha},
-					},
-				},
-			}},
-		},
-	}
-}
-
 // TestWorkerSandboxSyncerDoesNotStarveOnSlowFetches verifies that more than
 // two pods blocked on slow downloads do not starve cached gVisor pods, cached
 // microVM pods, or deleted-pod directory removals.
@@ -1089,7 +1059,7 @@ func TestWorkerSandboxSyncerDoesNotStarveOnSlowFetches(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		slowCfg := gvisorConfig("gvisor-slow", "gs://bucket/slow", "sha-slow")
 		fastGVisor := gvisorConfig("gvisor-fast", "gs://bucket/fast", "sha-fast")
-		fastMicroVM := microVMConfig("microvm-fast", "gs://bucket/kernel", "sha-kernel")
+		fastMicroVM := singleVersionConfig(atev1.SandboxClassMicroVM, "microvm-fast", "kernel", "gs://bucket/kernel", "sha-kernel")
 		s := newTestSyncer(t,
 			workerPod("pod-slow-1", "pool-slow"),
 			workerPod("pod-slow-2", "pool-slow"),
@@ -1281,7 +1251,7 @@ func TestWorkerSandboxSyncerCancelsInFlightSync(t *testing.T) {
 						time.Sleep(tc.jitter)
 						synctest.Wait()
 					}
-					assertRuntimesFile(t, s, "pod-a", gvisorFile(gvisorAttrsFor(map[string]string{gvisorAssetName: "sha-fast"})))
+					assertRuntimesFile(t, s, "pod-a", gvisorFile(wantRuntime("fast")))
 					if got := s.queue.NumRequeues("pod-a"); got != 0 {
 						t.Errorf("NumRequeues(pod-a) = %d, want 0", got)
 					}
@@ -1458,7 +1428,7 @@ func TestWorkerSandboxSyncerDeduplicatesGVisorProbe(t *testing.T) {
 			pod1 := workerPod("pod-probe-1", "pool-gvisor")
 			pod2 := workerPod("pod-probe-2", "pool-gvisor")
 			gvCfg := gvisorConfig("gvisor-release", "gs://bucket/v1", "sha-v1")
-			mvCfg := microVMConfig("microvm-release", "gs://bucket/kernel", "sha-k")
+			mvCfg := singleVersionConfig(atev1.SandboxClassMicroVM, "microvm-release", "kernel", "gs://bucket/kernel", "sha-k")
 			s := newTestSyncer(t,
 				pod1, pod2,
 				workerPod("pod-other", "pool-microvm"),
@@ -1541,8 +1511,16 @@ func TestWorkerSandboxSyncerDeduplicatesGVisorProbe(t *testing.T) {
 	})
 
 	t.Run("restorable bundle with extra asset verified post-probe and isolated from peers", func(t *testing.T) {
-		v0Attr := gvisorAttrsFor(map[string]string{gvisorAssetName: "sha-v0"})
-		v3Attr := gvisorAttrsFor(map[string]string{gvisorAssetName: "sha-v1", "extra": "sha-extra"})
+		v0Attr := wantRuntime("v0")
+		v3Rec := &sandboxAssetsRecord{Assets: map[string]assetEntry{
+			gvisorAssetName: {SHA256: "sha-v1"},
+			"extra":         {SHA256: "sha-extra"},
+		}}
+		v3Attr := sandboxruntimes.Attributes{
+			hardware.AttrArchitecture:      runtime.GOARCH,
+			hardware.AttrCPUFeatures:       testCPUFeaturesMask,
+			hardware.AttrSandboxBundleHash: bundleHash(v3Rec),
+		}
 		for _, tc := range []struct {
 			name      string
 			extraErr  error
@@ -1769,23 +1747,8 @@ func TestWorkerSandboxSyncerRealFileCacheDeduplicatesAndUnblocksDelete(t *testin
 				slowKey := "assets/slow" + tc.urlSuffix
 				fastKey := "assets/fast" + tc.urlSuffix
 
-				makeCfg := func(name, key, sha string) *atev1.SandboxConfig {
-					return &atev1.SandboxConfig{
-						ObjectMeta: metav1.ObjectMeta{Name: name},
-						Spec: atev1.SandboxConfigSpec{
-							SandboxClass:   tc.class,
-							DefaultVersion: "v1",
-							Versions: []atev1.SandboxVersionConfig{{
-								Name: "v1",
-								Assets: map[string]map[string]atev1.AssetFile{
-									runtime.GOARCH: {tc.assetName: {URL: "gs://" + key, SHA256: sha}},
-								},
-							}},
-						},
-					}
-				}
-				slowCfg := makeCfg("slow-cfg", slowKey, slowSHA)
-				fastCfg := makeCfg("fast-cfg", fastKey, fastSHA)
+				slowCfg := singleVersionConfig(tc.class, "slow-cfg", tc.assetName, "gs://"+slowKey, slowSHA)
+				fastCfg := singleVersionConfig(tc.class, "fast-cfg", tc.assetName, "gs://"+fastKey, fastSHA)
 				podSlow1 := workerPod("pod-slow-1", "pool-slow")
 				podSlow2 := workerPod("pod-slow-2", "pool-slow")
 				podFast := workerPod("pod-fast", "pool-fast")

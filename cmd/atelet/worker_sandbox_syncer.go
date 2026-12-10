@@ -503,6 +503,10 @@ func (s *workerSandboxSyncer) run(ctx context.Context, synced ...cache.InformerS
 // written from its pool's current config while the pod exists, removed once
 // it is gone.
 func (s *workerSandboxSyncer) process(ctx context.Context, uid string) {
+	// Keep queue.Done before the podCancel cleanup defer so LIFO deletes
+	// podCancel[uid] before the workqueue can dispatch uid again. Register
+	// podCancel[uid] before podByUID so a concurrent delete or termination
+	// update cannot slip between reading the indexer and registering cancel.
 	defer s.queue.Done(uid)
 	podCtx, cancel := context.WithCancel(ctx)
 	s.mu.Lock()

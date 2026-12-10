@@ -488,6 +488,9 @@ func (s *workerSandboxSyncer) probeCPUFeatures(ctx context.Context, digest strin
 			return mask, nil
 		}
 		s.mu.Unlock()
+		// Stage only the gVisor asset inside the digest-keyed flight so peers
+		// sharing the same runsc digest stay isolated from extra assets on
+		// another bundle.
 		gvisorRec := &sandboxAssetsRecord{
 			SandboxClass: string(atev1.SandboxClassGvisor),
 			Assets:       map[string]assetEntry{gvisorAssetName: entry},
@@ -503,6 +506,9 @@ func (s *workerSandboxSyncer) probeCPUFeatures(ctx context.Context, digest strin
 		}
 		s.mu.Lock()
 		s.cpuFeatures[digest] = mask
+		// Record the single-asset bundle hash so restorable bundles with only
+		// the gVisor asset skip a second stageScratch in gvisorCPUFeatures,
+		// while multi-asset bundles still verify their extra assets.
 		s.verifiedBundles[bundleHash(gvisorRec)] = true
 		s.mu.Unlock()
 		return mask, nil
