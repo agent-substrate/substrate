@@ -77,17 +77,18 @@ func ctbLister(t *testing.T, bundles ...*certsv1beta1.ClusterTrustBundle) certli
 type ctbStore struct {
 	indexer cache.Indexer
 	lister  certlisters.ClusterTrustBundleLister
+	name    string
 }
 
 func newCTBStore(t *testing.T) *ctbStore {
 	t.Helper()
 	indexer := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{})
-	return &ctbStore{indexer: indexer, lister: certlisters.NewClusterTrustBundleLister(indexer)}
+	return &ctbStore{indexer: indexer, lister: certlisters.NewClusterTrustBundleLister(indexer), name: trustbundle.EgressCTB}
 }
 
 func (s *ctbStore) object(raw string) *certsv1.ClusterTrustBundle {
 	return &certsv1.ClusterTrustBundle{
-		ObjectMeta: metav1.ObjectMeta{Name: trustbundle.EgressCTB},
+		ObjectMeta: metav1.ObjectMeta{Name: s.name},
 		Spec:       certsv1.ClusterTrustBundleSpec{TrustBundle: raw},
 	}
 }
@@ -233,6 +234,94 @@ func TestSystemInfoVolumeRefresher_KeepsLastGoodOnFailure(t *testing.T) {
 		}
 		if got := readProjected(t, dir, "uid-1", "trust", "ca.pem"); got != certB {
 			t.Errorf("projected file = %q, want the healed bundle", got)
+		}
+	})
+}
+
+func TestSystemInfoVolumeRefresher_EgressGatewayTrustBundle(t *testing.T) {
+	useTempNodeDirs(t)
+	ctx := context.Background()
+	certA, certB := string(testCertPEM(t)), string(testCertPEM(t))
+	store := newCTBStore(t)
+	store.name = "example.com:signer:bundle"
+	store.set(t, certA)
+	r := newSystemInfoVolumeRefresher(trustbundle.NewSource(store.lister.Get, nil), nil)
+	const (
+		actorUID      = "uid-gateway"
+		activationUID = "activation-a"
+	)
+	gateway := &ateletpb.EgressGateway{Address: "egress.example:443", TrustBundle: store.name}
+	if _, err := r.RegisterEgressGateway(actorUID, activationUID, resources.ActorRef{Atespace: "team-a", Name: "actor"}, nil, gateway); err != nil {
+		t.Fatalf("RegisterEgressGateway: %v", err)
+	}
+	path := ateletpath.EgressGatewayTrustBundlePath(actorUID, activationUID)
+	if got, err := os.ReadFile(path); err != nil || string(got) != certA {
+		t.Fatalf("initial gateway bundle = %q, %v; want %q", got, err, certA)
+	}
+
+	store.set(t, "not a PEM bundle")
+	if err := r.refreshClusterTrustBundle(ctx, store.name); err != nil {
+		t.Fatalf("refresh malformed bundle: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != certA {
+		t.Fatalf("gateway bundle after malformed update = %q, %v; want last good %q", got, err, certA)
+	}
+
+	store.remove(t)
+	if err := r.refreshClusterTrustBundle(ctx, store.name); err != nil {
+		t.Fatalf("refresh deleted bundle: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != certA {
+		t.Fatalf("gateway bundle after deletion = %q, %v; want last good %q", got, err, certA)
+	}
+
+	store.set(t, certB)
+	if err := r.refreshClusterTrustBundle(ctx, store.name); err != nil {
+		t.Fatalf("refresh rotated bundle: %v", err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != certB {
+		t.Fatalf("rotated gateway bundle = %q, %v; want %q", got, err, certB)
+	}
+}
+
+func TestSystemInfoVolumeRefresher_EgressGatewayStaysLegacyForOldAPIServer(t *testing.T) {
+	useTempNodeDirs(t)
+	store := newCTBStore(t)
+	store.set(t, string(testCertPEM(t)))
+	r := newSystemInfoVolumeRefresher(trustbundle.NewSource(store.lister.Get, nil), nil)
+	const (
+		actorUID      = "uid-gateway"
+		activationUID = "activation-legacy"
+	)
+	if _, err := r.RegisterEgressGateway(actorUID, activationUID, resources.ActorRef{}, nil, &ateletpb.EgressGateway{Address: "egress.example:443"}); err != nil {
+		t.Fatalf("RegisterEgressGateway legacy bundle: %v", err)
+	}
+	if _, err := os.Stat(ateletpath.EgressGatewayTrustBundlePath(actorUID, activationUID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("projected gateway bundle = %v, want not found", err)
+	}
+}
+
+func TestSystemInfoVolumeRefresher_EgressGatewayInitialResolutionFails(t *testing.T) {
+	useTempNodeDirs(t)
+	t.Run("missing", func(t *testing.T) {
+		r := newSystemInfoVolumeRefresher(trustbundle.NewSource(ctbLister(t).Get, nil), nil)
+		gateway := &ateletpb.EgressGateway{Address: "egress.example:443", TrustBundle: "missing"}
+		if _, err := r.RegisterEgressGateway("uid-gateway", "activation-a", resources.ActorRef{}, nil, gateway); err == nil || !strings.Contains(err.Error(), `ClusterTrustBundle "missing" not found`) {
+			t.Fatalf("RegisterEgressGateway error = %v", err)
+		}
+	})
+
+	t.Run("malformed", func(t *testing.T) {
+		store := newCTBStore(t)
+		store.name = "malformed"
+		store.set(t, "not a PEM bundle")
+		r := newSystemInfoVolumeRefresher(trustbundle.NewSource(store.lister.Get, nil), nil)
+		gateway := &ateletpb.EgressGateway{Address: "egress.example:443", TrustBundle: store.name}
+		if _, err := r.RegisterEgressGateway("uid-gateway", "activation-a", resources.ActorRef{}, nil, gateway); err == nil {
+			t.Fatal("RegisterEgressGateway succeeded with a malformed trust bundle")
+		}
+		if _, err := os.Stat(ateletpath.EgressGatewayTrustBundlePath("uid-gateway", "activation-a")); !os.IsNotExist(err) {
+			t.Fatalf("projected trust bundle after failed registration: %v, want not found", err)
 		}
 	})
 }
@@ -860,7 +949,7 @@ func TestSystemInfoVolumeRefresher_APIVersionEvents(t *testing.T) {
 				}
 				key, _ := r.queue.Get()
 				r.queue.Done(key)
-				if key != trustbundle.EgressName {
+				if key != trustbundle.EgressCTB {
 					t.Fatalf("queued %q", key)
 				}
 			})
