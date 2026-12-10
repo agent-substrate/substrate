@@ -13,6 +13,31 @@ environment variable, or a configuration document. This page describes the
 document, because it is the only one of the three an operator owns as a file,
 reviews in a change, and reuses across runs.
 
+## Cluster requirements
+
+Agent Substrate needs Kubernetes 1.36 or later. Its components use the
+PodCertificateRequest and ClusterTrustBundle APIs in `certificates.k8s.io`,
+served at `v1` or `v1beta1`, and its pods mount `podCertificate` and
+`clusterTrustBundle` projected volumes.
+
+Kubernetes 1.37 and later serve both APIs at `v1` and turn these features on by
+default.
+
+On Kubernetes 1.36 they are beta and off by default. Turn on the
+`ClusterTrustBundle`, `ClusterTrustBundleProjection` and
+`PodCertificateRequest` feature gates on the control plane and on every
+kubelet, and serve the beta API with
+`--runtime-config=certificates.k8s.io/v1beta1=true` on kube-apiserver.
+[hack/create-kind-cluster.sh](../../hack/create-kind-cluster.sh) does this for
+kind.
+
+Kubernetes 1.35 and earlier do not work. Their `v1beta1` PodCertificateRequest
+has no `stubPKCS10Request` field, which Agent Substrate sets when it requests
+certificates.
+
+On a cluster without these APIs, podcertificate-controller exits at startup
+with `neither v1 nor v1beta1 PodCertificateRequest is served`.
+
 ## The document
 
 ```yaml
