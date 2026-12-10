@@ -712,7 +712,7 @@ BYTES_PER_GIB = 2**30
 
 # Worker node network throughput in MiB/s, from cAdvisor's root cgroup
 # (container="node"). Only nodes with a live worker. Only NIC names count:
-# pod traffic also crosses a pod's host-side interface, such as GKE's gke*.
+# pod traffic also crosses a pod's host-side interface, such as gke* or lxc*.
 _WORKER_NODES = f"and on (instance) count by (instance) ({WORKER_PODS})"
 _NODE_NICS = 'container="node",interface=~"eth.*|en.*"'
 NODE_SYSTEM_QUERIES = {
