@@ -245,17 +245,48 @@ func TestFinalizeRunning_ReplacedWorkerProcess(t *testing.T) {
 	}
 }
 
-// A refused Run or Restore does not release an actor assigned again after this
-// resume lost its lease, whether to another worker or to the same worker by a
-// newer resume. It fails with Aborted and leaves the actor RESUMING on the
-// newer assignment.
-func TestReleaseRefusedResume_AssignmentChanged(t *testing.T) {
+type concurrentUpdateBeforeReleaseStore struct {
+	store.Interface
+	t   *testing.T
+	ref resources.ActorRef
+}
+
+func (s concurrentUpdateBeforeReleaseStore) UpdateActorAndRelease(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
+	cur, err := s.Interface.GetActor(ctx, s.ref)
+	if err != nil {
+		s.t.Fatalf("GetActor before release: %v", err)
+	}
+	if _, err := s.Interface.UpdateActor(ctx, s.ref, store.PreconditionFrom(cur), func(*ateapi.Actor) error { return nil }); err != nil {
+		s.t.Fatalf("concurrent UpdateActor: %v", err)
+	}
+	return s.Interface.UpdateActorAndRelease(ctx, actorRef, precondition, mutate)
+}
+
+// A refused Run or Restore does not release an actor whose version changed
+// after the pre-RPC read, whether a newer resume bound it again to the same
+// worker with an identical WorkerAssignment, bound it to another worker, or
+// updated it concurrently before UpdateActorAndRelease. It fails with Aborted
+// and leaves the actor RESUMING on the newer version.
+func TestReleaseRefusedResume_VersionChanged(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		mutate func(*ateapi.WorkerAssignment)
+		name             string
+		mutateBeforeCall func(*ateapi.Actor)
+		concurrentWrite  bool
 	}{
-		{name: "another worker", mutate: func(a *ateapi.WorkerAssignment) { a.Worker.Name = testWorkerUID("pod-other") }},
-		{name: "same worker, newer resume", mutate: func(a *ateapi.WorkerAssignment) { a.WorkerEpoch = 0 }},
+		{
+			name:             "same worker, identical assignment, newer version",
+			mutateBeforeCall: func(*ateapi.Actor) {},
+		},
+		{
+			name: "another worker, newer version",
+			mutateBeforeCall: func(a *ateapi.Actor) {
+				a.Status.WorkerAssignment.Worker.Name = testWorkerUID("pod-other")
+			},
+		},
+		{
+			name:            "concurrent update during UpdateActorAndRelease",
+			concurrentWrite: true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -266,11 +297,31 @@ func TestReleaseRefusedResume_AssignmentChanged(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetActor: %v", err)
 			}
-			refused := proto.CloneOf(before.GetStatus().GetWorkerAssignment())
-			tc.mutate(refused)
-			w := &ActorWorkflow{gates: testGates, store: persistence}
+			// While RESUMING, WorkerEpoch and ActorActivationUid are unset.
+			before = mustUpdateActorStatus(t, ctx, persistence, before, func(s *ateapi.ActorStatus) {
+				s.WorkerAssignment.WorkerEpoch = 0
+				s.WorkerAssignment.ActorActivationUid = ""
+			})
+			preRPC := store.PreconditionFrom(before)
 
-			err = w.releaseRefusedResume(ctx, ref, before.GetMetadata().GetUid(), refused, &ateapi.ActorTemplate{}, "Restore", status.Error(codes.ResourceExhausted, "worker is full: 1 actors"))
+			want := before
+			if tc.mutateBeforeCall != nil {
+				want, err = persistence.UpdateActor(ctx, ref, preRPC, func(a *ateapi.Actor) error {
+					tc.mutateBeforeCall(a)
+					return nil
+				})
+				if err != nil {
+					t.Fatalf("UpdateActor: %v", err)
+				}
+			}
+
+			var st store.Interface = persistence
+			if tc.concurrentWrite {
+				st = concurrentUpdateBeforeReleaseStore{Interface: persistence, t: t, ref: ref}
+			}
+			w := &ActorWorkflow{gates: testGates, store: st}
+
+			err = w.releaseRefusedResume(ctx, ref, preRPC, &ateapi.ActorTemplate{}, "Restore", status.Error(codes.ResourceExhausted, "worker is full: 1 actors"))
 			if got := apierror.Code(err); got != codes.Aborted {
 				t.Fatalf("releaseRefusedResume() code = %v (err: %v), want %v", got, err, codes.Aborted)
 			}
@@ -278,7 +329,19 @@ func TestReleaseRefusedResume_AssignmentChanged(t *testing.T) {
 			if err != nil {
 				t.Fatalf("GetActor: %v", err)
 			}
-			if diff := cmp.Diff(before, after, protocmp.Transform()); diff != "" {
+			if tc.concurrentWrite {
+				if after.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_RESUMING {
+					t.Errorf("state = %v, want RESUMING", after.GetStatus().GetState())
+				}
+				if after.GetMetadata().GetVersion() != preRPC.Version+1 {
+					t.Errorf("version = %d, want %d", after.GetMetadata().GetVersion(), preRPC.Version+1)
+				}
+				if diff := cmp.Diff(before.GetStatus().GetWorkerAssignment(), after.GetStatus().GetWorkerAssignment(), protocmp.Transform()); diff != "" {
+					t.Errorf("worker_assignment changed (-want +got):\n%s", diff)
+				}
+				return
+			}
+			if diff := cmp.Diff(want, after, protocmp.Transform()); diff != "" {
 				t.Errorf("actor after a refused release (-want +got):\n%s", diff)
 			}
 		})
