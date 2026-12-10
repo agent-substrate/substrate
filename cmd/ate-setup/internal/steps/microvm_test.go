@@ -759,8 +759,9 @@ func TestStageMicroVMAssetsToRustfs(t *testing.T) {
 		Cfg:  &config.Config{Root: root, Kind: true},
 		Kube: kube.NewFromClients(nil, cs, nil, cs.Discovery()),
 	}
-	if err := env.stageMicroVMAssetsToRustfs(t.Context(), defaultKindMicroVMBucket, digests); err != nil {
-		t.Fatalf("stageMicroVMAssetsToRustfs() = %v", err)
+	prep := &microVMPrepared{bucket: defaultKindMicroVMBucket, digests: digests}
+	if err := env.stageMicroVMAssets(t.Context(), prep); err != nil {
+		t.Fatalf("stageMicroVMAssets() = %v", err)
 	}
 
 	gotBytes, err := os.ReadFile(callsFile)
@@ -804,8 +805,21 @@ func TestPrepareMicroVMDepsRequiresBucketOnNonKind(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "BUCKET_NAME") {
 		t.Fatalf("DeploySandboxConfig() on non-Kind without BucketName = %v, want BUCKET_NAME error", err)
 	}
+	if !strings.Contains(err.Error(), "--sandbox-classes=gvisor") {
+		t.Errorf("DeploySandboxConfig() error = %v, want the --sandbox-classes=gvisor hint", err)
+	}
 	if got := len(cs.Actions()); got != 0 {
 		t.Errorf("DeploySandboxConfig() made %d API calls before preflight failed, want 0", got)
+	}
+	err = env.DeployMicroVMAssets(t.Context())
+	if err == nil || !strings.Contains(err.Error(), "BUCKET_NAME") {
+		t.Fatalf("DeployMicroVMAssets() on non-Kind without BucketName = %v, want BUCKET_NAME error", err)
+	}
+	if strings.Contains(err.Error(), "--sandbox-classes") {
+		t.Errorf("DeployMicroVMAssets() error = %v, want no --sandbox-classes hint", err)
+	}
+	if got := len(cs.Actions()); got != 0 {
+		t.Errorf("DeployMicroVMAssets() made %d API calls before preflight failed, want 0", got)
 	}
 }
 
@@ -900,5 +914,11 @@ func TestMicroVMDepsStepsAreSeparableFromContext(t *testing.T) {
 	}
 	if err := env.applyMicroVMSandboxConfig(ctx, &microVMPrepared{}); err == nil {
 		t.Error("applyMicroVMSandboxConfig() with a cancelled context = nil, want an error")
+	}
+	if err := env.stageMicroVMAssets(ctx, &microVMPrepared{}); err == nil {
+		t.Error("stageMicroVMAssets() with a cancelled context = nil, want an error")
+	}
+	if err := env.DeployMicroVMAssets(ctx); err == nil {
+		t.Error("DeployMicroVMAssets() with a cancelled context = nil, want an error")
 	}
 }
