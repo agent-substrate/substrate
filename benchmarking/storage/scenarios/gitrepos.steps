@@ -12,12 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Reference copy compiled into internal/benchmarking/boomer/storage/script.go.
+#
 # Scenario 4: common git commands on a real repository. boomer-worker
-# (--storage-mode script) runs each line in the actor with sh -c. gitrepos.sh sets MIRROR,
-# REPO, OLD_REF and SRC_GLOB. After clone, checkout, edit-commit and the
-# second grep, the actor suspends, stays idle and resumes. git status then
-# runs twice, cold and warm, except before git grep, so grep starts on a cold
-# cache.
+# (--storage-mode script) runs each line in the actor with sh -c. gitrepos.sh
+# sets MIRROR, REPO, OLD_REF and SRC_GLOB. After clone, checkout, edit-commit
+# and the second grep, the actor suspends, stays idle and resumes. git status
+# then runs twice, cold and warm, except before git grep, so grep starts on a
+# cold cache.
 run clone git clone --quiet "$MIRROR/$REPO.git" "/data/$REPO"
 cycle
 run git-status-after-resume git -C "/data/$REPO" status --porcelain > /dev/null

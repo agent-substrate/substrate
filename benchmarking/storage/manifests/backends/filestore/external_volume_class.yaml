@@ -18,7 +18,7 @@ metadata:
   name: ${EXTERNAL_VOLUME_CLASS}
 csi:
   csiDriver:
-    name: filestore
+    name: csi-filestore
   parameters:
     volume-pool: projects/${PROJECT_ID}/locations/${REGION}/volumePools/${POOL}
     # The driver's mount-options parameter sets the NFS mount options, as in

@@ -17,33 +17,56 @@
 # one-shot pod using the deployed locust image and pod-identity volumes
 # (see benchmarking/locust/deploy.sh --user-class storage).
 #
-# Usage: run_locust.sh <out_dir> <duration> <tag> [locust_flags...]
+# Usage: run_locust.sh <out_dir|gs://...> <duration> <tag> [locust_flags...]
 
 set -o errexit -o nounset -o pipefail
 
-out="${1:?usage: run_locust.sh <out_dir> <duration> <tag> [locust_flags...]}"
-duration="${2:?usage: run_locust.sh <out_dir> <duration> <tag> [locust_flags...]}"
-tag="${3:?usage: run_locust.sh <out_dir> <duration> <tag> [locust_flags...]}"
+out="${1:?usage: run_locust.sh <out_dir|gs://...> <duration> <tag> [locust_flags...]}"
+duration="${2:?usage: run_locust.sh <out_dir|gs://...> <duration> <tag> [locust_flags...]}"
+tag="${3:?usage: run_locust.sh <out_dir|gs://...> <duration> <tag> [locust_flags...]}"
 shift 3
 
 ns="${LOCUST_NAMESPACE:-benchmarking}"
-image="${LOCUST_IMAGE:-$(kubectl get deployment locust -n "${ns}" -o jsonpath='{.spec.template.spec.containers[0].image}')}"
-if [[ -z "${image}" ]]; then
+deploy_json="$(kubectl get deployment locust -n "${ns}" -o json 2>/dev/null || true)"
+if [[ -z "${deploy_json}" ]]; then
   echo "locust deployment not found in namespace ${ns}; deploy with: benchmarking/locust/deploy.sh --deploy --user-class storage" >&2
   exit 1
 fi
 
-pod="storage-runner-$(echo "${tag}" | tr '_' '-')-$$"
-mkdir -p "${out}"
+image="${LOCUST_IMAGE:-$(printf '%s' "${deploy_json}" | jq -r '.spec.template.spec.containers[0].image // ""')}"
+if [[ -z "${image}" ]]; then
+  echo "could not determine locust image from deployment/locust in namespace ${ns}" >&2
+  exit 1
+fi
+
+safe_tag="$(printf '%s' "${tag}" | tr '[:upper:]_' '[:lower:]-' | tr -cd 'a-z0-9-')"
+safe_tag="${safe_tag:0:40}"
+pod="storage-runner-${safe_tag}-$$"
+
+tmp_log=""
+if [[ "${out}" == gs://* ]]; then
+  dest="${out}"
+  tmp_log="$(mktemp)"
+  log_file="${tmp_log}"
+else
+  dest="/tmp/out"
+  mkdir -p "${out}"
+  log_file="${out}/logs.txt"
+  : > "${log_file}"
+fi
 
 cleanup() {
   kubectl delete pod "${pod}" -n "${ns}" --ignore-not-found >/dev/null 2>&1 || true
+  if [[ -n "${tmp_log}" ]]; then
+    rm -f "${tmp_log}"
+  fi
 }
 trap cleanup EXIT
 
 args_json="$(jq -cn \
   --arg duration "${duration}" \
   --arg tag "${tag}" \
+  --arg dest "${dest}" \
   '["-u", "/app/runner.py",
     "-f", "/app/tests/storage.py,/app/shapes/storage_shape.py",
     "-u", "1",
@@ -51,15 +74,22 @@ args_json="$(jq -cn \
     "--tag", $tag,
     "--name", $tag,
     "--no-cluster-facts",
+    "--no-phase-breakdown",
     "--atelet-lag-s", "0",
-    "--dest", "/tmp/out"] + $ARGS.positional' \
-  --args -- "$@")"
+    "--dest", $dest] + $ARGS.positional' \
+  --args -- ${1+"$@"})"
 
-kubectl get deployment locust -n "${ns}" -o json | jq \
+default_node_selector='{}'
+if [[ -n "$(kubectl get nodes -l bench-role=infra -o name 2>/dev/null || true)" ]]; then
+  default_node_selector='{"bench-role":"infra"}'
+fi
+
+printf '%s' "${deploy_json}" | jq \
   --arg pod "${pod}" \
   --arg ns "${ns}" \
   --arg image "${image}" \
   --argjson args "${args_json}" \
+  --argjson default_node_selector "${default_node_selector}" \
   '{
     apiVersion: "v1",
     kind: "Pod",
@@ -68,32 +98,101 @@ kubectl get deployment locust -n "${ns}" -o json | jq \
       restartPolicy: "Never",
       serviceAccountName: (.spec.template.spec.serviceAccountName // "default"),
       tolerations: (.spec.template.spec.tolerations // []),
-      nodeSelector: (.spec.template.spec.nodeSelector // {}),
-      volumes: (.spec.template.spec.volumes | map(select(.name == "servicedns-ca" or .name == "podidentity"))),
+      nodeSelector: (
+        (.spec.template.spec.nodeSelector // {}) as $sel
+        | if ($sel | length) > 0 then $sel else $default_node_selector end
+      ),
+      volumes: ((.spec.template.spec.volumes // []) | map(select(.name == "servicedns-ca" or .name == "podidentity"))),
       containers: [{
         name: "runner",
         image: $image,
-        imagePullPolicy: "Always",
+        imagePullPolicy: (.spec.template.spec.containers[0].imagePullPolicy // "Always"),
         command: ["python3"],
         args: $args,
-        volumeMounts: (.spec.template.spec.containers[0].volumeMounts | map(select(.name == "servicedns-ca" or .name == "podidentity")))
+        resources: {
+          requests: {cpu: "250m", memory: "256Mi"}
+        },
+        volumeMounts: ((.spec.template.spec.containers[0].volumeMounts // []) | map(select(.name == "servicedns-ca" or .name == "podidentity")))
       }]
     }
-  }' | kubectl apply -f - >/dev/null
+  }' | kubectl create -f - >/dev/null
 
-kubectl wait --for=condition=Ready "pod/${pod}" -n "${ns}" --timeout=120s >/dev/null 2>&1 || true
-kubectl logs -f -n "${ns}" "${pod}" | tee "${out}/logs.txt"
-
+# Wait up to 120s for the pod to start or exit.
 phase=""
-for _ in $(seq 1 30); do
-  phase="$(kubectl get pod "${pod}" -n "${ns}" -o jsonpath='{.status.phase}')"
+for i in $(seq 1 61); do
+  phase="$(kubectl get pod "${pod}" -n "${ns}" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+  case "${phase}" in
+    Running|Succeeded|Failed) break ;;
+  esac
+  if [[ "${i}" -lt 61 ]]; then
+    sleep 2
+  fi
+done
+
+if [[ "${phase}" != "Running" && "${phase}" != "Succeeded" && "${phase}" != "Failed" ]]; then
+  echo "runner pod ${pod} did not start within 120s (phase=${phase:-unknown})" >&2
+  kubectl describe pod "${pod}" -n "${ns}" >&2 || true
+  exit 1
+fi
+
+# Stream logs and reconnect on apiserver stream drops until the pod exits.
+since_time=""
+missing=0
+while true; do
+  bytes_before="$(wc -c < "${log_file}")"
+  log_rc=0
+  if [[ -n "${since_time}" ]]; then
+    kubectl logs -f --since-time="${since_time}" -n "${ns}" "${pod}" | tee -a "${log_file}" || log_rc=$?
+  else
+    kubectl logs -f -n "${ns}" "${pod}" | tee -a "${log_file}" || log_rc=$?
+  fi
+  bytes_after="$(wc -c < "${log_file}")"
+  got_bytes=0
+  if [[ $((bytes_after)) -gt $((bytes_before)) ]]; then
+    got_bytes=1
+  fi
+
+  if phase="$(kubectl get pod "${pod}" -n "${ns}" -o jsonpath='{.status.phase}' 2>&1)"; then
+    missing=0
+  else
+    pod_err="${phase}"
+    phase=""
+    if [[ "${pod_err}" == *"NotFound"* ]]; then
+      echo "runner pod ${pod} disappeared: ${pod_err}" >&2
+      break
+    fi
+    missing=$((missing + 1))
+    if [[ "${missing}" -ge 30 ]]; then
+      echo "lost contact with runner pod ${pod}: ${pod_err}" >&2
+      break
+    fi
+  fi
+
   if [[ "${phase}" == "Succeeded" || "${phase}" == "Failed" ]]; then
+    if [[ "${log_rc}" -ne 0 ]]; then
+      if [[ "${got_bytes}" -eq 1 ]]; then
+        kubectl logs --since=60s -n "${ns}" "${pod}" | tee -a "${log_file}" || true
+      elif [[ -n "${since_time}" ]]; then
+        kubectl logs --since-time="${since_time}" -n "${ns}" "${pod}" | tee -a "${log_file}" || true
+      else
+        kubectl logs -n "${ns}" "${pod}" | tee -a "${log_file}" || true
+      fi
+    fi
     break
+  fi
+
+  if [[ "${log_rc}" -eq 0 || "${got_bytes}" -eq 1 ]]; then
+    since_time="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   fi
   sleep 2
 done
 
 if [[ "${phase}" != "Succeeded" ]]; then
-  echo "runner pod ${pod} finished with phase=${phase}" >&2
+  echo "runner pod ${pod} finished with phase=${phase:-unknown}" >&2
+  exit 1
+fi
+
+if ! grep -Eq 'summary[[:space:]]+StorageRunDone[[:space:]]+[0-9]+[[:space:]]+0\(0\.00%\)' "${log_file}"; then
+  echo "storage benchmark did not complete cleanly (no passing StorageRunDone in logs)" >&2
   exit 1
 fi

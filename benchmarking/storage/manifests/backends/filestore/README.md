@@ -60,15 +60,10 @@ then install the driver's Substrate overlay. Turning off the add-on removes the
 managed Filestore driver for the whole cluster, so use a cluster made for these
 benchmarks.
 
-The overlay still registers the driver with a `CSIDriverConfig`, which
-Substrate no longer has, so remove that file from the overlay before you deploy
-it. Step 4 registers the driver with a `CsiDriver` instead.
-
 ```bash
 gcloud container clusters update "${CLUSTER}" --location "${ZONE}" --project "${PROJECT_ID}" \
   --update-addons GcpFilestoreCsiDriver=DISABLED --quiet
 git clone https://github.com/kubernetes-sigs/gcp-filestore-csi-driver.git /tmp/gcp-filestore-csi-driver
-sed -i.bak '/csi_driver_config.yaml/d' /tmp/gcp-filestore-csi-driver/deploy/kubernetes/overlays/substrate/kustomization.yaml
 /tmp/gcp-filestore-csi-driver/deploy/kubernetes/overlays/substrate/deploy.sh --project-id "${PROJECT_ID}"
 kubectl get pods -n gcp-filestore-csi-driver
 git -C /tmp/gcp-filestore-csi-driver rev-parse HEAD
@@ -86,15 +81,18 @@ explains the service account it creates.
 
 ## 4. Register the driver, create the ExternalVolumeClass and set the read ahead
 
-The `CsiDriver` tells Substrate where the driver's controller is. The
-ExternalVolumeClass points at your pool and sets the recommended NFSv3 mount
+On Substrate v1.1+, `deploy.sh` already registers the `csi-filestore`
+`CsiDriver`. If you reinstall Substrate without re-running `deploy.sh`, or run
+automated benchmarks, register it with
+`kubectl ate --preview create csi-driver -f benchmarking/storage/manifests/backends/filestore/csi_driver.yaml`.
+
+The ExternalVolumeClass points at your pool and sets the recommended NFSv3 mount
 options in the driver's `mount-options` parameter: `nconnect=8`,
 `rsize=524288`, `wsize=524288` and `actimeo=60`. Read ahead is a node setting.
 Every resume makes a new mount with the kernel default of 128 KiB, so a
 DaemonSet raises it to 16 MiB on every worker node:
 
 ```bash
-kubectl ate --preview create csi-driver -f benchmarking/storage/manifests/backends/filestore/csi_driver.yaml
 envsubst < benchmarking/storage/manifests/backends/filestore/external_volume_class.yaml \
   | kubectl ate --preview create external-volume-class -f -
 kubectl create configmap nfs-readahead-tuner -n kube-system \
@@ -114,5 +112,5 @@ kubectl delete configmap nfs-readahead-tuner -n kube-system
 curl -s -X DELETE -H "Authorization: Bearer $(gcloud auth print-access-token)" -H "x-goog-user-project: ${PROJECT_ID}" \
   "https://file.googleapis.com/v1beta1/projects/${PROJECT_ID}/locations/${REGION}/volumePools/${POOL}"
 kubectl ate delete external-volume-class "${EXTERNAL_VOLUME_CLASS}"
-kubectl ate delete csi-driver filestore
+kubectl ate delete csi-driver csi-filestore
 ```

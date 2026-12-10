@@ -16,14 +16,15 @@
 # Density scenario: steps up actors with external volumes via Locust /
 # boomer-worker until a step fails or `max_actors` is reached.
 #
-# Usage: density.sh <out_dir> <max_actors>
+# Usage: density.sh <out_dir|gs://...> <max_actors> [locust_flags...]
 # Env: START (default 40), STEP (default 20), TEMPLATE (default glutton-storage),
 #   DURATION (default 3h).
 
 set -o errexit -o nounset -o pipefail
 
-out="${1:?usage: density.sh <out_dir> <max_actors>}"
-max="${2:?usage: density.sh <out_dir> <max_actors>}"
+out="${1:?usage: density.sh <out_dir|gs://...> <max_actors> [locust_flags...]}"
+max="${2:?usage: density.sh <out_dir|gs://...> <max_actors> [locust_flags...]}"
+shift 2
 S="$(cd "$(dirname "$0")" && pwd)"
 
 "${S}/run_locust.sh" "${out}" "${DURATION:-3h}" storage_density \
@@ -31,4 +32,5 @@ S="$(cd "$(dirname "$0")" && pwd)"
   --storage-density-start "${START:-40}" \
   --storage-density-step "${STEP:-20}" \
   --storage-density-max "${max}" \
-  --storage-template "${TEMPLATE:-glutton-storage}"
+  --storage-template "${TEMPLATE:-glutton-storage}" \
+  ${1+"$@"}

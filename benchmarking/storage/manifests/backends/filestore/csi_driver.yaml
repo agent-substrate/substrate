@@ -15,7 +15,7 @@
 # Registers the Filestore CSI driver with Substrate. The controller endpoint is
 # the Service and port that the driver's Substrate overlay creates.
 metadata:
-  name: filestore
+  name: csi-filestore
 driverName: filestore.csi.storage.gke.io
 controllerEndpoint:
   host: csi-filestore-controller.gcp-filestore-csi-driver.svc

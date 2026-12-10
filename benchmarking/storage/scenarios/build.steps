@@ -12,10 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+# Reference copy compiled into internal/benchmarking/boomer/storage/script.go.
+#
 # Scenario 3: a coding agent builds the Linux kernel. boomer-worker
-# (--storage-mode script) runs each line in the actor with sh -c. build.sh sets MIRROR and JOBS.
-# After clone, build and edit-commit, the actor suspends, stays idle and
-# resumes, then git status runs on the remounted volume.
+# (--storage-mode script) runs each line in the actor with sh -c. build.sh sets
+# MIRROR and JOBS. After clone, build and edit-commit, the actor suspends, stays
+# idle and resumes, then git status runs on the remounted volume.
 run clone git clone --quiet "$MIRROR/linux-head.git" /data/linux
 cycle
 run git-status-after-resume git -C /data/linux status --porcelain > /dev/null

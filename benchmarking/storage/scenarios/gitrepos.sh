@@ -37,11 +37,18 @@ case "${repo}" in
 esac
 
 env_csv="MIRROR=http://${mirror},REPO=${repo},OLD_REF=${old_ref},SRC_GLOB=${glob},GIT_CONFIG_KEY_0=checkout.workers,GIT_CONFIG_VALUE_0=${CHECKOUT_WORKERS:-20}"
-if [[ "${CHECK_STAT:-default}" == minimal ]]; then
-  env_csv="${env_csv},GIT_CONFIG_COUNT=2,GIT_CONFIG_KEY_1=core.checkStat,GIT_CONFIG_VALUE_1=minimal"
-else
-  env_csv="${env_csv},GIT_CONFIG_COUNT=1"
-fi
+case "${CHECK_STAT:-default}" in
+  default)
+    env_csv="${env_csv},GIT_CONFIG_COUNT=1"
+    ;;
+  minimal)
+    env_csv="${env_csv},GIT_CONFIG_COUNT=2,GIT_CONFIG_KEY_1=core.checkStat,GIT_CONFIG_VALUE_1=minimal"
+    ;;
+  *)
+    echo "CHECK_STAT must be default or minimal, got ${CHECK_STAT}" >&2
+    exit 1
+    ;;
+esac
 
 "${S}/run_locust.sh" "${out}" "${DURATION:-6h}" "storage_git_${repo}" \
   --storage-mode script \

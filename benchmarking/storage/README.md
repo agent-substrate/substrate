@@ -87,13 +87,17 @@ export CLUSTER_NAME="${CLUSTER}" CLUSTER_LOCATION="${ZONE}"
 export KO_DOCKER_REPO=<registry>             # where ko pushes the images it builds
 export SNAPSHOT_LOCATION=gs://<bucket>/      # the bucket setup-gcp created
 export SNAPSHOT_TRANSFER_GSA_NAME=ate-snapshot-transfer
-ATE_PREVIEW=ExternalVolumes KO_DEFAULTPLATFORMS=linux/amd64 go run ./cmd/ate-setup deploy ate-system \
+ATE_PREVIEW=ExternalVolumes \
+  ATE_INGRESS_ALLOWED_SPIFFE_IDS=spiffe://cluster.local/ns/benchmarking/sa/default \
+  KO_DEFAULTPLATFORMS=linux/amd64 go run ./cmd/ate-setup deploy ate-system \
   --sandbox-classes=gvisor --credential-provider='{"enabled":false}'
 ```
 
-`KO_DEFAULTPLATFORMS` builds the images for amd64 nodes only, which the default
-`docker` builder can do for the `envoy-dataplane` image.
-[ate-setup](../../cmd/ate-setup/README.md) lists the other install settings.
+`ATE_INGRESS_ALLOWED_SPIFFE_IDS` allows `boomer-worker` to reach actors through
+`atenet-router` in scenarios 3 and 4. `KO_DEFAULTPLATFORMS` builds the images
+for amd64 nodes only, which the default `docker` builder can do for the
+`envoy-dataplane` image. [ate-setup](../../cmd/ate-setup/README.md) lists the
+other install settings.
 
 ### 2. Set up the storage backend
 
@@ -182,6 +186,12 @@ bindings:
 EOF
 ```
 
+If a global access policy already exists, fetch it with
+`kubectl ate get access-policy --global -o yaml`, add the `benchmarking/default`
+member, and apply it with `kubectl ate update access-policy --global -f -`. You
+can also pass both principals in `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` during
+[step 1](#1-install-agent-substrate).
+
 ## Verification
 
 ### 1. One actor suspends and resumes
@@ -221,7 +231,7 @@ Each cycle uses a new actor, so every first resume creates a new volume.
 | Cycles | 30 |
 | Actor resources | 95m CPU, 256 MiB memory |
 | Volume | 1 GiB from `${EXTERNAL_VOLUME_CLASS}` |
-| Suspend mode | `DURABILITY_MODE_SYNCHRONOUS`, which returns once the snapshot is in durable storage |
+| Suspend mode | `DURABILITY_MODE_ASYNCHRONOUS` (`SuspendActorAsync`) by default; pass `--lifecycle-mode sync` for `DURABILITY_MODE_SYNCHRONOUS` |
 | Pause between steps | 15 s, excluded from the call times |
 | Retries | `--storage-retry-contention false` by default (pass `true` for volume pool contention) |
 | Client | Locust / `boomer-worker` (`--user-class storage`) |
@@ -230,7 +240,10 @@ Each cycle uses a new actor, so every first resume creates a new volume.
 benchmarking/storage/scenarios/latency.sh /tmp/latency 30
 ```
 
-The script copies Locust's CSV and `stats.jsonl` output into `/tmp/latency`.
+A local output directory saves `logs.txt` with the Locust summary table and
+`[boomer]` logs. Passing a `gs://...` path also uploads `stats.csv`,
+`stats_history.csv`, `failures.csv`, `stats.jsonl`, `traces.txt`, `status.json`,
+and `logs.txt`.
 
 ### Reference results
 
@@ -263,33 +276,35 @@ and a 16 MiB read ahead (`read_ahead_kb=16384`).
 
 ## Scenario 2: Density
 
-Actors with volumes are added in steps and kept running until something fails.
-Each step records the first resume times, the running actors, the NFS mounts,
-and the memory and CPU of the worker nodes.
+Actors with volumes are added in steps and kept running until a step fails or
+the target maximum is reached. Each step records `CreateActor`,
+`ResumeActorFirstResume`, and `DensityStep` latencies.
 
 | Input | Value |
 |---|---|
 | Worker nodes | `${NODES}` `c3-standard-4`, one worker each, sized as in [step 4](#4-deploy-the-actor-template-and-workers) |
 | First step | 40 actors (`START`), created and resumed at once |
 | Later steps | 20 more actors (`STEP`) at once |
-| Wait after each step | 20 s before sampling the nodes |
-| Stop when | a first resume fails, an actor stops running, or a worker node has less than 1 GiB free (`MIN_FREE_MIB`) |
+| Settle between steps | 15 s (`--storage-settle`) |
+| Stop when | a create or first resume fails, or `max_actors` is reached |
 | Actor resources | 95m CPU, 256 MiB memory |
 | Volume | 1 GiB from `${EXTERNAL_VOLUME_CLASS}` |
-| Retries | only for `Aborted` conflicts. Any other failed first resume ends the run |
+| Retries | `Aborted` conflicts only (`--storage-retry-contention false` by default). Any other failed create or first resume ends the run |
 | Client | Locust / `boomer-worker` (`--storage-mode density`) |
 
 ```bash
 benchmarking/storage/scenarios/density.sh /tmp/density 1000
 ```
 
-`boomer-worker` deletes all created actors when the run finishes (or on
-shutdown) and records `StorageDensityMaxActors` in Locust's stats output under
-`/tmp/density`.
+`boomer-worker` deletes all created actors when the run finishes or on shutdown.
+Each completed step and the final `max_actors` count are logged in
+`/tmp/density/logs.txt`. Passing a `gs://...` path also saves
+`StorageDensityMaxActors` in `stats.csv` (in the `Average Content Size` column).
 
 ### Reference results
 
-One `c3-standard-4` worker node with 16 GiB of memory:
+One `c3-standard-4` worker node with 16 GiB of memory (the NFS mounts and node
+memory columns came from node sampling during the reference run):
 
 | Running actors | First resume P50 / P90 | NFS mounts | Node memory free | Worker node working set |
 |---|---|---|---|---|
@@ -337,7 +352,7 @@ kubectl get pods -n benchmark-workloads -l ate.dev/worker-pool=benchmark-worker 
 The worker should run on the new node. The read ahead DaemonSet from the
 backend setup also runs there.
 
-### 3. Create a pool of 10 GiB volumes
+### 2. Create a pool of 10 GiB volumes
 
 The coding scenarios use 10 GiB volumes from a pool of their own, as the
 reference results did. Create it as in the
@@ -355,7 +370,7 @@ POOL="${CODING_POOL}" EXTERNAL_VOLUME_CLASS="${CODING_VOLUME_CLASS}" \
 The reference results used one regional 4 TiB instance with up to 100
 volumes. Ask the Filestore team for that layout.
 
-### 4. Build the actor image
+### 3. Build the actor image
 
 The image has git, the kernel build tools and
 [ate-env-guest](https://github.com/agent-substrate/env), which runs the
@@ -368,7 +383,7 @@ docker push "${CODING_REPO}"
 export CODING_IMAGE="${CODING_REPO}@$(go run github.com/google/go-containerregistry/cmd/crane@latest digest "${CODING_REPO}")"
 ```
 
-### 5. Start the git mirror
+### 4. Start the git mirror
 
 Actors clone from a mirror in the cluster, so GitHub's speed doesn't change the
 results. It runs on an infra node from
@@ -384,7 +399,7 @@ kubectl apply -f benchmarking/storage/manifests/git-mirror/git-mirror.yaml
 kubectl wait --for=condition=Available deployment/git-mirror -n benchmarking --timeout=60m
 ```
 
-### 6. Create the actor templates
+### 5. Create the actor templates
 
 Scenario 3 uses `coding-build` and scenario 4 uses `coding-git`:
 
@@ -426,8 +441,9 @@ actors at the end and on shutdown.
 ### Reference results
 
 P50 per step. Each column is one run. Suspend, resume and `git status` show the
-P50 over all actors of the 3 times each ran. Suspend and resume times include
-the port forward from your machine.
+P50 over all actors of the 3 times each ran. These historical reference results
+were recorded over a local port forward, while `run_locust.sh` runs inside the
+cluster.
 
 | Step | 1 actor | 10 actors |
 |---|---|---|
@@ -508,8 +524,9 @@ Environment: the same cluster, node, worker and volume pool as scenario 3.
   an external volume, which needs the `ExternalVolumes` gate on the server and
   `--preview` on the client.
 - **First resume fails with `concurrency contention ... please retry`**: many
-  first resumes are claiming volumes from the pool at once. Latency retries
-  with `-retry-contention`. Density counts it as a failure.
+  first resumes are claiming volumes from the pool at once. Pass
+  `--storage-retry-contention true` to `latency.sh` to retry it. Density counts
+  it as a failure.
 - **First resume fails with `429` or `no available volumes`**: the volume pool
   is empty. If it never had volumes, your project is not set up for volume
   pools, so ask the Filestore team. Otherwise wait for it to refill or ask for
@@ -530,8 +547,9 @@ Environment: the same cluster, node, worker and volume pool as scenario 3.
 - **Every actor on a node crashes at once during density**: this is the limit.
   Kubelet evicted the worker for low memory, and the step before is the
   result.
-- **A script step fails**: the Locust failure log under the output directory
-  includes the tail of the command's stderr.
+- **A script step fails**: `logs.txt` under the output directory (and
+  `failures.csv` when using a `gs://...` path) includes the tail of the
+  command's stderr.
 
 ## Cleanup
 

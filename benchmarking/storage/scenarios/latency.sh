@@ -16,17 +16,19 @@
 # Latency scenario: one actor with an external volume runs `repeat` cycles of
 # create, first resume, suspend, resume and delete via Locust / boomer-worker.
 #
-# Usage: latency.sh <out_dir> [repeat]
+# Usage: latency.sh <out_dir|gs://...> [repeat] [locust_flags...]
 # Env: TEMPLATE (default glutton-storage), DURATION (default 1h).
 
 set -o errexit -o nounset -o pipefail
 
-out="${1:?usage: latency.sh <out_dir> [repeat]}"
+out="${1:?usage: latency.sh <out_dir|gs://...> [repeat] [locust_flags...]}"
 repeat="${2:-30}"
+shift $(( $# >= 2 ? 2 : $# ))
 S="$(cd "$(dirname "$0")" && pwd)"
 
 "${S}/run_locust.sh" "${out}" "${DURATION:-1h}" storage_latency \
   --storage-mode lifecycle \
   --storage-actors 1 \
   --storage-repeat "${repeat}" \
-  --storage-template "${TEMPLATE:-glutton-storage}"
+  --storage-template "${TEMPLATE:-glutton-storage}" \
+  ${1+"$@"}
