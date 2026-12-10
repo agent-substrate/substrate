@@ -43,18 +43,29 @@ import (
 type fakeTemplateStore struct {
 	mu        sync.Mutex
 	templates map[resources.ActorTemplateRef]*ateapi.ActorTemplate
+	pending   map[resources.ActorTemplateRef]bool
 
 	// leaseErr, when set, is returned by AcquireLease.
 	leaseErr error
+	// resyncLeaseErr, when set, is returned by AcquireLease for the resync lease key.
+	resyncLeaseErr error
+	// listCalls counts ListPendingGoldenActorTemplates invocations.
+	listCalls int
 	// forcePageSize, when > 0, overrides the requested page size so tests
 	// can exercise the resync pagination loop.
 	forcePageSize int
 }
 
 func newFakeTemplateStore(templates ...*ateapi.ActorTemplate) *fakeTemplateStore {
-	s := &fakeTemplateStore{templates: map[resources.ActorTemplateRef]*ateapi.ActorTemplate{}}
+	s := &fakeTemplateStore{
+		templates: map[resources.ActorTemplateRef]*ateapi.ActorTemplate{},
+		pending:   map[resources.ActorTemplateRef]bool{},
+	}
 	for _, tmpl := range templates {
-		s.templates[resources.ActorTemplateRefFromActorTemplate(tmpl)] = proto.Clone(tmpl).(*ateapi.ActorTemplate)
+		ref := resources.ActorTemplateRefFromActorTemplate(tmpl)
+		s.templates[ref] = proto.Clone(tmpl).(*ateapi.ActorTemplate)
+		// Default to true to mirror pre-migration rows; tests can clear or exercise lazy clearing.
+		s.pending[ref] = true
 	}
 	return s
 }
@@ -69,12 +80,15 @@ func (s *fakeTemplateStore) GetActorTemplate(_ context.Context, ref resources.Ac
 	return proto.Clone(tmpl).(*ateapi.ActorTemplate), nil
 }
 
-func (s *fakeTemplateStore) ListActorTemplates(_ context.Context, _ string, opts store.ListOptions) (store.ListResponse[*ateapi.ActorTemplate], error) {
+func (s *fakeTemplateStore) ListPendingGoldenActorTemplates(_ context.Context, opts store.ListOptions) (store.ListResponse[*ateapi.ActorTemplate], error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.listCalls++
 	refs := make([]resources.ActorTemplateRef, 0, len(s.templates))
 	for ref := range s.templates {
-		refs = append(refs, ref)
+		if s.pending[ref] {
+			refs = append(refs, ref)
+		}
 	}
 	sort.Slice(refs, func(i, j int) bool { return refs[i].Name < refs[j].Name })
 
@@ -100,6 +114,16 @@ func (s *fakeTemplateStore) ListActorTemplates(_ context.Context, _ string, opts
 	return resp, nil
 }
 
+func (s *fakeTemplateStore) ClearActorTemplateGoldenPending(_ context.Context, ref resources.ActorTemplateRef, version int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tmpl, ok := s.templates[ref]
+	if ok && tmpl.GetMetadata().GetVersion() == version {
+		delete(s.pending, ref)
+	}
+	return nil
+}
+
 func (s *fakeTemplateStore) UpdateActorTemplate(_ context.Context, ref resources.ActorTemplateRef, precondition store.Precondition, mutate func(*ateapi.ActorTemplate) error) (*ateapi.ActorTemplate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -119,10 +143,18 @@ func (s *fakeTemplateStore) UpdateActorTemplate(_ context.Context, ref resources
 	}
 	updated.Metadata.Version++
 	s.templates[ref] = updated
+	if store.ActorTemplateNeedsGoldenReconcile(updated) {
+		s.pending[ref] = true
+	} else {
+		delete(s.pending, ref)
+	}
 	return proto.Clone(updated).(*ateapi.ActorTemplate), nil
 }
 
-func (s *fakeTemplateStore) AcquireLease(ctx context.Context, _ string) (*store.Lease, error) {
+func (s *fakeTemplateStore) AcquireLease(ctx context.Context, key string) (*store.Lease, error) {
+	if key == templateReconcilerResyncLeaseKey && s.resyncLeaseErr != nil {
+		return nil, s.resyncLeaseErr
+	}
 	if s.leaseErr != nil {
 		return nil, s.leaseErr
 	}
@@ -1355,5 +1387,67 @@ func TestStart_RunsConfiguredWorkers(t *testing.T) {
 				cancel()
 			})
 		})
+	}
+}
+
+func TestResync_SkipsOnLeaseConflict(t *testing.T) {
+	t.Parallel()
+	st := newFakeTemplateStore(testTemplate())
+	st.resyncLeaseErr = store.ErrLeaseConflict
+	r, err := NewActorTemplateReconciler(st, &fakeGoldenControl{}, time.Minute, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.resync(t.Context())
+	if st.listCalls != 0 {
+		t.Fatalf("ListPendingGoldenActorTemplates calls = %d, want 0 when resync lease conflicts", st.listCalls)
+	}
+	if r.queue.Len() != 0 {
+		t.Fatalf("queue len = %d, want 0", r.queue.Len())
+	}
+}
+
+func TestResync_ClearsStalePendingFlagForDisabledAndTerminalTemplates(t *testing.T) {
+	t.Parallel()
+	disabled := testTemplate(func(tmpl *ateapi.ActorTemplate) {
+		tmpl.Metadata.Name = "disabled"
+		tmpl.SnapshotConfig.GoldenSnapshotConfig.Mode = ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED
+	})
+	done := testTemplate(func(tmpl *ateapi.ActorTemplate) {
+		tmpl.Metadata.Name = "done"
+		tmpl.Status = &ateapi.ActorTemplateStatus{
+			GoldenSnapshotStatus: &ateapi.GoldenSnapshotStatus{
+				GoldenTag: &ateapi.ObjectRef{Atespace: "ns", Name: "tag-1"},
+			},
+		}
+	})
+	pending := testTemplate(func(tmpl *ateapi.ActorTemplate) {
+		tmpl.Metadata.Name = "pending"
+	})
+
+	st := newFakeTemplateStore(disabled, done, pending)
+	r, err := NewActorTemplateReconciler(st, &fakeGoldenControl{}, time.Minute, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// First resync clears disabled and done from the pending index and enqueues pending.
+	r.resync(t.Context())
+	if got := r.queue.Len(); got != 1 {
+		t.Fatalf("queue len = %d, want 1", got)
+	}
+	ref, _ := r.queue.Get()
+	r.queue.Done(ref)
+	if ref.Name != "pending" {
+		t.Fatalf("enqueued %q, want pending", ref.Name)
+	}
+	if st.pending[resources.ActorTemplateRefFromActorTemplate(disabled)] {
+		t.Errorf("disabled template still marked pending after resync")
+	}
+	if st.pending[resources.ActorTemplateRefFromActorTemplate(done)] {
+		t.Errorf("done template still marked pending after resync")
+	}
+	if !st.pending[resources.ActorTemplateRefFromActorTemplate(pending)] {
+		t.Errorf("pending template unexpectedly cleared")
 	}
 }

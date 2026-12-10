@@ -45,7 +45,7 @@ func TestActorsTablePartitionable(t *testing.T) {
 	// by definition, under each partition key.
 	spansPartitions := map[string][]string{
 		// A global list walks every atespace.
-		"atespace": {globalList("actors"), globalList("actor_templates"), globalList("tags"), globalList("external_volumes")},
+		"atespace": {globalList("actors"), globalList("actor_templates"), pendingGoldenTemplatesList, globalList("tags"), globalList("external_volumes")},
 		// A global list walks every name, and a list within one atespace
 		// spans every name hash.
 		"name": {globalList("actors"), scopedActorList},
@@ -110,6 +110,12 @@ func globalList(table string) string {
 		ORDER BY atespace, name
 		LIMIT $3`)
 }
+
+var pendingGoldenTemplatesList = normalizeSQL(`
+	SELECT atespace, name, proto FROM actor_templates
+	WHERE golden_snapshot_pending AND ($1::text IS NULL OR (atespace, name) > ($1, $2))
+	ORDER BY atespace, name
+	LIMIT $3`)
 
 // scopedActorList is the statement that lists one atespace's actors.
 var scopedActorList = normalizeSQL(`

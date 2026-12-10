@@ -300,6 +300,17 @@ type Interface interface {
 	// atespace is empty.
 	ListActorTemplates(ctx context.Context, atespace string, opts ListOptions) (ListResponse[*ateapi.ActorTemplate], error)
 
+	// Lists ActorTemplates across all atespaces whose golden_snapshot_pending
+	// flag is set, backed by a partial index so reconcilers avoid full-scanning
+	// actor_templates.
+	ListPendingGoldenActorTemplates(ctx context.Context, opts ListOptions) (ListResponse[*ateapi.ActorTemplate], error)
+
+	// ClearActorTemplateGoldenPending clears the golden_snapshot_pending index
+	// flag for a template whose stored version still matches version without
+	// advancing metadata.version. Used to lazily clear pre-migration rows that
+	// do not require golden snapshot reconciliation.
+	ClearActorTemplateGoldenPending(ctx context.Context, templateRef resources.ActorTemplateRef, version int64) error
+
 	// UpdateActorTemplate performs a transactional read-modify-write and returns
 	// the updated template with advanced metadata (version, update_time).
 	//
@@ -564,4 +575,16 @@ type ListResponse[T any] struct {
 // HasNextPage reports whether another page follows this one.
 func (r ListResponse[T]) HasNextPage() bool {
 	return r.NextPageToken != ""
+}
+
+// ActorTemplateNeedsGoldenReconcile reports whether tmpl has golden snapshots
+// enabled and has not yet reached a terminal golden snapshot status (tagged or
+// errored). Stores index this predicate so ActorTemplateReconciler can query
+// only pending templates rather than full-scanning actor_templates.
+func ActorTemplateNeedsGoldenReconcile(tmpl *ateapi.ActorTemplate) bool {
+	if tmpl.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode() == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED {
+		return false
+	}
+	st := tmpl.GetStatus().GetGoldenSnapshotStatus()
+	return st.GetGoldenTag() == nil && st.GetErrorMessage() == ""
 }

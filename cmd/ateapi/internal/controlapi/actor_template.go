@@ -121,6 +121,14 @@ func (s *ServiceImpl) ListActorTemplates(ctx context.Context, atespace string, o
 	return s.store.ListActorTemplates(ctx, atespace, opts)
 }
 
+func (s *ServiceImpl) ListPendingGoldenActorTemplates(ctx context.Context, opts store.ListOptions) (store.ListResponse[*ateapi.ActorTemplate], error) {
+	return s.store.ListPendingGoldenActorTemplates(ctx, opts)
+}
+
+func (s *ServiceImpl) ClearActorTemplateGoldenPending(ctx context.Context, templateRef resources.ActorTemplateRef, version int64) error {
+	return s.store.ClearActorTemplateGoldenPending(ctx, templateRef, version)
+}
+
 func (s *RPCService) DeleteActorTemplate(ctx context.Context, req *ateapi.DeleteActorTemplateRequest) (*ateapi.ActorTemplate, error) {
 	if errs := apivalidation.ValidateDeleteActorTemplateRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)

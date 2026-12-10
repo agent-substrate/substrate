@@ -36,6 +36,11 @@ import (
 const (
 	templateListPageSize = 100
 
+	// templateReconcilerResyncLeaseKey coordinates resync passes across
+	// ate-api-server replicas so concurrent replicas do not scan actor_templates
+	// simultaneously.
+	templateReconcilerResyncLeaseKey = "lease:actortemplate-reconciler:resync"
+
 	// DefaultTemplateReconcilerWorkers is the default number of goroutines
 	// draining the template work queue.
 	DefaultTemplateReconcilerWorkers = 5
@@ -64,7 +69,8 @@ var errGoldenEgressPolicyConflict = errors.New("golden actor egress policy does 
 // ActorTemplateReconciler and nothing more.
 type templateReconcilerStore interface {
 	GetActorTemplate(ctx context.Context, templateRef resources.ActorTemplateRef) (*ateapi.ActorTemplate, error)
-	ListActorTemplates(ctx context.Context, atespace string, opts store.ListOptions) (store.ListResponse[*ateapi.ActorTemplate], error)
+	ListPendingGoldenActorTemplates(ctx context.Context, opts store.ListOptions) (store.ListResponse[*ateapi.ActorTemplate], error)
+	ClearActorTemplateGoldenPending(ctx context.Context, templateRef resources.ActorTemplateRef, version int64) error
 	UpdateActorTemplate(ctx context.Context, templateRef resources.ActorTemplateRef, precondition store.Precondition, mutate func(dbTemplate *ateapi.ActorTemplate) error) (*ateapi.ActorTemplate, error)
 	AcquireLease(ctx context.Context, key string) (*store.Lease, error)
 }
@@ -126,27 +132,41 @@ func (r *ActorTemplateReconciler) Start(ctx context.Context) {
 	}()
 }
 
-// resync lists ActorTemplate and adds them to the work queue.
+// resync lists ActorTemplates needing golden snapshot reconciliation and adds
+// them to the work queue. A shared resync lease prevents concurrent
+// ate-api-server replicas from scanning simultaneously, and the pending query
+// reads only indexed pending rows rather than full-scanning actor_templates.
 func (r *ActorTemplateReconciler) resync(ctx context.Context) {
+	lease, err := r.persistence.AcquireLease(ctx, templateReconcilerResyncLeaseKey)
+	if err != nil {
+		if errors.Is(err, store.ErrLeaseConflict) {
+			return
+		}
+		slog.ErrorContext(ctx, "Failed to acquire actor template resync lease", slog.Any("err", err))
+		return
+	}
+	defer lease.Close()
+
+	leaseCtx := lease.Context()
 	pageToken := ""
 	for {
-		// TODO: need sharding
-		page, err := r.persistence.ListActorTemplates(ctx, "", store.ListOptions{PageSize: templateListPageSize, PageToken: pageToken})
+		page, err := r.persistence.ListPendingGoldenActorTemplates(leaseCtx, store.ListOptions{PageSize: templateListPageSize, PageToken: pageToken})
 		if err != nil {
-			slog.ErrorContext(ctx, "Failed to list actor templates", slog.Any("err", err))
+			slog.ErrorContext(ctx, "Failed to list pending golden actor templates", slog.Any("err", err))
 			return
 		}
 		for _, tmpl := range page.Items {
-			if tmpl.GetSnapshotConfig().GetGoldenSnapshotConfig().GetMode() == ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED {
+			ref := resources.ActorTemplateRefFromActorTemplate(tmpl)
+			if !store.ActorTemplateNeedsGoldenReconcile(tmpl) {
+				// Pre-migration rows default golden_snapshot_pending=TRUE; clear once
+				// so disabled or terminal templates drop out of the partial index.
+				if err := r.persistence.ClearActorTemplateGoldenPending(leaseCtx, ref, tmpl.GetMetadata().GetVersion()); err != nil {
+					slog.WarnContext(ctx, "Failed to clear golden_snapshot_pending flag", slog.String("ActorTemplate", ref.String()), slog.Any("err", err))
+				}
 				continue
 			}
-			ref := resources.ActorTemplateRefFromActorTemplate(tmpl)
-			if goldenSnapshotDone(tmpl.GetStatus().GetGoldenSnapshotStatus()) {
-				slog.DebugContext(ctx, "Skipping actor template with terminal golden snapshot status", slog.String("ActorTemplate", ref.String()))
-			} else {
-				r.queue.Add(ref)
-				slog.InfoContext(ctx, "Added actor template to work queue", slog.String("ActorTemplate", ref.String()))
-			}
+			r.queue.Add(ref)
+			slog.InfoContext(ctx, "Added actor template to work queue", slog.String("ActorTemplate", ref.String()))
 		}
 		if page.NextPageToken == "" {
 			return
