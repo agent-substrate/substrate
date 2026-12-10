@@ -65,6 +65,12 @@ type Constraints struct {
 	// to specific node VMs.
 	RequiredNodes []string
 
+	// PreferredNode, when non-empty, is the node that holds the actor's
+	// latest local snapshot. Schedule picks a worker on it that restores
+	// SnapshotRuntime at SNAPSHOT_FIDELITY_MEMORY when one has room, and only
+	// otherwise any worker at MinFidelity.
+	PreferredNode string
+
 	// Limits are the actor's declared resource limits, in the units a Worker
 	// reports its capacity in, so the two subtract.
 	Limits *ateapi.Resources
@@ -152,7 +158,7 @@ func New(source WorkerSource, opts ...Option) Scheduler {
 }
 
 // Schedule filters the fleet for the highest-fidelity candidates with room
-// (see scan), samples two at random (power of two choices), and returns the
+// (see filter), samples two at random (power of two choices), and returns the
 // less-loaded one, where load is the higher of actor-slot and
 // compute-resource utilization. Spreading across the warm pool avoids hotspots
 // until autoscaling reclaims idle workers.
@@ -162,7 +168,7 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 		return Placement{}, fmt.Errorf("while listing workers: %w", err)
 	}
 
-	candidates, bestFidelity := scan(workers, constraints, constraints.effectiveMinFidelity())
+	candidates, bestFidelity := filter(workers, constraints)
 	if len(candidates) == 0 {
 		if doesNotFit(workers, constraints) {
 			return Placement{}, ErrDoesNotFit
@@ -189,15 +195,35 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 	return Placement{Worker: picked, Fidelity: bestFidelity, Booking: booking}, nil
 }
 
-// scan returns the workers that meet constraints at minFidelity or higher, and
-// have room. It keeps only those at the highest fidelity found, and returns
-// that fidelity.
-func scan(workers []*ateapi.Worker, constraints Constraints, minFidelity ateapi.SnapshotFidelity) ([]candidate, ateapi.SnapshotFidelity) {
+// filter returns the candidates Schedule picks from, and their fidelity. With
+// PreferredNode it scans that node's workers at SNAPSHOT_FIDELITY_MEMORY first,
+// and every worker at MinFidelity only when none of those has room.
+func filter(workers []*ateapi.Worker, constraints Constraints) ([]candidate, ateapi.SnapshotFidelity) {
+	if constraints.PreferredNode != "" {
+		// 1. Scan only the workers on PreferredNode. In the common case, one
+		// of them has room, and filter skips the checks on the rest of the
+		// fleet.
+		if candidates, fidelity := scan(workers, constraints, constraints.PreferredNode, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY); len(candidates) > 0 {
+			return candidates, fidelity
+		}
+	}
+	// 2. Scan every worker at MinFidelity if PreferredNode is unset, or if no
+	// worker on it has room.
+	return scan(workers, constraints, "", constraints.effectiveMinFidelity())
+}
+
+// scan returns the workers that run on node, or on any node when node is empty,
+// meet constraints at minFidelity or higher, and have room. It keeps only those
+// at the highest fidelity found, and returns that fidelity.
+func scan(workers []*ateapi.Worker, constraints Constraints, node string, minFidelity ateapi.SnapshotFidelity) ([]candidate, ateapi.SnapshotFidelity) {
 	var (
 		bestFidelity ateapi.SnapshotFidelity
 		candidates   []candidate
 	)
 	for _, worker := range workers {
+		if node != "" && worker.GetNodeName() != node {
+			continue
+		}
 		if !matchesStatic(worker, constraints) {
 			continue
 		}
