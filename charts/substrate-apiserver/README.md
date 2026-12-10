@@ -1,5 +1,7 @@
 # substrate-apiserver
 
+**Preview:** these charts support new installs only. Upgrades across minor releases are not supported yet, and the split into charts can change in 1.2.
+
 Helm chart for the Agent Substrate API server, ate-api-server, and the actor JWT discovery server, ate-idp-server. The chart also has the NetworkPolicy of the bundled PostgreSQL.
 
 The chart uses mTLS and requires a prepared PostgreSQL database. It requires the `ClusterTrustBundle`, `ClusterTrustBundleProjection`, and `PodCertificateRequest` feature gates plus the `certificates.k8s.io/v1beta1` API.
@@ -8,7 +10,7 @@ ate-idp-server is in this chart because it shares its configuration with the API
 
 ## Install
 
-Install the [substrate-base](../substrate-base/README.md) chart first. Then install this chart, and then the [substrate](../substrate/README.md) chart in the same namespace. Upgrade the releases in the same order. The [substrate chart README](../substrate/README.md) has the full install steps.
+Install the [substrate-base](../substrate-base/README.md) chart first. Then install this chart, and then the [substrate](../substrate/README.md) chart in the same namespace. The [substrate chart README](../substrate/README.md) has the full install steps.
 
 Before the install, prepare PostgreSQL (see "PostgreSQL setup") and run the `ate-setup create` steps of the substrate chart README. The API server does not start until these objects exist. The chart reads them by their fixed names: `actor-id-ca-pool`, `actor-id-jwt-pool` and `ate-api-authentication`.
 
@@ -17,6 +19,7 @@ helm upgrade --install substrate-apiserver ./charts/substrate-apiserver \
   --namespace ate-system \
   -f object-store.yaml \
   --set ateApi.snapshotLocation=gs://<bucket>/ \
+  --set objectStorePlugin.transferServiceAccount=<account>@<project>.iam.gserviceaccount.com \
   --set postgres.readWriteConnectionStringSecretRef.name=substrate-postgres-readwrite \
   --set postgres.ownerConnectionStringSecretRef.name=substrate-postgres-owner
 ```
@@ -61,7 +64,7 @@ The important keys:
 | `ateApi.podLabels` | `{}` | Labels on the ate-api-server pods, for workload identity. They win over `podLabels` |
 | `objectStorePlugin.extraEnv` | `[]` | Environment of the object-store plugin, which selects and configures the object store. Set the same values in the substrate release |
 | `objectStorePlugin.credentialsSecret` | `""` | Secret whose keys the object-store plugin gets as environment variables. Set the same value in the substrate release |
-| `objectStorePlugin.transferServiceAccount` | `""` | Required for GCS: the Google service account that the exchange impersonates for actor-scoped snapshot transfers. Unused by S3 |
+| `objectStorePlugin.transferServiceAccount` | `""` | Required for GCS: the Google service account that the exchange impersonates for actor-scoped snapshot transfers. The render fails when it is empty and `ATE_STORAGE_BACKEND` in `objectStorePlugin.extraEnv` is not `s3`, unless `objectStorePlugin.control.args` is set. Unused by S3 |
 | `objectStorePlugin.image` | `""` | Image of another object-store plugin, as a full reference. Empty uses the in-tree plugin. `global.imageRegistry` replaces its registry |
 | `objectStorePlugin.control.args` | `[]` | Arguments of the API server's object-store plugin. Empty uses the in-tree plugin's arguments |
 | `objectStorePlugin.control.startupProbe` | `{}` | Startup probe of the API server's object-store plugin. Empty uses the in-tree plugin's probe |

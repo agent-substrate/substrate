@@ -1,6 +1,8 @@
 # Helm charts
 
-The Helm charts install Agent Substrate, as an alternative to `ate-setup`. There are three charts. Install and upgrade them in this order:
+**Preview:** these charts support new installs only. Upgrades across minor releases are not supported yet, and the split into charts can change in 1.2.
+
+The Helm charts install Agent Substrate, as an alternative to `ate-setup`. There are three charts. Install them in this order:
 
 | Chart | Contents | Namespace |
 |---|---|---|

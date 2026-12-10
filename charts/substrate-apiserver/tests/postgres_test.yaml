@@ -16,9 +16,11 @@ suite: PostgreSQL configuration
 templates:
 - ate-api-server-envvars.yaml
 - ate-api-server.yaml
-# The render requires a snapshot location.
+# The render requires a snapshot location and, on GCS, a transfer service
+# account.
 set:
   ateApi.snapshotLocation: gs://snapshots/
+  objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
 tests:
 - it: uses the managed schema by default
   template: ate-api-server-envvars.yaml

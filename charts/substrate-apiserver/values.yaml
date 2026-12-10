@@ -63,7 +63,9 @@ objectStorePlugin:
   # AWS_REGION, AWS_ENDPOINT_URL and AWS_S3_USE_PATH_STYLE.
   extraEnv: []
   # Required for GCS: the Google service account the exchange impersonates
-  # for actor-scoped snapshot transfers. Unused by S3.
+  # for actor-scoped snapshot transfers. The render fails when it is empty and
+  # ATE_STORAGE_BACKEND in extraEnv is not s3, unless control.args is set.
+  # Unused by S3.
   transferServiceAccount: ""
   # Volumes added to the pod, and mounts added to the plugin container.
   extraVolumes: []

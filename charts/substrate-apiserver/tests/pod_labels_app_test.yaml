@@ -18,6 +18,7 @@ templates:
 - ate-api-server-envvars.yaml
 set:
   ateApi.snapshotLocation: gs://snapshots/
+  objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
 tests:
 - it: refuses app in podLabels
   set:

@@ -21,10 +21,11 @@ release:
   name: custom-apiserver
   namespace: custom-system
 # Object names follow the substrate release. The render requires a snapshot
-# location.
+# location and, on GCS, a transfer service account.
 set:
   substrateReleaseName: custom
   ateApi.snapshotLocation: gs://snapshots/
+  objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
 tests:
 - it: uses the snapshot location
   template: ate-api-server-envvars.yaml
@@ -54,6 +55,29 @@ tests:
   - equal:
       path: data.ATE_API_SNAPSHOT_LOCATION
       value: ""
+- it: requires a transfer service account on GCS
+  template: ate-api-server.yaml
+  set:
+    objectStorePlugin.transferServiceAccount: ""
+  asserts:
+  - failedTemplate:
+      errorMessage: objectStorePlugin.transferServiceAccount is required on GCS. Set it, or set ATE_STORAGE_BACKEND=s3 in objectStorePlugin.extraEnv
+- it: needs no transfer service account on S3
+  template: ate-api-server.yaml
+  set:
+    objectStorePlugin.transferServiceAccount: ""
+    objectStorePlugin.extraEnv:
+    - name: ATE_STORAGE_BACKEND
+      value: s3
+  asserts:
+  - notFailedTemplate: {}
+- it: needs no transfer service account for another plugin
+  template: ate-api-server.yaml
+  set:
+    objectStorePlugin.transferServiceAccount: ""
+    objectStorePlugin.control.args: [serve]
+  asserts:
+  - notFailedTemplate: {}
 - it: passes the object store settings to the plugin
   template: ate-api-server.yaml
   documentSelector:

@@ -1,14 +1,14 @@
 # substrate-base
 
+**Preview:** these charts support new installs only. Upgrades across minor releases are not supported yet, and the split into charts can change in 1.2.
+
 Install this chart once per cluster, before the `substrate-apiserver` and
 `substrate` releases. It installs the Agent Substrate CRDs and the certificate
 controller.
 
 The CRDs are WorkerPool and SandboxConfig. They have the
 `helm.sh/resource-policy: keep` annotation, so an uninstall leaves them and
-their custom resources in the cluster. For the same reason, an upgrade from a
-release with the CSIDriverConfig CRD leaves that CRD and its custom resources in
-the cluster. Keep them until you no longer plan to roll back. The CRD YAMLs in `templates/` mirror
+their custom resources in the cluster. The CRD YAMLs in `templates/` mirror
 `manifests/ate-install/generated/`. `hack/update/chart-files.sh` writes them,
 and `hack/verify/chart-files.sh` checks them.
 
@@ -49,11 +49,6 @@ PostgreSQL login identities. Entries use
 `namespace/service-account=username[,username]` form. The controller refuses
 the administrator login `postgres` and the Substrate logins
 `substrate_owner_user` and `substrate_readwrite_user`.
-
-The chart passes `--postgres-client-service-account` only when
-`postgresClientServiceAccount` is not `ate-api-server`, and `--postgres-client`
-only for entries in `postgresClients`. These settings need a
-`podcertcontroller` image that has the flags.
 
 `podLabels` and `podAnnotations` add labels and annotations to the controller
 pod. `podLabels` cannot set `app`, the label that the Deployment selects the pod

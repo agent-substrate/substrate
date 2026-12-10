@@ -22,6 +22,7 @@ release:
   namespace: ate-system
 set:
   ateApi.snapshotLocation: gs://snapshots/
+  objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
 tests:
 - it: adds podLabels and podAnnotations to every pod
   set:

@@ -19,6 +19,7 @@ templates:
 - ate-idp-server.yaml
 set:
   ateApi.snapshotLocation: gs://snapshots/
+  objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
   preview: [IngressCache, ExternalVolumes]
 tests:
 - it: passes the preview gates to the API server and ate-idp-server

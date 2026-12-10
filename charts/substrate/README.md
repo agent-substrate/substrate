@@ -1,5 +1,7 @@
 # substrate
 
+**Preview:** these charts support new installs only. Upgrades across minor releases are not supported yet, and the split into charts can change in 1.2.
+
 Helm chart for installing Agent Substrate: ate-controller, atelet, the atenet
 router and egress gateway, the credential provider and the SandboxConfigs.
 
@@ -38,6 +40,7 @@ helm upgrade --install substrate-apiserver ./charts/substrate-apiserver \
   --namespace ate-system \
   -f object-store.yaml \
   --set ateApi.snapshotLocation=gs://<bucket>/ \
+  --set objectStorePlugin.transferServiceAccount=<account>@<project>.iam.gserviceaccount.com \
   --set postgres.readWriteConnectionStringSecretRef.name=substrate-postgres-readwrite \
   --set postgres.ownerConnectionStringSecretRef.name=substrate-postgres-owner
 
@@ -48,7 +51,7 @@ helm upgrade --install substrate ./charts/substrate \
   --set atenetDataPlane=<envoy|agentgateway>
 ```
 
-Install and upgrade the releases in this order: substrate-base,
+Install the releases in this order: substrate-base,
 substrate-apiserver, substrate.
 
 The release name of this chart sets the names of its objects. A release named
@@ -76,6 +79,12 @@ releases:
 - `objectStorePlugin.credentialsSecret`: a Secret whose keys the plugin gets as
   environment variables, such as `AWS_ACCESS_KEY_ID` and
   `AWS_SECRET_ACCESS_KEY`.
+- `objectStorePlugin.transferServiceAccount`, in the substrate-apiserver
+  release: on GCS, the Google service account that the plugin impersonates for
+  actor-scoped snapshot transfers. The render fails on GCS when it is empty.
+  The chart reads the backend from `objectStorePlugin.extraEnv` only, so set
+  `ATE_STORAGE_BACKEND` there and not in the Secret. S3 does not use this
+  value.
 
 `ateApi.snapshotLocation` in the substrate-apiserver release names the bucket,
 as `gs://<bucket>/<prefix>` for both backends.
@@ -208,6 +217,12 @@ It assembles and verifies the assets, uploads them, and applies the same
 A `microvm` SandboxConfig that `ate-setup` applied before the chart managed it
 is not part of the release, and the install refuses to replace it. Let Helm
 adopt it with `helm upgrade --take-ownership`, which needs Helm 3.17 or later.
+
+`ate-setup deploy sandboxconfig` also applies the `microvm` SandboxConfig and
+the `sandboxconfig-assets` ValidatingAdmissionPolicy and binding, with
+server-side apply. After it runs, Helm and `ate-setup` both manage these
+objects. A later `helm upgrade` that changes them can then fail with a field
+conflict.
 
 ## Egress credential injection
 
