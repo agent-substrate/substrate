@@ -315,7 +315,7 @@ func TestReleaseRefusedResume_VersionChanged(t *testing.T) {
 				}
 			}
 
-			var st store.Interface = persistence
+			st := persistence
 			if tc.concurrentWrite {
 				st = concurrentUpdateBeforeReleaseStore{Interface: persistence, t: t, ref: ref}
 			}
