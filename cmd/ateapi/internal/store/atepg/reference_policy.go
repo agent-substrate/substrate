@@ -47,9 +47,6 @@ func (p *Persistence) CreateExternalVolumeReferencePolicy(ctx context.Context, v
 	}
 	defer tx.Rollback(ctx) //nolint:errcheck // no-op once committed
 
-	if err := checkAtespacesExist(ctx, tx, referencePolicyAtespaceNames(dbPolicy)); err != nil {
-		return nil, err
-	}
 	_, err = tx.Exec(ctx, `
 		INSERT INTO external_volume_reference_policies (atespace, volume_name, uid, version, proto)
 		VALUES ($1, $2, $3, $4, $5)`, volumeRef.Atespace, volumeRef.Name, dbPolicy.GetMetadata().GetUid(), dbPolicy.GetMetadata().GetVersion(), protoBytes)
@@ -104,11 +101,6 @@ func (p *Persistence) UpdateExternalVolumeReferencePolicy(ctx context.Context, v
 		return nil, fmt.Errorf("marshaling updated reference policy: %w", err)
 	}
 
-	oldNames := referencePolicyAtespaceNames(oldPolicy)
-	added := slices.DeleteFunc(referencePolicyAtespaceNames(dbPolicy), func(name string) bool { return slices.Contains(oldNames, name) })
-	if err := checkAtespacesExist(ctx, tx, added); err != nil {
-		return nil, err
-	}
 	// Lock the policy and check that it is still the one mutate saw.
 	var uid string
 	var version int64
@@ -164,29 +156,6 @@ func (p *Persistence) DeleteExternalVolumeReferencePolicy(ctx context.Context, v
 	}
 	deleted.Metadata.DeleteTime = timestamppb.Now()
 	return deleted, nil
-}
-
-// checkAtespacesExist returns ErrFailedPrecondition if one of the atespaces
-// named does not exist. It takes no lock: an atespace deleted before the
-// caller commits stays listed, as one deleted afterwards does.
-func checkAtespacesExist(ctx context.Context, tx pgx.Tx, names []string) error {
-	if len(names) == 0 {
-		return nil
-	}
-	rows, err := tx.Query(ctx, `SELECT name FROM atespaces WHERE name = ANY($1)`, names)
-	if err != nil {
-		return fmt.Errorf("reading atespaces: %w", err)
-	}
-	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return fmt.Errorf("reading atespaces: %w", err)
-	}
-	for _, name := range slices.Sorted(slices.Values(names)) {
-		if !slices.Contains(found, name) {
-			return fmt.Errorf("%w: atespace %q does not exist", store.ErrFailedPrecondition, name)
-		}
-	}
-	return nil
 }
 
 // syncPolicyGrants makes the grant rows of volumeRef match newPolicy, given

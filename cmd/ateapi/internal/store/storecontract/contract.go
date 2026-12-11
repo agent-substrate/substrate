@@ -2089,45 +2089,32 @@ func runReferencePolicyContractTests(t *testing.T, setup func(t *testing.T) stor
 	t.Run("CreateReferencePolicy_MissingVolume", func(t *testing.T) {
 		s := setup(t)
 		mustCreateAtespace(t, s, "team-a")
+		mustCreateAtespace(t, s, "team-b")
 		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "missing"}
 		if _, err := s.CreateExternalVolumeReferencePolicy(context.Background(), volumeRef, newTestReferencePolicy("team-a", "team-b")); !errors.Is(err, store.ErrFailedPrecondition) {
 			t.Errorf("CreateExternalVolumeReferencePolicy for a missing volume = %v, want ErrFailedPrecondition", err)
 		}
 	})
 
-	t.Run("CreateReferencePolicy_MissingConsumerAtespace", func(t *testing.T) {
+	t.Run("ReferencePolicy_UncreatedConsumerAtespace", func(t *testing.T) {
 		s := setup(t)
 		ctx := context.Background()
 		mustCreateAtespace(t, s, "team-a")
 		storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
 		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
-		if _, err := s.CreateExternalVolumeReferencePolicy(ctx, volumeRef, newTestReferencePolicy("team-a", "team-missing")); !errors.Is(err, store.ErrFailedPrecondition) {
-			t.Fatalf("CreateExternalVolumeReferencePolicy listing a missing atespace = %v, want ErrFailedPrecondition", err)
-		}
-		if _, err := s.GetExternalVolumeReferencePolicy(ctx, volumeRef); !errors.Is(err, store.ErrNotFound) {
-			t.Errorf("GetExternalVolumeReferencePolicy after the failed create = %v, want ErrNotFound", err)
-		}
-	})
-
-	t.Run("UpdateReferencePolicy_MissingConsumerAtespace", func(t *testing.T) {
-		s := setup(t)
-		ctx := context.Background()
-		mustCreateAtespace(t, s, "team-a")
-		mustCreateAtespace(t, s, "team-b")
-		storeExternalVolume(t, s, newTestExternalVolume("team-a", "scratch"))
-		volumeRef := resources.ExternalVolumeRef{Atespace: "team-a", Name: "scratch"}
-		created, err := s.CreateExternalVolumeReferencePolicy(ctx, volumeRef, newTestReferencePolicy("team-a", "team-b"))
+		created, err := s.CreateExternalVolumeReferencePolicy(ctx, volumeRef, newTestReferencePolicy("team-a", "team-future-a"))
 		if err != nil {
-			t.Fatalf("CreateExternalVolumeReferencePolicy failed: %v", err)
+			t.Fatalf("CreateExternalVolumeReferencePolicy listing an uncreated atespace failed: %v", err)
 		}
-		if _, err := s.UpdateExternalVolumeReferencePolicy(ctx, volumeRef, store.PreconditionFrom(created), func(p *ateapi.ReferencePolicy) error {
-			p.Atespaces = append(p.Atespaces, &ateapi.ObjectRef{Name: "team-missing"})
+		updated, err := s.UpdateExternalVolumeReferencePolicy(ctx, volumeRef, store.PreconditionFrom(created), func(p *ateapi.ReferencePolicy) error {
+			p.Atespaces = append(p.Atespaces, &ateapi.ObjectRef{Name: "team-future-b"})
 			return nil
-		}); !errors.Is(err, store.ErrFailedPrecondition) {
-			t.Fatalf("UpdateExternalVolumeReferencePolicy adding a missing atespace = %v, want ErrFailedPrecondition", err)
+		})
+		if err != nil {
+			t.Fatalf("UpdateExternalVolumeReferencePolicy adding an uncreated atespace failed: %v", err)
 		}
-		if got, err := s.GetExternalVolumeReferencePolicy(ctx, volumeRef); err != nil || !proto.Equal(got, created) {
-			t.Errorf("GetExternalVolumeReferencePolicy after the failed update = %v, %v; want it unchanged", got, err)
+		if len(updated.GetAtespaces()) != 2 {
+			t.Errorf("updated atespaces = %v, want 2 entries", updated.GetAtespaces())
 		}
 	})
 

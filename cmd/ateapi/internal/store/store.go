@@ -209,7 +209,7 @@ type Interface interface {
 
 	// Creates the reference policy of an existing external volume. Returns
 	// ErrAlreadyExists if the volume has one, or ErrFailedPrecondition if the
-	// volume or a listed atespace does not exist.
+	// volume does not exist.
 	CreateExternalVolumeReferencePolicy(ctx context.Context, volumeRef resources.ExternalVolumeRef, policy *ateapi.ReferencePolicy) (*ateapi.ReferencePolicy, error)
 	// Fetches an external volume's reference policy. Returns ErrNotFound if
 	// missing.
@@ -217,8 +217,7 @@ type Interface interface {
 	// Updates an external volume's reference policy when its current UID and
 	// version match the precondition.
 	// Both precondition guards are required. Returns ErrPreconditionRequired if
-	// either is unset, or ErrFailedPrecondition if a listed atespace does not
-	// exist.
+	// either is unset.
 	UpdateExternalVolumeReferencePolicy(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition, mutate func(*ateapi.ReferencePolicy) error) (*ateapi.ReferencePolicy, error)
 	// Deletes and returns an external volume's reference policy. Returns
 	// ErrNotFound if missing, or ErrUIDConflict/ErrVersionConflict if

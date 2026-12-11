@@ -3519,14 +3519,14 @@ type ReferencePolicy struct {
 	// +k8s:subfield(atespace)=+k8s:required
 	// +k8s:subfield(name)=+k8s:format=ate-singleton-name
 	Metadata *ResourceMetadata `protobuf:"bytes,1,opt,name=metadata,proto3" json:"metadata,omitempty"`
-	// Other atespaces whose resources may reference the parent. Each must
-	// exist when the policy is written, and the parent's own atespace may not
-	// be listed. An empty list with all_atespaces unset shares the parent with
-	// no other atespace, the same as having no policy.
+	// Other atespaces whose resources may reference the parent. The parent's own
+	// atespace may not be listed. An empty list with all_atespaces unset shares
+	// the parent with no other atespace, the same as having no policy.
 	//
-	// Entries match atespaces by name. Deleting an atespace leaves its entry in
-	// place, so an atespace created later with the same name gets the same
-	// access. Remove the entry when you delete the atespace.
+	// Entries match atespaces by name and are not checked for existence. Deleting
+	// an atespace leaves its entry in place, so an atespace created later with
+	// the same name gets the same access. Remove the entry when you delete the
+	// atespace.
 	//
 	// +k8s:optional
 	// +k8s:maxItems=1000
