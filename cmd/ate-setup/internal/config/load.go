@@ -86,6 +86,8 @@ func LoadFlags(fs *pflag.FlagSet, o LoadOptions) (*Config, error) {
 	if file != nil {
 		cfg.HasInstallRecord = file.hasMetadata
 		cfg.FailedInstallRecord = file.failedInstall
+		cfg.RecordedContext = file.Context
+		cfg.RecordedOutcome = file.Outcome
 		cfg.RecordedSubstrateVersion = file.SubstrateVersion
 	}
 	return cfg, nil

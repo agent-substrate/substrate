@@ -83,6 +83,20 @@ Run every step from this shell. A record holds no database connection strings: w
 
 Keep `old.yaml` as it is, for rollback. With prebuilt images, `new.yaml` now names the new tag. From source, the checkout you run from decides the release.
 
+For an upgrade from v1.0.0 or later, check the records and selected context
+before step 1:
+
+```bash
+go run ./cmd/ate-setup upgrade check --from-config ~/ate-upgrade/old.yaml --config ~/ate-upgrade/new.yaml
+```
+
+`ready` means both records came from successful runs, name the selected
+cluster, and describe a supported release transition. `blocked` identifies
+conflicting evidence or an unsupported transition. `unknown` lists evidence
+missing from the records or kubeconfig. Both `blocked` and `unknown` exit
+nonzero. Pass `-o json` for machine-readable output. The check reads local
+files and kubeconfig; it does not contact the cluster.
+
 > [!CAUTION]
 > Do not run `ate-setup setup csi` or `ate-setup delete` during the upgrade, or `ate-setup deploy ate-system` before step 4e. They change components out of upgrade order.
 
