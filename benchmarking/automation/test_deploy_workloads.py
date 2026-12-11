@@ -17,6 +17,7 @@
 import io
 import json
 import os
+import subprocess
 import unittest
 from contextlib import redirect_stderr
 from pathlib import Path
@@ -198,6 +199,10 @@ class DeployWorkloadsTest(unittest.TestCase):
             (["--deploy", "--template", "glutton-storage"], {}),
             (["--deploy", "--template", "ate-env"], {}),
             (["--deploy", "--template", "sweperf-no-such-task"], {}),
+            (["--deploy", "--template", "sweperf-*"], {}),
+            (["--deploy", "--template", "sweperf-astropy-?"], {}),
+            (["--deploy", "--template", "sweperf-[a-z]*"], {}),
+            (["--delete", "--template", "sweperf-*"], {}),
             (["--deploy"], {"STORAGE_CLASS_NAME": "old-class"}),
         ]
         for argv, env in bad_cases:
@@ -250,6 +255,22 @@ class DeployWorkloadsTest(unittest.TestCase):
             "workerWaitTimeout": 300,
         })
         sweep_all.assert_not_called()
+        del_ns.assert_called_once_with()
+        teardown.assert_called_once_with()
+
+    def test_delete_explicit_templates_still_tears_down_when_uninstall_fails(self):
+        sweperf_name = f"sweperf-{self.first_sweperf}"
+        with mock.patch.object(glutton, "uninstall", side_effect=RuntimeError("glutton boom")), \
+             mock.patch.object(sweperf, "uninstall") as sweperf_uninstall, \
+             mock.patch("actortemplates.delete_atespace") as del_ns, \
+             mock.patch("workers.teardown") as teardown, \
+             self.assertRaisesRegex(RuntimeError, "uninstalling workload 'glutton' failed: glutton boom"):
+            deploy_workloads.run_cli(
+                ["--delete", "--template", "glutton", "--template", sweperf_name],
+                env={},
+            )
+
+        sweperf_uninstall.assert_called_once()
         del_ns.assert_called_once_with()
         teardown.assert_called_once_with()
 
@@ -318,10 +339,8 @@ class DeployWorkloadsTest(unittest.TestCase):
         })
 
     def test_deploy_fake_atelet_env_on_real_data_plane_mentions_flag(self):
-        with mock.patch(
-            "workers.install",
-            side_effect=RuntimeError("an isolate block needs substrate installed with --fake-data-plane"),
-        ), self.assertRaisesRegex(RuntimeError, "--fake-atelet-env needs substrate installed with --fake-data-plane"):
+        with mock.patch("workers._fake_data_plane", return_value=False), \
+             self.assertRaisesRegex(RuntimeError, "--fake-atelet-env needs substrate installed with --fake-data-plane"):
             deploy_workloads.run_cli(
                 ["--deploy", "--fake-atelet-env", "FAKE_ATELET_DELAY=500ms"],
                 env={},
@@ -334,6 +353,15 @@ class DeployWorkloadsTest(unittest.TestCase):
 
         self.assertEqual(rc, 1)
         self.assertIn("Error: unknown template 'no-such-template'", stderr.getvalue())
+
+    def test_main_prints_error_and_returns_one_on_called_process_error(self):
+        stderr = io.StringIO()
+        err = subprocess.CalledProcessError(1, ["kubectl", "wait"])
+        with mock.patch("workers.install", side_effect=err), redirect_stderr(stderr):
+            rc = deploy_workloads.main(["--deploy"])
+
+        self.assertEqual(rc, 1)
+        self.assertIn("Error: Command '['kubectl', 'wait']' returned non-zero exit status 1.", stderr.getvalue())
 
 
 if __name__ == "__main__":

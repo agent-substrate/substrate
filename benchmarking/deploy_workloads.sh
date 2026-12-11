@@ -24,9 +24,13 @@ cd "${ROOT}"
 
 # Source the environment variables if configured, like the hack/ scripts;
 # set NO_DEV_ENV to skip this and take every setting from the caller.
+# Export sourced variables so unexported settings (e.g. EXTERNAL_VOLUME_CLASS,
+# ATE_ENV_IMAGE, WORKLOAD_TEMPLATES) reach the Python CLI, matching deploy.sh.
 if [[ -f .ate-dev-env.sh ]] && [[ -z "${NO_DEV_ENV:-}" ]]; then
+  set -a
   # shellcheck disable=SC1091
   source .ate-dev-env.sh
+  set +a
 fi
 
 # shellcheck source=hack/util/venv.sh

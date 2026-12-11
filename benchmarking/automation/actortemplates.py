@@ -151,10 +151,7 @@ def delete_atespace() -> None:
         text=True,
     )
     if got.returncode and "code = NotFound" not in got.stderr:
-        print(
-            f"atespace {ATESPACE} not deleted (may not exist or is not empty): {got.stderr.strip()}",
-            flush=True,
-        )
+        print(f"atespace {ATESPACE} not deleted: {got.stderr.strip()}", flush=True)
 
 
 def _api_server_installed() -> bool:

@@ -24,20 +24,18 @@ are loaded automatically.
 import argparse
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
-AUTOMATION_DIR = Path(__file__).resolve().parent
-REPO_ROOT = AUTOMATION_DIR.parents[1]
-if str(AUTOMATION_DIR) not in sys.path:
-    sys.path.insert(0, str(AUTOMATION_DIR))
+import actortemplates
+import util
+import workers
+import workloads
+from workloads import ate_env, glutton
 
-import actortemplates  # noqa: E402
-import util  # noqa: E402
-import workers  # noqa: E402
-import workloads  # noqa: E402
-from workloads import ate_env, glutton  # noqa: E402
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 DEFAULT_DEV_TEMPLATES = (
     "sleep",
@@ -250,6 +248,8 @@ def _workload_entries(
             task = name.removeprefix("sweperf-")
             if not task:
                 raise ValueError(f"unknown template {name!r}")
+            if any(c in task for c in "*?["):
+                raise ValueError(f"--template takes exact sweperf-<task> names, not globs: {name!r}")
             sweperf_tasks.append(task)
         else:
             known = list(glutton.TEMPLATES) + [ate_env.TEMPLATE_NAME, "sweperf-<task>"]
@@ -329,10 +329,8 @@ def run_cli(argv: list[str] | None = None, *, env: dict[str, str] | None = None)
         resolved = workloads.resolve(entries)
         try:
             workers.install(worker_test)
-        except RuntimeError as e:
-            if "an isolate block needs substrate installed with --fake-data-plane" in str(e):
-                raise RuntimeError("--fake-atelet-env needs substrate installed with --fake-data-plane") from None
-            raise
+        except workers.FakeDataPlaneRequiredError:
+            raise RuntimeError("--fake-atelet-env needs substrate installed with --fake-data-plane") from None
         for module, cfg in resolved:
             module.install(cfg)
         return 0
@@ -348,8 +346,13 @@ def run_cli(argv: list[str] | None = None, *, env: dict[str, str] | None = None)
             ate_env_image=ate_env_image,
             deploy=False,
         )
-        for module, cfg in workloads.resolve(entries):
-            module.uninstall(cfg)
+        resolved = workloads.resolve(entries)
+        for (name, _), (module, cfg) in zip(entries, resolved):
+            try:
+                module.uninstall(cfg)
+            except Exception as e:
+                print(f"Uninstalling workload {name!r} failed: {e}", flush=True)
+                failures.append(f"uninstalling workload {name!r} failed: {e}")
     else:
         failures = workloads.sweep_all()
     actortemplates.delete_atespace()
@@ -363,7 +366,7 @@ def main(argv: list[str] | None = None) -> int:
     os.chdir(REPO_ROOT)
     try:
         return run_cli(argv)
-    except (ValueError, RuntimeError) as e:
+    except (ValueError, RuntimeError, subprocess.CalledProcessError) as e:
         print(f"Error: {e}", file=sys.stderr)
         return 1
 
