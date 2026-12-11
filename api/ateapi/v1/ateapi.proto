@@ -969,6 +969,41 @@ message HttpRuleEffects {
   // +k8s:customUnique # case-insensitive
   // +k8s:customValidation # for duplicate headers
   repeated CredentialHeader replace_headers = 1;
+
+  // Credential header replacements selected by the request path. For each
+  // header name, the longest matching prefix that configures that header
+  // takes precedence over replace_headers. Path prefixes must be unique.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=16
+  // +k8s:listType=map
+  // +k8s:listMapKey=path_prefix
+  repeated HttpPathHeaderReplacements path_header_replacements = 2;
+}
+
+// HttpPathHeaderReplacements replaces credential headers for one HTTP path prefix.
+message HttpPathHeaderReplacements {
+  // A literal path prefix beginning with "/". It permits URI unreserved
+  // characters and slashes, without dot or empty segments. Matching is
+  // case-sensitive, ignores the query and requires a segment boundary.
+  // A trailing slash is significant: "/api/" matches "/api/v4" but not "/api".
+  // Request paths with ambiguous segments or encoding match no path prefix.
+  //
+  // +k8s:required
+  // +k8s:maxLength=1024
+  // +k8s:customValidation # format
+  string path_prefix = 1;
+
+  // Replaces placeholder request headers with credentials, as
+  // HttpRuleEffects.replace_headers does, on the requests under path_prefix.
+  //
+  // +k8s:required
+  // +k8s:maxItems=16
+  // +k8s:listType=map
+  // +k8s:listMapKey=header
+  // +k8s:customUnique # case-insensitive
+  // +k8s:customValidation # for duplicate headers
+  repeated CredentialHeader replace_headers = 2;
 }
 
 // CredentialHeader replaces the value of an HTTP request header with a

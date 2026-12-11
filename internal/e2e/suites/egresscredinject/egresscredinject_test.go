@@ -101,6 +101,20 @@ const (
 	actorJWTLifetime = 600
 )
 
+const (
+	basicHeaderPrefix  = "Basic "
+	bearerHeaderPrefix = "Bearer "
+	pathOnlyHeader     = "X-Path-Token"
+	echoPathPrefix     = "/echoheaders/scoped/"
+	basicCredentialURI = "ate-secret://k8s.io/default/" + e2e.CredentialSecretsNamespace + "/api-token/basic"
+	basicAuthValue     = "Z2l0OmUyZS1iYXNpYw=="
+)
+
+var withPathHeaderPlaceholders = []string{
+	"header=" + url.QueryEscape("Authorization:"+placeholder),
+	"header=" + url.QueryEscape(pathOnlyHeader+":"+placeholder),
+}
+
 var withPlaceholder = []string{
 	"header=" + url.QueryEscape("Authorization:"+placeholder),
 	"header=" + url.QueryEscape(actorJWTHeader+":"+placeholder),
@@ -111,11 +125,8 @@ var withPlaceholder = []string{
 // documented side of fail-open vs fail-closed (see egress.Handler.applyEffects):
 //
 //   - replaced: a fetch of the echo origin carrying the placeholder echoes the
-//     injected "Authorization: Bearer <token>" among the headers the origin
-//     received — the on-the-wire proof, not an inference from a status code —
-//     and not the placeholder, so an actor cannot choose the value that
-//     leaves. The same fetch echoes an actor JWT naming this actor in
-//     actorJWTHeader.
+//     injected Authorization credential and an actor JWT. Authorization is
+//     Basic by default and Bearer under the configured path prefix.
 //   - no header: the same fetch without the placeholders echoes neither
 //     header — the gateway replaces only a header the request carries, and
 //     does not add one.
@@ -143,7 +154,7 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 	if _, err := e2e.CheckEnv("KO_DOCKER_REPO"); err != nil {
 		t.Fatalf("CheckEnv failed: %v", err)
 	}
-	ctx := context.Background()
+	ctx := t.Context()
 	clients := e2e.GetClients()
 
 	echo := e2e.DeployServerPod(t, ctx, echoServer)
@@ -187,16 +198,35 @@ func TestActorEgressCredentialInjection(t *testing.T) {
 
 			// The upstream must receive the policy's credential instead of the
 			// actor's placeholder.
-			wantHeader := "Bearer " + e2e.CredentialInjectionToken
+			wantDefaultAuthorization := basicHeaderPrefix + basicAuthValue
 			replaced := assertEchoedHeaders(t, "injection fetch", fetchEcho(t, ctx, rc, id, origin, withPlaceholder))
-			if got := replaced["Authorization"]; got != wantHeader {
-				t.Errorf("upstream received Authorization %q, want the injected %q", got, wantHeader)
+			if got := replaced["Authorization"]; got != wantDefaultAuthorization {
+				t.Errorf("upstream received Authorization %q, want %q", got, wantDefaultAuthorization)
 			}
 			checkActorJWT(t, replaced[actorJWTHeader], actor.GetMetadata())
 
+			wantPathAuthorization := bearerHeaderPrefix + e2e.CredentialInjectionToken
+			for _, testCase := range []struct {
+				path, authorization, pathHeader string
+			}{
+				{echoPathPrefix + "resource", wantPathAuthorization, wantPathAuthorization},
+				{strings.TrimSuffix(echoPathPrefix, "/"), wantDefaultAuthorization, placeholder},
+				{strings.TrimSuffix(echoPathPrefix, "/") + "-other/resource", wantDefaultAuthorization, placeholder},
+			} {
+				echoed := assertEchoedHeaders(t, testCase.path, fetchEcho(t, ctx, rc, id,
+					leg.scheme+"://"+echoHost+testCase.path, withPathHeaderPlaceholders))
+				if got := echoed["Authorization"]; got != testCase.authorization {
+					t.Errorf("%s received Authorization %q, want %q", testCase.path, got, testCase.authorization)
+				}
+				if got := echoed[pathOnlyHeader]; got != testCase.pathHeader {
+					t.Errorf("%s received %s %q, want %q", testCase.path, pathOnlyHeader, got, testCase.pathHeader)
+				}
+			}
+
 			// No header is added when the actor did not send one.
-			unasked := assertEchoedHeaders(t, "fetch without the headers", fetchEcho(t, ctx, rc, id, origin, nil))
-			for _, h := range []string{"Authorization", actorJWTHeader} {
+			unasked := assertEchoedHeaders(t, "fetch without the headers", fetchEcho(t, ctx, rc, id,
+				leg.scheme+"://"+echoHost+echoPathPrefix+"resource", nil))
+			for _, h := range []string{"Authorization", actorJWTHeader, pathOnlyHeader} {
 				if got, ok := unasked[h]; ok {
 					t.Errorf("upstream received %s %q on a request that did not carry it, want none", h, got)
 				}
@@ -490,10 +520,19 @@ func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Client
 	t.Helper()
 	// Exercise each credential outcome on both HTTP and HTTPS: the echo
 	// origin's credential resolves, and each fail-closed host's cannot.
-	echoHTTPSRule := e2e.EgressInjectHeader("Authorization", "Bearer ", e2e.CredentialInjectionURI, echoHost, echoHost+".cluster.local")
+	echoHTTPSRule := e2e.EgressInjectHeader("Authorization", basicHeaderPrefix, basicCredentialURI, echoHost, echoHost+".cluster.local")
 	echoHTTPSRule.Https.Effects.ReplaceHeaders = append(echoHTTPSRule.Https.Effects.ReplaceHeaders, actorJWTInjection())
-	echoHTTPRule := e2e.EgressInjectHeaderHTTP("Authorization", "Bearer ", e2e.CredentialInjectionURI, echoHost, echoHost+".cluster.local")
+	echoHTTPRule := e2e.EgressInjectHeaderHTTP("Authorization", basicHeaderPrefix, basicCredentialURI, echoHost, echoHost+".cluster.local")
 	echoHTTPRule.Http.Effects.ReplaceHeaders = append(echoHTTPRule.Http.Effects.ReplaceHeaders, actorJWTInjection())
+	pathHeaderReplacements := []*ateapi.HttpPathHeaderReplacements{{
+		PathPrefix: echoPathPrefix,
+		ReplaceHeaders: []*ateapi.CredentialHeader{
+			{Header: "Authorization", Prefix: bearerHeaderPrefix, CredentialUri: e2e.CredentialInjectionURI},
+			{Header: pathOnlyHeader, Prefix: bearerHeaderPrefix, CredentialUri: e2e.CredentialInjectionURI},
+		},
+	}}
+	echoHTTPSRule.Https.Effects.PathHeaderReplacements = pathHeaderReplacements
+	echoHTTPRule.Http.Effects.PathHeaderReplacements = pathHeaderReplacements
 	// Both the https and http rules exchange at sts's /token.
 	// The .cluster.local name is what the actor's resolver asks for through the
 	// cluster DNS search path, and actor DNS answers only names a rule allows.
@@ -512,8 +551,8 @@ func createAndResumeActor(t *testing.T, ctx context.Context, clients *e2e.Client
 		{unauthorizedHost, "ate-secret://k8s.io/default/kube-system/api-token/token"},
 	} {
 		rules = append(rules,
-			e2e.EgressInjectHeader("Authorization", "Bearer ", credential.uri, credential.host),
-			e2e.EgressInjectHeaderHTTP("Authorization", "Bearer ", credential.uri, credential.host),
+			e2e.EgressInjectHeader("Authorization", bearerHeaderPrefix, credential.uri, credential.host),
+			e2e.EgressInjectHeaderHTTP("Authorization", bearerHeaderPrefix, credential.uri, credential.host),
 		)
 	}
 	for _, failure := range []struct {
@@ -551,10 +590,12 @@ func createAndResumeActorWithRules(t *testing.T, ctx context.Context, clients *e
 		t.Fatalf("CreateActor %q: %v", id, err)
 	}
 	t.Cleanup(func() {
-		if _, err := clients.SubstrateAPI.SuspendActor(ctx, &ateapi.SuspendActorRequest{Actor: ref}); err != nil {
+		cleanupContext, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+		defer cancel()
+		if _, err := clients.SubstrateAPI.SuspendActor(cleanupContext, &ateapi.SuspendActorRequest{Actor: ref}); err != nil {
 			t.Logf("cleanup: SuspendActor %q: %v", id, err)
 		}
-		if _, err := clients.SubstrateAPI.DeleteActor(ctx, &ateapi.DeleteActorRequest{Actor: ref}); err != nil {
+		if _, err := clients.SubstrateAPI.DeleteActor(cleanupContext, &ateapi.DeleteActorRequest{Actor: ref}); err != nil {
 			t.Logf("cleanup: DeleteActor %q failed, actor leaked (remove with: kubectl ate delete actor %s -a %s): %v", id, id, probeNamespace, err)
 		}
 	})
@@ -586,7 +627,7 @@ func actorJWTInjection() *ateapi.CredentialHeader {
 func tokenExchangeInjection(tokenURL string) *ateapi.CredentialHeader {
 	return &ateapi.CredentialHeader{
 		Header: exchangedTokenHeader,
-		Prefix: "Bearer ",
+		Prefix: bearerHeaderPrefix,
 		TokenExchange: &ateapi.TokenExchangeSource{
 			TokenUrl: tokenURL,
 			SubjectActorJwt: &ateapi.ActorJwtSource{
