@@ -14,8 +14,8 @@
 
 // Package parking exercises request parking end to end through the real
 // Envoy → ext_proc → ateapi → worker path: a deliberately 1-worker pool is
-// oversubscribed by two actors, so a request for the suspended actor parks
-// until the worker frees (ParkThenServed) or the park budget elapses
+// oversubscribed, so a request for an actor that is not running parks until
+// the worker frees (ParkThenServed) or the park budget elapses
 // (BudgetExhaustion). It runs with the router's default parking configuration
 // (budget 5s); flag-dependent behavior (lot-full shed, parking disabled,
 // custom budgets) is covered by unit tests instead, because the shared router
@@ -49,12 +49,15 @@ func TestRequestParking(t *testing.T) {
 	ctx := context.Background()
 	clients := e2e.GetClients()
 
-	// One worker, two actors: the minimal deterministic oversubscription.
+	// One worker, more actors than it holds: deterministic oversubscription.
 	at := deployParkingFixture(t, ctx, clients)
 
 	actorA := "parked-a"
 	actorB := "parked-b"
-	for _, name := range []string{actorA, actorB} {
+	// C is a fresh actor for BudgetExhaustion. It never runs, so nothing else
+	// touches it while the request is parked.
+	actorC := "parked-c"
+	for _, name := range []string{actorA, actorB, actorC} {
 		createActor(ctx, t, clients, at, name)
 	}
 
@@ -156,11 +159,11 @@ func TestRequestParking(t *testing.T) {
 
 	t.Run("BudgetExhaustion", func(t *testing.T) {
 		// State from the previous subtest: actor B runs on the only worker and
-		// nothing will free it; actor A is suspended. Requesting A must park
-		// for the full budget and surface the capacity error — from the
-		// router, not from an Envoy timeout.
+		// nothing will free it. Requesting C must park for the full budget and
+		// surface the capacity error — from the router, not from an Envoy
+		// timeout.
 		start := time.Now()
-		resp, err := router.Get(ctx, resources.ActorRef{Atespace: parkingAtespace, Name: actorA}, "/whoami")
+		resp, err := router.Get(ctx, resources.ActorRef{Atespace: parkingAtespace, Name: actorC}, "/whoami")
 		elapsed := time.Since(start)
 		if err != nil {
 			t.Fatalf("budget-exhausted request failed transport-level: %v", err)
