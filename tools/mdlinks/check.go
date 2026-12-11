@@ -61,6 +61,10 @@ func newChecker(root string) (*checker, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve root %q: %w", root, err)
 	}
+	absRoot, err = filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve root %q: %w", root, err)
+	}
 	info, err := os.Stat(absRoot)
 	if err != nil {
 		return nil, fmt.Errorf("stat root %q: %w", root, err)
@@ -75,17 +79,34 @@ func newChecker(root string) (*checker, error) {
 	}, nil
 }
 
+func (c *checker) relWithinRoot(absPath string) (string, bool) {
+	rel, err := filepath.Rel(c.root, absPath)
+	if err != nil || !filepath.IsLocal(rel) {
+		return "", false
+	}
+	return rel, true
+}
+
+func (c *checker) withinRoot(absPath string) bool {
+	_, ok := c.relWithinRoot(absPath)
+	return ok
+}
+
 func (c *checker) checkFile(file string) ([]problem, error) {
 	absPath := file
 	if !filepath.IsAbs(absPath) {
 		absPath = filepath.Join(c.root, file)
 	}
 	absPath = filepath.Clean(absPath)
-
-	displayPath := file
-	if rel, err := filepath.Rel(c.root, absPath); err == nil && filepath.IsLocal(rel) {
-		displayPath = filepath.ToSlash(rel)
+	absPath, err := filepath.EvalSymlinks(absPath)
+	if err != nil {
+		return nil, err
 	}
+	rel, ok := c.relWithinRoot(absPath)
+	if !ok {
+		return nil, fmt.Errorf("path escapes repository root")
+	}
+	displayPath := filepath.ToSlash(rel)
 
 	src, err := os.ReadFile(absPath)
 	if err != nil {
@@ -96,14 +117,14 @@ func (c *checker) checkFile(file string) ([]problem, error) {
 	body, offset := stripFrontMatter(src)
 	var problems []problem
 	for _, l := range c.extractLinks(body, offset) {
-		if p := c.checkLink(displayPath, absPath, l); p != nil {
+		if p := c.checkLink(displayPath, rel, l); p != nil {
 			problems = append(problems, *p)
 		}
 	}
 	return problems, nil
 }
 
-func (c *checker) checkLink(displayFile, srcAbs string, l link) *problem {
+func (c *checker) checkLink(displayFile, srcRel string, l link) *problem {
 	dest := strings.TrimSpace(l.target)
 	fail := func(reason string) *problem {
 		return &problem{file: displayFile, line: l.line, target: dest, reason: reason}
@@ -134,20 +155,19 @@ func (c *checker) checkLink(displayFile, srcAbs string, l link) *problem {
 		return fail(fmt.Sprintf("invalid fragment escape: %v", err))
 	}
 
-	var targetAbs string
+	var targetRel string
 	switch {
 	case pathPart == "":
-		targetAbs = srcAbs
+		targetRel = srcRel
 	case strings.HasPrefix(pathPart, "/"):
-		targetAbs = filepath.Join(c.root, filepath.FromSlash(strings.TrimPrefix(pathPart, "/")))
+		targetRel = filepath.Clean(filepath.FromSlash(strings.TrimPrefix(pathPart, "/")))
 	default:
-		targetAbs = filepath.Join(filepath.Dir(srcAbs), filepath.FromSlash(pathPart))
+		targetRel = filepath.Join(filepath.Dir(srcRel), filepath.FromSlash(pathPart))
 	}
-	targetAbs = filepath.Clean(targetAbs)
-
-	if rel, err := filepath.Rel(c.root, targetAbs); err != nil || !filepath.IsLocal(rel) {
+	if !filepath.IsLocal(targetRel) {
 		return fail("path escapes repository root")
 	}
+	targetAbs := filepath.Join(c.root, targetRel)
 
 	info, err := os.Stat(targetAbs)
 	if err != nil {
@@ -156,7 +176,15 @@ func (c *checker) checkLink(displayFile, srcAbs string, l link) *problem {
 		}
 		return fail(err.Error())
 	}
-	if strings.HasSuffix(pathPart, "/") && !info.IsDir() {
+	resolvedTarget, err := filepath.EvalSymlinks(targetAbs)
+	if err != nil {
+		return fail(err.Error())
+	}
+	if !c.withinRoot(resolvedTarget) {
+		return fail("path escapes repository root")
+	}
+	targetAbs = resolvedTarget
+	if (strings.HasSuffix(pathPart, "/") || strings.HasSuffix(pathPart, "/.")) && !info.IsDir() {
 		return fail("not a directory")
 	}
 
@@ -172,10 +200,21 @@ func (c *checker) checkLink(displayFile, srcAbs string, l link) *problem {
 
 	anchorTarget := targetAbs
 	if info.IsDir() {
-		anchorTarget = filepath.Join(targetAbs, "README.md")
-		if _, err := os.Stat(anchorTarget); err != nil {
-			return fail(fmt.Sprintf("anchor #%s not found (directory has no README.md)", frag))
+		readme, err := findDirREADME(targetAbs)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				return fail(fmt.Sprintf("anchor #%s not found (directory has no README.md)", frag))
+			}
+			return fail(fmt.Sprintf("read target anchors: %v", err))
 		}
+		resolvedREADME, err := filepath.EvalSymlinks(readme)
+		if err != nil {
+			return fail(err.Error())
+		}
+		if !c.withinRoot(resolvedREADME) {
+			return fail("path escapes repository root")
+		}
+		anchorTarget = resolvedREADME
 	} else if !strings.EqualFold(filepath.Ext(anchorTarget), ".md") {
 		return nil
 	}
@@ -188,6 +227,30 @@ func (c *checker) checkLink(displayFile, srcAbs string, l link) *problem {
 		return fail(fmt.Sprintf("anchor #%s not found", frag))
 	}
 	return nil
+}
+
+func findDirREADME(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", err
+	}
+	for _, e := range entries {
+		if !strings.EqualFold(e.Name(), "readme.md") {
+			continue
+		}
+		candidate := filepath.Join(dir, e.Name())
+		fi, err := os.Stat(candidate)
+		if err != nil {
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			return "", err
+		}
+		if fi.Mode().IsRegular() {
+			return candidate, nil
+		}
+	}
+	return "", os.ErrNotExist
 }
 
 func (c *checker) fileAnchors(absPath string) (map[string]bool, error) {
@@ -234,6 +297,13 @@ func (c *checker) extractLinks(src []byte, lineOffset int) []link {
 				line:   lines.lineAt(node.Pos()),
 				target: decodeDestination(node.Destination),
 			})
+		case *ast.AutoLink:
+			if node.AutoLinkType == ast.AutoLinkURL {
+				out = append(out, link{
+					line:   lines.lineAt(node.Pos()),
+					target: string(node.URL(src)),
+				})
+			}
 		case *ast.RawHTML:
 			if buf, start := joinSegments(src, node.Segments, text.Segment{}, false); len(buf) > 0 {
 				out = append(out, extractHTMLLinks(buf, lines.lineAt(start))...)
@@ -252,6 +322,7 @@ func (c *checker) extractAnchors(src []byte) map[string]bool {
 	body, _ := stripFrontMatter(src)
 	doc := c.md.Parser().Parse(text.NewReader(body))
 	anchors := make(map[string]bool)
+	headingSlugs := make(map[string]bool)
 
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
 		if !entering {
@@ -260,7 +331,9 @@ func (c *checker) extractAnchors(src []byte) map[string]bool {
 		switch node := n.(type) {
 		case *ast.Heading:
 			if base := githubSlug(headingText(node, body)); base != "" {
-				anchors[uniqueSlug(base, anchors)] = true
+				slug := uniqueSlug(base, headingSlugs)
+				headingSlugs[slug] = true
+				anchors[slug] = true
 			}
 		case *ast.RawHTML:
 			if buf, _ := joinSegments(body, node.Segments, text.Segment{}, false); len(buf) > 0 {
@@ -470,14 +543,61 @@ func extractHTMLLinks(buf []byte, firstLine int) []link {
 			case (tok.Data == "img" || tok.Data == "source") && a.Key == "src":
 				out = append(out, link{line: line, target: a.Val})
 			case (tok.Data == "img" || tok.Data == "source") && a.Key == "srcset":
-				for part := range strings.SplitSeq(a.Val, ",") {
-					if f := strings.Fields(part); len(f) > 0 {
-						out = append(out, link{line: line, target: f[0]})
-					}
+				urls := parseSrcset(a.Val)
+				if len(urls) == 0 {
+					out = append(out, link{line: line, target: ""})
+					continue
+				}
+				for _, u := range urls {
+					out = append(out, link{line: line, target: u})
 				}
 			}
 		}
 	}
+}
+
+// parseSrcset extracts candidate URLs from an HTML srcset attribute per the
+// HTML srcset parsing rules without splitting on commas embedded in URLs.
+func parseSrcset(s string) []string {
+	var urls []string
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (isASCIIWhitespace(s[i]) || s[i] == ',') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		start := i
+		for i < len(s) && !isASCIIWhitespace(s[i]) {
+			i++
+		}
+		rawURL := s[start:i]
+		if strings.HasSuffix(rawURL, ",") {
+			urls = append(urls, strings.TrimRight(rawURL, ","))
+			continue
+		}
+		urls = append(urls, rawURL)
+
+		// Skip descriptors up to the next top-level comma.
+		inParens := false
+		for i < len(s) {
+			ch := s[i]
+			i++
+			if ch == '(' {
+				inParens = true
+			} else if ch == ')' {
+				inParens = false
+			} else if ch == ',' && !inParens {
+				break
+			}
+		}
+	}
+	return urls
+}
+
+func isASCIIWhitespace(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '\f'
 }
 
 func extractHTMLAnchors(buf []byte, anchors map[string]bool) {
