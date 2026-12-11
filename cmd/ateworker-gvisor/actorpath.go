@@ -19,6 +19,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -45,6 +46,16 @@ func pidFileDir(actorDirs *ateworkerpb.ActorDirs) string {
 // pidFilePath is where runsc writes the container's pid.
 func pidFilePath(actorDirs *ateworkerpb.ActorDirs, containerName string) string {
 	return filepath.Join(pidFileDir(actorDirs), containerName+".pid")
+}
+
+// detachActorMounts detaches the actor's mounts in this worker's mount
+// namespace. It leaves the files, which another worker may own by now.
+func detachActorMounts(actorDirs *ateworkerpb.ActorDirs) error {
+	errs := []error{imagecache.UnmountBundlesUnder(actorDirs.GetOciBundleDir())}
+	for _, dir := range []string{runscStateDir(actorDirs), pidFileDir(actorDirs)} {
+		errs = append(errs, imagecache.UnmountAllUnder(dir))
+	}
+	return errors.Join(errs...)
 }
 
 // resetRunscStateAndPidFileDirs empties both directories for a new activation.
