@@ -144,6 +144,14 @@ kubectl ate get external-volumes -a ate-demo
 Deleting the actor deletes the volume and its record, once every
 `ate-api-server` replica runs a release that keeps these records.
 
+#### Mount errors during resume
+
+If a CSI stage or publish call returns `Unavailable`, `Canceled`, or
+`DeadlineExceeded`, the existing resume policy leaves the Actor resumable. A
+subsequent resume uses the provisioned volume and retries the mount. The golden
+snapshot controller retries its resume automatically. An invalid mount request
+fails the resume and reports the CSI operation and error.
+
 #### Upgrading from 1.0
 
 Release 1.0 kept a volume's CSI handle on the actor. Later releases keep it on

@@ -27,9 +27,13 @@ import (
 	"github.com/google/go-cmp/cmp"
 	"go.ate.dev/substrate/cmd/atelet/internal/actordirs"
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
+	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/volume"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 type mountCall struct {
@@ -186,6 +190,28 @@ func TestMountExternalVolumes(t *testing.T) {
 		Name:       "durable-1",
 		DurableDir: &ateletpb.DurableDirVolumeSource{},
 	}
+
+	t.Run("preserves driver status codes", func(t *testing.T) {
+		useTempNodeDirs(t)
+
+		for _, code := range []codes.Code{codes.Unavailable, codes.DeadlineExceeded, codes.Canceled, codes.NotFound, codes.InvalidArgument, codes.Aborted} {
+			t.Run(code.String(), func(t *testing.T) {
+				st, err := status.New(code, "driver error").WithDetails(
+					&errdetails.ErrorInfo{Domain: "driver.example", Reason: "DRIVER_DETAIL"},
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+				fake := &fakeWorkerPlugin{mountErr: st.Err()}
+				s := &Atelet{volumePlugins: map[string]volume.VolumePluginWorkerPlane{"mock-driver": fake}}
+				err = s.mountExternalVolumes(ctx, actorUID, []*ateletpb.Volume{extVol1}, nil)
+				out, _ := apierror.FromError(err)
+				if out.Code() != code || len(out.Details()) != 0 || !errors.Is(err, fake.mountErr) {
+					t.Errorf("mount error = %v, status = %v, want %v without driver details", err, out, code)
+				}
+			})
+		}
+	})
 
 	t.Run("success mounts external volumes and creates mount directory", func(t *testing.T) {
 		useTempNodeDirs(t)

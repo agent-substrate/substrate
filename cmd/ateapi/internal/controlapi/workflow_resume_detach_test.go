@@ -29,10 +29,12 @@ import (
 	"go.ate.dev/substrate/cmd/ateapi/internal/workercache"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/ateattr"
+	ateletstatus "go.ate.dev/substrate/internal/atelet"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/proto"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -651,6 +653,8 @@ func TestResumeActor_NodeGoneWithPendingUpload(t *testing.T) {
 		assignedNode string
 		// uploaded is false when atelet finds no upload to restore.
 		uploaded bool
+		// csiNotFound makes atelet report a missing CSI volume during restore.
+		csiNotFound bool
 		// otherRuntime gives the only free worker a runtime other than the
 		// snapshot's, so the restore falls back to ROOTFS.
 		otherRuntime bool
@@ -659,6 +663,7 @@ func TestResumeActor_NodeGoneWithPendingUpload(t *testing.T) {
 		{name: "released by an earlier resume: restores on another node", uploaded: true},
 		{name: "uploaded, only another runtime has room: restores at ROOTFS", assignedNode: "node-3", uploaded: true, otherRuntime: true},
 		{name: "never uploaded: crashes, then revert and resume restore the older snapshot", assignedNode: "node-3"},
+		{name: "CSI volume not found: keeps the mount error", assignedNode: "node-3", csiNotFound: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -694,8 +699,12 @@ func TestResumeActor_NodeGoneWithPendingUpload(t *testing.T) {
 			w, atelet := newDetachTestWorkflow(t, ctx, st)
 			addAteletOnNode(t, w, "node-2")
 			WithNodeGetter(nodeGetter(nil, "node-1", "node-2"))(w.dialer)
-			if !tt.uploaded {
-				atelet.restoreErr = apierror.NotFound("snapshot has no usable local copy and no uploaded copy")
+			if tt.csiNotFound {
+				st := status.New(codes.NotFound, "CSI NodePublishVolume failed")
+				ateletClientErr := st.Err()
+				atelet.restoreErr = apierror.PreserveStatus(st, ateletClientErr)
+			} else if !tt.uploaded {
+				atelet.restoreErr = ateletstatus.SnapshotMissing(errors.New("snapshot has no usable local copy and no uploaded copy"))
 			}
 
 			got, resumed, err := w.ResumeActor(ctx, actorRef, store.Precondition{})
@@ -723,6 +732,12 @@ func TestResumeActor_NodeGoneWithPendingUpload(t *testing.T) {
 				return
 			}
 
+			if tt.csiNotFound {
+				if apierror.Code(err) != codes.Internal || !strings.Contains(err.Error(), "CSI NodePublishVolume failed") {
+					t.Fatalf("ResumeActor = %v, want the CSI mount error reported as Internal", err)
+				}
+				return
+			}
 			if apierror.Code(err) != codes.FailedPrecondition {
 				t.Fatalf("ResumeActor = %v, want FailedPrecondition", err)
 			}
