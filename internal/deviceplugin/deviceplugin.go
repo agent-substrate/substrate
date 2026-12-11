@@ -52,19 +52,34 @@ const registerTimeout = 30 * time.Second
 // Extended resource names advertised by atelet and requested by worker pods.
 // Both sides import these so the strings cannot drift apart.
 const (
-	// ResourceKVM grants /dev/kvm, which the micro-VM runtime needs to create a
-	// VM (cloud-hypervisor fails with EPERM on VmCreate without it).
+	// ResourceHypervisor grants the microVM runtime its hypervisor device:
+	// /dev/kvm, or /dev/mshv on a node without /dev/kvm. Cloud Hypervisor
+	// fails with EPERM on VmCreate without it.
+	ResourceHypervisor = "ate.dev/hypervisor"
+	// ResourceKVM grants /dev/kvm to workers the previous ate-controller
+	// rendered, during upgrade and rollback.
+	//
+	// TODO: stop advertising it once no supported ate-controller requests it.
 	ResourceKVM = "ate.dev/kvm"
 )
 
-// SandboxDevices are the host devices a sandbox runtime needs a grant for.
-// atelet advertises whichever of these exist on its node.
+// HypervisorDevices returns the devices to advertise on this node, looking
+// under devRoot. A node with /dev/kvm advertises it as ResourceHypervisor and
+// ResourceKVM, as Cloud Hypervisor also prefers KVM. A node with only
+// /dev/mshv advertises it as ResourceHypervisor. A node with neither
+// advertises nothing, which keeps workers off nodes that cannot run them.
 //
-// Only devices the container runtime denies by default belong here. The
-// micro-VM runtime also opens /dev/net/tun, but that is in the runtime's
+// Only devices the container runtime denies by default need a grant. The
+// microVM runtime also opens /dev/net/tun, but that is in the runtime's
 // default allow-list, so the worker gets it as an ordinary bind mount instead.
-var SandboxDevices = []HostDevice{
-	{ResourceName: ResourceKVM, Path: "/dev/kvm"},
+func HypervisorDevices(devRoot string) []HostDevice {
+	if kvm := (HostDevice{ResourceName: ResourceHypervisor, Path: "/dev/kvm"}); kvm.Present(devRoot) {
+		return []HostDevice{kvm, {ResourceName: ResourceKVM, Path: kvm.Path}}
+	}
+	if mshv := (HostDevice{ResourceName: ResourceHypervisor, Path: "/dev/mshv"}); mshv.Present(devRoot) {
+		return []HostDevice{mshv}
+	}
+	return nil
 }
 
 // HostDevice is a device node advertised to kubelet under ResourceName.
@@ -90,19 +105,6 @@ func (d HostDevice) Present(devRoot string) bool {
 // "<devRoot>/kvm").
 func (d HostDevice) resolve(devRoot string) string {
 	return filepath.Join(devRoot, strings.TrimPrefix(d.Path, "/dev/"))
-}
-
-// Available returns the subset of devs present on this node, looking under
-// devRoot. atelet runs on every node, so advertising a resource only where its
-// device exists keeps pods requesting it off nodes that cannot run them.
-func Available(devs []HostDevice, devRoot string) []HostDevice {
-	out := make([]HostDevice, 0, len(devs))
-	for _, d := range devs {
-		if d.Present(devRoot) {
-			out = append(out, d)
-		}
-	}
-	return out
 }
 
 // Plugin serves the kubelet device plugin API for a single HostDevice.

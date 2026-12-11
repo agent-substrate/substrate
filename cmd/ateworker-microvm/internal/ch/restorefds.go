@@ -59,8 +59,9 @@ type LaunchVMMOptions struct {
 }
 
 // LaunchVMM starts a cloud-hypervisor process with only an api-socket (no VM)
-// and waits until it answers. Use Client.RestoreWithNetFDs to then restore a
-// snapshot that has fd-backed net devices. The caller owns cmd.
+// and waits until it answers. If the VMM exits first, the error carries its
+// exit status and matches ErrNotReady. Use Client.RestoreWithNetFDs to then
+// restore a snapshot that has fd-backed net devices. The caller owns cmd.
 func LaunchVMM(ctx context.Context, o LaunchVMMOptions) (*child.Process, *Client, error) {
 	if o.APISocket == "" {
 		return nil, nil, fmt.Errorf("LaunchVMMOptions.APISocket is required")
@@ -81,7 +82,25 @@ func LaunchVMM(ctx context.Context, o LaunchVMMOptions) (*child.Process, *Client
 		return nil, nil, fmt.Errorf("while starting cloud-hypervisor: %w", err)
 	}
 	client := NewClient(o.APISocket)
-	if _, err := client.WaitReady(ctx, 15*time.Second); err != nil {
+	// Stop waiting as soon as the VMM exits, as a build without the node's
+	// hypervisor backend does at startup.
+	waitCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	go func() {
+		select {
+		case <-proc.Done():
+			cancel()
+		case <-waitCtx.Done():
+		}
+	}()
+	if _, err := client.WaitReady(waitCtx, 15*time.Second); err != nil {
+		select {
+		case <-proc.Done():
+			// An exit just after the deadline is reported as not ready, without
+			// the exit status.
+			return nil, nil, fmt.Errorf("cloud-hypervisor exited before serving its api-socket (%s): %w", proc.Exit(), ErrNotReady)
+		default:
+		}
 		proc.Stop()
 		return nil, nil, fmt.Errorf("while waiting for VMM api-socket: %w", err)
 	}

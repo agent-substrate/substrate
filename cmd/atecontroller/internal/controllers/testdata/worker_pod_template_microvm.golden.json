@@ -177,7 +177,7 @@
         ],
         "resources": {
           "limits": {
-            "ate.dev/kvm": "1"
+            "ate.dev/hypervisor": "1"
           }
         },
         "volumeMounts": [

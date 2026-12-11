@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,7 +117,7 @@ func TestFromFilesMemoryReserved(t *testing.T) {
 }
 
 func TestBuildCompat(t *testing.T) {
-	got := buildCompat(sandboxruntimes.Attributes{
+	got := buildCompat(hardware.SchemaVersionV1, sandboxruntimes.Attributes{
 		hardware.AttrSandboxBundleHash: "sha256:abc",
 		hardware.AttrCPUFeatures:       "3f",
 		hardware.AttrArchitecture:      runtime.GOARCH,
@@ -316,7 +317,7 @@ func TestRunStoresEpochBeforeReportingRuntimes(t *testing.T) {
 				}
 				cancel()
 			}}
-			err := run(ctx, ReportConfig{SandboxClass: "gvisor", RuntimesFile: path, PodIPs: []string{"10.0.0.1"}}, &ateletpb.WorkerResources{Actors: testActors}, client, &epoch, &runtimes, nil)
+			err := run(ctx, ReportConfig{SandboxClass: "gvisor", SchemaVersion: hardware.SchemaVersionV1, RuntimesFile: path, PodIPs: []string{"10.0.0.1"}}, &ateletpb.WorkerResources{Actors: testActors}, client, &epoch, &runtimes, nil)
 			if !errors.Is(err, context.Canceled) {
 				t.Fatalf("run() = %v, want context.Canceled", err)
 			}
@@ -356,10 +357,10 @@ func TestReconcilerSync(t *testing.T) {
 		hardware.AttrSandboxBundleHash: "sha256:v2",
 	}, v1.SandboxClasses[0].DefaultRuntime.Version)
 	workerAttrs := sandboxruntimes.Attributes{hardware.AttrActorIPFamilies: "ipv4,ipv6"}
-	reqV1 := buildRuntimesRequest(epoch, &v1.SandboxClasses[0], workerAttrs, nil)
-	reqV2 := buildRuntimesRequest(epoch, &v2.SandboxClasses[0], workerAttrs, nil)
+	reqV1 := buildRuntimesRequest(epoch, hardware.SchemaVersionV1, &v1.SandboxClasses[0], workerAttrs, nil)
+	reqV2 := buildRuntimesRequest(epoch, hardware.SchemaVersionV1, &v2.SandboxClasses[0], workerAttrs, nil)
 	caps := []string{"cap-a-v1", "cap-b-v1"}
-	reqV1WithCaps := buildRuntimesRequest(epoch, &v1.SandboxClasses[0], workerAttrs, caps)
+	reqV1WithCaps := buildRuntimesRequest(epoch, hardware.SchemaVersionV1, &v1.SandboxClasses[0], workerAttrs, caps)
 
 	tests := []struct {
 		name           string
@@ -496,7 +497,7 @@ func TestReconcilerSync(t *testing.T) {
 
 			var calls []*ateletpb.SetWorkerSandboxRuntimesRequest
 			r := newReconciler(
-				ReportConfig{SandboxClass: "gvisor", RuntimesFile: path, RuntimeAttributes: workerAttrs, Capabilities: tc.capabilities},
+				ReportConfig{SandboxClass: "gvisor", SchemaVersion: hardware.SchemaVersionV1, RuntimesFile: path, RuntimeAttributes: workerAttrs, Capabilities: tc.capabilities},
 				epoch,
 				func() (*sandboxruntimes.File, error) { return sandboxruntimes.Read(path) },
 				func(_ context.Context, req *ateletpb.SetWorkerSandboxRuntimesRequest) error {
@@ -544,7 +545,7 @@ func TestReconcilerRunBackoff(t *testing.T) {
 		attempts int
 	)
 	r := newReconciler(
-		ReportConfig{SandboxClass: "gvisor", RuntimesFile: "sandbox-runtimes.json"},
+		ReportConfig{SandboxClass: "gvisor", SchemaVersion: hardware.SchemaVersionV1, RuntimesFile: "sandbox-runtimes.json"},
 		1,
 		func() (*sandboxruntimes.File, error) { return file, nil },
 		func(_ context.Context, _ *ateletpb.SetWorkerSandboxRuntimesRequest) error {
@@ -613,7 +614,7 @@ func TestReconcilerIgnoresChangesDuringBackoff(t *testing.T) {
 	release := make(chan struct{})
 	attempts := 0
 	r := newReconciler(
-		ReportConfig{SandboxClass: "gvisor", RuntimesFile: "sandbox-runtimes.json"},
+		ReportConfig{SandboxClass: "gvisor", SchemaVersion: hardware.SchemaVersionV1, RuntimesFile: "sandbox-runtimes.json"},
 		1,
 		func() (*sandboxruntimes.File, error) { return file, nil },
 		func(context.Context, *ateletpb.SetWorkerSandboxRuntimesRequest) error {
@@ -684,7 +685,7 @@ func TestReconcilerRunResync(t *testing.T) {
 
 	var reads int
 	r := newReconciler(
-		ReportConfig{SandboxClass: "gvisor", RuntimesFile: "sandbox-runtimes.json"},
+		ReportConfig{SandboxClass: "gvisor", SchemaVersion: hardware.SchemaVersionV1, RuntimesFile: "sandbox-runtimes.json"},
 		1,
 		func() (*sandboxruntimes.File, error) {
 			reads++
@@ -810,7 +811,7 @@ func TestReconcilerRunWatchesFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), nodepath.SandboxRuntimesFileName)
 	got := make(chan *ateletpb.SetWorkerSandboxRuntimesRequest, 4)
 	r := newReconciler(
-		ReportConfig{SandboxClass: "gvisor", RuntimesFile: path},
+		ReportConfig{SandboxClass: "gvisor", SchemaVersion: hardware.SchemaVersionV1, RuntimesFile: path},
 		1,
 		func() (*sandboxruntimes.File, error) { return sandboxruntimes.Read(path) },
 		func(_ context.Context, req *ateletpb.SetWorkerSandboxRuntimesRequest) error {
@@ -837,7 +838,7 @@ func TestReconcilerRunWatchesFile(t *testing.T) {
 	}
 	select {
 	case req := <-got:
-		if diff := cmp.Diff(buildRuntimesRequest(r.epoch, &v1.SandboxClasses[0], nil, nil), req, protocmp.Transform()); diff != "" {
+		if diff := cmp.Diff(buildRuntimesRequest(r.epoch, hardware.SchemaVersionV1, &v1.SandboxClasses[0], nil, nil), req, protocmp.Transform()); diff != "" {
 			t.Errorf("initial registration mismatch (-want +got):\n%s", diff)
 		}
 	case <-ctx.Done():
@@ -856,7 +857,7 @@ func TestReconcilerRunWatchesFile(t *testing.T) {
 	}
 	select {
 	case req := <-got:
-		if diff := cmp.Diff(buildRuntimesRequest(r.epoch, &v2.SandboxClasses[0], nil, nil), req, protocmp.Transform()); diff != "" {
+		if diff := cmp.Diff(buildRuntimesRequest(r.epoch, hardware.SchemaVersionV1, &v2.SandboxClasses[0], nil, nil), req, protocmp.Transform()); diff != "" {
 			t.Errorf("updated registration mismatch (-want +got):\n%s", diff)
 		}
 	case <-ctx.Done():
@@ -882,6 +883,7 @@ func TestReportFailsFastOnBadCredentials(t *testing.T) {
 		TrustBundlePath:      filepath.Join(t.TempDir(), "also-missing.pem"),
 		PodIPs:               []string{"10.0.0.1"},
 		SandboxClass:         "gvisor",
+		SchemaVersion:        hardware.SchemaVersionV1,
 		RuntimesFile:         filepath.Join(t.TempDir(), nodepath.SandboxRuntimesFileName),
 	}, &Epoch{}, &SandboxRuntimes{})
 	if err == nil {
@@ -899,8 +901,9 @@ func TestReportFailsFastOnMissingConfig(t *testing.T) {
 	defer cancel()
 
 	for _, tc := range []struct {
-		name string
-		cfg  ReportConfig
+		name    string
+		cfg     ReportConfig
+		wantErr string
 	}{
 		{
 			name: "missing SandboxClass",
@@ -908,6 +911,7 @@ func TestReportFailsFastOnMissingConfig(t *testing.T) {
 				SocketPath:   filepath.Join(t.TempDir(), "atelet.sock"),
 				RuntimesFile: filepath.Join(t.TempDir(), nodepath.SandboxRuntimesFileName),
 			},
+			wantErr: "SandboxClass is required",
 		},
 		{
 			name: "missing RuntimesFile",
@@ -915,20 +919,33 @@ func TestReportFailsFastOnMissingConfig(t *testing.T) {
 				SocketPath:   filepath.Join(t.TempDir(), "atelet.sock"),
 				SandboxClass: "gvisor",
 			},
+			wantErr: "RuntimesFile is required",
 		},
 		{
-			name: "missing PodIPs",
+			name: "missing SchemaVersion",
 			cfg: ReportConfig{
 				SocketPath:   filepath.Join(t.TempDir(), "atelet.sock"),
 				SandboxClass: "gvisor",
 				RuntimesFile: filepath.Join(t.TempDir(), nodepath.SandboxRuntimesFileName),
+				PodIPs:       []string{"10.0.0.1"},
 			},
+			wantErr: "SchemaVersion is required",
+		},
+		{
+			name: "missing PodIPs",
+			cfg: ReportConfig{
+				SocketPath:    filepath.Join(t.TempDir(), "atelet.sock"),
+				SandboxClass:  "gvisor",
+				SchemaVersion: hardware.SchemaVersionV1,
+				RuntimesFile:  filepath.Join(t.TempDir(), nodepath.SandboxRuntimesFileName),
+			},
+			wantErr: "PodIPs is required",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := Report(ctx, tc.cfg, &Epoch{}, &SandboxRuntimes{})
-			if err == nil {
-				t.Fatal("Report() succeeded, want an error the caller can exit on")
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Report() = %v, want an error containing %q the caller can exit on", err, tc.wantErr)
 			}
 			if errors.Is(err, context.DeadlineExceeded) {
 				t.Errorf("Report() retried a permanent failure until the deadline: %v", err)
@@ -947,7 +964,7 @@ func TestReconcilerSyncReportsActorOverhead(t *testing.T) {
 	overhead := &ateletpb.RuntimeOverhead{MemoryBytes: 4 << 20, MemoryBytesPerGib: 8 << 20}
 	var got *ateletpb.SetWorkerSandboxRuntimesRequest
 	r := newReconciler(
-		ReportConfig{SandboxClass: "gvisor", RuntimesFile: path, ActorOverhead: overhead},
+		ReportConfig{SandboxClass: "gvisor", SchemaVersion: hardware.SchemaVersionV1, RuntimesFile: path, ActorOverhead: overhead},
 		3,
 		func() (*sandboxruntimes.File, error) { return sandboxruntimes.Read(path) },
 		func(_ context.Context, req *ateletpb.SetWorkerSandboxRuntimesRequest) error {
@@ -975,16 +992,50 @@ func TestReconcilerSyncReportsActorOverhead(t *testing.T) {
 func TestBuildRuntimesRequestCapabilities(t *testing.T) {
 	f := gvisorFile(sandboxruntimes.Attributes{hardware.AttrSandboxBundleHash: "sha256:v1"})
 
-	req := buildRuntimesRequest(1, &f.SandboxClasses[0], nil, []string{"cap-a-v1", "cap-b-v1"})
+	req := buildRuntimesRequest(1, hardware.SchemaVersionV1, &f.SandboxClasses[0], nil, []string{"cap-a-v1", "cap-b-v1"})
 	want := &ateletpb.WorkerCapabilities{Supported: []string{"cap-a-v1", "cap-b-v1"}}
 	if diff := cmp.Diff(want, req.GetSandboxClasses()[0].GetDeclaredCapabilities(), protocmp.Transform()); diff != "" {
 		t.Errorf("declared capabilities mismatch (-want +got):\n%s", diff)
 	}
 
 	for _, caps := range [][]string{nil, {}} {
-		req := buildRuntimesRequest(1, &f.SandboxClasses[0], nil, caps)
+		req := buildRuntimesRequest(1, hardware.SchemaVersionV1, &f.SandboxClasses[0], nil, caps)
 		if got := req.GetSandboxClasses()[0].GetDeclaredCapabilities(); got != nil {
 			t.Errorf("buildRuntimesRequest(caps=%#v) DeclaredCapabilities = %v, want nil", caps, got)
+		}
+	}
+}
+
+// TestReconcilerSyncReportsSchemaVersion pins that the configured schema
+// version reaches every runtime, so an MSHV worker never reports a runtime
+// under SchemaVersionV1 that a KVM memory snapshot could match.
+func TestReconcilerSyncReportsSchemaVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), nodepath.SandboxRuntimesFileName)
+	f := gvisorFile(sandboxruntimes.Attributes{hardware.AttrSandboxBundleHash: "sha256:v2"},
+		sandboxruntimes.Attributes{hardware.AttrSandboxBundleHash: "sha256:v1"})
+	if _, err := sandboxruntimes.Write(path, f); err != nil {
+		t.Fatal(err)
+	}
+	var got *ateletpb.SetWorkerSandboxRuntimesRequest
+	r := newReconciler(
+		ReportConfig{SandboxClass: "gvisor", SchemaVersion: hardware.SchemaVersionMSHV, RuntimesFile: path},
+		3,
+		func() (*sandboxruntimes.File, error) { return sandboxruntimes.Read(path) },
+		func(_ context.Context, req *ateletpb.SetWorkerSandboxRuntimesRequest) error {
+			got = req
+			return nil
+		},
+	)
+	if retry, err := r.sync(context.Background()); retry || err != nil {
+		t.Fatalf("sync() = %v, %v, want false, nil", retry, err)
+	}
+	c := got.GetSandboxClasses()[0]
+	if len(c.GetRestorableRuntimes()) != 1 {
+		t.Fatalf("reported %d restorable runtimes, want 1", len(c.GetRestorableRuntimes()))
+	}
+	for _, rt := range append([]*ateletpb.WorkerSandboxRuntime{c.GetDefaultRuntime()}, c.GetRestorableRuntimes()...) {
+		if got := rt.GetVersion().GetSchemaVersion(); got != "v1-mshv" {
+			t.Errorf("schema_version = %q, want %q", got, "v1-mshv")
 		}
 	}
 }

@@ -36,7 +36,6 @@ import (
 
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/ateletdial"
-	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/sandboxruntimes"
 	"go.ate.dev/substrate/internal/workercapacity"
@@ -149,7 +148,7 @@ func ParsePodIPs(value string) []string {
 }
 
 // buildCompat converts the compatibility attributes for one worker runtime.
-func buildCompat(attrs, workerAttrs sandboxruntimes.Attributes) *ateletpb.VersionedSandboxCompat {
+func buildCompat(schema string, attrs, workerAttrs sandboxruntimes.Attributes) *ateletpb.VersionedSandboxCompat {
 	all := make(sandboxruntimes.Attributes, len(attrs)+len(workerAttrs))
 	maps.Copy(all, attrs)
 	maps.Copy(all, workerAttrs)
@@ -161,27 +160,27 @@ func buildCompat(attrs, workerAttrs sandboxruntimes.Attributes) *ateletpb.Versio
 		})
 	}
 	return &ateletpb.VersionedSandboxCompat{
-		SchemaVersion: hardware.SchemaVersionV1,
+		SchemaVersion: schema,
 		Attributes:    entries,
 	}
 }
 
 // buildRuntime converts one runtime of the sandbox runtimes file into a
 // WorkerSandboxRuntime.
-func buildRuntime(rt sandboxruntimes.Runtime, workerAttrs sandboxruntimes.Attributes) *ateletpb.WorkerSandboxRuntime {
-	return &ateletpb.WorkerSandboxRuntime{Version: buildCompat(rt.Version, workerAttrs)}
+func buildRuntime(schema string, rt sandboxruntimes.Runtime, workerAttrs sandboxruntimes.Attributes) *ateletpb.WorkerSandboxRuntime {
+	return &ateletpb.WorkerSandboxRuntime{Version: buildCompat(schema, rt.Version, workerAttrs)}
 }
 
 // buildRuntimesRequest builds the SetWorkerSandboxRuntimesRequest for one
 // class of the sandbox runtimes file, the one this worker implements, for the
-// worker process registered with epoch.
-func buildRuntimesRequest(epoch int64, class *sandboxruntimes.Class, workerAttrs sandboxruntimes.Attributes, caps []string) *ateletpb.SetWorkerSandboxRuntimesRequest {
+// worker process registered with epoch. Every runtime carries schema.
+func buildRuntimesRequest(epoch int64, schema string, class *sandboxruntimes.Class, workerAttrs sandboxruntimes.Attributes, caps []string) *ateletpb.SetWorkerSandboxRuntimesRequest {
 	c := &ateletpb.WorkerSandboxClass{
 		SandboxClass:   class.SandboxClass,
-		DefaultRuntime: buildRuntime(class.DefaultRuntime, workerAttrs),
+		DefaultRuntime: buildRuntime(schema, class.DefaultRuntime, workerAttrs),
 	}
 	for _, rt := range class.RestorableRuntimes {
-		c.RestorableRuntimes = append(c.RestorableRuntimes, buildRuntime(rt, workerAttrs))
+		c.RestorableRuntimes = append(c.RestorableRuntimes, buildRuntime(schema, rt, workerAttrs))
 	}
 	if len(caps) > 0 {
 		c.DeclaredCapabilities = &ateletpb.WorkerCapabilities{Supported: slices.Clone(caps)}
@@ -257,6 +256,9 @@ type ReportConfig struct {
 	// Capabilities lists the opaque snapshot capability tokens this worker can
 	// restore for SandboxClass. Unset emits nil on the wire.
 	Capabilities []string
+	// SchemaVersion is the compatibility schema version of every runtime
+	// (hardware.SchemaVersionV1, hardware.SchemaVersionMSHV).
+	SchemaVersion string
 	// SandboxClass is the class this worker implements ("gvisor", "microvm").
 	SandboxClass string
 	// RuntimesFile is the sandbox runtimes file atelet keeps for this worker
@@ -292,6 +294,10 @@ func Report(ctx context.Context, cfg ReportConfig, epoch *Epoch, runtimes *Sandb
 	}
 	if cfg.RuntimesFile == "" {
 		return errors.New("register worker: RuntimesFile is required")
+	}
+	if cfg.SchemaVersion == "" {
+		// The control plane refuses a runtime without a schema version.
+		return errors.New("register worker: SchemaVersion is required")
 	}
 	if len(cfg.PodIPs) == 0 {
 		return errors.New("register worker: PodIPs is required")
@@ -482,7 +488,7 @@ func (r *reconciler) sync(ctx context.Context) (retry bool, err error) {
 		slog.WarnContext(ctx, "Ignoring a sandbox runtimes file with no default runtime", slog.String("path", r.cfg.RuntimesFile))
 		return false, nil
 	}
-	req := buildRuntimesRequest(r.epoch, class, r.cfg.RuntimeAttributes, r.cfg.Capabilities)
+	req := buildRuntimesRequest(r.epoch, r.cfg.SchemaVersion, class, r.cfg.RuntimeAttributes, r.cfg.Capabilities)
 	setActorOverhead(req, r.cfg.ActorOverhead)
 	if proto.Equal(req, r.reported) {
 		return false, nil
