@@ -37,6 +37,7 @@ endpoint="http://${cluster_ip}:9000"
 if [[ "${cluster_ip}" == *:* ]]; then
   endpoint="http://[${cluster_ip}]:9000"
 fi
+# Credentials and region match manifests/ate-install/kind/ate-storage-config.yaml.
 aws_cli=(
   docker run --rm -i
   --network "container:${node}"
