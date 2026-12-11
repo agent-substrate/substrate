@@ -530,10 +530,12 @@ func TestDialForAteletOnNode(t *testing.T) {
 		d := NewAteletDialer(newTestAteletIndexer(t,
 			ateletPod("atelet-1", "uid-1", "node1", "10.0.0.1"),
 			ateletPod("atelet-2", "uid-2", "node2", "10.0.0.2"),
-		), installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "", "", WithDialCredentials(func(string) (credentials.TransportCredentials, error) {
-			return insecure.NewCredentials(), nil
-		}))
-		d.ateletConns = newAteletConnCache(1)
+		), installdefaults.AteletSPIFFEID(installdefaults.SystemNamespace), "", "",
+			WithDialCredentials(func(string) (credentials.TransportCredentials, error) {
+				return insecure.NewCredentials(), nil
+			}),
+			WithConnCacheSize(1),
+		)
 
 		first, err := d.DialForAteletOnNode("node1")
 		if err != nil {

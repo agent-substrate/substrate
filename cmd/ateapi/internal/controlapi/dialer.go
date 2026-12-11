@@ -106,6 +106,22 @@ func (d *AteletDialer) NodeGone(ctx context.Context, nodeName string) (bool, err
 	return len(atelets) == 0, nil
 }
 
+// DefaultAteletConnCacheSize is the default maximum number of cached per-node
+// atelet gRPC connections held by an AteletDialer. Sized above 1,024 so multi-
+// thousand-node clusters do not thrash and close live connections out from
+// under in-flight RPCs.
+const DefaultAteletConnCacheSize = 4096
+
+// WithConnCacheSize overrides the maximum number of cached atelet gRPC
+// connections. Non-positive values are ignored.
+func WithConnCacheSize(size int) DialerOption {
+	return func(d *AteletDialer) {
+		if size > 0 {
+			d.ateletConns = newAteletConnCache(size)
+		}
+	}
+}
+
 // WithContextDialer replaces the TCP dial to an atelet's address. Tests use it
 // to serve each node's fake atelet in memory while still exercising the real
 // lookup, dial and connection-cache path.
@@ -120,7 +136,7 @@ func WithContextDialer(dial func(ctx context.Context, addr string) (net.Conn, er
 func NewAteletDialer(ateletIndexer cache.Indexer, ateletSPIFFEID, clientBundlePath, serverCAPath string, opts ...DialerOption) *AteletDialer {
 	d := &AteletDialer{
 		ateletIndexer: ateletIndexer,
-		ateletConns:   newAteletConnCache(1024),
+		ateletConns:   newAteletConnCache(DefaultAteletConnCacheSize),
 		dialCredentials: func(expectedPodUID string) (credentials.TransportCredentials, error) {
 			tlsConfig, err := buildTLSConfig(ateletSPIFFEID, clientBundlePath, serverCAPath, expectedPodUID)
 			if err != nil {
