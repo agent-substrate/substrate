@@ -102,15 +102,19 @@ type ImageProviderPluginClient interface {
 	// google.rpc.ErrorInfo whose reason is an ErrorReason name. A caller that
 	// does not read the reason falls back as for any other decline.
 	//
-	// After any PrepareImage error, including codes.FailedPrecondition, the
-	// plugin may have added the holder, so the caller calls ReleaseImage for
-	// holder_id.
+	// After a PrepareImage error other than codes.AlreadyExists or
+	// codes.InvalidArgument, the plugin may have added the holder, so the caller
+	// calls ReleaseImage for holder_id.
 	PrepareImage(ctx context.Context, in *PrepareImageRequest, opts ...grpc.CallOption) (*PrepareImageResponse, error)
 	// ReleaseImage removes a holder when a workload checkpoints, suspends or
 	// terminates. Removing a holder the plugin does not have succeeds, so the
 	// caller can retry it. The plugin may unmount the image from mount_root
 	// once it has no holder under mount_root, and may remove the image's data
 	// once it has no holder.
+	//
+	// ReleaseImage returns codes.InvalidArgument if holder_id or mount_root is
+	// empty, and codes.FailedPrecondition if the plugin does not serve
+	// mount_root.
 	ReleaseImage(ctx context.Context, in *ReleaseImageRequest, opts ...grpc.CallOption) (*ReleaseImageResponse, error)
 	// ReconcileImages replaces the plugin's holders under mount_root with the
 	// holders that the caller's surviving workloads still need. It does not
@@ -142,6 +146,11 @@ type ImageProviderPluginClient interface {
 	// holder whose PrepareImage has not reached the plugin yet, or that a
 	// concurrent ReleaseImage removed, may come back in lost_holders, so the
 	// caller ignores the lost holders it is still adding or has released.
+	//
+	// ReconcileImages returns codes.InvalidArgument if mount_root is empty,
+	// snapshot_sequence is not positive, or any active_holders entry has an
+	// empty holder_id, and codes.FailedPrecondition if the plugin does not
+	// serve mount_root.
 	ReconcileImages(ctx context.Context, in *ReconcileImagesRequest, opts ...grpc.CallOption) (*ReconcileImagesResponse, error)
 	// SetCredentials creates or replaces the registry credentials that
 	// auth_key names under mount_root. Every holder with auth_key uses the
@@ -298,15 +307,19 @@ type ImageProviderPluginServer interface {
 	// google.rpc.ErrorInfo whose reason is an ErrorReason name. A caller that
 	// does not read the reason falls back as for any other decline.
 	//
-	// After any PrepareImage error, including codes.FailedPrecondition, the
-	// plugin may have added the holder, so the caller calls ReleaseImage for
-	// holder_id.
+	// After a PrepareImage error other than codes.AlreadyExists or
+	// codes.InvalidArgument, the plugin may have added the holder, so the caller
+	// calls ReleaseImage for holder_id.
 	PrepareImage(context.Context, *PrepareImageRequest) (*PrepareImageResponse, error)
 	// ReleaseImage removes a holder when a workload checkpoints, suspends or
 	// terminates. Removing a holder the plugin does not have succeeds, so the
 	// caller can retry it. The plugin may unmount the image from mount_root
 	// once it has no holder under mount_root, and may remove the image's data
 	// once it has no holder.
+	//
+	// ReleaseImage returns codes.InvalidArgument if holder_id or mount_root is
+	// empty, and codes.FailedPrecondition if the plugin does not serve
+	// mount_root.
 	ReleaseImage(context.Context, *ReleaseImageRequest) (*ReleaseImageResponse, error)
 	// ReconcileImages replaces the plugin's holders under mount_root with the
 	// holders that the caller's surviving workloads still need. It does not
@@ -338,6 +351,11 @@ type ImageProviderPluginServer interface {
 	// holder whose PrepareImage has not reached the plugin yet, or that a
 	// concurrent ReleaseImage removed, may come back in lost_holders, so the
 	// caller ignores the lost holders it is still adding or has released.
+	//
+	// ReconcileImages returns codes.InvalidArgument if mount_root is empty,
+	// snapshot_sequence is not positive, or any active_holders entry has an
+	// empty holder_id, and codes.FailedPrecondition if the plugin does not
+	// serve mount_root.
 	ReconcileImages(context.Context, *ReconcileImagesRequest) (*ReconcileImagesResponse, error)
 	// SetCredentials creates or replaces the registry credentials that
 	// auth_key names under mount_root. Every holder with auth_key uses the

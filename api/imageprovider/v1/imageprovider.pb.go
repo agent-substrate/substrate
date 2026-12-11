@@ -553,8 +553,9 @@ func (x *AuthKeyRef) GetExtensions() []*anypb.Any {
 
 // CanProvideRequest carries no registry credentials.
 type CanProvideRequest struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	ImageRef string                 `protobuf:"bytes,1,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// image_ref is an OCI image reference, tagged or digest-pinned.
+	ImageRef string `protobuf:"bytes,1,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
 	// form is the image form the caller needs. A plugin that cannot
 	// produce it returns can_provide = false.
 	Form ImageForm `protobuf:"varint,2,opt,name=form,proto3,enum=substrate.imageprovider.v1.ImageForm" json:"form,omitempty"`
@@ -681,8 +682,10 @@ func (x *CanProvideResponse) GetExtensions() []*anypb.Any {
 }
 
 type PrepareImageRequest struct {
-	state    protoimpl.MessageState `protogen:"open.v1"`
-	ImageRef string                 `protobuf:"bytes,1,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// image_ref is an OCI image reference, tagged or digest-pinned. The plugin
+	// resolves a tagged reference to image_digest.
+	ImageRef string `protobuf:"bytes,1,opt,name=image_ref,json=imageRef,proto3" json:"image_ref,omitempty"`
 	// form is the image form to return.
 	Form ImageForm `protobuf:"varint,2,opt,name=form,proto3,enum=substrate.imageprovider.v1.ImageForm" json:"form,omitempty"`
 	// holder_id names the holder this call adds, for example from the workload
@@ -714,10 +717,10 @@ type PrepareImageRequest struct {
 	// access to one registry repository. auth_key stays the same for the same
 	// credentials, and carries no secret, since the plugin logs it.
 	//
-	// The first PrepareImage for each auth_key and image digest under
-	// mount_root, including an empty auth_key, resolves the image with that
-	// auth_key's credentials even if the plugin already holds the image, so the
-	// registry decides whether they grant access.
+	// The first PrepareImage for each auth_key, normalized image repository, and
+	// image digest under mount_root, including an empty auth_key, resolves the
+	// image with that auth_key's credentials even if the plugin already holds
+	// the image, so the registry decides whether they grant access.
 	AuthKey string `protobuf:"bytes,5,opt,name=auth_key,json=authKey,proto3" json:"auth_key,omitempty"`
 	// sequence orders this call against ReconcileImages under mount_root. See
 	// ReconcileImagesRequest.snapshot_sequence. Each sequence a caller sends
@@ -822,10 +825,14 @@ type Rootfs struct {
 	// must be at most one stacking filesystem, such as overlayfs, deep.
 	//
 	// dir depends only on mount_root, normalized image repository, image_digest,
-	// and form, so two repositories sharing a digest get distinct directories and
-	// dir stays the same across plugin restarts, including upgrades such as a
-	// RollingUpdate. A holder that a restarted plugin restores has its image at
-	// the same dir.
+	// and form, so two repositories sharing a digest get distinct directories
+	// and dir stays the same across plugin restarts, including upgrades such as
+	// a RollingUpdate. The normalized image repository is the canonical registry
+	// and repository path without tag or digest, with default registry and
+	// library prefixes expanded (for example "index.docker.io/library/alpine"
+	// for "alpine:latest"). A plugin keeps the same normalization across
+	// restarts and upgrades. A holder that a restarted plugin restores has its
+	// image at the same dir.
 	Dir           string `protobuf:"bytes,1,opt,name=dir,proto3" json:"dir,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache

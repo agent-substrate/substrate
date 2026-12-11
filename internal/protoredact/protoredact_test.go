@@ -25,6 +25,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/api/credprovider/v1"
+	"go.ate.dev/substrate/api/imageprovider/v1"
 	"go.ate.dev/substrate/api/objectstore/v1"
 	ateenvv1alpha "go.ate.dev/substrate/internal/proto/ateenv/v1alpha"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
@@ -370,6 +371,7 @@ var ourProtoFiles = []protoreflect.FileDescriptor{
 	credprovider.File_api_credprovider_v1_credprovider_proto,
 	glutton.File_internal_proto_glutton_glutton_proto,
 	grpcechopb.File_internal_proto_grpcechopb_grpcecho_proto,
+	imageprovider.File_api_imageprovider_v1_imageprovider_proto,
 	objectstoreexchangepb.File_internal_proto_objectstoreexchangepb_exchange_proto,
 	objectstore.File_api_objectstore_v1_objectstore_proto,
 	tokenexchangepb.File_internal_proto_tokenexchangepb_cachekey_proto,
@@ -410,6 +412,10 @@ func TestDebugRedactFieldsArePinned(t *testing.T) {
 		"atelet.EnvVar.value":                                        true,
 		"ateworker.ContainerSpec.env":                                true,
 		"substrate.credprovider.v1.FetchSecretResponse.opaque_bytes": true,
+		"substrate.imageprovider.v1.RegistryAuth.password":           true,
+		"substrate.imageprovider.v1.RegistryAuth.auth":               true,
+		"substrate.imageprovider.v1.RegistryAuth.identity_token":     true,
+		"substrate.imageprovider.v1.RegistryAuth.registry_token":     true,
 		"substrate.objectstore.v1.FetchAssetRequest.asset_uri":       true,
 		"substrate.objectstore.v1.FetchSnapshotRequest.actor_jwt":    true,
 		"substrate.objectstore.v1.UploadSnapshotRequest.actor_jwt":   true,
@@ -445,18 +451,19 @@ func TestSecretLikeFieldsAreLabeled(t *testing.T) {
 	notSecret := map[string]string{
 		"page_token":      "opaque list cursor",
 		"next_page_token": "opaque list cursor",
-		"substrate.ateapi.v1.CredentialHeader.credential_uri":                    "ate-secret:// reference to a credential, not the value",
-		"substrate.ateapi.v1.CredentialHeader.actor_jwt":                         "ActorJwtSource: audiences and lifetime for minting, not a token",
-		"substrate.ateapi.v1.CredentialHeader.token_exchange":                    "TokenExchangeSource: endpoint, subject JWT config, and exchange parameters, not a token",
-		"substrate.ateapi.v1.TokenExchangeSource.token_url":                      "endpoint URL without userinfo or query, so it holds no credential",
-		"substrate.ateapi.v1.TokenExchangeSource.subject_actor_jwt":              "ActorJwtSource: audiences and lifetime for minting the subject token, not a token",
-		"substrate.ateapi.v1.TokenExchangeSource.requested_token_type":           "RFC 8693 token type identifier, not a token",
-		"tokenexchange.TokenCacheKey.token_url":                                  "endpoint URL without userinfo or query, so it holds no credential",
-		"tokenexchange.TokenCacheKey.subject_jwt_audiences":                      "audience strings for minting the subject token, not a token",
-		"tokenexchange.TokenCacheKey.subject_jwt_expiration_seconds":             "lifetime in seconds for minting the subject token, not a token",
-		"tokenexchange.TokenCacheKey.requested_token_type":                       "RFC 8693 token type identifier, not a token",
-		"substrate.ateapi.v1.ClientCertificateSource.credential_provider_bundle": "credential source, not a credential",
-		"substrate.ateapi.v1.ClientCertificateProviderBundle.credential_uri":     "ate-secret:// reference to a credential, not the value",
+		"substrate.ateapi.v1.CredentialHeader.credential_uri":                            "ate-secret:// reference to a credential, not the value",
+		"substrate.ateapi.v1.CredentialHeader.actor_jwt":                                 "ActorJwtSource: audiences and lifetime for minting, not a token",
+		"substrate.ateapi.v1.CredentialHeader.token_exchange":                            "TokenExchangeSource: endpoint, subject JWT config, and exchange parameters, not a token",
+		"substrate.ateapi.v1.TokenExchangeSource.token_url":                              "endpoint URL without userinfo or query, so it holds no credential",
+		"substrate.ateapi.v1.TokenExchangeSource.subject_actor_jwt":                      "ActorJwtSource: audiences and lifetime for minting the subject token, not a token",
+		"substrate.ateapi.v1.TokenExchangeSource.requested_token_type":                   "RFC 8693 token type identifier, not a token",
+		"tokenexchange.TokenCacheKey.token_url":                                          "endpoint URL without userinfo or query, so it holds no credential",
+		"tokenexchange.TokenCacheKey.subject_jwt_audiences":                              "audience strings for minting the subject token, not a token",
+		"tokenexchange.TokenCacheKey.subject_jwt_expiration_seconds":                     "lifetime in seconds for minting the subject token, not a token",
+		"tokenexchange.TokenCacheKey.requested_token_type":                               "RFC 8693 token type identifier, not a token",
+		"substrate.ateapi.v1.ClientCertificateSource.credential_provider_bundle":         "credential source, not a credential",
+		"substrate.ateapi.v1.ClientCertificateProviderBundle.credential_uri":             "ate-secret:// reference to a credential, not the value",
+		"substrate.imageprovider.v1.GetPluginInfoResponse.auth_keys_needing_credentials": "auth_key names for credential lookup, not credentials",
 	}
 	forEachField(func(fd protoreflect.FieldDescriptor) {
 		if !secretLikeName.MatchString(string(fd.Name())) || isDebugRedact(fd) {
@@ -474,7 +481,7 @@ func TestSecretLikeFieldsAreLabeled(t *testing.T) {
 
 // TestOurProtoFilesAreAllListed fails when a .proto file is added to the
 // module's Go source without being added to ourProtoFiles, so the two tests
-// above cover it. Only cmd, internal and pkg are walked, where every proto
+// above cover it. Only api, cmd, internal and pkg are walked, where every proto
 // with generated Go code lives; vendored and third-party protos are out of
 // scope, as are tool installs elsewhere in the tree (the locust codegen
 // virtualenv ships google/protobuf/*.proto).
@@ -484,7 +491,7 @@ func TestOurProtoFilesAreAllListed(t *testing.T) {
 		listed[path.Base(file.Path())] = true
 	}
 	root := filepath.Join("..", "..")
-	for _, dir := range []string{"cmd", "internal", "pkg"} {
+	for _, dir := range []string{"api", "cmd", "internal", "pkg"} {
 		err := filepath.WalkDir(filepath.Join(root, dir), func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return err

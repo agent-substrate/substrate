@@ -79,9 +79,9 @@ service ImageProviderPlugin {
   // google.rpc.ErrorInfo whose reason is an ErrorReason name. A caller that
   // does not read the reason falls back as for any other decline.
   //
-  // After any PrepareImage error, including codes.FailedPrecondition, the
-  // plugin may have added the holder, so the caller calls ReleaseImage for
-  // holder_id.
+  // After a PrepareImage error other than codes.AlreadyExists or
+  // codes.InvalidArgument, the plugin may have added the holder, so the caller
+  // calls ReleaseImage for holder_id.
   rpc PrepareImage(PrepareImageRequest) returns (PrepareImageResponse);
 
   // ReleaseImage removes a holder when a workload checkpoints, suspends or
@@ -89,6 +89,10 @@ service ImageProviderPlugin {
   // caller can retry it. The plugin may unmount the image from mount_root
   // once it has no holder under mount_root, and may remove the image's data
   // once it has no holder.
+  //
+  // ReleaseImage returns codes.InvalidArgument if holder_id or mount_root is
+  // empty, and codes.FailedPrecondition if the plugin does not serve
+  // mount_root.
   rpc ReleaseImage(ReleaseImageRequest) returns (ReleaseImageResponse);
 
   // ReconcileImages replaces the plugin's holders under mount_root with the
@@ -121,6 +125,11 @@ service ImageProviderPlugin {
   // holder whose PrepareImage has not reached the plugin yet, or that a
   // concurrent ReleaseImage removed, may come back in lost_holders, so the
   // caller ignores the lost holders it is still adding or has released.
+  //
+  // ReconcileImages returns codes.InvalidArgument if mount_root is empty,
+  // snapshot_sequence is not positive, or any active_holders entry has an
+  // empty holder_id, and codes.FailedPrecondition if the plugin does not
+  // serve mount_root.
   rpc ReconcileImages(ReconcileImagesRequest) returns (ReconcileImagesResponse);
 
   // SetCredentials creates or replaces the registry credentials that
@@ -254,6 +263,7 @@ message AuthKeyRef {
 
 // CanProvideRequest carries no registry credentials.
 message CanProvideRequest {
+  // image_ref is an OCI image reference, tagged or digest-pinned.
   string image_ref = 1;
 
   // form is the image form the caller needs. A plugin that cannot
@@ -295,6 +305,8 @@ message CanProvideResponse {
 }
 
 message PrepareImageRequest {
+  // image_ref is an OCI image reference, tagged or digest-pinned. The plugin
+  // resolves a tagged reference to image_digest.
   string image_ref = 1;
 
   // form is the image form to return.
@@ -331,10 +343,10 @@ message PrepareImageRequest {
   // access to one registry repository. auth_key stays the same for the same
   // credentials, and carries no secret, since the plugin logs it.
   //
-  // The first PrepareImage for each auth_key and image digest under
-  // mount_root, including an empty auth_key, resolves the image with that
-  // auth_key's credentials even if the plugin already holds the image, so the
-  // registry decides whether they grant access.
+  // The first PrepareImage for each auth_key, normalized image repository, and
+  // image digest under mount_root, including an empty auth_key, resolves the
+  // image with that auth_key's credentials even if the plugin already holds
+  // the image, so the registry decides whether they grant access.
   string auth_key = 5;
 
   // sequence orders this call against ReconcileImages under mount_root. See
@@ -359,10 +371,14 @@ message Rootfs {
   // must be at most one stacking filesystem, such as overlayfs, deep.
   //
   // dir depends only on mount_root, normalized image repository, image_digest,
-  // and form, so two repositories sharing a digest get distinct directories and
-  // dir stays the same across plugin restarts, including upgrades such as a
-  // RollingUpdate. A holder that a restarted plugin restores has its image at
-  // the same dir.
+  // and form, so two repositories sharing a digest get distinct directories
+  // and dir stays the same across plugin restarts, including upgrades such as
+  // a RollingUpdate. The normalized image repository is the canonical registry
+  // and repository path without tag or digest, with default registry and
+  // library prefixes expanded (for example "index.docker.io/library/alpine"
+  // for "alpine:latest"). A plugin keeps the same normalization across
+  // restarts and upgrades. A holder that a restarted plugin restores has its
+  // image at the same dir.
   string dir = 1;
 }
 
