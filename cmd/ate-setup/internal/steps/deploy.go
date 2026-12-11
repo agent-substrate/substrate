@@ -106,7 +106,7 @@ func (e *Env) DeployAteSystem(ctx context.Context, opts DeployOptions) error {
 	if microvm {
 		microvmPrep, err = e.prepareMicroVMDeps(ctx)
 		if err != nil {
-			return err
+			return withGVisorOnlyHint(err)
 		}
 	}
 
@@ -725,7 +725,7 @@ func (e *Env) DeploySandboxConfig(ctx context.Context, sandboxClasses string) er
 	if microvm {
 		microvmPrep, err = e.prepareMicroVMDeps(ctx)
 		if err != nil {
-			return err
+			return withGVisorOnlyHint(err)
 		}
 	}
 

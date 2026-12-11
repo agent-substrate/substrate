@@ -20,6 +20,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -182,6 +183,36 @@ func (e *Env) prepareMicroVMDeps(ctx context.Context) (*microVMPrepared, error) 
 	return &microVMPrepared{bucket: bucket, digests: digests}, nil
 }
 
+// DeployMicroVMAssets assembles, verifies and uploads the microVM guest assets
+// to the asset bucket. It applies no Kubernetes objects.
+func (e *Env) DeployMicroVMAssets(ctx context.Context) error {
+	log.Step("deploy_microvm_assets")
+
+	prep, err := e.prepareMicroVMDeps(ctx)
+	if err != nil {
+		return err
+	}
+	if err := e.stageMicroVMAssets(ctx, prep); err != nil {
+		return err
+	}
+	log.Infof("Done. Set sandboxConfigs.microvm.assetBucket to %s://%s.", e.microVMBucketScheme(), prep.bucket)
+	return nil
+}
+
+// stageMicroVMAssets uploads the assembled microVM guest assets to in-cluster
+// rustfs on Kind. On other clusters prepareMicroVMDeps already uploaded them
+// to GCS, so it does nothing.
+func (e *Env) stageMicroVMAssets(ctx context.Context, prep *microVMPrepared) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !e.Cfg.Kind {
+		return nil
+	}
+	log.Infof("Staging assets to in-cluster rustfs bucket %s (%s/)...", prep.bucket, microvmAssetsPrefix)
+	return e.stageMicroVMAssetsToRustfs(ctx, prep.bucket, prep.digests)
+}
+
 // applyMicroVMSandboxConfig stages the assembled microVM guest assets into
 // in-cluster rustfs on Kind and applies the cluster-wide `microvm` SandboxConfig.
 func (e *Env) applyMicroVMSandboxConfig(ctx context.Context, prep *microVMPrepared) error {
@@ -190,11 +221,8 @@ func (e *Env) applyMicroVMSandboxConfig(ctx context.Context, prep *microVMPrepar
 	}
 	log.Step("deploy_microvm_sandboxconfig")
 
-	if e.Cfg.Kind {
-		log.Infof("Staging assets to in-cluster rustfs bucket %s (%s/)...", prep.bucket, microvmAssetsPrefix)
-		if err := e.stageMicroVMAssetsToRustfs(ctx, prep.bucket, prep.digests); err != nil {
-			return err
-		}
+	if err := e.stageMicroVMAssets(ctx, prep); err != nil {
+		return err
 	}
 
 	log.Infof("Applying microvm SandboxConfig from %s...", microvmSandboxConfigTemplate)
@@ -299,13 +327,24 @@ func (e *Env) microVMBucket() (string, error) {
 		return defaultKindMicroVMBucket, nil
 	}
 	if e.Cfg.BucketName == "" {
-		return "", fmt.Errorf("BUCKET_NAME (--storage-bucket-name or config.storage.bucketName) must be set to stage microVM assets on non-Kind clusters, or pass --sandbox-classes=gvisor")
+		return "", errMicroVMBucketUnset
 	}
 	assetBucket := e.Cfg.BucketName + "-assets"
 	if len(assetBucket) > maxGCSBucketNameLength {
 		return "", fmt.Errorf("bucket name %q is too long: the asset bucket %q would have %d characters, and GCS allows %d", e.Cfg.BucketName, assetBucket, len(assetBucket), maxGCSBucketNameLength)
 	}
 	return assetBucket, nil
+}
+
+var errMicroVMBucketUnset = errors.New("BUCKET_NAME (--storage-bucket-name or config.storage.bucketName) must be set to stage microVM assets on non-Kind clusters")
+
+// withGVisorOnlyHint adds the --sandbox-classes=gvisor hint to
+// errMicroVMBucketUnset. Use it only in commands that take that flag.
+func withGVisorOnlyHint(err error) error {
+	if errors.Is(err, errMicroVMBucketUnset) {
+		return fmt.Errorf("%w, or pass --sandbox-classes=gvisor", err)
+	}
+	return err
 }
 
 // microVMBucketScheme returns the URL scheme for the node's object-store

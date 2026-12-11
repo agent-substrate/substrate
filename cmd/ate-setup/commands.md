@@ -117,6 +117,7 @@ that already names a manifest is used as written, and is not looked up.
 - `deploy atenet`
 - `deploy podcertificate-controller`
 - `deploy sandboxconfig [--sandbox-classes=...]`
+- `deploy microvm-assets`
 - `deploy postgres`
 
 `deploy ate-system` is the whole control plane: CRDs, RBAC, the store, the
@@ -127,6 +128,10 @@ resources, staging the microVM guest assets into the asset bucket (`rustfs` on
 Kind, `<BUCKET_NAME>-assets` on GKE). It creates every `create` resource below
 on the way, so those subcommands are only needed to redo one on a running
 cluster.
+
+`deploy microvm-assets` stages the microVM guest assets into the asset bucket
+and applies no objects. Use it when a Helm chart owns the `microvm`
+`SandboxConfig`.
 
 ## Publish
 

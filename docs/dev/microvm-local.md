@@ -36,6 +36,9 @@ bucket substrate-gke's `setup-gcp` lets nodes read), and applies the cluster-wid
 `SandboxConfig`. Assets must not be stored under a snapshot location (an
 ActorTemplate's `snapshotConfig.location` followed by `/atespaces/`), as the
 node's object-store plugin refuses to serve anything there as an asset.
+`go run ./cmd/ate-setup deploy microvm-assets` does the same assemble, verify
+and stage steps, but applies no objects. Use it when a Helm chart owns the
+`microvm` `SandboxConfig`.
 
 ## Option A: Linux host with KVM
 
