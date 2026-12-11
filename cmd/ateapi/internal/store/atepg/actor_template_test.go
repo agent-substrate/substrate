@@ -135,3 +135,82 @@ func TestUpdateActorTemplate_DiscardsMetadataEdits(t *testing.T) {
 			return s.GetActorTemplate(ctx, ref)
 		})
 }
+
+func TestListPendingGoldenActorTemplates(t *testing.T) {
+	s := setupPostgresPersistence(t)
+	ctx := context.Background()
+	createTestAtespace(t, s, "team-a")
+
+	// 1. Disabled golden snapshot -> never returned by ListPendingGoldenActorTemplates.
+	if _, err := s.CreateActorTemplate(ctx, &ateapi.ActorTemplate{
+		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "t-disabled"},
+		SnapshotConfig: &ateapi.SnapshotConfig{
+			GoldenSnapshotConfig: &ateapi.GoldenSnapshotConfig{
+				Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_DISABLED,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("CreateActorTemplate(disabled): %v", err)
+	}
+
+	// 2. Enabled golden snapshot (pending) -> returned until updated to terminal status.
+	pending, err := s.CreateActorTemplate(ctx, &ateapi.ActorTemplate{
+		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "t-pending"},
+		SnapshotConfig: &ateapi.SnapshotConfig{
+			GoldenSnapshotConfig: &ateapi.GoldenSnapshotConfig{
+				Mode: ateapi.GoldenSnapshotMode_GOLDEN_SNAPSHOT_MODE_ENABLED,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateActorTemplate(pending): %v", err)
+	}
+
+	page, err := s.ListPendingGoldenActorTemplates(ctx, store.ListOptions{PageSize: 10})
+	if err != nil {
+		t.Fatalf("ListPendingGoldenActorTemplates: %v", err)
+	}
+	if len(page.Items) != 1 || page.Items[0].GetMetadata().GetName() != "t-pending" {
+		t.Fatalf("pending items = %v, want only [t-pending]", page.Items)
+	}
+
+	// Updating to a terminal golden tag clears golden_snapshot_pending.
+	ref := resources.ActorTemplateRef{Atespace: "team-a", Name: "t-pending"}
+	if _, err := s.UpdateActorTemplate(ctx, ref, store.PreconditionFrom(pending), func(tmpl *ateapi.ActorTemplate) error {
+		tmpl.Status = &ateapi.ActorTemplateStatus{
+			GoldenSnapshotStatus: &ateapi.GoldenSnapshotStatus{
+				GoldenTag: &ateapi.ObjectRef{Atespace: "team-a", Name: "tag-1"},
+			},
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("UpdateActorTemplate: %v", err)
+	}
+
+	page, err = s.ListPendingGoldenActorTemplates(ctx, store.ListOptions{PageSize: 10})
+	if err != nil {
+		t.Fatalf("ListPendingGoldenActorTemplates after done: %v", err)
+	}
+	if len(page.Items) != 0 {
+		t.Fatalf("pending items after done = %d, want 0", len(page.Items))
+	}
+
+	// Simulate a pre-migration row defaulted to golden_snapshot_pending=TRUE and verify lazy clearing.
+	if _, err := s.pool.Exec(ctx, `UPDATE actor_templates SET golden_snapshot_pending = TRUE WHERE atespace = 'team-a' AND name = 't-disabled'`); err != nil {
+		t.Fatalf("seed pre-migration row: %v", err)
+	}
+	disabled, err := s.GetActorTemplate(ctx, resources.ActorTemplateRef{Atespace: "team-a", Name: "t-disabled"})
+	if err != nil {
+		t.Fatalf("GetActorTemplate(disabled): %v", err)
+	}
+	if err := s.ClearActorTemplateGoldenPending(ctx, resources.ActorTemplateRef{Atespace: "team-a", Name: "t-disabled"}, disabled.GetMetadata().GetVersion()); err != nil {
+		t.Fatalf("ClearActorTemplateGoldenPending: %v", err)
+	}
+	page, err = s.ListPendingGoldenActorTemplates(ctx, store.ListOptions{PageSize: 10})
+	if err != nil {
+		t.Fatalf("ListPendingGoldenActorTemplates after clear: %v", err)
+	}
+	if len(page.Items) != 0 {
+		t.Fatalf("pending items after clear = %d, want 0", len(page.Items))
+	}
+}

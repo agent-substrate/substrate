@@ -38,9 +38,9 @@ func (p *Persistence) CreateActorTemplate(ctx context.Context, template *ateapi.
 		return nil, fmt.Errorf("marshaling actor template: %w", err)
 	}
 	_, err = p.pool.Exec(ctx, `
-		INSERT INTO actor_templates (atespace, name, uid, version, proto)
-		VALUES ($1, $2, $3, $4, $5)`,
-		atespace, name, dbTemplate.GetMetadata().GetUid(), dbTemplate.GetMetadata().GetVersion(), protoBytes)
+		INSERT INTO actor_templates (atespace, name, uid, version, proto, golden_snapshot_pending)
+		VALUES ($1, $2, $3, $4, $5, $6)`,
+		atespace, name, dbTemplate.GetMetadata().GetUid(), dbTemplate.GetMetadata().GetVersion(), protoBytes, store.ActorTemplateNeedsGoldenReconcile(dbTemplate))
 	if err != nil {
 		if isUniqueViolation(err) {
 			return nil, store.ErrAlreadyExists
@@ -118,9 +118,9 @@ func (p *Persistence) updateActorTemplate(ctx context.Context, templateRef resou
 		return nil, fmt.Errorf("marshaling actor template: %w", err)
 	}
 	commandTag, err := p.pool.Exec(ctx, `
-			UPDATE actor_templates SET version = $1, proto = $2
-			WHERE atespace = $3 AND name = $4 AND uid = $5 AND version = $6`,
-		dbTemplate.GetMetadata().GetVersion(), updatedBytes, templateRef.Atespace, templateRef.Name, currentUID, currentVersion)
+			UPDATE actor_templates SET version = $1, proto = $2, golden_snapshot_pending = $3
+			WHERE atespace = $4 AND name = $5 AND uid = $6 AND version = $7`,
+		dbTemplate.GetMetadata().GetVersion(), updatedBytes, store.ActorTemplateNeedsGoldenReconcile(dbTemplate), templateRef.Atespace, templateRef.Name, currentUID, currentVersion)
 	if err != nil {
 		return nil, fmt.Errorf("updating actor template %s: %w", templateRef, err)
 	}
@@ -203,6 +203,68 @@ func (p *Persistence) ListActorTemplates(ctx context.Context, atespace string, o
 		nextToken = encodePageToken(kindActorTemplate, atespace, lastParts)
 	}
 	return store.ListResponse[*ateapi.ActorTemplate]{Items: result, NextPageToken: nextToken}, nil
+}
+
+func (p *Persistence) ListPendingGoldenActorTemplates(ctx context.Context, opts store.ListOptions) (store.ListResponse[*ateapi.ActorTemplate], error) {
+	opts, err := store.NormalizeListOptions(opts)
+	if err != nil {
+		return store.ListResponse[*ateapi.ActorTemplate]{}, err
+	}
+	pageSize, pageTokenStr := opts.PageSize, opts.PageToken
+	token, err := decodePageToken(pageTokenStr, kindActorTemplate, "", 2)
+	if err != nil {
+		return store.ListResponse[*ateapi.ActorTemplate]{}, err
+	}
+	var lastAtespace, lastName *string
+	if len(token.Last) == 2 {
+		lastAtespace, lastName = &token.Last[0], &token.Last[1]
+	}
+	rows, err := p.pool.Query(ctx, `
+		SELECT atespace, name, proto FROM actor_templates
+		WHERE golden_snapshot_pending AND ($1::text IS NULL OR (atespace, name) > ($1, $2))
+		ORDER BY atespace, name LIMIT $3`, lastAtespace, lastName, int64(pageSize)+1)
+	if err != nil {
+		return store.ListResponse[*ateapi.ActorTemplate]{}, fmt.Errorf("listing pending golden actor templates: %w", err)
+	}
+	defer rows.Close()
+
+	type key struct{ atespace, name string }
+	var keys []key
+	var result []*ateapi.ActorTemplate
+	for rows.Next() {
+		var k key
+		var protoBytes []byte
+		if err := rows.Scan(&k.atespace, &k.name, &protoBytes); err != nil {
+			return store.ListResponse[*ateapi.ActorTemplate]{}, fmt.Errorf("scanning pending golden actor template row: %w", err)
+		}
+		template := &ateapi.ActorTemplate{}
+		if err := unmarshalRow(protoBytes, template, "actor template", k.atespace, k.name); err != nil {
+			return store.ListResponse[*ateapi.ActorTemplate]{}, err
+		}
+		keys = append(keys, k)
+		result = append(result, template)
+	}
+	if err := rows.Err(); err != nil {
+		return store.ListResponse[*ateapi.ActorTemplate]{}, fmt.Errorf("listing pending golden actor templates: %w", err)
+	}
+	var nextToken string
+	if len(result) > int(pageSize) {
+		result = result[:pageSize]
+		last := keys[pageSize-1]
+		nextToken = encodePageToken(kindActorTemplate, "", []string{last.atespace, last.name})
+	}
+	return store.ListResponse[*ateapi.ActorTemplate]{Items: result, NextPageToken: nextToken}, nil
+}
+
+func (p *Persistence) ClearActorTemplateGoldenPending(ctx context.Context, templateRef resources.ActorTemplateRef, version int64) error {
+	_, err := p.pool.Exec(ctx, `
+		UPDATE actor_templates SET golden_snapshot_pending = FALSE
+		WHERE atespace = $1 AND name = $2 AND version = $3 AND golden_snapshot_pending`,
+		templateRef.Atespace, templateRef.Name, version)
+	if err != nil {
+		return fmt.Errorf("clearing golden_snapshot_pending for actor template %s: %w", templateRef, err)
+	}
+	return nil
 }
 
 func (p *Persistence) DeleteActorTemplate(ctx context.Context, templateRef resources.ActorTemplateRef, precondition store.Precondition) (*ateapi.ActorTemplate, error) {
