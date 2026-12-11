@@ -240,11 +240,35 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     p.add_argument(
+        "--staging-subdir",
+        default=None,
+        help=(
+            "Optional relative subdirectory under <dest>/staging/<name>/run_date=.../run_ts=.../run_tag=<tag>/ "
+            "for uploading per-step artifacts outside <dest>/runs/ (e.g. u0064). "
+            "Evaluations still see the canonical runs/ identity so from_test resolves sibling tests."
+        ),
+    )
+    p.add_argument(
         "--status-configmap",
         default=None,
         help="If set, write status.json to this ConfigMap in the benchmarking namespace.",
     )
     args, extra = p.parse_known_args()
+    if args.staging_subdir is not None:
+        raw_subdir = args.staging_subdir
+        parts = raw_subdir.strip("/").split("/")
+        if (
+            not raw_subdir
+            or raw_subdir.startswith("/")
+            or "\\" in raw_subdir
+            or not parts
+            or any(
+                seg in ("", ".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", seg)
+                for seg in parts
+            )
+        ):
+            p.error(f"--staging-subdir must be a clean relative path: {raw_subdir!r}")
+        args.staging_subdir = "/".join(parts)
     args.locust_extra = extra
     return args
 
@@ -351,7 +375,8 @@ def prepare_evaluations(
     evaluation_error.
 
     Their sources read the run's artifacts in artifacts_dir, under the names
-    they are stored under at uri, and the runs of other tests from the same
+    they are stored under (or under `<dest>/staging/.../<staging_subdir>` when
+    `--staging-subdir` is set), and the runs of other tests from the same
     invocation, stored next to uri (evaluate/rundir.py). tmp holds what is
     downloaded.
     """
@@ -707,10 +732,16 @@ def main(work_root: Path = Path("/tmp")) -> None:
     # Hive partition values for the GCS layout, from the orchestrator's
     # --run-ts, which every run of one invocation shares.
     stored_at = now if args.run_ts is None else datetime.fromtimestamp(args.run_ts, timezone.utc)
+    dest_root = args.dest.rstrip("/")
+    run_subpath = (
+        f"{args.name}/run_date={stored_at.strftime('%Y-%m-%d')}"
+        f"/run_ts={int(stored_at.timestamp())}/run_tag={args.tag}"
+    )
+    run_prefix = f"{dest_root}/runs/{run_subpath}"
     prefix = (
-        f"{args.dest.rstrip('/')}/runs/{args.name}"
-        f"/run_date={stored_at.strftime('%Y-%m-%d')}/run_ts={int(stored_at.timestamp())}"
-        f"/run_tag={args.tag}"
+        f"{dest_root}/staging/{run_subpath}/{args.staging_subdir}"
+        if args.staging_subdir
+        else run_prefix
     )
 
     work_dir = work_root / f"{path_ts}-locust-runner"
@@ -732,7 +763,7 @@ def main(work_root: Path = Path("/tmp")) -> None:
         traces.write("\t".join(TRACE_COLUMNS) + "\n")
         traces.flush()
         log_run_config(args, prefix, work_dir, logs)
-        judge = prepare_evaluations(args, artifacts, prefix, work_dir / "evaluate", logs)
+        judge = prepare_evaluations(args, artifacts, run_prefix, work_dir / "evaluate", logs)
         # Worker pods around the run, for OOMKilled restarts and evictions.
         pods_before = read_worker_pods(args, logs)
         started_observers = start_observers(
