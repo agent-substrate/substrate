@@ -106,6 +106,34 @@ not depend on, so those registries need a `docker login` first.
 `TAG` may itself carry a digest, as in `--image-tag v0.0.0@sha256:...`. A tag
 that already names a manifest is used as written, and is not looked up.
 
+## Upgrade
+
+- `upgrade check --from-config OLD --config NEW --step STEP [--worker-pool NAMESPACE/NAME --worker-image IMAGE] [-o human|json]`
+
+`upgrade check` reads the unchanged installation record in `OLD`, the target
+configuration in `NEW`, and the selected kubeconfig context. It checks that
+both records came from successful runs, that the records and selected context
+name the same cluster, that both records name the same source release, and that
+the source-to-target transition follows the [version skew
+policy](../../docs/reference/version-skew-policy.md). It then reads the
+Kubernetes workloads that must finish before `STEP`. It checks their release,
+rollout status, and WorkerPool pause state without changing the cluster.
+
+`STEP` is `podcertificate-controller`, `atelet`, `worker-pools`, `apiserver`,
+`ate-controller`, `atenet`, `sandboxconfig`, or `ate-system`. An image without
+the configured release tag is `unknown`; the check does not infer a release
+from its digest.
+
+For `--step worker-pools`, pass `--worker-pool` and `--worker-image` together
+to check one proposed WorkerPool edit. The image must be named
+`ateworker-gvisor` or `ateworker-microvm` for the pool's sandbox class and must
+carry a valid `sha256` digest. The check reads the WorkerPool but does not edit
+it.
+
+The decision is `ready`, `blocked`, or `unknown`. `ready` exits successfully;
+the other decisions produce their evidence and exit nonzero. `-o json` emits
+the same decision and evidence as one JSON object.
+
 ## Deploy
 
 - `deploy ate-system`
