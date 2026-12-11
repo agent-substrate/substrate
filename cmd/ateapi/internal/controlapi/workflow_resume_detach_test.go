@@ -654,11 +654,15 @@ func TestResumeActor_NodeGoneWithPendingUpload(t *testing.T) {
 		// otherRuntime gives the only free worker a runtime other than the
 		// snapshot's, so the restore falls back to ROOTFS.
 		otherRuntime bool
+		guarded      bool
 	}{
 		{name: "uploaded: restores on another node", assignedNode: "node-3", uploaded: true},
+		{name: "guarded uploaded: restores on another node", assignedNode: "node-3", uploaded: true, guarded: true},
 		{name: "released by an earlier resume: restores on another node", uploaded: true},
+		{name: "guarded released by an earlier resume: restores on another node", uploaded: true, guarded: true},
 		{name: "uploaded, only another runtime has room: restores at ROOTFS", assignedNode: "node-3", uploaded: true, otherRuntime: true},
 		{name: "never uploaded: crashes, then revert and resume restore the older snapshot", assignedNode: "node-3"},
+		{name: "guarded never uploaded: crashes, then revert and resume restore the older snapshot", assignedNode: "node-3", guarded: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -697,11 +701,20 @@ func TestResumeActor_NodeGoneWithPendingUpload(t *testing.T) {
 			if !tt.uploaded {
 				atelet.restoreErr = apierror.NotFound("snapshot has no usable local copy and no uploaded copy")
 			}
+			var options *ateapi.ResumeActorRequest_Options
+			var precondition store.Precondition
+			if tt.guarded {
+				actor := mustReadActor(t, ctx, st, actorRef)
+				options = &ateapi.ResumeActorRequest_Options{
+					Uid: actor.GetMetadata().GetUid(), SnapshotUuid: pending.GetUuid(), SnapshotGeneration: pending.GetGeneration(),
+				}
+				precondition = toPreconditions(options)
+			}
 
-			got, resumed, err := w.ResumeActor(ctx, actorRef, store.Precondition{})
+			got, resumed, err := w.ResumeActor(ctx, actorRef, precondition, options)
 			restore, _ := atelet.requests()
-			if restore.GetWorkerPodUid() != worker.GetWorkerPodUid() || restore.GetSnapshot().GetSnapshotUuid() != pending.GetUuid() {
-				t.Fatalf("Restore = (worker %q, snapshot %q), want (%q, %q)", restore.GetWorkerPodUid(), restore.GetSnapshot().GetSnapshotUuid(), worker.GetWorkerPodUid(), pending.GetUuid())
+			if restore.GetWorkerPodUid() != worker.GetWorkerPodUid() || restore.GetSnapshot().GetSnapshotUuid() != pending.GetUuid() || restore.GetSnapshot().GetGeneration() != pending.GetGeneration() {
+				t.Fatalf("Restore = (worker %q, snapshot %q generation %d), want (%q, %q generation %d)", restore.GetWorkerPodUid(), restore.GetSnapshot().GetSnapshotUuid(), restore.GetSnapshot().GetGeneration(), worker.GetWorkerPodUid(), pending.GetUuid(), pending.GetGeneration())
 			}
 			if got := restore.GetSnapshot().GetFidelity(); got != wantFidelity {
 				t.Errorf("Restore fidelity = %v, want %v", got, wantFidelity)
