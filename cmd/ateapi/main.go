@@ -310,7 +310,7 @@ func main() {
 	}
 	for _, root := range actorIDCARoots {
 		if localca.IsLegacyKey(root.PublicKey) {
-			slog.WarnContext(ctx, "Actor ID CA uses an insecure key type; rotate to ECDSAP384", slog.String("subject", root.Subject.String()))
+			slog.WarnContext(ctx, "Actor ID CA uses an insecure key type", slog.String("subject", root.Subject.String()), slog.String("key", localca.KeyName(root.PublicKey)))
 		}
 	}
 
@@ -324,7 +324,7 @@ func main() {
 	}
 	for _, key := range actorIDJWTKeys {
 		if localjwtauthority.IsLegacyAlgorithm(key.Algorithm) {
-			slog.WarnContext(ctx, "Actor ID JWT key uses an insecure algorithm; rotate to ES384", slog.String("kid", key.KeyID), slog.String("alg", key.Algorithm))
+			slog.WarnContext(ctx, "Actor ID JWT key uses an insecure algorithm", slog.String("kid", key.KeyID), slog.String("alg", key.Algorithm))
 		}
 	}
 
