@@ -233,11 +233,9 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 		if err != nil {
 			return nil, nil, err
 		}
-		precondition := store.PreconditionFrom(actor)
-		stored, err := w.store.UpdateActor(ctx, actorRef, precondition, func(toUpdate *ateapi.Actor) error {
-			toUpdate.Status.ExternalVolumes = recorded
-			return nil
-		})
+		replacement := proto.CloneOf(actor)
+		replacement.Status.ExternalVolumes = recorded
+		stored, err := w.store.UpdateActor(ctx, actor, replacement)
 		if err != nil {
 			// The actor is read again because the store behind the workflow
 			// maps the write's errors, so they do not say whether the actor
@@ -253,7 +251,7 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 				// to its actor in the store.
 				deleteUnprovisionedRecords(ctx, w.store, actor)
 			}
-			return nil, nil, fmt.Errorf("while updating actor volumes: %w", actorWriteError(actorRef, precondition.UID, err))
+			return nil, nil, fmt.Errorf("while updating actor volumes: %w", actorWriteError(actorRef, actor.GetMetadata().GetUid(), err))
 		}
 		actor = stored
 	}
@@ -942,21 +940,22 @@ func (w *ActorWorkflow) finalizeRunning(ctx context.Context, actorRef resources.
 		return nil, apierror.Internal("worker %s reported epoch %d, above its registered epoch %d", workerName, workerEpoch, registered)
 	}
 
-	storedActor, err := w.store.UpdateActor(ctx, actorRef, store.PreconditionFrom(latestActor), func(toUpdate *ateapi.Actor) error {
-		toUpdate.Status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
-		toUpdate.Status.WorkerAssignment.WorkerEpoch = workerEpoch
-		toUpdate.Status.WorkerAssignment.ActorActivationUid = activationUID
-		toUpdate.Status.WorkerAssignment.WorkerPodIps = slices.Clone(worker.GetStatus().GetIps())
-		// The workload already runs, so a record that can't take the upload
-		// doesn't hold the actor in RESUMING. The next suspend prunes the entry.
-		if err := recordRestoredUpload(ctx, toUpdate.Status); err != nil {
-			slog.WarnContext(ctx, "Restored a snapshot from its upload but could not record the upload",
-				slog.Any("actor", actorRef), slog.Any("err", err))
-		}
-		return nil
-	})
+	replacement := proto.CloneOf(latestActor)
+	status := replacement.GetStatus()
+	status.State = ateapi.ActorState_ACTOR_STATE_RUNNING
+	status.WorkerAssignment.WorkerEpoch = workerEpoch
+	status.WorkerAssignment.ActorActivationUid = activationUID
+	status.WorkerAssignment.WorkerPodIps = slices.Clone(worker.GetStatus().GetIps())
+	// The actor can enter RUNNING even if it cannot record the upload.
+	// The next suspend prunes the entry.
+	uploadErr := recordRestoredUpload(ctx, status)
+	storedActor, err := w.store.UpdateActor(ctx, latestActor, replacement)
 	if err != nil {
 		return nil, actorWriteError(actorRef, latestActor.GetMetadata().GetUid(), err)
+	}
+	if uploadErr != nil {
+		slog.WarnContext(ctx, "Restored a snapshot from its upload but could not record the upload",
+			slog.Any("actor", actorRef), slog.Any("err", uploadErr))
 	}
 	logActorStateChanged(ctx, storedActor, ateattr.OperationResume)
 	return storedActor, nil

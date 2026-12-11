@@ -64,8 +64,10 @@ func (p *Persistence) CreateActor(ctx context.Context, actor *ateapi.Actor) (*at
 }
 
 func (p *Persistence) GetActor(ctx context.Context, actorRef resources.ActorRef) (*ateapi.Actor, error) {
+	var uid string
+	var version int64
 	var protoBytes []byte
-	err := p.pool.QueryRow(ctx, `SELECT proto FROM actors WHERE atespace = $1 AND name = $2`, actorRef.Atespace, actorRef.Name).Scan(&protoBytes)
+	err := p.pool.QueryRow(ctx, `SELECT uid, version, proto FROM actors WHERE atespace = $1 AND name = $2`, actorRef.Atespace, actorRef.Name).Scan(&uid, &version, &protoBytes)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, store.ErrNotFound
@@ -76,14 +78,41 @@ func (p *Persistence) GetActor(ctx context.Context, actorRef resources.ActorRef)
 	if err := unmarshalStored(protoBytes, out); err != nil {
 		return nil, fmt.Errorf("unmarshaling actor: %w", err)
 	}
+	if err := validateProtoMetadataMatchesColumns("actor "+actorRef.String(), out.GetMetadata(), uid, version); err != nil {
+		return nil, err
+	}
+	if got := resources.ActorRefFromActor(out); got != actorRef {
+		return nil, fmt.Errorf("actor %s has mismatched proto reference %s", actorRef, got)
+	}
 	return out, nil
 }
 
-func (p *Persistence) UpdateActor(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
+func (p *Persistence) UpdateActor(ctx context.Context, current, replacement *ateapi.Actor) (*ateapi.Actor, error) {
+	precondition := store.PreconditionFrom(current)
 	if err := precondition.ValidateRequired(); err != nil {
 		return nil, err
 	}
-	return updateActor(ctx, p.pool, actorRef, precondition, mutate, false)
+	if replacement == nil {
+		return nil, errors.New("actor replacement is required")
+	}
+	ref := resources.ActorRefFromActor(current)
+	updated, err := saveActorUpdate(ctx, p.pool, ref, proto.CloneOf(replacement), proto.CloneOf(current.Metadata), false)
+	if !errors.Is(err, store.ErrVersionConflict) {
+		return updated, err
+	}
+
+	var uid string
+	err = p.pool.QueryRow(ctx, `SELECT uid FROM actors WHERE atespace = $1 AND name = $2`, ref.Atespace, ref.Name).Scan(&uid)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, store.ErrNotFound
+	}
+	if err != nil {
+		return nil, fmt.Errorf("checking actor %s after update conflict: %w", ref, err)
+	}
+	if uid != precondition.UID {
+		return nil, store.ErrUIDConflict
+	}
+	return nil, store.ErrVersionConflict
 }
 
 func (p *Persistence) MarkActorForDeletion(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition, mutate func(*ateapi.Actor) error) (*ateapi.Actor, error) {
@@ -122,11 +151,15 @@ func updateActor(ctx context.Context, q querier, actorRef resources.ActorRef, pr
 			return nil, err
 		}
 	}
+	return saveActorUpdate(ctx, q, actorRef, dbActor, oldMeta, markForDeletion)
+}
+
+func saveActorUpdate(ctx context.Context, q querier, actorRef resources.ActorRef, dbActor *ateapi.Actor, oldMeta *ateapi.ResourceMetadata, markForDeletion bool) (*ateapi.Actor, error) {
+	uid, version := oldMeta.GetUid(), oldMeta.GetVersion()
 	if err := validateSnapshotURIs("actor "+actorRef.String(), dbActor.GetStatus().GetSnapshots()...); err != nil {
 		return nil, err
 	}
-	// Stored metadata is authoritative; discard any metadata edits made by the
-	// closure and derive the next revision from the state this attempt read.
+	// Advance the metadata of the revision guarded by the UPDATE.
 	dbActor.Metadata = setUpdateMetadata(oldMeta)
 	if markForDeletion && dbActor.Metadata.DeleteTime == nil {
 		dbActor.Metadata.DeleteTime = proto.CloneOf(dbActor.Metadata.UpdateTime)
@@ -140,15 +173,15 @@ func updateActor(ctx context.Context, q querier, actorRef resources.ActorRef, pr
 			UPDATE actors
 			SET version = $1, proto = $2
 			WHERE atespace = $3 AND name = $4 AND uid = $5 AND version = $6`,
-		dbActor.GetMetadata().GetVersion(), updatedBytes, atespace, name, currentUID, currentVersion)
+		dbActor.GetMetadata().GetVersion(), updatedBytes, actorRef.Atespace, actorRef.Name, uid, version)
 	if err != nil {
-		return nil, fmt.Errorf("updating actor %s/%s: %w", atespace, name, err)
+		return nil, fmt.Errorf("updating actor %s: %w", actorRef, err)
 	}
 	if commandTag.RowsAffected() == 0 {
 		return nil, store.ErrVersionConflict
 	}
 	if commandTag.RowsAffected() != 1 {
-		return nil, fmt.Errorf("updating actor %s/%s affected %d rows, want 1", atespace, name, commandTag.RowsAffected())
+		return nil, fmt.Errorf("updating actor %s affected %d rows, want 1", actorRef, commandTag.RowsAffected())
 	}
 	return dbActor, nil
 }

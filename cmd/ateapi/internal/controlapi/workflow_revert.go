@@ -29,6 +29,7 @@ import (
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"go.opentelemetry.io/otel/attribute"
+	"google.golang.org/protobuf/proto"
 )
 
 // revertableStates are the states a revert is accepted from. A SUSPENDED
@@ -160,10 +161,9 @@ func (w *ActorWorkflow) ensureMarkedReverting(ctx context.Context, actorRef reso
 		return nil, apierror.FailedPrecondition("Actor %s is not in a revertable state (got: %v, want one of %v, or %s with a node-local snapshot)", actorRef, st, revertableStates, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 	}
 
-	storedActor, err := w.store.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
-		toUpdate.Status.State = ateapi.ActorState_ACTOR_STATE_REVERTING
-		return nil
-	})
+	replacement := proto.CloneOf(actor)
+	replacement.Status.State = ateapi.ActorState_ACTOR_STATE_REVERTING
+	storedActor, err := w.store.UpdateActor(ctx, actor, replacement)
 	if err != nil {
 		return nil, fmt.Errorf("while setting actor state to REVERTING: %w", actorWriteError(actorRef, actor.GetMetadata().GetUid(), err))
 	}
