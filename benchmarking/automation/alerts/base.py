@@ -18,9 +18,14 @@ from typing import Any
 
 
 class AlarmBell:
-    """Base interface for alert action plugins."""
+    """Base interface for alert action plugins.
+
+    Set `sweep_control = True` on plugins that direct sweep execution by raising
+    `StepFailure` or `SweepAbort` from `Act` instead of firing post-run alerts.
+    """
 
     action: str = ""
+    sweep_control: bool = False
 
     @staticmethod
     def Act(message: str, config: Any) -> None:

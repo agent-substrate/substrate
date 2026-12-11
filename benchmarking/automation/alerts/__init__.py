@@ -18,14 +18,15 @@ import importlib
 import importlib.util
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
 from alerts.base import AlarmBell
 from alerts.exit_err import AlertFailure, ExitErr
+from alerts.fail_step import FailStep, StepFailure, SweepAbort
 
-BUILTIN_ALARM_BELLS: tuple[type[AlarmBell], ...] = (ExitErr,)
+BUILTIN_ALARM_BELLS: tuple[type[AlarmBell], ...] = (ExitErr, FailStep)
 PLUGIN_GLOBAL = "ALARM_BELLS"
 
 
@@ -67,6 +68,31 @@ def load_alarm_bells(plugin_specs: Sequence[str] = ()) -> dict[str, type[AlarmBe
                 raise ValueError(f"plugin {spec!r} registers duplicate action {action!r}")
             registry[action] = cls
     return registry
+
+
+def iter_test_alerts(test: Mapping[str, Any]) -> Iterable[Any]:
+    """Yield alert entries configured under test['evaluations']; malformed containers yield themselves."""
+    for ev in test.get("evaluations") or []:
+        if not isinstance(ev, dict):
+            yield ev
+            continue
+        conditions = ev.get("conditions")
+        if conditions is None:
+            continue
+        if not isinstance(conditions, list):
+            yield conditions
+            continue
+        for cond in conditions:
+            if not isinstance(cond, dict):
+                yield cond
+                continue
+            if "alerts" not in cond:
+                continue
+            alerts = cond["alerts"]
+            if isinstance(alerts, list):
+                yield from alerts
+            else:
+                yield alerts
 
 
 def context_matches(alert_contexts: Sequence[str], run_context: str | None) -> bool:

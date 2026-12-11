@@ -59,7 +59,7 @@ from typing import Any
 
 import yaml
 
-from alerts import context_matches, dispatch_alerts, load_alarm_bells
+from alerts import context_matches, dispatch_alerts, iter_test_alerts, load_alarm_bells
 from testtypes import TYPES
 from workloads import sweep_all as sweep_all_workloads
 from util import (
@@ -661,30 +661,9 @@ def validate_and_normalize_tests(tests: list[dict[str, Any]]) -> None:
         workers.config(t)
 
 
-def _iter_alerts(test: dict[str, Any]) -> Iterable[Any]:
-    for ev in test.get("evaluations") or []:
-        conditions = ev.get("conditions")
-        if conditions is None:
-            continue
-        if not isinstance(conditions, list):
-            yield conditions
-            continue
-        for cond in conditions:
-            if not isinstance(cond, dict):
-                yield cond
-                continue
-            if "alerts" not in cond:
-                continue
-            alerts = cond["alerts"]
-            if isinstance(alerts, list):
-                yield from alerts
-            else:
-                yield alerts
-
-
 def has_matching_alert(test: dict[str, Any], run_context: str | None) -> bool:
     """Return whether any alert in test's evaluations matches run_context; malformed entries count as matching."""
-    for alert in _iter_alerts(test):
+    for alert in iter_test_alerts(test):
         if not isinstance(alert, dict):
             return True
         contexts = alert.get("contexts", ["*"])
@@ -705,7 +684,7 @@ def log_alert_validation_warnings(
     """Log warnings for test alerts referencing unregistered actions."""
     for t in tests:
         name = t.get("name")
-        for alert in _iter_alerts(t):
+        for alert in iter_test_alerts(t):
             if not isinstance(alert, dict):
                 print(
                     f"Warning: test {name!r} has malformed alert entry {alert!r}",
