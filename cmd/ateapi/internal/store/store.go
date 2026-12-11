@@ -203,8 +203,33 @@ type Interface interface {
 
 	// Deletes an external volume record and returns it. Returns ErrNotFound if
 	// missing, and ErrUIDConflict or ErrVersionConflict when precondition does
-	// not match the stored record. The storage the record names is left alone.
+	// not match the stored record. The volume's reference policy is deleted
+	// with it. The storage the record names is left alone.
 	DeleteExternalVolume(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition) (*ateapi.ExternalVolume, error)
+
+	// Creates the reference policy of an existing external volume. Returns
+	// ErrAlreadyExists if the volume has one, or ErrFailedPrecondition if the
+	// volume or a listed atespace does not exist.
+	CreateExternalVolumeReferencePolicy(ctx context.Context, volumeRef resources.ExternalVolumeRef, policy *ateapi.ReferencePolicy) (*ateapi.ReferencePolicy, error)
+	// Fetches an external volume's reference policy. Returns ErrNotFound if
+	// missing.
+	GetExternalVolumeReferencePolicy(ctx context.Context, volumeRef resources.ExternalVolumeRef) (*ateapi.ReferencePolicy, error)
+	// Updates an external volume's reference policy when its current UID and
+	// version match the precondition.
+	// Both precondition guards are required. Returns ErrPreconditionRequired if
+	// either is unset, or ErrFailedPrecondition if a listed atespace does not
+	// exist.
+	UpdateExternalVolumeReferencePolicy(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition, mutate func(*ateapi.ReferencePolicy) error) (*ateapi.ReferencePolicy, error)
+	// Deletes and returns an external volume's reference policy. Returns
+	// ErrNotFound if missing, or ErrUIDConflict/ErrVersionConflict if
+	// precondition does not describe the policy the caller observed.
+	// Each precondition guard is optional: an unset one is not checked.
+	DeleteExternalVolumeReferencePolicy(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition Precondition) (*ateapi.ReferencePolicy, error)
+	// Lists the external volumes resources in atespace may reference: the
+	// ones in atespace, and the ones whose reference policy lists atespace or
+	// sets all_atespaces. Ordered by atespace, then name. It does not check
+	// that atespace exists.
+	ListUsableExternalVolumes(ctx context.Context, atespace string, opts ListOptions) (ListResponse[resources.ExternalVolumeRef], error)
 
 	// Stores a new atespace and returns the stored resource with server-assigned
 	// metadata (uid, version, timestamps). The input is not mutated. Returns
@@ -217,8 +242,9 @@ type Interface interface {
 	// Lists atespaces.
 	ListAtespaces(ctx context.Context, opts ListOptions) (ListResponse[*ateapi.Atespace], error)
 
-	// Removes an empty atespace and returns the deleted resource. Returns
-	// ErrNotFound if missing, ErrUIDConflict/ErrVersionConflict if precondition
+	// Removes an empty atespace and returns the deleted resource. Reference
+	// policies that list the atespace are left unchanged.
+	// Returns ErrNotFound if missing, ErrUIDConflict/ErrVersionConflict if precondition
 	// does not describe the atespace the caller observed, or
 	// ErrFailedPrecondition if the atespace is not empty (e.g. there are actors
 	// in it).

@@ -47,7 +47,7 @@ var CustomResponseNameMatchesMethod = Rule{
 func checkCustomResponseName(r model.Resource) []Finding {
 	var findings []Finding
 	for _, rpc := range r.Methods {
-		if _, ok := standardVerbPrefix(rpc.Name); ok {
+		if _, ok := standardVerbPrefix(rpc.Name); ok && !isQualifiedList(rpc.Name, r.Message) {
 			continue
 		}
 		if got, want := rpc.OutputName.Name(), rpc.Name+"Response"; got != want {
@@ -84,6 +84,27 @@ func standardVerbPrefix(methodName protoreflect.Name) (model.Verb, bool) {
 		}
 	}
 	return "", false
+}
+
+// isQualifiedList reports whether methodName is List, then a qualifier, then
+// the plural of resource, a top-level resource. For example,
+// ListUsableExternalVolumes. Such a method lists the resource in a way the
+// standard List cannot, and follows the custom method rules (style guide
+// section #4). A subresource has none, since a qualifier would read as a
+// parent.
+func isQualifiedList(methodName protoreflect.Name, resource model.Message) bool {
+	if len(resource.ResourceAnnotation.Parents) > 0 {
+		return false
+	}
+	rest, ok := strings.CutPrefix(string(methodName), string(model.VerbList))
+	if !ok {
+		return false
+	}
+	qualifier, ok := strings.CutSuffix(rest, model.ResourceNameFor(model.VerbList, resource))
+	if r, _ := utf8.DecodeRuneInString(qualifier); !ok || !unicode.IsUpper(r) {
+		return false
+	}
+	return true
 }
 
 var EnumZeroValueUnspecified = Rule{

@@ -46,6 +46,7 @@ Global
 │   │   └── EgressPolicy "default" subresource (singleton)
 │   ├── Tag
 │   └── ExternalVolume
+│       └── ReferencePolicy "default" subresource (singleton)
 ├── CsiDriver
 ├── ExternalVolumeClass
 └── Worker
@@ -70,6 +71,7 @@ Global
 | Subresource | Parent | Cardinality | Written by |
 | :--- | :--- | :--- | :--- |
 | `EgressPolicy` | `Actor` | 0..1, named `default` | Clients |
+| `ReferencePolicy` | `ExternalVolume` | 0..1, named `default` | Clients |
 | `AccessPolicy` | Global | 0..1, named `default` | Clients |
 | `AccessPolicy` | `Atespace` | 0..1, named `default` | Clients |
 | `ActorAssignment` | `Worker` | 0..N | Substrate |
@@ -103,6 +105,7 @@ classDiagram
         class EgressPolicy
         class Tag
         class ExternalVolume
+        class ReferencePolicy
         class Worker
         class ActorAssignment
         class CsiDriver
@@ -115,6 +118,8 @@ classDiagram
     Atespace "1" o-- "*" Tag
     Atespace "1" o-- "*" ExternalVolume
     Actor "1" *-- "0..1" EgressPolicy
+    ExternalVolume "1" *-- "0..1" ReferencePolicy
+    ReferencePolicy "*" --> "*" Atespace : atespaces
     Worker "1" *-- "*" ActorAssignment
     Actor "*" --> "1" ActorTemplate : actor_template
     Actor "*" --> "0..1" Tag : source_tag
