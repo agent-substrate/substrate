@@ -26,9 +26,11 @@ kube-dns. Blocking DNS from worker pods also breaks atunnel (egress), which
 resolves the egress gateway's name.
 
 - ate-controller creates `substrate-<pool>` in each WorkerPool namespace. It
-  allows ingress on all ports only from `app=atenet-router` in ate-controller's
-  namespace. A router in another namespace or without that label can't reach
-  workers.
+  allows ingress only from `app=atenet-router` in ate-controller's namespace,
+  on TCP 443 and 8443. It allows egress only to `app=atenet-egress` in that
+  namespace on TCP 443 and 8443, and to port 53 anywhere. A router or an egress
+  gateway in another namespace or without its label is cut off from workers.
+  v1.0.1 and earlier allow that ingress on all ports and don't restrict egress.
 - If a NetworkPolicy owned by something else has that name, ate-controller
   emits event `NetworkPolicyConflict`
   (`refusing to take over NetworkPolicy`). The pool then runs without its
@@ -36,10 +38,13 @@ resolves the egress gateway's name.
 - `ate-system` has `default-deny-ingress`. The ingress router's `https` and
   `connect-tls` ports accept any source. The egress gateway's `https` accepts
   only pods labeled `ate.dev/worker-pool`, from any namespace.
-- Substrate ships no egress policies. A customer default-deny egress policy in
-  a WorkerPool namespace breaks worker to atenet-egress:443 and DNS from the
-  worker pod, which the DNS relay and atunnel both need. In `ate-system` it
-  also breaks router to worker 8443 and most of the control plane, such as
+- A customer default-deny egress policy in a WorkerPool namespace changes
+  nothing for workers, because `substrate-<pool>` already limits their egress
+  and policies only add allow rules. In v1.0.1 and earlier it breaks worker to
+  atenet-egress:443 and DNS from the worker pod, which the DNS relay and
+  atunnel both need.
+- `ate-system` has no egress policies. A customer default-deny egress policy
+  there breaks router to worker 8443 and most of the control plane, such as
   router and egress gateway to ate-api-server, ate-api-server to Postgres, and
   DNS for every pod.
 - An extra customer ingress policy only adds allow rules, so it breaks nothing.

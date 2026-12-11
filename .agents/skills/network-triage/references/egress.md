@@ -91,8 +91,8 @@ CONNECT refused, seen in atunnel's `err`:
 
 | `err` has | Root cause | Confirm |
 |---|---|---|
-| `gateway rejected CONNECT with 403 Forbidden: <body>` | The body says why: `invalid actor certificate` (the certificate failed ext-proc's check), `unknown actor` or `actor ... is <STATE>, not placed on a worker` (ate-api-server), or a bare `egress denied` (customer config: no policy or no rules) | `ext-proc` log containing `egress denied` |
-| `gateway rejected CONNECT with 503` | ate-api-server unreachable, slow, or refusing the identity check or policy lookup, or the actor CA failed to load | The body says which: `egress identity check unavailable for ...`, `egress unavailable: policy lookup failed` (`ext-proc` log `egress policy lookup failed`), or `egress unavailable: actor-identity CA failed to load` |
+| `gateway rejected CONNECT with 403 Forbidden: <body>` | The body says why: `invalid actor certificate` (the certificate failed ext-proc's check), `unknown actor` or `actor ... is <STATE>, not placed on a worker` (ate-api-server), `egress denied for "<atespace>"/"<name>": <err>` (ate-api-server refused the identity check, or failed it with an error other than unavailable or timeout), or a bare `egress denied` (customer config: no policy or no rules) | `ext-proc` log containing `egress denied` |
+| `gateway rejected CONNECT with 503` | ate-api-server unreachable or slow for the identity check, a failed policy lookup, or the actor CA failed to load | The body says which: `egress identity check unavailable for ...`, `egress unavailable: policy lookup failed` (`ext-proc` log `egress policy lookup failed`), or `egress unavailable: actor-identity CA failed to load` |
 
 Requests the actor sends:
 
@@ -101,6 +101,7 @@ Requests the actor sends:
 | TLS closes at ClientHello, no HTTP response | Customer config: SNI matches no `https` or `tls_passthrough` rule, or no SNI | `envoy` JSON log with `"leg":"clienthello"`. `chain` `"denied"` is a policy denial; `null` means the 1s inspector timed out on a server-speaks-first protocol |
 | `certificate signed by unknown authority` | Customer config: the actor doesn't trust the egress MITM CA | `docs/guides/egress-trust-bundle.md` |
 | 403 `egress denied` | Customer config: host or port not allowed. IP-literal hosts match only a `*` rule. Default ports are 80 and 443 | `ext-proc` log `egress denied: no rule allows the destination` with `host`, `dialedPort`, `rule` |
+| 403 `egress gateway does not connect to loopback, link-local or metadata addresses` | Itself, by design: the host is, or resolves to, a loopback, link-local, unspecified, or metadata address. A rule that allows the host doesn't change this, and `ext-proc` logs nothing. v1.0.1 and earlier have no such filter | `envoy` access log for the request, with `details` containing `address_denied` |
 | 403 `CONNECT egress is not supported` or `Only WebSocket upgrades are supported` | Itself: unsupported. v1.0.1 and earlier also refuse WebSocket, with 403 `WebSocket egress is not supported` | `ext-proc` log `egress denied: CONNECT inside the egress tunnel is not supported` or `egress denied: only WebSocket upgrades are supported` |
 | 400, or close after about 1s | Itself: non-HTTP TCP is unsupported | `docs/guides/egress-traffic.md` |
 | 502, 503, or 504 with Envoy's default body | Origin unreachable from the gateway: DNS, connect, or TLS to the origin failed | `envoy` access log `status`, `flags`, `upstream_failure` |
@@ -134,5 +135,9 @@ each of these, except an empty secret, which logs
 | 403 | Customer config: the atespace isn't granted the namespace, or the Secret, key, or label grant is missing | Provider log `credential request denied: atespace not permitted for namespace` or `credential request denied: secret does not match the grant`. A missing Secret or key logs no denial, so read the `err` in the `ext-proc` line |
 | 503 | Itself: down, slower than 4s, or a Kubernetes API error. Or customer config: the secret is empty | Provider pods and logs |
 
-The provider reads its namespace policy only at startup, so an edit needs a
+The provider rereads its namespace policy file when the file changes, so an
+edit to the ConfigMap needs no restart. It applies once the kubelet updates the
+mounted file. A bad edit keeps the last policy that loaded and logs
+`namespace policy file failed to load, keeping the last policy that loaded`.
+v1.0.1 and earlier read the policy only at startup, so an edit there needs a
 restart. Ask before restarting it.

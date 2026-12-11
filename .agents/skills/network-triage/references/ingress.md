@@ -43,6 +43,7 @@ ate-api-server to resume the actor, and points `envoy` at the actor's worker.
 | 503 `actor "..." unavailable: router at capacity` | Itself: parked requests hit `--parked-request-max` | metric `atenet.router.parking.rejected` |
 | 503 `actor ... unavailable: <reason>` | ate-api-server: actor state, such as `CRASHED` or a lock conflict | `atenet-router` log `Error during ext_proc RequestHeaders processing`, whose `err` is the body; actor state |
 | 503 `actor ... unavailable` with no reason | ate-api-server: down or unreachable | ate-api-server pods and logs |
+| 503 `actor ... is still resuming, retry` | ate-api-server: the resume outlasted `--parked-request-budget` plus 4s, 9s by default. The resume keeps going, and a retry joins it. v1.0.1 and earlier answer the 504 with no body below instead | ate-api-server logs |
 | 504 `actor ... request timed out` | ate-api-server: slow to resume | ate-api-server logs |
 | 401 `actor ... authentication required`, 403 `actor ... access denied` | ate-api-server rejects the router's identity, or [pod certificates](shared-causes.md#pod-certificates) | ate-api-server logs |
 | 500 `error resuming actor ...` or `actor ... routing failed` | ate-api-server: unknown error, or no worker IP or SPIFFE ID in the assignment | ate-api-server logs. For `routing failed`, `ResumeActor result` has an empty `workerIP` or `workerSPIFFEID` |
