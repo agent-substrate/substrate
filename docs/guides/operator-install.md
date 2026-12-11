@@ -387,7 +387,8 @@ The default `microvm` `SandboxConfig` points directly at upstream GitHub
 Releases, so `ate-setup` does not upload microVM assets to a cluster bucket.
 If you mirror sandbox assets in an internal bucket (such as the
 `<BUCKET_NAME>-assets` bucket created by substrate-gke's setup-gcp), grant
-atelet read access to that bucket and point your `SandboxConfig` URLs at it.
+atelet read access to that bucket and point your `SandboxConfig` URLs at it
+(see [Mirroring Sandbox Assets](../reference/api-guide.md#mirroring-sandbox-assets)).
 atelet gets no access to the snapshot bucket: every snapshot transfer runs on a
 token scoped to its actor, issued by ate-api-server's credential exchange. A
 GCP project set up before per-actor snapshot credentials existed keeps atelet's

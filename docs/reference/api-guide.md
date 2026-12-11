@@ -687,7 +687,7 @@ spec:
 
 A `microvm` `SandboxConfig` supplies the [Kata Containers](https://katacontainers.io/) + [Cloud Hypervisor](https://www.cloudhypervisor.org/) toolchain instead of `runsc`. Each architecture of each version must define the full asset set — `cloud-hypervisor`, `virtiofsd`, `kata-kernel`, and `kata-image` — which a `ValidatingAdmissionPolicy` enforces at apply time. Worker pods for a microVM pool require `/dev/kvm` and nested-virtualization-capable nodes. The controller requests those devices on the pod automatically, and atelet advertises them only where they exist, so placement follows the hardware rather than a node label. Clusters that reserve nested-virt nodes with an `ate.dev/sandboxClass=microvm` taint are still tolerated: advertising a device attracts these pods to capable nodes but repels nothing else from them. The same convention applies to every class: worker pods of a pool tolerate `ate.dev/sandboxClass=<its class>:NoSchedule`, so a cluster can reserve a node pool per sandbox class with that taint, and the atelet DaemonSet tolerates the key for any value. On GKE, a pool can also select a ComputeClass with `template.nodeSelector` (`cloud.google.com/compute-class: <class>`): GKE taints the nodes it creates for the class `cloud.google.com/compute-class=<class>:NoSchedule` and adds the matching toleration to the worker pods, and the atelet DaemonSet tolerates that key as well.
 
-`go run ./cmd/ate-setup deploy ate-system` (and `deploy sandboxconfig`) assembles and stages these assets automatically; see [`docs/dev/microvm-local.md`](../dev/microvm-local.md) for local bring-up and a worked counter demo (`demos/counter/counter-microvm.yaml.tmpl`) that suspends and resumes an in-RAM counter across worker pods.
+`go run ./cmd/ate-setup deploy ate-system` (and `deploy sandboxconfig`) applies the static `manifests/ate-install/sandboxconfig-microvm.yaml` manifest directly, pointing at upstream GitHub Releases; see [`docs/dev/microvm-local.md`](../dev/microvm-local.md) for local bring-up and a worked counter demo (`demos/counter/counter-microvm.yaml.tmpl`) that suspends and resumes an in-RAM counter across worker pods.
 
 Custom `microvm` `SandboxConfig` assets must meet the runtime's minimum requirements:
 
@@ -695,6 +695,15 @@ Custom `microvm` `SandboxConfig` assets must meet the runtime's minimum requirem
 - `virtiofsd`: `v1.14.0` or later (bundled in Kata `4.1.0+`). Earlier versions hang Cloud Hypervisor's vhost-user `REPLY_ACK` snapshot-restore handshake.
 - `kata-image`: an ext4 rootfs image containing `/usr/bin/kata-agent` (booted as PID 1 with `init=/usr/bin/kata-agent`), sized to a multiple of 2 MiB, with partition 1 aligned to the guest page size and an ext4 block size equal to the guest page size for `virtio-pmem` DAX mounts.
 - `kata-kernel`: a Kata guest kernel matching the guest page size (4 KiB for `vmlinux.container`) with `virtio-pmem`, DAX, `ext4`, `virtio-fs`, and hybrid `vsock` support.
+
+### Mirroring Sandbox Assets
+
+The shipped `SandboxConfig` manifests fetch gVisor from `gs://gvisor` and microVM assets from upstream GitHub Releases. Each node caches downloaded assets under `/var/lib/ate/sandbox-asset-cache` by `sha256`, so downloads run once per cold node per version.
+
+For large fleets that scale many nodes concurrently, air-gapped clusters, or IPv6-only clusters without NAT64/IPv4 egress to GitHub, mirror the assets into a regional object-store bucket or an internal HTTP(S) mirror and update the `url` fields in your `SandboxConfig`:
+
+- **Private regional bucket (`gs://` or `s3://`, served by the node object-store plugin):** Upload the extracted per-architecture files (`cloud-hypervisor`, `virtiofsd`, `kata-kernel`, `kata-image`, or `gvisor.tar.zstd`) to a dedicated asset bucket (never the snapshot bucket; the plugin rejects asset URLs under the snapshot location), grant `atelet` read access to it, omit `archivePath`, and keep the same `sha256` values. Keeping the same `sha256` values preserves each version's `bundleHash`, so existing memory snapshots remain compatible.
+- **Internal HTTP(S) mirror or public `gs://` bucket:** You can mirror either the extracted individual files or a single `.tar.zst` archive containing all four microVM files per architecture and point all four entries at that URL with `archivePath`. `atelet` coalesces multiple `archivePath` entries sharing one URL into a single streaming download per cold node. Note that `archivePath` always reads anonymously (`gs://`, `http://`, or `https://` without URL userinfo) and bypasses the object-store plugin, so private buckets should serve extracted files without `archivePath`.
 
 ---
 
