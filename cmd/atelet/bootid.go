@@ -163,7 +163,7 @@ func removeChildren(dir, name string) error {
 		return fmt.Errorf("while listing %s: %w", dir, err)
 	}
 	for _, child := range children {
-		if name != "" && !child.IsDir() {
+		if name != "" && (!child.IsDir() || ateletpath.IsInternalDir(child.Name())) {
 			continue
 		}
 		path := filepath.Join(dir, child.Name(), name)

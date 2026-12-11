@@ -422,8 +422,10 @@ groups:
               stability: development
               value: cleanup
               brief: >
-                Checkpoint. atelet removes superseded local snapshots, unmounts
-                external volumes, and resets the actor directories on the node.
+                Checkpoint. atelet unmounts external volumes and resets the
+                actor directories and superseded local snapshots on the node
+                (moving them into per-mount .trash directories for background
+                removal when --preview=AsyncTrash is enabled).
             - id: total
               stability: development
               value: total

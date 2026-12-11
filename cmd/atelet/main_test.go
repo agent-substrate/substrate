@@ -949,7 +949,7 @@ func TestRemoveActorDirsReclaimsTheRoot(t *testing.T) {
 	useTempNodeDirs(t)
 	const actorUID = "actor-uid-1"
 
-	if err := actordirs.ResetActorDirs(actorUID); err != nil {
+	if err := actordirs.New(nil).ResetActorDirs(t.Context(), actorUID); err != nil {
 		t.Fatalf("ResetActorDirs: %v", err)
 	}
 	// Written at Run and deliberately kept out of the directories reset wipes.
@@ -957,7 +957,7 @@ func TestRemoveActorDirsReclaimsTheRoot(t *testing.T) {
 		t.Fatalf("writing sandbox assets file: %v", err)
 	}
 
-	if err := actordirs.RemoveActorDirs(actorUID); err != nil {
+	if err := actordirs.New(nil).RemoveActorDirs(t.Context(), actorUID); err != nil {
 		t.Fatalf("RemoveActorDirs: %v", err)
 	}
 
@@ -988,7 +988,7 @@ func TestResetActorDirsCreatesBothTrees(t *testing.T) {
 	useTempNodeDirs(t)
 	const actorUID = "actor-uid-isolation"
 
-	if err := actordirs.ResetActorDirs(actorUID); err != nil {
+	if err := actordirs.New(nil).ResetActorDirs(t.Context(), actorUID); err != nil {
 		t.Fatalf("ResetActorDirs(%q) failed: %v", actorUID, err)
 	}
 	for root, dirs := range map[string]map[string]string{
@@ -1021,7 +1021,7 @@ func TestRemoveActorDirsKeepsActorDirWhenSnapshotTreeRemains(t *testing.T) {
 	useTempNodeDirs(t)
 	const actorUID = "actor-uid-1"
 
-	if err := actordirs.ResetActorDirs(actorUID); err != nil {
+	if err := actordirs.New(nil).ResetActorDirs(t.Context(), actorUID); err != nil {
 		t.Fatalf("ResetActorDirs(%q) failed: %v", actorUID, err)
 	}
 	record := ateletpath.ActorSandboxAssetsFile(actorUID)
@@ -1041,7 +1041,7 @@ func TestRemoveActorDirsKeepsActorDirWhenSnapshotTreeRemains(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Chmod(stuck, 0o700) })
 
-	if err := actordirs.RemoveActorDirs(actorUID); err == nil {
+	if err := actordirs.New(nil).RemoveActorDirs(t.Context(), actorUID); err == nil {
 		t.Fatal("RemoveActorDirs() = nil, want an error for the undeletable snapshot")
 	}
 	if _, err := os.Stat(record); err != nil {
@@ -1065,7 +1065,7 @@ func TestRemoveActorDirsKeepsPopulatedVolume(t *testing.T) {
 		t.Fatalf("writing volume contents: %v", err)
 	}
 
-	err := actordirs.RemoveActorDirs(actorUID)
+	err := actordirs.New(nil).RemoveActorDirs(t.Context(), actorUID)
 	if err == nil {
 		t.Fatal("RemoveActorDirs succeeded with a populated volume dir, want an error")
 	}
