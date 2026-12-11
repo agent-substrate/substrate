@@ -22,7 +22,7 @@ Usage:
   generate_sweperf_templates.py --check                # fail if generated/ is stale
 
 Writes sweperf-<name>-template.yaml.tmpl per task into generated/ next to
-this script, where deploy.sh looks for every sweperf-* template. The
+this script, where benchmarking/automation/workloads/sweperf.py looks for every sweperf-* template. The
 generated files are checked in: regenerate after editing the catalog or the
 .j2, and use --check to find files that are missing or stale. Images in
 sweperf-images.json must be pinned by digest.
@@ -41,7 +41,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 
 
 def load_catalog(path: pathlib.Path) -> list[dict]:
-    """Reads the catalog and rejects entries deploy.sh or the client can't use."""
+    """Reads the catalog and rejects entries the workload installer or client can't use."""
     tasks = json.loads(path.read_text())
     for t in tasks:
         missing = {"name", "image", "steps"} - t.keys()

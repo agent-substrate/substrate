@@ -123,7 +123,7 @@ requests 2×`envoyCpu` CPUs; the runner requests `clientConcurrency`+1).
 go run ./cmd/ate-setup deploy ate-system \
   --credential-provider='{"name":"k8s.io"}' \
   --ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/benchmarking/sa/benchmark-runner
-benchmarking/workloads/deploy.sh --deploy --worker-count 50 --sandbox-class gvisor
+./benchmarking/deploy_workloads.sh --deploy --worker-count 50 --sandbox-class gvisor
 ```
 
 Then each benchmark run is one command, ~8–10 min:
