@@ -1156,7 +1156,7 @@ class TargetClusterCredentialsTest(unittest.TestCase):
             with self.subTest(extra=extra.strip()):
                 env_file.write_text(valid)
 
-                def mutate_after_first(*_args, extra=extra):
+                def mutate_after_first(*_args, extra=extra, **_kwargs):
                     env_file.write_text(valid + extra)
                     return "complete", {}
 
@@ -1356,6 +1356,20 @@ class RunMetadataTest(unittest.TestCase):
         text = orchestrator.render_template(RunnerSizingTest.TMPL, subs, ["--metadata", md])
         job = next(d for d in yaml.safe_load_all(text) if d and d.get("kind") == "Job")
         self.assertEqual(job["spec"]["template"]["spec"]["containers"][0]["args"][-1], md)
+
+    def test_workload_config_survives_yaml(self):
+        for wc in (
+            {"sweperf_tasks": [{"template": "sweperf-django-11099", "steps": 15}]},
+            {"sweperf_tasks": [{"template": "sweperf-django-11099", "steps": 15}], "note": "a'b"},
+        ):
+            subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "DEST": "d", "RUN_TS": 1}
+            subs.update(locust.job_subs({"file": "f", "duration": "1m", "users": 1}, wc))
+            for extra in ((), ("--max-wait-time", "5")):
+                with self.subTest(wc=wc, extra=extra):
+                    text = orchestrator.render_template(RunnerSizingTest.TMPL, subs, extra)
+                    job = next(d for d in yaml.safe_load_all(text) if d and d.get("kind") == "Job")
+                    env = {e["name"]: e["value"] for e in job["spec"]["template"]["spec"]["containers"][0]["env"]}
+                    self.assertEqual(json.loads(env["WORKLOAD_CONFIG"]), wc)
 
 
 class CheckWorkloadsTest(unittest.TestCase):

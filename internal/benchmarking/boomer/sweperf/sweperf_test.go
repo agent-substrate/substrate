@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -99,15 +100,16 @@ func recordedSince(t *testing.T, before map[statKey]statSample, name, status str
 
 type fakeControlClient struct {
 	ateapi.ControlClient
-	mu             sync.Mutex
-	calls          []string
-	createSpaceErr error
-	createActorErr error
-	resumeErr      error
-	resumeErrs     []error
-	suspendErr     error
-	deleteErr      error
-	suspendReqs    []*ateapi.SuspendActorRequest
+	mu               sync.Mutex
+	calls            []string
+	createdTemplates []string
+	createSpaceErr   error
+	createActorErr   error
+	resumeErr        error
+	resumeErrs       []error
+	suspendErr       error
+	deleteErr        error
+	suspendReqs      []*ateapi.SuspendActorRequest
 	// Make ResumeActor take time and report a smaller server-side elapsed.
 	resumeDelay     time.Duration
 	resumeElapsedUs string
@@ -134,6 +136,9 @@ func (f *fakeControlClient) CreateActor(ctx context.Context, in *ateapi.CreateAc
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.calls = append(f.calls, "CreateActor")
+	if in.GetActor().GetActorTemplate() != nil {
+		f.createdTemplates = append(f.createdTemplates, in.GetActor().GetActorTemplate().GetName())
+	}
 	if f.createActorErr != nil {
 		return nil, f.createActorErr
 	}
@@ -343,7 +348,10 @@ func TestResolveConfig(t *testing.T) {
 				Dyn: dynconfig.Static(knobs{}),
 			},
 		}
-		tmpl, steps, cycles := rt.resolveConfig()
+		tmpl, steps, cycles, perTask := rt.resolveConfig()
+		if perTask {
+			t.Errorf("perTask = true, want false")
+		}
 		if tmpl != defaultSweperfTemplate {
 			t.Errorf("template = %q, want %q", tmpl, defaultSweperfTemplate)
 		}
@@ -365,7 +373,10 @@ func TestResolveConfig(t *testing.T) {
 				}),
 			},
 		}
-		tmpl, steps, cycles := rt.resolveConfig()
+		tmpl, steps, cycles, perTask := rt.resolveConfig()
+		if perTask {
+			t.Errorf("perTask = true, want false")
+		}
 		if tmpl != "custom-template" {
 			t.Errorf("template = %q, want %q", tmpl, "custom-template")
 		}
@@ -374,6 +385,89 @@ func TestResolveConfig(t *testing.T) {
 		}
 		if cycles != 5 {
 			t.Errorf("numCycles = %d, want 5", cycles)
+		}
+	})
+
+	t.Run("sweperf_tasks supersedes template and total_steps and wraps round-robin", func(t *testing.T) {
+		rt := &sweperfRuntime{
+			cfg: &userclass.Config{
+				Dyn: dynconfig.Static(knobs{
+					Template:   "sweperf-ignored",
+					TotalSteps: 99,
+					Tasks: []taskSpec{
+						{Template: "sweperf-django-11099", Steps: 15},
+						{Template: "sweperf-sympy-13647", Steps: 33},
+					},
+					NumCycles: 3,
+				}),
+			},
+		}
+		want := []taskSpec{
+			{Template: "sweperf-django-11099", Steps: 15},
+			{Template: "sweperf-sympy-13647", Steps: 33},
+			{Template: "sweperf-django-11099", Steps: 15},
+			{Template: "sweperf-sympy-13647", Steps: 33},
+		}
+		for i, w := range want {
+			tmpl, steps, cycles, perTask := rt.resolveConfig()
+			if tmpl != w.Template || steps != w.Steps || cycles != 3 || !perTask {
+				t.Errorf("call %d = (%q, %d, %d, %v), want (%q, %d, 3, true)",
+					i, tmpl, steps, cycles, perTask, w.Template, w.Steps)
+			}
+		}
+	})
+
+	t.Run("single-task sweperf_tasks sets perTask false", func(t *testing.T) {
+		rt := &sweperfRuntime{
+			cfg: &userclass.Config{
+				Dyn: dynconfig.Static(knobs{
+					Template:   "sweperf-ignored",
+					TotalSteps: 99,
+					Tasks:      []taskSpec{{Template: "sweperf-django-11099", Steps: 15}},
+				}),
+			},
+		}
+		tmpl, steps, cycles, perTask := rt.resolveConfig()
+		if tmpl != "sweperf-django-11099" || steps != 15 || cycles != defaultSweperfNumCycles || perTask {
+			t.Errorf("got (%q, %d, %d, %v), want (sweperf-django-11099, 15, %d, false)",
+				tmpl, steps, cycles, perTask, defaultSweperfNumCycles)
+		}
+	})
+
+	t.Run("concurrent resolveConfig distributes evenly", func(t *testing.T) {
+		rt := &sweperfRuntime{
+			cfg: &userclass.Config{
+				Dyn: dynconfig.Static(knobs{
+					Tasks: []taskSpec{
+						{Template: "sweperf-django-11099", Steps: 15},
+						{Template: "sweperf-sympy-13647", Steps: 33},
+					},
+				}),
+			},
+		}
+		var mu sync.Mutex
+		counts := map[string]int{}
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range 5 {
+					tmpl, _, _, perTask := rt.resolveConfig()
+					if !perTask {
+						t.Errorf("perTask = false, want true")
+					}
+					mu.Lock()
+					counts[tmpl]++
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		for _, tmpl := range []string{"sweperf-django-11099", "sweperf-sympy-13647"} {
+			if counts[tmpl] != 10 {
+				t.Errorf("count[%s] = %d, want 10", tmpl, counts[tmpl])
+			}
 		}
 	})
 }
@@ -2053,5 +2147,174 @@ func TestNextResumeBackoff(t *testing.T) {
 		if got := nextResumeBackoff(tc.in); got != tc.want {
 			t.Errorf("nextResumeBackoff(%v) = %v, want %v", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestMultiTaskDistributionStepCountsAndPerTaskMetrics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		logs := captureLogs(t)
+		var execMu sync.Mutex
+		execByActor := map[string][]executeRequest{}
+		inner := asyncJobHandler()
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/execute" {
+				body, _ := io.ReadAll(r.Body)
+				var req executeRequest
+				_ = json.Unmarshal(body, &req)
+				actor := r.Header.Get(atenet.TargetActorHeader)
+				execMu.Lock()
+				execByActor[actor] = append(execByActor[actor], req)
+				execMu.Unlock()
+				r.Body = io.NopCloser(bytes.NewReader(body))
+			}
+			inner.ServeHTTP(w, r)
+		})
+
+		cfg, fakeCtrl := newBubbleConfig(handler)
+		cfg.Dyn = dynconfig.Static(knobs{
+			Tasks: []taskSpec{
+				{Template: "sweperf-django-11099", Steps: 4},
+				{Template: "sweperf-sympy-13647", Steps: 6},
+			},
+			NumCycles:      2,
+			PollIntervalMs: 1,
+		})
+		r := newSweperfRuntime(cfg)
+		t.Cleanup(func() { r.shutdown(context.Background()) })
+
+		before := readStats(t)
+		// Run 4 full 2-cycle sessions (2 per task in round-robin).
+		for range 8 {
+			r.iterate()
+		}
+
+		fakeCtrl.mu.Lock()
+		gotTemplates := append([]string(nil), fakeCtrl.createdTemplates...)
+		fakeCtrl.mu.Unlock()
+		wantTemplates := []string{
+			"sweperf-django-11099",
+			"sweperf-sympy-13647",
+			"sweperf-django-11099",
+			"sweperf-sympy-13647",
+		}
+		if !reflect.DeepEqual(gotTemplates, wantTemplates) {
+			t.Fatalf("created templates = %v, want %v", gotTemplates, wantTemplates)
+		}
+
+		recs := linesWith(logs(), taskRecordMsg)
+		if len(recs) != 4 {
+			t.Fatalf("got %d task records, want 4", len(recs))
+		}
+		wantSteps := map[string]float64{
+			"sweperf-django-11099": 4,
+			"sweperf-sympy-13647":  6,
+		}
+		for i, rec := range recs {
+			tmpl := rec["template"].(string)
+			if rec["steps"] != wantSteps[tmpl] {
+				t.Errorf("record %d (%s) steps = %v, want %v", i, tmpl, rec["steps"], wantSteps[tmpl])
+			}
+			actorKey := cfg.Atespace + "/" + rec["actor"].(string)
+			reqs := execByActor[actorKey]
+			if len(reqs) != 2 || reqs[0].StartStep != 1 || reqs[1].EndStep != int(wantSteps[tmpl]) {
+				t.Errorf("actor %s (%s) execute ranges = %+v, want 2 cycles covering 1..%d",
+					actorKey, tmpl, reqs, int(wantSteps[tmpl]))
+			}
+		}
+
+		// Per-task rows are recorded for each task.
+		for _, tmpl := range []string{"sweperf-django-11099", "sweperf-sympy-13647"} {
+			for _, tc := range []struct {
+				name string
+				want uint64
+			}{
+				{taskCELMetric + " " + tmpl, 2},
+				{taskWallClockMetric + " " + tmpl, 2},
+				{cycleCELMetric + " " + tmpl, 4},
+				{resumeToFirstExecMetric + " " + tmpl, 2},
+				{"Workload_Cycle_1 " + tmpl, 2},
+				{"Workload_Cycle_2 " + tmpl, 2},
+			} {
+				if got := recordedSince(t, before, tc.name, "success").count; got != tc.want {
+					t.Errorf("%s success count = %d, want %d", tc.name, got, tc.want)
+				}
+			}
+		}
+		// Bare task-dependent rows must not be incremented in multi-task mode.
+		for _, bare := range []string{taskCELMetric, taskWallClockMetric, cycleCELMetric, resumeToFirstExecMetric, "Workload_Cycle_1", "Workload_Cycle_2"} {
+			if got := recordedSince(t, before, bare, "success").count; got != 0 {
+				t.Errorf("bare %s success count = %d, want 0 in multi-task mode", bare, got)
+			}
+		}
+		// Control-plane RPC rows stay shared.
+		if got := recordedSince(t, before, "CreateActor", "success").count; got != 4 {
+			t.Errorf("CreateActor success count = %d, want 4", got)
+		}
+		if got := recordedSince(t, before, "DeleteActor", "success").count; got != 4 {
+			t.Errorf("DeleteActor success count = %d, want 4", got)
+		}
+	})
+}
+
+func TestSingleTaskInTasksListKeepsBareMetrics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg, fakeCtrl := newBubbleConfig(asyncJobHandler())
+		cfg.Dyn = dynconfig.Static(knobs{
+			Tasks:          []taskSpec{{Template: "sweperf-django-11099", Steps: 4}},
+			NumCycles:      2,
+			PollIntervalMs: 1,
+		})
+		r := newSweperfRuntime(cfg)
+		t.Cleanup(func() { r.shutdown(context.Background()) })
+
+		before := readStats(t)
+		r.iterate()
+		r.iterate()
+
+		fakeCtrl.mu.Lock()
+		gotTemplates := append([]string(nil), fakeCtrl.createdTemplates...)
+		fakeCtrl.mu.Unlock()
+		if !reflect.DeepEqual(gotTemplates, []string{"sweperf-django-11099"}) {
+			t.Fatalf("created templates = %v, want [sweperf-django-11099]", gotTemplates)
+		}
+		for _, tc := range []struct {
+			name string
+			want uint64
+		}{
+			{taskCELMetric, 1},
+			{taskWallClockMetric, 1},
+			{cycleCELMetric, 2},
+			{resumeToFirstExecMetric, 1},
+			{"Workload_Cycle_1", 1},
+			{"Workload_Cycle_2", 1},
+		} {
+			if got := recordedSince(t, before, tc.name, "success").count; got != tc.want {
+				t.Errorf("bare %s success count = %d, want %d", tc.name, got, tc.want)
+			}
+		}
+		if got := recordedSince(t, before, taskCELMetric+" sweperf-django-11099", "success").count; got != 0 {
+			t.Errorf("suffixed TaskCEL count = %d, want 0 in single-task mode", got)
+		}
+	})
+}
+
+func TestMultiTaskResumeFailureUsesPerTaskMetric(t *testing.T) {
+	cfg, _, fakeCtrl := newTestConfig(t, asyncJobHandler())
+	fakeCtrl.resumeErr = errors.New("resume failed")
+	u := &sweperfUser{
+		cfg:            cfg,
+		actorName:      "act",
+		templateName:   "sweperf-django-11099",
+		perTaskMetrics: true,
+		userClass:      sweperfUserClass,
+		chunks:         []chunk{{0, 4}},
+	}
+	before := readStats(t)
+	u.step(context.Background())
+	if got := recordedSince(t, before, resumeToFirstExecMetric+" sweperf-django-11099", "failure").count; got != 1 {
+		t.Errorf("suffixed ResumeToFirstExec failure count = %d, want 1", got)
+	}
+	if got := recordedSince(t, before, resumeToFirstExecMetric, "failure").count; got != 0 {
+		t.Errorf("bare ResumeToFirstExec failure count = %d, want 0", got)
 	}
 }

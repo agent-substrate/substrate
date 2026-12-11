@@ -33,7 +33,7 @@ def validate(test: dict[str, Any]) -> None:
     """deploy.sh checks its own arguments."""
 
 
-def install(test: dict[str, Any]) -> None:
+def install(test: dict[str, Any]) -> dict[str, Any]:
     cmd = [
         "benchmarking/workloads/deploy.sh",
         "--deploy",
@@ -72,6 +72,7 @@ def install(test: dict[str, Any]) -> None:
     cmd += isolate_workload_args(test)
     # deploy.sh itself blocks until every template's golden snapshot exists.
     run(cmd)
+    return {}
 
 
 def uninstall(test: dict[str, Any]) -> None:

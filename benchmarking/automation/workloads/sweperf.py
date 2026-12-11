@@ -21,9 +21,6 @@ don't apply. Config:
 
   tasks        required: task names or fnmatch globs; "*" selects every
                task. Each selector must match at least one task.
-  template     required: the test's --sweperf-template, such as
-               sweperf-astropy-7336. The boomer sweperf client runs only
-               that template, so its task must be among the selected tasks.
   workerWaitTimeout
                the test's workerWaitTimeout: whole seconds to wait for each
                golden snapshot (default 300).
@@ -43,15 +40,12 @@ DEFAULT_TIMEOUT_SECS = 300
 def tasks(config: dict[str, Any]) -> list[dict[str, Any]]:
     """The catalog entries config selects, in catalog order. Raises
     ValueError on a malformed config or a selector that matches nothing."""
-    unknown = set(config) - {"tasks", "template", "workerWaitTimeout"}
+    unknown = set(config) - {"tasks", "workerWaitTimeout"}
     if unknown:
         raise ValueError(f"sweperf: unknown config {sorted(unknown)}")
     timeout = config.get("workerWaitTimeout", DEFAULT_TIMEOUT_SECS)
     if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
         raise ValueError(f"sweperf: workerWaitTimeout must be a positive whole number, got {timeout!r}")
-    template = config.get("template")
-    if not isinstance(template, str):
-        raise ValueError(f"sweperf: template must be the --sweperf-template value, got {template!r}")
     selectors = config.get("tasks")
     if not (isinstance(selectors, list) and selectors and all(isinstance(s, str) for s in selectors)):
         raise ValueError(f"sweperf: tasks must be a non-empty list of names or globs, got {selectors!r}")
@@ -63,9 +57,6 @@ def tasks(config: dict[str, Any]) -> list[dict[str, Any]]:
     for t in selected:
         if not _manifest(t).is_file():
             raise ValueError(f"sweperf: {_manifest(t)} not found; run generate_sweperf_templates.py")
-    if template not in {f"sweperf-{t['name']}" for t in selected}:
-        task = template.removeprefix("sweperf-")
-        raise ValueError(f"sweperf: the --sweperf-template task {task!r} is not among the selected tasks {selectors!r}")
     return selected
 
 
@@ -73,11 +64,18 @@ def validate(config: dict[str, Any]) -> None:
     tasks(config)
 
 
-def install(config: dict[str, Any]) -> None:
+def install(config: dict[str, Any]) -> dict[str, Any]:
+    selected = tasks(config)
     actortemplates.apply(
-        [_manifest(t).read_text() for t in tasks(config)],
+        [_manifest(t).read_text() for t in selected],
         config.get("workerWaitTimeout", DEFAULT_TIMEOUT_SECS),
     )
+    return {
+        "sweperf_tasks": [
+            {"template": f"sweperf-{t['name']}", "steps": t["steps"]}
+            for t in selected
+        ]
+    }
 
 
 def uninstall(config: dict[str, Any]) -> None:

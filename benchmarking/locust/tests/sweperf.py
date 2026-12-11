@@ -26,32 +26,25 @@ sole owner of SweperfUser load.
 
 import os
 
-# --sweperf-template's default in common/sweperf_config.py.
-DEFAULT_TEMPLATE = "sweperf-astropy-7336"
+# Flags superseded by workloads.tasks in automated tests (the runner receives
+# sweperf_tasks from WORKLOAD_CONFIG instead).
+_DISALLOWED_FLAGS = ("--sweperf-template", "--sweperf-total-steps")
 
 
-def _template(test):
-    """The test's --sweperf-template, the one template boomer runs. Like
-    locust, the last one wins."""
-    flags = [str(f) for f in test.get("flags", [])]
-    template = DEFAULT_TEMPLATE
-    for i, flag in enumerate(flags):
-        if flag == "--sweperf-template":
-            if i + 1 == len(flags):
-                raise ValueError("sweperf: --sweperf-template needs a value")
-            template = flags[i + 1]
-        elif flag.startswith("--sweperf-template="):
-            template = flag.split("=", 1)[1]
-    if not template.startswith("sweperf-"):
-        raise ValueError(f"sweperf: --sweperf-template must name a sweperf-<task> template, got {template!r}")
-    return template
+def _reject_task_flags(test):
+    for raw in test.get("flags", []):
+        flag = str(raw)
+        for name in _DISALLOWED_FLAGS:
+            if flag == name or flag.startswith(name + "="):
+                raise ValueError(
+                    f"sweperf: {name} cannot be set in flags; select tasks in workloads.tasks instead"
+                )
 
 
 def workloads(test):
     """The sweperf tasks in the test's `workloads:` block, such as
-    `workloads: {tasks: [astropy-7336]}`. Without one, the task of the test's
-    --sweperf-template, which must be among the selected tasks. Golden
-    snapshots wait up to the test's workerWaitTimeout."""
+    `workloads: {tasks: [astropy-7336]}`. Without one, selects every catalog
+    task (`["*"]`). Golden snapshots wait up to the test's workerWaitTimeout."""
     block = test.get("workloads")
     if block is None:
         block = {}
@@ -60,8 +53,8 @@ def workloads(test):
     unknown = set(block) - {"tasks"}
     if unknown:
         raise ValueError(f"sweperf: the workloads block takes only tasks, got {sorted(unknown)}")
-    template = _template(test)
-    config = {"tasks": block.get("tasks", [template.removeprefix("sweperf-")]), "template": template}
+    _reject_task_flags(test)
+    config = {"tasks": block.get("tasks", ["*"])}
     if "workerWaitTimeout" in test:
         # locust.validate checked it with workers.config.
         config["workerWaitTimeout"] = int(test["workerWaitTimeout"])

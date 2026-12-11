@@ -46,9 +46,11 @@ class that consumes it.
 import argparse
 import json
 import logging
+import os
 import threading
 from collections.abc import Iterable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -95,24 +97,76 @@ def _attr(flag: str) -> str:
     return flag.lstrip("-").replace("-", "_")
 
 
-def build_config_json(argv: Iterable[str]) -> str:
+def parse_workload_config(raw: str | None) -> dict[str, Any]:
+    """Parse and validate the WORKLOAD_CONFIG JSON object.
+
+    Returns {} when raw is None or empty. Validates sweperf_tasks so malformed
+    configs fail before starting load.
+    """
+    if not raw or not raw.strip():
+        return {}
+    try:
+        obj = json.loads(raw)
+    except json.JSONDecodeError as e:
+        raise ValueError(f"WORKLOAD_CONFIG is not valid JSON: {e}") from e
+    if not isinstance(obj, dict):
+        raise ValueError("WORKLOAD_CONFIG must be a JSON object")
+    if "sweperf_tasks" in obj:
+        tasks = obj["sweperf_tasks"]
+        if not isinstance(tasks, list) or not tasks:
+            raise ValueError("WORKLOAD_CONFIG sweperf_tasks must be a non-empty list")
+        seen: set[str] = set()
+        for i, item in enumerate(tasks):
+            if not isinstance(item, dict):
+                raise ValueError(f"WORKLOAD_CONFIG sweperf_tasks[{i}] must be a JSON object")
+            tmpl = item.get("template")
+            steps = item.get("steps")
+            if not isinstance(tmpl, str) or not tmpl.strip():
+                raise ValueError(
+                    f"WORKLOAD_CONFIG sweperf_tasks[{i}].template must be a non-empty string"
+                )
+            if isinstance(steps, bool) or not isinstance(steps, int) or steps <= 0:
+                raise ValueError(
+                    f"WORKLOAD_CONFIG sweperf_tasks[{i}].steps must be a positive integer"
+                )
+            if tmpl in seen:
+                raise ValueError(f"WORKLOAD_CONFIG sweperf_tasks has duplicate template {tmpl!r}")
+            seen.add(tmpl)
+    return obj
+
+
+def build_config_json(
+    argv: Iterable[str], workload_config: dict[str, Any] | None = None
+) -> str:
     """Parse `argv` and return the JSON config payload for boomer-worker's
     --config-json flag. Unknown args are ignored; unset flags are omitted so
-    boomer falls back to its own defaults."""
+    boomer falls back to its own defaults. Any sweperf_tasks entry from
+    workload_config is included in the payload."""
     p = argparse.ArgumentParser(add_help=False)
     for flag, type_func in _FLAGS.items():
         p.add_argument(flag, type=type_func)
     parsed, _ = p.parse_known_args(argv)
-    cfg = {
+    cfg: dict[str, Any] = {
         _attr(f): getattr(parsed, _attr(f))
         for f in _FLAGS
         if getattr(parsed, _attr(f)) is not None
     }
+    if workload_config and "sweperf_tasks" in workload_config:
+        cfg["sweperf_tasks"] = workload_config["sweperf_tasks"]
     return json.dumps(cfg) if cfg else ""
 
 
-def _payload(parsed_options) -> dict[str, float | int | str | None]:
-    return {_attr(f): getattr(parsed_options, _attr(f), None) for f in _FLAGS}
+def _payload(
+    parsed_options, workload_config: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        _attr(f): getattr(parsed_options, _attr(f), None) for f in _FLAGS
+    }
+    if workload_config is None:
+        workload_config = parse_workload_config(os.environ.get("WORKLOAD_CONFIG"))
+    if "sweperf_tasks" in workload_config:
+        payload["sweperf_tasks"] = workload_config["sweperf_tasks"]
+    return payload
 
 
 def serve_config_headless(environment, port: int) -> None:
@@ -133,12 +187,14 @@ def serve_config_headless(environment, port: int) -> None:
     on the network.
     """
 
+    workload_config = parse_workload_config(os.environ.get("WORKLOAD_CONFIG"))
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802 - name comes from the library
             if self.path.split("?", 1)[0] != "/boomer-config":
                 self.send_error(404)
                 return
-            body = json.dumps(_payload(environment.parsed_options)).encode()
+            body = json.dumps(_payload(environment.parsed_options, workload_config)).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -206,8 +262,10 @@ def init_boomer_config() -> None:
                 serve_config_headless(environment, port)
             return
 
+        workload_config = parse_workload_config(os.environ.get("WORKLOAD_CONFIG"))
+
         @environment.web_ui.app.route("/boomer-config")
-        def boomer_config() -> dict[str, float | int | str | None]:
-            return _payload(environment.parsed_options)
+        def boomer_config() -> dict[str, Any]:
+            return _payload(environment.parsed_options, workload_config)
 
         logger.info("Registered /boomer-config endpoint for boomer workers")

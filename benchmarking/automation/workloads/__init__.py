@@ -17,7 +17,9 @@
 Each module implements:
 
   validate(config)   raises ValueError on a config it can't install.
-  install(config)    installs the workload and waits until it is ready.
+  install(config)    installs the workload, waits until it is ready, and
+                     returns any runner config dict (or empty dict) to pass
+                     to the test runner.
   uninstall(config)  removes what install created. Safe when nothing is
                      installed.
   sweep()            removes anything the workload could have created,
@@ -44,7 +46,7 @@ from workloads import deploy_sh, sweperf
 
 class Workload(Protocol):
     def validate(self, config: dict[str, Any]) -> None: ...
-    def install(self, config: dict[str, Any]) -> None: ...
+    def install(self, config: dict[str, Any]) -> dict[str, Any] | None: ...
     def uninstall(self, config: dict[str, Any]) -> None: ...
     def sweep(self) -> None: ...
 
@@ -67,11 +69,24 @@ def resolve(entries: Iterable[tuple[str, dict[str, Any]]]) -> list[tuple[Workloa
     return resolved
 
 
-def install_all(entries: Iterable[tuple[str, dict[str, Any]]]) -> None:
-    """Install each (name, config) pair in order. Raises ValueError on an
-    unknown name or an invalid config, before anything is installed."""
+def merge_runner_config(target: dict[str, Any], cfg: dict[str, Any] | None) -> None:
+    """Merge cfg into target, raising ValueError on conflicting keys."""
+    if not cfg:
+        return
+    overlap = set(target) & set(cfg)
+    if overlap:
+        raise ValueError(f"conflicting runner config keys {sorted(overlap)}")
+    target.update(cfg)
+
+
+def install_all(entries: Iterable[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+    """Install each (name, config) pair in order and merge their runner configs.
+    Raises ValueError on an unknown name or an invalid config before anything
+    is installed, or on conflicting runner config keys."""
+    runner_config: dict[str, Any] = {}
     for module, config in resolve(entries):
-        module.install(config)
+        merge_runner_config(runner_config, module.install(config))
+    return runner_config
 
 
 def sweep_all() -> list[str]:

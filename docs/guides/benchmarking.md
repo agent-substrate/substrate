@@ -233,24 +233,22 @@ after the test:
     users: 150
     sandboxClass: microvm
     workerWaitTimeout: 900
-    flags:
-      - "--sweperf-template"
-      - "sweperf-django-11099"
-      - "--sweperf-total-steps"
-      - "15"
     workloads:
-      tasks: [django-11099]
+      tasks: [django-11099, sympy-13647]
 ```
 
 * `workloads.tasks` lists task names or globs from the catalog, such as
   `django-*`, or `"*"` for every task. Each must match at least one task.
-* Without a `workloads` block, the test installs only the task of its
-  `--sweperf-template` (default `sweperf-astropy-7336`).
-* The client runs only the `--sweperf-template` task, so it must be among the
-  selected tasks. Other selected tasks are installed but not run.
+* Without a `workloads` block, the test selects every catalog task (`["*"]`).
+* The orchestrator passes the selected tasks and their catalog step counts to
+  the runner in `WORKLOAD_CONFIG` (`sweperf_tasks`), so `--sweperf-template`
+  and `--sweperf-total-steps` cannot be set in `flags`.
+* Boomer distributes session starts evenly across the selected tasks in
+  round-robin order, running each task with its configured step count (so
+  longer tasks hold more concurrent VUs at any moment).
 * `workerWaitTimeout` also caps the wait for each golden snapshot.
-* A bad selection, an unknown task, or a template that isn't selected fails
-  before any cluster work.
+* A bad selection, an unknown task, or disallowed `--sweperf-template` /
+  `--sweperf-total-steps` flags fail before any cluster work.
 
 #### Sweperf Reported Metrics
 
@@ -278,6 +276,12 @@ ran inside the sandbox, as reported by `replay.py`.
 * `Workload_Cycle_<n>`: Client time for cycle `n`: `POST /execute` plus `/status` polling until
   the job finishes. Polled every `--sweperf-poll-interval-ms` (default 100), so this row sits
   up to one interval above the job's actual end.
+
+When more than one task is configured via `sweperf_tasks`, task-dependent rows
+(`ResumeToFirstExec`, `CycleCEL`, `TaskCEL`, `TaskWallClock`, and
+`Workload_Cycle_<n>`) are reported per task with a space and template name
+appended (for example, `TaskCEL sweperf-django-11099`). Control-plane RPC rows
+stay shared. Single-task runs keep the bare row names.
 
 The liveness check on a new actor already has it running, so the first cycle of every task
 runs on a freshly started actor and its resume is a no-op. Its successful `ResumeActor`,
@@ -335,7 +339,8 @@ milliseconds.
 * `sweperf task record`, one per finished task: `v` (1), `user` (boomer goroutine ID, unique
   per boomer process), `actor`, `template`, `cycles` and `steps` (the cycle and trace step
   counts the task ran, resolved when it started, so a mid-run change to
-  `--sweperf-num-cycles` or `--sweperf-total-steps` applies from the next task; `cycles` is
+  `--sweperf-num-cycles` or `--sweperf-total-steps` (ignored when `sweperf_tasks` is set)
+  applies from the next task; `cycles` is
   capped at `steps`), `task_start` (when the session started) and `end`, `startup_ms`
   (`CreateActor` until the sandbox answers `/status`), `cel_ms` and `wall_ms` (as in `TaskCEL`
   and `TaskWallClock`), `think_ms` (think time between the task's cycles), `resume_max_ms`

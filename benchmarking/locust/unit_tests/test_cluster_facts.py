@@ -515,6 +515,20 @@ class ClusterFactsTest(unittest.TestCase):
             m = summarize(metal_facts, td, stats_sweperf, users=100,
                           user_counts=[50, 100, 100])["measurements"]
         self.assertEqual(m["actors_per_node"], "100.0")
+
+        # Multi-task sweperf emits per-task "TaskWallClock <template>" rows;
+        # summing them gives the same live actor density as a single bare row.
+        stats_sweperf_multi = (STATS_HEADER
+                               + "grpc,CreateActor,490,0\n"
+                               + "grpc,DeleteActor,400,0\n"
+                               + "actor,TaskWallClock sweperf-astropy-7336,250,0\n"
+                               + "actor,TaskWallClock sweperf-django-11099,150,0\n"
+                               + ",Aggregated,1290,0\n")
+        with tempfile.TemporaryDirectory() as td:
+            m_multi = summarize(metal_facts, td, stats_sweperf_multi, users=100,
+                                user_counts=[50, 100, 100])["measurements"]
+        for key in ("actors_per_node", "actors_per_vcpu", "actors_per_gb_ram", "actors_per_pod_p50"):
+            self.assertEqual(m_multi[key], m[key], key)
         self.assertEqual(m["actors_per_pod_p50"], "1.0")
 
     def test_worker_pod_snapshot(self):

@@ -189,16 +189,18 @@ def check_workloads(test: dict[str, Any]) -> None:
     """Always deploy_sh, so there is nothing to check."""
 
 
-def workloads(test: dict[str, Any]) -> None:
+def workloads(test: dict[str, Any]) -> dict[str, Any]:
     """Every nighthawk-ingress test uses deploy.sh's default workloads."""
-    install_all([("deploy_sh", test)])
+    return install_all([("deploy_sh", test)])
 
 
 def uninstall_workloads(test: dict[str, Any]) -> None:
     """The orchestrator runs deploy.sh --delete after every nighthawk-ingress test."""
 
 
-def job_subs(test: dict[str, Any]) -> dict[str, Any]:
+def job_subs(
+    test: dict[str, Any], runner_config: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Template substitutions specific to the nighthawk runner Job."""
     nh = config(test)
     return {

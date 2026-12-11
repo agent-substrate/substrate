@@ -157,8 +157,9 @@ def check_workloads(test: dict[str, Any]) -> None:
     """pre_test deploys the nighthawk-egress workloads, so there is nothing to check."""
 
 
-def workloads(test: dict[str, Any]) -> None:
+def workloads(test: dict[str, Any]) -> dict[str, Any]:
     """pre_test deploys the nighthawk-egress workloads."""
+    return {}
 
 
 def uninstall_workloads(test: dict[str, Any]) -> None:
@@ -209,7 +210,9 @@ def job_tmpl(manifests_dir: str) -> str:
     return os.path.join(manifests_dir, "nighthawk-egress-runner-job.yaml.tmpl")
 
 
-def job_subs(test: dict[str, Any]) -> dict[str, str]:
+def job_subs(
+    test: dict[str, Any], runner_config: dict[str, Any] | None = None
+) -> dict[str, str]:
     cfg = test["nighthawk-egress"]
     return {
         "ENVOY_CPU": str(ENVOY_CPU),

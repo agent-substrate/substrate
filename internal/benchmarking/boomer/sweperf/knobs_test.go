@@ -14,6 +14,7 @@
 package sweperf
 
 import (
+	"reflect"
 	"testing"
 	"time"
 
@@ -24,13 +25,17 @@ import (
 // the values it cannot run on.
 func TestKnobsCodec(t *testing.T) {
 	h := dynconfig.NewHolder(knobsCodec)
-	if got := dynconfig.Get[knobs](h); got != (knobs{}) {
+	if got := dynconfig.Get[knobs](h); !reflect.DeepEqual(got, knobs{}) {
 		t.Fatalf("fresh holder = %+v, want the zero defaults", got)
 	}
 	if _, _, err := h.Apply([]byte(`{
 		"min_wait_time": 0.1, "max_wait_time": 0.5,
 		"sweperf_template": "sweperf-astropy-7336",
 		"sweperf_total_steps": 21,
+		"sweperf_tasks": [
+			{"template": "sweperf-astropy-7336", "steps": 21},
+			{"template": "sweperf-django-11099", "steps": 15}
+		],
 		"sweperf_num_cycles": 4,
 		"sweperf_poll_interval_ms": 100,
 		"lifecycle_mode": "async",
@@ -39,30 +44,40 @@ func TestKnobsCodec(t *testing.T) {
 		t.Fatalf("Apply(valid): %v", err)
 	}
 	want := knobs{
-		WaitTime:       dynconfig.WaitTime{MinWait: dynconfig.Seconds(100 * time.Millisecond), MaxWait: dynconfig.Seconds(500 * time.Millisecond)},
-		Template:       "sweperf-astropy-7336",
-		TotalSteps:     21,
+		WaitTime:   dynconfig.WaitTime{MinWait: dynconfig.Seconds(100 * time.Millisecond), MaxWait: dynconfig.Seconds(500 * time.Millisecond)},
+		Template:   "sweperf-astropy-7336",
+		TotalSteps: 21,
+		Tasks: []taskSpec{
+			{Template: "sweperf-astropy-7336", Steps: 21},
+			{Template: "sweperf-django-11099", Steps: 15},
+		},
 		NumCycles:      4,
 		PollIntervalMs: 100,
 		Lifecycle:      dynconfig.Lifecycle{LifecycleMode: dynconfig.LifecycleModeAsync, ResumeMode: dynconfig.ResumeModeExplicit},
 	}
-	if got := dynconfig.Get[knobs](h); got != want {
+	if got := dynconfig.Get[knobs](h); !reflect.DeepEqual(got, want) {
 		t.Errorf("decoded =\n %+v, want\n %+v", got, want)
 	}
 	for name, payload := range map[string]string{
-		"negative total steps":    `{"sweperf_total_steps": -1}`,
-		"negative num cycles":     `{"sweperf_num_cycles": -1}`,
-		"negative poll interval":  `{"sweperf_poll_interval_ms": -1}`,
-		"max wait below min wait": `{"min_wait_time": 2, "max_wait_time": 1}`,
-		"lifecycle mode none":     `{"lifecycle_mode": "none"}`,
-		"unknown lifecycle mode":  `{"lifecycle_mode": "hibernate"}`,
-		"implicit resume mode":    `{"resume_mode": "implicit"}`,
+		"empty sweperf_tasks":      `{"sweperf_tasks": []}`,
+		"empty task template":      `{"sweperf_tasks": [{"template": "", "steps": 10}]}`,
+		"whitespace task template": `{"sweperf_tasks": [{"template": "  ", "steps": 10}]}`,
+		"zero task steps":          `{"sweperf_tasks": [{"template": "sweperf-a", "steps": 0}]}`,
+		"negative task steps":      `{"sweperf_tasks": [{"template": "sweperf-a", "steps": -3}]}`,
+		"duplicate task template":  `{"sweperf_tasks": [{"template": "sweperf-a", "steps": 5}, {"template": "sweperf-a", "steps": 8}]}`,
+		"negative total steps":     `{"sweperf_total_steps": -1}`,
+		"negative num cycles":      `{"sweperf_num_cycles": -1}`,
+		"negative poll interval":   `{"sweperf_poll_interval_ms": -1}`,
+		"max wait below min wait":  `{"min_wait_time": 2, "max_wait_time": 1}`,
+		"lifecycle mode none":      `{"lifecycle_mode": "none"}`,
+		"unknown lifecycle mode":   `{"lifecycle_mode": "hibernate"}`,
+		"implicit resume mode":     `{"resume_mode": "implicit"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, _, err := h.Apply([]byte(payload)); err == nil {
 				t.Errorf("Apply(%s) took the payload, want a refusal", payload)
 			}
-			if got := dynconfig.Get[knobs](h); got != want {
+			if got := dynconfig.Get[knobs](h); !reflect.DeepEqual(got, want) {
 				t.Errorf("a refused payload changed the config to %+v", got)
 			}
 		})

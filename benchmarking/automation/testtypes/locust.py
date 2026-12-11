@@ -34,6 +34,7 @@ pairs naming entries in workloads.WORKLOADS.
 """
 
 import importlib.util
+import json
 import os
 import re
 from typing import Any
@@ -41,7 +42,7 @@ from typing import Any
 import controlplane
 import workers
 from util import build_and_push
-from workloads import Workload, deploy_sh, resolve
+from workloads import Workload, deploy_sh, merge_runner_config, resolve
 
 TEST_TYPE = "locust"
 USES_SHARED_WORKLOADS = True
@@ -210,13 +211,16 @@ def _uses_deploy_sh(resolved: list[tuple[Workload, dict[str, Any]]]) -> bool:
     return any(workload is deploy_sh for workload, _ in resolved)
 
 
-def workloads(test: dict[str, Any]) -> None:
-    """Set up workers and install the workloads the test's stub asks for."""
+def workloads(test: dict[str, Any]) -> dict[str, Any]:
+    """Set up workers, install the workloads the test's stub asks for, and
+    return the merged runner config."""
     resolved = resolve(_stub_workloads(test))
     if not _uses_deploy_sh(resolved):
         workers.install(test)
+    runner_config: dict[str, Any] = {}
     for workload, config in resolved:
-        workload.install(config)
+        merge_runner_config(runner_config, workload.install(config))
+    return runner_config
 
 
 def uninstall_workloads(test: dict[str, Any]) -> None:
@@ -247,11 +251,15 @@ DEFAULT_RUNNER_CPU = "500m"
 DEFAULT_RUNNER_MEMORY = "512Mi"
 
 
-def job_subs(test: dict[str, Any]) -> dict[str, Any]:
+def job_subs(
+    test: dict[str, Any], runner_config: dict[str, Any] | None = None
+) -> dict[str, Any]:
     return {
         "TEST_FILE": test["file"],
         "DURATION": test["duration"],
         "USERS": test["users"],
         "RUNNER_CPU": test.get("runnerCpu", DEFAULT_RUNNER_CPU),
         "RUNNER_MEMORY": test.get("runnerMemory", DEFAULT_RUNNER_MEMORY),
+        # runner-job.yaml.tmpl places ${WORKLOAD_CONFIG} inside single quotes.
+        "WORKLOAD_CONFIG": json.dumps(runner_config or {}).replace("'", "''"),
     }
