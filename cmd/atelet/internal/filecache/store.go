@@ -110,6 +110,9 @@ func New(root string, opts ...Option) (*Store, error) {
 	return s, nil
 }
 
+// FetchTimeout returns the per-fetch bound configured on this store.
+func (s *Store) FetchTimeout() time.Duration { return s.fetchTimeout }
+
 func (s *Store) entriesDir() string { return filepath.Join(s.root, entriesDirName) }
 func (s *Store) tmpDir() string     { return filepath.Join(s.root, tmpDirName) }
 

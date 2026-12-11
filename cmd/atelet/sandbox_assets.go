@@ -319,7 +319,7 @@ func (s *Atelet) prefetchArchiveGroup(ctx context.Context, rawURL string, entrie
 	flightKey := rawURL + "\x00" + strings.Join(keyParts, "\x00")
 
 	ch := s.archiveFetchGroup.DoChan(flightKey, func() (any, error) {
-		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.sandboxAssetCache.FetchTimeout())
 		defer cancel()
 
 		tmpDir, err := s.sandboxAssetCache.MkdirTemp("archive-batch-")
