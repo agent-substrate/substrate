@@ -19,15 +19,11 @@ from typing import Any
 from alerts.base import AlarmBell
 
 
-class SweepControlError(Exception):
-    """Base exception raised by AlarmBell plugins that control sweep flow."""
-
-
-class StepFailure(SweepControlError):
+class StepFailure(Exception):
     """Raised by FailStep when a sweep step fails a gating condition."""
 
 
-class SweepAbort(SweepControlError):
+class SweepAbort(Exception):
     """Raised by a sweep-control AlarmBell to abort the sweep."""
 
 

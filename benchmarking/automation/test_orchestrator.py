@@ -1981,7 +1981,6 @@ class AlertingIntegrationTest(unittest.TestCase):
             )
         )
 
-
     def test_main_sweep_runs_steps_and_dispatches_non_fail_step_alerts(self):
         sweep_entry = {
             "name": "density_t",

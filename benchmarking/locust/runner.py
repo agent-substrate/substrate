@@ -260,8 +260,6 @@ def parse_args() -> argparse.Namespace:
         if (
             not raw_subdir
             or raw_subdir.startswith("/")
-            or "\\" in raw_subdir
-            or not parts
             or any(
                 seg in ("", ".", "..") or not re.fullmatch(r"[A-Za-z0-9._-]+", seg)
                 for seg in parts
@@ -375,9 +373,8 @@ def prepare_evaluations(
     evaluation_error.
 
     Their sources read the run's artifacts in artifacts_dir, under the names
-    they are stored under (or under `<dest>/staging/.../<staging_subdir>` when
-    `--staging-subdir` is set), and the runs of other tests from the same
-    invocation, stored next to uri (evaluate/rundir.py). tmp holds what is
+    they are stored under at uri (and the runs of other tests from the same
+    invocation, stored next to uri in evaluate/rundir.py). tmp holds what is
     downloaded.
     """
     evaluations = args.test_entry.get("evaluations")

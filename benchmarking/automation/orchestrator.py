@@ -33,9 +33,9 @@ contract). The flow, with the type hooks marked:
      c. Sweep leftover runner ConfigMaps, render the type's Job template
         [hooks: job_tmpl, job_subs], submit it, wait, tail logs, read
         status.json from the Job's ConfigMap, and delete the Job and ConfigMap.
-        Entries with a `sweep:` block repeat (b)-(c) across candidate user
-        counts (subject to `sweep.cleanup`) and promote the winning step's
-        artifacts with `density_step_*` and `density_limit` rows.
+        Entries with a `sweep:` block repeat deploy/run/teardown across
+        candidate user counts (subject to `sweep.cleanup`) and promote the
+        winning step's artifacts with `density_step_*` and `density_limit` rows.
      d. Uninstall the test's workloads [hook: uninstall_workloads], then
         tear substrate + workloads down again [hook:
         teardown_workloads] so tests don't pollute each other, dispatch

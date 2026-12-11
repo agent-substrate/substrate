@@ -93,7 +93,7 @@ class PrometheusObserverTest(unittest.TestCase):
                             },
                             {
                                 "name": "cpu_throttled",
-                                "promql": 'throttled[${RUN_DURATION_S}s]',
+                                "promql": 'rate(throttled[${RUN_DURATION_S}s])',
                             },
                             {"name": "multi_ops", "promql": "multi"},
                             {"name": "empty_q", "promql": "empty_metric"},
@@ -121,7 +121,7 @@ class PrometheusObserverTest(unittest.TestCase):
                 ),
             )
             # RUN_DURATION_S comes from server_summary.json (1180 - 900 = 280), not post-lag wall clock.
-            self.assertEqual(seen_queries[1][1], "throttled[280s]")
+            self.assertEqual(seen_queries[1][1], "rate(throttled[280s])")
 
             out_file = artifacts / "prometheus" / "runner_prom.json"
             data = json.loads(out_file.read_text(encoding="utf-8"))

@@ -495,7 +495,6 @@ def run_sweep(
     run_context: str | None,
     alarm_bells: Mapping[str, type[AlarmBell]] | None = None,
     clock: Callable[[], float] = time.time,
-    promoter: Callable[..., str] = promote_results,
 ) -> tuple[str, dict[str, Any] | None, str | None]:
     """Run an adaptive doubling + binary search sweep over `users`.
 
@@ -633,7 +632,7 @@ def run_sweep(
         if deployed and deployed_test is not None:
             final_teardown_err = _safe_teardown(teardown, deployed_test)
 
-    max_users = winner.users if winner is not None else 0
+    max_users = winner.users if (abort_reason is None and winner is not None) else 0
     summary_rows = build_summary_rows(
         test_name=str(test["name"]),
         tag=tag,
@@ -665,7 +664,7 @@ def run_sweep(
 
     promote_err: str | None = None
     try:
-        promoted_prefix = promoter(
+        promoted_prefix = promote_results(
             dest=dest,
             test_name=str(test["name"]),
             run_ts=run_ts,

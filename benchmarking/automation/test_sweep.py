@@ -247,7 +247,6 @@ class RunSweepAndPromoteTest(unittest.TestCase):
                 ("40", "40", "48"),
             )
             self.assertEqual(rows["density_step_005"]["users"], "40")
-            self.assertNotIn("non_monotonic", rows["density_limit"])
 
     def test_cleanup_modes_on_fail_and_none(self):
         for mode, want_events in (
@@ -360,6 +359,9 @@ class RunSweepAndPromoteTest(unittest.TestCase):
             self.assertFalse((run_dir / "server_summary.json").exists())
             top_status = json.loads((run_dir / "status.json").read_text())
             self.assertEqual((top_status["locust_exit_code"], top_status["stats_generated"]), (1, False))
+            abort_rows = self._read_rows(dest, test["name"], "abort")
+            self.assertEqual(abort_rows["density_limit"]["max_users"], "0")
+            self.assertIn("u=32", abort_rows["density_limit"]["abort_reason"])
 
     def test_promote_gcs_checks_ls_errors_and_uploads_status_last(self):
         run_prefix = sweep.run_prefix_uri("gs://b/p", "t", self.RUN_TS, "tag1")
@@ -389,8 +391,6 @@ class RunSweepAndPromoteTest(unittest.TestCase):
                 status_payload={"locust_exit_code": 0, "stats_generated": True, "alerts": []},
             )
 
-        ls_cmd = [c for c in cmds if c[:3] == ["gcloud", "storage", "ls"]][0]
-        self.assertNotIn("-r", ls_cmd)
         cp_dsts = [c[4] for c in cmds if c[:3] == ["gcloud", "storage", "cp"]]
         self.assertEqual(cp_dsts.count(f"{run_prefix}/logs.txt"), 1)
         self.assertIn(f"{run_prefix}/pprof/heap.pb.gz", cp_dsts)

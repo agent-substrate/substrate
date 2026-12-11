@@ -304,18 +304,22 @@ when the test has a matching alert, and logs a warning otherwise:
 
 A `type: locust` entry in `tests.yaml` may add a `sweep:` block (`stepDuration`,
 plus optional `start`, `resolution`, and `cleanup`) to search for the highest
-passing user count up to `users` within the entry's `duration` budget. Each
-step runs as a normal runner Job with `--staging-subdir uNNNN` (uploading under
+passing user count up to `users` within the entry's `duration` budget. Each step
+runs as a normal runner Job with `--staging-subdir uNNNN`, uploading under
 `<dest>/staging/<name>/run_date=.../run_ts=.../run_tag=<tag>/uNNNN` so per-step
-files stay outside `<dest>/runs/`), extending
-`-t` by `ceil(users / spawn_rate)` (defaulting `spawn_rate` to `1`). `cleanup` controls between-step teardown: `full` (default) reinstalls
-Substrate and workloads around every step; `on_fail` deploys once and only
-reinstalls after a failed step; `none` deploys once and skips between-step
-teardown (all modes still tear down at the end of the sweep). Step pass/fail comes from
-evaluations firing sweep-control AlarmBell plugins (`fail_step` raises
-`StepFailure` to bisect down; custom bells may raise `SweepAbort`); a job
-crash, missing `status.json`, `evaluation_error`, or `invalid` gating condition
-aborts the sweep. On completion, the orchestrator copies the highest passing
-step's artifacts up to the canonical run path, appends `density_step_NNN` and
-`density_limit` rows to `stats.jsonl`, writes `status.json` last, and
-dispatches any non-sweep-control alerts from the promoted step.
+files stay outside `<dest>/runs/`. The orchestrator extends `-t` by
+`ceil(users / spawn_rate)`, defaulting `spawn_rate` to `1`.
+
+`cleanup` controls between-step teardown. `full` (default) reinstalls Substrate
+and workloads around every step. `on_fail` deploys once and reinstalls only
+after a failed step. `none` deploys once and skips between-step teardown. All
+modes tear down at the end of the sweep.
+
+Step pass/fail comes from evaluations firing sweep-control AlarmBell plugins.
+`fail_step` raises `StepFailure` to bisect down, and custom bells may raise
+`SweepAbort`. A job crash, missing `status.json`, `evaluation_error`, or
+`invalid` gating condition aborts the sweep. On completion, the orchestrator
+copies the highest passing step's artifacts to `<dest>/runs/`, appends
+`density_step_NNN` and `density_limit` rows to `stats.jsonl`, writes
+`status.json` last, and dispatches any non-sweep-control alerts from the
+promoted step.
