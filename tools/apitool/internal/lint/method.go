@@ -78,6 +78,9 @@ func forEachStandardMethod(check func(method) []Finding, verbs ...model.Verb) fu
 				}
 				v, parent, ok := model.ParseStandardMethod(rpc.Name, r.Message)
 				if !ok {
+					if isQualifiedList(rpc.Name, r.Message) {
+						continue // checked as a custom method
+					}
 					return nil, fmt.Errorf("%s: a method named with %s is a standard method - %s, or name it with a custom verb", subjectOf(rpc), prefix, wantStandardName(prefix, r.Message))
 				}
 				if !slices.Contains(verbs, v) {
