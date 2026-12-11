@@ -762,6 +762,100 @@ gcloud storage cat "$RUN/stats.jsonl" | grep '"metric": "ladder_step_'
 on each `Uploaded ... -> gs://...` line. All runs of one orchestrator invocation
 share its `run_ts`.
 
+### Storage Benchmark
+
+The Storage benchmark measures lifecycle latency, stepped actor density, and
+scripted coding workloads on actors backed by external CSI volumes. Deploy it
+with `--user-class storage` (`tests/storage.py`) and pair it with
+`shapes/storage_shape.py`, which holds one user and ends the run once
+`StorageRunDone` is recorded or `--run-time` expires.
+
+Each boomer process runs one benchmark and deletes its actors on completion or
+shutdown. Select one of three modes with `--storage-mode`:
+
+* `lifecycle`: runs `--storage-repeat` cycles. Each cycle creates
+  `--storage-actors` actors, runs a first resume, suspends them, resumes them
+  again, and deletes them, pausing `--storage-settle` seconds between phases.
+* `density`: starts at `--storage-density-start` actors and adds
+  `--storage-density-step` actors per step up to `--storage-density-max`,
+  creating and resuming each batch. It stops when a step fails or reaches the
+  maximum, records the highest completed actor count, and deletes all actors.
+* `script`: runs `--storage-actors` actors (at most
+  `--storage-create-concurrency` at once) through a `.steps` script via the
+  guest `ProcessService`, then deletes each actor.
+
+#### Storage Configuration Knobs
+
+| Flag | Default | Description |
+|---|---|---|
+| `--storage-mode` | `lifecycle` | Mode to run: `lifecycle`, `density`, or `script`. |
+| `--storage-template` | `glutton-storage` | `ActorTemplate` name. |
+| `--storage-template-atespace` | `benchmark-workloads` | Atespace of the `ActorTemplate`. |
+| `--storage-actors` | `1` | Actors per cycle in `lifecycle` mode, or total actors in `script` mode (bounded by `--storage-create-concurrency`). |
+| `--storage-repeat` | `30` | Number of cycles in `lifecycle` mode. |
+| `--storage-create-concurrency` | `20` | Concurrent calls in create, resume, and suspend phases, and concurrent actors in `script` mode (`0` runs all at once). |
+| `--storage-delete-concurrency` | `0` | Concurrent `DeleteActor` calls (`0` runs all at once). |
+| `--storage-settle` | `15.0` | Seconds to pause between phases, excluded from call times. |
+| `--storage-call-timeout` | `900.0` | Per-call timeout in seconds for `ateapi` RPCs. |
+| `--storage-max-conflict-retries` | `20` | Retries on `Aborted` concurrent update or lease conflicts. |
+| `--storage-retry-contention` | `false` | Retry `ResumeActor` on CSI volume pool concurrency contention (`true`/`false`). |
+| `--storage-retry-no-room` | `false` | Retry `ResumeActor` on `ResourceExhausted` when no worker has room (`true`/`false`). |
+| `--storage-density-start` | `40` | Actors in the first `density` step. |
+| `--storage-density-step` | `20` | Actors added in each later `density` step. |
+| `--storage-density-max` | `200` | Maximum actors in `density` mode. |
+| `--storage-preview` | `true` | Send the `Ate-Preview-Allowed` header on `ateapi` calls (`true`/`false`). |
+| `--storage-script` | `""` | Built-in script name (`build` or `gitrepos`) or inline steps for `script` mode. |
+| `--storage-script-file` | `""` | Path on the boomer worker to a `.steps` file (overrides `--storage-script`). |
+| `--storage-idle` | `60.0` | Seconds an actor stays suspended during each `cycle` in `script` mode. |
+| `--storage-env` | `""` | Comma-separated `KEY=VALUE` environment variables for `script` mode commands. |
+| `--storage-allow-http` | `""` | Comma-separated `HOST:PORT` destinations added to each actor's `EgressPolicy` in `script` mode. |
+| `--lifecycle-mode` | per mode | `SuspendActor` durability mode (`sync` or `async`; `none` is rejected). Defaults to `async` in `lifecycle` and `density` modes, and `sync` in `script` mode. |
+
+`--resume-mode=implicit` is rejected because `storage` resumes actors with
+`ResumeActor`.
+
+#### Storage Script Format
+
+A `.steps` script is a line-oriented text file. Blank lines and `#` comments
+are ignored, and each active line uses one of two forms:
+
+* `run <name> <command>`: executes `<command>` inside the actor with `sh -c`
+  and records its duration under `script:<name>`. The names `create`,
+  `egress-policy`, `first-resume`, `suspend`, `resume`, and `delete` are
+  reserved.
+* `cycle`: suspends the actor, waits `--storage-idle` seconds, and resumes it.
+
+Two built-in scripts are embedded in `boomer-worker` and selected with
+`--storage-script`:
+
+* `build`: clones Linux, builds it, edits and commits 10 files, and runs an
+  incremental build across suspend/idle/resume cycles. Requires `MIRROR` and
+  `JOBS` in `--storage-env`.
+* `gitrepos`: clones a repository, checks out an older ref, edits and commits
+  10 files, and runs cold and warm `git status` and `git grep` across cycles.
+  Requires `MIRROR`, `REPO`, `OLD_REF`, and `SRC_GLOB` in `--storage-env`.
+
+#### Storage Reported Metrics
+
+* `grpc:CreateActor`: `CreateActor` RPC latency.
+* `grpc:CreateActorEgressPolicy`: `CreateActorEgressPolicy` RPC latency in
+  `script` mode when `--storage-allow-http` is set.
+* `grpc:ResumeActorFirstResume`: first `ResumeActor` latency after actor
+  creation (includes external volume provisioning and initial mount).
+* `grpc:SuspendActorAsync` / `grpc:SuspendActor`: `SuspendActor` latency for
+  `async` and `sync` durability modes.
+* `grpc:ResumeActor`: subsequent `ResumeActor` latency after a suspend.
+* `grpc:DeleteActor`: `DeleteActor` latency (`NotFound` responses are excluded).
+* `actor:CrashCount`: actors that entered `ACTOR_STATE_CRASHED` during resume.
+* `script:<step>`: elapsed duration of each `run <step>` command in `script`
+  mode (using guest `StartedAt`/`FinishedAt` timestamps when present).
+* `summary:DensityStep`: elapsed time of each completed `density` step.
+* `summary:StorageDensityMaxActors`: single summary row emitted at the end of a
+  `density` run; `Average Content Size` in Locust's `stats.csv` holds the
+  highest actor count reached.
+* `summary:StorageRunDone`: overall run duration and status; `StorageShape`
+  waits for this row to finish the test.
+
 ### Isolate Mode
 
 A real cold resume is limited by the node's restore capacity, which hides the

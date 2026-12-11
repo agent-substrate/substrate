@@ -14,10 +14,14 @@
 
 """Unit tests for common/boomer_config.py."""
 
+import argparse
+import importlib.util
 import json
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -84,6 +88,62 @@ class TestBoomerConfig(unittest.TestCase):
         parsed = json.loads(raw)
         self.assertEqual(parsed["target_rps"], 200.0)
         self.assertEqual(parsed["burst_size"], 50)
+
+    def test_build_config_json_storage(self):
+        raw = boomer_config.build_config_json([
+            "--storage-mode",
+            "density",
+            "--storage-density-start",
+            "20",
+            "--storage-density-step",
+            "10",
+            "--storage-density-max",
+            "100",
+            "--storage-retry-contention",
+            "true",
+        ])
+        parsed = json.loads(raw)
+        self.assertEqual(parsed["storage_mode"], "density")
+        self.assertEqual(parsed["storage_density_start"], 20)
+        self.assertEqual(parsed["storage_density_step"], 10)
+        self.assertEqual(parsed["storage_density_max"], 100)
+        self.assertEqual(parsed["storage_retry_contention"], "true")
+
+    def test_payload_default_lifecycle_mode_is_none(self):
+        try:
+            from common import lifecycle_mode
+        except ModuleNotFoundError:
+            fake_events = SimpleNamespace(
+                init_command_line_parser=SimpleNamespace(add_listener=lambda fn: fn)
+            )
+            fake_locust = SimpleNamespace(events=fake_events)
+            fake_argparser = SimpleNamespace(
+                LocustArgumentParser=argparse.ArgumentParser
+            )
+            with mock.patch.dict(
+                sys.modules,
+                {
+                    "locust": fake_locust,
+                    "locust.argument_parser": fake_argparser,
+                },
+            ):
+                spec = importlib.util.spec_from_file_location(
+                    "lifecycle_mode_test",
+                    Path(__file__).resolve().parent.parent
+                    / "common"
+                    / "lifecycle_mode.py",
+                )
+                lifecycle_mode = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(lifecycle_mode)
+
+        parser = argparse.ArgumentParser()
+        lifecycle_mode.add_lifecycle_mode_arguments(parser)
+        parsed = parser.parse_args([])
+        self.assertIsNone(boomer_config._payload(parsed)["lifecycle_mode"])
+        parsed_sync = parser.parse_args(["--lifecycle-mode", "sync"])
+        self.assertEqual(
+            boomer_config._payload(parsed_sync)["lifecycle_mode"], "sync"
+        )
 
 
 if __name__ == "__main__":

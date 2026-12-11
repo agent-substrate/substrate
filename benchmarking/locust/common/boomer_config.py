@@ -88,6 +88,27 @@ _FLAGS = {
     "--actor-deadline": float,
     "--target-rps": float,
     "--burst-size": int,
+    "--storage-mode": str,
+    "--storage-template": str,
+    "--storage-template-atespace": str,
+    "--storage-actors": int,
+    "--storage-repeat": int,
+    "--storage-create-concurrency": int,
+    "--storage-delete-concurrency": int,
+    "--storage-settle": float,
+    "--storage-call-timeout": float,
+    "--storage-max-conflict-retries": int,
+    "--storage-retry-contention": str,
+    "--storage-retry-no-room": str,
+    "--storage-density-start": int,
+    "--storage-density-step": int,
+    "--storage-density-max": int,
+    "--storage-preview": str,
+    "--storage-script": str,
+    "--storage-script-file": str,
+    "--storage-idle": float,
+    "--storage-env": str,
+    "--storage-allow-http": str,
 }
 
 
@@ -172,6 +193,7 @@ def init_boomer_config() -> None:
     from common.rate_config import add_rate_arguments
     from common.resume_mode import add_resume_mode_arguments
     from common.spawn_config import add_spawn_arguments
+    from common.storage_config import add_storage_arguments
     from common.sweperf_config import add_sweperf_arguments
     from common.trace import init_tracing
     from common.wait_time import init_wait_time
