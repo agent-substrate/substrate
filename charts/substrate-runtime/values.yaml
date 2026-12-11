@@ -193,6 +193,10 @@ atelet:
   # either one still needs the bin directory.
   imageCredentialProviderConfigYAML: ""
   imageCredentialProviderBinDir: ""
+  # Host files that the provider reads, such as /etc/kubernetes/azure.json for
+  # the ACR provider on AKS. Each file is mounted read-only at the same path in
+  # the atelet container. Needs a provider config.
+  imageCredentialProviderHostFiles: []
   # Restricts atelet to matching nodes. Every node that runs WorkerPool pods
   # needs an atelet, so cover each pool's nodeSelector here.
   nodeSelector: {}
