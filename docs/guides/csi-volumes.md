@@ -100,7 +100,7 @@ volumes:
 ```
 
 * `name`: Unique DNS-label-compliant volume name.
-* `external.template.capacityBytes`: The requested volume size in bytes (e.g. `1073741824` for 1Gi).
+* `external.template.capacityBytes`: Optional. The requested volume size in bytes (e.g. `1073741824` for 1Gi). When omitted, the driver may choose the size, which may be a default or an error.
 * `external.template.externalVolumeClass`: Reference (`{name: <class>}`) to an `ExternalVolumeClass` registered in the Substrate control plane.
 
 #### `containers[].volumeMounts[]`
