@@ -754,3 +754,345 @@ func TestCache_Relist_ResetsTimerAfterDisconnectResync(t *testing.T) {
 		}
 	})
 }
+
+func makeIndexedWorker(namespace, pod string, version int64, node string, lbls map[string]string) *ateapi.Worker {
+	w := makeWorker(namespace, pod, version)
+	w.NodeName = node
+	w.Labels = lbls
+	return w
+}
+
+func collectMatching(c *workercache.Cache, nodes []string, lbls [][2]string) ([]*ateapi.Worker, error) {
+	var out []*ateapi.Worker
+	err := c.ForEachMatching(nodes, lbls, func(w *ateapi.Worker) bool {
+		out = append(out, w)
+		return true
+	})
+	return out, err
+}
+
+func TestCache_SecondaryIndices_NotReadyBeforeStart(t *testing.T) {
+	c := workercache.New(newFakeStore(), time.Hour)
+	if err := c.ForEachMatching([]string{"node-a"}, [][2]string{{"pool", "p0"}}, func(*ateapi.Worker) bool { return true }); err == nil {
+		t.Fatal("expected error from ForEachMatching before Start, got nil")
+	}
+	if err := c.ForEachMatching(nil, [][2]string{{"pool", "p0"}, {"pool", "p1"}}, func(*ateapi.Worker) bool { return true }); err == nil {
+		t.Fatal("expected error from ForEachMatching with conflicting labels before Start, got nil")
+	}
+}
+
+func TestCache_SecondaryIndices_Lifecycle(t *testing.T) {
+	w1 := makeIndexedWorker("ns", "pod1", 1, "node-a", map[string]string{"pool": "p0", "domain": "d0", "empty": ""})
+	w2 := makeIndexedWorker("ns", "pod2", 1, "node-b", map[string]string{"pool": "p0", "domain": "d1"})
+	fs := newFakeStore(w1, w2)
+	c := workercache.New(fs, time.Hour)
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	assertSlice := func(t *testing.T, label string, got, want []*ateapi.Worker) {
+		t.Helper()
+		if diff := cmp.Diff(want, got, protocmp.Transform(), workerSortOpt); diff != "" {
+			t.Errorf("%s mismatch (-want +got):\n%s", label, diff)
+		}
+	}
+
+	// Initial sync populates node and label indices (including empty label values).
+	got, err := collectMatching(c, []string{"node-a"}, nil)
+	if err != nil {
+		t.Fatalf("ForEachMatching(node-a): %v", err)
+	}
+	assertSlice(t, "node-a", got, []*ateapi.Worker{w1})
+
+	got, err = collectMatching(c, nil, [][2]string{{"pool", "p0"}})
+	if err != nil {
+		t.Fatalf("ForEachMatching(pool=p0): %v", err)
+	}
+	assertSlice(t, "pool=p0", got, []*ateapi.Worker{w1, w2})
+
+	got, err = collectMatching(c, nil, [][2]string{{"empty", ""}})
+	if err != nil {
+		t.Fatalf("ForEachMatching(empty=''): %v", err)
+	}
+	assertSlice(t, "empty=''", got, []*ateapi.Worker{w1})
+
+	// Created event adds to node and label indices.
+	w3 := makeIndexedWorker("ns", "pod3", 1, "node-a", map[string]string{"pool": "p1", "domain": "d0"})
+	fs.send(store.WorkerEvent{Type: store.WorkerEventCreated, Worker: w3})
+	eventually(t, func() bool {
+		ws, err := collectMatching(c, []string{"node-a"}, nil)
+		return err == nil && len(ws) == 2
+	}, 2*time.Second)
+	got, _ = collectMatching(c, nil, [][2]string{{"pool", "p1"}})
+	assertSlice(t, "after create pool=p1", got, []*ateapi.Worker{w3})
+
+	// Updated event moves node, mutates/removes/adds labels.
+	w1Updated := makeIndexedWorker("ns", "pod1", 2, "node-c", map[string]string{"pool": "p2", "domain": "d0", "extra": "yes"})
+	fs.send(store.WorkerEvent{Type: store.WorkerEventUpdated, Worker: w1Updated})
+	eventually(t, func() bool {
+		ws, err := collectMatching(c, []string{"node-c"}, nil)
+		return err == nil && len(ws) == 1
+	}, 2*time.Second)
+	got, _ = collectMatching(c, []string{"node-a"}, nil)
+	assertSlice(t, "after move node-a", got, []*ateapi.Worker{w3})
+	got, _ = collectMatching(c, nil, [][2]string{{"pool", "p0"}})
+	assertSlice(t, "after relabel pool=p0", got, []*ateapi.Worker{w2})
+	got, _ = collectMatching(c, nil, [][2]string{{"pool", "p2"}})
+	assertSlice(t, "after relabel pool=p2", got, []*ateapi.Worker{w1Updated})
+	got, _ = collectMatching(c, nil, [][2]string{{"empty", ""}})
+	assertSlice(t, "after label removal empty=''", got, nil)
+
+	// Stale update must not mutate indices.
+	w1Stale := makeIndexedWorker("ns", "pod1", 1, "node-stale", map[string]string{"pool": "stale"})
+	fs.send(store.WorkerEvent{Type: store.WorkerEventUpdated, Worker: w1Stale})
+	// Name-only delete event removes worker from its indexed node and labels.
+	fs.send(store.WorkerEvent{
+		Type:   store.WorkerEventDeleted,
+		Worker: &ateapi.Worker{Metadata: &ateapi.ResourceMetadata{Name: workerName("ns", "pod3")}},
+	})
+	eventually(t, func() bool {
+		ws, err := collectMatching(c, []string{"node-a"}, nil)
+		return err == nil && len(ws) == 0
+	}, 2*time.Second)
+	got, _ = collectMatching(c, []string{"node-stale"}, nil)
+	assertSlice(t, "stale update ignored node-stale", got, nil)
+	got, _ = collectMatching(c, nil, [][2]string{{"pool", "p1"}})
+	assertSlice(t, "after delete pool=p1", got, nil)
+
+	// Forget removes worker from all secondary indices immediately.
+	c.Forget(workerName("ns", "pod1"))
+	got, _ = collectMatching(c, []string{"node-c"}, nil)
+	assertSlice(t, "after Forget node-c", got, nil)
+	got, _ = collectMatching(c, nil, [][2]string{{"pool", "p2"}})
+	assertSlice(t, "after Forget pool=p2", got, nil)
+}
+
+func TestCache_SecondaryIndices_RelistRebuildsIndices(t *testing.T) {
+	w1 := makeIndexedWorker("ns", "pod1", 1, "node-a", map[string]string{"pool": "p0"})
+	fs := newFakeStore(w1)
+	c := workercache.New(fs, 20*time.Millisecond)
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	w2 := makeIndexedWorker("ns", "pod2", 1, "node-relist", map[string]string{"pool": "relisted"})
+	fs.setWorkers(w2)
+	eventually(t, func() bool {
+		ws, err := collectMatching(c, []string{"node-relist"}, nil)
+		return err == nil && len(ws) == 1
+	}, 2*time.Second)
+
+	got, _ := collectMatching(c, []string{"node-a"}, nil)
+	if len(got) != 0 {
+		t.Errorf("after relist stale node-a still has %d workers, want 0", len(got))
+	}
+	got, _ = collectMatching(c, nil, [][2]string{{"pool", "p0"}})
+	if len(got) != 0 {
+		t.Errorf("after relist stale label pool=p0 still has %d workers, want 0", len(got))
+	}
+	got, _ = collectMatching(c, nil, [][2]string{{"pool", "relisted"}})
+	if diff := cmp.Diff([]*ateapi.Worker{w2}, got, protocmp.Transform(), workerSortOpt); diff != "" {
+		t.Errorf("after relist new label mismatch (-want +got):\n%s", diff)
+	}
+}
+
+func TestCache_ForEachMatching_PicksNarrowestAndFastEmpty(t *testing.T) {
+	// 10 workers share pool=p0; 2 share domain=d0; 1 is on node-rare.
+	var workers []*ateapi.Worker
+	for i := range 10 {
+		node := "node-common"
+		lbls := map[string]string{"pool": "p0", "domain": "d-other"}
+		if i < 2 {
+			lbls["domain"] = "d0"
+		}
+		if i == 0 {
+			node = "node-rare"
+		}
+		workers = append(workers, makeIndexedWorker("ns", string(rune('a'+i)), 1, node, lbls))
+	}
+	c := workercache.New(newFakeStore(workers...), time.Hour)
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// Single node (1) beats pool=p0 (10) and domain=d0 (2).
+	got, err := collectMatching(c, []string{"node-rare"}, [][2]string{{"pool", "p0"}, {"domain", "d0"}})
+	if err != nil {
+		t.Fatalf("ForEachMatching(node-rare): %v", err)
+	}
+	if len(got) != 1 || got[0].GetWorkerPod() != "a" {
+		t.Fatalf("ForEachMatching(node-rare) returned %d workers, want 1 (pod a)", len(got))
+	}
+
+	// Narrow label domain=d0 (2) beats pool=p0 (10) and multi-node common+rare (10).
+	got, err = collectMatching(c, []string{"node-common", "node-rare"}, [][2]string{{"pool", "p0"}, {"domain", "d0"}})
+	if err != nil {
+		t.Fatalf("ForEachMatching(narrow label): %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("ForEachMatching(narrow label) returned %d workers, want 2 from domain=d0 bucket", len(got))
+	}
+
+	// Duplicate node names do not duplicate returned workers.
+	got, err = collectMatching(c, []string{"node-rare", "node-rare"}, nil)
+	if err != nil {
+		t.Fatalf("ForEachMatching(dup nodes): %v", err)
+	}
+	if len(got) != 1 {
+		t.Fatalf("ForEachMatching(dup nodes) returned %d workers, want 1", len(got))
+	}
+
+	// Missing required node/label or conflicting label values visit zero workers.
+	for name, tc := range map[string]struct {
+		nodes  []string
+		labels [][2]string
+	}{
+		"missing node":       {nodes: []string{"node-missing"}, labels: [][2]string{{"pool", "p0"}}},
+		"missing label":      {nodes: []string{"node-rare"}, labels: [][2]string{{"pool", "p0"}, {"domain", "missing"}}},
+		"conflicting labels": {nodes: []string{"node-rare"}, labels: [][2]string{{"domain", "d0"}, {"domain", "d-other"}}},
+	} {
+		got, err := collectMatching(c, tc.nodes, tc.labels)
+		if err != nil {
+			t.Fatalf("%s: unexpected error: %v", name, err)
+		}
+		if len(got) != 0 {
+			t.Fatalf("%s: got %d workers, want 0", name, len(got))
+		}
+	}
+
+	// Empty node name in requiredNodes does not drop matching label buckets.
+	got, err = collectMatching(c, []string{""}, [][2]string{{"domain", "d0"}})
+	if err != nil {
+		t.Fatalf("ForEachMatching(empty node): %v", err)
+	}
+	if len(got) != 2 {
+		t.Fatalf("ForEachMatching(empty node) returned %d workers, want 2", len(got))
+	}
+}
+
+func TestCache_SecondaryIndices_ConcurrentReadWrite(t *testing.T) {
+	w1 := makeIndexedWorker("ns", "pod1", 1, "node-a", map[string]string{"pool": "p0"})
+	fs := newFakeStore(w1)
+	c := workercache.New(fs, time.Hour)
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					for _, q := range []struct {
+						nodes  []string
+						labels [][2]string
+					}{
+						{nodes: []string{"node-a"}},
+						{nodes: []string{"node-a", "node-b"}},
+						{labels: [][2]string{{"pool", "p0"}}},
+						{nodes: []string{"node-a"}, labels: [][2]string{{"pool", "p0"}}},
+					} {
+						err := c.ForEachMatching(q.nodes, q.labels, func(w *ateapi.Worker) bool {
+							if w == nil {
+								t.Errorf("ForEachMatching yielded nil worker")
+							}
+							return true
+						})
+						if err != nil {
+							t.Errorf("ForEachMatching unexpected error: %v", err)
+						}
+					}
+				}
+			}
+		}()
+	}
+	for v := int64(2); v <= 200; v++ {
+		node := "node-a"
+		if v%2 == 0 {
+			node = "node-b"
+		}
+		fs.send(store.WorkerEvent{
+			Type:   store.WorkerEventUpdated,
+			Worker: makeIndexedWorker("ns", "pod1", v, node, map[string]string{"pool": "p0", "rev": string(rune('a' + v%5))}),
+		})
+	}
+	eventually(t, func() bool {
+		w, err := c.Worker(workerName("ns", "pod1"))
+		return err == nil && w.GetMetadata().GetVersion() == 200
+	}, 2*time.Second)
+	close(stop)
+	wg.Wait()
+}
+
+func TestCache_ForEach_EarlyStopAndLiveStatusUpdates(t *testing.T) {
+	w1 := makeIndexedWorker("ns", "pod1", 1, "node-a", map[string]string{"pool": "p0", "domain": "d0"})
+	w2 := makeIndexedWorker("ns", "pod2", 1, "node-a", map[string]string{"pool": "p0", "domain": "d0"})
+	w3 := makeIndexedWorker("ns", "pod3", 1, "node-b", map[string]string{"pool": "p0", "domain": "d1"})
+	fs := newFakeStore(w1, w2, w3)
+	c := workercache.New(fs, time.Hour)
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+
+	// Early stop terminates iteration after the first worker across single-bucket and multi-node paths.
+	for name, tc := range map[string]struct {
+		nodes  []string
+		labels [][2]string
+	}{
+		"single node": {nodes: []string{"node-a"}},
+		"label":       {labels: [][2]string{{"pool", "p0"}}},
+		"multi node":  {nodes: []string{"node-a", "node-b"}},
+	} {
+		visited := 0
+		if err := c.ForEachMatching(tc.nodes, tc.labels, func(*ateapi.Worker) bool {
+			visited++
+			return false
+		}); err != nil {
+			t.Fatalf("%s: ForEachMatching: %v", name, err)
+		}
+		if visited != 1 {
+			t.Fatalf("%s: ForEachMatching early stop visited %d workers, want 1", name, visited)
+		}
+	}
+
+	// Warm all bucket snapshots, then apply a status-only update and verify
+	// visitors immediately observe the updated status.
+	_ = c.ForEachMatching([]string{"node-a"}, [][2]string{{"pool", "p0"}}, func(*ateapi.Worker) bool { return true })
+	_ = c.ForEachMatching([]string{"node-a", "node-b"}, nil, func(*ateapi.Worker) bool { return true })
+	_ = c.ForEachMatching(nil, [][2]string{{"pool", "p0"}}, func(*ateapi.Worker) bool { return true })
+
+	w1Updated := makeIndexedWorker("ns", "pod1", 2, "node-a", map[string]string{"pool": "p0", "domain": "d0"})
+	w1Updated.Status.Allocated = &ateapi.WorkerResources{Actors: 7}
+	fs.send(store.WorkerEvent{Type: store.WorkerEventUpdated, Worker: w1Updated})
+
+	eventually(t, func() bool {
+		var got int32
+		err := c.ForEachMatching(nil, [][2]string{{"pool", "p0"}}, func(w *ateapi.Worker) bool {
+			if w.GetWorkerPod() == "pod1" {
+				got = w.GetStatus().GetAllocated().GetActors()
+				return false
+			}
+			return true
+		})
+		return err == nil && got == 7
+	}, 2*time.Second)
+
+	var seenInMatching int32
+	if err := c.ForEachMatching([]string{"node-a"}, [][2]string{{"pool", "p0"}}, func(w *ateapi.Worker) bool {
+		if w.GetWorkerPod() == "pod1" {
+			seenInMatching = w.GetStatus().GetAllocated().GetActors()
+		}
+		return true
+	}); err != nil {
+		t.Fatalf("ForEachMatching: %v", err)
+	}
+	if seenInMatching != 7 {
+		t.Fatalf("ForEachMatching observed actors=%d, want 7", seenInMatching)
+	}
+}
