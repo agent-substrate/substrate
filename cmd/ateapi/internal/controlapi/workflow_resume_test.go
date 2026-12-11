@@ -352,7 +352,7 @@ func TestAssignWorkerAttempt_BindNotFound(t *testing.T) {
 			st := &bindErrorStore{Interface: persistence, err: tc.bindErr}
 			w := &ActorWorkflow{gates: testGates, store: st, workerCache: wc, scheduler: scheduling.New(wc)}
 
-			_, _, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, &ateapi.ActorTemplate{}, store.Precondition{})
+			_, _, _, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, &ateapi.ActorTemplate{}, store.Precondition{})
 			if tc.wantErr != nil {
 				if !errors.Is(err, tc.wantErr) {
 					t.Fatalf("assignWorkerAttempt error = %v, want %v", err, tc.wantErr)
@@ -423,7 +423,7 @@ func TestAssignWorkerAttempt_SkipsWorkerAssignedInOtherAtespace(t *testing.T) {
 		Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "shared", Uid: "actor-uid"},
 	}
 	tmpl := &ateapi.ActorTemplate{}
-	_, _, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "shared"}, actor, tmpl, store.Precondition{})
+	_, _, _, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "shared"}, actor, tmpl, store.Precondition{})
 	if apierror.Code(err) != codes.ResourceExhausted {
 		t.Fatalf("assignWorkerAttempt() error = %v, want ResourceExhausted (no worker has room)", err)
 	}
@@ -562,7 +562,7 @@ func TestAssignWorkerAttempt_RetryAfterConflictPicksFreshWorker(t *testing.T) {
 
 	w := &ActorWorkflow{gates: testGates, store: persistence, workerCache: wc, scheduler: scheduling.New(wc)}
 	tmpl := &ateapi.ActorTemplate{}
-	_, worker, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, store.Precondition{})
+	_, worker, _, err := w.assignWorkerAttempt(ctx, resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, store.Precondition{})
 	if err != nil {
 		t.Fatalf("assignWorkerAttempt() on retry = %v, want nil (must re-pick a free worker)", err)
 	}
@@ -791,7 +791,7 @@ func TestAssignWorkerAttempt_ConflictRefreshesActor(t *testing.T) {
 				precondition.Version = actor.GetMetadata().GetVersion()
 			}
 			actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
-			refreshed, _, err := w.assignWorkerAttempt(ctx, actorRef, actor, tmpl, precondition)
+			refreshed, _, _, err := w.assignWorkerAttempt(ctx, actorRef, actor, tmpl, precondition)
 
 			if tc.wantRetry {
 				if !errors.Is(err, store.ErrVersionConflict) {
@@ -2735,12 +2735,10 @@ func TestEnsureWorkerAssigned_ContextEndsInsideAttemptRecordsOne(t *testing.T) {
 }
 
 // TestEnsureWorkerAssigned_CapacityOutcome checks the record of an attempt
-// that finds no room. An actor larger than every worker records error. A pinned
-// actor records nothing, because detachFromFullNode records it.
+// that finds no room. An actor larger than every worker records error.
 func TestEnsureWorkerAssigned_CapacityOutcome(t *testing.T) {
 	tests := []struct {
 		name         string
-		assignedNode string
 		schedErr     error
 		wantCode     codes.Code
 		wantOutcomes []string
@@ -2757,20 +2755,6 @@ func TestEnsureWorkerAssigned_CapacityOutcome(t *testing.T) {
 			wantCode:     codes.FailedPrecondition,
 			wantOutcomes: []string{ateattr.SchedulerOutcomeError + "/" + codes.FailedPrecondition.String()},
 		},
-		{
-			name:         "pinned, full workers on the node",
-			assignedNode: "node-1",
-			schedErr:     scheduling.ErrNoCapacity,
-			wantCode:     codes.ResourceExhausted,
-			// No outcomes for pinned actors
-		},
-		{
-			name:         "pinned, larger than every worker on the node",
-			assignedNode: "node-1",
-			schedErr:     scheduling.ErrDoesNotFit,
-			wantCode:     codes.ResourceExhausted,
-			// No outcomes for pinned actors
-		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -2779,7 +2763,6 @@ func TestEnsureWorkerAssigned_CapacityOutcome(t *testing.T) {
 				err:     tt.schedErr,
 			}
 			w, actor, reader := newContendedWorkflow(t, sched)
-			actor.Status.AssignedNode = tt.assignedNode
 
 			_, _, err := w.ensureWorkerAssigned(context.Background(), resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, &ateapi.ActorTemplate{}, store.Precondition{})
 			if got := apierror.Code(err); got != tt.wantCode {
@@ -2825,11 +2808,10 @@ func workerSandboxClasses(def *ateapi.ActorSandboxRuntime, restorable ...*ateapi
 	return []*ateapi.WorkerSandboxClass{class}
 }
 
-// seedRuntimeWorker stores an ACTIVE gvisor worker on node with room for one
+// newRuntimeWorker returns an ACTIVE gvisor worker on node with room for one
 // actor, reporting def as its default runtime and restorable beyond it.
-func seedRuntimeWorker(t *testing.T, ctx context.Context, st store.Interface, pod, node string, def *ateapi.ActorSandboxRuntime, restorable ...*ateapi.ActorSandboxRuntime) *ateapi.Worker {
-	t.Helper()
-	worker, err := st.CreateWorker(ctx, &ateapi.Worker{
+func newRuntimeWorker(pod, node string, def *ateapi.ActorSandboxRuntime, restorable ...*ateapi.ActorSandboxRuntime) *ateapi.Worker {
+	return &ateapi.Worker{
 		Metadata:        &ateapi.ResourceMetadata{Name: testWorkerUID(pod)},
 		WorkerNamespace: "worker-ns",
 		WorkerPool:      "pool",
@@ -2842,7 +2824,13 @@ func seedRuntimeWorker(t *testing.T, ctx context.Context, st store.Interface, po
 			Capacity:        &ateapi.WorkerResources{Actors: 1},
 			SandboxClasses:  workerSandboxClasses(def, restorable...),
 		},
-	})
+	}
+}
+
+// seedRuntimeWorker stores the worker newRuntimeWorker returns.
+func seedRuntimeWorker(t *testing.T, ctx context.Context, st store.Interface, pod, node string, def *ateapi.ActorSandboxRuntime, restorable ...*ateapi.ActorSandboxRuntime) *ateapi.Worker {
+	t.Helper()
+	worker, err := st.CreateWorker(ctx, newRuntimeWorker(pod, node, def, restorable...))
 	if err != nil {
 		t.Fatalf("CreateWorker(%s): %v", pod, err)
 	}
@@ -2959,7 +2947,7 @@ func TestAssignWorkerAttempt_PrefersRuntimeMatchingWorkerAndFallsBack(t *testing
 		seedRuntimeWorker(t, ctx, st, "amd-pod", "node-amd", amd64RT)
 		actor := seedActorWithSnapshot(t, ctx, st, suspended, "", durableMemorySnapshot(t, amd64RT))
 
-		stored, worker, err := newSchedulingWorkflow(t, ctx, st).assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
+		stored, worker, _, err := newSchedulingWorkflow(t, ctx, st).assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
 		if err != nil {
 			t.Fatalf("assignWorkerAttempt: %v", err)
 		}
@@ -2975,7 +2963,7 @@ func TestAssignWorkerAttempt_PrefersRuntimeMatchingWorkerAndFallsBack(t *testing
 		seedRuntimeWorker(t, ctx, st, "amd-pod", "node-amd", newDefaultRT, oldRestorableRT)
 		actor := seedActorWithSnapshot(t, ctx, st, suspended, "", durableMemorySnapshot(t, oldRestorableRT))
 
-		stored, _, err := newSchedulingWorkflow(t, ctx, st).assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
+		stored, _, _, err := newSchedulingWorkflow(t, ctx, st).assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
 		if err != nil {
 			t.Fatalf("assignWorkerAttempt: %v", err)
 		}
@@ -2990,7 +2978,7 @@ func TestAssignWorkerAttempt_PrefersRuntimeMatchingWorkerAndFallsBack(t *testing
 		seedRuntimeWorker(t, ctx, st, "arm-pod", "node-arm", arm64RT)
 		actor := seedActorWithSnapshot(t, ctx, st, suspended, "", durableMemorySnapshot(t, amd64RT))
 
-		stored, worker, err := newSchedulingWorkflow(t, ctx, st).assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
+		stored, worker, _, err := newSchedulingWorkflow(t, ctx, st).assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
 		if err != nil {
 			t.Fatalf("assignWorkerAttempt: %v", err)
 		}
@@ -3018,41 +3006,11 @@ func TestAssignWorkerAttempt_PrefersRuntimeMatchingWorkerAndFallsBack(t *testing
 				snap.Fidelity = fidelity
 				actor := seedActorWithSnapshot(t, ctx, st, suspended, "", snap)
 
-				_, _, err := newSchedulingWorkflow(t, ctx, st).assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
+				_, _, _, err := newSchedulingWorkflow(t, ctx, st).assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
 				if apierror.Code(err) != codes.ResourceExhausted {
 					t.Fatalf("assignWorkerAttempt with only a microvm worker = %v, want ResourceExhausted", err)
 				}
 			})
-		}
-	})
-
-	t.Run("does not relax runtime constraint for local pause snapshot", func(t *testing.T) {
-		ctx := context.Background()
-		st := newTestPersistence(t)
-		seedRuntimeWorker(t, ctx, st, "node1-incompatible", "node-1", arm64RT)
-		// A suspended actor with a local snapshot on node-1.
-		local := newPausedSnapshot(t, 1, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, "", "local-1", "node-1")
-		local.SandboxRuntime = amd64RT
-		actor := seedActorWithSnapshot(t, ctx, st, suspended, "node-1", local)
-
-		_, _, err := newSchedulingWorkflow(t, ctx, st).assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
-		if got := apierror.Code(err); got != codes.ResourceExhausted {
-			t.Fatalf("apierror.Code(err) = %v, want %v (err: %v)", got, codes.ResourceExhausted, err)
-		}
-		// Nothing was written: the actor waits for its node, still SUSPENDED,
-		// unassigned, and holding no claim anything would have to release.
-		after, err := st.GetActor(ctx, actorRef)
-		if err != nil {
-			t.Fatalf("GetActor: %v", err)
-		}
-		if got := after.GetStatus().GetState(); got != suspended {
-			t.Errorf("state = %v, want SUSPENDED", got)
-		}
-		if got := after.GetStatus().GetWorkerAssignment(); got != nil {
-			t.Errorf("WorkerAssignment = %v, want none", got)
-		}
-		if worker := storetest.WorkerHostingActor(t, ctx, st, actor.GetMetadata().GetUid()); worker != "" {
-			t.Errorf("worker %q holds the actor, want none", worker)
 		}
 	})
 
@@ -3065,7 +3023,7 @@ func TestAssignWorkerAttempt_PrefersRuntimeMatchingWorkerAndFallsBack(t *testing
 		actor := seedActorWithSnapshot(t, ctx, st, suspended, "", durableMemorySnapshot(t, oldRestorableRT))
 
 		w := &ActorWorkflow{gates: testGates, store: st, scheduler: &relaxingTestScheduler{t: t, Scheduler: scheduling.New(nil), relaxedWorker: worker}}
-		stored, _, err := w.assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
+		stored, _, _, err := w.assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
 		if err != nil {
 			t.Fatalf("assignWorkerAttempt: %v", err)
 		}
@@ -3085,7 +3043,7 @@ func TestAssignWorkerAttempt_PrefersRuntimeMatchingWorkerAndFallsBack(t *testing
 		actor := seedActorWithSnapshot(t, ctx, st, suspended, "", durableMemorySnapshot(t, oldRestorableRT))
 
 		w := &ActorWorkflow{gates: testGates, store: st, scheduler: &relaxingTestScheduler{t: t, Scheduler: scheduling.New(nil), relaxedWorker: stale}}
-		if _, _, err := w.assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{}); !errors.Is(err, errWorkerFilledUp) {
+		if _, _, _, err := w.assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{}); !errors.Is(err, errWorkerFilledUp) {
 			t.Fatalf("assignWorkerAttempt error = %v, want errWorkerFilledUp", err)
 		}
 		after, err := st.GetActor(ctx, actorRef)
@@ -3115,7 +3073,7 @@ func TestAssignWorkerAttempt_PrefersRuntimeMatchingWorkerAndFallsBack(t *testing
 		actor := seedActorWithSnapshot(t, ctx, st, suspended, "", durableMemorySnapshot(t, oldRestorableRT))
 
 		w := &ActorWorkflow{gates: testGates, store: st, scheduler: &relaxingTestScheduler{t: t, Scheduler: scheduling.New(nil), relaxedWorker: stale}}
-		stored, bound, err := w.assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
+		stored, bound, _, err := w.assignWorkerAttempt(ctx, actorRef, actor, &ateapi.ActorTemplate{}, store.Precondition{})
 		if err != nil {
 			t.Fatalf("assignWorkerAttempt: %v", err)
 		}
@@ -3517,7 +3475,7 @@ func TestResume_ChecksMountedVolumesBeforeAttach(t *testing.T) {
 			// u is declared but not mounted; o is not declared at all.
 			tmpl := volumeTemplate([]string{"a", "u", "b"}, "a", "b")
 
-			assigned, worker, err := w.assignWorkerAttempt(ctx, actorRef, actor, tmpl, store.Precondition{})
+			assigned, worker, _, err := w.assignWorkerAttempt(ctx, actorRef, actor, tmpl, store.Precondition{})
 			if err != nil {
 				t.Fatalf("assignWorkerAttempt: %v", err)
 			}
@@ -3608,25 +3566,28 @@ func TestCanRelaxRuntime(t *testing.T) {
 			want:      true,
 		},
 		{
-			name:      "local checkpoint stays pinned",
+			name:      "pinned local checkpoint may fall back off its node",
 			state:     suspended,
 			node:      "node-1",
 			snapshots: []*ateapi.Snapshot{local(1)},
 			required:  rt,
+			want:      true,
 		},
 		{
-			name:      "local checkpoint stays pinned beside a durable snapshot",
+			name:      "pinned local checkpoint beside a durable snapshot may fall back off its node",
 			state:     suspended,
 			node:      "node-1",
 			snapshots: []*ateapi.Snapshot{durable(1), local(2)},
 			required:  rt,
+			want:      true,
 		},
 		{
-			name:      "uploaded checkpoint detaches before relaxing a pinned actor",
+			name:      "pinned uploaded checkpoint may fall back off its node",
 			state:     suspended,
 			node:      "node-1",
 			snapshots: []*ateapi.Snapshot{localDurable(2, completed)},
 			required:  rt,
+			want:      true,
 		},
 		{
 			name:      "unbound uploaded checkpoint may fall back",
@@ -3665,11 +3626,12 @@ func TestCanRelaxRuntime(t *testing.T) {
 			required:  rt,
 		},
 		{
-			name:      "pinned actor detaches before relaxing a newer durable snapshot",
+			name:      "pinned actor may fall back off its node to a newer durable snapshot",
 			state:     suspended,
 			node:      "node-1",
 			snapshots: []*ateapi.Snapshot{local(1), durable(2)},
 			required:  rt,
+			want:      true,
 		},
 		{
 			name:      "pending checkpoint released from its deleted node may fall back",
@@ -3786,7 +3748,7 @@ func TestAssignWorkerAttempt_WorkerWithoutNodeRejectsVolumes(t *testing.T) {
 			w := newVolumeAssignWorkflow(persistence, wc, plugin)
 			tmpl := volumeTemplate([]string{"vol"}, tt.mounted...)
 
-			_, _, err := w.assignWorkerAttempt(ctx, actorRef, actor, tmpl, store.Precondition{})
+			_, _, _, err := w.assignWorkerAttempt(ctx, actorRef, actor, tmpl, store.Precondition{})
 			stored, gerr := persistence.GetActor(ctx, actorRef)
 			if gerr != nil {
 				t.Fatalf("GetActor: %v", gerr)
@@ -3824,13 +3786,13 @@ func TestAssignWorkerAttempt_RefusesChangedOverhead(t *testing.T) {
 	w.store.(*contentionStore).workers[locked.GetMetadata().GetName()] = locked
 
 	tmpl := &ateapi.ActorTemplate{Resources: &ateapi.ResourceRequirements{Limits: &ateapi.Resources{MemoryBytes: 256 << 20}}}
-	_, _, err := w.assignWorkerAttempt(context.Background(), resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, store.Precondition{})
+	_, _, _, err := w.assignWorkerAttempt(context.Background(), resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, store.Precondition{})
 	if !errors.Is(err, errWorkerFilledUp) {
 		t.Fatalf("assignWorkerAttempt() = %v, want %v", err, errWorkerFilledUp)
 	}
 
 	w.store.(*contentionStore).workers[locked.GetMetadata().GetName()] = cached
-	if _, _, err := w.assignWorkerAttempt(context.Background(), resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, store.Precondition{}); err != nil {
+	if _, _, _, err := w.assignWorkerAttempt(context.Background(), resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, tmpl, store.Precondition{}); err != nil {
 		t.Fatalf("assignWorkerAttempt() with an unchanged overhead = %v", err)
 	}
 	wantBooking := &ateapi.Resources{MemoryBytes: 256<<20 + 4<<20}
@@ -3961,7 +3923,7 @@ func TestAssignWorkerAttempt_RequiredCapabilities(t *testing.T) {
 				instruments: instruments,
 			}
 
-			_, assigned, err := wf.assignWorkerAttempt(ctx, actorRef, actor, tmpl, store.Precondition{})
+			_, assigned, _, err := wf.assignWorkerAttempt(ctx, actorRef, actor, tmpl, store.Precondition{})
 			_, outcomes := assignmentObservations(t, reader)
 			if !slices.Equal(outcomes, []string{tt.wantOutcome}) {
 				t.Errorf("outcomes = %v, want [%s]", outcomes, tt.wantOutcome)
@@ -4004,7 +3966,7 @@ func TestAssignWorkerAttempt_RequiredCapabilities(t *testing.T) {
 		st.actor = actor
 		wf := &ActorWorkflow{gates: testGates, store: st, scheduler: realSched}
 
-		_, _, err := wf.assignWorkerAttempt(context.Background(), resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, &ateapi.ActorTemplate{}, store.Precondition{})
+		_, _, _, err := wf.assignWorkerAttempt(context.Background(), resources.ActorRef{Atespace: "team-a", Name: "id1"}, actor, &ateapi.ActorTemplate{}, store.Precondition{})
 		if !errors.Is(err, errWorkerFilledUp) {
 			t.Fatalf("assignWorkerAttempt() = %v, want %v", err, errWorkerFilledUp)
 		}

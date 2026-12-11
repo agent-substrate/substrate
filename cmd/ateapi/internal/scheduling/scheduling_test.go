@@ -90,13 +90,82 @@ func TestSchedule(t *testing.T) {
 			wantPod: "w-2",
 		},
 		{
-			name: "node restriction is a hard constraint",
+			name: "preferred node wins over a less loaded worker elsewhere",
 			fleet: fleet{
-				worker("w-a", "gvisor", "node-a", tierTwo),
-				worker("w-b", "gvisor", "node-b", tierTwo),
+				worker("w-a", "gvisor", "node-a", tierTwo, withMaxActors(4)),
+				worker("w-b", "gvisor", "node-b", tierTwo, withMaxActors(4), assigned("demo", "other")),
 			},
-			constraints: Constraints{RequiredNodes: []string{"node-b"}},
+			constraints: Constraints{PreferredNode: "node-b"},
 			wantPod:     "w-b",
+		},
+		{
+			name: "full preferred node falls back to another node at MinFidelity",
+			fleet: fleet{
+				worker("w-pref", "gvisor", "node-a", tierTwo, withRuntimes(sandboxRuntime("gvisor", "amd64", "old")), assigned("demo", "other")),
+				worker("w-other", "gvisor", "node-b", tierTwo, withRuntimes(sandboxRuntime("gvisor", "amd64", "new"))),
+			},
+			constraints: Constraints{
+				SandboxClass:    "gvisor",
+				SnapshotRuntime: hardware.NewRequirement(sandboxRuntime("gvisor", "amd64", "old")),
+				MinFidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+				PreferredNode:   "node-a",
+			},
+			wantPod:      "w-other",
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+		},
+		{
+			name: "full preferred node falls back to a ROOTFS worker on the same node",
+			fleet: fleet{
+				worker("w-memory", "gvisor", "node-a", tierTwo, withRuntimes(sandboxRuntime("gvisor", "amd64", "old")), assigned("demo", "other")),
+				worker("w-rootfs", "gvisor", "node-a", tierTwo, withRuntimes(sandboxRuntime("gvisor", "amd64", "new"))),
+			},
+			constraints: Constraints{
+				SandboxClass:    "gvisor",
+				SnapshotRuntime: hardware.NewRequirement(sandboxRuntime("gvisor", "amd64", "old")),
+				MinFidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+				PreferredNode:   "node-a",
+			},
+			wantPod:      "w-rootfs",
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+		},
+		{
+			name: "preferred node with only ROOTFS falls back to MEMORY on another node",
+			fleet: fleet{
+				worker("w-pref-rootfs", "gvisor", "node-a", tierTwo, withRuntimes(sandboxRuntime("gvisor", "amd64", "new"))),
+				worker("w-other-memory", "gvisor", "node-b", tierTwo, withRuntimes(sandboxRuntime("gvisor", "amd64", "old"))),
+			},
+			constraints: Constraints{
+				SandboxClass:    "gvisor",
+				SnapshotRuntime: hardware.NewRequirement(sandboxRuntime("gvisor", "amd64", "old")),
+				MinFidelity:     ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS,
+				PreferredNode:   "node-a",
+			},
+			wantPod:      "w-other-memory",
+			wantFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+		},
+		{
+			name: "actor larger than preferred node fits a full worker elsewhere yields ErrNoCapacity",
+			fleet: fleet{
+				worker("w-small", "gvisor", "node-a", tierTwo, withCapacity(1000, 1<<30)),
+				worker("w-full", "gvisor", "node-b", tierTwo, withMaxActors(2), withCapacity(4000, 4<<30),
+					assignedFor("demo", "other", resources.CPUMemory(3000, 0))),
+			},
+			constraints: Constraints{
+				PreferredNode: "node-a",
+				Limits:        resources.CPUMemory(2000, 0),
+			},
+		},
+		{
+			name: "actor larger than every worker across nodes yields ErrDoesNotFit",
+			fleet: fleet{
+				worker("w-small-a", "gvisor", "node-a", tierTwo, withCapacity(1000, 1<<30)),
+				worker("w-small-b", "gvisor", "node-b", tierTwo, withCapacity(1000, 1<<30)),
+			},
+			constraints: Constraints{
+				PreferredNode: "node-a",
+				Limits:        resources.CPUMemory(2000, 0),
+			},
+			wantDoesNotFit: true,
 		},
 		{
 			name: "nil selectors match everything",
@@ -707,7 +776,7 @@ func TestApplies(t *testing.T) {
 		{
 			name:   "satisfies all constraints",
 			worker: worker("w", "gvisor", "node-a", map[string]string{"tier": "1", "workload": "a"}),
-			constraints: Constraints{TemplateSelector: tierSel, RequiredNodes: []string{"node-a"},
+			constraints: Constraints{TemplateSelector: tierSel,
 				ActorSelector: workloadSel},
 			want: true,
 		},
@@ -762,10 +831,10 @@ func TestApplies(t *testing.T) {
 			want:        false,
 		},
 		{
-			name:        "node restriction excludes",
+			name:        "preferred node does not exclude another node",
 			worker:      worker("w", "gvisor", "node-b", nil),
-			constraints: Constraints{RequiredNodes: []string{"node-a"}},
-			want:        false,
+			constraints: Constraints{PreferredNode: "node-a"},
+			want:        true,
 		},
 		{
 			name:   "AND of template and actor selectors match",
