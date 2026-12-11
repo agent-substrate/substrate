@@ -24,6 +24,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -50,10 +51,15 @@ import (
 	"go.ate.dev/substrate/internal/serverboot/pprofserver"
 	"go.ate.dev/substrate/internal/version"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	authorizationv1 "k8s.io/api/authorization/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/kubernetes"
+	authenticationv1client "k8s.io/client-go/kubernetes/typed/authentication/v1"
+	authorizationv1client "k8s.io/client-go/kubernetes/typed/authorization/v1"
 	"k8s.io/client-go/rest"
 )
 
@@ -272,9 +278,17 @@ func main() {
 	}
 	persistence.SetPolicyManager(policyManager)
 
-	clientset, err := newKubeClient()
+	kubeConfig, err := rest.InClusterConfig()
+	if err != nil {
+		serverboot.Fatal(ctx, "Failed to get in-cluster Kubernetes config", err)
+	}
+	clientset, err := newKubeClient(kubeConfig)
 	if err != nil {
 		serverboot.Fatal(ctx, "Failed to create Kubernetes client", err)
+	}
+	authCfg.TokenReviewer, err = newTokenReviewer(ctx, kubeConfig, authCfg.JWTProviders, otel.Meter("ateapi"), clientset.AuthorizationV1().SelfSubjectAccessReviews())
+	if err != nil {
+		serverboot.Fatal(ctx, "Failed to create TokenReviewer", err)
 	}
 
 	serverCreds, err := buildServerCreds(ctx)
@@ -536,17 +550,63 @@ func connectPostgresWithRetries(ctx context.Context) (*atepg.Persistence, error)
 	return nil, fmt.Errorf("connect to PostgreSQL after %d attempts: %w", postgresConnectTries, connectErr)
 }
 
-// newKubeClient builds the standard Kubernetes clientset from in-cluster config.
-func newKubeClient() (*kubernetes.Clientset, error) {
-	config, err := rest.InClusterConfig()
-	if err != nil {
-		return nil, fmt.Errorf("get cluster config: %w", err)
-	}
+// newKubeClient builds the standard Kubernetes clientset from config.
+func newKubeClient(config *rest.Config) (*kubernetes.Clientset, error) {
 	clientset, err := kubernetes.NewForConfig(config)
 	if err != nil {
 		return nil, fmt.Errorf("create clientset: %w", err)
 	}
 	return clientset, nil
+}
+
+// newTokenReviewer returns a TokenReviewer for the issuer of ate-api-server's
+// own ServiceAccount token, which the API server in config minted. When a
+// provider trusts that issuer, it checks with ssar that ate-api-server can
+// create TokenReviews.
+func newTokenReviewer(ctx context.Context, config *rest.Config, providers []apiauthn.JWTProvider, meter metric.Meter, ssar authorizationv1client.SelfSubjectAccessReviewInterface) (*apiauthn.TokenReviewer, error) {
+	issuer, err := apiauthn.TokenFileIssuer(config.BearerTokenFile)
+	if err != nil {
+		return nil, fmt.Errorf("read the cluster's ServiceAccount issuer: %w", err)
+	}
+	// TokenReviewer limits reviews per namespace. client-go's limiter would
+	// queue every namespace's reviews together.
+	config = rest.CopyConfig(config)
+	config.QPS = -1
+	client, err := authenticationv1client.NewForConfig(config)
+	if err != nil {
+		return nil, fmt.Errorf("create authentication client: %w", err)
+	}
+	if slices.ContainsFunc(providers, func(p apiauthn.JWTProvider) bool { return p.Issuer == issuer }) {
+		slog.InfoContext(ctx, "Checking the cluster's ServiceAccount tokens with TokenReview", slog.String("issuer", issuer))
+		checkTokenReviewAccess(ctx, ssar)
+	} else {
+		slog.WarnContext(ctx, "No JWT provider has the cluster's issuer, so its ServiceAccount tokens are rejected as from an untrusted issuer", slog.String("issuer", issuer))
+	}
+	return apiauthn.NewTokenReviewer(client.TokenReviews(), issuer, meter)
+}
+
+// tokenReviewRule is the ClusterRole rule ate-api-server needs to review the
+// cluster's ServiceAccount tokens.
+const tokenReviewRule = "apiGroups [authentication.k8s.io], resources [tokenreviews], verbs [create]"
+
+// checkTokenReviewAccess logs an Error when ate-api-server can't create
+// TokenReviews. Startup continues, since mTLS clients don't need them. The
+// check can delay startup by up to tokenReviewAccessTimeout.
+func checkTokenReviewAccess(ctx context.Context, ssar authorizationv1client.SelfSubjectAccessReviewInterface) {
+	const tokenReviewAccessTimeout = 10 * time.Second
+	reviewCtx, cancel := context.WithTimeout(ctx, tokenReviewAccessTimeout)
+	defer cancel()
+	res, err := ssar.Create(reviewCtx, &authorizationv1.SelfSubjectAccessReview{
+		Spec: authorizationv1.SelfSubjectAccessReviewSpec{
+			ResourceAttributes: &authorizationv1.ResourceAttributes{Group: "authentication.k8s.io", Resource: "tokenreviews", Verb: "create"},
+		},
+	}, metav1.CreateOptions{})
+	switch {
+	case err != nil:
+		slog.ErrorContext(ctx, "Cannot check whether ate-api-server can create TokenReviews. If it can't, the cluster's ServiceAccount tokens fail with Unavailable. ate-api-server's ClusterRole needs the rule "+tokenReviewRule, slog.Any("err", err))
+	case !res.Status.Allowed:
+		slog.ErrorContext(ctx, "ate-api-server cannot create TokenReviews, so the cluster's ServiceAccount tokens fail with Unavailable. Add the rule "+tokenReviewRule+" to ate-api-server's ClusterRole", slog.String("reason", res.Status.Reason), slog.String("evaluationError", res.Status.EvaluationError))
+	}
 }
 
 // buildServerCreds composes gRPC TransportCredentials over the server bundle
@@ -609,14 +669,11 @@ func buildJWTProviders(ctx context.Context, cfg *apiconfig.AuthenticationConfig)
 		}
 		verifier := oidcjwt.NewVerifier(providerCfg.Issuer, providerCfg.Audiences, oidcjwt.HTTPKeySource(providerCfg.Issuer, httpClient))
 		serverCfg.JWTProviders = append(serverCfg.JWTProviders, apiauthn.JWTProvider{
-			Name:   providerCfg.Name,
-			Issuer: providerCfg.Issuer,
-			Verify: func(ctx context.Context, bearer string) (string, error) {
-				claims, err := verifier.Verify(ctx, bearer, time.Now())
-				if err != nil {
-					return "", err
-				}
-				return claims.Subject, nil
+			Name:      providerCfg.Name,
+			Issuer:    providerCfg.Issuer,
+			Audiences: providerCfg.Audiences,
+			Verify: func(ctx context.Context, bearer string) (*oidcjwt.Claims, error) {
+				return verifier.Verify(ctx, bearer, time.Now())
 			},
 		})
 		slog.InfoContext(ctx, "Configured JWT provider", slog.String("name", providerCfg.Name), slog.String("issuer", providerCfg.Issuer))

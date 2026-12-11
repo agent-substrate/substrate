@@ -700,6 +700,59 @@ groups:
                 Thus the actor sees the same error as for a name that does not
                 exist.
 
+  - id: registry.ate.tokenreview
+    type: attribute_group
+    brief: >
+      The labels of the TokenReviews that ateapi sends for the ServiceAccount
+      tokens of its own cluster. The labels do not name a namespace or a
+      subject.
+    attributes:
+      - id: ate.tokenreview.result
+        stability: development
+        brief: The result of one TokenReview.
+        type:
+          members:
+            - id: accepted
+              stability: development
+              value: accepted
+              brief: Kubernetes authenticated the token as the ServiceAccount that the token names.
+            - id: rejected
+              stability: development
+              value: rejected
+              brief: Kubernetes did not authenticate the token, or it returned a different user.
+            - id: error
+              stability: development
+              value: error
+              brief: The call to Kubernetes failed or timed out. The token fails with Unavailable.
+            - id: rate_limited
+              stability: development
+              value: rate_limited
+              brief: >
+                The namespace of the token is over its review rate limit.
+                ateapi did not send the review, and the token fails with
+                Unavailable.
+            - id: in_flight_full
+              stability: development
+              value: in_flight_full
+              brief: >
+                Too many reviews are in flight. ateapi did not send the review,
+                and the token fails with Unavailable.
+      - id: ate.tokenreview.cache.result
+        stability: development
+        brief: The result of one lookup in the TokenReview result cache.
+        type:
+          members:
+            - id: hit
+              stability: development
+              value: hit
+              brief: ateapi reuses a recent review of the same token.
+            - id: miss
+              stability: development
+              value: miss
+              brief: >
+                No recent review. The lookup starts a review or waits for one
+                of the same token that is in flight.
+
   - id: registry.ate.stats
     type: attribute_group
     brief: The labels of the resource measurements of the actors.
@@ -1329,6 +1382,69 @@ groups:
           no separate counter for the failures: the records with this key are
           the failures.
         examples: ["ResourceExhausted", "NotFound"]
+
+  - id: metric.ateapi.tokenreview.requests
+    type: metric
+    metric_name: ateapi.tokenreview.requests
+    instrument: counter
+    unit: "{request}"
+    stability: development
+    brief: The number of TokenReviews for the ServiceAccount tokens of the cluster, by result.
+    note: >
+      ateapi counts one review for each token that is not in its cache. Calls
+      that wait for the same review count it one time. The rate_limited and
+      in_flight_full results did not reach Kubernetes.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [traffic, errors, saturation]
+        code_anchor: cmd/ateapi/internal/apiauthn/metrics.go
+        cuj: ServiceAccount tokens fail with Unavailable. Does Kubernetes fail, or does ateapi limit the reviews?
+    attributes:
+      - ref: ate.tokenreview.result
+        requirement_level: required
+
+  - id: metric.ateapi.tokenreview.duration
+    type: metric
+    metric_name: ateapi.tokenreview.duration
+    instrument: histogram
+    unit: s
+    stability: development
+    brief: The time of one TokenReview call to the Kubernetes API server.
+    note: >
+      Only the calls that reach Kubernetes are recorded. Thus the result is
+      accepted, rejected or error. A call times out after 5 seconds.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [latency]
+        code_anchor: cmd/ateapi/internal/apiauthn/metrics.go
+        buckets: [0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5]
+        cuj: Are calls with a ServiceAccount token slow because TokenReview is slow?
+    attributes:
+      - ref: ate.tokenreview.result
+        requirement_level: required
+
+  - id: metric.ateapi.tokenreview.cache.requests
+    type: metric
+    metric_name: ateapi.tokenreview.cache.requests
+    instrument: counter
+    unit: "{request}"
+    stability: development
+    brief: The number of lookups in the TokenReview result cache of ateapi, by hit or miss.
+    note: >
+      Tokens without a ServiceAccount subject are rejected before the lookup
+      and are not counted. A lookup that waits for a review in flight counts
+      as a miss.
+    annotations:
+      substrate:
+        emitted_by: [ateapi]
+        golden_signals: [traffic]
+        code_anchor: cmd/ateapi/internal/apiauthn/metrics.go
+        cuj: How many calls with a ServiceAccount token cause a TokenReview?
+    attributes:
+      - ref: ate.tokenreview.cache.result
+        requirement_level: required
 
   # ---------------------------------------------------------------------------
   # Metrics. atelet

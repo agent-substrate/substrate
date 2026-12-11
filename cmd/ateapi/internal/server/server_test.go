@@ -22,23 +22,33 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apiauthn"
+	"go.ate.dev/substrate/internal/oidcjwt"
+	"go.opentelemetry.io/otel/metric/noop"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/reflect/protodesc"
 	"google.golang.org/protobuf/reflect/protoreflect"
 	"google.golang.org/protobuf/types/descriptorpb"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 func TestNew_RequiresPreviewGates(t *testing.T) {
-	cfg := Config{
-		Authn: apiauthn.ServerConfig{JWTProviders: []apiauthn.JWTProvider{{
-			Name:   "test",
-			Issuer: "https://issuer.test",
-			Verify: func(context.Context, string) (string, error) {
-				return "", errors.New("unused")
-			},
-		}}},
+	reviewer, err := apiauthn.NewTokenReviewer(fake.NewClientset().AuthenticationV1().TokenReviews(), "https://issuer.test", noop.NewMeterProvider().Meter(""))
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, err := New(t.Context(), t.Context(), cfg)
+	cfg := Config{
+		Authn: apiauthn.ServerConfig{
+			JWTProviders: []apiauthn.JWTProvider{{
+				Name:   "test",
+				Issuer: "https://issuer.test",
+				Verify: func(context.Context, string) (*oidcjwt.Claims, error) {
+					return nil, errors.New("unused")
+				},
+			}},
+			TokenReviewer: reviewer,
+		},
+	}
+	_, err = New(t.Context(), t.Context(), cfg)
 	if err == nil || !strings.Contains(err.Error(), "PreviewGates") {
 		t.Fatalf("New() error = %v, want error naming PreviewGates", err)
 	}
