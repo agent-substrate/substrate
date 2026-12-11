@@ -41,10 +41,9 @@ from typing import Any
 import controlplane
 import workers
 from util import build_and_push
-from workloads import Workload, deploy_sh, resolve
+from workloads import resolve
 
 TEST_TYPE = "locust"
-USES_SHARED_WORKLOADS = True
 
 
 def teardown_workloads() -> None:
@@ -205,16 +204,10 @@ def check_workloads(test: dict[str, Any]) -> None:
         raise ValueError(f"locust test {test.get('name')!r}: {e}") from None
 
 
-def _uses_deploy_sh(resolved: list[tuple[Workload, dict[str, Any]]]) -> bool:
-    # deploy.sh sets up the WorkerPool itself.
-    return any(workload is deploy_sh for workload, _ in resolved)
-
-
 def workloads(test: dict[str, Any]) -> None:
     """Set up workers and install the workloads the test's stub asks for."""
     resolved = resolve(_stub_workloads(test))
-    if not _uses_deploy_sh(resolved):
-        workers.install(test)
+    workers.install(test)
     for workload, config in resolved:
         workload.install(config)
 

@@ -23,7 +23,6 @@ from util import build_and_push, run, run_no_check
 
 TEST_TYPE = "nighthawk-egress"
 DOCKERFILE = "benchmarking/nighthawk-egress/Dockerfile"
-USES_SHARED_WORKLOADS = False
 # The rig loads the gateway from one actor and is sized for one Envoy worker thread.
 ENVOY_CPU = 1
 

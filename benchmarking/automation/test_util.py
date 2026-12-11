@@ -58,20 +58,20 @@ class IsolateTest(unittest.TestCase):
         test = {"name": "t"}
         self.assertIsNone(util.isolate_block(test))
         self.assertEqual(util.isolate_install_args(test), [])
-        self.assertEqual(util.isolate_workload_args(test), [])
+        self.assertEqual(util.isolate_tuning_env(test), [])
 
     def test_empty_block_selects_the_mode_with_defaults(self):
         test = {"isolate": {}}
         self.assertEqual(util.isolate_install_args(test), ["--fake-data-plane"])
-        self.assertEqual(util.isolate_workload_args(test), [])
+        self.assertEqual(util.isolate_tuning_env(test), [])
 
     def test_bare_key_selects_the_mode(self):
         # `isolate:` with nothing after it, as YAML loads it.
         test = yaml.safe_load("name: t\nisolate:\n")
         self.assertEqual(util.isolate_install_args(test), ["--fake-data-plane"])
-        self.assertEqual(util.isolate_workload_args(test), [])
+        self.assertEqual(util.isolate_tuning_env(test), [])
 
-    def test_tuning_goes_to_deploy_sh_not_the_install(self):
+    def test_tuning_goes_to_workers_not_the_install(self):
         test = {"isolate": {
             "delay": "500ms",
             "delayRestore": "2s",
@@ -79,11 +79,11 @@ class IsolateTest(unittest.TestCase):
         }}
         self.assertEqual(util.isolate_install_args(test), ["--fake-data-plane"])
         self.assertEqual(
-            util.isolate_workload_args(test),
+            util.isolate_tuning_env(test),
             [
-                "--fake-atelet-env", "FAKE_ATELET_DELAY=500ms",
-                "--fake-atelet-env", "FAKE_ATELET_DELAY_RESTORE=2s",
-                "--fake-atelet-env", "FAKE_ATELET_MINT_ACTOR_CERTIFICATE=false",
+                "FAKE_ATELET_DELAY=500ms",
+                "FAKE_ATELET_DELAY_RESTORE=2s",
+                "FAKE_ATELET_MINT_ACTOR_CERTIFICATE=false",
             ],
         )
 
@@ -91,8 +91,8 @@ class IsolateTest(unittest.TestCase):
         for delay in ("0", "0s", "1.5s", "1m30s", "250ms", "100us"):
             with self.subTest(delay=delay):
                 self.assertEqual(
-                    util.isolate_workload_args({"isolate": {"delayCheckpoint": delay}}),
-                    ["--fake-atelet-env", f"FAKE_ATELET_DELAY_CHECKPOINT={delay}"],
+                    util.isolate_tuning_env({"isolate": {"delayCheckpoint": delay}}),
+                    [f"FAKE_ATELET_DELAY_CHECKPOINT={delay}"],
                 )
 
     def test_invalid(self):

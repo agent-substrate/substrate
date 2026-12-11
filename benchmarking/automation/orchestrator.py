@@ -774,15 +774,11 @@ def uninstall_test_workloads(test: dict[str, Any]) -> str | None:
 
 
 def teardown_test_workloads(test_types: Iterable[str]) -> list[str]:
-    """Delete the shared workloads if any of the types uses them, then run
-    each type's teardown_workloads hook. Returns the failures instead of
-    raising them, so the other types' teardowns and the remaining tests
+    """Run each type's teardown_workloads hook. Returns the failures instead
+    of raising them, so the other types' teardowns and the remaining tests
     still run."""
-    types = list(test_types)
-    if any(TYPES[t].USES_SHARED_WORKLOADS for t in types):
-        run_no_check(["benchmarking/workloads/deploy.sh", "--delete"])
     failures = []
-    for t in types:
+    for t in test_types:
         try:
             TYPES[t].teardown_workloads()
         except Exception as e:
