@@ -234,6 +234,11 @@ func atLeast(n int64) func(*Stats) bool {
 	return func(s *Stats) bool { return s.Requests >= n }
 }
 
+// atLeastRounds holds once every endpoint has made at least n requests.
+func atLeastRounds(n int64) func(*Stats) bool {
+	return func(s *Stats) bool { return s.Rounds >= n }
+}
+
 // samples is the count of a distribution in s, 0 when absent.
 func samples(s *Stats, name Distribution) uint64 {
 	return s.Distributions[name].Count
@@ -248,7 +253,7 @@ func TestKeepAliveReusesOneConnectionPerEndpoint(t *testing.T) {
 	}
 	h := serve(hosts...)
 
-	s := runLoop(t, h, StartRequest{Endpoints: len(hosts)}, func(s *Stats) bool { return s.Rounds >= 10 })
+	s := runLoop(t, h, StartRequest{Endpoints: len(hosts)}, atLeastRounds(10))
 	if s.Scheme != SchemeHTTP || samples(s, TLS) != 0 || samples(s, DNS) != 0 {
 		t.Errorf("a start with no scheme against IP hosts ran over %q with %d TLS handshakes and %d DNS lookups, want http with neither", s.Scheme, samples(s, TLS), samples(s, DNS))
 	}
@@ -324,7 +329,8 @@ func TestNon200IsAnError(t *testing.T) {
 	})
 	h := serve(ok.host(), failing.host())
 
-	s := runLoop(t, h, StartRequest{Endpoints: 2}, atLeast(10))
+	// Loop until every server has been requested at least 5 times
+	s := runLoop(t, h, StartRequest{Endpoints: 2}, atLeastRounds(5))
 
 	if s.Errors["HTTP 503"] == 0 {
 		t.Errorf("errors = %v, want HTTP 503 counted", s.Errors)
@@ -547,8 +553,7 @@ func TestEndpointsByNameOverBothSchemes(t *testing.T) {
 			h := s.handler()
 
 			const interval = 2 * time.Millisecond
-			st := runLoop(t, h, StartRequest{Endpoints: c, Scheme: scheme, IntervalMs: int64(interval / time.Millisecond)},
-				func(s *Stats) bool { return s.Rounds >= 3 })
+			st := runLoop(t, h, StartRequest{Endpoints: c, Scheme: scheme, IntervalMs: int64(interval / time.Millisecond)}, atLeastRounds(3))
 
 			if st.Scheme != scheme || st.Opened != c || st.Rounds < 3 {
 				t.Errorf("Scheme = %q, Opened = %d, Rounds = %d, want %s, %d and at least 3", st.Scheme, st.Opened, st.Rounds, scheme, c)
@@ -596,7 +601,7 @@ func TestResetConnectionIsRedialedWithoutAnError(t *testing.T) {
 	steady := []*target{newTarget(t, okHandler), newTarget(t, okHandler)}
 	h := serve(steady[0].host(), cut.host(), steady[1].host())
 
-	s := runLoop(t, h, StartRequest{Endpoints: 3, IntervalMs: 2}, func(s *Stats) bool { return s.Rounds >= 2 })
+	s := runLoop(t, h, StartRequest{Endpoints: 3, IntervalMs: 2}, atLeastRounds(2))
 
 	if s.Successes != s.Requests || len(s.Errors) != 0 {
 		t.Errorf("successes %d of %d requests, errors %v; want the reset absorbed", s.Successes, s.Requests, s.Errors)
@@ -1329,7 +1334,7 @@ func TestCollectDuringStopIsNever500(t *testing.T) {
 			}
 		})
 	}
-	time.Sleep(20 * time.Millisecond)
+	time.Sleep(200 * time.Millisecond)
 	stopLoop(t, h)
 	close(stopped)
 	wg.Wait()
