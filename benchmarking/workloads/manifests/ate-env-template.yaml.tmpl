@@ -29,7 +29,7 @@ containers:
   #
   #   KO_DOCKER_REPO="gcr.io/<PROJECT_ID>/ate-env-guest" ko build --bare --platform=linux/amd64 ./cmd/ate-env-guest
   #
-  # Substituted from ATE_ENV_IMAGE by workloads/ate_env.py (and workloads/deploy.sh).
+  # Substituted from ATE_ENV_IMAGE by benchmarking/automation/workloads/ate_env.py (and workloads/deploy.sh).
   image: "${ATE_ENV_IMAGE}"
   command:
   - "/ko-app/ate-env-guest"

@@ -35,9 +35,9 @@ from pathlib import Path
 from typing import Any
 
 import actortemplates
+from workloads.util import DEFAULT_TIMEOUT_SECS, wait_timeout
 
 SWEPERF_DIR = Path("benchmarking/workloads/manifests/sweperf")
-DEFAULT_TIMEOUT_SECS = 300
 
 
 def tasks(config: dict[str, Any]) -> list[dict[str, Any]]:
@@ -46,9 +46,10 @@ def tasks(config: dict[str, Any]) -> list[dict[str, Any]]:
     unknown = set(config) - {"tasks", "template", "workerWaitTimeout"}
     if unknown:
         raise ValueError(f"sweperf: unknown config {sorted(unknown)}")
-    timeout = config.get("workerWaitTimeout", DEFAULT_TIMEOUT_SECS)
-    if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout <= 0:
-        raise ValueError(f"sweperf: workerWaitTimeout must be a positive whole number, got {timeout!r}")
+    try:
+        wait_timeout(config.get("workerWaitTimeout"), DEFAULT_TIMEOUT_SECS)
+    except ValueError as e:
+        raise ValueError(f"sweperf: {e}") from None
     template = config.get("template")
     if not isinstance(template, str):
         raise ValueError(f"sweperf: template must be the --sweperf-template value, got {template!r}")
@@ -76,7 +77,7 @@ def validate(config: dict[str, Any]) -> None:
 def install(config: dict[str, Any]) -> None:
     actortemplates.apply(
         [_manifest(t).read_text() for t in tasks(config)],
-        config.get("workerWaitTimeout", DEFAULT_TIMEOUT_SECS),
+        wait_timeout(config.get("workerWaitTimeout"), DEFAULT_TIMEOUT_SECS),
     )
 
 
