@@ -646,21 +646,10 @@ metadata:
     sandboxconfig.ate.dev/is-class-default: "true"
 spec:
   sandboxClass: gvisor
-  defaultVersion: v8
+  defaultVersion: v9
   versions:
-  - name: v6
-    state: Enabled
-    assets:
-      amd64:
-        gvisor:
-          url: "gs://gvisor/releases/release/20261026.0/x86_64/gvisor.tar.zstd"
-          sha256: "708afc62f2ee82d19930c703e85f9dab4f27a78c0aec40c0f55eb1040107f1a7"
-      arm64:
-        gvisor:
-          url: "gs://gvisor/releases/release/20261026.0/aarch64/gvisor.tar.zstd"
-          sha256: "6257e49955f13e6caceb2c4181c5dc5406c460e805940c944e67ad65553f5b02"
   - name: v7
-    state: Enabled
+    state: Disabled
     assets:
       amd64:
         gvisor:
@@ -670,17 +659,17 @@ spec:
         gvisor:
           url: "gs://gvisor/releases/release/20261102.0/aarch64/gvisor.tar.zstd"
           sha256: "f702ae92ad7a0c4134be34ca23f52966dbb696db0c0f5b8ec439210ab2cd7c6a"
-  - name: v8
+  - name: v9
     state: Enabled
     assets:
       amd64:
         gvisor:
-          url: "gs://gvisor/releases/nightly/2026-12-02/x86_64/gvisor.tar.zstd"
-          sha256: "e4bb791370872192ea91211a5d9f0e7b3cb6d55248c1168ce82dd76ffef73e64"
+          url: "gs://gvisor/releases/release/20261207.3/x86_64/gvisor.tar.zstd"
+          sha256: "726ecf696617ed84779827efee8ba56c232c96b3954ed8e8dbbfca572c309b14"
       arm64:
         gvisor:
-          url: "gs://gvisor/releases/nightly/2026-12-02/aarch64/gvisor.tar.zstd"
-          sha256: "54c4357298d1f12122b6cc18078ecf7b5cc1ac2ee1ef7032f170cb6e7c5ef75d"
+          url: "gs://gvisor/releases/release/20261207.3/aarch64/gvisor.tar.zstd"
+          sha256: "b5eb766639dff6594dc1f86d995891f677c6dff0cf7bb09a4879dd6c03260d63"
 ```
 
 ### MicroVM SandboxConfig
