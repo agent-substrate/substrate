@@ -341,7 +341,7 @@ spec:
           sources:
           - podCertificate:
               signerName: servicedns.podcert.ate.dev/identity
-              keyType: ECDSAP256
+              keyType: ECDSAP384
               credentialBundlePath: credential-bundle.pem
           - clusterTrustBundle:
               signerName: servicedns.podcert.ate.dev/identity
@@ -354,7 +354,7 @@ spec:
           sources:
           - podCertificate:
               signerName: podidentity.podcert.ate.dev/identity
-              keyType: ECDSAP256
+              keyType: ECDSAP384
               credentialBundlePath: credential-bundle.pem
           - clusterTrustBundle:
               signerName: podidentity.podcert.ate.dev/identity
@@ -367,13 +367,13 @@ spec:
           sources:
           - podCertificate:
               signerName: postgres.podcert.ate.dev/identity
-              keyType: ECDSAP256
+              keyType: ECDSAP384
               credentialBundlePath: substrate_owner_user.pem
               userAnnotations:
                 postgres.podcert.ate.dev/username: substrate_owner_user
           - podCertificate:
               signerName: postgres.podcert.ate.dev/identity
-              keyType: ECDSAP256
+              keyType: ECDSAP384
               credentialBundlePath: substrate_readwrite_user.pem
               userAnnotations:
                 postgres.podcert.ate.dev/username: substrate_readwrite_user

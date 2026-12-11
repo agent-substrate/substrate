@@ -296,9 +296,22 @@ func sign(payloadBytes []byte, signingKey crypto.PrivateKey, algorithm, keyID st
 		if err != nil {
 			return "", fmt.Errorf("while performing ecdsa signature: %w", err)
 		}
-		sigBytes = make([]byte, 2*32)
-		r.FillBytes(sigBytes[:32])
-		s.FillBytes(sigBytes[32:])
+		sigBytes = make([]byte, 2*p256CoordSize)
+		r.FillBytes(sigBytes[:p256CoordSize])
+		s.FillBytes(sigBytes[p256CoordSize:])
+	case "ES384":
+		ecdsaKey := signingKey.(*ecdsa.PrivateKey)
+		if ecdsaKey.Curve != elliptic.P384() {
+			return "", fmt.Errorf("ES384 requires a P384 key")
+		}
+		toBeSignedDigest := hashBytes(crypto.SHA384.New(), []byte(toBeSigned))
+		r, s, err := ecdsa.Sign(rand.Reader, ecdsaKey, toBeSignedDigest)
+		if err != nil {
+			return "", fmt.Errorf("while performing ecdsa signature: %w", err)
+		}
+		sigBytes = make([]byte, 2*p384CoordSize)
+		r.FillBytes(sigBytes[:p384CoordSize])
+		s.FillBytes(sigBytes[p384CoordSize:])
 	default:
 		return "", fmt.Errorf("unimplemented algorithm %q", algorithm)
 	}
@@ -312,6 +325,11 @@ func hashBytes(hasher hash.Hash, bytes []byte) []byte {
 	hasher.Write(bytes)
 	hash := hasher.Sum(nil)
 	return hash[:]
+}
+
+// IsLegacyAlgorithm reports whether algorithm is insecure for new keys.
+func IsLegacyAlgorithm(algorithm string) bool {
+	return algorithm == "ES256" || algorithm == "RS256"
 }
 
 type Authority struct {
@@ -393,8 +411,15 @@ func Unmarshal(wireBytes []byte) (*ConcretePool, error) {
 // not fix one, and smaller keys are too weak.
 const rsaKeyBits = 4096
 
+// Byte sizes of a P-256 and P-384 coordinate or scalar. JWS ECDSA signatures
+// are r || s, each padded to this size (RFC 7518 section 3.4).
+const (
+	p256CoordSize = 32
+	p384CoordSize = 48
+)
+
 // GenerateAuthority generates a JWT signing key for algorithm, which must be
-// RS256 or ES256. An empty id defaults to the Thumbprint of the public key.
+// RS256, ES256 or ES384. An empty id defaults to the Thumbprint of the public key.
 func GenerateAuthority(algorithm, id string) (*Authority, error) {
 	var key crypto.Signer
 	var err error
@@ -403,8 +428,10 @@ func GenerateAuthority(algorithm, id string) (*Authority, error) {
 		key, err = rsa.GenerateKey(rand.Reader, rsaKeyBits)
 	case "ES256":
 		key, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	case "ES384":
+		key, err = ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	default:
-		return nil, fmt.Errorf("unsupported algorithm %q, want RS256 or ES256", algorithm)
+		return nil, fmt.Errorf("unsupported algorithm %q, want RS256, ES256 or ES384", algorithm)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("while generating key: %w", err)

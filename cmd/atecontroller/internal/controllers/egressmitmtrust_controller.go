@@ -18,6 +18,7 @@ import (
 	"context"
 	"encoding/pem"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"go.ate.dev/substrate/internal/clustertrustbundle"
@@ -85,7 +86,7 @@ func (r *EgressMITMTrustReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 		return ctrl.Result{}, r.deleteTrustBundle(ctx)
 	}
 
-	trustBundle, err := egressMITMTrustBundlePEM(secret)
+	trustBundle, err := egressMITMTrustBundlePEM(ctx, secret)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("failed to derive the egress MITM trust bundle from %q: %w", req.NamespacedName, err)
 	}
@@ -129,7 +130,7 @@ func buildEgressMITMTrustBundleApplyConfig(trustBundle string) *certsv1ac.Cluste
 
 // egressMITMTrustBundlePEM renders the pool's root certificates, and nothing
 // else, as the PEM blob a ClusterTrustBundle carries.
-func egressMITMTrustBundlePEM(secret *corev1.Secret) (string, error) {
+func egressMITMTrustBundlePEM(ctx context.Context, secret *corev1.Secret) (string, error) {
 	// The key `kubectl-ate admin make-ca-pool` writes the marshaled pool under.
 	const egressMITMCAPoolKey = "pool"
 
@@ -149,6 +150,9 @@ func egressMITMTrustBundlePEM(secret *corev1.Secret) (string, error) {
 	for _, ca := range pool.CAs {
 		if ca.RootCertificate == nil {
 			return "", fmt.Errorf("CA %q has no root certificate", ca.ID)
+		}
+		if localca.IsLegacyKey(ca.RootCertificate.PublicKey) {
+			slog.WarnContext(ctx, "Egress MITM CA uses an insecure key type", slog.String("ca", ca.ID), slog.String("key", localca.KeyName(ca.RootCertificate.PublicKey)))
 		}
 		if err := pem.Encode(&b, &pem.Block{Type: "CERTIFICATE", Bytes: ca.RootCertificate.Raw}); err != nil {
 			return "", fmt.Errorf("encoding the root certificate of CA %q: %w", ca.ID, err)

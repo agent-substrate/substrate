@@ -65,9 +65,6 @@ Configure the relying party with:
 - Authorization rules for the subjects that should have access. An actor's
   `sub` is `actor/<atespace>/<name>`.
 
-If the relying party doesn't accept ES256,
-[switch the pool to RS256](actor-jwt-key-rotation.md#changing-the-algorithm).
-
 To check the setup, have an egress policy inject a token for the relying
 party's audience into a request to a server you control, and present that
 token to the relying party. For a token exchange endpoint, such as Google

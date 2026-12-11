@@ -65,11 +65,11 @@ func (e *Env) CreateJWTAuthorityPoolSecret(ctx context.Context) error {
 }
 
 // CreateActorIDCAPoolSecret generates the actor-identity CA pool. External
-// relying parties trust this root, so it uses ECDSA P-256, which is more
-// broadly accepted than Ed25519.
+// relying parties trust this root, so it uses ECDSA, which is more broadly
+// accepted than Ed25519.
 func (e *Env) CreateActorIDCAPoolSecret(ctx context.Context) error {
 	log.Step("create_actor_id_ca_pool_secret")
-	return e.createCAPool(ctx, e.Namespace(), SecretActorIDCAPool, localca.KeyTypeECDSAP256)
+	return e.createCAPool(ctx, e.Namespace(), SecretActorIDCAPool, localca.KeyTypeECDSAP384)
 }
 
 // CreateEgressMITMCAPoolSecret generates the egress MITM CA pool.
@@ -84,7 +84,7 @@ func (e *Env) CreateEgressMITMCAPoolSecret(ctx context.Context) error {
 		return nil
 	}
 
-	data, err := newCAPoolSecretData(poolKeyID, localca.KeyTypeECDSAP256)
+	data, err := newCAPoolSecretData(poolKeyID, localca.KeyTypeECDSAP384)
 	if err != nil {
 		return fmt.Errorf("while generating the CA pool for %s/%s: %w", e.Namespace(), SecretEgressMITMCAPool, err)
 	}
@@ -105,13 +105,13 @@ func (e *Env) CreatePodCertificateControllerCAs(ctx context.Context) error {
 	if err := e.Kube.EnsureNamespace(ctx, NamespacePodCert); err != nil {
 		return err
 	}
-	if err := e.createCAPool(ctx, NamespacePodCert, SecretServiceDNSCA, localca.KeyTypeED25519); err != nil {
+	if err := e.createCAPool(ctx, NamespacePodCert, SecretServiceDNSCA, localca.KeyTypeECDSAP384); err != nil {
 		return err
 	}
-	if err := e.createCAPool(ctx, NamespacePodCert, SecretPodIdentityCA, localca.KeyTypeED25519); err != nil {
+	if err := e.createCAPool(ctx, NamespacePodCert, SecretPodIdentityCA, localca.KeyTypeECDSAP384); err != nil {
 		return err
 	}
-	return e.createCAPool(ctx, NamespacePodCert, SecretPostgresCA, localca.KeyTypeED25519)
+	return e.createCAPool(ctx, NamespacePodCert, SecretPostgresCA, localca.KeyTypeECDSAP384)
 }
 
 // CreateActorIDCACertsSecret derives a certificate-only trust bundle from the
@@ -369,6 +369,9 @@ func (e *Env) createJWTPool(ctx context.Context, namespace, name string) error {
 		return nil
 	}
 
+	if localjwtauthority.IsLegacyAlgorithm(e.Cfg.ActorJWTAlgorithm) {
+		log.Warnf("actorJWT.algorithm %s is insecure", e.Cfg.ActorJWTAlgorithm)
+	}
 	data, err := newJWTPoolSecretData(e.Cfg.ActorJWTAlgorithm)
 	if err != nil {
 		return fmt.Errorf("while building the JWT pool for %s/%s: %w", namespace, name, err)

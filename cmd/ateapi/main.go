@@ -304,10 +304,28 @@ func main() {
 	if err != nil {
 		serverboot.Fatal(ctx, "while loading the Actor ID certificate authority pool", err)
 	}
+	actorIDCARoots, err := actorIDCAPool.TrustAnchors()
+	if err != nil {
+		serverboot.Fatal(ctx, "while reading the Actor ID certificate authority pool", err)
+	}
+	for _, root := range actorIDCARoots {
+		if localca.IsLegacyKey(root.PublicKey) {
+			slog.WarnContext(ctx, "Actor ID CA uses an insecure key type", slog.String("subject", root.Subject.String()), slog.String("key", localca.KeyName(root.PublicKey)))
+		}
+	}
 
 	actorIDJWTAuthorityPool, err := localjwtauthority.NewRefreshingPool(*actorIDJWTPoolFile)
 	if err != nil {
 		serverboot.Fatal(ctx, "while loading the Actor ID JWT authority pool", err)
+	}
+	actorIDJWTKeys, err := actorIDJWTAuthorityPool.VerificationKeys()
+	if err != nil {
+		serverboot.Fatal(ctx, "while reading the Actor ID JWT authority pool", err)
+	}
+	for _, key := range actorIDJWTKeys {
+		if localjwtauthority.IsLegacyAlgorithm(key.Algorithm) {
+			slog.WarnContext(ctx, "Actor ID JWT key uses an insecure algorithm", slog.String("kid", key.KeyID), slog.String("alg", key.Algorithm))
+		}
 	}
 
 	cacheCtx, stopCaches := context.WithCancel(ctx)

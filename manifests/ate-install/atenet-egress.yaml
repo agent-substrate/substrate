@@ -1182,6 +1182,10 @@ data:
           typed_config:
             "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
             common_tls_context:
+              # Envoy caps upstream TLS at 1.2 by default, and its TLS 1.2
+              # client rejects a P-384 origin certificate.
+              tls_params: &egress_upstream_tls_params
+                tls_maximum_protocol_version: TLSv1_3
               validation_context_sds_secret_config:
                 name: egress_upstream_validation_context
                 sds_config:
@@ -1285,6 +1289,7 @@ data:
           typed_config:
             "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
             common_tls_context:
+              tls_params: *egress_upstream_tls_params
               validation_context_sds_secret_config:
                 name: egress_upstream_validation_context
                 sds_config:
@@ -1334,6 +1339,7 @@ data:
           typed_config:
             "@type": type.googleapis.com/envoy.extensions.transport_sockets.tls.v3.UpstreamTlsContext
             common_tls_context:
+              tls_params: *egress_upstream_tls_params
               validation_context_sds_secret_config:
                 name: egress_upstream_validation_context
                 sds_config:
@@ -1795,7 +1801,7 @@ spec:
           sources:
           - podCertificate:
               signerName: servicedns.podcert.ate.dev/identity
-              keyType: ECDSAP256
+              keyType: ECDSAP384
               credentialBundlePath: credential-bundle.pem
           - clusterTrustBundle:
               signerName: servicedns.podcert.ate.dev/identity
@@ -1808,7 +1814,7 @@ spec:
           sources:
           - podCertificate:
               signerName: podidentity.podcert.ate.dev/identity
-              keyType: ECDSAP256
+              keyType: ECDSAP384
               credentialBundlePath: credential-bundle.pem
           - clusterTrustBundle:
               signerName: podidentity.podcert.ate.dev/identity

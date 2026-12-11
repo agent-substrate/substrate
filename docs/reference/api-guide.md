@@ -871,7 +871,7 @@ Both RPCs are on `substrate.ateapi.v1.Control`. Only the egress gateway may call
 
 To bind the token to a client certificate, set `client_certificate_sha256` to the raw 32-byte SHA-256 digest of the DER leaf certificate.
 
-The token's header carries `typ: JWT`, the algorithm of the pool's active signing key (ES256 or RS256), and that key's ID as `kid`. Its claims are:
+The token's header carries `typ: JWT`, the algorithm of the pool's active signing key (ES384, ES256 or RS256), and that key's ID as `kid`. Its claims are:
 
 *   `iss`: ate-api-server's `--actor-jwt-issuer`. ate-setup sets it from the `actorJWT.issuer` setting, which defaults to `https://idp.<namespace>.svc`.
 *   `sub`: `actor/<atespace>/<name>`.

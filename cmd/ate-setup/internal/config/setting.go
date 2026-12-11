@@ -119,8 +119,8 @@ var Registry = []Setting{
 	},
 	{
 		Key: "actorJWT.algorithm", Env: "ACTOR_JWT_ALGORITHM", Flag: "actor-jwt-algorithm",
-		Kind: KindString, Default: "ES256",
-		Usage: "Signing algorithm of the key in a new actor JWT pool: ES256 or RS256",
+		Kind: KindString, Default: "ES384",
+		Usage: "Signing algorithm of the key in a new actor JWT pool: ES384, ES256 or RS256",
 	},
 	{
 		// The default depends on the namespace, so buildConfig applies it.
