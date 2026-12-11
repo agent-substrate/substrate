@@ -1,0 +1,140 @@
+---
+title: "DNS Correlation"
+linkTitle: "DNS Correlation"
+weight: 6
+status: preview
+status_note: >
+  DNS correlation is disabled by default behind the `DnsCorrelationInWorker` preview
+  gate, and its behavior may change.
+description: >
+  Tunnel an actor's connections to the egress gateway by name.
+---
+
+# DNS Correlation
+
+An actor connects to addresses, and the egress gateway decides on names. For
+HTTP and TLS the gateway reads the name from the request. For anything else,
+such as SSH or a database, the name exists only in the actor's DNS lookup.
+
+DNS correlation carries the name from the lookup to the gateway for names
+matched by a `tcp` egress rule:
+
+1. The sandbox's DNS relay answers an actor's `A` or `AAAA` query for a name
+   matched by a `tcp` rule with a fake address from `198.18.0.0/15` (IPv4) or
+   `2001:2::/111` (IPv6), and remembers which name got which addresses. Every
+   other allowed name gets its real answer.
+2. The actor connects to the fake address.
+3. `atunnel` finds the name the address was given to and opens the tunnel with
+   `CONNECT name:port` instead of `CONNECT IP:port`.
+
+This is the API and worker half of allowing plain TCP by hostname
+([#3873](https://github.com/agent-substrate/substrate/issues/3873)). The
+gateway accepts `CONNECT name:port`, but does not relay plain TCP on `tcp`
+rules yet, so HTTP and TLS are still decided on SNI and `Host`.
+
+## Enabling
+
+Run Substrate with `--preview=DnsCorrelationInWorker` (ate-setup's `preview`
+setting). Creating or updating an `EgressPolicy` with a `tcp` rule also
+requires client opt-in (`kubectl ate --preview` or the
+`Ate-Preview-Allowed: true` gRPC metadata header). Together they enable `tcp`
+rules on `EgressPolicy` and turn on fake addresses in workers for names matched
+by a `tcp` rule. Nothing changes for an actor until its policy has a `tcp` rule.
+
+The egress gateway has to accept a name in the CONNECT, which `atenet` does
+from the release that added this preview. An older gateway refuses one, and
+the actor's connections to fake addresses fail. So turn the gate on only after
+`atenet` is upgraded, and turn it off before rolling `atenet` back.
+
+## What the actor sees
+
+* A name matched by a `tcp` rule that resolves gets one `A` record (from
+  `198.18.0.0/15`) and/or one `AAAA` record (from `2001:2::/111`) with its fake
+  address and a TTL of 30 seconds. Both families share one table slot per name,
+  and a name keeps its addresses, see [Limits](#limits).
+* Fake addresses are assigned per name, not per port. If a policy has a `tcp`
+  rule for `github.com` on port 22 and an `https` rule for `github.com` on
+  port 443, lookups of `github.com` return its fake address for both, and
+  HTTPS connections to `github.com:443` also arrive at the gateway as
+  `CONNECT github.com:443`.
+* Any allowed name with no matching `tcp` rule resolves to its real addresses
+  and is tunneled as `CONNECT IP:port`, untouched by DNS correlation.
+* Adding a `tcp` rule for a name that already had an `http` or `https` rule
+  switches its next lookup from real to fake; a client holding the real
+  address keeps reaching the host over HTTP/HTTPS until it looks the name up
+  again. Removing a `tcp` rule switches the next lookup back to real.
+* Everything else is unchanged: a name outside the policy is still `NXDOMAIN`,
+  a name that does not exist upstream still fails, and other record types
+  (`TXT`, `MX`, `HTTPS`, ...) are still forwarded. Names with an underscore
+  label, such as the `_service._tcp` names `SRV` lookups use, fail the policy
+  check, with or without DNS correlation.
+* The resolver's search list works as before. A name with a search domain
+  appended that does not exist gets `NXDOMAIN`, and the resolver tries the
+  next one.
+* A name that resolves to a loopback or link-local address keeps its real
+  answer. Connections to those addresses never leave the sandbox.
+* For a name matched by a `tcp` rule, an `A` or `AAAA` answer no longer holds
+  the name's real addresses or the `CNAME` records that led to them. Other
+  answers still can, such as the address hints in `HTTPS` records.
+
+## Guarantees
+
+* **Per actor.** Each actor has its own table in the worker. No actor can read
+  or change another actor's addresses.
+* **An address means one name.** An address is never given to a second name,
+  so a client that keeps an address for hours, or resolves once at startup,
+  cannot end up at a different name. The exceptions are a crash, a failed
+  save, and a rollback, see [Limits](#limits).
+* **Suspend and resume.** The table is saved in every snapshot and loaded
+  before the actor's network serves again, on any worker. A worker without
+  DNS correlation does not use the table, but keeps it in the actor's
+  snapshots.
+* **Never worse than without it.** A connection to an address `atunnel` has no
+  name for is tunneled as that address, exactly as without DNS correlation.
+
+## Limits
+
+For symptoms and how to tell them apart, see
+[What to Expect and How to Debug](dns-correlation-debugging.md).
+
+* `198.18.0.0/15` and `2001:2::/111` must not hold real destinations of the
+  actors. A connection to an address in either range that a name was given is
+  tunneled to that name.
+* A table holds the 4096 names an actor used most recently. Only names matched
+  by a `tcp` rule take slots, and `tcp` rules accept exact hostnames only, so
+  the table stays bounded by the policy. A name pushed out gets a new address
+  on its next lookup. A client still holding the old address keeps working for
+  HTTP and TLS, which the gateway decides on the request.
+* An actor can be given fake addresses for 130,048 names in its life (each
+  with one IPv4 and one IPv6 address). After that, names it has not looked up
+  before resolve to their real addresses, and the worker logs a warning.
+* For names matched by a `tcp` rule (on any port), clients that refuse
+  non-public addresses (such as SSRF guards), validate DNSSEC themselves, or
+  rely on `CNAME` chains (such as Kerberos canonicalization) will reject or
+  misinterpret the fake answer.
+* Real and fake addresses can mix in one app. A page loaded from a real
+  address that calls a host with a `tcp` rule (and therefore a fake address in
+  `198.18.0.0/15` or `2001:2::/111`) can be blocked by Chrome's Local Network
+  Access check; start Chrome with
+  `--ip-address-space-overrides=198.18.0.0/15=public,[2001:2::]/111=public` in
+  the actor to allow it.
+* After the gate is turned off, the fake addresses an actor kept are tunneled
+  as addresses.
+* A crash loses the addresses an actor was given since its last snapshot, with
+  the rest of its state. Only an external volume can still hold one, and that
+  address can later be given to another name.
+* A table that cannot be saved is missing from that snapshot, so the actor's
+  next activation starts a new table. That table can give an address the
+  actor kept to another name.
+* A table that cannot be loaded fails the restore, so a kept address cannot
+  end up at another name. Only a corrupt file, an unknown format version, or
+  a bug causes it.
+* A worker of a release without DNS correlation does not keep the table in the
+  actor's snapshots. After a rollback to such a release and a later upgrade,
+  an address an actor kept can be given to another name.
+* Only `A` answers with an `A` record and `AAAA` answers with an `AAAA` record
+  are rewritten. An `AAAA`-only host does not get a fake IPv4 address on an
+  IPv4-only actor, and address hints in `HTTPS`/`SVCB` records are not
+  rewritten.
+* The answer the relay builds carries no EDNS `OPT` record, like the
+  `NXDOMAIN` it builds for a name outside the policy.

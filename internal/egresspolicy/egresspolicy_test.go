@@ -247,6 +247,47 @@ func TestTokenURLDestination(t *testing.T) {
 	}
 }
 
+func TestParseTCPHostname(t *testing.T) {
+	for _, raw := range []string{"example.com", "db1.example.com", "xn--bcher-kva.example"} {
+		pattern, err := ParseTCPHostname(raw)
+		if err != nil {
+			t.Errorf("ParseTCPHostname(%q) = %v, want ok", raw, err)
+			continue
+		}
+		if !pattern.Matches(raw) {
+			t.Errorf("ParseTCPHostname(%q) does not match itself", raw)
+		}
+	}
+	for _, raw := range []string{"*", "*.example.com", "", "API.EXAMPLE.COM", "example.com.", "192.0.2.1", "example.com:22"} {
+		if _, err := ParseTCPHostname(raw); err == nil {
+			t.Errorf("ParseTCPHostname(%q) = ok, want error", raw)
+		}
+	}
+}
+
+func TestCompileTCPRule(t *testing.T) {
+	tcp := &ateapi.EgressRule{Tcp: &ateapi.TcpRule{
+		Hostnames: []string{"db.example.com", "*.example.com", "*"},
+		Ports:     ports(5432),
+	}}
+	compiled, errs := Compile(policy(tcp, &ateapi.EgressRule{Tcp: &ateapi.TcpRule{Hostnames: []string{"ssh.example.com"}}}))
+	if len(errs) != 3 {
+		t.Fatalf("Compile errors = %v, want 3 (two wildcards, missing ports)", errs)
+	}
+	if compiled.RuleCount() != 2 {
+		t.Errorf("RuleCount = %d, want 2", compiled.RuleCount())
+	}
+	if d := compiled.EvaluateRequest(Destination{Hostname: "db.example.com", Port: 5432}, false); d.Allowed {
+		t.Errorf("tcp rule decided a cleartext request: %+v", d)
+	}
+	if d := compiled.EvaluateRequest(Destination{Hostname: "db.example.com", Port: 5432}, true); d.Allowed {
+		t.Errorf("tcp rule decided an intercepted request: %+v", d)
+	}
+	if rules := compiled.SNIRules(5432); len(rules) != 0 {
+		t.Errorf("SNIRules(5432) = %v, want none from a tcp rule", rules)
+	}
+}
+
 func TestCompileReportsAndDropsInvalidEntries(t *testing.T) {
 	compiled, errs := Compile(policy(
 		httpRule("good.example.com", "BAD.example.com"),

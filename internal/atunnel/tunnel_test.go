@@ -36,6 +36,7 @@ import (
 
 	"github.com/spf13/pflag"
 	"go.ate.dev/substrate/internal/egresspolicy"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/internal/substratex509"
@@ -274,7 +275,7 @@ func startTunnel(t *testing.T, cfg Config) *Tunnel {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
-	tunnel, err := Start(ctx, cfg, "http://169.254.17.2:80", noop.Meter{})
+	tunnel, err := Start(ctx, cfg, "http://169.254.17.2:80", noop.Meter{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,6 +298,27 @@ func TestStart(t *testing.T) {
 			t.Fatalf("nothing is serving %s: %v", address, err)
 		}
 		conn.Close()
+	}
+}
+
+func TestStartDNSCorrelationGate(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+
+	off, err := Start(ctx, testConfig(t), "http://169.254.17.2:80", noop.Meter{}, preview.NewForTest(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.NewFakeIPs(testActor) != nil {
+		t.Errorf("NewFakeIPs returned a table with %s disabled", preview.GateDNSCorrelationInWorker)
+	}
+
+	on, err := Start(ctx, testConfig(t), "http://169.254.17.2:80", noop.Meter{}, preview.NewForTest(t, string(preview.GateDNSCorrelationInWorker)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if on.NewFakeIPs(testActor) == nil {
+		t.Errorf("NewFakeIPs returned nil with %s enabled", preview.GateDNSCorrelationInWorker)
 	}
 }
 
@@ -355,7 +377,7 @@ func TestStartErrors(t *testing.T) {
 			tc.edit(t, &cfg)
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
-			_, err := Start(ctx, cfg, "http://169.254.17.2:80", noop.Meter{})
+			_, err := Start(ctx, cfg, "http://169.254.17.2:80", noop.Meter{}, nil)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("Start error = %v, wantErr = %v", err, tc.wantErr)
 			}
@@ -363,7 +385,7 @@ func TestStartErrors(t *testing.T) {
 	}
 
 	t.Run("bad upstream", func(t *testing.T) {
-		_, err := Start(context.Background(), testConfig(t), "http://[::1", noop.Meter{})
+		_, err := Start(context.Background(), testConfig(t), "http://[::1", noop.Meter{}, nil)
 		if err == nil {
 			t.Fatalf("Start error = %v, want an error", err)
 		}

@@ -692,7 +692,9 @@ message EgressPolicy {
   //
   // These criteria apply within a protocol and across protocols that decide
   // on the same input, such as an https and a tls_passthrough rule that match
-  // the same pattern. Only the winning rule's effects are applied.
+  // the same pattern. Once the gateway applies tcp rules, a tcp rule decides
+  // on the name the Actor looked up and competes with every other rule on that
+  // name and port. Only the winning rule's effects are applied.
   //
   // +k8s:optional
   // +k8s:maxItems=256
@@ -718,9 +720,10 @@ message EgressPolicyTemplate {
 
 // EgressRule allows traffic for a given protocol and destination (host name
 // or IP, and port). The protocol fixes what the gateway matches on and when:
-// a request, or a TLS connection at its ClientHello. Traffic that matches no
-// rule is refused. All protocols here run over TCP; UDP is blocked. Protocols
-// where the server sends first after connect are not supported.
+// a request, a TLS connection at its ClientHello, or a TCP connection when it
+// opens. Traffic that matches no rule is refused. All protocols here run over
+// TCP; UDP is blocked. Protocols where the server sends first after connect
+// need a tcp rule, which the gateway does not apply yet.
 //
 // Users should expect additional protocols to be supported in the future.
 message EgressRule {
@@ -744,6 +747,14 @@ message EgressRule {
   // +k8s:optional
   // +k8s:unionMember
   TlsPassthroughRule tls_passthrough = 3;
+
+  // Plain TCP to the named hosts, for any protocol, relayed without
+  // inspection. The gateway does not apply it yet; see TcpRule.
+  //
+  // +k8s:optional
+  // +k8s:unionMember
+  // +k8s:ifDisabled(DnsCorrelationInWorker)=+k8s:forbidden
+  TcpRule tcp = 4 [ (field).preview_gate.name = "DnsCorrelationInWorker" ];
 }
 
 // HttpRule allows cleartext HTTP and is evaluated per request on the request
@@ -917,6 +928,37 @@ message TlsPassthroughRule {
   repeated string hostnames = 1;
 
   // Ports of the destination the Actor connected to.
+  //
+  // +k8s:required
+  Ports ports = 2;
+}
+
+// TcpRule allows plain TCP to exact host names, for any protocol. It is
+// evaluated once per connection, when it opens, on the name the Actor looked
+// up and the port it dialed, so protocols where the server sends first work.
+// The gateway dials the name it allowed and relays the bytes without reading
+// them, TLS included. A tcp rule has no effects, and a policy change reaches
+// an open connection only when it ends.
+//
+// The gateway does not apply tcp rules yet, so it still refuses a connection
+// that only a tcp rule allows. For now, a tcp rule only changes how its names
+// resolve in the Actor (see hostnames).
+message TcpRule {
+  // Exact DNS names, in the syntax of HttpRule.hostnames but without
+  // wildcards: "*" and "*.example.com" are invalid.
+  //
+  // In the Actor, these names resolve to placeholder addresses, whatever ports
+  // the rule names, which is how the gateway learns the name. A connection to
+  // an address the Actor did not look up, such as a hardcoded IP, never
+  // matches.
+  //
+  // +k8s:required
+  // +k8s:maxItems=256
+  // +k8s:listType=set
+  // +k8s:customValidation # format, no wildcards
+  repeated string hostnames = 1;
+
+  // Ports of the destination the Actor connected to. There is no default.
   //
   // +k8s:required
   Ports ports = 2;
