@@ -58,7 +58,9 @@ type Store interface {
 //     immediate checkpoint records its upload with CommitDurable first. A
 //     promote of LatestLocal (CommitPromoted) leaves the schedule as it is.
 //     If LatestLocal needs an upload (see uploadDue), its upload is due
-//     uploadDelay after UndurableSince.
+//     uploadDelay after UndurableSince. When the snapshots filesystem passes
+//     its high watermark, FreeDurableLocal makes the detach of the oldest
+//     suspended actors with a durable snapshot due now.
 //  2. A worker that takes the actor from its queue runs the actor's upload,
 //     or detach, if it is due then. When it is not due yet, the worker queues
 //     the actor again for when it is: a queue holds an actor until the
@@ -163,7 +165,8 @@ type Tracker struct {
 	uploadDelay time.Duration
 	// detachDelay is how long a suspended actor keeps its local snapshot on
 	// this node before atelet detaches it: DefaultDetachDelay unless
-	// WithDetachDelay sets it.
+	// WithDetachDelay sets it. FreeDurableLocal can detach a durable one
+	// sooner when the disk fills.
 	detachDelay time.Duration
 	// uploadTimeout is how long one upload attempt may run, on
 	// top of the time its snapshot takes at uploadEstThroughput (see
@@ -249,7 +252,8 @@ func WithUploadDelay(d time.Duration) Option {
 }
 
 // WithDetachDelay sets how long an actor stays suspended on this node, its
-// latest snapshot kept locally, before atelet detaches it.
+// latest snapshot kept locally, before atelet detaches it. FreeDurableLocal
+// can detach a durable one sooner when the disk fills.
 func WithDetachDelay(d time.Duration) Option {
 	return func(t *Tracker) {
 		t.detachDelay = d

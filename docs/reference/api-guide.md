@@ -737,7 +737,7 @@ Substrate does not suspend the actor for you. Whatever drives the actor, usually
 
 - It returns once the snapshot is on the node.
 - atelet schedules the upload to object storage about `--snapshot-upload-delay` (5 minutes by default) after the snapshot is taken. Neither when the upload starts nor when it finishes is promised.
-- Until atelet detaches the actor, `--snapshot-detach-delay` (30 minutes by default, unrelated to the worker's 30 minutes), the actor stays pinned to the node and resumes there.
+- Until atelet detaches the actor, `--snapshot-detach-delay` (30 minutes by default, unrelated to the worker's 30 minutes), the actor stays pinned to the node and resumes there. When the node's disk fills, atelet can detach it sooner, once the snapshot is in object storage.
 - If the node goes away before the upload completes, the snapshot goes with it.
 
 Only the actor gets the `SIGTERM`, so it has to pass that on, for example on an endpoint the harness polls.
