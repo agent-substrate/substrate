@@ -141,6 +141,10 @@ kubectl ate get actor producer-42 -a ate-demo -o json \
 kubectl ate get external-volumes -a ate-demo
 ```
 
+Once provisioning completes, `status.csi.capacityBytes` holds the size the
+driver created. It can differ from the requested size when the driver rounds
+up.
+
 Deleting the actor deletes the volume and its record, once every
 `ate-api-server` replica runs a release that keeps these records.
 

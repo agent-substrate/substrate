@@ -3440,7 +3440,18 @@ type CsiVolumeStatus struct {
 	// +k8s:eachVal=+k8s:minLength=1
 	// +k8s:eachVal=+k8s:maxBytes=256
 	// +k8s:customValidation # at most 512 bytes in total; no control characters or surrounding whitespace
-	MountOptions  []string `protobuf:"bytes,4,rep,name=mount_options,json=mountOptions,proto3" json:"mount_options,omitempty"`
+	MountOptions []string `protobuf:"bytes,4,rep,name=mount_options,json=mountOptions,proto3" json:"mount_options,omitempty"`
+	// `capacity_bytes` is the size the storage system provisioned, in bytes, as
+	// reported in the driver's CreateVolume response. It can differ from the
+	// size the ActorTemplate requested when the driver rounds the request up.
+	// Zero means the driver reported no size. Some drivers never report one.
+	// Set once when provisioning completes and never changed.
+	//
+	// +k8s:optional
+	// +k8s:minimum=0
+	// +k8s:update=NoModify
+	// +k8s:update=NoUnset
+	CapacityBytes int64 `protobuf:"varint,5,opt,name=capacity_bytes,json=capacityBytes,proto3" json:"capacity_bytes,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -3501,6 +3512,13 @@ func (x *CsiVolumeStatus) GetMountOptions() []string {
 		return x.MountOptions
 	}
 	return nil
+}
+
+func (x *CsiVolumeStatus) GetCapacityBytes() int64 {
+	if x != nil {
+		return x.CapacityBytes
+	}
+	return 0
 }
 
 // ReferencePolicy says which other atespaces, or all of them, may have
@@ -13261,13 +13279,14 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x0fmanagement_mode\x18\x02 \x01(\x0e21.substrate.ateapi.v1.ExternalVolumeManagementModeR\x0emanagementMode\x12?\n" +
 	"\vowner_actor\x18\x03 \x01(\v2\x1e.substrate.ateapi.v1.ObjectRefR\n" +
 	"ownerActor\x12&\n" +
-	"\x0fowner_actor_uid\x18\x04 \x01(\tR\rownerActorUid\"\x96\x02\n" +
+	"\x0fowner_actor_uid\x18\x04 \x01(\tR\rownerActorUid\"\xbd\x02\n" +
 	"\x0fCsiVolumeStatus\x12\x1b\n" +
 	"\tvolume_id\x18\x01 \x01(\tR\bvolumeId\x12\x1f\n" +
 	"\vdriver_name\x18\x02 \x01(\tR\n" +
 	"driverName\x12^\n" +
 	"\x0evolume_context\x18\x03 \x03(\v27.substrate.ateapi.v1.CsiVolumeStatus.VolumeContextEntryR\rvolumeContext\x12#\n" +
-	"\rmount_options\x18\x04 \x03(\tR\fmountOptions\x1a@\n" +
+	"\rmount_options\x18\x04 \x03(\tR\fmountOptions\x12%\n" +
+	"\x0ecapacity_bytes\x18\x05 \x01(\x03R\rcapacityBytes\x1a@\n" +
 	"\x12VolumeContextEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xe2\x01\n" +

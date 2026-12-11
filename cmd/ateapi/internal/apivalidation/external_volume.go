@@ -108,7 +108,11 @@ func ValidateCSIVolume(ctx context.Context, fldPath *field.Path, csi *ateapi.Csi
 			errs = append(errs, field.TooLong(mountPath.Index(i), nil, 256))
 		}
 	}
-	return append(errs, resources.ValidateMountOptions(mountPath, mountOptions)...)
+	errs = append(errs, resources.ValidateMountOptions(mountPath, mountOptions)...)
+
+	capacity, capacityPath := csi.GetCapacityBytes(), fldPath.Child("capacity_bytes")
+	errs = append(errs, validate.Minimum(ctx, op, capacityPath, &capacity, nil, 0)...)
+	return errs
 }
 
 // ValidateCSIVolumeID is the custom validation of CsiVolumeStatus.volume_id. It
