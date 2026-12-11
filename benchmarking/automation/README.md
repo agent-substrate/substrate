@@ -239,6 +239,9 @@ principal://iam.googleapis.com/projects/<PROJECT_NUMBER>/locations/global/worklo
   permissions.
 - `roles/artifactregistry.writer` on `KO_DOCKER_REPO` — for `ko` (substrate
   images) and `docker push` (locust image).
+- For tests with a `sweep:` block writing to a `gs://` destination, `roles/storage.objectViewer`
+  and `roles/storage.objectCreator` on `gs://<DEST_BUCKET>` so the orchestrator
+  can promote the winning step's artifacts from `staging/` to `runs/`.
 
 ```bash
 ORCH_PRINCIPAL="principal://iam.googleapis.com/projects/<ORCH_PROJECT_NUMBER>/locations/global/workloadIdentityPools/<ORCH_PROJECT_ID>.svc.id.goog/subject/ns/substrate-benchmark/sa/substrate-benchmark-orchestrator"
@@ -246,6 +249,11 @@ gcloud projects add-iam-policy-binding <TEST_PROJECT_ID> \
   --role=roles/container.admin --member="${ORCH_PRINCIPAL}"
 gcloud projects add-iam-policy-binding <TEST_PROJECT_ID> \
   --role=roles/artifactregistry.writer --member="${ORCH_PRINCIPAL}"
+# Required only when tests use a sweep: block with a gs:// destination:
+gcloud storage buckets add-iam-policy-binding gs://<DEST_BUCKET> \
+  --role=roles/storage.objectViewer --member="${ORCH_PRINCIPAL}"
+gcloud storage buckets add-iam-policy-binding gs://<DEST_BUCKET> \
+  --role=roles/storage.objectCreator --member="${ORCH_PRINCIPAL}"
 ```
 
 **Runner Job pod** (KSA `benchmark-runner` in namespace `benchmarking` on the
@@ -287,6 +295,31 @@ when the test has a matching alert, and logs a warning otherwise:
   list (`*` always matches, including when `--context` is omitted).
 - `--alarm-bells PATH_OR_MODULE`: repeatable flag pointing to a `.py` file or
   dotted Python module exporting `ALARM_BELLS` (a list of classes with `action`
-  and `@staticmethod def Act(message, config)`). Built-in action: `exit_err`,
-  which raises `AlertFailure` so the orchestrator marks the test failed in the
-  summary and JUnit XML and exits non-zero.
+  and `@staticmethod def Act(message, config)`). Built-in actions: `exit_err`
+  (raises `AlertFailure` so the orchestrator marks the test failed and exits
+  non-zero) and `fail_step` (used by `sweep:` entries to mark a sweep step as
+  failed and trigger bisection).
+
+## Sweeps
+
+A `type: locust` entry in `tests.yaml` may add a `sweep:` block (`stepDuration`,
+plus optional `start`, `resolution`, and `cleanup`) to search for the highest
+passing user count up to `users` within the entry's `duration` budget. Each step
+runs as a normal runner Job with `--staging-subdir uNNNN`, uploading under
+`<dest>/staging/<name>/run_date=.../run_ts=.../run_tag=<tag>/uNNNN` so per-step
+files stay outside `<dest>/runs/`. The orchestrator extends `-t` by
+`ceil(users / spawn_rate)`, defaulting `spawn_rate` to `1`.
+
+`cleanup` controls between-step teardown. `full` (default) reinstalls Substrate
+and workloads around every step. `on_fail` deploys once and reinstalls only
+after a failed step. `none` deploys once and skips between-step teardown. All
+modes tear down at the end of the sweep.
+
+Step pass/fail comes from evaluations firing sweep-control AlarmBell plugins.
+`fail_step` raises `StepFailure` to bisect down, and custom bells may raise
+`SweepAbort`. A job crash, missing `status.json`, `evaluation_error`, or
+`invalid` gating condition aborts the sweep. On completion, the orchestrator
+copies the highest passing step's artifacts to `<dest>/runs/`, appends
+`density_step_NNN` and `density_limit` rows to `stats.jsonl`, writes
+`status.json` last, and dispatches any non-sweep-control alerts from the
+promoted step.

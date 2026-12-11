@@ -15,6 +15,7 @@
 """Unit tests for runner.py's evaluations (the --test-entry's evaluations)."""
 
 import argparse
+import contextlib
 import io
 import json
 import sys
@@ -151,6 +152,50 @@ class RunEvaluationsTest(unittest.TestCase):
         self.assertEqual((report["summary"]["status"], report["evaluations"]), ("invalid", []))
         self.assertEqual(metrics, ["trial_summary", "evaluations"])
         self.assertIn("Warning: evaluations will not be judged: config: ", log)
+
+
+class StagingSubdirRunnerTest(unittest.TestCase):
+    ARGV = [
+        "runner.py", "-f", "/app/tests/agentsession.py", "-t", "1m", "-u", "1",
+        "--tag", "t1", "--name", "bench", "--dest", "/tmp/out", "--run-ts", "1796838121",
+    ]
+
+    def test_staging_subdir_uploads_under_staging_while_preserving_eval_identity(self):
+        uploaded: list[str] = []
+        eval_uris: list[str] = []
+
+        def fake_prepare(_args, _artifacts, uri, _tmp, _logs):
+            eval_uris.append(uri)
+            return None
+
+        def fake_upload(_src, dst):
+            uploaded.append(dst)
+
+        with tempfile.TemporaryDirectory() as td, \
+             unittest.mock.patch.object(runner, "run_test", return_value=0), \
+             unittest.mock.patch.object(runner, "extract_and_record_server_telemetry"), \
+             unittest.mock.patch.object(runner, "prepare_evaluations", side_effect=fake_prepare), \
+             unittest.mock.patch.object(runner, "upload", side_effect=fake_upload), \
+             unittest.mock.patch.object(
+                 sys,
+                 "argv",
+                 self.ARGV + ["--no-cluster-facts", "--allow-empty-stats", "--staging-subdir", "u0032"],
+             ), \
+             contextlib.redirect_stdout(io.StringIO()):
+            runner.main(work_root=Path(td))
+
+        want_canonical = "/tmp/out/runs/bench/run_date=2026-12-09/run_ts=1796838121/run_tag=t1"
+        want_staging = "/tmp/out/staging/bench/run_date=2026-12-09/run_ts=1796838121/run_tag=t1/u0032"
+        self.assertEqual(eval_uris, [want_canonical])
+        self.assertIn(f"{want_staging}/status.json", uploaded)
+
+    def test_staging_subdir_rejects_invalid_paths(self):
+        for bad in ("../escape", "/abs/path", "a/../b", "", "..\\escape", "   ", "steps/a?b"):
+            with self.subTest(bad=bad), \
+                 unittest.mock.patch.object(sys, "argv", self.ARGV + ["--staging-subdir", bad]), \
+                 contextlib.redirect_stderr(io.StringIO()), \
+                 self.assertRaises(SystemExit):
+                runner.parse_args()
 
 
 if __name__ == "__main__":

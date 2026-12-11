@@ -635,6 +635,56 @@ To go back to a built-in variant, redeploy without the flag.
 * `SuspendActor` / `ResumeActor` / `CreateActor` / `DeleteActor`: control-plane
   lifecycle latencies.
 
+### Density Sweep
+
+Adding a `sweep:` block (`stepDuration`, plus optional `start` and `resolution`
+defaulting to `8`, and `cleanup` defaulting to `full`) to a `type: locust` entry
+in `tests.yaml` tells
+[`orchestrator.py`](../../benchmarking/automation/orchestrator.py) to search for
+the highest passing user count (`-u`) up to the entry's `users` within its
+`duration` wall-clock budget. Before each step, the orchestrator checks that the
+projected step duration (including observed deploy and teardown overhead) fits
+within `duration`. It doubles `-u` from `start` until a step fails, then
+binary-searches the bracket until `high - low <= resolution` or the budget runs
+out.
+
+`cleanup` controls between-step teardown. `full` reinstalls Substrate and
+workloads between every step. `on_fail` deploys once and reinstalls only after a
+failed step. `none` deploys once and skips between-step teardown. All modes tear
+down when the sweep finishes. `on_fail` and `none` rely on the Locust test
+script's own teardown to remove actors after passing steps.
+
+Each step runs as an ordinary runner Job with `--staging-subdir uNNNN`,
+uploading per-step artifacts under `<dest>/staging/.../uNNNN` so downstream
+readers scanning `<dest>/runs/` only see the promoted winner. The orchestrator
+extends `-t` by `ceil(users / spawn_rate)`, defaulting `spawn_rate` to `1` when
+`--spawn-rate`/`-r` is omitted (matching Locust). Flags that conflict with sweep
+control (`-u`, `--users`, `-t`, `--run-time`, `--staging-subdir`) and `shapes/`
+files are rejected at validation time. Observers (`pprof`, `prometheus`),
+`from_test`, and other runner flags work normally.
+
+Tests that need custom PromQL metrics (such as steady-state latency quantiles or
+runner CPU throttling) can configure a `type: prometheus` observer in
+`observers:`. It runs configured instant queries during `final_observation` with
+`${POD}`, `${STEADY_START_TS}`, `${STEADY_END_TS}`, `${STEADY_WINDOW_S}`,
+`${RUN_START_TS}`, `${RUN_END_TS}`, and `${RUN_DURATION_S}`, writing
+`prometheus/<name>.json` for CEL evaluations. Note that CEL's `json` reader
+coerces numeric-looking Prometheus label values to numbers.
+
+Step pass/fail is driven by `evaluations:` conditions that fire sweep-control
+`AlarmBell` plugins (`sweep_control = True`). The built-in `fail_step` raises
+`StepFailure` to bisect down, and custom plugins may raise `SweepAbort`. A
+runner crash, timeout, missing `status.json`, `evaluation_error`, or `invalid`
+gating condition aborts the sweep instead of bisecting. If `start` itself fails
+gating, the sweep completes with `max_users: 0` and dispatches step 1's
+non-sweep-control alerts (use an `exit_err` alert on a floor condition if you
+want that to fail the run). After convergence, the orchestrator copies the
+highest passing step's artifacts to `<dest>/runs/`, appends `density_step_NNN`
+and `density_limit` (`max_users`, `first_failed_users`, `steps_run`,
+`ceiling_reached`, `converged`, `stop_reason`, `abort_reason`,
+`failure_reason`) rows to `stats.jsonl`, writes `status.json` last, and
+dispatches any non-sweep-control alerts from the promoted step.
+
 ### Spawn Benchmark
 
 The Spawn benchmark creates a batch of actors once and measures how long each

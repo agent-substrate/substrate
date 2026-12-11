@@ -25,6 +25,8 @@ from alerts import (
     AlarmBell,
     AlertFailure,
     ExitErr,
+    FailStep,
+    StepFailure,
     context_matches,
     dispatch_alerts,
     load_alarm_bells,
@@ -37,10 +39,17 @@ class ExitErrTest(unittest.TestCase):
             ExitErr.Act("boom", {})
 
 
+class FailStepTest(unittest.TestCase):
+    def test_act_raises_step_failure(self):
+        with self.assertRaisesRegex(StepFailure, "^p90 too high$"):
+            FailStep.Act("p90 too high", {})
+
+
 class LoadAlarmBellsTest(unittest.TestCase):
-    def test_builtin_exit_err(self):
+    def test_builtin_alarm_bells(self):
         registry = load_alarm_bells()
         self.assertIs(registry["exit_err"], ExitErr)
+        self.assertIs(registry["fail_step"], FailStep)
 
     def test_load_from_file_path_without_inheriting_base(self):
         with tempfile.TemporaryDirectory() as tmp:
