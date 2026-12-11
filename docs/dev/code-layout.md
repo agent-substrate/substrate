@@ -51,6 +51,7 @@ Public APIs, one directory per API and version: `api/<name>/<version>`, and
 |---|---|
 | `api/ateapi/v1` | Control-plane gRPC API |
 | `api/credprovider/v1` | Credential provider plugin gRPC API |
+| `api/imageprovider/v1` | Image provider plugin gRPC API (preview) |
 | `api/objectstore/v1` | Object store plugin gRPC API |
 | `api/infra/k8s/ate/v1` | Kubernetes CRD types, group `ate.dev` |
 
