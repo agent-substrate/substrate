@@ -288,6 +288,54 @@ tests:
   asserts:
   - notExists:
       path: spec.template.metadata.annotations["checksum/credential-provider-config"]
+- it: mounts the credential provider host files into the atelet container
+  template: atelet.yaml
+  documentSelector:
+    path: kind
+    value: DaemonSet
+  set:
+    atelet.imageCredentialProviderConfig: /var/lib/kubelet/credential-provider-config.yaml
+    atelet.imageCredentialProviderBinDir: /var/lib/kubelet/credential-provider
+    atelet.imageCredentialProviderHostFiles:
+    - /etc/kubernetes/azure.json
+  asserts:
+  - contains:
+      path: spec.template.spec.volumes
+      content:
+        name: image-credential-provider-host-file-0
+        hostPath:
+          path: /etc/kubernetes/azure.json
+          type: File
+  - contains:
+      path: spec.template.spec.containers[?(@.name == "atelet")].volumeMounts
+      content:
+        name: image-credential-provider-host-file-0
+        mountPath: /etc/kubernetes/azure.json
+        readOnly: true
+  - notContains:
+      path: spec.template.spec.initContainers[?(@.name == "objectstore-plugin")].volumeMounts
+      content:
+        name: image-credential-provider-host-file-0
+        mountPath: /etc/kubernetes/azure.json
+        readOnly: true
+- it: refuses credential provider host files without a provider config
+  template: atelet.yaml
+  set:
+    atelet.imageCredentialProviderHostFiles:
+    - /etc/kubernetes/azure.json
+  asserts:
+  - failedTemplate:
+      errorMessage: atelet.imageCredentialProviderHostFiles needs atelet.imageCredentialProviderConfig or atelet.imageCredentialProviderConfigYAML
+- it: refuses a relative credential provider host file
+  template: atelet.yaml
+  set:
+    atelet.imageCredentialProviderConfig: /var/lib/kubelet/credential-provider-config.yaml
+    atelet.imageCredentialProviderBinDir: /var/lib/kubelet/credential-provider
+    atelet.imageCredentialProviderHostFiles:
+    - etc/kubernetes/azure.json
+  asserts:
+  - failedTemplate:
+      errorMessage: 'atelet.imageCredentialProviderHostFiles: "etc/kubernetes/azure.json" is not an absolute path'
 - it: keeps the atelet state in /var/lib/atelet on the node
   template: atelet.yaml
   documentSelector:
