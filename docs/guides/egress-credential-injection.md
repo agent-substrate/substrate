@@ -124,6 +124,62 @@ cluster admin grants its atespace access to the `ns1` namespace.
   ([Actor JWTs](#actor-jwts)), and `tokenExchange`
   ([Token exchange](#token-exchange)).
 
+### Credential header replacement by HTTP path prefix
+
+`pathHeaderReplacements` selects which credentials replace placeholder headers
+by HTTP request path. A GitLab host can take a Basic credential for Git over
+HTTPS and a Bearer access token for its API. Use HTTPS for OAuth bearer tokens.
+[RFC 6750 §5.3](https://www.rfc-editor.org/rfc/rfc6750#section-5.3)
+
+```yaml
+rules:
+- https:
+    hostnames: [gitlab.example.com]
+    effects:
+      replaceHeaders:
+      - header: Authorization
+        prefix: "Basic "
+        credentialUri: ate-secret://k8s.io/default/ns1/gitlab/basic
+      pathHeaderReplacements:
+      - pathPrefix: /api/
+        replaceHeaders:
+        - header: Authorization
+          prefix: "Bearer "
+          credentialUri: ate-secret://k8s.io/default/ns1/gitlab/token
+```
+
+For each header carried by the request, use the longest matching `pathPrefix`
+that configures that header. The rule-wide `replaceHeaders` entry applies as a
+fallback. If neither applies, the placeholder is forwarded unchanged.
+Either list accepts the same credential sources.
+
+Substrate applies this policy after selecting the host and port rule. The
+gateway resolves the credential for the actor. Kubernetes Gateway API also
+supports path-based header changes. Its `RequestHeaderModifier` sets a value
+from the route configuration.
+[Gateway API header modifiers](https://gateway-api.sigs.k8s.io/guides/user-guides/http-header-modifier/)
+
+Matching uses the request path as seen by the gateway and ignores the query.
+A trailing slash is significant in Substrate. `/api` matches `/api` and
+`/api/v4`, while `/api/` matches `/api/v4` and excludes `/api`. Neither prefix
+matches `/apis`. Gateway API's `PathPrefix` ignores a trailing slash.
+[Gateway API path matching](https://gateway-api.sigs.k8s.io/reference/api-spec/main/spec/#pathmatchtype)
+
+Configure literal prefixes with slashes and URI unreserved characters.
+Requests with dot or empty segments, path parameters, or ambiguous percent
+encoding use only rule-wide replacements. The path matcher excludes encoded
+percent signs. It accepts encoded slashes, as used in GitLab project names,
+when the path passes segment validation with and without decoding.
+
+The origin still enforces access control, including any token audience and
+privileges. Account for path rewrites at the origin and intermediary proxies
+when choosing a prefix.
+
+Envoy supports these replacements. AgentGateway and older gateways apply only
+the rule-wide `replaceHeaders` entries. Older API servers reject policy writes
+that include this field. Upgrade the API server and use a gateway that supports
+the field before relying on a path-specific replacement.
+
 ### Credential URIs
 
 A credential URI has the form
@@ -309,41 +365,6 @@ gcloud iam workload-identity-pools providers create-oidc PROVIDER \
 STS requires a scope, such as `https://www.googleapis.com/auth/cloud-platform`.
 It returns a federated token, which works with services that support direct
 resource access. The gateway doesn't impersonate a service account.
-
-### Credentials for part of a host
-
-`pathEffects` replaces headers only on the requests whose path lies under a
-prefix. Use it when one host takes different credentials on different paths,
-or when a credential must not reach the rest of its host:
-
-```yaml
-effects:
-  replaceHeaders:
-  - header: Authorization
-    prefix: "Basic "
-    credentialUri: ate-secret://k8s.io/default/ns1/gitlab/basic
-  pathEffects:
-  - pathPrefix: /api/
-    replaceHeaders:
-    - header: Authorization
-      prefix: "Bearer "
-      credentialUri: ate-secret://k8s.io/default/ns1/gitlab/token
-```
-
-For each header, the entry with the longest matching `pathPrefix` applies,
-and `replaceHeaders` applies where no prefix matches. With no `replaceHeaders`
-entry for the header, a request outside every prefix keeps its placeholder. To
-keep a credential on one part of a host, put it only in `pathEffects`.
-
-A prefix matches the path without its query, byte for byte, at a segment
-boundary: `/api` matches `/api` and `/api/v4` but not `/apis`. A request path
-with a dot segment, two slashes in a row, a backslash, or a percent-encoded `.`
-or `\` matches no prefix, because an origin may resolve it outside the prefix.
-The check assumes the origin decodes the path once. Don't scope a credential
-to an origin that decodes it twice.
-
-A gateway older than `pathEffects` ignores it. Requests then get only the
-`replaceHeaders` entries.
 
 ### (Preview) Client certificates
 

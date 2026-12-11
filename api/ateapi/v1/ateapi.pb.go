@@ -2226,18 +2226,17 @@ type HttpRuleEffects struct {
 	// +k8s:customUnique # case-insensitive
 	// +k8s:customValidation # for duplicate headers
 	ReplaceHeaders []*CredentialHeader `protobuf:"bytes,1,rep,name=replace_headers,json=replaceHeaders,proto3" json:"replace_headers,omitempty"`
-	// Effects applied only to requests whose path lies under a prefix. For each
-	// header name, the entry with the longest matching path_prefix that
-	// replaces the header applies. When no prefix matches, replace_headers
-	// applies. Path prefixes must be unique.
+	// Credential header replacements selected by the request path. For each
+	// header name, the longest matching prefix that configures that header
+	// takes precedence over replace_headers. Path prefixes must be unique.
 	//
 	// +k8s:optional
 	// +k8s:maxItems=16
 	// +k8s:listType=map
 	// +k8s:listMapKey=path_prefix
-	PathEffects   []*HttpPathEffects `protobuf:"bytes,2,rep,name=path_effects,json=pathEffects,proto3" json:"path_effects,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	PathHeaderReplacements []*HttpPathHeaderReplacements `protobuf:"bytes,2,rep,name=path_header_replacements,json=pathHeaderReplacements,proto3" json:"path_header_replacements,omitempty"`
+	unknownFields          protoimpl.UnknownFields
+	sizeCache              protoimpl.SizeCache
 }
 
 func (x *HttpRuleEffects) Reset() {
@@ -2277,27 +2276,21 @@ func (x *HttpRuleEffects) GetReplaceHeaders() []*CredentialHeader {
 	return nil
 }
 
-func (x *HttpRuleEffects) GetPathEffects() []*HttpPathEffects {
+func (x *HttpRuleEffects) GetPathHeaderReplacements() []*HttpPathHeaderReplacements {
 	if x != nil {
-		return x.PathEffects
+		return x.PathHeaderReplacements
 	}
 	return nil
 }
 
-// HttpPathEffects contains effects applied to the requests under a path
-// prefix.
-type HttpPathEffects struct {
+// HttpPathHeaderReplacements replaces credential headers for one HTTP path prefix.
+type HttpPathHeaderReplacements struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// The path prefix. It matches the request path without its query, byte for
-	// byte, at a segment boundary: "/api" matches "/api" and "/api/v4" but not
-	// "/apis", and "/api/" matches "/api/v4" but not "/api". A request path
-	// with a dot segment, two slashes in a row, a backslash, or a
-	// percent-encoded "." or "\" matches no prefix, because an origin that
-	// decodes the path once may resolve it outside the prefix it starts with. A
-	// percent-encoded "/" is matched as written.
-	//
-	// The prefix must start with "/" and be printable ASCII without a query, a
-	// fragment, any of the forms above, or a percent-encoded "/".
+	// A literal path prefix beginning with "/". It permits URI unreserved
+	// characters and slashes, without dot or empty segments. Matching is
+	// case-sensitive, ignores the query and requires a segment boundary.
+	// A trailing slash is significant: "/api/" matches "/api/v4" but not "/api".
+	// Request paths with ambiguous segments or encoding match no path prefix.
 	//
 	// +k8s:required
 	// +k8s:maxLength=1024
@@ -2317,20 +2310,20 @@ type HttpPathEffects struct {
 	sizeCache      protoimpl.SizeCache
 }
 
-func (x *HttpPathEffects) Reset() {
-	*x = HttpPathEffects{}
+func (x *HttpPathHeaderReplacements) Reset() {
+	*x = HttpPathHeaderReplacements{}
 	mi := &file_api_ateapi_v1_ateapi_proto_msgTypes[21]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *HttpPathEffects) String() string {
+func (x *HttpPathHeaderReplacements) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*HttpPathEffects) ProtoMessage() {}
+func (*HttpPathHeaderReplacements) ProtoMessage() {}
 
-func (x *HttpPathEffects) ProtoReflect() protoreflect.Message {
+func (x *HttpPathHeaderReplacements) ProtoReflect() protoreflect.Message {
 	mi := &file_api_ateapi_v1_ateapi_proto_msgTypes[21]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -2342,19 +2335,19 @@ func (x *HttpPathEffects) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use HttpPathEffects.ProtoReflect.Descriptor instead.
-func (*HttpPathEffects) Descriptor() ([]byte, []int) {
+// Deprecated: Use HttpPathHeaderReplacements.ProtoReflect.Descriptor instead.
+func (*HttpPathHeaderReplacements) Descriptor() ([]byte, []int) {
 	return file_api_ateapi_v1_ateapi_proto_rawDescGZIP(), []int{21}
 }
 
-func (x *HttpPathEffects) GetPathPrefix() string {
+func (x *HttpPathHeaderReplacements) GetPathPrefix() string {
 	if x != nil {
 		return x.PathPrefix
 	}
 	return ""
 }
 
-func (x *HttpPathEffects) GetReplaceHeaders() []*CredentialHeader {
+func (x *HttpPathHeaderReplacements) GetReplaceHeaders() []*CredentialHeader {
 	if x != nil {
 		return x.ReplaceHeaders
 	}
@@ -12767,11 +12760,11 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x03all\x18\x01 \x01(\v2\x1d.substrate.ateapi.v1.AllPortsR\x03all\x12\x18\n" +
 	"\anumbers\x18\x02 \x03(\x05R\anumbers\"\n" +
 	"\n" +
-	"\bAllPorts\"\xaa\x01\n" +
+	"\bAllPorts\"\xcc\x01\n" +
 	"\x0fHttpRuleEffects\x12N\n" +
-	"\x0freplace_headers\x18\x01 \x03(\v2%.substrate.ateapi.v1.CredentialHeaderR\x0ereplaceHeaders\x12G\n" +
-	"\fpath_effects\x18\x02 \x03(\v2$.substrate.ateapi.v1.HttpPathEffectsR\vpathEffects\"\x82\x01\n" +
-	"\x0fHttpPathEffects\x12\x1f\n" +
+	"\x0freplace_headers\x18\x01 \x03(\v2%.substrate.ateapi.v1.CredentialHeaderR\x0ereplaceHeaders\x12i\n" +
+	"\x18path_header_replacements\x18\x02 \x03(\v2/.substrate.ateapi.v1.HttpPathHeaderReplacementsR\x16pathHeaderReplacements\"\x8d\x01\n" +
+	"\x1aHttpPathHeaderReplacements\x12\x1f\n" +
 	"\vpath_prefix\x18\x01 \x01(\tR\n" +
 	"pathPrefix\x12N\n" +
 	"\x0freplace_headers\x18\x02 \x03(\v2%.substrate.ateapi.v1.CredentialHeaderR\x0ereplaceHeaders\"\xfc\x01\n" +
@@ -13569,7 +13562,7 @@ var file_api_ateapi_v1_ateapi_proto_goTypes = []any{
 	(*Ports)(nil),                              // 30: substrate.ateapi.v1.Ports
 	(*AllPorts)(nil),                           // 31: substrate.ateapi.v1.AllPorts
 	(*HttpRuleEffects)(nil),                    // 32: substrate.ateapi.v1.HttpRuleEffects
-	(*HttpPathEffects)(nil),                    // 33: substrate.ateapi.v1.HttpPathEffects
+	(*HttpPathHeaderReplacements)(nil),         // 33: substrate.ateapi.v1.HttpPathHeaderReplacements
 	(*CredentialHeader)(nil),                   // 34: substrate.ateapi.v1.CredentialHeader
 	(*TokenExchangeSource)(nil),                // 35: substrate.ateapi.v1.TokenExchangeSource
 	(*FormEntry)(nil),                          // 36: substrate.ateapi.v1.FormEntry
@@ -13770,8 +13763,8 @@ var file_api_ateapi_v1_ateapi_proto_depIdxs = []int32{
 	30,  // 32: substrate.ateapi.v1.TlsPassthroughRule.ports:type_name -> substrate.ateapi.v1.Ports
 	31,  // 33: substrate.ateapi.v1.Ports.all:type_name -> substrate.ateapi.v1.AllPorts
 	34,  // 34: substrate.ateapi.v1.HttpRuleEffects.replace_headers:type_name -> substrate.ateapi.v1.CredentialHeader
-	33,  // 35: substrate.ateapi.v1.HttpRuleEffects.path_effects:type_name -> substrate.ateapi.v1.HttpPathEffects
-	34,  // 36: substrate.ateapi.v1.HttpPathEffects.replace_headers:type_name -> substrate.ateapi.v1.CredentialHeader
+	33,  // 35: substrate.ateapi.v1.HttpRuleEffects.path_header_replacements:type_name -> substrate.ateapi.v1.HttpPathHeaderReplacements
+	34,  // 36: substrate.ateapi.v1.HttpPathHeaderReplacements.replace_headers:type_name -> substrate.ateapi.v1.CredentialHeader
 	37,  // 37: substrate.ateapi.v1.CredentialHeader.actor_jwt:type_name -> substrate.ateapi.v1.ActorJwtSource
 	35,  // 38: substrate.ateapi.v1.CredentialHeader.token_exchange:type_name -> substrate.ateapi.v1.TokenExchangeSource
 	37,  // 39: substrate.ateapi.v1.TokenExchangeSource.subject_actor_jwt:type_name -> substrate.ateapi.v1.ActorJwtSource

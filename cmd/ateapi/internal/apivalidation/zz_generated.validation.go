@@ -6177,13 +6177,13 @@ func Validate_HttpGetAction(
 	return errs
 }
 
-// Validate_HttpPathEffects validates an instance of HttpPathEffects according
+// Validate_HttpPathHeaderReplacements validates an instance of HttpPathHeaderReplacements according
 // to declarative validation rules in the API schema.
-func Validate_HttpPathEffects(
+func Validate_HttpPathHeaderReplacements(
 	ctx context.Context, op operation.Operation, fldPath *field.Path,
-	obj, oldObj *v1.HttpPathEffects) (errs field.ErrorList) {
+	obj, oldObj *v1.HttpPathHeaderReplacements) (errs field.ErrorList) {
 
-	{ // field v1.HttpPathEffects.PathPrefix
+	{ // field v1.HttpPathHeaderReplacements.PathPrefix
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj *string,
@@ -6204,7 +6204,7 @@ func Validate_HttpPathEffects(
 				return // do not proceed
 			}
 			// custom validation
-			if e := ValidateCustom_HttpPathEffects_PathPrefix(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
+			if e := ValidateCustom_HttpPathHeaderReplacements_PathPrefix(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
 				errs = append(errs, e...)
 			}
 			if e := validate.MaxLength(ctx, op, fldPath, obj, oldObj, 1024); len(e) != 0 {
@@ -6213,13 +6213,13 @@ func Validate_HttpPathEffects(
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.HttpPathEffects) *string {
+			func(oldObj *v1.HttpPathHeaderReplacements) *string {
 				return &oldObj.PathPrefix
 			})
 		errs = append(errs, fn(fldPath.Child("path_prefix"), &obj.PathPrefix, oldVal, oldObj != nil)...)
 	}
 
-	{ // field v1.HttpPathEffects.ReplaceHeaders
+	{ // field v1.HttpPathHeaderReplacements.ReplaceHeaders
 		fn := func(
 			fldPath *field.Path,
 			obj, oldObj []*v1.CredentialHeader,
@@ -6249,7 +6249,7 @@ func Validate_HttpPathEffects(
 				return // do not proceed
 			}
 			// custom validation
-			if e := ValidateCustom_HttpPathEffects_ReplaceHeaders(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
+			if e := ValidateCustom_HttpPathHeaderReplacements_ReplaceHeaders(ctx, op, fldPath, obj, oldObj); len(e) != 0 {
 				errs = append(errs, e...)
 			}
 			// iterate the list and call the type's validation function
@@ -6260,7 +6260,7 @@ func Validate_HttpPathEffects(
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.HttpPathEffects) []*v1.CredentialHeader {
+			func(oldObj *v1.HttpPathHeaderReplacements) []*v1.CredentialHeader {
 				return oldObj.ReplaceHeaders
 			})
 		errs = append(errs, fn(fldPath.Child("replace_headers"), obj.ReplaceHeaders, oldVal, oldObj != nil)...)
@@ -6436,10 +6436,10 @@ func Validate_HttpRuleEffects(
 		errs = append(errs, fn(fldPath.Child("replace_headers"), obj.ReplaceHeaders, oldVal, oldObj != nil)...)
 	}
 
-	{ // field v1.HttpRuleEffects.PathEffects
+	{ // field v1.HttpRuleEffects.PathHeaderReplacements
 		fn := func(
 			fldPath *field.Path,
-			obj, oldObj []*v1.HttpPathEffects,
+			obj, oldObj []*v1.HttpPathHeaderReplacements,
 			oldValueCorrelated bool) (errs field.ErrorList) {
 			// don't revalidate unchanged data
 			if oldValueCorrelated && op.Type == operation.Update {
@@ -6449,7 +6449,7 @@ func Validate_HttpRuleEffects(
 			}
 			// call field-attached validations
 			earlyReturn := false
-			if e := validate.PtrSliceNoNils[v1.HttpPathEffects](ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+			if e := validate.PtrSliceNoNils[v1.HttpPathHeaderReplacements](ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
 				errs = append(errs, e...)
 				earlyReturn = true
 			}
@@ -6465,21 +6465,25 @@ func Validate_HttpRuleEffects(
 			}
 			// lists with map semantics require unique keys
 			if e := validate.PtrSliceUnique(ctx, op, fldPath, obj, oldObj,
-				func(a *v1.HttpPathEffects, b *v1.HttpPathEffects) bool { return a.PathPrefix == b.PathPrefix }); len(e) != 0 {
+				func(a *v1.HttpPathHeaderReplacements, b *v1.HttpPathHeaderReplacements) bool {
+					return a.PathPrefix == b.PathPrefix
+				}); len(e) != 0 {
 				errs = append(errs, e...)
 			}
 			// iterate the list and call the type's validation function
 			if e := validate.EachPtrSliceVal(ctx, op, fldPath, obj, oldObj,
-				func(a *v1.HttpPathEffects, b *v1.HttpPathEffects) bool { return a.PathPrefix == b.PathPrefix }, ateDeepEqual, Validate_HttpPathEffects); len(e) != 0 {
+				func(a *v1.HttpPathHeaderReplacements, b *v1.HttpPathHeaderReplacements) bool {
+					return a.PathPrefix == b.PathPrefix
+				}, ateDeepEqual, Validate_HttpPathHeaderReplacements); len(e) != 0 {
 				errs = append(errs, e...)
 			}
 			return
 		}
 		oldVal := safe.Field(oldObj,
-			func(oldObj *v1.HttpRuleEffects) []*v1.HttpPathEffects {
-				return oldObj.PathEffects
+			func(oldObj *v1.HttpRuleEffects) []*v1.HttpPathHeaderReplacements {
+				return oldObj.PathHeaderReplacements
 			})
-		errs = append(errs, fn(fldPath.Child("path_effects"), obj.PathEffects, oldVal, oldObj != nil)...)
+		errs = append(errs, fn(fldPath.Child("path_header_replacements"), obj.PathHeaderReplacements, oldVal, oldObj != nil)...)
 	}
 
 	return errs

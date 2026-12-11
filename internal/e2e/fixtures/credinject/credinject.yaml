@@ -40,6 +40,7 @@ metadata:
 type: Opaque
 stringData:
   token: "e2e-cred-inject-token"
+  basic: "Z2l0OmUyZS1iYXNpYw=="
 
 ---
 
