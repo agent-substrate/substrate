@@ -727,6 +727,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 	if err != nil {
 		return nil, err
 	}
+	defer close(hosted.bootDone)
 	rcmd := &runsc{
 		path:           req.GetRunscPath(),
 		actorUID:       req.GetActorUid(),
@@ -743,6 +744,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 			if hosted.memory.Killed() {
 				retErr = fmt.Errorf("killed for exceeding its memory limit: %w", retErr)
 			}
+			hosted.stopping.Store(true)
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
 			if err := s.tunnel.Deactivate(cleanupCtx, workerstats.ActorAttributionFromRequest(req)); err != nil {
@@ -789,8 +791,19 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 	// image layers plus the bundle's private upper. atelet runs with no
 	// capabilities, so ateworker mounts it, and runsc's gofer resolves the
 	// mount in this pod's mount namespace.
+	tails := make(map[string]*actorlog.LogTail)
+	defer func() {
+		for _, tail := range tails {
+			tail.Stop()
+		}
+	}()
 	for _, ac := range req.GetSpec().GetContainers() {
-		pw, err := s.startContainerLogs(hosted, rcmd, ac.GetName())
+		var tail *actorlog.LogTail
+		if ac.GetWakeupProbe() != nil {
+			tail = actorlog.NewLogTail()
+			tails[ac.GetName()] = tail
+		}
+		pw, err := s.startContainerLogs(hosted, rcmd, ac.GetName(), tail)
 		if err != nil {
 			return nil, fmt.Errorf("while starting json log pipe for %q: %w", ac.GetName(), err)
 		}
@@ -805,10 +818,15 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		if err := rcmd.cmdStart(ctx, pw, ac.GetName()); err != nil {
 			return nil, fmt.Errorf("while starting %q application container: %w", ac.GetName(), err)
 		}
+		// Drop the worker's write end so container exit reaches EOF during wakeup probing.
+		pw.Close()
 	}
 
 	// Block until every wakeup-probe-enabled container reports 200.
-	if err := wakeupprobe.WaitAll(ctx, req.GetSpec().GetContainers(), actornet.ActorVethIP, wakeupprobe.DialFunc(s.sandboxDialer(req.GetActorUid()))); err != nil {
+	waitExit := func(wctx context.Context, containerName string) error {
+		return watchContainerExit(wctx, rcmd, containerName, tails[containerName])
+	}
+	if err := wakeupprobe.WaitAll(ctx, req.GetSpec().GetContainers(), actornet.ActorVethIP, wakeupprobe.DialFunc(s.sandboxDialer(req.GetActorUid())), wakeupprobe.WithExitFunc(waitExit)); err != nil {
 		return nil, fmt.Errorf("while waiting for container wakeup probe: %w", err)
 	}
 	if err := s.tunnel.ActivateIngress(attribution, s.sandboxDialer(req.GetActorUid())); err != nil {
@@ -1198,6 +1216,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	if err != nil {
 		return nil, err
 	}
+	defer close(hosted.bootDone)
 	rcmd := &runsc{
 		path:           req.GetRunscPath(),
 		actorUID:       req.GetActorUid(),
@@ -1214,6 +1233,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 			if hosted.memory.Killed() {
 				retErr = fmt.Errorf("killed for exceeding its memory limit: %w", retErr)
 			}
+			hosted.stopping.Store(true)
 			cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 			defer cancel()
 			if err := s.tunnel.Deactivate(cleanupCtx, attribution); err != nil {
@@ -1286,8 +1306,19 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	// Create and restore each application container, each with its own log pipe so
 	// every line is tagged with the originating container (ate.actor.container.name).
 	// app_create includes starting that pipe.
+	tails := make(map[string]*actorlog.LogTail)
+	defer func() {
+		for _, tail := range tails {
+			tail.Stop()
+		}
+	}()
 	for _, ac := range containers {
-		pw, err := s.startContainerLogs(hosted, rcmd, ac.GetName())
+		var tail *actorlog.LogTail
+		if ac.GetWakeupProbe() != nil {
+			tail = actorlog.NewLogTail()
+			tails[ac.GetName()] = tail
+		}
+		pw, err := s.startContainerLogs(hosted, rcmd, ac.GetName(), tail)
 		timing.appCreate += lap(&tLast)
 		if err != nil {
 			return nil, fmt.Errorf("while starting json log pipe for %q: %w", ac.GetName(), err)
@@ -1318,10 +1349,15 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 				return nil, fmt.Errorf("while restoring %q application container: %w", ac.GetName(), err)
 			}
 		}
+		// Drop the worker's write end so container exit reaches EOF during wakeup probing.
+		pw.Close()
 	}
 
 	// Block until every wakeup-probe-enabled container reports 200.
-	err = wakeupprobe.WaitAll(ctx, containers, actornet.ActorVethIP, wakeupprobe.DialFunc(s.sandboxDialer(req.GetActorUid())))
+	waitExit := func(wctx context.Context, containerName string) error {
+		return watchContainerExit(wctx, rcmd, containerName, tails[containerName])
+	}
+	err = wakeupprobe.WaitAll(ctx, containers, actornet.ActorVethIP, wakeupprobe.DialFunc(s.sandboxDialer(req.GetActorUid())), wakeupprobe.WithExitFunc(waitExit))
 	timing.wakeupProbe = lap(&tLast)
 	if err != nil {
 		return nil, fmt.Errorf("while waiting for container wakeup probe: %w", err)
