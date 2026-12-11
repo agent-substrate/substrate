@@ -76,7 +76,11 @@ func handleFlagError(cmd *cobra.Command, err error) error {
 
 	var notExist *pflag.NotExistError
 	if errors.As(err, &notExist) {
-		return usageErrorf("unknown flag %q", specifiedNotExistFlag(notExist))
+		flag := specifiedNotExistFlag(notExist)
+		if f := cmd.Flags().Lookup("atespace"); (flag == "-n" || flag == "--namespace") && f != nil {
+			return usageErrorf("unknown flag %q (use %s to specify an atespace)", flag, formatFlagName(f))
+		}
+		return usageErrorf("unknown flag %q", flag)
 	}
 
 	return wrapUsageError(err)
