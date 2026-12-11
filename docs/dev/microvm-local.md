@@ -75,11 +75,10 @@ go run ./cmd/ate-setup --kind deploy ate-system --credential-provider='{"name":"
 go run ./cmd/ate-setup --kind deploy demo counter-microvm
 ```
 
-`deploy ate-system` assembles the guest runtime assets for the host
-architecture if not already present under `bin/microvm-assets/<arch>/`, stages
-them into the in-cluster rustfs bucket, and applies the cluster-wide `microvm`
-`SandboxConfig`. `deploy demo counter-microvm` then deploys the demo worker
-pool + template.
+`deploy ate-system` applies the static cluster-wide `microvm` `SandboxConfig`
+pointing at upstream GitHub Releases, and `atelet` fetches and verifies the
+guest runtime assets on each node on first use. `deploy demo counter-microvm`
+then deploys the demo worker pool and template.
 
 ### 4. Verify
 
@@ -179,9 +178,8 @@ go run ./cmd/ate-setup --kind deploy ate-system --credential-provider='{"name":"
 go run ./cmd/ate-setup --kind deploy demo counter-microvm
 ```
 
-The first run of `deploy ate-system` downloads the guest runtime
-releases and extracts them into `bin/microvm-assets/<arch>/`; later
-runs reuse that directory when the version stamp and SHA-256 digests match.
+On first use, `atelet` downloads and verifies the guest runtime assets into its
+node-local cache; later actors reuse the cached files.
 
 Verify as in Option A, step 4.
 
