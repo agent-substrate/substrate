@@ -12,12 +12,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Upgrades a cluster running a release to this checkout, with actors on it,
-# following docs/guides/upgrade.md, and checks that every actor survives (see
-# internal/e2e/upgrade). Two installs on one kind cluster take too long for
-# every PR, so this runs on every push to a release branch (both same-minor
-# and, for Y > 0, previous-minor), nightly on main from the newest release,
-# and on demand for any branch.
+# Upgrades a cluster running a release to this checkout, then rolls it back,
+# with actors on it. It follows docs/guides/upgrade.md and checks that every
+# actor survives (see internal/e2e/upgrade). Two installs on one kind cluster
+# take too long for every PR, so this runs on every push to a release branch
+# (both same-minor and, for Y > 0, previous-minor), nightly on main from the
+# newest release, and on demand for any branch.
 name: upgrade-e2e
 on:
   push:
@@ -85,6 +85,7 @@ jobs:
     - name: Checkout ${{ matrix.target.from }}
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       with:
+        repository: agent-substrate/substrate
         ref: ${{ matrix.target.from }}
         path: old
     - name: Setup Go
@@ -103,13 +104,14 @@ jobs:
     - name: Install ${{ matrix.target.from }}
       working-directory: old
       run: ../new/.github/scripts/upgrade-e2e/install-old.sh ${{ matrix.sandbox }}
-    - name: Upgrade to ${{ github.ref_name }}
-      # The suite performs the upgrade with this checkout's ate-setup, in the
-      # runbook's order and from a copy of the install record, and checks the
-      # actors after every step.
+    - name: Upgrade to ${{ github.ref_name }} and roll back
+      # The suite upgrades with this checkout's ate-setup, then rolls back
+      # with the old checkout's, checking the actors after every step.
       working-directory: new
       env:
         E2E_ATE_SETUP_CONFIG: ${{ github.workspace }}/new.yaml
+        E2E_ROLLBACK_CHECKOUT: ${{ github.workspace }}/old
+        E2E_ROLLBACK_ATE_SETUP_CONFIG: ${{ github.workspace }}/old.yaml
         E2E_JUNIT_FILE: ${{ github.workspace }}/_artifacts/e2e-upgrade-${{ matrix.target.lane }}-${{ matrix.sandbox }}.xml
         # A minor upgrade may roll the pool at ate-controller's step; a patch
         # upgrade may not (see pick-from.sh).
