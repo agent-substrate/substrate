@@ -45,7 +45,9 @@ spec:
           sha256: "4b43f4f6de6500203b01214a790314eea4182f5f110594ddb28ae2805622f06f"
         kata-kernel:
           url: "https://github.com/kata-containers/kata-containers/releases/download/4.4.0/kata-static-substrate-4.4.0-arm64.tar.zst"
-          archivePath: "opt/kata/share/kata-containers/vmlinux.container"
+          # point directly at the versioned kernel so arm64 extracts in one pass
+          # (the vmlinux.container symlink appears after the target in the arm64 tarball)
+          archivePath: "opt/kata/share/kata-containers/vmlinux-6.18.62-211"
           sha256: "daa09cde28472ee6afad203a20c94a6ce1c96c9d8dffafdd4c0e87c59262d64a"
         kata-image:
           url: "https://github.com/kata-containers/kata-containers/releases/download/4.4.0/kata-static-substrate-4.4.0-arm64.tar.zst"
