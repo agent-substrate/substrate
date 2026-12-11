@@ -204,3 +204,22 @@ func TestTrustBundleSourceCombined(t *testing.T) {
 		}
 	})
 }
+
+func TestTrustBundleSourceClusterTrustBundle(t *testing.T) {
+	const name = "example.com:signer:bundle"
+	certPEM := testCertPEM(t)
+	s := NewSource(ctbLister(t, &certsv1.ClusterTrustBundle{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec:       certsv1.ClusterTrustBundleSpec{TrustBundle: "junk\n" + string(certPEM)},
+	}).Get, nil)
+	got, err := s.ClusterTrustBundle(name)
+	if err != nil {
+		t.Fatalf("ClusterTrustBundle: %v", err)
+	}
+	if diff := cmp.Diff(parseBundle(t, certPEM), parseBundle(t, got)); diff != "" {
+		t.Errorf("anchors mismatch (-want +got):\n%s", diff)
+	}
+	if _, err := s.ClusterTrustBundle("missing"); err == nil || !strings.Contains(err.Error(), `ClusterTrustBundle "missing" not found`) {
+		t.Errorf("missing bundle error = %v", err)
+	}
+}

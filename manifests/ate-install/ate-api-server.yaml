@@ -209,6 +209,7 @@ spec:
           # mTLS + HTTP CONNECT to the egress gateway.
           # ate-setup replaces the value with its --default-egress-gateway-address setting.
           - --default-egress-gateway-address=atenet-egress.ate-system.svc:443
+          - --default-egress-gateway-trust-bundle=servicedns.podcert.ate.dev:identity:primary-bundle
           # Graceful shutdown knobs. The sum must fit within terminationGracePeriodSeconds.
           - --drain-delay=13s
           - --drain-timeout=15s

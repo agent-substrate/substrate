@@ -4014,3 +4014,28 @@ func TestAssignWorkerAttempt_RequiredCapabilities(t *testing.T) {
 type staticFleet []*ateapi.Worker
 
 func (f staticFleet) Workers() ([]*ateapi.Worker, error) { return f, nil }
+
+func TestEgressGateway(t *testing.T) {
+	if got := (&ActorWorkflow{gates: preview.NewForTest(t)}).egressGateway(); got != nil {
+		t.Fatalf("egressGateway without an address = %v, want nil", got)
+	}
+	const (
+		address = "egress.example:443"
+		bundle  = "example.com:signer:bundle"
+	)
+	for _, tc := range []struct {
+		name  string
+		gates *preview.Gates
+		want  *ateletpb.EgressGateway
+	}{
+		{name: "gate disabled", gates: preview.NewForTest(t), want: &ateletpb.EgressGateway{Address: address}},
+		{name: "gate enabled", gates: preview.NewForTest(t, string(preview.GateEgressGatewayTrustBundles)), want: &ateletpb.EgressGateway{Address: address, TrustBundle: bundle}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := &ActorWorkflow{egressGatewayAddress: address, egressGatewayTrustBundle: bundle, gates: tc.gates}
+			if diff := cmp.Diff(tc.want, w.egressGateway(), protocmp.Transform()); diff != "" {
+				t.Errorf("egressGateway mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}

@@ -52,6 +52,14 @@ Enables HTTPS upstream client certificates and certificate-bound actor JWTs (`tl
 - Version: introduced in v1.1 (off by default).
 - Docs: [MintActorCertificate](api-guide.md#mintactorcertificate), [Actor JWTs](../guides/actor-jwts.md)
 
+### `EgressGatewayTrustBundles`
+
+Lets ate-api-server select the ClusterTrustBundle that workers use to verify the egress gateway.
+
+- Enable: `--preview=EgressGatewayTrustBundles` on the server (no client opt-in required).
+- Version: introduced in v1.1 (off by default).
+- Docs: [Installation settings](../guides/operator-install.md#settings)
+
 ### `ExternalVolumes`
 
 Integrates Agent Substrate with Container Storage Interface (CSI) drivers to dynamically provision per-actor external volumes whose state persists across suspends and resumes.

@@ -366,6 +366,9 @@ func (e *Env) applyWithAPIServerEnvHash(ctx context.Context, manifest []byte) er
 	if err := setAPIServerEgressAddressArg(objs, e.Cfg.DefaultEgressGatewayAddress); err != nil {
 		return err
 	}
+	if err := setAPIServerEgressTrustBundleArg(objs, e.Cfg.DefaultEgressGatewayTrustBundle); err != nil {
+		return err
+	}
 	if msg := sharedBootstrapOwnerWarning(e.Cfg.APIAuthzBootstrapOwners, e.Namespace()); msg != "" {
 		log.Warnf("%s", msg)
 	}
@@ -418,6 +421,8 @@ func setAPIServerEgressGatewayArgs(objs []*unstructured.Unstructured, namespace 
 // setAPIServerEgressAddressArg owns.
 const apiServerEgressAddressFlag = "--default-egress-gateway-address"
 
+const apiServerEgressTrustBundleFlag = "--default-egress-gateway-trust-bundle"
+
 // setAPIServerEgressAddressArg sets ate-api-server's default egress gateway
 // address on its container in objs, replacing the one the manifest carries.
 // An empty address drops the flag, which leaves actors with no egress: besides
@@ -428,6 +433,14 @@ func setAPIServerEgressAddressArg(objs []*unstructured.Unstructured, address str
 		values = []string{address}
 	}
 	return setAPIServerFlag(objs, apiServerEgressAddressFlag, values)
+}
+
+func setAPIServerEgressTrustBundleArg(objs []*unstructured.Unstructured, bundle string) error {
+	var values []string
+	if bundle != "" {
+		values = []string{bundle}
+	}
+	return setAPIServerFlag(objs, apiServerEgressTrustBundleFlag, values)
 }
 
 // apiServerIngressRouterFlag is the ate-api-server flag

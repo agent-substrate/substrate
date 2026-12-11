@@ -58,6 +58,24 @@ func ActorSandboxAssetsDir(actorUID string) string {
 	return filepath.Join(ActorsDir, actorUID, "sandbox-assets")
 }
 
+// ActorEgressGatewayDir holds atelet's persisted egress gateway state for an
+// actor.
+func ActorEgressGatewayDir(actorUID string) string {
+	return filepath.Join(ActorsDir, actorUID, "egress-gateway")
+}
+
+// ActorEgressGatewayTrustBundlePath is the PEM file atelet maintains for an
+// actor activation and atunnel requires for its egress gateway.
+func ActorEgressGatewayTrustBundlePath(actorUID, activationUID string) string {
+	return filepath.Join(ActorEgressGatewayDir(actorUID), activationUID, "trust-bundle.pem")
+}
+
+// ActorEgressGatewayRegistrationPath records which ClusterTrustBundle atelet
+// must refresh for the actor's current activation.
+func ActorEgressGatewayRegistrationPath(actorUID string) string {
+	return filepath.Join(ActorEgressGatewayDir(actorUID), "registration.json")
+}
+
 // WorkerSupportSocket is the node-local atelet socket used by atunnel
 // to request credentials for the worker's current actor assignment.
 var WorkerSupportSocket = filepath.Join(BasePath, "worker-support.sock")

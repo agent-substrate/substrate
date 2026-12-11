@@ -29,6 +29,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
+	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/preview"
 )
 
@@ -497,6 +498,29 @@ func TestLoadDefaultEgressGatewayAddress(t *testing.T) {
 	}
 }
 
+func TestLoadDefaultEgressGatewayTrustBundle(t *testing.T) {
+	loadEnv(t)
+	cfg, err := Load(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := cfg.DefaultEgressGatewayTrustBundle, installdefaults.ServiceDNSTrustBundle; got != want {
+		t.Errorf("DefaultEgressGatewayTrustBundle = %q, want %q", got, want)
+	}
+	t.Setenv("ATE_DEFAULT_EGRESS_GATEWAY_TRUST_BUNDLE", "example.com:signer:bundle")
+	cfg, err = Load(Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.DefaultEgressGatewayTrustBundle; got != "example.com:signer:bundle" {
+		t.Errorf("DefaultEgressGatewayTrustBundle = %q", got)
+	}
+	t.Setenv("ATE_DEFAULT_EGRESS_GATEWAY_TRUST_BUNDLE", strings.Repeat("x", 254))
+	if _, err := Load(Options{}); err == nil || !strings.Contains(err.Error(), "no longer than 253 characters") {
+		t.Fatalf("Load() error = %v, want maximum length error", err)
+	}
+}
+
 // ate-setup replaces the address in the manifest with its default, so both
 // must name the same Service.
 func TestDefaultEgressGatewayAddressMatchesManifest(t *testing.T) {
@@ -510,6 +534,10 @@ func TestDefaultEgressGatewayAddressMatchesManifest(t *testing.T) {
 		t.Fatalf("reading the ate-api-server manifest: %v", err)
 	}
 	want := fmt.Sprintf("--default-egress-gateway-address=%s\n", cfg.DefaultEgressGatewayAddress)
+	if !strings.Contains(string(manifest), want) {
+		t.Errorf("ate-api-server.yaml does not carry %q", strings.TrimSpace(want))
+	}
+	want = fmt.Sprintf("--default-egress-gateway-trust-bundle=%s\n", cfg.DefaultEgressGatewayTrustBundle)
 	if !strings.Contains(string(manifest), want) {
 		t.Errorf("ate-api-server.yaml does not carry %q", strings.TrimSpace(want))
 	}
