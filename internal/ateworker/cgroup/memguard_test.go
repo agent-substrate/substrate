@@ -48,11 +48,7 @@ func overLimitLeaf(t *testing.T, limit int) (root, name string) {
 
 func killWritten(t *testing.T, root, name string) bool {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(root, name, "cgroup.kill"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b) == "1"
+	return readCgroupValue(t, filepath.Join(root, name, "cgroup.kill")) == "1"
 }
 
 func TestMemoryGuardKillsOnce(t *testing.T) {

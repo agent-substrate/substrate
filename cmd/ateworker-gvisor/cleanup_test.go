@@ -132,7 +132,7 @@ func TestTeardownContainers(t *testing.T) {
 			}
 			assertCalls(t, f, "delete app _sandbox")
 			if tc.leaf != nil {
-				if got, err := os.ReadFile(filepath.Join(leaf, "cgroup.kill")); err != nil || string(got) != tc.wantKilled {
+				if got, err := os.ReadFile(filepath.Join(leaf, "cgroup.kill")); err != nil || strings.TrimSpace(string(got)) != tc.wantKilled {
 					t.Errorf("cgroup.kill = %q, %v; want %q", got, err, tc.wantKilled)
 				}
 			}
@@ -142,7 +142,7 @@ func TestTeardownContainers(t *testing.T) {
 			if _, err := os.Stat(appLeaf); os.IsNotExist(err) != tc.wantAppLeafRemoved {
 				t.Errorf("app leaf stat error = %v, want removed %t", err, tc.wantAppLeafRemoved)
 			}
-			if got, err := os.ReadFile(filepath.Join(ckpt, "cgroup.kill")); err != nil || string(got) != tc.wantCkptKilled {
+			if got, err := os.ReadFile(filepath.Join(ckpt, "cgroup.kill")); err != nil || strings.TrimSpace(string(got)) != tc.wantCkptKilled {
 				t.Errorf("checkpoint cgroup.kill = %q, %v; want %q", got, err, tc.wantCkptKilled)
 			}
 		})
