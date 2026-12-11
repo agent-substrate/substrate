@@ -177,6 +177,10 @@ type Config struct {
 	HasInstallRecord bool
 	// FailedInstallRecord reports whether that record came from a failed run.
 	FailedInstallRecord bool
+	// RecordedContext is the cluster stored in that record.
+	RecordedContext string
+	// RecordedOutcome is how the run that wrote the record ended.
+	RecordedOutcome Outcome
 	// RecordedSubstrateVersion is the release stored in that record.
 	RecordedSubstrateVersion string
 

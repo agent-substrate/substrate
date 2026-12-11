@@ -17,6 +17,7 @@ package steps
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
 	"go.ate.dev/substrate/internal/apiconfig"
@@ -29,6 +30,12 @@ var trustBundleNames = []string{
 	"podidentity.podcert.ate.dev:identity:primary-bundle",
 	"servicedns.podcert.ate.dev:identity:primary-bundle",
 	"postgres.podcert.ate.dev:identity:primary-bundle",
+}
+
+// PodCertificateTrustBundleNames returns the bundles that must exist before
+// workloads which use pod certificates can roll out.
+func PodCertificateTrustBundleNames() []string {
+	return slices.Clone(trustBundleNames)
 }
 
 // EnsureAPIServerPrerequisites creates or reconciles the secrets and
