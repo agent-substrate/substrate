@@ -44,21 +44,32 @@ const (
 	maxArchiveSymlinkHops = 8
 	// maxHTTPRedirects matches net/http's default redirect cap.
 	maxHTTPRedirects = 10
+	// maxZstdDecoderWindow caps memory allocated by zstd decompression before sha256 verification.
+	maxZstdDecoderWindow = 64 << 20
 	// githubExpiredRedirectStatus is the HTTP status release-assets.githubusercontent.com
 	// returns when GitHub redirects to a stale signed URL (jwt:expired).
 	githubExpiredRedirectStatus = 618
+
+	defaultHTTPRetryInitialBackoff = 2 * time.Second
+	defaultHTTPRetryMaxBackoff     = 30 * time.Second
+	defaultHTTPRetryMaxAttempts    = 5
 )
 
-var (
-	// HTTP retry tuning; vars so unit tests can keep retries fast.
-	httpRetryInitialBackoff = 2 * time.Second
-	httpRetryMaxBackoff     = 30 * time.Second
-	httpRetryMaxAttempts    = 5
+type httpAssetRetryConfig struct {
+	initialBackoff time.Duration
+	maxBackoff     time.Duration
+	maxAttempts    int
+}
 
-	defaultAssetHTTPClient = newAssetHTTPClient()
+func defaultHTTPAssetRetryConfig() httpAssetRetryConfig {
+	return httpAssetRetryConfig{
+		initialBackoff: defaultHTTPRetryInitialBackoff,
+		maxBackoff:     defaultHTTPRetryMaxBackoff,
+		maxAttempts:    defaultHTTPRetryMaxAttempts,
+	}
+}
 
-	errRedirectNotAllowed = errors.New("redirect not allowed")
-)
+var errRedirectNotAllowed = errors.New("redirect not allowed")
 
 type archiveFormat int
 
@@ -100,7 +111,7 @@ func newTarDecompressor(format archiveFormat, r io.Reader, urlPath string, singl
 	case archiveFormatBzip2:
 		return bzip2.NewReader(buf), func() {}, nil
 	case archiveFormatZstd:
-		var opts []zstd.DOption
+		opts := []zstd.DOption{zstd.WithDecoderMaxWindow(maxZstdDecoderWindow)}
 		if singleThreaded {
 			opts = append(opts, zstd.WithDecoderConcurrency(1))
 		}
@@ -143,11 +154,18 @@ func checkAssetRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-func (s *Atelet) assetHTTPClient() *http.Client {
-	if s.httpClient != nil {
-		return s.httpClient
+func (s *Atelet) httpRetryConfig() httpAssetRetryConfig {
+	cfg := s.httpRetry
+	if cfg.maxAttempts <= 0 {
+		cfg.maxAttempts = defaultHTTPRetryMaxAttempts
 	}
-	return defaultAssetHTTPClient
+	if cfg.initialBackoff <= 0 {
+		cfg.initialBackoff = defaultHTTPRetryInitialBackoff
+	}
+	if cfg.maxBackoff <= 0 {
+		cfg.maxBackoff = defaultHTTPRetryMaxBackoff
+	}
+	return cfg
 }
 
 // retryableTransferError marks a mid-stream HTTP read failure that should be
@@ -213,11 +231,14 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 // 429, 5xx, and GitHub's 618 expired-redirect status). Each attempt requests
 // rawURL again so redirects are refreshed.
 func (s *Atelet) doHTTPAsset(ctx context.Context, rawURL, shown string, consume func(rc io.ReadCloser) error) error {
-	client := s.assetHTTPClient()
-	backoff := httpRetryInitialBackoff
+	if s.httpClient == nil {
+		return fmt.Errorf("while fetching %s: HTTP client is not configured", shown)
+	}
+	retry := s.httpRetryConfig()
+	backoff := retry.initialBackoff
 	var lastErr error
 
-	for attempt := 1; attempt <= httpRetryMaxAttempts; attempt++ {
+	for attempt := 1; attempt <= retry.maxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("while fetching %s: %w", shown, err)
 		}
@@ -225,7 +246,7 @@ func (s *Atelet) doHTTPAsset(ctx context.Context, rawURL, shown string, consume 
 		if err != nil {
 			return fmt.Errorf("while building request for %s: %v", shown, urlErrorCause(err))
 		}
-		resp, err := client.Do(req)
+		resp, err := s.httpClient.Do(req)
 		if err != nil {
 			// strip *url.Error so redirect targets and query strings never leak
 			cause := urlErrorCause(err)
@@ -233,7 +254,7 @@ func (s *Atelet) doHTTPAsset(ctx context.Context, rawURL, shown string, consume 
 				return fmt.Errorf("while fetching %s: %w", shown, cause)
 			}
 			lastErr = fmt.Errorf("while fetching %s: %w", shown, cause)
-			if attempt == httpRetryMaxAttempts {
+			if attempt == retry.maxAttempts {
 				return lastErr
 			}
 			slog.WarnContext(ctx, "HTTP sandbox asset request failed; retrying",
@@ -241,7 +262,7 @@ func (s *Atelet) doHTTPAsset(ctx context.Context, rawURL, shown string, consume 
 			if err := sleepWithContext(ctx, backoff); err != nil {
 				return fmt.Errorf("while fetching %s: %w", shown, err)
 			}
-			backoff = min(backoff*2, httpRetryMaxBackoff)
+			backoff = min(backoff*2, retry.maxBackoff)
 			continue
 		}
 
@@ -250,11 +271,11 @@ func (s *Atelet) doHTTPAsset(ctx context.Context, rawURL, shown string, consume 
 			statusCode := resp.StatusCode
 			_ = resp.Body.Close()
 			lastErr = fmt.Errorf("while fetching %s: unexpected HTTP status %d", shown, statusCode)
-			if !isRetryableHTTPStatus(statusCode) || attempt == httpRetryMaxAttempts {
+			if !isRetryableHTTPStatus(statusCode) || attempt == retry.maxAttempts {
 				return lastErr
 			}
 			wait := backoff
-			if d, ok := retryAfterDelay(retryAfter, httpRetryMaxBackoff); ok {
+			if d, ok := retryAfterDelay(retryAfter, retry.maxBackoff); ok {
 				wait = d
 			}
 			slog.WarnContext(ctx, "HTTP sandbox asset request returned retryable status; retrying",
@@ -262,7 +283,7 @@ func (s *Atelet) doHTTPAsset(ctx context.Context, rawURL, shown string, consume 
 			if err := sleepWithContext(ctx, wait); err != nil {
 				return fmt.Errorf("while fetching %s: %w", shown, err)
 			}
-			backoff = min(backoff*2, httpRetryMaxBackoff)
+			backoff = min(backoff*2, retry.maxBackoff)
 			continue
 		}
 
@@ -272,7 +293,7 @@ func (s *Atelet) doHTTPAsset(ctx context.Context, rawURL, shown string, consume 
 			return nil
 		}
 		var retryErr *retryableTransferError
-		if !errors.As(err, &retryErr) || ctx.Err() != nil || attempt == httpRetryMaxAttempts {
+		if !errors.As(err, &retryErr) || ctx.Err() != nil || attempt == retry.maxAttempts {
 			return err
 		}
 		lastErr = err
@@ -281,7 +302,7 @@ func (s *Atelet) doHTTPAsset(ctx context.Context, rawURL, shown string, consume 
 		if err := sleepWithContext(ctx, backoff); err != nil {
 			return fmt.Errorf("while fetching %s: %w", shown, err)
 		}
-		backoff = min(backoff*2, httpRetryMaxBackoff)
+		backoff = min(backoff*2, retry.maxBackoff)
 	}
 	return lastErr
 }
@@ -344,35 +365,84 @@ func resolveArchiveSymlink(linkPath, target string) (string, error) {
 	return resolved, nil
 }
 
-type archiveMemberRedirectError struct {
-	target string
+type archiveMemberTarget struct {
+	origPath string
+	wantPath string
+	dstPath  string
+	wantSum  []byte
+	visited  map[string]bool
+	done     bool
 }
 
-func (e *archiveMemberRedirectError) Error() string {
-	return fmt.Sprintf("archive member redirected to %q", e.target)
+type attemptArchiveTarget struct {
+	target     *archiveMemberTarget
+	wantPath   string
+	visited    map[string]bool
+	redirected bool
+	done       bool
 }
+
+var errArchiveMembersPending = errors.New("archive members pending symlink re-read")
 
 // downloadArchiveMember streams u, extracts memberPath into dstPath, and
-// verifies maxAssetBytes and sha256. Relative symlinks and hard links within
-// the archive are resolved safely: forward symlinks resolve in one pass, and a
-// symlink pointing to an earlier entry triggers one re-read for the resolved
-// target.
+// verifies maxAssetBytes and sha256.
 func (s *Atelet) downloadArchiveMember(ctx context.Context, u *url.URL, shown, memberPath, dstPath string, wantSum []byte) error {
+	return s.downloadArchiveMembers(ctx, u, shown, []*archiveMemberTarget{{
+		origPath: memberPath,
+		wantPath: memberPath,
+		dstPath:  dstPath,
+		wantSum:  wantSum,
+		visited:  map[string]bool{memberPath: true},
+	}})
+}
+
+// downloadArchiveMembers streams u, extracts every target in targets, and
+// verifies maxAssetBytes and sha256 for each. Relative symlinks and hard links
+// within the archive resolve in one pass when pointing forward, and re-read
+// only for unresolved backward links. Per-attempt state is cloned inside each
+// HTTP attempt so a retry after a mid-stream drop never mistakes a re-seen
+// symlink for a cycle.
+func (s *Atelet) downloadArchiveMembers(ctx context.Context, u *url.URL, shown string, targets []*archiveMemberTarget) error {
 	format, err := parseArchiveFormat(shown)
 	if err != nil {
 		return err
 	}
-	want := memberPath
-	visited := map[string]bool{want: true}
 
 	for range maxArchiveSymlinkHops + 1 {
+		var pending []*archiveMemberTarget
+		for _, t := range targets {
+			if !t.done {
+				pending = append(pending, t)
+			}
+		}
+		if len(pending) == 0 {
+			return nil
+		}
+
 		consume := func(rc io.ReadCloser) error {
+			attemptTargets := make([]*attemptArchiveTarget, len(pending))
+			for i, t := range pending {
+				v := make(map[string]bool, len(t.visited))
+				for k := range t.visited {
+					v[k] = true
+				}
+				attemptTargets[i] = &attemptArchiveTarget{
+					target:   t,
+					wantPath: t.wantPath,
+					visited:  v,
+				}
+			}
+
 			tr := &trackingReader{r: rc}
-			err := extractArchiveMember(ctx, tr, format, shown, want, dstPath, wantSum, visited)
-			if err != nil && tr.err != nil {
-				var redir *archiveMemberRedirectError
-				if !errors.As(err, &redir) {
-					return &retryableTransferError{err: err}
+			err := extractArchiveMembers(ctx, tr, format, shown, attemptTargets)
+			if err != nil && tr.err != nil && !errors.Is(err, errArchiveMembersPending) {
+				return &retryableTransferError{err: err}
+			}
+			if err == nil || errors.Is(err, errArchiveMembersPending) {
+				for _, at := range attemptTargets {
+					at.target.done = at.done
+					at.target.wantPath = at.wantPath
+					at.target.visited = at.visited
 				}
 			}
 			return err
@@ -380,12 +450,12 @@ func (s *Atelet) downloadArchiveMember(ctx context.Context, u *url.URL, shown, m
 
 		var streamErr error
 		if u.Scheme == "http" || u.Scheme == "https" {
-			slog.DebugContext(ctx, "Streaming archive member over HTTP",
-				slog.String("url", shown), slog.String("archive_path", want))
+			slog.DebugContext(ctx, "Streaming archive members over HTTP",
+				slog.String("url", shown), slog.Int("pending", len(pending)))
 			streamErr = s.doHTTPAsset(ctx, u.String(), shown, consume)
 		} else {
-			slog.DebugContext(ctx, "Streaming archive member from storage",
-				slog.String("url", shown), slog.String("archive_path", want))
+			slog.DebugContext(ctx, "Streaming archive members from storage",
+				slog.String("url", shown), slog.Int("pending", len(pending)))
 			rc, err := objectstorage.Open(ctx, s.anonGCSClient, u.String())
 			if err != nil {
 				return fmt.Errorf("while fetching %v: %w", shown, err)
@@ -397,26 +467,29 @@ func (s *Atelet) downloadArchiveMember(ctx context.Context, u *url.URL, shown, m
 		if streamErr == nil {
 			return nil
 		}
-		var redir *archiveMemberRedirectError
-		if !errors.As(streamErr, &redir) {
+		if !errors.Is(streamErr, errArchiveMembersPending) {
 			return streamErr
 		}
-		want = redir.target
 	}
-	return fmt.Errorf("too many archive symlink hops resolving %q in %s", memberPath, shown)
+	for _, t := range targets {
+		if !t.done {
+			return fmt.Errorf("too many archive symlink hops resolving %q in %s", t.origPath, shown)
+		}
+	}
+	return nil
 }
 
-// extractArchiveMember scans one compressed tar stream for want, writes it to
-// dstPath once found, checks maxAssetBytes and sha256, and stops reading.
-func extractArchiveMember(
+// extractArchiveMembers scans one compressed tar stream for all pending
+// targets, extracts and verifies each as encountered, and stops reading once
+// every target is satisfied.
+func extractArchiveMembers(
 	ctx context.Context,
 	r io.Reader,
 	format archiveFormat,
-	shown, want, dstPath string,
-	wantSum []byte,
-	visited map[string]bool,
+	shown string,
+	targets []*attemptArchiveTarget,
 ) error {
-	// single-threaded zstd stops pulling from the HTTP body once the member is extracted.
+	// single-threaded zstd stops pulling from the HTTP body once all targets are extracted.
 	dr, closeDecomp, err := newTarDecompressor(format, io.LimitReader(r, maxAssetBytes+1), shown, true)
 	if err != nil {
 		return err
@@ -424,60 +497,126 @@ func extractArchiveMember(
 	defer closeDecomp()
 
 	tr := tar.NewReader(io.LimitReader(dr, maxAssetBytes+1))
-	redirected := false
+	remaining := len(targets)
 	for {
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("archive extraction canceled for %s: %w", shown, err)
 		}
 		hdr, err := tr.Next()
 		if err == io.EOF {
-			if redirected {
-				return &archiveMemberRedirectError{target: want}
+			if remaining == 0 {
+				return nil
 			}
-			return fmt.Errorf("archive member %q not found in %s", want, shown)
+			anyRedirected := false
+			for _, at := range targets {
+				if at.done {
+					continue
+				}
+				if at.redirected {
+					anyRedirected = true
+				} else {
+					return fmt.Errorf("archive member %q not found in %s", at.wantPath, shown)
+				}
+			}
+			if anyRedirected {
+				return errArchiveMembersPending
+			}
+			return nil
 		}
 		if err != nil {
 			return fmt.Errorf("while reading archive %s: %w", shown, err)
 		}
 		name := cleanTarPath(hdr.Name)
-		if name != want {
+		var matched []*attemptArchiveTarget
+		for _, at := range targets {
+			if !at.done && at.wantPath == name {
+				matched = append(matched, at)
+			}
+		}
+		if len(matched) == 0 {
 			continue
 		}
 		switch hdr.Typeflag {
 		case tar.TypeReg:
-			return copyArchiveMemberVerified(tr, shown, want, dstPath, wantSum)
+			if err := copyArchiveMembersVerified(tr, shown, name, matched); err != nil {
+				return err
+			}
+			for _, at := range matched {
+				at.done = true
+				remaining--
+			}
+			if remaining == 0 {
+				return nil
+			}
 		case tar.TypeSymlink:
 			target, err := resolveArchiveSymlink(name, hdr.Linkname)
 			if err != nil {
 				return fmt.Errorf("in archive %s: %w", shown, err)
 			}
-			if visited[target] {
-				return fmt.Errorf("archive symlink cycle for %q in %s", target, shown)
+			for _, at := range matched {
+				if at.visited[target] {
+					return fmt.Errorf("archive symlink cycle for %q in %s", target, shown)
+				}
+				if len(at.visited) > maxArchiveSymlinkHops {
+					return fmt.Errorf("too many archive symlink hops resolving %q in %s", name, shown)
+				}
+				at.visited[target] = true
+				at.wantPath = target
+				at.redirected = true
 			}
-			if len(visited) > maxArchiveSymlinkHops {
-				return fmt.Errorf("too many archive symlink hops resolving %q in %s", name, shown)
-			}
-			visited[target] = true
-			want = target
-			redirected = true
 		case tar.TypeLink:
 			target := cleanTarPath(hdr.Linkname)
 			if !isLocalPOSIXPath(target) {
 				return fmt.Errorf("archive hard link %q has invalid target %q in %s", name, hdr.Linkname, shown)
 			}
-			if visited[target] {
-				return fmt.Errorf("archive link cycle for %q in %s", target, shown)
+			for _, at := range matched {
+				if at.visited[target] {
+					return fmt.Errorf("archive link cycle for %q in %s", target, shown)
+				}
+				if len(at.visited) > maxArchiveSymlinkHops {
+					return fmt.Errorf("too many archive link hops resolving %q in %s", name, shown)
+				}
+				at.visited[target] = true
+				at.wantPath = target
+				at.redirected = true
 			}
-			if len(visited) > maxArchiveSymlinkHops {
-				return fmt.Errorf("too many archive link hops resolving %q in %s", name, shown)
-			}
-			visited[target] = true
-			want = target
-			redirected = true
 		default:
 			return fmt.Errorf("archive member %q in %s has unsupported tar type %d", name, shown, hdr.Typeflag)
 		}
 	}
+}
+
+func copyArchiveMembersVerified(r io.Reader, shown, memberPath string, matched []*attemptArchiveTarget) error {
+	first := matched[0]
+	if err := copyArchiveMemberVerified(r, shown, memberPath, first.target.dstPath, first.target.wantSum); err != nil {
+		return err
+	}
+	for _, at := range matched[1:] {
+		if !bytes.Equal(at.target.wantSum, first.target.wantSum) {
+			return fmt.Errorf("asset %s (%s) sha256 mismatch; got=%x want=%x", shown, memberPath, first.target.wantSum, at.target.wantSum)
+		}
+		if err := copyFileContents(first.target.dstPath, at.target.dstPath); err != nil {
+			return wrapFileSystemErr(fmt.Sprintf("while copying %s from %s", memberPath, shown), err)
+		}
+	}
+	return nil
+}
+
+func copyFileContents(srcPath, dstPath string) error {
+	in, err := os.Open(srcPath)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	out, err := os.OpenFile(dstPath, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+	if err != nil {
+		return err
+	}
+	defer out.Close()
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	return out.Close()
 }
 
 func copyArchiveMemberVerified(r io.Reader, shown, memberPath, dstPath string, wantSum []byte) error {

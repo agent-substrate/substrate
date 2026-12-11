@@ -27,6 +27,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -39,17 +40,21 @@ import (
 	"k8s.io/utils/ptr"
 )
 
-func fastHTTPRetries(t *testing.T) {
+func fastHTTPRetryConfig() httpAssetRetryConfig {
+	return httpAssetRetryConfig{
+		initialBackoff: time.Millisecond,
+		maxBackoff:     5 * time.Millisecond,
+		maxAttempts:    4,
+	}
+}
+
+func newTestHTTPAtelet(t *testing.T, root string, client *http.Client) *Atelet {
 	t.Helper()
-	origInit, origMax, origAttempts := httpRetryInitialBackoff, httpRetryMaxBackoff, httpRetryMaxAttempts
-	httpRetryInitialBackoff = time.Millisecond
-	httpRetryMaxBackoff = 5 * time.Millisecond
-	httpRetryMaxAttempts = 4
-	t.Cleanup(func() {
-		httpRetryInitialBackoff = origInit
-		httpRetryMaxBackoff = origMax
-		httpRetryMaxAttempts = origAttempts
-	})
+	return &Atelet{
+		sandboxAssetCache: newTestAssetCacheAt(t, root),
+		httpClient:        client,
+		httpRetry:         fastHTTPRetryConfig(),
+	}
 }
 
 type archiveEntrySpec struct {
@@ -121,7 +126,6 @@ func sha256Hex(b []byte) string {
 }
 
 func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
-	fastHTTPRetries(t)
 	content := []byte("cloud-hypervisor static binary bytes")
 	sum := sha256Hex(content)
 
@@ -132,7 +136,7 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 		defer srv.Close()
 
 		root := t.TempDir()
-		s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: srv.Client()}
+		s := newTestHTTPAtelet(t, root, srv.Client())
 		p, err := stageTestAsset(t, s, root, assetEntry{URL: srv.URL + "/cloud-hypervisor-static", SHA256: sum})
 		if err != nil {
 			t.Fatalf("stageTestAsset: %v", err)
@@ -151,7 +155,7 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 		root := t.TempDir()
 		client := srv.Client()
 		client.CheckRedirect = checkAssetRedirect
-		s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: client}
+		s := newTestHTTPAtelet(t, root, client)
 		p, err := stageTestAsset(t, s, root, assetEntry{URL: srv.URL + "/cloud-hypervisor-static", SHA256: sum})
 		if err != nil {
 			t.Fatalf("stageTestAsset: %v", err)
@@ -171,6 +175,7 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 
 		f := newAssetHerderFixture(t, "s3")
 		f.herder.httpClient = srv.Client()
+		f.herder.httpRetry = fastHTTPRetryConfig()
 		p, err := f.fetch(t.Context(), assetEntry{URL: srv.URL + "/ch", SHA256: sum})
 		if err != nil {
 			t.Fatalf("fetch: %v", err)
@@ -194,6 +199,7 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 		f := newAssetHerderFixture(t, "s3")
 		f.herder.assetPlugin = fakeAssetClient{data: content}
 		f.herder.httpClient = srv.Client()
+		f.herder.httpRetry = fastHTTPRetryConfig()
 		p, err := f.fetch(t.Context(), assetEntry{URL: srv.URL + "/private-blob", SHA256: sum})
 		if err != nil {
 			t.Fatalf("fetch: %v", err)
@@ -217,6 +223,7 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 		f := newAssetHerderFixture(t, "s3")
 		f.herder.assetPlugin = fakeAssetClient{err: status.Error(codes.PermissionDenied, "denied")}
 		f.herder.httpClient = srv.Client()
+		f.herder.httpRetry = fastHTTPRetryConfig()
 		if _, err := f.fetch(t.Context(), assetEntry{URL: srv.URL + "/denied", SHA256: sum}); err == nil {
 			t.Fatal("fetch succeeded, want error")
 		}
@@ -238,7 +245,7 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 			defer srv.Close()
 
 			root := t.TempDir()
-			s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: srv.Client()}
+			s := newTestHTTPAtelet(t, root, srv.Client())
 			p, err := stageTestAsset(t, s, root, assetEntry{URL: srv.URL + "/asset", SHA256: sum})
 			if err != nil {
 				t.Fatalf("stageTestAsset: %v", err)
@@ -261,7 +268,7 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 		defer srv.Close()
 
 		root := t.TempDir()
-		s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: srv.Client()}
+		s := newTestHTTPAtelet(t, root, srv.Client())
 		if _, err := stageTestAsset(t, s, root, assetEntry{URL: srv.URL + "/missing", SHA256: sum}); err == nil {
 			t.Fatal("stageTestAsset succeeded, want error")
 		}
@@ -283,7 +290,7 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 
 		logs := captureLogs(t)
 		root := t.TempDir()
-		s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: srv.Client()}
+		s := newTestHTTPAtelet(t, root, srv.Client())
 		_, err := stageTestAsset(t, s, root, assetEntry{URL: srv.URL + "/release", SHA256: sum})
 		if err == nil {
 			t.Fatal("stageTestAsset succeeded, want error")
@@ -311,7 +318,7 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 		client := tlsSrv.Client()
 		client.CheckRedirect = checkAssetRedirect
 		root := t.TempDir()
-		s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: client}
+		s := newTestHTTPAtelet(t, root, client)
 		_, err := stageTestAsset(t, s, root, assetEntry{URL: tlsSrv.URL + "/asset", SHA256: sum})
 		if err == nil || !strings.Contains(err.Error(), "https to http") {
 			t.Fatalf("stageTestAsset = %v, want https-to-http error", err)
@@ -343,7 +350,7 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 		defer srv.Close()
 
 		root := t.TempDir()
-		s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: srv.Client()}
+		s := newTestHTTPAtelet(t, root, srv.Client())
 		p, err := stageTestAsset(t, s, root, assetEntry{URL: srv.URL + "/asset", SHA256: sum})
 		if err != nil {
 			t.Fatalf("stageTestAsset: %v", err)
@@ -365,7 +372,7 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 		defer srv.Close()
 
 		root := t.TempDir()
-		s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: srv.Client()}
+		s := newTestHTTPAtelet(t, root, srv.Client())
 		if _, err := stageTestAsset(t, s, root, assetEntry{URL: srv.URL + "/asset", SHA256: sum}); err == nil {
 			t.Fatal("stageTestAsset succeeded, want checksum error")
 		}
@@ -379,8 +386,6 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 }
 
 func TestFetchAssetArchiveMember(t *testing.T) {
-	fastHTTPRetries(t)
-
 	kernelBytes := []byte("vmlinux-6.18.62-211 kernel bytes")
 	rootfsBytes := []byte("kata-containers-substrate.img bytes")
 	virtiofsdBytes := []byte("virtiofsd static binary")
@@ -399,7 +404,7 @@ func TestFetchAssetArchiveMember(t *testing.T) {
 		defer srv.Close()
 
 		root := t.TempDir()
-		s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: srv.Client()}
+		s := newTestHTTPAtelet(t, root, srv.Client())
 		p, err := stageTestAsset(t, s, root, assetEntry{
 			URL:         srv.URL + "/kata-static-substrate-4.4.0-amd64.tar.zst",
 			ArchivePath: "opt/kata/share/kata-containers/vmlinux.container",
@@ -429,7 +434,7 @@ func TestFetchAssetArchiveMember(t *testing.T) {
 		defer srv.Close()
 
 		root := t.TempDir()
-		s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: srv.Client()}
+		s := newTestHTTPAtelet(t, root, srv.Client())
 		p, err := stageTestAsset(t, s, root, assetEntry{
 			URL:         srv.URL + "/kata-static-substrate-4.4.0-arm64.tar.zst",
 			ArchivePath: "opt/kata/share/kata-containers/vmlinux.container",
@@ -461,7 +466,7 @@ func TestFetchAssetArchiveMember(t *testing.T) {
 		defer srv.Close()
 
 		root := t.TempDir()
-		s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: srv.Client()}
+		s := newTestHTTPAtelet(t, root, srv.Client())
 		p, err := stageTestAsset(t, s, root, assetEntry{
 			URL:         srv.URL + "/kata-static.tar.gz",
 			ArchivePath: "opt/kata/libexec/virtiofsd",
@@ -506,7 +511,7 @@ func TestFetchAssetArchiveMember(t *testing.T) {
 		defer srv.Close()
 
 		root := t.TempDir()
-		s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: srv.Client()}
+		s := newTestHTTPAtelet(t, root, srv.Client())
 		for _, tc := range []struct {
 			name     string
 			entry    assetEntry
@@ -608,7 +613,7 @@ func TestFetchAssetArchiveMember(t *testing.T) {
 				defer srv.Close()
 
 				root := t.TempDir()
-				s := &Atelet{sandboxAssetCache: newTestAssetCacheAt(t, root), httpClient: srv.Client()}
+				s := newTestHTTPAtelet(t, root, srv.Client())
 				_, err := stageTestAsset(t, s, root, assetEntry{
 					URL:         srv.URL + "/kata.tar.zst",
 					ArchivePath: tc.archivePath,
@@ -621,6 +626,218 @@ func TestFetchAssetArchiveMember(t *testing.T) {
 					t.Errorf("cached assets = %d, want 0", n)
 				}
 			})
+		}
+	})
+
+	t.Run("mid-stream drop after forward symlink header retries cleanly without false cycle", func(t *testing.T) {
+		largeTarget := bytes.Repeat([]byte("k"), 64<<10)
+		// Uncompressed tar so dropping at 2048 bytes lands cleanly after the symlink header
+		// and mid-way through the 64 KiB target payload.
+		var buf bytes.Buffer
+		writeTarEntries(t, &buf, []archiveEntrySpec{
+			{name: "opt/kata/share/kata-containers/vmlinux.container", typeflag: tar.TypeSymlink, linkname: "vmlinux-6.18.62-211"},
+			{name: "opt/kata/share/kata-containers/vmlinux-6.18.62-211", body: largeTarget},
+		})
+		archive := buf.Bytes()
+
+		var attempts atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if attempts.Add(1) == 1 {
+				w.Header().Set("Content-Length", fmt.Sprintf("%d", len(archive)))
+				_, _ = w.Write(archive[:2048])
+				if f, ok := w.(http.Flusher); ok {
+					f.Flush()
+				}
+				if hj, ok := w.(http.Hijacker); ok {
+					conn, _, err := hj.Hijack()
+					if err == nil {
+						_ = conn.Close()
+					}
+				}
+				return
+			}
+			_, _ = w.Write(archive)
+		}))
+		defer srv.Close()
+
+		root := t.TempDir()
+		s := newTestHTTPAtelet(t, root, srv.Client())
+		p, err := stageTestAsset(t, s, root, assetEntry{
+			URL:         srv.URL + "/kata.tar",
+			ArchivePath: "opt/kata/share/kata-containers/vmlinux.container",
+			SHA256:      sha256Hex(largeTarget),
+		})
+		if err != nil {
+			t.Fatalf("stageTestAsset: %v", err)
+		}
+		if got, _ := os.ReadFile(p); !bytes.Equal(got, largeTarget) {
+			t.Errorf("got %d bytes, want %d", len(got), len(largeTarget))
+		}
+		if attempts.Load() != 2 {
+			t.Errorf("attempts = %d, want 2", attempts.Load())
+		}
+	})
+
+	t.Run("coalesces multiple archivePath assets sharing one URL into one download (amd64 layout)", func(t *testing.T) {
+		archive := buildTarZst(t, []archiveEntrySpec{
+			{name: "./opt/kata/share/kata-containers/vmlinux.container", typeflag: tar.TypeSymlink, linkname: "vmlinux-6.18.62-211"},
+			{name: "./opt/kata/share/kata-containers/vmlinux-6.18.62-211", body: kernelBytes},
+			{name: "./opt/kata/share/kata-containers/kata-containers-substrate.img", body: rootfsBytes},
+		})
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			_, _ = w.Write(archive)
+		}))
+		defer srv.Close()
+
+		root := t.TempDir()
+		s := newTestHTTPAtelet(t, root, srv.Client())
+		rec := &sandboxAssetsRecord{
+			SandboxClass: "microvm",
+			Assets: map[string]assetEntry{
+				"kata-kernel": {
+					URL:         srv.URL + "/kata-static-substrate-4.4.0-amd64.tar.zst",
+					ArchivePath: "opt/kata/share/kata-containers/vmlinux.container",
+					SHA256:      sha256Hex(kernelBytes),
+				},
+				"kata-image": {
+					URL:         srv.URL + "/kata-static-substrate-4.4.0-amd64.tar.zst",
+					ArchivePath: "opt/kata/share/kata-containers/kata-containers-substrate.img",
+					SHA256:      sha256Hex(rootfsBytes),
+				},
+			},
+		}
+
+		dst1 := filepath.Join(root, "actor1")
+		paths, err := s.ensureSandboxAssets(t.Context(), rec, dst1)
+		if err != nil {
+			t.Fatalf("ensureSandboxAssets(1): %v", err)
+		}
+		if got, _ := os.ReadFile(paths["kata-kernel"]); !bytes.Equal(got, kernelBytes) {
+			t.Errorf("kata-kernel = %q, want %q", got, kernelBytes)
+		}
+		if got, _ := os.ReadFile(paths["kata-image"]); !bytes.Equal(got, rootfsBytes) {
+			t.Errorf("kata-image = %q, want %q", got, rootfsBytes)
+		}
+		if hits.Load() != 1 {
+			t.Errorf("HTTP hits after cold fetch = %d, want 1", hits.Load())
+		}
+
+		// Second actor on the same node hits cache without downloading again.
+		dst2 := filepath.Join(root, "actor2")
+		if _, err := s.ensureSandboxAssets(t.Context(), rec, dst2); err != nil {
+			t.Fatalf("ensureSandboxAssets(2): %v", err)
+		}
+		if hits.Load() != 1 {
+			t.Errorf("HTTP hits after warm fetch = %d, want 1", hits.Load())
+		}
+	})
+
+	t.Run("coalesces backward symlink + regular member into two passes (arm64 layout)", func(t *testing.T) {
+		archive := buildTarZst(t, []archiveEntrySpec{
+			{name: "./opt/kata/share/kata-containers/vmlinux-6.18.62-211", body: kernelBytes},
+			{name: "./opt/kata/share/kata-containers/vmlinux.container", typeflag: tar.TypeSymlink, linkname: "vmlinux-6.18.62-211"},
+			{name: "./opt/kata/share/kata-containers/kata-containers-substrate.img", body: rootfsBytes},
+		})
+		var hits atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hits.Add(1)
+			_, _ = w.Write(archive)
+		}))
+		defer srv.Close()
+
+		root := t.TempDir()
+		s := newTestHTTPAtelet(t, root, srv.Client())
+		rec := &sandboxAssetsRecord{
+			SandboxClass: "microvm",
+			Assets: map[string]assetEntry{
+				"kata-kernel": {
+					URL:         srv.URL + "/kata-static-substrate-4.4.0-arm64.tar.zst",
+					ArchivePath: "opt/kata/share/kata-containers/vmlinux.container",
+					SHA256:      sha256Hex(kernelBytes),
+				},
+				"kata-image": {
+					URL:         srv.URL + "/kata-static-substrate-4.4.0-arm64.tar.zst",
+					ArchivePath: "opt/kata/share/kata-containers/kata-containers-substrate.img",
+					SHA256:      sha256Hex(rootfsBytes),
+				},
+			},
+		}
+
+		paths, err := s.ensureSandboxAssets(t.Context(), rec, filepath.Join(root, "actor1"))
+		if err != nil {
+			t.Fatalf("ensureSandboxAssets: %v", err)
+		}
+		if got, _ := os.ReadFile(paths["kata-kernel"]); !bytes.Equal(got, kernelBytes) {
+			t.Errorf("kata-kernel = %q, want %q", got, kernelBytes)
+		}
+		if got, _ := os.ReadFile(paths["kata-image"]); !bytes.Equal(got, rootfsBytes) {
+			t.Errorf("kata-image = %q, want %q", got, rootfsBytes)
+		}
+		if hits.Load() != 2 {
+			t.Errorf("HTTP hits = %d, want 2", hits.Load())
+		}
+	})
+
+	t.Run("fetches distinct URLs in parallel and deduplicates concurrent cold callers", func(t *testing.T) {
+		chBytes := []byte("cloud-hypervisor binary")
+		subArchive := buildTarZst(t, []archiveEntrySpec{
+			{name: "opt/kata/share/kata-containers/vmlinux-6.18.62-211", body: kernelBytes},
+			{name: "opt/kata/share/kata-containers/kata-containers-substrate.img", body: rootfsBytes},
+		})
+		var subHits, chHits atomic.Int32
+		bothStarted := make(chan struct{})
+		var started atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if started.Add(1) == 2 {
+				close(bothStarted)
+			}
+			select {
+			case <-bothStarted:
+			case <-time.After(2 * time.Second):
+			}
+			switch r.URL.Path {
+			case "/sub.tar.zst":
+				subHits.Add(1)
+				_, _ = w.Write(subArchive)
+			case "/ch":
+				chHits.Add(1)
+				_, _ = w.Write(chBytes)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		root := t.TempDir()
+		s := newTestHTTPAtelet(t, root, srv.Client())
+		rec := &sandboxAssetsRecord{
+			SandboxClass: "microvm",
+			Assets: map[string]assetEntry{
+				"cloud-hypervisor": {URL: srv.URL + "/ch", SHA256: sha256Hex(chBytes)},
+				"kata-kernel":      {URL: srv.URL + "/sub.tar.zst", ArchivePath: "opt/kata/share/kata-containers/vmlinux-6.18.62-211", SHA256: sha256Hex(kernelBytes)},
+				"kata-image":       {URL: srv.URL + "/sub.tar.zst", ArchivePath: "opt/kata/share/kata-containers/kata-containers-substrate.img", SHA256: sha256Hex(rootfsBytes)},
+			},
+		}
+
+		var wg sync.WaitGroup
+		errs := make([]error, 2)
+		for i := range 2 {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				_, errs[idx] = s.ensureSandboxAssets(t.Context(), rec, filepath.Join(root, fmt.Sprintf("actor-%d", idx)))
+			}(i)
+		}
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("caller %d failed: %v", i, err)
+			}
+		}
+		if subHits.Load() != 1 || chHits.Load() != 1 {
+			t.Errorf("hits: sub=%d ch=%d, want 1/1", subHits.Load(), chHits.Load())
 		}
 	})
 }

@@ -40,6 +40,7 @@ import (
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/pkg/objectstorage"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -131,25 +132,245 @@ func (s *Atelet) ensureSandboxAssets(ctx context.Context, rec *sandboxAssetsReco
 	if err := os.MkdirAll(dstDir, 0o700); err != nil {
 		return nil, wrapFileSystemErr("while creating sandbox assets dir", err)
 	}
-	paths := make(map[string]string, len(rec.Assets))
-	for name, entry := range rec.Assets {
+
+	type namedAsset struct {
+		name  string
+		entry assetEntry
+		dst   string
+	}
+
+	names := make([]string, 0, len(rec.Assets))
+	for name := range rec.Assets {
 		if !plainAssetName(name) {
 			return nil, apierror.InvalidArgument("sandbox asset name %q is not a plain file name", name)
 		}
-		dst := filepath.Join(dstDir, name)
-		var p string
-		var err error
-		if name == gvisorAssetName {
-			p, err = s.stageGVisorRelease(ctx, entry, dst)
-		} else {
-			p, err = s.stageAsset(ctx, entry, dst)
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	archiveGroups := make(map[string][]namedAsset)
+	var singles []namedAsset
+	for _, name := range names {
+		item := namedAsset{name: name, entry: rec.Assets[name], dst: filepath.Join(dstDir, name)}
+		if name != gvisorAssetName && item.entry.ArchivePath != "" {
+			archiveGroups[item.entry.URL] = append(archiveGroups[item.entry.URL], item)
+			continue
 		}
+		singles = append(singles, item)
+	}
+
+	var groups [][]namedAsset
+	groupURLs := make([]string, 0, len(archiveGroups))
+	for u := range archiveGroups {
+		groupURLs = append(groupURLs, u)
+	}
+	slices.Sort(groupURLs)
+	for _, u := range groupURLs {
+		items := archiveGroups[u]
+		if len(items) == 1 {
+			singles = append(singles, items[0])
+			continue
+		}
+		groups = append(groups, items)
+	}
+
+	var work []func(context.Context) (map[string]string, error)
+	for _, item := range singles {
+		item := item
+		work = append(work, func(ctx context.Context) (map[string]string, error) {
+			var p string
+			var err error
+			if item.name == gvisorAssetName {
+				p, err = s.stageGVisorRelease(ctx, item.entry, item.dst)
+			} else {
+				p, err = s.stageAsset(ctx, item.entry, item.dst)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("while fetching sandbox asset %q: %w", item.name, err)
+			}
+			return map[string]string{item.name: p}, nil
+		})
+	}
+	for _, grp := range groups {
+		grp := grp
+		work = append(work, func(ctx context.Context) (map[string]string, error) {
+			out := make(map[string]string, len(grp))
+			var misses []namedAsset
+			for _, item := range grp {
+				key, err := assetKey(item.entry)
+				if err != nil {
+					return nil, fmt.Errorf("while fetching sandbox asset %q: %w", item.name, err)
+				}
+				if ok, err := staged(ctx, item.dst); err != nil {
+					return nil, fmt.Errorf("while fetching sandbox asset %q: %w", item.name, err)
+				} else if ok {
+					out[item.name] = item.dst
+					continue
+				}
+				if hit, err := s.sandboxAssetCache.TryGetFileTo(key, item.dst); err != nil && !stagedMeanwhile(ctx, item.dst, err) {
+					return nil, fmt.Errorf("while fetching sandbox asset %q: %w", item.name, err)
+				} else if hit || stagedMeanwhile(ctx, item.dst, err) {
+					out[item.name] = item.dst
+					continue
+				}
+				misses = append(misses, item)
+			}
+			if len(misses) >= 2 {
+				entries := make([]assetEntry, len(misses))
+				for i, item := range misses {
+					entries[i] = item.entry
+				}
+				if err := s.prefetchArchiveGroup(ctx, misses[0].entry.URL, entries); err != nil {
+					return nil, fmt.Errorf("while fetching sandbox asset %q: %w", misses[0].name, err)
+				}
+			}
+			for _, item := range misses {
+				p, err := s.stageAsset(ctx, item.entry, item.dst)
+				if err != nil {
+					return nil, fmt.Errorf("while fetching sandbox asset %q: %w", item.name, err)
+				}
+				out[item.name] = p
+			}
+			return out, nil
+		})
+	}
+
+	paths := make(map[string]string, len(rec.Assets))
+	if len(work) == 1 {
+		res, err := work[0](ctx)
 		if err != nil {
-			return nil, fmt.Errorf("while fetching sandbox asset %q: %w", name, err)
+			return nil, err
 		}
-		paths[name] = p
+		for k, v := range res {
+			paths[k] = v
+		}
+		return paths, nil
+	}
+
+	results := make([]map[string]string, len(work))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(4)
+	for i, fn := range work {
+		i, fn := i, fn
+		g.Go(func() error {
+			res, err := fn(gctx)
+			if err != nil {
+				return err
+			}
+			results[i] = res
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	for _, res := range results {
+		for k, v := range res {
+			paths[k] = v
+		}
 	}
 	return paths, nil
+}
+
+// prefetchArchiveGroup downloads a shared tar archive once and publishes every
+// requested member into sandboxAssetCache so subsequent stageAsset calls hit
+// the cache. Concurrent callers requesting the same archive and member set
+// share one download via archiveFetchGroup.
+func (s *Atelet) prefetchArchiveGroup(ctx context.Context, rawURL string, entries []assetEntry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return apierror.InvalidArgument("sandbox asset URL is not a valid URL: %v", urlErrorCause(err))
+	}
+	shown := redactURL(u)
+	if _, err := parseArchiveFormat(shown); err != nil {
+		return apierror.InvalidArgument("sandbox asset %s: %v", shown, err)
+	}
+	anonFallback := u.Scheme == "gs" || ((u.Scheme == "http" || u.Scheme == "https") && u.User == nil)
+	if !anonFallback {
+		return apierror.FailedPrecondition("sandbox asset %s: archivePath is only supported for anonymous gs://, http://, and https:// URLs", shown)
+	}
+
+	type prepared struct {
+		entry   assetEntry
+		key     filecache.Key
+		wantSum []byte
+	}
+	items := make([]prepared, len(entries))
+	keyParts := make([]string, len(entries))
+	for i, entry := range entries {
+		if err := validateArchivePath(entry.ArchivePath); err != nil {
+			return apierror.InvalidArgument("sandbox asset %s: %v", shown, err)
+		}
+		wantSum, err := hex.DecodeString(entry.SHA256)
+		if err != nil {
+			return fmt.Errorf("while parsing sha256 hash: %w", err)
+		}
+		key, err := assetKey(entry)
+		if err != nil {
+			return err
+		}
+		items[i] = prepared{entry: entry, key: key, wantSum: wantSum}
+		keyParts[i] = entry.ArchivePath + ":" + entry.SHA256
+	}
+	slices.Sort(keyParts)
+	flightKey := rawURL + "\x00" + strings.Join(keyParts, "\x00")
+
+	ch := s.archiveFetchGroup.DoChan(flightKey, func() (any, error) {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+		defer cancel()
+
+		tmpDir, err := s.sandboxAssetCache.MkdirTemp("archive-batch-")
+		if err != nil {
+			return nil, wrapFileSystemErr("while creating archive batch temp dir", err)
+		}
+		defer func() { _ = os.RemoveAll(tmpDir) }()
+
+		targets := make([]*archiveMemberTarget, len(items))
+		for i, item := range items {
+			targets[i] = &archiveMemberTarget{
+				origPath: item.entry.ArchivePath,
+				wantPath: item.entry.ArchivePath,
+				dstPath:  filepath.Join(tmpDir, fmt.Sprintf("member-%d", i)),
+				wantSum:  item.wantSum,
+				visited:  map[string]bool{item.entry.ArchivePath: true},
+			}
+		}
+
+		slog.InfoContext(fetchCtx, "Sandbox asset archive cache miss; downloading shared archive",
+			slog.String("url", shown), slog.Int("members", len(targets)))
+		t := time.Now()
+		if err := s.downloadArchiveMembers(fetchCtx, u, shown, targets); err != nil {
+			return nil, err
+		}
+		slog.InfoContext(fetchCtx, "Sandbox asset shared archive download complete",
+			slog.String("url", shown), slog.Int("members", len(targets)), slog.Duration("duration", time.Since(t)))
+
+		for i, item := range items {
+			srcPath := targets[i].dstPath
+			if err := s.sandboxAssetCache.EnsureFile(fetchCtx, item.key, func(_ context.Context, dstPath string) error {
+				if err := os.Chmod(srcPath, 0o755); err != nil {
+					return wrapFileSystemErr("while setting file mode", err)
+				}
+				if err := os.Rename(srcPath, dstPath); err != nil {
+					return wrapFileSystemErr("while moving extracted archive member into cache", err)
+				}
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	})
+
+	select {
+	case res := <-ch:
+		return res.Err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // plainAssetName reports whether name is one path element that names a
