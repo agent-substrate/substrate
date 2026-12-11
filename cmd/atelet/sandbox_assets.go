@@ -780,7 +780,7 @@ func extractTarArchive(ctx context.Context, tarPath, urlPath, destDir string) er
 	}
 	defer f.Close()
 
-	r, closeDecomp, err := newTarDecompressor(format, f, urlPath, false)
+	r, closeDecomp, err := newTarDecompressor(format, f, urlPath)
 	if err != nil {
 		return err
 	}

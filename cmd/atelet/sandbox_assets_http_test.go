@@ -840,6 +840,74 @@ func TestFetchAssetArchiveMember(t *testing.T) {
 			t.Errorf("hits: sub=%d ch=%d, want 1/1", subHits.Load(), chHits.Load())
 		}
 	})
+
+	t.Run("extractTarArchive accepts large zstd window while archivePath caps unverified streams at 128MiB", func(t *testing.T) {
+		buildWindowTarZst := func(windowSize int) []byte {
+			var buf bytes.Buffer
+			zw, err := zstd.NewWriter(&buf, zstd.WithWindowSize(windowSize))
+			if err != nil {
+				t.Fatal(err)
+			}
+			writeTarEntries(t, zw, []archiveEntrySpec{
+				{name: "runsc", body: kernelBytes},
+			})
+			// Flush forces a streaming frame header (Single_Segment_Flag=0) so the
+			// configured Window_Descriptor is emitted without needing a huge payload.
+			if err := zw.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			if err := zw.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return buf.Bytes()
+		}
+
+		archive128 := buildWindowTarZst(128 << 20)
+		archive256 := buildWindowTarZst(256 << 20)
+
+		// Verified whole-archive extraction (used by gvisor.tar.zstd) accepts >128 MiB zstd windows.
+		root := t.TempDir()
+		tarFile := filepath.Join(root, "gvisor.tar.zstd")
+		if err := os.WriteFile(tarFile, archive256, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		outDir := filepath.Join(root, "out")
+		if err := os.MkdirAll(outDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := extractTarArchive(t.Context(), tarFile, "gs://gvisor/gvisor.tar.zstd", outDir); err != nil {
+			t.Fatalf("extractTarArchive with 256MiB zstd window: %v", err)
+		}
+
+		// Pre-digest streaming extraction accepts 128 MiB windows (gvisor.tar.zstd) and rejects >128 MiB.
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/w128.tar.zst" {
+				_, _ = w.Write(archive128)
+				return
+			}
+			_, _ = w.Write(archive256)
+		}))
+		defer srv.Close()
+		s := newTestHTTPAtelet(t, root, srv.Client())
+		if _, err := stageTestAsset(t, s, root, assetEntry{
+			URL:         srv.URL + "/w128.tar.zst",
+			ArchivePath: "runsc",
+			SHA256:      sha256Hex(kernelBytes),
+		}); err != nil {
+			t.Fatalf("stageTestAsset(128MiB) = %v, want nil", err)
+		}
+		// Use a different root/cache so the 128MiB cache entry does not short-circuit the 256MiB check.
+		root2 := t.TempDir()
+		s2 := newTestHTTPAtelet(t, root2, srv.Client())
+		_, err := stageTestAsset(t, s2, root2, assetEntry{
+			URL:         srv.URL + "/w256.tar.zst",
+			ArchivePath: "runsc",
+			SHA256:      sha256Hex(kernelBytes),
+		})
+		if err == nil || !strings.Contains(err.Error(), "window size exceeded") {
+			t.Fatalf("stageTestAsset(256MiB) = %v, want window size exceeded", err)
+		}
+	})
 }
 
 func TestRecordForArchCopiesArchivePathAndPreservesBundleHash(t *testing.T) {

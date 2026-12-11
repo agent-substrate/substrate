@@ -45,7 +45,8 @@ const (
 	// maxHTTPRedirects matches net/http's default redirect cap.
 	maxHTTPRedirects = 10
 	// maxZstdDecoderWindow caps memory allocated by zstd decompression before sha256 verification.
-	maxZstdDecoderWindow = 64 << 20
+	// 128 MiB matches zstd --ultra -22 (used by upstream gvisor.tar.zstd).
+	maxZstdDecoderWindow = 128 << 20
 	// githubExpiredRedirectStatus is the HTTP status release-assets.githubusercontent.com
 	// returns when GitHub redirects to a stale signed URL (jwt:expired).
 	githubExpiredRedirectStatus = 618
@@ -96,10 +97,9 @@ func parseArchiveFormat(urlPath string) (archiveFormat, error) {
 	}
 }
 
-// newTarDecompressor wraps r in the decompressor for format. singleThreaded
-// disables zstd background read-ahead so callers that stop mid-archive do not
-// keep pulling the rest of a large HTTP body.
-func newTarDecompressor(format archiveFormat, r io.Reader, urlPath string, singleThreaded bool) (io.Reader, func(), error) {
+// newTarDecompressor wraps r in the decompressor for format. zstdOpts are
+// passed to zstd.NewReader when format is archiveFormatZstd.
+func newTarDecompressor(format archiveFormat, r io.Reader, urlPath string, zstdOpts ...zstd.DOption) (io.Reader, func(), error) {
 	buf := bufio.NewReader(r)
 	switch format {
 	case archiveFormatGzip:
@@ -111,11 +111,7 @@ func newTarDecompressor(format archiveFormat, r io.Reader, urlPath string, singl
 	case archiveFormatBzip2:
 		return bzip2.NewReader(buf), func() {}, nil
 	case archiveFormatZstd:
-		opts := []zstd.DOption{zstd.WithDecoderMaxWindow(maxZstdDecoderWindow)}
-		if singleThreaded {
-			opts = append(opts, zstd.WithDecoderConcurrency(1))
-		}
-		zr, err := zstd.NewReader(buf, opts...)
+		zr, err := zstd.NewReader(buf, zstdOpts...)
 		if err != nil {
 			return nil, nil, fmt.Errorf("failed to create zstd reader for %s: %w", urlPath, err)
 		}
@@ -489,8 +485,15 @@ func extractArchiveMembers(
 	shown string,
 	targets []*attemptArchiveTarget,
 ) error {
-	// single-threaded zstd stops pulling from the HTTP body once all targets are extracted.
-	dr, closeDecomp, err := newTarDecompressor(format, io.LimitReader(r, maxAssetBytes+1), shown, true)
+	// single-threaded zstd stops pulling from the HTTP body once all targets are extracted,
+	// and maxZstdDecoderWindow bounds memory while decompressing before sha256 verification.
+	dr, closeDecomp, err := newTarDecompressor(
+		format,
+		io.LimitReader(r, maxAssetBytes+1),
+		shown,
+		zstd.WithDecoderConcurrency(1),
+		zstd.WithDecoderMaxWindow(maxZstdDecoderWindow),
+	)
 	if err != nil {
 		return err
 	}
