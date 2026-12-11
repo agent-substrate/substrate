@@ -1301,6 +1301,9 @@ func TestCollectDuringStopIsNever500(t *testing.T) {
 	var wg sync.WaitGroup
 	var ok, gone, other atomic.Int64
 	stopped := make(chan struct{})
+	// Closed on the first 200, so the stop races reads of a running loop.
+	answered := make(chan struct{})
+	var once sync.Once
 	for i := range 16 {
 		wg.Go(func() {
 			var window int64
@@ -1315,6 +1318,7 @@ func TestCollectDuringStopIsNever500(t *testing.T) {
 				switch {
 				case rec.Code == http.StatusOK:
 					ok.Add(1)
+					once.Do(func() { close(answered) })
 				case rec.Code == http.StatusNotFound && strings.TrimSpace(rec.Body.String()) == NoLoopMessage:
 					gone.Add(1)
 				default:
@@ -1329,7 +1333,11 @@ func TestCollectDuringStopIsNever500(t *testing.T) {
 			}
 		})
 	}
-	time.Sleep(20 * time.Millisecond)
+	select {
+	case <-answered:
+	case <-time.After(10 * time.Second):
+		t.Error("no read answered 200 within 10s")
+	}
 	stopLoop(t, h)
 	close(stopped)
 	wg.Wait()
