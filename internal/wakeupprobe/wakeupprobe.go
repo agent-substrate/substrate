@@ -31,6 +31,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
@@ -41,8 +42,12 @@ import (
 // a few seconds to bind; HTTPClient below is a var so tests can substitute
 // a transport that targets a test server's loopback address.
 const (
-	RequestTimeout   = 250 * time.Millisecond
-	PollInterval     = 1 * time.Millisecond
+	RequestTimeout = 250 * time.Millisecond
+	PollInterval   = 1 * time.Millisecond
+	// ExitWatchDelay is how long Wait polls before starting the container exit
+	// watch. Probes that pass within this window avoid spawning a runtime wait
+	// subprocess.
+	ExitWatchDelay   = 250 * time.Millisecond
 	maxIdleConnsHost = 1
 )
 
@@ -69,10 +74,30 @@ func newClient(dial DialFunc) *http.Client {
 	return &http.Client{Transport: tr, Timeout: RequestTimeout}
 }
 
+// ExitFunc blocks until containerName exits and returns an error describing the
+// exit, or nil to let probing continue. ExitFunc must return promptly when ctx
+// is canceled because Wait waits for it to finish before returning.
+type ExitFunc func(ctx context.Context, containerName string) error
+
+type options struct {
+	waitExit ExitFunc
+}
+
+// Option configures Wait and WaitAll.
+type Option func(*options)
+
+// WithExitFunc configures a function that blocks until a container exits during
+// probing. Wait starts it only if probing has not passed after ExitWatchDelay.
+func WithExitFunc(fn ExitFunc) Option {
+	return func(o *options) {
+		o.waitExit = fn
+	}
+}
+
 // WaitAll blocks until every container with a wakeup probe set reports 200 through dial,
 // or returns the first error. Containers without a probe are skipped (their
 // absence means "no wakeup gate").
-func WaitAll(ctx context.Context, containers []*ateworkerpb.Container, actorIP string, dial DialFunc) error {
+func WaitAll(ctx context.Context, containers []*ateworkerpb.Container, actorIP string, dial DialFunc, opts ...Option) error {
 	g, gctx := errgroup.WithContext(ctx)
 	for _, ac := range containers {
 		if ac.GetWakeupProbe() == nil {
@@ -80,15 +105,23 @@ func WaitAll(ctx context.Context, containers []*ateworkerpb.Container, actorIP s
 		}
 		ac := ac
 		g.Go(func() error {
-			return Wait(gctx, ac.GetName(), ac.GetWakeupProbe(), actorIP, dial)
+			return Wait(gctx, ac.GetName(), ac.GetWakeupProbe(), actorIP, dial, opts...)
 		})
 	}
 	return g.Wait()
 }
 
 // Wait polls the configured HTTP endpoint through dial until it returns 200,
-// the context is cancelled, or the overall deadline is exceeded.
-func Wait(ctx context.Context, containerName string, probe *ateworkerpb.WakeupProbe, actorIP string, dial DialFunc) error {
+// the context is canceled, the overall deadline is exceeded, or the container
+// exits.
+func Wait(ctx context.Context, containerName string, probe *ateworkerpb.WakeupProbe, actorIP string, dial DialFunc, opts ...Option) error {
+	var o options
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&o)
+		}
+	}
+
 	url, err := URL(probe, actorIP)
 	if err != nil {
 		return fmt.Errorf("invalid wakeup probe config for %q: %w", containerName, err)
@@ -104,11 +137,47 @@ func Wait(ctx context.Context, containerName string, probe *ateworkerpb.WakeupPr
 	}
 	defer client.CloseIdleConnections()
 
+	probeCtx, cancelProbe := context.WithCancel(ctx)
+	var exitWG sync.WaitGroup
+	var exitTimer *time.Timer
+	exitErrCh := make(chan error, 1)
+	if o.waitExit != nil {
+		exitWG.Add(1)
+		exitTimer = time.AfterFunc(ExitWatchDelay, func() {
+			defer exitWG.Done()
+			if probeCtx.Err() != nil {
+				return
+			}
+			err := o.waitExit(probeCtx, containerName)
+			if err != nil && probeCtx.Err() == nil {
+				select {
+				case exitErrCh <- err:
+				default:
+				}
+				cancelProbe()
+			}
+		})
+	}
+	defer func() {
+		cancelProbe()
+		if exitTimer != nil {
+			if exitTimer.Stop() {
+				exitWG.Done()
+			}
+			exitWG.Wait()
+		}
+	}()
+
 	start := time.Now()
 	deadline := start.Add(timeout)
 	attempts := 0
 	var lastErr error
 	for {
+		select {
+		case err := <-exitErrCh:
+			return fmt.Errorf("container %q exited during wakeup probe: %w", containerName, err)
+		default:
+		}
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("wakeup probe cancelled for %q after %s (%d attempts, last error: %v): %w",
 				containerName, time.Since(start), attempts, lastErr, err)
@@ -119,7 +188,7 @@ func Wait(ctx context.Context, containerName string, probe *ateworkerpb.WakeupPr
 		}
 
 		attempts++
-		ok, err := tryOnce(ctx, client, url)
+		ok, err := tryOnce(probeCtx, client, url)
 		if err != nil {
 			lastErr = err
 		}
@@ -136,9 +205,14 @@ func Wait(ctx context.Context, containerName string, probe *ateworkerpb.WakeupPr
 		// detection delay; pre-readiness, each attempt also blocks for
 		// tens of µs in the kernel waiting for the RST, so the actual
 		// per-iteration period is somewhat longer than the sleep alone.
+		pollTimer := time.NewTimer(PollInterval)
 		select {
-		case <-ctx.Done():
-		case <-time.After(PollInterval):
+		case err := <-exitErrCh:
+			pollTimer.Stop()
+			return fmt.Errorf("container %q exited during wakeup probe: %w", containerName, err)
+		case <-probeCtx.Done():
+			pollTimer.Stop()
+		case <-pollTimer.C:
 		}
 	}
 }

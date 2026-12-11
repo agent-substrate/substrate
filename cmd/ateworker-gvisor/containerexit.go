@@ -18,8 +18,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"go.ate.dev/substrate/internal/actorlog"
@@ -48,19 +50,52 @@ type exitReader interface {
 
 // startContainerLogs forwards an application container's output as
 // StartJSONLogPipe does, and checks for the container's exit when the output
-// ends. A blocked `runsc wait` for each container would cost one runsc process
-// each, so the end of the output is the signal.
-func (s *AteWorkerService) startContainerLogs(hosted *hostedActor, rcmd exitReader, containerName string) (*os.File, error) {
+// ends. When tail is non-nil, recent lines are retained until tail.Stop is
+// called. A blocked `runsc wait` for each container would cost one runsc
+// process each, so the end of the output is the signal.
+func (s *AteWorkerService) startContainerLogs(hosted *hostedActor, rcmd exitReader, containerName string, tail *actorlog.LogTail) (*os.File, error) {
 	pr, pw, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
 	go func() {
-		s.actorLogger.WrapContainerLogs(pr, hosted.attribution, containerName, "")
+		s.actorLogger.WrapContainerLogsWithTail(pr, hosted.attribution, containerName, "", tail)
 		pr.Close()
 		s.containerOutputEnded(hosted, rcmd, containerName)
 	}()
 	return pw, nil
+}
+
+// watchContainerExit blocks until containerName exits and returns an error
+// carrying its exit status and any recent log lines captured in tail.
+// It returns nil when ctx is canceled before the container exits.
+func watchContainerExit(ctx context.Context, rcmd exitReader, containerName string, tail *actorlog.LogTail) error {
+	code, err := rcmd.cmdExitCode(ctx, containerName)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if logMsg := formatLogTail(ctx, tail); logMsg != "" {
+			return fmt.Errorf("%w%s", err, logMsg)
+		}
+		return err
+	}
+	logMsg := formatLogTail(ctx, tail)
+	if code == 0 {
+		return fmt.Errorf("exit status 0 before wakeup probe succeeded%s", logMsg)
+	}
+	return fmt.Errorf("exit status %d%s", code, logMsg)
+}
+
+func formatLogTail(ctx context.Context, tail *actorlog.LogTail) string {
+	if tail == nil {
+		return ""
+	}
+	logs := tail.Lines(ctx)
+	if len(logs) == 0 {
+		return ""
+	}
+	return ": " + strings.Join(logs, "\n")
 }
 
 // containerOutputEnded logs the container's exit if the container stopped while
@@ -68,6 +103,12 @@ func (s *AteWorkerService) startContainerLogs(hosted *hostedActor, rcmd exitRead
 // copy of the pipe's write end is closed: a container that closes its own
 // stdout and stderr still runs, and `runsc state` tells the two apart.
 func (s *AteWorkerService) containerOutputEnded(hosted *hostedActor, rcmd exitReader, containerName string) {
+	// Wait for RunWorkload or RestoreWorkload to finish (including any failure
+	// cleanup) before taking a worker-wide exitChecks slot, so early exits
+	// during boot do not pin slots while the actor's lock is held.
+	if hosted.bootDone != nil {
+		<-hosted.bootDone
+	}
 	if s.shuttingDown.Load() {
 		return
 	}

@@ -52,6 +52,10 @@ type hostedActor struct {
 	// stopping is set before ateworker itself stops the sandbox, so watchSandbox
 	// can tell that exit from a crash.
 	stopping atomic.Bool
+	// bootDone is closed when RunWorkload or RestoreWorkload returns (after any
+	// failure cleanup), so containerOutputEnded does not hold exitChecks slots
+	// while the actor's lock is held during boot or restore.
+	bootDone chan struct{}
 	// sandbox pins the sandbox process from the moment runsc creates it, so
 	// nothing that waits on it later can be fooled by a reused pid. Nil if it
 	// could not be pinned. Set once, under the actor's lock.
@@ -83,7 +87,7 @@ func (s *AteWorkerService) admitActor(attribution resources.ActorAttribution, ac
 	// The sandbox cgroup is new with every activation, so its counters start
 	// at zero.
 	ctx, cancel := context.WithCancel(context.Background())
-	hosted := &hostedActor{attribution: attribution, activationUID: activationUID, usage: workerstats.NewActivation(time.Now(), false), ctx: ctx, cancel: cancel, memoryBytes: memoryBytes}
+	hosted := &hostedActor{attribution: attribution, activationUID: activationUID, usage: workerstats.NewActivation(time.Now(), false), ctx: ctx, cancel: cancel, bootDone: make(chan struct{}), memoryBytes: memoryBytes}
 	s.actors[attribution.UID] = hosted
 	s.procs.resize(len(s.actors))
 	return hosted, stale, nil
