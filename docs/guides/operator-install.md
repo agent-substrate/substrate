@@ -408,14 +408,18 @@ does not create the bucket or grant access to it: run substrate-gke's
 `tools/setup-gcp create bucket` and `create iam` first, or `bootstrap` for both
 (see [tools/setup-gcp](https://github.com/ai-on-gke/substrate-gke/blob/main/tools/setup-gcp/README.md) in substrate-gke).
 
-substrate-gke's setup-gcp also creates an asset bucket, `<BUCKET_NAME>-assets`, where
-`ate-setup` stages microVM sandbox assets, and gives atelet
-read access to it. atelet gets no access to the snapshot bucket: every snapshot
-transfer runs on a token scoped to its actor, issued by ate-api-server's
-credential exchange. A GCP project set up before the asset bucket existed
-keeps atelet's old grants, since substrate-gke's setup-gcp only adds bindings. Remove them as
+The default `microvm` `SandboxConfig` points directly at upstream GitHub
+Releases, so `ate-setup` does not upload microVM assets to a cluster bucket.
+If you mirror sandbox assets in an internal bucket (such as the
+`<BUCKET_NAME>-assets` bucket created by substrate-gke's setup-gcp), grant
+atelet read access to that bucket and point your `SandboxConfig` URLs at it
+(see [Mirroring Sandbox Assets](../reference/api-guide.md#mirroring-sandbox-assets)).
+atelet gets no access to the snapshot bucket: every snapshot transfer runs on a
+token scoped to its actor, issued by ate-api-server's credential exchange. A
+GCP project set up before per-actor snapshot credentials existed keeps atelet's
+old grants, since substrate-gke's setup-gcp only adds bindings. Remove them as
 [tools/setup-gcp](https://github.com/ai-on-gke/substrate-gke/blob/main/tools/setup-gcp/README.md#moving-to-per-actor-snapshot-credentials) in substrate-gke
-shows, which also covers recreating a cluster with microVM workers.
+shows.
 
 With the `PerTemplateSnapshotLocation` preview gate, an ActorTemplate may set
 `snapshotConfig.storageLocation` to store its snapshots elsewhere; templates

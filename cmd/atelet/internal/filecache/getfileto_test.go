@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -411,5 +412,154 @@ func TestGetFileToKeepsExecuteBits(t *testing.T) {
 				t.Errorf("published mode = %v, want %v", fi.Mode().Perm(), tc.published)
 			}
 		})
+	}
+}
+
+func TestTryGetFileToMissThenHit(t *testing.T) {
+	s := newTestStore(t)
+	key := URIKey("gs://bucket/golden", "mem.img")
+
+	missDst := dstPath(t, s, "miss")
+	hit, err := s.TryGetFileTo(key, missDst)
+	if err != nil || hit {
+		t.Fatalf("TryGetFileTo (miss) = %v, %v; want false, nil", hit, err)
+	}
+	if _, err := os.Stat(missDst); !os.IsNotExist(err) {
+		t.Errorf("miss created destination: err=%v", err)
+	}
+
+	fetch, _ := countingFetcher("cached bytes")
+	if err := s.GetFileTo(context.Background(), key, dstPath(t, s, "seed"), fetch); err != nil {
+		t.Fatalf("GetFileTo (seed): %v", err)
+	}
+
+	hitDst := dstPath(t, s, "hit")
+	hit, err = s.TryGetFileTo(key, hitDst)
+	if err != nil || !hit {
+		t.Fatalf("TryGetFileTo (hit) = %v, %v; want true, nil", hit, err)
+	}
+	got, err := os.ReadFile(hitDst)
+	if err != nil || string(got) != "cached bytes" {
+		t.Fatalf("dst content = %q, %v; want %q", got, err, "cached bytes")
+	}
+	fi, err := os.Stat(hitDst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o444 {
+		t.Errorf("dst mode = %v, want 0444", fi.Mode().Perm())
+	}
+	cfi, err := os.Stat(s.dataPath(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(fi, cfi) {
+		t.Error("dst and cache copy are not one inode")
+	}
+}
+
+func TestTryGetFileToRejectsBadArguments(t *testing.T) {
+	s := newTestStore(t)
+	key := URIKey("gs://bucket/golden", "mem.img")
+
+	if hit, err := s.TryGetFileTo(Key{}, dstPath(t, s, "zero")); err == nil || hit {
+		t.Errorf("TryGetFileTo with zero key = %v, %v; want false, error", hit, err)
+	}
+	if hit, err := s.TryGetFileTo(key, ""); err == nil || hit {
+		t.Errorf("TryGetFileTo with empty dst = %v, %v; want false, error", hit, err)
+	}
+	if hit, err := s.TryGetFileTo(key, "relative/dst"); err == nil || hit {
+		t.Errorf("TryGetFileTo with relative dst = %v, %v; want false, error", hit, err)
+	}
+}
+
+func TestEnsureFileCachesOnce(t *testing.T) {
+	s := newTestStore(t)
+	key := URIKey("gs://bucket/golden", "mem.img")
+	fetch, calls := countingFetcher("ensured bytes")
+
+	if err := s.EnsureFile(context.Background(), key, fetch); err != nil {
+		t.Fatalf("EnsureFile (miss): %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("fetch ran %d times after first EnsureFile, want 1", calls.Load())
+	}
+
+	if err := s.EnsureFile(context.Background(), key, fetch); err != nil {
+		t.Fatalf("EnsureFile (hit): %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Errorf("fetch ran %d times after second EnsureFile, want 1", calls.Load())
+	}
+
+	dst := dstPath(t, s, "after-ensure")
+	hit, err := s.TryGetFileTo(key, dst)
+	if err != nil || !hit {
+		t.Fatalf("TryGetFileTo after EnsureFile = %v, %v; want true, nil", hit, err)
+	}
+	got, err := os.ReadFile(dst)
+	if err != nil || string(got) != "ensured bytes" {
+		t.Fatalf("dst content = %q, %v; want %q", got, err, "ensured bytes")
+	}
+
+	tmpChildren, err := os.ReadDir(s.tmpDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tmpChildren) != 0 {
+		t.Errorf("tmp dir has %d leftover children", len(tmpChildren))
+	}
+}
+
+func TestEnsureFileRejectsBadArgumentsAndTreeEntry(t *testing.T) {
+	s := newTestStore(t)
+	key := URIKey("gs://bucket/golden", "mem.img")
+	fetch, calls := countingFetcher("x")
+
+	if err := s.EnsureFile(context.Background(), Key{}, fetch); err == nil {
+		t.Error("EnsureFile with zero key succeeded, want error")
+	}
+	if err := s.EnsureFile(context.Background(), key, nil); err == nil {
+		t.Error("EnsureFile with nil fetcher succeeded, want error")
+	}
+	treeKey := publishTestEntry(t, s, "tree", map[string]string{filepath.Join(dataName, "f"): "x"})
+	if err := s.EnsureFile(context.Background(), treeKey, fetch); err == nil {
+		t.Error("EnsureFile on tree entry succeeded, want error")
+	}
+	if calls.Load() != 0 {
+		t.Errorf("fetch ran %d times for rejected calls, want 0", calls.Load())
+	}
+}
+
+func TestMkdirTempUnderTmpAndSweptBySweepDebris(t *testing.T) {
+	s := newTestStore(t)
+
+	dir, err := s.MkdirTemp("stage-")
+	if err != nil {
+		t.Fatalf("MkdirTemp: %v", err)
+	}
+	if filepath.Dir(dir) != s.tmpDir() {
+		t.Errorf("dir parent = %q, want %q", filepath.Dir(dir), s.tmpDir())
+	}
+	if !strings.HasPrefix(filepath.Base(dir), "stage-") {
+		t.Errorf("dir base = %q, want prefix %q", filepath.Base(dir), "stage-")
+	}
+	fi, err := os.Stat(dir)
+	if err != nil || !fi.IsDir() {
+		t.Fatalf("stat %q: err=%v, isDir=%v", dir, err, err == nil && fi.IsDir())
+	}
+	if err := os.WriteFile(filepath.Join(dir, "partial"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stats, err := s.SweepDebris(context.Background())
+	if err != nil {
+		t.Fatalf("SweepDebris: %v", err)
+	}
+	if stats.TmpRemoved != 1 {
+		t.Errorf("TmpRemoved = %d, want 1", stats.TmpRemoved)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("temp dir survived SweepDebris: err=%v", err)
 	}
 }

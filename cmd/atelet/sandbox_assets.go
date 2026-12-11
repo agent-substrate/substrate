@@ -16,17 +16,13 @@ package main
 
 import (
 	"archive/tar"
-	"bufio"
 	"bytes"
-	"compress/bzip2"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	gzip "github.com/klauspost/compress/gzip"
-	"github.com/klauspost/compress/zstd"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -44,6 +40,7 @@ import (
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/resources"
 	"go.ate.dev/substrate/pkg/objectstorage"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -63,10 +60,12 @@ var maxAssetBytes int64 = 8 << 30
 // single file.
 const gvisorAssetName = "gvisor"
 
-// assetEntry is one content-addressed sandbox asset (url + sha256).
+// assetEntry is one content-addressed sandbox asset (url + sha256, plus
+// optional archivePath when extracting one member from a tar archive).
 type assetEntry struct {
-	URL    string `json:"url"`
-	SHA256 string `json:"sha256"`
+	URL         string `json:"url"`
+	SHA256      string `json:"sha256"`
+	ArchivePath string `json:"archivePath,omitempty"`
 }
 
 // displayURL returns the asset URL as scheme://host/path, for logs and
@@ -133,25 +132,245 @@ func (s *Atelet) ensureSandboxAssets(ctx context.Context, rec *sandboxAssetsReco
 	if err := os.MkdirAll(dstDir, 0o700); err != nil {
 		return nil, wrapFileSystemErr("while creating sandbox assets dir", err)
 	}
-	paths := make(map[string]string, len(rec.Assets))
-	for name, entry := range rec.Assets {
+
+	type namedAsset struct {
+		name  string
+		entry assetEntry
+		dst   string
+	}
+
+	names := make([]string, 0, len(rec.Assets))
+	for name := range rec.Assets {
 		if !plainAssetName(name) {
 			return nil, apierror.InvalidArgument("sandbox asset name %q is not a plain file name", name)
 		}
-		dst := filepath.Join(dstDir, name)
-		var p string
-		var err error
-		if name == gvisorAssetName {
-			p, err = s.stageGVisorRelease(ctx, entry, dst)
-		} else {
-			p, err = s.stageAsset(ctx, entry, dst)
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	archiveGroups := make(map[string][]namedAsset)
+	var singles []namedAsset
+	for _, name := range names {
+		item := namedAsset{name: name, entry: rec.Assets[name], dst: filepath.Join(dstDir, name)}
+		if name != gvisorAssetName && item.entry.ArchivePath != "" {
+			archiveGroups[item.entry.URL] = append(archiveGroups[item.entry.URL], item)
+			continue
 		}
+		singles = append(singles, item)
+	}
+
+	var groups [][]namedAsset
+	groupURLs := make([]string, 0, len(archiveGroups))
+	for u := range archiveGroups {
+		groupURLs = append(groupURLs, u)
+	}
+	slices.Sort(groupURLs)
+	for _, u := range groupURLs {
+		items := archiveGroups[u]
+		if len(items) == 1 {
+			singles = append(singles, items[0])
+			continue
+		}
+		groups = append(groups, items)
+	}
+
+	var work []func(context.Context) (map[string]string, error)
+	for _, item := range singles {
+		item := item
+		work = append(work, func(ctx context.Context) (map[string]string, error) {
+			var p string
+			var err error
+			if item.name == gvisorAssetName {
+				p, err = s.stageGVisorRelease(ctx, item.entry, item.dst)
+			} else {
+				p, err = s.stageAsset(ctx, item.entry, item.dst)
+			}
+			if err != nil {
+				return nil, fmt.Errorf("while fetching sandbox asset %q: %w", item.name, err)
+			}
+			return map[string]string{item.name: p}, nil
+		})
+	}
+	for _, grp := range groups {
+		grp := grp
+		work = append(work, func(ctx context.Context) (map[string]string, error) {
+			out := make(map[string]string, len(grp))
+			var misses []namedAsset
+			for _, item := range grp {
+				key, err := assetKey(item.entry)
+				if err != nil {
+					return nil, fmt.Errorf("while fetching sandbox asset %q: %w", item.name, err)
+				}
+				if ok, err := staged(ctx, item.dst); err != nil {
+					return nil, fmt.Errorf("while fetching sandbox asset %q: %w", item.name, err)
+				} else if ok {
+					out[item.name] = item.dst
+					continue
+				}
+				if hit, err := s.sandboxAssetCache.TryGetFileTo(key, item.dst); err != nil && !stagedMeanwhile(ctx, item.dst, err) {
+					return nil, fmt.Errorf("while fetching sandbox asset %q: %w", item.name, err)
+				} else if hit || stagedMeanwhile(ctx, item.dst, err) {
+					out[item.name] = item.dst
+					continue
+				}
+				misses = append(misses, item)
+			}
+			if len(misses) >= 2 {
+				entries := make([]assetEntry, len(misses))
+				for i, item := range misses {
+					entries[i] = item.entry
+				}
+				if err := s.prefetchArchiveGroup(ctx, misses[0].entry.URL, entries); err != nil {
+					return nil, fmt.Errorf("while fetching sandbox asset %q: %w", misses[0].name, err)
+				}
+			}
+			for _, item := range misses {
+				p, err := s.stageAsset(ctx, item.entry, item.dst)
+				if err != nil {
+					return nil, fmt.Errorf("while fetching sandbox asset %q: %w", item.name, err)
+				}
+				out[item.name] = p
+			}
+			return out, nil
+		})
+	}
+
+	paths := make(map[string]string, len(rec.Assets))
+	if len(work) == 1 {
+		res, err := work[0](ctx)
 		if err != nil {
-			return nil, fmt.Errorf("while fetching sandbox asset %q: %w", name, err)
+			return nil, err
 		}
-		paths[name] = p
+		for k, v := range res {
+			paths[k] = v
+		}
+		return paths, nil
+	}
+
+	results := make([]map[string]string, len(work))
+	g, gctx := errgroup.WithContext(ctx)
+	g.SetLimit(4)
+	for i, fn := range work {
+		i, fn := i, fn
+		g.Go(func() error {
+			res, err := fn(gctx)
+			if err != nil {
+				return err
+			}
+			results[i] = res
+			return nil
+		})
+	}
+	if err := g.Wait(); err != nil {
+		return nil, err
+	}
+	for _, res := range results {
+		for k, v := range res {
+			paths[k] = v
+		}
 	}
 	return paths, nil
+}
+
+// prefetchArchiveGroup downloads a shared tar archive once and publishes every
+// requested member into sandboxAssetCache so subsequent stageAsset calls hit
+// the cache. Concurrent callers requesting the same archive and member set
+// share one download via archiveFetchGroup.
+func (s *Atelet) prefetchArchiveGroup(ctx context.Context, rawURL string, entries []assetEntry) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return apierror.InvalidArgument("sandbox asset URL is not a valid URL: %v", urlErrorCause(err))
+	}
+	shown := redactURL(u)
+	if _, err := parseArchiveFormat(shown); err != nil {
+		return apierror.InvalidArgument("sandbox asset %s: %v", shown, err)
+	}
+	anonFallback := u.Scheme == "gs" || ((u.Scheme == "http" || u.Scheme == "https") && u.User == nil)
+	if !anonFallback {
+		return apierror.FailedPrecondition("sandbox asset %s: archivePath is only supported for anonymous gs://, http://, and https:// URLs", shown)
+	}
+
+	type prepared struct {
+		entry   assetEntry
+		key     filecache.Key
+		wantSum []byte
+	}
+	items := make([]prepared, len(entries))
+	keyParts := make([]string, len(entries))
+	for i, entry := range entries {
+		if err := validateArchivePath(entry.ArchivePath); err != nil {
+			return apierror.InvalidArgument("sandbox asset %s: %v", shown, err)
+		}
+		wantSum, err := hex.DecodeString(entry.SHA256)
+		if err != nil {
+			return fmt.Errorf("while parsing sha256 hash: %w", err)
+		}
+		key, err := assetKey(entry)
+		if err != nil {
+			return err
+		}
+		items[i] = prepared{entry: entry, key: key, wantSum: wantSum}
+		keyParts[i] = entry.ArchivePath + ":" + entry.SHA256
+	}
+	slices.Sort(keyParts)
+	flightKey := rawURL + "\x00" + strings.Join(keyParts, "\x00")
+
+	ch := s.archiveFetchGroup.DoChan(flightKey, func() (any, error) {
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), s.sandboxAssetCache.FetchTimeout())
+		defer cancel()
+
+		tmpDir, err := s.sandboxAssetCache.MkdirTemp("archive-batch-")
+		if err != nil {
+			return nil, wrapFileSystemErr("while creating archive batch temp dir", err)
+		}
+		defer func() { _ = os.RemoveAll(tmpDir) }()
+
+		targets := make([]*archiveMemberTarget, len(items))
+		for i, item := range items {
+			targets[i] = &archiveMemberTarget{
+				origPath: item.entry.ArchivePath,
+				wantPath: item.entry.ArchivePath,
+				dstPath:  filepath.Join(tmpDir, fmt.Sprintf("member-%d", i)),
+				wantSum:  item.wantSum,
+				visited:  map[string]bool{item.entry.ArchivePath: true},
+			}
+		}
+
+		slog.InfoContext(fetchCtx, "Sandbox asset archive cache miss; downloading shared archive",
+			slog.String("url", shown), slog.Int("members", len(targets)))
+		t := time.Now()
+		if err := s.downloadArchiveMembers(fetchCtx, u, shown, targets); err != nil {
+			return nil, err
+		}
+		slog.InfoContext(fetchCtx, "Sandbox asset shared archive download complete",
+			slog.String("url", shown), slog.Int("members", len(targets)), slog.Duration("duration", time.Since(t)))
+
+		for i, item := range items {
+			srcPath := targets[i].dstPath
+			if err := s.sandboxAssetCache.EnsureFile(fetchCtx, item.key, func(_ context.Context, dstPath string) error {
+				if err := os.Chmod(srcPath, 0o755); err != nil {
+					return wrapFileSystemErr("while setting file mode", err)
+				}
+				if err := os.Rename(srcPath, dstPath); err != nil {
+					return wrapFileSystemErr("while moving extracted archive member into cache", err)
+				}
+				return nil
+			}); err != nil {
+				return nil, err
+			}
+		}
+		return nil, nil
+	})
+
+	select {
+	case res := <-ch:
+		return res.Err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // plainAssetName reports whether name is one path element that names a
@@ -246,6 +465,9 @@ func stagedMeanwhile(ctx context.Context, dst string, err error) bool {
 // cache to the directory dst, downloading, verifying and extracting the
 // tarball on a cache miss, and returns the local path of runsc.
 func (s *Atelet) stageGVisorRelease(ctx context.Context, entry assetEntry, dst string) (string, error) {
+	if entry.ArchivePath != "" {
+		return "", apierror.InvalidArgument("gvisor asset does not support archivePath")
+	}
 	runscPath := filepath.Join(dst, "runsc")
 	key, err := assetKey(entry)
 	if err != nil {
@@ -289,15 +511,18 @@ func (s *Atelet) stageGVisorRelease(ctx context.Context, entry assetEntry, dst s
 // exist, and returns once the size cap and sha256 both check out. On error
 // the file is removed.
 //
-// Every asset is fetched through the object-store plugin's AssetProvider
-// first, with the plugin's credentials; atelet holds none of its own and does
-// not know which bucket holds snapshots. A gs:// asset is then read
-// anonymously, which serves public buckets such as gs://gvisor, but only when
-// no plugin is configured or the plugin reports it has no such object, cannot
-// serve it (as a plugin on a backend other than GCS does for every gs:// URI),
-// or failed unexpectedly (see anonymousFallbackCodes). A refusal on policy or
-// content, and a canceled request, are final. atelet verifies the bytes it
-// caches whichever path fetched them, since it executes them.
+// Whole-file assets are fetched through the object-store plugin's
+// AssetProvider first, with the plugin's credentials; atelet holds none of its
+// own and does not know which bucket holds snapshots. A gs://, http://, or
+// https:// asset (without URL userinfo) is then read anonymously when no
+// plugin is configured or the plugin reports it has no such object, cannot
+// serve it, or failed unexpectedly (see anonymousFallbackCodes). A refusal on
+// policy or content, and a canceled request, are final.
+//
+// When entry.ArchivePath is set, entry.SHA256 names the extracted member
+// instead of the archive, so atelet streams and extracts the member directly
+// over gs://, http://, or https://. atelet verifies the bytes it caches
+// whichever path fetched them, since it executes them.
 func (s *Atelet) downloadVerified(ctx context.Context, entry assetEntry, path string) error {
 	wantSum, err := hex.DecodeString(entry.SHA256)
 	if err != nil {
@@ -325,9 +550,24 @@ func (s *Atelet) downloadVerified(ctx context.Context, entry assetEntry, path st
 		}
 	}()
 
-	// atelet's only client of its own is an anonymous GCS client, for public
-	// buckets such as gs://gvisor, so only a gs:// asset has a fallback.
-	anonFallback := u.Scheme == "gs"
+	anonFallback := u.Scheme == "gs" || ((u.Scheme == "http" || u.Scheme == "https") && u.User == nil)
+	if entry.ArchivePath != "" {
+		if err := validateArchivePath(entry.ArchivePath); err != nil {
+			return apierror.InvalidArgument("sandbox asset %s: %v", shown, err)
+		}
+		if _, err := parseArchiveFormat(shown); err != nil {
+			return apierror.InvalidArgument("sandbox asset %s: %v", shown, err)
+		}
+		if !anonFallback {
+			return apierror.FailedPrecondition("sandbox asset %s: archivePath is only supported for anonymous gs://, http://, and https:// URLs", shown)
+		}
+		if err := s.downloadArchiveMember(ctx, u, shown, entry.ArchivePath, path, wantSum); err != nil {
+			return err
+		}
+		ok = true
+		return nil
+	}
+
 	var pluginCode codes.Code
 	if s.assetPlugin != nil {
 		pluginCode = s.fetchFromPlugin(ctx, entry, shown, path)
@@ -359,7 +599,7 @@ func (s *Atelet) downloadVerified(ctx context.Context, entry assetEntry, path st
 		return apierror.FailedPrecondition("sandbox asset %s: no object-store plugin is configured to fetch it", shown)
 	}
 
-	if err := s.downloadAnonymous(ctx, entry, shown, path, wantSum); err != nil {
+	if err := s.downloadAnonymous(ctx, u, shown, path, wantSum); err != nil {
 		if s.assetPlugin == nil {
 			return err
 		}
@@ -369,29 +609,40 @@ func (s *Atelet) downloadVerified(ctx context.Context, entry assetEntry, path st
 	return nil
 }
 
-// anonymousFallbackCodes are the plugin codes after which atelet reads a gs://
-// asset anonymously: the plugin has no such object, cannot serve the URL, does
-// not implement AssetProvider, cannot be reached, or failed with Internal. The
-// in-tree plugin returns Internal for any error it does not recognize, such as
-// GCS refusing its credentials for a public bucket (see #2613), so this falls
-// back on any unexpected failure of that plugin. Any other code is final.
+// anonymousFallbackCodes are the plugin codes after which atelet reads a
+// public gs://, http://, or https:// asset anonymously: the plugin has no such
+// object, cannot serve the URL, does not implement AssetProvider, cannot be
+// reached, or failed with Internal. The in-tree plugin returns Internal for
+// any error it does not recognize, such as GCS refusing its credentials for a
+// public bucket (see #2613), so this falls back on any unexpected failure of
+// that plugin. Any other code is final.
 var anonymousFallbackCodes = []codes.Code{codes.NotFound, codes.InvalidArgument, codes.Unimplemented, codes.Unavailable, codes.Internal}
 
-// downloadAnonymous streams the gs:// asset entry.URL into the existing file
-// at path with no credentials, replacing anything a failed plugin fetch left
-// there, hashing as it goes, and checks the size cap and sha256.
-func (s *Atelet) downloadAnonymous(ctx context.Context, entry assetEntry, shown, path string, wantSum []byte) error {
+// downloadAnonymous streams a gs://, http://, or https:// asset into the
+// existing file at path with no credentials, replacing anything a failed
+// plugin fetch left there, hashing as it goes, and checks the size cap and
+// sha256.
+func (s *Atelet) downloadAnonymous(ctx context.Context, u *url.URL, shown, path string, wantSum []byte) error {
+	if u.Scheme == "http" || u.Scheme == "https" {
+		return s.downloadAnonymousHTTP(ctx, u.String(), shown, path, wantSum)
+	}
 	slog.DebugContext(ctx, "Streaming anonymous download from storage", slog.String("url", shown))
+	rc, err := objectstorage.Open(ctx, s.anonGCSClient, u.String())
+	if err != nil {
+		return fmt.Errorf("while fetching %v: %w", shown, err)
+	}
+	defer rc.Close()
+	return copyVerified(rc, shown, path, wantSum)
+}
+
+// copyVerified streams rc into path (truncating any previous contents),
+// enforces maxAssetBytes, and verifies sha256 against wantSum.
+func copyVerified(rc io.Reader, shown, path string, wantSum []byte) error {
 	out, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return wrapFileSystemErr("while opening temp file", err)
 	}
 	defer out.Close()
-	rc, err := objectstorage.Open(ctx, s.anonGCSClient, entry.URL)
-	if err != nil {
-		return fmt.Errorf("while fetching %v: %w", shown, err)
-	}
-	defer rc.Close()
 	// +1 lets an over-cap asset trip n > cap. Verify-after-copy keeps a bad
 	// download at the temp path, never the cache.
 	hasher := sha256.New()
@@ -518,17 +769,9 @@ func urlErrorCause(err error) error {
 // or none) based on the suffix of urlPath. If ctx is canceled, extraction will
 // stop early and return an error.
 func extractTarArchive(ctx context.Context, tarPath, urlPath, destDir string) error {
-	var isGz, isBz, isZst, isTar bool
-	if strings.HasSuffix(urlPath, ".tar.gz") || strings.HasSuffix(urlPath, ".tgz") {
-		isGz = true
-	} else if strings.HasSuffix(urlPath, ".tar.bz2") || strings.HasSuffix(urlPath, ".tbz2") {
-		isBz = true
-	} else if strings.HasSuffix(urlPath, ".tar.zst") || strings.HasSuffix(urlPath, ".tar.zstd") {
-		isZst = true
-	} else if strings.HasSuffix(urlPath, ".tar") {
-		isTar = true
-	} else {
-		return fmt.Errorf("unsupported archive format for URL %s (must be .tar.gz, .tgz, .tar.bz2, .tbz2, .tar.zst, .tar.zstd, or .tar)", urlPath)
+	format, err := parseArchiveFormat(urlPath)
+	if err != nil {
+		return err
 	}
 
 	f, err := os.Open(tarPath)
@@ -537,28 +780,11 @@ func extractTarArchive(ctx context.Context, tarPath, urlPath, destDir string) er
 	}
 	defer f.Close()
 
-	var r io.Reader
-	buf := bufio.NewReader(f)
-
-	if isGz {
-		gzr, err := gzip.NewReader(buf)
-		if err != nil {
-			return fmt.Errorf("failed to create gzip reader for %s: %w", urlPath, err)
-		}
-		defer gzr.Close()
-		r = gzr
-	} else if isBz {
-		r = bzip2.NewReader(buf)
-	} else if isZst {
-		zr, err := zstd.NewReader(buf)
-		if err != nil {
-			return fmt.Errorf("failed to create zstd reader for %s: %w", urlPath, err)
-		}
-		defer zr.Close()
-		r = zr
-	} else if isTar {
-		r = buf
+	r, closeDecomp, err := newTarDecompressor(format, f, urlPath)
+	if err != nil {
+		return err
 	}
+	defer closeDecomp()
 
 	tr := tar.NewReader(r)
 	var total int64

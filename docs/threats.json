@@ -53,7 +53,7 @@
     "threat": "Attacker who can create ActorTemplates specifies malicious runtime.",
     "mitigating_invariants": "Ensure available runtime can only be configured by administrators.",
     "suggested_concrete_mitigations": "Configure runtimes in admin-owned cluster resources, similar to RuntimeClass, not in ActorTemplates.",
-    "notes": ""
+    "notes": "`SandboxConfig` is cluster-admin owned. `atelet` issues anonymous HTTP(S) GET requests to any `http(s)` URL configured in `SandboxConfig`, so restrict write access to cluster administrators."
   },
   {
     "threat_id": "T-08",
