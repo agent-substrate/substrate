@@ -902,63 +902,63 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			field.Duplicate(httpRule.Child("effects", "replace_headers").Index(1).Child("header"), "authorization"),
 		},
 	}, {
-		name: "path effects",
+		name: "path header replacements",
 		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0].Http.Effects.PathEffects = []*ateapi.HttpPathEffects{
+			p.Rules[0].Http.Effects.PathHeaderReplacements = []*ateapi.HttpPathHeaderReplacements{
 				{PathPrefix: "/api/", ReplaceHeaders: p.Rules[0].Http.Effects.ReplaceHeaders},
 				{PathPrefix: "/api", ReplaceHeaders: p.Rules[0].Http.Effects.ReplaceHeaders},
 			}
 		},
 	}, {
-		name: "only path effects",
+		name: "only path header replacements",
 		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0].Http.Effects = &ateapi.HttpRuleEffects{PathEffects: []*ateapi.HttpPathEffects{
+			p.Rules[0].Http.Effects = &ateapi.HttpRuleEffects{PathHeaderReplacements: []*ateapi.HttpPathHeaderReplacements{
 				{PathPrefix: "/backend-api/codex/", ReplaceHeaders: p.Rules[0].Http.Effects.ReplaceHeaders},
 			}}
 		},
 	}, {
-		name: "path effects with a duplicate prefix",
+		name: "path header replacements with a duplicate prefix",
 		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0].Http.Effects.PathEffects = []*ateapi.HttpPathEffects{
+			p.Rules[0].Http.Effects.PathHeaderReplacements = []*ateapi.HttpPathHeaderReplacements{
 				{PathPrefix: "/api/", ReplaceHeaders: p.Rules[0].Http.Effects.ReplaceHeaders},
 				{PathPrefix: "/api/", ReplaceHeaders: p.Rules[0].Http.Effects.ReplaceHeaders},
 			}
 		},
 		want: field.ErrorList{
-			field.Duplicate(httpRule.Child("effects", "path_effects").Index(1), nil),
+			field.Duplicate(httpRule.Child("effects", "path_header_replacements").Index(1), nil),
 		},
 	}, {
-		name: "path effects with a duplicate header",
+		name: "path header replacements with a duplicate header",
 		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0].Http.Effects.PathEffects = []*ateapi.HttpPathEffects{{PathPrefix: "/api/", ReplaceHeaders: []*ateapi.CredentialHeader{
+			p.Rules[0].Http.Effects.PathHeaderReplacements = []*ateapi.HttpPathHeaderReplacements{{PathPrefix: "/api/", ReplaceHeaders: []*ateapi.CredentialHeader{
 				{Header: "Authorization", CredentialUri: "ate-secret://example.com/provider/a"},
 				{Header: "authorization", CredentialUri: "ate-secret://example.com/provider/b"},
 			}}}
 		},
 		want: field.ErrorList{
-			field.Duplicate(httpRule.Child("effects", "path_effects").Index(0).Child("replace_headers").Index(1).Child("header"), "authorization"),
+			field.Duplicate(httpRule.Child("effects", "path_header_replacements").Index(0).Child("replace_headers").Index(1).Child("header"), "authorization"),
 		},
 	}, {
-		name: "path effects without headers",
+		name: "path header replacements without headers",
 		mutate: func(p *ateapi.EgressPolicy) {
-			p.Rules[0].Http.Effects.PathEffects = []*ateapi.HttpPathEffects{{PathPrefix: "/api/"}}
+			p.Rules[0].Http.Effects.PathHeaderReplacements = []*ateapi.HttpPathHeaderReplacements{{PathPrefix: "/api/"}}
 		},
 		want: field.ErrorList{
-			field.Required(httpRule.Child("effects", "path_effects").Index(0).Child("replace_headers"), ""),
+			field.Required(httpRule.Child("effects", "path_header_replacements").Index(0).Child("replace_headers"), ""),
 		},
 	}, {
-		name: "path effects with an invalid prefix",
+		name: "path header replacements with an invalid prefix",
 		mutate: func(p *ateapi.EgressPolicy) {
 			for _, prefix := range []string{"", "api/", "/api/../admin", "/api%2Fv4/"} {
-				p.Rules[0].Http.Effects.PathEffects = append(p.Rules[0].Http.Effects.PathEffects,
-					&ateapi.HttpPathEffects{PathPrefix: prefix, ReplaceHeaders: p.Rules[0].Http.Effects.ReplaceHeaders})
+				p.Rules[0].Http.Effects.PathHeaderReplacements = append(p.Rules[0].Http.Effects.PathHeaderReplacements,
+					&ateapi.HttpPathHeaderReplacements{PathPrefix: prefix, ReplaceHeaders: p.Rules[0].Http.Effects.ReplaceHeaders})
 			}
 		},
 		want: field.ErrorList{
-			field.Required(httpRule.Child("effects", "path_effects").Index(0).Child("path_prefix"), ""),
-			field.Invalid(httpRule.Child("effects", "path_effects").Index(1).Child("path_prefix"), "api/", `must start with "/"`),
-			field.Invalid(httpRule.Child("effects", "path_effects").Index(2).Child("path_prefix"), "/api/../admin", "must be printable ASCII"),
-			field.Invalid(httpRule.Child("effects", "path_effects").Index(3).Child("path_prefix"), "/api%2Fv4/", "must be printable ASCII"),
+			field.Required(httpRule.Child("effects", "path_header_replacements").Index(0).Child("path_prefix"), ""),
+			field.Invalid(httpRule.Child("effects", "path_header_replacements").Index(1).Child("path_prefix"), "api/", `must start with "/"`),
+			field.Invalid(httpRule.Child("effects", "path_header_replacements").Index(2).Child("path_prefix"), "/api/../admin", "must contain only slashes and URI unreserved characters"),
+			field.Invalid(httpRule.Child("effects", "path_header_replacements").Index(3).Child("path_prefix"), "/api%2Fv4/", "must contain only slashes and URI unreserved characters"),
 		},
 	}, {
 		name: "same header in later rule",

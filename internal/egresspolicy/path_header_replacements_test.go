@@ -15,76 +15,77 @@
 package egresspolicy
 
 import (
+	"slices"
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 )
 
-func TestValidatePathPrefix(t *testing.T) {
-	for _, prefix := range []string{"/", "/api", "/api/", "/api/v4/projects", "/a;b/c", "/%41pi", "/~user/repo.git"} {
-		if err := ValidatePathPrefix(prefix); err != nil {
-			t.Errorf("ValidatePathPrefix(%q) = %v, want nil", prefix, err)
+const (
+	apiPrefix        = "/api"
+	apiSubtreePrefix = "/api/"
+	apiV4Prefix      = "/api/v4"
+)
+
+func TestValidatePathPrefixFormat(t *testing.T) {
+	for _, prefix := range []string{"/", apiPrefix, apiSubtreePrefix, "/api/v4/projects", "/~user/repo.git"} {
+		if err := ValidatePathPrefixFormat(prefix); err != nil {
+			t.Errorf("ValidatePathPrefixFormat(%q) = %v, want nil", prefix, err)
 		}
 	}
 	for _, prefix := range []string{
 		"", "api/", "*", "//", "/api//v4", "/api/./v4", "/api/../v4", "/..", "/.", "/api/..;/v4",
 		`/api\v4`, "/api%2fv4", "/api%2Fv4", "/%2e%2e/", "/api%5cv4", "/api?x=1", "/api#x",
-		"/api v4", "/api/\x00", "/café",
+		"/api v4", "/api/\x00", "/café", "/a;b/c", "/%41pi",
 	} {
-		if err := ValidatePathPrefix(prefix); err == nil {
-			t.Errorf("ValidatePathPrefix(%q) = nil, want an error", prefix)
+		if err := ValidatePathPrefixFormat(prefix); err == nil {
+			t.Errorf("ValidatePathPrefixFormat(%q) = nil, want an error", prefix)
 		}
 	}
 }
 
-func TestPathPrefixMatches(t *testing.T) {
+func TestMatchesPathPrefix(t *testing.T) {
 	for _, tc := range []struct {
 		prefix, path string
 		want         bool
 	}{
-		{"/api", "/api", true},
-		{"/api", "/api/v4", true},
-		{"/api", "/apis", false},
-		{"/api/", "/api/v4", true},
-		{"/api/", "/api/", true},
-		{"/api/", "/api", false},
+		{apiPrefix, apiPrefix, true},
+		{apiPrefix, apiV4Prefix, true},
+		{apiPrefix, "/apis", false},
+		{apiSubtreePrefix, apiV4Prefix, true},
+		{apiSubtreePrefix, apiSubtreePrefix, true},
+		{apiSubtreePrefix, apiPrefix, false},
 		{"/", "/anything", true},
-		{"/api/v4", "/api", false},
+		{apiV4Prefix, apiPrefix, false},
 	} {
-		if got := PathPrefixMatches(tc.prefix, tc.path); got != tc.want {
-			t.Errorf("PathPrefixMatches(%q, %q) = %v, want %v", tc.prefix, tc.path, got, tc.want)
+		if got := matchesPathPrefix(tc.prefix, tc.path); got != tc.want {
+			t.Errorf("matchesPathPrefix(%q, %q) = %v, want %v", tc.prefix, tc.path, got, tc.want)
 		}
 	}
 }
 
-func scopedTo(prefix string, headers ...*ateapi.CredentialHeader) *ateapi.HttpPathEffects {
-	return &ateapi.HttpPathEffects{PathPrefix: prefix, ReplaceHeaders: headers}
+func replacementsForPrefix(prefix string, headers ...*ateapi.CredentialHeader) *ateapi.HttpPathHeaderReplacements {
+	return &ateapi.HttpPathHeaderReplacements{PathPrefix: prefix, ReplaceHeaders: headers}
 }
 
-func checkReplaceHeadersFor(t *testing.T, effects *ateapi.HttpRuleEffects, target string, want ...*ateapi.CredentialHeader) {
+func checkHeaderReplacementsForRequest(t *testing.T, effects *ateapi.HttpRuleEffects, target string, want ...*ateapi.CredentialHeader) {
 	t.Helper()
-	got := ReplaceHeadersFor(effects, target)
-	if len(got) != len(want) {
-		t.Errorf("ReplaceHeadersFor(%q) = %v, want %v", target, got, want)
-		return
-	}
-	for i := range got {
-		if got[i] != want[i] {
-			t.Errorf("ReplaceHeadersFor(%q)[%d] = %v, want %v", target, i, got[i], want[i])
-		}
+	got := HeaderReplacementsForRequest(effects, target)
+	if !slices.Equal(got, want) {
+		t.Errorf("HeaderReplacementsForRequest(%q) = %v, want %v", target, got, want)
 	}
 }
 
 // For each header name, the longest matching path prefix applies, and
 // replace_headers applies where none matches.
-func TestReplaceHeadersFor(t *testing.T) {
+func TestHeaderReplacementsForRequest(t *testing.T) {
 	basic := &ateapi.CredentialHeader{Header: "Authorization", Prefix: "Basic ", CredentialUri: "ate-secret://p/basic"}
 	bearer := &ateapi.CredentialHeader{Header: "authorization", Prefix: "Bearer ", CredentialUri: "ate-secret://p/bearer"}
 	v4 := &ateapi.CredentialHeader{Header: "AUTHORIZATION", Prefix: "Token ", CredentialUri: "ate-secret://p/v4"}
 	apiKey := &ateapi.CredentialHeader{Header: "X-Api-Key", CredentialUri: "ate-secret://p/key"}
 	effects := &ateapi.HttpRuleEffects{
-		ReplaceHeaders: []*ateapi.CredentialHeader{basic},
-		PathEffects:    []*ateapi.HttpPathEffects{scopedTo("/api/v4", v4), scopedTo("/api/", bearer, apiKey)},
+		ReplaceHeaders:         []*ateapi.CredentialHeader{basic},
+		PathHeaderReplacements: []*ateapi.HttpPathHeaderReplacements{replacementsForPrefix(apiV4Prefix, v4), replacementsForPrefix(apiSubtreePrefix, bearer, apiKey)},
 	}
 
 	for _, tc := range []struct {
@@ -94,10 +95,11 @@ func TestReplaceHeadersFor(t *testing.T) {
 		{"/repo.git/info/refs?service=git-upload-pack", []*ateapi.CredentialHeader{basic}},
 		{"/api/users", []*ateapi.CredentialHeader{bearer, apiKey}},
 		{"/api/v4/projects?per_page=1", []*ateapi.CredentialHeader{v4, apiKey}},
-		{"/api/v4", []*ateapi.CredentialHeader{v4, apiKey}},
+		{apiV4Prefix, []*ateapi.CredentialHeader{v4, apiKey}},
 		{"/api/v40", []*ateapi.CredentialHeader{bearer, apiKey}},
-		{"/api", []*ateapi.CredentialHeader{basic}},
+		{apiPrefix, []*ateapi.CredentialHeader{basic}},
 		{"/api/?/v4", []*ateapi.CredentialHeader{bearer, apiKey}},
+		{"/api/files/report%25complete", []*ateapi.CredentialHeader{basic}},
 		// Paths an origin could resolve elsewhere get only replace_headers.
 		{"/api/../admin", []*ateapi.CredentialHeader{basic}},
 		{"/api/v4/..;/x", []*ateapi.CredentialHeader{basic}},
@@ -107,62 +109,57 @@ func TestReplaceHeadersFor(t *testing.T) {
 		{"https://git.example.com/api/v4", []*ateapi.CredentialHeader{basic}},
 		{"", []*ateapi.CredentialHeader{basic}},
 	} {
-		checkReplaceHeadersFor(t, effects, tc.target, tc.want...)
+		checkHeaderReplacementsForRequest(t, effects, tc.target, tc.want...)
 	}
 
-	checkReplaceHeadersFor(t, nil, "/api/")
+	checkHeaderReplacementsForRequest(t, nil, apiSubtreePrefix)
 
 	// A prefix ateapi refuses matches nothing.
 	for _, prefix := range []string{"", "api/", "/api/../"} {
-		invalid := &ateapi.HttpRuleEffects{PathEffects: []*ateapi.HttpPathEffects{scopedTo(prefix, bearer)}}
-		checkReplaceHeadersFor(t, invalid, "/api/users")
+		invalid := &ateapi.HttpRuleEffects{PathHeaderReplacements: []*ateapi.HttpPathHeaderReplacements{replacementsForPrefix(prefix, bearer)}}
+		checkHeaderReplacementsForRequest(t, invalid, "/api/users")
 	}
 }
 
-// A reader that ignores path_effects sees only replace_headers. A header
-// that only path_effects replaces then keeps the Actor's placeholder.
-func TestReplaceHeadersForOnlyPathEffects(t *testing.T) {
+// A reader that ignores path_header_replacements sees only replace_headers. A header
+// that only path_header_replacements replaces then keeps the Actor's placeholder.
+func TestHeaderReplacementsForRequestOnlyPathHeaderReplacements(t *testing.T) {
 	codex := &ateapi.CredentialHeader{Header: "authorization", Prefix: "Bearer ", CredentialUri: "ate-secret://p/codex"}
-	effects := &ateapi.HttpRuleEffects{PathEffects: []*ateapi.HttpPathEffects{scopedTo("/backend-api/codex/", codex)}}
+	effects := &ateapi.HttpRuleEffects{PathHeaderReplacements: []*ateapi.HttpPathHeaderReplacements{replacementsForPrefix("/backend-api/codex/", codex)}}
 
-	checkReplaceHeadersFor(t, effects, "/backend-api/codex/responses", codex)
-	checkReplaceHeadersFor(t, effects, "/backend-api/accounts")
-	checkReplaceHeadersFor(t, &ateapi.HttpRuleEffects{ReplaceHeaders: effects.GetReplaceHeaders()}, "/backend-api/codex/responses")
+	checkHeaderReplacementsForRequest(t, effects, "/backend-api/codex/responses", codex)
+	checkHeaderReplacementsForRequest(t, effects, "/backend-api/accounts")
+	checkHeaderReplacementsForRequest(t, &ateapi.HttpRuleEffects{ReplaceHeaders: effects.GetReplaceHeaders()}, "/backend-api/codex/responses")
 }
 
-// A percent-encoded slash is canonical when reading it as a separator yields
-// no dot or empty segment, so GitLab's encoded project, file and branch paths
-// get the credential scoped above them.
-func TestReplaceHeadersForEncodedSlash(t *testing.T) {
+// GitLab project and file names can contain percent-encoded slashes.
+func TestHeaderReplacementsForRequestEncodedSlash(t *testing.T) {
 	api := &ateapi.CredentialHeader{Header: "authorization", Prefix: "Bearer ", CredentialUri: "ate-secret://p/gitlab-api"}
-	effects := &ateapi.HttpRuleEffects{PathEffects: []*ateapi.HttpPathEffects{scopedTo("/api/v4/", api)}}
+	effects := &ateapi.HttpRuleEffects{PathHeaderReplacements: []*ateapi.HttpPathHeaderReplacements{replacementsForPrefix("/api/v4/", api)}}
 
 	for _, target := range []string{
 		"/api/v4/projects/workspaces%2Fworkspace-proof",
 		"/api/v4/projects/workspaces%2fworkspace-proof/merge_requests",
 		"/api/v4/projects/group%2Fsub%2Fproject/repository/files/docs%2FREADME.md/raw",
-		"/api/v4/projects/group%2Fproject/repository/branches/feature%252Fx",
+		"/api/v4/projects/group%2Fproject/repository/branches/feature%2Fx",
 	} {
-		checkReplaceHeadersFor(t, effects, target, api)
+		checkHeaderReplacementsForRequest(t, effects, target, api)
 	}
 	// An encoded slash never moves a path under a prefix it is not under as
 	// written.
 	for _, target := range []string{"/api%2Fv4/projects", "/api/v4%2Fprojects", "/api%2fv4/user"} {
-		checkReplaceHeadersFor(t, effects, target)
+		checkHeaderReplacementsForRequest(t, effects, target)
 	}
 }
 
-// Every form an origin could resolve outside a prefix it starts with matches
-// no prefix: dot segments, percent-encoded dots and backslashes in either
-// case, empty segments (a percent-encoded slash read as a separator too),
-// path parameters and backslashes.
-func TestReplaceHeadersForEscapes(t *testing.T) {
+// Ambiguous paths receive only rule-wide replacements.
+func TestHeaderReplacementsForRequestEscapes(t *testing.T) {
 	codex := &ateapi.CredentialHeader{Header: "authorization", Prefix: "Bearer ", CredentialUri: "ate-secret://p/codex"}
 	host := &ateapi.CredentialHeader{Header: "authorization", Prefix: "Basic ", CredentialUri: "ate-secret://p/host"}
-	scoped := &ateapi.HttpRuleEffects{PathEffects: []*ateapi.HttpPathEffects{scopedTo("/backend-api/codex/", codex)}}
-	withHost := &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{host}, PathEffects: scoped.GetPathEffects()}
+	scoped := &ateapi.HttpRuleEffects{PathHeaderReplacements: []*ateapi.HttpPathHeaderReplacements{replacementsForPrefix("/backend-api/codex/", codex)}}
+	withHost := &ateapi.HttpRuleEffects{ReplaceHeaders: []*ateapi.CredentialHeader{host}, PathHeaderReplacements: scoped.GetPathHeaderReplacements()}
 
-	checkReplaceHeadersFor(t, withHost, "/backend-api/codex/responses?stream=1", codex)
+	checkHeaderReplacementsForRequest(t, withHost, "/backend-api/codex/responses?stream=1", codex)
 
 	for _, target := range []string{
 		"/backend-api/codex/../../other",
@@ -190,7 +187,7 @@ func TestReplaceHeadersForEscapes(t *testing.T) {
 		"/backend-api/codex/..%5C..%5Cother",
 		"/backend-api/codex/../../other?q=/backend-api/codex/",
 	} {
-		checkReplaceHeadersFor(t, scoped, target)
-		checkReplaceHeadersFor(t, withHost, target, host)
+		checkHeaderReplacementsForRequest(t, scoped, target)
+		checkHeaderReplacementsForRequest(t, withHost, target, host)
 	}
 }
