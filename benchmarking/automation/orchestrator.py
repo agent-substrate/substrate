@@ -33,6 +33,9 @@ contract). The flow, with the type hooks marked:
      c. Sweep leftover runner ConfigMaps, render the type's Job template
         [hooks: job_tmpl, job_subs], submit it, wait, tail logs, read
         status.json from the Job's ConfigMap, and delete the Job and ConfigMap.
+        Entries with a `sweep:` block repeat (b)-(c) across candidate user
+        counts (subject to `sweep.cleanup`) and promote the winning step's
+        artifacts with `density_step_*` and `density_limit` rows.
      d. Uninstall the test's workloads [hook: uninstall_workloads], then
         tear substrate + workloads down again [hook:
         teardown_workloads] so tests don't pollute each other, dispatch
@@ -60,6 +63,7 @@ from typing import Any
 import yaml
 
 from alerts import context_matches, dispatch_alerts, iter_test_alerts, load_alarm_bells
+import sweep
 from testtypes import TYPES
 from workloads import sweep_all as sweep_all_workloads
 from util import (
@@ -606,7 +610,11 @@ def wait_for_job(name: str, timeout_seconds: int) -> str:
     return "timeout"
 
 
-def validate_and_normalize_tests(tests: list[dict[str, Any]]) -> None:
+def validate_and_normalize_tests(
+    tests: list[dict[str, Any]],
+    alarm_bells: dict[str, Any] | None = None,
+    run_context: str | None = None,
+) -> None:
     """Fail fast (ValueError) on malformed entries, before any cluster
     work: the type-independent fields here, everything else via the
     type's validate hook."""
@@ -657,6 +665,10 @@ def validate_and_normalize_tests(tests: list[dict[str, Any]]) -> None:
         elif "observers" in t:
             # Only the locust runner starts observers (runner.py --test-entry).
             raise ValueError(f"test {name!r}: 'observers' is supported only for type locust")
+        if "sweep" in t:
+            sweep.validate(t, alarm_bells=alarm_bells, run_context=run_context)
+        else:
+            sweep.validate_non_sweep_alerts(t, alarm_bells=alarm_bells)
         isolate_block(t)
         workers.config(t)
 
@@ -919,7 +931,9 @@ def main() -> None:
         alarm_bells = load_alarm_bells(args.alarm_bells)
         tests = select_tests(tests, args.test_name)
         print(f"Running {len(tests)} test(s)", flush=True)
-        validate_and_normalize_tests(tests)
+        validate_and_normalize_tests(
+            tests, alarm_bells=alarm_bells, run_context=args.context
+        )
         log_alert_validation_warnings(tests, alarm_bells)
         # Checks BENCHMARK_METADATA only; cluster vars may not be set yet.
         run_metadata()
@@ -978,6 +992,91 @@ def main() -> None:
         write_junit_xml(args.junit_output, results)
 
     sys.exit(1 if failed else 0)
+
+
+def _deploy_attempt(test: dict[str, Any], ttype: str, cluster_args: list[str]) -> None:
+    deploy_substrate([*substrate_args(test), *cluster_args])
+    TYPES[ttype].pre_test(test)
+    TYPES[ttype].workloads(test)
+
+
+def _run_job_attempt(
+    test: dict[str, Any],
+    image: str,
+    dest: str,
+    tag: str,
+    run_ts: int,
+    manifests_dir: str,
+) -> tuple[str, dict[str, Any] | None, str | None]:
+    status, status_data = run_test(
+        test,
+        image,
+        dest,
+        tag,
+        run_ts,
+        manifests_dir,
+    )
+    failure_msg = None
+    if status != "complete":
+        failure_msg = f"Test finished with status: {status}"
+    elif status_data is None:
+        status = "missing-status"
+        failure_msg = "Runner completed without writing results ConfigMap"
+    return status, status_data, failure_msg
+
+
+def _teardown_attempt(
+    test: dict[str, Any], ttype: str, cluster_args: list[str]
+) -> str | None:
+    """Uninstall workloads and tear down substrate; return joined error message or None."""
+    uninstall_failure = uninstall_test_workloads(test)
+    if uninstall_failure:
+        # Retry through every workload's sweep while the control
+        # plane is still up; teardown_substrate removes it.
+        sweep_all_workloads()
+    teardown_failures = teardown_test_workloads([ttype])
+    teardown_substrate(cluster_args)
+    failures = [m for m in [uninstall_failure, *teardown_failures] if m]
+    return "; ".join(failures) if failures else None
+
+
+def _execute_test_attempt(
+    test: dict[str, Any],
+    ttype: str,
+    image: str,
+    dest: str,
+    tag: str,
+    run_ts: int,
+    manifests_dir: str,
+    cluster_args: list[str],
+) -> tuple[str, dict[str, Any] | None, str | None]:
+    """Deploy substrate + workloads, run one runner Job, and tear everything down."""
+    status = "error"
+    failure_msg = None
+    status_data = None
+    try:
+        _deploy_attempt(test, ttype, cluster_args)
+        try:
+            status, status_data, failure_msg = _run_job_attempt(
+                test, image, dest, tag, run_ts, manifests_dir
+            )
+        except Exception as e:
+            print(f"Test {test['name']} crashed: {e}", flush=True)
+            failure_msg = str(e)
+    except Exception as e:
+        print(f"Test {test['name']} setup failed: {e}", flush=True)
+        failure_msg = str(e)
+    finally:
+        # Always tear down, even if deploy or run failed, so the
+        # next test (and the next CronJob fire) starts clean.
+        teardown_err = _teardown_attempt(test, ttype, cluster_args)
+    # A failed uninstall or teardown can leave state behind, such as
+    # templates and their snapshots, so the test is reported as
+    # failed, with those failures added to any failure it already had.
+    if teardown_err:
+        status = "error" if status == "complete" else status
+        failure_msg = "; ".join(m for m in [failure_msg, teardown_err] if m)
+    return status, status_data, failure_msg
 
 
 def run_tests(
@@ -1052,51 +1151,37 @@ def run_tests(
                 results.append((test["name"], "sweep-error", 0.0, "; ".join(["not run", *sweep_failures])))
                 continue
 
-            status = "error"
-            failure_msg = None
-            status_data = None
             start_time = time.time()
-            try:
-                deploy_substrate([*substrate_args(test), *cluster_args])
-                TYPES[ttype].pre_test(test)
-                TYPES[ttype].workloads(test)
-                try:
-                    status, status_data = run_test(
-                        test,
+            if "sweep" in test:
+                status, status_data, failure_msg = sweep.run_sweep(
+                    test,
+                    deploy=lambda step_test: _deploy_attempt(step_test, ttype, cluster_args),
+                    run_job=lambda step_test: _run_job_attempt(
+                        step_test,
                         images[ttype],
                         args.dest,
                         tag,
                         run_ts,
                         args.manifests_dir,
-                    )
-                    if status != "complete":
-                        failure_msg = f"Test finished with status: {status}"
-                    elif status_data is None:
-                        status = "missing-status"
-                        failure_msg = "Runner completed without writing results ConfigMap"
-                except Exception as e:
-                    print(f"Test {test['name']} crashed: {e}", flush=True)
-                    failure_msg = str(e)
-            except Exception as e:
-                print(f"Test {test['name']} setup failed: {e}", flush=True)
-                failure_msg = str(e)
-            finally:
-                # Always tear down, even if deploy or run failed, so the
-                # next test (and the next CronJob fire) starts clean.
-                uninstall_failure = uninstall_test_workloads(test)
-                if uninstall_failure:
-                    # Retry through every workload's sweep while the control
-                    # plane is still up; teardown_substrate removes it.
-                    sweep_all_workloads()
-                teardown_failures = teardown_test_workloads([ttype])
-                teardown_substrate(cluster_args)
-            # A failed uninstall or teardown can leave state behind, such as
-            # templates and their snapshots, so the test is reported as
-            # failed, with those failures added to any failure it already had.
-            failures = [m for m in [uninstall_failure, *teardown_failures] if m]
-            if failures:
-                status = "error" if status == "complete" else status
-                failure_msg = "; ".join(m for m in [failure_msg, *failures] if m)
+                    ),
+                    teardown=lambda step_test: _teardown_attempt(step_test, ttype, cluster_args),
+                    dest=args.dest,
+                    tag=tag,
+                    run_ts=run_ts,
+                    run_context=args.context,
+                    alarm_bells=alarm_bells,
+                )
+            else:
+                status, status_data, failure_msg = _execute_test_attempt(
+                    test,
+                    ttype,
+                    images[ttype],
+                    args.dest,
+                    tag,
+                    run_ts,
+                    args.manifests_dir,
+                    cluster_args,
+                )
 
             if status_data is not None:
                 eval_error = status_data.get("evaluation_error")

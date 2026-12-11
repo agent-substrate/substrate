@@ -1653,6 +1653,7 @@ class AlertingIntegrationTest(unittest.TestCase):
         context=None,
         entries=None,
         run_test_side_effect=None,
+        local_dest=False,
     ):
         if entries is None:
             entries = [{
@@ -1675,7 +1676,7 @@ class AlertingIntegrationTest(unittest.TestCase):
                 branch="b",
                 repo="r",
                 substrate_dir=None,
-                dest="gs://b/p",
+                dest=os.path.join(tmp, "out") if local_dest else "gs://b/p",
                 target_cluster_dir=tmp,
                 env_file=None,
                 manifests_dir=tmp,
@@ -1703,7 +1704,7 @@ class AlertingIntegrationTest(unittest.TestCase):
                     wait_for_docker=mock.DEFAULT,
                     run=mock.DEFAULT,
                     run_no_check=mock.DEFAULT,
-                    build_tag=mock.DEFAULT,
+                    build_tag=mock.Mock(return_value="abc1234"),
                     check_env_files=mock.DEFAULT,
                     apply_env_file=mock.DEFAULT,
                     clear_env_file=mock.DEFAULT,
@@ -1979,6 +1980,56 @@ class AlertingIntegrationTest(unittest.TestCase):
                 "Nightly",
             )
         )
+
+
+    def test_main_sweep_runs_steps_and_dispatches_non_fail_step_alerts(self):
+        sweep_entry = {
+            "name": "density_t",
+            "type": "locust",
+            "targetCluster": "dev",
+            "file": "/app/tests/agentsession.py",
+            "duration": "30m",
+            "users": 32,
+            "flags": ["--spawn-rate", "10"],
+            "sweep": {"start": 16, "resolution": 8, "stepDuration": "1m"},
+            "evaluations": [{
+                "name": "gates",
+                "variables": [],
+                "conditions": [{
+                    "name": "p90",
+                    "cel": "true",
+                    "alerts": [{"action": "fail_step", "message": "too slow"}],
+                }],
+            }],
+        }
+        seen_users: list[int] = []
+
+        def fake_run_test(test, *_args):
+            seen_users.append(test["users"])
+            alert = (
+                {"evaluation": "gates", "condition": "floor", "status": "fail",
+                 "action": "exit_err", "message": "regression", "contexts": ["*"], "config": {}}
+                if test["users"] == 16
+                else {"evaluation": "gates", "condition": "p90", "status": "fail",
+                      "action": "fail_step", "message": "too slow", "contexts": ["*"], "config": {}}
+            )
+            return "complete", {"locust_exit_code": 0, "stats_generated": True, "alerts": [alert]}
+
+        code, xml_text, order, _ = self._run_main(
+            context="Nightly",
+            entries=[sweep_entry],
+            run_test_side_effect=fake_run_test,
+            local_dest=True,
+        )
+        # 16 (pass) -> 32 (fail) -> 24 (fail); 24 - 16 <= 8 -> converged at 16.
+        self.assertEqual(seen_users, [16, 32, 24])
+        # Promoted winner (u=16) carried an exit_err alert, dispatched once after teardown.
+        self.assertEqual(order.count("dispatch"), 1)
+        self.assertEqual(code, 1)
+        failure_el = ET.fromstring(xml_text).find("./testcase/failure")
+        self.assertIsNotNone(failure_el)
+        self.assertIn("regression", failure_el.attrib["message"])
+
 
 if __name__ == "__main__":
     unittest.main()
