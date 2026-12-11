@@ -79,6 +79,48 @@ func (s *Store) GetFileTo(ctx context.Context, key Key, dst string, fetch FileFe
 	return s.getTo(ctx, key, dst, fetchFunc(fetch), kindFile, s.linkOut)
 }
 
+// TryGetFileTo hard-links a cached file for key to dst without fetching on a
+// miss. It reports whether the entry was present in the cache.
+func (s *Store) TryGetFileTo(key Key, dst string) (bool, error) {
+	if key.isZero() {
+		return false, errors.New("filecache: zero Key (use a Key constructor)")
+	}
+	if !filepath.IsAbs(dst) {
+		return false, fmt.Errorf("filecache: destination %q is not an absolute path", dst)
+	}
+	return s.linkOut(key, dst)
+}
+
+// EnsureFile ensures key is published in the cache, running fetch once if it
+// is missing, without linking the file to a caller destination.
+func (s *Store) EnsureFile(ctx context.Context, key Key, fetch FileFetcher) error {
+	if key.isZero() {
+		return errors.New("filecache: zero Key (use a Key constructor)")
+	}
+	if fetch == nil {
+		return errors.New("filecache: nil FileFetcher")
+	}
+	s.hitMu.RLock()
+	fi, err := os.Stat(s.dataPath(key))
+	s.hitMu.RUnlock()
+	if err == nil {
+		if fi.IsDir() {
+			return fmt.Errorf("entry for %v is a directory tree, not a file", key)
+		}
+		return nil
+	}
+	if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("while checking cache for %v: %w", key, err)
+	}
+	return s.fetchFlight(ctx, key, fetchFunc(fetch), kindFile)
+}
+
+// MkdirTemp creates a temporary directory under the store's tmp/ root (same
+// filesystem as entries/, cleaned up on startup by SweepDebris).
+func (s *Store) MkdirTemp(prefix string) (string, error) {
+	return os.MkdirTemp(s.tmpDir(), prefix)
+}
+
 // getTo is the read-through loop shared by the public Get methods: serve a
 // hit, else run the singleflight fetch and retry. kind decides how a fetch
 // is published and serve how a hit is materialized; nothing else differs.
