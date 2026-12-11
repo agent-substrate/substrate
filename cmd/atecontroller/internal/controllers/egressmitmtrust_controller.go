@@ -152,7 +152,7 @@ func egressMITMTrustBundlePEM(ctx context.Context, secret *corev1.Secret) (strin
 			return "", fmt.Errorf("CA %q has no root certificate", ca.ID)
 		}
 		if localca.IsLegacyKey(ca.RootCertificate.PublicKey) {
-			slog.WarnContext(ctx, "Egress MITM CA uses an insecure key type; rotate to ECDSAP384", slog.String("ca", ca.ID))
+			slog.WarnContext(ctx, "Egress MITM CA uses an insecure key type", slog.String("ca", ca.ID), slog.String("key", localca.KeyName(ca.RootCertificate.PublicKey)))
 		}
 		if err := pem.Encode(&b, &pem.Block{Type: "CERTIFICATE", Bytes: ca.RootCertificate.Raw}); err != nil {
 			return "", fmt.Errorf("encoding the root certificate of CA %q: %w", ca.ID, err)

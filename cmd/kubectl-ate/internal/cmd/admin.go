@@ -68,7 +68,7 @@ var makeCaPoolCmd = &cobra.Command{
 			return fmt.Errorf("while generating CA: %w", err)
 		}
 		if localca.IsLegacyKey(ca.RootCertificate.PublicKey) {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: --key-type %s is insecure; use ECDSAP384.\n", makeCaPoolKeyTypeFlag)
+			fmt.Fprintf(cmd.ErrOrStderr(), "Warning: --key-type %s is insecure.\n", makeCaPoolKeyTypeFlag)
 		}
 
 		kc, err := newKubeClient(cmd.ErrOrStderr())
@@ -198,7 +198,7 @@ the key set.`,
 // warnInsecureJWTAlgorithm warns when alg is insecure.
 func warnInsecureJWTAlgorithm(w io.Writer, alg string) {
 	if localjwtauthority.IsLegacyAlgorithm(alg) {
-		fmt.Fprintf(w, "Warning: %s is insecure; use --alg ES384.\n", alg)
+		fmt.Fprintf(w, "Warning: --alg %s is insecure.\n", alg)
 	}
 }
 

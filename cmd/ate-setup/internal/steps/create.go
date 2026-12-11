@@ -370,7 +370,7 @@ func (e *Env) createJWTPool(ctx context.Context, namespace, name string) error {
 	}
 
 	if localjwtauthority.IsLegacyAlgorithm(e.Cfg.ActorJWTAlgorithm) {
-		log.Warnf("actorJWT.algorithm %s is insecure; use ES384", e.Cfg.ActorJWTAlgorithm)
+		log.Warnf("actorJWT.algorithm %s is insecure", e.Cfg.ActorJWTAlgorithm)
 	}
 	data, err := newJWTPoolSecretData(e.Cfg.ActorJWTAlgorithm)
 	if err != nil {

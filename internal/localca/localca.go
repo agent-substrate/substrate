@@ -338,6 +338,18 @@ func IsLegacyKey(pub crypto.PublicKey) bool {
 	}
 }
 
+// KeyName describes pub for logs, such as "ECDSA P-256" or "Ed25519".
+func KeyName(pub crypto.PublicKey) string {
+	switch k := pub.(type) {
+	case ed25519.PublicKey:
+		return "Ed25519"
+	case *ecdsa.PublicKey:
+		return "ECDSA " + k.Curve.Params().Name
+	default:
+		return fmt.Sprintf("%T", pub)
+	}
+}
+
 // GenerateCA creates a self-signed CA with its own freshly generated key.
 func GenerateCA(id string, keyType KeyType, validity time.Duration) (*CA, error) {
 	var rootPrivKey crypto.PrivateKey

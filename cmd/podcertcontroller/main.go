@@ -240,7 +240,7 @@ func main() {
 		}
 		for _, root := range roots {
 			if localca.IsLegacyKey(root.PublicKey) {
-				slog.WarnContext(ctx, "CA uses an insecure key type; rotate to ECDSAP384", slog.String("signer", name), slog.String("subject", root.Subject.String()))
+				slog.WarnContext(ctx, "CA uses an insecure key type", slog.String("signer", name), slog.String("subject", root.Subject.String()), slog.String("key", localca.KeyName(root.PublicKey)))
 			}
 		}
 	}
