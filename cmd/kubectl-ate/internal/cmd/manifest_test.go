@@ -48,7 +48,7 @@ func TestManifestMessages(t *testing.T) {
 		},
 		{
 			name:        "block-style YAML documents",
-			data:        "metadata: {name: one}\n---\nmetadata: {name: two}\n",
+			data:        "metadata:\n  name: one\n---\nmetadata:\n  name: two\n",
 			wantNames:   []string{"one", "two"},
 			wantIndexes: []int{1, 2},
 		},

@@ -341,7 +341,6 @@ func TestCreateActorTemplatesRunner(t *testing.T) {
 			fail:      map[string]error{"": status.Error(codes.InvalidArgument, "metadata is required")},
 			wantCalls: []string{"one", ""},
 			wantErrs:  []string{"document 2: failed to create actor template: rpc error", "metadata is required"},
-			// The empty metadata rendered as "/:" before the document was named.
 			wantNoErr: []string{"/: "},
 		},
 	}
