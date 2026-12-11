@@ -43,9 +43,7 @@ func TestMultiNodeDetachResume(t *testing.T) {
 	ctx := t.Context()
 	clients := e2e.GetClients()
 
-	nodes := e2e.RequireMultiNode(t, ctx)
-	nodeA, nodeB := nodes[0], nodes[1]
-	t.Logf("Running multi-node detach/resume across %q -> %q", nodeA, nodeB)
+	e2e.RequireMultiNode(t, ctx)
 
 	src := e2e.SubstrateCounterFixture()
 	existingWp, err := clients.SubstrateK8s.AteV1().WorkerPools(src.PoolNamespace).Get(ctx, src.PoolName, metav1.GetOptions{})
@@ -57,8 +55,38 @@ func TestMultiNodeDetachResume(t *testing.T) {
 	poolAName := "multi-node-a"
 	poolBName := "multi-node-b"
 
-	// Create node B's pool before CreateSubstrateCounterTemplate so its worker
-	// pod starts while the golden snapshot builds.
+	// Let kube-scheduler place pool A on any eligible node, then place pool B
+	// on a different node of the same architecture.
+	tmplName := "multi-node-" + ns.Name
+	at := e2e.CreateSubstrateCounterTemplate(ctx, t, clients, ns.Name, e2e.SubstrateTemplateOptions{
+		Atespace:       demoAtespace,
+		Name:           tmplName,
+		PoolName:       poolAName,
+		PoolReplicas:   1,
+		PoolTemplate:   clonePoolTemplate(existingWp.Spec.Template),
+		Labels:         map[string]string{"demo": ns.Name, "node-slot": "a"},
+		SnapshotConfig: templateSnapshotConfig(t, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, "ate-demo-"+tmplName),
+		Modify: func(tmpl *ateapi.ActorTemplate) {
+			// Match both pools at the template level; each actor narrows to
+			// node-slot=a or node-slot=b via its own WorkerSelector.
+			tmpl.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"demo": ns.Name}}
+		},
+	})
+
+	workerA := waitForPoolWorkerActive(ctx, t, clients, ns.Name, poolAName, 2*time.Minute)
+	nodeA := workerA.GetNodeName()
+	if nodeA == "" {
+		t.Fatalf("active worker %s/%s has empty nodeName", ns.Name, poolAName)
+	}
+	nodeAObj, err := clients.K8s.CoreV1().Nodes().Get(ctx, nodeA, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("getting node %q: %v", nodeA, err)
+	}
+	archA := nodeAObj.Labels[corev1.LabelArchStable]
+	if archA == "" {
+		archA = nodeAObj.Status.NodeInfo.Architecture
+	}
+
 	poolB := &atev1.WorkerPool{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      poolBName,
@@ -69,31 +97,19 @@ func TestMultiNodeDetachResume(t *testing.T) {
 			Replicas:       1,
 			WorkerImage:    existingWp.Spec.WorkerImage,
 			SandboxClasses: slices.Clone(existingWp.Spec.SandboxClasses),
-			Template:       pinPoolTemplateToNode(existingWp.Spec.Template, nodeB),
+			Template:       excludeNodeAndMatchArch(existingWp.Spec.Template, nodeA, archA),
 		},
 	}
 	if _, err := clients.SubstrateK8s.AteV1().WorkerPools(ns.Name).Create(ctx, poolB, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("failed to create WorkerPool %s/%s: %v", ns.Name, poolBName, err)
 	}
 
-	tmplName := "multi-node-" + ns.Name
-	at := e2e.CreateSubstrateCounterTemplate(ctx, t, clients, ns.Name, e2e.SubstrateTemplateOptions{
-		Atespace:       demoAtespace,
-		Name:           tmplName,
-		PoolName:       poolAName,
-		PoolReplicas:   1,
-		PoolTemplate:   pinPoolTemplateToNode(existingWp.Spec.Template, nodeA),
-		Labels:         map[string]string{"demo": ns.Name, "node-slot": "a"},
-		SnapshotConfig: templateSnapshotConfig(t, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, "ate-demo-"+tmplName),
-		Modify: func(tmpl *ateapi.ActorTemplate) {
-			// Match both pools at the template level; each actor narrows to
-			// node-slot=a or node-slot=b via its own WorkerSelector.
-			tmpl.WorkerSelector = &ateapi.Selector{MatchLabels: map[string]string{"demo": ns.Name}}
-		},
-	})
-
-	waitForPoolWorkerActive(ctx, t, clients, ns.Name, poolAName, nodeA, 2*time.Minute)
-	waitForPoolWorkerActive(ctx, t, clients, ns.Name, poolBName, nodeB, 2*time.Minute)
+	workerB := waitForPoolWorkerActive(ctx, t, clients, ns.Name, poolBName, 2*time.Minute)
+	nodeB := workerB.GetNodeName()
+	if nodeB == "" || nodeB == nodeA {
+		t.Fatalf("pool B worker landed on node %q, want a different node than %q", nodeB, nodeA)
+	}
+	t.Logf("Running multi-node detach/resume across %q -> %q", nodeA, nodeB)
 
 	tests := []struct {
 		name        string
@@ -231,32 +247,57 @@ func runMultiNodeDetachResume(t *testing.T, clients *e2e.Clients, ns *e2e.Namesp
 	}
 }
 
-// pinPoolTemplateToNode clones base (dropping ServiceAccountName, which is
-// namespace-scoped) and pins pods to nodeName via NodeAffinity on metadata.name.
-func pinPoolTemplateToNode(base *atev1.WorkerPoolPodTemplate, nodeName string) *atev1.WorkerPoolPodTemplate {
+// clonePoolTemplate deep-copies base and drops ServiceAccountName, which is
+// scoped to the source fixture's namespace.
+func clonePoolTemplate(base *atev1.WorkerPoolPodTemplate) *atev1.WorkerPoolPodTemplate {
 	tmpl := base.DeepCopy()
 	if tmpl == nil {
 		tmpl = &atev1.WorkerPoolPodTemplate{}
 	}
 	tmpl.ServiceAccountName = nil
+	return tmpl
+}
 
-	pinField := corev1.NodeSelectorRequirement{
+// excludeNodeAndMatchArch clones base and adds NodeAffinity rules excluding
+// excludeNode and matching arch so kube-scheduler places the worker on another
+// compatible node.
+func excludeNodeAndMatchArch(base *atev1.WorkerPoolPodTemplate, excludeNode, arch string) *atev1.WorkerPoolPodTemplate {
+	tmpl := clonePoolTemplate(base)
+
+	excludeField := corev1.NodeSelectorRequirement{
 		Key:      "metadata.name",
-		Operator: corev1.NodeSelectorOpIn,
-		Values:   []string{nodeName},
+		Operator: corev1.NodeSelectorOpNotIn,
+		Values:   []string{excludeNode},
+	}
+	var archExpr *corev1.NodeSelectorRequirement
+	if arch != "" {
+		archExpr = &corev1.NodeSelectorRequirement{
+			Key:      corev1.LabelArchStable,
+			Operator: corev1.NodeSelectorOpIn,
+			Values:   []string{arch},
+		}
 	}
 	if tmpl.NodeAffinity == nil {
 		tmpl.NodeAffinity = &corev1.NodeAffinity{}
 	}
 	req := tmpl.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution
 	if req == nil || len(req.NodeSelectorTerms) == 0 {
+		term := corev1.NodeSelectorTerm{
+			MatchFields: []corev1.NodeSelectorRequirement{excludeField},
+		}
+		if archExpr != nil {
+			term.MatchExpressions = []corev1.NodeSelectorRequirement{*archExpr}
+		}
 		tmpl.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution = &corev1.NodeSelector{
-			NodeSelectorTerms: []corev1.NodeSelectorTerm{{MatchFields: []corev1.NodeSelectorRequirement{pinField}}},
+			NodeSelectorTerms: []corev1.NodeSelectorTerm{term},
 		}
 		return tmpl
 	}
 	for i := range req.NodeSelectorTerms {
-		req.NodeSelectorTerms[i].MatchFields = append(req.NodeSelectorTerms[i].MatchFields, pinField)
+		req.NodeSelectorTerms[i].MatchFields = append(req.NodeSelectorTerms[i].MatchFields, excludeField)
+		if archExpr != nil {
+			req.NodeSelectorTerms[i].MatchExpressions = append(req.NodeSelectorTerms[i].MatchExpressions, *archExpr)
+		}
 	}
 	return tmpl
 }
@@ -286,19 +327,20 @@ func updateActorWorkerSelector(ctx context.Context, t *testing.T, clients *e2e.C
 	}
 }
 
-func waitForPoolWorkerActive(ctx context.Context, t *testing.T, clients *e2e.Clients, namespace, poolName, wantNode string, timeout time.Duration) {
+func waitForPoolWorkerActive(ctx context.Context, t *testing.T, clients *e2e.Clients, namespace, poolName string, timeout time.Duration) *ateapi.Worker {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
+	var lastErr error
 	for {
 		resp, err := clients.SubstrateAPI.ListWorkers(ctx, &ateapi.ListWorkersRequest{})
+		lastErr = err
 		if err == nil {
 			for _, w := range resp.GetWorkers() {
 				if w.GetWorkerNamespace() == namespace &&
 					w.GetWorkerPool() == poolName &&
-					w.GetNodeName() == wantNode &&
 					w.GetStatus().GetState() == ateapi.WorkerState_WORKER_STATE_ACTIVE &&
 					w.GetStatus().GetRegisteredEpoch() != 0 {
-					return
+					return w
 				}
 			}
 		}
@@ -313,12 +355,12 @@ func waitForPoolWorkerActive(ctx context.Context, t *testing.T, clients *e2e.Cli
 					diag = append(diag, p.Name+"(node="+p.Spec.NodeName+"): "+e2e.DescribePodState(p))
 				}
 			}
-			t.Fatalf("timed out after %v waiting for ACTIVE worker in %s/%s on node %q (pods: %s)",
-				timeout, namespace, poolName, wantNode, strings.Join(diag, "; "))
+			t.Fatalf("timed out after %v waiting for ACTIVE worker in %s/%s (last ListWorkers err: %v; pods: %s)",
+				timeout, namespace, poolName, lastErr, strings.Join(diag, "; "))
 		}
 		select {
 		case <-ctx.Done():
-			t.Fatalf("canceled waiting for worker in %s/%s on node %q: %v", namespace, poolName, wantNode, ctx.Err())
+			t.Fatalf("canceled waiting for worker in %s/%s: %v", namespace, poolName, ctx.Err())
 		case <-time.After(time.Second):
 		}
 	}

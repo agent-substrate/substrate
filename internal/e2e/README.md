@@ -112,10 +112,12 @@ misconfigured as S3 cannot pass by running nothing.
 ## Multi-node tests
 
 Tests that move an actor between nodes start with `e2e.RequireMultiNode`, which
-skips unless at least two eligible same-architecture worker nodes are ready. A
-multi-node lane sets `E2E_REQUIRE_MULTI_NODE=true`, turning that skip into a
-failure so a single-node misconfiguration cannot pass by skipping them; see
-[nodes.go](nodes.go).
+skips unless at least two Ready, schedulable nodes run a Ready `atelet` pod. It
+assumes any cluster with two or more such nodes has at least two
+same-architecture nodes eligible to run workers for the sandbox class under
+test. A multi-node lane sets `E2E_REQUIRE_MULTI_NODE=true`, turning that skip
+into a failure so a single-node misconfiguration cannot pass by skipping them;
+see [nodes.go](nodes.go).
 
 ## After a failure
 
