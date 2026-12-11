@@ -140,6 +140,23 @@ def delete(template_names: list[str]) -> None:
         _run_unless(kubectl_ate, ["delete", "actor-template", name, "-a", ATESPACE], "NotFound")
 
 
+def delete_atespace() -> None:
+    """Delete the benchmark-workloads atespace if it exists and is empty.
+    Safe when ate-api-server is absent or other templates remain."""
+    if not _api_server_installed():
+        return
+    got = subprocess.run(
+        [_kubectl_ate(), "delete", "atespace", ATESPACE],
+        capture_output=True,
+        text=True,
+    )
+    if got.returncode and "code = NotFound" not in got.stderr:
+        print(
+            f"atespace {ATESPACE} not deleted (may not exist or is not empty): {got.stderr.strip()}",
+            flush=True,
+        )
+
+
 def _api_server_installed() -> bool:
     got = run(
         ["kubectl", "get", "deployment", "ate-api-server", "-n", "ate-system", "-o", "name", "--ignore-not-found"],
