@@ -940,7 +940,7 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 		Resources:             toAteworkerResources(req.GetResources()),
 	})
 	if err != nil {
-		return nil, workerCallError("RunWorkload", err)
+		return nil, s.cleanUpAfterRefusal(ctx, actorUID, req.GetSpec().GetVolumes(), workerRunError(err))
 	}
 
 	return &ateletpb.RunResponse{WorkerEpoch: workerResp.GetWorkerEpoch()}, nil
@@ -1900,7 +1900,8 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 	})
 	dWorker = time.Since(tWorker)
 	if err != nil {
-		return nil, s.boundRetryableRestoreError(actorUID, req.GetSnapshot().GetSnapshotUuid(), workerRestoreError(ctx, err))
+		err = s.boundRetryableRestoreError(actorUID, req.GetSnapshot().GetSnapshotUuid(), workerRestoreError(ctx, err))
+		return nil, s.cleanUpAfterRefusal(ctx, actorUID, req.GetSpec().GetVolumes(), err)
 	}
 
 	return &ateletpb.RestoreResponse{WorkerEpoch: workerResp.GetWorkerEpoch()}, nil
@@ -1918,6 +1919,91 @@ func workerCallError(rpc string, err error) error {
 		return apierror.Unavailable("worker %s: the worker is unavailable: %s", rpc, status.Convert(err).Message())
 	}
 	return fmt.Errorf("while calling worker %s: %w", rpc, err)
+}
+
+// workerRunError translates a failed worker RunWorkload call into the error
+// Atelet.Run reports to the control plane. A worker that refused the workload
+// for lack of capacity is reported as ResourceExhausted so ateapi releases the
+// actor. Any other failure goes through workerCallError.
+func workerRunError(err error) error {
+	if status.Code(err) == codes.ResourceExhausted {
+		return apierror.ResourceExhausted("worker RunWorkload: %s", status.Convert(err).Message())
+	}
+	return workerCallError("RunWorkload", err)
+}
+
+// cleanUpAfterRefusal returns err, and when err is ResourceExhausted, first
+// cleans up after the start. The worker refused the workload before starting
+// it, and ateapi releases the actor. ateapi keeps the actor on this node only
+// if a local snapshot of it is here. Otherwise it may resume the actor
+// elsewhere, and no Terminate or detach for it reaches this node.
+//
+// It deregisters the actor's system-info volumes and unmounts its external
+// volumes. It then cleans up the actor's directories from what the tracker
+// held before the start:
+//   - A local snapshot kept here: it resets them.
+//   - Only a durable snapshot: it removes the actor's files except
+//     snapshot-state.json, which a pending report still needs.
+//   - Nothing: it removes them. If local checkpoint files are left anyway, it
+//     resets them instead and keeps those files.
+//
+// Last, it undoes the start in the snapshot tracker, so a local snapshot can
+// be detached again (see Tracker.UndoStart).
+//
+// If any step fails, the error is Internal or the context's error, so ateapi
+// crashes the actor and keeps it on this node for a delete or revert to clean
+// up, or retries the resume here.
+func (s *Atelet) cleanUpAfterRefusal(ctx context.Context, actorUID string, volumes []*ateletpb.Volume, err error) error {
+	if apierror.Code(err) != codes.ResourceExhausted {
+		return err
+	}
+	// Deregistered first, as Terminate does, so no refresh writes into the
+	// system-info volume roots once the dirs are cleaned up.
+	s.systemInfoVolumes.Deregister(actorUID)
+	if uerr := s.unmountExternalVolumes(ctx, actorUID, volumes); uerr != nil {
+		// Format err with %v so the result doesn't keep its ResourceExhausted code.
+		return fmt.Errorf("while unmounting volumes after the worker refused the actor (%v): %w", err, uerr)
+	}
+	tracked, keepLocal := s.snapshots.Tracked(actorUID)
+	var derr error
+	switch {
+	case keepLocal:
+		derr = actordirs.ResetActorDirs(actorUID)
+	case tracked:
+		derr = actordirs.RemoveActorFilesExceptState(actorUID)
+	default:
+		// The tracker can lose a local snapshot it saved, such as when its
+		// state file is unreadable, and Restore reads a local copy without
+		// it. ateapi may still keep the actor here for that copy.
+		var hasLocal bool
+		if hasLocal, derr = dirHasEntries(ateletpath.LocalCheckpointsDir(actorUID)); derr != nil {
+			break
+		}
+		if hasLocal {
+			derr = actordirs.ResetActorDirs(actorUID)
+		} else {
+			derr = actordirs.RemoveActorDirs(actorUID)
+		}
+	}
+	if derr != nil {
+		return fmt.Errorf("while cleaning up actor dirs after the worker refused the actor (%v): %w", err, derr)
+	}
+	if serr := s.snapshots.UndoStart(actorUID); serr != nil {
+		return fmt.Errorf("while undoing the start after the worker refused the actor (%v): %w", err, serr)
+	}
+	return err
+}
+
+// dirHasEntries reports whether dir exists and holds any entry.
+func dirHasEntries(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return len(entries) > 0, nil
 }
 
 // DetachActor makes the actor's latest local snapshot durable, then deletes the
@@ -1948,15 +2034,21 @@ func (s *Atelet) DetachActor(ctx context.Context, req *ateletpb.DetachActorReque
 // restoreGuestReadyError), so report apierror.Unavailable to let the control
 // plane keep the actor in ACTOR_STATE_RESUMING and retry. A transport error,
 // such as from a worker pod that is restarting, arrives as codes.Unavailable
-// too. All other worker errors, including a worker-side Canceled or
-// DeadlineExceeded that may have come from any step of the restore, reach the
-// control plane as codes.Internal, crashing the actor.
+// too. When the worker reports codes.ResourceExhausted, it refused the restore
+// for lack of capacity before starting it, so report
+// apierror.ResourceExhausted to let the control plane release the actor. All
+// other worker errors, including a worker-side Canceled or DeadlineExceeded
+// that may have come from any step of the restore, reach the control plane as
+// codes.Internal, crashing the actor.
 func workerRestoreError(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return fmt.Errorf("while calling worker RestoreWorkload: %w: %w", err, ctx.Err())
 	}
-	if status.Code(err) == codes.Unavailable {
+	switch status.Code(err) {
+	case codes.Unavailable:
 		return apierror.Unavailable("while calling worker RestoreWorkload: %w", err)
+	case codes.ResourceExhausted:
+		return apierror.ResourceExhausted("while calling worker RestoreWorkload: %w", err)
 	}
 	return fmt.Errorf("while calling worker RestoreWorkload: %w", err)
 }
@@ -2033,10 +2125,12 @@ func (s *Atelet) boundRetryableRestoreError(actorUID, snapshotUUID string, err e
 // keeps the actor RESUMING for another attempt on Unavailable, Canceled and
 // DeadlineExceeded (see ateletErrorCrashesActor in ateapi), so those leave the
 // streak as is: only a worker's Unavailable adds to it (see
-// boundRetryableRestoreError), and an attempt cut short adds nothing.
+// boundRetryableRestoreError), and an attempt cut short adds nothing. A
+// worker's ResourceExhausted leaves it as is too: the worker refused before
+// trying the snapshot, so the refusal says nothing about whether it restores.
 func endsRestoreFailureStreak(err error) bool {
 	switch apierror.Code(err) {
-	case codes.Unavailable, codes.Canceled, codes.DeadlineExceeded:
+	case codes.Unavailable, codes.Canceled, codes.DeadlineExceeded, codes.ResourceExhausted:
 		return false
 	default:
 		return true

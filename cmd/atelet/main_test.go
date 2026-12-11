@@ -1742,14 +1742,35 @@ func TestWorkerCallError(t *testing.T) {
 	}{
 		{name: "worker refuses", err: status.Error(codes.Unavailable, "worker has not registered yet"), want: codes.Unavailable},
 		{name: "worker unreachable", err: fmt.Errorf("dial: %w", status.Error(codes.Unavailable, "connection refused")), want: codes.Unavailable},
+		{name: "worker resource exhausted", err: status.Error(codes.ResourceExhausted, "worker is full: 8 actors"), want: codes.Internal},
 		{name: "worker fails", err: status.Error(codes.Internal, "sandbox would not start"), want: codes.Internal},
 		{name: "worker canceled", err: status.Error(codes.Canceled, "gave up waiting for the actor's lock: context canceled"), want: codes.Internal},
 		{name: "worker deadline exceeded", err: status.Error(codes.DeadlineExceeded, "gave up waiting for the actor's lock: context deadline exceeded"), want: codes.Internal},
 		{name: "plain error", err: errors.New("boom"), want: codes.Internal},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := apierror.Code(workerCallError("RestoreWorkload", tc.err)); got != tc.want {
+			if got := apierror.Code(workerCallError("CheckpointWorkload", tc.err)); got != tc.want {
 				t.Errorf("workerCallError() code = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A worker that refuses RunWorkload for lack of capacity reaches atelet's
+// caller as ResourceExhausted; other errors follow workerCallError.
+func TestWorkerRunError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want codes.Code
+	}{
+		{name: "worker full", err: status.Error(codes.ResourceExhausted, "worker is full: 8 actors"), want: codes.ResourceExhausted},
+		{name: "worker unavailable", err: status.Error(codes.Unavailable, "worker has not registered yet"), want: codes.Unavailable},
+		{name: "worker fails", err: status.Error(codes.Internal, "sandbox would not start"), want: codes.Internal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := apierror.Code(workerRunError(tc.err)); got != tc.want {
+				t.Errorf("workerRunError() code = %v, want %v", got, tc.want)
 			}
 		})
 	}

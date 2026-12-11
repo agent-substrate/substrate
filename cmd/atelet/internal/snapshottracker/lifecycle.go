@@ -16,6 +16,7 @@ package snapshottracker
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -193,7 +194,8 @@ func (t *Tracker) CommitPromoted(actorUID string, snap SnapshotRef) *ateletpb.Ac
 //
 // A failed Run or Restore leaves the detach unscheduled, since atelet cannot
 // tell whether the workload is running on the worker. The local snapshot stays
-// until the next checkpoint or Terminate on this node.
+// until the next checkpoint or Terminate on this node. A start the worker
+// refused can be undone (see UndoStart).
 //
 // When it cannot save the start, it fails with Unavailable, and the caller
 // must not start the actor.
@@ -205,6 +207,7 @@ func (t *Tracker) BeginStart(ctx context.Context, actorUID string) (end func(), 
 		return nil, err
 	}
 	if a != nil {
+		a.beforeStart = a.startState()
 		// markStarted sets Started and clears DetachAt, and reports whether
 		// either changed: only then is there a change to save. If the save
 		// fails, put them and unsaved back as they were, matching the state
@@ -222,6 +225,56 @@ func (t *Tracker) BeginStart(ctx context.Context, actorUID string) (end func(), 
 		}
 	}
 	return t.holdLocked(actorUID, a, holdStart), nil
+}
+
+// UndoStart puts Started and DetachAt back as they were when the actor's Run
+// or Restore in progress began, and saves them. Call it before that start's
+// end, for a start the worker refused before it started the workload: no
+// workload uses the local snapshot, so its detach is scheduled again. It puts
+// back only what this start changed: if an earlier failed Run or Restore since
+// the last checkpoint left the start recorded, it stays recorded, since that
+// start's workload may still use the local snapshot. For an actor the tracker
+// held no state for when BeginStart ran, it is a no-op, so calling it after
+// RemoveActorDirs does not touch the filesystem. If the save fails, it leaves
+// the start recorded and returns the error.
+func (t *Tracker) UndoStart(actorUID string) error {
+	t.lock(actorUID)
+	defer t.unlock(actorUID)
+	a := t.findLocked(actorUID)
+	if a == nil || a.hold != holdStart {
+		return fmt.Errorf("actor %s has no Run or Restore in progress", actorUID)
+	}
+	if !a.beforeStart.tracked {
+		return nil
+	}
+	started, unsaved := a.startState(), a.unsaved
+	if started.equal(a.beforeStart) {
+		return nil
+	}
+	a.setStartState(a.beforeStart)
+	if err := t.writeStateLocked(a); err != nil {
+		a.setStartState(started)
+		a.unsaved = unsaved
+		return fmt.Errorf("while undoing the start of actor %s: %w", actorUID, err)
+	}
+	return nil
+}
+
+// Tracked reports whether the tracker holds state for actorUID and whether it
+// keeps a local snapshot on this node (LatestLocal or an active Uploading
+// copy). While a Run or Restore is in progress, tracked is false for an actor
+// the tracker held no state for when BeginStart ran.
+func (t *Tracker) Tracked(actorUID string) (tracked, keepLocal bool) {
+	t.lock(actorUID)
+	defer t.unlock(actorUID)
+	a := t.findLocked(actorUID)
+	if a == nil {
+		return false, false
+	}
+	if a.hold == holdStart && !a.beforeStart.tracked {
+		return false, false
+	}
+	return true, a.LatestLocal != nil || a.keepUploading()
 }
 
 // BeginCheckpoint records that a Checkpoint of snap under mode is in progress

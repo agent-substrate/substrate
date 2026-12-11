@@ -3596,6 +3596,12 @@ func TestWorkerRestoreError(t *testing.T) {
 			wantCode: codes.Unavailable,
 		},
 		{
+			name:     "worker ResourceExhausted maps to apierror.ResourceExhausted",
+			ctx:      t.Context(),
+			err:      status.Error(codes.ResourceExhausted, "worker is full: 8 actors"),
+			wantCode: codes.ResourceExhausted,
+		},
+		{
 			// The worker reports any step's internal timeout this way, not
 			// only one before the workload served traffic.
 			name:     "worker DeadlineExceeded with live caller context maps to codes.Internal",
@@ -3749,6 +3755,230 @@ func TestRestoreStopsRetryingAfterConsecutiveUnavailableFailures(t *testing.T) {
 	a.worker.onRestore = nil
 	if got := restoreCode(); got != codes.Internal {
 		t.Fatalf("Restore after a canceled attempt: code = %v, want %v", got, codes.Internal)
+	}
+
+	// A worker that refuses for lack of room leaves the count as is too.
+	failRetryably(maxConsecutiveRetryableRestoreFailures-1, "before a refusal")
+	a.worker.restoreErr = status.Error(codes.ResourceExhausted, "worker is full: 1 actors")
+	if got := restoreCode(); got != codes.ResourceExhausted {
+		t.Fatalf("Restore refused by the worker: code = %v, want %v", got, codes.ResourceExhausted)
+	}
+	a.worker.restoreErr = errWorkerGuestNotReady
+	if got := restoreCode(); got != codes.Internal {
+		t.Fatalf("Restore after a refusal: code = %v, want %v", got, codes.Internal)
+	}
+}
+
+// A worker that refuses a Run or Restore for lack of room makes atelet unmount
+// the actor's external volumes, empty its OCI bundle dir, and report
+// ResourceExhausted, and the actor's local snapshot can be detached again. If
+// a volume won't unmount, atelet reports Internal instead. Other worker errors
+// leave the volumes mounted and the local snapshot in use.
+func TestWorkerRefusalCleansUp(t *testing.T) {
+	refused := status.Error(codes.ResourceExhausted, "worker is full: 1 actors")
+	for _, tc := range []struct {
+		name          string
+		workerErr     error
+		unmountErr    error
+		wantCode      codes.Code
+		wantUnmounted []string
+		wantDetach    codes.Code
+	}{
+		{name: "refused", workerErr: refused, wantCode: codes.ResourceExhausted, wantUnmounted: []string{"vol-1"}, wantDetach: codes.OK},
+		{name: "refused and volume won't unmount", workerErr: refused, unmountErr: errors.New("device or resource busy"), wantCode: codes.Internal, wantUnmounted: []string{"vol-1"}, wantDetach: codes.Aborted},
+		{name: "unavailable", workerErr: errWorkerGuestNotReady, wantCode: codes.Unavailable, wantDetach: codes.Aborted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := runPluginActor(t)
+			a.s.snapshots = snapshottracker.New(t.Context(), &trackerStore{s: a.s}, clock.RealClock{})
+			snap := a.checkpointed(t, "pause-snap-1", 1)
+			volPlugin := a.withExternalVolumes("vol-1")
+			volPlugin.unmountErr = tc.unmountErr
+			wantBundleEmpty := status.Code(tc.workerErr) == codes.ResourceExhausted && tc.unmountErr == nil
+			check := func(rpc string, err error) {
+				t.Helper()
+				if got := apierror.Code(err); got != tc.wantCode {
+					t.Errorf("%s: code = %v, want %v (err: %v)", rpc, got, tc.wantCode, err)
+				}
+				if !slices.Equal(volPlugin.unmounted, tc.wantUnmounted) {
+					t.Errorf("unmounted after a failed %s = %v, want %v", rpc, volPlugin.unmounted, tc.wantUnmounted)
+				}
+				entries, rerr := os.ReadDir(ateletpath.OCIBundleDir(pluginActorUID))
+				if rerr != nil {
+					t.Fatalf("reading OCI bundle dir: %v", rerr)
+				}
+				if got := len(entries) == 0; got != wantBundleEmpty {
+					t.Errorf("OCI bundle dir empty after a failed %s = %v, want %v", rpc, got, wantBundleEmpty)
+				}
+				volPlugin.unmounted = nil
+			}
+
+			a.worker.restoreErr = tc.workerErr
+			_, err := a.s.Restore(t.Context(), a.restoreRequest(t, snap))
+			check("Restore", err)
+
+			a.worker.runErr = tc.workerErr
+			_, err = a.s.Run(t.Context(), &ateletpb.RunRequest{
+				Atespace:       "ate-demo",
+				ActorName:      "counter",
+				ActorUid:       pluginActorUID,
+				WorkerPodUid:   pluginWorkerPodUID,
+				SandboxRuntime: runtimeFor(t, a.rec),
+				Spec:           a.spec,
+			})
+			check("Run", err)
+
+			_, err = a.s.DetachActor(t.Context(), &ateletpb.DetachActorRequest{
+				Atespace:  "ate-demo",
+				ActorName: "counter",
+				ActorUid:  pluginActorUID,
+			})
+			if got := apierror.Code(err); got != tc.wantDetach {
+				t.Errorf("DetachActor: code = %v, want %v (err: %v)", got, tc.wantDetach, err)
+			}
+		})
+	}
+}
+
+// A refused Run or Restore keeps only what the node still needs for the actor:
+// reset directories when a local snapshot stays, only snapshot-state.json when
+// the tracker holds only a durable snapshot, and no actor directories at all
+// when the tracker holds no state for the actor. Local checkpoint files the
+// tracker lost track of stay too, since ateapi may still keep the actor here
+// for them.
+func TestWorkerRefusalDirCleanup(t *testing.T) {
+	refused := status.Error(codes.ResourceExhausted, "worker is full: 1 actors")
+	detach := func(t *testing.T, a *pluginActor) {
+		t.Helper()
+		if _, err := a.s.DetachActor(t.Context(), &ateletpb.DetachActorRequest{
+			Atespace:  "ate-demo",
+			ActorName: "counter",
+			ActorUid:  pluginActorUID,
+		}); err != nil {
+			t.Fatalf("DetachActor: %v", err)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// setup returns the snapshot a Restore names, or nil to refuse a Run.
+		setup             func(t *testing.T, a *pluginActor) *ateletpb.Snapshot
+		wantActorDir      bool
+		wantOnlyStateFile bool
+		wantSnapshotDir   bool
+		wantSandboxAssets bool
+	}{
+		{
+			name: "Run, local snapshot kept",
+			setup: func(t *testing.T, a *pluginActor) *ateletpb.Snapshot {
+				a.checkpointed(t, "pause-snap-1", 1)
+				return nil
+			},
+			wantActorDir:      true,
+			wantSnapshotDir:   true,
+			wantSandboxAssets: true,
+		},
+		{
+			name: "Restore, local snapshot kept",
+			setup: func(t *testing.T, a *pluginActor) *ateletpb.Snapshot {
+				return a.checkpointed(t, "pause-snap-1", 1)
+			},
+			wantActorDir:      true,
+			wantSnapshotDir:   true,
+			wantSandboxAssets: true,
+		},
+		{
+			name: "Run, durable snapshot only",
+			setup: func(t *testing.T, a *pluginActor) *ateletpb.Snapshot {
+				a.checkpointed(t, "pause-snap-1", 1)
+				detach(t, a)
+				return nil
+			},
+			wantActorDir:      true,
+			wantOnlyStateFile: true,
+		},
+		{
+			name: "Restore, durable snapshot only",
+			setup: func(t *testing.T, a *pluginActor) *ateletpb.Snapshot {
+				snap := a.checkpointed(t, "pause-snap-1", 1)
+				detach(t, a)
+				return snap
+			},
+			wantActorDir:      true,
+			wantOnlyStateFile: true,
+		},
+		{
+			name:  "Run, no tracker state",
+			setup: func(t *testing.T, a *pluginActor) *ateletpb.Snapshot { return nil },
+		},
+		{
+			name: "Restore, local snapshot the tracker lost",
+			setup: func(t *testing.T, a *pluginActor) *ateletpb.Snapshot {
+				snap := a.checkpointed(t, "pause-snap-1", 1)
+				if err := os.WriteFile(ateletpath.ActorSnapshotStateFile(pluginActorUID), []byte("{"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+				a.s.snapshots = snapshottracker.New(t.Context(), &trackerStore{s: a.s}, clock.RealClock{})
+				return snap
+			},
+			wantActorDir:      true,
+			wantSnapshotDir:   true,
+			wantSandboxAssets: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := runPluginActor(t)
+			a.s.snapshots = snapshottracker.New(t.Context(), &trackerStore{s: a.s}, clock.RealClock{})
+			snap := tc.setup(t, a)
+
+			var err error
+			if snap == nil {
+				a.worker.runErr = refused
+				_, err = a.s.Run(t.Context(), &ateletpb.RunRequest{
+					Atespace:       "ate-demo",
+					ActorName:      "counter",
+					ActorUid:       pluginActorUID,
+					WorkerPodUid:   pluginWorkerPodUID,
+					SandboxRuntime: runtimeFor(t, a.rec),
+					Spec:           a.spec,
+				})
+			} else {
+				a.worker.restoreErr = refused
+				_, err = a.s.Restore(t.Context(), a.restoreRequest(t, snap))
+			}
+			if got := apierror.Code(err); got != codes.ResourceExhausted {
+				t.Fatalf("refused start: code = %v, want %v (err: %v)", got, codes.ResourceExhausted, err)
+			}
+
+			actorDir := ateletpath.ActorPath(pluginActorUID)
+			entries, statErr := os.ReadDir(actorDir)
+			if tc.wantActorDir {
+				if statErr != nil {
+					t.Fatalf("ReadDir(%s) = %v, want actor dir kept", actorDir, statErr)
+				}
+				if tc.wantOnlyStateFile {
+					names := make([]string, len(entries))
+					for i, e := range entries {
+						names[i] = e.Name()
+					}
+					want := []string{filepath.Base(ateletpath.ActorSnapshotStateFile(pluginActorUID))}
+					if !slices.Equal(names, want) {
+						t.Errorf("actor dir entries = %v, want %v", names, want)
+					}
+				}
+			} else if !errors.Is(statErr, os.ErrNotExist) {
+				t.Errorf("ReadDir(%s) = %v, want ErrNotExist", actorDir, statErr)
+			}
+
+			_, snapErr := os.Stat(ateletpath.LocalCheckpointsDir(pluginActorUID))
+			if got := snapErr == nil; got != tc.wantSnapshotDir {
+				t.Errorf("local checkpoints dir exists = %v (err: %v), want %v", got, snapErr, tc.wantSnapshotDir)
+			}
+
+			_, assetsErr := os.Stat(ateletpath.SandboxAssetsDir(pluginActorUID))
+			if got := assetsErr == nil; got != tc.wantSandboxAssets {
+				t.Errorf("sandbox assets dir exists = %v (err: %v), want %v", got, assetsErr, tc.wantSandboxAssets)
+			}
+		})
 	}
 }
 

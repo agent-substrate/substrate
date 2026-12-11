@@ -382,6 +382,85 @@ func TestTrackerSkipsUndetachableSnapshots(t *testing.T) {
 	}
 }
 
+// UndoStart puts back the detach that BeginStart unscheduled, and saves it,
+// for a start the worker refused. It fails without a start in progress, and
+// leaves the start recorded when an earlier failed start since the last
+// checkpoint recorded it. Tracked reports the state the tracker held before
+// the start.
+func TestTrackerUndoStart(t *testing.T) {
+	t.Run("puts back the detach", func(t *testing.T) {
+		tr := newIdleTestTracker(t, newFakeSnapshotStore())
+		tr.CommitLocal(trackedActorUID, testRef("s1", 1, tr.clock.Now()))
+		s1Due := detachDueOf(tr, trackedActorUID)
+
+		endStart, err := tr.BeginStart(t.Context(), trackedActorUID)
+		if err != nil {
+			t.Fatalf("BeginStart: %v", err)
+		}
+		if tracked, keepLocal := tr.Tracked(trackedActorUID); !tracked || !keepLocal {
+			t.Errorf("Tracked during the start = (%v, %v), want (true, true)", tracked, keepLocal)
+		}
+		if err := tr.UndoStart(trackedActorUID); err != nil {
+			t.Fatalf("UndoStart: %v", err)
+		}
+		endStart()
+		if due := detachDueOf(tr, trackedActorUID); !due.Equal(s1Due) {
+			t.Errorf("detachDue after an undone start = %v, want %v", due, s1Due)
+		}
+		if due := detachDueOf(newTracker(t), trackedActorUID); !due.Equal(s1Due) {
+			t.Errorf("detachDue on a fresh tracker after an undone start = %v, want %v from the state file", due, s1Due)
+		}
+		stepTo(tr, s1Due)
+		processNext(t, tr, opDetach)
+		if got := tr.State(trackedActorUID).GetLatestLocal(); got != nil {
+			t.Errorf("latest_local after the detach = %v, want none", got)
+		}
+		if tracked, keepLocal := tr.Tracked(trackedActorUID); !tracked || keepLocal {
+			t.Errorf("Tracked after the detach = (%v, %v), want (true, false)", tracked, keepLocal)
+		}
+	})
+
+	t.Run("earlier failed start stays recorded", func(t *testing.T) {
+		tr := newIdleTestTracker(t, newFakeSnapshotStore())
+		tr.CommitLocal(trackedActorUID, testRef("s1", 1, tr.clock.Now()))
+		endFailed, err := tr.BeginStart(t.Context(), trackedActorUID)
+		if err != nil {
+			t.Fatalf("BeginStart: %v", err)
+		}
+		endFailed()
+
+		endStart, err := tr.BeginStart(t.Context(), trackedActorUID)
+		if err != nil {
+			t.Fatalf("BeginStart: %v", err)
+		}
+		if err := tr.UndoStart(trackedActorUID); err != nil {
+			t.Fatalf("UndoStart: %v", err)
+		}
+		endStart()
+		if due := detachDueOf(tr, trackedActorUID); !due.IsZero() {
+			t.Errorf("detachDue after undoing a start that followed a failed one = %v, want zero", due)
+		}
+	})
+
+	t.Run("untracked actor", func(t *testing.T) {
+		tr := newIdleTestTracker(t, newFakeSnapshotStore())
+		if err := tr.UndoStart(trackedActorUID); err == nil {
+			t.Fatalf("UndoStart without a start in progress = nil, want an error")
+		}
+		endStart, err := tr.BeginStart(t.Context(), trackedActorUID)
+		if err != nil {
+			t.Fatalf("BeginStart: %v", err)
+		}
+		if tracked, keepLocal := tr.Tracked(trackedActorUID); tracked || keepLocal {
+			t.Errorf("Tracked during the start = (%v, %v), want (false, false)", tracked, keepLocal)
+		}
+		if err := tr.UndoStart(trackedActorUID); err != nil {
+			t.Fatalf("UndoStart: %v", err)
+		}
+		endStart()
+	})
+}
+
 // BeginStart unschedules the actor's detach, and saves that, before the start
 // begins, so neither a restart during the start nor a failed start brings the
 // detach back: only the actor's next checkpoint schedules one again. While a
