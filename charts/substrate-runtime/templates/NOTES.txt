@@ -1,0 +1,7 @@
+substrate-runtime {{ .Chart.AppVersion }} installed with mTLS
+
+REQUIRED Kubernetes feature gates:
+  - ClusterTrustBundle
+  - ClusterTrustBundleProjection
+  - PodCertificateRequest
+The certificates.k8s.io/v1beta1 API must also be enabled.
