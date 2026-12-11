@@ -17,6 +17,7 @@ package apivalidation
 import (
 	"context"
 	"fmt"
+	"slices"
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -248,6 +249,44 @@ func TestValidateDeleteExternalVolumeReferencePolicyRequest(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			assertValidateErr(t, ValidateDeleteExternalVolumeReferencePolicyRequest(context.Background(), gates, tc.req), tc.want)
+		})
+	}
+}
+
+func TestValidateReferencePolicyUpdate(t *testing.T) {
+	path := field.NewPath("reference_policy")
+	tests := []struct {
+		name      string
+		mutate    func(*ateapi.ReferencePolicy)
+		wantField string
+	}{{
+		name:   "new consumers",
+		mutate: func(p *ateapi.ReferencePolicy) { p.Atespaces = []*ateapi.ObjectRef{{Name: "team-d"}} },
+	}, {
+		name:      "changed atespace",
+		mutate:    func(p *ateapi.ReferencePolicy) { p.Metadata.Atespace = "other" },
+		wantField: "reference_policy.metadata.atespace",
+	}, {
+		name:      "atespace set on an entry",
+		mutate:    func(p *ateapi.ReferencePolicy) { p.Atespaces[0].Atespace = "team-a" },
+		wantField: "reference_policy.atespaces[0].atespace",
+	}}
+	gates := preview.NewForTest(t)
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			oldVal := validReferencePolicy()
+			newVal := validReferencePolicy()
+			tc.mutate(newVal)
+			errs := ValidateReferencePolicyUpdate(context.Background(), gates, path, newVal, oldVal)
+			if tc.wantField == "" {
+				if len(errs) != 0 {
+					t.Errorf("ValidateReferencePolicyUpdate = %v, want no errors", errs)
+				}
+				return
+			}
+			if !slices.ContainsFunc(errs, func(e *field.Error) bool { return e.Field == tc.wantField }) {
+				t.Errorf("ValidateReferencePolicyUpdate = %v, want an error on %s", errs, tc.wantField)
+			}
 		})
 	}
 }

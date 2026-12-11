@@ -235,3 +235,140 @@ func TestListExternalVolumes_Authorization(t *testing.T) {
 	setAtespaceBinding(t, h, atespace, "viewer", harness.Member("alice"))
 	eventuallyAllowed(t, h, "ListExternalVolumes holding viewer", codes.OK, list)
 }
+
+// Listing usable external volumes for an atespace returns the volumes it owns,
+// the volumes whose reference policy lists it, and the volumes shared with all
+// atespaces, deduplicated and ordered by (atespace, name) across pages.
+func TestListUsableExternalVolumes(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	teamA := h.CreateAtespace("team-a")
+	teamB := h.CreateAtespace("team-b")
+	teamC := h.CreateAtespace("team-c")
+	pool := h.CreateWorkerPool("pool1", nil)
+	for _, id := range []string{"a", "b", "c", "d"} {
+		h.AddWorker(pool, h.Node(id))
+	}
+
+	// Create templates before running actors so golden snapshots have free workers.
+	tmplA := h.NewTemplate(teamA, pool, h.WithExternalVolume("data", "/data"))
+	tmplB := h.NewTemplate(teamB, pool, h.WithExternalVolume("data", "/data"))
+	tmplC := h.NewTemplate(teamC, pool, h.WithExternalVolume("data", "/data"))
+
+	volShared := provisionedExternalVolume(t, h.RunningActor(teamA, tmplA))
+	_ = provisionedExternalVolume(t, h.RunningActor(teamA, tmplA)) // unshared, must not appear for team-b
+	volOwned := provisionedExternalVolume(t, h.RunningActor(teamB, tmplB))
+	volPublic := provisionedExternalVolume(t, h.RunningActor(teamC, tmplC))
+
+	sharedPolicy, err := h.Control.CreateExternalVolumeReferencePolicy(t.Context(), &ateapi.CreateExternalVolumeReferencePolicyRequest{
+		ExternalVolume:  volShared,
+		ReferencePolicy: referencePolicySpec(teamA, teamB),
+	})
+	if err != nil {
+		t.Fatalf("CreateExternalVolumeReferencePolicy(shared): %v", err)
+	}
+	for _, ref := range []*ateapi.ObjectRef{volOwned, volPublic} {
+		if _, err := h.Control.CreateExternalVolumeReferencePolicy(t.Context(), &ateapi.CreateExternalVolumeReferencePolicyRequest{
+			ExternalVolume: ref,
+			ReferencePolicy: &ateapi.ReferencePolicy{
+				Metadata:     &ateapi.ResourceMetadata{Atespace: ref.GetAtespace(), Name: "default"},
+				AllAtespaces: true,
+			},
+		}); err != nil {
+			t.Fatalf("CreateExternalVolumeReferencePolicy(%v): %v", ref, err)
+		}
+	}
+
+	listAll := func() []*ateapi.ObjectRef {
+		t.Helper()
+		var got []*ateapi.ObjectRef
+		for token := ""; ; {
+			resp, err := h.Control.ListUsableExternalVolumes(t.Context(), &ateapi.ListUsableExternalVolumesRequest{
+				Atespace: &ateapi.ObjectRef{Name: teamB},
+				Options:  &ateapi.ListOptions{PageSize: 1, PageToken: token},
+			})
+			if err != nil {
+				t.Fatalf("ListUsableExternalVolumes: %v", err)
+			}
+			for _, item := range resp.GetExternalVolumes() {
+				got = append(got, item.GetExternalVolume())
+			}
+			if token = resp.GetNextPageToken(); token == "" {
+				return got
+			}
+		}
+	}
+
+	want := []*ateapi.ObjectRef{volShared, volOwned, volPublic}
+	if diff := cmp.Diff(want, listAll(), protocmp.Transform()); diff != "" {
+		t.Errorf("ListUsableExternalVolumes(team-b) (-want +got):\n%s", diff)
+	}
+
+	// Revoking team-b drops volShared from the list.
+	if _, err := h.Control.UpdateExternalVolumeReferencePolicy(t.Context(), &ateapi.UpdateExternalVolumeReferencePolicyRequest{
+		ExternalVolume: volShared,
+		ReferencePolicy: mutated(sharedPolicy, func(p *ateapi.ReferencePolicy) {
+			p.Atespaces = nil
+		}),
+	}); err != nil {
+		t.Fatalf("UpdateExternalVolumeReferencePolicy: %v", err)
+	}
+	wantAfter := []*ateapi.ObjectRef{volOwned, volPublic}
+	if diff := cmp.Diff(wantAfter, listAll(), protocmp.Transform()); diff != "" {
+		t.Errorf("ListUsableExternalVolumes(team-b) after revoke (-want +got):\n%s", diff)
+	}
+}
+
+// Listing usable external volumes without opting in to preview features fails
+// with FAILED_PRECONDITION.
+func TestListUsableExternalVolumes_PreviewGate(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	teamB := h.CreateAtespace("team-b")
+
+	_, err := h.ControlWithoutPreview().ListUsableExternalVolumes(t.Context(), &ateapi.ListUsableExternalVolumesRequest{
+		Atespace: &ateapi.ObjectRef{Name: teamB},
+	})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("ListUsableExternalVolumes without preview = %v, want FailedPrecondition", err)
+	}
+}
+
+// Listing usable external volumes for an atespace as a principal no access
+// policy names fails with PERMISSION_DENIED. Granted the viewer role on that
+// atespace, the principal lists volumes shared with it even with no role on
+// the producer atespace.
+func TestListUsableExternalVolumes_Authorization(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	teamA := h.CreateAtespace("team-a")
+	teamB := &ateapi.ObjectRef{Name: h.CreateAtespace("team-b")}
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	vol := newProvisionedVolume(t, h, teamA, pool)
+	if _, err := h.Control.CreateExternalVolumeReferencePolicy(t.Context(), &ateapi.CreateExternalVolumeReferencePolicyRequest{
+		ExternalVolume:  vol,
+		ReferencePolicy: referencePolicySpec(teamA, teamB.GetName()),
+	}); err != nil {
+		t.Fatalf("CreateExternalVolumeReferencePolicy: %v", err)
+	}
+
+	alice := h.ClientAs("alice")
+	var resp *ateapi.ListUsableExternalVolumesResponse
+	list := func() error {
+		var err error
+		resp, err = alice.ListUsableExternalVolumes(t.Context(), &ateapi.ListUsableExternalVolumesRequest{
+			Atespace: teamB,
+		})
+		return err
+	}
+
+	if err := list(); status.Code(err) != codes.PermissionDenied {
+		t.Errorf("ListUsableExternalVolumes holding no role = %v, want PermissionDenied", err)
+	}
+	setAtespaceBinding(t, h, teamB, "viewer", harness.Member("alice"))
+	eventuallyAllowed(t, h, "ListUsableExternalVolumes holding viewer", codes.OK, list)
+	if len(resp.GetExternalVolumes()) != 1 || cmp.Diff(vol, resp.GetExternalVolumes()[0].GetExternalVolume(), protocmp.Transform()) != "" {
+		t.Errorf("ListUsableExternalVolumes = %v, want [%v]", resp.GetExternalVolumes(), vol)
+	}
+}
