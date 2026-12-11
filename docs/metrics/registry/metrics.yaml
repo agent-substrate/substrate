@@ -1744,6 +1744,27 @@ groups:
           with no status, reports _OTHER.
         examples: ["404", "429", "_OTHER"]
 
+  - id: metric.ate.imagecache.size
+    type: metric
+    metric_name: ate.imagecache.size
+    instrument: updowncounter
+    unit: By
+    stability: development
+    brief: The allocated bytes of the layer trees in the image cache on the node.
+    note: >
+      atelet sums the allocated size of each layer's unpacked files on each
+      collection. It leaves out layers still unpacking or being deleted. A
+      layer from an older atelet counts once an image cache GC pass measures
+      it. Compare the value with the volume's usage, and with
+      --image-cache-max-bytes when that is set.
+    annotations:
+      substrate:
+        emitted_by: [atelet]
+        golden_signals: [saturation]
+        code_anchor: internal/imagecache/metrics.go
+        cuj: The disk of a worker node fills. Is it the image cache?
+    attributes: []
+
   - id: metric.ate.filecache.size
     type: metric
     metric_name: ate.filecache.size

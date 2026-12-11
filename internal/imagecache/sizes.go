@@ -25,6 +25,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -97,36 +98,45 @@ func (s *Store) layerSize(layerDir string) (int64, error) {
 // as recently used for one min-age window, so writing before eviction would
 // veto every layer just measured. The mtime is deliberately not restored.
 // Restoring could rewind a concurrent ensureLayer reuse-touch and defeat
-// retireLayer's freshness veto.
+// retireLayer's freshness veto. A size stays remembered until its file is
+// written. Until then ate.imagecache.size still counts the layer. The next
+// pass retries a failed save without walking again.
 func (s *Store) SaveMeasuredSizes() {
 	s.measuredMu.Lock()
-	measured := s.measured
-	s.measured = nil
+	pending := maps.Clone(s.measured)
 	s.measuredMu.Unlock()
-	for layerDir, n := range measured {
-		saveMeasuredSize(layerDir, n)
+	for layerDir, n := range pending {
+		if !saveMeasuredSize(layerDir, n) {
+			continue
+		}
+		s.measuredMu.Lock()
+		delete(s.measured, layerDir)
+		s.measuredMu.Unlock()
 	}
 }
 
 // saveMeasuredSize writes n as layerDir's allocated file. It creates the
 // file only if none exists, so it never replaces the exact value a layer
 // pulled again since the walk wrote at unpack. It overwrites only a corrupt
-// file. For a layer evicted since the walk, the write fails harmlessly.
-func saveMeasuredSize(layerDir string, n int64) {
+// file. It reports whether the layer is done, meaning its file now holds a
+// valid size or the layer was evicted since the walk.
+func saveMeasuredSize(layerDir string, n int64) bool {
 	path := filepath.Join(layerDir, layerAllocatedFileName)
 	content := []byte(strconv.FormatInt(n, 10) + "\n")
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		_, _ = f.Write(content)
-		_ = f.Close()
-		return
+	switch {
+	case err == nil:
+		_, writeErr := f.Write(content)
+		return errors.Join(writeErr, f.Close()) == nil
+	case errors.Is(err, fs.ErrNotExist):
+		return true
+	case !errors.Is(err, fs.ErrExist):
+		return false
 	}
-	if !errors.Is(err, fs.ErrExist) {
-		return
+	if _, ok, _ := recordedLayerSize(layerDir); ok {
+		return true
 	}
-	if _, ok, _ := recordedLayerSize(layerDir); !ok {
-		_ = os.WriteFile(path, content, 0o600)
-	}
+	return os.WriteFile(path, content, 0o600) == nil
 }
 
 // rememberedSize returns the size layerSize walked for layerDir, if it
@@ -155,6 +165,8 @@ func (s *Store) layerSizeReadOnly(hex, dir string) (int64, error) {
 
 // recordedLayerSize reads the layer's allocated-bytes file. ok is false when
 // the file is absent or corrupt (the caller falls back to walking the tree).
+// A value without its trailing newline is corrupt. Every writer ends the file
+// with one, and a write cut short never includes it.
 func recordedLayerSize(layerDir string) (n int64, ok bool, err error) {
 	b, err := os.ReadFile(filepath.Join(layerDir, layerAllocatedFileName))
 	if err != nil {
@@ -163,8 +175,9 @@ func recordedLayerSize(layerDir string) (n int64, ok bool, err error) {
 		}
 		return 0, false, fmt.Errorf("while reading layer size: %w", err)
 	}
-	n, perr := strconv.ParseInt(strings.TrimSpace(string(b)), 10, 64)
-	if perr != nil || n < 0 {
+	text, complete := strings.CutSuffix(string(b), "\n")
+	n, perr := strconv.ParseInt(strings.TrimSpace(text), 10, 64)
+	if !complete || perr != nil || n < 0 {
 		return 0, false, nil
 	}
 	return n, true, nil
@@ -313,6 +326,32 @@ func (s *Store) CacheSize() (int64, error) {
 			slog.Warn("Failed to size layer", slog.String("layer", e.Name()), slog.Any("err", err))
 		}
 		total += n
+	}
+	return total, nil
+}
+
+// recordedCacheSize sums each layer's allocated file, or the size CacheSize
+// remembered for it, and never walks a tree. A layer measured by neither is
+// left out. That includes a layer from an older atelet until a GC pass
+// measures it in full, and for good when the periodic pass is off. A layer it
+// can't read is also left out, without a warning. The metric callback runs it
+// on every collection.
+func (s *Store) recordedCacheSize() (int64, error) {
+	entries, err := os.ReadDir(s.layersDir())
+	if err != nil {
+		return 0, fmt.Errorf("while listing layer pool: %w", err)
+	}
+	var total int64
+	for _, e := range entries {
+		if !e.IsDir() || !isLayerDirName(e.Name()) {
+			continue
+		}
+		layerDir := filepath.Join(s.layersDir(), e.Name())
+		if n, ok, _ := recordedLayerSize(layerDir); ok {
+			total += n
+		} else if n, ok := s.rememberedSize(layerDir); ok {
+			total += n
+		}
 	}
 	return total, nil
 }
