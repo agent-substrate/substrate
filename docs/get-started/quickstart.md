@@ -15,7 +15,7 @@ Connect the `kubectl-ate` CLI to an existing Agent Substrate cluster, or deploy 
 > [!NOTE]
 > **Prerequisites:**
 >
-> - **Existing cluster (client only):** [`kubectl`](https://kubernetes.io/docs/tasks/tools/) configured against a Kubernetes 1.37+ cluster (or 1.36 with `PodCertificateRequest` and `ClusterTrustBundle` enabled; check with `kubectl config current-context`). Building `kubectl-ate` from source also requires [Go](https://go.dev/doc/install) with `$(go env GOBIN)` (or `$(go env GOPATH)/bin` when `GOBIN` is unset) on `$PATH`.
+> - **Existing cluster (client only):** [`kubectl`](https://kubernetes.io/docs/tasks/tools/) configured against a Kubernetes 1.37+ cluster (or 1.36 with `PodCertificateRequest` and `ClusterTrustBundle` enabled; see [Cluster requirements](../guides/operator-install.md#cluster-requirements) and check with `kubectl config current-context`). Building `kubectl-ate` from source also requires [Go](https://go.dev/doc/install) with `$(go env GOBIN)` (or `$(go env GOPATH)/bin` when `GOBIN` is unset) on `$PATH`.
 > - **Local `kind` cluster:** [Go](https://go.dev/doc/install), [`kubectl`](https://kubernetes.io/docs/tasks/tools/), and [Docker](https://www.docker.com/) ([`kind`](https://kind.sigs.k8s.io/) is managed automatically via Go). A Linux host that will run more than about a thousand sandboxes also needs a larger kernel neighbor table (`net.ipv4.neigh.default.gc_thresh1/2/3` = 4096/16384/32768); `hack/create-kind-cluster.sh` warns when the host is at the default of 1024.
 
 ## Connect to an existing cluster
