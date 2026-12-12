@@ -149,6 +149,9 @@ func managerOptions(watchNamespace, systemNamespace string, servePull bool) ctrl
 		Scheme:  scheme,
 		Metrics: metricsserver.Options{BindAddress: metricsBindAddr(servePull)},
 		Cache:   controllers.CacheOptions(watchNamespace, systemNamespace),
+		// A Deployment rollout briefly runs two replicas; the lease keeps one active.
+		LeaderElection:   true,
+		LeaderElectionID: "ate-controller.ate.dev",
 	}
 }
 
