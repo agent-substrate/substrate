@@ -598,6 +598,14 @@ func TestPolicyRules(t *testing.T) {
 						},
 					},
 				}},
+				&ateapi.EgressRule{Https: &ateapi.HttpsRule{
+					Hostnames: []string{"empty-effects.example.com"},
+					Effects:   &ateapi.HttpRuleEffects{},
+				}},
+				&ateapi.EgressRule{Https: &ateapi.HttpsRule{
+					Hostnames:  []string{"empty-tls-effects.example.com"},
+					TlsEffects: &ateapi.HttpsUpstreamTlsEffects{},
+				}},
 				httpsRule("plain.example.com"),
 			),
 			want: []Rule{
@@ -605,6 +613,8 @@ func TestPolicyRules(t *testing.T) {
 				{Pattern: "api.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
 				{Pattern: "auth.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
 				{Pattern: "mtls.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
+				{Pattern: "empty-effects.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
+				{Pattern: "empty-tls-effects.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: true},
 				{Pattern: "plain.example.com", Protocol: ProtocolHTTPS, Ports: []uint16{443}, HasEffects: false},
 			},
 		},

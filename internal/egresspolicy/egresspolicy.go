@@ -211,7 +211,7 @@ func buildDataplaneRules(compiled []compiledRule) []Rule {
 		default:
 			continue
 		}
-		hasEffects := len(rule.effects.GetReplaceHeaders()) > 0 || rule.tlsEffects.GetClientCertificate() != nil
+		hasEffects := rule.effects != nil || rule.tlsEffects != nil
 		var ports []uint16
 		if !rule.anyPort && len(rule.ports) > 0 {
 			ports = slices.Clone(rule.ports)

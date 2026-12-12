@@ -62,12 +62,9 @@ type EgressConnectStats struct {
 // from the outer CONNECT request. A value of -1 indicates that the
 // dataplane does not report the stat.
 type EgressRequestStats struct {
-	MitmExtProcCalls     int
-	EgressPolicyHits     int
-	EgressPolicyMisses   int
-	EgressPolicyAllowed  int
-	EgressPolicyRejected int
-	EgressPolicyUpdated  int
+	MitmExtProcCalls    int
+	EgressPolicyHits    int
+	EgressPolicyAllowed int
 }
 
 // CurrentAtenetDataplane returns the implementation selected for this test
@@ -137,12 +134,9 @@ func (envoyAtenetDataplane) EgressRequestStats(before, after string) EgressReque
 	beforeStats := parseEnvoyEgressRequestMetrics(before)
 	afterStats := parseEnvoyEgressRequestMetrics(after)
 	return EgressRequestStats{
-		MitmExtProcCalls:     afterStats.MitmExtProcCalls - beforeStats.MitmExtProcCalls,
-		EgressPolicyHits:     afterStats.EgressPolicyHits - beforeStats.EgressPolicyHits,
-		EgressPolicyMisses:   afterStats.EgressPolicyMisses - beforeStats.EgressPolicyMisses,
-		EgressPolicyAllowed:  afterStats.EgressPolicyAllowed - beforeStats.EgressPolicyAllowed,
-		EgressPolicyRejected: afterStats.EgressPolicyRejected - beforeStats.EgressPolicyRejected,
-		EgressPolicyUpdated:  afterStats.EgressPolicyUpdated - beforeStats.EgressPolicyUpdated,
+		MitmExtProcCalls:    afterStats.MitmExtProcCalls - beforeStats.MitmExtProcCalls,
+		EgressPolicyHits:    afterStats.EgressPolicyHits - beforeStats.EgressPolicyHits,
+		EgressPolicyAllowed: afterStats.EgressPolicyAllowed - beforeStats.EgressPolicyAllowed,
 	}
 }
 
@@ -195,14 +189,8 @@ func parseEnvoyEgressRequestMetrics(scrape string) EgressRequestStats {
 			stats.MitmExtProcCalls += int(val)
 		case "envoy_dynamicmodulescustom_ate_egress_cache_hit", "envoy_ate_egress_cache_hit":
 			stats.EgressPolicyHits += int(val)
-		case "envoy_dynamicmodulescustom_ate_egress_cache_miss", "envoy_ate_egress_cache_miss":
-			stats.EgressPolicyMisses += int(val)
 		case "envoy_dynamicmodulescustom_ate_egress_allowed", "envoy_ate_egress_allowed":
 			stats.EgressPolicyAllowed += int(val)
-		case "envoy_dynamicmodulescustom_ate_egress_rejected", "envoy_ate_egress_rejected":
-			stats.EgressPolicyRejected += int(val)
-		case "envoy_dynamicmodulescustom_ate_egress_policy_updated", "envoy_ate_egress_policy_updated":
-			stats.EgressPolicyUpdated += int(val)
 		}
 	}
 	return stats
@@ -259,12 +247,9 @@ func (agentGatewayAtenetDataplane) EgressConnectStats(_, _ string) EgressConnect
 
 func (agentGatewayAtenetDataplane) EgressRequestStats(_, _ string) EgressRequestStats {
 	return EgressRequestStats{
-		MitmExtProcCalls:     -1,
-		EgressPolicyHits:     -1,
-		EgressPolicyMisses:   -1,
-		EgressPolicyAllowed:  -1,
-		EgressPolicyRejected: -1,
-		EgressPolicyUpdated:  -1,
+		MitmExtProcCalls:    -1,
+		EgressPolicyHits:    -1,
+		EgressPolicyAllowed: -1,
 	}
 }
 

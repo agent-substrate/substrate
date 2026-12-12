@@ -84,19 +84,6 @@ pub struct EgressPolicyPepFilterConfig {
   pub has_effects_counter: EnvoyCounterId,
 }
 
-impl Default for EgressPolicyPepFilterConfig {
-  fn default() -> Self {
-    Self {
-      config: Config::default(),
-      cache_hit_counter: EnvoyCounterId(0),
-      cache_miss_counter: EnvoyCounterId(0),
-      allowed_counter: EnvoyCounterId(0),
-      rejected_counter: EnvoyCounterId(0),
-      has_effects_counter: EnvoyCounterId(0),
-    }
-  }
-}
-
 impl<EHF: EnvoyHttpFilter> HttpFilterConfig<EHF> for EgressPolicyPepFilterConfig {
   fn new_http_filter(&self, _envoy: &mut EHF) -> Box<dyn HttpFilter<EHF>> {
     Box::new(EgressPolicyPepFilter {
