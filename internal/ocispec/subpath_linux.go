@@ -42,6 +42,43 @@ func PrepareSubPaths(o Options, targetDir string) error {
 	return nil
 }
 
+// UnmountSubPaths lazily detaches any sub-path bind mounts staged under
+// <bundleDir>/<container>/subpaths/*.
+func UnmountSubPaths(bundleDir string) error {
+	if bundleDir == "" {
+		return nil
+	}
+	containers, err := os.ReadDir(bundleDir)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, c := range containers {
+		if !c.IsDir() {
+			continue
+		}
+		subDir := filepath.Join(bundleDir, c.Name(), SubPathDir)
+		entries, err := os.ReadDir(subDir)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		for _, e := range entries {
+			target := filepath.Join(subDir, e.Name())
+			if err := unix.Unmount(target, unix.MNT_DETACH); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
+				errs = append(errs, fmt.Errorf("unmount %q: %w", target, err))
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // openSubPath never follows symlinks and only creates a missing final component.
 // Keeping the directory open until the bind completes prevents path-swap races.
 func openSubPath(root, sub string, readOnly bool) (*os.File, error) {

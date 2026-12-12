@@ -149,3 +149,19 @@ func TestPrepareSubPathsEmpty(t *testing.T) {
 		t.Fatalf("empty sub-path created staging directory: %v", err)
 	}
 }
+
+func TestUnmountSubPathsMissing(t *testing.T) {
+	if err := UnmountSubPaths(""); err != nil {
+		t.Fatalf("UnmountSubPaths empty = %v", err)
+	}
+	if err := UnmountSubPaths(filepath.Join(t.TempDir(), "missing")); err != nil {
+		t.Fatalf("UnmountSubPaths missing = %v", err)
+	}
+	bundleDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(bundleDir, "app", SubPathDir, "0"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := UnmountSubPaths(bundleDir); err != nil {
+		t.Fatalf("UnmountSubPaths unmounted dir = %v", err)
+	}
+}
