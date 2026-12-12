@@ -55,15 +55,15 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 			continue
 		}
 		hostPath := ateletpath.ExternalVolumeHostPath(actorUID, vol.GetName())
+		plugin, err := s.getPlugin(ctx, ext.GetDriverName())
+		if err != nil {
+			return errors.Join(fmt.Errorf("failed to get volume plugin for %q: %w", ext.GetDriverName(), err), g.Wait())
+		}
 		g.Go(func() error {
 			if err := os.MkdirAll(hostPath, 0o750); err != nil {
 				return fmt.Errorf("failed to create mount point %q: %w", hostPath, err)
 			}
 			slog.InfoContext(ctx, "Mounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("driver_name", ext.GetDriverName()))
-			plugin, err := s.getPlugin(ctx, ext.GetDriverName())
-			if err != nil {
-				return fmt.Errorf("failed to get volume plugin for %q: %w", ext.GetDriverName(), err)
-			}
 			req := volume.MountVolumeRequest{
 				VolumeID:       ext.GetStorageVolumeId(),
 				TargetPath:     hostPath,

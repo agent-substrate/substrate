@@ -388,6 +388,37 @@ func TestMountExternalVolumes(t *testing.T) {
 		}
 	})
 
+	t.Run("plugin lookup failure waits for started mounts", func(t *testing.T) {
+		useTempNodeDirs(t)
+
+		unknownVol := &ateletpb.Volume{
+			Name: "vol-unknown",
+			External: &ateletpb.ExternalVolumeSource{
+				StorageVolumeId: "mock-vol-unknown",
+				DriverName:      "unknown-driver",
+			},
+		}
+		fake := &fakeWorkerPlugin{}
+		s := &Atelet{
+			volumePlugins: map[string]volume.VolumePluginWorkerPlane{
+				"mock-driver": fake,
+			},
+		}
+
+		canceledCtx, cancel := context.WithCancel(ctx)
+		cancel()
+		err := s.mountExternalVolumes(canceledCtx, actorUID, []*ateletpb.Volume{extVol1, unknownVol}, nil)
+		if err == nil {
+			t.Fatal("expected mountExternalVolumes to fail with unknown plugin, got nil")
+		}
+		if !strings.Contains(err.Error(), "unknown-driver") {
+			t.Errorf("error = %v, want to contain driver name %q", err, "unknown-driver")
+		}
+		if len(fake.mountCalls) != 1 {
+			t.Errorf("mountCalls count = %d, want 1", len(fake.mountCalls))
+		}
+	})
+
 	t.Run("plugin mount failure returns error", func(t *testing.T) {
 		useTempNodeDirs(t)
 
