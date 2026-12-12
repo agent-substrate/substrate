@@ -31,6 +31,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/spf13/pflag"
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/api/objectstore/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apiauthn"
 	"go.ate.dev/substrate/cmd/ateapi/internal/authz"
@@ -284,6 +285,11 @@ func main() {
 
 	if err := controlapi.RegisterActorCrashes(otel.Meter("ateapi")); err != nil {
 		serverboot.Fatal(ctx, "Failed to register actor-crashes metric", err)
+	}
+	if err := controlapi.RegisterActorCount(otel.Meter("ateapi"), func(ctx context.Context) ([]*ateapi.Actor, error) {
+		return controlapi.FetchAllActors(ctx, persistence)
+	}); err != nil {
+		serverboot.Fatal(ctx, "Failed to register actor-count metric", err)
 	}
 
 	objectStorePluginConn, err := pluginsocket.Dial(*objectStorePluginSocket, pluginsocket.ReadyWait)
