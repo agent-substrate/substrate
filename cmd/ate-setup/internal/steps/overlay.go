@@ -369,6 +369,12 @@ func (e *Env) renderAtenetEgressManifest(ctx context.Context, providers []config
 			return nil, err
 		}
 	}
+	if e.Cfg.EgressPEPCacheTTLSet {
+		raw, err = patchAtenetEgressPEPCacheTTL(raw, e.Cfg.EgressPEPCacheTTL)
+		if err != nil {
+			return nil, err
+		}
+	}
 	if e.Cfg.EnvoyConcurrency > 0 {
 		raw, err = patchAtenetEgressEnvoyConcurrency(raw, e.Cfg.EnvoyConcurrency)
 		if err != nil {
@@ -380,6 +386,22 @@ func (e *Env) renderAtenetEgressManifest(ctx context.Context, providers []config
 		return nil, err
 	}
 	return e.ResolveManifestBytes(ctx, rendered)
+}
+
+// patchAtenetEgressPEPCacheTTL updates envoy_substrate_egress_pep's
+// filter_config in the atenet-egress ConfigMap when ttl differs from the
+// manifest default. A zero ttl disables local caching.
+func patchAtenetEgressPEPCacheTTL(raw []byte, ttl time.Duration) ([]byte, error) {
+	if ttl == config.DefaultEgressPEPCacheTTL {
+		return raw, nil
+	}
+	const defaultLine = `value: '{"cache_ttl":"5s"}'`
+	marker := []byte(defaultLine)
+	if count := bytes.Count(raw, marker); count != 1 {
+		return nil, fmt.Errorf("expected 1 egress PEP filter_config marker, found %d", count)
+	}
+	replacement := fmt.Sprintf(`value: '{"cache_ttl":"%ds"}'`, int64(ttl/time.Second))
+	return bytes.Replace(raw, marker, []byte(replacement), 1), nil
 }
 
 // patchAtenetEgressEnvoyConcurrency appends --concurrency <concurrency> to the
@@ -808,7 +830,7 @@ func (e *Env) applyAtenetEgress(ctx context.Context, providers []config.Credenti
 		return err
 	}
 
-	if running && (e.Cfg.AdditionalEgressExtprocService != "" || len(providers) > 0) {
+	if running && (e.Cfg.AdditionalEgressExtprocService != "" || len(providers) > 0 || e.Cfg.EgressPEPCacheTTLSet) {
 		if err := e.Kube.RolloutRestartDeployment(ctx, e.Namespace(), "atenet-egress", time.Now()); err != nil {
 			return err
 		}

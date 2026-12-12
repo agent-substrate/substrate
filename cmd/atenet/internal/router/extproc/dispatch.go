@@ -35,11 +35,12 @@ const (
 // manifests/ate-install/atenet-egress.yaml.
 const (
 	// EgressFilterChainName terminates the actor's outer mTLS CONNECT: the
-	// certificate is authenticated and the SNI rules for the dialed port
-	// handed to the dataplane here.
+	// certificate is authenticated and the full egress policy is handed to
+	// the dataplane here.
 	EgressFilterChainName = "egress"
 	// EgressTLSMITMFilterChainName is the gateway's chain for TLS it
-	// terminated with a minted leaf. The handler authorizes every request.
+	// terminated with a minted leaf. Envoy may authorize cached effect-free
+	// requests locally; requests that reach ext_proc are authorized here.
 	EgressTLSMITMFilterChainName = "egress_tls_mitm"
 	// EgressCleartextFilterChainName is the chain for HTTP the actor sent in
 	// the clear. The handler authorizes every request.

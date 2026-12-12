@@ -254,6 +254,14 @@ blind_spots:
       access_log.min_status and access_log.sample on the admin port restore
       full logging while you debug. An override applies to one replica and
       lasts until that pod restarts.
+  - area: local egress policy enforcement
+    code: cmd/dataplane/envoy/dynamic-modules/egress-policy
+    brief: >
+      MITM HTTPS requests allowed locally by Envoy's
+      envoy_substrate_egress_pep filter skip ext_proc, so they do not
+      appear in atenet-egress's atenet.router.route.duration or
+      rpc.server.call.duration OTLP metrics. Envoy counts them under
+      ate_egress.* on its admin stats endpoint instead.
   - area: ate-idp-server
     code: cmd/ate-idp-server
     brief: >
