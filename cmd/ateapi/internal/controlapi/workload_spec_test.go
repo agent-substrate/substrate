@@ -43,8 +43,8 @@ func TestWorkloadSpecFromActorTemplate(t *testing.T) {
 						Name:  "main",
 						Image: "main",
 						VolumeMounts: []*ateapi.VolumeMount{
-							{Name: "home", MountPath: "/home/user"},
-							{Name: "home", MountPath: "/workspace"},
+							{Name: "home", MountPath: "/home/user", SubPath: "sessions/018f2c"},
+							{Name: "home", MountPath: "/workspace", SubPath: "skills", ReadOnly: true},
 						},
 					},
 				},
@@ -61,8 +61,8 @@ func TestWorkloadSpecFromActorTemplate(t *testing.T) {
 						Name:  "main",
 						Image: "main",
 						VolumeMounts: []*ateletpb.VolumeMount{
-							{Name: "home", MountPath: "/home/user"},
-							{Name: "home", MountPath: "/workspace"},
+							{Name: "home", MountPath: "/home/user", SubPath: "sessions/018f2c"},
+							{Name: "home", MountPath: "/workspace", SubPath: "skills", ReadOnly: true},
 						},
 					},
 				},

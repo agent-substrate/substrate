@@ -1272,9 +1272,9 @@ func TestBuildWorkerWorkloadSpec_ImageVolumeMounts(t *testing.T) {
 		Containers: []*ateletpb.Container{{
 			Name: "app",
 			VolumeMounts: []*ateletpb.VolumeMount{
-				{Name: "agent", MountPath: "/ate"},
-				{Name: "data", MountPath: "/var/data"},
-				{Name: "ext", MountPath: "/mnt/ext"},
+				{Name: "agent", MountPath: "/ate", SubPath: "bin", ReadOnly: true},
+				{Name: "data", MountPath: "/var/data", SubPath: "work"},
+				{Name: "ext", MountPath: "/mnt/ext", SubPath: "sessions/018f2c", ReadOnly: true},
 			},
 		}},
 	}
@@ -1294,8 +1294,14 @@ func TestBuildWorkerWorkloadSpec_ImageVolumeMounts(t *testing.T) {
 	if name, path := ctr.GetImageVolumeMounts()[0].GetName(), ctr.GetImageVolumeMounts()[0].GetMountPath(); name != "agent" || path != "/ate" {
 		t.Errorf("image volume mount = (%q, %q), want (agent, /ate)", name, path)
 	}
-	if len(ctr.GetDurableDirVolumeMounts()) != 1 || ctr.GetDurableDirVolumeMounts()[0].GetName() != "data" {
-		t.Errorf("durable mounts = %v, want just data", ctr.GetDurableDirVolumeMounts())
+	if m := ctr.GetImageVolumeMounts()[0]; m.GetSubPath() != "bin" || !m.GetReadOnly() {
+		t.Errorf("image mount options lost: %v", m)
+	}
+	if len(ctr.GetDurableDirVolumeMounts()) != 1 || ctr.GetDurableDirVolumeMounts()[0].GetName() != "data" || ctr.GetDurableDirVolumeMounts()[0].GetSubPath() != "work" {
+		t.Errorf("durable mounts = %v, want data with sub_path work", ctr.GetDurableDirVolumeMounts())
+	}
+	if len(ctr.GetExternalVolumeMounts()) != 1 || ctr.GetExternalVolumeMounts()[0].GetSubPath() != "sessions/018f2c" || !ctr.GetExternalVolumeMounts()[0].GetReadOnly() {
+		t.Errorf("external mounts = %v, want ext with sub_path sessions/018f2c and read_only", ctr.GetExternalVolumeMounts())
 	}
 }
 
