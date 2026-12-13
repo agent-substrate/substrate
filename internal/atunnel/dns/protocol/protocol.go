@@ -350,8 +350,6 @@ func NXDomainPacket(hdr dnsmessage.Header, q dnsmessage.Question) []byte {
 func AddressPacket(hdr dnsmessage.Header, q dnsmessage.Question, addr netip.Addr, ttl uint32) []byte {
 	addr = addr.Unmap()
 	b := dnsmessage.NewBuilder(nil, responseHeader(hdr, dnsmessage.RCodeSuccess))
-	// The answer repeats the question's name. Compressed, the response fits
-	// the 512 bytes every resolver accepts over UDP, whatever the name.
 	b.EnableCompression()
 	if err := b.StartQuestions(); err != nil {
 		return ErrorPacket(hdr, dnsmessage.RCodeServerFailure, &q)

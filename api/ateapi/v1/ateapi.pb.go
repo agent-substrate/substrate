@@ -1425,10 +1425,14 @@ type EgressPolicy struct {
 	//
 	// These criteria apply within a protocol and across protocols that decide
 	// on the same input, such as an https and a tls_passthrough rule that match
-	// the same pattern. A tcp rule competes with every other rule on the name
-	// the Actor looked up and the port; when another rule wins, the connection
-	// is decided on what it sends, as if there were no tcp rule. Only the
-	// winning rule's effects are applied.
+	// the same pattern. Only the winning rule's effects are applied.
+	//
+	// A tcp rule is ranked against all other rules on the name the Actor looked
+	// up and the port it dialed. If it wins, the connection is relayed as TCP
+	// and the TLS or HTTP it carries is not matched against any rule. For
+	// example, with a tcp rule for "example.com" on all ports and an https rule
+	// for "example.com" on port 443, port 443 is intercepted and every other
+	// port is relayed.
 	//
 	// +k8s:optional
 	// +k8s:maxItems=256
@@ -1541,9 +1545,7 @@ func (x *EgressPolicyTemplate) GetRules() []*EgressRule {
 // EgressRule allows traffic for a given protocol and destination (host name
 // or IP, and port). The protocol fixes what the gateway matches on and when:
 // a request, a TLS connection at its ClientHello, or a TCP connection when it
-// opens. Traffic that matches no rule is refused. All protocols here run over
-// TCP; UDP is blocked. Protocols where the server sends first after connect
-// need a tcp rule.
+// opens. Traffic that matches no rule is refused. UDP is currently blocked.
 //
 // Users should expect additional protocols to be supported in the future.
 type EgressRule struct {
@@ -1566,8 +1568,7 @@ type EgressRule struct {
 	// +k8s:optional
 	// +k8s:unionMember
 	TlsPassthrough *TlsPassthroughRule `protobuf:"bytes,3,opt,name=tls_passthrough,json=tlsPassthrough,proto3" json:"tls_passthrough,omitempty"`
-	// Plain TCP to the named hosts, for any protocol, relayed without
-	// inspection.
+	// TCP to the named hosts, relayed without inspection.
 	//
 	// +k8s:optional
 	// +k8s:unionMember
@@ -2123,21 +2124,12 @@ func (x *TlsPassthroughRule) GetPorts() *Ports {
 	return nil
 }
 
-// TcpRule allows plain TCP to exact host names, for any protocol. It is
-// evaluated once per connection, when it opens, on the name the Actor looked
-// up and the port it dialed, so protocols where the server sends first work.
-// The gateway dials the name it allowed and relays the bytes without reading
-// them, TLS included. A tcp rule has no effects, and a policy change reaches
-// an open connection only when it ends.
+// TcpRule matches TCP connections by DNS-correlated hostname: in the Actor,
+// these hostnames resolve to placeholder addresses that map back to the name.
+// Connections to other addresses, such as a hardcoded IP, never match.
 type TcpRule struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Exact DNS names, in the syntax of HttpRule.hostnames but without
-	// wildcards: "*" and "*.example.com" are invalid.
-	//
-	// In the Actor, these names resolve to placeholder addresses, whatever ports
-	// the rule names, which is how the gateway learns the name. A connection to
-	// an address the Actor did not look up, such as a hardcoded IP, never
-	// matches.
+	// Exact DNS names, such as "db.example.com". Wildcards are not supported.
 	//
 	// +k8s:required
 	// +k8s:maxItems=256

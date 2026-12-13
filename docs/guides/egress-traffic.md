@@ -175,9 +175,9 @@ The PEP MUST NOT trust any decision or attestation from the actor. It MUST trust
 only information carried through Substrate-controlled channels, such as the actor
 certificate and the CONNECT request produced by atunnel. In particular, an
 actor-provided HTTP hostname or TLS SNI does not prove that the original
-destination has that name. The CONNECT request target is the actor's choice
-too: the address it dialed, or with DNS correlation the name it looked up. When
-authorization uses that hostname, the PEP MUST
+destination has that name. The CONNECT request target says where the actor
+wants to go: the address it dialed, or with DNS correlation the name it looked
+up. When authorization uses that hostname, the PEP MUST
 route to the authorized hostname rather than use it to authorize an arbitrary IP
 address from the CONNECT request.
 
