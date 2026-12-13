@@ -60,7 +60,7 @@ func createCSIDriver(t *testing.T, h *harness.Harness, name, driverName string) 
 // to work so existing drivers are not stranded.
 func TestCreateCSIDriver(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 
 	in := newCSIDriver("csi-nfs", "nfs.csi.k8s.io")
 	setOutputOnlyMetadata(in.Metadata)
@@ -143,7 +143,7 @@ func TestCreateCSIDriver(t *testing.T) {
 // viewer are denied without creating the driver.
 func TestCreateCSIDriver_Authorization(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	ref := &ateapi.ObjectRef{Name: "csi-nfs"}
 	alice := h.ClientAs("alice")
 	create := func() error {
@@ -173,7 +173,7 @@ func TestCreateCSIDriver_Authorization(t *testing.T) {
 // order; an invalid page token fails with INVALID_ARGUMENT.
 func TestGetAndListCSIDrivers(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 
 	_, err := h.Control.GetCsiDriver(t.Context(), &ateapi.GetCsiDriverRequest{
 		CsiDriver: &ateapi.ObjectRef{Name: "missing"},
@@ -221,7 +221,7 @@ func TestGetAndListCSIDrivers(t *testing.T) {
 // driver and for a missing one.
 func TestGetCSIDriver_Authorization(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	createCSIDriver(t, h, "csi-nfs", "nfs.csi.k8s.io")
 	ref := &ateapi.ObjectRef{Name: "csi-nfs"}
 	alice := h.ClientAs("alice")
@@ -245,7 +245,7 @@ func TestGetCSIDriver_Authorization(t *testing.T) {
 // Listing CsiDrivers requires the global viewer role.
 func TestListCSIDrivers_Authorization(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	createCSIDriver(t, h, "csi-nfs", "nfs.csi.k8s.io")
 	alice := h.ClientAs("alice")
 	list := func() error {
@@ -268,7 +268,7 @@ func TestListCSIDrivers_Authorization(t *testing.T) {
 // preview opt-in.
 func TestUpdateCSIDriver(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 
 	created := createCSIDriver(t, h, "csi-nfs", "nfs.csi.k8s.io")
 	uid := created.GetMetadata().GetUid()
@@ -360,7 +360,7 @@ func TestUpdateCSIDriver(t *testing.T) {
 // viewer are denied without mutating the driver.
 func TestUpdateCSIDriver_Authorization(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	created := createCSIDriver(t, h, "csi-nfs", "nfs.csi.k8s.io")
 	alice := h.ClientAs("alice")
 	update := func() error {
@@ -391,7 +391,7 @@ func TestUpdateCSIDriver_Authorization(t *testing.T) {
 // succeeds with matching preconditions.
 func TestDeleteCSIDriver(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 
 	ref := &ateapi.ObjectRef{Name: "csi-nfs"}
 	del := func(opts *ateapi.DeleteOptions) (*ateapi.CsiDriver, error) {
@@ -433,7 +433,7 @@ func TestDeleteCSIDriver(t *testing.T) {
 // viewer are denied without deleting the driver.
 func TestDeleteCSIDriver_Authorization(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	createCSIDriver(t, h, "csi-nfs", "nfs.csi.k8s.io")
 	ref := &ateapi.ObjectRef{Name: "csi-nfs"}
 	alice := h.ClientAs("alice")
@@ -462,7 +462,7 @@ func TestDeleteCSIDriver_Authorization(t *testing.T) {
 // invalid field.
 func TestCSIDriver_ValidationError(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 
 	cases := []struct {
 		name         string

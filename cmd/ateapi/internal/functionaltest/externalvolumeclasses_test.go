@@ -56,7 +56,7 @@ func createExternalVolumeClass(t *testing.T, h *harness.Harness, name string) *a
 // List, and Delete continue to work so existing resources are not stranded.
 func TestCreateExternalVolumeClass(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 
 	in := newExternalVolumeClass("nfs")
 	setOutputOnlyMetadata(in.Metadata)
@@ -119,7 +119,7 @@ func TestCreateExternalVolumeClass(t *testing.T) {
 // returned in order.
 func TestListExternalVolumeClasses(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 
 	want := []string{"class-a", "class-b", "class-c"}
 	for _, n := range want {
@@ -151,7 +151,7 @@ func TestListExternalVolumeClasses(t *testing.T) {
 // delete_time, and makes subsequent Get and Delete calls return NOT_FOUND.
 func TestDeleteExternalVolumeClass(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 
 	ref := &ateapi.ObjectRef{Name: "nfs"}
 	del := func(opts *ateapi.DeleteOptions) (*ateapi.ExternalVolumeClass, error) {
@@ -192,7 +192,7 @@ func TestDeleteExternalVolumeClass(t *testing.T) {
 // the invalid field.
 func TestExternalVolumeClass_ValidationError(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 
 	cases := []struct {
 		name       string
