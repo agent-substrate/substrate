@@ -175,20 +175,22 @@ def uninstall(config: dict[str, Any]) -> None:
     """Remove what install added, and the actors made from the template.
     Safe to run when nothing is installed. The CsiDriver, ExternalVolumeClass
     and CSI driver are kept if deleting the template fails, because volumes
-    may still need them. Secondary failures are printed and the first is
-    raised."""
+    may still need them. csiUninstall runs only if its matching install hook
+    was recorded in this process. Secondary failures are printed and the
+    first is raised."""
     actortemplates.delete([TEMPLATE])
     errors: list[Exception] = []
     try:
         _delete_created()
     except Exception as e:
         errors.append(e)
-    if hook := config.get("csiUninstall"):
-        class_name = config.get("externalVolumeClassName")
-        hook_env = {**environ, "EXTERNAL_VOLUME_CLASS": class_name} if class_name else None
+    hook = config.get("csiUninstall")
+    class_name = config.get("externalVolumeClassName")
+    entry = (hook, class_name) if isinstance(hook, str) and isinstance(class_name, str) else None
+    if entry is not None and entry in _uninstall_hooks:
         try:
-            run([hook], env=hook_env)
-            _uninstall_hooks[:] = [entry for entry in _uninstall_hooks if entry[0] != hook]
+            run([hook], env={**environ, "EXTERNAL_VOLUME_CLASS": class_name})
+            _uninstall_hooks.remove(entry)
         except Exception as e:
             if errors:
                 print(f"storage: csiUninstall {hook} failed: {e}", flush=True)
@@ -200,26 +202,27 @@ def uninstall(config: dict[str, Any]) -> None:
 def sweep() -> None:
     """Remove TEMPLATE and its actors, what install created in this process,
     and any csiUninstall hooks recorded in this process. Safe when nothing is
-    installed. As in uninstall, a failed template delete keeps the CsiDriver,
-    ExternalVolumeClass and CSI driver. Secondary failures are printed and
-    the first is raised."""
-    actortemplates.delete([TEMPLATE])
+    installed. As in uninstall, a failed template delete skips deleting the
+    CsiDriver, ExternalVolumeClass and CSI driver. Recorded uninstall hooks
+    are always cleared afterwards so a failed teardown on one cluster cannot
+    run against a different cluster in the next test. Secondary failures are
+    printed and the first is raised."""
     errors: list[Exception] = []
     try:
-        _delete_created()
-    except Exception as e:
-        errors.append(e)
-    remaining: list[tuple[str, str]] = []
-    for hook, class_name in reversed(_uninstall_hooks):
+        actortemplates.delete([TEMPLATE])
         try:
-            run([hook], env={**environ, "EXTERNAL_VOLUME_CLASS": class_name})
+            _delete_created()
         except Exception as e:
-            if errors:
-                print(f"storage: csiUninstall {hook} failed: {e}", flush=True)
             errors.append(e)
-            remaining.append((hook, class_name))
-    remaining.reverse()
-    _uninstall_hooks[:] = remaining
+        for hook, class_name in reversed(_uninstall_hooks):
+            try:
+                run([hook], env={**environ, "EXTERNAL_VOLUME_CLASS": class_name})
+            except Exception as e:
+                if errors:
+                    print(f"storage: csiUninstall {hook} failed: {e}", flush=True)
+                errors.append(e)
+    finally:
+        _uninstall_hooks.clear()
     if errors:
         raise errors[0]
 

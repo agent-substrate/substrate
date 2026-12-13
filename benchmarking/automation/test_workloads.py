@@ -715,12 +715,18 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(storage._uninstall_hooks, [])
 
     def test_uninstall_deletes_only_what_install_created(self):
-        # As after an install that refused an existing CsiDriver, or with no
-        # manifests. It needs no environment either.
+        # As after an install that refused an existing CsiDriver, or failed
+        # before csiInstall ran. It needs no environment and skips csiUninstall.
         os.environ.pop("POOL")
-        self.assertEqual(self.cmds(storage.uninstall, self.config()), [])
+        self.assertEqual(self.cmds(storage.uninstall, self.config(**self.hooks())), [])
         self.delete.assert_called_once_with(["glutton-storage"])
         self.assertEqual(self.ate_cmds, [])
+
+    def test_uninstall_removes_only_matching_hook_entry(self):
+        storage._uninstall_hooks.extend([(self.uninstall_hook, "other"), (self.uninstall_hook, "evc")])
+        cmds = self.cmds(storage.uninstall, self.config(**self.hooks()))
+        self.assertEqual(cmds, [[self.uninstall_hook]])
+        self.assertEqual(storage._uninstall_hooks, [(self.uninstall_hook, "other")])
 
     def test_uninstall_already_deleted(self):
         # Deleted, or replaced by an object with another UID.
@@ -790,7 +796,7 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(self.ate_cmds, [])
         self.assertEqual(storage._created, [])
 
-    def test_sweep_keeps_created_and_hooks_when_template_delete_fails(self):
+    def test_sweep_skips_driver_and_clears_hooks_when_template_delete_fails(self):
         storage._created.extend(CREATED)
         storage._uninstall_hooks.append((self.uninstall_hook, "evc"))
         self.delete.side_effect = RuntimeError("code = Unavailable")
@@ -799,7 +805,8 @@ class StorageTest(unittest.TestCase):
         self.assertEqual(self.ate_cmds, [])
         self.assertEqual(self.run_cmds, [])
         self.assertEqual(storage._created, CREATED)
-        self.assertEqual(storage._uninstall_hooks, [(self.uninstall_hook, "evc")])
+        # Cleared so a failed teardown on one cluster cannot leak to the next.
+        self.assertEqual(storage._uninstall_hooks, [])
 
     def test_sweep_continues_when_an_uninstall_hook_fails(self):
         hook_a = os.path.join(os.path.dirname(self.uninstall_hook), "a.sh")
@@ -810,8 +817,8 @@ class StorageTest(unittest.TestCase):
             self.cmds(lambda _: storage.sweep(), None, run_errors={(hook_b,): first_err})
         self.assertIs(ctx.exception, first_err)
         self.assertEqual(self.run_cmds, [[hook_b], [hook_a]])
-        # Failed hook stays recorded; succeeded hook is cleared.
-        self.assertEqual(storage._uninstall_hooks, [(hook_b, "evc-b")])
+        # Cleared unconditionally in finally so failed hooks don't leak across clusters.
+        self.assertEqual(storage._uninstall_hooks, [])
 
 
 if __name__ == "__main__":
