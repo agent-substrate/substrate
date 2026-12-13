@@ -60,6 +60,14 @@ Retires actor directories and superseded local snapshots into per-mount `.trash`
 - Version: introduced in v1.2 (off by default).
 - Docs: [Observability](../guides/observability.md)
 
+### `DnsCorrelationInWorker`
+
+Enables `tcp` egress rules, and answers actor DNS lookups for their names with fake addresses so connections are tunneled to the egress gateway by name.
+
+- Enable: `--preview=DnsCorrelationInWorker` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
+- Version: introduced in v1.1 (off by default).
+- Docs: [DNS Correlation](../guides/dns-correlation.md)
+
 ### `EgressClientCertificates`
 
 Enables HTTPS upstream client certificates and certificate-bound actor JWTs (`tls_effects`, `MintActorCertificate`, and `client_certificate_sha256` on `MintActorJwt`).

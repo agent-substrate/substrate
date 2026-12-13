@@ -129,6 +129,8 @@ func ruleMatchFields(rule *ateapi.EgressRule) (member string, hostnames []string
 		return "https", rule.GetHttps().GetHostnames(), rule.GetHttps().GetPorts()
 	case rule.GetTlsPassthrough() != nil:
 		return "tls_passthrough", rule.GetTlsPassthrough().GetHostnames(), rule.GetTlsPassthrough().GetPorts()
+	case rule.GetTcp() != nil:
+		return "tcp", rule.GetTcp().GetHostnames(), rule.GetTcp().GetPorts()
 	}
 	return "", nil, nil
 }
@@ -168,6 +170,23 @@ func ValidateCustom_HttpsRule_Hostnames(_ context.Context, _ operation.Operation
 
 func ValidateCustom_TlsPassthroughRule_Hostnames(_ context.Context, _ operation.Operation, p *field.Path, patterns, _ []string) field.ErrorList {
 	return validateHostnamePatterns(patterns, p)
+}
+
+func ValidateCustom_TcpRule_Hostnames(_ context.Context, _ operation.Operation, p *field.Path, names, _ []string) field.ErrorList {
+	var errs field.ErrorList
+	for i, raw := range names {
+		switch {
+		case raw == "":
+			errs = append(errs, field.Required(p.Index(i), ""))
+		case strings.Contains(raw, "*"):
+			errs = append(errs, field.Invalid(p.Index(i), raw, "must be an exact DNS hostname; tcp rules do not take wildcards"))
+		default:
+			if _, err := egresspolicy.ParseTCPHostname(raw); err != nil {
+				errs = append(errs, field.Invalid(p.Index(i), raw, "must be an exact DNS hostname"))
+			}
+		}
+	}
+	return errs
 }
 
 func ValidateCustom_HttpRuleEffects(_ context.Context, _ operation.Operation, p *field.Path, effects, _ *ateapi.HttpRuleEffects) field.ErrorList {
