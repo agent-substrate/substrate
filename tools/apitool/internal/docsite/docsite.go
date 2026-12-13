@@ -29,6 +29,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode"
 
 	"google.golang.org/protobuf/reflect/protoreflect"
 
@@ -185,6 +186,7 @@ func parsePageTemplate(anchors resourceAnchors) (*template.Template, error) {
 		"nextAttrID":    newAttrIDFunc(),
 		"fullDoc":       fullDoc,
 		"summaryDoc":    summaryDoc,
+		"wordBreaks":    wordBreaks,
 	}).Parse(pageTemplate)
 }
 
@@ -546,6 +548,20 @@ func fieldsAnchor(page resourcePage) string            { return pageAnchor(page)
 // childAnchor is the anchor of a field or enum value named name, whose row is
 // under the element with id parent.
 func childAnchor[N ~string](parent string, name N) string { return parent + "." + string(name) }
+
+// wordBreaks escapes name and lets the browser wrap it before each
+// uppercase letter after the first, so long method and message names wrap
+// between words on narrow screens and in narrow table columns.
+func wordBreaks(name protoreflect.Name) template.HTML {
+	var b strings.Builder
+	for i, r := range string(name) {
+		if i > 0 && unicode.IsUpper(r) {
+			b.WriteString("<wbr>")
+		}
+		b.WriteString(template.HTMLEscapeString(string(r)))
+	}
+	return template.HTML(b.String())
+}
 
 // resourcePath names page by its resource's full name, with the parent
 // inserted before the resource's name for a subresource. For example,
