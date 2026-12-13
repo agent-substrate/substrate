@@ -60,6 +60,11 @@ func TestToAteletEgressPolicy(t *testing.T) {
 					Hostnames: []string{"db.example.com", "cache.example.com"},
 					Ports:     &ateapi.Ports{Numbers: []int32{5432}},
 				},
+			}, {
+				Tcp: &ateapi.TcpRule{
+					Hostnames: []string{"git.example.com"},
+					Ports:     &ateapi.Ports{Numbers: []int32{22}},
+				},
 			}},
 		},
 		want: &ateletpb.EgressPolicy{Rules: []*ateletpb.EgressRule{{
@@ -76,6 +81,11 @@ func TestToAteletEgressPolicy(t *testing.T) {
 			TlsPassthrough: &ateletpb.EgressDestinations{
 				Hostnames: []string{"db.example.com", "cache.example.com"},
 				Ports:     &ateletpb.EgressPorts{Numbers: []int32{5432}},
+			},
+		}, {
+			Tcp: &ateletpb.EgressDestinations{
+				Hostnames: []string{"git.example.com"},
+				Ports:     &ateletpb.EgressPorts{Numbers: []int32{22}},
 			},
 		}}},
 	}, {
