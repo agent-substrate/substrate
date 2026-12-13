@@ -594,6 +594,52 @@ func fetch(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, resp)
 }
 
+// tcpExchange dials ?addr=<host:port>, reads a server-first banner line before
+// writing anything, and optionally writes ?send=<line> and reads one reply.
+func tcpExchange(w http.ResponseWriter, r *http.Request) {
+	addr := r.URL.Query().Get("addr")
+	resp := map[string]string{"addr": addr}
+	if _, _, err := net.SplitHostPort(addr); err != nil {
+		resp["error"] = "addr parameter: " + err.Error()
+		writeJSON(w, resp)
+		return
+	}
+	dialer := net.Dialer{Timeout: 5 * time.Second}
+	conn, err := dialer.DialContext(r.Context(), "tcp", addr)
+	if err != nil {
+		resp["error"] = err.Error()
+		writeJSON(w, resp)
+		return
+	}
+	defer conn.Close()
+	_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+	br := bufio.NewReader(io.LimitReader(conn, 4096))
+	banner, err := br.ReadString('\n')
+	if err != nil {
+		resp["error"] = "reading banner: " + err.Error()
+		writeJSON(w, resp)
+		return
+	}
+	resp["banner"] = strings.TrimRight(banner, "\r\n")
+
+	if send := r.URL.Query().Get("send"); send != "" {
+		if _, err := fmt.Fprintf(conn, "%s\n", send); err != nil {
+			resp["error"] = "writing message: " + err.Error()
+			writeJSON(w, resp)
+			return
+		}
+		reply, err := br.ReadString('\n')
+		if err != nil {
+			resp["error"] = "reading reply: " + err.Error()
+			writeJSON(w, resp)
+			return
+		}
+		resp["reply"] = strings.TrimRight(reply, "\r\n")
+	}
+	writeJSON(w, resp)
+}
+
 type netInterfaceInfo struct {
 	Name  string   `json:"name"`
 	Addrs []string `json:"addrs"`
@@ -770,6 +816,7 @@ func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/whoami", whoami)
 	mux.HandleFunc("/fetch", fetch)
+	mux.HandleFunc("/tcp", tcpExchange)
 	mux.HandleFunc("/netinfo", netinfo)
 	mux.HandleFunc("/readfile", readfile)
 	mux.HandleFunc("/writefile", writefile)

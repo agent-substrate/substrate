@@ -714,3 +714,39 @@ func TestServeFilesystemWhiteout(t *testing.T) {
 		t.Fatalf("GET /filesystem with resurrected file = %+v, want error", got)
 	}
 }
+
+func TestTCPExchange(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_, _ = io.WriteString(conn, "BANNER ready\n")
+		line, err := io.ReadAll(io.LimitReader(conn, 6))
+		if err != nil {
+			return
+		}
+		_, _ = io.WriteString(conn, "ECHO "+string(line))
+	}()
+
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/tcp?addr="+url.QueryEscape(ln.Addr().String())+"&send=hello", nil)
+	tcpExchange(rec, req)
+
+	var resp map[string]string
+	if err := json.NewDecoder(rec.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if resp["error"] != "" {
+		t.Fatalf("tcpExchange error: %s", resp["error"])
+	}
+	if resp["banner"] != "BANNER ready" || resp["reply"] != "ECHO hello" {
+		t.Fatalf("tcpExchange = %+v, want banner=%q reply=%q", resp, "BANNER ready", "ECHO hello")
+	}
+}
