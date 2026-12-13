@@ -80,7 +80,7 @@ func FuzzDNSHandlerRequest(f *testing.F) {
 	}
 	lim := newLimiter()
 	pending := newPendingRequests(lim, newFakeUDPConnPool())
-	h := newDNSHandler(pending, lim, allow, nil)
+	h := newDNSHandler(pending, lim, allow, nil, nil, nil)
 
 	f.Fuzz(func(t *testing.T, id, flags, anCount, nsCount, arCount uint16, qnameWire, trailing []byte) {
 		raw := make([]byte, 0, 12+len(qnameWire)+4+len(trailing))

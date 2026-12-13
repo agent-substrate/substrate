@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/internal/atunnel/dns/protocol"
+	"go.ate.dev/substrate/internal/atunnel/fakeip"
 	"golang.org/x/net/dns/dnsmessage"
 )
 
@@ -56,16 +57,23 @@ type action struct {
 // queryPolicy decides whether a parsed DNS question is permitted.
 type queryPolicy func(q dnsmessage.Question) bool
 
+// fakeAddressPolicy reports whether a resolved hostname should get a fake address.
+type fakeAddressPolicy func(hostname string) bool
+
 // dnsHandler inspects DNS requests and responses and returns transport-agnostic
 // routing decisions.
 type dnsHandler struct {
 	pending *pendingRequests
 	limiter *limiter
 	allow   queryPolicy
+	useFake fakeAddressPolicy
 	metrics *metrics
+	// fakeIPs holds fake addresses for names matched by a tcp rule. Nil
+	// answers every query with real addresses.
+	fakeIPs *fakeip.Table
 }
 
-func newDNSHandler(pending *pendingRequests, lim *limiter, allow queryPolicy, metrics *metrics) *dnsHandler {
+func newDNSHandler(pending *pendingRequests, lim *limiter, allow queryPolicy, useFake fakeAddressPolicy, metrics *metrics, fakeIPs *fakeip.Table) *dnsHandler {
 	if allow == nil {
 		allow = func(dnsmessage.Question) bool { return true }
 	}
@@ -73,7 +81,9 @@ func newDNSHandler(pending *pendingRequests, lim *limiter, allow queryPolicy, me
 		pending: pending,
 		limiter: lim,
 		allow:   allow,
+		useFake: useFake,
 		metrics: metrics,
+		fakeIPs: fakeIPs,
 	}
 }
 
@@ -225,7 +235,7 @@ func (h *dnsHandler) onUDPResponse(raw []byte, from net.Addr, conn net.PacketCon
 	clientAddr := entry.clientAddr
 	h.pending.deleteEntryLocked(hdr.ID)
 
-	out := bytes.Clone(raw)
+	out := bytes.Clone(h.withFakeAddress(raw, hdr, q, &p))
 	binary.BigEndian.PutUint16(out[0:2], clientID)
 
 	return action{
@@ -250,15 +260,17 @@ func (h *dnsHandler) onTCPResponse(raw []byte) action {
 		return action{kind: actionDrop}
 	}
 	var p dnsmessage.Parser
-	if _, err := p.Start(raw); err != nil {
+	hdr, err := p.Start(raw)
+	if err != nil {
 		return action{kind: actionDrop}
 	}
-	if _, err := p.Question(); err != nil {
+	q, err := p.Question()
+	if err != nil {
 		return action{kind: actionDrop}
 	}
 	return action{
 		kind:    actionDeliver,
-		payload: raw,
+		payload: h.withFakeAddress(raw, hdr, q, &p),
 	}
 }
 
