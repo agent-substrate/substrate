@@ -38,6 +38,7 @@ import (
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/linuxsys"
 	"go.ate.dev/substrate/internal/nodepath"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
@@ -50,6 +51,7 @@ var resolvConfPath = "/etc/resolv.conf"
 // FlagSet is the registration surface that flag.FlagSet and pflag.FlagSet share.
 type FlagSet interface {
 	StringVar(p *string, name, value, usage string)
+	BoolVar(p *bool, name string, value bool, usage string)
 }
 
 // Config is the atunnel setup a worker takes from its flags.
@@ -114,12 +116,14 @@ type Tunnel struct {
 	cfg Config
 	// atelet fetches egress policies. Every actor shares its one connection.
 	atelet ateletpb.WorkerSupportClient
+	// dnsCorrelation is whether the DnsCorrelationInWorker preview gate is on.
+	dnsCorrelation bool
 }
 
 // Start builds the DNS relay and starts serving actor ingress, which proxies
 // to upstream inside each sandbox. Egress binds only in sandbox namespaces, so
 // nothing listens for it here. The DNS relay reports its metrics on meter.
-func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter) (*Tunnel, error) {
+func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter, gates *preview.Gates) (*Tunnel, error) {
 	if err := egresspolicy.ValidateDNSEgressPolicy(cfg.DNSEgressPolicy); err != nil {
 		return nil, err
 	}
@@ -175,12 +179,13 @@ func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter)
 	context.AfterFunc(ctx, func() { _ = ateletConn.Close() })
 
 	return &Tunnel{
-			Ingress:    ingressServer,
-			Egress:     egressProxy,
-			EgressPort: egressPort,
-			DNSRelay:   dnsRelay,
-			cfg:        cfg,
-			atelet:     ateletpb.NewWorkerSupportClient(ateletConn)},
+			Ingress:        ingressServer,
+			Egress:         egressProxy,
+			EgressPort:     egressPort,
+			DNSRelay:       dnsRelay,
+			cfg:            cfg,
+			atelet:         ateletpb.NewWorkerSupportClient(ateletConn),
+			dnsCorrelation: gates != nil && gates.IsEnabled(preview.GateDNSCorrelationInWorker)},
 		nil
 }
 

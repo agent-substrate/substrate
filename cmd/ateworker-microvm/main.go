@@ -249,7 +249,7 @@ func do(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	tunnel, err := atunnel.Start(ctx, *tunnelConfig, actornet.ActorHTTPUpstream, mp.Meter(serviceName))
+	tunnel, err := atunnel.Start(ctx, *tunnelConfig, actornet.ActorHTTPUpstream, mp.Meter(serviceName), previewGates)
 	if err != nil {
 		return err
 	}
