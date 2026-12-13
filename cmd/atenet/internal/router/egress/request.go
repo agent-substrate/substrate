@@ -139,7 +139,15 @@ func (h *Handler) handleRequest(ctx context.Context, md *extproc.RequestMetadata
 	// empty one goes along — carrying any injected credential headers.
 	res.Response.Response.ClearRouteCache = true
 	res.Response.Response.HeaderMutation = &extprocv3.HeaderMutation{SetHeaders: injected}
-	res.DynamicMetadata = metadataAnswer(answer)
+	if decrypted {
+		dynamicMetadata, err := metadataAnswerWithRules(answer, policy.Rules())
+		if err != nil {
+			return extproc.Result{}, err
+		}
+		res.DynamicMetadata = dynamicMetadata
+	} else {
+		res.DynamicMetadata = metadataAnswer(answer)
+	}
 	return res, nil
 }
 

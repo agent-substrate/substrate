@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/spf13/pflag"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
@@ -201,6 +202,12 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 		return nil, &InvalidError{Value: v, Want: "a positive integer"}
 	}
 
+	egressPEPCacheTTL := r.Duration("atenet.egress.pepCacheTTL")
+	if egressPEPCacheTTL < 0 || egressPEPCacheTTL%time.Second != 0 {
+		v, _ := r.Value("atenet.egress.pepCacheTTL")
+		return nil, &InvalidError{Value: v, Want: "a non-negative whole number of seconds (e.g. 0s, 5s)"}
+	}
+
 	kubeconfig, kubeconfigEnv := splitKubeconfig(r)
 
 	// One configured connection serves both pools; both empty selects the
@@ -281,6 +288,8 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 		rolloutTimeoutSet:              r.Supplied("rolloutTimeout"),
 		PodcertWorkersPerSigner:        podcertWorkers,
 		EnvoyConcurrency:               envoyConcurrency,
+		EgressPEPCacheTTL:              egressPEPCacheTTL,
+		EgressPEPCacheTTLSet:           r.Supplied("atenet.egress.pepCacheTTL"),
 		ClusterSize:                    r.String("clusterSize"),
 		CordonSystemInfraComponents:    r.Bool("cordonSystemInfraComponents"),
 		FakeDataPlane:                  r.Bool("fakeDataPlane.enabled"),
