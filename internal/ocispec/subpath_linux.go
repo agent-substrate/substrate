@@ -43,13 +43,14 @@ func PrepareSubPaths(o Options, targetDir string) error {
 }
 
 // UnmountSubPaths lazily detaches any sub-path bind mounts staged under
-// <bundleDir>/<container>/subpaths/*.
+// <bundleDir>/<container>/subpaths/*. It opens directories with O_NOFOLLOW so
+// symlinks are never traversed.
 func UnmountSubPaths(bundleDir string) error {
 	if bundleDir == "" {
 		return nil
 	}
-	containers, err := os.ReadDir(bundleDir)
-	if errors.Is(err, os.ErrNotExist) {
+	containers, err := readDirNamesNoFollow(bundleDir)
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
 		return nil
 	}
 	if err != nil {
@@ -57,12 +58,9 @@ func UnmountSubPaths(bundleDir string) error {
 	}
 	var errs []error
 	for _, c := range containers {
-		if !c.IsDir() {
-			continue
-		}
-		subDir := filepath.Join(bundleDir, c.Name(), SubPathDir)
-		entries, err := os.ReadDir(subDir)
-		if errors.Is(err, os.ErrNotExist) {
+		subDir := filepath.Join(bundleDir, c, SubPathDir)
+		entries, err := readDirNamesNoFollow(subDir)
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) || errors.Is(err, unix.ELOOP) {
 			continue
 		}
 		if err != nil {
@@ -70,13 +68,22 @@ func UnmountSubPaths(bundleDir string) error {
 			continue
 		}
 		for _, e := range entries {
-			target := filepath.Join(subDir, e.Name())
+			target := filepath.Join(subDir, e)
 			if err := unix.Unmount(target, unix.MNT_DETACH); err != nil && !errors.Is(err, unix.EINVAL) && !errors.Is(err, unix.ENOENT) {
 				errs = append(errs, fmt.Errorf("unmount %q: %w", target, err))
 			}
 		}
 	}
 	return errors.Join(errs...)
+}
+
+func readDirNamesNoFollow(dir string) ([]string, error) {
+	f, err := os.OpenFile(dir, os.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.Readdirnames(-1)
 }
 
 // openSubPath never follows symlinks and only creates a missing final component.
@@ -127,8 +134,10 @@ func stageSubPath(root, sub, target string, readOnly bool) error {
 		return err
 	}
 	// Preserve source restrictions, including read-only, on the private bind.
+	// Detach on failure so an un-hardened bind mount is never left behind.
 	var st unix.Statfs_t
 	if err := unix.Statfs(target, &st); err != nil {
+		_ = unix.Unmount(target, unix.MNT_DETACH)
 		return err
 	}
 	flags := uintptr(unix.MS_BIND|unix.MS_REMOUNT|unix.MS_NOSUID|unix.MS_NODEV) | uintptr(st.Flags)&(unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC|unix.MS_NOATIME|unix.MS_NODIRATIME)
@@ -139,6 +148,7 @@ func stageSubPath(root, sub, target string, readOnly bool) error {
 		flags |= unix.MS_RDONLY
 	}
 	if err := unix.Mount("", target, "", flags, ""); err != nil {
+		_ = unix.Unmount(target, unix.MNT_DETACH)
 		return err
 	}
 	return nil

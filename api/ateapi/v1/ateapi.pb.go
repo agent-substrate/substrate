@@ -5733,10 +5733,12 @@ type VolumeMount struct {
 	MountPath string `protobuf:"bytes,2,opt,name=mount_path,json=mountPath,proto3" json:"mount_path,omitempty"`
 	// read_only makes this bind read-only; it never grants source write access.
 	//
+	// +k8s:ifDisabled(VolumeMountOptions)=+k8s:forbidden
 	// +k8s:optional
 	ReadOnly bool `protobuf:"varint,3,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
 	// sub_path is a caller-chosen directory inside the volume. Empty selects its root.
 	//
+	// +k8s:ifDisabled(VolumeMountOptions)=+k8s:forbidden
 	// +k8s:optional
 	// +k8s:maxLength=4096
 	// +k8s:customValidation # projected-path rule shared through internal/volumepath
@@ -13424,13 +13426,17 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x04path\x18\x02 \x01(\tR\x04path\"A\n" +
 	"\x15TrustBundleDataSource\x12\x14\n" +
 	"\x05names\x18\x01 \x03(\tR\x05names\x12\x12\n" +
-	"\x04path\x18\x02 \x01(\tR\x04path\"x\n" +
+	"\x04path\x18\x02 \x01(\tR\x04path\"\xb0\x01\n" +
 	"\vVolumeMount\x12\x12\n" +
 	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1d\n" +
 	"\n" +
-	"mount_path\x18\x02 \x01(\tR\tmountPath\x12\x1b\n" +
-	"\tread_only\x18\x03 \x01(\bR\breadOnly\x12\x19\n" +
-	"\bsub_path\x18\x04 \x01(\tR\asubPath\"R\n" +
+	"mount_path\x18\x02 \x01(\tR\tmountPath\x127\n" +
+	"\tread_only\x18\x03 \x01(\bB\x1a\x82\xb5\x18\x16\n" +
+	"\x14\n" +
+	"\x12VolumeMountOptionsR\breadOnly\x125\n" +
+	"\bsub_path\x18\x04 \x01(\tB\x1a\x82\xb5\x18\x16\n" +
+	"\x14\n" +
+	"\x12VolumeMountOptionsR\asubPath\"R\n" +
 	"\x15CreateAtespaceRequest\x129\n" +
 	"\batespace\x18\x01 \x01(\v2\x1d.substrate.ateapi.v1.AtespaceR\batespace\"P\n" +
 	"\x12GetAtespaceRequest\x12:\n" +

@@ -161,7 +161,13 @@ func TestUnmountSubPathsMissing(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(bundleDir, "app", SubPathDir, "0"), 0o750); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.MkdirAll(filepath.Join(bundleDir, "link"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(t.TempDir(), filepath.Join(bundleDir, "link", SubPathDir)); err != nil {
+		t.Fatal(err)
+	}
 	if err := UnmountSubPaths(bundleDir); err != nil {
-		t.Fatalf("UnmountSubPaths unmounted dir = %v", err)
+		t.Fatalf("UnmountSubPaths unmounted/symlinked dir = %v", err)
 	}
 }

@@ -591,10 +591,24 @@ func TestValidateActorTemplate(t *testing.T) {
 		name: "the same volume mounted at two paths is allowed",
 		mutate: func(tmpl *ateapi.ActorTemplate) {
 			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{
+				{Name: "data", MountPath: "/var/data"},
+				{Name: "data", MountPath: "/mnt/data"},
+			}
+		},
+	}, {
+		name: "volume_mount read_only and sub_path require preview gate",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{
 				{Name: "data", MountPath: "/var/data", SubPath: "sessions/018f2c"},
 				{Name: "data", MountPath: "/mnt/data", SubPath: "skills", ReadOnly: true},
 			}
 		},
+		want: field.ErrorList{
+			field.Forbidden(field.NewPath("containers").Index(0).Child("volume_mounts").Index(0).Child("sub_path"), ""),
+			field.Forbidden(field.NewPath("containers").Index(0).Child("volume_mounts").Index(1).Child("read_only"), ""),
+			field.Forbidden(field.NewPath("containers").Index(0).Child("volume_mounts").Index(1).Child("sub_path"), ""),
+		},
+		wantWithPreview: map[string]field.ErrorList{"VolumeMountOptions": nil},
 	}, {
 		name: "two volumes at the same path are rejected",
 		mutate: func(tmpl *ateapi.ActorTemplate) {
@@ -945,6 +959,40 @@ func TestValidateActorTemplate(t *testing.T) {
 			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "data", MountPath: "var/data"}}
 		},
 		want: field.ErrorList{field.Invalid(field.NewPath("containers").Index(0).Child("volume_mounts").Index(0).Child("mount_path"), nil, "")},
+	}, {
+		name: "volume_mount sub_path with placeholder characters is allowed",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "data", MountPath: "/var/data", SubPath: "${SESSION_ID}"}}
+		},
+		want:            field.ErrorList{field.Forbidden(field.NewPath("containers").Index(0).Child("volume_mounts").Index(0).Child("sub_path"), "")},
+		wantWithPreview: map[string]field.ErrorList{"VolumeMountOptions": nil},
+	}, {
+		name: "volume_mount absolute sub_path",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "data", MountPath: "/var/data", SubPath: "/absolute"}}
+		},
+		want: field.ErrorList{field.Forbidden(field.NewPath("containers").Index(0).Child("volume_mounts").Index(0).Child("sub_path"), "")},
+		wantWithPreview: map[string]field.ErrorList{
+			"VolumeMountOptions": {field.Invalid(field.NewPath("containers").Index(0).Child("volume_mounts").Index(0).Child("sub_path"), nil, "")},
+		},
+	}, {
+		name: "volume_mount sub_path with dot-dot",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "data", MountPath: "/var/data", SubPath: "a/../b"}}
+		},
+		want: field.ErrorList{field.Forbidden(field.NewPath("containers").Index(0).Child("volume_mounts").Index(0).Child("sub_path"), "")},
+		wantWithPreview: map[string]field.ErrorList{
+			"VolumeMountOptions": {field.Invalid(field.NewPath("containers").Index(0).Child("volume_mounts").Index(0).Child("sub_path"), nil, "")},
+		},
+	}, {
+		name: "volume_mount sub_path too many segments",
+		mutate: func(tmpl *ateapi.ActorTemplate) {
+			tmpl.Containers[0].VolumeMounts = []*ateapi.VolumeMount{{Name: "data", MountPath: "/var/data", SubPath: strings.Repeat("a/", 16) + "a"}}
+		},
+		want: field.ErrorList{field.Forbidden(field.NewPath("containers").Index(0).Child("volume_mounts").Index(0).Child("sub_path"), "")},
+		wantWithPreview: map[string]field.ErrorList{
+			"VolumeMountOptions": {field.Invalid(field.NewPath("containers").Index(0).Child("volume_mounts").Index(0).Child("sub_path"), nil, "")},
+		},
 	}, {
 		name: "valid durable_dir volume",
 		mutate: func(tmpl *ateapi.ActorTemplate) {

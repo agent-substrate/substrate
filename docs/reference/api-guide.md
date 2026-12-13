@@ -404,6 +404,10 @@ The sandbox — gVisor or microVM — remains the isolation boundary; capabiliti
 
 ### Volume mount views
 
+> **Preview feature.** `subPath` and `readOnly` require the `VolumeMountOptions`
+> preview gate (`--preview=VolumeMountOptions` on `ate-api-server` and
+> `--preview` on `kubectl ate`).
+
 Each `volumeMounts` entry accepts `subPath` (`sub_path` in protobuf) and
 `readOnly` (`read_only`). The caller chooses a concrete sub-path; placeholders
 such as `${SESSION_ID}` are not expanded. Empty `subPath` selects the volume
