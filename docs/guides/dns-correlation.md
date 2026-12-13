@@ -55,14 +55,13 @@ the actor's connections to fake addresses fail. So turn the gate on only after
 
 * A name matched by a `tcp` rule that resolves gets one `A` record (from
   `198.18.0.0/15`) and/or one `AAAA` record (from `2001:2::/111`) with its fake
-  address and a TTL of 30 seconds. Both families share one table slot per name,
-  and a name keeps its addresses, see [Limits](#limits).
-* Fake addresses are assigned per name, not per port. If a policy has a `tcp`
-  rule for `github.com` on port 22 and an `https` rule for `github.com` on
-  port 443, lookups of `github.com` return its fake address for both. Port 22
-  is relayed under the `tcp` rule, while HTTPS connections to `github.com:443`
-  also arrive as `CONNECT github.com:443` and are intercepted under the `https`
-  rule as usual.
+  address and a TTL of 30 seconds. Other query types for it, such as `TXT` or
+  `MX`, are forwarded and get the real answer. Both families share one table
+  slot per name, and a name keeps its addresses, see [Limits](#limits).
+* DNS has no port, so once a name has a `tcp` rule, connections to it on
+  every port arrive by name. With a `tcp` rule for `github.com` on port 22 and
+  an `https` rule for `github.com` on port 443, port 22 is relayed under the
+  `tcp` rule, and port 443 is intercepted under the `https` rule as usual.
 * Any allowed name with no matching `tcp` rule resolves to its real addresses
   and is tunneled as `CONNECT IP:port`, untouched by DNS correlation.
 * Adding a `tcp` rule for a name that already had an `http` or `https` rule
@@ -70,10 +69,7 @@ the actor's connections to fake addresses fail. So turn the gate on only after
   address keeps reaching the host over HTTP/HTTPS until it looks the name up
   again. Removing a `tcp` rule switches the next lookup back to real.
 * Everything else is unchanged: a name outside the policy is still `NXDOMAIN`,
-  a name that does not exist upstream still fails, and other record types
-  (`TXT`, `MX`, `HTTPS`, ...) are still forwarded. Names with an underscore
-  label, such as the `_service._tcp` names `SRV` lookups use, fail the policy
-  check, with or without DNS correlation.
+  and a name that does not exist upstream still fails.
 * The resolver's search list works as before. A name with a search domain
   appended that does not exist gets `NXDOMAIN`, and the resolver tries the
   next one.
@@ -125,11 +121,16 @@ For symptoms and how to tell them apart, see
   loopback; Chrome (tested on 158) currently treats `198.18.0.0/15` as public,
   so `--ip-address-space-overrides=198.18.0.0/15=public,[2001:2::]/111=public`
   only matters for a browser that follows the spec.
+* `SRV` lookups fail the policy check, with or without DNS correlation,
+  because their names, such as `_mongodb._tcp.example.com`, are not hostnames.
+  Clients that find their servers through `SRV`, such as `mongodb+srv://`
+  connection strings, need the server names configured directly.
 * After the gate is turned off, the fake addresses an actor kept are tunneled
   as addresses.
-* A crash loses the addresses an actor was given since its last snapshot, with
-  the rest of its state. Only an external volume can still hold one, and that
-  address can later be given to another name.
+* If the actor's worker crashes, the actor resumes from its last snapshot, so
+  the addresses it was given since then are lost with the rest of its state.
+  Only an external volume can still hold one, and that address can later be
+  given to another name.
 * A table that cannot be saved is missing from that snapshot, so the actor's
   next activation starts a new table. That table can give an address the
   actor kept to another name.

@@ -178,6 +178,7 @@ func ValidateCustom_TcpRule_Hostnames(_ context.Context, _ operation.Operation, 
 		switch {
 		case raw == "":
 			errs = append(errs, field.Required(p.Index(i), ""))
+		// TODO(liorlieberman): allow wildcards once tcp rules support them.
 		case strings.Contains(raw, "*"):
 			errs = append(errs, field.Invalid(p.Index(i), raw, "must be an exact DNS hostname; tcp rules do not take wildcards"))
 		default:
