@@ -416,9 +416,20 @@ mod tests {
     );
     assert_tls_verdict(
       Some(b"api.google.com"),
-      Some(b"example.com:443"),
+      Some(b"api.google.com:8443"),
       Some(google_rules()),
       ATE_EGRESS_FILTER_CHAIN_DENIED,
+    );
+  }
+
+  // atunnel sends name:port for a name it correlated; the SNI still decides.
+  #[test]
+  fn test_on_accept_named_authority() {
+    assert_tls_verdict(
+      Some(b"api.google.com"),
+      Some(b"api.google.com:443"),
+      Some(google_rules()),
+      ATE_EGRESS_FILTER_CHAIN_MITM,
     );
   }
 
