@@ -61,7 +61,7 @@ func TestHostingAnActorResizesProcs(t *testing.T) {
 		if got := runtime.GOMAXPROCS(0); got != 1 {
 			t.Errorf("GOMAXPROCS with %d actors hosted = %d, want 1", i, got)
 		}
-		if _, _, err := s.admitActor(resources.ActorAttribution{UID: fmt.Sprintf("actor-%d", i)}, "", 0); err != nil {
+		if _, _, err := s.admitActor(resources.ActorAttribution{UID: fmt.Sprintf("actor-%d", i)}, "", 0, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
