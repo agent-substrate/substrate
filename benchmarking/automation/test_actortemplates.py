@@ -57,8 +57,8 @@ class KubectlAteTest(unittest.TestCase):
         the kubectl-ate path, in self.cmds."""
         self.cmds = []
         self.inputs = []
-        actortemplates._kubectl_ate.cache_clear()
-        self.addCleanup(actortemplates._kubectl_ate.cache_clear)
+        actortemplates.build_kubectl_ate.cache_clear()
+        self.addCleanup(actortemplates.build_kubectl_ate.cache_clear)
         polls = {name: iter(r) for name, r in (polls or {}).items()}
         listings = iter(listings)
         results = results or {}
