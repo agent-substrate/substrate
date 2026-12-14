@@ -55,6 +55,21 @@ func TestAtenetDataplaneParkingBudget(t *testing.T) {
 	}
 }
 
+func TestEnvoyParkingBudgetContention(t *testing.T) {
+	dataplane := envoyAtenetDataplane{}
+	for _, body := range []string{
+		"actor team-a/actor unavailable: another operation is in progress for this actor",
+		"actor team-a/actor unavailable: concurrent update conflict, please retry",
+	} {
+		if !dataplane.IsRetryableParkingBudgetExhaustion(http.StatusServiceUnavailable, body) {
+			t.Errorf("actor contention was not recognized as a retryable parking verdict: %q", body)
+		}
+	}
+	if dataplane.IsRetryableParkingBudgetExhaustion(http.StatusServiceUnavailable, "actor team-a/actor unavailable: actor is not resumable") {
+		t.Error("non-retryable actor failure was recognized as parking budget exhaustion")
+	}
+}
+
 func TestAtenetDataplaneEgressConnectStats(t *testing.T) {
 	const before = `# TYPE envoy_http_downstream_cx_http2_total counter
 envoy_http_downstream_cx_http2_total{envoy_http_conn_manager_prefix="egress_connect"} 1
