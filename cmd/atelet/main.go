@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -78,6 +79,7 @@ import (
 	"go.opentelemetry.io/otel/metric"
 	semconv "go.opentelemetry.io/otel/semconv/v1.40.0"
 	"golang.org/x/sync/errgroup"
+	"golang.org/x/sync/singleflight"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
@@ -751,10 +753,16 @@ type Atelet struct {
 	runtimes *runtimeIndex
 	// anonGCSClient reads gs:// assets the plugin cannot serve, without credentials.
 	anonGCSClient objectstorage.ObjectStorage
+	// httpClient reads http:// and https:// assets the plugin cannot serve, without credentials.
+	httpClient *http.Client
+	// httpRetry configures retry behavior for anonymous HTTP(S) asset downloads.
+	httpRetry httpAssetRetryConfig
+	// archiveFetchGroup coalesces concurrent multi-member archive fetches per URL.
+	archiveFetchGroup singleflight.Group
 	// objectStorePlugin moves external snapshot files between the node and storage.
 	objectStorePlugin objectstore.NodeProviderClient
-	// assetPlugin fetches every sandbox asset first; anonGCSClient reads a gs://
-	// asset it cannot serve.
+	// assetPlugin fetches every sandbox asset first; anonGCSClient and
+	// httpClient read public assets it cannot serve.
 	assetPlugin objectstore.AssetProviderClient
 	// pluginSocket is the object-store plugin's socket, for error messages.
 	pluginSocket string
@@ -830,6 +838,8 @@ func NewService(
 		snapshotCache:      snapshotCache,
 		runtimes:           runtimes,
 		anonGCSClient:      anonGCSClient,
+		httpClient:         newAssetHTTPClient(),
+		httpRetry:          defaultHTTPAssetRetryConfig(),
 		objectStorePlugin:  objectStorePlugin,
 		assetPlugin:        assetPlugin,
 		pluginSocket:       pluginSocket,
