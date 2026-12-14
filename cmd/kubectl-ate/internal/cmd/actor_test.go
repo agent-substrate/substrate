@@ -1006,6 +1006,9 @@ func TestLogsActorRunner_Run_OneShot_ActorNotRunning(t *testing.T) {
 			if err == nil || err.Error() != tc.wantErr {
 				t.Errorf("Run() error = %v, want %q", err, tc.wantErr)
 			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
 			if mockAPI.CloseCalls != 1 {
 				t.Errorf("expected Close to be called once, got %d", mockAPI.CloseCalls)
 			}
@@ -1218,6 +1221,9 @@ func TestLogsActorRunner_Run_Follow_ActorCrashed(t *testing.T) {
 			}
 			if got := stdout.String(); got != tc.wantStdout {
 				t.Errorf("stdout = %q, want %q", got, tc.wantStdout)
+			}
+			if !tc.startsRunning && stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", stderr.String())
 			}
 		})
 	}
