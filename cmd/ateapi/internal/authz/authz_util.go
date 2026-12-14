@@ -85,6 +85,11 @@ const (
 	RelationCanListCSIDrivers            = "can_list_csi_drivers"
 	RelationCanCreateExternalVolumeClass = "can_create_external_volume_class"
 	RelationCanListExternalVolumeClasses = "can_list_external_volume_classes"
+	RelationCanListUsableExternalVolumes = "can_list_usable_external_volumes"
+	RelationCanGetReferencePolicy        = "can_get_reference_policy"
+	RelationCanCreateReferencePolicy     = "can_create_reference_policy"
+	RelationCanUpdateReferencePolicy     = "can_update_reference_policy"
+	RelationCanDeleteReferencePolicy     = "can_delete_reference_policy"
 
 	// maxTuplesPerWrite is OpenFGA's default maximum number of tuples allowed in a single Write request.
 	maxTuplesPerWrite = 100

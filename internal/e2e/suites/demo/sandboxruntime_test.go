@@ -645,8 +645,9 @@ func defaultVersionFromConfig(t *testing.T, sc *atev1.SandboxConfig, name string
 
 // secondSandboxVersion returns an Enabled version named name whose assets
 // produce a different sandbox_bundle_hash than v1. On gVisor it uses another
-// installed release; on microVM it reuses v1's cached assets plus an extra
-// entry, so the bucket needs no second kata asset set.
+// installed release, preferring an Enabled one and falling back to a Disabled
+// one when only the default is Enabled; on microVM it reuses v1's cached assets
+// plus an extra entry, so the bucket needs no second kata asset set.
 func secondSandboxVersion(t *testing.T, config *atev1.SandboxConfig, v1 atev1.SandboxVersionConfig, name string, class atev1.SandboxClass) atev1.SandboxVersionConfig {
 	t.Helper()
 	if class == atev1.SandboxClassGvisor {
@@ -654,9 +655,11 @@ func secondSandboxVersion(t *testing.T, config *atev1.SandboxConfig, v1 atev1.Sa
 		if !ok {
 			t.Fatalf("SandboxConfig %s default version has no assets for %s", config.Name, runtime.GOARCH)
 		}
-		for _, version := range config.Spec.Versions {
+		var fallback *atev1.SandboxVersionConfig
+		for i := range config.Spec.Versions {
+			version := config.Spec.Versions[i]
 			assets, ok := version.Assets[runtime.GOARCH]
-			if !ok || version.State != nil && *version.State == atev1.SandboxVersionStateDisabled {
+			if !ok {
 				continue
 			}
 			if cmp.Equal(assets, v1Assets, cmp.Comparer(func(x, y atev1.AssetFile) bool {
@@ -664,9 +667,16 @@ func secondSandboxVersion(t *testing.T, config *atev1.SandboxConfig, v1 atev1.Sa
 			})) {
 				continue
 			}
+			if version.State != nil && *version.State == atev1.SandboxVersionStateDisabled {
+				fallback = &config.Spec.Versions[i]
+				continue
+			}
 			return withState(withName(version, name), atev1.SandboxVersionStateEnabled)
 		}
-		t.Fatalf("SandboxConfig %s has no second enabled version", config.Name)
+		if fallback != nil {
+			return withState(withName(*fallback, name), atev1.SandboxVersionStateEnabled)
+		}
+		t.Fatalf("SandboxConfig %s has no second version for %s", config.Name, runtime.GOARCH)
 	}
 	v2 := withState(withName(v1, name), atev1.SandboxVersionStateEnabled)
 	if class != atev1.SandboxClassGvisor {
@@ -679,25 +689,55 @@ func secondSandboxVersion(t *testing.T, config *atev1.SandboxConfig, v1 atev1.Sa
 }
 
 func TestSecondSandboxVersionUsesInstalledGVisorAssets(t *testing.T) {
-	installed := map[string]map[string]atev1.AssetFile{
-		runtime.GOARCH: {"gvisor": {URL: "s3://gvisor-assets/v6/gvisor.tar.zstd", SHA256: "v6"}},
+	gvisorAssets := func(url, sha string) map[string]map[string]atev1.AssetFile {
+		return map[string]map[string]atev1.AssetFile{
+			runtime.GOARCH: {"gvisor": {URL: url, SHA256: sha}},
+		}
 	}
-	config := &atev1.SandboxConfig{Spec: atev1.SandboxConfigSpec{
-		DefaultVersion: "v7",
-		Versions: []atev1.SandboxVersionConfig{
-			{Name: "v7-mirror", Assets: map[string]map[string]atev1.AssetFile{
-				runtime.GOARCH: {"gvisor": {URL: "s3://mirror/gvisor.tar.zstd", SHA256: "v7"}},
-			}},
-			{Name: "v6", Assets: installed},
-			{Name: "v7", Assets: map[string]map[string]atev1.AssetFile{
-				runtime.GOARCH: {"gvisor": {URL: "s3://gvisor-assets/v7/gvisor.tar.zstd", SHA256: "v7"}},
-			}},
-		},
+	disabled := atev1.SandboxVersionStateDisabled
+	v5Assets := gvisorAssets("s3://gvisor-assets/v5/gvisor.tar.zstd", "v5")
+	v6Assets := gvisorAssets("s3://gvisor-assets/v6/gvisor.tar.zstd", "v6")
+	v7Assets := gvisorAssets("s3://gvisor-assets/v7/gvisor.tar.zstd", "v7")
+
+	tests := []struct {
+		name   string
+		config *atev1.SandboxConfig
+		want   map[string]map[string]atev1.AssetFile
+	}{{
+		name: "prefers another enabled version over disabled and skips mirrors",
+		config: &atev1.SandboxConfig{Spec: atev1.SandboxConfigSpec{
+			DefaultVersion: "v7",
+			Versions: []atev1.SandboxVersionConfig{
+				{Name: "v7-mirror", Assets: gvisorAssets("s3://mirror/gvisor.tar.zstd", "v7")},
+				{Name: "v5", State: &disabled, Assets: v5Assets},
+				{Name: "v6", Assets: v6Assets},
+				{Name: "v7", Assets: v7Assets},
+			},
+		}},
+		want: v6Assets,
+	}, {
+		name: "falls back to the latest disabled version when only default is enabled",
+		config: &atev1.SandboxConfig{Spec: atev1.SandboxConfigSpec{
+			DefaultVersion: "v7",
+			Versions: []atev1.SandboxVersionConfig{
+				{Name: "v5", State: &disabled, Assets: v5Assets},
+				{Name: "v6", State: &disabled, Assets: v6Assets},
+				{Name: "v7", Assets: v7Assets},
+			},
+		}},
+		want: v6Assets,
 	}}
 
-	got := secondSandboxVersion(t, config, defaultVersionFromConfig(t, config, "v1"), "v2", atev1.SandboxClassGvisor)
-	if diff := cmp.Diff(installed, got.Assets); diff != "" {
-		t.Fatalf("second version assets (-want +got):\n%s", diff)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := secondSandboxVersion(t, tt.config, defaultVersionFromConfig(t, tt.config, "v1"), "v2", atev1.SandboxClassGvisor)
+			if got.State == nil || *got.State != atev1.SandboxVersionStateEnabled {
+				t.Fatalf("second version state = %v, want %v", got.State, atev1.SandboxVersionStateEnabled)
+			}
+			if diff := cmp.Diff(tt.want, got.Assets); diff != "" {
+				t.Fatalf("second version assets (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 

@@ -26,7 +26,7 @@ the isolate block's fake-atelet tuning), not from the test's workloads:
 
 The sandbox class's SandboxConfig comes from deploy_substrate, which passes
 --sandbox-classes to ate-setup. The WorkerPool is rendered from
-manifests/workloads.yaml.tmpl, the same file workloads/deploy.sh uses.
+manifests/workloads.yaml.tmpl.
 Commands run from the substrate repo root, like the rest of the orchestrator.
 """
 
@@ -95,10 +95,10 @@ def config(test: dict[str, Any]) -> Config:
     except (TypeError, ValueError) as e:
         raise ValueError(f"test {name!r}: workerNodeAffinity must be JSON: {e}") from None
     timeout = test.get("workerWaitTimeout", DEFAULT_WAIT_TIMEOUT_SECS)
-    # A whole number of seconds; YAML may load it as an int or a string.
-    if isinstance(timeout, bool) or not str(timeout).isdecimal():
+    # A positive whole number of seconds; YAML may load it as an int or a string.
+    if isinstance(timeout, bool) or not str(timeout).isdecimal() or int(timeout) <= 0:
         raise ValueError(
-            f"test {name!r}: workerWaitTimeout must be a whole number of seconds, got {timeout!r}"
+            f"test {name!r}: workerWaitTimeout must be a positive whole number of seconds, got {timeout!r}"
         )
     try:
         fake_atelet_env = isolate_tuning_env(test)
@@ -142,7 +142,7 @@ def _resources(name: Any, resources: Any) -> dict[str, dict[str, str]]:
 
 
 def render_pool(cfg: Config) -> str:
-    """The WorkerPool manifest for cfg, as deploy.sh substitutes it."""
+    """The WorkerPool manifest for cfg."""
     # One flow-style line, so an unsized pod leaves only a blank line.
     resources = ""
     if cfg.memory:

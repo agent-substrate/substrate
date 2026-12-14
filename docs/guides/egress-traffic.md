@@ -50,8 +50,14 @@ within about 5 seconds.
 > `kubectl ate get egress-policy <actor-name> -a <atespace> -o yaml`.
 
 The egress gateway caches each actor's policy for `--egress-policy-cache-ttl`
-(10s by default). A policy change applies to new requests and connections at
-the gateway within that time.
+(10s by default), and Envoy caches effect-free `https` policy evaluations per
+actor for `--egress-pep-cache-ttl` (5s by default in `ate-setup`). A policy
+change applies to new connections and cleartext HTTP within the gateway cache
+TTL (10s), and to MITM HTTPS requests within the combined TTL (15s by default).
+Requests allowed locally by Envoy skip `ext_proc`, so they do not appear in
+`atenet-egress`'s OTLP router metrics (`atenet.router.route.duration`,
+`rpc.server.call.duration`) and are counted under `ate_egress.*` on Envoy's
+admin stats endpoint instead.
 
 > [!WARNING]
 > Best practice is to name each actor with a UUID and never reuse an actor's

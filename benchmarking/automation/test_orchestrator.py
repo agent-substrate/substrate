@@ -139,7 +139,7 @@ class EnvFileTest(unittest.TestCase):
 
     def test_missing_var(self):
         self.dev.write_text("export PROJECT_ID=p\n")
-        with self.assertRaisesRegex(RuntimeError, "CLUSTER_NAME"):
+        with self.assertRaisesRegex(RuntimeError, "KO_DOCKER_REPO"):
             orchestrator.apply_env_file(self.dev, str(self.checkout))
 
     def test_exported_bash_function_does_not_pollute_env(self):
@@ -150,6 +150,19 @@ class EnvFileTest(unittest.TestCase):
         self.assertEqual(os.environ["KO_DOCKER_REPO"], "r/x")
         self.assertNotIn(" Y", os.environ)
         self.assertTrue(os.environ["BASH_FUNC_f%%"].endswith("}"))
+
+    def test_selector_and_unset_values_come_from_env_file(self):
+        startup = dict.fromkeys(orchestrator.CLUSTER_SELECTORS, "caller")
+        startup["BENCHMARK_METADATA"] = '{"build": "caller"}'
+        self.dev.write_text("echo sourcing\nKO_DOCKER_REPO=r/x\n"
+                            "KUBECTL_CONTEXT=bench\nunset BENCHMARK_METADATA\n")
+        with mock.patch.object(orchestrator, "_ORIG_ENV", startup):
+            orchestrator.apply_env_file(self.dev, str(self.checkout))
+        self.assertEqual(
+            {k: os.environ[k] for k in startup if k in os.environ},
+            {"KUBECTL_CONTEXT": "bench"},
+        )
+        self.assertEqual(os.environ["KO_DOCKER_REPO"], "r/x")
 
     def test_check_env_files(self):
         dev = {"targetCluster": "dev"}
@@ -199,6 +212,35 @@ class SelectTestsTest(unittest.TestCase):
 
 
 class SubstrateArgsTest(unittest.TestCase):
+    def test_cluster_overrides_belong_in_the_env_file(self):
+        for arg in ("--context=other", "--kubeconfig", "--kind", "--kind-cluster-name"):
+            with self.subTest(arg=arg), self.assertRaisesRegex(ValueError, "target env file"):
+                orchestrator.validate_and_normalize_tests([
+                    {"name": "bench", "targetCluster": "dev", "ateArgs": [arg]},
+                ])
+        for arg in ("--config", "--config=install.yaml"):
+            with self.subTest(arg=arg), self.assertRaisesRegex(ValueError, "not supported"):
+                orchestrator.validate_and_normalize_tests([
+                    {"name": "bench", "targetCluster": "dev", "ateArgs": [arg]},
+                ])
+
+    def test_ate_args_type_validation(self):
+        self.assertEqual(
+            orchestrator.substrate_args({"ateArgs": None}),
+            ["--sandbox-classes=gvisor"],
+        )
+        orchestrator.validate_and_normalize_tests([
+            {
+                "name": "bench", "targetCluster": "dev", "type": "locust",
+                "file": "/app/tests/f.py", "duration": "1m", "users": 1, "ateArgs": None,
+            },
+        ])
+        for bad in ("--cluster-size=size10", [1], ["--cluster-size=size10", True]):
+            with self.subTest(ateArgs=bad), self.assertRaisesRegex(ValueError, "list of strings"):
+                orchestrator.validate_and_normalize_tests([
+                    {"name": "bench", "targetCluster": "dev", "ateArgs": bad},
+                ])
+
     def test_ate_args_only(self):
         self.assertEqual(
             orchestrator.substrate_args({"ateArgs": ["--cluster-size=size10"]}),
@@ -211,7 +253,7 @@ class SubstrateArgsTest(unittest.TestCase):
                 "ateArgs": ["--cluster-size=size10"],
                 "isolate": {"delay": "500ms"},
             }),
-            # The delay tunes fake-atelet through deploy.sh, not the install.
+            # The delay tunes fake-atelet through workers.py, not the install.
             ["--cluster-size=size10", "--fake-data-plane", "--sandbox-classes=gvisor"],
         )
 
@@ -265,8 +307,11 @@ class DeploySubstrateTest(unittest.TestCase):
 
     @mock.patch("orchestrator.run_no_check")
     def test_teardown_substrate(self, run_no_check):
-        orchestrator.teardown_substrate()
-        run_no_check.assert_called_once_with(["go", "run", "./cmd/ate-setup", "delete", "ate-system"])
+        cluster_args = ["--kubeconfig", "/config", "--context", "bench"]
+        orchestrator.teardown_substrate(cluster_args)
+        run_no_check.assert_called_once_with(
+            ["go", "run", "./cmd/ate-setup", "delete", "ate-system", *cluster_args]
+        )
 
 
 class RunnerSizingTest(unittest.TestCase):
@@ -666,6 +711,9 @@ class NighthawkEgressTest(unittest.TestCase):
     @mock.patch("workers.teardown")
     def test_main_deploys_shared_workloads_only_for_types_that_use_them(self, _):
         from testtypes import nighthawk_egress
+        cwd = os.getcwd()
+        os.chdir(Path(__file__).resolve().parents[2])
+        self.addCleanup(os.chdir, cwd)
 
         ingress_entry = {
             "name": "ingress_2cpu",
@@ -712,24 +760,31 @@ class NighthawkEgressTest(unittest.TestCase):
                         build_tag=mock.DEFAULT,
                         check_env_files=mock.DEFAULT,
                         apply_env_file=mock.DEFAULT,
+                        parse_target_cluster_env=mock.DEFAULT,
                         clear_env_file=mock.DEFAULT,
                     ),
-                    # main points KUBECONFIG at a file of its own.
                     mock.patch.dict(os.environ),
-                    mock.patch.dict(orchestrator._ORIG_ENV),
-                    mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
+                    mock.patch("orchestrator.prepare_target_cluster",
+                               return_value={"KUBECONFIG": "/config", "KUBECTL_CONTEXT": "bench"}),
                     mock.patch("orchestrator.sweep_all_workloads", return_value=[]),
                     mock.patch("orchestrator.deploy_substrate"),
                     mock.patch("orchestrator.teardown_substrate"),
                     mock.patch("orchestrator.run_test", return_value=("complete", {})),
-                    mock.patch("workloads.deploy_sh.install") as deploy_workloads,
-                    mock.patch.object(ttype, "build_image", return_value="img"),
-                    mock.patch.object(ttype, "pre_test"),
+                    mock.patch("workers.install") as install_workers,
+                    mock.patch("workloads.glutton.install") as deploy_workloads,
+                    mock.patch("workloads.glutton.uninstall"),
+                    mock.patch.multiple(
+                        ttype,
+                        check_workloads=mock.DEFAULT,
+                        build_image=mock.Mock(return_value="img"),
+                        pre_test=mock.DEFAULT,
+                    ),
                     mock.patch.object(nighthawk_egress, "teardown_workloads") as egress_teardown,
                     self.assertRaises(SystemExit) as exit_,
                 ):
                     orchestrator.main()
                 self.assertEqual(exit_.exception.code, 0)
+                self.assertEqual(install_workers.call_count, want_deploys)
                 self.assertEqual(deploy_workloads.call_count, want_deploys)
                 self.assertEqual(egress_teardown.call_count, want_egress_teardowns)
 
@@ -737,39 +792,34 @@ class NighthawkEgressTest(unittest.TestCase):
     @mock.patch("testtypes.nighthawk_egress.run_no_check")
     @mock.patch("orchestrator.run_no_check")
     def test_teardown_workloads_contract(self, orch_run_no_check, egress_run_no_check, workers_run_no_check):
-        # Locust-only teardown runs shared workloads delete, removes the locust
-        # workers, and never touches nighthawk-egress.
+        worker_delete_cmds = [
+            ["kubectl", "delete", "workerpool", "benchmark-worker",
+             "--namespace=benchmark-workloads", "--ignore-not-found"],
+            ["kubectl", "delete", "namespace", "benchmark-workloads", "--ignore-not-found"],
+        ]
+        # Locust-only teardown removes workers and never touches nighthawk-egress or deploy.sh.
         orchestrator.teardown_test_workloads(["locust"])
-        orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
-        self.assertEqual(
-            [c.args[0] for c in workers_run_no_check.call_args_list],
-            [
-                ["kubectl", "delete", "workerpool", "benchmark-worker",
-                 "--namespace=benchmark-workloads", "--ignore-not-found"],
-                ["kubectl", "delete", "namespace", "benchmark-workloads", "--ignore-not-found"],
-            ],
-        )
+        orch_run_no_check.assert_not_called()
+        self.assertEqual([c.args[0] for c in workers_run_no_check.call_args_list], worker_delete_cmds)
         egress_run_no_check.assert_not_called()
 
-        orch_run_no_check.reset_mock()
         egress_run_no_check.reset_mock()
         workers_run_no_check.reset_mock()
 
-        # nighthawk-ingress-only teardown runs shared workloads delete and never touches nighthawk-egress
-        # or the locust workers.
+        # nighthawk-ingress-only teardown removes workers and never touches nighthawk-egress or deploy.sh.
         orchestrator.teardown_test_workloads(["nighthawk-ingress"])
-        orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
+        orch_run_no_check.assert_not_called()
+        self.assertEqual([c.args[0] for c in workers_run_no_check.call_args_list], worker_delete_cmds)
         egress_run_no_check.assert_not_called()
-        workers_run_no_check.assert_not_called()
 
-        orch_run_no_check.reset_mock()
         egress_run_no_check.reset_mock()
+        workers_run_no_check.reset_mock()
 
         # The sweep over every type skips deploy-traffic-driver.sh --delete when namespace/nighthawk does not exist,
         # so locust / nighthawk-ingress runs do not need kubectl-ate.
         egress_run_no_check.return_value = subprocess.CompletedProcess(args=[], returncode=0, stdout="")
         orchestrator.teardown_test_workloads(orchestrator.TYPES)
-        orch_run_no_check.assert_called_once_with(["benchmarking/workloads/deploy.sh", "--delete"])
+        orch_run_no_check.assert_not_called()
         egress_run_no_check.assert_called_once_with(
             ["kubectl", "get", "namespace", "nighthawk", "-o", "name", "--ignore-not-found"],
             stdout=subprocess.PIPE,
@@ -877,6 +927,264 @@ class JobNameTest(unittest.TestCase):
 
 
 CLUSTER_ENV = {"CLUSTER_NAME": "c", "CLUSTER_LOCATION": "l", "PROJECT_ID": "p"}
+
+
+class TargetClusterCredentialsTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.snapshot = self.root / "target.json"
+        self.view = {
+            "current-context": "bench", "clusters": [{"cluster": {"server": "https://bench.invalid"}}],
+            "users": None,
+        }
+
+    @mock.patch("orchestrator.run")
+    def test_auth_paths_use_the_first_file_defining_the_user(self, run):
+        first, second, third = (self.root / name / "config" for name in ("a", "b", "c"))
+        auth = {"tokenFile": "current/../token", "exec": {"command": "bin/../get-token"}}
+        config = {"users": [{"name": "2026-11-01", "user": auth}]}
+        run.side_effect = [mock.Mock(stdout='["other"]'), mock.Mock(stdout='["2026-11-01"]')]
+        with mock.patch.dict(os.environ, {"KUBECONFIG": os.pathsep.join(map(str, (first, second, third)))}):
+            orchestrator.prepare_kubeconfig_users(config)
+        self.assertEqual([call.args[0][2] for call in run.call_args_list], [str(first), str(second)])
+        self.assertEqual(auth["tokenFile"], str(second.parent / "token"))
+        self.assertEqual(auth["exec"]["command"], str(second.parent / "get-token"))
+
+    @mock.patch("orchestrator.run")
+    def test_existing_credentials_use_private_kubeconfig(self, run):
+        cases = [
+            ({"KUBECONFIG": "/a:/b"}, "bench", []),
+            ({"KUBECTL_CONTEXT": "explicit"}, "explicit", ["--context", "explicit"]),
+            ({"ATE_INSTALL_KIND": "true", "KIND_CLUSTER_NAME": "local"},
+             "kind-local", ["--context", "kind-local"]),
+            ({"ATE_INSTALL_KIND": "1"}, "kind-kind", ["--context", "kind-kind"]),
+        ]
+        for env, context, flags in cases:
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                run.reset_mock()
+                view = {**self.view, "current-context": context}
+                run.return_value.stdout = json.dumps(view)
+                self.snapshot.write_text("previous kubeconfig")
+                target = orchestrator.prepare_target_cluster(self.snapshot, configure_docker=True)
+                config, probe = run.call_args_list
+                self.assertEqual(config.args[0], [
+                    "kubectl", "config", "view", "--minify", "-o", "json",
+                    *flags, "--flatten", "--raw",
+                ])
+                self.assertEqual(target, {"KUBECONFIG": str(self.snapshot), "KUBECTL_CONTEXT": context})
+                self.assertEqual(probe.kwargs["env"], {**env, **target})
+                self.assertEqual(json.loads(self.snapshot.read_text()), view)
+                self.assertEqual(self.snapshot.stat().st_mode & 0o777, 0o600)
+
+    @mock.patch("orchestrator.shutil.which", return_value="/tools/gcloud")
+    @mock.patch("orchestrator.run")
+    def test_gke_uses_private_kubeconfig(self, run, which):
+        def run_in_target(cmd, **kwargs):
+            if cmd[:3] == ["gcloud", "container", "clusters"]:
+                self.assertEqual(os.environ["KUBECONFIG"], str(self.snapshot))
+                self.assertFalse(self.snapshot.exists())
+                self.snapshot.write_text(json.dumps(self.view))
+            return subprocess.CompletedProcess(cmd, 0, stdout=json.dumps(self.view))
+
+        run.side_effect = run_in_target
+        env = {**CLUSTER_ENV, "KO_DOCKER_REPO": "gcr.io/p"}
+        with mock.patch.dict(os.environ, env, clear=True):
+            self.snapshot.write_text("previous target")
+            target = orchestrator.prepare_target_cluster(self.snapshot, configure_docker=True)
+        self.assertEqual([c.args[0] for c in run.call_args_list[:2]], [
+            ["gcloud", "auth", "configure-docker", "gcr.io", "--quiet"],
+            ["gcloud", "container", "clusters", "get-credentials", "c",
+             "--location", "l", "--project", "p"],
+        ])
+        self.assertEqual(target, {"KUBECONFIG": str(self.snapshot), "KUBECTL_CONTEXT": "bench"})
+        self.assertEqual(json.loads(self.snapshot.read_text()), self.view)
+
+    @mock.patch("orchestrator.run")
+    def test_missing_or_mixed_credentials_fail_before_kubectl(self, run):
+        cases = [
+            ({}, "Set KUBECONFIG or KUBECTL_CONTEXT"),
+            ({"PROJECT_ID": "p"}, "CLUSTER_NAME, CLUSTER_LOCATION missing"),
+            ({"ATE_CONFIG": "/install.yaml", "KUBECTL_CONTEXT": "bench"}, "ATE_CONFIG is not supported"),
+            ({"ATE_INSTALL_KIND": "TRUE"}, "ATE_INSTALL_KIND must be true or false"),
+            ({"ATE_INSTALL_KIND": "t"}, "ATE_INSTALL_KIND must be true or false"),
+            ({"ATE_INSTALL_KIND": "false"}, "Set KUBECONFIG or KUBECTL_CONTEXT"),
+            ({**CLUSTER_ENV, "KUBECTL_CONTEXT": "legacy"}, "remove KUBECTL_CONTEXT from the env file"),
+            ({**CLUSTER_ENV, "KUBECONFIG": "/config"}, "remove KUBECONFIG from the env file"),
+            ({**CLUSTER_ENV, "ATE_INSTALL_KIND": "true"}, "remove ATE_INSTALL_KIND from the env file"),
+            (
+                {**CLUSTER_ENV, "KUBECTL_CONTEXT": "legacy", "KUBECONFIG": "/config"},
+                "remove KUBECTL_CONTEXT, KUBECONFIG from the env file",
+            ),
+        ]
+        for env, error in cases:
+            with self.subTest(env=env), mock.patch.dict(os.environ, env, clear=True):
+                with self.assertRaisesRegex(ValueError, error):
+                    orchestrator.prepare_target_cluster(self.snapshot, configure_docker=True)
+        run.assert_not_called()
+
+    @mock.patch("orchestrator.teardown_substrate")
+    @mock.patch("orchestrator.teardown_test_workloads")
+    @mock.patch("orchestrator.run")
+    def test_failed_preflight_skips_cleanup(self, run, workloads, substrate):
+        oidc = {"name": "oidc", "config": {"refresh-token": "fixture"}}
+        cases = [
+            ({"clusters": [{"cluster": {"server": ""}}]}, "no cluster server", 1),
+            ({"users": [{"name": "bench", "user": {"auth-provider": oidc}}]}, "exec credential plugin", 1),
+            ({}, "returned non-zero exit status", 2),
+        ]
+        test = {"name": "sample", "targetCluster": "bench", "type": "locust"}
+        script = self.root / "bench.sh"
+        script.write_text("KO_DOCKER_REPO=r/x\nKUBECTL_CONTEXT=bench\n")
+        args = argparse.Namespace(substrate_dir=str(self.root), env_file=str(script))
+        for fields, message, expected_calls in cases:
+            with self.subTest(message=message), mock.patch.dict(os.environ):
+                run.reset_mock()
+                run.side_effect = [
+                    mock.Mock(stdout=json.dumps({**self.view, **fields})),
+                    subprocess.CalledProcessError(1, ["kubectl", "get"]),
+                ]
+                result, = orchestrator.run_tests([test], args, "tag", 0, self.snapshot, {})
+                self.assertEqual(result[1], "config-error")
+                self.assertIn(message, result[3])
+                self.assertEqual(run.call_count, expected_calls)
+                workloads.assert_not_called()
+                substrate.assert_not_called()
+
+    def test_failed_target_script_logs_diagnostic_and_removes_copy(self):
+        (self.root / "bench.sh").write_text("echo 'fixture diagnostic' >&2\nfalse\n")
+        test = {"name": "sample", "targetCluster": "bench"}
+        args = argparse.Namespace(
+            substrate_dir=str(self.root), env_file=None, target_cluster_dir=str(self.root),
+        )
+        with (
+            mock.patch.dict(os.environ),
+            mock.patch("orchestrator.sys.stderr") as stderr,
+            mock.patch("orchestrator.prepare_target_cluster") as prepare,
+        ):
+            result, = orchestrator.run_tests([test], args, "tag", 0, self.snapshot, {})
+        self.assertEqual(result[1], "config-error")
+        stderr.write.assert_any_call("fixture diagnostic\n")
+        prepare.assert_not_called()
+        self.assertFalse((self.root / orchestrator.ENV_FILE_NAME).exists())
+
+    def test_env_file_override_pins_workloads_and_cleanup(self):
+        env_file = self.root / orchestrator.ENV_FILE_NAME
+        content = "KO_DOCKER_REPO=r/x\nKUBECONFIG=/input\nKUBECTL_CONTEXT=bench\n"
+        env_file.write_text(content)
+        args = argparse.Namespace(
+            substrate_dir=str(self.root), env_file=str(env_file), dest="dest", manifests_dir="m", context=None,
+        )
+        tests = [{"name": c, "targetCluster": c, "type": "locust"} for c in ("dev", "prod")]
+        target = {"KUBECONFIG": str(self.snapshot), "KUBECTL_CONTEXT": "bench"}
+
+        def check_target(*_args, **_kwargs):
+            self.assertEqual({k: os.environ[k] for k in target}, target)
+            self.assertEqual(os.environ["NO_DEV_ENV"], "1")
+            return []
+
+        ttype = mock.Mock()
+        ttype.workloads.side_effect = check_target
+        with (
+            mock.patch.dict(orchestrator.TYPES, {"locust": ttype}, clear=True),
+            mock.patch.dict(os.environ),
+            mock.patch("orchestrator.prepare_target_cluster", return_value=target) as prepare,
+            mock.patch("orchestrator.sweep_all_workloads", return_value=[]),
+            mock.patch("orchestrator.teardown_test_workloads", side_effect=check_target) as cleanup,
+            mock.patch("orchestrator.deploy_substrate", side_effect=check_target) as install,
+            mock.patch("orchestrator.teardown_substrate", side_effect=check_target) as uninstall,
+            mock.patch("orchestrator.run_test", return_value=("complete", {})),
+        ):
+            results = orchestrator.run_tests(tests, args, "tag", 0, self.snapshot, {})
+        self.assertEqual([result[1] for result in results], ["complete", "complete"])
+        prepare.assert_called_once_with(self.snapshot, configure_docker=False)
+        self.assertEqual(ttype.workloads.call_args_list, [mock.call(test) for test in tests])
+        self.assertEqual(cleanup.call_count, 4)
+        flags = ["--kubeconfig", str(self.snapshot), "--context", "bench"]
+        self.assertEqual(install.call_args.args[0][-len(flags):], flags)
+        self.assertEqual(uninstall.call_args_list, [mock.call(flags)] * 4)
+        self.assertEqual(env_file.read_text(), content)
+
+
+    def test_failed_target_switch_invalidates_previous_kubeconfig(self):
+        for context in ("bench", "broken"):
+            (self.root / f"{context}.sh").write_text(f"KO_DOCKER_REPO=r/x\nKUBECTL_CONTEXT={context}\n")
+        args = argparse.Namespace(
+            substrate_dir=str(self.root), env_file=None, target_cluster_dir=str(self.root),
+            dest="dest", manifests_dir="m", context=None,
+        )
+        tests = [
+            {"name": c, "targetCluster": c, "type": "locust"}
+            for c in ("bench", "broken", "bench")
+        ]
+
+        def prepare(path, **_kwargs):
+            context = os.environ["KUBECTL_CONTEXT"]
+            path.write_text(context)
+            if context == "broken":
+                raise ValueError("unreachable target")
+            return {"KUBECONFIG": str(path), "KUBECTL_CONTEXT": context}
+
+        def check_target(*_args):
+            self.assertEqual(self.snapshot.read_text(), "bench")
+            return []
+
+        with (
+            mock.patch.dict(orchestrator.TYPES, {"locust": mock.Mock()}, clear=True),
+            mock.patch.dict(os.environ),
+            mock.patch("orchestrator.prepare_target_cluster", side_effect=prepare) as select,
+            mock.patch("orchestrator.sweep_all_workloads", return_value=[]),
+            mock.patch("orchestrator.teardown_test_workloads", side_effect=check_target) as cleanup,
+            mock.patch("orchestrator.teardown_substrate"),
+            mock.patch("orchestrator.deploy_substrate"),
+            mock.patch("orchestrator.run_test", return_value=("complete", {})),
+        ):
+            results = orchestrator.run_tests(tests, args, "tag", 0, self.snapshot, {})
+        self.assertEqual([result[1] for result in results], ["complete", "config-error", "complete"])
+        self.assertEqual(select.call_count, 3)
+        self.assertEqual(cleanup.call_count, 4)
+
+    def test_reused_env_file_validates_on_each_test(self):
+        env_file = self.root / orchestrator.ENV_FILE_NAME
+        valid = "KO_DOCKER_REPO=r/x\nKUBECTL_CONTEXT=bench\n"
+        args = argparse.Namespace(
+            substrate_dir=str(self.root), env_file=str(env_file), dest="dest", manifests_dir="m", context=None,
+        )
+        tests = [{"name": c, "targetCluster": c, "type": "locust"} for c in ("first", "second")]
+        target = {"KUBECONFIG": str(self.snapshot), "KUBECTL_CONTEXT": "bench"}
+        cases = [
+            ("ATE_CONFIG=second.yaml\n", "ATE_CONFIG is not supported"),
+            ("ATE_INSTALL_KIND=TRUE\n", "ATE_INSTALL_KIND must be true or false"),
+        ]
+        for extra, error in cases:
+            with self.subTest(extra=extra.strip()):
+                env_file.write_text(valid)
+
+                def mutate_after_first(*_args, extra=extra):
+                    env_file.write_text(valid + extra)
+                    return "complete", {}
+
+                ttype = mock.Mock()
+                with (
+                    mock.patch.dict(orchestrator.TYPES, {"locust": ttype}, clear=True),
+                    mock.patch.dict(os.environ),
+                    mock.patch("orchestrator.prepare_target_cluster", return_value=target) as prepare,
+                    mock.patch("orchestrator.sweep_all_workloads", return_value=[]),
+                    mock.patch("orchestrator.teardown_test_workloads", return_value=[]) as cleanup,
+                    mock.patch("orchestrator.deploy_substrate") as install,
+                    mock.patch("orchestrator.teardown_substrate") as uninstall,
+                    mock.patch("orchestrator.run_test", side_effect=mutate_after_first) as run_test,
+                ):
+                    results = orchestrator.run_tests(tests, args, "tag", 0, self.snapshot, {})
+                self.assertEqual([result[1] for result in results], ["complete", "config-error"])
+                self.assertIn(error, results[1][3])
+                prepare.assert_called_once_with(self.snapshot, configure_docker=False)
+                self.assertEqual(cleanup.call_count, 2)
+                self.assertEqual(uninstall.call_count, 2)
+                self.assertEqual(install.call_count, 1)
+                ttype.workloads.assert_called_once_with(tests[0])
+                self.assertEqual(run_test.call_count, 1)
 
 
 class RunMetadataTest(unittest.TestCase):
@@ -1129,18 +1437,24 @@ class TeardownFailureTest(unittest.TestCase):
                 mock.patch("orchestrator.run_no_check"),
                 mock.patch("orchestrator.os.chdir"),
                 mock.patch.multiple("orchestrator", build_tag=mock.DEFAULT, check_env_files=mock.DEFAULT,
-                                    apply_env_file=mock.DEFAULT, clear_env_file=mock.DEFAULT),
+                                    apply_env_file=mock.DEFAULT, clear_env_file=mock.DEFAULT,
+                                    parse_target_cluster_env=mock.DEFAULT),
                 mock.patch.dict(os.environ),
-                mock.patch.dict(orchestrator._ORIG_ENV),
-                mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
+                mock.patch("orchestrator.prepare_target_cluster",
+                           return_value={"KUBECONFIG": "/config", "KUBECTL_CONTEXT": "bench"}),
                 mock.patch("orchestrator.sweep_all_workloads", side_effect=sweeps, return_value=[]),
                 mock.patch("orchestrator.deploy_substrate"),
                 mock.patch("orchestrator.teardown_substrate"),
                 mock.patch("orchestrator.run_test", return_value=("complete", {})) as run_test,
                 mock.patch("orchestrator.write_junit_xml") as junit,
-                mock.patch("workloads.deploy_sh.install"),
-                mock.patch.object(nighthawk_ingress, "build_image", return_value="img"),
-                mock.patch.object(nighthawk_ingress, "pre_test"),
+                mock.patch.multiple(
+                    nighthawk_ingress,
+                    check_workloads=mock.DEFAULT,
+                    workloads=mock.DEFAULT,
+                    uninstall_workloads=mock.DEFAULT,
+                    build_image=mock.Mock(return_value="img"),
+                    pre_test=mock.DEFAULT,
+                ),
                 mock.patch.object(nighthawk_ingress, "teardown_workloads", ingress_teardown),
                 mock.patch.object(nighthawk_egress, "teardown_workloads"),
                 self.assertRaises(SystemExit) as exit_,
@@ -1228,19 +1542,24 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
                 mock.patch("orchestrator.run_no_check"),
                 mock.patch("orchestrator.os.chdir"),
                 mock.patch.multiple("orchestrator", build_tag=mock.DEFAULT, check_env_files=mock.DEFAULT,
-                                    apply_env_file=mock.DEFAULT, clear_env_file=mock.DEFAULT),
+                                    apply_env_file=mock.DEFAULT, clear_env_file=mock.DEFAULT,
+                                    parse_target_cluster_env=mock.DEFAULT),
                 mock.patch.dict(os.environ),
-                mock.patch.dict(orchestrator._ORIG_ENV),
-                mock.patch("orchestrator.gcloud_setup_for_target_cluster"),
+                mock.patch("orchestrator.prepare_target_cluster",
+                           return_value={"KUBECONFIG": "/config", "KUBECTL_CONTEXT": "bench"}),
                 mock.patch("orchestrator.sweep_all_workloads", order.sweep),
                 mock.patch("orchestrator.deploy_substrate"),
                 mock.patch("orchestrator.teardown_test_workloads", order.teardown_test_workloads),
                 mock.patch("orchestrator.teardown_substrate", order.teardown_substrate),
                 mock.patch("orchestrator.run_test", return_value=(run_status, {})),
                 mock.patch("orchestrator.write_junit_xml") as junit,
-                mock.patch("workloads.deploy_sh.install"),
-                mock.patch.object(ttype, "build_image", return_value="img"),
-                mock.patch.object(ttype, "pre_test"),
+                mock.patch.multiple(
+                    ttype,
+                    check_workloads=mock.DEFAULT,
+                    workloads=mock.DEFAULT,
+                    build_image=mock.Mock(return_value="img"),
+                    pre_test=mock.DEFAULT,
+                ),
                 mock.patch.object(ttype, "uninstall_workloads", order.uninstall),
                 self.assertRaises(SystemExit) as exit_,
             ):
@@ -1402,7 +1721,10 @@ class AlertingIntegrationTest(unittest.TestCase):
                     check_env_files=mock.DEFAULT,
                     apply_env_file=mock.DEFAULT,
                     clear_env_file=mock.DEFAULT,
-                    gcloud_setup_for_target_cluster=mock.DEFAULT,
+                    parse_target_cluster_env=mock.DEFAULT,
+                    prepare_target_cluster=mock.Mock(
+                        return_value={"KUBECONFIG": "/config", "KUBECTL_CONTEXT": "bench"}
+                    ),
                     sweep_all_workloads=mock.Mock(return_value=[]),
                     deploy_substrate=mock.DEFAULT,
                 ),
@@ -1671,6 +1993,50 @@ class AlertingIntegrationTest(unittest.TestCase):
                 "Nightly",
             )
         )
+
+class NighthawkIngressWorkloadsTest(unittest.TestCase):
+    ENTRY = {
+        "name": "ingress_2cpu",
+        "type": "nighthawk-ingress",
+        "targetCluster": "dev",
+        "duration": "30m",
+        "workerCount": 50,
+        "nighthawk-ingress": {"envoyCpu": 2},
+    }
+
+    def setUp(self):
+        cwd = os.getcwd()
+        os.chdir(Path(__file__).resolve().parents[2])
+        self.addCleanup(os.chdir, cwd)
+
+    def test_workloads_installs_workers_then_glutton(self):
+        order = []
+        test = {**self.ENTRY, "actorMemory": "512Mi", "actorCPU": "500m", "workerWaitTimeout": "600"}
+        want_cfg = {"actorMemory": "512Mi", "actorCPU": "500m", "workerWaitTimeout": 600}
+        with (
+            mock.patch("workers.install", side_effect=lambda t: order.append(("workers.install", t))),
+            mock.patch("workloads.glutton.install", side_effect=lambda c: order.append(("glutton.install", c))),
+            mock.patch("workloads.glutton.uninstall", side_effect=lambda c: order.append(("glutton.uninstall", c))),
+        ):
+            orchestrator.TYPES["nighthawk-ingress"].workloads(test)
+            orchestrator.TYPES["nighthawk-ingress"].uninstall_workloads(test)
+        self.assertEqual(
+            order,
+            [
+                ("workers.install", test),
+                ("glutton.install", want_cfg),
+                ("glutton.uninstall", want_cfg),
+            ],
+        )
+
+    def test_invalid_sizing_fails_before_workers(self):
+        bad = {**self.ENTRY, "actorMemory": "not-a-size"}
+        with mock.patch("workers.install") as pool, self.assertRaisesRegex(ValueError, "glutton: "):
+            orchestrator.TYPES["nighthawk-ingress"].workloads(bad)
+        pool.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "nighthawk-ingress test 'ingress_2cpu': glutton: "):
+            orchestrator.TYPES["nighthawk-ingress"].check_workloads(bad)
+
 
 if __name__ == "__main__":
     unittest.main()
