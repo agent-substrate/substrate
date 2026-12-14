@@ -47,6 +47,7 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kube"
+	"go.ate.dev/substrate/internal/preview"
 )
 
 // Splicing the provider selection into the real egress manifest replaces the
@@ -554,6 +555,94 @@ func TestRenderCordonSystemInfraComponents(t *testing.T) {
 			for name := range pinned {
 				if !slices.Contains(tc.want, name) {
 					t.Errorf("workload %s is pinned but is not a system infra workload", name)
+				}
+			}
+		})
+	}
+}
+
+// Under --preview=P384Keys every pod certificate a control plane apply
+// requests has a P-384 key, and agentgateway mints P-384 egress MITM leaves.
+func TestRenderP384Keys(t *testing.T) {
+	root := repoRoot(t)
+	for _, tc := range []struct {
+		name string
+		cfg  config.Config
+		path func(e *Env) string
+	}{
+		{
+			name: "base bundle",
+			cfg:  config.Config{Router: config.RouterEnvoy},
+			path: func(e *Env) string { return e.Cfg.Path(SystemOverlay(e.Cfg)) },
+		},
+		{
+			name: "kind agentgateway bundle",
+			cfg:  config.Config{Router: config.RouterAgentgateway, Kind: true},
+			path: func(e *Env) string { return e.Cfg.Path(SystemOverlay(e.Cfg)) },
+		},
+		{
+			name: "atelet with fake data plane",
+			cfg:  config.Config{FakeDataPlane: true},
+			path: func(e *Env) string { return e.ateletManifestPath() },
+		},
+		{
+			name: "postgres file",
+			path: func(e *Env) string { return e.postgresManifestPath() },
+		},
+		{
+			name: "egress file",
+			path: func(e *Env) string { return e.atenetEgressManifestPath() },
+		},
+		{
+			name: "agentgateway egress overlay",
+			cfg:  config.Config{Router: config.RouterAgentgateway},
+			path: func(e *Env) string { return e.Cfg.Path(installDir + "/agentgateway-egress") },
+		},
+		{
+			name: "credential provider file",
+			path: func(e *Env) string { return e.k8sCredentialProviderPath(k8sCredentialProviderManifest) },
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := tc.cfg
+			cfg.Root = root
+			e := &Env{Cfg: &cfg}
+			plain, err := e.render(tc.path(e))
+			if err != nil {
+				t.Fatalf("render: %v", err)
+			}
+			cfg.PreviewGates = []string{string(preview.GateP384Keys)}
+			rendered, err := e.render(tc.path(e))
+			if err != nil {
+				t.Fatalf("render with P384Keys: %v", err)
+			}
+			want := strings.Count(string(plain), "keyType: ECDSAP256")
+			if want == 0 {
+				t.Fatal("manifest requests no ECDSAP256 pod certificates")
+			}
+			if got := strings.Count(string(rendered), "keyType: ECDSAP384"); got != want {
+				t.Errorf("rendered %d ECDSAP384 pod certificates, want %d", got, want)
+			}
+			if strings.Contains(string(rendered), "ECDSAP256") {
+				t.Error("P384Keys left an ECDSAP256 pod certificate")
+			}
+			if strings.Contains(string(rendered), "p384-keys") {
+				t.Error("P384Keys leaked its local-config ConfigMap")
+			}
+			_, deployments := dataPlaneWorkloads(t, rendered)
+			if egress, ok := deployments["atenet-egress"]; ok {
+				var curve string
+				for _, env := range egress.Spec.Template.Spec.Containers[0].Env {
+					if env.Name == "ECC_CURVE" {
+						curve = env.Value
+					}
+				}
+				wantCurve := ""
+				if cfg.Router == config.RouterAgentgateway {
+					wantCurve = "P384"
+				}
+				if curve != wantCurve {
+					t.Errorf("atenet-egress ECC_CURVE = %q, want %q", curve, wantCurve)
 				}
 			}
 		})

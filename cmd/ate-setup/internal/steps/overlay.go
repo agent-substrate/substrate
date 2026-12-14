@@ -36,6 +36,7 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kustomize"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
+	"go.ate.dev/substrate/internal/preview"
 )
 
 const (
@@ -71,6 +72,11 @@ const pprofComponent = installDir + "/components/pprof"
 // control plane apply under --pprof=contention.
 const pprofContentionComponent = installDir + "/components/pprof-contention"
 
+// p384KeysComponent is the kustomize component that switches pod
+// certificates and agentgateway's egress MITM leaves to P-384 keys, layered
+// over every control plane apply under --preview=P384Keys.
+const p384KeysComponent = installDir + "/components/p384-keys"
+
 // components lists the kustomize components every control plane apply is
 // composed with. Each patch targets its workloads by name, and kustomize leaves
 // a stream alone when nothing in it matches, so composing a manifest that
@@ -96,6 +102,9 @@ func (e *Env) components() []string {
 	}
 	if e.Cfg.Pprof == config.PprofContention {
 		components = append(components, e.Cfg.Path(pprofContentionComponent))
+	}
+	if previewGateEnabled(e.Cfg.PreviewGates, preview.GateP384Keys) {
+		components = append(components, e.Cfg.Path(p384KeysComponent))
 	}
 	return components
 }

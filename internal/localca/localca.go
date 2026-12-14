@@ -323,33 +323,6 @@ const (
 	KeyTypeECDSAP384
 )
 
-// IsLegacyKey reports whether pub is an Ed25519 key or an ECDSA key on a curve
-// smaller than P-384. NSA advisory PP-26-4956 flags both and accepts P-384
-// for ECDSA, per CNSA 1.0. NIST IR 8547 deprecates every ECDSA and EdDSA key
-// after 2030, including P-384.
-func IsLegacyKey(pub crypto.PublicKey) bool {
-	switch k := pub.(type) {
-	case ed25519.PublicKey:
-		return true
-	case *ecdsa.PublicKey:
-		return k.Curve.Params().BitSize < 384
-	default:
-		return false
-	}
-}
-
-// KeyName describes pub for logs, such as "ECDSA P-256" or "Ed25519".
-func KeyName(pub crypto.PublicKey) string {
-	switch k := pub.(type) {
-	case ed25519.PublicKey:
-		return "Ed25519"
-	case *ecdsa.PublicKey:
-		return "ECDSA " + k.Curve.Params().Name
-	default:
-		return fmt.Sprintf("%T", pub)
-	}
-}
-
 // GenerateCA creates a self-signed CA with its own freshly generated key.
 func GenerateCA(id string, keyType KeyType, validity time.Duration) (*CA, error) {
 	var rootPrivKey crypto.PrivateKey

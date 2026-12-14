@@ -136,14 +136,6 @@ type KubernetesClaims struct {
 	WarnAfter time.Time
 }
 
-// Byte sizes of a P-256, P-384 and P-521 coordinate or scalar. JWS ECDSA
-// signatures are r || s, each padded to this size (RFC 7518 section 3.4).
-const (
-	p256CoordSize = 32
-	p384CoordSize = 48
-	p521CoordSize = 66
-)
-
 var (
 	permittedSkew            = 5 * time.Minute
 	jwksRefreshInterval      = 5 * time.Minute
@@ -526,11 +518,11 @@ func verifySignature(algorithm string, selectedKey crypto.PublicKey, toBeSignedB
 			return fmt.Errorf("requested key ID is not an ECDSA P256 key")
 		}
 		toBeSignedDigest := hashBytes(crypto.SHA256.New(), toBeSignedBytes)
-		if len(signatureBytes) != 2*p256CoordSize {
+		if len(signatureBytes) != 2*32 {
 			return fmt.Errorf("invalid ecdsa signature")
 		}
-		r := big.NewInt(0).SetBytes(signatureBytes[:p256CoordSize])
-		s := big.NewInt(0).SetBytes(signatureBytes[p256CoordSize:])
+		r := big.NewInt(0).SetBytes(signatureBytes[:32])
+		s := big.NewInt(0).SetBytes(signatureBytes[32:])
 		if !ecdsa.Verify(ecdsaKey, toBeSignedDigest, r, s) {
 			return fmt.Errorf("invalid ecdsa signature")
 		}
@@ -540,11 +532,11 @@ func verifySignature(algorithm string, selectedKey crypto.PublicKey, toBeSignedB
 			return fmt.Errorf("requested key ID is not an ECDSA P384 key")
 		}
 		toBeSignedDigest := hashBytes(crypto.SHA384.New(), toBeSignedBytes)
-		if len(signatureBytes) != 2*p384CoordSize {
+		if len(signatureBytes) != 2*48 {
 			return fmt.Errorf("invalid ecdsa signature")
 		}
-		r := big.NewInt(0).SetBytes(signatureBytes[:p384CoordSize])
-		s := big.NewInt(0).SetBytes(signatureBytes[p384CoordSize:])
+		r := big.NewInt(0).SetBytes(signatureBytes[:48])
+		s := big.NewInt(0).SetBytes(signatureBytes[48:])
 		if !ecdsa.Verify(ecdsaKey, toBeSignedDigest, r, s) {
 			return fmt.Errorf("invalid ecdsa signature")
 		}
@@ -554,11 +546,11 @@ func verifySignature(algorithm string, selectedKey crypto.PublicKey, toBeSignedB
 			return fmt.Errorf("requested key ID is not an ECDSA P521 key")
 		}
 		toBeSignedDigest := hashBytes(crypto.SHA512.New(), toBeSignedBytes)
-		if len(signatureBytes) != 2*p521CoordSize {
+		if len(signatureBytes) != 2*66 {
 			return fmt.Errorf("invalid ecdsa signature")
 		}
-		r := big.NewInt(0).SetBytes(signatureBytes[:p521CoordSize])
-		s := big.NewInt(0).SetBytes(signatureBytes[p521CoordSize:])
+		r := big.NewInt(0).SetBytes(signatureBytes[:66])
+		s := big.NewInt(0).SetBytes(signatureBytes[66:])
 		if !ecdsa.Verify(ecdsaKey, toBeSignedDigest, r, s) {
 			return fmt.Errorf("invalid ecdsa signature")
 		}

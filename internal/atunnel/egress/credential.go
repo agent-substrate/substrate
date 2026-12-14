@@ -67,6 +67,9 @@ type BrokerConfig struct {
 	// credential broker connection. It names atelet's namespace, not this
 	// worker's, so it is configured rather than derived from the downward API.
 	AteletSPIFFEID string
+
+	// P384Key generates a P-384 actor key instead of a P-256 one.
+	P384Key bool
 }
 
 // NewBrokerCertificateSource creates one actor key for this activation. The key
@@ -88,7 +91,11 @@ func NewBrokerCertificateSource(cfg BrokerConfig) (*BrokerCertificateSource, err
 	if err != nil {
 		return nil, fmt.Errorf("egress: %w", err)
 	}
-	privateKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	curve := elliptic.P256()
+	if cfg.P384Key {
+		curve = elliptic.P384()
+	}
+	privateKey, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("egress: generate actor private key: %w", err)
 	}

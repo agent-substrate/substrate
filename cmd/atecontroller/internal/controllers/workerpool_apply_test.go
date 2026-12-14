@@ -1276,6 +1276,36 @@ func TestBuildDeploymentPreview(t *testing.T) {
 	})
 }
 
+func TestBuildDeploymentKeyType(t *testing.T) {
+	for _, tc := range []struct {
+		gates []string
+		want  string
+	}{
+		{gates: nil, want: "ECDSAP256"},
+		{gates: []string{string(preview.GateP384Keys)}, want: "ECDSAP384"},
+	} {
+		t.Run(tc.want, func(t *testing.T) {
+			spec := buildDeploymentApplyConfig(testWorkerPoolApplyConfig(nil), workerOTelSettings{}, WorkerPprofSettings{},
+				installdefaults.SystemNamespace, installdefaults.AteletServiceAccount, installdefaults.RouterServiceAccount, egresspolicy.DNSEgressPolicyEnforceInAtunnel, tc.gates).
+				Spec.Template.Spec
+			var got []string
+			for _, v := range spec.Volumes {
+				if v.Projected == nil {
+					continue
+				}
+				for _, src := range v.Projected.Sources {
+					if src.PodCertificate != nil {
+						got = append(got, *src.PodCertificate.KeyType)
+					}
+				}
+			}
+			if diff := cmp.Diff([]string{tc.want}, got); diff != "" {
+				t.Errorf("pod certificate key types mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // TestWorkerPodTemplateGolden pins the rendered worker pod template, so a change
 // to it shows up in review. A template change rolls WorkerPools on upgrade and
 // rollback; see docs/reference/version-skew-policy.md and the upgrade-note label

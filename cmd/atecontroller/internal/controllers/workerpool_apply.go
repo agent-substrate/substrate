@@ -31,6 +31,7 @@ import (
 	"go.ate.dev/substrate/internal/deviceplugin"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/nodepath"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/workercapacity"
 )
 
@@ -238,7 +239,7 @@ func buildDeploymentApplyConfig(wp *atev1.WorkerPool, otel workerOTelSettings, p
 						corev1ac.VolumeProjection().
 							WithPodCertificate(corev1ac.PodCertificateProjection().
 								WithSignerName("podidentity.podcert.ate.dev/identity").
-								WithKeyType("ECDSAP256").
+								WithKeyType(workerKeyType(previewGates)).
 								WithCredentialBundlePath("credential-bundle.pem")),
 						corev1ac.VolumeProjection().
 							WithClusterTrustBundle(corev1ac.ClusterTrustBundleProjection().
@@ -731,4 +732,12 @@ func nodeSelectorRequirementToApply(req *corev1.NodeSelectorRequirement) *corev1
 		ac.WithValues(req.Values...)
 	}
 	return ac
+}
+
+// workerKeyType is the key type of the worker pod certificate.
+func workerKeyType(previewGates []string) string {
+	if slices.Contains(previewGates, string(preview.GateP384Keys)) {
+		return "ECDSAP384"
+	}
+	return "ECDSAP256"
 }

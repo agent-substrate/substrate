@@ -282,6 +282,7 @@ func do(ctx context.Context) error {
 		return err
 	}
 	actorLogger := actorlog.NewActorLogger(syncedWriter, metadata.OnGCE())
+	tunnelConfig.P384Keys = previewGates.IsEnabled(preview.GateP384Keys)
 	tunnel, err := atunnel.Start(ctx, *tunnelConfig, actornet.ActorHTTPUpstream, mp.Meter(serviceName))
 	if err != nil {
 		return err

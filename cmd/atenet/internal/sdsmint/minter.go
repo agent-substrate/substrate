@@ -50,6 +50,8 @@ type minter struct {
 type minterOptions struct {
 	// TTL is the leaf lifetime.
 	TTL time.Duration
+	// P384Key mints leaves with a P-384 key instead of a P-256 one.
+	P384Key bool
 }
 
 // defaultTTL for leaf cert lifetime.
@@ -60,8 +62,12 @@ func newMinter(pool localca.Pool, opts minterOptions) (*minter, error) {
 	if opts.TTL <= 0 {
 		opts.TTL = defaultTTL
 	}
+	curve := elliptic.P256()
+	if opts.P384Key {
+		curve = elliptic.P384()
+	}
 
-	leafKey, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	leafKey, err := ecdsa.GenerateKey(curve, rand.Reader)
 	if err != nil {
 		return nil, fmt.Errorf("generating leaf key: %w", err)
 	}

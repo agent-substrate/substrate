@@ -109,28 +109,6 @@ func TestGenerateECDSACA(t *testing.T) {
 	}
 }
 
-func TestIsLegacyKey(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		keyType KeyType
-		want    bool
-	}{
-		{"ed25519", KeyTypeED25519, true},
-		{"p256", KeyTypeECDSAP256, true},
-		{"p384", KeyTypeECDSAP384, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ca, err := GenerateCA("test-ca", tc.keyType, time.Hour)
-			if err != nil {
-				t.Fatalf("GenerateCA() error = %v", err)
-			}
-			if got := IsLegacyKey(ca.RootCertificate.PublicKey); got != tc.want {
-				t.Errorf("IsLegacyKey() = %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestTLSMaterialPEM(t *testing.T) {
 	ca, err := GenerateCA("test-ca", KeyTypeED25519, 365*24*time.Hour)
 	if err != nil {

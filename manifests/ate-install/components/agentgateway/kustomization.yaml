@@ -128,9 +128,6 @@ patches:
           env:
           - name: RUST_LOG
             value: debug
-          # Mints dynamicCa leaves on P-384.
-          - name: ECC_CURVE
-            value: P384
           - name: POD_IP
             valueFrom:
               fieldRef:

@@ -44,7 +44,8 @@ type jwk struct {
 
 // JWKS returns the JWK set, as JSON, that publishes keys for signature
 // verification, sorted by key ID. Each key's algorithm must fit its type:
-// ES256 for a P-256 EC key, ES384 for a P-384 EC key, or RS256, RS384, or RS512 for an RSA key.
+// ES256 for a P-256 EC key, ES384 for a P-384 EC key, or RS256, RS384, or
+// RS512 for an RSA key.
 func JWKS(keys []*VerificationKey) ([]byte, error) {
 	if len(keys) == 0 {
 		return nil, errors.New("no keys to publish")
@@ -86,9 +87,9 @@ func toJWK(key *VerificationKey) (jwk, error) {
 		var size int
 		switch k.Curve {
 		case elliptic.P256():
-			j.Curve, size = "P-256", p256CoordSize
+			j.Curve, size = "P-256", 32
 		case elliptic.P384():
-			j.Curve, size = "P-384", p384CoordSize
+			j.Curve, size = "P-384", 48
 		default:
 			return jwk{}, errors.New("unsupported curve")
 		}

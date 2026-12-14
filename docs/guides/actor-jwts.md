@@ -97,7 +97,7 @@ A decoded token, with an example key ID and UID:
 ```json
 {
   "typ": "JWT",
-  "alg": "ES384",
+  "alg": "ES256",
   "kid": "9XGqai5pBy8t4HsHIxcu68X4_e4fOg7MYyKYMHc7WPA"
 }
 ```
@@ -152,7 +152,7 @@ ate-idp-server answers `GET` and `HEAD` on two paths, both as
   "jwks_uri": "https://idp.ate-system.svc/openid/v1/jwks",
   "response_types_supported": ["id_token"],
   "subject_types_supported": ["public"],
-  "id_token_signing_alg_values_supported": ["ES384"],
+  "id_token_signing_alg_values_supported": ["ES256"],
   "claims_supported": ["iss", "sub", "aud", "exp", "nbf", "iat", "jti", "actor.ate.dev", "worker-for-actor.ate.dev", "cnf"]
 }
 ```
@@ -163,9 +163,9 @@ flow.
 
 The key set, at `<issuer>/openid/v1/jwks`, is `{"keys": [...]}` with one
 entry per key in the pool, sorted by `kid`. Each entry has `kty`, `kid`,
-`use` (`sig`), `alg`, and the public key: `crv` (`P-384` or `P-256`), `x`,
-and `y` for an ES384 or ES256 key, or `n` and `e` for an RS256 key. The set includes keys that are
-not signing, so tokens signed by an older key keep verifying during a
+`use` (`sig`), `alg`, and the public key: `crv` (`P-256` or `P-384`), `x`,
+and `y` for an ES256 or ES384 key, or `n` and `e` for an RS256 key. The set
+includes keys that are not signing, so tokens signed by an older key keep verifying during a
 rotation.
 
 Both documents are built from the signing pool on every request.
@@ -193,14 +193,12 @@ walks through it, and through setting up a relying party to trust the issuer.
 The signing keys live in the `actor-id-jwt-pool` Secret. One key signs at a
 time, and the key set publishes all of them.
 
-The installer creates the pool with one ES384 key. Set `actorJWT.algorithm`
-(`ACTOR_JWT_ALGORITHM`) to `ES256`, or to `RS256` for a 4096-bit RSA key, for
-relying parties that don't support ES384; the setting only affects a pool the
-installer creates. ES256 and RS256 are insecure, and ate-api-server logs a
-warning at startup for each ES256 or RS256 key in the pool. Versions before
-1.1 can't read ES384 keys. A key's ID defaults to the base64url SHA-256 of its
-public key's PKIX encoding, without padding. Keys created with an explicit ID
-keep it.
+The installer creates the pool with one ES256 key. Set `actorJWT.algorithm`
+(`ACTOR_JWT_ALGORITHM`) to `ES384`, or to `RS256` for a 4096-bit RSA key, for
+relying parties that don't support ES256; the setting only affects a pool the
+installer creates. Versions before 1.1 can't read ES384 keys. A key's ID
+defaults to the base64url SHA-256 of its public key's PKIX encoding, without
+padding. Keys created with an explicit ID keep it.
 
 Rotate with the `kubectl ate admin` commands, against the pool Secret
 (`--name actor-id-jwt-pool --secret-namespace ate-system`):

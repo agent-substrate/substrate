@@ -208,7 +208,7 @@ spec:
       # or a pod certificate, presented as the TLS client certificate:
       # - podCertificate:
       #     signerName: podidentity.podcert.ate.dev/identity
-      #     keyType: ECDSAP384
+      #     keyType: ECDSAP256
       #     credentialBundlePath: credential-bundle.pem
 ```
 

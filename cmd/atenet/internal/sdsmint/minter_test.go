@@ -16,6 +16,10 @@ package sdsmint
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/x509"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"strings"
@@ -71,6 +75,32 @@ func TestMinterMintsPerCall(t *testing.T) {
 	}
 	if other.Serial == first.Serial {
 		t.Error("different hosts were served the same certificate")
+	}
+}
+
+func TestMinterLeafCurve(t *testing.T) {
+	for _, tt := range []struct {
+		p384Key bool
+		want    elliptic.Curve
+	}{
+		{p384Key: false, want: elliptic.P256()},
+		{p384Key: true, want: elliptic.P384()},
+	} {
+		t.Run(tt.want.Params().Name, func(t *testing.T) {
+			m := testMinter(t, minterOptions{TTL: time.Minute, P384Key: tt.p384Key})
+			cert, err := m.Certificate(t.Context(), "a.example")
+			if err != nil {
+				t.Fatalf("Certificate: %v", err)
+			}
+			block, _ := pem.Decode(cert.CertChainPEM)
+			leaf, err := x509.ParseCertificate(block.Bytes)
+			if err != nil {
+				t.Fatalf("parsing leaf: %v", err)
+			}
+			if got := leaf.PublicKey.(*ecdsa.PublicKey).Curve; got != tt.want {
+				t.Errorf("leaf curve = %s, want %s", got.Params().Name, tt.want.Params().Name)
+			}
+		})
 	}
 }
 

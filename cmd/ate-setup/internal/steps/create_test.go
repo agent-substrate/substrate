@@ -122,9 +122,9 @@ func TestNewCAPoolSecretData(t *testing.T) {
 		keyType localca.KeyType
 		wantAlg x509.PublicKeyAlgorithm
 	}{
-		{"pod certificates", poolKeyID, localca.KeyTypeECDSAP384, x509.ECDSA},
-		{"actor identity", poolKeyID, localca.KeyTypeECDSAP384, x509.ECDSA},
-		{"egress mitm", poolKeyID, localca.KeyTypeECDSAP384, x509.ECDSA},
+		{"pod certificates", poolKeyID, localca.KeyTypeED25519, x509.Ed25519},
+		{"actor identity", poolKeyID, localca.KeyTypeECDSAP256, x509.ECDSA},
+		{"egress mitm", poolKeyID, localca.KeyTypeECDSAP256, x509.ECDSA},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data, err := newCAPoolSecretData(tc.id, tc.keyType)
@@ -176,9 +176,9 @@ func TestNewCAPoolSecretData(t *testing.T) {
 	}
 }
 
-// Every CA pool ate-setup creates uses P-384. External relying parties trust
-// the actor identity root, and many accept ECDSA but not Ed25519.
-func TestCreateCAPoolSecretsUseP384(t *testing.T) {
+// Every CA pool ate-setup creates uses ECDSA P-384. External relying parties
+// trust the actor identity root, and many accept ECDSA but not Ed25519.
+func TestCreateCAPoolSecretsKeyType(t *testing.T) {
 	ctx := t.Context()
 	e := &Env{Cfg: &config.Config{}, Kube: fakeKube(t, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespacePodCert}})}
 	if err := e.CreateActorIDCAPoolSecret(ctx); err != nil {
@@ -197,23 +197,21 @@ func TestCreateCAPoolSecretsUseP384(t *testing.T) {
 		{NamespacePodCert, SecretPodIdentityCA},
 		{NamespacePodCert, SecretPostgresCA},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			secret, err := e.Kube.Typed.CoreV1().Secrets(tc.namespace).Get(ctx, tc.name, metav1.GetOptions{})
-			if err != nil {
-				t.Fatalf("Get(%s/%s) error = %v", tc.namespace, tc.name, err)
-			}
-			pool, err := localca.Unmarshal(secret.Data["pool"])
-			if err != nil {
-				t.Fatalf("Unmarshal() error = %v", err)
-			}
-			pub, ok := pool.CAs[0].RootCertificate.PublicKey.(*ecdsa.PublicKey)
-			if !ok {
-				t.Fatalf("root public key = %T, want *ecdsa.PublicKey", pool.CAs[0].RootCertificate.PublicKey)
-			}
-			if pub.Curve != elliptic.P384() {
-				t.Errorf("root curve = %s, want P-384", pub.Curve.Params().Name)
-			}
-		})
+		secret, err := e.Kube.Typed.CoreV1().Secrets(tc.namespace).Get(ctx, tc.name, metav1.GetOptions{})
+		if err != nil {
+			t.Fatalf("Get(%s/%s) error = %v", tc.namespace, tc.name, err)
+		}
+		pool, err := localca.Unmarshal(secret.Data["pool"])
+		if err != nil {
+			t.Fatalf("Unmarshal() error = %v", err)
+		}
+		pub, ok := pool.CAs[0].RootCertificate.PublicKey.(*ecdsa.PublicKey)
+		if !ok {
+			t.Fatalf("%s: root public key = %T, want *ecdsa.PublicKey", tc.name, pool.CAs[0].RootCertificate.PublicKey)
+		}
+		if pub.Curve != elliptic.P384() {
+			t.Errorf("%s: root curve = %s, want P-384", tc.name, pub.Curve.Params().Name)
+		}
 	}
 }
 

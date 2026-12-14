@@ -82,6 +82,10 @@ const (
 	// worker bindings and routes cache hits around ext_proc.
 	GateIngressCache Gate = "IngressCache"
 
+	// GateP384Keys controls whether Substrate generates P-384 keys instead of
+	// P-256 ones.
+	GateP384Keys Gate = "P384Keys"
+
 	// GatePerTemplateSnapshotLocation controls whether an ActorTemplate may
 	// set snapshotConfig.storage_location. When disabled, the API rejects the
 	// field and snapshots are stored under ate-api-server's
@@ -136,6 +140,14 @@ var realGates = map[Gate]GateInfo{
 			"lowering ingress latency and reducing `ResumeActor` load on `ate-api-server`.",
 		Docs: []DocLink{
 			{Title: "Envoy Substrate Ingress Cache", Path: "../../cmd/dataplane/envoy/dynamic-modules/ingress-cache/README.md"},
+		},
+	},
+	GateP384Keys: {
+		IntroducedIn: "v1.1",
+		Description:  "Uses P-384 keys instead of P-256 ones for the pod certificates of Substrate components (including `atenet-router` and `atenet-egress`) and workers, worker-for-actor certificates, and egress MITM leaves.",
+		Docs: []DocLink{
+			{Title: "Authentication", Path: "../guides/authentication.md"},
+			{Title: "Upgrade runbook", Path: "../guides/upgrade.md#the-p384keys-preview-gate"},
 		},
 	},
 	GatePerTemplateSnapshotLocation: {

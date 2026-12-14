@@ -58,7 +58,7 @@ func TestValidateTTL(t *testing.T) {
 // for: a fallback and a flag default that disagree, so the lifetime depends on
 // which path you came in through.
 func TestDefaultTTLIsTheFlagDefault(t *testing.T) {
-	flag := NewSdsmintCmd().Flags().Lookup("leaf-cert-ttl")
+	flag := NewSdsmintCmd(nil).Flags().Lookup("leaf-cert-ttl")
 	if flag == nil {
 		t.Fatal("no --leaf-cert-ttl flag")
 	}

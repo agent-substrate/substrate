@@ -75,6 +75,9 @@ type Config struct {
 	EgressTrustBundle string
 	// DNSEgressPolicy selects the DNS egress policy enforcement mode.
 	DNSEgressPolicy string
+	// P384Keys is the P384Keys preview gate, which gives actor egress
+	// certificates P-384 keys. It is not a flag.
+	P384Keys bool
 }
 
 // RegisterFlags registers the atunnel flags on fs and returns the Config they
@@ -248,6 +251,7 @@ func (t *Tunnel) PrepareEgress(ctx context.Context, actor resources.ActorAttribu
 		ActorName:            actor.Ref.Name,
 		ActorUID:             actor.UID,
 		AteletSPIFFEID:       t.cfg.BrokerIdentity,
+		P384Key:              t.cfg.P384Keys,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("while configuring actor certificate broker: %w", err)

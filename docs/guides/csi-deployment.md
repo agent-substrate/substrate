@@ -272,7 +272,7 @@ spec:
           sources:
           - podCertificate:
               signerName: servicedns.podcert.ate.dev/identity
-              keyType: ECDSAP384
+              keyType: ECDSAP256
               credentialBundlePath: credential-bundle.pem
       - name: podidentity-ca
         projected:

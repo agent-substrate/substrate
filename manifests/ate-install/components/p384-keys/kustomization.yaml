@@ -1,0 +1,68 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Requests P-384 pod certificate keys and has agentgateway mint P-384 egress
+# MITM leaves. ate-setup layers this over every control plane apply under
+# --preview=P384Keys.
+
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+resources:
+  - key-type.yaml
+
+replacements:
+  - source:
+      kind: ConfigMap
+      name: p384-keys
+      fieldPath: data.keyType
+    targets:
+      - select:
+          kind: Deployment
+          name: ^(ate-api-server|ate-controller|ate-idp-server|atenet-egress|atenet-router|fake-workersync|k8s-credential-provider)$
+        fieldPaths:
+          - spec.template.spec.volumes.*.projected.sources.*.podCertificate.keyType
+      - select:
+          kind: DaemonSet
+          name: atelet
+        fieldPaths:
+          - spec.template.spec.volumes.*.projected.sources.*.podCertificate.keyType
+      - select:
+          kind: StatefulSet
+          name: postgres
+        fieldPaths:
+          - spec.template.spec.volumes.*.projected.sources.*.podCertificate.keyType
+
+patches:
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: atenet-egress
+      namespace: ate-system
+      labelSelector: ate.dev/dataplane in (agentgateway)
+    patch: |-
+      apiVersion: apps/v1
+      kind: Deployment
+      metadata:
+        name: atenet-egress
+        namespace: ate-system
+      spec:
+        template:
+          spec:
+            containers:
+            - name: agentgateway
+              env:
+              - name: ECC_CURVE
+                value: P384
