@@ -24,9 +24,9 @@ still runs one Substrate install: the CRDs, the SandboxConfigs and the
 podcertificate-controller signers are cluster-wide.
 
 Usage:
-  {{ include "substrate.fullname" (list "ate-api-server" .) }}
+  {{ include "substrate-apiserver.fullname" (list "ate-api-server" .) }}
 */}}
-{{- define "substrate.fullname" -}}
+{{- define "substrate-apiserver.fullname" -}}
 {{- $name := index . 0 -}}
 {{- $ctx := index . 1 -}}
 {{- $release := $ctx.Values.substrateReleaseName -}}
@@ -38,15 +38,15 @@ Usage:
 {{- end -}}
 
 {{/* The API signs actor JWTs with the issuer served by the discovery endpoint. */}}
-{{- define "substrate.actorJWTIssuer" -}}
-{{- .Values.ateApi.actorJWTIssuer | default (printf "https://%s.%s.svc" (include "substrate.fullname" (list "idp" .)) .Release.Namespace) -}}
+{{- define "substrate-apiserver.actorJWTIssuer" -}}
+{{- .Values.ateApi.actorJWTIssuer | default (printf "https://%s.%s.svc" (include "substrate-apiserver.fullname" (list "idp" .)) .Release.Namespace) -}}
 {{- end -}}
 
-{{- define "substrate.postgres.readWriteSecretName" -}}
+{{- define "substrate-apiserver.postgres.readWriteSecretName" -}}
 {{- .Values.postgres.readWriteConnectionStringSecretRef.name -}}
 {{- end -}}
 
-{{- define "substrate.postgres.ownerSecretName" -}}
+{{- define "substrate-apiserver.postgres.ownerSecretName" -}}
 {{- .Values.postgres.ownerConnectionStringSecretRef.name -}}
 {{- end -}}
 
@@ -55,9 +55,9 @@ OTLP endpoint a signal exports to: otel.endpoint, or empty when the signal is
 disabled or otel.endpoint is empty.
 
 Usage:
-  {{ include "substrate.otel.signalEndpoint" (list "traces" .) }}
+  {{ include "substrate-apiserver.otel.signalEndpoint" (list "traces" .) }}
 */}}
-{{- define "substrate.otel.signalEndpoint" -}}
+{{- define "substrate-apiserver.otel.signalEndpoint" -}}
 {{- $signal := index . 0 -}}
 {{- $ctx := index . 1 -}}
 {{- $cfg := index $ctx.Values.otel $signal -}}
@@ -73,9 +73,9 @@ OTEL_RESOURCE_ATTRIBUTES refers to them.
 
 Usage:
   env:
-  {{- include "substrate.otel.resourceEnv" . | nindent 8 }}
+  {{- include "substrate-apiserver.otel.resourceEnv" . | nindent 8 }}
 */}}
-{{- define "substrate.otel.resourceEnv" -}}
+{{- define "substrate-apiserver.otel.resourceEnv" -}}
 - name: POD_NAME
   valueFrom:
     fieldRef:
@@ -98,11 +98,11 @@ Empty when nothing under .Values.otel is set, so callers can gate the env
 key on the result.
 
 Usage:
-  {{- with include "substrate.otel.env" . }}
+  {{- with include "substrate-apiserver.otel.env" . }}
   {{- . | trim | nindent 8 }}
   {{- end }}
 */}}
-{{- define "substrate.otel.env" -}}
+{{- define "substrate-apiserver.otel.env" -}}
 {{- $otel := .Values.otel -}}
 {{- if $otel.endpoint }}
 - name: OTEL_EXPORTER_OTLP_ENDPOINT
@@ -110,7 +110,7 @@ Usage:
 {{- end }}
 {{- range $signal := list "traces" "metrics" "logs" }}
 {{- $cfg := index $otel $signal }}
-{{- if not (include "substrate.otel.signalEndpoint" (list $signal $)) }}
+{{- if not (include "substrate-apiserver.otel.signalEndpoint" (list $signal $)) }}
 {{- /* Disabled, or enabled with no endpoint: request no OTLP export, since
        otlp without one retries localhost:4317. Enabled metrics keep the
        scraped endpoint with "prometheus"; otherwise the SDK name "none".
@@ -119,14 +119,14 @@ Usage:
   value: {{ ternary "prometheus" "none" (and $cfg.enabled (eq $signal "metrics")) }}
 {{- end }}
 {{- end }}
-{{- if include "substrate.otel.signalEndpoint" (list "logs" .) }}
+{{- if include "substrate-apiserver.otel.signalEndpoint" (list "logs" .) }}
 {{- /* Only logs need turning on: serverboot defaults actor events to stdout.
        Traces and metrics default to OTLP, so they need no such branch.
        Gated on an endpoint, since otlp without one retries localhost:4317. */}}
 - name: OTEL_LOGS_EXPORTER
   value: otlp
 {{- end }}
-{{- if include "substrate.otel.signalEndpoint" (list "traces" .) }}
+{{- if include "substrate-apiserver.otel.signalEndpoint" (list "traces" .) }}
 - name: OTEL_TRACES_SAMPLER
   value: parentbased_traceidratio
 - name: OTEL_TRACES_SAMPLER_ARG
@@ -138,7 +138,7 @@ Usage:
 Build an image reference for a substrate component binary.
 
 Usage:
-  {{ include "substrate.componentImage" (list "ateapi" .) }}
+  {{ include "substrate-apiserver.componentImage" (list "ateapi" .) }}
 
 Produces  {image.registry}/{name}:{tag}  where tag is resolved as:
   1. image.tag value, if set and not the sentinel "<none>"
@@ -148,7 +148,7 @@ Produces  {image.registry}/{name}:{tag}  where tag is resolved as:
 Use the "<none>" sentinel with a ko:// registry to emit refs without a tag, so
 `ko resolve` supplies the digest at build time.
 */}}
-{{- define "substrate.componentImage" -}}
+{{- define "substrate-apiserver.componentImage" -}}
 {{- $name := index . 0 -}}
 {{- $ctx := index . 1 -}}
 {{/* image.registry is the registry host only, joined onto image.repository,
@@ -177,9 +177,9 @@ it contains "." or ":" (the containerd rule); otherwise the reference is
 docker.io-implied and the mirror is prefixed. The repository path is preserved
 either way, so a mirror copies images under their existing paths.
 
-Usage: {{ include "substrate.thirdPartyImage" (list .Values.objectStorePlugin.image .) }}
+Usage: {{ include "substrate-apiserver.thirdPartyImage" (list .Values.objectStorePlugin.image .) }}
 */}}
-{{- define "substrate.thirdPartyImage" -}}
+{{- define "substrate-apiserver.thirdPartyImage" -}}
 {{- $ref := index . 0 -}}
 {{- $ctx := index . 1 -}}
 {{- $mirror := (($ctx.Values.global).imageRegistry) -}}
@@ -200,7 +200,7 @@ Usage: {{ include "substrate.thirdPartyImage" (list .Values.objectStorePlugin.im
 imagePullSecrets for a pod spec: the chart's own list merged (union) with
 global.imagePullSecrets. Renders nothing when both are empty.
 */}}
-{{- define "substrate.imagePullSecrets" -}}
+{{- define "substrate-apiserver.imagePullSecrets" -}}
 {{- $merged := concat (.Values.imagePullSecrets | default list) (((.Values.global).imagePullSecrets) | default list) | uniq -}}
 {{- if $merged -}}
 imagePullSecrets:
@@ -214,9 +214,9 @@ podLabels, and the component's own labels, which win over podLabels. Neither
 may set app, because the workload selects its pods by it.
 
 Usage:
-  {{- include "substrate.podLabels" (list "ate-api-server" .Values.ateApi.podLabels .) | nindent 8 }}
+  {{- include "substrate-apiserver.podLabels" (list "ate-api-server" .Values.ateApi.podLabels .) | nindent 8 }}
 */}}
-{{- define "substrate.podLabels" -}}
+{{- define "substrate-apiserver.podLabels" -}}
 {{- $app := index . 0 -}}
 {{- $ctx := index . 2 -}}
 {{- $labels := merge (deepCopy (index . 1 | default dict)) (deepCopy ($ctx.Values.podLabels | default dict)) -}}
@@ -231,12 +231,12 @@ The annotations of a pod template: the chart's own, with the chart-wide
 podAnnotations over them. Renders nothing when both are empty.
 
 Usage:
-  {{- with include "substrate.podAnnotations" (list (dict "prometheus.io/scrape" "true") .) }}
+  {{- with include "substrate-apiserver.podAnnotations" (list (dict "prometheus.io/scrape" "true") .) }}
       annotations:
         {{- . | nindent 8 }}
   {{- end }}
 */}}
-{{- define "substrate.podAnnotations" -}}
+{{- define "substrate-apiserver.podAnnotations" -}}
 {{- $ctx := index . 1 -}}
 {{- with mergeOverwrite (deepCopy (index . 0)) (deepCopy ($ctx.Values.podAnnotations | default dict)) -}}
 {{- toYaml . -}}
@@ -250,16 +250,16 @@ labels plus <component>.serviceAccount.labels, and
 chart.
 
 Usage:
-  {{- with include "substrate.serviceAccountMetadata" (list "ateController" (dict "apps" "ate-controller") .) }}
+  {{- with include "substrate-apiserver.serviceAccountMetadata" (list "ateController" (dict "apps" "ate-controller") .) }}
   {{- . | trim | nindent 2 }}
   {{- end }}
 */}}
-{{- define "substrate.gatewaySPIFFEIDs" -}}
+{{- define "substrate-apiserver.gatewaySPIFFEIDs" -}}
 {{- $ids := index . 0 -}}
 {{- $name := index . 1 -}}
 {{- $ctx := index . 2 -}}
 {{- if kindIs "invalid" $ids -}}
-{{- $ids = list (printf "spiffe://cluster.local/ns/%s/sa/%s" $ctx.Release.Namespace (include "substrate.fullname" (list $name $ctx))) -}}
+{{- $ids = list (printf "spiffe://cluster.local/ns/%s/sa/%s" $ctx.Release.Namespace (include "substrate-apiserver.fullname" (list $name $ctx))) -}}
 {{- else if not $ids -}}
 {{- /* One empty value: ate-api-server reads it as no ID. */ -}}
 {{- $ids = list "" -}}
@@ -267,7 +267,7 @@ Usage:
 {{- toJson $ids -}}
 {{- end -}}
 
-{{- define "substrate.serviceAccountMetadata" -}}
+{{- define "substrate-apiserver.serviceAccountMetadata" -}}
 {{- $component := index . 0 -}}
 {{- $chartLabels := index . 1 -}}
 {{- $ctx := index . 2 -}}

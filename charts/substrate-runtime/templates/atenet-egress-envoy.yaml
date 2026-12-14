@@ -14,13 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 
-{{- if and .Values.atenetEgress.enabled (eq (include "substrate.atenetDataPlane" .) "envoy") }}
+{{- if and .Values.atenetEgress.enabled (eq (include "substrate-runtime.atenetDataPlane" .) "envoy") }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-egress" .) }}
   namespace: {{ .Release.Namespace }}
-  {{- with include "substrate.serviceAccountMetadata" (list "atenetEgress" dict .) }}
+  {{- with include "substrate-runtime.serviceAccountMetadata" (list "atenetEgress" dict .) }}
   {{- . | trim | nindent 2 }}
   {{- end }}
 automountServiceAccountToken: false
@@ -28,7 +28,7 @@ automountServiceAccountToken: false
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-egress" .) }}
   namespace: {{ .Release.Namespace }}
 # files/atenet-egress-envoy-config.yaml is generated from
 # manifests/ate-install/atenet-egress.yaml by hack/update/chart-files.sh, which
@@ -53,7 +53,7 @@ data:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-egress" .) }}
   namespace: {{ .Release.Namespace }}
   labels:
     app: atenet-egress
@@ -65,19 +65,19 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "substrate.podLabels" (list "atenet-egress" dict .) | nindent 8 }}
-      {{- with include "substrate.podAnnotations" (list (dict "checksum/envoy-config" (print (.Files.Get "files/atenet-egress-envoy-config.yaml") (toJson .Values.atenetEgress.upstreamCABundle) | sha256sum)) .) }}
+        {{- include "substrate-runtime.podLabels" (list "atenet-egress" dict .) | nindent 8 }}
+      {{- with include "substrate-runtime.podAnnotations" (list (dict "checksum/envoy-config" (print (.Files.Get "files/atenet-egress-envoy-config.yaml") (toJson .Values.atenetEgress.upstreamCABundle) | sha256sum)) .) }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+      serviceAccountName: {{ include "substrate-runtime.fullname" (list "atenet-egress" .) }}
       {{- with .Values.atenetEgress.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       automountServiceAccountToken: false
-      {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
+      {{- with include "substrate-runtime.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       securityContext:
         runAsUser: 65532
         runAsGroup: 65532
@@ -92,7 +92,7 @@ spec:
       # Mints the certificates for HTTPS interception from the egress MITM CA
       # and serves them to Envoy over SDS. A native sidecar, so it starts first.
       - name: sdsmint
-        image: {{ include "substrate.componentImage" (list "atenet" .) }}
+        image: {{ include "substrate-runtime.componentImage" (list "atenet" .) }}
         restartPolicy: Always
         args:
         - "sdsmint"
@@ -119,7 +119,7 @@ spec:
           readOnly: true
       containers:
       - name: envoy
-        image: {{ include "substrate.componentImage" (list "envoy-dataplane" .) }}
+        image: {{ include "substrate-runtime.componentImage" (list "envoy-dataplane" .) }}
         resources:
 {{ toYaml .Values.atenetEgress.resources | indent 10 }}
         securityContext:
@@ -184,7 +184,7 @@ spec:
         - name: client-cert-sds
           mountPath: /var/run/client-cert-sds
       - name: ext-proc
-        image: {{ include "substrate.componentImage" (list "atenet" .) }}
+        image: {{ include "substrate-runtime.componentImage" (list "atenet" .) }}
         resources:
 {{ toYaml .Values.atenetEgress.atenet.resources | indent 10 }}
         args:
@@ -194,7 +194,7 @@ spec:
         - "--namespace={{ .Release.Namespace }}"
         - --port-extproc=50051
         - --extproc-address=127.0.0.1
-        - "--ateapi-address=dns:///{{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443"
+        - "--ateapi-address=dns:///{{ include "substrate-runtime.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443"
         - --ateapi-ca-file=/run/servicedns.podcert.ate.dev/trust-bundle.pem
         - --ateapi-client-cert=/run/podidentity.podcert.ate.dev/credential-bundle.pem
         - --actor-identity-ca-file=/run/actor-id-ca-certs/ca.crt
@@ -203,7 +203,7 @@ spec:
         # Serves the upstream client certificates egress rules select to the
         # client_cert_sds cluster.
         - --client-cert-sds-uds-path=/var/run/client-cert-sds/sds.sock
-        {{- $providers := include "substrate.credentialProviderList" . | fromJsonArray }}
+        {{- $providers := include "substrate-runtime.credentialProviderList" . | fromJsonArray }}
         {{- range $providers }}
         - {{ printf "--credential-provider-name=%s" .name | quote }}
         - {{ printf "--credential-provider-address=%s" .address | quote }}
@@ -222,8 +222,8 @@ spec:
             drop:
             - ALL
         env:
-        {{- include "substrate.otel.resourceEnv" . | nindent 8 }}
-{{- with include "substrate.otel.env" . }}
+        {{- include "substrate-runtime.otel.resourceEnv" . | nindent 8 }}
+{{- with include "substrate-runtime.otel.env" . }}
 {{- . | trim | nindent 8 }}
 {{- end }}
         ports:
@@ -260,7 +260,7 @@ spec:
       volumes:
       - name: config
         configMap:
-          name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+          name: {{ include "substrate-runtime.fullname" (list "atenet-egress" .) }}
       {{- with .Values.atenetEgress.upstreamCABundle }}
       {{- if .configMap }}
       # The pod does not start without the key.
@@ -326,7 +326,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-egress" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   type: ClusterIP

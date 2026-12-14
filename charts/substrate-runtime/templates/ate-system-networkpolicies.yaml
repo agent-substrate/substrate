@@ -37,7 +37,7 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "substrate.fullname" (list "default-deny-ingress" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "default-deny-ingress" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   podSelector: {}
@@ -50,7 +50,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "substrate.fullname" (list "atelet" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   podSelector:
@@ -78,7 +78,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-router" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   podSelector:
@@ -105,7 +105,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-egress" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   podSelector:
@@ -136,7 +136,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-system-observability" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "ate-system-observability" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   podSelector:
@@ -144,7 +144,7 @@ spec:
     - key: app
       operator: NotIn
       values:
-      - {{ include "substrate.fullname" (list "k8s-credential-provider" .) }}
+      - {{ include "substrate-runtime.fullname" (list "k8s-credential-provider" .) }}
   policyTypes:
   - Ingress
   ingress:

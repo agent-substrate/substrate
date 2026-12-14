@@ -14,13 +14,13 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 
-{{- if and .Values.atenetEgress.enabled (eq (include "substrate.atenetDataPlane" .) "agentgateway") }}
+{{- if and .Values.atenetEgress.enabled (eq (include "substrate-runtime.atenetDataPlane" .) "agentgateway") }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-egress" .) }}
   namespace: {{ .Release.Namespace }}
-  {{- with include "substrate.serviceAccountMetadata" (list "atenetEgress" dict .) }}
+  {{- with include "substrate-runtime.serviceAccountMetadata" (list "atenetEgress" dict .) }}
   {{- . | trim | nindent 2 }}
   {{- end }}
 automountServiceAccountToken: false
@@ -28,7 +28,7 @@ automountServiceAccountToken: false
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-egress-agentgateway-substrate-config" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-egress-agentgateway-substrate-config" .) }}
   namespace: {{ .Release.Namespace }}
 # files/atenet-egress-agw-config.yaml holds the data, rendered with tpl.
 data:
@@ -37,7 +37,7 @@ data:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-egress" .) }}
   namespace: {{ .Release.Namespace }}
   labels:
     app: atenet-egress
@@ -49,13 +49,13 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "substrate.podLabels" (list "atenet-egress" dict .) | nindent 8 }}
-      {{- with include "substrate.podAnnotations" (list dict .) }}
+        {{- include "substrate-runtime.podLabels" (list "atenet-egress" dict .) | nindent 8 }}
+      {{- with include "substrate-runtime.podAnnotations" (list dict .) }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+      serviceAccountName: {{ include "substrate-runtime.fullname" (list "atenet-egress" .) }}
       {{- with .Values.atenetEgress.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -66,10 +66,10 @@ spec:
         - name: net.ipv4.ip_unprivileged_port_start
           value: "0"
       terminationGracePeriodSeconds: 60
-      {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
+      {{- with include "substrate-runtime.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       containers:
       - name: agentgateway
-        image: {{ include "substrate.thirdPartyImage" (list .Values.images.agentgateway .) }}
+        image: {{ include "substrate-runtime.thirdPartyImage" (list .Values.images.agentgateway .) }}
         resources:
 {{ toYaml .Values.atenetEgress.resources | indent 10 }}
         args:
@@ -136,7 +136,7 @@ spec:
             path: tls.key
       - name: config
         configMap:
-          name: {{ include "substrate.fullname" (list "atenet-egress-agentgateway-substrate-config" .) }}
+          name: {{ include "substrate-runtime.fullname" (list "atenet-egress-agentgateway-substrate-config" .) }}
       {{- with .Values.atenetEgress.upstreamCABundle }}
       {{- if .configMap }}
       # The pod does not start without the key.
@@ -190,7 +190,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-egress" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-egress" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   type: ClusterIP

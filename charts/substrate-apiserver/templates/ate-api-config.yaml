@@ -20,7 +20,7 @@ limitations under the License.
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-api-config" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-api-config" .) }}
   namespace: {{ .Release.Namespace }}
 data:
   apiconfig.textproto: |

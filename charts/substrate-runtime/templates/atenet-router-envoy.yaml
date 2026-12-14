@@ -14,20 +14,20 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 
-{{- if and .Values.atenetRouter.enabled (eq (include "substrate.atenetDataPlane" .) "envoy") }}
+{{- if and .Values.atenetRouter.enabled (eq (include "substrate-runtime.atenetDataPlane" .) "envoy") }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-router" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router" .) }}
   namespace: {{ .Release.Namespace }}
-  {{- with include "substrate.serviceAccountMetadata" (list "atenetRouter" (dict "app" "atenet-router") .) }}
+  {{- with include "substrate-runtime.serviceAccountMetadata" (list "atenetRouter" (dict "app" "atenet-router") .) }}
   {{- . | trim | nindent 2 }}
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-router-endpointslices" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router-endpointslices" .) }}
   namespace: {{ .Release.Namespace }}
 rules:
 - apiGroups:
@@ -42,21 +42,21 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-router-endpointslices" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router-endpointslices" .) }}
   namespace: {{ .Release.Namespace }}
 subjects:
 - kind: ServiceAccount
-  name: {{ include "substrate.fullname" (list "atenet-router" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router" .) }}
   namespace: {{ .Release.Namespace }}
 roleRef:
   kind: Role
-  name: {{ include "substrate.fullname" (list "atenet-router-endpointslices" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router-endpointslices" .) }}
   apiGroup: rbac.authorization.k8s.io
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-router-envoy-config" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router-envoy-config" .) }}
   namespace: {{ .Release.Namespace }}
 # files/atenet-router-envoy-config.yaml is generated from
 # manifests/ate-install/atenet-router.yaml by hack/update/chart-files.sh.
@@ -66,7 +66,7 @@ data:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-router" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router" .) }}
   namespace: {{ .Release.Namespace }}
   labels:
     app: atenet-router
@@ -78,8 +78,8 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "substrate.podLabels" (list "atenet-router" dict .) | nindent 8 }}
-      {{- with include "substrate.podAnnotations" (list (dict
+        {{- include "substrate-runtime.podLabels" (list "atenet-router" dict .) | nindent 8 }}
+      {{- with include "substrate-runtime.podAnnotations" (list (dict
         "prometheus.io/scrape" "true"
         "prometheus.io/port" "9090"
         "checksum/envoy-config" (.Files.Get "files/atenet-router-envoy-config.yaml" | sha256sum)) .) }}
@@ -87,7 +87,7 @@ spec:
         {{- . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "substrate.fullname" (list "atenet-router" .) }}
+      serviceAccountName: {{ include "substrate-runtime.fullname" (list "atenet-router" .) }}
       {{- with .Values.atenetRouter.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -95,14 +95,14 @@ spec:
       # Only the atenet-router container calls the Kubernetes API, so only it
       # mounts the token (kube-api-access below).
       automountServiceAccountToken: false
-      {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
+      {{- with include "substrate-runtime.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       # Covers --drain-delay (13s), the Envoy drain window (~15s), the derived
       # --drain-timeout (~20s at defaults), and slack for the forced stop and
       # the telemetry flush.
       terminationGracePeriodSeconds: 60
       containers:
       - name: atenet-router
-        image: {{ include "substrate.componentImage" (list "atenet" .) }}
+        image: {{ include "substrate-runtime.componentImage" (list "atenet" .) }}
         resources:
 {{ toYaml .Values.atenetRouter.atenet.resources | indent 10 }}
         args:
@@ -121,12 +121,12 @@ spec:
         {{- with .Values.atenetRouter.ingressAllowedSPIFFEIDs }}
         - {{ printf "--ingress-allowed-spiffe-ids=%s" (join "," .) | quote }}
         {{- end }}
-        - "--ateapi-address=k8s:///{{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443"
+        - "--ateapi-address=k8s:///{{ include "substrate-runtime.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443"
         - "--ateapi-ca-file=/run/servicedns-ca/trust-bundle.pem"
         - "--ateapi-client-cert=/run/podidentity.podcert.ate.dev/credential-bundle.pem"
         # Envoy reports spans to the traces endpoint. Empty disables Envoy-side
         # tracing and leaves the router's own spans to the OTEL_* settings.
-        - {{ printf "--otlp-collector-address=%s" (include "substrate.otel.signalEndpoint" (list "traces" .)) | quote }}
+        - {{ printf "--otlp-collector-address=%s" (include "substrate-runtime.otel.signalEndpoint" (list "traces" .)) | quote }}
         - "--drain-delay=13s"
         - {{ printf "--parked-request-budget=%s" .Values.atenetRouter.requestParking.budget | quote }}
         securityContext:
@@ -136,8 +136,8 @@ spec:
             drop:
             - ALL
         env:
-        {{- include "substrate.otel.resourceEnv" . | nindent 8 }}
-{{- with include "substrate.otel.env" . }}
+        {{- include "substrate-runtime.otel.resourceEnv" . | nindent 8 }}
+{{- with include "substrate-runtime.otel.env" . }}
 {{- . | trim | nindent 8 }}
 {{- end }}
         ports:
@@ -173,7 +173,7 @@ spec:
         - name: "drain-signal"
           mountPath: "/var/run/atenet"
       - name: envoy
-        image: {{ include "substrate.componentImage" (list "envoy-dataplane" .) }}
+        image: {{ include "substrate-runtime.componentImage" (list "envoy-dataplane" .) }}
         resources:
 {{ toYaml .Values.atenetRouter.resources | indent 10 }}
         command:
@@ -233,7 +233,7 @@ spec:
                   fieldPath: metadata.namespace
       - name: envoy-config
         configMap:
-          name: {{ include "substrate.fullname" (list "atenet-router-envoy-config" .) }}
+          name: {{ include "substrate-runtime.fullname" (list "atenet-router-envoy-config" .) }}
       - name: "drain-signal"
         emptyDir: {}
       - name: "servicedns"
@@ -269,7 +269,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-router" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   type: ClusterIP

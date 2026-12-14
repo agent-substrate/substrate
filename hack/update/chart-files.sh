@@ -41,7 +41,7 @@ for file in "${GENERATED}"/ate.dev_*.yaml; do
 done
 
 sed \
-  -e 's|^  name: ate-controller$|  name: {{ include "substrate.fullname" (list "ate-controller" .) }}|' \
+  -e 's|^  name: ate-controller$|  name: {{ include "substrate-runtime.fullname" (list "ate-controller" .) }}|' \
   -e 's|^  namespace: ate-system$|  namespace: {{ .Release.Namespace }}|' \
   "${GENERATED}/role.yaml" > charts/substrate-runtime/templates/role.yaml
 

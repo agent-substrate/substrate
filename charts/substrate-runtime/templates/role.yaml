@@ -16,7 +16,7 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-controller" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "ate-controller" .) }}
 rules:
 - apiGroups:
   - ""
@@ -130,7 +130,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-controller" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "ate-controller" .) }}
   namespace: {{ .Release.Namespace }}
 rules:
 - apiGroups:

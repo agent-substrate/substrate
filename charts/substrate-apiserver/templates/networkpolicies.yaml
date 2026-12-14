@@ -29,7 +29,7 @@
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-api-server" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   podSelector:
@@ -72,7 +72,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "substrate.fullname" (list "postgres" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "postgres" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   podSelector:
@@ -96,7 +96,7 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-idp-server" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-idp-server" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   podSelector:

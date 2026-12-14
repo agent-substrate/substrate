@@ -14,20 +14,20 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 
-{{- if and .Values.atenetRouter.enabled (eq (include "substrate.atenetDataPlane" .) "agentgateway") }}
+{{- if and .Values.atenetRouter.enabled (eq (include "substrate-runtime.atenetDataPlane" .) "agentgateway") }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-router" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router" .) }}
   namespace: {{ .Release.Namespace }}
-  {{- with include "substrate.serviceAccountMetadata" (list "atenetRouter" (dict "app" "atenet-router") .) }}
+  {{- with include "substrate-runtime.serviceAccountMetadata" (list "atenetRouter" (dict "app" "atenet-router") .) }}
   {{- . | trim | nindent 2 }}
   {{- end }}
 ---
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-router-agentgateway-config" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router-agentgateway-config" .) }}
   namespace: {{ .Release.Namespace }}
 # files/atenet-router-agw-config.yaml holds the data, rendered with tpl.
 data:
@@ -36,7 +36,7 @@ data:
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-router" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router" .) }}
   namespace: {{ .Release.Namespace }}
   labels:
     app: atenet-router
@@ -48,30 +48,30 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "substrate.podLabels" (list "atenet-router" dict .) | nindent 8 }}
-      {{- with include "substrate.podAnnotations" (list (dict "prometheus.io/scrape" "true" "prometheus.io/port" "15020") .) }}
+        {{- include "substrate-runtime.podLabels" (list "atenet-router" dict .) | nindent 8 }}
+      {{- with include "substrate-runtime.podAnnotations" (list (dict "prometheus.io/scrape" "true" "prometheus.io/port" "15020") .) }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "substrate.fullname" (list "atenet-router" .) }}
+      serviceAccountName: {{ include "substrate-runtime.fullname" (list "atenet-router" .) }}
       {{- with .Values.atenetRouter.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       # Nothing in this pod calls the Kubernetes API.
       automountServiceAccountToken: false
-      {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
+      {{- with include "substrate-runtime.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       containers:
       - name: agentgateway
-        image: {{ include "substrate.thirdPartyImage" (list .Values.images.agentgateway .) }}
+        image: {{ include "substrate-runtime.thirdPartyImage" (list .Values.images.agentgateway .) }}
         resources:
 {{ toYaml .Values.atenetRouter.resources | indent 10 }}
         args:
         - "-f"
         - "/etc/agentgateway/config.yaml"
-{{- $traces := include "substrate.otel.signalEndpoint" (list "traces" .) }}
-{{- $logs := include "substrate.otel.signalEndpoint" (list "logs" .) }}
+{{- $traces := include "substrate-runtime.otel.signalEndpoint" (list "traces" .) }}
+{{- $logs := include "substrate-runtime.otel.signalEndpoint" (list "logs" .) }}
 {{- if or $traces $logs }}
         env:
 {{- if $traces }}
@@ -115,7 +115,7 @@ spec:
       volumes:
       - name: agentgateway-config
         configMap:
-          name: {{ include "substrate.fullname" (list "atenet-router-agentgateway-config" .) }}
+          name: {{ include "substrate-runtime.fullname" (list "atenet-router-agentgateway-config" .) }}
       - name: "servicedns"
         projected:
           sources:
@@ -153,7 +153,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "substrate.fullname" (list "atenet-router" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atenet-router" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   type: ClusterIP
