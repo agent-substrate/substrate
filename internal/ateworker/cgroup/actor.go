@@ -35,6 +35,10 @@ const (
 	cpuPeriodUS = 100000
 	// cpuMinQuotaUS is the smallest quota the kernel accepts.
 	cpuMinQuotaUS = 1000
+	// cpuDefaultWeight is the cgroup v2 default cpu.weight when unset.
+	cpuDefaultWeight = 100
+	// cpuMaxWeight is the largest cgroup v2 cpu.weight the kernel accepts.
+	cpuMaxWeight = 10000
 )
 
 // ActorLeaf is a cgroup of its own for one actor's host processes, so actors on
@@ -44,18 +48,19 @@ type ActorLeaf struct {
 }
 
 // OpenActorLeaf creates the actor's leaf under the delegated scope, caps it at
-// milliCPU and sets memory.high to memoryHigh bytes when those are set. Close it
-// once its processes are started.
+// milliCPU, sets cpu.weight to cpuWeight (or the kernel default 100 when <= 0),
+// and sets memory.high to memoryHigh bytes when those are set. Close it once
+// its processes are started.
 //
 // A leftover leaf is removed and created again rather than reused: it may have
 // been killed, and some kernels kill every process later cloned into a cgroup
 // once cgroup.kill was written. A leftover that still has processes is an
 // error.
-func OpenActorLeaf(actorUID string, milliCPU, memoryHigh int64) (*ActorLeaf, error) {
-	return openActorLeaf(Root, actorUID, milliCPU, memoryHigh)
+func OpenActorLeaf(actorUID string, milliCPU, cpuWeight, memoryHigh int64) (*ActorLeaf, error) {
+	return openActorLeaf(Root, actorUID, milliCPU, cpuWeight, memoryHigh)
 }
 
-func openActorLeaf(root, actorUID string, milliCPU, memoryHigh int64) (*ActorLeaf, error) {
+func openActorLeaf(root, actorUID string, milliCPU, cpuWeight, memoryHigh int64) (*ActorLeaf, error) {
 	path, err := actorLeafPath(root, actorUID)
 	if err != nil {
 		return nil, err
@@ -70,7 +75,7 @@ func openActorLeaf(root, actorUID string, milliCPU, memoryHigh int64) (*ActorLea
 	if err != nil {
 		return nil, fmt.Errorf("while creating cgroup %q: %w", path, err)
 	}
-	if err := limitLeaf(path, milliCPU, memoryHigh); err != nil {
+	if err := limitLeaf(path, milliCPU, cpuWeight, memoryHigh); err != nil {
 		return nil, err
 	}
 	dir, err := os.Open(path)
@@ -80,12 +85,16 @@ func openActorLeaf(root, actorUID string, milliCPU, memoryHigh int64) (*ActorLea
 	return &ActorLeaf{dir: dir}, nil
 }
 
-// limitLeaf caps the leaf at path at milliCPU and sets memory.high to
-// memoryHigh bytes, or to max when they are not set.
-func limitLeaf(path string, milliCPU, memoryHigh int64) error {
-	// A node that did not delegate the cpu controller has no cpu.max to write.
+// limitLeaf caps the leaf at path at milliCPU, sets cpu.weight to cpuWeight
+// (or the kernel default 100 when <= 0), and sets memory.high to memoryHigh
+// bytes, or to max when they are not set.
+func limitLeaf(path string, milliCPU, cpuWeight, memoryHigh int64) error {
+	// A node that did not delegate the cpu controller has no cpu.max or cpu.weight to write.
 	if err := writeExisting(filepath.Join(path, "cpu.max"), cpuMax(milliCPU)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("while limiting cgroup %q: %w", path, err)
+	}
+	if err := writeExisting(filepath.Join(path, "cpu.weight"), cpuWeightValue(cpuWeight)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("while setting cgroup %q cpu weight: %w", path, err)
 	}
 	high := "max"
 	if memoryHigh > 0 {
@@ -114,6 +123,15 @@ func cpuMax(milliCPU int64) string {
 		return fmt.Sprintf("max %d", cpuPeriodUS)
 	}
 	return fmt.Sprintf("%d %d", max(milliCPU*cpuPeriodUS/1000, cpuMinQuotaUS), cpuPeriodUS)
+}
+
+// cpuWeightValue renders a cgroup v2 cpu.weight value, falling back to the
+// kernel default (100) when weight is unset.
+func cpuWeightValue(weight int64) string {
+	if weight <= 0 {
+		return strconv.Itoa(cpuDefaultWeight)
+	}
+	return strconv.FormatInt(min(weight, cpuMaxWeight), 10)
 }
 
 // SysProcAttr starts a process directly inside the leaf.

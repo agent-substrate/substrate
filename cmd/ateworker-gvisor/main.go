@@ -727,7 +727,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		return nil, err
 	}
 	// Publish attribution before boot so stats can include startup usage.
-	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
+	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.BookedMemoryBytes(req.GetResources()))
 	if err != nil {
 		return nil, err
 	}
@@ -735,7 +735,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		path:           req.GetRunscPath(),
 		actorUID:       req.GetActorUid(),
 		actorDirs:      req.GetActorDirs(),
-		size:           sizing.FromLimits(req.GetResources().GetLimits()),
+		size:           sizing.FromResources(req.GetResources()),
 		durableVolumes: durableVolumeNames(req.GetSpec()),
 		containers:     req.GetSpec().GetContainers(),
 		flags:          s.flags,
@@ -1170,7 +1170,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	if err != nil {
 		return nil, err
 	}
-	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
+	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.BookedMemoryBytes(req.GetResources()))
 	timing.netSetup = lap(&tLast)
 	if err != nil {
 		return nil, err
@@ -1179,7 +1179,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 		path:           req.GetRunscPath(),
 		actorUID:       req.GetActorUid(),
 		actorDirs:      req.GetActorDirs(),
-		size:           sizing.FromLimits(req.GetResources().GetLimits()),
+		size:           sizing.FromResources(req.GetResources()),
 		durableVolumes: durableVolumeNames(req.GetSpec()),
 		containers:     req.GetSpec().GetContainers(),
 		flags:          s.flags,

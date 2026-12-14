@@ -619,15 +619,20 @@ func TestEvictPreservedRestoreDir(t *testing.T) {
 
 func TestIsolateCheckpointCacheLimitsTheCache(t *testing.T) {
 	f := newCkptFixture(t, "101")
-	// cgroupfs provides memory.high itself
+	mustWrite(t, filepath.Join(f.leaf, "cpu.weight"), "20\n")
+	// cgroupfs provides memory.high and cpu.weight itself
 	dir := checkpointCgroupDir(f.root, testActorUID)
 	mustMkdir(t, dir)
 	mustWrite(t, filepath.Join(dir, "memory.high"), "max\n")
+	mustWrite(t, filepath.Join(dir, "cpu.weight"), "100\n")
 	if _, err := isolateCheckpointCache(f.root, f.actorDirs, testActorUID, 64<<20); err != nil {
 		t.Fatalf("isolateCheckpointCache: %v", err)
 	}
 	if got := mustRead(t, filepath.Join(dir, "memory.high")); got != "67108864" {
 		t.Errorf("checkpoint memory.high = %q, want 67108864", got)
+	}
+	if got := mustRead(t, filepath.Join(dir, "cpu.weight")); got != "20" {
+		t.Errorf("checkpoint cpu.weight = %q, want 20", got)
 	}
 	// a leftover cgroup reused without a limit drops the old one
 	if _, err := isolateCheckpointCache(f.root, f.actorDirs, testActorUID, 0); err != nil {

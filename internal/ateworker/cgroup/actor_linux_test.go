@@ -35,7 +35,7 @@ func TestActorLeafStartsProcessesInside(t *testing.T) {
 	root := ownCgroup(t)
 	self := "/" + strings.TrimPrefix(root, Root)
 
-	leaf, err := openActorLeaf(root, "cgroup-test", 500, 0)
+	leaf, err := openActorLeaf(root, "cgroup-test", 500, 20, 0)
 	if err != nil {
 		t.Skipf("cannot create a cgroup here: %v", err)
 	}
@@ -63,7 +63,7 @@ func TestActorLeafStartsProcessesInside(t *testing.T) {
 func TestKillActorLeaf(t *testing.T) {
 	roottest.Require(t, "creates cgroups")
 	root := ownCgroup(t)
-	leaf, err := openActorLeaf(root, "cgroup-kill-test", 0, 0)
+	leaf, err := openActorLeaf(root, "cgroup-kill-test", 0, 0, 0)
 	if err != nil {
 		t.Skipf("cannot create a cgroup here: %v", err)
 	}
@@ -128,7 +128,7 @@ func TestOpenActorLeafReplacesALeftover(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// A leaf per subtest, so one left busy cannot skip the next.
 			name := "cgroup-leftover-" + tc.name
-			leaf, err := openActorLeaf(root, name, 0, 0)
+			leaf, err := openActorLeaf(root, name, 0, 0, 0)
 			if err != nil {
 				t.Skipf("cannot create a cgroup here: %v", err)
 			}
@@ -139,7 +139,7 @@ func TestOpenActorLeafReplacesALeftover(t *testing.T) {
 				_ = removeActorLeaf(root, name)
 			})
 
-			leaf, err = openActorLeaf(root, name, 0, 0)
+			leaf, err = openActorLeaf(root, name, 0, 0, 0)
 			if tc.wantErr {
 				if err == nil {
 					_ = leaf.Close()
