@@ -133,24 +133,25 @@ func TestLimitLeafGrowth(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "memory.high"), []byte("max\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	release, err := limitLeafGrowth(root, "uid-a", 24, 0, 0)
+	release, err := limitLeafGrowth(root, "uid-a", 24, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "1024" {
 		t.Errorf("memory.high = %q, want %q", got, "1024")
 	}
-	if _, err := limitLeafGrowth(root, "uid-a", 24, 4096, 0); err != nil {
+	if _, err := limitLeafGrowth(root, "uid-a", 3096, 0); err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "4096" {
-		t.Errorf("memory.high with a ceiling = %q, want %q", got, "4096")
+		t.Errorf("memory.high without maxHigh = %q, want %q", got, "4096")
 	}
-	if _, err := limitLeafGrowth(root, "uid-a", 24, 4096, 100); err != nil {
+	// maxHigh caps memory.high at pod memory.max.
+	if _, err := limitLeafGrowth(root, "uid-a", 3096, 2048); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "4196" {
-		t.Errorf("memory.high with a borrow = %q, want %q", got, "4196")
+	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "2048" {
+		t.Errorf("memory.high capped by maxHigh = %q, want %q", got, "2048")
 	}
 	release()
 	if got, _ := os.ReadFile(filepath.Join(dir, "memory.high")); string(got) != "max" {
@@ -175,7 +176,7 @@ func TestLimitLeafGrowthRestoresMemoryHigh(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	release, err := limitLeafGrowth(root, "uid-a", 24, 4096, 0)
+	release, err := limitLeafGrowth(root, "uid-a", 3096, 4096)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +192,7 @@ func TestLimitLeafGrowthWithoutTheMemoryController(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "uid-a"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := limitLeafGrowth(root, "uid-a", 24, 0, 0); err == nil {
+	if _, err := limitLeafGrowth(root, "uid-a", 24, 0); err == nil {
 		t.Error("limitLeafGrowth succeeded without memory.current")
 	}
 }

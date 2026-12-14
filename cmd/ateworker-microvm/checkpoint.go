@@ -423,16 +423,29 @@ func (s *AteWorkerService) writeSnapshot(ctx context.Context, client *ch.Client,
 		limit := ra.memory.Pause()
 		releases = append(releases, func() { ra.memory.Resume(limit) })
 	}
-	var borrowed int64
+	var (
+		borrowed int64
+		budget   int64
+		podLimit int64
+	)
 	// the write caches about as much as the guest has populated, which is
 	// at most the leaf's usage. When the pod can lend all of that, the leaf
 	// goes unlimited: memory.high also shrinks the cgroup's dirty page
-	// limit, which throttles the write to the disk long before the cap
+	// limit, which throttles the write to the disk long before the cap.
+	// Otherwise CacheBudget caps the growth by actual free pod memory so
+	// bursting peers under overcommit cannot push memory.high above the pod
+	// limit.
 	current, err := cgroup.ActorLeafMemory(actorUID)
 	if err == nil {
-		borrowed = s.borrow.Take(current)
+		var booked int64
+		if ra != nil {
+			booked = ra.memoryBytes
+		}
+		var doneWrite func()
+		budget, borrowed, podLimit, doneWrite = s.borrow.CacheBudget(current, booked, snapshotWriteHeadroom)
+		defer doneWrite()
 	}
-	if err == nil && borrowed >= current && s.throttleMemory {
+	if err == nil && budget == 0 && s.throttleMemory {
 		release, err := cgroup.LiftActorLeafMemory(actorUID)
 		if err != nil {
 			slog.WarnContext(ctx, "Snapshotting under the actor's memory limit", slog.String("id", actorUID), slog.Any("err", err))
@@ -440,12 +453,11 @@ func (s *AteWorkerService) writeSnapshot(ctx context.Context, client *ch.Client,
 			releases = append(releases, release)
 		}
 	}
-	if err != nil || borrowed < current {
-		var ceiling int64
-		if ra != nil {
-			ceiling = ra.memoryBytes
+	if err != nil || budget > 0 {
+		if err != nil {
+			budget = snapshotWriteHeadroom
 		}
-		release, err := cgroup.LimitActorLeafGrowth(actorUID, snapshotWriteHeadroom, ceiling, borrowed)
+		release, err := cgroup.LimitActorLeafGrowth(actorUID, budget, podLimit)
 		if err != nil {
 			slog.WarnContext(ctx, "Snapshotting without a page cache limit", slog.String("id", actorUID), slog.Any("err", err))
 		} else {
