@@ -63,12 +63,10 @@
 #                  plane (isolate) ignores it.
 #   workerWaitTimeout
 #                  Optional (default 300). Whole seconds to wait after the
-#                  WorkerPool deploy for the worker pods to become ready,
-#                  whether workloads/deploy.sh or workers.py deploys it.
-#                  Raise it for large workerCount fleets whose image pulls
-#                  or scheduling outrun the default. For
-#                  /app/tests/sweperf.py it is also the wait for each
-#                  golden snapshot.
+#                  WorkerPool deploy for the worker pods to become ready and
+#                  for each ActorTemplate golden snapshot to complete. Raise
+#                  it for large workerCount fleets whose image pulls or
+#                  scheduling outrun the default.
 #   workloads      Optional. Config for the workloads the test's stub
 #                  installs; the stub defines its shape. For
 #                  /app/tests/sweperf.py: {tasks: [<task name or glob>]}
@@ -91,8 +89,8 @@
 #                  the pool with workerCount fake Workers on them, each
 #                  reporting the capacity a real worker would.
 #                  ate-api-server and Postgres can then be driven past what
-#                  real nodes restore. The keys tune fake-atelet, through
-#                  workloads/deploy.sh --fake-atelet-env: delay (default 0s),
+#                  real nodes restore. The keys tune fake-atelet through the
+#                  fake-atelet-tuning ConfigMap (written by workers.py): delay (default 0s),
 #                  delayRun, delayRestore, delayCheckpoint,
 #                  delayPromoteSnapshot, and delayTerminate, which
 #                  override delay for one call, and mintActorCertificate
@@ -220,7 +218,7 @@
 #
 # Runs the Nighthawk adaptive egress-gateway capacity benchmark. `duration` is
 # the job-wait budget only; the test knobs live in a `nighthawk-egress:` block.
-# Deploys its own gVisor rig (`USES_SHARED_WORKLOADS = False`), so `sandboxClass`
+# Deploys its own gVisor rig instead of the shared worker pool, so `sandboxClass`
 # must be `gvisor` and shared-workload fields (`workerCount`, `actorMemory`,
 # `actorCPU`, `workerMemory`, `workerResources`, `workerNodeAffinity`,
 # `workerWaitTimeout`, `isolate`) are rejected.
