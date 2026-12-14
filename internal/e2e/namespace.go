@@ -28,6 +28,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/wait"
+	"k8s.io/client-go/kubernetes"
 )
 
 // NamespaceLabel marks the namespaces the suites create, so leftovers from a
@@ -63,9 +65,14 @@ type Namespace struct {
 }
 
 // CreateNamespace creates a new namespace with a randomized name using the K8s
-// API. The namespace is deleted when the test finishes, unless it failed — see
-// the cleanup registered below.
+// API and waits until it is Active with a default ServiceAccount. The namespace
+// is deleted when the test finishes, unless it failed.
 func CreateNamespace(t *testing.T) *Namespace {
+	t.Helper()
+	return createNamespace(t, GetClients().K8s)
+}
+
+func createNamespace(t *testing.T, k8s kubernetes.Interface) *Namespace {
 	t.Helper()
 
 	// Check that we didn't dupe a name in namespacesToCleanup
@@ -88,8 +95,6 @@ func CreateNamespace(t *testing.T) *Namespace {
 
 	t.Logf("Creating namespace: %s", nsName)
 
-	clients := GetClients()
-
 	ns := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:   nsName,
@@ -97,7 +102,7 @@ func CreateNamespace(t *testing.T) *Namespace {
 		},
 	}
 
-	_, err := clients.K8s.CoreV1().Namespaces().Create(t.Context(), ns, metav1.CreateOptions{})
+	_, err := k8s.CoreV1().Namespaces().Create(t.Context(), ns, metav1.CreateOptions{})
 	if err != nil {
 		t.Fatalf("Failed to create namespace %s: %v", nsName, err)
 	}
@@ -115,27 +120,50 @@ func CreateNamespace(t *testing.T) *Namespace {
 		if t.Failed() {
 			return
 		}
-		deleteNamespace(nsName)
+		deleteNamespace(k8s, nsName)
 	})
 
-	// Wait for namespace to be active
-	const timeout = 60 * time.Second
-	ctx, cancel := context.WithTimeout(t.Context(), timeout)
-	defer cancel()
-	for {
-		ns, err := clients.K8s.CoreV1().Namespaces().Get(ctx, nsName, metav1.GetOptions{})
-		if err == nil && ns.Status.Phase == corev1.NamespaceActive {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			t.Fatalf("Timed out waiting for namespace %q to be active after %v: %v", nsName, timeout, err)
-		case <-time.After(200 * time.Millisecond):
-			// Keep polling.
-		}
+	if err := waitForNamespaceReady(t.Context(), k8s, nsName); err != nil {
+		t.Fatalf("Namespace %q did not become ready: %v", nsName, err)
 	}
 
 	return &Namespace{Name: nsName}
+}
+
+const (
+	namespaceReadyPollInterval = 200 * time.Millisecond
+	namespaceReadyTimeout      = 60 * time.Second
+)
+
+// waitForNamespaceReady polls until nsName is Active and its default
+// ServiceAccount exists. Kubernetes creates the default ServiceAccount
+// asynchronously after the Namespace becomes Active, so pod creation immediately
+// after CreateNamespace can otherwise fail admission.
+func waitForNamespaceReady(ctx context.Context, k8s kubernetes.Interface, nsName string) error {
+	var lastErr error
+	err := wait.PollUntilContextTimeout(ctx, namespaceReadyPollInterval, namespaceReadyTimeout, true, func(ctx context.Context) (bool, error) {
+		ns, err := k8s.CoreV1().Namespaces().Get(ctx, nsName, metav1.GetOptions{})
+		if err == nil && ns.Status.Phase != corev1.NamespaceActive {
+			err = fmt.Errorf("namespace phase is %q", ns.Status.Phase)
+		}
+		if err == nil {
+			_, err = k8s.CoreV1().ServiceAccounts(nsName).Get(ctx, "default", metav1.GetOptions{})
+		}
+		if err != nil {
+			if ctx.Err() == nil {
+				lastErr = err
+			}
+			return false, nil
+		}
+		return true, nil
+	})
+	if err != nil {
+		if lastErr != nil {
+			return fmt.Errorf("%w (last error: %v)", err, lastErr)
+		}
+		return err
+	}
+	return nil
 }
 
 // deleteNamespace requests deletion of a namespace and unregisters it, so the
@@ -145,7 +173,7 @@ func CreateNamespace(t *testing.T) *Namespace {
 // the node back to the tests that are still running, and the worker pods drain
 // alongside them perfectly well; blocking here would serialize the parallel
 // subtests behind each other's teardown for no benefit.
-func deleteNamespace(name string) {
+func deleteNamespace(k8s kubernetes.Interface, name string) {
 	namespacesMu.Lock()
 	namespacesToCleanup = slices.DeleteFunc(namespacesToCleanup, func(n string) bool { return n == name })
 	namespacesMu.Unlock()
@@ -157,7 +185,7 @@ func deleteNamespace(name string) {
 	// NotFound means it is already gone, which is the outcome we wanted. Any other
 	// failure is worth reporting but not worth failing the test over: the namespace
 	// is labeled, so hack/cleanup-e2e.sh will still find it later.
-	err := GetClients().K8s.CoreV1().Namespaces().Delete(ctx, name, metav1.DeleteOptions{})
+	err := k8s.CoreV1().Namespaces().Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		fmt.Fprintf(os.Stderr, "Failed to delete namespace %s: %v\n", name, err)
 	}
