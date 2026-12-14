@@ -30,7 +30,7 @@ import controlplane
 import orchestrator
 import workers
 from testtypes import locust
-from workloads import deploy_sh, sweperf
+from workloads import ate_env, glutton, sweperf
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -217,16 +217,20 @@ class WorkloadsTest(unittest.TestCase):
         def record(name):
             return lambda *args: self.order.append(name)
 
-        with mock.patch.object(deploy_sh, "install", side_effect=record("deploy_sh.install")) as deploy, \
-             mock.patch.object(deploy_sh, "uninstall", side_effect=record("deploy_sh.uninstall")) as undeploy, \
+        with mock.patch.object(glutton, "install", side_effect=record("glutton.install")) as glut, \
+             mock.patch.object(glutton, "uninstall", side_effect=record("glutton.uninstall")) as unglut, \
+             mock.patch.object(ate_env, "install", side_effect=record("ate_env.install")) as env_in, \
+             mock.patch.object(ate_env, "uninstall", side_effect=record("ate_env.uninstall")) as env_out, \
              mock.patch.object(sweperf, "install", side_effect=record("sweperf.install")) as swe, \
              mock.patch.object(sweperf, "uninstall", side_effect=record("sweperf.uninstall")) as unswe, \
              mock.patch.object(workers, "install", side_effect=record("workers.install")) as pool, \
              mock.patch.object(workers, "teardown", side_effect=record("workers.teardown")) as unpool:
             hook(test)
         got = {
-            "deploy_sh.install": [c.args[0] for c in deploy.call_args_list],
-            "deploy_sh.uninstall": [c.args[0] for c in undeploy.call_args_list],
+            "glutton.install": [c.args[0] for c in glut.call_args_list],
+            "glutton.uninstall": [c.args[0] for c in unglut.call_args_list],
+            "ate_env.install": [c.args[0] for c in env_in.call_args_list],
+            "ate_env.uninstall": [c.args[0] for c in env_out.call_args_list],
             "sweperf.install": [c.args[0] for c in swe.call_args_list],
             "sweperf.uninstall": [c.args[0] for c in unswe.call_args_list],
             "workers.install": [c.args[0] for c in pool.call_args_list],
@@ -244,10 +248,53 @@ class WorkloadsTest(unittest.TestCase):
             if test["type"] != "locust":
                 continue
             with self.subTest(test=test["name"]):
-                # deploy.sh sets up and removes the WorkerPool itself.
-                self.assertEqual(self.installed(test), {"deploy_sh.install": [test]})
-                self.assertEqual(self.calls(locust.uninstall_workloads, test), {"deploy_sh.uninstall": [test]})
+                installed = self.installed(test)
+                self.assertEqual(installed["workers.install"], [test])
+                self.assertEqual(self.order[0], "workers.install")
+                self.assertEqual(len(installed["glutton.install"]), 1)
+                self.assertEqual(
+                    self.calls(locust.uninstall_workloads, test),
+                    {"glutton.uninstall": installed["glutton.install"]},
+                )
         self.assertNotIn(locust.NO_USERS_ENV, os.environ)
+
+    def test_glutton_stubs_install_workers_then_glutton(self):
+        for stub in ("glutton.py", "spawn.py", "agentsession.py", "resumepaused.py"):
+            with self.subTest(stub=stub):
+                test = entry(file=f"/app/tests/{stub}", actorMemory="1536Mi", actorCPU="250m", workerWaitTimeout="600")
+                want_cfg = {"actorMemory": "1536Mi", "actorCPU": "250m", "workerWaitTimeout": 600}
+                self.assertEqual(self.installed(test), {"workers.install": [test], "glutton.install": [want_cfg]})
+                self.assertEqual(self.order, ["workers.install", "glutton.install"])
+                self.assertEqual(self.calls(locust.uninstall_workloads, test), {"glutton.uninstall": [want_cfg]})
+
+    def test_durdir_stub_selects_template_from_flag(self):
+        for flags, want in (
+            ([], "glutton-durdir-data"),
+            (["--durdir-template", "glutton-durdir-full"], "glutton-durdir-full"),
+            (["--durdir-template=glutton-storage"], "glutton-storage"),
+            (["--durdir-template", "glutton-durdir-full", "--durdir-template=glutton-durdir-data"], "glutton-durdir-data"),
+        ):
+            with self.subTest(flags=flags):
+                test = entry(file="/app/tests/durdir.py", flags=flags)
+                self.assertEqual(
+                    self.installed(test),
+                    {"workers.install": [test], "glutton.install": [{"templates": [want]}]},
+                )
+
+    def test_durdir_stub_invalid_flag(self):
+        for flags, want in (
+            (["--durdir-template"], "--durdir-template needs a value"),
+            (["--durdir-template", "no-such-template"], "unknown template 'no-such-template'"),
+        ):
+            with self.subTest(flags=flags), self.assertRaisesRegex(ValueError, want):
+                locust.check_workloads(entry(file="/app/tests/durdir.py", flags=flags))
+
+    def test_ate_env_stub_installs_workers_then_ate_env(self):
+        test = entry(file="/app/tests/ate_env.py", actorMemory="512Mi", actorCPU=2)
+        want_cfg = {"actorMemory": "512Mi", "actorCPU": 2}
+        self.assertEqual(self.installed(test), {"workers.install": [test], "ate_env.install": [want_cfg]})
+        self.assertEqual(self.order, ["workers.install", "ate_env.install"])
+        self.assertEqual(self.calls(locust.uninstall_workloads, test), {"ate_env.uninstall": [want_cfg]})
 
     def test_sweperf_installs_workers_then_the_selected_tasks(self):
         test = entry(file="/app/tests/sweperf.py", workloads={"tasks": ["astropy-7336"]}, workerWaitTimeout="900")

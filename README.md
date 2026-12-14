@@ -86,6 +86,8 @@ Agent Substrate has reached 1.0. We are committed to compatibility and stability
 
 Currently we aim to support the [latest stable release](https://kubernetes.io/releases/) of Kubernetes, and the previous minor release.
 
+See [Cluster requirements](docs/guides/operator-install.md#cluster-requirements) for the minimum version and the Kubernetes APIs Agent Substrate needs.
+
 ## Community
 
 For announcements, technical discussions, and community support, please join

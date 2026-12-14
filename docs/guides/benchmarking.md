@@ -831,8 +831,8 @@ changes, before the WorkerPool is applied.
 
 Nothing answers behind the router, so the mode suits only a user class that
 sends the actors no requests, such as `resumepaused.py`, which resumes and
-pauses actors. In `tests.yaml`, an `isolate` block selects the mode, and its
-keys become `deploy.sh --fake-atelet-env` entries: `delay` sets
+pauses actors. In `tests.yaml`, an `isolate` block selects the mode, and `workers.py`
+writes its keys to the `fake-atelet-tuning` ConfigMap: `delay` sets
 `FAKE_ATELET_DELAY`, and so on.
 
 ### Viewing Traces
