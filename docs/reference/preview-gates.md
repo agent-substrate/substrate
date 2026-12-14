@@ -46,10 +46,10 @@ Adds IPv6 to actor networks on workers whose Pods have an IPv6 address (required
 
 ### `AsyncTrash`
 
-Retires actor directories and superseded local snapshots into per-mount `.trash` directories for background removal instead of deleting them synchronously. When disabled, `atelet` does not sweep existing `.trash` directories at startup.
+Retires actor directories and superseded local snapshots into per-mount `.trash` directories for background removal instead of deleting them synchronously. Even when disabled, `atelet` sweeps leftover `.trash` entries in the background at startup for rollback safety.
 
 - Enable: `--preview=AsyncTrash` on the server (no client opt-in required).
-- Version: introduced in v1.1 (off by default).
+- Version: introduced in v1.2 (off by default).
 - Docs: [Observability](../guides/observability.md)
 
 ### `EgressClientCertificates`

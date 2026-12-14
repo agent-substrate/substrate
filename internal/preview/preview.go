@@ -71,8 +71,9 @@ const (
 
 	// GateAsyncTrash controls whether atelet retires actor directories and
 	// superseded local snapshots into per-mount .trash directories for
-	// background removal instead of deleting them synchronously. When disabled,
-	// atelet does not sweep existing .trash directories at startup.
+	// background removal instead of deleting them synchronously. Even when
+	// disabled, atelet sweeps leftover .trash entries in the background at
+	// startup so rollbacks from a release with AsyncTrash enabled reclaim disk.
 	GateAsyncTrash Gate = "AsyncTrash"
 
 	// GateEgressClientCertificates controls HTTPS egress client authentication.
@@ -111,9 +112,9 @@ var realGates = map[Gate]GateInfo{
 		},
 	},
 	GateAsyncTrash: {
-		IntroducedIn: "v1.1",
+		IntroducedIn: "v1.2",
 		Description: "Retires actor directories and superseded local snapshots into per-mount `.trash` directories for background removal instead of deleting them synchronously. " +
-			"When disabled, `atelet` does not sweep existing `.trash` directories at startup.",
+			"Even when disabled, `atelet` sweeps leftover `.trash` entries in the background at startup for rollback safety.",
 		Docs: []DocLink{
 			{Title: "Observability", Path: "../guides/observability.md"},
 		},

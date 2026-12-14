@@ -420,9 +420,14 @@ func main() {
 	// once the gRPC server has drained, so background snapshot work keeps
 	// running while in-flight RPCs finish.
 	trackerCtx, stopTracker := context.WithCancel(ctx)
-	var trashReaper *trash.Reaper
+	// Always run the reaper's background startup sweep so rolling back to a
+	// release with GateAsyncTrash off still drains leftover .trash entries
+	// without blocking startup or RPCs. On a wedged filesystem, a stuck entry
+	// ties up only its background worker and shutdown remains bounded by waitCtx.
+	trashReaper := trash.New(trackerCtx)
+	var asyncTrash *trash.Reaper
 	if previewGates.IsEnabled(preview.GateAsyncTrash) {
-		trashReaper = trash.New(trackerCtx)
+		asyncTrash = trashReaper
 	}
 	store := &trackerStore{}
 	snapshots := snapshottracker.New(trackerCtx, store, clock.RealClock{},
@@ -437,7 +442,7 @@ func main() {
 		snapshottracker.WithReporter(&trackerReporter{workers: workerService}),
 		snapshottracker.WithReportWorkers(*snapshotReportWorkers),
 		snapshottracker.WithReportGiveUpAfter(*snapshotReportGiveUpAfter),
-		snapshottracker.WithTrashReaper(trashReaper))
+		snapshottracker.WithTrashReaper(asyncTrash))
 	// The runtimes this node's workers advertise, read by Run and Restore.
 	// Loaded from disk before anything serves, so a runtime a worker
 	// registered before a restart resolves at once; the worker sandbox
@@ -461,7 +466,7 @@ func main() {
 		volPlugins,
 		systemInfoVolumes,
 		snapshots,
-		trashReaper,
+		asyncTrash,
 		workerService,
 		bootID,
 	)
