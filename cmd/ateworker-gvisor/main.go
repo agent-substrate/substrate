@@ -111,6 +111,7 @@ var (
 	readinessListenAddress = pflag.String("readiness-listen-address", "0.0.0.0:8080", "Address for the HTTP /readyz and /healthz probes")
 	maxActors              = pflag.Int("max-actors", 1000, "How many actors this worker will host at once")
 	usageSampleInterval    = pflag.Duration("usage-sample-interval", time.Minute, "How often the ateworker samples the resource usage of its actors. Each sample writes an ate.actor.usage_sampled record per actor, and GetActiveWorkloadStats serves the latest.")
+	actorLogText           = pflag.Bool("actor-log-text", false, "Log each line of actor output as text in the message field, without merging the fields of a JSON object line into the record. Defaults to ATE_ACTOR_LOG_TEXT.")
 
 	showVersion  = pflag.Bool("version", false, "Print version and exit.")
 	logLevelFlag = pflag.String("log-level", "info", "Minimum log level: debug, info, warn, or error.")
@@ -167,6 +168,11 @@ func do(ctx context.Context) error {
 	}
 	if err := pprofCfg.Validate(); err != nil {
 		return fmt.Errorf("invalid pprof configuration: %w", err)
+	}
+	if err := serverboot.ApplyEnvFlags(pflag.CommandLine, []serverboot.EnvFlag{
+		{Flag: "actor-log-text", Env: "ATE_ACTOR_LOG_TEXT"},
+	}); err != nil {
+		return err
 	}
 
 	slog.InfoContext(ctx, "ateworker booting", slog.String("version", version.Version))
@@ -281,7 +287,7 @@ func do(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	actorLogger := actorlog.NewActorLogger(syncedWriter, metadata.OnGCE())
+	actorLogger := actorlog.NewActorLogger(syncedWriter, metadata.OnGCE(), actorlog.WithTextOnly(*actorLogText))
 	tunnel, err := atunnel.Start(ctx, *tunnelConfig, actornet.ActorHTTPUpstream, mp.Meter(serviceName))
 	if err != nil {
 		return err

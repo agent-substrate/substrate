@@ -155,6 +155,39 @@ func TestWrapContainerLogs_JSONInput(t *testing.T) {
 	assertLabels(t, labelGroup(t, al, m), identityLabels())
 }
 
+func TestWrapContainerLogs_TextOnly(t *testing.T) {
+	line := `{"level":30,"msg":"App log","time":1715821417000,"` + actorNameLabel + `":"forged",` +
+		`"` + logIostreamKey + `":"forged","labels":{"app":"my-app"}}`
+
+	var buf bytes.Buffer
+	al := NewActorLogger(&buf, false, WithTextOnly(true))
+	al.WrapContainerLogs(strings.NewReader(line+"\n"), testAttribution, testContainer, ateattr.LogIostreamStderr)
+
+	m := decodeLine(t, &buf)
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	if want := []string{"labels", logIostreamKey, "message", "time"}; !slices.Equal(keys, want) {
+		t.Errorf("got keys %v, want %v", keys, want)
+	}
+	if m["message"] != line {
+		t.Errorf("got message = %v, want the line verbatim", m["message"])
+	}
+	if _, ok := m["time"].(string); !ok {
+		t.Errorf("got time = %v, want the forwarder's RFC 3339 string", m["time"])
+	}
+	if m[logIostreamKey] != ateattr.LogIostreamStderr {
+		t.Errorf("got %s = %v, want stderr", logIostreamKey, m[logIostreamKey])
+	}
+	labels := labelGroup(t, al, m)
+	if len(labels) != len(identityLabels()) {
+		t.Errorf("got labels %v, want only the identity labels", labels)
+	}
+	assertLabels(t, labels, identityLabels())
+}
+
 // TestWrapContainerLogs_ActorTraceContextPassthrough covers the only way an actor
 // log line can join a trace: the actor emitting the spec fields itself. worker
 // cannot supply them, because one forwarder covers a whole stream.
