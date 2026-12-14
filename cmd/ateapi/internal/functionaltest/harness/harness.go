@@ -71,7 +71,8 @@ type Harness struct {
 	Volumes *Volumes
 
 	// preview makes the harness's Control clients opt in to preview features.
-	preview bool
+	preview            bool
+	serverPreviewGates []string
 
 	t        *testing.T
 	ctx      context.Context
@@ -90,11 +91,19 @@ type Harness struct {
 type Option func(*Harness)
 
 // WithPreviewClient makes the harness's Control clients, and so its fixtures,
-// opt in to preview features, as kubectl ate --preview does. Every preview
-// gate is on in ate-api, so a test needs it to use a preview feature, such as
-// a template with an external volume.
+// opt in to preview features, as kubectl ate --preview does.
 func WithPreviewClient() Option {
 	return func(h *Harness) { h.preview = true }
+}
+
+// WithPreviewServer enables only the given preview gates on the harness server.
+// With no gates, it disables all of them. Without this option, all gates are on.
+func WithPreviewServer(gates ...preview.Gate) Option {
+	values := make([]string, len(gates))
+	for i, gate := range gates {
+		values[i] = string(gate)
+	}
+	return func(h *Harness) { h.serverPreviewGates = values }
 }
 
 // New starts an empty ate-api for t, built as ate-api's main builds it, with
@@ -107,6 +116,8 @@ func New(t *testing.T, opts ...Option) *Harness {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	h := &Harness{
+		// TODO(#3963): Default to no gates after existing tests select the gates they need.
+		serverPreviewGates:    []string{preview.All},
 		ObjectStore:           newObjectStore(),
 		Volumes:               newVolumes("volumes.harness.ate.dev", "harness-volumes"),
 		t:                     t,
@@ -184,14 +195,8 @@ func New(t *testing.T, opts ...Option) *Harness {
 		ActorIDCAs:                &localca.ConcretePool{CAs: []*localca.CA{actorCA}, ActiveForSigning: "1"},
 		TemplateResyncInterval:    templateResync,
 		TemplateReconcilerWorkers: controlapi.DefaultTemplateReconcilerWorkers,
-		// Every gate is on, and a test uses a preview feature only through a
-		// harness WithPreviewClient, whose clients opt in.
-		//
-		// TODO: Start ate-api with no gates, as ate-api-server does, and let
-		// each test enable the ones it needs when it creates the harness, such
-		// as New(t, WithPreviewServer(preview.GateExternalVolumes)).
-		PreviewGates: preview.NewForTest(t, preview.All),
-		Meter:        noop.NewMeterProvider().Meter("ateapi"),
+		PreviewGates:              preview.NewForTest(t, h.serverPreviewGates...),
+		Meter:                     noop.NewMeterProvider().Meter("ateapi"),
 	})
 	if err != nil {
 		t.Fatalf("building ate-api: %v", err)

@@ -56,7 +56,7 @@ func createExternalVolumeClass(t *testing.T, h *harness.Harness, name string) *a
 // List, and Delete continue to work so existing resources are not stranded.
 func TestCreateExternalVolumeClass(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 
 	in := newExternalVolumeClass("nfs")
 	setOutputOnlyMetadata(in.Metadata)
@@ -112,6 +112,20 @@ func TestCreateExternalVolumeClass(t *testing.T) {
 		ExternalVolumeClass: &ateapi.ObjectRef{Name: "nfs"},
 	}); err != nil {
 		t.Errorf("DeleteExternalVolumeClass without preview: %v", err)
+	}
+}
+
+// Verifies that opting in on the client cannot enable ExternalVolumeClass
+// creation when the server gate is off.
+func TestCreateExternalVolumeClass_ServerPreviewDisabled(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer())
+
+	_, err := h.Control.CreateExternalVolumeClass(t.Context(), &ateapi.CreateExternalVolumeClassRequest{
+		ExternalVolumeClass: newExternalVolumeClass("nfs"),
+	})
+	if status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("CreateExternalVolumeClass with server preview disabled = %v, want FailedPrecondition", err)
 	}
 }
 
