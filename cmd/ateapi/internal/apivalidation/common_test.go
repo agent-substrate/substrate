@@ -15,12 +15,14 @@
 package apivalidation
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
 
+	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/preview"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
@@ -73,4 +75,67 @@ func selectorLabelsOfSize(n int) map[string]string {
 func assertValidateErr(t *testing.T, got field.ErrorList, want field.ErrorList) {
 	t.Helper()
 	field.ErrorMatcher{}.ByType().ByField().ByOrigin().Test(t, want, got)
+}
+
+func capabilityTokens(n int) []string {
+	out := make([]string, n)
+	for i := range n {
+		out[i] = fmt.Sprintf("cap-%d-v1", i)
+	}
+	return out
+}
+
+func TestValidateSnapshotCapabilities(t *testing.T) {
+	reqPath := field.NewPath("capabilities", "required")
+	tests := []struct {
+		name string
+		caps *ateapi.SnapshotCapabilities
+		want field.ErrorList
+	}{
+		{
+			name: "nil capabilities",
+			caps: nil,
+		},
+		{
+			name: "empty capabilities",
+			caps: &ateapi.SnapshotCapabilities{},
+		},
+		{
+			name: "valid capabilities",
+			caps: &ateapi.SnapshotCapabilities{Required: []string{"erofs-v1", "block-vol-v2"}},
+		},
+		{
+			name: "at maxItems bound",
+			caps: &ateapi.SnapshotCapabilities{Required: capabilityTokens(64)},
+		},
+		{
+			name: "too many items",
+			caps: &ateapi.SnapshotCapabilities{Required: capabilityTokens(65)},
+			want: field.ErrorList{field.TooMany(reqPath, 65, 64).WithOrigin("maxItems")},
+		},
+		{
+			name: "duplicate token",
+			caps: &ateapi.SnapshotCapabilities{Required: []string{"erofs-v1", "erofs-v1"}},
+			want: field.ErrorList{field.Duplicate(reqPath.Index(1), nil)},
+		},
+		{
+			name: "empty token",
+			caps: &ateapi.SnapshotCapabilities{Required: []string{""}},
+			want: field.ErrorList{
+				field.Invalid(reqPath.Index(0), nil, "").WithOrigin("format=k8s-short-name"),
+			},
+		},
+		{
+			name: "invalid short name token",
+			caps: &ateapi.SnapshotCapabilities{Required: []string{"Bad_Cap"}},
+			want: field.ErrorList{field.Invalid(reqPath.Index(0), nil, "").WithOrigin("format=k8s-short-name")},
+		},
+	}
+
+	gates := preview.NewForTest(t)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assertValidateErr(t, ValidateSnapshotCapabilities(context.Background(), gates, tt.caps), tt.want)
+		})
+	}
 }

@@ -17,7 +17,7 @@
 Run via: python3 benchmarking/locust/unit_tests/test_cluster_facts.py
 Never contacts a cluster. Nodes and pods are stand-in objects handed to a
 mocked CoreV1Api. Needs the kubernetes client:
-pip install -r benchmarking/locust/requirements.txt
+pip install --require-hashes -r benchmarking/locust/requirements.txt
 """
 
 import argparse
@@ -109,14 +109,14 @@ def fake_api(nodes=None, ns_pods=None, events=None):
 
 
 def discover(api):
-    with mock.patch.object(cluster_facts, "_load_kube_config", return_value=True), \
+    with mock.patch.object(cluster_facts, "load_kube_config", return_value=True), \
          mock.patch.object(cluster_facts.client, "CoreV1Api", return_value=api), \
          contextlib.redirect_stdout(io.StringIO()):
         return cluster_facts.get_cluster_hardware_facts()
 
 
 def snapshot(api):
-    with mock.patch.object(cluster_facts, "_load_kube_config", return_value=True), \
+    with mock.patch.object(cluster_facts, "load_kube_config", return_value=True), \
          mock.patch.object(cluster_facts.client, "CoreV1Api", return_value=api), \
          contextlib.redirect_stdout(io.StringIO()):
         return cluster_facts.snapshot_worker_pods()
@@ -208,7 +208,7 @@ class ClusterFactsTest(unittest.TestCase):
 
         # Everything denied or no credentials -> EMPTY_FACTS.
         self.assertEqual(discover(fake_api()), cluster_facts.EMPTY_FACTS)
-        with mock.patch.object(cluster_facts, "_load_kube_config", return_value=False):
+        with mock.patch.object(cluster_facts, "load_kube_config", return_value=False):
             self.assertEqual(cluster_facts.get_cluster_hardware_facts(),
                              cluster_facts.EMPTY_FACTS)
 
@@ -538,7 +538,7 @@ class ClusterFactsTest(unittest.TestCase):
         )
         # A denied read or no credentials is unknown, not an empty pool.
         self.assertIsNone(snapshot(fake_api(ns_pods=None)))
-        with mock.patch.object(cluster_facts, "_load_kube_config", return_value=False):
+        with mock.patch.object(cluster_facts, "load_kube_config", return_value=False):
             self.assertIsNone(cluster_facts.snapshot_worker_pods())
 
     def test_evicted_pods_from_events(self):
@@ -557,7 +557,7 @@ class ClusterFactsTest(unittest.TestCase):
             event("b", event_time=110),       # events.k8s.io: no last_timestamp
             event("c", created=130),          # only creation_timestamp
         ])
-        with mock.patch.object(cluster_facts, "_load_kube_config", return_value=True), \
+        with mock.patch.object(cluster_facts, "load_kube_config", return_value=True), \
              mock.patch.object(cluster_facts.client, "CoreV1Api", return_value=api), \
              contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(cluster_facts.read_evicted_pods(100), {"a", "b", "c"})

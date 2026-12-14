@@ -183,14 +183,15 @@ Preserve the verbs from the existing role definitions:
 | Component | Namespace grants | Cluster grants still required |
 | --- | --- | --- |
 | `atecontroller` | WorkerPools and their status/finalizers, Deployments, NetworkPolicies, and Pods in the watched namespace; the CA pool Secret and API EndpointSlices in the system namespace | ClusterTrustBundles and the egress MITM signer attestation permission |
-| `ateapi` | atelet Pods in the system namespace | Nodes (`get`) and CSIDriverConfigs |
-| `atelet` | WorkerPools, worker Pods, and Warning Event writes (`create` and `patch` on `events.k8s.io` Events) in the watched namespace; API EndpointSlices in the system namespace | SandboxConfigs, CSIDriverConfigs, and ClusterTrustBundles |
+| `ateapi` | atelet Pods in the system namespace | Nodes (`get`) |
+| `atelet` | WorkerPools, worker Pods, and Warning Event writes (`create` and `patch` on `events.k8s.io` Events) in the watched namespace; API EndpointSlices in the system namespace | SandboxConfigs and ClusterTrustBundles |
 
 A Role alone cannot grant the remaining cluster permissions. Keeping the
 default ClusterRoleBindings also keeps their broader access, regardless of the
 flag. The installer does not rewrite those bindings when this flag is added.
 Keep the API server's WorkerPool grant while upgrading from a version that
-still watches WorkerPools.
+still watches WorkerPools, and keep the `csidriverconfigs` grant on `ateapi`
+and `atelet` while upgrading from v1.0.
 
 This setting does not partition the PostgreSQL Worker registry, constrain API
 principals, or provide tenant isolation. Before narrowing an existing

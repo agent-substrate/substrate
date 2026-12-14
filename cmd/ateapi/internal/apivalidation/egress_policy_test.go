@@ -92,7 +92,7 @@ func TestValidateCreateActorEgressPolicyRequest(t *testing.T) {
 			r.EgressPolicy.Rules = []*ateapi.EgressRule{{Https: &ateapi.HttpsRule{
 				Hostnames: []string{"api.example.com"},
 				TlsEffects: &ateapi.HttpsUpstreamTlsEffects{
-					ClientCertificate: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256}},
+					ClientCertificate: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384}},
 				},
 			}}}
 			return r
@@ -234,14 +234,14 @@ func TestValidateClientCertificateSource(t *testing.T) {
 		source  *ateapi.ClientCertificateSource
 		wantErr bool
 	}{
-		{name: "actor certificate", source: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256}}},
+		{name: "actor certificate", source: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384}}},
 		{name: "missing actor certificate key type", source: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{}}, wantErr: true},
 		{name: "unknown actor certificate key type", source: &ateapi.ClientCertificateSource{ActorCertificate: &ateapi.ActorClientCertificateSource{KeyType: 2}}, wantErr: true},
 		{name: "provider certificate", source: &ateapi.ClientCertificateSource{CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{CredentialUri: "ate-secret://k8s.io/default/ns/cert/client.pem"}}},
 		{name: "missing client certificate", wantErr: true},
 		{name: "missing source", source: &ateapi.ClientCertificateSource{}, wantErr: true},
 		{name: "both sources", source: &ateapi.ClientCertificateSource{
-			ActorCertificate:         &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256},
+			ActorCertificate:         &ateapi.ActorClientCertificateSource{KeyType: ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384},
 			CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{CredentialUri: "ate-secret://k8s.io/default/ns/cert/client.pem"},
 		}, wantErr: true},
 		{name: "empty credential URI", source: &ateapi.ClientCertificateSource{CredentialProviderBundle: &ateapi.ClientCertificateProviderBundle{}}, wantErr: true},

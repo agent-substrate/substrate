@@ -90,9 +90,6 @@ tuples:
   - user: user:sys-router
     relation: ingress_router
     object: global:root
-  - user: user:sys-atelet
-    relation: atelet
-    object: global:root
   - user: user:sys-api-server-sidecar
     relation: api_server_sidecar
     object: global:root
@@ -432,10 +429,9 @@ tests:
           viewer: false
           can_list_actors: false
           can_get: false
-      - user: user:sys-atelet # atelet reads egress policies for the worker that enforces them
+      - user: user:sys-atelet # documents that atelet holds no role; ate-api checks its egress policy reads by node
         object: actor:runner-1
         assertions:
-          can_get_egress_policy: true
           can_get: false
           can_update: false
           can_delete: false
@@ -507,7 +503,6 @@ tests:
         assertions:
           egress_gateway: false
           ingress_router: false
-          atelet: false
           api_server_sidecar: false
       - user: user:carol # Global owner does not hold system roles
         object: global:root
@@ -515,7 +510,6 @@ tests:
           controller: false
           egress_gateway: false
           ingress_router: false
-          atelet: false
           api_server_sidecar: false
 
   - name: 8. Tag Operations (Inherited from Atespace)
@@ -580,6 +574,7 @@ tests:
         object: atespace:space-1
         assertions:
           can_list_external_volumes: true
+          can_list_usable_external_volumes: true
       - user: user:dave
         object: external_volume:ctx
         assertions:
@@ -588,10 +583,32 @@ tests:
         object: atespace:space-1
         assertions:
           can_list_external_volumes: false
+          can_list_usable_external_volumes: false
       - user: user:eve
         object: external_volume:ctx
         assertions:
           can_get: false
+          can_get_reference_policy: false
+          can_create_reference_policy: false
+      - user: user:alice # Owner shares the volume
+        object: external_volume:ctx
+        assertions:
+          can_get_reference_policy: true
+          can_create_reference_policy: true
+          can_update_reference_policy: true
+          can_delete_reference_policy: true
+      - user: user:bob # Editor reads the policy but cannot share
+        object: external_volume:ctx
+        assertions:
+          can_get_reference_policy: true
+          can_create_reference_policy: false
+          can_update_reference_policy: false
+          can_delete_reference_policy: false
+      - user: user:dave # Viewer reads the policy
+        object: external_volume:ctx
+        assertions:
+          can_get_reference_policy: true
+          can_create_reference_policy: false
 
   - name: 10. Actor Credentials (Egress Gateway Only)
     check:
@@ -622,7 +639,7 @@ tests:
         assertions:
           can_create_csi_driver: false
           can_list_csi_drivers: true
-      - user: user:sys-atelet # atelet system role
+      - user: user:sys-atelet # atelet holds no role
         object: global:root
         assertions:
           can_create_csi_driver: false

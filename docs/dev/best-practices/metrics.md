@@ -440,6 +440,7 @@ permitted value as a member. Put a new group beside `registry.ate.imagecache`:
       - ref: error.type
         requirement_level:
           conditionally_required: The outcome is error.
+        note: The gRPC status code of the failed lookup.
 ```
 
 The `annotations.substrate` block is substrate's own and Weaver passes it
@@ -452,14 +453,20 @@ author can find the saturation instruments without reading each brief), and
 `buckets` for a histogram; a reader of the registry should not need the code.
 
 Attributes that already exist (`ate.template.name`, `ate.snapshot.kind`,
-`error.type`) are referenced with `ref:`, not redefined.
+`error.type`) are referenced with `ref:`, not redefined. An attribute of the
+OpenTelemetry semantic conventions, such as `error.type`, comes from the
+dependency in `manifest.yaml` at `upstream_semconv_version`. Never define one
+in `metrics.yaml`: the copy would carry Substrate's schema URL, and a registry
+that depends on both Substrate and the semantic conventions could not tell
+the two apart. Put what the value means in Substrate, such as which status
+`error.type` holds, in a `note:` on the `ref:`.
 Mark a label `conditionally_required` and say when, rather than `required`, if
 the code omits it on some path.
 
 Then run the check CI runs:
 
 ```sh
-hack/verify/metrics.sh      # local weaver only if it is exactly v0.25.1 (another version is an error), else the pinned image via docker
+hack/verify/metrics.sh      # local weaver only if it is exactly WEAVER_VERSION in the script (another version is an error), else the pinned image via docker
 ```
 
 ### `docs/metrics/substrate.yaml`

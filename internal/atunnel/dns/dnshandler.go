@@ -78,8 +78,8 @@ func newDNSHandler(pending *pendingRequests, lim *limiter, allow queryPolicy, me
 }
 
 // onRequestCommon checks packet structure and policy, returning actionDrop,
-// actionReply (with a synthesized error response), or actionForward along with
-// the parsed header and canonicalized question.
+// actionReply (with a synthesized error response), or actionForward (with an
+// uncompressed query) along with the parsed header and canonicalized question.
 func (h *dnsHandler) onRequestCommon(raw []byte) (dnsmessage.Header, dnsmessage.Question, action) {
 	if !protocol.RequestSanityCheck(raw) {
 		return dnsmessage.Header{}, dnsmessage.Question{}, action{kind: actionDrop}
@@ -91,12 +91,10 @@ func (h *dnsHandler) onRequestCommon(raw []byte) (dnsmessage.Header, dnsmessage.
 		return hdr, dnsmessage.Question{}, errReplyAction(hdr, dnsmessage.RCodeFormatError, nil)
 	}
 
-	qdCount := protocol.QDCount(raw)
-
 	// OpCode must be QUERY (== 0).
 	if hdr.OpCode != 0 {
 		var qPtr *dnsmessage.Question
-		if qdCount == 1 {
+		if protocol.QDCount(raw) == 1 {
 			if q, qErr := p.Question(); qErr == nil {
 				qPtr = &q
 			}
@@ -104,17 +102,12 @@ func (h *dnsHandler) onRequestCommon(raw []byte) (dnsmessage.Header, dnsmessage.
 		return hdr, dnsmessage.Question{}, errReplyAction(hdr, dnsmessage.RCodeNotImplemented, qPtr)
 	}
 
-	// Must have one query.
-	if qdCount != 1 {
-		return hdr, dnsmessage.Question{}, errReplyAction(hdr, dnsmessage.RCodeFormatError, nil)
-	}
-
-	// Question is valid.
-	q, err := p.Question()
+	query, err := protocol.ParseQuery(raw)
 	if err != nil {
 		return hdr, dnsmessage.Question{}, errReplyAction(hdr, dnsmessage.RCodeFormatError, nil)
 	}
 
+	q := query.Question()
 	// Question type must be supported.
 	if q.Type == dnsmessage.TypeAXFR || q.Type == protocol.TypeIXFR {
 		return hdr, dnsmessage.Question{}, errReplyAction(hdr, dnsmessage.RCodeNotImplemented, &q)
@@ -134,15 +127,20 @@ func (h *dnsHandler) onRequestCommon(raw []byte) (dnsmessage.Header, dnsmessage.
 		}
 	}
 
+	// ParseQuery already rejected compressed QNAMEs and trailing bytes, so
+	// transaction ID rewrites on bytes 0..1 cannot alter the question. Wire
+	// returns raw directly when query flags are clean, or a copy with
+	// non-query header flags cleared.
 	return hdr, cq, action{
 		kind:    actionForward,
-		payload: raw,
+		payload: query.Wire(),
 	}
 }
 
 // onUDPRequest inspects an incoming UDP DNS query packet from the actor and
 // returns whether to drop it, reply immediately with a synthesized error, or
-// record and forward it to an upstream resolver.
+// record and forward it to an upstream resolver. When forwarding an already
+// well-formed query, onUDPRequest may rewrite raw[0:2] in place.
 func (h *dnsHandler) onUDPRequest(raw []byte, clientAddr net.Addr, upstreams []string) action {
 	if !h.limiter.inFlight.tryAcquire() {
 		slog.Debug("dns relay dropped query; too many in flight")
@@ -163,14 +161,14 @@ func (h *dnsHandler) onUDPRequest(raw []byte, clientAddr net.Addr, upstreams []s
 
 	// Set to true before calling record, which takes ownership of the in-flight slot.
 	forwarded = true
-	upstreamID, conn, ok := h.pending.record(raw, hdr.ID, cq, clientAddr, upstreams)
+	upstreamID, conn, ok := h.pending.record(act.payload, hdr.ID, cq, clientAddr, upstreams)
 	if !ok {
 		return action{kind: actionDrop}
 	}
 
 	return action{
 		kind:       actionForward,
-		payload:    raw,
+		payload:    act.payload,
 		upstreamID: upstreamID,
 		conn:       conn,
 	}
@@ -239,7 +237,7 @@ func (h *dnsHandler) onUDPResponse(raw []byte, from net.Addr, conn net.PacketCon
 
 // onTCPRequest inspects an incoming TCP DNS query frame from the actor and
 // returns whether to drop it, reply immediately with a synthesized error, or
-// forward it unmodified on the connection's dedicated upstream stream.
+// forward a validated query on the connection's dedicated upstream stream.
 func (h *dnsHandler) onTCPRequest(raw []byte) action {
 	_, _, act := h.onRequestCommon(raw)
 	return act

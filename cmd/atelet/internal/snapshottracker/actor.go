@@ -16,6 +16,7 @@ package snapshottracker
 
 import (
 	"encoding/json"
+	"slices"
 	"time"
 
 	"go.ate.dev/substrate/internal/apierror"
@@ -41,16 +42,26 @@ type SnapshotRef struct {
 	// the snapshot can act for the actor the way an RPC for it would. The
 	// Checkpoint or PromoteSnapshot that commits the snapshot sets it.
 	Actor resources.ActorRef
+	// RequiredCapabilities holds the snapshot capability tokens reported by
+	// ateworker when this snapshot was checkpointed.
+	RequiredCapabilities []string
 }
 
 // snapshotRefJSON is a SnapshotRef as the snapshot state file stores it.
 // Snapshot is protojson, so the file keeps every field of ateletpb.Snapshot.
+//
+// A new per-snapshot field goes here, as RequiredCapabilities does, so the
+// file still loads after a rollback: an older atelet decodes this struct with
+// encoding/json, which ignores a key it does not know. A new field in
+// ateletpb.Snapshot would fail protojson.Unmarshal there, and atelet would
+// skip the whole state file and track none of the actor's snapshots.
 type snapshotRefJSON struct {
-	Snapshot   json.RawMessage `json:"snapshot"`
-	CommitTime time.Time       `json:"commitTime,omitzero"`
-	UploadTime time.Time       `json:"uploadTime,omitzero"`
-	Atespace   string          `json:"atespace,omitempty"`
-	ActorName  string          `json:"actorName,omitempty"`
+	Snapshot             json.RawMessage `json:"snapshot"`
+	CommitTime           time.Time       `json:"commitTime,omitzero"`
+	UploadTime           time.Time       `json:"uploadTime,omitzero"`
+	Atespace             string          `json:"atespace,omitempty"`
+	ActorName            string          `json:"actorName,omitempty"`
+	RequiredCapabilities []string        `json:"requiredCapabilities,omitempty"`
 }
 
 // MarshalJSON encodes r as a snapshotRefJSON.
@@ -59,7 +70,14 @@ func (r SnapshotRef) MarshalJSON() ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return json.Marshal(snapshotRefJSON{Snapshot: snap, CommitTime: r.CommitTime, UploadTime: r.UploadTime, Atespace: r.Actor.Atespace, ActorName: r.Actor.Name})
+	return json.Marshal(snapshotRefJSON{
+		Snapshot:             snap,
+		CommitTime:           r.CommitTime,
+		UploadTime:           r.UploadTime,
+		Atespace:             r.Actor.Atespace,
+		ActorName:            r.Actor.Name,
+		RequiredCapabilities: r.RequiredCapabilities,
+	})
 }
 
 // UnmarshalJSON decodes a snapshotRefJSON into r.
@@ -72,13 +90,20 @@ func (r *SnapshotRef) UnmarshalJSON(data []byte) error {
 	if err := protojson.Unmarshal(rec.Snapshot, snap); err != nil {
 		return err
 	}
-	*r = SnapshotRef{Snapshot: snap, CommitTime: rec.CommitTime, UploadTime: rec.UploadTime, Actor: resources.ActorRef{Atespace: rec.Atespace, Name: rec.ActorName}}
+	*r = SnapshotRef{
+		Snapshot:             snap,
+		CommitTime:           rec.CommitTime,
+		UploadTime:           rec.UploadTime,
+		Actor:                resources.ActorRef{Atespace: rec.Atespace, Name: rec.ActorName},
+		RequiredCapabilities: slices.Clone(rec.RequiredCapabilities),
+	}
 	return nil
 }
 
 // clone returns a copy of r that shares no memory with it.
 func (r SnapshotRef) clone() *SnapshotRef {
 	r.Snapshot = proto.CloneOf(r.Snapshot)
+	r.RequiredCapabilities = slices.Clone(r.RequiredCapabilities)
 	return &r
 }
 
@@ -113,6 +138,9 @@ func (r *SnapshotRef) report() *ateletpb.SnapshotReport {
 	}
 	if !r.UploadTime.IsZero() {
 		rep.DurableCompleteTime = timestamppb.New(r.UploadTime)
+	}
+	if len(r.RequiredCapabilities) > 0 {
+		rep.Capabilities = &ateletpb.SnapshotCapabilities{Required: slices.Clone(r.RequiredCapabilities)}
 	}
 	return rep
 }
@@ -512,7 +540,12 @@ func (a *actorSnapshots) uploadSucceeded(now time.Time) {
 // keeps snap's Snapshot and CommitTime only: UploadTime is only valid for
 // durable snapshots.
 func (a *actorSnapshots) setLatestLocal(snap SnapshotRef, detachAt time.Time) {
-	a.LatestLocal = &SnapshotRef{Snapshot: proto.CloneOf(snap.Snapshot), CommitTime: snap.CommitTime, Actor: snap.Actor}
+	a.LatestLocal = &SnapshotRef{
+		Snapshot:             proto.CloneOf(snap.Snapshot),
+		CommitTime:           snap.CommitTime,
+		Actor:                snap.Actor,
+		RequiredCapabilities: slices.Clone(snap.RequiredCapabilities),
+	}
 	a.DetachAt = detachAt
 }
 

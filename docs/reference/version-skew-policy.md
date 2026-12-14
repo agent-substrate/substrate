@@ -76,7 +76,7 @@ These rules say what a component does with a protobuf field it does not know.
 
 Servers:
 
-* `ate-api-server` rejects a request that carries a field it does not know, with `INVALID_ARGUMENT`.
+* `ate-api-server` rejects a request that carries a field it does not know, with `INVALID_ARGUMENT`, except inside a resource's `status` field on `Update` requests. `Update` handlers discard `status`, so ignoring unknown fields inside it keeps read-modify-write clients working across mixed replicas when an N+1 replica populates a new field in an existing `status` message. Adding a `status` field to a resource that does not have one still needs a two-step release, because an N replica sees it as an unknown field on the resource itself.
 * `ate-api-server` drops the fields it does not know when it reads a stored object, and serves the reduced object. Such a field was written by a newer replica, during `ate-api-server`'s roll or before a rollback, and this release cannot validate it. Rejecting it would make the object unreadable. Keeping it would serve a field this release cannot validate.
 * `atelet` rejects fields it does not know. Its callers, `ate-api-server` and `ateworker`, are never newer than it during an upgrade or a rollback in the supported order, so an unknown field means the upgrade order was not followed.
 * `ateworker` rejects fields it does not know. Its caller, `atelet`, can be one release newer, so `atelet` sends a new field only from the minor release after the one in which `ateworker` learns it (two-step releases).

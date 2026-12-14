@@ -28,6 +28,8 @@ rules:
 - apiGroups: [""]
   resources: ["pods"]
   verbs: ["get", "watch", "list"]
+# TODO(v1.2): Remove after v1.1; kept so v1.0 atelet pods retain RBAC
+# for per-mount CSIDriverConfig CRD reads while DaemonSet/atelet rolls.
 - apiGroups: ["ate.dev"]
   resources: ["csidriverconfigs"]
   verbs: ["get", "list", "watch"]

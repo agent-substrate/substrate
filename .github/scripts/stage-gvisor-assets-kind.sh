@@ -50,10 +50,10 @@ aws_cli=(
 mkdir -p "${CACHE_DIR}"
 assets="$(
   kubectl --context="${KUBECTL_CONTEXT}" get sandboxconfig gvisor-default \
-    -o go-template="{{range \$i, \$v := .spec.versions}}{{if ne \$v.state \"Disabled\"}}{{\$asset := index (index \$v.assets \"${ARCH}\") \"gvisor\"}}{{\$i}}{{\"\\t\"}}{{\$v.name}}{{\"\\t\"}}{{\$asset.url}}{{\"\\t\"}}{{\$asset.sha256}}{{\"\\n\"}}{{end}}{{end}}"
+    -o go-template="{{range \$i, \$v := .spec.versions}}{{\$arch := index \$v.assets \"${ARCH}\"}}{{if \$arch}}{{\$asset := index \$arch \"gvisor\"}}{{\$i}}{{\"\\t\"}}{{\$v.name}}{{\"\\t\"}}{{\$asset.url}}{{\"\\t\"}}{{\$asset.sha256}}{{\"\\n\"}}{{end}}{{end}}"
 )"
 if [[ -z "${assets}" ]]; then
-  echo "error: gvisor-default has no enabled ${ARCH} assets" >&2
+  echo "error: gvisor-default has no ${ARCH} assets" >&2
   exit 1
 fi
 while IFS=$'\t' read -r index version url sha; do

@@ -57,6 +57,7 @@
 
 - Test new behavior in ways that help future changes. Update tests when you change existing behavior. Don't add tests just for coverage. Every test costs CI time on every PR.
 - Make sure each new test fails without your change. Follow the Testing section of `docs/code-style-guide.md`; prefer adding rows to an existing table test.
+- Keep cross-dataplane tests behavior-based. Don't encode Envoy-specific response bodies, log messages, or error strings when the same contract applies to agentgateway. If a protocol-level signal cannot distinguish the behavior, keep dataplane-specific expectations narrow.
 - Don't use fixed sleeps or wall-clock waits. Run new tests locally with `-count=3 -shuffle=on`.
 
 ## Project Overview
@@ -133,7 +134,7 @@ From v1.0.0, changes must keep upgrades and rollbacks working under [docs/refere
 
 ## Metrics
 
-`docs/metrics/registry/` is an [OpenTelemetry Weaver](https://github.com/open-telemetry/weaver) registry. `metrics.yaml` defines every metric instrument the ate system components emit, plus every attribute any signal uses and the permitted values of each. `events.yaml` defines the log events emitted over OTLP. Read them to find an instrument, an event, or their attributes.
+`docs/metrics/registry/` is an [OpenTelemetry Weaver](https://github.com/open-telemetry/weaver) registry. `metrics.yaml` defines every metric instrument the ate system components emit, plus every `ate.*` attribute any signal uses and the permitted values of each. Attributes from the OpenTelemetry semantic conventions, such as `error.type`, are imported through `manifest.yaml`, not defined: the `note` on each `ref` says what the value means in Substrate. `events.yaml` defines the log events emitted over OTLP. Read them to find an instrument, an event, or their attributes.
 
 If you add or rename an instrument or an event, or add an attribute, follow `docs/dev/best-practices/metrics.md`, update the registry, and run `hack/verify/metrics.sh`. `hack/verify-all.sh` runs the same check. Weaver reads the whole directory, so a new file in it is checked straight away.
 

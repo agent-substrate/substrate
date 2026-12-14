@@ -35,8 +35,8 @@ var (
 
 	// oidPodIdentity identifies the Kubernetes PodIdentity X.509 extension specifically in substrate.
 	oidPodIdentity = makeSubstrateOID(1)
-	// oidActorIdentity identifies the Substrate ActorIdentity X.509 extension specifically in substrate.
-	oidActorIdentity = makeSubstrateOID(2)
+	// oidWorkerForActorIdentity identifies the Substrate WorkerForActorIdentity X.509 extension specifically in substrate.
+	oidWorkerForActorIdentity = makeSubstrateOID(2)
 )
 
 func makeSubstrateOID(subIDs ...int) asn1.ObjectIdentifier {
@@ -134,37 +134,37 @@ func validatePodIdentity(pod *PodIdentity) error {
 	return nil
 }
 
-// ActorIdentity is the Substrate Actor Identity of an Actor, as embedded in the
-// oidActorIdentity extension of its certificate.
-type ActorIdentity struct {
+// WorkerForActorIdentity is the Actor a worker-for-actor certificate acts for,
+// as embedded in its oidWorkerForActorIdentity extension.
+type WorkerForActorIdentity struct {
 	Atespace  string
 	ActorName string
 	ActorUid  string
 }
 
-func AddActorIdentityToCertificate(actor *ActorIdentity, template *x509.Certificate) error {
-	if err := validateActorIdentity(actor); err != nil {
-		return fmt.Errorf("while validating ActorIdentity input: %w", err)
+func AddWorkerForActorIdentityToCertificate(actor *WorkerForActorIdentity, template *x509.Certificate) error {
+	if err := validateWorkerForActorIdentity(actor); err != nil {
+		return fmt.Errorf("while validating WorkerForActorIdentity input: %w", err)
 	}
 	actorIdentityBytes, err := json.Marshal(actor)
 	if err != nil {
-		return fmt.Errorf("while json-marshaling ActorIdentity extension: %w", err)
+		return fmt.Errorf("while json-marshaling WorkerForActorIdentity extension: %w", err)
 	}
 
 	template.ExtraExtensions = append(template.ExtraExtensions, pkix.Extension{
-		Id:    oidActorIdentity,
+		Id:    oidWorkerForActorIdentity,
 		Value: actorIdentityBytes,
 	})
 
 	return nil
 }
 
-func ActorIdentityFromCertificate(cert *x509.Certificate) (*ActorIdentity, error) {
+func WorkerForActorIdentityFromCertificate(cert *x509.Certificate) (*WorkerForActorIdentity, error) {
 	actorIdentityCount := 0
 
 	var actorIdentityValue []byte
 	for _, ext := range cert.Extensions {
-		if ext.Id.Equal(oidActorIdentity) {
+		if ext.Id.Equal(oidWorkerForActorIdentity) {
 			actorIdentityCount++
 			actorIdentityValue = ext.Value
 		}
@@ -174,22 +174,22 @@ func ActorIdentityFromCertificate(cert *x509.Certificate) (*ActorIdentity, error
 		return nil, nil
 	}
 	if actorIdentityCount > 1 {
-		return nil, fmt.Errorf("certificate contains multiple ActorIdentity extensions")
+		return nil, fmt.Errorf("certificate contains multiple WorkerForActorIdentity extensions")
 	}
 
-	actor := &ActorIdentity{}
+	actor := &WorkerForActorIdentity{}
 	if err := json.Unmarshal(actorIdentityValue, actor); err != nil {
-		return nil, fmt.Errorf("while json-unmarshaling ActorIdentity extension: %w", err)
+		return nil, fmt.Errorf("while json-unmarshaling WorkerForActorIdentity extension: %w", err)
 	}
 
-	if err := validateActorIdentity(actor); err != nil {
-		return nil, fmt.Errorf("while validating ActorIdentity extension: %w", err)
+	if err := validateWorkerForActorIdentity(actor); err != nil {
+		return nil, fmt.Errorf("while validating WorkerForActorIdentity extension: %w", err)
 	}
 
 	return actor, nil
 }
 
-func validateActorIdentity(actor *ActorIdentity) error {
+func validateWorkerForActorIdentity(actor *WorkerForActorIdentity) error {
 	var empty []string
 	if actor.Atespace == "" {
 		empty = append(empty, "Atespace")

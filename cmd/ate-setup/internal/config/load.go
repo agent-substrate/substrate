@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/spf13/pflag"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
@@ -201,6 +202,12 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 		return nil, &InvalidError{Value: v, Want: "a positive integer"}
 	}
 
+	egressPEPCacheTTL := r.Duration("atenet.egress.pepCacheTTL")
+	if egressPEPCacheTTL < 0 || egressPEPCacheTTL%time.Second != 0 {
+		v, _ := r.Value("atenet.egress.pepCacheTTL")
+		return nil, &InvalidError{Value: v, Want: "a non-negative whole number of seconds (e.g. 0s, 5s)"}
+	}
+
 	kubeconfig, kubeconfigEnv := splitKubeconfig(r)
 
 	// One configured connection serves both pools; both empty selects the
@@ -281,6 +288,8 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 		rolloutTimeoutSet:              r.Supplied("rolloutTimeout"),
 		PodcertWorkersPerSigner:        podcertWorkers,
 		EnvoyConcurrency:               envoyConcurrency,
+		EgressPEPCacheTTL:              egressPEPCacheTTL,
+		EgressPEPCacheTTLSet:           r.Supplied("atenet.egress.pepCacheTTL"),
 		ClusterSize:                    r.String("clusterSize"),
 		CordonSystemInfraComponents:    r.Bool("cordonSystemInfraComponents"),
 		FakeDataPlane:                  r.Bool("fakeDataPlane.enabled"),
@@ -491,11 +500,6 @@ func validateResolved(cfg *Config, r *Resolved) error {
 		ref := cfg.EgressUpstreamCABundle
 		if len(validation.IsDNS1123Subdomain(ref.ConfigMap)) > 0 || len(validation.IsConfigMapKey(ref.Key)) > 0 {
 			return &InvalidError{Value: bundle, Want: "a ConfigMap name, or NAME/KEY"}
-		}
-		// TODO: remove when the flag is also supported in agentgateway.
-		if cfg.Router != RouterEnvoy {
-			return &ConflictError{A: bundle, B: dataplane,
-				Why: "an egress upstream CA bundle requires dataplane " + RouterEnvoy}
 		}
 	}
 	// A gate the components do not know makes each of them refuse to start, so

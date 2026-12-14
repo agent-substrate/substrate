@@ -192,7 +192,7 @@ kubectl ate delete actor my-counter-1 -a ate-demo-counter-microvm
 Pass `--with-external-volume` to attach a CSI-backed external volume mounted at `/external-data`. That flag sets `--validate-existing-file-path=/external-data/test.txt` on `counter.go`, so `curl` returns `failed to read test file: open /external-data/test.txt: no such file or directory` until `/external-data/test.txt` exists on the volume.
 
 > [!IMPORTANT]
-> External volumes are a **preview** feature and require the `ExternalVolumes` preview feature gate plus an adapted CSI driver with a `CSIDriverConfig` (see [CSI Volumes](../../docs/guides/csi-volumes.md) and [Deploying CSI Drivers](../../docs/guides/csi-deployment.md)):
+> External volumes are a **preview** feature and require the `ExternalVolumes` preview feature gate plus an adapted CSI driver registered as a `CsiDriver` (see [CSI Volumes](../../docs/guides/csi-volumes.md) and [Deploying CSI Drivers](../../docs/guides/csi-deployment.md)):
 
 ```bash
 # 1. Deploy ate-system with the ExternalVolumes preview gate enabled
@@ -201,9 +201,9 @@ go run ./cmd/ate-setup deploy ate-system \
   --credential-provider='{"name":"k8s.io"}' \
   --ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/ate-system/sa/atenet-client
 
-# 2. Install a bundled CSI driver, its CSIDriverConfig, and its ExternalVolumeClass
+# 2. Install a bundled CSI driver and register its CsiDriver and ExternalVolumeClass
 #    (registered automatically when ate-api-server has ExternalVolumes enabled):
-#    - NFS (registers ExternalVolumeClass csi-nfs, requires the nfsd kernel module on nodes):
+#    - NFS (registers CsiDriver and ExternalVolumeClass csi-nfs, requires the nfsd kernel module on nodes):
 go run ./cmd/ate-setup setup csi nfs
 #    - Or hostpath on kind clusters (registers ExternalVolumeClass csi-hostpath):
 # go run ./cmd/ate-setup setup csi hostpath

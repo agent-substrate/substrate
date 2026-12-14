@@ -148,17 +148,17 @@ func TestMintWorkerActorCertificate(t *testing.T) {
 		t.Errorf("leaf URIs = %v, want [%s]", leaf.URIs, wantURI)
 	}
 
-	identity, err := substratex509.ActorIdentityFromCertificate(leaf)
+	identity, err := substratex509.WorkerForActorIdentityFromCertificate(leaf)
 	if err != nil {
-		t.Fatalf("ActorIdentityFromCertificate: %v", err)
+		t.Fatalf("WorkerForActorIdentityFromCertificate: %v", err)
 	}
-	wantIdentity := &substratex509.ActorIdentity{
+	wantIdentity := &substratex509.WorkerForActorIdentity{
 		Atespace:  "team-a",
 		ActorName: "my-actor",
 		ActorUid:  actor.GetMetadata().GetUid(),
 	}
 	if diff := cmp.Diff(wantIdentity, identity); diff != "" {
-		t.Errorf("ActorIdentity mismatch (-want +got):\n%s", diff)
+		t.Errorf("WorkerForActorIdentity mismatch (-want +got):\n%s", diff)
 	}
 }
 

@@ -22,6 +22,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -31,6 +32,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	"k8s.io/client-go/kubernetes"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -43,6 +45,7 @@ import (
 
 const (
 	atenetRouterAppName = "atenet-router"
+	atenetEgressAppName = "atenet-egress"
 )
 
 func TestNetworkPolicyLifecycleAndReconciliation(t *testing.T) {
@@ -100,6 +103,12 @@ func TestNetworkPolicyLifecycleAndReconciliation(t *testing.T) {
 		t.Errorf("expected PodSelector match label ate.dev/worker-pool=%q, got %v", wpName, np.Spec.PodSelector.MatchLabels)
 	}
 
+	// Validate PolicyTypes
+	wantTypes := []networkingv1.PolicyType{networkingv1.PolicyTypeIngress, networkingv1.PolicyTypeEgress}
+	if !slices.Equal(np.Spec.PolicyTypes, wantTypes) {
+		t.Errorf("expected PolicyTypes %v, got %v", wantTypes, np.Spec.PolicyTypes)
+	}
+
 	// Validate Ingress Rule
 	if len(np.Spec.Ingress) != 1 {
 		t.Fatalf("expected exactly 1 ingress rule, got %d", len(np.Spec.Ingress))
@@ -115,11 +124,38 @@ func TestNetworkPolicyLifecycleAndReconciliation(t *testing.T) {
 	if fromPeer.PodSelector == nil || fromPeer.PodSelector.MatchLabels["app"] != atenetRouterAppName {
 		t.Errorf("expected pod selector for %s, got %v", atenetRouterAppName, fromPeer.PodSelector)
 	}
+	checkPorts(t, "ingress", ingressRule.Ports,
+		portCheck{corev1.ProtocolTCP, 443},
+		portCheck{corev1.ProtocolTCP, 8443},
+	)
 
-	// Validate Egress Rule is unmanaged (empty)
-	if len(np.Spec.Egress) != 0 {
-		t.Errorf("expected Egress to be empty/unmanaged, got %v", np.Spec.Egress)
+	// Validate Egress Rules (atenet-egress on 443/8443 and DNS on UDP/TCP 53)
+	if len(np.Spec.Egress) != 2 {
+		t.Fatalf("expected exactly 2 egress rules, got %d: %v", len(np.Spec.Egress), np.Spec.Egress)
 	}
+	egressGW := np.Spec.Egress[0]
+	if len(egressGW.To) != 1 {
+		t.Fatalf("expected exactly 1 egress gateway peer, got %d", len(egressGW.To))
+	}
+	toPeer := egressGW.To[0]
+	if toPeer.NamespaceSelector == nil || toPeer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != e2e.SystemNamespace() {
+		t.Errorf("expected egress namespace selector for %s, got %v", e2e.SystemNamespace(), toPeer.NamespaceSelector)
+	}
+	if toPeer.PodSelector == nil || toPeer.PodSelector.MatchLabels["app"] != atenetEgressAppName {
+		t.Errorf("expected egress pod selector for %s, got %v", atenetEgressAppName, toPeer.PodSelector)
+	}
+	checkPorts(t, "egress gateway", egressGW.Ports,
+		portCheck{corev1.ProtocolTCP, 443},
+		portCheck{corev1.ProtocolTCP, 8443},
+	)
+	egressDNS := np.Spec.Egress[1]
+	if len(egressDNS.To) != 0 {
+		t.Errorf("expected DNS egress rule to allow any destination, got %v", egressDNS.To)
+	}
+	checkPorts(t, "egress DNS", egressDNS.Ports,
+		portCheck{corev1.ProtocolUDP, 53},
+		portCheck{corev1.ProtocolTCP, 53},
+	)
 
 	// Verify Garbage Collection upon deletion
 	t.Logf("Deleting WorkerPool %s/%s and verifying NetworkPolicy GC...", nsObj.Name, wpName)
@@ -142,6 +178,24 @@ func TestNetworkPolicyLifecycleAndReconciliation(t *testing.T) {
 		t.Fatalf("timed out waiting for NetworkPolicy %s to be garbage collected after WorkerPool deletion", expectedNpName)
 	}
 	t.Logf("NetworkPolicy %s was successfully garbage collected", expectedNpName)
+}
+
+type portCheck struct {
+	proto corev1.Protocol
+	port  int32
+}
+
+func checkPorts(t *testing.T, label string, got []networkingv1.NetworkPolicyPort, want ...portCheck) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Errorf("%s ports: got %d (%v), want %d", label, len(got), got, len(want))
+		return
+	}
+	for i, w := range want {
+		if got[i].Protocol == nil || *got[i].Protocol != w.proto || got[i].Port == nil || *got[i].Port != intstr.FromInt32(w.port) || got[i].EndPort != nil {
+			t.Errorf("%s port[%d]: got %v, want %s/%d", label, i, got[i], w.proto, w.port)
+		}
+	}
 }
 
 func TestNetworkPolicyDataPlaneEnforcement(t *testing.T) {

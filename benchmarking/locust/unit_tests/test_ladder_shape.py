@@ -15,7 +15,7 @@
 """Unit tests for shapes/ladder_shape.py.
 
 Run via: python3 benchmarking/locust/unit_tests/test_ladder_shape.py
-Needs locust: pip install -r benchmarking/locust/requirements.txt
+Needs locust: pip install --require-hashes -r benchmarking/locust/requirements.txt
 """
 
 import sys

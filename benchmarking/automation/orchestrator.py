@@ -24,18 +24,20 @@ contract). The flow, with the type hooks marked:
      --substrate-dir as it is. Check every test's workloads against the
      checkout before any cluster work [hook: check_workloads].
   3. Per test entry:
-     a. Source the target cluster's env file, or --env-file; gcloud/
-        docker/kubectl setup and the runner image build [hook:
+     a. Source the target cluster's env file, or --env-file; cluster
+        setup and the runner image build [hook:
         build_image] are cached per env file.
      b. Sweep leftovers, deploy substrate, let the type shape the
         cluster [hook: pre_test], install the test's workloads
         [hook: workloads].
-     c. Render the type's Job template [hooks: job_tmpl, job_subs],
-        submit it, wait, tail logs, delete the Job.
-     d. Tear substrate + workloads down again [hook:
-        teardown_workloads] so tests don't pollute each other, then drop
-        the copied env file so the next test can't inherit this one's
-        cluster.
+     c. Sweep leftover runner ConfigMaps, render the type's Job template
+        [hooks: job_tmpl, job_subs], submit it, wait, tail logs, read
+        status.json from the Job's ConfigMap, and delete the Job and ConfigMap.
+     d. Uninstall the test's workloads [hook: uninstall_workloads], then
+        tear substrate + workloads down again [hook:
+        teardown_workloads] so tests don't pollute each other, dispatch
+        matching alerts from status.json, and drop the copied env file so the
+        next test can't inherit this one's cluster.
   4. Exit non-zero if any test didn't complete.
 """
 
@@ -57,7 +59,9 @@ from typing import Any
 
 import yaml
 
+from alerts import context_matches, dispatch_alerts, load_alarm_bells
 from testtypes import TYPES
+from workloads import sweep_all as sweep_all_workloads
 from util import (
     isolate_block,
     isolate_install_args,
@@ -65,12 +69,18 @@ from util import (
     run,
     run_no_check,
 )
+import workers
 from workers import SANDBOX_CLASSES
 
 
 SUBSTRATE_DIR = "/workspace/substrate"
 TARGET_CLUSTER_DIR = "/etc/orchestrator/target-clusters"
 ENV_FILE_NAME = ".ate-dev-env.sh"
+GKE_COORDINATES = ("PROJECT_ID", "CLUSTER_NAME", "CLUSTER_LOCATION")
+CLUSTER_SELECTORS = (
+    *GKE_COORDINATES, "KUBECONFIG", "KUBECTL_CONTEXT",
+    "ATE_INSTALL_KIND", "KIND_CLUSTER_NAME", "ATE_CONFIG",
+)
 # The runner Job templates ship next to this script, both in the image and
 # in the checkout.
 MANIFESTS_DIR = str(Path(__file__).resolve().parent / "manifests")
@@ -130,6 +140,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--junit-output",
         help="Path to write a JUnit XML report summarizing test results and durations",
     )
+    p.add_argument(
+        "--context",
+        default=None,
+        help="Execution context for alert matching (e.g. BuildPrep, Nightly). "
+        "Alerts with context '*' always match.",
+    )
+    p.add_argument(
+        "--alarm-bells",
+        action="append",
+        default=[],
+        metavar="PATH_OR_MODULE",
+        help="Python file path or dotted module import path defining ALARM_BELLS "
+        "with AlarmBell plugin classes; repeatable.",
+    )
     args = p.parse_args(argv)
     # Reject flags the chosen mode would ignore.
     if args.substrate_dir:
@@ -159,6 +183,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ):
         if getattr(args, name):
             setattr(args, name, os.path.abspath(getattr(args, name)))
+    args.alarm_bells = [
+        os.path.abspath(spec)
+        if (spec.endswith(".py") or os.sep in spec or Path(spec).is_file())
+        else spec
+        for spec in args.alarm_bells
+    ]
     return args
 
 
@@ -201,20 +231,21 @@ def select_tests(tests: list[dict], names: list[str]) -> list[dict]:
     return [t for t in tests if t.get("name") in names]
 
 
-def source_env(path: str) -> None:
-    # env -0: a developer shell exports multi-line bash functions, which
-    # newline splitting would turn into bogus keys.
-    result = subprocess.run(
-        ["bash", "-c", f'set -a; source "{path}"; env -0'],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
-    for entry in result.stdout.split("\0"):
-        if "=" not in entry:
-            continue
-        k, _, v = entry.partition("=")
-        os.environ[k] = v
+def source_env(path: Path) -> None:
+    # env -0 preserves multi-line values, including exported Bash functions.
+    try:
+        result = subprocess.run(
+            ["bash", str(Path(__file__).with_name("source-target-env.sh")), str(path)],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except subprocess.CalledProcessError as e:
+        print(e.stderr, end="", file=sys.stderr, flush=True)
+        raise
+    sourced = dict(entry.split("=", 1) for entry in result.stdout.split("\0") if "=" in entry)
+    os.environ.clear()
+    os.environ.update(sourced)
 
 
 def is_own_env_file(src: Path, substrate_dir: str) -> bool:
@@ -225,20 +256,16 @@ def is_own_env_file(src: Path, substrate_dir: str) -> bool:
 
 
 def apply_env_file(src: Path, substrate_dir: str = SUBSTRATE_DIR) -> None:
-    """Install src as the substrate checkout's .ate-dev-env.sh (so ate-setup
-    / deploy.sh source it) and merge it into this process's env (so the
-    orchestrator's own gcloud / docker / kubectl calls see the same values).
-    Resets os.environ to the startup baseline first so vars defined by a
-    previous env file don't bleed into the next one."""
+    """Source the target env file from the checkout, starting from the caller's
+    environment with cluster selectors cleared."""
     os.environ.clear()
-    os.environ.update(_ORIG_ENV)
+    os.environ.update({k: v for k, v in _ORIG_ENV.items() if k not in CLUSTER_SELECTORS})
     dst = Path(substrate_dir) / ENV_FILE_NAME
     if not is_own_env_file(src, substrate_dir):
         shutil.copy(src, dst)
-    source_env(str(dst))
-    for k in ("PROJECT_ID", "CLUSTER_NAME", "CLUSTER_LOCATION", "KO_DOCKER_REPO"):
-        if not os.environ.get(k):
-            raise RuntimeError(f"{k} not set after sourcing {src}")
+    source_env(dst)
+    if not os.environ.get("KO_DOCKER_REPO"):
+        raise RuntimeError(f"KO_DOCKER_REPO not set after sourcing {src}")
 
 
 def clear_env_file(src: Path, substrate_dir: str = SUBSTRATE_DIR) -> None:
@@ -274,6 +301,123 @@ def gcloud_setup_for_target_cluster(configure_docker: bool) -> None:
             os.environ["PROJECT_ID"],
         ]
     )
+
+
+def prepare_kubeconfig_users(config: dict[str, Any]) -> None:
+    # kubectl --flatten embeds certificates and keys but leaves these paths
+    # relative to the original kubeconfig. The first file defining a user wins.
+    files = os.environ.get("KUBECONFIG") or str(Path.home() / ".kube" / "config")
+    for user in config.get("users") or ():
+        auth = user["user"]
+        provider = auth.get("auth-provider") or {}
+        if provider.get("name") == "oidc" and (provider.get("config") or {}).get("refresh-token"):
+            raise ValueError(
+                "OIDC refresh tokens cannot be written back from the temporary kubeconfig. "
+                "Use an exec credential plugin for this target."
+            )
+        token_file = auth.get("tokenFile")
+        command = (auth.get("exec") or {}).get("command", "")
+        relative_token = token_file and not os.path.isabs(token_file)
+        relative_exec = os.sep in command and not os.path.isabs(command)
+        if not relative_token and not relative_exec:
+            continue
+        for filename in filter(None, files.split(os.pathsep)):
+            names = run(
+                ["kubectl", "--kubeconfig", filename, "config", "view",
+                 "-o", "jsonpath-as-json={.users[*].name}"],
+                stdout=subprocess.PIPE, text=True,
+            ).stdout
+            if user["name"] in json.loads(names):
+                # client-go cleans relative auth paths with filepath.Join.
+                directory = Path(filename).parent
+                if relative_token:
+                    auth["tokenFile"] = os.path.abspath(directory / token_file)
+                if relative_exec:
+                    auth["exec"]["command"] = os.path.abspath(directory / command)
+                break
+        else:
+            raise ValueError("Could not resolve authentication paths in the target kubeconfig.")
+
+
+def parse_target_cluster_env() -> tuple[str | None, bool]:
+    """Validate target cluster env vars and return (context, use_existing)."""
+    if os.environ.get("ATE_CONFIG"):
+        raise ValueError(
+            "ATE_CONFIG is not supported by the benchmark orchestrator. "
+            "Set target cluster variables in the env file instead."
+        )
+    kind_raw = os.environ.get("ATE_INSTALL_KIND", "")
+    if kind_raw in ("1", "true"):
+        kind = True
+    elif kind_raw in ("", "0", "false"):
+        kind = False
+    else:
+        raise ValueError(f"ATE_INSTALL_KIND must be true or false, got {kind_raw!r}")
+    context = os.environ.get("KUBECTL_CONTEXT")
+    if not context and kind:
+        context = "kind-" + (os.environ.get("KIND_CLUSTER_NAME") or "kind")
+    existing_vars = [
+        var for var, present in (
+            ("KUBECTL_CONTEXT", bool(os.environ.get("KUBECTL_CONTEXT"))),
+            ("KUBECONFIG", bool(os.environ.get("KUBECONFIG"))),
+            ("ATE_INSTALL_KIND", kind),
+        )
+        if present
+    ]
+    use_existing = bool(existing_vars)
+    missing = [var for var in GKE_COORDINATES if not os.environ.get(var)]
+    if use_existing and not missing:
+        raise ValueError(
+            "GKE coordinates and existing credentials both select a target. "
+            f"For GKE discovery, remove {', '.join(existing_vars)} from the env file. "
+            "For existing credentials, remove the GKE coordinates."
+        )
+    if not use_existing and missing:
+        raise ValueError(
+            f"Set KUBECONFIG or KUBECTL_CONTEXT in the env file, "
+            f"or complete the GKE coordinates ({', '.join(missing)} missing)."
+        )
+    return context, use_existing
+
+
+def prepare_target_cluster(kubeconfig: Path, *, configure_docker: bool) -> dict[str, str]:
+    """Select a target and pin it in the run's private kubeconfig."""
+    context, use_existing = parse_target_cluster_env()
+    if not use_existing:
+        if not shutil.which("gcloud"):
+            raise RuntimeError("Install gcloud for GKE discovery or supply existing credentials.")
+        # A previous target may have populated the file. Start discovery with an
+        # empty kubeconfig so it cannot leave a context from another target.
+        kubeconfig.unlink(missing_ok=True)
+        os.environ["KUBECONFIG"] = str(kubeconfig)
+        gcloud_setup_for_target_cluster(configure_docker)
+
+    cmd = ["kubectl", "config", "view", "--minify", "-o", "json"]
+    if context:
+        cmd.extend(["--context", context])
+    if use_existing:
+        cmd.extend(["--flatten", "--raw"])
+    config = json.loads(run(cmd, stdout=subprocess.PIPE, text=True).stdout)
+    # Minify also accepts a context whose cluster name is empty.
+    clusters = config["clusters"] or []
+    if not clusters or not clusters[0]["cluster"].get("server"):
+        raise ValueError("The target kubeconfig has no cluster server.")
+    if use_existing:
+        prepare_kubeconfig_users(config)
+        kubeconfig.unlink(missing_ok=True)
+        fd = os.open(kubeconfig, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump(config, f)
+
+    target_env = {"KUBECONFIG": str(kubeconfig), "KUBECTL_CONTEXT": config["current-context"]}
+    run(
+        [
+            "kubectl", "--request-timeout=10s", "get", "namespace", "ate-system",
+            "--ignore-not-found", "-o", "name",
+        ],
+        env={**os.environ, **target_env},
+    )
+    return target_env
 
 
 def test_type(test: dict[str, Any]) -> str:
@@ -475,6 +619,17 @@ def validate_and_normalize_tests(tests: list[dict[str, Any]]) -> None:
         name = t.get("name")
         if not t.get("targetCluster"):
             raise ValueError(f"test {name!r} missing required 'targetCluster' field")
+        ate_args = t.get("ateArgs")
+        if ate_args is not None and (
+            not isinstance(ate_args, list) or not all(isinstance(arg, str) for arg in ate_args)
+        ):
+            raise ValueError(f"test {name!r}: 'ateArgs' must be a list of strings")
+        for arg in ate_args or ():
+            flag = arg.partition("=")[0]
+            if flag == "--config":
+                raise ValueError(f"test {name!r}: --config in ateArgs is not supported")
+            if flag in ("--kubeconfig", "--context", "--kind", "--kind-cluster-name"):
+                raise ValueError(f"test {name!r}: {flag} in ateArgs belongs in the target env file")
         sandbox_class = t.get("sandboxClass", "gvisor")
         if sandbox_class not in SANDBOX_CLASSES:
             raise ValueError(
@@ -503,6 +658,71 @@ def validate_and_normalize_tests(tests: list[dict[str, Any]]) -> None:
             # Only the locust runner starts observers (runner.py --test-entry).
             raise ValueError(f"test {name!r}: 'observers' is supported only for type locust")
         isolate_block(t)
+        workers.config(t)
+
+
+def _iter_alerts(test: dict[str, Any]) -> Iterable[Any]:
+    for ev in test.get("evaluations") or []:
+        conditions = ev.get("conditions")
+        if conditions is None:
+            continue
+        if not isinstance(conditions, list):
+            yield conditions
+            continue
+        for cond in conditions:
+            if not isinstance(cond, dict):
+                yield cond
+                continue
+            if "alerts" not in cond:
+                continue
+            alerts = cond["alerts"]
+            if isinstance(alerts, list):
+                yield from alerts
+            else:
+                yield alerts
+
+
+def has_matching_alert(test: dict[str, Any], run_context: str | None) -> bool:
+    """Return whether any alert in test's evaluations matches run_context; malformed entries count as matching."""
+    for alert in _iter_alerts(test):
+        if not isinstance(alert, dict):
+            return True
+        contexts = alert.get("contexts", ["*"])
+        if (
+            not isinstance(contexts, list)
+            or not contexts
+            or not all(isinstance(c, str) and c and c == c.strip() for c in contexts)
+        ):
+            return True
+        if context_matches(contexts, run_context):
+            return True
+    return False
+
+
+def log_alert_validation_warnings(
+    tests: list[dict[str, Any]], registry: dict[str, Any]
+) -> None:
+    """Log warnings for test alerts referencing unregistered actions."""
+    for t in tests:
+        name = t.get("name")
+        for alert in _iter_alerts(t):
+            if not isinstance(alert, dict):
+                print(
+                    f"Warning: test {name!r} has malformed alert entry {alert!r}",
+                    flush=True,
+                )
+                continue
+            action = alert.get("action")
+            if not isinstance(action, str) or not action:
+                print(
+                    f"Warning: test {name!r} alert missing valid 'action'",
+                    flush=True,
+                )
+            elif action not in registry:
+                print(
+                    f"Warning: test {name!r} alert references unregistered action {action!r}",
+                    flush=True,
+                )
 
 
 def substrate_args(test: dict[str, Any]) -> list[str]:
@@ -512,7 +732,7 @@ def substrate_args(test: dict[str, Any]) -> list[str]:
     write access to <BUCKET_NAME>-assets. The teardown needs no matching flag:
     delete ate-system removes the fake data plane and any SandboxConfigs
     whether or not they were installed."""
-    args = [*test.get("ateArgs", []), *isolate_install_args(test)]
+    args = [*(test.get("ateArgs") or ()), *isolate_install_args(test)]
     if not any(a == "--sandbox-classes" or a.startswith("--sandbox-classes=") for a in args):
         args.append(f"--sandbox-classes={test.get('sandboxClass', 'gvisor')}")
     return args
@@ -537,16 +757,60 @@ def deploy_substrate(ate_args: Iterable[str] = ()) -> None:
     run(["go", "run", "./cmd/ate-setup", "deploy", "ate-system", *(str(a) for a in ate_args)], env=env)
 
 
-def teardown_substrate() -> None:
-    run_no_check(["go", "run", "./cmd/ate-setup", "delete", "ate-system"])
+def teardown_substrate(cluster_args: Iterable[str]) -> None:
+    run_no_check(["go", "run", "./cmd/ate-setup", "delete", "ate-system", *cluster_args])
 
 
-def teardown_test_workloads(test_types: Iterable[str]) -> None:
-    types = list(test_types)
-    if any(TYPES[t].USES_SHARED_WORKLOADS for t in types):
-        run_no_check(["benchmarking/workloads/deploy.sh", "--delete"])
-    for t in types:
-        TYPES[t].teardown_workloads()
+def uninstall_test_workloads(test: dict[str, Any]) -> str | None:
+    """Run the type's uninstall_workloads hook. Returns the failure, if any,
+    instead of raising it, so the teardown that follows and the remaining
+    tests still run."""
+    try:
+        TYPES[test_type(test)].uninstall_workloads(test)
+    except Exception as e:
+        print(f"Uninstalling workloads for {test['name']} failed: {e}", flush=True)
+        return f"uninstalling workloads failed: {e}"
+    return None
+
+
+def teardown_test_workloads(test_types: Iterable[str]) -> list[str]:
+    """Run each type's teardown_workloads hook. Returns the failures instead
+    of raising them, so the other types' teardowns and the remaining tests
+    still run."""
+    failures = []
+    for t in test_types:
+        try:
+            TYPES[t].teardown_workloads()
+        except Exception as e:
+            print(f"Tearing down {t} workloads failed: {e}", flush=True)
+            failures.append(f"tearing down {t} workloads failed: {e}")
+    return failures
+
+
+def read_status_configmap(name: str) -> dict[str, Any] | None:
+    """Read status.json from ConfigMap name in NAMESPACE, or None if absent or not a JSON object; raises json.JSONDecodeError on invalid JSON."""
+    r = subprocess.run(
+        ["kubectl", "get", "configmap", name, "-n", NAMESPACE, "-o", "json"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if r.returncode != 0:
+        print(
+            f"Notice: could not read results ConfigMap {name}: {r.stderr.strip()}",
+            flush=True,
+        )
+        return None
+    cm = json.loads(r.stdout)
+    raw = cm.get("data", {}).get("status.json")
+    if raw is None:
+        print(f"Warning: ConfigMap {name} missing status.json key", flush=True)
+        return None
+    parsed = json.loads(raw)
+    if not isinstance(parsed, dict):
+        print(f"Warning: ConfigMap {name} status.json is not a JSON object", flush=True)
+        return None
+    return parsed
 
 
 def run_test(
@@ -556,7 +820,7 @@ def run_test(
     commit: str,
     run_ts: int,
     manifests_dir: str = MANIFESTS_DIR,
-) -> str:
+) -> tuple[str, dict[str, Any] | None]:
     name = test["name"]
     job = job_name(name, commit)
     subs = {
@@ -582,18 +846,45 @@ def run_test(
         flags += ["--test-entry", json.dumps(test)]
     manifest = render_template(tmpl, subs, flags)
     wait_for_no_active_runners()
+    run_no_check(
+        [
+            "kubectl",
+            "delete",
+            "configmap",
+            "-n",
+            NAMESPACE,
+            "-l",
+            "app=substrate-benchmark-runner",
+            "--ignore-not-found",
+        ]
+    )
     print(f"Submitting Job {job}", flush=True)
     subprocess.run(
         ["kubectl", "apply", "-f", "-"], input=manifest, text=True, check=True
     )
     timeout = parse_duration_seconds(test["duration"]) + 1800
-    result = wait_for_job(job, timeout)
-    print(f"Job {job} result: {result}", flush=True)
-    run_no_check(
-        ["kubectl", "logs", f"job/{job}", "-n", NAMESPACE, "--tail=500"]
-    )
-    run_no_check(["kubectl", "delete", "job", job, "-n", NAMESPACE])
-    return result
+    status_data = None
+    try:
+        result = wait_for_job(job, timeout)
+        print(f"Job {job} result: {result}", flush=True)
+        run_no_check(
+            ["kubectl", "logs", f"job/{job}", "-n", NAMESPACE, "--tail=500"]
+        )
+        try:
+            status_data = read_status_configmap(job)
+        except Exception as e:
+            print(
+                f"Warning: failed to parse results ConfigMap {job}: {e}",
+                flush=True,
+            )
+    finally:
+        run_no_check(
+            ["kubectl", "delete", "job", job, "-n", NAMESPACE, "--ignore-not-found"]
+        )
+        run_no_check(
+            ["kubectl", "delete", "configmap", job, "-n", NAMESPACE, "--ignore-not-found"]
+        )
+    return result, status_data
 
 
 def write_junit_xml(
@@ -642,23 +933,21 @@ def main() -> None:
     substrate_dir = args.substrate_dir or SUBSTRATE_DIR
     tests = yaml.safe_load(Path(args.tests).read_text())["tests"]
     try:
+        alarm_bells = load_alarm_bells(args.alarm_bells)
         tests = select_tests(tests, args.test_name)
         print(f"Running {len(tests)} test(s)", flush=True)
         validate_and_normalize_tests(tests)
+        log_alert_validation_warnings(tests, alarm_bells)
         # Checks BENCHMARK_METADATA only; cluster vars may not be set yet.
         run_metadata()
         check_env_files(tests, args, substrate_dir)
-    except ValueError as e:
+    except (ValueError, ImportError) as e:
         sys.exit(str(e))
 
-    # gcloud get-credentials writes the cluster into KUBECONFIG and makes it
-    # the current context, so give the run its own file rather than the
-    # caller's ~/.kube/config. Set in _ORIG_ENV too, so it survives
-    # apply_env_file's reset.
+    # Keep a private kubeconfig for both credential discovery and existing targets.
     kubeconfig_dir = tempfile.TemporaryDirectory(prefix="orchestrator-")
     atexit.register(kubeconfig_dir.cleanup)
-    kubeconfig = str(Path(kubeconfig_dir.name) / "kubeconfig")
-    _ORIG_ENV["KUBECONFIG"] = os.environ["KUBECONFIG"] = kubeconfig
+    kubeconfig = Path(kubeconfig_dir.name) / "kubeconfig"
 
     # Every run of this invocation is stored under this timestamp (runner.py
     # --run-ts), so a run finds another test's run of the invocation by it.
@@ -691,6 +980,32 @@ def main() -> None:
     tag = build_tag(substrate_dir)
     print(f"Building {tag} from {substrate_dir}", flush=True)
 
+    results = run_tests(tests, args, tag, run_ts, kubeconfig, alarm_bells)
+
+    print("\n=== summary ===", flush=True)
+    failed = 0
+    for name, status, duration, failure_msg in results:
+        detail = f": {failure_msg}" if failure_msg else ""
+        print(f"  {name}: {status} ({duration:.2f}s){detail}", flush=True)
+        if status != "complete":
+            failed += 1
+
+    if args.junit_output:
+        print(f"Writing JUnit XML report to {args.junit_output}", flush=True)
+        write_junit_xml(args.junit_output, results)
+
+    sys.exit(1 if failed else 0)
+
+
+def run_tests(
+    tests: list[dict[str, Any]],
+    args: argparse.Namespace,
+    tag: str,
+    run_ts: int,
+    kubeconfig: Path,
+    alarm_bells: dict[str, Any],
+) -> list[tuple[str, str, float, str | None]]:
+    substrate_dir = args.substrate_dir or SUBSTRATE_DIR
     # Per-env-file caches: re-running setup for the same env file is
     # wasted work, so we track what was last set up and only redo it when
     # the env file changes (substrate images get rebuilt by ate-setup each
@@ -698,6 +1013,7 @@ def main() -> None:
     # a locust-only tests.yaml never builds the nighthawk image and vice
     # versa.
     last_env_file = None
+    target_env: dict[str, str] = {}
     images: dict[str, str] = {}
     results = []
 
@@ -709,24 +1025,31 @@ def main() -> None:
         )
 
         try:
-            apply_env_file(env_file, substrate_dir)
-        except Exception as e:
-            print(f"Failed to apply env file {env_file}: {e}", flush=True)
-            results.append((test["name"], "config-error", 0.0, str(e)))
-            clear_env_file(env_file, substrate_dir)
-            continue
-        # The env file may export a KUBECONFIG of its own.
-        os.environ["KUBECONFIG"] = kubeconfig
+            try:
+                apply_env_file(env_file, substrate_dir)
+                parse_target_cluster_env()
+                if env_file != last_env_file:
+                    # Invalidate the previous selection before prepare can
+                    # replace the private kubeconfig, even if prepare fails.
+                    last_env_file = None
+                    target_env = prepare_target_cluster(
+                        kubeconfig, configure_docker=not args.substrate_dir
+                    )
+                    images = {}
+                    last_env_file = env_file
+            except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as e:
+                print(f"Failed to prepare env file {env_file}: {e}", flush=True)
+                results.append((test["name"], "config-error", 0.0, str(e)))
+                continue
 
-        try:
-            if env_file != last_env_file:
-                # A --substrate-dir run pushes with the docker auth the
-                # caller already has.
-                gcloud_setup_for_target_cluster(
-                    configure_docker=not args.substrate_dir
-                )
-                images = {}
-                last_env_file = env_file
+            os.environ.update(target_env)
+            # Subprocesses inherit the sourced settings and pinned kubeconfig.
+            # A second source could replace the target for workload cleanup.
+            os.environ["NO_DEV_ENV"] = "1"
+            cluster_args = [
+                "--kubeconfig", target_env["KUBECONFIG"],
+                "--context", target_env["KUBECTL_CONTEXT"],
+            ]
             ttype = test_type(test)
             if ttype not in images:
                 images[ttype] = TYPES[ttype].build_image(tag)
@@ -734,20 +1057,28 @@ def main() -> None:
             # Idempotent sweep before anything else: a previous CronJob
             # fire that crashed mid-test (or any other process that left
             # state behind) would otherwise leak its substrate + workloads
-            # into this run. All teardowns use --ignore-not-found, so
-            # this is cheap on a clean cluster.
-            teardown_test_workloads(TYPES)
-            teardown_substrate()
+            # into this run. The sweperf sweep deletes its templates through
+            # the API, which also removes their golden snapshots; deleting
+            # Substrate would leave them behind. All teardowns use
+            # --ignore-not-found, so this is cheap on a clean cluster. A
+            # test run on a cluster the sweep couldn't clean can't be
+            # trusted, so it is skipped.
+            sweep_failures = sweep_all_workloads() + teardown_test_workloads(TYPES)
+            teardown_substrate(cluster_args)
+            if sweep_failures:
+                results.append((test["name"], "sweep-error", 0.0, "; ".join(["not run", *sweep_failures])))
+                continue
 
             status = "error"
             failure_msg = None
+            status_data = None
             start_time = time.time()
             try:
-                deploy_substrate(substrate_args(test))
+                deploy_substrate([*substrate_args(test), *cluster_args])
                 TYPES[ttype].pre_test(test)
                 TYPES[ttype].workloads(test)
                 try:
-                    status = run_test(
+                    status, status_data = run_test(
                         test,
                         images[ttype],
                         args.dest,
@@ -757,6 +1088,9 @@ def main() -> None:
                     )
                     if status != "complete":
                         failure_msg = f"Test finished with status: {status}"
+                    elif status_data is None:
+                        status = "missing-status"
+                        failure_msg = "Runner completed without writing results ConfigMap"
                 except Exception as e:
                     print(f"Test {test['name']} crashed: {e}", flush=True)
                     failure_msg = str(e)
@@ -766,8 +1100,45 @@ def main() -> None:
             finally:
                 # Always tear down, even if deploy or run failed, so the
                 # next test (and the next CronJob fire) starts clean.
-                teardown_test_workloads([ttype])
-                teardown_substrate()
+                uninstall_failure = uninstall_test_workloads(test)
+                if uninstall_failure:
+                    # Retry through every workload's sweep while the control
+                    # plane is still up; teardown_substrate removes it.
+                    sweep_all_workloads()
+                teardown_failures = teardown_test_workloads([ttype])
+                teardown_substrate(cluster_args)
+            # A failed uninstall or teardown can leave state behind, such as
+            # templates and their snapshots, so the test is reported as
+            # failed, with those failures added to any failure it already had.
+            failures = [m for m in [uninstall_failure, *teardown_failures] if m]
+            if failures:
+                status = "error" if status == "complete" else status
+                failure_msg = "; ".join(m for m in [failure_msg, *failures] if m)
+
+            if status_data is not None:
+                eval_error = status_data.get("evaluation_error")
+                if eval_error:
+                    print(
+                        f"Warning: evaluations failed to run for {test['name']}: {eval_error}",
+                        flush=True,
+                    )
+                    if has_matching_alert(test, args.context):
+                        err_msg = f"Evaluation error: {eval_error}"
+                        if status == "complete":
+                            status = "evaluation-error"
+                            failure_msg = err_msg
+                        else:
+                            failure_msg = f"{failure_msg}; {err_msg}"
+                alert_errors = dispatch_alerts(
+                    status_data.get("alerts") or [], args.context, alarm_bells
+                )
+                if alert_errors:
+                    joined = "; ".join(alert_errors)
+                    if status == "complete":
+                        status = "alert-failed"
+                        failure_msg = f"Alerts failed: {joined}"
+                    else:
+                        failure_msg = f"{failure_msg}; Alerts failed: {joined}"
             duration = time.time() - start_time
             results.append((test["name"], status, duration, failure_msg))
         finally:
@@ -776,18 +1147,7 @@ def main() -> None:
             # apply_env_file fails partway through.
             clear_env_file(env_file, substrate_dir)
 
-    print("\n=== summary ===", flush=True)
-    failed = 0
-    for name, status, duration, _ in results:
-        print(f"  {name}: {status} ({duration:.2f}s)", flush=True)
-        if status != "complete":
-            failed += 1
-
-    if args.junit_output:
-        print(f"Writing JUnit XML report to {args.junit_output}", flush=True)
-        write_junit_xml(args.junit_output, results)
-
-    sys.exit(1 if failed else 0)
+    return results
 
 
 if __name__ == "__main__":

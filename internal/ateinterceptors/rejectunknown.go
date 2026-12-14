@@ -28,20 +28,33 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation/field"
 )
 
-// RejectUnknownFieldsUnaryInterceptor refuses any request carrying a field
-// this binary has no descriptor for, at any level of nesting.
-func RejectUnknownFieldsUnaryInterceptor(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
-	if msg, ok := req.(proto.Message); ok {
-		if errs := findUnknownFields(msg); len(errs) > 0 {
-			return nil, resources.ToAPIError(errs)
+// NewRejectUnknownFieldsUnaryInterceptor returns a unary interceptor that
+// refuses any request carrying a field this binary has no descriptor for, at
+// any level of nesting. When skip is non-nil, fields for which
+// skip(fullMethod, fd) returns true and any messages nested under them are
+// ignored.
+func NewRejectUnknownFieldsUnaryInterceptor(skip func(fullMethod string, fd protoreflect.FieldDescriptor) bool) grpc.UnaryServerInterceptor {
+	return func(ctx context.Context, req any, info *grpc.UnaryServerInfo, handler grpc.UnaryHandler) (any, error) {
+		if msg, ok := req.(proto.Message); ok {
+			var skipField func(protoreflect.FieldDescriptor) bool
+			if skip != nil {
+				skipField = func(fd protoreflect.FieldDescriptor) bool {
+					return skip(info.FullMethod, fd)
+				}
+			}
+			if errs := findUnknownFields(msg, skipField); len(errs) > 0 {
+				return nil, resources.ToAPIError(errs)
+			}
 		}
+		return handler(ctx, req)
 	}
-	return handler(ctx, req)
 }
 
 // findUnknownFields reports an error for every unknown field in m, at every
-// level of nesting. An unknown field on m itself is reported at "request".
-func findUnknownFields(m proto.Message) field.ErrorList {
+// level of nesting, skipping fields for which skip returns true and any
+// messages nested under them. An unknown field on m itself is reported at
+// "request".
+func findUnknownFields(m proto.Message, skip func(protoreflect.FieldDescriptor) bool) field.ErrorList {
 	r := m.ProtoReflect()
 	if !r.IsValid() {
 		return nil
@@ -51,6 +64,9 @@ func findUnknownFields(m proto.Message) field.ErrorList {
 	if err := protorange.Range(r, func(p protopath.Values) error {
 		msg, ok := p.Index(-1).Value.Interface().(protoreflect.Message)
 		if !ok || len(msg.GetUnknown()) == 0 {
+			return nil
+		}
+		if pathSkipped(p.Path, skip) {
 			return nil
 		}
 		path := toFieldPath(p.Path)
@@ -68,6 +84,18 @@ func findUnknownFields(m proto.Message) field.ErrorList {
 		errs = append(errs, field.InternalError(field.NewPath("request"), err))
 	}
 	return errs
+}
+
+func pathSkipped(p protopath.Path, skip func(protoreflect.FieldDescriptor) bool) bool {
+	if skip == nil {
+		return false
+	}
+	for _, step := range p {
+		if step.Kind() == protopath.FieldAccessStep && skip(step.FieldDescriptor()) {
+			return true
+		}
+	}
+	return false
 }
 
 // toFieldPath renders a protopath as a field.Path. The root step renders as

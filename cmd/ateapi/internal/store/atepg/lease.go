@@ -89,6 +89,24 @@ func (p *Persistence) AcquireLease(ctx context.Context, key string) (*store.Leas
 	return store.NewLease(leaseCtx, closeFn), nil
 }
 
+// cleanupExpiredLeasesQuery deletes one batch of expired leases via
+// leases_expires_at_idx. It uses statement_timestamp() (STABLE) rather than
+// clock_timestamp() (VOLATILE) because PostgreSQL cannot use a VOLATILE
+// expression as an index condition. ORDER BY expires_at keeps the inner scan
+// on the index when expired rows exceed leaseCleanupBatch. Without it,
+// PostgreSQL falls back to an inner Seq Scan. Materializing the subquery with
+// = ANY(ARRAY(...)) instead of IN avoids a HashAggregate on ctid (which lacks
+// statistics and triggers a Hash Join with an outer Seq Scan) and runs the
+// outer DELETE as a single Tid Scan.
+const cleanupExpiredLeasesQuery = `
+	DELETE FROM leases
+	WHERE ctid = ANY(ARRAY(
+		SELECT ctid FROM leases
+		WHERE expires_at <= statement_timestamp()
+		ORDER BY expires_at
+		LIMIT $1
+		FOR UPDATE SKIP LOCKED))`
+
 // cleanupExpiredLeases deletes expired lease rows and returns how many it
 // removed. Acquisition reclaims an expired row for its own key by itself, so
 // this only keeps rows for keys nobody asks for again from accumulating. It
@@ -101,13 +119,7 @@ func (p *Persistence) AcquireLease(ctx context.Context, key string) (*store.Leas
 func (p *Persistence) cleanupExpiredLeases(ctx context.Context) (int64, error) {
 	var deleted int64
 	for {
-		tag, err := p.watchPool.Exec(ctx, `
-			DELETE FROM leases
-			WHERE key IN (
-				SELECT key FROM leases
-				WHERE expires_at <= clock_timestamp()
-				LIMIT $1
-				FOR UPDATE SKIP LOCKED)`, leaseCleanupBatch)
+		tag, err := p.watchPool.Exec(ctx, cleanupExpiredLeasesQuery, leaseCleanupBatch)
 		if err != nil {
 			return deleted, fmt.Errorf("deleting expired leases: %w", err)
 		}

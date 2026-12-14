@@ -348,7 +348,7 @@ func (w *ActorWorkflow) ensureTagSourceSnapshotDurable(ctx context.Context, acto
 	applied := proto.CloneOf(actor.GetStatus())
 	// The request was valid, so a state that conflicts with the record is
 	// atelet breaking its contract.
-	if err := applyAteletResponseState(ctx, applied, resp.GetState()); err != nil {
+	if err := applyAteletResponseState(ctx, w.gates, actorRef, applied, resp.GetState()); err != nil {
 		return nil, apierror.Internal("atelet on node %q reported a state for Actor %s that conflicts with its record: %w", snap.GetLocality(), actorRef, err)
 	}
 	stored, err := w.store.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(toUpdate *ateapi.Actor) error {
@@ -468,6 +468,7 @@ func (w *ActorWorkflow) ensureTagSnapshotRecorded(ctx context.Context, tag *atea
 		ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_PENDING,
 	)
 	pending.SandboxRuntime = proto.CloneOf(snapshot.GetSandboxRuntime())
+	pending.Capabilities = proto.CloneOf(snapshot.GetCapabilities())
 	stored, err := w.store.UpdateTag(ctx, tagRef, store.PreconditionFrom(tag), func(toUpdate *ateapi.Tag) error {
 		toUpdate.Status.Snapshot = pending
 		return nil
@@ -526,6 +527,7 @@ func (w *ActorWorkflow) ensureTagFinalized(ctx context.Context, tag *ateapi.Tag,
 		ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED,
 	)
 	finalSnapshot.SandboxRuntime = proto.CloneOf(snapshot.GetSandboxRuntime())
+	finalSnapshot.Capabilities = proto.CloneOf(snapshot.GetCapabilities())
 	stored, err := w.store.UpdateTag(ctx, tagRef, store.PreconditionFrom(tag), func(toUpdate *ateapi.Tag) error {
 		toUpdate.Status.Snapshot = finalSnapshot
 		return nil

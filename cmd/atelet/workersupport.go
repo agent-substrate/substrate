@@ -19,6 +19,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"log/slog"
+	"slices"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/atelet/internal/apivalidation"
@@ -207,12 +208,25 @@ func toAteAPISandboxClasses(in []*ateletpb.WorkerSandboxClass) []*ateapi.WorkerS
 	out := make([]*ateapi.WorkerSandboxClass, 0, len(in))
 	for _, c := range in {
 		out = append(out, &ateapi.WorkerSandboxClass{
-			SandboxClass:       c.GetSandboxClass(),
-			DefaultRuntime:     toAteAPISandboxRuntime(c.GetDefaultRuntime()),
-			RestorableRuntimes: toAteAPISandboxRuntimes(c.GetRestorableRuntimes()),
+			SandboxClass:         c.GetSandboxClass(),
+			DefaultRuntime:       toAteAPISandboxRuntime(c.GetDefaultRuntime()),
+			RestorableRuntimes:   toAteAPISandboxRuntimes(c.GetRestorableRuntimes()),
+			DeclaredCapabilities: toAteAPICapabilities(c.GetDeclaredCapabilities()),
 		})
 	}
 	return out
+}
+
+// toAteAPICapabilities converts atelet's WorkerCapabilities to the control
+// plane's, collapsing an empty list to nil so empty capabilities emit zero
+// wire bytes.
+func toAteAPICapabilities(in *ateletpb.WorkerCapabilities) *ateapi.WorkerCapabilities {
+	if len(in.GetSupported()) == 0 {
+		return nil
+	}
+	return &ateapi.WorkerCapabilities{
+		Supported: slices.Clone(in.GetSupported()),
+	}
 }
 
 // toAteAPISandboxRuntime converts atelet's WorkerSandboxRuntime to the control

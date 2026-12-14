@@ -34,9 +34,9 @@ func TestWaitForCacheSync(t *testing.T) {
 	})
 	t.Run("timeout names only unsynced caches", func(t *testing.T) {
 		err := WaitForCacheSync(t.Context(), 10*time.Millisecond, map[string]cache.InformerSynced{
-			"SandboxConfigs": pending, "CSIDriverConfigs": pending, "atelet Pods": ready,
+			"SandboxConfigs": pending, "WorkerPools": pending, "atelet Pods": ready,
 		})
-		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "CSIDriverConfigs, SandboxConfigs") || strings.Contains(err.Error(), "atelet Pods") {
+		if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "SandboxConfigs, WorkerPools") || strings.Contains(err.Error(), "atelet Pods") {
 			t.Fatalf("cache timeout = %v, want deadline and only unsynced cache names", err)
 		}
 		if !strings.Contains(err.Error(), "check logs for more details") {

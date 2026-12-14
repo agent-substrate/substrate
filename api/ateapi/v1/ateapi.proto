@@ -145,6 +145,44 @@ service Control {
     option (method).resource = "ExternalVolume";
   }
 
+  // List the ExternalVolumes that resources in an atespace may reference:
+  // the ones it owns and the ones other atespaces share with it through a
+  // ReferencePolicy.
+  rpc ListUsableExternalVolumes(ListUsableExternalVolumesRequest) returns (ListUsableExternalVolumesResponse) {
+    option (method) = {
+      resource : "ExternalVolume"
+      preview_gate : {name : "ExternalVolumes"}
+    };
+  }
+
+  // Get the reference policy nested under an ExternalVolume. Not preview
+  // gated, so a policy stays readable while ExternalVolumes is disabled.
+  rpc GetExternalVolumeReferencePolicy(GetExternalVolumeReferencePolicyRequest) returns (ReferencePolicy) {
+    option (method).resource = "ReferencePolicy";
+  }
+
+  // Create the reference policy nested under an ExternalVolume.
+  rpc CreateExternalVolumeReferencePolicy(CreateExternalVolumeReferencePolicyRequest) returns (ReferencePolicy) {
+    option (method) = {
+      resource : "ReferencePolicy"
+      preview_gate : {name : "ExternalVolumes"}
+    };
+  }
+
+  // Replace the reference policy nested under an ExternalVolume.
+  rpc UpdateExternalVolumeReferencePolicy(UpdateExternalVolumeReferencePolicyRequest) returns (ReferencePolicy) {
+    option (method) = {
+      resource : "ReferencePolicy"
+      preview_gate : {name : "ExternalVolumes"}
+    };
+  }
+
+  // Delete the reference policy nested under an ExternalVolume. Not preview
+  // gated, so a policy stays revocable while ExternalVolumes is disabled.
+  rpc DeleteExternalVolumeReferencePolicy(DeleteExternalVolumeReferencePolicyRequest) returns (ReferencePolicy) {
+    option (method).resource = "ReferencePolicy";
+  }
+
   // List Workers.
   rpc ListWorkers(ListWorkersRequest) returns (ListWorkersResponse) {
     option (method).resource = "Worker";
@@ -449,6 +487,31 @@ message Snapshot {
   //
   // +k8s:optional
   ActorSandboxRuntime sandbox_runtime = 8;
+
+  // Capabilities required to restore this snapshot.
+  //
+  // +k8s:optional
+  SnapshotCapabilities capabilities = 9;
+}
+
+// SnapshotCapabilities declares opaque internal capability tokens required to
+// restore a snapshot. Callers must not parse or depend on token names as a
+// stable API contract.
+//
+// A worker matches when the `declared_capabilities.supported` field on its
+// WorkerSandboxClass entry for the snapshot's sandbox class contains every
+// token in `required` by exact string equality. The worker may declare
+// additional tokens.
+message SnapshotCapabilities {
+  // Set of opaque capability tokens required by the snapshot's data or format.
+  // When unset or empty, any worker of the snapshot's sandbox class can
+  // restore the snapshot.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=64
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:format=k8s-short-name
+  repeated string required = 1;
 }
 
 // SnapshotFidelity orders the state layers a snapshot can hold, lowest to
@@ -795,8 +858,9 @@ message HttpsRule {
   // +k8s:optional
   HttpRuleEffects effects = 3;
 
-  // Configures gateway-to-destination TLS when this HTTPS rule is selected.
-  // They are applied only when this is the deciding rule.
+  // TLS settings the gateway uses when it originates TLS to the destination.
+  // Like effects, they do not authorize traffic and apply only when this is
+  // the deciding rule.
   //
   // +k8s:optional
   // +k8s:ifDisabled(EgressClientCertificates)=+k8s:forbidden
@@ -866,8 +930,11 @@ message ActorClientCertificateSource {
 
 // ActorCertificateKeyType selects the key type for an actor client certificate.
 enum ActorCertificateKeyType {
+  // Not set and rejected.
   ACTOR_CERTIFICATE_KEY_TYPE_UNSPECIFIED = 0;
-  ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256 = 1;
+  // ECDSA on the NIST P-384 curve.
+  ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384 = 1;
+  // Keep this in sync with ActorClientCertificateSource.key_type's maximum.
 }
 
 // TlsPassthroughRule allows TLS that the gateway forwards without decryption.
@@ -1472,17 +1539,17 @@ message CsiVolumeStatus {
   // `volume_context` is the driver metadata the node plugin needs to mount
   // the volume, such as an NFS server and export path. It is passed as the
   // volume context of the node plugin's stage and publish calls. Keys and
-  // values are the driver's own, so the map is only bounded: at most 128
-  // entries, keys of at most 256 bytes, values of at most 4095 bytes, 4 KiB
+  // values are the driver's own, so the map is only bounded: at most 16
+  // entries, keys of at most 128 bytes, values of at most 256 bytes, 1 KiB
   // in total, and no NUL bytes. Attachment metadata is per node and not
   // recorded here.
   //
   // +k8s:optional
-  // +k8s:maxProperties=128
+  // +k8s:maxProperties=16
   // +k8s:eachKey=+k8s:minLength=1
-  // +k8s:eachKey=+k8s:maxBytes=256
-  // +k8s:eachVal=+k8s:maxBytes=4095
-  // +k8s:customValidation # at most 4 KiB in total, the CSI limit for map fields; no NUL bytes
+  // +k8s:eachKey=+k8s:maxBytes=128
+  // +k8s:eachVal=+k8s:maxBytes=256
+  // +k8s:customValidation # at most 1 KiB in total; no NUL bytes
   map<string, string> volume_context = 3;
 
   // `mount_options` from the volume's class, passed to the CSI driver as
@@ -1497,6 +1564,51 @@ message CsiVolumeStatus {
   // +k8s:eachVal=+k8s:maxBytes=256
   // +k8s:customValidation # at most 512 bytes in total; no control characters or surrounding whitespace
   repeated string mount_options = 4;
+}
+
+// ReferencePolicy says which other atespaces, or all of them, may have
+// resources that reference its parent resource. A resource has at most one
+// reference policy, named "default". Resources in the parent's own atespace
+// need no policy, and a resource without one is not shared.
+//
+// +k8s:customValidation # atespaces excludes the parent's atespace and is empty when all_atespaces is set
+message ReferencePolicy {
+  option (resource) = {
+    parents : "ExternalVolume"
+    singleton : true
+    plural : "ReferencePolicies"
+  };
+
+  // Standard resource metadata. Atespace must match the parent and name must
+  // be "default". Both are caller-specified on create and immutable. UID,
+  // version, create_time, and update_time are server-managed.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  // +k8s:subfield(name)=+k8s:format=ate-singleton-name
+  ResourceMetadata metadata = 1;
+
+  // Other atespaces whose resources may reference the parent. The parent's own
+  // atespace may not be listed. An empty list with all_atespaces unset shares
+  // the parent with no other atespace, the same as having no policy.
+  //
+  // Entries match atespaces by name and are not checked for existence. Deleting
+  // an atespace leaves its entry in place, so an atespace created later with
+  // the same name gets the same access. Remove the entry when you delete the
+  // atespace.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=1000
+  // +k8s:listType=map
+  // +k8s:listMapKey=name
+  // +k8s:customValidation # atespace refs set no atespace
+  repeated ObjectRef atespaces = 2;
+
+  // Shares the parent with every atespace, including ones created later.
+  // When true, atespaces must be empty.
+  //
+  // +k8s:optional
+  bool all_atespaces = 3;
 }
 
 // Atespace is the isolation boundary an Actor is created into. Global-scoped:
@@ -2750,16 +2862,6 @@ message MintActorJwtResponse {
 
 // Request message for MintActorCertificate.
 message MintActorCertificateRequest {
-  // Options identifies the expected actor incarnation.
-  message Options {
-    // UID of the actor referenced by MintActorCertificateRequest.actor.
-    // If unset, no UID precondition is applied.
-    //
-    // +k8s:optional
-    // +k8s:format=k8s-uuid
-    string uid = 1;
-  }
-
   // The actor for which the certificate should be issued.
   //
   // Must be a valid actor that currently exists according to the actor store.
@@ -2768,17 +2870,20 @@ message MintActorCertificateRequest {
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
 
+  // UID of the actor for this Mint request. The request will fail with
+  // `ABORTED` if this does not match the current Actor referenced by the
+  // `actor` ObjectRef due to Actor name recycling.
+  //
+  // +k8s:required
+  // +k8s:format=k8s-uuid
+  string actor_uid = 2;
+
   // Request contains DER encoded bytes of an X.509 certificate signing
   // request. The signer verifies its signature and uses only its public key.
   //
   // +k8s:required
   // +k8s:maxBytes=16384
-  bytes certificate_signing_request = 2;
-
-  // Preconditions for issuing the certificate.
-  //
-  // +k8s:optional
-  Options options = 3;
+  bytes certificate_signing_request = 3;
 }
 
 // Response message for MintActorCertificate.
@@ -2888,6 +2993,112 @@ message ListExternalVolumesResponse {
 
   // Pagination token for the next page. Empty on the last page.
   string next_page_token = 2;
+}
+
+// ListUsableExternalVolumesRequest selects a page of the ExternalVolumes an
+// atespace may reference.
+message ListUsableExternalVolumesRequest {
+  // The atespace whose resources would reference the volumes.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:forbidden
+  ObjectRef atespace = 1;
+
+  // Pagination controls.
+  //
+  // +k8s:optional
+  ListOptions options = 2;
+}
+
+// ListUsableExternalVolumesResponse is one page of the ExternalVolumes an
+// atespace may reference.
+message ListUsableExternalVolumesResponse {
+  // ExternalVolume names one volume the atespace may reference. It is not the
+  // ExternalVolume resource, so a shared volume's details stay readable only
+  // to those allowed to get it.
+  message ExternalVolume {
+    // The volume, as an ActorTemplate references it.
+    ObjectRef external_volume = 1;
+  }
+
+  // The volumes in this page, ordered by atespace, then name.
+  repeated ExternalVolume external_volumes = 1;
+
+  // Pagination token for the next page. Empty on the last page.
+  string next_page_token = 2;
+}
+
+// GetExternalVolumeReferencePolicyRequest identifies an ExternalVolume's
+// reference policy.
+message GetExternalVolumeReferencePolicyRequest {
+  // The parent ExternalVolume of the policy to retrieve.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
+
+  // Name of the singleton reference policy. Must be "default".
+  //
+  // +k8s:required
+  // +k8s:format=ate-singleton-name
+  string name = 2;
+}
+
+// CreateExternalVolumeReferencePolicyRequest creates a reference policy for
+// an ExternalVolume.
+//
+// +k8s:customValidation # atespaces must match
+message CreateExternalVolumeReferencePolicyRequest {
+  // Parent ExternalVolume under which to create the policy.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
+
+  // The policy to create. metadata.name must be "default" and
+  // metadata.atespace must match external_volume.atespace.
+  //
+  // +k8s:required
+  ReferencePolicy reference_policy = 2;
+}
+
+// UpdateExternalVolumeReferencePolicyRequest replaces an ExternalVolume's
+// reference policy.
+//
+// +k8s:customValidation # atespaces must match
+message UpdateExternalVolumeReferencePolicyRequest {
+  // Parent ExternalVolume under which to update the policy.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
+
+  // Full replacement. Metadata UID and version are required preconditions;
+  // atespace and name are immutable and must match the existing policy.
+  //
+  // +k8s:required
+  ReferencePolicy reference_policy = 2;
+}
+
+// DeleteExternalVolumeReferencePolicyRequest identifies an ExternalVolume's
+// reference policy.
+message DeleteExternalVolumeReferencePolicyRequest {
+  // The parent ExternalVolume of the policy to delete.
+  //
+  // +k8s:required
+  // +k8s:subfield(atespace)=+k8s:required
+  ObjectRef external_volume = 1;
+
+  // Name of the singleton reference policy. Must be "default".
+  //
+  // +k8s:required
+  // +k8s:format=ate-singleton-name
+  string name = 2;
+
+  // Optional per-delete preconditions.
+  //
+  // +k8s:optional
+  DeleteOptions options = 3;
 }
 
 // DeleteOptions are the optional guards a Delete request may carry.
@@ -3270,6 +3481,29 @@ message WorkerSandboxClass {
   // +k8s:maxItems=32
   // +k8s:listType=atomic
   repeated WorkerSandboxRuntime restorable_runtimes = 3;
+
+  // Capabilities this worker declares it can restore for this sandbox class.
+  //
+  // +k8s:optional
+  WorkerCapabilities declared_capabilities = 4;
+}
+
+// WorkerCapabilities declares opaque internal capability tokens supported by
+// a worker's sandbox class. Callers must not parse or depend on token names
+// as a stable API contract.
+//
+// A worker matches a snapshot of this sandbox class when `supported` contains
+// every token in `Snapshot.capabilities.required` by exact string equality.
+// The worker may declare additional tokens.
+message WorkerCapabilities {
+  // Set of opaque capability tokens this worker can restore. When unset or
+  // empty, the worker cannot restore any snapshot that requires capabilities.
+  //
+  // +k8s:optional
+  // +k8s:maxItems=64
+  // +k8s:listType=set
+  // +k8s:eachVal=+k8s:format=k8s-short-name
+  repeated string supported = 1;
 }
 
 // WorkerSandboxRuntime is one runtime a Worker runs for the class of its
@@ -3652,8 +3886,9 @@ message MintWorkerActorCertificateRequest {
   // +k8s:subfield(atespace)=+k8s:required
   ObjectRef actor = 1;
 
-  // The UID of the actor --- used to guard against deletion and recreation of
-  // an actor with the same name.
+  // UID of the actor for this Mint request. The request will fail with
+  // `ABORTED` if this does not match the current Actor referenced by the
+  // `actor` ObjectRef due to Actor name recycling.
   //
   // +k8s:required
   // +k8s:format=k8s-uuid

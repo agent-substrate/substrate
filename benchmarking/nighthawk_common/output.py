@@ -32,7 +32,12 @@ import re
 import shutil
 from pathlib import Path
 
+from kubernetes import client, config
+
 from nighthawk_common import spec as spec_mod
+
+STATUS_CONFIGMAP_NAMESPACE = "benchmarking"
+STATUS_CONFIGMAP_TIMEOUT_SECONDS = 15
 
 # Statistic carrying client-measured end-to-end request latency.
 LATENCY_STAT_ID = "benchmark_http_client.request_to_response"
@@ -331,3 +336,27 @@ def upload_files(paths: list[Path], prefix: str) -> list[str]:
             print(f"Upload of {src} failed: {e}", flush=True)
             failures.append(f"upload of {src.name} failed: {e}")
     return failures
+
+
+def write_status_configmap(cm_name: str, status_json: str) -> None:
+    """Write status.json to a ConfigMap in STATUS_CONFIGMAP_NAMESPACE."""
+    try:
+        config.load_incluster_config()
+    except config.ConfigException:
+        try:
+            config.load_kube_config()
+        except config.ConfigException:
+            raise RuntimeError("no Kubernetes credentials available") from None
+
+    v1 = client.CoreV1Api()
+    body = client.V1ConfigMap(
+        metadata=client.V1ObjectMeta(
+            name=cm_name,
+            namespace=STATUS_CONFIGMAP_NAMESPACE,
+            labels={"app": "substrate-benchmark-runner"},
+        ),
+        data={"status.json": status_json},
+    )
+    v1.create_namespaced_config_map(
+        STATUS_CONFIGMAP_NAMESPACE, body, _request_timeout=STATUS_CONFIGMAP_TIMEOUT_SECONDS
+    )

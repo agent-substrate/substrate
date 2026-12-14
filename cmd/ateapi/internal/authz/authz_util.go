@@ -47,7 +47,6 @@ const (
 	RoleController       = "controller"
 	RoleEgressGateway    = "egress_gateway"
 	RoleIngressRouter    = "ingress_router"
-	RoleAtelet           = "atelet"
 	RoleAPIServerSidecar = "api_server_sidecar"
 
 	RelationCanCreateAtespace       = "can_create_atespace"
@@ -86,6 +85,11 @@ const (
 	RelationCanListCSIDrivers            = "can_list_csi_drivers"
 	RelationCanCreateExternalVolumeClass = "can_create_external_volume_class"
 	RelationCanListExternalVolumeClasses = "can_list_external_volume_classes"
+	RelationCanListUsableExternalVolumes = "can_list_usable_external_volumes"
+	RelationCanGetReferencePolicy        = "can_get_reference_policy"
+	RelationCanCreateReferencePolicy     = "can_create_reference_policy"
+	RelationCanUpdateReferencePolicy     = "can_update_reference_policy"
+	RelationCanDeleteReferencePolicy     = "can_delete_reference_policy"
 
 	// maxTuplesPerWrite is OpenFGA's default maximum number of tuples allowed in a single Write request.
 	maxTuplesPerWrite = 100
@@ -259,7 +263,6 @@ type SystemPrincipals struct {
 	ControllerSPIFFEID       string
 	EgressGatewaySPIFFEIDs   []string
 	IngressRouterSPIFFEIDs   []string
-	AteletSPIFFEID           string
 	APIServerSidecarSPIFFEID string
 }
 
@@ -319,7 +322,6 @@ func parseSystemPrincipals(system SystemPrincipals) (map[string][]string, error)
 	}
 	bindings := []binding{
 		{role: RoleController, spiffeID: system.ControllerSPIFFEID},
-		{role: RoleAtelet, spiffeID: system.AteletSPIFFEID},
 		{role: RoleAPIServerSidecar, spiffeID: system.APIServerSidecarSPIFFEID},
 	}
 	for _, id := range system.IngressRouterSPIFFEIDs {

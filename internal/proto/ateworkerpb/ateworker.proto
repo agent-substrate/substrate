@@ -512,6 +512,16 @@ message CheckpointWorkloadResponse {
   // data_snapshot_files is the subset of snapshot_files that restores the
   // actor at VOLUMES fidelity on its own. Empty when the capture holds no durable data.
   repeated string data_snapshot_files = 2;
+
+  // Capabilities required to restore the written snapshot.
+  SnapshotCapabilities capabilities = 3;
+}
+
+// SnapshotCapabilities declares opaque internal capability tokens required to
+// restore a snapshot.
+message SnapshotCapabilities {
+  // Set of opaque capability tokens required by the snapshot's data or format.
+  repeated string required = 1;
 }
 
 message RestoreWorkloadRequest {

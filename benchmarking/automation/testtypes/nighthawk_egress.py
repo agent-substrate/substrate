@@ -23,7 +23,6 @@ from util import build_and_push, run, run_no_check
 
 TEST_TYPE = "nighthawk-egress"
 DOCKERFILE = "benchmarking/nighthawk-egress/Dockerfile"
-USES_SHARED_WORKLOADS = False
 # The rig loads the gateway from one actor and is sized for one Envoy worker thread.
 ENVOY_CPU = 1
 
@@ -34,6 +33,8 @@ _UNSUPPORTED_TOP_LEVEL_KEYS = (
     "actorMemory",
     "actorCPU",
     "workerMemory",
+    "workerResources",
+    "workerNodeAffinity",
     "workerWaitTimeout",
     "isolate",
 )
@@ -157,6 +158,10 @@ def check_workloads(test: dict[str, Any]) -> None:
 
 def workloads(test: dict[str, Any]) -> None:
     """pre_test deploys the nighthawk-egress workloads."""
+
+
+def uninstall_workloads(test: dict[str, Any]) -> None:
+    """teardown_workloads deletes the nighthawk-egress workloads."""
 
 
 def teardown_workloads() -> None:

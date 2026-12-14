@@ -215,8 +215,8 @@ func (h *Handler) clientCertificate(ctx context.Context, ref resources.ActorRef,
 
 	switch {
 	case src.GetActorCertificate() != nil:
-		// The gateway generates P-256 keys only.
-		if keyType := src.GetActorCertificate().GetKeyType(); keyType != ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P256 {
+		// The gateway generates P-384 keys only.
+		if keyType := src.GetActorCertificate().GetKeyType(); keyType != ateapi.ActorCertificateKeyType_ACTOR_CERTIFICATE_KEY_TYPE_ECDSA_P384 {
 			slog.ErrorContext(ctx, "egress denied: policy selects a client certificate key type this gateway does not generate",
 				slog.Any("actor", ref), slog.String("host", dest.Hostname), slog.String("keyType", keyType.String()))
 			return nil, extproc.NewReqError(envoy_type.StatusCode_InternalServerError, deniedBody)

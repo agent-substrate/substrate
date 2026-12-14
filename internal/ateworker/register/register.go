@@ -175,13 +175,16 @@ func buildRuntime(rt sandboxruntimes.Runtime, workerAttrs sandboxruntimes.Attrib
 // buildRuntimesRequest builds the SetWorkerSandboxRuntimesRequest for one
 // class of the sandbox runtimes file, the one this worker implements, for the
 // worker process registered with epoch.
-func buildRuntimesRequest(epoch int64, class *sandboxruntimes.Class, workerAttrs sandboxruntimes.Attributes) *ateletpb.SetWorkerSandboxRuntimesRequest {
+func buildRuntimesRequest(epoch int64, class *sandboxruntimes.Class, workerAttrs sandboxruntimes.Attributes, caps []string) *ateletpb.SetWorkerSandboxRuntimesRequest {
 	c := &ateletpb.WorkerSandboxClass{
 		SandboxClass:   class.SandboxClass,
 		DefaultRuntime: buildRuntime(class.DefaultRuntime, workerAttrs),
 	}
 	for _, rt := range class.RestorableRuntimes {
 		c.RestorableRuntimes = append(c.RestorableRuntimes, buildRuntime(rt, workerAttrs))
+	}
+	if len(caps) > 0 {
+		c.DeclaredCapabilities = &ateletpb.WorkerCapabilities{Supported: slices.Clone(caps)}
 	}
 	return &ateletpb.SetWorkerSandboxRuntimesRequest{
 		Epoch:          epoch,
@@ -251,6 +254,9 @@ type ReportConfig struct {
 	// RuntimeAttributes identify process-level compatibility requirements on
 	// every runtime.
 	RuntimeAttributes sandboxruntimes.Attributes
+	// Capabilities lists the opaque snapshot capability tokens this worker can
+	// restore for SandboxClass. Unset emits nil on the wire.
+	Capabilities []string
 	// SandboxClass is the class this worker implements ("gvisor", "microvm").
 	SandboxClass string
 	// RuntimesFile is the sandbox runtimes file atelet keeps for this worker
@@ -476,7 +482,7 @@ func (r *reconciler) sync(ctx context.Context) (retry bool, err error) {
 		slog.WarnContext(ctx, "Ignoring a sandbox runtimes file with no default runtime", slog.String("path", r.cfg.RuntimesFile))
 		return false, nil
 	}
-	req := buildRuntimesRequest(r.epoch, class, r.cfg.RuntimeAttributes)
+	req := buildRuntimesRequest(r.epoch, class, r.cfg.RuntimeAttributes, r.cfg.Capabilities)
 	setActorOverhead(req, r.cfg.ActorOverhead)
 	if proto.Equal(req, r.reported) {
 		return false, nil

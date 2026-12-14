@@ -128,6 +128,9 @@ one **atespace**.
 | Create, publish, delete tags | ✅ | | ✅ | ✅ | |
 | Create an actor from a tag (`sourceTag`) | ✅ | | ✅ | ✅ | |
 | Get and list external volumes | ✅ | ✅ | ✅ | ✅ | ✅ |
+| List external volumes an atespace may use | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Get external volume reference policies | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Create, update, delete external volume reference policies | ✅ | | ✅ | | |
 | Workers: get, list, list assignments | ✅ | ✅ | | | |
 | Workers: create, update, delete, drain | ✅ | | | | |
 | CSI drivers: get, list | ✅ | ✅ | | | |
@@ -140,8 +143,7 @@ one **atespace**.
 Substrate's components hold roles that access policies cannot grant, and only
 through their pod certificates. `ate-api-server`'s `--controller-spiffe-id`,
 `--egress-gateway-spiffe-id`, `--ingress-router-spiffe-id` and
-`--api-server-sidecar-spiffe-id` flags bind them, defaulting to the install's;
-`atelet`'s comes from `--atelet-service-account`.
+`--api-server-sidecar-spiffe-id` flags bind them, defaulting to the install's.
 An empty value of `--egress-gateway-spiffe-id` or `--ingress-router-spiffe-id`
 leaves that role with no holder.
 
@@ -151,7 +153,6 @@ leaves that role with no holder.
 | `egress_gateway` | `atenet-egress`, and any other SPIFFE IDs passed with `--egress-gateway-spiffe-id`, which ate-setup sets from `ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS` | Get actors and their egress policies; list actors across all atespaces; mint actor JWTs and certificates |
 | `ingress_router` | `atenet-router`, and any other SPIFFE IDs passed with `--ingress-router-spiffe-id`. The flag replaces the default, so list `atenet-router` too | Resume actors; list actors across all atespaces |
 | `ingress_router` | `atenet-router` | Resume actors; list actors across all atespaces |
-| `atelet` | `atelet` | Get actors' egress policies, for the worker that enforces them |
 | `api_server_sidecar` | the `ate-api-server` pod identity, which its sidecars share, today the objectstore control plugin | Get actors, to derive the snapshot prefixes a per-actor storage credential may cover |
 
 With `--no-atenet-router`, ate-setup does not give `ingress_router` to
@@ -162,6 +163,10 @@ without it gives the role back.
 
 Only `egress_gateway` can mint actor credentials: not even a global owner can,
 since a credential lets its holder act as the actor.
+
+`atelet` holds no role. `ate-api-server` recognizes it by the SPIFFE ID that
+`--atelet-service-account` implies, and lets it get the egress policies of
+actors on its node only.
 
 ## Checks per RPC
 
@@ -202,7 +207,7 @@ viewer, and a global role holds the same role in every atespace. So
 | `ListActors` | `can_list_actors`, the atespace, or global if none is given | Atespace viewer; for all atespaces, global viewer, `atenet-router` or `atenet-egress` |
 | `SuspendActor`, `RevertActor` | `can_suspend` / `can_revert`, the actor | Editor of its atespace |
 | `ResumeActor` | `can_resume`, the actor | Editor of its atespace; `atenet-router` |
-| `GetActorEgressPolicy` | `can_get_egress_policy`, the actor | Viewer of its atespace; `atenet-egress`; `atelet` |
+| `GetActorEgressPolicy` | `can_get_egress_policy`, the actor | Viewer of its atespace; `atenet-egress`; `atelet` on the node hosting the actor |
 | `CreateActorEgressPolicy`, `UpdateActorEgressPolicy`, `DeleteActorEgressPolicy` | `can_create_egress_policy` / `can_update_egress_policy` / `can_delete_egress_policy`, the actor | Editor of its atespace |
 | `MintActorJwt`, `MintActorCertificate` | `can_mint_actor_jwt` / `can_mint_actor_certificate`, the actor | `atenet-egress` only |
 
@@ -218,12 +223,16 @@ viewer, and a global role holds the same role in every atespace. So
 
 ### External volumes
 
-An `ExternalVolume` is read-only: the server creates and deletes it.
+The server creates and deletes each `ExternalVolume`; clients cannot write one.
+Its `ReferencePolicy` is written by owners of the volume's atespace.
 
 | RPC | Permission, on | Allowed for |
 |---|---|---|
 | `GetExternalVolume` | `can_get`, the external volume | Viewer of its atespace |
 | `ListExternalVolumes` | `can_list_external_volumes`, the atespace, or global if none is given | Atespace viewer; global viewer for all atespaces |
+| `ListUsableExternalVolumes` | `can_list_usable_external_volumes`, the atespace whose resources would reference the volumes | Viewer of that atespace. No role in the volumes' atespaces is needed. |
+| `GetExternalVolumeReferencePolicy` | `can_get_reference_policy`, the external volume | Viewer of its atespace |
+| `CreateExternalVolumeReferencePolicy`, `UpdateExternalVolumeReferencePolicy`, `DeleteExternalVolumeReferencePolicy` | `can_create_reference_policy` / `can_update_reference_policy` / `can_delete_reference_policy`, the external volume | Owner of its atespace |
 
 ### Workers
 
@@ -375,6 +384,7 @@ For a shared cluster, beyond replacing the default bootstrap owner:
   System roles are unaffected: they need the component's pod certificate.
 - **The atespace is the only boundary.** There are no per-actor or
   per-template grants.
-- **Any atelet can read any actor's egress policy.** Every node's atelet
-  shares one identity, so the `atelet` role isn't limited to actors on its
-  node ([#1564](https://github.com/agent-substrate/substrate/issues/1564)).
+- **Any worker can read the egress policy of any actor on its node.**
+  `ate-api-server` limits `atelet` to actors on its node, but `atelet` doesn't
+  check which worker on the node is asking
+  ([#1564](https://github.com/agent-substrate/substrate/issues/1564)).

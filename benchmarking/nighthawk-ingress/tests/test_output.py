@@ -21,8 +21,10 @@ preserving_proto_field_name=True) produces from a real session output
 import json
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
+from kubernetes import client, config
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
@@ -235,6 +237,50 @@ def test_write_artifacts(tmp_path, monkeypatch, testing_stage):
         "nighthawk_adjusting_001",
     ] + (["nighthawk_testing"] if testing_stage else [])
     assert {(rec["tag"], rec["test_name"]) for rec in stats} == {("abc123", "cap2")}
+
+
+def test_write_status_configmap_creates_configmap_and_handles_auth():
+    v1 = mock.Mock()
+    with (
+        mock.patch.object(output_mod.config, "load_incluster_config") as incluster,
+        mock.patch.object(output_mod.config, "load_kube_config") as kubeconfig,
+        mock.patch.object(output_mod.client, "CoreV1Api", return_value=v1),
+    ):
+        output_mod.write_status_configmap("job-1", '{"converged": true}')
+    incluster.assert_called_once_with()
+    kubeconfig.assert_not_called()
+    ns, body = v1.create_namespaced_config_map.call_args.args
+    assert ns == "benchmarking"
+    assert v1.create_namespaced_config_map.call_args.kwargs == {"_request_timeout": 15}
+    assert body.metadata.name == "job-1"
+    assert body.metadata.namespace == "benchmarking"
+    assert body.metadata.labels == {"app": "substrate-benchmark-runner"}
+    assert body.data == {"status.json": '{"converged": true}'}
+
+    v1.reset_mock()
+    with (
+        mock.patch.object(output_mod.config, "load_incluster_config", side_effect=config.ConfigException("no")),
+        mock.patch.object(output_mod.config, "load_kube_config") as kubeconfig,
+        mock.patch.object(output_mod.client, "CoreV1Api", return_value=v1),
+    ):
+        output_mod.write_status_configmap("job-2", "{}")
+    kubeconfig.assert_called_once_with()
+    v1.create_namespaced_config_map.assert_called_once()
+
+    with (
+        mock.patch.object(output_mod.config, "load_incluster_config", side_effect=config.ConfigException("no")),
+        mock.patch.object(output_mod.config, "load_kube_config", side_effect=config.ConfigException("no")),
+        pytest.raises(RuntimeError, match="no Kubernetes credentials available"),
+    ):
+        output_mod.write_status_configmap("job-3", "{}")
+
+    v1.create_namespaced_config_map.side_effect = client.ApiException(status=403, reason="Forbidden")
+    with (
+        mock.patch.object(output_mod.config, "load_incluster_config"),
+        mock.patch.object(output_mod.client, "CoreV1Api", return_value=v1),
+        pytest.raises(client.ApiException),
+    ):
+        output_mod.write_status_configmap("job-4", "{}")
 
 
 if __name__ == "__main__":

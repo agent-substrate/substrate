@@ -40,6 +40,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
+	k8stesting "k8s.io/client-go/testing"
 	kyaml "sigs.k8s.io/kustomize/kyaml/yaml"
 	"sigs.k8s.io/yaml"
 
@@ -350,6 +351,20 @@ func httpFilterChains(t *testing.T, envoyYaml string) [][]map[string]any {
 // extProcCluster returns the cluster an ext_proc filter dials, or "" for any
 // other filter.
 func extProcCluster(filter map[string]any) string {
+	if filter["name"] == "envoy.filters.http.composite" {
+		typedConfig, _ := filter["typed_config"].(map[string]any)
+		matcher, _ := typedConfig["matcher"].(map[string]any)
+		matcherList, _ := matcher["matcher_list"].(map[string]any)
+		matchers, _ := matcherList["matchers"].([]any)
+		if len(matchers) > 0 {
+			m, _ := matchers[0].(map[string]any)
+			onMatch, _ := m["on_match"].(map[string]any)
+			action, _ := onMatch["action"].(map[string]any)
+			actionConfig, _ := action["typed_config"].(map[string]any)
+			inner, _ := actionConfig["typed_config"].(map[string]any)
+			filter = inner
+		}
+	}
 	if filter["name"] != "envoy.filters.http.ext_proc" {
 		return ""
 	}
@@ -1540,6 +1555,7 @@ func TestRenderSkippedGateways(t *testing.T) {
 		dataplane    string
 		noRouter     bool
 		noEgress     bool
+		bundle       config.EgressUpstreamCABundle
 		render       func(*Env) ([]byte, error)
 		wantNoLookup []string
 	}{
@@ -1568,13 +1584,20 @@ func TestRenderSkippedGateways(t *testing.T) {
 			noEgress:  true,
 			render:    func(e *Env) ([]byte, error) { return e.renderAtenetRouterManifest(t.Context()) },
 		},
+		{
+			name:      "agentgateway egress manifest with CA bundle, no egress",
+			dataplane: config.RouterAgentgateway,
+			noEgress:  true,
+			bundle:    config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "roots.crt"},
+			render:    func(e *Env) ([]byte, error) { return e.renderAtenetEgressManifest(t.Context(), nil) },
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var looked []string
 			e := &Env{
 				Cfg: &config.Config{
 					Root: repoRoot(t), Router: tc.dataplane, Images: src,
-					NoAtenetRouter: tc.noRouter, NoAtenetEgress: tc.noEgress,
+					NoAtenetRouter: tc.noRouter, NoAtenetEgress: tc.noEgress, EgressUpstreamCABundle: tc.bundle,
 				},
 				resolver: images.NewPrebuilt(src, func(_ context.Context, ref string) (string, error) {
 					looked = append(looked, ref)
@@ -1627,6 +1650,95 @@ func TestDockerfileImagePrebuiltNotPublished(t *testing.T) {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error is missing %q:\n%v", want, err)
 		}
+	}
+}
+
+func TestPatchAtenetEgressPEPCacheTTL(t *testing.T) {
+	base, err := os.ReadFile((&config.Config{Root: repoRoot(t)}).Manifest("atenet-egress.yaml"))
+	if err != nil {
+		t.Fatalf("reading atenet-egress.yaml: %v", err)
+	}
+	for _, tc := range []struct {
+		name      string
+		ttl       time.Duration
+		wantValue string
+	}{
+		{name: "default 5s", ttl: config.DefaultEgressPEPCacheTTL, wantValue: `{"cache_ttl":"5s"}`},
+		{name: "zero disables cache", ttl: 0, wantValue: `{"cache_ttl":"0s"}`},
+		{name: "custom 15s", ttl: 15 * time.Second, wantValue: `{"cache_ttl":"15s"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			patched, err := patchAtenetEgressPEPCacheTTL(base, tc.ttl)
+			if err != nil {
+				t.Fatalf("patchAtenetEgressPEPCacheTTL(%v) error = %v", tc.ttl, err)
+			}
+			wantLine := fmt.Sprintf(`value: '%s'`, tc.wantValue)
+			if !strings.Contains(string(patched), wantLine) {
+				t.Errorf("patched manifest missing %q", wantLine)
+			}
+		})
+	}
+}
+
+func TestApplyAtenetEgressRestartsOnPEPCacheTTL(t *testing.T) {
+	const digest = "sha256:2222222222222222222222222222222222222222222222222222222222222222"
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	for _, tc := range []struct {
+		name        string
+		ttlSet      bool
+		wantRestart bool
+	}{
+		{name: "restarts when PEP cache TTL set", ttlSet: true, wantRestart: true},
+		{name: "no restart when unset", ttlSet: false, wantRestart: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			egress := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{
+					Namespace: NamespaceAteSystem,
+					Name:      "atenet-egress",
+				},
+			}
+			cs := fake.NewClientset(egress)
+			cs.Fake.Resources = []*metav1.APIResourceList{
+				{
+					GroupVersion: "v1",
+					APIResources: []metav1.APIResource{
+						{Name: "serviceaccounts", Kind: "ServiceAccount", Namespaced: true},
+						{Name: "configmaps", Kind: "ConfigMap", Namespaced: true},
+						{Name: "services", Kind: "Service", Namespaced: true},
+					},
+				},
+				{
+					GroupVersion: "apps/v1",
+					APIResources: []metav1.APIResource{
+						{Name: "deployments", Kind: "Deployment", Namespaced: true},
+					},
+				},
+			}
+			dc := dynamicfake.NewSimpleDynamicClient(clientgoscheme.Scheme)
+			dc.PrependReactor("patch", "*", func(k8stesting.Action) (bool, runtime.Object, error) {
+				return true, nil, nil
+			})
+			e := &Env{
+				Cfg: &config.Config{
+					Root:                 repoRoot(t),
+					Router:               config.RouterEnvoy,
+					Images:               src,
+					EgressPEPCacheTTL:    0,
+					EgressPEPCacheTTLSet: tc.ttlSet,
+				},
+				Kube: kube.NewFromClients(nil, cs, dc, cs.Discovery()),
+				resolver: images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+					return digest, nil
+				}),
+			}
+			if err := e.applyAtenetEgress(t.Context(), nil); err != nil {
+				t.Fatalf("applyAtenetEgress() error = %v", err)
+			}
+			if got := restartedAt(t, e, "deployment", "atenet-egress"); got != tc.wantRestart {
+				t.Errorf("restartedAt(atenet-egress) = %v, want %v", got, tc.wantRestart)
+			}
+		})
 	}
 }
 
@@ -1814,6 +1926,85 @@ func TestRenderAtenetEgressManifestUpstreamCABundle(t *testing.T) {
 			var wantMounts []corev1.VolumeMount
 			if tc.wantVolume != nil {
 				wantMounts = []corev1.VolumeMount{{Name: "egress-upstream-ca", MountPath: tc.wantWatch, ReadOnly: true}}
+			}
+			if !reflect.DeepEqual(mounts, wantMounts) {
+				t.Errorf("bundle mounts = %+v, want %+v", mounts, wantMounts)
+			}
+		})
+	}
+}
+
+func TestRenderAgentgatewayEgressManifestUpstreamCABundle(t *testing.T) {
+	const digest = "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	for _, tc := range []struct {
+		name       string
+		bundle     config.EgressUpstreamCABundle
+		wantRoot   string
+		wantVolume *corev1.ConfigMapVolumeSource
+	}{
+		{name: "unset trusts the image roots", wantRoot: "/etc/ssl/certs/ca-certificates.crt"},
+		{
+			name:     "set mounts the key as ca-bundle.pem",
+			bundle:   config.EgressUpstreamCABundle{ConfigMap: "egress-roots", Key: "roots.crt"},
+			wantRoot: "/run/egress-upstream-ca/ca-bundle.pem",
+			wantVolume: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: "egress-roots"},
+				Items:                []corev1.KeyToPath{{Key: "roots.crt", Path: "ca-bundle.pem"}},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := &Env{
+				Cfg: &config.Config{Root: repoRoot(t), Router: config.RouterAgentgateway, Images: src, EgressUpstreamCABundle: tc.bundle},
+				resolver: images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+					return digest, nil
+				}),
+			}
+			out, err := e.renderAtenetEgressManifest(t.Context(), nil)
+			if err != nil {
+				t.Fatalf("renderAtenetEgressManifest() error = %v", err)
+			}
+
+			var gatewayConfig string
+			var dep appsv1.Deployment
+			for _, doc := range strings.Split(string(out), "\n---\n") {
+				var cm corev1.ConfigMap
+				if err := yaml.Unmarshal([]byte(doc), &cm); err == nil && cm.Kind == "ConfigMap" && cm.Name == "atenet-egress-agentgateway-substrate-config" {
+					gatewayConfig = cm.Data["config.yaml"]
+				}
+				var d appsv1.Deployment
+				if err := yaml.Unmarshal([]byte(doc), &d); err == nil && d.Kind == "Deployment" && d.Name == "atenet-egress" {
+					dep = d
+				}
+			}
+			if !strings.Contains(gatewayConfig, "root: "+tc.wantRoot) {
+				t.Errorf("AgentGateway config does not use root %q:\n%s", tc.wantRoot, gatewayConfig)
+			}
+
+			var volume *corev1.ConfigMapVolumeSource
+			for _, v := range dep.Spec.Template.Spec.Volumes {
+				if v.Name == "egress-upstream-ca" {
+					volume = v.ConfigMap
+				}
+			}
+			if !reflect.DeepEqual(volume, tc.wantVolume) {
+				t.Errorf("egress-upstream-ca volume = %+v, want %+v", volume, tc.wantVolume)
+			}
+			var mounts []corev1.VolumeMount
+			for _, c := range dep.Spec.Template.Spec.Containers {
+				for _, m := range c.VolumeMounts {
+					if m.Name == "egress-upstream-ca" {
+						if c.Name != "agentgateway" {
+							t.Errorf("container %q mounts the bundle, want only agentgateway", c.Name)
+						}
+						mounts = append(mounts, m)
+					}
+				}
+			}
+			var wantMounts []corev1.VolumeMount
+			if tc.wantVolume != nil {
+				wantMounts = []corev1.VolumeMount{{Name: "egress-upstream-ca", MountPath: egressUpstreamCABundleDir, ReadOnly: true}}
 			}
 			if !reflect.DeepEqual(mounts, wantMounts) {
 				t.Errorf("bundle mounts = %+v, want %+v", mounts, wantMounts)

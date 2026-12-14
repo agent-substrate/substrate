@@ -17,9 +17,10 @@ To run the cold resume tests from your workstation instead, see
 
 1. CronJob fires on the orchestration cluster; pod starts (orchestrator +
    DIND sidecar).
-2. Orchestrator waits for DIND, copies the appropriate `ate-dev-env.sh`, runs
-   `gcloud container clusters get-credentials` for the test cluster.
-3. Shallow-clones `--repo` at `--branch`, captures the commit hash.
+2. Orchestrator waits for Docker and shallow-clones `--repo` at `--branch`
+   or uses the checkout at `--substrate-dir`.
+3. Sources each target's env file and selects its
+   [cluster credentials](#target-cluster-credentials).
 4. `docker build && docker push` builds the runner image for each test type
    in use, tagged with the commit hash: `${KO_DOCKER_REPO}/locust-test:<commit>`,
    `${KO_DOCKER_REPO}/nighthawk-ingress-test:<commit>` and/or
@@ -29,10 +30,10 @@ To run the cold resume tests from your workstation instead, see
    `ateArgs`; passes `--sandbox-classes=<class>` so `deploy ate-system`
    installs the test's class and, for `microvm`, stages the microVM guest
    assets to `<BUCKET_NAME>-assets` and applies the cluster-wide `microvm`
-   `SandboxConfig`) + `benchmarking/workloads/deploy.sh
-   --deploy --sandbox-class <class>` (these build & push substrate / workload
-   images via `ko` as part of their deploy steps — there's no separate
-   image build step). The install sets `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` to
+   `SandboxConfig`) + the test's workers (`workers.py`) and workloads
+   (`workloads/`, such as `glutton`, `ate_env`, or the `sweperf` tasks in
+   its `workloads:` block), resolving `ko://` images via `ko` as part of
+   their deploy steps (there's no separate image build step). The install sets `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` to
    the `ate-client` and `benchmarking/benchmark-runner` ServiceAccounts so the
    runner's calls pass [authorization](../../docs/guides/authorization.md), and sets
    `ATE_INGRESS_ALLOWED_SPIFFE_IDS` to `benchmarking/benchmark-runner` for the
@@ -44,26 +45,33 @@ To run the cold resume tests from your workstation instead, see
    requests=limits and Envoy's thread count to its own `envoyCpu`, then
    waits for the rollout before deploying workloads. The teardown after
    each test redeploys substrate, so the pin never outlives its run.
-   For a `nighthawk-egress` test `benchmarking/workloads/deploy.sh --deploy`
-   does not run (`USES_SHARED_WORKLOADS = False`). The orchestrator pins
+   For a `nighthawk-egress` test the shared `benchmark-workloads` worker pool
+   and ActorTemplates are not deployed. The orchestrator pins
    `deployment/atenet-egress` to 1 replica with the cpu requests=limits of
    `envoy` and `ext-proc` and Envoy's thread count at 1, runs
    `hack/setup-e2e-egress-tls-kind.sh`, and deploys `nighthawk-server` and
    the `nighthawk/tester` actor. The teardown after each test deletes them.
 6. For each test in `tests.yaml`, or only those named by `--test-name`:
-   - Submits a Job using the just-built image for the test's type
-     (`runner-job.yaml.tmpl` for locust,
+   - Deletes leftover `app=substrate-benchmark-runner` ConfigMaps before
+     submitting the Job. Submits a Job using the just-built image for the
+     test's type (`runner-job.yaml.tmpl` for locust,
      `nighthawk-ingress-runner-job.yaml.tmpl` for nighthawk-ingress,
      `nighthawk-egress-runner-job.yaml.tmpl` for nighthawk-egress).
      Every Job gets `--run-ts`, one timestamp for the whole invocation,
      which names where each run is stored, so all runs of an invocation
-     share their `run_ts=` path segment.
+     share their `run_ts=` path segment. Every Job also gets
+     `--status-configmap ${JOB_NAME}`.
      A locust Job also gets `--metadata` with the target cluster's name,
      location and project, merged with the `BENCHMARK_METADATA` environment
      variable (a JSON object) if set. A `--metadata` in the test's own
      `flags` is merged in too, its keys winning on conflict.
-   - Polls until complete/failed/timeout; tails logs; deletes the Job.
-   - Tears down workloads + substrate.
+   - Polls until complete/failed/timeout; tails logs; reads `status.json` from
+     the `<job-name>` ConfigMap in `benchmarking`, and deletes the Job and the
+     ConfigMap.
+   - Uninstalls the test's workloads, sweeping every workload if that
+     fails, then tears down workloads + substrate.
+   - Dispatches fired alerts from `status.json` matching `--context` via
+     `alerts/` (see [Alerts](#alerts)).
    - If not the last test, redeploys them so the next run starts clean.
 
 ## Choosing a sandbox class
@@ -127,25 +135,20 @@ Two flags replace the CronJob's clone and ConfigMap:
   removed after it, and the run refuses to start if that would overwrite the
   checkout's own file.
 
-Every test runs `ate-setup delete ate-system` and
-`benchmarking/workloads/deploy.sh --delete` on the cluster the env file
-names, both before and after it runs. Do not point it at a cluster you
-share. The orchestrator runs `gcloud container clusters get-credentials`
-into a kubeconfig of its own under a temporary directory, so your kubectl
-context is not changed. Scripts that source `.ate-dev-env.sh` themselves,
-such as `benchmarking/workloads/deploy.sh`, still use a `KUBECONFIG` that
-file exports, so leave it out of the env file. Set up docker auth for the
-env file's `KO_DOCKER_REPO` registry before you run it.
+Every test sweeps benchmark workloads, tears down test-type resources, and
+runs `ate-setup delete ate-system` on the cluster the env file names, both
+before and after the test. Use a dedicated test cluster. Set up
+Docker auth for the env file's `KO_DOCKER_REPO` registry before you run it.
 
-You need Python 3.10 or newer, `docker`, `git`, Go, `gcloud` with the
-`gke-gcloud-auth-plugin` component, and `kubectl` on the `PATH`. ko runs
-from `hack/tools/ko` through `go tool`. The orchestrator polls `docker info`
-first and fails if Docker is not running within 2 minutes. Relative paths
-in flags resolve against your current directory.
+You need Python 3.10 or newer, Docker, Git, Go, and `kubectl` on the PATH.
+Install any credential plugin your kubeconfig needs. For GKE discovery,
+install `gcloud` and `gke-gcloud-auth-plugin`. ko runs from `hack/tools/ko`
+through `go tool`. The orchestrator waits up to two minutes for Docker.
+Relative paths in command-line flags resolve against your current directory.
 
 ```bash
 python3 -m venv benchmarking/automation/venv
-benchmarking/automation/venv/bin/pip install -r benchmarking/automation/requirements.txt
+benchmarking/automation/venv/bin/pip install --require-hashes -r benchmarking/automation/requirements.txt
 benchmarking/automation/venv/bin/python -u benchmarking/automation/orchestrator.py \
   --substrate-dir . --env-file .ate-dev-env.sh \
   --dest gs://<DEST_BUCKET>/<PREFIX> \
@@ -156,6 +159,26 @@ benchmarking/automation/venv/bin/python -u benchmarking/automation/orchestrator.
 of the cold resume tests this way. For a quicker loop that only rebuilds the
 runner against a cluster that already has substrate, see
 [benchmarking/nighthawk-ingress/run-dev.sh](../nighthawk-ingress/run-dev.sh).
+
+## Target cluster credentials
+
+Each target env file sets `KO_DOCKER_REPO` and chooses one credential mode:
+
+- **Existing kubeconfig.** Set `KUBECONFIG` to use that file's current context
+  or set `KUBECTL_CONTEXT` to choose a named context. With only
+  `KUBECTL_CONTEXT`, the orchestrator looks in the default kubeconfig.
+  For a CronJob, mount the kubeconfig in the orchestrator and set its
+  absolute path in the target env file. Use an exec plugin for OIDC credentials
+  that need refresh. For Kind, set `ATE_INSTALL_KIND=true` to use the Kind
+  profile. The default context for that profile is `kind-${KIND_CLUSTER_NAME:-kind}`.
+- **GKE discovery.** Set `PROJECT_ID`, `CLUSTER_NAME`, and `CLUSTER_LOCATION`.
+  Remove `KUBECTL_CONTEXT` and `KUBECONFIG` from GKE target scripts
+  copied by `setup.sh` so the CronJob can fetch its own credentials.
+
+The orchestrator rejects ambiguous or missing target settings before it
+deploys or deletes anything. It selects the cluster in a private kubeconfig
+and uses it for installation, workloads, Jobs, and cleanup. The source
+kubeconfig and its current context stay intact.
 
 ## Test cluster prerequisites
 
@@ -244,3 +267,25 @@ gcloud storage buckets add-iam-policy-binding gs://<DEST_BUCKET> \
 `tests.yaml` is delivered to the orchestrator via a ConfigMap mounted at
 `/etc/orchestrator/tests.yaml`, so the image doesn't need to be rebuilt when
 the test list changes. Just reapply the config map.
+
+## Alerts
+
+Every benchmark runner writes `status.json` to a per-job `ConfigMap` in the
+`benchmarking` namespace via `--status-configmap`. `alerts` and
+`evaluation_error` are optional keys in `status.json`: runners without
+evaluations omit them, and the orchestrator tolerates their absence. Each
+runner Job template grants the `benchmark-runner` ServiceAccount a
+namespace-scoped `Role` (`benchmark-runner-status`) with `create` on
+`configmaps` in `benchmarking`. The orchestrator reads and deletes that
+`ConfigMap` with the `Job`, then dispatches matching alerts after cluster
+teardown. A matching alert fails the test if its handler raises or names an
+unknown action. An `evaluation_error` fails the test as `evaluation-error`
+when the test has a matching alert, and logs a warning otherwise:
+
+- `--context CTX`: execution context matched against each alert's `contexts`
+  list (`*` always matches, including when `--context` is omitted).
+- `--alarm-bells PATH_OR_MODULE`: repeatable flag pointing to a `.py` file or
+  dotted Python module exporting `ALARM_BELLS` (a list of classes with `action`
+  and `@staticmethod def Act(message, config)`). Built-in action: `exit_err`,
+  which raises `AlertFailure` so the orchestrator marks the test failed in the
+  summary and JUnit XML and exits non-zero.

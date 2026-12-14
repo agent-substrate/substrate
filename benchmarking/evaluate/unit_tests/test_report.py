@@ -129,7 +129,7 @@ class ReportTest(unittest.TestCase):
                                     "config"])
         self.assertEqual(list(ev["conditions"][0].items()), [
             ("name", "failure_rate"), ("cel", "trial.aggregate_failure_ratio <= 0.001"), ("status", "pass"),
-            ("passed", True), ("reason", "")])
+            ("passed", True), ("reason", ""), ("alerts", [])])
         self.assertEqual(list(ev["variables"][1].items()), [
             ("name", "server"), ("source", "run_results"), ("status", "ok"), ("invalid_reason", None),
             ("values", {"working_set_node_max_gb": 350.0})])

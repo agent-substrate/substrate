@@ -19,9 +19,11 @@ import (
 	"slices"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	metav1ac "k8s.io/client-go/applyconfigurations/meta/v1"
 	networkingv1ac "k8s.io/client-go/applyconfigurations/networking/v1"
 	"k8s.io/client-go/tools/events"
@@ -63,18 +65,15 @@ func TestWorkerPoolCreatesNetworkPolicy(t *testing.T) {
 			return false, nil
 		}
 
-		// Verify PolicyTypes contains Ingress
-		hasIngress := false
-		for _, pt := range np.Spec.PolicyTypes {
-			if pt == networkingv1.PolicyTypeIngress {
-				hasIngress = true
-			}
-		}
-		if !hasIngress {
+		// Verify PolicyTypes contains Ingress and Egress
+		if !slices.Equal(np.Spec.PolicyTypes, []networkingv1.PolicyType{
+			networkingv1.PolicyTypeIngress,
+			networkingv1.PolicyTypeEgress,
+		}) {
 			return false, nil
 		}
 
-		// Verify Ingress Rules (Allow only ingress from ATE router)
+		// Verify Ingress Rules (Allow only ingress from ATE router on atunnel ports)
 		if len(np.Spec.Ingress) != 1 {
 			return false, nil
 		}
@@ -89,9 +88,43 @@ func TestWorkerPoolCreatesNetworkPolicy(t *testing.T) {
 		if fromPeer.PodSelector == nil || fromPeer.PodSelector.MatchLabels["app"] != atenetRouterAppName {
 			return false, nil
 		}
+		if !hasPorts(ingressRule.Ports,
+			portSpec{corev1.ProtocolTCP, atunnelHTTPSPort},
+			portSpec{corev1.ProtocolTCP, atunnelConnectPort},
+		) {
+			return false, nil
+		}
 
-		// Verify Egress Rules are unmanaged (empty)
-		if len(np.Spec.Egress) != 0 {
+		// Verify Egress Rules (atenet-egress on 443/8443, and DNS on UDP/TCP 53)
+		if len(np.Spec.Egress) != 2 {
+			return false, nil
+		}
+		egressGW := np.Spec.Egress[0]
+		if len(egressGW.To) != 1 {
+			return false, nil
+		}
+		toPeer := egressGW.To[0]
+		if toPeer.NamespaceSelector == nil || toPeer.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != installdefaults.SystemNamespace {
+			return false, nil
+		}
+		if toPeer.PodSelector == nil || toPeer.PodSelector.MatchLabels["app"] != atenetEgressAppName {
+			return false, nil
+		}
+		if !hasPorts(egressGW.Ports,
+			portSpec{corev1.ProtocolTCP, egressEnvoyPort},
+			portSpec{corev1.ProtocolTCP, egressAgentGatewayPort},
+		) {
+			return false, nil
+		}
+
+		egressDNS := np.Spec.Egress[1]
+		if len(egressDNS.To) != 0 {
+			return false, nil
+		}
+		if !hasPorts(egressDNS.Ports,
+			portSpec{corev1.ProtocolUDP, dnsPort},
+			portSpec{corev1.ProtocolTCP, dnsPort},
+		) {
 			return false, nil
 		}
 
@@ -99,12 +132,32 @@ func TestWorkerPoolCreatesNetworkPolicy(t *testing.T) {
 	})
 }
 
-// TestBuildNetworkPolicyRelocatedNamespace pins the ingress peer to the
-// reconciler's SystemNamespace rather than the canonical install namespace.
-// The rest of the suite configures the reconciler with the default, so it
-// passes just as well against a hardcoded "ate-system"; this is the case that
-// catches that. A policy naming the wrong namespace admits nobody, and the CNI
-// drops every request to the pool with no error from substrate itself.
+type portSpec struct {
+	proto corev1.Protocol
+	port  int32
+}
+
+func hasPorts(got []networkingv1.NetworkPolicyPort, want ...portSpec) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i, w := range want {
+		if got[i].Protocol == nil || *got[i].Protocol != w.proto {
+			return false
+		}
+		if got[i].Port == nil || *got[i].Port != intstr.FromInt32(w.port) || got[i].EndPort != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// TestBuildNetworkPolicyRelocatedNamespace pins the ingress and egress gateway
+// peers to the reconciler's SystemNamespace rather than the canonical install
+// namespace. The rest of the suite configures the reconciler with the default,
+// so it passes just as well against a hardcoded "ate-system"; this is the case
+// that catches that. A policy naming the wrong namespace admits nobody, and the
+// CNI drops traffic to or from the pool with no error from substrate itself.
 func TestBuildNetworkPolicyRelocatedNamespace(t *testing.T) {
 	const relocated = "substrate-test"
 
@@ -117,6 +170,14 @@ func TestBuildNetworkPolicyRelocatedNamespace(t *testing.T) {
 	got := np.Spec.Ingress[0].From[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]
 	if got != relocated {
 		t.Errorf("ingress namespace selector = %q, want %q", got, relocated)
+	}
+
+	if len(np.Spec.Egress) != 2 || len(np.Spec.Egress[0].To) != 1 {
+		t.Fatalf("expected two egress rules with one peer on the gateway rule, got %+v", np.Spec.Egress)
+	}
+	gotEgress := np.Spec.Egress[0].To[0].NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"]
+	if gotEgress != relocated {
+		t.Errorf("egress namespace selector = %q, want %q", gotEgress, relocated)
 	}
 }
 

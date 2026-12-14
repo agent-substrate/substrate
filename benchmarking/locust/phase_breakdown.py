@@ -37,7 +37,7 @@ from cluster_facts import (
     API_TIMEOUT_SECONDS,
     WORKER_POOL_LABEL,
     WORKER_POOL_NAMESPACE,
-    _load_kube_config,
+    load_kube_config,
     _log,
 )
 
@@ -164,7 +164,7 @@ def append_phase_breakdown(jsonl_path: Path, stats_csv: Path, since_seconds: int
     that could not be read if there were any, else to a node log rotated
     during the run. The log says which.
     """
-    if not _load_kube_config(logs):
+    if not load_kube_config(logs):
         return 0
     v1 = client.CoreV1Api()
     rows, parsed, reads = collect_phase_breakdown(v1, since_seconds, logs)

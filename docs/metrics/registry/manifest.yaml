@@ -16,8 +16,14 @@
 # run `weaver registry check -r docs/metrics/registry`.
 #
 # schema_url holds the version of this registry, and not the version of the
-# upstream semantic conventions. docs/metrics/substrate.yaml records the
-# upstream version, because Substrate borrows attributes from it.
+# upstream semantic conventions.
+#
+# The registry imports the upstream attributes that Substrate uses, such as
+# error.type and rpc.method, through the dependency below. It does not define
+# them again. A copy has this registry's schema_url, so a registry that
+# depends on Substrate and on the semantic conventions finds two definitions
+# of each and Weaver refuses it. The version is upstream_semconv_version in
+# docs/metrics/substrate.yaml, and hack/verify/metrics.sh holds the two in step.
 #
 # The URL is an identifier. Nothing is published there at this time. ate.dev is
 # the domain of the API group of Substrate, thus it is the correct place if the
@@ -26,3 +32,7 @@
 name: substrate
 description: The metric and event semantic conventions of Agent Substrate.
 schema_url: https://ate.dev/schemas/substrate/1.0.0
+file_format: definition_manifest/2.0
+dependencies:
+  - schema_url: https://opentelemetry.io/schemas/1.40.0
+    registry_path: https://github.com/open-telemetry/semantic-conventions.git@v1.40.0[model]

@@ -4722,6 +4722,54 @@ func Validate_WakeupProbe(
 	return errs
 }
 
+// Validate_WorkerCapabilities validates an instance of WorkerCapabilities according
+// to declarative validation rules in the API schema.
+func Validate_WorkerCapabilities(
+	ctx context.Context, op operation.Operation, fldPath *field.Path,
+	obj, oldObj *ateletpb.WorkerCapabilities) (errs field.ErrorList) {
+
+	{ // field ateletpb.WorkerCapabilities.Supported
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj []string,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.MaxItems(ctx, op, fldPath, obj, oldObj, 64).MarkShortCircuit(); len(e) != 0 {
+				errs = append(errs, e...)
+				earlyReturn = true
+			}
+			if e := validate.OptionalSlice(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			if e := validate.EachValSliceVal(ctx, op, fldPath, obj, oldObj, validate.DirectEqual, nil, validate.ShortName); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			// lists with set semantics require unique values
+			if e := validate.ValSliceUnique(ctx, op, fldPath, obj, oldObj, validate.DirectEqual); len(e) != 0 {
+				errs = append(errs, e...)
+			}
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *ateletpb.WorkerCapabilities) []string {
+				return oldObj.Supported
+			})
+		errs = append(errs, fn(fldPath.Child("supported"), obj.Supported, oldVal, oldObj != nil)...)
+	}
+
+	return errs
+}
+
 // Validate_WorkerResources validates an instance of WorkerResources according
 // to declarative validation rules in the API schema.
 func Validate_WorkerResources(
@@ -4938,6 +4986,36 @@ func Validate_WorkerSandboxClass(
 				return oldObj.RestorableRuntimes
 			})
 		errs = append(errs, fn(fldPath.Child("restorable_runtimes"), obj.RestorableRuntimes, oldVal, oldObj != nil)...)
+	}
+
+	{ // field ateletpb.WorkerSandboxClass.DeclaredCapabilities
+		fn := func(
+			fldPath *field.Path,
+			obj, oldObj *ateletpb.WorkerCapabilities,
+			oldValueCorrelated bool) (errs field.ErrorList) {
+			// don't revalidate unchanged data
+			if oldValueCorrelated && op.Type == operation.Update {
+				if ateDeepEqual(obj, oldObj) {
+					return nil
+				}
+			}
+			// call field-attached validations
+			earlyReturn := false
+			if e := validate.OptionalPointer(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {
+				earlyReturn = true
+			}
+			if earlyReturn {
+				return // do not proceed
+			}
+			// call the type's validation function
+			errs = append(errs, Validate_WorkerCapabilities(ctx, op, fldPath, obj, oldObj)...)
+			return
+		}
+		oldVal := safe.Field(oldObj,
+			func(oldObj *ateletpb.WorkerSandboxClass) *ateletpb.WorkerCapabilities {
+				return oldObj.DeclaredCapabilities
+			})
+		errs = append(errs, fn(fldPath.Child("declared_capabilities"), obj.DeclaredCapabilities, oldVal, oldObj != nil)...)
 	}
 
 	return errs

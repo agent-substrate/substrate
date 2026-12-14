@@ -22,6 +22,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -44,6 +45,8 @@ import (
 	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
+	"google.golang.org/protobuf/proto"
+	"google.golang.org/protobuf/reflect/protoreflect"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/tools/cache"
@@ -166,12 +169,17 @@ func New(ctx, startupCtx context.Context, cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("invalid preview gate on a method: %w", err)
 	}
 
+	ateletAuthorizer, err := authz.NewAteletAuthorizer(cfg.AteletSPIFFEID, controlapi.ActorLocator{Store: cfg.Store})
+	if err != nil {
+		return nil, fmt.Errorf("creating the atelet authorizer: %w", err)
+	}
+
 	unaryInterceptors := []grpc.UnaryServerInterceptor{
 		apiauthn.UnaryServerInterceptor(cfg.Authn),
 		ateinterceptors.MaxDeadlineUnaryInterceptor(maxRPCDeadline),
 		ateinterceptors.NewServerUnaryInterceptor(cfg.IncludeErrorDebugInfo),
-		authz.UnaryServerInterceptor(cfg.Authorizer),
-		ateinterceptors.RejectUnknownFieldsUnaryInterceptor,
+		authz.UnaryServerInterceptor(cfg.Authorizer, ateletAuthorizer),
+		ateinterceptors.NewRejectUnknownFieldsUnaryInterceptor(skipUnknownStatusField),
 		cfg.PreviewGates.UnaryServerInterceptor(methodGates),
 	}
 
@@ -231,4 +239,20 @@ func requiredKubernetesCaches(ateletPods cache.SharedIndexInformer) map[string]c
 	return map[string]cache.InformerSynced{
 		"atelet Pods": ateletPods.HasSynced,
 	}
+}
+
+var controlUpdateMethodPrefix = "/" + ateapi.Control_ServiceDesc.ServiceName + "/Update"
+
+// skipUnknownStatusField reports whether fd is the status field of a resource
+// on a Control Update RPC. Read-modify-write clients send the resource
+// returned by Get back to Update, so skipping status keeps Update working
+// against older replicas when a newer replica populates a new status field.
+func skipUnknownStatusField(fullMethod string, fd protoreflect.FieldDescriptor) bool {
+	if !strings.HasPrefix(fullMethod, controlUpdateMethodPrefix) {
+		return false
+	}
+	if !proto.HasExtension(fd.ContainingMessage().Options(), ateapi.E_Resource) {
+		return false
+	}
+	return fd.Name() == "status"
 }

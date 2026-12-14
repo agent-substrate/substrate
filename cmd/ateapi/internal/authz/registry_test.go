@@ -361,6 +361,36 @@ func TestDefaultRPCPermissions(t *testing.T) {
 			req:        &ateapi.ListExternalVolumesRequest{},
 			want:       []check{{RelationCanListExternalVolumes, GlobalRootObject}},
 		},
+		{
+			name:       "ListUsableExternalVolumes",
+			fullMethod: ateapi.Control_ListUsableExternalVolumes_FullMethodName,
+			req:        &ateapi.ListUsableExternalVolumesRequest{Atespace: &ateapi.ObjectRef{Name: "team-b"}},
+			want:       []check{{RelationCanListUsableExternalVolumes, "atespace:team-b"}},
+		},
+		{
+			name:       "GetExternalVolumeReferencePolicy",
+			fullMethod: ateapi.Control_GetExternalVolumeReferencePolicy_FullMethodName,
+			req:        &ateapi.GetExternalVolumeReferencePolicyRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},
+			want:       []check{{RelationCanGetReferencePolicy, "external_volume:team-a/ctx"}},
+		},
+		{
+			name:       "CreateExternalVolumeReferencePolicy",
+			fullMethod: ateapi.Control_CreateExternalVolumeReferencePolicy_FullMethodName,
+			req:        &ateapi.CreateExternalVolumeReferencePolicyRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},
+			want:       []check{{RelationCanCreateReferencePolicy, "external_volume:team-a/ctx"}},
+		},
+		{
+			name:       "UpdateExternalVolumeReferencePolicy",
+			fullMethod: ateapi.Control_UpdateExternalVolumeReferencePolicy_FullMethodName,
+			req:        &ateapi.UpdateExternalVolumeReferencePolicyRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},
+			want:       []check{{RelationCanUpdateReferencePolicy, "external_volume:team-a/ctx"}},
+		},
+		{
+			name:       "DeleteExternalVolumeReferencePolicy",
+			fullMethod: ateapi.Control_DeleteExternalVolumeReferencePolicy_FullMethodName,
+			req:        &ateapi.DeleteExternalVolumeReferencePolicyRequest{ExternalVolume: &ateapi.ObjectRef{Atespace: "team-a", Name: "ctx"}},
+			want:       []check{{RelationCanDeleteReferencePolicy, "external_volume:team-a/ctx"}},
+		},
 
 		// Tags.
 		{
@@ -820,6 +850,9 @@ func TestDefaultRPCPermissions_CoversEveryServedRPC(t *testing.T) {
 		}
 		if (r.extract == nil) == (r.authorizedInHandler == "") {
 			t.Errorf("%s: want exactly one of a check extractor or authorizedInHandler", fullMethod)
+		}
+		if r.ateletByNode && r.actor == nil {
+			t.Errorf("%s: ateletOnNode needs a rule built by actorRule", fullMethod)
 		}
 	}
 	for fullMethod := range defaultRPCPermissions {

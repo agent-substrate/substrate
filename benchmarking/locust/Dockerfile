@@ -19,7 +19,7 @@
 FROM python:3.11-slim AS pydeps
 WORKDIR /app
 COPY benchmarking/locust/requirements.txt .
-RUN pip install --no-cache-dir --target=/app/deps -r requirements.txt
+RUN pip install --no-cache-dir --require-hashes --target=/app/deps -r requirements.txt
 
 # Stage 2: Go build of the boomer-worker worker. Lives in the same image so
 # runner.py can spawn it as a subprocess during headless runs of glutton.

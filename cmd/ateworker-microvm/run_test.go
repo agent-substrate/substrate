@@ -35,6 +35,7 @@ import (
 
 	"github.com/containerd/ttrpc"
 	specs "github.com/opencontainers/runtime-spec/specs-go"
+	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/ch"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/kata"
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/third_party/kata/agentpb"
 	"go.ate.dev/substrate/internal/actorlog"
@@ -63,7 +64,7 @@ func TestDialAgentRetryGuestStopped(t *testing.T) {
 }
 
 // The socket exists but nothing answers yet: that is every dial until the guest
-// reaches kata-containers.target, so it must keep polling to the timeout.
+// agent starts listening, so it must keep polling to the timeout.
 func TestDialAgentRetryNotListeningYet(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "clh.sock")
 	l, err := net.Listen("unix", path)
@@ -148,26 +149,27 @@ func TestResolveGuestMemMiB(t *testing.T) {
 	}
 }
 
-func TestInitParams(t *testing.T) {
-	// The agent path must be the one the kata guest image actually ships, since the
-	// kernel silently panics on an init= that does not exist.
-	if got := initParams(true); got != "init=/usr/bin/kata-agent" {
-		t.Errorf("initParams(true) = %q", got)
-	}
-	// Without the agent as PID 1, systemd needs kata's target — it powers the guest
-	// off within seconds otherwise — and networkd must stay masked, the agent owns eth0.
-	systemd := initParams(false)
-	for _, want := range []string{
-		"systemd.unit=kata-containers.target",
-		"systemd.mask=systemd-networkd.service",
-		"systemd.mask=systemd-networkd.socket",
+func TestRequireGuestClockAdvance(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		info    ch.VMMInfo
+		wantErr bool
+	}{
+		{name: "v53.0 allowed", info: ch.VMMInfo{Version: "53.0.0", BuildVersion: "v53.0"}},
+		{name: "v53.1 allowed", info: ch.VMMInfo{Version: "53.1.0", BuildVersion: "v53.1"}},
+		{name: "v52 rejected", info: ch.VMMInfo{Version: "52.0.0", BuildVersion: "v52.0"}, wantErr: true},
+		{name: "empty rejected", info: ch.VMMInfo{}, wantErr: true},
+		{name: "unparseable rejected", info: ch.VMMInfo{Version: "not-a-version"}, wantErr: true},
 	} {
-		if !strings.Contains(systemd, want) {
-			t.Errorf("initParams(false) = %q, missing %q", systemd, want)
-		}
-	}
-	if strings.Contains(systemd, "init=") {
-		t.Errorf("initParams(false) = %q, must not override init", systemd)
+		t.Run(tc.name, func(t *testing.T) {
+			err := requireGuestClockAdvance(tc.info)
+			if tc.wantErr && err == nil {
+				t.Fatalf("requireGuestClockAdvance(%+v) = nil, want error", tc.info)
+			}
+			if !tc.wantErr && err != nil {
+				t.Fatalf("requireGuestClockAdvance(%+v) = %v, want nil", tc.info, err)
+			}
+		})
 	}
 }
 
@@ -179,12 +181,18 @@ func TestBuildVMConfigConsole(t *testing.T) {
 	const id = "actor-1"
 	consoleLog := kata.ConsoleLogPath(id)
 
-	cfg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true, false)
+	cfg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, false)
 	if cfg.Console == nil || cfg.Console.Mode != "File" || cfg.Console.File != consoleLog {
 		t.Errorf("Console = %+v, want File %q", cfg.Console, consoleLog)
 	}
 	if cfg.Serial == nil || cfg.Serial.Mode != "Off" {
 		t.Errorf("Serial = %+v, want mode Off", cfg.Serial)
+	}
+	if !strings.Contains(cfg.Payload.Cmdline, "init=/usr/bin/kata-agent") {
+		t.Errorf("cmdline = %q, want init=/usr/bin/kata-agent", cfg.Payload.Cmdline)
+	}
+	if strings.Contains(cfg.Payload.Cmdline, "systemd.unit=") {
+		t.Errorf("cmdline = %q, must not configure systemd", cfg.Payload.Cmdline)
 	}
 	if !strings.Contains(cfg.Payload.Cmdline, "console=hvc0") {
 		t.Errorf("cmdline = %q, want console=hvc0", cfg.Payload.Cmdline)
@@ -196,7 +204,7 @@ func TestBuildVMConfigConsole(t *testing.T) {
 		t.Errorf("cmdline = %q, must not pay for earlycon outside debug mode", cfg.Payload.Cmdline)
 	}
 
-	dbg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true, true)
+	dbg := buildVMConfig(id, "/vmlinux", "/rootfs.img", "", consoleLog, 256, 1, true)
 	if dbg.Serial == nil || dbg.Serial.Mode != "File" || dbg.Serial.File != kata.SerialLogPath(id) {
 		t.Errorf("debug Serial = %+v, want File %q", dbg.Serial, kata.SerialLogPath(id))
 	}
@@ -244,7 +252,7 @@ func TestKernelParamsDebugConsole(t *testing.T) {
 }
 
 func TestBuildVMConfigBalloon(t *testing.T) {
-	cfg := buildVMConfig("actor-1", "/vmlinux", "/rootfs.img", "", "/console.log", 256, 1, true, false)
+	cfg := buildVMConfig("actor-1", "/vmlinux", "/rootfs.img", "", "/console.log", 256, 1, false)
 	if cfg.Balloon == nil || !cfg.Balloon.FreePageReporting || cfg.Balloon.Size != 0 {
 		t.Fatalf("cfg.Balloon = %+v, want size 0 with free page reporting", cfg.Balloon)
 	}
