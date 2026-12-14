@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */}}
 
-{{- define "podcert.componentImage" -}}
+{{- define "substrate-base.componentImage" -}}
 {{- $name := index . 0 -}}
 {{- $ctx := index . 1 -}}
 {{- if and (contains "/" $ctx.Values.image.registry) (not (contains "://" $ctx.Values.image.registry)) -}}
@@ -29,7 +29,7 @@ limitations under the License.
 {{- end -}}
 {{- end -}}
 
-{{- define "podcert.imagePullSecrets" -}}
+{{- define "substrate-base.imagePullSecrets" -}}
 {{- $merged := concat .Values.imagePullSecrets .Values.global.imagePullSecrets | uniq -}}
 {{- if $merged -}}
 imagePullSecrets:
@@ -43,9 +43,9 @@ podLabels, and the component's own labels, which win over podLabels. Neither
 may set app, because the workload selects its pods by it.
 
 Usage:
-  {{- include "podcert.podLabels" (list "podcertificate-controller" dict .) | nindent 8 }}
+  {{- include "substrate-base.podLabels" (list "podcertificate-controller" dict .) | nindent 8 }}
 */}}
-{{- define "podcert.podLabels" -}}
+{{- define "substrate-base.podLabels" -}}
 {{- $app := index . 0 -}}
 {{- $ctx := index . 2 -}}
 {{- $labels := merge (deepCopy (index . 1 | default dict)) (deepCopy ($ctx.Values.podLabels | default dict)) -}}
@@ -60,12 +60,12 @@ The annotations of a pod template: the chart's own, with the chart-wide
 podAnnotations over them. Renders nothing when both are empty.
 
 Usage:
-  {{- with include "podcert.podAnnotations" (list (dict "prometheus.io/scrape" "true") .) }}
+  {{- with include "substrate-base.podAnnotations" (list (dict "prometheus.io/scrape" "true") .) }}
       annotations:
         {{- . | nindent 8 }}
   {{- end }}
 */}}
-{{- define "podcert.podAnnotations" -}}
+{{- define "substrate-base.podAnnotations" -}}
 {{- $ctx := index . 1 -}}
 {{- with mergeOverwrite (deepCopy (index . 0)) (deepCopy ($ctx.Values.podAnnotations | default dict)) -}}
 {{- toYaml . -}}

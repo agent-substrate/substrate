@@ -34,9 +34,9 @@ limitations under the License.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "substrate.fullname" (list "atelet" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet" .) }}
   namespace: {{ .Release.Namespace }}
-  {{- with include "substrate.serviceAccountMetadata" (list "atelet" dict .) }}
+  {{- with include "substrate-runtime.serviceAccountMetadata" (list "atelet" dict .) }}
   {{- . | trim | nindent 2 }}
   {{- end }}
 {{- if .Values.atelet.imageCredentialProviderConfigYAML }}
@@ -44,7 +44,7 @@ metadata:
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "substrate.fullname" (list "atelet-image-credential-provider" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet-image-credential-provider" .) }}
   namespace: {{ .Release.Namespace }}
 data:
   config.yaml: |
@@ -54,7 +54,7 @@ data:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "substrate.fullname" (list "atelet" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet" .) }}
 rules:
 - apiGroups: [""]
   resources: ["pods"]
@@ -92,20 +92,20 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "substrate.fullname" (list "atelet" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet" .) }}
 subjects:
 - kind: ServiceAccount
-  name: {{ include "substrate.fullname" (list "atelet" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet" .) }}
   namespace: {{ .Release.Namespace }}
 roleRef:
   kind: ClusterRole
-  name: {{ include "substrate.fullname" (list "atelet" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet" .) }}
   apiGroup: rbac.authorization.k8s.io
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ include "substrate.fullname" (list "atelet-endpointslices" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet-endpointslices" .) }}
   namespace: {{ .Release.Namespace }}
 rules:
 - apiGroups: ["discovery.k8s.io"]
@@ -115,22 +115,22 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ include "substrate.fullname" (list "atelet-endpointslices" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet-endpointslices" .) }}
   namespace: {{ .Release.Namespace }}
 subjects:
 - kind: ServiceAccount
-  name: {{ include "substrate.fullname" (list "atelet" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet" .) }}
   namespace: {{ .Release.Namespace }}
 roleRef:
   kind: Role
-  name: {{ include "substrate.fullname" (list "atelet-endpointslices" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet-endpointslices" .) }}
   apiGroup: rbac.authorization.k8s.io
 ---
 # Admit critical atelet pods on clusters that restrict critical priorities.
 apiVersion: v1
 kind: ResourceQuota
 metadata:
-  name: {{ include "substrate.fullname" (list "atelet-critical-pods" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet-critical-pods" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   hard:
@@ -144,7 +144,7 @@ spec:
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
-  name: {{ include "substrate.fullname" (list "atelet" .) }}
+  name: {{ include "substrate-runtime.fullname" (list "atelet" .) }}
   namespace: {{ .Release.Namespace }}
   labels:
     app: atelet
@@ -155,18 +155,18 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "substrate.podLabels" (list "atelet" .Values.atelet.podLabels .) | nindent 8 }}
+        {{- include "substrate-runtime.podLabels" (list "atelet" .Values.atelet.podLabels .) | nindent 8 }}
       {{- $annotations := dict "prometheus.io/scrape" "true" "prometheus.io/port" "9090" }}
       {{- with .Values.atelet.imageCredentialProviderConfigYAML }}
       {{- /* The config is a subPath mount, which never updates: roll atelet instead. */}}
       {{- $_ := set $annotations "checksum/credential-provider-config" (sha256sum .) }}
       {{- end }}
-      {{- with include "substrate.podAnnotations" (list $annotations .) }}
+      {{- with include "substrate-runtime.podAnnotations" (list $annotations .) }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "substrate.fullname" (list "atelet" .) }}
+      serviceAccountName: {{ include "substrate-runtime.fullname" (list "atelet" .) }}
       # Only the atelet container calls the Kubernetes API, so only it
       # mounts the token (kube-api-access below).
       automountServiceAccountToken: false
@@ -188,10 +188,10 @@ spec:
       - key: cloud.google.com/compute-class
         operator: Exists
         effect: NoSchedule
-      {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
+      {{- with include "substrate-runtime.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       initContainers:
       - name: objectstore-plugin
-        image: {{ with .Values.objectStorePlugin.image }}{{ include "substrate.thirdPartyImage" (list . $) }}{{ else }}{{ include "substrate.componentImage" (list "objectstore-plugin" .) }}{{ end }}
+        image: {{ with .Values.objectStorePlugin.image }}{{ include "substrate-runtime.thirdPartyImage" (list . $) }}{{ else }}{{ include "substrate-runtime.componentImage" (list "objectstore-plugin" .) }}{{ end }}
         restartPolicy: Always
         args:
         {{- with .Values.objectStorePlugin.node.args }}
@@ -203,8 +203,8 @@ spec:
         - --root=/var/lib/ate
         - --asset-staging-dir=/var/lib/objectstore-plugin/asset-staging
         - --asset-staging-capacity=8Gi
-        - '--exchange-address={{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:8445'
-        - '--exchange-server-name={{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc'
+        - '--exchange-address={{ include "substrate-runtime.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:8445'
+        - '--exchange-server-name={{ include "substrate-runtime.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc'
         {{- end }}
         startupProbe:
         {{- with .Values.objectStorePlugin.node.startupProbe }}
@@ -234,7 +234,7 @@ spec:
 {{- with .Values.objectStorePlugin.extraEnv }}
 {{- toYaml . | nindent 8 }}
 {{- end }}
-{{- with include "substrate.otel.env" . }}
+{{- with include "substrate-runtime.otel.env" . }}
 {{- . | trim | nindent 8 }}
 {{- end }}
 {{- with .Values.objectStorePlugin.credentialsSecret }}
@@ -258,7 +258,7 @@ spec:
         {{- end }}
       containers:
       - name: atelet
-        image: {{ include "substrate.componentImage" (list "atelet" .) }}
+        image: {{ include "substrate-runtime.componentImage" (list "atelet" .) }}
         args:
         - {{ printf "--preview=%s" (join "," .Values.preview) | quote }}
         - --objectstore-plugin-socket=/run/objectstore-plugin/node.sock
@@ -268,10 +268,10 @@ spec:
 {{- end }}
         - --grpc-server-cred-bundle=/run/podidentity.podcert.ate.dev/credential-bundle.pem
         - --client-ca-certs=/run/podidentity.podcert.ate.dev/trust-bundle.pem
-        - '--herder-allowed-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate.fullname" (list "ate-api-server" .) }}'
+        - '--herder-allowed-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate-runtime.fullname" (list "ate-api-server" .) }}'
         - --ateapi-ca-file=/run/servicedns.podcert.ate.dev/trust-bundle.pem
-        - '--ateapi-address=k8s:///{{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443'
-        - '--ateapi-server-name={{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc'
+        - '--ateapi-address=k8s:///{{ include "substrate-runtime.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443'
+        - '--ateapi-server-name={{ include "substrate-runtime.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc'
 {{- with .Values.atelet.extraArgs }}
 {{ toYaml . | indent 8 }}
 {{- end }}
@@ -308,7 +308,7 @@ spec:
               fieldPath: metadata.uid
         - name: OTEL_RESOURCE_ATTRIBUTES
           value: k8s.namespace.name=$(POD_NAMESPACE),k8s.pod.name=$(POD_NAME),k8s.pod.uid=$(POD_UID),k8s.node.name=$(NODE_NAME),service.instance.id=$(POD_UID)
-{{- with include "substrate.otel.env" . }}
+{{- with include "substrate-runtime.otel.env" . }}
 {{- . | trim | nindent 8 }}
 {{- end }}
 {{- with .Values.atelet.extraEnv }}
@@ -429,7 +429,7 @@ spec:
       - name: image-credential-provider-config
 {{- if .Values.atelet.imageCredentialProviderConfigYAML }}
         configMap:
-          name: {{ include "substrate.fullname" (list "atelet-image-credential-provider" .) }}
+          name: {{ include "substrate-runtime.fullname" (list "atelet-image-credential-provider" .) }}
 {{- else }}
         hostPath:
           path: {{ .Values.atelet.imageCredentialProviderConfig | quote }}

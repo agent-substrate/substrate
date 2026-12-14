@@ -20,7 +20,7 @@ limitations under the License.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-api-server" .) }}
 rules:
 - apiGroups: [""]
   resources: ["pods"]
@@ -50,29 +50,29 @@ rules:
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-api-server" .) }}
   namespace: {{ .Release.Namespace }}
-  {{- with include "substrate.serviceAccountMetadata" (list "ateApi" dict .) }}
+  {{- with include "substrate-apiserver.serviceAccountMetadata" (list "ateApi" dict .) }}
   {{- . | trim | nindent 2 }}
   {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-api-server" .) }}
 subjects:
 - kind: ServiceAccount
-  name: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-api-server" .) }}
   namespace: {{ .Release.Namespace }}
 roleRef:
   kind: ClusterRole
-  name: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-api-server" .) }}
   apiGroup: rbac.authorization.k8s.io
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-api-server" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   replicas: 2
@@ -86,8 +86,8 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "substrate.podLabels" (list "ate-api-server" .Values.ateApi.podLabels .) | nindent 8 }}
-      {{- with include "substrate.podAnnotations" (list (dict
+        {{- include "substrate-apiserver.podLabels" (list "ate-api-server" .Values.ateApi.podLabels .) | nindent 8 }}
+      {{- with include "substrate-apiserver.podAnnotations" (list (dict
         "checksum/api-config" (.Values.ateApi.logLevel | sha256sum)
         "checksum/api-envvars" (include (print $.Template.BasePath "/ate-api-server-envvars.yaml") . | sha256sum)
         "prometheus.io/scrape" "true"
@@ -96,7 +96,7 @@ spec:
         {{- . | nindent 8 }}
       {{- end }}
     spec:
-      serviceAccountName: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+      serviceAccountName: {{ include "substrate-apiserver.fullname" (list "ate-api-server" .) }}
       {{- with .Values.ateApi.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -105,10 +105,10 @@ spec:
       # mounts the token (kube-api-access below).
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 40
-      {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
+      {{- with include "substrate-apiserver.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       initContainers:
       - name: objectstore-plugin
-        image: {{ with .Values.objectStorePlugin.image }}{{ include "substrate.thirdPartyImage" (list . $) }}{{ else }}{{ include "substrate.componentImage" (list "objectstore-plugin" .) }}{{ end }}
+        image: {{ with .Values.objectStorePlugin.image }}{{ include "substrate-apiserver.thirdPartyImage" (list . $) }}{{ else }}{{ include "substrate-apiserver.componentImage" (list "objectstore-plugin" .) }}{{ end }}
         restartPolicy: Always
         args:
         {{- with .Values.objectStorePlugin.control.args }}
@@ -120,7 +120,7 @@ spec:
         - --exchange-listen=:8445
         - --actor-jwt-issuer=$(ATE_API_ACTOR_JWT_ISSUER)
         - --transfer-service-account=$(ATE_API_SNAPSHOT_TRANSFER_SERVICE_ACCOUNT)
-        - '--ateapi-server-name={{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc'
+        - '--ateapi-server-name={{ include "substrate-apiserver.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc'
         {{- end }}
         ports:
         - name: exchange
@@ -162,7 +162,7 @@ spec:
 {{- with .Values.objectStorePlugin.extraEnv }}
 {{- toYaml . | nindent 8 }}
 {{- end }}
-{{- with include "substrate.otel.env" . }}
+{{- with include "substrate-apiserver.otel.env" . }}
 {{- . | trim | nindent 8 }}
 {{- end }}
 {{- with .Values.objectStorePlugin.credentialsSecret }}
@@ -186,7 +186,7 @@ spec:
           capabilities:
             add: [NET_BIND_SERVICE]
             drop: [ALL]
-        image: {{ include "substrate.componentImage" (list "ateapi" .) }}
+        image: {{ include "substrate-apiserver.componentImage" (list "ateapi" .) }}
         resources:
 {{ toYaml .Values.ateApi.resources | indent 10 }}
         args:
@@ -195,7 +195,7 @@ spec:
         - --snapshot-location=@env
         - "--grpc-server-cred-bundle=/run/servicedns.podcert.ate.dev/credential-bundle.pem"
         - --config-file=/run/apiconfig.ate.dev/apiconfig.textproto
-        - {{ printf "--authz-bootstrap-owners=%s" (join "," (.Values.ateApi.authorization.bootstrapOwners | default (list (printf "system:serviceaccount:%s:%s" .Release.Namespace (include "substrate.fullname" (list "ate-client" .)))))) | quote }}
+        - {{ printf "--authz-bootstrap-owners=%s" (join "," (.Values.ateApi.authorization.bootstrapOwners | default (list (printf "system:serviceaccount:%s:%s" .Release.Namespace (include "substrate-apiserver.fullname" (list "ate-client" .)))))) | quote }}
         - "--authentication-config=/etc/ateapi/authentication/authentication.yaml"
         - "--postgres-read-write-connection-string=@env"
         - "--postgres-owner-connection-string=@env"
@@ -205,13 +205,13 @@ spec:
         - "--actor-jwt-issuer=@env"
         - "--actor-id-jwt-pool=/run/actor-id-jwt-pool/pool.json"
         - "--actor-id-ca-pool=/run/actor-id-ca-pool/pool.json"
-        - "--default-egress-gateway-address={{ .Values.ateApi.defaultEgressGatewayAddress | default (printf "%s.%s.svc:443" (include "substrate.fullname" (list "atenet-egress" .)) .Release.Namespace) }}"
-        - '--atelet-service-account={{ include "substrate.fullname" (list "atelet" .) }}'
-        - '--controller-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate.fullname" (list "ate-controller" .) }}'
-        - '--api-server-sidecar-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate.fullname" (list "ate-api-server" .) }}'
+        - "--default-egress-gateway-address={{ .Values.ateApi.defaultEgressGatewayAddress | default (printf "%s.%s.svc:443" (include "substrate-apiserver.fullname" (list "atenet-egress" .)) .Release.Namespace) }}"
+        - '--atelet-service-account={{ include "substrate-apiserver.fullname" (list "atelet" .) }}'
+        - '--controller-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate-apiserver.fullname" (list "ate-controller" .) }}'
+        - '--api-server-sidecar-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate-apiserver.fullname" (list "ate-api-server" .) }}'
         {{- range $flag, $ids := dict
-              "egress-gateway-spiffe-id" (include "substrate.gatewaySPIFFEIDs" (list .Values.ateApi.egressGatewaySPIFFEIDs "atenet-egress" .))
-              "ingress-router-spiffe-id" (include "substrate.gatewaySPIFFEIDs" (list .Values.ateApi.ingressRouterSPIFFEIDs "atenet-router" .)) }}
+              "egress-gateway-spiffe-id" (include "substrate-apiserver.gatewaySPIFFEIDs" (list .Values.ateApi.egressGatewaySPIFFEIDs "atenet-egress" .))
+              "ingress-router-spiffe-id" (include "substrate-apiserver.gatewaySPIFFEIDs" (list .Values.ateApi.ingressRouterSPIFFEIDs "atenet-router" .)) }}
         {{- range fromJsonArray $ids }}
         - {{ printf "--%s=%s" $flag . | quote }}
         {{- end }}
@@ -224,18 +224,18 @@ spec:
 {{ toYaml . | indent 8 }}
 {{- end }}
         env:
-        {{- include "substrate.otel.resourceEnv" . | nindent 8 }}
+        {{- include "substrate-apiserver.otel.resourceEnv" . | nindent 8 }}
         - name: ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING
           valueFrom:
             secretKeyRef:
-              name: {{ include "substrate.postgres.readWriteSecretName" . | quote }}
+              name: {{ include "substrate-apiserver.postgres.readWriteSecretName" . | quote }}
               key: {{ get $readWriteConnectionStringSecretRef "key" | default "readWriteConnectionString" | quote }}
         - name: ATE_API_POSTGRES_OWNER_CONNECTION_STRING
           valueFrom:
             secretKeyRef:
-              name: {{ include "substrate.postgres.ownerSecretName" . | quote }}
+              name: {{ include "substrate-apiserver.postgres.ownerSecretName" . | quote }}
               key: {{ get $ownerConnectionStringSecretRef "key" | default "ownerConnectionString" | quote }}
-{{- with include "substrate.otel.env" . }}
+{{- with include "substrate-apiserver.otel.env" . }}
 {{- . | trim | nindent 8 }}
 {{- end }}
         envFrom:
@@ -336,7 +336,7 @@ spec:
               - { key: pool, path: pool.json }
       - name: api-config
         configMap:
-          name: {{ include "substrate.fullname" (list "ate-api-config" .) }}
+          name: {{ include "substrate-apiserver.fullname" (list "ate-api-config" .) }}
       - name: authentication-config
         configMap:
           name: ate-api-authentication
@@ -378,7 +378,7 @@ spec:
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-api-server" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-api-server" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   maxUnavailable: 1
@@ -389,7 +389,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "substrate.fullname" (list "api" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "api" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   clusterIP: None

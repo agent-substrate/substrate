@@ -17,9 +17,9 @@
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-idp-server" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-idp-server" .) }}
   namespace: {{ .Release.Namespace }}
-  {{- with include "substrate.serviceAccountMetadata" (list "ateIdpServer" dict .) }}
+  {{- with include "substrate-apiserver.serviceAccountMetadata" (list "ateIdpServer" dict .) }}
   {{- . | trim | nindent 2 }}
   {{- end }}
 automountServiceAccountToken: false
@@ -27,7 +27,7 @@ automountServiceAccountToken: false
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-idp-server" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-idp-server" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   replicas: 2
@@ -41,14 +41,14 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "substrate.podLabels" (list "ate-idp-server" dict .) | nindent 8 }}
-      {{- with include "substrate.podAnnotations" (list dict .) }}
+        {{- include "substrate-apiserver.podLabels" (list "ate-idp-server" dict .) | nindent 8 }}
+      {{- with include "substrate-apiserver.podAnnotations" (list dict .) }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}
     spec:
-      {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
-      serviceAccountName: {{ include "substrate.fullname" (list "ate-idp-server" .) }}
+      {{- with include "substrate-apiserver.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
+      serviceAccountName: {{ include "substrate-apiserver.fullname" (list "ate-idp-server" .) }}
       {{- with .Values.ateIdpServer.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -56,12 +56,12 @@ spec:
       automountServiceAccountToken: false
       containers:
       - name: ate-idp-server
-        image: {{ include "substrate.componentImage" (list "ate-idp-server" .) }}
+        image: {{ include "substrate-apiserver.componentImage" (list "ate-idp-server" .) }}
         resources:
 {{ toYaml .Values.ateIdpServer.resources | indent 10 }}
         args:
         - {{ printf "--preview=%s" (join "," .Values.preview) | quote }}
-        - {{ printf "--issuer=%s" (include "substrate.actorJWTIssuer" .) | quote }}
+        - {{ printf "--issuer=%s" (include "substrate-apiserver.actorJWTIssuer" .) | quote }}
         - --actor-id-jwt-pool=/run/actor-id-jwt-pool/pool.json
         - --server-cred-bundle=/run/servicedns.podcert.ate.dev/credential-bundle.pem
         ports:
@@ -113,7 +113,7 @@ spec:
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: {{ include "substrate.fullname" (list "ate-idp-server" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "ate-idp-server" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   maxUnavailable: 1
@@ -124,7 +124,7 @@ spec:
 apiVersion: v1
 kind: Service
 metadata:
-  name: {{ include "substrate.fullname" (list "idp" .) }}
+  name: {{ include "substrate-apiserver.fullname" (list "idp" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
   selector:

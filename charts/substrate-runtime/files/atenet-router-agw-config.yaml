@@ -24,8 +24,8 @@ config.yaml: |
       # Actor CONNECT authorities resolve through the worker atunnel.
       allowDynamicLoopback: true
 
-{{- $traces := include "substrate.otel.signalEndpoint" (list "traces" .) }}
-{{- $logs := include "substrate.otel.signalEndpoint" (list "logs" .) }}
+{{- $traces := include "substrate-runtime.otel.signalEndpoint" (list "traces" .) }}
+{{- $logs := include "substrate-runtime.otel.signalEndpoint" (list "logs" .) }}
   frontendPolicies:
     networkAuthorization:
       rules:
@@ -82,7 +82,7 @@ config.yaml: |
         pathPrefix: /
     policies: &substrate-ingress
       substrateIngress:
-        host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
+        host: {{ include "substrate-runtime.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
         requestParking:
           budget: {{ .Values.atenetRouter.requestParking.budget | quote }}
         # AgentGateway only uses atunnel's CONNECT listener.

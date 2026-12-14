@@ -141,16 +141,16 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "podcert.podLabels" (list "podcertificate-controller" dict .) | nindent 8 }}
-      {{- with include "podcert.podAnnotations" (list dict .) }}
+        {{- include "substrate-base.podLabels" (list "podcertificate-controller" dict .) | nindent 8 }}
+      {{- with include "substrate-base.podAnnotations" (list dict .) }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}
     spec:
-      {{- with include "podcert.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
+      {{- with include "substrate-base.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       containers:
       - name: controller
-        image: {{ include "podcert.componentImage" (list "podcertcontroller" .) }}
+        image: {{ include "substrate-base.componentImage" (list "podcertcontroller" .) }}
         resources:
 {{ toYaml .Values.resources | indent 10 }}
         args:

@@ -22,9 +22,9 @@ keeps the names of manifests/ate-install ("ate-api-server", "ate-controller",
 the SandboxConfigs and the podcertificate-controller signers are cluster-wide.
 
 Usage:
-  {{ include "substrate.fullname" (list "ate-api-server" .) }}
+  {{ include "substrate-runtime.fullname" (list "ate-api-server" .) }}
 */}}
-{{- define "substrate.fullname" -}}
+{{- define "substrate-runtime.fullname" -}}
 {{- $name := index . 0 -}}
 {{- $ctx := index . 1 -}}
 {{- if eq $ctx.Release.Name "substrate-runtime" -}}
@@ -39,9 +39,9 @@ OTLP endpoint a signal exports to: otel.endpoint, or empty when the signal is
 disabled or otel.endpoint is empty.
 
 Usage:
-  {{ include "substrate.otel.signalEndpoint" (list "traces" .) }}
+  {{ include "substrate-runtime.otel.signalEndpoint" (list "traces" .) }}
 */}}
-{{- define "substrate.otel.signalEndpoint" -}}
+{{- define "substrate-runtime.otel.signalEndpoint" -}}
 {{- $signal := index . 0 -}}
 {{- $ctx := index . 1 -}}
 {{- $cfg := index $ctx.Values.otel $signal -}}
@@ -57,9 +57,9 @@ OTEL_RESOURCE_ATTRIBUTES refers to them.
 
 Usage:
   env:
-  {{- include "substrate.otel.resourceEnv" . | nindent 8 }}
+  {{- include "substrate-runtime.otel.resourceEnv" . | nindent 8 }}
 */}}
-{{- define "substrate.otel.resourceEnv" -}}
+{{- define "substrate-runtime.otel.resourceEnv" -}}
 - name: POD_NAME
   valueFrom:
     fieldRef:
@@ -82,11 +82,11 @@ Empty when nothing under .Values.otel is set, so callers can gate the env
 key on the result.
 
 Usage:
-  {{- with include "substrate.otel.env" . }}
+  {{- with include "substrate-runtime.otel.env" . }}
   {{- . | trim | nindent 8 }}
   {{- end }}
 */}}
-{{- define "substrate.otel.env" -}}
+{{- define "substrate-runtime.otel.env" -}}
 {{- $otel := .Values.otel -}}
 {{- if $otel.endpoint }}
 - name: OTEL_EXPORTER_OTLP_ENDPOINT
@@ -94,7 +94,7 @@ Usage:
 {{- end }}
 {{- range $signal := list "traces" "metrics" "logs" }}
 {{- $cfg := index $otel $signal }}
-{{- if not (include "substrate.otel.signalEndpoint" (list $signal $)) }}
+{{- if not (include "substrate-runtime.otel.signalEndpoint" (list $signal $)) }}
 {{- /* Disabled, or enabled with no endpoint: request no OTLP export, since
        otlp without one retries localhost:4317. Enabled metrics keep the
        scraped endpoint with "prometheus"; otherwise the SDK name "none".
@@ -103,14 +103,14 @@ Usage:
   value: {{ ternary "prometheus" "none" (and $cfg.enabled (eq $signal "metrics")) }}
 {{- end }}
 {{- end }}
-{{- if include "substrate.otel.signalEndpoint" (list "logs" .) }}
+{{- if include "substrate-runtime.otel.signalEndpoint" (list "logs" .) }}
 {{- /* Only logs need turning on: serverboot defaults actor events to stdout.
        Traces and metrics default to OTLP, so they need no such branch.
        Gated on an endpoint, since otlp without one retries localhost:4317. */}}
 - name: OTEL_LOGS_EXPORTER
   value: otlp
 {{- end }}
-{{- if include "substrate.otel.signalEndpoint" (list "traces" .) }}
+{{- if include "substrate-runtime.otel.signalEndpoint" (list "traces" .) }}
 - name: OTEL_TRACES_SAMPLER
   value: parentbased_traceidratio
 - name: OTEL_TRACES_SAMPLER_ARG
@@ -122,7 +122,7 @@ Usage:
 Build an image reference for a substrate component binary.
 
 Usage:
-  {{ include "substrate.componentImage" (list "ateapi" .) }}
+  {{ include "substrate-runtime.componentImage" (list "ateapi" .) }}
 
 Produces  {image.registry}/{name}:{tag}  where tag is resolved as:
   1. image.tag value, if set and not the sentinel "<none>"
@@ -132,7 +132,7 @@ Produces  {image.registry}/{name}:{tag}  where tag is resolved as:
 Use the "<none>" sentinel with a ko:// registry to emit refs without a tag, so
 `ko resolve` supplies the digest at build time.
 */}}
-{{- define "substrate.componentImage" -}}
+{{- define "substrate-runtime.componentImage" -}}
 {{- $name := index . 0 -}}
 {{- $ctx := index . 1 -}}
 {{/* image.registry is the registry host only, joined onto image.repository,
@@ -161,9 +161,9 @@ it contains "." or ":" (the containerd rule); otherwise the reference is
 docker.io-implied and the mirror is prefixed. The repository path is preserved
 either way, so a mirror copies images under their existing paths.
 
-Usage: {{ include "substrate.thirdPartyImage" (list .Values.objectStorePlugin.image .) }}
+Usage: {{ include "substrate-runtime.thirdPartyImage" (list .Values.objectStorePlugin.image .) }}
 */}}
-{{- define "substrate.thirdPartyImage" -}}
+{{- define "substrate-runtime.thirdPartyImage" -}}
 {{- $ref := index . 0 -}}
 {{- $ctx := index . 1 -}}
 {{- $mirror := (($ctx.Values.global).imageRegistry) -}}
@@ -184,7 +184,7 @@ Usage: {{ include "substrate.thirdPartyImage" (list .Values.objectStorePlugin.im
 imagePullSecrets for a pod spec: the chart's own list merged (union) with
 global.imagePullSecrets. Renders nothing when both are empty.
 */}}
-{{- define "substrate.imagePullSecrets" -}}
+{{- define "substrate-runtime.imagePullSecrets" -}}
 {{- $merged := concat (.Values.imagePullSecrets | default list) (((.Values.global).imagePullSecrets) | default list) | uniq -}}
 {{- if $merged -}}
 imagePullSecrets:
@@ -196,7 +196,7 @@ imagePullSecrets:
 imagePullPolicy: global.imagePullPolicy when set, IfNotPresent otherwise. One
 definition so the fallback cannot drift between pods.
 */}}
-{{- define "substrate.imagePullPolicy" -}}
+{{- define "substrate-runtime.imagePullPolicy" -}}
 {{- ((.Values.global).imagePullPolicy) | default "IfNotPresent" -}}
 {{- end -}}
 
@@ -206,9 +206,9 @@ podLabels, and the component's own labels, which win over podLabels. Neither
 may set app, because the workload selects its pods by it.
 
 Usage:
-  {{- include "substrate.podLabels" (list "ate-api-server" .Values.ateApi.podLabels .) | nindent 8 }}
+  {{- include "substrate-runtime.podLabels" (list "ate-api-server" .Values.ateApi.podLabels .) | nindent 8 }}
 */}}
-{{- define "substrate.podLabels" -}}
+{{- define "substrate-runtime.podLabels" -}}
 {{- $app := index . 0 -}}
 {{- $ctx := index . 2 -}}
 {{- $labels := merge (deepCopy (index . 1 | default dict)) (deepCopy ($ctx.Values.podLabels | default dict)) -}}
@@ -223,12 +223,12 @@ The annotations of a pod template: the chart's own, with the chart-wide
 podAnnotations over them. Renders nothing when both are empty.
 
 Usage:
-  {{- with include "substrate.podAnnotations" (list (dict "prometheus.io/scrape" "true") .) }}
+  {{- with include "substrate-runtime.podAnnotations" (list (dict "prometheus.io/scrape" "true") .) }}
       annotations:
         {{- . | nindent 8 }}
   {{- end }}
 */}}
-{{- define "substrate.podAnnotations" -}}
+{{- define "substrate-runtime.podAnnotations" -}}
 {{- $ctx := index . 1 -}}
 {{- with mergeOverwrite (deepCopy (index . 0)) (deepCopy ($ctx.Values.podAnnotations | default dict)) -}}
 {{- toYaml . -}}
@@ -239,7 +239,7 @@ Usage:
 The data plane of the router and the egress gateway, envoy or agentgateway.
 Fails the render on any other value.
 */}}
-{{- define "substrate.atenetDataPlane" -}}
+{{- define "substrate-runtime.atenetDataPlane" -}}
 {{- if not (has .Values.atenetDataPlane (list "envoy" "agentgateway")) -}}
 {{- fail "atenetDataPlane is required: set envoy or agentgateway" -}}
 {{- end -}}
@@ -251,10 +251,10 @@ The egress gateway's credential providers as a JSON list of {name, address,
 cacheTtl}: the bundled k8s.io provider when credentialProvider.enabled, then
 atenetEgress.extraCredentialProviders, validated.
 */}}
-{{- define "substrate.credentialProviderList" -}}
+{{- define "substrate-runtime.credentialProviderList" -}}
 {{- $providers := list -}}
 {{- if .Values.credentialProvider.enabled -}}
-{{- $providers = append $providers (dict "name" "k8s.io" "address" (printf "%s.%s.svc:50051" (include "substrate.fullname" (list "k8s-credential-provider" .)) .Release.Namespace)) -}}
+{{- $providers = append $providers (dict "name" "k8s.io" "address" (printf "%s.%s.svc:50051" (include "substrate-runtime.fullname" (list "k8s-credential-provider" .)) .Release.Namespace)) -}}
 {{- end -}}
 {{- $seen := dict -}}
 {{- range .Values.atenetEgress.extraCredentialProviders -}}
@@ -290,8 +290,8 @@ atenetEgress.extraCredentialProviders, validated.
 The agentgateway egress gateway's credentialProviders. Renders nothing when
 there are none, so every injection fails closed.
 */}}
-{{- define "substrate.credentialProviders" -}}
-{{- $providers := include "substrate.credentialProviderList" . | fromJsonArray -}}
+{{- define "substrate-runtime.credentialProviders" -}}
+{{- $providers := include "substrate-runtime.credentialProviderList" . | fromJsonArray -}}
 {{- if $providers -}}
 credentialProviders:
 {{- range $providers }}
@@ -319,11 +319,11 @@ labels plus <component>.serviceAccount.labels, and
 chart.
 
 Usage:
-  {{- with include "substrate.serviceAccountMetadata" (list "ateController" (dict "apps" "ate-controller") .) }}
+  {{- with include "substrate-runtime.serviceAccountMetadata" (list "ateController" (dict "apps" "ate-controller") .) }}
   {{- . | trim | nindent 2 }}
   {{- end }}
 */}}
-{{- define "substrate.serviceAccountMetadata" -}}
+{{- define "substrate-runtime.serviceAccountMetadata" -}}
 {{- $component := index . 0 -}}
 {{- $chartLabels := index . 1 -}}
 {{- $ctx := index . 2 -}}
