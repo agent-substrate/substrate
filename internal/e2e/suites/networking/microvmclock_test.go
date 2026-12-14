@@ -32,7 +32,7 @@ import (
 // TestMicroVMClockAfterDelayedRestore probes delayed-restore TLS behavior by
 // issuing the origin trust chain only after a suspended actor has been idle.
 // The only wait here is the deliberate interval; ingress readiness is checked
-// separately before the one measured HTTPS operation.
+// separately before the HTTPS operation, which retries only transient 503s.
 func TestMicroVMClockAfterDelayedRestore(t *testing.T) {
 	if !e2e.IsMicroVM() {
 		t.Skip("micro-VM clock contract")
@@ -87,7 +87,7 @@ func TestMicroVMClockAfterDelayedRestore(t *testing.T) {
 	})
 
 	since := metav1.NewTime(time.Now().Add(-time.Minute))
-	raw := postEgressOnce(t, ctx, router, actorRef, "/", map[string]any{
+	raw := postEgressOK(t, ctx, router, actorRef, "/", map[string]any{
 		"url": "https://" + address + "/healthz", "http1": true,
 	})
 	var got struct {
