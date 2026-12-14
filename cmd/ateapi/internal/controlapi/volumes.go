@@ -79,10 +79,11 @@ type externalVolumeClassGetter interface {
 // volumeClass holds the resolved ExternalVolumeClass fields for an external
 // volume template.
 type volumeClass struct {
-	name         string
-	driver       string
-	params       map[string]string
-	mountOptions []string
+	name                 string
+	driver               string
+	params               map[string]string
+	mountOptions         []string
+	defaultCapacityBytes int64
 }
 
 // errMissingExternalVolumeClass marks a FailedPrecondition from a stored
@@ -123,10 +124,11 @@ func resolveVolumeClass(ctx context.Context, classes externalVolumeClassGetter, 
 		return volumeClass{}, fmt.Errorf("failed to get CsiDriver %q for ExternalVolumeClass %q: %w", driverRef, name, err)
 	}
 	return volumeClass{
-		name:         name,
-		driver:       csiDriver.GetDriverName(),
-		params:       csiCfg.GetParameters(),
-		mountOptions: csiCfg.GetMountOptions(),
+		name:                 name,
+		driver:               csiDriver.GetDriverName(),
+		params:               csiCfg.GetParameters(),
+		mountOptions:         csiCfg.GetMountOptions(),
+		defaultCapacityBytes: class.GetDefaultCapacityBytes(),
 	}, nil
 }
 
@@ -274,9 +276,13 @@ func provisionActorVolumes(ctx context.Context, registry VolumePluginRegistry, c
 		if err != nil {
 			return nil, apierror.FailedPrecondition("failed to get volume plugin for driver %q (ExternalVolumeClass %q): %v", class.driver, class.name, err)
 		}
+		capacityBytes := specVol.GetExternal().GetTemplate().GetCapacityBytes()
+		if capacityBytes == 0 {
+			capacityBytes = class.defaultCapacityBytes
+		}
 		resp, err := callCreateVolume(ctx, plugin, release, volume.CreateVolumeRequest{
 			Name:          actorVolumeID(actor.GetMetadata().GetUid(), volName),
-			CapacityBytes: specVol.GetExternal().GetTemplate().GetCapacityBytes(),
+			CapacityBytes: capacityBytes,
 			Parameters:    class.params,
 			MountOptions:  class.mountOptions,
 		})

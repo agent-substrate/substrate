@@ -206,7 +206,7 @@ kubectl ate delete csi-driver <name> --uid <uid> --version <version>
 
 ### External Volume Classes
 
-An **external volume class** (`ExternalVolumeClass`) is a global-scoped resource that names the storage backend (currently `csi`, referencing a `CsiDriver` via `csiDriver`, plus `parameters` and `mountOptions`) used to provision external volumes for actors. External volume classes are immutable. To change one, delete and recreate it. Creating an external volume class requires the `ExternalVolumes` preview gate on the server and `--preview` on the CLI; `get` and `delete` work even when the gate is disabled so existing classes can be inspected and removed.
+An **external volume class** (`ExternalVolumeClass`) is a global-scoped resource that names the storage backend (currently `csi`, referencing a `CsiDriver` via `csiDriver`, plus `parameters` and `mountOptions`) used to provision external volumes for actors. An optional `defaultCapacityBytes` sizes volumes whose template omits `capacityBytes`; if neither is set, the driver chooses the size. External volume classes are immutable. To change one, delete and recreate it. Creating an external volume class requires the `ExternalVolumes` preview gate on the server and `--preview` on the CLI; `get` and `delete` work even when the gate is disabled so existing classes can be inspected and removed.
 
 Example `volume-class.yaml`:
 

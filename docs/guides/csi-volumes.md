@@ -100,7 +100,7 @@ volumes:
 ```
 
 * `name`: Unique DNS-label-compliant volume name.
-* `external.template.capacityBytes`: Optional. The requested volume size in bytes (e.g. `1073741824` for 1Gi). When omitted, the driver may choose the size, which may be a default or an error.
+* `external.template.capacityBytes`: Optional. The requested volume size in bytes (e.g. `1073741824` for 1Gi). When omitted, the volume gets its class's `defaultCapacityBytes`; if the class sets none, the driver may choose the size, which may be a default or an error.
 * `external.template.externalVolumeClass`: Reference (`{name: <class>}`) to an `ExternalVolumeClass` registered in the Substrate control plane.
 
 #### `containers[].volumeMounts[]`
@@ -205,6 +205,11 @@ csi:
     - nfsvers=4.1
 EOF
 ```
+
+`defaultCapacityBytes` is optional. It sizes the volumes of templates that omit
+`capacityBytes`. A class without it leaves the size to the driver, which suits
+drivers that ignore capacity, such as `csi-nfs`. The class is immutable, so a
+new default means deleting and recreating it.
 
 ### Step 3: Define WorkerPool and ActorTemplate
 
