@@ -127,21 +127,25 @@ func (l *ActorLeaf) Close() error {
 	return l.dir.Close()
 }
 
-// LimitActorLeafGrowth sets memory.high on the actor's leaf to ceiling bytes, or
-// to its current usage plus headroom bytes if that is more, plus borrow bytes,
-// and returns a func that puts back the memory.high it replaced. Past
-// memory.high the kernel reclaims the leaf's page cache and throttles whoever
-// is allocating, where at the worker pod's memory.max it may OOM-kill instead.
-func LimitActorLeafGrowth(actorUID string, headroom, ceiling, borrow int64) (func(), error) {
-	return limitLeafGrowth(Root, actorUID, headroom, ceiling, borrow)
+// LimitActorLeafGrowth sets memory.high on the actor's leaf to its current
+// usage plus growth bytes, capped at maxHigh when maxHigh > 0, and returns a
+// func that puts back the memory.high it replaced. Past memory.high the kernel
+// reclaims the leaf's page cache and throttles whoever is allocating, where at
+// the worker pod's memory.max it may OOM-kill instead.
+func LimitActorLeafGrowth(actorUID string, growth, maxHigh int64) (func(), error) {
+	return limitLeafGrowth(Root, actorUID, growth, maxHigh)
 }
 
-func limitLeafGrowth(root, actorUID string, headroom, ceiling, borrow int64) (func(), error) {
+func limitLeafGrowth(root, actorUID string, growth, maxHigh int64) (func(), error) {
 	current, err := actorLeafMemory(root, actorUID)
 	if err != nil {
 		return nil, err
 	}
-	return setLeafMemoryHigh(root, actorUID, strconv.FormatInt(max(current+headroom, ceiling)+borrow, 10))
+	high := current + max(growth, 0)
+	if maxHigh > 0 && high > maxHigh {
+		high = maxHigh
+	}
+	return setLeafMemoryHigh(root, actorUID, strconv.FormatInt(high, 10))
 }
 
 // LiftActorLeafMemory clears memory.high on the actor's leaf, and returns a
