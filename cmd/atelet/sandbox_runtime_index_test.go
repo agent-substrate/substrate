@@ -68,10 +68,13 @@ func TestRuntimeIndex(t *testing.T) {
 		t.Error("worker(pod-1) advertises a class its pool does not run")
 	}
 
-	// Another config with the same binaries under another name shares the
-	// runtime; the entry keeps the record it was first registered with,
-	// which is the one the first worker's file was built from.
-	same := hashedTestVersion(t, "release-1", true, shaA)
+	// Another config with the same binaries and asset URLs under another name
+	// shares the runtime and keeps the first registration's provenance.
+	sameRec := &sandboxAssetsRecord{
+		SandboxClass: "gvisor",
+		Assets:       map[string]assetEntry{gvisorAssetName: {URL: v1.rec.Assets[gvisorAssetName].URL, SHA256: shaA}},
+	}
+	same := hashedVersion{versionPlan: versionPlan{name: "release-1", isDefault: true, rec: sameRec}, hash: bundleHash(sameRec)}
 	x.register("pod-2", advertisedClass{class: gvisor, config: "config-y", hashed: []hashedVersion{same}})
 	if same.hash != v1.hash {
 		t.Fatal("identical binaries hashed differently")
@@ -298,5 +301,73 @@ func TestRuntimeIndexPersistFailureIsReported(t *testing.T) {
 	}
 	if _, ok := x.lookup(v.hash); ok {
 		t.Error("a runtime whose file could not be written was indexed")
+	}
+}
+
+// TestRuntimeIndexUpdatesAssetLocation pins that updating an asset's url or
+// archivePath without changing its sha256 replaces and persists the stored
+// record, and leaves the old record in place if persisting fails.
+func TestRuntimeIndexUpdatesAssetLocation(t *testing.T) {
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sandbox-runtime-index.json")
+	x, err := openRuntimeIndex(ctx, path)
+	if err != nil {
+		t.Fatalf("openRuntimeIndex: %v", err)
+	}
+
+	makeVer := func(url, archivePath string) hashedVersion {
+		rec := &sandboxAssetsRecord{
+			SandboxClass: "microvm",
+			Assets: map[string]assetEntry{
+				"virtiofsd": {URL: url, SHA256: sha, ArchivePath: archivePath},
+			},
+		}
+		return hashedVersion{versionPlan: versionPlan{name: "v3", isDefault: true, rec: rec}, hash: bundleHash(rec)}
+	}
+
+	upstream := makeVer("https://github.com/kata-containers/kata-containers/releases/download/4.1.0/kata-static.tar.zst", "opt/kata/libexec/virtiofsd")
+	mirror := makeVer("gs://my-mirror/microvm/virtiofsd", "")
+	if upstream.hash != mirror.hash {
+		t.Fatalf("bundleHash differed across URL change: %s vs %s", upstream.hash, mirror.hash)
+	}
+
+	if err := x.registerRuntimes("microvm", []hashedVersion{upstream}); err != nil {
+		t.Fatalf("register upstream: %v", err)
+	}
+	if err := x.registerRuntimes("microvm", []hashedVersion{mirror}); err != nil {
+		t.Fatalf("register mirror: %v", err)
+	}
+
+	rt, ok := x.lookup(mirror.hash)
+	if !ok {
+		t.Fatal("runtime missing after mirror update")
+	}
+	got := rt.rec.Assets["virtiofsd"]
+	if got.URL != "gs://my-mirror/microvm/virtiofsd" || got.ArchivePath != "" {
+		t.Fatalf("in-memory entry = %+v, want mirror URL with empty archivePath", got)
+	}
+
+	reopened, err := openRuntimeIndex(ctx, path)
+	if err != nil {
+		t.Fatalf("reopen index: %v", err)
+	}
+	rt, ok = reopened.lookup(mirror.hash)
+	if !ok {
+		t.Fatal("runtime missing after reopen")
+	}
+	got = rt.rec.Assets["virtiofsd"]
+	if got.URL != "gs://my-mirror/microvm/virtiofsd" || got.ArchivePath != "" {
+		t.Fatalf("persisted entry = %+v, want mirror URL with empty archivePath", got)
+	}
+
+	// If persisting a subsequent update fails, memory keeps the previous entry.
+	reopened.path = filepath.Join(t.TempDir(), "missing", "sandbox-runtime-index.json")
+	if err := reopened.registerRuntimes("microvm", []hashedVersion{upstream}); err == nil {
+		t.Fatal("registerRuntimes with unwritable path = nil, want error")
+	}
+	rt, _ = reopened.lookup(mirror.hash)
+	if rt.rec.Assets["virtiofsd"].URL != "gs://my-mirror/microvm/virtiofsd" {
+		t.Errorf("in-memory entry changed after failed persist: %+v", rt.rec.Assets["virtiofsd"])
 	}
 }
