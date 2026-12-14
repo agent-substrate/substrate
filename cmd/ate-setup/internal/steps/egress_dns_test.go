@@ -27,7 +27,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/durationpb"
 	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
 
@@ -35,9 +38,10 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kustomize"
 )
 
-// TestEgressDNSCacheSettings requires ALL and the resolved address filter on
-// every dynamic forward proxy DNS cache in the install tree, so a new egress
-// manifest is checked the day it is added rather than the day it is installed.
+// TestEgressDNSCacheSettings requires ALL, dns_min_refresh_rate,
+// dns_failure_refresh_rate, and the resolved address filter on every dynamic
+// forward proxy DNS cache in the install tree, so a new egress manifest is
+// checked the day it is added rather than the day it is installed.
 // atenet-egress.yaml says why.
 func TestEgressDNSCacheSettings(t *testing.T) {
 	for _, path := range manifestPaths(t) {
@@ -123,6 +127,7 @@ func requireDNSCacheSettings(t *testing.T, caches []map[string]any) {
 		if got := cache["dns_lookup_family"]; got != "ALL" {
 			t.Errorf("dns_cache_config %v: dns_lookup_family = %v, want ALL", cache["name"], got)
 		}
+		requireDNSFailureRefreshRate(t, cache)
 		var denied []netip.Prefix
 		filter, _ := cache["resolved_address_filter"].(map[string]any)
 		ranges, _ := filter["ranges"].([]any)
@@ -149,6 +154,56 @@ func requireDNSCacheSettings(t *testing.T, caches []map[string]any) {
 			}
 		}
 	}
+}
+
+func requireDNSFailureRefreshRate(t *testing.T, cache map[string]any) {
+	t.Helper()
+	name := cache["name"]
+
+	rate, ok := cache["dns_failure_refresh_rate"].(map[string]any)
+	if !ok {
+		t.Errorf("dns_cache_config %v: missing dns_failure_refresh_rate (Envoy defaults to caching DNS failures for 60s)", name)
+		return
+	}
+	base, ok := parseProtoDuration(t, fmt.Sprintf("dns_cache_config %v: dns_failure_refresh_rate.base_interval", name), rate["base_interval"])
+	if !ok {
+		return
+	}
+	if base < time.Second || base > 5*time.Second {
+		t.Errorf("dns_cache_config %v: dns_failure_refresh_rate.base_interval = %s, want duration in [1s, 5s]", name, base)
+		return
+	}
+	maxDur, ok := parseProtoDuration(t, fmt.Sprintf("dns_cache_config %v: dns_failure_refresh_rate.max_interval", name), rate["max_interval"])
+	if !ok {
+		return
+	}
+	if maxDur < base || maxDur > 10*time.Second {
+		t.Errorf("dns_cache_config %v: dns_failure_refresh_rate.max_interval = %s, want duration in [%s, 10s]", name, maxDur, base)
+	}
+	// Envoy floors failure backoff at dns_min_refresh_rate (default 5s, minimum 1s).
+	// Keep dns_min_refresh_rate <= base_interval so failure backoff starts at base_interval.
+	minDur, ok := parseProtoDuration(t, fmt.Sprintf("dns_cache_config %v: dns_min_refresh_rate", name), cache["dns_min_refresh_rate"])
+	if !ok {
+		return
+	}
+	if minDur < time.Second || minDur > base {
+		t.Errorf("dns_cache_config %v: dns_min_refresh_rate = %s, want duration in [1s, %s]", name, minDur, base)
+	}
+}
+
+func parseProtoDuration(t *testing.T, field string, raw any) (time.Duration, bool) {
+	t.Helper()
+	s, ok := raw.(string)
+	if !ok || s == "" {
+		t.Errorf("%s = %v, want protobuf Duration string (for example \"1s\")", field, raw)
+		return 0, false
+	}
+	var pb durationpb.Duration
+	if err := protojson.Unmarshal([]byte(`"`+s+`"`), &pb); err != nil {
+		t.Errorf("%s = %q is not a valid protobuf Duration: %v", field, s, err)
+		return 0, false
+	}
+	return pb.AsDuration(), true
 }
 
 func repoRoot(t *testing.T) string {

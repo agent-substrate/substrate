@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+	"google.golang.org/protobuf/encoding/protojson"
+	"google.golang.org/protobuf/types/known/durationpb"
 	"sigs.k8s.io/yaml"
 )
 
@@ -270,4 +272,34 @@ func TestEgressManifestsConnectAccessLogIncludesProtocol(t *testing.T) {
 			t.Errorf("connect access_log[%d] format %q does not log protocol=%%PROTOCOL%%", i, format)
 		}
 	}
+}
+
+// TestEgressManifestsMitmListenerFiltersTimeout checks that mitm_listener sets
+// listener_filters_timeout high enough for a busy sandbox to send its
+// ClientHello after atunnel opens CONNECT, while staying bounded so
+// server-speaks-first connections still close inside probe timeouts.
+func TestEgressManifestsMitmListenerFiltersTimeout(t *testing.T) {
+	t.Parallel()
+	l := mitmListener(t, bootstrapTree(t))
+
+	raw := str(l, "listener_filters_timeout")
+	if raw == "" {
+		t.Fatal("mitm_listener sets no listener_filters_timeout, falling back to Envoy's 15s default")
+	}
+	d := parseEnvoyDuration(t, "mitm_listener.listener_filters_timeout", raw)
+	if d < 5*time.Second || d > 10*time.Second {
+		t.Errorf("mitm_listener listener_filters_timeout = %s, want between 5s and 10s", d)
+	}
+	if cont, _ := l["continue_on_listener_filters_timeout"].(bool); !cont {
+		t.Errorf("mitm_listener continue_on_listener_filters_timeout = %v, want true", l["continue_on_listener_filters_timeout"])
+	}
+}
+
+func parseEnvoyDuration(t *testing.T, field, raw string) time.Duration {
+	t.Helper()
+	var pb durationpb.Duration
+	if err := protojson.Unmarshal([]byte(`"`+raw+`"`), &pb); err != nil {
+		t.Fatalf("%s %q is not a valid protobuf Duration: %v", field, raw, err)
+	}
+	return pb.AsDuration()
 }

@@ -363,10 +363,10 @@ data:
         # until the actor's own timeout fires. Giving up quickly is the only way
         # out: on timeout the module is skipped, no chain matches, and the
         # connection is closed. The cost is paid only by connections
-        # that send nothing; a client that speaks is classified immediately. One
-        # second is far longer than a local actor needs to emit a ClientHello,
-        # and short enough to stay well inside the probe timeouts.
-        listener_filters_timeout: 1s
+        # that send nothing; a client that speaks is classified immediately. Five
+        # seconds gives a busy sandbox time to emit its ClientHello after atunnel
+        # opens the CONNECT stream, while staying inside the probe timeouts.
+        listener_filters_timeout: 5s
         continue_on_listener_filters_timeout: true
         # Logs connections that matched no chain (NR). A "denied" chain is a
         # policy denial; an empty one is a timeout.
@@ -728,6 +728,15 @@ data:
                     # returns both families and enables Happy Eyeballs, so
                     # neither family is stranded.
                     dns_lookup_family: ALL
+                    # Without dns_failure_refresh_rate, Envoy caches a failed
+                    # lookup for dns_refresh_rate (60s), turning a single DNS
+                    # timeout into a minute of 503 responses. Envoy floors
+                    # failure backoff at dns_min_refresh_rate (default 5s), so
+                    # set it to 1s alongside the 1s-to-5s failure refresh rate.
+                    dns_min_refresh_rate: 1s
+                    dns_failure_refresh_rate:
+                      base_interval: 1s
+                      max_interval: 5s
                     # The gateway never dials these, even for a "*" rule or a
                     # name that resolves to them: loopback (this pod's admin
                     # and ext_proc ports), link-local, unspecified, and the
