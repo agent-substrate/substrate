@@ -272,7 +272,6 @@ func TestDetachFromNode(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 			st := newTestPersistence(t)
-			fillWorker(t, st, seedRuntimeWorker(t, ctx, st, "pod-"+tt.node, tt.node, testSandboxRuntime()))
 			snap := newPausedSnapshot(t, 1, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, "", uuid, tt.node)
 			if tt.completed {
 				snap.DurableSnapshot.State = ateapi.SnapshotStorageState_SNAPSHOT_STORAGE_STATE_COMPLETED
@@ -427,7 +426,7 @@ func TestResumeActor_DetachesFromFullNode(t *testing.T) {
 		onDetach func(t *testing.T, ctx context.Context, st store.Interface, w *ActorWorkflow, workers map[string]*ateapi.Worker)
 		// afterFirstSchedule runs once the first Schedule call returns, before
 		// the detach.
-		afterFirstSchedule func(t *testing.T, ctx context.Context, st store.Interface, actorRef resources.ActorRef)
+		afterFirstSchedule func(t *testing.T, ctx context.Context, st store.Interface, w *ActorWorkflow, workers map[string]*ateapi.Worker, actorRef resources.ActorRef)
 		// limits are the template's limits. The workers report no CPU or
 		// memory, so any limit makes the actor larger than every worker.
 		limits *ateapi.Resources
@@ -530,7 +529,7 @@ func TestResumeActor_DetachesFromFullNode(t *testing.T) {
 				}
 				workers["node-3"] = w3
 			},
-			afterFirstSchedule: func(t *testing.T, ctx context.Context, st store.Interface, actorRef resources.ActorRef) {
+			afterFirstSchedule: func(t *testing.T, ctx context.Context, st store.Interface, _ *ActorWorkflow, _ map[string]*ateapi.Worker, actorRef resources.ActorRef) {
 				actor, err := st.GetActor(ctx, actorRef)
 				if err != nil {
 					t.Fatalf("GetActor: %v", err)
@@ -543,6 +542,47 @@ func TestResumeActor_DetachesFromFullNode(t *testing.T) {
 				}
 			},
 			wantNode:     "node-3",
+			wantOutcomes: []string{ateattr.SchedulerOutcomeAssigned},
+		},
+		{
+			// 1. Schedule tries node-1 first. It is full, so Schedule picks
+			//    node-2 and the resume goes to detach the actor.
+			// 2. Before the detach, the actor changes and pod-1b adds room
+			//    on node-1.
+			// 3. The detach finds the newer actor and returns a version
+			//    conflict, so the resume schedules again.
+			// 4. The newer actor is still pinned to node-1, so Schedule picks
+			//    pod-1b and the actor resumes from its local copy.
+			// The update keeps the constraints, so node-2 still admits the
+			// actor. A resume that skipped step 3 would detach and bind there.
+			name: "version conflict before the detach: retries scheduling",
+			afterFirstSchedule: func(t *testing.T, ctx context.Context, st store.Interface, w *ActorWorkflow, workers map[string]*ateapi.Worker, actorRef resources.ActorRef) {
+				actor, err := st.GetActor(ctx, actorRef)
+				if err != nil {
+					t.Fatalf("GetActor: %v", err)
+				}
+				if _, err := st.UpdateActor(ctx, actorRef, store.PreconditionFrom(actor), func(*ateapi.Actor) error { return nil }); err != nil {
+					t.Fatalf("UpdateActor: %v", err)
+				}
+				w1b, err := st.CreateWorker(ctx, newRuntimeWorker("pod-1b", "node-1", testSandboxRuntime()))
+				if err != nil {
+					t.Fatalf("CreateWorker(pod-1b): %v", err)
+				}
+				workers["node-1b"] = w1b
+				if err := wait.PollUntilContextTimeout(ctx, time.Millisecond, 5*time.Second, true, func(context.Context) (bool, error) {
+					cached, err := w.workerCache.Workers()
+					if err != nil {
+						return false, err
+					}
+					return slices.ContainsFunc(cached, func(cw *ateapi.Worker) bool {
+						return cw.GetMetadata().GetName() == w1b.GetMetadata().GetName()
+					}), nil
+				}); err != nil {
+					t.Fatalf("waiting for worker cache update: %v", err)
+				}
+			},
+			wantNode:     "node-1",
+			wantWorker:   "node-1b",
 			wantOutcomes: []string{ateattr.SchedulerOutcomeAssigned},
 		},
 		{
@@ -600,7 +640,7 @@ func TestResumeActor_DetachesFromFullNode(t *testing.T) {
 			}
 			if tt.afterFirstSchedule != nil {
 				w.scheduler = &afterFirstScheduleScheduler{Scheduler: w.scheduler, after: func() {
-					tt.afterFirstSchedule(t, ctx, st, actorRef)
+					tt.afterFirstSchedule(t, ctx, st, w, workers, actorRef)
 				}}
 			}
 
@@ -623,10 +663,10 @@ func TestResumeActor_DetachesFromFullNode(t *testing.T) {
 				t.Fatalf("ResumeActor = (state %v, resumed %v), want RUNNING and resumed", got.GetStatus().GetState(), resumed)
 			}
 			wantWorker := cmp.Or(tt.wantWorker, tt.wantNode)
-			// Only the worker on node-1 that restores at MEMORY keeps the
+			// Only a worker on node-1 that restores at MEMORY keeps the
 			// local copy.
 			detached := atelet.detachRequest() != nil
-			if wantDetach := wantWorker != "node-1"; detached != wantDetach {
+			if wantDetach := tt.wantNode != "node-1" || tt.wantFidelity != 0; detached != wantDetach {
 				t.Errorf("DetachActor called = %v, want %v", detached, wantDetach)
 			}
 			if node := got.GetStatus().GetAssignedNode(); node != tt.wantNode {
@@ -805,8 +845,6 @@ func TestDetachFromNode_VersionGuardAbortsOnNewerActor(t *testing.T) {
 	ctx := context.Background()
 	st := newTestPersistence(t)
 	actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
-	fillWorker(t, st, seedRuntimeWorker(t, ctx, st, "pod-node-1", "node-1", testSandboxRuntime()))
-	seedRuntimeWorker(t, ctx, st, "pod-2", "node-2", testSandboxRuntime())
 	snap := newPausedSnapshot(t, 1, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, "", "pause-snap-1", "node-1")
 	actor := seedActorWithSnapshot(t, ctx, st, ateapi.ActorState_ACTOR_STATE_SUSPENDED, "node-1", snap)
 	w, atelet := newDetachTestWorkflow(t, ctx, st)
@@ -831,8 +869,6 @@ func TestDetachFromNode_ReentryRecordsAfterConflict(t *testing.T) {
 	ctx := context.Background()
 	st := newTestPersistence(t)
 	actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
-	fillWorker(t, st, seedRuntimeWorker(t, ctx, st, "pod-node-1", "node-1", testSandboxRuntime()))
-	seedRuntimeWorker(t, ctx, st, "pod-2", "node-2", testSandboxRuntime())
 	snap := newPausedSnapshot(t, 1, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY, "", "pause-snap-1", "node-1")
 	actor := seedActorWithSnapshot(t, ctx, st, ateapi.ActorState_ACTOR_STATE_SUSPENDED, "node-1", snap)
 	w, atelet := newDetachTestWorkflow(t, ctx, st)

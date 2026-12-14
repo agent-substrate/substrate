@@ -481,14 +481,14 @@ func (w *ActorWorkflow) assignWorkerAttempt(ctx context.Context, actorRef resour
 	// Any other pick restores from the upload, so the actor detaches first.
 	if constraints.PreferredNode != "" && (assignedWorker.GetNodeName() != constraints.PreferredNode || placement.Fidelity < ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY) {
 		detachStart := time.Now()
-		detached, err := w.detachFromNode(ctx, actorRef, actor, precondition)
+		next, err := w.detachFromNode(ctx, actorRef, actor, precondition)
 		detachTime = time.Since(detachStart)
 		if err != nil {
 			record = false
-			// On a version conflict, detached is the newer actor to retry with.
-			return detached, nil, detachTime, err
+			// On a version conflict, next is the newer actor to retry with.
+			return next, nil, detachTime, err
 		}
-		actor = detached
+		actor = next
 		if err := checkSnapshotUpload(actorRef, actor); err != nil {
 			record = false
 			return nil, nil, detachTime, err
