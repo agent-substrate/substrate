@@ -215,7 +215,11 @@ func recordForArch(cfg *atev1.SandboxConfig, ver *atev1.SandboxVersionConfig) (*
 		Assets:       make(map[string]assetEntry, len(files)),
 	}
 	for name, f := range files {
-		rec.Assets[name] = assetEntry{URL: f.URL, SHA256: f.SHA256}
+		entry := assetEntry{URL: f.URL, SHA256: f.SHA256}
+		if f.ArchivePath != nil {
+			entry.ArchivePath = *f.ArchivePath
+		}
+		rec.Assets[name] = entry
 	}
 	return rec, true
 }
