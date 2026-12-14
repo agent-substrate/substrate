@@ -1756,8 +1756,8 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 		}
 		manifest, err := s.fetchManifestCached(ctx, actor, durable.GetSnapshotUri(), snapshotCacheMode(durable, cacheModeLink))
 		if status.Code(err) == codes.NotFound {
-			return nil, apierror.NotFound("snapshot %q has no usable local copy and no uploaded copy: %w",
-				req.GetSnapshot().GetSnapshotUuid(), localErr)
+			return nil, atelet.SnapshotMissing(fmt.Errorf("snapshot %q has no usable local copy and no uploaded copy: %w",
+				req.GetSnapshot().GetSnapshotUuid(), localErr))
 		}
 		if err != nil {
 			return nil, fmt.Errorf("while fetching snapshot manifest: %w", err)

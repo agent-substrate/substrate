@@ -72,7 +72,14 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 			setGroup = false
 		}
 		if err := plugin.MountVolume(ctx, req); err != nil {
-			return fmt.Errorf("failed to mount volume %q to %q: %w", ext.GetStorageVolumeId(), hostPath, err)
+			mountErr := fmt.Errorf("failed to mount volume %q to %q: %w", ext.GetStorageVolumeId(), hostPath, err)
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return fmt.Errorf("%w: %w", mountErr, ctxErr)
+			}
+			if st, ok := status.FromError(err); ok {
+				return apierror.PreserveStatus(status.New(st.Code(), mountErr.Error()), mountErr)
+			}
+			return mountErr
 		}
 		if setGroup {
 			// A failure doesn't fail the mount. Filesystems like root_squash NFS

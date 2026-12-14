@@ -28,6 +28,7 @@ import (
 	"github.com/container-storage-interface/spec/lib/go/csi"
 	"github.com/google/go-cmp/cmp"
 	"go.ate.dev/substrate/internal/volume"
+	"google.golang.org/genproto/googleapis/rpc/errdetails"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -1137,5 +1138,53 @@ func TestPlugin_CloseAndNewCSIControllerPlugin(t *testing.T) {
 	}
 	if _, err := plugin.DriverName(ctx); err == nil {
 		t.Fatal("DriverName() after Close() succeeded, want error")
+	}
+}
+
+func TestPlugin_MountVolumePreservesNodeStatus(t *testing.T) {
+	for _, method := range []string{"NodeStageVolume", "NodePublishVolume"} {
+		for _, code := range []codes.Code{
+			codes.Unavailable, codes.DeadlineExceeded, codes.Aborted, codes.InvalidArgument,
+			codes.PermissionDenied, codes.FailedPrecondition, codes.Canceled, codes.NotFound,
+			codes.Internal, codes.Unknown,
+		} {
+			t.Run(method+"/"+code.String(), func(t *testing.T) {
+				injected, err := status.New(code, "injected CSI mount error").WithDetails(
+					&errdetails.ErrorInfo{Domain: "driver.example", Reason: "DRIVER_DETAIL"},
+				)
+				if err != nil {
+					t.Fatal(err)
+				}
+				driver := &mockCSIDriver{}
+				if method == "NodeStageVolume" {
+					driver.nodeStageVolumeFunc = func(context.Context, *csi.NodeStageVolumeRequest) (*csi.NodeStageVolumeResponse, error) {
+						return nil, injected.Err()
+					}
+				} else {
+					driver.nodePublishVolumeFunc = func(context.Context, *csi.NodePublishVolumeRequest) (*csi.NodePublishVolumeResponse, error) {
+						return nil, injected.Err()
+					}
+				}
+				endpoint, cleanup := startMockCSIDriver(t, driver)
+				defer cleanup()
+				client, err := NewCSIClient(endpoint, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer client.Close()
+				plugin := NewPlugin(client, mockDriverName)
+				dir := t.TempDir()
+				plugin.stagingDirPrefix = filepath.Join(dir, "staging")
+				plugin.InitNodeCapabilities(t.Context())
+				err = plugin.MountVolume(t.Context(), volume.MountVolumeRequest{
+					VolumeID: "volume-1", TargetPath: filepath.Join(dir, "target"),
+				})
+				st, _ := status.FromError(err)
+				if st.Code() != code || !strings.Contains(st.Message(), method) || !strings.Contains(st.Message(), "injected CSI mount error") {
+					t.Errorf("mount status = %v, want %v with %s and the driver's message", st, code, method)
+				}
+
+			})
+		}
 	}
 }

@@ -116,6 +116,7 @@ kubectl -n ate-system rollout status ds/atelet
 - **Stuck:** the `N out of M` count does not move for more than about 6 minutes. A new atelet pod that cannot start stops the roll and leaves its node without atelet; if you cannot fix it quickly, [roll back step 2](#roll-back-step-2). A pod stuck in ContainerCreating usually means podcertificate-controller is not running. If `deploy atelet` times out, the roll still goes on; keep watching.
 - **Actors:** running actors keep running. A node's atelet is down for a few seconds while it restarts.
 - **External volumes (preview):** if you run with `--preview=ExternalVolumes`, `atelet` now dials `/var/lib/kubelet/plugins/<driverName>/csi.sock` directly instead of reading `CSIDriverConfig.spec.nodeSocketOverride`. Ensure each CSI node DaemonSet exposes its socket at that path before rolling `atelet`.
+- **CSI actor resume (preview):** from the start of the atelet rollout, wait for every `ate-api-server` replica to finish rolling in step 4a before resuming actors with CSI volumes. Older API replicas can interpret a CSI `NotFound` from the new atelet as a missing snapshot.
 
 ### Step 3. Move each WorkerPool to the new worker image
 
