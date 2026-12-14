@@ -332,9 +332,16 @@ func (t *Tracker) clearReportDueLocked(a *actorSnapshots) {
 // When forget is true and the actor is detached with no upload in progress and
 // has not started again, it removes the actor's state file and empty
 // directory; otherwise it saves the actor's state so a running actor keeps its
-// state and a later DetachActor call still sees LatestDurable.
+// state and a later DetachActor call still sees LatestDurable. Before that
+// check, forget clears a superseded Uploading snapshot, as an immediate
+// Checkpoint leaves, since the upload worker that clears it later does not
+// remove the state file. It does so while the report is still due, so an
+// atelet that restarts before the state file is removed sends it again.
 func (t *Tracker) finishReportDueLocked(a *actorSnapshots, forget bool) {
 	t.addLocked(a)
+	if forget {
+		t.cleanupSupersededUploadingLocked(a)
+	}
 	t.cancelReportLocked(a)
 	if forget && !a.Started && a.LatestLocal == nil && a.Uploading == nil {
 		a.unsaved = false
