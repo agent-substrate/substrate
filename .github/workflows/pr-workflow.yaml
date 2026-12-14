@@ -244,7 +244,7 @@ jobs:
     runs-on: ubuntu-latest
     # Cluster bring-up, image builds and one lane; generous, but far short of
     # the six-hour platform default a hung lane would otherwise consume.
-    timeout-minutes: 120
+    timeout-minutes: 60
     # AgentGateway lanes run non-blocking until they stabilize.
     continue-on-error: ${{ matrix.dataplane == 'agentgateway' }}
     strategy:
@@ -284,6 +284,10 @@ jobs:
       # Apply the e2e test component (short atelet snapshot delays) during the
       # control-plane install.
       ATE_INSTALL_E2E_TUNING: "true"
+      # Give cold image pulls and postgres initdb headroom on loaded CI runners.
+      # 5m matches internal/e2e/upgrade and avoids shortening the 300s
+      # WaitTimeout defaults.
+      ATE_INSTALL_ROLLOUT_TIMEOUT: "5m"
       # The installer requires a credential provider selection, and deploys the
       # bundled Kubernetes Secrets provider with the control plane. Job-wide so
       # every ate-setup invocation in this job sees the same selection.
@@ -453,22 +457,7 @@ jobs:
         if-no-files-found: error
     - name: Dump diagnostics on failure
       if: failure()
-      run: |
-        kubectl --context kind-kind get workerpool,pods -A -o wide || true
-        dump() {
-          echo "=== logs: $1/$2 ==="
-          kubectl --context kind-kind logs -n "$1" "$2" --all-containers --tail=300 2>/dev/null || true
-        }
-        for p in $(kubectl --context kind-kind get pods -n ate-system -o name 2>/dev/null); do
-          dump ate-system "$p"
-        done
-        # Every worker pod in any namespace: the demo pools plus the e2e suites'
-        # randomly-named per-test namespaces, which the suites keep on failure.
-        # The failing actor runs in one of these, so this is where its worker logs
-        # (and, for a micro-VM worker, the guest console tail) live.
-        kubectl --context kind-kind get pods -A -l ate.dev/worker-pool \
-          -o 'custom-columns=:.metadata.namespace,:.metadata.name' --no-headers 2>/dev/null \
-          | while read -r ns name; do dump "$ns" "$name"; done
+      run: .github/scripts/pr-workflow/dump-e2e-diagnostics.sh
   # The required check, so the branch rules don't list each lane. Passes when
   # every blocking lane passed, or when changes found only docs and the lanes
   # skipped.
