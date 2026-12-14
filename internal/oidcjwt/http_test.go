@@ -177,6 +177,79 @@ func TestK8sServiceAccountIssuerDiscoveryTransportDoesNotSendTokenToArbitraryURL
 	}
 }
 
+// The token file is read on every request, so a rotation between requests
+// takes effect on the next one, and an unreadable or empty file fails the
+// request instead of sending it without a token.
+func TestIssuerDiscoveryTransportRereadsTokenFile(t *testing.T) {
+	tokenFile := t.TempDir() + "/token"
+	writeToken := func(s string) {
+		if err := os.WriteFile(tokenFile, []byte(s), 0o600); err != nil {
+			t.Fatalf("write token: %v", err)
+		}
+	}
+	writeToken("first-token\n")
+
+	var gotAuth string
+	called := false
+	transport := &issuerDiscoveryTransport{
+		base: roundTripFunc(func(req *http.Request) (*http.Response, error) {
+			called = true
+			gotAuth = req.Header.Get("Authorization")
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body:       io.NopCloser(nil),
+				Header:     make(http.Header),
+			}, nil
+		}),
+		tokenFile: tokenFile,
+		issuer:    "https://kubernetes.default.svc",
+	}
+	roundTrip := func() error {
+		called = false
+		req, err := http.NewRequest(http.MethodGet, "https://kubernetes.default.svc/.well-known/openid-configuration", nil)
+		if err != nil {
+			t.Fatalf("new request: %v", err)
+		}
+		_, err = transport.RoundTrip(req)
+		return err
+	}
+
+	if err := roundTrip(); err != nil {
+		t.Fatalf("first RoundTrip() error = %v", err)
+	}
+	if gotAuth != "Bearer first-token" {
+		t.Fatalf("Authorization = %q, want Bearer first-token", gotAuth)
+	}
+
+	// The kubelet rotates the projected token between requests.
+	writeToken("rotated-token\n")
+	if err := roundTrip(); err != nil {
+		t.Fatalf("second RoundTrip() error = %v", err)
+	}
+	if gotAuth != "Bearer rotated-token" {
+		t.Fatalf("Authorization after rotation = %q, want Bearer rotated-token", gotAuth)
+	}
+
+	// A missing or empty token file fails the request before the base
+	// transport sees it.
+	if err := os.Remove(tokenFile); err != nil {
+		t.Fatalf("remove token: %v", err)
+	}
+	if err := roundTrip(); err == nil {
+		t.Fatal("RoundTrip() with a missing token file succeeded")
+	}
+	if called {
+		t.Error("base transport was called with a missing token file")
+	}
+	writeToken("  \n")
+	if err := roundTrip(); err == nil {
+		t.Fatal("RoundTrip() with an empty token file succeeded")
+	}
+	if called {
+		t.Error("base transport was called with an empty token file")
+	}
+}
+
 func TestBuildJWTIssuerDiscoveryClientUsesDefaultTransportWithoutDiscoveryToken(t *testing.T) {
 	client, err := NewHTTPClient("https://accounts.google.com", "", "")
 	if err != nil {
