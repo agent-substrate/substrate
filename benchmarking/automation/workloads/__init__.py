@@ -28,18 +28,18 @@ Each module implements:
                      nothing is installed.
 
 A test type's workloads(test) hook decides which workloads a test needs,
-as (name, config) pairs, and installs them; locust sets up the test's workers
-first. Its
-uninstall_workloads(test) hook uninstalls them after the test. Tests name a
-workload by its WORKLOADS key, so the locust stubs, which live outside
-benchmarking/automation, never import these modules.
+as (name, config) pairs, sets up the test's workers if it uses them, and
+installs the workloads. Its uninstall_workloads(test) hook uninstalls them
+after the test. Tests name a workload by its WORKLOADS key, so the locust
+stubs, which live outside benchmarking/automation, never import these
+modules.
 
 Adding a workload = one new module here + one entry in WORKLOADS.
 """
 
 from typing import Any, Iterable, Protocol
 
-from workloads import deploy_sh, sweperf
+from workloads import ate_env, glutton, sweperf
 
 
 class Workload(Protocol):
@@ -50,7 +50,8 @@ class Workload(Protocol):
 
 
 WORKLOADS: dict[str, Workload] = {
-    "deploy_sh": deploy_sh,
+    "ate_env": ate_env,
+    "glutton": glutton,
     "sweperf": sweperf,
 }
 
@@ -66,12 +67,6 @@ def resolve(entries: Iterable[tuple[str, dict[str, Any]]]) -> list[tuple[Workloa
         resolved.append((WORKLOADS[name], config))
     return resolved
 
-
-def install_all(entries: Iterable[tuple[str, dict[str, Any]]]) -> None:
-    """Install each (name, config) pair in order. Raises ValueError on an
-    unknown name or an invalid config, before anything is installed."""
-    for module, config in resolve(entries):
-        module.install(config)
 
 
 def sweep_all() -> list[str]:

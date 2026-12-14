@@ -25,15 +25,16 @@ import os
 import re
 from typing import Any
 
+import workers
 from util import build_and_push, parse_duration_seconds, run
-from workloads import install_all
+from workloads import glutton, resolve
 
 TEST_TYPE = "nighthawk-ingress"
-USES_SHARED_WORKLOADS = True
 
 
 def teardown_workloads() -> None:
-    pass
+    """Remove the workers (see testtypes/__init__.py for when it runs)."""
+    workers.teardown()
 
 
 # Defaults for the tests.yaml `nighthawk-ingress:` block; envoyCpu has no default —
@@ -185,17 +186,36 @@ def pre_test(test: dict[str, Any]) -> None:
     )
 
 
+def _workload_config(test: dict[str, Any]) -> dict[str, Any]:
+    cfg: dict[str, Any] = {}
+    if test.get("actorMemory") not in (None, ""):
+        cfg["actorMemory"] = test["actorMemory"]
+    if test.get("actorCPU") not in (None, ""):
+        cfg["actorCPU"] = test["actorCPU"]
+    if "workerWaitTimeout" in test and test["workerWaitTimeout"] is not None:
+        cfg["workerWaitTimeout"] = int(test["workerWaitTimeout"])
+    return cfg
+
+
 def check_workloads(test: dict[str, Any]) -> None:
-    """Always deploy_sh, so there is nothing to check."""
+    """Validate the glutton workload config for this test."""
+    try:
+        resolve([("glutton", _workload_config(test))])
+    except ValueError as e:
+        raise ValueError(f"nighthawk-ingress test {test.get('name')!r}: {e}") from None
 
 
 def workloads(test: dict[str, Any]) -> None:
-    """Every nighthawk-ingress test uses deploy.sh's default workloads."""
-    install_all([("deploy_sh", test)])
+    """Set up workers and install the glutton ActorTemplate."""
+    resolved = resolve([("glutton", _workload_config(test))])
+    workers.install(test)
+    for workload, cfg in resolved:
+        workload.install(cfg)
 
 
 def uninstall_workloads(test: dict[str, Any]) -> None:
-    """The orchestrator runs deploy.sh --delete after every nighthawk-ingress test."""
+    """Delete the glutton ActorTemplate; teardown_workloads removes workers."""
+    glutton.uninstall(_workload_config(test))
 
 
 def job_subs(test: dict[str, Any]) -> dict[str, Any]:

@@ -28,7 +28,7 @@ Each module implements the TestType hooks, called in lifecycle order:
                         type's chance to shape the cluster.
   workloads(test)       installs the workloads the test needs (see
                         workloads/) and waits until they are ready. locust
-                        sets up the test's workers first.
+                        and nighthawk-ingress set up the test's workers first.
   uninstall_workloads(test)
                         after the test, even a failed one: uninstalls
                         what workloads(test) installed.
@@ -39,17 +39,12 @@ Each module implements the TestType hooks, called in lifecycle order:
                         orchestrator renders the template, submits the
                         Job, waits, tails logs, deletes it.
 
-  teardown_workloads()  cleans up what the type itself sets up: locust
-                        removes its workers, and nighthawk-egress deletes
-                        its own workloads. Runs after each test, after
-                        uninstall_workloads and any retry sweep, and for
-                        every type in the sweep before each test.
-
-  USES_SHARED_WORKLOADS
-                        True when the type's tests can get their workloads
-                        from benchmarking/workloads/deploy.sh, so the
-                        shared delete runs at teardown, before
-                        teardown_workloads().
+  teardown_workloads()  cleans up what the type itself sets up: locust and
+                        nighthawk-ingress remove their workers, and
+                        nighthawk-egress deletes its own workloads. Runs
+                        after each test, after uninstall_workloads and any
+                        retry sweep, and for every type in the sweep before
+                        each test.
 
 Adding a test type = one new module here + one entry in TYPES.
 """
@@ -63,7 +58,6 @@ from testtypes import nighthawk_ingress
 
 class TestType(Protocol):
     TEST_TYPE: str
-    USES_SHARED_WORKLOADS: bool
 
     def validate(self, test: dict[str, Any]) -> None: ...
     def check_workloads(self, test: dict[str, Any]) -> None: ...
@@ -97,6 +91,5 @@ for _name, _mod in TYPES.items():
         "job_tmpl",
         "job_subs",
         "teardown_workloads",
-        "USES_SHARED_WORKLOADS",
     ):
         assert hasattr(_mod, _hook), f"test type {_name!r} missing hook {_hook!r}"

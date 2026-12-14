@@ -68,24 +68,30 @@ func multiVersionConfig() *atev1.SandboxConfig {
 	}
 }
 
-// gvisorConfig is a gVisor config with one version, "v1", the default, whose
-// gvisor asset is at url with the given sha256.
-func gvisorConfig(name, url, sha string) *atev1.SandboxConfig {
+// singleVersionConfig builds a SandboxConfig with one default version "v1"
+// holding a single asset for this node's architecture.
+func singleVersionConfig(class atev1.SandboxClass, name, assetName, url, sha string) *atev1.SandboxConfig {
 	return &atev1.SandboxConfig{
 		ObjectMeta: metav1.ObjectMeta{Name: name},
 		Spec: atev1.SandboxConfigSpec{
-			SandboxClass:   atev1.SandboxClassGvisor,
+			SandboxClass:   class,
 			DefaultVersion: "v1",
 			Versions: []atev1.SandboxVersionConfig{{
 				Name: "v1",
 				Assets: map[string]map[string]atev1.AssetFile{
 					runtime.GOARCH: {
-						gvisorAssetName: {URL: url, SHA256: sha},
+						assetName: {URL: url, SHA256: sha},
 					},
 				},
 			}},
 		},
 	}
+}
+
+// gvisorConfig is a gVisor config with one version, "v1", the default, whose
+// gvisor asset is at url with the given sha256.
+func gvisorConfig(name, url, sha string) *atev1.SandboxConfig {
+	return singleVersionConfig(atev1.SandboxClassGvisor, name, gvisorAssetName, url, sha)
 }
 
 func TestRecordForArch(t *testing.T) {
