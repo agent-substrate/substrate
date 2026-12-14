@@ -49,6 +49,10 @@ type fakeTemplateStore struct {
 	// forcePageSize, when > 0, overrides the requested page size so tests
 	// can exercise the resync pagination loop.
 	forcePageSize int
+	// lastPageSize records the PageSize argument passed to ListActorTemplates.
+	lastPageSize int32
+	// listCalls counts ListActorTemplates invocations.
+	listCalls atomic.Int32
 }
 
 func newFakeTemplateStore(templates ...*ateapi.ActorTemplate) *fakeTemplateStore {
@@ -70,8 +74,10 @@ func (s *fakeTemplateStore) GetActorTemplate(_ context.Context, ref resources.Ac
 }
 
 func (s *fakeTemplateStore) ListActorTemplates(_ context.Context, _ string, opts store.ListOptions) (store.ListResponse[*ateapi.ActorTemplate], error) {
+	s.listCalls.Add(1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.lastPageSize = opts.PageSize
 	refs := make([]resources.ActorTemplateRef, 0, len(s.templates))
 	for ref := range s.templates {
 		refs = append(refs, ref)
@@ -1356,4 +1362,165 @@ func TestStart_RunsConfiguredWorkers(t *testing.T) {
 			})
 		})
 	}
+}
+
+// exclusiveLeaseStore wraps fakeTemplateStore with mutual-exclusion leases so
+// multi-replica leader-election tests can verify single-leader ownership,
+// standby quiescence, and lease-loss failover.
+type exclusiveLeaseStore struct {
+	*fakeTemplateStore
+	leaseMu      sync.Mutex
+	held         map[string]context.CancelFunc
+	acquireCalls atomic.Int32
+}
+
+func newExclusiveLeaseStore(templates ...*ateapi.ActorTemplate) *exclusiveLeaseStore {
+	return &exclusiveLeaseStore{
+		fakeTemplateStore: newFakeTemplateStore(templates...),
+		held:              map[string]context.CancelFunc{},
+	}
+}
+
+func (s *exclusiveLeaseStore) AcquireLease(ctx context.Context, key string) (*store.Lease, error) {
+	s.acquireCalls.Add(1)
+	s.leaseMu.Lock()
+	defer s.leaseMu.Unlock()
+	if _, ok := s.held[key]; ok {
+		return nil, store.ErrLeaseConflict
+	}
+	leaseCtx, cancel := context.WithCancel(ctx)
+	s.held[key] = cancel
+	var once sync.Once
+	closeFn := func() {
+		once.Do(func() {
+			cancel()
+			s.leaseMu.Lock()
+			delete(s.held, key)
+			s.leaseMu.Unlock()
+		})
+	}
+	return store.NewLease(leaseCtx, closeFn), nil
+}
+
+// revokeLease simulates lease renewal loss on the given key without canceling
+// the holder's parent context.
+func (s *exclusiveLeaseStore) revokeLease(key string) {
+	s.leaseMu.Lock()
+	cancel, ok := s.held[key]
+	if ok {
+		delete(s.held, key)
+	}
+	s.leaseMu.Unlock()
+	if ok {
+		cancel()
+	}
+}
+
+type countingListStore struct {
+	templateReconcilerStore
+	listCalls atomic.Int32
+}
+
+func (s *countingListStore) ListActorTemplates(ctx context.Context, atespace string, opts store.ListOptions) (store.ListResponse[*ateapi.ActorTemplate], error) {
+	s.listCalls.Add(1)
+	return s.templateReconcilerStore.ListActorTemplates(ctx, atespace, opts)
+}
+
+func TestResync_UsesDefaultPageSize(t *testing.T) {
+	t.Parallel()
+	st := newFakeTemplateStore(testTemplate())
+	r := newTestTemplateReconciler(t, st, &fakeGoldenControl{})
+	defer r.queue.ShutDown()
+
+	r.resync(t.Context())
+
+	st.mu.Lock()
+	got := st.lastPageSize
+	st.mu.Unlock()
+	if got != store.DefaultPageSize {
+		t.Errorf("ListActorTemplates PageSize = %d, want %d", got, store.DefaultPageSize)
+	}
+}
+
+func TestStart_SingleLeaderElectionAndFailover(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		shared := newExclusiveLeaseStore(testTemplate(withGoldenTag()))
+		s1 := &countingListStore{templateReconcilerStore: shared}
+		s2 := &countingListStore{templateReconcilerStore: shared}
+
+		r1, err := NewActorTemplateReconciler(s1, &fakeGoldenControl{}, 20*time.Second, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r2, err := NewActorTemplateReconciler(s2, &fakeGoldenControl{}, 20*time.Second, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx1, cancel1 := context.WithCancel(t.Context())
+		ctx2, cancel2 := context.WithCancel(t.Context())
+		defer cancel2()
+
+		// Start r1 first so it deterministically wins the leader lease.
+		r1.Start(ctx1)
+		synctest.Wait()
+		r2.Start(ctx2)
+		synctest.Wait()
+
+		// Advance past multiple resync intervals: only r1 should list.
+		time.Sleep(45 * time.Second)
+		synctest.Wait()
+
+		if got := s1.listCalls.Load(); got < 3 {
+			t.Errorf("leader listCalls = %d, want >= 3", got)
+		}
+		if got := s2.listCalls.Load(); got != 0 {
+			t.Errorf("standby listCalls = %d, want 0 while leader holds lease", got)
+		}
+
+		// Stop leader r1; standby r2 must acquire the leader lease and list.
+		cancel1()
+		synctest.Wait()
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+
+		if got := s2.listCalls.Load(); got < 1 {
+			t.Errorf("standby listCalls after failover = %d, want >= 1", got)
+		}
+		cancel2()
+	})
+}
+
+func TestStart_LeaderReacquiresAfterLeaseLoss(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		shared := newExclusiveLeaseStore(testTemplate(withGoldenTag()))
+		r, err := NewActorTemplateReconciler(shared, &fakeGoldenControl{}, 20*time.Second, 2)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		r.Start(ctx)
+		synctest.Wait()
+
+		before := shared.listCalls.Load()
+		if before < 1 {
+			t.Fatalf("initial listCalls = %d, want >= 1", before)
+		}
+
+		// Revoke leadership mid-term; reconciler should cleanly stop its term
+		// workers, re-acquire leadership on retry, and run a fresh resync.
+		shared.revokeLease(templateReconcilerLeaderLeaseKey)
+		synctest.Wait()
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+
+		if after := shared.listCalls.Load(); after <= before {
+			t.Errorf("listCalls after lease loss & re-election = %d, want > %d", after, before)
+		}
+		cancel()
+	})
 }
