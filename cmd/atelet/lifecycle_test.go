@@ -1756,6 +1756,102 @@ func TestImmediateCheckpointWithoutLocalCopy(t *testing.T) {
 	}
 }
 
+// TestImmediateCheckpointUploadFails suspends a running actor whose upload
+// fails. The checkpoint keeps the snapshot on the node and fails with
+// Unavailable, and a retry uploads it without checkpointing again. An older
+// local snapshot stays until the retry prunes it. If the local copy fails too,
+// the checkpoint fails with an error that crashes the actor.
+func TestImmediateCheckpointUploadFails(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		restored bool
+		failMove bool
+	}{
+		{name: "local copy kept"},
+		{name: "restored from an older local snapshot", restored: true},
+		{name: "local copy fails", failMove: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := runPluginActor(t)
+			snap := a.snapshot("suspend-snap-1", 1)
+			older := ateletpath.LocalSnapshotDir(pluginActorUID, "pause-snap-1")
+			if tc.restored {
+				if _, err := a.checkpoint(t, a.snapshot("pause-snap-1", 1), ateletpb.UploadMode_UPLOAD_MODE_DEFERRED); err != nil {
+					t.Fatalf("Checkpoint (pause): %v", err)
+				}
+				a.restoreLocal(t, "pause-snap-1", 1)
+				snap = a.snapshot("suspend-snap-2", 2)
+			}
+			var workerCheckpoints atomic.Int32
+			a.worker.onCheckpoint = func() { workerCheckpoints.Add(1) }
+			if tc.failMove {
+				// A file where the local checkpoint directory belongs fails the move.
+				if err := os.WriteFile(ateletpath.LocalCheckpointsDir(pluginActorUID), nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			a.store.mu.Lock()
+			a.store.putErr = errors.New("object store unavailable")
+			a.store.mu.Unlock()
+
+			_, err := a.checkpoint(t, snap, ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE)
+			if tc.failMove {
+				if err == nil || apierror.Code(err) == codes.Unavailable {
+					t.Fatalf("Checkpoint = %v, want an error that is not Unavailable", err)
+				}
+				if got := a.s.snapshots.State(pluginActorUID); got.GetLatestLocal() != nil || got.GetLatestDurable() != nil {
+					t.Errorf("tracked state = %v, want no snapshot committed", got)
+				}
+				return
+			}
+			if apierror.Code(err) != codes.Unavailable {
+				t.Fatalf("Checkpoint = %v, want Unavailable", err)
+			}
+			if got := a.s.snapshots.State(pluginActorUID).GetLatestLocal().GetSnapshot(); !proto.Equal(got, snap) {
+				t.Errorf("latest_local = %v, want %v", got, snap)
+			}
+			if _, err := os.Stat(older); tc.restored && err != nil {
+				t.Errorf("older local snapshot after the failed checkpoint: stat = %v, want it kept", err)
+			}
+			// What the failed call's skipped cleanup leaves behind.
+			leftover := filepath.Join(ateletpath.OCIBundleDir(pluginActorUID), "leftover")
+			if err := os.MkdirAll(filepath.Dir(leftover), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(leftover, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			a.store.mu.Lock()
+			a.store.putErr = nil
+			a.store.mu.Unlock()
+			resp, err := a.checkpoint(t, snap, ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE)
+			if err != nil {
+				t.Fatalf("retried Checkpoint: %v", err)
+			}
+			if n := workerCheckpoints.Load(); n != 1 {
+				t.Errorf("worker checkpointed the actor %d times, want once", n)
+			}
+			if !slices.Contains(a.store.keys(), manifestKey(snap.GetSnapshotUuid())) {
+				t.Errorf("objects = %v, want the snapshot uploaded", a.store.keys())
+			}
+			st := resp.GetState()
+			if got := st.GetLatestLocal().GetSnapshot(); !proto.Equal(got, snap) {
+				t.Errorf("latest_local = %v, want %v", got, snap)
+			}
+			if got := st.GetLatestDurable(); !proto.Equal(got.GetSnapshot(), snap) || got.GetDurableCompleteTime() == nil {
+				t.Errorf("latest_durable = %v, want %v with its upload time", got, snap)
+			}
+			if _, err := os.Stat(leftover); !os.IsNotExist(err) {
+				t.Errorf("leftover in the bundle dir after the retry: stat = %v, want it cleaned up", err)
+			}
+			if _, err := os.Stat(older); !os.IsNotExist(err) {
+				t.Errorf("older local snapshot after the retry: stat = %v, want it pruned", err)
+			}
+		})
+	}
+}
+
 // TestStaleCheckpointRetryLeavesRestoredActorAlone retries a Checkpoint
 // after the actor was restored from the snapshot it committed, from its local
 // copy or, once atelet detached it, from its upload: atelet answers from that
@@ -2107,14 +2203,6 @@ func TestFailedCheckpointKeepsLocalSnapshot(t *testing.T) {
 		fail          func(t *testing.T, a *pluginActor)
 		wantNoNewSnap bool
 	}{
-		{
-			name: "suspend upload fails",
-			snap: "suspend-snap-2",
-			mode: ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE,
-			fail: func(t *testing.T, a *pluginActor) {
-				a.store.putErr = errors.New("object store unavailable")
-			},
-		},
 		{
 			name: "missing snapshot file",
 			snap: "pause-snap-2",
