@@ -95,6 +95,28 @@ func TestRoutedRequestToCrashedActorFailsFast(t *testing.T) {
 	}
 	t.Cleanup(router.Close)
 
+	// Warm the port-forward, mTLS handshake, and HTTP/2 connection so client
+	// connection setup is excluded from the 2 s timer below. Without an actor
+	// header, ext_proc answers 404 without calling ateapi.
+	warmCtx, warmCancel := context.WithTimeout(ctx, 15*time.Second)
+	defer warmCancel()
+	warmReq, err := http.NewRequestWithContext(warmCtx, http.MethodGet, router.BaseURL()+"/", nil)
+	if err != nil {
+		t.Fatalf("creating warmup request: %v", err)
+	}
+	warmResp, err := router.DoReq(warmReq)
+	if err != nil {
+		t.Fatalf("warming router connection: %v", err)
+	}
+	warmBody, err := io.ReadAll(warmResp.Body)
+	_ = warmResp.Body.Close()
+	if err != nil {
+		t.Fatalf("reading warmup response: %v", err)
+	}
+	if warmResp.StatusCode != http.StatusNotFound {
+		t.Fatalf("warmup status = %d, want %d (body: %q)", warmResp.StatusCode, http.StatusNotFound, string(warmBody))
+	}
+
 	reqCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	start := time.Now()
