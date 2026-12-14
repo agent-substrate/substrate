@@ -510,10 +510,14 @@ func TestSchedule(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New(tc.fleet, WithIntn(firstIntn))
 			got, err := s.Schedule(context.Background(), tc.constraints)
+			canErr := s.CanSchedule(context.Background(), tc.constraints)
 
 			if tc.wantPod != "" {
 				if err != nil {
 					t.Fatalf("Schedule() error = %v, want worker %q", err, tc.wantPod)
+				}
+				if canErr != nil {
+					t.Errorf("CanSchedule() error = %v, want nil", canErr)
 				}
 				if got.Worker.GetWorkerPod() != tc.wantPod {
 					t.Fatalf("Schedule() = %q, want %q", got.Worker.GetWorkerPod(), tc.wantPod)
@@ -538,6 +542,12 @@ func TestSchedule(t *testing.T) {
 			}
 			if got := errors.Is(err, ErrDoesNotFit); got != tc.wantDoesNotFit {
 				t.Fatalf("Schedule() error = %v, ErrDoesNotFit = %t, want %t", err, got, tc.wantDoesNotFit)
+			}
+			if !errors.Is(canErr, ErrNoCapacity) {
+				t.Fatalf("CanSchedule() error = %v, want ErrNoCapacity", canErr)
+			}
+			if got := errors.Is(canErr, ErrDoesNotFit); got != tc.wantDoesNotFit {
+				t.Fatalf("CanSchedule() error = %v, ErrDoesNotFit = %t, want %t", canErr, got, tc.wantDoesNotFit)
 			}
 		})
 	}
