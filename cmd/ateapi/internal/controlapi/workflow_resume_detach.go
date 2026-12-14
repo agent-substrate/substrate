@@ -19,13 +19,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
-	"go.ate.dev/substrate/cmd/ateapi/internal/scheduling"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
-	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
 	"google.golang.org/grpc/codes"
@@ -33,54 +30,35 @@ import (
 	"google.golang.org/protobuf/proto"
 )
 
-// shouldDetachFromNode reports whether a SUSPENDED actor's assignment failed
-// for lack of room on the node it is pinned to.
-func shouldDetachFromNode(actor *ateapi.Actor, assignErr error) bool {
-	return errors.Is(assignErr, errNoWorkerRoom) &&
-		actor.GetStatus().GetState() == ateapi.ActorState_ACTOR_STATE_SUSPENDED &&
-		actor.GetStatus().GetAssignedNode() != ""
-}
-
-// detachFromFullNode releases the node binding so scheduling can retry.
+// detachFromNode releases the node binding of a SUSPENDED actor so it can
+// resume from the upload of its local snapshot. It returns the newer actor
+// with store.ErrVersionConflict when actor changed since it was scheduled.
 // Unreachable nodes can be forgotten when the latest local snapshot is durable.
 // A deleted node is released even when that snapshot is not durable, so resume
 // tries its upload.
-func (w *ActorWorkflow) detachFromFullNode(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, actorTemplate *ateapi.ActorTemplate, assignErr error, precondition store.Precondition) (_ *ateapi.Actor, err error) {
-	ctx, done := stepSpan(ctx, "DetachFromFullNode")
+func (w *ActorWorkflow) detachFromNode(ctx context.Context, actorRef resources.ActorRef, actor *ateapi.Actor, precondition store.Precondition) (_ *ateapi.Actor, err error) {
+	ctx, done := stepSpan(ctx, "DetachFromNode")
 	defer func() { err = done(err) }()
 
 	node := actor.GetStatus().GetAssignedNode()
-	// Assignment may have retried on a newer version than actor. It does not
-	// under the caller's version guard, so pin actor's version then.
+	// Under the caller's version guard, a newer actor aborts the resume.
 	var version int64
 	if precondition.Version != 0 {
 		version = actor.GetMetadata().GetVersion()
 	}
-	if actor, err = w.loadPinnedActor(ctx, actorRef, actor.GetMetadata().GetUid(), version, node); err != nil {
-		return nil, err
-	}
-	constraints := schedulingConstraints(actor, actorTemplate)
-	constraints.RequiredNodes = nil
-	constraints.MinFidelity = ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_ROOTFS
-	start := time.Now()
-	_, err = w.scheduler.Schedule(ctx, constraints)
-	switch {
-	case errors.Is(err, scheduling.ErrDoesNotFit):
-		err = apierror.FailedPrecondition("%w", errActorDoesNotFit).WithCause(err)
-	case errors.Is(err, scheduling.ErrNoCapacity):
-		err = assignErr
-	}
+	loaded, err := w.loadPinnedActor(ctx, actorRef, actor.GetMetadata().GetUid(), version, node)
 	if err != nil {
-		outcome := ateattr.SchedulerOutcomeError
-		if errors.Is(err, errNoWorkerRoom) {
-			outcome = ateattr.SchedulerOutcomeNoCapacity
-		}
-		w.instruments.recordSchedulerAssignment(ctx, time.Since(start), outcome, "", "", snapshotSandboxClass(actor), err)
 		return nil, err
 	}
+	// A newer actor may have other constraints, such as its worker selector,
+	// so the caller schedules again before it detaches.
+	if loaded.GetMetadata().GetVersion() != actor.GetMetadata().GetVersion() {
+		return loaded, fmt.Errorf("actor %s changed since it was scheduled: %w", actorRef, store.ErrVersionConflict)
+	}
+	actor = loaded
 
-	// The place is not claimed first, so two actors detached for it race in
-	// their assignments; the loser is left durable-only.
+	// The worker Schedule picked is not claimed first, so two actors detached
+	// for it race in their assignments. The loser is left durable-only.
 	ateletConn, err := w.dialer.DialForAteletOnNode(node)
 	if err != nil {
 		if canDetachWithoutAtelet(ctx, actor, err) {
@@ -123,7 +101,7 @@ func (w *ActorWorkflow) detachFromFullNode(ctx context.Context, actorRef resourc
 	if err != nil {
 		return nil, err
 	}
-	slog.InfoContext(ctx, "Detached actor from its full node to resume it on another node",
+	slog.InfoContext(ctx, "Detached actor from its node to resume it from the upload",
 		slog.Any("actor", actorRef),
 		slog.String("node", node))
 	return stored, nil
