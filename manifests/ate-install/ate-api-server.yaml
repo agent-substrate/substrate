@@ -333,6 +333,7 @@ spec:
             port: health
           initialDelaySeconds: 10
           periodSeconds: 10
+          timeoutSeconds: 5
       volumes:
       - name: objectstore-plugin
         emptyDir: {}
