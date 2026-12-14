@@ -74,10 +74,10 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 			lifecycleOpAttrs(actor, tele.SnapshotKind, tele.WireFidelity)...)
 	}()
 
-	// Routed requests call ResumeActor even when the actor is already running.
-	// Read before taking the distributed lease so that hot-path checks do not
-	// upsert and delete a PostgreSQL lease row. Any state that needs work is read
-	// again under the lease below.
+	// Routed requests call ResumeActor even when the actor is already running
+	// or crashed. Read before taking the distributed lease so those checks do
+	// not upsert and delete a PostgreSQL lease row. Any state that needs work
+	// is read again under the lease below.
 	// actor stays nil until the guards match, so a refused call does not label
 	// its metric with another actor's template and pool.
 	observed, err := w.store.GetActor(ctx, actorRef)
@@ -88,8 +88,12 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 		return nil, false, err
 	}
 	actor = observed
-	if wasRunning = actor.GetStatus().GetState() == ateapi.ActorState_ACTOR_STATE_RUNNING; wasRunning {
+	switch state := actor.GetStatus().GetState(); state {
+	case ateapi.ActorState_ACTOR_STATE_RUNNING:
+		wasRunning = true
 		return actor, false, nil
+	case ateapi.ActorState_ACTOR_STATE_CRASHED:
+		return nil, false, assignWorkerPrerequisiteError(actorRef, state)
 	}
 
 	leaseCtx, lease, err := w.acquireActorLease(ctx, actorRef)
@@ -102,8 +106,12 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 	if err != nil {
 		return nil, false, err
 	}
-	if wasRunning = actor.GetStatus().GetState() == ateapi.ActorState_ACTOR_STATE_RUNNING; wasRunning {
+	switch state := actor.GetStatus().GetState(); state {
+	case ateapi.ActorState_ACTOR_STATE_RUNNING:
+		wasRunning = true
 		return actor, false, nil
+	case ateapi.ActorState_ACTOR_STATE_CRASHED:
+		return nil, false, assignWorkerPrerequisiteError(actorRef, state)
 	}
 	var created *ateapi.Actor
 	var volumes []actorVolume
@@ -160,10 +168,10 @@ func (w *ActorWorkflow) loadActorForResume(ctx context.Context, actorRef resourc
 		return nil, nil, err
 	}
 
-	// If the actor is already running, there is no pending restore to prepare
-	// for. Short-circuit immediately to avoid an unnecessary template read on
-	// the hot resume path.
-	if actor.GetStatus().GetState() == ateapi.ActorState_ACTOR_STATE_RUNNING {
+	// RUNNING and CRASHED actors have no pending restore to prepare for.
+	// Short-circuit immediately to avoid an unnecessary template read.
+	switch actor.GetStatus().GetState() {
+	case ateapi.ActorState_ACTOR_STATE_RUNNING, ateapi.ActorState_ACTOR_STATE_CRASHED:
 		return actor, nil, nil
 	}
 
@@ -265,6 +273,10 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 	return actor, volumes, nil
 }
 
+func assignWorkerPrerequisiteError(actorRef resources.ActorRef, state ateapi.ActorState) error {
+	return apierror.FailedPrecondition("AssignWorker prerequisite not met for Actor: %s (got: %v, want %s)", actorRef, state, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
+}
+
 // ensureWorkerAssigned assigns a worker and leaves the actor RESUMING.
 // Re-entry validates the recorded assignment before reuse.
 // Version conflicts re-read the actor before retrying, unless the caller
@@ -283,7 +295,7 @@ func (w *ActorWorkflow) ensureWorkerAssigned(ctx context.Context, actorRef resou
 		return actor, worker, nil
 	case ateapi.ActorState_ACTOR_STATE_SUSPENDED:
 	default:
-		return nil, nil, apierror.FailedPrecondition("AssignWorker prerequisite not met for Actor: %s (got: %v, want %s)", actorRef, actor.GetStatus().GetState(), ateapi.ActorState_ACTOR_STATE_SUSPENDED)
+		return nil, nil, assignWorkerPrerequisiteError(actorRef, actor.GetStatus().GetState())
 	}
 
 	var assignedActor *ateapi.Actor
