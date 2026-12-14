@@ -51,3 +51,29 @@ func TestCheckpointFlush(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotWriteSlotsMemoryReserved(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		slots    int
+		wantResv int64
+	}{
+		{name: "single slot", slots: 1, wantResv: 48 << 20},
+		{name: "default two slots", slots: 2, wantResv: 64 << 20},
+		{name: "eight slots", slots: 8, wantResv: 160 << 20},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewService(nil, nil, 10, tc.slots, nil, "boot-1", 0)
+			if got := cap(s.checkpointWrites); got != tc.slots {
+				t.Errorf("cap(checkpointWrites) = %d, want %d", got, tc.slots)
+			}
+			if got := s.memoryReservedBytes(); got != tc.wantResv {
+				t.Errorf("memoryReservedBytes() = %d, want %d", got, tc.wantResv)
+			}
+			const limit = 4 << 30
+			if got, want := s.unbookedMemory(limit), limit-tc.wantResv; got != want {
+				t.Errorf("unbookedMemory(%d) = %d, want %d", limit, got, want)
+			}
+		})
+	}
+}
