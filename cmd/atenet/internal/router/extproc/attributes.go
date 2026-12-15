@@ -32,8 +32,8 @@ const (
 	TargetActorFilterStateKey = "dev.ate.target.actor"
 	// ConnectAuthorityFilterStateKey carries the outer CONNECT authority across
 	// the same hop. Ingress selects the target port from it; the egress request
-	// legs read the IP:port the actor dialed from it, since the port a rule
-	// names is that one and not any port in the request's Host.
+	// legs read the port the actor dialed from it, since the port a rule names
+	// is that one and not any port in the request's Host.
 	ConnectAuthorityFilterStateKey = "dev.ate.connect.authority"
 
 	// TargetActorFilterStateAttribute is the CEL expression ext_proc evaluates
@@ -65,7 +65,8 @@ const (
 	EgressMetadataNamespace = "dev.ate.egress"
 	// EgressDialedPortKey, under EgressMetadataNamespace, is the port the
 	// actor dialed, set on every allowed CONNECT. The outer chain copies it
-	// into UpstreamDynamicPortFilterStateKey for the passthrough chain.
+	// into UpstreamDynamicPortFilterStateKey for the passthrough chain and the
+	// tcp relay.
 	EgressDialedPortKey = "dialed_port"
 	// EgressActorUIDKey, under EgressMetadataNamespace, is the actor UID the
 	// worker certificate carries, set on an allowed CONNECT when it carries
@@ -94,17 +95,19 @@ const (
 	EgressFilterChainCleartext = "cleartext"
 	// EgressFilterChainDenied matches no chain; the connection is closed.
 	EgressFilterChainDenied = "denied"
-	// EgressDialKey, under EgressMetadataNamespace, is a request leg's answer
-	// for an allowed request: where it goes. The manifests' routes match on
-	// it and have no default, so a request with no answer has no route.
+	// EgressDialKey, under EgressMetadataNamespace, is where an allowed request
+	// goes, or where a CONNECT that a tcp rule wins is relayed. The manifests'
+	// routes match on it and have no default, so a request with no answer has
+	// no route.
 	EgressDialKey = "dial"
 	// EgressDialName: the forward proxy resolves EgressDialHostKey and dials
 	// it on the port the actor dialed.
 	EgressDialName = "name"
 	// EgressDialHostKey, under EgressMetadataNamespace, comes with
-	// EgressDialName: the name the request was decided on, without the Host's
-	// port, which was never checked. The request chains copy it into
-	// UpstreamDynamicHostFilterStateKey, and their routes need it.
+	// EgressDialName: the name the request or CONNECT was decided on, without
+	// any port, which was never checked. The request chains and the CONNECT
+	// chain copy it into UpstreamDynamicHostFilterStateKey, and their routes
+	// need it.
 	EgressDialHostKey = "host"
 	// EgressClientCertKey, under EgressMetadataNamespace, is the SDS secret
 	// name of the client certificate the gateway presents to the origin, set
@@ -153,7 +156,8 @@ const EgressDialHostFormat = "%DYNAMIC_METADATA(" + EgressMetadataNamespace + ":
 // UpstreamDynamicHostFilterStateKey is Envoy's filter-state key for the name a
 // dynamic forward proxy cluster dials in place of the Host, on
 // UpstreamDynamicPortFilterStateKey's port. Without it, a port written in the
-// Host wins. The request chains set it from EgressDialHostKey.
+// Host wins. The request chains and the CONNECT chain's tcp relay set it from
+// EgressDialHostKey.
 const UpstreamDynamicHostFilterStateKey = "envoy.upstream.dynamic_host"
 
 // EgressClientCertFormat is the set_filter_state format string that reads

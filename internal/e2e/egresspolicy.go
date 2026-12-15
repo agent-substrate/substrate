@@ -74,6 +74,16 @@ func EgressAllowPassthroughOnPorts(ports []int32, patterns ...string) *ateapi.Eg
 	}
 }
 
+// EgressAllowTCP is a tcp rule for exact hostnames on the given ports.
+func EgressAllowTCP(ports []int32, hostnames ...string) *ateapi.EgressRule {
+	return &ateapi.EgressRule{
+		Tcp: &ateapi.TcpRule{
+			Hostnames: hostnames,
+			Ports:     &ateapi.Ports{Numbers: ports},
+		},
+	}
+}
+
 // EgressInjectHeader is an https rule (see EgressAllowHTTPS) that also carries
 // a replace_headers effect: on a match, the gateway resolves credentialURI
 // through its credential provider and replaces header with prefix plus the

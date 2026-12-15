@@ -247,6 +247,47 @@ func TestTokenURLDestination(t *testing.T) {
 	}
 }
 
+func TestParseTCPHostname(t *testing.T) {
+	for _, raw := range []string{"example.com", "db1.example.com", "xn--bcher-kva.example"} {
+		pattern, err := ParseTCPHostname(raw)
+		if err != nil {
+			t.Errorf("ParseTCPHostname(%q) = %v, want ok", raw, err)
+			continue
+		}
+		if !pattern.Matches(raw) {
+			t.Errorf("ParseTCPHostname(%q) does not match itself", raw)
+		}
+	}
+	for _, raw := range []string{"*", "*.example.com", "", "API.EXAMPLE.COM", "example.com.", "192.0.2.1", "example.com:22"} {
+		if _, err := ParseTCPHostname(raw); err == nil {
+			t.Errorf("ParseTCPHostname(%q) = ok, want error", raw)
+		}
+	}
+}
+
+func TestCompileTCPRule(t *testing.T) {
+	tcp := &ateapi.EgressRule{Tcp: &ateapi.TcpRule{
+		Hostnames: []string{"db.example.com", "*.example.com", "*"},
+		Ports:     ports(5432),
+	}}
+	compiled, errs := Compile(policy(tcp, &ateapi.EgressRule{Tcp: &ateapi.TcpRule{Hostnames: []string{"ssh.example.com"}}}))
+	if len(errs) != 3 {
+		t.Fatalf("Compile errors = %v, want 3 (two wildcards, missing ports)", errs)
+	}
+	if compiled.RuleCount() != 2 {
+		t.Errorf("RuleCount = %d, want 2", compiled.RuleCount())
+	}
+	if d := compiled.EvaluateRequest(Destination{Hostname: "db.example.com", Port: 5432}, false); d.Allowed {
+		t.Errorf("tcp rule decided a cleartext request: %+v", d)
+	}
+	if d := compiled.EvaluateRequest(Destination{Hostname: "db.example.com", Port: 5432}, true); d.Allowed {
+		t.Errorf("tcp rule decided an intercepted request: %+v", d)
+	}
+	if rules := compiled.Rules(); len(rules) != 0 {
+		t.Errorf("Rules() = %v, want none from a tcp rule", rules)
+	}
+}
+
 func TestCompileReportsAndDropsInvalidEntries(t *testing.T) {
 	compiled, errs := Compile(policy(
 		httpRule("good.example.com", "BAD.example.com"),
@@ -658,5 +699,107 @@ func TestValidateDNSEgressPolicy(t *testing.T) {
 		if (err != nil) != tc.wantErr {
 			t.Errorf("ValidateDNSEgressPolicy(%q) error = %v, wantErr = %v", tc.mode, err, tc.wantErr)
 		}
+	}
+}
+
+func tcpRule(ports *ateapi.Ports, names ...string) *ateapi.EgressRule {
+	return &ateapi.EgressRule{Tcp: &ateapi.TcpRule{Hostnames: names, Ports: ports}}
+}
+
+func TestEvaluateConnect(t *testing.T) {
+	named := func(name string, port uint16) Destination { return Destination{Hostname: name, Port: port} }
+	at := func(ip string, port uint16) Destination {
+		return Destination{IP: netip.MustParseAddr(ip), Port: port}
+	}
+	// The example in the tcp rule's API comment.
+	example := policy(tcpRule(allPorts(), "db.example.com"), httpsRule("*.example.com"))
+	tests := []struct {
+		name   string
+		policy *ateapi.EgressPolicy
+		dest   Destination
+		// wantRule is the index of the tcp rule that wins, -1 for none.
+		wantRule int
+	}{
+		{name: "example: an exact tcp name beats an https wildcard", policy: example, dest: named("db.example.com", 443), wantRule: 0},
+		{name: "example: only the https wildcard matches", policy: example, dest: named("api.example.com", 443), wantRule: -1},
+		{name: "example: nothing matches", policy: example, dest: named("api.example.com", 22), wantRule: -1},
+		{name: "example: the tcp rule on another port", policy: example, dest: named("db.example.com", 5432), wantRule: 0},
+		{
+			name:     "a port number beats all ports on the same name",
+			policy:   policy(tcpRule(allPorts(), "db.example.com"), httpsRule("db.example.com")),
+			dest:     named("db.example.com", 443),
+			wantRule: -1,
+		},
+		{
+			name:     "a tcp port number beats another rule on all ports",
+			policy:   policy(passthroughRule(allPorts(), "db.example.com"), tcpRule(ports(5432), "db.example.com")),
+			dest:     named("db.example.com", 5432),
+			wantRule: 1,
+		},
+		{
+			name:     "a name beats a port: exact tcp on all ports over a wildcard on the port",
+			policy:   policy(passthroughRule(ports(5432), "*.example.com"), tcpRule(allPorts(), "db.example.com")),
+			dest:     named("db.example.com", 5432),
+			wantRule: 1,
+		},
+		{
+			name:     "exact tcp beats *",
+			policy:   policy(httpRuleOnPorts(allPorts(), "*"), tcpRule(ports(5432), "db.example.com")),
+			dest:     named("db.example.com", 5432),
+			wantRule: 1,
+		},
+		{
+			name:     "tcp on another port",
+			policy:   policy(tcpRule(ports(22), "github.com"), httpsRule("github.com")),
+			dest:     named("github.com", 443),
+			wantRule: -1,
+		},
+		{
+			name:     "tcp on its port next to an https rule on another",
+			policy:   policy(tcpRule(ports(22), "github.com"), httpsRule("github.com")),
+			dest:     named("github.com", 22),
+			wantRule: 0,
+		},
+		{
+			name:     "another name",
+			policy:   policy(tcpRule(allPorts(), "db.example.com")),
+			dest:     named("replica.db.example.com", 5432),
+			wantRule: -1,
+		},
+		{
+			name:     "a tie is never relayed",
+			policy:   policy(passthroughRule(ports(5432), "db.example.com"), tcpRule(ports(5432), "db.example.com")),
+			dest:     named("db.example.com", 5432),
+			wantRule: -1,
+		},
+		{
+			name:     "no port",
+			policy:   policy(tcpRule(allPorts(), "db.example.com")),
+			dest:     named("db.example.com", 0),
+			wantRule: -1,
+		},
+		{
+			name:     "an IPv4 literal",
+			policy:   policy(tcpRule(allPorts(), "db.example.com"), httpRuleOnPorts(allPorts(), "*")),
+			dest:     at("192.0.2.1", 5432),
+			wantRule: -1,
+		},
+		{
+			name:     "an IPv6 literal",
+			policy:   policy(tcpRule(allPorts(), "db.example.com"), httpRuleOnPorts(allPorts(), "*")),
+			dest:     at("2001:db8::1", 5432),
+			wantRule: -1,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mustCompile(t, tc.policy).EvaluateConnect(tc.dest)
+			if got.Allowed != (tc.wantRule >= 0) || got.RuleIndex != tc.wantRule {
+				t.Errorf("EvaluateConnect(%+v) = allowed %v by rule %d, want rule %d", tc.dest, got.Allowed, got.RuleIndex, tc.wantRule)
+			}
+			if got.Effects != nil || got.TLSEffects != nil {
+				t.Errorf("EvaluateConnect(%+v) returned effects; a tcp rule has none", tc.dest)
+			}
+		})
 	}
 }
