@@ -18,6 +18,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"os/exec"
 	"strconv"
 
 	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
@@ -115,7 +116,15 @@ func (e *Env) DeleteBenchmarks(ctx context.Context, opts BenchmarkOptions) error
 // runScript executes a repository script from the repository root with the
 // environment the shell installer would have given it.
 func (e *Env) runScript(ctx context.Context, relPath string, args ...string) error {
-	if err := e.runCmd(ctx, os.Stdin, e.Cfg.Path(relPath), args...); err != nil {
+	cmd := exec.CommandContext(ctx, e.Cfg.Path(relPath), args...)
+	if e.Cfg != nil {
+		cmd.Dir = e.Cfg.Root
+		cmd.Env = e.Cfg.ScriptEnv()
+	}
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
 		return fmt.Errorf("while running %s: %w", relPath, err)
 	}
 	return nil

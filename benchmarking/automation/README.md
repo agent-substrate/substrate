@@ -28,12 +28,10 @@ To run the cold resume tests from your workstation instead, see
 5. `go run ./cmd/ate-setup deploy ate-system` (with `ATE_CREDENTIAL_PROVIDER`
    in `.ate-dev-env.sh`, or `--credential-provider` in the test's
    `ateArgs`; passes `--sandbox-classes=<class>` so `deploy ate-system`
-   installs the test's class and, for `microvm`, stages the microVM guest
-   assets to `<BUCKET_NAME>-assets` and applies the cluster-wide `microvm`
-   `SandboxConfig`) + the test's workers (`workers.py`) and workloads
-   (`workloads/`, such as `glutton`, `ate_env`, or the `sweperf` tasks in
-   its `workloads:` block), resolving `ko://` images via `ko` as part of
-   their deploy steps (there's no separate image build step). The install sets `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` to
+   installs the test's class `SandboxConfig`) + the test's workers (`workers.py`)
+   and workloads (`workloads/`, such as `glutton`, `ate_env`, or the `sweperf`
+   tasks in its `workloads:` block), resolving `ko://` images via `ko` as part
+   of their deploy steps (there's no separate image build step). The install sets `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` to
    the `ate-client` and `benchmarking/benchmark-runner` ServiceAccounts so the
    runner's calls pass [authorization](../../docs/guides/authorization.md), and sets
    `ATE_INGRESS_ALLOWED_SPIFFE_IDS` to `benchmarking/benchmark-runner` for the
@@ -81,10 +79,7 @@ Each entry in `tests.yaml` may set `sandboxClass: gvisor | microvm` (default
 and its `workerImage` (`ateworker-gvisor` vs `ateworker-microvm`). `nighthawk-egress`
 deploys its own gVisor rig and accepts only `gvisor`.
 
-For `microvm` tests the target cluster must have KVM-capable nodes. The
-orchestrator uploads the microVM assets, so its Workload Identity principal
-must be able to write to the bucket they go to. On GKE that is
-`<BUCKET_NAME>-assets`, where `BUCKET_NAME` comes from `.ate-dev-env.sh`.
+For `microvm` tests the target cluster must have KVM-capable nodes.
 
 ## Setup
 

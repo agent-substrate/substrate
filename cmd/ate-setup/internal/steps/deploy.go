@@ -102,13 +102,6 @@ func (e *Env) DeployAteSystem(ctx context.Context, opts DeployOptions) error {
 	if err := e.requireNoWorkerPods(ctx); err != nil {
 		return err
 	}
-	var microvmPrep *microVMPrepared
-	if microvm {
-		microvmPrep, err = e.prepareMicroVMDeps(ctx)
-		if err != nil {
-			return err
-		}
-	}
 
 	// The namespace has to exist before RBAC or CRDs are applied.
 	if err := e.EnsureAteSystemNamespace(ctx); err != nil {
@@ -121,7 +114,7 @@ func (e *Env) DeployAteSystem(ctx context.Context, opts DeployOptions) error {
 	if err := e.DeployCRDs(ctx); err != nil {
 		return err
 	}
-	if err := e.applyInitialSandboxConfigs(ctx, gvisor); err != nil {
+	if err := e.applyInitialSandboxConfigs(ctx, gvisor, microvm); err != nil {
 		return err
 	}
 
@@ -194,11 +187,6 @@ func (e *Env) DeployAteSystem(ctx context.Context, opts DeployOptions) error {
 			return err
 		}
 		if err := e.applyAtenetEgress(ctx, providers); err != nil {
-			return err
-		}
-	}
-	if microvmPrep != nil {
-		if err := e.applyMicroVMSandboxConfig(ctx, microvmPrep); err != nil {
 			return err
 		}
 	}
@@ -721,38 +709,31 @@ func (e *Env) DeploySandboxConfig(ctx context.Context, sandboxClasses string) er
 	if err != nil {
 		return err
 	}
-	var microvmPrep *microVMPrepared
-	if microvm {
-		microvmPrep, err = e.prepareMicroVMDeps(ctx)
-		if err != nil {
-			return err
-		}
-	}
-
 	if err := e.EnsureCRDs(ctx); err != nil {
 		return err
 	}
-	if err := e.applyInitialSandboxConfigs(ctx, gvisor); err != nil {
-		return err
-	}
-	if microvmPrep != nil {
-		return e.applyMicroVMSandboxConfig(ctx, microvmPrep)
-	}
-	return nil
+	return e.applyInitialSandboxConfigs(ctx, gvisor, microvm)
 }
 
 // applyInitialSandboxConfigs applies the SandboxConfig ValidatingAdmissionPolicy
-// and, when gvisor is enabled, the cluster-wide default gVisor SandboxConfig.
-func (e *Env) applyInitialSandboxConfigs(ctx context.Context, gvisor bool) error {
+// and the cluster-wide default SandboxConfigs selected by gvisor and microvm.
+func (e *Env) applyInitialSandboxConfigs(ctx context.Context, gvisor, microvm bool) error {
 	// Enforce per-class SandboxConfig asset requirements. This is applied
 	// before any SandboxConfig so the configs below are validated too.
 	if err := e.Kube.ApplyPath(ctx, e.Cfg.Manifest("sandboxconfig-validation.yaml")); err != nil {
 		return err
 	}
-	if !gvisor {
-		return nil
+	if gvisor {
+		if err := e.Kube.ApplyPath(ctx, e.Cfg.Manifest("sandboxconfig-gvisor.yaml")); err != nil {
+			return err
+		}
 	}
-	return e.Kube.ApplyPath(ctx, e.Cfg.Manifest("sandboxconfig-gvisor.yaml"))
+	if microvm {
+		if err := e.Kube.ApplyPath(ctx, e.Cfg.Manifest("sandboxconfig-microvm.yaml")); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // EnsureCRDs creates the generated CRDs that are missing. Existing CRDs and
