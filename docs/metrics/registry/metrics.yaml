@@ -2032,6 +2032,18 @@ groups:
       giving up or the control plane being unavailable, is not a decision
       and is not counted here; it shows up as a 5xx in the access log instead
       of a denied count here.
+
+      This only counts requests that reach the Go ext_proc callout. Envoy's
+      envoy_substrate_egress_pep filter caches effect-free HTTPS allows and
+      serves them locally, so most allowed HTTPS traffic skips ext_proc and
+      is missing from this counter; see those allows on the admin stats
+      endpoint as ate_egress.allowed instead. A denied decision almost
+      always still reaches ext_proc, since the local filter only shortcuts a
+      matched, effect-free allow rule, so this counter's denied series stays
+      a reliable alerting signal on its own. Dividing it by
+      (allowed + denied) from this counter alone over-reports the denial
+      rate, because the denominator is missing most allows. See the "local
+      egress policy enforcement" blind spot in docs/metrics/substrate.yaml.
     annotations:
       substrate:
         emitted_by: [atenet-egress]
