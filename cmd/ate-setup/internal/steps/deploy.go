@@ -438,10 +438,10 @@ func (e *Env) DeployAteAPIServer(ctx context.Context) error {
 	if err := e.applyOtelConfig(ctx); err != nil {
 		return err
 	}
-	if err := e.applyOtelEndpointOverride(ctx); err != nil {
+	if err := e.applyStorageConfig(ctx); err != nil {
 		return err
 	}
-	if err := e.applyStorageConfig(ctx); err != nil {
+	if err := e.applyOtelEndpointOverride(ctx); err != nil {
 		return err
 	}
 	postgres, err := e.planPostgres(ctx)
@@ -626,10 +626,10 @@ func (e *Env) DeployAtelet(ctx context.Context) error {
 	if err := e.applyOtelConfig(ctx); err != nil {
 		return err
 	}
-	if err := e.applyOtelEndpointOverride(ctx); err != nil {
+	if err := e.applyStorageConfig(ctx); err != nil {
 		return err
 	}
-	if err := e.applyStorageConfig(ctx); err != nil {
+	if err := e.applyOtelEndpointOverride(ctx); err != nil {
 		return err
 	}
 
