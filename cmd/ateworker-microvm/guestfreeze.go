@@ -67,6 +67,13 @@ var errThawFailed = errors.New("could not thaw every guest container it froze")
 // errThawFailed: an earlier one did not thaw, or the failing one did not thaw
 // for any reason other than the agent's refusal to thaw a container that is
 // not frozen. timeout bounds the freeze, and the rollback gets as long again.
+//
+// PauseContainer returns once kata-agent has written the container's
+// cgroup.freeze. It does not wait for cgroup.events to report frozen, and the
+// agent has no call that reads it, so the freeze can still be finishing when
+// this returns. The guest kernel's cgroup v2 freezer traps a task in the
+// frozen cgroup before the task returns to user mode, but a syscall already in
+// progress can continue in the kernel and may finish after the VM resumes.
 func freezeGuestContainers(ctx context.Context, ac containerFreezer, ids []string, timeout time.Duration) error {
 	fctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -146,11 +153,14 @@ func thawGuestContainers(ctx context.Context, ac containerFreezer, ids []string,
 
 // activateRestoredGuest resumes a restored guest's vCPUs, dials its
 // kata-agent, and readies the guest for its containers: it reseeds the CRNG
-// and, on MSHV, sets the clock and then thaws the containers the snapshot
-// holds frozen (see freezesForSnapshot). On MSHV no container code runs
-// before the clock and CRNG are fresh. On KVM only the CRNG is reseeded, and
-// the containers run from the resume on, so a workload can read the snapshot's
-// entropy until the reseed lands.
+// and, on MSHV, sets the clock and then asks the agent to thaw the containers
+// guestQuiesce asked it to freeze (see freezesForSnapshot). On MSHV the reseed
+// and the clock set finish before the thaw request. A task that returns from
+// the kernel while its freeze is requested is trapped before it reaches user
+// mode, but a syscall already in progress at the checkpoint can continue in
+// the kernel and may finish after the resume (see freezeGuestContainers).
+// On KVM only the CRNG is reseeded, and the containers run from the resume
+// on, so a workload can read the snapshot's entropy until the reseed lands.
 //
 // A failure fails the restore, and the caller stops the VM. The resume, dial,
 // reseed and clock set report their failures through restoreGuestReadyError.
