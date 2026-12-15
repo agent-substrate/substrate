@@ -1168,3 +1168,41 @@ func TestH2StreamConnWriteToPendingBytes(t *testing.T) {
 		})
 	}
 }
+
+func TestH2StreamConnAbortSkipsPendingEOF(t *testing.T) {
+	ca := newTestCA(t)
+	bodyReadErr := make(chan error, 1)
+	gotFirstChunk := make(chan struct{})
+	gatewayAddress, _ := serveTestH2ConnectGateway(t, ca, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_ = http.NewResponseController(w).Flush()
+		buf := make([]byte, 5)
+		if _, err := io.ReadFull(r.Body, buf); err != nil {
+			bodyReadErr <- err
+			return
+		}
+		close(gotFirstChunk)
+		_, err := io.ReadAll(r.Body)
+		bodyReadErr <- err
+	}))
+	client := newTestClient(t, ca, withDialer(dialFixedAddress(gatewayAddress)))
+	conn, err := client.DialContext(context.Background(), "192.0.2.10:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream := conn.(*h2StreamConn)
+
+	// Writing leaves reqBody.pendingSlot populated for the next Read.
+	if _, err := io.WriteString(stream, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	receiveWithin(t, gotFirstChunk, "gateway to read initial chunk")
+
+	if err := stream.abort(); err != nil {
+		t.Fatalf("abort: %v", err)
+	}
+	err = receiveWithin(t, bodyReadErr, "gateway r.Body.Read to fail after abort")
+	if err == nil {
+		t.Fatal("gateway saw clean EOF on r.Body after abort, want stream reset error")
+	}
+}

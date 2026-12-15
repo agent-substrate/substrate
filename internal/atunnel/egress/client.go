@@ -670,6 +670,7 @@ type h2RequestBody struct {
 	doneCh  chan struct{}
 
 	abortOnce sync.Once
+	abortErr  error
 	doneOnce  sync.Once
 
 	errMu    sync.Mutex
@@ -693,13 +694,13 @@ func (b *h2RequestBody) Read(buf []byte) (int, error) {
 	select {
 	case b.readyCh <- readSlot{buf: buf, resCh: resCh}:
 	case <-b.abortCh:
-		return 0, io.EOF
+		return 0, b.abortErr
 	}
 	select {
 	case res := <-resCh:
 		return res.n, res.err
 	case <-b.abortCh:
-		return 0, io.EOF
+		return 0, b.abortErr
 	}
 }
 
@@ -723,7 +724,12 @@ func (b *h2RequestBody) finish(err error) {
 }
 
 func (b *h2RequestBody) abort() {
+	b.abortWithErr(io.EOF)
+}
+
+func (b *h2RequestBody) abortWithErr(err error) {
 	b.abortOnce.Do(func() {
+		b.abortErr = err
 		close(b.abortCh)
 	})
 }
@@ -954,6 +960,9 @@ func (c *h2StreamConn) Write(p []byte) (int, error) {
 }
 
 func (c *h2StreamConn) acquireWriteSlot() (readSlot, error) {
+	if isClosedChan(c.closedCh) {
+		return readSlot{}, net.ErrClosed
+	}
 	if c.reqBody.pendingSlot != nil {
 		slot := *c.reqBody.pendingSlot
 		c.reqBody.pendingSlot = nil
@@ -1025,6 +1034,24 @@ func (c *h2StreamConn) Close() error {
 		c.reqBody.abort()
 		closeErr = c.respBody.Close()
 		c.cancel()
+	})
+	return closeErr
+}
+
+// abort tears down the stream without sending a clean END_STREAM on the request
+// body, so the gateway sees a reset instead of an orderly half-close.
+func (c *h2StreamConn) abort() error {
+	var closeErr error
+	c.closeOnce.Do(func() {
+		close(c.closedCh)
+		// Synchronize with any in-flight Write before aborting reqBody, so
+		// h2RequestBody.Read cannot return a transport-owned buffer while Write
+		// is still copying into slot.buf.
+		c.writeMu.Lock()
+		c.reqBody.abortWithErr(net.ErrClosed)
+		c.writeMu.Unlock()
+		c.cancel()
+		closeErr = c.respBody.Close()
 	})
 	return closeErr
 }
@@ -1180,4 +1207,17 @@ func (c *bufferedConn) CloseWrite() error {
 		return conn.CloseWrite()
 	}
 	return nil
+}
+
+func (c *bufferedConn) abort() error {
+	target := c.Conn
+	if tlsConn, ok := c.Conn.(*tls.Conn); ok {
+		if raw := tlsConn.NetConn(); raw != nil {
+			target = raw
+		}
+	}
+	if linger, ok := target.(interface{ SetLinger(int) error }); ok {
+		_ = linger.SetLinger(0)
+	}
+	return target.Close()
 }

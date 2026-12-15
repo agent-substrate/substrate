@@ -1062,12 +1062,14 @@ func TestCopyBothWaysUpstreamWriteErrorDoesNotAbortResponse(t *testing.T) {
 	}
 }
 
-func TestEgressDownstreamRSTDoesNotLogWarn(t *testing.T) {
+func TestEgressDownstreamRSTAbortsUpstreamWithoutWarn(t *testing.T) {
 	for _, proto := range []string{"HTTP/2", "HTTP/1.1"} {
 		t.Run(proto, func(t *testing.T) {
 			logs := useTestLogger(t)
 			ca := newTestCA(t)
 			gotReq := make(chan struct{})
+			bodyReadErr := make(chan error, 1)
+			streamCanceled := make(chan struct{})
 
 			var gatewayAddr string
 			if proto == "HTTP/2" {
@@ -1075,19 +1077,27 @@ func TestEgressDownstreamRSTDoesNotLogWarn(t *testing.T) {
 					w.WriteHeader(http.StatusOK)
 					_ = http.NewResponseController(w).Flush()
 					if _, err := io.ReadFull(r.Body, make([]byte, len("hello"))); err != nil {
+						bodyReadErr <- err
 						return
 					}
 					close(gotReq)
-					_, _ = io.ReadAll(r.Body)
+					go func() {
+						<-r.Context().Done()
+						close(streamCanceled)
+					}()
+					_, err := io.ReadAll(r.Body)
+					bodyReadErr <- err
 				}))
 			} else {
 				gatewayAddr = serveTestConnectGateway(t, ca, func(conn net.Conn, _ *http.Request) {
 					_, _ = io.WriteString(conn, "HTTP/1.1 200 Connection Established\r\n\r\n")
 					if _, err := io.ReadFull(conn, make([]byte, len("hello"))); err != nil {
+						bodyReadErr <- err
 						return
 					}
 					close(gotReq)
-					_, _ = io.ReadAll(conn)
+					_, err := io.ReadAll(conn)
+					bodyReadErr <- err
 				})
 			}
 
@@ -1108,6 +1118,12 @@ func TestEgressDownstreamRSTDoesNotLogWarn(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			if proto == "HTTP/2" {
+				receiveWithin(t, streamCanceled, "upstream H/2 stream to be canceled")
+			}
+			if err := receiveWithin(t, bodyReadErr, "gateway body read to fail"); err == nil {
+				t.Fatal("gateway saw clean EOF after actor RST, want error")
+			}
 			// Wait for copyBothWays to log completion before Deactivate cancels active.ctx,
 			// so the test exercises downstream-reset suppression rather than Deactivate shutdown.
 			rec := logs.waitForLog(t, func(r recordedLog) bool {
@@ -1154,6 +1170,52 @@ func TestCopyBothWaysDownstreamReadErrorSuppressesUpstreamError(t *testing.T) {
 	}
 }
 
+func TestCopyBothWaysDownstreamWriteErrorAbortsUpstream(t *testing.T) {
+	var sendOnce sync.Once
+	downstream := &tcpAbortConn{
+		closeCh: make(chan struct{}),
+		writeFn: func([]byte) (int, error) {
+			return 0, syscall.EPIPE
+		},
+	}
+	upstream := &splitErrConn{
+		closeCh: make(chan struct{}),
+		readFn: func(closeCh <-chan struct{}, p []byte) (int, error) {
+			sent := false
+			sendOnce.Do(func() { sent = true })
+			if sent {
+				return copy(p, "chunk"), nil
+			}
+			<-closeCh
+			return 0, net.ErrClosed
+		},
+	}
+
+	var res relayResult
+	done := make(chan struct{})
+	go func() {
+		res = copyBothWays(context.Background(), downstream, upstream)
+		close(done)
+	}()
+
+	receiveWithin(t, done, "copyBothWays to abort both sides on downstream write error")
+	if !errors.Is(res.downstreamWriteErr, syscall.EPIPE) {
+		t.Fatalf("downstreamWriteErr = %v, want EPIPE", res.downstreamWriteErr)
+	}
+	if res.upstreamReadErr != nil {
+		t.Fatalf("upstreamReadErr = %v, want nil", res.upstreamReadErr)
+	}
+	if res.downstreamReadErr != nil {
+		t.Fatalf("downstreamReadErr = %v, want nil", res.downstreamReadErr)
+	}
+	if !upstream.aborted.Load() {
+		t.Fatal("downstream write error did not abort upstream")
+	}
+	if !downstream.lingered.Load() || !downstream.closed.Load() {
+		t.Fatalf("downstream linger/close = (%v, %v), want (true, true)", downstream.lingered.Load(), downstream.closed.Load())
+	}
+}
+
 func TestEgressDeactivateMidTransferDoesNotLogWarn(t *testing.T) {
 	logs := useTestLogger(t)
 	ca := newTestCA(t)
@@ -1185,6 +1247,7 @@ type splitErrConn struct {
 	closeOnce sync.Once
 	closeCh   chan struct{}
 	closed    atomic.Bool
+	aborted   atomic.Bool
 	readFn    func(closeCh <-chan struct{}, p []byte) (int, error)
 	writeFn   func([]byte) (int, error)
 }
@@ -1196,6 +1259,10 @@ func (c *splitErrConn) Close() error {
 	c.closeOnce.Do(func() { close(c.closeCh) })
 	return nil
 }
+func (c *splitErrConn) abort() error {
+	c.aborted.Store(true)
+	return c.Close()
+}
 func (c *splitErrConn) LocalAddr() net.Addr         { return &net.TCPAddr{} }
 func (c *splitErrConn) RemoteAddr() net.Addr        { return &net.TCPAddr{} }
 func (c *splitErrConn) SetDeadline(time.Time) error { return nil }
@@ -1203,5 +1270,37 @@ func (c *splitErrConn) SetReadDeadline(time.Time) error {
 	return nil
 }
 func (c *splitErrConn) SetWriteDeadline(time.Time) error {
+	return nil
+}
+
+type tcpAbortConn struct {
+	closeOnce sync.Once
+	closeCh   chan struct{}
+	lingered  atomic.Bool
+	closed    atomic.Bool
+	writeFn   func([]byte) (int, error)
+}
+
+func (c *tcpAbortConn) Read([]byte) (int, error) {
+	<-c.closeCh
+	return 0, net.ErrClosed
+}
+func (c *tcpAbortConn) Write(p []byte) (int, error) { return c.writeFn(p) }
+func (c *tcpAbortConn) SetLinger(seconds int) error {
+	c.lingered.Store(seconds == 0)
+	return nil
+}
+func (c *tcpAbortConn) Close() error {
+	c.closed.Store(true)
+	c.closeOnce.Do(func() { close(c.closeCh) })
+	return nil
+}
+func (c *tcpAbortConn) LocalAddr() net.Addr         { return &net.TCPAddr{} }
+func (c *tcpAbortConn) RemoteAddr() net.Addr        { return &net.TCPAddr{} }
+func (c *tcpAbortConn) SetDeadline(time.Time) error { return nil }
+func (c *tcpAbortConn) SetReadDeadline(time.Time) error {
+	return nil
+}
+func (c *tcpAbortConn) SetWriteDeadline(time.Time) error {
 	return nil
 }

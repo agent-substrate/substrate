@@ -391,19 +391,19 @@ func copyBothWays(ctx context.Context, downstream, upstream net.Conn) relayResul
 				res.downstreamWriteErr = err
 				downstreamClosed.Store(true)
 				upstreamClosed.Store(true)
-				resetConn(downstream)
-				_ = upstream.Close()
+				abortConn(downstream)
+				abortConn(upstream)
 			}
 		default:
 			// Fail closed: any non-write error means upstream did not reach a
-			// clean EOF. Reset downstream with TCP RST so the actor sees an
+			// clean EOF. Abort downstream with TCP RST so the actor sees an
 			// interrupted transfer instead of a silent truncation.
 			if ctx.Err() == nil && !upstreamClosed.Load() {
 				res.upstreamReadErr = err
 				downstreamClosed.Store(true)
 				upstreamClosed.Store(true)
-				resetConn(downstream)
-				_ = upstream.Close()
+				abortConn(downstream)
+				abortConn(upstream)
 			}
 		}
 		done <- struct{}{}
@@ -425,7 +425,7 @@ func copyBothWays(ctx context.Context, downstream, upstream net.Conn) relayResul
 			if ctx.Err() == nil && !downstreamClosed.Load() {
 				res.downstreamReadErr = err
 				upstreamClosed.Store(true)
-				_ = upstream.Close()
+				abortConn(upstream)
 			}
 		}
 		done <- struct{}{}
@@ -435,9 +435,14 @@ func copyBothWays(ctx context.Context, downstream, upstream net.Conn) relayResul
 	return res
 }
 
-// resetConn closes conn with SO_LINGER(0) when supported so the peer sees a
-// TCP RST rather than a clean EOF.
-func resetConn(conn net.Conn) {
+// abortConn terminates conn abnormally so the peer sees an interrupted transfer
+// rather than a clean EOF. For HTTP/2 and HTTP/1.1 tunnels it cancels or resets
+// without a clean close handshake; for TCP sockets it sets SO_LINGER(0).
+func abortConn(conn net.Conn) {
+	if stream, ok := conn.(interface{ abort() error }); ok {
+		_ = stream.abort()
+		return
+	}
 	if linger, ok := conn.(interface{ SetLinger(int) error }); ok {
 		_ = linger.SetLinger(0)
 	}
