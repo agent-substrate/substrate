@@ -72,7 +72,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--name", required=True)
     p.add_argument("--tag", required=True)
-    p.add_argument("--dest", required=True)
+    p.add_argument("--dest", default=None)
     p.add_argument(
         "--run-ts",
         type=int,
@@ -82,7 +82,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--status-configmap",
         default=None,
-        help="If set, write status.json to this ConfigMap in the benchmarking namespace.",
+        help="If set, write status.json and (when within 1 MiB) stats.jsonl to this ConfigMap in the benchmarking namespace.",
     )
     p.add_argument("--mode", required=True, choices=sorted(MODE_URIS))
     p.add_argument("--envoy-cpu", required=True, type=int, dest="envoy_cpu")
@@ -133,8 +133,9 @@ def main(argv: list[str] | None = None) -> int:
     prefix = (
         f"{args.dest.rstrip('/')}/runs/{args.name}"
         f"/run_date={stored_at.strftime('%Y-%m-%d')}/run_ts={int(stored_at.timestamp())}/run_tag={args.tag}"
-    )
-    print(f"Uploading to {prefix}", flush=True)
+    ) if args.dest else None
+    if prefix:
+        print(f"Uploading to {prefix}", flush=True)
     logs_path = work_dir / "logs.txt"
     spec_path = work_dir / "spec.textproto"
     output_path = work_dir / "output.textproto"
@@ -181,17 +182,18 @@ def main(argv: list[str] | None = None) -> int:
         failures.append(f"{type(exc).__name__}: {exc}")
 
     # Upload before the exit decision, so a failed run keeps its artifacts.
-    failures += upload_files(
-        [
-            logs_path,
-            spec_path,
-            output_path,
-            results_path,
-            stats_path,
-            capacity_path,
-        ],
-        prefix,
-    )
+    if prefix:
+        failures += upload_files(
+            [
+                logs_path,
+                spec_path,
+                output_path,
+                results_path,
+                stats_path,
+                capacity_path,
+            ],
+            prefix,
+        )
     # status.json is last, so it names the uploads that failed before it.
     status_json = (
         json.dumps(
@@ -205,10 +207,14 @@ def main(argv: list[str] | None = None) -> int:
         + "\n"
     )
     status_path.write_text(status_json)
-    failures += upload_files([status_path], prefix)
+    if prefix:
+        failures += upload_files([status_path], prefix)
     if args.status_configmap:
         try:
-            write_status_configmap(args.status_configmap, status_json)
+            stats_jsonl = (
+                stats_path.read_text(encoding="utf-8") if stats_path.exists() else None
+            )
+            write_status_configmap(args.status_configmap, status_json, stats_jsonl)
             print(
                 f"Wrote status ConfigMap {STATUS_CONFIGMAP_NAMESPACE}/{args.status_configmap}",
                 flush=True,
