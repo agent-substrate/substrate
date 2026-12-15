@@ -1305,7 +1305,7 @@ type recordingObjectStorage struct {
 	mu      sync.Mutex
 	objects map[string][]byte
 	putErr  error
-	onPut   func()
+	onPut   func(ctx context.Context)
 }
 
 func (r *recordingObjectStorage) GetObject(_ context.Context, bucket, object string) (io.ReadCloser, error) {
@@ -1318,9 +1318,12 @@ func (r *recordingObjectStorage) GetObject(_ context.Context, bucket, object str
 	return io.NopCloser(bytes.NewReader(b)), nil
 }
 
-func (r *recordingObjectStorage) PutObject(_ context.Context, bucket, object string, reader io.Reader) error {
+func (r *recordingObjectStorage) PutObject(ctx context.Context, bucket, object string, reader io.Reader) error {
 	if r.onPut != nil {
-		r.onPut()
+		r.onPut(ctx)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	if r.putErr != nil {
 		return r.putErr

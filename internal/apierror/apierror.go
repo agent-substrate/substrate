@@ -139,8 +139,10 @@ func Unimplemented(format string, args ...any) *Error {
 }
 
 // Unavailable reports that the request was not acted on, or that the attempt
-// was rolled back so retrying it, here or elsewhere, is safe. Never use it for
-// a failure that leaves partial state behind.
+// was rolled back so retrying it, here or elsewhere, is safe. It may also
+// report a failure that left state behind for a retry of the same request on
+// the same server to resume from. Never use it for any other failure that
+// leaves partial state behind.
 func Unavailable(format string, args ...any) *Error {
 	return newf(codes.Unavailable, format, args...)
 }

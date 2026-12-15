@@ -1159,13 +1159,12 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 		// CheckpointWorkload has already deleted the workload, so a retried
 		// Checkpoint cannot take the snapshot again. The upload waits for the
 		// object-store plugin as long as opCtx allows. If it fails, the snapshot
-		// commits on this node and the checkpoint fails with Unavailable. This
-		// Unavailable leaves the snapshot behind, which apierror.Unavailable rules
-		// out: only a retried Checkpoint on this node finds it committed and
-		// uploads it (see committedCheckpointState). If that upload fails with
-		// anything but a plugin Unavailable, the retry crashes the actor. If the
-		// local copy fails too, the error reaches the control plane as Internal,
-		// which crashes the actor.
+		// commits on this node and the error is classified as the retry's upload
+		// classifies it (see committedCheckpointState): a plugin Unavailable, or
+		// a plugin that does not answer before opCtx ends, is Unavailable, so the
+		// control plane retries, and the retry on this node uploads the committed
+		// snapshot. If the local copy fails too, the error reaches the control
+		// plane as Internal, which crashes the actor.
 		if err := s.uploadExternalCheckpoint(opCtx, req, checkpointDir, sandboxRec); err != nil {
 			err = fmt.Errorf("while uploading external snapshot: %w", err)
 			mErr := s.moveLocalCheckpoint(opCtx, req, sandboxRec)
@@ -1175,7 +1174,14 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 				return nil, err
 			}
 			s.snapshots.CommitLocal(actorUID, snap)
-			return nil, apierror.Unavailable("%w", err)
+			if opCtx.Err() != nil {
+				// opCtx ended before the plugin was ready or answered. The
+				// retry's upload reports a plugin that stays not ready as
+				// Unavailable; DeadlineExceeded would reach the control plane
+				// as Internal.
+				return nil, apierror.Unavailable("%w", err)
+			}
+			return nil, pluginsocket.CallError(err)
 		}
 		durable := snap
 		durable.UploadTime = time.Now()
