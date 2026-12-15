@@ -27,7 +27,6 @@ on:
       - 'tools/site-content/**'
       - 'tools/site-release-data/**'
       - 'hack/hugo.sh'
-      - 'hack/tools/hugo/**'
       - 'hack/site.sh'
       - 'hack/test-site-templates.sh'
       - '.github/workflows/site.yaml'
@@ -43,7 +42,6 @@ on:
       - 'tools/site-content/**'
       - 'tools/site-release-data/**'
       - 'hack/hugo.sh'
-      - 'hack/tools/hugo/**'
       - 'hack/site.sh'
       - 'hack/test-site-templates.sh'
       - '.github/workflows/site.yaml'
@@ -66,9 +64,9 @@ jobs:
     - name: Setup Go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
-        # The root module, for tools/site-release-data, tools/apitool and
-        # hack/tools/hugo, which pin the same toolchain. Hugo fetches Docsy
-        # with the same Go.
+        # The root module, for tools/site-content, tools/site-release-data, and
+        # tools/apitool (which pins the same toolchain). Hugo fetches Docsy with
+        # the same Go.
         go-version-file: 'go.mod'
         # setup-go saves from any ref, and only when go.sum changes
         cache: false
@@ -78,8 +76,8 @@ jobs:
         path: |
           ~/.cache/go-build
           ~/go/pkg/mod
-        key: site-go-${{ runner.os }}-${{ github.sha }}
-        restore-keys: site-go-${{ runner.os }}-
+        key: site-go-v2-${{ runner.os }}-${{ github.sha }}
+        restore-keys: site-go-v2-${{ runner.os }}-
     - name: Setup Node
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
@@ -112,7 +110,7 @@ jobs:
         path: |
           ~/.cache/go-build
           ~/go/pkg/mod
-        key: site-go-${{ runner.os }}-${{ github.sha }}
+        key: site-go-v2-${{ runner.os }}-${{ github.sha }}
     - name: Upload artifact
       if: github.event_name != 'pull_request'
       uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

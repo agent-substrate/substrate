@@ -8,9 +8,9 @@ The project website, built with [Hugo](https://gohugo.io/) and the
 
 You need:
 
-- Go, which builds the Hugo version pinned in `hack/tools/hugo` and which Hugo
-  uses to fetch Docsy as a Hugo module. `hack/hugo.sh` runs that Hugo, and
-  downloads the pinned Dart Sass into `bin/` on first use.
+- Go, which `hack/site.sh` uses for site generation tools and Hugo uses to
+  fetch Docsy as a Hugo module. `hack/hugo.sh` downloads the pinned Hugo and
+  Dart Sass binaries into `bin/` on first use.
 - Node.js and npm, which only production builds need (for PostCSS)
 
 From the repository root:
