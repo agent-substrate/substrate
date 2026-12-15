@@ -247,6 +247,7 @@ func TestPassShortfall(t *testing.T) {
 	prev := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
 	t.Cleanup(func() { slog.SetDefault(prev) })
+	logCount := func(msg string) int { return strings.Count(buf.String(), msg) }
 
 	// Everything left is linked: the pass frees less than asked.
 	fake := &fakeStore{size: 1500, stats: filecache.EvictStats{SkippedLinked: 4}}
@@ -254,17 +255,55 @@ func TestPassShortfall(t *testing.T) {
 	for range shortfallWarnLimit {
 		g.runPass(context.Background())
 	}
-	// A shortfall past the warn limit still logs when it evicts an entry.
+	if g.consecutiveShortfalls != shortfallWarnLimit {
+		t.Errorf("consecutiveShortfalls = %d, want %d", g.consecutiveShortfalls, shortfallWarnLimit)
+	}
+	if got := logCount("File cache GC could not reach its budget"); got != shortfallWarnLimit {
+		t.Errorf("initial warns = %d, want %d:\n%s", got, shortfallWarnLimit, buf.String())
+	}
+
+	// A shortfall past the warn limit that evicts nothing stays quiet.
+	buf.Reset()
+	g.runPass(context.Background())
+	if g.consecutiveShortfalls != shortfallWarnLimit+1 {
+		t.Errorf("consecutiveShortfalls = %d, want %d", g.consecutiveShortfalls, shortfallWarnLimit+1)
+	}
+	if buf.Len() != 0 {
+		t.Errorf("quiet shortfall logged %q, want nothing", buf.String())
+	}
+
+	// A shortfall past the warn limit that evicts logs once, at info.
+	buf.Reset()
 	fake.stats = filecache.EvictStats{Retired: 1, FreedBytes: 100, SkippedLinked: 3}
 	g.runPass(context.Background())
-	if g.consecutiveShortfalls != 4 {
-		t.Errorf("consecutiveShortfalls = %d, want 4", g.consecutiveShortfalls)
+	if g.consecutiveShortfalls != shortfallWarnLimit+2 {
+		t.Errorf("consecutiveShortfalls = %d, want %d", g.consecutiveShortfalls, shortfallWarnLimit+2)
 	}
-	if got := strings.Count(buf.String(), "File cache GC could not reach its budget"); got != 4 {
-		t.Errorf("shortfall warnings = %d, want 4:\n%s", got, buf.String())
+	if got := logCount("File cache GC evicted entries without reaching its budget"); got != 1 {
+		t.Errorf("evicting shortfall logs = %d, want 1:\n%s", got, buf.String())
 	}
-	if got := sumByOutcome(t, collectMetric(t, reader, gcPassesMetric)); got[ateattr.FileCacheGCOutcomeShortfall] != 4 {
-		t.Errorf("passes by outcome = %v, want four shortfalls", got)
+	if got := logCount("level=WARN"); got != 0 {
+		t.Errorf("evicting shortfall warnings = %d, want 0:\n%s", got, buf.String())
+	}
+
+	// An evicting pass on a reminder tick still warns. The info line must
+	// not take that case.
+	buf.Reset()
+	g.consecutiveShortfalls = shortfallReminderEvery - 1
+	g.runPass(context.Background())
+	if g.consecutiveShortfalls != shortfallReminderEvery {
+		t.Errorf("consecutiveShortfalls = %d, want %d", g.consecutiveShortfalls, shortfallReminderEvery)
+	}
+	if got := logCount("File cache GC still over its budget"); got != 1 {
+		t.Errorf("reminder warns = %d, want 1:\n%s", got, buf.String())
+	}
+	if got := logCount("evicted entries without reaching its budget"); got != 0 {
+		t.Errorf("reminder pass logged the info line %d times, want 0:\n%s", got, buf.String())
+	}
+
+	const wantPasses = shortfallWarnLimit + 3
+	if got := sumByOutcome(t, collectMetric(t, reader, gcPassesMetric)); got[ateattr.FileCacheGCOutcomeShortfall] != wantPasses {
+		t.Errorf("passes by outcome = %v, want %d shortfalls", got, wantPasses)
 	}
 	// A pass that meets the budget resets the streak.
 	fake.size = 500
