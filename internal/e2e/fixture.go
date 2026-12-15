@@ -119,19 +119,6 @@ func WithGoldenSnapshotDisabled() FixtureOption {
 	return func(c *fixtureConfig) { c.disableGoldenSnapshot = true }
 }
 
-// fixturePoolDeleteArgs builds the kubectl arguments for deleting a fixture's
-// pool manifest during test cleanup. Bounding the wait to 60s lets normal
-// teardown finish deleting deterministic namespaces before the next test
-// reuses them while preventing wedged worker pods from stalling cleanup until
-// the suite timeout.
-func fixturePoolDeleteArgs(kubeContext, poolManifest string) []string {
-	delArgs := []string{"delete", "--ignore-not-found", "--timeout=60s", "-f", poolManifest}
-	if kubeContext != "" {
-		delArgs = append([]string{"--context=" + kubeContext}, delArgs...)
-	}
-	return delArgs
-}
-
 // SubstrateFixtureManifests names the two manifest templates a substrate
 // fixture is built from (both repo-relative, under internal/e2e/fixtures).
 type SubstrateFixtureManifests struct {
@@ -176,7 +163,14 @@ func DeploySubstrateFixture(t *testing.T, ctx context.Context, clients *Clients,
 	poolManifest := renderManifest(t, manifests.Pool, inline, blocks)
 	koApply(t, poolManifest)
 	t.Cleanup(func() {
-		RunCmd(t, "kubectl", fixturePoolDeleteArgs(KubeContext, poolManifest)...)
+		// Bound the delete wait so wedged Terminating worker pods do not stall
+		// cleanup until the suite timeout, while still letting normal teardown
+		// finish deleting deterministic namespaces before reuse.
+		delArgs := []string{"delete", "--ignore-not-found", "--timeout=60s", "-f", poolManifest}
+		if KubeContext != "" {
+			delArgs = append([]string{"--context=" + KubeContext}, delArgs...)
+		}
+		RunCmd(t, "kubectl", delArgs...)
 	})
 
 	tmplInline, tmplBlocks := substrateTemplateSubstitutions(name, trustBundles)
