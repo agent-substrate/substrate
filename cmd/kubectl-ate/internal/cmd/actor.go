@@ -47,6 +47,7 @@ const maxWorkerSelectorLabels = 10
 var (
 	getActorAtespaceFlag          string
 	getActorAllAtespacesFlag      bool
+	getActorFilenameFlag          string
 	createActorAtespaceFlag       string
 	createActorTemplateFlag       string
 	createActorTagFlag            string
@@ -69,7 +70,15 @@ var getActorsCmd = &cobra.Command{
 	Short:   "List all actors or get one or more actors",
 	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := validateAtespaceFlags("actors", args, getActorAtespaceFlag, getActorAllAtespacesFlag); err != nil {
+		atespace, names, err := resolveAtespaceScopedGetTarget(
+			cmd.InOrStdin(),
+			"actors",
+			args,
+			getActorAtespaceFlag,
+			getActorAllAtespacesFlag,
+			getActorFilenameFlag,
+		)
+		if err != nil {
 			return err
 		}
 
@@ -80,10 +89,10 @@ var getActorsCmd = &cobra.Command{
 		}
 		defer apiClient.Close()
 
-		if len(args) > 0 {
-			actors := make([]*ateapi.Actor, 0, len(args))
-			for _, actorName := range args {
-				actorRef := resources.ActorRef{Atespace: getActorAtespaceFlag, Name: actorName}
+		if len(names) > 0 {
+			actors := make([]*ateapi.Actor, 0, len(names))
+			for _, actorName := range names {
+				actorRef := resources.ActorRef{Atespace: atespace, Name: actorName}
 				resp, err := apiClient.GetActor(ctx, &ateapi.GetActorRequest{Actor: actorRef.ToObjectRef()})
 				if err != nil {
 					return fmt.Errorf("failed to get actor %q: %w", actorName, err)
@@ -101,7 +110,7 @@ var getActorsCmd = &cobra.Command{
 		for {
 			resp, err := apiClient.ListActors(ctx, &ateapi.ListActorsRequest{
 				Options:  &ateapi.ListOptions{PageSize: 1000, PageToken: pageToken},
-				Atespace: getActorAtespaceFlag,
+				Atespace: atespace,
 			})
 			if err != nil {
 				return fmt.Errorf("failed to list actors: %w", err)
@@ -871,6 +880,7 @@ func filterAndDisplayLogLine(line string, filter logLineFilter, w, stderr io.Wri
 func init() {
 	getActorsCmd.Flags().StringVarP(&getActorAtespaceFlag, "atespace", "a", "", "get actors in a specific atespace (mutually exclusive with --all-atespaces)")
 	getActorsCmd.Flags().BoolVarP(&getActorAllAtespacesFlag, "all-atespaces", "A", false, "get actors across all atespaces (mutually exclusive with --atespace)")
+	getActorsCmd.Flags().StringVarP(&getActorFilenameFlag, "filename", "f", "", "manifest file identifying the actor to get, or - for stdin")
 	getCmd.AddCommand(getActorsCmd)
 
 	createActorCmd.Flags().StringVar(&createActorTemplateFlag, "template", "", "actor-template to derive the actor from, as <atespace>/<template-name>, or just <template-name> to use the actor's own atespace (see --atespace)")

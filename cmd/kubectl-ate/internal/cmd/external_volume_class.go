@@ -27,6 +27,7 @@ import (
 )
 
 var (
+	getExternalVolumeClassFilenameFlag    string
 	createExternalVolumeClassFilenameFlag string
 	deleteExternalVolumeClassGuard        deleteGuardFlags
 )
@@ -45,12 +46,16 @@ var getExternalVolumeClassesCmd = &cobra.Command{
 	Long:    "List or get external volume classes.",
 	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		names, err := resolveGlobalGetTarget(cmd.InOrStdin(), "external volume class", args, getExternalVolumeClassFilenameFlag)
+		if err != nil {
+			return err
+		}
 		apiClient, err := newAPIClient(cmd)
 		if err != nil {
 			return fmt.Errorf("failed to connect to ate-api-server: %w", err)
 		}
 		defer apiClient.Close()
-		return runGetExternalVolumeClasses(cmd.Context(), apiClient, cmd.OutOrStdout(), outputFmt, args)
+		return runGetExternalVolumeClasses(cmd.Context(), apiClient, cmd.OutOrStdout(), outputFmt, names)
 	},
 }
 
@@ -167,6 +172,7 @@ func loadExternalVolumeClassManifest(in io.Reader, path string) (*ateapi.Externa
 }
 
 func init() {
+	getExternalVolumeClassesCmd.Flags().StringVarP(&getExternalVolumeClassFilenameFlag, "filename", "f", "", "manifest file identifying the external-volume-class to get, or - for stdin")
 	getCmd.AddCommand(getExternalVolumeClassesCmd)
 	createExternalVolumeClassCmd.Flags().StringVarP(&createExternalVolumeClassFilenameFlag, "filename", "f", "", "manifest file holding a single JSON or YAML external-volume-class document, or - for stdin")
 	createCmd.AddCommand(createExternalVolumeClassCmd)

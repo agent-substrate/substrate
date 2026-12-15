@@ -103,3 +103,77 @@ func TestGetScopeBeforeConnecting(t *testing.T) {
 		})
 	}
 }
+
+func TestGetFilenameBeforeConnecting(t *testing.T) {
+	previousKubeconfig := kubeconfig
+	kubeconfig = filepath.Join(t.TempDir(), "missing-kubeconfig")
+	t.Cleanup(func() { kubeconfig = previousKubeconfig })
+
+	for _, resource := range []struct {
+		name     string
+		command  *cobra.Command
+		atespace *string
+		all      *bool
+		filename *string
+	}{
+		{"actors", getActorsCmd, &getActorAtespaceFlag, &getActorAllAtespacesFlag, &getActorFilenameFlag},
+		{"actor templates", getActorTemplatesCmd, &getActorTemplateAtespaceFlag, &getActorTemplateAllAtespacesFlag, &getActorTemplateFilenameFlag},
+		{"tags", getTagsCmd, &getTagAtespaceFlag, &getTagAllAtespacesFlag, &getTagFilenameFlag},
+		{"external volumes", getExternalVolumesCmd, &getExternalVolumeAtespaceFlag, &getExternalVolumeAllAtespacesFlag, &getExternalVolumeFilenameFlag},
+	} {
+		t.Run(resource.name, func(t *testing.T) {
+			prevAtespace, prevAll, prevFilename := *resource.atespace, *resource.all, *resource.filename
+			prevContext := resource.command.Context()
+			prevIn := resource.command.InOrStdin()
+			resource.command.SetContext(t.Context())
+			t.Cleanup(func() {
+				*resource.atespace, *resource.all, *resource.filename = prevAtespace, prevAll, prevFilename
+				resource.command.SetContext(prevContext)
+				resource.command.SetIn(prevIn)
+			})
+
+			*resource.atespace, *resource.all, *resource.filename = "", false, "-"
+			resource.command.SetIn(strings.NewReader("metadata:\n  atespace: demo\n  name: item\n"))
+			if err := resource.command.RunE(resource.command, nil); err == nil || !strings.Contains(err.Error(), "failed to load kubeconfig") {
+				t.Fatalf("RunE(-f -) error = %v, want kubeconfig load error", err)
+			}
+
+			if err := resource.command.RunE(resource.command, []string{"item"}); err == nil || !strings.Contains(err.Error(), "-f/--filename cannot be used with positional resource names") {
+				t.Fatalf("RunE(args + -f) error = %v, want conflict error", err)
+			}
+		})
+	}
+
+	for _, resource := range []struct {
+		name     string
+		command  *cobra.Command
+		filename *string
+	}{
+		{"atespaces", getAtespacesCmd, &getAtespaceFilenameFlag},
+		{"csi drivers", getCSIDriversCmd, &getCSIDriverFilenameFlag},
+		{"external volume classes", getExternalVolumeClassesCmd, &getExternalVolumeClassFilenameFlag},
+		{"workers", getWorkersCmd, &getWorkerFilenameFlag},
+	} {
+		t.Run(resource.name, func(t *testing.T) {
+			prevFilename := *resource.filename
+			prevContext := resource.command.Context()
+			prevIn := resource.command.InOrStdin()
+			resource.command.SetContext(t.Context())
+			t.Cleanup(func() {
+				*resource.filename = prevFilename
+				resource.command.SetContext(prevContext)
+				resource.command.SetIn(prevIn)
+			})
+
+			*resource.filename = "-"
+			resource.command.SetIn(strings.NewReader("metadata:\n  name: item\n"))
+			if err := resource.command.RunE(resource.command, nil); err == nil || !strings.Contains(err.Error(), "failed to load kubeconfig") {
+				t.Fatalf("RunE(-f -) error = %v, want kubeconfig load error", err)
+			}
+
+			if err := resource.command.RunE(resource.command, []string{"item"}); err == nil || !strings.Contains(err.Error(), "-f/--filename cannot be used with positional resource names") {
+				t.Fatalf("RunE(args + -f) error = %v, want conflict error", err)
+			}
+		})
+	}
+}

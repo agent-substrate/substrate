@@ -27,6 +27,7 @@ import (
 )
 
 var (
+	getCSIDriverFilenameFlag    string
 	createCSIDriverFilenameFlag string
 	updateCSIDriverFilenameFlag string
 	deleteCSIDriverGuard        deleteGuardFlags
@@ -47,12 +48,16 @@ var getCSIDriversCmd = &cobra.Command{
 	Long:    "List or get CSI drivers.",
 	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		names, err := resolveGlobalGetTarget(cmd.InOrStdin(), "csi driver", args, getCSIDriverFilenameFlag)
+		if err != nil {
+			return err
+		}
 		apiClient, err := newAPIClient(cmd)
 		if err != nil {
 			return fmt.Errorf("failed to connect to ate-api-server: %w", err)
 		}
 		defer apiClient.Close()
-		return runGetCSIDrivers(cmd.Context(), apiClient, cmd.OutOrStdout(), outputFmt, args)
+		return runGetCSIDrivers(cmd.Context(), apiClient, cmd.OutOrStdout(), outputFmt, names)
 	},
 }
 
@@ -209,6 +214,7 @@ func loadCSIDriverForUpdate(in io.Reader, path string) (*ateapi.CsiDriver, error
 }
 
 func init() {
+	getCSIDriversCmd.Flags().StringVarP(&getCSIDriverFilenameFlag, "filename", "f", "", "manifest file identifying the csi-driver to get, or - for stdin")
 	getCmd.AddCommand(getCSIDriversCmd)
 
 	createCSIDriverCmd.Flags().StringVarP(&createCSIDriverFilenameFlag, "filename", "f", "", "manifest file holding a single JSON or YAML csi-driver document, or - for stdin")

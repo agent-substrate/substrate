@@ -28,6 +28,7 @@ import (
 var (
 	getTagAtespaceFlag     string
 	getTagAllAtespacesFlag bool
+	getTagFilenameFlag     string
 	createTagAtespaceFlag  string
 	createTagActorFlag     string
 	createTagScopeFlag     string
@@ -42,7 +43,15 @@ var getTagsCmd = &cobra.Command{
 	Short:   "List or get tags",
 	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := validateAtespaceFlags("tags", args, getTagAtespaceFlag, getTagAllAtespacesFlag); err != nil {
+		atespace, names, err := resolveAtespaceScopedGetTarget(
+			cmd.InOrStdin(),
+			"tags",
+			args,
+			getTagAtespaceFlag,
+			getTagAllAtespacesFlag,
+			getTagFilenameFlag,
+		)
+		if err != nil {
 			return err
 		}
 
@@ -53,11 +62,11 @@ var getTagsCmd = &cobra.Command{
 		}
 		defer client.Close()
 
-		if len(args) > 0 {
-			tags := make([]*ateapi.Tag, 0, len(args))
-			for _, name := range args {
+		if len(names) > 0 {
+			tags := make([]*ateapi.Tag, 0, len(names))
+			for _, name := range names {
 				tag, err := client.GetTag(ctx, &ateapi.GetTagRequest{
-					Tag: &ateapi.ObjectRef{Atespace: getTagAtespaceFlag, Name: name},
+					Tag: &ateapi.ObjectRef{Atespace: atespace, Name: name},
 				})
 				if err != nil {
 					return fmt.Errorf("failed to get tag %q: %w", name, err)
@@ -73,7 +82,7 @@ var getTagsCmd = &cobra.Command{
 		var tags []*ateapi.Tag
 		pageToken := ""
 		for {
-			resp, err := client.ListTags(ctx, &ateapi.ListTagsRequest{Atespace: getTagAtespaceFlag, Options: &ateapi.ListOptions{PageSize: 1000, PageToken: pageToken}})
+			resp, err := client.ListTags(ctx, &ateapi.ListTagsRequest{Atespace: atespace, Options: &ateapi.ListOptions{PageSize: 1000, PageToken: pageToken}})
 			if err != nil {
 				return fmt.Errorf("failed to list tags: %w", err)
 			}
@@ -199,6 +208,7 @@ func parseTagScope(value string) (ateapi.TagScope, error) {
 func init() {
 	getTagsCmd.Flags().StringVarP(&getTagAtespaceFlag, "atespace", "a", "", "get tags in a specific atespace (mutually exclusive with --all-atespaces)")
 	getTagsCmd.Flags().BoolVarP(&getTagAllAtespacesFlag, "all-atespaces", "A", false, "get tags across all atespaces (mutually exclusive with --atespace)")
+	getTagsCmd.Flags().StringVarP(&getTagFilenameFlag, "filename", "f", "", "manifest file identifying the tag to get, or - for stdin")
 	getCmd.AddCommand(getTagsCmd)
 
 	createTagCmd.Flags().StringVarP(&createTagAtespaceFlag, "atespace", "a", "", "the actor's atespace; the tag is created here")

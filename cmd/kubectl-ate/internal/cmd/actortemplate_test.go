@@ -197,3 +197,57 @@ func TestReadFileOrStdin(t *testing.T) {
 		t.Fatal("readFileOrStdin on a missing file succeeded")
 	}
 }
+
+func TestApplyActorTemplateAtespace(t *testing.T) {
+	t.Run("flag omitted keeps manifest atespace", func(t *testing.T) {
+		tmpl := &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "base"}}
+		if err := applyActorTemplateAtespace(tmpl, ""); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if tmpl.GetMetadata().GetAtespace() != "team-a" {
+			t.Fatalf("atespace = %q, want team-a", tmpl.GetMetadata().GetAtespace())
+		}
+	})
+
+	t.Run("flag fills omitted manifest atespace", func(t *testing.T) {
+		tmpl := &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Name: "base"}}
+		if err := applyActorTemplateAtespace(tmpl, "team-a"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if tmpl.GetMetadata().GetAtespace() != "team-a" {
+			t.Fatalf("atespace = %q, want team-a", tmpl.GetMetadata().GetAtespace())
+		}
+	})
+
+	t.Run("flag fills nil metadata", func(t *testing.T) {
+		tmpl := &ateapi.ActorTemplate{}
+		if err := applyActorTemplateAtespace(tmpl, "team-a"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if tmpl.GetMetadata().GetAtespace() != "team-a" {
+			t.Fatalf("atespace = %q, want team-a", tmpl.GetMetadata().GetAtespace())
+		}
+	})
+
+	t.Run("flag matches manifest atespace", func(t *testing.T) {
+		tmpl := &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "base"}}
+		if err := applyActorTemplateAtespace(tmpl, "team-a"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("flag mismatch fails", func(t *testing.T) {
+		tmpl := &ateapi.ActorTemplate{Metadata: &ateapi.ResourceMetadata{Atespace: "team-a", Name: "base"}}
+		err := applyActorTemplateAtespace(tmpl, "team-b")
+		if err == nil || !strings.Contains(err.Error(), `does not match --atespace "team-b"`) {
+			t.Fatalf("error = %v, want mismatch error", err)
+		}
+	})
+
+	t.Run("create actor-template registers -a/--atespace flag", func(t *testing.T) {
+		flag := createActorTemplateCmd.Flags().Lookup("atespace")
+		if flag == nil || flag.Shorthand != "a" {
+			t.Fatalf("expected -a/--atespace flag on create actor-template, got %+v", flag)
+		}
+	})
+}

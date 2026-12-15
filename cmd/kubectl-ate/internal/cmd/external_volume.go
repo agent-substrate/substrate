@@ -25,6 +25,7 @@ import (
 var (
 	getExternalVolumeAtespaceFlag     string
 	getExternalVolumeAllAtespacesFlag bool
+	getExternalVolumeFilenameFlag     string
 )
 
 var getExternalVolumesCmd = &cobra.Command{
@@ -33,7 +34,15 @@ var getExternalVolumesCmd = &cobra.Command{
 	Short:   "List or get external volumes",
 	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := validateAtespaceFlags("external volumes", args, getExternalVolumeAtespaceFlag, getExternalVolumeAllAtespacesFlag); err != nil {
+		atespace, names, err := resolveAtespaceScopedGetTarget(
+			cmd.InOrStdin(),
+			"external volumes",
+			args,
+			getExternalVolumeAtespaceFlag,
+			getExternalVolumeAllAtespacesFlag,
+			getExternalVolumeFilenameFlag,
+		)
+		if err != nil {
 			return err
 		}
 
@@ -44,11 +53,11 @@ var getExternalVolumesCmd = &cobra.Command{
 		}
 		defer client.Close()
 
-		if len(args) > 0 {
-			volumes := make([]*ateapi.ExternalVolume, 0, len(args))
-			for _, name := range args {
+		if len(names) > 0 {
+			volumes := make([]*ateapi.ExternalVolume, 0, len(names))
+			for _, name := range names {
 				volume, err := client.GetExternalVolume(ctx, &ateapi.GetExternalVolumeRequest{
-					ExternalVolume: &ateapi.ObjectRef{Atespace: getExternalVolumeAtespaceFlag, Name: name},
+					ExternalVolume: &ateapi.ObjectRef{Atespace: atespace, Name: name},
 				})
 				if err != nil {
 					return fmt.Errorf("failed to get external volume %q: %w", name, err)
@@ -65,7 +74,7 @@ var getExternalVolumesCmd = &cobra.Command{
 		pageToken := ""
 		for {
 			resp, err := client.ListExternalVolumes(ctx, &ateapi.ListExternalVolumesRequest{
-				Atespace: getExternalVolumeAtespaceFlag,
+				Atespace: atespace,
 				Options:  &ateapi.ListOptions{PageSize: 1000, PageToken: pageToken},
 			})
 			if err != nil {
@@ -84,5 +93,6 @@ var getExternalVolumesCmd = &cobra.Command{
 func init() {
 	getExternalVolumesCmd.Flags().StringVarP(&getExternalVolumeAtespaceFlag, "atespace", "a", "", "get external volumes in a specific atespace (mutually exclusive with --all-atespaces)")
 	getExternalVolumesCmd.Flags().BoolVarP(&getExternalVolumeAllAtespacesFlag, "all-atespaces", "A", false, "get external volumes across all atespaces (mutually exclusive with --atespace)")
+	getExternalVolumesCmd.Flags().StringVarP(&getExternalVolumeFilenameFlag, "filename", "f", "", "manifest file identifying the external volume to get, or - for stdin")
 	getCmd.AddCommand(getExternalVolumesCmd)
 }

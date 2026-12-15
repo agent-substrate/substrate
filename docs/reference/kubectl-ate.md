@@ -82,8 +82,9 @@ kubectl ate get actors -a <atespace>
 # List actors across all atespaces
 kubectl ate get actors -A
 
-# Get a specific actor by name and output as raw YAML
+# Get a specific actor by name (or from a manifest with -f) and output as raw YAML
 kubectl ate get actor <actor-name> --atespace <atespace> -o yaml
+kubectl ate get actor -f actor.yaml -o yaml
 
 # List all physical workers or get specific workers by name
 kubectl ate get workers
@@ -256,13 +257,16 @@ one (or create a new template and repoint suspended actors to it with
 
 ```bash
 # Create a template from a manifest (protojson-shaped ateapi.ActorTemplate,
-# a single YAML/JSON document; use -f - for stdin). The metadata's atespace
-# must already exist.
+# a single YAML/JSON document; use -f - for stdin). The template's atespace
+# comes from metadata.atespace or -a/--atespace (must already exist).
 kubectl ate create actor-template -f template.yaml
+kubectl ate create actor-template -a <atespace> -f template.yaml
 
-# List templates, or get one (also: -o yaml prints the re-applyable manifest).
+# List templates, or get one by name or manifest (also: -o yaml prints the
+# re-applyable manifest).
 kubectl ate get actor-templates -a <atespace>
 kubectl ate get actor-template <name> -a <atespace> -o yaml
+kubectl ate get actor-template -f template.yaml -o yaml
 
 # Delete a template. This also deletes its golden actor and golden snapshot.
 kubectl ate delete actor-template <name> -a <atespace>

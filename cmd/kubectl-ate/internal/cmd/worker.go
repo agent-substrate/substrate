@@ -38,6 +38,7 @@ var (
 	getWorkerAtespaceFlag  string
 	getWorkerSelectorFlag  string
 	getWorkerClassFlag     string
+	getWorkerFilenameFlag  string
 	topWorkerNamespaceFlag string
 	topWorkerAtespaceFlag  string
 	topWorkerSelectorFlag  string
@@ -229,7 +230,11 @@ func validateWorkerFlags(names []string, namespace, atespace, selector, sandboxC
 }
 
 func runGetWorkers(cmd *cobra.Command, args []string) error {
-	if err := validateWorkerFlags(args, getWorkerNamespaceFlag, getWorkerAtespaceFlag, getWorkerSelectorFlag, getWorkerClassFlag); err != nil {
+	names, err := resolveGlobalGetTarget(cmd.InOrStdin(), "worker", args, getWorkerFilenameFlag)
+	if err != nil {
+		return err
+	}
+	if err := validateWorkerFlags(names, getWorkerNamespaceFlag, getWorkerAtespaceFlag, getWorkerSelectorFlag, getWorkerClassFlag); err != nil {
 		return err
 	}
 
@@ -243,7 +248,7 @@ func runGetWorkers(cmd *cobra.Command, args []string) error {
 		workerLister: apiClient,
 		workerGetter: apiClient,
 		actorLister:  apiClient,
-		names:        args,
+		names:        names,
 		namespace:    getWorkerNamespaceFlag,
 		atespace:     getWorkerAtespaceFlag,
 		selector:     getWorkerSelectorFlag,
@@ -416,6 +421,7 @@ func init() {
 	getWorkersCmd.Flags().StringVarP(&getWorkerAtespaceFlag, "atespace", "a", "", "filter worker pods hosting actors in a specific atespace")
 	getWorkersCmd.Flags().StringVarP(&getWorkerSelectorFlag, "selector", "l", "", "filter by worker pool labels")
 	getWorkersCmd.Flags().StringVar(&getWorkerClassFlag, "sandbox-class", "", "filter by sandbox class (e.g. gvisor, microvm)")
+	getWorkersCmd.Flags().StringVarP(&getWorkerFilenameFlag, "filename", "f", "", "manifest file identifying the worker to get, or - for stdin")
 	getCmd.AddCommand(getWorkersCmd)
 
 	topWorkersCmd.Flags().StringVarP(&topWorkerNamespaceFlag, "namespace", "n", "", "scope output to a specific Kubernetes namespace")

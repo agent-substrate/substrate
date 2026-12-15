@@ -22,12 +22,19 @@ import (
 	"go.ate.dev/substrate/cmd/kubectl-ate/internal/printer"
 )
 
+var getAtespaceFilenameFlag string
+
 var getAtespacesCmd = &cobra.Command{
 	Use:     "atespace [atespace-name ...]",
 	Aliases: []string{"atespaces"},
 	Short:   "List all atespaces or get one or more atespaces",
 	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
+		names, err := resolveGlobalGetTarget(cmd.InOrStdin(), "atespace", args, getAtespaceFilenameFlag)
+		if err != nil {
+			return err
+		}
+
 		ctx := cmd.Context()
 		apiClient, err := newAPIClient(cmd)
 		if err != nil {
@@ -35,9 +42,9 @@ var getAtespacesCmd = &cobra.Command{
 		}
 		defer apiClient.Close()
 
-		if len(args) > 0 {
-			atespaces := make([]*ateapi.Atespace, 0, len(args))
-			for _, atespaceName := range args {
+		if len(names) > 0 {
+			atespaces := make([]*ateapi.Atespace, 0, len(names))
+			for _, atespaceName := range names {
 				resp, err := apiClient.GetAtespace(ctx, &ateapi.GetAtespaceRequest{Atespace: &ateapi.ObjectRef{Name: atespaceName}})
 				if err != nil {
 					return fmt.Errorf("failed to get atespace %q: %w", atespaceName, err)
@@ -120,6 +127,7 @@ var deleteAtespaceCmd = &cobra.Command{
 }
 
 func init() {
+	getAtespacesCmd.Flags().StringVarP(&getAtespaceFilenameFlag, "filename", "f", "", "manifest file identifying the atespace to get, or - for stdin")
 	getCmd.AddCommand(getAtespacesCmd)
 	createCmd.AddCommand(createAtespaceCmd)
 	deleteCmd.AddCommand(deleteAtespaceCmd)

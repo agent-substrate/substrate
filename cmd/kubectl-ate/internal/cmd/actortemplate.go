@@ -29,6 +29,8 @@ import (
 var (
 	getActorTemplateAtespaceFlag     string
 	getActorTemplateAllAtespacesFlag bool
+	getActorTemplateFilenameFlag     string
+	createActorTemplateAtespaceFlag  string
 	createActorTemplateFilenameFlag  string
 	deleteActorTemplateAtespaceFlag  string
 )
@@ -40,7 +42,15 @@ var getActorTemplatesCmd = &cobra.Command{
 	Long:    "List or get actor templates.",
 	Args:    cobra.ArbitraryArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if err := validateAtespaceFlags("actor templates", args, getActorTemplateAtespaceFlag, getActorTemplateAllAtespacesFlag); err != nil {
+		atespace, names, err := resolveAtespaceScopedGetTarget(
+			cmd.InOrStdin(),
+			"actor templates",
+			args,
+			getActorTemplateAtespaceFlag,
+			getActorTemplateAllAtespacesFlag,
+			getActorTemplateFilenameFlag,
+		)
+		if err != nil {
 			return err
 		}
 
@@ -51,11 +61,11 @@ var getActorTemplatesCmd = &cobra.Command{
 		}
 		defer apiClient.Close()
 
-		if len(args) > 0 {
-			templates := make([]*ateapi.ActorTemplate, 0, len(args))
-			for _, name := range args {
+		if len(names) > 0 {
+			templates := make([]*ateapi.ActorTemplate, 0, len(names))
+			for _, name := range names {
 				resp, err := apiClient.GetActorTemplate(ctx, &ateapi.GetActorTemplateRequest{
-					ActorTemplate: &ateapi.ObjectRef{Atespace: getActorTemplateAtespaceFlag, Name: name},
+					ActorTemplate: &ateapi.ObjectRef{Atespace: atespace, Name: name},
 				})
 				if err != nil {
 					return fmt.Errorf("failed to get actor template %q: %w", name, err)
@@ -73,7 +83,7 @@ var getActorTemplatesCmd = &cobra.Command{
 		for {
 			resp, err := apiClient.ListActorTemplates(ctx, &ateapi.ListActorTemplatesRequest{
 				Options:  &ateapi.ListOptions{PageSize: 100, PageToken: pageToken},
-				Atespace: getActorTemplateAtespaceFlag,
+				Atespace: atespace,
 			})
 			if err != nil {
 				return fmt.Errorf("failed to list actor templates: %w", err)
@@ -98,7 +108,8 @@ var createActorTemplateCmd = &cobra.Command{
 The manifest is a single YAML (or JSON) document holding one ateapi.ActorTemplate
 message in its protojson form, exactly as printed by
 "kubectl ate get actor-template <name> -a <atespace> -o yaml".
-The template's atespace and name come from the manifest's metadata.
+The template's name comes from the manifest's metadata; its atespace comes from
+metadata.atespace or -a/--atespace (when both are set, they must match).
 The atespace must already exist.
 
 Actor templates are immutable: there is no update; delete and recreate to change one.`,
@@ -111,6 +122,9 @@ Actor templates are immutable: there is no update; delete and recreate to change
 		template, err := actorTemplateFromManifest(data)
 		if err != nil {
 			return fmt.Errorf("failed to parse actor template manifest %q: %w", createActorTemplateFilenameFlag, err)
+		}
+		if err := applyActorTemplateAtespace(template, createActorTemplateAtespaceFlag); err != nil {
+			return err
 		}
 
 		ctx := cmd.Context()
@@ -173,6 +187,25 @@ func actorTemplateFromManifest(data []byte) (*ateapi.ActorTemplate, error) {
 	return template, nil
 }
 
+// applyActorTemplateAtespace defaults metadata.atespace from atespace when the
+// manifest omits it, and verifies the two agree when both are set.
+func applyActorTemplateAtespace(template *ateapi.ActorTemplate, atespace string) error {
+	if atespace == "" {
+		return nil
+	}
+	if template.Metadata == nil {
+		template.Metadata = &ateapi.ResourceMetadata{}
+	}
+	if template.Metadata.Atespace == "" {
+		template.Metadata.Atespace = atespace
+		return nil
+	}
+	if template.Metadata.Atespace != atespace {
+		return fmt.Errorf("manifest metadata.atespace %q does not match --atespace %q", template.Metadata.Atespace, atespace)
+	}
+	return nil
+}
+
 // readFileOrStdin reads the manifest from path, or from in when path is "-".
 func readFileOrStdin(in io.Reader, path string) ([]byte, error) {
 	if path == "-" {
@@ -184,8 +217,10 @@ func readFileOrStdin(in io.Reader, path string) ([]byte, error) {
 func init() {
 	getActorTemplatesCmd.Flags().StringVarP(&getActorTemplateAtespaceFlag, "atespace", "a", "", "get actor-templates in a specific atespace (mutually exclusive with --all-atespaces)")
 	getActorTemplatesCmd.Flags().BoolVarP(&getActorTemplateAllAtespacesFlag, "all-atespaces", "A", false, "get actor-templates across all atespaces (mutually exclusive with --atespace)")
+	getActorTemplatesCmd.Flags().StringVarP(&getActorTemplateFilenameFlag, "filename", "f", "", "manifest file identifying the actor-template to get, or - for stdin")
 	getCmd.AddCommand(getActorTemplatesCmd)
 
+	createActorTemplateCmd.Flags().StringVarP(&createActorTemplateAtespaceFlag, "atespace", "a", "", "the actor-template's atespace (defaults to metadata.atespace in the manifest)")
 	createActorTemplateCmd.Flags().StringVarP(&createActorTemplateFilenameFlag, "filename", "f", "", "manifest file holding a single JSON or YAML actor-template document, or - for stdin")
 	createCmd.AddCommand(createActorTemplateCmd)
 
