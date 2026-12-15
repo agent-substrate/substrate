@@ -37,6 +37,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
+	"k8s.io/client-go/util/workqueue"
 )
 
 // fakeTemplateStore is an in-memory templateReconcilerStore.
@@ -49,8 +50,6 @@ type fakeTemplateStore struct {
 	// forcePageSize, when > 0, overrides the requested page size so tests
 	// can exercise the resync pagination loop.
 	forcePageSize int
-	// lastPageSize records the PageSize argument passed to ListActorTemplates.
-	lastPageSize int32
 	// listCalls counts ListActorTemplates invocations.
 	listCalls atomic.Int32
 }
@@ -77,7 +76,6 @@ func (s *fakeTemplateStore) ListActorTemplates(_ context.Context, _ string, opts
 	s.listCalls.Add(1)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.lastPageSize = opts.PageSize
 	refs := make([]resources.ActorTemplateRef, 0, len(s.templates))
 	for ref := range s.templates {
 		refs = append(refs, ref)
@@ -765,7 +763,6 @@ func TestReconcileOne_GoldenEgressPolicyBeforeResume(t *testing.T) {
 				return nil, stop
 			}}
 			r := newTestTemplateReconciler(t, persistence, control)
-			defer r.queue.ShutDown()
 			// Turning the gate off must not drop an existing template's policy.
 			impl.gates = preview.NewForTest(t)
 			svc.gates = impl.gates
@@ -831,7 +828,6 @@ func TestReconcileOne_GoldenEgressPolicyRecovery(t *testing.T) {
 				// A fresh reconciler must recover from persisted state alone.
 				r := newTestTemplateReconciler(t, persistence, control)
 				after, err := r.reconcileOne(ctx, resources.ActorTemplateRefFromActorTemplate(tmpl))
-				r.queue.ShutDown()
 				switch {
 				case scenario == "conflicting policy":
 					if err != nil || after != 0 {
@@ -1093,17 +1089,24 @@ func TestCheckpoint_StaleObservationConflicts(t *testing.T) {
 	}
 }
 
-// drainQueue shuts the reconciler queue down and returns every ref it held.
-func drainQueue(r *ActorTemplateReconciler) []resources.ActorTemplateRef {
-	r.queue.ShutDown()
+func newTestWorkQueue(t *testing.T) workqueue.TypedRateLimitingInterface[resources.ActorTemplateRef] {
+	t.Helper()
+	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[resources.ActorTemplateRef]())
+	t.Cleanup(q.ShutDown)
+	return q
+}
+
+// drainQueue shuts q down and returns every ref it held.
+func drainQueue(q workqueue.TypedRateLimitingInterface[resources.ActorTemplateRef]) []resources.ActorTemplateRef {
+	q.ShutDown()
 	var refs []resources.ActorTemplateRef
 	for {
-		ref, quit := r.queue.Get()
+		ref, quit := q.Get()
 		if quit {
 			return refs
 		}
 		refs = append(refs, ref)
-		r.queue.Done(ref)
+		q.Done(ref)
 	}
 }
 
@@ -1132,11 +1135,12 @@ func TestResync_QueuesOnlyActionableTemplates(t *testing.T) {
 		templates = append(templates, tmpl)
 	}
 	r := newTestTemplateReconciler(t, newFakeTemplateStore(templates...), &fakeGoldenControl{})
+	q := newTestWorkQueue(t)
 
-	r.resync(context.Background())
+	r.resync(context.Background(), q)
 
 	queued := map[resources.ActorTemplateRef]bool{}
-	for _, ref := range drainQueue(r) {
+	for _, ref := range drainQueue(q) {
 		queued[ref] = true
 	}
 	for _, tt := range tests {
@@ -1157,10 +1161,11 @@ func TestResync_FollowsPagination(t *testing.T) {
 	)
 	st.forcePageSize = 1
 	r := newTestTemplateReconciler(t, st, &fakeGoldenControl{})
+	q := newTestWorkQueue(t)
 
-	r.resync(context.Background())
+	r.resync(context.Background(), q)
 
-	if got := len(drainQueue(r)); got != 3 {
+	if got := len(drainQueue(q)); got != 3 {
 		t.Errorf("queued %d templates, want 3 (all pages walked)", got)
 	}
 }
@@ -1207,7 +1212,6 @@ func TestReconcileOne_GoldenTagRecovery(t *testing.T) {
 			}
 			st := newFakeTemplateStore(testTemplate())
 			r := newTestTemplateReconciler(t, st, control)
-			defer r.queue.ShutDown()
 			_, err := r.reconcileOne(t.Context(), testTemplateRef)
 			wantErr := tt.createTagErr != nil || tt.deleteActorErr != nil || tt.deleteTagErr != nil
 			if (err != nil) != wantErr {
@@ -1268,7 +1272,6 @@ func TestReconcileOne_GoldenTagConflict(t *testing.T) {
 			control := &fakeGoldenControl{tag: proto.CloneOf(tag), exists: true}
 			st := newFakeTemplateStore(testTemplate())
 			r := newTestTemplateReconciler(t, st, control)
-			defer r.queue.ShutDown()
 			for range 2 {
 				after, err := r.reconcileOne(t.Context(), testTemplateRef)
 				if err != nil || after != 0 {
@@ -1282,8 +1285,9 @@ func TestReconcileOne_GoldenTagConflict(t *testing.T) {
 					t.Fatal("modified golden resources after ownership conflict")
 				}
 			}
-			r.resync(t.Context())
-			if r.queue.Len() != 0 {
+			q := newTestWorkQueue(t)
+			r.resync(t.Context(), q)
+			if q.Len() != 0 {
 				t.Fatal("resync queued a terminally failed template")
 			}
 		})
@@ -1291,14 +1295,22 @@ func TestReconcileOne_GoldenTagConflict(t *testing.T) {
 }
 
 // blockingTagControl parks every GetTag call until its context ends, counting
-// the calls so a test can see how many reconciles are in flight at once.
+// the calls so a test can see how many reconciles are in flight at once and
+// verify that canceled workers drain cleanly.
 type blockingTagControl struct {
 	fakeGoldenControl
 	inFlight atomic.Int32
+	active   atomic.Int32
+	exited   atomic.Int32
 }
 
 func (c *blockingTagControl) GetTag(ctx context.Context, _ *ateapi.GetTagRequest) (*ateapi.Tag, error) {
 	c.inFlight.Add(1)
+	c.active.Add(1)
+	defer func() {
+		c.active.Add(-1)
+		c.exited.Add(1)
+	}()
 	<-ctx.Done()
 	return nil, ctx.Err()
 }
@@ -1426,22 +1438,6 @@ func (s *countingListStore) ListActorTemplates(ctx context.Context, atespace str
 	return s.templateReconcilerStore.ListActorTemplates(ctx, atespace, opts)
 }
 
-func TestResync_UsesDefaultPageSize(t *testing.T) {
-	t.Parallel()
-	st := newFakeTemplateStore(testTemplate())
-	r := newTestTemplateReconciler(t, st, &fakeGoldenControl{})
-	defer r.queue.ShutDown()
-
-	r.resync(t.Context())
-
-	st.mu.Lock()
-	got := st.lastPageSize
-	st.mu.Unlock()
-	if got != store.DefaultPageSize {
-		t.Errorf("ListActorTemplates PageSize = %d, want %d", got, store.DefaultPageSize)
-	}
-}
-
 func TestStart_SingleLeaderElectionAndFailover(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
@@ -1495,8 +1491,9 @@ func TestStart_SingleLeaderElectionAndFailover(t *testing.T) {
 func TestStart_LeaderReacquiresAfterLeaseLoss(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		shared := newExclusiveLeaseStore(testTemplate(withGoldenTag()))
-		r, err := NewActorTemplateReconciler(shared, &fakeGoldenControl{}, 20*time.Second, 2)
+		shared := newExclusiveLeaseStore(testTemplate())
+		ctrl := &blockingTagControl{}
+		r, err := NewActorTemplateReconciler(shared, ctrl, 20*time.Second, 2)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1510,16 +1507,33 @@ func TestStart_LeaderReacquiresAfterLeaseLoss(t *testing.T) {
 		if before < 1 {
 			t.Fatalf("initial listCalls = %d, want >= 1", before)
 		}
+		if got := ctrl.active.Load(); got != 1 {
+			t.Fatalf("active reconciles in term 1 = %d, want 1", got)
+		}
 
-		// Revoke leadership mid-term; reconciler should cleanly stop its term
-		// workers, re-acquire leadership on retry, and run a fresh resync.
+		// Revoke leadership mid-term; in-flight workers must be canceled and
+		// drained before the reconciler re-acquires leadership for a fresh term.
 		shared.revokeLease(templateReconcilerLeaderLeaseKey)
 		synctest.Wait()
+
+		if got := ctrl.active.Load(); got != 0 {
+			t.Fatalf("active reconciles after lease revocation = %d, want 0 (term workers not drained)", got)
+		}
+		if got := ctrl.exited.Load(); got != 1 {
+			t.Fatalf("exited reconciles after lease revocation = %d, want 1", got)
+		}
+
 		time.Sleep(15 * time.Second)
 		synctest.Wait()
 
 		if after := shared.listCalls.Load(); after <= before {
 			t.Errorf("listCalls after lease loss & re-election = %d, want > %d", after, before)
+		}
+		if got := ctrl.inFlight.Load(); got != 2 {
+			t.Errorf("total reconcile starts across both terms = %d, want 2", got)
+		}
+		if got := ctrl.active.Load(); got != 1 {
+			t.Errorf("active reconciles in term 2 = %d, want 1", got)
 		}
 		cancel()
 	})

@@ -103,7 +103,6 @@ type goldenActorControl interface {
 type ActorTemplateReconciler struct {
 	persistence    templateReconcilerStore
 	control        goldenActorControl
-	queue          workqueue.TypedRateLimitingInterface[resources.ActorTemplateRef]
 	resyncInterval time.Duration
 	workers        int
 }
@@ -122,8 +121,6 @@ func NewActorTemplateReconciler(persistence templateReconcilerStore, control gol
 		control:        control,
 		resyncInterval: resyncInterval,
 		workers:        workers,
-		// Create rate-limiting queue with exponential backoff
-		queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[resources.ActorTemplateRef]()),
 	}, nil
 }
 
@@ -135,7 +132,6 @@ func (r *ActorTemplateReconciler) Start(ctx context.Context) {
 	slog.InfoContext(ctx, "Starting ActorTemplateReconciler", slog.Int("workers", r.workers), slog.Duration("resyncInterval", r.resyncInterval))
 	retryInterval := min(defaultLeaderRetryInterval, r.resyncInterval)
 	go func() {
-		defer r.queue.ShutDown()
 		wait.JitterUntilWithContext(ctx, r.tryLead, retryInterval, leaderRetryJitter, true)
 	}()
 }
@@ -145,7 +141,7 @@ func (r *ActorTemplateReconciler) Start(ctx context.Context) {
 func (r *ActorTemplateReconciler) tryLead(ctx context.Context) {
 	lease, err := r.persistence.AcquireLease(ctx, templateReconcilerLeaderLeaseKey)
 	if err != nil {
-		if errors.Is(err, store.ErrLeaseConflict) {
+		if ctx.Err() != nil || errors.Is(err, store.ErrLeaseConflict) {
 			return
 		}
 		slog.ErrorContext(ctx, "Failed to acquire actor template reconciler leader lease", slog.Any("err", err))
@@ -164,10 +160,6 @@ func (r *ActorTemplateReconciler) tryLead(ctx context.Context) {
 // for the duration of a single leadership term.
 func (r *ActorTemplateReconciler) runAsLeader(ctx context.Context) {
 	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[resources.ActorTemplateRef]())
-	go func() {
-		<-ctx.Done()
-		q.ShutDown()
-	}()
 
 	var wg sync.WaitGroup
 	for range r.workers {
@@ -179,18 +171,14 @@ func (r *ActorTemplateReconciler) runAsLeader(ctx context.Context) {
 	}
 
 	wait.UntilWithContext(ctx, func(c context.Context) {
-		r.resyncInto(c, q)
+		r.resync(c, q)
 	}, r.resyncInterval)
 	q.ShutDown()
 	wg.Wait()
 }
 
-// resync lists ActorTemplates and adds actionable ones to r.queue.
-func (r *ActorTemplateReconciler) resync(ctx context.Context) {
-	r.resyncInto(ctx, r.queue)
-}
-
-func (r *ActorTemplateReconciler) resyncInto(ctx context.Context, q workqueue.TypedRateLimitingInterface[resources.ActorTemplateRef]) {
+// resync lists ActorTemplates and adds actionable ones to q.
+func (r *ActorTemplateReconciler) resync(ctx context.Context, q workqueue.TypedRateLimitingInterface[resources.ActorTemplateRef]) {
 	pageToken := ""
 	for {
 		if ctx.Err() != nil {
