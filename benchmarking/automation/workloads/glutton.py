@@ -25,6 +25,11 @@ Config:
   actorCPU           optional: ActorTemplate CPU limit (default "1").
   workerWaitTimeout  optional: whole seconds to wait for each golden snapshot
                      (default 300).
+  otlpEndpoint       optional: OTLP endpoint override (defaults to the
+                     ate-otel-config ConfigMap in ate-system).
+  externalVolumeClass
+                     optional: ExternalVolumeClass for glutton-storage
+                     (defaults to EXTERNAL_VOLUME_CLASS in the environment).
 """
 
 import os
@@ -47,7 +52,14 @@ PREVIEW_TEMPLATES = frozenset({"glutton-storage"})
 DEFAULT_TEMPLATES = ("glutton",)
 DEFAULT_ACTOR_MEMORY = "256Mi"
 DEFAULT_ACTOR_CPU = "1"
-_ALLOWED_KEYS = frozenset({"templates", "actorMemory", "actorCPU", "workerWaitTimeout"})
+_ALLOWED_KEYS = frozenset({
+    "templates",
+    "actorMemory",
+    "actorCPU",
+    "workerWaitTimeout",
+    "otlpEndpoint",
+    "externalVolumeClass",
+})
 
 
 def _manifest(name: str) -> Path:
@@ -74,6 +86,9 @@ def _parse(config: dict[str, Any]) -> tuple[list[str], int, int, int]:
             )
         if not _manifest(name).is_file():
             raise ValueError(f"glutton: {_manifest(name)} not found")
+    for key in ("otlpEndpoint", "externalVolumeClass"):
+        if key in config and not isinstance(config[key], str):
+            raise ValueError(f"glutton: {key} must be a string, got {config[key]!r}")
     try:
         cpu = cpu_millicores(config.get("actorCPU", DEFAULT_ACTOR_CPU))
         memory = memory_bytes(config.get("actorMemory", DEFAULT_ACTOR_MEMORY))
@@ -110,10 +125,12 @@ def render(
 def install(config: dict[str, Any]) -> None:
     templates, _, _, timeout = _parse(config)
     raw_texts = [_manifest(name).read_text() for name in templates]
-    otlp = actortemplates.otlp_endpoint() if any("${OTLP_ENDPOINT}" in t for t in raw_texts) else ""
+    otlp = config.get("otlpEndpoint", "")
+    if not otlp and any("${OTLP_ENDPOINT}" in t for t in raw_texts):
+        otlp = actortemplates.otlp_endpoint()
     evc = ""
     if "glutton-storage" in templates:
-        evc = os.environ.get("EXTERNAL_VOLUME_CLASS", "")
+        evc = config.get("externalVolumeClass") or os.environ.get("EXTERNAL_VOLUME_CLASS", "")
         if not evc:
             raise RuntimeError("glutton: glutton-storage requires EXTERNAL_VOLUME_CLASS")
     manifests = render(config, otlp_endpoint=otlp, external_volume_class=evc)

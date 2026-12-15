@@ -15,7 +15,6 @@
 """Unit tests for workers.py: python3 benchmarking/automation/test_workers.py"""
 
 import datetime
-import json
 import os
 import subprocess
 import unittest
@@ -167,46 +166,15 @@ class RenderPoolTest(unittest.TestCase):
         # The template's tolerations are kept.
         self.assertEqual(pool["spec"]["template"]["tolerations"][0]["key"], "ate.dev/sandboxClass")
 
-    def test_matches_deploy_sh(self):
-        # deploy.sh's sed escaping must keep & | / and \ in the JSON.
+    def test_special_characters_in_json_round_trip(self):
         odd = "a&b|c/d\\e"
-        for cfg in (
-            workers.Config(),
-            workers.Config(count=2, sandbox_class="microvm", memory="8Gi"),
-            workers.Config(
-                resources={"requests": {"cpu": "2"}, "limits": {"memory": odd}},
-                node_affinity={"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
-                    {"matchExpressions": [{"key": odd, "operator": "In", "values": [odd]}]}
-                ]}},
-            ),
-        ):
-            with self.subTest(cfg=cfg):
-                env = {
-                    "PATH": os.environ["PATH"],
-                    "WORKER_COUNT": str(cfg.count),
-                    "SANDBOX_CLASS": cfg.sandbox_class,
-                    "WORKER_MEMORY": cfg.memory,
-                    "WORKER_RESOURCES_JSON": json.dumps(cfg.resources) if cfg.resources else "",
-                    "WORKER_NODE_AFFINITY_JSON": json.dumps(cfg.node_affinity) if cfg.node_affinity else "",
-                    **dict.fromkeys(
-                        ["OTLP_ENDPOINT", "ACTOR_MEMORY", "ACTOR_MEMORY_BYTES", "ACTOR_CPU_MILLICORES",
-                         "EXTERNAL_VOLUME_CLASS"],
-                        "",
-                    ),
-                }
-                # Load only deploy.sh's substitute and its helper; the rest of
-                # the script parses flags and talks to the cluster.
-                script = (
-                    "set -o errexit -o nounset -o pipefail\n"
-                    "source <(sed -n -e '/^sed_replacement() {/,/^}/p' -e '/^substitute() {/,/^}/p' "
-                    "benchmarking/workloads/deploy.sh)\n"
-                    'substitute "$1"\n'
-                )
-                out = subprocess.run(
-                    ["bash", "-c", script, "bash", workers.POOL_MANIFEST],
-                    env=env, capture_output=True, text=True, check=True,
-                ).stdout
-                self.assertEqual(list(yaml.safe_load_all(out)), self.docs(cfg))
+        resources = {"requests": {"cpu": "2"}, "limits": {"memory": odd}}
+        affinity = {"requiredDuringSchedulingIgnoredDuringExecution": {"nodeSelectorTerms": [
+            {"matchExpressions": [{"key": odd, "operator": "In", "values": [odd]}]}
+        ]}}
+        _, pool = self.docs(workers.Config(resources=resources, node_affinity=affinity))
+        self.assertEqual(pool["spec"]["template"]["resources"], resources)
+        self.assertEqual(pool["spec"]["template"]["nodeAffinity"], affinity)
 
 
 def completed(stdout=""):

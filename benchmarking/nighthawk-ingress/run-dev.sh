@@ -88,7 +88,7 @@ kubectl get deployment atenet-router -n ate-system >/dev/null 2>&1 || {
 RUNNING_WORKERS="$(kubectl get pods -n benchmark-workloads --no-headers 2>/dev/null | grep -c ' Running ' || true)"
 if (( RUNNING_WORKERS < 1 )); then
   echo "ERROR: no workers Running in benchmark-workloads. Run:" >&2
-  echo "  benchmarking/workloads/deploy.sh --deploy --worker-count ${ACTORS} --sandbox-class gvisor" >&2
+  echo "  ./benchmarking/deploy_workloads.sh --deploy --worker-count ${ACTORS} --sandbox-class gvisor" >&2
   exit 1
 fi
 
