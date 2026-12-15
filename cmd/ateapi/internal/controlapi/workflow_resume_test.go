@@ -44,6 +44,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
@@ -1565,11 +1566,9 @@ func newWireCaptureWorkflow(t *testing.T, persistence store.Interface) (*ActorWo
 	return &ActorWorkflow{gates: testGates, store: persistence, dialer: newNodeAteletDialer(t, fake)}, fake
 }
 
-// newNodeAteletDialer resolves node-1's atelet to an in-process fake. The
-// dialer's conn cache is pre-warmed with a bufconn-backed connection for the
-// atelet pod's UID and IP, so DialForAteletOnNode returns it without dialing
-// the pod IP. The server runs atelet's interceptor, so its errors reach the
-// workflow with the code atelet would send.
+// newNodeAteletDialer resolves node-1's atelet to an in-process fake over a
+// bufconn listener. The server runs atelet's interceptor, so its errors reach
+// the workflow with the code atelet would send.
 func newNodeAteletDialer(t *testing.T, srvImpl ateletpb.AteletServer) *AteletDialer {
 	t.Helper()
 
@@ -1581,26 +1580,28 @@ func newNodeAteletDialer(t *testing.T, srvImpl ateletpb.AteletServer) *AteletDia
 			t.Logf("fake atelet server exited: %v", err)
 		}
 	}()
-	conn, err := grpc.NewClient("passthrough://bufnet",
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
-			return lis.DialContext(ctx)
-		}))
-	if err != nil {
-		t.Fatalf("connecting to the fake atelet: %v", err)
-	}
-	t.Cleanup(func() {
-		conn.Close()
-		srv.Stop()
-	})
 
 	ateletPod := &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{Namespace: installdefaults.SystemNamespace, Name: "atelet-1", UID: "atelet-uid"},
 		Spec:       corev1.PodSpec{NodeName: "node-1"},
 		Status:     corev1.PodStatus{PodIPs: []corev1.PodIP{{IP: "10.0.0.1"}}},
 	}
-	dialer := NewAteletDialer(newTestAteletIndexer(t, ateletPod), installdefaults.SystemNamespace, "", "")
-	dialer.ateletConns.Add("atelet-uid", &ateletConn{ip: "10.0.0.1", conn: conn})
+	dialer := NewAteletDialer(
+		newTestAteletIndexer(t, ateletPod),
+		installdefaults.SystemNamespace,
+		"",
+		"",
+		WithDialCredentials(func(string) (credentials.TransportCredentials, error) {
+			return insecure.NewCredentials(), nil
+		}),
+		WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) {
+			return lis.DialContext(ctx)
+		}),
+	)
+	t.Cleanup(func() {
+		dialer.Close()
+		srv.Stop()
+	})
 	return dialer
 }
 
