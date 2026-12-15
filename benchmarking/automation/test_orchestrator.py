@@ -23,6 +23,7 @@ import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -30,6 +31,12 @@ import yaml
 
 import orchestrator
 from testtypes import locust
+
+
+def _cm(status=None, stats_jsonl=None, raw_status=None):
+    payload = {} if status is None else status
+    raw = json.dumps(payload) if raw_status is None else raw_status
+    return orchestrator.ConfigMapData(status=payload, raw_status=raw, stats_jsonl=stats_jsonl)
 
 
 class ParseArgsTest(unittest.TestCase):
@@ -72,11 +79,24 @@ class ParseArgsTest(unittest.TestCase):
         # main chdirs into the checkout before reading most of them.
         args = self.parse(
             "--substrate-dir", self.CHECKOUT, "--env-file", "e", "--tests", "t.yaml",
-            "--manifests-dir", "m", "--junit-output", "out/j.xml",
+            "--manifests-dir", "m", "--junit-output", "out/j.xml", "--out", "out/runs",
         )
-        for name in ("substrate_dir", "env_file", "tests", "manifests_dir", "junit_output"):
+        for name in ("substrate_dir", "env_file", "tests", "manifests_dir", "junit_output", "out"):
             self.assertTrue(os.path.isabs(getattr(args, name)), name)
         self.assertTrue(os.path.isabs(self.parse("--repo", "r").target_cluster_dir))
+
+    def test_dest_is_optional_and_passes_through(self):
+        cases = [
+            ("omitted", [], None),
+            ("empty", ["--dest", ""], ""),
+            ("gcs", ["--dest", "gs://b/p"], "gs://b/p"),
+            ("local", ["--dest", "/var/results"], "/var/results"),
+            ("arbitrary", ["--dest", "s3://bucket/prefix"], "s3://bucket/prefix"),
+        ]
+        for label, extra, want in cases:
+            with self.subTest(label=label):
+                args = orchestrator.parse_args(["--repo", "r", *extra])
+                self.assertEqual(args.dest, want)
 
     def test_context_and_alarm_bells_flags(self):
         args = self.parse(
@@ -318,7 +338,7 @@ class RunnerSizingTest(unittest.TestCase):
     TMPL = os.path.join(os.path.dirname(__file__), "manifests", "runner-job.yaml.tmpl")
 
     def render(self, test):
-        subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "DEST": "d", "RUN_TS": 1}
+        subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "RUN_TS": 1}
         subs.update(locust.job_subs(test))
         text = orchestrator.render_template(self.TMPL, subs)
         job = next(d for d in yaml.safe_load_all(text) if d and d.get("kind") == "Job")
@@ -336,16 +356,19 @@ class RunnerSizingTest(unittest.TestCase):
         self.assertNotIn("limits", res)
 
     def test_no_placeholder_survives(self):
-        subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "DEST": "d", "RUN_TS": 1}
+        subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "RUN_TS": 1}
         subs.update(locust.job_subs({"file": "f", "duration": "1m", "users": 1}))
-        self.assertNotIn("${", orchestrator.render_template(self.TMPL, subs))
+        rendered = orchestrator.render_template(self.TMPL, subs)
+        self.assertNotIn("${", rendered)
+        job = next(d for d in yaml.safe_load_all(rendered) if d and d.get("kind") == "Job")
+        self.assertNotIn("--dest", job["spec"]["template"]["spec"]["containers"][0]["args"])
 
 
 class RunnerObserverPermissionsTest(unittest.TestCase):
     """Locust runner RBAC and worker pprof NetworkPolicy match the rendered Job."""
 
     def test_runner_template_declares_pod_list_rbac_and_worker_pprof_policy(self):
-        subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "DEST": "d", "RUN_TS": 1}
+        subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "RUN_TS": 1}
         subs.update(locust.job_subs({"file": "f", "duration": "1m", "users": 1}))
         text = orchestrator.render_template(RunnerSizingTest.TMPL, subs)
         self.assertNotIn("${", text)
@@ -525,7 +548,6 @@ class NighthawkEgressTest(unittest.TestCase):
             "IMAGE": "i",
             "TAG": "6949841e",
             "NAME": test["name"],
-            "DEST": "gs://b/p",
             "RUN_TS": 1,
             **nighthawk_egress.job_subs(test),
         }
@@ -559,7 +581,6 @@ class NighthawkEgressTest(unittest.TestCase):
             "IMAGE": "i",
             "TAG": "6949841e",
             "NAME": test["name"],
-            "DEST": "gs://b/p",
             "RUN_TS": 1,
             **nighthawk_egress.job_subs(test),
         }
@@ -740,6 +761,7 @@ class NighthawkEgressTest(unittest.TestCase):
                     repo="r",
                     substrate_dir=None,
                     dest="gs://b/p",
+                    out=None,
                     target_cluster_dir=tmp,
                     env_file=None,
                     manifests_dir=tmp,
@@ -769,7 +791,7 @@ class NighthawkEgressTest(unittest.TestCase):
                     mock.patch("orchestrator.sweep_all_workloads", return_value=[]),
                     mock.patch("orchestrator.deploy_substrate"),
                     mock.patch("orchestrator.teardown_substrate"),
-                    mock.patch("orchestrator.run_test", return_value=("complete", {})),
+                    mock.patch("orchestrator.run_test", return_value=("complete", _cm())),
                     mock.patch("workers.install") as install_workers,
                     mock.patch("workloads.glutton.install") as deploy_workloads,
                     mock.patch("workloads.glutton.uninstall"),
@@ -1074,7 +1096,7 @@ class TargetClusterCredentialsTest(unittest.TestCase):
         content = "KO_DOCKER_REPO=r/x\nKUBECONFIG=/input\nKUBECTL_CONTEXT=bench\n"
         env_file.write_text(content)
         args = argparse.Namespace(
-            substrate_dir=str(self.root), env_file=str(env_file), dest="dest", manifests_dir="m", context=None,
+            substrate_dir=str(self.root), env_file=str(env_file), dest="dest", out=None, manifests_dir="m", context=None,
         )
         tests = [{"name": c, "targetCluster": c, "type": "locust"} for c in ("dev", "prod")]
         target = {"KUBECONFIG": str(self.snapshot), "KUBECTL_CONTEXT": "bench"}
@@ -1094,7 +1116,7 @@ class TargetClusterCredentialsTest(unittest.TestCase):
             mock.patch("orchestrator.teardown_test_workloads", side_effect=check_target) as cleanup,
             mock.patch("orchestrator.deploy_substrate", side_effect=check_target) as install,
             mock.patch("orchestrator.teardown_substrate", side_effect=check_target) as uninstall,
-            mock.patch("orchestrator.run_test", return_value=("complete", {})),
+            mock.patch("orchestrator.run_test", return_value=("complete", _cm())),
         ):
             results = orchestrator.run_tests(tests, args, "tag", 0, self.snapshot, {})
         self.assertEqual([result[1] for result in results], ["complete", "complete"])
@@ -1112,7 +1134,7 @@ class TargetClusterCredentialsTest(unittest.TestCase):
             (self.root / f"{context}.sh").write_text(f"KO_DOCKER_REPO=r/x\nKUBECTL_CONTEXT={context}\n")
         args = argparse.Namespace(
             substrate_dir=str(self.root), env_file=None, target_cluster_dir=str(self.root),
-            dest="dest", manifests_dir="m", context=None,
+            dest="dest", out=None, manifests_dir="m", context=None,
         )
         tests = [
             {"name": c, "targetCluster": c, "type": "locust"}
@@ -1138,7 +1160,7 @@ class TargetClusterCredentialsTest(unittest.TestCase):
             mock.patch("orchestrator.teardown_test_workloads", side_effect=check_target) as cleanup,
             mock.patch("orchestrator.teardown_substrate"),
             mock.patch("orchestrator.deploy_substrate"),
-            mock.patch("orchestrator.run_test", return_value=("complete", {})),
+            mock.patch("orchestrator.run_test", return_value=("complete", _cm())),
         ):
             results = orchestrator.run_tests(tests, args, "tag", 0, self.snapshot, {})
         self.assertEqual([result[1] for result in results], ["complete", "config-error", "complete"])
@@ -1149,7 +1171,7 @@ class TargetClusterCredentialsTest(unittest.TestCase):
         env_file = self.root / orchestrator.ENV_FILE_NAME
         valid = "KO_DOCKER_REPO=r/x\nKUBECTL_CONTEXT=bench\n"
         args = argparse.Namespace(
-            substrate_dir=str(self.root), env_file=str(env_file), dest="dest", manifests_dir="m", context=None,
+            substrate_dir=str(self.root), env_file=str(env_file), dest="dest", out=None, manifests_dir="m", context=None,
         )
         tests = [{"name": c, "targetCluster": c, "type": "locust"} for c in ("first", "second")]
         target = {"KUBECONFIG": str(self.snapshot), "KUBECTL_CONTEXT": "bench"}
@@ -1163,7 +1185,7 @@ class TargetClusterCredentialsTest(unittest.TestCase):
 
                 def mutate_after_first(*_args, extra=extra):
                     env_file.write_text(valid + extra)
-                    return "complete", {}
+                    return "complete", _cm()
 
                 ttype = mock.Mock()
                 with (
@@ -1207,7 +1229,7 @@ class RunMetadataTest(unittest.TestCase):
                  self.assertRaisesRegex(ValueError, "BENCHMARK_METADATA"):
                 orchestrator.run_metadata()
 
-    def submitted_args(self, ttype, flags=("--x",), **fields):
+    def submitted_args(self, ttype, flags=("--x",), dest="dest", **fields):
         """The extra args run_test hands to render_template for a test type."""
 
         class Rendered(Exception):
@@ -1221,20 +1243,28 @@ class RunMetadataTest(unittest.TestCase):
                                return_value={"kata_version": "4.3.1"}), \
              mock.patch.object(orchestrator, "render_template", side_effect=Rendered) as render, \
              self.assertRaises(Rendered):
-            orchestrator.run_test(test, "img", "dest", "abcdef0123", 1700000000)
+            orchestrator.run_test(test, "img", dest, "abcdef0123", 1700000000)
         return render.call_args.args[2]
 
     def test_locust_job_gets_metadata(self):
         args = self.submitted_args("locust")
         self.assertEqual(args[:2], ["--x", "--metadata"])
         self.assertEqual(json.loads(args[2])["cluster_name"], "c")
+        self.assertEqual(args[-2:], ["--dest", "dest"])
 
     def test_locust_job_gets_dataplane_metadata(self):
         args = self.submitted_args("locust")
         self.assertEqual(json.loads(args[2])["kata_version"], "4.3.1")
 
     def test_other_types_do_not(self):
-        self.assertEqual(self.submitted_args("nighthawk-ingress"), ["--x"])
+        self.assertEqual(self.submitted_args("nighthawk-ingress"), ["--x", "--dest", "dest"])
+
+    def test_dest_flag_omitted_when_unset_or_empty(self):
+        for dest in (None, ""):
+            with self.subTest(dest=dest):
+                self.assertEqual(self.submitted_args("nighthawk-ingress", dest=dest), ["--x"])
+                locust_args = self.submitted_args("locust", dest=dest)
+                self.assertNotIn("--dest", locust_args)
 
     def test_test_metadata_is_merged_not_overridden(self):
         for own in (["--metadata", '{"cluster_name": "mine", "suite": "s"}'],
@@ -1273,11 +1303,12 @@ class RunMetadataTest(unittest.TestCase):
         for ttype in orchestrator.TYPES:
             with self.subTest(ttype=ttype):
                 tmpl = orchestrator.TYPES[ttype].job_tmpl(os.path.join(os.path.dirname(__file__), "manifests"))
-                subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "DEST": "d", "RUN_TS": 1700000000}
+                subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "RUN_TS": 1700000000}
                 text = orchestrator.render_template(tmpl, subs)
                 job = next(d for d in yaml.safe_load_all(text) if d and d.get("kind") == "Job")
                 args = job["spec"]["template"]["spec"]["containers"][0]["args"]
                 self.assertEqual(args[args.index("--run-ts") + 1], "1700000000")
+                self.assertNotIn("--dest", args)
 
     def test_test_names_must_be_unique(self):
         test = {"name": "n", "type": "locust", "targetCluster": "t", "file": "f", "duration": "1m", "users": 1}
@@ -1353,7 +1384,7 @@ class RunMetadataTest(unittest.TestCase):
 
     def test_metadata_survives_yaml(self):
         md = json.dumps({"cluster_name": "c: d", "q": "\"'"})
-        subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "DEST": "d", "RUN_TS": 1}
+        subs = {"JOB_NAME": "j", "IMAGE": "i", "TAG": "t", "NAME": "n", "RUN_TS": 1}
         subs.update(locust.job_subs({"file": "f", "duration": "1m", "users": 1}))
         text = orchestrator.render_template(RunnerSizingTest.TMPL, subs, ["--metadata", md])
         job = next(d for d in yaml.safe_load_all(text) if d and d.get("kind") == "Job")
@@ -1369,7 +1400,7 @@ class CheckWorkloadsTest(unittest.TestCase):
             with open(tests_path, "w") as f:
                 yaml.safe_dump({"tests": [entry]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
-                                      dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      dest="gs://b/p", out=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
                                       junit_output=None, context=None, alarm_bells=[])
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
@@ -1425,7 +1456,7 @@ class TeardownFailureTest(unittest.TestCase):
             with open(tests_path, "w") as f:
                 yaml.safe_dump({"tests": [entry("first"), entry("second")]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
-                                      dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      dest="gs://b/p", out=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
                                       junit_output=os.path.join(tmp, "junit.xml"), context=None, alarm_bells=[])
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
@@ -1442,7 +1473,7 @@ class TeardownFailureTest(unittest.TestCase):
                 mock.patch("orchestrator.sweep_all_workloads", side_effect=sweeps, return_value=[]),
                 mock.patch("orchestrator.deploy_substrate"),
                 mock.patch("orchestrator.teardown_substrate"),
-                mock.patch("orchestrator.run_test", return_value=("complete", {})) as run_test,
+                mock.patch("orchestrator.run_test", return_value=("complete", _cm())) as run_test,
                 mock.patch("orchestrator.write_junit_xml") as junit,
                 mock.patch.multiple(
                     nighthawk_ingress,
@@ -1530,7 +1561,7 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
             with open(tests_path, "w") as f:
                 yaml.safe_dump({"tests": [entry]}, f)
             args = argparse.Namespace(tests=tests_path, test_name=None, branch="b", repo="r", substrate_dir=None,
-                                      dest="gs://b/p", target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
+                                      dest="gs://b/p", out=None, target_cluster_dir=tmp, env_file=None, manifests_dir=tmp,
                                       junit_output=os.path.join(tmp, "junit.xml"), context=None, alarm_bells=[])
             with (
                 mock.patch("orchestrator.parse_args", return_value=args),
@@ -1548,7 +1579,7 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
                 mock.patch("orchestrator.deploy_substrate"),
                 mock.patch("orchestrator.teardown_test_workloads", order.teardown_test_workloads),
                 mock.patch("orchestrator.teardown_substrate", order.teardown_substrate),
-                mock.patch("orchestrator.run_test", return_value=(run_status, {})),
+                mock.patch("orchestrator.run_test", return_value=(run_status, _cm())),
                 mock.patch("orchestrator.write_junit_xml") as junit,
                 mock.patch.multiple(
                     ttype,
@@ -1601,8 +1632,8 @@ class AlertingIntegrationTest(unittest.TestCase):
         def fake_read_cm(name):
             events.append(f"read_cm:{name}")
             if name == "job-3":
-                return {"converged": True}
-            return {"locust_exit_code": 0, "stats_generated": True, "alerts": []}
+                return _cm({"converged": True})
+            return _cm({"locust_exit_code": 0, "stats_generated": True, "alerts": []})
 
         def fake_run_no_check(cmd):
             if cmd[:3] == ["kubectl", "delete", "job"]:
@@ -1625,7 +1656,7 @@ class AlertingIntegrationTest(unittest.TestCase):
             status, data = orchestrator.run_test(locust_test, "img", "dest", "abcdef0", 1700000000)
 
         self.assertEqual(status, "complete")
-        self.assertEqual(data, {"locust_exit_code": 0, "stats_generated": True, "alerts": []})
+        self.assertEqual(data, _cm({"locust_exit_code": 0, "stats_generated": True, "alerts": []}))
         self.assertEqual(events, ["wait_idle", "sweep_cm", "read_cm:job-1", "del_job:job-1", "del_cm:job-1"])
 
         # Cleanup runs in finally even when wait_for_job raises.
@@ -1655,7 +1686,7 @@ class AlertingIntegrationTest(unittest.TestCase):
              mock.patch.object(orchestrator, "run_no_check", side_effect=fake_run_no_check), \
              mock.patch.object(orchestrator, "read_status_configmap", side_effect=fake_read_cm):
             status, data = orchestrator.run_test(nh_test, "img", "dest", "abcdef0", 1700000000)
-        self.assertEqual((status, data), ("complete", {"converged": True}))
+        self.assertEqual((status, data), ("complete", _cm({"converged": True})))
         self.assertEqual(events, ["wait_idle", "sweep_cm", "read_cm:job-3", "del_job:job-3", "del_cm:job-3"])
 
     def _run_main(
@@ -1664,6 +1695,9 @@ class AlertingIntegrationTest(unittest.TestCase):
         context=None,
         entries=None,
         run_test_side_effect=None,
+        out_dir=None,
+        dest="gs://b/p",
+        write_run_output_side_effect=None,
     ):
         if entries is None:
             entries = [{
@@ -1686,7 +1720,8 @@ class AlertingIntegrationTest(unittest.TestCase):
                 branch="b",
                 repo="r",
                 substrate_dir=None,
-                dest="gs://b/p",
+                dest=dest,
+                out=out_dir,
                 target_cluster_dir=tmp,
                 env_file=None,
                 manifests_dir=tmp,
@@ -1700,10 +1735,11 @@ class AlertingIntegrationTest(unittest.TestCase):
                 order.append("dispatch")
                 return orig_dispatch(*a, **kw)
 
+            cm_val = _cm(status_data) if isinstance(status_data, dict) else status_data
             run_test_kwargs = (
                 {"side_effect": run_test_side_effect}
                 if run_test_side_effect is not None
-                else {"return_value": ("complete", status_data)}
+                else {"return_value": ("complete", cm_val)}
             )
             out = io.StringIO()
             with (
@@ -1714,7 +1750,7 @@ class AlertingIntegrationTest(unittest.TestCase):
                     wait_for_docker=mock.DEFAULT,
                     run=mock.DEFAULT,
                     run_no_check=mock.DEFAULT,
-                    build_tag=mock.DEFAULT,
+                    build_tag=mock.Mock(return_value="abc1234"),
                     check_env_files=mock.DEFAULT,
                     apply_env_file=mock.DEFAULT,
                     clear_env_file=mock.DEFAULT,
@@ -1735,6 +1771,10 @@ class AlertingIntegrationTest(unittest.TestCase):
                 contextlib.redirect_stdout(out),
                 self.assertRaises(SystemExit) as exit_,
             ):
+                if write_run_output_side_effect is not None:
+                    stack.enter_context(
+                        mock.patch("orchestrator.write_run_output", side_effect=write_run_output_side_effect)
+                    )
                 for tt in {orchestrator.test_type(e) for e in entries}:
                     tmod = orchestrator.TYPES[tt]
                     stack.enter_context(mock.patch.object(tmod, "check_workloads"))
@@ -1834,12 +1874,29 @@ class AlertingIntegrationTest(unittest.TestCase):
         def cp(rc, stdout="", stderr=""):
             return subprocess.CompletedProcess(args=[], returncode=rc, stdout=stdout, stderr=stderr)
 
+        raw_status = '{\n  "alerts":  [],\n  "stats_generated": true\n}\n'
         with mock.patch("orchestrator.subprocess.run", return_value=cp(0, json.dumps({
-            "data": {"status.json": json.dumps({"alerts": [], "stats_generated": True})}
+            "data": {"status.json": raw_status, "stats.jsonl": '{"metric": "m"}\n'}
         }))):
             self.assertEqual(
                 orchestrator.read_status_configmap("cm-ok"),
-                {"alerts": [], "stats_generated": True},
+                orchestrator.ConfigMapData(
+                    status={"alerts": [], "stats_generated": True},
+                    raw_status=raw_status,
+                    stats_jsonl='{"metric": "m"}\n',
+                ),
+            )
+
+        with mock.patch("orchestrator.subprocess.run", return_value=cp(0, json.dumps({
+            "data": {"status.json": raw_status}
+        }))):
+            self.assertEqual(
+                orchestrator.read_status_configmap("cm-no-stats"),
+                orchestrator.ConfigMapData(
+                    status={"alerts": [], "stats_generated": True},
+                    raw_status=raw_status,
+                    stats_jsonl=None,
+                ),
             )
 
         with contextlib.redirect_stdout(io.StringIO()):
@@ -1888,7 +1945,7 @@ class AlertingIntegrationTest(unittest.TestCase):
         }
         code, xml_text, _, summary = self._run_main(
             entries=entries,
-            run_test_side_effect=[("complete", fired), ("complete", {"alerts": []})],
+            run_test_side_effect=[("complete", _cm(fired)), ("complete", _cm({"alerts": []}))],
         )
         root = ET.fromstring(xml_text)
 
@@ -1991,6 +2048,70 @@ class AlertingIntegrationTest(unittest.TestCase):
             )
         )
 
+    def test_out_writes_byte_identical_status_and_stats_only(self):
+        raw_status = '{\n  "alerts":  [],\n  "custom_spacing": 1\n}\n'
+        stats = '{"metric": "trial_summary"}\n'
+        cm = _cm({"alerts": [], "custom_spacing": 1}, stats_jsonl=stats, raw_status=raw_status)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            with mock.patch("orchestrator.time.time", return_value=1791763199):
+                code, _, _, _ = self._run_main(cm, out_dir=str(out_dir), dest=None)
+            self.assertEqual(code, 0)
+            run_dir = out_dir / "runs/t1/run_date=2026-10-11/run_ts=1791763199/run_tag=abc1234"
+            self.assertEqual(sorted(p.name for p in run_dir.iterdir()), ["stats.jsonl", "status.json"])
+            self.assertEqual((run_dir / "status.json").read_bytes(), raw_status.encode("utf-8"))
+            self.assertEqual((run_dir / "stats.jsonl").read_text(encoding="utf-8"), stats)
+
+    def test_without_out_writes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "unused"
+            code, _, _, _ = self._run_main(_cm({"alerts": []}, stats_jsonl='{"m":1}\n'), out_dir=None, dest=None)
+            self.assertEqual(code, 0)
+            self.assertFalse(out_dir.exists())
+
+    def test_failed_out_write_fails_test_and_keeps_alerts(self):
+        cm = _cm({
+            "alerts": [{
+                "evaluation": "ev",
+                "condition": "c1",
+                "status": "fail",
+                "action": "exit_err",
+                "message": "alert fired",
+                "contexts": ["*"],
+                "config": {},
+            }],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            code, xml_text, order, summary = self._run_main(
+                cm,
+                out_dir=tmp,
+                dest=None,
+                write_run_output_side_effect=OSError("disk full"),
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("dispatch", order)
+        self.assertIn("t1: error", summary)
+        self.assertIn("writing output failed: disk full", summary)
+        self.assertIn("Alerts failed: ev/c1 (exit_err): alert fired", summary)
+        failure = ET.fromstring(xml_text).find("./testcase/failure")
+        self.assertIn("writing output failed: disk full", failure.attrib["message"])
+
+    def test_failed_run_without_configmap_writes_nothing_and_keeps_single_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "out"
+            code, xml_text, _, summary = self._run_main(
+                run_test_side_effect=[("failed", None)],
+                out_dir=str(out_dir),
+                dest=None,
+            )
+            self.assertEqual(code, 1)
+            self.assertEqual(list(out_dir.iterdir()), [])
+            self.assertIn("t1: failed", summary)
+            self.assertIn("Test finished with status: failed", summary)
+            self.assertNotIn("writing output failed", summary)
+            failure = ET.fromstring(xml_text).find("./testcase/failure")
+            self.assertEqual(failure.attrib["message"], "Test finished with status: failed")
+
 class NighthawkIngressWorkloadsTest(unittest.TestCase):
     ENTRY = {
         "name": "ingress_2cpu",
@@ -2044,6 +2165,66 @@ class DataplaneMetadataTest(unittest.TestCase):
 
     def test_gvisor_has_no_microvm_versions(self):
         self.assertEqual(orchestrator.dataplane_metadata({"sandboxClass": "gvisor"}), {})
+
+
+class RunPathAndOutDirTest(unittest.TestCase):
+    def test_run_relpath_uses_utc_date_and_run_uri_strips_trailing_slash(self):
+        # 2026-10-11T23:59:59Z is 2026-10-12 in UTC+9.
+        pre_midnight_utc = int(datetime(2026, 10, 11, 23, 59, 59, tzinfo=timezone.utc).timestamp())
+        with mock.patch.dict(os.environ, {"TZ": "Asia/Tokyo"}):
+            if hasattr(orchestrator.time, "tzset"):
+                orchestrator.time.tzset()
+            rel = orchestrator.run_relpath("t1", pre_midnight_utc, "tag1")
+        if hasattr(orchestrator.time, "tzset"):
+            orchestrator.time.tzset()
+        self.assertEqual(
+            rel,
+            f"runs/t1/run_date=2026-10-11/run_ts={pre_midnight_utc}/run_tag=tag1",
+        )
+        cases = [
+            ("none", None, None),
+            ("empty", "", None),
+            ("gcs", "gs://b/p", f"gs://b/p/{rel}"),
+            ("trailing slash", "gs://b/p/", f"gs://b/p/{rel}"),
+            ("local trailing slash", "/tmp/res///", f"/tmp/res/{rel}"),
+        ]
+        for label, dest, want in cases:
+            with self.subTest(label=label):
+                self.assertEqual(orchestrator.run_uri(dest, "t1", pre_midnight_utc, "tag1"), want)
+
+    def test_out_dir_created_at_startup_before_docker_and_fails_fast(self):
+        for label, is_readonly_dir in (("regular file", False), ("read-only dir", True)):
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                bad_out = Path(tmp) / "bad-out"
+                if is_readonly_dir:
+                    bad_out.mkdir()
+                else:
+                    bad_out.write_text("file")
+                tests_path = Path(tmp) / "tests.yaml"
+                tests_path.write_text(yaml.safe_dump({"tests": []}))
+                args = argparse.Namespace(
+                    tests=str(tests_path), test_name=[], branch="b", repo="r", substrate_dir=None,
+                    dest=None, out=str(bad_out), target_cluster_dir=tmp, env_file=None,
+                    manifests_dir=tmp, junit_output=None, context=None, alarm_bells=[],
+                )
+                with (
+                    mock.patch("orchestrator.parse_args", return_value=args),
+                    mock.patch("orchestrator.wait_for_docker") as wait_docker,
+                    mock.patch("orchestrator.run_metadata", return_value={}),
+                    contextlib.ExitStack() as stack,
+                    self.assertRaises(SystemExit) as exit_,
+                ):
+                    if is_readonly_dir:
+                        stack.enter_context(
+                            mock.patch.object(
+                                orchestrator.tempfile,
+                                "TemporaryFile",
+                                side_effect=PermissionError("read-only"),
+                            )
+                        )
+                    orchestrator.main()
+                self.assertIn("--out", str(exit_.exception.code))
+                wait_docker.assert_not_called()
 
 
 if __name__ == "__main__":

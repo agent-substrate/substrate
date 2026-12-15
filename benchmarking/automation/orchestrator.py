@@ -32,13 +32,16 @@ contract). The flow, with the type hooks marked:
         [hook: workloads].
      c. Sweep leftover runner ConfigMaps, render the type's Job template
         [hooks: job_tmpl, job_subs], submit it, wait, tail logs, read
-        status.json from the Job's ConfigMap, and delete the Job and ConfigMap.
+        status.json and optional stats.jsonl from the Job's ConfigMap, and
+        delete the Job and ConfigMap.
      d. Uninstall the test's workloads [hook: uninstall_workloads], then
         tear substrate + workloads down again [hook:
-        teardown_workloads] so tests don't pollute each other, dispatch
-        matching alerts from status.json, and drop the copied env file so the
-        next test can't inherit this one's cluster.
-  4. Exit non-zero if any test didn't complete.
+        teardown_workloads] so tests don't pollute each other, save
+        status.json and stats.jsonl under --out when set, dispatch matching
+        alerts from status.json, and drop the copied env file so the next
+        test can't inherit this one's cluster.
+  4. Print each test's post-run summary (and optional JUnit XML), and exit
+     non-zero if any test didn't complete.
 """
 
 import argparse
@@ -54,6 +57,8 @@ import time
 import uuid
 import xml.etree.ElementTree as ET
 from collections.abc import Iterable
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -105,8 +110,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument(
         "--dest",
-        required=True,
-        help="Root destination for results (passed through to runner.py --dest)",
+        default=None,
+        help="Root destination for results (passed through to runner.py --dest); omit to skip uploads",
+    )
+    p.add_argument(
+        "--out",
+        default=None,
+        help="Directory to write each test's status.json and stats.jsonl",
     )
     p.add_argument(
         "--tests",
@@ -180,6 +190,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "env_file",
         "manifests_dir",
         "junit_output",
+        "out",
     ):
         if getattr(args, name):
             setattr(args, name, os.path.abspath(getattr(args, name)))
@@ -814,8 +825,42 @@ def teardown_test_workloads(test_types: Iterable[str]) -> list[str]:
     return failures
 
 
-def read_status_configmap(name: str) -> dict[str, Any] | None:
-    """Read status.json from ConfigMap name in NAMESPACE, or None if absent or not a JSON object; raises json.JSONDecodeError on invalid JSON."""
+@dataclass(frozen=True)
+class ConfigMapData:
+    """Contents read from a runner's status ConfigMap."""
+
+    status: dict[str, Any]
+    raw_status: str
+    stats_jsonl: str | None = None
+
+
+def run_relpath(name: str, run_ts: int, tag: str) -> str:
+    """Return the Hive-partitioned relative path for a test run.
+
+    Keep this layout in sync with all three runners and
+    benchmarking/evaluate/rundir.py's RUN_PATH.
+    """
+    run_date = datetime.fromtimestamp(run_ts, timezone.utc).strftime("%Y-%m-%d")
+    return f"runs/{name}/run_date={run_date}/run_ts={run_ts}/run_tag={tag}"
+
+
+def run_uri(dest: str | None, name: str, run_ts: int, tag: str) -> str | None:
+    """Return the run's URI under dest, or None when dest is unset or empty."""
+    if not dest:
+        return None
+    return f"{dest.rstrip('/')}/{run_relpath(name, run_ts, tag)}"
+
+
+def write_run_output(run_dir: Path, cm_data: ConfigMapData) -> None:
+    """Write status.json and stats.jsonl (when present) into run_dir."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    (run_dir / "status.json").write_bytes(cm_data.raw_status.encode("utf-8"))
+    if cm_data.stats_jsonl is not None:
+        (run_dir / "stats.jsonl").write_bytes(cm_data.stats_jsonl.encode("utf-8"))
+
+
+def read_status_configmap(name: str) -> ConfigMapData | None:
+    """Read status.json and optional stats.jsonl from ConfigMap name in NAMESPACE, or None if absent or invalid shape; raises json.JSONDecodeError on invalid JSON."""
     r = subprocess.run(
         ["kubectl", "get", "configmap", name, "-n", NAMESPACE, "-o", "json"],
         capture_output=True,
@@ -829,7 +874,8 @@ def read_status_configmap(name: str) -> dict[str, Any] | None:
         )
         return None
     cm = json.loads(r.stdout)
-    raw = cm.get("data", {}).get("status.json")
+    data = cm.get("data") or {}
+    raw = data.get("status.json")
     if raw is None:
         print(f"Warning: ConfigMap {name} missing status.json key", flush=True)
         return None
@@ -837,17 +883,17 @@ def read_status_configmap(name: str) -> dict[str, Any] | None:
     if not isinstance(parsed, dict):
         print(f"Warning: ConfigMap {name} status.json is not a JSON object", flush=True)
         return None
-    return parsed
+    return ConfigMapData(status=parsed, raw_status=raw, stats_jsonl=data.get("stats.jsonl"))
 
 
 def run_test(
     test: dict[str, Any],
     image: str,
-    dest: str,
+    dest: str | None,
     commit: str,
     run_ts: int,
     manifests_dir: str = MANIFESTS_DIR,
-) -> tuple[str, dict[str, Any] | None]:
+) -> tuple[str, ConfigMapData | None]:
     name = test["name"]
     job = job_name(name, commit)
     subs = {
@@ -855,7 +901,6 @@ def run_test(
         "IMAGE": image,
         "TAG": commit,
         "NAME": name,
-        "DEST": dest,
         "RUN_TS": run_ts,
     }
     mod = TYPES[test_type(test)]
@@ -871,6 +916,8 @@ def run_test(
         # The whole entry, so runner features (such as observers or evaluations)
         # read what they need without adding a new flag per field.
         flags += ["--test-entry", json.dumps(test)]
+    if dest:
+        flags += ["--dest", dest]
     manifest = render_template(tmpl, subs, flags)
     wait_for_no_active_runners()
     run_no_check(
@@ -890,7 +937,7 @@ def run_test(
         ["kubectl", "apply", "-f", "-"], input=manifest, text=True, check=True
     )
     timeout = parse_duration_seconds(test["duration"]) + 1800
-    status_data = None
+    cm_data = None
     try:
         result = wait_for_job(job, timeout)
         print(f"Job {job} result: {result}", flush=True)
@@ -898,7 +945,7 @@ def run_test(
             ["kubectl", "logs", f"job/{job}", "-n", NAMESPACE, "--tail=500"]
         )
         try:
-            status_data = read_status_configmap(job)
+            cm_data = read_status_configmap(job)
         except Exception as e:
             print(
                 f"Warning: failed to parse results ConfigMap {job}: {e}",
@@ -911,7 +958,7 @@ def run_test(
         run_no_check(
             ["kubectl", "delete", "configmap", job, "-n", NAMESPACE, "--ignore-not-found"]
         )
-    return result, status_data
+    return result, cm_data
 
 
 def write_junit_xml(
@@ -970,6 +1017,13 @@ def main() -> None:
         check_env_files(tests, args, substrate_dir)
     except (ValueError, ImportError) as e:
         sys.exit(str(e))
+    if args.out:
+        try:
+            Path(args.out).mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryFile(dir=args.out):
+                pass
+        except OSError as e:
+            sys.exit(f"--out {args.out}: {e}")
 
     # Keep a private kubeconfig for both credential discovery and existing targets.
     kubeconfig_dir = tempfile.TemporaryDirectory(prefix="orchestrator-")
@@ -1098,14 +1152,14 @@ def run_tests(
 
             status = "error"
             failure_msg = None
-            status_data = None
+            cm_data: ConfigMapData | None = None
             start_time = time.time()
             try:
                 deploy_substrate([*substrate_args(test), *cluster_args])
                 TYPES[ttype].pre_test(test)
                 TYPES[ttype].workloads(test)
                 try:
-                    status, status_data = run_test(
+                    status, cm_data = run_test(
                         test,
                         images[ttype],
                         args.dest,
@@ -1115,7 +1169,7 @@ def run_tests(
                     )
                     if status != "complete":
                         failure_msg = f"Test finished with status: {status}"
-                    elif status_data is None:
+                    elif cm_data is None:
                         status = "missing-status"
                         failure_msg = "Runner completed without writing results ConfigMap"
                 except Exception as e:
@@ -1134,15 +1188,29 @@ def run_tests(
                     sweep_all_workloads()
                 teardown_failures = teardown_test_workloads([ttype])
                 teardown_substrate(cluster_args)
+
+            out_failure = None
+            if args.out and cm_data is not None:
+                try:
+                    write_run_output(
+                        Path(args.out) / run_relpath(test["name"], run_ts, tag),
+                        cm_data,
+                    )
+                except OSError as e:
+                    print(f"Failed to write output for {test['name']}: {e}", flush=True)
+                    out_failure = f"writing output failed: {e}"
+
             # A failed uninstall or teardown can leave state behind, such as
-            # templates and their snapshots, so the test is reported as
-            # failed, with those failures added to any failure it already had.
-            failures = [m for m in [uninstall_failure, *teardown_failures] if m]
+            # templates and their snapshots. A failed --out write leaves local
+            # results missing, so any of these failures marks the test failed
+            # alongside any earlier error.
+            failures = [m for m in [uninstall_failure, *teardown_failures, out_failure] if m]
             if failures:
                 status = "error" if status == "complete" else status
                 failure_msg = "; ".join(m for m in [failure_msg, *failures] if m)
 
-            if status_data is not None:
+            if cm_data is not None:
+                status_data = cm_data.status
                 eval_error = status_data.get("evaluation_error")
                 if eval_error:
                     print(

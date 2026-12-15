@@ -139,7 +139,7 @@ class PreTestTest(unittest.TestCase):
 class JobTest(unittest.TestCase):
     def render(self, test):
         subs = {
-            "JOB_NAME": "j", "NAME": "t", "TAG": "c", "IMAGE": "i", "DEST": "d", "RUN_TS": 1,
+            "JOB_NAME": "j", "NAME": "t", "TAG": "c", "IMAGE": "i", "RUN_TS": 1,
             **locust.job_subs(test),
         }
         tmpl = locust.job_tmpl(os.path.join(os.path.dirname(__file__), "manifests"))
