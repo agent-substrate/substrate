@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -34,7 +35,20 @@ import (
 )
 
 const (
-	templateListPageSize = 100
+	// templateListPageSize matches the store default so a full resync pass
+	// minimizes round-trips to Postgres.
+	templateListPageSize = store.DefaultPageSize
+
+	// templateReconcilerLeaderLeaseKey elects a single ate-api-server replica
+	// to run the ActorTemplateReconciler resync loop and workers.
+	templateReconcilerLeaderLeaseKey = "lease:actortemplate-reconciler:leader"
+
+	// defaultLeaderRetryInterval bounds how often standby replicas retry
+	// acquiring the leader lease (capped by resyncInterval).
+	defaultLeaderRetryInterval = 10 * time.Second
+
+	// leaderRetryJitter spreads standby election retries across replicas.
+	leaderRetryJitter = 0.2
 
 	// DefaultTemplateReconcilerWorkers is the default number of goroutines
 	// draining the template work queue.
@@ -89,7 +103,6 @@ type goldenActorControl interface {
 type ActorTemplateReconciler struct {
 	persistence    templateReconcilerStore
 	control        goldenActorControl
-	queue          workqueue.TypedRateLimitingInterface[resources.ActorTemplateRef]
 	resyncInterval time.Duration
 	workers        int
 }
@@ -108,31 +121,74 @@ func NewActorTemplateReconciler(persistence templateReconcilerStore, control gol
 		control:        control,
 		resyncInterval: resyncInterval,
 		workers:        workers,
-		// Create rate-limiting queue with exponential backoff
-		queue: workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[resources.ActorTemplateRef]()),
 	}, nil
 }
 
-// Start launches the queue workers and the resync producer; there is no event
-// source for stored templates, so the periodic list is the event source.
+// Start launches the leader-election loop; only the single replica holding the
+// long-lived leader lease runs the resync producer and queue workers. There is
+// no event source for stored templates, so the leader's periodic list is the
+// event source.
 func (r *ActorTemplateReconciler) Start(ctx context.Context) {
 	slog.InfoContext(ctx, "Starting ActorTemplateReconciler", slog.Int("workers", r.workers), slog.Duration("resyncInterval", r.resyncInterval))
+	retryInterval := min(defaultLeaderRetryInterval, r.resyncInterval)
 	go func() {
-		defer r.queue.ShutDown()
-		for range r.workers {
-			go wait.UntilWithContext(ctx, r.runWorker, time.Second)
-		}
-		wait.UntilWithContext(ctx, r.resync, r.resyncInterval)
+		wait.JitterUntilWithContext(ctx, r.tryLead, retryInterval, leaderRetryJitter, true)
 	}()
 }
 
-// resync lists ActorTemplate and adds them to the work queue.
-func (r *ActorTemplateReconciler) resync(ctx context.Context) {
+// tryLead attempts to acquire the long-lived leader lease and, if elected,
+// runs the reconciler until leadership is lost or ctx is canceled.
+func (r *ActorTemplateReconciler) tryLead(ctx context.Context) {
+	lease, err := r.persistence.AcquireLease(ctx, templateReconcilerLeaderLeaseKey)
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, store.ErrLeaseConflict) {
+			return
+		}
+		slog.ErrorContext(ctx, "Failed to acquire actor template reconciler leader lease", slog.Any("err", err))
+		return
+	}
+	defer lease.Close()
+
+	slog.InfoContext(ctx, "Acquired actor template reconciler leader lease")
+	r.runAsLeader(lease.Context())
+	if ctx.Err() == nil {
+		slog.WarnContext(ctx, "Lost actor template reconciler leader lease; returning to standby")
+	}
+}
+
+// runAsLeader runs a fresh work queue, worker pool, and periodic resync loop
+// for the duration of a single leadership term.
+func (r *ActorTemplateReconciler) runAsLeader(ctx context.Context) {
+	q := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[resources.ActorTemplateRef]())
+
+	var wg sync.WaitGroup
+	for range r.workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r.runWorker(ctx, q)
+		}()
+	}
+
+	wait.UntilWithContext(ctx, func(c context.Context) {
+		r.resync(c, q)
+	}, r.resyncInterval)
+	q.ShutDown()
+	wg.Wait()
+}
+
+// resync lists ActorTemplates and adds actionable ones to q.
+func (r *ActorTemplateReconciler) resync(ctx context.Context, q workqueue.TypedRateLimitingInterface[resources.ActorTemplateRef]) {
 	pageToken := ""
 	for {
-		// TODO: need sharding
+		if ctx.Err() != nil {
+			return
+		}
 		page, err := r.persistence.ListActorTemplates(ctx, "", store.ListOptions{PageSize: templateListPageSize, PageToken: pageToken})
 		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
 			slog.ErrorContext(ctx, "Failed to list actor templates", slog.Any("err", err))
 			return
 		}
@@ -144,7 +200,7 @@ func (r *ActorTemplateReconciler) resync(ctx context.Context) {
 			if goldenSnapshotDone(tmpl.GetStatus().GetGoldenSnapshotStatus()) {
 				slog.DebugContext(ctx, "Skipping actor template with terminal golden snapshot status", slog.String("ActorTemplate", ref.String()))
 			} else {
-				r.queue.Add(ref)
+				q.Add(ref)
 				slog.InfoContext(ctx, "Added actor template to work queue", slog.String("ActorTemplate", ref.String()))
 			}
 		}
@@ -155,29 +211,32 @@ func (r *ActorTemplateReconciler) resync(ctx context.Context) {
 	}
 }
 
-func (r *ActorTemplateReconciler) runWorker(ctx context.Context) {
-	for r.processNextWorkItem(ctx) {
+func (r *ActorTemplateReconciler) runWorker(ctx context.Context, q workqueue.TypedRateLimitingInterface[resources.ActorTemplateRef]) {
+	for r.processNextWorkItem(ctx, q) {
 	}
 }
 
-func (r *ActorTemplateReconciler) processNextWorkItem(ctx context.Context) bool {
-	ref, quit := r.queue.Get()
+func (r *ActorTemplateReconciler) processNextWorkItem(ctx context.Context, q workqueue.TypedRateLimitingInterface[resources.ActorTemplateRef]) bool {
+	ref, quit := q.Get()
 	if quit {
 		return false
 	}
-	defer r.queue.Done(ref)
+	defer q.Done(ref)
 
 	requeueAfter, err := r.reconcileOne(ctx, ref)
 	if err != nil {
+		if ctx.Err() != nil {
+			return false
+		}
 		slog.ErrorContext(ctx, "Failed to reconcile actor template, requeueing",
 			slog.Any("template", ref),
 			slog.Any("err", err))
-		r.queue.AddRateLimited(ref)
+		q.AddRateLimited(ref)
 		return true
 	}
-	r.queue.Forget(ref)
+	q.Forget(ref)
 	if requeueAfter > 0 {
-		r.queue.AddAfter(ref, requeueAfter)
+		q.AddAfter(ref, requeueAfter)
 	}
 	return true
 }
