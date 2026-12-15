@@ -59,7 +59,7 @@ const (
 	//     virtiofsd v1.13.3 (bundled through Kata 4.0.0), leaving actors stuck
 	//     in STATUS_RESUMING.
 	defaultKataVersion            = "4.4.0"
-	defaultCloudHypervisorVersion = "v53.1"
+	defaultCloudHypervisorVersion = "v55.0"
 	defaultMicroVMReleaseBaseURL  = "https://github.com"
 
 	assetStampFile               = ".asset-versions"

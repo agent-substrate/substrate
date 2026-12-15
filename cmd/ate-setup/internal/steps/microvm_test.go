@@ -134,7 +134,7 @@ func TestVerifyMicroVMAssetDigests(t *testing.T) {
 
 func TestMicroVMAssetsNeedAssemble(t *testing.T) {
 	stamp := microvmAssetStamp("amd64", defaultKataVersion, defaultCloudHypervisorVersion)
-	const wantStamp = "arch=amd64\nkata=4.4.0\ncloud-hypervisor=v53.1\n"
+	const wantStamp = "arch=amd64\nkata=4.4.0\ncloud-hypervisor=v55.0\n"
 	if stamp != wantStamp {
 		t.Fatalf("microvmAssetStamp() =\n%q\nwant\n%q", stamp, wantStamp)
 	}
@@ -313,7 +313,7 @@ func serveFakeReleases(t *testing.T, substrateArchive, staticArchive []byte, chB
 			_, _ = w.Write(substrateArchive)
 		case "/kata-containers/kata-containers/releases/download/4.4.0/kata-static-4.4.0-amd64.tar.zst":
 			_, _ = w.Write(staticArchive)
-		case "/cloud-hypervisor/cloud-hypervisor/releases/download/v53.1/cloud-hypervisor-static":
+		case "/cloud-hypervisor/cloud-hypervisor/releases/download/v55.0/cloud-hypervisor-static":
 			if failCH {
 				w.Header().Set("Content-Length", "100")
 				_, _ = w.Write([]byte("partial"))
@@ -346,7 +346,7 @@ func TestAssembleMicroVMAssets(t *testing.T) {
 	baseURL := serveFakeReleases(t, validKataSubstrateArchive(t), validKataStaticArchive(t, virtiofsdBody), chBody, false)
 
 	outDir := t.TempDir()
-	if err := assembleMicroVMAssets(t.Context(), baseURL, outDir, "amd64", "4.4.0", "v53.1", digests); err != nil {
+	if err := assembleMicroVMAssets(t.Context(), baseURL, outDir, "amd64", "4.4.0", "v55.0", digests); err != nil {
 		t.Fatalf("assembleMicroVMAssets() = %v", err)
 	}
 
@@ -379,7 +379,7 @@ func TestAssembleMicroVMAssets(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading %s: %v", assetStampFile, err)
 	}
-	if want := microvmAssetStamp("amd64", "4.4.0", "v53.1"); string(stamp) != want {
+	if want := microvmAssetStamp("amd64", "4.4.0", "v55.0"); string(stamp) != want {
 		t.Errorf("stamp = %q, want %q", stamp, want)
 	}
 }
@@ -395,7 +395,7 @@ func TestAssembleMicroVMAssetsClearsStampOnFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := assembleMicroVMAssets(t.Context(), baseURL, outDir, "amd64", "4.4.0", "v53.1", testAssetDigests()); err == nil {
+	if err := assembleMicroVMAssets(t.Context(), baseURL, outDir, "amd64", "4.4.0", "v55.0", testAssetDigests()); err == nil {
 		t.Fatal("assembleMicroVMAssets() succeeded when cloud-hypervisor download aborted mid-stream")
 	}
 	if _, err := os.Stat(stampPath); !errors.Is(err, os.ErrNotExist) {
@@ -412,7 +412,7 @@ func TestAssembleMicroVMAssetsRejectsDigestMismatchBeforeStamping(t *testing.T) 
 	baseURL := serveFakeReleases(t, validKataSubstrateArchive(t), validKataStaticArchive(t, "bad-virtiofsd-bytes"), "ch", false)
 
 	outDir := t.TempDir()
-	err := assembleMicroVMAssets(t.Context(), baseURL, outDir, "amd64", "4.4.0", "v53.1", testAssetDigests())
+	err := assembleMicroVMAssets(t.Context(), baseURL, outDir, "amd64", "4.4.0", "v55.0", testAssetDigests())
 	if err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
 		t.Fatalf("assembleMicroVMAssets() = %v, want sha256 mismatch error", err)
 	}
