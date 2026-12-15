@@ -86,7 +86,6 @@ func TestMain(m *testing.M) {
 		fmt.Fprintf(os.Stderr, "manager creation failed: %v\n", err)
 		os.Exit(1)
 	}
-	cachedClient = mgr.GetClient()
 
 	if err := (&WorkerPoolReconciler{
 		Client:    mgr.GetClient(),
