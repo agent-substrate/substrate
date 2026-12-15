@@ -27,15 +27,11 @@ asset set is four files per architecture (`amd64` and `arm64`):
 - `rootfs.img` — the guest rootfs image (from `kata-static-substrate`)
 
 `go run ./cmd/ate-setup deploy ate-system` (and `deploy sandboxconfig`)
-assembles the guest assets into `bin/microvm-assets/<arch>/` (the host
-architecture on kind, and both `amd64` and `arm64` on non-kind), verifies
-their SHA-256 digests against `manifests/ate-install/sandboxconfig-microvm.yaml.tmpl`,
-stages them into the cluster's object store under `microvm-assets/<arch>/<sha256>`
-(the shared `rustfs` bucket on kind, and `<BUCKET_NAME>-assets` on GKE, the only
-bucket substrate-gke's `setup-gcp` lets nodes read), and applies the cluster-wide `microvm`
-`SandboxConfig`. Assets must not be stored under a snapshot location (an
-ActorTemplate's `snapshotConfig.location` followed by `/atespaces/`), as the
-node's object-store plugin refuses to serve anything there as an asset.
+applies the static cluster-wide `microvm` `SandboxConfig` from
+`manifests/ate-install/sandboxconfig-microvm.yaml`, pointing at upstream
+GitHub Releases over HTTPS with pinned SHA-256 digests and `archivePath`
+entries for the Kata tarballs. `atelet` downloads, extracts, verifies, and
+caches the assets directly on each node with no install-time upload step.
 
 ## Option A: Linux host with KVM
 
@@ -79,11 +75,10 @@ go run ./cmd/ate-setup --kind deploy ate-system --credential-provider='{"name":"
 go run ./cmd/ate-setup --kind deploy demo counter-microvm
 ```
 
-`deploy ate-system` assembles the guest runtime assets for the host
-architecture if not already present under `bin/microvm-assets/<arch>/`, stages
-them into the in-cluster rustfs bucket, and applies the cluster-wide `microvm`
-`SandboxConfig`. `deploy demo counter-microvm` then deploys the demo worker
-pool + template.
+`deploy ate-system` applies the static cluster-wide `microvm` `SandboxConfig`
+pointing at upstream GitHub Releases, and `atelet` fetches and verifies the
+guest runtime assets on each node on first use. `deploy demo counter-microvm`
+then deploys the demo worker pool and template.
 
 ### 4. Verify
 
@@ -183,9 +178,8 @@ go run ./cmd/ate-setup --kind deploy ate-system --credential-provider='{"name":"
 go run ./cmd/ate-setup --kind deploy demo counter-microvm
 ```
 
-The first run of `deploy ate-system` downloads the guest runtime
-releases and extracts them into `bin/microvm-assets/<arch>/`; later
-runs reuse that directory when the version stamp and SHA-256 digests match.
+On first use, `atelet` downloads and verifies the guest runtime assets into its
+node-local cache; later actors reuse the cached files.
 
 Verify as in Option A, step 4.
 

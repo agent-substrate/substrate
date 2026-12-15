@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"sync"
 
@@ -230,13 +231,14 @@ func (x *runtimeIndex) registerRuntimes(config string, hashed []hashedVersion) e
 	return nil
 }
 
-// addRuntime records v under its hash, unless the hash is already known,
-// persisting the index first when it has a path. The hash covers every
-// asset's name and digest, so two versions with one hash differ at most in
-// where identical bytes are fetched from; keeping the first keeps the version
-// the file was built from. Called with mu held.
+// addRuntime records v under its hash, or replaces the stored entry when the
+// asset record changed (such as a new url or archivePath for the same
+// digests), persisting the index first when it has a path. Keeping the first
+// registration when the record is unchanged avoids rewriting the index while
+// letting mirror updates and URL rollbacks take effect without clearing the
+// index file. Called with mu held.
 func (x *runtimeIndex) addRuntime(config string, v hashedVersion) error {
-	if _, ok := x.runtimes[v.hash]; ok {
+	if cur, ok := x.runtimes[v.hash]; ok && sandboxAssetsRecordEqual(cur.rec, v.rec) {
 		return nil
 	}
 	rt := &indexedRuntime{rec: v.rec, config: config, version: v.name}
@@ -247,6 +249,16 @@ func (x *runtimeIndex) addRuntime(config string, v hashedVersion) error {
 	}
 	x.runtimes[v.hash] = rt
 	return nil
+}
+
+func sandboxAssetsRecordEqual(a, b *sandboxAssetsRecord) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return a.SandboxClass == b.SandboxClass && maps.Equal(a.Assets, b.Assets)
 }
 
 // forget drops what the worker pod advertised. The runtimes themselves stay
