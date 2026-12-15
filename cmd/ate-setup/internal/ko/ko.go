@@ -26,9 +26,7 @@ package ko
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -96,94 +94,28 @@ func findBinary(root string) (string, error) {
 	return binary, nil
 }
 
-// resolveBackoff paces retries of ko resolve on transient failures: 3
-// attempts, 2s then 4s apart.
-var resolveBackoff = wait.Backoff{Steps: 3, Duration: 2 * time.Second, Factor: 2}
-
-// transientResolveSignatures identify stderr messages from transient registry
-// or transport errors during ko resolve.
-var transientResolveSignatures = []string{
-	"stream error:",
-	"connection reset by peer",
-	"TLS handshake timeout",
-	"500 Internal Server Error",
-	"502 Bad Gateway",
-	"503 Service Unavailable",
-	"504 Gateway Timeout",
-	"429 Too Many Requests",
-	"TOOMANYREQUESTS",
-}
-
-// isRetryableResolveError reports whether err and stderr indicate a transient
-// ko runtime crash or registry transport error while ctx is still active.
-func isRetryableResolveError(ctx context.Context, err error, stderr []byte) bool {
-	if ctx.Err() != nil {
-		return false
-	}
-	// ko v0.19.1 appends to a shared remote.Option slice concurrently across
-	// base images and panics with exit code 2:
-	// https://github.com/ko-build/ko/blob/v0.19.1/pkg/commands/config.go#L78
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 2 &&
-		(bytes.Contains(stderr, []byte("panic:")) || bytes.Contains(stderr, []byte("fatal error:"))) {
-		return true
-	}
-	text := string(stderr)
-	for _, sig := range transientResolveSignatures {
-		if strings.Contains(text, sig) {
-			return true
-		}
-	}
-	return false
-}
-
 // Resolve builds and publishes the images referenced by the manifest read from
 // path (or from stdinManifest when path is "-") and returns the manifest with
 // image references replaced by digests.
 func (r *Runner) Resolve(ctx context.Context, path string, stdinManifest []byte) ([]byte, error) {
 	defer log.Elapsed(time.Now(), "ko resolve -f "+path)
-	var out []byte
-	var lastStderr []byte
-	attempt := 0
-	retryable := func(err error) bool {
-		if !isRetryableResolveError(ctx, err, lastStderr) {
-			return false
-		}
-		if attempt < resolveBackoff.Steps {
-			log.Warnf("ko resolve -f %s failed with a retryable error; retrying: %v", path, err)
-		}
-		return true
+	cmd := exec.CommandContext(ctx, r.binary, r.args("resolve", "-f", path)...)
+	cmd.Dir = r.Root
+	cmd.Env = append(os.Environ(), r.Env...)
+	if path == "-" {
+		cmd.Stdin = bytes.NewReader(stdinManifest)
 	}
-	err := retry.OnError(resolveBackoff, retryable, func() error {
-		attempt++
-		cmd := exec.CommandContext(ctx, r.binary, r.args("resolve", "-f", path)...)
-		cmd.Dir = r.Root
-		cmd.Env = append(os.Environ(), r.Env...)
-		if path == "-" {
-			cmd.Stdin = bytes.NewReader(stdinManifest)
-		}
 
-		var stdout, stderrBuf bytes.Buffer
-		cmd.Stdout = &stdout
-		// ko writes build progress to stderr; pass it through so a slow first
-		// build does not look like a hang while capturing it for retry checks.
-		if r.Stderr != nil {
-			cmd.Stderr = io.MultiWriter(r.Stderr, &stderrBuf)
-		} else {
-			cmd.Stderr = &stderrBuf
-		}
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	// ko writes build progress to stderr; pass it through so a slow first
+	// build does not look like a hang.
+	cmd.Stderr = r.Stderr
 
-		if err := cmd.Run(); err != nil {
-			lastStderr = stderrBuf.Bytes()
-			return fmt.Errorf("while running ko resolve -f %s: %w", path, err)
-		}
-		out = stdout.Bytes()
-		return nil
-	})
-	if err != nil {
-		return nil, err
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("while running ko resolve -f %s: %w", path, err)
 	}
-	return out, nil
+	return stdout.Bytes(), nil
 }
 
 // Build builds and publishes one Go binary's image and returns its pushed
