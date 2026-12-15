@@ -163,16 +163,18 @@
 
 /* The negative margin and matching padding leave room for a highlighted
    .attr-row to reach past the text on both sides without being clipped. */
-.apiref .section-main { min-width: 0; align-self: start; overflow-x: auto; margin: 0 -0.75rem; padding: 0 0.75rem; }
+.apiref .section-main { min-width: 0; align-self: start; overflow-x: auto; margin: 0 -0.75rem; padding: 0 0.75rem; container-type: inline-size; }
 
 .apiref .rail-sticky { position: sticky; top: 1.5rem; }
 .apiref .rail-sticky > * + * { margin-top: 1.25rem; }
 
-.apiref .resource-title { margin: 0 0 0.6rem; font-size: 1.9rem; font-weight: 700; letter-spacing: -0.01em; }
+.apiref .resource-title { margin: 0 0 0.6rem; font-size: 1.9rem; font-weight: 700; letter-spacing: -0.01em; overflow-wrap: anywhere; }
 .apiref .resource-labels { display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0 0 0.8rem; }
 .apiref .subresource-list { list-style: none; margin: 0.25rem 0 0; padding: 0; }
 .apiref .subresource-list li { padding: 0.15rem 0; }
-.apiref .methods-table td.mono { white-space: nowrap; word-break: normal; }
+.apiref .methods-table td.mono { word-break: normal; }
+.apiref .methods-table th:nth-child(2) { width: 35%; }
+.apiref .methods-table td.mono .tag { display: block; width: fit-content; margin-top: 0.2rem; }
 .apiref .type-card td.mono { word-break: normal; }
 .apiref .section-title { margin: 0 0 1rem; font-size: 1.3rem; font-weight: 700; letter-spacing: -0.01em; }
 .apiref .method-section { border-top: 2px solid var(--apiref-border); }
@@ -248,8 +250,8 @@
   gap: 0.55rem;
 }
 
-.apiref .attr-name { font-family: var(--apiref-mono); font-weight: 700; font-size: 0.95em; }
-.apiref .attr-type { font-family: var(--apiref-mono); font-size: 0.85em; color: var(--apiref-fg-muted); }
+.apiref .attr-name { font-family: var(--apiref-mono); font-weight: 700; font-size: 0.95em; overflow-wrap: anywhere; }
+.apiref .attr-type { font-family: var(--apiref-mono); font-size: 0.85em; color: var(--apiref-fg-muted); overflow-wrap: anywhere; }
 .apiref .attr-type a { color: var(--apiref-fg-muted); }
 .apiref .attr-type a:hover { color: var(--apiref-accent); }
 
@@ -473,4 +475,11 @@
 @media (max-width: 1100px) {
   .apiref .page-section { grid-template-columns: minmax(0, 1fr); }
   .apiref .rail-sticky { position: static; }
+}
+
+/* Each method section below the table shows its request and response. */
+@container (max-width: 720px) {
+  .apiref .methods-table th:nth-child(n+3),
+  .apiref .methods-table td:nth-child(n+3) { display: none; }
+  .apiref .methods-table th:nth-child(2) { width: 50%; }
 }
