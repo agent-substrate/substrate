@@ -27,6 +27,16 @@ func TestBaseKernelParamsNoDebugConsole(t *testing.T) {
 	}
 }
 
+func TestWithAgentWarnLog(t *testing.T) {
+	got := WithAgentWarnLog(BaseKernelParams)
+	if !strings.Contains(got, "agent.log=warn") {
+		t.Errorf("expected WithAgentWarnLog(%q) to contain agent.log=warn, but got %q", BaseKernelParams, got)
+	}
+	if again := WithAgentWarnLog(got); again != got {
+		t.Errorf("expected WithAgentWarnLog to be idempotent, but got %q then %q", got, again)
+	}
+}
+
 func TestWithAgentDebug(t *testing.T) {
 	got := WithAgentDebug(BaseKernelParams)
 	for _, want := range []string{

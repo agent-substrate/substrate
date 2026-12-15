@@ -21,6 +21,13 @@ import (
 // BaseKernelParams is the guest kernel command line parameters ateworker boots with
 const BaseKernelParams = "cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1"
 
+// WithAgentWarnLog makes the guest agent log at warning level. At its default
+// level, INFO, the agent writes each container's spec to the guest console,
+// with the env values.
+func WithAgentWarnLog(kernelParams string) string {
+	return appendKernelParams(kernelParams, "agent.log=", "agent.log=warn")
+}
+
 // WithAgentDebug enables guest agent debug logging and the debug console on vsock 1026
 func WithAgentDebug(kernelParams string) string {
 	return appendKernelParams(kernelParams, "agent.log=", "agent.log=debug agent.debug_console agent.debug_console_vport=1026")

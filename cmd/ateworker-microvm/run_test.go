@@ -235,12 +235,16 @@ func TestWorkloadIDs(t *testing.T) {
 	}
 }
 
-func TestKernelParamsDebugConsole(t *testing.T) {
+func TestKernelParams(t *testing.T) {
 	prodParams := (&AteWorkerService{guestDebug: false}).kernelParams()
-	for _, forbidden := range []string{"agent.debug_console", "agent.debug_console_vport", "1026"} {
+	for _, forbidden := range []string{"agent.debug_console", "agent.debug_console_vport", "1026", "agent.log=debug"} {
 		if strings.Contains(prodParams, forbidden) {
 			t.Errorf("expected kernelParams() with guestDebug=false not to contain %q, but got %q", forbidden, prodParams)
 		}
+	}
+	// At INFO the agent writes each container's env to the guest console.
+	if !strings.Contains(prodParams, "agent.log=warn") {
+		t.Errorf("expected kernelParams() with guestDebug=false to contain agent.log=warn, but got %q", prodParams)
 	}
 
 	dbgParams := (&AteWorkerService{guestDebug: true}).kernelParams()
@@ -248,6 +252,9 @@ func TestKernelParamsDebugConsole(t *testing.T) {
 		if !strings.Contains(dbgParams, want) {
 			t.Errorf("expected kernelParams() with guestDebug=true to contain %q, but got %q", want, dbgParams)
 		}
+	}
+	if strings.Contains(dbgParams, "agent.log=warn") {
+		t.Errorf("expected kernelParams() with guestDebug=true not to contain agent.log=warn, but got %q", dbgParams)
 	}
 }
 
