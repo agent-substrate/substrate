@@ -35,9 +35,10 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kustomize"
 )
 
-// TestEgressDNSCacheSettings requires ALL and the resolved address filter on
-// every dynamic forward proxy DNS cache in the install tree, so a new egress
-// manifest is checked the day it is added rather than the day it is installed.
+// TestEgressDNSCacheSettings requires ALL, dns_min_refresh_rate,
+// dns_failure_refresh_rate, and the resolved address filter on every dynamic
+// forward proxy DNS cache in the install tree, so a new egress manifest is
+// checked the day it is added rather than the day it is installed.
 // atenet-egress.yaml says why.
 func TestEgressDNSCacheSettings(t *testing.T) {
 	for _, path := range manifestPaths(t) {
@@ -122,6 +123,16 @@ func requireDNSCacheSettings(t *testing.T, caches []map[string]any) {
 	for _, cache := range caches {
 		if got := cache["dns_lookup_family"]; got != "ALL" {
 			t.Errorf("dns_cache_config %v: dns_lookup_family = %v, want ALL", cache["name"], got)
+		}
+		if got := cache["dns_min_refresh_rate"]; got != "1s" {
+			t.Errorf("dns_cache_config %v: dns_min_refresh_rate = %v, want 1s", cache["name"], got)
+		}
+		rate, _ := cache["dns_failure_refresh_rate"].(map[string]any)
+		if got := rate["base_interval"]; got != "1s" {
+			t.Errorf("dns_cache_config %v: dns_failure_refresh_rate.base_interval = %v, want 1s", cache["name"], got)
+		}
+		if got := rate["max_interval"]; got != "5s" {
+			t.Errorf("dns_cache_config %v: dns_failure_refresh_rate.max_interval = %v, want 5s", cache["name"], got)
 		}
 		var denied []netip.Prefix
 		filter, _ := cache["resolved_address_filter"].(map[string]any)
