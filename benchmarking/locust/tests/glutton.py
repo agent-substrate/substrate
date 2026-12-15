@@ -39,21 +39,21 @@ def _template(test):
 
 
 def workloads(test):
-    """The glutton ActorTemplate, or glutton-node for --glutton-template
-    glutton-node, sized from the test's tests.yaml entry."""
+    """The test's --glutton-template, sized from its tests.yaml entry.
+    glutton-node has its own workload. The glutton workload installs the
+    others and rejects unknown names."""
     config = {}
     if test.get("actorMemory") not in (None, ""):
         config["actorMemory"] = test["actorMemory"]
     if test.get("actorCPU") not in (None, ""):
         config["actorCPU"] = test["actorCPU"]
     if "workerWaitTimeout" in test and test["workerWaitTimeout"] is not None:
-        timeout = test["workerWaitTimeout"]
-        # The same check as workers.config: an int, or a string of digits.
-        if isinstance(timeout, bool) or not str(timeout).isdecimal():
-            raise ValueError(f"glutton: workerWaitTimeout must be a whole number of seconds, got {timeout!r}")
-        config["workerWaitTimeout"] = int(timeout)
-    if _template(test) == "glutton-node":
+        config["workerWaitTimeout"] = int(test["workerWaitTimeout"])
+    template = _template(test)
+    if template == "glutton-node":
         return [("glutton_node", config)]
+    if template != "glutton":
+        config["templates"] = [template]
     return [("glutton", config)]
 
 

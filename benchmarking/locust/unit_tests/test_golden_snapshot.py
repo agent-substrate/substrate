@@ -61,6 +61,11 @@ class GoldenSnapshotTest(unittest.TestCase):
         ]
         stub = mock.Mock()
         stub.ListActorTemplates.side_effect = pages
+        # The tag's update_time, not the template's later one.
+        stub.GetTag.return_value = Msg(metadata=Msg(
+            create_time=timestamp(CREATE + timedelta(seconds=6)),
+            update_time=timestamp(CREATE + timedelta(seconds=8)),
+        ))
         pb2 = mock.Mock()
         common = types.ModuleType("common")
         common.ateapi_pb2 = pb2
@@ -71,9 +76,10 @@ class GoldenSnapshotTest(unittest.TestCase):
             got = golden_snapshot.fetch_template_times()
         self.assertEqual(got, [
             ("a", CREATE, CREATE + timedelta(seconds=4.5), None),
-            ("b", CREATE, CREATE + timedelta(seconds=4.5), CREATE + timedelta(seconds=9.25)),
+            ("b", CREATE, CREATE + timedelta(seconds=4.5), CREATE + timedelta(seconds=8)),
         ])
         self.assertEqual([c.kwargs["page_token"] for c in pb2.ListOptions.call_args_list], ["", "p2"])
+        pb2.GetTagRequest.assert_called_once_with(tag="tag-b")
 
 
 class Msg:
@@ -100,7 +106,7 @@ def template(name, deleting=False, tagged=True):
         ),
         status=Msg(golden_snapshot_status=Msg(
             snapshot_time=timestamp(CREATE + timedelta(seconds=4.5)),
-            golden_tag="tag" if tagged else None,
+            golden_tag=f"tag-{name}" if tagged else None,
         )),
     )
 

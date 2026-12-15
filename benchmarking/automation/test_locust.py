@@ -383,7 +383,7 @@ class WorkloadsTest(unittest.TestCase):
     def test_glutton_template_picks_the_workload(self):
         for fields, want in (
             ({}, ("glutton", {})),
-            ({"flags": ["--glutton-template", "glutton-durdir-data"]}, ("glutton", {})),
+            ({"flags": ["--glutton-template", "glutton-durdir-data"]}, ("glutton", {"templates": ["glutton-durdir-data"]})),
             (
                 {"flags": ["--glutton-template", "glutton-node"], "actorMemory": "1Gi", "workerWaitTimeout": "900"},
                 ("glutton_node", {"actorMemory": "1Gi", "workerWaitTimeout": 900}),
@@ -399,7 +399,7 @@ class WorkloadsTest(unittest.TestCase):
     def test_glutton_invalid_template_or_timeout(self):
         for fields, want in (
             ({"flags": ["--glutton-template"]}, "--glutton-template needs a value"),
-            ({"workerWaitTimeout": "abc"}, "workerWaitTimeout must be a whole number"),
+            ({"flags": ["--glutton-template", "glutton-nod"]}, "unknown template 'glutton-nod'"),
             ({"flags": ["--glutton-template", "glutton-node"], "actorMemory": "1GB"}, "is not a memory quantity"),
         ):
             with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, want):

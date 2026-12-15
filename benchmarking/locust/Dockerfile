@@ -23,7 +23,7 @@ RUN pip install --no-cache-dir --require-hashes --target=/app/deps -r requiremen
 
 # Stage 2: ateapi Python clients for golden_snapshot.py, generated from the
 # protos rather than checked in. See codegen/generate.sh.
-FROM python:3.12-slim AS ateprotos
+FROM python:3.11-slim@sha256:7032841967d07aa3353905945dc186901c89b6b319c61425f4439f677a4a8a34 AS ateprotos
 WORKDIR /src
 COPY benchmarking/locust/codegen/requirements.txt benchmarking/locust/codegen/
 RUN pip install --no-cache-dir --require-hashes -r benchmarking/locust/codegen/requirements.txt

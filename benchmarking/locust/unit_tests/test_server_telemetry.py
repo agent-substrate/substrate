@@ -661,6 +661,17 @@ class ServerTelemetryTest(unittest.TestCase):
         self.assertIn("sum by (instance, exported_instance)", server_telemetry.ACTOR_CPU)
         self.assertIn("[3m]", server_telemetry.ACTOR_CPU)
 
+    def test_network_queries_count_only_nics(self):
+        # Prometheus anchors =~ regexes, as fullmatch does.
+        for name, want in (
+            ("eth0", True), ("ens4", True), ("enp0s3", True), ("eno1", True), ("enx0a1b", True),
+            ("eni0a1b2c3", False), ("lxc12ab", False), ("gke12ab", False), ("cilium_host", False),
+        ):
+            with self.subTest(name=name):
+                self.assertEqual(bool(re.fullmatch(server_telemetry.NIC_PATTERN, name)), want)
+        for query in server_telemetry.NODE_SYSTEM_QUERIES.values():
+            self.assertIn(f'interface=~"{server_telemetry.NIC_PATTERN}"', query)
+
     def test_working_set_queries_keep_live_workers(self):
         q = server_telemetry.WORKING_SET_QUERIES
         live = "rate(container_cpu_usage_seconds_total"

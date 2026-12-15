@@ -86,13 +86,11 @@ tests:
     description: "Dataplane baseline v1: Python (sweperf astropy-7336)"
     file: /app/tests/sweperf.py
     duration: 5m
+    workloads:
+      tasks: [astropy-7336]
     flags:
       - "--metadata"
       - '{"baseline": "dataplane", "baseline_version": "v1", "workload": "python"}'
-      - "--sweperf-template"
-      - "sweperf-astropy-7336"
-      - "--sweperf-total-steps"
-      - "21"
       - "--sweperf-num-cycles"
       - "4"
       - "--lifecycle-mode"

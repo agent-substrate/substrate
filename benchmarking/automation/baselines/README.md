@@ -88,8 +88,8 @@ client wall clock for each RPC. sweperf records the server's elapsed time from
 the response trailer, and the client wall clock in a `<name>_rtt` row, so
 compare a Python row with a Go or Node.js row through its `_rtt` row.
 
-There is one `golden_snapshot` row per template in benchmark-workloads: read
-the `glutton`, `glutton-node` or `sweperf-astropy-7336` row.
+Each test installs one template, so it has one `golden_snapshot` row:
+`glutton`, `glutton-node` or `sweperf-astropy-7336`.
 
 A glutton actor lives for the whole run, so each Go and Node.js run records
 one `ColdStart`, first suspend and first resume sample. Repeat the run to
@@ -97,8 +97,7 @@ compare them. sweperf starts a new actor every 4 cycles and records several.
 
 `warmup_s` runs to the end of the golden actor's warmup. A template without a
 wakeup probe, such as sweperf's, waits a fixed 20s there. `golden_snapshot_s`
-also includes deleting the golden actor, which comes before the tag is saved.
-glutton's `ResumeActorFirstResume` row is the first resume from the golden
+runs until the golden tag's snapshot copy completes. glutton's `ResumeActorFirstResume` row is the first resume from the golden
 snapshot. Each field is described in the
 [benchmarking guide](../../../docs/guides/benchmarking.md#benchmark-output-files).
 

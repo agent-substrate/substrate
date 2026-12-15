@@ -17,12 +17,11 @@
 The template controller starts a golden actor, waits for it to warm up,
 suspends it and tags the snapshot. The template's status records the end of
 the warmup as snapshot_time, which for a template without a wakeup probe
-includes a fixed wait. The status write that saves the tag follows deleting
-the golden actor and is the template's last update, so update_time marks the
-tag. Both are read against the template's create_time. The test's workloads
-create the templates in benchmark-workloads just before the run, through
-automation/actortemplates.py, so they have no later writes, and they are
-the templates the run uses.
+includes a fixed wait, and names the golden tag. The tag's update_time marks
+the end of its snapshot copy, its last write. Both are read against the
+template's create_time. The test's
+workloads create the templates in benchmark-workloads just before the run,
+through automation/actortemplates.py, so they are the templates the run uses.
 """
 
 import json
@@ -65,8 +64,8 @@ def golden_row(
 
 def fetch_template_times() -> list[tuple[str, datetime, datetime | None, datetime | None]]:
     """Name, create_time, snapshot_time and, once the golden tag is saved,
-    update_time of every benchmark-workloads template not being deleted, by
-    name."""
+    the tag's update_time of every benchmark-workloads template not being
+    deleted, by name."""
     # Imported here: the generated protos and the pod certificate exist only
     # in the runner image.
     from common import ateapi_pb2, ateapi_pb2_grpc
@@ -93,11 +92,12 @@ def fetch_template_times() -> list[tuple[str, datetime, datetime | None, datetim
                     if golden.HasField("snapshot_time")
                     else None
                 )
-                tagged = (
-                    tmpl.metadata.update_time.ToDatetime()
-                    if golden.HasField("golden_tag")
-                    else None
-                )
+                tagged = None
+                if golden.HasField("golden_tag"):
+                    tag = stub.GetTag(
+                        ateapi_pb2.GetTagRequest(tag=golden.golden_tag), timeout=10
+                    )
+                    tagged = tag.metadata.update_time.ToDatetime()
                 out.append((
                     tmpl.metadata.name,
                     tmpl.metadata.create_time.ToDatetime(),
