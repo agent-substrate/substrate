@@ -534,6 +534,10 @@ func runListOptionsContractTests(t *testing.T, setup func(t *testing.T) store.In
 			{"actor templates", func(opts store.ListOptions) error { _, err := s.ListActorTemplates(ctx, "", opts); return err }},
 			{"tags", func(opts store.ListOptions) error { _, err := s.ListTags(ctx, "", opts); return err }},
 			{"external volumes", func(opts store.ListOptions) error { _, err := s.ListExternalVolumes(ctx, "", opts); return err }},
+			{"usable external volumes", func(opts store.ListOptions) error {
+				_, err := s.ListUsableExternalVolumes(ctx, "team-a", opts)
+				return err
+			}},
 			{"workers", func(opts store.ListOptions) error { _, err := s.ListWorkers(ctx, opts); return err }},
 			{"csi drivers", func(opts store.ListOptions) error { _, err := s.ListCSIDrivers(ctx, opts); return err }},
 		}
@@ -561,6 +565,10 @@ func runListOptionsContractTests(t *testing.T, setup func(t *testing.T) store.In
 			{"actor templates", func(opts store.ListOptions) error { _, err := s.ListActorTemplates(ctx, "", opts); return err }},
 			{"tags", func(opts store.ListOptions) error { _, err := s.ListTags(ctx, "", opts); return err }},
 			{"external volumes", func(opts store.ListOptions) error { _, err := s.ListExternalVolumes(ctx, "", opts); return err }},
+			{"usable external volumes", func(opts store.ListOptions) error {
+				_, err := s.ListUsableExternalVolumes(ctx, "team-a", opts)
+				return err
+			}},
 			{"workers", func(opts store.ListOptions) error { _, err := s.ListWorkers(ctx, opts); return err }},
 			{"csi drivers", func(opts store.ListOptions) error { _, err := s.ListCSIDrivers(ctx, opts); return err }},
 		}
@@ -2123,6 +2131,9 @@ func runReferencePolicyContractTests(t *testing.T, setup func(t *testing.T) stor
 		ctx := context.Background()
 		for _, atespace := range []string{"team-a", "team-b", "team-c", "team-d"} {
 			mustCreateAtespace(t, s, atespace)
+		}
+		if empty, err := s.ListUsableExternalVolumes(ctx, "team-d", store.ListOptions{}); err != nil || len(empty.Items) != 0 || empty.NextPageToken != "" {
+			t.Fatalf("ListUsableExternalVolumes(team-d) when empty = %+v, %v; want empty", empty, err)
 		}
 		volumes := map[string]resources.ExternalVolumeRef{}
 		for _, ref := range []resources.ExternalVolumeRef{

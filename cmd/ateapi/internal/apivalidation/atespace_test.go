@@ -148,15 +148,15 @@ func TestValidateListAtespacesRequest(t *testing.T) {
 	}, {
 		"valid page_token",
 		validReq(func(r *ateapi.ListAtespacesRequest) {
-			r.Options = &ateapi.ListOptions{PageToken: strings.Repeat("x", 256)}
+			r.Options = &ateapi.ListOptions{PageToken: strings.Repeat("x", 512)}
 		}),
 		nil,
 	}, {
 		"too-large page_token",
 		validReq(func(r *ateapi.ListAtespacesRequest) {
-			r.Options = &ateapi.ListOptions{PageToken: strings.Repeat("x", 257)}
+			r.Options = &ateapi.ListOptions{PageToken: strings.Repeat("x", 513)}
 		}),
-		field.ErrorList{field.TooLongCharacters(field.NewPath("options", "page_token"), "", 256).WithOrigin("maxLength")},
+		field.ErrorList{field.TooLongCharacters(field.NewPath("options", "page_token"), "", 512).WithOrigin("maxLength")},
 	}}
 	gates := preview.NewForTest(t)
 	for _, tt := range tests {

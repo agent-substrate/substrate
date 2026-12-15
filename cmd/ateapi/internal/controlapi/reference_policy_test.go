@@ -73,8 +73,8 @@ func TestExternalVolumeReferencePolicy(t *testing.T) {
 	if apierror.Code(err) != codes.FailedPrecondition {
 		t.Fatalf("create for a missing volume status = %v, want FailedPrecondition", apierror.Code(err))
 	}
-	if st, _ := apierror.FromError(err); !strings.Contains(st.Message(), "missing") {
-		t.Errorf("create for a missing volume message = %q, want it to name the volume", st.Message())
+	if st, _ := apierror.FromError(err); st.Message() != "ExternalVolume "+testAtespace+"/missing does not exist" {
+		t.Errorf("create for a missing volume message = %q, want %q", st.Message(), "ExternalVolume "+testAtespace+"/missing does not exist")
 	}
 
 	input := newPolicy("team-b")
@@ -120,6 +120,20 @@ func TestExternalVolumeReferencePolicy(t *testing.T) {
 	}
 	if _, err := update(replacement); apierror.Code(err) != codes.Aborted {
 		t.Fatalf("stale replacement status = %v, want Aborted", apierror.Code(err))
+	}
+	wrongUID := proto.CloneOf(updated)
+	wrongUID.Metadata.Uid = "00000000-0000-0000-0000-000000000000"
+	if _, err := update(wrongUID); apierror.Code(err) != codes.Aborted {
+		t.Fatalf("update with wrong UID status = %v, want Aborted", apierror.Code(err))
+	}
+
+	// An invalid ServiceImpl mutation returns InvalidArgument, not Internal.
+	if _, err := service.impl.UpdateExternalVolumeReferencePolicy(ctx, resources.ExternalVolumeRefFromObjectRef(volumeRef), store.PreconditionFrom(updated), func(p *ateapi.ReferencePolicy) error {
+		p.AllAtespaces = true
+		p.Atespaces = []*ateapi.ObjectRef{{Name: "team-b"}}
+		return nil
+	}); apierror.Code(err) != codes.InvalidArgument {
+		t.Fatalf("invalid ServiceImpl mutation status = %v, want InvalidArgument", apierror.Code(err))
 	}
 
 	deleted, err := service.DeleteExternalVolumeReferencePolicy(ctx, &ateapi.DeleteExternalVolumeReferencePolicyRequest{ExternalVolume: volumeRef, Name: resources.SingletonName})
@@ -179,5 +193,53 @@ func TestListUsableExternalVolumes(t *testing.T) {
 
 	if _, err := service.ListUsableExternalVolumes(ctx, &ateapi.ListUsableExternalVolumesRequest{}); apierror.Code(err) != codes.InvalidArgument {
 		t.Errorf("ListUsableExternalVolumes without an atespace status = %v, want InvalidArgument", apierror.Code(err))
+	}
+	if _, err := service.ListUsableExternalVolumes(ctx, &ateapi.ListUsableExternalVolumesRequest{
+		Atespace: &ateapi.ObjectRef{Name: "team-b"},
+		Options:  &ateapi.ListOptions{PageToken: "%%%"},
+	}); apierror.Code(err) != codes.InvalidArgument {
+		t.Errorf("ListUsableExternalVolumes with malformed page token status = %v, want InvalidArgument", apierror.Code(err))
+	}
+}
+
+func TestListUsableExternalVolumes_MaxLengthPageToken(t *testing.T) {
+	ctx := t.Context()
+	longA := strings.Repeat("a", 63)
+	longB := strings.Repeat("b", 63)
+	longVol1 := strings.Repeat("v", 62) + "1"
+	longVol2 := strings.Repeat("v", 62) + "2"
+
+	service, persistence := setupReferencePolicyService(t,
+		[]string{longA, longB},
+		&ateapi.ObjectRef{Atespace: longA, Name: longVol1},
+		&ateapi.ObjectRef{Atespace: longA, Name: longVol2},
+	)
+	for _, volName := range []string{longVol1, longVol2} {
+		if _, err := persistence.CreateExternalVolumeReferencePolicy(ctx, resources.ExternalVolumeRef{Atespace: longA, Name: volName}, &ateapi.ReferencePolicy{
+			Metadata:  &ateapi.ResourceMetadata{Atespace: longA, Name: resources.SingletonName},
+			Atespaces: []*ateapi.ObjectRef{{Name: longB}},
+		}); err != nil {
+			t.Fatalf("CreateExternalVolumeReferencePolicy(%s): %v", volName, err)
+		}
+	}
+
+	var got []string
+	for token := ""; ; {
+		resp, err := service.ListUsableExternalVolumes(ctx, &ateapi.ListUsableExternalVolumesRequest{
+			Atespace: &ateapi.ObjectRef{Name: longB},
+			Options:  &ateapi.ListOptions{PageSize: 1, PageToken: token},
+		})
+		if err != nil {
+			t.Fatalf("ListUsableExternalVolumes(token len=%d): %v", len(token), err)
+		}
+		for _, item := range resp.GetExternalVolumes() {
+			got = append(got, item.GetExternalVolume().GetName())
+		}
+		if token = resp.GetNextPageToken(); token == "" {
+			break
+		}
+	}
+	if len(got) != 2 || got[0] != longVol1 || got[1] != longVol2 {
+		t.Errorf("ListUsableExternalVolumes with 63-char names = %v, want [%s %s]", got, longVol1, longVol2)
 	}
 }

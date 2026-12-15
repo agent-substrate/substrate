@@ -232,6 +232,81 @@ func TestGetExternalVolumeReferencePolicy_NotFound(t *testing.T) {
 	}
 }
 
+// Getting a reference policy with invalid fields fails with INVALID_ARGUMENT
+// and names the invalid field.
+func TestGetExternalVolumeReferencePolicy_ValidationError(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	atespace := h.CreateAtespace("team-a")
+
+	tests := []struct {
+		name       string
+		req        *ateapi.GetExternalVolumeReferencePolicyRequest
+		wantPrefix string
+	}{
+		{
+			name: "invalid volume name",
+			req: &ateapi.GetExternalVolumeReferencePolicyRequest{
+				ExternalVolume: &ateapi.ObjectRef{Atespace: atespace, Name: "Not_Valid"},
+				Name:           "default",
+			},
+			wantPrefix: "external_volume.name: Invalid value",
+		},
+		{
+			name: "wrong singleton name",
+			req: &ateapi.GetExternalVolumeReferencePolicyRequest{
+				ExternalVolume: &ateapi.ObjectRef{Atespace: atespace, Name: "vol-a"},
+				Name:           "other",
+			},
+			wantPrefix: "name: Invalid value",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := h.Control.GetExternalVolumeReferencePolicy(t.Context(), tc.req)
+			if status.Code(err) != codes.InvalidArgument {
+				t.Errorf("GetExternalVolumeReferencePolicy = %v, want InvalidArgument", err)
+			}
+			if msg := status.Convert(err).Message(); !strings.HasPrefix(msg, tc.wantPrefix) {
+				t.Errorf("error %q does not start with %q", msg, tc.wantPrefix)
+			}
+		})
+	}
+}
+
+// Deleting an actor deletes its managed ExternalVolume and cascades to delete
+// that volume's reference policy, so a later GetExternalVolumeReferencePolicy
+// fails with NOT_FOUND.
+func TestGetExternalVolumeReferencePolicy_ActorDeleted(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	atespace := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	actor := h.RunningActor(atespace, h.NewTemplate(atespace, pool, h.WithExternalVolume("data", "/data")))
+	vol := provisionedExternalVolume(t, actor)
+
+	if _, err := h.Control.CreateExternalVolumeReferencePolicy(t.Context(), &ateapi.CreateExternalVolumeReferencePolicyRequest{
+		ExternalVolume:  vol,
+		ReferencePolicy: referencePolicySpec(atespace, "team-b"),
+	}); err != nil {
+		t.Fatalf("CreateExternalVolumeReferencePolicy: %v", err)
+	}
+	if _, err := h.Control.DeleteActor(t.Context(), &ateapi.DeleteActorRequest{
+		Actor: harness.ActorRef(actor),
+	}); err != nil {
+		t.Fatalf("DeleteActor: %v", err)
+	}
+	if _, err := h.Control.GetExternalVolumeReferencePolicy(t.Context(), &ateapi.GetExternalVolumeReferencePolicyRequest{
+		ExternalVolume: vol,
+		Name:           "default",
+	}); status.Code(err) != codes.NotFound {
+		t.Errorf("GetExternalVolumeReferencePolicy after DeleteActor = %v, want NotFound", err)
+	}
+}
+
 // Updating a reference policy replaces its fields and increments its version.
 // A second update using the stale version fails with ABORTED and leaves the
 // stored policy unchanged, and updating without the preview opt-in fails with
@@ -295,9 +370,146 @@ func TestUpdateExternalVolumeReferencePolicy(t *testing.T) {
 	}
 }
 
-// Deleting a reference policy with a mismatched UID precondition fails with
-// ABORTED and leaves the policy intact. Deleting without the preview opt-in
-// succeeds and a later Get fails with NOT_FOUND.
+// Updating a reference policy on an external volume that has none fails with
+// NOT_FOUND.
+func TestUpdateExternalVolumeReferencePolicy_NotFound(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	atespace := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	vol := newProvisionedVolume(t, h, atespace, pool)
+
+	policy := referencePolicySpec(atespace, "team-b")
+	policy.Metadata.Uid = foreignUID
+	policy.Metadata.Version = 1
+	_, err := h.Control.UpdateExternalVolumeReferencePolicy(t.Context(), &ateapi.UpdateExternalVolumeReferencePolicyRequest{
+		ExternalVolume:  vol,
+		ReferencePolicy: policy,
+	})
+	if status.Code(err) != codes.NotFound {
+		t.Errorf("UpdateExternalVolumeReferencePolicy on missing policy = %v, want NotFound", err)
+	}
+}
+
+// Updating a reference policy without uid and version fails with
+// INVALID_ARGUMENT, and updating with a mismatched uid fails with ABORTED,
+// leaving the stored policy unchanged.
+func TestUpdateExternalVolumeReferencePolicy_WithPreconditions(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	atespace := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	vol := newProvisionedVolume(t, h, atespace, pool)
+
+	created, err := h.Control.CreateExternalVolumeReferencePolicy(t.Context(), &ateapi.CreateExternalVolumeReferencePolicyRequest{
+		ExternalVolume:  vol,
+		ReferencePolicy: referencePolicySpec(atespace, "team-b"),
+	})
+	if err != nil {
+		t.Fatalf("CreateExternalVolumeReferencePolicy: %v", err)
+	}
+
+	noPreconditions := mutated(created, func(p *ateapi.ReferencePolicy) {
+		p.Metadata.Uid = ""
+		p.Metadata.Version = 0
+		p.Atespaces = []*ateapi.ObjectRef{{Name: "team-c"}}
+	})
+	if _, err := h.Control.UpdateExternalVolumeReferencePolicy(t.Context(), &ateapi.UpdateExternalVolumeReferencePolicyRequest{
+		ExternalVolume:  vol,
+		ReferencePolicy: noPreconditions,
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("UpdateExternalVolumeReferencePolicy without preconditions = %v, want InvalidArgument", err)
+	}
+
+	wrongUID := mutated(created, func(p *ateapi.ReferencePolicy) {
+		p.Metadata.Uid = foreignUID
+		p.Atespaces = []*ateapi.ObjectRef{{Name: "team-c"}}
+	})
+	if _, err := h.Control.UpdateExternalVolumeReferencePolicy(t.Context(), &ateapi.UpdateExternalVolumeReferencePolicyRequest{
+		ExternalVolume:  vol,
+		ReferencePolicy: wrongUID,
+	}); status.Code(err) != codes.Aborted {
+		t.Errorf("UpdateExternalVolumeReferencePolicy with wrong UID = %v, want Aborted", err)
+	}
+
+	got, err := h.Control.GetExternalVolumeReferencePolicy(t.Context(), &ateapi.GetExternalVolumeReferencePolicyRequest{
+		ExternalVolume: vol,
+		Name:           "default",
+	})
+	if err != nil {
+		t.Fatalf("GetExternalVolumeReferencePolicy: %v", err)
+	}
+	if diff := cmp.Diff(created, got, protocmp.Transform()); diff != "" {
+		t.Errorf("stored policy changed after rejected updates (-want +got):\n%s", diff)
+	}
+}
+
+// Updating a reference policy with invalid fields fails with INVALID_ARGUMENT
+// and names the invalid field.
+func TestUpdateExternalVolumeReferencePolicy_ValidationError(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	atespace := h.CreateAtespace("team-a")
+	vol := &ateapi.ObjectRef{Atespace: atespace, Name: "vol-a"}
+
+	validBase := func() *ateapi.ReferencePolicy {
+		p := referencePolicySpec(atespace, "team-b")
+		p.Metadata.Uid = foreignUID
+		p.Metadata.Version = 1
+		return p
+	}
+
+	tests := []struct {
+		name       string
+		policy     *ateapi.ReferencePolicy
+		wantPrefix string
+	}{
+		{
+			name: "lists own atespace",
+			policy: mutated(validBase(), func(p *ateapi.ReferencePolicy) {
+				p.Atespaces = []*ateapi.ObjectRef{{Name: atespace}}
+			}),
+			wantPrefix: "reference_policy.atespaces[0].name: Invalid value",
+		},
+		{
+			name: "both atespaces and all_atespaces set",
+			policy: mutated(validBase(), func(p *ateapi.ReferencePolicy) {
+				p.AllAtespaces = true
+			}),
+			wantPrefix: "reference_policy.atespaces: Forbidden",
+		},
+		{
+			name: "metadata atespace does not match volume",
+			policy: mutated(validBase(), func(p *ateapi.ReferencePolicy) {
+				p.Metadata.Atespace = "other"
+			}),
+			wantPrefix: "reference_policy.metadata.atespace: Invalid value",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := h.Control.UpdateExternalVolumeReferencePolicy(t.Context(), &ateapi.UpdateExternalVolumeReferencePolicyRequest{
+				ExternalVolume:  vol,
+				ReferencePolicy: tc.policy,
+			})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Errorf("UpdateExternalVolumeReferencePolicy = %v, want InvalidArgument", err)
+			}
+			if msg := status.Convert(err).Message(); !strings.HasPrefix(msg, tc.wantPrefix) {
+				t.Errorf("error %q does not start with %q", msg, tc.wantPrefix)
+			}
+		})
+	}
+}
+
+// Deleting a reference policy with a mismatched UID or version precondition
+// fails with ABORTED and leaves the policy intact. Deleting without the
+// preview opt-in succeeds, sets delete_time on the returned policy, and a
+// later Get fails with NOT_FOUND.
 func TestDeleteExternalVolumeReferencePolicy(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t, harness.WithPreviewClient())
@@ -321,6 +533,13 @@ func TestDeleteExternalVolumeReferencePolicy(t *testing.T) {
 	}); status.Code(err) != codes.Aborted {
 		t.Errorf("DeleteExternalVolumeReferencePolicy with wrong UID = %v, want Aborted", err)
 	}
+	if _, err := h.Control.DeleteExternalVolumeReferencePolicy(t.Context(), &ateapi.DeleteExternalVolumeReferencePolicyRequest{
+		ExternalVolume: vol,
+		Name:           "default",
+		Options:        &ateapi.DeleteOptions{Version: created.GetMetadata().GetVersion() + 1},
+	}); status.Code(err) != codes.Aborted {
+		t.Errorf("DeleteExternalVolumeReferencePolicy with wrong version = %v, want Aborted", err)
+	}
 
 	deleted, err := h.ControlWithoutPreview().DeleteExternalVolumeReferencePolicy(t.Context(), &ateapi.DeleteExternalVolumeReferencePolicyRequest{
 		ExternalVolume: vol,
@@ -328,6 +547,9 @@ func TestDeleteExternalVolumeReferencePolicy(t *testing.T) {
 	})
 	if err != nil {
 		t.Fatalf("DeleteExternalVolumeReferencePolicy without preview: %v", err)
+	}
+	if deleted.GetMetadata().GetDeleteTime() == nil {
+		t.Errorf("DeleteExternalVolumeReferencePolicy did not populate delete_time")
 	}
 	if diff := cmp.Diff(created, deleted, protocmp.Transform(), ignoreDeleteTime); diff != "" {
 		t.Errorf("DeleteExternalVolumeReferencePolicy (-want +got):\n%s", diff)
@@ -340,10 +562,74 @@ func TestDeleteExternalVolumeReferencePolicy(t *testing.T) {
 	}
 }
 
+// Deleting a reference policy on an external volume that has none fails with
+// NOT_FOUND.
+func TestDeleteExternalVolumeReferencePolicy_NotFound(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	atespace := h.CreateAtespace("team-a")
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	vol := newProvisionedVolume(t, h, atespace, pool)
+
+	_, err := h.Control.DeleteExternalVolumeReferencePolicy(t.Context(), &ateapi.DeleteExternalVolumeReferencePolicyRequest{
+		ExternalVolume: vol,
+		Name:           "default",
+	})
+	if status.Code(err) != codes.NotFound {
+		t.Errorf("DeleteExternalVolumeReferencePolicy on missing policy = %v, want NotFound", err)
+	}
+}
+
+// Deleting a reference policy with invalid fields fails with INVALID_ARGUMENT
+// and names the invalid field.
+func TestDeleteExternalVolumeReferencePolicy_ValidationError(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t)
+	atespace := h.CreateAtespace("team-a")
+
+	tests := []struct {
+		name       string
+		req        *ateapi.DeleteExternalVolumeReferencePolicyRequest
+		wantPrefix string
+	}{
+		{
+			name: "invalid volume name",
+			req: &ateapi.DeleteExternalVolumeReferencePolicyRequest{
+				ExternalVolume: &ateapi.ObjectRef{Atespace: atespace, Name: "Not_Valid"},
+				Name:           "default",
+			},
+			wantPrefix: "external_volume.name: Invalid value",
+		},
+		{
+			name: "wrong singleton name",
+			req: &ateapi.DeleteExternalVolumeReferencePolicyRequest{
+				ExternalVolume: &ateapi.ObjectRef{Atespace: atespace, Name: "vol-a"},
+				Name:           "other",
+			},
+			wantPrefix: "name: Invalid value",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := h.Control.DeleteExternalVolumeReferencePolicy(t.Context(), tc.req)
+			if status.Code(err) != codes.InvalidArgument {
+				t.Errorf("DeleteExternalVolumeReferencePolicy = %v, want InvalidArgument", err)
+			}
+			if msg := status.Convert(err).Message(); !strings.HasPrefix(msg, tc.wantPrefix) {
+				t.Errorf("error %q does not start with %q", msg, tc.wantPrefix)
+			}
+		})
+	}
+}
+
 // ReferencePolicy reads require viewer on the volume's atespace, and writes
 // (create, update, delete) require owner. A principal with no role is denied
-// on every RPC; viewer allows Get but not Create; editor still denies Create;
-// owner allows Create, Update, and Delete.
+// on every RPC; viewer allows Get but denies Create, Update, and Delete;
+// editor denies Create, Update, and Delete; owner allows Create, Update, and
+// Delete.
 func TestExternalVolumeReferencePolicy_Authorization(t *testing.T) {
 	t.Parallel()
 	h := harness.New(t, harness.WithPreviewClient())
@@ -366,24 +652,47 @@ func TestExternalVolumeReferencePolicy_Authorization(t *testing.T) {
 			ReferencePolicy: referencePolicySpec(atespace.GetName(), "team-b"),
 		})
 	}
+	updateDenied := func() error {
+		p := referencePolicySpec(atespace.GetName(), "team-c")
+		p.Metadata.Uid = foreignUID
+		p.Metadata.Version = 1
+		_, err := alice.UpdateExternalVolumeReferencePolicy(t.Context(), &ateapi.UpdateExternalVolumeReferencePolicyRequest{
+			ExternalVolume:  vol,
+			ReferencePolicy: p,
+		})
+		return err
+	}
+	deleteDenied := func() error {
+		_, err := alice.DeleteExternalVolumeReferencePolicy(t.Context(), &ateapi.DeleteExternalVolumeReferencePolicyRequest{
+			ExternalVolume: vol,
+			Name:           "default",
+		})
+		return err
+	}
+	assertWritesDenied := func(role string) {
+		t.Helper()
+		if _, err := create(); status.Code(err) != codes.PermissionDenied {
+			t.Errorf("Create holding %s = %v, want PermissionDenied", role, err)
+		}
+		if err := updateDenied(); status.Code(err) != codes.PermissionDenied {
+			t.Errorf("Update holding %s = %v, want PermissionDenied", role, err)
+		}
+		if err := deleteDenied(); status.Code(err) != codes.PermissionDenied {
+			t.Errorf("Delete holding %s = %v, want PermissionDenied", role, err)
+		}
+	}
 
 	if err := get(); status.Code(err) != codes.PermissionDenied {
 		t.Errorf("Get holding no role = %v, want PermissionDenied", err)
 	}
-	if _, err := create(); status.Code(err) != codes.PermissionDenied {
-		t.Errorf("Create holding no role = %v, want PermissionDenied", err)
-	}
+	assertWritesDenied("no role")
 
 	setAtespaceBinding(t, h, atespace, "viewer", harness.Member("alice"))
 	eventuallyAllowed(t, h, "Get holding viewer", codes.NotFound, get)
-	if _, err := create(); status.Code(err) != codes.PermissionDenied {
-		t.Errorf("Create holding viewer = %v, want PermissionDenied", err)
-	}
+	assertWritesDenied("viewer")
 
 	setAtespaceBinding(t, h, atespace, "editor", harness.Member("alice"))
-	if _, err := create(); status.Code(err) != codes.PermissionDenied {
-		t.Errorf("Create holding editor = %v, want PermissionDenied", err)
-	}
+	assertWritesDenied("editor")
 
 	setAtespaceBinding(t, h, atespace, "owner", harness.Member("alice"))
 	var created *ateapi.ReferencePolicy

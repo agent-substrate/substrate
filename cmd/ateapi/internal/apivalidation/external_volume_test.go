@@ -303,8 +303,8 @@ func TestValidateListExternalVolumesRequest(t *testing.T) {
 		want: field.ErrorList{field.Invalid(field.NewPath("options", "page_size"), nil, "").WithOrigin("minimum")},
 	}, {
 		name: "page token too long",
-		req:  &ateapi.ListExternalVolumesRequest{Options: &ateapi.ListOptions{PageToken: strings.Repeat("t", 257)}},
-		want: field.ErrorList{field.TooLongCharacters(field.NewPath("options", "page_token"), "", 256).WithOrigin("maxLength")},
+		req:  &ateapi.ListExternalVolumesRequest{Options: &ateapi.ListOptions{PageToken: strings.Repeat("t", 513)}},
+		want: field.ErrorList{field.TooLongCharacters(field.NewPath("options", "page_token"), "", 512).WithOrigin("maxLength")},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -334,6 +334,20 @@ func TestValidateListUsableExternalVolumesRequest(t *testing.T) {
 		name: "invalid atespace name",
 		req:  &ateapi.ListUsableExternalVolumesRequest{Atespace: &ateapi.ObjectRef{Name: "Team B"}},
 		want: field.ErrorList{field.Invalid(atespacePath.Child("name"), nil, "").WithOrigin("format=k8s-short-name")},
+	}, {
+		name: "negative page size",
+		req: &ateapi.ListUsableExternalVolumesRequest{
+			Atespace: &ateapi.ObjectRef{Name: "team-b"},
+			Options:  &ateapi.ListOptions{PageSize: -1},
+		},
+		want: field.ErrorList{field.Invalid(field.NewPath("options", "page_size"), nil, "").WithOrigin("minimum")},
+	}, {
+		name: "page token too long",
+		req: &ateapi.ListUsableExternalVolumesRequest{
+			Atespace: &ateapi.ObjectRef{Name: "team-b"},
+			Options:  &ateapi.ListOptions{PageToken: strings.Repeat("t", 513)},
+		},
+		want: field.ErrorList{field.TooLongCharacters(field.NewPath("options", "page_token"), "", 512).WithOrigin("maxLength")},
 	}}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

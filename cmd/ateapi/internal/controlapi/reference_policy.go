@@ -21,6 +21,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/apivalidation"
+	"go.ate.dev/substrate/cmd/ateapi/internal/defaults"
 	"go.ate.dev/substrate/cmd/ateapi/internal/store"
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/resources"
@@ -32,6 +33,7 @@ func (s *RPCService) CreateExternalVolumeReferencePolicy(ctx context.Context, re
 	policy := req.GetReferencePolicy()
 	if policy != nil {
 		scrubResourceMetadataForCreate(policy.Metadata)
+		defaults.Apply(policy)
 	}
 	if errs := apivalidation.ValidateCreateExternalVolumeReferencePolicyRequest(ctx, s.gates, req); len(errs) > 0 {
 		return nil, resources.ToAPIError(errs)
@@ -41,7 +43,7 @@ func (s *RPCService) CreateExternalVolumeReferencePolicy(ctx context.Context, re
 
 func (s *ServiceImpl) CreateExternalVolumeReferencePolicy(ctx context.Context, volumeRef resources.ExternalVolumeRef, policy *ateapi.ReferencePolicy) (*ateapi.ReferencePolicy, error) {
 	created, err := s.store.CreateExternalVolumeReferencePolicy(ctx, volumeRef, policy)
-	return mapReferencePolicyWrite(created, err)
+	return mapReferencePolicyWrite(volumeRef, created, err)
 }
 
 func (s *RPCService) GetExternalVolumeReferencePolicy(ctx context.Context, req *ateapi.GetExternalVolumeReferencePolicyRequest) (*ateapi.ReferencePolicy, error) {
@@ -86,12 +88,13 @@ func (s *ServiceImpl) UpdateExternalVolumeReferencePolicy(ctx context.Context, v
 		if err := mutate(toUpdate); err != nil {
 			return err
 		}
+		defaults.Apply(toUpdate)
 		if errs := apivalidation.ValidateReferencePolicyUpdate(ctx, s.gates, field.NewPath("reference_policy"), toUpdate, oldVal); len(errs) > 0 {
-			return resources.ToInternalError(errs)
+			return resources.ToAPIError(errs)
 		}
 		return nil
 	})
-	return mapReferencePolicyWrite(updated, err)
+	return mapReferencePolicyWrite(volumeRef, updated, err)
 }
 
 func (s *RPCService) DeleteExternalVolumeReferencePolicy(ctx context.Context, req *ateapi.DeleteExternalVolumeReferencePolicyRequest) (*ateapi.ReferencePolicy, error) {
@@ -103,10 +106,10 @@ func (s *RPCService) DeleteExternalVolumeReferencePolicy(ctx context.Context, re
 
 func (s *ServiceImpl) DeleteExternalVolumeReferencePolicy(ctx context.Context, volumeRef resources.ExternalVolumeRef, precondition store.Precondition) (*ateapi.ReferencePolicy, error) {
 	deleted, err := s.store.DeleteExternalVolumeReferencePolicy(ctx, volumeRef, precondition)
-	return mapReferencePolicyWrite(deleted, err)
+	return mapReferencePolicyWrite(volumeRef, deleted, err)
 }
 
-func mapReferencePolicyWrite(policy *ateapi.ReferencePolicy, err error) (*ateapi.ReferencePolicy, error) {
+func mapReferencePolicyWrite(volumeRef resources.ExternalVolumeRef, policy *ateapi.ReferencePolicy, err error) (*ateapi.ReferencePolicy, error) {
 	switch {
 	case err == nil:
 		return policy, nil
@@ -121,8 +124,7 @@ func mapReferencePolicyWrite(policy *ateapi.ReferencePolicy, err error) (*ateapi
 	case errors.Is(err, store.ErrPreconditionRequired):
 		return nil, apierror.InvalidArgument("ReferencePolicy UID and version are required").WithCause(err)
 	case errors.Is(err, store.ErrFailedPrecondition):
-		// The store error names the missing ExternalVolume.
-		return nil, apierror.FailedPrecondition("%v", err)
+		return nil, apierror.FailedPrecondition("ExternalVolume %s does not exist", volumeRef).WithCause(err)
 	default:
 		return nil, fmt.Errorf("while writing ReferencePolicy: %w", err)
 	}

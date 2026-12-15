@@ -318,6 +318,130 @@ func TestListUsableExternalVolumes(t *testing.T) {
 	if diff := cmp.Diff(wantAfter, listAll(), protocmp.Transform()); diff != "" {
 		t.Errorf("ListUsableExternalVolumes(team-b) after revoke (-want +got):\n%s", diff)
 	}
+
+	// Deleting volPublic's policy drops volPublic from the list as well.
+	if _, err := h.Control.DeleteExternalVolumeReferencePolicy(t.Context(), &ateapi.DeleteExternalVolumeReferencePolicyRequest{
+		ExternalVolume: volPublic,
+		Name:           "default",
+	}); err != nil {
+		t.Fatalf("DeleteExternalVolumeReferencePolicy(public): %v", err)
+	}
+	wantAfterDelete := []*ateapi.ObjectRef{volOwned}
+	if diff := cmp.Diff(wantAfterDelete, listAll(), protocmp.Transform()); diff != "" {
+		t.Errorf("ListUsableExternalVolumes(team-b) after policy delete (-want +got):\n%s", diff)
+	}
+}
+
+// Listing usable external volumes for an atespace with no owned or shared
+// volumes returns an empty response and no next page token.
+func TestListUsableExternalVolumes_Empty(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	atespace := h.CreateAtespace("team-empty")
+
+	resp, err := h.Control.ListUsableExternalVolumes(t.Context(), &ateapi.ListUsableExternalVolumesRequest{
+		Atespace: &ateapi.ObjectRef{Name: atespace},
+	})
+	if err != nil {
+		t.Fatalf("ListUsableExternalVolumes: %v", err)
+	}
+	if len(resp.GetExternalVolumes()) != 0 || resp.GetNextPageToken() != "" {
+		t.Errorf("ListUsableExternalVolumes = %v, want empty response", resp)
+	}
+}
+
+// Listing usable external volumes with invalid fields fails with
+// INVALID_ARGUMENT and names the invalid field.
+func TestListUsableExternalVolumes_ValidationError(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	atespace := h.CreateAtespace("team-a")
+
+	tests := []struct {
+		name       string
+		req        *ateapi.ListUsableExternalVolumesRequest
+		wantPrefix string
+	}{
+		{
+			name: "negative page_size",
+			req: &ateapi.ListUsableExternalVolumesRequest{
+				Atespace: &ateapi.ObjectRef{Name: atespace},
+				Options:  &ateapi.ListOptions{PageSize: -1},
+			},
+			wantPrefix: "options.page_size: Invalid value",
+		},
+		{
+			name: "invalid atespace name",
+			req: &ateapi.ListUsableExternalVolumesRequest{
+				Atespace: &ateapi.ObjectRef{Name: "Not_Valid"},
+			},
+			wantPrefix: "atespace.name: Invalid value",
+		},
+		{
+			name: "atespace subfield set",
+			req: &ateapi.ListUsableExternalVolumesRequest{
+				Atespace: &ateapi.ObjectRef{Atespace: "bad", Name: atespace},
+			},
+			wantPrefix: "atespace.atespace: Forbidden",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := h.Control.ListUsableExternalVolumes(t.Context(), tc.req)
+			if status.Code(err) != codes.InvalidArgument {
+				t.Errorf("ListUsableExternalVolumes = %v, want InvalidArgument", err)
+			}
+			if msg := status.Convert(err).Message(); !strings.HasPrefix(msg, tc.wantPrefix) {
+				t.Errorf("error %q does not start with %q", msg, tc.wantPrefix)
+			}
+		})
+	}
+}
+
+// Listing usable external volumes with a malformed page token or with a page
+// token issued for another atespace fails with INVALID_ARGUMENT.
+func TestListUsableExternalVolumes_InvalidPageToken(t *testing.T) {
+	t.Parallel()
+	h := harness.New(t, harness.WithPreviewClient())
+	teamA := h.CreateAtespace("team-a")
+	teamB := h.CreateAtespace("team-b")
+	teamC := h.CreateAtespace("team-c")
+	pool := h.CreateWorkerPool("pool1", nil)
+	h.AddWorker(pool, h.Node("a"))
+	h.AddWorker(pool, h.Node("b"))
+	tmplA := h.NewTemplate(teamA, pool, h.WithExternalVolume("data", "/data"))
+	for range 2 {
+		vol := provisionedExternalVolume(t, h.RunningActor(teamA, tmplA))
+		if _, err := h.Control.CreateExternalVolumeReferencePolicy(t.Context(), &ateapi.CreateExternalVolumeReferencePolicyRequest{
+			ExternalVolume:  vol,
+			ReferencePolicy: referencePolicySpec(teamA, teamB),
+		}); err != nil {
+			t.Fatalf("CreateExternalVolumeReferencePolicy: %v", err)
+		}
+	}
+
+	if _, err := h.Control.ListUsableExternalVolumes(t.Context(), &ateapi.ListUsableExternalVolumesRequest{
+		Atespace: &ateapi.ObjectRef{Name: teamB},
+		Options:  &ateapi.ListOptions{PageToken: "not-a-real-token"},
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("ListUsableExternalVolumes with malformed token = %v, want InvalidArgument", err)
+	}
+
+	page, err := h.Control.ListUsableExternalVolumes(t.Context(), &ateapi.ListUsableExternalVolumesRequest{
+		Atespace: &ateapi.ObjectRef{Name: teamB},
+		Options:  &ateapi.ListOptions{PageSize: 1},
+	})
+	if err != nil || page.GetNextPageToken() == "" {
+		t.Fatalf("ListUsableExternalVolumes(team-b) = token %q, %v; want next page token", page.GetNextPageToken(), err)
+	}
+	if _, err := h.Control.ListUsableExternalVolumes(t.Context(), &ateapi.ListUsableExternalVolumesRequest{
+		Atespace: &ateapi.ObjectRef{Name: teamC},
+		Options:  &ateapi.ListOptions{PageSize: 1, PageToken: page.GetNextPageToken()},
+	}); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("ListUsableExternalVolumes with cross-atespace token = %v, want InvalidArgument", err)
+	}
 }
 
 // Listing usable external volumes without opting in to preview features fails

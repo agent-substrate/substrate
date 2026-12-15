@@ -8990,7 +8990,7 @@ type ListOptions struct {
 	// Omit or leave empty for the first request.
 	//
 	// +k8s:optional
-	// +k8s:maxLength=256
+	// +k8s:maxLength=512
 	PageToken     string `protobuf:"bytes,2,opt,name=page_token,json=pageToken,proto3" json:"page_token,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
