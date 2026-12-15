@@ -728,8 +728,8 @@ def log_alert_validation_warnings(
 def substrate_args(test: dict[str, Any]) -> list[str]:
     """Return the ate-setup deploy ate-system arguments for a
     tests.yaml entry: its ateArgs, the fake data plane flag its isolate block
-    asks for, and --sandbox-classes=<sandboxClass> so gVisor runs do not need
-    write access to <BUCKET_NAME>-assets. The teardown needs no matching flag:
+    asks for, and --sandbox-classes=<sandboxClass> so only the test's
+    SandboxConfig is installed. The teardown needs no matching flag:
     delete ate-system removes the fake data plane and any SandboxConfigs
     whether or not they were installed."""
     args = [*(test.get("ateArgs") or ()), *isolate_install_args(test)]

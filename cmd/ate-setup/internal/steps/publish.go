@@ -16,6 +16,7 @@ package steps
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"io"
 	"os"
@@ -115,6 +116,19 @@ func writeChecksum(path string) (string, error) {
 		return "", fmt.Errorf("while writing %s: %w", sum, err)
 	}
 	return sum, nil
+}
+
+func fileSHA256(path string) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), nil
 }
 
 // workerImages are the worker images a WorkerPool points at through
