@@ -65,6 +65,7 @@ from typing import Any
 import yaml
 
 from alerts import context_matches, dispatch_alerts, load_alarm_bells
+import summary
 from testtypes import TYPES
 from workloads import sweep_all as sweep_all_workloads
 from util import (
@@ -963,12 +964,12 @@ def run_test(
 
 def write_junit_xml(
     path: str,
-    results: list[tuple[str, str, float, str | None]],
+    results: list[summary.TestSummary],
     classname: str = "substrate.benchmarks",
 ) -> None:
     total_tests = len(results)
-    failures = sum(1 for _, status, _, _ in results if status != "complete")
-    total_time = sum(duration for _, _, duration, _ in results)
+    failures = sum(1 for item in results if item.status != "complete")
+    total_time = sum(item.duration for item in results)
 
     testsuite = ET.Element(
         "testsuite",
@@ -979,21 +980,22 @@ def write_junit_xml(
         time=f"{total_time:.2f}",
     )
 
-    for name, status, duration, failure_msg in results:
+    for item in results:
         testcase = ET.SubElement(
             testsuite,
             "testcase",
-            name=name,
+            name=item.name,
             classname=classname,
-            time=f"{duration:.2f}",
+            time=f"{item.duration:.2f}",
         )
-        if status != "complete":
+        if item.status != "complete":
+            msg = item.failure_msg or f"Test failed with status: {item.status}"
             failure = ET.SubElement(
                 testcase,
                 "failure",
-                message=failure_msg or f"Test failed with status: {status}",
+                message=msg,
             )
-            failure.text = failure_msg or f"Test failed with status: {status}"
+            failure.text = msg
 
     tree = ET.ElementTree(testsuite)
     ET.indent(tree, space="  ", level=0)
@@ -1065,10 +1067,10 @@ def main() -> None:
 
     print("\n=== summary ===", flush=True)
     failed = 0
-    for name, status, duration, failure_msg in results:
-        detail = f": {failure_msg}" if failure_msg else ""
-        print(f"  {name}: {status} ({duration:.2f}s){detail}", flush=True)
-        if status != "complete":
+    for item in results:
+        for line in summary.render_test_summary(item):
+            print(line, flush=True)
+        if item.status != "complete":
             failed += 1
 
     if args.junit_output:
@@ -1085,7 +1087,7 @@ def run_tests(
     run_ts: int,
     kubeconfig: Path,
     alarm_bells: dict[str, Any],
-) -> list[tuple[str, str, float, str | None]]:
+) -> list[summary.TestSummary]:
     substrate_dir = args.substrate_dir or SUBSTRATE_DIR
     # Per-env-file caches: re-running setup for the same env file is
     # wasted work, so we track what was last set up and only redo it when
@@ -1096,7 +1098,7 @@ def run_tests(
     last_env_file = None
     target_env: dict[str, str] = {}
     images: dict[str, str] = {}
-    results = []
+    results: list[summary.TestSummary] = []
 
     for i, test in enumerate(tests):
         env_file = env_file_for(test, args)
@@ -1120,7 +1122,16 @@ def run_tests(
                     last_env_file = env_file
             except (OSError, RuntimeError, ValueError, subprocess.CalledProcessError) as e:
                 print(f"Failed to prepare env file {env_file}: {e}", flush=True)
-                results.append((test["name"], "config-error", 0.0, str(e)))
+                results.append(
+                    summary.TestSummary(
+                        name=test["name"],
+                        status="config-error",
+                        duration=0.0,
+                        tag=tag,
+                        failure_msg=str(e),
+                        ran=False,
+                    )
+                )
                 continue
 
             os.environ.update(target_env)
@@ -1147,18 +1158,29 @@ def run_tests(
             sweep_failures = sweep_all_workloads() + teardown_test_workloads(TYPES)
             teardown_substrate(cluster_args)
             if sweep_failures:
-                results.append((test["name"], "sweep-error", 0.0, "; ".join(["not run", *sweep_failures])))
+                results.append(
+                    summary.TestSummary(
+                        name=test["name"],
+                        status="sweep-error",
+                        duration=0.0,
+                        tag=tag,
+                        failure_msg="; ".join(["not run", *sweep_failures]),
+                        ran=False,
+                    )
+                )
                 continue
 
             status = "error"
             failure_msg = None
             cm_data: ConfigMapData | None = None
+            ran = False
             start_time = time.time()
             try:
                 deploy_substrate([*substrate_args(test), *cluster_args])
                 TYPES[ttype].pre_test(test)
                 TYPES[ttype].workloads(test)
                 try:
+                    ran = True
                     status, cm_data = run_test(
                         test,
                         images[ttype],
@@ -1190,12 +1212,12 @@ def run_tests(
                 teardown_substrate(cluster_args)
 
             out_failure = None
+            written_out_dir = None
             if args.out and cm_data is not None:
+                run_out_dir = Path(args.out) / run_relpath(test["name"], run_ts, tag)
                 try:
-                    write_run_output(
-                        Path(args.out) / run_relpath(test["name"], run_ts, tag),
-                        cm_data,
-                    )
+                    write_run_output(run_out_dir, cm_data)
+                    written_out_dir = str(run_out_dir)
                 except OSError as e:
                     print(f"Failed to write output for {test['name']}: {e}", flush=True)
                     out_failure = f"writing output failed: {e}"
@@ -1235,7 +1257,19 @@ def run_tests(
                     else:
                         failure_msg = f"{failure_msg}; Alerts failed: {joined}"
             duration = time.time() - start_time
-            results.append((test["name"], status, duration, failure_msg))
+            results.append(
+                summary.TestSummary(
+                    name=test["name"],
+                    status=status,
+                    duration=duration,
+                    tag=tag,
+                    failure_msg=failure_msg,
+                    stats_jsonl=cm_data.stats_jsonl if cm_data is not None else None,
+                    out_dir=written_out_dir,
+                    uri=run_uri(args.dest, test["name"], run_ts, tag) if ran else None,
+                    ran=ran,
+                )
+            )
         finally:
             # Drop the copied .ate-dev-env.sh so the next test cannot
             # accidentally inherit this one's cluster/project if the next

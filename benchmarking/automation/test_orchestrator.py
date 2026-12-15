@@ -1068,8 +1068,8 @@ class TargetClusterCredentialsTest(unittest.TestCase):
                     subprocess.CalledProcessError(1, ["kubectl", "get"]),
                 ]
                 result, = orchestrator.run_tests([test], args, "tag", 0, self.snapshot, {})
-                self.assertEqual(result[1], "config-error")
-                self.assertIn(message, result[3])
+                self.assertEqual(result.status, "config-error")
+                self.assertIn(message, result.failure_msg)
                 self.assertEqual(run.call_count, expected_calls)
                 workloads.assert_not_called()
                 substrate.assert_not_called()
@@ -1086,7 +1086,7 @@ class TargetClusterCredentialsTest(unittest.TestCase):
             mock.patch("orchestrator.prepare_target_cluster") as prepare,
         ):
             result, = orchestrator.run_tests([test], args, "tag", 0, self.snapshot, {})
-        self.assertEqual(result[1], "config-error")
+        self.assertEqual(result.status, "config-error")
         stderr.write.assert_any_call("fixture diagnostic\n")
         prepare.assert_not_called()
         self.assertFalse((self.root / orchestrator.ENV_FILE_NAME).exists())
@@ -1119,7 +1119,7 @@ class TargetClusterCredentialsTest(unittest.TestCase):
             mock.patch("orchestrator.run_test", return_value=("complete", _cm())),
         ):
             results = orchestrator.run_tests(tests, args, "tag", 0, self.snapshot, {})
-        self.assertEqual([result[1] for result in results], ["complete", "complete"])
+        self.assertEqual([result.status for result in results], ["complete", "complete"])
         prepare.assert_called_once_with(self.snapshot, configure_docker=False)
         self.assertEqual(ttype.workloads.call_args_list, [mock.call(test) for test in tests])
         self.assertEqual(cleanup.call_count, 4)
@@ -1163,7 +1163,7 @@ class TargetClusterCredentialsTest(unittest.TestCase):
             mock.patch("orchestrator.run_test", return_value=("complete", _cm())),
         ):
             results = orchestrator.run_tests(tests, args, "tag", 0, self.snapshot, {})
-        self.assertEqual([result[1] for result in results], ["complete", "config-error", "complete"])
+        self.assertEqual([result.status for result in results], ["complete", "config-error", "complete"])
         self.assertEqual(select.call_count, 3)
         self.assertEqual(cleanup.call_count, 4)
 
@@ -1199,8 +1199,8 @@ class TargetClusterCredentialsTest(unittest.TestCase):
                     mock.patch("orchestrator.run_test", side_effect=mutate_after_first) as run_test,
                 ):
                     results = orchestrator.run_tests(tests, args, "tag", 0, self.snapshot, {})
-                self.assertEqual([result[1] for result in results], ["complete", "config-error"])
-                self.assertIn(error, results[1][3])
+                self.assertEqual([result.status for result in results], ["complete", "config-error"])
+                self.assertIn(error, results[1].failure_msg)
                 prepare.assert_called_once_with(self.snapshot, configure_docker=False)
                 self.assertEqual(cleanup.call_count, 2)
                 self.assertEqual(uninstall.call_count, 2)
@@ -1489,7 +1489,7 @@ class TeardownFailureTest(unittest.TestCase):
             ):
                 orchestrator.main()
         self.assertEqual(exit_.exception.code, 1)
-        return [(name, status, msg) for name, status, _, msg in junit.call_args.args[1]], run_test
+        return [(item.name, item.status, item.failure_msg) for item in junit.call_args.args[1]], run_test
 
     def test_main_reports_the_test_failed_and_runs_the_next(self):
         # The first test's sweep, then its teardown fails.
@@ -1592,8 +1592,8 @@ class UninstallTestWorkloadsTest(unittest.TestCase):
                 self.assertRaises(SystemExit) as exit_,
             ):
                 orchestrator.main()
-        (_, status, _, failure_msg), = junit.call_args.args[1]
-        return exit_.exception.code, (status, failure_msg), [c[0] for c in order.mock_calls]
+        (item,) = junit.call_args.args[1]
+        return exit_.exception.code, (item.status, item.failure_msg), [c[0] for c in order.mock_calls]
 
     def test_failed_uninstall(self):
         stuck = "uninstalling workloads failed: template stuck"
@@ -1698,6 +1698,7 @@ class AlertingIntegrationTest(unittest.TestCase):
         out_dir=None,
         dest="gs://b/p",
         write_run_output_side_effect=None,
+        deploy_substrate_side_effect=None,
     ):
         if entries is None:
             entries = [{
@@ -1759,7 +1760,7 @@ class AlertingIntegrationTest(unittest.TestCase):
                         return_value={"KUBECONFIG": "/config", "KUBECTL_CONTEXT": "bench"}
                     ),
                     sweep_all_workloads=mock.Mock(return_value=[]),
-                    deploy_substrate=mock.DEFAULT,
+                    deploy_substrate=mock.Mock(side_effect=deploy_substrate_side_effect),
                 ),
                 mock.patch.dict(os.environ),
                 mock.patch.dict(orchestrator._ORIG_ENV),
@@ -2111,6 +2112,37 @@ class AlertingIntegrationTest(unittest.TestCase):
             self.assertNotIn("writing output failed", summary)
             failure = ET.fromstring(xml_text).find("./testcase/failure")
             self.assertEqual(failure.attrib["message"], "Test finished with status: failed")
+
+    def test_main_prints_summary_and_still_writes_junit_on_bad_stats(self):
+        stats = (
+            "{bad json\n"
+            '{"metric": "nighthawk_testing", "measurements": {"slo_max_rps": 750.0, "dropped": null}}\n'
+        )
+        cm = _cm({"alerts": []}, stats_jsonl=stats)
+        code, xml_text, _, out = self._run_main(cm, out_dir=None, dest="gs://b/p/")
+        self.assertEqual(code, 0)
+        self.assertIn("t1: complete", out)
+        self.assertIn("tag=abc1234", out)
+        self.assertIn("uri: gs://b/p/runs/t1/", out)
+        self.assertIn("warning: stats.jsonl line 1 is not valid JSON", out)
+        self.assertIn("nighthawk_testing", out)
+        self.assertIn("slo_max_rps: 750.0", out)
+        self.assertNotIn("dropped", out)
+        self.assertIsNotNone(ET.fromstring(xml_text).find("./testcase"))
+
+    def test_main_pre_run_failure_omits_uri_and_stats_not_returned(self):
+        code, _, _, out = self._run_main(
+            None,
+            out_dir=None,
+            dest="gs://b/p",
+            deploy_substrate_side_effect=RuntimeError("deploy boom"),
+        )
+        self.assertEqual(code, 1)
+        self.assertIn("t1: error", out)
+        self.assertIn("deploy boom", out)
+        self.assertNotIn("uri:", out)
+        self.assertNotIn("stats.jsonl not returned", out)
+
 
 class NighthawkIngressWorkloadsTest(unittest.TestCase):
     ENTRY = {
