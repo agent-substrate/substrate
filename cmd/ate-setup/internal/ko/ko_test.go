@@ -15,6 +15,8 @@
 package ko
 
 import (
+	"bufio"
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -22,6 +24,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -254,5 +257,202 @@ func TestBuildEachStopsAfterAttempts(t *testing.T) {
 	}
 	if got := koRuns(t, dir, "atelet"); got != 0 {
 		t.Errorf("ko built atelet %d times, want 0", got)
+	}
+}
+
+func fastResolveBackoff(t *testing.T) {
+	t.Helper()
+	original := resolveBackoff
+	resolveBackoff = wait.Backoff{Steps: original.Steps, Duration: time.Millisecond, Factor: 1}
+	t.Cleanup(func() { resolveBackoff = original })
+}
+
+// flakyResolveKo writes a ko stand-in that fails the first failures calls with
+// exitCode and stderr, then echoes stdin.
+func flakyResolveKo(t *testing.T, failures, exitCode int, stderr string) (binary, runsFile string) {
+	t.Helper()
+	dir := t.TempDir()
+	runsFile = filepath.Join(dir, "runs")
+	binary = filepath.Join(dir, "ko")
+	script := "#!/bin/sh\n" +
+		"echo run >> " + runsFile + "\n" +
+		"if [ $(wc -l < " + runsFile + ") -le " + strconv.Itoa(failures) + " ]; then\n" +
+		"  printf '%s\\n' '" + stderr + "' >&2\n" +
+		"  exit " + strconv.Itoa(exitCode) + "\n" +
+		"fi\n" +
+		"cat\n"
+	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return binary, runsFile
+}
+
+func resolveRuns(t *testing.T, runsFile string) int {
+	t.Helper()
+	raw, err := os.ReadFile(runsFile)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.Count(string(raw), "run")
+}
+
+func TestResolveRetryBehavior(t *testing.T) {
+	fastResolveBackoff(t)
+	const inputManifest = "apiVersion: v1\nkind: ConfigMap\n"
+
+	tests := []struct {
+		name     string
+		failures int
+		exitCode int
+		stderr   string
+		wantErr  bool
+		wantRuns int
+	}{
+		{
+			name:     "retries ko panic exit code 2 and preserves stdin",
+			failures: 2,
+			exitCode: 2,
+			stderr:   "panic: runtime error: invalid memory address or nil pointer dereference",
+			wantRuns: 3,
+		},
+		{
+			name:     "retries ko runtime fatal error exit code 2",
+			failures: 1,
+			exitCode: 2,
+			stderr:   "fatal error: concurrent map writes",
+			wantRuns: 2,
+		},
+		{
+			name:     "retries local registry HTTP/2 stream error",
+			failures: 1,
+			exitCode: 1,
+			stderr:   "Patch \"http://localhost:5001/v2/objectstore-plugin/blobs/uploads/1\": stream error: stream ID 255; INTERNAL_ERROR",
+			wantRuns: 2,
+		},
+		{
+			name:     "stops after max attempts on repeated panic",
+			failures: 5,
+			exitCode: 2,
+			stderr:   "panic: runtime error: invalid memory address or nil pointer dereference",
+			wantErr:  true,
+			wantRuns: 3,
+		},
+		{
+			name:     "does not retry deterministic compile error",
+			failures: 5,
+			exitCode: 1,
+			stderr:   "cmd/ateapi/main.go:10:2: undefined: missingSymbol",
+			wantErr:  true,
+			wantRuns: 1,
+		},
+		{
+			name:     "does not retry Go syntax unexpected EOF",
+			failures: 5,
+			exitCode: 1,
+			stderr:   "cmd/ateapi/main.go:42:1: syntax error: unexpected EOF",
+			wantErr:  true,
+			wantRuns: 1,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			binary, runsFile := flakyResolveKo(t, tc.failures, tc.exitCode, tc.stderr)
+			stderrFile, err := os.CreateTemp(t.TempDir(), "ko-stderr")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = stderrFile.Close() })
+			r := &Runner{Root: t.TempDir(), Stderr: stderrFile, binary: binary}
+
+			got, err := r.ResolveBytes(t.Context(), []byte(inputManifest))
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ResolveBytes() error = %v, wantErr %v", err, tc.wantErr)
+			}
+			if !tc.wantErr && string(got) != inputManifest {
+				t.Errorf("ResolveBytes() = %q, want %q", got, inputManifest)
+			}
+			if runs := resolveRuns(t, runsFile); runs != tc.wantRuns {
+				t.Errorf("ko resolve ran %d times, want %d", runs, tc.wantRuns)
+			}
+			forwarded, err := os.ReadFile(stderrFile.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(forwarded), tc.stderr) {
+				t.Errorf("forwarded stderr = %q, want it to contain %q", forwarded, tc.stderr)
+			}
+		})
+	}
+}
+
+func TestResolveDoesNotRetryCanceledContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if isRetryableResolveError(ctx, errors.New("exit status 1"), []byte("stream error: stream ID 255")) {
+		t.Fatal("isRetryableResolveError() = true for canceled context, want false")
+	}
+
+	// Cancel during attempt 1 after retryable stderr is written; with a long
+	// backoff, Resolve must return immediately without retrying.
+	original := resolveBackoff
+	resolveBackoff = wait.Backoff{Steps: 3, Duration: time.Hour, Factor: 1}
+	t.Cleanup(func() { resolveBackoff = original })
+
+	dir := t.TempDir()
+	fifo := filepath.Join(dir, "hold")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fifoHold, err := os.OpenFile(fifo, os.O_RDWR, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = fifoHold.Close() })
+
+	runsFile := filepath.Join(dir, "runs")
+	binary := filepath.Join(dir, "ko")
+	script := "#!/bin/sh\n" +
+		"echo run >> " + runsFile + "\n" +
+		"echo 'stream error: stream ID 255' >&2\n" +
+		"exec cat < " + fifo + "\n"
+	if err := os.WriteFile(binary, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	rPipe, wPipe, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	runCtx, runCancel := context.WithCancel(t.Context())
+	defer runCancel()
+
+	scanDone := make(chan struct{})
+	go func() {
+		defer close(scanDone)
+		scanner := bufio.NewScanner(rPipe)
+		for scanner.Scan() {
+			if strings.Contains(scanner.Text(), "stream error:") {
+				runCancel()
+				return
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		_ = wPipe.Close()
+		<-scanDone
+		_ = rPipe.Close()
+	})
+
+	r := &Runner{Root: t.TempDir(), Stderr: wPipe, binary: binary}
+	if _, err := r.Resolve(runCtx, "manifest.yaml", nil); err == nil {
+		t.Fatal("Resolve() error = nil for canceled context")
+	}
+	if runs := resolveRuns(t, runsFile); runs != 1 {
+		t.Errorf("ko resolve ran %d times on canceled context, want 1", runs)
 	}
 }
