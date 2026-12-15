@@ -82,7 +82,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
-	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 	"google.golang.org/grpc/reflection"
 	"google.golang.org/grpc/status"
@@ -96,7 +95,6 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/events"
 	"k8s.io/utils/clock"
-	"k8s.io/utils/lru"
 )
 
 var (
@@ -586,6 +584,7 @@ func main() {
 		serverboot.Fatal(ctx, "Failed to serve", err)
 	}
 	<-drainDone
+	workerDialer.Close()
 	stopTracker()
 	// Workers stop once their operations see the cancellation. The bound keeps
 	// one that does not from holding atelet past its telemetry flushes.
@@ -939,10 +938,11 @@ func (s *Atelet) Run(ctx context.Context, req *ateletpb.RunRequest) (resp *atele
 		return nil, err
 	}
 
-	client, err := s.dialWorker(ctx, req.GetWorkerPodUid())
+	client, release, err := s.dialWorker(req.GetWorkerPodUid())
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	spec, err := buildWorkerWorkloadSpec(req.GetSpec(), containerSpecs)
 	if err != nil {
@@ -1120,10 +1120,11 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 
 	checkpointDir := ateletpath.CheckpointStateDir(actorUID)
 
-	client, err := s.dialWorker(opCtx, req.GetWorkerPodUid())
+	client, release, err := s.dialWorker(req.GetWorkerPodUid())
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	// Tell worker to take the checkpoint and delete containers. worker reports the
 	// exact files it wrote so we ship precisely that set (gVisor's image files,
@@ -1146,6 +1147,7 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 		ActorDirs:             ateletpath.ActorDirs(actorUID),
 	})
 	dWorker = time.Since(tWorker)
+	release()
 	if err != nil {
 		// TODO(#3046): Worker should classify checkpoint failures that left
 		// the workload intact as retriable.
@@ -1884,10 +1886,11 @@ func (s *Atelet) Restore(ctx context.Context, req *ateletpb.RestoreRequest) (res
 		return nil, mountErr
 	}
 
-	client, err := s.dialWorker(ctx, req.GetWorkerPodUid())
+	client, release, err := s.dialWorker(req.GetWorkerPodUid())
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 
 	// Tell worker to do runsc create + runsc restore for the sandbox and all
 	// application containers.
@@ -2182,10 +2185,11 @@ func (s *Atelet) terminateWorkloadOnWorker(ctx context.Context, req *ateletpb.Te
 		return fmt.Errorf("failed to ensure sandbox assets during terminate (actor: %s, actorUID: %s): %w", actorRef, actorUID, err)
 	}
 
-	client, err := s.dialWorker(ctx, workerPodUID)
+	client, release, err := s.dialWorker(workerPodUID)
 	if err != nil {
 		return fmt.Errorf("failed to dial worker for terminate (actor: %s, actorUID: %s): %w", actorRef, actorUID, err)
 	}
+	defer release()
 
 	spec, err := buildWorkerWorkloadSpec(req.GetSpec(), nil)
 	if err != nil {
@@ -2327,14 +2331,14 @@ func (s *Atelet) prepareOCIBundles(
 	return containerSpecs, nil
 }
 
-// dialWorker opens (or reuses) the gRPC connection to the target worker
-// pod and returns a worker client.
-func (s *Atelet) dialWorker(ctx context.Context, workerPodUID string) (ateworkerpb.WorkerClient, error) {
-	conn, err := s.workerDialer.DialWorkerPod(ctx, workerPodUID)
+// dialWorker opens (or reuses) a pooled gRPC connection to the target worker
+// pod and returns a worker client along with an idempotent release function.
+func (s *Atelet) dialWorker(workerPodUID string) (ateworkerpb.WorkerClient, func(), error) {
+	conn, release, err := s.workerDialer.DialWorkerPod(workerPodUID)
 	if err != nil {
-		return nil, fmt.Errorf("while getting worker conn for %s: %w", workerPodUID, err)
+		return nil, nil, fmt.Errorf("while getting worker conn for %s: %w", workerPodUID, err)
 	}
-	return ateworkerpb.NewWorkerClient(conn), nil
+	return ateworkerpb.NewWorkerClient(conn), release, nil
 }
 
 // buildWorkerWorkloadSpec projects the atelet-facing workload spec onto
@@ -2439,64 +2443,6 @@ func toWorkerWakeupProbe(in *ateletpb.WakeupProbe) *ateworkerpb.WakeupProbe {
 	}
 	out.TimeoutSeconds = in.GetTimeoutSeconds()
 	return out
-}
-
-type WorkerDialer struct {
-	// mu makes the lookup, create and insert in DialWorkerPod atomic, so
-	// concurrent dials for a pod share one conn. NewClient does no I/O, so
-	// holding mu across it is cheap.
-	mu    sync.Mutex
-	conns *lru.Cache
-}
-
-// newWorkerDialer builds a dialer whose cache closes the connections it
-// evicts. A conn pushed out of the LRU without Close is not reclaimed: grpc
-// keeps most of its goroutines and buffers alive for the life of the process
-// (the channel idle timeout parks only one of them). Closing on eviction can
-// fail an RPC still in flight on a conn that aged to the LRU tail, but that
-// failure is visible and retryable, unlike the leak.
-//
-// TODO: Consider pool semantics instead of a cache: a conn evicted for
-// capacity would drain — close only once its last in-flight RPC finishes
-// (e.g. refcounted checkout/release) — rather than being closed out from
-// under a caller. Worth revisiting if the retryable eviction failures show
-// up in practice.
-func newWorkerDialer(size int) *WorkerDialer {
-	return &WorkerDialer{
-		conns: lru.NewWithEvictionFunc(size, func(_ lru.Key, value interface{}) {
-			value.(*grpc.ClientConn).Close()
-		}),
-	}
-}
-
-// workerSocketPath resolves a pod UID to the worker socket atelet dials. A
-// variable because the real path is rooted at the node's BasePath, which a
-// test cannot serve on.
-var workerSocketPath = nodepath.WorkerSocketPath
-
-func (d *WorkerDialer) DialWorkerPod(ctx context.Context, podUID string) (*grpc.ClientConn, error) {
-	key := podUID
-
-	d.mu.Lock()
-	defer d.mu.Unlock()
-
-	connAny, ok := d.conns.Get(key)
-	if ok {
-		return connAny.(*grpc.ClientConn), nil
-	}
-
-	conn, err := grpc.NewClient(
-		"unix://"+workerSocketPath(podUID),
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
-		grpc.WithStatsHandler(otelgrpc.NewClientHandler()),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("while creating atelet gRPC client connection: %w", err)
-	}
-
-	d.conns.Add(key, conn)
-
-	return conn, nil
 }
 
 // resetSandboxAssetsDir empties the actor's sandbox assets dir for Restore
