@@ -89,9 +89,7 @@ the response trailer, and the client wall clock in a `<name>_rtt` row, so
 compare a Python row with a Go or Node.js row through its `_rtt` row.
 
 There is one `golden_snapshot` row per template in benchmark-workloads: read
-the `glutton`, `glutton-node` or `sweperf-astropy-7336` row. The Go test
-installs deploy.sh's default templates, whose goldens build together on the
-one worker, so its `golden_snapshot_s` is not comparable with the others.
+the `glutton`, `glutton-node` or `sweperf-astropy-7336` row.
 
 A glutton actor lives for the whole run, so each Go and Node.js run records
 one `ColdStart`, first suspend and first resume sample. Repeat the run to
