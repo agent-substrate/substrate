@@ -115,61 +115,126 @@ func TestResumeActor_RunningFastPathDoesNotAcquireLease(t *testing.T) {
 	}
 }
 
-func TestResumeActor_CrashedFastPathDoesNotAcquireLease(t *testing.T) {
+func TestResumeActor_NonResumableFastPathDoesNotAcquireLease(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	persistence := newTestPersistence(t)
-	actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
-	created := storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
-		Metadata: &ateapi.ResourceMetadata{Atespace: actorRef.Atespace, Name: actorRef.Name},
-		Status:   &ateapi.ActorStatus{State: ateapi.ActorState_ACTOR_STATE_CRASHED},
-	})
-	lease, err := persistence.AcquireLease(ctx, actorLeaseKey(actorRef))
-	if err != nil {
-		t.Fatalf("AcquireLease: %v", err)
+
+	for _, state := range []ateapi.ActorState{
+		ateapi.ActorState_ACTOR_STATE_CRASHED,
+		ateapi.ActorState_ACTOR_STATE_DELETING,
+	} {
+		t.Run(state.String(), func(t *testing.T) {
+			actorRef := resources.ActorRef{Atespace: "team-a", Name: fmt.Sprintf("id%d", state)}
+			created := storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
+				Metadata: &ateapi.ResourceMetadata{Atespace: actorRef.Atespace, Name: actorRef.Name},
+				Status:   &ateapi.ActorStatus{State: state},
+			})
+			lease, err := persistence.AcquireLease(ctx, actorLeaseKey(actorRef))
+			if err != nil {
+				t.Fatalf("AcquireLease: %v", err)
+			}
+			defer lease.Close()
+
+			wantMsg := fmt.Sprintf("Actor %s cannot be resumed from %v", actorRef, state)
+			tests := []struct {
+				name         string
+				precondition store.Precondition
+				wantCode     codes.Code
+				wantMsg      string
+			}{
+				{
+					name:     "empty precondition",
+					wantCode: codes.FailedPrecondition,
+					wantMsg:  wantMsg,
+				},
+				{
+					name:         "version mismatch",
+					precondition: store.Precondition{Version: created.GetMetadata().GetVersion() + 1},
+					wantCode:     codes.Aborted,
+				},
+				{
+					name:         "uid mismatch",
+					precondition: store.Precondition{UID: "00000000-0000-0000-0000-000000000099"},
+					wantCode:     codes.Aborted,
+				},
+			}
+
+			for _, tt := range tests {
+				t.Run(tt.name, func(t *testing.T) {
+					st := &leaseCountingStore{Interface: persistence}
+					w := &ActorWorkflow{gates: testGates, store: st}
+
+					got, resumed, err := w.ResumeActor(ctx, actorRef, tt.precondition)
+					stErr, ok := apierror.FromError(err)
+					if !ok {
+						t.Fatalf("apierror.FromError(%v) ok = false, want true", err)
+					}
+					if stErr.Code() != tt.wantCode {
+						t.Fatalf("status code = %v, want %v (err: %v)", stErr.Code(), tt.wantCode, err)
+					}
+					if tt.wantMsg != "" && stErr.Message() != tt.wantMsg {
+						t.Errorf("status message = %q, want %q", stErr.Message(), tt.wantMsg)
+					}
+					if got != nil {
+						t.Errorf("ResumeActor actor = %v, want nil", got)
+					}
+					if resumed {
+						t.Error("ResumeActor resumed = true, want false")
+					}
+					if st.acquireCalls != 0 {
+						t.Errorf("AcquireLease calls = %d, want 0", st.acquireCalls)
+					}
+				})
+			}
+		})
 	}
-	defer lease.Close()
+}
 
-	wantCrashedMsg := fmt.Sprintf("AssignWorker prerequisite not met for Actor: %s (got: %v, want %s)",
-		actorRef, ateapi.ActorState_ACTOR_STATE_CRASHED, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
+func TestResumeActor_NonResumableUnderLeaseShortCircuits(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	persistence := newTestPersistence(t)
 
-	tests := []struct {
-		name         string
-		precondition store.Precondition
-		wantCode     codes.Code
-		wantMsg      string
-	}{
-		{
-			name:     "empty precondition",
-			wantCode: codes.FailedPrecondition,
-			wantMsg:  wantCrashedMsg,
-		},
-		{
-			name:         "version mismatch",
-			precondition: store.Precondition{Version: created.GetMetadata().GetVersion() + 1},
-			wantCode:     codes.Aborted,
-		},
-		{
-			name:         "uid mismatch",
-			precondition: store.Precondition{UID: "00000000-0000-0000-0000-000000000099"},
-			wantCode:     codes.Aborted,
-		},
-	}
+	for _, state := range allActorStates {
+		switch state {
+		case ateapi.ActorState_ACTOR_STATE_RUNNING,
+			ateapi.ActorState_ACTOR_STATE_SUSPENDED,
+			ateapi.ActorState_ACTOR_STATE_RESUMING:
+			continue
+		}
+		t.Run(state.String(), func(t *testing.T) {
+			actorRef := resources.ActorRef{Atespace: "team-a", Name: fmt.Sprintf("id%d", state)}
+			// Seed SUSPENDED with a missing template and an unprovisioned
+			// external volume. After the pre-lease read, the actor moves to
+			// state before the lease is acquired, so the post-lease path must
+			// reject it without reading the template or creating volumes.
+			seedWorkflowActor(t, ctx, persistence, actorRef, "ns", "missing-tmpl", ateapi.ActorState_ACTOR_STATE_SUSPENDED, func(a *ateapi.Actor) {
+				a.Status.ExternalVolumes = []*ateapi.ActorExternalVolume{{Name: "data"}}
+			})
+			seeded := mustReadActor(t, ctx, persistence, actorRef)
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			st := &leaseCountingStore{Interface: persistence}
+			st := &replacingLeaseStore{
+				Interface: persistence,
+				replace: func() {
+					mustUpdateActorStatus(t, ctx, persistence, seeded, func(s *ateapi.ActorStatus) {
+						s.State = state
+					})
+				},
+			}
 			w := &ActorWorkflow{gates: testGates, store: st}
 
-			got, resumed, err := w.ResumeActor(ctx, actorRef, tt.precondition)
+			got, resumed, err := w.ResumeActor(ctx, actorRef, store.Precondition{})
 			stErr, ok := apierror.FromError(err)
 			if !ok {
 				t.Fatalf("apierror.FromError(%v) ok = false, want true", err)
 			}
-			if stErr.Code() != tt.wantCode {
-				t.Fatalf("status code = %v, want %v (err: %v)", stErr.Code(), tt.wantCode, err)
+			if stErr.Code() != codes.FailedPrecondition {
+				t.Fatalf("status code = %v, want %v (err: %v)", stErr.Code(), codes.FailedPrecondition, err)
 			}
-			if tt.wantMsg != "" && stErr.Message() != tt.wantMsg {
-				t.Errorf("status message = %q, want %q", stErr.Message(), tt.wantMsg)
+			wantMsg := fmt.Sprintf("Actor %s cannot be resumed from %v", actorRef, state)
+			if stErr.Message() != wantMsg {
+				t.Errorf("status message = %q, want %q", stErr.Message(), wantMsg)
 			}
 			if got != nil {
 				t.Errorf("ResumeActor actor = %v, want nil", got)
@@ -177,61 +242,62 @@ func TestResumeActor_CrashedFastPathDoesNotAcquireLease(t *testing.T) {
 			if resumed {
 				t.Error("ResumeActor resumed = true, want false")
 			}
-			if st.acquireCalls != 0 {
-				t.Errorf("AcquireLease calls = %d, want 0", st.acquireCalls)
+			stored := mustReadActor(t, ctx, persistence, actorRef)
+			if stored.GetStatus().GetState() != state {
+				t.Errorf("stored state = %v, want %v", stored.GetStatus().GetState(), state)
+			}
+			vols := stored.GetStatus().GetExternalVolumes()
+			if len(vols) != 1 {
+				t.Fatalf("stored external volumes = %d, want 1", len(vols))
+			}
+			if gotVol := vols[0].GetExternalVolume(); gotVol != nil {
+				t.Errorf("stored external volume = %v, want nil", gotVol)
 			}
 		})
 	}
 }
 
-func TestResumeActor_CrashedUnderLeaseShortCircuits(t *testing.T) {
+// TestResumeActor_TransitionalStatesAcquireLease verifies that SUSPENDING and
+// REVERTING still attempt lease acquisition before state rejection so callers
+// contending with an in-flight suspend or revert receive retryable Aborted.
+func TestResumeActor_TransitionalStatesAcquireLease(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	persistence := newTestPersistence(t)
-	actorRef := resources.ActorRef{Atespace: "team-a", Name: "id1"}
-	// Seed SUSPENDED with a missing template and an unprovisioned external
-	// volume. After the pre-lease read, the actor transitions to CRASHED
-	// before the lease is acquired, so the post-lease path must reject CRASHED
-	// without reading the template or creating volumes.
-	seedWorkflowActor(t, ctx, persistence, actorRef, "ns", "missing-tmpl", ateapi.ActorState_ACTOR_STATE_SUSPENDED, func(a *ateapi.Actor) {
-		a.Status.ExternalVolumes = []*ateapi.ActorExternalVolume{{Name: "data"}}
-	})
-	seeded := mustReadActor(t, ctx, persistence, actorRef)
 
-	st := &replacingLeaseStore{
-		Interface: persistence,
-		replace: func() {
-			mustUpdateActorStatus(t, ctx, persistence, seeded, func(s *ateapi.ActorStatus) {
-				s.State = ateapi.ActorState_ACTOR_STATE_CRASHED
+	for _, state := range []ateapi.ActorState{
+		ateapi.ActorState_ACTOR_STATE_SUSPENDING,
+		ateapi.ActorState_ACTOR_STATE_REVERTING,
+	} {
+		t.Run(state.String(), func(t *testing.T) {
+			actorRef := resources.ActorRef{Atespace: "team-a", Name: fmt.Sprintf("id%d", state)}
+			storetest.MustCreateActor(t, ctx, persistence, &ateapi.Actor{
+				Metadata: &ateapi.ResourceMetadata{Atespace: actorRef.Atespace, Name: actorRef.Name},
+				Status:   &ateapi.ActorStatus{State: state},
 			})
-		},
-	}
-	w := &ActorWorkflow{gates: testGates, store: st}
+			lease, err := persistence.AcquireLease(ctx, actorLeaseKey(actorRef))
+			if err != nil {
+				t.Fatalf("AcquireLease: %v", err)
+			}
+			defer lease.Close()
 
-	got, resumed, err := w.ResumeActor(ctx, actorRef, store.Precondition{})
-	stErr, ok := apierror.FromError(err)
-	if !ok {
-		t.Fatalf("apierror.FromError(%v) ok = false, want true", err)
-	}
-	if stErr.Code() != codes.FailedPrecondition {
-		t.Fatalf("status code = %v, want %v (err: %v)", stErr.Code(), codes.FailedPrecondition, err)
-	}
-	wantMsg := fmt.Sprintf("AssignWorker prerequisite not met for Actor: %s (got: %v, want %s)",
-		actorRef, ateapi.ActorState_ACTOR_STATE_CRASHED, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
-	if stErr.Message() != wantMsg {
-		t.Errorf("status message = %q, want %q", stErr.Message(), wantMsg)
-	}
-	if got != nil {
-		t.Errorf("ResumeActor actor = %v, want nil", got)
-	}
-	if resumed {
-		t.Error("ResumeActor resumed = true, want false")
-	}
-	stored := mustReadActor(t, ctx, persistence, actorRef)
-	if stored.GetStatus().GetState() != ateapi.ActorState_ACTOR_STATE_CRASHED {
-		t.Errorf("stored state = %v, want %v", stored.GetStatus().GetState(), ateapi.ActorState_ACTOR_STATE_CRASHED)
-	}
-	if gotVol := stored.GetStatus().GetExternalVolumes()[0].GetExternalVolume(); gotVol != nil {
-		t.Errorf("stored external volume = %v, want nil", gotVol)
+			st := &leaseCountingStore{Interface: persistence}
+			w := &ActorWorkflow{gates: testGates, store: st}
+
+			got, resumed, err := w.ResumeActor(ctx, actorRef, store.Precondition{})
+			if code := apierror.Code(err); code != codes.Aborted {
+				t.Fatalf("apierror.Code(err) = %v, want %v (err: %v)", code, codes.Aborted, err)
+			}
+			if got != nil {
+				t.Errorf("ResumeActor actor = %v, want nil", got)
+			}
+			if resumed {
+				t.Error("ResumeActor resumed = true, want false")
+			}
+			if st.acquireCalls != 1 {
+				t.Errorf("AcquireLease calls = %d, want 1", st.acquireCalls)
+			}
+		})
 	}
 }
 
@@ -1046,8 +1112,8 @@ func TestResumeActorWorkflow_RejectedAndIdempotentPaths(t *testing.T) {
 // edge's state gating: every state outside SUSPENDED and RESUMING is
 // rejected with FailedPrecondition before any dependency is touched.
 // (SUSPENDED assignment and RESUMING recovery are exercised by the
-// assignment-attempt and worker-validation tests; RUNNING and CRASHED never
-// reach this step because the orchestrator early-returns.)
+// assignment-attempt and worker-validation tests; other states never reach
+// this step from ResumeActor because the orchestrator early-returns.)
 func TestEnsureWorkerAssigned_RejectsNonResumableStates(t *testing.T) {
 	ctx := context.Background()
 	w := &ActorWorkflow{gates: testGates}

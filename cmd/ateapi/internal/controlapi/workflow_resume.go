@@ -74,10 +74,13 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 			lifecycleOpAttrs(actor, tele.SnapshotKind, tele.WireFidelity)...)
 	}()
 
-	// Routed requests call ResumeActor even when the actor is already running
-	// or crashed. Read before taking the distributed lease so those checks do
-	// not upsert and delete a PostgreSQL lease row. Any state that needs work
-	// is read again under the lease below.
+	// Routed requests call ResumeActor even when the actor is already running,
+	// crashed, or deleting. Read before taking the distributed lease so those
+	// checks do not upsert and delete a PostgreSQL lease row. Transitional
+	// states (SUSPENDING, REVERTING) still acquire the lease so callers
+	// contending with an in-flight suspend or revert receive retryable Aborted
+	// instead of FailedPrecondition; every remaining state is re-checked under
+	// the lease below.
 	// actor stays nil until the guards match, so a refused call does not label
 	// its metric with another actor's template and pool.
 	observed, err := w.store.GetActor(ctx, actorRef)
@@ -92,8 +95,8 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 	case ateapi.ActorState_ACTOR_STATE_RUNNING:
 		wasRunning = true
 		return actor, false, nil
-	case ateapi.ActorState_ACTOR_STATE_CRASHED:
-		return nil, false, assignWorkerPrerequisiteError(actorRef, state)
+	case ateapi.ActorState_ACTOR_STATE_CRASHED, ateapi.ActorState_ACTOR_STATE_DELETING:
+		return nil, false, apierror.FailedPrecondition("Actor %s cannot be resumed from %v", actorRef, state)
 	}
 
 	leaseCtx, lease, err := w.acquireActorLease(ctx, actorRef)
@@ -110,8 +113,9 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 	case ateapi.ActorState_ACTOR_STATE_RUNNING:
 		wasRunning = true
 		return actor, false, nil
-	case ateapi.ActorState_ACTOR_STATE_CRASHED:
-		return nil, false, assignWorkerPrerequisiteError(actorRef, state)
+	case ateapi.ActorState_ACTOR_STATE_SUSPENDED, ateapi.ActorState_ACTOR_STATE_RESUMING:
+	default:
+		return nil, false, apierror.FailedPrecondition("Actor %s cannot be resumed from %v", actorRef, state)
 	}
 	var created *ateapi.Actor
 	var volumes []actorVolume
@@ -152,7 +156,8 @@ func (w *ActorWorkflow) ResumeActor(ctx context.Context, actorRef resources.Acto
 }
 
 // loadActorForResume fetches the current actor record, checks it against
-// precondition, and fetches its template.
+// precondition, and fetches its template when the actor is SUSPENDED or
+// RESUMING.
 func (w *ActorWorkflow) loadActorForResume(ctx context.Context, actorRef resources.ActorRef, precondition store.Precondition) (_ *ateapi.Actor, _ *ateapi.ActorTemplate, err error) {
 	ctx, done := stepSpan(ctx, "LoadActorForResume")
 	defer func() { err = done(err) }()
@@ -168,10 +173,11 @@ func (w *ActorWorkflow) loadActorForResume(ctx context.Context, actorRef resourc
 		return nil, nil, err
 	}
 
-	// RUNNING and CRASHED actors have no pending restore to prepare for.
-	// Short-circuit immediately to avoid an unnecessary template read.
+	// Only SUSPENDED and RESUMING actors have a restore to prepare for.
+	// Short-circuit all other states to avoid an unnecessary template read.
 	switch actor.GetStatus().GetState() {
-	case ateapi.ActorState_ACTOR_STATE_RUNNING, ateapi.ActorState_ACTOR_STATE_CRASHED:
+	case ateapi.ActorState_ACTOR_STATE_SUSPENDED, ateapi.ActorState_ACTOR_STATE_RESUMING:
+	default:
 		return actor, nil, nil
 	}
 
@@ -273,10 +279,6 @@ func (w *ActorWorkflow) ensureVolumesCreated(ctx context.Context, actorRef resou
 	return actor, volumes, nil
 }
 
-func assignWorkerPrerequisiteError(actorRef resources.ActorRef, state ateapi.ActorState) error {
-	return apierror.FailedPrecondition("AssignWorker prerequisite not met for Actor: %s (got: %v, want %s)", actorRef, state, ateapi.ActorState_ACTOR_STATE_SUSPENDED)
-}
-
 // ensureWorkerAssigned assigns a worker and leaves the actor RESUMING.
 // Re-entry validates the recorded assignment before reuse.
 // Version conflicts re-read the actor before retrying, unless the caller
@@ -295,7 +297,7 @@ func (w *ActorWorkflow) ensureWorkerAssigned(ctx context.Context, actorRef resou
 		return actor, worker, nil
 	case ateapi.ActorState_ACTOR_STATE_SUSPENDED:
 	default:
-		return nil, nil, assignWorkerPrerequisiteError(actorRef, actor.GetStatus().GetState())
+		return nil, nil, apierror.FailedPrecondition("AssignWorker prerequisite not met for Actor: %s (got: %v, want %s)", actorRef, actor.GetStatus().GetState(), ateapi.ActorState_ACTOR_STATE_SUSPENDED)
 	}
 
 	var assignedActor *ateapi.Actor
