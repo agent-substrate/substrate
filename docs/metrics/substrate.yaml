@@ -259,9 +259,12 @@ blind_spots:
     brief: >
       MITM HTTPS requests allowed locally by Envoy's
       envoy_substrate_egress_pep filter skip ext_proc, so they do not
-      appear in atenet-egress's atenet.router.route.duration or
-      rpc.server.call.duration OTLP metrics. Envoy counts them under
-      ate_egress.* on its admin stats endpoint instead.
+      appear in atenet-egress's atenet.router.route.duration,
+      rpc.server.call.duration, or atenet.egress.policy.decisions OTLP
+      metrics. Envoy counts them under ate_egress.* on its admin stats
+      endpoint instead. Don't compute a denial rate from
+      atenet.egress.policy.decisions alone: it over-reports whenever these
+      cached allows dominate.
   - area: ate-idp-server
     code: cmd/ate-idp-server
     brief: >
