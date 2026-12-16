@@ -33,7 +33,9 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/testing/protocmp"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 func TestActorCommandArgs(t *testing.T) {
@@ -1104,6 +1106,34 @@ func TestLogsActorRunner_Run_Follow_NotFoundActor(t *testing.T) {
 	wantErrMsg := "actor space-1/act-notfound not found"
 	if !strings.Contains(err.Error(), wantErrMsg) {
 		t.Errorf("unexpected error: %v (expected %q)", err, wantErrMsg)
+	}
+}
+
+func TestLogsActorRunner_Run_Follow_PodLogsForbidden(t *testing.T) {
+	forbidden := apierrors.NewForbidden(schema.GroupResource{Resource: "pods/log"}, "worker", fmt.Errorf("read denied"))
+	attempts := 0
+	runner := &LogsActorRunner{
+		follow:       true,
+		pollInterval: time.Nanosecond,
+		stdout:       io.Discard,
+		stderr:       io.Discard,
+		actorRef:     resources.ActorRef{Atespace: "demo", Name: "my-actor"},
+		apiClient: &mockAteAPIClient{GetActorFunc: func(context.Context, *ateapi.GetActorRequest, ...grpc.CallOption) (*ateapi.Actor, error) {
+			return &ateapi.Actor{Status: &ateapi.ActorStatus{
+				State:            ateapi.ActorState_ACTOR_STATE_RUNNING,
+				WorkerAssignment: &ateapi.WorkerAssignment{WorkerPod: "worker", WorkerNamespace: "workers"},
+			}}, nil
+		}},
+		streamer: &mockPodLogsStreamer{StreamLogsFunc: func(context.Context, string, string, *corev1.PodLogOptions) (io.ReadCloser, error) {
+			attempts++
+			if attempts > 1 {
+				t.Fatal("retried a forbidden pod log request")
+			}
+			return nil, forbidden
+		}},
+	}
+	if err := runner.Run(t.Context()); !apierrors.IsForbidden(err) {
+		t.Fatalf("Run() = %v, want Forbidden", err)
 	}
 }
 
