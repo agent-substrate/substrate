@@ -133,7 +133,7 @@ func (s *Store) InUse() (RootSet, error) {
 	}
 	var errs []error
 	for _, actor := range actorEntries {
-		if !actor.IsDir() {
+		if !actor.IsDir() || strings.HasPrefix(actor.Name(), ".") {
 			continue
 		}
 		bundlesDir := filepath.Join(s.actorsDir, actor.Name(), "bundles")
