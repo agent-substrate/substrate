@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Installs the charts on kind and runs the e2e suites against the install: a
+# Installs the chart on kind, through examples/substrate-dev, and runs the e2e suites against the install: a
 # smoke subset on the older supported Kubernetes versions, and every suite on
 # the newest. Each job installs the kind values in hack/kind-chart-values with
 # its data plane, and the e2e values in hack/e2e-chart-values on top. As in the e2e job of
@@ -22,7 +22,7 @@
 # The jobs run post-merge (push to main or release-*), on the weekly
 # schedule, and on demand. Pre-submit, they run only for release-* branches,
 # in PRs and in the merge queue, as the agentgateway e2e jobs of pr-workflow.
-# hack/verify/helm.sh lints and unit tests the charts on every PR.
+# hack/verify/helm.sh lints and unit tests the chart on every PR.
 name: helm-e2e
 on:
   push:
@@ -70,18 +70,18 @@ jobs:
           suites: all
         # microVM sandboxes next to gVisor, on top of either data plane.
         - sandbox: microvm
-          substrate-runtime-flags: >-
-            --set sandboxConfigs.microvm.enabled=true
-            --set sandboxConfigs.microvm.assetBucket=s3://ate-snapshots
+          helm-flags: >-
+            --set core.sandboxConfigs.microvm.enabled=true
+            --set core.sandboxConfigs.microvm.assetBucket=s3://ate-snapshots
           demo-suffix: -microvm
     env:
       KIND_NODE_IMAGE: ${{ matrix.node-image }}
       IMAGE_TAG: ci
       VALUES_OVERLAY: hack/e2e-chart-values
       E2E_ATENET_DATAPLANE: ${{ matrix.dataplane }}
-      # install-charts-kind.sh sets these preview gates in the
-      # substrate-apiserver and substrate-runtime releases, and the test steps pass them
-      # to the suites, so tests of a disabled gate skip themselves.
+      # install-charts-kind.sh sets these preview gates in the release, and the
+      # test steps pass them to the suites, so tests of a disabled gate skip
+      # themselves.
       ATE_PREVIEW: ${{ matrix.preview == 'on' && 'ALL' || '' }}
       ARTIFACTS: ${{ github.workspace }}/_artifacts
       # Read the envoy-dataplane build cache that pr-workflow writes on main.
@@ -132,15 +132,15 @@ jobs:
     - name: Create cluster (Kubernetes ${{ matrix.kubernetes }})
       run: hack/create-kind-cluster.sh
     - name: Deploy the OpenTelemetry collector
-      # The metrics suite reads it. hack/e2e-chart-values points the charts at it.
+      # The metrics suite reads it. hack/e2e-chart-values points the chart at it.
       run: kubectl --context kind-kind apply -f manifests/ate-install/kind/otel-collector.yaml
-    - name: Install the charts (${{ matrix.dataplane }}, ${{ matrix.sandbox }})
+    - name: Install the chart (${{ matrix.dataplane }}, ${{ matrix.sandbox }})
       env:
         DATAPLANE: ${{ matrix.dataplane }}
-        SUBSTRATE_RUNTIME_FLAGS: ${{ matrix.substrate-runtime-flags }}
-      run: hack/install-charts-kind.sh "${DATAPLANE}" ${SUBSTRATE_RUNTIME_FLAGS}
+        HELM_FLAGS: ${{ matrix.helm-flags }}
+      run: hack/install-charts-kind.sh "${DATAPLANE}" ${HELM_FLAGS}
     - name: Upload the microVM assets
-      # As "microVM sandboxes" in the substrate-runtime chart README describes.
+      # As "microVM sandboxes" in the chart README describes.
       if: matrix.sandbox == 'microvm'
       run: go run ./cmd/ate-setup --kind deploy sandboxconfig --sandbox-classes=microvm
     - name: Enable NFS
