@@ -18,7 +18,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 
 	"github.com/jackc/pgx/v5"
 	"go.ate.dev/substrate/api/ateapi/v1"
@@ -55,7 +54,12 @@ func (p *Persistence) CreateExternalVolumeReferencePolicy(ctx context.Context, v
 			return nil, store.ErrAlreadyExists
 		}
 		if isForeignKeyViolation(err) {
-			return nil, fmt.Errorf("%w: external volume %s does not exist", store.ErrFailedPrecondition, volumeRef)
+			switch pgErrConstraint(err) {
+			case "external_volume_reference_policies_volume_fk":
+				return nil, fmt.Errorf("%w: external volume %s does not exist", store.ErrFailedPrecondition, volumeRef)
+			default:
+				return nil, fmt.Errorf("inserting reference policy for %s violated unknown foreign key %q: %w", volumeRef, pgErrConstraint(err), err)
+			}
 		}
 		return nil, fmt.Errorf("inserting reference policy for %s: %w", volumeRef, err)
 	}
@@ -167,15 +171,17 @@ func syncPolicyGrants(ctx context.Context, tx pgx.Tx, volumeRef resources.Extern
 	oldNames := referencePolicyAtespaceNames(oldPolicy)
 	newNames := referencePolicyAtespaceNames(newPolicy)
 	batch := &pgx.Batch{}
-	for _, name := range oldNames {
-		if !slices.Contains(newNames, name) {
+	for _, ref := range oldPolicy.GetAtespaces() {
+		name := ref.GetName()
+		if _, ok := newNames[name]; !ok {
 			batch.Queue(`
 				DELETE FROM external_volume_atespace_grants
 				WHERE atespace = $1 AND volume_atespace = $2 AND volume_name = $3`, name, volumeRef.Atespace, volumeRef.Name)
 		}
 	}
-	for _, name := range newNames {
-		if !slices.Contains(oldNames, name) {
+	for _, ref := range newPolicy.GetAtespaces() {
+		name := ref.GetName()
+		if _, ok := oldNames[name]; !ok {
 			batch.Queue(`
 				INSERT INTO external_volume_atespace_grants (atespace, volume_atespace, volume_name)
 				VALUES ($1, $2, $3)`, name, volumeRef.Atespace, volumeRef.Name)
@@ -200,11 +206,15 @@ func syncPolicyGrants(ctx context.Context, tx pgx.Tx, volumeRef resources.Extern
 	return nil
 }
 
-// referencePolicyAtespaceNames returns the names in policy.atespaces.
-func referencePolicyAtespaceNames(policy *ateapi.ReferencePolicy) []string {
-	var names []string
-	for _, ref := range policy.GetAtespaces() {
-		names = append(names, ref.GetName())
+// referencePolicyAtespaceNames returns the set of names in policy.atespaces.
+func referencePolicyAtespaceNames(policy *ateapi.ReferencePolicy) map[string]struct{} {
+	atespaces := policy.GetAtespaces()
+	if len(atespaces) == 0 {
+		return nil
+	}
+	names := make(map[string]struct{}, len(atespaces))
+	for _, ref := range atespaces {
+		names[ref.GetName()] = struct{}{}
 	}
 	return names
 }
