@@ -321,7 +321,7 @@ func (w *WorkerWorkflow) reclaimActorStateOnNode(ctx context.Context, worker *at
 		slog.String("node", nodeName),
 	}
 
-	conn, err := w.dialer.DialForAteletOnNode(nodeName)
+	conn, release, err := w.dialer.DialForAteletOnNode(nodeName)
 	if err != nil {
 		// Includes ErrNoAteletOnNode: the atelet is restarting, or the node
 		// itself is gone. Nothing to reclaim against right now.
@@ -330,6 +330,7 @@ func (w *WorkerWorkflow) reclaimActorStateOnNode(ctx context.Context, worker *at
 			append(logAttrs, slog.Any("err", err))...)
 		return
 	}
+	defer release()
 
 	slog.InfoContext(ctx, "Reclaiming the node state of an actor released from a worker whose pod is gone", logAttrs...)
 	// The template is not resolvable from this workflow, and a delete can

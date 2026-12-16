@@ -678,7 +678,7 @@ func (e *Env) stageMicroVMAssetsToRustfs(ctx context.Context, bucket string, dig
 	}
 	endpoint := "http://" + net.JoinHostPort(svc.Spec.ClusterIP, "9000")
 
-	// Credentials and region are fixed in manifests/ate-install/kind/rustfs.yaml.
+	// Credentials and region match manifests/ate-install/kind/ate-storage-config.yaml.
 	awsCLIArgs := func(args ...string) []string {
 		return append([]string{
 			"run", "--rm", "-i",

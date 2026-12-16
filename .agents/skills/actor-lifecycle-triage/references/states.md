@@ -56,7 +56,7 @@ RUNNING actor or suspending a SUSPENDED one is a no-op.
 
 | Symptom | Root cause | Confirm | Fix |
 |---|---|---|---|
-| Resume fails with `AssignWorker prerequisite not met ... want ACTOR_STATE_SUSPENDED` | Actor must be SUSPENDED to resume (it is CRASHED or in a transition) | `status.state` | CRASHED: revert first. In a transition: wait, or see [Stuck in a transition](#stuck-in-a-transition) |
+| Resume fails with `cannot be resumed from` | Actor must be SUSPENDED to resume (it is CRASHED, DELETING, or in a transition) | `status.state` | CRASHED: revert first. DELETING: wait for delete to finish or retry delete. In a transition: wait, or see [Stuck in a transition](#stuck-in-a-transition) |
 | Resume fails with `the actor is larger than every eligible worker` | The actor's resource limits exceed the capacity of every worker matching its selector | Compare the actor's resource limits with eligible WorkerPools | Lower the actor's resource limits, or add a WorkerPool with larger workers |
 | Suspend fails with `MarkSuspending prerequisite not met ... want ACTOR_STATE_RUNNING` | Actor must be RUNNING to suspend | `status.state` | RESUMING: wait for RUNNING. CRASHED: revert, which already leaves it SUSPENDED |
 | Revert fails with `is not in a revertable state` | Revert accepts RUNNING, CRASHED, or SUSPENDED with a snapshot that is still only on the node | `status.state` | If the actor is SUSPENDED and its snapshot is already uploaded, there is nothing to revert |

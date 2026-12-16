@@ -22,11 +22,12 @@ import (
 	"google.golang.org/grpc/status"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
+	"go.ate.dev/substrate/internal/preview"
 )
 
 func TestFixtures(t *testing.T) {
 	t.Parallel()
-	h := New(t, WithPreviewClient())
+	h := New(t, WithPreviewClient(), WithPreviewServer(preview.GateExternalVolumes))
 	as := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"), WithActorCapacity(4))

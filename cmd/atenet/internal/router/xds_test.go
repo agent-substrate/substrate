@@ -857,6 +857,27 @@ func rotateProjectedVolume(t *testing.T, dir, newTsDir, oldTsDir string, bundle 
 	}
 }
 
+// TestUpstreamTransportSocket_DisablesSessionResumption checks that the
+// actor-facing socket never resumes a TLS session. A resumed session carries
+// the worker's leaf from the original handshake, and Envoy rejects it once
+// that leaf expires.
+func TestUpstreamTransportSocket_DisablesSessionResumption(t *testing.T) {
+	server := NewXdsServer(18000)
+	server.SetUpstreamTls("/run/bundle.pem", "/run/trust.pem")
+
+	utc := &tlsv3.UpstreamTlsContext{}
+	if err := server.buildUpstreamTransportSocket().GetTypedConfig().UnmarshalTo(utc); err != nil {
+		t.Fatalf("Failed to unmarshal UpstreamTlsContext: %v", err)
+	}
+	// An unset field reads as 0 through GetValue but means Envoy's default of 1.
+	if utc.GetMaxSessionKeys() == nil {
+		t.Fatal("max_session_keys is unset, want 0")
+	}
+	if got := utc.GetMaxSessionKeys().GetValue(); got != 0 {
+		t.Errorf("max_session_keys = %d, want 0", got)
+	}
+}
+
 // TestUpstreamTransportSocket_DeliversCertsOverSds guards the actor-facing
 // mTLS socket against inline file DataSources. Envoy reads those once, as the
 // ORIGINAL_DST cluster warms, and caches the bytes for the process lifetime:

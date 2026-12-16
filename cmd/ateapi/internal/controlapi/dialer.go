@@ -46,10 +46,13 @@ import (
 // Retryable.
 var ErrNoAteletOnNode = errors.New("no atelet pod found on node")
 
-// ateletConn is a cached connection and the pod IP it was dialed on.
+// ateletConn is a pooled connection and the pod IP it was dialed on.
+// refs and evicted are guarded by AteletDialer.mu.
 type ateletConn struct {
-	ip   string
-	conn *grpc.ClientConn
+	ip      string
+	conn    *grpc.ClientConn
+	refs    int
+	evicted bool
 }
 
 // AteletDialer handles gRPC connections to Atelet pods.
@@ -58,11 +61,18 @@ type AteletDialer struct {
 	// getNode, when set, reads a node from the API server. NodeGone uses it to
 	// tell a deleted node from an atelet that is only missing for now.
 	getNode func(ctx context.Context, nodeName string) error
-	// mu makes the lookup, stale eviction and insert in DialForAteletOnNode
-	// atomic, so concurrent callers cannot evict each other's fresh conn.
+	// mu guards ateletConns, pendingClose, and each pooled ateletConn's refs
+	// and evicted state, making lookup, eviction, refcount updates, and insert
+	// atomic so concurrent callers cannot evict or close each other's active conn.
 	mu sync.Mutex
-	// ateletConns holds one *ateletConn per atelet pod UID.
+	// poolSize is the maximum number of entries held in ateletConns.
+	poolSize int
+	// ateletConns is a bounded LRU pool holding at most one *ateletConn per
+	// atelet pod UID. Evicted entries with active refs drain until released.
 	ateletConns *lru.Cache
+	// pendingClose collects connections eligible for Close while mu is held
+	// during an LRU Remove/Add so conn.Close() runs after mu is unlocked.
+	pendingClose []*grpc.ClientConn
 	// dialCredentials builds the transport credentials used to dial a given
 	// atelet, keyed on the atelet's expected pod UID. Production wires this to
 	// per-atelet mTLS; tests can override it with insecure credentials.
@@ -106,9 +116,23 @@ func (d *AteletDialer) NodeGone(ctx context.Context, nodeName string) (bool, err
 	return len(atelets) == 0, nil
 }
 
+// DefaultAteletConnPoolSize is the default maximum number of pooled per-node
+// atelet gRPC connections held by an AteletDialer.
+const DefaultAteletConnPoolSize = 4096
+
+// WithConnPoolSize overrides the maximum number of pooled atelet gRPC
+// connections. Non-positive values are ignored.
+func WithConnPoolSize(size int) DialerOption {
+	return func(d *AteletDialer) {
+		if size > 0 {
+			d.poolSize = size
+		}
+	}
+}
+
 // WithContextDialer replaces the TCP dial to an atelet's address. Tests use it
 // to serve each node's fake atelet in memory while still exercising the real
-// lookup, dial and connection-cache path.
+// lookup, dial and connection-pool path.
 func WithContextDialer(dial func(ctx context.Context, addr string) (net.Conn, error)) DialerOption {
 	return func(d *AteletDialer) { d.contextDialer = dial }
 }
@@ -120,7 +144,7 @@ func WithContextDialer(dial func(ctx context.Context, addr string) (net.Conn, er
 func NewAteletDialer(ateletIndexer cache.Indexer, ateletSPIFFEID, clientBundlePath, serverCAPath string, opts ...DialerOption) *AteletDialer {
 	d := &AteletDialer{
 		ateletIndexer: ateletIndexer,
-		ateletConns:   newAteletConnCache(1024),
+		poolSize:      DefaultAteletConnPoolSize,
 		dialCredentials: func(expectedPodUID string) (credentials.TransportCredentials, error) {
 			tlsConfig, err := buildTLSConfig(ateletSPIFFEID, clientBundlePath, serverCAPath, expectedPodUID)
 			if err != nil {
@@ -132,65 +156,99 @@ func NewAteletDialer(ateletIndexer cache.Indexer, ateletSPIFFEID, clientBundlePa
 	for _, opt := range opts {
 		opt(d)
 	}
+	d.ateletConns = d.newAteletConnPool(d.poolSize)
 	return d
 }
 
-// newAteletConnCache builds the atelet conn cache, which closes the
-// connections it evicts. A conn pushed out of the LRU without Close is not
-// reclaimed: grpc keeps most of its goroutines and buffers alive for the
-// life of the process. Closing on eviction can fail an RPC still in flight
-// on a conn that aged to the LRU tail, but that failure is visible and
-// retryable, unlike the leak.
-//
-// TODO: Consider pool semantics instead of a cache: a conn evicted for
-// capacity would drain — close only once its last in-flight RPC finishes
-// (e.g. refcounted checkout/release) — rather than being closed out from
-// under a caller. Worth revisiting if the retryable eviction failures show
-// up in practice.
-func newAteletConnCache(size int) *lru.Cache {
-	return lru.NewWithEvictionFunc(size, func(_ lru.Key, value interface{}) {
-		_ = value.(*ateletConn).conn.Close()
+// newAteletConnPool builds the bounded LRU connection pool. Evicted connections
+// are marked evicted and closed immediately once idle (refs == 0); connections
+// with in-flight RPCs drain and close when their last caller calls release.
+// Must only be mutated while d.mu is held.
+func (d *AteletDialer) newAteletConnPool(size int) *lru.Cache {
+	return lru.NewWithEvictionFunc(size, func(_ lru.Key, value any) {
+		c := value.(*ateletConn)
+		c.evicted = true
+		if c.refs == 0 {
+			d.pendingClose = append(d.pendingClose, c.conn)
+		}
 	})
 }
 
-// DialForAteletOnNode resolves the single atelet pod on nodeName and dials it
-// with per-atelet pod-UID-pinned credentials, caching the connection by the
-// atelet's pod UID. A pod that keeps its UID but gets a new IP, such as after a
-// node restart, is redialed.
-func (d *AteletDialer) DialForAteletOnNode(nodeName string) (*grpc.ClientConn, error) {
+func (d *AteletDialer) takePendingCloseLocked() []*grpc.ClientConn {
+	if len(d.pendingClose) == 0 {
+		return nil
+	}
+	toClose := d.pendingClose
+	d.pendingClose = nil
+	return toClose
+}
+
+func closeConns(conns []*grpc.ClientConn) {
+	for _, conn := range conns {
+		_ = conn.Close()
+	}
+}
+
+func (d *AteletDialer) releaseFunc(c *ateletConn) func() {
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			d.mu.Lock()
+			c.refs--
+			shouldClose := c.refs == 0 && c.evicted
+			d.mu.Unlock()
+			if shouldClose {
+				_ = c.conn.Close()
+			}
+		})
+	}
+}
+
+// DialForAteletOnNode resolves the single atelet pod on nodeName and returns a
+// pooled gRPC connection dialed with per-atelet pod-UID-pinned credentials
+// along with an idempotent release function. Callers must call release once
+// their RPC finishes so evicted connections can drain and close. A pod that
+// keeps its UID but gets a new IP, such as after a node restart, is redialed.
+func (d *AteletDialer) DialForAteletOnNode(nodeName string) (*grpc.ClientConn, func(), error) {
 	matchingAtelets, err := d.ateletIndexer.ByIndex(byNode, nodeName)
 	if err != nil {
-		return nil, fmt.Errorf("while finding atelet on node %q: %w", nodeName, err)
+		return nil, nil, fmt.Errorf("while finding atelet on node %q: %w", nodeName, err)
 	}
 
 	if len(matchingAtelets) == 0 {
-		return nil, fmt.Errorf("%w: %q", ErrNoAteletOnNode, nodeName)
+		return nil, nil, fmt.Errorf("%w: %q", ErrNoAteletOnNode, nodeName)
 	}
 	if len(matchingAtelets) > 1 {
-		return nil, fmt.Errorf("found %d atelet pods on node %q, expected 1", len(matchingAtelets), nodeName)
+		return nil, nil, fmt.Errorf("found %d atelet pods on node %q, expected 1", len(matchingAtelets), nodeName)
 	}
 
 	selectedAtelet := matchingAtelets[0].(*corev1.Pod)
 	if len(selectedAtelet.Status.PodIPs) == 0 {
-		return nil, fmt.Errorf("selected atelet %q has no assigned IPs", selectedAtelet.ObjectMeta.Namespace+"/"+selectedAtelet.ObjectMeta.Name)
+		return nil, nil, fmt.Errorf("selected atelet %q has no assigned IPs", selectedAtelet.ObjectMeta.Namespace+"/"+selectedAtelet.ObjectMeta.Name)
 	}
 	ateletKey := string(selectedAtelet.ObjectMeta.UID)
 	ateletIP := selectedAtelet.Status.PodIPs[0].IP
 
-	d.mu.Lock()
-	defer d.mu.Unlock()
+	var toClose []*grpc.ClientConn
+	defer func() { closeConns(toClose) }()
 
+	d.mu.Lock()
 	if cached, ok := d.ateletConns.Get(ateletKey); ok {
 		if c := cached.(*ateletConn); c.ip == ateletIP {
-			return c.conn, nil
+			c.refs++
+			d.mu.Unlock()
+			return c.conn, d.releaseFunc(c), nil
 		}
-		// Remove closes the stale connection.
+		// Evict the stale-IP connection; it closes immediately after mu unlocks
+		// if idle, or drains until its last active caller releases it.
 		d.ateletConns.Remove(ateletKey)
+		toClose = append(toClose, d.takePendingCloseLocked()...)
 	}
 
 	creds, err := d.dialCredentials(string(selectedAtelet.ObjectMeta.UID))
 	if err != nil {
-		return nil, fmt.Errorf("while building atelet credentials: %w", err)
+		d.mu.Unlock()
+		return nil, nil, fmt.Errorf("while building atelet credentials: %w", err)
 	}
 
 	dialOpts := []grpc.DialOption{
@@ -205,12 +263,16 @@ func (d *AteletDialer) DialForAteletOnNode(nodeName string) (*grpc.ClientConn, e
 		dialOpts...,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("while creating atelet gRPC client connection: %w", err)
+		d.mu.Unlock()
+		return nil, nil, fmt.Errorf("while creating atelet gRPC client connection: %w", err)
 	}
 
-	d.ateletConns.Add(ateletKey, &ateletConn{ip: ateletIP, conn: conn})
+	entry := &ateletConn{ip: ateletIP, conn: conn, refs: 1}
+	d.ateletConns.Add(ateletKey, entry)
+	toClose = append(toClose, d.takePendingCloseLocked()...)
+	d.mu.Unlock()
 
-	return conn, nil
+	return conn, d.releaseFunc(entry), nil
 }
 
 func buildTLSConfig(ateletSPIFFEID, clientBundlePath, serverCAPath, expectedPodUID string) (*tls.Config, error) {

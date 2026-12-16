@@ -44,6 +44,14 @@ Adds IPv6 to actor networks on workers whose Pods have an IPv6 address (required
 - Version: introduced in v1.1 (off by default).
 - Docs: [Egress Traffic](../guides/egress-traffic.md)
 
+### `AsyncTrash`
+
+Retires actor directories and superseded local snapshots into per-mount `.trash` directories for background removal instead of deleting them synchronously. Even when disabled, `atelet` sweeps leftover `.trash` entries in the background at startup for rollback safety.
+
+- Enable: `--preview=AsyncTrash` on the server (no client opt-in required).
+- Version: introduced in v1.2 (off by default).
+- Docs: [Observability](../guides/observability.md)
+
 ### `EgressClientCertificates`
 
 Enables HTTPS upstream client certificates and certificate-bound actor JWTs (`tls_effects`, `MintActorCertificate`, and `client_certificate_sha256` on `MintActorJwt`).

@@ -97,13 +97,14 @@ other ate-api internal.
 - Inject failures through the fakes' `On(method)` faults (`FailNext`, `Block`
   and `BlockReply`), with the error presets the harness defines, such as
   `harness.ErrUnavailable` and `harness.ErrSandboxFailed`.
-- ate-api runs with every preview gate on, but a harness's clients do not opt
-  in to preview features, so ate-api rejects preview fields as it does from a
-  default client. A test that uses a preview feature, such as a template with
-  an external volume, creates its harness with
-  `harness.New(t, harness.WithPreviewClient())`: then `h.Control`,
-  `h.ClientAs` and the fixtures opt in. In such a test,
-  `h.ControlWithoutPreview()` checks what a client without the opt-in can do.
+- ate-api runs with every preview gate off, and a harness's clients do not
+  opt in to preview features, as with a default install and client. A test
+  that uses a preview feature, such as a template with an external volume,
+  creates its harness with `harness.New(t, harness.WithPreviewClient(),
+  harness.WithPreviewServer(preview.GateExternalVolumes))`: then ate-api
+  enables that gate, and `h.Control`, `h.ClientAs` and the fixtures opt in. In
+  such a test, `h.ControlWithoutPreview()` checks what a client without the
+  opt-in can do.
 - Assert an RPC's outcome as soon as it returns: ate-api finishes an RPC's
   work before replying. Wait with `h.Eventually`, polling public RPCs, only
   for an outcome the description says happens eventually. If an assertion

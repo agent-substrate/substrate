@@ -271,3 +271,19 @@ func TestEgressManifestsConnectAccessLogIncludesProtocol(t *testing.T) {
 		}
 	}
 }
+
+// TestEgressManifestsMitmListenerFiltersTimeout checks that mitm_listener sets
+// listener_filters_timeout high enough for a busy sandbox to send its
+// ClientHello after atunnel opens CONNECT, while closing server-speaks-first
+// connections well before Envoy's 15s default.
+func TestEgressManifestsMitmListenerFiltersTimeout(t *testing.T) {
+	t.Parallel()
+	l := mitmListener(t, bootstrapTree(t))
+
+	if got := str(l, "listener_filters_timeout"); got != "5s" {
+		t.Errorf("mitm_listener listener_filters_timeout = %q, want %q", got, "5s")
+	}
+	if cont, _ := l["continue_on_listener_filters_timeout"].(bool); !cont {
+		t.Errorf("mitm_listener continue_on_listener_filters_timeout = %v, want true", l["continue_on_listener_filters_timeout"])
+	}
+}

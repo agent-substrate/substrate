@@ -85,7 +85,7 @@ cannot reach the collector until the actor has an `http` egress rule for it. See
 | any | Other HTTP upgrades | Blocked. An `h2c` upgrade offer is ignored, and the request is served over HTTP/1.1. | atunnel -> egress gateway | `403 Forbidden` |
 | any | Standard HTTP(S) CONNECT (forward-proxy tunnel) | Blocked | atunnel -> egress gateway | `403 Forbidden` |
 | 53 | DNS to the sandbox's gateway | Allowed for hostnames matching the actor's egress policy | sandbox DNS relay -> worker pod's resolvers | `NXDOMAIN` |
-| any | Any other TCP | Blocked | atunnel -> egress gateway | A client that sends first gets `400 Bad Request` before the connection closes. If the client waits for the server to speak first, the connection closes after about 1 second with no data. Only the gateway logs the refusal. |
+| any | Any other TCP | Blocked | atunnel -> egress gateway | A client that sends first gets `400 Bad Request` before the connection closes. If the client waits for the server to speak first, the connection closes after about 5 seconds with no data. Only the gateway logs the refusal. |
 
 See [Refusal responses and policy changes](#refusal-responses-and-policy-changes)
 for policy-refresh semantics and the distinction between DNS refusals and HTTP

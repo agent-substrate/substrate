@@ -168,6 +168,12 @@ func NewServer(cfg Config) (*Server, error) {
 				ClientAuth:       tls.RequireAndVerifyClientCert,
 				ClientCAs:        clientCAs,
 				VerifyConnection: verifyConnection,
+				// Disable session tickets:
+				//
+				// Go defaults to a 7-day expiry and this is much longer than the validity
+				// period of worker cert and caused issues with use of an expired certificate
+				// from the Ingress.
+				SessionTicketsDisabled: true,
 			}, nil
 		},
 	}

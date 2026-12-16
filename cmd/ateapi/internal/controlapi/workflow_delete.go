@@ -123,7 +123,7 @@ func (w *ActorWorkflow) ensureAteletTerminated(ctx context.Context, actorRef res
 	// with no worker named there is no workload to terminate, only node state.
 	workerPodUID := actor.GetStatus().GetWorkerAssignment().GetWorkerPodUid()
 
-	conn, err := w.dialer.DialForAteletOnNode(nodeName)
+	conn, release, err := w.dialer.DialForAteletOnNode(nodeName)
 	if errors.Is(err, ErrNoAteletOnNode) {
 		gone, nodeErr := w.dialer.NodeGone(ctx, nodeName)
 		if nodeErr != nil {
@@ -140,6 +140,7 @@ func (w *ActorWorkflow) ensureAteletTerminated(ctx context.Context, actorRef res
 	if err != nil {
 		return fmt.Errorf("while connecting to atelet on node %q: %w", nodeName, err)
 	}
+	defer release()
 
 	client := ateletpb.NewAteletClient(conn)
 
