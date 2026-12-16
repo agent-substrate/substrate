@@ -14,17 +14,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Lint the charts and run their unit tests.
+# Lint the chart and examples/substrate-dev, and run their unit tests.
 set -o errexit -o nounset -o pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "${ROOT}"
 
 # ateApi.snapshotLocation and, on GCS, objectStorePlugin.transferServiceAccount
-# are required in the substrate-apiserver chart, and atenetDataPlane in the
-# substrate-runtime chart. Lint the substrate-runtime chart with each data plane.
-hack/run-tool.sh helm lint charts/substrate-base
-hack/run-tool.sh helm lint --set ateApi.snapshotLocation=gs://ate-snapshots/ --set objectStorePlugin.transferServiceAccount=snapshot-transfer@example.iam.gserviceaccount.com charts/substrate-apiserver
-hack/run-tool.sh helm lint --set atenetDataPlane=envoy charts/substrate-runtime
-hack/run-tool.sh helm lint --set atenetDataPlane=agentgateway charts/substrate-runtime
-hack/run-tool.sh helm-unittest charts/substrate-base charts/substrate-apiserver charts/substrate-runtime
+# are required. Lint with each data plane.
+required=(--set ateApi.snapshotLocation=gs://ate-snapshots/ --set objectStorePlugin.transferServiceAccount=snapshot-transfer@example.iam.gserviceaccount.com)
+hack/run-tool.sh helm lint "${required[@]}" charts/substrate
+hack/run-tool.sh helm lint "${required[@]}" --set atenetDataPlane=agentgateway charts/substrate
+hack/run-tool.sh helm dependency build examples/substrate-dev
+hack/run-tool.sh helm lint examples/substrate-dev
+hack/run-tool.sh helm-unittest charts/substrate examples/substrate-dev

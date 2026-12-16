@@ -15,16 +15,17 @@
 # limitations under the License.
 
 # Build the chart images into the local registry of a kind cluster that
-# hack/create-kind-cluster.sh created, and install the three charts with the
-# values in hack/kind-chart-values, and optionally an overlay.
+# hack/create-kind-cluster.sh created, and install examples/substrate-dev, the
+# substrate chart with a development PostgreSQL and RustFS, with the values in
+# hack/kind-chart-values, and optionally an overlay.
 set -o errexit -o nounset -o pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 usage() {
-  echo "Usage: $0 envoy|agentgateway [SUBSTRATE_RUNTIME_HELM_FLAGS...]"
-  echo "Build the chart images into the kind registry and install the charts with"
-  echo "the values in hack/kind-chart-values and the given data plane. Extra flags"
-  echo "go to the substrate-runtime release."
+  echo "Usage: $0 envoy|agentgateway [HELM_FLAGS...]"
+  echo "Build the chart images into the kind registry and install examples/substrate-dev"
+  echo "with the values in hack/kind-chart-values and the given data plane. Extra flags"
+  echo "go to helm upgrade --install. Values of the substrate chart go under core."
   echo
   echo "Configured through the environment:"
   echo "  KIND_CLUSTER_NAME   Name of the cluster (default: kind)."
@@ -33,8 +34,7 @@ usage() {
   echo "  DOCKER_BUILD_FLAGS  Extra docker buildx build flags for envoy-dataplane."
   echo "  VALUES_OVERLAY      Directory of values files applied after the kind values,"
   echo "                      such as hack/e2e-chart-values (default: none)."
-  echo "  ATE_PREVIEW         Comma-separated preview gates for the substrate-apiserver"
-  echo "                      and substrate-runtime releases, or ALL (default: none)."
+  echo "  ATE_PREVIEW         Comma-separated preview gates, or ALL (default: none)."
 }
 if [[ $# -lt 1 || "$1" == -h || "$1" == --help ]]; then
   usage >&2
@@ -56,57 +56,34 @@ TAG="${IMAGE_TAG:-dev}"
 PLATFORM="linux/$(go env GOARCH)"
 cd "${ROOT}"
 
-# The images that the charts run, under the names a release publishes them by.
+# The images that the chart runs, under the names a release publishes them by.
 echo "Building the chart images into ${REPO}..."
 KO_DOCKER_REPO="${REPO}" hack/run-tool.sh ko build --base-import-paths \
   --platform="${PLATFORM}" --tags="${TAG}" \
-  ./cmd/ate-idp-server ./cmd/ateapi ./cmd/atecontroller ./cmd/atelet ./cmd/atenet \
+  ./cmd/ate-bootstrap ./cmd/ate-idp-server ./cmd/ateapi ./cmd/atecontroller ./cmd/atelet ./cmd/atenet \
   ./cmd/credential-provider/kubernetes-secrets ./cmd/objectstore-plugin ./cmd/podcertcontroller
 # shellcheck disable=SC2086 # DOCKER_BUILD_FLAGS is a whitespace-separated list.
 docker buildx build --platform="${PLATFORM}" --push ${DOCKER_BUILD_FLAGS:-} \
   -t "${REPO}/envoy-dataplane:${TAG}" cmd/dataplane/envoy
 
 helm() { hack/run-tool.sh helm --kube-context "${KUBECTL_CONTEXT}" "$@"; }
-ate_setup() { go run ./cmd/ate-setup --context "${KUBECTL_CONTEXT}" "$@"; }
-IMAGE_FLAGS=(--set image.registry="${REPO%/substrate}" --set image.repository=substrate --set image.tag="${TAG}")
-# Both releases get the same preview gates.
-PREVIEW_FLAGS=(${ATE_PREVIEW:+--set "preview={${ATE_PREVIEW}}"})
-# The values files of a chart: the kind values, then the overlay's.
-values() {
-  local dir
-  for dir in "${ROOT}/hack/kind-chart-values" ${VALUES_OVERLAY:+"${ROOT}/${VALUES_OVERLAY}"}; do
-    if [[ -f "${dir}/$1-values.yaml" ]]; then
-      echo "-f" "${dir}/$1-values.yaml"
-    fi
-  done
-}
+VALUES=(-f hack/kind-chart-values/substrate-dev-values.yaml)
+if [[ -n "${VALUES_OVERLAY:-}" ]]; then
+  VALUES+=(-f "${VALUES_OVERLAY}/substrate-dev-values.yaml")
+fi
+PREVIEW_FLAGS=(${ATE_PREVIEW:+--set "core.preview={${ATE_PREVIEW}}"})
 
-ate_setup create podcertificate-controller-cas
-# shellcheck disable=SC2046 # values prints whole flags, and paths have no spaces.
-helm upgrade --install substrate-base ./charts/substrate-base \
-  --namespace podcertificate-controller-system --create-namespace --wait \
-  $(values substrate-base) "${IMAGE_FLAGS[@]}"
-
-hack/install-postgres.sh --kind
-hack/install-rustfs.sh
-
-# The API server and the egress gateway mount these, so they go first.
-ate_setup create actor-id-ca-pool
-ate_setup create actor-id-ca-certs
-ate_setup create jwt-authority-pool
-ate_setup create egress-mitm-ca-pool
-ate_setup create api-authentication-config
-
-# shellcheck disable=SC2046
-helm upgrade --install substrate-apiserver ./charts/substrate-apiserver --namespace ate-system --wait \
-  $(values substrate-apiserver) "${IMAGE_FLAGS[@]}" ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"} \
-  --set postgres.readWriteConnectionStringSecretRef.name=substrate-postgres-readwrite \
-  --set postgres.ownerConnectionStringSecretRef.name=substrate-postgres-owner
-
-# shellcheck disable=SC2046
-helm upgrade --install substrate-runtime ./charts/substrate-runtime --namespace ate-system \
-  $(values substrate-runtime) --set atenetDataPlane="${DATAPLANE}" \
-  "${IMAGE_FLAGS[@]}" ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"} \
+helm dependency build examples/substrate-dev
+# The bootstrap Job creates the key pools and the SandboxConfigs. The pods wait
+# for them, so --wait covers the Job too.
+helm upgrade --install substrate examples/substrate-dev \
+  --namespace ate-system --create-namespace --wait --wait-for-jobs --timeout=15m \
+  "${VALUES[@]}" \
+  --set core.atenetDataPlane="${DATAPLANE}" \
+  --set core.image.registry="${REPO%/substrate}" \
+  --set core.image.repository=substrate \
+  --set core.image.tag="${TAG}" \
+  ${PREVIEW_FLAGS[@]+"${PREVIEW_FLAGS[@]}"} \
   "$@"
 
 echo "Waiting for the rollouts..."

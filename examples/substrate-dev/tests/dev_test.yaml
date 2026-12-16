@@ -1,0 +1,82 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+suite: Development PostgreSQL and RustFS
+templates:
+- dev-postgres.yaml
+- dev-rustfs.yaml
+release:
+  name: substrate
+  namespace: ate-system
+tests:
+- it: points the connection Secrets at the PostgreSQL of the release
+  template: dev-postgres.yaml
+  documentSelector:
+    path: metadata.name
+    value: substrate-postgres-readwrite
+  asserts:
+  - matchRegex:
+      path: stringData.readWriteConnectionString
+      pattern: ^postgresql://substrate_readwrite_user@postgres\.ate-system\.svc:5432/atepg\?sslmode=verify-full&.*sslcert=/run/postgres\.podcert\.ate\.dev/substrate_readwrite_user\.pem
+- it: prefixes the objects under another release name
+  release:
+    name: team
+  set:
+    core.objectStorePlugin.credentialsSecret: team-rustfs-credentials
+  asserts:
+  - equal:
+      path: spec.serviceName
+      value: team-postgres
+    template: dev-postgres.yaml
+    documentSelector:
+      path: kind
+      value: StatefulSet
+  - equal:
+      path: spec.template.spec.containers[0].env[1].value
+      value: http://team-rustfs.ate-system.svc:9000
+    template: dev-rustfs.yaml
+    documentSelector:
+      path: kind
+      value: Job
+- it: runs the setup SQL with the roles of the substrate chart
+  template: dev-postgres.yaml
+  set:
+    core.postgres.ownerRole: team_owner
+  documentSelector:
+    path: kind
+    value: StatefulSet
+  asserts:
+  - matchRegex:
+      path: spec.template.spec.containers[0].lifecycle.postStart.exec.command[2]
+      pattern: --set=substrate_owner_role=team_owner
+- it: requires PostgreSQL client certificates
+  template: dev-postgres.yaml
+  set:
+    core.postgres.clientCertificates.enabled: false
+  asserts:
+  - failedTemplate:
+      errorMessage: "devPostgres authenticates clients by certificate: set core.postgres.clientCertificates.enabled=true"
+- it: rejects a role that is not a PostgreSQL identifier
+  template: dev-postgres.yaml
+  set:
+    core.postgres.schema: "x; DROP"
+  asserts:
+  - failedTemplate:
+      errorMessage: core.postgres.schema, ownerRole and readWriteRole must be PostgreSQL identifiers, got "x; DROP"
+- it: renders nothing when both are disabled
+  set:
+    devPostgres.enabled: false
+    devRustfs.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 0

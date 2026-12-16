@@ -1,0 +1,4 @@
+substrate-dev {{ .Chart.Version }} installed in {{ .Release.Namespace }}. For development only.
+
+The PostgreSQL and RustFS of this release have one replica, no backups and
+static credentials. Do not use them for anything you want to keep.
