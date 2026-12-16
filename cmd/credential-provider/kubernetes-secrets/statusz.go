@@ -35,14 +35,30 @@ import (
 // statusContext is the /statusz payload; the JSON form is the contract tests
 // and tooling read, the HTML form renders the same data.
 type statusContext struct {
-	Version            string                      `json:"version"`
-	ProviderName       string                      `json:"provider_name"`
-	Args               string                      `json:"args"`
-	Flags              map[string]string           `json:"flags"`
-	InjectorSAN        string                      `json:"injector_san"`
+	Version      string            `json:"version"`
+	ProviderName string            `json:"provider_name"`
+	Args         string            `json:"args"`
+	Flags        map[string]string `json:"flags"`
+	InjectorSAN  string            `json:"injector_san"`
+	// AuthzMode is the --authz-mode in use.
+	AuthzMode string `json:"authz_mode"`
+	// AccessReview describes the review each fetch must pass. It is set
+	// only in kubernetes-rbac mode.
+	AccessReview       string                      `json:"access_review,omitempty"`
 	PolicyGrants       map[string][]string         `json:"policy_grants"`
 	PolicyGrantDetails map[string][]NamespaceGrant `json:"policy_grant_details"`
 	PolicyError        string                      `json:"policy_error,omitempty"`
+}
+
+// HasGrants reports whether the policy grants any namespace. A policy can list
+// an atespace with no namespaces, which grants nothing.
+func (c statusContext) HasGrants() bool {
+	for _, grants := range c.PolicyGrantDetails {
+		if len(grants) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 // newStatuszHandler serves /statusz over the provider's state.
@@ -52,17 +68,14 @@ func newStatuszHandler(srv *Server) http.HandlerFunc {
 		pflag.VisitAll(func(f *pflag.Flag) { flags[f.Name] = f.Value.String() })
 
 		data := statusContext{
-			Version:            version.String(),
-			ProviderName:       ProviderName,
-			Args:               strings.Join(os.Args, " "),
-			Flags:              flags,
-			InjectorSAN:        *injectorIdentity,
-			PolicyGrants:       srv.Grants(),
-			PolicyGrantDetails: srv.GrantDetails(),
+			Version:      version.String(),
+			ProviderName: ProviderName,
+			Args:         strings.Join(os.Args, " "),
+			Flags:        flags,
+			InjectorSAN:  *injectorIdentity,
+			AuthzMode:    srv.AuthzMode(),
 		}
-		if err := srv.PolicyError(); err != nil {
-			data.PolicyError = err.Error()
-		}
+		srv.authz.describe(&data)
 
 		if strings.Contains(req.Header.Get("Accept"), "application/json") || req.URL.Query().Get("format") == "json" {
 			w.Header().Set("Content-Type", "application/json")
@@ -94,9 +107,13 @@ provider: {{.ProviderName}}<br>
 required caller SAN: {{.InjectorSAN}}<br>
 args: {{.Args}}</p>
 
-<h2>Namespace policy</h2>
+<h2>Authorization</h2>
+<p>mode: {{.AuthzMode}}</p>
+{{if eq .AuthzMode "kubernetes-rbac"}}
+<p>each fetch must pass a LocalSubjectAccessReview: {{.AccessReview}}</p>
+{{else if eq .AuthzMode "namespace-policy"}}
 {{if .PolicyError}}<p><b>policy file failed to load, previous policy in force:</b> {{.PolicyError}}</p>{{end}}
-{{if .PolicyGrantDetails}}
+{{if .HasGrants}}
 <table>
 <tr><th>atespace</th><th>namespace</th><th>secret selector</th></tr>
 {{range $atespace, $grants := .PolicyGrantDetails}}
@@ -106,7 +123,8 @@ args: {{.Args}}</p>
 {{end}}
 </table>
 {{else}}
-<p><b>authorization disabled</b> — every namespace is allowed (dev only).</p>
+<p><b>no grants</b>: every request is denied.</p>
+{{end}}
 {{end}}
 
 <h2>Flags</h2>

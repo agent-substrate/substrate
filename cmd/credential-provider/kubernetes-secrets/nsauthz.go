@@ -15,6 +15,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -23,6 +24,8 @@ import (
 	"sort"
 	"sync"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"k8s.io/apimachinery/pkg/api/validate/content"
 
 	"sigs.k8s.io/yaml"
@@ -202,18 +205,12 @@ func (a *NamespaceAuthorizer) loadFailed(err error) error {
 // LoadError reports why the policy file failed to load, or nil when the
 // policy in force is the file's current content.
 func (a *NamespaceAuthorizer) LoadError() error {
-	if a == nil {
-		return nil
-	}
 	_, err := a.policy()
 	return err
 }
 
 // Grants returns the loaded policy as atespace → sorted namespaces
 func (a *NamespaceAuthorizer) Grants() map[string][]string {
-	if a == nil {
-		return nil
-	}
 	allowed, _ := a.policy()
 	out := make(map[string][]string, len(allowed))
 	for atespace, namespaces := range allowed {
@@ -237,9 +234,6 @@ type NamespaceGrant struct {
 // GrantDetails returns the policy in force per atespace, sorted by namespace and
 // preserving each grant's secretSelector labels.
 func (a *NamespaceAuthorizer) GrantDetails() map[string][]NamespaceGrant {
-	if a == nil {
-		return nil
-	}
 	allowed, _ := a.policy()
 	out := make(map[string][]NamespaceGrant, len(allowed))
 	for atespace, namespaces := range allowed {
@@ -294,4 +288,42 @@ func (a *NamespaceAuthorizer) AllowedSecret(atespace, namespace string, labels m
 		}
 	}
 	return false
+}
+
+func (a *NamespaceAuthorizer) mode() string { return authzModeNamespacePolicy }
+
+// authorize refuses the fetch when no policy grants the atespace the Secret's
+// namespace.
+func (a *NamespaceAuthorizer) authorize(ctx context.Context, atespace string, ref SecretRef) error {
+	if a.Allowed(atespace, ref.Namespace) {
+		return nil
+	}
+	slog.WarnContext(ctx, "credential request denied: atespace not permitted for namespace",
+		slog.String("atespace", atespace), slog.String("namespace", ref.Namespace))
+	return status.Errorf(codes.PermissionDenied, "atespace %q is not permitted to resolve secrets in namespace %q", atespace, ref.Namespace)
+}
+
+// authorizeSecret refuses the fetch when the Secret's labels match none of the
+// atespace's grants for the namespace.
+func (a *NamespaceAuthorizer) authorizeSecret(ctx context.Context, atespace string, ref SecretRef, labels map[string]string) error {
+	if a.AllowedSecret(atespace, ref.Namespace, labels) {
+		return nil
+	}
+	slog.WarnContext(ctx, "credential request denied: secret does not match the grant",
+		slog.String("atespace", atespace),
+		slog.String("namespace", ref.Namespace),
+		slog.String("secret", ref.Name),
+	)
+	return notPermitted(atespace, ref)
+}
+
+// describe adds the current grants to the /statusz page. If the policy file
+// failed to load, it adds the error too. The last policy that loaded stays in
+// use.
+func (a *NamespaceAuthorizer) describe(page *statusContext) {
+	page.PolicyGrants = a.Grants()
+	page.PolicyGrantDetails = a.GrantDetails()
+	if err := a.LoadError(); err != nil {
+		page.PolicyError = err.Error()
+	}
 }

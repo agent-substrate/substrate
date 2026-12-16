@@ -131,16 +131,29 @@ func ParseURI(raw string) (SecretRef, error) {
 	}, nil
 }
 
+// authorizer checks whether an atespace may resolve a Secret. Each
+// --authz-mode has one. To refuse a fetch, a method logs the reason and
+// returns the gRPC status to send back.
+type authorizer interface {
+	// mode returns the --authz-mode value for this authorizer.
+	mode() string
+	// authorize runs before the Secret is read.
+	authorize(ctx context.Context, atespace string, ref SecretRef) error
+	// authorizeSecret runs after the Secret is read. It is for grants that
+	// depend on the Secret's labels.
+	authorizeSecret(ctx context.Context, atespace string, ref SecretRef, labels map[string]string) error
+	// describe adds this authorizer's settings to the /statusz page.
+	describe(page *statusContext)
+}
+
 // Server implements credprovider.CredentialProviderServer over the Kubernetes
 // API.
 type Server struct {
 	credprovider.UnimplementedCredentialProviderServer
 
 	client kubernetes.Interface
-	// nsAuth restricts which namespaces an atespace may resolve secrets from.
-	// Nil disables authorization; this only happens in tests, since main
-	// always requires --namespace-policy-file and loads one.
-	nsAuth *NamespaceAuthorizer
+	// authz checks each fetch.
+	authz authorizer
 
 	// ttl is how long a Secret read is reused. 0 disables caching.
 	ttl time.Duration
@@ -156,24 +169,21 @@ type cachedSecret struct {
 	data   map[string][]byte
 }
 
-// NewServer builds a Kubernetes-backed credential provider. nsAuth enforces the
-// atespace→namespace policy; pass nil to disable authorization (tests only).
-// Each Secret read is reused for ttl; 0 reads on every call.
-func NewServer(client kubernetes.Interface, nsAuth *NamespaceAuthorizer, ttl time.Duration) *Server {
-	return &Server{client: client, nsAuth: nsAuth, ttl: ttl, secrets: cache.NewExpiring()}
+// NewServer returns a credential provider backed by Kubernetes Secrets. authz
+// checks each fetch. Each Secret read is reused for ttl. With a ttl of 0 every
+// call reads the Secret.
+func NewServer(client kubernetes.Interface, authz authorizer, ttl time.Duration) *Server {
+	return &Server{client: client, authz: authz, ttl: ttl, secrets: cache.NewExpiring()}
 }
 
-// Grants exposes the enforced atespace→namespace policy for /statusz. Nil
-// when authorization is disabled.
-func (s *Server) Grants() map[string][]string { return s.nsAuth.Grants() }
+// The values of --authz-mode.
+const (
+	authzModeNamespacePolicy = "namespace-policy"
+	authzModeKubernetesRBAC  = "kubernetes-rbac"
+)
 
-// GrantDetails exposes each grant and its secretSelector labels for /statusz.
-// Nil when authorization is disabled.
-func (s *Server) GrantDetails() map[string][]NamespaceGrant { return s.nsAuth.GrantDetails() }
-
-// PolicyError reports why the policy file failed to load while an older
-// policy stays in force, for /statusz.
-func (s *Server) PolicyError() error { return s.nsAuth.LoadError() }
+// AuthzMode returns the --authz-mode in use.
+func (s *Server) AuthzMode() string { return s.authz.mode() }
 
 // FetchSecret resolves one ate-secret:// URI to its Secret value.
 func (s *Server) FetchSecret(ctx context.Context, req *credprovider.FetchSecretRequest) (*credprovider.FetchSecretResponse, error) {
@@ -182,7 +192,7 @@ func (s *Server) FetchSecret(ctx context.Context, req *credprovider.FetchSecretR
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
 
-	atespace, err := s.authorize(ctx, req.GetActorSpiffeId(), ref.Namespace)
+	atespace, err := s.authorize(ctx, req.GetActorSpiffeId(), ref)
 	if err != nil {
 		return nil, err
 	}
@@ -197,13 +207,12 @@ func (s *Server) FetchSecret(ctx context.Context, req *credprovider.FetchSecretR
 	secret, err := s.getSecret(ctx, ref.Namespace, ref.Name)
 	if err != nil {
 		if k8serrors.IsNotFound(err) {
-			if s.nsAuth == nil {
-				return nil, status.Errorf(codes.NotFound, "secret %s/%s not found", ref.Namespace, ref.Name)
-			}
-			// Authorization is enforced, so a missing Secret must look the
-			// same as one that fails the label check below: otherwise a
-			// caller could walk a list of names and learn what exists here.
-			return nil, status.Errorf(codes.PermissionDenied, "atespace %q is not permitted to resolve secret %s/%s", atespace, ref.Namespace, ref.Name)
+			slog.WarnContext(ctx, "credential request denied: secret not found",
+				slog.String("atespace", atespace), slog.String("namespace", ref.Namespace), slog.String("secret", ref.Name))
+			// A missing Secret must get the same answer as a refused one.
+			// Otherwise a caller could try names and learn which Secrets
+			// exist.
+			return nil, notPermitted(atespace, ref)
 		}
 		if k8serrors.IsForbidden(err) {
 			return nil, status.Errorf(codes.PermissionDenied, "not permitted to read secret %s/%s", ref.Namespace, ref.Name)
@@ -211,16 +220,11 @@ func (s *Server) FetchSecret(ctx context.Context, req *credprovider.FetchSecretR
 		return nil, status.Errorf(codes.Unavailable, "reading secret %s/%s: %v", ref.Namespace, ref.Name, err)
 	}
 
-	// Step 3: the Secret is in hand, so a grant narrowed by label can finally
-	// be settled. This refusal and the NotFound above give the same code and
-	// message, so a caller learns nothing from the difference.
-	if s.nsAuth != nil && !s.nsAuth.AllowedSecret(atespace, ref.Namespace, secret.labels) {
-		slog.WarnContext(ctx, "credential request denied: secret does not match the grant",
-			slog.String("atespace", atespace),
-			slog.String("namespace", ref.Namespace),
-			slog.String("secret", ref.Name),
-		)
-		return nil, status.Errorf(codes.PermissionDenied, "atespace %q is not permitted to resolve secret %s/%s", atespace, ref.Namespace, ref.Name)
+	// Step 3: now that the Secret is read, check grants that depend on the
+	// Secret itself. A refusal here returns the same code and message as the
+	// NotFound case above, so a caller cannot tell the two apart.
+	if err := s.authz.authorizeSecret(ctx, atespace, ref, secret.labels); err != nil {
+		return nil, err
 	}
 
 	value, err := selectKey(secret.data, ref.Key)
@@ -250,6 +254,17 @@ func (s *Server) getSecret(ctx context.Context, namespace, name string) (cachedS
 		defer cancel()
 		secret, err := s.client.CoreV1().Secrets(namespace).Get(getCtx, name, metav1.GetOptions{})
 		if err != nil {
+			// A missing Secret is not logged here. FetchSecret logs it,
+			// once per request.
+			switch {
+			case k8serrors.IsNotFound(err):
+			case k8serrors.IsForbidden(err):
+				slog.ErrorContext(getCtx, "secret read forbidden: the provider may not read Secrets in this namespace",
+					slog.String("namespace", namespace), slog.String("secret", name), slog.Any("err", err))
+			default:
+				slog.ErrorContext(getCtx, "secret read failed",
+					slog.String("namespace", namespace), slog.String("secret", name), slog.Any("err", err))
+			}
 			return nil, err
 		}
 		entry := cachedSecret{labels: secret.GetLabels(), data: secret.Data}
@@ -275,28 +290,26 @@ func (s *Server) cached(key string) (cachedSecret, bool) {
 	return secret, ok
 }
 
-// authorize covers the first two of three authorization steps, before
-// anything is read from Kubernetes:
-//  1. is the caller a real actor at all (its SPIFFE ID parses)
-//  2. is its atespace granted this namespace
+// authorize runs the two checks that come before the Secret is read:
+//  1. the caller is a real actor (its SPIFFE ID parses)
+//  2. the authorizer allows its atespace to fetch this Secret
 //
-// The third step, checking the fetched Secret itself against a label-narrowed
-// grant, is NamespaceAuthorizer.AllowedSecret, called once the Secret is read.
-func (s *Server) authorize(ctx context.Context, actorSpiffeID, namespace string) (string, error) {
-	if s.nsAuth == nil {
-		return "", nil
-	}
+// A third check, authorizer.authorizeSecret, runs after the Secret is read.
+func (s *Server) authorize(ctx context.Context, actorSpiffeID string, ref SecretRef) (string, error) {
 	actor, err := resources.ActorRefFromActorSPIFFEID(actorSpiffeID)
 	if err != nil {
 		slog.WarnContext(ctx, "credential request denied: unusable actor identity", slog.Any("err", err))
 		return "", status.Errorf(codes.PermissionDenied, "actor identity is required and must be a valid actor SPIFFE URI: %v", err)
 	}
-	if !s.nsAuth.Allowed(actor.Atespace, namespace) {
-		slog.WarnContext(ctx, "credential request denied: atespace not permitted for namespace",
-			slog.String("atespace", actor.Atespace), slog.String("namespace", namespace))
-		return "", status.Errorf(codes.PermissionDenied, "atespace %q is not permitted to resolve secrets in namespace %q", actor.Atespace, namespace)
+	if err := s.authz.authorize(ctx, actor.Atespace, ref); err != nil {
+		return "", err
 	}
 	return actor.Atespace, nil
+}
+
+// notPermitted returns the status for a Secret the atespace may not resolve.
+func notPermitted(atespace string, ref SecretRef) error {
+	return status.Errorf(codes.PermissionDenied, "atespace %q is not permitted to resolve secret %s/%s", atespace, ref.Namespace, ref.Name)
 }
 
 // selectKey returns the named data entry, or an error when the Secret has no

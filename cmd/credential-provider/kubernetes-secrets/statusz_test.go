@@ -61,14 +61,6 @@ func TestGrants(t *testing.T) {
 	if !authz.AllowedSecret("team-b", "ns3", map[string]string{"env": "prod"}) {
 		t.Error("mutating GrantDetails() output altered AllowedSecret()")
 	}
-
-	var disabled *NamespaceAuthorizer
-	if got := disabled.Grants(); got != nil {
-		t.Errorf("nil authorizer Grants() = %v, want nil", got)
-	}
-	if got := disabled.GrantDetails(); got != nil {
-		t.Errorf("nil authorizer GrantDetails() = %v, want nil", got)
-	}
 }
 
 // statuszServer builds a provider that has resolved a labeled secret, so the
@@ -179,5 +171,62 @@ func TestStatuszHTMLNeverShowsSecret(t *testing.T) {
 	}
 	if strings.Contains(body, "secret-only-label") {
 		t.Fatal("statusz HTML leaked a label from a Kubernetes Secret rather than the policy")
+	}
+}
+
+// The page shows which authorization mode is in use. A policy with no grants
+// denies every request, and the page says so.
+func TestStatuszAuthzMode(t *testing.T) {
+	withGrants, _ := statuszServer(t)
+	emptyPolicy, err := newNamespaceAuthorizer(namespacePolicyFile{})
+	if err != nil {
+		t.Fatalf("newNamespaceAuthorizer: %v", err)
+	}
+	noNamespaces, err := newNamespaceAuthorizer(namespacePolicyFile{Policies: []atespaceNamespacePolicy{{Atespace: "team-a"}}})
+	if err != nil {
+		t.Fatalf("newNamespaceAuthorizer: %v", err)
+	}
+	const (
+		grantRow = "<tr><td>team-b</td><td>ns2</td><td>*</td></tr>"
+		noGrants = "every request is denied"
+		review   = "use credentials.credprovider.ate.dev/"
+	)
+	tests := []struct {
+		name     string
+		srv      *Server
+		wantMode string
+		// wantHTML is the one marker, of the three above, that the page
+		// must show.
+		wantHTML string
+	}{
+		{name: "policy with grants", srv: withGrants, wantMode: authzModeNamespacePolicy, wantHTML: grantRow},
+		{name: "policy without grants", srv: NewServer(fake.NewSimpleClientset(), emptyPolicy, 0), wantMode: authzModeNamespacePolicy, wantHTML: noGrants},
+		{name: "policy naming an atespace with no namespaces", srv: NewServer(fake.NewSimpleClientset(), noNamespaces, 0), wantMode: authzModeNamespacePolicy, wantHTML: noGrants},
+		{name: "kubernetes rbac", srv: rbacServer(fake.NewSimpleClientset(), 0, 0), wantMode: authzModeKubernetesRBAC, wantHTML: review},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			newStatuszHandler(tc.srv)(rec, httptest.NewRequest(http.MethodGet, "/statusz?format=json", nil))
+			var data statusContext
+			if err := json.Unmarshal(rec.Body.Bytes(), &data); err != nil {
+				t.Fatalf("decoding statusz JSON: %v (body %q)", err, rec.Body.String())
+			}
+			if data.AuthzMode != tc.wantMode {
+				t.Errorf("authz_mode = %q, want %q", data.AuthzMode, tc.wantMode)
+			}
+			if got, want := data.AccessReview != "", tc.wantMode == authzModeKubernetesRBAC; got != want {
+				t.Errorf("access_review = %q, want it set only in %s mode", data.AccessReview, authzModeKubernetesRBAC)
+			}
+
+			rec = httptest.NewRecorder()
+			newStatuszHandler(tc.srv)(rec, httptest.NewRequest(http.MethodGet, "/statusz", nil))
+			body := rec.Body.String()
+			for _, marker := range []string{grantRow, noGrants, review} {
+				if got, want := strings.Contains(body, marker), marker == tc.wantHTML; got != want {
+					t.Errorf("HTML page contains %q = %v, want %v:\n%s", marker, got, want, body)
+				}
+			}
+		})
 	}
 }

@@ -132,8 +132,27 @@ each of these, except an empty secret, which logs
 
 | Actor sees | Root cause | Confirm |
 |---|---|---|
-| 403 | Customer config: the atespace isn't granted the namespace, or the Secret, key, or label grant is missing | Provider log `credential request denied: atespace not permitted for namespace` or `credential request denied: secret does not match the grant`. A missing Secret or key logs no denial, so read the `err` in the `ext-proc` line |
-| 503 | Itself: down, slower than 4s, or a Kubernetes API error. Or customer config: the secret is empty | Provider pods and logs |
+| 403 | Customer config: the atespace isn't granted the namespace, or the Secret, key, or label grant is missing | Provider log `credential request denied: atespace not permitted for namespace`, `credential request denied: secret does not match the grant`, or `credential request denied: secret not found`. A missing key logs no denial, so read the `err` in the `ext-proc` line |
+| 403 | Operator config: the provider's own RBAC does not let it read Secrets in that namespace | Provider log `secret read forbidden: the provider may not read Secrets in this namespace` |
+| 503 | Itself: down, slower than 4s, or a Kubernetes API error. Or customer config: the secret is empty | Provider pods. A Kubernetes API error logs `secret read failed` with the error in `err` |
+
+A provider started with `--authz-mode=kubernetes-rbac` asks the Kubernetes API
+server instead of reading the namespace policy. Its `/statusz` reports
+`authz_mode`. ate-setup does not deploy this mode. Its denials have different
+log lines:
+
+| Actor sees | Provider log | Root cause |
+|---|---|---|
+| 403 | `credential request denied: access review denied` | Customer config: no Role and RoleBinding in the Secret's namespace allow group `ate.dev:actors:<atespace>` to `use` that Secret |
+| 403 | `access review forbidden: the provider may not review access in this namespace`, then the line above | Operator config: the provider has no RoleBinding in that namespace. Or customer config: the URI names a namespace that does not exist |
+| 503 | `access review failed` or `secret read failed` | A Kubernetes API error, shown in `err`. `client rate limiter Wait returned an error` means the provider hit its `--kube-api-qps` and `--kube-api-burst` limits |
+
+The provider reuses each decision for `--sar-cache-ttl`, 10s by default. A new
+grant, a revoked grant, or a new provider RoleBinding takes up to that long to
+apply. The provider logs `access review forbidden` only when it sends a review.
+While it reuses that decision, requests for the same Secret log only the
+denial. Look that far back in the log before you decide a denial is customer
+config.
 
 The provider rereads its namespace policy file when the file changes, so an
 edit to the ConfigMap needs no restart. It applies once the kubelet updates the
