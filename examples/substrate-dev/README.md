@@ -46,7 +46,7 @@ The object names follow the release name. Use the release name `substrate`. Unde
 | `devRustfs.enabled` | `true` | Deploy RustFS |
 | `devRustfs.image` | `rustfs/rustfs:1.0.3@sha256:…` | RustFS image |
 | `devRustfs.bucketInitImage` | `amazon/aws-cli:2.38.5@sha256:…` | Image of the Job that creates the bucket |
-| `devRustfs.bucket` | `ate-snapshots` | Snapshot bucket. Keep it in step with `core.ateApi.snapshotLocation` |
+| `devRustfs.bucket` | `ate-snapshots` | Snapshot bucket. Keep it in step with `core.ateApi.snapshotLocation`. To change it on an existing release, delete the `rustfs-bucket-init` Job first, because a Job cannot change |
 | `devRustfs.storage`, `devRustfs.storageClassName` | `1Gi`, `""` | PVC size and StorageClass. Empty uses the cluster default |
 | `core.*` | See `values.yaml` | Values of the [`substrate`](../../charts/substrate/README.md#values) chart |
 
