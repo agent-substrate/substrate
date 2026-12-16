@@ -53,7 +53,7 @@ compile() {
     "${dir}/requirements.in"
 }
 
-# hack/verify/benchmarking-python.sh installs pytest into each suite's venv,
+# hack/test-benchmarking-python.sh installs pytest into each suite's venv,
 # on top of the suite's requirements.txt. Compile pytest first and constrain
 # the rest to its pins so the two files agree on the packages they share.
 compile "${PYTEST_DIR}" "$@"

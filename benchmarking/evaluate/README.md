@@ -411,6 +411,6 @@ if any had a config error). `--tests-file` needs PyYAML.
 ## Tests
 
 ```sh
-hack/verify/benchmarking-python.sh   # as CI runs them; or, with requirements.txt installed:
+hack/test-benchmarking-python.sh   # as CI runs them; or, with requirements.txt installed:
 cd benchmarking/evaluate && python3 -m unittest discover -s unit_tests
 ```
