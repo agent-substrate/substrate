@@ -19,6 +19,7 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+	"github.com/spf13/pflag"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -662,15 +663,23 @@ spec:
 `
 	for _, tc := range []struct {
 		name   string
-		owners string
+		owners []string
 		want   []string
 	}{
 		{
 			name:   "replaces the owners",
-			owners: "alice,bob",
+			owners: []string{"alice", "bob"},
 			want: []string{
 				"--config-file=/run/apiconfig.ate.dev/apiconfig.textproto",
 				"--authz-bootstrap-owners=alice,bob",
+			},
+		},
+		{
+			name:   "quotes commas and embedded quotes",
+			owners: []string{" Doe, Jane ", `say "hi"`},
+			want: []string{
+				"--config-file=/run/apiconfig.ate.dev/apiconfig.textproto",
+				`--authz-bootstrap-owners=" Doe, Jane ","say ""hi"""`,
 			},
 		},
 		{
@@ -691,8 +700,18 @@ spec:
 				args, _, _ := unstructured.NestedStringSlice(containers[i].(map[string]any), "args")
 				return args
 			}
-			if diff := cmp.Diff(tc.want, argsOf(1)); diff != "" {
+			args := argsOf(1)
+			if diff := cmp.Diff(tc.want, args); diff != "" {
 				t.Errorf("ate-api-server args (-want +got):\n%s", diff)
+			}
+			flags := pflag.NewFlagSet("ate-api-server", pflag.ContinueOnError)
+			flags.String("config-file", "", "")
+			owners := flags.StringSlice("authz-bootstrap-owners", nil, "")
+			if err := flags.Parse(args); err != nil {
+				t.Fatalf("parse ate-api-server args: %v", err)
+			}
+			if diff := cmp.Diff(tc.owners, *owners); diff != "" {
+				t.Errorf("bootstrap owners (-want +got):\n%s", diff)
 			}
 			if diff := cmp.Diff([]string{"--keep"}, argsOf(0)); diff != "" {
 				t.Errorf("other container's args changed (-want +got):\n%s", diff)
@@ -704,7 +723,7 @@ spec:
 	if err != nil {
 		t.Fatalf("DecodeManifestBytes() error = %v", err)
 	}
-	if err := setAPIServerAuthzArgs(objs, "alice"); err == nil {
+	if err := setAPIServerAuthzArgs(objs, []string{"alice"}); err == nil {
 		t.Error("setAPIServerAuthzArgs() without deployment/ate-api-server error = nil, want an error")
 	}
 }
@@ -850,7 +869,7 @@ spec:
 				return true, dep, nil
 			})
 			e := &Env{Kube: kc, Cfg: &config.Config{
-				APIAuthzBootstrapOwners:     owners,
+				APIAuthzBootstrapOwners:     []string{owners},
 				DefaultEgressGatewayAddress: tc.address,
 				NoAtenetRouter:              tc.noRouter,
 				NoAtenetEgress:              tc.noEgress,
@@ -872,7 +891,7 @@ func TestCreateAPIServerEnvVarsOmitsAuthz(t *testing.T) {
 		TransferGSAName: testTransferGSAName, ProjectID: testProjectID,
 		PostgresReadWriteRole:   config.DefaultPostgresReadWriteRole,
 		PostgresOwnerRole:       config.DefaultPostgresOwnerRole,
-		APIAuthzBootstrapOwners: "system:serviceaccount:ate-system:ate-client",
+		APIAuthzBootstrapOwners: []string{"system:serviceaccount:ate-system:ate-client"},
 		SnapshotLocation:        "gs://ate-snapshots/",
 	}, Kube: fakeKube(t,
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem}},
@@ -897,14 +916,15 @@ func TestSharedBootstrapOwnerWarning(t *testing.T) {
 	const shared = "system:serviceaccount:ate-system:ate-client"
 	for _, tc := range []struct {
 		name   string
-		owners string
+		owners []string
 		warn   bool
 	}{
-		{name: "default owner", owners: shared, warn: true},
-		{name: "listed among others", owners: "alice, " + shared + " ,bob", warn: true},
-		{name: "own principals only", owners: "alice,bob", warn: false},
-		{name: "another namespace's client", owners: "system:serviceaccount:other:ate-client", warn: false},
-		{name: "prefix is not a match", owners: shared + "-x", warn: false},
+		{name: "default owner", owners: []string{shared}, warn: true},
+		{name: "listed among others", owners: []string{"alice", " " + shared + " ", "bob"}, warn: true},
+		{name: "shared name inside another owner", owners: []string{"alice," + shared + ",bob"}, warn: false},
+		{name: "own principals only", owners: []string{"alice", "bob"}, warn: false},
+		{name: "another namespace's client", owners: []string{"system:serviceaccount:other:ate-client"}, warn: false},
+		{name: "prefix is not a match", owners: []string{shared + "-x"}, warn: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := sharedBootstrapOwnerWarning(tc.owners, "ate-system")

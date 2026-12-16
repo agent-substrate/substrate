@@ -17,6 +17,7 @@ package steps
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/csv"
 	"encoding/hex"
 	"fmt"
 	"maps"
@@ -169,17 +170,15 @@ func (e *Env) UpdateAPIServerEnvVars(ctx context.Context) error {
 // It is the default so demos, benchmarks and e2e work, but everyone who can
 // mint its token, including every kubectl-ate user without --token-file, is
 // then a global owner.
-func sharedBootstrapOwnerWarning(bootstrapOwners, namespace string) string {
+func sharedBootstrapOwnerWarning(bootstrapOwners []string, namespace string) string {
 	shared := installdefaults.ClientPrincipal(namespace)
-	for owner := range strings.SplitSeq(bootstrapOwners, ",") {
-		if strings.TrimSpace(owner) == shared {
-			return fmt.Sprintf("%s is a bootstrap owner, so anyone who can mint a token for it is a global owner of this install. "+
-				"It is the default so the demos, benchmarks and e2e tests work; for a shared or production install, "+
-				"set --ateapi-authz-bootstrap-owners (ATE_API_AUTHZ_BOOTSTRAP_OWNERS) to your operators' own principals. "+
-				"See docs/authorization.md.", shared)
-		}
+	if !slices.ContainsFunc(bootstrapOwners, func(owner string) bool { return strings.TrimSpace(owner) == shared }) {
+		return ""
 	}
-	return ""
+	return fmt.Sprintf("%s is a bootstrap owner, so anyone who can mint a token for it is a global owner of this install. "+
+		"It is the default so the demos, benchmarks and e2e tests work; for a shared or production install, "+
+		"set --ateapi-authz-bootstrap-owners (ATE_API_AUTHZ_BOOTSTRAP_OWNERS) to your operators' own principals. "+
+		"See docs/authorization.md.", shared)
 }
 
 // clusterSnapshotLocation validates location and returns it as ate-api-server's
@@ -377,10 +376,14 @@ const apiServerAuthzFlag = "--authz-bootstrap-owners"
 
 // setAPIServerAuthzArgs sets ate-api-server's bootstrap owners flag on its
 // container in objs, replacing any the manifest already carries.
-func setAPIServerAuthzArgs(objs []*unstructured.Unstructured, bootstrapOwners string) error {
+func setAPIServerAuthzArgs(objs []*unstructured.Unstructured, bootstrapOwners []string) error {
 	var values []string
-	if strings.Trim(bootstrapOwners, " ,") != "" {
-		values = []string{bootstrapOwners}
+	if len(bootstrapOwners) > 0 {
+		var record strings.Builder
+		if err := csv.NewWriter(&record).WriteAll([][]string{bootstrapOwners}); err != nil {
+			return fmt.Errorf("encode bootstrap owners: %w", err)
+		}
+		values = []string{strings.TrimSuffix(record.String(), "\n")}
 	}
 	return setAPIServerFlag(objs, apiServerAuthzFlag, values)
 }

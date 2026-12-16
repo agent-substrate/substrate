@@ -42,6 +42,11 @@ rolls `ate-api-server`.
 |---|---|---|
 | `ateapi.authz.bootstrapOwners` | `ATE_API_AUTHZ_BOOTSTRAP_OWNERS` | `alice@example.com,bob@example.com` |
 
+Use a single comma-separated list with no empty entries.
+Put a principal that contains a comma or a double quote in double quotes.
+Double any quote inside the principal. For example, `"Doe, Jane","say ""hi"""`
+lists `Doe, Jane` and `say "hi"` as owners.
+
 If you don't set `ateapi.authz.bootstrapOwners`, `ate-setup` uses the shared
 `ate-client` ServiceAccount (`system:serviceaccount:<namespace>:ate-client`),
 so the demos, benchmarks and e2e tests work. See the warning at the top of
