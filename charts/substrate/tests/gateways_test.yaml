@@ -450,7 +450,7 @@ tests:
   - equal:
       path: spec.ports[2].port
       value: 15020
-- it: gives the agentgateway egress gateway no sysctl, which only envoy needs for port 443
+- it: lets the agentgateway egress gateway bind ports below 1024, as manifests/ate-install does
   template: atenet-egress-agw.yaml
   set:
     atenetDataPlane: agentgateway
@@ -458,8 +458,11 @@ tests:
     path: kind
     value: Deployment
   asserts:
-  - notExists:
-      path: spec.template.spec.securityContext
+  - contains:
+      path: spec.template.spec.securityContext.sysctls
+      content:
+        name: net.ipv4.ip_unprivileged_port_start
+        value: "0"
 - it: keeps the servicedns trust bundle that the e2e TLS setup reads in the agentgateway egress gateway
   template: atenet-egress-agw.yaml
   set:
