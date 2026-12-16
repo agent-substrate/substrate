@@ -15,12 +15,10 @@
 package config
 
 import (
-	"encoding/csv"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
@@ -33,6 +31,7 @@ import (
 	"go.ate.dev/substrate/internal/actoridjwt"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/preview"
+	"go.ate.dev/substrate/internal/principal"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -231,16 +230,11 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 	bootstrapOwners := []string{installdefaults.ClientPrincipal(r.String("namespace"))}
 	setting, _ := r.Value("ateapi.authz.bootstrapOwners")
 	if setting.Raw != "" {
-		reader := csv.NewReader(strings.NewReader(setting.Raw))
-		reader.TrimLeadingSpace = true
-		lists, err := reader.ReadAll()
+		owners, err := principal.ParseBootstrapOwners(setting.Raw)
 		if err != nil {
 			return nil, fmt.Errorf("%s must be a CSV list of bootstrap owners (from %s): %w", setting.Setting.Key, setting.From.Describe(setting.Setting), err)
 		}
-		if len(lists) != 1 || slices.ContainsFunc(lists[0], func(owner string) bool { return strings.TrimSpace(owner) == "" }) {
-			return nil, &InvalidError{Value: setting, Want: "a single CSV list of nonblank bootstrap owners"}
-		}
-		bootstrapOwners = lists[0]
+		bootstrapOwners = owners
 	}
 
 	cfg := &Config{

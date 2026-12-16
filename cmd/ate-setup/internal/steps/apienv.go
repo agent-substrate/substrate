@@ -17,7 +17,6 @@ package steps
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/csv"
 	"encoding/hex"
 	"fmt"
 	"maps"
@@ -31,6 +30,7 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/preview"
+	"go.ate.dev/substrate/internal/principal"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -172,7 +172,7 @@ func (e *Env) UpdateAPIServerEnvVars(ctx context.Context) error {
 // then a global owner.
 func sharedBootstrapOwnerWarning(bootstrapOwners []string, namespace string) string {
 	shared := installdefaults.ClientPrincipal(namespace)
-	if !slices.ContainsFunc(bootstrapOwners, func(owner string) bool { return strings.TrimSpace(owner) == shared }) {
+	if !slices.ContainsFunc(bootstrapOwners, func(owner string) bool { return strings.TrimPrefix(strings.TrimSpace(owner), "user:") == shared }) {
 		return ""
 	}
 	return fmt.Sprintf("%s is a bootstrap owner, so anyone who can mint a token for it is a global owner of this install. "+
@@ -379,11 +379,7 @@ const apiServerAuthzFlag = "--authz-bootstrap-owners"
 func setAPIServerAuthzArgs(objs []*unstructured.Unstructured, bootstrapOwners []string) error {
 	var values []string
 	if len(bootstrapOwners) > 0 {
-		var record strings.Builder
-		if err := csv.NewWriter(&record).WriteAll([][]string{bootstrapOwners}); err != nil {
-			return fmt.Errorf("encode bootstrap owners: %w", err)
-		}
-		values = []string{strings.TrimSuffix(record.String(), "\n")}
+		values = []string{principal.FormatBootstrapOwners(bootstrapOwners)}
 	}
 	return setAPIServerFlag(objs, apiServerAuthzFlag, values)
 }
