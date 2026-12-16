@@ -45,6 +45,10 @@ SANDBOX_CLASSES = ("gvisor", "microvm")
 DEFAULT_WAIT_TIMEOUT_SECS = 300
 
 
+class FakeDataPlaneRequiredError(RuntimeError):
+    """Raised when fake-atelet tuning is requested against a real data plane."""
+
+
 @dataclass(frozen=True)
 class Config:
     """A test's workers, resolved from its tests.yaml entry."""
@@ -175,7 +179,7 @@ def install(test: dict[str, Any]) -> Config:
     if fake:
         _tune_fake_atelet(cfg)
     elif cfg.fake_atelet_env:
-        raise RuntimeError("an isolate block needs substrate installed with --fake-data-plane")
+        raise FakeDataPlaneRequiredError("an isolate block needs substrate installed with --fake-data-plane")
     sizing = f"resources={json.dumps(cfg.resources)}" if cfg.resources else f"memory={cfg.memory or 'unset'}"
     print(
         f"Installing workers (count={cfg.count}, sandbox_class={cfg.sandbox_class}, {sizing})...",

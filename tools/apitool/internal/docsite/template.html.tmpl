@@ -45,10 +45,10 @@
           <tbody>
             {{range .Methods}}
             <tr{{if .PreviewGate}} class="preview-field"{{end}}>
-              <td class="mono"><a href="#{{methodAnchor .ServiceFullName .Name}}">{{.Name}}</a>{{if .PreviewGate}} <span class="tag tag-preview">preview: {{.PreviewGate}}</span>{{end}}</td>
+              <td class="mono"><a href="#{{methodAnchor .ServiceFullName .Name}}">{{wordBreaks .Name}}</a>{{if .PreviewGate}} <span class="tag tag-preview">preview: {{.PreviewGate}}</span>{{end}}</td>
               <td>{{summaryDoc .Comment}}</td>
-              <td class="mono"><a href="#{{.InputAnchor}}">{{.InputName.Name}}</a></td>
-              <td class="mono"><a href="#{{.OutputAnchor}}">{{.OutputName.Name}}</a></td>
+              <td class="mono"><a href="#{{.InputAnchor}}">{{wordBreaks .InputName.Name}}</a></td>
+              <td class="mono"><a href="#{{.OutputAnchor}}">{{wordBreaks .OutputName.Name}}</a></td>
             </tr>
             {{end}}
           </tbody>
@@ -82,14 +82,14 @@
     {{range .Methods}}
     <section class="page-section method-section{{if .PreviewGate}} preview-field{{end}}" id="{{methodAnchor .ServiceFullName .Name}}">
       <div class="section-main">
-        <h2 class="method-title mono">{{.Name}}{{if .PreviewGate}} <span class="tag tag-preview">preview: {{.PreviewGate}}</span>{{end}}{{template "anchorLink" (methodAnchor .ServiceFullName .Name)}}</h2>
+        <h2 class="method-title mono">{{wordBreaks .Name}}{{if .PreviewGate}} <span class="tag tag-preview">preview: {{.PreviewGate}}</span>{{end}}{{template "anchorLink" (methodAnchor .ServiceFullName .Name)}}</h2>
         {{if .Comment}}<div class="description">{{fullDoc .Comment}}</div>{{end}}
         <div class="attr-group">
-          <h3 class="group-title">Request <span class="group-type mono">(<a href="#{{.InputAnchor}}">{{.InputName.Name}}</a>)</span></h3>
+          <h3 class="group-title">Request <span class="group-type mono">(<a href="#{{.InputAnchor}}">{{wordBreaks .InputName.Name}}</a>)</span></h3>
           {{range .Params}}{{template "attrRow" .}}{{else}}<p class="empty-note">No fields.</p>{{end}}
         </div>
         <div class="attr-group">
-          <h3 class="group-title">Response <span class="group-type mono">(<a href="#{{.OutputAnchor}}">{{.OutputName.Name}}</a>)</span></h3>
+          <h3 class="group-title">Response <span class="group-type mono">(<a href="#{{.OutputAnchor}}">{{wordBreaks .OutputName.Name}}</a>)</span></h3>
           {{if .ReturnsResource}}<p class="description">The <a href="#{{.OutputAnchor}}">{{.OutputName.Name}}</a> resource.</p>
           {{else}}{{range .Response}}{{template "attrRow" .}}{{else}}<p class="empty-note">No fields.</p>{{end}}{{end}}
         </div>

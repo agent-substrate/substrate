@@ -94,6 +94,7 @@ var (
 	podIdentityCACerts     = pflag.String("pod-identity-ca-certs", "", "The file that contains the pod-identity CA bundle, used both for verifying client certificates presented to the gRPC server and for verifying atelet serving certificates when dialing atelet. If empty, client-cert verification is disabled and atelet dials will fail.")
 	ateletClientCredBundle = pflag.String("atelet-client-cred-bundle", "", "Credential bundle presented as the client certificate when dialing atelet.")
 	ateletServiceAccount   = pflag.String("atelet-service-account", installdefaults.AteletServiceAccount, "ServiceAccount atelet runs as. It is the service-account segment of the SPIFFE ID expected on atelet's certificate, so it has to match what the deployment actually creates; a deployment that prefixes resource names needs it set.")
+	ateletConnPoolSize     = pflag.Int("atelet-conn-pool-size", controlapi.DefaultAteletConnPoolSize, "Maximum number of pooled per-node atelet gRPC connections. Evicted connections drain until in-flight RPCs finish. Must be at least 1.")
 
 	drainDelay   = pflag.Duration("drain-delay", 13*time.Second, "How long to keep accepting new work after SIGTERM, before starting the gRPC drain.")
 	drainTimeout = pflag.Duration("drain-timeout", 15*time.Second, "Deadline for the graceful gRPC drain on shutdown. In-flight RPCs still running past it are forcefully cancelled.")
@@ -102,7 +103,7 @@ var (
 	snapshotLocation        = pflag.String("snapshot-location", "", "Base object-storage URI (for example gs://BUCKET/PREFIX/) that actor snapshots are stored under. For gs://, keep BUCKET and PREFIX within 338 characters together, or actors under it may each get a token from STS instead of a locally minted one. Required unless the PerTemplateSnapshotLocation preview gate is enabled; with the gate, an actor template's snapshotConfig.storageLocation overrides it.")
 
 	templateResyncInterval    = pflag.Duration("template-resync-interval", 20*time.Second, fmt.Sprintf("Interval between actor template resyncs. Must be at least %s.", minResyncInterval))
-	templateReconcilerWorkers = pflag.Int("template-reconciler-workers", controlapi.DefaultTemplateReconcilerWorkers, "Number of concurrent workers per replica reconciling actor templates. Must be at least 1.")
+	templateReconcilerWorkers = pflag.Int("template-reconciler-workers", controlapi.DefaultTemplateReconcilerWorkers, "Number of concurrent workers on the elected leader reconciling actor templates. Must be at least 1.")
 
 	showVersion  = pflag.Bool("version", false, "Print version and exit.")
 	previewFlags = pflag.StringSlice("preview", nil, "Preview gates to enable.")
@@ -156,6 +157,9 @@ func main() {
 	}
 	if *templateReconcilerWorkers < 1 {
 		serverboot.Fatal(ctx, "Invalid --template-reconciler-workers", errors.New("must be at least 1"))
+	}
+	if *ateletConnPoolSize < 1 {
+		serverboot.Fatal(ctx, "Invalid --atelet-conn-pool-size", errors.New("must be at least 1"))
 	}
 	if err := validateActorJWTIssuer(*actorJWTIssuer); err != nil {
 		serverboot.Fatal(ctx, "Invalid --actor-jwt-issuer", err)
@@ -319,6 +323,7 @@ func main() {
 		AteletSPIFFEID:              ateletSPIFFEID,
 		AteletClientCredBundle:      *ateletClientCredBundle,
 		PodIdentityCACerts:          *podIdentityCACerts,
+		AteletDialerOptions:         []controlapi.DialerOption{controlapi.WithConnPoolSize(*ateletConnPoolSize)},
 		ServerCreds:                 serverCreds,
 		Authn:                       authCfg,
 		Authorizer:                  authorizer,
@@ -453,6 +458,7 @@ func logFlagValues(ctx context.Context) {
 		slog.String("actor-id-ca-pool", *actorIDCAPoolFile),
 		slog.String("pod-identity-ca-certs", *podIdentityCACerts),
 		slog.String("atelet-client-cred-bundle", *ateletClientCredBundle),
+		slog.Int("atelet-conn-pool-size", *ateletConnPoolSize),
 		slog.Duration("drain-delay", *drainDelay),
 		slog.Duration("drain-timeout", *drainTimeout),
 		slog.String("snapshot-location", *snapshotLocation),

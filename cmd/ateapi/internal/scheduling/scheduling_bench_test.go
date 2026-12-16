@@ -75,6 +75,8 @@ type benchFleetOpts struct {
 	oldFull  bool
 	// oldOnNode gives the workers of that node the "old" runtime.
 	oldOnNode string
+	// fullNode fills the workers of that node to capacity.
+	fullNode string
 	// restorable lists extra restorable runtime bundle hashes carried by
 	// every worker ahead of "old", modeling a multi-version rollout.
 	restorable []string
@@ -103,6 +105,9 @@ func benchFleet(n int, o benchFleetOpts) fleet {
 				used = benchMaxActors
 			}
 		}
+		if node == o.fullNode {
+			used = benchMaxActors
+		}
 		f = append(f, &ateapi.Worker{
 			Metadata:  &ateapi.ResourceMetadata{Name: fmt.Sprintf("uid-%d", i)},
 			WorkerPod: fmt.Sprintf("w-%d", i),
@@ -128,6 +133,9 @@ type benchScenario struct {
 	snapshot  string
 	relaxable bool
 	pinned    bool
+	// offNode reports that the pinned node is full, so the chosen worker runs
+	// on another node.
+	offNode bool
 	// wantOld reports whether the chosen worker must (true) or must not
 	// (false) carry the "old" runtime; nil accepts either.
 	wantOld *bool
@@ -176,13 +184,38 @@ var benchScenarios = []benchScenario{
 	},
 	{
 		// A pinned actor resumes on the node that holds its local snapshot.
-		// Pinned actors detach before relaxing, so the runtime is required.
 		name:      "pinned",
 		fleet:     func(n int) fleet { return benchFleet(n, benchFleetOpts{oldOnNode: benchPinnedNode(n)}) },
 		snapshot:  "old",
-		relaxable: false,
+		relaxable: true,
 		pinned:    true,
 		wantOld:   ptr.To(true),
+	},
+	{
+		// The pinned node is full, and a tenth of the other workers restore
+		// the snapshot's memory.
+		name: "pinned-full-memory",
+		fleet: func(n int) fleet {
+			return benchFleet(n, benchFleetOpts{oldOnNode: benchPinnedNode(n), fullNode: benchPinnedNode(n), oldEvery: 10})
+		},
+		snapshot:  "old",
+		relaxable: true,
+		pinned:    true,
+		offNode:   true,
+		wantOld:   ptr.To(true),
+	},
+	{
+		// The pinned node is full, and no other worker restores the
+		// snapshot's memory.
+		name: "pinned-full-rootfs",
+		fleet: func(n int) fleet {
+			return benchFleet(n, benchFleetOpts{oldOnNode: benchPinnedNode(n), fullNode: benchPinnedNode(n)})
+		},
+		snapshot:  "old",
+		relaxable: true,
+		pinned:    true,
+		offNode:   true,
+		wantOld:   ptr.To(false),
 	},
 }
 
@@ -211,7 +244,7 @@ func benchConstraints(sc benchScenario, n int) Constraints {
 		}
 	}
 	if sc.pinned {
-		c.RequiredNodes = []string{benchPinnedNode(n)}
+		c.PreferredNode = benchPinnedNode(n)
 	}
 	return c
 }
@@ -245,8 +278,8 @@ func TestBenchScenarios(t *testing.T) {
 				if sc.wantOld != nil && carriesOld(got) != *sc.wantOld {
 					t.Fatalf("scheduleResume() = %s carrying old runtime %v, want %v", got.GetWorkerPod(), carriesOld(got), *sc.wantOld)
 				}
-				if sc.pinned && got.GetNodeName() != benchPinnedNode(n) {
-					t.Fatalf("scheduleResume() = %s on %s, want node %s", got.GetWorkerPod(), got.GetNodeName(), benchPinnedNode(n))
+				if sc.pinned && (got.GetNodeName() == benchPinnedNode(n)) == sc.offNode {
+					t.Fatalf("scheduleResume() = %s on %s, pinned node %s, want off it %v", got.GetWorkerPod(), got.GetNodeName(), benchPinnedNode(n), sc.offNode)
 				}
 			}
 		})

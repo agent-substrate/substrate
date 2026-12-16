@@ -26,6 +26,7 @@ on:
       - 'tools/apitool/**'
       - 'tools/site-content/**'
       - 'tools/site-release-data/**'
+      - 'hack/hugo.sh'
       - 'hack/site.sh'
       - 'hack/test-site-templates.sh'
       - '.github/workflows/site.yaml'
@@ -40,6 +41,7 @@ on:
       - 'tools/apitool/**'
       - 'tools/site-content/**'
       - 'tools/site-release-data/**'
+      - 'hack/hugo.sh'
       - 'hack/site.sh'
       - 'hack/test-site-templates.sh'
       - '.github/workflows/site.yaml'
@@ -49,9 +51,6 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-env:
-  # Keep in sync with module.hugoVersion.min in site/hugo.yaml.
-  HUGO_VERSION: 0.163.3
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -65,26 +64,26 @@ jobs:
     - name: Setup Go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
-        # The root module, for tools/site-release-data and tools/apitool,
-        # which pins the same toolchain. Hugo fetches Docsy with the same Go.
+        # The root module, for tools/site-content, tools/site-release-data, and
+        # tools/apitool (which pins the same toolchain). Hugo fetches Docsy with
+        # the same Go.
         go-version-file: 'go.mod'
+        # setup-go saves from any ref, and only when go.sum changes
         cache: false
+    - name: Restore Go build cache
+      uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: site-go-v2-${{ runner.os }}-${{ github.sha }}
+        restore-keys: site-go-v2-${{ runner.os }}-
     - name: Setup Node
       uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
         node-version: 22
         cache: npm
         cache-dependency-path: site/package-lock.json
-    - name: Install Hugo
-      run: |
-        base="https://github.com/gohugoio/hugo/releases/download/v${HUGO_VERSION}"
-        tarball="hugo_extended_${HUGO_VERSION}_linux-amd64.tar.gz"
-        cd "${RUNNER_TEMP}"
-        curl -sSfLO "${base}/${tarball}"
-        curl -sSfLO "${base}/hugo_${HUGO_VERSION}_checksums.txt"
-        grep " ${tarball}\$" "hugo_${HUGO_VERSION}_checksums.txt" | sha256sum -c -
-        mkdir -p hugo && tar -xzf "${tarball}" -C hugo hugo
-        echo "${RUNNER_TEMP}/hugo" >> "${GITHUB_PATH}"
     - name: Install PostCSS
       working-directory: site
       run: npm ci
@@ -103,7 +102,15 @@ jobs:
       working-directory: site
       env:
         BASE_URL: ${{ steps.pages.outputs.base_url }}
-      run: hugo build --environment production --minify ${BASE_URL:+--baseURL "${BASE_URL}/"}
+      run: ../hack/hugo.sh build --environment production --minify ${BASE_URL:+--baseURL "${BASE_URL}/"}
+    - name: Save Go build cache
+      if: ${{ !cancelled() && github.ref == 'refs/heads/main' }}
+      uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          ~/.cache/go-build
+          ~/go/pkg/mod
+        key: site-go-v2-${{ runner.os }}-${{ github.sha }}
     - name: Upload artifact
       if: github.event_name != 'pull_request'
       uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0

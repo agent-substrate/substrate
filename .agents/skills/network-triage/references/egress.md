@@ -98,12 +98,12 @@ Requests the actor sends:
 
 | Actor sees | Root cause | Confirm |
 |---|---|---|
-| TLS closes at ClientHello, no HTTP response | Customer config: SNI matches no `https` or `tls_passthrough` rule, or no SNI | `envoy` JSON log with `"leg":"clienthello"`. `chain` `"denied"` is a policy denial; `null` means the 1s inspector timed out on a server-speaks-first protocol |
+| TLS closes at ClientHello, no HTTP response | Customer config: SNI matches no `https` or `tls_passthrough` rule, or no SNI | `envoy` JSON log with `"leg":"clienthello"`. `chain` `"denied"` is a policy denial; `null` means the 5s inspector (1s in v1.1.0 and earlier) timed out waiting for bytes (a server-speaks-first protocol or a slow client) |
 | `certificate signed by unknown authority` | Customer config: the actor doesn't trust the egress MITM CA | `docs/guides/egress-trust-bundle.md` |
 | 403 `egress denied` | Customer config: host or port not allowed. IP-literal hosts match only a `*` rule. Default ports are 80 and 443 | `ext-proc` log `egress denied: no rule allows the destination` with `host`, `dialedPort`, `rule` |
 | 403 `egress gateway does not connect to loopback, link-local or metadata addresses` | Itself, by design: the host is, or resolves to, a loopback, link-local, unspecified, or metadata address. A rule that allows the host doesn't change this, and `ext-proc` logs nothing. v1.0.1 and earlier have no such filter | `envoy` access log for the request, with `details` containing `address_denied` |
 | 403 `CONNECT egress is not supported` or `Only WebSocket upgrades are supported` | Itself: unsupported. v1.0.1 and earlier also refuse WebSocket, with 403 `WebSocket egress is not supported` | `ext-proc` log `egress denied: CONNECT inside the egress tunnel is not supported` or `egress denied: only WebSocket upgrades are supported` |
-| 400, or close after about 1s | Itself: non-HTTP TCP is unsupported | `docs/guides/egress-traffic.md` |
+| 400, or close after about 5s (1s in v1.1.0 and earlier) | Itself: non-HTTP TCP is unsupported | `docs/guides/egress-traffic.md` |
 | 502, 503, or 504 with Envoy's default body | Origin unreachable from the gateway: DNS, connect, or TLS to the origin failed | `envoy` access log `status`, `flags`, `upstream_failure` |
 | 500 `egress denied` on a request that injects an `ate-secret://` credential | Install config: no credential provider (`--credential-provider='{"enabled":false}'`). Or customer config: the URI names a provider this gateway doesn't serve, or a bad URI or header name | `ext-proc` log `egress denied:` ending in `but no credential provider is configured`, `egress denied: credential URI names a provider this gateway does not serve`, and similar |
 | Actor JWT not injected: 403, 503, or 500 | ate-api-server: JWT mint failed | `ext-proc` log `egress denied: actor JWT mint failed` |

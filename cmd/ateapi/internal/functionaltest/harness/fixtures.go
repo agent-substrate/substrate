@@ -75,7 +75,7 @@ func (h *Harness) CreateAtespace(name string) string {
 // NewTemplate creates an ActorTemplate in atespace that places its actors on
 // pool, and waits for ate-api to publish its golden snapshot. The pool needs a
 // worker with room for the golden actor. An option that sets a preview field
-// needs a harness WithPreviewClient.
+// needs a harness WithPreviewClient and WithPreviewServer.
 func (h *Harness) NewTemplate(atespace string, pool *WorkerPool, opts ...TemplateOption) *ateapi.ActorTemplate {
 	h.t.Helper()
 	tmpl := &ateapi.ActorTemplate{

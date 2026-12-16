@@ -25,16 +25,16 @@
 #   hack/site.sh test           build against site/testdata and check the
 #                               rendered templates
 #
-# Needs Hugo extended and Go; build also needs npm, for PostCSS. Set HUGO to
-# use a hugo binary that is not on PATH, and SITE_REF to the git ref the site
-# is built from (release builds set it to the tag).
+# Needs Go; build also needs npm, for PostCSS. Runs Hugo with hack/hugo.sh.
+# Set HUGO to use another hugo binary, and SITE_REF to the git ref the site is
+# built from (release builds set it to the tag).
 
 set -o errexit -o nounset -o pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "${ROOT}"
 
-HUGO="${HUGO:-hugo}"
+HUGO="${HUGO:-${ROOT}/hack/hugo.sh}"
 SITE_REF="${SITE_REF:-HEAD}"
 export HUGO
 

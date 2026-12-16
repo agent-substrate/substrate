@@ -54,7 +54,7 @@ The actor containers are different. Substrate puts no OTLP configuration in
 them, thus they use the `env` of the ActorTemplate:
 
 ```bash
-./benchmarking/workloads/deploy.sh --deploy
+./benchmarking/deploy_workloads.sh --deploy
 ```
 
 Without `--otlp-endpoint`, the script reads the endpoint from the
@@ -84,7 +84,7 @@ The queries below are the same. Three items differ:
 
 - Prometheus and the collector are in `otel-system`, and not in `benchmarking`.
 - Give no `--otlp-endpoint`. The kind `ate-otel-config` ConfigMap already names
-  the collector, and `benchmarking/workloads/deploy.sh` reads that ConfigMap,
+  the collector, and `benchmarking/deploy_workloads.sh` reads that ConfigMap,
   thus the actors follow the control plane with no flag.
 - The kind ConfigMap sets `OTEL_METRIC_EXPORT_INTERVAL` to 10s, and not to the
   60s of GKE. Thus a range of `[1m]` is sufficient there.
@@ -230,7 +230,7 @@ upgrade.
 go run ./cmd/ate-setup deploy ate-system \
   --credential-provider='{"name":"k8s.io"}' \
   --ingress-allowed-spiffe-ids=spiffe://cluster.local/ns/benchmarking/sa/default
-./benchmarking/workloads/deploy.sh --deploy
+./benchmarking/deploy_workloads.sh --deploy
 kubectl delete -f benchmarking/telemetry/meter.yaml
 ```
 
