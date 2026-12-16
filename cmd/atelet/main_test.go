@@ -1321,12 +1321,15 @@ func (r *recordingObjectStorage) GetObject(_ context.Context, bucket, object str
 func (r *recordingObjectStorage) PutObject(ctx context.Context, bucket, object string, reader io.Reader) error {
 	if r.onPut != nil {
 		r.onPut(ctx)
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 	}
-	if r.putErr != nil {
-		return r.putErr
+	r.mu.Lock()
+	putErr := r.putErr
+	r.mu.Unlock()
+	if putErr != nil {
+		return putErr
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	b, err := io.ReadAll(reader)
 	if err != nil {

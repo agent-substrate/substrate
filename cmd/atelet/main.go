@@ -1158,15 +1158,18 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 	case ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE:
 		// CheckpointWorkload has already deleted the workload, so a retried
 		// Checkpoint cannot take the snapshot again. The upload waits for the
-		// object-store plugin as long as opCtx allows. If it fails, the snapshot
-		// commits on this node and the error is classified as the retry's upload
-		// classifies it (see committedCheckpointState): a plugin Unavailable, or
-		// a plugin that does not answer before opCtx ends, is Unavailable, so the
-		// control plane retries, and the retry on this node uploads the committed
-		// snapshot. If the local copy fails too, the error reaches the control
-		// plane as Internal, which crashes the actor.
+		// object-store plugin as long as opCtx allows. If the plugin is
+		// unavailable or does not answer in time, the snapshot commits on this
+		// node and Checkpoint returns Unavailable: the control plane retries,
+		// and the retry on this node uploads the committed snapshot. Any other
+		// upload error, or a failed local copy, reaches the control plane as
+		// Internal without committing, which crashes the actor.
 		if err := s.uploadExternalCheckpoint(opCtx, req, checkpointDir, sandboxRec); err != nil {
 			err = fmt.Errorf("while uploading external snapshot: %w", err)
+			if !retryableUpload(err) {
+				dPersist = time.Since(tPersist)
+				return nil, err
+			}
 			mErr := s.moveLocalCheckpoint(opCtx, req, sandboxRec)
 			dPersist = time.Since(tPersist)
 			if mErr != nil {
@@ -1174,14 +1177,7 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 				return nil, err
 			}
 			s.snapshots.CommitLocal(actorUID, snap)
-			if opCtx.Err() != nil {
-				// opCtx ended before the plugin was ready or answered. The
-				// retry's upload reports a plugin that stays not ready as
-				// Unavailable; DeadlineExceeded would reach the control plane
-				// as Internal.
-				return nil, apierror.Unavailable("%w", err)
-			}
-			return nil, pluginsocket.CallError(err)
+			return nil, apierror.Unavailable("%w", err)
 		}
 		durable := snap
 		durable.UploadTime = time.Now()
@@ -1228,10 +1224,21 @@ func (s *Atelet) committedCheckpointState(ctx context.Context, req *ateletpb.Che
 			ActorTemplateName:     req.GetActorTemplateName(),
 			Snapshot:              req.GetSnapshot(),
 		}, uri, op, dPersist); err != nil {
+			if retryableUpload(err) {
+				return nil, apierror.Unavailable("%w", err)
+			}
 			return nil, err
 		}
 	}
 	return s.snapshots.CommittedCheckpointState(req.GetActorUid()), nil
+}
+
+// retryableUpload reports whether an upload that failed with err may succeed
+// when retried from this node: the plugin was unavailable or did not answer in
+// time.
+func retryableUpload(err error) bool {
+	c := status.Code(err)
+	return c == codes.Unavailable || c == codes.DeadlineExceeded
 }
 
 // cleanUpAfterCheckpoint finishes a Checkpoint that has committed its

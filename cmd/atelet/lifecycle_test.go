@@ -1757,12 +1757,12 @@ func TestImmediateCheckpointWithoutLocalCopy(t *testing.T) {
 }
 
 // TestImmediateCheckpointUploadFails suspends a running actor whose upload
-// fails. The checkpoint keeps the snapshot on the node and fails with
-// Unavailable when the plugin does or does not answer in time, and a retry
-// uploads it without checkpointing again. An older local snapshot stays until
-// the retry prunes it. A plugin that refuses the upload fails the checkpoint
-// and its retry with Internal, which crashes the actor. If the local copy
-// fails too, the checkpoint fails with an error that crashes the actor.
+// fails. When the plugin is unavailable or does not answer in time, the
+// checkpoint keeps the snapshot on the node and fails with Unavailable, a retry
+// that fails the same way does too, and a retry that succeeds uploads it
+// without checkpointing again. An older local snapshot stays until that retry
+// prunes it. A refused upload, or a failed local copy, fails the checkpoint
+// with Internal without committing the snapshot, which crashes the actor.
 func TestImmediateCheckpointUploadFails(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
@@ -1774,8 +1774,10 @@ func TestImmediateCheckpointUploadFails(t *testing.T) {
 		{name: "local copy kept", putCode: codes.Unavailable},
 		{name: "restored from an older local snapshot", restored: true, putCode: codes.Unavailable},
 		{name: "plugin does not answer", hang: true},
+		{name: "plugin times out", putCode: codes.DeadlineExceeded},
 		{name: "local copy fails", failMove: true, putCode: codes.Unavailable},
 		{name: "upload refused", putCode: codes.PermissionDenied},
+		{name: "upload refused as the deadline ends", hang: true, putCode: codes.PermissionDenied},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a := runPluginActor(t)
@@ -1798,17 +1800,16 @@ func TestImmediateCheckpointUploadFails(t *testing.T) {
 			}
 			var puts atomic.Int32
 			if tc.hang {
-				// The first put waits until checkpointTimeout ends it.
+				// The first put waits until checkpointTimeout ends it, then
+				// fails with putCode if set.
 				a.s.checkpointTimeout = time.Second
 				a.store.onPut = func(ctx context.Context) {
 					if puts.Add(1) == 1 {
 						<-ctx.Done()
 					}
 				}
-			} else {
-				if tc.putCode == codes.PermissionDenied {
-					a.store.onPut = func(context.Context) { puts.Add(1) }
-				}
+			}
+			if tc.putCode != codes.OK {
 				a.store.mu.Lock()
 				a.store.putErr = status.Error(tc.putCode, "object store failed")
 				a.store.mu.Unlock()
@@ -1816,25 +1817,19 @@ func TestImmediateCheckpointUploadFails(t *testing.T) {
 
 			_, err := a.checkpoint(t, snap, ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE)
 			if tc.putCode == codes.PermissionDenied {
+				// A refusal crashes the actor, so nothing is committed for a
+				// retry to upload or detach.
 				if got := apierror.Code(err); got != codes.Internal {
 					t.Fatalf("Checkpoint = %v (%v), want Internal", err, got)
 				}
-				if got := a.s.snapshots.State(pluginActorUID).GetLatestLocal().GetSnapshot(); !proto.Equal(got, snap) {
-					t.Errorf("latest_local = %v, want %v", got, snap)
-				}
-				before := puts.Load()
-				_, err = a.checkpoint(t, snap, ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE)
-				if got := apierror.Code(err); got != codes.Internal {
-					t.Errorf("retried Checkpoint = %v (%v), want Internal like the first attempt", err, got)
-				}
-				if puts.Load() == before {
-					t.Error("retried Checkpoint did not try the upload")
+				if got := a.s.snapshots.State(pluginActorUID); got.GetLatestLocal().GetSnapshot().GetSnapshotUuid() == snap.GetSnapshotUuid() || got.GetLatestDurable() != nil {
+					t.Errorf("tracked state = %v, want %s not committed", got, snap.GetSnapshotUuid())
 				}
 				return
 			}
 			if tc.failMove {
-				if err == nil || apierror.Code(err) == codes.Unavailable {
-					t.Fatalf("Checkpoint = %v, want an error that is not Unavailable", err)
+				if got := apierror.Code(err); got != codes.Internal {
+					t.Fatalf("Checkpoint = %v (%v), want Internal", err, got)
 				}
 				if got := a.s.snapshots.State(pluginActorUID); got.GetLatestLocal() != nil || got.GetLatestDurable() != nil {
 					t.Errorf("tracked state = %v, want no snapshot committed", got)
@@ -1859,6 +1854,11 @@ func TestImmediateCheckpointUploadFails(t *testing.T) {
 				t.Fatal(err)
 			}
 
+			if tc.putCode != codes.OK {
+				if _, err := a.checkpoint(t, snap, ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE); apierror.Code(err) != codes.Unavailable {
+					t.Fatalf("retried Checkpoint with the upload still failing = %v, want Unavailable", err)
+				}
+			}
 			a.store.mu.Lock()
 			a.store.putErr = nil
 			a.store.mu.Unlock()
@@ -2240,6 +2240,14 @@ func TestFailedCheckpointKeepsLocalSnapshot(t *testing.T) {
 		fail          func(t *testing.T, a *pluginActor)
 		wantNoNewSnap bool
 	}{
+		{
+			name: "suspend upload refused",
+			snap: "suspend-snap-2",
+			mode: ateletpb.UploadMode_UPLOAD_MODE_IMMEDIATE,
+			fail: func(t *testing.T, a *pluginActor) {
+				a.store.putErr = status.Error(codes.PermissionDenied, "object store refused")
+			},
+		},
 		{
 			name: "missing snapshot file",
 			snap: "pause-snap-2",
