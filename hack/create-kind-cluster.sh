@@ -231,6 +231,15 @@ for node in $("${ROOT}"/hack/kind.sh get nodes --name "${KIND_CLUSTER_NAME}"); d
   cat <<EOF | docker exec -i "${node}" cp /dev/stdin "${REGISTRY_DIR}/hosts.toml"
 [host."http://${reg_name}:5000"]
 EOF
+  if [[ -n "${DOCKERHUB_MIRROR:-}" ]]; then
+    docker exec "${node}" mkdir -p /etc/containerd/certs.d/docker.io
+    cat <<EOF | docker exec -i "${node}" cp /dev/stdin /etc/containerd/certs.d/docker.io/hosts.toml
+server = "https://registry-1.docker.io"
+
+[host."${DOCKERHUB_MIRROR}"]
+  capabilities = ["pull", "resolve"]
+EOF
+  fi
 done
 
 # 4. Connect the registry to the cluster network if not already connected
