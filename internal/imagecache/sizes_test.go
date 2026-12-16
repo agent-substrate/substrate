@@ -140,6 +140,7 @@ func TestRecordedLayerSize(t *testing.T) {
 		{name: "missing"},
 		{name: "not a number", content: "not-a-number\n"},
 		{name: "negative", content: "-100\n"},
+		{name: "cut short", content: "81"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -558,6 +559,73 @@ func TestSaveMeasuredSizesKeepsAnExistingFile(t *testing.T) {
 	store.SaveMeasuredSizes()
 	if got, _ := os.ReadFile(path); string(got) != "123456\n" {
 		t.Errorf("allocated file = %q after SaveMeasuredSizes, want the existing %q kept", got, "123456\n")
+	}
+}
+
+// TestSaveMeasuredSizesKeepsSizeUntilSaved checks that a measured size stays
+// remembered, and counted by the metric, until its file is written or the
+// layer is gone.
+func TestSaveMeasuredSizesKeepsSizeUntilSaved(t *testing.T) {
+	tests := []struct {
+		name string
+		// breakSave runs between measuring and saving.
+		breakSave      func(t *testing.T, layerDir string)
+		wantRemembered bool
+		wantFile       bool
+	}{{
+		name:      "saved",
+		breakSave: func(*testing.T, string) {},
+		wantFile:  true,
+	}, {
+		name: "save fails",
+		breakSave: func(t *testing.T, layerDir string) {
+			// A directory in the file's place fails the write even as root.
+			if err := os.Mkdir(filepath.Join(layerDir, layerAllocatedFileName), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		},
+		wantRemembered: true,
+	}, {
+		name: "layer evicted",
+		breakSave: func(t *testing.T, layerDir string) {
+			if err := os.RemoveAll(layerDir); err != nil {
+				t.Fatal(err)
+			}
+		},
+	}}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, host := newTestRegistry(t)
+			ref := host + "/test/save:latest"
+			pushImage(t, ref, v1.Config{}, layerFromEntries(t, []tarEntry{
+				{name: "data", typeflag: tar.TypeReg, mode: 0o644, body: "s"},
+			}))
+			store := newTestStore(t)
+			layerDir := mustEnsure(t, store, ref).LayerDirs[0]
+			path := filepath.Join(layerDir, layerAllocatedFileName)
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			want, err := store.layerSize(layerDir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.breakSave(t, layerDir)
+
+			store.SaveMeasuredSizes()
+
+			if _, got := store.rememberedSize(layerDir); got != tc.wantRemembered {
+				t.Errorf("remembered after SaveMeasuredSizes = %t, want %t", got, tc.wantRemembered)
+			}
+			if tc.wantRemembered {
+				if got, err := store.recordedCacheSize(); err != nil || got != want {
+					t.Errorf("recordedCacheSize() = %d, %v, want %d, nil", got, err, want)
+				}
+			}
+			if got, ok, _ := recordedLayerSize(layerDir); ok != tc.wantFile || (ok && got != want) {
+				t.Errorf("recordedLayerSize() = %d, %t, want %d, %t", got, ok, want, tc.wantFile)
+			}
+		})
 	}
 }
 

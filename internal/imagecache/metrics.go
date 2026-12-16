@@ -21,13 +21,17 @@ import (
 	"strconv"
 
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/metric"
 
 	"go.ate.dev/substrate/internal/ateattr"
 )
 
-const requestsMetric = "ate.imagecache.requests"
+const (
+	requestsMetric = "ate.imagecache.requests"
+	sizeMetric     = "ate.imagecache.size"
+)
 
 // errTypeOther is the OTel registry's fallback, used for a failure that
 // carries no status of its own. It is spelled _OTHER, not the "unknown" of the
@@ -55,6 +59,34 @@ func newRequestsCounter(meter metric.Meter) (metric.Int64Counter, error) {
 		return nil, fmt.Errorf("create %s counter: %w", requestsMetric, err)
 	}
 	return counter, nil
+}
+
+// observeSize reports the layer pool's size as ate.imagecache.size on every
+// collection. It reads only recorded sizes and never walks or writes, so a
+// collection stays cheap. A layer with no recorded size counts once an image
+// cache GC pass has measured it in full.
+func (s *Store) observeSize(meter metric.Meter) error {
+	_, err := meter.Int64ObservableUpDownCounter(
+		sizeMetric,
+		metric.WithUnit("By"),
+		metric.WithDescription("Allocated bytes of the layer trees in the node-local image cache."),
+		metric.WithInt64Callback(func(_ context.Context, o metric.Int64Observer) error {
+			n, err := s.recordedCacheSize()
+			if err != nil {
+				// Observe nothing this cycle. Returning the error would drop
+				// every atelet metric from the export. otel.Handle logs it
+				// instead.
+				otel.Handle(fmt.Errorf("%s: %w", sizeMetric, err))
+				return nil
+			}
+			o.Observe(n)
+			return nil
+		}),
+	)
+	if err != nil {
+		return fmt.Errorf("create %s up/down counter: %w", sizeMetric, err)
+	}
+	return nil
 }
 
 // recordRequest counts one EnsureImage lookup. A store with no meter records
