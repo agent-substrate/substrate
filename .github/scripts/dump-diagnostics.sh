@@ -30,7 +30,7 @@ kubectl --context "${KUBECTL_CONTEXT}" get workerpool -A -o wide 2>/dev/null || 
 kubectl --context "${KUBECTL_CONTEXT}" get ds,deploy -n ate-system -o wide 2>/dev/null || true
 
 echo "=== events (last 200) ==="
-kubectl --context "${KUBECTL_CONTEXT}" get events -A --sort-by=.lastTimestamp 2>/dev/null | tail -n 200 || true
+kubectl --context "${KUBECTL_CONTEXT}" events -A 2>/dev/null | tail -n 200 || true
 
 dump() {
   local ns="$1"

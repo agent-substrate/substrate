@@ -192,11 +192,7 @@ if [[ "${IP_FAMILY}" != "ipv4" &&
 fi
 
 echo "Creating kind cluster '${KIND_CLUSTER_NAME}'..."
-if ! "${ROOT}"/hack/kind.sh create cluster --name "${KIND_CLUSTER_NAME}" --config "${ROOT}/bin/kind-config.yaml"; then
-  echo "warning: kind create cluster failed; deleting partial cluster and retrying once..." >&2
-  "${ROOT}"/hack/kind.sh delete cluster --name "${KIND_CLUSTER_NAME}" || true
-  "${ROOT}"/hack/kind.sh create cluster --name "${KIND_CLUSTER_NAME}" --config "${ROOT}/bin/kind-config.yaml"
-fi
+"${ROOT}"/hack/kind.sh create cluster --name "${KIND_CLUSTER_NAME}" --config "${ROOT}/bin/kind-config.yaml"
 
 # A daemon with IPv6 off hands kind a v4-only network whatever it asked for.
 if [[ "${IP_FAMILY}" != "ipv4" &&

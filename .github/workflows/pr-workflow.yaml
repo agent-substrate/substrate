@@ -284,10 +284,6 @@ jobs:
       # Apply the e2e test component (short atelet snapshot delays) during the
       # control-plane install.
       ATE_INSTALL_E2E_TUNING: "true"
-      # Give cold image pulls and postgres initdb headroom on loaded CI runners.
-      # 5m matches internal/e2e/upgrade and avoids shortening the 300s
-      # WaitTimeout defaults.
-      ATE_INSTALL_ROLLOUT_TIMEOUT: "5m"
       # The installer requires a credential provider selection, and deploys the
       # bundled Kubernetes Secrets provider with the control plane. Job-wide so
       # every ate-setup invocation in this job sees the same selection.
