@@ -460,3 +460,20 @@ tests:
   asserts:
   - notExists:
       path: spec.template.spec.securityContext
+- it: keeps the servicedns trust bundle that the e2e TLS setup reads in the agentgateway egress gateway
+  template: atenet-egress-agw.yaml
+  set:
+    atenetDataPlane: agentgateway
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.volumes[?(@.name == "servicedns")].projected.sources
+      content:
+        clusterTrustBundle:
+          signerName: servicedns.podcert.ate.dev/identity
+          labelSelector:
+            matchLabels:
+              podcert.ate.dev/canarying: live
+          path: trust-bundle.pem
