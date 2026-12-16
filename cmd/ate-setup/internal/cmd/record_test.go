@@ -71,6 +71,7 @@ func TestOnlyPublishSkipsTheCluster(t *testing.T) {
 		{path: "publish release-images", want: false},
 		{path: "publish release-binaries", want: false},
 		{path: "publish worker-images", want: false},
+		{path: "upgrade check", want: true},
 		{path: "deploy ate-system", want: true},
 		{path: "delete ate-system", want: true},
 		{path: "setup csi", want: true},
