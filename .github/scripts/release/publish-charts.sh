@@ -14,9 +14,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Packages the charts in charts/ with the chart version VERSION without its
+# Packages charts/substrate with the chart version VERSION without its
 # leading v, and the appVersion VERSION, which is the tag of the release images.
-# Pushes them to the OCI repository CHART_REPO. A chart version that CHART_REPO
+# Pushes it to the OCI repository CHART_REPO. A chart version that CHART_REPO
 # already holds is not pushed again, unless OVERWRITE is true. With TOKEN set,
 # logs in to the registry of CHART_REPO as GITHUB_ACTOR first.
 #
@@ -40,7 +40,7 @@ if [[ -n "${TOKEN:-}" ]]; then
   helm registry login "${registry%%/*}" --username "${GITHUB_ACTOR}" --password-stdin <<<"${TOKEN}"
 fi
 
-# published reports whether CHART_REPO holds version chart_version of chart.
+# published reports whether CHART_REPO holds version chart_version of chart $1.
 # It fails on any error other than a missing chart or version.
 published() {
   local out
@@ -54,11 +54,9 @@ published() {
   exit 1
 }
 
-for chart in substrate-base substrate-apiserver substrate-runtime; do
-  if [[ "${OVERWRITE:-false}" != true ]] && published "${chart}"; then
-    echo "${CHART_REPO}/${chart}:${chart_version} exists; not pushed. Set overwrite to replace it."
-    continue
-  fi
-  helm package "${ROOT}/charts/${chart}" --version "${chart_version}" --app-version "${VERSION}" --destination "${out}"
-  helm push "${out}/${chart}-${chart_version}.tgz" "${CHART_REPO}" ${flags[@]+"${flags[@]}"}
-done
+if [[ "${OVERWRITE:-false}" != true ]] && published substrate; then
+  echo "${CHART_REPO}/substrate:${chart_version} exists; not pushed. Set overwrite to replace it."
+  exit 0
+fi
+helm package "${ROOT}/charts/substrate" --version "${chart_version}" --app-version "${VERSION}" --destination "${out}"
+helm push "${out}/substrate-${chart_version}.tgz" "${CHART_REPO}" ${flags[@]+"${flags[@]}"}

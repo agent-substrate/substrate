@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Pushing a vX.Y.Z[-PRERELEASE] tag publishes the release images and charts, and then
+# Pushing a vX.Y.Z[-PRERELEASE] tag publishes the release images and the chart, and then
 # creates a DRAFT release with generated notes (.github/release.yml), with the
 # kubectl-ate binaries attached. A maintainer edits and publishes it; see
 # docs/dev/releasing.md.
