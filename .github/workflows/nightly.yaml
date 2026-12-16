@@ -1,0 +1,199 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+# Publishes automated nightly images and kubectl-ate binaries from main for
+# early preview testing (see docs/dev/releasing.md and #4531).
+#
+# Runs daily after upgrade-e2e (05:23 UTC) and skips publishing when main's
+# head commit does not have green pr-workflow and upgrade-e2e suites. Does not
+# create v* git tags; images are tagged vX.Y.0-nightly.YYYYMMDD.g<short-sha>
+# in ghcr.io/agent-substrate/substrate and binaries are uploaded to the rolling
+# "nightly" GitHub pre-release.
+name: nightly
+on:
+  schedule:
+    # Daily at 07:00 UTC (~1.5h after upgrade-e2e's 05:23 UTC cron).
+    - cron: '0 7 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run_images:
+        description: 'Build nightly images into a local registry inside the job and discard them; nothing published'
+        type: boolean
+        default: false
+      skip_ci_check:
+        description: 'Skip the pr-workflow / upgrade-e2e green-commit check (manual testing only)'
+        type: boolean
+        default: false
+      prune_dry_run:
+        description: 'Dry-run GHCR nightly image retention pruning without deleting anything'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  plan:
+    if: github.event_name != 'schedule' || github.repository == 'agent-substrate/substrate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      should_publish: ${{ steps.plan.outputs.should_publish }}
+      version: ${{ steps.plan.outputs.version }}
+      sha: ${{ steps.plan.outputs.sha }}
+    steps:
+    - name: Checkout
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      with:
+        # Full history brings the vX.Y.0-dev tags and release-X.Y branches
+        # plan-nightly.sh uses to derive the next minor version.
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Plan nightly version and verify CI
+      id: plan
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        BRANCH: ${{ github.ref_name }}
+        SKIP_CI_CHECK: ${{ inputs.skip_ci_check == true || inputs.dry_run_images == true }}
+      run: .github/scripts/nightly/plan-nightly.sh
+
+  images:
+    needs: plan
+    if: github.repository == 'agent-substrate/substrate' && needs.plan.outputs.should_publish == 'true' && !inputs.dry_run_images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      KO_DOCKER_REPO: ghcr.io/agent-substrate/substrate
+      KO_DEFAULTPLATFORMS: linux/amd64,linux/arm64
+      ATE_PUBLISH_OVERWRITE: 'false'
+    steps:
+    - name: Checkout
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      with:
+        ref: ${{ needs.plan.outputs.sha }}
+        persist-credentials: false
+    - name: Setup Go
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: 'go.mod'
+        # Jobs with write permissions do not restore caches written by other workflows.
+        cache: false
+    - name: Set up buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        driver-opts: image=moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+    - name: Log in to ghcr.io
+      env:
+        TOKEN: ${{ github.token }}
+      run: .github/scripts/release/ghcr-login.sh
+    - name: Publish nightly images
+      run: go run ./cmd/ate-setup publish release-images
+
+  images-dry-run:
+    needs: plan
+    if: inputs.dry_run_images
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      registry:
+        image: registry:3@sha256:ddf754342cfc8acc51a56d5d0ab6af06826461864460636d8bd5c546dab2a7b8
+        ports: ['5000:5000']
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      KO_DOCKER_REPO: localhost:5000/substrate
+      KO_DEFAULTPLATFORMS: linux/amd64,linux/arm64
+      ATE_PUBLISH_OVERWRITE: 'false'
+    steps:
+    - name: Checkout
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      with:
+        ref: ${{ needs.plan.outputs.sha }}
+        persist-credentials: false
+    - name: Setup Go
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: 'go.mod'
+        cache: false
+    - name: Set up buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        driver-opts: |
+          image=moby/buildkit:v0.33.1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+          network=host
+        buildkitd-config-inline: |
+          [registry."localhost:5000"]
+            http = true
+    - name: Publish nightly images (dry run)
+      run: go run ./cmd/ate-setup publish release-images
+
+  binaries:
+    needs: [plan, images]
+    if: ${{ !cancelled() && !inputs.dry_run_images && github.repository == 'agent-substrate/substrate' && needs.plan.outputs.should_publish == 'true' && needs.images.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+    - name: Checkout
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      with:
+        ref: ${{ needs.plan.outputs.sha }}
+        persist-credentials: false
+    - name: Setup Go
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: 'go.mod'
+        cache: false
+    - name: Build kubectl-ate
+      env:
+        VERSION: ${{ needs.plan.outputs.version }}
+      run: go run ./cmd/ate-setup publish release-binaries --out bin/release
+    - name: Update rolling nightly pre-release
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        VERSION: ${{ needs.plan.outputs.version }}
+        SHA: ${{ needs.plan.outputs.sha }}
+        KO_DOCKER_REPO: ghcr.io/agent-substrate/substrate
+      run: .github/scripts/nightly/publish-prerelease.sh bin/release
+
+  prune:
+    needs: [plan, images]
+    if: ${{ !cancelled() && !inputs.dry_run_images && github.repository == 'agent-substrate/substrate' && needs.images.result == 'success' }}
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    steps:
+    - name: Checkout
+      uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      with:
+        ref: ${{ needs.plan.outputs.sha }}
+        persist-credentials: false
+    - name: Prune expired nightly GHCR images
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_ORG: agent-substrate
+        RETENTION_DAYS: '30'
+        MIN_KEEP: '5'
+        DRY_RUN: ${{ inputs.prune_dry_run == true }}
+      run: .github/scripts/nightly/prune-images.sh

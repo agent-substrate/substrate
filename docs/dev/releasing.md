@@ -14,6 +14,8 @@ The ruleset limits tag pushes only. Anyone with write access can still publish i
 
 Releases should always be made from a release branch, named `release-X.Y`. Before tagging the first release candidate, land at least one commit unique to `release-X.Y` (such as an initial branch-cut commit or a cherry-pick) so release tags do not appear in `main`'s history.
 
+When cutting `release-X.Y`, also tag `main` with `vX.(Y+1).0-dev` (an annotated tag on the first commit after the branch point). This keeps `git describe` (`vX.(Y+1).0-dev-<N>-g<sha>`) and Go pseudo-versions on `main` pointing at the next minor release and lets the nightly workflow derive the next minor version automatically. `release.yaml` ignores `*-dev` tags and `upgrade-e2e`'s `pick-from.sh` skips them, so pushing `vX.(Y+1).0-dev` does not publish a release or affect upgrade tests.
+
 ## Cut a release
 
 ```mermaid
@@ -123,3 +125,14 @@ To build them by hand, check out the tag in a clean clone and run:
 ```sh
 VERSION=v0.3.0 go run ./cmd/ate-setup publish release-binaries
 ```
+
+## Nightly builds
+
+The [`nightly`](../../.github/workflows/nightly.yaml) workflow publishes automated nightly container images and `kubectl-ate` binaries from `main` for early preview testing (`#4531`). Active `release-X.Y` branches do not publish nightlies.
+
+- **Version format:** `vX.Y.0-nightly.YYYYMMDD.g<short-sha>`, derived from the `vX.Y.0-dev` tag on `main` (falling back to the highest `release-X.(Y-1)` branch + 1 minor if `main` has not been tagged yet). This is valid semver (`v1.1.x` < `v1.2.0-dev` < `v1.2.0-nightly.YYYYMMDD.g<sha>` < `v1.2.0-preview` < `v1.2.0-rc.1` < `v1.2.0`), valid as an OCI image tag, stays distinct from local dev builds and Helm `-preview` charts, and supports same-day reruns.
+- **No `v*` git tags:** Nightlies publish image tags to `ghcr.io/agent-substrate/substrate/<image>:<version>` and upload `kubectl-ate` binaries to a rolling `nightly` GitHub pre-release. No `v*` git tags are created, avoiding Go module proxy permanence, `release.yaml` triggers, and `upgrade-e2e` tag-scan interference.
+- **Schedule & quality gate:** Runs daily at `07:00 UTC` (~1.5h after `upgrade-e2e`'s `05:23 UTC` cron). `.github/scripts/nightly/plan-nightly.sh` checks that both `pr-workflow` (`run-tests`, `verify`, `e2e-test`) and `upgrade-e2e` passed on `main`'s head commit; if either is missing, pending, or red, publication is skipped.
+- **Support & upgrade expectations:** Nightly builds are **ephemeral / best-effort** (even for GA surfaces), with no version-skew or rollback guarantees. Use fresh test clusters rather than upgrading existing clusters (`ate-setup`'s `upgradepolicy` continues to accept only `vX.Y.Z` and `vX.Y.Z-rc.N`). Unstable APIs and behavioral changes on `main` must still stay behind preview gates.
+- **30-day retention (do not pin):** After each successful publish, `.github/scripts/nightly/prune-images.sh` deletes nightly GHCR image versions older than **30 days** while keeping at least the 5 most recent nightly versions per package. Customers or long-lived clusters must not pin to nightly tags; formal release tags (`vX.Y.Z`, `-rc.N`) are never touched.
+- **Testing in a fork:** Trigger the `nightly` workflow manually with `dry_run_images: true` to build and verify all nightly images against an ephemeral in-job registry without publishing anything.
