@@ -371,3 +371,59 @@ func TestRuntimeIndexUpdatesAssetLocation(t *testing.T) {
 		t.Errorf("in-memory entry changed after failed persist: %+v", rt.rec.Assets["virtiofsd"])
 	}
 }
+
+// TestRuntimeIndexDedupsHashWithinCall pins that when two versions in one
+// registerRuntimes or register call share a bundleHash with different URLs,
+// the first version wins (matching buildFile), while a later update to that
+// first version replaces the stored record.
+func TestRuntimeIndexDedupsHashWithinCall(t *testing.T) {
+	const sha = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sandbox-runtime-index.json")
+	x, err := openRuntimeIndex(ctx, path)
+	if err != nil {
+		t.Fatalf("openRuntimeIndex: %v", err)
+	}
+
+	makeVer := func(name string, isDefault bool, url string) hashedVersion {
+		rec := &sandboxAssetsRecord{
+			SandboxClass: "microvm",
+			Assets: map[string]assetEntry{
+				"virtiofsd": {URL: url, SHA256: sha},
+			},
+		}
+		return hashedVersion{versionPlan: versionPlan{name: name, isDefault: isDefault, rec: rec}, hash: bundleHash(rec)}
+	}
+
+	first := makeVer("v3", true, "gs://bucket/v3/virtiofsd")
+	second := makeVer("v2", false, "gs://bucket/v2/virtiofsd")
+	if first.hash != second.hash {
+		t.Fatalf("bundleHash differed: %s vs %s", first.hash, second.hash)
+	}
+
+	if err := x.registerRuntimes("microvm", []hashedVersion{first, second}); err != nil {
+		t.Fatalf("registerRuntimes: %v", err)
+	}
+	if rt, ok := x.lookup(first.hash); !ok || rt.rec.Assets["virtiofsd"].URL != first.rec.Assets["virtiofsd"].URL {
+		t.Fatalf("after registerRuntimes: got %+v, want first version URL", rt)
+	}
+
+	if err := x.register("pod-1", advertisedClass{class: atev1.SandboxClassMicroVM, config: "microvm", hashed: []hashedVersion{first, second}}); err != nil {
+		t.Fatalf("register: %v", err)
+	}
+	reopened, err := openRuntimeIndex(ctx, path)
+	if err != nil {
+		t.Fatalf("openRuntimeIndex: %v", err)
+	}
+	if rt, ok := reopened.lookup(first.hash); !ok || rt.rec.Assets["virtiofsd"].URL != first.rec.Assets["virtiofsd"].URL {
+		t.Fatalf("persisted entry = %+v, want first version URL", rt)
+	}
+
+	updated := makeVer("v3", true, "https://mirror.example/v3/virtiofsd")
+	if err := reopened.registerRuntimes("microvm", []hashedVersion{updated, second}); err != nil {
+		t.Fatalf("registerRuntimes updated: %v", err)
+	}
+	if rt, ok := reopened.lookup(first.hash); !ok || rt.rec.Assets["virtiofsd"].URL != updated.rec.Assets["virtiofsd"].URL {
+		t.Fatalf("after updating first version: got %+v, want updated URL", rt)
+	}
+}

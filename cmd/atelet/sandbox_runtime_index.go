@@ -196,16 +196,17 @@ func (x *runtimeIndex) register(podUID string, advertised ...advertisedClass) er
 		cr := &classRuntime{config: a.config}
 		seen := make(map[string]bool, len(a.hashed))
 		for _, v := range a.hashed {
-			if err := x.addRuntime(a.config, v); err != nil {
-				return err
-			}
 			if v.isDefault {
 				cr.defaultHash = v.hash
 			}
-			if !seen[v.hash] {
-				seen[v.hash] = true
-				cr.hashes = append(cr.hashes, v.hash)
+			if seen[v.hash] {
+				continue
 			}
+			seen[v.hash] = true
+			if err := x.addRuntime(a.config, v); err != nil {
+				return err
+			}
+			cr.hashes = append(cr.hashes, v.hash)
 		}
 		wr.classes[a.class] = cr
 	}
@@ -223,7 +224,12 @@ func (x *runtimeIndex) register(podUID string, advertised ...advertisedClass) er
 func (x *runtimeIndex) registerRuntimes(config string, hashed []hashedVersion) error {
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	seen := make(map[string]bool, len(hashed))
 	for _, v := range hashed {
+		if seen[v.hash] {
+			continue
+		}
+		seen[v.hash] = true
 		if err := x.addRuntime(config, v); err != nil {
 			return err
 		}

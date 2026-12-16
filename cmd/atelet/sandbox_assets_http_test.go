@@ -18,6 +18,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -298,6 +299,28 @@ func TestFetchAssetHTTPAndHTTPS(t *testing.T) {
 		for name, text := range map[string]string{"err": err.Error(), "logs": logs.String()} {
 			if strings.Contains(text, secret) {
 				t.Errorf("%s leaked redirect secret:\n%s", name, text)
+			}
+		}
+	})
+
+	t.Run("malformed redirect Location query secret does not leak on failure", func(t *testing.T) {
+		const secret = "TOP-SECRET-SIG"
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Location", "https://bucket.example/obj%zz?X-Amz-Signature="+secret)
+			w.WriteHeader(http.StatusFound)
+		}))
+		defer srv.Close()
+
+		logs := captureLogs(t)
+		root := t.TempDir()
+		s := newTestHTTPAtelet(t, root, srv.Client())
+		_, err := stageTestAsset(t, s, root, assetEntry{URL: srv.URL + "/release", SHA256: sum})
+		if err == nil {
+			t.Fatal("stageTestAsset succeeded, want error")
+		}
+		for name, text := range map[string]string{"err": err.Error(), "logs": logs.String()} {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s leaked malformed redirect Location secret:\n%s", name, text)
 			}
 		}
 	})
@@ -788,6 +811,7 @@ func TestFetchAssetArchiveMember(t *testing.T) {
 		})
 		var subHits, chHits atomic.Int32
 		bothStarted := make(chan struct{})
+		done := make(chan struct{})
 		var started atomic.Int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if started.Add(1) == 2 {
@@ -795,7 +819,10 @@ func TestFetchAssetArchiveMember(t *testing.T) {
 			}
 			select {
 			case <-bothStarted:
-			case <-time.After(2 * time.Second):
+			case <-r.Context().Done():
+				return
+			case <-done:
+				return
 			}
 			switch r.URL.Path {
 			case "/sub.tar.zst":
@@ -809,6 +836,7 @@ func TestFetchAssetArchiveMember(t *testing.T) {
 			}
 		}))
 		defer srv.Close()
+		defer close(done)
 
 		root := t.TempDir()
 		s := newTestHTTPAtelet(t, root, srv.Client())
@@ -821,13 +849,15 @@ func TestFetchAssetArchiveMember(t *testing.T) {
 			},
 		}
 
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
 		var wg sync.WaitGroup
 		errs := make([]error, 2)
 		for i := range 2 {
 			wg.Add(1)
 			go func(idx int) {
 				defer wg.Done()
-				_, errs[idx] = s.ensureSandboxAssets(t.Context(), rec, filepath.Join(root, fmt.Sprintf("actor-%d", idx)))
+				_, errs[idx] = s.ensureSandboxAssets(ctx, rec, filepath.Join(root, fmt.Sprintf("actor-%d", idx)))
 			}(i)
 		}
 		wg.Wait()
