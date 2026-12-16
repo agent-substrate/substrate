@@ -22,7 +22,7 @@ every setting with its environment variable.
 | `--atenet-dataplane envoy\|agentgateway` | atenet ingress and egress dataplane (default `envoy`) |
 | `--no-atenet-router` | Do not install atenet-router, and delete one that `ate-setup` installed. `ATE_INSTALL_NO_ATENET_ROUTER=true` when the flag is absent |
 | `--no-atenet-egress` | Do not install atenet-egress and the bundled credential provider, and delete those that `ate-setup` installed. `ATE_INSTALL_NO_ATENET_EGRESS=true` when the flag is absent |
-| `--rollout-timeout DURATION` | Readiness timeout for workloads (default `60s`). It also governs the podcertificate-controller and CSI waits, which stay at their 120s default until it is passed |
+| `--rollout-timeout DURATION` | Readiness timeout for workloads (default `60s`). It also governs the podcertificate-controller, bundled PostgreSQL, and CSI waits, which stay at their 120s default until it is passed |
 | `--podcert-workers-per-signer N` | Concurrent workers per podcertificate-controller signer |
 | `--cluster-size size0\|size10` | Footprint profile (default `size0`). `size10` assumes a dedicated PostgreSQL node: it resizes the bundled StatefulSet and its `postgresql.conf`, pins the apiserver's connection pool, and raises the podcertificate-controller's API rate limits. `ATE_INSTALL_CLUSTER_SIZE` when the flag is absent |
 | `--ateapi-postgres-storage-class NAME` | StorageClass for the bundled PostgreSQL volume instead of the cluster default, such as `dynamic-rwo` on GKE so C4 and N4 nodes can attach it. An existing install must delete the postgres StatefulSet and its claim first. `ATE_API_POSTGRES_STORAGE_CLASS` when the flag is absent |

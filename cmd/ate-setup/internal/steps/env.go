@@ -37,10 +37,10 @@ import (
 // Timeouts carried over from the --timeout values in the shell installer.
 const (
 	NamespaceTimeout = 60 * time.Second
-	// BootstrapTimeout covers the waits the scripts fixed at 120s rather than
-	// deriving from --rollout-timeout: the podcertificate controller and the
-	// CSI drivers. Pass it through Config.WaitTimeout, which lets the flag
-	// raise it without its shorter default lowering it.
+	// BootstrapTimeout covers the waits fixed at 120s by default: the
+	// podcertificate controller, bundled PostgreSQL, and the CSI drivers.
+	// Pass it through Config.WaitTimeout, which lets --rollout-timeout
+	// override it when set explicitly.
 	BootstrapTimeout = 120 * time.Second
 	// TrustBundleTimeout bounds the wait for the podcertificate controller's
 	// first ClusterTrustBundles, shared across both bundles. The controller is

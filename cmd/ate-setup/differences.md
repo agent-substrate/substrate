@@ -30,7 +30,7 @@ These were treated as contracts and reproduced exactly:
   podcertificate-controller and undo its size10 flags and worker count.
 - **Timeouts.** 60s namespace, 60s rollout (`--rollout-timeout` /
   `ATE_INSTALL_ROLLOUT_TIMEOUT`, as in the scripts), 120s for the
-  podcertificate-controller and CSI waits the scripts fixed there, 300s for the
+  podcertificate-controller, bundled PostgreSQL, and CSI waits, 300s for the
   trust bundles (one deadline shared across both), 300s demo.
   `--rollout-timeout` now reaches the 120s and 300s waits too, which it did not
   in the shell, but only when it is passed: `Config.WaitTimeout` leaves each
