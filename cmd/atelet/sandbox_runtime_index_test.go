@@ -17,10 +17,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+
+	"golang.org/x/sys/unix"
 
 	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
 	"go.ate.dev/substrate/internal/apierror"
@@ -283,6 +287,84 @@ func TestRuntimeIndexPersists(t *testing.T) {
 	}
 	if len(empty.runtimes) != 0 {
 		t.Errorf("corrupt file loaded %d runtimes, want 0", len(empty.runtimes))
+	}
+}
+
+// TestOpenRuntimeIndexRemovesInvalidEntry pins that an entry at the index
+// path that is not a regular file is removed without being followed and the
+// index starts empty, rather than failing startup.
+func TestOpenRuntimeIndexRemovesInvalidEntry(t *testing.T) {
+	v := hashedTestVersion(t, "v1", true, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	valid, err := json.Marshal(runtimeIndexFile{Runtimes: map[string]indexedRuntimeFile{
+		v.hash: {Config: "config-x", Version: v.name, Record: v.rec},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct {
+		name string
+		// plant puts the entry at path in dir and returns the file a
+		// symlink there points to, or "".
+		plant func(t *testing.T, dir, path string) (target string)
+	}{{
+		name: "symlink to a valid index elsewhere",
+		plant: func(t *testing.T, _, path string) string {
+			target := filepath.Join(t.TempDir(), "index.json")
+			if err := os.WriteFile(target, valid, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+			return target
+		},
+	}, {
+		name: "relative symlink to a valid index beside it",
+		plant: func(t *testing.T, dir, path string) string {
+			target := filepath.Join(dir, "other.json")
+			if err := os.WriteFile(target, valid, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Base(target), path); err != nil {
+				t.Fatal(err)
+			}
+			return target
+		},
+	}, {
+		name: "FIFO",
+		plant: func(t *testing.T, _, path string) string {
+			if err := unix.Mkfifo(path, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return ""
+		},
+	}, {
+		name: "directory",
+		plant: func(t *testing.T, _, path string) string {
+			if err := os.MkdirAll(filepath.Join(path, "sub"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			return ""
+		},
+	}} {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "sandbox-runtime-index.json")
+			target := tt.plant(t, dir, path)
+			x, err := openRuntimeIndex(context.Background(), path)
+			if err != nil {
+				t.Fatalf("openRuntimeIndex: %v", err)
+			}
+			if len(x.runtimes) != 0 {
+				t.Errorf("index loaded %d runtimes, want 0", len(x.runtimes))
+			}
+			if _, err := os.Lstat(path); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("entry at the index path after open: %v, want it removed", err)
+			}
+			if target != "" && !exists(target) {
+				t.Errorf("symlink target %s was removed", target)
+			}
+		})
 	}
 }
 

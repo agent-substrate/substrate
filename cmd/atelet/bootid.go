@@ -24,7 +24,7 @@ import (
 	"strings"
 
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
-	"go.ate.dev/substrate/cmd/atelet/internal/atomicfile"
+	"go.ate.dev/substrate/internal/atomicfile"
 	"go.ate.dev/substrate/internal/imagecache"
 	"go.ate.dev/substrate/internal/safefs"
 )
@@ -177,7 +177,12 @@ func removeChildren(dir, name string) error {
 }
 
 func writeCacheBootID(path, bootID string) error {
-	if err := atomicfile.WriteSync(path, []byte(bootID+"\n"), 0o600); err != nil {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return fmt.Errorf("while recording the cache boot ID: %w", err)
+	}
+	defer root.Close()
+	if err := atomicfile.WriteSync(root, filepath.Base(path), []byte(bootID+"\n"), 0o600); err != nil {
 		return fmt.Errorf("while recording the cache boot ID: %w", err)
 	}
 	return nil

@@ -21,13 +21,15 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"sync"
 
 	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
-	"go.ate.dev/substrate/cmd/atelet/internal/atomicfile"
 	"go.ate.dev/substrate/internal/apierror"
+	"go.ate.dev/substrate/internal/atomicfile"
 	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
+	"go.ate.dev/substrate/internal/safefs"
 )
 
 // runtimeIndex is this node's view of the sandbox runtimes its workers
@@ -120,16 +122,37 @@ func newRuntimeIndex() *runtimeIndex {
 	}
 }
 
+// maxRuntimeIndexBytes caps the index file openRuntimeIndex reads. An entry
+// takes a few hundred bytes and is never forgotten, so this leaves room for
+// far more entries than a node sees.
+const maxRuntimeIndexBytes = 16 << 20
+
 // openRuntimeIndex returns the index persisted at path, loaded if the file
 // exists. A file that cannot be decoded starts the index empty with a
 // warning, and an entry whose record does not hash to its key is dropped
 // with one: the syncer writes the current runtimes again either way.
+// Workers can write path's directory. A symlink, directory or other entry
+// that is not a regular file of at most maxRuntimeIndexBytes is removed,
+// not followed, and the index starts empty with a warning.
 func openRuntimeIndex(ctx context.Context, path string) (*runtimeIndex, error) {
 	x := newRuntimeIndex()
 	x.path = path
-	data, err := os.ReadFile(path)
+	name := filepath.Base(path)
+	var data []byte
+	dir, err := os.OpenRoot(filepath.Dir(path))
+	if err == nil {
+		defer dir.Close()
+		data, err = safefs.ReadRegularFile(dir, name, maxRuntimeIndexBytes)
+	}
 	if errors.Is(err, os.ErrNotExist) {
 		slog.InfoContext(ctx, "Sandbox runtime index starts empty", slog.String("path", path))
+		return x, nil
+	}
+	if errors.Is(err, safefs.ErrRefused) {
+		slog.WarnContext(ctx, "Removing an invalid sandbox runtime index; starting empty", slog.String("path", path), slog.Any("err", err))
+		if err := dir.RemoveAll(name); err != nil {
+			return nil, fmt.Errorf("while removing the invalid sandbox runtime index: %w", err)
+		}
 		return x, nil
 	}
 	if err != nil {
@@ -175,7 +198,12 @@ func (x *runtimeIndex) writeIndex(extraHash string, extra *indexedRuntime) error
 	if err != nil {
 		return fmt.Errorf("while encoding the sandbox runtime index: %w", err)
 	}
-	if err := atomicfile.WriteSync(x.path, data, 0o600); err != nil {
+	root, err := os.OpenRoot(filepath.Dir(x.path))
+	if err != nil {
+		return fmt.Errorf("while writing the sandbox runtime index: %w", err)
+	}
+	defer root.Close()
+	if err := atomicfile.WriteSync(root, filepath.Base(x.path), data, 0o600); err != nil {
 		return fmt.Errorf("while writing the sandbox runtime index: %w", err)
 	}
 	return nil

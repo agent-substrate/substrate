@@ -16,12 +16,14 @@ package snapshottracker
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
 
 	"go.ate.dev/substrate/cmd/atelet/internal/ateletpath"
+	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"google.golang.org/protobuf/proto"
 )
@@ -127,6 +129,25 @@ func TestMigrateSnapshotStateFilesRemovesFileOfGoneActor(t *testing.T) {
 	}
 }
 
+// A directory a worker put where the moved file goes is removed, so startup
+// goes on and the actor keeps its state.
+func TestMigrateSnapshotStateFilesReplacesDirectoryAtDestination(t *testing.T) {
+	useTempNodeDirs(t)
+	to := ateletpath.ActorSnapshotStateFile(trackedActorUID)
+	if err := os.MkdirAll(filepath.Join(to, "sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	want := writeNextSnapshotState(t, "s1")
+
+	if err := MigrateSnapshotStateFiles(); err != nil {
+		t.Fatalf("MigrateSnapshotStateFiles() = %v, want nil", err)
+	}
+	if got, err := os.ReadFile(to); err != nil || string(got) != string(want) {
+		t.Errorf("%s = (%q, %v), want (%q, nil)", to, got, err, want)
+	}
+	assertNotExist(t, ateletpath.NextSnapshotStateFile(trackedActorUID))
+}
+
 // A move that fails keeps the original file, so the actor's state is not lost,
 // and returns the error, so atelet does not start without it.
 func TestMigrateSnapshotStateFilesKeepsFileWhenMoveFails(t *testing.T) {
@@ -169,8 +190,150 @@ func TestMigrateSnapshotStateFilesWithNothingToMove(t *testing.T) {
 	if err := os.MkdirAll(ateletpath.ActorPath(trackedActorUID), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// Internal dot-prefixed directories like .trash are ignored by both
+	// state migration and actor discovery.
+	for _, trashDir := range []string{ateletpath.ActorsTrashDir(), ateletpath.SnapshotsTrashDir()} {
+		if err := os.MkdirAll(trashDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(trashDir, stateFileName), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if err := MigrateSnapshotStateFiles(); err != nil {
 		t.Fatalf("MigrateSnapshotStateFiles() = %v, want nil with no state file to move", err)
 	}
 	assertNotExist(t, ateletpath.ActorSnapshotStateFile(trackedActorUID))
+	if uids, err := savedActorUIDs(); err != nil || len(uids) != 0 {
+		t.Errorf("savedActorUIDs() = (%v, %v), want empty", uids, err)
+	}
+}
+
+// TestSnapshotStateFilesDoNotFollowSymlinks checks that atelet neither reads
+// a snapshot state file through a symlink nor writes one through a symlinked
+// actor directory.
+func TestSnapshotStateFilesDoNotFollowSymlinks(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// link names the path replaced with a symlink to the outside file or
+		// directory.
+		link   func() string
+		linkTo string // "file" or "dir"
+		run    func(t *testing.T)
+	}{
+		{
+			name:   "migrate reads a symlinked state file",
+			link:   func() string { return ateletpath.NextSnapshotStateFile(trackedActorUID) },
+			linkTo: "file",
+			run: func(t *testing.T) {
+				// Startup goes on without the planted file.
+				if err := MigrateSnapshotStateFiles(); err != nil {
+					t.Errorf("MigrateSnapshotStateFiles = %v, want nil", err)
+				}
+				assertNotExist(t, ateletpath.NextSnapshotStateFile(trackedActorUID))
+			},
+		},
+		{
+			name:   "migrate writes through a symlinked actor dir",
+			link:   func() string { return ateletpath.ActorPath(trackedActorUID) },
+			linkTo: "dir",
+			run: func(t *testing.T) {
+				writeNextSnapshotState(t, "s1")
+				// The actor is skipped, and startup goes on.
+				if err := MigrateSnapshotStateFiles(); err != nil {
+					t.Errorf("MigrateSnapshotStateFiles = %v, want nil", err)
+				}
+			},
+		},
+		{
+			name:   "migrate lists a symlinked snapshots dir",
+			link:   func() string { return nodepath.SnapshotsDir },
+			linkTo: "dir",
+			run: func(t *testing.T) {
+				if err := MigrateSnapshotStateFiles(); err != nil {
+					t.Errorf("MigrateSnapshotStateFiles = %v, want nil", err)
+				}
+				if _, err := os.Lstat(nodepath.SnapshotsDir); !os.IsNotExist(err) {
+					t.Errorf("symlinked snapshots dir after MigrateSnapshotStateFiles: Lstat = %v, want it removed", err)
+				}
+			},
+		},
+		{
+			name:   "read follows a symlinked state file",
+			link:   func() string { return ateletpath.ActorSnapshotStateFile(trackedActorUID) },
+			linkTo: "file",
+			run: func(t *testing.T) {
+				if got := readSnapshotState(trackedActorUID); got != nil {
+					t.Errorf("readSnapshotState = %+v, want nil", got.actorSnapshotsRecord)
+				}
+			},
+		},
+		{
+			name:   "save writes through a symlinked actor dir",
+			link:   func() string { return ateletpath.ActorPath(trackedActorUID) },
+			linkTo: "dir",
+			run: func(t *testing.T) {
+				if err := newTracker(t).writeStateLocked(&actorSnapshots{actorUID: trackedActorUID}); err == nil {
+					t.Error("writeStateLocked succeeded, want an error")
+				}
+			},
+		},
+	} {
+		for _, inside := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/inside=%t", tc.name, inside), func(t *testing.T) {
+				useTempNodeDirs(t)
+				for _, dir := range []string{ateletpath.ActorPath(trackedActorUID), ateletpath.ActorSnapshotPath(trackedActorUID)} {
+					if err := os.MkdirAll(dir, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				outside := t.TempDir()
+				if inside {
+					// A sibling of the link, which os.Root alone follows.
+					outside = filepath.Join(filepath.Dir(tc.link()), "victim")
+					if err := os.MkdirAll(outside, 0o700); err != nil {
+						t.Fatal(err)
+					}
+				}
+				targetFile := filepath.Join(outside, "target")
+				ref := testRef("outside", 1, time.Now())
+				data, err := json.Marshal(actorSnapshotsRecord{LatestLocal: &ref})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(targetFile, data, 0o600); err != nil {
+					t.Fatal(err)
+				}
+				target := outside
+				if tc.linkTo == "file" {
+					target = targetFile
+				}
+				if err := os.RemoveAll(tc.link()); err != nil {
+					t.Fatal(err)
+				}
+				if inside {
+					rel, err := filepath.Rel(filepath.Dir(tc.link()), target)
+					if err != nil {
+						t.Fatal(err)
+					}
+					target = rel
+				}
+				if err := os.Symlink(target, tc.link()); err != nil {
+					t.Fatal(err)
+				}
+
+				tc.run(t)
+
+				stateFile := ateletpath.ActorSnapshotStateFile(trackedActorUID)
+				if fi, err := os.Lstat(stateFile); err == nil && fi.Mode().IsRegular() {
+					if got, err := os.ReadFile(stateFile); err == nil && string(got) == string(data) {
+						t.Error("the actor's state file holds the outside file's content")
+					}
+				}
+				if entries, err := os.ReadDir(outside); err != nil || len(entries) != 1 {
+					t.Errorf("outside directory holds %v (err %v), want only its file", entries, err)
+				}
+			})
+		}
+	}
 }
