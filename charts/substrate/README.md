@@ -38,6 +38,8 @@ helm upgrade --install substrate ./charts/substrate \
   --set postgres.ownerConnectionStringSecretRef.name=substrate-postgres-owner
 ```
 
+To keep these settings in a file, start from `values-example.yaml`, and install with `-f`. Do not copy `values.yaml`: a copied default stays pinned when a later chart release changes it.
+
 For a development install on kind, with PostgreSQL and RustFS, see [`examples/substrate-dev`](../../examples/substrate-dev/README.md).
 
 By default, component images are pulled from `ghcr.io/agent-substrate/substrate` using the chart `appVersion` as the tag. Each release publishes the chart to `oci://ghcr.io/agent-substrate/charts/substrate` with the chart version `X.Y.Z` and the `appVersion` `vX.Y.Z`, so a published chart pulls the images of its release. To install release `vX.Y.Z`, replace `./charts/substrate` in the command above with `oci://ghcr.io/agent-substrate/charts/substrate --version X.Y.Z`, and leave out `--set image.tag`.
@@ -243,7 +245,7 @@ helm template substrate ./charts/substrate --namespace ate-system \
 
 ## Values
 
-See `values.yaml` for the full set. Each component with a ServiceAccount takes `serviceAccount.labels` and `serviceAccount.annotations`. A label cannot replace a label of the chart.
+See `values.yaml` for the full set, and `values-example.yaml` for a starter file. Each component with a ServiceAccount takes `serviceAccount.labels` and `serviceAccount.annotations`. A label cannot replace a label of the chart.
 
 The important keys:
 
