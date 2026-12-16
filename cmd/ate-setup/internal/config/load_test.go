@@ -102,10 +102,10 @@ func TestLoadFlagsFileOutranksEnvironment(t *testing.T) {
 func TestLoadFlagsCarriesInstallRecordMetadata(t *testing.T) {
 	loadEnv(t)
 	for _, test := range []struct {
-		name, metadata, version string
-		failed                  bool
+		name, metadata, context, version string
+		failed                           bool
 	}{
-		{name: "success", metadata: "outcome: succeeded\n  substrateVersion: v1.2.3\n", version: "v1.2.3"},
+		{name: "success", metadata: "context: prod\n  outcome: succeeded\n  substrateVersion: v1.2.3\n", context: "prod", version: "v1.2.3"},
 		{name: "failure before environment", metadata: "outcome: failed\n", failed: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -128,6 +128,16 @@ func TestLoadFlagsCarriesInstallRecordMetadata(t *testing.T) {
 			}
 			if cfg.FailedInstallRecord != test.failed {
 				t.Errorf("FailedInstallRecord = %v, want %v", cfg.FailedInstallRecord, test.failed)
+			}
+			if got := cfg.RecordedContext; got != test.context {
+				t.Errorf("RecordedContext = %q, want %q", got, test.context)
+			}
+			wantOutcome := Succeeded
+			if test.failed {
+				wantOutcome = Failed
+			}
+			if got := cfg.RecordedOutcome; got != wantOutcome {
+				t.Errorf("RecordedOutcome = %q, want %q", got, wantOutcome)
 			}
 			if got := cfg.RecordedSubstrateVersion; got != test.version {
 				t.Errorf("RecordedSubstrateVersion = %q, want %q", got, test.version)

@@ -31,6 +31,8 @@ var notFromASetting = map[string]bool{
 	"PostgresReadWriteRoleSet": true,
 	"HasInstallRecord":         true, // derived from the --config document shape
 	"FailedInstallRecord":      true, // derived from cluster.outcome in --config
+	"RecordedContext":          true, // read from --config record metadata
+	"RecordedOutcome":          true, // read from --config record metadata
 	"RecordedSubstrateVersion": true, // read from --config record metadata
 
 	// kindCluster.enabled feeds Kind, but the fixture sets it false to reach
