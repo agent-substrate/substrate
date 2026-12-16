@@ -17,6 +17,7 @@
 import io
 import json
 import subprocess
+import threading
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -93,10 +94,21 @@ class KubectlAteTest(unittest.TestCase):
             return completed()
 
         clock = iter(range(0, 10_000, actortemplates.POLL_INTERVAL_SECS))
+        clock_lock = threading.Lock()
+        cmds_lock = threading.Lock()
+
+        def next_tick():
+            with clock_lock:
+                return next(clock)
+
+        def locked_fake(cmd, **kwargs):
+            with cmds_lock:
+                return fake(cmd, **kwargs)
+
         for target, kwargs in (
-            ("actortemplates.run", {"side_effect": fake}),
-            ("actortemplates.subprocess.run", {"side_effect": fake}),
-            ("actortemplates.time.monotonic", {"side_effect": lambda: next(clock)}),
+            ("actortemplates.run", {"side_effect": locked_fake}),
+            ("actortemplates.subprocess.run", {"side_effect": locked_fake}),
+            ("actortemplates.time.monotonic", {"side_effect": next_tick}),
             ("actortemplates.time.sleep", {}),
         ):
             patcher = mock.patch(target, **kwargs)
@@ -178,7 +190,7 @@ class KubectlAteTest(unittest.TestCase):
         self.assertEqual(
             [c for c in self.cmds if c[0] in ("delete", "create") and c[1] != "atespace"],
             [
-                ["delete", "actor", "lat-0", "-a", "benchmark-workloads"],
+                ["delete", "actor", "lat-0", "-a", "benchmark-workloads", "--ignore-not-found"],
                 ["delete", "actor-template", "a", "-a", "benchmark-workloads"],
                 ["create", "actor-template", "-f", "-"],
             ],
@@ -244,8 +256,8 @@ class KubectlAteTest(unittest.TestCase):
         self.assertEqual(
             [c for c in self.cmds if c[0] == "delete"],
             [
-                ["delete", "actor", "lat-0", "-a", "benchmark-workloads"],
-                ["delete", "actor", "lat-1", "-a", "benchmark"],
+                ["delete", "actor", "lat-0", "-a", "benchmark-workloads", "--ignore-not-found"],
+                ["delete", "actor", "lat-1", "-a", "benchmark", "--ignore-not-found"],
                 ["delete", "actor-template", "a", "-a", "benchmark-workloads"],
                 ["delete", "actor-template", "b", "-a", "benchmark-workloads"],
             ],
@@ -271,8 +283,8 @@ class KubectlAteTest(unittest.TestCase):
         self.assertEqual(
             [c for c in self.cmds if c[0] == "delete"],
             [
-                ["delete", "actor", "lat-0", "-a", "benchmark-workloads"],
-                ["delete", "actor", "lat-0", "-a", "benchmark-workloads"],
+                ["delete", "actor", "lat-0", "-a", "benchmark-workloads", "--ignore-not-found"],
+                ["delete", "actor", "lat-0", "-a", "benchmark-workloads", "--ignore-not-found"],
                 ["delete", "actor-template", "a", "-a", "benchmark-workloads"],
             ],
         )
@@ -280,12 +292,12 @@ class KubectlAteTest(unittest.TestCase):
     def test_delete_actors_timeout_keeps_template(self):
         self.fake(polls={"a": [completed(1, stderr=NOT_FOUND)]}, listings=[self.actors(("lat-0", "a"))] * 3)
         with (
-            mock.patch("actortemplates.DELETE_TIMEOUT_SECS", 2 * actortemplates.POLL_INTERVAL_SECS),
+            mock.patch("actortemplates.DELETE_TIMEOUT_SECS", 3 * actortemplates.POLL_INTERVAL_SECS),
             self.assertRaisesRegex(RuntimeError, "1 actors still listed after"),
         ):
             actortemplates.delete(["a"])
         self.assertEqual(
-            [c for c in self.cmds if c[0] == "delete"], [["delete", "actor", "lat-0", "-a", "benchmark-workloads"]]
+            [c for c in self.cmds if c[0] == "delete"], [["delete", "actor", "lat-0", "-a", "benchmark-workloads", "--ignore-not-found"]]
         )
 
     def test_delete_list_error(self):
@@ -297,14 +309,174 @@ class KubectlAteTest(unittest.TestCase):
     def test_delete_actor_error_keeps_template(self):
         self.fake(
             polls={"a": [missing()]},
-            listings=[self.actors(("lat-0", "a"))],
+            listings=[self.actors(("lat-0", "a"))] * actortemplates.MAX_CONSECUTIVE_DELETE_FAILURES,
             results={("delete", "actor", "lat-0"): completed(1, stderr="code = Unavailable")},
         )
         with self.assertRaisesRegex(RuntimeError, "delete actor lat-0 .*code = Unavailable"):
             actortemplates.delete(["a"])
         self.assertEqual(
-            [c for c in self.cmds if c[0] == "delete"], [["delete", "actor", "lat-0", "-a", "benchmark-workloads"]]
+            [c for c in self.cmds if c[0] == "delete"],
+            [["delete", "actor", "lat-0", "-a", "benchmark-workloads", "--ignore-not-found"]]
+            * actortemplates.MAX_CONSECUTIVE_DELETE_FAILURES,
         )
+
+    def test_delete_actors_batches_by_atespace_and_chunk_size(self):
+        # 5 actors in benchmark-workloads + 2 in benchmark with batch size 2 ->
+        # 3 batches in benchmark-workloads (2, 2, 1) and 1 batch in benchmark (2).
+        listed = [
+            *(("bw-" + str(i), "a", f"u-bw-{i}", "benchmark-workloads", "benchmark-workloads") for i in range(5)),
+            *(("bm-" + str(i), "a", f"u-bm-{i}", "benchmark-workloads", "benchmark") for i in range(2)),
+            ("other-0", "other", "u-other", "benchmark-workloads", "benchmark-workloads"),
+        ]
+        self.fake(polls={"a": [missing()]}, listings=[self.actors(*listed)])
+        with mock.patch("actortemplates.DELETE_BATCH_SIZE", 2):
+            actortemplates.delete(["a"])
+
+        actor_deletes = [c for c in self.cmds if c[:2] == ["delete", "actor"]]
+        self.assertEqual(len(actor_deletes), 4)
+        by_atespace: dict[str, list[str]] = {}
+        for cmd in actor_deletes:
+            self.assertEqual(cmd[-1], "--ignore-not-found")
+            self.assertEqual(cmd[-3], "-a")
+            atespace = cmd[-2]
+            names = cmd[2:-3]
+            self.assertLessEqual(len(names), 2)
+            by_atespace.setdefault(atespace, []).extend(names)
+        self.assertEqual(sorted(by_atespace["benchmark-workloads"]), [f"bw-{i}" for i in range(5)])
+        self.assertEqual(sorted(by_atespace["benchmark"]), ["bm-0", "bm-1"])
+        self.assertIn(["delete", "actor-template", "a", "-a", "benchmark-workloads"], self.cmds)
+
+    def test_delete_actors_runs_batches_concurrently(self):
+        listed = [(f"a-{i}", "a") for i in range(6)]
+        self.fake(polls={"a": [missing()]}, listings=[self.actors(*listed)])
+
+        barrier = threading.Barrier(2, timeout=5)
+        orig_run = actortemplates.subprocess.run
+
+        def concurrent_run(cmd, **kwargs):
+            if len(cmd) > 2 and cmd[1:3] == ["delete", "actor"]:
+                barrier.wait()
+            return orig_run(cmd, **kwargs)
+
+        with (
+            mock.patch("actortemplates.DELETE_BATCH_SIZE", 3),
+            mock.patch("actortemplates.DELETE_CONCURRENCY", 2),
+            mock.patch("actortemplates.subprocess.run", side_effect=concurrent_run),
+        ):
+            actortemplates.delete(["a"])
+
+        actor_deletes = [c for c in self.cmds if c[:2] == ["delete", "actor"]]
+        self.assertEqual(len(actor_deletes), 2)
+
+    def test_delete_actors_retries_transient_batch_failure(self):
+        # Round 1: batch 0 (a-0, a-1) fails transiently while batch 1 (a-2, a-3)
+        # succeeds. Round 2 lists only a-1 (progress resets failure count) and succeeds.
+        round1 = [(f"a-{i}", "a") for i in range(4)]
+        round2 = [("a-1", "a")]
+        self.fake(polls={"a": [missing()]}, listings=[self.actors(*round1), self.actors(*round2)])
+
+        orig_run = actortemplates.subprocess.run
+        failed_once = False
+
+        def transient_run(cmd, **kwargs):
+            nonlocal failed_once
+            if len(cmd) > 2 and cmd[1:3] == ["delete", "actor"] and "a-0" in cmd and not failed_once:
+                failed_once = True
+                return completed(1, stderr="code = Unavailable")
+            return orig_run(cmd, **kwargs)
+
+        stdout = io.StringIO()
+        with (
+            mock.patch("actortemplates.DELETE_BATCH_SIZE", 2),
+            mock.patch("actortemplates.DELETE_CONCURRENCY", 1),
+            mock.patch("actortemplates.subprocess.run", side_effect=transient_run),
+            redirect_stdout(stdout),
+        ):
+            actortemplates.delete(["a"])
+
+        self.assertIn("actor delete batch(es) failed", stdout.getvalue())
+        self.assertIn("consecutive passes with delete errors", stdout.getvalue())
+        self.assertNotIn("zero-progress rounds", stdout.getvalue())
+        self.assertIn(["delete", "actor", "a-1", "-a", "benchmark-workloads", "--ignore-not-found"], self.cmds)
+        self.assertIn(["delete", "actor-template", "a", "-a", "benchmark-workloads"], self.cmds)
+
+    def test_delete_actors_fails_fast_after_consecutive_zero_progress_failures(self):
+        listed = [(f"a-{i}", "a") for i in range(4)]
+        # Provide more listings than MAX_CONSECUTIVE_DELETE_FAILURES to prove it fails
+        # fast after 3 zero-progress rounds instead of spinning until DELETE_TIMEOUT_SECS.
+        self.fake(
+            polls={"a": [missing()]},
+            listings=[self.actors(*listed)] * 10,
+            results={
+                ("delete", "actor"): completed(
+                    1,
+                    stdout="",
+                    stderr='Error: failed to delete 1 of 2 actors:\nactor "a-1": code = Unavailable',
+                )
+            },
+        )
+        with (
+            mock.patch("actortemplates.DELETE_BATCH_SIZE", 2),
+            self.assertRaisesRegex(
+                RuntimeError,
+                r"(?s)delete actor \(2 actors in benchmark-workloads\) failed: .*failed to delete 1 of 2 actors.*code = Unavailable",
+            ),
+        ):
+            actortemplates.delete(["a"])
+        # Stopped after exactly MAX_CONSECUTIVE_DELETE_FAILURES rounds (2 batches/round = 6 calls).
+        actor_deletes = [c for c in self.cmds if c[:2] == ["delete", "actor"]]
+        self.assertEqual(len(actor_deletes), 2 * actortemplates.MAX_CONSECUTIVE_DELETE_FAILURES)
+        self.assertFalse(any(c[:2] == ["delete", "actor-template"] for c in self.cmds))
+
+    def test_delete_actors_batch_mixed_failure_with_not_found_does_not_swallow_error(self):
+        # Batch fails with stderr mentioning both NotFound and Unavailable while
+        # --ignore-not-found skipped already-gone actors.
+        listed = [(f"a-{i}", "a") for i in range(4)]
+        self.fake(
+            polls={"a": [missing()]},
+            listings=[self.actors(*listed)] * actortemplates.MAX_CONSECUTIVE_DELETE_FAILURES,
+            results={
+                ("delete", "actor"): completed(
+                    1,
+                    stdout="",
+                    stderr='Error: actor "a-1": rpc error: code = NotFound\nactor "a-2": code = Unavailable',
+                )
+            },
+        )
+        with (
+            mock.patch("actortemplates.DELETE_BATCH_SIZE", 2),
+            mock.patch("actortemplates.DELETE_CONCURRENCY", 2),
+            self.assertRaisesRegex(
+                RuntimeError,
+                r"(?s)delete actor \(2 actors in benchmark-workloads\) failed: .*code = Unavailable",
+            ),
+        ):
+            actortemplates.delete(["a"])
+        self.assertFalse(any(c[:2] == ["delete", "actor-template"] for c in self.cmds))
+
+    def test_delete_actors_timeout_reports_progress_made_in_pass(self):
+        # 6 actors split into 3 batches of 2 with concurrency 1: first 2 batches
+        # succeed (4 confirmed deleted) and the 3rd times out.
+        listed = [(f"a-{i}", "a") for i in range(6)]
+        self.fake(polls={"a": [missing()]}, listings=[self.actors(*listed)])
+        orig_run = actortemplates.subprocess.run
+
+        def timeout_third_batch(cmd, **kwargs):
+            if len(cmd) > 2 and cmd[1:3] == ["delete", "actor"] and "a-4" in cmd:
+                raise subprocess.TimeoutExpired(cmd, kwargs.get("timeout") or 1)
+            return orig_run(cmd, **kwargs)
+
+        with (
+            mock.patch("actortemplates.DELETE_BATCH_SIZE", 2),
+            mock.patch("actortemplates.DELETE_CONCURRENCY", 1),
+            mock.patch("actortemplates.subprocess.run", side_effect=timeout_third_batch),
+            self.assertRaisesRegex(
+                RuntimeError,
+                r"2 actors still pending after 600s \(started pass with 6, 4 confirmed deleted\)",
+            ),
+        ):
+            actortemplates.delete(["a"])
+        self.assertFalse(any(c[:2] == ["delete", "actor-template"] for c in self.cmds))
 
     def test_builds_kubectl_ate_once(self):
         self.fake(
