@@ -225,8 +225,8 @@ func TestBundledPostgresCertificateAuthentication(t *testing.T) {
 	t.Run("rotate credentials and trust roots", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 		defer cancel()
-		// Keep a connection open across rotation, and retain configurations that
-		// would be used for new connections without the BeforeConnect hook.
+		// Keep a connection open across rotation, and retain configurations whose
+		// TLS material was loaded at startup, before pgx's per-connection reload.
 		existing, err := persistence.pool.Acquire(ctx)
 		if err != nil {
 			t.Fatal(err)
