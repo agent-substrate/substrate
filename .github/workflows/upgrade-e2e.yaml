@@ -132,4 +132,4 @@ jobs:
         if-no-files-found: error
     - name: Dump diagnostics on failure
       if: failure()
-      run: new/.github/scripts/upgrade-e2e/dump-diagnostics.sh
+      run: new/.github/scripts/dump-diagnostics.sh

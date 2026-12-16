@@ -14,12 +14,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-set -o errexit -o nounset -o pipefail
+# Prints the state of the kind cluster after a failed e2e or upgrade run:
+# pods, worker pools, system workloads, recent events, current logs, and
+# previous container logs.
+#
+# Used by .github/workflows/pr-workflow.yaml and
+# .github/workflows/upgrade-e2e.yaml. Every command is best effort.
+
+set -o nounset -o pipefail
 
 KUBECTL_CONTEXT="${KUBECTL_CONTEXT:-kind-kind}"
 
 kubectl --context "${KUBECTL_CONTEXT}" get pods -A -o wide || true
 kubectl --context "${KUBECTL_CONTEXT}" get workerpool -A -o wide 2>/dev/null || true
+kubectl --context "${KUBECTL_CONTEXT}" get ds,deploy -n ate-system -o wide 2>/dev/null || true
 
 echo "=== events (last 200) ==="
 kubectl --context "${KUBECTL_CONTEXT}" get events -A --sort-by=.lastTimestamp 2>/dev/null | tail -n 200 || true
@@ -46,12 +54,14 @@ dump() {
   done <<< "${containers}"
 }
 
-ate_system_pods="$(kubectl --context "${KUBECTL_CONTEXT}" get pods -n ate-system \
-  -o 'custom-columns=:.metadata.name' --no-headers 2>/dev/null || true)"
-while read -r pod; do
-  [[ -n "${pod}" ]] || continue
-  dump ate-system "${pod}"
-done <<< "${ate_system_pods}"
+for ns in ate-system podcertificate-controller-system; do
+  ns_pods="$(kubectl --context "${KUBECTL_CONTEXT}" get pods -n "${ns}" \
+    -o 'custom-columns=:.metadata.name' --no-headers 2>/dev/null || true)"
+  while read -r pod; do
+    [[ -n "${pod}" ]] || continue
+    dump "${ns}" "${pod}"
+  done <<< "${ns_pods}"
+done
 
 # Every worker pod in any namespace: the demo pools plus the e2e suites'
 # randomly-named per-test namespaces, which the suites keep on failure.

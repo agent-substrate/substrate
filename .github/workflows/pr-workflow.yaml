@@ -457,7 +457,7 @@ jobs:
         if-no-files-found: error
     - name: Dump diagnostics on failure
       if: failure()
-      run: .github/scripts/pr-workflow/dump-e2e-diagnostics.sh
+      run: .github/scripts/dump-diagnostics.sh
   # The required check, so the branch rules don't list each lane. Passes when
   # every blocking lane passed, or when changes found only docs and the lanes
   # skipped.
