@@ -227,10 +227,11 @@ func (w *ActorWorkflow) ensureAteletSuspended(ctx context.Context, actorRef reso
 	defer func() { err = done(err) }()
 
 	assignment := actor.GetStatus().GetWorkerAssignment()
-	ateletConn, err := w.dialer.DialForAteletOnNode(assignment.GetNodeName())
+	ateletConn, release, err := w.dialer.DialForAteletOnNode(assignment.GetNodeName())
 	if err != nil {
 		return "", nil, fmt.Errorf("while getting atelet conn for node %q: %w", assignment.GetNodeName(), err)
 	}
+	defer release()
 	client := ateletpb.NewAteletClient(ateletConn)
 
 	volumes, err := resolveActorVolumes(ctx, w.store, actor)

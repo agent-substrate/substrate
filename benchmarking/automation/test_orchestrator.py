@@ -797,7 +797,7 @@ class NighthawkEgressTest(unittest.TestCase):
              "--namespace=benchmark-workloads", "--ignore-not-found"],
             ["kubectl", "delete", "namespace", "benchmark-workloads", "--ignore-not-found"],
         ]
-        # Locust-only teardown removes workers and never touches nighthawk-egress or deploy.sh.
+        # Locust-only teardown removes workers and never touches nighthawk-egress.
         orchestrator.teardown_test_workloads(["locust"])
         orch_run_no_check.assert_not_called()
         self.assertEqual([c.args[0] for c in workers_run_no_check.call_args_list], worker_delete_cmds)
@@ -806,7 +806,7 @@ class NighthawkEgressTest(unittest.TestCase):
         egress_run_no_check.reset_mock()
         workers_run_no_check.reset_mock()
 
-        # nighthawk-ingress-only teardown removes workers and never touches nighthawk-egress or deploy.sh.
+        # nighthawk-ingress-only teardown removes workers and never touches nighthawk-egress.
         orchestrator.teardown_test_workloads(["nighthawk-ingress"])
         orch_run_no_check.assert_not_called()
         self.assertEqual([c.args[0] for c in workers_run_no_check.call_args_list], worker_delete_cmds)

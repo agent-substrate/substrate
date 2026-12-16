@@ -14,9 +14,11 @@
 
 """Unit tests for actortemplates.py: python3 benchmarking/automation/test_actortemplates.py"""
 
+import io
 import json
 import subprocess
 import unittest
+from contextlib import redirect_stdout
 from unittest import mock
 
 import actortemplates
@@ -328,6 +330,22 @@ class KubectlAteTest(unittest.TestCase):
         self.fake(results={("get", "actor-templates"): completed(1, stderr="code = Unavailable")})
         with self.assertRaisesRegex(RuntimeError, "code = Unavailable"):
             actortemplates.names()
+
+    def test_delete_atespace(self):
+        stdout = io.StringIO()
+        self.fake(results={("delete", "atespace"): completed(1, stderr=NOT_FOUND)})
+        with redirect_stdout(stdout):
+            actortemplates.delete_atespace()
+        self.assertEqual(stdout.getvalue(), "")
+
+        stdout = io.StringIO()
+        self.fake(results={("delete", "atespace"): completed(1, stderr="code = FailedPrecondition desc = not empty")})
+        with redirect_stdout(stdout):
+            actortemplates.delete_atespace()
+        self.assertEqual(
+            stdout.getvalue(),
+            "atespace benchmark-workloads not deleted: code = FailedPrecondition desc = not empty\n",
+        )
 
 
 if __name__ == "__main__":

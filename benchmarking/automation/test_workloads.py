@@ -16,7 +16,6 @@
 
 import json
 import os
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -29,43 +28,6 @@ from workloads import ate_env, glutton, sweperf
 from workloads.util import cpu_millicores, memory_bytes, wait_timeout
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-
-
-def _deploy_sh_substitute(manifest_path: str, env_overrides: dict[str, str]) -> str:
-    """Run deploy.sh's substitute() on manifest_path with the given env vars."""
-    env = {
-        "PATH": os.environ["PATH"],
-        **dict.fromkeys(
-            [
-                "WORKER_COUNT",
-                "SANDBOX_CLASS",
-                "WORKER_MEMORY",
-                "WORKER_RESOURCES_JSON",
-                "WORKER_NODE_AFFINITY_JSON",
-                "OTLP_ENDPOINT",
-                "ACTOR_MEMORY",
-                "ACTOR_MEMORY_BYTES",
-                "ACTOR_CPU_MILLICORES",
-                "ATE_ENV_IMAGE",
-                "EXTERNAL_VOLUME_CLASS",
-            ],
-            "",
-        ),
-        **env_overrides,
-    }
-    script = (
-        "set -o errexit -o nounset -o pipefail\n"
-        "source <(sed -n -e '/^sed_replacement() {/,/^}/p' -e '/^substitute() {/,/^}/p' "
-        "benchmarking/workloads/deploy.sh)\n"
-        'substitute "$1"\n'
-    )
-    return subprocess.run(
-        ["bash", "-c", script, "bash", manifest_path],
-        env=env,
-        capture_output=True,
-        text=True,
-        check=True,
-    ).stdout
 
 
 class ResolveTest(unittest.TestCase):
@@ -259,23 +221,34 @@ class GluttonTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "glutton: "):
                 glutton.validate(bad)
 
-    def test_render_matches_deploy_sh(self):
+    def test_render_substitutes_all_templates(self):
         for name in glutton.TEMPLATES:
             with self.subTest(name=name):
                 cfg = {"templates": [name], "actorMemory": "1536Mi", "actorCPU": "250m"}
                 rendered, = glutton.render(cfg, otlp_endpoint="otel:4317", external_volume_class="csi-nfs")
                 self.assertNotIn("${", rendered)
-                from_sh = _deploy_sh_substitute(
-                    str(glutton.MANIFEST_DIR / f"{name}-template.yaml.tmpl"),
-                    {
-                        "ACTOR_MEMORY": "1536Mi",
-                        "ACTOR_MEMORY_BYTES": str(memory_bytes("1536Mi")),
-                        "ACTOR_CPU_MILLICORES": str(cpu_millicores("250m")),
-                        "OTLP_ENDPOINT": "otel:4317",
-                        "EXTERNAL_VOLUME_CLASS": "csi-nfs",
-                    },
+                doc = yaml.safe_load(rendered)
+                self.assertEqual(doc["metadata"]["name"], name)
+                self.assertEqual(doc["metadata"]["atespace"], "benchmark-workloads")
+                self.assertEqual(
+                    doc["resources"]["limits"],
+                    {"cpuMillicores": "250", "memoryBytes": str(1536 * 1024**2)},
                 )
-                self.assertEqual(yaml.safe_load(rendered), yaml.safe_load(from_sh))
+
+    def test_install_uses_explicit_otlp_and_external_volume_class(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch("actortemplates.otlp_endpoint") as otlp, \
+             mock.patch("actortemplates.apply") as apply:
+            glutton.install({
+                "templates": ["glutton-storage"],
+                "otlpEndpoint": "http://meter:4317",
+                "externalVolumeClass": "csi-nfs",
+            })
+        otlp.assert_not_called()
+        self.assertEqual(apply.call_args.kwargs, {"preview": True})
+        doc = yaml.safe_load(apply.call_args.args[0][0])
+        self.assertIn({"name": "OTEL_EXPORTER_OTLP_ENDPOINT", "value": "http://meter:4317"}, doc["containers"][0]["env"])
+        self.assertEqual(doc["volumes"][0]["external"]["template"]["externalVolumeClass"]["name"], "csi-nfs")
 
     def test_install_glutton_reads_otlp_and_applies(self):
         with mock.patch("actortemplates.otlp_endpoint", return_value="otel:4317") as otlp, \
@@ -339,18 +312,24 @@ class AteEnvTest(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "ate_env: "):
                 ate_env.validate(bad)
 
-    def test_render_matches_deploy_sh(self):
+    def test_render_substitutes_manifest(self):
         rendered = ate_env.render({"actorMemory": "512Mi", "actorCPU": 2}, image="gcr.io/p/ate-env@sha256:abc")
         self.assertNotIn("${", rendered)
-        from_sh = _deploy_sh_substitute(
-            str(ate_env.MANIFEST_PATH),
-            {
-                "ATE_ENV_IMAGE": "gcr.io/p/ate-env@sha256:abc",
-                "ACTOR_MEMORY_BYTES": str(memory_bytes("512Mi")),
-                "ACTOR_CPU_MILLICORES": str(cpu_millicores(2)),
-            },
+        doc = yaml.safe_load(rendered)
+        self.assertEqual(doc["metadata"]["name"], "ate-env")
+        self.assertEqual(doc["metadata"]["atespace"], "benchmark-workloads")
+        self.assertEqual(doc["containers"][0]["image"], "gcr.io/p/ate-env@sha256:abc")
+        self.assertEqual(
+            doc["resources"]["limits"],
+            {"cpuMillicores": "2000", "memoryBytes": str(512 * 1024**2)},
         )
-        self.assertEqual(yaml.safe_load(rendered), yaml.safe_load(from_sh))
+
+    def test_install_uses_explicit_image_over_env(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch("actortemplates.apply") as apply:
+            ate_env.install({"image": "gcr.io/p/ate-env@sha256:xyz"})
+        doc = yaml.safe_load(apply.call_args.args[0][0])
+        self.assertEqual(doc["containers"][0]["image"], "gcr.io/p/ate-env@sha256:xyz")
 
     def test_install_reads_image_env_and_applies(self):
         with mock.patch.dict(os.environ, {"ATE_ENV_IMAGE": "gcr.io/p/ate-env@sha256:abc"}), \

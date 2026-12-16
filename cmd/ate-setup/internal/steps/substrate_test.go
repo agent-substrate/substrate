@@ -51,7 +51,7 @@ func TestActorTemplateFromManifestDemos(t *testing.T) {
 		t.Fatalf("RepoRoot: %v", err)
 	}
 
-	// The values benchmarking/workloads/deploy.sh substitutes.
+	// The values benchmarking/automation/workloads/ substitutes.
 	benchmarkValues := map[string]string{
 		"${ACTOR_CPU_MILLICORES}": "1000",
 		"${ACTOR_MEMORY_BYTES}":   "268435456",

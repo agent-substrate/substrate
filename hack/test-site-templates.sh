@@ -15,13 +15,14 @@
 # limitations under the License.
 
 # Builds the website against site/testdata and checks how the templates
-# render doc front matter. Needs Hugo extended and the site's npm packages;
-# see site/README.md. Set HUGO to use a Hugo binary that is not on PATH.
+# render doc front matter. Needs Go and the site's npm packages; see
+# site/README.md. Runs Hugo with hack/hugo.sh. Set HUGO to use another Hugo
+# binary.
 
 set -o errexit -o nounset -o pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
-HUGO="${HUGO:-hugo}"
+HUGO="${HUGO:-${ROOT}/hack/hugo.sh}"
 OUT="$(mktemp -d)"
 trap 'rm -rf "${OUT}"' EXIT
 cd "${ROOT}/site"
@@ -209,7 +210,7 @@ module:
     - {source: layouts, target: layouts}
     - {source: assets, target: assets}
     - {source: static, target: static}
-    - {source: testdata/content, target: content, excludeFiles: ['docs/reference/**']}
+    - {source: testdata/content, target: content, files: ['! docs/reference/**']}
     - {source: testdata/data, target: data}
     - {source: testdata/repo, target: assets/repo}
 EOF

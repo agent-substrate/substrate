@@ -1118,6 +1118,65 @@ func TestMutualTLSClientAuthenticationReloadsTrustBundle(t *testing.T) {
 	}
 }
 
+// TestServerDoesNotResumeSessions checks that a client with a session cache
+// still gets a full handshake, and so the current leaf, on every connection.
+func TestServerDoesNotResumeSessions(t *testing.T) {
+	dir := t.TempDir()
+	ca := newTestCA(t)
+	bundlePath := filepath.Join(dir, "server.pem")
+	trustPath := filepath.Join(dir, "trust.pem")
+	writeCredentialBundle(t, bundlePath, ca.issue(t, "", []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}))
+	if err := os.WriteFile(trustPath, ca.certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	upstream, err := url.Parse("http://actor.internal:80")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const clientID = "spiffe://cluster.local/ns/ate-system/sa/atenet-router"
+	s, err := NewServer(Config{
+		CredentialBundlePath: bundlePath,
+		TrustBundlePath:      trustPath,
+		AllowedClientID:      clientID,
+		Upstream:             upstream,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// TLS 1.2 delivers the ticket inside the handshake, so the client has it
+	// cached by the time Handshake returns.
+	clientConfig := &tls.Config{
+		MinVersion:         tls.VersionTLS12,
+		MaxVersion:         tls.VersionTLS12,
+		ServerName:         "worker.test",
+		InsecureSkipVerify: true, // Test only resumption here.
+		Certificates:       []tls.Certificate{ca.issue(t, clientID, []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth})},
+		ClientSessionCache: tls.NewLRUClientSessionCache(1),
+	}
+	for i := range 2 {
+		serverConn, clientConn := net.Pipe()
+		deadline := time.Now().Add(5 * time.Second)
+		_ = serverConn.SetDeadline(deadline)
+		_ = clientConn.SetDeadline(deadline)
+		done := make(chan error, 1)
+		go func() {
+			err := tls.Server(serverConn, s.tlsConfig).Handshake()
+			_ = serverConn.Close()
+			done <- err
+		}()
+		clientTLS := tls.Client(clientConn, clientConfig)
+		clientErr := clientTLS.Handshake()
+		_ = clientConn.Close()
+		if serverErr := <-done; serverErr != nil || clientErr != nil {
+			t.Fatalf("handshake %d: server error = %v, client error = %v", i, serverErr, clientErr)
+		}
+		if clientTLS.ConnectionState().DidResume {
+			t.Fatalf("handshake %d resumed a session, want a full handshake", i)
+		}
+	}
+}
+
 func tlsHandshake(serverConfig, clientConfig *tls.Config) (serverErr, clientErr error) {
 	serverConn, clientConn := net.Pipe()
 	deadline := time.Now().Add(5 * time.Second)

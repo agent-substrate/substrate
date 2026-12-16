@@ -27,6 +27,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/functionaltest/harness"
+	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 )
 
@@ -563,7 +564,7 @@ func TestActorTemplate_GoldenSnapshotDisabled(t *testing.T) {
 // egress policy, and verifies that the whole resource has the expected shape.
 func TestCreateActorTemplate_GoldenEgressPolicy(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateGoldenEgressPolicy))
 	as := h.CreateAtespace("team-a")
 	tmpl := templateSpec(as, "tmpl-a")
 	tmpl.GoldenEgressPolicy = &ateapi.EgressPolicyTemplate{Rules: []*ateapi.EgressRule{{Http: &ateapi.HttpRule{Hostnames: []string{"api.example.com"}}}}}
@@ -588,7 +589,7 @@ func TestCreateActorTemplate_GoldenEgressPolicy(t *testing.T) {
 // names the invalid field, and no template is created.
 func TestCreateActorTemplate_GoldenEgressPolicyWithoutPreview(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateGoldenEgressPolicy))
 	as := h.CreateAtespace("team-a")
 	tmpl := templateSpec(as, "tmpl-a")
 	tmpl.GoldenEgressPolicy = &ateapi.EgressPolicyTemplate{Rules: []*ateapi.EgressRule{{Http: &ateapi.HttpRule{Hostnames: []string{"api.example.com"}}}}}
@@ -614,7 +615,7 @@ func TestCreateActorTemplate_GoldenEgressPolicyWithoutPreview(t *testing.T) {
 // expected shape.
 func TestCreateActorTemplate_StorageLocation(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GatePerTemplateSnapshotLocation))
 	as := h.CreateAtespace("team-a")
 	tmpl := templateSpec(as, "tmpl-a")
 	tmpl.SnapshotConfig = &ateapi.SnapshotConfig{StorageLocation: "gs://other-bucket/snapshots"}
@@ -637,7 +638,7 @@ func TestCreateActorTemplate_StorageLocation(t *testing.T) {
 // created.
 func TestCreateActorTemplate_StorageLocationWithoutPreview(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GatePerTemplateSnapshotLocation))
 	as := h.CreateAtespace("team-a")
 	tmpl := templateSpec(as, "tmpl-a")
 	tmpl.SnapshotConfig = &ateapi.SnapshotConfig{StorageLocation: "gs://other-bucket/snapshots"}
@@ -663,7 +664,7 @@ func TestCreateActorTemplate_StorageLocationWithoutPreview(t *testing.T) {
 // policy, and no template is created.
 func TestCreateActorTemplate_GoldenEgressPolicyWithGoldenSnapshotsDisabled(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateGoldenEgressPolicy))
 	as := h.CreateAtespace("team-a")
 	tmpl := templateSpec(as, "tmpl-a")
 	tmpl.GoldenEgressPolicy = &ateapi.EgressPolicyTemplate{Rules: []*ateapi.EgressRule{{Http: &ateapi.HttpRule{Hostnames: []string{"api.example.com"}}}}}
@@ -690,7 +691,7 @@ func TestCreateActorTemplate_GoldenEgressPolicyWithGoldenSnapshotsDisabled(t *te
 // the invalid field, and no template is created.
 func TestCreateActorTemplate_ExternalVolumeWithoutPreview(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	as := h.CreateAtespace("team-a")
 	tmpl := templateSpec(as, "tmpl-a")
 	h.WithExternalVolume("data", "/data")(tmpl)

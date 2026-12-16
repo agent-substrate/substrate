@@ -14,7 +14,7 @@
 
 // Copied from github.com/agent-substrate/env/proto/ateenv/v1alpha/guest.proto
 // at commit 1c08a7a578afd896373511a83beb242aec1425c0 (matching the default
-// ATE_ENV_IMAGE digest in benchmarking/workloads/deploy.sh and documented in
+// ATE_ENV_IMAGE digest documented in
 // benchmarking/workloads/manifests/ate-env-template.yaml.tmpl) to avoid adding
 // a cross-repo Go module dependency on agent-substrate/env.
 //

@@ -138,8 +138,7 @@ params:
 module:
   proxy: direct
   hugoVersion:
-    extended: true
-    min: 0.163.3
+    min: 0.170.0
   mounts:
     - source: content
       target: content

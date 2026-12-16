@@ -25,11 +25,12 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/functionaltest/harness"
+	"go.ate.dev/substrate/internal/preview"
 )
 
 // The ExternalVolume RPCs are not behind the ExternalVolumes preview gate. A
-// harness client here opts in to preview features only to create a template
-// with an external volume.
+// harness here enables the gate, and its client opts in, only to create a
+// template with an external volume.
 
 // provisionedExternalVolume returns the reference to the ExternalVolume that
 // records the one external volume of a running actor.
@@ -48,7 +49,7 @@ func provisionedExternalVolume(t *testing.T, actor *ateapi.Actor) *ateapi.Object
 // managed and owned by the actor.
 func TestGetExternalVolume(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
@@ -129,7 +130,7 @@ func TestGetExternalVolume_Authorization(t *testing.T) {
 // Listing every atespace returns both.
 func TestListExternalVolumes(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
 	h.AddWorker(pool, h.Node("b"))

@@ -69,6 +69,13 @@ const (
 	// GateActorIPv6 controls whether IPv6 is added to actor networks.
 	GateActorIPv6 Gate = "ActorIPv6"
 
+	// GateAsyncTrash controls whether atelet retires actor directories and
+	// superseded local snapshots into per-mount .trash directories for
+	// background removal instead of deleting them synchronously. Even when
+	// disabled, atelet sweeps leftover .trash entries in the background at
+	// startup so rollbacks from a release with AsyncTrash enabled reclaim disk.
+	GateAsyncTrash Gate = "AsyncTrash"
+
 	// GateEgressClientCertificates controls HTTPS egress client authentication.
 	GateEgressClientCertificates Gate = "EgressClientCertificates"
 
@@ -102,6 +109,14 @@ var realGates = map[Gate]GateInfo{
 			"Actor networks retain their private IPv4 link for ingress, DNS, and wakeup probes, so applications must listen on IPv4 or a dual-stack socket.",
 		Docs: []DocLink{
 			{Title: "Egress Traffic", Path: "../guides/egress-traffic.md"},
+		},
+	},
+	GateAsyncTrash: {
+		IntroducedIn: "v1.2",
+		Description: "Retires actor directories and superseded local snapshots into per-mount `.trash` directories for background removal instead of deleting them synchronously. " +
+			"Even when disabled, `atelet` sweeps leftover `.trash` entries in the background at startup for rollback safety.",
+		Docs: []DocLink{
+			{Title: "Observability", Path: "../guides/observability.md"},
 		},
 	},
 	GateEgressClientCertificates: {
