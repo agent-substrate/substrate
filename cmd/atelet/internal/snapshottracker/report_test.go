@@ -1438,6 +1438,86 @@ func TestTrackerCommittedCheckpointRearmsGivenUpDetachReport(t *testing.T) {
 	})
 }
 
+// A Checkpoint or DetachActor retry that finds the actor detached with its
+// detach report still due, as while the control plane refuses the report with
+// Aborted, starts the report's giveUpAfter window and backoff again. The report
+// then outlives the window it first became due in, and its acknowledgement
+// removes the actor's state file and directory.
+func TestTrackerRearmRefreshesDueDetachReport(t *testing.T) {
+	aborted := status.Error(codes.Aborted, "actor is SUSPENDING")
+	for _, tc := range []struct {
+		name string
+		// rearm retries the call, and returns a func that ends it.
+		rearm func(t *testing.T, tr *Tracker) func()
+	}{
+		{
+			name: "Checkpoint",
+			rearm: func(t *testing.T, tr *Tracker) func() {
+				committed, end, err := tr.BeginCheckpoint(t.Context(), trackedActorUID, tr.State(trackedActorUID).GetLatestDurable().GetSnapshot(), ateletpb.UploadMode_UPLOAD_MODE_DEFERRED)
+				if err != nil || !committed {
+					t.Fatalf("BeginCheckpoint = %v, %v, want committed", committed, err)
+				}
+				tr.CommittedCheckpointState(trackedActorUID)
+				return end
+			},
+		},
+		{
+			name: "DetachActor",
+			rearm: func(t *testing.T, tr *Tracker) func() {
+				if _, err := tr.Detach(t.Context(), trackedActorUID); err != nil {
+					t.Fatalf("Detach: %v", err)
+				}
+				return func() {}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reporter := newFakeReporter()
+			reporter.failNext(aborted, aborted, aborted)
+			tr := newReportingTracker(t, newFakeSnapshotStore(), reporter)
+			tr.CommitLocal(trackedActorUID, committedRef("s1", 1, tr.clock.Now()))
+			detachNow(t, tr)
+			dueAt := tr.clock.Now()
+			processNextReport(t, tr)
+			stepTo(tr, dueAt.Add(DefaultReportGiveUpAfter-time.Second))
+			processNextReport(t, tr)
+			if !reportDue(tr) {
+				t.Fatal("detach report not due before DefaultReportGiveUpAfter elapsed")
+			}
+
+			rearmAt := tr.clock.Now()
+			end := tc.rearm(t, tr)
+			if a := readSnapshotState(trackedActorUID); a == nil || !a.ReportDueSince.Equal(rearmAt) {
+				t.Errorf("snapshot-state.json after the retry = %+v, want ReportDueSince %v", a, rearmAt)
+			}
+			end()
+
+			// Past the window the report first became due in, a refused
+			// attempt retries with its backoff reset.
+			stepTo(tr, dueAt.Add(DefaultReportGiveUpAfter+2*testReportRetryDelay))
+			processNextReport(t, tr)
+			if !reportDue(tr) {
+				t.Fatal("detach report gave up within DefaultReportGiveUpAfter of the retry")
+			}
+			if n := tr.reporting.retries.NumRequeues(trackedActorUID); n != 1 {
+				t.Errorf("report retries since the retry = %d, want 1", n)
+			}
+
+			stepTo(tr, tr.clock.Now().Add(testReportRetryDelay))
+			processNextReport(t, tr)
+			if sent := reporter.reports(); len(sent) != 4 {
+				t.Errorf("reports = %d, want 4", len(sent))
+			}
+			if _, err := os.Stat(ateletpath.ActorSnapshotStateFile(trackedActorUID)); !os.IsNotExist(err) {
+				t.Errorf("snapshot-state.json still exists after the detach report was acknowledged: %v", err)
+			}
+			if _, err := os.Stat(ateletpath.ActorPath(trackedActorUID)); !os.IsNotExist(err) {
+				t.Errorf("actor dir %s still exists after the detach report was acknowledged: %v", ateletpath.ActorPath(trackedActorUID), err)
+			}
+		})
+	}
+}
+
 // Forget does not wait for a report in progress, which records nothing once
 // it ends.
 func TestTrackerForgetDuringReport(t *testing.T) {

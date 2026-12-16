@@ -116,12 +116,23 @@ type Store interface {
 // cancels it and waits for it to stop, or leaves it alone (-). A Checkpoint or
 // PromoteSnapshot cancels once it commits its snapshot, and Terminate cancels
 // in Forget, once the workload is gone. A canceled report is neither sent nor
-// retried, though an attempt under way finishes.
+// retried, though an attempt under way finishes. A Checkpoint retry whose
+// snapshot is committed already and that finds no local snapshot kept
+// (CommittedCheckpointState) makes the detach report due again instead, as
+// DetachActor does.
 //
 //	RPC                   upload in progress  detach in progress  report due
 //	Run, Restore          -                   waits               -
-//	deferred Checkpoint   -                   waits               cancels
-//	immediate Checkpoint  cancels             waits               cancels
+//	deferred Checkpoint   -                   waits               cancels, or
+//	                                                              makes one due
+//	                                                              on a retry
+//	                                                              with no local
+//	                                                              snapshot
+//	immediate Checkpoint  cancels             waits               cancels, or
+//	                                                              makes one due
+//	                                                              on a retry
+//	                                                              with no local
+//	                                                              snapshot
 //	PromoteSnapshot       waits if the same   waits               cancels if a
 //	                      snapshot, else                          local snapshot
 //	                      cancels                                 is kept

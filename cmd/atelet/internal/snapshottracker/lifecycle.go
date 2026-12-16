@@ -99,10 +99,9 @@ func (t *Tracker) CommitDurable(actorUID string, snap SnapshotRef) *ateletpb.Act
 
 // CommittedCheckpointState returns the actor's state for a Checkpoint whose
 // snapshot atelet committed already, and cancels any pending background upload
-// report while a local snapshot is kept. Once LatestLocal is nil, it keeps a
-// pending detach report due, or makes one due again as Detach does, so the
-// actor's state file and directory are removed once the detach report is
-// acknowledged.
+// report while a local snapshot is kept. Once LatestLocal is nil, it makes the
+// detach report due again as Detach does, so the actor's state file and
+// directory are removed once the detach report is acknowledged.
 func (t *Tracker) CommittedCheckpointState(actorUID string) *ateletpb.ActorSnapshotState {
 	t.lock(actorUID)
 	defer t.unlock(actorUID)

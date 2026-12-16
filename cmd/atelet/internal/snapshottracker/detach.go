@@ -64,9 +64,9 @@ func (t *Tracker) Detach(ctx context.Context, actorUID string) (*ateletpb.ActorS
 	}
 	if a == nil || a.LatestLocal == nil {
 		// No local snapshot is stored on this node, so there is no work to be
-		// done. A report already due stays due, in case the caller doesn't
-		// record this state, and so a retried DetachActor call still sees
-		// LatestDurable until the report is acknowledged.
+		// done. The detach report is made due again, in case the caller
+		// doesn't record this state, and so a retried DetachActor call still
+		// sees LatestDurable until the report is acknowledged.
 		st := &ateletpb.ActorSnapshotState{}
 		if a != nil {
 			st = t.stateLocked(a)
@@ -106,13 +106,14 @@ func (t *Tracker) Detach(ctx context.Context, actorUID string) (*ateletpb.ActorS
 	}
 }
 
-// rearmDetachReportLocked makes a report due again for an actor with no
-// local snapshot that has not started and has no report due, as after a
-// detach report gave up or was refused with an error other than NotFound.
-// The next acknowledgement (or NotFound) then removes snapshot-state.json and
-// the actor directory.
+// rearmDetachReportLocked makes a detach report due for an actor with no
+// local snapshot that has not started, as after the report gave up or was
+// refused with an error other than NotFound. A report already due starts its
+// giveUpAfter window and backoff again, so it does not give up while the
+// control plane still retries the call. The next acknowledgement (or NotFound)
+// then removes snapshot-state.json and the actor directory.
 func (t *Tracker) rearmDetachReportLocked(a *actorSnapshots) {
-	if a.Started || a.reportDue() || a.LatestDurable == nil {
+	if a.Started || a.LatestLocal != nil || a.LatestDurable == nil {
 		return
 	}
 	t.addLocked(a)
