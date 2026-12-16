@@ -27,6 +27,7 @@ import (
 	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/resources"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 )
 
 // Constraints describes what a worker must satisfy to host an actor.
@@ -126,6 +127,14 @@ type WorkerSource interface {
 	Workers() ([]*ateapi.Worker, error)
 }
 
+// indexedWorkerSource is optionally implemented by WorkerSource implementations
+// (such as workercache.Cache) that maintain secondary indices by node and
+// label, letting Schedule narrow the candidate set and iterate stable slot
+// snapshots without copying slices.
+type indexedWorkerSource interface {
+	ForEachMatching(requiredNodes []string, requiredLabels [][2]string, fn func(*ateapi.Worker) bool) error
+}
+
 type scheduler struct {
 	source WorkerSource
 	// intn returns a uniformly distributed random value in [0,n).
@@ -152,19 +161,80 @@ func New(source WorkerSource, opts ...Option) Scheduler {
 }
 
 // Schedule filters the fleet for the highest-fidelity candidates with room
-// (see filter), samples two at random (power of two choices), and returns the
-// less-loaded one, where load is the higher of actor-slot and
+// (checking PreferredNode at SNAPSHOT_FIDELITY_MEMORY first before falling back
+// to the fleet at MinFidelity), samples two at random (power of two choices),
+// and returns the less-loaded one, where load is the higher of actor-slot and
 // compute-resource utilization. Spreading across the warm pool avoids hotspots
 // until autoscaling reclaims idle workers.
 func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Placement, error) {
+	if idx, ok := s.source.(indexedWorkerSource); ok {
+		return s.scheduleIndexed(idx, constraints)
+	}
 	workers, err := s.source.Workers()
 	if err != nil {
 		return Placement{}, fmt.Errorf("while listing workers: %w", err)
 	}
+	if constraints.PreferredNode != "" {
+		// 1. Scan only the workers on PreferredNode at SNAPSHOT_FIDELITY_MEMORY.
+		// In the common case, one has room and we skip the rest of the fleet.
+		pass := schedulePass{
+			constraints: constraints,
+			minFidelity: ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY,
+		}
+		for _, worker := range workers {
+			if worker.GetNodeName() == constraints.PreferredNode {
+				pass.consider(worker)
+			}
+		}
+		if len(pass.candidates) > 0 {
+			return s.pickPlacement(constraints, pass.bestFidelity, pass.candidates, pass.eligible, pass.fitsAnyEmpty)
+		}
+	}
+	// 2. Scan every worker at MinFidelity if PreferredNode is unset, or if no
+	// worker on it has room.
+	pass := schedulePass{
+		constraints: constraints,
+		minFidelity: constraints.effectiveMinFidelity(),
+	}
+	for _, worker := range workers {
+		pass.consider(worker)
+	}
+	return s.pickPlacement(constraints, pass.bestFidelity, pass.candidates, pass.eligible, pass.fitsAnyEmpty)
+}
 
-	candidates, bestFidelity := filter(workers, constraints)
+func (s *scheduler) scheduleIndexed(idx indexedWorkerSource, constraints Constraints) (Placement, error) {
+	exactLabels := extractExactLabels(constraints.TemplateSelector, constraints.ActorSelector)
+	var state struct {
+		schedulePass
+		candBuf [8]candidate
+	}
+	state.constraints = constraints
+	if constraints.PreferredNode != "" {
+		var preferred [1]string
+		preferred[0] = constraints.PreferredNode
+		state.minFidelity = ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY
+		state.candidates = state.candBuf[:0]
+		if err := idx.ForEachMatching(preferred[:], exactLabels, state.consider); err != nil {
+			return Placement{}, fmt.Errorf("while listing workers: %w", err)
+		}
+		if len(state.candidates) > 0 {
+			return s.pickPlacement(constraints, state.bestFidelity, state.candidates, state.eligible, state.fitsAnyEmpty)
+		}
+		state.bestFidelity = 0
+		state.eligible = false
+		state.fitsAnyEmpty = false
+	}
+	state.minFidelity = constraints.effectiveMinFidelity()
+	state.candidates = state.candBuf[:0]
+	if err := idx.ForEachMatching(nil, exactLabels, state.consider); err != nil {
+		return Placement{}, fmt.Errorf("while listing workers: %w", err)
+	}
+	return s.pickPlacement(constraints, state.bestFidelity, state.candidates, state.eligible, state.fitsAnyEmpty)
+}
+
+func (s *scheduler) pickPlacement(constraints Constraints, bestFidelity ateapi.SnapshotFidelity, candidates []candidate, eligible, fitsAnyEmpty bool) (Placement, error) {
 	if len(candidates) == 0 {
-		if doesNotFit(workers, constraints) {
+		if eligible && !fitsAnyEmpty {
 			return Placement{}, ErrDoesNotFit
 		}
 		return Placement{}, ErrNoCapacity
@@ -189,90 +259,131 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 	return Placement{Worker: picked, Fidelity: bestFidelity, Booking: booking}, nil
 }
 
-// filter returns the candidates Schedule picks from, and their fidelity. With
-// PreferredNode it scans that node's workers at SNAPSHOT_FIDELITY_MEMORY first,
-// and every worker at MinFidelity only when none of those has room.
-func filter(workers []*ateapi.Worker, constraints Constraints) ([]candidate, ateapi.SnapshotFidelity) {
-	if constraints.PreferredNode != "" {
-		// 1. Scan only the workers on PreferredNode. In the common case, one
-		// of them has room, and filter skips the checks on the rest of the
-		// fleet.
-		if candidates, fidelity := scan(workers, constraints, constraints.PreferredNode, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY); len(candidates) > 0 {
-			return candidates, fidelity
-		}
-	}
-	// 2. Scan every worker at MinFidelity if PreferredNode is unset, or if no
-	// worker on it has room.
-	return scan(workers, constraints, "", constraints.effectiveMinFidelity())
-}
-
-// scan returns the workers that run on node, or on any node when node is empty,
-// meet constraints at minFidelity or higher, and have room. It keeps only those
-// at the highest fidelity found, and returns that fidelity.
-func scan(workers []*ateapi.Worker, constraints Constraints, node string, minFidelity ateapi.SnapshotFidelity) ([]candidate, ateapi.SnapshotFidelity) {
-	var (
-		bestFidelity ateapi.SnapshotFidelity
-		candidates   []candidate
-	)
-	for _, worker := range workers {
-		if node != "" && worker.GetNodeName() != node {
-			continue
-		}
-		if !matchesStatic(worker, constraints) {
-			continue
-		}
-		rt, fidelity := constraints.SnapshotRuntime.BestRuntime(worker.GetStatus())
-		if fidelity < minFidelity || fidelity < bestFidelity {
-			continue
-		}
-		booking, ok := bookingFor(constraints.Limits, rt.GetActorOverhead())
-		if !ok {
-			continue
-		}
-		cand, ok := checkRoom(worker, booking)
-		if !ok {
-			continue
-		}
-		if fidelity > bestFidelity {
-			bestFidelity = fidelity
-			candidates = candidates[:0]
-		}
-		candidates = append(candidates, cand)
-	}
-	return candidates, bestFidelity
-}
-
-// doesNotFit reports whether at least one registered worker meets constraints,
-// and the actor exceeds the whole capacity of each of them, including UNAVAILABLE
-// workers.
+// schedulePass accumulates the highest-fidelity candidates with room in a
+// single pass, while also tracking whether any non-draining eligible worker
+// (including UNAVAILABLE workers) could fit the actor when empty so Schedule
+// can distinguish ErrDoesNotFit from ErrNoCapacity without a second scan.
 //
 // TODO(#198): check WorkerPool sizes too.
-func doesNotFit(workers []*ateapi.Worker, constraints Constraints) bool {
-	minFidelity := constraints.effectiveMinFidelity()
-	eligible := false
-	for _, worker := range workers {
+type schedulePass struct {
+	constraints  Constraints
+	minFidelity  ateapi.SnapshotFidelity
+	bestFidelity ateapi.SnapshotFidelity
+	candidates   []candidate
+	eligible     bool
+	fitsAnyEmpty bool
+}
+
+func (p *schedulePass) consider(worker *ateapi.Worker) bool {
+	state := worker.GetStatus().GetState()
+	if state != ateapi.WorkerState_WORKER_STATE_ACTIVE {
 		// A DRAINING worker never takes actors again, so its size is
-		// irrelevant.
-		if worker.GetStatus().GetState() == ateapi.WorkerState_WORKER_STATE_DRAINING {
+		// irrelevant. Non-active non-draining workers (e.g. UNAVAILABLE) still
+		// count toward ErrDoesNotFit when no candidate has room yet.
+		if len(p.candidates) == 0 && !p.fitsAnyEmpty &&
+			state != ateapi.WorkerState_WORKER_STATE_DRAINING &&
+			matchesStaticAnyState(worker, p.constraints) {
+			rt, fidelity := p.constraints.SnapshotRuntime.BestRuntime(worker.GetStatus())
+			if fidelity >= p.minFidelity {
+				p.eligible = true
+				if booking, ok := bookingFor(p.constraints.Limits, rt.GetActorOverhead()); ok && fitsEmpty(worker, booking) {
+					p.fitsAnyEmpty = true
+				}
+			}
+		}
+		return true
+	}
+	if !matchesStaticAnyState(worker, p.constraints) {
+		return true
+	}
+	rt, fidelity := p.constraints.SnapshotRuntime.BestRuntime(worker.GetStatus())
+	if fidelity < p.minFidelity || fidelity < p.bestFidelity {
+		return true
+	}
+	if len(p.candidates) == 0 && !p.fitsAnyEmpty {
+		p.eligible = true
+	}
+	booking, ok := bookingFor(p.constraints.Limits, rt.GetActorOverhead())
+	if !ok {
+		return true
+	}
+	cand, ok := checkRoom(worker, booking)
+	if !ok {
+		if len(p.candidates) == 0 && !p.fitsAnyEmpty && fitsEmpty(worker, booking) {
+			p.fitsAnyEmpty = true
+		}
+		return true
+	}
+	if fidelity > p.bestFidelity {
+		p.bestFidelity = fidelity
+		p.candidates = p.candidates[:0]
+	}
+	p.candidates = append(p.candidates, cand)
+	return true
+}
+
+// extractExactLabels extracts exact k=v equality requirements from templateSel
+// and actorSel, allocating lazily only when at least one exact requirement is
+// present. Conflicting values for the same key are both kept so ForEachMatching
+// checks readiness before short-circuiting.
+func extractExactLabels(templateSel, actorSel labels.Selector) [][2]string {
+	extraCap := 0
+	if actorSel != nil && !actorSel.Empty() {
+		extraCap = 1
+	}
+	exactLabels := appendExactLabels(nil, templateSel, extraCap)
+	return appendExactLabels(exactLabels, actorSel, 0)
+}
+
+// appendExactLabels extracts exact k=v equality requirements from sel and
+// appends them to dst, allocating dst lazily only when an exact requirement is
+// found.
+func appendExactLabels(dst [][2]string, sel labels.Selector, extraCap int) [][2]string {
+	if sel == nil || sel.Empty() {
+		return dst
+	}
+	reqs, selectable := sel.Requirements()
+	if !selectable {
+		return dst
+	}
+	for i := range reqs {
+		req := &reqs[i]
+		switch req.Operator() {
+		case selection.Equals, selection.DoubleEquals, selection.In:
+		default:
 			continue
 		}
-		// Skip a worker that is unregistered or fails the other constraints.
-		// Its state is ignored, so an UNAVAILABLE worker still counts.
-		if !matchesStaticAnyState(worker, constraints) {
+		vals := req.ValuesUnsorted()
+		if len(vals) == 0 {
 			continue
 		}
-		rt, fidelity := constraints.SnapshotRuntime.BestRuntime(worker.GetStatus())
-		if fidelity < minFidelity {
+		val := vals[0]
+		singleVal := true
+		for _, v := range vals[1:] {
+			if v != val {
+				singleVal = false
+				break
+			}
+		}
+		if !singleVal {
 			continue
 		}
-		eligible = true
-		// The worker meets the constraints. If the actor fits its whole
-		// capacity, it may fit once the worker frees room or becomes ACTIVE.
-		if booking, ok := bookingFor(constraints.Limits, rt.GetActorOverhead()); ok && fitsEmpty(worker, booking) {
-			return false
+		key := req.Key()
+		dup := false
+		for _, existing := range dst {
+			if existing[0] == key && existing[1] == val {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			if dst == nil {
+				dst = make([][2]string, 0, len(reqs)-i+extraCap)
+			}
+			dst = append(dst, [2]string{key, val})
 		}
 	}
-	return eligible
+	return dst
 }
 
 // candidate pairs an eligible worker with its cached compute utilization.
