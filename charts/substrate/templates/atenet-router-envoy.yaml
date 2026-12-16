@@ -122,7 +122,7 @@ spec:
         {{- with .Values.atenetRouter.ingressAllowedSPIFFEIDs }}
         - {{ printf "--ingress-allowed-spiffe-ids=%s" (join "," .) | quote }}
         {{- end }}
-        - "--ateapi-address=k8s:///{{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443"
+        - "--ateapi-address=k8s:///{{ include "substrate.apiServiceHost" . }}:443"
         - "--ateapi-ca-file=/run/servicedns-ca/trust-bundle.pem"
         - "--ateapi-client-cert=/run/podidentity.podcert.ate.dev/credential-bundle.pem"
         # Envoy reports spans to the traces endpoint. Empty disables Envoy-side

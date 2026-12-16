@@ -144,7 +144,6 @@ tests:
       content:
         configMapRef:
           name: custom-envvars
-          optional: true
     template: ate-api-server.yaml
     documentSelector:
       path: kind
@@ -210,3 +209,144 @@ tests:
   asserts:
   - hasDocuments:
       count: 0
+- it: requires a name for the env-vars ConfigMap
+  template: ate-api-server.yaml
+  set:
+    ateApi.envVarsConfigMap: ""
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.envVarsConfigMap is required
+- it: builds one provider from ateApi.authentication.issuer, as the bootstrap Job does
+  template: ate-api-authentication.yaml
+  set:
+    ateApi.authentication.issuer: https://issuer.example.com
+  asserts:
+  - equal:
+      path: data["authentication.yaml"]
+      value: |
+        jwtProviders:
+        - audiences:
+          - api.ate-system.svc
+          issuer: https://issuer.example.com
+          name: kubernetes
+- it: reads the in-cluster discovery document with the cluster CA and a token
+  template: ate-api-authentication.yaml
+  set:
+    ateApi.authentication.issuer: https://kubernetes.default.svc
+  asserts:
+  - matchRegex:
+      path: data["authentication.yaml"]
+      pattern: 'certificateAuthorityFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n  discoveryTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token'
+- it: leaves the authentication config to the bootstrap Job when issuer and jwtProviders are empty
+  template: bootstrap.yaml
+  set:
+    bootstrap.createAuthConfig: true
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --create-auth-config
+- it: rejects issuer together with jwtProviders
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication:
+      issuer: https://issuer.example.com
+      jwtProviders:
+      - name: other
+        issuer: https://other.example.com
+        audiences: [api]
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateApi.authentication.issuer and ateApi.authentication.jwtProviders are mutually exclusive: set one or the other"
+- it: rejects an issuer that is not an HTTPS URL
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.issuer: http://issuer.example.com
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.authentication.issuer must be an HTTPS URL without query or fragment
+- it: rejects a provider issuer with a query
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: a
+      issuer: https://issuer.example.com/?x=1
+      audiences: [api]
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.authentication.jwtProviders[0].issuer must be an HTTPS URL without query or fragment
+- it: rejects duplicate provider names
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: a
+      issuer: https://one.example.com
+      audiences: [api]
+    - name: a
+      issuer: https://two.example.com
+      audiences: [api]
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.authentication.jwtProviders has a duplicate name "a"
+- it: rejects duplicate provider issuers
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: a
+      issuer: https://one.example.com
+      audiences: [api]
+    - name: b
+      issuer: https://one.example.com
+      audiences: [api]
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.authentication.jwtProviders has a duplicate issuer "https://one.example.com"
+- it: rejects a provider without audiences
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: a
+      issuer: https://one.example.com
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.authentication.jwtProviders[0].audiences must contain at least one audience
+- it: rejects unknown provider keys, as ate-api-server does
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: a
+      issuer: https://one.example.com
+      audiences: [api]
+      claimMappings: {}
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateApi.authentication.jwtProviders[0] has unknown keys claimMappings: the allowed keys are name, issuer, audiences, certificateAuthorityFile and discoveryTokenFile"
+- it: rejects unknown keys in ateApi.authentication
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.providers: []
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateApi.authentication has unknown keys providers: set issuer or jwtProviders"
+- it: rejects a provider file path that is not a string
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: a
+      issuer: https://one.example.com
+      audiences: [api]
+      certificateAuthorityFile: 5
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.authentication.jwtProviders[0].certificateAuthorityFile must be a string

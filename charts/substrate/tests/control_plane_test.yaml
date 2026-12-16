@@ -55,14 +55,14 @@ tests:
       value:
         runAsNonRoot: true
 - it: admits the egress gateway pods to the credential provider
-  template: k8s-credential-provider.yaml
+  template: networkpolicies.yaml
   documentSelector:
-    path: kind
-    value: NetworkPolicy
+    path: metadata.name
+    value: custom-k8s-credential-provider
   asserts:
   - equal:
       path: spec.podSelector.matchLabels.app
-      value: custom-k8s-credential-provider
+      value: k8s-credential-provider
   - contains:
       path: spec.ingress[0].from
       content:
@@ -163,7 +163,7 @@ tests:
       content:
         key: app
         operator: NotIn
-        values: [custom-k8s-credential-provider]
+        values: [k8s-credential-provider]
   - notContains:
       path: spec.ingress[0].ports
       content:
@@ -244,3 +244,15 @@ tests:
   asserts:
   - hasDocuments:
       count: 0
+- it: keeps the credential provider's app label under a prefixed release name
+  template: k8s-credential-provider.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.selector.matchLabels.app
+      value: k8s-credential-provider
+  - equal:
+      path: spec.template.metadata.labels.app
+      value: k8s-credential-provider

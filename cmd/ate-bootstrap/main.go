@@ -316,7 +316,10 @@ func ensureAuthConfig(ctx context.Context, typed kubernetes.Interface, cfg confi
 	}
 	issuer := cfg.serviceAccountIssuer
 	if issuer == "" {
-		issuer = discoverIssuer(ctx, typed)
+		var err error
+		if issuer, err = discoverIssuer(ctx, typed); err != nil {
+			return err
+		}
 	}
 	provider := apiconfig.JWTProviderConfig{Name: "kubernetes", Issuer: issuer, Audiences: []string{cfg.apiAudience}}
 	// An in-cluster issuer has no public discovery, so ate-api-server uses its
@@ -350,24 +353,32 @@ func ensureAuthConfig(ctx context.Context, typed kubernetes.Interface, cfg confi
 
 // discoverIssuer reads the issuer from the cluster's OpenID discovery
 // document, which the system:service-account-issuer-discovery ClusterRole lets
-// service accounts read. It falls back to the in-cluster issuer.
-func discoverIssuer(ctx context.Context, typed kubernetes.Interface) string {
+// service accounts read. A cluster that serves no such document (404) uses the
+// in-cluster issuer. Any other error is returned, so that the Job retries
+// instead of writing a wrong issuer into a ConfigMap it never replaces.
+func discoverIssuer(ctx context.Context, typed kubernetes.Interface) (string, error) {
 	client := typed.Discovery().RESTClient()
 	if client == nil {
-		return inClusterIssuer
+		return inClusterIssuer, nil
 	}
 	raw, err := client.Get().AbsPath("/.well-known/openid-configuration").DoRaw(ctx)
+	if apierrors.IsNotFound(err) {
+		slog.Info("the cluster serves no OpenID discovery document; using the in-cluster issuer")
+		return inClusterIssuer, nil
+	}
 	if err != nil {
-		slog.Warn("cannot read the OpenID discovery document; using the in-cluster issuer", "error", err)
-		return inClusterIssuer
+		return "", fmt.Errorf("while reading the OpenID discovery document: %w", err)
 	}
 	var doc struct {
 		Issuer string `json:"issuer"`
 	}
-	if err := json.Unmarshal(raw, &doc); err != nil || doc.Issuer == "" {
-		return inClusterIssuer
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return "", fmt.Errorf("while parsing the OpenID discovery document: %w", err)
 	}
-	return doc.Issuer
+	if doc.Issuer == "" {
+		return "", errors.New("the OpenID discovery document has no issuer")
+	}
+	return doc.Issuer, nil
 }
 
 // applySandboxConfigs applies each SandboxConfig file in the directory, in

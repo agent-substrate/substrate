@@ -175,3 +175,38 @@ tests:
   - contains:
       path: spec.template.spec.containers[0].args
       content: --default-egress-gateway-address=pep.security.svc:8443
+- it: gives actors no TCP egress when the egress gateway is disabled
+  template: ate-api-server.yaml
+  set:
+    atenetEgress.enabled: false
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --default-egress-gateway-address=
+- it: sends actors to another egress gateway when the release has none
+  template: ate-api-server.yaml
+  set:
+    atenetEgress.enabled: false
+    ateApi.defaultEgressGatewayAddress: pep.security.svc:8443
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --default-egress-gateway-address=pep.security.svc:8443
+- it: lets ateApi.extraArgs override the egress address, after the chart's flag
+  template: ate-api-server.yaml
+  set:
+    ateApi.extraArgs:
+    - --default-egress-gateway-address=override.example.svc:443
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.template.spec.containers[0].args[-1:]
+      value: --default-egress-gateway-address=override.example.svc:443

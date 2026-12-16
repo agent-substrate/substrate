@@ -27,7 +27,7 @@ to them runs a new Job, and an unchanged Job does not run again.
 {{- $doKeyPools := $b.createKeyPools }}
 {{- $doPodcertCAs := and $b.createKeyPools .Values.podcertificateController.enabled }}
 {{- /* ateApi.authentication renders the ConfigMap, so the Job leaves it alone. */}}
-{{- $doAuthConfig := and $b.createAuthConfig .Values.ateApi.enabled (not .Values.ateApi.authentication) }}
+{{- $doAuthConfig := and $b.createAuthConfig .Values.ateApi.enabled (not (include "substrate.authenticationProviders" .)) }}
 {{- if or $doSandboxConfigs $doKeyPools $doAuthConfig }}
 {{- if not (has $b.sandboxConfigMode (list "createIfMissing" "apply")) }}
 {{- fail (printf "bootstrap.sandboxConfigMode must be createIfMissing or apply, got %q" $b.sandboxConfigMode) }}
@@ -209,7 +209,7 @@ spec:
     {{- end }}
     {{- if .doAuthConfig }}
     - --create-auth-config
-    - --api-audience={{ include "substrate.fullname" (list "api" $ctx) }}.{{ $ctx.Release.Namespace }}.svc
+    - --api-audience={{ include "substrate.apiServiceHost" $ctx }}
     {{- with $b.serviceAccountIssuer }}
     - --service-account-issuer={{ . }}
     {{- end }}

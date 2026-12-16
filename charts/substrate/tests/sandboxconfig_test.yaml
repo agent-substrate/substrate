@@ -57,4 +57,11 @@ tests:
     sandboxConfigs.microvm.assetBucket: example-assets
   asserts:
   - failedTemplate:
-      errorMessage: sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket> when sandboxConfigs.microvm.enabled
+      errorMessage: sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>, with a valid bucket name, when sandboxConfigs.microvm.enabled
+- it: rejects an asset bucket name that would break the quoted YAML
+  set:
+    sandboxConfigs.microvm.enabled: true
+    sandboxConfigs.microvm.assetBucket: 'gs://assets"x'
+  asserts:
+  - failedTemplate:
+      errorMessage: sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>, with a valid bucket name, when sandboxConfigs.microvm.enabled

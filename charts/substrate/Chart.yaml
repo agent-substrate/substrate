@@ -14,7 +14,7 @@
 
 apiVersion: v2
 name: substrate
-description: Agent Substrate in one release, with its CRDs, the pod certificate controller, the API server, the controller, atelet and the gateways.
+description: Preview, for new installs only. Agent Substrate in one release, with its CRDs, the pod certificate controller, the API server, the controller, atelet and the gateways.
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

@@ -16,6 +16,8 @@ package main
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,7 +30,9 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
 
 	"go.ate.dev/substrate/internal/apiconfig"
 	"go.ate.dev/substrate/internal/localca"
@@ -160,6 +164,45 @@ func TestCreatesTheAuthConfigOnlyWhenMissing(t *testing.T) {
 	cm, _ = typed.CoreV1().ConfigMaps("ate-system").Get(ctx, configMapAPIAuthn, metav1.GetOptions{})
 	if cm.Data["authentication.yaml"] != "operator" {
 		t.Errorf("authentication.yaml = %q, want the operator's config kept", cm.Data["authentication.yaml"])
+	}
+}
+
+func TestDiscoversTheIssuerAndRetriesOnTransientErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		status     int
+		body       string
+		wantIssuer string
+		wantErr    bool
+	}{
+		{name: "published issuer", status: http.StatusOK, body: `{"issuer":"https://oidc.example.com/id/1"}`, wantIssuer: "https://oidc.example.com/id/1"},
+		{name: "no discovery document", status: http.StatusNotFound, wantIssuer: inClusterIssuer},
+		{name: "RBAC not propagated yet", status: http.StatusForbidden, wantErr: true},
+		{name: "server error", status: http.StatusServiceUnavailable, wantErr: true},
+		{name: "a proxy page instead of the document", status: http.StatusOK, body: `<html>sign in</html>`, wantErr: true},
+		{name: "a document without an issuer", status: http.StatusOK, body: `{}`, wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/.well-known/openid-configuration" {
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			typed, err := kubernetes.NewForConfig(&rest.Config{Host: srv.URL})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			issuer, err := discoverIssuer(context.Background(), typed)
+			if (err != nil) != tc.wantErr || issuer != tc.wantIssuer {
+				t.Errorf("discoverIssuer() = %q, %v; want %q, error %t", issuer, err, tc.wantIssuer, tc.wantErr)
+			}
+		})
 	}
 }
 

@@ -30,9 +30,9 @@ kind: ConfigMap
 metadata:
   name: {{ include "substrate.fullname" (list "atenet-egress-agentgateway-substrate-config" .) }}
   namespace: {{ .Release.Namespace }}
-# files/atenet-egress-agw-config.yaml holds the data, rendered with tpl.
+# files/atenet-egress-agw-config.yaml.tpl holds the data, rendered with tpl.
 data:
-{{ tpl (.Files.Get "files/atenet-egress-agw-config.yaml") . | trimSuffix "\n" | indent 2 }}
+{{ tpl (.Files.Get "files/atenet-egress-agw-config.yaml.tpl") . | trimSuffix "\n" | indent 2 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -61,10 +61,6 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       automountServiceAccountToken: false
-      securityContext:
-        sysctls:
-        - name: net.ipv4.ip_unprivileged_port_start
-          value: "0"
       terminationGracePeriodSeconds: 60
       {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       containers:
@@ -156,12 +152,6 @@ spec:
               signerName: servicedns.podcert.ate.dev/identity
               keyType: ECDSAP256
               credentialBundlePath: credential-bundle.pem
-          - clusterTrustBundle:
-              signerName: servicedns.podcert.ate.dev/identity
-              labelSelector:
-                matchLabels:
-                  podcert.ate.dev/canarying: live
-              path: trust-bundle.pem
       - name: servicedns-ca
         projected:
           sources:

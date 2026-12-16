@@ -32,7 +32,7 @@ config.yaml: |
     # (HTTP, TLS, or opaque TCP) is terminated. Fails closed when the
     # control plane is unreachable.
     substrateEgressActorResolution:
-      host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
+      host: {{ include "substrate.apiServiceHost" . }}:443
       policies:
         backendTLS:
           cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
@@ -80,13 +80,31 @@ config.yaml: |
               alpn: [http/1.1]
         policies:
           substrateEgress: &egressPolicy
-            host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
+            host: {{ include "substrate.apiServiceHost" . }}:443
             policies:
               backendTLS:
                 cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
                 key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
                 root: /run/servicedns-ca/trust-bundle.pem
-{{- include "substrate.credentialProviders" . | nindent 12 }}
+{{- /* No providers renders no credentialProviders, so every injection fails closed. */}}
+{{- with include "substrate.credentialProviderList" . | fromJsonArray }}
+            credentialProviders:
+{{- range . }}
+            - uriAuthority: {{ .name | quote }}
+              {{- if hasKey . "cacheTtl" }}
+              cacheTtl: {{ .cacheTtl | quote }}
+              {{- end }}
+              target:
+                host: {{ .address | quote }}
+                policies:
+                  backendTLS:
+                    # The name on the provider's serving certificate: the address host.
+                    hostname: {{ regexReplaceAll ":[^:]*$" .address "" | quote }}
+                    cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                    key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                    root: /run/servicedns-ca/trust-bundle.pem
+{{- end }}
+{{- end }}
       - backends:
         - dynamic: {}
           policies:

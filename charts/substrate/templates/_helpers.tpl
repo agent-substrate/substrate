@@ -139,16 +139,19 @@ Use the "<none>" sentinel with a ko:// registry to emit refs without a tag, so
      so one global.imageRegistry value redirects every image. A path in
      registry would render a doubled prefix that fails only at pod start, so
      it fails the render here instead and names the split. A ko:// registry is
-     an importpath prefix for `ko resolve`, so the guard lets it through. */}}
-{{- if and (contains "/" $ctx.Values.image.registry) (not (contains "://" $ctx.Values.image.registry)) -}}
+     an importpath prefix for `ko resolve`, so the guard lets it through.
+     A trailing slash is dropped, and so is an empty repository. */}}
+{{- $own := $ctx.Values.image.registry | trimSuffix "/" -}}
+{{- if and (contains "/" $own) (not (hasPrefix "ko://" $own)) -}}
 {{- fail (printf "image.registry (%q) carries a path. It is now the registry host only: keep the path in image.repository, e.g. registry: ghcr.io, repository: agent-substrate/substrate." $ctx.Values.image.registry) -}}
 {{- end -}}
-{{- $registry := printf "%s/%s" (default $ctx.Values.image.registry (($ctx.Values.global).imageRegistry)) $ctx.Values.image.repository -}}
+{{- $registry := (($ctx.Values.global).imageRegistry) | default $own | trimSuffix "/" -}}
+{{- $ref := list $registry ($ctx.Values.image.repository | trimAll "/") $name | compact | join "/" -}}
 {{- $tag := $ctx.Values.image.tag | default $ctx.Chart.AppVersion -}}
 {{- if ne $tag "<none>" -}}
-{{- printf "%s/%s:%s" $registry $name $tag -}}
+{{- printf "%s:%s" $ref $tag -}}
 {{- else -}}
-{{- printf "%s/%s" $registry $name -}}
+{{- $ref -}}
 {{- end -}}
 {{- end -}}
 
@@ -166,7 +169,7 @@ Usage: {{ include "substrate.thirdPartyImage" (list .Values.objectStorePlugin.im
 {{- define "substrate.thirdPartyImage" -}}
 {{- $ref := index . 0 -}}
 {{- $ctx := index . 1 -}}
-{{- $mirror := (($ctx.Values.global).imageRegistry) -}}
+{{- $mirror := (($ctx.Values.global).imageRegistry) | trimSuffix "/" -}}
 {{- if not $mirror -}}
 {{- $ref -}}
 {{- else -}}
@@ -287,32 +290,6 @@ atenetEgress.extraCredentialProviders, validated.
 {{- end -}}
 
 {{/*
-The agentgateway egress gateway's credentialProviders. Renders nothing when
-there are none, so every injection fails closed.
-*/}}
-{{- define "substrate.credentialProviders" -}}
-{{- $providers := include "substrate.credentialProviderList" . | fromJsonArray -}}
-{{- if $providers -}}
-credentialProviders:
-{{- range $providers }}
-- uriAuthority: {{ .name | quote }}
-  {{- if hasKey . "cacheTtl" }}
-  cacheTtl: {{ .cacheTtl | quote }}
-  {{- end }}
-  target:
-    host: {{ .address | quote }}
-    policies:
-      backendTLS:
-        # The name on the provider's serving certificate: the address host.
-        hostname: {{ regexReplaceAll ":[^:]*$" .address "" | quote }}
-        cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-        key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
-        root: /run/servicedns-ca/trust-bundle.pem
-{{- end }}
-{{- end }}
-{{- end -}}
-
-{{/*
 The labels and annotations of a component's ServiceAccount: the chart's own
 labels plus <component>.serviceAccount.labels, and
 <component>.serviceAccount.annotations. A label cannot replace a label of the
@@ -386,3 +363,80 @@ Usage:
 {{- end -}}
 {{- toJson $ids -}}
 {{- end -}}
+
+{{/*
+substrate.apiServiceHost is the in-cluster DNS name of the ate-api-server
+Service, <api Service>.<release namespace>.svc. Pass the root context.
+*/}}
+{{- define "substrate.apiServiceHost" -}}
+{{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc
+{{- end }}
+
+{{/*
+substrate.authenticationProviders is the JWT providers of the API server's
+authentication config, from ateApi.authentication, as JSON. It renders nothing
+when neither issuer nor jwtProviders is set. issuer is a shortcut for one
+provider, the one the bootstrap Job creates. The checks are the ones
+ate-api-server makes at startup, so a mistake fails the render instead.
+*/}}
+{{- define "substrate.authenticationProviders" -}}
+{{- $auth := .Values.ateApi.authentication | default dict -}}
+{{- $issuer := $auth.issuer | default "" -}}
+{{- $providers := $auth.jwtProviders | default list -}}
+{{- $unknown := omit $auth "issuer" "jwtProviders" -}}
+{{- if $unknown -}}
+{{- fail (printf "ateApi.authentication has unknown keys %s: set issuer or jwtProviders" (keys $unknown | sortAlpha | join ", ")) -}}
+{{- end -}}
+{{- if and $issuer $providers -}}
+{{- fail "ateApi.authentication.issuer and ateApi.authentication.jwtProviders are mutually exclusive: set one or the other" -}}
+{{- end -}}
+{{- if $issuer -}}
+{{- $p := dict "name" "kubernetes" "issuer" $issuer "audiences" (list (include "substrate.apiServiceHost" .)) -}}
+{{- /* The in-cluster discovery endpoint needs the cluster CA and a ServiceAccount token. */ -}}
+{{- if has $issuer (list "https://kubernetes.default.svc" "https://kubernetes.default.svc.cluster.local") -}}
+{{- $_ := set $p "certificateAuthorityFile" "/var/run/secrets/kubernetes.io/serviceaccount/ca.crt" -}}
+{{- $_ := set $p "discoveryTokenFile" "/var/run/secrets/kubernetes.io/serviceaccount/token" -}}
+{{- end -}}
+{{- $providers = list $p -}}
+{{- end -}}
+{{- $names := dict -}}
+{{- $issuers := dict -}}
+{{- range $i, $p := $providers -}}
+{{- $field := ternary "ateApi.authentication.issuer" (printf "ateApi.authentication.jwtProviders[%d]" $i) (not (empty $issuer)) -}}
+{{- if not (kindIs "map" $p) -}}
+{{- fail (printf "%s must be a map" $field) -}}
+{{- end -}}
+{{- $extra := omit $p "name" "issuer" "audiences" "certificateAuthorityFile" "discoveryTokenFile" -}}
+{{- if $extra -}}
+{{- fail (printf "%s has unknown keys %s: the allowed keys are name, issuer, audiences, certificateAuthorityFile and discoveryTokenFile" $field (keys $extra | sortAlpha | join ", ")) -}}
+{{- end -}}
+{{- if or (not (kindIs "string" $p.name)) (not $p.name) -}}
+{{- fail (printf "%s.name is required" $field) -}}
+{{- end -}}
+{{- if hasKey $names $p.name -}}
+{{- fail (printf "ateApi.authentication.jwtProviders has a duplicate name %q" $p.name) -}}
+{{- end -}}
+{{- $_ := set $names $p.name true -}}
+{{- if or (not (kindIs "string" $p.issuer)) (not (regexMatch "^https://([^/?#\\s@:]+|\\[[0-9a-fA-F:]+\\])(:[0-9]+)?(/[^?#\\s]*)?$" $p.issuer)) -}}
+{{- fail (printf "%s must be an HTTPS URL without query or fragment" (ternary $field (printf "%s.issuer" $field) (not (empty $issuer)))) -}}
+{{- end -}}
+{{- if hasKey $issuers $p.issuer -}}
+{{- fail (printf "ateApi.authentication.jwtProviders has a duplicate issuer %q" $p.issuer) -}}
+{{- end -}}
+{{- $_ := set $issuers $p.issuer true -}}
+{{- if or (not (kindIs "slice" $p.audiences)) (not $p.audiences) -}}
+{{- fail (printf "%s.audiences must contain at least one audience" $field) -}}
+{{- end -}}
+{{- range $p.audiences -}}
+{{- if or (not (kindIs "string" .)) (not .) -}}
+{{- fail (printf "%s.audiences must not contain an empty audience" $field) -}}
+{{- end -}}
+{{- end -}}
+{{- range $key := list "certificateAuthorityFile" "discoveryTokenFile" -}}
+{{- if and (hasKey $p $key) (not (kindIs "string" (get $p $key))) -}}
+{{- fail (printf "%s.%s must be a string" $field $key) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+{{- with $providers }}{{ toJson . }}{{ end -}}
+{{- end }}

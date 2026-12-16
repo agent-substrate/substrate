@@ -29,6 +29,9 @@ devPostgres:
     limits:
       cpu: "2"
       memory: 2Gi
+  # Set it at install: the volume stays on the node or zone where PostgreSQL
+  # first ran, so a later change can leave the pod Pending.
+  nodeSelector: {}
 
 devRustfs:
   enabled: true
@@ -37,6 +40,10 @@ devRustfs:
   bucket: ate-snapshots
   storage: 1Gi
   storageClassName: ""
+  resources: {}
+  # Set it at install: the volume stays on the node or zone where RustFS first
+  # ran, so a later change can leave the pod Pending.
+  nodeSelector: {}
 
 # Values of the substrate chart.
 core:
@@ -49,8 +56,6 @@ core:
     clientCertificates:
       enabled: true
   objectStorePlugin:
-    # These names follow the release name substrate. Under another release
-    # name <name>, use <name>-rustfs-credentials and http://<name>-rustfs:9000.
     credentialsSecret: rustfs-credentials
     extraEnv:
     - name: ATE_STORAGE_BACKEND

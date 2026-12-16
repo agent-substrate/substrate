@@ -30,7 +30,7 @@ config.yaml: |
     networkAuthorization:
       rules:
       - allow: >-
-          source.spiffeId in {{ .Values.atenetRouter.ingressAllowedSPIFFEIDs | toJson }}
+          source.spiffeId in {{ .Values.atenetRouter.ingressAllowedSPIFFEIDs | default list | toJson }}
 {{- if $traces }}
     tracing:
       host: $AGENTGATEWAY_OTLP_TRACES_ADDRESS
@@ -82,7 +82,7 @@ config.yaml: |
         pathPrefix: /
     policies: &substrate-ingress
       substrateIngress:
-        host: {{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443
+        host: {{ include "substrate.apiServiceHost" . }}:443
         requestParking:
           budget: {{ .Values.atenetRouter.requestParking.budget | quote }}
         # AgentGateway only uses atunnel's CONNECT listener.

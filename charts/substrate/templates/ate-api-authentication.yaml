@@ -18,13 +18,13 @@ limitations under the License.
 The authentication config of the API server, from ateApi.authentication. When
 it is empty, ate-setup create or the bootstrap Job creates the ConfigMap.
 */}}
-{{- if and .Values.ateApi.enabled .Values.ateApi.authentication }}
+{{- with and .Values.ateApi.enabled (include "substrate.authenticationProviders" .) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
   name: ate-api-authentication
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ $.Release.Namespace }}
 data:
   authentication.yaml: |
-    {{- toYaml .Values.ateApi.authentication | nindent 4 }}
+    {{- toYaml (dict "jwtProviders" (fromJsonArray .)) | nindent 4 }}
 {{- end }}

@@ -28,11 +28,9 @@ tests:
   - matchRegex:
       path: stringData.readWriteConnectionString
       pattern: ^postgresql://substrate_readwrite_user@postgres\.ate-system\.svc:5432/atepg\?sslmode=verify-full&.*sslcert=/run/postgres\.podcert\.ate\.dev/substrate_readwrite_user\.pem
-- it: prefixes the objects under another release name
+- it: prefixes PostgreSQL but not RustFS under another release name
   release:
     name: team
-  set:
-    core.objectStorePlugin.credentialsSecret: team-rustfs-credentials
   asserts:
   - equal:
       path: spec.serviceName
@@ -43,7 +41,7 @@ tests:
       value: StatefulSet
   - equal:
       path: spec.template.spec.containers[0].env[1].value
-      value: http://team-rustfs.ate-system.svc:9000
+      value: http://rustfs.ate-system.svc:9000
     template: dev-rustfs.yaml
     documentSelector:
       path: kind
@@ -80,3 +78,118 @@ tests:
   asserts:
   - hasDocuments:
       count: 0
+- it: admits only ate-api-server to PostgreSQL
+  template: dev-postgres.yaml
+  documentSelector:
+    path: kind
+    value: NetworkPolicy
+  asserts:
+  - equal:
+      path: metadata.name
+      value: postgres
+  - equal:
+      path: spec.ingress[0].from[0].podSelector.matchLabels.app
+      value: ate-api-server
+- it: leaves out the PostgreSQL NetworkPolicy with the chart's
+  template: dev-postgres.yaml
+  set:
+    core.networkPolicies.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 5
+  - notEqual:
+      path: kind
+      value: NetworkPolicy
+- it: puts both connection strings in one Secret when the refs share it
+  template: dev-postgres.yaml
+  set:
+    core.postgres.ownerConnectionStringSecretRef.name: substrate-postgres-readwrite
+  asserts:
+  - hasDocuments:
+      count: 5
+  - exists:
+      path: stringData.readWriteConnectionString
+    documentSelector:
+      path: metadata.name
+      value: substrate-postgres-readwrite
+  - matchRegex:
+      path: stringData.ownerConnectionString
+      pattern: ^postgresql://substrate_owner_user@
+    documentSelector:
+      path: metadata.name
+      value: substrate-postgres-readwrite
+- it: rejects one Secret and key for both connection strings
+  template: dev-postgres.yaml
+  set:
+    core.postgres.ownerConnectionStringSecretRef.name: substrate-postgres-readwrite
+    core.postgres.ownerConnectionStringSecretRef.key: readWriteConnectionString
+  asserts:
+  - failedTemplate:
+      errorMessage: core.postgres.readWriteConnectionStringSecretRef and ownerConnectionStringSecretRef name the same Secret, so they need different keys
+- it: places PostgreSQL by devPostgres.nodeSelector
+  template: dev-postgres.yaml
+  set:
+    devPostgres.nodeSelector:
+      pool: dev
+  documentSelector:
+    path: kind
+    value: StatefulSet
+  asserts:
+  - equal:
+      path: spec.template.spec.nodeSelector
+      value:
+        pool: dev
+- it: names the bucket Job after a hash of its pod template
+  template: dev-rustfs.yaml
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - matchRegex:
+      path: metadata.name
+      pattern: ^rustfs-bucket-init-[0-9a-f]{8}$
+  - equal:
+      path: metadata.labels.app
+      value: rustfs-bucket-init
+  - equal:
+      path: spec.template.metadata.labels.app
+      value: rustfs-bucket-init
+- it: renames the bucket Job when the bucket changes
+  template: dev-rustfs.yaml
+  set:
+    devRustfs.bucket: other-snapshots
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - notEqual:
+      path: metadata.name
+      value: rustfs-bucket-init-cc07408d
+  - matchRegex:
+      path: spec.template.spec.containers[0].command[2]
+      pattern: --bucket other-snapshots
+- it: replaces RustFS without a second pod on its volume
+  template: dev-rustfs.yaml
+  set:
+    devRustfs.nodeSelector:
+      pool: dev
+    devRustfs.resources:
+      requests:
+        cpu: 100m
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.strategy.type
+      value: Recreate
+  - equal:
+      path: spec.template.spec.containers[0].readinessProbe.tcpSocket.port
+      value: api
+  - equal:
+      path: spec.template.spec.containers[0].resources.requests.cpu
+      value: 100m
+  - equal:
+      path: spec.template.spec.nodeSelector
+      value:
+        pool: dev

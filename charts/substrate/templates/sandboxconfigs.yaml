@@ -26,8 +26,9 @@ applies these after the SandboxConfig CRD exists.
 {{- end }}
 {{- if .Values.sandboxConfigs.microvm.enabled }}
 {{- $bucket := .Values.sandboxConfigs.microvm.assetBucket }}
-{{- if not (regexMatch "^(s3|gs)://[^/]+$" $bucket) }}
-{{- fail "sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket> when sandboxConfigs.microvm.enabled" }}
+{{- /* The name goes into quoted YAML below, so allow only what S3 and GCS bucket names share. */}}
+{{- if not (regexMatch "^(s3|gs)://[a-z0-9][a-z0-9._-]*[a-z0-9]$" $bucket) }}
+{{- fail "sandboxConfigs.microvm.assetBucket must be s3://<bucket> or gs://<bucket>, with a valid bucket name, when sandboxConfigs.microvm.enabled" }}
 {{- end }}
 {{- $url := splitList "://" $bucket }}
 {{- /* files/sandboxconfig-microvm.yaml.tmpl is manifests/ate-install/sandboxconfig-microvm.yaml.tmpl, copied by hack/update/chart-files.sh. */}}

@@ -49,7 +49,7 @@ The pods mount key pool Secrets, and ate-api-server mounts the `ate-api-authenti
 By default, the chart does not create Secrets. Choose one of these:
 
 - Set `bootstrap.createKeyPools=true` and `bootstrap.createAuthConfig=true`. The bootstrap Job creates the objects that do not exist. See "Bootstrap Job".
-- Set `ateApi.authentication` to the authentication config, as in `values.yaml`. The chart renders it into the `ate-api-authentication` ConfigMap, restarts ate-api-server when it changes, and the Job leaves the ConfigMap alone. The key pools still come from the Job or from `ate-setup`.
+- Set `ateApi.authentication.issuer` to the issuer of the cluster's ServiceAccount tokens, or `ateApi.authentication.jwtProviders` to the full provider list, as in `values.yaml`. The chart checks the providers as ate-api-server does, renders them into the `ate-api-authentication` ConfigMap, restarts ate-api-server when it changes, and the Job leaves the ConfigMap alone. The key pools still come from the Job or from `ate-setup`.
 - Create them before or after the install with `ate-setup`:
 
 ```bash
@@ -105,13 +105,13 @@ Each component has an `enabled` value: `podcertificateController.enabled`, `ateA
 
 `sandboxConfigs.validation.enabled=false` leaves out the `sandboxconfig-assets` ValidatingAdmissionPolicy and its binding, for clusters that manage their own admission policies.
 
-Set `atenetRouter.enabled` or `atenetEgress.enabled` to `false` to leave out the router or the egress gateway, for example to run your own. ate-api-server and ate-controller still expect the gateway's name and identity, and ate-api-server still sends the egress gateway's address to each actor. With the egress gateway disabled, the TCP egress of actors fails until something serves that address. Also set `credentialProvider.enabled=false`, because only the egress gateway uses the credential provider.
+Set `atenetRouter.enabled` or `atenetEgress.enabled` to `false` to leave out the router or the egress gateway, for example to run your own. ate-api-server and ate-controller still expect the gateway's name and identity. With the egress gateway disabled, ate-api-server sends no egress address, so actors have no TCP egress, as with `ate-setup --no-atenet-egress`. Also set `credentialProvider.enabled=false`, because only the egress gateway uses the credential provider.
 
 With a gateway turned off, configure ate-api-server:
 
 - `ateApi.defaultEgressGatewayAddress` sends actors to your own egress gateway. The NetworkPolicy of each WorkerPool lets the worker pods reach only the `app: atenet-egress` pods of the release namespace, on ports 443 and 8443, and DNS on port 53. Add a NetworkPolicy that lets the worker pods reach your gateway.
 - `ateApi.extraArgs` sets everything else. The arguments come after the chart's arguments.
-- `--default-egress-gateway-address=` (empty) in `ateApi.extraArgs` turns off the TCP egress of actors.
+- `--default-egress-gateway-address=` (empty) in `ateApi.extraArgs` turns off the TCP egress of actors while the egress gateway runs.
 - `ateApi.ingressRouterSPIFFEIDs` and `ateApi.egressGatewaySPIFFEIDs` give the gateway role to the identity of your gateway. `[]` gives it to no client, which is the default for a disabled gateway.
 
 ## Router timeouts
@@ -155,6 +155,30 @@ The chart does not deploy or initialize PostgreSQL. Prepare the database, schema
 With a database that verifies the PostgreSQL client certificates that podcertificate-controller issues, install the chart with `--set postgres.clientCertificates.enabled=true`. For external databases using password or provider-managed authentication, leave this setting disabled. Service-DNS and pod-identity certificates remain enabled for Substrate's internal connections.
 
 For an operator-managed database, the operator must provision the identities, schema, and grants, and create both connection Secrets in the release namespace.
+
+With `networkPolicies.enabled` (the default), the chart denies ingress to every pod of the release namespace that its policies do not admit. A database in the release namespace, such as the one from `manifests/ate-install/postgres`, then needs its own policy that admits ate-api-server. A database in another namespace or outside the cluster needs no policy. For example, for a database with the label `app: postgres` on port 5432:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: postgres
+  namespace: ate-system
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: ate-api-server
+    ports:
+    - protocol: TCP
+      port: 5432
+```
 
 To verify the server certificate of an external database, create the `postgres-server-ca` Secret in the release namespace with the CA in the `server-ca.pem` key. The API server mounts it at `/run/postgres-server-ca`. Add `sslmode=verify-ca&sslrootcert=/run/postgres-server-ca/server-ca.pem` to both connection strings. For Cloud SQL, get the CA with `gcloud sql ssl server-ca-certs list --instance=<name> --format="value(cert)"`.
 
@@ -243,11 +267,12 @@ The important keys:
 | `<component>.nodeSelector` | see `values.yaml` | Node labels for the pods of each component. podcertificate-controller defaults to `kubernetes.io/os: linux` |
 | `ateApi.snapshotLocation` | none, required | Cluster-wide snapshot URI, `gs://<bucket>/<prefix>` for both backends. Optional with the `PerTemplateSnapshotLocation` preview gate |
 | `ateApi.actorJWTIssuer` | `https://<idp-service>.<namespace>.svc` | Issuer placed in actor JWTs and served by ate-idp-server |
-| `ateApi.authentication` | `{}` | Authentication config of the API server. When set, the chart renders the `ate-api-authentication` ConfigMap. See "Keys and the authentication config" |
+| `ateApi.authentication.issuer` | `""` | Issuer of the cluster's ServiceAccount tokens. The chart trusts it for the audience `<api Service>.<namespace>.svc`, as the bootstrap Job does. Not with `jwtProviders` |
+| `ateApi.authentication.jwtProviders` | `[]` | JWT providers of the API server, in its format. When `issuer` or `jwtProviders` is set, the chart renders the `ate-api-authentication` ConfigMap. See "Keys and the authentication config" |
 | `ateApi.envVarsConfigMap` | `ate-api-server-envvars` | Name of the ConfigMap of ate-api-server environment overrides, which the chart creates |
 | `ateApi.logLevel` | `info` | API server log level; one of `debug`, `info`, `warn`, or `error` |
 | `ateApi.authorization.bootstrapOwners` | `[]` | Global owners; empty defaults to the release's shared `ate-client` ServiceAccount |
-| `ateApi.defaultEgressGatewayAddress` | the egress gateway of the release | Address (`host:port`) of the egress gateway that each actor's `atunnel` dials. See "Optional components" |
+| `ateApi.defaultEgressGatewayAddress` | the egress gateway of the release, or empty when it is disabled | Address (`host:port`) of the egress gateway that each actor's `atunnel` dials. See "Optional components" |
 | `ateApi.ingressRouterSPIFFEIDs`, `ateApi.egressGatewaySPIFFEIDs` | unset | mTLS SPIFFE IDs that hold the `ingress_router` and `egress_gateway` roles of the API server. Unset gives each role to the router or the egress gateway of the release, or to no client when that gateway is disabled. `[]` gives the role to no client. A list gives the role to those IDs only. Include the ID of the gateway of the release if it runs |
 | `ateApi.extraArgs` | `[]` | Additional command-line arguments appended to the ateapi defaults. For a flag that takes one value, the last value wins |
 | `postgres.readWriteConnectionStringSecretRef` | `substrate-postgres-readwrite` | Read the read/write connection from a pre-created Secret |
