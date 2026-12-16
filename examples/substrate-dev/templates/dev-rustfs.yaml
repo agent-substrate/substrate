@@ -126,8 +126,10 @@ spec:
 apiVersion: batch/v1
 kind: Job
 metadata:
-  # The bucket in the name runs a new Job for a new bucket.
-  name: {{ printf "%s-%s" ($bucketInit | trunc 54 | trimSuffix "-") ($bucket | sha256sum | trunc 8) }}
+  # ate-setup's microVM asset staging waits for this name, as in
+  # manifests/ate-install/kind/rustfs.yaml. A Job cannot change, so
+  # changing devRustfs.bucket needs an uninstall or a deleted Job first.
+  name: {{ $bucketInit }}
   namespace: {{ .Release.Namespace }}
 spec:
   backoffLimit: 10
