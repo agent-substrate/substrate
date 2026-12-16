@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"go.ate.dev/substrate/internal/ocispec"
@@ -428,7 +429,9 @@ func captureEviction(t *testing.T) <-chan []snapshotcache.File {
 	evicted := make(chan []snapshotcache.File, 1)
 	orig := evictCheckpointCache
 	t.Cleanup(func() { evictCheckpointCache = orig })
-	evictCheckpointCache = func(targets []snapshotcache.File) { evicted <- targets }
+	evictCheckpointCache = func(_ context.Context, dir *snapshotcache.Dir) {
+		evicted <- append([]snapshotcache.File(nil), dir.Files()...)
+	}
 	return evicted
 }
 
@@ -528,6 +531,130 @@ func TestDropSharedRestoreFilesAfterEviction(t *testing.T) {
 	}
 }
 
+// TestDropSharedRestoreFilesDoesNotUnlinkNextActivation covers reverting and
+// resuming the same actor from a cached golden snapshot while the previous
+// activation's background cache cleanup is still running.
+func TestDropSharedRestoreFilesDoesNotUnlinkNextActivation(t *testing.T) {
+	linkShared := func(t *testing.T, cacheDir, restoreDir string) {
+		t.Helper()
+		mustMkdir(t, filepath.Join(restoreDir, "fs"))
+		for _, rel := range []string{"checkpoint.img", "pages.img", "fs/pages.img"} {
+			if err := os.Link(filepath.Join(cacheDir, rel), filepath.Join(restoreDir, rel)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	setupShared := func(t *testing.T) (cacheDir, restoreDir string) {
+		t.Helper()
+		root := t.TempDir()
+		cacheDir = filepath.Join(root, "cache")
+		mustMkdir(t, filepath.Join(cacheDir, "fs"))
+		for _, rel := range []string{"checkpoint.img", "pages.img", "fs/pages.img"} {
+			mustWrite(t, filepath.Join(cacheDir, rel), "shared golden snapshot")
+		}
+		restoreDir = filepath.Join(root, "restore-state")
+		linkShared(t, cacheDir, restoreDir)
+		return cacheDir, restoreDir
+	}
+
+	t.Run("unhost during restore wait skips eviction and drops original links", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cacheDir, restoreDir := setupShared(t)
+			evicted := captureEviction(t)
+			actorCtx, unhost := context.WithCancel(t.Context())
+			inWait := make(chan struct{})
+
+			dropActorCheckpointCacheAsync(actorCtx, testActorUID, restoreDir, false, func(ctx context.Context) error {
+				close(inWait)
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			<-inWait
+			unhost()
+			synctest.Wait()
+
+			select {
+			case <-evicted:
+				t.Fatal("evicted after actor was unhosted")
+			default:
+			}
+			for _, rel := range []string{"checkpoint.img", "pages.img", "fs/pages.img"} {
+				if _, err := os.Stat(filepath.Join(restoreDir, rel)); !os.IsNotExist(err) {
+					t.Fatalf("original %s still linked after unhost: err=%v", rel, err)
+				}
+				if _, err := os.Stat(filepath.Join(cacheDir, rel)); err != nil {
+					t.Fatalf("cache %s missing after drop: %v", rel, err)
+				}
+			}
+		})
+	})
+
+	t.Run("unhost during eviction stops eviction and drops original links", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cacheDir, restoreDir := setupShared(t)
+			orig := evictCheckpointCache
+			t.Cleanup(func() { evictCheckpointCache = orig })
+			inEvict := make(chan struct{})
+			evictCheckpointCache = func(ctx context.Context, _ *snapshotcache.Dir) {
+				close(inEvict)
+				<-ctx.Done()
+			}
+
+			actorCtx, unhost := context.WithCancel(t.Context())
+			dropActorCheckpointCacheAsync(actorCtx, testActorUID, restoreDir, false, func(context.Context) error {
+				return nil
+			})
+			<-inEvict
+			unhost()
+			synctest.Wait()
+
+			for _, rel := range []string{"checkpoint.img", "pages.img", "fs/pages.img"} {
+				if _, err := os.Stat(filepath.Join(restoreDir, rel)); !os.IsNotExist(err) {
+					t.Fatalf("original %s still linked after unhost during eviction: err=%v", rel, err)
+				}
+				if _, err := os.Stat(filepath.Join(cacheDir, rel)); err != nil {
+					t.Fatalf("cache %s missing after drop: %v", rel, err)
+				}
+			}
+		})
+	})
+
+	t.Run("recreated restore dir with same hard-linked inodes survives drop", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			cacheDir, restoreDir := setupShared(t)
+			orig := evictCheckpointCache
+			t.Cleanup(func() { evictCheckpointCache = orig })
+			inEvict := make(chan struct{})
+			releaseEvict := make(chan struct{})
+			evictCheckpointCache = func(_ context.Context, _ *snapshotcache.Dir) {
+				close(inEvict)
+				<-releaseEvict
+			}
+
+			dropActorCheckpointCacheAsync(t.Context(), testActorUID, restoreDir, false, func(context.Context) error {
+				return nil
+			})
+			<-inEvict
+
+			// Simulate revert + next resume recreating restore-state with hard links
+			// to the same cached snapshot files before the old goroutine drops.
+			if err := os.RemoveAll(restoreDir); err != nil {
+				t.Fatal(err)
+			}
+			linkShared(t, cacheDir, restoreDir)
+
+			close(releaseEvict)
+			synctest.Wait()
+
+			for _, rel := range []string{"checkpoint.img", "pages.img", "fs/pages.img"} {
+				if _, err := os.Stat(filepath.Join(restoreDir, rel)); err != nil {
+					t.Fatalf("next activation's %s unlinked by stale cache drop: %v", rel, err)
+				}
+			}
+		})
+	})
+}
+
 func TestEvictPreservedRestoreDir(t *testing.T) {
 	t.Run("evicts once the restore wait completes", func(t *testing.T) {
 		restoreDir := newRestoreDir(t)
@@ -553,8 +680,7 @@ func TestEvictPreservedRestoreDir(t *testing.T) {
 		case targets := <-evicted:
 			var names []string
 			for _, f := range targets {
-				rel, _ := filepath.Rel(restoreDir, f.Path)
-				names = append(names, rel)
+				names = append(names, f.Path)
 			}
 			slices.Sort(names)
 			if want := []string{"checkpoint.img", "fs/pages.img", "pages.img"}; !slices.Equal(names, want) {

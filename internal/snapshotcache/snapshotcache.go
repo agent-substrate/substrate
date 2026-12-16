@@ -19,6 +19,7 @@
 package snapshotcache
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"log/slog"
@@ -33,10 +34,19 @@ import (
 
 // File identifies a snapshot data file pinned by its FileInfo at discovery time
 // so delayed post-writeback passes cannot evict or unlink a newer file written
-// at the same path.
+// at the same path. Path is relative to the Dir.
 type File struct {
 	Path string
 	Info fs.FileInfo
+}
+
+// Dir pins a restore directory by open directory descriptor alongside its
+// matched snapshot files. Operations on Dir stay on that directory instance
+// even if its path is removed or renamed and recreated with hard links to the
+// same cached snapshot files.
+type Dir struct {
+	root  *os.Root
+	files []File
 }
 
 var (
@@ -68,14 +78,26 @@ var writebackPollDelays = []time.Duration{
 	3000 * time.Millisecond,
 }
 
-// FindFiles walks dir and returns regular files whose base name satisfies
-// match, pinned by their FileInfo at discovery time.
-func FindFiles(dir string, match func(name string) bool) []File {
+// OpenDir opens dir as an os.Root and walks it for regular files whose base
+// name satisfies match, pinned by their FileInfo at discovery time. It returns
+// nil if dir cannot be opened or contains no matching files. Callers must call
+// Close on a non-nil Dir.
+func OpenDir(dir string, match func(name string) bool) *Dir {
 	if dir == "" {
 		return nil
 	}
-	var targets []File
-	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil
+	}
+	keep := false
+	defer func() {
+		if !keep {
+			_ = root.Close()
+		}
+	}()
+	var files []File
+	_ = fs.WalkDir(root.FS(), ".", func(rel string, d fs.DirEntry, err error) error {
 		if err != nil || !d.Type().IsRegular() || !match(d.Name()) {
 			return nil
 		}
@@ -83,44 +105,56 @@ func FindFiles(dir string, match func(name string) bool) []File {
 		if err != nil {
 			return nil
 		}
-		targets = append(targets, File{Path: path, Info: info})
+		files = append(files, File{Path: rel, Info: info})
 		return nil
 	})
-	return targets
+	if len(files) == 0 {
+		return nil
+	}
+	keep = true
+	return &Dir{root: root, files: files}
 }
 
-// DropFile unlinks t.Path if it still refers to the same inode and size, and
-// reports whether the file was removed.
-func DropFile(t File) bool {
-	st, err := os.Stat(t.Path)
+// Files returns the matched snapshot files pinned by d.
+func (d *Dir) Files() []File {
+	return d.files
+}
+
+// Close releases the underlying directory descriptor.
+func (d *Dir) Close() error {
+	return d.root.Close()
+}
+
+// Drop unlinks each matched file in d that still refers to the same inode and
+// size, and reports whether any file was removed.
+func (d *Dir) Drop() bool {
+	dropped := false
+	for _, t := range d.files {
+		if d.dropFile(t) {
+			dropped = true
+		}
+	}
+	return dropped
+}
+
+func (d *Dir) dropFile(t File) bool {
+	st, err := d.root.Lstat(t.Path)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			slog.Debug("could not stat staged snapshot file", slog.String("path", t.Path), slog.Any("err", err))
+			slog.Debug("could not stat staged snapshot file", slog.String("path", filepath.Join(d.root.Name(), t.Path)), slog.Any("err", err))
 		}
 		return false
 	}
 	if !os.SameFile(st, t.Info) || st.Size() != t.Info.Size() {
 		return false
 	}
-	if err := os.Remove(t.Path); err != nil {
+	if err := d.root.Remove(t.Path); err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
-			slog.Warn("could not drop staged snapshot file", slog.String("path", t.Path), slog.Any("err", err))
+			slog.Warn("could not drop staged snapshot file", slog.String("path", filepath.Join(d.root.Name(), t.Path)), slog.Any("err", err))
 		}
 		return false
 	}
 	return true
-}
-
-// DropFiles calls DropFile for each file in files and reports whether any file
-// was removed.
-func DropFiles(files []File) bool {
-	dropped := false
-	for _, t := range files {
-		if DropFile(t) {
-			dropped = true
-		}
-	}
-	return dropped
 }
 
 // StartWriteback opens paths and monitors them in the background until their
@@ -272,14 +306,18 @@ func isUnlinked(info fs.FileInfo) bool {
 	return ok && st.Nlink == 0
 }
 
-// EvictFiles evicts clean cached pages of targets via POSIX_FADV_DONTNEED and
-// returns true if any target still has dirty or writeback pages remaining in
+// evict evicts clean cached pages of matched files in d via POSIX_FADV_DONTNEED
+// and returns true if any file still has dirty or writeback pages remaining in
 // cache (or if fadvise failed). Files with dirty or writeback pages are skipped
-// so FADV_DONTNEED never forces synchronous disk writeback I/O.
-func EvictFiles(targets []File) bool {
+// so FADV_DONTNEED never forces synchronous disk writeback I/O. It stops and
+// returns false once ctx ends.
+func (d *Dir) evict(ctx context.Context) bool {
 	anyRemaining := false
-	for _, t := range targets {
-		f, err := os.Open(t.Path)
+	for _, t := range d.files {
+		if ctx.Err() != nil {
+			return false
+		}
+		f, err := d.root.Open(t.Path)
 		if err != nil {
 			continue
 		}
@@ -290,10 +328,12 @@ func EvictFiles(targets []File) bool {
 				loggedWarn := false
 				cachestatWarnOnce.Do(func() {
 					loggedWarn = true
-					slog.Warn("cachestat(2) syscall failed; skipping preserved snapshot page-cache eviction", slog.String("path", t.Path), slog.Any("err", err))
+					slog.Warn("cachestat(2) syscall failed; skipping preserved snapshot page-cache eviction",
+						slog.String("path", filepath.Join(d.root.Name(), t.Path)), slog.Any("err", err))
 				})
 				if !loggedWarn {
-					slog.Debug("cachestat(2) syscall failed; skipping preserved snapshot page-cache eviction", slog.String("path", t.Path), slog.Any("err", err))
+					slog.Debug("cachestat(2) syscall failed; skipping preserved snapshot page-cache eviction",
+						slog.String("path", filepath.Join(d.root.Name(), t.Path)), slog.Any("err", err))
 				}
 				_ = f.Close()
 				continue
@@ -317,16 +357,22 @@ func EvictFiles(targets []File) bool {
 	return anyRemaining
 }
 
-// EvictWithRetries runs EvictFiles immediately and, while pages remain in
-// cache, retries after each interval in RetryDelays to evict pages once
-// background kernel writeback cleans them.
-func EvictWithRetries(targets []File) {
-	if !EvictFiles(targets) {
+// EvictWithRetries runs evict immediately and, while pages remain in cache,
+// retries after each interval in RetryDelays until no dirty or writeback pages
+// remain, RetryDelays runs out, or ctx ends.
+func (d *Dir) EvictWithRetries(ctx context.Context) {
+	if !d.evict(ctx) {
 		return
 	}
 	for _, delay := range RetryDelays {
-		time.Sleep(delay)
-		if !EvictFiles(targets) {
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		}
+		if !d.evict(ctx) {
 			return
 		}
 	}
