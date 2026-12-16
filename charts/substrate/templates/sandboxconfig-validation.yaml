@@ -13,6 +13,7 @@ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
 */}}
+{{- if .Values.sandboxConfigs.validation.enabled }}
 
 # Per-sandbox-class asset requirements for SandboxConfig. The CRD schema is
 # generic (any arch -> any asset name -> {url, sha256}); this policy enforces the
@@ -58,3 +59,4 @@ metadata:
 spec:
   policyName: sandboxconfig-assets
   validationActions: ["Deny"]
+{{- end }}

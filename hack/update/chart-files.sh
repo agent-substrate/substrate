@@ -23,7 +23,8 @@
 #   release-aware name and namespace, behind the ateController.enabled value.
 # - the data of the envoy router and egress gateway ConfigMaps, into
 #   charts/substrate/files.
-# - the microVM SandboxConfig template, into charts/substrate/files.
+# - the gVisor SandboxConfig and the microVM SandboxConfig template, into
+#   charts/substrate/files.
 # - the PostgreSQL setup SQL of pkg/postgressetup, into
 #   examples/substrate-dev/files.
 
@@ -94,5 +95,6 @@ write manifests/ate-install/atenet-router.yaml charts/substrate/files/atenet-rou
 # atenetEgress.upstreamCABundle changes.
 write manifests/ate-install/atenet-egress.yaml charts/substrate/files/atenet-egress-envoy-config.yaml \
   sds-egress-upstream-validation.yaml
+cp manifests/ate-install/sandboxconfig-gvisor.yaml charts/substrate/files/sandboxconfig-gvisor.yaml
 cp manifests/ate-install/sandboxconfig-microvm.yaml.tmpl charts/substrate/files/sandboxconfig-microvm.yaml.tmpl
 cp pkg/postgressetup/setup.sql examples/substrate-dev/files/postgres-setup.sql

@@ -76,7 +76,7 @@ metadata:
   name: {{ include "substrate.fullname" (list "ate-api-server" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
-  replicas: 2
+  replicas: {{ .Values.ateApi.replicas }}
   strategy:
     rollingUpdate:
       maxUnavailable: 0
@@ -88,11 +88,16 @@ spec:
     metadata:
       labels:
         {{- include "substrate.podLabels" (list "ate-api-server" .Values.ateApi.podLabels .) | nindent 8 }}
-      {{- with include "substrate.podAnnotations" (list (dict
+      {{- $annotations := dict
         "checksum/api-config" (.Values.ateApi.logLevel | sha256sum)
         "checksum/api-envvars" (include (print $.Template.BasePath "/ate-api-server-envvars.yaml") . | sha256sum)
         "prometheus.io/scrape" "true"
-        "prometheus.io/port" "9090") .) }}
+        "prometheus.io/port" "9090" }}
+      {{- /* ate-api-server reads its authentication config at startup. */}}
+      {{- with .Values.ateApi.authentication }}
+      {{- $_ := set $annotations "checksum/api-authentication" (toYaml . | sha256sum) }}
+      {{- end }}
+      {{- with include "substrate.podAnnotations" (list $annotations .) }}
       annotations:
         {{- . | nindent 8 }}
       {{- end }}
@@ -110,6 +115,7 @@ spec:
       initContainers:
       - name: objectstore-plugin
         image: {{ with .Values.objectStorePlugin.image }}{{ include "substrate.thirdPartyImage" (list . $) }}{{ else }}{{ include "substrate.componentImage" (list "objectstore-plugin" .) }}{{ end }}
+        imagePullPolicy: {{ include "substrate.imagePullPolicy" $ }}
         restartPolicy: Always
         args:
         {{- with .Values.objectStorePlugin.control.args }}
@@ -149,12 +155,12 @@ spec:
         - name: ATE_API_ACTOR_JWT_ISSUER
           valueFrom:
             configMapKeyRef:
-              name: {{ .Values.ateApiServerEnvVarsConfigMap }}
+              name: {{ .Values.ateApi.envVarsConfigMap }}
               key: ATE_API_ACTOR_JWT_ISSUER
         - name: ATE_API_SNAPSHOT_TRANSFER_SERVICE_ACCOUNT
           valueFrom:
             configMapKeyRef:
-              name: {{ .Values.ateApiServerEnvVarsConfigMap }}
+              name: {{ .Values.ateApi.envVarsConfigMap }}
               key: ATE_API_SNAPSHOT_TRANSFER_SERVICE_ACCOUNT
         - name: POD_NAMESPACE
           valueFrom:
@@ -188,6 +194,7 @@ spec:
             add: [NET_BIND_SERVICE]
             drop: [ALL]
         image: {{ include "substrate.componentImage" (list "ateapi" .) }}
+        imagePullPolicy: {{ include "substrate.imagePullPolicy" $ }}
         resources:
 {{ toYaml .Values.ateApi.resources | indent 10 }}
         args:
@@ -241,7 +248,7 @@ spec:
 {{- end }}
         envFrom:
         - configMapRef:
-            name: {{ .Values.ateApiServerEnvVarsConfigMap }}
+            name: {{ .Values.ateApi.envVarsConfigMap }}
             optional: true
         volumeMounts:
         - name: kube-api-access

@@ -20,12 +20,11 @@ set -o errexit -o nounset -o pipefail
 ROOT="$(git rev-parse --show-toplevel)"
 cd "${ROOT}"
 
-# atenetDataPlane, ateApi.snapshotLocation and, on GCS,
-# objectStorePlugin.transferServiceAccount are required. Lint with each data
-# plane.
+# ateApi.snapshotLocation and, on GCS, objectStorePlugin.transferServiceAccount
+# are required. Lint with each data plane.
 required=(--set ateApi.snapshotLocation=gs://ate-snapshots/ --set objectStorePlugin.transferServiceAccount=snapshot-transfer@example.iam.gserviceaccount.com)
-hack/run-tool.sh helm lint "${required[@]}" --set atenetDataPlane=envoy charts/substrate
+hack/run-tool.sh helm lint "${required[@]}" charts/substrate
 hack/run-tool.sh helm lint "${required[@]}" --set atenetDataPlane=agentgateway charts/substrate
 hack/run-tool.sh helm dependency build examples/substrate-dev
-hack/run-tool.sh helm lint --set core.atenetDataPlane=envoy examples/substrate-dev
+hack/run-tool.sh helm lint examples/substrate-dev
 hack/run-tool.sh helm-unittest charts/substrate examples/substrate-dev

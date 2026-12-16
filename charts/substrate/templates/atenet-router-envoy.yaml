@@ -71,14 +71,14 @@ metadata:
   labels:
     app: atenet-router
 spec:
-  replicas: 1
+  replicas: {{ .Values.atenetRouter.replicas }}
   selector:
     matchLabels:
       app: atenet-router
   template:
     metadata:
       labels:
-        {{- include "substrate.podLabels" (list "atenet-router" dict .) | nindent 8 }}
+        {{- include "substrate.podLabels" (list "atenet-router" .Values.atenetRouter.podLabels .) | nindent 8 }}
       {{- with include "substrate.podAnnotations" (list (dict
         "prometheus.io/scrape" "true"
         "prometheus.io/port" "9090"
@@ -103,6 +103,7 @@ spec:
       containers:
       - name: atenet-router
         image: {{ include "substrate.componentImage" (list "atenet" .) }}
+        imagePullPolicy: {{ include "substrate.imagePullPolicy" $ }}
         resources:
 {{ toYaml .Values.atenetRouter.atenet.resources | indent 10 }}
         args:
@@ -174,6 +175,7 @@ spec:
           mountPath: "/var/run/atenet"
       - name: envoy
         image: {{ include "substrate.componentImage" (list "envoy-dataplane" .) }}
+        imagePullPolicy: {{ include "substrate.imagePullPolicy" $ }}
         resources:
 {{ toYaml .Values.atenetRouter.resources | indent 10 }}
         command:

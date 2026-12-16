@@ -22,7 +22,10 @@ The chart has:
 - The CRDs in `substrate/templates/ate.dev_*.yaml`.
 - The controller Role in `substrate/templates/role.yaml`.
 - The Envoy configs in `substrate/files/atenet-*-envoy-config.yaml`.
+- The gVisor SandboxConfig in `substrate/files/sandboxconfig-gvisor.yaml`.
 - The microVM SandboxConfig template in `substrate/files/sandboxconfig-microvm.yaml.tmpl`.
+
+It also copies `pkg/postgressetup/setup.sql` to `../examples/substrate-dev/files/postgres-setup.sql`.
 
 The agentgateway configs in `substrate/files/atenet-*-agw-config.yaml` are maintained by hand.
 

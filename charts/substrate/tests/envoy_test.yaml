@@ -21,11 +21,8 @@ templates:
 release:
   name: custom
   namespace: custom-system
-# atenetDataPlane is required. Tests of agentgateway set it themselves.
-set:
-  atenetDataPlane: envoy
 tests:
-- it: renders only envoy when selected
+- it: renders only envoy by default
   asserts:
   - hasDocuments:
       count: 6
@@ -49,14 +46,14 @@ tests:
   - hasDocuments:
       count: 0
     template: atenet-egress-envoy.yaml
-- it: requires a data plane
+- it: rejects an empty data plane
   # Every gateway template fails, and Helm reports the error of this one.
   template: atenet-router-envoy.yaml
   set:
     atenetDataPlane: ""
   asserts:
   - failedTemplate:
-      errorMessage: "atenetDataPlane is required: set envoy or agentgateway"
+      errorMessage: "atenetDataPlane must be envoy or agentgateway"
 - it: rejects an unknown data plane
   # Every gateway template fails, and Helm reports the error of this one.
   template: atenet-router-envoy.yaml
@@ -64,7 +61,7 @@ tests:
     atenetDataPlane: nginx
   asserts:
   - failedTemplate:
-      errorMessage: "atenetDataPlane is required: set envoy or agentgateway"
+      errorMessage: "atenetDataPlane must be envoy or agentgateway"
 - it: points the router at the release's API server and namespace
   template: atenet-router-envoy.yaml
   documentSelector:

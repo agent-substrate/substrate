@@ -41,14 +41,14 @@ metadata:
   labels:
     app: atenet-router
 spec:
-  replicas: 1
+  replicas: {{ .Values.atenetRouter.replicas }}
   selector:
     matchLabels:
       app: atenet-router
   template:
     metadata:
       labels:
-        {{- include "substrate.podLabels" (list "atenet-router" dict .) | nindent 8 }}
+        {{- include "substrate.podLabels" (list "atenet-router" .Values.atenetRouter.podLabels .) | nindent 8 }}
       {{- with include "substrate.podAnnotations" (list (dict "prometheus.io/scrape" "true" "prometheus.io/port" "15020") .) }}
       annotations:
         {{- . | nindent 8 }}
@@ -65,6 +65,7 @@ spec:
       containers:
       - name: agentgateway
         image: {{ include "substrate.thirdPartyImage" (list .Values.images.agentgateway .) }}
+        imagePullPolicy: {{ include "substrate.imagePullPolicy" $ }}
         resources:
 {{ toYaml .Values.atenetRouter.resources | indent 10 }}
         args:

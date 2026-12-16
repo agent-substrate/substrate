@@ -23,7 +23,6 @@ release:
 # Without the required values the render fails, and skipEmptyTemplates then
 # skips every assertion.
 set:
-  atenetDataPlane: envoy
   ateApi.snapshotLocation: gs://snapshots/
   objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
 tests:

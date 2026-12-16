@@ -17,7 +17,6 @@ templates:
 - atenet-egress-envoy.yaml
 - atenet-router-envoy.yaml
 set:
-  atenetDataPlane: envoy
   preview: [IngressCache, ExternalVolumes]
 tests:
 - it: passes the preview gates to the router's substrate container

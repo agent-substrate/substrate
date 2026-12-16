@@ -31,7 +31,7 @@ metadata:
   name: {{ include "substrate.fullname" (list "ate-idp-server" .) }}
   namespace: {{ .Release.Namespace }}
 spec:
-  replicas: 2
+  replicas: {{ .Values.ateIdpServer.replicas }}
   strategy:
     rollingUpdate:
       maxUnavailable: 0
@@ -42,7 +42,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "substrate.podLabels" (list "ate-idp-server" dict .) | nindent 8 }}
+        {{- include "substrate.podLabels" (list "ate-idp-server" .Values.ateIdpServer.podLabels .) | nindent 8 }}
       {{- with include "substrate.podAnnotations" (list dict .) }}
       annotations:
         {{- . | nindent 8 }}
@@ -58,6 +58,7 @@ spec:
       containers:
       - name: ate-idp-server
         image: {{ include "substrate.componentImage" (list "ate-idp-server" .) }}
+        imagePullPolicy: {{ include "substrate.imagePullPolicy" $ }}
         resources:
 {{ toYaml .Values.ateIdpServer.resources | indent 10 }}
         args:

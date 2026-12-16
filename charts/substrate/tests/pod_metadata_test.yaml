@@ -20,7 +20,6 @@ release:
   name: substrate
   namespace: ate-system
 set:
-  atenetDataPlane: envoy
   ateApi.snapshotLocation: gs://snapshots/
   objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
 tests:

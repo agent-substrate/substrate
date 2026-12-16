@@ -23,8 +23,7 @@
 preview: []
 
 # Data plane of the router and the egress gateway: envoy or agentgateway.
-# Required unless both gateways are disabled.
-atenetDataPlane: ""
+atenetDataPlane: envoy
 
 # The CustomResourceDefinitions. Helm upgrades them, and an uninstall keeps
 # them, with the WorkerPools and the other custom resources. Set install to
@@ -53,6 +52,9 @@ podcertificateController:
   # certificates. Each entry uses namespace/service-account=username[,username]
   # form.
   postgresClients: []
+  replicas: 1
+  # Labels added to the pods. They win over the top-level podLabels.
+  podLabels: {}
   # Runs the controller only on nodes that have these labels.
   nodeSelector:
     kubernetes.io/os: linux
@@ -97,7 +99,23 @@ ateApi:
   # Labels added to the ate-api-server pods, for workload identity such as
   # Azure Workload Identity. They win over the top-level podLabels.
   podLabels: {}
+  replicas: 2
   logLevel: info
+  # The authentication config of the API server: the JWT providers it trusts.
+  # When set, the chart renders it into the ate-api-authentication ConfigMap,
+  # and bootstrap.createAuthConfig does nothing. Empty leaves the ConfigMap to
+  # ate-setup create or the bootstrap Job. Example:
+  #   jwtProviders:
+  #   - name: kubernetes
+  #     issuer: https://kubernetes.default.svc.cluster.local
+  #     audiences: [api.ate-system.svc]
+  #     certificateAuthorityFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+  #     discoveryTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+  authentication: {}
+  # Name of the ConfigMap of ate-api-server environment overrides, such as
+  # ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING. The chart creates it from
+  # these values, and the pods mount it with envFrom.
+  envVarsConfigMap: ate-api-server-envvars
   authorization:
     # Empty defaults to the release's shared ate-client principal. Use explicit
     # operator principals for shared installs; see docs/guides/authorization.md.
@@ -136,6 +154,9 @@ ateIdpServer:
   serviceAccount:
     annotations: {}
     labels: {}
+  replicas: 2
+  # Labels added to the pods. They win over the top-level podLabels.
+  podLabels: {}
   # Runs the pods only on nodes that have these labels.
   nodeSelector: {}
   resources: {}
@@ -146,11 +167,6 @@ ateClient:
   serviceAccount:
     annotations: {}
     labels: {}
-
-# Name of a ConfigMap in the release namespace that supplies per-environment
-# overrides for ate-api-server (ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING, ...).
-# Mounted via envFrom with optional=true. Created by the chart from these values.
-ateApiServerEnvVarsConfigMap: ate-api-server-envvars
 
 # The class-default SandboxConfigs, which WorkerPools of each sandbox class
 # use unless they name another SandboxConfig. The chart renders them into a
@@ -166,6 +182,11 @@ sandboxConfigs:
   microvm:
     enabled: false
     assetBucket: ""
+  # The ValidatingAdmissionPolicy that checks the assets of each SandboxConfig
+  # version for its sandbox class. Set false when the cluster manages its own
+  # admission policies.
+  validation:
+    enabled: true
 
 # A plain Job, not a Helm hook, that does the setup the chart cannot render.
 # Its name has a hash of its inputs, so a change to them runs a new Job. It
@@ -190,6 +211,8 @@ bootstrap:
   # The service account issuer that the authentication config trusts. Empty
   # reads it from the cluster's OpenID discovery document.
   serviceAccountIssuer: ""
+  # Labels added to the pods. They win over the top-level podLabels.
+  podLabels: {}
   # Runs the Job only on nodes that have these labels.
   nodeSelector: {}
   resources:
@@ -222,6 +245,9 @@ atenetRouter:
   # actor resolution.
   requestTimeout: "60s"
   # The proxy container: agentgateway or Envoy.
+  replicas: 1
+  # Labels added to the pods. They win over the top-level podLabels.
+  podLabels: {}
   # Runs the pods only on nodes that have these labels.
   nodeSelector: {}
   resources:
@@ -273,6 +299,9 @@ atenetEgress:
   # info,agentgateway=debug.
   logLevel: info
   # The proxy container: agentgateway or Envoy.
+  replicas: 1
+  # Labels added to the pods. They win over the top-level podLabels.
+  podLabels: {}
   # Runs the pods only on nodes that have these labels.
   nodeSelector: {}
   resources:
@@ -308,6 +337,9 @@ ateController:
   serviceAccount:
     annotations: {}
     labels: {}
+  replicas: 1
+  # Labels added to the pods. They win over the top-level podLabels.
+  podLabels: {}
   # Runs the pods only on nodes that have these labels.
   nodeSelector: {}
   resources:
@@ -331,6 +363,9 @@ credentialProvider:
   namespacePolicies: []
   # - atespace: team-a
   #   allowedNamespaces: [team-a-secrets]
+  replicas: 1
+  # Labels added to the pods. They win over the top-level podLabels.
+  podLabels: {}
   # Runs the pods only on nodes that have these labels.
   nodeSelector: {}
   resources:
@@ -455,9 +490,16 @@ global:
   imageRegistry: ""
   # -- Pull secrets merged (union) into each pod's own imagePullSecrets list.
   imagePullSecrets: []
-  # -- imagePullPolicy of the credential provider and the bootstrap Job. Empty
-  # uses IfNotPresent.
+  # -- imagePullPolicy of every container. Empty uses IfNotPresent.
   imagePullPolicy: ""
+
+# The NetworkPolicies of the chart: the default deny of the release namespace,
+# the rules that admit each component, and the credential provider's. Set false
+# only when your own policies keep the same rules, such as only ate-api-server
+# reaching the database and only atenet-egress reaching the credential provider.
+# ate-controller still creates a NetworkPolicy for each WorkerPool.
+networkPolicies:
+  enabled: true
 
 # Labels on every pod this chart renders, for example the tenant label that a
 # telemetry collector routes OTLP exports by. They cannot set app, the label

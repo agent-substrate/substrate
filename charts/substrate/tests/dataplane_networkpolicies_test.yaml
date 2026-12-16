@@ -18,8 +18,6 @@ templates:
 release:
   name: custom
   namespace: custom-system
-set:
-  atenetDataPlane: envoy
 tests:
 - it: admits the traffic of atelet and both gateways
   asserts:

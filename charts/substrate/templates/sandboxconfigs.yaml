@@ -21,7 +21,8 @@ applies these after the SandboxConfig CRD exists.
 */}}
 {{- $configs := dict }}
 {{- if .Values.sandboxConfigs.gvisor.enabled }}
-{{- $_ := set $configs "gvisor-default.yaml" (include "substrate.sandboxConfig.gvisor" .) }}
+{{- /* files/sandboxconfig-gvisor.yaml is manifests/ate-install/sandboxconfig-gvisor.yaml, copied by hack/update/chart-files.sh. */}}
+{{- $_ := set $configs "gvisor-default.yaml" (.Files.Get "files/sandboxconfig-gvisor.yaml") }}
 {{- end }}
 {{- if .Values.sandboxConfigs.microvm.enabled }}
 {{- $bucket := .Values.sandboxConfigs.microvm.assetBucket }}

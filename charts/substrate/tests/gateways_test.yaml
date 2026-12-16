@@ -21,9 +21,7 @@ templates:
 release:
   name: custom
   namespace: custom-system
-# atenetDataPlane is required. Tests of agentgateway set it themselves.
 set:
-  atenetDataPlane: envoy
   ateApi.snapshotLocation: gs://snapshots/
   objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
 tests:

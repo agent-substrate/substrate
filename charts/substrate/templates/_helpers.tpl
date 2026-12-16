@@ -241,7 +241,7 @@ Fails the render on any other value.
 */}}
 {{- define "substrate.atenetDataPlane" -}}
 {{- if not (has .Values.atenetDataPlane (list "envoy" "agentgateway")) -}}
-{{- fail "atenetDataPlane is required: set envoy or agentgateway" -}}
+{{- fail "atenetDataPlane must be envoy or agentgateway" -}}
 {{- end -}}
 {{- .Values.atenetDataPlane -}}
 {{- end -}}

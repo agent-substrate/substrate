@@ -139,6 +139,8 @@ jobs:
         DATAPLANE: ${{ matrix.dataplane }}
         HELM_FLAGS: ${{ matrix.helm-flags }}
       run: hack/install-charts-kind.sh "${DATAPLANE}" ${HELM_FLAGS}
+    - name: Check that an upgrade keeps the keys
+      run: hack/check-chart-upgrade-kind.sh
     - name: Upload the microVM assets
       # As "microVM sandboxes" in the chart README describes.
       if: matrix.sandbox == 'microvm'

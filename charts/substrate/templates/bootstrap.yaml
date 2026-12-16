@@ -26,7 +26,8 @@ to them runs a new Job, and an unchanged Job does not run again.
 {{- $doSandboxConfigs := and $b.applySandboxConfigs (ne (trim $sandboxConfigs) "") }}
 {{- $doKeyPools := $b.createKeyPools }}
 {{- $doPodcertCAs := and $b.createKeyPools .Values.podcertificateController.enabled }}
-{{- $doAuthConfig := $b.createAuthConfig }}
+{{- /* ateApi.authentication renders the ConfigMap, so the Job leaves it alone. */}}
+{{- $doAuthConfig := and $b.createAuthConfig .Values.ateApi.enabled (not .Values.ateApi.authentication) }}
 {{- if or $doSandboxConfigs $doKeyPools $doAuthConfig }}
 {{- if not (has $b.sandboxConfigMode (list "createIfMissing" "apply")) }}
 {{- fail (printf "bootstrap.sandboxConfigMode must be createIfMissing or apply, got %q" $b.sandboxConfigMode) }}
@@ -175,7 +176,7 @@ spec:
 {{- $b := $ctx.Values.bootstrap -}}
 metadata:
   labels:
-    {{- include "substrate.podLabels" (list "ate-bootstrap" dict $ctx) | nindent 4 }}
+    {{- include "substrate.podLabels" (list "ate-bootstrap" $ctx.Values.bootstrap.podLabels $ctx) | nindent 4 }}
   {{- with include "substrate.podAnnotations" (list dict $ctx) }}
   annotations:
     {{- . | nindent 4 }}

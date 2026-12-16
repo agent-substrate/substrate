@@ -23,7 +23,6 @@ release:
 set:
   ateApi.snapshotLocation: gs://snapshots/
   objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
-  atenetDataPlane: envoy
 tests:
 - it: adds podLabels and podAnnotations to every pod
   set:

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+{{- if .Values.networkPolicies.enabled }}
 # Ingress NetworkPolicies for the ate-system control plane.
 #
 # Every pod in ate-system is denied ingress by default; the policies below
@@ -257,3 +258,4 @@ spec:
       port: stats
     - protocol: TCP
       port: readiness
+{{- end }}

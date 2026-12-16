@@ -169,6 +169,7 @@ spec:
           done
           echo "timed out waiting for rustfs"
           exit 1
+{{- if $core.Values.networkPolicies.enabled }}
 ---
 # The substrate chart denies ingress to the pods of the release namespace. The
 # object-store plugins of ate-api-server and atelet, and the bucket Job, reach
@@ -194,4 +195,5 @@ spec:
     ports:
     - protocol: TCP
       port: api
+{{- end }}
 {{- end }}
