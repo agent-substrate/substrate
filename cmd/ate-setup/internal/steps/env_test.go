@@ -1,4 +1,4 @@
-// Copyright 2026 Google LLC
+// Copyright 2026 The Agent Substrate Authors
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -15,6 +15,8 @@
 package steps
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -33,7 +35,11 @@ func TestRequireEnvoyDataplaneBuild(t *testing.T) {
 		cfg       config.Config
 		wantCheck bool
 	}{
+		{name: "default router", cfg: config.Config{}, wantCheck: true},
 		{name: "source build with envoy", cfg: config.Config{Router: config.RouterEnvoy}, wantCheck: true},
+		{name: "no atenet router", cfg: config.Config{Router: config.RouterEnvoy, NoAtenetRouter: true}, wantCheck: true},
+		{name: "no atenet egress", cfg: config.Config{Router: config.RouterEnvoy, NoAtenetEgress: true}, wantCheck: true},
+		{name: "both gateways skipped", cfg: config.Config{Router: config.RouterEnvoy, NoAtenetRouter: true, NoAtenetEgress: true}},
 		{name: "pre-built images", cfg: config.Config{Router: config.RouterEnvoy, Images: images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}}},
 		{name: "agentgateway dataplane", cfg: config.Config{Router: config.RouterAgentgateway}},
 	} {
@@ -50,8 +56,8 @@ func TestRequireEnvoyDataplaneBuild(t *testing.T) {
 			cfg := tc.cfg
 			err := (&Env{Cfg: &cfg}).requireEnvoyDataplaneBuild(t.Context())
 			if tc.wantCheck {
-				if err == nil || !strings.Contains(err.Error(), "docker buildx plugin") {
-					t.Errorf("requireEnvoyDataplaneBuild() = %v, want an error naming the docker buildx plugin", err)
+				if err == nil || !strings.Contains(err.Error(), "docker buildx plugin") || !strings.Contains(err.Error(), "--image-repo") {
+					t.Errorf("requireEnvoyDataplaneBuild() = %v, want an error naming the docker buildx plugin and --image-repo", err)
 				}
 			} else if err != nil {
 				t.Errorf("requireEnvoyDataplaneBuild() = %v, want nil", err)
@@ -62,4 +68,16 @@ func TestRequireEnvoyDataplaneBuild(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("canceled context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := (&Env{Cfg: &config.Config{Router: config.RouterEnvoy}}).requireEnvoyDataplaneBuild(ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("requireEnvoyDataplaneBuild() = %v, want context.Canceled", err)
+		}
+		if strings.Contains(err.Error(), "--image-repo") {
+			t.Errorf("requireEnvoyDataplaneBuild() error = %q, want no --image-repo hint on cancellation", err)
+		}
+	})
 }

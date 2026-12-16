@@ -15,11 +15,40 @@
 package claudemultiplex
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/demos"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/demos/demotest"
+	"go.ate.dev/substrate/cmd/ate-setup/internal/steps"
 )
+
+// Deploy stops on missing docker buildx before touching the cluster (Kube is
+// nil here, so reaching EnsureCRDs would panic).
+func TestDeployRequiresBuildxBeforeCluster(t *testing.T) {
+	dir := t.TempDir()
+	script := "#!/bin/sh\necho \"docker: unknown command: docker $1\" >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	d := &demo{}
+	e := &steps.Env{Cfg: &config.Config{
+		AnthropicAPIKey: "test-api-key",
+		KODockerRepo:    "example.invalid/repo",
+	}}
+	err := d.Deploy(t.Context(), e)
+	if err == nil || !strings.Contains(err.Error(), "docker buildx plugin") {
+		t.Fatalf("Deploy() error = %v, want missing docker buildx plugin", err)
+	}
+	if strings.Contains(err.Error(), "--image-repo") {
+		t.Errorf("Deploy() error = %q, want no --image-repo hint", err)
+	}
+}
 
 // TestRenderManifests covers this demo's manifests, which the shared render
 // test skips because the agent templates carry deploy-time placeholders

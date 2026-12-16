@@ -16,6 +16,8 @@ package images
 
 import (
 	"cmp"
+	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -26,12 +28,16 @@ import (
 
 // fakeDocker puts a docker on PATH that records each invocation's arguments.
 // `docker buildx version` exits with versionStatus and every other command
-// with buildStatus; non-zero values print what a docker CLI without the buildx
-// plugin prints. It returns the path of the invocation log.
+// with buildStatus; a non-zero versionStatus prints what a docker CLI without
+// the buildx plugin prints. It returns the path of the invocation log.
 func fakeDocker(t *testing.T, versionStatus, buildStatus int) string {
 	t.Helper()
 	dir := t.TempDir()
 	calls := filepath.Join(dir, "calls")
+	buildErrMsg := "build failed"
+	if versionStatus != 0 {
+		buildErrMsg = "unknown flag: --platform"
+	}
 	script := fmt.Sprintf(`#!/bin/sh
 echo "$*" >> %q
 if [ "$1 $2" = "buildx version" ]; then
@@ -39,9 +45,9 @@ if [ "$1 $2" = "buildx version" ]; then
   echo "docker: unknown command: docker buildx" >&2
   exit %d
 fi
-if [ %d -ne 0 ]; then echo "unknown flag: --platform" >&2; fi
+if [ %d -ne 0 ]; then echo %q >&2; fi
 exit %d
-`, calls, versionStatus, versionStatus, buildStatus, buildStatus)
+`, calls, versionStatus, versionStatus, buildStatus, buildErrMsg, buildStatus)
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -71,46 +77,107 @@ func TestCheckBuildx(t *testing.T) {
 			t.Errorf("docker invocations = %q, want %q", got, want)
 		}
 	})
-	t.Run("missing", func(t *testing.T) {
+	t.Run("missing plugin", func(t *testing.T) {
 		fakeDocker(t, 1, 125)
 		err := CheckBuildx(t.Context())
 		if err == nil {
 			t.Fatal("CheckBuildx() = nil, want an error")
 		}
 		// The message has to name the missing plugin, carry docker's own
-		// output, and offer the install that needs no docker build.
-		for _, want := range []string{"docker buildx plugin", "unknown command: docker buildx", "--image-repo"} {
+		// output, and point to buildx installation docs.
+		for _, want := range []string{"docker buildx plugin", "unknown command: docker buildx", "https://github.com/docker/buildx#installing"} {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("CheckBuildx() error = %q, want it to contain %q", err, want)
 			}
 		}
 	})
-}
-
-// Without the plugin docker reports "unknown flag: --platform", so a failed
-// build names the missing plugin instead.
-func TestBuildDockerfileImageNamesMissingBuildx(t *testing.T) {
-	fakeDocker(t, 1, 125)
-	_, err := BuildDockerfileImage(t.Context(), t.TempDir(), "example.invalid/repo", "envoy-dataplane", t.TempDir(), "linux/amd64", nil)
-	if err == nil {
-		t.Fatal("BuildDockerfileImage() = nil, want an error")
-	}
-	for _, want := range []string{"while building the envoy-dataplane image", "docker buildx plugin"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("BuildDockerfileImage() error = %q, want it to contain %q", err, want)
+	t.Run("missing docker binary", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		err := CheckBuildx(t.Context())
+		if err == nil {
+			t.Fatal("CheckBuildx() = nil, want an error")
 		}
-	}
+		for _, want := range []string{"docker was not found in PATH", "https://github.com/docker/buildx#installing"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("CheckBuildx() error = %q, want it to contain %q", err, want)
+			}
+		}
+		if strings.Contains(err.Error(), "\n\n") {
+			t.Errorf("CheckBuildx() error = %q, want no blank line", err)
+		}
+	})
+	t.Run("canceled context", func(t *testing.T) {
+		fakeDocker(t, 1, 125)
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := CheckBuildx(ctx)
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("CheckBuildx() = %v, want context.Canceled", err)
+		}
+		if strings.Contains(err.Error(), "buildx plugin") {
+			t.Errorf("CheckBuildx() error = %q, want cancellation without missing-plugin guidance", err)
+		}
+	})
 }
 
-// A build that fails with buildx present keeps docker's own error.
-func TestBuildDockerfileImageKeepsBuildErrorWithBuildx(t *testing.T) {
-	fakeDocker(t, 0, 1)
-	_, err := BuildDockerfileImage(t.Context(), t.TempDir(), "example.invalid/repo", "envoy-dataplane", t.TempDir(), "linux/amd64", nil)
-	if err == nil {
-		t.Fatal("BuildDockerfileImage() = nil, want an error")
-	}
-	if !strings.Contains(err.Error(), "exit status 1") || strings.Contains(err.Error(), "buildx plugin") {
-		t.Errorf("BuildDockerfileImage() error = %q, want docker's exit status and no buildx diagnosis", err)
+// Without the plugin docker exits after naming --platform as unknown, so a
+// failed build replaces that exit error with the missing-plugin diagnosis. A
+// build that fails with buildx present keeps docker's own exit error, and a
+// canceled context is not rewritten into a missing-plugin error.
+func TestBuildDockerfileImageBuildxError(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		versionStatus int
+		buildStatus   int
+		cancelCtx     bool
+		want          []string
+		wantNot       []string
+	}{
+		{
+			name:          "missing buildx plugin",
+			versionStatus: 1,
+			buildStatus:   125,
+			want:          []string{"while building the envoy-dataplane image", "docker buildx plugin"},
+		},
+		{
+			name:          "build fails with buildx present",
+			versionStatus: 0,
+			buildStatus:   1,
+			want:          []string{"while building the envoy-dataplane image", "exit status 1"},
+			wantNot:       []string{"buildx plugin"},
+		},
+		{
+			name:          "canceled context",
+			versionStatus: 1,
+			buildStatus:   125,
+			cancelCtx:     true,
+			want:          []string{"while building the envoy-dataplane image", context.Canceled.Error()},
+			wantNot:       []string{"buildx plugin"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeDocker(t, tc.versionStatus, tc.buildStatus)
+			ctx := t.Context()
+			if tc.cancelCtx {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithCancel(ctx)
+				cancel()
+			}
+			_, err := BuildDockerfileImage(ctx, t.TempDir(), "example.invalid/repo", "envoy-dataplane", t.TempDir(), "linux/amd64", nil)
+			if err == nil {
+				t.Fatal("BuildDockerfileImage() = nil, want an error")
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(err.Error(), want) {
+					t.Errorf("BuildDockerfileImage() error = %q, want it to contain %q", err, want)
+				}
+			}
+			for _, unwanted := range tc.wantNot {
+				if strings.Contains(err.Error(), unwanted) {
+					t.Errorf("BuildDockerfileImage() error = %q, want it not to contain %q", err, unwanted)
+				}
+			}
+		})
 	}
 }
 
