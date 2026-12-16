@@ -944,7 +944,7 @@ func TestLoadAPIAuthz(t *testing.T) {
 		{
 			name:       "explicit owners replace the default",
 			env:        map[string]string{"ATE_API_AUTHZ_BOOTSTRAP_OWNERS": `alice@example.com, " Doe, Jane ","say ""hi"""`},
-			wantOwners: []string{"alice@example.com", " Doe, Jane ", `say "hi"`},
+			wantOwners: []string{"alice@example.com", "Doe, Jane", `say "hi"`},
 		},
 		{
 			name:    "only separators",

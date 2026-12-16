@@ -676,10 +676,10 @@ spec:
 		},
 		{
 			name:   "quotes commas and embedded quotes",
-			owners: []string{" Doe, Jane ", `say "hi"`},
+			owners: []string{"Doe, Jane", `say "hi"`},
 			want: []string{
 				"--config-file=/run/apiconfig.ate.dev/apiconfig.textproto",
-				`--authz-bootstrap-owners=" Doe, Jane ","say ""hi"""`,
+				`--authz-bootstrap-owners="Doe, Jane","say ""hi"""`,
 			},
 		},
 		{
@@ -953,7 +953,9 @@ func TestSharedBootstrapOwnerWarning(t *testing.T) {
 		warn   bool
 	}{
 		{name: "default owner", owners: []string{shared}, warn: true},
-		{name: "listed among others", owners: []string{"alice", " " + shared + " ", "bob"}, warn: true},
+		{name: "listed among others", owners: []string{"alice", shared, "bob"}, warn: true},
+		{name: "shared name with surrounding whitespace", owners: []string{" " + shared + " "}, warn: true},
+		{name: "user-prefixed shared owner", owners: []string{"alice", "user:" + shared}, warn: true},
 		{name: "shared name inside another owner", owners: []string{"alice," + shared + ",bob"}, warn: false},
 		{name: "own principals only", owners: []string{"alice", "bob"}, warn: false},
 		{name: "another namespace's client", owners: []string{"system:serviceaccount:other:ate-client"}, warn: false},
