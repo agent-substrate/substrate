@@ -61,6 +61,12 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       automountServiceAccountToken: false
+      # As in manifests/ate-install, on both data planes: lets the non-root
+      # gateway bind ports below 1024.
+      securityContext:
+        sysctls:
+        - name: net.ipv4.ip_unprivileged_port_start
+          value: "0"
       terminationGracePeriodSeconds: 60
       {{- with include "substrate.imagePullSecrets" . }}{{- . | nindent 6 }}{{- end }}
       containers:
