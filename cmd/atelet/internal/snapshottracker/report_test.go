@@ -1317,14 +1317,22 @@ func TestTrackerCommittedCheckpointRearmsGivenUpDetachReport(t *testing.T) {
 			if reportDue(tr) {
 				t.Error("detach report still due once it ended")
 			}
+			assertRemoved := func(after string) {
+				t.Helper()
+				for _, path := range []string{
+					ateletpath.ActorSnapshotStateFile(trackedActorUID),
+					ateletpath.LocalSnapshotDir(trackedActorUID, "s0"),
+					ateletpath.ActorPath(trackedActorUID),
+				} {
+					if _, err := os.Stat(path); !os.IsNotExist(err) {
+						t.Errorf("%s still exists after %s: %v", path, after, err)
+					}
+				}
+			}
+			assertRemoved("the detach report ended")
 			if tc.cleanupAfter {
 				processNext(t, tr, opUpload)
-			}
-			if _, err := os.Stat(ateletpath.ActorSnapshotStateFile(trackedActorUID)); !os.IsNotExist(err) {
-				t.Errorf("snapshot-state.json still exists after the detach report ended: %v", err)
-			}
-			if _, err := os.Stat(ateletpath.ActorPath(trackedActorUID)); !os.IsNotExist(err) {
-				t.Errorf("actor dir %s still exists after the detach report ended: %v", ateletpath.ActorPath(trackedActorUID), err)
+				assertRemoved("the upload cleanup")
 			}
 		})
 	}
