@@ -21,6 +21,8 @@ from the target cluster's .ate-dev-env.sh). Config:
   actorCPU           optional: ActorTemplate CPU limit (default "1").
   workerWaitTimeout  optional: whole seconds to wait for the golden snapshot
                      (default 300).
+  image              optional: guest image override (defaults to ATE_ENV_IMAGE
+                     in the environment).
 """
 
 import os
@@ -35,7 +37,7 @@ MANIFEST_PATH = Path("benchmarking/workloads/manifests/ate-env-template.yaml.tmp
 TEMPLATE_NAME = "ate-env"
 DEFAULT_ACTOR_MEMORY = "256Mi"
 DEFAULT_ACTOR_CPU = "1"
-_ALLOWED_KEYS = frozenset({"actorMemory", "actorCPU", "workerWaitTimeout"})
+_ALLOWED_KEYS = frozenset({"actorMemory", "actorCPU", "workerWaitTimeout", "image"})
 
 
 def _parse(config: dict[str, Any]) -> tuple[int, int, int]:
@@ -43,6 +45,8 @@ def _parse(config: dict[str, Any]) -> tuple[int, int, int]:
     unknown = set(config) - _ALLOWED_KEYS
     if unknown:
         raise ValueError(f"ate_env: unknown config {sorted(unknown)}")
+    if "image" in config and not isinstance(config["image"], str):
+        raise ValueError(f"ate_env: image must be a string, got {config['image']!r}")
     if not MANIFEST_PATH.is_file():
         raise ValueError(f"ate_env: {MANIFEST_PATH} not found")
     try:
@@ -70,7 +74,7 @@ def render(config: dict[str, Any], *, image: str) -> str:
 
 def install(config: dict[str, Any]) -> None:
     _, _, timeout = _parse(config)
-    image = os.environ.get("ATE_ENV_IMAGE", "")
+    image = config.get("image") or os.environ.get("ATE_ENV_IMAGE", "")
     if not image:
         raise RuntimeError("ate_env: ATE_ENV_IMAGE is not set")
     actortemplates.apply([render(config, image=image)], timeout)

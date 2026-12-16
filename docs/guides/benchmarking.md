@@ -160,7 +160,7 @@ and state restoration latency when a durable directory is attached to the actor.
   * `glutton-durdir-data` (default): Attaches a durable data directory without memory snapshot restore.
   * `glutton-durdir-full`: Attaches a durable data directory and performs a full memory snapshot restore.
   * `glutton-storage`: Attaches an external CSI volume instead of a durable
-    directory. `deploy_locust.sh` and `workloads/deploy.sh` deploy it only
+    directory. `deploy_locust.sh` and `deploy_workloads.sh` deploy it only
     when `--external-volume-class` names an existing `ExternalVolumeClass`. To
     run it on NFS, install with `go run ./cmd/ate-setup setup csi nfs` (with
     `ExternalVolumes` enabled on `ate-api-server`) and pass
@@ -202,7 +202,7 @@ hack/verify/benchmarking-python.sh   # unit tests, as CI runs them
 Deploy a task and the sweperf user class:
 
 ```bash
-WORKLOAD_TEMPLATES=sweperf-django-11099 ./benchmarking/workloads/deploy.sh --deploy
+./benchmarking/deploy_workloads.sh --deploy --template sweperf-django-11099
 ./benchmarking/locust/deploy.sh --deploy --user-class sweperf
 ```
 
@@ -374,7 +374,7 @@ Build the guest image from `agent-substrate/env` at commit `1c08a7a` (see
 then deploy the `ate-env` template and user class:
 
 ```bash
-ATE_ENV_IMAGE=<image> WORKLOAD_TEMPLATES=ate-env ./benchmarking/workloads/deploy.sh --deploy
+./benchmarking/deploy_workloads.sh --deploy --template ate-env --ate-env-image <image>
 ./benchmarking/locust/deploy.sh --deploy --user-class ate_env
 ```
 
@@ -770,11 +770,11 @@ installing substrate with a fake data plane:
 
 ```bash
 go run ./cmd/ate-setup deploy ate-system --fake-data-plane
-./benchmarking/workloads/deploy.sh --deploy --worker-count 200 \
+./benchmarking/deploy_workloads.sh --deploy --worker-count 200 \
   --fake-atelet-env FAKE_ATELET_DELAY=500ms
 ```
 
-`deploy.sh` deploys the usual WorkerPool, but the install serves it with two
+`deploy_workloads.sh` deploys the usual WorkerPool, but the install serves it with two
 fakes from `cmd/benchmarking/isolate/` instead of worker pods:
 
 * `fake-workersync` stands in for ate-controller's WorkerPool controller and
@@ -825,7 +825,7 @@ fake-atelet reads each tuning flag from a `FAKE_ATELET_<FLAG>` variable in the
 optional `fake-atelet-tuning` ConfigMap, which no install creates or resets:
 `FAKE_ATELET_DELAY` sets `--delay`, `FAKE_ATELET_DELAY_RESTORE` overrides it
 for Restore alone, and `FAKE_ATELET_MINT_ACTOR_CERTIFICATE=false` skips the
-certificate mint. `deploy.sh --fake-atelet-env NAME=VALUE`, repeatable, writes
+certificate mint. `deploy_workloads.sh --fake-atelet-env NAME=VALUE`, repeatable, writes
 that ConfigMap to exactly the given entries and restarts fake-atelet when it
 changes, before the WorkerPool is applied.
 

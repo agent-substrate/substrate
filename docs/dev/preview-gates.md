@@ -177,10 +177,11 @@ Test gated code both with and without the gate.
 - `apivalidation` tables: `assertValidate` takes `want` (gates off) and
   `wantWithPreview`, keyed by a `--preview` value such as `"ALL"`.
 - Functional tests (`cmd/ateapi/internal/functionaltest`): ate-api runs with
-  every gate on. A test that uses a preview feature creates its harness with
-  `harness.New(t, harness.WithPreviewClient())`, whose clients send the
-  header; `h.ControlWithoutPreview()` is one that does not. A test cannot turn
-  a gate off.
+  every gate off. A test that uses a preview feature creates its harness with
+  `harness.New(t, harness.WithPreviewClient(),
+  harness.WithPreviewServer(preview.GateMyFeature))`: ate-api enables the
+  gate, and the harness's clients send the header.
+  `h.ControlWithoutPreview()` is a client that does not.
 - E2E tests: start a test of a preview feature with
   `e2e.RequirePreview(t, preview.GateMyFeature)`. It skips unless the suite
   was run with `--preview` naming that gate, which must match what the

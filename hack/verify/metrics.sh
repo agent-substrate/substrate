@@ -57,6 +57,31 @@ EOF
   exit 1
 fi
 
+# Pulls a digest-pinned image if it is not already cached locally, retrying
+# transient registry failures with exponential backoff.
+pull_image() {
+  local image="$1"
+  if "${DOCKER}" image inspect "${image}" >/dev/null 2>&1; then
+    return 0
+  fi
+
+  local attempts=5 backoff=2 attempt=1
+  while true; do
+    if "${DOCKER}" pull "${image}"; then
+      return 0
+    fi
+    if ((attempt >= attempts)); then
+      echo "FAIL: could not pull ${image} after ${attempts} attempts." >&2
+      # Exit directly so the caller does not report a metric registry error.
+      exit 1
+    fi
+    echo "${DOCKER} pull failed (attempt ${attempt}/${attempts}); retrying in ${backoff}s..." >&2
+    sleep "${backoff}"
+    backoff=$((backoff * 2))
+    attempt=$((attempt + 1))
+  done
+}
+
 run_weaver() {
   if command -v weaver >/dev/null 2>&1; then
     # Use the local binary only if it is the version that CI uses. A different
@@ -88,6 +113,7 @@ EOF
   fi
 
   echo "Using the weaver ${WEAVER_VERSION} docker image."
+  pull_image "${WEAVER_IMAGE}"
   # Weaver clones the dependency into $HOME/.weaver. The image's home belongs
   # to its own weaver user, which another uid cannot write to.
   "${DOCKER}" run \

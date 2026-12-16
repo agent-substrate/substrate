@@ -192,9 +192,10 @@ func TestMissingCRDsLeavesPresentOnesAlone(t *testing.T) {
 	}
 }
 
-// A single-component redeploy has to apply what deploy ate-system does. On
-// kind the bundle points the object-store plugins at rustfs, and a redeploy
-// from a base file would fall back to GCS and never start.
+// A single-component redeploy has to apply what deploy ate-system does: the
+// same workloads, with the kind patches on kind, and the same storage settings
+// from storageConfigPath. Applying the base storage settings on kind would
+// point the object-store plugins at GCS.
 func TestComponentManifestsMatchSystemBundle(t *testing.T) {
 	for _, tc := range []struct {
 		router string
@@ -232,6 +233,21 @@ func TestComponentManifestsMatchSystemBundle(t *testing.T) {
 			}
 			if diff := cmp.Diff(want.Object, got.Object); diff != "" {
 				t.Errorf("router=%s kind=%v: %s renders a different %s/%s than the system bundle (-bundle +standalone):\n%s", tc.router, tc.kind, component.path, component.kind, component.name, diff)
+			}
+		}
+		storage, err := kube.LoadPath(e.storageConfigPath())
+		if err != nil {
+			t.Fatalf("LoadPath(%s): %v", e.storageConfigPath(), err)
+		}
+		if len(storage) == 0 {
+			t.Fatalf("%s holds no objects", e.storageConfigPath())
+		}
+		for _, got := range storage {
+			want := findObject(bundle, got.GetKind(), got.GetName())
+			if want == nil {
+				t.Errorf("router=%s kind=%v: the system bundle has no %s", tc.router, tc.kind, kube.Describe(got))
+			} else if diff := cmp.Diff(want.Object, got.Object); diff != "" {
+				t.Errorf("router=%s kind=%v: %s holds a different %s than the system bundle (-bundle +standalone):\n%s", tc.router, tc.kind, e.storageConfigPath(), kube.Describe(got), diff)
 			}
 		}
 	}
@@ -644,6 +660,76 @@ func TestDeployChecksEgressUpstreamCABundleFirst(t *testing.T) {
 			for _, a := range typed.Actions() {
 				if a.GetVerb() != "get" {
 					t.Errorf("%s %s ran before the bundle check", a.GetVerb(), a.GetResource().Resource)
+				}
+			}
+		})
+	}
+}
+
+// DeployAteAPIServer and DeployAtelet apply ate-storage-config (and
+// ate-storage-credentials on kind) before applyOtelEndpointOverride restarts
+// workloads, so restarted pods see the storage settings.
+func TestDeployAppliesStorageConfigBeforeOtelOverride(t *testing.T) {
+	const endpoint = "http://collector.benchmark.svc:4317"
+	stop := errors.New("stop at rollout restart")
+	root := repoRoot(t)
+	crds, err := (&Env{Cfg: &config.Config{Root: root}}).generatedCRDs()
+	if err != nil {
+		t.Fatalf("generatedCRDs() error = %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		deploy func(context.Context, *Env) error
+	}{
+		{"deploy apiserver", func(ctx context.Context, e *Env) error { return e.DeployAteAPIServer(ctx) }},
+		{"deploy atelet", func(ctx context.Context, e *Env) error { return e.DeployAtelet(ctx) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &config.Config{
+				Root:                  root,
+				Kind:                  true,
+				SnapshotLocation:      "gs://bucket/",
+				ActorJWTAlgorithm:     "ES256",
+				PostgresReadWriteRole: config.DefaultPostgresReadWriteRole,
+				PostgresOwnerRole:     config.DefaultPostgresOwnerRole,
+				OtlpEndpoint:          endpoint,
+			}
+			var dyn []runtime.Object
+			for _, obj := range crds {
+				dyn = append(dyn, obj.DeepCopy())
+			}
+			namespace := &corev1.Namespace{
+				ObjectMeta: metav1.ObjectMeta{Name: NamespaceAteSystem},
+				Status:     corev1.NamespaceStatus{Phase: corev1.NamespaceActive},
+			}
+			k, dc := fakeDeleteKube(t, []runtime.Object{
+				namespace,
+				otelConfig("http://default:4317"),
+				apiServerDeployment(),
+			}, dyn)
+
+			var applied []string
+			dc.PrependReactor("patch", "*", func(a ktesting.Action) (bool, runtime.Object, error) {
+				if p, ok := a.(ktesting.PatchAction); ok {
+					applied = append(applied, p.GetResource().Resource+"/"+p.GetName())
+				}
+				return true, nil, nil
+			})
+			k.Typed.(*fake.Clientset).PrependReactor("patch", "deployments", func(ktesting.Action) (bool, runtime.Object, error) {
+				return true, nil, stop
+			})
+			e := &Env{Cfg: cfg, Kube: k}
+
+			if err := tc.deploy(t.Context(), e); !errors.Is(err, stop) {
+				t.Fatalf("error = %v, want %v", err, stop)
+			}
+			cm, err := e.Kube.GetConfigMap(t.Context(), NamespaceAteSystem, otelConfigMap)
+			if err != nil || cm == nil || cm.Data[otelEndpointKey] != endpoint {
+				t.Fatalf("%s = %v (%v), want %s=%q", otelConfigMap, cm, err, otelEndpointKey, endpoint)
+			}
+			for _, want := range []string{"configmaps/ate-storage-config", "secrets/ate-storage-credentials"} {
+				if !slices.Contains(applied, want) {
+					t.Errorf("%s was not applied before the OTLP rollout restart (applied: %v)", want, applied)
 				}
 			}
 		})

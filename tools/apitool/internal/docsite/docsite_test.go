@@ -151,8 +151,8 @@ func TestRender_ResourceLinks(t *testing.T) {
 	}{
 		{"methods table under the resource header", `<section class="page-section single">`},
 		{"method returning a resource links it instead of listing its fields", `<p class="description">The <a href="#resource-test.Global.Gadget-fields">Gadget</a> resource.</p>`},
-		{"request heading links its message", `<h3 class="group-title">Request <span class="group-type mono">(<a href="#msg-test.DoRequest">DoRequest</a>)</span></h3>`},
-		{"response heading links its message", `<h3 class="group-title">Response <span class="group-type mono">(<a href="#msg-test.DoResponse">DoResponse</a>)</span></h3>`},
+		{"request heading links its message", `<h3 class="group-title">Request <span class="group-type mono">(<a href="#msg-test.DoRequest">Do<wbr>Request</a>)</span></h3>`},
+		{"response heading links its message", `<h3 class="group-title">Response <span class="group-type mono">(<a href="#msg-test.DoResponse">Do<wbr>Response</a>)</span></h3>`},
 		{"methods table shows the summary", `<td><p>Do it.</p>
 </td>`},
 		{"method section shows the whole doc", `<div class="description"><p>Do it.</p>
@@ -162,6 +162,8 @@ func TestRender_ResourceLinks(t *testing.T) {
 		{"global parent is not a link", `subresource of <span class="mono">Global</span>`},
 		{"response links to the fields on the method's own page", `<td class="mono"><a href="#resource-test.Global.Gadget-fields">Gadget</a></td>`},
 		{"response links to the fields on the other parent's page", `<td class="mono"><a href="#resource-test.Widget.Gadget-fields">Gadget</a></td>`},
+		{"methods table links the request message", `<td class="mono"><a href="#msg-test.DoRequest">Do<wbr>Request</a></td>`},
+		{"methods table links the response message", `<td class="mono"><a href="#msg-test.DoResponse">Do<wbr>Response</a></td>`},
 		{"definition links a message type", `<a class="tok-type" href="#msg-test.DoRequest">DoRequest</a>`},
 		{"definition links a resource type to the fields on its first page", `<a class="tok-type" href="#resource-test.Global.Gadget-fields">Gadget</a>`},
 		{"definition leaves a scalar field type unlinked", `<span class="tok-type">string</span> token`},
@@ -172,9 +174,9 @@ func TestRender_ResourceLinks(t *testing.T) {
 		{"attr row shows preview gate badge", `<span class="attr-name">token <span class="tag tag-preview">preview: TokenGate</span></span>`},
 		{"message table row marks preview field for toggling", `<tr id="msg-test.Foo.scalar_field" class="preview-field">`},
 		{"message table shows preview gate badge", `<td class="mono">scalar_field <span class="tag tag-preview">preview: MyGate</span><a class="anchor-link"`},
-		{"methods table shows preview gate badge", `<td class="mono"><a href="#method-test.Svc.GetWidgetGadget">GetWidgetGadget</a> <span class="tag tag-preview">preview: MethodGate</span></td>`},
+		{"methods table shows preview gate badge", `<td class="mono"><a href="#method-test.Svc.GetWidgetGadget">Get<wbr>Widget<wbr>Gadget</a> <span class="tag tag-preview">preview: MethodGate</span></td>`},
 		{"method section marks preview method for toggling", `<section class="page-section method-section preview-field" id="method-test.Svc.GetWidgetGadget">`},
-		{"method heading shows preview gate badge", `<h2 class="method-title mono">GetWidgetGadget <span class="tag tag-preview">preview: MethodGate</span><a class="anchor-link"`},
+		{"method heading shows preview gate badge", `<h2 class="method-title mono">Get<wbr>Widget<wbr>Gadget <span class="tag tag-preview">preview: MethodGate</span><a class="anchor-link"`},
 		{"proto source line marks preview field for toggling", `<span class="line preview-field" style="--indent: 2">`},
 		{"Kubernetes page is marked", `<section id="resource-test.dev.v1.Sprocket" class="group resource-page k8s-page" hidden>`},
 		{"gRPC page is not marked", `<section id="resource-test.Widget" class="group resource-page" hidden>`},

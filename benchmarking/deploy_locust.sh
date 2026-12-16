@@ -15,10 +15,10 @@
 # limitations under the License.
 
 # End-to-end deploy/uninstall of the locust benchmarking stack:
-#   --deploy:  workloads/deploy.sh --deploy -> locust/build_and_push.sh -> locust/deploy.sh --deploy
-#   --delete:  locust/deploy.sh --delete -> workloads/deploy.sh --delete (reverse order)
+#   --deploy:  deploy_workloads.sh --deploy -> locust/build_and_push.sh -> locust/deploy.sh --deploy
+#   --delete:  locust/deploy.sh --delete -> deploy_workloads.sh --delete (reverse order)
 #
-# Worker count and sandbox class are forwarded to workloads/deploy.sh.
+# Worker count and sandbox class are forwarded to deploy_workloads.sh.
 
 set -o errexit -o nounset -o pipefail
 
@@ -31,9 +31,9 @@ SKIP_BUILD=0
 # Empty keeps the default in locust/deploy.sh (glutton).
 BENCHMARK_USER_CLASS=""
 OTLP_ENDPOINT=""
-# Empty keeps the default in workloads/deploy.sh (256Mi).
+# Empty keeps the default in deploy_workloads.sh (256Mi).
 ACTOR_MEMORY=""
-# Empty keeps the default in workloads/deploy.sh (1 CPU).
+# Empty keeps the default in deploy_workloads.sh (1 CPU).
 ACTOR_CPU=""
 # Empty leaves the WorkerPool pods unsized.
 WORKER_MEMORY=""
@@ -48,18 +48,18 @@ usage() {
   echo "  --delete                Delete locust and then workloads"
   echo "  --worker-count N        Number of WorkerPool replicas (default: 1)"
   echo "  --sandbox-class CLASS   Sandbox runtime for the WorkerPool: gvisor | microvm (default: gvisor)"
-  echo "  --otlp-endpoint URL     Forwarded to workloads/deploy.sh. The address to which an"
+  echo "  --otlp-endpoint URL     Forwarded to deploy_workloads.sh. The address to which an"
   echo "                          instrumented actor container sends telemetry."
-  echo "  --actor-memory SIZE     Forwarded to workloads/deploy.sh. Memory limit for the"
+  echo "  --actor-memory SIZE     Forwarded to deploy_workloads.sh. Memory limit for the"
   echo "                          benchmark ActorTemplates (default: 256Mi)."
-  echo "  --actor-cpu CPU         Forwarded to workloads/deploy.sh. CPU limit for the benchmark"
+  echo "  --actor-cpu CPU         Forwarded to deploy_workloads.sh. CPU limit for the benchmark"
   echo "                          ActorTemplates (default: 1)."
-  echo "  --worker-memory SIZE    Forwarded to workloads/deploy.sh. Memory request and limit"
+  echo "  --worker-memory SIZE    Forwarded to deploy_workloads.sh. Memory request and limit"
   echo "                          for each WorkerPool pod (default: unset, the pod is unsized)."
   echo "  --external-volume-class S"
-  echo "                          Forwarded to workloads/deploy.sh. ExternalVolumeClass for the"
+  echo "                          Forwarded to deploy_workloads.sh. ExternalVolumeClass for the"
   echo "                          glutton-storage external volume; setting it deploys glutton-storage."
-  echo "  --wait-timeout SECONDS  Forwarded to workloads/deploy.sh. The timeout in seconds for"
+  echo "  --wait-timeout SECONDS  Forwarded to deploy_workloads.sh. The timeout in seconds for"
   echo "                          waiting for the workers to be ready (default: 300)"
   echo "  --user-class NAME       Forwarded to locust/deploy.sh. Locust user class,"
   echo "                          lowercase; runs locust/tests/NAME.py (default: glutton)."
@@ -126,7 +126,7 @@ fi
 if [[ "${action}" == "deploy" ]]; then
   echo "=== Deploying benchmark workloads (worker_count=${WORKER_COUNT}, sandbox_class=${SANDBOX_CLASS}) ==="
   # An empty OTLP_ENDPOINT must not become an empty --otlp-endpoint argument,
-  # which would overwrite the default in workloads/deploy.sh with an empty
+  # which would overwrite the default in deploy_workloads.sh with an empty
   # string and send the actor telemetry nowhere.
   workload_args=(--deploy --worker-count "${WORKER_COUNT}" --sandbox-class "${SANDBOX_CLASS}")
   if [[ -n "${OTLP_ENDPOINT}" ]]; then
@@ -147,7 +147,7 @@ if [[ "${action}" == "deploy" ]]; then
   if [[ -n "${WAIT_TIMEOUT_SECS}" ]]; then
     workload_args+=(--wait-timeout "${WAIT_TIMEOUT_SECS}")
   fi
-  "${BENCHMARKING_DIR}/workloads/deploy.sh" "${workload_args[@]}"
+  "${BENCHMARKING_DIR}/deploy_workloads.sh" "${workload_args[@]}"
 
   if [[ "${SKIP_BUILD}" -eq 0 ]]; then
     echo
@@ -174,7 +174,7 @@ elif [[ "${action}" == "delete" ]]; then
 
   echo
   echo "=== Deleting benchmark workloads ==="
-  "${BENCHMARKING_DIR}/workloads/deploy.sh" --delete
+  "${BENCHMARKING_DIR}/deploy_workloads.sh" --delete
 else
   usage
   exit 1

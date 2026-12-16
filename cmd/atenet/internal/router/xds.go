@@ -889,7 +889,14 @@ func (x *XdsServer) buildUpstreamTransportSocket() *corev3.TransportSocket {
 		}
 	}
 
-	upstreamTls := &tlsv3.UpstreamTlsContext{CommonTlsContext: commonTls}
+	// MaxSessionKeys 0 turns off TLS session resumption. On a resumed
+	// handshake the worker sends no certificate, so Envoy checks the one it
+	// saved earlier. That check fails after the worker rotates its
+	// certificate and the old one expires.
+	upstreamTls := &tlsv3.UpstreamTlsContext{
+		CommonTlsContext: commonTls,
+		MaxSessionKeys:   wrapperspb.UInt32(0),
+	}
 	upstreamTlsAny := newAny(upstreamTls)
 	return &corev3.TransportSocket{
 		Name: "envoy.transport_sockets.tls",
