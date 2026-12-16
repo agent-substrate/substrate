@@ -15,10 +15,12 @@
 package config
 
 import (
+	"encoding/csv"
 	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -226,9 +228,19 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 	// tokens minted from the client ServiceAccount, so making it the default
 	// bootstrap owner keeps them working. The deploy warns whenever it is a
 	// bootstrap owner.
-	bootstrapOwners := r.String("ateapi.authz.bootstrapOwners")
-	if bootstrapOwners == "" {
-		bootstrapOwners = installdefaults.ClientPrincipal(r.String("namespace"))
+	bootstrapOwners := []string{installdefaults.ClientPrincipal(r.String("namespace"))}
+	setting, _ := r.Value("ateapi.authz.bootstrapOwners")
+	if setting.Raw != "" {
+		reader := csv.NewReader(strings.NewReader(setting.Raw))
+		reader.TrimLeadingSpace = true
+		lists, err := reader.ReadAll()
+		if err != nil {
+			return nil, fmt.Errorf("%s must be a CSV list of bootstrap owners (from %s): %w", setting.Setting.Key, setting.From.Describe(setting.Setting), err)
+		}
+		if len(lists) != 1 || slices.ContainsFunc(lists[0], func(owner string) bool { return strings.TrimSpace(owner) == "" }) {
+			return nil, &InvalidError{Value: setting, Want: "a single CSV list of nonblank bootstrap owners"}
+		}
+		bootstrapOwners = lists[0]
 	}
 
 	cfg := &Config{
@@ -517,12 +529,6 @@ func validateResolved(cfg *Config, r *Resolved) error {
 			provider, _ := r.Value("atenet.egress.credentialProvider")
 			return fmt.Errorf("%w (from %s)", err, provider.From.Describe(provider.Setting))
 		}
-	}
-	// ate-api-server exits without a bootstrap owner, so catch it before
-	// deploying.
-	if strings.Trim(cfg.APIAuthzBootstrapOwners, " ,") == "" {
-		owners, _ := r.Value("ateapi.authz.bootstrapOwners")
-		return &InvalidError{Value: owners, Want: "a list of at least one bootstrap owner"}
 	}
 	return nil
 }
