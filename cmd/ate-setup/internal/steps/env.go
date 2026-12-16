@@ -165,6 +165,24 @@ func (e *Env) koRunner() (*ko.Runner, error) {
 	return runner, nil
 }
 
+// requireEnvoyDataplaneBuild checks for docker buildx before a deploy changes
+// the cluster, when the deploy will build envoy-dataplane from source. A
+// pre-built install, the agentgateway dataplane, and an install skipping both
+// built-in gateways build nothing with docker.
+func (e *Env) requireEnvoyDataplaneBuild(ctx context.Context) error {
+	if e.Cfg.Images.IsPrebuilt() || e.Cfg.Router == config.RouterAgentgateway ||
+		(e.Cfg.NoAtenetRouter && e.Cfg.NoAtenetEgress) {
+		return nil
+	}
+	if err := images.CheckBuildx(ctx); err != nil {
+		if ctx.Err() != nil {
+			return err
+		}
+		return fmt.Errorf("%w\nOr install pre-built images with --image-repo and --image-tag", err)
+	}
+	return nil
+}
+
 // dockerfileImage returns the reference to install an image built from a
 // Dockerfile rather than with ko, such as envoy-dataplane.
 //

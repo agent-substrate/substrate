@@ -111,6 +111,9 @@ func (d *demo) Deploy(ctx context.Context, e *steps.Env) error {
 	if e.Cfg.KODockerRepo == "" {
 		return fmt.Errorf("KO_DOCKER_REPO must be set (see hack/ate-dev-env.sh.example)")
 	}
+	if err := images.CheckBuildx(ctx); err != nil {
+		return err
+	}
 	if err := d.sub.Deploy(ctx, e); err != nil {
 		return err
 	}
