@@ -258,8 +258,9 @@ func createSchema(ctx context.Context, pool *pgxpool.Pool, schema string) error 
 	return nil
 }
 
-// poolConfig parses a DSN, assumes the configured role, and refreshes TLS
-// material from projected certificate files for each new connection.
+// poolConfig parses a DSN and assumes the configured role. pgx reloads
+// sslcert, sslkey, and sslrootcert from disk for each new connection, so
+// rotated pod certificate files are picked up without a hook here.
 func poolConfig(dsn, role string) (*pgxpool.Config, error) {
 	if role == "" {
 		return nil, fmt.Errorf("PostgreSQL role must not be empty")
@@ -277,22 +278,6 @@ func poolConfig(dsn, role string) (*pgxpool.Config, error) {
 	// Per-statement trace spans; the watch and probe pools inherit this through
 	// resizedPoolConfig.
 	cfg.ConnConfig.Tracer = newQueryTracer(otel.GetTracerProvider(), cfg.ConnConfig)
-	usesTLS := cfg.ConnConfig.TLSConfig != nil
-	for _, fallback := range cfg.ConnConfig.Fallbacks {
-		usesTLS = usesTLS || fallback.TLSConfig != nil
-	}
-	if !usesTLS {
-		return cfg, nil
-	}
-	cfg.BeforeConnect = func(_ context.Context, cc *pgx.ConnConfig) error {
-		fresh, err := pgx.ParseConfig(dsn)
-		if err != nil {
-			return fmt.Errorf("re-reading PostgreSQL TLS material: invalid value")
-		}
-		cc.TLSConfig = fresh.TLSConfig
-		cc.Fallbacks = fresh.Fallbacks
-		return nil
-	}
 	return cfg, nil
 }
 
