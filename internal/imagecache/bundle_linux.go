@@ -180,7 +180,11 @@ func mountOverlay(mountpoint string, lowers []string, upper, work string) error 
 
 	set := func(key, val string) error {
 		if err := unix.FsconfigSetString(fsfd, key, val); err != nil {
-			return fmt.Errorf("while setting overlay %s=%q: %w%s", key, val, err, fsContextLog(fsfd))
+			hint := ""
+			if key == "lowerdir+" {
+				hint = lowerdirAppendHint(err)
+			}
+			return fmt.Errorf("while setting overlay %s=%q: %w%s%s", key, val, err, fsContextLog(fsfd), hint)
 		}
 		return nil
 	}
@@ -208,7 +212,7 @@ func mountOverlay(mountpoint string, lowers []string, upper, work string) error 
 	}
 
 	if err := unix.FsconfigCreate(fsfd); err != nil {
-		return fmt.Errorf("while creating overlay superblock: %w%s", err, fsContextLog(fsfd))
+		return fmt.Errorf("while creating overlay superblock: %w%s%s", err, fsContextLog(fsfd), lowerdirAppendHint(err))
 	}
 	mfd, err := unix.Fsmount(fsfd, unix.FSMOUNT_CLOEXEC, 0)
 	if err != nil {
@@ -219,6 +223,20 @@ func mountOverlay(mountpoint string, lowers []string, upper, work string) error 
 		return fmt.Errorf("while attaching overlay at %q: %w", mountpoint, err)
 	}
 	return nil
+}
+
+// lowerdirAppendHint names the kernel requirement when an overlay mount fails
+// with EINVAL. Older kernels reject "lowerdir+" when it is set, or, before
+// overlayfs moved to the new mount API, only when the superblock is created.
+func lowerdirAppendHint(err error) string {
+	if !errors.Is(err, unix.EINVAL) {
+		return ""
+	}
+	var uts unix.Utsname
+	if unix.Uname(&uts) != nil {
+		return ""
+	}
+	return fmt.Sprintf(" (overlayfs lowerdir+ needs Linux 6.7+ or 6.6.23+; this node runs %s)", unix.ByteSliceToString(uts.Release[:]))
 }
 
 // fsContextLog drains the human-readable message log the kernel queues on an

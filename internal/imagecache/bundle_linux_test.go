@@ -224,6 +224,25 @@ func TestSetupBundleRootfs_RootIsSearchableByNonRoot(t *testing.T) {
 	})
 }
 
+func TestLowerdirAppendHint(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"EINVAL", unix.EINVAL, true},
+		{"wrapped EINVAL", fmt.Errorf("wrapped: %w", unix.EINVAL), true},
+		{"other errno", unix.EPERM, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := lowerdirAppendHint(tc.err)
+			if strings.Contains(got, "lowerdir+ needs Linux 6.7+") != tc.want {
+				t.Errorf("lowerdirAppendHint(%v) = %q, want hint: %v", tc.err, got, tc.want)
+			}
+		})
+	}
+}
+
 // Full overlay mount + UnmountAllUnder round trip; needs CAP_SYS_ADMIN.
 func TestSetupBundleRootfs_MountAndUnmount(t *testing.T) {
 	roottest.Require(t, "mount/unmount")
