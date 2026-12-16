@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/opencontainers/runtime-spec/specs-go"
@@ -81,12 +82,40 @@ func (r *runsc) buildArgs(command, containerName string, extraArgs ...string) []
 // clobbered by the auto-detected default.
 func hasCoreTagsFlag(globalFlags []string) bool {
 	for _, f := range globalFlags {
+		if f == "--" {
+			return false
+		}
+		if !strings.HasPrefix(f, "-") {
+			continue
+		}
 		trimmed := strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-")
 		if trimmed == "enable-core-tags" || strings.HasPrefix(trimmed, "enable-core-tags=") {
 			return true
 		}
 	}
 	return false
+}
+
+// disablesCoreTags reports whether globalFlags explicitly disables runsc's
+// enable-core-tags flag (e.g. --enable-core-tags=false or -enable-core-tags=0).
+func disablesCoreTags(globalFlags []string) bool {
+	disabled := false
+	for _, f := range globalFlags {
+		if f == "--" {
+			break
+		}
+		if !strings.HasPrefix(f, "-") {
+			continue
+		}
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(f, "-"), "-")
+		if trimmed == "enable-core-tags" {
+			disabled = false
+		} else if val, ok := strings.CutPrefix(trimmed, "enable-core-tags="); ok {
+			b, err := strconv.ParseBool(val)
+			disabled = err == nil && !b
+		}
+	}
+	return disabled
 }
 
 // command returns a command object that executes runsc with args.

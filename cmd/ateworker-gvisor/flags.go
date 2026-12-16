@@ -126,6 +126,9 @@ func newFlagStore(ctx context.Context, path string) (*flagStore, error) {
 	if err != nil {
 		return nil, err
 	}
+	if cfg.disablesCoreTags() {
+		slog.WarnContext(ctx, "Linux core scheduling tags disabled via flags configuration; sandboxes may share SMT sibling hyperthreads", slog.String("path", cleanPath))
+	}
 
 	changes := register.WatchFilePath(ctx, cleanPath)
 	store := &flagStore{
@@ -181,5 +184,23 @@ func (s *flagStore) reload() {
 	s.mu.Unlock()
 	if !unchanged {
 		slog.Info("Reloaded flags configuration", slog.String("path", s.path))
+		if cfg.disablesCoreTags() {
+			slog.Warn("Linux core scheduling tags disabled via flags configuration; sandboxes may share SMT sibling hyperthreads", slog.String("path", s.path))
+		}
 	}
+}
+
+func (c *flagConfig) disablesCoreTags() bool {
+	if c == nil {
+		return false
+	}
+	if disablesCoreTags(c.GlobalFlags) {
+		return true
+	}
+	for _, cmd := range c.Commands {
+		if disablesCoreTags(cmd.GlobalFlags) {
+			return true
+		}
+	}
+	return false
 }
