@@ -418,3 +418,45 @@ tests:
     documentSelector:
       path: kind
       value: Deployment
+- it: admits no router client when the allowed identities are null
+  template: atenet-router-agw.yaml
+  set:
+    atenetDataPlane: agentgateway
+    atenetRouter.ingressAllowedSPIFFEIDs: null
+  documentSelector:
+    path: kind
+    value: ConfigMap
+  asserts:
+  - matchRegex:
+      path: data["config.yaml"]
+      pattern: 'source.spiffeId in \[\]'
+- it: exposes only the router ports the agentgateway config serves
+  template: atenet-router-agw.yaml
+  set:
+    atenetDataPlane: agentgateway
+  documentSelector:
+    path: kind
+    value: Service
+  asserts:
+  - lengthEqual:
+      path: spec.ports
+      count: 3
+  - equal:
+      path: spec.ports[0].port
+      value: 443
+  - equal:
+      path: spec.ports[1].port
+      value: 8444
+  - equal:
+      path: spec.ports[2].port
+      value: 15020
+- it: gives the agentgateway egress gateway no sysctl, which only envoy needs for port 443
+  template: atenet-egress-agw.yaml
+  set:
+    atenetDataPlane: agentgateway
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - notExists:
+      path: spec.template.spec.securityContext

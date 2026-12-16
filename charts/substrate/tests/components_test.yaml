@@ -47,6 +47,7 @@ tests:
     atelet.enabled: false
     atenetRouter.enabled: false
     atenetEgress.enabled: false
+    credentialProvider.enabled: false
   template: networkpolicies.yaml
   asserts:
   - hasDocuments:

@@ -52,6 +52,11 @@ podcertificateController:
   # certificates. Each entry uses namespace/service-account=username[,username]
   # form.
   postgresClients: []
+  # Labels and annotations on the podcertificate-controller ServiceAccount.
+  # A label cannot replace the chart's app label.
+  serviceAccount:
+    annotations: {}
+    labels: {}
   replicas: 1
   # Labels added to the pods. They win over the top-level podLabels.
   podLabels: {}
@@ -101,17 +106,23 @@ ateApi:
   podLabels: {}
   replicas: 2
   logLevel: info
-  # The authentication config of the API server: the JWT providers it trusts.
-  # When set, the chart renders it into the ate-api-authentication ConfigMap,
-  # and bootstrap.createAuthConfig does nothing. Empty leaves the ConfigMap to
-  # ate-setup create or the bootstrap Job. Example:
-  #   jwtProviders:
-  #   - name: kubernetes
-  #     issuer: https://kubernetes.default.svc.cluster.local
-  #     audiences: [api.ate-system.svc]
-  #     certificateAuthorityFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
-  #     discoveryTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
-  authentication: {}
+  # The JWT providers that the API server trusts. Set issuer or jwtProviders,
+  # not both. When one is set, the chart renders the ate-api-authentication
+  # ConfigMap, and bootstrap.createAuthConfig does nothing. With neither,
+  # ate-setup create or the bootstrap Job creates the ConfigMap.
+  authentication:
+    # The issuer of the cluster's ServiceAccount tokens, as an HTTPS URL. The
+    # chart trusts it for the audience <api Service>.<namespace>.svc, as the
+    # bootstrap Job does. For https://kubernetes.default.svc, it also uses the
+    # cluster CA and a ServiceAccount token to read the discovery document.
+    issuer: ""
+    # The full list, in the format of ate-api-server. Example:
+    #   - name: kubernetes
+    #     issuer: https://kubernetes.default.svc.cluster.local
+    #     audiences: [api.ate-system.svc]
+    #     certificateAuthorityFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    #     discoveryTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    jwtProviders: []
   # Name of the ConfigMap of ate-api-server environment overrides, such as
   # ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING. The chart creates it from
   # these values, and the pods mount it with envFrom.
@@ -125,7 +136,8 @@ ateApi:
   # external consumers.
   actorJWTIssuer: ""
   # Address (host:port) of the egress gateway that each actor's atunnel dials.
-  # Empty uses the egress gateway of this release.
+  # Empty uses the egress gateway of this release, or no TCP egress for actors
+  # when atenetEgress.enabled is false.
   defaultEgressGatewayAddress: ""
   # mTLS SPIFFE IDs of the clients that hold the ingress_router role, which
   # resumes and lists actors, and the egress_gateway role, which reads and lists
@@ -133,8 +145,8 @@ ateApi:
   # or the egress gateway of this release, or to no client when that gateway is
   # disabled. [] gives the role to no client. A list gives the role to those IDs
   # only, so include the ID of the gateway of this release if it runs.
-  # ingressRouterSPIFFEIDs: []
-  # egressGatewaySPIFFEIDs: []
+  ingressRouterSPIFFEIDs: null
+  egressGatewaySPIFFEIDs: null
   extraArgs: []
   # Runs the pods only on nodes that have these labels.
   nodeSelector: {}

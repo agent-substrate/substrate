@@ -197,7 +197,7 @@ spec:
         - "--namespace={{ .Release.Namespace }}"
         - --port-extproc=50051
         - --extproc-address=127.0.0.1
-        - "--ateapi-address=dns:///{{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443"
+        - "--ateapi-address=dns:///{{ include "substrate.apiServiceHost" . }}:443"
         - --ateapi-ca-file=/run/servicedns.podcert.ate.dev/trust-bundle.pem
         - --ateapi-client-cert=/run/podidentity.podcert.ate.dev/credential-bundle.pem
         - --actor-identity-ca-file=/run/actor-id-ca-certs/ca.crt

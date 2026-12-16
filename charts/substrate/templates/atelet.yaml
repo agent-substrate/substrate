@@ -205,8 +205,8 @@ spec:
         - --root=/var/lib/ate
         - --asset-staging-dir=/var/lib/objectstore-plugin/asset-staging
         - --asset-staging-capacity=8Gi
-        - '--exchange-address={{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:8445'
-        - '--exchange-server-name={{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc'
+        - '--exchange-address={{ include "substrate.apiServiceHost" . }}:8445'
+        - '--exchange-server-name={{ include "substrate.apiServiceHost" . }}'
         {{- end }}
         startupProbe:
         {{- with .Values.objectStorePlugin.node.startupProbe }}
@@ -273,8 +273,8 @@ spec:
         - --client-ca-certs=/run/podidentity.podcert.ate.dev/trust-bundle.pem
         - '--herder-allowed-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate.fullname" (list "ate-api-server" .) }}'
         - --ateapi-ca-file=/run/servicedns.podcert.ate.dev/trust-bundle.pem
-        - '--ateapi-address=k8s:///{{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443'
-        - '--ateapi-server-name={{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc'
+        - '--ateapi-address=k8s:///{{ include "substrate.apiServiceHost" . }}:443'
+        - '--ateapi-server-name={{ include "substrate.apiServiceHost" . }}'
 {{- with .Values.atelet.extraArgs }}
 {{ toYaml . | indent 8 }}
 {{- end }}

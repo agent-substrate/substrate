@@ -26,15 +26,15 @@ tests:
   - equal:
       path: metadata.name
       value: custom-atelet
-    documentIndex: 4
+    documentIndex: 3
   - equal:
       path: metadata.namespace
       value: custom-system
-    documentIndex: 4
+    documentIndex: 3
   - equal:
       path: metadata.name
       value: custom-atenet-router
-    documentIndex: 5
+    documentIndex: 4
   - equal:
       path: metadata.name
       value: custom-atenet-egress
@@ -60,4 +60,4 @@ tests:
   - equal:
       path: metadata.name
       value: custom-atelet
-    documentIndex: 4
+    documentIndex: 3

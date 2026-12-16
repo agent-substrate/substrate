@@ -17,12 +17,10 @@
 #
 # Every pod in ate-system is denied ingress by default; the policies below
 # admit only the flows the control plane needs. NetworkPolicies are additive,
-# so a port is reachable exactly when some policy here (or another one that
-# selects the pod, such as k8s-credential-provider's) admits it. Ports that no
-# policy admits -- the router's /statusz port (4040), the bundled postgres from
-# anything but ate-api-server, atelet's Atelet from anything but
-# ate-api-server -- are reachable only through `kubectl port-forward`, which
-# NetworkPolicy does not filter.
+# so a port is reachable exactly when some policy here admits it. Ports that no
+# policy admits -- the router's /statusz port (4040), atelet's Atelet from
+# anything but ate-api-server -- are reachable only through `kubectl
+# port-forward`, which NetworkPolicy does not filter.
 #
 # Policies only take effect on a cluster whose network plugin enforces them
 # (GKE Dataplane V2, Calico, Cilium, kindnet, ...).
@@ -87,29 +85,6 @@ spec:
     ports:
     - protocol: TCP
       port: exchange
----
-# The bundled postgres is reached only by ate-api-server. The installer runs
-# psql through `kubectl exec`, and the probes are exec probes, so neither needs
-# network access.
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
-metadata:
-  name: {{ include "substrate.fullname" (list "postgres" .) }}
-  namespace: {{ .Release.Namespace }}
-spec:
-  podSelector:
-    matchLabels:
-      app: postgres
-  policyTypes:
-  - Ingress
-  ingress:
-  - from:
-    - podSelector:
-        matchLabels:
-          app: ate-api-server
-    ports:
-    - protocol: TCP
-      port: postgres
 {{- end }}
 {{- if .Values.ateIdpServer.enabled }}
 ---
@@ -165,8 +140,7 @@ spec:
 # admit any source. What can actually reach them is decided by the Service
 # type (ClusterIP by default), any Gateway or LoadBalancer in front of the
 # router, and the cluster's firewall rules; the router itself checks the target
-# actor of every request. The plain http and connect ports exist only on the
-# agentgateway router, so the policy admits nothing on them with envoy.
+# actor of every request.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -181,13 +155,36 @@ spec:
   ingress:
   - ports:
     - protocol: TCP
-      port: http
-    - protocol: TCP
-      port: connect
-    - protocol: TCP
       port: https
     - protocol: TCP
       port: connect-tls
+{{- end }}
+{{- if .Values.credentialProvider.enabled }}
+---
+# Only the egress gateway may reach the provider's gRPC port; every other
+# connection to the provider pods is dropped. The provider also pins the
+# client certificate to the gateway's identity (see the Deployment), so this
+# keeps other pods from reaching it at all. Takes effect only on a cluster
+# whose network plugin enforces NetworkPolicy, such as GKE Dataplane V2.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "substrate.fullname" (list "k8s-credential-provider" .) }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: k8s-credential-provider
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: atenet-egress
+    ports:
+    - protocol: TCP
+      port: 50051
 {{- end }}
 {{- if .Values.atenetEgress.enabled }}
 ---
@@ -222,7 +219,7 @@ spec:
 # otel-system, a user's Prometheus), so these admit any source. They serve
 # metrics and readiness only; the router's /statusz is not among them.
 #
-# k8s-credential-provider is left out: its own policy admits only the egress
+# k8s-credential-provider is left out: its policy above admits only the egress
 # gateway, and it stays that way (docs/egress-credential-injection.md). Its
 # kubelet probes come from the node, which NetworkPolicy does not block.
 apiVersion: networking.k8s.io/v1
@@ -236,7 +233,7 @@ spec:
     - key: app
       operator: NotIn
       values:
-      - {{ include "substrate.fullname" (list "k8s-credential-provider" .) }}
+      - k8s-credential-provider
   policyTypes:
   - Ingress
   ingress:

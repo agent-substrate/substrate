@@ -17,23 +17,14 @@ limitations under the License.
 {{- if .Values.podcertificateController.enabled }}
 {{- $pc := .Values.podcertificateController }}
 {{- $namespace := include "substrate.podcertNamespace" . }}
-{{- if and $pc.createNamespace (ne $namespace .Release.Namespace) }}
-apiVersion: v1
-kind: Namespace
-metadata:
-  name: {{ $namespace }}
-  annotations:
-    # An uninstall keeps the namespace, and with it the CA pool Secrets.
-    helm.sh/resource-policy: keep
----
-{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
   name: podcertificate-controller
   namespace: {{ $namespace }}
-  labels:
-    app: podcertificate-controller
+  {{- with include "substrate.serviceAccountMetadata" (list "podcertificateController" (dict "app" "podcertificate-controller") .) }}
+  {{- . | trim | nindent 2 }}
+  {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -169,6 +160,7 @@ spec:
 {{ toYaml $pc.resources | indent 10 }}
         args:
         - --in-cluster=true
+        - {{ printf "--preview=%s" (join "," .Values.preview) | quote }}
         - --sharding-pod-namespace=$(POD_NAMESPACE)
         - --sharding-pod-name=$(POD_NAME)
         - --sharding-pod-uid=$(POD_UID)

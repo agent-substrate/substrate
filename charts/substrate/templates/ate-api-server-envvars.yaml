@@ -38,7 +38,7 @@ credentialsSecret skips the check. */}}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ .Values.ateApi.envVarsConfigMap }}
+  name: {{ required "ateApi.envVarsConfigMap is required" .Values.ateApi.envVarsConfigMap }}
   namespace: {{ .Release.Namespace }}
 data:
   ATE_API_SNAPSHOT_LOCATION: {{ $snapshotLocation | quote }}

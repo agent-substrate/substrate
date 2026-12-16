@@ -94,8 +94,8 @@ spec:
         "prometheus.io/scrape" "true"
         "prometheus.io/port" "9090" }}
       {{- /* ate-api-server reads its authentication config at startup. */}}
-      {{- with .Values.ateApi.authentication }}
-      {{- $_ := set $annotations "checksum/api-authentication" (toYaml . | sha256sum) }}
+      {{- with include "substrate.authenticationProviders" . }}
+      {{- $_ := set $annotations "checksum/api-authentication" (sha256sum .) }}
       {{- end }}
       {{- with include "substrate.podAnnotations" (list $annotations .) }}
       annotations:
@@ -127,7 +127,7 @@ spec:
         - --exchange-listen=:8445
         - --actor-jwt-issuer=$(ATE_API_ACTOR_JWT_ISSUER)
         - --transfer-service-account=$(ATE_API_SNAPSHOT_TRANSFER_SERVICE_ACCOUNT)
-        - '--ateapi-server-name={{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc'
+        - '--ateapi-server-name={{ include "substrate.apiServiceHost" . }}'
         {{- end }}
         ports:
         - name: exchange
@@ -213,7 +213,8 @@ spec:
         - "--actor-jwt-issuer=@env"
         - "--actor-id-jwt-pool=/run/actor-id-jwt-pool/pool.json"
         - "--actor-id-ca-pool=/run/actor-id-ca-pool/pool.json"
-        - "--default-egress-gateway-address={{ .Values.ateApi.defaultEgressGatewayAddress | default (printf "%s.%s.svc:443" (include "substrate.fullname" (list "atenet-egress" .)) .Release.Namespace) }}"
+        {{- /* Empty leaves actors with no TCP egress, as ate-setup --no-atenet-egress does. */}}
+        - "--default-egress-gateway-address={{ .Values.ateApi.defaultEgressGatewayAddress | default (ternary (printf "%s.%s.svc:443" (include "substrate.fullname" (list "atenet-egress" .)) .Release.Namespace) "" .Values.atenetEgress.enabled) }}"
         - '--atelet-service-account={{ include "substrate.fullname" (list "atelet" .) }}'
         - '--controller-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate.fullname" (list "ate-controller" .) }}'
         - '--api-server-sidecar-spiffe-id=spiffe://cluster.local/ns/{{ .Release.Namespace }}/sa/{{ include "substrate.fullname" (list "ate-api-server" .) }}'
@@ -249,7 +250,6 @@ spec:
         envFrom:
         - configMapRef:
             name: {{ .Values.ateApi.envVarsConfigMap }}
-            optional: true
         volumeMounts:
         - name: kube-api-access
           mountPath: /var/run/secrets/kubernetes.io/serviceaccount

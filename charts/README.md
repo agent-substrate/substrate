@@ -11,9 +11,14 @@ The chart README has the install steps and the values. [`examples/substrate-dev`
 The chart has:
 
 - `Chart.yaml` and `values.yaml`.
+- `CHANGELOG.md`: the user-visible changes to the chart.
 - `templates/`: the Kubernetes objects. `_helpers.tpl` holds the shared names, labels and image references.
 - `tests/`: [helm-unittest](https://github.com/helm-unittest/helm-unittest) suites, with snapshots in `tests/__snapshot__`.
 - `files/`: configs that the templates render with `tpl` or `.Files.Get`.
+
+## Changelog
+
+Add each user-visible chart change to `substrate/CHANGELOG.md`, under `Unreleased`, in the same PR. A user-visible change is a new, renamed or removed value, a changed default, a change to the rendered objects, or a new upgrade step. At a release, rename `Unreleased` to the release version.
 
 ## Generated files
 
@@ -27,7 +32,7 @@ The chart has:
 
 It also copies `pkg/postgressetup/setup.sql` to `../examples/substrate-dev/files/postgres-setup.sql`.
 
-The agentgateway configs in `substrate/files/atenet-*-agw-config.yaml` are maintained by hand.
+The agentgateway configs in `substrate/files/atenet-*-agw-config.yaml.tpl` are maintained by hand.
 
 When a change to `manifests/ate-install` touches these files, run `hack/update/chart-files.sh`. `hack/update/codegen.sh` also runs it. `hack/verify/chart-files.sh` fails when the copies are out of date.
 

@@ -16,6 +16,7 @@ suite: Preview gates
 templates:
 - ate-controller.yaml
 - k8s-credential-provider.yaml
+- pod-certificate-controller.yaml
 set:
   preview: [IngressCache, ExternalVolumes]
 tests:
@@ -23,6 +24,7 @@ tests:
   templates:
   - ate-controller.yaml
   - k8s-credential-provider.yaml
+  - pod-certificate-controller.yaml
   documentSelector:
     path: kind
     value: Deployment

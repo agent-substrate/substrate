@@ -20,13 +20,25 @@ bucket of the snapshots and the credentials Secret of the object-store plugins.
 */}}
 {{- if .Values.devRustfs.enabled }}
 {{- $core := include "substrate-dev.coreContext" . | fromJson }}
-{{- $name := include "substrate.fullname" (list "rustfs" $core) }}
-{{- $credentials := include "substrate.fullname" (list "rustfs-credentials" $core) }}
-{{- $bucketInit := include "substrate.fullname" (list "rustfs-bucket-init" $core) }}
+{{- /* Fixed names, as in manifests/ate-install/kind/rustfs.yaml: the
+objectStorePlugin values of values.yaml name them, and ate-setup's microVM
+asset staging waits for the Deployment by name. */}}
+{{- $name := "rustfs" }}
+{{- $credentials := "rustfs-credentials" }}
 {{- $bucket := .Values.devRustfs.bucket }}
 {{- if not (regexMatch "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$" $bucket) }}
 {{- fail (printf "devRustfs.bucket must be an S3 bucket name, got %q" $bucket) }}
 {{- end }}
+{{- $bucketInitPod := include "substrate-dev.rustfsBucketInitPod" (dict
+  "ctx" .
+  "core" $core
+  "name" $name
+  "credentials" $credentials
+  "bucket" $bucket) }}
+{{- /* A Job's pod template cannot change, so the name carries its hash: a
+change replaces the Job. ate-setup and the kind staging script find it by its
+app label. */}}
+{{- $bucketInit := printf "rustfs-bucket-init-%s" ($bucketInitPod | sha256sum | trunc 8) }}
 # The static access keys of a development RustFS.
 apiVersion: v1
 kind: Secret
@@ -40,7 +52,7 @@ stringData:
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ include "substrate.fullname" (list "rustfs-data" $core) }}
+  name: rustfs-data
   namespace: {{ .Release.Namespace }}
 spec:
   accessModes: [ReadWriteOnce]
@@ -74,6 +86,9 @@ metadata:
   namespace: {{ .Release.Namespace }}
 spec:
   replicas: 1
+  # One ReadWriteOnce volume: stop the old pod before the new one starts.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: rustfs
@@ -83,6 +98,10 @@ spec:
         app: rustfs
     spec:
       automountServiceAccountToken: false
+      {{- with .Values.devRustfs.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with include "substrate.imagePullSecrets" $core }}{{- . | nindent 6 }}{{- end }}
       securityContext:
         runAsUser: 10001
@@ -115,62 +134,33 @@ spec:
             secretKeyRef:
               name: {{ $credentials }}
               key: AWS_SECRET_ACCESS_KEY
+        readinessProbe:
+          tcpSocket:
+            port: api
+          periodSeconds: 2
+        {{- with .Values.devRustfs.resources }}
+        resources:
+          {{- toYaml . | nindent 10 }}
+        {{- end }}
         volumeMounts:
         - name: data
           mountPath: /data
       volumes:
       - name: data
         persistentVolumeClaim:
-          claimName: {{ include "substrate.fullname" (list "rustfs-data" $core) }}
+          claimName: rustfs-data
 ---
 apiVersion: batch/v1
 kind: Job
 metadata:
-  # ate-setup's microVM asset staging waits for this name, as in
-  # manifests/ate-install/kind/rustfs.yaml. A Job cannot change, so
-  # changing devRustfs.bucket needs an uninstall or a deleted Job first.
   name: {{ $bucketInit }}
   namespace: {{ .Release.Namespace }}
+  labels:
+    app: rustfs-bucket-init
 spec:
   backoffLimit: 10
   template:
-    metadata:
-      labels:
-        app: rustfs-bucket-init
-    spec:
-      automountServiceAccountToken: false
-      restartPolicy: OnFailure
-      {{- with include "substrate.imagePullSecrets" $core }}{{- . | nindent 6 }}{{- end }}
-      containers:
-      - name: create-bucket
-        image: {{ include "substrate.thirdPartyImage" (list .Values.devRustfs.bucketInitImage $core) }}
-        envFrom:
-        - secretRef:
-            name: {{ $credentials }}
-        env:
-        - name: AWS_REGION
-          value: us-east-1
-        - name: AWS_ENDPOINT_URL
-          value: http://{{ $name }}.{{ .Release.Namespace }}.svc:9000
-        command:
-        - /bin/sh
-        - -c
-        - |
-          set -e
-          for i in $(seq 1 60); do
-            if aws s3api head-bucket --bucket {{ $bucket }} 2>/dev/null; then
-              echo "bucket {{ $bucket }} exists"
-              exit 0
-            fi
-            if aws s3api create-bucket --bucket {{ $bucket }} 2>/dev/null; then
-              echo "bucket {{ $bucket }} created"
-              exit 0
-            fi
-            echo "waiting for rustfs ($i/60)"
-            sleep 2
-          done
-          echo "timed out waiting for rustfs"
-          exit 1
+    {{- $bucketInitPod | nindent 4 }}
 {{- if $core.Values.networkPolicies.enabled }}
 ---
 # The substrate chart denies ingress to the pods of the release namespace. The
@@ -198,4 +188,49 @@ spec:
     - protocol: TCP
       port: api
 {{- end }}
+{{- end }}
+
+{{- define "substrate-dev.rustfsBucketInitPod" -}}
+{{- $ctx := .ctx -}}
+metadata:
+  labels:
+    app: rustfs-bucket-init
+spec:
+  automountServiceAccountToken: false
+  restartPolicy: OnFailure
+  {{- with $ctx.Values.devRustfs.nodeSelector }}
+  nodeSelector:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  {{- with include "substrate.imagePullSecrets" .core }}{{- . | nindent 2 }}{{- end }}
+  containers:
+  - name: create-bucket
+    image: {{ include "substrate.thirdPartyImage" (list $ctx.Values.devRustfs.bucketInitImage .core) }}
+    envFrom:
+    - secretRef:
+        name: {{ .credentials }}
+    env:
+    - name: AWS_REGION
+      value: us-east-1
+    - name: AWS_ENDPOINT_URL
+      value: http://{{ .name }}.{{ $ctx.Release.Namespace }}.svc:9000
+    command:
+    - /bin/sh
+    - -c
+    - |
+      set -e
+      for i in $(seq 1 60); do
+        if aws s3api head-bucket --bucket {{ .bucket }} 2>/dev/null; then
+          echo "bucket {{ .bucket }} exists"
+          exit 0
+        fi
+        if aws s3api create-bucket --bucket {{ .bucket }} 2>/dev/null; then
+          echo "bucket {{ .bucket }} created"
+          exit 0
+        fi
+        echo "waiting for rustfs ($i/60)"
+        sleep 2
+      done
+      echo "timed out waiting for rustfs"
+      exit 1
 {{- end }}

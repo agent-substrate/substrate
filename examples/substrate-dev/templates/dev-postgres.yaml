@@ -35,22 +35,31 @@ pkg/postgressetup, which hack/update/chart-files.sh copies to files/.
 {{- if not $pg.clientCertificates.enabled }}
 {{- fail "devPostgres authenticates clients by certificate: set core.postgres.clientCertificates.enabled=true" }}
 {{- end }}
+{{- /* The two refs can name one Secret, with a key for each connection string. */}}
+{{- $rw := $pg.readWriteConnectionStringSecretRef }}
+{{- $owner := $pg.ownerConnectionStringSecretRef }}
+{{- $secrets := dict }}
+{{- $_ := set $secrets $rw.name (dict $rw.key (printf $url "substrate_readwrite_user" "substrate_readwrite_user" "substrate_readwrite_user")) }}
+{{- if hasKey $secrets $owner.name }}
+{{- if eq $rw.key $owner.key }}
+{{- fail "core.postgres.readWriteConnectionStringSecretRef and ownerConnectionStringSecretRef name the same Secret, so they need different keys" }}
+{{- end }}
+{{- $_ := set (get $secrets $owner.name) $owner.key (printf $url "substrate_owner_user" "substrate_owner_user" "substrate_owner_user") }}
+{{- else }}
+{{- $_ := set $secrets $owner.name (dict $owner.key (printf $url "substrate_owner_user" "substrate_owner_user" "substrate_owner_user")) }}
+{{- end }}
+{{- range $secretName, $data := $secrets }}
 apiVersion: v1
 kind: Secret
 metadata:
-  name: {{ $pg.readWriteConnectionStringSecretRef.name }}
-  namespace: {{ .Release.Namespace }}
+  name: {{ $secretName }}
+  namespace: {{ $.Release.Namespace }}
 stringData:
-  {{ $pg.readWriteConnectionStringSecretRef.key }}: {{ printf $url "substrate_readwrite_user" "substrate_readwrite_user" "substrate_readwrite_user" | quote }}
+  {{- range $key, $value := $data }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
 ---
-apiVersion: v1
-kind: Secret
-metadata:
-  name: {{ $pg.ownerConnectionStringSecretRef.name }}
-  namespace: {{ .Release.Namespace }}
-stringData:
-  {{ $pg.ownerConnectionStringSecretRef.key }}: {{ printf $url "substrate_owner_user" "substrate_owner_user" "substrate_owner_user" | quote }}
----
+{{- end }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -122,6 +131,10 @@ spec:
         app: postgres
     spec:
       automountServiceAccountToken: false
+      {{- with .Values.devPostgres.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       {{- with include "substrate.imagePullSecrets" $core }}{{- . | nindent 6 }}{{- end }}
       securityContext:
         # Leave runAsUser unset on the postgres container: the kubelet then
@@ -248,4 +261,29 @@ spec:
       resources:
         requests:
           storage: {{ .Values.devPostgres.storage }}
+{{- if $core.Values.networkPolicies.enabled }}
+---
+# The substrate chart denies ingress to the pods of the release namespace. Only
+# ate-api-server reaches PostgreSQL. The probes and the postStart hook run in
+# the pod, so they need no network access.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: ate-api-server
+    ports:
+    - protocol: TCP
+      port: postgres
+{{- end }}
 {{- end }}

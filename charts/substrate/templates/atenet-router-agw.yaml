@@ -29,9 +29,9 @@ kind: ConfigMap
 metadata:
   name: {{ include "substrate.fullname" (list "atenet-router-agentgateway-config" .) }}
   namespace: {{ .Release.Namespace }}
-# files/atenet-router-agw-config.yaml holds the data, rendered with tpl.
+# files/atenet-router-agw-config.yaml.tpl holds the data, rendered with tpl.
 data:
-{{ tpl (.Files.Get "files/atenet-router-agw-config.yaml") . | trimSuffix "\n" | indent 2 }}
+{{ tpl (.Files.Get "files/atenet-router-agw-config.yaml.tpl") . | trimSuffix "\n" | indent 2 }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -85,12 +85,8 @@ spec:
 {{- end }}
 {{- end }}
         ports:
-        - name: http
-          containerPort: 8080
         - name: https
           containerPort: 8443
-        - name: connect
-          containerPort: 8081
         - name: connect-tls
           containerPort: 8444
         - name: readiness
@@ -124,8 +120,6 @@ spec:
               signerName: servicedns.podcert.ate.dev/identity
               keyType: ECDSAP256
               credentialBundlePath: credential-bundle.pem
-              certificateChainPath: cert.pem
-              keyPath: key.pem
       - name: servicedns-ca
         projected:
           sources:
@@ -142,8 +136,6 @@ spec:
               signerName: podidentity.podcert.ate.dev/identity
               keyType: ECDSAP256
               credentialBundlePath: credential-bundle.pem
-              certificateChainPath: cert.pem
-              keyPath: key.pem
           - clusterTrustBundle:
               signerName: podidentity.podcert.ate.dev/identity
               labelSelector:
@@ -162,17 +154,9 @@ spec:
   selector:
     app: atenet-router
   ports:
-  - name: http
-    port: 80
-    targetPort: 8080
-    protocol: TCP
   - name: https
     port: 443
     targetPort: 8443
-    protocol: TCP
-  - name: connect
-    port: 8081
-    targetPort: 8081
     protocol: TCP
   - name: connect-tls
     port: 8444

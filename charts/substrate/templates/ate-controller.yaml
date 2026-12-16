@@ -109,7 +109,7 @@ spec:
         # The binary default names the api Service for release
         # "substrate" in namespace "ate-system". k8s:/// watches the
         # Service's EndpointSlices.
-        - "--ateapi-conn-spec=k8s:///{{ include "substrate.fullname" (list "api" .) }}.{{ .Release.Namespace }}.svc:443"
+        - "--ateapi-conn-spec=k8s:///{{ include "substrate.apiServiceHost" . }}:443"
         - '--atelet-service-account={{ include "substrate.fullname" (list "atelet" .) }}'
         - '--router-service-account={{ include "substrate.fullname" (list "atenet-router" .) }}'
         - "--ateapi-ca-file=/run/servicedns-ca/trust-bundle.pem"

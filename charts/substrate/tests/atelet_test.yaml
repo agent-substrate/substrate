@@ -354,3 +354,39 @@ tests:
       content:
         name: atelet-base
         mountPath: /var/lib/atelet
+- it: drops a trailing slash from the mirror registry
+  template: atelet.yaml
+  documentSelector:
+    path: kind
+    value: DaemonSet
+  set:
+    global.imageRegistry: mirror.example.com/
+    image.tag: v1
+    objectStorePlugin.image: example.com/azure-blob-plugin:v1
+  asserts:
+  - equal:
+      path: spec.template.spec.containers[?(@.name == "atelet")].image
+      value: mirror.example.com/agent-substrate/substrate/atelet:v1
+  - equal:
+      path: spec.template.spec.initContainers[0].image
+      value: mirror.example.com/azure-blob-plugin:v1
+- it: leaves an empty image repository out of the image reference
+  template: atelet.yaml
+  documentSelector:
+    path: kind
+    value: DaemonSet
+  set:
+    image.registry: registry.example.com/
+    image.repository: ""
+    image.tag: v1
+  asserts:
+  - equal:
+      path: spec.template.spec.containers[?(@.name == "atelet")].image
+      value: registry.example.com/atelet:v1
+- it: lets only a ko:// registry carry a path
+  template: atelet.yaml
+  set:
+    image.registry: https://ghcr.io
+  asserts:
+  - failedTemplate:
+      errorMessage: 'image.registry ("https://ghcr.io") carries a path. It is now the registry host only: keep the path in image.repository, e.g. registry: ghcr.io, repository: agent-substrate/substrate.'

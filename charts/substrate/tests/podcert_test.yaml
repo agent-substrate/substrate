@@ -29,29 +29,18 @@ tests:
       - kind: ServiceAccount
         namespace: podcertificate-controller-system
         name: podcertificate-controller
-- it: creates the companion namespace and keeps it on uninstall
-  documentSelector:
-    path: kind
-    value: Namespace
-  asserts:
-  - equal:
-      path: metadata.name
-      value: podcertificate-controller-system
-  - equal:
-      path: metadata.annotations["helm.sh/resource-policy"]
-      value: keep
 - it: puts every namespaced object in the companion namespace that the value names
   set:
     podcertificateController.namespace: signers
   asserts:
   - equal:
-      path: metadata.name
+      path: metadata.namespace
       value: signers
     documentIndex: 0
   - equal:
       path: metadata.namespace
       value: signers
-    documentIndex: 1
+    documentIndex: 3
   - equal:
       path: metadata.namespace
       value: signers
@@ -61,29 +50,9 @@ tests:
       value: signers
     documentIndex: 5
   - equal:
-      path: metadata.namespace
-      value: signers
-    documentIndex: 6
-  - equal:
       path: subjects[0].namespace
       value: signers
-    documentIndex: 3
-- it: leaves the namespace to its owner when createNamespace is false
-  set:
-    podcertificateController.createNamespace: false
-  asserts:
-  - containsDocument:
-      kind: Namespace
-      apiVersion: v1
-    not: true
-- it: does not render the release namespace
-  set:
-    podcertificateController.namespace: certificate-system
-  asserts:
-  - containsDocument:
-      kind: Namespace
-      apiVersion: v1
-    not: true
+    documentIndex: 2
 - it: renders nothing when disabled
   set:
     podcertificateController.enabled: false
@@ -180,3 +149,29 @@ tests:
         limits:
           cpu: "1"
           memory: 512Mi
+- it: adds the configured labels and annotations to the ServiceAccount
+  set:
+    podcertificateController.serviceAccount.labels:
+      team: platform
+    podcertificateController.serviceAccount.annotations:
+      example.com/role: signer
+  documentSelector:
+    path: kind
+    value: ServiceAccount
+  asserts:
+  - equal:
+      path: metadata.labels
+      value:
+        app: podcertificate-controller
+        team: platform
+  - equal:
+      path: metadata.annotations
+      value:
+        example.com/role: signer
+- it: keeps the app label of the ServiceAccount
+  set:
+    podcertificateController.serviceAccount.labels:
+      app: other
+  asserts:
+  - failedTemplate:
+      errorMessage: "podcertificateController.serviceAccount.labels must not set app: the chart sets it"
