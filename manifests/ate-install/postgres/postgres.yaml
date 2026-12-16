@@ -184,14 +184,6 @@ spec:
             - nc -z 127.0.0.1 5432
           initialDelaySeconds: 2
           periodSeconds: 2
-        # Wait up to 120s for initdb to finish and the TCP listener to accept
-        # connections before livenessProbe starts checking the container.
-        startupProbe:
-          tcpSocket:
-            port: postgres
-          periodSeconds: 5
-          timeoutSeconds: 5
-          failureThreshold: 24
         livenessProbe:
           exec:
             command:
@@ -200,7 +192,6 @@ spec:
             - pg_isready -U "${POSTGRES_USER}" -d postgres
           initialDelaySeconds: 10
           periodSeconds: 10
-          timeoutSeconds: 5
         args:
         - -c
         - config_file=/etc/postgresql/postgresql.conf

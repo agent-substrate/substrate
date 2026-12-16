@@ -63,7 +63,6 @@ spec:
             port: https
             scheme: HTTPS
           periodSeconds: 10
-          timeoutSeconds: 5
         securityContext:
           allowPrivilegeEscalation: false
           runAsNonRoot: true
