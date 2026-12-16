@@ -255,6 +255,9 @@ func (s *Atelet) ensureSandboxAssets(ctx context.Context, rec *sandboxAssetsReco
 	for i, fn := range work {
 		i, fn := i, fn
 		g.Go(func() error {
+			if err := gctx.Err(); err != nil {
+				return err
+			}
 			res, err := fn(gctx)
 			if err != nil {
 				return err

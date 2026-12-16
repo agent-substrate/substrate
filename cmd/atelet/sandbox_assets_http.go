@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -208,6 +209,27 @@ func sleepWithContext(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// classifyHTTPDoError maps an http.Client.Do error to a URL-free error and
+// reports whether the request should be retried. http.Client can embed raw
+// redirect Location headers in inner errors (such as malformed Location parse
+// errors), so this never formats the inner error text.
+func classifyHTTPDoError(ctx context.Context, err error) (error, bool) {
+	if errors.Is(err, errRedirectNotAllowed) {
+		return urlErrorCause(err), false
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return ctxErr, false
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		return context.DeadlineExceeded, true
+	}
+	var netErr net.Error
+	if errors.As(err, &netErr) && netErr.Timeout() {
+		return errors.New("HTTP request timed out"), true
+	}
+	return errors.New("HTTP request failed"), true
+}
+
 // doHTTPAsset GETs rawURL and hands the 200 response body to consume, retrying
 // transport errors, mid-stream read drops, and transient HTTP statuses (408,
 // 429, 5xx, and GitHub's 618 expired-redirect status). Each attempt requests
@@ -233,9 +255,8 @@ func (s *Atelet) doHTTPAsset(ctx context.Context, rawURL, shown string, consume 
 		}
 		resp, err := s.httpClient.Do(req)
 		if err != nil {
-			// strip *url.Error so redirect targets and query strings never leak
-			cause := urlErrorCause(err)
-			if errors.Is(err, errRedirectNotAllowed) || ctx.Err() != nil {
+			cause, retryable := classifyHTTPDoError(ctx, err)
+			if !retryable {
 				return fmt.Errorf("while fetching %s: %w", shown, cause)
 			}
 			lastErr = fmt.Errorf("while fetching %s: %w", shown, cause)
