@@ -50,6 +50,8 @@ jobs:
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       with:
         fetch-depth: 0
+    - name: Configure Docker Hub mirror
+      run: .github/scripts/configure-docker-mirror.sh
     - name: Setup Go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
@@ -170,6 +172,8 @@ jobs:
       with:
         # proto-breaking.sh compares against a release tag.
         fetch-depth: 0
+    - name: Configure Docker Hub mirror
+      run: .github/scripts/configure-docker-mirror.sh
     - name: Setup Go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
@@ -310,6 +314,7 @@ jobs:
           matrix.ip_family != 'ipv4' && format('-{0}', matrix.ip_family) || '',
           matrix.preview == 'on' && '-preview' || '') }}
       ARTIFACTS: ${{ github.workspace }}/_artifacts
+      DOCKERHUB_MIRROR: https://mirror.gcr.io
       # Cache the envoy-dataplane Rust build. Only main writes it, so PRs
       # share one copy instead of each storing their own.
       DOCKER_BUILD_FLAGS: >-
@@ -320,6 +325,8 @@ jobs:
     steps:
     - name: Checkout
       uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+    - name: Configure Docker Hub mirror
+      run: .github/scripts/configure-docker-mirror.sh
     - name: Setup Go
       uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
       with:
@@ -340,10 +347,14 @@ jobs:
       # Host networking and plain HTTP let it push to the kind registry.
       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       with:
-        driver-opts: network=host
+        driver-opts: |
+          image=moby/buildkit:buildx-stable-1@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
+          network=host
         buildkitd-config-inline: |
           [registry."localhost:5001"]
             http = true
+          [registry."docker.io"]
+            mirrors = ["mirror.gcr.io"]
     - name: Expose GitHub runtime to buildx
       # buildx's gha cache backend reads these from the environment, but the
       # runner only passes them to actions, not to run steps.
