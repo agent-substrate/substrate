@@ -786,6 +786,9 @@ func TestTrackerBackoff(t *testing.T) {
 
 // recordingHandler is a slog.Handler that keeps the records it handles.
 type recordingHandler struct {
+	// onHandle, if set, is called with each record as it is logged.
+	onHandle func(slog.Record)
+
 	mu      sync.Mutex
 	records []slog.Record
 }
@@ -793,6 +796,9 @@ type recordingHandler struct {
 func (h *recordingHandler) Enabled(context.Context, slog.Level) bool { return true }
 
 func (h *recordingHandler) Handle(_ context.Context, r slog.Record) error {
+	if h.onHandle != nil {
+		h.onHandle(r)
+	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.records = append(h.records, r)
