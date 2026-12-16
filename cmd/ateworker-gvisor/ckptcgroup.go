@@ -238,42 +238,48 @@ func isCheckpointDataFile(name string) bool {
 }
 
 // evictCheckpointCache is a var so tests can observe eviction.
-var evictCheckpointCache = snapshotcache.EvictWithRetries
+var evictCheckpointCache = func(ctx context.Context, dir *snapshotcache.Dir) {
+	dir.EvictWithRetries(ctx)
+}
 
-// dropActorCheckpointCacheAsync pins the snapshot data files in restoreDir
+// dropActorCheckpointCacheAsync pins restoreDir and its snapshot data files
 // while the caller holds the actor lock. When the restore dir is not preserved
 // and nothing else links the files, it unlinks them immediately: the kernel
 // frees pages and blocks once the sentry closes its open FDs, and the actor's
 // cgroup is no longer charged for them. When the restore dir is preserved, or
 // a file has another link, such as atelet's snapshot cache entry it was staged
 // from, so that unlinking would free nothing, it waits in the background
-// (bounded by actorCtx) for async restore page loading to finish and evicts
-// clean pages from the host page cache, then unlinks the files unless the
-// dir is preserved.
+// (bounded by actorCtx) for async restore page loading to finish, evicts clean
+// pages from the host page cache, and then unlinks the files unless the dir is
+// preserved. If actorCtx ends early, it skips remaining wait and eviction work
+// and still unlinks its pinned files unless the dir is preserved.
 func dropActorCheckpointCacheAsync(actorCtx context.Context, actorUID, restoreDir string, preserveRestoreDir bool, waitRestore func(context.Context) error) {
-	targets := snapshotcache.FindFiles(restoreDir, isCheckpointDataFile)
-	if len(targets) == 0 {
+	dir := snapshotcache.OpenDir(restoreDir, isCheckpointDataFile)
+	if dir == nil {
 		return
 	}
-	if !preserveRestoreDir && !anyLinkedElsewhere(targets) {
-		snapshotcache.DropFiles(targets)
+	if !preserveRestoreDir && !anyLinkedElsewhere(dir.Files()) {
+		dir.Drop()
+		_ = dir.Close()
 		return
 	}
 	go func() {
+		defer func() {
+			if !preserveRestoreDir {
+				dir.Drop()
+			}
+			_ = dir.Close()
+		}()
 		if waitRestore != nil {
 			if err := waitRestore(actorCtx); err != nil {
-				slog.Warn("Skipping checkpoint page cache eviction after restore wait error",
-					slog.String("actorUID", actorUID), slog.Any("err", err))
-				if !preserveRestoreDir {
-					snapshotcache.DropFiles(targets)
+				if actorCtx.Err() == nil {
+					slog.Warn("Skipping checkpoint page cache eviction after restore wait error",
+						slog.String("actorUID", actorUID), slog.Any("err", err))
 				}
 				return
 			}
 		}
-		evictCheckpointCache(targets)
-		if !preserveRestoreDir {
-			snapshotcache.DropFiles(targets)
-		}
+		evictCheckpointCache(actorCtx, dir)
 	}()
 }
 

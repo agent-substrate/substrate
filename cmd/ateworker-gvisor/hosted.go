@@ -46,7 +46,7 @@ type hostedActor struct {
 	usage *workerstats.Activation
 	// deadReported keeps the usage sweep to one warning per activation.
 	deadReported atomic.Bool
-	// ctx is canceled when the actor is replaced or unhosted.
+	// ctx is canceled when the actor is terminated, replaced, unhosted, or shut down.
 	ctx    context.Context
 	cancel context.CancelFunc
 	// stopping is set before ateworker itself stops the sandbox, so watchSandbox

@@ -130,6 +130,9 @@ message ActorDirs {
   // +k8s:maxLength=4096 # PATH_MAX
   string checkpoint_dir = 3;
   // Where the snapshot files RestoreWorkload reads have been downloaded to.
+  // Unless preserve_restore_dir is set, the caller creates a new directory for
+  // each RestoreWorkload and the worker may unlink the files it was given until
+  // that directory is removed.
   //
   // +k8s:required
   // +k8s:maxLength=4096 # PATH_MAX

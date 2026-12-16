@@ -95,18 +95,27 @@ func TestIsSnapshotDataFile(t *testing.T) {
 	}
 
 	// Eager mode (includeMemory=true): both memory-ranges and .tar are matched.
-	targetsEager := snapshotcache.FindFiles(restoreDir, func(name string) bool {
+	eagerDir := snapshotcache.OpenDir(restoreDir, func(name string) bool {
 		return isSnapshotDataFile(name, true)
 	})
-	if len(targetsEager) != 2 {
-		t.Fatalf("FindFiles(includeMemory=true) returned %d targets, want 2", len(targetsEager))
+	if eagerDir == nil {
+		t.Fatal("OpenDir(includeMemory=true) = nil, want non-nil")
+	}
+	defer func() { _ = eagerDir.Close() }()
+	if got := len(eagerDir.Files()); got != 2 {
+		t.Fatalf("OpenDir(includeMemory=true) returned %d targets, want 2", got)
 	}
 
 	// OnDemand mode (includeMemory=false): memory-ranges is excluded, only .tar is matched.
-	targetsOnDemand := snapshotcache.FindFiles(restoreDir, func(name string) bool {
+	onDemandDir := snapshotcache.OpenDir(restoreDir, func(name string) bool {
 		return isSnapshotDataFile(name, false)
 	})
+	if onDemandDir == nil {
+		t.Fatal("OpenDir(includeMemory=false) = nil, want non-nil")
+	}
+	defer func() { _ = onDemandDir.Close() }()
+	targetsOnDemand := onDemandDir.Files()
 	if len(targetsOnDemand) != 1 || filepath.Base(targetsOnDemand[0].Path) != testRootfsUpperTar {
-		t.Fatalf("FindFiles(includeMemory=false) returned %+v, want only %s", targetsOnDemand, testRootfsUpperTar)
+		t.Fatalf("OpenDir(includeMemory=false) returned %+v, want only %s", targetsOnDemand, testRootfsUpperTar)
 	}
 }
