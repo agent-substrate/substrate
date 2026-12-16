@@ -6,4 +6,4 @@ The user-visible changes to the `substrate` chart: values, defaults, rendered ob
 
 ### Added
 
-- The first version of the chart, as a preview for new installs only. It replaces the `substrate-crds`, `substrate-podcert`, `substrate` and `substrate-atelet` charts of `kagent-dev/substrate`.
+- The first version of the chart, as a preview for new installs only.
