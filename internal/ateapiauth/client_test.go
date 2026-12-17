@@ -171,7 +171,12 @@ func TestDialOptionsReloadsCAFile(t *testing.T) {
 		t.Fatalf("health check against the rotated server's cert succeeded before trusting its CA, want a handshake failure")
 	}
 
-	writeFile(t, caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rotatedCA.certDER}))
+	// Replace via rename so the inode changes even when size and mtime match.
+	tmp := caFile + ".tmp"
+	writeFile(t, tmp, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rotatedCA.certDER}))
+	if err := os.Rename(tmp, caFile); err != nil {
+		t.Fatalf("rename %s: %v", caFile, err)
+	}
 
 	if code := healthCheckCode(ctx, t, rotatedLis.Addr().String(), opts); code != codes.OK {
 		t.Fatalf("health check code = %v after the CA rotation, want %v", code, codes.OK)

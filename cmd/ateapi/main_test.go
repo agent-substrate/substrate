@@ -291,7 +291,7 @@ func TestBuildServerTLSConfigReloadsCACertsWithoutRestart(t *testing.T) {
 }
 
 // writeCA writes a fresh self-signed certificate (distinguished by cn) to
-// path, suitable for AppendCertsFromPEM.
+// path via a sibling temp file and rename so the inode changes on rotation.
 func writeCA(t *testing.T, path, cn string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -310,8 +310,12 @@ func writeCA(t *testing.T, path, cn string) {
 		t.Fatalf("CreateCertificate() error = %v", err)
 	}
 	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	if err := os.WriteFile(path, pemBytes, 0o600); err != nil {
-		t.Fatalf("WriteFile(%s) error = %v", path, err)
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, pemBytes, 0o600); err != nil {
+		t.Fatalf("WriteFile(%s) error = %v", tmp, err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatalf("Rename(%s, %s) error = %v", tmp, path, err)
 	}
 }
 
