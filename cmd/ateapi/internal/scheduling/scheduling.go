@@ -22,6 +22,7 @@ import (
 	"math"
 	"math/bits"
 	"math/rand"
+	"sync"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/hardware"
@@ -131,6 +132,10 @@ type scheduler struct {
 	// intn returns a uniformly distributed random value in [0,n).
 	// Defaults to the global math/rand source
 	intn func(n int) int
+	// pool reuses the candidate-index slices Schedule fills. Elements are
+	// pointer-free indices into workers, so pooled slices need no clearing
+	// and add no GC scan work.
+	pool sync.Pool
 }
 
 // Option configures the Scheduler returned by New.
@@ -144,7 +149,11 @@ func WithIntn(intn func(n int) int) Option {
 
 // New returns a Scheduler placing onto workers reported by source.
 func New(source WorkerSource, opts ...Option) Scheduler {
-	s := &scheduler{source: source, intn: rand.Intn}
+	s := &scheduler{
+		source: source,
+		intn:   rand.Intn,
+		pool:   sync.Pool{New: func() any { return new([]int32) }},
+	}
 	for _, opt := range opts {
 		opt(s)
 	}
@@ -162,7 +171,12 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 		return Placement{}, fmt.Errorf("while listing workers: %w", err)
 	}
 
-	candidates, bestFidelity := filter(workers, constraints)
+	buf := s.pool.Get().(*[]int32)
+	candidates, bestFidelity := filter(*buf, workers, constraints)
+	defer func() {
+		*buf = candidates[:0]
+		s.pool.Put(buf)
+	}()
 	if len(candidates) == 0 {
 		if doesNotFit(workers, constraints) {
 			return Placement{}, ErrDoesNotFit
@@ -171,16 +185,18 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 	}
 	var picked *ateapi.Worker
 	if len(candidates) == 1 {
-		picked = candidates[0]
+		picked = workers[candidates[0]]
 	} else {
 		i := s.intn(len(candidates))
 		j := s.intn(len(candidates) - 1)
 		if j >= i {
 			j++
 		}
-		picked = candidates[i]
-		if lessLoaded(candidates[j], candidates[i]) {
-			picked = candidates[j]
+		a := workers[candidates[i]]
+		b := workers[candidates[j]]
+		picked = a
+		if lessLoaded(b, a) {
+			picked = b
 		}
 	}
 	// Computing Booking once on the picked worker avoids storing it on every
@@ -189,32 +205,32 @@ func (s *scheduler) Schedule(ctx context.Context, constraints Constraints) (Plac
 	return Placement{Worker: picked, Fidelity: bestFidelity, Booking: booking}, nil
 }
 
-// filter returns the candidates Schedule picks from, and their fidelity. With
-// PreferredNode it scans that node's workers at SNAPSHOT_FIDELITY_MEMORY first,
-// and every worker at MinFidelity only when none of those has room.
-func filter(workers []*ateapi.Worker, constraints Constraints) ([]*ateapi.Worker, ateapi.SnapshotFidelity) {
+// filter returns the indices into workers that Schedule picks from, appending
+// into buf[:0], and their fidelity. With PreferredNode it scans that node's
+// workers at SNAPSHOT_FIDELITY_MEMORY first, and every worker at MinFidelity
+// only when none of those has room.
+func filter(buf []int32, workers []*ateapi.Worker, constraints Constraints) ([]int32, ateapi.SnapshotFidelity) {
 	if constraints.PreferredNode != "" {
 		// 1. Scan only the workers on PreferredNode. In the common case, one
 		// of them has room, and filter skips the checks on the rest of the
 		// fleet.
-		if candidates, fidelity := scan(workers, constraints, constraints.PreferredNode, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY); len(candidates) > 0 {
+		if candidates, fidelity := scan(buf, workers, constraints, constraints.PreferredNode, ateapi.SnapshotFidelity_SNAPSHOT_FIDELITY_MEMORY); len(candidates) > 0 {
 			return candidates, fidelity
 		}
 	}
 	// 2. Scan every worker at MinFidelity if PreferredNode is unset, or if no
 	// worker on it has room.
-	return scan(workers, constraints, "", constraints.effectiveMinFidelity())
+	return scan(buf, workers, constraints, "", constraints.effectiveMinFidelity())
 }
 
-// scan returns the workers that run on node, or on any node when node is empty,
-// meet constraints at minFidelity or higher, and have room. It keeps only those
-// at the highest fidelity found, and returns that fidelity.
-func scan(workers []*ateapi.Worker, constraints Constraints, node string, minFidelity ateapi.SnapshotFidelity) ([]*ateapi.Worker, ateapi.SnapshotFidelity) {
-	var (
-		bestFidelity ateapi.SnapshotFidelity
-		candidates   []*ateapi.Worker
-	)
-	for _, worker := range workers {
+// scan returns the indices of workers that run on node, or on any node when
+// node is empty, meet constraints at minFidelity or higher, and have room,
+// appending into buf[:0]. It keeps only those at the highest fidelity found,
+// and returns that fidelity.
+func scan(buf []int32, workers []*ateapi.Worker, constraints Constraints, node string, minFidelity ateapi.SnapshotFidelity) ([]int32, ateapi.SnapshotFidelity) {
+	var bestFidelity ateapi.SnapshotFidelity
+	candidates := buf[:0]
+	for idx, worker := range workers {
 		if node != "" && worker.GetNodeName() != node {
 			continue
 		}
@@ -239,7 +255,7 @@ func scan(workers []*ateapi.Worker, constraints Constraints, node string, minFid
 			bestFidelity = fidelity
 			candidates = candidates[:0]
 		}
-		candidates = append(candidates, worker)
+		candidates = append(candidates, int32(idx))
 	}
 	return candidates, bestFidelity
 }

@@ -17,9 +17,12 @@ package scheduling
 import (
 	"context"
 	"errors"
+	"fmt"
 	"math"
+	"sync"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/internal/hardware"
 	"go.ate.dev/substrate/internal/resources"
@@ -1197,5 +1200,87 @@ func TestHasRoomBooksRuntimeOverhead(t *testing.T) {
 	}
 	if !s.HasRoom(roomy, constraints) {
 		t.Error("HasRoom() = false with room for the actor and its overhead, want true")
+	}
+}
+
+// TestFilterReusedBuffer verifies filter() ignores whatever is already in
+// the buffer it gets.
+func TestFilterReusedBuffer(t *testing.T) {
+	full := worker("w-full", "gvisor", "node-0", map[string]string{"pool": "a"}, assigned("demo", "other"))
+	only := worker("w-only", "gvisor", "node-0", map[string]string{"pool": "a"})
+	shrunk := fleet{full, only}
+	miss := Constraints{TemplateSelector: labels.SelectorFromSet(labels.Set{"pool": "missing"})}
+
+	for _, tc := range []struct {
+		name        string
+		constraints Constraints
+		want        []int32
+	}{
+		{name: "full scan", constraints: Constraints{}, want: []int32{1}},
+		{name: "preferred node fallback", constraints: Constraints{PreferredNode: "node-missing"}, want: []int32{1}},
+		{name: "no match", constraints: miss, want: []int32{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Existing buffer. 0 index points to w-full, which isn't eligible for scheduling
+			// 10 and 20 indices are out of bounds in a two-worker fleet.
+			buf := []int32{0, 10, 20}
+			got, _ := filter(buf, shrunk, tc.constraints)
+			if diff := cmp.Diff(tc.want, got); diff != "" {
+				t.Errorf("filter() mismatch (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+// TestScheduleSafeConcurrentPoolReuse runs concurrent Schedule calls that share
+// scheduler.pool across mixed constraints to make sure buffers are safely shared.
+func TestScheduleSafeConcurrentPoolReuse(t *testing.T) {
+	miss := Constraints{TemplateSelector: labels.SelectorFromSet(labels.Set{"pool": "missing"})}
+	ctx := context.Background()
+	large := make(fleet, 32)
+	for i := range large {
+		node := fmt.Sprintf("node-%d", i%4)
+		large[i] = worker(fmt.Sprintf("w-%d", i), "gvisor", node, map[string]string{"pool": "a"})
+	}
+	s := New(large)
+	var wg sync.WaitGroup
+	errs := make(chan error, 16)
+	for g := range 16 {
+		wg.Go(func() {
+			for i := range 50 {
+				switch (g + i) % 4 {
+				case 0:
+					if _, err := s.Schedule(ctx, Constraints{}); err != nil {
+						errs <- fmt.Errorf("full scan: %w", err)
+						return
+					}
+				case 1:
+					p, err := s.Schedule(ctx, Constraints{PreferredNode: "node-2"})
+					if err != nil {
+						errs <- fmt.Errorf("preferred node: %w", err)
+						return
+					}
+					if p.Worker.GetNodeName() != "node-2" {
+						errs <- fmt.Errorf("preferred node = %s, want node-2", p.Worker.GetNodeName())
+						return
+					}
+				case 2:
+					if _, err := s.Schedule(ctx, Constraints{PreferredNode: "node-missing"}); err != nil {
+						errs <- fmt.Errorf("preferred node fallback: %w", err)
+						return
+					}
+				case 3:
+					if _, err := s.Schedule(ctx, miss); !errors.Is(err, ErrNoCapacity) {
+						errs <- fmt.Errorf("miss = %v, want ErrNoCapacity", err)
+						return
+					}
+				}
+			}
+		})
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
 	}
 }
