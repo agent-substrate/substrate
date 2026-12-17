@@ -14,8 +14,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Packages charts/substrate with the chart version VERSION without its
-# leading v, and the appVersion VERSION, which is the tag of the release images.
+# Packages charts/substrate with a preview chart version, and the appVersion
+# VERSION, which is the tag of the release images. The chart version is VERSION
+# without its leading v and with -preview at the end: v1.1.1 gives 1.1.1-preview,
+# and v1.2.0-rc.1 gives 1.2.0-rc.1-preview.
 # Pushes it to the OCI repository CHART_REPO. A chart version that CHART_REPO
 # already holds is not pushed again, unless OVERWRITE is true. With TOKEN set,
 # logs in to the registry of CHART_REPO as GITHUB_ACTOR first.
@@ -30,7 +32,10 @@ set -o errexit -o nounset -o pipefail
 
 ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
 helm() { "${ROOT}/hack/run-tool.sh" helm "$@"; }
-chart_version="${VERSION#v}"
+# Semver puts X.Y.Z-preview below its X.Y.Z-rc.N-preview, and sorts rc.10
+# below rc.2, so --devel and version ranges can pick the wrong chart of a
+# release. Drop -preview, here and in draft-release.sh, when the chart is stable.
+chart_version="${VERSION#v}-preview"
 out="$(mktemp -d)"
 trap 'rm -rf "${out}"' EXIT
 read -r -a flags <<<"${HELM_FLAGS:-}"

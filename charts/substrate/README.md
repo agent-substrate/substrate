@@ -42,7 +42,7 @@ To keep these settings in a file, copy the parts you need from `values-example.y
 
 For a development install on kind, with PostgreSQL and RustFS, see [`examples/substrate-dev`](../../examples/substrate-dev/README.md).
 
-By default, component images are pulled from `ghcr.io/agent-substrate/substrate` using the chart `appVersion` as the tag. Each release publishes the chart to `oci://ghcr.io/agent-substrate/charts/substrate` with the chart version `X.Y.Z` and the `appVersion` `vX.Y.Z`, so a published chart pulls the images of its release. To install release `vX.Y.Z`, replace `./charts/substrate` in the command above with `oci://ghcr.io/agent-substrate/charts/substrate --version X.Y.Z`, and leave out `--set image.tag`.
+By default, component images are pulled from `ghcr.io/agent-substrate/substrate` using the chart `appVersion` as the tag. Each release publishes the chart to `oci://ghcr.io/agent-substrate/charts/substrate` with the chart version `X.Y.Z-preview` and the `appVersion` `vX.Y.Z`, so a published chart pulls the images of its release. To install release `vX.Y.Z`, replace `./charts/substrate` in the command above with `oci://ghcr.io/agent-substrate/charts/substrate --version X.Y.Z-preview`, and leave out `--set image.tag`. A preview chart version is a semver prerelease, so Helm does not select it without `--version` or `--devel`.
 
 The chart in the repository has `appVersion` 0.1.0, which names no image, so the command above sets `image.tag`. Override `image.registry` to install from a different image repository.
 
