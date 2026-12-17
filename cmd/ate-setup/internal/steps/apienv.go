@@ -360,7 +360,7 @@ func (e *Env) applyWithAPIServerEnvHash(ctx context.Context, manifest []byte) er
 	if err := setAPIServerEgressGatewayArgs(objs, e.Namespace(), e.Cfg.EgressGatewayExtraSPIFFEIDs, e.Cfg.NoAtenetEgress); err != nil {
 		return err
 	}
-	if err := setAPIServerIngressRouterArgs(objs, e.Cfg.NoAtenetRouter); err != nil {
+	if err := setAPIServerIngressRouterArgs(objs, e.Namespace(), e.Cfg.IngressRouterExtraSPIFFEIDs, e.Cfg.NoAtenetRouter); err != nil {
 		return err
 	}
 	if err := setAPIServerEgressAddressArg(objs, e.Cfg.DefaultEgressGatewayAddress); err != nil {
@@ -443,13 +443,11 @@ func setAPIServerEgressAddressArg(objs []*unstructured.Unstructured, address str
 // setAPIServerIngressRouterArgs owns.
 const apiServerIngressRouterFlag = "--ingress-router-spiffe-id"
 
-// setAPIServerIngressRouterArgs adds the flag with an empty value and gives
-// the role to no client, if there is no atenet-router.
-func setAPIServerIngressRouterArgs(objs []*unstructured.Unstructured, noAtenetRouter bool) error {
-	var ids []string
-	if noAtenetRouter {
-		ids = []string{""}
-	}
+// setAPIServerIngressRouterArgs passes atenet-router's SPIFFE ID and extras to
+// ate-api-server's ingress router flag, as setAPIServerEgressGatewayArgs does
+// for atenet-egress.
+func setAPIServerIngressRouterArgs(objs []*unstructured.Unstructured, namespace string, extras []string, noAtenetRouter bool) error {
+	ids := gatewayRoleIDs(installdefaults.RouterSPIFFEID(namespace), extras, noAtenetRouter)
 	return setAPIServerFlag(objs, apiServerIngressRouterFlag, ids)
 }
 

@@ -69,6 +69,7 @@ func loadEnv(t *testing.T) {
 		"ATE_IMAGE_REPO",
 		"ATE_IMAGE_TAG",
 		"ATE_INGRESS_ALLOWED_SPIFFE_IDS",
+		"ATE_INGRESS_ROUTER_EXTRA_SPIFFE_IDS",
 		"ATE_INSTALL_CLUSTER_SIZE",
 		"ATE_INSTALL_CORDON_SYSTEM_INFRA_COMPONENTS",
 		"ATE_INSTALL_E2E_TUNING",
@@ -388,6 +389,7 @@ func TestLoadSPIFFEIDLists(t *testing.T) {
 	}{
 		{key: "ingressAllowedSPIFFEIDs", env: "ATE_INGRESS_ALLOWED_SPIFFE_IDS", field: func(c *Config) []string { return c.IngressAllowedSPIFFEIDs }},
 		{key: "ateapi.authz.egressGatewayExtraSPIFFEIDs", env: "ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS", field: func(c *Config) []string { return c.EgressGatewayExtraSPIFFEIDs }},
+		{key: "ateapi.authz.ingressRouterExtraSPIFFEIDs", env: "ATE_INGRESS_ROUTER_EXTRA_SPIFFE_IDS", field: func(c *Config) []string { return c.IngressRouterExtraSPIFFEIDs }},
 	} {
 		for _, tc := range []struct {
 			name    string
@@ -398,6 +400,7 @@ func TestLoadSPIFFEIDLists(t *testing.T) {
 			{name: "unset", want: nil},
 			{name: "one", env: a, want: []string{a}},
 			{name: "several, with stray separators", env: " " + a + ",," + b + ", ", want: []string{a, b}},
+			{name: "only separators", env: " , ", want: nil},
 			{name: "not a SPIFFE ID", env: a + ",https://example.com/x", wantErr: s.key + " must be a comma-separated list of SPIFFE IDs"},
 		} {
 			t.Run(s.key+"/"+tc.name, func(t *testing.T) {
