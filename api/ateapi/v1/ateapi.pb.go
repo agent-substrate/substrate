@@ -1420,12 +1420,17 @@ type EgressPolicy struct {
 	// on the same input, such as an https and a tls_passthrough rule that match
 	// the same pattern. Only the winning rule's effects are applied.
 	//
-	// A tcp rule is ranked against all other rules on the name the Actor looked
-	// up and the port it dialed. If it wins, the connection is relayed as TCP
-	// and the TLS or HTTP it carries is not matched against any rule. For
-	// example, with a tcp rule for "example.com" on all ports and an https rule
-	// for "example.com" on port 443, port 443 is intercepted and every other
-	// port is relayed.
+	// A tcp rule matches the hostname the Actor looked up and the port it
+	// dialed. If it wins, the TLS or HTTP the connection carries is not
+	// matched against any rule.
+	//
+	// Example: given a tcp rule for "example.com" on all ports and an https
+	// rule for "example.com" on port 443:
+	//
+	//   * HTTPS to "example.com" on 443 matches the https rule.
+	//   * Anything else to "example.com" on 443 is refused, because the https
+	//     rule wins on 443.
+	//   * TCP to "example.com" on other ports matches the tcp rule.
 	//
 	// +k8s:optional
 	// +k8s:maxItems=256
@@ -1538,7 +1543,8 @@ func (x *EgressPolicyTemplate) GetRules() []*EgressRule {
 // EgressRule allows traffic for a given protocol and destination (host name
 // or IP, and port). The protocol fixes what the gateway matches on and when:
 // a request, a TLS connection at its ClientHello, or a TCP connection when it
-// opens. Traffic that matches no rule is refused. UDP is currently blocked.
+// opens. Traffic that matches no rule is refused. Actor UDP is blocked,
+// except DNS to the sandbox's resolver.
 //
 // Users should expect additional protocols to be supported in the future.
 type EgressRule struct {
@@ -1565,7 +1571,7 @@ type EgressRule struct {
 	//
 	// +k8s:optional
 	// +k8s:unionMember
-	// +k8s:ifDisabled(DnsCorrelationInWorker)=+k8s:forbidden
+	// +k8s:ifDisabled(EgressTcpRules)=+k8s:forbidden
 	Tcp           *TcpRule `protobuf:"bytes,4,opt,name=tcp,proto3" json:"tcp,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -13241,15 +13247,15 @@ const file_api_ateapi_v1_ateapi_proto_rawDesc = "" +
 	"\x05rules\x18\x02 \x03(\v2\x1f.substrate.ateapi.v1.EgressRuleR\x05rules:\x1d\x82\xb5\x18\x19\n" +
 	"\x05Actor\x10\x01\"\x0eEgressPolicies\"M\n" +
 	"\x14EgressPolicyTemplate\x125\n" +
-	"\x05rules\x18\x01 \x03(\v2\x1f.substrate.ateapi.v1.EgressRuleR\x05rules\"\x97\x02\n" +
+	"\x05rules\x18\x01 \x03(\v2\x1f.substrate.ateapi.v1.EgressRuleR\x05rules\"\x8f\x02\n" +
 	"\n" +
 	"EgressRule\x121\n" +
 	"\x04http\x18\x01 \x01(\v2\x1d.substrate.ateapi.v1.HttpRuleR\x04http\x124\n" +
 	"\x05https\x18\x02 \x01(\v2\x1e.substrate.ateapi.v1.HttpsRuleR\x05https\x12P\n" +
-	"\x0ftls_passthrough\x18\x03 \x01(\v2'.substrate.ateapi.v1.TlsPassthroughRuleR\x0etlsPassthrough\x12N\n" +
-	"\x03tcp\x18\x04 \x01(\v2\x1c.substrate.ateapi.v1.TcpRuleB\x1e\x82\xb5\x18\x1a\n" +
-	"\x18\n" +
-	"\x16DnsCorrelationInWorkerR\x03tcp\"\x9a\x01\n" +
+	"\x0ftls_passthrough\x18\x03 \x01(\v2'.substrate.ateapi.v1.TlsPassthroughRuleR\x0etlsPassthrough\x12F\n" +
+	"\x03tcp\x18\x04 \x01(\v2\x1c.substrate.ateapi.v1.TcpRuleB\x16\x82\xb5\x18\x12\n" +
+	"\x10\n" +
+	"\x0eEgressTcpRulesR\x03tcp\"\x9a\x01\n" +
 	"\bHttpRule\x12\x1c\n" +
 	"\thostnames\x18\x01 \x03(\tR\thostnames\x120\n" +
 	"\x05ports\x18\x02 \x01(\v2\x1a.substrate.ateapi.v1.PortsR\x05ports\x12>\n" +

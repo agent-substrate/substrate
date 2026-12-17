@@ -116,7 +116,7 @@ type Tunnel struct {
 	cfg Config
 	// ateletTLS is used to authenticate to atelet to fetch egress policies.
 	ateletTLS *tls.Config
-	// dnsCorrelation is whether the DnsCorrelationInWorker preview gate is on.
+	// dnsCorrelation is whether the EgressTcpRules preview gate is on.
 	dnsCorrelation bool
 }
 
@@ -178,7 +178,7 @@ func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter,
 			DNSRelay:       dnsRelay,
 			cfg:            cfg,
 			ateletTLS:      ateletTLS,
-			dnsCorrelation: gates != nil && gates.IsEnabled(preview.GateDNSCorrelationInWorker)},
+			dnsCorrelation: gates != nil && gates.IsEnabled(preview.GateEgressTCPRules)},
 		nil
 }
 

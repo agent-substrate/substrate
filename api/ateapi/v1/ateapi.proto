@@ -732,12 +732,17 @@ message EgressPolicy {
   // on the same input, such as an https and a tls_passthrough rule that match
   // the same pattern. Only the winning rule's effects are applied.
   //
-  // A tcp rule is ranked against all other rules on the name the Actor looked
-  // up and the port it dialed. If it wins, the connection is relayed as TCP
-  // and the TLS or HTTP it carries is not matched against any rule. For
-  // example, with a tcp rule for "example.com" on all ports and an https rule
-  // for "example.com" on port 443, port 443 is intercepted and every other
-  // port is relayed.
+  // A tcp rule matches the hostname the Actor looked up and the port it
+  // dialed. If it wins, the TLS or HTTP the connection carries is not
+  // matched against any rule.
+  //
+  // Example: given a tcp rule for "example.com" on all ports and an https
+  // rule for "example.com" on port 443:
+  //
+  //   * HTTPS to "example.com" on 443 matches the https rule.
+  //   * Anything else to "example.com" on 443 is refused, because the https
+  //     rule wins on 443.
+  //   * TCP to "example.com" on other ports matches the tcp rule.
   //
   // +k8s:optional
   // +k8s:maxItems=256
@@ -764,7 +769,8 @@ message EgressPolicyTemplate {
 // EgressRule allows traffic for a given protocol and destination (host name
 // or IP, and port). The protocol fixes what the gateway matches on and when:
 // a request, a TLS connection at its ClientHello, or a TCP connection when it
-// opens. Traffic that matches no rule is refused. UDP is currently blocked.
+// opens. Traffic that matches no rule is refused. Actor UDP is blocked,
+// except DNS to the sandbox's resolver.
 //
 // Users should expect additional protocols to be supported in the future.
 message EgressRule {
@@ -793,8 +799,8 @@ message EgressRule {
   //
   // +k8s:optional
   // +k8s:unionMember
-  // +k8s:ifDisabled(DnsCorrelationInWorker)=+k8s:forbidden
-  TcpRule tcp = 4 [ (field).preview_gate.name = "DnsCorrelationInWorker" ];
+  // +k8s:ifDisabled(EgressTcpRules)=+k8s:forbidden
+  TcpRule tcp = 4 [ (field).preview_gate.name = "EgressTcpRules" ];
 }
 
 // HttpRule allows cleartext HTTP and is evaluated per request on the request

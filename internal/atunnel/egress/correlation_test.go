@@ -58,7 +58,7 @@ func collectCorrelations(t *testing.T, reader *sdkmetric.ManualReader) map[strin
 }
 
 // fakeAddress returns the fake IPv4 address table gives name.
-func fakeAddress(t *testing.T, table *fakeip.Table, name string) netip.Addr {
+func fakeAddress(t *testing.T, table *fakeip.Map, name string) netip.Addr {
 	t.Helper()
 	addr, ok := table.Address(name)
 	if !ok {
@@ -68,7 +68,7 @@ func fakeAddress(t *testing.T, table *fakeip.Table, name string) netip.Addr {
 }
 
 // fakeAddress6 returns the fake IPv6 address table gives name.
-func fakeAddress6(t *testing.T, table *fakeip.Table, name string) netip.Addr {
+func fakeAddress6(t *testing.T, table *fakeip.Map, name string) netip.Addr {
 	t.Helper()
 	addr, ok := table.Address6(name)
 	if !ok {
@@ -78,10 +78,10 @@ func fakeAddress6(t *testing.T, table *fakeip.Table, name string) netip.Addr {
 }
 
 // unusedFakeAddress returns a fake address that table gave to no name.
-func unusedFakeAddress(t *testing.T, table *fakeip.Table, used netip.Addr) netip.Addr {
+func unusedFakeAddress(t *testing.T, table *fakeip.Map, used netip.Addr) netip.Addr {
 	t.Helper()
 	unused := used.Next()
-	if !fakeip.Contains(unused) {
+	if !table.Contains(unused) {
 		unused = used.Prev()
 	}
 	if name, ok := table.Name(unused); ok {
@@ -133,7 +133,7 @@ func TestEgressTunnelsFakeAddressToItsName(t *testing.T) {
 	tests := []struct {
 		name string
 		// names is the table the actor's listener is bound with.
-		names *fakeip.Table
+		names *fakeip.Map
 		// dialed is the address the actor connected to.
 		dialed string
 		// wantTunnels are the destinations the proxy tries, in order.

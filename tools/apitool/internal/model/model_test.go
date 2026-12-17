@@ -341,7 +341,7 @@ func TestBuild_Annotations(t *testing.T) {
 	wantFieldGates := map[string]*model.FieldPreviewGate{
 		"ActorStatus.external_volumes":                  {Name: "ExternalVolumes", AllowWhenDisabled: true},
 		"ActorTemplate.golden_egress_policy":            {Name: "GoldenEgressPolicy"},
-		"EgressRule.tcp":                                {Name: "DnsCorrelationInWorker"},
+		"EgressRule.tcp":                                {Name: "EgressTcpRules"},
 		"HttpsRule.tls_effects":                         {Name: "EgressClientCertificates"},
 		"MintActorJwtRequest.client_certificate_sha256": {Name: "EgressClientCertificates"},
 		"SnapshotConfig.storage_location":               {Name: "PerTemplateSnapshotLocation"},

@@ -218,9 +218,10 @@ func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata
 	if err != nil {
 		return extproc.Result{}, err
 	}
-	// Only the Envoy dataplane has a route that relays to the name.
+	// HandleRequestHeaders also accepts an empty chain name for non-Envoy
+	// ext_proc callers, which do not have Envoy's relay route.
 	if decision := policy.EvaluateConnect(dest); decision.Allowed && leg == extproc.EgressFilterChainName {
-		slog.InfoContext(ctx, "egress tunnel opened: a tcp rule allows it, relayed to the name unread",
+		slog.InfoContext(ctx, "egress tunnel opened for a tcp rule",
 			slog.Any("actor", ref), slog.String("leg", leg), slog.String("destination", md.Host), slog.Int("rule", decision.RuleIndex))
 		answer := dynamicMetadata.GetFields()[extproc.EgressMetadataNamespace].GetStructValue().GetFields()
 		answer[extproc.EgressDialKey] = structpb.NewStringValue(extproc.EgressDialName)
@@ -233,7 +234,7 @@ func (h *Handler) handleConnect(ctx context.Context, md *extproc.RequestMetadata
 		res.DynamicMetadata = dynamicMetadata
 		return res, nil
 	}
-	slog.InfoContext(ctx, "egress tunnel opened: requests inside it are decided one by one",
+	slog.InfoContext(ctx, "egress tunnel opened",
 		slog.Any("actor", ref), slog.String("leg", leg), slog.String("destination", md.Host), slog.Int("policyRules", len(rules)))
 	res := allow()
 	res.DynamicMetadata = dynamicMetadata

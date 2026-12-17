@@ -70,12 +70,15 @@ type dnsHandler struct {
 	metrics *metrics
 	// fakeIPs holds fake addresses for names matched by a tcp rule. Nil
 	// answers every query with real addresses.
-	fakeIPs *fakeip.Table
+	fakeIPs *fakeip.Map
 }
 
-func newDNSHandler(pending *pendingRequests, lim *limiter, allow queryPolicy, useFake fakeAddressPolicy, metrics *metrics, fakeIPs *fakeip.Table) *dnsHandler {
+func newDNSHandler(pending *pendingRequests, lim *limiter, allow queryPolicy, useFake fakeAddressPolicy, metrics *metrics, fakeIPs *fakeip.Map) *dnsHandler {
 	if allow == nil {
 		allow = func(dnsmessage.Question) bool { return true }
+	}
+	if useFake == nil {
+		useFake = func(string) bool { return false }
 	}
 	return &dnsHandler{
 		pending: pending,

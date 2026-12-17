@@ -69,14 +69,13 @@ const (
 	// GateActorIPv6 controls whether IPv6 is added to actor networks.
 	GateActorIPv6 Gate = "ActorIPv6"
 
-	// GateDNSCorrelationInWorker controls tcp egress rules, and whether the
-	// worker answers an actor's DNS lookups for their names with fake
-	// addresses, so that its connections are tunneled to the egress gateway by
-	// name.
-	GateDNSCorrelationInWorker Gate = "DnsCorrelationInWorker"
-
 	// GateEgressClientCertificates controls HTTPS egress client authentication.
 	GateEgressClientCertificates Gate = "EgressClientCertificates"
+
+	// GateEgressTCPRules controls tcp egress rules, and whether the worker
+	// answers an actor's DNS lookups for their names with fake addresses, so
+	// that its connections are tunneled to the egress gateway by name.
+	GateEgressTCPRules Gate = "EgressTcpRules"
 
 	// GateExternalVolumes controls whether external volumes are supported.
 	GateExternalVolumes Gate = "ExternalVolumes"
@@ -110,14 +109,6 @@ var realGates = map[Gate]GateInfo{
 			{Title: "Egress Traffic", Path: "../guides/egress-traffic.md"},
 		},
 	},
-	GateDNSCorrelationInWorker: {
-		IntroducedIn: "v1.1",
-		ClientOptIn:  true,
-		Description:  "Enables `tcp` egress rules, and answers actor DNS lookups for their names with fake addresses so connections are tunneled to the egress gateway by name.",
-		Docs: []DocLink{
-			{Title: "DNS Correlation", Path: "../guides/dns-correlation.md"},
-		},
-	},
 	GateEgressClientCertificates: {
 		IntroducedIn: "v1.1",
 		ClientOptIn:  true,
@@ -125,6 +116,14 @@ var realGates = map[Gate]GateInfo{
 		Docs: []DocLink{
 			{Title: "MintActorCertificate", Path: "api-guide.md#mintactorcertificate"},
 			{Title: "Actor JWTs", Path: "../guides/actor-jwts.md"},
+		},
+	},
+	GateEgressTCPRules: {
+		IntroducedIn: "v1.1",
+		ClientOptIn:  true,
+		Description:  "Enables `tcp` egress rules, and answers actor DNS lookups for their names with fake addresses so connections are tunneled to the egress gateway by name.",
+		Docs: []DocLink{
+			{Title: "DNS Correlation", Path: "../guides/dns-correlation.md"},
 		},
 	},
 	GateExternalVolumes: {

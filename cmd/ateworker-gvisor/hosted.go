@@ -63,12 +63,12 @@ type hostedActor struct {
 	memory cgroup.MemoryGuard
 	// fakeIPs is the actor's fake address table, saved with its checkpoint.
 	// Nil for an actor that has none.
-	fakeIPs *fakeip.Table
+	fakeIPs *fakeip.Map
 }
 
 // admitActor reserves capacity before network setup. An actor that is already
 // hosted keeps its slot; its old network is returned for the caller to close.
-func (s *AteWorkerService) admitActor(attribution resources.ActorAttribution, activationUID string, memoryBytes int64, fakeIPs *fakeip.Table) (*hostedActor, *actornet.SandboxSession, error) {
+func (s *AteWorkerService) admitActor(attribution resources.ActorAttribution, activationUID string, memoryBytes int64, fakeIPs *fakeip.Map) (*hostedActor, *actornet.SandboxSession, error) {
 	s.actorsMu.Lock()
 	defer s.actorsMu.Unlock()
 	var stale *actornet.SandboxSession
@@ -96,7 +96,7 @@ func (s *AteWorkerService) admitActor(attribution resources.ActorAttribution, ac
 // hostActor sets up the actor's network, replacing any stale one. memoryBytes
 // is what the actor books. fakeIPs is the actor's fake address table, or nil
 // for an actor that has none.
-func (s *AteWorkerService) hostActor(ctx context.Context, attribution resources.ActorAttribution, activationUID string, actorDirs *ateworkerpb.ActorDirs, memoryBytes int64, fakeIPs *fakeip.Table) (*hostedActor, error) {
+func (s *AteWorkerService) hostActor(ctx context.Context, attribution resources.ActorAttribution, activationUID string, actorDirs *ateworkerpb.ActorDirs, memoryBytes int64, fakeIPs *fakeip.Map) (*hostedActor, error) {
 	uid := attribution.UID
 
 	hosted, stale, err := s.admitActor(attribution, activationUID, memoryBytes, fakeIPs)

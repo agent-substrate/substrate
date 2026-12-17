@@ -1455,7 +1455,7 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 			field.Required(rule.Child("https", "effects"), "at least one effect must be specified"),
 		},
 	}}
-	gates := preview.NewForTest(t, string(preview.GateDNSCorrelationInWorker))
+	gates := preview.NewForTest(t, string(preview.GateEgressTCPRules))
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			req := validReq()
@@ -1469,7 +1469,7 @@ func TestValidateEgressPolicyRules(t *testing.T) {
 }
 
 func TestTcpRulePreviewGate(t *testing.T) {
-	gate := string(preview.GateDNSCorrelationInWorker)
+	gate := string(preview.GateEgressTCPRules)
 	tcp := field.NewPath("egress_policy", "rules").Index(1).Child("tcp")
 	withTCP := func() *ateapi.EgressPolicy {
 		p := validEgressPolicy()

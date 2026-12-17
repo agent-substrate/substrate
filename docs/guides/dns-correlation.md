@@ -4,7 +4,7 @@ linkTitle: "DNS Correlation"
 weight: 6
 status: preview
 status_note: >
-  DNS correlation is disabled by default behind the `DnsCorrelationInWorker` preview
+  DNS correlation is disabled by default behind the `EgressTcpRules` preview
   gate, and its behavior may change.
 description: >
   Tunnel an actor's connections to the egress gateway by name.
@@ -21,7 +21,7 @@ matched by a `tcp` egress rule:
 
 1. The sandbox's DNS relay answers an actor's `A` or `AAAA` query for a name
    matched by a `tcp` rule with a fake address from `198.18.0.0/15` (IPv4) or
-   `2001:2::/111` (IPv6), and remembers which name got which addresses. Every
+   `2001:2::/48` (IPv6), and remembers which name got which addresses. Every
    other allowed name gets its real answer.
 2. The actor connects to the fake address.
 3. `atunnel` finds the name the address was given to and opens the tunnel with
@@ -39,7 +39,7 @@ rules yet.
 
 ## Enabling
 
-Run Substrate with `--preview=DnsCorrelationInWorker` (ate-setup's `preview`
+Run Substrate with `--preview=EgressTcpRules` (ate-setup's `preview`
 setting). Creating or updating an `EgressPolicy` with a `tcp` rule also
 requires client opt-in (`kubectl ate --preview` or the
 `Ate-Preview-Allowed: true` gRPC metadata header). Together they enable `tcp`
@@ -54,9 +54,9 @@ the actor's connections to fake addresses fail. So turn the gate on only after
 ## What the actor sees
 
 * A name matched by a `tcp` rule that resolves gets one `A` record (from
-  `198.18.0.0/15`) and/or one `AAAA` record (from `2001:2::/111`) with its fake
+  `198.18.0.0/15`) and/or one `AAAA` record (from `2001:2::/48`) with its fake
   address and a TTL of 30 seconds. Other query types for it, such as `TXT` or
-  `MX`, are forwarded and get the real answer. Both families share one table
+  `MX`, are forwarded and get the real answer. Both families share one map
   slot per name, and a name keeps its addresses, see [Limits](#limits).
 * DNS has no port, so once a name has a `tcp` rule, connections to it on
   every port arrive by name. With a `tcp` rule for `github.com` on port 22 and
@@ -99,7 +99,7 @@ the actor's connections to fake addresses fail. So turn the gate on only after
 For symptoms and how to tell them apart, see
 [What to Expect and How to Debug](dns-correlation-debugging.md).
 
-* `198.18.0.0/15` and `2001:2::/111` must not hold real destinations of the
+* `198.18.0.0/15` and `2001:2::/48` must not hold real destinations of the
   actors. A connection to an address in either range that a name was given is
   tunneled to that name.
 * A table holds the 4096 names an actor used most recently. Only names matched
@@ -108,9 +108,10 @@ For symptoms and how to tell them apart, see
   on its next lookup. A client still holding the old address sends a bare IP,
   so no `tcp` rule matches it; HTTP and TLS still work because the gateway
   decides those on the request.
-* An actor can be given fake addresses for 130,048 names in its life (each
-  with one IPv4 and one IPv6 address). After that, names it has not looked up
-  before resolve to their real addresses, and the worker logs a warning.
+* An actor can be given 131,070 fake IPv4 addresses in its life (the IPv6
+  `2001:2::/48` pool does not run out in practice). After the IPv4 pool runs
+  out, names it has not looked up before resolve to their real IPv4 addresses,
+  and the worker logs a warning.
 * For names matched by a `tcp` rule (on any port), clients that refuse
   non-public addresses (such as SSRF guards), validate DNSSEC themselves, or
   rely on `CNAME` chains (such as Kerberos canonicalization) will reject or
@@ -119,7 +120,7 @@ For symptoms and how to tell them apart, see
   address that calls a host with a `tcp` rule can be blocked by a browser's
   Local Network Access check because the spec lists `198.18.0.0/15` as
   loopback; Chrome (tested on 158) currently treats `198.18.0.0/15` as public,
-  so `--ip-address-space-overrides=198.18.0.0/15=public,[2001:2::]/111=public`
+  so `--ip-address-space-overrides=198.18.0.0/15=public,[2001:2::]/48=public`
   only matters for a browser that follows the spec.
 * `SRV` lookups fail the policy check, with or without DNS correlation,
   because their names, such as `_mongodb._tcp.example.com`, are not hostnames.

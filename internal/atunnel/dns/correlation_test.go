@@ -308,7 +308,7 @@ func TestUpstreamAnswerKeepsRealAddressWithoutFakeIPs(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
 		useFake fakeAddressPolicy
-		fakeIPs *fakeip.Table
+		fakeIPs *fakeip.Map
 	}{
 		{name: "gate off (nil table)", useFake: fakeAll, fakeIPs: nil},
 		{name: "nil useFake policy", useFake: nil, fakeIPs: fakeip.New(slog.Default())},
@@ -343,7 +343,7 @@ func TestUpstreamAnswerWithoutFakeAddressIsKept(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		fakeIPs *fakeip.Table
+		fakeIPs *fakeip.Map
 		raw     []byte
 	}{
 		{name: "answers that do not parse", fakeIPs: fakeip.New(slog.Default()), raw: brokenAnswers},
@@ -559,7 +559,7 @@ func TestRelayAnswersWithFakeAddresses(t *testing.T) {
 				for _, qtype := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
 					query, q := dnsQueryForType(t, 0x2222, name+".", qtype)
 					addr := fakeAnswer(t, tc.ask(t, udpAddr, tcpAddr, query), 0x2222, q)
-					if !fakeip.Contains(addr) {
+					if !fakeIPs.Contains(addr) {
 						t.Errorf("%s (%v) resolved to %s, want a fake address", name, qtype, addr)
 					}
 					if gotName, ok := fakeIPs.Name(addr); !ok || gotName != name {
@@ -666,7 +666,7 @@ func TestRelayOptionCPolicyChanges(t *testing.T) {
 			}})
 			q2, q := dnsQueryForName(t, 2, "app.example.com.")
 			fakeAddr := fakeAnswer(t, tc.ask(t, udpAddr, tcpAddr, q2), 2, q)
-			if !fakeip.Contains(fakeAddr) {
+			if !fakeIPs.Contains(fakeAddr) {
 				t.Fatalf("with tcp rule: got %s, want fake address", fakeAddr)
 			}
 

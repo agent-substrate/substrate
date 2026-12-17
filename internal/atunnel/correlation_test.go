@@ -25,7 +25,7 @@ import (
 	"go.ate.dev/substrate/internal/atunnel/fakeip"
 )
 
-// correlating is the tunnel of a worker with the DnsCorrelationInWorker gate on.
+// correlating is the tunnel of a worker with the EgressTcpRules gate on.
 var correlating = &Tunnel{dnsCorrelation: true}
 
 // A worker without the gate gives an actor no table, and carries the one an
@@ -46,8 +46,9 @@ func TestWorkerWithoutDNSCorrelationCarriesTheTable(t *testing.T) {
 		t.Fatal("no fake address left")
 	}
 	fromCorrelating := t.TempDir()
-	if file := SaveFakeIPs(ctx, testActor, saved, fromCorrelating); file != fakeip.FileName {
-		t.Fatalf("SaveFakeIPs() = %q, want %q", file, fakeip.FileName)
+	savedFile := SaveFakeIPs(ctx, testActor, saved, fromCorrelating)
+	if savedFile == "" {
+		t.Fatal("SaveFakeIPs() returned empty file name")
 	}
 
 	carried := mustLoadFakeIPs(t, plain, fromCorrelating)
@@ -58,8 +59,8 @@ func TestWorkerWithoutDNSCorrelationCarriesTheTable(t *testing.T) {
 		t.Errorf("ServedFakeIPs() returned the table without the gate")
 	}
 	fromPlain := t.TempDir()
-	if file := SaveFakeIPs(ctx, testActor, carried, fromPlain); file != fakeip.FileName {
-		t.Fatalf("SaveFakeIPs() of the carried table = %q, want %q", file, fakeip.FileName)
+	if file := SaveFakeIPs(ctx, testActor, carried, fromPlain); file != savedFile {
+		t.Fatalf("SaveFakeIPs() of the carried table = %q, want %q", file, savedFile)
 	}
 
 	back := mustLoadFakeIPs(t, correlating, fromPlain)
@@ -83,8 +84,8 @@ func TestFakeIPsSurviveCheckpointAndRestore(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	if file := SaveFakeIPs(ctx, testActor, table, dir); file != fakeip.FileName {
-		t.Fatalf("SaveFakeIPs() = %q, want %q", file, fakeip.FileName)
+	if file := SaveFakeIPs(ctx, testActor, table, dir); file == "" {
+		t.Fatal("SaveFakeIPs() returned empty file name")
 	}
 	restored := mustLoadFakeIPs(t, correlating, dir)
 	if name, ok := restored.Name(addr); !ok || name != "db.example.com" {
@@ -95,7 +96,7 @@ func TestFakeIPsSurviveCheckpointAndRestore(t *testing.T) {
 func TestSaveFakeIPsWithNothingToSave(t *testing.T) {
 	tests := []struct {
 		name  string
-		table *fakeip.Table
+		table *fakeip.Map
 	}{
 		{name: "actor without a table", table: nil},
 		{name: "table that gave out no address", table: correlating.NewFakeIPs(testActor)},
@@ -122,7 +123,11 @@ func TestFakeIPsFailures(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, fakeip.FileName), []byte("not a table"), 0o600); err != nil {
+	file := SaveFakeIPs(ctx, testActor, table, dir)
+	if file == "" {
+		t.Fatal("SaveFakeIPs() returned empty file name")
+	}
+	if err := os.WriteFile(filepath.Join(dir, file), []byte("not a map"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, tunnel := range []*Tunnel{correlating, {}} {
@@ -133,7 +138,7 @@ func TestFakeIPsFailures(t *testing.T) {
 }
 
 // mustLoadFakeIPs loads the table saved in dir, failing the test on an error.
-func mustLoadFakeIPs(t *testing.T, tunnel *Tunnel, dir string) *fakeip.Table {
+func mustLoadFakeIPs(t *testing.T, tunnel *Tunnel, dir string) *fakeip.Map {
 	t.Helper()
 	table, err := tunnel.LoadFakeIPs(testActor, dir)
 	if err != nil {

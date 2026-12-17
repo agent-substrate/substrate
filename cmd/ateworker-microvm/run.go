@@ -335,7 +335,7 @@ type actorBootParams struct {
 	rootfsUpperSnapshotDir string
 	// fakeIPs is the actor's fake address table, nil for an actor that has
 	// none.
-	fakeIPs *fakeip.Table
+	fakeIPs *fakeip.Map
 }
 
 func (p actorBootParams) attribution() resources.ActorAttribution {
