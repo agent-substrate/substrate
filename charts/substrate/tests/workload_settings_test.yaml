@@ -1,0 +1,352 @@
+# Copyright 2026 The Agent Substrate Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+suite: Workload settings
+templates:
+- ate-api-authentication.yaml
+- ate-api-server-envvars.yaml
+- ate-api-server.yaml
+- ate-idp-server.yaml
+- ate-controller.yaml
+- atenet-egress-envoy.yaml
+- atenet-router-envoy.yaml
+- bootstrap.yaml
+- sandboxconfigs.yaml
+- k8s-credential-provider.yaml
+- networkpolicies.yaml
+- pod-certificate-controller.yaml
+- sandboxconfig-validation.yaml
+release:
+  name: substrate
+  namespace: ate-system
+set:
+  ateApi.snapshotLocation: gs://snapshots/
+  objectStorePlugin.transferServiceAccount: snapshot-transfer@example.iam.gserviceaccount.com
+tests:
+- it: keeps the replica counts of the manifests by default
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.replicas
+      value: 2
+    template: ate-api-server.yaml
+  - equal:
+      path: spec.replicas
+      value: 2
+    template: ate-idp-server.yaml
+  - equal:
+      path: spec.replicas
+      value: 1
+    template: ate-controller.yaml
+- it: sets the replicas of each component
+  set:
+    ateApi.replicas: 3
+    atenetRouter.replicas: 2
+    podcertificateController.replicas: 2
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.replicas
+      value: 3
+    template: ate-api-server.yaml
+  - equal:
+      path: spec.replicas
+      value: 2
+    template: atenet-router-envoy.yaml
+  - equal:
+      path: spec.replicas
+      value: 2
+    template: pod-certificate-controller.yaml
+- it: adds the pod labels of a component over the chart-wide ones
+  set:
+    podLabels:
+      team: platform
+      tier: shared
+    ateController.podLabels:
+      tier: controller
+  template: ate-controller.yaml
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - isSubset:
+      path: spec.template.metadata.labels
+      content:
+        app: ate-controller
+        team: platform
+        tier: controller
+- it: labels the bootstrap Job pods
+  set:
+    bootstrap.podLabels:
+      team: platform
+  template: bootstrap.yaml
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - isSubset:
+      path: spec.template.metadata.labels
+      content:
+        app: ate-bootstrap
+        team: platform
+- it: sets global.imagePullPolicy on every container
+  set:
+    global.imagePullPolicy: Always
+  documentSelector:
+    path: kind
+    value: Deployment
+  asserts:
+  - equal:
+      path: spec.template.spec.containers[0].imagePullPolicy
+      value: Always
+    template: ate-api-server.yaml
+  - equal:
+      path: spec.template.spec.initContainers[0].imagePullPolicy
+      value: Always
+    template: ate-api-server.yaml
+  - equal:
+      path: spec.template.spec.containers[1].imagePullPolicy
+      value: Always
+    template: atenet-egress-envoy.yaml
+  - equal:
+      path: spec.template.spec.initContainers[0].imagePullPolicy
+      value: Always
+    template: atenet-egress-envoy.yaml
+  - equal:
+      path: spec.template.spec.containers[0].imagePullPolicy
+      value: Always
+    template: pod-certificate-controller.yaml
+- it: names the env-vars ConfigMap after ateApi.envVarsConfigMap
+  set:
+    ateApi.envVarsConfigMap: custom-envvars
+  asserts:
+  - equal:
+      path: metadata.name
+      value: custom-envvars
+    template: ate-api-server-envvars.yaml
+  - contains:
+      path: spec.template.spec.containers[?(@.name == "ate-api-server")].envFrom
+      content:
+        configMapRef:
+          name: custom-envvars
+    template: ate-api-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+- it: renders no authentication config by default
+  template: ate-api-authentication.yaml
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: renders the authentication config from ateApi.authentication
+  set:
+    bootstrap.createAuthConfig: true
+    ateApi.authentication:
+      jwtProviders:
+      - name: kubernetes
+        issuer: https://issuer.example.com
+        audiences: [api.ate-system.svc]
+  asserts:
+  - equal:
+      path: data["authentication.yaml"]
+      value: |
+        jwtProviders:
+        - audiences:
+          - api.ate-system.svc
+          issuer: https://issuer.example.com
+          name: kubernetes
+    template: ate-api-authentication.yaml
+  - exists:
+      path: spec.template.metadata.annotations["checksum/api-authentication"]
+    template: ate-api-server.yaml
+    documentSelector:
+      path: kind
+      value: Deployment
+  - notContains:
+      path: spec.template.spec.containers[0].args
+      content: --create-auth-config
+    template: bootstrap.yaml
+    documentSelector:
+      path: kind
+      value: Job
+- it: renders no NetworkPolicies when networkPolicies.enabled is false
+  set:
+    networkPolicies.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 0
+    template: networkpolicies.yaml
+  - containsDocument:
+      kind: NetworkPolicy
+      apiVersion: networking.k8s.io/v1
+      name: k8s-credential-provider
+    not: true
+    template: k8s-credential-provider.yaml
+- it: renders the SandboxConfig admission policy by default
+  template: sandboxconfig-validation.yaml
+  asserts:
+  - hasDocuments:
+      count: 2
+- it: leaves out the SandboxConfig admission policy when validation is off
+  set:
+    sandboxConfigs.validation.enabled: false
+  template: sandboxconfig-validation.yaml
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: requires a name for the env-vars ConfigMap
+  template: ate-api-server.yaml
+  set:
+    ateApi.envVarsConfigMap: ""
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.envVarsConfigMap is required
+- it: builds one provider from ateApi.authentication.issuer, as the bootstrap Job does
+  template: ate-api-authentication.yaml
+  set:
+    ateApi.authentication.issuer: https://issuer.example.com
+  asserts:
+  - equal:
+      path: data["authentication.yaml"]
+      value: |
+        jwtProviders:
+        - audiences:
+          - api.ate-system.svc
+          issuer: https://issuer.example.com
+          name: kubernetes
+- it: reads the in-cluster discovery document with the cluster CA and a token
+  template: ate-api-authentication.yaml
+  set:
+    ateApi.authentication.issuer: https://kubernetes.default.svc
+  asserts:
+  - matchRegex:
+      path: data["authentication.yaml"]
+      pattern: 'certificateAuthorityFile: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt\n  discoveryTokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token'
+- it: leaves the authentication config to the bootstrap Job when issuer and jwtProviders are empty
+  template: bootstrap.yaml
+  set:
+    bootstrap.createAuthConfig: true
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].args
+      content: --create-auth-config
+- it: rejects issuer together with jwtProviders
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication:
+      issuer: https://issuer.example.com
+      jwtProviders:
+      - name: other
+        issuer: https://other.example.com
+        audiences: [api]
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateApi.authentication.issuer and ateApi.authentication.jwtProviders are mutually exclusive: set one or the other"
+- it: rejects an issuer that is not an HTTPS URL
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.issuer: http://issuer.example.com
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.authentication.issuer must be an HTTPS URL without query or fragment
+- it: rejects a provider issuer with a query
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: a
+      issuer: https://issuer.example.com/?x=1
+      audiences: [api]
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.authentication.jwtProviders[0].issuer must be an HTTPS URL without query or fragment
+- it: rejects duplicate provider names
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: a
+      issuer: https://one.example.com
+      audiences: [api]
+    - name: a
+      issuer: https://two.example.com
+      audiences: [api]
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.authentication.jwtProviders has a duplicate name "a"
+- it: rejects duplicate provider issuers
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: a
+      issuer: https://one.example.com
+      audiences: [api]
+    - name: b
+      issuer: https://one.example.com
+      audiences: [api]
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.authentication.jwtProviders has a duplicate issuer "https://one.example.com"
+- it: rejects a provider without audiences
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: a
+      issuer: https://one.example.com
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.authentication.jwtProviders[0].audiences must contain at least one audience
+- it: rejects unknown provider keys, as ate-api-server does
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: a
+      issuer: https://one.example.com
+      audiences: [api]
+      claimMappings: {}
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateApi.authentication.jwtProviders[0] has unknown keys claimMappings: the allowed keys are name, issuer, audiences, certificateAuthorityFile and discoveryTokenFile"
+- it: rejects unknown keys in ateApi.authentication
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.providers: []
+  asserts:
+  - failedTemplate:
+      errorMessage: "ateApi.authentication has unknown keys providers: set issuer or jwtProviders"
+- it: rejects a provider file path that is not a string
+  # ate-api-server.yaml includes the providers first, so it reports the error.
+  template: ate-api-server.yaml
+  set:
+    ateApi.authentication.jwtProviders:
+    - name: a
+      issuer: https://one.example.com
+      audiences: [api]
+      certificateAuthorityFile: 5
+  asserts:
+  - failedTemplate:
+      errorMessage: ateApi.authentication.jwtProviders[0].certificateAuthorityFile must be a string

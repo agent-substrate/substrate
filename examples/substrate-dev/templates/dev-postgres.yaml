@@ -1,0 +1,289 @@
+{{/*
+Copyright 2026 The Agent Substrate Authors
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/}}
+
+{{- /*
+PostgreSQL for development, from manifests/ate-install/postgres/postgres.yaml.
+It authenticates the clients by the PostgreSQL certificates of
+podcertificate-controller, and its postStart hook runs the setup SQL of
+pkg/postgressetup, which hack/update/chart-files.sh copies to files/.
+*/}}
+{{- if .Values.devPostgres.enabled }}
+{{- $core := include "substrate-dev.coreContext" . | fromJson }}
+{{- $pg := $core.Values.postgres }}
+{{- $name := include "substrate.fullname" (list "postgres" $core) }}
+{{- $config := include "substrate.fullname" (list "postgres-config" $core) }}
+{{- $image := include "substrate.thirdPartyImage" (list .Values.devPostgres.image $core) }}
+{{- $url := printf "postgresql://%%s@%s.%s.svc:5432/atepg?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/%%s.pem&sslkey=/run/postgres.podcert.ate.dev/%%s.pem" $name .Release.Namespace }}
+{{- range list $pg.schema $pg.ownerRole $pg.readWriteRole }}
+{{- if not (regexMatch "^[a-z_][a-z0-9_]*$" .) }}
+{{- fail (printf "core.postgres.schema, ownerRole and readWriteRole must be PostgreSQL identifiers, got %q" .) }}
+{{- end }}
+{{- end }}
+{{- if not $pg.clientCertificates.enabled }}
+{{- fail "devPostgres authenticates clients by certificate: set core.postgres.clientCertificates.enabled=true" }}
+{{- end }}
+{{- /* The two refs can name one Secret, with a key for each connection string. */}}
+{{- $rw := $pg.readWriteConnectionStringSecretRef }}
+{{- $owner := $pg.ownerConnectionStringSecretRef }}
+{{- $secrets := dict }}
+{{- $_ := set $secrets $rw.name (dict $rw.key (printf $url "substrate_readwrite_user" "substrate_readwrite_user" "substrate_readwrite_user")) }}
+{{- if hasKey $secrets $owner.name }}
+{{- if eq $rw.key $owner.key }}
+{{- fail "core.postgres.readWriteConnectionStringSecretRef and ownerConnectionStringSecretRef name the same Secret, so they need different keys" }}
+{{- end }}
+{{- $_ := set (get $secrets $owner.name) $owner.key (printf $url "substrate_owner_user" "substrate_owner_user" "substrate_owner_user") }}
+{{- else }}
+{{- $_ := set $secrets $owner.name (dict $owner.key (printf $url "substrate_owner_user" "substrate_owner_user" "substrate_owner_user")) }}
+{{- end }}
+{{- range $secretName, $data := $secrets }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $secretName }}
+  namespace: {{ $.Release.Namespace }}
+stringData:
+  {{- range $key, $value := $data }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}
+---
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $config }}
+  namespace: {{ .Release.Namespace }}
+data:
+  postgresql.conf: |
+    listen_addresses = '*'
+    ssl = on
+    ssl_cert_file = '/run/servicedns.podcert.ate.dev/credential-bundle.pem'
+    ssl_key_file = '/run/servicedns.podcert.ate.dev/credential-bundle.pem'
+    ssl_ca_file = '/run/postgres.podcert.ate.dev/trust-bundle.pem'
+    hba_file = '/etc/postgresql/pg_hba.conf'
+  pg_hba.conf: |
+    # Local socket access serves the health checks, the setup and the TLS reloads.
+    local all all trust
+    hostssl all postgres all reject
+    # Client certificate CNs must match the requested database username.
+    hostssl atepg substrate_owner_user,substrate_readwrite_user all cert
+  reload-tls.sh: |
+    # PostgreSQL reads its TLS files only at startup and on SIGHUP. Reload it
+    # when the kubelet rotates the projected certificate.
+    set -eu
+    trap 'exit 0' TERM INT
+    CERT=/run/servicedns.podcert.ate.dev/credential-bundle.pem
+    CA=/run/postgres.podcert.ate.dev/trust-bundle.pem
+    reloaded=""
+    while true; do
+      current="$(sha256sum "${CERT}" "${CA}" /etc/postgresql/pg_hba.conf)"
+      if [ "${current}" != "${reloaded}" ] \
+        && psql -U postgres -d postgres -Atc 'SELECT pg_reload_conf()' >/dev/null 2>&1; then
+        reloaded="${current}"
+        echo "$(date -u +%FT%TZ) reloaded TLS configuration"
+      fi
+      sleep 60 &
+      wait $!
+    done
+  setup.sql: |
+    {{- .Files.Get "files/postgres-setup.sql" | nindent 4 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  clusterIP: None
+  selector:
+    app: postgres
+  ports:
+  - name: postgres
+    port: 5432
+    targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.devPostgres.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with include "substrate.imagePullSecrets" $core }}{{- . | nindent 6 }}{{- end }}
+      securityContext:
+        # Leave runAsUser unset on the postgres container: the kubelet then
+        # writes the projected key as root:postgres 0640, which PostgreSQL accepts.
+        fsGroup: 70
+        fsGroupChangePolicy: OnRootMismatch
+      initContainers:
+      - name: tls-reloader
+        restartPolicy: Always
+        image: {{ $image }}
+        securityContext:
+          runAsUser: 70
+        command: [/bin/sh, /etc/postgresql/reload-tls.sh]
+        volumeMounts:
+        - name: config
+          mountPath: /etc/postgresql
+        - name: servicedns
+          mountPath: /run/servicedns.podcert.ate.dev
+          readOnly: true
+        - name: postgres-ca
+          mountPath: /run/postgres.podcert.ate.dev
+          readOnly: true
+        - name: socket
+          mountPath: /var/run/postgresql
+        resources:
+          requests:
+            cpu: 10m
+            memory: 32Mi
+      containers:
+      - name: postgres
+        image: {{ $image }}
+        lifecycle:
+          postStart:
+            exec:
+              command:
+              - /bin/sh
+              - -ec
+              - |
+                # Wait for TCP too: the temporary initialization server is socket-only.
+                until nc -z 127.0.0.1 5432 && psql -U postgres -d postgres -Atc 'SELECT 1' >/dev/null 2>&1; do
+                  sleep 1
+                done
+                if ! psql -U postgres -d postgres -Atc "SELECT 1 FROM pg_database WHERE datname = 'atepg'" | grep -qx 1; then
+                  createdb -U postgres atepg
+                fi
+                psql --no-psqlrc --set=ON_ERROR_STOP=1 --single-transaction -U postgres -d atepg \
+                  --set=substrate_schema={{ $pg.schema }} \
+                  --set=substrate_owner_role={{ $pg.ownerRole }} \
+                  --set=substrate_owner_user=substrate_owner_user \
+                  --set=substrate_owner_password= \
+                  --set=substrate_readwrite_role={{ $pg.readWriteRole }} \
+                  --set=substrate_readwrite_user=substrate_readwrite_user \
+                  --set=substrate_readwrite_password= \
+                  -f /etc/postgresql/setup.sql
+        env:
+        - name: POSTGRES_DB
+          value: atepg
+        - name: POSTGRES_USER
+          value: postgres
+        - name: POSTGRES_HOST_AUTH_METHOD
+          value: trust
+        - name: PGDATA
+          value: /var/lib/postgresql/data/pgdata
+        ports:
+        - name: postgres
+          containerPort: 5432
+        readinessProbe:
+          exec:
+            command: [/bin/sh, -ec, nc -z 127.0.0.1 5432]
+          initialDelaySeconds: 2
+          periodSeconds: 2
+        livenessProbe:
+          exec:
+            command: [/bin/sh, -ec, pg_isready -U postgres -d postgres]
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        args: [-c, config_file=/etc/postgresql/postgresql.conf]
+        volumeMounts:
+        - name: config
+          mountPath: /etc/postgresql
+        - name: servicedns
+          mountPath: /run/servicedns.podcert.ate.dev
+          readOnly: true
+        - name: postgres-ca
+          mountPath: /run/postgres.podcert.ate.dev
+          readOnly: true
+        - name: socket
+          mountPath: /var/run/postgresql
+        - name: data
+          mountPath: /var/lib/postgresql/data
+        resources:
+          {{- toYaml .Values.devPostgres.resources | nindent 10 }}
+      volumes:
+      - name: config
+        configMap:
+          name: {{ $config }}
+      - name: servicedns
+        projected:
+          defaultMode: 0600
+          sources:
+          - podCertificate:
+              signerName: servicedns.podcert.ate.dev/identity
+              keyType: ECDSAP256
+              credentialBundlePath: credential-bundle.pem
+      - name: socket
+        emptyDir: {}
+      - name: postgres-ca
+        projected:
+          sources:
+          - clusterTrustBundle:
+              signerName: postgres.podcert.ate.dev/identity
+              labelSelector:
+                matchLabels:
+                  podcert.ate.dev/canarying: live
+              path: trust-bundle.pem
+  volumeClaimTemplates:
+  - metadata:
+      name: data
+    spec:
+      accessModes: [ReadWriteOnce]
+      {{- with .Values.devPostgres.storageClassName }}
+      storageClassName: {{ . }}
+      {{- end }}
+      resources:
+        requests:
+          storage: {{ .Values.devPostgres.storage }}
+{{- if $core.Values.networkPolicies.enabled }}
+---
+# The substrate chart denies ingress to the pods of the release namespace. Only
+# ate-api-server reaches PostgreSQL. The probes and the postStart hook run in
+# the pod, so they need no network access.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      app: postgres
+  policyTypes:
+  - Ingress
+  ingress:
+  - from:
+    - podSelector:
+        matchLabels:
+          app: ate-api-server
+    ports:
+    - protocol: TCP
+      port: postgres
+{{- end }}
+{{- end }}
