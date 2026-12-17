@@ -64,6 +64,7 @@ from common.observers import (
     finish_observers,
     start_observers,
 )
+from golden_snapshot import append_golden_snapshots
 from server_telemetry import extract_and_record_server_telemetry
 from phase_breakdown import append_phase_breakdown
 from ladder_steps import append_ladder_steps
@@ -802,6 +803,12 @@ def main(work_root: Path = Path("/tmp")) -> None:
                 )
             except Exception as e:
                 tee(logs, f"Warning: Failed to record cluster facts: {e}")
+
+        try:
+            n = append_golden_snapshots(jsonl_path, data_ts, args.tag, args.name)
+            tee(logs, f"Appended {n} golden_snapshot rows to {jsonl_path}")
+        except Exception as e:
+            tee(logs, f"Warning: Failed to record golden snapshot times: {e}")
 
         # A turnover run is measured from the end of its fill, past the
         # registration of its fleet: the server telemetry's steady window and
