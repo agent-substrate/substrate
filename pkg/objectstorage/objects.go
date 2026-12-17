@@ -424,8 +424,12 @@ func fetchFromGCSWithZstd(ctx context.Context, client ObjectStorage, gsURL strin
 		}
 	}()
 
+	// Only a rangedReader downloads ahead of the decoder. From one stream, the
+	// serial decoder overlaps decoding with the download, while decoding frames
+	// concurrently cannot start a frame until all of it has arrived.
+	_, ranged := rc.(*rangedReader)
 	t0 := time.Now()
-	res, err := decodeContent(out, rc)
+	res, err := decodeContent(out, rc, ranged)
 	if err != nil {
 		return err
 	}
@@ -446,13 +450,29 @@ type decodeContentResult struct {
 	sparse bool
 }
 
+// newZstdReader returns a zstd decoder of src. If parallel, it decodes up to
+// zstd's default concurrency of frames at once, which parZstd writes with a
+// declared size of at most parZstdChunk. Otherwise it decodes serially.
+func newZstdReader(src io.Reader, parallel bool) (io.ReadCloser, error) {
+	opt := zstd.WithDecoderConcurrency(1)
+	if parallel {
+		opt = zstd.WithDecodeFramesConcurrently(parZstdChunk)
+	}
+	zr, err := zstd.NewReader(src, opt)
+	if err != nil {
+		return nil, err
+	}
+	return zr.IOReadCloser(), nil
+}
+
 // decodeContent decompresses src into out, auto-detecting the format from the
 // leading magic: the sparse-extent format (sparseMagic) vs a plain zstd stream
 // (older snapshots, or the non-file upload path). When out is an *os.File the plain
 // path writes SPARSE (skips zero blocks → holes) so only the resident set is
 // written, not a dense multi-GiB image. It touches only io, so it is unit-testable
-// without an object store, mirroring writeContent.
-func decodeContent(out io.Writer, src io.Reader) (decodeContentResult, error) {
+// without an object store, mirroring writeContent. parallel is passed to
+// newZstdReader.
+func decodeContent(out io.Writer, src io.Reader, parallel bool) (decodeContentResult, error) {
 	magic := make([]byte, len(sparseMagic))
 	n, rerr := io.ReadFull(src, magic)
 	if rerr == nil && string(magic) == sparseMagic {
@@ -460,7 +480,7 @@ func decodeContent(out io.Writer, src io.Reader) (decodeContentResult, error) {
 		if !ok {
 			return decodeContentResult{}, fmt.Errorf("sparse-extent snapshot requires a file destination, got %T", out)
 		}
-		size, derr := readSparseZstd(f, src) // src is positioned just after the magic
+		size, derr := readSparseZstd(f, src, parallel) // src is positioned just after the magic
 		if derr != nil {
 			return decodeContentResult{}, fmt.Errorf("in sparse-extent decode: %w", derr)
 		}
@@ -472,7 +492,7 @@ func decodeContent(out io.Writer, src io.Reader) (decodeContentResult, error) {
 
 	// Plain zstd stream: put back the peeked bytes, then decompress.
 	r := io.MultiReader(bytes.NewReader(magic[:n]), src)
-	zrc, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1))
+	zrc, err := newZstdReader(r, parallel)
 	if err != nil {
 		return decodeContentResult{}, fmt.Errorf("in zstd.NewReader: %w", err)
 	}
