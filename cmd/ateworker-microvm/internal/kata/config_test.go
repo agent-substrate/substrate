@@ -35,6 +35,11 @@ func TestWithAgentWarnLog(t *testing.T) {
 	if again := WithAgentWarnLog(got); again != got {
 		t.Errorf("expected WithAgentWarnLog to be idempotent, but got %q then %q", got, again)
 	}
+	// A level that the parameters already have must not stay.
+	got = WithAgentWarnLog(WithAgentDebug(BaseKernelParams))
+	if !strings.Contains(got, "agent.log=warn") || strings.Contains(got, "agent.log=debug") {
+		t.Errorf("expected WithAgentWarnLog to replace agent.log=debug, but got %q", got)
+	}
 }
 
 func TestWithAgentDebug(t *testing.T) {
@@ -50,5 +55,27 @@ func TestWithAgentDebug(t *testing.T) {
 	}
 	if again := WithAgentDebug(got); again != got {
 		t.Errorf("expected WithAgentDebug to be idempotent, but got %q then %q", got, again)
+	}
+	got = WithAgentDebug(WithAgentWarnLog(BaseKernelParams))
+	if !strings.Contains(got, "agent.log=debug") || strings.Contains(got, "agent.log=warn") {
+		t.Errorf("expected WithAgentDebug to replace agent.log=warn, but got %q", got)
+	}
+}
+
+func TestSetKernelParam(t *testing.T) {
+	for _, tc := range []struct {
+		name, params, want string
+	}{
+		{name: "no parameters", params: "", want: "agent.log=warn"},
+		{name: "key not set", params: "a=1 b", want: "a=1 b agent.log=warn"},
+		{name: "key set", params: "a=1 agent.log=info b", want: "a=1 agent.log=warn b"},
+		{name: "key set more than one time", params: "agent.log=info a=1 agent.log=debug", want: "agent.log=warn a=1"},
+		{name: "longer key with the same start", params: "agent.log_vport=1025", want: "agent.log_vport=1025 agent.log=warn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := setKernelParam(tc.params, "agent.log", "warn"); got != tc.want {
+				t.Errorf("setKernelParam(%q) = %q, want %q", tc.params, got, tc.want)
+			}
+		})
 	}
 }

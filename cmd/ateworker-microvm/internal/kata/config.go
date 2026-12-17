@@ -23,14 +23,39 @@ const BaseKernelParams = "cgroup_no_v1=all systemd.unified_cgroup_hierarchy=1"
 
 // WithAgentWarnLog makes the guest agent log at warning level. At its default
 // level, INFO, the agent writes each container's spec to the guest console,
-// with the env values.
+// with the env values. It replaces a level that the parameters already have.
 func WithAgentWarnLog(kernelParams string) string {
-	return appendKernelParams(kernelParams, "agent.log=", "agent.log=warn")
+	return setKernelParam(kernelParams, "agent.log", "warn")
 }
 
-// WithAgentDebug enables guest agent debug logging and the debug console on vsock 1026
+// WithAgentDebug enables guest agent debug logging and the debug console on
+// vsock 1026. It replaces a level that the parameters already have.
 func WithAgentDebug(kernelParams string) string {
-	return appendKernelParams(kernelParams, "agent.log=", "agent.log=debug agent.debug_console agent.debug_console_vport=1026")
+	kernelParams = setKernelParam(kernelParams, "agent.log", "debug")
+	return appendKernelParams(kernelParams, "agent.debug_console", "agent.debug_console agent.debug_console_vport=1026")
+}
+
+// setKernelParam sets key=value in a kernel_params string of words separated
+// by spaces. A value that key already has is replaced in its place.
+func setKernelParam(kernelParams, key, value string) string {
+	set := key + "=" + value
+	words := strings.Fields(kernelParams)
+	out := words[:0]
+	found := false
+	for _, w := range words {
+		if !strings.HasPrefix(w, key+"=") {
+			out = append(out, w)
+			continue
+		}
+		if !found {
+			out = append(out, set)
+			found = true
+		}
+	}
+	if !found {
+		out = append(out, set)
+	}
+	return strings.Join(out, " ")
 }
 
 // appendKernelParams appends add to a kernel_params string unless marker is

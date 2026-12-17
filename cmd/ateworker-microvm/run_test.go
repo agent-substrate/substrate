@@ -242,7 +242,6 @@ func TestKernelParams(t *testing.T) {
 			t.Errorf("expected kernelParams() with guestDebug=false not to contain %q, but got %q", forbidden, prodParams)
 		}
 	}
-	// At INFO the agent writes each container's env to the guest console.
 	if !strings.Contains(prodParams, "agent.log=warn") {
 		t.Errorf("expected kernelParams() with guestDebug=false to contain agent.log=warn, but got %q", prodParams)
 	}
