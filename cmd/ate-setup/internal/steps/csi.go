@@ -371,7 +371,7 @@ spec:
       - $patch: delete
         name: socat
       - name: envoy
-        image: envoyproxy/envoy:v1.40.0@sha256:459f2a6404c340fe6afccd69d85527012d47f3c036765493e6f8f3113fa384de
+        image: docker.io/envoyproxy/envoy:v1.40.0@sha256:459f2a6404c340fe6afccd69d85527012d47f3c036765493e6f8f3113fa384de
         command:
         - /usr/local/bin/envoy
         args:
