@@ -30,6 +30,7 @@ import (
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/volume"
 	"go.ate.dev/substrate/internal/volume/csi"
+	"golang.org/x/sync/errgroup"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )
@@ -40,6 +41,9 @@ import (
 // group at mount. Otherwise atelet sets it on the volume's top directory, and
 // logs a warning if that fails.
 func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volumes []*ateletpb.Volume, groups map[string]uint32) error {
+	// Each mount is a round trip to the storage backend, so mount an actor's
+	// volumes concurrently.
+	var g errgroup.Group
 	for _, vol := range volumes {
 		// Given that external volumes has been in the codebase for a while and
 		// its preview-ness is solely around the API, and that the impact of
@@ -51,39 +55,42 @@ func (s *Atelet) mountExternalVolumes(ctx context.Context, actorUID string, volu
 			continue
 		}
 		hostPath := ateletpath.ExternalVolumeHostPath(actorUID, vol.GetName())
-		if err := os.MkdirAll(hostPath, 0o750); err != nil {
-			return fmt.Errorf("failed to create mount point %q: %w", hostPath, err)
-		}
-		slog.InfoContext(ctx, "Mounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("driver_name", ext.GetDriverName()))
 		plugin, err := s.getPlugin(ctx, ext.GetDriverName())
 		if err != nil {
-			return fmt.Errorf("failed to get volume plugin for %q: %w", ext.GetDriverName(), err)
+			return errors.Join(fmt.Errorf("failed to get volume plugin for %q: %w", ext.GetDriverName(), err), g.Wait())
 		}
-		req := volume.MountVolumeRequest{
-			VolumeID:       ext.GetStorageVolumeId(),
-			TargetPath:     hostPath,
-			VolumeContext:  ext.GetVolumeContext(),
-			PublishContext: ext.GetPublishContext(),
-			MountOptions:   ext.GetMountOptions(),
-		}
-		gid, setGroup := groups[vol.GetName()]
-		if setGroup && plugin.SupportsVolumeMountGroup() {
-			req.VolumeMountGroup = strconv.FormatUint(uint64(gid), 10)
-			setGroup = false
-		}
-		if err := plugin.MountVolume(ctx, req); err != nil {
-			return fmt.Errorf("failed to mount volume %q to %q: %w", ext.GetStorageVolumeId(), hostPath, err)
-		}
-		if setGroup {
-			// A failure doesn't fail the mount. Filesystems like root_squash NFS
-			// or FUSE refuse chgrp, and atelet has no other way to grant access.
-			if err := setVolumeGroup(ctx, hostPath, gid); err != nil {
-				slog.WarnContext(ctx, "Could not set the group of an external volume, so non-root containers may not be able to write to it",
-					slog.String("volume", vol.GetName()), slog.Any("error", err))
+		g.Go(func() error {
+			if err := os.MkdirAll(hostPath, 0o750); err != nil {
+				return fmt.Errorf("failed to create mount point %q: %w", hostPath, err)
 			}
-		}
+			slog.InfoContext(ctx, "Mounting volume", slog.String("volume_id", ext.GetStorageVolumeId()), slog.String("host_path", hostPath), slog.String("driver_name", ext.GetDriverName()))
+			req := volume.MountVolumeRequest{
+				VolumeID:       ext.GetStorageVolumeId(),
+				TargetPath:     hostPath,
+				VolumeContext:  ext.GetVolumeContext(),
+				PublishContext: ext.GetPublishContext(),
+				MountOptions:   ext.GetMountOptions(),
+			}
+			gid, setGroup := groups[vol.GetName()]
+			if setGroup && plugin.SupportsVolumeMountGroup() {
+				req.VolumeMountGroup = strconv.FormatUint(uint64(gid), 10)
+				setGroup = false
+			}
+			if err := plugin.MountVolume(ctx, req); err != nil {
+				return fmt.Errorf("failed to mount volume %q to %q: %w", ext.GetStorageVolumeId(), hostPath, err)
+			}
+			if setGroup {
+				// A failure doesn't fail the mount. Filesystems like root_squash NFS
+				// or FUSE refuse chgrp, and atelet has no other way to grant access.
+				if err := setVolumeGroup(ctx, hostPath, gid); err != nil {
+					slog.WarnContext(ctx, "Could not set the group of an external volume, so non-root containers may not be able to write to it",
+						slog.String("volume", vol.GetName()), slog.Any("error", err))
+				}
+			}
+			return nil
+		})
 	}
-	return nil
+	return g.Wait()
 }
 
 // externalVolumeModeBits are the mode bits atelet adds to an external volume's
