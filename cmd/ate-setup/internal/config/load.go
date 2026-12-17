@@ -244,6 +244,7 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 
 		APIAuthzBootstrapOwners:     bootstrapOwners,
 		EgressGatewayExtraSPIFFEIDs: splitList(r.String("ateapi.authz.egressGatewayExtraSPIFFEIDs")),
+		IngressRouterExtraSPIFFEIDs: splitList(r.String("ateapi.authz.ingressRouterExtraSPIFFEIDs")),
 		DefaultEgressGatewayAddress: r.String("ateapi.defaultEgressGatewayAddress"),
 
 		BucketName:         r.String("storage.bucketName"),
@@ -457,6 +458,12 @@ func validateResolved(cfg *Config, r *Resolved) error {
 	for _, id := range cfg.EgressGatewayExtraSPIFFEIDs {
 		if _, err := spiffeid.FromString(id); err != nil {
 			ids, _ := r.Value("ateapi.authz.egressGatewayExtraSPIFFEIDs")
+			return &InvalidError{Value: ids, Want: fmt.Sprintf("a comma-separated list of SPIFFE IDs (%q: %v)", id, err)}
+		}
+	}
+	for _, id := range cfg.IngressRouterExtraSPIFFEIDs {
+		if _, err := spiffeid.FromString(id); err != nil {
+			ids, _ := r.Value("ateapi.authz.ingressRouterExtraSPIFFEIDs")
 			return &InvalidError{Value: ids, Want: fmt.Sprintf("a comma-separated list of SPIFFE IDs (%q: %v)", id, err)}
 		}
 	}
