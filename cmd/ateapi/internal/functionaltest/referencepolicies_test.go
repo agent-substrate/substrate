@@ -25,6 +25,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	"go.ate.dev/substrate/cmd/ateapi/internal/functionaltest/harness"
+	"go.ate.dev/substrate/internal/preview"
 )
 
 // newProvisionedVolume creates a running actor with one external volume in
@@ -51,7 +52,7 @@ func referencePolicySpec(atespace string, consumers ...string) *ateapi.Reference
 // the preview opt-in.
 func TestCreateExternalVolumeReferencePolicy(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
@@ -88,7 +89,7 @@ func TestCreateExternalVolumeReferencePolicy(t *testing.T) {
 // one fails with ALREADY_EXISTS and leaves the stored policy unchanged.
 func TestCreateExternalVolumeReferencePolicy_AlreadyExists(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
@@ -123,7 +124,7 @@ func TestCreateExternalVolumeReferencePolicy_AlreadyExists(t *testing.T) {
 // with FAILED_PRECONDITION.
 func TestCreateExternalVolumeReferencePolicy_MissingVolume(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 
 	_, err := h.Control.CreateExternalVolumeReferencePolicy(t.Context(), &ateapi.CreateExternalVolumeReferencePolicyRequest{
@@ -139,7 +140,7 @@ func TestCreateExternalVolumeReferencePolicy_MissingVolume(t *testing.T) {
 // FAILED_PRECONDITION.
 func TestCreateExternalVolumeReferencePolicy_PreviewGate(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
@@ -158,7 +159,7 @@ func TestCreateExternalVolumeReferencePolicy_PreviewGate(t *testing.T) {
 // and names the invalid field.
 func TestCreateExternalVolumeReferencePolicy_ValidationError(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	vol := &ateapi.ObjectRef{Atespace: atespace, Name: "vol-a"}
 
@@ -217,7 +218,7 @@ func TestCreateExternalVolumeReferencePolicy_ValidationError(t *testing.T) {
 // NOT_FOUND.
 func TestGetExternalVolumeReferencePolicy_NotFound(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
@@ -281,7 +282,7 @@ func TestGetExternalVolumeReferencePolicy_ValidationError(t *testing.T) {
 // fails with NOT_FOUND.
 func TestGetExternalVolumeReferencePolicy_ActorDeleted(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
@@ -313,7 +314,7 @@ func TestGetExternalVolumeReferencePolicy_ActorDeleted(t *testing.T) {
 // FAILED_PRECONDITION.
 func TestUpdateExternalVolumeReferencePolicy(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
@@ -374,7 +375,7 @@ func TestUpdateExternalVolumeReferencePolicy(t *testing.T) {
 // NOT_FOUND.
 func TestUpdateExternalVolumeReferencePolicy_NotFound(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
@@ -397,7 +398,7 @@ func TestUpdateExternalVolumeReferencePolicy_NotFound(t *testing.T) {
 // leaving the stored policy unchanged.
 func TestUpdateExternalVolumeReferencePolicy_WithPreconditions(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
@@ -450,7 +451,7 @@ func TestUpdateExternalVolumeReferencePolicy_WithPreconditions(t *testing.T) {
 // and names the invalid field.
 func TestUpdateExternalVolumeReferencePolicy_ValidationError(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	vol := &ateapi.ObjectRef{Atespace: atespace, Name: "vol-a"}
 
@@ -512,7 +513,7 @@ func TestUpdateExternalVolumeReferencePolicy_ValidationError(t *testing.T) {
 // later Get fails with NOT_FOUND.
 func TestDeleteExternalVolumeReferencePolicy(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
@@ -566,7 +567,7 @@ func TestDeleteExternalVolumeReferencePolicy(t *testing.T) {
 // NOT_FOUND.
 func TestDeleteExternalVolumeReferencePolicy_NotFound(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))
@@ -632,7 +633,7 @@ func TestDeleteExternalVolumeReferencePolicy_ValidationError(t *testing.T) {
 // Delete.
 func TestExternalVolumeReferencePolicy_Authorization(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := &ateapi.ObjectRef{Name: h.CreateAtespace("team-a")}
 	pool := h.CreateWorkerPool("pool1", nil)
 	h.AddWorker(pool, h.Node("a"))

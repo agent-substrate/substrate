@@ -242,7 +242,7 @@ func TestListExternalVolumes_Authorization(t *testing.T) {
 // atespaces, deduplicated and ordered by (atespace, name) across pages.
 func TestListUsableExternalVolumes(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	teamA := h.CreateAtespace("team-a")
 	teamB := h.CreateAtespace("team-b")
 	teamC := h.CreateAtespace("team-c")
@@ -336,7 +336,7 @@ func TestListUsableExternalVolumes(t *testing.T) {
 // volumes returns an empty response and no next page token.
 func TestListUsableExternalVolumes_Empty(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-empty")
 
 	resp, err := h.Control.ListUsableExternalVolumes(t.Context(), &ateapi.ListUsableExternalVolumesRequest{
@@ -354,7 +354,7 @@ func TestListUsableExternalVolumes_Empty(t *testing.T) {
 // INVALID_ARGUMENT and names the invalid field.
 func TestListUsableExternalVolumes_ValidationError(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	atespace := h.CreateAtespace("team-a")
 
 	tests := []struct {
@@ -404,7 +404,7 @@ func TestListUsableExternalVolumes_ValidationError(t *testing.T) {
 // token issued for another atespace fails with INVALID_ARGUMENT.
 func TestListUsableExternalVolumes_InvalidPageToken(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	teamA := h.CreateAtespace("team-a")
 	teamB := h.CreateAtespace("team-b")
 	teamC := h.CreateAtespace("team-c")
@@ -448,7 +448,7 @@ func TestListUsableExternalVolumes_InvalidPageToken(t *testing.T) {
 // with FAILED_PRECONDITION.
 func TestListUsableExternalVolumes_PreviewGate(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	teamB := h.CreateAtespace("team-b")
 
 	_, err := h.ControlWithoutPreview().ListUsableExternalVolumes(t.Context(), &ateapi.ListUsableExternalVolumesRequest{
@@ -465,7 +465,7 @@ func TestListUsableExternalVolumes_PreviewGate(t *testing.T) {
 // the producer atespace.
 func TestListUsableExternalVolumes_Authorization(t *testing.T) {
 	t.Parallel()
-	h := harness.New(t, harness.WithPreviewClient())
+	h := harness.New(t, harness.WithPreviewClient(), harness.WithPreviewServer(preview.GateExternalVolumes))
 	teamA := h.CreateAtespace("team-a")
 	teamB := &ateapi.ObjectRef{Name: h.CreateAtespace("team-b")}
 	pool := h.CreateWorkerPool("pool1", nil)
