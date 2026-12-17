@@ -707,7 +707,7 @@ func TestMutualTLSClientAuthentication(t *testing.T) {
 	s, err := NewServer(Config{
 		CredentialBundlePath: bundlePath,
 		TrustBundlePath:      trustPath,
-		AllowedClientID:      "spiffe://cluster.local/ns/ate-system/sa/atenet-router",
+		AllowedClientIDs:     []string{"spiffe://cluster.local/ns/ate-system/sa/atenet-router"},
 		Upstream:             upstream,
 	})
 	if err != nil {
@@ -780,7 +780,7 @@ func TestServeNegotiatesH2(t *testing.T) {
 	s, err := NewServer(Config{
 		CredentialBundlePath: bundlePath,
 		TrustBundlePath:      trustPath,
-		AllowedClientID:      "spiffe://cluster.local/ns/ate-system/sa/atenet-router",
+		AllowedClientIDs:     []string{"spiffe://cluster.local/ns/ate-system/sa/atenet-router"},
 		Upstream:             upstream,
 	})
 	if err != nil {
@@ -927,7 +927,7 @@ func newTestServer(t *testing.T, upstream *url.URL) *Server {
 	s, err := NewServer(Config{
 		CredentialBundlePath: bundle,
 		TrustBundlePath:      trust,
-		AllowedClientID:      "spiffe://cluster.local/ns/ate-system/sa/atenet-router",
+		AllowedClientIDs:     []string{"spiffe://cluster.local/ns/ate-system/sa/atenet-router"},
 		Upstream:             upstream,
 	})
 	if err != nil {
@@ -1090,7 +1090,7 @@ func TestMutualTLSClientAuthenticationReloadsTrustBundle(t *testing.T) {
 	s, err := NewServer(Config{
 		CredentialBundlePath: bundlePath,
 		TrustBundlePath:      trustPath,
-		AllowedClientID:      "spiffe://cluster.local/ns/ate-system/sa/atenet-router",
+		AllowedClientIDs:     []string{"spiffe://cluster.local/ns/ate-system/sa/atenet-router"},
 		Upstream:             upstream,
 	})
 	if err != nil {
@@ -1137,7 +1137,7 @@ func TestServerDoesNotResumeSessions(t *testing.T) {
 	s, err := NewServer(Config{
 		CredentialBundlePath: bundlePath,
 		TrustBundlePath:      trustPath,
-		AllowedClientID:      clientID,
+		AllowedClientIDs:     []string{clientID},
 		Upstream:             upstream,
 	})
 	if err != nil {
@@ -1356,7 +1356,7 @@ func TestServeConnectHTTPDialsTheSandbox(t *testing.T) {
 	s, err := NewServer(Config{
 		CredentialBundlePath: bundle,
 		TrustBundlePath:      trust,
-		AllowedClientID:      "spiffe://cluster.local/ns/ate-system/sa/atenet-router",
+		AllowedClientIDs:     []string{"spiffe://cluster.local/ns/ate-system/sa/atenet-router"},
 		Upstream:             upstreamURL,
 	})
 	if err != nil {
@@ -1522,7 +1522,7 @@ func TestServeConnectDeactivateClosesStalledConnection(t *testing.T) {
 		s, err := NewServer(Config{
 			CredentialBundlePath: bundlePath,
 			TrustBundlePath:      trustPath,
-			AllowedClientID:      routerID,
+			AllowedClientIDs:     []string{routerID},
 			Upstream:             upstreamURL,
 		})
 		if err != nil {

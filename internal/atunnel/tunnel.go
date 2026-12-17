@@ -141,7 +141,7 @@ func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter)
 	ingressServer, err := ingress.NewServer(ingress.Config{
 		CredentialBundlePath: cfg.CredentialBundle,
 		TrustBundlePath:      cfg.TrustBundle,
-		AllowedClientID:      cfg.ClientIdentity,
+		AllowedClientIDs:     []string{cfg.ClientIdentity},
 		Upstream:             upstreamURL,
 	})
 	if err != nil {
