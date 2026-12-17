@@ -247,20 +247,20 @@ func TestTokenURLDestination(t *testing.T) {
 	}
 }
 
-func TestParseTCPHostname(t *testing.T) {
+func TestParseHostnamePatternWithoutWildcards(t *testing.T) {
 	for _, raw := range []string{"example.com", "db1.example.com", "xn--bcher-kva.example"} {
-		pattern, err := ParseTCPHostname(raw)
+		pattern, err := ParseHostnamePattern(raw, WithoutWildcards())
 		if err != nil {
-			t.Errorf("ParseTCPHostname(%q) = %v, want ok", raw, err)
+			t.Errorf("ParseHostnamePattern(%q, WithoutWildcards()) = %v, want ok", raw, err)
 			continue
 		}
 		if !pattern.Matches(raw) {
-			t.Errorf("ParseTCPHostname(%q) does not match itself", raw)
+			t.Errorf("ParseHostnamePattern(%q, WithoutWildcards()) does not match itself", raw)
 		}
 	}
 	for _, raw := range []string{"*", "*.example.com", "", "API.EXAMPLE.COM", "example.com.", "192.0.2.1", "example.com:22"} {
-		if _, err := ParseTCPHostname(raw); err == nil {
-			t.Errorf("ParseTCPHostname(%q) = ok, want error", raw)
+		if _, err := ParseHostnamePattern(raw, WithoutWildcards()); err == nil {
+			t.Errorf("ParseHostnamePattern(%q, WithoutWildcards()) = ok, want error", raw)
 		}
 	}
 }

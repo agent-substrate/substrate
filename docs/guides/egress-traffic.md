@@ -85,7 +85,7 @@ cannot reach the collector until the actor has an `http` egress rule for it. See
 | any | Other HTTP upgrades | Blocked. An `h2c` upgrade offer is ignored, and the request is served over HTTP/1.1. | atunnel -> egress gateway | `403 Forbidden` |
 | any | Standard HTTP(S) CONNECT (forward-proxy tunnel) | Blocked | atunnel -> egress gateway | `403 Forbidden` |
 | 53 | DNS to the sandbox's gateway | Allowed for hostnames matching the actor's egress policy | sandbox DNS relay -> worker pod's resolvers | `NXDOMAIN` |
-| any | Plain TCP to a name and port matched by a `tcp` rule, such as SSH or a database (Envoy dataplane only; requires the `DnsCorrelationInWorker` preview, see [DNS Correlation](dns-correlation.md)) | Decided when the tunnel opens on the looked-up name and dialed port; relayed unread, so server-first protocols work. `agentgateway` does not apply `tcp` rules yet. | atunnel -> egress gateway -> origin | The same as for any other TCP below. |
+| any | Plain TCP to a name and port matched by a `tcp` rule, such as SSH or a database (Envoy dataplane only; requires the `EgressTcpRules` preview, see [DNS Correlation](dns-correlation.md)) | Decided when the tunnel opens on the looked-up name and dialed port; relayed unread, so server-first protocols work. `agentgateway` does not apply `tcp` rules yet. | atunnel -> egress gateway -> origin | The same as for any other TCP below. |
 | any | Any other TCP | Blocked | atunnel -> egress gateway | A client that sends first gets `400 Bad Request` before the connection closes. If the client waits for the server to speak first, the connection closes after about 5 seconds with no data. Only the gateway logs the refusal. |
 
 See [Refusal responses and policy changes](#refusal-responses-and-policy-changes)
@@ -126,7 +126,7 @@ unreachable.
 `atunnel` opens an mTLS HTTP/1.1 or HTTP/2 CONNECT tunnel to the PEP, as
 negotiated by ALPN. The CONNECT request target and HTTP/1.1 `Host` header
 (HTTP/2 `:authority`) contain the original destination IP and port derived from
-the actor's TCP connection. With the `DnsCorrelationInWorker` preview (see
+the actor's TCP connection. With the `EgressTcpRules` preview (see
 [DNS Correlation](dns-correlation.md)), the relay answers names matched by a
 `tcp` rule with a fake address per name, and `atunnel` sets the request target
 to the name the actor looked up and the port it dialed.

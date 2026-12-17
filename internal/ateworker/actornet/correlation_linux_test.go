@@ -131,7 +131,7 @@ type correlatedActor struct {
 
 // hostCorrelatedActor serves an actor's network with table as its fake
 // addresses, the way a worker hosts an actor.
-func hostCorrelatedActor(t *testing.T, uid string, families IPFamilies, proxy *egress.Proxy, relay *dns.Relay, table *fakeip.Table) *correlatedActor {
+func hostCorrelatedActor(t *testing.T, uid string, families IPFamilies, proxy *egress.Proxy, relay *dns.Relay, table *fakeip.Map) *correlatedActor {
 	t.Helper()
 	ctx := context.Background()
 	session, err := ServeSandbox(ctx, SandboxNetworkConfig{
@@ -261,14 +261,14 @@ func TestActorConnectionIsTunneledByName(t *testing.T) {
 	table := fakeip.New(slog.Default())
 	actor := hostCorrelatedActor(t, "correlated-a", IPv4|IPv6, proxy, relay, table)
 	fake := actor.lookup(t, correlationName, dnsmessage.TypeA)
-	if !fakeip.Contains(fake) || !fake.Is4() {
+	if !table.Contains(fake) || !fake.Is4() {
 		t.Fatalf("%s (A) resolved to %s, want a fake IPv4 address", correlationName, fake)
 	}
 	if got := actor.connect(t, fake); got != named {
 		t.Fatalf("the connection to %s was tunneled to %q, want %q", fake, got, named)
 	}
 	fake6 := actor.lookup(t, correlationName, dnsmessage.TypeAAAA)
-	if !fakeip.Contains(fake6) || !fake6.Is6() {
+	if !table.Contains(fake6) || !fake6.Is6() {
 		t.Fatalf("%s (AAAA) resolved to %s, want a fake IPv6 address", correlationName, fake6)
 	}
 	if got := actor.connect(t, fake6); got != named {
@@ -277,7 +277,7 @@ func TestActorConnectionIsTunneledByName(t *testing.T) {
 	// A name with only an http rule keeps its real addresses and tunnels by IP.
 	for _, qtype := range []dnsmessage.Type{dnsmessage.TypeA, dnsmessage.TypeAAAA} {
 		realAddr := actor.lookup(t, httpOnlyName, qtype)
-		if fakeip.Contains(realAddr) {
+		if table.Contains(realAddr) {
 			t.Fatalf("%s (%v) resolved to fake address %s without a tcp rule", httpOnlyName, qtype, realAddr)
 		}
 		wantReal := netip.AddrPortFrom(realAddr, correlationPort).String()

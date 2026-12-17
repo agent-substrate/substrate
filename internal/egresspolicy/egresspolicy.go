@@ -138,12 +138,12 @@ func Compile(policy *ateapi.EgressPolicy) (*Policy, []error) {
 			compiled.rules = append(compiled.rules, cr)
 			continue
 		}
-		parse := ParseHostnamePattern
+		var parseOpts []HostnamePatternOption
 		if cr.protocol == protocolTCP {
-			parse = ParseTCPHostname
+			parseOpts = []HostnamePatternOption{WithoutWildcards()}
 		}
 		for _, entry := range raw {
-			pattern, err := parse(entry)
+			pattern, err := ParseHostnamePattern(entry, parseOpts...)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("rules[%d].%s.hostnames: %w", i, member, err))
 				continue
@@ -388,34 +388,44 @@ type HostnamePattern struct {
 	dotSuffix string
 }
 
+// HostnamePatternOption configures ParseHostnamePattern.
+type HostnamePatternOption func(*hostnamePatternOptions)
+
+type hostnamePatternOptions struct {
+	withoutWildcards bool
+}
+
+// WithoutWildcards makes ParseHostnamePattern reject "*" and "*.example.com".
+func WithoutWildcards() HostnamePatternOption {
+	return func(o *hostnamePatternOptions) {
+		o.withoutWildcards = true
+	}
+}
+
 // ParseHostnamePattern parses a host or SNI pattern. A pattern is a lowercase
 // DNS-1123 subdomain, optionally prefixed with "*." to match exactly one
 // non-empty leftmost label, or "*" alone to match every name. IP literals,
 // ports, URLs, trailing dots, and any other placement of "*" are rejected.
-func ParseHostnamePattern(raw string) (HostnamePattern, error) {
+func ParseHostnamePattern(raw string, opts ...HostnamePatternOption) (HostnamePattern, error) {
+	var cfg hostnamePatternOptions
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+	var pattern HostnamePattern
 	if raw == "*" {
-		return HostnamePattern{any: true}, nil
+		pattern = HostnamePattern{any: true}
+	} else {
+		name, wildcard := strings.CutPrefix(raw, "*.")
+		if !isHostname(name) {
+			return HostnamePattern{}, fmt.Errorf("%q is not a valid hostname pattern", raw)
+		}
+		pattern = HostnamePattern{name: name, wildcard: wildcard}
+		if wildcard {
+			pattern.dotSuffix = "." + name
+		}
 	}
-	name, wildcard := strings.CutPrefix(raw, "*.")
-	if !isHostname(name) {
-		return HostnamePattern{}, fmt.Errorf("%q is not a valid hostname pattern", raw)
-	}
-	pattern := HostnamePattern{name: name, wildcard: wildcard}
-	if wildcard {
-		pattern.dotSuffix = "." + name
-	}
-	return pattern, nil
-}
-
-// ParseTCPHostname parses a tcp rule's hostname: an exact name, as
-// ParseHostnamePattern accepts it, without wildcards.
-func ParseTCPHostname(raw string) (HostnamePattern, error) {
-	pattern, err := ParseHostnamePattern(raw)
-	if err != nil {
-		return HostnamePattern{}, err
-	}
-	if pattern.rank() != rankExact {
-		return HostnamePattern{}, fmt.Errorf("%q is a wildcard; tcp rules take exact names only", raw)
+	if cfg.withoutWildcards && pattern.rank() != rankExact {
+		return HostnamePattern{}, fmt.Errorf("%q is a wildcard; exact hostnames only", raw)
 	}
 	return pattern, nil
 }

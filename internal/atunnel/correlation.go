@@ -27,8 +27,8 @@ import (
 )
 
 // NewFakeIPs returns the fake address table for an actor that starts without
-// a snapshot. It returns nil unless the DnsCorrelationInWorker gate is on.
-func (t *Tunnel) NewFakeIPs(actor resources.ActorAttribution) *fakeip.Table {
+// a snapshot. It returns nil unless the EgressTcpRules gate is on.
+func (t *Tunnel) NewFakeIPs(actor resources.ActorAttribution) *fakeip.Map {
 	if !t.dnsCorrelation {
 		return nil
 	}
@@ -39,13 +39,13 @@ func (t *Tunnel) NewFakeIPs(actor resources.ActorAttribution) *fakeip.Table {
 // from the snapshot in dir, so the addresses the actor kept still lead to the
 // same names.
 //
-// A worker without the DnsCorrelationInWorker gate loads the table too. It does
+// A worker without the EgressTcpRules gate loads the table too. It does
 // not serve it, but saves it with the actor's next checkpoint, so the actor
 // still has it on a later worker that does.
 //
 // A table that cannot be loaded fails the restore: a new one could give an
 // address the actor kept to another name.
-func (t *Tunnel) LoadFakeIPs(actor resources.ActorAttribution, dir string) (*fakeip.Table, error) {
+func (t *Tunnel) LoadFakeIPs(actor resources.ActorAttribution, dir string) (*fakeip.Map, error) {
 	table, err := fakeip.Load(dir, fakeIPsLogger(actor))
 	if err != nil {
 		return nil, fmt.Errorf("loading the actor's fake addresses: %w", err)
@@ -61,10 +61,10 @@ func fakeIPsLogger(actor resources.ActorAttribution) *slog.Logger {
 	return slog.New(slog.Default().Handler().WithAttrs(ateattr.ActorLogAttrs(actor)))
 }
 
-// ServedFakeIPs returns table if the DnsCorrelationInWorker gate is on, and
+// ServedFakeIPs returns table if the EgressTcpRules gate is on, and
 // nil otherwise: the actor's DNS then answers with real addresses, and its
 // connections are tunneled by address.
-func (t *Tunnel) ServedFakeIPs(table *fakeip.Table) *fakeip.Table {
+func (t *Tunnel) ServedFakeIPs(table *fakeip.Map) *fakeip.Map {
 	if !t.dnsCorrelation {
 		return nil
 	}
@@ -73,7 +73,7 @@ func (t *Tunnel) ServedFakeIPs(table *fakeip.Table) *fakeip.Table {
 
 // SaveFakeIPs writes table into the actor's checkpoint in dir and returns the
 // name of the snapshot file, or "" if there is nothing to save.
-func SaveFakeIPs(ctx context.Context, actor resources.ActorAttribution, table *fakeip.Table, dir string) string {
+func SaveFakeIPs(ctx context.Context, actor resources.ActorAttribution, table *fakeip.Map, dir string) string {
 	file, err := table.Save(dir)
 	if err != nil {
 		// Not a reason to fail the checkpoint. The actor's next activation

@@ -27,114 +27,162 @@ import (
 	"go.ate.dev/substrate/internal/egresspolicy"
 )
 
-// FileName is the snapshot file a table is saved in.
-const FileName = "dns-fake-addresses.json"
+// fileName is the snapshot file a map is saved in.
+const fileName = "dns-fake-addresses.json"
 
 // fileVersion is the format of the snapshot file. Load rejects a version it
 // does not know.
 const fileVersion = 1
 
-// savedTable is the content of the snapshot file.
-type savedTable struct {
-	Version int          `json:"version"`
-	Pool    netip.Prefix `json:"pool"`
-	Pool6   netip.Prefix `json:"pool6"`
-	Next    uint32       `json:"next"`
-	Left    uint32       `json:"left"`
+// savedMap is the content of the snapshot file.
+type savedMap struct {
+	Version int       `json:"version"`
+	Pool    savedPool `json:"pool"`
+	Pool6   savedPool `json:"pool6"`
 	// Names go from the one used longest ago to the one used last.
 	Names []savedName `json:"names"`
 }
 
-type savedName struct {
-	Name    string     `json:"name"`
-	Address netip.Addr `json:"address"`
+type savedPool struct {
+	Prefix    netip.Prefix `json:"prefix"`
+	Start     netip.Addr   `json:"start"`
+	Next      netip.Addr   `json:"next"`
+	Exhausted bool         `json:"exhausted,omitempty"`
 }
 
-// Save writes the table into dir and returns the name of the file. A nil
-// table, or one that never gave out an address, writes nothing and returns "".
-func (t *Table) Save(dir string) (string, error) {
-	if t == nil {
+type savedName struct {
+	Name     string     `json:"name"`
+	Address  netip.Addr `json:"address,omitzero"`
+	Address6 netip.Addr `json:"address6,omitzero"`
+}
+
+func savePool(p pool) savedPool {
+	return savedPool{
+		Prefix:    p.prefix,
+		Start:     p.start,
+		Next:      p.next,
+		Exhausted: p.exhausted,
+	}
+}
+
+// Save writes the map into dir and returns the name of the file. A nil map, or
+// one that never gave out an address, writes nothing and returns "".
+func (m *Map) Save(dir string) (string, error) {
+	if m == nil {
 		return "", nil
 	}
-	t.mu.Lock()
-	content := savedTable{
+	m.mu.Lock()
+	content := savedMap{
 		Version: fileVersion,
-		Pool:    pool,
-		Pool6:   pool6,
-		Next:    t.next,
-		Left:    t.left,
-		Names:   make([]savedName, 0, t.recent.Len()),
+		Pool:    savePool(m.pool4),
+		Pool6:   savePool(m.pool6),
+		Names:   make([]savedName, 0, m.recent.Len()),
 	}
-	for element := t.recent.Back(); element != nil; element = element.Prev() {
-		e := element.Value.(entry)
-		content.Names = append(content.Names, savedName{Name: e.name, Address: addressAt(e.index)})
+	for element := m.recent.Back(); element != nil; element = element.Prev() {
+		e := element.Value.(*entry)
+		content.Names = append(content.Names, savedName{
+			Name:     e.name,
+			Address:  e.addr4,
+			Address6: e.addr6,
+		})
 	}
-	t.mu.Unlock()
+	m.mu.Unlock()
 	if len(content.Names) == 0 {
 		return "", nil
 	}
 
 	data, err := json.Marshal(content)
 	if err != nil {
-		return "", fmt.Errorf("fakeip: encoding the table: %w", err)
+		return "", fmt.Errorf("fakeip: encoding the map: %w", err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, FileName), data, 0o600); err != nil {
-		return "", fmt.Errorf("fakeip: saving the table: %w", err)
+	if err := os.WriteFile(filepath.Join(dir, fileName), data, 0o600); err != nil {
+		return "", fmt.Errorf("fakeip: saving the map: %w", err)
 	}
-	return FileName, nil
+	return fileName, nil
 }
 
-// Load returns the table saved in dir, logging to log, or nil if dir holds
-// none.
-func Load(dir string, log *slog.Logger) (*Table, error) {
-	data, err := os.ReadFile(filepath.Join(dir, FileName))
+// Load returns the map saved in dir, logging to log, or nil if dir holds none.
+func Load(dir string, log *slog.Logger) (*Map, error) {
+	data, err := os.ReadFile(filepath.Join(dir, fileName))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, fmt.Errorf("fakeip: reading the saved table: %w", err)
+		return nil, fmt.Errorf("fakeip: reading the saved map: %w", err)
 	}
-	var content savedTable
+	return decodeMap(data, log)
+}
+
+// decodeMap parses and validates a saved map from JSON.
+func decodeMap(data []byte, log *slog.Logger) (*Map, error) {
+	var content savedMap
 	if err := json.Unmarshal(data, &content); err != nil {
-		return nil, fmt.Errorf("fakeip: decoding the saved table: %w", err)
+		return nil, fmt.Errorf("fakeip: decoding the saved map: %w", err)
 	}
 	if content.Version != fileVersion {
-		return nil, fmt.Errorf("fakeip: the saved table has version %d, this worker reads version %d", content.Version, fileVersion)
+		return nil, fmt.Errorf("fakeip: the saved map has version %d, this worker reads version %d", content.Version, fileVersion)
 	}
-	if content.Pool != pool {
-		return nil, fmt.Errorf("fakeip: the saved table uses addresses from %s, this worker uses %s", content.Pool, pool)
+	pool4, err := restorePool(content.Pool, defaultPrefix, "IPv4")
+	if err != nil {
+		return nil, err
 	}
-	if content.Pool6 != pool6 {
-		return nil, fmt.Errorf("fakeip: the saved table uses IPv6 addresses from %s, this worker uses %s", content.Pool6, pool6)
-	}
-	if content.Next >= poolSize || content.Left > poolSize {
-		return nil, fmt.Errorf("fakeip: the saved table's next position %d with %d left is outside the pool", content.Next, content.Left)
+	pool6, err := restorePool(content.Pool6, defaultPrefix6, "IPv6")
+	if err != nil {
+		return nil, err
 	}
 
-	t := newTable(log, capacity, content.Next, content.Left)
-	// A table saved with a larger capacity keeps its most recently used names.
-	names := content.Names[max(0, len(content.Names)-t.capacity):]
+	m := newMap(log, capacity, pool4, pool6)
+	// A map saved with a larger capacity keeps its most recently used names.
+	names := content.Names[max(0, len(content.Names)-m.capacity):]
 	for _, saved := range names {
 		// The name ends up in a CONNECT request, so it has to be a hostname.
 		if name, ok := egresspolicy.NormalizeHostname(saved.Name); !ok || name != saved.Name {
-			return nil, fmt.Errorf("fakeip: the saved table holds %q, which is not a hostname", saved.Name)
+			if log != nil {
+				log.Warn("Skipping invalid hostname in saved fake DNS address map",
+					slog.String("name", saved.Name))
+			}
+			continue
 		}
-		index, ok := indexOf(saved.Address)
-		if !ok || !pool.Contains(saved.Address) || !usable(index) {
-			return nil, fmt.Errorf("fakeip: the saved table holds %s, which is not a fake address", saved.Address)
+		if !saved.Address.IsValid() && !saved.Address6.IsValid() {
+			return nil, fmt.Errorf("fakeip: the saved map holds %q with no fake address", saved.Name)
 		}
-		// The table gives out the next content.Left positions from
-		// content.Next on, so none of them can belong to a name already.
-		if (index+poolSize-content.Next)%poolSize < content.Left {
-			return nil, fmt.Errorf("fakeip: the saved table holds %s, which it has not given out yet", saved.Address)
+		if saved.Address.IsValid() {
+			if !m.pool4.usable(saved.Address) {
+				return nil, fmt.Errorf("fakeip: the saved map holds %s, which is not a fake IPv4 address", saved.Address)
+			}
+			if !m.pool4.wasAllocated(saved.Address) {
+				return nil, fmt.Errorf("fakeip: the saved map holds %s, which it has not given out yet", saved.Address)
+			}
+			if _, ok := m.byAddr[saved.Address]; ok {
+				return nil, fmt.Errorf("fakeip: the saved map holds %s twice", saved.Address)
+			}
 		}
-		if _, ok := t.byName[saved.Name]; ok {
-			return nil, fmt.Errorf("fakeip: the saved table holds %q twice", saved.Name)
+		if saved.Address6.IsValid() {
+			if !m.pool6.usable(saved.Address6) {
+				return nil, fmt.Errorf("fakeip: the saved map holds %s, which is not a fake IPv6 address", saved.Address6)
+			}
+			if !m.pool6.wasAllocated(saved.Address6) {
+				return nil, fmt.Errorf("fakeip: the saved map holds %s, which it has not given out yet", saved.Address6)
+			}
+			if _, ok := m.byAddr[saved.Address6]; ok {
+				return nil, fmt.Errorf("fakeip: the saved map holds %s twice", saved.Address6)
+			}
 		}
-		if _, ok := t.byIndex[index]; ok {
-			return nil, fmt.Errorf("fakeip: the saved table holds %s twice", saved.Address)
+		if _, ok := m.byName[saved.Name]; ok {
+			return nil, fmt.Errorf("fakeip: the saved map holds %q twice", saved.Name)
 		}
-		t.add(saved.Name, index)
+		m.add(&entry{name: saved.Name, addr4: saved.Address, addr6: saved.Address6})
 	}
-	return t, nil
+	return m, nil
+}
+
+func restorePool(saved savedPool, want netip.Prefix, family string) (pool, error) {
+	if saved.Prefix != want {
+		return pool{}, fmt.Errorf("fakeip: the saved map uses %s addresses from %s, this worker uses %s", family, saved.Prefix, want)
+	}
+	p, err := newPoolAt(want, saved.Start, saved.Next, saved.Exhausted)
+	if err != nil {
+		return pool{}, fmt.Errorf("fakeip: the saved map's %s %w", family, err)
+	}
+	return p, nil
 }

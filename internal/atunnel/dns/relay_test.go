@@ -202,7 +202,7 @@ func serveLoopbackWithPolicy(t *testing.T, relay *Relay, policy PolicySource) (*
 
 // serveLoopbackWithFakeIPs is serveLoopbackWithPolicy for an actor whose A
 // queries are answered from fakeIPs.
-func serveLoopbackWithFakeIPs(t *testing.T, relay *Relay, policy PolicySource, fakeIPs *fakeip.Table) (*Server, net.Addr, net.Addr) {
+func serveLoopbackWithFakeIPs(t *testing.T, relay *Relay, policy PolicySource, fakeIPs *fakeip.Map) (*Server, net.Addr, net.Addr) {
 	t.Helper()
 	pc, err := net.ListenPacket("udp", "127.0.0.1:0")
 	if err != nil {

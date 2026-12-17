@@ -182,7 +182,7 @@ func ValidateCustom_TcpRule_Hostnames(_ context.Context, _ operation.Operation, 
 		case strings.Contains(raw, "*"):
 			errs = append(errs, field.Invalid(p.Index(i), raw, "must be an exact DNS hostname; tcp rules do not take wildcards"))
 		default:
-			if _, err := egresspolicy.ParseTCPHostname(raw); err != nil {
+			if _, err := egresspolicy.ParseHostnamePattern(raw, egresspolicy.WithoutWildcards()); err != nil {
 				errs = append(errs, field.Invalid(p.Index(i), raw, "must be an exact DNS hostname"))
 			}
 		}

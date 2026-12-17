@@ -15,11 +15,13 @@
 package fakeip
 
 import (
+	"log/slog"
 	"net/netip"
 	"testing"
 )
 
 func TestContains(t *testing.T) {
+	m := New(slog.Default())
 	tests := []struct {
 		addr string
 		want bool
@@ -30,8 +32,8 @@ func TestContains(t *testing.T) {
 		{"::ffff:198.18.0.1", true},
 		{"2001:2::", true},
 		{"2001:2::1", true},
-		{"2001:2::1:ffff", true},
-		{"2001:2::2:0", false},
+		{"2001:2:0:ffff:ffff:ffff:ffff:ffff", true},
+		{"2001:2:1::", false},
 		{"2001:2::1%eth0", false},
 		{"198.17.255.255", false},
 		{"198.20.0.0", false},
@@ -41,68 +43,101 @@ func TestContains(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.addr, func(t *testing.T) {
-			if got := Contains(netip.MustParseAddr(tc.addr)); got != tc.want {
+			if got := m.Contains(netip.MustParseAddr(tc.addr)); got != tc.want {
 				t.Errorf("Contains(%s) = %v, want %v", tc.addr, got, tc.want)
 			}
 		})
 	}
-	if Contains(netip.Addr{}) {
+	if m.Contains(netip.Addr{}) {
 		t.Error("Contains reports the zero Addr as a fake address")
+	}
+	var nilMap *Map
+	if nilMap.Contains(netip.MustParseAddr("198.18.0.1")) {
+		t.Error("nil Map.Contains reported true")
 	}
 }
 
-func TestAddressAtAndIndexOf(t *testing.T) {
+func TestUsableBoundsAndLastAddr(t *testing.T) {
 	tests := []struct {
-		index uint32
-		addr  string
-		addr6 string
+		prefix    string
+		wantFirst string
+		wantLast  string
 	}{
-		{0, "198.18.0.0", "2001:2::"},
-		{1, "198.18.0.1", "2001:2::1"},
-		{256, "198.18.1.0", "2001:2::100"},
-		{1 << 16, "198.19.0.0", "2001:2::1:0"},
-		{poolSize - 1, "198.19.255.255", "2001:2::1:ffff"},
+		{"198.18.0.0/15", "198.18.0.1", "198.19.255.254"},
+		{"198.18.0.0/30", "198.18.0.1", "198.18.0.2"},
+		{"2001:2::/48", "2001:2::1", "2001:2:0:ffff:ffff:ffff:ffff:fffe"},
+		{"2001:2::/64", "2001:2::1", "2001:2::ffff:ffff:ffff:fffe"},
+		{"2001:2::/126", "2001:2::1", "2001:2::2"},
 	}
 	for _, tc := range tests {
-		t.Run(tc.addr, func(t *testing.T) {
-			addr := netip.MustParseAddr(tc.addr)
-			if got := addressAt(tc.index); got != addr {
-				t.Errorf("addressAt(%d) = %s, want %s", tc.index, got, addr)
+		t.Run(tc.prefix, func(t *testing.T) {
+			prefix := netip.MustParsePrefix(tc.prefix)
+			first, last := usableBounds(prefix)
+			if first != netip.MustParseAddr(tc.wantFirst) {
+				t.Errorf("first = %s, want %s", first, tc.wantFirst)
 			}
-			if got, ok := indexOf(addr); !ok || got != tc.index {
-				t.Errorf("indexOf(%s) = %d, %v; want %d, true", addr, got, ok, tc.index)
+			if last != netip.MustParseAddr(tc.wantLast) {
+				t.Errorf("last = %s, want %s", last, tc.wantLast)
 			}
-			addr6 := netip.MustParseAddr(tc.addr6)
-			if got := address6At(tc.index); got != addr6 {
-				t.Errorf("address6At(%d) = %s, want %s", tc.index, got, addr6)
-			}
-			if got, ok := indexOf(addr6); !ok || got != tc.index {
-				t.Errorf("indexOf(%s) = %d, %v; want %d, true", addr6, got, ok, tc.index)
+			end := lastAddr(prefix)
+			if !prefix.Contains(end) || prefix.Contains(end.Next()) {
+				t.Errorf("lastAddr(%s) = %s, not the end of the prefix", prefix, end)
 			}
 		})
 	}
 }
 
-func TestPoolSizeMatchesPrefix(t *testing.T) {
-	if want := uint32(1) << (32 - pool.Bits()); poolSize != want {
-		t.Fatalf("poolSize = %d, want %d for %s", poolSize, want, pool)
+func TestPoolUsableIncludesInnerZeroAnd255(t *testing.T) {
+	p := newPool(defaultPrefix)
+	for _, addr := range []string{"198.18.0.1", "198.18.0.255", "198.18.1.0", "198.19.255.254"} {
+		if !p.usable(netip.MustParseAddr(addr)) {
+			t.Errorf("usable(%s) = false, want true", addr)
+		}
 	}
-	if last := addressAt(poolSize - 1); !pool.Contains(last) || pool.Contains(last.Next()) {
-		t.Fatalf("the pool's last address is %s, which is not the end of %s", last, pool)
+	for _, addr := range []string{"198.18.0.0", "198.19.255.255", "::ffff:198.18.0.1", "2001:2::1"} {
+		if p.usable(netip.MustParseAddr(addr)) {
+			t.Errorf("usable(%s) = true, want false", addr)
+		}
 	}
-	if want := uint32(1) << (128 - pool6.Bits()); poolSize != want {
-		t.Fatalf("poolSize = %d, want %d for %s", poolSize, want, pool6)
+
+	p6 := newPool(defaultPrefix6)
+	for _, addr := range []string{"2001:2::1", "2001:2:0:1::", "2001:2:0:ffff:ffff:ffff:ffff:fffe"} {
+		if !p6.usable(netip.MustParseAddr(addr)) {
+			t.Errorf("usable(%s) = false, want true", addr)
+		}
 	}
-	if last6 := address6At(poolSize - 1); !pool6.Contains(last6) || pool6.Contains(last6.Next()) {
-		t.Fatalf("the IPv6 pool's last address is %s, which is not the end of %s", last6, pool6)
+	for _, addr := range []string{"2001:2::", "2001:2:0:ffff:ffff:ffff:ffff:ffff", "2001:2:1::", "2001:2::1%eth0"} {
+		if p6.usable(netip.MustParseAddr(addr)) {
+			t.Errorf("usable(%s) = true, want false", addr)
+		}
 	}
 }
 
-func TestUsable(t *testing.T) {
-	for index := range uint32(poolSize) {
-		last := addressAt(index).As4()[3]
-		if got, want := usable(index), last != 0 && last != 255; got != want {
-			t.Fatalf("usable(%d) = %v for %s, want %v", index, got, addressAt(index), want)
-		}
+func TestPoolWrapsAndCarriesAcrossIPv6Hextets(t *testing.T) {
+	p, err := newPoolAt(defaultPrefix6, netip.MustParseAddr("2001:2:0:0:ffff:ffff:ffff:ffff"), netip.MustParseAddr("2001:2:0:0:ffff:ffff:ffff:ffff"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, ok := p.allocate()
+	if !ok || first != netip.MustParseAddr("2001:2:0:0:ffff:ffff:ffff:ffff") {
+		t.Fatalf("first allocate = %s, %v", first, ok)
+	}
+	second, ok := p.allocate()
+	if !ok || second != netip.MustParseAddr("2001:2:0:1::") {
+		t.Fatalf("second allocate = %s, %v; want carry into 4th hextet 2001:2:0:1::", second, ok)
+	}
+
+	// Stepping past the last usable address wraps to the first usable address.
+	atEnd, err := newPoolAt(defaultPrefix6, netip.MustParseAddr("2001:2:0:ffff:ffff:ffff:ffff:fffe"), netip.MustParseAddr("2001:2:0:ffff:ffff:ffff:ffff:fffe"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a1, ok := atEnd.allocate()
+	if !ok || a1 != netip.MustParseAddr("2001:2:0:ffff:ffff:ffff:ffff:fffe") {
+		t.Fatalf("allocate at end = %s, %v", a1, ok)
+	}
+	a2, ok := atEnd.allocate()
+	if !ok || a2 != netip.MustParseAddr("2001:2::1") {
+		t.Fatalf("allocate after wrap = %s, %v; want 2001:2::1", a2, ok)
 	}
 }

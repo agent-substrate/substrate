@@ -310,15 +310,15 @@ func TestStartDNSCorrelationGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if off.NewFakeIPs(testActor) != nil {
-		t.Errorf("NewFakeIPs returned a table with %s disabled", preview.GateDNSCorrelationInWorker)
+		t.Errorf("NewFakeIPs returned a map with %s disabled", preview.GateEgressTCPRules)
 	}
 
-	on, err := Start(ctx, testConfig(t), "http://169.254.17.2:80", noop.Meter{}, preview.NewForTest(t, string(preview.GateDNSCorrelationInWorker)))
+	on, err := Start(ctx, testConfig(t), "http://169.254.17.2:80", noop.Meter{}, preview.NewForTest(t, string(preview.GateEgressTCPRules)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if on.NewFakeIPs(testActor) == nil {
-		t.Errorf("NewFakeIPs returned nil with %s enabled", preview.GateDNSCorrelationInWorker)
+		t.Errorf("NewFakeIPs returned nil with %s enabled", preview.GateEgressTCPRules)
 	}
 }
 

@@ -35,7 +35,7 @@ type serverConfig struct {
 	metrics *metrics
 	// fakeIPs holds fake addresses for names matched by a tcp rule. Nil
 	// answers every query with real addresses.
-	fakeIPs *fakeip.Table
+	fakeIPs *fakeip.Map
 }
 
 type netConn struct {

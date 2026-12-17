@@ -74,7 +74,7 @@ type activation struct {
 	expiresAt         time.Time
 	// names holds the fake addresses the actor's DNS answered with. Nil when
 	// the actor's DNS answers with real addresses.
-	names *fakeip.Table
+	names *fakeip.Map
 
 	// ctx scopes certificate renewal and every tunnel opened by this activation. wg
 	// lets Deactivate wait until both renewal and tunnel forwarding have exited.
@@ -128,7 +128,7 @@ func New(originalDestination originalDestinationFunc, opts ...Option) (*Proxy, e
 // Bind captures the actor's activation before its listeners start serving.
 // With names, a connection to one of its fake addresses is tunneled to the
 // name the address was given to.
-func (e *Proxy) Bind(actorUID string, names *fakeip.Table) (func(context.Context, net.Listener) error, error) {
+func (e *Proxy) Bind(actorUID string, names *fakeip.Map) (func(context.Context, net.Listener) error, error) {
 	if actorUID == "" {
 		return nil, fmt.Errorf("egress: actor UID is required")
 	}
@@ -386,7 +386,7 @@ func (e *Proxy) handle(downstream net.Conn, active *activation) {
 
 // openTunnel opens the tunnel for a connection the actor made to address. With
 // names, a fake address is tunneled to the name it was given to.
-func (e *Proxy) openTunnel(active *activation, names *fakeip.Table, address string) (net.Conn, error) {
+func (e *Proxy) openTunnel(active *activation, names *fakeip.Map, address string) (net.Conn, error) {
 	destination := address
 	if names != nil {
 		var fake bool

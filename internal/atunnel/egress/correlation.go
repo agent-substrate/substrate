@@ -22,17 +22,16 @@ import (
 	"go.ate.dev/substrate/internal/atunnel/fakeip"
 )
 
-// namedDestination returns the destination to tunnel to for a connection the
-// actor made to address, an "ip:port", and whether address is in the fake
-// range. A fake address becomes the name it was given to, so the gateway
-// receives the name the actor looked up.
+// namedDestination resolves a fake "ip:port" destination to "hostname:port"
+// and reports whether address is in the fake range.
 //
-// Any other address is returned as it is. That includes a fake address that
-// belongs to no name, such as one whose name lost it. The gateway then has
-// only the SNI or Host to go on, as without fake addresses.
-func namedDestination(names *fakeip.Table, address string) (string, bool) {
+// Callers pass an "ip:port" from originalDestination. Non-fake or unparseable
+// inputs are returned unchanged with false for the dialer to handle; a fake
+// address with no recorded name is returned unchanged with true so the gateway
+// falls back to SNI or Host.
+func namedDestination(names *fakeip.Map, address string) (string, bool) {
 	addrPort, err := netip.ParseAddrPort(address)
-	if err != nil || !fakeip.Contains(addrPort.Addr()) {
+	if err != nil || !names.Contains(addrPort.Addr()) {
 		return address, false
 	}
 	name, ok := names.Name(addrPort.Addr())

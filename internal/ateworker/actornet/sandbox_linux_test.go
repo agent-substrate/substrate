@@ -439,7 +439,7 @@ func TestCleanupClosesEachDescriptorOnce(t *testing.T) {
 // tell whether Close waits for serving to stop or merely closes the sockets.
 type slowEgress struct{ release chan struct{} }
 
-func (e *slowEgress) Bind(string, *fakeip.Table) (func(context.Context, net.Listener) error, error) {
+func (e *slowEgress) Bind(string, *fakeip.Map) (func(context.Context, net.Listener) error, error) {
 	return func(_ context.Context, l net.Listener) error {
 		<-e.release
 		return l.Close()

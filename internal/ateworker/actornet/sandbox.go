@@ -79,7 +79,7 @@ type SandboxNetworkConfig struct {
 
 	// FakeIPs assigns fake addresses to names matched by a tcp rule and tunnels
 	// connections to them by name. Nil answers every query with real addresses.
-	FakeIPs *fakeip.Table
+	FakeIPs *fakeip.Map
 }
 
 // SetupSandboxNetwork creates isolated networking with fixed sandbox addresses.
@@ -431,12 +431,12 @@ func CleanupSandboxNetwork(network *SandboxNetwork) error {
 // egressServer serves one actor's captured connections. Satisfied by
 // egress.Proxy; an interface so this package does not depend on it.
 type egressServer interface {
-	Bind(actorUID string, names *fakeip.Table) (func(context.Context, net.Listener) error, error)
+	Bind(actorUID string, names *fakeip.Map) (func(context.Context, net.Listener) error, error)
 }
 
 // ServeSandboxEgress serves redirected TCP in the gateway namespace.
 // Closing the returned listeners stops accepting new connections.
-func serveSandboxEgress(ctx context.Context, e egressServer, actorUID string, names *fakeip.Table, ns netns.Handle, ports []uint16) ([]io.Closer, []func(), error) {
+func serveSandboxEgress(ctx context.Context, e egressServer, actorUID string, names *fakeip.Map, ns netns.Handle, ports []uint16) ([]io.Closer, []func(), error) {
 	listeners, err := netns.Listen(ctx, ns, ports)
 	if err != nil {
 		return nil, nil, fmt.Errorf("while opening actor egress listeners: %w", err)

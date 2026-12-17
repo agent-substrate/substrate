@@ -550,9 +550,8 @@ func policyRulesOf(t *testing.T, res extproc.Result) []egresspolicy.Rule {
 	return payload.Rules
 }
 
-// A CONNECT that a tcp rule wins is answered with the name to relay to and a
-// route cache clear; any other CONNECT gets exactly the answer it got before.
-// Both carry the policy rules, which the policy store expects on every CONNECT.
+// Verifies that handleConnect returns relay metadata and clears the route
+// cache only when a tcp rule wins, while always including the policy rules.
 func TestConnectLegRelaysForTCPRule(t *testing.T) {
 	ca := newTestCA(t, "actor-identity-ca")
 	leaf := ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", actorCertOptions{})
@@ -570,7 +569,8 @@ func TestConnectLegRelaysForTCPRule(t *testing.T) {
 	}{
 		{name: "the tcp name beats the https wildcard", dialed: "db.example.com:443", wantHost: "db.example.com"},
 		{name: "the tcp name on another port", dialed: "db.example.com:5432", wantHost: "db.example.com"},
-		{name: "the name in another case, with a trailing dot", dialed: "DB.Example.COM.:5432", wantHost: "db.example.com"},
+		{name: "uppercase hostname", dialed: "DB.Example.COM:5432", wantHost: "db.example.com"},
+		{name: "trailing dot", dialed: "db.example.com.:5432", wantHost: "db.example.com"},
 		{name: "only the https wildcard matches", dialed: "api.example.com:443"},
 		{name: "nothing matches", dialed: "api.example.com:22"},
 		{name: "an IPv4 address", dialed: "192.0.2.1:5432"},
@@ -618,8 +618,8 @@ func TestConnectLegRelaysForTCPRule(t *testing.T) {
 	}
 }
 
-// Only the Envoy dataplane relays, so a callout with no filter chain name
-// gets the sniffing answer even when a tcp rule wins.
+// Non-Envoy ext_proc callers select egress via dev.ate.extproc.direction
+// without an xds.filter_chain_name and have no Envoy relay route.
 func TestConnectLegWithoutFilterChainDoesNotRelay(t *testing.T) {
 	ca := newTestCA(t, "actor-identity-ca")
 	leaf := ca.issueActorCert(t, "spiffe://substrate-actor.local/worker-for-actor/foo/bar", actorCertOptions{})

@@ -4,7 +4,7 @@ linkTitle: "DNS Correlation Debugging"
 weight: 7
 status: preview
 status_note: >
-  DNS correlation is disabled by default behind the `DnsCorrelationInWorker`
+  DNS correlation is disabled by default behind the `EgressTcpRules`
   preview gate, and its behavior may change.
 description: >
   Symptoms of DNS correlation, what causes them, and how to tell them apart.
@@ -19,7 +19,7 @@ not reach the gateway by name.
 ## Where to look
 
 * **What the actor resolved.** Look the name up from inside the actor. An
-  address in `198.18.0.0/15` or `2001:2::/111` is a fake address. Anything else
+  address in `198.18.0.0/15` or `2001:2::/48` is a fake address. Anything else
   is the real answer, which the relay passed through.
 * **What the gateway received.** The egress gateway logs the CONNECT
   authority: `authority` on the Envoy `[egress]` line (along with `cluster` and
@@ -27,7 +27,7 @@ not reach the gateway by name.
   relayed the connection, while `cluster=mitm_internal` means it went to
   SNI/Host inspection), and `substrate.connect.authority` on agentgateway.
   * A name means the connection was tunneled by name.
-  * A `198.18.x.y` or `2001:2::...` address means the actor dialed a fake
+  * A `198.18.x.y` or `2001:2:...` address means the actor dialed a fake
     address the table has no name for.
   * Any other address means the actor dialed a real address.
 * **What the worker did.** The actor's worker pod logs these. All but the
@@ -53,7 +53,7 @@ not reach the gateway by name.
 | Symptom | Likely cause | How to tell |
 |---|---|---|
 | A name resolves to its real address | No `tcp` rule in the actor's egress policy matches the name. | Check the actor's policy (`kubectl ate get egress-policy <actor> -a <atespace> -o yaml`); only names matched by a `tcp` rule get fake addresses. |
-| | The gate is off on this worker. | The worker pod's `--preview` flag does not list `DnsCorrelationInWorker`. |
+| | The gate is off on this worker. | The worker pod's `--preview` flag does not list `EgressTcpRules`. |
 | | The actor used up its addresses. | The "used up" warning. |
 | | The name resolves to a loopback, link-local, or unspecified address. | This is by design: those connections never leave the sandbox. |
 | | The address came from an `HTTPS` record hint, DoH/DoT, or `/etc/hosts`. | The relay rewrites only `A` and `AAAA` answers it sees. |
@@ -64,14 +64,14 @@ not reach the gateway by name.
 | The gateway logs `CONNECT <real IP>:port` | No `tcp` rule matches the name, or a `tcp` rule was added after the client cached the real address. | Expected for HTTP/HTTPS-only names. After adding a `tcp` rule, the client has to look the name up again. |
 | | The actor got the IP without a lookup through the relay: a hardcoded IP, `/etc/hosts`, DoH/DoT, or an `HTTPS` record. | The app's configuration and how it resolves names. |
 | | The server handed out IPs, like Redis Cluster `MOVED` replies, MongoDB replica-set members configured by IP, Kafka advertised listeners, or FTP passive mode. | The first connection went by name and the follow-up ones by IP. |
-| The gateway logs `CONNECT 198.18.x.y:port` or `CONNECT [2001:2::...]:port` | The actor kept an address whose name the table no longer has. | `ate.dns.correlation.connections` with `unnamed`, and the worker's "no name for a fake address" log. See [Kept addresses](#kept-addresses). |
+| The gateway logs `CONNECT 198.18.x.y:port` or `CONNECT [2001:2:...]:port` | The actor kept an address whose name the table no longer has. | `ate.dns.correlation.connections` with `unnamed`, and the worker's "no name for a fake address" log. See [Kept addresses](#kept-addresses). |
 | | The gate is off on this worker. | As above. |
 | Connections to fake addresses fail right after the gate is turned on | `atenet` is older than this release and refuses a name in the CONNECT. | The "failed to open egress tunnel" warning shows a 403. Upgrade `atenet` first. |
-| A `tcp` rule name resolves to its real address and the gateway refuses the connection | The gate is off on this worker while the actor's policy has a `tcp` rule. | The worker pod's `--preview` flag does not list `DnsCorrelationInWorker`; the DNS relay still allows the name, so lookups return the real address and the gateway refuses `CONNECT <real IP>:port`. |
+| A `tcp` rule name resolves to its real address and the gateway refuses the connection | The gate is off on this worker while the actor's policy has a `tcp` rule. | The worker pod's `--preview` flag does not list `EgressTcpRules`; the DNS relay still allows the name, so lookups return the real address and the gateway refuses `CONNECT <real IP>:port`. |
 | The gateway logs `CONNECT name:port` but the `tcp` connection fails | The egress gateway uses the `agentgateway` dataplane, which does not apply `tcp` rules yet. | Check `--atenet-dataplane`; `tcp` rule relay is Envoy-only today. |
 | | The dialed port is not covered by the `tcp` rule, or another rule ranked higher. | The Envoy `[egress]` line shows `cluster=mitm_internal` instead of `cluster=egress_forward_proxy_tcp`. |
 | | The name resolved at the gateway to a blocked loopback, link-local, unspecified, or metadata address. | The Envoy `[egress]` line shows `code=403` and `cluster=egress_forward_proxy_tcp`. |
-| The client refuses the address or the answer | An SSRF guard that blocks private ranges, a client that validates DNSSEC, or a browser following the Local Network Access spec (which lists `198.18.0.0/15` as loopback). | The client's own error. Python's `ipaddress` counts `198.18.0.0/15` and `2001:2::/48` as private. Chrome (tested on 158) currently treats `198.18.0.0/15` as public; `--ip-address-space-overrides=198.18.0.0/15=public,[2001:2::]/111=public` only matters for a browser that follows the spec. |
+| The client refuses the address or the answer | An SSRF guard that blocks private ranges, a client that validates DNSSEC, or a browser following the Local Network Access spec (which lists `198.18.0.0/15` as loopback). | The client's own error. Python's `ipaddress` counts `198.18.0.0/15` and `2001:2::/48` as private. Chrome (tested on 158) currently treats `198.18.0.0/15` as public; `--ip-address-space-overrides=198.18.0.0/15=public,[2001:2::]/48=public` only matters for a browser that follows the spec. |
 | Lookups hang for about 5 seconds | More than 64 queries from one actor were in flight, and the relay dropped the rest. | Debug log `dns relay dropped query; too many in flight`. |
 
 HTTP and TLS reach the right host in every case above, because the gateway
@@ -101,9 +101,10 @@ then goes out as `CONNECT that-name:port`.
 
 ## Running out of addresses
 
-Each actor can be given fake addresses for 130,048 names in its life (each with
-one IPv4 and one IPv6 address), which lasts until the actor is deleted. The
-count carries across every suspend and resume. Only names matched by a `tcp`
-rule take slots, and a name that was evicted takes a new slot on its next
-lookup. After the pool runs out, names the actor has not looked up before get
-their real addresses. Deleting and recreating the actor starts a new table.
+Each actor can be given 131,070 fake IPv4 addresses in its life (the IPv6
+`2001:2::/48` pool does not run out in practice), which lasts until the actor
+is deleted. The count carries across every suspend and resume. Only names
+matched by a `tcp` rule take slots, and a name that was evicted takes a new
+slot on its next lookup. After the IPv4 pool runs out, names the actor has not
+looked up before get their real IPv4 addresses. Deleting and recreating the
+actor starts a new map.
