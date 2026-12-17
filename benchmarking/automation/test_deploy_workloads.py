@@ -167,6 +167,26 @@ class DeployWorkloadsTest(unittest.TestCase):
             "workerWaitTimeout": 300,
         })
 
+    def test_deploy_sweperf_forwards_explicit_actor_memory(self):
+        sweperf_name = f"sweperf-{self.first_sweperf}"
+        with mock.patch("workers.install"), \
+             mock.patch.object(sweperf, "install") as sweperf_install:
+            deploy_workloads.run_cli(
+                [
+                    "--deploy",
+                    "--template", sweperf_name,
+                    "--actor-memory", "512Mi",
+                ],
+                env={},
+            )
+
+        sweperf_install.assert_called_once_with({
+            "tasks": [self.first_sweperf],
+            "template": sweperf_name,
+            "workerWaitTimeout": 300,
+            "actorMemory": "512Mi",
+        })
+
     def test_deploy_reads_workload_templates_env(self):
         sweperf_name = f"sweperf-{self.first_sweperf}"
         with mock.patch("workers.install"), \
