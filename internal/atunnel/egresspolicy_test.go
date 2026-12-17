@@ -555,26 +555,3 @@ func TestTunnelFetchesActorEgressPolicyFromAtelet(t *testing.T) {
 		}
 	}
 }
-
-func BenchmarkActorEgressPolicyFetch(b *testing.B) {
-	cfg, ca := testConfigAndCA(b)
-	atelet := serveAtelet(b, ca, cfg.BrokerIdentity)
-	tunnel := startTunnel(b, cfg)
-	policy := &ateletpb.EgressPolicy{Rules: []*ateletpb.EgressRule{{
-		Https: &ateletpb.EgressDestinations{Hostnames: []string{"example.com"}},
-	}}}
-	atelet.respond(&ateletpb.GetActorEgressPolicyResponse{EgressPolicy: policy})
-
-	ctx := context.Background()
-	b.ResetTimer()
-	b.RunParallel(func(pb *testing.PB) {
-		for pb.Next() {
-			actor := resources.ActorAttribution{Ref: resources.ActorRef{Atespace: "space", Name: "bench"}}
-			source := tunnel.ActorEgressPolicy(actor)
-			_, err := source.EgressPolicy(ctx)
-			if err != nil {
-				b.Fatal(err)
-			}
-		}
-	})
-}
