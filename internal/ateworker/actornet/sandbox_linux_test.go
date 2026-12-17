@@ -37,7 +37,7 @@ import (
 	"go.ate.dev/substrate/internal/nodepath"
 	"golang.org/x/sys/unix"
 
-	"go.ate.dev/substrate/internal/atunnel/fakeip"
+	"go.ate.dev/substrate/internal/atunnel/dns"
 	"go.ate.dev/substrate/internal/netns"
 	"go.ate.dev/substrate/internal/roottest"
 	"go.ate.dev/substrate/internal/testgolden"
@@ -60,7 +60,7 @@ func TestSandboxSessionDialerConcurrentClose(t *testing.T) {
 	roottest.Require(t, "creates network namespaces")
 	session, err := ServeSandbox(context.Background(), SandboxNetworkConfig{
 		ActorUID: "concurrent-close", EgressPort: testEgressPort,
-	}, nil, nil)
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -439,12 +439,18 @@ func TestCleanupClosesEachDescriptorOnce(t *testing.T) {
 // tell whether Close waits for serving to stop or merely closes the sockets.
 type slowEgress struct{ release chan struct{} }
 
-func (e *slowEgress) Bind(string, *fakeip.Map) (func(context.Context, net.Listener) error, error) {
+func (e *slowEgress) Bind(string) (func(context.Context, net.Listener) error, error) {
 	return func(_ context.Context, l net.Listener) error {
 		<-e.release
 		return l.Close()
 	}, nil
 }
+
+func (e *slowEgress) ServeDNS(context.Context, netns.Handle, dns.PolicySource) (*dns.Server, error) {
+	return nil, nil
+}
+
+func (e *slowEgress) Close() {}
 
 // Close's contract is that serving has stopped when it returns, not just that
 // the sockets are shut: a caller tearing an actor down needs the worker's
@@ -454,7 +460,7 @@ func TestSessionCloseWaitsForServingToStop(t *testing.T) {
 	egress := &slowEgress{release: make(chan struct{})}
 	session, err := ServeSandbox(context.Background(), SandboxNetworkConfig{
 		ActorUID: "close-waits", EgressPort: testEgressPort,
-	}, egress, nil)
+	}, egress)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,7 +493,7 @@ func TestSessionCloseReportsAWaitItCouldNotFinish(t *testing.T) {
 	defer close(egress.release)
 	session, err := ServeSandbox(context.Background(), SandboxNetworkConfig{
 		ActorUID: "close-deadline", EgressPort: testEgressPort,
-	}, egress, nil)
+	}, egress)
 	if err != nil {
 		t.Fatal(err)
 	}

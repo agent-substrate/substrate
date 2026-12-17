@@ -20,67 +20,152 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 
 	"go.ate.dev/substrate/internal/ateattr"
+	"go.ate.dev/substrate/internal/atunnel/dns"
 	"go.ate.dev/substrate/internal/atunnel/fakeip"
+	"go.ate.dev/substrate/internal/netns"
 	"go.ate.dev/substrate/internal/resources"
 )
 
-// NewFakeIPs returns the fake address table for an actor that starts without
-// a snapshot. It returns nil unless the EgressTcpRules gate is on.
-func (t *Tunnel) NewFakeIPs(actor resources.ActorAttribution) *fakeip.Map {
-	if !t.dnsCorrelation {
-		return nil
-	}
-	return fakeip.New(fakeIPsLogger(actor))
+type actorCorrelation struct {
+	fakeIPs *fakeip.Map
+	// restored is true between Restore and BindSandbox so Deactivate can clear
+	// an unused restore without dropping a live map that Checkpoint still needs.
+	restored bool
 }
 
-// LoadFakeIPs returns the fake address table for an actor that is restored
-// from the snapshot in dir, so the addresses the actor kept still lead to the
-// same names.
+// ActorSandbox binds one actor's egress proxy and DNS relay into its sandbox
+// network namespace. Call Close once the sandbox stops serving.
+type ActorSandbox struct {
+	tunnel *Tunnel
+	actor  resources.ActorAttribution
+	state  *actorCorrelation
+	served *fakeip.Map
+}
+
+// BindSandbox prepares the egress and DNS bindings for one activation of actor.
+// It consumes any state loaded by Restore, or creates a fresh fake address map
+// when the EgressTcpRules preview gate is enabled.
+func (t *Tunnel) BindSandbox(actor resources.ActorAttribution) *ActorSandbox {
+	t.correlationsMu.Lock()
+	var st *actorCorrelation
+	if cur := t.correlations[actor.UID]; cur != nil && cur.restored {
+		cur.restored = false
+		st = cur
+	} else if t.dnsCorrelation {
+		if t.correlations == nil {
+			t.correlations = make(map[string]*actorCorrelation)
+		}
+		st = &actorCorrelation{fakeIPs: fakeip.New(fakeIPsLogger(actor))}
+		t.correlations[actor.UID] = st
+	} else {
+		delete(t.correlations, actor.UID)
+	}
+	t.correlationsMu.Unlock()
+
+	var served *fakeip.Map
+	if t.dnsCorrelation && st != nil {
+		served = st.fakeIPs
+	}
+	return &ActorSandbox{
+		tunnel: t,
+		actor:  actor,
+		state:  st,
+		served: served,
+	}
+}
+
+// Bind binds the actor's egress proxy and returns its listener serve function.
+func (s *ActorSandbox) Bind(actorUID string) (func(context.Context, net.Listener) error, error) {
+	if s.tunnel.Egress == nil {
+		return nil, nil
+	}
+	return s.tunnel.Egress.Bind(actorUID, s.served)
+}
+
+// ServeDNS serves the actor's sandbox DNS inside ns using policy.
+func (s *ActorSandbox) ServeDNS(ctx context.Context, ns netns.Handle, policy dns.PolicySource) (*dns.Server, error) {
+	if s.tunnel.DNSRelay == nil {
+		return nil, nil
+	}
+	return s.tunnel.DNSRelay.Serve(ctx, ns, policy, s.served)
+}
+
+// Close releases this activation's correlation state if it is still current for
+// the actor.
+func (s *ActorSandbox) Close() {
+	if s.state == nil {
+		return
+	}
+	s.tunnel.correlationsMu.Lock()
+	if s.tunnel.correlations[s.actor.UID] == s.state {
+		delete(s.tunnel.correlations, s.actor.UID)
+	}
+	s.tunnel.correlationsMu.Unlock()
+}
+
+// Restore loads an actor's persisted atunnel state from dir before its sandbox
+// network starts. Missing state is not an error.
 //
-// A worker without the EgressTcpRules gate loads the table too. It does
-// not serve it, but saves it with the actor's next checkpoint, so the actor
-// still has it on a later worker that does.
-//
-// A table that cannot be loaded fails the restore: a new one could give an
-// address the actor kept to another name.
-func (t *Tunnel) LoadFakeIPs(actor resources.ActorAttribution, dir string) (*fakeip.Map, error) {
-	table, err := fakeip.Load(dir, fakeIPsLogger(actor))
+// A worker without the EgressTcpRules gate loads a saved fake address map too,
+// without serving it, so Checkpoint carries it into the next snapshot. A map
+// that cannot be loaded fails the restore so kept addresses cannot be assigned
+// to different names.
+func (t *Tunnel) Restore(actor resources.ActorAttribution, dir string) error {
+	m, err := fakeip.Load(dir, fakeIPsLogger(actor))
 	if err != nil {
-		return nil, fmt.Errorf("loading the actor's fake addresses: %w", err)
+		return fmt.Errorf("loading the actor's fake addresses: %w", err)
 	}
-	if table == nil {
-		return t.NewFakeIPs(actor), nil
-	}
-	return table, nil
-}
-
-// fakeIPsLogger returns the logger for actor's fake address table.
-func fakeIPsLogger(actor resources.ActorAttribution) *slog.Logger {
-	return slog.New(slog.Default().Handler().WithAttrs(ateattr.ActorLogAttrs(actor)))
-}
-
-// ServedFakeIPs returns table if the EgressTcpRules gate is on, and
-// nil otherwise: the actor's DNS then answers with real addresses, and its
-// connections are tunneled by address.
-func (t *Tunnel) ServedFakeIPs(table *fakeip.Map) *fakeip.Map {
-	if !t.dnsCorrelation {
+	t.correlationsMu.Lock()
+	defer t.correlationsMu.Unlock()
+	if m == nil {
+		delete(t.correlations, actor.UID)
 		return nil
 	}
-	return table
+	if t.correlations == nil {
+		t.correlations = make(map[string]*actorCorrelation)
+	}
+	t.correlations[actor.UID] = &actorCorrelation{fakeIPs: m, restored: true}
+	return nil
 }
 
-// SaveFakeIPs writes table into the actor's checkpoint in dir and returns the
-// name of the snapshot file, or "" if there is nothing to save.
-func SaveFakeIPs(ctx context.Context, actor resources.ActorAttribution, table *fakeip.Map, dir string) string {
-	file, err := table.Save(dir)
+// Checkpoint writes an actor's persisted atunnel state into dir and returns
+// the names of the snapshot files written, or nil if there is nothing to save.
+func (t *Tunnel) Checkpoint(ctx context.Context, actor resources.ActorAttribution, dir string) []string {
+	t.correlationsMu.Lock()
+	var m *fakeip.Map
+	if st := t.correlations[actor.UID]; st != nil {
+		m = st.fakeIPs
+	}
+	t.correlationsMu.Unlock()
+	if m == nil {
+		return nil
+	}
+	file, err := m.Save(dir)
 	if err != nil {
 		// Not a reason to fail the checkpoint. The actor's next activation
-		// starts a new table.
+		// starts a new map.
 		slog.LogAttrs(ctx, slog.LevelError, "Could not save the actor's fake addresses",
 			append(ateattr.ActorLogAttrs(actor), slog.Any("err", err))...)
-		return ""
+		return nil
 	}
-	return file
+	if file == "" {
+		return nil
+	}
+	return []string{file}
+}
+
+func (t *Tunnel) discardUnboundRestore(actorUID string) {
+	t.correlationsMu.Lock()
+	if st := t.correlations[actorUID]; st != nil && st.restored {
+		delete(t.correlations, actorUID)
+	}
+	t.correlationsMu.Unlock()
+}
+
+// fakeIPsLogger returns the logger for actor's fake address map.
+func fakeIPsLogger(actor resources.ActorAttribution) *slog.Logger {
+	return slog.New(slog.Default().Handler().WithAttrs(ateattr.ActorLogAttrs(actor)))
 }

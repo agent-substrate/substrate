@@ -112,7 +112,7 @@ func (h *Host) host(ctx context.Context, attribution resources.ActorAttribution,
 		Veth:       true,
 		EgressPort: h.tunnel.EgressPort,
 		DNSPolicy:  h.tunnel.ActorEgressPolicy(attribution),
-	}, h.tunnel.Egress, h.tunnel.DNSRelay)
+	}, h.tunnel.BindSandbox(attribution))
 	if err != nil {
 		return err
 	}

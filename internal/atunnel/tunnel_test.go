@@ -309,16 +309,19 @@ func TestStartDNSCorrelationGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if off.NewFakeIPs(testActor) != nil {
-		t.Errorf("NewFakeIPs returned a map with %s disabled", preview.GateEgressTCPRules)
+	if sb := off.BindSandbox(testActor); sb.served != nil {
+		t.Errorf("BindSandbox served a map with %s disabled", preview.GateEgressTCPRules)
+		sb.Close()
 	}
 
 	on, err := Start(ctx, testConfig(t), "http://169.254.17.2:80", noop.Meter{}, preview.NewForTest(t, string(preview.GateEgressTCPRules)))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if on.NewFakeIPs(testActor) == nil {
-		t.Errorf("NewFakeIPs returned nil with %s enabled", preview.GateEgressTCPRules)
+	sb := on.BindSandbox(testActor)
+	defer sb.Close()
+	if sb.served == nil {
+		t.Errorf("BindSandbox returned nil map with %s enabled", preview.GateEgressTCPRules)
 	}
 }
 

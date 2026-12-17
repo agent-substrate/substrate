@@ -27,7 +27,6 @@ import (
 	"go.ate.dev/substrate/internal/apierror"
 	"go.ate.dev/substrate/internal/ateworker/actornet"
 	"go.ate.dev/substrate/internal/ateworker/cgroup"
-	"go.ate.dev/substrate/internal/atunnel/fakeip"
 	"go.ate.dev/substrate/internal/atunnel/ingress"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 	"go.ate.dev/substrate/internal/resources"
@@ -67,14 +66,11 @@ type hostedActor struct {
 	// throttleSandboxMemory left the leaf without memory.max.
 	// Set under the actor's lock.
 	memoryHigh string
-	// fakeIPs is the actor's fake address table, saved with its checkpoint.
-	// Nil for an actor that has none.
-	fakeIPs *fakeip.Map
 }
 
 // admitActor reserves capacity before network setup. An actor that is already
 // hosted keeps its slot; its old network is returned for the caller to close.
-func (s *AteWorkerService) admitActor(attribution resources.ActorAttribution, activationUID string, memoryBytes int64, fakeIPs *fakeip.Map) (*hostedActor, *actornet.SandboxSession, error) {
+func (s *AteWorkerService) admitActor(attribution resources.ActorAttribution, activationUID string, memoryBytes int64) (*hostedActor, *actornet.SandboxSession, error) {
 	s.actorsMu.Lock()
 	defer s.actorsMu.Unlock()
 	var stale *actornet.SandboxSession
@@ -93,19 +89,18 @@ func (s *AteWorkerService) admitActor(attribution resources.ActorAttribution, ac
 	// The sandbox cgroup is new with every activation, so its counters start
 	// at zero.
 	ctx, cancel := context.WithCancel(context.Background())
-	hosted := &hostedActor{attribution: attribution, activationUID: activationUID, usage: workerstats.NewActivation(time.Now(), false), ctx: ctx, cancel: cancel, memoryBytes: memoryBytes, fakeIPs: fakeIPs}
+	hosted := &hostedActor{attribution: attribution, activationUID: activationUID, usage: workerstats.NewActivation(time.Now(), false), ctx: ctx, cancel: cancel, memoryBytes: memoryBytes}
 	s.actors[attribution.UID] = hosted
 	s.procs.resize(len(s.actors))
 	return hosted, stale, nil
 }
 
 // hostActor sets up the actor's network, replacing any stale one. memoryBytes
-// is what the actor books. fakeIPs is the actor's fake address table, or nil
-// for an actor that has none.
-func (s *AteWorkerService) hostActor(ctx context.Context, attribution resources.ActorAttribution, activationUID string, actorDirs *ateworkerpb.ActorDirs, memoryBytes int64, fakeIPs *fakeip.Map) (*hostedActor, error) {
+// is what the actor books.
+func (s *AteWorkerService) hostActor(ctx context.Context, attribution resources.ActorAttribution, activationUID string, actorDirs *ateworkerpb.ActorDirs, memoryBytes int64) (*hostedActor, error) {
 	uid := attribution.UID
 
-	hosted, stale, err := s.admitActor(attribution, activationUID, memoryBytes, fakeIPs)
+	hosted, stale, err := s.admitActor(attribution, activationUID, memoryBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -130,8 +125,7 @@ func (s *AteWorkerService) hostActor(ctx context.Context, attribution resources.
 		EgressPort: s.tunnel.EgressPort,
 		DNSPolicy:  s.tunnel.ActorEgressPolicy(attribution),
 		Families:   s.families,
-		FakeIPs:    s.tunnel.ServedFakeIPs(fakeIPs),
-	}, s.tunnel.Egress, s.tunnel.DNSRelay)
+	}, s.tunnel.BindSandbox(attribution))
 	if err != nil {
 		evict()
 		return nil, fmt.Errorf("while setting up the sandbox network: %w", err)

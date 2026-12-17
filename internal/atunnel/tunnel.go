@@ -26,6 +26,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"sync"
 	"time"
 
 	"go.opentelemetry.io/otel/metric"
@@ -118,6 +119,10 @@ type Tunnel struct {
 	atelet ateletpb.WorkerSupportClient
 	// dnsCorrelation is whether the EgressTcpRules preview gate is on.
 	dnsCorrelation bool
+
+	// correlations holds each hosted actor's fake address map, keyed by actor UID.
+	correlationsMu sync.Mutex
+	correlations   map[string]*actorCorrelation
 }
 
 // Start builds the DNS relay and starts serving actor ingress, which proxies
@@ -311,6 +316,7 @@ func (t *Tunnel) ActivateIngress(actor resources.ActorAttribution, dial ingress.
 // before the actor network is torn down. It attempts both directions even if
 // one fails.
 func (t *Tunnel) Deactivate(ctx context.Context, actor resources.ActorAttribution) error {
+	t.discardUnboundRestore(actor.UID)
 	err := errors.Join(
 		t.Ingress.Deactivate(ctx, actor.Ref.Atespace, actor.Ref.Name, actor.UID),
 		t.Egress.Deactivate(ctx, actor.UID),

@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"go.ate.dev/substrate/internal/apierror"
-	"go.ate.dev/substrate/internal/atunnel"
 	"go.ate.dev/substrate/internal/resources"
 
 	"go.ate.dev/substrate/cmd/ateworker-microvm/internal/ch"
@@ -244,12 +243,8 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 	if err := g.Wait(); err != nil {
 		return nil, err
 	}
-	// The guest is paused, so the table holds every address it was given.
-	if hosted != nil {
-		if file := atunnel.SaveFakeIPs(ctx, attribution, hosted.fakeIPs, checkpointDir); file != "" {
-			durableFiles = append(durableFiles, file)
-		}
-	}
+	// The guest is paused, so atunnel state reflects every request it made.
+	durableFiles = append(durableFiles, s.tunnel.Checkpoint(ctx, attribution, checkpointDir)...)
 
 	// Report exactly the files we wrote so atelet ships precisely this snapshot:
 	// for MEMORY, the CH snapshot (config.json + state.json + memory-ranges +

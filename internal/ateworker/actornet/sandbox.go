@@ -27,7 +27,6 @@ import (
 	"sync"
 
 	"go.ate.dev/substrate/internal/atunnel/dns"
-	"go.ate.dev/substrate/internal/atunnel/fakeip"
 	"go.ate.dev/substrate/internal/netns"
 	"go.ate.dev/substrate/internal/nodepath"
 
@@ -76,10 +75,6 @@ type SandboxNetworkConfig struct {
 	// DNSPolicy supplies the egress policy the actor's DNS queries are checked
 	// against. Nil refuses every query.
 	DNSPolicy dns.PolicySource
-
-	// FakeIPs assigns fake addresses to names matched by a tcp rule and tunnels
-	// connections to them by name. Nil answers every query with real addresses.
-	FakeIPs *fakeip.Map
 }
 
 // SetupSandboxNetwork creates isolated networking with fixed sandbox addresses.
@@ -428,23 +423,26 @@ func CleanupSandboxNetwork(network *SandboxNetwork) error {
 	return errs
 }
 
-// egressServer serves one actor's captured connections. Satisfied by
-// egress.Proxy; an interface so this package does not depend on it.
-type egressServer interface {
-	Bind(actorUID string, names *fakeip.Map) (func(context.Context, net.Listener) error, error)
+// sandboxTunnel binds an actor's egress proxy and DNS relay into its sandbox
+// gateway namespace. Satisfied by *atunnel.ActorSandbox; an interface so this
+// package does not depend on atunnel.
+type sandboxTunnel interface {
+	Bind(actorUID string) (func(context.Context, net.Listener) error, error)
+	ServeDNS(ctx context.Context, ns netns.Handle, policy dns.PolicySource) (*dns.Server, error)
+	Close()
 }
 
-// ServeSandboxEgress serves redirected TCP in the gateway namespace.
+// serveSandboxEgress serves redirected TCP in the gateway namespace.
 // Closing the returned listeners stops accepting new connections.
-func serveSandboxEgress(ctx context.Context, e egressServer, actorUID string, names *fakeip.Map, ns netns.Handle, ports []uint16) ([]io.Closer, []func(), error) {
+func serveSandboxEgress(ctx context.Context, tunnel sandboxTunnel, actorUID string, ns netns.Handle, ports []uint16) ([]io.Closer, []func(), error) {
 	listeners, err := netns.Listen(ctx, ns, ports)
 	if err != nil {
 		return nil, nil, fmt.Errorf("while opening actor egress listeners: %w", err)
 	}
 	// Bound before anything is served, so a connection accepted here cannot
 	// pick up a later activation's credentials.
-	serveBound, err := e.Bind(actorUID, names)
-	if err != nil {
+	serveBound, err := tunnel.Bind(actorUID)
+	if err != nil || serveBound == nil {
 		for _, listener := range listeners {
 			_ = listener.Close()
 		}
@@ -469,40 +467,46 @@ func serveSandboxEgress(ctx context.Context, e egressServer, actorUID string, na
 type SandboxSession struct {
 	Network *SandboxNetwork
 
-	mu      sync.Mutex
-	dns     *dns.Server
-	sockets []io.Closer
+	mu          sync.Mutex
+	dns         *dns.Server
+	sockets     []io.Closer
+	closeTunnel func()
 	// serving counts the egress goroutines, so Close can wait for them rather
 	// than just closing their sockets. dns.Server waits for its own.
 	serving sync.WaitGroup
 }
 
 // ServeSandbox builds a sandbox's network and serves egress and DNS from its
-// gateway namespace. A nil server leaves that unserved, which fails closed.
+// gateway namespace. A nil tunnel leaves both unserved, which fails closed.
 // DNS queries are checked against the policy cfg.DNSPolicy supplies.
-func ServeSandbox(ctx context.Context, cfg SandboxNetworkConfig, egress egressServer, resolver *dns.Relay) (_ *SandboxSession, retErr error) {
+func ServeSandbox(ctx context.Context, cfg SandboxNetworkConfig, tunnel sandboxTunnel) (_ *SandboxSession, retErr error) {
 	network, err := SetupSandboxNetwork(ctx, cfg)
 	if err != nil {
+		if tunnel != nil {
+			tunnel.Close()
+		}
 		return nil, err
 	}
 	session := &SandboxSession{Network: network}
+	if tunnel != nil {
+		session.closeTunnel = tunnel.Close
+	}
 	defer func() {
 		if retErr != nil {
 			_ = session.Close(ctx)
 		}
 	}()
 
-	if resolver != nil {
-		dnsServer, err := resolver.Serve(ctx, network.GatewayNetNS, cfg.DNSPolicy, cfg.FakeIPs)
+	if tunnel != nil {
+		dnsServer, err := tunnel.ServeDNS(ctx, network.GatewayNetNS, cfg.DNSPolicy)
 		if err != nil {
 			return nil, err
 		}
 		session.dns = dnsServer
-	}
-	// Egress last: its binding is released by the serve goroutine, so nothing
-	// may fail between binding and starting it.
-	if egress != nil {
-		closers, serveEgress, err := serveSandboxEgress(ctx, egress, cfg.ActorUID, cfg.FakeIPs, network.GatewayNetNS, []uint16{cfg.EgressPort})
+
+		// Egress last: its binding is released by the serve goroutine, so nothing
+		// may fail between binding and starting it.
+		closers, serveEgress, err := serveSandboxEgress(ctx, tunnel, cfg.ActorUID, network.GatewayNetNS, []uint16{cfg.EgressPort})
 		if err != nil {
 			return nil, err
 		}
@@ -526,8 +530,8 @@ func ServeSandbox(ctx context.Context, cfg SandboxNetworkConfig, egress egressSe
 // Idempotent, and every step's error is returned.
 func (s *SandboxSession) Close(ctx context.Context) error {
 	s.mu.Lock()
-	dnsServer, sockets, network := s.dns, s.sockets, s.Network
-	s.dns, s.sockets, s.Network = nil, nil, nil
+	dnsServer, sockets, network, closeTunnel := s.dns, s.sockets, s.Network, s.closeTunnel
+	s.dns, s.sockets, s.Network, s.closeTunnel = nil, nil, nil, nil
 	s.mu.Unlock()
 
 	var errs error
@@ -551,6 +555,9 @@ func (s *SandboxSession) Close(ctx context.Context) error {
 		errs = errors.Join(errs, fmt.Errorf("while waiting for the sandbox's serving goroutines: %w", ctx.Err()))
 	}
 
+	if closeTunnel != nil {
+		closeTunnel()
+	}
 	if network != nil {
 		errs = errors.Join(errs, CleanupSandboxNetwork(network))
 	}
