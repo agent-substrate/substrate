@@ -532,7 +532,13 @@ func enumEntries(e model.Enum) []indexEntry {
 	anchor := enumAnchor(e.FullName)
 	entries := []indexEntry{{Kind: "enum", Name: e.Name, FullName: string(e.FullName), Anchor: anchor}}
 	for _, v := range e.Values {
-		entries = append(entries, indexEntry{Kind: "enum value", Name: string(v.Name), FullName: string(e.FullName.Append(v.Name)), Anchor: childAnchor(anchor, v.Name)})
+		entries = append(entries, indexEntry{
+			Kind:     "enum value",
+			Name:     string(v.Name),
+			FullName: string(e.FullName.Append(v.Name)),
+			Anchor:   childAnchor(anchor, v.Name),
+			Preview:  v.PreviewGate != nil,
+		})
 	}
 	return entries
 }

@@ -94,7 +94,10 @@ func fixtureAPI(t *testing.T) *model.API {
 			{
 				FullName: "test.Color",
 				Name:     "Color",
-				Values:   []model.EnumValue{{Name: "RED", Number: 1}},
+				Values: []model.EnumValue{
+					{Name: "RED", Number: 1},
+					{Name: "BLUE", Number: 2, PreviewGate: &model.EnumValuePreviewGate{Name: "ValueGate"}},
+				},
 			},
 		},
 	}
@@ -128,6 +131,7 @@ func TestRender_Anchors(t *testing.T) {
 		"method-test.Svc.Do.request.token",
 		"msg-test.Foo.scalar_field",
 		"enum-test.Color.RED",
+		"enum-test.Color.BLUE",
 		"resource-test.dev.v1.Sprocket.spec.teeth",
 	} {
 		if !strings.Contains(html, `id="`+id+`"`) {
@@ -178,6 +182,10 @@ func TestRender_ResourceLinks(t *testing.T) {
 		{"method section marks preview method for toggling", `<section class="page-section method-section preview-field" id="method-test.Svc.GetWidgetGadget">`},
 		{"method heading shows preview gate badge", `<h2 class="method-title mono">Get<wbr>Widget<wbr>Gadget <span class="tag tag-preview">preview: MethodGate</span><a class="anchor-link"`},
 		{"proto source line marks preview field for toggling", `<span class="line preview-field" style="--indent: 2">`},
+		{"enum table leaves ungated value unmarked", `<tr id="enum-test.Color.RED">`},
+		{"enum table leaves ungated value without preview badge", `<td class="mono">RED<a class="anchor-link"`},
+		{"enum table row marks preview value for toggling", `<tr id="enum-test.Color.BLUE" class="preview-field">`},
+		{"enum table shows preview gate badge", `<td class="mono">BLUE <span class="tag tag-preview">preview: ValueGate</span><a class="anchor-link"`},
 		{"Kubernetes page is marked", `<section id="resource-test.dev.v1.Sprocket" class="group resource-page k8s-page" hidden>`},
 		{"gRPC page is not marked", `<section id="resource-test.Widget" class="group resource-page" hidden>`},
 		{"Kubernetes resource shows its apiVersion", `<span class="tag mono">test.dev/v1</span>`},
@@ -325,9 +333,9 @@ func TestRender_SearchIndexRoundTrips(t *testing.T) {
 	}
 
 	// 3 resource pages + 1 field (Widget's) + 3 methods + 3 messages + 4
-	// fields (Foo's and DoRequest's) + 1 enum + 1 enum value + 1 Kubernetes
+	// fields (Foo's and DoRequest's) + 1 enum + 2 enum values + 1 Kubernetes
 	// resource + 3 fields.
-	if want := 20; len(entries) != want {
+	if want := 21; len(entries) != want {
 		t.Fatalf("len(entries) = %d, want %d", len(entries), want)
 	}
 
@@ -340,6 +348,7 @@ func TestRender_SearchIndexRoundTrips(t *testing.T) {
 		{"field", "message_field", "test.Foo.message_field", "msg-test.Foo.message_field", false},
 		{"field", "foo", "test.Widget.foo", "resource-test.Widget.foo", false},
 		{"enum value", "RED", "test.Color.RED", "enum-test.Color.RED", false},
+		{"enum value", "BLUE", "test.Color.BLUE", "enum-test.Color.BLUE", true},
 		{"resource", "Gadget", "test.Global.Gadget", "resource-test.Global.Gadget", false},
 		{"method", "GetGlobalGadget", "test.Svc.GetGlobalGadget", "method-test.Svc.GetGlobalGadget", false},
 		{"method", "GetWidgetGadget", "test.Svc.GetWidgetGadget", "method-test.Svc.GetWidgetGadget", true},

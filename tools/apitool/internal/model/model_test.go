@@ -357,6 +357,21 @@ func TestBuild_Annotations(t *testing.T) {
 	if diff := cmp.Diff(wantFieldGates, gotFieldGates); diff != "" {
 		t.Errorf("field preview gates mismatch (-want +got):\n%s", diff)
 	}
+
+	wantEnumValueGates := map[string]*model.EnumValuePreviewGate{
+		"ActorMetadataField.ACTOR_METADATA_FIELD_ACTIVATION_UID": {Name: "ActorActivationUIDMetadata"},
+	}
+	gotEnumValueGates := map[string]*model.EnumValuePreviewGate{}
+	for _, e := range api.Enums {
+		for _, v := range e.Values {
+			if v.PreviewGate != nil {
+				gotEnumValueGates[e.Name+"."+string(v.Name)] = v.PreviewGate
+			}
+		}
+	}
+	if diff := cmp.Diff(wantEnumValueGates, gotEnumValueGates); diff != "" {
+		t.Errorf("enum value preview gates mismatch (-want +got):\n%s", diff)
+	}
 }
 
 // Older releases declare the annotations in another package, so Build can't
@@ -373,6 +388,9 @@ extend google.protobuf.MethodOptions {
 }
 extend google.protobuf.FieldOptions {
   FieldAnnotation field = 50000;
+}
+extend google.protobuf.EnumValueOptions {
+  EnumValueAnnotation enum_value = 50000;
 }
 message ResourceAnnotation {
   repeated string parents = 1;
@@ -394,9 +412,20 @@ message FieldPreviewGate {
   string name = 1;
   bool allow_when_disabled = 2;
 }
+message EnumValueAnnotation {
+  EnumValuePreviewGate preview_gate = 1;
+}
+message EnumValuePreviewGate {
+  string name = 1;
+}
 enum Scope {
   SCOPE_UNSPECIFIED = 0;
   SCOPE_ATESPACE = 1;
+}
+enum Shape {
+  SHAPE_UNSPECIFIED = 0;
+  SHAPE_ROUND = 1 [ (enum_value).preview_gate.name = "Shapes" ];
+  SHAPE_SQUARE = 2 [ (enum_value).preview_gate = {} ];
 }
 
 service Svc {
@@ -412,6 +441,10 @@ message Widget {
     scope: SCOPE_ATESPACE
     plural: "Widgets"
   };
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_FANCY = 1 [ (enum_value).preview_gate.name = "Kinds" ];
+  }
   int32 size = 1 [ (field).preview_gate.name = "Sizes" ];
   int32 color = 2 [ (field).preview_gate = { name: "Colors", allow_when_disabled: true } ];
 }
@@ -426,7 +459,10 @@ message Widget {
 		{Name: "Sizes"},
 		{Name: "Colors", AllowWhenDisabled: true},
 	}
-	gotFieldGates := []*model.FieldPreviewGate{widget.Fields[0].PreviewGate, widget.Fields[1].PreviewGate}
+	gotFieldGates := []*model.FieldPreviewGate{
+		widget.Fields[0].PreviewGate,
+		widget.Fields[1].PreviewGate,
+	}
 	if diff := cmp.Diff(wantFieldGates, gotFieldGates); diff != "" {
 		t.Errorf("Widget field preview gates mismatch (-want +got):\n%s", diff)
 	}
@@ -436,6 +472,31 @@ message Widget {
 	}
 	if method.PreviewGate != "Sizes" {
 		t.Errorf("GetWidget preview gate = %q, want %q", method.PreviewGate, "Sizes")
+	}
+	var shape, kind model.Enum
+	for _, e := range got.Enums {
+		switch e.Name {
+		case "Shape":
+			shape = e
+		case "Widget.Kind":
+			kind = e
+		}
+	}
+	wantValueGates := []*model.EnumValuePreviewGate{nil, {Name: "Shapes"}, {}}
+	var gotValueGates []*model.EnumValuePreviewGate
+	for _, v := range shape.Values {
+		gotValueGates = append(gotValueGates, v.PreviewGate)
+	}
+	if diff := cmp.Diff(wantValueGates, gotValueGates); diff != "" {
+		t.Errorf("Shape value preview gates mismatch (-want +got):\n%s", diff)
+	}
+	wantKindGates := []*model.EnumValuePreviewGate{nil, {Name: "Kinds"}}
+	var gotKindGates []*model.EnumValuePreviewGate
+	for _, v := range kind.Values {
+		gotKindGates = append(gotKindGates, v.PreviewGate)
+	}
+	if diff := cmp.Diff(wantKindGates, gotKindGates); diff != "" {
+		t.Errorf("Widget.Kind value preview gates mismatch (-want +got):\n%s", diff)
 	}
 }
 
@@ -516,30 +577,118 @@ message Widget {
 }
 
 func TestBuild_UnknownAnnotation(t *testing.T) {
-	for _, tc := range []struct {
-		name, extensionNumber, pluralNumber string
+	tests := []struct {
+		name    string
+		source  string
+		wantErr string
 	}{
-		{name: "renumbered extension", extensionNumber: "50001", pluralNumber: "4"},
-		{name: "renumbered annotation field", extensionNumber: "50000", pluralNumber: "5"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			source := `syntax = "proto3";
-package fixture;
-
-import "google/protobuf/descriptor.proto";
-
+		{
+			name: "renumbered resource extension",
+			source: `
 extend google.protobuf.MessageOptions {
-  ResourceAnnotation resource = ` + tc.extensionNumber + `;
+  ResourceAnnotation resource = 50001;
 }
 message ResourceAnnotation {
-  string plural = ` + tc.pluralNumber + `;
+  string plural = 4;
 }
 message Widget {
   option (resource).plural = "Widgets";
 }
-`
-			if _, err := model.Build(t.Context(), source); err == nil {
-				t.Error("Build() error = nil, want an error for the annotation this binary can't read")
+`,
+			wantErr: "options this apitool doesn't know",
+		},
+		{
+			name: "renumbered resource annotation field",
+			source: `
+extend google.protobuf.MessageOptions {
+  ResourceAnnotation resource = 50000;
+}
+message ResourceAnnotation {
+  string plural = 5;
+}
+message Widget {
+  option (resource).plural = "Widgets";
+}
+`,
+			wantErr: "resource annotation with fields this apitool doesn't know",
+		},
+		{
+			name: "unknown field annotation field",
+			source: `
+extend google.protobuf.FieldOptions {
+  FieldAnnotation field = 50000;
+}
+message FieldAnnotation {
+  string extra = 3;
+}
+message Widget {
+  int32 size = 1 [ (field).extra = "x" ];
+}
+`,
+			wantErr: "field annotation with fields this apitool doesn't know",
+		},
+		{
+			name: "renumbered enum value extension",
+			source: `
+extend google.protobuf.EnumValueOptions {
+  EnumValueAnnotation enum_value = 50001;
+}
+message EnumValueAnnotation {
+  EnumValuePreviewGate preview_gate = 1;
+}
+message EnumValuePreviewGate {
+  string name = 1;
+}
+enum Shape {
+  SHAPE_UNSPECIFIED = 0;
+  SHAPE_ROUND = 1 [ (enum_value).preview_gate.name = "Shapes" ];
+}
+`,
+			wantErr: "options this apitool doesn't know",
+		},
+		{
+			name: "unknown enum value annotation field",
+			source: `
+extend google.protobuf.EnumValueOptions {
+  EnumValueAnnotation enum_value = 50000;
+}
+message EnumValueAnnotation {
+  string extra = 2;
+}
+enum Shape {
+  SHAPE_UNSPECIFIED = 0;
+  SHAPE_ROUND = 1 [ (enum_value).extra = "x" ];
+}
+`,
+			wantErr: "enum value annotation with fields this apitool doesn't know",
+		},
+		{
+			name: "unknown enum value preview gate field",
+			source: `
+extend google.protobuf.EnumValueOptions {
+  EnumValueAnnotation enum_value = 50000;
+}
+message EnumValueAnnotation {
+  EnumValuePreviewGate preview_gate = 1;
+}
+message EnumValuePreviewGate {
+  string name = 1;
+  bool extra = 2;
+}
+enum Shape {
+  SHAPE_UNSPECIFIED = 0;
+  SHAPE_ROUND = 1 [ (enum_value).preview_gate = { name: "Shapes", extra: true } ];
+}
+`,
+			wantErr: "preview gate with fields this apitool doesn't know",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			source := "syntax = \"proto3\";\npackage fixture;\n\nimport \"google/protobuf/descriptor.proto\";\n" + tc.source
+			_, err := model.Build(t.Context(), source)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("Build() error = %v, want one containing %q", err, tc.wantErr)
 			}
 		})
 	}

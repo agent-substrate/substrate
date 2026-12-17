@@ -307,6 +307,17 @@ type EnumValue struct {
 	Comment string
 	// Tags are Comment's directives, parsed as for Field.Tags.
 	Tags []codetags.Tag
+	// PreviewGate is the value's preview gate, or nil if the value needs
+	// none.
+	PreviewGate *EnumValuePreviewGate
+}
+
+// EnumValuePreviewGate is the preview gate of an enum value's
+// (substrate.ateapi.v1.enum_value) annotation.
+type EnumValuePreviewGate struct {
+	// Name is the gate, as --preview spells it. For example,
+	// "ExternalVolumes".
+	Name string
 }
 
 // Build compiles source - a single, self-contained proto3 file's raw text -
@@ -584,6 +595,25 @@ func fieldPreviewGate(field protoreflect.FieldDescriptor) (*FieldPreviewGate, er
 	return &FieldPreviewGate{Name: g.GetName(), AllowWhenDisabled: g.GetAllowWhenDisabled()}, nil
 }
 
+func enumValuePreviewGate(v protoreflect.EnumValueDescriptor) (*EnumValuePreviewGate, error) {
+	opts, err := sourceOptions(v)
+	if err != nil {
+		return nil, err
+	}
+	a := proto.GetExtension(opts, ateapi.E_EnumValue).(*ateapi.EnumValueAnnotation)
+	if len(a.ProtoReflect().GetUnknown()) > 0 {
+		return nil, fmt.Errorf("%s has an enum value annotation with fields this apitool doesn't know", v.FullName())
+	}
+	g := a.GetPreviewGate()
+	if g == nil {
+		return nil, nil
+	}
+	if len(g.ProtoReflect().GetUnknown()) > 0 {
+		return nil, fmt.Errorf("%s has a preview gate with fields this apitool doesn't know", v.FullName())
+	}
+	return &EnumValuePreviewGate{Name: g.GetName()}, nil
+}
+
 // hasFieldAnnotation reports whether fd declares the (field) FieldOptions
 // extension introduced after v1.0.x.
 func hasFieldAnnotation(fd protoreflect.FileDescriptor) bool {
@@ -717,11 +747,16 @@ func buildEnum(fd protoreflect.FileDescriptor, ed protoreflect.EnumDescriptor) (
 		if err != nil {
 			return Enum{}, err
 		}
+		gate, err := enumValuePreviewGate(v)
+		if err != nil {
+			return Enum{}, err
+		}
 		e.Values = append(e.Values, EnumValue{
-			Name:    v.Name(),
-			Number:  int32(v.Number()),
-			Comment: c,
-			Tags:    tags,
+			Name:        v.Name(),
+			Number:      int32(v.Number()),
+			Comment:     c,
+			Tags:        tags,
+			PreviewGate: gate,
 		})
 	}
 	return e, nil

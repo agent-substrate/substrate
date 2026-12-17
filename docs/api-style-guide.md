@@ -756,7 +756,7 @@ Rules:
 
 ### 11.3 Preview gates
 
-A method or field that is part of a preview feature **must** name its gate:
+A method, field, or enum value that is part of a preview feature **must** name its gate:
 
 ```proto
 rpc ResizeActor(ResizeActorRequest) returns (ResizeActorResponse) {
@@ -766,21 +766,35 @@ rpc ResizeActor(ResizeActorRequest) returns (ResizeActorResponse) {
   };
 }
 
+// User-owned field.
+//
 // +k8s:ifDisabled(MyFeature)=+k8s:forbidden
 // +k8s:optional
 MyFeatureConfig my_feature = 7 [ (field).preview_gate.name = "MyFeature" ];
 
+// Server-owned, output-only field.
+//
 // +k8s:optional
 MyFeatureStatus my_feature_status = 4 [ (field).preview_gate = {
   name : "MyFeature"
   allow_when_disabled : true
 } ];
+
+MY_ENUM_NEW_VALUE = 4 [ (enum_value).preview_gate.name = "MyFeature" ];
+
+// User-owned field.
+//
+// +k8s:optional
+// +k8s:customValidation # NEW_VALUE requires the MyFeature preview gate
+MyEnum my_enum = 5;
 ```
 
 Rules:
 - The gate **must** be declared in `internal/preview`.
 - A field with preview gate `<Gate>` **must** also have `+k8s:ifDisabled(<Gate>)=+k8s:forbidden`, and vice versa, unless the gate sets `allow_when_disabled`.
 - A field the server writes, such as one in `status`, **must** set `allow_when_disabled` and **must not** have the `ifDisabled` tag.
+- An enum's zero (`*_UNSPECIFIED`) value **must not** have a preview gate.
+- A field whose enum has a preview-gated value **must** have `+k8s:customValidation` that rejects the gated value when its gate is disabled.
 
 See [Preview gates](dev/preview-gates.md) for how gates are enforced.
 

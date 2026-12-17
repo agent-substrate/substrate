@@ -156,8 +156,8 @@
         <tbody>
           {{range .Values}}
           {{$id := childAnchor $anchor .Name}}
-          <tr id="{{$id}}">
-            <td class="mono">{{.Name}}{{template "anchorLink" $id}}</td>
+          <tr id="{{$id}}"{{if .PreviewGate}} class="preview-field"{{end}}>
+            <td class="mono">{{.Name}}{{if .PreviewGate}} <span class="tag tag-preview">preview: {{.PreviewGate.Name}}</span>{{end}}{{template "anchorLink" $id}}</td>
             <td>{{fullDoc .Comment}}</td>
             <td class="mono">{{.Number}}</td>
           </tr>
