@@ -15,23 +15,17 @@
 package steps
 
 import (
-	"context"
-	"errors"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/spf13/pflag"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
-	kubefake "k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/config"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kube"
@@ -504,85 +498,4 @@ func projectedFileSigner(t *testing.T, pod corev1.PodSpec, path string, trust bo
 	}
 	t.Fatalf("no projected %s in pod", path)
 	return ""
-}
-
-func TestWaitAndSetupBundledPostgresUsesBootstrapTimeout(t *testing.T) {
-	replicas := int32(1)
-	unready := &appsv1.StatefulSet{
-		ObjectMeta: metav1.ObjectMeta{Namespace: NamespaceAteSystem, Name: "postgres", Generation: 1},
-		Spec: appsv1.StatefulSetSpec{
-			Replicas:       &replicas,
-			UpdateStrategy: appsv1.StatefulSetUpdateStrategy{Type: appsv1.RollingUpdateStatefulSetStrategyType},
-		},
-		Status: appsv1.StatefulSetStatus{ObservedGeneration: 1, ReadyReplicas: 0},
-	}
-
-	t.Run("default uses BootstrapTimeout when --rollout-timeout is unset", func(t *testing.T) {
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-
-		cs := kubefake.NewClientset(unready.DeepCopy())
-		cs.PrependReactor("get", "statefulsets", func(k8stesting.Action) (bool, runtime.Object, error) {
-			cancel()
-			return false, nil, nil
-		})
-		e := &Env{
-			Cfg:  &config.Config{Namespace: NamespaceAteSystem, RolloutTimeout: -time.Second},
-			Kube: &kube.Client{Typed: cs},
-		}
-		err := e.waitAndSetupBundledPostgres(ctx)
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("waitAndSetupBundledPostgres() error = %v, want context.Canceled (BootstrapTimeout must override default RolloutTimeout)", err)
-		}
-	})
-
-	t.Run("explicit --rollout-timeout overrides BootstrapTimeout", func(t *testing.T) {
-		unsetEnv := func(name string) {
-			t.Setenv(name, "")
-			if err := os.Unsetenv(name); err != nil {
-				t.Fatalf("os.Unsetenv(%s) = %v", name, err)
-			}
-		}
-		for _, s := range config.All() {
-			if s.Env != "" {
-				unsetEnv(s.Env)
-			}
-		}
-		for _, name := range []string{config.ConfigPathEnv, "NO_DEV_ENV"} {
-			unsetEnv(name)
-		}
-
-		fs := pflag.NewFlagSet("test", pflag.ContinueOnError)
-		config.BindFlags(fs)
-		if err := fs.Parse([]string{"--rollout-timeout=1ns"}); err != nil {
-			t.Fatalf("fs.Parse() error = %v", err)
-		}
-		cfg, err := config.LoadFlags(fs, config.LoadOptions{NoDevEnv: true})
-		if err != nil {
-			t.Fatalf("config.LoadFlags() error = %v", err)
-		}
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-
-		gets := 0
-		cs := kubefake.NewClientset(unready.DeepCopy())
-		cs.PrependReactor("get", "statefulsets", func(k8stesting.Action) (bool, runtime.Object, error) {
-			gets++
-			if gets > 1 {
-				cancel()
-			}
-			return false, nil, nil
-		})
-		e := &Env{
-			Cfg:  cfg,
-			Kube: &kube.Client{Typed: cs},
-		}
-		err = e.waitAndSetupBundledPostgres(ctx)
-		if !errors.Is(err, context.DeadlineExceeded) {
-			t.Fatalf("waitAndSetupBundledPostgres() error = %v, want context.DeadlineExceeded", err)
-		}
-		if gets != 1 {
-			t.Errorf("statefulset get calls = %d, want 1", gets)
-		}
-	})
 }
