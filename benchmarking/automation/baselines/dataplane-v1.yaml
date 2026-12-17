@@ -15,8 +15,7 @@
 # Dataplane baseline, version 1. See README.md in this directory.
 #
 # Each entry drives one actor on one microVM worker, so the control plane
-# serves well under one request a second and the numbers measure the data
-# plane. Do not change an entry's workload, sizes or load here: results of
+# serves about one request a second and the numbers measure the data plane. Do not change an entry's workload, sizes or load here: results of
 # one version must stay comparable with each other. Copy the file to the next
 # version instead.
 

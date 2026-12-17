@@ -6,8 +6,9 @@ cluster with and without a change, for example a microVM change, and attach both
 reports to the PR.
 
 Each test drives one actor on one microVM worker, with a one-second wait between
-suspend/resume cycles. That keeps ate-api-server and Postgres well under one
-request a second, so control plane queueing does not show up in the numbers.
+suspend/resume cycles. A cycle sends one ResumeActor and one SuspendActor, so
+ate-api-server and Postgres serve about one request a second, and control plane
+queueing does not show up in the numbers.
 
 ## Versions
 
@@ -71,7 +72,7 @@ files row by row.
 | microVM | `trial_summary` | `metadata_kata_version`, `metadata_cloud_hypervisor_version`, `microvm_assets` |
 | Baseline | `trial_summary` | `metadata_baseline_version`, `metadata_workload`, and the commit in `tag` |
 | Golden snapshot | `golden_snapshot` | `template`, `warmup_s`, `golden_snapshot_s` |
-| Cold start | `actor_ColdStart` | glutton: `CreateActor` plus the first `ResumeActor`. sweperf: `CreateActor` until the sandbox answers |
+| Cold start | `actor_ColdStart` | glutton: `CreateActor` plus the first `ResumeActor`. sweperf: `CreateActor` until the sandbox answers, polled every 100ms. Compare glutton with glutton-node only |
 | First suspend | `grpc_SuspendActorFirstSuspend` | |
 | First resume from the actor's own snapshot | `grpc_ResumeActorAfterFirstSuspend` | |
 | Steady state | `grpc_SuspendActor`, `grpc_ResumeActor` | |

@@ -215,10 +215,11 @@ def _window_delta(
 
     Exact where increase() is not: increase() drops everything before the first
     sample of a series born inside the window. Both edges are read in one query
-    at `end_ts`, so a failed read leaves the delta unknown. A negative delta
-    means a process restarted under the same labels and reset the counter, so
-    it is unknown too. A process that restarts under new labels loses the
-    growth of its old series, so the delta undercounts.
+    at `end_ts`, so a failed read leaves the delta unknown. A process that
+    restarts under the same labels resets its counter, and its series adds a
+    negative term. When that makes the sum negative, the delta is unknown;
+    otherwise the delta undercounts. A process that restarts under new labels
+    loses the growth of its old series, so the delta undercounts too.
     """
     now = f"sum({selector})"
     delta = _parse_instant_float(query_prometheus_instant(
