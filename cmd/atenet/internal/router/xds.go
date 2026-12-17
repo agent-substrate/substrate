@@ -697,7 +697,7 @@ func (x *XdsServer) UpdateSnapshot() error {
 }
 
 // Serve starts the xDS gRPC server. Callers must call UpdateSnapshot at
-// least once before start serving.
+// least once before calling Serve.
 func (x *XdsServer) Serve(ctx context.Context, lis net.Listener) error {
 	grpcServer := grpc.NewServer(
 		grpc.StatsHandler(otelgrpc.NewServerHandler()),
