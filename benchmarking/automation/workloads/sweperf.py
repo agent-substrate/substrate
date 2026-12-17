@@ -16,14 +16,17 @@
 
 The tasks come from manifests/sweperf/sweperf-images.json, and each task's
 template is the checked-in generated/sweperf-<task>-template.yaml.tmpl.
-The templates fix their own CPU and memory, so actorMemory and actorCPU
-don't apply. Config:
+The templates fix their own CPU (so actorCPU doesn't apply) and default to
+4Gi memory unless actorMemory overrides resources.limits.memoryBytes. Config:
 
   tasks        required: task names or fnmatch globs; "*" selects every
                task. Each selector must match at least one task.
   template     required: the test's --sweperf-template, such as
                sweperf-astropy-7336. The boomer sweperf client runs only
                that template, so its task must be among the selected tasks.
+  actorMemory  optional: memory limit override (e.g. "256Mi", "1Gi") applied
+               to resources.limits.memoryBytes in each selected template.
+               Omitted keeps each template's checked-in default (4Gi).
   workerWaitTimeout
                the test's workerWaitTimeout: whole seconds to wait for each
                golden snapshot (default 300).
@@ -34,8 +37,10 @@ from fnmatch import fnmatch
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 import actortemplates
-from workloads.util import DEFAULT_TIMEOUT_SECS, wait_timeout
+from workloads.util import DEFAULT_TIMEOUT_SECS, memory_bytes, wait_timeout
 
 SWEPERF_DIR = Path("benchmarking/workloads/manifests/sweperf")
 
@@ -43,11 +48,13 @@ SWEPERF_DIR = Path("benchmarking/workloads/manifests/sweperf")
 def tasks(config: dict[str, Any]) -> list[dict[str, Any]]:
     """The catalog entries config selects, in catalog order. Raises
     ValueError on a malformed config or a selector that matches nothing."""
-    unknown = set(config) - {"tasks", "template", "workerWaitTimeout"}
+    unknown = set(config) - {"tasks", "template", "actorMemory", "workerWaitTimeout"}
     if unknown:
         raise ValueError(f"sweperf: unknown config {sorted(unknown)}")
     try:
         wait_timeout(config.get("workerWaitTimeout"), DEFAULT_TIMEOUT_SECS)
+        if config.get("actorMemory") is not None:
+            memory_bytes(config["actorMemory"])
     except ValueError as e:
         raise ValueError(f"sweperf: {e}") from None
     template = config.get("template")
@@ -74,9 +81,24 @@ def validate(config: dict[str, Any]) -> None:
     tasks(config)
 
 
+def render(config: dict[str, Any]) -> list[str]:
+    """Render the selected sweperf ActorTemplate manifests for config."""
+    selected = tasks(config)
+    actor_memory = config.get("actorMemory")
+    if actor_memory is None:
+        return [_manifest(t).read_text() for t in selected]
+    mem_bytes = memory_bytes(actor_memory)
+    rendered = []
+    for t in selected:
+        doc = yaml.safe_load(_manifest(t).read_text())
+        doc.setdefault("resources", {}).setdefault("limits", {})["memoryBytes"] = mem_bytes
+        rendered.append(yaml.safe_dump(doc, sort_keys=False))
+    return rendered
+
+
 def install(config: dict[str, Any]) -> None:
     actortemplates.apply(
-        [_manifest(t).read_text() for t in tasks(config)],
+        render(config),
         wait_timeout(config.get("workerWaitTimeout"), DEFAULT_TIMEOUT_SECS),
     )
 

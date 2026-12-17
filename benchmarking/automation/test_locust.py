@@ -360,6 +360,15 @@ class WorkloadsTest(unittest.TestCase):
                     self.installed(test)["sweperf.install"], [{"tasks": want, "template": f"sweperf-{want[0]}"}]
                 )
 
+    def test_sweperf_forwards_actor_memory(self):
+        test = entry(file="/app/tests/sweperf.py", actorMemory="256Mi", workerWaitTimeout="600")
+        self.assertEqual(
+            self.installed(test)["sweperf.install"],
+            [{"tasks": ["astropy-7336"], "template": "sweperf-astropy-7336", "actorMemory": "256Mi", "workerWaitTimeout": 600}],
+        )
+        with self.assertRaisesRegex(ValueError, "sweperf: .*memory quantity"):
+            locust.check_workloads(entry(file="/app/tests/sweperf.py", actorMemory="not-a-size"))
+
     def test_sweperf_template_task_must_be_selected(self):
         for tasks, flags, want in (
             (["django-*"], [], "task 'astropy-7336' is not among the selected tasks"),

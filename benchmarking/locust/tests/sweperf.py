@@ -50,7 +50,8 @@ def _template(test):
 def workloads(test):
     """The sweperf tasks in the test's `workloads:` block, such as
     `workloads: {tasks: [astropy-7336]}`. Without one, the task of the test's
-    --sweperf-template, which must be among the selected tasks. Golden
+    --sweperf-template, which must be among the selected tasks. Optional
+    actorMemory overrides the checked-in template memory limit, and golden
     snapshots wait up to the test's workerWaitTimeout."""
     block = test.get("workloads")
     if block is None:
@@ -62,6 +63,8 @@ def workloads(test):
         raise ValueError(f"sweperf: the workloads block takes only tasks, got {sorted(unknown)}")
     template = _template(test)
     config = {"tasks": block.get("tasks", [template.removeprefix("sweperf-")]), "template": template}
+    if test.get("actorMemory") not in (None, ""):
+        config["actorMemory"] = test["actorMemory"]
     if "workerWaitTimeout" in test:
         # locust.validate checked it with workers.config.
         config["workerWaitTimeout"] = int(test["workerWaitTimeout"])
