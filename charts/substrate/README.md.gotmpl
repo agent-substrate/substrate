@@ -229,6 +229,8 @@ The egress gateway does not start until the `actor-id-ca-certs` and `egress-mitm
 
 The chart installs the Kubernetes credential provider. Configure actor trust as described in [egress credential injection](../../docs/guides/egress-credential-injection.md). Namespace grants default to an empty list, denying credential access.
 
+The egress gateway verifies token exchange endpoints against the system roots. For an endpoint with a private certificate, create a `ClusterTrustBundle` named `atenet-token-exchange-ca` with its PEM CA certificates, as described under [private token endpoints](../../docs/guides/egress-credential-injection.md#private-token-endpoints), then restart `atenet-egress`. With agentgateway, `atenetEgress.tokenExchangeCABundle.clusterTrustBundle` changes the name, and `atenetEgress.tokenExchangeCABundle.configMap` reads the certificates from a ConfigMap in the release namespace instead or as well.
+
 ## Actor JWT discovery
 
 ate-idp-server serves the issuer that ate-api-server puts in actor JWTs. Both come from `ateApi.actorJWTIssuer`. Set it to a stable URL that relying parties can reach.

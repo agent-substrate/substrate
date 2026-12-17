@@ -371,6 +371,28 @@ atenetEgress:
     configMap: ""
     # -- Key of the PEM bundle in `upstreamCABundle.configMap`.
     key: ca.crt
+  # PEM CA certificates that the gateway trusts for token exchange endpoints, in
+  # addition to the roots of the image. They come from a ClusterTrustBundle,
+  # from a ConfigMap key in the release namespace, or from both. With envoy, the
+  # gateway always reads the atenet-token-exchange-ca ClusterTrustBundle.
+  tokenExchangeCABundle:
+    # -- agentgateway only. Name of a ClusterTrustBundle with PEM CA
+    # certificates that the gateway trusts for token exchange endpoints, in
+    # addition to the roots of the image. The pod starts without the bundle.
+    # The gateway reads it at startup, so restart `atenet-egress` after you
+    # create or update it. Every agentgateway connection that uses the system
+    # roots trusts these certificates. HTTPS origins do not. Empty turns it off.
+    # See [private token
+    # endpoints](../../docs/guides/egress-credential-injection.md#private-token-endpoints).
+    clusterTrustBundle: atenet-token-exchange-ca
+    # -- agentgateway only. ConfigMap in the release namespace with more PEM CA
+    # certificates for token exchange endpoints, trusted like the
+    # ClusterTrustBundle and together with it. A missing ConfigMap or key keeps
+    # the gateway pod from starting. Restart `atenet-egress` after you update
+    # it. Empty adds none.
+    configMap: ""
+    # -- Key of the PEM certificates in `tokenExchangeCABundle.configMap`.
+    key: ca.crt
   # -- agentgateway only. The `RUST_LOG` filter of the proxy, such as `debug`
   # or `info,agentgateway=debug`.
   logLevel: info

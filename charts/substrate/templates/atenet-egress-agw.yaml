@@ -85,6 +85,16 @@ spec:
               fieldPath: status.podIP
         - name: RUST_LOG
           value: {{ .Values.atenetEgress.logLevel | quote }}
+        {{- if or .Values.atenetEgress.tokenExchangeCABundle.clusterTrustBundle .Values.atenetEgress.tokenExchangeCABundle.configMap }}
+        # rustls-native-certs reads the system roots from these two paths, once at
+        # startup. Token exchange endpoints verify against the system roots, so the
+        # directory adds the tokenExchangeCABundle certificates below to them. Setting
+        # the directory alone would drop the image's roots.
+        - name: SSL_CERT_FILE
+          value: /etc/ssl/certs/ca-certificates.crt
+        - name: SSL_CERT_DIR
+          value: /run/token-exchange-ca
+        {{- end }}
         ports:
         - name: https
           containerPort: 8443
@@ -128,6 +138,11 @@ spec:
         - name: actor-id-ca-certs
           mountPath: /run/actor-id-ca-certs
           readOnly: true
+        {{- if or .Values.atenetEgress.tokenExchangeCABundle.clusterTrustBundle .Values.atenetEgress.tokenExchangeCABundle.configMap }}
+        - name: token-exchange-ca
+          mountPath: /run/token-exchange-ca
+          readOnly: true
+        {{- end }}
       volumes:
       - name: egress-mitm
         secret:
@@ -191,6 +206,27 @@ spec:
       - name: actor-id-ca-certs
         secret:
           secretName: actor-id-ca-certs
+      {{- with .Values.atenetEgress.tokenExchangeCABundle }}
+      {{- if or .clusterTrustBundle .configMap }}
+      - name: token-exchange-ca
+        projected:
+          sources:
+          {{- if .clusterTrustBundle }}
+          - clusterTrustBundle:
+              name: {{ .clusterTrustBundle | quote }}
+              optional: true
+              path: ca.crt
+          {{- end }}
+          {{- if .configMap }}
+          # The pod does not start without the key.
+          - configMap:
+              name: {{ .configMap | quote }}
+              items:
+              - key: {{ required "atenetEgress.tokenExchangeCABundle.key is required" .key | quote }}
+                path: configmap-ca.crt
+          {{- end }}
+      {{- end }}
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service
