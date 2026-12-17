@@ -195,6 +195,8 @@ func toAteletActorMetadataField(in ateapi.ActorMetadataField) ateletpb.ActorMeta
 		return ateletpb.ActorMetadataField_ACTOR_METADATA_FIELD_ATESPACE
 	case ateapi.ActorMetadataField_ACTOR_METADATA_FIELD_UID:
 		return ateletpb.ActorMetadataField_ACTOR_METADATA_FIELD_UID
+	case ateapi.ActorMetadataField_ACTOR_METADATA_FIELD_ACTIVATION_UID:
+		return ateletpb.ActorMetadataField_ACTOR_METADATA_FIELD_ACTIVATION_UID
 	default:
 		return ateletpb.ActorMetadataField_ACTOR_METADATA_FIELD_UNSPECIFIED
 	}

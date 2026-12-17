@@ -23,6 +23,7 @@ import (
 
 	"go.ate.dev/substrate/api/ateapi/v1"
 	atev1 "go.ate.dev/substrate/api/infra/k8s/ate/v1"
+	"go.ate.dev/substrate/internal/preview"
 	"sigs.k8s.io/yaml"
 )
 
@@ -131,7 +132,7 @@ func renderPool(t *testing.T, relPath string) *atev1.WorkerPool {
 // the cluster as literal text.
 func renderTemplates(t *testing.T, relPath string, values map[string]string) []*ateapi.ActorTemplate {
 	t.Helper()
-	inline, blocks := substrateTemplateSubstitutions("render", nil)
+	inline, blocks := substrateTemplateSubstitutions("render", nil, preview.NewForTest(t))
 	maps.Copy(inline, values)
 	rendered, err := os.ReadFile(renderManifest(t, relPath, inline, blocks))
 	if err != nil {

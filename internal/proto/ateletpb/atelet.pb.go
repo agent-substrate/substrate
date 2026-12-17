@@ -36,14 +36,17 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-// ActorMetadataField selects one identity field of the actor.
+// ActorMetadataField selects one metadata field of the actor.
 type ActorMetadataField int32
 
 const (
 	ActorMetadataField_ACTOR_METADATA_FIELD_UNSPECIFIED ActorMetadataField = 0
 	ActorMetadataField_ACTOR_METADATA_FIELD_NAME        ActorMetadataField = 1
 	ActorMetadataField_ACTOR_METADATA_FIELD_ATESPACE    ActorMetadataField = 2
-	ActorMetadataField_ACTOR_METADATA_FIELD_UID         ActorMetadataField = 3 // Keep this in sync with the maximums on fields of this type.
+	ActorMetadataField_ACTOR_METADATA_FIELD_UID         ActorMetadataField = 3
+	// ACTOR_METADATA_FIELD_ACTIVATION_UID is the activation_uid of the
+	// RunRequest or RestoreRequest that started the actor.
+	ActorMetadataField_ACTOR_METADATA_FIELD_ACTIVATION_UID ActorMetadataField = 4 // Keep this in sync with the maximums on fields of this type.
 )
 
 // Enum value maps for ActorMetadataField.
@@ -53,12 +56,14 @@ var (
 		1: "ACTOR_METADATA_FIELD_NAME",
 		2: "ACTOR_METADATA_FIELD_ATESPACE",
 		3: "ACTOR_METADATA_FIELD_UID",
+		4: "ACTOR_METADATA_FIELD_ACTIVATION_UID",
 	}
 	ActorMetadataField_value = map[string]int32{
-		"ACTOR_METADATA_FIELD_UNSPECIFIED": 0,
-		"ACTOR_METADATA_FIELD_NAME":        1,
-		"ACTOR_METADATA_FIELD_ATESPACE":    2,
-		"ACTOR_METADATA_FIELD_UID":         3,
+		"ACTOR_METADATA_FIELD_UNSPECIFIED":    0,
+		"ACTOR_METADATA_FIELD_NAME":           1,
+		"ACTOR_METADATA_FIELD_ATESPACE":       2,
+		"ACTOR_METADATA_FIELD_UID":            3,
+		"ACTOR_METADATA_FIELD_ACTIVATION_UID": 4,
 	}
 )
 
@@ -2577,13 +2582,13 @@ func (x *ImageVolumeSource) GetReference() string {
 	return ""
 }
 
-// ActorMetadataItem projects one actor identity field to one file at the
+// ActorMetadataItem projects one actor metadata field to one file at the
 // given path, relative to the root of the enclosing system-info volume.
 type ActorMetadataItem struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// +k8s:required
 	// +k8s:minimum=1
-	// +k8s:maximum=3 # keep this in sync with the ActorMetadataField enum
+	// +k8s:maximum=4 # keep this in sync with the ActorMetadataField enum
 	Field ActorMetadataField `protobuf:"varint,1,opt,name=field,proto3,enum=atelet.ActorMetadataField" json:"field,omitempty"`
 	// path must be a clean relative Unix path; the rule is shared with the
 	// control plane through internal/resources.
@@ -2641,8 +2646,8 @@ func (x *ActorMetadataItem) GetPath() string {
 	return ""
 }
 
-// ActorMetadataDataSource projects the actor's identity fields to files, one
-// per item. Values are written raw with no trailing newline.
+// ActorMetadataDataSource projects fields of the actor's metadata to files,
+// one per item. Values are written raw with no trailing newline.
 type ActorMetadataDataSource struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// items must not project the same field twice.
@@ -4921,12 +4926,13 @@ const file_internal_proto_ateletpb_atelet_proto_rawDesc = "" +
 	"actor_name\x18\x02 \x01(\tR\tactorName\x12\x1b\n" +
 	"\tactor_uid\x18\x03 \x01(\tR\bactorUid\"G\n" +
 	"\x13DetachActorResponse\x120\n" +
-	"\x05state\x18\x01 \x01(\v2\x1a.atelet.ActorSnapshotStateR\x05state*\x9a\x01\n" +
+	"\x05state\x18\x01 \x01(\v2\x1a.atelet.ActorSnapshotStateR\x05state*\xc3\x01\n" +
 	"\x12ActorMetadataField\x12$\n" +
 	" ACTOR_METADATA_FIELD_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19ACTOR_METADATA_FIELD_NAME\x10\x01\x12!\n" +
 	"\x1dACTOR_METADATA_FIELD_ATESPACE\x10\x02\x12\x1c\n" +
-	"\x18ACTOR_METADATA_FIELD_UID\x10\x03*\x90\x01\n" +
+	"\x18ACTOR_METADATA_FIELD_UID\x10\x03\x12'\n" +
+	"#ACTOR_METADATA_FIELD_ACTIVATION_UID\x10\x04*\x90\x01\n" +
 	"\x10SnapshotFidelity\x12!\n" +
 	"\x1dSNAPSHOT_FIDELITY_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19SNAPSHOT_FIDELITY_VOLUMES\x10\x01\x12\x1c\n" +
