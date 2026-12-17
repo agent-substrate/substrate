@@ -73,23 +73,33 @@ check_project() {
       echo "ERROR: failed to install ${dir}/requirements.txt into ${venv}" >&2
       exit 1
     }
-    echo "  Activating ${venv}..."
-    source "${venv}/bin/activate"
     echo "  Installing pip-licenses into ${venv}..."
     venv_sync_requirements "${venv}" hack/python-tools/pip-licenses/requirements.txt || {
       echo "ERROR: failed to install pip-licenses into ${venv}" >&2
       exit 1
     }
     echo "  Checking licenses in ${venv}..."
-    pip-licenses --fail-on="${DISALLOWED}"
+    "${venv}/bin/pip-licenses" --fail-on="${DISALLOWED}"
   )
 }
 
+logs="$(mktemp -d)"
+trap 'rm -rf "${logs}"' EXIT
+
+pids=()
+for i in "${!PROJECTS[@]}"; do
+  check_project "${PROJECTS[$i]}" >"${logs}/${i}.log" 2>&1 &
+  pids+=("$!")
+done
+
 fail=0
-for proj in ${PROJECTS[@]+"${PROJECTS[@]}"}; do
-  if ! check_project "${proj}"; then
-    echo "ERROR: ${proj} contains disallowed Python license(s)" >&2
+for i in "${!PROJECTS[@]}"; do
+  if ! wait "${pids[$i]}"; then
+    cat "${logs}/${i}.log"
+    echo "ERROR: ${PROJECTS[$i]} contains disallowed Python license(s)" >&2
     fail=1
+  else
+    cat "${logs}/${i}.log"
   fi
 done
 

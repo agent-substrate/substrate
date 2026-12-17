@@ -41,8 +41,11 @@ SUITES=(
 # A test that escapes its mocks must not reach a cluster or a registry with
 # the developer's credentials: the commands the suites shell out to are
 # stubbed to fail, and the kubernetes client finds no kubeconfig.
-stubs="$(mktemp -d)"
-trap 'rm -rf "${stubs}"' EXIT
+workdir="$(mktemp -d)"
+trap 'rm -rf "${workdir}"' EXIT
+stubs="${workdir}/stubs"
+logs="${workdir}/logs"
+mkdir -p "${stubs}" "${logs}"
 for cmd in docker gcloud kubectl; do
   printf '#!/bin/sh\necho "%s: refusing to run %s from a unit test" >&2\nexit 1\n' \
     "$(basename "$0")" "${cmd}" >"${stubs}/${cmd}"
@@ -50,9 +53,9 @@ for cmd in docker gcloud kubectl; do
 done
 export PATH="${stubs}:${PATH}" KUBECONFIG=/nonexistent
 
-for entry in "${SUITES[@]}"; do
-  read -r dir tests <<<"${entry}"
-  venv="${dir}/venv"
+run_suite() {
+  local dir="$1" tests="$2"
+  local venv="${dir}/venv"
   ensure_venv "${venv}"
   if [[ -f "${dir}/requirements.txt" ]]; then
     venv_sync_requirements "${venv}" "${dir}/requirements.txt"
@@ -60,4 +63,21 @@ for entry in "${SUITES[@]}"; do
   venv_sync_requirements "${venv}" hack/python-tools/pytest/requirements.txt
   echo "Running ${dir}/${tests}"
   (cd "${dir}" && "${ROOT}/${venv}/bin/python" -m pytest -q "${tests}")
+}
+
+pids=()
+for i in "${!SUITES[@]}"; do
+  read -r dir tests <<<"${SUITES[$i]}"
+  run_suite "${dir}" "${tests}" >"${logs}/${i}.log" 2>&1 &
+  pids+=("$!")
 done
+
+fail=0
+for i in "${!SUITES[@]}"; do
+  if ! wait "${pids[$i]}"; then
+    fail=1
+  fi
+  cat "${logs}/${i}.log"
+done
+
+exit "${fail}"

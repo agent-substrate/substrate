@@ -132,6 +132,8 @@ jobs:
     # Root-gated tests (overlay mounts, whiteout mknod, trusted.* xattrs, ...)
     # skip for the unprivileged runner user above; rerun the packages that
     # contain them (any test importing internal/roottest) under sudo.
+    - name: benchmarking python tests
+      run: hack/test-benchmarking-python.sh
     - name: Verify goldens
       run: hack/verify-goldens.sh
     - name: root-gated tests
