@@ -454,15 +454,43 @@ type decodeContentResult struct {
 // zstd's default concurrency of frames at once, which parZstd writes with a
 // declared size of at most parZstdChunk. Otherwise it decodes serially.
 func newZstdReader(src io.Reader, parallel bool) (io.ReadCloser, error) {
-	opt := zstd.WithDecoderConcurrency(1)
-	if parallel {
-		opt = zstd.WithDecodeFramesConcurrently(parZstdChunk)
+	if !parallel {
+		zr, err := zstd.NewReader(src, zstd.WithDecoderConcurrency(1))
+		if err != nil {
+			return nil, err
+		}
+		return zr.IOReadCloser(), nil
 	}
-	zr, err := zstd.NewReader(src, opt)
+	zr, err := zstd.NewReader(src, zstd.WithDecodeFramesConcurrently(parZstdChunk))
 	if err != nil {
 		return nil, err
 	}
-	return zr.IOReadCloser(), nil
+	return &frameDecoder{d: zr}, nil
+}
+
+// frameDecoder is a frame-parallel zstd decoder. Its Close does not wait for
+// the decoder when Read has not reached io.EOF, since the decoder's frame reader
+// can be blocked in src.Read until the caller closes src.
+type frameDecoder struct {
+	d   *zstd.Decoder
+	eof bool
+}
+
+func (f *frameDecoder) Read(p []byte) (int, error) {
+	n, err := f.d.Read(p)
+	if err == io.EOF {
+		f.eof = true
+	}
+	return n, err
+}
+
+func (f *frameDecoder) Close() error {
+	if f.eof {
+		f.d.Close()
+	} else {
+		go f.d.Close()
+	}
+	return nil
 }
 
 // decodeContent decompresses src into out, auto-detecting the format from the

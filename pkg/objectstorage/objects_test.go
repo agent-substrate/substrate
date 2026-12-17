@@ -20,10 +20,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 )
 
 // memStore is an in-memory ObjectStorage for round-trip tests.
@@ -558,4 +562,105 @@ func TestCopyZstdSparseClearsStaleData(t *testing.T) {
 	if !bytes.Equal(got, want) {
 		t.Fatalf("stale data not cleared / wrong size: len(got)=%d len(want)=%d", len(got), len(want))
 	}
+}
+
+// parZstdStream returns n bytes of incompressible data and its parZstd encoding.
+func parZstdStream(t *testing.T, n int) (data, stream []byte) {
+	t.Helper()
+	data = make([]byte, n)
+	rand.NewChaCha8([32]byte{}).Read(data)
+	var buf bytes.Buffer
+	zw := newParZstd(&buf, 2)
+	if _, err := zw.Write(data); err != nil {
+		t.Fatal(err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return data, buf.Bytes()
+}
+
+type countingReader struct {
+	r io.Reader
+	n atomic.Int64
+}
+
+func (c *countingReader) Read(p []byte) (int, error) {
+	n, err := c.r.Read(p)
+	c.n.Add(int64(n))
+	return n, err
+}
+
+func TestNewZstdReaderDecodesFramesConcurrently(t *testing.T) {
+	if runtime.GOMAXPROCS(0) < 2 {
+		// zstd's default decoder concurrency is min(4, GOMAXPROCS).
+		defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(2))
+	}
+	data, stream := parZstdStream(t, 3*parZstdChunk)
+	src := &countingReader{r: bytes.NewReader(stream)}
+	zr, err := newZstdReader(src, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer zr.Close()
+	first := make([]byte, 1)
+	if _, err := io.ReadFull(zr, first); err != nil {
+		t.Fatal(err)
+	}
+	// Only a frame-parallel decoder reads a whole frame before its first output.
+	if n := src.n.Load(); n < parZstdChunk {
+		t.Errorf("read %d bytes of input before the first output, want at least one frame (%d)", n, parZstdChunk)
+	}
+	rest, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(append(first, rest...), data) {
+		t.Fatal("decoded output differs from the input")
+	}
+}
+
+// blockingReader returns the first n bytes of r, then blocks until unblock is
+// closed.
+type blockingReader struct {
+	r       io.Reader
+	n       int
+	unblock chan struct{}
+}
+
+func (b *blockingReader) Read(p []byte) (int, error) {
+	if b.n == 0 {
+		<-b.unblock
+		return 0, errors.New("source closed")
+	}
+	p = p[:min(len(p), b.n)]
+	n, err := b.r.Read(p)
+	b.n -= n
+	return n, err
+}
+
+type failingWriter struct{}
+
+func (failingWriter) Write([]byte) (int, error) { return 0, syscall.ENOSPC }
+
+func TestDecodeContentDoesNotWaitForSourceOnError(t *testing.T) {
+	_, stream := parZstdStream(t, 3*parZstdChunk)
+	synctest.Test(t, func(t *testing.T) {
+		src := &blockingReader{r: bytes.NewReader(stream), n: len(stream) / 2, unblock: make(chan struct{})}
+		done := make(chan error, 1)
+		go func() {
+			_, err := decodeContent(failingWriter{}, src, true)
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if !errors.Is(err, syscall.ENOSPC) {
+				t.Errorf("decodeContent error = %v, want ENOSPC", err)
+			}
+		default:
+			t.Error("decodeContent waited for the blocked source")
+		}
+		close(src.unblock)
+	})
 }
