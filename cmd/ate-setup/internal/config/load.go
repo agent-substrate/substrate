@@ -29,6 +29,7 @@ import (
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
 	"go.ate.dev/substrate/internal/actoridjwt"
+	"go.ate.dev/substrate/internal/egresspolicy"
 	"go.ate.dev/substrate/internal/installdefaults"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
@@ -208,6 +209,12 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 		return nil, &InvalidError{Value: v, Want: "a non-negative whole number of seconds (e.g. 0s, 5s)"}
 	}
 
+	dnsEgressPolicy := r.String("atenet.egress.dnsPolicy")
+	if err := egresspolicy.ValidateDNSEgressPolicy(dnsEgressPolicy); err != nil {
+		v, _ := r.Value("atenet.egress.dnsPolicy")
+		return nil, &InvalidError{Value: v, Want: egresspolicy.DNSEgressPolicyEnforceInAtunnel}
+	}
+
 	kubeconfig, kubeconfigEnv := splitKubeconfig(r)
 
 	// One configured connection serves both pools; both empty selects the
@@ -288,6 +295,7 @@ func buildConfig(root string, env map[string]string, r *Resolved) (*Config, erro
 		rolloutTimeoutSet:              r.Supplied("rolloutTimeout"),
 		PodcertWorkersPerSigner:        podcertWorkers,
 		EnvoyConcurrency:               envoyConcurrency,
+		DNSEgressPolicy:                dnsEgressPolicy,
 		EgressPEPCacheTTL:              egressPEPCacheTTL,
 		EgressPEPCacheTTLSet:           r.Supplied("atenet.egress.pepCacheTTL"),
 		ClusterSize:                    r.String("clusterSize"),

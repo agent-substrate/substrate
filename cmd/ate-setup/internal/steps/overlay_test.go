@@ -1651,6 +1651,60 @@ func TestDockerfileImagePrebuiltNotPublished(t *testing.T) {
 	}
 }
 
+func TestPatchAteControllerDNSEgressPolicy(t *testing.T) {
+	base, err := os.ReadFile((&config.Config{Root: repoRoot(t)}).Manifest("ate-controller.yaml"))
+	if err != nil {
+		t.Fatalf("reading ate-controller.yaml: %v", err)
+	}
+	const manifestArg = "- --dns-egress-policy=enforce-in-atunnel\n"
+
+	for _, mode := range []string{"", "enforce-in-atunnel"} {
+		patched, err := patchAteControllerDNSEgressPolicy(base, mode)
+		if err != nil {
+			t.Fatalf("patchAteControllerDNSEgressPolicy(%q) error = %v", mode, err)
+		}
+		if string(patched) != string(base) {
+			t.Errorf("mode %q changed the manifest, want it untouched", mode)
+		}
+	}
+
+	patched, err := patchAteControllerDNSEgressPolicy(base, "another-mode")
+	if err != nil {
+		t.Fatalf("patchAteControllerDNSEgressPolicy error = %v", err)
+	}
+	if got := strings.Count(string(patched), "- --dns-egress-policy=another-mode\n"); got != 1 {
+		t.Errorf("patched manifest has the new argument %d times, want 1", got)
+	}
+	if strings.Contains(string(patched), manifestArg) {
+		t.Error("patched manifest still has the manifest's argument")
+	}
+
+	// A manifest without the argument must fail, not install the default.
+	without := strings.Replace(string(base), manifestArg, "", 1)
+	if _, err := patchAteControllerDNSEgressPolicy([]byte(without), "another-mode"); err == nil {
+		t.Error("patching a manifest with no --dns-egress-policy argument succeeded, want an error")
+	}
+}
+
+// The full install renders ate-controller from the system bundle, not from
+// ate-controller.yaml alone.
+func TestRenderSystemManifestsDNSEgressPolicy(t *testing.T) {
+	src := images.Source{Repo: "example.com/substrate", Tag: "v1.2.3"}
+	resolver := images.NewPrebuilt(src, func(context.Context, string) (string, error) {
+		return "sha256:" + strings.Repeat("2", 64), nil
+	})
+	for _, kind := range []bool{false, true} {
+		cfg := &config.Config{Root: repoRoot(t), Router: config.RouterEnvoy, Images: src, Kind: kind, DNSEgressPolicy: "another-mode"}
+		manifest, err := (&Env{Cfg: cfg, resolver: resolver}).renderSystemManifests(t.Context())
+		if err != nil {
+			t.Fatalf("renderSystemManifests(kind=%v) error = %v", kind, err)
+		}
+		if got := strings.Count(string(manifest), "--dns-egress-policy=another-mode\n"); got != 1 {
+			t.Errorf("kind=%v: rendered bundle has the argument %d times, want 1", kind, got)
+		}
+	}
+}
+
 func TestPatchAtenetEgressPEPCacheTTL(t *testing.T) {
 	base, err := os.ReadFile((&config.Config{Root: repoRoot(t)}).Manifest("atenet-egress.yaml"))
 	if err != nil {

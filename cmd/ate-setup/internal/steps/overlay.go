@@ -36,6 +36,7 @@ import (
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/kustomize"
 	"go.ate.dev/substrate/cmd/ate-setup/internal/log"
+	"go.ate.dev/substrate/internal/egresspolicy"
 )
 
 const (
@@ -180,6 +181,9 @@ func (e *Env) renderSystemManifests(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	if manifest, err = e.setAgentgatewayIngressAllowedSPIFFEIDs(manifest); err != nil {
+		return nil, err
+	}
+	if manifest, err = patchAteControllerDNSEgressPolicy(manifest, e.Cfg.DNSEgressPolicy); err != nil {
 		return nil, err
 	}
 	// Drop a skipped gateway before the image steps below, so that the
@@ -402,6 +406,21 @@ func patchAtenetEgressPEPCacheTTL(raw []byte, ttl time.Duration) ([]byte, error)
 	}
 	replacement := fmt.Sprintf(`value: '{"cache_ttl":"%ds"}'`, int64(ttl/time.Second))
 	return bytes.Replace(raw, marker, []byte(replacement), 1), nil
+}
+
+// patchAteControllerDNSEgressPolicy sets ate-controller's --dns-egress-policy
+// argument to mode when it differs from the manifest's. An empty mode keeps
+// the manifest's.
+func patchAteControllerDNSEgressPolicy(raw []byte, mode string) ([]byte, error) {
+	const flag = "- --dns-egress-policy="
+	manifestArg := []byte(flag + egresspolicy.DNSEgressPolicyEnforceInAtunnel + "\n")
+	if mode == "" || mode == egresspolicy.DNSEgressPolicyEnforceInAtunnel {
+		return raw, nil
+	}
+	if count := bytes.Count(raw, manifestArg); count != 1 {
+		return nil, fmt.Errorf("expected 1 --dns-egress-policy argument in the ate-controller manifest, found %d", count)
+	}
+	return bytes.Replace(raw, manifestArg, []byte(flag+mode+"\n"), 1), nil
 }
 
 // patchAtenetEgressEnvoyConcurrency appends --concurrency <concurrency> to the

@@ -231,6 +231,10 @@ type Config struct {
 	// EnvoyConcurrency overrides --concurrency on the envoy container in atenet-egress.
 	EnvoyConcurrency int
 
+	// DNSEgressPolicy is the --dns-egress-policy mode ate-controller passes
+	// to worker pods (ATE_DNS_EGRESS_POLICY).
+	DNSEgressPolicy string
+
 	// EgressPEPCacheTTL sets the local policy cache TTL for Envoy's
 	// envoy_substrate_egress_pep filter (ATE_EGRESS_PEP_CACHE_TTL). Zero
 	// disables local caching so every MITM request goes to ext_proc.

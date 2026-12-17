@@ -29,6 +29,7 @@ import (
 	"github.com/spf13/pflag"
 
 	"go.ate.dev/substrate/cmd/ate-setup/internal/images"
+	"go.ate.dev/substrate/internal/egresspolicy"
 	"go.ate.dev/substrate/internal/preview"
 )
 
@@ -63,6 +64,7 @@ func loadEnv(t *testing.T) {
 		"ATE_ATENET_DATAPLANE",
 		"ATE_CREDENTIAL_PROVIDER",
 		"ATE_DEFAULT_EGRESS_GATEWAY_ADDRESS",
+		"ATE_DNS_EGRESS_POLICY",
 		"ATE_EGRESS_GATEWAY_EXTRA_SPIFFE_IDS",
 		"ATE_EGRESS_PEP_CACHE_TTL",
 		"ATE_EGRESS_UPSTREAM_CA_BUNDLE_CONFIGMAP",
@@ -1490,6 +1492,38 @@ func TestLoadEnvoyConcurrency(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLoadDNSEgressPolicy(t *testing.T) {
+	t.Run("default", func(t *testing.T) {
+		loadEnv(t)
+		cfg, err := Load(Options{})
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if cfg.DNSEgressPolicy != egresspolicy.DNSEgressPolicyEnforceInAtunnel {
+			t.Errorf("DNSEgressPolicy = %q, want %q", cfg.DNSEgressPolicy, egresspolicy.DNSEgressPolicyEnforceInAtunnel)
+		}
+	})
+	t.Run("from the environment", func(t *testing.T) {
+		loadEnv(t)
+		t.Setenv("ATE_DNS_EGRESS_POLICY", egresspolicy.DNSEgressPolicyEnforceInAtunnel)
+		cfg, err := Load(Options{})
+		if err != nil {
+			t.Fatalf("Load() error = %v", err)
+		}
+		if cfg.DNSEgressPolicy != egresspolicy.DNSEgressPolicyEnforceInAtunnel {
+			t.Errorf("DNSEgressPolicy = %q, want %q", cfg.DNSEgressPolicy, egresspolicy.DNSEgressPolicyEnforceInAtunnel)
+		}
+	})
+	t.Run("an unknown mode is refused", func(t *testing.T) {
+		loadEnv(t)
+		_, err := Load(Options{DNSEgressPolicy: "enforce-somewhere"})
+		var invalid *InvalidError
+		if !errors.As(err, &invalid) || invalid.Value.Setting.Key != "atenet.egress.dnsPolicy" {
+			t.Fatalf("Load() error = %v, want an InvalidError for atenet.egress.dnsPolicy", err)
+		}
+	})
 }
 
 func TestLoadEgressPEPCacheTTL(t *testing.T) {
