@@ -85,6 +85,17 @@ class TestBoomerConfig(unittest.TestCase):
         self.assertEqual(parsed["target_rps"], 200.0)
         self.assertEqual(parsed["burst_size"], 50)
 
+    def test_build_config_json_durdir_churn(self):
+        raw = boomer_config.build_config_json([
+            "--durdir-file-size-bytes",
+            "536870912",
+            "--durdir-churn-bytes",
+            "33554432",
+        ])
+        parsed = json.loads(raw)
+        self.assertEqual(parsed["durdir_file_size_bytes"], 536870912)
+        self.assertEqual(parsed["durdir_churn_bytes"], 33554432)
+
 
 if __name__ == "__main__":
     unittest.main()

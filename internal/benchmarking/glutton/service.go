@@ -57,8 +57,15 @@ type Service struct {
 	// ramCursor is each array's next WRITE_MODE_OVERWRITE_ROTATE offset.
 	// Absent means 0; invalidated whenever the array is reallocated.
 	ramCursor map[string]int
-	fds       []*os.File
-	peers     map[string]*peerGossip
+	// diskCursor is each file's next WRITE_MODE_OVERWRITE_ROTATE offset.
+	// Absent means 0; invalidated whenever the file is truncated.
+	diskCursor map[string]int64
+	// diskMu serializes disk writes to the same key so concurrent WriteDisk or
+	// Ingest calls do not interleave file writes, full-file hashing, or cursor
+	// updates.
+	diskMu map[string]*sync.Mutex
+	fds    []*os.File
+	peers  map[string]*peerGossip
 
 	cpu cpuLoad
 
@@ -91,10 +98,12 @@ func WithWritableReadyz() Option {
 // Close to stop any running gossip goroutines.
 func New(dir string, opts ...Option) (*Service, error) {
 	s := &Service{
-		dataDir:   dir,
-		ram:       make(map[string][]byte),
-		ramCursor: make(map[string]int),
-		peers:     make(map[string]*peerGossip),
+		dataDir:    dir,
+		ram:        make(map[string][]byte),
+		ramCursor:  make(map[string]int),
+		diskCursor: make(map[string]int64),
+		diskMu:     make(map[string]*sync.Mutex),
+		peers:      make(map[string]*peerGossip),
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -235,6 +244,20 @@ func (s *Service) ReadRAM(ctx context.Context, req *gluttonpb.ReadRAMRequest) (*
 	return &gluttonpb.ReadRAMResponse{Size: walk, Checksum: sum}, nil
 }
 
+// lockDiskKey acquires a per-key mutex guarding writes and cursor updates for
+// a single disk file without blocking operations on other keys or RAM.
+func (s *Service) lockDiskKey(key string) func() {
+	s.mu.Lock()
+	m, ok := s.diskMu[key]
+	if !ok {
+		m = &sync.Mutex{}
+		s.diskMu[key] = m
+	}
+	s.mu.Unlock()
+	m.Lock()
+	return m.Unlock
+}
+
 // Write to disk using the specified mode. Data written will be random bytes.
 func (s *Service) WriteDisk(ctx context.Context, req *gluttonpb.WriteDiskRequest) (*gluttonpb.WriteDiskResponse, error) {
 	if !diskKeyRE.MatchString(req.GetKey()) {
@@ -243,8 +266,21 @@ func (s *Service) WriteDisk(ctx context.Context, req *gluttonpb.WriteDiskRequest
 	if req.GetSize() < 0 {
 		return nil, status.Error(codes.InvalidArgument, "size must be non-negative")
 	}
+	if req.Offset != nil {
+		if req.GetOffset() < 0 {
+			return nil, status.Error(codes.InvalidArgument, "offset must be non-negative")
+		}
+		if req.GetWriteMode() != gluttonpb.WriteMode_WRITE_MODE_OVERWRITE_ROTATE {
+			return nil, status.Error(codes.InvalidArgument, "offset is only supported for WRITE_MODE_OVERWRITE_ROTATE")
+		}
+	}
+
+	defer s.lockDiskKey(req.GetKey())()
 
 	path := filepath.Join(s.dataDir, req.GetKey())
+	if req.GetWriteMode() == gluttonpb.WriteMode_WRITE_MODE_OVERWRITE_ROTATE {
+		return s.rotateDisk(ctx, req.GetKey(), path, int64(req.GetSize()), req.Offset)
+	}
 
 	var flag int
 	switch req.GetWriteMode() {
@@ -285,8 +321,84 @@ func (s *Service) WriteDisk(ctx context.Context, req *gluttonpb.WriteDiskRequest
 		size += tail
 	}
 
+	if req.GetWriteMode() == gluttonpb.WriteMode_WRITE_MODE_TRUNCATE {
+		s.mu.Lock()
+		delete(s.diskCursor, req.GetKey())
+		s.mu.Unlock()
+	}
+
 	s.diskWriteBytes.Add(ctx, int64(req.GetSize()))
 	return &gluttonpb.WriteDiskResponse{Size: size, Sha256: h.Sum(nil)}, nil
+}
+
+// rotateDisk re-randomizes size bytes of an existing file starting at offset
+// (when provided) or its advancing in-memory cursor, wrapping at EOF, and
+// returns the whole file's size and digest. Callers hold lockDiskKey(key).
+func (s *Service) rotateDisk(ctx context.Context, key, path string, size int64, offset *int64) (*gluttonpb.WriteDiskResponse, error) {
+	f, err := os.OpenFile(path, os.O_RDWR, 0o600)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, status.Errorf(codes.NotFound, "rotate needs an existing file %q; create with TRUNCATE first", key)
+		}
+		return nil, status.Errorf(codes.Internal, "open %s: %v", path, err)
+	}
+	defer f.Close()
+
+	st, err := f.Stat()
+	if err != nil {
+		return nil, status.Errorf(codes.Internal, "stat %s: %v", path, err)
+	}
+	fileLen := st.Size()
+	if fileLen <= 0 {
+		return nil, status.Errorf(codes.NotFound, "rotate needs an existing non-empty file %q", key)
+	}
+	if size > fileLen {
+		size = fileLen
+	}
+
+	var start int64
+	if offset != nil {
+		start = *offset % fileLen
+	} else {
+		s.mu.Lock()
+		start = s.diskCursor[key] % fileLen
+		s.mu.Unlock()
+	}
+
+	if _, err := f.Seek(start, io.SeekStart); err != nil {
+		return nil, status.Errorf(codes.Internal, "seek %s: %v", path, err)
+	}
+	headLen := min(size, fileLen-start)
+	if err := streamRandomBytes(f, headLen); err != nil {
+		return nil, status.Errorf(codes.Internal, "write %s: %v", path, err)
+	}
+	if wrapped := size - headLen; wrapped > 0 {
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			return nil, status.Errorf(codes.Internal, "seek %s: %v", path, err)
+		}
+		if err := streamRandomBytes(f, wrapped); err != nil {
+			return nil, status.Errorf(codes.Internal, "write %s: %v", path, err)
+		}
+	}
+	if s.syncWrites {
+		if err := f.Sync(); err != nil {
+			return nil, status.Errorf(codes.Internal, "sync %s: %v", path, err)
+		}
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return nil, status.Errorf(codes.Internal, "seek %s: %v", path, err)
+	}
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return nil, status.Errorf(codes.Internal, "hash %s: %v", path, err)
+	}
+
+	s.mu.Lock()
+	s.diskCursor[key] = (start + size) % fileLen
+	s.mu.Unlock()
+
+	s.diskWriteBytes.Add(ctx, size)
+	return &gluttonpb.WriteDiskResponse{Size: fileLen, Sha256: h.Sum(nil)}, nil
 }
 
 func (s *Service) ReadDisk(ctx context.Context, req *gluttonpb.ReadDiskRequest) (*gluttonpb.ReadDiskResponse, error) {
@@ -421,6 +533,8 @@ func (s *Service) Ingest(ctx context.Context, req *gluttonpb.IngestRequest) (*gl
 		return nil, status.Errorf(codes.InvalidArgument, "key %q must match %s", req.GetKey(), diskKeyRE)
 	}
 
+	defer s.lockDiskKey(req.GetKey())()
+
 	path := filepath.Join(s.dataDir, req.GetKey())
 	flag := os.O_WRONLY | os.O_CREATE | os.O_TRUNC
 	if req.GetAppend() {
@@ -438,6 +552,12 @@ func (s *Service) Ingest(ctx context.Context, req *gluttonpb.IngestRequest) (*gl
 	info, err := f.Stat()
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "stat %s: %v", path, err)
+	}
+
+	if !req.GetAppend() {
+		s.mu.Lock()
+		delete(s.diskCursor, req.GetKey())
+		s.mu.Unlock()
 	}
 
 	digest := sha256.Sum256(req.GetPayload())
