@@ -162,6 +162,10 @@ class SweperfTest(unittest.TestCase):
             {"tasks": ["*"], "template": f"sweperf-{first}"},
             {"tasks": [first], "workerWaitTimeout": 0},
             {"tasks": [first], "workerWaitTimeout": "600"},
+            {"tasks": [first], "actorMemory": "bad"},
+            {"tasks": [first], "actorMemory": "256MB"},
+            {"tasks": [first], "actorMemory": ""},
+            {"tasks": [first], "actorMemory": True},
         ):
             with self.subTest(config=config), self.assertRaisesRegex(ValueError, "sweperf: "):
                 sweperf.validate(config)
@@ -195,6 +199,33 @@ class SweperfTest(unittest.TestCase):
         )
         for m in manifests:
             self.assertNotIn("${", m)
+            self.assertEqual(yaml.safe_load(m)["resources"]["limits"]["memoryBytes"], 4 * 1024**3)
+        self.assertEqual(
+            workload_config,
+            {
+                "sweperf_tasks": [
+                    {"template": f"sweperf-{t['name']}", "steps": t["steps"]}
+                    for t in catalog[:2]
+                ]
+            },
+        )
+
+    def test_install_overrides_actor_memory(self):
+        catalog = json.loads((sweperf.SWEPERF_DIR / "sweperf-images.json").read_text())
+        with mock.patch("actortemplates.apply") as apply:
+            workload_config = sweperf.install(
+                {
+                    "tasks": self.all_names[:2],
+                    "actorMemory": "256Mi",
+                }
+            )
+        manifests = apply.call_args.args[0]
+        self.assertEqual(len(manifests), 2)
+        for m in manifests:
+            self.assertNotIn("${", m)
+            doc = yaml.safe_load(m)
+            self.assertEqual(doc["resources"]["limits"]["memoryBytes"], 256 * 1024**2)
+            self.assertEqual(doc["resources"]["limits"]["cpuMillicores"], 2000)
         self.assertEqual(
             workload_config,
             {

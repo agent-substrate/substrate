@@ -44,7 +44,8 @@ def _reject_task_flags(test):
 def workloads(test):
     """The sweperf tasks in the test's `workloads:` block, such as
     `workloads: {tasks: [astropy-7336]}` or `workloads: {tasks: ["*"]}`.
-    Golden snapshots wait up to the test's workerWaitTimeout."""
+    Optional actorMemory overrides the checked-in template memory limit,
+    and golden snapshots wait up to the test's workerWaitTimeout."""
     _reject_task_flags(test)
     block = test.get("workloads")
     if block is None:
@@ -61,6 +62,8 @@ def workloads(test):
             "sweperf: workloads.tasks is required (e.g. workloads: {tasks: [astropy-7336]} or {tasks: ['*']})"
         )
     config = {"tasks": block["tasks"]}
+    if test.get("actorMemory") not in (None, ""):
+        config["actorMemory"] = test["actorMemory"]
     if "workerWaitTimeout" in test:
         # locust.validate checked it with workers.config.
         config["workerWaitTimeout"] = int(test["workerWaitTimeout"])

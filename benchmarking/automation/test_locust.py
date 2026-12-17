@@ -411,6 +411,22 @@ class WorkloadsTest(unittest.TestCase):
             with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, want):
                 locust.check_workloads(entry(file="/app/tests/glutton.py", **fields))
 
+    def test_sweperf_forwards_actor_memory(self):
+        test = entry(
+            file="/app/tests/sweperf.py",
+            workloads={"tasks": ["astropy-7336"]},
+            actorMemory="256Mi",
+            workerWaitTimeout="600",
+        )
+        self.assertEqual(
+            self.installed(test)["sweperf.install"],
+            [{"tasks": ["astropy-7336"], "actorMemory": "256Mi", "workerWaitTimeout": 600}],
+        )
+        with self.assertRaisesRegex(ValueError, "sweperf: .*memory quantity"):
+            locust.check_workloads(
+                entry(file="/app/tests/sweperf.py", workloads={"tasks": ["astropy-7336"]}, actorMemory="not-a-size")
+            )
+
     def test_sweperf_requires_workloads_tasks(self):
         for fields in ({}, {"workloads": {}}):
             with self.subTest(fields=fields), self.assertRaisesRegex(ValueError, r"workloads\.tasks is required"):
