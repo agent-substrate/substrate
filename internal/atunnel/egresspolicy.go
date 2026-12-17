@@ -26,9 +26,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"go.ate.dev/substrate/internal/ateattr"
-	"go.ate.dev/substrate/internal/ateletdial"
 	"go.ate.dev/substrate/internal/atunnel/dns"
-	"go.ate.dev/substrate/internal/nodepath"
 	"go.ate.dev/substrate/internal/proto/ateletpb"
 	"go.ate.dev/substrate/internal/resources"
 )
@@ -75,12 +73,7 @@ type actorEgressPolicy struct {
 func (t *Tunnel) ActorEgressPolicy(actor resources.ActorAttribution) dns.PolicySource {
 	return &actorEgressPolicy{
 		fetch: func(ctx context.Context) (*ateletpb.EgressPolicy, error) {
-			conn, err := ateletdial.Dial(nodepath.WorkerSupportSocket, t.ateletTLS)
-			if err != nil {
-				return nil, err
-			}
-			defer conn.Close()
-			return getEgressPolicy(ctx, ateletpb.NewWorkerSupportClient(conn), actor.Ref)
+			return getEgressPolicy(ctx, t.atelet, actor.Ref)
 		},
 		ttl: egressPolicyTTL,
 		now: time.Now,
