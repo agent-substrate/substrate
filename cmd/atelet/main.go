@@ -1160,10 +1160,10 @@ func (s *Atelet) Checkpoint(ctx context.Context, req *ateletpb.CheckpointRequest
 		// Checkpoint cannot take the snapshot again. The upload waits for the
 		// object-store plugin as long as opCtx allows. If the plugin is
 		// unavailable or does not answer in time, the snapshot commits on this
-		// node and Checkpoint returns Unavailable: the control plane retries,
-		// and the retry on this node uploads the committed snapshot. Any other
-		// upload error, or a failed local copy, reaches the control plane as
-		// Internal without committing, which crashes the actor.
+		// node and Checkpoint returns Unavailable: the caller can retry the
+		// suspend on the same assignment, which uploads the committed snapshot.
+		// Any other upload error, or a failed local copy, reaches the control
+		// plane as Internal without committing, which crashes the actor.
 		if err := s.uploadExternalCheckpoint(opCtx, req, checkpointDir, sandboxRec); err != nil {
 			err = fmt.Errorf("while uploading external snapshot: %w", err)
 			if !retryableUpload(err) {
