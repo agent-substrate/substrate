@@ -41,7 +41,7 @@ SEMVER_PRE='^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$'
 # .github/workflows/release.yaml).
 RELEASE_IMAGE_REPO='ghcr.io/agent-substrate/substrate'
 # Where it publishes the chart (CHART_REPO in the same workflow).
-RELEASE_CHART_REPO='oci://ghcr.io/agent-substrate/charts'
+RELEASE_CHART_REPO='oci://ghcr.io/agent-substrate/substrate/charts'
 
 usage() {
   echo "usage: $0 [--dry-run] <tag>" >&2

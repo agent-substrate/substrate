@@ -110,7 +110,7 @@ jobs:
     - name: Publish charts
       env:
         TOKEN: ${{ github.token }}
-        CHART_REPO: oci://ghcr.io/agent-substrate/charts
+        CHART_REPO: oci://ghcr.io/agent-substrate/substrate/charts
         OVERWRITE: ${{ env.ATE_PUBLISH_OVERWRITE }}
       run: .github/scripts/release/publish-charts.sh
   # The same build and checks against a registry that exists only for the

@@ -24,7 +24,7 @@
 image:
   # The release tag of the images, such as v1.1.0. A published chart pulls the
   # images of its own release, so leave this out when you install from
-  # oci://ghcr.io/agent-substrate/charts/substrate.
+  # oci://ghcr.io/agent-substrate/substrate/charts/substrate.
   tag: v1.1.0
 
 ateApi:
