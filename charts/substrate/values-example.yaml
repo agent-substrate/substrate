@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# A starter values file for the substrate chart. Helm does not load it.
+# An example values file for the substrate chart. Helm does not load it.
 #
 # Copy the parts you need into your own file, such as values-prod.yaml, replace
 # the placeholders, and install with -f values-prod.yaml. Do not copy

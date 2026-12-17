@@ -11,7 +11,7 @@ The chart README has the install steps and the values. [`examples/substrate-dev`
 The chart has:
 
 - `Chart.yaml` and `values.yaml`.
-- `values-example.yaml`: a starter values file that Helm does not load. `tests/values_example_test.yaml` renders the chart with it.
+- `values-example.yaml`: an example values file that Helm does not load. `tests/values_example_test.yaml` renders the chart with it.
 - `CHANGELOG.md`: the user-visible changes to the chart.
 - `templates/`: the Kubernetes objects. `_helpers.tpl` holds the shared names, labels and image references.
 - `tests/`: [helm-unittest](https://github.com/helm-unittest/helm-unittest) suites, with snapshots in `tests/__snapshot__`.

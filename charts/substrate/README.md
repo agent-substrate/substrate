@@ -38,7 +38,7 @@ helm upgrade --install substrate ./charts/substrate \
   --set postgres.ownerConnectionStringSecretRef.name=substrate-postgres-owner
 ```
 
-To keep these settings in a file, start from `values-example.yaml`, and install with `-f`. Do not copy `values.yaml`: a copied default stays pinned when a later chart release changes it.
+To keep these settings in a file, copy the parts you need from `values-example.yaml`, and install with `-f`. Do not copy `values.yaml`: a copied default stays pinned when a later chart release changes it.
 
 For a development install on kind, with PostgreSQL and RustFS, see [`examples/substrate-dev`](../../examples/substrate-dev/README.md).
 
@@ -243,7 +243,7 @@ helm template substrate ./charts/substrate --namespace ate-system \
 
 ## Values
 
-See `values.yaml` for the full set, and `values-example.yaml` for a starter file. Each component with a ServiceAccount takes `serviceAccount.labels` and `serviceAccount.annotations`. A label cannot replace a label of the chart.
+See `values.yaml` for the full set. Each component with a ServiceAccount takes `serviceAccount.labels` and `serviceAccount.annotations`. A label cannot replace a label of the chart.
 
 The important keys:
 
