@@ -23,7 +23,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"go.ate.dev/substrate/internal/imagecache"
+	"go.ate.dev/substrate/internal/mountutil"
 	"go.ate.dev/substrate/internal/proto/ateworkerpb"
 )
 
@@ -52,7 +52,7 @@ func pidFilePath(actorDirs *ateworkerpb.ActorDirs, containerName string) string 
 // must be detached in this mount namespace before they can be removed.
 func resetRunscStateAndPidFileDirs(actorDirs *ateworkerpb.ActorDirs) error {
 	for _, dir := range []string{runscStateDir(actorDirs), pidFileDir(actorDirs)} {
-		if err := imagecache.UnmountAllUnder(dir); err != nil {
+		if err := mountutil.UnmountAllUnder(dir); err != nil {
 			return fmt.Errorf("while unmounting under %q: %w", dir, err)
 		}
 		if err := os.RemoveAll(dir); err != nil {

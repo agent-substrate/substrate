@@ -29,6 +29,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"go.ate.dev/substrate/internal/mountutil"
 	"go.ate.dev/substrate/internal/roottest"
 )
 
@@ -164,7 +165,7 @@ func TestSetupBundleRootfs_ImplicitDirMetadataRepair(t *testing.T) {
 	if err := SetupBundleRootfs(bundle); err != nil {
 		t.Fatalf("SetupBundleRootfs: %v", err)
 	}
-	t.Cleanup(func() { _ = UnmountAllUnder(bundle) })
+	t.Cleanup(func() { _ = mountutil.UnmountAllUnder(bundle) })
 
 	fi, err := os.Lstat(filepath.Join(bundle, "rootfs", "secret"))
 	if err != nil {
@@ -219,12 +220,12 @@ func TestSetupBundleRootfs_RootIsSearchableByNonRoot(t *testing.T) {
 		if err := SetupBundleRootfs(bundle); err != nil {
 			t.Fatalf("SetupBundleRootfs: %v", err)
 		}
-		t.Cleanup(func() { _ = UnmountAllUnder(bundle) })
+		t.Cleanup(func() { _ = mountutil.UnmountAllUnder(bundle) })
 		assertSearchable(t, filepath.Join(bundle, "rootfs"))
 	})
 }
 
-// Full overlay mount + UnmountAllUnder round trip; needs CAP_SYS_ADMIN.
+// Full overlay mount + mountutil.UnmountAllUnder round trip; needs CAP_SYS_ADMIN.
 func TestSetupBundleRootfs_MountAndUnmount(t *testing.T) {
 	roottest.Require(t, "mount/unmount")
 	layer := t.TempDir()
@@ -237,7 +238,7 @@ func TestSetupBundleRootfs_MountAndUnmount(t *testing.T) {
 	if err := SetupBundleRootfs(bundle); err != nil {
 		t.Fatalf("SetupBundleRootfs: %v", err)
 	}
-	t.Cleanup(func() { _ = UnmountAllUnder(bundle) })
+	t.Cleanup(func() { _ = mountutil.UnmountAllUnder(bundle) })
 
 	if got, err := os.ReadFile(filepath.Join(bundle, "rootfs", "from-layer.txt")); err != nil || string(got) != "hello" {
 		t.Errorf("layer content not visible through overlay: %q (%v)", got, err)
@@ -256,7 +257,7 @@ func TestSetupBundleRootfs_MountAndUnmount(t *testing.T) {
 		t.Errorf("write leaked into the shared layer")
 	}
 
-	if err := UnmountAllUnder(bundle); err != nil {
+	if err := mountutil.UnmountAllUnder(bundle); err != nil {
 		t.Fatalf("UnmountAllUnder: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(bundle, "rootfs", "from-layer.txt")); err == nil {
@@ -301,7 +302,7 @@ func TestSetupBundleRootfs_ManyLayers(t *testing.T) {
 	if err := SetupBundleRootfs(bundle); err != nil {
 		t.Fatalf("SetupBundleRootfs with %d layers: %v", n, err)
 	}
-	t.Cleanup(func() { _ = UnmountAllUnder(bundle) })
+	t.Cleanup(func() { _ = mountutil.UnmountAllUnder(bundle) })
 
 	// Bottom-most and top-most layers are both visible in the merged view.
 	for _, i := range []int{0, n - 1} {
@@ -311,7 +312,7 @@ func TestSetupBundleRootfs_ManyLayers(t *testing.T) {
 		}
 	}
 
-	if err := UnmountAllUnder(bundle); err != nil {
+	if err := mountutil.UnmountAllUnder(bundle); err != nil {
 		t.Fatalf("UnmountAllUnder: %v", err)
 	}
 }
@@ -367,7 +368,7 @@ func TestSetupBundleRootfs_ImageVolumes(t *testing.T) {
 			if err := SetupBundleRootfs(bundle); err != nil {
 				t.Fatalf("SetupBundleRootfs: %v", err)
 			}
-			t.Cleanup(func() { _ = UnmountAllUnder(bundle) })
+			t.Cleanup(func() { _ = mountutil.UnmountAllUnder(bundle) })
 			if err := unix.Mount("tmpfs", filepath.Join(fsDir, "later"), "tmpfs", 0, ""); err != nil {
 				t.Fatalf("mounting tmpfs after setup: %v", err)
 			}
@@ -396,7 +397,7 @@ func TestSetupBundleRootfs_ImageVolumes(t *testing.T) {
 				t.Error("write leaked into the shared layer pool")
 			}
 
-			if err := UnmountAllUnder(bundle); err != nil {
+			if err := mountutil.UnmountAllUnder(bundle); err != nil {
 				t.Fatalf("UnmountAllUnder: %v", err)
 			}
 			if _, err := os.Stat(filepath.Join(mnt, "layer0.txt")); err == nil {
@@ -457,7 +458,7 @@ func testSetupBundleRootfsPresentsLayerOwnership(t *testing.T) {
 	if err := SetupBundleRootfs(bundle); err != nil {
 		t.Fatalf("SetupBundleRootfs: %v", err)
 	}
-	t.Cleanup(func() { _ = UnmountAllUnder(bundle) })
+	t.Cleanup(func() { _ = mountutil.UnmountAllUnder(bundle) })
 
 	rootfs := filepath.Join(bundle, "rootfs")
 	assertOwner(t, filepath.Join(rootfs, "home/agent"), 1000, 1000, os.ModeDir|0o700)
@@ -501,7 +502,7 @@ func testSetupBundleRootfsRepairsWhiteoutParentUnderSetgidDir(t *testing.T) {
 	if err := SetupBundleRootfs(bundle); err != nil {
 		t.Fatalf("SetupBundleRootfs: %v", err)
 	}
-	t.Cleanup(func() { _ = UnmountAllUnder(bundle) })
+	t.Cleanup(func() { _ = mountutil.UnmountAllUnder(bundle) })
 
 	// FinalizeLayer created docs in the top layer under the setgid parent.
 	assertOwner(t, filepath.Join(top, layerFSDirName, "srv/shared/docs"), 0, 1000, 0)
@@ -512,167 +513,141 @@ func testSetupBundleRootfsRepairsWhiteoutParentUnderSetgidDir(t *testing.T) {
 	}
 }
 
-// fakeMounts fakes mounts on a real directory tree, keyed by absolute path.
-type fakeMounts struct {
-	// mounted counts the mounts stacked at each path.
-	mounted map[string]int
-	// statErr is returned by statx for each path until its last mount is
-	// detached.
-	statErr map[string]error
+// mountPaths returns the sorted paths of points.
+func mountPaths(points []mountutil.MountPoint) []string {
+	paths := make([]string, len(points))
+	for i, p := range points {
+		paths[i] = p.Path
+	}
+	slices.Sort(paths)
+	return paths
 }
 
-// sys returns a mountSys that runs the real statx and then applies f.
-func (f *fakeMounts) sys(t *testing.T) mountSys {
-	return mountSys{
-		statx: func(dirfd int, path string) (unix.Statx_t, error) {
-			if dirfd != unix.AT_FDCWD {
-				dir, err := os.Readlink(fmt.Sprintf("/proc/self/fd/%d", dirfd))
-				if err != nil {
-					t.Fatal(err)
-				}
-				path = filepath.Join(dir, path)
-			}
-			if err := f.statErr[path]; err != nil {
-				return unix.Statx_t{}, err
-			}
-			sx, err := statxAt(unix.AT_FDCWD, path)
-			if f.mounted[path] > 0 {
-				sx.Attributes |= unix.STATX_ATTR_MOUNT_ROOT
-			}
-			return sx, err
-		},
-		unmount: func(target string, flags int) error {
-			if flags != unix.MNT_DETACH|unix.UMOUNT_NOFOLLOW {
-				t.Errorf("unmount(%q) flags = %#x, want MNT_DETACH|UMOUNT_NOFOLLOW", target, flags)
-			}
-			if f.mounted[target] == 0 {
-				return unix.EINVAL
-			}
-			if f.mounted[target]--; f.mounted[target] == 0 {
-				delete(f.statErr, target)
-			}
-			return nil
-		},
+// mountinfoMountsUnder returns the mount points at or below dir from
+// /proc/self/mountinfo.
+func mountinfoMountsUnder(t *testing.T, dir string) []string {
+	t.Helper()
+	b, err := os.ReadFile("/proc/self/mountinfo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mounts []string
+	for _, line := range strings.Split(string(b), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		mp := fields[4]
+		if mp == dir || strings.HasPrefix(mp, dir+"/") {
+			mounts = append(mounts, mp)
+		}
+	}
+	return mounts
+}
+
+func TestUnmountBundlesUnder_DirArgument(t *testing.T) {
+	for _, dir := range []string{"", ".", "bundles"} {
+		if err := UnmountBundlesUnder(dir); err == nil {
+			t.Errorf("UnmountBundlesUnder(%q) = nil, want error for a relative dir", dir)
+		}
+	}
+	if err := UnmountBundlesUnder(filepath.Join(t.TempDir(), "missing")); err != nil {
+		t.Errorf("UnmountBundlesUnder(missing dir) = %v, want nil", err)
 	}
 }
 
-func TestUnmount_DirArgument(t *testing.T) {
-	for _, unmount := range []func(string) error{UnmountAllUnder, UnmountBundlesUnder} {
-		for _, dir := range []string{"", ".", "bundles"} {
-			if err := unmount(dir); err == nil {
-				t.Errorf("unmount(%q) = nil, want error for a relative dir", dir)
-			}
-		}
-		if err := unmount(filepath.Join(t.TempDir(), "missing")); err != nil {
-			t.Errorf("unmount(missing dir) = %v, want nil", err)
-		}
-	}
-}
-
-func TestUnmount_FakeMounts(t *testing.T) {
+func TestBundleMountPoints(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		find    func(string, mountSys) ([]mountPoint, error)
-		mounted map[string]int   // relative path -> stacked mounts
-		statErr map[string]error // relative path -> statx error
-		// left are the mounts that must remain; all others must be detached.
-		left    map[string]int
-		wantErr []error
-		wantMsg string
+		name        string
+		mounted     []string         // relative paths marked STATX_ATTR_MOUNT_ROOT
+		statErr     map[string]error // relative path -> statx error
+		wantMounted []string         // expected paths with nil StatErr
+		wantStatErr map[string]error // expected paths with matching StatErr
 	}{{
-		name:    "bad entry, walk",
-		find:    mountPointsUnder,
-		mounted: map[string]int{"a/rootfs": 1, "b/rootfs": 1},
-		statErr: map[string]error{"a/volumes/bad": unix.EACCES},
-		wantErr: []error{unix.EACCES},
+		name:        "bad entry",
+		mounted:     []string{"a/rootfs", "b/rootfs"},
+		statErr:     map[string]error{"a/volumes/bad": unix.EACCES},
+		wantMounted: []string{"a/rootfs", "b/rootfs"},
+		wantStatErr: map[string]error{"a/volumes/bad": unix.EACCES},
 	}, {
-		name:    "bad entry, bundles",
-		find:    bundleMountPoints,
-		mounted: map[string]int{"a/rootfs": 1, "b/rootfs": 1},
-		statErr: map[string]error{"a/volumes/bad": unix.EACCES},
-		wantErr: []error{unix.EACCES},
-	}, {
-		// The dead mount is detached. other/rootfs is not a mount, so its
-		// statx error is returned.
-		name:    "dead mount, walk",
-		find:    mountPointsUnder,
-		mounted: map[string]int{"main/volumes/fuse": 1},
-		statErr: map[string]error{"main/volumes/fuse": unix.ENOTCONN, "other/rootfs": unix.EIO},
-		wantErr: []error{unix.EIO},
-	}, {
-		name:    "dead mount, bundles",
-		find:    bundleMountPoints,
-		mounted: map[string]int{"main/volumes/fuse": 1},
-		statErr: map[string]error{"main/volumes/fuse": unix.ENOTCONN, "other/rootfs": unix.EIO},
-		wantErr: []error{unix.EIO},
-	}, {
-		name:    "gives up after max passes",
-		find:    bundleMountPoints,
-		mounted: map[string]int{"main/rootfs": maxUnmountPasses + 1},
-		left:    map[string]int{"main/rootfs": 1},
-		wantMsg: "mounts remain",
+		name:        "dead mount",
+		mounted:     []string{"main/volumes/fuse"},
+		statErr:     map[string]error{"main/volumes/fuse": unix.ENOTCONN, "other/rootfs": unix.EIO},
+		wantStatErr: map[string]error{"main/volumes/fuse": unix.ENOTCONN, "other/rootfs": unix.EIO},
 	}, {
 		// Only rootfs and volumes/* of each container are checked, also for
 		// containers named like bundle subdirs. link is a symlink to main.
-		name: "bundles checks only bundle mounts",
-		find: bundleMountPoints,
-		mounted: map[string]int{
-			"main/rootfs": 1, "main/volumes/agent": 1, "upper/rootfs": 1, "volumes/volumes/data": 1,
-			"main/upper": 1, "main/other": 1, "plain/rootfs/inner": 1, "link/rootfs": 1,
+		name: "checks only bundle mounts",
+		mounted: []string{
+			"main/rootfs", "main/volumes/agent", "upper/rootfs", "volumes/volumes/data",
+			"main/upper", "main/other", "plain/rootfs/inner", "link/rootfs",
 		},
-		left: map[string]int{"main/upper": 1, "main/other": 1, "plain/rootfs/inner": 1, "link/rootfs": 1},
+		wantMounted: []string{"main/rootfs", "main/volumes/agent", "upper/rootfs", "volumes/volumes/data"},
 	}} {
 		t.Run(tc.name, func(t *testing.T) {
-			root, err := filepath.EvalSymlinks(t.TempDir())
-			if err != nil {
-				t.Fatal(err)
-			}
+			root := t.TempDir()
 			if err := os.Mkdir(filepath.Join(root, "main"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Symlink("main", filepath.Join(root, "link")); err != nil {
 				t.Fatal(err)
 			}
-			f := &fakeMounts{mounted: map[string]int{}, statErr: map[string]error{}}
-			for rel, n := range tc.mounted {
-				f.mounted[filepath.Join(root, rel)] = n
-			}
-			for rel, e := range tc.statErr {
-				f.statErr[filepath.Join(root, rel)] = e
-			}
-			for _, m := range []map[string]int{tc.mounted, tc.left} {
-				for rel := range m {
-					if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
-						t.Fatal(err)
-					}
-				}
-			}
-			for rel := range tc.statErr {
-				if err := os.MkdirAll(filepath.Join(root, rel), 0o755); err != nil {
+			mounted := map[string]bool{}
+			for _, rel := range tc.mounted {
+				abs := filepath.Join(root, rel)
+				mounted[abs] = true
+				if err := os.MkdirAll(abs, 0o755); err != nil {
 					t.Fatal(err)
 				}
 			}
-
-			err = unmountAllUnder(root, f.sys(t), tc.find)
-			for _, want := range tc.wantErr {
-				if !errors.Is(err, want) {
-					t.Errorf("unmountAllUnder = %v, want %v", err, want)
-				}
-			}
-			if tc.wantMsg != "" && (err == nil || !strings.Contains(err.Error(), tc.wantMsg)) {
-				t.Errorf("unmountAllUnder = %v, want %q", err, tc.wantMsg)
-			}
-			if tc.wantErr == nil && tc.wantMsg == "" && err != nil {
-				t.Errorf("unmountAllUnder = %v, want nil", err)
-			}
+			statErr := map[string]error{}
 			for rel, e := range tc.statErr {
-				if tc.mounted[rel] > 0 && tc.left[rel] == 0 && errors.Is(err, e) {
-					t.Errorf("unmountAllUnder = %v, want no error for detached %s", err, rel)
+				abs := filepath.Join(root, rel)
+				statErr[abs] = e
+				if err := os.MkdirAll(abs, 0o755); err != nil {
+					t.Fatal(err)
 				}
 			}
-			for rel := range tc.mounted {
-				if got := f.mounted[filepath.Join(root, rel)]; got != tc.left[rel] {
-					t.Errorf("%s: %d mounts left, want %d", rel, got, tc.left[rel])
+			fakeStatx := func(dirfd int, path string) (unix.Statx_t, error) {
+				if err := statErr[path]; err != nil {
+					return unix.Statx_t{}, err
+				}
+				sx, err := mountutil.Statx(dirfd, path)
+				if mounted[path] {
+					sx.Attributes |= unix.STATX_ATTR_MOUNT_ROOT
+				}
+				return sx, err
+			}
+
+			points, err := bundleMountPoints(root, fakeStatx)
+			if err != nil {
+				t.Fatalf("bundleMountPoints: %v", err)
+			}
+			var gotMounted []string
+			gotStatErr := map[string]error{}
+			for _, p := range points {
+				rel, rerr := filepath.Rel(root, p.Path)
+				if rerr != nil {
+					t.Fatal(rerr)
+				}
+				if p.StatErr != nil {
+					gotStatErr[rel] = p.StatErr
+				} else {
+					gotMounted = append(gotMounted, rel)
+				}
+			}
+			slices.Sort(gotMounted)
+			wantMounted := slices.Clone(tc.wantMounted)
+			slices.Sort(wantMounted)
+			if !slices.Equal(gotMounted, wantMounted) {
+				t.Errorf("mounted = %q, want %q", gotMounted, wantMounted)
+			}
+			if len(gotStatErr) != len(tc.wantStatErr) {
+				t.Errorf("statErr = %v, want %v", gotStatErr, tc.wantStatErr)
+			}
+			for rel, want := range tc.wantStatErr {
+				if !errors.Is(gotStatErr[rel], want) {
+					t.Errorf("statErr[%q] = %v, want %v", rel, gotStatErr[rel], want)
 				}
 			}
 		})
@@ -715,7 +690,7 @@ func TestSetupBundleRootfs_MultiBundleUnmount(t *testing.T) {
 	}
 	slices.Sort(want)
 
-	points, err := bundleMountPoints(bundlesDir, hostMountSys())
+	points, err := bundleMountPoints(bundlesDir, mountutil.Statx)
 	if err != nil {
 		t.Fatalf("bundleMountPoints(bundlesDir): %v", err)
 	}
@@ -725,86 +700,29 @@ func TestSetupBundleRootfs_MultiBundleUnmount(t *testing.T) {
 	if err := UnmountBundlesUnder(bundlesDir); err != nil {
 		t.Fatalf("UnmountBundlesUnder(bundlesDir): %v", err)
 	}
-	if points, err := mountPointsUnder(bundlesDir, hostMountSys()); err != nil || len(points) != 0 {
-		t.Errorf("after UnmountBundlesUnder: mounts %q, err %v; want none", mountPaths(points), err)
+	if got := mountinfoMountsUnder(t, bundlesDir); len(got) != 0 {
+		t.Errorf("after UnmountBundlesUnder: mounts %q, want none", got)
 	}
 }
 
-func TestUnmount_RealMounts(t *testing.T) {
+func TestUnmountBundlesUnder_Stacked(t *testing.T) {
 	roottest.Require(t, "mount/unmount")
-	// mount attaches a tmpfs at dir/rel, or binds dir/src there if src is set.
-	mount := func(t *testing.T, dir, rel, src string) {
-		target := filepath.Join(dir, rel)
-		var err error
-		if src == "" {
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			err = unix.Mount("tmpfs", target, "tmpfs", 0, "")
-		} else {
-			for _, f := range []string{filepath.Join(dir, src), target} {
-				if err := os.WriteFile(f, nil, 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			err = unix.Mount(filepath.Join(dir, src), target, "", unix.MS_BIND, "")
-		}
-		if err != nil {
+
+	dir := t.TempDir()
+	target := filepath.Join(dir, "main", "rootfs")
+	if err := os.MkdirAll(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if err := unix.Mount("tmpfs", target, "tmpfs", 0, ""); err != nil {
 			t.Fatalf("mount at %q: %v", target, err)
 		}
 		t.Cleanup(func() { _ = unix.Unmount(target, unix.MNT_DETACH) })
 	}
-	for _, tc := range []struct {
-		name  string
-		setup func(t *testing.T, dir string)
-		// found are the mounts the first walk lists, relative to dir.
-		found []string
-		// unmount runs after the walk, if set. No mount may remain after it.
-		unmount func(string) error
-	}{{
-		name: "stacked",
-		setup: func(t *testing.T, dir string) {
-			for range 3 {
-				mount(t, dir, "main/rootfs", "")
-			}
-		},
-		found:   []string{"main/rootfs"},
-		unmount: UnmountBundlesUnder,
-	}, {
-		// The mount over a hides the mount at a/b from the first walk.
-		name: "shadowed",
-		setup: func(t *testing.T, dir string) {
-			mount(t, dir, "a/b", "")
-			mount(t, dir, "a", "")
-		},
-		found:   []string{"a"},
-		unmount: UnmountAllUnder,
-	}, {
-		// runsc leaves a bind-mounted file in its state dir.
-		name:  "file bind mount",
-		setup: func(t *testing.T, dir string) { mount(t, dir, "null-netns", "netns") },
-		found: []string{"null-netns"},
-	}} {
-		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
-			tc.setup(t, dir)
-			points, err := mountPointsUnder(dir, hostMountSys())
-			var want []string
-			for _, rel := range tc.found {
-				want = append(want, filepath.Join(dir, rel))
-			}
-			if got := mountPaths(points); err != nil || !slices.Equal(got, want) {
-				t.Fatalf("mountPointsUnder = %q, %v; want %q", got, err, want)
-			}
-			if tc.unmount == nil {
-				return
-			}
-			if err := tc.unmount(dir); err != nil {
-				t.Fatalf("unmount: %v", err)
-			}
-			if points, err := mountPointsUnder(dir, hostMountSys()); err != nil || len(points) != 0 {
-				t.Errorf("after unmount: mounts %q, err %v; want none", mountPaths(points), err)
-			}
-		})
+	if err := UnmountBundlesUnder(dir); err != nil {
+		t.Fatalf("UnmountBundlesUnder: %v", err)
+	}
+	if got := mountinfoMountsUnder(t, dir); len(got) != 0 {
+		t.Errorf("after UnmountBundlesUnder: mounts %q, want none", got)
 	}
 }
