@@ -63,7 +63,7 @@ spec:
         fsGroup: 10001
       containers:
       - name: rustfs
-        image: rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
+        image: rustfs/rustfs:1.0.7@sha256:69bd3c4d8d79b74723bfd68c9fbd9085155d4d4b44a5a136d87502f3075cc68c
         imagePullPolicy: IfNotPresent
         ports:
         - containerPort: 9000
@@ -104,7 +104,7 @@ spec:
       restartPolicy: OnFailure
       containers:
       - name: create-bucket
-        image: amazon/aws-cli:2.38.5@sha256:c8156a0e74e13929a42d7e60f0d4e14e7d28d980cd21822505d4bff80e5460c1
+        image: amazon/aws-cli:2.44.2@sha256:8e55a5c3781f1955396e0192a05385a2f654796a17f77dee5180ea34a7dac315
         # Same values as ate-storage-config.yaml. A Job's pod template is
         # immutable, so reading them from there would fail the next
         # `deploy ate-system` on a cluster that already ran this Job.
