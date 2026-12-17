@@ -30,19 +30,23 @@ not reach the gateway by name.
   * A `198.18.x.y` or `2001:2::...` address means the actor dialed a fake
     address the table has no name for.
   * Any other address means the actor dialed a real address.
-* **What the worker did.** The actor's worker pod logs these. The first two
-  carry the actor's `ate.actor.uid` (see
-  [Actor-Attributed Component Logs](observability.md#actor-attributed-component-logs)).
-  The last carries only the `destination` and the error.
+* **What the worker did.** The actor's worker pod logs these. All but the
+  "failed to open" warning carry the actor's `ate.actor.uid` (see
+  [Actor-Attributed Component Logs](observability.md#actor-attributed-component-logs)),
+  which carries only the `destination` and the error.
 
   | Level | Message | Meaning |
   |---|---|---|
   | WARN | `The actor has used up its fake DNS addresses; ...` | New names now get their real addresses. |
     | ERROR | `Could not save the actor's fake addresses` | The snapshot has no table. The next activation starts a new one. |
   | WARN | `atunnel failed to open egress tunnel` | The CONNECT failed. `destination` shows what was sent. |
+  | INFO | `atunnel has no name for a fake address the actor connected to; ...` | The actor kept an address whose name the table no longer has. `destination` shows the address. |
 
 * **Which names the policy refused.** `ate.dns.queries` counts lookups by
   `ate.dns.decision`, `allowed` or `denied`.
+* **Which connections lost their name.** `ate.dns.correlation.connections`
+  counts connections to fake addresses by `ate.dns.correlation`, `named` or
+  `unnamed`.
 
 ## Symptoms
 
@@ -60,7 +64,7 @@ not reach the gateway by name.
 | The gateway logs `CONNECT <real IP>:port` | No `tcp` rule matches the name, or a `tcp` rule was added after the client cached the real address. | Expected for HTTP/HTTPS-only names. After adding a `tcp` rule, the client has to look the name up again. |
 | | The actor got the IP without a lookup through the relay: a hardcoded IP, `/etc/hosts`, DoH/DoT, or an `HTTPS` record. | The app's configuration and how it resolves names. |
 | | The server handed out IPs, like Redis Cluster `MOVED` replies, MongoDB replica-set members configured by IP, Kafka advertised listeners, or FTP passive mode. | The first connection went by name and the follow-up ones by IP. |
-| The gateway logs `CONNECT 198.18.x.y:port` or `CONNECT [2001:2::...]:port` | The actor kept an address whose name the table no longer has. | See [Kept addresses](#kept-addresses). |
+| The gateway logs `CONNECT 198.18.x.y:port` or `CONNECT [2001:2::...]:port` | The actor kept an address whose name the table no longer has. | `ate.dns.correlation.connections` with `unnamed`, and the worker's "no name for a fake address" log. See [Kept addresses](#kept-addresses). |
 | | The gate is off on this worker. | As above. |
 | Connections to fake addresses fail right after the gate is turned on | `atenet` is older than this release and refuses a name in the CONNECT. | The "failed to open egress tunnel" warning shows a 403. Upgrade `atenet` first. |
 | A `tcp` rule name resolves to its real address and the gateway refuses the connection | The gate is off on this worker while the actor's policy has a `tcp` rule. | The worker pod's `--preview` flag does not list `DnsCorrelationInWorker`; the DNS relay still allows the name, so lookups return the real address and the gateway refuses `CONNECT <real IP>:port`. |

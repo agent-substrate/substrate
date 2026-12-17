@@ -122,7 +122,8 @@ type Tunnel struct {
 
 // Start builds the DNS relay and starts serving actor ingress, which proxies
 // to upstream inside each sandbox. Egress binds only in sandbox namespaces, so
-// nothing listens for it here. The DNS relay reports its metrics on meter.
+// nothing listens for it here. The DNS relay and egress report their metrics
+// on meter.
 func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter, gates *preview.Gates) (*Tunnel, error) {
 	if err := egresspolicy.ValidateDNSEgressPolicy(cfg.DNSEgressPolicy); err != nil {
 		return nil, err
@@ -159,7 +160,7 @@ func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter,
 	}
 
 	// Egress
-	egressProxy, err := egress.New(linuxsys.TCPOriginalDestination, egress.WithConfigureAcceptedSock(func(conn net.Conn) error {
+	egressProxy, err := egress.New(linuxsys.TCPOriginalDestination, egress.WithMeter(meter), egress.WithConfigureAcceptedSock(func(conn net.Conn) error {
 		return linuxsys.SetTCPNotSentLowat(conn, tcpNotSentLowat)
 	}))
 	if err != nil {
