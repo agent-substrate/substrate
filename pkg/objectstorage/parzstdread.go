@@ -64,7 +64,8 @@ const (
 )
 
 // parZstdReader is an io.ReadCloser of the decompressed contents of a stream of
-// concatenated zstd frames. Close must be called to return its decode tokens.
+// concatenated zstd frames. Close must be called to return its decode tokens
+// and stop the splitter, even after Read returns io.EOF.
 type parZstdReader struct {
 	ordered chan chan parZstdResult
 	// own is the reader's own decode token.
