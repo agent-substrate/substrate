@@ -4,7 +4,7 @@ linkTitle: "DNS Correlation Debugging"
 weight: 7
 status: preview
 status_note: >
-  DNS correlation is disabled by default behind the `EgressTcpRules`
+  DNS correlation is disabled by default behind the `EgressTCPHostnameRules`
   preview gate, and its behavior may change.
 description: >
   Symptoms of DNS correlation, what causes them, and how to tell them apart.
@@ -45,15 +45,15 @@ not reach the gateway by name.
 * **Which names the policy refused.** `ate.dns.queries` counts lookups by
   `ate.dns.decision`, `allowed` or `denied`.
 * **Which connections lost their name.** `ate.dns.correlation.connections`
-  counts connections to fake addresses by `ate.dns.correlation`, `named` or
-  `unnamed`.
+  counts connections to fake addresses by `ate.dns.correlation`, `hit` or
+  `miss`.
 
 ## Symptoms
 
 | Symptom | Likely cause | How to tell |
 |---|---|---|
 | A name resolves to its real address | No `tcp` rule in the actor's egress policy matches the name. | Check the actor's policy (`kubectl ate get egress-policy <actor> -a <atespace> -o yaml`); only names matched by a `tcp` rule get fake addresses. |
-| | The gate is off on this worker. | The worker pod's `--preview` flag does not list `EgressTcpRules`. |
+| | The gate is off on this worker. | The worker pod's `--preview` flag does not list `EgressTCPHostnameRules`. |
 | | The actor used up its addresses. | The "used up" warning. |
 | | The name resolves to a loopback, link-local, or unspecified address. | This is by design: those connections never leave the sandbox. |
 | | The address came from an `HTTPS` record hint, DoH/DoT, or `/etc/hosts`. | The relay rewrites only `A` and `AAAA` answers it sees. |
@@ -64,10 +64,10 @@ not reach the gateway by name.
 | The gateway logs `CONNECT <real IP>:port` | No `tcp` rule matches the name, or a `tcp` rule was added after the client cached the real address. | Expected for HTTP/HTTPS-only names. After adding a `tcp` rule, the client has to look the name up again. |
 | | The actor got the IP without a lookup through the relay: a hardcoded IP, `/etc/hosts`, DoH/DoT, or an `HTTPS` record. | The app's configuration and how it resolves names. |
 | | The server handed out IPs, like Redis Cluster `MOVED` replies, MongoDB replica-set members configured by IP, Kafka advertised listeners, or FTP passive mode. | The first connection went by name and the follow-up ones by IP. |
-| The gateway logs `CONNECT 198.18.x.y:port` or `CONNECT [2001:2:...]:port` | The actor kept an address whose name the table no longer has. | `ate.dns.correlation.connections` with `unnamed`, and the worker's "no name for a fake address" log. See [Kept addresses](#kept-addresses). |
+| The gateway logs `CONNECT 198.18.x.y:port` or `CONNECT [2001:2:...]:port` | The actor kept an address whose name the table no longer has. | `ate.dns.correlation.connections` with `miss`, and the worker's "no name for a fake address" log. See [Kept addresses](#kept-addresses). |
 | | The gate is off on this worker. | As above. |
 | Connections to fake addresses fail right after the gate is turned on | `atenet` is older than this release and refuses a name in the CONNECT. | The "failed to open egress tunnel" warning shows a 403. Upgrade `atenet` first. |
-| A `tcp` rule name resolves to its real address and the gateway refuses the connection | The gate is off on this worker while the actor's policy has a `tcp` rule. | The worker pod's `--preview` flag does not list `EgressTcpRules`; the DNS relay still allows the name, so lookups return the real address and the gateway refuses `CONNECT <real IP>:port`. |
+| A `tcp` rule name resolves to its real address and the gateway refuses the connection | The gate is off on this worker while the actor's policy has a `tcp` rule. | The worker pod's `--preview` flag does not list `EgressTCPHostnameRules`; the DNS relay still allows the name, so lookups return the real address and the gateway refuses `CONNECT <real IP>:port`. |
 | The gateway logs `CONNECT name:port` but the `tcp` connection fails | The egress gateway uses the `agentgateway` dataplane, which does not apply `tcp` rules yet. | Check `--atenet-dataplane`; `tcp` rule relay is Envoy-only today. |
 | | The dialed port is not covered by the `tcp` rule, or another rule ranked higher. | The Envoy `[egress]` line shows `cluster=mitm_internal` instead of `cluster=egress_forward_proxy_tcp`. |
 | | The name resolved at the gateway to a blocked loopback, link-local, unspecified, or metadata address. | The Envoy `[egress]` line shows `code=403` and `cluster=egress_forward_proxy_tcp`. |

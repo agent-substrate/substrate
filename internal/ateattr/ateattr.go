@@ -287,14 +287,15 @@ const (
 	DNSDecisionDenied  = "denied"
 )
 
-// Values for DNSCorrelationKey: whether atunnel still had a name for the fake
+// Values for DNSCorrelationKey: whether atunnel found a name for the fake
 // address an actor connected to.
 const (
-	// DNSCorrelationNamed connections are tunneled as CONNECT name:port.
-	DNSCorrelationNamed = "named"
-	// DNSCorrelationUnnamed connections are tunneled as CONNECT IP:port, so no
-	// tcp rule can match them.
-	DNSCorrelationUnnamed = "unnamed"
+	// DNSCorrelationHit connections matched a name in the fake address map and
+	// are tunneled as CONNECT name:port.
+	DNSCorrelationHit = "hit"
+	// DNSCorrelationMiss connections had no name in the fake address map and
+	// are tunneled as CONNECT IP:port, so no tcp rule can match them.
+	DNSCorrelationMiss = "miss"
 )
 
 // Values for FileCacheNameKey.

@@ -24,7 +24,7 @@ import (
 	"testing"
 )
 
-// A worker without the EgressTcpRules gate gives an actor no map, and carries
+// A worker without the EgressTCPHostnameRules gate gives an actor no map, and carries
 // the one an actor comes with: the actor has it again on a worker with the gate on.
 func TestWorkerWithoutDNSCorrelationCarriesTheMap(t *testing.T) {
 	ctx := context.Background()

@@ -44,14 +44,10 @@ func newMetrics(meter metric.Meter) (*metrics, error) {
 	return &metrics{correlations: correlations}, nil
 }
 
-// recordCorrelation counts one connection to a fake address, named or not.
-func (m *metrics) recordCorrelation(named bool) {
+// recordCorrelation counts one connection to a fake address by lookup outcome.
+func (m *metrics) recordCorrelation(outcome string) {
 	if m == nil {
 		return
 	}
-	value := ateattr.DNSCorrelationUnnamed
-	if named {
-		value = ateattr.DNSCorrelationNamed
-	}
-	m.correlations.Add(context.Background(), 1, metric.WithAttributes(ateattr.DNSCorrelationKey.String(value)))
+	m.correlations.Add(context.Background(), 1, metric.WithAttributes(ateattr.DNSCorrelationKey.String(outcome)))
 }

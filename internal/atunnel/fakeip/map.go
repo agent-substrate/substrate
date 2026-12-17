@@ -73,42 +73,56 @@ func (m *Map) Contains(addr netip.Addr) bool {
 	return m.pool4.contains(addr) || m.pool6.contains(addr)
 }
 
+type addressFamily uint8
+
+const (
+	familyIPv4 addressFamily = iota
+	familyIPv6
+)
+
+func (f addressFamily) String() string {
+	if f == familyIPv6 {
+		return "IPv6"
+	}
+	return "IPv4"
+}
+
 // Address returns the fake IPv4 address of name, allocating one if it has none.
 // It reports false once the IPv4 pool is exhausted.
 func (m *Map) Address(name string) (netip.Addr, bool) {
-	return m.addressFor(name, false)
+	return m.addressFor(name, familyIPv4)
 }
 
 // Address6 returns the fake IPv6 address of name, allocating one if it has
 // none. It reports false once the IPv6 pool is exhausted.
 func (m *Map) Address6(name string) (netip.Addr, bool) {
-	return m.addressFor(name, true)
+	return m.addressFor(name, familyIPv6)
 }
 
-func (m *Map) addressFor(name string, ipv6 bool) (netip.Addr, bool) {
+func (m *Map) addressFor(name string, family addressFamily) (netip.Addr, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	p := &m.pool4
-	if ipv6 {
+	if family == familyIPv6 {
 		p = &m.pool6
 	}
 
 	if element, ok := m.byName[name]; ok {
 		e := element.Value.(*entry)
 		existing := e.addr4
-		if ipv6 {
+		if family == familyIPv6 {
 			existing = e.addr6
 		}
 		if existing.IsValid() {
 			m.recent.MoveToFront(element)
 			return existing, true
 		}
-		addr, ok := m.allocate(p, ipv6)
+		addr, ok := m.allocate(p, family)
 		if !ok {
 			return netip.Addr{}, false
 		}
-		if ipv6 {
+		if family == familyIPv6 {
 			e.addr6 = addr
 		} else {
 			e.addr4 = addr
@@ -118,7 +132,7 @@ func (m *Map) addressFor(name string, ipv6 bool) (netip.Addr, bool) {
 		return addr, true
 	}
 
-	addr, ok := m.allocate(p, ipv6)
+	addr, ok := m.allocate(p, family)
 	if !ok {
 		return netip.Addr{}, false
 	}
@@ -133,7 +147,7 @@ func (m *Map) addressFor(name string, ipv6 bool) (netip.Addr, bool) {
 		}
 	}
 	e := &entry{name: name}
-	if ipv6 {
+	if family == familyIPv6 {
 		e.addr6 = addr
 	} else {
 		e.addr4 = addr
@@ -142,7 +156,7 @@ func (m *Map) addressFor(name string, ipv6 bool) (netip.Addr, bool) {
 	return addr, true
 }
 
-func (m *Map) allocate(p *pool, ipv6 bool) (netip.Addr, bool) {
+func (m *Map) allocate(p *pool, family addressFamily) (netip.Addr, bool) {
 	addr, ok := p.allocate()
 	if ok {
 		return addr, true
@@ -150,13 +164,9 @@ func (m *Map) allocate(p *pool, ipv6 bool) (netip.Addr, bool) {
 	// Once per pool, since every new name the actor looks up lands here from now on.
 	if !p.ranOut {
 		p.ranOut = true
-		family := "IPv4"
-		if ipv6 {
-			family = "IPv6"
-		}
 		if m.log != nil {
 			m.log.Warn("The actor has used up its fake DNS addresses; names it has not looked up before now resolve to their real addresses",
-				slog.String("family", family))
+				slog.String("family", family.String()))
 		}
 	}
 	return netip.Addr{}, false

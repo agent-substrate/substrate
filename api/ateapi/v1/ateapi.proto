@@ -769,8 +769,7 @@ message EgressPolicyTemplate {
 // EgressRule allows traffic for a given protocol and destination (host name
 // or IP, and port). The protocol fixes what the gateway matches on and when:
 // a request, a TLS connection at its ClientHello, or a TCP connection when it
-// opens. Traffic that matches no rule is refused. Actor UDP is blocked,
-// except DNS to the sandbox's resolver.
+// opens. Traffic that matches no rule is refused. UDP is currently blocked.
 //
 // Users should expect additional protocols to be supported in the future.
 message EgressRule {
@@ -799,8 +798,8 @@ message EgressRule {
   //
   // +k8s:optional
   // +k8s:unionMember
-  // +k8s:ifDisabled(EgressTcpRules)=+k8s:forbidden
-  TcpRule tcp = 4 [ (field).preview_gate.name = "EgressTcpRules" ];
+  // +k8s:ifDisabled(EgressTCPHostnameRules)=+k8s:forbidden
+  TcpRule tcp = 4 [ (field).preview_gate.name = "EgressTCPHostnameRules" ];
 }
 
 // HttpRule allows cleartext HTTP and is evaluated per request on the request

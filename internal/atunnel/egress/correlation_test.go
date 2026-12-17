@@ -141,10 +141,10 @@ func TestEgressTunnelsFakeAddressToItsName(t *testing.T) {
 		// wantCorrelation is the ate.dns.correlation value counted, "" for none.
 		wantCorrelation string
 	}{
-		{name: "fake IPv4 address", names: names, dialed: fake, wantTunnels: []string{"db.example.com:5432"}, wantCorrelation: ateattr.DNSCorrelationNamed},
-		{name: "fake IPv6 address", names: names, dialed: fake6, wantTunnels: []string{"db.example.com:5432"}, wantCorrelation: ateattr.DNSCorrelationNamed},
-		{name: "fake IPv4 address that belongs to no name", names: names, dialed: unused, wantTunnels: []string{unused}, wantCorrelation: ateattr.DNSCorrelationUnnamed},
-		{name: "fake IPv6 address that belongs to no name", names: names, dialed: unused6, wantTunnels: []string{unused6}, wantCorrelation: ateattr.DNSCorrelationUnnamed},
+		{name: "fake IPv4 address", names: names, dialed: fake, wantTunnels: []string{"db.example.com:5432"}, wantCorrelation: ateattr.DNSCorrelationHit},
+		{name: "fake IPv6 address", names: names, dialed: fake6, wantTunnels: []string{"db.example.com:5432"}, wantCorrelation: ateattr.DNSCorrelationHit},
+		{name: "fake IPv4 address that belongs to no name", names: names, dialed: unused, wantTunnels: []string{unused}, wantCorrelation: ateattr.DNSCorrelationMiss},
+		{name: "fake IPv6 address that belongs to no name", names: names, dialed: unused6, wantTunnels: []string{unused6}, wantCorrelation: ateattr.DNSCorrelationMiss},
 		{name: "real address", names: names, dialed: "93.184.216.34:443", wantTunnels: []string{"93.184.216.34:443"}},
 		{name: "address in the fake range without a table", dialed: fake, wantTunnels: []string{fake}},
 		{name: "IPv6 address in the fake range without a table", dialed: fake6, wantTunnels: []string{fake6}},

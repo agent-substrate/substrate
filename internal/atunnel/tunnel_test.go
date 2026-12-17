@@ -310,18 +310,18 @@ func TestStartDNSCorrelationGate(t *testing.T) {
 		t.Fatal(err)
 	}
 	if sb := off.BindSandbox(testActor); sb.served != nil {
-		t.Errorf("BindSandbox served a map with %s disabled", preview.GateEgressTCPRules)
+		t.Errorf("BindSandbox served a map with %s disabled", preview.GateEgressTCPHostnameRules)
 		sb.Close()
 	}
 
-	on, err := Start(ctx, testConfig(t), "http://169.254.17.2:80", noop.Meter{}, preview.NewForTest(t, string(preview.GateEgressTCPRules)))
+	on, err := Start(ctx, testConfig(t), "http://169.254.17.2:80", noop.Meter{}, preview.NewForTest(t, string(preview.GateEgressTCPHostnameRules)))
 	if err != nil {
 		t.Fatal(err)
 	}
 	sb := on.BindSandbox(testActor)
 	defer sb.Close()
 	if sb.served == nil {
-		t.Errorf("BindSandbox returned nil map with %s enabled", preview.GateEgressTCPRules)
+		t.Errorf("BindSandbox returned nil map with %s enabled", preview.GateEgressTCPHostnameRules)
 	}
 }
 

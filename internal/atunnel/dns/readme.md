@@ -80,7 +80,7 @@ UDP and TCP call up to the DNS protocol layer (`golang.org/x/net/dns/dnsmessage`
 
 #### Fake addresses
 
-`correlation.go`: with the `EgressTcpRules` preview, the relay gives each name matched by a `tcp` rule its own fake address, so that atunnel can tunnel a connection to that address by name (see `internal/atunnel/fakeip` and `internal/atunnel/egress/correlation.go`). Every other allowed name keeps its real upstream answer.
+`correlation.go`: with the `EgressTCPHostnameRules` preview, the relay gives each name matched by a `tcp` rule its own fake address, so that atunnel can tunnel a connection to that address by name (see `internal/atunnel/fakeip` and `internal/atunnel/egress/correlation.go`). Every other allowed name keeps its real upstream answer.
 
 - The query is still checked against the egress policy and forwarded upstream. Only a `NOERROR` response to an `A` or `AAAA` query for a `tcp`-matched name that holds a matching address record is replaced: the Actor gets one `A` or `AAAA` record with the name's fake address and a short TTL, so it connects to an address atunnel can map back to the name. Every other response reaches the Actor as it is, so a denied name is still `NXDOMAIN`, a name that does not exist still fails, and the `resolv.conf` search list keeps working.
 - A response with a loopback, link-local or unspecified address is not replaced either: the Actor's connections to those never leave the sandbox, so a tunnel would not reach what the name points at.

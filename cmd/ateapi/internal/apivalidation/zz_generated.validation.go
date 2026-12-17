@@ -5106,14 +5106,14 @@ func Validate_EgressRule(
 			}
 			// call field-attached validations
 			earlyReturn := false
-			if e := validate.IfOption(ctx, op, fldPath, obj, oldObj, "EgressTcpRules", false,
+			if e := validate.IfOption(ctx, op, fldPath, obj, oldObj, "EgressTCPHostnameRules", false,
 				func(ctx context.Context, op operation.Operation, fldPath *field.Path, obj, oldObj *v1.TcpRule) field.ErrorList {
 					return validate.ForbiddenPointer(ctx, op, fldPath, obj, oldObj)
 				}).MarkShortCircuit(); len(e) != 0 {
 				errs = append(errs, e...)
 				earlyReturn = true
 			}
-			if e := validate.IfOption(ctx, op, fldPath, obj, oldObj, "EgressTcpRules", false, validate.OptionalPointer).MarkShortCircuit(); len(e) != 0 {
+			if e := validate.IfOption(ctx, op, fldPath, obj, oldObj, "EgressTCPHostnameRules", false, validate.OptionalPointer).MarkShortCircuit(); len(e) != 0 {
 				earlyReturn = true
 			}
 			if e := validate.OptionalPointer(ctx, op, fldPath, obj, oldObj).MarkShortCircuit(); len(e) != 0 {

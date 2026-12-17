@@ -4,7 +4,7 @@ linkTitle: "DNS Correlation"
 weight: 6
 status: preview
 status_note: >
-  DNS correlation is disabled by default behind the `EgressTcpRules` preview
+  DNS correlation is disabled by default behind the `EgressTCPHostnameRules` preview
   gate, and its behavior may change.
 description: >
   Tunnel an actor's connections to the egress gateway by name.
@@ -39,7 +39,7 @@ rules yet.
 
 ## Enabling
 
-Run Substrate with `--preview=EgressTcpRules` (ate-setup's `preview`
+Run Substrate with `--preview=EgressTCPHostnameRules` (ate-setup's `preview`
 setting). Creating or updating an `EgressPolicy` with a `tcp` rule also
 requires client opt-in (`kubectl ate --preview` or the
 `Ate-Preview-Allowed: true` gRPC metadata header). Together they enable `tcp`

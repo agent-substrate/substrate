@@ -392,9 +392,10 @@ func (e *Proxy) openTunnel(active *activation, names *fakeip.Map, address string
 		var fake bool
 		destination, fake = namedDestination(names, address)
 		if fake {
-			named := destination != address
-			e.metrics.recordCorrelation(named)
-			if !named {
+			if destination != address {
+				e.metrics.recordCorrelation(ateattr.DNSCorrelationHit)
+			} else {
+				e.metrics.recordCorrelation(ateattr.DNSCorrelationMiss)
 				// Without the name no tcp rule can match, and a server-first
 				// protocol only times out at the gateway.
 				slog.InfoContext(active.ctx, "atunnel has no name for a fake address the actor connected to; tunneling it by address",
