@@ -55,7 +55,24 @@ RUN arch="$(cat /target-arch)" \
 # Pin the multi-platform image index, not one platform's manifest, so that the
 # --platform the installer passes (the host architecture on kind, linux/amd64
 # otherwise) selects a matching Envoy binary.
-FROM envoyproxy/envoy:v1.40.0@sha256:459f2a6404c340fe6afccd69d85527012d47f3c036765493e6f8f3113fa384de
+FROM envoyproxy/envoy:v1.40.2@sha256:8de97e654644827d62afdbf7e1d3dc9fee01a8690d410dd1c63a30dc6b6cecbb
+
+# The Envoy image is Ubuntu 22.04, and its releases do not pick up Ubuntu's
+# security updates between Envoy versions. Upgrade only the packages that
+# carry a fixed advisory, so a rebuild does not pull in unrelated changes.
+# The image cannot move to Envoy's distroless variant: the egress Envoy starts
+# through the image's shell entrypoint, and both Envoys drain from a shell
+# preStop hook.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade \
+        apt dpkg libapt-pkg6.0 \
+        gcc-12-base libgcc-s1 libstdc++6 \
+        libc-bin libc6 \
+        libgssapi-krb5-2 libk5crypto3 libkrb5-3 libkrb5support0 \
+        libpcre2-8-0 \
+        libssl3 openssl \
+        perl-base tar \
+    && rm -rf /var/lib/apt/lists/*
 
 # Copy the built dynamic module shared libraries from the builder stage
 COPY --from=builder /usr/src/dynamic-modules/target/release/libenvoy_substrate_egress_policy.so /usr/local/lib/libenvoy_substrate_egress_policy.so
