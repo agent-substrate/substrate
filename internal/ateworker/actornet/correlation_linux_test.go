@@ -129,14 +129,32 @@ type correlatedActor struct {
 	tunnels chan string
 }
 
+// testSandboxTunnel wires an egress proxy, DNS relay, and fake address map
+// together for ServeSandbox in tests.
+type testSandboxTunnel struct {
+	proxy *egress.Proxy
+	relay *dns.Relay
+	table *fakeip.Map
+}
+
+func (s testSandboxTunnel) Bind(actorUID string) (func(context.Context, net.Listener) error, error) {
+	return s.proxy.Bind(actorUID, s.table)
+}
+
+func (s testSandboxTunnel) ServeDNS(ctx context.Context, ns netns.Handle, policy dns.PolicySource) (*dns.Server, error) {
+	return s.relay.Serve(ctx, ns, policy, s.table)
+}
+
+func (s testSandboxTunnel) Close() {}
+
 // hostCorrelatedActor serves an actor's network with table as its fake
 // addresses, the way a worker hosts an actor.
 func hostCorrelatedActor(t *testing.T, uid string, families IPFamilies, proxy *egress.Proxy, relay *dns.Relay, table *fakeip.Map) *correlatedActor {
 	t.Helper()
 	ctx := context.Background()
 	session, err := ServeSandbox(ctx, SandboxNetworkConfig{
-		ActorUID: uid, Families: families, Veth: true, EgressPort: testEgressPort, DNSPolicy: correlationPolicy{}, FakeIPs: table,
-	}, proxy, relay)
+		ActorUID: uid, Families: families, Veth: true, EgressPort: testEgressPort, DNSPolicy: correlationPolicy{},
+	}, testSandboxTunnel{proxy: proxy, relay: relay, table: table})
 	if err != nil {
 		t.Fatalf("ServeSandbox: %v", err)
 	}

@@ -723,7 +723,7 @@ func (s *AteWorkerService) RunWorkload(ctx context.Context, req *ateworkerpb.Run
 		return nil, err
 	}
 	// Publish attribution before boot so stats can include startup usage.
-	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes, s.tunnel.NewFakeIPs(attribution))
+	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -1018,7 +1018,17 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 		memoryLimit = hosted.memory.Pause()
 	}
 	cacheHigh, borrowed := s.checkpointCacheLimit(hosted, req.GetActorUid())
-	err = checkpointIsolated(ctx, s.cgroupRoot, req.GetActorUid(), cacheHigh, req.GetActorDirs(), checkpointFn, terminate)
+	var tunnelFiles []string
+	checkpointWithTunnel := func(ctx context.Context) error {
+		if err := checkpointFn(ctx); err != nil {
+			return err
+		}
+		// Saved after the sandbox has exited and before terminate tears down
+		// the actor's network state.
+		tunnelFiles = s.tunnel.Checkpoint(ctx, attribution, checkpointPath)
+		return nil
+	}
+	err = checkpointIsolated(ctx, s.cgroupRoot, req.GetActorUid(), cacheHigh, req.GetActorDirs(), checkpointWithTunnel, terminate)
 	if s.checkpointWrites != nil {
 		<-s.checkpointWrites
 	}
@@ -1028,13 +1038,6 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 		}
 		s.borrow.Return(borrowed)
 		return nil, err
-	}
-
-	// Saved now that the sandbox is gone, so the table holds every address the
-	// actor was given.
-	var fakeIPsFile string
-	if hosted != nil {
-		fakeIPsFile = atunnel.SaveFakeIPs(ctx, attribution, hosted.fakeIPs, checkpointPath)
 	}
 
 	// Report exactly the files runsc wrote so atelet ships precisely this set
@@ -1055,9 +1058,7 @@ func (s *AteWorkerService) CheckpointWorkload(ctx context.Context, req *ateworke
 		slog.WarnContext(ctx, "Failed to start checkpoint writeback", slog.String("actorUID", req.GetActorUid()), slog.Any("err", err))
 	}
 	durableFiles := durableSnapshotFiles(snapshotFiles)
-	if fakeIPsFile != "" {
-		durableFiles = append(durableFiles, fakeIPsFile)
-	}
+	durableFiles = append(durableFiles, tunnelFiles...)
 
 	s.actorLogger.EmitLifecycleLog(ctx, "Actor checkpointed", attribution)
 
@@ -1198,10 +1199,9 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	//   * The OCI bundles of the application containers are set up.
 	//   * Checkpoint downloaded and placed on disk
 
-	// Loaded before the network serves, so an address the actor kept leads
-	// to the same name from its first connection.
-	fakeIPs, err := s.tunnel.LoadFakeIPs(attribution, req.GetActorDirs().GetRestoreDir())
-	if err != nil {
+	// Restored before the network serves, so kept state is in place from the
+	// actor's first connection.
+	if err := s.tunnel.Restore(attribution, req.GetActorDirs().GetRestoreDir()); err != nil {
 		return nil, err
 	}
 	egress, err := s.tunnel.PrepareEgress(ctx, attribution, req.GetEgressGateway())
@@ -1209,7 +1209,7 @@ func (s *AteWorkerService) RestoreWorkload(ctx context.Context, req *ateworkerpb
 	if err != nil {
 		return nil, err
 	}
-	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes, fakeIPs)
+	hosted, err := s.hostActor(ctx, attribution, req.GetActivationUid(), req.GetActorDirs(), sizing.FromLimits(req.GetResources().GetLimits()).MemoryBytes)
 	timing.netSetup = lap(&tLast)
 	if err != nil {
 		return nil, err
