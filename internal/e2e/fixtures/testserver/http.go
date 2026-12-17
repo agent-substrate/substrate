@@ -97,6 +97,7 @@ func newHTTPHandler(body string) http.Handler {
 		}
 	})
 	mux.HandleFunc("POST /fetch", func(w http.ResponseWriter, r *http.Request) {
+		log.Printf("testserver http: received POST /fetch")
 		if _, err := io.Copy(io.Discard, r.Body); err != nil {
 			http.Error(w, fmt.Sprintf("reading request body: %v", err), http.StatusBadRequest)
 			return
