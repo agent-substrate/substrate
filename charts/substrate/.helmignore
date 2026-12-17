@@ -23,3 +23,5 @@
 *~
 # helm-unittest suites and snapshots.
 tests/
+# The template of README.md, for helm-docs.
+README.md.gotmpl

@@ -11,6 +11,7 @@ The chart README has the install steps and the values. [`examples/substrate-dev`
 The chart has:
 
 - `Chart.yaml` and `values.yaml`.
+- `README.md.gotmpl`: the template of `README.md`. Edit it, not `README.md`.
 - `values-example.yaml`: an example values file that Helm does not load. `tests/values_example_test.yaml` renders the chart with it.
 - `CHANGELOG.md`: the user-visible changes to the chart.
 - `templates/`: the Kubernetes objects. `_helpers.tpl` holds the shared names, labels and image references.
@@ -38,6 +39,8 @@ The agentgateway configs in `substrate/files/atenet-*-agw-config.yaml.tpl` are m
 When a change to `manifests/ate-install` touches these files, run `hack/update/chart-files.sh`. `hack/update/codegen.sh` also runs it. `hack/verify/chart-files.sh` fails when the copies are out of date.
 
 Other changes to `manifests/ate-install` or `ate-setup`, such as new flags, RBAC or volumes, must be made in the chart templates by hand. Nothing checks for this drift at this point. The plan is to reverse the direction and generate the `ate-setup` manifests from the charts, which removes the copies and the drift.
+
+`hack/update/helm-docs.sh` generates `substrate/README.md` with [helm-docs](https://github.com/norwoodj/helm-docs), from `substrate/README.md.gotmpl` and the values table. A comment that starts with `# --` in `values.yaml` describes the value below it. A comment on a map, such as `resources`, describes the whole map. The script fails when a value has no description. After you change `values.yaml` or the template, run it. `hack/verify/helm-docs.sh` fails when `README.md` is out of date.
 
 ## Tests
 
