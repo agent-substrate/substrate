@@ -12,25 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package upgrade is the rolling upgrade suite. It takes a cluster that runs
-// the previous release with actors on it and upgrades it to this checkout in
+// Package upgrade is the rolling upgrade and rollback suite. It takes a
+// cluster that runs the previous release with actors on it, upgrades it to
+// this checkout, then rolls it back to the previous release. The upgrade runs
 // the order of docs/guides/upgrade.md: podcertificate-controller, atelet, the
 // WorkerPool's workerImage, the API server, ate-controller, atenet, the
 // SandboxConfig, then the rest of the system bundle. Every step except the
 // workerImage edit is one ate-setup command. The suite stands in for the
 // actors' harness and suspends an actor as soon as its worker pod starts
 // terminating. It passes when no actor is CRASHED at any step and every actor
-// resumes on a new worker with its memory, or cold-boots at ROOTFS on the new
-// default runtime when the release retires the pre-upgrade SandboxConfig
-// version.
+// resumes on a new worker with its memory, or cold-boots at ROOTFS when the
+// target SandboxConfig retires its snapshot runtime. Rollback reverses those
+// steps but leaves the database schema and system bundle at the new release.
 //
 // The suite upgrades the cluster it runs on, so it lives outside
 // internal/e2e/suites and the default e2e run leaves it out. The actors run on
 // the counter demo the previous release installed (go run ./cmd/ate-setup
 // --kind deploy demo counter, from that checkout), or on counter-microvm with
-// E2E_SANDBOX_CLASS=microvm. From this checkout:
+// E2E_SANDBOX_CLASS=microvm. After that install writes its record, run from
+// this checkout with the old one at ../old:
 //
-//	hack/run-e2e-kind.sh ./internal/e2e/upgrade -timeout 60m
+//	ATE_RECORD_DIR=/path/to/records \
+//	E2E_ATE_SETUP_CONFIG=/tmp/new.yaml \
+//	E2E_ROLLBACK_CHECKOUT=../old \
+//	E2E_ROLLBACK_ATE_SETUP_CONFIG=/tmp/old.yaml \
+//	.github/scripts/upgrade-e2e/run-suite.sh
 //
 // ate-setup runs with --config E2E_ATE_SETUP_CONFIG, the previous release's
 // install record, as the runbook does. Without it, ate-setup runs with --kind,
@@ -42,7 +48,9 @@
 // unexpected template roll still fails.
 // .github/workflows/upgrade-e2e.yaml runs the suite on every push to a release
 // branch (from both the same minor and, for Y > 0, the previous minor) and
-// nightly on main against the newest release.
+// nightly on main against the newest release. E2E_ROLLBACK_ATE_SETUP and
+// E2E_ROLLBACK_ATE_SETUP_CONFIG name the previous release's ate-setup binary
+// and install record.
 package upgrade
 
 import (
@@ -56,6 +64,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -92,6 +101,11 @@ const (
 	pollInterval = time.Second
 	stateTimeout = 2 * time.Minute
 	rollTimeout  = 15 * time.Minute
+)
+
+const (
+	phaseUpgrade  = "upgrade"
+	phaseRollback = "rollback"
 )
 
 // The upgrade steps, in order. The pool roll sits between atelet and the API
@@ -177,6 +191,10 @@ func TestRollingUpgrade(t *testing.T) {
 	paused := newActor("paused", startPaused)
 	suspended := newActor("suspended", startSuspended)
 	actors := append(slices.Clone(running), paused, suspended)
+	// This actor is created after the upgrade from the old golden snapshot.
+	// The harness can watch it before it exists: GetActor then just fails.
+	fresh := newActor("fresh", startSuspended)
+	allActors := append(slices.Clone(actors), fresh)
 	router := newRouter(ctx, t)
 	var preUpgradeAssignment *ateapi.WorkerAssignment
 	for _, a := range actors {
@@ -202,11 +220,11 @@ func TestRollingUpgrade(t *testing.T) {
 	t.Logf("pre-upgrade actors running on SandboxConfig %s version %s (%s, %s)",
 		installed.sandboxConfig.Name, preUpgradeSandboxVersion.Name, workerArch, preUpgradeBundleHash)
 
-	harness := startHarness(t, api, k8s, actors)
+	harness := startHarness(t, api, k8s, allActors)
 	defer harness.stop()
 
-	runStep(ctx, t, api, harness, actors, pool, stepPodcert)
-	runStep(ctx, t, api, harness, actors, pool, stepAtelet)
+	runStep(ctx, t, api, harness, actors, pool, phaseUpgrade, stepPodcert)
+	runStep(ctx, t, api, harness, actors, pool, phaseUpgrade, stepAtelet)
 
 	// The new atelet serves the old workers: the actors that kept running
 	// answer, and a suspended one resumes onto the spare old worker.
@@ -223,8 +241,8 @@ func TestRollingUpgrade(t *testing.T) {
 	// These run on old workers, so the pool roll has to evict them.
 	onOldWorkers := append(slices.Clone(running), suspended)
 	var newImage string
-	ok := t.Run(stepPoolRoll, func(t *testing.T) {
-		harness.setStep(stepPoolRoll)
+	ok := t.Run(phaseStep(phaseUpgrade, stepPoolRoll), func(t *testing.T) {
+		harness.setStep(phaseStep(phaseUpgrade, stepPoolRoll))
 		newImage = newWorkerImage(ctx, t, installed.sandboxClass)
 		if newImage == installed.workerImage {
 			t.Fatalf("the new worker image %s is the installed one; nothing to upgrade", newImage)
@@ -249,9 +267,10 @@ func TestRollingUpgrade(t *testing.T) {
 	router = newRouter(ctx, t)
 	resumeActor(ctx, t, api, router, running[0])
 
-	runStep(ctx, t, api, harness, actors, pool, stepAPIServer)
+	runStep(ctx, t, api, harness, actors, pool, phaseUpgrade, stepAPIServer)
+	preControllerTemplate := workerTemplate(ctx, t, k8s, pool)
 	templates := workerTemplates(ctx, t, k8s, pool)
-	runStep(ctx, t, api, harness, actors, pool, stepController)
+	runStep(ctx, t, api, harness, actors, pool, phaseUpgrade, stepController)
 	// A minor release may change the worker pod template, which rolls the
 	// pool once the new ate-controller reconciles. Give it a minute to
 	// start, and if it rolls, wait for the roll to finish.
@@ -259,38 +278,20 @@ func TestRollingUpgrade(t *testing.T) {
 	controllerRolled := false
 	if got := workerTemplates(ctx, t, k8s, pool); got != templates {
 		if !allowControllerRoll {
-			t.Fatalf("%s rolled the pool: pod templates %s -> %s (set E2E_ALLOW_CONTROLLER_POOL_ROLL=1 for a minor upgrade that changes the worker pod template)", stepController, templates, got)
+			t.Fatalf("%s rolled the pool: pod templates %s -> %s (set E2E_ALLOW_CONTROLLER_POOL_ROLL=1 for a minor upgrade that changes the worker pod template)", phaseStep(phaseUpgrade, stepController), templates, got)
 		}
 		controllerRolled = true
-		t.Logf("%s rolled the pool: pod templates %s -> %s", stepController, templates, got)
+		t.Logf("%s rolled the pool: pod templates %s -> %s", phaseStep(phaseUpgrade, stepController), templates, got)
 		waitForState(ctx, t, api, running[0], ateapi.ActorState_ACTOR_STATE_SUSPENDED, stateTimeout)
-		assertNoneCrashed(ctx, t, api, actors, stepController)
+		assertNoneCrashed(ctx, t, api, actors, phaseStep(phaseUpgrade, stepController))
 		// Put running[0] back on a worker so one live actor still crosses
 		// atenet, SandboxConfig, and ate-system.
 		router = newRouter(ctx, t)
 		resumeActor(ctx, t, api, router, running[0])
 	}
-	runStep(ctx, t, api, harness, actors, pool, stepAtenet)
-	runStep(ctx, t, api, harness, actors, pool, stepSandboxConfig)
-	runStep(ctx, t, api, harness, actors, pool, stepSystem)
-	harness.stop()
-
-	for _, a := range actors {
-		evictions := harness.evictions(a)
-		t.Logf("actor %q: before %v, evicted during %q", a.name, a.before, evictions)
-		var want []string
-		if slices.Contains(onOldWorkers, a) {
-			want = append(want, stepPoolRoll)
-		}
-		if controllerRolled && a == running[0] {
-			want = append(want, stepController)
-		}
-		// Only the pool roll, and ate-controller when the pod template
-		// changes, may evict an actor.
-		if !slices.Equal(evictions, want) {
-			t.Errorf("actor %q was evicted during %q, want %q", a.name, evictions, want)
-		}
-	}
+	runStep(ctx, t, api, harness, actors, pool, phaseUpgrade, stepAtenet)
+	runStep(ctx, t, api, harness, actors, pool, phaseUpgrade, stepSandboxConfig)
+	runStep(ctx, t, api, harness, actors, pool, phaseUpgrade, stepSystem)
 
 	afterConfig := poolSandboxConfig(ctx, t, api.get(), pool)
 	versionRetired := !sandboxConfigKeepsVersion(afterConfig, preUpgradeSandboxVersion, workerArch)
@@ -306,26 +307,136 @@ func TestRollingUpgrade(t *testing.T) {
 	// ROOTFS on the new default runtime when its pre-upgrade SandboxConfig
 	// version was retired), and so does one created after the upgrade from the
 	// old golden snapshot.
-	fresh := newActor("fresh", startSuspended)
 	createActor(ctx, t, api, fixture, fresh)
 	router = newRouter(ctx, t)
-	for _, a := range append(actors, fresh) {
+	for _, a := range allActors {
 		if a == running[0] {
 			// running[0] stayed in its pre-upgrade sandbox across
 			// stepSandboxConfig and stepSystem.
-			verifyActor(ctx, t, api, router, k8s, a, newImage, true, false, preUpgradeBundleHash)
+			verifyActor(ctx, t, api, router, k8s, a, newImage, "after upgrade", true, false, preUpgradeBundleHash)
 			continue
 		}
-		verifyActor(ctx, t, api, router, k8s, a, newImage, false, versionRetired, newDefaultBundleHash)
+		verifyActor(ctx, t, api, router, k8s, a, newImage, "after upgrade", false, versionRetired, newDefaultBundleHash)
 	}
 	// Once more, so a snapshot the new build wrote restores on the new build.
 	// When the pre-upgrade sandbox version was retired, running[0] stayed in
 	// its pre-upgrade sandbox during the loop above, so this resume cold-boots
 	// it onto the new default runtime and the third resume checks MEMORY
 	// restore on that runtime.
-	verifyActor(ctx, t, api, router, k8s, running[0], newImage, false, versionRetired, newDefaultBundleHash)
+	verifyActor(ctx, t, api, router, k8s, running[0], newImage, "after upgrade", false, versionRetired, newDefaultBundleHash)
 	if versionRetired {
-		verifyActor(ctx, t, api, router, k8s, running[0], newImage, false, false, newDefaultBundleHash)
+		verifyActor(ctx, t, api, router, k8s, running[0], newImage, "after upgrade", false, false, newDefaultBundleHash)
+	}
+
+	// Roll back in reverse order. The database schema and system bundle stay
+	// at the new release, as the version skew policy requires.
+	router = newRouter(ctx, t)
+	preRollbackAssignment := resumeActor(ctx, t, api, router, running[0]).GetStatus().GetWorkerAssignment()
+	preRollbackRuntime := preRollbackAssignment.GetSandboxRuntime()
+	preRollbackArch := runtimeAttribute(preRollbackRuntime, hardware.AttrArchitecture)
+	preRollbackBundleHash := runtimeAttribute(preRollbackRuntime, hardware.AttrSandboxBundleHash)
+	if preRollbackArch == "" || preRollbackBundleHash == "" {
+		t.Fatalf("pre-rollback sandbox runtime %v is missing %q or %q",
+			preRollbackRuntime, hardware.AttrArchitecture, hardware.AttrSandboxBundleHash)
+	}
+	preRollbackWorkerDefaultHash := workerDefaultBundleHash(ctx, t, api.get(), preRollbackAssignment.GetWorker())
+	preRollbackSandboxVersion, found := findSandboxVersion(afterConfig, preRollbackArch, preRollbackBundleHash, preRollbackWorkerDefaultHash)
+	if !found {
+		t.Fatalf("pre-rollback SandboxConfig %s has no enabled version matching %s bundle hash %q",
+			afterConfig.Name, preRollbackArch, preRollbackBundleHash)
+	}
+	runStep(ctx, t, api, harness, allActors, pool, phaseRollback, stepSandboxConfig)
+	rollbackConfig := poolSandboxConfig(ctx, t, api.get(), pool)
+	rollbackRetiresVersion := !sandboxConfigKeepsVersion(rollbackConfig, preRollbackSandboxVersion, preRollbackArch)
+	if rollbackRetiresVersion {
+		t.Logf("SandboxConfig %s retired version %s (%s) during rollback; expecting ROOTFS cold boots onto %s",
+			rollbackConfig.Name, preRollbackSandboxVersion.Name, preRollbackArch, rollbackConfig.Spec.DefaultVersion)
+	}
+	runStep(ctx, t, api, harness, allActors, pool, phaseRollback, stepAtenet)
+	templates = workerTemplates(ctx, t, k8s, pool)
+	runStep(ctx, t, api, harness, allActors, pool, phaseRollback, stepController)
+	rollbackControllerRolled := false
+	var rollbackControllerBundleHash string
+	waitForPoolRoll(ctx, t, api.get(), fixture.PoolNamespace, fixture.PoolName, newImage, time.Minute)
+	if got := workerTemplates(ctx, t, k8s, pool); got != templates {
+		if !allowControllerRoll {
+			t.Fatalf("%s rolled the pool: pod templates %s -> %s (set E2E_ALLOW_CONTROLLER_POOL_ROLL=1 for a minor rollback that changes the worker pod template)", phaseStep(phaseRollback, stepController), templates, got)
+		}
+		rollbackControllerRolled = true
+		t.Logf("%s rolled the pool: pod templates %s -> %s", phaseStep(phaseRollback, stepController), templates, got)
+		waitForState(ctx, t, api, running[0], ateapi.ActorState_ACTOR_STATE_SUSPENDED, stateTimeout)
+		assertNoneCrashed(ctx, t, api, allActors, phaseStep(phaseRollback, stepController))
+		router = newRouter(ctx, t)
+		if rollbackRetiresVersion {
+			rollbackRuntime := waitForWorkersOffBundleHash(ctx, t, api.get(), pool, installed.workers, preRollbackBundleHash)
+			rollbackControllerBundleHash = runtimeAttribute(rollbackRuntime, hardware.AttrSandboxBundleHash)
+			assignment := resumeActor(ctx, t, api, router, running[0]).GetStatus().GetWorkerAssignment()
+			if got := runtimeAttribute(assignment.GetSandboxRuntime(), hardware.AttrSandboxBundleHash); got != rollbackControllerBundleHash {
+				t.Errorf("actor %q resumed under sandbox_bundle_hash %q, want %q", running[0].name, got, rollbackControllerBundleHash)
+			}
+			callCounter(ctx, t, router, running[0], "after rollback controller (ROOTFS cold boot)", true)
+		} else {
+			resumeActor(ctx, t, api, router, running[0])
+		}
+	}
+	rollbackControllerTemplate := workerTemplate(ctx, t, k8s, pool)
+	if !reflect.DeepEqual(preControllerTemplate, rollbackControllerTemplate) {
+		want, err := yaml.Marshal(preControllerTemplate)
+		if err != nil {
+			t.Fatalf("failed to marshal the worker pod template saved before the forward controller step: %v", err)
+		}
+		got, err := yaml.Marshal(rollbackControllerTemplate)
+		if err != nil {
+			t.Fatalf("failed to marshal the worker pod template restored by the rollback controller: %v", err)
+		}
+		t.Fatalf("rollback controller did not restore the worker pod template saved before the forward controller step\nwant:\n%s\ngot:\n%s", want, got)
+	}
+	runStep(ctx, t, api, harness, allActors, pool, phaseRollback, stepAPIServer)
+	ok = t.Run(phaseStep(phaseRollback, stepPoolRoll), func(t *testing.T) {
+		harness.setStep(phaseStep(phaseRollback, stepPoolRoll))
+		rollPool(ctx, t, api.get(), fixture.PoolNamespace, fixture.PoolName, installed.workerImage)
+		waitForState(ctx, t, api, running[0], ateapi.ActorState_ACTOR_STATE_SUSPENDED, stateTimeout)
+		assertNoneCrashed(ctx, t, api, allActors, phaseStep(phaseRollback, stepPoolRoll))
+	})
+	if !ok {
+		t.FailNow()
+	}
+	var rollbackDefaultBundleHash string
+	if rollbackRetiresVersion {
+		rollbackRuntime := waitForWorkersOffBundleHash(ctx, t, api.get(), pool, installed.workers, preRollbackBundleHash)
+		rollbackDefaultBundleHash = runtimeAttribute(rollbackRuntime, hardware.AttrSandboxBundleHash)
+	}
+	runStep(ctx, t, api, harness, allActors, pool, phaseRollback, stepAtelet)
+	runStep(ctx, t, api, harness, allActors, pool, phaseRollback, stepPodcert)
+	harness.stop()
+
+	for _, a := range allActors {
+		evictions := harness.evictions(a)
+		t.Logf("actor %q: before %v, evicted during %q", a.name, a.before, evictions)
+		var want []string
+		if slices.Contains(onOldWorkers, a) {
+			want = append(want, phaseStep(phaseUpgrade, stepPoolRoll))
+		}
+		if controllerRolled && a == running[0] {
+			want = append(want, phaseStep(phaseUpgrade, stepController))
+		}
+		if rollbackControllerRolled && a == running[0] {
+			want = append(want, phaseStep(phaseRollback, stepController))
+		}
+		if a == running[0] {
+			want = append(want, phaseStep(phaseRollback, stepPoolRoll))
+		}
+		if !slices.Equal(evictions, want) {
+			t.Errorf("actor %q was evicted during %q, want %q", a.name, evictions, want)
+		}
+	}
+	router = newRouter(ctx, t)
+	for _, a := range allActors {
+		expectColdBoot := rollbackRetiresVersion
+		if a == running[0] && rollbackControllerBundleHash == rollbackDefaultBundleHash {
+			expectColdBoot = false
+		}
+		verifyActor(ctx, t, api, router, k8s, a, installed.workerImage, "after rollback", false, expectColdBoot, rollbackDefaultBundleHash)
 	}
 }
 
@@ -333,10 +444,11 @@ func TestRollingUpgrade(t *testing.T) {
 // ate-controller may roll the workers (when a minor release changes the worker
 // pod template); its caller waits for that roll after the controller starts
 // reconciling.
-func runStep(ctx context.Context, t *testing.T, api *api, h *harness, actors []*actor, pool types.NamespacedName, step string) {
+func runStep(ctx context.Context, t *testing.T, api *api, h *harness, actors []*actor, pool types.NamespacedName, phase, step string) {
 	t.Helper()
-	ok := t.Run(step, func(t *testing.T) {
-		h.setStep(step)
+	name := phaseStep(phase, step)
+	ok := t.Run(name, func(t *testing.T) {
+		h.setStep(name)
 		deployments := stepDeployments(step)
 		before := make([]string, len(deployments))
 		for i, d := range deployments {
@@ -350,31 +462,35 @@ func runStep(ctx context.Context, t *testing.T, api *api, h *harness, actors []*
 		if step != stepController {
 			templates = workerTemplates(ctx, t, h.k8s, pool)
 		}
-		ateSetup(t, strings.Fields(step)...)
+		ateSetup(t, phase, strings.Fields(step)...)
 		// deploy ate-system reapplies ate-api-server too.
 		if step == stepAPIServer || step == stepSystem {
 			api.reconnect(ctx, t)
 		}
 		for i, d := range deployments {
 			if got := deploymentImages(ctx, t, h.k8s, d); got == before[i] {
-				t.Errorf("Deployment %s still runs %s after %s", d, got, step)
+				t.Errorf("Deployment %s still runs %s after %s", d, got, name)
 			}
 		}
 		if step == stepAtelet {
 			if got := daemonSetImage(ctx, t, h.k8s, "atelet"); got == atelet {
-				t.Errorf("atelet still runs %s after %s", got, step)
+				t.Errorf("atelet still runs %s after %s", got, name)
 			}
 		}
 		if step != stepController {
 			if got := workerTemplates(ctx, t, h.k8s, pool); got != templates {
-				t.Errorf("%s rolled the workers: pod templates %s, then %s", step, templates, got)
+				t.Errorf("%s rolled the workers: pod templates %s, then %s", name, templates, got)
 			}
 		}
-		assertNoneCrashed(ctx, t, api, actors, step)
+		assertNoneCrashed(ctx, t, api, actors, name)
 	})
 	if !ok {
 		t.FailNow()
 	}
+}
+
+func phaseStep(phase, step string) string {
+	return phase + "/" + step
 }
 
 // createActor creates a from the fixture's template, SUSPENDED, and deletes
@@ -419,7 +535,7 @@ func seedActor(ctx context.Context, t *testing.T, api *api, router *e2e.RouterCl
 // expectRunning, SUSPENDED otherwise), runs it on a worker with image, checks
 // its sandbox runtime and counters, and suspends it again to free the worker
 // for the next one.
-func verifyActor(ctx context.Context, t *testing.T, api *api, router *e2e.RouterClient, k8s kubernetes.Interface, a *actor, image string, expectRunning, expectColdBoot bool, wantBundleHash string) {
+func verifyActor(ctx context.Context, t *testing.T, api *api, router *e2e.RouterClient, k8s kubernetes.Interface, a *actor, image, stage string, expectRunning, expectColdBoot bool, wantBundleHash string) {
 	t.Helper()
 	wantBeforeState := ateapi.ActorState_ACTOR_STATE_SUSPENDED
 	if expectRunning {
@@ -443,9 +559,8 @@ func verifyActor(ctx context.Context, t *testing.T, api *api, router *e2e.Router
 			t.Errorf("actor %q resumed under sandbox_bundle_hash %q, want %q", a.name, got, wantBundleHash)
 		}
 	}
-	stage := "after upgrade"
 	if expectColdBoot {
-		stage = "after upgrade (ROOTFS cold boot)"
+		stage += " (ROOTFS cold boot)"
 	}
 	callCounter(ctx, t, router, a, stage, expectColdBoot)
 	suspendActor(ctx, t, api, a, ateapi.DurabilityMode_DURABILITY_MODE_SYNCHRONOUS)
@@ -1047,16 +1162,53 @@ func deploymentImages(ctx context.Context, t *testing.T, k8s kubernetes.Interfac
 
 func podUsesImage(pod *corev1.Pod, image string) bool {
 	for _, c := range pod.Spec.Containers {
-		if c.Image == image {
-			return true
+		if c.Name == "worker" {
+			return c.Image == image
 		}
 	}
 	return false
 }
 
-// ateSetup runs this checkout's ate-setup.
-func ateSetup(t *testing.T, args ...string) {
+func TestPodUsesImage(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		containers []corev1.Container
+		want       bool
+	}{
+		{name: "worker matches", containers: []corev1.Container{{Name: "worker", Image: "want"}}, want: true},
+		{name: "worker differs", containers: []corev1.Container{{Name: "worker", Image: "other"}}},
+		{name: "sidecar matches", containers: []corev1.Container{{Name: "worker", Image: "other"}, {Name: "sidecar", Image: "want"}}},
+		{name: "worker missing", containers: []corev1.Container{{Name: "sidecar", Image: "want"}}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			pod := &corev1.Pod{Spec: corev1.PodSpec{Containers: tt.containers}}
+			if got := podUsesImage(pod, "want"); got != tt.want {
+				t.Errorf("podUsesImage() = %t, want %t", got, tt.want)
+			}
+		})
+	}
+}
+
+// ateSetup runs the new checkout's ate-setup for an upgrade, or the previous
+// release's binary for a rollback.
+func ateSetup(t *testing.T, phase string, args ...string) {
 	t.Helper()
+	if phase == phaseRollback {
+		name := os.Getenv("E2E_ROLLBACK_ATE_SETUP")
+		config := os.Getenv("E2E_ROLLBACK_ATE_SETUP_CONFIG")
+		root := os.Getenv("E2E_ROLLBACK_CHECKOUT")
+		if name == "" || config == "" || root == "" {
+			t.Fatal("E2E_ROLLBACK_ATE_SETUP, E2E_ROLLBACK_ATE_SETUP_CONFIG, and E2E_ROLLBACK_CHECKOUT are required")
+		}
+		cmd := []string{"--config=" + config}
+		if e2e.KubeContext != "" {
+			cmd = append(cmd, "--context="+e2e.KubeContext)
+		}
+		cmd = append(cmd, "--rollout-timeout=5m")
+		cmd = append(cmd, args...)
+		e2e.RunCmdInDir(t, root, name, cmd...)
+		return
+	}
 	name, cmd := ateSetupCommand(t, args...)
 	e2e.RunCmd(t, name, cmd...)
 }
@@ -1246,4 +1398,13 @@ func workerTemplates(ctx context.Context, t *testing.T, k8s kubernetes.Interface
 	}
 	slices.Sort(hashes)
 	return strings.Join(slices.Compact(hashes), ",")
+}
+
+func workerTemplate(ctx context.Context, t *testing.T, k8s kubernetes.Interface, pool types.NamespacedName) corev1.PodTemplateSpec {
+	t.Helper()
+	deployment, err := k8s.AppsV1().Deployments(pool.Namespace).Get(ctx, pool.Name, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("failed to get the worker Deployment of WorkerPool %s: %v", pool, err)
+	}
+	return *deployment.Spec.Template.DeepCopy()
 }
