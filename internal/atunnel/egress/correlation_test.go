@@ -22,8 +22,40 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
+
+	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/atunnel/fakeip"
 )
+
+// collectCorrelations returns the ate.dns.correlation.connections count for
+// each ate.dns.correlation value.
+func collectCorrelations(t *testing.T, reader *sdkmetric.ManualReader) map[string]int64 {
+	t.Helper()
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatalf("collect: %v", err)
+	}
+	got := map[string]int64{}
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			if m.Name != correlationsMetric {
+				continue
+			}
+			sum, ok := m.Data.(metricdata.Sum[int64])
+			if !ok || !sum.IsMonotonic || m.Unit != "{connection}" {
+				t.Fatalf("%s is %T, unit %q, want a monotonic Sum[int64] in {connection}", m.Name, m.Data, m.Unit)
+			}
+			for _, dp := range sum.DataPoints {
+				v, _ := dp.Attributes.Value(ateattr.DNSCorrelationKey)
+				got[v.AsString()] += dp.Value
+			}
+		}
+	}
+	return got
+}
 
 // fakeAddress returns the fake IPv4 address table gives name.
 func fakeAddress(t *testing.T, table *fakeip.Table, name string) netip.Addr {
@@ -66,22 +98,24 @@ func TestNamedDestination(t *testing.T) {
 	unused6 := net.JoinHostPort(unusedFakeAddress(t, names, fake6).String(), "5432")
 
 	tests := []struct {
-		name    string
-		address string
-		want    string
+		name     string
+		address  string
+		want     string
+		wantFake bool
 	}{
-		{name: "fake IPv4 address", address: net.JoinHostPort(fake.String(), "5432"), want: "db.example.com:5432"},
-		{name: "fake IPv6 address", address: net.JoinHostPort(fake6.String(), "5432"), want: "db.example.com:5432"},
-		{name: "fake IPv4 address that belongs to no name", address: unused, want: unused},
-		{name: "fake IPv6 address that belongs to no name", address: unused6, want: unused6},
+		{name: "fake IPv4 address", address: net.JoinHostPort(fake.String(), "5432"), want: "db.example.com:5432", wantFake: true},
+		{name: "fake IPv6 address", address: net.JoinHostPort(fake6.String(), "5432"), want: "db.example.com:5432", wantFake: true},
+		{name: "fake IPv4 address that belongs to no name", address: unused, want: unused, wantFake: true},
+		{name: "fake IPv6 address that belongs to no name", address: unused6, want: unused6, wantFake: true},
 		{name: "real address", address: "93.184.216.34:443", want: "93.184.216.34:443"},
 		{name: "real IPv6 address", address: "[2001:db8::1]:443", want: "[2001:db8::1]:443"},
 		{name: "not an address", address: "db.example.com:5432", want: "db.example.com:5432"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := namedDestination(names, tc.address); got != tc.want {
-				t.Errorf("namedDestination(%s) = %q, want %q", tc.address, got, tc.want)
+			got, fake := namedDestination(names, tc.address)
+			if got != tc.want || fake != tc.wantFake {
+				t.Errorf("namedDestination(%s) = %q, %t, want %q, %t", tc.address, got, fake, tc.want, tc.wantFake)
 			}
 		})
 	}
@@ -104,18 +138,22 @@ func TestEgressTunnelsFakeAddressToItsName(t *testing.T) {
 		dialed string
 		// wantTunnels are the destinations the proxy tries, in order.
 		wantTunnels []string
+		// wantCorrelation is the ate.dns.correlation value counted, "" for none.
+		wantCorrelation string
 	}{
-		{name: "fake IPv4 address", names: names, dialed: fake, wantTunnels: []string{"db.example.com:5432"}},
-		{name: "fake IPv6 address", names: names, dialed: fake6, wantTunnels: []string{"db.example.com:5432"}},
-		{name: "fake IPv4 address that belongs to no name", names: names, dialed: unused, wantTunnels: []string{unused}},
-		{name: "fake IPv6 address that belongs to no name", names: names, dialed: unused6, wantTunnels: []string{unused6}},
+		{name: "fake IPv4 address", names: names, dialed: fake, wantTunnels: []string{"db.example.com:5432"}, wantCorrelation: ateattr.DNSCorrelationNamed},
+		{name: "fake IPv6 address", names: names, dialed: fake6, wantTunnels: []string{"db.example.com:5432"}, wantCorrelation: ateattr.DNSCorrelationNamed},
+		{name: "fake IPv4 address that belongs to no name", names: names, dialed: unused, wantTunnels: []string{unused}, wantCorrelation: ateattr.DNSCorrelationUnnamed},
+		{name: "fake IPv6 address that belongs to no name", names: names, dialed: unused6, wantTunnels: []string{unused6}, wantCorrelation: ateattr.DNSCorrelationUnnamed},
 		{name: "real address", names: names, dialed: "93.184.216.34:443", wantTunnels: []string{"93.184.216.34:443"}},
 		{name: "address in the fake range without a table", dialed: fake, wantTunnels: []string{fake}},
 		{name: "IPv6 address in the fake range without a table", dialed: fake6, wantTunnels: []string{fake6}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			egress, err := New(func(net.Conn) (string, error) { return tc.dialed, nil })
+			reader := sdkmetric.NewManualReader()
+			meter := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)).Meter("ateworker-gvisor")
+			egress, err := New(func(net.Conn) (string, error) { return tc.dialed, nil }, WithMeter(meter))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -157,6 +195,14 @@ func TestEgressTunnelsFakeAddressToItsName(t *testing.T) {
 			case got := <-tunnels:
 				t.Fatalf("one more tunnel opened to %q, want none", got)
 			default:
+			}
+
+			want := map[string]int64{}
+			if tc.wantCorrelation != "" {
+				want[tc.wantCorrelation] = 1
+			}
+			if diff := cmp.Diff(want, collectCorrelations(t, reader)); diff != "" {
+				t.Errorf("%s (-want +got):\n%s", correlationsMetric, diff)
 			}
 		})
 	}

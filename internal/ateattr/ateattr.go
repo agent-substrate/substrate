@@ -172,6 +172,7 @@ const (
 	RouterOutcomeKey       = attribute.Key("ate.router.outcome")
 	StatsSourceKey         = attribute.Key("ate.stats.source")
 	DNSDecisionKey         = attribute.Key("ate.dns.decision")
+	DNSCorrelationKey      = attribute.Key("ate.dns.correlation")
 )
 
 // Worker identity, on the ate.worker.* resource instruments only. It breaks the
@@ -284,6 +285,16 @@ const (
 const (
 	DNSDecisionAllowed = "allowed"
 	DNSDecisionDenied  = "denied"
+)
+
+// Values for DNSCorrelationKey: whether atunnel still had a name for the fake
+// address an actor connected to.
+const (
+	// DNSCorrelationNamed connections are tunneled as CONNECT name:port.
+	DNSCorrelationNamed = "named"
+	// DNSCorrelationUnnamed connections are tunneled as CONNECT IP:port, so no
+	// tcp rule can match them.
+	DNSCorrelationUnnamed = "unnamed"
 )
 
 // Values for FileCacheNameKey.

@@ -23,20 +23,21 @@ import (
 )
 
 // namedDestination returns the destination to tunnel to for a connection the
-// actor made to address, an "ip:port". A fake address becomes the name it was
-// given to, so the gateway receives the name the actor looked up.
+// actor made to address, an "ip:port", and whether address is in the fake
+// range. A fake address becomes the name it was given to, so the gateway
+// receives the name the actor looked up.
 //
 // Any other address is returned as it is. That includes a fake address that
 // belongs to no name, such as one whose name lost it. The gateway then has
 // only the SNI or Host to go on, as without fake addresses.
-func namedDestination(names *fakeip.Table, address string) string {
+func namedDestination(names *fakeip.Table, address string) (string, bool) {
 	addrPort, err := netip.ParseAddrPort(address)
-	if err != nil {
-		return address
+	if err != nil || !fakeip.Contains(addrPort.Addr()) {
+		return address, false
 	}
 	name, ok := names.Name(addrPort.Addr())
 	if !ok {
-		return address
+		return address, true
 	}
-	return net.JoinHostPort(name, strconv.Itoa(int(addrPort.Port())))
+	return net.JoinHostPort(name, strconv.Itoa(int(addrPort.Port()))), true
 }

@@ -699,6 +699,22 @@ groups:
                 policy and holds no earlier copy. The relay answers NXDOMAIN.
                 Thus the actor sees the same error as for a name that does not
                 exist.
+      - id: ate.dns.correlation
+        stability: development
+        brief: Whether atunnel still had a name for the fake address that the actor connected to.
+        type:
+          members:
+            - id: named
+              stability: development
+              value: named
+              brief: atunnel tunnels the connection as CONNECT name:port, so a tcp rule can match it.
+            - id: unnamed
+              stability: development
+              value: unnamed
+              brief: >
+                The address belongs to no name, for example because the table
+                dropped the name or a crash lost it. atunnel tunnels the
+                connection as CONNECT IP:port, so no tcp rule matches it.
 
   - id: registry.ate.stats
     type: attribute_group
@@ -1993,6 +2009,30 @@ groups:
         cuj: Actors cannot resolve external names. Does an egress policy deny them?
     attributes:
       - ref: ate.dns.decision
+        requirement_level: required
+
+  - id: metric.ate.dns.correlation.connections
+    type: metric
+    metric_name: ate.dns.correlation.connections
+    instrument: counter
+    unit: "{connection}"
+    stability: development
+    brief: The number of actor connections to a fake DNS address, by whether atunnel still had a name for it.
+    note: >
+      Only workers with the DnsCorrelationInWorker preview gate count it, and
+      only connections to 198.18.0.0/15 or 2001:2::/111. An unnamed connection
+      reaches the gateway without its name. TLS and HTTP still work, but a
+      server-first protocol such as SSH or a database waits about 1 second and
+      closes. A rise of unnamed means that clients hold addresses longer than
+      the table keeps their names. The worker logs each one with the actor.
+    annotations:
+      substrate:
+        emitted_by: [ateworker-gvisor, ateworker-microvm]
+        golden_signals: [traffic, errors]
+        code_anchor: internal/atunnel/egress/metrics.go
+        cuj: An actor's SSH or database connection hangs and closes. Did it lose the name of its fake address?
+    attributes:
+      - ref: ate.dns.correlation
         requirement_level: required
 
   # ---------------------------------------------------------------------------

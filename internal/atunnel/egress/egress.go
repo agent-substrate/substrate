@@ -28,6 +28,9 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"go.opentelemetry.io/otel/metric"
+
+	"go.ate.dev/substrate/internal/ateattr"
 	"go.ate.dev/substrate/internal/atunnel/fakeip"
 )
 
@@ -56,6 +59,8 @@ type Proxy struct {
 	configureAcceptedSock func(net.Conn) error
 	// tunnelOpenTimeout bounds the wait for the gateway's CONNECT answer.
 	tunnelOpenTimeout time.Duration
+	meter             metric.Meter
+	metrics           *metrics
 
 	mu sync.Mutex
 	// Keyed by actor UID, supplied by the namespace-specific listener.
@@ -87,6 +92,11 @@ func WithConfigureAcceptedSock(configure func(net.Conn) error) Option {
 	return func(e *Proxy) { e.configureAcceptedSock = configure }
 }
 
+// WithMeter sets the meter the egress reports its metrics on.
+func WithMeter(meter metric.Meter) Option {
+	return func(e *Proxy) { e.meter = meter }
+}
+
 // New creates an activation-aware egress proxy.
 func New(originalDestination originalDestinationFunc, opts ...Option) (*Proxy, error) {
 	if originalDestination == nil {
@@ -104,6 +114,13 @@ func New(originalDestination originalDestinationFunc, opts ...Option) (*Proxy, e
 	}
 	for _, opt := range opts {
 		opt(e)
+	}
+	if e.meter != nil {
+		m, err := newMetrics(e.meter)
+		if err != nil {
+			return nil, fmt.Errorf("egress: %w", err)
+		}
+		e.metrics = m
 	}
 	return e, nil
 }
@@ -372,7 +389,18 @@ func (e *Proxy) handle(downstream net.Conn, active *activation) {
 func (e *Proxy) openTunnel(active *activation, names *fakeip.Table, address string) (net.Conn, error) {
 	destination := address
 	if names != nil {
-		destination = namedDestination(names, address)
+		var fake bool
+		destination, fake = namedDestination(names, address)
+		if fake {
+			named := destination != address
+			e.metrics.recordCorrelation(named)
+			if !named {
+				// Without the name no tcp rule can match, and a server-first
+				// protocol only times out at the gateway.
+				slog.InfoContext(active.ctx, "atunnel has no name for a fake address the actor connected to; tunneling it by address",
+					slog.String(string(ateattr.ActorUIDKey), active.actorUID), slog.String("destination", address))
+			}
+		}
 	}
 	ctx, cancel := context.WithTimeout(active.ctx, e.tunnelOpenTimeout)
 	defer cancel()
