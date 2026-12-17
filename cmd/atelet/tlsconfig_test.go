@@ -49,8 +49,13 @@ func TestAteletServerTLSConfigReloadsCACertsWithoutRestart(t *testing.T) {
 		t.Fatalf("GetConfigForClient() first call error = %v", err)
 	}
 
-	if err := os.WriteFile(path, testCertPEM(t), 0o600); err != nil {
+	// Replace via rename so the inode changes even when size and mtime match.
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, testCertPEM(t), 0o600); err != nil {
 		t.Fatalf("WriteFile() error = %v", err)
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatalf("Rename() error = %v", err)
 	}
 
 	after, err := cfg.GetConfigForClient(nil)
