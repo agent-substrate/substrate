@@ -32,7 +32,7 @@ import controlplane
 import orchestrator
 import workers
 from testtypes import locust
-from workloads import ate_env, glutton, glutton_node, sweperf
+from workloads import ate_env, glutton, sweperf
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -239,7 +239,6 @@ class WorkloadsTest(unittest.TestCase):
              mock.patch.object(glutton, "uninstall", side_effect=record("glutton.uninstall")) as unglut, \
              mock.patch.object(ate_env, "install", side_effect=record("ate_env.install")) as env_in, \
              mock.patch.object(ate_env, "uninstall", side_effect=record("ate_env.uninstall")) as env_out, \
-             mock.patch.object(glutton_node, "install", side_effect=record("glutton_node.install")) as node, \
              mock.patch.object(sweperf, "install", side_effect=record("sweperf.install")) as swe, \
              mock.patch.object(sweperf, "uninstall", side_effect=record("sweperf.uninstall")) as unswe, \
              mock.patch.object(workers, "install", side_effect=record("workers.install")) as pool, \
@@ -250,7 +249,6 @@ class WorkloadsTest(unittest.TestCase):
             "glutton.uninstall": [c.args[0] for c in unglut.call_args_list],
             "ate_env.install": [c.args[0] for c in env_in.call_args_list],
             "ate_env.uninstall": [c.args[0] for c in env_out.call_args_list],
-            "glutton_node.install": [c.args[0] for c in node.call_args_list],
             "sweperf.install": [c.args[0] for c in swe.call_args_list],
             "sweperf.uninstall": [c.args[0] for c in unswe.call_args_list],
             "workers.install": [c.args[0] for c in pool.call_args_list],
@@ -386,9 +384,12 @@ class WorkloadsTest(unittest.TestCase):
             ({"flags": ["--glutton-template", "glutton-durdir-data"]}, ("glutton", {"templates": ["glutton-durdir-data"]})),
             (
                 {"flags": ["--glutton-template", "glutton-node"], "actorMemory": "1Gi", "workerWaitTimeout": "900"},
-                ("glutton_node", {"actorMemory": "1Gi", "workerWaitTimeout": 900}),
+                ("glutton", {"templates": ["glutton-node"], "actorMemory": "1Gi", "workerWaitTimeout": 900}),
             ),
-            ({"flags": ["--glutton-template=glutton-node", "--mem-target", "512Mi"]}, ("glutton_node", {})),
+            (
+                {"flags": ["--glutton-template=glutton-node", "--mem-target", "512Mi"]},
+                ("glutton", {"templates": ["glutton-node"]}),
+            ),
         ):
             with self.subTest(fields=fields):
                 test = entry(file="/app/tests/glutton.py", **fields)

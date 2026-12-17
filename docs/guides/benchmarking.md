@@ -149,8 +149,8 @@ one through resume, pings and suspend.
 
 * `--glutton-template`: the ActorTemplate actors are created from (default
   `glutton`). `glutton-node` serves the same ping and memory routes from
-  Node.js, but not `--cpu-cores`. The orchestrator installs it through the
-  `glutton_node` workload.
+  Node.js, but not `--cpu-cores`. The orchestrator installs the template
+  through the `glutton` workload.
 
 #### Glutton Reported Metrics
 

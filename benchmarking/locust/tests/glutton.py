@@ -39,9 +39,8 @@ def _template(test):
 
 
 def workloads(test):
-    """The test's --glutton-template, sized from its tests.yaml entry.
-    glutton-node has its own workload. The glutton workload installs the
-    others and rejects unknown names."""
+    """The test's --glutton-template, sized from its tests.yaml entry. The
+    glutton workload rejects unknown names."""
     config = {}
     if test.get("actorMemory") not in (None, ""):
         config["actorMemory"] = test["actorMemory"]
@@ -50,8 +49,6 @@ def workloads(test):
     if "workerWaitTimeout" in test and test["workerWaitTimeout"] is not None:
         config["workerWaitTimeout"] = int(test["workerWaitTimeout"])
     template = _template(test)
-    if template == "glutton-node":
-        return [("glutton_node", config)]
     if template != "glutton":
         config["templates"] = [template]
     return [("glutton", config)]
