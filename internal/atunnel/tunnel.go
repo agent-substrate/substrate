@@ -117,7 +117,7 @@ type Tunnel struct {
 	cfg Config
 	// atelet fetches egress policies. Every actor shares its one connection.
 	atelet ateletpb.WorkerSupportClient
-	// dnsCorrelation is whether the EgressTcpRules preview gate is on.
+	// dnsCorrelation is whether the EgressTCPHostnameRules preview gate is on.
 	dnsCorrelation bool
 
 	// correlations holds each hosted actor's fake address map, keyed by actor UID.
@@ -191,7 +191,7 @@ func Start(ctx context.Context, cfg Config, upstream string, meter metric.Meter,
 			DNSRelay:       dnsRelay,
 			cfg:            cfg,
 			atelet:         ateletpb.NewWorkerSupportClient(ateletConn),
-			dnsCorrelation: gates != nil && gates.IsEnabled(preview.GateEgressTCPRules)},
+			dnsCorrelation: gates != nil && gates.IsEnabled(preview.GateEgressTCPHostnameRules)},
 		nil
 }
 

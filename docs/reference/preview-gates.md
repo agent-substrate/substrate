@@ -68,11 +68,11 @@ Enables HTTPS upstream client certificates and certificate-bound actor JWTs (`tl
 - Version: introduced in v1.1 (off by default).
 - Docs: [MintActorCertificate](api-guide.md#mintactorcertificate), [Actor JWTs](../guides/actor-jwts.md)
 
-### `EgressTcpRules`
+### `EgressTCPHostnameRules`
 
-Enables `tcp` egress rules, and answers actor DNS lookups for their names with fake addresses so connections are tunneled to the egress gateway by name.
+Enables `tcp` egress rules matched by hostname. This is implemented by correlating DNS names with fake addresses in the worker so connections are tunneled to the egress gateway by name.
 
-- Enable: `--preview=EgressTcpRules` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
+- Enable: `--preview=EgressTCPHostnameRules` on the server and client opt-in (`kubectl ate --preview` or `Ate-Preview-Allowed: true`).
 - Version: introduced in v1.1 (off by default).
 - Docs: [DNS Correlation](../guides/dns-correlation.md)
 

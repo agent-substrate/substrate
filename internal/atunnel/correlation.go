@@ -47,7 +47,7 @@ type ActorSandbox struct {
 
 // BindSandbox prepares the egress and DNS bindings for one activation of actor.
 // It consumes any state loaded by Restore, or creates a fresh fake address map
-// when the EgressTcpRules preview gate is enabled.
+// when the EgressTCPHostnameRules preview gate is enabled.
 func (t *Tunnel) BindSandbox(actor resources.ActorAttribution) *ActorSandbox {
 	t.correlationsMu.Lock()
 	var st *actorCorrelation
@@ -109,7 +109,7 @@ func (s *ActorSandbox) Close() {
 // Restore loads an actor's persisted atunnel state from dir before its sandbox
 // network starts. Missing state is not an error.
 //
-// A worker without the EgressTcpRules gate loads a saved fake address map too,
+// A worker without the EgressTCPHostnameRules gate loads a saved fake address map too,
 // without serving it, so Checkpoint carries it into the next snapshot. A map
 // that cannot be loaded fails the restore so kept addresses cannot be assigned
 // to different names.

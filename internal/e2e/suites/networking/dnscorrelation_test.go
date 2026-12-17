@@ -47,10 +47,10 @@ var fakeAddresses = netip.MustParsePrefix("198.18.0.0/15")
 // DNS correlation is a preview feature: install the cluster with its gate and
 // pass the gate to the suite, which skips the test otherwise.
 //
-//	ATE_PREVIEW=EgressTcpRules go run ./cmd/ate-setup --kind deploy ate-system --credential-provider='{"name":"k8s.io"}'
-//	hack/run-e2e-kind.sh ./internal/e2e/suites/networking -run TestActorDNSCorrelation -v -args --no-color --preview=EgressTcpRules
+//	ATE_PREVIEW=EgressTCPHostnameRules go run ./cmd/ate-setup --kind deploy ate-system --credential-provider='{"name":"k8s.io"}'
+//	hack/run-e2e-kind.sh ./internal/e2e/suites/networking -run TestActorDNSCorrelation -v -args --no-color --preview=EgressTCPHostnameRules
 func TestActorDNSCorrelation(t *testing.T) {
-	e2e.RequirePreview(t, preview.GateEgressTCPRules)
+	e2e.RequirePreview(t, preview.GateEgressTCPHostnameRules)
 	if e2e.IsAgentGateway() {
 		t.Skip("the test reads fields only Envoy's CONNECT access log has")
 	}
