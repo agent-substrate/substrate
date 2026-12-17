@@ -225,11 +225,14 @@ func scan(workers []*ateapi.Worker, constraints Constraints, node string, minFid
 		if fidelity < minFidelity || fidelity < bestFidelity {
 			continue
 		}
-		booking, ok := bookingFor(constraints.Limits, rt.GetActorOverhead())
+		// The booking stays on the stack because only checkRoom reads it.
+		// Booking builds one again for the worker Schedule picks.
+		memory, ok := bookedMemory(constraints.Limits, rt.GetActorOverhead())
 		if !ok {
 			continue
 		}
-		cand, ok := checkRoom(worker, booking)
+		booking := ateapi.Resources{CpuMillicores: constraints.Limits.GetCpuMillicores(), MemoryBytes: memory}
+		cand, ok := checkRoom(worker, &booking)
 		if !ok {
 			continue
 		}
@@ -406,16 +409,25 @@ func bookingFor(limits *ateapi.Resources, overhead *ateapi.RuntimeOverhead) (*at
 	if overhead == nil {
 		return limits, true
 	}
-	limit := limits.GetMemoryBytes()
-	scaled, ok := perGiB(limit, overhead.GetMemoryBytesPerGib())
-	if !ok {
-		return nil, false
-	}
-	memory, ok := sum(limit, overhead.GetMemoryBytes(), scaled)
+	memory, ok := bookedMemory(limits, overhead)
 	if !ok {
 		return nil, false
 	}
 	return &ateapi.Resources{CpuMillicores: limits.GetCpuMillicores(), MemoryBytes: memory}, true
+}
+
+// bookedMemory returns the memory limit plus overhead, and reports false on
+// overflow.
+func bookedMemory(limits *ateapi.Resources, overhead *ateapi.RuntimeOverhead) (int64, bool) {
+	limit := limits.GetMemoryBytes()
+	if overhead == nil {
+		return limit, true
+	}
+	scaled, ok := perGiB(limit, overhead.GetMemoryBytesPerGib())
+	if !ok {
+		return 0, false
+	}
+	return sum(limit, overhead.GetMemoryBytes(), scaled)
 }
 
 // perGiB scales rate bytes per GiB to n bytes, and reports false on overflow.
