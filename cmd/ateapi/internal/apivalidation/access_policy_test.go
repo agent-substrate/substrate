@@ -20,7 +20,7 @@ import (
 	"testing"
 
 	"go.ate.dev/substrate/api/ateapi/v1"
-	"go.ate.dev/substrate/cmd/ateapi/internal/authz"
+	"go.ate.dev/substrate/cmd/ateapi/internal/authz/policy"
 	"go.ate.dev/substrate/internal/preview"
 	"go.ate.dev/substrate/internal/resources"
 	"k8s.io/apimachinery/pkg/util/validation/field"
@@ -35,8 +35,8 @@ func validAccessPolicy(mutate ...func(*ateapi.AccessPolicy)) *ateapi.AccessPolic
 	p := &ateapi.AccessPolicy{
 		Metadata: &ateapi.ResourceMetadata{Name: "default"},
 		Bindings: []*ateapi.Binding{
-			{Role: authz.RoleOwner, Members: []string{"user:alice@example.com"}},
-			{Role: authz.RoleViewer, Members: []string{"user:bob@example.com"}},
+			{Role: policy.RoleOwner, Members: []string{"user:alice@example.com"}},
+			{Role: policy.RoleViewer, Members: []string{"user:bob@example.com"}},
 		},
 	}
 	for _, m := range mutate {
@@ -107,7 +107,7 @@ func TestValidateCreateGlobalAccessPolicyRequest(t *testing.T) {
 		// editor is an atespace-only role.
 		name: "editor role",
 		req: &ateapi.CreateGlobalAccessPolicyRequest{AccessPolicy: validAccessPolicy(func(p *ateapi.AccessPolicy) {
-			p.Bindings[0].Role = authz.RoleEditor
+			p.Bindings[0].Role = policy.RoleEditor
 		})},
 		wantError: field.ErrorList{field.NotSupported[string](policyBindings.Index(0).Child("role"), "", nil)},
 	}, {
@@ -120,13 +120,13 @@ func TestValidateCreateGlobalAccessPolicyRequest(t *testing.T) {
 		// System component roles are granted only by ateapi's configuration.
 		name: "system component role",
 		req: &ateapi.CreateGlobalAccessPolicyRequest{AccessPolicy: validAccessPolicy(func(p *ateapi.AccessPolicy) {
-			p.Bindings[1].Role = authz.RoleIngressRouter
+			p.Bindings[1].Role = policy.RoleIngressRouter
 		})},
 		wantError: field.ErrorList{field.NotSupported[string](policyBindings.Index(1).Child("role"), "", nil)},
 	}, {
 		name: "duplicate role",
 		req: &ateapi.CreateGlobalAccessPolicyRequest{AccessPolicy: validAccessPolicy(func(p *ateapi.AccessPolicy) {
-			p.Bindings[1].Role = authz.RoleOwner
+			p.Bindings[1].Role = policy.RoleOwner
 		})},
 		wantError: field.ErrorList{field.Duplicate(policyBindings.Index(1).Child("role"), nil)},
 	}, {
@@ -150,7 +150,7 @@ func TestValidateCreateGlobalAccessPolicyRequest(t *testing.T) {
 	}, {
 		name: "members at the policy limit",
 		req: &ateapi.CreateGlobalAccessPolicyRequest{AccessPolicy: validAccessPolicy(func(p *ateapi.AccessPolicy) {
-			p.Bindings = []*ateapi.Binding{{Role: authz.RoleViewer, Members: membersOfSize(maxMembersPerPolicy)}}
+			p.Bindings = []*ateapi.Binding{{Role: policy.RoleViewer, Members: membersOfSize(maxMembersPerPolicy)}}
 		})},
 	}, {
 		// Each binding is within its own limit; together they exceed the
@@ -158,8 +158,8 @@ func TestValidateCreateGlobalAccessPolicyRequest(t *testing.T) {
 		name: "members over the policy limit across bindings",
 		req: &ateapi.CreateGlobalAccessPolicyRequest{AccessPolicy: validAccessPolicy(func(p *ateapi.AccessPolicy) {
 			p.Bindings = []*ateapi.Binding{
-				{Role: authz.RoleOwner, Members: membersOfSize(1)},
-				{Role: authz.RoleViewer, Members: membersOfSize(maxMembersPerPolicy)},
+				{Role: policy.RoleOwner, Members: membersOfSize(1)},
+				{Role: policy.RoleViewer, Members: membersOfSize(maxMembersPerPolicy)},
 			}
 		})},
 		wantError: field.ErrorList{field.TooMany(policyBindings, 0, 0)},
@@ -214,7 +214,7 @@ func TestValidateUpdateGlobalAccessPolicyRequest(t *testing.T) {
 	}, {
 		name: "editor role",
 		req: &ateapi.UpdateGlobalAccessPolicyRequest{AccessPolicy: validAccessPolicy(func(p *ateapi.AccessPolicy) {
-			p.Bindings[0].Role = authz.RoleEditor
+			p.Bindings[0].Role = policy.RoleEditor
 		})},
 		wantError: field.ErrorList{field.NotSupported[string](policyBindings.Index(0).Child("role"), "", nil)},
 	}}
@@ -238,7 +238,7 @@ func TestValidateGlobalAccessPolicyUpdate(t *testing.T) {
 	}, {
 		name: "editor role",
 		newVal: validAccessPolicy(func(p *ateapi.AccessPolicy) {
-			p.Bindings[0].Role = authz.RoleEditor
+			p.Bindings[0].Role = policy.RoleEditor
 		}),
 		wantError: field.ErrorList{field.NotSupported[string](policyBindings.Index(0).Child("role"), "", nil)},
 	}, {
@@ -269,7 +269,7 @@ func TestValidateCreateAtespaceAccessPolicyRequest(t *testing.T) {
 	}, {
 		name: "valid with editor role",
 		req: &ateapi.CreateAtespaceAccessPolicyRequest{Atespace: atespace, AccessPolicy: validAccessPolicy(func(p *ateapi.AccessPolicy) {
-			p.Bindings[1].Role = authz.RoleEditor
+			p.Bindings[1].Role = policy.RoleEditor
 		})},
 	}, {
 		name:      "missing atespace",
@@ -300,7 +300,7 @@ func TestValidateCreateAtespaceAccessPolicyRequest(t *testing.T) {
 	}, {
 		name: "system component role",
 		req: &ateapi.CreateAtespaceAccessPolicyRequest{Atespace: atespace, AccessPolicy: validAccessPolicy(func(p *ateapi.AccessPolicy) {
-			p.Bindings[0].Role = authz.RoleEgressGateway
+			p.Bindings[0].Role = policy.RoleEgressGateway
 		})},
 		wantError: field.ErrorList{field.NotSupported[string](policyBindings.Index(0).Child("role"), "", nil)},
 	}, {
@@ -365,7 +365,7 @@ func TestValidateUpdateAtespaceAccessPolicyRequest(t *testing.T) {
 	}, {
 		name: "duplicate role",
 		req: &ateapi.UpdateAtespaceAccessPolicyRequest{Atespace: atespace, AccessPolicy: validAccessPolicy(func(p *ateapi.AccessPolicy) {
-			p.Bindings[1].Role = authz.RoleOwner
+			p.Bindings[1].Role = policy.RoleOwner
 		})},
 		wantError: field.ErrorList{field.Duplicate(policyBindings.Index(1).Child("role"), nil)},
 	}}
@@ -386,7 +386,7 @@ func TestValidateAtespaceAccessPolicyUpdate(t *testing.T) {
 	}{{
 		name: "valid with editor role",
 		newVal: validAccessPolicy(func(p *ateapi.AccessPolicy) {
-			p.Bindings[1].Role = authz.RoleEditor
+			p.Bindings[1].Role = policy.RoleEditor
 		}),
 	}, {
 		name: "unknown role",
