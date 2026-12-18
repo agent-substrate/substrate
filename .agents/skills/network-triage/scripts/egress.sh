@@ -51,7 +51,7 @@ section "Egress gateway: errors for any actor"
 logs ate-system deploy/atenet-egress ext-proc 'lookup failed|unavailable|credential provider'
 logs ate-system deploy/atenet-egress envoy '"leg":"clienthello"'
 logs ate-system deploy/atenet-egress sdsmint 'certificate request denied'
-if forward ate-system deploy/atenet-egress 15090; then
+if forward ate-system deploy/atenet-egress envoy-metrics; then
   http_get "http://127.0.0.1:${FWD_PORT}/stats/prometheus" 'overflow|ext_proc|fail'
 fi
 
