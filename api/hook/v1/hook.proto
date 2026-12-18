@@ -1,0 +1,153 @@
+// Copyright 2026 The Agent Substrate Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+syntax = "proto3";
+
+package substrate.hook.v1;
+
+import "api/ateapi/v1/ateapi.proto";
+
+option go_package = "go.ate.dev/substrate/api/hook/v1;hook";
+
+// APIActorHook is implemented by an external control-plane service configured
+// in ate-api-server's APIConfig to admit or reject actor mutations and clean up
+// external per-actor state on deletion.
+service APIActorHook {
+  // `OnCreateActor` runs during `CreateActor` after pre-insert fields are
+  // finalized and before the actor row is stored in PostgreSQL. Returns a
+  // non-allow decision to reject creation, or fails closed with `Unavailable`
+  // on transport error or timeout.
+  rpc OnCreateActor(OnCreateActorRequest) returns (OnCreateActorResponse);
+
+  // `OnUpdateActor` runs during client-initiated `UpdateActor` after validation
+  // and immediately before committing the compare-and-set update. Fails closed
+  // on deny or RPC error.
+  rpc OnUpdateActor(OnUpdateActorRequest) returns (OnUpdateActorResponse);
+
+  // `OnDeleteActor` runs during `DeleteActor` after runtime, volume, and
+  // snapshot cleanup and before removing the actor row, and as an idempotent
+  // rollback when `CreateActor` fails after calling `OnCreateActor`. Never
+  // blocks deletion.
+  rpc OnDeleteActor(OnDeleteActorRequest) returns (OnDeleteActorResponse);
+}
+
+// Decision is the admission outcome returned by a synchronous API actor hook.
+enum Decision {
+  // Unset decision, treated as a hook failure and mapped to `Unavailable`.
+  DECISION_UNSPECIFIED = 0;
+
+  // Allow the operation to proceed.
+  DECISION_ALLOW = 1;
+
+  // Reject the operation with gRPC `PermissionDenied`.
+  DECISION_PERMISSION_DENIED = 2;
+
+  // Reject the operation with gRPC `InvalidArgument`.
+  DECISION_INVALID_ARGUMENT = 3;
+
+  // Reject the operation with gRPC `ResourceExhausted`.
+  DECISION_RESOURCE_EXHAUSTED = 4;
+}
+
+// CallerPrincipal identifies the verified caller on control-plane requests.
+message CallerPrincipal {
+  oneof principal {
+    // Set when the caller authenticated over mTLS.
+    MTLSPrincipal mtls = 1;
+
+    // Set when the caller authenticated with a verified JWT bearer token.
+    JWTPrincipal jwt = 2;
+  }
+}
+
+// MTLSPrincipal identifies a caller authenticated via client-certificate mTLS.
+message MTLSPrincipal {
+  // First URI SAN (SPIFFE ID) from the verified client certificate.
+  string spiffe_id = 1;
+}
+
+// JWTPrincipal identifies a caller authenticated via a verified JWT bearer token.
+message JWTPrincipal {
+  // Verified JWT "sub" claim.
+  string subject = 1;
+
+  // Verified JWT "iss" claim.
+  string issuer = 2;
+}
+
+// OnCreateActorRequest carries the finalized pre-insert actor and verified
+// caller identity for admission before persistence.
+message OnCreateActorRequest {
+  // Finalized pre-insert `Actor` matching the `CreateActor` response payload
+  // (`uid`, `version=1`, `create_time`, `update_time`, and initial `status`
+  // populated).
+  substrate.ateapi.v1.Actor actor = 1;
+
+  // Authenticated caller principal from the control-plane authenticator.
+  // Populated for RPC calls and unset for internal control-plane calls.
+  CallerPrincipal caller_principal = 2;
+}
+
+// OnCreateActorResponse carries the hook's allow or deny decision.
+message OnCreateActorResponse {
+  // Admission decision for CreateActor.
+  Decision decision = 1;
+
+  // Human-readable reason included in the error returned to the caller when
+  // decision denies the request.
+  string status_message = 2;
+}
+
+// OnUpdateActorRequest carries the stored and candidate actor states along with
+// the verified caller identity before committing an UpdateActor write.
+message OnUpdateActorRequest {
+  // Stored Actor before the update.
+  substrate.ateapi.v1.Actor old_actor = 1;
+
+  // Validated candidate Actor after applying the update.
+  substrate.ateapi.v1.Actor actor = 2;
+
+  // Authenticated caller principal from the control-plane authenticator.
+  CallerPrincipal caller_principal = 3;
+}
+
+// OnUpdateActorResponse carries the hook's allow or deny decision.
+message OnUpdateActorResponse {
+  // Admission decision for UpdateActor.
+  Decision decision = 1;
+
+  // Human-readable reason included in the error returned to the caller when
+  // decision denies the request.
+  string status_message = 2;
+}
+
+// OnDeleteActorRequest identifies an actor being deleted or rolled back.
+message OnDeleteActorRequest {
+  // Atespace of the deleted actor.
+  string atespace = 1;
+
+  // Name of the deleted actor.
+  string name = 2;
+
+  // Globally unique identifier of the deleted actor.
+  string uid = 3;
+
+  // Authenticated caller principal from the control-plane authenticator.
+  // Populated for RPC calls and unset for internal control-plane calls.
+  CallerPrincipal caller_principal = 4;
+}
+
+// OnDeleteActorResponse is empty because OnDeleteActor is a best-effort
+// notification.
+message OnDeleteActorResponse {}
