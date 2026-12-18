@@ -36,7 +36,34 @@ base case:
 - Exercises the full `ImageProviderPlugin` gRPC contract (`GetPluginInfo`,
   `CanProvide`, `SetCredentials`, `PrepareImage`, `ReleaseImage`,
   `ReconcileImages`, decline/fallback for non-Nydus images, and `SIGTERM`
-  drain).
+  drain). `SetCredentials` writes username/password credentials (including
+  OAuth access tokens such as Artifact Registry `oauth2accesstoken`, or
+  base64-decoded Docker `Auth` values) into a pod-local tmpfs `DOCKER_CONFIG`,
+  which `containerd-nydus-grpc` v0.16.1 periodically hot-reloads into active
+  `fusedev` mounts. Token-only credentials (`IdentityToken` / `RegistryToken`)
+  are declined with `FailedPrecondition` so callers fall back cleanly.
+
+### Known limitations
+
+- **Single credential per registry host (`DOCKER_CONFIG`):** Docker
+  `config.json` stores one entry per registry host (for example one entry for
+  `us-docker.pkg.dev`). Different tenants sharing the same registry host with
+  distinct credentials overwrite each other's entry, and credentials remain in
+  `config.json` until overwritten or the pod restarts. True per-tenant /
+  per-repository isolation on a shared registry host requires a per-mount
+  credential API rather than shared `DOCKER_CONFIG`.
+- **Blob cache and committed snapshot growth:** `containerd-nydus-grpc`
+  persists committed snapshots and cached data blobs under
+  `/var/lib/ate/image-provider-cache/nydus-snapshotter` for the lifetime of
+  the pod (reset on pod restart). Size node disk space accordingly on
+  long-lived nodes pulling many distinct images.
+- **Native sidecar and `system-node-critical`:** `manifests/base/node.yaml`
+  runs `nydus-snapshotter` as a Kubernetes native sidecar (`initContainers`
+  with `restartPolicy: Always`, requires Kubernetes 1.29+) and requests
+  `priorityClassName: system-node-critical`. Agent Substrate's `atelet.yaml`
+  creates the `atelet-critical-pods` `ResourceQuota` in `ate-system`;
+  standalone GKE installs outside Agent Substrate must create that quota (or
+  override `priorityClassName`).
 
 ### Performance recipes (informational, not implemented here)
 
@@ -56,6 +83,72 @@ once the node OS natively supports kernel EROFS on-demand fscache
 These recipes are not implemented in this repository because EROFS on-demand
 kernel support is not yet generally available across standard node images.
 
+## Prerequisites
+
+- Linux nodes exposing `/dev/fuse` (available on `kind`, GKE Ubuntu, and GKE COS).
+- Container images converted to Nydus RAFS v6 (for example with
+  `nydusify convert --fs-version 6`). Plain OCI images are declined so the
+  client falls back to its default pull path.
+- [`kustomize`](https://kustomize.io/) and [`ko`](https://ko.build/) with
+  `KO_DOCKER_REPO` set to a registry your cluster nodes can pull from.
+- A client (such as Agent Substrate's `atelet`) configured to connect to
+  `/run/ate/image-provider/plugin.sock` and use mount root
+  `/var/lib/ate/image-provider`.
+
+## Deploy
+
+The manifests target the `ate-system` namespace. If you are deploying outside
+an existing Agent Substrate install, create the namespace first
+(`kubectl create namespace ate-system`).
+
+Deploy the base DaemonSet (`linux/amd64`, HTTPS registries):
+
+```sh
+kustomize build manifests/base | ko resolve -f - | kubectl apply -f -
+```
+
+On `linux/arm64` nodes, deploy `manifests/overlays/arm64` instead (upstream
+`nydus-snapshotter` v0.16.1 publishes per-arch tags instead of a multi-arch
+manifest list):
+
+```sh
+kustomize build manifests/overlays/arm64 | ko resolve -f - | kubectl apply -f -
+```
+
+For a local `kind` cluster using a plain-HTTP registry, deploy the `kind`
+overlay (or `manifests/overlays/kind-arm64` on arm64 / Apple Silicon). It sets
+`REGISTRY_SCHEME=http` globally for `nydusd` and passes `--insecure-registry`
+to `image-provider-nydus` (use only for local dev clusters, never with
+production credentials):
+
+```sh
+kustomize build manifests/overlays/kind | ko resolve -f - | kubectl apply -f -
+```
+
+## Verify
+
+Wait for the DaemonSet pods on every node to become ready:
+
+```sh
+kubectl -n ate-system rollout status daemonset/image-provider-nydus
+```
+
+Inspect logs from the plugin and native sidecar snapshotter containers:
+
+```sh
+kubectl -n ate-system logs -l ate.dev/image-provider=nydus -c image-provider
+kubectl -n ate-system logs -l ate.dev/image-provider=nydus -c nydus-snapshotter
+```
+
+## Uninstall
+
+Delete using the same kustomize directory you deployed (for example
+`manifests/base` or `manifests/overlays/kind`):
+
+```sh
+kustomize build manifests/base | kubectl delete --ignore-not-found -f -
+```
+
 ## Development workflow
 
 This repository is the authoritative source for the Nydus plugin:
@@ -72,7 +165,7 @@ This repository is the authoritative source for the Nydus plugin:
 
 ```sh
 hack/test.sh         # unit tests (go test -race ./...)
-hack/verify-all.sh   # gofmt, golangci-lint, shellcheck, license headers, go mod tidy
+hack/verify-all.sh   # gofmt, golangci-lint, shellcheck, license headers, go mod tidy, manifests
 ```
 
 ## Contributing
