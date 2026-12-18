@@ -708,84 +708,107 @@ func TestStageMicroVMAssetsToRustfs(t *testing.T) {
 		}
 	}
 
-	replicas := int32(1)
-	cs := fake.NewClientset(
-		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "kind-worker"}},
-		&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "kind-worker2"}},
-		&appsv1.Deployment{
-			ObjectMeta: metav1.ObjectMeta{Name: "rustfs", Namespace: "ate-system", Generation: 1},
-			Spec:       appsv1.DeploymentSpec{Replicas: &replicas},
-			Status: appsv1.DeploymentStatus{
-				ObservedGeneration: 1,
-				Replicas:           1,
-				UpdatedReplicas:    1,
-				ReadyReplicas:      1,
-				AvailableReplicas:  1,
-			},
+	tests := []struct {
+		name      string
+		jobName   string
+		jobLabels map[string]string
+	}{
+		{
+			name:      "labeled job",
+			jobName:   "rustfs-bucket-init-1a2b3c4d",
+			jobLabels: map[string]string{"app": "rustfs-bucket-init"},
 		},
-		&batchv1.Job{
-			ObjectMeta: metav1.ObjectMeta{Name: "rustfs-bucket-init", Namespace: "ate-system", Labels: map[string]string{"app": "rustfs-bucket-init"}},
-			Status: batchv1.JobStatus{
-				Conditions: []batchv1.JobCondition{{
-					Type:   batchv1.JobComplete,
-					Status: corev1.ConditionTrue,
-				}},
-			},
+		{
+			name:    "unlabeled pre-1.2 job",
+			jobName: "rustfs-bucket-init",
 		},
-		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "rustfs-old-failed",
-				Namespace: "ate-system",
-				Labels:    map[string]string{"app": "rustfs"},
-			},
-			Spec:   corev1.PodSpec{NodeName: "kind-worker"},
-			Status: corev1.PodStatus{Phase: corev1.PodFailed},
-		},
-		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      "rustfs-abc",
-				Namespace: "ate-system",
-				Labels:    map[string]string{"app": "rustfs"},
-			},
-			Spec: corev1.PodSpec{NodeName: "kind-worker2"},
-		},
-		&corev1.Service{
-			ObjectMeta: metav1.ObjectMeta{Name: "rustfs", Namespace: "ate-system"},
-			Spec:       corev1.ServiceSpec{ClusterIP: "fd00:10:96::1234"},
-		},
-	)
-
-	env := &Env{
-		Cfg:  &config.Config{Root: root, Kind: true},
-		Kube: kube.NewFromClients(nil, cs, nil, cs.Discovery()),
-	}
-	if err := env.stageMicroVMAssetsToRustfs(t.Context(), defaultKindMicroVMBucket, digests); err != nil {
-		t.Fatalf("stageMicroVMAssetsToRustfs() = %v", err)
 	}
 
-	gotBytes, err := os.ReadFile(callsFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := string(gotBytes)
-	if !strings.Contains(got, "--network container:kind-worker2") {
-		t.Errorf("expected rustfs pod's node (kind-worker2) in docker args, got:\n%s", got)
-	}
-	if !strings.Contains(got, "AWS_ENDPOINT_URL=http://[fd00:10:96::1234]:9000") {
-		t.Errorf("expected bracketed IPv6 endpoint URL in docker args, got:\n%s", got)
-	}
-	for _, f := range microvmAssets {
-		key := microvmAssetsPrefix + "/" + runtime.GOARCH + "/" + digests[runtime.GOARCH][f]
-		want := "s3 cp - s3://" + defaultKindMicroVMBucket + "/" + key
-		if key == existingKey {
-			if strings.Contains(got, want) {
-				t.Errorf("expected existing object %q to be skipped, but found %q in:\n%s", key, want, got)
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(t *testing.T) {
+			if err := os.WriteFile(callsFile, nil, 0o644); err != nil {
+				t.Fatal(err)
 			}
-			continue
-		}
-		if !strings.Contains(got, want) {
-			t.Errorf("missing expected rustfs upload %q in:\n%s", want, got)
-		}
+			replicas := int32(1)
+			cs := fake.NewClientset(
+				&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "kind-worker"}},
+				&corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "kind-worker2"}},
+				&appsv1.Deployment{
+					ObjectMeta: metav1.ObjectMeta{Name: "rustfs", Namespace: "ate-system", Generation: 1},
+					Spec:       appsv1.DeploymentSpec{Replicas: &replicas},
+					Status: appsv1.DeploymentStatus{
+						ObservedGeneration: 1,
+						Replicas:           1,
+						UpdatedReplicas:    1,
+						ReadyReplicas:      1,
+						AvailableReplicas:  1,
+					},
+				},
+				&batchv1.Job{
+					ObjectMeta: metav1.ObjectMeta{Name: testCase.jobName, Namespace: "ate-system", Labels: testCase.jobLabels},
+					Status: batchv1.JobStatus{
+						Conditions: []batchv1.JobCondition{{
+							Type:   batchv1.JobComplete,
+							Status: corev1.ConditionTrue,
+						}},
+					},
+				},
+				&corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "rustfs-old-failed",
+						Namespace: "ate-system",
+						Labels:    map[string]string{"app": "rustfs"},
+					},
+					Spec:   corev1.PodSpec{NodeName: "kind-worker"},
+					Status: corev1.PodStatus{Phase: corev1.PodFailed},
+				},
+				&corev1.Pod{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      "rustfs-abc",
+						Namespace: "ate-system",
+						Labels:    map[string]string{"app": "rustfs"},
+					},
+					Spec: corev1.PodSpec{NodeName: "kind-worker2"},
+				},
+				&corev1.Service{
+					ObjectMeta: metav1.ObjectMeta{Name: "rustfs", Namespace: "ate-system"},
+					Spec:       corev1.ServiceSpec{ClusterIP: "fd00:10:96::1234"},
+				},
+			)
+
+			env := &Env{
+				Cfg:  &config.Config{Root: root, Kind: true},
+				Kube: kube.NewFromClients(nil, cs, nil, cs.Discovery()),
+			}
+			if err := env.stageMicroVMAssetsToRustfs(t.Context(), defaultKindMicroVMBucket, digests); err != nil {
+				t.Fatalf("stageMicroVMAssetsToRustfs() = %v", err)
+			}
+
+			gotBytes, err := os.ReadFile(callsFile)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := string(gotBytes)
+			if !strings.Contains(got, "--network container:kind-worker2") {
+				t.Errorf("expected rustfs pod's node (kind-worker2) in docker args, got:\n%s", got)
+			}
+			if !strings.Contains(got, "AWS_ENDPOINT_URL=http://[fd00:10:96::1234]:9000") {
+				t.Errorf("expected bracketed IPv6 endpoint URL in docker args, got:\n%s", got)
+			}
+			for _, f := range microvmAssets {
+				key := microvmAssetsPrefix + "/" + runtime.GOARCH + "/" + digests[runtime.GOARCH][f]
+				want := "s3 cp - s3://" + defaultKindMicroVMBucket + "/" + key
+				if key == existingKey {
+					if strings.Contains(got, want) {
+						t.Errorf("expected existing object %q to be skipped, but found %q in:\n%s", key, want, got)
+					}
+					continue
+				}
+				if !strings.Contains(got, want) {
+					t.Errorf("missing expected rustfs upload %q in:\n%s", want, got)
+				}
+			}
+		})
 	}
 }
 

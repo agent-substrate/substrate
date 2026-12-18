@@ -35,6 +35,7 @@ import (
 
 	"github.com/klauspost/compress/zstd"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 
@@ -662,7 +663,13 @@ func (e *Env) stageMicroVMAssetsToRustfs(ctx context.Context, bucket string, dig
 		return err
 	}
 	if err := e.Kube.WaitJobsComplete(ctx, ns, "app=rustfs-bucket-init", timeout); err != nil {
-		return err
+		if !apierrors.IsNotFound(err) {
+			return err
+		}
+		// Clusters installed before v1.2 have an unlabeled rustfs-bucket-init Job.
+		if err := e.Kube.WaitJobComplete(ctx, ns, "rustfs-bucket-init", timeout); err != nil {
+			return err
+		}
 	}
 
 	node, err := e.rustfsNodeName(ctx, ns)
