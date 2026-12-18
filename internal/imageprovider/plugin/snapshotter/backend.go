@@ -26,8 +26,8 @@ import (
 	"sync"
 	"time"
 
-	"go.ate.dev/substrate/internal/imageprovider/plugin"
 	snapshotsapi "github.com/containerd/containerd/api/services/snapshots/v1"
+	"go.ate.dev/substrate/internal/imageprovider/plugin"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/backoff"
 	"google.golang.org/grpc/credentials/local"

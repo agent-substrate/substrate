@@ -28,12 +28,12 @@ import (
 	"time"
 	"unicode"
 
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
-	"go.ate.dev/substrate/internal/imageprovider/client"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
+	"go.ate.dev/substrate/internal/imageprovider/client"
 )
 
 const (

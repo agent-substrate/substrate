@@ -31,10 +31,10 @@ import (
 	"syscall"
 	"time"
 
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
-	"go.ate.dev/substrate/internal/imageprovider/client"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
+	"go.ate.dev/substrate/internal/imageprovider/client"
 )
 
 const (

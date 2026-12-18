@@ -29,10 +29,10 @@ import (
 	"sync"
 	"time"
 
-	"go.ate.dev/substrate/internal/imageprovider/client"
-	"go.ate.dev/substrate/internal/imageprovider/plugin"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
+	"go.ate.dev/substrate/internal/imageprovider/client"
+	"go.ate.dev/substrate/internal/imageprovider/plugin"
 )
 
 const (

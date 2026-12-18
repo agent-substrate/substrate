@@ -24,9 +24,9 @@ import (
 	"strings"
 	"testing"
 
+	v1 "github.com/google/go-containerregistry/pkg/v1"
 	providerclient "go.ate.dev/substrate/internal/imageprovider/client"
 	providermock "go.ate.dev/substrate/internal/imageprovider/client/mock"
-	v1 "github.com/google/go-containerregistry/pkg/v1"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc/codes"

@@ -24,9 +24,9 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/google/go-containerregistry/pkg/authn"
 	"go.ate.dev/substrate/internal/imageprovider/client"
 	"go.ate.dev/substrate/internal/imageprovider/plugin"
-	"github.com/google/go-containerregistry/pkg/authn"
 )
 
 type staticKeychain struct{ username, password string }

@@ -23,10 +23,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
-	"go.ate.dev/substrate/internal/imageprovider/client"
 	"github.com/google/go-containerregistry/pkg/authn"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
+	"go.ate.dev/substrate/internal/imageprovider/client"
 )
 
 func canProvide(t *testing.T, d *Driver, ref string) bool {

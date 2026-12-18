@@ -19,10 +19,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 
-	"go.ate.dev/substrate/internal/imageprovider/client"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"go.ate.dev/substrate/internal/imageprovider/client"
 )
 
 // ChainInfo holds the OCI ChainID of a layer and of its parent.

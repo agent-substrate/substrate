@@ -24,11 +24,11 @@ import (
 	"testing/synctest"
 	"time"
 
-	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
-	"go.ate.dev/substrate/internal/imageprovider/client"
 	"github.com/google/go-containerregistry/pkg/authn"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
+	"go.ate.dev/substrate/internal/imageprovider/client"
 )
 
 func TestCredentialRenewalOptions(t *testing.T) {

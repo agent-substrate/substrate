@@ -22,10 +22,10 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"go.ate.dev/substrate/internal/imageprovider/client"
 	"github.com/google/go-containerregistry/pkg/authn"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
+	"go.ate.dev/substrate/internal/imageprovider/client"
 )
 
 // authenticator passes every field, so go-containerregistry exchanges an

@@ -26,11 +26,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
+	"github.com/google/go-cmp/cmp/cmpopts"
 	imageprovider "go.ate.dev/substrate/api/imageprovider/v1"
 	providerclient "go.ate.dev/substrate/internal/imageprovider/client"
 	providermock "go.ate.dev/substrate/internal/imageprovider/client/mock"
-	"github.com/google/go-cmp/cmp"
-	"github.com/google/go-cmp/cmp/cmpopts"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"google.golang.org/grpc"

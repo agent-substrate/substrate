@@ -28,10 +28,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	imageproviderpb "go.ate.dev/substrate/api/imageprovider/v1"
-	"go.ate.dev/substrate/internal/imageprovider/client"
-	"go.ate.dev/substrate/internal/imageprovider/plugin"
-	"go.ate.dev/substrate/internal/imageprovider/plugin/snapshotter"
 	snapshotsapi "github.com/containerd/containerd/api/services/snapshots/v1"
 	"github.com/containerd/containerd/api/types"
 	"github.com/google/go-containerregistry/pkg/authn"
@@ -39,6 +35,10 @@ import (
 	v1 "github.com/google/go-containerregistry/pkg/v1"
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
+	imageproviderpb "go.ate.dev/substrate/api/imageprovider/v1"
+	"go.ate.dev/substrate/internal/imageprovider/client"
+	"go.ate.dev/substrate/internal/imageprovider/plugin"
+	"go.ate.dev/substrate/internal/imageprovider/plugin/snapshotter"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

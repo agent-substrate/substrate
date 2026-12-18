@@ -86,7 +86,11 @@ Lets an `ActorTemplate` define outbound network rules (`golden_egress_policy`) f
 
 ### `ImageProviderPlugin`
 
-`ImageProviderPlugin` lets `atelet` prepare actor root filesystems through a node-local image provider plugin on `--image-provider-socket` instead of pulling every image into the local image cache. Enable it when worker nodes run an image provider plugin and you want `atelet` to fall back to the cache when the plugin is absent or declines an image. Enable `--preview=ImageProviderPlugin` on the server; no client opt-in is required. See [Image Provider Plugin](../guides/image-provider.md).
+Prepares OCI container and image volume images through a node-local `ImageProviderPlugin` gRPC DaemonSet instead of pulling full layers into `atelet`'s local cache, falling back to the local cache when the plugin declines or is unavailable.
+
+- Enable: `--preview=ImageProviderPlugin` on the server (no client opt-in required).
+- Version: introduced in v1.2 (off by default).
+- Docs: [Image Provider Plugin](../guides/image-provider.md)
 
 ### `IngressCache`
 

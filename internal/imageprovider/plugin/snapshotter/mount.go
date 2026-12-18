@@ -23,9 +23,9 @@ import (
 	"sync"
 	"sync/atomic"
 
+	snapshotsapi "github.com/containerd/containerd/api/services/snapshots/v1"
 	"go.ate.dev/substrate/internal/imageprovider/client"
 	"go.ate.dev/substrate/internal/imageprovider/plugin"
-	snapshotsapi "github.com/containerd/containerd/api/services/snapshots/v1"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 )

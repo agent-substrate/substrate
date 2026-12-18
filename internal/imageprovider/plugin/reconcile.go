@@ -26,8 +26,8 @@ import (
 	"slices"
 	"strings"
 
-	"go.ate.dev/substrate/internal/imageprovider/client"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"go.ate.dev/substrate/internal/imageprovider/client"
 )
 
 const (

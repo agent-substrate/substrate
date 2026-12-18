@@ -26,8 +26,8 @@ import (
 	"sort"
 	"strings"
 
-	"go.ate.dev/substrate/internal/imageprovider/plugin/snapshotter"
 	"github.com/containerd/containerd/api/types"
+	"go.ate.dev/substrate/internal/imageprovider/plugin/snapshotter"
 )
 
 // extractActiveMountDir returns the writable directory of an active snapshot
