@@ -977,7 +977,7 @@ func TestCopyBothWaysHTTP2Stream(t *testing.T) {
 
 	copied := make(chan struct{})
 	go func() {
-		copyBothWays(downstream, upstream)
+		copyBothWays(context.Background(), downstream, upstream)
 		close(copied)
 	}()
 
@@ -1069,5 +1069,102 @@ func TestH2StreamConnWriteToHonorsReadDeadline(t *testing.T) {
 	}
 	if got.String() != "delayed" {
 		t.Errorf("got %q, want delayed", got.String())
+	}
+}
+
+func TestH2StreamConnWriteToPendingBytes(t *testing.T) {
+	readErr := errors.New("stream reset")
+	tests := []struct {
+		name      string
+		setup     func(t *testing.T, stream *h2StreamConn)
+		writer    func(dst *strings.Builder) io.Writer
+		wantN     int64
+		wantOut   string
+		wantErr   error
+		wantWrite bool
+		wantMsg   string
+	}{
+		{
+			name:    "drains readPending before body without double-counting",
+			setup:   func(_ *testing.T, s *h2StreamConn) { s.readPending = []byte("hello-") },
+			wantN:   int64(len("hello-world")),
+			wantOut: "hello-world",
+		},
+		{
+			name: "drains readPending with read deadline",
+			setup: func(t *testing.T, s *h2StreamConn) {
+				if err := s.SetReadDeadline(time.Now().Add(time.Minute)); err != nil {
+					t.Fatal(err)
+				}
+				s.readPending = []byte("hello-")
+			},
+			wantN:   int64(len("hello-world")),
+			wantOut: "hello-world",
+		},
+		{
+			name: "closed stream reports read copy error",
+			setup: func(_ *testing.T, s *h2StreamConn) {
+				_ = s.Close()
+			},
+			wantErr: net.ErrClosed,
+		},
+		{
+			name: "readPending followed by EOF returns nil error",
+			setup: func(_ *testing.T, s *h2StreamConn) {
+				s.readPending = []byte("abc")
+				s.readErr = io.EOF
+			},
+			wantN:   3,
+			wantOut: "abc",
+		},
+		{
+			name:      "short write on readPending reports write copy error",
+			setup:     func(_ *testing.T, s *h2StreamConn) { s.readPending = []byte("abcd") },
+			writer:    func(*strings.Builder) io.Writer { return errWriter{} },
+			wantN:     2,
+			wantErr:   io.ErrShortWrite,
+			wantWrite: true,
+			wantMsg:   "writing stream after 4 bytes read, 2 written",
+		},
+		{
+			name: "readErr after readPending reports read copy error",
+			setup: func(_ *testing.T, s *h2StreamConn) {
+				s.readPending = []byte("abc")
+				s.readErr = readErr
+			},
+			wantN:   3,
+			wantOut: "abc",
+			wantErr: readErr,
+			wantMsg: "reading stream after 3 bytes read, 3 written",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := newH2StreamConn(nil, newH2RequestBody(), io.NopCloser(strings.NewReader("world")), func() {})
+			tc.setup(t, stream)
+
+			var got strings.Builder
+			dst := io.Writer(&got)
+			if tc.writer != nil {
+				dst = tc.writer(&got)
+			}
+			n, err := stream.writeTo(dst)
+			if tc.wantErr == nil {
+				if err != nil || n != tc.wantN || got.String() != tc.wantOut {
+					t.Fatalf("writeTo = (%d, %q, %v), want (%d, %q, nil)", n, got.String(), err, tc.wantN, tc.wantOut)
+				}
+				return
+			}
+			if !errors.Is(err, tc.wantErr) || isWriteCopyError(err) != tc.wantWrite {
+				t.Fatalf("writeTo err = %v, want write=%t wrapping %v", err, tc.wantWrite, tc.wantErr)
+			}
+			if tc.wantN != 0 && (n != tc.wantN || got.String() != tc.wantOut) {
+				t.Fatalf("writeTo = (%d, %q), want (%d, %q)", n, got.String(), tc.wantN, tc.wantOut)
+			}
+			if tc.wantMsg != "" && !strings.Contains(err.Error(), tc.wantMsg) {
+				t.Fatalf("writeTo err = %v, want substring %q", err, tc.wantMsg)
+			}
+		})
 	}
 }
