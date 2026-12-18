@@ -52,8 +52,8 @@ const (
 
 	// ActorUIDFilterStateKey holds the UID of the actor the worker
 	// certificate was minted for. The outer CONNECT chain copies it from
-	// EgressActorUIDKey and shares it with the MITM leg, which mints the
-	// actor's client certificate for that UID.
+	// EgressActorUIDKey and shares it with the inner request legs, which bind
+	// minted client certificates and actor JWTs to that UID.
 	ActorUIDFilterStateKey = "dev.ate.actor.uid"
 	// ActorUIDFilterStateAttribute is the CEL expression ext_proc evaluates
 	// to read ActorUIDFilterStateKey back out.

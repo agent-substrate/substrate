@@ -49,6 +49,7 @@ type TokenCacheKey struct {
 	Scopes                      []string                   `protobuf:"bytes,8,rep,name=scopes,proto3" json:"scopes,omitempty"`
 	RequestedTokenType          string                     `protobuf:"bytes,9,opt,name=requested_token_type,json=requestedTokenType,proto3" json:"requested_token_type,omitempty"`
 	AdditionalParameters        []*TokenCacheKey_FormEntry `protobuf:"bytes,10,rep,name=additional_parameters,json=additionalParameters,proto3" json:"additional_parameters,omitempty"`
+	ActorUid                    string                     `protobuf:"bytes,11,opt,name=actor_uid,json=actorUid,proto3" json:"actor_uid,omitempty"`
 	unknownFields               protoimpl.UnknownFields
 	sizeCache                   protoimpl.SizeCache
 }
@@ -153,6 +154,13 @@ func (x *TokenCacheKey) GetAdditionalParameters() []*TokenCacheKey_FormEntry {
 	return nil
 }
 
+func (x *TokenCacheKey) GetActorUid() string {
+	if x != nil {
+		return x.ActorUid
+	}
+	return ""
+}
+
 type TokenCacheKey_FormEntry struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Key           string                 `protobuf:"bytes,1,opt,name=key,proto3" json:"key,omitempty"`
@@ -209,7 +217,7 @@ var File_internal_proto_tokenexchangepb_cachekey_proto protoreflect.FileDescript
 
 const file_internal_proto_tokenexchangepb_cachekey_proto_rawDesc = "" +
 	"\n" +
-	"-internal/proto/tokenexchangepb/cachekey.proto\x12\rtokenexchange\"\xf8\x03\n" +
+	"-internal/proto/tokenexchangepb/cachekey.proto\x12\rtokenexchange\"\x95\x04\n" +
 	"\rTokenCacheKey\x12\x1a\n" +
 	"\batespace\x18\x01 \x01(\tR\batespace\x12\x1d\n" +
 	"\n" +
@@ -222,7 +230,8 @@ const file_internal_proto_tokenexchangepb_cachekey_proto_rawDesc = "" +
 	"\x06scopes\x18\b \x03(\tR\x06scopes\x120\n" +
 	"\x14requested_token_type\x18\t \x01(\tR\x12requestedTokenType\x12[\n" +
 	"\x15additional_parameters\x18\n" +
-	" \x03(\v2&.tokenexchange.TokenCacheKey.FormEntryR\x14additionalParameters\x1a3\n" +
+	" \x03(\v2&.tokenexchange.TokenCacheKey.FormEntryR\x14additionalParameters\x12\x1b\n" +
+	"\tactor_uid\x18\v \x01(\tR\bactorUid\x1a3\n" +
 	"\tFormEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
 	"\x05value\x18\x02 \x01(\tR\x05valueB5Z3go.ate.dev/substrate/internal/proto/tokenexchangepbb\x06proto3"

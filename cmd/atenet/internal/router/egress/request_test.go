@@ -82,11 +82,11 @@ func innerMetadata(leg, method, authority string, attrs map[string]string) *extp
 	fields := map[string]string{
 		extproc.FilterChainNameAttribute:             leg,
 		extproc.ActorIdentityFilterStateAttribute:    testActorSPIFFEID,
+		extproc.ActorUIDFilterStateAttribute:         testEgressActorUID,
 		extproc.ConnectAuthorityFilterStateAttribute: testDialed(leg),
 	}
 	if leg == extproc.EgressTLSMITMFilterChainName {
 		fields[extproc.RequestedServerNameAttribute] = testSNI
-		fields[extproc.ActorUIDFilterStateAttribute] = testEgressActorUID
 	}
 	for k, v := range attrs {
 		if v == "" {
@@ -129,6 +129,17 @@ func TestHandleRequestHeadersRefusesUnknownFilterChain(t *testing.T) {
 	h := policyHandler(allowAllPolicy())
 	_, err := h.HandleRequestHeaders(context.Background(), innerMetadata("some_other_chain", "GET", "example.com", nil))
 	wantStatus(t, err, envoy_type.StatusCode_NotFound)
+}
+
+func TestHandleRequestHeadersAllowsMissingActorUIDWithoutUIDEffect(t *testing.T) {
+	h := policyHandler(allowAllPolicy())
+	for _, leg := range []string{extproc.EgressCleartextFilterChainName, extproc.EgressTLSMITMFilterChainName} {
+		t.Run(leg, func(t *testing.T) {
+			md := innerMetadata(leg, "GET", "example.com", map[string]string{extproc.ActorUIDFilterStateAttribute: ""})
+			res, err := h.HandleRequestHeaders(context.Background(), md)
+			wantAllowed(t, res, err)
+		})
+	}
 }
 
 // combined is one policy with the rules of policies, in order.
